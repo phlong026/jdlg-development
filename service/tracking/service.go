@@ -12,8 +12,14 @@ import (
 	"time"
 )
 
+type DocumentPreviewReader interface {
+	Count(context.Context, Asset) (int, error)
+	Page(context.Context, Asset, int) ([]byte, int, error)
+}
+
 type Service struct {
-	MediaObjects MediaObjectStore
+	MediaObjects    MediaObjectStore
+	DocumentPreview DocumentPreviewReader
 	// Projection participants run inside the tracking write transaction.
 	OnNoticeEvent        func(context.Context, NoticeEvent) error
 	OnRemoveNoticeEvents func(context.Context, []string) error

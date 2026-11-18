@@ -42,9 +42,32 @@ func normalizeDocumentBody(body string) (string, string, error) {
 	return string(normalized), document.MediaID, nil
 }
 
-func supportedDocumentAsset(asset Asset) bool {
-	// B4：PPTX 纳入文档资料；上传层已完成同源 OOXML 结构与宏校验。
-	return asset.Kind == "document" && (asset.MIME == "application/pdf" ||
-		asset.MIME == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
-		asset.MIME == "application/vnd.openxmlformats-officedocument.presentationml.presentation")
+// DocumentFileType returns the conversion format of a supported document asset.
+func DocumentFileType(asset Asset) string {
+	if asset.Kind != "document" {
+		return ""
+	}
+	switch asset.MIME {
+	case "application/pdf":
+		return "pdf"
+	case "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+		return "docx"
+	case "application/vnd.openxmlformats-officedocument.presentationml.presentation":
+		return "pptx"
+	}
+	return ""
+}
+
+func supportedDocumentAsset(asset Asset) bool { return DocumentFileType(asset) != "" }
+
+// DocumentOriginalID verifies the same single-file reference used when archiving.
+func (c Content) DocumentOriginalID() string {
+	if c.Type != "document" || c.BodyFormat != "document_v1" || len(c.Media) != 1 || !supportedDocumentAsset(c.Media[0]) {
+		return ""
+	}
+	_, id, err := normalizeDocumentBody(c.Body)
+	if err != nil || id != c.Media[0].ID || c.Media[0].URL != "/api/v1/miniprogram/tracking/media/"+id {
+		return ""
+	}
+	return id
 }

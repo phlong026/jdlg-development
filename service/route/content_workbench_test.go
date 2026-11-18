@@ -26,6 +26,8 @@ func TestWorkbenchUsesSignedMiniAuthentication(t *testing.T) {
 	for _, target := range []struct{ method, path string }{
 		{"GET", "/api/v1/miniprogram/workbench/context"},
 		{"GET", "/api/v1/miniprogram/workbench/contents"},
+		{"GET", "/api/v1/miniprogram/workbench/contents/document-one/document-preview"},
+		{"GET", "/api/v1/miniprogram/workbench/contents/document-one/document-preview/pages/1"},
 		{"POST", "/api/v1/miniprogram/workbench/contents"},
 		{"PATCH", "/api/v1/miniprogram/workbench/contents/other"},
 		{"DELETE", "/api/v1/miniprogram/workbench/contents/other"},

@@ -19,11 +19,14 @@ import (
 	"service/config"
 	"service/contentimport"
 	"service/contentstorage"
+	"service/documentpreview"
 	"service/tracking"
 )
 
 func configureContentMedia(svc *tracking.Service, cfg *config.Config) {
-	if os.Getenv("CONTENT_MEDIA_STORAGE") != "cos" {
+	mode := os.Getenv("CONTENT_MEDIA_STORAGE")
+	stageLocal := (mode == "" || mode == "filesystem") && os.Getenv("CONTENT_DOCUMENT_PREVIEW_STAGE_LOCAL") == "true"
+	if mode != "cos" && !stageLocal {
 		return
 	}
 	if cfg == nil {
@@ -38,12 +41,34 @@ func configureContentMedia(svc *tracking.Service, cfg *config.Config) {
 	if region == "" {
 		region = cfg.COS.Region
 	}
-	store, err := contentstorage.NewCOSStore(&contentstorage.Config{Enabled: true, Bucket: bucket, Region: region, PrivatePrefix: os.Getenv("CONTENT_MEDIA_COS_PREFIX"), SecretID: cfg.COS.SecretID, SecretKey: cfg.COS.SecretKey})
+	prefix := os.Getenv("CONTENT_MEDIA_COS_PREFIX")
+	if stageLocal {
+		if prefix == "" {
+			prefix = contentstorage.DefaultPrivatePrefix
+		}
+		prefix += "/document-preview"
+	}
+	store, err := contentstorage.NewCOSStore(&contentstorage.Config{Enabled: true, Bucket: bucket, Region: region, PrivatePrefix: prefix, SecretID: cfg.COS.SecretID, SecretKey: cfg.COS.SecretKey})
 	if err != nil {
 		log.Printf("[content-media] error disabled reason=private_cos_configuration error_type=%T", err)
 		return
 	}
-	svc.MediaObjects = store
+	var readOriginal func(context.Context, tracking.Asset) ([]byte, error)
+	if stageLocal {
+		readOriginal = func(ctx context.Context, asset tracking.Asset) ([]byte, error) {
+			if !workbenchMediaConfigured() {
+				return nil, contentstorage.ErrUnavailable
+			}
+			data, found, err := readContentMedia(ctx, svc, asset.ID, contentMediaLimit(asset))
+			if err == nil && !found {
+				return nil, contentstorage.ErrNotFound
+			}
+			return data, err
+		}
+	} else {
+		svc.MediaObjects = store
+	}
+	svc.DocumentPreview = documentpreview.NewLoader(store, svc.Config.Tenant, readOriginal)
 }
 func contentMediaConfigured(svc *tracking.Service) bool {
 	switch os.Getenv("CONTENT_MEDIA_STORAGE") {

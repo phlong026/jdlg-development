@@ -312,6 +312,8 @@ result, err := strategy.Login(ctx, req)
 导入默认关闭，运行变量、独立迁移、平台适配范围及恢复规则见 [导入方案](../docs/phase3/content-import-plan-20261027.md)。主服务只使用服务端供应商配置和受保护的Cookie文件；公众号视频浏览器采集为独立进程，部署门禁见 [Capture Worker](contentcapture/README.md)。不要把配置已填、单元测试或临时媒体地址当作已导入/已发布/生产验收完成。
 
 三期媒体可通过 `CONTENT_MEDIA_STORAGE=cos` 选用私有COS，Bucket/Region默认复用既有服务端COS配置，或用 `CONTENT_MEDIA_COS_BUCKET`、`CONTENT_MEDIA_COS_REGION` 显式指定；`CONTENT_MEDIA_COS_PREFIX` 默认 jd-content-private。图片/视频先校验并以私有ACL保存，再验证匿名读取被拒绝；客户端继续走原授权媒体接口，不得到COS公开直链。文件系统模式继续使用原本地文件；COS模式只读取私有COS，切换前应完成既有素材受检转存。支持JPEG、PNG、GIF、WebP和MP4；Range读取采用有界流，并发与来源限速独立于浏览事件写入。
+
+工作台文档使用腾讯云数据万象把 PDF、DOCX、PPTX 按需转成 JPEG。部署前须在对应 COS 桶开通计费的文档处理能力，服务端身份须能读原件、写私有缓存。采用 `CONTENT_MEDIA_STORAGE=cos` 时，后端直接读取原件。原件在本地文件系统时，可显式设置 `CONTENT_DOCUMENT_PREVIEW_STAGE_LOCAL=true` 并配置同一组服务端 COS 参数；首次授权预览会把原件暂存到私有前缀的 `document-preview/` 子目录。该选项默认为 false。若要限制历史暂存及预览图保留时间，可为该子目录设置存储桶生命周期；过期后按需重建。配置完成前，用户仍可在预览失败提示下查看原文件。[接口及权限](../docs/api/workbench-document-preview.md)
 # 内容创作呈现契约
 
 `article_v2` 正文继续使用 `schema: 1`、有序 `blocks`，支持可选字段 `presentation: article | gallery | video`。

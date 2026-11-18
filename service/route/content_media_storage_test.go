@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"service/config"
 	"service/contentimport"
 	"service/contentstorage"
 	"service/tracking"
@@ -464,5 +465,31 @@ func TestWorkbenchMediaOwnerSelectionNeverWidensGrantedScope(t *testing.T) {
 	denied := workbenchRequest(t, router, http.MethodGet, "/workbench/media?owner=foreign-owner", nil)
 	if denied.Code != 403 {
 		t.Fatalf("foreign owner: %d %s", denied.Code, denied.Body.String())
+	}
+}
+
+func TestDocumentPreviewStorageMatchesExistingMediaMode(t *testing.T) {
+	cfg := &config.Config{COS: config.COSConfig{Bucket: "example-12345678", Region: "ap-chongqing", SecretID: "fixture", SecretKey: "fixture"}}
+	for _, tc := range []struct {
+		mode, stage          string
+		preview, originalCOS bool
+	}{
+		{"cos", "false", true, true},
+		{"filesystem", "false", false, false},
+		{"filesystem", "true", true, false},
+		{"unrecognized", "true", false, false},
+	} {
+		t.Run(tc.mode+tc.stage, func(t *testing.T) {
+			t.Setenv("CONTENT_MEDIA_STORAGE", tc.mode)
+			t.Setenv("CONTENT_DOCUMENT_PREVIEW_STAGE_LOCAL", tc.stage)
+			t.Setenv("CONTENT_MEDIA_COS_BUCKET", "")
+			t.Setenv("CONTENT_MEDIA_COS_REGION", "")
+			t.Setenv("CONTENT_MEDIA_COS_PREFIX", "")
+			svc := tracking.New(nil, tracking.Config{Tenant: "test"})
+			configureContentMedia(svc, cfg)
+			if (svc.MediaObjects != nil) != tc.originalCOS || (svc.DocumentPreview != nil) != tc.preview {
+				t.Fatal("unexpected original or preview store")
+			}
+		})
 	}
 }
