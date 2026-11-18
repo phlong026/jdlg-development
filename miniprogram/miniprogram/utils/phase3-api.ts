@@ -35,10 +35,10 @@ function responseError(response, fallback) {
   return Object.assign(new Error(data.msg || fallback), { statusCode: response && response.statusCode || 0, code: data.code });
 }
 
-function request(path, method = 'GET', body = {}, query = {}) {
+function request(path, method = 'GET', body = {}, query = {}, timeout = 10000) {
   const fullPath = path + queryString(query);
   return new Promise((resolve, reject) => wx.request({
-    url: ORIGIN + fullPath, method, data: body, header: authHeaders(fullPath, body), timeout: 10000,
+    url: ORIGIN + fullPath, method, data: body, header: authHeaders(fullPath, body), timeout,
     success(response) {
       const data = response.data || {};
       if (response.statusCode >= 200 && response.statusCode < 300 && data.code === 0) resolve(data.data || {});
@@ -62,6 +62,7 @@ async function workbenchContext() {
 }
 function listContents(query) { return request(WORKBENCH + '/contents', 'GET', {}, query); }
 function getContent(id) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id)); }
+function getDocumentPreview(id) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/document-preview', 'GET', {}, {}, 60000); }
 function listWorkbenchMedia(query) { return request(WORKBENCH + '/media', 'GET', {}, query); }
 function saveContent(draft, id) { return request(WORKBENCH + '/contents' + (id ? '/' + encodeURIComponent(id) : ''), id ? 'PATCH' : 'POST', draft); }
 function deleteCreatedContent(id, revision) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/delete', 'POST', { expected_revision: Number(revision) }); }
@@ -188,6 +189,18 @@ function downloadWorkbenchMedia(id) {
   }));
 }
 
+function downloadDocumentPreviewPage(id, page) {
+  const path = WORKBENCH + '/contents/' + encodeURIComponent(id) + '/document-preview/pages/' + Number(page);
+  return new Promise((resolve, reject) => wx.downloadFile({
+    url: ORIGIN + path, header: authHeaders(path, {}), timeout: 60000,
+    success(response) {
+      if (response.statusCode >= 200 && response.statusCode < 300 && response.tempFilePath) resolve(response.tempFilePath);
+      else reject(responseError(response, '文档预览页加载失败'));
+    },
+    fail() { reject(new Error('文档预览页加载失败，请检查网络后重试')); },
+  }));
+}
+
 function uploadWorkbenchMedia(filePath, kind, owner, rights, originalName) {
   const path = WORKBENCH + '/media';
   return new Promise((resolve, reject) => wx.uploadFile({
@@ -234,10 +247,10 @@ async function writingPrompts() {
 }
 
 module.exports = {
-  downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, listWorkbenchMedia,
+  downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, getDocumentPreview, listWorkbenchMedia,
   saveContent, deleteCreatedContent, deleteContentDraft, previewContent, publishContent, revokeContent, mySharesContext, listMyShares, listMyVisitors, listMyVisits, listMyVisitorEntries, convertMyVisitorToLead, listMyContentStats, listMyShareVisits,
   importCapabilities, listImports, submitImport, getImport, retryImport,
-  downloadWorkbenchMedia, uploadWorkbenchMedia, mutationKey,
+  downloadWorkbenchMedia, downloadDocumentPreviewPage, uploadWorkbenchMedia, mutationKey,
   getProjectNoteHistory, getSharedProjectNoteHistory, getProjectNoteFeedback, getProjectNote, listProjectNoteProjects, createProjectNoteProject, updateProjectNoteProject, getProjectNoteProject,
   createProjectInvitation, listProjectInvitations, revokeProjectInvitation, getProjectInvitation, applyProjectInvitation, listProjectJoinRequests, approveProjectJoinRequest,
   revokeProjectNoteMember,

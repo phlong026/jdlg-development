@@ -771,6 +771,9 @@ test('reopened document metadata stays read-only and downloads only after explic
   assert.equal(page.data.documentAsset.media_id, 'document-asset-0001');
   assert.equal(page.data.media.length, 0, '文档不应混入图片/视频正文素材库');
   assert.equal(downloads.length, 0, '重开只加载元数据，不应自动下载原文件');
+  const wxml = fs.readFileSync(path.join(root, 'pages/contentedit/contentedit.wxml'), 'utf8');
+  assert.match(wxml, /bindtap="previewDocument"/);
+  assert.match(wxml, /预览正文/);
   await page.openDocument();
   assert.deepEqual(downloads, ['document-asset-0001']);
   assert.equal(opened, '/tmp/reopened.pdf');

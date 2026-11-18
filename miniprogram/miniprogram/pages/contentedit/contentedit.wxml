@@ -13,7 +13,7 @@
    <view wx:if="{{error}}" class="error">{{error}}</view><view wx:if="{{notice && !((presentation === 'gallery' || presentation === 'video') && notice === '有未保存修改')}}" class="notice">{{notice}}</view>
    <view wx:if="{{!preview && !deleted && presentation !== 'gallery' && presentation !== 'video' && status === 'published' && version > 0}}" class="published-card"><text>已发布 · 第{{version}}版</text><button class="primary compact" bindtap="openPublished">分享</button></view>
    <block wx:if="{{deleted}}"><view class="state"><text>草稿已删除，原素材保留</text><button class="secondary compact" bindtap="backToWorkbench">返回内容创作</button></view></block>
-   <block wx:elif="{{documentReadOnly}}"><view class="panel document-panel"><text class="section-title">{{title}}</text><text class="muted">{{documentAsset.title || '文档资料'}} · 仅授权可见</text><button class="primary" bindtap="openDocument" loading="{{busy}}" disabled="{{busy || !documentAsset}}">打开文档</button></view></block>
+   <block wx:elif="{{documentReadOnly}}"><view class="panel document-panel"><text class="section-title">{{title}}</text><text class="muted">{{documentAsset.title || '文档资料'}} · 仅授权可见</text><button class="primary" bindtap="previewDocument" disabled="{{busy || !documentAsset}}">预览正文</button><button class="secondary" bindtap="openDocument" loading="{{busy}}" disabled="{{busy || !documentAsset}}">查看原文件</button></view></block>
    <block wx:elif="{{legacyReadOnly}}">
     <view class="notice">此内容需在管理后台编辑</view>
     <view class="panel legacy-panel"><text class="section-title">{{title}}</text><rich-text wx:if="{{body_format === 'rich_text'}}" nodes="{{legacyBody}}" /><text wx:else user-select="true">{{legacyBody}}</text></view>

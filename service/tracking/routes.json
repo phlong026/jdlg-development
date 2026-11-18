@@ -385,6 +385,12 @@
     "Public": false,
     "Audience": "neutral"
   },
+  "pages/documentpreview/documentpreview": {
+    "Title": "pages/documentpreview/documentpreview",
+    "Type": "excluded",
+    "Public": false,
+    "Audience": "neutral"
+  },
   "pages/contentedit/contentedit": {
     "Title": "pages/contentedit/contentedit",
     "Type": "excluded",

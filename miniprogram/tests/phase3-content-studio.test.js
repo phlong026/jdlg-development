@@ -8,7 +8,7 @@ const source = path.join(__dirname, '../miniprogram/pages/contentworkbench/conte
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 test('content pages explicitly register their custom navigation component', () => {
-  for (const name of ['contentworkbench', 'contentedit', 'contentwriting', 'contentreader', 'nativereferences', 'sharevisits', 'visitdetail']) {
+  for (const name of ['contentworkbench', 'contentedit', 'contentwriting', 'contentreader', 'documentpreview', 'nativereferences', 'sharevisits', 'visitdetail']) {
     const config = JSON.parse(fs.readFileSync(path.join(__dirname, '../miniprogram/pages', name, name + '.json'), 'utf8'));
     assert.equal(config.usingComponents && config.usingComponents['navigation-bar'], '/components/navigation-bar/navigation-bar');
   }
@@ -379,6 +379,17 @@ test('published rows open their immutable reader while drafts continue in the ed
     '/pages/contentreader/contentreader?content_id=video-a&content_version=3',
     '/pages/contentedit/contentedit?id=article-a',
   ]);
+});
+
+test('document rows open the private inline preview and label the action truthfully', async () => {
+  const harness = runtime();
+  harness.page.onShow(); await tick(); await tick();
+  const document = harness.page.data.items.find(item => item.content_id === 'document-a');
+  assert.equal(document.action_label, '预览文档');
+  harness.page.openContent({ currentTarget: { dataset: { id: 'document-a', kind: 'document', status: 'draft', version: 0 } } });
+  assert.equal(harness.navigations.at(-1), '/pages/documentpreview/documentpreview?id=document-a');
+  const template = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/contentworkbench/contentworkbench.wxml'), 'utf8');
+  assert.match(template, /data-kind="\{\{item\.kind\}\}"/);
 });
 
 test('published content keeps editing in its more menu while the row remains the share entry', () => {

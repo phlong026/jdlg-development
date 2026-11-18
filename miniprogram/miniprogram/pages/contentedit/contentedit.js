@@ -1026,6 +1026,10 @@ Page({
       wx.openDocument({ filePath, showMenu: true, success: () => this.setData({ busy: false }), fail: () => this.setData({ busy: false, error: '原文件无法打开，请稍后重试' }) });
     } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '原文件下载失败' }); }
   },
+  previewDocument() {
+    if (!this.data.documentReadOnly || !this.data.id) return;
+    wx.navigateTo({ url: '/pages/documentpreview/documentpreview?id=' + encodeURIComponent(this.data.id) });
+  },
   async uploadMediaBatch(files, pickedType) {
     if (!files || !files.length || this.data.busy) return;
     const includesVideo = String(pickedType || '') === 'video' || files.some(file => file.fileType === 'video') || this.data.presentation === 'video';
