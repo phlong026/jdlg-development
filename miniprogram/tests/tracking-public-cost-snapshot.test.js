@@ -89,6 +89,7 @@ test('invalid, foreign and expired links never use local private data or acquire
     assert.equal(h.entries().length,0);assert.equal(h.shares().length,0);assert.ok(h.page.data.error);h.close();
   }
   const h=runtime();await h.mount({report_id:'private-task-id'});
+  assert.equal(h.page.data.reportId, '');
   assert.equal(h.requests.filter(r=>r.path.includes('/ai/cost/shares/')).length,0);
   assert.equal(h.entries().length,0);h.close();
 });

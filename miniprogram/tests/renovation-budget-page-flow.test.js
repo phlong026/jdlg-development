@@ -97,6 +97,29 @@ test('renovation form keeps price fields blank until the user supplies them', ()
   assert.equal(page.data.regionOptions[1][page.data.regionIndex[1]], '泉州');
 });
 
+test('homepage renovation handoff prefills the editable region and area without requiring a saved report', () => {
+  let historyReads = 0;
+  const { page } = loadPage('index', { reportHelpers: {
+    readBuildingPrefill() { historyReads += 1; return null; },
+  } });
+  page.onLoad({ source: 'home_quick_estimate', province: '浙江', city: '杭州', area: '128.5' });
+  assert.equal(historyReads, 0);
+  assert.equal(page.data.province, '浙江');
+  assert.equal(page.data.city, '杭州');
+  assert.equal(page.data.area, '128.5');
+  assert.equal(page.data.floors[0].area, 128.5);
+});
+
+test('首页 URL 中编码的省市名和装修面积一同带入', () => {
+  const { page } = loadPage('index');
+  page.onLoad({ source: 'home_quick_estimate', province: encodeURIComponent('广东'), city: encodeURIComponent('深圳'), area: '500' });
+  assert.equal(page.data.province, '广东');
+  assert.equal(page.data.city, '深圳');
+  assert.equal(page.data.regionOptions[1][page.data.regionIndex[1]], '深圳');
+  assert.equal(page.data.area, '500');
+  assert.equal(page.data.floors[0].area, 500);
+});
+
 test('blank optional width and depth are recorded as null and do not block generation', async () => {
   const { page, writes } = loadPage('index');
   Object.assign(page.data, { area: '100', width: '', depth: '', floorCount: '1', height: '3' });

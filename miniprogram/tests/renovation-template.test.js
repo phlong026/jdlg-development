@@ -18,9 +18,40 @@ function render(file, data) {
 function text(tree) { return typeof tree === 'string' ? tree : (tree?.children || []).map(text).join('\n'); }
 
 test('native WXML compilation accepts the complete renovation pages and shared components', options, () => {
-  for (const file of ['pages/renovationbudget/index', 'pages/renovationbudget/result', 'pages/aicost/aicost', 'pages/aicostshare/aicostshare', 'components/quote-type-switch/index', 'components/renovation-measurement-editor/index']) {
+  for (const file of ['pages/renovationbudget/index', 'pages/renovationbudget/result', 'pages/aicost/aicost', 'pages/aicostshare/aicostshare', 'components/quote-type-switch/index', 'components/renovation-report/index', 'components/renovation-measurement-editor/index']) {
     execFileSync(compiler, [`miniprogram/${file}.wxml`], { cwd: root, stdio: 'pipe' });
   }
+});
+
+test('装修报价表单直接从新旧房状态开始', () => {
+  const file = path.join(root, 'miniprogram/pages/renovationbudget/index');
+  const markup = fs.readFileSync(file + '.wxml', 'utf8');
+  assert.match(markup, /<navigation-bar title="装修报价"/);
+  assert.doesNotMatch(markup, /房屋信息|quote-type-switch/);
+  assert.match(markup, /class="sheet">\s*<text class="field-label">房屋状态<\/text>/);
+  for (const [kind, label] of [['new', '新房'], ['old', '旧房改造']]) {
+    assert.ok(markup.includes('data-value="' + kind + '" bindtap="onHouseTypeTap"'));
+    assert.ok(markup.includes('<text>' + label + '</text>'));
+  }
+});
+
+test('renovation surfaces use accessible mini icons instead of text glyph controls', () => {
+  const files = [
+    'miniprogram/pages/renovationbudget/index.wxml',
+    'miniprogram/pages/renovationbudget/result.wxml',
+    'miniprogram/components/renovation-report/index.wxml',
+    'miniprogram/components/renovation-measurement-editor/index.wxml',
+  ];
+  const source = files.map(file => fs.readFileSync(path.join(root, file), 'utf8')).join('\n');
+  for (const glyph of ['>\u2713<', '>\u00d7<', '>\u203a<', '>\u2212<', '>+<', '\u21e7 \u5206\u4eab\u62a5\u544a', "'\u2303'", "'\u2304'"]) {
+    assert.equal(source.includes(glyph), false, `legacy glyph remains: ${glyph}`);
+  }
+  for (const icon of ['check', 'close', 'chevron-right', 'chevron-down', 'plus', 'minus', 'share-up']) {
+    assert.match(source, new RegExp(`name=["']${icon}["']`), `missing ${icon} icon`);
+  }
+  assert.match(source, /aria-label="\u5173\u95ed/);
+  assert.match(source, /aria-label="\u51cf\u5c11/);
+  assert.match(source, /aria-label="\u589e\u52a0/);
 });
 
 test('compiled report displays numeric totals, hides edit controls in public mode, and opens actual item details', options, () => {

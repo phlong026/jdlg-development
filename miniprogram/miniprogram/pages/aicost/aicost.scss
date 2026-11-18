@@ -117,6 +117,13 @@
   padding: 16rpx 20rpx;
 }
 
+.select-chevron {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  margin-left: 12rpx;
+}
+
 .form-input-group {
   height: 88rpx;
   gap: 8rpx;
@@ -183,16 +190,4 @@
   background: linear-gradient(135deg, #c8a679 0%, #a9855b 100%);
   color: #fffaf0;
   box-shadow: 0 10rpx 22rpx rgba(113, 80, 63, 0.18);
-}
-
-.form-select::after {
-  content: '';
-  width: 14rpx;
-  height: 14rpx;
-  margin-left: 12rpx;
-  margin-right: 4rpx;
-  flex-shrink: 0;
-  border-right: 2rpx solid #a9855b;
-  border-bottom: 2rpx solid #a9855b;
-  transform: translateY(-4rpx) rotate(45deg);
 }

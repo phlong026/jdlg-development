@@ -15,15 +15,15 @@
     <view class="info-title">房屋信息</view>
     <view class="info-grid"><view class="info-item {{item.fullWidth ? 'full' : ''}}" wx:for="{{basicInfo}}" wx:key="label"><text>{{item.label}}</text><text>{{item.value}}</text></view></view>
   </view>
-  <scroll-view class="space-tabs" wx:if="{{!detailsExpanded}}" scroll-x enhanced show-scrollbar="{{false}}"><view wx:for="{{viewSpaces}}" wx:key="id" class="space-tab {{activeSpace === index ? 'selected' : ''}}" data-index="{{index}}" bindtap="selectSpace">{{item.name}}</view></scroll-view>
+  <scroll-view class="space-tabs" wx:if="{{!detailsExpanded}}" scroll-x enhanced show-scrollbar="{{false}}" role="tablist"><view wx:for="{{viewSpaces}}" wx:key="id" class="space-tab {{activeSpace === index ? 'selected' : ''}}" data-index="{{index}}" bindtap="selectSpace" role="tab" aria-selected="{{activeSpace === index}}">{{item.name}}</view></scroll-view>
   <view class="space-card" wx:if="{{viewSpaces.length}}">
     <view class="space-head"><text>{{viewSpaces[activeSpace].name}} · {{viewSpaces[activeSpace].count}}间</text><text>小计 {{viewSpaces[activeSpace].amountText}}</text></view>
     <view class="group" wx:for="{{viewSpaces[activeSpace].groups}}" wx:key="id" wx:for-item="group" wx:for-index="groupIndex">
-      <view class="group-head" data-index="{{groupIndex}}" bindtap="toggleGroup"><text>{{group.name}}</text><view><text>{{group.amountText}}</text><text class="chevron">{{group.expanded ? '⌃' : '⌄'}}</text></view></view>
+      <view class="group-head" data-index="{{groupIndex}}" bindtap="toggleGroup" role="button" aria-label="{{group.expanded ? '收起' : '展开'}}{{group.name}}" aria-expanded="{{group.expanded}}"><text>{{group.name}}</text><view><text>{{group.amountText}}</text><mini-icon class="group-chevron {{group.expanded ? 'expanded' : ''}}" name="chevron-down" size="30rpx" color="#a06e29" aria-hidden="true" /></view></view>
       <view class="items" wx:if="{{group.expanded}}">
         <view class="table-head"><text>项目</text><text>工程量</text><text>单价(元)</text><text>金额(元)</text></view>
-        <view class="item {{entry.included ? '' : 'excluded'}}" wx:for="{{group.items}}" wx:key="id" wx:for-item="entry" data-item="{{entry}}" bindtap="onItemTap">
-          <view class="item-name"><text class="check">{{entry.included ? '✓' : ''}}</text><text>{{entry.name}}</text></view><text>{{entry.quantityText}}</text><text>{{entry.unitPriceText}}</text><text>{{entry.amountText}}</text>
+        <view class="item {{entry.included ? '' : 'excluded'}}" wx:for="{{group.items}}" wx:key="id" wx:for-item="entry" data-item="{{entry}}" bindtap="onItemTap" role="{{readonly ? 'row' : 'button'}}" aria-label="{{readonly ? entry.name : '编辑' + entry.name}}">
+          <view class="item-name"><view class="check"><mini-icon wx:if="{{entry.included}}" name="check" size="22rpx" color="#ffffff" aria-hidden="true" /></view><text>{{entry.name}}</text></view><text>{{entry.quantityText}}</text><text>{{entry.unitPriceText}}</text><text>{{entry.amountText}}</text>
         </view>
       </view>
     </view>

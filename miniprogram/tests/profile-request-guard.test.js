@@ -23,6 +23,7 @@ function harness({ token = 'account-token', route = 'pages/index/index', inlineG
   vm.runInNewContext(source, {
     module, exports: module.exports, wx, getCurrentPages: () => [page], console,
     require: name => {
+      if (name === './profile-access') return require('../miniprogram/utils/profile-access');
       assert.equal(name, './parameter');
       return {
         generateRequestParams: (value, body, apiPath, device) => ({ value, body, apiPath, device }),
@@ -209,6 +210,41 @@ test('public designer and inspiration details keep incomplete accounts out of th
     assert.deepEqual(h.guardChecks, [], route);
   }
 });
+
+for (const route of ['pages/aicost/aicost', 'pages/renovationbudget/index']) {
+  test(`background auth responses leave the quote form editable on ${route}`, () => {
+    for (const [token, statusCode] of [['', 401], ['expired-account', 401], ['incomplete-account', 428]]) {
+      const h = harness({ route, token });
+      h.guard.install();
+      const delivered = [];
+      wxCall(h, {
+        url: 'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/entry',
+        method: 'POST', success: response => delivered.push(response),
+      });
+      const response = { statusCode, data: { code: statusCode } };
+      h.calls[0].success(response);
+      assert.deepEqual(h.blocked, []);
+      assert.deepEqual(h.guardChecks, []);
+      assert.deepEqual(h.navigations, []);
+      assert.deepEqual(delivered, [response]);
+      assert.deepEqual(h.removed, statusCode === 401 && token ? ['token', 'userInfo'] : []);
+    }
+  });
+}
+
+for (const route of ['pages/aicostresult/aicostresult', 'pages/renovationbudget/result']) {
+  test(`the private quote report on ${route} retains its account and profile checks`, () => {
+    for (const statusCode of [401, 428]) {
+      const h = harness({ route });
+      h.guard.install();
+      wxCall(h, { url: 'https://api.jiadilingguang.com/api/v1/miniprogram/profile' });
+      h.calls[0].success({ statusCode, data: { code: statusCode } });
+      assert.deepEqual(h.blocked, [route]);
+      assert.deepEqual(h.guardChecks, [route]);
+      assert.equal(h.guardOptions[0]?.accountOnly, statusCode === 401 ? true : undefined);
+    }
+  });
+}
 
 test('the first anonymous tracking entry failure on a public page stays anonymous and never opens login', () => {
   const delivered = [];

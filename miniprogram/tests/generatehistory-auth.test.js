@@ -47,7 +47,8 @@ function harness(extension, expired = false, initialStorage = {}) {
   };
   const guardModule = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/profile-request-guard.js'), 'utf8'), {
-    module: guardModule, exports: guardModule.exports, wx, require: () => auth,
+    module: guardModule, exports: guardModule.exports, wx,
+    require: name => name === './profile-access' ? require('../miniprogram/utils/profile-access') : auth,
     getCurrentPages: () => [{ route: 'pages/generatehistory/generatehistory' }],
   });
   guardModule.exports.install();
