@@ -110,6 +110,16 @@ test('homepage renovation handoff prefills the editable region and area without 
   assert.equal(page.data.floors[0].area, 128.5);
 });
 
+test('首页 URL 中编码的省市名和装修面积一同带入', () => {
+  const { page } = loadPage('index');
+  page.onLoad({ source: 'home_quick_estimate', province: encodeURIComponent('广东'), city: encodeURIComponent('深圳'), area: '500' });
+  assert.equal(page.data.province, '广东');
+  assert.equal(page.data.city, '深圳');
+  assert.equal(page.data.regionOptions[1][page.data.regionIndex[1]], '深圳');
+  assert.equal(page.data.area, '500');
+  assert.equal(page.data.floors[0].area, 500);
+});
+
 test('blank optional width and depth are recorded as null and do not block generation', async () => {
   const { page, writes } = loadPage('index');
   Object.assign(page.data, { area: '100', width: '', depth: '', floorCount: '1', height: '3' });

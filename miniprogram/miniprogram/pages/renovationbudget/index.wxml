@@ -1,9 +1,8 @@
 <block wx:if="{{__profileAccessMounted}}">
 <view class="page">
-  <navigation-bar title="造价测算" background="#e6daca" />
+  <navigation-bar title="装修报价" background="#e6daca" />
   <scroll-view class="page-scroll" scroll-y enhanced show-scrollbar="{{false}}">
     <view class="sheet">
-      <view class="sheet-head"><text>房屋信息</text><quote-type-switch kind="renovation" /></view>
       <text class="field-label">房屋状态</text>
       <view class="segmented two">
         <view class="segment {{houseType === 'new' ? 'selected' : ''}}" data-value="new" bindtap="onHouseTypeTap" role="button" aria-label="选择新房" aria-pressed="{{houseType === 'new'}}"><text>新房</text><mini-icon wx:if="{{houseType === 'new'}}" class="selection-icon" name="check" size="26rpx" aria-hidden="true" /></view>

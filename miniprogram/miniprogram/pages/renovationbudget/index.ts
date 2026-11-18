@@ -15,6 +15,9 @@ const standardOptions = [
 ];
 
 function cities(province) { return cityOptionsMap[province] || cityOptionsMap['福建']; }
+function regionIndexFor(options, value) {
+  return options.findIndex(name => name === value || encodeURIComponent(name) === value);
+}
 function numeric(value) {
   const result = Number(String(value === undefined ? '' : value).trim());
   return Number.isFinite(result) ? result : 0;
@@ -125,12 +128,13 @@ Page({
         ? { province: options.province, city: options.city, area: options.area }
         : readBuildingPrefill();
       if (!prefill) return;
-      const provinceIndex = provinceOptions.indexOf(prefill.province);
-      const availableCities = provinceIndex >= 0 ? cities(prefill.province) : [];
-      const cityIndex = availableCities.indexOf(prefill.city);
+      const provinceIndex = regionIndexFor(provinceOptions, prefill.province);
+      const province = provinceOptions[provinceIndex];
+      const availableCities = province ? cities(province) : [];
+      const cityIndex = regionIndexFor(availableCities, prefill.city);
       const updates = {};
       if (provinceIndex >= 0 && cityIndex >= 0) Object.assign(updates, {
-        province: prefill.province, city: prefill.city, cityOptions: availableCities,
+        province, city: availableCities[cityIndex], cityOptions: availableCities,
         regionOptions: [provinceOptions, availableCities], regionIndex: [provinceIndex, cityIndex],
       });
       if (numeric(prefill.area) > 0) updates.area = String(prefill.area);

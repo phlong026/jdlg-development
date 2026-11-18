@@ -23,6 +23,18 @@ test('native WXML compilation accepts the complete renovation pages and shared c
   }
 });
 
+test('装修报价表单直接从新旧房状态开始', () => {
+  const file = path.join(root, 'miniprogram/pages/renovationbudget/index');
+  const markup = fs.readFileSync(file + '.wxml', 'utf8');
+  assert.match(markup, /<navigation-bar title="装修报价"/);
+  assert.doesNotMatch(markup, /房屋信息|quote-type-switch/);
+  assert.match(markup, /class="sheet">\s*<text class="field-label">房屋状态<\/text>/);
+  for (const [kind, label] of [['new', '新房'], ['old', '旧房改造']]) {
+    assert.ok(markup.includes('data-value="' + kind + '" bindtap="onHouseTypeTap"'));
+    assert.ok(markup.includes('<text>' + label + '</text>'));
+  }
+});
+
 test('renovation surfaces use accessible mini icons instead of text glyph controls', () => {
   const files = [
     'miniprogram/pages/renovationbudget/index.wxml',
