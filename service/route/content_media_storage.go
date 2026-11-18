@@ -41,35 +41,46 @@ func configureContentMedia(svc *tracking.Service, cfg *config.Config) {
 	if region == "" {
 		region = cfg.COS.Region
 	}
-	prefix := os.Getenv("CONTENT_MEDIA_COS_PREFIX")
-	if stageLocal {
-		if prefix == "" {
-			prefix = contentstorage.DefaultPrivatePrefix
-		}
-		prefix += "/document-preview"
+	mediaPrefix, previewPrefix := contentMediaCOSPrefixes()
+	newStore := func(prefix string) (*contentstorage.COSStore, error) {
+		return contentstorage.NewCOSStore(&contentstorage.Config{Enabled: true, Bucket: bucket, Region: region, PrivatePrefix: prefix, SecretID: cfg.COS.SecretID, SecretKey: cfg.COS.SecretKey})
 	}
-	store, err := contentstorage.NewCOSStore(&contentstorage.Config{Enabled: true, Bucket: bucket, Region: region, PrivatePrefix: prefix, SecretID: cfg.COS.SecretID, SecretKey: cfg.COS.SecretKey})
+	if mode == "cos" {
+		mediaStore, mediaErr := newStore(mediaPrefix)
+		if mediaErr != nil {
+			log.Printf("[content-media] error disabled reason=private_cos_configuration error_type=%T", mediaErr)
+			return
+		}
+		svc.MediaObjects = mediaStore
+	}
+	previewStore, err := newStore(previewPrefix)
 	if err != nil {
-		log.Printf("[content-media] error disabled reason=private_cos_configuration error_type=%T", err)
+		log.Printf("[content-media] error disabled reason=document_preview_cos_configuration error_type=%T", err)
 		return
 	}
-	var readOriginal func(context.Context, tracking.Asset) ([]byte, error)
-	if stageLocal {
-		readOriginal = func(ctx context.Context, asset tracking.Asset) ([]byte, error) {
-			if !workbenchMediaConfigured() {
-				return nil, contentstorage.ErrUnavailable
-			}
-			data, found, err := readContentMedia(ctx, svc, asset.ID, contentMediaLimit(asset))
-			if err == nil && !found {
-				return nil, contentstorage.ErrNotFound
-			}
-			return data, err
+	// Preview sources and rendered pages stay in a dedicated subtree so the
+	// cloud converter never needs read access to unrelated private media.
+	readOriginal := func(ctx context.Context, asset tracking.Asset) ([]byte, error) {
+		if stageLocal && !workbenchMediaConfigured() {
+			return nil, contentstorage.ErrUnavailable
 		}
-	} else {
-		svc.MediaObjects = store
+		data, found, readErr := readContentMedia(ctx, svc, asset.ID, contentMediaLimit(asset))
+		if readErr == nil && !found {
+			return nil, contentstorage.ErrNotFound
+		}
+		return data, readErr
 	}
-	svc.DocumentPreview = documentpreview.NewLoader(store, svc.Config.Tenant, readOriginal)
+	svc.DocumentPreview = documentpreview.NewLoader(previewStore, svc.Config.Tenant, readOriginal)
 }
+
+func contentMediaCOSPrefixes() (string, string) {
+	media := os.Getenv("CONTENT_MEDIA_COS_PREFIX")
+	if media == "" {
+		media = contentstorage.DefaultPrivatePrefix
+	}
+	return media, media + "/document-preview"
+}
+
 func contentMediaConfigured(svc *tracking.Service) bool {
 	switch os.Getenv("CONTENT_MEDIA_STORAGE") {
 	case "cos":

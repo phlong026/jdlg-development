@@ -493,3 +493,55 @@ func TestDocumentPreviewStorageMatchesExistingMediaMode(t *testing.T) {
 		})
 	}
 }
+
+func TestDocumentPreviewCOSUsesIsolatedPrivatePrefix(t *testing.T) {
+	for _, tc := range []struct {
+		configured, media, preview string
+	}{
+		{"", contentstorage.DefaultPrivatePrefix, contentstorage.DefaultPrivatePrefix + "/document-preview"},
+		{"private-content", "private-content", "private-content/document-preview"},
+	} {
+		t.Run(tc.configured, func(t *testing.T) {
+			t.Setenv("CONTENT_MEDIA_COS_PREFIX", tc.configured)
+			mediaPrefix, previewPrefix := contentMediaCOSPrefixes()
+			if mediaPrefix != tc.media || previewPrefix != tc.preview {
+				t.Fatalf("prefixes = %q, %q; want %q, %q", mediaPrefix, previewPrefix, tc.media, tc.preview)
+			}
+			mediaStore, err := contentstorage.NewCOSStore(&contentstorage.Config{Enabled: true, Bucket: "example-12345678", Region: "ap-chongqing", PrivatePrefix: mediaPrefix, SecretID: "fixture", SecretKey: "fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			previewStore, err := contentstorage.NewCOSStore(&contentstorage.Config{Enabled: true, Bucket: "example-12345678", Region: "ap-chongqing", PrivatePrefix: previewPrefix, SecretID: "fixture", SecretKey: "fixture"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mediaKey, err := mediaStore.ObjectKey("test", strings.Repeat("m", 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			previewKey, err := previewStore.ObjectKey("test", strings.Repeat("m", 32))
+			if err != nil || previewKey != strings.Replace(mediaKey, mediaPrefix+"/", previewPrefix+"/", 1) {
+				t.Fatalf("media key = %q, preview key = %q, err = %v", mediaKey, previewKey, err)
+			}
+		})
+	}
+}
+
+func TestDocumentPreviewInvalidSubtreeKeepsExistingCOSMedia(t *testing.T) {
+	prefix := strings.Repeat("a", 120)
+	t.Setenv("CONTENT_MEDIA_STORAGE", "cos")
+	t.Setenv("CONTENT_MEDIA_COS_PREFIX", prefix)
+	cfg := &config.Config{COS: config.COSConfig{Bucket: "example-12345678", Region: "ap-chongqing", SecretID: "fixture", SecretKey: "fixture"}}
+	svc := tracking.New(nil, tracking.Config{Tenant: "test"})
+
+	configureContentMedia(svc, cfg)
+
+	store, ok := svc.MediaObjects.(*contentstorage.COSStore)
+	if !ok || svc.DocumentPreview != nil {
+		t.Fatal("invalid preview subtree changed the existing media store")
+	}
+	key, err := store.ObjectKey("test", strings.Repeat("m", 32))
+	if err != nil || !strings.HasPrefix(key, prefix+"/") {
+		t.Fatalf("media key = %q, err = %v", key, err)
+	}
+}
