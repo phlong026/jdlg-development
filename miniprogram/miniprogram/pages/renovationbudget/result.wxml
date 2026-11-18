@@ -2,21 +2,22 @@
 <view class="page">
   <navigation-bar title="报价报告" background="#e6daca" custom-back="{{true}}" bind:back="onReturnModify" />
   <scroll-view class="page-scroll" scroll-y enhanced show-scrollbar="{{false}}">
-    <view class="context-bar" wx:if="{{report}}"><view class="context-info"><text>{{record.input.province}} / {{record.input.city}} · {{record.input.area}}㎡</text><text>{{record.input.houseType === 'new' ? '新房' : '旧房'}}</text><picker mode="selector" range="{{standardOptions}}" range-key="name" value="{{record.input.standard === 'economy' ? 0 : record.input.standard === 'quality' ? 2 : 1}}" disabled="{{saving}}" bindchange="onStandardChange"><text>{{record.input.standard === 'economy' ? '经济型' : record.input.standard === 'quality' ? '品质型' : '标准型'}}⌄</text></picker></view><quote-type-switch kind="renovation" /></view>
-    <view class="measurement-link" wx:if="{{report}}" bindtap="onMeasurementEdit"><view><text>空间尺寸</text><text class="measurement-state">{{measurementBasisText}}</text></view><text>›</text></view>
-    <view class="state-card" wx:if="{{loading}}"><text class="state-title">正在读取报价</text></view>
-    <view class="state-card" wx:elif="{{error}}"><text class="state-title">报价暂时无法打开</text><text class="state-copy">{{error}}</text><view class="state-actions"><button class="secondary" bindtap="onRetry">重试</button><button class="primary" bindtap="onReturnModify">返回修改</button></view></view>
+    <view class="context-bar" wx:if="{{report}}"><view class="context-info"><view class="context-primary"><text>{{record.input.province}} / {{record.input.city}} · {{record.input.area}}㎡</text><text class="context-status">{{record.input.houseType === 'new' ? '新房' : '旧房'}}</text></view><picker class="standard-picker" mode="selector" range="{{standardOptions}}" range-key="name" value="{{record.input.standard === 'economy' ? 0 : record.input.standard === 'quality' ? 2 : 1}}" disabled="{{saving}}" bindchange="onStandardChange"><view><text>{{record.input.standard === 'economy' ? '经济型' : record.input.standard === 'quality' ? '品质型' : '标准型'}}</text><mini-icon name="chevron-down" size="24rpx" color="#7c521f" aria-hidden="true" /></view></picker></view><quote-type-switch kind="renovation" /></view>
+    <view class="measurement-link" wx:if="{{report}}" bindtap="onMeasurementEdit" role="button" aria-label="编辑空间尺寸，{{measurementBasisText}}"><text>空间尺寸</text><mini-icon name="chevron-right" size="30rpx" color="#7c521f" aria-hidden="true" /></view>
+    <view class="state-card" wx:if="{{loading}}" role="status"><text class="state-title">正在读取报价…</text></view>
+    <view class="state-card" wx:elif="{{error}}" role="alert"><text class="state-title">报价暂时无法打开</text><text class="state-copy">{{error}}</text><view class="state-actions"><button class="secondary" bindtap="onRetry">重试</button><button class="primary" bindtap="onReturnModify">返回修改</button></view></view>
     <block wx:elif="{{report}}">
       <renovation-report report="{{report}}" readonly="{{false}}" details-expanded="{{showCostDetails}}" bind:itemedit="onItemEdit" bind:feesedit="onFeesEdit" bind:parametersedit="onParametersEdit" />
       <view class="bottom-actions"><button class="secondary" bindtap="toggleCostDetails">{{showCostDetails ? '收起费用明细' : '查看费用明细'}}</button><button class="primary" bindtap="onContactDesigner">联系设计师</button></view>
-      <button class="share-button" loading="{{sharing}}" disabled="{{sharing}}" bindtap="onShareReport">⇧ 分享报告</button>
+      <button class="share-button" loading="{{sharing}}" disabled="{{sharing}}" bindtap="onShareReport"><mini-icon name="share-up" size="28rpx" color="#553927" aria-hidden="true" /><text>公开分享报告</text></button>
+      <view class="share-notice">公开快照有效 30 天，查看者需登录并完成资料核验。</view>
       <view class="hint">参考估算，以实际方案为准</view>
     </block>
     <view class="bottom-space"></view>
   </scroll-view>
 
   <view class="mask" wx:if="{{itemDrawerVisible}}" bindtap="closeDrawers"><view class="drawer" catchtap="stopPropagation">
-    <view class="drawer-head"><view><text class="drawer-title">{{editingItem.name}}</text></view><text bindtap="closeDrawers">×</text></view>
+    <view class="drawer-head"><view><text class="drawer-title">{{editingItem.name}}</text></view><button class="icon-button" bindtap="closeDrawers" aria-label="关闭工程量编辑"><mini-icon name="close" size="38rpx" color="#7f6d5e" aria-hidden="true" /></button></view>
     <checkbox-group bindchange="onItemIncludedChange"><label class="include-row"><checkbox value="included" checked="{{editingIncluded}}" color="#b98f5c"/><text>计入报价</text></label></checkbox-group>
     <text class="field-label">工程量</text><view class="input-field"><input type="digit" value="{{editingQuantity}}" bindinput="onItemQuantityInput"/><text>{{editingItem.unit}}</text></view>
     <button class="auto-button" wx:if="{{editingHasOverride}}" loading="{{saving}}" bindtap="onRestoreAutoQuantity">恢复自动计算</button>
@@ -25,13 +26,13 @@
   </view></view>
 
   <view class="mask" wx:if="{{feeDrawerVisible}}" bindtap="closeDrawers"><view class="drawer" catchtap="stopPropagation">
-    <view class="drawer-head"><text class="drawer-title">附加费用</text><text bindtap="closeDrawers">×</text></view>
+    <view class="drawer-head"><text class="drawer-title">附加费用</text><button class="icon-button" bindtap="closeDrawers" aria-label="关闭附加费用"><mini-icon name="close" size="38rpx" color="#7f6d5e" aria-hidden="true" /></button></view>
     <checkbox-group bindchange="onFeeChange"><label class="fee-option" wx:for="{{feeRows}}" wx:key="id"><view><checkbox value="{{item.id}}" checked="{{item.included}}" color="#b98f5c"/><text>{{item.name}} {{item.rate}}</text></view><text>{{item.included ? '已计入' : '未计入'}}</text></label></checkbox-group>
     <button class="primary wide" loading="{{saving}}" bindtap="confirmFees">确认</button>
   </view></view>
 
   <view class="mask" wx:if="{{parameterDrawerVisible}}" bindtap="closeDrawers"><view class="drawer" catchtap="stopPropagation">
-    <view class="drawer-head"><text class="drawer-title">调整房屋参数</text><text bindtap="closeDrawers">×</text></view>
+    <view class="drawer-head"><text class="drawer-title">调整房屋参数</text><button class="icon-button" bindtap="closeDrawers" aria-label="关闭房屋参数"><mini-icon name="close" size="38rpx" color="#7f6d5e" aria-hidden="true" /></button></view>
     <view class="parameter-grid"><view wx:for="{{parameterFields}}" wx:key="field"><text class="field-label">{{item.label}}</text><view class="input-field {{item.field === 'area' && record.input.measurement && record.input.measurement.mode === 'measured' ? 'readonly' : ''}}"><input type="digit" value="{{parameterDraft[item.field]}}" disabled="{{item.field === 'area' && record.input.measurement && record.input.measurement.mode === 'measured'}}" data-field="{{item.field}}" bindinput="onParameterInput"/><text>{{item.unit}}</text></view></view></view>
     <view class="drawer-actions"><button class="secondary" bindtap="closeDrawers">取消</button><button class="primary" loading="{{saving}}" bindtap="confirmParameters">重新测算</button></view>
   </view></view>

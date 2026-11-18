@@ -120,7 +120,9 @@ Page({
       catch (error) { console.error('恢复装修报价失败:', error); wx.showToast({ title: '报价恢复失败，请重新填写', icon: 'none' }); }
     }
     try {
-      const prefill = readBuildingPrefill();
+      const prefill = options.source === 'home_quick_estimate'
+        ? { province: options.province, city: options.city, area: options.area }
+        : readBuildingPrefill();
       if (!prefill) return;
       const provinceIndex = provinceOptions.indexOf(prefill.province);
       const availableCities = provinceIndex >= 0 ? cities(prefill.province) : [];

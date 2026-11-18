@@ -8,6 +8,10 @@ const ts = require('./report-runtime')('typescript');
 const pagePath = path.join(__dirname, '../miniprogram/pages/aicostresult/aicostresult.ts');
 const shareCardPath = path.join(__dirname, '../miniprogram/utils/costEstimateShareImage.ts');
 const reportTemplatePath = path.join(__dirname, '../miniprogram/pages/aicostresult/aicostresult.wxml');
+const formTemplatePath = path.join(__dirname, '../miniprogram/pages/aicost/aicost.wxml');
+const formStylePath = path.join(__dirname, '../miniprogram/pages/aicost/aicost.scss');
+const publicTemplatePath = path.join(__dirname, '../miniprogram/pages/aicostshare/aicostshare.wxml');
+const publicStylePath = path.join(__dirname, '../miniprogram/pages/aicostshare/aicostshare.scss');
 
 function createHarness(cachedResult, userID = 17) {
   let definition;
@@ -116,9 +120,30 @@ test('report loads the complete version 4 estimate snapshot', () => {
 
 test('report explains explicit public snapshot creation and keeps the estimate disclaimer', () => {
   const source = fs.readFileSync(reportTemplatePath, 'utf8');
-  assert.match(source, /仅在你点击后公开这份固定快照/);
+  assert.match(source, /公开后生成固定快照/);
+  assert.match(source, /需登录并完成资料核验/);
   assert.match(source, /bindtap="onPrepareShareReport"/);
   assert.match(source, /以上为快速估算结果，最终价格需结合图纸、现场情况和施工范围确认/);
+});
+
+test('building estimate UI uses shared icons and state-specific public actions', () => {
+  const form = fs.readFileSync(formTemplatePath, 'utf8');
+  const formStyle = fs.readFileSync(formStylePath, 'utf8');
+  const report = fs.readFileSync(reportTemplatePath, 'utf8');
+  const publicReport = fs.readFileSync(publicTemplatePath, 'utf8');
+  const publicStyle = fs.readFileSync(publicStylePath, 'utf8');
+
+  assert.match(form, /<mini-icon[^>]+name="chevron-down"[^>]+aria-hidden="true"/);
+  assert.doesNotMatch(formStyle, /\.form-select::after/);
+  assert.match(report, /class="[^"]*share-card[^"]*"/);
+  assert.match(report, /name="share-up"[^>]+aria-hidden="true"/);
+  assert.doesNotMatch(report, /一户一档，可由设计师进一步深化方案/);
+  assert.match(publicReport, /wx:if="\{\{loading\}\}"/);
+  assert.match(publicReport, /wx:elif="\{\{error\}\}"/);
+  assert.match(publicReport, /wx:elif="\{\{result\}\}"/);
+  assert.equal((publicReport.match(/bindtap="startOwnEstimate"/g) || []).length, 2);
+  assert.match(publicReport, /wx:if="\{\{reportId\}\}"[^>]*bindtap="retry"/);
+  assert.match(publicStyle, /env\(safe-area-inset-bottom\)/);
 });
 
 test('report publishes only after explicit action and opens a separate public snapshot', async () => {

@@ -37,12 +37,16 @@ for (const value of ['0', '-1', 'Infinity', 'abc']) {
 selected.onQuickAreaInput({ detail: { value: '320' } });
 selected.onQuickEstimate();
 assert.equal(route, '/pages/aicost/aicost?source=home_quick_estimate&projectType=rural_villa&province=%E7%A6%8F%E5%BB%BA&city=%E6%B3%89%E5%B7%9E&buildingArea=320');
-selected.onQuickProjectChange({ currentTarget: { dataset: { type: 'urban_renewal' } } });
-assert.equal(selected.data.quickProjectType, 'urban_renewal');
+selected.onQuickProjectChange({ currentTarget: { dataset: { type: 'renovation' } } });
+assert.equal(selected.data.quickProjectType, 'renovation');
+selected.onQuickAreaInput({ detail: { value: '0' } });
 selected.onQuickEstimate();
-assert.match(route, /projectType=urban_renewal/);
+assert.equal(toast, '请输入有效的装修面积');
+selected.onQuickAreaInput({ detail: { value: '320' } });
+selected.onQuickEstimate();
+assert.equal(route, '/pages/renovationbudget/index?source=home_quick_estimate&province=%E7%A6%8F%E5%BB%BA&city=%E6%B3%89%E5%B7%9E&area=320');
 selected.onQuickProjectChange({ currentTarget: { dataset: { type: 'unknown' } } });
-assert.equal(selected.data.quickProjectType, 'urban_renewal');
+assert.equal(selected.data.quickProjectType, 'renovation');
 selected.onOpenPage({ currentTarget: { dataset: { url: '/pages/template/template' } } });
 assert.equal(api, 'switchTab');
 selected.onOpenPage({ currentTarget: { dataset: { url: '/pages/aitools/aitools' } } });
@@ -54,6 +58,19 @@ for (const name of ['乡村别墅', '城市更新', '造价测算', '综合设�
 assert.match(markup, /bindchange="onQuickRegionChange"/);
 assert.match(markup, /bindinput="onQuickAreaInput"/);
 assert.match(markup, /bindtap="onQuickEstimate"/);
+assert.match(markup, /<mini-icon[^>]+name="chevron-down"[^>]+aria-hidden="true"/);
+const estimator = markup.slice(markup.indexOf('<view class="cost-estimator"'), markup.indexOf('<nickname-guard'));
+assert.doesNotMatch(estimator, /[›×]/u);
+assert.doesNotMatch(estimator, /10秒估算|立即估算|点击按钮视为同意/);
+assert.match(estimator, /继续即同意[\s\S]*《隐私协议》/);
+assert.doesNotMatch(markup, /[🔔›✕✎×💬☎🤖]/u);
+for (const name of ['notification', 'chevron-right', 'close', 'edit', 'comment', 'call']) {
+  assert.match(markup, new RegExp(`<mini-icon[^>]+name="${name}"[^>]+aria-hidden="true"`));
+}
+assert.match(markup, /class="supplier-ai-image"[^>]+src="\{\{homeAssets\.customerService\}\}"[^>]+aria-hidden="true"/);
+for (const label of ['关闭功能介绍', '关闭联系服务商', '在线客服', '电话咨询', '智能客服', '关闭企业微信二维码']) {
+  assert.match(markup, new RegExp(`aria-label="${label}"`));
+}
 assert.doesNotMatch(markup, /home-art\.png|project-rural\.png|project-urban\.png/);
 for (const name of ['costStats', 'ruralVilla', 'urbanBuilding', 'location', 'ruler', 'estimateButton']) {
   assert.match(markup, new RegExp(`src="\\{\\{homeAssets\\.${name}\\}\\}"`));
