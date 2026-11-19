@@ -88,7 +88,7 @@
 }
 
 .designer-panel-card {
-  width: 694rpx;
+  width: 706rpx;
   border-radius: 30rpx;
   overflow: hidden;
   background: rgba(252, 249, 244, 0.98);
@@ -135,7 +135,10 @@
   transform: translateX(-50%);
 }
 
-.designer-panel-shell,
+.designer-panel-shell {
+  padding: 14rpx 0;
+}
+
 .designer-service-card,
 .designer-review-card {
   padding: 24rpx;
@@ -154,11 +157,11 @@
   display: block;
   width: 100%;
   height: auto;
-  aspect-ratio: 16 / 9;
   background: #e9dfd2;
 }
 
 .designer-work-image-empty {
+  height: 260rpx;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -167,7 +170,7 @@
 }
 
 .designer-work-body {
-  padding: 20rpx;
+  padding: 14rpx;
 }
 
 .designer-work-title {
@@ -438,15 +441,18 @@
   gap: 18rpx;
 }
 
-.designer-works-single {
+.designer-works-waterfall {
   display: flex;
-  flex-direction: column;
-  gap: 18rpx;
-  width: 100%;
+  align-items: flex-start;
+  gap: 12rpx;
 }
 
-.designer-works-single .designer-work-card {
-  width: 100%;
+.designer-work-column {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  gap: 14rpx;
 }
 
 .designer-service-edit {

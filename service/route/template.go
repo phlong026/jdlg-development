@@ -444,6 +444,33 @@ func publicTemplateMediaFields(template *model.Template) (thumbnail, previewURL,
 	return templateMediaFields(template, !template.IsFree && template.Price > 0)
 }
 
+// Older clients and homepage-only work previews still use image for the detail image.
+func designerWorkImages(template *model.Template) (thumbnail, detail string) {
+	thumbnail, detail, _ = publicTemplateMediaFields(template)
+	if detail == "" {
+		detail = thumbnail
+	}
+	if detail == "" && (template.IsFree || template.Price <= 0) {
+		detail = normalizeCosImageURL(firstTemplateOriginalImageURL(template))
+	}
+	if publicTemplateDerivedImageURL(thumbnail, "list_thumb") != "" {
+		return thumbnail, detail
+	}
+	// A legacy cover may be full resolution. Resize an already-public COS URL
+	// on demand; never expose an unapproved paid original or change a signed URL.
+	source := thumbnail
+	if source == "" {
+		source = detail
+	}
+	parsed, err := neturl.Parse(source)
+	origin, originErr := neturl.Parse(normalizeCosImageURL("https://" + cosRawHost + "/"))
+	if err == nil && originErr == nil && parsed.Scheme == "https" && strings.EqualFold(parsed.Host, origin.Host) && parsed.User == nil && parsed.RawQuery == "" && !parsed.ForceQuery && parsed.Fragment == "" {
+		parsed.RawQuery = "imageView2/2/w/480/format/jpg/q/74"
+		return parsed.String(), detail
+	}
+	return thumbnail, detail
+}
+
 func featuredTemplateResponse(template *model.Template, creatorInfo *gin.H) gin.H {
 	thumbnail, previewURL, _ := publicTemplateMediaFields(template)
 	return gin.H{

@@ -121,26 +121,28 @@
         </view>
 
         <view class="designer-panel-shell" wx:if="{{currentTopTab === 'works'}}">
-          <view class="designer-works-single" wx:if="{{visibleWorks.length}}">
-              <view class="designer-work-card" wx:for="{{visibleWorks}}" wx:for-item="item" wx:key="id" bindtap="onWorkTap" data-id="{{item.id}}" data-publish-scope="{{item.publishScope}}" data-image="{{item.image}}">
-                <image wx:if="{{item.image}}" class="designer-work-image" src="{{item.image}}" mode="aspectFill" lazy-load />
+          <view class="designer-works-waterfall" wx:if="{{workColumns[0].works.length}}">
+            <view class="designer-work-column" wx:for="{{workColumns}}" wx:for-item="column" wx:for-index="col" wx:key="side">
+              <view class="designer-work-card" wx:for="{{column.works}}" wx:for-item="work" wx:key="id" bindtap="onWorkTap" data-id="{{work.id}}" data-publish-scope="{{work.publishScope}}" data-image="{{work.image}}">
+                <image wx:if="{{work.thumbnail}}" class="designer-work-image" src="{{work.thumbnail}}" mode="widthFix" style="height: {{work.mediaHeight || 347}}rpx" lazy-load bindload="onWorkImageLoad" data-col="{{col}}" data-index="{{index}}" data-id="{{work.id}}" />
                 <view wx:else class="designer-work-image designer-work-image-empty">暂无作品封面</view>
                 <view class="designer-work-body">
-                  <text class="designer-work-title">{{item.title}}</text>
-                  <view class="designer-work-tags" wx:if="{{item.tags.length}}">
-                    <text class="designer-work-tag" wx:for="{{item.tags}}" wx:key="*this">{{item}}</text>
+                  <text class="designer-work-title">{{work.title}}</text>
+                  <view class="designer-work-tags" wx:if="{{work.tags.length}}">
+                    <text class="designer-work-tag" wx:for="{{work.tags}}" wx:key="*this">{{item}}</text>
                   </view>
                   <view class="designer-work-meta">
-                    <text class="designer-work-meta-text">{{item.viewsText}} 浏览</text>
-                    <text class="designer-work-meta-text">{{item.likesText}} 点赞</text>
+                    <text class="designer-work-meta-text">{{work.viewsText}} 浏览</text>
+                    <text class="designer-work-meta-text">{{work.likesText}} 点赞</text>
                   </view>
                 </view>
               </view>
+            </view>
           </view>
-          <view class="designer-load-more" wx:if="{{worksHasMore}}" bindtap="onLoadMoreWorks">
-            <text class="designer-load-more-text">查看更多作品（还可展开 {{allWorks.length - visibleWorkCount}} 个）</text>
+          <view class="designer-load-more" wx:if="{{worksRemaining}}" bindtap="onLoadMoreWorks">
+            <text class="designer-load-more-text">查看更多作品（还可展开 {{worksRemaining}} 个）</text>
           </view>
-          <view class="designer-empty-tip" wx:if="{{!visibleWorks.length}}">该设计师暂时还没有公开作品</view>
+          <view class="designer-empty-tip" wx:if="{{!workColumns[0].works.length}}">该设计师暂时还没有公开作品</view>
         </view>
 
         <view class="designer-service-card" wx:if="{{currentTopTab === 'service'}}">

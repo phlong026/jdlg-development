@@ -1,6 +1,6 @@
 export {};
 
-import { normalizeCosUrl, resolveAssetPath } from '../../utils/asset';
+import { normalizeCosUrl } from '../../utils/asset';
 import {
   DEFAULT_ENTERPRISE_SERVICE_PHONE,
   DEFAULT_ENTERPRISE_WECHAT_QRCODE,
@@ -14,7 +14,7 @@ import { fetchFavoriteStatus, toggleFavorite } from '../../utils/favoriteApi';
 
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const DEFAULT_CONSULT_WECHAT_TIP = '扫码添加企业微信，备注“设计咨询”，即可继续沟通服务内容、合作方式和报价。';
-const DEFAULT_DESIGNER_WORK_IMAGE = resolveAssetPath('/assets/images/home.jpg');
+const WORK_COLUMN_WIDTH_RPX = 347;
 const INITIAL_VISIBLE_WORK_COUNT = 24;
 const WORK_COUNT_STEP = 24;
 
@@ -22,6 +22,8 @@ type DesignerWorkItem = {
   id: number;
   title: string;
   image: string;
+  thumbnail: string;
+  mediaHeight: number;
   publishScope: string;
   tags: string[];
   viewsText: string;
@@ -147,6 +149,7 @@ function buildAvatarManageHint(isSelfHomepage: boolean, expanded: boolean): stri
 }
 
 Page({
+  allWorks: [] as DesignerWorkItem[],
   data: {
     contentReady: false,
     userId: 0,
@@ -207,12 +210,8 @@ Page({
     showProfileOverviewSections: false,
     avatarManageHint: '',
     specialtyTags: [] as string[],
-    allWorks: [] as DesignerWorkItem[],
-    visibleWorks: [] as DesignerWorkItem[],
-    visibleWorkCount: INITIAL_VISIBLE_WORK_COUNT,
-    worksHasMore: false,
-    worksLeft: [] as DesignerWorkItem[],
-    worksRight: [] as DesignerWorkItem[],
+    workColumns: [] as { side: string; works: DesignerWorkItem[] }[],
+    worksRemaining: 0,
     allReviews: [] as DesignerReviewItem[],
     filteredReviews: [] as DesignerReviewItem[],
   },
@@ -253,34 +252,30 @@ Page({
     this.loadFavoriteState();
   },
 
-  splitWorks(works: DesignerWorkItem[]) {
-    const left: DesignerWorkItem[] = [];
-    const right: DesignerWorkItem[] = [];
-    works.forEach((item, index) => {
-      if (index % 2 === 0) {
-        left.push(item);
-      } else {
-        right.push(item);
-      }
-    });
-    return { left, right };
+  showNextWorks(reset = false) {
+    const columns = reset
+      ? [{ side: 'left', works: [] as DesignerWorkItem[] }, { side: 'right', works: [] as DesignerWorkItem[] }]
+      : this.data.workColumns.map(column => ({ ...column, works: column.works.slice() }));
+    const count = columns[0].works.length + columns[1].works.length;
+    const weight = (work: DesignerWorkItem) => (work.mediaHeight || WORK_COLUMN_WIDTH_RPX) + 110 + (work.tags.length ? 46 : 0);
+    const heights = columns.map(column => column.works.reduce((sum, work) => sum + weight(work), 0));
+    const next = this.allWorks.slice(count, count + (reset ? INITIAL_VISIBLE_WORK_COUNT : WORK_COUNT_STEP));
+    for (const work of next) {
+      const side = heights[0] <= heights[1] ? 0 : 1;
+      columns[side].works.push(work);
+      heights[side] += weight(work);
+    }
+    this.setData({ workColumns: columns, worksRemaining: this.allWorks.length - count - next.length });
   },
 
-  syncVisibleWorks(allWorks: DesignerWorkItem[], visibleWorkCount?: number) {
-    const nextVisibleWorkCount = Math.min(
-      Math.max(visibleWorkCount ?? this.data.visibleWorkCount ?? INITIAL_VISIBLE_WORK_COUNT, 0),
-      allWorks.length,
-    );
-    const visibleWorks = allWorks.slice(0, nextVisibleWorkCount);
-    const columns = this.splitWorks(visibleWorks);
-    this.setData({
-      allWorks,
-      visibleWorks,
-      visibleWorkCount: nextVisibleWorkCount,
-      worksHasMore: nextVisibleWorkCount < allWorks.length,
-      worksLeft: columns.left,
-      worksRight: columns.right,
-    });
+  onWorkImageLoad(event: any) {
+    const { col, index, id } = event.currentTarget.dataset;
+    const work = this.data.workColumns[col]?.works[index];
+    const { width, height } = event.detail;
+    if (work && work.id === Number(id) && !work.mediaHeight && width > 0 && height > 0) {
+      // WidthFix has already sized the image. Use that measured height when adding the next page.
+      this.setData({ [`workColumns[${col}].works[${index}].mediaHeight`]: Math.round(WORK_COLUMN_WIDTH_RPX * height / width) || 1 });
+    }
   },
 
   applyReviewFilter(tab?: string) {
@@ -444,7 +439,10 @@ Page({
       const mappedWorks: DesignerWorkItem[] = works.map((item: any) => ({
         id: Number(item?.id) || 0,
         title: String(item?.title || '未命名作品'),
-        image: normalizeImageUrl(String(item?.image || ''), DEFAULT_DESIGNER_WORK_IMAGE),
+        image: normalizeImageUrl(String(item?.image || '')),
+        thumbnail: normalizeImageUrl(String(item?.thumbnail ?? item?.image ?? '')),
+        mediaHeight: item?.image_width > 0 && item?.image_height > 0
+          ? Math.max(1, Math.round(WORK_COLUMN_WIDTH_RPX * item.image_height / item.image_width)) : 0,
         publishScope: String(item?.publish_scope || 'square'),
         tags: Array.isArray(item?.tags) ? item.tags.slice(0, 3).map((tag: any) => String(tag || '')) : [],
         viewsText: formatCompactCount(Number(item?.views) || 0),
@@ -520,17 +518,14 @@ Page({
         ),
         allReviews: mappedReviews,
       });
-      this.syncVisibleWorks(mappedWorks, Math.min(INITIAL_VISIBLE_WORK_COUNT, mappedWorks.length));
+      this.allWorks = mappedWorks;
+      this.showNextWorks(true);
       this.applyReviewFilter(this.data.currentReviewTab);
     } catch (error: any) {
       this.setData({
         loading: false,
-        allWorks: [],
-        visibleWorks: [],
-        visibleWorkCount: INITIAL_VISIBLE_WORK_COUNT,
-        worksHasMore: false,
-        worksLeft: [],
-        worksRight: [],
+        workColumns: [],
+        worksRemaining: 0,
         allReviews: [],
         filteredReviews: [],
       });
@@ -564,11 +559,7 @@ Page({
   },
 
   onLoadMoreWorks() {
-    const allWorks = Array.isArray(this.data.allWorks) ? this.data.allWorks : [];
-    if (!allWorks.length || !this.data.worksHasMore) {
-      return;
-    }
-    this.syncVisibleWorks(allWorks, this.data.visibleWorkCount + WORK_COUNT_STEP);
+    if (this.data.worksRemaining > 0) this.showNextWorks();
   },
 
   onGoToOrderReview() {

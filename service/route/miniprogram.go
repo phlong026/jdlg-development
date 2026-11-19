@@ -1139,15 +1139,14 @@ func buildDesignerCenterPayload(targetUserID int64, userDBModel *model.UserModel
 		if item == nil {
 			continue
 		}
-		thumbnail, previewURL, _ := publicTemplateMediaFields(item)
-		image := strings.TrimSpace(previewURL)
-		if image == "" {
-			image = strings.TrimSpace(thumbnail)
-		}
+		thumbnail, image := designerWorkImages(item)
 		worksOut = append(worksOut, gin.H{
 			"id":              item.ID,
 			"title":           item.Name,
 			"image":           image,
+			"thumbnail":       thumbnail,
+			"image_width":     item.ImageWidth,
+			"image_height":    item.ImageHeight,
 			"description":     item.Description,
 			"main_tab":        item.MainTab,
 			"sub_tab":         item.SubTab,

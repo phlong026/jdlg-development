@@ -5,7 +5,7 @@ const enterpriseWechat_1 = require("../../utils/enterpriseWechat");
 const favoriteApi_1 = require("../../utils/favoriteApi");
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const DEFAULT_CONSULT_WECHAT_TIP = '扫码添加企业微信，备注“设计咨询”，即可继续沟通服务内容、合作方式和报价。';
-const DEFAULT_DESIGNER_WORK_IMAGE = (0, asset_1.resolveAssetPath)('/assets/images/home.jpg');
+const WORK_COLUMN_WIDTH_RPX = 347;
 const INITIAL_VISIBLE_WORK_COUNT = 24;
 const WORK_COUNT_STEP = 24;
 function normalizeImageUrl(url, fallback = '') {
@@ -107,6 +107,7 @@ function buildAvatarManageHint(isSelfHomepage, expanded) {
     return expanded ? '再次点击头像可收起主页资料管理区' : '点击头像可展开主页资料管理区';
 }
 Page({
+    allWorks: [],
     data: {
         contentReady: false,
         userId: 0,
@@ -167,12 +168,8 @@ Page({
         showProfileOverviewSections: false,
         avatarManageHint: '',
         specialtyTags: [],
-        allWorks: [],
-        visibleWorks: [],
-        visibleWorkCount: INITIAL_VISIBLE_WORK_COUNT,
-        worksHasMore: false,
-        worksLeft: [],
-        worksRight: [],
+        workColumns: [],
+        worksRemaining: 0,
         allReviews: [],
         filteredReviews: [],
     },
@@ -210,31 +207,29 @@ Page({
         this.loadFollowState();
         this.loadFavoriteState();
     },
-    splitWorks(works) {
-        const left = [];
-        const right = [];
-        works.forEach((item, index) => {
-            if (index % 2 === 0) {
-                left.push(item);
-            }
-            else {
-                right.push(item);
-            }
-        });
-        return { left, right };
+    showNextWorks(reset = false) {
+        const columns = reset
+            ? [{ side: 'left', works: [] }, { side: 'right', works: [] }]
+            : this.data.workColumns.map(column => ({ ...column, works: column.works.slice() }));
+        const count = columns[0].works.length + columns[1].works.length;
+        const weight = (work) => (work.mediaHeight || WORK_COLUMN_WIDTH_RPX) + 110 + (work.tags.length ? 46 : 0);
+        const heights = columns.map(column => column.works.reduce((sum, work) => sum + weight(work), 0));
+        const next = this.allWorks.slice(count, count + (reset ? INITIAL_VISIBLE_WORK_COUNT : WORK_COUNT_STEP));
+        for (const work of next) {
+            const side = heights[0] <= heights[1] ? 0 : 1;
+            columns[side].works.push(work);
+            heights[side] += weight(work);
+        }
+        this.setData({ workColumns: columns, worksRemaining: this.allWorks.length - count - next.length });
     },
-    syncVisibleWorks(allWorks, visibleWorkCount) {
-        const nextVisibleWorkCount = Math.min(Math.max(visibleWorkCount ?? this.data.visibleWorkCount ?? INITIAL_VISIBLE_WORK_COUNT, 0), allWorks.length);
-        const visibleWorks = allWorks.slice(0, nextVisibleWorkCount);
-        const columns = this.splitWorks(visibleWorks);
-        this.setData({
-            allWorks,
-            visibleWorks,
-            visibleWorkCount: nextVisibleWorkCount,
-            worksHasMore: nextVisibleWorkCount < allWorks.length,
-            worksLeft: columns.left,
-            worksRight: columns.right,
-        });
+    onWorkImageLoad(event) {
+        const { col, index, id } = event.currentTarget.dataset;
+        const work = this.data.workColumns[col]?.works[index];
+        const { width, height } = event.detail;
+        if (work && work.id === Number(id) && !work.mediaHeight && width > 0 && height > 0) {
+            // WidthFix has already sized the image. Use that measured height when adding the next page.
+            this.setData({ [`workColumns[${col}].works[${index}].mediaHeight`]: Math.round(WORK_COLUMN_WIDTH_RPX * height / width) || 1 });
+        }
     },
     applyReviewFilter(tab) {
         const activeTab = tab || this.data.currentReviewTab;
@@ -392,7 +387,10 @@ Page({
             const mappedWorks = works.map((item) => ({
                 id: Number(item?.id) || 0,
                 title: String(item?.title || '未命名作品'),
-                image: normalizeImageUrl(String(item?.image || ''), DEFAULT_DESIGNER_WORK_IMAGE),
+                image: normalizeImageUrl(String(item?.image || '')),
+                thumbnail: normalizeImageUrl(String(item?.thumbnail ?? item?.image ?? '')),
+                mediaHeight: item?.image_width > 0 && item?.image_height > 0
+                    ? Math.max(1, Math.round(WORK_COLUMN_WIDTH_RPX * item.image_height / item.image_width)) : 0,
                 publishScope: String(item?.publish_scope || 'square'),
                 tags: Array.isArray(item?.tags) ? item.tags.slice(0, 3).map((tag) => String(tag || '')) : [],
                 viewsText: formatCompactCount(Number(item?.views) || 0),
@@ -463,18 +461,15 @@ Page({
                 specialtyTags: buildSpecialtyTags(String(data?.profile?.specialties_text || ''), String(data?.profile?.title || '设计师')),
                 allReviews: mappedReviews,
             });
-            this.syncVisibleWorks(mappedWorks, Math.min(INITIAL_VISIBLE_WORK_COUNT, mappedWorks.length));
+            this.allWorks = mappedWorks;
+            this.showNextWorks(true);
             this.applyReviewFilter(this.data.currentReviewTab);
         }
         catch (error) {
             this.setData({
                 loading: false,
-                allWorks: [],
-                visibleWorks: [],
-                visibleWorkCount: INITIAL_VISIBLE_WORK_COUNT,
-                worksHasMore: false,
-                worksLeft: [],
-                worksRight: [],
+                workColumns: [],
+                worksRemaining: 0,
                 allReviews: [],
                 filteredReviews: [],
             });
@@ -505,11 +500,8 @@ Page({
         }
     },
     onLoadMoreWorks() {
-        const allWorks = Array.isArray(this.data.allWorks) ? this.data.allWorks : [];
-        if (!allWorks.length || !this.data.worksHasMore) {
-            return;
-        }
-        this.syncVisibleWorks(allWorks, this.data.visibleWorkCount + WORK_COUNT_STEP);
+        if (this.data.worksRemaining > 0)
+            this.showNextWorks();
     },
     onGoToOrderReview() {
         wx.navigateTo({
