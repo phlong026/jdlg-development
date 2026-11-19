@@ -518,7 +518,7 @@ func (s *Service) validateEvent(ctx context.Context, r Repository, en Entry, e *
 	if e.Occurred.IsZero() || eventClockRejection(now, en.Started, e.Occurred) != "" {
 		return fail(400, eventWindowMessage)
 	}
-	allowed := map[string]bool{"page_view": true, "page_end": true, "visible_segment": true, "share_intent": true, "content_click": true, "image_open": true, "outbound_click": true, "scroll_depth": true, "video_state": true, "video_progress": true}
+	allowed := map[string]bool{"page_view": true, "page_end": true, "visible_segment": true, "share_intent": true, "content_click": true, "image_open": true, "gallery_view": true, "outbound_click": true, "scroll_depth": true, "video_state": true, "video_progress": true}
 	if !allowed[e.Type] {
 		return fail(400, "不支持的客户端事件")
 	}
@@ -530,6 +530,20 @@ func (s *Service) validateEvent(ctx context.Context, r Repository, en Entry, e *
 	}
 	if e.Type == "page_view" && (e.AppState != "foreground" || e.PageState != "visible") {
 		return fail(400, "页面未可见")
+	}
+	e.GalleryTotal = 0
+	if e.Type == "gallery_view" {
+		if e.Route != publishedReaderRoute || e.AppState != "foreground" || e.PageState != "visible" || e.Media == "" {
+			return fail(400, "图集浏览上下文无效")
+		}
+		content, err := decode[Content](r, "version", contentKey(e.Content, e.Version))
+		if err != nil {
+			return err
+		}
+		e.GalleryTotal = gallerySizeForMedia(content, e.Media)
+		if e.GalleryTotal == 0 {
+			return fail(400, "图片不属于当前版本图集")
+		}
 	}
 	if e.Type == "visible_segment" {
 		if !validID(e.Segment) || e.Seq <= 0 || e.Delta < 0 || e.Delta > 15000 || e.Monotonic < e.Delta {

@@ -96,6 +96,28 @@ func ContentPresentation(content Content) string {
 	return articlePresentation(document)
 }
 
+// gallerySizeForMedia binds a visibility observation to the images in the fixed
+// version. Repeated blocks for the same photo represent one distinct image.
+func gallerySizeForMedia(content Content, id string) int {
+	if ContentPresentation(content) != "gallery" {
+		return 0
+	}
+	var doc ArticleDocument
+	if err := json.Unmarshal([]byte(content.Body), &doc); err != nil {
+		return 0
+	}
+	images := make(map[string]bool)
+	for _, block := range doc.Blocks {
+		if block.Kind == "image" && block.MediaID != "" {
+			images[block.MediaID] = true
+		}
+	}
+	if !images[id] {
+		return 0
+	}
+	return len(images)
+}
+
 func articlePresentation(document ArticleDocument) string {
 	if document.LayoutHTML != "" {
 		return "article"

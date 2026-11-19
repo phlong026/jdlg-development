@@ -39,7 +39,7 @@ function visitSourceText(source) {
   if (['code_link', 'link', 'qrcode', 'qr_code'].includes(source.kind)) return '链接或扫码';
   return '未知';
 }
-function visitIntentText(level) { return { high: '高意向', medium: '中意向', low: '低意向' }[level] || ''; }
+function visitIntentText(level) { return { high: '高意向', medium: '中意向', low: '低意向', unknown: '待判断' }[level] || ''; }
 function visitMedia(type, watch) {
   const normalized = String(type || '').trim().toLowerCase();
   if (watch > 0 || ['video', 'ai_video', 'shared_video', 'short_video'].includes(normalized) || normalized.startsWith('video/')) return { kind: 'video', icon: '▶' };
@@ -99,7 +99,7 @@ function compactTime(value) {
 
 Page({
   data: {
-    activeTab: 'customers', navigationTitle: '客户跟踪', contentFilter: '', contentVersion: 0, contentRoute: '', contentTitle: '', materialSummary: null,
+    activeTab: 'customers', navigationTitle: '客户意向', contentFilter: '', contentVersion: 0, contentRoute: '', contentTitle: '', materialSummary: null,
     shareWindowCursor: '', shareWindowNext: '', shareWindowIndex: 0,
     rangeOptions: ['全部', '近3天', '近7天', '近30天', '自定义'], rangeIndex: 3, filterStart: '', filterEnd: '',
     customRangeOpen: false, customStartDate: '', customEndDate: '',
@@ -128,7 +128,7 @@ Page({
     const rollingRange = visitRange([0, 3, 7, 30][normalizedIndex]);
     this.setData({ rangeIndex: normalizedIndex, filterStart: routedStart || rollingRange.start, filterEnd: routedEnd || rollingRange.end, customStartDate: localDate(routedStart || rollingRange.start), customEndDate: localDate(routedEnd || rollingRange.end) });
     const routedMode = options && options.view_mode === 'people' ? 'people' : 'visits';
-    this.setData({ activeTab: tab, navigationTitle: '客户跟踪', customerViewMode: routedMode, contentFilter: routeValue(options && options.content_id), contentVersion: Number.isInteger(version) && version > 0 ? version : 0, contentRoute: routeValue(options && options.route_key), contentTitle: routeValue(options && options.title), shareWindowCursor: routedShareCursor, shareWindowIndex: 0 });
+    this.setData({ activeTab: tab, navigationTitle: '客户意向', customerViewMode: routedMode, contentFilter: routeValue(options && options.content_id), contentVersion: Number.isInteger(version) && version > 0 ? version : 0, contentRoute: routeValue(options && options.route_key), contentTitle: routeValue(options && options.title), shareWindowCursor: routedShareCursor, shareWindowIndex: 0 });
     const contextAccount = String(wx.getStorageSync('token') || '');
     const channel = this.getOpenerEventChannel && this.getOpenerEventChannel();
     if (channel && channel.on) channel.on('materialContext', summary => {
@@ -136,7 +136,7 @@ Page({
       if (summary && summary.content_id === this.data.contentFilter && Number(summary.content_version) === this.data.contentVersion && summary.route_key === this.data.contentRoute && summary.summary_as_of === this._windowAsOf && summary.summary_start === this.data.filterStart && summary.summary_end === this.data.filterEnd) this.setData({ materialSummary: { ...summary, countsCurrent: true } });
     });
   },
-  tabTitle() { return '客户跟踪'; },
+  tabTitle() { return '客户意向'; },
   goBack() { wx.navigateBack({ delta: 1, fail: () => wx.switchTab({ url: '/pages/index/index' }) }); },
   refreshRollingRange() {
     const days = [0, 3, 7, 30][this.data.rangeIndex];

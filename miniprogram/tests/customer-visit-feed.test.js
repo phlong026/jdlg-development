@@ -26,6 +26,7 @@ const feed=[
 
 test('客户查看默认按次加载近30天，并把卡片字段映射为可读文案',async()=>{
  const {page,queries}=runtime(feed);page.onLoad({});page._token='login-token';page._epochCustomers=1;
+ assert.equal(page.data.navigationTitle,'客户意向');
  assert.equal(page.data.customerViewMode,'visits');
  assert.equal(page.data.rangeIndex,3);
  await page.loadCustomerVisits(true,1);
@@ -206,7 +207,7 @@ test('封面同时有 url 和 media_id 时优先读取可发布URL，不要求�
 test('WXML保留三个业务视角并以逐次卡为主视图',()=>{
  const wxml=fs.readFileSync(path.join(root,'sharevisits.wxml'),'utf8');
  assert.match(wxml,/>客户查看</);assert.match(wxml,/>素材跟踪</);assert.match(wxml,/>分享记录</);
- assert.match(wxml,/customerVisits/);assert.match(wxml,/item\.progress_text/);assert.match(wxml,/item\.source_text/);
+ assert.match(wxml,/item\.intent_text/);assert.match(wxml,/customerVisits/);assert.match(wxml,/item\.progress_text/);assert.match(wxml,/item\.source_text/);
  assert.match(wxml,/item\.media_icon/);
  assert.match(wxml,/binderror="onVisitCoverError"/);
  assert.match(wxml,/catchtap="chooseCustomerView"/);assert.doesNotMatch(wxml,/class="feed-toolbar"/);

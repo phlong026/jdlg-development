@@ -1,5 +1,5 @@
 {
-  "navigationBarTitleText": "客户跟踪",
+  "navigationBarTitleText": "客户意向",
   "navigationStyle": "custom",
   "enablePullDownRefresh": true,
   "usingComponents": {

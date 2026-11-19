@@ -59,7 +59,7 @@ Page({
     ...noteActions.methods,
     ...noteInteractions.methods,
     data: { ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, videoStarted: {}, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, guideVisible: false, webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false },
-    onLoad(options) { this.entryGeneration = (this.entryGeneration || 0) + 1; this.hasShown = false; this.managementPreview = String(options && options.management_preview || '') === '1'; this.entryAttributionAllowed = !this.managementPreview; this.options = options || {}; this.players = {}; this.playerVisible = {}; this.observers = []; this.setData({ managementPreview: this.managementPreview }); if (!this.managementPreview)
+    onLoad(options) { this.entryGeneration = (this.entryGeneration || 0) + 1; this.hasShown = false; this.managementPreview = String(options && options.management_preview || '') === '1'; this.entryAttributionAllowed = !this.managementPreview; this.options = options || {}; this.galleryLoaded = new Set(); this.players = {}; this.playerVisible = {}; this.observers = []; this.setData({ managementPreview: this.managementPreview }); if (!this.managementPreview)
         this.evaluateGuide(); this.loadContent(); },
     onShow() { this.pageVisible = true; if (!this.managementPreview)
         tracking.block(this, false); if (this.hasShown)
@@ -69,7 +69,7 @@ Page({
     onUnload() { if (this.invalidateNoteInteractions)
         this.invalidateNoteInteractions(); if (this.stopObservingTracking)
         this.stopObservingTracking(); this.loadSequence = (this.loadSequence || 0) + 1; this.posterCapabilitySequence = (this.posterCapabilitySequence || 0) + 1; this.posterOperation = (this.posterOperation || 0) + 1; this.posterCapability = null; this.pageVisible = false; this.pausePlayers(); this.observers.forEach((observer) => observer.disconnect()); this.observers = []; },
-    acceptExternalEntry(options) { this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = true; this.options = options || {}; this.invalidatePosterAvailability(); this.setData({ content: null, contentReady: false, loading: true, presentationView: null, videoStarted: {} }); this.loadContent(); },
+    acceptExternalEntry(options) { this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = true; this.options = options || {}; this.galleryLoaded = new Set(); this.galleryVisible = false; this.invalidatePosterAvailability(); this.setData({ content: null, contentReady: false, loading: true, presentationView: null, videoStarted: {} }); this.loadContent(); },
     async loadContent() {
         const sequence = (this.loadSequence || 0) + 1;
         this.loadSequence = sequence;
@@ -200,17 +200,49 @@ Page({
         return; this.setData({ 'presentationView.descriptionExpanded': !this.data.presentationView.descriptionExpanded }); },
     onContentGalleryChange(event) { const index = Math.max(0, Number(event.detail && event.detail.current) || 0); if (this.data.presentationView && index === this.data.presentationView.galleryIndex)
         return; this.rebuildPresentation(index); if (eventTracks(event))
-        tracking.emit(this, 'content_click', { component_key: 'content_gallery', action_key: 'swipe', item_position: index }); },
-    onContentVideoMetadata(event) { const width = Number(event.detail && event.detail.width), height = Number(event.detail && event.detail.height), id = event.currentTarget.dataset.mediaId; if (!(width > 0 && height > 0 && id))
-        return; let changed = false; const media = this.data.media.map((item) => { if (item.media_id !== id || item.width === width && item.height === height)
-        return item; changed = true; return { ...item, width, height }; }); if (!changed)
-        return; this.setData({ media }, () => this.rebuildPresentation(this.data.presentationView && this.data.presentationView.galleryIndex)); },
+        this.recordGalleryView(); },
+    onContentVideoMetadata(event) {
+        if (event.type === 'load' && this.data.presentationView?.kind === 'gallery' && eventTracks(event)) {
+            this.galleryLoaded?.add(String(event.currentTarget.dataset.mediaId || ''));
+            this.recordGalleryView();
+        }
+        const width = Number(event.detail && event.detail.width), height = Number(event.detail && event.detail.height), id = event.currentTarget.dataset.mediaId;
+        if (!(width > 0 && height > 0 && id))
+            return;
+        let changed = false;
+        const media = this.data.media.map((item) => { if (item.media_id !== id || item.width === width && item.height === height)
+            return item; changed = true; return { ...item, width, height }; });
+        if (!changed)
+            return;
+        this.setData({ media }, () => this.rebuildPresentation(this.data.presentationView && this.data.presentationView.galleryIndex));
+    },
     onResize() { this.rebuildPresentation(this.data.presentationView && this.data.presentationView.galleryIndex); },
     acceptTracking() { if (tracking.setConsent(true)) {
         this.setData({ consented: true, consentChoicePending: false });
     } },
     declineTracking() { this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; const saved = tracking.setConsent(false); this.setData({ consented: false, consentChoicePending: false, consentNotice: saved ? this.data.consentNotice : this.data.consentNotice + '（关闭暂未保存成功，本次会话已停止记录）' }); },
     async openTrackingSettings() { await tracking.showConsentChoices(this); const choice = consentState(); this.setData({ consented: choice.accepted, consentChoicePending: this.data.consentAvailable && !choice.resolved }); },
+    recordGalleryView(state) {
+        if (this.managementPreview || !this.pageVisible || !this.galleryVisible || this.data.sourceOpen || this.data.loading || this.data.noteMenuOpen)
+            return;
+        const view = this.data.presentationView;
+        if (!view || view.kind !== 'gallery')
+            return;
+        const photo = view.media[view.galleryIndex || 0];
+        if (!photo?.url || !this.galleryLoaded?.has(photo.media_id))
+            return;
+        const observation = state || tracking.observation?.(this);
+        if (!observation?.active || !observation.generation)
+            return;
+        if (this.galleryGeneration !== observation.generation) {
+            this.galleryGeneration = observation.generation;
+            this.gallerySeen = new Set();
+        }
+        if (this.gallerySeen.has(photo.media_id))
+            return;
+        this.gallerySeen.add(photo.media_id);
+        tracking.emit(this, 'gallery_view', { media_id: photo.media_id });
+    },
     observePlayers() {
         if (this.stopObservingTracking)
             this.stopObservingTracking();
@@ -219,6 +251,18 @@ Page({
         this.playerGeneration = (this.playerGeneration || 0) + 1;
         this.players = {};
         this.playerVisible = {};
+        this.galleryVisible = false;
+        if (this.data.presentationView?.kind === 'gallery' && this.createIntersectionObserver) {
+            const generation = this.playerGeneration;
+            const observer = this.createIntersectionObserver({ thresholds: [0, 0.01, 0.5, 1] });
+            observer.relativeToViewport().observe('.presentation-gallery', (rect) => {
+                if (this.playerGeneration !== generation)
+                    return;
+                this.galleryVisible = rect.intersectionRatio > 0;
+                this.recordGalleryView();
+            });
+            this.observers.push(observer);
+        }
         (this.renderedMedia ? this.renderedMedia() : (this.data.media || [])).filter((media) => media.kind === 'video').forEach((media) => {
             const playerKey = media.playerKey || media.media_id;
             const player = createVideoTracker({ mono: readerMonotonicNow, observation: () => tracking.observation ? tracking.observation(this) : null, emit: (type, extra) => tracking.emit(this, type, extra) }, media.media_id, media.domId + '-generation-' + this.playerGeneration);
@@ -238,7 +282,7 @@ Page({
         // Subscribe at the SDK boundary so the global consent modal, withdrawal,
         // identity changes and new page views reset the same surviving players.
         if (tracking.observe)
-            this.stopObservingTracking = tracking.observe(this, (state) => Object.keys(this.players).forEach(id => this.players[id].observe(state)));
+            this.stopObservingTracking = tracking.observe(this, (state) => { Object.keys(this.players).forEach(id => this.players[id].observe(state)); this.recordGalleryView(state); });
     },
     syncPlayerVisibility() { Object.keys(this.players || {}).forEach(id => this.players[id].visible(!!this.pageVisible && (!!this.playerVisible[id] || this.fullscreenMedia === id) && !this.data.sourceOpen)); },
     pausePlayers() { (this.renderedMedia ? this.renderedMedia() : (this.data.media || [])).filter((media) => media.kind === 'video').forEach((media) => { wx.createVideoContext(media.domId, this).pause(); const p = this.players[media.playerKey || media.media_id]; if (p)

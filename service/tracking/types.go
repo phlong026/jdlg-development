@@ -281,6 +281,7 @@ type Event struct {
 	Version       int        `json:"content_version,omitempty"`
 	Target        string     `json:"target_content_id,omitempty"`
 	Media         string     `json:"media_id,omitempty"`
+	GalleryTotal  int        `json:"gallery_total,omitempty"` // Derived from the published body when accepting a gallery view.
 	Player        string     `json:"player_instance_id,omitempty"`
 	Ranges        [][2]int64 `json:"played_ranges,omitempty"`
 	Occurred      time.Time  `json:"occurred_at"`

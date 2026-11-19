@@ -42,6 +42,7 @@ type MyVisitEntry struct {
 	Visible           int64     `json:"visible_ms"`
 	VideoWatch        int64     `json:"video_watch_ms"`
 	Progress          int       `json:"progress_pct"`
+	gallerySeen       map[string]bool
 	videoPeaks        map[string][2]int64
 	coverageProgress  int
 	coverageAvailable bool
@@ -428,6 +429,16 @@ func foldMyVisitorAggregates(events []myShareScanEvent, shares []Share, window *
 			if added > 0 && hi.After(target.last) {
 				target.last = hi
 			}
+		case "gallery_view":
+			if ev.GalleryTotal <= 0 || ev.Media == "" || !within(ev.Occurred, f) || ev.Session != entry.Session || ev.Content != entry.Content || ev.Version != entry.Version || item.visitor != visitor || ev.Share != entry.ShareID {
+				continue
+			}
+			if entry.gallerySeen == nil {
+				entry.gallerySeen = make(map[string]bool)
+			}
+			entry.gallerySeen[ev.Media] = true
+			entry.coverageAvailable = true
+			entry.coverageProgress = min(100, len(entry.gallerySeen)*100/ev.GalleryTotal)
 		case "video_progress":
 			if ev.Watch <= 0 || !within(ev.Occurred, f) {
 				continue

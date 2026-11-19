@@ -360,3 +360,68 @@ func TestMyVisitFeedEmptyItemsAreConcreteSlice(t *testing.T) {
 		t.Fatalf("rule-window-only visitors reached profile resolver: %v", resolvedIDs)
 	}
 }
+
+func TestGalleryCoverageCountsDistinctVisibleMediaInOneVisit(t *testing.T) {
+	s, rows, scope, now := myVisitorsFixture(t)
+	for i, media := range []string{"photo-a", "photo-a", "photo-b"} {
+		id := fmt.Sprintf("gallery-event-%d", i)
+		at := now.Add(-5*time.Second + time.Duration(i)*time.Millisecond)
+		visitEvent(rows, id, "company", "u:77", "session-1", "view-1", "c-1", at, Event{Type: "gallery_view", Share: "share-1", Media: media, GalleryTotal: 3})
+		row := rows["event/"+id]
+		row.Share = "share-1"
+		rows["event/"+id] = row
+	}
+	out, err := s.MyVisitFeed(context.Background(), scope, 11, Filter{AsOf: now, Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range myVisitFeedItems(t, out) {
+		if item.View == "view-1" && item.ProgressAvailable && item.Progress == 66 {
+			return
+		}
+	}
+	t.Fatalf("wanted 2 of 3 photos in one visit: %+v", out.Items)
+}
+
+func TestGallerySizeExcludesCoverDuplicatesAndArticleImages(t *testing.T) {
+	doc := ArticleDocument{Schema: 1, Presentation: "gallery", Blocks: []ArticleBlock{
+		{Kind: "image", MediaID: "image-0001"}, {Kind: "image", MediaID: "image-0001"}, {Kind: "image", MediaID: "image-0002"},
+	}}
+	content := Content{Type: "article", BodyFormat: "article_v2", Body: string(marshal(doc))}
+	if gallerySizeForMedia(content, "image-0001") != 2 || gallerySizeForMedia(content, "standalone-cover") != 0 {
+		t.Fatal("invalid size for version media")
+	}
+	doc.Presentation = "article"
+	content.Body = string(marshal(doc))
+	if gallerySizeForMedia(content, "image-0001") != 0 {
+		t.Fatal("articles must not generate gallery progress")
+	}
+}
+
+func TestGalleryObservationUsesPublishedVersionAndForeground(t *testing.T) {
+	s, _ := fixture(t)
+	en := Entry{Route: publishedReaderRoute, Session: "session-gallery", Content: "fixed-gallery", Version: 7, Started: s.Now()}
+	gallery := Content{Type: "article", BodyFormat: "article_v2", Body: string(marshal(ArticleDocument{Schema: 1, Presentation: "gallery", Blocks: []ArticleBlock{
+		{Kind: "image", MediaID: "photo-one"}, {Kind: "image", MediaID: "photo-two"},
+	}}))}
+	repo := &memoryRepo{data: make(map[string]Record)}
+	if err := repo.Insert(record("version", contentKey(en.Content, en.Version), "owner-a", s.Now(), gallery)); err != nil {
+		t.Fatal(err)
+	}
+	available := func(string, string, int) error { return nil }
+	for _, tc := range []struct {
+		media, state string
+		version      int
+		wantValid    bool
+	}{
+		{"photo-one", "foreground", 7, true}, {"photo-one", "background", 7, false},
+		{"outside-gallery", "foreground", 7, false}, {"photo-two", "foreground", 6, false},
+	} {
+		event := ev(s, en, "gallery-view-01", "gallery_view", s.Now())
+		event.Media, event.AppState, event.Version, event.GalleryTotal = tc.media, tc.state, tc.version, 777
+		err := s.validateEvent(context.Background(), repo, en, &event, available)
+		if (err == nil) != tc.wantValid || (tc.wantValid && event.GalleryTotal != 2) {
+			t.Errorf("gallery observation for %+v: error=%v total=%d", tc, err, event.GalleryTotal)
+		}
+	}
+}

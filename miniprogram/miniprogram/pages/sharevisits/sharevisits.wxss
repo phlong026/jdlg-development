@@ -30,3 +30,7 @@ button{margin:0;color:inherit}button::after{border:0}
 .feed-window-note{margin:24rpx 0;color:#938271;font-size:24rpx;text-align:center}.feed-window-note view{display:flex;justify-content:center;gap:18rpx}.feed-window-note button{width:auto;min-height:54rpx;padding:0 14rpx;background:transparent;color:#9c6d3c;font-size:25rpx}
 .content-filter{display:flex;align-items:center;justify-content:space-between;gap:16rpx;margin-bottom:22rpx;padding:16rpx 0;border-bottom:1rpx solid #e4d9cf;color:#806245;font-size:25rpx}.content-filter button{width:auto;background:transparent;color:#a76b2f;font-size:25rpx}
 .load-more{width:100%;min-height:78rpx;margin-top:26rpx;padding:10rpx 0;background:transparent;color:#8b7866;font-size:28rpx}.material-viewer-page .load-more{margin-top:140rpx}
+
+.visit-intent { flex: none; padding: 5rpx 14rpx; border-radius: 8rpx; font-size: 23rpx; color: #665e53; background: #efece6; }
+.visit-intent.intent-high { color: #853b20; background: #fae2ce; }
+.visit-intent.intent-medium { color: #705126; background: #f4e9d3; }
