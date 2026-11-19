@@ -180,3 +180,13 @@ func TestXHSPageFetchRejectsUnknownPathsAndRedirectHosts(t *testing.T) {
 		t.Fatalf("redirect error = %#v", err)
 	}
 }
+
+func TestCopiedArticleWithWechatAnchor(t *testing.T) {
+	const article = "https://mp.weixin.qq.com/s/share-id?mid=123"
+	for _, anchor := range []string{"#wechat_redirect", "#rd"} {
+		link, err := ParseSourceLink("原文 " + article + "&scene=1" + anchor)
+		if err != nil || link.Platform != WechatArticle || link.URL != article {
+			t.Fatalf("copy: got %#v, %v", link, err)
+		}
+	}
+}

@@ -39,10 +39,10 @@
 ### 小红书公开图文
 
 - 保存完整分享链接中的 `xsec_token` 和 `xsec_source`，只读取允许的平台公开页面；不传登录Cookie。
-- 读取 `window.__INITIAL_STATE__` 的 `note.noteDetailMap[noteID].note`，核对URL、映射键和正文中的原生ID一致；提取完整描述、作者及有序图集，优先正文图片而非缩略图。
+- 桌面公开页读取 `note.noteDetailMap[noteID].note`，移动公开页读取 `noteData.data.noteData`。分别校验笔记 ID 和可分享状态，保留正文、作者及图片次序。
 - 最多50张，任一图片缺失、无法读取或媒体校验失败都不生成完整草稿。支持JPEG、PNG、GIF和WebP，不因当前CDN使用WebP丢图。
 - 只有确认类型为视频才调用配置的付费解析器；空公开页、未知类型、缺图及风控不会触发收费回退。
-- 当次真实样例复验已退化为无完整详情的公开壳页，返回 `invalid_xhs_response`，未标记导入成功。新样例由用户后期补充；详细页面依据见[xhs证据](xhs-gallery-evidence-20261027.md)。
+- 2026-11-19 对两条历史样本重新匿名读取，移动公开页解析得到 3 张正文图片和一个可识别的视频笔记。真实账户入库和视频播放仍需单独核验。[小红书样本记录](xhs-gallery-evidence-20261027.md)
 
 ### 独立视频号：元宝实验通道
 
@@ -82,6 +82,8 @@ COS：已实现私有适配，复用现有服务端COS凭据和桶/地域配置�
 | GET | 根路径 | 当前账号、当前授权归属的最近 20 条任务 |
 | GET | `/:id` | 当前账号任务；不暴露租约、内部 Document、媒体临时地址或密钥 |
 | POST | `/:id/retry` | 只允许服务端判定的可恢复失败；不接受客户端自定状态 |
+
+遇到失败或受限的任务，「手动补传」由 `import_id` 复查归属和原网址。如果已解析的快照保有主素材形态，失败小红书任务响应带可选 `manual_kind`（`gallery` 或 `video`）。类型未知时由用户选择。公众号受限时可以在新草稿手动填写获授权的正文并补充素材。
 
 常规状态：`queued → resolving → downloading → ready`；异常为 `failed / blocked / uncertain`。ready 只表示所有资源已保存、可编辑草稿已生成，**不表示发布或真机验收通过**。
 

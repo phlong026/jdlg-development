@@ -65,10 +65,11 @@ func ParseSourceLink(raw string) (ParsedLink, error) {
 	if err == nil && strings.EqualFold(u.Hostname(), "mp.weixin.qq.com") {
 		u.Scheme = "https"
 		u.Host = strings.ToLower(u.Host)
+		// WeChat appends client-side anchors to shared article links.
+		u.Fragment = ""
 		if !validArticleURL(u.String()) || u.User != nil || u.Port() != "" && u.Port() != "443" {
 			return ParsedLink{}, fail("invalid_link")
 		}
-		u.Fragment = ""
 		query := u.Query()
 		for _, key := range []string{"scene", "from", "clicktime", "enterid", "sharer_shareinfo", "sharer_shareinfo_first", "sessionid", "isappinstalled"} {
 			query.Del(key)

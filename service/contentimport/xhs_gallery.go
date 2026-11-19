@@ -11,7 +11,7 @@ import (
 	"golang.org/x/net/html"
 )
 
-const xhsInitialStatePrefix = "window.__INITIAL_STATE__="
+const xhsInitialStatePrefix = "window.__INITIAL_STATE__"
 
 type XHSPageFetcher interface {
 	FetchXHSPage(context.Context, string) ([]byte, error)
@@ -55,6 +55,15 @@ type xhsInitialState struct {
 			Note xhsPublicNote `json:"note"`
 		} `json:"noteDetailMap"`
 	} `json:"note"`
+	Mobile *struct {
+		HasError  bool `json:"hasError"`
+		ErrorPage struct {
+			Show bool `json:"show"`
+		} `json:"errorNoteData"`
+		Data struct {
+			Note *xhsPublicNote `json:"noteData"`
+		} `json:"data"`
+	} `json:"noteData"`
 }
 
 type xhsPublicNote struct {
@@ -64,6 +73,9 @@ type xhsPublicNote struct {
 	Desc      string           `json:"desc"`
 	User      xhsPublicUser    `json:"user"`
 	ImageList []xhsPublicImage `json:"imageList"`
+	ShareInfo struct {
+		Unshare bool `json:"unShare"`
+	} `json:"shareInfo"`
 }
 
 type xhsPublicUser struct {
@@ -95,19 +107,16 @@ func ParseXiaohongshuGallery(sourceURL string, page []byte) (Source, error) {
 		return Source{}, err
 	}
 	var state xhsInitialState
-	if json.Unmarshal(stateJSON, &state) != nil || len(state.Note.NoteDetailMap) != 1 {
+	if json.Unmarshal(stateJSON, &state) != nil {
 		return Source{}, fail("invalid_xhs_response")
 	}
-
-	var mapID string
-	var note xhsPublicNote
-	for id, detail := range state.Note.NoteDetailMap {
-		mapID, note = validXiaohongshuID(id), detail.Note
+	note, err := state.displayedNote(xhsNoteIDFromURL(link.URL))
+	if err != nil {
+		return Source{}, err
 	}
 	noteID := validXiaohongshuID(note.NoteID)
-	requestedID := xhsNoteIDFromURL(link.URL)
-	if mapID == "" || noteID == "" || mapID != noteID || requestedID != "" && requestedID != noteID {
-		return Source{}, fail("invalid_native_id")
+	if note.ShareInfo.Unshare {
+		return Source{}, fail("source_unavailable")
 	}
 
 	switch strings.ToLower(strings.TrimSpace(note.Type)) {
@@ -162,6 +171,36 @@ func ParseXiaohongshuGallery(sourceURL string, page []byte) (Source, error) {
 	}, nil
 }
 
+// Mobile and desktop expose the displayed note in different state fields.
+// Never substitute recommendations or preload data for the requested note.
+func (state xhsInitialState) displayedNote(requestedID string) (xhsPublicNote, error) {
+	var zero xhsPublicNote
+	if state.Mobile != nil {
+		if state.Mobile.HasError || state.Mobile.ErrorPage.Show {
+			return zero, fail("source_unavailable")
+		}
+		if note := state.Mobile.Data.Note; note != nil {
+			id := validXiaohongshuID(note.NoteID)
+			if id == "" || requestedID != "" && requestedID != id {
+				return zero, fail("invalid_native_id")
+			}
+			return *note, nil
+		}
+	}
+
+	details := state.Note.NoteDetailMap
+	if len(details) == 0 || requestedID == "" && len(details) != 1 {
+		return zero, fail("invalid_xhs_response")
+	}
+	for key, detail := range details {
+		id := validXiaohongshuID(key)
+		if id != "" && (requestedID == "" || requestedID == id) && validXiaohongshuID(detail.Note.NoteID) == id {
+			return detail.Note, nil
+		}
+	}
+	return zero, fail("invalid_native_id")
+}
+
 func extractXHSInitialState(page []byte) ([]byte, error) {
 	root, err := html.Parse(bytes.NewReader(page))
 	if err != nil {
@@ -175,8 +214,9 @@ func extractXHSInitialState(page []byte) ([]byte, error) {
 		}
 		if node.Type == html.ElementNode && strings.EqualFold(node.Data, "script") && node.FirstChild != nil {
 			candidate := strings.TrimSpace(node.FirstChild.Data)
-			if strings.HasPrefix(candidate, xhsInitialStatePrefix) {
-				state = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(strings.TrimPrefix(candidate, xhsInitialStatePrefix)), ";"))
+			name, value, ok := strings.Cut(candidate, "=")
+			if ok && strings.TrimSpace(name) == xhsInitialStatePrefix {
+				state = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(value), ";"))
 				return
 			}
 		}
@@ -289,7 +329,8 @@ func xhsSourceQuery(raw string) string {
 
 func xhsFullImageURL(image xhsPublicImage) string {
 	for _, info := range image.InfoList {
-		if strings.EqualFold(strings.TrimSpace(info.ImageScene), "WB_DFT") {
+		scene := strings.TrimSpace(info.ImageScene)
+		if strings.EqualFold(scene, "WB_DFT") || strings.EqualFold(scene, "H5_DTL") {
 			return validXHSImageURL(info.URL)
 		}
 	}

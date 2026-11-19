@@ -368,7 +368,13 @@ test('failed imports can go straight to a truthful manual editor path', () => {
   harness.page._visible = true; harness.page._token = 'account-a'; harness.page._epoch = 1;
   harness.page.setData({ imports: [{ import_id: 'failed-xhs', platform: 'xiaohongshu', status: 'failed' }] });
   harness.page.manualImport({ currentTarget: { dataset: { id: 'failed-xhs' } } });
-  assert.deepEqual(harness.navigations, ['/pages/contentedit/contentedit?kind=gallery']);
+  assert.equal(harness.navigations.length, 0);
+  assert.deepEqual(Array.from(harness.actionSheet().itemList), ['图文笔记', '视频笔记']);
+  harness.actionSheet().success({ tapIndex: 1 });
+  assert.deepEqual(harness.navigations, ['/pages/contentedit/contentedit?kind=video&import_id=failed-xhs']);
+  harness.page.setData({ imports: [{ import_id: 'known-video', platform: 'xiaohongshu', status: 'blocked', error_code: 'provider_not_configured' }] });
+  harness.page.manualImport({ currentTarget: { dataset: { id: 'known-video' } } });
+  assert.equal(harness.navigations.at(-1), '/pages/contentedit/contentedit?kind=video&import_id=known-video');
 });
 
 test('published rows open their immutable reader while drafts continue in the editor', () => {

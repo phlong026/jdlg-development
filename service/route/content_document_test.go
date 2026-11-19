@@ -64,7 +64,7 @@ func docxBytes(t *testing.T, macroPath, macroMIME string) []byte {
 	return out.Bytes()
 }
 
-func TestWorkbenchUploadsOnlyPDFAndMacroFreeDOCXDocuments(t *testing.T) {
+func TestWorkbenchUploadsPDFAndMacroFreeDOCXAndPPTXDocuments(t *testing.T) {
 	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
 	t.Setenv("CONTENT_MEDIA_STORAGE", "filesystem")
 	mediaRoot := t.TempDir()
@@ -80,6 +80,7 @@ func TestWorkbenchUploadsOnlyPDFAndMacroFreeDOCXDocuments(t *testing.T) {
 		originalName string
 		want         int
 	}{
+		{name: "tmp-file", originalName: "方案.pptx", data: buildPPTX(t, `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>`, map[string]string{"ppt/presentation.xml": "<presentation/>"}), want: http.StatusOK},
 		{name: "tmp-file", originalName: "方案.pdf", data: []byte("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n"), want: http.StatusOK},
 		{name: "tmp-file", originalName: "说明.docx", data: docxBytes(t, "", ""), want: http.StatusOK},
 		{name: "tmp-file", originalName: "../越权.pdf", data: []byte("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n"), want: http.StatusBadRequest},
@@ -102,7 +103,7 @@ func TestWorkbenchUploadsOnlyPDFAndMacroFreeDOCXDocuments(t *testing.T) {
 			var payload struct {
 				Data tracking.Asset `json:"data"`
 			}
-			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload.Data.Kind != "document" || (payload.Data.MIME != "application/pdf" && payload.Data.MIME != "application/vnd.openxmlformats-officedocument.wordprocessingml.document") {
+			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload.Data.Kind != "document" || (payload.Data.MIME != "application/pdf" && payload.Data.MIME != "application/vnd.openxmlformats-officedocument.wordprocessingml.document" && payload.Data.MIME != "application/vnd.openxmlformats-officedocument.presentationml.presentation") {
 				t.Fatalf("%s 返回了无效文档资产: %+v %v", tc.name, payload, err)
 			}
 			get := httptest.NewRecorder()

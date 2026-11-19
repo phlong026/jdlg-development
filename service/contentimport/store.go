@@ -319,9 +319,18 @@ type jobRow struct {
 
 const jobSelect = `SELECT tenant_id,import_id,actor_id,owner_id,idempotency_key,semantics_hash,source_url,platform,rights,target_mp_appid,status,content_id,error_code,request_sent,resolution_json,lease_token,lease_until,created_at,updated_at FROM content_import_jobs`
 
-// Polling needs snapshot presence for retry eligibility, not the potentially
-// 2 MiB resolution. Full snapshots are read only by retry/worker transactions.
-var metadataJobSelect = strings.Replace(jobSelect, "resolution_json", "CASE WHEN resolution_json IS NULL THEN NULL ELSE '{}' END AS resolution_json", 1)
+// Poll metadata retains snapshot presence for retry and only the primary
+// media kind for choosing a manual editor after an XHS import fails.
+const snapshotMetadata = `CASE
+	WHEN resolution_json IS NULL THEN NULL
+	WHEN platform='xiaohongshu' AND status IN ('failed','blocked') THEN
+		JSON_OBJECT('source', JSON_OBJECT('media', JSON_ARRAY(JSON_OBJECT(
+			'kind', JSON_UNQUOTE(JSON_EXTRACT(CONVERT(resolution_json USING utf8mb4), '$.source.media[0].kind'))
+		))))
+	ELSE '{}'
+END AS resolution_json`
+
+var metadataJobSelect = strings.Replace(jobSelect, "resolution_json", snapshotMetadata, 1)
 
 type rowScanner interface{ Scan(...any) error }
 type rowQueryer interface {
@@ -434,6 +443,16 @@ func canRetryJob(job Job) bool {
 
 func publicJob(job Job) Job {
 	job.CanRetry = canRetryJob(job)
+	if job.Platform == Xiaohongshu && (job.Status == Failed || job.Status == Blocked) {
+		if job.Document != nil && len(job.Document.Source.Media) > 0 {
+			switch job.Document.Source.Media[0].Kind {
+			case "video":
+				job.ManualKind = "video"
+			case "image":
+				job.ManualKind = "gallery"
+			}
+		}
+	}
 	job.Tenant, job.Actor, job.Rights, job.Key, job.LeaseToken = "", 0, "", "", ""
 	job.LeaseUntil, job.RequestSent, job.Document = time.Time{}, false, nil
 	return job

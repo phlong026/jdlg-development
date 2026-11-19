@@ -188,6 +188,7 @@ Page({
     const channel = this.getOpenerEventChannel && this.getOpenerEventChannel();
     const sourceToken = String(wx.getStorageSync('token') || '');
     this._createToken = sourceToken;
+    this._manualImportID = !options.id && options.import_id ? String(options.import_id) : '';
     this._pendingCreateAction = !options.id && ['media', 'document', 'gallery', 'video', 'article'].includes(options.action || options.kind) ? (options.action || options.kind) : '';
     if (channel && channel.on) channel.on('prefillContent', payload => this.receivePrefill(payload, sourceToken));
   },
@@ -228,7 +229,10 @@ Page({
       if (!context.enabled || context.can_manage === false) { this.setData({ context, denied: context.can_manage === false, disabled: !context.enabled, loading: false }); return; }
       const content = this.data.id ? await api.getContent(this.data.id) : null;
       if (!this.current(epoch)) return;
-      const targetOwner = content ? content.owner_id : (context.owners || [])[0] || '';
+      const manual = !content && this._manualImportID && this._createToken === this._token ? await api.getImport(this._manualImportID) : null;
+      if (!this.current(epoch)) return;
+      if (manual && (!['failed', 'blocked'].includes(manual.status) || !(context.owners || []).includes(manual.owner_id))) throw new Error('导入任务已更新，请返回重新选择');
+      const targetOwner = content ? content.owner_id : manual ? manual.owner_id : (context.owners || [])[0] || '';
       const mediaPage = await api.listWorkbenchMedia({ owner: targetOwner });
       if (!this.current(epoch)) return;
       const bodyFormat = content ? content.body_format || 'plain' : 'article_v2';
@@ -252,10 +256,11 @@ Page({
       const documentCandidates = loadedMedia.filter(asset => asset.kind === 'document');
       const documentAsset = documentReadOnly ? loadedMedia.find(asset => associated.some(item => item.media_id === asset.media_id) && asset.kind === 'document') || null : null;
       const layoutBlocks = layoutReadOnly ? renderArticleDocument(content.body, media, this.editorWidth(), 'contentedit-layout') : [];
-      const ownerID = content ? content.owner_id : (context.owners || [])[0] || '';
+      const ownerID = targetOwner;
       const ownerChoices = context.owner_choices || [];
       const ownerIndex = Math.max(0, ownerChoices.findIndex(item => item.owner_id === ownerID));
       this.setData({ context, presentation: layoutReadOnly ? 'article' : presentation, postText: postText(blocks), videoLayout: parsedDocument.video_layout === 'douyin' ? 'douyin' : 'channels', shareCopy: String(parsedDocument.share_copy || ''), momentsCopy: String(parsedDocument.moments_copy || ''), media, documentCandidates, title: content ? content.title : '', tagsText: content && content.tags ? content.tags.join(' ') : '', pinned: !!(content && content.pinned), owner_id: ownerID, ownerDisplayName: ownerChoices[ownerIndex] && ownerChoices[ownerIndex].display_name || '', ownerIndex, rights: content ? content.rights : 'own', source_note: content ? content.source_note || '' : '', source_url: content ? content.source_url || '' : '', cover_media_id: content && content.cover ? content.cover.media_id : '', revision: content ? content.revision : 0, version: content ? content.version : 0, status: content ? content.status : 'draft', body_format: bodyFormat, legacyReadOnly, legacyBody: legacyReadOnly ? content.body || '' : '', legacyMedia: legacyReadOnly ? loadedMedia.filter(asset => legacyIDs.has(asset.media_id)) : [], layoutReadOnly, layoutBody: layoutReadOnly ? content.body : '', layoutMediaIDs: layoutReadOnly ? (content.media || []).map(asset => asset.media_id) : [], layoutBlocks, documentReadOnly, documentAsset, serverReadOnly: !!(content && content.read_only), blocks, ...blockViews(blocks, media), loading: false, aiInlineConflict: false });
+      if (manual) this.setData({ source_url: manual.source_url || '', rights: '', settingsExpanded: true, notice: '已保留原文链接，请确认版权来源后补充正文或素材' });
       this.applyPendingPrefill();
       this._savedSignature = content ? this.draftSignature() : '';
       this.performCreateAction();
@@ -269,7 +274,7 @@ Page({
     this._pendingCreateAction = '';
     if (!action || this.data.id || this._createToken !== String(wx.getStorageSync('token') || '')) return;
     if (['gallery', 'video', 'article'].includes(action)) this.setData({ presentation: action, postText: postText(this.data.blocks) });
-    if (action === 'media' || action === 'gallery' || action === 'video') this.chooseMedia();
+    if (!this._manualImportID && (action === 'media' || action === 'gallery' || action === 'video')) this.chooseMedia();
     if (action === 'document') this.chooseDocument();
   },
   toggleSettings() { this.setData({ settingsExpanded: !this.data.settingsExpanded }); },
@@ -976,9 +981,12 @@ Page({
   async uploadDocument(file) {
     if (this.data.busy) return;
     const name = String(file && file.name || '');
-    if (!/\.(pdf|docx|pptx)$/i.test(name) || Number(file && file.size || 0) > 20 * 1024 * 1024) { this.setData({ error: '首批仅支持20MB以内的 PDF、无宏 DOCX 和无宏 PPTX 原文件' }); return; }
+    const extension = name.toLowerCase().split('.').pop();
+    if (extension === 'doc' || extension === 'ppt') { this.setData({ error: '请将旧版文件另存为 ' + (extension === 'doc' ? 'DOCX' : 'PPTX') + ' 后再选择' }); return; }
+    if (!/\.(pdf|docx|pptx)$/i.test(name)) { this.setData({ error: '请选择 PDF、无宏 DOCX 或无宏 PPTX 文件' }); return; }
+    if (Number(file && file.size || 0) > 20 * 1024 * 1024) { this.setData({ error: '文件超过 20MB，请压缩或拆分后再上传' }); return; }
     const operation = this.beginDocumentOperation();
-    this.setData({ notice: '' });
+    this.setData({ notice: '正在上传原文件' });
     try {
       const asset = await api.uploadWorkbenchMedia(file.path, 'document', operation.ownerID, operation.rights, name);
       if (!this.documentOperationCurrent(operation)) return;
@@ -986,7 +994,7 @@ Page({
       const candidate = { ...asset, local_path: file.path };
       this.setData({ documentCandidates: mergeAssets(this.data.documentCandidates, [candidate]), notice: '原文件已上传，正在保存文档资料' });
       await this.archiveDocumentAsset(candidate, operation);
-    } catch (error) { if (this.documentOperationCurrent(operation)) { this.setData({ error: error.message || '文档资料上传失败' }); wx.showToast({ title: error.message || '文档资料上传失败', icon: 'none' }); } }
+    } catch (error) { if (this.documentOperationCurrent(operation)) { this.setData({ notice: '', error: error.message || '文档资料上传失败' }); wx.showToast({ title: error.message || '文档资料上传失败', icon: 'none' }); } }
     finally { this.finishDocumentOperation(operation); }
   },
   async archiveDocument(event) {
@@ -1013,7 +1021,7 @@ Page({
       }
       this._loaded = true;
       this.setData({ id: saved.content_id, title, revision: saved.revision, version: saved.version, status: saved.status, body_format: 'document_v1', documentReadOnly: true, documentAsset: asset, legacyReadOnly: false, layoutReadOnly: false, notice: '文档资料已保存，仅授权账号可取得原文件' });
-    } catch (error) { if (this.documentOperationCurrent(operation)) this.setData({ error: error.message || '原文件已上传，保存资料失败，可直接重试建档' }); }
+    } catch (error) { if (this.documentOperationCurrent(operation)) this.setData({ notice: '原文件已上传，可在下方点「保存文档」重试', mediaExpanded: true, error: error.message || '保存文档失败' }); }
     finally { this.finishDocumentOperation(operation); }
   },
   async openDocument() {

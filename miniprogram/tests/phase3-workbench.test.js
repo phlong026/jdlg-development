@@ -1126,3 +1126,20 @@ for (const field of ['tagsText', 'pinned']) {
     page.handleBack(); assert.equal(warned, 2);
   });
 }
+
+test('manual import keeps the authorized source and owner when the user supplies the missing body', async () => {
+  const source = 'https://mp.weixin.qq.com/s/example';
+  const page = pageHarness('contentedit', {
+    workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['first','owner-a'] }),
+    getImport: async id => { assert.equal(id, 'job-a'); return { status: 'blocked', source_url: source, owner_id: 'owner-a' }; },
+    listWorkbenchMedia: async input => { assert.equal(input.owner, 'owner-a'); return { items: [] }; },
+  });
+  page.onLoad({ kind: 'article', import_id: 'job-a' });
+  page._token = 'session-token'; page._epoch = 1;
+  await page.load(1);
+  assert.equal(page.data.source_url, source);
+  assert.equal(page.data.owner_id, 'owner-a');
+  assert.equal(page.data.rights, '');
+  assert.equal(page.data.settingsExpanded, true);
+  assert.equal(page.data.blocks[0].text, '');
+});

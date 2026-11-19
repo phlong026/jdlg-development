@@ -383,3 +383,13 @@ func TestPersistedXHSURLRetainsPublicPageSourceParameter(t *testing.T) {
 		t.Fatal(normalized, platform, err)
 	}
 }
+
+func TestFailedXHSJobsReportKnownManualEditorWithoutMediaURLs(t *testing.T) {
+	for mediaKind, want := range map[string]string{"image": "gallery", "video": "video"} {
+		row := Job{Status: Failed, Platform: Xiaohongshu, Document: &Document{Source: Source{Media: []RemoteMedia{{Kind: mediaKind, URL: "https://example.invalid/private"}}}}}
+		got := publicJob(row)
+		if got.ManualKind != want || got.Document != nil {
+			t.Fatalf("job kind %s -> %#v", mediaKind, got)
+		}
+	}
+}

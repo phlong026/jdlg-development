@@ -262,3 +262,41 @@ func TestXiaohongshuGalleryResolverPreservesPageErrorsAndCanonicalToken(t *testi
 		t.Fatalf("paid video fallback called after fetch error: %d", video.calls)
 	}
 }
+
+func TestXHSGalleryFindsRequestedNoteInPopulatedPageState(t *testing.T) {
+	const id = "6a9206bc000000001e0160eb"
+	raw := string(xhsInitialStatePage(id, "normal", "正确的图集", "正文", []map[string]any{xhsImage("https://sns-webpic-qc.xhscdn.com/full.webp", "", 900, 1200)}))
+	raw = strings.Replace(raw, `window.__INITIAL_STATE__=`, `window.__INITIAL_STATE__ = `, 1)
+	raw = strings.Replace(raw, `"noteDetailMap":{`, `"noteDetailMap":{"6a9206bc000000001e0160ec":{"note":{"noteId":"6a9206bc000000001e0160ec","type":"video"}},`, 1)
+	source, err := ParseXiaohongshuGallery("https://www.xiaohongshu.com/explore/"+id, []byte(raw))
+	if err != nil || source.ID != id || source.Title != "正确的图集" {
+		t.Fatalf("source=%#v err=%v", source, err)
+	}
+	if _, err := ParseXiaohongshuGallery("https://xhslink.com/m/sample", []byte(raw)); err == nil {
+		t.Fatal("ambiguous short link selected an unrelated note")
+	}
+}
+
+func TestMobileXHSPageResolvesOnlyTheDisplayedShareableNote(t *testing.T) {
+	const id = "6a9206bc000000001e0160eb"
+	const note = `{"noteId":"6a9206bc000000001e0160eb","type":"normal","title":"授权样本","desc":"第一段正文","user":{"nickName":"样本作者"},"shareInfo":{"unShare":false},"imageList":[{"width":1200,"height":900,"infoList":[{"imageScene":"H5_PRV","url":"https://sample.xhscdn.com/preview.webp"},{"imageScene":"H5_DTL","url":"https://sample.xhscdn.com/detail.webp"}]}]}`
+	mobile := func(note string, block, errorPage bool) []byte {
+		return []byte(fmt.Sprintf(`<script>window.__INITIAL_STATE__={"noteData":{"hasError":%t,"errorNoteData":{"show":%t},"data":{"noteData":%s}}};</script>`, block, errorPage, note))
+	}
+	source, err := ParseXiaohongshuGallery("https://www.xiaohongshu.com/explore/"+id, mobile(note, false, false))
+	if err != nil || source.Text != "第一段正文" || source.Author != "样本作者" || len(source.Media) != 1 || source.Media[0].URL != "https://sample.xhscdn.com/detail.webp" {
+		t.Fatalf("source=%#v, err=%v", source, err)
+	}
+	for _, page := range [][]byte{mobile(note, true, false), mobile(note, false, true), mobile(strings.Replace(note, `"unShare":false`, `"unShare":true`, 1), false, false)} {
+		if _, err = ParseXiaohongshuGallery("https://xhslink.com/m/12345", page); errorCode(err) != "source_unavailable" {
+			t.Fatalf("blocked page: %v", err)
+		}
+	}
+	page := mobile(strings.Replace(note, `"type":"normal"`, `"type":"video"`, 1), false, false)
+	if _, err = ParseXiaohongshuGallery("https://www.xiaohongshu.com/explore/"+id, page); errorCode(err) != "xhs_video_source" {
+		t.Fatalf("video: %v", err)
+	}
+	if _, err = ParseXiaohongshuGallery("https://www.xiaohongshu.com/explore/6a9206bc000000001e0160ec", page); errorCode(err) != "invalid_native_id" {
+		t.Fatalf("wrong note: %v", err)
+	}
+}
