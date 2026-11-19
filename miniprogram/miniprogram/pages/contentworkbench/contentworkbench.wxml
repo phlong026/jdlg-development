@@ -27,7 +27,7 @@
             <block wx:for="{{visibleItems}}" wx:key="content_id">
               <view wx:if="{{item.collection_heading}}" class="collection-heading" role="heading">{{item.collection_heading}}</view>
               <view class="content-row {{item.kind}}" data-id="{{item.content_id}}" data-kind="{{item.kind}}" data-status="{{item.status}}" data-version="{{item.version}}" data-read-only="{{item.read_only}}" data-route="{{item.route_key}}" bindtap="openContent" bindlongpress="deleteContentMenu" role="button" aria-label="{{item.title}}">
-                <view class="content-cover {{item.kind}}"><image wx:if="{{item.cover_path}}" src="{{item.cover_path}}" mode="aspectFit" /><view wx:else class="cover-placeholder"><mini-icon name="{{item.kind === 'video' ? 'video' : 'file'}}" size="44rpx" color="#b49a7e" /><text>{{item.kind_label}}</text></view><view wx:if="{{item.kind === 'video'}}" class="play-mark">▶</view></view>
+                <view class="content-cover {{item.kind}}"><image wx:if="{{item.cover_path}}" src="{{item.cover_path}}" mode="aspectFill" /><view wx:else class="cover-placeholder"><mini-icon name="{{item.kind === 'video' ? 'video' : 'file'}}" size="44rpx" color="#b49a7e" /><text>{{item.kind_label}}</text></view><view wx:if="{{item.kind === 'video'}}" class="play-mark">▶</view></view>
                 <view class="content-info">
                   <text class="content-title">{{item.title || '未命名内容'}}</text>
                   <text class="content-meta">{{item.status_label}}{{item.date_label ? ' · ' + item.date_label : ''}}{{sort === 'page_views' ? ' · 查看 ' + item.view_count + ' 次' : ''}}</text>

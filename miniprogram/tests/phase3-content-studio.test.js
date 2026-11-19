@@ -14,7 +14,7 @@ test('content pages explicitly register their custom navigation component', () =
   }
 });
 
-function runtime(overrides = {}) {
+function runtime(overrides = {}, wxOverrides = {}) {
   let definition;
   const queries = [], navigations = [];
   let actionSheet;
@@ -27,7 +27,7 @@ function runtime(overrides = {}) {
   }, overrides);
   vm.runInNewContext(fs.readFileSync(source, 'utf8'), {
     Page: value => { definition = value; }, require: () => api,
-    wx: { getStorageSync: () => 'account-a', hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => navigations.push(value.url), showToast() {}, showActionSheet(options) { actionSheet = options; }, getClipboardData: options => options.success({ data: 'https://mp.weixin.qq.com/s/original' }) },
+    wx: { ...wxOverrides, getStorageSync: () => 'account-a', hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => navigations.push(value.url), showToast() {}, showActionSheet(options) { actionSheet = options; }, getClipboardData: options => options.success({ data: 'https://mp.weixin.qq.com/s/original' }) },
     setTimeout, clearTimeout, console,
   });
   const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(values)) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let object = this.data; for (const part of parts.slice(0, -1)) object = object[part]; object[parts.at(-1)] = value; } if (callback) callback(); } });
@@ -116,11 +116,11 @@ test('expired collection pagination refreshes the current ordering from its firs
   assert.equal(page.data.error, '');
 });
 
-test('studio template exposes sorting and fits uncropped thumbnails', () => {
+test('studio template exposes sorting and shows square cropped thumbnails', () => {
   const template = fs.readFileSync(path.join(path.dirname(source), 'contentworkbench.wxml'), 'utf8');
   assert.match(template, /class="category-scroll"[\s\S]*class="sort-row"[\s\S]*bindtap="selectSort"[\s\S]*class="content-list"/);
   assert.match(template, /wx:if="\{\{item.collection_heading\}\}"/);
-  assert.match(template, /src="\{\{item.cover_path\}\}" mode="aspectFit"/);
+  assert.match(template, /src="\{\{item.cover_path\}\}" mode="aspectFill"/);
 });
 
 test('confirmed workbench access loss clears all private state and invalidates pending requests', async () => {
@@ -208,7 +208,7 @@ test('pagination reuses a pending cover download and late covers cannot cross ac
   let finishCover;
   const { page } = runtime({
     listContents: async query => ({ items: [{ content_id: query.cursor ? 'article-b' : 'article-a', type: 'article', media: [], cover: { kind: 'image', media_id: query.cursor ? 'cover-b' : 'cover-a' } }], next_cursor: query.cursor ? '' : 'page-2' }),
-    downloadWorkbenchMedia: id => { calls.push(id); if (id === 'cover-a') return new Promise(resolve => { finishCover = resolve; }); return Promise.resolve('/tmp/b'); },
+    downloadWorkbenchCover: id => { calls.push(id); if (id === 'cover-a') return new Promise(resolve => { finishCover = resolve; }); return Promise.resolve('/tmp/b'); },
   });
   page.onShow(); await tick(); await tick();
   await page.load(false, page._epoch); await tick();
@@ -256,7 +256,7 @@ test('quiet refresh preserves matching cover and share entry while fresh checks 
       contentCalls += 1;
       return { items: [{ content_id: 'article-a', version: contentCalls < 3 ? 1 : 2, type: 'article', status: 'draft', media: [], cover: { kind: 'image', media_id: 'cover-a' } }] };
     },
-    downloadWorkbenchMedia: async id => { coverCalls += 1; return '/tmp/' + id; },
+    downloadWorkbenchCover: async id => { coverCalls += 1; return '/tmp/' + id; },
   });
   page.onShow(); await tick(); await tick(); await tick();
   assert.equal(page.data.items[0].cover_path, '/tmp/cover-a');
@@ -340,7 +340,7 @@ test('studio fidelity keeps four primary filters and moves article and project n
   assert.match(template, /class="category-tabs primary-categories"[\s\S]*data-key="all"[\s\S]*data-key="gallery"[\s\S]*data-key="video"[\s\S]*data-key="document"/);
   assert.match(template, /wx:if="\{\{moreFiltersOpen\}\}" class="secondary-categories"[\s\S]*data-key="article"[\s\S]*data-key="note"/);
   assert.doesNotMatch(template, /class="content-labels"|class="content-metrics"/);
-  assert.match(style, /\.content-cover\s*\{[^}]*width:\s*220rpx[^}]*height:\s*148rpx/);
+  assert.match(style, /\.content-cover\s*\{[^}]*width:\s*148rpx[^}]*height:\s*148rpx/);
   harness.page.toggleMoreFilters();
   assert.equal(harness.page.data.moreFiltersOpen, true);
   await harness.page.selectCategory({ currentTarget: { dataset: { key: 'note' } } });
@@ -464,7 +464,7 @@ test('switching owner reloads the selected catalog from its first page', async (
 });
 
 test('an imported cover preserves the complete native list and searchable rows', async () => {
-  const { page } = runtime({ downloadWorkbenchMedia: async () => '/tmp/imported-cover' });
+  const { page } = runtime({ downloadWorkbenchCover: async () => '/tmp/imported-cover' });
   page._token = 'account-a';
   page._visible = true;
   page._epoch = 1;
@@ -488,4 +488,61 @@ test('an imported cover preserves the complete native list and searchable rows',
   assert.equal(page.data.visibleItems.length, 2);
   assert.equal(page.data.items[1].cover_path, '/tmp/imported-cover');
   assert.equal(page.data.items[0].content_id, 'plain');
+});
+
+test('historical galleries request a thumbnail of their first displayed image and documents stay placeholders', async () => {
+  const downloads = [];
+  const images = [{ kind: 'image', media_id: 'second-image' }, { kind: 'image', media_id: 'first-image' }];
+  const { page } = runtime({
+    listContents: async () => ({ items: [
+      { content_id: 'legacy', presentation: 'gallery', media: images,
+        body: JSON.stringify({ blocks: [{ kind: 'image', media_id: 'first-image' }] }) },
+      { content_id: 'explicit', presentation: 'video', cover: images[0], media: [{ kind: 'video', media_id: 'video' }] },
+      { content_id: 'private-doc', type: 'document', media: images },
+    ] }),
+    downloadWorkbenchCover: async id => { downloads.push(id); return '/tmp/' + id; },
+    downloadWorkbenchMedia: () => { throw Error('列表不应下载原图'); },
+  });
+  page.onShow(); await tick(); await tick();
+  assert.deepEqual(downloads, ['first-image', 'second-image']);
+  assert.equal(page.data.items[0].cover_path, '/tmp/first-image');
+  assert.equal(page.data.items[2].cover_path, '');
+});
+
+test('reusing an existing document opens authorized documents instead of uploading a duplicate', async () => {
+  const harness = runtime();
+  harness.page.onShow(); await tick(); await tick();
+  harness.page.setData({ category: 'video', keyword: '别墅', searchTerm: '别墅', createMenuOpen: true, ownerFilter: 'owner-a' });
+  await harness.page.selectExistingDocument();
+  assert.equal(harness.queries.at(-1).type, 'document');
+  assert.equal(harness.queries.at(-1).owner, 'owner-a');
+  assert.ok(!harness.queries.at(-1).content_q);
+  assert.equal(harness.page.data.createMenuOpen, false);
+});
+
+test('native viewport observation prioritizes visible covers and disconnects when hidden', async () => {
+  const calls = [];
+  let observed, disconnected = false;
+  const observer = {
+    relativeToViewport() { return observer; },
+    observe(selector, callback) { observed = callback; },
+    disconnect() { disconnected = true; },
+  };
+  const { page } = runtime({
+    listContents: async () => ({ items: [1, 2, 3].map(id => ({
+      content_id: 'c' + id, type: 'article', cover: { media_id: 'photo' + id, kind: 'image' },
+    })) }),
+    downloadWorkbenchCover: async id => { calls.push(id); return '/tmp/' + id; },
+  }, { createIntersectionObserver: () => observer });
+  page.onShow(); await tick();
+  assert.deepEqual(calls, []);
+  observed({ dataset: { id: 'c3' }, intersectionRatio: 0.3 });
+  observed({ dataset: { id: 'c2' }, intersectionRatio: 0 });
+  await tick();
+  assert.deepEqual(calls, ['photo3']);
+  page.onHide();
+  observed({ dataset: { id: 'c1' }, intersectionRatio: 1 });
+  await tick();
+  assert.equal(disconnected, true);
+  assert.deepEqual(calls, ['photo3']);
 });

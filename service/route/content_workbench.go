@@ -298,6 +298,9 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 		out, err := svc.ListMediaPage(c.Request.Context(), currentScope, c.Query("cursor"), limit, c.Query("q"), kinds)
 		trackingResponse(c, out, err)
 	})
+	g.GET("/media/:id/cover", func(c *gin.Context) {
+		serveWorkbenchCover(c, svc, scope(c))
+	})
 	g.Match([]string{http.MethodGet, http.MethodHead}, "/media/:id", func(c *gin.Context) {
 		current := scope(c)
 		serveTrackingMedia(c, svc, &current)

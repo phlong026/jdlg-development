@@ -168,7 +168,7 @@ button::after {
 }
 
 .content-cover {
-  width: 220rpx;
+  width: 148rpx;
   height: 148rpx;
   position: relative;
   flex-shrink: 0;
@@ -176,7 +176,6 @@ button::after {
   overflow: hidden;
   background: #f1ece4;
 }
-.content-cover.video { background: #1c1a18; }
 
 .content-cover image {
   display: block;

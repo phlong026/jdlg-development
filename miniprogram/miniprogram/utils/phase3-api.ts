@@ -189,6 +189,11 @@ function downloadWorkbenchMedia(id) {
   }));
 }
 
+function downloadWorkbenchCover(id) {
+  const path = WORKBENCH + '/media/' + encodeURIComponent(id) + '/cover';
+  return downloadProjectNoteFile(path, 30000, '封面缩略图加载失败');
+}
+
 function downloadDocumentPreviewPage(id, page) {
   const path = WORKBENCH + '/contents/' + encodeURIComponent(id) + '/document-preview/pages/' + Number(page);
   return new Promise((resolve, reject) => wx.downloadFile({
@@ -250,7 +255,7 @@ module.exports = {
   downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, getDocumentPreview, listWorkbenchMedia,
   saveContent, deleteCreatedContent, deleteContentDraft, previewContent, publishContent, revokeContent, mySharesContext, listMyShares, listMyVisitors, listMyVisits, listMyVisitorEntries, convertMyVisitorToLead, listMyContentStats, listMyShareVisits,
   importCapabilities, listImports, submitImport, getImport, retryImport,
-  downloadWorkbenchMedia, downloadDocumentPreviewPage, uploadWorkbenchMedia, mutationKey,
+  downloadWorkbenchMedia, downloadWorkbenchCover, downloadDocumentPreviewPage, uploadWorkbenchMedia, mutationKey,
   getProjectNoteHistory, getSharedProjectNoteHistory, getProjectNoteFeedback, getProjectNote, listProjectNoteProjects, createProjectNoteProject, updateProjectNoteProject, getProjectNoteProject,
   createProjectInvitation, listProjectInvitations, revokeProjectInvitation, getProjectInvitation, applyProjectInvitation, listProjectJoinRequests, approveProjectJoinRequest,
   revokeProjectNoteMember,

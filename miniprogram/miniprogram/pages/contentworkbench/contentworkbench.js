@@ -26,17 +26,33 @@ function contentKind(item) {
   if (item.presentation === 'video' || item.type === 'video') return 'video';
   return 'article';
 }
+function listCover(item, kind) {
+  if (kind === 'document') return null;
+  if (item.cover?.kind === 'image' && item.cover.media_id) return item.cover;
+  const images = (item.media || []).filter(asset => asset.kind === 'image' && asset.media_id);
+  if (!images.length) return null;
+  if (kind === 'gallery' && item.body) {
+    try {
+      const blocks = JSON.parse(item.body).blocks;
+      const first = Array.isArray(blocks) && blocks.find(block => block.kind === 'image' && block.media_id);
+      if (first) return images.find(image => image.media_id === first.media_id) || images[0];
+    } catch (_) { /* Older notes can store plain text alongside the image list. */ }
+  }
+  return images[0];
+}
+
 function contentRow(item, previous) {
   const kind = contentKind(item);
+  const cover = listCover(item, kind);
   const date = item.created_at ? new Date(item.created_at) : null;
   const source = item.source_platform || item.platform || item.source?.platform || '';
   return Object.assign({}, item, {
-    kind, kind_label: { note: '项目笔记', document: '文件', gallery: '图集笔记', video: '视频笔记', article: '文章' }[kind],
+    cover, kind, kind_label: { note: '项目笔记', document: '文件', gallery: '图集笔记', video: '视频笔记', article: '文章' }[kind],
     source_label: source ? platformText(source) : '',
     status_label: { published: '已发布', revoked: '已撤回', draft: '草稿' }[item.status] || '草稿',
     action_label: kind === 'document' ? '预览文档' : item.status === 'published' && Number(item.version) > 0 ? '分享' : item.status === 'draft' ? '继续编辑' : '查看内容',
     date_label: date && !Number.isNaN(date.getTime()) ? (date.getMonth() + 1) + '月' + date.getDate() + '日' : '',
-    cover_path: previous && previous.cover_path && previous.version === item.version && previous.cover?.media_id === item.cover?.media_id ? previous.cover_path : '', cover_error: false,
+    cover_path: previous && previous.cover_path && previous.owner_id === item.owner_id && previous.revision === item.revision && previous.version === item.version && previous.cover?.media_id === cover?.media_id ? previous.cover_path : '', cover_error: false,
     view_count: Number(item.page_views || 0),
     share_count: Number(item.share_count || 0),
     visitor_count: Number(item.identified_count || 0) + Number(item.anonymous_count || 0),
@@ -77,6 +93,7 @@ Page({
   resetPrivateState(state = {}) {
     this._loaded = false;
     this._morePending = false;
+    this.stopCoverObserver();
     this._coverState = null;
     this._importActionActive = null;
     this._epoch = (this._epoch || 0) + 1;
@@ -91,8 +108,8 @@ Page({
       ...state,
     });
   },
-  onHide() { this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this.setData({ createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false }); this.stopImportPoll(); },
-  onUnload() { this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this._importActionActive = null; this.setData({ hasShareVisitAccess: false, importBusy: false }); this.stopImportPoll(); },
+  onHide() { this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this.setData({ createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false }); this.stopImportPoll(); },
+  onUnload() { this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this._importActionActive = null; this.setData({ hasShareVisitAccess: false, importBusy: false }); this.stopImportPoll(); },
   current(epoch) { return this._visible !== false && epoch === this._epoch && this._token === String(wx.getStorageSync('token') || ''); },
   onPullDownRefresh() {
     this.stopImportPoll();
@@ -162,8 +179,7 @@ Page({
         importOwner: selectedOwner, importOwnerIndex: Math.max(0, owners.indexOf(selectedOwner)), loading: false, loadingMore: false,
       });
       this._loaded = true;
-      this.filterItems();
-      this.loadCovers(epoch, page.items || []);
+      this.filterItems(() => this.watchCovers(epoch));
       if (reset) await this.loadImports(epoch);
     } catch (error) {
       if (!this.current(epoch)) return;
@@ -173,7 +189,7 @@ Page({
       } else this.setData({ error: error.message || '内容工作台加载失败', loading: false, loadingMore: false });
     } finally { if (this.current(epoch)) { this._morePending = false; this.setData({ loading: false, loadingMore: false }); } }
   },
-  filterItems() {
+  filterItems(callback) {
     let visibleItems = this.data.items.filter(item => this.data.category === 'all' || item.kind === this.data.category);
     if (this.data.sort === 'collection') {
       visibleItems = visibleItems.map((item, index, rows) => {
@@ -181,7 +197,7 @@ Page({
         return { ...item, collection_heading: startsGroup ? item.collection_title || '未归入合集' : '' };
       });
     }
-    this.setData({ visibleItems });
+    this.setData({ visibleItems }, callback);
   },
   selectSort(event) {
     const sort = event.currentTarget.dataset.key;
@@ -212,14 +228,41 @@ Page({
     this.setData({ ownerFilter: ownerID, items: [], visibleItems: [], next_cursor: '', snapshot: null });
     return this.load(true);
   },
+  stopCoverObserver() {
+    if (this._coverObserver) this._coverObserver.disconnect();
+    this._coverObserver = null;
+  },
+  watchCovers(epoch) {
+    if (!this.current(epoch)) return;
+    this.stopCoverObserver();
+    const rows = this.data.visibleItems.filter(row => row.cover && !row.cover_path);
+    if (!rows.length) return;
+    if (!wx.createIntersectionObserver) {
+      void this.loadCovers(epoch, rows);
+      return;
+    }
+    const byID = new Map(rows.map(row => [row.content_id, row]));
+    const observer = wx.createIntersectionObserver(this, { observeAll: true });
+    this._coverObserver = observer;
+    observer.relativeToViewport({ bottom: 180 }).observe('.content-row', entry => {
+      if (entry.intersectionRatio <= 0 || this._coverObserver !== observer || !this.current(epoch)) return;
+      // Some runtimes omit the dataset on multi-target observation callbacks.
+      // Queue the visible catalog in order there, retaining the same download limit.
+      if (!entry.dataset?.id) {
+        this.stopCoverObserver();
+        void this.loadCovers(epoch, rows);
+        return;
+      }
+      const row = byID.get(entry.dataset.id);
+      if (row) void this.loadCovers(epoch, [row]);
+    });
+  },
   async loadCovers(epoch, rows) {
-    if (!api.downloadWorkbenchMedia) return;
+    if (!api.downloadWorkbenchCover) return;
     if (!this._coverState || this._coverState.epoch !== epoch) this._coverState = { epoch, queue: [], seen: new Set(), running: false };
     const state = this._coverState;
-    const existingByID = new Map(this.data.items.map(row => [row.content_id, row]));
     rows.filter(item => item.cover && item.cover.kind === 'image').forEach(item => {
-      const existing = existingByID.get(item.content_id);
-      if (existing?.cover_path && existing.version === item.version && existing.cover?.media_id === item.cover.media_id) return;
+      if (item.cover_path) return;
       if (!state.seen.has(item.content_id)) { state.seen.add(item.content_id); state.queue.push(item); }
     });
     if (state.running) return;
@@ -229,7 +272,7 @@ Page({
       while (state.queue.length && this.current(epoch)) {
         const item = state.queue.shift();
         let local = '';
-        try { local = await api.downloadWorkbenchMedia(item.cover.media_id); } catch (_) { /* A failed cover keeps the content row usable. */ }
+        try { local = await api.downloadWorkbenchCover(item.cover.media_id); } catch (_) { /* A failed cover keeps the content row usable. */ }
         if (!this.current(epoch)) return;
         const index = this.data.items.findIndex(row => row.content_id === item.content_id);
         const visible = this.data.visibleItems.findIndex(row => row.content_id === item.content_id);

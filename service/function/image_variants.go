@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/color"
 	stddraw "image/draw"
+	_ "image/gif"
 	"image/jpeg"
 	_ "image/png"
 	"io"
@@ -275,11 +276,28 @@ func buildJPEGVariant(src image.Image, srcWidth int, srcHeight int, maxWidth int
 	if targetWidth <= 0 || targetHeight <= 0 {
 		return nil, fmt.Errorf("invalid target size %dx%d", targetWidth, targetHeight)
 	}
-	quality = normalizeVariantQuality(quality)
+	return encodeJPEGRegion(src, src.Bounds(), targetWidth, targetHeight, quality)
+}
 
+// BuildWorkbenchCover crops only the list rendition. The original bytes remain
+// available to the reader with their full aspect ratio.
+func BuildWorkbenchCover(data []byte) ([]byte, error) {
+	img, w, h, err := decodeVariantSource(data)
+	if err != nil {
+		return nil, err
+	}
+	side := min(w, h)
+	start := img.Bounds().Min.Add(image.Pt((w-side)/2, (h-side)/2))
+	crop := image.Rectangle{Min: start, Max: start.Add(image.Pt(side, side))}
+	target := min(side, 480)
+	return encodeJPEGRegion(img, crop, target, target, 74)
+}
+
+func encodeJPEGRegion(src image.Image, crop image.Rectangle, targetWidth, targetHeight, quality int) ([]byte, error) {
+	quality = normalizeVariantQuality(quality)
 	dst := image.NewRGBA(image.Rect(0, 0, targetWidth, targetHeight))
 	stddraw.Draw(dst, dst.Bounds(), &image.Uniform{C: color.White}, image.Point{}, stddraw.Src)
-	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), xdraw.Over, nil)
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, crop, xdraw.Over, nil)
 
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: quality}); err != nil {

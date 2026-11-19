@@ -53,6 +53,12 @@ func configureContentMedia(svc *tracking.Service, cfg *config.Config) {
 		}
 		svc.MediaObjects = mediaStore
 	}
+	coverStore, coverErr := newStore(mediaPrefix + "/workbench-covers")
+	if coverErr != nil {
+		log.Printf("[content-media] error operation=cover_store_configuration error_type=%T", coverErr)
+	} else {
+		svc.CoverObjects = coverStore
+	}
 	previewStore, err := newStore(previewPrefix)
 	if err != nil {
 		log.Printf("[content-media] error disabled reason=document_preview_cos_configuration error_type=%T", err)

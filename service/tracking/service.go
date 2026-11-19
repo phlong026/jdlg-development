@@ -19,6 +19,7 @@ type DocumentPreviewReader interface {
 
 type Service struct {
 	MediaObjects    MediaObjectStore
+	CoverObjects    MediaObjectStore
 	DocumentPreview DocumentPreviewReader
 	// Projection participants run inside the tracking write transaction.
 	OnNoticeEvent        func(context.Context, NoticeEvent) error
