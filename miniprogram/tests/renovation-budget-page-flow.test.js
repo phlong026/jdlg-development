@@ -122,7 +122,7 @@ test('首页 URL 中编码的省市名和装修面积一同带入', () => {
 
 test('blank optional width and depth are recorded as null and do not block generation', async () => {
   const { page, writes } = loadPage('index');
-  Object.assign(page.data, { area: '100', width: '', depth: '', floorCount: '1', height: '3' });
+  page.onAreaInput({ detail: { value: '100' } });
   await page.onGenerateReport();
   assert.equal(writes.length, 1);
   assert.equal(writes[0].estimate.input.width, null);
@@ -161,7 +161,7 @@ test('floor confirmation rejects a zero-area floor even when the overall sum mat
   page.data.floors = [{ index: 0, name: '1层', area: 50, rooms: { bedroom: 1, living: 1, kitchen: 1, bathroom: 1, balcony: 0 } }, { index: 1, name: '2层', area: 0, rooms: { bedroom: 1, living: 0, kitchen: 0, bathroom: 0, balcony: 0 } }];
   page.confirmFloors();
   assert.equal(page.data.floorDrawerVisible, true);
-  assert.match(toasts[0], /每层面积/);
+  assert.match(toasts[0], /第2层面积/);
 });
 
 test('floor confirmation rejects an empty positive-area floor unless the whole house has zero rooms', () => {
@@ -181,6 +181,7 @@ test('floor confirmation rejects an empty positive-area floor unless the whole h
 
 test('global room decrement updates the floor that actually owns the room count', () => {
   const { page } = loadPage('index');
+  page.data.manualFloors = true;
   page.data.rooms = { bedroom: 3, living: 1, kitchen: 1, bathroom: 1, balcony: 0 };
   page.data.floors = [{ index: 0, name: '1层', area: 50, rooms: { bedroom: 0, living: 1, kitchen: 1, bathroom: 1, balcony: 0 } }, { index: 1, name: '2层', area: 50, rooms: { bedroom: 3, living: 0, kitchen: 0, bathroom: 0, balcony: 0 } }];
   page.onRoomChange({ currentTarget: { dataset: { field: 'bedroom', delta: '-1' } } });
@@ -200,7 +201,7 @@ test('closing floor settings discards the unconfirmed floor draft', () => {
 
 test('valid form estimates, writes the account report, then opens the private result', async () => {
   const { page, writes, navigations } = loadPage('index');
-  Object.assign(page.data, { area: '100', width: '10', depth: '10', floorCount: '1', height: '3' });
+  page.onAreaInput({ detail: { value: '100' } });
   await page.onGenerateReport();
   assert.equal(writes.length, 1);
   assert.equal(writes[0].estimate.totalAmount > 0, true);
@@ -214,7 +215,7 @@ test('form uses the existing login prompt and does not calculate for an anonymou
     getBudgetAccountId: () => 0,
     requestBudgetLogin: () => { prompted += 1; },
   } });
-  Object.assign(page.data, { area: '100', width: '10', depth: '10', floorCount: '1', height: '3' });
+  page.onAreaInput({ detail: { value: '100' } });
   await page.onGenerateReport();
   assert.equal(prompted, 1);
   assert.equal(writes.length, 0);
@@ -465,6 +466,70 @@ test('multiple floors receive room counts instead of placing every room on the f
   assert.equal(page.data.floors.reduce((sum, floor) => sum + floor.rooms.bedroom, 0), page.data.rooms.bedroom);
 });
 
+test('500㎡案例先填楼层或先填户型均可生成同一报价', async () => {
+  const reports = [];
+  for (const floorsFirst of [true, false]) {
+    const { page, writes, toasts } = loadPage('index');
+    page.onAreaInput({ detail: { value: '500' } });
+    const setFloors = () => page.onFloorCountInput({ detail: { value: '4' } });
+    if (floorsFirst) setFloors();
+    for (const [field, additions] of Object.entries({ bedroom: 5, living: 3, bathroom: 5, balcony: 4 })) {
+      for (let index = 0; index < additions; index += 1) {
+        page.onRoomChange({ currentTarget: { dataset: { field, delta: 1 } } });
+      }
+    }
+    if (!floorsFirst) setFloors();
+    await page.onGenerateReport();
+    assert.deepEqual(toasts, []);
+    assert.equal(writes.length, 1);
+    reports.push(writes[0].estimate);
+  }
+  assert.deepEqual(reports[0], reports[1]);
+});
+
+test('提交保留分层草稿并定位面积差、层数差和无功能楼层', async () => {
+  const { page, writes, toasts } = loadPage('index');
+  page.onAreaInput({ detail: { value: '500' } });
+  page.onFloorCountInput({ detail: { value: '4' } });
+  page.data.floors[0].area = 100;
+  await page.onGenerateReport();
+  assert.match(toasts.at(-1), /475.*差25/);
+  assert.equal(page.data.floors[0].area, 100);
+  assert.equal(page.data.floorDrawerVisible, true);
+  assert.equal(writes.length, 0);
+  page.closeFloorDrawer();
+  page.data.floors[0].area = 125;
+  const fourthFloor = page.data.floors.pop();
+  await page.onGenerateReport();
+  assert.match(toasts.at(-1), /4层.*3层/);
+  assert.equal(writes.length, 0);
+  page.closeFloorDrawer();
+  page.data.floors.push({ ...fourthFloor, rooms: {} });
+  await page.onGenerateReport();
+  assert.match(toasts.at(-1), /第4层.*空间/);
+  assert.equal(page.data.activeFloor, 3);
+  assert.equal(writes.length, 0);
+  page.onFloorRoomChange({ currentTarget: { dataset: { field: 'bedroom', delta: 1 } } });
+  page.confirmFloors();
+  assert.equal(page.data.floorDrawerVisible, false);
+  await page.onGenerateReport();
+  assert.equal(writes.length, 1);
+});
+
+test('手工分层在改总面积或增层时保留已有层的面积、层高和房间', () => {
+  const { page } = loadPage('index');
+  page.onAreaInput({ detail: { value: '100' } });
+  page.openFloorDrawer();
+  page.onFloorHeightInput({ detail: { value: '3.6' } });
+  page.confirmFloors();
+  const firstFloor = JSON.stringify(page.data.floors[0]);
+  page.onAreaInput({ detail: { value: '140' } });
+  page.onFloorCountInput({ detail: { value: '2' } });
+  assert.equal(JSON.stringify(page.data.floors[0]), firstFloor);
+  assert.equal(page.data.floors.length, 2);
+  assert.equal(page.data.floors[1].area, '');
+});
+
 test('measurement editor derives measured area, inherits the whole-house height, and cancel drops its draft', () => {
   const input = pricing.createDefaultRenovationInput();
   const loaded = loadMeasurementEditor(input);
@@ -549,7 +614,7 @@ test('measurement source text exposes mixed estimates and old results as histori
 
 test('estimated measurement draft retains same-id values when form structure changes', () => {
   const { page } = loadPage('index');
-  Object.assign(page.data, { area: '100', floorCount: '1', height: '3' });
+  page.onAreaInput({ detail: { value: '100' } });
   const input = page.buildInput();
   input.measurement.floors[0].spaces[0].doorArea = 1.5;
   page.data.measurement = input.measurement;

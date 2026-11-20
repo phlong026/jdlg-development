@@ -49,6 +49,7 @@
     <view class="drawer floor-drawer" catchtap="stopPropagation">
       <view class="drawer-head"><text>分层设置</text><button class="icon-button" bindtap="closeFloorDrawer" aria-label="关闭分层设置"><mini-icon name="close" size="38rpx" color="#7f6d5e" aria-hidden="true" /></button></view>
       <view class="floor-total">{{floorCount}}层 · {{area || '--'}}㎡</view>
+      <view wx:if="{{floorIssue}}" class="floor-error" role="alert">{{floorIssue}}</view>
       <scroll-view class="floor-tabs" scroll-x><view wx:for="{{floors}}" wx:key="index" class="floor-tab {{activeFloor === index ? 'selected' : ''}}" data-index="{{index}}" bindtap="selectFloor">{{item.name}}</view></scroll-view>
       <view class="floor-content">
         <view class="section-title">{{floors[activeFloor].name}} · {{floors[activeFloor].area || '--'}}㎡</view>

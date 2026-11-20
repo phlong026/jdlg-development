@@ -37,16 +37,51 @@ function makeFloors(count, area, rooms) {
   const totalArea = numeric(area);
   const baseArea = totalArea ? Number((totalArea / floorCount).toFixed(2)) : '';
   const floors = [];
+  const floorRooms = Array.from({ length: floorCount }, () => ({}));
+  let offset = 0;
+  for (const field of roomFields) {
+    const total = Math.max(0, Number(rooms[field] || 0));
+    for (let index = 0; index < floorCount; index += 1) {
+      floorRooms[(offset + index) % floorCount][field] = Math.floor(total / floorCount) + (index < total % floorCount ? 1 : 0);
+    }
+    offset = (offset + total) % floorCount;
+  }
   for (let index = 0; index < floorCount; index += 1) {
-    const floorRooms = {};
-    roomFields.forEach((field) => {
-      const total = Math.max(0, Number(rooms[field] || 0));
-      floorRooms[field] = Math.floor(total / floorCount) + (index < total % floorCount ? 1 : 0);
-    });
     const floorArea = totalArea && index === floorCount - 1 ? Number((totalArea - Number(baseArea) * (floorCount - 1)).toFixed(2)) : baseArea;
-    floors.push({ index, name: `${index + 1}层`, area: floorArea, height: null, rooms: floorRooms });
+    floors.push({ index, name: `${index + 1}层`, area: floorArea, height: null, rooms: floorRooms[index] });
   }
   return floors;
+}
+function collectRooms(floors) {
+  return Object.fromEntries(roomFields.map(field => [
+    field, floors.reduce((total, floor) => total + numeric(floor.rooms[field]), 0),
+  ]));
+}
+function checkFloors(data) {
+  const { floors } = data;
+  const count = positiveInteger(data.floorCount);
+  if (!count) return { message: '请选择1至20层' };
+  if (floors.length !== count) return { message: `已选${count}层，现有${floors.length}层明细` };
+  const invalidArea = floors.findIndex(floor => !(numeric(floor.area) > 0));
+  if (invalidArea >= 0) return { index: invalidArea, message: `第${invalidArea + 1}层面积需大于0` };
+  const invalidHeight = floors.findIndex(floor => {
+    const height = optionalNumeric(floor.height);
+    return height !== null && !(height >= 0.1 && height <= 100);
+  });
+  if (invalidHeight >= 0) return { index: invalidHeight, message: `第${invalidHeight + 1}层层高需在0.1至100m之间` };
+  const sum = floors.reduce((total, floor) => total + numeric(floor.area), 0);
+  const difference = Math.abs(sum - numeric(data.area));
+  if (difference > 0.01 + 1e-9) {
+    const squareMeters = value => Number(value.toFixed(2));
+    return { message: `分层合计${squareMeters(sum)}㎡，差${squareMeters(difference)}㎡` };
+  }
+  const rooms = collectRooms(floors);
+  const overLimit = roomFields.find(field => rooms[field] > 50);
+  if (overLimit) return { message: `${roomLabels[overLimit]}合计不能超过50间` };
+  const hasRooms = roomFields.some(field => rooms[field] > 0);
+  const emptyFloor = hasRooms ? floors.findIndex(floor => roomFields.every(field => !numeric(floor.rooms[field]))) : -1;
+  if (emptyFloor >= 0) return { index: emptyFloor, message: `第${emptyFloor + 1}层请至少设置一个空间` };
+  return null;
 }
 function resizeFloorAreas(floors, count, area, rooms) {
   if (!Array.isArray(floors) || floors.length !== count) return makeFloors(count, area, rooms);
@@ -76,16 +111,13 @@ function restoredData(record) {
     regionOptions: [provinceOptions, availableCities], regionIndex: [safeProvinceIndex, Math.max(0, safeCityIndex)],
     houseType: input.houseType, area: String(input.area), width: input.width == null ? '' : String(input.width), depth: input.depth == null ? '' : String(input.depth),
     floorCount: String(floorCount), height: String(input.height), rooms, style: input.style, standard: input.standard,
-    floors, measurement: input.measurement ? clone(input.measurement) : null, measurementBasisText: measurementStatus(input, record.quantityBasis), selections: clone(record.selections),
+    floors, manualFloors: true, measurement: input.measurement ? clone(input.measurement) : null, measurementBasisText: measurementStatus(input, record.quantityBasis), selections: clone(record.selections),
   };
 }
 
 function rawInput(data, measurement = data.measurement) {
   const floorCount = positiveInteger(data.floorCount);
-  const suppliedFloors = Array.isArray(data.floors) ? data.floors : [];
-  const floorArea = suppliedFloors.reduce((sum, floor) => sum + numeric(floor.area), 0);
-  const floors = suppliedFloors.length === floorCount && suppliedFloors.every((floor) => numeric(floor.area) > 0) && Math.abs(floorArea - numeric(data.area)) <= 0.01
-    ? suppliedFloors : makeFloors(floorCount, data.area, data.rooms);
+  const floors = data.floors.map(floor => ({ ...floor, area: numeric(floor.area), height: optionalNumeric(floor.height) }));
   return {
     province: data.province, city: data.city, area: numeric(data.area),
     width: optionalNumeric(data.width), depth: optionalNumeric(data.depth), floorCount,
@@ -114,7 +146,7 @@ Page({
     standard: 'standard', standardOptions,
     selections: defaultSelections(),
     floors: makeFloors(1, '', { bedroom: 3, living: 2, kitchen: 1, bathroom: 2, balcony: 1 }),
-    floorDrawerVisible: false, measurementDrawerVisible: false, measurementEditorInput: null, measurement: null, measurementBasisText: '按房屋参数估算', activeFloor: 0, generating: false,
+    floorDrawerVisible: false, floorIssue: '', manualFloors: false, measurementDrawerVisible: false, measurementEditorInput: null, measurement: null, measurementBasisText: '按房屋参数估算', activeFloor: 0, generating: false,
   },
 
   onLoad(options = {}) {
@@ -170,16 +202,26 @@ Page({
   onInput(e) { this.applyStructureUpdate({ [e.currentTarget.dataset.field]: e.detail.value }); },
   onFloorCountInput(e) {
     const floorCount = e.detail.value; const count = positiveInteger(floorCount);
-    this.applyStructureUpdate({ floorCount, ...(count ? { floors: makeFloors(count, this.data.area, this.data.rooms) } : {}) });
+    if (!count) { this.setData({ floorCount }); return; }
+    const floors = this.data.manualFloors
+      ? makeFloors(count, '', {}).map((floor, index) => this.data.floors[index] || floor)
+      : makeFloors(count, this.data.area, this.data.rooms);
+    this.applyStructureUpdate({ floorCount, floors, rooms: collectRooms(floors) });
   },
   onAreaInput(e) {
     const area = e.detail.value; const count = positiveInteger(this.data.floorCount);
-    this.applyStructureUpdate({ area, ...(count ? { floors: resizeFloorAreas(this.data.floors, count, area, this.data.rooms) } : {}) });
+    this.applyStructureUpdate({ area, ...(count && !this.data.manualFloors ? { floors: resizeFloorAreas(this.data.floors, count, area, this.data.rooms) } : {}) });
   },
   onRoomChange(e) {
     const field = e.currentTarget.dataset.field; const delta = Number(e.currentTarget.dataset.delta);
     const current = Number(this.data.rooms[field] || 0); if ((delta > 0 && current >= 50) || (delta < 0 && current <= 0)) return;
     const floors = clone(this.data.floors);
+    if (!this.data.manualFloors) {
+      const rooms = { ...this.data.rooms, [field]: current + delta };
+      const distributed = makeFloors(floors.length, this.data.area, rooms);
+      this.applyStructureUpdate({ rooms, floors: floors.map((floor, index) => ({ ...floor, rooms: distributed[index].rooms })) });
+      return;
+    }
     if (delta > 0 && floors[0]) floors[0].rooms[field] = Number(floors[0].rooms[field] || 0) + 1;
     if (delta < 0) {
       for (let index = floors.length - 1; index >= 0; index -= 1) {
@@ -220,18 +262,18 @@ Page({
     this.setData({
       measurementDrawerVisible: false, measurement: clone(input.measurement), area: String(input.area),
       width: input.width == null ? '' : String(input.width), depth: input.depth == null ? '' : String(input.depth),
-      floorCount: String(input.floorCount), height: String(input.height), rooms: clone(input.rooms), floors: rawFloorsFromResolved(input), measurementBasisText: measurementStatus(input, e.detail.summary),
+      floorCount: String(input.floorCount), height: String(input.height), rooms: clone(input.rooms), floors: rawFloorsFromResolved(input), manualFloors: true, measurementBasisText: measurementStatus(input, e.detail.summary),
     });
   },
   openFloorDrawer() {
     const count = positiveInteger(this.data.floorCount);
     if (!count) { wx.showToast({ title: '请先填写1至20层', icon: 'none' }); return; }
     this.floorDrawerSnapshot = clone(this.data.floors);
-    this.setData({ floorDrawerVisible: true, activeFloor: 0 });
+    this.setData({ floorDrawerVisible: true, activeFloor: 0, floorIssue: '' });
   },
   closeFloorDrawer() {
     const floors = this.floorDrawerSnapshot ? clone(this.floorDrawerSnapshot) : this.data.floors;
-    this.floorDrawerSnapshot = null; this.setData({ floorDrawerVisible: false, floors });
+    this.floorDrawerSnapshot = null; this.setData({ floorDrawerVisible: false, floorIssue: '', floors });
   },
   stopPropagation() {},
   selectFloor(e) { this.setData({ activeFloor: Number(e.currentTarget.dataset.index) }); },
@@ -248,36 +290,30 @@ Page({
     this.setData({ floors });
   },
   confirmFloors() {
-    const floors = this.data.floors; const totalArea = floors.reduce((sum, floor) => sum + numeric(floor.area), 0);
-    if (floors.some((floor) => !(numeric(floor.area) > 0))) {
-      wx.showToast({ title: '每层面积都需大于0', icon: 'none' }); return;
-    }
-    if (floors.some((floor) => optionalNumeric(floor.height) !== null && !(optionalNumeric(floor.height) > 0))) {
-      wx.showToast({ title: '本层层高需大于0', icon: 'none' }); return;
-    }
-    if (!totalArea || Math.abs(totalArea - numeric(this.data.area)) > 0.01) {
-      wx.showToast({ title: '分层面积合计需与装修面积一致', icon: 'none' }); return;
-    }
-    const rooms = { bedroom: 0, living: 0, kitchen: 0, bathroom: 0, balcony: 0 };
-    floors.forEach((floor) => roomFields.forEach((field) => { rooms[field] += Number(floor.rooms[field] || 0); }));
-    const overLimit = roomFields.find((field) => rooms[field] > 50);
-    if (overLimit) { wx.showToast({ title: `${roomLabels[overLimit]}合计不能超过50间`, icon: 'none' }); return; }
-    const roomTotal = roomFields.reduce((sum, field) => sum + rooms[field], 0);
-    const emptyFloor = roomTotal ? floors.findIndex((floor) => roomFields.every((field) => Number(floor.rooms[field] || 0) === 0)) : -1;
-    if (emptyFloor >= 0) { wx.showToast({ title: `第${emptyFloor + 1}层请至少设置一个空间`, icon: 'none' }); return; }
-    const normalizedFloors = clone(floors); normalizedFloors.forEach((floor) => { floor.height = optionalNumeric(floor.height); });
-    const next = { ...this.data, rooms, floors: normalizedFloors };
-    const measurement = createMeasurementDraft(rawInput(next, this.data.measurement), this.data.measurement || null);
-    measurement.floors.forEach((floor, index) => { floor.height = normalizedFloors[index].height; });
-    this.floorDrawerSnapshot = null; this.setData({ rooms, floors: normalizedFloors, measurement, measurementBasisText: measurementStatus(rawInput(next, measurement)), floorDrawerVisible: false });
+    const issue = checkFloors(this.data);
+    if (issue) { this.showFloorIssue(issue); return; }
+    const { floors } = rawInput(this.data);
+    const rooms = collectRooms(floors);
+    const next = { ...this.data, rooms, floors };
+    const measurement = createMeasurementDraft(rawInput(next), this.data.measurement || null);
+    measurement.floors.forEach((floor, index) => { floor.height = floors[index].height; });
+    this.floorDrawerSnapshot = null;
+    this.setData({ rooms, floors, manualFloors: true, measurement, measurementBasisText: measurementStatus(rawInput(next, measurement)), floorDrawerVisible: false, floorIssue: '' });
+  },
+  showFloorIssue(issue) {
+    if (!this.data.floorDrawerVisible && this.data.floors.length) this.openFloorDrawer();
+    this.setData({ floorIssue: issue.message, ...(issue.index === undefined ? {} : { activeFloor: issue.index }) });
+    wx.showToast({ title: issue.message, icon: 'none' });
   },
   validate() {
     if (!this.data.province || !this.data.city) return '请选择所在地区';
-    if (!(numeric(this.data.area) > 0)) return '请填写装修面积';
+    const area = numeric(this.data.area);
+    if (area < 1 || area > 100000) return '装修面积需在1至100000㎡之间';
     if (optionalNumeric(this.data.width) !== null && !(optionalNumeric(this.data.width) > 0)) return '面宽需填写大于0的数字';
     if (optionalNumeric(this.data.depth) !== null && !(optionalNumeric(this.data.depth) > 0)) return '进深需填写大于0的数字';
     if (!positiveInteger(this.data.floorCount)) return '楼层数请填写1至20的整数';
-    if (!(numeric(this.data.height) > 0)) return '请填写层高';
+    const height = numeric(this.data.height);
+    if (height < 0.1 || height > 100) return '层高需在0.1至100m之间';
     return '';
   },
   buildInput() {
@@ -288,18 +324,21 @@ Page({
   async onGenerateReport() {
     if (this.data.generating) return;
     const error = this.validate(); if (error) { wx.showToast({ title: error, icon: 'none' }); return; }
+    const issue = checkFloors(this.data);
+    if (issue) { this.showFloorIssue(issue); return; }
     if (!getBudgetAccountId()) { requestBudgetLogin(); return; }
     this.setData({ generating: true });
     try {
       const selections = clone(this.data.selections || defaultSelections());
       const input = this.buildInput();
       const estimate = estimateRenovation(input, selections);
-      this.setData({ measurement: clone(input.measurement), measurementBasisText: measurementStatus(input, estimate.geometrySummary), area: String(input.area), floorCount: String(input.floorCount), rooms: clone(input.rooms), floors: rawFloorsFromResolved(input) });
       await writeRenovationReport(estimate, selections);
+      this.setData({ measurement: clone(input.measurement), measurementBasisText: measurementStatus(input, estimate.geometrySummary), area: String(input.area), floorCount: String(input.floorCount), rooms: clone(input.rooms), floors: rawFloorsFromResolved(input) });
       wx.navigateTo({ url: '/pages/renovationbudget/result', fail: () => wx.showToast({ title: '报价报告打开失败', icon: 'none' }) });
     } catch (error) {
       console.error('生成装修报价失败:', error);
-      wx.showToast({ title: '报价生成失败，请重试', icon: 'none' });
+      const message = String(error && error.message || '');
+      wx.showToast({ title: message.startsWith('装修测量参数不正确：') ? message : '报价生成失败，请重试', icon: 'none' });
     } finally { this.setData({ generating: false }); }
   },
 });

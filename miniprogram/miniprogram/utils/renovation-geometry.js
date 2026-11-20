@@ -64,7 +64,7 @@ function normalizeFloorBlueprints(input, allowMeasuredAreaDrift, allowMissingAre
       };
     });
     const areaSum = floors.reduce((sum, floor) => sum + floor.area, 0);
-    if (!allowMeasuredAreaDrift && Math.abs(areaSum - totalArea) > 0.01) fail('各层面积合计必须等于总面积');
+    if (!allowMeasuredAreaDrift && Math.abs(areaSum - totalArea) > 0.01 + 1e-9) fail('各层面积合计必须等于总面积');
     const roomTotal = floors.reduce((sum, floor) => sum + SPACE_TYPES.reduce((floorSum, type) => floorSum + floor.rooms[type], 0), 0);
     if (!allowMeasuredAreaDrift && roomTotal > 0) {
       const emptyFloor = floors.find(floor => SPACE_TYPES.every(type => floor.rooms[type] === 0));
