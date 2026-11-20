@@ -634,6 +634,8 @@ button.settings-toggle { width: 100%; }
   background: #f0ede8;
 }
 .gallery-thumb.selected { border-color: #a87943; }
+.gallery-thumb.gallery-dragging { opacity: .55; }
+.gallery-thumb.gallery-drop-target { border-color: #855d36; }
 .gallery-thumb image,
 .gallery-thumb-placeholder { width: 100%; height: 100%; }
 .cover-mark { position: absolute; right: 0; bottom: 0; padding: 3rpx 8rpx; border-radius: 8rpx 0 0 0; background: rgba(88,58,31,.82); color: #fff; font-size: 18rpx; }

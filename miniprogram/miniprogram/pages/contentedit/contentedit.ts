@@ -175,6 +175,7 @@ Page({
     id: '', loading: true, busy: false, mediaUploadMessage: '', error: '', denied: false, disabled: false, loginRequired: false, context: null,
     title: '', owner_id: '', ownerDisplayName: '', ownerIndex: 0, rights: 'own', source_note: '', source_url: '', cover_media_id: '', revision: 0, version: 0, status: 'draft', body_format: 'article_v2',
     presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoShareExpanded: false, videoDisplayExpanded: false, videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {},
+    galleryDragID: '', galleryDropID: '', galleryScrollLeft: 0,
     blocks: [textBlock('')], renderedBlocks: [], imageBlocks: [], selectedImageBlock: null, videoBlocks: [], media: [], preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false,
     legacyReadOnly: false, legacyBody: '', legacyMedia: [], notice: '',
     layoutReadOnly: false, layoutBody: '', layoutMediaIDs: [], layoutBlocks: [],
@@ -203,6 +204,8 @@ Page({
     const token = String(wx.getStorageSync('token') || ''), actor = editorActor();
     const changed = token !== this._token || this._actor !== undefined && actor !== this._actor;
     if (changed) {
+      this.cancelGalleryDrag();
+      this.setData({ galleryScrollLeft: 0 });
       this.invalidateInlineSocialAI({ write: false, clearOriginal: true });
       this.setData({ context: null, title: '', owner_id: '', ownerDisplayName: '', ownerIndex: 0, rights: 'own', source_note: '', source_url: '', cover_media_id: '', revision: 0, version: 0, status: 'draft', body_format: 'article_v2', presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoShareExpanded: false, videoDisplayExpanded: false, videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {}, blocks: [textBlock('')], renderedBlocks: [], imageBlocks: [], selectedImageBlock: null, videoBlocks: [], media: [], preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false, legacyReadOnly: false, legacyBody: '', legacyMedia: [], layoutReadOnly: false, layoutBody: '', layoutMediaIDs: [], layoutBlocks: [], documentReadOnly: false, documentAsset: null, documentCandidates: [], deleted: false, serverReadOnly: false, notice: '', error: '', denied: false, disabled: false, busy: false, mediaUploadMessage: '', aiInlineStreaming: false, aiInlineError: '', aiInlineNotice: '', aiInlineCanRestore: false, aiInlineConflict: false, aiSuggestion: null, aiWritingTarget: '' });
       this._publishSignature = ''; this._publishKey = ''; this._revokeSignature = ''; this._revokeKey = '';
@@ -219,8 +222,8 @@ Page({
     if (token && !this._loaded) this.load(this._epoch);
     else if (token && this._loaded) void this.resumeMediaPreviews(this._epoch);
   },
-  onHide() { this.invalidateInlineSocialAI({ restore: true, clearOriginal: !!this._inlineAIActive, notice: '' }); this.pauseLayoutVideos(); },
-  onUnload() { this._unloaded = true; this.invalidateInlineSocialAI({ write: false, clearOriginal: true }); this._contentPublishActive = null; this._epoch = (this._epoch || 0) + 1; this.pauseLayoutVideos(); },
+  onHide() { this.cancelGalleryDrag(); this.invalidateInlineSocialAI({ restore: true, clearOriginal: !!this._inlineAIActive, notice: '' }); this.pauseLayoutVideos(); },
+  onUnload() { this._unloaded = true; this.cancelGalleryDrag(); this.invalidateInlineSocialAI({ write: false, clearOriginal: true }); this._contentPublishActive = null; this._epoch = (this._epoch || 0) + 1; this.pauseLayoutVideos(); },
   current(epoch) { return epoch === this._epoch && this._token === String(wx.getStorageSync('token') || ''); },
   goLogin() { wx.navigateTo({ url: '/pages/login/login' }); },
   retry() { this._loaded = false; const epoch = (this._epoch || 0) + 1; this._epoch = epoch; this.load(epoch); },
@@ -311,6 +314,96 @@ Page({
     const blockIndex = Number(event.currentTarget.dataset.index);
     const selectedImageBlock = this.data.imageBlocks.find(block => block.blockIndex === blockIndex) || null;
     if (selectedImageBlock) this.setData({ selectedImageBlock });
+  },
+  beginGalleryDrag(event) {
+    const mediaID = String(event.currentTarget.dataset.mediaId || '');
+    const images = this.data.imageBlocks;
+    if (this.data.busy || this.data.aiInlineStreaming || this.data.serverReadOnly || this.data.presentation !== 'gallery'
+      || images.length < 2 || !images.some(image => image.media_id === mediaID) || !wx.createSelectorQuery) return;
+    this.cancelGalleryDrag();
+    const drag = { token: this._token, signature: this.draftSignature(), mediaID, targetID: mediaID, timer: null };
+    this._galleryDrag = drag;
+    this.moveGalleryDrag(event);
+    const query = wx.createSelectorQuery();
+    query.select('.gallery-thumbs').fields({ rect: true, size: true, scrollOffset: true });
+    query.select('.gallery-thumb-row').boundingClientRect();
+    query.selectAll('.gallery-thumb').boundingClientRect();
+    query.exec(([frame, row, thumbs]) => {
+      if (this._galleryDrag !== drag || !this.sameSaveAccount(drag.token)) return;
+      if (!frame || !row || !thumbs || thumbs.length !== images.length) { this.cancelGalleryDrag(); return; }
+      drag.frame = frame;
+      drag.scrollLeft = Number(frame.scrollLeft) || 0;
+      drag.maxScroll = Math.max(0, row.width - frame.width);
+      drag.centers = thumbs.map((thumb, index) => ({
+        id: images[index].media_id, x: thumb.left - frame.left + thumb.width / 2 + drag.scrollLeft,
+      }));
+      this.setData({ galleryDragID: mediaID, galleryDropID: mediaID, galleryScrollLeft: drag.scrollLeft });
+      this.updateGalleryDrop(drag);
+    });
+  },
+  moveGalleryDrag(event) {
+    const drag = this._galleryDrag;
+    if (!drag) return;
+    const touch = (event.touches || [])[0] || (event.changedTouches || [])[0];
+    if (!touch || !Number.isFinite(touch.clientX) || !Number.isFinite(touch.clientY)) return;
+    drag.point = touch;
+    this.updateGalleryDrop(drag);
+    if (!drag.frame || drag.timer !== null || !drag.maxScroll) return;
+    drag.timer = setInterval(() => {
+      if (this._galleryDrag !== drag) return;
+      const frame = drag.frame;
+      const x = drag.point.clientX;
+      const edge = Math.min(36, frame.width / 4);
+      const step = !drag.targetID ? 0 : x < frame.left + edge ? -20 : x > frame.right - edge ? 20 : 0;
+      const left = Math.max(0, Math.min(drag.maxScroll, drag.scrollLeft + step));
+      if (left === drag.scrollLeft) return;
+      drag.scrollLeft = left;
+      this.setData({ galleryScrollLeft: left });
+      this.updateGalleryDrop(drag);
+    }, 60);
+  },
+  galleryDragScroll(event) {
+    const drag = this._galleryDrag;
+    if (!drag || !drag.frame) return;
+    drag.scrollLeft = Math.max(0, Math.min(drag.maxScroll, Number(event.detail.scrollLeft) || 0));
+    this.updateGalleryDrop(drag);
+  },
+  updateGalleryDrop(drag) {
+    if (!drag.frame || !drag.point) return;
+    const { clientX, clientY } = drag.point;
+    const frame = drag.frame;
+    let targetID = '';
+    if (clientX >= frame.left - 24 && clientX <= frame.right + 24 && clientY >= frame.top - 24 && clientY <= frame.bottom + 24) {
+      const point = clientX - frame.left + drag.scrollLeft;
+      const closest = drag.centers.reduce((best, thumb) => Math.abs(thumb.x - point) < Math.abs(best.x - point) ? thumb : best);
+      targetID = closest.id;
+    }
+    if (targetID !== drag.targetID) {
+      drag.targetID = targetID;
+      this.setData({ galleryDropID: targetID });
+    }
+  },
+  cancelGalleryDrag() {
+    const drag = this._galleryDrag;
+    if (!drag) return;
+    this._galleryDrag = null;
+    if (drag.timer !== null) clearInterval(drag.timer);
+    if (!this._unloaded) this.setData({ galleryDragID: '', galleryDropID: '' });
+  },
+  finishGalleryDrag(event) {
+    const drag = this._galleryDrag;
+    if (!drag) return;
+    this.moveGalleryDrag(event);
+    this.cancelGalleryDrag();
+    if (!drag.frame || this.data.busy || this.data.aiInlineStreaming || !this.sameSaveAccount(drag.token)
+      || drag.signature !== this.draftSignature() || !drag.targetID || drag.mediaID === drag.targetID) return;
+    const images = this.data.imageBlocks;
+    const from = images.findIndex(image => image.media_id === drag.mediaID);
+    const to = images.findIndex(image => image.media_id === drag.targetID);
+    if (from >= 0 && to >= 0) {
+      this.moveBlock({ currentTarget: { dataset: { index: images[from].blockIndex, step: to - from } } });
+      this.setData({ notice: '有未保存修改' });
+    }
   },
   sortSelectedGalleryImage() {
     const selected = this.data.selectedImageBlock;

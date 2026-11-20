@@ -10,7 +10,7 @@ const { spawnSync } = require('node:child_process');
 const root = path.join(__dirname, '../miniprogram/pages');
 const wxmlCompiler = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
 
-function loadEditor(apiOverrides = {}) {
+function loadEditor(apiOverrides = {}, wxOverrides = {}) {
   let definition;
   const navigations = [];
   const navigationOptions = [];
@@ -42,11 +42,12 @@ function loadEditor(apiOverrides = {}) {
     getWindowInfo: () => ({ windowWidth: 375 }),
     createVideoContext: () => ({ pause() {} }),
     pageScrollTo: options => scrolls.push(options),
+    ...wxOverrides,
   };
   vm.runInNewContext(
     fs.readFileSync(path.join(root, 'contentedit/contentedit.js'), 'utf8'),
     {
-      Page: page => { definition = page; }, wx, Promise, JSON, Set, Map,
+      Page: page => { definition = page; }, wx, Promise, JSON, Set, Map, setInterval, clearInterval,
       require: id => {
         if (id.includes('phase3-api')) return api;
         if (id.includes('ai-stream')) return { startAIStream: options => { aiStreamOptions = options; return { abort() {} }; } };
@@ -1178,4 +1179,32 @@ test('media and cover pickers carry the target content owner', () => {
   page.setData({ owner_id: 'owner-company' });
   page.openMediaPicker(); page.openCoverPicker();
   assert.ok(navigations.every(url => url.includes('owner=owner-company')));
+});
+
+test('dragging a gallery image moves it directly to the selected slot and preserves its caption and cover', () => {
+  const rect = { left: 0, top: 100, width: 540, right: 540, bottom: 175, scrollLeft: 0 };
+  const images = Array.from({ length: 6 }, (_, index) => ({
+    kind: 'image', media_id: 'image-' + index, caption: '注释' + index,
+  }));
+  const query = {
+    select() { return this; }, selectAll() { return this; },
+    fields() { return this; }, boundingClientRect() { return this; },
+    exec(callback) { callback([rect, { width: 540 }, images.map((_, index) => ({ left: index * 90, width: 80 }))]); },
+  };
+  const { page, token } = loadEditor({}, { createSelectorQuery: () => query });
+  const blocks = [...images, { kind: 'paragraph', text: '正文' }];
+  page.setData({ presentation: 'gallery', blocks, cover_media_id: 'image-5', imageBlocks: images.map((item, index) => ({ ...item, blockIndex: index })) });
+  const start = () => page.beginGalleryDrag({ currentTarget: { dataset: { mediaId: 'image-5' } }, touches: [{ clientX: 485, clientY: 130 }] });
+  const move = () => page.moveGalleryDrag({ touches: [{ clientX: 133, clientY: 130 }] });
+  const finish = () => page.finishGalleryDrag({ changedTouches: [{ clientX: 133, clientY: 130 }] });
+
+  start(); move(); page.cancelGalleryDrag(); finish();
+  assert.deepEqual(page.data.blocks, blocks);
+  start(); move(); token('other-account'); finish();
+  assert.deepEqual(page.data.blocks, blocks);
+  token('session-token'); start(); move(); finish();
+  assert.deepEqual(Array.from(page.data.blocks, block => block.media_id), ['image-0', 'image-5', 'image-1', 'image-2', 'image-3', 'image-4', undefined]);
+  assert.equal(page.data.blocks[1].caption, '注释5');
+  assert.equal(page.data.cover_media_id, 'image-5');
+  assert.equal(page.data.blocks.at(-1).text, '正文');
 });
