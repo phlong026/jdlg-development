@@ -3,8 +3,12 @@ package model
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 // Template 模板结构
@@ -90,6 +94,7 @@ CREATE TABLE IF NOT EXISTS templates (
 	third_tab VARCHAR(64) DEFAULT '' COMMENT '三级tab value，可为空（如果设置了sub_tab但third_tab为空，表示属于二级tab）',
 	description TEXT COMMENT '模板描述',
 	internal_prompt LONGTEXT COMMENT '模板内部提示词（不对前端公开）',
+	make_same_prompt LONGTEXT NULL COMMENT '做同款运营覆盖提示词（不对前端公开）',
 	thumbnail VARCHAR(512) COMMENT '缩略图URL',
 	preview_url VARCHAR(512) COMMENT '预览图URL',
 	images TEXT COMMENT '多张图片，JSON数组格式',
@@ -129,6 +134,12 @@ CREATE TABLE IF NOT EXISTS templates (
 	_, _ = m.DB.Exec(`ALTER TABLE templates ADD COLUMN sub_tab VARCHAR(64) DEFAULT '' COMMENT '二级tab value，可为空'`)
 	_, _ = m.DB.Exec(`ALTER TABLE templates ADD COLUMN third_tab VARCHAR(64) DEFAULT '' COMMENT '三级tab value，可为空'`)
 	_, _ = m.DB.Exec(`ALTER TABLE templates ADD COLUMN internal_prompt LONGTEXT COMMENT '模板内部提示词（不对前端公开）'`)
+	if _, err := m.DB.Exec(`ALTER TABLE templates ADD COLUMN make_same_prompt LONGTEXT NULL COMMENT '做同款运营覆盖提示词（不对前端公开）'`); err != nil {
+		var mysqlErr *mysql.MySQLError
+		if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1060 {
+			return fmt.Errorf("初始化做同款提示词覆盖列: %w", err)
+		}
+	}
 	_, _ = m.DB.Exec(`ALTER TABLE templates ADD COLUMN image_width INT NOT NULL DEFAULT 0 COMMENT 'image width'`)
 	_, _ = m.DB.Exec(`ALTER TABLE templates ADD COLUMN image_height INT NOT NULL DEFAULT 0 COMMENT 'image height'`)
 	_, _ = m.DB.Exec(`ALTER TABLE templates ADD INDEX idx_main_tab (main_tab)`)
