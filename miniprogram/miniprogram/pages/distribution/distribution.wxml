@@ -8,7 +8,8 @@
       <text class="designer-search-clear" wx:if="{{searchInputValue}}" bindtap="onSearchClear">清空</text>
       <text class="designer-search-btn" bindtap="onSearchConfirm">搜索</text>
     </view>
-    <view class="feature-row">
+    <!-- 客户暂时隐藏快捷目录，下面的分类与筛选仍可用。 -->
+    <view class="feature-row" wx:if="{{false}}">
       <view class="feature-item" bindtap="onFeatureTap" data-feature="cases"><view class="feature-icon feature-icon-cases"></view><text>原创案例</text></view>
       <view class="feature-item" bindtap="onFeatureTap" data-feature="villa"><view class="feature-icon feature-icon-villa"></view><text>乡墅私宅</text></view>
       <view class="feature-item" bindtap="onFeatureTap" data-feature="courtyard"><view class="feature-icon feature-icon-courtyard"></view><text>庭院设计</text></view>
