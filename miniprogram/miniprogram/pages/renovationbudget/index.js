@@ -2,6 +2,7 @@ const { cityOptionsMap } = require('../../utils/costRegions');
 const { estimateRenovation } = require('../../utils/renovation-pricing');
 const { createMeasurementDraft, resolveRenovationGeometry } = require('../../utils/renovation-geometry');
 const { getBudgetAccountId, requestBudgetLogin, writeRenovationReport, readRenovationReport } = require('../../utils/renovation-report');
+const { renovationInviteChatShare, renovationInviteTimelineShare } = require('./invite-share');
 
 const provinceOptions = Object.keys(cityOptionsMap);
 const roomFields = ['bedroom', 'living', 'kitchen', 'bathroom', 'balcony'];
@@ -153,6 +154,10 @@ Page({
     floorDrawerVisible: false, floorIssue: '', manualFloors: false, floorAreaSum: 0, floorAreaDifference: 0,
     measurement: null, activeFloor: 0, generating: false,
   },
+
+  onShareAppMessage: renovationInviteChatShare,
+  getTimelineSharePayload: renovationInviteTimelineShare,
+  onShareTimeline: renovationInviteTimelineShare,
 
   onLoad(options = {}) {
     if (options.restore === 'report') {

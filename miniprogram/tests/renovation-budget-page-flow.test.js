@@ -38,6 +38,7 @@ function loadPage(name, overrides = {}) {
       if (request === '../../utils/renovation-geometry') return geometry;
       if (request === '../../utils/renovation-report') return reportHelpers;
       if (request === '../../utils/costRegions') return costRegions;
+      if (request === './invite-share') return require('../miniprogram/pages/renovationbudget/invite-share');
       if (request === '../../utils/costEstimateShare') return { createCostEstimateShare: async () => ({ report_id: 'public-1' }) };
       if (request === '../../utils/enterpriseWechat') return {
         DEFAULT_CUSTOMER_SERVICE_CORP_ID: 'corp', DEFAULT_CUSTOMER_SERVICE_URL: 'url',
@@ -463,8 +464,28 @@ test('private result native sharing only shares the blank form entry and never p
   page.data.record = { report: { estimatedTotalCost: '9.78万元' } };
   const share = page.onShareAppMessage();
   assert.equal(share.path, '/pages/renovationbudget/index');
+  assert.match(share.title, /装修报价/);
+  assert.match(share.imageUrl, /\/renovationbudget\/assets\/invite-chat\.jpg$/);
   assert.equal(JSON.stringify(share).includes('9.78'), false);
   assert.equal(typeof page.onShareTimeline, 'undefined');
+});
+
+test('装修表单分享选择打包的装修邀请图，且不携带表单内容', () => {
+  const { page } = loadPage('index');
+  page.data.area = '500';
+  const chat = page.onShareAppMessage();
+  const timeline = page.onShareTimeline();
+  assert.equal(chat.path, '/pages/renovationbudget/index');
+  assert.equal(timeline.query, '');
+  assert.match(chat.title, /装修报价/);
+  assert.equal(JSON.stringify(chat).includes('500'), false);
+  assert.deepEqual(timeline, page.getTimelineSharePayload());
+  for (const [payload, filename] of [[chat, 'invite-chat.jpg'], [timeline, 'invite-timeline.jpg']]) {
+    assert.equal(payload.imageUrl, '/pages/renovationbudget/assets/' + filename);
+    const asset = fs.readFileSync(path.join(root, 'assets', filename));
+    assert.equal(asset.readUInt16BE(0), 0xffd8);
+    assert.ok(asset.length < 100 * 1024);
+  }
 });
 
 test('floor confirmation rejects a room total above the pricing limit before generation', () => {
