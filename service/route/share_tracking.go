@@ -396,7 +396,7 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 	svc.ResolveLegacyContext = makeTrackingLegacyResolver(users.DB)
 	svc.ResolveLegacyBatchContext = makeTrackingLegacyBatchResolver(users.DB)
 	svc.ResolveVisitorProfiles = makeTrackingProfileResolver(users.DB)
-	contentProfiles := makeProjectNoteProfileResolver(users.DB)
+	contentProfiles := makeContentAuthorProfileResolver(users.DB)
 	registerContentWorkbenchRoutes(v1, svc, users, codes)
 	registerProjectNoteRoutes(v1, svc, users, codes)
 	// This is a separate capability group, not an implicit platform-admin data grant.

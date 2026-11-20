@@ -2,11 +2,13 @@ package route
 
 import (
 	"context"
+	"database/sql"
 	"log"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"service/model"
 	"service/tracking"
 )
 
@@ -56,9 +58,68 @@ func presentContentAuthors(ctx context.Context, contents []tracking.Content, res
 		if !ok || name == "" {
 			continue
 		}
-		out[i].Author = &tracking.ContentAuthor{DisplayName: name, Avatar: sanitizePublicImageURL(profile.Avatar)}
+		author := &tracking.ContentAuthor{DisplayName: name, Avatar: sanitizePublicImageURL(profile.Avatar)}
+		if profile.FollowableDesigner {
+			author.DesignerUserID = strconv.FormatInt(id, 10)
+		}
+		out[i].Author = author
 	}
 	return out, nil
+}
+
+// Designer follow targets use the same public-homepage eligibility rule as the
+// designer directory. A private or unknown account keeps its display credit.
+func makeContentAuthorProfileResolver(db *sql.DB) projectNoteProfileResolver {
+	base := makeProjectNoteProfileResolver(db)
+	return func(ctx context.Context, ids []int64) (map[int64]model.UserProfilePresentation, error) {
+		profiles, err := base(ctx, ids)
+		if err != nil || len(profiles) == 0 {
+			return profiles, err
+		}
+		query := tracking.SourceReadDB(ctx, db)
+		followable, err := readFollowableContentAuthors(ctx, query, ids, profiles)
+		if err != nil {
+			log.Printf("[content-author] warn operation=resolve_followable_designers author_count=%d error_type=%T", len(ids), err)
+			return profiles, nil
+		}
+		for _, id := range followable {
+			profile := profiles[id]
+			profile.FollowableDesigner = true
+			profiles[id] = profile
+		}
+		return profiles, nil
+	}
+}
+
+func readFollowableContentAuthors(ctx context.Context, query model.SQLProfileQueryer, ids []int64, profiles map[int64]model.UserProfilePresentation) ([]int64, error) {
+	placeholders, args := legacyBatchArgs(ids)
+	rows, err := query.QueryContext(ctx, `SELECT u.id, u.username, u.user_type, p.designer_visible,
+		COALESCE(p.service_title, ''), COALESCE(p.designer_bio, ''), COALESCE(p.specialty_styles, ''),
+		EXISTS(SELECT 1 FROM templates t WHERE t.creator_user_id = u.id AND t.status = 'published')
+		FROM users u JOIN user_profiles p ON p.user_id = u.id WHERE u.id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	followable := make([]int64, 0, len(profiles))
+	for rows.Next() {
+		var user model.User
+		var profile model.UserProfile
+		var hasWorks int64
+		if err := rows.Scan(&user.ID, &user.Username, &user.UserType, &profile.DesignerVisible,
+			&profile.ServiceTitle, &profile.DesignerBio, &profile.SpecialtyStyles, &hasWorks); err != nil {
+			return nil, err
+		}
+		author, ok := profiles[user.ID]
+		if !ok {
+			continue
+		}
+		profile.Nickname, profile.Avatar = author.Nickname, author.Avatar
+		if isDesignerPublicVisible(&user, &profile, hasWorks) {
+			followable = append(followable, user.ID)
+		}
+	}
+	return followable, rows.Err()
 }
 
 func registerPublicContentReadHandler(group *gin.RouterGroup, svc *tracking.Service, profiles projectNoteProfileResolver) {

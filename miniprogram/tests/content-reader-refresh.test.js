@@ -30,6 +30,17 @@ test('native reader keeps the article beside a transient error but hides it afte
   const requested = JSON.stringify(render({ ...videoData, videoStarted: { 'reader-player-0': true } }));
   assert.doesNotMatch(requested, /wxfile:\/\/cover\.jpg/);
   assert.match(requested, /wxfile:\/\/video\.mp4/, '点击请求后才创建原生 video');
+  const immersive = JSON.stringify(render({
+    ...videoData,
+    presentationView: { ...videoView, immersiveVideo: true, media: [{ ...videoView.media[0], fitMode: 'cover' }] },
+    videoStarted: { 'reader-player-0': true }, videoMuted: true, videoCanFollow: true,
+  }));
+  assert.match(immersive, /"objectFit":"cover"/);
+  assert.match(immersive, /"muted":true/);
+  assert.match(immersive, /"bindtap":"toggleMainVideoPlayback"/);
+  assert.match(immersive, /"bindtap":"toggleNoteLike"/);
+  assert.match(immersive, /"bindtap":"toggleNoteFavorite"/);
+
 });
 
 function harness(options = {}) {
@@ -60,7 +71,8 @@ function harness(options = {}) {
     hideShareMenu() {}, showShareMenu() {},
     getWindowInfo: () => ({ windowWidth: 400, windowHeight: 800, statusBarHeight: 20 }),
     createVideoContext: () => ({ pause() { pauses += 1; }, play() { plays += 1; }, requestFullScreen(option) { fullScreens.push(option); } }),
-    getStorageSync: () => null,
+    getStorageSync: key => options.storage?.[key] || null,
+    navigateTo: options.navigateTo || (() => {}),
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/contentreader/contentreader.js'), 'utf8'), {
     Page: value => { definition = value; }, wx, Promise, Object, Array, String, Number, Math, Error, encodeURIComponent,
@@ -70,7 +82,7 @@ function harness(options = {}) {
       : name.endsWith('/shareImage') ? require(path.join(root, 'utils/shareImage'))
       : name.includes('content-presentation') ? require(path.join(root, 'utils/content-presentation'))
       : name.includes('article-document') ? { renderArticleDocument: () => [] }
-      : name.includes('phase3-api') ? { WORKBENCH: '/api/v1/miniprogram/workbench', request: async path => { assert.equal(path, '/api/v1/miniprogram/workbench/contents/content-0001/versions/1'); return options.managedContent; } }
+      : name.includes('phase3-api') ? { WORKBENCH: '/api/v1/miniprogram/workbench', request: options.workbenchRequest || (async path => { assert.equal(path, '/api/v1/miniprogram/workbench/contents/content-0001/versions/1'); return options.managedContent; }) }
       : { createVideoTracker: () => ({}) },
   });
   const page = Object.assign({}, definition, {
@@ -265,4 +277,39 @@ test('video reader begins muted on first visit, offers pause and resets original
   assert.equal(page.data.videoNativeFullscreen, true);
   page.videoFullscreen({ currentTarget, detail: { fullScreen: false } });
   assert.equal(page.data.videoNativeFullscreen, false);
+});
+
+
+test('video follow uses its verified author ID and ignores responses from an old account', async () => {
+  const calls = [], navigation = [];
+  const storage = { token: 'account-a', userInfo: { id: 101 } };
+  const { page } = harness({
+    storage,
+    navigateTo: value => navigation.push(value.url),
+    workbenchRequest(path, method = 'GET') {
+      if (path.endsWith('/context')) return Promise.resolve({ can_manage: false });
+      return new Promise(resolve => calls.push({ path, method, resolve }));
+    },
+    firstContent: { title: '别墅视频', body_format: 'article_v2',
+      author: { display_name: '设计师', designer_user_id: '9' },
+      body: JSON.stringify({ schema: 1, presentation: 'video', blocks: [{ kind: 'video', media_id: 'video-one' }] }),
+      media: [{ media_id: 'video-one', kind: 'video', url: 'https://example.test/video.mp4' }] },
+  });
+  page.pageVisible = true;
+  await page.loadContent();
+  assert.equal(page.data.videoCanFollow, true);
+  assert.equal(calls[0].path, '/api/v1/miniprogram/user/designers/9/follow');
+  assert.equal(calls[0].method, 'GET');
+  calls[0].resolve({ followed: false });
+  await tick();
+  page.toggleVideoAuthorFollow();
+  assert.equal(calls[1].method, 'POST');
+  storage.token = 'account-b';
+  calls[1].resolve({ followed: true });
+  await tick();
+  assert.equal(page.data.videoFollowed, false);
+  storage.token = '';
+  page.refreshVideoAuthorFollow(page.loadSequence);
+  page.toggleVideoAuthorFollow();
+  assert.deepEqual(navigation, ['/pages/login/login']);
 });

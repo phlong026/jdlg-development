@@ -146,3 +146,5 @@ WHERE user_id=:verified_miniprogram_user_id AND tenant_id=:verified_tenant_id AN
 新签名接口、收件人范围、服务号配置和投递状态见[三期接入说明](../phase3/README.md)；验证和未完成项见[首批验证记录](../phase3/verification-20261027.md)。共享网页不替代私人项目邀请授权，默认关闭的服务号不表示真实可发送。
 
 自 2026-11-01 整改版起，网页 `/share/s/:code` 及合集单项只显示“登录后查看完整内容”和打开小程序按钮，保留原分享目标及单项位置，不输出正文、合集目录或受保护媒体地址。`/api/v1/share-web/entry`、`/events`、`/media/*`、`/collection-media/*` 返回 HTTP 401，不再创建匿名阅读记录；合法 `/open-miniprogram` 沿用原来源校验、限流和微信跳转。历史网页访问事实继续按原规则查询。此变更的验证和上线状态见[强制门禁整改记录](profile-access-enforcement-20261101.md)。
+
+公开内容版本和公开合集作品的 `author.designer_user_id` 是可选的十进制字符串，仅为允许展示的设计师作者返回。视频阅读页使用它调用现有设计师关注接口。作者的内部创建人标识继续由服务端保存。

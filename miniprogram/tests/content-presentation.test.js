@@ -155,6 +155,7 @@ test('presentation shows only the server author projection without mutating cont
   const view = buildContentPresentation(content, [image('image-a')], { windowWidth: 390, windowHeight: 844 });
   assert.deepEqual(view.author, { displayName: '李设计师', avatar: 'https://cdn.example.com/avatar.png' });
   assert.equal(JSON.stringify(content), before);
+  assert.equal(buildContentPresentation({ ...content, author: { ...content.author, designer_user_id: '9007199254740993' } }, [image('image-a')], { windowWidth: 390, windowHeight: 844 }).author.designerID, '9007199254740993');
   assert.equal(buildContentPresentation({ ...content, author: { display_name: '' } }, [image('image-a')], { windowWidth: 390, windowHeight: 844 }).author, null);
   assert.deepEqual(buildContentPresentation({ ...content, author: { display_name: '真实作者', avatar: 'file:///private/avatar.png' } }, [image('image-a')], { windowWidth: 390, windowHeight: 844 }).author, { displayName: '真实作者', avatar: '' });
 });
@@ -186,7 +187,7 @@ test('shared presentation template keeps swiper, native video controls, tracking
   assert.match(reader.split(/\r?\n/)[0], /^<block wx:if=/);
   assert.match(reader, /<block wx:if="{{__profileAccessMounted}}">/);
   assert.ok(reader.includes(template.trim()), 'reader ships the canonical template definition');
-  assert.match(reader, /<template is="content-presentation" data="\{\{view: presentationView, tracking: !managementPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, videoPlaying: videoPlaying, videoMuted: videoMuted, videoNativeFullscreen: videoNativeFullscreen, hideAuthor: presentationView.kind !== 'video'\}\}"\/>/);
+  assert.match(reader, /<template is="content-presentation" data="\{\{view: presentationView, tracking: !managementPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, videoPlaying: videoPlaying, videoMuted: videoMuted, videoNativeFullscreen: videoNativeFullscreen, hideAuthor: !managementPreview \|\| presentationView.kind !== 'video'\}\}"\/>/);
   for (const page of ['contentreader', 'contentedit']) {
     const source = fs.readFileSync(path.join(root, `pages/${page}/${page}.ts`), 'utf8');
     assert.match(source, /presentationAuthorAvatarError\(event(?::\s*WechatMiniprogram\.CustomEvent)?\)/);

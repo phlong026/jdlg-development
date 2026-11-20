@@ -85,7 +85,8 @@ function contentAuthor(content) {
   const displayName = String(source.display_name || '').trim();
   if (!displayName) return null;
   const avatar = String(source.avatar || '').trim();
-  return { displayName, avatar: /^https:\/\//.test(avatar) ? avatar : '' };
+  const designerID = String(source.designer_user_id || '');
+  return { displayName, avatar: /^https:\/\//.test(avatar) ? avatar : '', ...(/^[1-9]\d{0,18}$/.test(designerID) ? { designerID } : {}) };
 }
 
 function mediaFrame(asset, index, frameWidth, windowHeight, prefix, caption, maxHeightOverride) {

@@ -26,17 +26,17 @@ func TestPresentContentAuthorsUsesServerCreatorAndFiltersAvatar(t *testing.T) {
 			t.Fatalf("profile ids = %#v", ids)
 		}
 		return map[int64]model.UserProfilePresentation{
-			9: {UserID: 9, Nickname: " 李设计师 ", Avatar: "https://127.0.0.1/private-avatar.png"},
+			9: {UserID: 9, Nickname: " 李设计师 ", Avatar: "https://127.0.0.1/private-avatar.png", FollowableDesigner: true},
 			7: {UserID: 7, Nickname: "陈设计师", Avatar: "https://cdn.example.com/avatar.png"},
 		}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resolved[0].Author == nil || resolved[0].Author.DisplayName != "李设计师" || resolved[0].Author.Avatar != "" {
+	if resolved[0].Author == nil || resolved[0].Author.DisplayName != "李设计师" || resolved[0].Author.Avatar != "" || resolved[0].Author.DesignerUserID != "9" {
 		t.Fatalf("new author = %#v", resolved[0].Author)
 	}
-	if resolved[1].Author == nil || resolved[1].Author.DisplayName != "陈设计师" || resolved[1].Author.Avatar != "https://cdn.example.com/avatar.png" {
+	if resolved[1].Author == nil || resolved[1].Author.DisplayName != "陈设计师" || resolved[1].Author.Avatar != "https://cdn.example.com/avatar.png" || resolved[1].Author.DesignerUserID != "" {
 		t.Fatalf("legacy author = %#v", resolved[1].Author)
 	}
 	if resolved[2].Author != nil || resolved[3].Author != nil {

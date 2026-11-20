@@ -58,7 +58,7 @@ function nativeShareTitle(value, fallback) { return String(value || fallback || 
 Page({
     ...noteActions.methods,
     ...noteInteractions.methods,
-    data: { ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, videoStarted: {}, videoPlaying: false, videoMuted: true, videoNativeFullscreen: false, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, guideVisible: false, webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false },
+    data: { ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, videoStarted: {}, videoPlaying: false, videoMuted: true, videoNativeFullscreen: false, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, guideVisible: false, webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false },
     onLoad(options) { this.entryGeneration = (this.entryGeneration || 0) + 1; this.hasShown = false; this.managementPreview = String(options && options.management_preview || '') === '1'; this.entryAttributionAllowed = !this.managementPreview; this.options = options || {}; this.galleryLoaded = new Set(); this.players = {}; this.playerVisible = {}; this.observers = []; this.setData({ managementPreview: this.managementPreview }); if (!this.managementPreview)
         this.evaluateGuide(); this.loadContent(); },
     onShow() { this.pageVisible = true; if (!this.managementPreview)
@@ -83,7 +83,7 @@ Page({
         this.fullscreenMedia = '';
         if (wx.hideShareMenu)
             wx.hideShareMenu();
-        const playback = { videoStarted: {}, videoPlaying: false, videoMuted: true, videoNativeFullscreen: false };
+        const playback = { videoStarted: {}, videoPlaying: false, videoMuted: true, videoNativeFullscreen: false, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false };
         this.setData(quiet ? { error: '', ...playback } : { loading: true, error: '', content: null, media: [], articleBlocks: [], presentationView: null, ...playback, contentReady: false });
         try {
             const resolvedOptions = this.managementPreview ? this.options : await trackingApi.resolveReaderOptions(this.options);
@@ -190,7 +190,9 @@ Page({
                 if (typeof wx.createOffscreenCanvas === 'function')
                     void this.prepareNoteShareImages(content, presentationView.media, sequence);
                 this.refreshPosterAvailability(content, sequence, posterCapabilitySequence);
-                if (presentationView.kind !== 'video' && wx.nextTick)
+                if (presentationView.kind === 'video')
+                    this.refreshVideoAuthorFollow(sequence);
+                if (wx.nextTick)
                     wx.nextTick(() => { if (sequence === this.loadSequence && this.pageVisible !== false && this.loadNoteInteractions)
                         this.loadNoteInteractions(); });
             });
@@ -306,6 +308,50 @@ Page({
         return; this.setData({ videoStarted: { ...this.data.videoStarted, [key]: true } }, () => wx.createVideoContext(id, this).play()); },
     mainVideo() {
         return this.data.presentationView?.kind === 'video' ? this.data.presentationView.media?.[0] : undefined;
+    },
+    videoDesignerID() {
+        const view = this.data.presentationView;
+        return view?.kind === 'video' ? view.author?.designerID || '' : '';
+    },
+    refreshVideoAuthorFollow(sequence) {
+        const designerID = this.videoDesignerID(), user = wx.getStorageSync('userInfo') || {};
+        if (!designerID || designerID === String(user.id || user.userId || user.actor_id || '') || this.pageVisible === false || sequence !== this.loadSequence)
+            return;
+        const token = String(wx.getStorageSync('token') || '');
+        this.setData({ videoCanFollow: true, videoFollowBusy: !!token });
+        if (token)
+            void this.requestVideoAuthorFollow(designerID, token, sequence, 'GET');
+    },
+    toggleVideoAuthorFollow() {
+        const designerID = this.videoDesignerID();
+        if (!designerID || !this.data.videoCanFollow || this.data.videoFollowBusy || this.managementPreview)
+            return;
+        const token = String(wx.getStorageSync('token') || '');
+        if (!token) {
+            wx.navigateTo({ url: '/pages/login/login' });
+            return;
+        }
+        this.setData({ videoFollowBusy: true });
+        void this.requestVideoAuthorFollow(designerID, token, this.loadSequence, this.data.videoFollowed ? 'DELETE' : 'POST');
+    },
+    async requestVideoAuthorFollow(designerID, token, sequence, method) {
+        const current = () => this.pageVisible !== false && this.data.contentReady && this.loadSequence === sequence && this.videoDesignerID() === designerID && token === String(wx.getStorageSync('token') || '');
+        try {
+            const response = await workbenchApi.request('/api/v1/miniprogram/user/designers/' + encodeURIComponent(designerID) + '/follow', method);
+            if (current())
+                this.setData({ videoFollowed: response.followed === true });
+        }
+        catch (error) {
+            if (!current())
+                return;
+            console.warn('[content-reader] 视频作者关注请求失败', method, readerErrorFields(error).statusCode || 'unavailable');
+            if (method !== 'GET')
+                wx.showToast({ title: '操作失败，请重试', icon: 'none' });
+        }
+        finally {
+            if (current())
+                this.setData({ videoFollowBusy: false });
+        }
     },
     toggleMainVideoPlayback() {
         const video = this.mainVideo();

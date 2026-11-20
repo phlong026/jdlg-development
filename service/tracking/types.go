@@ -143,8 +143,9 @@ type ArticleDocument struct {
 	Blocks       []ArticleBlock `json:"blocks"`
 }
 type ContentAuthor struct {
-	DisplayName string `json:"display_name"`
-	Avatar      string `json:"avatar,omitempty"`
+	DisplayName    string `json:"display_name"`
+	Avatar         string `json:"avatar,omitempty"`
+	DesignerUserID string `json:"designer_user_id,omitempty"`
 }
 type Content struct {
 	Presentation string         `json:"presentation,omitempty"`

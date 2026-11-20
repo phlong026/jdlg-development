@@ -37,15 +37,18 @@ function reader(options = {}) {
   return { page, sheets, calls, account };
 }
 
-test('video footer replaces the duplicate copy button while non-video actions stay intact', () => {
+test('video footer offers reactions and keeps copy and more in secondary actions', () => {
   const wxml = fs.readFileSync(path.join(root, 'pages/contentreader/contentreader.wxml'), 'utf8');
   assert.doesNotMatch(wxml, /video-copy-action|复制视频转发文案/);
   const start = wxml.indexOf('class="reader-actions video-reader-actions"');
-  const end = wxml.indexOf('</view>', start);
+  const end = wxml.indexOf('class="note-interaction-dock"', start);
   const footer = wxml.slice(start, end);
   assert.ok(start >= 0, 'video footer missing');
-  assert.ok(footer.indexOf('分享给好友') < footer.indexOf('复制文案'));
-  assert.ok(footer.indexOf('复制文案') < footer.indexOf('更多'));
+  for (const handler of ['toggleVideoAuthorFollow', 'toggleNoteLike', 'toggleNoteFavorite', 'scrollToNoteComments']) {
+    assert.ok(footer.includes(handler), handler);
+  }
+  assert.match(footer, /open-type="share"/);
+  assert.match(wxml, /class="video-secondary-actions"[^>]*>[\s\S]*bindtap="copyVideoCopy"[\s\S]*bindtap="openVideoMore"/);
   assert.match(wxml, /class="note-interaction-dock"/);
   assert.match(wxml, /bindtap="openNoteMore"/);
   assert.match(wxml, /class="note-menu-item" open-type="share"/);

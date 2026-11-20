@@ -17,7 +17,8 @@ type UserProfilePresentation struct {
 	Avatar   string
 	// IdentityType is the self-declared account audience (乡墅业主/设计师/…).
 	// Presentation-grade: it labels a visitor, it is never an authorization fact.
-	IdentityType string
+	IdentityType       string
+	FollowableDesigner bool
 }
 
 // GetUserProfilePresentations reads only account presentation, never phones,
