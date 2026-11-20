@@ -26,9 +26,14 @@
       <image src="{{view.poster}}" mode="aspectFill" />
       <text class="presentation-video-play" aria-label="播放视频">▶</text>
      </view>
-     <video wx:else id="{{view.media[0].domId}}" class="presentation-video" style="width:{{view.media[0].width}}px;height:{{view.media[0].height}}px" src="{{view.media[0].url}}" poster="{{view.nativePoster}}" autoplay="{{videoStarted[view.media[0].playerKey]}}" controls object-fit="contain" data-media-id="{{view.media[0].media_id}}" data-player-key="{{view.media[0].playerKey}}" data-error-key="{{view.media[0].errorKey}}" data-tracking="{{tracking}}" bindplay="videoState" bindpause="videoState" bindended="videoState" bindwaiting="videoState" binderror="videoState" bindloadedmetadata="onContentVideoMetadata" bindtimeupdate="videoProgress" bindratechange="videoRate" bindfullscreenchange="videoFullscreen" />
+     <video wx:else id="{{view.media[0].domId}}" class="presentation-video" style="width:{{view.media[0].width}}px;height:{{view.media[0].height}}px" src="{{view.media[0].url}}" poster="{{view.nativePoster}}" autoplay="{{videoStarted[view.media[0].playerKey]}}" controls="{{!view.immersiveVideo || videoNativeFullscreen}}" muted="{{view.immersiveVideo && videoMuted}}" object-fit="{{videoNativeFullscreen ? 'contain' : (view.media[0].fitMode || 'contain')}}" bindtap="{{view.immersiveVideo && !videoNativeFullscreen ? 'toggleMainVideoPlayback' : ''}}" data-source="{{view.media[0].url}}" data-media-id="{{view.media[0].media_id}}" data-player-key="{{view.media[0].playerKey}}" data-error-key="{{view.media[0].errorKey}}" data-tracking="{{tracking}}" bindplay="videoState" bindpause="videoState" bindended="videoState" bindwaiting="videoState" binderror="videoState" bindloadedmetadata="onContentVideoMetadata" bindtimeupdate="videoProgress" bindratechange="videoRate" bindfullscreenchange="videoFullscreen" />
     </view>
     <view wx:if="{{view.media[0] && mediaErrors[view.media[0].errorKey]}}" class="presentation-media-error"><text>{{mediaErrors[view.media[0].errorKey]}}</text><button data-media-id="{{view.media[0].media_id}}" data-error-key="{{view.media[0].errorKey}}" bindtap="retryMedia">重新加载</button></view>
+    <view wx:if="{{view.immersiveVideo && view.media[0].url}}" class="presentation-video-controls">
+     <button bindtap="toggleMainVideoPlayback">{{videoPlaying ? '暂停' : '播放'}}</button>
+     <button bindtap="toggleNoteVideoSound">{{videoMuted ? '开启声音' : '静音'}}</button>
+     <button bindtap="openOriginalVideo" disabled="{{!videoStarted[view.media[0].playerKey]}}">原比例全屏</button>
+    </view>
     <view class="presentation-note-copy presentation-video-copy">
      <view wx:if="{{view.title}}" class="presentation-title" selectable="{{true}}">{{view.title}}</view>
      <text wx:if="{{view.bodyText}}" class="presentation-body {{view.descriptionExpanded ? 'is-expanded' : ''}}" selectable="{{true}}">{{view.bodyText}}</text>

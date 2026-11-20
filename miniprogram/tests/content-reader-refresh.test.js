@@ -54,11 +54,12 @@ function harness(options = {}) {
       return new Promise((resolve, reject) => { pendingReads.push({ resolve, reject }); });
     },
   };
-  let plays = 0;
+  let plays = 0, pauses = 0;
+  const fullScreens = [];
   const wx = {
     hideShareMenu() {}, showShareMenu() {},
     getWindowInfo: () => ({ windowWidth: 400, windowHeight: 800, statusBarHeight: 20 }),
-    createVideoContext: () => ({ pause() {}, play() { plays += 1; } }),
+    createVideoContext: () => ({ pause() { pauses += 1; }, play() { plays += 1; }, requestFullScreen(option) { fullScreens.push(option); } }),
     getStorageSync: () => null,
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/contentreader/contentreader.js'), 'utf8'), {
@@ -66,6 +67,7 @@ function harness(options = {}) {
     require: name => name.includes('tracking/index') ? tracking
       : name.includes('tracking/api') ? api
       : name.includes('protected-media') ? { resolveProtectedMediaURL: async value => { if (options.mediaError) throw options.mediaError; if (options.failMedia || options.failVideoMedia && /video/.test(value)) throw new Error('cdn unavailable'); return value; } }
+      : name.endsWith('/shareImage') ? require(path.join(root, 'utils/shareImage'))
       : name.includes('content-presentation') ? require(path.join(root, 'utils/content-presentation'))
       : name.includes('article-document') ? { renderArticleDocument: () => [] }
       : name.includes('phase3-api') ? { WORKBENCH: '/api/v1/miniprogram/workbench', request: async path => { assert.equal(path, '/api/v1/miniprogram/workbench/contents/content-0001/versions/1'); return options.managedContent; } }
@@ -81,7 +83,7 @@ function harness(options = {}) {
     page,
     finish: (value, index = 0) => pendingReads[index].resolve(value),
     fail: (error, index = 0) => pendingReads[index].reject(error),
-    plays: () => plays,
+    plays: () => plays, pauses: () => pauses, fullScreens,
     trackingCalls,
   };
 }
@@ -233,4 +235,34 @@ test('media account boundary failure clears content instead of becoming a retry 
  const {page}=harness({mediaError:Object.assign(new Error('account changed'),{code:'MEDIA_IDENTITY_CHANGED'}),firstContent:{title:'旧账户内容',body:'正文',media:[{media_id:'image-one',kind:'image',url:'https://example.test/image.jpg'}]}});
  await page.loadContent();
  assert.equal(page.data.contentReady,false);assert.equal(page.data.content,null);
+});
+
+
+test('video reader begins muted on first visit, offers pause and resets original-fit mode on fullscreen exit', async () => {
+  const { page, plays, pauses, fullScreens } = harness({
+    firstContent: { title: '竖屏视频', body_format: 'article_v2',
+      body: JSON.stringify({ schema: 1, presentation: 'video', blocks: [{ kind: 'video', media_id: 'video-one' }] }),
+      media: [{ media_id: 'video-one', kind: 'video', url: 'https://example.test/video.mp4', width: 1080, height: 1920 }] },
+  });
+  page.pageVisible = true;
+  await page.loadContent();
+  const video = page.data.presentationView.media[0];
+  const currentTarget = { dataset: { domId: video.domId, playerKey: video.playerKey, errorKey: video.errorKey } };
+  assert.equal(video.width, 400);
+  assert.equal(video.fitMode, 'cover');
+  assert.equal(page.data.videoStarted[video.playerKey], true);
+  assert.equal(page.data.videoMuted, true);
+  page.videoState({ type: 'play', currentTarget });
+  page.toggleMainVideoPlayback();
+  assert.equal(pauses(), 1);
+  page.videoState({ type: 'pause', currentTarget });
+  page.toggleMainVideoPlayback();
+  assert.equal(plays(), 1);
+  page.toggleNoteVideoSound();
+  assert.equal(page.data.videoMuted, false);
+  page.openOriginalVideo();
+  assert.equal(fullScreens[0].direction, 0);
+  assert.equal(page.data.videoNativeFullscreen, true);
+  page.videoFullscreen({ currentTarget, detail: { fullScreen: false } });
+  assert.equal(page.data.videoNativeFullscreen, false);
 });

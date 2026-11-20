@@ -53,12 +53,12 @@ function readerMonotonicNow() {
     const value = now.call(performance);
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
-function presentationOptions(window, galleryIndex, descriptionExpanded) { const safeBottom = window && window.safeArea && window.screenHeight ? Math.max(0, window.screenHeight - window.safeArea.bottom) : 0; return { prefix: 'reader', galleryIndex, descriptionExpanded, fullWidthGallery: true, videoChromeHeight: (Number(window && window.statusBarHeight) || 20) + 44 + 76 + safeBottom }; }
+function presentationOptions(window, galleryIndex, descriptionExpanded) { const safeBottom = window && window.safeArea && window.screenHeight ? Math.max(0, window.screenHeight - window.safeArea.bottom) : 0; return { prefix: 'reader', galleryIndex, descriptionExpanded, fullWidthGallery: true, fullWidthVideo: true, immersiveVideo: true, videoChromeHeight: (Number(window && window.statusBarHeight) || 20) + 44 + 76 + safeBottom }; }
 function nativeShareTitle(value, fallback) { return String(value || fallback || '自有内容').replace(/\s+/g, ' ').trim().slice(0, 80); }
 Page({
     ...noteActions.methods,
     ...noteInteractions.methods,
-    data: { ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, videoStarted: {}, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, guideVisible: false, webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false },
+    data: { ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, videoStarted: {}, videoPlaying: false, videoMuted: true, videoNativeFullscreen: false, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, guideVisible: false, webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false },
     onLoad(options) { this.entryGeneration = (this.entryGeneration || 0) + 1; this.hasShown = false; this.managementPreview = String(options && options.management_preview || '') === '1'; this.entryAttributionAllowed = !this.managementPreview; this.options = options || {}; this.galleryLoaded = new Set(); this.players = {}; this.playerVisible = {}; this.observers = []; this.setData({ managementPreview: this.managementPreview }); if (!this.managementPreview)
         this.evaluateGuide(); this.loadContent(); },
     onShow() { this.pageVisible = true; if (!this.managementPreview)
@@ -80,9 +80,11 @@ Page({
         const entryGeneration = this.entryGeneration, entryValid = tracking.captureEntryValidity ? tracking.captureEntryValidity() : () => true;
         const quiet = this.data.contentReady === true && !!this.data.content;
         this.pausePlayers();
+        this.fullscreenMedia = '';
         if (wx.hideShareMenu)
             wx.hideShareMenu();
-        this.setData(quiet ? { error: '', videoStarted: {} } : { loading: true, error: '', content: null, media: [], articleBlocks: [], presentationView: null, videoStarted: {}, contentReady: false });
+        const playback = { videoStarted: {}, videoPlaying: false, videoMuted: true, videoNativeFullscreen: false };
+        this.setData(quiet ? { error: '', ...playback } : { loading: true, error: '', content: null, media: [], articleBlocks: [], presentationView: null, ...playback, contentReady: false });
         try {
             const resolvedOptions = this.managementPreview ? this.options : await trackingApi.resolveReaderOptions(this.options);
             if (sequence !== this.loadSequence)
@@ -175,12 +177,23 @@ Page({
             const mediaErrors = {};
             presentationView.media.filter((item) => item.preview_error || !item.url).forEach((item) => { mediaErrors[item.errorKey] = item.preview_error || '素材暂不可用，请重试。'; });
             this.noteShareImages = null;
-            this.setData({ content, media, articleBlocks, presentationView, mediaErrors, loading: false, contentReady: true }, () => { if (this.managementPreview)
-                return; this.observePlayers(); if (this.pageVisible && wx.showShareMenu)
-                wx.showShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] }); tracking.preheatTimelineShare(this, this.timelineShareValue()); if (typeof wx.createOffscreenCanvas === 'function')
-                void this.prepareNoteShareImages(content, presentationView.media, sequence); this.refreshPosterAvailability(content, sequence, posterCapabilitySequence); if (presentationView.kind !== 'video' && wx.nextTick)
-                wx.nextTick(() => { if (sequence === this.loadSequence && this.pageVisible !== false && this.loadNoteInteractions)
-                    this.loadNoteInteractions(); }); });
+            const primaryVideo = presentationView.kind === 'video' ? presentationView.media[0] : undefined;
+            const autoStart = !this.managementPreview && !quiet && this.pageVisible !== false && primaryVideo?.url && primaryVideo.playerKey;
+            const videoStarted = autoStart ? { [autoStart]: true } : {};
+            this.setData({ content, media, articleBlocks, presentationView, mediaErrors, videoStarted, loading: false, contentReady: true }, () => {
+                if (this.managementPreview)
+                    return;
+                this.observePlayers();
+                if (this.pageVisible && wx.showShareMenu)
+                    wx.showShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] });
+                tracking.preheatTimelineShare(this, this.timelineShareValue());
+                if (typeof wx.createOffscreenCanvas === 'function')
+                    void this.prepareNoteShareImages(content, presentationView.media, sequence);
+                this.refreshPosterAvailability(content, sequence, posterCapabilitySequence);
+                if (presentationView.kind !== 'video' && wx.nextTick)
+                    wx.nextTick(() => { if (sequence === this.loadSequence && this.pageVisible !== false && this.loadNoteInteractions)
+                        this.loadNoteInteractions(); });
+            });
         }
         catch (error) {
             const details = readerErrorFields(error);
@@ -291,25 +304,66 @@ Page({
         p.state('paused'); }); },
     playContentVideo(event) { const data = event && event.currentTarget && event.currentTarget.dataset || {}, id = String(data.domId || ''), key = String(data.playerKey || ''); if (!id || !key)
         return; this.setData({ videoStarted: { ...this.data.videoStarted, [key]: true } }, () => wx.createVideoContext(id, this).play()); },
+    mainVideo() {
+        return this.data.presentationView?.kind === 'video' ? this.data.presentationView.media?.[0] : undefined;
+    },
+    toggleMainVideoPlayback() {
+        const video = this.mainVideo();
+        if (!video?.url || !video.playerKey)
+            return;
+        if (!this.data.videoStarted[video.playerKey]) {
+            this.playContentVideo({ currentTarget: { dataset: { domId: video.domId, playerKey: video.playerKey } } });
+            return;
+        }
+        const player = wx.createVideoContext(video.domId, this);
+        if (this.data.videoPlaying)
+            player.pause();
+        else
+            player.play();
+    },
+    toggleNoteVideoSound() { this.setData({ videoMuted: !this.data.videoMuted }); },
+    openOriginalVideo() {
+        const video = this.mainVideo();
+        if (!video?.url || !video.playerKey || !this.data.videoStarted[video.playerKey])
+            return;
+        const portrait = Number(video.intrinsicHeight) > Number(video.intrinsicWidth);
+        this.setData({ videoNativeFullscreen: true }, () => wx.createVideoContext(video.domId, this).requestFullScreen({ direction: portrait ? 0 : 90 }));
+    },
     videoState(event) {
-        const key = (event.currentTarget.dataset.playerKey || event.currentTarget.dataset.mediaId);
+        const data = event.currentTarget.dataset;
+        const key = (data.playerKey || data.mediaId);
+        const primary = this.mainVideo();
+        if (data.source && primary?.playerKey === key && primary.url !== data.source)
+            return;
+        if (primary?.playerKey === key && ['play', 'pause', 'ended', 'error'].includes(event.type)) {
+            this.setData({ videoPlaying: event.type === 'play' });
+            if (event.type === 'play' && this.pageVisible === false)
+                wx.createVideoContext(primary.domId, this).pause();
+        }
         if (event.type === 'play' && key && !this.data.videoStarted[key])
             this.setData({ videoStarted: { ...this.data.videoStarted, [key]: true } });
         if (event.type === 'error') {
             const videoStarted = { ...this.data.videoStarted };
             delete videoStarted[key];
-            this.setData({ videoStarted, ['mediaErrors.' + event.currentTarget.dataset.errorKey]: '视频源不可播放，请稍后重试。' });
+            this.setData({ videoStarted, videoNativeFullscreen: false, ['mediaErrors.' + data.errorKey]: '视频源不可播放，请稍后重试。' });
         }
         if (!eventTracks(event))
             return;
-        const p = this.players[key];
-        if (!p)
+        const player = this.players?.[key];
+        if (!player)
             return;
         const states = { play: 'playing', pause: 'paused', ended: 'ended', waiting: 'buffering', error: 'error' };
-        p.state(states[event.type] || 'paused');
+        player.state(states[event.type] || 'paused');
     },
-    videoFullscreen(event) { if (!eventTracks(event))
-        return; this.fullscreenMedia = event.detail.fullScreen ? (event.currentTarget.dataset.playerKey || event.currentTarget.dataset.mediaId) : ''; this.syncPlayerVisibility(); },
+    videoFullscreen(event) {
+        const key = event.currentTarget.dataset.playerKey || event.currentTarget.dataset.mediaId;
+        if (this.mainVideo()?.playerKey === key)
+            this.setData({ videoNativeFullscreen: !!event.detail.fullScreen });
+        if (!eventTracks(event))
+            return;
+        this.fullscreenMedia = event.detail.fullScreen ? key : '';
+        this.syncPlayerVisibility();
+    },
     videoProgress(event) { if (!eventTracks(event))
         return; const key = (event.currentTarget.dataset.playerKey || event.currentTarget.dataset.mediaId); const p = this.players[key]; if (p)
         p.progress(event.detail.currentTime, event.detail.duration); },

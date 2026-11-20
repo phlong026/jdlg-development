@@ -76,7 +76,8 @@ test('media geometry adapts to viewport changes and late video metadata', () => 
   assert.equal(unknown.media[0].intrinsicWidth / unknown.media[0].intrinsicHeight, 16 / 9, '元数据未到时使用稳定的视频回退比例');
   const portrait = buildContentPresentation(content, [video('video-a', 1080, 1920)], { windowWidth: 390, windowHeight: 844 });
   assert.notDeepEqual([portrait.media[0].width, portrait.media[0].height], [unknown.media[0].width, unknown.media[0].height], '元数据到达后必须重建真实比例');
-  assert.ok(Math.abs(portrait.media[0].width / portrait.media[0].height - 1080 / 1920) < 0.01);
+  assert.equal(portrait.media[0].intrinsicWidth / portrait.media[0].intrinsicHeight, 1080 / 1920);
+  assert.equal(portrait.media[0].fitMode, 'cover');
 
   const landscapeWindow = buildContentPresentation(article([{ kind: 'image', media_id: 'wide' }]), [{ ...image('wide'), width: 1920, height: 1080 }], { windowWidth: 844, windowHeight: 390 });
   assert.equal(landscapeWindow.frameWidth, 808);
@@ -103,7 +104,8 @@ test('video view preserves native player identity and caps portrait and landscap
 
   const portrait = buildContentPresentation(content, [video('video-a', 1080, 1920)], { windowWidth: 390, windowHeight: 600 }, { prefix: 'reader' });
   assert.ok(portrait.media[0].height <= 360, 'portrait video must reserve navigation, copy and dock space instead of using a blanket viewport percentage');
-  assert.ok(portrait.media[0].width < portrait.frameWidth, 'portrait video should be centered without stretching to full width');
+  assert.equal(portrait.media[0].width, portrait.frameWidth, 'portrait video should fill preview width');
+  assert.equal(portrait.media[0].fitMode, 'cover');
   const square = buildContentPresentation(content, [video('video-a', 1080, 1080)], { windowWidth: 390, windowHeight: 844 });
   assert.equal(square.media[0].width, square.media[0].height, 'square video remains square without stretching');
   const remote = buildContentPresentation({ ...content, cover: { url: 'https://example.test/cover.jpg' } }, [video('video-a')], { windowWidth: 390, windowHeight: 844 });
@@ -184,7 +186,7 @@ test('shared presentation template keeps swiper, native video controls, tracking
   assert.match(reader.split(/\r?\n/)[0], /^<block wx:if=/);
   assert.match(reader, /<block wx:if="{{__profileAccessMounted}}">/);
   assert.ok(reader.includes(template.trim()), 'reader ships the canonical template definition');
-  assert.match(reader, /<template is="content-presentation" data="\{\{view: presentationView, tracking: !managementPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, hideAuthor: presentationView.kind !== 'video'\}\}"\/>/);
+  assert.match(reader, /<template is="content-presentation" data="\{\{view: presentationView, tracking: !managementPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, videoPlaying: videoPlaying, videoMuted: videoMuted, videoNativeFullscreen: videoNativeFullscreen, hideAuthor: presentationView.kind !== 'video'\}\}"\/>/);
   for (const page of ['contentreader', 'contentedit']) {
     const source = fs.readFileSync(path.join(root, `pages/${page}/${page}.ts`), 'utf8');
     assert.match(source, /presentationAuthorAvatarError\(event(?::\s*WechatMiniprogram\.CustomEvent)?\)/);

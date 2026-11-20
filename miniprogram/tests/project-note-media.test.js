@@ -33,7 +33,7 @@ test('standalone media and galleries have stable unique rendering keys after res
   assert.deepEqual(first.map(item => item.key), resized.map(item => item.key));
 });
 
-test('wide and portrait videos retain their aspect ratio inside the document and viewport', () => {
+test('wide videos preserve ratio while tall clips fill the document width', () => {
   const source = [
     { media_id: 'wide', kind: 'video', width: 1920, height: 1080 },
     { media_id: 'portrait', kind: 'video', width: 1080, height: 1920 },
@@ -43,9 +43,14 @@ test('wide and portrait videos retain their aspect ratio inside the document and
     const frames = fitNoteMedia(source, window);
     for (let index = 0; index < frames.length; index++) {
       const frame = frames[index], original = source[index];
-      assert.ok(frame.frameWidth <= Math.floor(window.windowWidth * 636 / 750));
-      assert.ok(frame.frameHeight <= Math.floor(window.windowHeight * 0.62));
-      assert.ok(Math.abs(frame.frameWidth / frame.frameHeight - original.width / original.height) < 0.02);
+      assert.equal(frame.frameWidth, Math.floor(window.windowWidth * 636 / 750));
+      if (original.height > original.width) {
+        assert.equal(frame.frameFit, 'cover');
+        assert.ok(frame.frameHeight <= Math.floor(window.windowHeight * 0.62));
+      } else {
+        assert.equal(frame.frameFit, 'contain');
+        assert.ok(Math.abs(frame.frameWidth / frame.frameHeight - original.width / original.height) < 0.02);
+      }
       assert.equal(frame.width, original.width);
       assert.equal(frame.height, original.height);
     }

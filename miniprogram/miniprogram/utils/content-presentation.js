@@ -153,15 +153,15 @@ function buildContentPresentation(content, media, windowInfo, options = {}) {
   const document = articleDocument(safeContent);
   const availableMedia = sourceMedia(safeContent, media, document);
   const kind = inferContentPresentation({ ...safeContent, media: availableMedia });
-  const inset = kind === 'gallery' && options.fullWidthGallery === true ? 0 : 36;
+  const immersiveVideo = kind === 'video' && options.immersiveVideo === true;
+  const fullWidth = kind === 'gallery' && options.fullWidthGallery === true || kind === 'video' && options.fullWidthVideo === true;
+  const inset = fullWidth ? 0 : 36;
   const frameWidth = Math.max(240, Math.round(Number(windowInfo && windowInfo.windowWidth || 375) - inset));
   const windowHeight = Math.max(240, Number(windowInfo && windowInfo.windowHeight || 667));
   const prefix = String(options.prefix || 'content-presentation').replace(/[^A-Za-z0-9_-]/g, '-') || 'content-presentation';
   const videoLayout = document && document.video_layout === 'douyin' ? 'douyin' : 'channels';
   const videoChromeHeight = Math.max(120, Number(options.videoChromeHeight) || 150);
-  // Both layouts keep copy in normal flow so native controls never cover text actions.
-  const videoReserve = videoChromeHeight + 160;
-  const videoMaxHeight = Math.max(240, windowHeight - videoReserve);
+  const videoMaxHeight = Math.max(240, windowHeight - videoChromeHeight - (immersiveVideo ? 0 : 160));
   const poster = String(safeContent.cover && safeContent.cover.url || '');
   let bodyText = textBody(safeContent, document);
   let blocks = [];
@@ -180,7 +180,12 @@ function buildContentPresentation(content, media, windowInfo, options = {}) {
     const videoBlock = document && document.blocks.find(block => block.kind === 'video');
     const caption = String(videoBlock && videoBlock.caption || primary && primary.caption || '').trim();
     bodyText = [bodyText, caption].filter(Boolean).filter((value, index, all) => all.indexOf(value) === index).join('\n\n');
-    viewMedia = primary ? [mediaFrame(primary, 0, frameWidth, windowHeight, prefix, undefined, videoMaxHeight)] : [];
+    if (primary) {
+      const media = mediaFrame(primary, 0, frameWidth, windowHeight, prefix, undefined, videoMaxHeight);
+      const portrait = media.intrinsicHeight > media.intrinsicWidth;
+      const naturalHeight = Math.round(frameWidth * media.intrinsicHeight / media.intrinsicWidth);
+      viewMedia = [{ ...media, width: frameWidth, height: portrait ? Math.min(naturalHeight, videoMaxHeight) : naturalHeight, fitMode: portrait ? 'cover' : 'contain' }];
+    }
   }
 
   const maxGalleryIndex = Math.max(0, viewMedia.length - 1);
@@ -204,6 +209,7 @@ function buildContentPresentation(content, media, windowInfo, options = {}) {
     bodyExpandable: kind === 'video' && bodyText.length > 110,
     descriptionExpanded: options.descriptionExpanded === true,
     videoLayout,
+    immersiveVideo,
     shareCopy: String(document && document.share_copy || ''),
     momentsCopy: String(document && document.moments_copy || ''),
     poster,

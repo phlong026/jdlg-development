@@ -176,6 +176,28 @@
   padding: 20px 2px 4px;
 }
 
+.presentation-video-controls {
+  display: flex;
+  min-height: 42px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  padding: 0 16px;
+}
+
+.presentation-video-controls button {
+  width: auto;
+  min-height: 40px;
+  margin: 0;
+  padding: 0 4px;
+  color: inherit;
+  background: transparent;
+  font-size: 13px;
+  line-height: 40px;
+}
+
+.presentation-video-controls button::after { border: 0; }
+
 .presentation-video-copy {
   padding: 18px 16px 16px;
 }
