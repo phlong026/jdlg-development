@@ -14,25 +14,25 @@
       </picker>
       <text class="field-label">装修面积</text>
       <view class="input-field {{measurement && measurement.mode === 'measured' ? 'readonly' : ''}}"><input type="digit" value="{{area}}" disabled="{{measurement && measurement.mode === 'measured'}}" placeholder="请输入" bindinput="onAreaInput" /><text>㎡</text></view>
-      <view class="measurement-link" bindtap="openMeasurementDrawer" role="button" aria-label="编辑空间尺寸，{{measurementBasisText}}"><view><text>空间尺寸</text><text class="measurement-state">{{measurementBasisText}}</text></view><mini-icon name="chevron-right" size="32rpx" color="#7c521f" aria-hidden="true" /></view>
-      <view class="divider"></view>
-      <view class="section-title">房屋几何参数</view>
-      <view class="grid two-col">
-        <view><text class="field-label">面宽</text><view class="input-field"><input type="digit" value="{{width}}" data-field="width" bindinput="onInput" placeholder="请输入"/><text>m</text></view></view>
-        <view><text class="field-label">进深</text><view class="input-field"><input type="digit" value="{{depth}}" data-field="depth" bindinput="onInput" placeholder="请输入"/><text>m</text></view></view>
-        <view><text class="field-label">楼层数</text><view class="input-field"><input type="number" value="{{floorCount}}" bindinput="onFloorCountInput"/><text>层</text></view></view>
-        <view><text class="field-label">层高</text><view class="input-field"><input type="digit" value="{{height}}" data-field="height" bindinput="onInput"/><text>m</text></view></view>
+      <view class="floor-controls">
+        <picker class="floor-count" range="{{floorCountOptions}}" value="{{floorCount - 1}}" disabled="{{measurement && measurement.mode === 'measured'}}" bindchange="onChooseFloorCount">
+          <view class="select-field"><text>{{floorCount}}层</text><mini-icon name="chevron-down" size="26rpx" color="#9b6a24" aria-hidden="true" /></view>
+        </picker>
+        <view class="floor-link" bindtap="openFloorDrawer" role="button" aria-label="打开分层设置"><text>分层设置</text><mini-icon name="chevron-right" size="30rpx" color="#a66e1f" aria-hidden="true" /></view>
       </view>
-      <view class="prefill-link" bindtap="onLoad" role="button" aria-label="带入建房参数"><text>带入建房参数</text><mini-icon name="chevron-right" size="30rpx" color="#a66e1f" aria-hidden="true" /></view>
+      <view wx:if="{{area}}" class="floor-summary">
+        <text>分层合计 {{floorAreaSum}}㎡</text>
+        <text wx:if="{{floorAreaDifference}}" class="floor-difference">{{floorAreaDifference > 0 ? '还差' : '多出'}} {{floorAreaDifference > 0 ? floorAreaDifference : -floorAreaDifference}}㎡</text>
+      </view>
+      <text wx:if="{{measurement && measurement.mode === 'measured'}}" class="measured-note">实测的面积和户型请在报价结果中调整</text>
       <view class="divider"></view>
-      <view class="section-title">户型</view>
+      <view class="section-title">{{manualFloors ? '户型汇总' : '户型'}}</view>
       <view class="grid two-col counters">
         <view wx:for="{{roomFields}}" wx:key="*this">
           <text class="field-label">{{roomLabels[item]}}</text>
-          <view class="counter"><button data-field="{{item}}" data-delta="-1" bindtap="onRoomChange" aria-label="减少{{roomLabels[item]}}"><mini-icon name="minus" size="30rpx" aria-hidden="true" /></button><text>{{rooms[item]}}</text><button data-field="{{item}}" data-delta="1" bindtap="onRoomChange" aria-label="增加{{roomLabels[item]}}"><mini-icon name="plus" size="30rpx" aria-hidden="true" /></button></view>
+          <view class="counter {{manualFloors ? 'summary-counter' : ''}}"><button wx:if="{{!manualFloors}}" data-field="{{item}}" data-delta="-1" bindtap="onRoomChange" aria-label="减少{{roomLabels[item]}}"><mini-icon name="minus" size="30rpx" aria-hidden="true" /></button><text>{{rooms[item]}}</text><button wx:if="{{!manualFloors}}" data-field="{{item}}" data-delta="1" bindtap="onRoomChange" aria-label="增加{{roomLabels[item]}}"><mini-icon name="plus" size="30rpx" aria-hidden="true" /></button></view>
         </view>
       </view>
-      <view class="floor-link" bindtap="openFloorDrawer" role="button" aria-label="打开分层设置"><text>分层设置</text><mini-icon name="chevron-right" size="30rpx" color="#a66e1f" aria-hidden="true" /></view>
       <view class="divider"></view>
       <view class="section-title">室内风格</view>
       <view class="chips"><view wx:for="{{styleOptions}}" wx:key="*this" class="chip {{style === item ? 'selected' : ''}}" data-value="{{item}}" bindtap="onStyleTap" role="button" aria-label="选择{{item}}" aria-pressed="{{style === item}}"><text>{{item}}</text><mini-icon wx:if="{{style === item}}" class="selection-icon" name="check" size="24rpx" aria-hidden="true" /></view></view>
@@ -48,19 +48,23 @@
   <view class="mask" wx:if="{{floorDrawerVisible}}" bindtap="closeFloorDrawer">
     <view class="drawer floor-drawer" catchtap="stopPropagation">
       <view class="drawer-head"><text>分层设置</text><button class="icon-button" bindtap="closeFloorDrawer" aria-label="关闭分层设置"><mini-icon name="close" size="38rpx" color="#7f6d5e" aria-hidden="true" /></button></view>
-      <view class="floor-total">{{floorCount}}层 · {{area || '--'}}㎡</view>
+      <view class="floor-total">{{floorCount}}层 · 总面积 {{area || '--'}}㎡</view>
+      <view class="floor-summary">
+        <text>分层合计 {{floorAreaSum}}㎡</text>
+        <text wx:if="{{floorAreaDifference}}" class="floor-difference">{{floorAreaDifference > 0 ? '还差' : '多出'}} {{floorAreaDifference > 0 ? floorAreaDifference : -floorAreaDifference}}㎡</text>
+      </view>
+      <button wx:if="{{area && (!measurement || measurement.mode !== 'measured') && floorCount > 1}}" class="floor-distribute" bindtap="onDistributeFloorAreas">按总面积均分</button>
       <view wx:if="{{floorIssue}}" class="floor-error" role="alert">{{floorIssue}}</view>
       <scroll-view class="floor-tabs" scroll-x><view wx:for="{{floors}}" wx:key="index" class="floor-tab {{activeFloor === index ? 'selected' : ''}}" data-index="{{index}}" bindtap="selectFloor">{{item.name}}</view></scroll-view>
       <view class="floor-content">
         <view class="section-title">{{floors[activeFloor].name}} · {{floors[activeFloor].area || '--'}}㎡</view>
         <text class="field-label">本层面积</text><view class="input-field {{measurement && measurement.mode === 'measured' ? 'readonly' : ''}}"><input type="digit" value="{{floors[activeFloor].area}}" disabled="{{measurement && measurement.mode === 'measured'}}" bindinput="onFloorAreaInput"/><text>㎡</text></view>
-        <text class="field-label">本层层高</text><view class="input-field"><input type="digit" value="{{floors[activeFloor].height}}" placeholder="继承全屋层高" bindinput="onFloorHeightInput"/><text>m</text></view>
-        <view class="floor-room" wx:for="{{roomFields}}" wx:key="*this"><text>{{roomLabels[item]}}</text><view class="counter"><button data-field="{{item}}" data-delta="-1" bindtap="onFloorRoomChange" aria-label="减少本层{{roomLabels[item]}}"><mini-icon name="minus" size="30rpx" aria-hidden="true" /></button><text>{{floors[activeFloor].rooms[item]}}</text><button data-field="{{item}}" data-delta="1" bindtap="onFloorRoomChange" aria-label="增加本层{{roomLabels[item]}}"><mini-icon name="plus" size="30rpx" aria-hidden="true" /></button></view></view>
+        <text class="field-label">本层层高</text><view class="input-field"><input type="digit" value="{{floors[activeFloor].height}}" placeholder="默认 {{height}}m" bindinput="onFloorHeightInput"/><text>m</text></view>
+        <view class="floor-room" wx:for="{{roomFields}}" wx:key="*this"><text>{{roomLabels[item]}}</text><view class="counter"><button disabled="{{measurement && measurement.mode === 'measured'}}" data-field="{{item}}" data-delta="-1" bindtap="onFloorRoomChange" aria-label="减少本层{{roomLabels[item]}}"><mini-icon name="minus" size="30rpx" aria-hidden="true" /></button><text>{{floors[activeFloor].rooms[item]}}</text><button disabled="{{measurement && measurement.mode === 'measured'}}" data-field="{{item}}" data-delta="1" bindtap="onFloorRoomChange" aria-label="增加本层{{roomLabels[item]}}"><mini-icon name="plus" size="30rpx" aria-hidden="true" /></button></view></view>
       </view>
       <view class="floor-actions"><button class="primary" bindtap="confirmFloors">确认</button><button class="secondary" bindtap="closeFloorDrawer">返回</button></view>
     </view>
   </view>
-  <renovation-measurement-editor visible="{{measurementDrawerVisible}}" input="{{measurementEditorInput}}" bind:cancel="closeMeasurementDrawer" bind:confirm="onMeasurementConfirm" />
 </view>
 </block>
 <login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

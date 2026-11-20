@@ -126,22 +126,62 @@
   width: 48%;
 }
 
-.prefill-link, .floor-link {
+.floor-controls {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  gap: 18rpx;
+  margin-top: 16rpx;
+}
+
+.floor-count {
+  width: 160rpx;
+}
+
+.floor-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 1;
+  min-height: 72rpx;
   gap: 4rpx;
-  padding: 28rpx 2rpx 8rpx;
+  padding: 0 18rpx;
+  border: 1px solid #e5d6c4;
+  border-radius: 12rpx;
+  background: #fff8ee;
   color: #a66e1f;
   font-size: 27rpx;
   font-weight: 650;
-  text-align: right;
 }
 
 .input-field.readonly { background: #f5eee5; }
-.measurement-link { display: flex; align-items: center; justify-content: space-between; margin-top: 18rpx; padding: 22rpx 18rpx; border: 1px solid rgba(185, 143, 92, .3); border-radius: 14rpx; background: #fff8ee; color: #7c521f; font-size: 28rpx; font-weight: 700; }
-.measurement-link > view { display: flex; flex-direction: column; gap: 6rpx; }
-.measurement-state { color: #806d5c; font-size: 23rpx; font-weight: 400; }
+
+.floor-summary, .measured-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16rpx;
+  margin: 12rpx 0;
+  color: #806d5c;
+  font-size: 24rpx;
+}
+
+.floor-difference {
+  color: #9b382b;
+}
+
+.floor-distribute {
+  display: inline-flex;
+  margin: 0 0 16rpx;
+  padding: 8rpx 16rpx;
+  color: #7c521f;
+  background: #f5e9d9;
+  border-radius: 12rpx;
+  font-size: 24rpx;
+  line-height: 1.5;
+}
+
+.floor-distribute::after {
+  border: 0;
+}
 
 .counter {
   height: 66rpx;
@@ -151,6 +191,10 @@
   border: 1px solid #ded5cb;
   border-radius: 12rpx;
   background: #fff;
+}
+
+.summary-counter {
+  background: #f5eee5;
 }
 
 .counter button {

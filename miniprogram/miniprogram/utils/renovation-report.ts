@@ -107,24 +107,7 @@ function readRenovationReport() {
   return clone(record);
 }
 
-function readBuildingPrefill() {
-  const userID = getBudgetAccountId();
-  if (!userID) return null;
-  const report = wx.getStorageSync(`aicostEstimateResult:${userID}`);
-  if (!isCostEstimateShareResult(report) || report.version !== 4) return null;
-  const info = label => {
-    const row = report.basicInfo.find(item => item.label === label);
-    return row ? row.value : '';
-  };
-  const region = info('所在地区').split('/').map(value => value.trim());
-  if (region.length !== 2 || !region.every(Boolean)) return null;
-  return {
-    province: region[0], city: region[1], area: parseFloat(info('总建筑面积')),
-    floorCount: parseFloat(info('楼层数')), height: parseFloat(info('首层高度')),
-  };
-}
-
 module.exports = {
   getBudgetAccountId, requestBudgetLogin, formatAmount, estimateToSnapshot,
-  writeRenovationReport, readRenovationReport, readBuildingPrefill,
+  writeRenovationReport, readRenovationReport,
 };

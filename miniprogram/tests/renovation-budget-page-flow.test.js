@@ -120,6 +120,37 @@ test('首页 URL 中编码的省市名和装修面积一同带入', () => {
   assert.equal(page.data.floors[0].area, 500);
 });
 
+test('邀请和普通装修入口不会从建房历史带入参数', () => {
+  let historyReads = 0;
+  const { page } = loadPage('index', { reportHelpers: {
+    readBuildingPrefill() {
+      historyReads += 1;
+      return { province: '广东', city: '深圳', area: 500, floorCount: 4, height: 3.6 };
+    },
+  } });
+  page.onLoad();
+  assert.equal(historyReads, 0);
+  assert.equal(page.data.area, '');
+  assert.equal(page.data.floorCount, '1');
+});
+
+test('分层设置实时显示合计和差额，主动均分只改变面积', () => {
+  const { page } = loadPage('index');
+  page.onAreaInput({ detail: { value: '100' } });
+  page.onChooseFloorCount({ detail: { value: '1' } });
+  page.openFloorDrawer();
+  page.onFloorAreaInput({ detail: { value: '30' } });
+  page.onFloorHeightInput({ detail: { value: '3.6' } });
+  assert.equal(page.data.floorAreaSum, 80);
+  assert.equal(page.data.floorAreaDifference, 20);
+  page.onDistributeFloorAreas();
+  assert.equal(page.data.floorAreaSum, 100);
+  assert.equal(page.data.floorAreaDifference, 0);
+  assert.equal(page.data.floors[0].height, '3.6');
+  page.confirmFloors();
+  assert.equal(page.data.floors[0].height, 3.6);
+});
+
 test('blank optional width and depth are recorded as null and do not block generation', async () => {
   const { page, writes } = loadPage('index');
   page.onAreaInput({ detail: { value: '100' } });
@@ -179,15 +210,14 @@ test('floor confirmation rejects an empty positive-area floor unless the whole h
   assert.equal(commonOnly.page.data.floorDrawerVisible, false);
 });
 
-test('global room decrement updates the floor that actually owns the room count', () => {
+test('全屋户型在手填分层后只做汇总', () => {
   const { page } = loadPage('index');
   page.data.manualFloors = true;
   page.data.rooms = { bedroom: 3, living: 1, kitchen: 1, bathroom: 1, balcony: 0 };
   page.data.floors = [{ index: 0, name: '1层', area: 50, rooms: { bedroom: 0, living: 1, kitchen: 1, bathroom: 1, balcony: 0 } }, { index: 1, name: '2层', area: 50, rooms: { bedroom: 3, living: 0, kitchen: 0, bathroom: 0, balcony: 0 } }];
   page.onRoomChange({ currentTarget: { dataset: { field: 'bedroom', delta: '-1' } } });
-  assert.equal(page.data.rooms.bedroom, 2);
-  assert.equal(page.data.floors[1].rooms.bedroom, 2);
-  assert.equal(page.data.floors.reduce((sum, floor) => sum + floor.rooms.bedroom, 0), 2);
+  assert.equal(page.data.rooms.bedroom, 3);
+  assert.equal(page.data.floors[1].rooms.bedroom, 3);
 });
 
 test('closing floor settings discards the unconfirmed floor draft', () => {
@@ -546,18 +576,20 @@ test('measurement editor derives measured area, inherits the whole-house height,
   assert.equal(loaded.events[1].name, 'cancel');
 });
 
-test('blank total area can enter measured mode and is replaced by the measured space sum', () => {
-  const { page } = loadPage('index');
-  assert.equal(page.data.area, '');
-  page.openMeasurementDrawer();
+test('报价结果可启用精测，面积更新为实测空间合计', async () => {
+  const estimate = pricing.estimateRenovation(pricing.createDefaultRenovationInput());
+  const record = { input: estimate.input, selections: {}, report: estimate };
+  const { page, writes } = loadPage('result', { reportHelpers: { readRenovationReport: () => record } });
+  page.onLoad();
+  page.onMeasurementEdit();
   assert.equal(page.data.measurementDrawerVisible, true);
   const loaded = loadMeasurementEditor(page.data.measurementEditorInput);
   loaded.component.onModeTap({ currentTarget: { dataset: { mode: 'measured' } } });
   loaded.component.data.draft.floors.forEach(floor => floor.spaces.forEach(space => { space.length = '2'; space.width = '2'; }));
   loaded.component.confirm();
-  page.onMeasurementConfirm(loaded.events[0]);
-  assert.equal(page.data.area, '36');
-  assert.equal(page.data.measurement.mode, 'measured');
+  await page.onMeasurementConfirm(loaded.events[0]);
+  assert.equal(writes[0].estimate.input.area, 36);
+  assert.equal(writes[0].estimate.input.measurement.mode, 'measured');
 });
 
 test('measurement editor keeps invalid measured values open for correction', () => {
@@ -587,21 +619,19 @@ test('form applies measured geometry as read-only total area and keeps it when r
   measurement.floors.forEach(floor => floor.spaces.forEach(space => { space.length = 2; space.width = 2; }));
   const resolved = geometry.resolveRenovationGeometry({ ...base, measurement });
   const { page } = loadPage('index');
-  page.onMeasurementConfirm({ detail: resolved });
-  assert.equal(page.data.area, '36');
-  assert.equal(page.data.measurement.mode, 'measured');
   const record = { input: resolved.input, selections: { excludedItems: [], quantities: {}, fees: { management: true, design: true, tax: false } } };
   page.applyReportRecord(record);
+  page.onAreaInput({ detail: { value: '100' } });
+  page.onChooseFloorCount({ detail: { value: '2' } });
   assert.equal(page.data.measurement.mode, 'measured');
   assert.equal(page.data.area, '36');
+  assert.equal(page.data.floorCount, '1');
 });
 
 test('measurement source text exposes mixed estimates and old results as historical reference', () => {
   const base = pricing.createDefaultRenovationInput(); const measurement = geometry.createMeasurementDraft(base); measurement.mode = 'measured';
   measurement.floors.forEach(floor => floor.spaces.forEach(space => { space.length = 2; space.width = 2; }));
   const resolved = geometry.resolveRenovationGeometry({ ...base, measurement });
-  const form = loadPage('index').page; form.onMeasurementConfirm({ detail: resolved });
-  assert.match(form.data.measurementBasisText, /含估算项/);
   const selections = { excludedItems: [], quantities: {}, fees: { management: true, design: true, tax: false } };
   const estimate = pricing.estimateRenovation(resolved.input, selections);
   const mixedRecord = { input: estimate.input, selections, quantityBasis: estimate.geometrySummary, report: { version: 5, quoteType: 'renovation', renovation: { ...estimate, quantityBasis: 'mixed' } } };

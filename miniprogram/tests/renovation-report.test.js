@@ -131,16 +131,8 @@ test('storage failures surface before opening a result and corrupt snapshots are
   assert.throws(() => h.api.readRenovationReport(), /重新测算/);
 });
 
-test('building prefill is read only and login prompt follows the existing flow', () => {
+test('login prompt follows the existing flow', () => {
   const h = load();
-  const labels = ['所在地区', '建筑占地面积', '总建筑面积', '楼层数', '首层高度', '其他楼层高度', '地下室形式', '建筑风格', '结构形式', '屋顶形式', '外立面样式', '建筑基础', '装修标准', '门窗标准'];
-  const building = { version: 4, estimatedTotalCost: '53.68万元', estimatedUnitCost: '1677.38元/㎡', totalLabel: '参考总造价', unitLabel: '参考单价',
-    basicInfo: labels.map((label, index) => ({ label, value: ['福建 / 泉州', '120㎡', '320㎡', '3层', '3.6m'][index] || '原值' })),
-    costBreakdown: Array.from({ length: 6 }, (_, i) => ({ name: String(i), amount: 0, amountText: '0元', percent: 0, note: '原值', estimable: true })), dynamicNotes: [] };
-  h.storage.set('aicostEstimateResult:7', building);
-  const before = JSON.stringify(building);
-  assert.deepEqual(plain(h.api.readBuildingPrefill()), { province: '福建', city: '泉州', area: 320, floorCount: 3, height: 3.6 });
-  assert.equal(JSON.stringify(h.storage.get('aicostEstimateResult:7')), before);
   h.api.requestBudgetLogin();
   assert.equal(h.calls[0].content, '登录后可保存本次测算结果');
   h.calls[0].success({ confirm: true });

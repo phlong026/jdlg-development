@@ -35,6 +35,16 @@ test('装修报价表单直接从新旧房状态开始', () => {
   }
 });
 
+test('装修表单在总面积区设置楼层，精测由结果页提供', () => {
+  const form = fs.readFileSync(path.join(root, 'miniprogram/pages/renovationbudget/index.wxml'), 'utf8');
+  const result = fs.readFileSync(path.join(root, 'miniprogram/pages/renovationbudget/result.wxml'), 'utf8');
+  assert.match(form, /装修面积[\s\S]*bindtap="openFloorDrawer"[\s\S]*户型/);
+  assert.match(form, /floorAreaSum/);
+  assert.match(form, /floorAreaDifference/);
+  assert.doesNotMatch(form, /面宽|进深|空间尺寸|带入建房参数|renovation-measurement-editor/);
+  assert.match(result, /bindtap="onMeasurementEdit"/);
+});
+
 test('renovation surfaces use accessible mini icons instead of text glyph controls', () => {
   const files = [
     'miniprogram/pages/renovationbudget/index.wxml',
