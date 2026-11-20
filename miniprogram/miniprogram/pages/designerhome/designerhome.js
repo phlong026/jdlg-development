@@ -238,7 +238,8 @@ Page({
         if (reset) {
             const currentStyle = this.data.workStyles[this.data.workStyleIndex]?.value;
             const popular = this.data.workSort === 'popular';
-            this.matchingWorks = this.allWorks
+            const works = this.allWorks;
+            this.matchingWorks = works
                 .filter(work => !currentStyle || work.style === currentStyle)
                 .sort((a, b) => (popular ? b.likes - a.likes : 0) || b.createdAt - a.createdAt
                 || (a.createdAt > 0 ? b.id - a.id : 0));
