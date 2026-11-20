@@ -398,7 +398,7 @@ func normalizeImportURL(raw string) (string, Platform, error) {
 		platform = WechatArticle
 	case host == "douyin.com" || strings.HasSuffix(host, ".douyin.com") || host == "iesdouyin.com" || strings.HasSuffix(host, ".iesdouyin.com"):
 		platform = Douyin
-	case host == "xiaohongshu.com" || strings.HasSuffix(host, ".xiaohongshu.com") || host == "xhslink.com" || strings.HasSuffix(host, ".xhslink.com"):
+	case host == "xiaohongshu.com" || strings.HasSuffix(host, ".xiaohongshu.com") || isXHSShortLinkHost(host):
 		platform = Xiaohongshu
 	case host == "channels.weixin.qq.com" && strings.HasPrefix(parsed.Path, "/s/"):
 		platform = Channels

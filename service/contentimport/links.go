@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	linkPattern         = regexp.MustCompile(`(?i)(?:https?://|(?:www\.)?(?:v\.douyin\.com|douyin\.com|xiaohongshu\.com|xhslink\.com|v\.kuaishou\.com|kuaishou\.com|m\.chenzhongtech\.com|chenzhongtech\.com|m\.kuai-fei\.com|channels\.weixin\.qq\.com|weixin\.qq\.com)/)[^\s<>\"']*`)
+	linkPattern         = regexp.MustCompile(`(?i)(?:https?://|(?:www\.)?(?:v\.douyin\.com|douyin\.com|xiaohongshu\.com|xhslink\.(?:com|cn)|v\.kuaishou\.com|kuaishou\.com|m\.chenzhongtech\.com|chenzhongtech\.com|m\.kuai-fei\.com|channels\.weixin\.qq\.com|weixin\.qq\.com)/)[^\s<>\"']*`)
 	douyinPathID        = regexp.MustCompile(`/(?:video|note|slides)/(\d{15,22})(?:/|$)`)
 	xiaohongshuPathID   = regexp.MustCompile(`/(?:explore|discovery/item)/(?:[^/]+/)?([0-9a-fA-F]{24})(?:/|$)`)
 	douyinNativeID      = regexp.MustCompile(`^\d{15,22}$`)
@@ -68,10 +68,13 @@ func validSourcePort(parsed *url.URL) bool {
 
 func sourcePlatform(parsed *url.URL) (Platform, bool) {
 	host := strings.ToLower(parsed.Hostname())
+	if isXHSShortLinkHost(host) {
+		return Xiaohongshu, true
+	}
 	switch host {
 	case "douyin.com", "www.douyin.com", "v.douyin.com", "iesdouyin.com", "www.iesdouyin.com":
 		return Douyin, true
-	case "xiaohongshu.com", "www.xiaohongshu.com", "xhslink.com", "www.xhslink.com":
+	case "xiaohongshu.com", "www.xiaohongshu.com":
 		return Xiaohongshu, true
 	case "kuaishou.com", "www.kuaishou.com", "v.kuaishou.com", "chenzhongtech.com", "m.chenzhongtech.com", "kuai-fei.com", "m.kuai-fei.com":
 		return Kuaishou, true
@@ -118,12 +121,16 @@ func canonicalProviderURL(platform Platform, parsed *url.URL) string {
 }
 
 func isShortLinkHost(host string) bool {
-	switch strings.ToLower(host) {
-	case "v.douyin.com", "xhslink.com", "www.xhslink.com", "v.kuaishou.com":
+	host = strings.ToLower(host)
+	switch host {
+	case "v.douyin.com", "v.kuaishou.com":
 		return true
-	default:
-		return false
 	}
+	return isXHSShortLinkHost(host)
+}
+
+func isXHSShortLinkHost(host string) bool {
+	return host == "xhslink.com" || host == "www.xhslink.com" || host == "xhslink.cn"
 }
 
 func firstMatch(pattern *regexp.Regexp, value string) string {

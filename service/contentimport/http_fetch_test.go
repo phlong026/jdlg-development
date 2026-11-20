@@ -181,6 +181,50 @@ func TestXHSPageFetchRejectsUnknownPathsAndRedirectHosts(t *testing.T) {
 	}
 }
 
+func TestXHSMobileCNShareLink(t *testing.T) {
+	const short = "https://xhslink.cn/o/Example123"
+	const note = "https://www.xiaohongshu.com/discovery/item/0123456789abcdef01234567"
+	const body = "<html>public note</html>"
+	for _, copy := range []string{"建筑笔记 " + short + " 进入【小红书】发现更多内容~", "分享笔记 xhslink.cn/o/Example123。"} {
+		link, err := ParseSourceLink(copy)
+		if err != nil || link.Platform != Xiaohongshu || link.URL != short {
+			t.Fatalf("share copy: link=%+v err=%v", link, err)
+		}
+	}
+	if stored, platform, err := normalizeImportURL(short); err != nil || platform != Xiaohongshu || stored != short {
+		t.Fatalf("stored link=%q platform=%q err=%v", stored, platform, err)
+	}
+	f := NewHTTPFetcher()
+	f.client.Transport = importRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.String() {
+		case short:
+			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": []string{note}}, Body: http.NoBody}, nil
+		case note:
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/html"}}, Body: io.NopCloser(strings.NewReader(body)), ContentLength: int64(len(body))}, nil
+		default:
+			t.Fatalf("unexpected request host/path: %s%s", req.URL.Host, req.URL.Path)
+			return nil, errors.New("unexpected request")
+		}
+	})
+	if got, err := f.FetchXHSPage(context.Background(), short); err != nil || string(got) != body {
+		t.Fatalf("fetch mobile short link: body=%q err=%v", got, err)
+	}
+}
+
+func TestXHSPageFetchReportsSourceErrorRedirect(t *testing.T) {
+	f := NewHTTPFetcher()
+	f.client.Transport = importRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(req.URL.Path, "/404/") {
+			t.Fatal("should stop when redirected to the source error page")
+		}
+		return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": []string{"/404/sec_example?originalUrl=example"}}, Body: http.NoBody}, nil
+	})
+	_, err := f.FetchXHSPage(context.Background(), "https://www.xiaohongshu.com/discovery/item/0123456789abcdef01234567")
+	if errorCode(err) != "source_unavailable" {
+		t.Fatalf("error page redirect: %v", err)
+	}
+}
+
 func TestCopiedArticleWithWechatAnchor(t *testing.T) {
 	const article = "https://mp.weixin.qq.com/s/share-id?mid=123"
 	for _, anchor := range []string{"#wechat_redirect", "#rd"} {

@@ -38,6 +38,7 @@
 
 ### 小红书公开图文
 
+- 手机分享文字支持 `xhslink.com` 和 `xhslink.cn` 的 `/m/`、`/o/` 短链接。平台跳到小红书错误页时，任务返回来源暂不可访问，保留原链接供手动补传。
 - 保存完整分享链接中的 `xsec_token` 和 `xsec_source`，只读取允许的平台公开页面；不传登录Cookie。
 - 桌面公开页读取 `note.noteDetailMap[noteID].note`，移动公开页读取 `noteData.data.noteData`。分别校验笔记 ID 和可分享状态，保留正文、作者及图片次序。
 - 最多50张，任一图片缺失、无法读取或媒体校验失败都不生成完整草稿。支持JPEG、PNG、GIF和WebP，不因当前CDN使用WebP丢图。

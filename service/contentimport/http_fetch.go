@@ -210,6 +210,11 @@ func (f *HTTPFetcher) fetchInto(ctx context.Context, platform Platform, raw stri
 		if len(via) > 3 || req.URL.Scheme != "https" {
 			return fail("redirect_refused")
 		}
+		// Stop at the platform's error page without requesting its nested original URL.
+		if article && platform == Xiaohongshu && req.URL.Host == "www.xiaohongshu.com" &&
+			req.URL.User == nil && strings.HasPrefix(req.URL.EscapedPath(), "/404/") {
+			return fail("source_unavailable")
+		}
 		_, err := allowedImportURL(platform, req.URL.String(), article)
 		return err
 	}
@@ -231,6 +236,10 @@ func (f *HTTPFetcher) fetchInto(ctx context.Context, platform Platform, raw stri
 	}
 	response, err := client.Do(req)
 	if err != nil {
+		var sourceErr *ResolveError
+		if errors.As(err, &sourceErr) && sourceErr.Code == "source_unavailable" {
+			return 0, "", sourceErr
+		}
 		return 0, "", fail("download_failed")
 	}
 	defer response.Body.Close()
@@ -281,7 +290,7 @@ func validXHSPageURL(raw string) bool {
 	if host == "xiaohongshu.com" || host == "www.xiaohongshu.com" {
 		return validXiaohongshuID(firstMatch(xiaohongshuPathID, path)) != ""
 	}
-	if host != "xhslink.com" && host != "www.xhslink.com" {
+	if !isXHSShortLinkHost(host) {
 		return false
 	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
