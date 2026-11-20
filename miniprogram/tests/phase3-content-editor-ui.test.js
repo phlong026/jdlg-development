@@ -1076,26 +1076,39 @@ test('published reader action does not imply unsaved edits have been published',
 });
 
 
-test('compact video opens full-screen playback with its original video and poster', () => {
-  const { page, mediaPreviews, toasts } = loadEditor();
-  page.setData({ media: [{ media_id: 'video-one', kind: 'video', local_path: '/private/video.mp4', poster_path: '/private/poster.jpg' }] });
+test('editor previews portrait video edge to edge, preserves original-ratio full screen, and pauses on exit', () => {
+  const paused = [];
+  const { page, toasts } = loadEditor({}, { createVideoContext: id => ({ pause: () => paused.push(id) }) });
+  page.setData({ media: [{ media_id: 'video-one', kind: 'video', local_path: '/private/video.mp4', poster_path: '/private/poster.jpg', width: 1080, height: 1920 }] });
   page.openEditorVideo({ currentTarget: { dataset: { mediaId: 'video-one' } } });
-  assert.equal(mediaPreviews.length, 1);
-  assert.equal(mediaPreviews[0].sources[0].url, '/private/video.mp4');
-  assert.equal(mediaPreviews[0].sources[0].type, 'video');
-  assert.equal(mediaPreviews[0].sources[0].poster, '/private/poster.jpg');
-  mediaPreviews[0].fail({ errMsg: 'previewMedia:fail' });
-  assert.match(toasts[0].title, /播放失败/);
+  const { id } = page.data.editorVideoPreview;
+  const event = detail => ({ currentTarget: { dataset: { previewId: id } }, detail });
+  assert.equal(page.data.editorVideoPreview.src, '/private/video.mp4');
+  assert.equal(page.data.editorVideoPreview.poster, '/private/poster.jpg');
+  assert.equal(page.data.editorVideoPreview.fit, 'cover');
+  page.editorVideoFullscreen(event({ fullScreen: true }));
+  assert.equal(page.data.editorVideoPreview.fit, 'contain');
+  page.editorVideoFullscreen(event({ fullScreen: false }));
+  assert.equal(page.data.editorVideoPreview.fit, 'cover');
+  page.onHide();
+  assert.equal(paused.length, 1);
+  assert.equal(page.data.editorVideoPreview, null);
   page.openEditorVideo({ currentTarget: { dataset: { mediaId: 'missing' } } });
-  assert.equal(mediaPreviews.length, 1);
+  assert.match(toasts[0].title, /视频未加载/);
+  page.openEditorVideo({ currentTarget: { dataset: { mediaId: 'video-one' } } });
+  page.editorVideoFailure(event({}));
+  assert.ok(page.data.editorVideoPreview, 'stale video failures cannot close a reopened player');
 });
 
 
 test('library videos without a thumbnail use a touchable preview card without an inline native video layer', () => {
-  const { page, mediaPreviews } = loadEditor();
+  const { page } = loadEditor();
   page.setData({ media: [{ media_id: 'library-video', kind: 'video', local_path: '/private/library.mp4' }] });
   page.openEditorVideo({ currentTarget: { dataset: { mediaId: 'library-video' } } });
-  assert.equal(mediaPreviews[0].sources[0].url, '/private/library.mp4');
+  assert.equal(page.data.editorVideoPreview.src, '/private/library.mp4');
+  const id = page.data.editorVideoPreview.id;
+  page.editorVideoMetadata({ currentTarget: { dataset: { previewId: id } }, detail: { width: 1920, height: 1080 } });
+  assert.equal(page.data.editorVideoPreview.fit, 'contain');
   const template = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
   const thumbnail = template.slice(template.indexOf('class="video-thumbnail"'), template.indexOf('class="video-media-details"'));
   assert.ok(thumbnail.includes('bindtap="openEditorVideo"'));

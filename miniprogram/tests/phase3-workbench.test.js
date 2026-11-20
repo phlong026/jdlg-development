@@ -558,7 +558,7 @@ test('video editor leads with a full-width preview and keeps secondary copy sett
   const wxml = fs.readFileSync(path.join(root, 'pages/contentedit/contentedit.wxml'), 'utf8');
   const style = fs.readFileSync(path.join(root, 'pages/contentedit/contentedit.wxss'), 'utf8');
   assert.match(wxml, /class="video-media-card"/);
-  assert.match(wxml, /bindtap="openAIWriting"[\s\S]*AI辅助/);
+  assert.match(wxml, /bindtap="openAIWriting"[\s\S]*AI写正文/);
   assert.match(wxml, /maxlength="2000"/);
   assert.match(style, /\.video-thumbnail\s*\{[^}]*width:\s*100%[^}]*height:\s*360rpx/);
   assert.match(wxml, /class="video-media-summary"/);

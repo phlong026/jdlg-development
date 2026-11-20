@@ -87,6 +87,13 @@
  </view>
 </view>
 
+<view wx:if="{{editorVideoPreview && __profileAccessReady}}" class="editor-video-overlay">
+ <view class="editor-video-overlay-head"><button bindtap="closeEditorVideo" aria-label="返回编辑">‹ 返回编辑</button></view>
+ <video id="{{editorVideoPreview.id}}" class="editor-video-player" src="{{editorVideoPreview.src}}" poster="{{editorVideoPreview.poster}}"
+   data-preview-id="{{editorVideoPreview.id}}" controls autoplay object-fit="{{editorVideoPreview.fit}}"
+   bindloadedmetadata="editorVideoMetadata" bindfullscreenchange="editorVideoFullscreen" binderror="editorVideoFailure" />
+</view>
+
 <template name="editor-ai-suggestion">
  <view wx:if="{{aiWritingTarget === field && (aiSuggestion || aiInlineError || aiInlineNotice)}}" class="inline-ai-feedback" role="status">
   <text wx:if="{{aiInlineError}}" class="inline-ai-error">{{aiInlineError}}</text>

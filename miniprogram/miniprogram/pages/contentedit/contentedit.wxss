@@ -880,3 +880,8 @@ textarea.compact-intro { box-sizing: border-box; width: 100%; min-height: 72rpx;
 .editor-title-row .ai-action { flex: 0 0 auto; }
 .ai-suggestion-text, .ai-suggestion-preview { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ai-suggestion-preview { margin-top: 12rpx; color: #6d6254; font-size: 24rpx; }
+
+.editor-video-overlay { position: fixed; inset: 0; z-index: 160; display: flex; flex-direction: column; background: #000; padding-bottom: env(safe-area-inset-bottom); }
+.editor-video-overlay-head { flex: none; padding: calc(env(safe-area-inset-top) + 16rpx) 24rpx 12rpx; }
+.editor-video-overlay-head button { width: auto; margin: 0; padding: 12rpx 0; color: #fff; background: transparent; }
+.editor-video-player { display: block; width: 100%; min-height: 0; flex: 1; }
