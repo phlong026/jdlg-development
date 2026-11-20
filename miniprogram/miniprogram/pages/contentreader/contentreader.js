@@ -174,9 +174,11 @@ Page({
             const articleBlocks = presentationView.blocks;
             const mediaErrors = {};
             presentationView.media.filter((item) => item.preview_error || !item.url).forEach((item) => { mediaErrors[item.errorKey] = item.preview_error || '素材暂不可用，请重试。'; });
+            this.noteShareImages = null;
             this.setData({ content, media, articleBlocks, presentationView, mediaErrors, loading: false, contentReady: true }, () => { if (this.managementPreview)
                 return; this.observePlayers(); if (this.pageVisible && wx.showShareMenu)
-                wx.showShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] }); tracking.preheatTimelineShare(this, this.timelineShareValue()); this.refreshPosterAvailability(content, sequence, posterCapabilitySequence); if (presentationView.kind !== 'video' && wx.nextTick)
+                wx.showShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] }); tracking.preheatTimelineShare(this, this.timelineShareValue()); if (typeof wx.createOffscreenCanvas === 'function')
+                void this.prepareNoteShareImages(content, presentationView.media, sequence); this.refreshPosterAvailability(content, sequence, posterCapabilitySequence); if (presentationView.kind !== 'video' && wx.nextTick)
                 wx.nextTick(() => { if (sequence === this.loadSequence && this.pageVisible !== false && this.loadNoteInteractions)
                     this.loadNoteInteractions(); }); });
         }
@@ -487,13 +489,32 @@ Page({
         }
         catch (e) { }
     },
+    async prepareNoteShareImages(content, media, sequence) {
+        const shareImages = require('../../utils/shareImage');
+        const firstImage = media.find(asset => asset.kind === 'image' && asset.url);
+        const sources = [content.cover?.url || '', firstImage?.url || ''].filter(Boolean);
+        if (!sources.length)
+            return;
+        const [chat, timeline] = await Promise.all([
+            shareImages.prepareContentShareImage(sources, false),
+            shareImages.prepareContentShareImage(sources, true),
+        ]);
+        if (sequence !== this.loadSequence || !this.data.contentReady)
+            return;
+        this.noteShareImages = { chat, timeline };
+        if (this.pageVisible !== false)
+            tracking.preheatTimelineShare(this, this.timelineShareValue());
+    },
+    noteShareImage(timeline) {
+        return (timeline ? this.noteShareImages?.timeline : this.noteShareImages?.chat) || require('../../utils/shareImage').contentShareFallbackImage(timeline);
+    },
     onShareAppMessage() { if (this.managementPreview)
         return {}; const content = this.data.content, view = this.data.presentationView; if (!this.data.contentReady || !content)
-        return {}; const plain = String(this.options.untracked_share || '') === '1' ? '&untracked_share=1' : ''; return { title: nativeShareTitle(view && view.shareCopy, content.title), path: '/' + ROUTE + '?content_id=' + encodeURIComponent(this.options.content_id || '') + '&content_version=' + encodeURIComponent(this.options.content_version || '') + plain, imageUrl: content.cover ? content.cover.url : undefined }; },
+        return {}; const plain = String(this.options.untracked_share || '') === '1' ? '&untracked_share=1' : ''; return { title: nativeShareTitle(view && view.shareCopy, content.title), path: '/' + ROUTE + '?content_id=' + encodeURIComponent(this.options.content_id || '') + '&content_version=' + encodeURIComponent(this.options.content_version || '') + plain, imageUrl: this.noteShareImage(false) }; },
     onShareTimeline() { return this.managementPreview ? {} : this.timelineShareValue(); },
     // 与 onShareTimeline 同源取值：预热（preheatTimelineShare）以此对象为缓存键，首次分享即带 st 归因令牌
     timelineShareValue() { const content = this.data.content, view = this.data.presentationView; if (!this.data.contentReady || !content)
-        return {}; const plain = String(this.options.untracked_share || '') === '1' ? '&untracked_share=1' : ''; return { title: nativeShareTitle(view && view.momentsCopy, content.title), query: 'content_id=' + encodeURIComponent(this.options.content_id || '') + '&content_version=' + encodeURIComponent(this.options.content_version || '') + plain, imageUrl: content.cover ? content.cover.url : undefined }; },
+        return {}; const plain = String(this.options.untracked_share || '') === '1' ? '&untracked_share=1' : ''; return { title: nativeShareTitle(view && view.momentsCopy, content.title), query: 'content_id=' + encodeURIComponent(this.options.content_id || '') + '&content_version=' + encodeURIComponent(this.options.content_version || '') + plain, imageUrl: this.noteShareImage(true) }; },
     // B14: 生成分享海报——封面+标题+小程序码 canvas 合成保存相册
     async generatePoster() {
         if (this.data.posterBusy || !this.posterAccessCurrent())

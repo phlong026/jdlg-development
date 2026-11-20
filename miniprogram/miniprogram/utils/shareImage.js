@@ -3,6 +3,8 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.prepareShareCardImage = prepareShareCardImage;
 exports.prepareTimelineShareImage = prepareTimelineShareImage;
 exports.prefetchShareCardImage = prefetchShareCardImage;
+exports.contentShareFallbackImage = contentShareFallbackImage;
+exports.prepareContentShareImage = prepareContentShareImage;
 const asset_1 = require("./asset");
 const SHARE_CARD_WIDTH = 1000;
 const SHARE_CARD_HEIGHT = 800;
@@ -119,6 +121,36 @@ function computeCoverRect(srcWidth, srcHeight, dstWidth, dstHeight) {
         height,
     };
 }
+// Trim only continuous, nearly black, opaque edge bands. A bounded sample
+// avoids decoding a second full-size canvas and preserves dark compositions.
+function contentImageBounds(ctx, image, width, height) {
+    const sample = 80;
+    ctx.clearRect(0, 0, sample, sample);
+    ctx.drawImage(image, 0, 0, sample, sample);
+    const pixels = ctx.getImageData(0, 0, sample, sample).data;
+    const band = (vertical, reverse) => {
+        for (let edge = 0; edge <= sample / 4; edge++) {
+            const line = reverse ? sample - 1 - edge : edge;
+            let dark = 0;
+            for (let n = 0; n < sample; n++) {
+                const i = (vertical ? n * sample + line : line * sample + n) * 4;
+                if (pixels[i + 3] >= 250 && Math.max(pixels[i], pixels[i + 1], pixels[i + 2]) <= 14)
+                    dark++;
+            }
+            if (dark < sample - 1)
+                return edge >= 2 ? edge : 0;
+        }
+        return 0;
+    };
+    const left = band(true, false), right = band(true, true);
+    const top = band(false, false), bottom = band(false, true);
+    return {
+        x: Math.round(width * left / sample),
+        y: Math.round(height * top / sample),
+        width: Math.round(width * (sample - left - right) / sample),
+        height: Math.round(height * (sample - top - bottom) / sample),
+    };
+}
 async function createShareCardImage(sourceUrl, height, fit) {
     if (typeof wx.createOffscreenCanvas === 'undefined') {
         return '';
@@ -141,6 +173,10 @@ async function createShareCardImage(sourceUrl, height, fit) {
     const image = await loadCanvasImage(canvas, sourcePath);
     const sourceWidth = Number(imageInfo.width || image.width || 0);
     const sourceHeight = Number(imageInfo.height || image.height || 0);
+    let source = { x: 0, y: 0, width: sourceWidth, height: sourceHeight };
+    if (fit === 'content-cover' && typeof ctx.getImageData === 'function' && Number.isFinite(sourceWidth) && Number.isFinite(sourceHeight) && sourceWidth > 0 && sourceHeight > 0) {
+        source = contentImageBounds(ctx, image, sourceWidth, sourceHeight);
+    }
     // JPEG has no alpha channel; transparent source pixels must not turn black.
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, SHARE_CARD_WIDTH, height);
@@ -151,8 +187,13 @@ async function createShareCardImage(sourceUrl, height, fit) {
     }
     else {
         // Native share cards have a fixed ratio; crop the edges instead of adding a frame.
-        const rect = computeCoverRect(sourceWidth, sourceHeight, SHARE_CARD_WIDTH, height);
-        ctx.drawImage(image, rect.x, rect.y, rect.width, rect.height);
+        const rect = computeCoverRect(source.width, source.height, SHARE_CARD_WIDTH, height);
+        if (fit === 'content-cover') {
+            ctx.drawImage(image, source.x, source.y, source.width, source.height, rect.x, rect.y, rect.width, rect.height);
+        }
+        else {
+            ctx.drawImage(image, rect.x, rect.y, rect.width, rect.height);
+        }
     }
     const dataUrl = await canvasToDataURL(canvas);
     const cacheKey = buildShareImageCacheKey(`${fit}:${height}:${sourceUrl}`);
@@ -177,7 +218,7 @@ async function prepareImage(sourceUrl, height, fit = 'cover') {
             return cleanResult;
         })
             .catch((error) => {
-            console.warn('生成分享图失败:', cleanUrl, error);
+            console.warn('[share-image] 生成分享图失败', error instanceof Error ? error.name : typeof error);
             return '';
         })
             .finally(() => {
@@ -194,4 +235,16 @@ function prepareTimelineShareImage(sourceUrl) {
 }
 function prefetchShareCardImage(sourceUrl) {
     void prepareShareCardImage(sourceUrl);
+}
+function contentShareFallbackImage(timeline = false) {
+    return (0, asset_1.resolveAssetPath)(timeline ? '/assets/share/home-timeline-v2.jpg' : '/assets/share/home-chat.jpg');
+}
+async function prepareContentShareImage(sources, timeline = false) {
+    const height = timeline ? SHARE_CARD_WIDTH : SHARE_CARD_HEIGHT;
+    for (const source of new Set(sources.filter(Boolean))) {
+        const image = await prepareImage(source, height, 'content-cover');
+        if (image)
+            return image;
+    }
+    return contentShareFallbackImage(timeline);
 }
