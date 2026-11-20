@@ -34,10 +34,9 @@ function canDuplicateContent(item) {
     && item.body_format === 'article_v2' && !!item.owner_id && (item.status === 'draft' || canShareContent(item));
 }
 function copyOperationStorageKey(account, item) {
-  const identity = [account, item.owner_id, item.content_id, item.revision, item.version].join(':');
   let hash = 2166136261;
-  for (let index = 0; index < identity.length; index += 1) hash = Math.imul(hash ^ identity.charCodeAt(index), 16777619);
-  return 'workbench-copy-' + (hash >>> 0).toString(16);
+  for (let index = 0; index < account.length; index += 1) hash = Math.imul(hash ^ account.charCodeAt(index), 16777619);
+  return ['workbench-copy', (hash >>> 0).toString(16), item.owner_id, item.content_id, item.revision, item.version].join(':');
 }
 function listCover(item, kind) {
   if (kind === 'document') return null;
@@ -553,8 +552,18 @@ Page({
         tags: source.tags || [], idempotency_key: requestID,
       });
       if (!duplicate?.content_id) throw new Error('副本结果待确认，请重试');
-      wx.removeStorageSync(key);
-      if (this.current(epoch)) this.navigate('/pages/contentedit/contentedit?id=' + encodeURIComponent(duplicate.content_id));
+      if (!this.current(epoch)) return;
+      wx.navigateTo({
+        url: '/pages/contentedit/contentedit?id=' + encodeURIComponent(duplicate.content_id),
+        success: () => {
+          try {
+            if (wx.getStorageSync(key) === requestID) wx.removeStorageSync(key);
+          } catch (_) {
+            wx.showToast({ title: '副本已创建，请在我的内容中查看', icon: 'none' });
+          }
+        },
+        fail: () => wx.showToast({ title: '副本已创建，请重试打开', icon: 'none' }),
+      });
     } catch (error) {
       if (this.current(epoch)) wx.showToast({ title: error.message || '创建副本失败，请重试', icon: 'none' });
     } finally {

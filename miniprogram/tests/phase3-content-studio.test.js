@@ -28,7 +28,7 @@ function runtime(overrides = {}, wxOverrides = {}) {
   }, overrides);
   vm.runInNewContext(fs.readFileSync(source, 'utf8'), {
     Page: value => { definition = value; }, require: () => api,
-    wx: { getStorageSync: key => storage.get(key), setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key), ...wxOverrides, hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => navigations.push(value.url), showToast() {}, showActionSheet(options) { actionSheet = options; }, getClipboardData: options => options.success({ data: 'https://mp.weixin.qq.com/s/original' }) },
+    wx: { getStorageSync: key => storage.get(key), setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key), hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => { navigations.push(value.url); value.success?.(); }, showToast() {}, ...wxOverrides, showActionSheet(options) { actionSheet = options; }, getClipboardData: options => options.success({ data: 'https://mp.weixin.qq.com/s/original' }) },
     setTimeout, clearTimeout, console,
   });
   const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(values)) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let object = this.data; for (const part of parts.slice(0, -1)) object = object[part]; object[parts.at(-1)] = value; } if (callback) callback(); } });
@@ -660,4 +660,34 @@ test('uncertain copy keys survive another source and reopening the workbench', a
   assert.equal(operationKeys[0], operationKeys[2]);
   assert.notEqual(operationKeys[0], operationKeys[1]);
   assert.equal(storage.size, 2);
+});
+
+test('copy survives a page refresh in flight or a failed editor navigation', async () => {
+  const item = {
+    content_id: 'source-a', status: 'draft', revision: 1, version: 0, kind: 'gallery', owner_id: 'owner-a',
+    rights: 'own', title: '庭院改造', body_format: 'article_v2', body: '{"schema":1,"presentation":"gallery","blocks":[]}',
+  };
+  const keys = [];
+  let finish, sequence = 0, failNavigation = true;
+  const { page } = runtime({
+    getContent: async () => item,
+    mutationKey: () => 'key-' + ++sequence,
+    saveContent: async draft => {
+      keys.push(draft.idempotency_key);
+      if (keys.length === 1) return new Promise(resolve => { finish = resolve; });
+      return { content_id: 'copy-a' };
+    },
+  }, { navigateTo: options => failNavigation ? options.fail() : options.success() });
+  page._visible = true; page._token = 'account-a'; page._epoch = 1;
+  page.setData({ context: { can_manage: true } });
+  const pending = page.duplicateContent(item, 1);
+  await tick();
+  page._epoch = 2;
+  finish({ content_id: 'copy-a' });
+  await pending;
+  await page.duplicateContent(item, 2);
+  failNavigation = false;
+  await page.duplicateContent(item, 2);
+  await page.duplicateContent(item, 2);
+  assert.deepEqual(keys, ['key-1', 'key-1', 'key-1', 'key-2']);
 });
