@@ -185,6 +185,13 @@ function buildContentPresentation(content, media, windowInfo, options = {}) {
 
   const maxGalleryIndex = Math.max(0, viewMedia.length - 1);
   const galleryIndex = Math.min(maxGalleryIndex, Math.max(0, Number(options.galleryIndex) || 0));
+  const firstDot = Math.max(0, Math.min(galleryIndex - 3, viewMedia.length - 7));
+  const galleryDots = kind === 'gallery' && viewMedia.length > 1
+    ? viewMedia.slice(firstDot, firstDot + 7).map((_, index) => firstDot + index)
+    : [];
+  const galleryHeight = kind === 'gallery' && viewMedia.length
+    ? Math.max(1, Math.min(Math.round(frameWidth * 1.12), Math.round(windowHeight * 0.62)))
+    : 0;
   const sourceNote = String(safeContent.source_note || '').trim();
   return {
     kind,
@@ -205,7 +212,9 @@ function buildContentPresentation(content, media, windowInfo, options = {}) {
     media: viewMedia,
     frameWidth,
     galleryIndex,
-    galleryHeight: viewMedia[galleryIndex] && viewMedia[galleryIndex].height || 0,
+    galleryHeight,
+    galleryDots,
+    galleryHasCaptions: kind === 'gallery' && viewMedia.some(item => item.caption),
   };
 }
 

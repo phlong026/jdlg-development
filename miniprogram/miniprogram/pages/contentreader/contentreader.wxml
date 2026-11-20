@@ -1,5 +1,5 @@
 <block wx:if="{{__profileAccessMounted}}">
-<view class="reader">
+<view class="reader {{presentationView.kind === 'gallery' ? 'reader-gallery' : ''}}">
  <navigation-bar class="reader-navigation" title="笔记" back="{{true}}" background="#f7f5f1" />
  <view wx:if="{{loading}}" class="state" role="status">正在加载内容…</view>
  <view wx:elif="{{error && !contentReady}}" class="state"><text>{{error}}</text><button class="secondary" bindtap="loadContent">重试</button></view>
@@ -41,14 +41,17 @@
     <swiper current="{{view.galleryIndex}}" style="height:{{view.galleryHeight}}px" data-tracking="{{tracking}}" bindchange="onContentGalleryChange">
      <swiper-item wx:for="{{view.media}}" wx:key="key">
       <view class="presentation-gallery-slide">
-       <image class="presentation-gallery-image" style="width:{{item.width}}px;height:{{item.height}}px" src="{{item.url}}" mode="aspectFit" lazy-load="{{true}}" aria-label="{{item.caption || view.title}}" data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindtap="openImage" bindload="onContentVideoMetadata" binderror="mediaError" />
+       <image class="presentation-gallery-image" src="{{item.url}}" mode="aspectFill" lazy-load="{{true}}" aria-label="{{item.caption || view.title}}" data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindtap="openImage" bindload="onContentVideoMetadata" binderror="mediaError" />
       </view>
      </swiper-item>
     </swiper>
     <text wx:if="{{view.media.length > 1}}" class="presentation-gallery-count">{{view.galleryIndex + 1}}/{{view.media.length}}</text>
+    <view wx:if="{{mediaErrors[view.media[view.galleryIndex].errorKey]}}" class="presentation-media-error presentation-gallery-error"><text>{{mediaErrors[view.media[view.galleryIndex].errorKey]}}</text><button data-media-id="{{view.media[view.galleryIndex].media_id}}" data-error-key="{{view.media[view.galleryIndex].errorKey}}" bindtap="retryMedia">重新加载</button></view>
    </view>
-   <text wx:if="{{view.media[view.galleryIndex].caption}}" class="presentation-media-caption" selectable="{{true}}">{{view.media[view.galleryIndex].caption}}</text>
-   <view wx:if="{{mediaErrors[view.media[view.galleryIndex].errorKey]}}" class="presentation-media-error"><text>{{mediaErrors[view.media[view.galleryIndex].errorKey]}}</text><button data-media-id="{{view.media[view.galleryIndex].media_id}}" data-error-key="{{view.media[view.galleryIndex].errorKey}}" bindtap="retryMedia">重新加载</button></view>
+   <view wx:if="{{view.galleryDots.length}}" class="presentation-gallery-dots" aria-hidden="{{true}}">
+    <view wx:for="{{view.galleryDots}}" wx:for-item="dot" wx:key="*this" class="presentation-gallery-dot {{view.galleryIndex === dot ? 'is-current' : ''}}" />
+   </view>
+   <scroll-view wx:if="{{view.galleryHasCaptions}}" scroll-y="{{true}}" class="presentation-gallery-caption"><text selectable="{{true}}">{{view.media[view.galleryIndex].caption}}</text></scroll-view>
   </block>
 
   <block wx:elif="{{view.kind === 'video'}}">

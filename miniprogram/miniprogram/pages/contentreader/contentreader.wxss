@@ -504,12 +504,13 @@ button:not([size='mini']) { width: auto; min-width: 0; box-sizing: border-box; }
 /* 分享阅读不再展示品牌条，正文与视频直接开始。 */
 .presentation-video-brand{display:none}
 
-/* 笔记动作只嫁接到现有阅读布局，不改正文展示规则。 */
+.reader-gallery .reader-navigation { margin-bottom: 0; }
+
 .note-toolbar {
   position: relative;
   z-index: 30;
   display: flex;
-  min-height: 58px;
+  min-height: 48px;
   margin: 0 -18px;
   padding: 0 16px;
   align-items: center;

@@ -51,10 +51,10 @@ test('gallery view shows one note body and only keeps genuinely distinct image c
   ]), [image('image-a'), image('image-b')], { windowWidth: 390, windowHeight: 844 });
   assert.deepEqual(distinct.media.map(item => item.caption), ['南立面', '室内']);
   const mixedRatios = buildContentPresentation(article([{ kind: 'image', media_id: 'wide' }, { kind: 'image', media_id: 'tall' }]), [image('wide'), { ...image('tall'), width: 900, height: 1600 }], { windowWidth: 390, windowHeight: 844 });
-  assert.equal(mixedRatios.galleryHeight, mixedRatios.media[0].height, '图集容器应跟随当前素材而不是预留最高黑边');
   const tallSelected = buildContentPresentation(article([{ kind: 'image', media_id: 'wide' }, { kind: 'image', media_id: 'tall' }]), [image('wide'), { ...image('tall'), width: 900, height: 1600 }], { windowWidth: 390, windowHeight: 844 }, { galleryIndex: 1 });
-  assert.equal(tallSelected.galleryHeight, tallSelected.media[1].height);
-  assert.notEqual(tallSelected.galleryHeight, mixedRatios.galleryHeight, '滑动后由当前图片重新计算舞台高度');
+  assert.equal(tallSelected.galleryHeight, mixedRatios.galleryHeight, '图集切换横竖图时，标题所在位置保持稳定');
+  assert.deepEqual(tallSelected.galleryDots, [0, 1]);
+  assert.equal(buildContentPresentation(article([{ kind: 'image', media_id: 'wide' }]), [image('wide')], { windowWidth: 390, windowHeight: 844 }).galleryDots.length, 0);
 });
 
 test('media geometry preserves extreme aspect ratios without artificial letterboxing', () => {
@@ -161,6 +161,8 @@ test('shared presentation template keeps swiper, native video controls, tracking
   const template = fs.readFileSync(path.join(root, 'components/content-presentation/content-presentation.wxml'), 'utf8');
   assert.match(template, /<template name="content-presentation">/);
   assert.match(template, /<swiper[^>]*bindchange="onContentGalleryChange"/);
+  assert.match(template, /presentation-gallery-dots[^>]*>[\s\S]*view\.galleryDots/);
+  assert.match(template, /presentation-gallery-image[^>]*mode="aspectFill"/);
   assert.match(template, /\{\{view\.galleryIndex \+ 1\}\}\/\{\{view\.media\.length\}\}/);
   assert.match(template, /<video wx:else[^>]*autoplay="\{\{videoStarted\[view\.media\[0\]\.playerKey\]\}\}"[^>]*controls[^>]*bindplay="videoState"[^>]*bindfullscreenchange="videoFullscreen"/s);
   assert.match(template, /poster="\{\{view\.nativePoster\}\}"/);

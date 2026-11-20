@@ -377,20 +377,20 @@ test('video metadata replaces fallback ratios in the editor media model and shar
   assert.equal(repeatedWrites, 0, '编辑预览相同尺寸的load/metadata不应再次重建');
 });
 
-test('editor gallery swipe rebuilds the selected media height', () => {
-  const page = pageHarness('contentedit', {});
+test('editor gallery swipe keeps the original frame height', () => {
+  const windowInfo = { windowWidth: 390, windowHeight: 844 };
+  const page = pageHarness('contentedit', {}, { getWindowInfo: () => windowInfo });
   const content = { title: '混合图集', body_format: 'article_v2', body: JSON.stringify({ schema: 1, presentation: 'gallery', blocks: [{ kind: 'image', media_id: 'wide' }, { kind: 'image', media_id: 'tall' }] }) };
   const media = [
     { media_id: 'wide', kind: 'image', url: '/tmp/wide.jpg', width: 1920, height: 1080 },
     { media_id: 'tall', kind: 'image', url: '/tmp/tall.jpg', width: 900, height: 1600 },
   ];
-  const presentationView = require(path.join(root, 'utils/content-presentation.js')).buildContentPresentation(content, media, { windowWidth: 390, windowHeight: 844 }, { prefix: 'contentedit-preview' });
+  const presentationView = require(path.join(root, 'utils/content-presentation.js')).buildContentPresentation(content, media, windowInfo, { prefix: 'contentedit-preview' });
   page.setData({ preview: { content }, presentationView });
   const firstHeight = page.data.presentationView.galleryHeight;
   page.onContentGalleryChange({ detail: { current: 1 } });
   assert.equal(page.data.presentationView.galleryIndex, 1);
-  assert.equal(page.data.presentationView.galleryHeight, page.data.presentationView.media[1].height);
-  assert.notEqual(page.data.presentationView.galleryHeight, firstHeight);
+  assert.equal(page.data.presentationView.galleryHeight, firstHeight);
 });
 
 test('editor preview creates the native video after tapping the cover and restores it after an error', () => {

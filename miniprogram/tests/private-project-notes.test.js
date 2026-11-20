@@ -271,7 +271,7 @@ test('shared project note preview rebuilds unknown image and video ratios once w
   }
 });
 
-test('project note gallery swipe rebuilds the selected media height', async () => {
+test('project note gallery swipe keeps the original frame height', async () => {
   const page = pageHarness('projectnotes', { downloadProjectNoteMedia: async (_, id) => `/tmp/${id}.jpg` });
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   page.setData({
@@ -282,8 +282,7 @@ test('project note gallery swipe rebuilds the selected media height', async () =
   const firstHeight = page.data.previewPresentation.galleryHeight;
   page.onContentGalleryChange({ detail: { current: 1 } });
   assert.equal(page.data.previewPresentation.galleryIndex, 1);
-  assert.equal(page.data.previewPresentation.galleryHeight, page.data.previewPresentation.media[1].height);
-  assert.notEqual(page.data.previewPresentation.galleryHeight, firstHeight);
+  assert.equal(page.data.previewPresentation.galleryHeight, firstHeight);
 });
 
 test('structured draft preview preserves original block order, headings and captions', async () => {
