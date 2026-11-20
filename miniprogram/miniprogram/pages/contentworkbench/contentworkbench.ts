@@ -27,6 +27,13 @@ function contentKind(item) {
   if (item.presentation === 'video' || item.type === 'video') return 'video';
   return 'article';
 }
+function canShareContent(item) {
+  return item.status === 'published' && Number(item.version) > 0 && (!item.route_key || item.route_key === 'pages/contentreader/contentreader');
+}
+function canDuplicateContent(item) {
+  return !item.read_only && ['gallery', 'video'].includes(item.kind || contentKind(item))
+    && item.body_format === 'article_v2' && !!item.owner_id && (item.status === 'draft' || canShareContent(item));
+}
 function listCover(item, kind) {
   if (kind === 'document') return null;
   if (item.cover?.kind === 'image' && item.cover.media_id) return item.cover;
@@ -97,6 +104,8 @@ Page({
     this.stopCoverObserver();
     this._coverState = null;
     this._importActionActive = null;
+    this._contentCopyActive = null;
+    this._contentCopyRetry = null;
     this._epoch = (this._epoch || 0) + 1;
     this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1;
     this.stopImportPoll();
@@ -491,14 +500,61 @@ Page({
     const id = String(event.currentTarget.dataset.id || '');
     const item = this.data.items.find(row => row.content_id === id);
     if (!item || item.read_only || !this.current(this._epoch)) return;
-    const actions = item.status === 'published' ? ['编辑内容', '删除内容'] : ['删除内容'];
     const epoch = this._epoch, revision = Number(item.revision);
-    wx.showActionSheet({ itemList: actions, success: result => {
-      if (!this.current(epoch)) return;
-      if (item.status === 'published' && result.tapIndex === 0) { this.editContent({ currentTarget: { dataset: { id } } }); return; }
-      const deleteIndex = item.status === 'published' ? 1 : 0;
-      if (result.tapIndex === deleteIndex) this.confirmContentDelete(id, revision, epoch);
+    const actions = [];
+    if (item.status === 'published' || canDuplicateContent(item)) actions.push({ label: '编辑内容', run: () => this.editContent(event) });
+    if (canShareContent(item)) actions.push({
+      label: '分享',
+      run: () => this.openContent({ currentTarget: { dataset: { id, kind: item.kind, status: item.status, version: item.version, route: item.route_key } } }),
+    });
+    if (this.data.context?.can_manage && canDuplicateContent(item)) actions.push({ label: '创建副本', run: () => void this.duplicateContent(item, epoch) });
+    actions.push({ label: '删除内容', run: () => this.confirmContentDelete(id, revision, epoch) });
+    wx.showActionSheet({ itemList: actions.map(action => action.label), success: result => {
+      const current = this.data.items.find(row => row.content_id === id);
+      if (!this.current(epoch) || !current || current.read_only || Number(current.revision) !== revision || current.status !== item.status) return;
+      actions[result.tapIndex]?.run();
     } });
+  },
+  async duplicateContent(item, epoch) {
+    if (this._contentCopyActive || !this.current(epoch) || !this.data.context?.can_manage || !canDuplicateContent(item)) return;
+    const sourceID = item.content_id;
+    const version = Number(item.version) || 0;
+    const identity = [sourceID, item.owner_id, item.revision, version].join(':');
+    const operation = {};
+    this._contentCopyActive = operation;
+    try {
+      const current = await api.getContent(sourceID);
+      if (!this.current(epoch) || this._contentCopyActive !== operation) return;
+      if (!current || current.content_id !== sourceID || current.owner_id !== item.owner_id || current.status !== item.status
+        || Number(current.revision) !== Number(item.revision) || (Number(current.version) || 0) !== version || !canDuplicateContent(current)) {
+        throw new Error('原内容已更新或不可访问，请刷新后重试');
+      }
+      let retry = this._contentCopyRetry;
+      if (!retry || retry.identity !== identity) {
+        const source = item.status === 'published' ? await api.getManagedContentVersion(sourceID, version) : current;
+        if (!this.current(epoch) || this._contentCopyActive !== operation) return;
+        if (!source || source.content_id !== sourceID || source.owner_id !== item.owner_id || !canDuplicateContent(source)
+          || !['own', 'authorized'].includes(source.rights)) throw new Error('该内容暂时无法创建副本');
+        const title = Array.from(String(source.title || '未命名')).slice(0, 76).join('');
+        const draft = {
+          title: title + '（副本）', body: source.body, body_format: source.body_format,
+          source_url: source.source_url || '', source_note: source.source_note || '',
+          rights: source.rights, owner_id: source.owner_id,
+          cover_media_id: source.cover?.media_id || '', media_ids: (source.media || []).map(asset => asset.media_id).filter(Boolean),
+          tags: source.tags || [], idempotency_key: api.mutationKey('duplicate-content'),
+        };
+        retry = { identity, draft };
+        this._contentCopyRetry = retry;
+      }
+      const duplicate = await api.saveContent(retry.draft);
+      if (!duplicate?.content_id) throw new Error('副本结果待确认，请重试');
+      if (this._contentCopyRetry === retry) this._contentCopyRetry = null;
+      if (this.current(epoch)) this.navigate('/pages/contentedit/contentedit?id=' + encodeURIComponent(duplicate.content_id));
+    } catch (error) {
+      if (this.current(epoch)) wx.showToast({ title: error.message || '创建副本失败，请重试', icon: 'none' });
+    } finally {
+      if (this._contentCopyActive === operation) this._contentCopyActive = null;
+    }
   },
   deleteContentMenu(event) {
 	const id = String(event.currentTarget.dataset.id || '');

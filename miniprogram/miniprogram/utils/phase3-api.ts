@@ -62,6 +62,9 @@ async function workbenchContext() {
 }
 function listContents(query) { return request(WORKBENCH + '/contents', 'GET', {}, query); }
 function getContent(id) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id)); }
+function getManagedContentVersion(id, version) {
+  return request(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/versions/' + encodeURIComponent(version));
+}
 function getDocumentPreview(id) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/document-preview', 'GET', {}, {}, 60000); }
 function listWorkbenchMedia(query) { return request(WORKBENCH + '/media', 'GET', {}, query); }
 function saveContent(draft, id) { return request(WORKBENCH + '/contents' + (id ? '/' + encodeURIComponent(id) : ''), id ? 'PATCH' : 'POST', draft); }
@@ -252,7 +255,7 @@ async function writingPrompts() {
 }
 
 module.exports = {
-  downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, getDocumentPreview, listWorkbenchMedia,
+  downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, getManagedContentVersion, getDocumentPreview, listWorkbenchMedia,
   saveContent, deleteCreatedContent, deleteContentDraft, previewContent, publishContent, revokeContent, mySharesContext, listMyShares, listMyVisitors, listMyVisits, listMyVisitorEntries, convertMyVisitorToLead, listMyContentStats, listMyShareVisits,
   importCapabilities, listImports, submitImport, getImport, retryImport,
   downloadWorkbenchMedia, downloadWorkbenchCover, downloadDocumentPreviewPage, uploadWorkbenchMedia, mutationKey,

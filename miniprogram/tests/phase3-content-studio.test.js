@@ -552,3 +552,74 @@ test('native viewport observation prioritizes visible covers and disconnects whe
   assert.equal(disconnected, true);
   assert.deepEqual(calls, ['photo3']);
 });
+
+test('quick actions open a published share or create one isolated copy from the authorized version', async () => {
+  const original = {
+    content_id: 'published-a', status: 'published', revision: 4, version: 2, kind: 'gallery',
+    owner_id: 'owner-a', title: '庭院改造', body_format: 'article_v2', rights: 'own',
+    body: '{"schema":1,"presentation":"gallery","blocks":[{"kind":"image","media_id":"image-a"}]}',
+    cover: { media_id: 'cover-a' }, media: [{ media_id: 'image-a' }], tags: ['庭院'], page_views: 50, pinned: true,
+  };
+  const saves = [], versionReads = [];
+  let finish;
+  const { page, navigations, actionSheet } = runtime({
+    getContent: async () => original,
+    getManagedContentVersion: async (id, version) => { versionReads.push([id, version]); return original; },
+    mutationKey: prefix => prefix + '-operation',
+    saveContent: input => { saves.push(input); return new Promise(resolve => { finish = resolve; }); },
+  });
+  page._visible = true; page._token = 'account-a'; page._epoch = 1;
+  page.setData({ context: { can_manage: true }, items: [original] });
+  const event = { currentTarget: { dataset: { id: original.content_id } } };
+  page.openContentMore(event);
+  const options = actionSheet();
+  const labels = Array.from(options.itemList);
+  assert.deepEqual(labels, ['编辑内容', '分享', '创建副本', '删除内容']);
+  options.success({ tapIndex: 1 });
+  assert.equal(navigations.at(-1), '/pages/contentreader/contentreader?content_id=published-a&content_version=2');
+  options.success({ tapIndex: 2 });
+  options.success({ tapIndex: 2 });
+  await tick();
+  assert.equal(saves.length, 1);
+  assert.deepEqual(versionReads, [['published-a', 2]]);
+  assert.equal(saves[0].title, '庭院改造（副本）');
+  assert.equal(saves[0].owner_id, 'owner-a');
+  assert.deepEqual(Array.from(saves[0].media_ids), ['image-a']);
+  assert.equal(saves[0].cover_media_id, 'cover-a');
+  assert.equal(saves[0].idempotency_key, 'duplicate-content-operation');
+  assert.equal(saves[0].page_views, undefined);
+  assert.equal(saves[0].pinned, undefined);
+  finish({ content_id: 'copied-a' });
+  await tick();
+  assert.equal(navigations.at(-1), '/pages/contentedit/contentedit?id=copied-a');
+  assert.equal(original.page_views, 50);
+});
+
+test('copy respects access and reuses the operation after an uncertain create response', async () => {
+  const original = {
+    content_id: 'draft-a', status: 'draft', revision: 1, version: 0, kind: 'video',
+    owner_id: 'owner-a', rights: 'authorized', title: '本地视频', body_format: 'article_v2',
+    body: '{"schema":1,"presentation":"video","blocks":[{"kind":"video","media_id":"video-a"}]}',
+    media: [{ media_id: 'video-a' }],
+  };
+  let sourceOwner = 'someone-else', operations = 0;
+  const keys = [];
+  const { page } = runtime({
+    mutationKey: () => 'copy-operation-' + ++operations,
+    getContent: async () => ({ ...original, owner_id: sourceOwner }),
+    saveContent: async input => {
+      keys.push(input.idempotency_key);
+      if (keys.length === 1) throw new Error('network timeout');
+      return { content_id: 'video-copy' };
+    },
+  });
+  page._visible = true; page._token = 'account-a'; page._epoch = 1;
+  page.setData({ context: { can_manage: true }, items: [original] });
+  await page.duplicateContent(original, 1);
+  assert.equal(keys.length, 0);
+  sourceOwner = 'owner-a';
+  await page.duplicateContent(original, 1);
+  await page.duplicateContent(original, 1);
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1]);
+});
