@@ -152,6 +152,29 @@ test('分层设置实时显示合计和差额，主动均分只改变面积', ()
   assert.equal(page.data.floors[0].height, 3.6);
 });
 
+test('室内风格可跳过，其他描述与旧风格随报价恢复', async () => {
+  const { page, writes } = loadPage('index');
+  const choose = value => page.onStyleTap({ currentTarget: { dataset: { value } } });
+  assert.equal(page.data.style, '');
+  for (const style of ['现代简约', '新中式', '意式轻奢', '中古风', '原木风', '法式静奢', '其他']) {
+    assert.ok(page.data.styleOptions.includes(style));
+  }
+  page.onAreaInput({ detail: { value: '100' } });
+  choose('其他');
+  page.onCustomStyleInput({ detail: { value: '  柔和棕色、暖木  ' } });
+  await page.onGenerateReport();
+  const input = writes[0].estimate.input;
+  assert.equal(input.style, '其他：柔和棕色、暖木');
+  page.applyReportRecord({ input, selections: {} });
+  assert.equal(page.data.style, '其他');
+  assert.equal(page.data.customStyle, '柔和棕色、暖木');
+  choose('其他');
+  assert.equal(page.data.style, '');
+  page.applyReportRecord({ input: { ...input, style: '轻奢' }, selections: {} });
+  assert.equal(page.data.style, '轻奢');
+  assert.equal(page.data.customStyle, '');
+});
+
 test('blank optional width and depth are recorded as null and do not block generation', async () => {
   const { page, writes } = loadPage('index');
   page.onAreaInput({ detail: { value: '100' } });

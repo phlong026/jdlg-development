@@ -49,7 +49,7 @@ function estimateToSnapshot(estimate) {
     { label: '面宽', value: input.width == null ? '未填写' : `${input.width}m` },
     { label: '进深', value: input.depth == null ? '未填写' : `${input.depth}m` },
     { label: '户型', value: `${rooms.bedroom}室${rooms.living}厅${rooms.kitchen}厨${rooms.bathroom}卫${rooms.balcony}阳台` },
-    { label: '室内风格', value: input.style },
+    { label: '室内风格', value: input.style.trim() || '未填写' },
     { label: '装修标准', value: { economy: '经济型', standard: '标准型', quality: '品质型' }[input.standard] },
   ];
   const amounts = [estimate.materialAmount, estimate.auxiliaryAmount, estimate.laborAmount];

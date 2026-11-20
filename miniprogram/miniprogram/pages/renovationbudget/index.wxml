@@ -34,8 +34,9 @@
         </view>
       </view>
       <view class="divider"></view>
-      <view class="section-title">室内风格</view>
+      <view class="section-title">室内风格 <text class="optional-label">选填</text></view>
       <view class="chips"><view wx:for="{{styleOptions}}" wx:key="*this" class="chip {{style === item ? 'selected' : ''}}" data-value="{{item}}" bindtap="onStyleTap" role="button" aria-label="选择{{item}}" aria-pressed="{{style === item}}"><text>{{item}}</text><mini-icon wx:if="{{style === item}}" class="selection-icon" name="check" size="24rpx" aria-hidden="true" /></view></view>
+      <view wx:if="{{style === '其他'}}" class="input-field custom-style"><input value="{{customStyle}}" maxlength="30" placeholder="补充喜欢的风格（选填）" bindinput="onCustomStyleInput" /></view>
       <view class="divider"></view>
       <view class="section-title">装修标准</view>
       <view class="segmented three"><view wx:for="{{standardOptions}}" wx:key="id" class="segment {{standard === item.id ? 'selected' : ''}}" data-value="{{item.id}}" bindtap="onStandardTap" role="button" aria-label="选择{{item.name}}" aria-pressed="{{standard === item.id}}"><text>{{item.name}}</text><mini-icon wx:if="{{standard === item.id}}" class="selection-icon" name="check" size="24rpx" aria-hidden="true" /></view></view>

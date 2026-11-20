@@ -138,3 +138,18 @@ test('login prompt follows the existing flow', () => {
   h.calls[0].success({ confirm: true });
   assert.equal(h.calls[1].url, '/pages/login/login?from=ai-action');
 });
+
+test('装修风格选填，与各项工程量及费用无关', () => {
+  const { api } = load();
+  const base = pricing.createDefaultRenovationInput();
+  const selections = { fees: { management: true, design: true, tax: true } };
+  const initial = pricing.estimateRenovation(base, selections);
+  for (const style of ['', '奶油风', '意式轻奢', '中古风', '原木风', '法式静奢', '其他：木色']) {
+    const estimate = pricing.estimateRenovation({ ...base, style }, selections);
+    assert.deepEqual({ ...estimate, input: initial.input }, initial);
+    const record = api.writeRenovationReport(estimate, selections);
+    assert.equal(record.input.style, style);
+    assert.equal(record.report.basicInfo.find(item => item.label === '室内风格').value, style || '未填写');
+    assert.equal(api.readRenovationReport().input.style, style);
+  }
+});

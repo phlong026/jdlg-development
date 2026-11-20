@@ -8,7 +8,8 @@ const provinceOptions = Object.keys(cityOptionsMap);
 const roomFields = ['bedroom', 'living', 'kitchen', 'bathroom', 'balcony'];
 const roomLabels = { bedroom: '卧室', living: '客餐厅', kitchen: '厨房', bathroom: '卫生间', balcony: '阳台' };
 const floorCountOptions = Array.from({ length: 20 }, (_, index) => `${index + 1}层`);
-const styleOptions = ['现代简约', '新中式', '奶油风', '轻奢'];
+const styleOptions = ['现代简约', '新中式', '意式轻奢', '中古风', '原木风', '法式静奢', '奶油风', '轻奢', '其他'];
+const customStylePrefix = '其他：';
 const standardOptions = [
   { id: 'economy', name: '经济型' },
   { id: 'standard', name: '标准型' },
@@ -33,6 +34,15 @@ function positiveInteger(value) {
   return Number.isInteger(result) && result > 0 && result <= 20 ? result : 0;
 }
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
+function storeStyle(style, customStyle) {
+  if (style !== '其他') return style;
+  const description = Array.from(customStyle).filter((character) => {
+    const code = character.charCodeAt(0);
+    return code >= 32 && (code < 127 || code > 159);
+  }).join('').trim();
+  const brief = Array.from(description).slice(0, 30).join('').trim();
+  return brief ? customStylePrefix + brief : '其他';
+}
 function defaultSelections() { return { excludedItems: [], quantities: {}, fees: { management: true, design: true, tax: false } }; }
 function makeFloors(count, area, rooms) {
   const floorCount = Math.max(1, count || 1);
@@ -111,11 +121,16 @@ function restoredData(record) {
   const rooms = clone(input.rooms);
   const floors = Array.isArray(input.floors) && input.floors.length === floorCount
     ? rawFloorsFromResolved(input) : makeFloors(floorCount, input.area, rooms);
+  const storedStyle = typeof input.style === 'string' ? input.style : '';
+  const hasDescription = storedStyle.startsWith(customStylePrefix);
+  const style = hasDescription ? '其他' : storedStyle;
   return {
     province: provinceOptions[safeProvinceIndex], city: availableCities[Math.max(0, safeCityIndex)], cityOptions: availableCities,
     regionOptions: [provinceOptions, availableCities], regionIndex: [safeProvinceIndex, Math.max(0, safeCityIndex)],
     houseType: input.houseType, area: String(input.area), width: input.width == null ? '' : String(input.width), depth: input.depth == null ? '' : String(input.depth),
-    floorCount: String(floorCount), height: String(input.height), rooms, style: input.style, standard: input.standard,
+    floorCount: String(floorCount), height: String(input.height), rooms, style, standard: input.standard,
+    customStyle: hasDescription ? storedStyle.slice(customStylePrefix.length) : '',
+    styleOptions: style && !styleOptions.includes(style) ? [...styleOptions, style] : styleOptions,
     floors, manualFloors: true, measurement: input.measurement ? clone(input.measurement) : null, selections: clone(record.selections),
   };
 }
@@ -127,7 +142,7 @@ function rawInput(data, measurement = data.measurement) {
     province: data.province, city: data.city, area: numeric(data.area),
     width: optionalNumeric(data.width), depth: optionalNumeric(data.depth), floorCount,
     height: numeric(data.height), houseType: data.houseType, standard: data.standard,
-    style: data.style, rooms: clone(data.rooms), floors: clone(floors), measurement: measurement ? clone(measurement) : null,
+    style: storeStyle(data.style, data.customStyle), rooms: clone(data.rooms), floors: clone(floors), measurement: measurement ? clone(measurement) : null,
   };
 }
 
@@ -147,7 +162,7 @@ Page({
     cityOptions: cities('福建'), regionOptions: [provinceOptions, cities('福建')], regionIndex: [provinceOptions.indexOf('福建'), cities('福建').indexOf('泉州')],
     houseType: 'new', area: '', width: '', depth: '', floorCount: '1', height: '3.0',
     rooms: { bedroom: 3, living: 2, kitchen: 1, bathroom: 2, balcony: 1 },
-    roomFields, roomLabels, floorCountOptions, style: '现代简约', styleOptions,
+    roomFields, roomLabels, floorCountOptions, style: '', customStyle: '', styleOptions,
     standard: 'standard', standardOptions,
     selections: defaultSelections(),
     floors: makeFloors(1, '', { bedroom: 3, living: 2, kitchen: 1, bathroom: 2, balcony: 1 }),
@@ -225,7 +240,12 @@ Page({
     const floors = this.data.floors.map((floor, index) => ({ ...floor, rooms: distributed[index].rooms }));
     this.applyStructureUpdate({ rooms, floors });
   },
-  onStyleTap(e) { this.setData({ style: e.currentTarget.dataset.value }); },
+  onStyleTap(e) {
+    const next = e.currentTarget.dataset.value;
+    if (!this.data.styleOptions.includes(next)) return;
+    this.setData({ style: this.data.style === next ? '' : next });
+  },
+  onCustomStyleInput(e) { this.setData({ customStyle: e.detail.value }); },
   onStandardTap(e) { this.setData({ standard: e.currentTarget.dataset.value }); },
   applyStructureUpdate(updates) {
     const next = { ...this.data, ...updates };
