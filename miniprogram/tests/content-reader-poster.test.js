@@ -130,10 +130,12 @@ test('reader warms cropped channel covers and uses branded fallback before they 
 
 test('note cover crops only detected opaque black bands before applying the native card ratio', async () => {
   const calls = [], sizes = [], pixels = new Uint8ClampedArray(80 * 80 * 4).fill(255);
-  for (let y = 0; y < 12; y++) {
+  // A tall black band plus a charcoal toolbar with a few bright controls.
+  for (let y = 0; y < 22; y++) {
     for (let x = 0; x < 80; x++) {
+      if (y < 3 && x < 21) continue;
       const pixel = (y * 80 + x) * 4;
-      pixels.fill(0, pixel, pixel + 3);
+      pixels.fill(y < 3 ? 27 : 0, pixel, pixel + 3);
     }
   }
   const context = {
@@ -163,6 +165,6 @@ test('note cover crops only detected opaque black bands before applying the nati
   });
   await module.exports.prepareContentShareImage(['wxfile://source.jpg']);
   assert.deepEqual(sizes, [[1000, 800]]);
-  assert.deepEqual(calls[1].slice(0, 4), [0, 120, 1000, 680]);
+  assert.deepEqual(calls[1].slice(0, 4), [0, 220, 1000, 580]);
   assert.equal(calls[1][7], 800);
 });

@@ -134,24 +134,29 @@ function contentImageBounds(ctx: any, image: any, width: number, height: number)
   ctx.drawImage(image, 0, 0, sample, sample);
   const pixels = ctx.getImageData(0, 0, sample, sample).data;
   const band = (vertical: boolean, reverse: boolean) => {
-    for (let edge = 0; edge <= sample / 4; edge++) {
+    for (let edge = 0; edge <= Math.floor(sample * 0.35); edge++) {
       const line = reverse ? sample - 1 - edge : edge;
       let dark = 0;
       for (let n = 0; n < sample; n++) {
         const i = (vertical ? n * sample + line : line * sample + n) * 4;
-        if (pixels[i + 3] >= 250 && Math.max(pixels[i], pixels[i + 1], pixels[i + 2]) <= 14) dark++;
+        if (pixels[i + 3] >= 250 && Math.max(pixels[i], pixels[i + 1], pixels[i + 2]) <= 32) dark++;
       }
-      if (dark < sample - 1) return edge >= 2 ? edge : 0;
+      // The first few edge rows may include player controls. Only a distinct
+      // transition to brighter content ends a band, so gradients stay intact.
+      const coverage = dark / sample;
+      if (coverage < (edge < 3 ? 0.70 : 0.88)) return edge >= 4 && coverage < 0.6 ? edge : 0;
     }
     return 0;
   };
   const left = band(true, false), right = band(true, true);
   const top = band(false, false), bottom = band(false, true);
+  const keptWidth = sample - left - right, keptHeight = sample - top - bottom;
+  if (keptWidth < sample / 2 || keptHeight < sample / 2) return { x: 0, y: 0, width, height };
   return {
     x: Math.round(width * left / sample),
     y: Math.round(height * top / sample),
-    width: Math.round(width * (sample - left - right) / sample),
-    height: Math.round(height * (sample - top - bottom) / sample),
+    width: Math.round(width * keptWidth / sample),
+    height: Math.round(height * keptHeight / sample),
   };
 }
 
