@@ -318,12 +318,13 @@ Page({
   beginGalleryDrag(event) {
     const mediaID = String(event.currentTarget.dataset.mediaId || '');
     const images = this.data.imageBlocks;
-    if (this.data.busy || this.data.aiInlineStreaming || this.data.serverReadOnly || this.data.presentation !== 'gallery'
+    const touch = (event.changedTouches || [])[0] || (event.touches || [])[0];
+    if (!touch || this.data.busy || this.data.aiInlineStreaming || this.data.serverReadOnly || this.data.presentation !== 'gallery'
       || images.length < 2 || !images.some(image => image.media_id === mediaID) || !wx.createSelectorQuery) return;
     this.cancelGalleryDrag();
-    const drag = { token: this._token, signature: this.draftSignature(), mediaID, targetID: mediaID, timer: null };
+    const drag = { token: this._token, touchID: touch.identifier, signature: this.draftSignature(), mediaID, targetID: mediaID, timer: null };
     this._galleryDrag = drag;
-    this.moveGalleryDrag(event);
+    this.moveGalleryDrag({ touches: [touch] });
     const query = wx.createSelectorQuery();
     query.select('.gallery-thumbs').fields({ rect: true, size: true, scrollOffset: true });
     query.select('.gallery-thumb-row').boundingClientRect();
@@ -344,7 +345,7 @@ Page({
   moveGalleryDrag(event) {
     const drag = this._galleryDrag;
     if (!drag) return;
-    const touch = (event.touches || [])[0] || (event.changedTouches || [])[0];
+    const touch = (event.touches || []).find(touch => touch.identifier === drag.touchID);
     if (!touch || !Number.isFinite(touch.clientX) || !Number.isFinite(touch.clientY)) return;
     drag.point = touch;
     this.updateGalleryDrop(drag);
@@ -393,7 +394,9 @@ Page({
   finishGalleryDrag(event) {
     const drag = this._galleryDrag;
     if (!drag) return;
-    this.moveGalleryDrag(event);
+    const touch = (event.changedTouches || []).find(touch => touch.identifier === drag.touchID);
+    if (!touch) return;
+    this.moveGalleryDrag({ touches: [touch] });
     this.cancelGalleryDrag();
     if (!drag.frame || this.data.busy || this.data.aiInlineStreaming || !this.sameSaveAccount(drag.token)
       || drag.signature !== this.draftSignature() || !drag.targetID || drag.mediaID === drag.targetID) return;

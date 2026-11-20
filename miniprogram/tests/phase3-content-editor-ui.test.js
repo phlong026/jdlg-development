@@ -1207,10 +1207,16 @@ test('dragging a gallery image moves it directly to the selected slot and preser
   const { page, token } = loadEditor({}, { createSelectorQuery: () => query });
   const blocks = [...images, { kind: 'paragraph', text: '正文' }];
   page.setData({ presentation: 'gallery', blocks, cover_media_id: 'image-5', imageBlocks: images.map((item, index) => ({ ...item, blockIndex: index })) });
-  const start = () => page.beginGalleryDrag({ currentTarget: { dataset: { mediaId: 'image-5' } }, touches: [{ clientX: 485, clientY: 130 }] });
-  const move = () => page.moveGalleryDrag({ touches: [{ clientX: 133, clientY: 130 }] });
-  const finish = () => page.finishGalleryDrag({ changedTouches: [{ clientX: 133, clientY: 130 }] });
+  const start = () => page.beginGalleryDrag({ currentTarget: { dataset: { mediaId: 'image-5' } }, touches: [{ identifier: 1, clientX: 485, clientY: 130 }] });
+  const move = () => page.moveGalleryDrag({ touches: [{ identifier: 1, clientX: 133, clientY: 130 }] });
+  const finish = () => page.finishGalleryDrag({ changedTouches: [{ identifier: 1, clientX: 133, clientY: 130 }] });
 
+  start();
+  page.finishGalleryDrag({
+    touches: [{ identifier: 2, clientX: 133, clientY: 130 }],
+    changedTouches: [{ identifier: 1, clientX: 485, clientY: 130 }],
+  });
+  assert.deepEqual(page.data.blocks, blocks, 'a different finger cannot set the drop position');
   start(); move(); page.cancelGalleryDrag(); finish();
   assert.deepEqual(page.data.blocks, blocks);
   start(); move(); token('other-account'); finish();
