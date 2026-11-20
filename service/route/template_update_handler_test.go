@@ -60,6 +60,7 @@ type editHandlerFixture struct {
 	store                        *editHandlerStore
 	tabs, image, derived         int
 	tabErr, imageErr, derivedErr error
+	access                       *managementAccess
 }
 
 func handlerFixture() *editHandlerFixture {
@@ -68,6 +69,9 @@ func handlerFixture() *editHandlerFixture {
 func (f *editHandlerFixture) request(body string) *httptest.ResponseRecorder {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
+	if f.access != nil {
+		r.Use(func(c *gin.Context) { c.Set("management.access", *f.access) })
+	}
 	r.PUT("/templates/:id", newTemplateUpdateHandler(f.store,
 		func(*model.Template) error { f.tabs++; return f.tabErr },
 		func(template *model.Template) error {
@@ -226,5 +230,59 @@ func TestTemplateEditHandlerNoopStillReturnsCurrentRecord(t *testing.T) {
 	assertHTTP(t, r, 200)
 	if f.store.current.Name != "Existing" || f.derived != 0 || f.store.reads != 2 {
 		t.Fatal("no-op changed record")
+	}
+}
+
+func TestTemplateMakeSamePromptAllowedRoleAndStaleEdit(t *testing.T) {
+	f := handlerFixture()
+	body := `{"make_same_prompt":"new test prompt","expected_make_same_prompt":""}`
+	assertHTTP(t, f.request(body), 403)
+	f.access = &managementAccess{Scope: "crm_only", Enabled: true}
+	assertHTTP(t, f.request(body), 403)
+	f.access = &managementAccess{Scope: "platform_admin"}
+	assertHTTP(t, f.request(body), 403)
+	if f.store.reads != 0 || f.store.writes != 0 {
+		t.Fatal("unauthorized request touched template data")
+	}
+	f.access.Enabled = true
+	assertHTTP(t, f.request(`{"make_same_prompt":"missing expected value"}`), 400)
+	response := f.request(body)
+	assertHTTP(t, response, 200)
+	if strings.Contains(response.Body.String(), "new test prompt") {
+		t.Fatal("generic response exposed private prompt")
+	}
+	if got := f.store.current.MakeSamePrompt; got == nil || *got != "new test prompt" {
+		t.Fatal("prompt not saved")
+	}
+	assertHTTP(t, f.request(body), 409)
+	assertHTTP(t, f.request(`{"make_same_prompt":"  ","expected_make_same_prompt":"new test prompt"}`), 200)
+	if f.store.current.MakeSamePrompt != nil || f.store.current.InternalPrompt != "hidden" || f.derived != 0 {
+		t.Fatal("clearing affected legacy prompt or images")
+	}
+}
+
+func TestTemplateManagementDetailExposesOverrideOnlyToEnabledPlatformAdmin(t *testing.T) {
+	value := "private test override"
+	template := &model.Template{Name: "Work", MakeSamePrompt: &value, InternalPrompt: "legacy hidden"}
+	for _, test := range []struct {
+		access  managementAccess
+		visible bool
+	}{
+		{managementAccess{}, false},
+		{managementAccess{Scope: "crm_only", Enabled: true}, false},
+		{managementAccess{Scope: "platform_admin"}, false},
+		{managementAccess{Scope: "platform_admin", Enabled: true}, true},
+	} {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Set("management.access", test.access)
+		c.JSON(200, templateManagementDetail(c, template))
+		body := recorder.Body.String()
+		if strings.Contains(body, value) != test.visible || strings.Contains(body, "legacy hidden") {
+			t.Fatalf("incorrect admin projection for scope %q", test.access.Scope)
+		}
+		if test.visible && recorder.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("private response is cacheable")
+		}
 	}
 }

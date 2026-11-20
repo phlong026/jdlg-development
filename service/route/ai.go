@@ -86,7 +86,7 @@ func getInt64FromPayload(payload map[string]interface{}, keys ...string) int64 {
 	return 0
 }
 
-func mergeTemplatePromptPayload(payload map[string]interface{}, userID int64, templateModel *model.TemplateModel, templateUnlockModel *model.TemplateUnlockModel) error {
+func mergeTemplatePromptPayload(payload map[string]interface{}, userID int64, templateModel templateLookup, templateUnlockModel *model.TemplateUnlockModel) error {
 	if payload == nil || templateModel == nil {
 		return nil
 	}
@@ -115,7 +115,10 @@ func mergeTemplatePromptPayload(payload map[string]interface{}, userID int64, te
 	}
 
 	userPrompt := strings.TrimSpace(getStringFromPayload(payload, "user_prompt"))
-	hiddenPrompt := strings.TrimSpace(template.InternalPrompt)
+	hiddenPrompt := template.MakeSamePromptValue()
+	if hiddenPrompt == "" {
+		hiddenPrompt = strings.TrimSpace(template.InternalPrompt)
+	}
 	basePrompt := strings.TrimSpace(getStringFromPayload(payload, "prompt"))
 	if basePrompt == "" {
 		basePrompt = userPrompt

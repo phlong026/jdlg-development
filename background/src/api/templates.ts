@@ -31,6 +31,7 @@ export interface TemplateItem {
     sub_tab?: string;
     third_tab?: string;
     description: string;
+    make_same_prompt?: string;
     thumbnail?: string;
     preview_url?: string;
     images?: string;
@@ -71,6 +72,8 @@ export interface TemplateUpdateRequest {
     name?: string;
     category?: string;
     description?: string;
+    make_same_prompt?: string;
+    expected_make_same_prompt?: string;
     // 双重 Tab 字段（可选）
     main_tab?: string;
     sub_tab?: string;

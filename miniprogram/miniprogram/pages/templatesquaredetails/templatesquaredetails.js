@@ -78,6 +78,8 @@ Page({
         usageCount: 0, // 使用人数
         // 是否有原始 AI 任务（管理员创建的展示模板一般没有）
         hasOriginalTask: true,
+        hasMakeSamePrompt: false,
+        startingMakeSame: false,
         isExhibitionTemplate: false,
         imageHeight: 500,
         imageHeights: [],
@@ -363,8 +365,15 @@ Page({
         }
     },
     async onMakeSame() {
-        this.setData({ selectedAction: 'make_same' });
-        await this.startUseTemplateFlow('make_same');
+        if (this.data.startingMakeSame)
+            return;
+        this.setData({ selectedAction: 'make_same', startingMakeSame: true });
+        try {
+            await this.startUseTemplateFlow('make_same');
+        }
+        finally {
+            this.setData({ startingMakeSame: false });
+        }
     },
     clearActionSelection() {
         this.setData({ selectedAction: '' });
@@ -933,6 +942,25 @@ Page({
         }
         return this.loadTemplateAccountEnhancement(token);
     },
+    requestPublicTemplateDetail() {
+        return new Promise((resolve, reject) => {
+            wx.request({
+                url: `${API_BASE_URL}/api/v1/miniprogram/templates/${this.data.templateId}`,
+                method: 'GET',
+                header: {},
+                data: {},
+                success: (response) => {
+                    const body = response.data;
+                    if (response.statusCode === 200 && (body === null || body === void 0 ? void 0 : body.code) === 0) {
+                        resolve(body.data);
+                        return;
+                    }
+                    reject(new Error((body === null || body === void 0 ? void 0 : body.msg) || '获取模板详情失败'));
+                },
+                fail: reject,
+            });
+        });
+    },
     async loadTemplateDetail(silent = false) {
         if (this.data.loading && !silent)
             return;
@@ -941,32 +969,9 @@ Page({
         }
         this.setData({ contentReady: false });
         const token = this.data.token;
-        const apiPath = `/api/v1/miniprogram/templates/${this.data.templateId}`;
-        const url = `${API_BASE_URL}${apiPath}`;
         try {
             const cacheKey = buildPublicTemplateDetailCacheKey(this.data.templateId);
-            const cachedDetail = (0, perf_1.getPageCache)(cacheKey);
-            const res = cachedDetail || await new Promise((resolve, reject) => {
-                wx.request({
-                    url,
-                    method: 'GET',
-                    header: {},
-                    data: {},
-                    success: (requestRes) => {
-                        if (requestRes.statusCode === 200 && requestRes.data) {
-                            const data = requestRes.data;
-                            if (data.code === 0) {
-                                resolve(data.data);
-                                return;
-                            }
-                            reject(new Error(data.msg || '获取模板详情失败'));
-                            return;
-                        }
-                        reject(new Error(`请求失败: ${requestRes.statusCode}`));
-                    },
-                    fail: reject,
-                });
-            });
+            const res = (0, perf_1.getPageCache)(cacheKey) || await this.requestPublicTemplateDetail();
             (0, perf_1.setPageCache)(cacheKey, res, TEMPLATE_DETAIL_CACHE_TTL);
             let imageList = [];
             if (res.images) {
@@ -1052,6 +1057,7 @@ Page({
                 userInfo,
                 usageCount: Number(res.download_count || res.usage_count || 0),
                 hasOriginalTask,
+                hasMakeSamePrompt: res.has_make_same_prompt === true,
                 isExhibitionTemplate: !hasOriginalTask || isAdminTemplate,
                 postDate: this.formatDateText(res.created_at),
                 price: Number(res.price || 0),
@@ -1244,8 +1250,10 @@ Page({
         const query = [
             `source=${encodeURIComponent(source || 'make_same')}`,
         ];
-        if (this.data.hasOriginalTask) {
+        if (this.data.hasOriginalTask || this.data.hasMakeSamePrompt) {
             query.push(`templateId=${this.data.templateId || 0}`);
+            if (!this.data.hasOriginalTask)
+                query.push('templateReferenceOnly=1');
         }
         if (referenceImage) {
             query.push(`reference_image_url=${encodeURIComponent(referenceImage)}`);
@@ -1264,7 +1272,17 @@ Page({
         });
     },
     async startUseTemplateFlow(source) {
-        if (!this.data.isExhibitionTemplate) {
+        if (this.data.isExhibitionTemplate) {
+            try {
+                const detail = await this.requestPublicTemplateDetail();
+                this.setData({ hasMakeSamePrompt: detail.has_make_same_prompt === true });
+                this.updatePrimaryActionState();
+            }
+            catch (error) {
+                console.warn('刷新做同款配置失败', { templateId: this.data.templateId });
+            }
+        }
+        if (!this.data.isExhibitionTemplate || this.data.hasMakeSamePrompt) {
             const ready = await this.ensureTemplateUsable();
             if (!ready) {
                 return;
@@ -1586,7 +1604,7 @@ Page({
         if (this.data.isExhibitionTemplate) {
             this.setData({
                 statusBadgeText: '仅展示',
-                primaryActionText: '做同款',
+                primaryActionText: this.data.hasMakeSamePrompt && !this.data.isFree && !this.data.unlocked ? '解锁后做同款' : '做同款',
                 primaryActionHint: '基于当前展示图与说明，继续生成相似风格方案',
             });
             return;

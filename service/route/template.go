@@ -116,7 +116,7 @@ func (e *templateGenerateBalanceError) Error() string {
 	return "insufficient balance"
 }
 
-func buildTemplateGeneratePayload(template *model.Template, taskModel *model.AITaskModel) (string, map[string]interface{}, error) {
+func buildTemplateGeneratePayload(template *model.Template, taskModel originalTaskLookup) (string, map[string]interface{}, error) {
 	if template == nil {
 		return "", nil, fmt.Errorf("template not found")
 	}
@@ -147,7 +147,10 @@ func buildTemplateGeneratePayload(template *model.Template, taskModel *model.AIT
 		}
 	}
 
-	prompt := strings.TrimSpace(getStringFromPayload(payload, "prompt"))
+	prompt := template.MakeSamePromptValue()
+	if prompt == "" {
+		prompt = strings.TrimSpace(getStringFromPayload(payload, "prompt"))
+	}
 	if prompt == "" {
 		prompt = strings.TrimSpace(template.InternalPrompt)
 	}
@@ -494,31 +497,32 @@ func featuredTemplateResponse(template *model.Template, creatorInfo *gin.H) gin.
 func templateToResponse(template *model.Template, paidLocked bool, creatorInfo *gin.H, taskLookup originalTaskLookup) gin.H {
 	thumbnail, previewURL, images := templateMediaFields(template, paidLocked)
 	resp := gin.H{
-		"id":                template.ID,
-		"name":              template.Name,
-		"category":          template.Category,
-		"main_tab":          template.MainTab,
-		"sub_tab":           template.SubTab,
-		"third_tab":         template.ThirdTab,
-		"description":       template.Description,
-		"thumbnail":         thumbnail,
-		"preview_url":       previewURL,
-		"images":            images,
-		"image_width":       template.ImageWidth,
-		"image_height":      template.ImageHeight,
-		"price":             template.Price,
-		"is_free":           template.IsFree,
-		"download_count":    template.DownloadCount,
-		"like_count":        template.LikeCount,
-		"status":            template.Status,
-		"publish_scope":     template.PublishScope,
-		"reject_reason":     template.RejectReason,
-		"source_type":       template.SourceType,
-		"creator":           template.Creator,
-		"creator_user_id":   template.CreatorUserID,
-		"created_at":        template.CreatedAt,
-		"updated_at":        template.UpdatedAt,
-		"has_original_task": templateHasUsableOriginalTask(template, taskLookup),
+		"id":                   template.ID,
+		"name":                 template.Name,
+		"category":             template.Category,
+		"main_tab":             template.MainTab,
+		"sub_tab":              template.SubTab,
+		"third_tab":            template.ThirdTab,
+		"description":          template.Description,
+		"thumbnail":            thumbnail,
+		"preview_url":          previewURL,
+		"images":               images,
+		"image_width":          template.ImageWidth,
+		"image_height":         template.ImageHeight,
+		"price":                template.Price,
+		"is_free":              template.IsFree,
+		"download_count":       template.DownloadCount,
+		"like_count":           template.LikeCount,
+		"status":               template.Status,
+		"publish_scope":        template.PublishScope,
+		"reject_reason":        template.RejectReason,
+		"source_type":          template.SourceType,
+		"creator":              template.Creator,
+		"creator_user_id":      template.CreatorUserID,
+		"created_at":           template.CreatedAt,
+		"updated_at":           template.UpdatedAt,
+		"has_original_task":    templateHasUsableOriginalTask(template, taskLookup),
+		"has_make_same_prompt": template.MakeSamePromptValue() != "",
 	}
 	resp["unlocked"] = !paidLocked
 	// 添加创建者用户信息

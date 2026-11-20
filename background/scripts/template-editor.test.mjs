@@ -117,3 +117,18 @@ test('removing the last edit image sends explicit empty image fields', async () 
   await h.button('保存').props.onClick();
   assert.deepEqual(h.saves[0].patch, { thumbnail: '', preview_url: '', images: '' });
 });
+
+test('prompt edit shows a managed value and saves the expected previous value with an explicit clear', async () => {
+  const h = await page({ template: { make_same_prompt: 'Existing phrase' } });
+  await h.edit();
+  assert.equal(h.field('做同款提示词').props.value, 'Existing phrase');
+  h.change('做同款提示词', '');
+  await h.button('保存').props.onClick();
+  assert.deepEqual(h.saves[0].patch, { make_same_prompt: '', expected_make_same_prompt: 'Existing phrase' });
+});
+
+test('template detail without authorized prompt projection has no prompt field', async () => {
+  const h = await page();
+  await h.edit();
+  assert.doesNotMatch(textOf(h.modal()), /做同款提示词/);
+});

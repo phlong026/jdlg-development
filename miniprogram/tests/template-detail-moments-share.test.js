@@ -10,6 +10,7 @@ function loadPage({ detail, accountDetail, accountResponses, prepareShareCardIma
   let definition;
   const toasts = [];
   const requests = [];
+  const navigations = [];
   const errors = [];
   let accountRequestIndex = 0;
   const wx = {
@@ -41,6 +42,7 @@ function loadPage({ detail, accountDetail, accountResponses, prepareShareCardIma
       options.success({ statusCode: 200, data: { code: 0, data: responseDetail } });
     },
     showToast(options) { toasts.push(options); },
+    navigateTo(options) { navigations.push(options.url); },
   };
   const dependency = new Proxy({}, {
     get: (_, key) => {
@@ -66,7 +68,7 @@ function loadPage({ detail, accountDetail, accountResponses, prepareShareCardIma
     setTimeout,
     clearTimeout,
   });
-  return { definition, toasts, requests, errors };
+  return { definition, toasts, requests, errors, navigations };
 }
 
 function createPage(definition, data = {}) {
@@ -322,4 +324,30 @@ test('TypeScript 与 JavaScript 都保留模板分享图片标识和内容就绪
     assert.match(source, /prepareTimelineShareImage/);
     assert.match(source, /timelineShareImageUrl/);
   }
+});
+
+test('display-only template opts into the hidden prompt by passing only its ID and public references', async () => {
+  const publicDetail = { ...detail, has_original_task: false, has_make_same_prompt: false, creator: 'admin' };
+  const h = loadPage({ detail: publicDetail });
+  const page = createPage(h.definition, { templateId: 21, loading: false });
+  await page.loadTemplateDetail();
+  // A configuration saved after the visitor opened the detail takes effect on the next tap.
+  publicDetail.has_make_same_prompt = true;
+  await page.startUseTemplateFlow('make_same');
+  assert.match(h.navigations[0], /[?&]templateId=21(?:&|$)/);
+  assert.match(h.navigations[0], /[?&]templateReferenceOnly=1(?:&|$)/);
+  assert.doesNotMatch(h.navigations[0], /prompt=/);
+  publicDetail.has_make_same_prompt = false;
+  await page.startUseTemplateFlow('make_same');
+  assert.doesNotMatch(h.navigations[1], /templateId=/);
+});
+
+test('a paid display template with an override still needs unlock before navigating', async () => {
+  const h = loadPage({ detail: { ...detail, is_free: false, price: 10, has_make_same_prompt: true, creator: 'admin' } });
+  const page = createPage(h.definition, { templateId: 21, loading: false });
+  await page.loadTemplateDetail();
+  await page.startUseTemplateFlow('make_same');
+  assert.equal(h.navigations.length, 0);
+  assert.equal(page.data.primaryActionText, '解锁后做同款');
+  assert.equal(h.toasts[0]?.title, '请先登录后解锁模板');
 });

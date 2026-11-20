@@ -71,6 +71,7 @@ const defaultForm = {
     name: '',
     category: '',
     description: '',
+    makeSamePrompt: undefined as string | undefined,
     mainTab: '',
     subTab: '',
     thirdTab: '',
@@ -848,6 +849,7 @@ const Templates: React.FC = () => {
                 subTab: detail.sub_tab || '',
                 thirdTab: (detail as any).third_tab || '',
                 description: detail.description || '',
+                makeSamePrompt: detail.make_same_prompt,
                 imageUrls: existedImageUrls,
                 price: detail.price ?? 0,
                 isFree: detail.is_free ?? true,
@@ -883,6 +885,11 @@ const Templates: React.FC = () => {
         const patch: TemplateUpdateRequest = {};
         if (editFormData.name !== initial.name) patch.name = editFormData.name;
         if (editFormData.description !== initial.description) patch.description = editFormData.description;
+        if (typeof initial.makeSamePrompt === 'string' && typeof editFormData.makeSamePrompt === 'string'
+            && editFormData.makeSamePrompt.trim() !== initial.makeSamePrompt) {
+            patch.make_same_prompt = editFormData.makeSamePrompt.trim();
+            patch.expected_make_same_prompt = initial.makeSamePrompt;
+        }
         if (editFormData.mainTab !== initial.mainTab) patch.main_tab = editFormData.mainTab;
         if (editFormData.subTab !== initial.subTab) patch.sub_tab = editFormData.subTab;
         if (editFormData.thirdTab !== initial.thirdTab) patch.third_tab = editFormData.thirdTab;
@@ -1904,6 +1911,13 @@ const Templates: React.FC = () => {
                                     <label>描述</label>
                                     <textarea className="form-input" rows={3} value={editFormData.description} onChange={(e) => updateEditForm(f => ({ ...f, description: e.target.value }))} placeholder="模板描述" />
                                 </div>
+                                {typeof editFormData.makeSamePrompt === 'string' && (
+                                    <div className="form-group">
+                                        <label htmlFor="template-make-same-prompt">做同款提示词</label>
+                                        <textarea id="template-make-same-prompt" className="form-input" rows={4} maxLength={8000} value={editFormData.makeSamePrompt} onChange={(e) => updateEditForm(f => ({ ...f, makeSamePrompt: e.target.value }))} />
+                                        <small>覆盖该模板的生成提示词。留空使用原有生成规则。</small>
+                                    </div>
+                                )}
                                 <div className="readonly-info-panel">
                                     <div className="readonly-info-title">运营信息</div>
                                     <div className="readonly-info-grid">

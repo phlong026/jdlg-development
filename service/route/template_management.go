@@ -28,6 +28,17 @@ type TemplateRequest struct {
 	SourceType   string `json:"source_type"`
 }
 
+func templateManagementDetail(c *gin.Context, template *model.Template) interface{} {
+	if !canManageMakeSamePrompt(c) {
+		return template
+	}
+	c.Header("Cache-Control", "no-store")
+	return struct {
+		*model.Template
+		MakeSamePrompt string `json:"make_same_prompt"`
+	}{template, template.MakeSamePromptValue()}
+}
+
 // RegisterTemplateManagementRoutes 注册模板管理路由（管理后台）
 func RegisterTemplateManagementRoutes(r *gin.RouterGroup, templateModel *model.TemplateModel, templateCategoryModel *model.TemplateCategoryModel, templateSquareConfigModel *model.TemplateSquareConfigModel, featuredCaseGroupModel *model.FeaturedCaseGroupModel) {
 	templates := r.Group("/templates")
@@ -301,7 +312,7 @@ func RegisterTemplateManagementRoutes(r *gin.RouterGroup, templateModel *model.T
 			c.JSON(http.StatusOK, gin.H{
 				"code": 0,
 				"msg":  "success",
-				"data": template,
+				"data": templateManagementDetail(c, template),
 			})
 		})
 

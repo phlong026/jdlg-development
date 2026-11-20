@@ -2,6 +2,8 @@ package route
 
 import (
 	"database/sql"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"service/config"
@@ -219,3 +221,60 @@ func TestFeaturedTemplateResponseUsesPaidMediaProjection(t *testing.T) {
 		t.Fatalf("featured paid template lost verified derivatives: %#v", response)
 	}
 }
+
+func TestMakeSameOverrideAppliesToBothGeneratorsAndStaysPrivate(t *testing.T) {
+	override := "test prompt override"
+	template := &model.Template{
+		ID: 7, Status: "published", PublishScope: "square", IsFree: true,
+		Images: `["https://cdn.example.com/example.jpg"]`, MakeSamePrompt: &override, InternalPrompt: "legacy internal",
+		OriginalTaskID: 9,
+	}
+	task := fakeOriginalTaskLookup{task: &model.AITask{ID: 9, Scene: "ai_draw_single", RequestPayload: `{"prompt":"legacy original task"}`}}
+	_, dedicated, err := buildTemplateGeneratePayload(template, task)
+	if err != nil || dedicated["prompt"] != override || dedicated["hide_prompt_in_response"] != true {
+		t.Fatalf("dedicated generation did not apply override: %#v, %v", dedicated, err)
+	}
+	general := map[string]interface{}{"user_prompt": "user input", "template_id": float64(7)}
+	err = mergeTemplatePromptPayload(general, 1, fakeTemplatePromptLookup{template}, nil)
+	if err != nil || general["prompt"] != "user input；"+override || general["hide_prompt_in_response"] != true {
+		t.Fatalf("general generation did not apply override: %#v, %v", general, err)
+	}
+	for _, generated := range []struct {
+		payload  map[string]interface{}
+		userText string
+	}{{dedicated, ""}, {general, "user input"}} {
+		data, err := json.Marshal(generated.payload)
+		if err != nil || parseUserPromptFromPayload(string(data)) != generated.userText {
+			t.Fatal("task response would expose a managed prompt")
+		}
+	}
+	public := templateToResponse(template, false, nil, task)
+	for _, projection := range []interface{}{template, public, featuredTemplateResponse(template, nil)} {
+		data, err := json.Marshal(projection)
+		if err != nil || strings.Contains(string(data), override) || strings.Contains(string(data), "legacy internal") {
+			t.Fatalf("private prompt present in public response: %s, %v", data, err)
+		}
+	}
+	if public["has_make_same_prompt"] != true {
+		t.Fatal("public detail omitted safe make-same capability")
+	}
+	template.OriginalTaskID = 0
+	if _, payload, err := buildTemplateGeneratePayload(template, nil); err != nil || payload["prompt"] != override {
+		t.Fatalf("display-only template cannot use its configuration: %#v, %v", payload, err)
+	}
+	template.MakeSamePrompt = nil
+	template.OriginalTaskID = 9
+	_, dedicated, err = buildTemplateGeneratePayload(template, task)
+	if err != nil || dedicated["prompt"] != "legacy original task" {
+		t.Fatalf("clearing override lost dedicated fallback: %#v, %v", dedicated, err)
+	}
+	general = map[string]interface{}{"template_id": float64(7)}
+	err = mergeTemplatePromptPayload(general, 1, fakeTemplatePromptLookup{template}, nil)
+	if err != nil || general["prompt"] != "legacy internal" {
+		t.Fatalf("clearing override lost general fallback: %#v, %v", general, err)
+	}
+}
+
+type fakeTemplatePromptLookup struct{ template *model.Template }
+
+func (f fakeTemplatePromptLookup) GetByID(int64) (*model.Template, error) { return f.template, nil }

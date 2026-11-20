@@ -9,9 +9,19 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-type templateUpdateStore interface {
+type templateLookup interface {
 	GetByID(int64) (*model.Template, error)
+}
+
+type templateUpdateStore interface {
+	templateLookup
 	UpdatePartial(*model.Template, *model.Template, model.TemplateUpdate) error
+}
+
+func canManageMakeSamePrompt(c *gin.Context) bool {
+	value, _ := c.Get("management.access")
+	access, ok := value.(managementAccess)
+	return ok && access.Enabled && access.Scope == "platform_admin"
 }
 
 // The validators keep the existing tab assignment and image publication rules;
@@ -28,6 +38,10 @@ func newTemplateUpdateHandler(store templateUpdateStore, validateTabs func(*mode
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "参数错误: " + err.Error()})
 			return
 		}
+		if (update.MakeSamePrompt != nil || update.ExpectedMakeSamePrompt != nil) && !canManageMakeSamePrompt(c) {
+			c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "仅平台管理员可维护做同款提示词"})
+			return
+		}
 		before, err := store.GetByID(id)
 		if err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "模板不存在"})
@@ -35,6 +49,10 @@ func newTemplateUpdateHandler(store templateUpdateStore, validateTabs func(*mode
 		}
 		after := *before
 		if err := update.Apply(&after); err != nil {
+			if errors.Is(err, model.ErrTemplateUpdateConflict) {
+				c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": err.Error()})
+				return
+			}
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
 			return
 		}
