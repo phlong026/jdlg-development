@@ -441,6 +441,39 @@
   gap: 18rpx;
 }
 
+.designer-work-filters,
+.designer-work-sort {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8rpx;
+}
+
+.designer-work-filters {
+  justify-content: space-between;
+  margin-bottom: 18rpx;
+}
+
+.designer-work-filter {
+  margin: 0;
+  padding: 10rpx 14rpx;
+  border-radius: 24rpx;
+  background: transparent;
+  color: #625349;
+  font-size: 24rpx;
+  line-height: 1.45;
+}
+
+.designer-work-filter::after {
+  border: 0;
+}
+
+.designer-work-filter-selected,
+.designer-work-style {
+  background: #ede2d5;
+  color: #47372b;
+}
+
 .designer-works-waterfall {
   display: flex;
   align-items: flex-start;
@@ -1190,22 +1223,13 @@
   margin-top: 20rpx;
 }
 
-.supplier-option-contact {
-  position: relative;
-  overflow: hidden;
-}
-
 .supplier-option-contact-btn {
-  position: absolute;
-  top: 0;
-  left: 0;
   width: 100%;
-  height: 100%;
-  opacity: 0;
+  box-sizing: border-box;
   margin: 0;
-  padding: 0;
-  border: none;
-  background: transparent;
+  line-height: 1.45;
+  text-align: left;
+  color: inherit;
 }
 
 .supplier-option-contact-btn::after {

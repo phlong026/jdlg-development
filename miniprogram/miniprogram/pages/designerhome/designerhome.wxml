@@ -121,6 +121,15 @@
         </view>
 
         <view class="designer-panel-shell" wx:if="{{currentTopTab === 'works'}}">
+          <view class="designer-work-filters" wx:if="{{hasWorks}}">
+            <view class="designer-work-sort">
+              <button class="designer-work-filter {{workSort === 'latest' ? 'designer-work-filter-selected' : ''}}" bindtap="onWorkSortChange" data-sort="latest">最新发布</button>
+              <button class="designer-work-filter {{workSort === 'popular' ? 'designer-work-filter-selected' : ''}}" bindtap="onWorkSortChange" data-sort="popular">点赞最多</button>
+            </view>
+            <picker wx:if="{{workStyles.length > 1}}" mode="selector" range="{{workStyles}}" range-key="label" value="{{workStyleIndex}}" bindchange="onWorkStyleChange">
+              <view class="designer-work-filter designer-work-style">{{workStyles[workStyleIndex].label}} ▾</view>
+            </picker>
+          </view>
           <view class="designer-works-waterfall" wx:if="{{workColumns[0].works.length}}">
             <view class="designer-work-column" wx:for="{{workColumns}}" wx:for-item="column" wx:for-index="col" wx:key="side">
               <view class="designer-work-card" wx:for="{{column.works}}" wx:for-item="work" wx:key="id" bindtap="onWorkTap" data-id="{{work.id}}" data-publish-scope="{{work.publishScope}}" data-image="{{work.image}}">
@@ -142,7 +151,7 @@
           <view class="designer-load-more" wx:if="{{worksRemaining}}" bindtap="onLoadMoreWorks">
             <text class="designer-load-more-text">查看更多作品（还可展开 {{worksRemaining}} 个）</text>
           </view>
-          <view class="designer-empty-tip" wx:if="{{!workColumns[0].works.length}}">该设计师暂时还没有公开作品</view>
+          <view class="designer-empty-tip" wx:if="{{!workColumns[0].works.length}}">{{hasWorks ? '没有符合当前风格的作品' : '该设计师暂时还没有公开作品'}}</view>
         </view>
 
         <view class="designer-service-card" wx:if="{{currentTopTab === 'service'}}">
@@ -238,7 +247,7 @@
         </view>
 
         <!-- 在线客服 -->
-        <view class="supplier-option supplier-option-contact">
+        <button class="supplier-option supplier-option-contact-btn" open-type="contact" aria-label="在线客服，立即咨询">
           <view class="supplier-option-icon supplier-chat-icon">💬</view>
           <view class="supplier-option-content">
             <text class="supplier-option-title">在线客服</text>
@@ -248,8 +257,7 @@
             <text class="supplier-option-badge green">立即咨询</text>
             <text class="supplier-option-arrow">›</text>
           </view>
-          <button class="supplier-option-contact-btn" open-type="contact" bindcontact="onNativeContactSuccess"></button>
-        </view>
+        </button>
 
         <!-- 电话咨询 -->
         <view class="supplier-option" bindtap="onCallSupplier">

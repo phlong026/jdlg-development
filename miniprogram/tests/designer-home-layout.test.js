@@ -75,3 +75,48 @@ test('首页按图片比例分列，展开后旧卡位置稳定，点击主页�
   assert.equal(new Set(after.flat()).size, 27);
   assert.equal(page.data.worksRemaining, 0);
 });
+
+
+test('作品按原始点赞和时间稳定排序，风格筛选只匹配已登记的分类', async () => {
+  const vm = require('node:vm');
+  const source = fs.readFileSync(stylePath.replace('.scss', '.js'), 'utf8');
+  const works = [
+    { id: 3, likes: 1099, created_at: '2026-11-18T00:00:00Z', main_tab: 'style', sub_tab: 'modern' },
+    { id: 2, likes: 1099, created_at: '2026-11-18T00:00:00Z', category: 'modern' },
+    { id: 1, likes: 1100, created_at: '2026-11-17T00:00:00Z', main_tab: 'style', sub_tab: 'new_minnan' },
+    { id: 4, likes: 0, created_at: '2026-11-19T00:00:00Z', title: '新闽派仅在标题' },
+  ];
+  let page;
+  let requests = 0;
+  const wx = {
+    getStorageSync() { return ''; },
+    request(options) {
+      requests++;
+      options.success({ statusCode: 200, data: { code: 0, data: { profile: { name: '甲' }, works } } });
+    },
+    stopPullDownRefresh() {},
+  };
+  vm.runInNewContext(source, { exports: {}, Page: p => { page = p; }, wx, require: () => ({ normalizeCosUrl: v => v, resolveAssetPath: v => v }) });
+  page.setData = patch => Object.assign(page.data, patch);
+  page.data.userId = 9;
+  await page.loadDesignerHomepage();
+  const columns = () => Array.from(page.data.workColumns, col => Array.from(col.works, work => work.id));
+  assert.deepEqual(columns(), [[4, 2], [3, 1]]);
+  page.onWorkSortChange({ currentTarget: { dataset: { sort: 'popular' } } });
+  assert.deepEqual(columns(), [[1, 2], [3, 4]]);
+  const styleIndex = String(page.data.workStyles.findIndex(style => style.value === 'new_minnan'));
+  page.onWorkStyleChange({ detail: { value: styleIndex } });
+  assert.deepEqual(columns(), [[1], []]);
+  page.onWorkStyleChange({ detail: { value: '0' } });
+  assert.deepEqual(columns(), [[1, 2], [3, 4]]);
+  assert.equal(requests, 1);
+});
+
+test('在线客服是可直接点击的原生按钮，返回后可继续选备用电话', () => {
+  const wxml = fs.readFileSync(stylePath.replace('.scss', '.wxml'), 'utf8');
+  const contactButton = wxml.match(/<button[^>]*open-type="contact"[^>]*>([\s\S]*?)<\/button>/);
+  assert.ok(contactButton);
+  assert.match(contactButton[1], /立即咨询/);
+  assert.doesNotMatch(contactButton[0], /bindcontact=/);
+  assert.match(wxml, /bindtap="onCallSupplier"/);
+});
