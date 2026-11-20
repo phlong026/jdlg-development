@@ -2,7 +2,12 @@
 const api = require('../../utils/phase3-api');
 const { preserveLayoutBody, renderArticleDocument } = require('../../utils/article-document');
 const { startAIStream } = require('../../utils/ai-stream');
-const { noteWritingPrompt, socialIntroPrompt } = require('../../utils/writing-policy');
+const { noteWritingPrompt, socialIntroPrompt, fieldWritingPrompt } = require('../../utils/writing-policy');
+const AI_WRITING_FIELDS = {
+  title: { label: '标题', maxLength: 80 },
+  shareCopy: { label: '好友转发文案', maxLength: 2000 },
+  momentsCopy: { label: '朋友圈文案', maxLength: 2000 },
+};
 let presentationTools;
 let videoUploadTools;
 function contentPresentation() { if (!presentationTools) presentationTools = require('../../utils/content-presentation'); return presentationTools; }
@@ -174,7 +179,7 @@ Page({
     layoutReadOnly: false, layoutBody: '', layoutMediaIDs: [], layoutBlocks: [],
     documentReadOnly: false, documentAsset: null, documentCandidates: [], deleted: false, serverReadOnly: false,
     settingsExpanded: false, mediaExpanded: false, moreExpanded: false, tagsText: '', pinned: false,
-    aiInlineStreaming: false, aiInlineError: '', aiInlineNotice: '', aiInlineCanRestore: false, aiInlineConflict: false,
+    aiInlineStreaming: false, aiInlineError: '', aiInlineNotice: '', aiInlineCanRestore: false, aiInlineConflict: false, aiSuggestion: null, aiWritingTarget: '',
   },
   onLoad(options) {
     this._unloaded = false;
@@ -198,7 +203,7 @@ Page({
     const changed = token !== this._token || this._actor !== undefined && actor !== this._actor;
     if (changed) {
       this.invalidateInlineSocialAI({ write: false, clearOriginal: true });
-      this.setData({ context: null, title: '', owner_id: '', ownerDisplayName: '', ownerIndex: 0, rights: 'own', source_note: '', source_url: '', cover_media_id: '', revision: 0, version: 0, status: 'draft', body_format: 'article_v2', presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoShareExpanded: false, videoDisplayExpanded: false, videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {}, blocks: [textBlock('')], renderedBlocks: [], imageBlocks: [], selectedImageBlock: null, videoBlocks: [], media: [], preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false, legacyReadOnly: false, legacyBody: '', legacyMedia: [], layoutReadOnly: false, layoutBody: '', layoutMediaIDs: [], layoutBlocks: [], documentReadOnly: false, documentAsset: null, documentCandidates: [], deleted: false, serverReadOnly: false, notice: '', error: '', denied: false, disabled: false, busy: false, mediaUploadMessage: '', aiInlineStreaming: false, aiInlineError: '', aiInlineNotice: '', aiInlineCanRestore: false, aiInlineConflict: false });
+      this.setData({ context: null, title: '', owner_id: '', ownerDisplayName: '', ownerIndex: 0, rights: 'own', source_note: '', source_url: '', cover_media_id: '', revision: 0, version: 0, status: 'draft', body_format: 'article_v2', presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoShareExpanded: false, videoDisplayExpanded: false, videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {}, blocks: [textBlock('')], renderedBlocks: [], imageBlocks: [], selectedImageBlock: null, videoBlocks: [], media: [], preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false, legacyReadOnly: false, legacyBody: '', legacyMedia: [], layoutReadOnly: false, layoutBody: '', layoutMediaIDs: [], layoutBlocks: [], documentReadOnly: false, documentAsset: null, documentCandidates: [], deleted: false, serverReadOnly: false, notice: '', error: '', denied: false, disabled: false, busy: false, mediaUploadMessage: '', aiInlineStreaming: false, aiInlineError: '', aiInlineNotice: '', aiInlineCanRestore: false, aiInlineConflict: false, aiSuggestion: null, aiWritingTarget: '' });
       this._publishSignature = ''; this._publishKey = ''; this._revokeSignature = ''; this._revokeKey = '';
       this._loaded = false;
       this._savedSignature = '';
@@ -533,11 +538,14 @@ Page({
     this.setData({ title: pending.title, blocks, postText: postText(blocks), ...blockViews(blocks, this.data.media), preview: null, notice: 'AI辅助结果已带入，请核对后保存' });
     return 'applied';
   },
-  openAIWriting() {
+  openAIWriting(event) {
     const context = this.data.context;
     if (this.data.busy || this.data.deleted || this.data.documentReadOnly || this.data.legacyReadOnly || this.data.layoutReadOnly || this.data.serverReadOnly
       || context && (context.enabled === false || context.can_manage === false)) return;
-    this.startInlineSocialAI();
+    const target = event && event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.target;
+    if (target && target !== 'body' && !Object.prototype.hasOwnProperty.call(AI_WRITING_FIELDS, target)) return;
+    if (target && target !== 'title' && target !== 'body' && (this.data.presentation !== 'video' || !context || !context.video_editor_fields)) return;
+    this.startInlineSocialAI(target);
   },
   inlineSocialIdentity() {
     return {
@@ -602,13 +610,15 @@ Page({
     this._inlineAITask = null;
     this._inlineAIActive = null;
     this._inlineAIGeneration = (this._inlineAIGeneration || 0) + 1;
-    if (options.restore && active) this.restoreInlineSocialOriginal(active.original);
+    if (options.restore && active && !active.target) this.restoreInlineSocialOriginal(active.original);
+    this._aiSuggestion = null;
     if (options.clearOriginal) this._inlineAIOriginal = null;
-    if (options.write !== false && !this._unloaded) this.setData({ aiInlineStreaming: false, aiInlineError: '', aiInlineNotice: options.notice || '', aiInlineCanRestore: options.clearOriginal ? false : this.data.aiInlineCanRestore });
+    if (options.write !== false && !this._unloaded) this.setData({ aiInlineStreaming: false, aiInlineError: '', aiInlineNotice: options.notice || '', aiSuggestion: null, aiWritingTarget: '', aiInlineCanRestore: options.clearOriginal ? false : this.data.aiInlineCanRestore });
     if (task && typeof task.abort === 'function') { try { task.abort(); } catch (_) { /* 请求已结束 */ } }
   },
   prepareInlineEditorMutation(options = {}) {
     if (this.data.aiInlineConflict) { this.blockInlineAIConflict(); return false; }
+    if (this._aiSuggestion) this.discardAIWritingSuggestion();
     if (!this.data.aiInlineStreaming && !this.data.aiInlineCanRestore) { this._inlineAIOriginal = null; return true; }
     const active = this._inlineAIActive;
     const recovered = !this.data.aiInlineStreaming || options.preserveGenerated || !active || this.restoreStaleInlineOriginal(active);
@@ -627,26 +637,50 @@ Page({
     this._inlineAIOriginal = null;
     this.setData({ aiInlineCanRestore: false, aiInlineError: '', aiInlineNotice: this.data.presentation === 'article' ? '已恢复生成前的正文' : '已恢复生成前的介绍', notice: '有未保存修改' });
   },
-  startInlineSocialAI() {
+  discardAIWritingSuggestion() {
+    this._aiSuggestion = null;
+    this.setData({ aiSuggestion: null, aiWritingTarget: '' });
+  },
+  adoptAIWritingSuggestion() {
+    const suggestion = this._aiSuggestion;
+    if (!suggestion || this.data.busy || this.data.aiInlineStreaming) return;
+    this.discardAIWritingSuggestion();
+    if (!this.inlineSocialIdentityMatches(suggestion.launch) || suggestion.launch.expectedSignature !== this.draftSignature()) return;
+    if (suggestion.launch.target === 'body') {
+      if (!this.applyInlineSocialText(suggestion.text, suggestion.launch)) {
+        this.setData({ aiInlineError: '正文结构已变化，请重试' });
+        return;
+      }
+      this._inlineAIOriginal = suggestion.launch.original;
+      this.setData({ aiInlineCanRestore: true, aiInlineNotice: '已生成', notice: '有未保存修改' });
+      return;
+    }
+    this.setField({ currentTarget: { dataset: { field: suggestion.launch.target } }, detail: { value: suggestion.text } });
+  },
+  startInlineSocialAI(target) {
     if (this.data.busy || this.data.aiInlineStreaming || this.blockInlineAIConflict() || !['article', 'gallery', 'video'].includes(this.data.presentation)) return;
     const title = String(this.data.title || '').trim();
     const description = String(this.data.postText || '').trim();
     const media = (this.data.blocks || []).filter(block => block.kind === 'image' || block.kind === 'video');
     const captions = media.map(block => String(block.caption || '').trim()).filter(Boolean).join('\n');
     const facts = writingFacts(this.data.blocks || []);
-    if (!title && !(this.data.presentation === 'article' ? facts : description || captions)) {
+    const field = target && AI_WRITING_FIELDS[target];
+    const suggestionField = target === 'body' ? { label: '正文', maxLength: 10000 } : field;
+    if (this._aiSuggestion) this.discardAIWritingSuggestion();
+    this.setData({ aiWritingTarget: target || '' });
+    if (!title && !(field ? facts || description : this.data.presentation === 'article' ? facts : description || captions)) {
       this.setData({ aiInlineError: '请先填写标题或内容要点', aiInlineNotice: '' });
       return;
     }
     const identity = this.inlineSocialIdentity();
     const mediaSignature = socialMediaSignature(this.data.blocks);
     let original = this._inlineAIOriginal;
-    if (!original || !this.inlineSocialIdentityMatches(original) || original.mediaSignature !== mediaSignature) {
+    if (!field && (!original || !this.inlineSocialIdentityMatches(original) || original.mediaSignature !== mediaSignature)) {
       original = { ...identity, postText: String(this.data.postText || ''), blocks: cloneEditorBlocks(this.data.blocks), mediaSignature,
         articlePlan: this.data.presentation === 'article' ? articleAIPlan(this.data.blocks) : null };
       this._inlineAIOriginal = original;
     }
-    const launch = { ...identity, generation: (this._inlineAIGeneration || 0) + 1, expectedSignature: this.draftSignature(), original };
+    const launch = { ...identity, target, generation: (this._inlineAIGeneration || 0) + 1, expectedSignature: this.draftSignature(), original };
     this._inlineAIGeneration = launch.generation;
     this._inlineAIActive = launch;
     const current = () => this._inlineAIActive === launch && launch.generation === this._inlineAIGeneration && this.inlineSocialIdentityMatches(launch);
@@ -685,17 +719,32 @@ Page({
       launch.generatedPostText = String(this.data.postText || '');
       return true;
     };
-    const prompt = this.data.presentation === 'article'
+    const prompt = field
+      ? fieldWritingPrompt({ ...field, title, facts: facts || description, current: this.data[target] })
+      : this.data.presentation === 'article'
       ? noteWritingPrompt({ title, facts, extra: '只输出可直接放入正文的内容，不要输出标题、字段名、Markdown 或解释。' })
       : socialIntroPrompt({ presentation: this.data.presentation, title, description, captions,
         media_summary: this.data.presentation === 'video' ? `${media.length ? 1 : 0} 段视频` : `${media.length} 张图片` });
-    this.setData({ aiInlineStreaming: true, aiInlineError: '', aiInlineNotice: this.data.presentation === 'article' ? 'AI 正在生成正文…' : 'AI 正在生成介绍…', aiInlineCanRestore: false });
+    this.setData({ aiInlineStreaming: true, aiInlineError: '', aiInlineNotice: suggestionField ? `AI 正在生成${suggestionField.label}…` : this.data.presentation === 'article' ? 'AI 正在生成正文…' : 'AI 正在生成介绍…', aiInlineCanRestore: false });
     try {
       const task = startAIStream({
         messages: [{ role: 'user', content: prompt }],
-        onChunk: partial => { accept(String(partial || '')); },
+        onChunk: partial => { if (!suggestionField) accept(String(partial || '')); },
         onDone: full => {
           const text = String(full || '').trim();
+          if (suggestionField) {
+            if (!current() || launch.expectedSignature !== this.draftSignature()) { abandon(); return; }
+            if (!text) { restoreAfterFailure('生成内容为空，请补充要点后重试'); return; }
+            const value = (target === 'title' ? text.replace(/\s+/g, ' ') : text).slice(0, suggestionField.maxLength);
+            this._inlineAIActive = null; this._inlineAITask = null; this._inlineAIGeneration += 1;
+            this._inlineAIOriginal = null;
+            this._aiSuggestion = { launch, text: value };
+            this.setData({ aiInlineStreaming: false, aiInlineNotice: '', aiSuggestion: {
+              field: target, label: suggestionField.label, text: value,
+              shareTitle: target === 'shareCopy' || target === 'momentsCopy' ? value.replace(/\s+/g, ' ').trim().slice(0, 80) : '',
+            } });
+            return;
+          }
           if (!text) { restoreAfterFailure(this.data.presentation === 'article' ? '生成内容为空，原内容已保留' : '生成内容为空，原介绍已保留'); return; }
           if (!accept(text)) return;
           this._inlineAIActive = null; this._inlineAITask = null; this._inlineAIGeneration += 1;

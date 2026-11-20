@@ -874,3 +874,7 @@ textarea.compact-intro { box-sizing: border-box; width: 100%; min-height: 72rpx;
 .inline-ai-error {
   color: #9d433b;
 }
+
+.editor-title-row .ai-action { flex: 0 0 auto; }
+.ai-suggestion-text, .ai-suggestion-preview { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-suggestion-preview { margin-top: 12rpx; color: #6d6254; font-size: 24rpx; }

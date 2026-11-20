@@ -624,7 +624,7 @@ test('video owner stays available in content settings and validation opens the a
 test('empty gallery exposes AI assistance and both social editors use one compact copy group', () => {
   const wxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
   const style = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxss'), 'utf8');
-  assert.match(wxml, /presentation === 'gallery'[\s\S]*class="editor-copy-group gallery-copy-group"[\s\S]*bindtap="openAIWriting"[\s\S]*AI辅助/);
+  assert.match(wxml, /presentation === 'gallery'[\s\S]*class="editor-copy-group gallery-copy-group"[\s\S]*bindtap="openAIWriting"[\s\S]*AI写正文/);
   assert.match(wxml, /class="editor-copy-group video-copy-group"/);
   assert.match(wxml, /class="compact-intro"/);
   assert.match(style, /\.compact-intro\s*\{[^}]*min-height:\s*72rpx[^}]*height:\s*72rpx/);
@@ -887,7 +887,7 @@ test('gallery and video editors follow the approved compact note layout', () => 
   assert.match(editorJson, /"mini-icon"/);
   assert.match(editorWxml, /class="social-editor-toolbar"[\s\S]*bindtap="saveAndPreview"[\s\S]*name="more"/);
   assert.match(editorWxml, /class="gallery-add-tile"/);
-  assert.match(editorWxml, /name="edit"[\s\S]*AI辅助/);
+  assert.match(editorWxml, /name="edit"[\s\S]*AI写正文/);
   assert.match(editorWxml, /class="video-options-mask"/);
   assert.match(editorWxml, /class="video-options-sheet"/);
   assert.doesNotMatch(editorWxml, /class="preview-link"/);
