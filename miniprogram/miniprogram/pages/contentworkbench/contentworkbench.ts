@@ -34,6 +34,12 @@ function canDuplicateContent(item) {
   return !item.read_only && ['gallery', 'video'].includes(item.kind || contentKind(item))
     && item.body_format === 'article_v2' && !!item.owner_id && (item.status === 'draft' || canShareContent(item));
 }
+function copyOperationStorageKey(account, item) {
+  const identity = [account, item.owner_id, item.content_id, item.revision, item.version].join(':');
+  let hash = 2166136261;
+  for (let index = 0; index < identity.length; index += 1) hash = Math.imul(hash ^ identity.charCodeAt(index), 16777619);
+  return 'workbench-copy-' + (hash >>> 0).toString(16);
+}
 function listCover(item, kind) {
   if (kind === 'document') return null;
   if (item.cover?.kind === 'image' && item.cover.media_id) return item.cover;
@@ -105,7 +111,6 @@ Page({
     this._coverState = null;
     this._importActionActive = null;
     this._contentCopyActive = null;
-    this._contentCopyRetry = null;
     this._epoch = (this._epoch || 0) + 1;
     this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1;
     this.stopImportPoll();
@@ -519,7 +524,6 @@ Page({
     if (this._contentCopyActive || !this.current(epoch) || !this.data.context?.can_manage || !canDuplicateContent(item)) return;
     const sourceID = item.content_id;
     const version = Number(item.version) || 0;
-    const identity = [sourceID, item.owner_id, item.revision, version].join(':');
     const operation = {};
     this._contentCopyActive = operation;
     try {
@@ -529,26 +533,28 @@ Page({
         || Number(current.revision) !== Number(item.revision) || (Number(current.version) || 0) !== version || !canDuplicateContent(current)) {
         throw new Error('原内容已更新或不可访问，请刷新后重试');
       }
-      let retry = this._contentCopyRetry;
-      if (!retry || retry.identity !== identity) {
-        const source = item.status === 'published' ? await api.getManagedContentVersion(sourceID, version) : current;
-        if (!this.current(epoch) || this._contentCopyActive !== operation) return;
-        if (!source || source.content_id !== sourceID || source.owner_id !== item.owner_id || !canDuplicateContent(source)
-          || !['own', 'authorized'].includes(source.rights)) throw new Error('该内容暂时无法创建副本');
-        const title = Array.from(String(source.title || '未命名')).slice(0, 76).join('');
-        const draft = {
-          title: title + '（副本）', body: source.body, body_format: source.body_format,
-          source_url: source.source_url || '', source_note: source.source_note || '',
-          rights: source.rights, owner_id: source.owner_id,
-          cover_media_id: source.cover?.media_id || '', media_ids: (source.media || []).map(asset => asset.media_id).filter(Boolean),
-          tags: source.tags || [], idempotency_key: api.mutationKey('duplicate-content'),
-        };
-        retry = { identity, draft };
-        this._contentCopyRetry = retry;
+      const source = item.status === 'published' ? await api.getManagedContentVersion(sourceID, version) : current;
+      if (!this.current(epoch) || this._contentCopyActive !== operation) return;
+      if (!source || source.content_id !== sourceID || source.owner_id !== item.owner_id || !canDuplicateContent(source)
+        || !['own', 'authorized'].includes(source.rights)) throw new Error('该内容暂时无法创建副本');
+      const account = String(wx.getStorageSync('userInfo')?.id || this._token);
+      const key = copyOperationStorageKey(account, item);
+      let requestID = wx.getStorageSync(key);
+      if (!requestID) {
+        requestID = api.mutationKey('duplicate-content');
+        // Keep only the operation identifier across navigation and uncertain HTTP responses.
+        wx.setStorageSync(key, requestID);
       }
-      const duplicate = await api.saveContent(retry.draft);
+      const title = Array.from(String(source.title || '未命名')).slice(0, 76).join('');
+      const duplicate = await api.saveContent({
+        title: title + '（副本）', body: source.body, body_format: source.body_format,
+        source_url: source.source_url || '', source_note: source.source_note || '',
+        rights: source.rights, owner_id: source.owner_id,
+        cover_media_id: source.cover?.media_id || '', media_ids: (source.media || []).map(asset => asset.media_id).filter(Boolean),
+        tags: source.tags || [], idempotency_key: requestID,
+      });
       if (!duplicate?.content_id) throw new Error('副本结果待确认，请重试');
-      if (this._contentCopyRetry === retry) this._contentCopyRetry = null;
+      wx.removeStorageSync(key);
       if (this.current(epoch)) this.navigate('/pages/contentedit/contentedit?id=' + encodeURIComponent(duplicate.content_id));
     } catch (error) {
       if (this.current(epoch)) wx.showToast({ title: error.message || '创建副本失败，请重试', icon: 'none' });

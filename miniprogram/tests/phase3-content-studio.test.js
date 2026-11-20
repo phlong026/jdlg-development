@@ -18,6 +18,7 @@ function runtime(overrides = {}, wxOverrides = {}) {
   let definition;
   const queries = [], navigations = [];
   let actionSheet;
+  const storage = new Map([['token', 'account-a']]);
   const api = Object.assign({
     mySharesContext: async () => ({ can_view: true, owners: ['owner-a'] }),
     workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a'] }),
@@ -27,7 +28,7 @@ function runtime(overrides = {}, wxOverrides = {}) {
   }, overrides);
   vm.runInNewContext(fs.readFileSync(source, 'utf8'), {
     Page: value => { definition = value; }, require: () => api,
-    wx: { ...wxOverrides, getStorageSync: () => 'account-a', hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => navigations.push(value.url), showToast() {}, showActionSheet(options) { actionSheet = options; }, getClipboardData: options => options.success({ data: 'https://mp.weixin.qq.com/s/original' }) },
+    wx: { getStorageSync: key => storage.get(key), setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key), ...wxOverrides, hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => navigations.push(value.url), showToast() {}, showActionSheet(options) { actionSheet = options; }, getClipboardData: options => options.success({ data: 'https://mp.weixin.qq.com/s/original' }) },
     setTimeout, clearTimeout, console,
   });
   const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(values)) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let object = this.data; for (const part of parts.slice(0, -1)) object = object[part]; object[parts.at(-1)] = value; } if (callback) callback(); } });
@@ -622,4 +623,41 @@ test('copy respects access and reuses the operation after an uncertain create re
   await page.duplicateContent(original, 1);
   assert.equal(keys.length, 2);
   assert.equal(keys[0], keys[1]);
+});
+
+test('uncertain copy keys survive another source and reopening the workbench', async () => {
+  const item = id => ({
+    content_id: id, status: 'draft', revision: 1, version: 0, kind: 'gallery', owner_id: 'owner-a',
+    rights: 'own', title: id, body_format: 'article_v2',
+    body: '{"schema":1,"presentation":"gallery","blocks":[{"kind":"paragraph","text":"正文"}]}',
+  });
+  const operationKeys = [];
+  let sequence = 0;
+  const storage = new Map([['token', 'account-a'], ['userInfo', { id: 7 }]]);
+  const open = () => {
+    const { page } = runtime({
+      getContent: async id => item(id),
+      mutationKey: prefix => prefix + '-' + ++sequence,
+      saveContent: async draft => {
+        operationKeys.push(draft.idempotency_key);
+        if (operationKeys.length === 1) throw new Error('响应丢失');
+        return { content_id: 'copy-' + draft.title };
+      },
+    }, {
+      getStorageSync: key => storage.get(key),
+      setStorageSync: (key, value) => storage.set(key, value),
+      removeStorageSync: key => storage.delete(key),
+    });
+    page._visible = true; page._token = 'account-a'; page._epoch = 1;
+    page.setData({ context: { can_manage: true } });
+    return page;
+  };
+  const page = open();
+  await page.duplicateContent(item('A'), 1);
+  await page.duplicateContent(item('B'), 1);
+  await open().duplicateContent(item('A'), 1);
+  assert.equal(operationKeys.length, 3);
+  assert.equal(operationKeys[0], operationKeys[2]);
+  assert.notEqual(operationKeys[0], operationKeys[1]);
+  assert.equal(storage.size, 2);
 });
