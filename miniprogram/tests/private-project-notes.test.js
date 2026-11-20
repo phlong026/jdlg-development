@@ -41,6 +41,7 @@ function pageHarness(name, api, wxOverrides = {}) {
     if (id === '../../utils/article-document') return require(path.join(root, 'utils/article-document.js'));
     if (id === '../../utils/content-presentation') return require(path.join(root, 'utils/content-presentation.js'));
     if (id === '../../utils/project-note-media') return require(path.join(root, 'utils/project-note-media.js'));
+    if (id === '../../utils/shareImage') return require(path.join(root, 'utils/shareImage.js'));
     if (id === '../../utils/ai-stream') return wxOverrides.aiStream || { startAIStream: () => ({ abort() {} }) };
     if (id === '../../utils/writing-policy') return require(path.join(root, 'utils/writing-policy.js'));
     if (id === './projectnotes-core') {
@@ -4319,4 +4320,27 @@ test('adopted structured note previews original image and both videos in documen
   assert.equal(savedPayload.body, body); assert.equal(savedPayload.body_format, 'article_v2'); assert.equal(savedPayload.cover_media_id, 'original-image');
   assert.deepEqual(Array.from(savedPayload.media_ids), ['original-image', 'original-video', 'adopted-video']);
   page.onUnload();
+});
+
+
+test('private project media fills the document width and external cards use branded images', () => {
+  const { fitNoteMedia } = require(path.join(root, 'utils/project-note-media.js'));
+  const assets = [
+    { kind: 'video', media_id: 'portrait', width: 1080, height: 1920 },
+    { kind: 'video', media_id: 'wide', width: 1920, height: 1080 },
+  ];
+  const [portrait, wide] = fitNoteMedia(assets, { windowWidth: 390, windowHeight: 600 });
+  assert.equal(portrait.frameWidth, Math.floor(390 * 636 / 750));
+  assert.equal(portrait.frameFit, 'cover');
+  assert.equal(wide.frameWidth, portrait.frameWidth);
+  assert.equal(wide.frameFit, 'contain');
+
+  const page = pageHarness('projectnoteview', {});
+  page._shareToken = 'approved-share';
+  page.setData({ shareReady: true, view: { version: { title: '客户方案' } }, media: [{ kind: 'image', local_path: '/tmp/private-photo.jpg' }] });
+  const share = page.onShareAppMessage();
+  assert.match(share.imageUrl, /home-chat\.jpg$/);
+  assert.match(share.path, /pns=approved-share$/);
+  page._accessVerified = false;
+  assert.equal(page.onShareAppMessage().imageUrl, undefined);
 });

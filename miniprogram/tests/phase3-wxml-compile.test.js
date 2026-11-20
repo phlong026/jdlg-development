@@ -52,7 +52,7 @@ test('compiled multi-image preview presents the selected caption and native swip
   vm.createContext(context); vm.runInContext(result.stdout, context);
   const tree = context.$gwx('./pages/projectnotes/projectnotes.wxml')({
     __profileAccessMounted: true, pageView: 'editor', editorMode: 'preview', selectedProject: { name: '示例项目' }, noteTitle: '庭院方案',
-    previewBodyFormat: 'article_v2', galleryPositions: { 'note-gallery-0': 1 }, previewBlocks: [{ kind: 'gallery', key: 'note-gallery-0', frameHeight: 400, items: [
+    previewBodyFormat: 'article_v2', galleryPositions: { 'note-gallery-0': 1 }, previewBlocks: [{ kind: 'gallery', key: 'note-gallery-0', frameHeight: 400, hasCaptions: true, items: [
       { media_id: 'image-one', galleryItemKey: 'image-0', local_path: '/tmp/one.png', caption: '第一张的说明' },
       { media_id: 'image-two', galleryItemKey: 'image-1', local_path: '/tmp/two.png', caption: '第二张的说明' },
     ] }],
@@ -61,7 +61,8 @@ test('compiled multi-image preview presents the selected caption and native swip
   assert.match(rendered, /note-gallery-swiper/);
   assert.match(rendered, /第二张的说明/);
   assert.doesNotMatch(rendered, /第一张的说明/);
-  assert.match(rendered, /aspectFit/);
+  assert.match(rendered, /aspectFill/);
+  assert.match(rendered, /note-gallery-dot is-current/);
 });
 
 test('native WXML compiler reproduces the escaped-operator runtime error', { skip: !available }, () => {

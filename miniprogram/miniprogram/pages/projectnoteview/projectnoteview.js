@@ -99,12 +99,21 @@ Page({
     return this.data.view ? this.revalidateShared() : this.loadShared();
   },
   onHide() {
+    this.pauseRenderedVideos();
     this._visible = false; this._epoch = (this._epoch || 0) + 1;
     // 切后台后旧操作不会再写回，三个操作锁必须复位，避免返回时永久 loading。
     this.setData({ acknowledgingRead: false, activityLoading: false, busy: false });
     wx.hideShareMenu();
   },
-  onUnload() { this._visible = false; this._epoch = (this._epoch || 0) + 1; this.clearProtected(); },
+  onUnload() { this.pauseRenderedVideos(); this._visible = false; this._epoch = (this._epoch || 0) + 1; this.clearProtected(); },
+  pauseRenderedVideos() {
+    if (typeof wx.createVideoContext !== 'function') return;
+    const version = this.data.view && this.data.view.version;
+    const items = version?.body_format === 'article_v2' ? this.data.articleBlocks : this.data.media;
+    for (const item of items || []) {
+      if (item.kind === 'video' && item.local_path) wx.createVideoContext('note-video-' + item.key, this).pause();
+    }
+  },
   current(epoch) { return this._visible !== false && epoch === this._epoch && this._accountToken === String(wx.getStorageSync('token') || ''); },
   // 操作权限与阅读权限不同；素材缺失或无权确认时，先重验方案再决定是否清空。
   async readerFailure(error, fallback) {
@@ -473,8 +482,7 @@ Page({
   onShareAppMessage() {
     if (!this.data.shareReady || !this.data.view || !this._shareToken || this._accessVerified === false) return {};
     const version = this.data.view.version;
-    const coverID = version.cover && version.cover.media_id;
-    const cover = this.data.media.find(item => item.kind === 'image' && item.media_id === coverID);
-    return { imageUrl: cover && cover.local_path || '', title: version.title || '项目方案', path: '/pages/projectnoteview/projectnoteview?pns=' + encodeURIComponent(this._shareToken) };
+    const { contentShareFallbackImage } = require('../../utils/shareImage');
+    return { imageUrl: contentShareFallbackImage(), title: version.title || '项目方案', path: '/pages/projectnoteview/projectnoteview?pns=' + encodeURIComponent(this._shareToken) };
   },
 });

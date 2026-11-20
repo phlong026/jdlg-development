@@ -9,7 +9,7 @@ const end = '<!-- content-presentation:generated:end -->';
 
 try {
   const template = fs.readFileSync(path.join(root, 'components/content-presentation/content-presentation.wxml'), 'utf8').trim();
-  for (const page of ['contentreader', 'contentedit']) {
+  for (const page of ['contentreader', 'contentedit', 'projectnotes']) {
     const file = path.join(root, 'pages', page, `${page}.wxml`);
     const source = fs.readFileSync(file, 'utf8');
     const marker = source.indexOf(start);
