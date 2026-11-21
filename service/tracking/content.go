@@ -240,6 +240,22 @@ func (s *Service) saveContentIn(r Repository, scope Scope, id string, in Draft, 
 		if old.Revision != in.Revision {
 			return out, fail(409, "素材已更新，请重新读取")
 		}
+		if in.BodyFormat != old.BodyFormat || in.Body != old.Body {
+			legacy, err := ArticleForLegacyClient(old)
+			if err != nil {
+				return out, err
+			}
+			if legacy.Body != old.Body {
+				switch {
+				case in.BodyFormat == legacy.BodyFormat && in.Body == legacy.Body:
+					// The compatibility view has the same media union. Keep the
+					// original layout when an older client edits title or cover.
+					in.Body = old.Body
+				case in.LegacyArticleLayout:
+					return out, fail(409, "请更新小程序后再修改原排版正文")
+				}
+			}
+		}
 		revision = old.Revision + 1
 		version = old.Version
 		created = *old.CreatedAt

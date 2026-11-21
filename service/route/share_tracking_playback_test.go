@@ -54,7 +54,7 @@ func publishedPlaybackRouter(t *testing.T, svc *tracking.Service, profile minipr
 	)
 	registerSharedVideoPlaybackRoutes(v1, svc, func(ctx context.Context, actor int64, kind sharedVideoKind) error {
 		return verifyProjectPlaybackActor(ctx, db, actor, kind)
-	})
+	}, nil)
 	registerTrackingSignedMediaRoute(v1.Group("/miniprogram/tracking"), svc, users, codes)
 	return router, token
 }

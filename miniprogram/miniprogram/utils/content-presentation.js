@@ -134,12 +134,7 @@ function galleryCopy(bodyText, captions) {
 
 function articleBlocks(content, media, document, frameWidth, windowHeight, prefix) {
   if (document) {
-    const assets = new Map(media.map(item => [item.media_id, item]));
-    return renderArticleDocument(content.body, media, frameWidth, prefix).map((block, index) => {
-      if (!['image', 'video'].includes(block.kind)) return block;
-      const framed = mediaFrame(assets.get(block.media_id) || block, index, frameWidth, windowHeight, prefix, block.caption);
-      return { ...block, width: framed.width, height: framed.height, intrinsicWidth: framed.intrinsicWidth, intrinsicHeight: framed.intrinsicHeight };
-    });
+    return renderArticleDocument(content.body, media, frameWidth, prefix, windowHeight);
   }
   const blocks = [];
   if (content.body_format === 'rich_text') blocks.push({ kind: 'layout', key: `${prefix}-rich-text`, html: content.body });
@@ -157,8 +152,8 @@ function buildContentPresentation(content, media, windowInfo, options = {}) {
   const immersiveVideo = kind === 'video' && options.immersiveVideo === true;
   const fullWidth = kind === 'gallery' && options.fullWidthGallery === true || kind === 'video' && options.fullWidthVideo === true;
   const inset = fullWidth ? 0 : 36;
-  const frameWidth = Math.max(240, Math.round(Number(windowInfo && windowInfo.windowWidth || 375) - inset));
-  const windowHeight = Math.max(240, Number(windowInfo && windowInfo.windowHeight || 667));
+  const frameWidth = Math.max(kind === 'article' ? 1 : 240, Math.round(Number(windowInfo && windowInfo.windowWidth || 375) - inset));
+  const windowHeight = Math.max(kind === 'article' ? 1 : 240, Number(windowInfo && windowInfo.windowHeight || 667));
   const prefix = String(options.prefix || 'content-presentation').replace(/[^A-Za-z0-9_-]/g, '-') || 'content-presentation';
   const videoLayout = document && document.video_layout === 'douyin' ? 'douyin' : 'channels';
   const videoChromeHeight = Math.max(120, Number(options.videoChromeHeight) || 150);

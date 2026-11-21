@@ -203,6 +203,8 @@ type Draft struct {
 	// IdempotencyKey is optional for backward-compatible general editing, but
 	// callers that may retry a create should reuse it until success is known.
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
+	// LegacyArticleLayout is selected by the workbench transport, never by JSON.
+	LegacyArticleLayout bool `json:"-"`
 }
 type Share struct {
 	Channel   string `json:"channel,omitempty"`

@@ -140,7 +140,7 @@ func registerPublicProjectCollectionHandlers(group *gin.RouterGroup, svc *tracki
 		if err == nil {
 			out, err = presentContentAuthor(c.Request.Context(), out, profiles)
 		}
-		trackingResponse(c, out, err)
+		miniprogramArticleLayoutResponse(c, out, err)
 	})
 	serveItemMedia := func(c *gin.Context) {
 		version, position, ok := projectCollectionPosition(c)

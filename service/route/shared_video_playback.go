@@ -29,6 +29,7 @@ const (
 	sharedVideoMember    sharedVideoKind = "member"
 	sharedVideoPackage   sharedVideoKind = "package"
 	sharedVideoPublished sharedVideoKind = "published"
+	sharedVideoWorkbench sharedVideoKind = "workbench"
 )
 
 type sharedVideoPlaybackGrant struct {
@@ -97,7 +98,7 @@ func sharedVideoPlaybackGrantFor(ticket, expiresRaw, signature string) (sharedVi
 	return grant, ok
 }
 
-func registerSharedVideoPlaybackRoutes(v1 *gin.RouterGroup, svc *tracking.Service, verifyActor func(context.Context, int64, sharedVideoKind) error) {
+func registerSharedVideoPlaybackRoutes(v1 *gin.RouterGroup, svc *tracking.Service, verifyActor func(context.Context, int64, sharedVideoKind) error, workbenchScope func(context.Context, int64) (tracking.Scope, error)) {
 	v1.Match([]string{http.MethodGet, http.MethodHead}, "/shared-video/:ticket", func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")
 		if verifyActor == nil {
@@ -120,6 +121,11 @@ func registerSharedVideoPlaybackRoutes(v1 *gin.RouterGroup, svc *tracking.Servic
 				trackingResponse(c, nil, &tracking.Error{Status: http.StatusForbidden, Message: "内容视频暂未开通"})
 				return
 			}
+		case sharedVideoWorkbench:
+			if !workbenchEnabled() {
+				trackingResponse(c, nil, &tracking.Error{Status: http.StatusForbidden, Message: "手机内容制作暂未开通"})
+				return
+			}
 		default:
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusForbidden, Message: "播放凭证无效或已过期"})
 			return
@@ -139,6 +145,18 @@ func registerSharedVideoPlaybackRoutes(v1 *gin.RouterGroup, svc *tracking.Servic
 				return svc.ProjectPackageReadVersionMedia(validationContext, grant.ShareToken, grant.Actor, grant.VersionID, grant.AssetID)
 			case sharedVideoPublished:
 				return svc.Media(validationContext, nil, grant.AssetID)
+			case sharedVideoWorkbench:
+				if workbenchScope == nil {
+					return tracking.Asset{}, tracking.ErrUnavailable
+				}
+				scope, err := workbenchScope(validationContext, grant.Actor)
+				if err != nil {
+					return tracking.Asset{}, err
+				}
+				if !scope.Manage || scope.Actor != grant.Actor {
+					return tracking.Asset{}, &tracking.Error{Status: http.StatusNotFound, Message: "视频不可访问"}
+				}
+				return svc.Media(validationContext, &scope, grant.AssetID)
 			default:
 				return tracking.Asset{}, &tracking.Error{Status: http.StatusForbidden, Message: "播放凭证无效或已过期"}
 			}

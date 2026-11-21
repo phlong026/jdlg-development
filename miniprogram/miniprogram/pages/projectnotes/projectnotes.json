@@ -2,6 +2,8 @@
   "navigationBarTitleText": "我的项目",
   "navigationStyle": "custom",
   "usingComponents": {
+    "article-layout-part": "/components/article-layout-part/article-layout-part",
+    "article-video-player": "/components/article-video-player/article-video-player",
     "login-guard": "/components/login-guard/login-guard",
     "navigation-bar": "/components/navigation-bar/navigation-bar",
     "mini-icon": "/components/mini-icon/mini-icon"

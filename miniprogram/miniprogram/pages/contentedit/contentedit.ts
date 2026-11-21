@@ -170,6 +170,13 @@ function presentationSourceMedia(view) {
   })));
 }
 
+function articlePreviewMedia(paths) {
+  return paths.map(asset => ({
+    ...asset,
+    url: asset.local_path || (asset.playback_expires_at ? asset.url : ''),
+  }));
+}
+
 Page({
   data: {
     id: '', loading: true, busy: false, mediaUploadMessage: '', error: '', denied: false, disabled: false, loginRequired: false, context: null,
@@ -204,6 +211,7 @@ Page({
     const token = String(wx.getStorageSync('token') || ''), actor = editorActor();
     const changed = token !== this._token || this._actor !== undefined && actor !== this._actor;
     if (changed) {
+      this._previewLayoutMedia = null;
       this.cancelGalleryDrag();
       this.closeEditorVideo();
       this.setData({ galleryScrollLeft: 0 });
@@ -258,14 +266,14 @@ Page({
       const previews = new Set(legacyReadOnly || layoutReadOnly ? associated.map(asset => asset.media_id) : mediaIDs(blocks));
       if (content && content.cover) previews.add(content.cover.media_id);
       const waitsForPreviews = legacyReadOnly || layoutReadOnly || documentReadOnly;
-      const loadedMedia = waitsForPreviews ? await this.loadPrivatePaths(assets, previews) : assets.map(asset => ({ ...asset, local_path: '' }));
+      const loadedMedia = waitsForPreviews ? await this.loadPrivatePaths(assets, previews, layoutReadOnly ? epoch : undefined) : assets.map(asset => ({ ...asset, local_path: '' }));
       if (!this.current(epoch)) return;
       this._loaded = true;
       const legacyIDs = new Set(associated.map(asset => asset.media_id));
       const media = loadedMedia.filter(asset => asset.kind === 'image' || asset.kind === 'video');
       const documentCandidates = loadedMedia.filter(asset => asset.kind === 'document');
       const documentAsset = documentReadOnly ? loadedMedia.find(asset => associated.some(item => item.media_id === asset.media_id) && asset.kind === 'document') || null : null;
-      const layoutBlocks = layoutReadOnly ? renderArticleDocument(content.body, media, this.editorWidth(), 'contentedit-layout') : [];
+      const layoutBlocks = layoutReadOnly ? this.editorArticleLayout(content.body, media) : [];
       const ownerID = targetOwner;
       const ownerChoices = context.owner_choices || [];
       const ownerIndex = Math.max(0, ownerChoices.findIndex(item => item.owner_id === ownerID));
@@ -277,7 +285,18 @@ Page({
       if (!waitsForPreviews && previews.size) void this.hydratePrivatePaths(epoch, assets, previews);
     } catch (error) { if (this.current(epoch)) this.setData({ error: error.message || '编辑器加载失败', denied: error.statusCode === 403, loginRequired: error.statusCode === 401, loading: false }); }
   },
-  editorWidth() { const window = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync ? wx.getSystemInfoSync() : { windowWidth: 375 }; return Math.max(240, Number(window.windowWidth || 375) - 64); },
+  editorWindow() { return wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync ? wx.getSystemInfoSync() : { windowWidth: 375, windowHeight: 667 }; },
+  editorWidth() { return Math.max(1, Number(this.editorWindow().windowWidth || 375) - 64); },
+  editorArticleLayout(body, media, prefix = 'contentedit-layout') {
+    const window = this.editorWindow();
+    return renderArticleDocument(body, media, Math.max(1, Number(window.windowWidth || 375) - 64), prefix, window.windowHeight);
+  },
+  onResize() {
+    if (this.data.layoutReadOnly && this.data.layoutBody) this.setData({ layoutBlocks: this.editorArticleLayout(this.data.layoutBody, this.data.media) });
+    if (this.data.preview && this.data.presentationView) {
+      this.rebuildPreviewPresentation(presentationSourceMedia(this.data.presentationView), this.data.presentationView.galleryIndex);
+    }
+  },
   performCreateAction() {
     if (!this._loaded || !this.data.context || !this.data.context.enabled || this.data.context.can_manage === false) return;
     const action = this._pendingCreateAction;
@@ -500,7 +519,12 @@ Page({
   },
   pauseLayoutVideos() {
     const presentationVideos = this.data.presentationView ? (this.data.presentationView.media || []).concat(this.data.presentationView.blocks || []).filter(block => block.kind === 'video') : [];
-    [...new Set([...(this.data.layoutBlocks || []), ...(this.data.previewLayoutBlocks || []), ...presentationVideos].filter(block => block.kind === 'video' && block.domId).map(block => block.domId))].forEach(domId => wx.createVideoContext(domId, this).pause());
+    const videos = [...(this.data.layoutBlocks || []), ...(this.data.previewLayoutBlocks || []), ...presentationVideos];
+    const players = new Map(videos.filter(block => block.kind === 'video' && block.domId).map(block => [block.domId, block]));
+    players.forEach((block, domId) => {
+      if (block.inlineArticle) this.selectComponent?.('#' + domId)?.pause?.();
+      else wx.createVideoContext(domId, this).pause();
+    });
   },
   draftSignature() {
     return JSON.stringify({ id: this.data.id, title: this.data.title, presentation: this.data.presentation, videoLayout: this.data.videoLayout, shareCopy: this.data.shareCopy, momentsCopy: this.data.momentsCopy, owner_id: this.data.owner_id, rights: this.data.rights, source_note: this.data.source_note, source_url: this.data.source_url, cover_media_id: this.data.cover_media_id, revision: this.data.revision, blocks: this.data.blocks, tagsText: this.data.tagsText, pinned: this.data.pinned });
@@ -855,9 +879,25 @@ Page({
       else if (task && typeof task.abort === 'function') { try { task.abort(); } catch (_) { /* 请求已结束 */ } }
     } catch (error) { restoreAfterFailure(error && error.message || '生成失败，请重试'); }
   },
-  async loadPrivatePaths(items, previews) {
+  async loadArticlePlayback(asset, epoch) {
+    const unavailable = { ...asset, url: '', local_path: '', playback_expires_at: '', preview_error: '视频暂不可用，请重新加载' };
+    const current = () => !this._unloaded && this.current(epoch);
+    if (!current()) return unavailable;
+    try {
+      const playback = await api.workbenchVideoPlayback(asset.media_id);
+      return current() ? { ...unavailable, url: playback.url, playback_expires_at: playback.expires_at, preview_error: '' } : unavailable;
+    } catch (error) {
+      if (!current() || [401, 403].includes(Number(error && error.statusCode))) return unavailable;
+    }
+    try {
+      const localPath = await api.downloadWorkbenchMedia(asset.media_id);
+      return current() ? { ...unavailable, local_path: localPath, preview_error: '' } : unavailable;
+    } catch (_) { return unavailable; }
+  },
+  async loadPrivatePaths(items, previews, layoutEpoch) {
     return Promise.all(items.map(async asset => {
       if (!previews.has(asset.media_id)) return { ...asset, local_path: '' };
+      if (layoutEpoch !== undefined && asset.kind === 'video') return this.loadArticlePlayback(asset, layoutEpoch);
       try { return { ...asset, local_path: await api.downloadWorkbenchMedia(asset.media_id) }; }
       catch (_) { return { ...asset, local_path: '', preview_error: '预览暂不可用' }; }
     }));
@@ -877,7 +917,7 @@ Page({
   async resumeMediaPreviews(epoch) {
     const previews = new Set(mediaIDs(this.data.blocks || []));
     if (this.data.cover_media_id) previews.add(this.data.cover_media_id);
-    const missing = (this.data.media || []).filter(asset => previews.has(asset.media_id) && !asset.local_path);
+    const missing = (this.data.media || []).filter(asset => previews.has(asset.media_id) && !asset.local_path && (!this.data.layoutReadOnly || asset.kind !== 'video'));
     if (missing.length) await this.hydratePrivatePaths(epoch, missing, previews);
   },
   async previewMedia(event) {
@@ -1369,22 +1409,52 @@ Page({
   async previewView(preview) {
     const content = preview.content || {};
     const assets = mergeAssets(content.media || [], content.cover || []);
-    const paths = await this.loadPrivatePaths(assets, new Set(assets.map(asset => asset.media_id)));
-    const presentationMedia = paths.map(asset => ({ ...asset, url: asset.local_path || '' }));
+    const layoutHTML = articleDocument(content)?.layout_html;
+    const layoutReadOnly = typeof layoutHTML === 'string' && !!layoutHTML;
+    const paths = await this.loadPrivatePaths(assets, new Set(assets.map(asset => asset.media_id)), layoutReadOnly ? this._epoch : undefined);
+    const presentationMedia = articlePreviewMedia(paths);
     const cover = content.cover ? paths.find(asset => asset.media_id === content.cover.media_id) || null : null;
     const presentationContent = cover ? { ...content, cover: { ...(content.cover || {}), url: cover.local_path || '' } } : content;
-    let layoutReadOnly = false;
-    if (content.body_format === 'article_v2') { try { const document = JSON.parse(content.body); layoutReadOnly = typeof document.layout_html === 'string' && !!document.layout_html; } catch (_) {} }
-    const layoutBlocks = layoutReadOnly ? renderArticleDocument(content.body, paths, this.editorWidth(), 'contentedit-preview') : [];
+    const layoutBlocks = layoutReadOnly ? this.editorArticleLayout(content.body, paths, 'contentedit-preview') : [];
     const presentation = contentPresentation().buildContentPresentation(presentationContent, presentationMedia, wx.getWindowInfo ? wx.getWindowInfo() : { windowWidth: this.editorWidth() + 64 }, { prefix: 'contentedit-preview' });
     return {
       blocks: decorateBlocks(initialBlocks(content, contentPresentation().inferContentPresentation(content)), paths),
       cover,
       layoutReadOnly,
       layoutBlocks,
+      layoutMedia: layoutReadOnly ? paths : [],
       presentation,
       errors: presentationErrors(presentation, presentationMedia),
     };
+  },
+  async retryArticlePlayback(event) {
+    const dataset = event && event.currentTarget && event.currentTarget.dataset || {};
+    const mediaID = String(dataset.mediaId || '');
+    const editor = dataset.editor === true || dataset.editor === 'true';
+    const preview = this.data.preview;
+    const media = editor ? this.data.media : this._previewLayoutMedia;
+    if (!mediaID || this.data.busy || !this.sameSaveAccount(this._token)) return;
+    if (editor ? !this.data.layoutReadOnly || !(this.data.layoutMediaIDs || []).includes(mediaID) : !preview || !this.data.previewLayoutReadOnly) return;
+    const asset = (media || []).find(item => item.media_id === mediaID && item.kind === 'video');
+    if (!asset) return;
+    const epoch = this._epoch;
+    this.setData({ busy: true });
+    const updated = await this.loadArticlePlayback(asset, epoch);
+    if (!this.current(epoch) || this._unloaded) return;
+    try {
+      if (editor) {
+        const media = this.data.media.map(item => item.media_id === mediaID ? { ...item, ...updated } : item);
+        const presentationMediaErrors = { ...this.data.presentationMediaErrors };
+        if (!updated.preview_error && dataset.errorKey) delete presentationMediaErrors[dataset.errorKey];
+        this.setData({ media, layoutBlocks: this.editorArticleLayout(this.data.layoutBody, media), presentationMediaErrors });
+      } else if (this.data.preview === preview && this._previewLayoutMedia) {
+        this._previewLayoutMedia = this._previewLayoutMedia.map(item => item.media_id === mediaID ? { ...item, ...updated } : item);
+        const previewLayoutBlocks = this.editorArticleLayout(preview.content.body, this._previewLayoutMedia, 'contentedit-preview');
+        this.setData({ previewLayoutBlocks });
+        this.rebuildPreviewPresentation(articlePreviewMedia(this._previewLayoutMedia), this.data.presentationView?.galleryIndex);
+      }
+      if (updated.preview_error) wx.showToast({ title: updated.preview_error, icon: 'none' });
+    } finally { this.setData({ busy: false }); }
   },
   async retryPreviewMedia(event) {
     const mediaID = String(event.currentTarget.dataset.mediaId || '');
@@ -1419,6 +1489,7 @@ Page({
       const view = await this.previewView(preview);
       if (!this.current(epoch)) return;
       if (signature !== this.draftSignature()) { this.setData({ busy: false, notice: '当前仍有未保存修改，请再次保存并预览' }); return; }
+      this._previewLayoutMedia = view.layoutMedia;
       this.setData({ preview, previewBlocks: view.blocks, previewCover: view.cover, previewLayoutReadOnly: view.layoutReadOnly, previewLayoutBlocks: view.layoutBlocks, presentationView: view.presentation, presentationMediaErrors: view.errors, busy: false, notice: '' });
     } catch (error) { if (this.sameSaveAccount(token)) this.setData({ busy: false, error: error.message || '保存预览失败' }); }
   },
@@ -1495,6 +1566,9 @@ Page({
   },
   retryMedia(event) {
     const mediaID = String(event.currentTarget.dataset.mediaId || event.currentTarget.dataset.errorKey || '');
+    if (this.data.previewLayoutReadOnly && (this._previewLayoutMedia || []).some(asset => asset.kind === 'video' && asset.media_id === mediaID)) {
+      return this.retryArticlePlayback(event);
+    }
     if (mediaID) return this.retryPreviewMedia({ currentTarget: { dataset: { mediaId: mediaID } } });
   },
   rebuildPreviewPresentation(sourceMedia, galleryIndex) {
@@ -1502,8 +1576,9 @@ Page({
     const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : { windowWidth: this.editorWidth() + 64 };
     const previewContent = this.data.preview.content || {};
     const presentationContent = this.data.presentationView.poster ? { ...previewContent, cover: { ...(previewContent.cover || {}), url: this.data.presentationView.poster } } : previewContent;
-    const presentationView = contentPresentation().buildContentPresentation(presentationContent, sourceMedia, windowInfo, { prefix: 'contentedit-preview', galleryIndex, descriptionExpanded: !!this.data.presentationView.descriptionExpanded });
-    this.setData({ presentationView, presentationMediaErrors: presentationErrors(presentationView, sourceMedia) });
+    const media = this.data.previewLayoutReadOnly ? mergeAssets(articlePreviewMedia(this._previewLayoutMedia || []), sourceMedia) : sourceMedia;
+    const presentationView = contentPresentation().buildContentPresentation(presentationContent, media, windowInfo, { prefix: 'contentedit-preview', galleryIndex, descriptionExpanded: !!this.data.presentationView.descriptionExpanded });
+    this.setData({ presentationView, presentationMediaErrors: presentationErrors(presentationView, media) });
   },
   onContentGalleryChange(event) {
     if (!this.data.presentationView) return;
@@ -1524,7 +1599,8 @@ Page({
         return { ...asset, width, height };
       });
       if (!changed) return;
-      this.setData({ media, ...blockViews(this.data.blocks, media) });
+      const layout = this.data.layoutReadOnly && this.data.layoutBody ? { layoutBlocks: this.editorArticleLayout(this.data.layoutBody, media) } : {};
+      this.setData({ media, ...blockViews(this.data.blocks, media), ...layout });
       return;
     }
     if (!this.data.preview || !this.data.presentationView) return;

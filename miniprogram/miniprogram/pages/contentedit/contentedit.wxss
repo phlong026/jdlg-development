@@ -537,6 +537,13 @@ button::after {
   overflow: hidden;
 }
 
+.article-editor-video {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 100%;
+}
+
 /* 操作按钮在页面底部，顶部错误/提示横幅滚动出视口后用户看不到反馈；吸顶常驻。 */
 .error, .notice {
   position: sticky;

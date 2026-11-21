@@ -4,6 +4,8 @@
   "enableShareAppMessage": true,
   "enableShareTimeline": true,
   "usingComponents": {
+    "article-layout-part": "/components/article-layout-part/article-layout-part",
+    "article-video-player": "/components/article-video-player/article-video-player",
     "login-guard": "/components/login-guard/login-guard",
     "mini-icon": "/components/mini-icon/mini-icon",
     "navigation-bar": "/components/navigation-bar/navigation-bar"

@@ -322,7 +322,8 @@ DAJIALA_VERIFYCODE=
 
 - `DAJIALA_API_KEY` 非空时，公众号文章改用极致了的 [文章详情接口](https://s.apifox.cn/410674f9-f451-4b4f-957a-5f54f243bc83/402258301e0)。账户已设置 API 附加码时填写 `DAJIALA_VERIFYCODE`。真实密钥和附加码放在服务器私有配置中。
 - 文章详情按每篇调用一次。公众号原生视频按正文中的 `wxv` 标识回填。正文中的视频号卡片通过 [作品 ID 转换](https://s.apifox.cn/410674f9-f451-4b4f-957a-5f54f243bc83/api-302964463) 和 [视频号下载 V2](https://s.apifox.cn/410674f9-f451-4b4f-957a-5f54f243bc83/472855154e0) 解析。遇到下载响应中的不同会话标识时，再转换一次并确认作品 ID 一致。每个不同卡片会额外产生两次或三次接口调用，按账户实际计费。视频只接受校验过的腾讯 HTTPS 媒体地址。
-- 正文背景图走私有图片转存，并在授权后按原位置生成背景样式。含背景图的新正文格式需要配套的小程序渲染版本，发布前需验证新版本可用及旧客户端读取兼容。
+- 正文背景图走私有图片转存，并在授权后按原位置生成背景样式。小程序请求带 `X-JDLG-Article-Layout: backgrounds-v1` 时读取完整排版。旧版小程序在同一区块内用普通图片显示背景图，保留图文顺序和视频位置。旧版保存标题或封面时，服务端保留存档中的完整正文和背景样式。
+- 工作台可通过 `POST /api/v1/miniprogram/workbench/media/:id/playback` 为获准访问的 MP4 申请 10 分钟的播放票据。票据地址支持 Range 及跳转进度。每次读取重新核对账号、工作台授权和素材归属。
 - 清空或移除 Go 服务中的 `DAJIALA_API_KEY` 并重启即可恢复直接读取公众号原文和独立视频采集流程。导入成功需以真实草稿正文、图片顺序和视频位置与原文对照为准。
 
 三期媒体可通过 `CONTENT_MEDIA_STORAGE=cos` 选用私有COS，Bucket/Region默认复用既有服务端COS配置，或用 `CONTENT_MEDIA_COS_BUCKET`、`CONTENT_MEDIA_COS_REGION` 显式指定；`CONTENT_MEDIA_COS_PREFIX` 默认 jd-content-private。图片/视频先校验并以私有ACL保存，再验证匿名读取被拒绝；客户端继续走原授权媒体接口，不得到COS公开直链。文件系统模式继续使用原本地文件；COS模式只读取私有COS，切换前应完成既有素材受检转存。支持JPEG、PNG、GIF、WebP和MP4；Range读取采用有界流，并发与来源限速独立于浏览事件写入。

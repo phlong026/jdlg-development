@@ -169,7 +169,7 @@ test('reader presentation uses rich-text only for explicit server format and ret
  const plain=buildContentPresentation({title:'plain',body_format:'plain',body:'<p>作为文字显示</p>'},[],{windowWidth:375,windowHeight:667});
  assert.equal(rich.blocks[0].kind,'layout');assert.equal(rich.blocks[0].html,'<p>安全正文</p>');
  assert.equal(plain.blocks[0].kind,'paragraph');assert.equal(plain.blocks[0].text,'<p>作为文字显示</p>');
- assert.match(template,/<rich-text wx:if="\{\{item\.kind === 'layout'\}\}"[^>]*nodes="\{\{item\.html\}\}"/);
+ assert.match(template,/<block wx:if="\{\{item\.kind === 'layout'\}\}">\s*<article-layout-part wx:if="\{\{item\.regions\}\}"[^>]*>\s*<rich-text wx:else[^>]*nodes="\{\{item\.html\}\}"/);
  const image=template.match(/<image wx:if="\{\{item\.kind === 'image'\}\}"([^>]+)\/>/);
  assert.ok(image,'article image branch must remain explicit');assert.match(image[1],/bindtap="openImage"/);assert.match(image[1],/data-media-id="\{\{item\.media_id\}\}"/);assert.match(image[1],/src="\{\{item\.url\}\}"/);
 });

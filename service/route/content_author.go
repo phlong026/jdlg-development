@@ -134,7 +134,7 @@ func registerPublicContentReadHandler(group *gin.RouterGroup, svc *tracking.Serv
 		if err == nil {
 			content, err = presentContentAuthor(c.Request.Context(), content, profiles)
 		}
-		trackingResponse(c, content, err)
+		miniprogramArticleLayoutResponse(c, content, err)
 	})
 }
 

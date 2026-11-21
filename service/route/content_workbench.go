@@ -166,7 +166,7 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 		if err == nil {
 			out, err = presentContentList(c.Request.Context(), out, profiles)
 		}
-		trackingResponse(c, out, err)
+		miniprogramArticleLayoutResponse(c, out, err)
 	})
 	g.GET("/contents/:id", func(c *gin.Context) {
 		filter, err := trackingFilter(c)
@@ -189,7 +189,7 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 			trackingResponse(c, nil, &tracking.Error{Status: 404, Message: "素材不可访问"})
 			return
 		}
-		trackingResponse(c, items[0], nil)
+		miniprogramArticleLayoutResponse(c, items[0], nil)
 	})
 	g.GET("/contents/:id/versions/:version", func(c *gin.Context) {
 		version, err := strconv.Atoi(c.Param("version"))
@@ -201,7 +201,7 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 		if err == nil {
 			out, err = presentContentAuthor(c.Request.Context(), out, profiles)
 		}
-		trackingResponse(c, out, err)
+		miniprogramArticleLayoutResponse(c, out, err)
 	})
 	writes := g.Group("", func(c *gin.Context) {
 		if !workbenchEnabled() {
@@ -215,8 +215,10 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 		if !trackingBind(c, &in) {
 			return
 		}
-		out, err := svc.SaveContent(c.Request.Context(), scope(c), c.Param("id"), in)
-		trackingResponse(c, out, err)
+		id := c.Param("id")
+		in.LegacyArticleLayout = id != "" && !supportsArticleBackgrounds(c)
+		out, err := svc.SaveContent(c.Request.Context(), scope(c), id, in)
+		miniprogramArticleLayoutResponse(c, out, err)
 	}
 	writes.POST("/contents", save)
 	writes.PATCH("/contents/:id", save)
@@ -248,7 +250,7 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 			return
 		}
 		out, err := svc.Preview(c.Request.Context(), scope(c), c.Param("id"), in.Revision)
-		trackingResponse(c, out, err)
+		miniprogramArticleLayoutResponse(c, out, err)
 	})
 	writes.POST("/contents/:id/publish", func(c *gin.Context) {
 		var in struct {
@@ -260,7 +262,7 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 			return
 		}
 		out, err := svc.Publish(c.Request.Context(), scope(c), c.Param("id"), in.Revision, in.Preview, in.Key)
-		trackingResponse(c, out, err)
+		miniprogramArticleLayoutResponse(c, out, err)
 	})
 	writes.POST("/contents/:id/revoke", func(c *gin.Context) {
 		var in struct {
@@ -272,7 +274,7 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 			return
 		}
 		out, err := svc.Revoke(c.Request.Context(), scope(c), c.Param("id"), in.Revision, in.Reason, in.Key)
-		trackingResponse(c, out, err)
+		miniprogramArticleLayoutResponse(c, out, err)
 	})
 	writes.POST("/share-entries", func(c *gin.Context) {
 		var in struct {
@@ -304,6 +306,24 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 	g.Match([]string{http.MethodGet, http.MethodHead}, "/media/:id", func(c *gin.Context) {
 		current := scope(c)
 		serveTrackingMedia(c, svc, &current)
+	})
+	writes.POST("/media/:id/playback", func(c *gin.Context) {
+		c.Header("Cache-Control", "private, no-store")
+		current := scope(c)
+		id := c.Param("id")
+		if !current.Manage || !validStoredMediaID(id) {
+			trackingResponse(c, nil, &tracking.Error{Status: http.StatusNotFound, Message: "视频不可访问"})
+			return
+		}
+		asset, err := svc.Media(c.Request.Context(), &current, id)
+		if err == nil {
+			err = requireSharedVideo(asset)
+		}
+		if err != nil {
+			trackingResponse(c, nil, err)
+			return
+		}
+		sharedVideoPlaybackResponse(c, sharedVideoPlaybackGrant{Kind: sharedVideoWorkbench, Actor: current.Actor, AssetID: id})
 	})
 	writes.POST("/media", func(c *gin.Context) {
 		if !contentMediaConfigured(svc) {

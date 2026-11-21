@@ -78,7 +78,7 @@ function harness(options = {}) {
     Page: value => { definition = value; }, wx, Promise, Object, Array, String, Number, Math, Error, encodeURIComponent,
     require: name => name.includes('tracking/index') ? tracking
       : name.includes('tracking/api') ? api
-      : name.includes('protected-media') ? { resolveProtectedMediaURL: async value => { if (options.mediaError) throw options.mediaError; if (options.failMedia || options.failVideoMedia && /video/.test(value)) throw new Error('cdn unavailable'); return value; } }
+      : name.includes('protected-media') ? { resolveProtectedMediaURL: async value => { if (options.mediaError) throw options.mediaError; if (options.failMedia || options.failVideoMedia && /video/.test(value)) throw new Error('cdn unavailable'); return options.mediaPaths?.[value] || value; } }
       : name.endsWith('/shareImage') ? require(path.join(root, 'utils/shareImage'))
       : name.includes('content-presentation') ? require(path.join(root, 'utils/content-presentation'))
       : name.includes('article-document') ? { renderArticleDocument: () => [] }
@@ -109,6 +109,36 @@ test('authorized management preview reads exact version without initializing tra
   assert.equal(page.data.contentReady, true);
   assert.deepEqual(trackingCalls, { resolve: 0, refresh: 0, preheat: 0 });
   assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
+});
+
+test('article reader renders downloaded backgrounds and inline images around the native video', async () => {
+  const background = 'https://example.test/background.jpg';
+  const inlineImage = 'https://example.test/inline.jpg';
+  const video = 'https://example.test/video.mp4';
+  const { page } = harness({
+    mediaPaths: { [background]: 'wxfile://downloaded-background', [inlineImage]: 'http://tmp/downloaded-image' },
+    firstContent: {
+      title: '原位图文',
+      body_format: 'article_v2',
+      body: JSON.stringify({
+        schema: 1,
+        layout_html: '<section data-background-media-id="background-one"><p>背景上的标题</p></section><jd-video data-media-id="video-one"></jd-video><img data-media-id="inline-image">',
+        blocks: [{ kind: 'image', media_id: 'background-one' }, { kind: 'video', media_id: 'video-one' }, { kind: 'image', media_id: 'inline-image' }],
+      }),
+      media: [
+        { media_id: 'background-one', kind: 'image', url: background },
+        { media_id: 'video-one', kind: 'video', url: video },
+        { media_id: 'inline-image', kind: 'image', url: inlineImage },
+      ],
+    },
+  });
+  await page.loadContent();
+  assert.equal(page.data.contentReady, true);
+  const [before, player, after] = page.data.articleBlocks;
+  assert.match(before.html, /background-image:url.*wxfile:\/\/downloaded-background.*背景上的标题/);
+  assert.equal(player.kind, 'video');
+  assert.equal(player.url, video);
+  assert.match(after.html, /<img src="http:\/\/tmp\/downloaded-image"(?: style="[^"]*")?>/);
 });
 
 test('reader keeps note copy and an inline retry when protected media is temporarily unavailable', async () => {

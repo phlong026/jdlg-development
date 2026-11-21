@@ -18,8 +18,8 @@ type ReaderEvent = {
  currentTarget: { dataset: ReaderDataset };
  detail: { current?: number; currentTime?: number; duration?: number; fullScreen?: boolean; height?: number; playbackRate?: number; width?: number };
 };
-type ReaderMediaAsset = { height?: number; kind: string; media_id: string; preview_error?: string; url: string; width?: number };
-type ReaderRenderedMedia = ReaderMediaAsset & { domId: string; errorKey: string; playerKey?: string; intrinsicWidth?: number; intrinsicHeight?: number };
+type ReaderMediaAsset = { height?: number; kind: string; local_path?: string; media_id: string; preview_error?: string; url: string; width?: number };
+type ReaderRenderedMedia = ReaderMediaAsset & { domId: string; errorKey: string; playerKey?: string; intrinsicWidth?: number; intrinsicHeight?: number; inlineArticle?: boolean };
 type ReaderContent = { body_format?: string; cover?: { url?: string }; media?: ReaderMediaAsset[]; owner?: string; owner_id?: string; source_url?: string; title?: string; version?: number; content_id?: string };
 type ReaderPresentation = { author?: { designerID?: string }; blocks?: unknown[]; bodyText?: string; descriptionExpanded?: boolean; galleryIndex?: number; kind: string; media: ReaderRenderedMedia[]; momentsCopy?: string; shareCopy?: string; title?: string };
 type ReaderWindow = { safeArea?: { bottom: number }; screenHeight?: number; statusBarHeight?: number; windowHeight?: number };
@@ -112,10 +112,19 @@ Page({
    const media=await Promise.all((content.media||[]).filter((asset: ReaderMediaAsset)=>['image','video'].includes(asset.kind)).map(async (asset: ReaderMediaAsset)=>{
     const source=trackingApi.mediaURL(asset.url);
     if(!/^https:\/\//.test(source||''))return {...asset,url:'',preview_error:'素材地址不可用'};
-    if(asset.kind==='video'&&typeof trackingApi.signedMediaURL==='function'){
-     try{const signed=await trackingApi.signedMediaURL(asset.media_id);if(signed)return {...asset,url:signed};}catch(_){}
+    if(asset.kind==='video'){
+     try{
+      const url=this.managementPreview&&typeof workbenchApi.workbenchVideoPlayback==='function'
+       ? (await workbenchApi.workbenchVideoPlayback(asset.media_id)).url
+       : await trackingApi.signedMediaURL?.(asset.media_id);
+      if(url)return {...asset,url};
+     }catch(_){}
     }
-    try{return {...asset,url:await resolveReaderMediaURL(source)};}
+    try{
+     const url=await resolveReaderMediaURL(source);
+     // The layout renderer uses local_path only for files supplied by the protected-media downloader.
+     return url===source?{...asset,url}:{...asset,url,local_path:url};
+    }
     catch(error){if(readerErrorFields(error).code==='MEDIA_IDENTITY_CHANGED')throw error;return {...asset,url:'',preview_error:'素材加载失败'};}
    }));
    if(sequence!==this.loadSequence)return;
@@ -193,7 +202,7 @@ Page({
    // If intersection observation is unsupported, playback remains usable but no claimed watch time.
    if(this.createIntersectionObserver){const observer=this.createIntersectionObserver({thresholds:[0,.5,1]});observer.relativeToViewport().observe('#'+media.domId,(rect: WechatMiniprogram.IntersectionObserverObserveCallbackResult)=>{
     this.playerVisible[playerKey]=rect.intersectionRatio>=.5;this.syncPlayerVisibility();
-    if(!this.playerVisible[playerKey]&&this.fullscreenMedia!==playerKey)wx.createVideoContext(media.domId,this).pause();
+    if(!this.playerVisible[playerKey]&&this.fullscreenMedia!==playerKey)this.pauseRenderedVideo(media);
    });this.observers.push(observer);}
   });
   // Subscribe at the SDK boundary so the global consent modal, withdrawal,
@@ -201,7 +210,11 @@ Page({
   if(tracking.observe)this.stopObservingTracking=tracking.observe(this,(state: {active?:boolean;generation?:string})=>{Object.keys(this.players).forEach(id=>this.players[id].observe(state));this.recordGalleryView(state);});
  },
  syncPlayerVisibility(){Object.keys(this.players||{}).forEach(id=>this.players[id].visible(!!this.pageVisible&&(!!this.playerVisible[id]||this.fullscreenMedia===id)&&!this.data.sourceOpen));},
- pausePlayers(){(this.renderedMedia?this.renderedMedia():(this.data.media||[])).filter((media: ReaderRenderedMedia)=>media.kind==='video').forEach((media: ReaderRenderedMedia)=>{wx.createVideoContext(media.domId,this).pause();const p=this.players[media.playerKey||media.media_id];if(p)p.state('paused');});},
+ pauseRenderedVideo(media: ReaderRenderedMedia){
+  if(media.inlineArticle){const component=this.selectComponent?.('#'+media.domId) as {pause?:()=>void} | null;component?.pause?.();}
+  else wx.createVideoContext(media.domId,this).pause();
+ },
+ pausePlayers(){(this.renderedMedia?this.renderedMedia():(this.data.media||[])).filter((media: ReaderRenderedMedia)=>media.kind==='video').forEach((media: ReaderRenderedMedia)=>{this.pauseRenderedVideo(media);const p=this.players[media.playerKey||media.media_id];if(p)p.state('paused');});},
  playContentVideo(event: Pick<ReaderEvent,'currentTarget'>){const data=event&&event.currentTarget&&event.currentTarget.dataset||{},id=String(data.domId||''),key=String(data.playerKey||'');if(!id||!key)return;this.setData({videoStarted:{...this.data.videoStarted,[key]:true}},()=>wx.createVideoContext(id,this).play());},
  mainVideo(): ReaderRenderedMedia | undefined {
   return this.data.presentationView?.kind==='video'?this.data.presentationView.media?.[0]:undefined;

@@ -104,6 +104,8 @@ func verifyProjectPlaybackActor(ctx context.Context, db *sql.DB, account int64, 
 func registerProjectNoteRoutes(v1 *gin.RouterGroup, svc *tracking.Service, users *model.UserModel, codes *model.CodeSessionRedisModel) {
 	registerSharedVideoPlaybackRoutes(v1, svc, func(ctx context.Context, actor int64, kind sharedVideoKind) error {
 		return verifyProjectPlaybackActor(ctx, users.DB, actor, kind)
+	}, func(ctx context.Context, actor int64) (tracking.Scope, error) {
+		return loadMiniTrackingMaterialScope(ctx, users.DB, svc.Config.Tenant, actor)
 	})
 	root := v1.Group("/miniprogram/project-notes", projectNotePrivateMiddlewares(users, codes)...)
 	packageRoot := v1.Group("/miniprogram/project-packages", projectNotePrivateMiddlewares(users, codes)...)

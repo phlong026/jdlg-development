@@ -32,6 +32,7 @@ func TestWorkbenchUsesSignedMiniAuthentication(t *testing.T) {
 		{"PATCH", "/api/v1/miniprogram/workbench/contents/other"},
 		{"DELETE", "/api/v1/miniprogram/workbench/contents/other"},
 		{"POST", "/api/v1/miniprogram/workbench/media"},
+		{"POST", "/api/v1/miniprogram/workbench/media/video-fixture/playback"},
 	} {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(target.method, target.path+"?user_id=1&owner=owner-a", nil)

@@ -70,6 +70,18 @@ test('workbench ownership labels follow authorized ID order without exposing int
   assert.deepEqual(Array.from(missing.owner_choices, item => item.display_name), ['内容归属 1', '内容归属 2']);
 });
 
+test('workbench video playback signs the media request and accepts only an opaque same-origin URL', async () => {
+  const path = '/api/v1/shared-video/' + 'a'.repeat(32) + '?exp=1795000000&sig=' + 'b'.repeat(64);
+  const { api, calls } = loadAPI({ url:path, expires_at:'2026-11-22T01:00:00Z' });
+  const result = await api.workbenchVideoPlayback('video-one');
+  assert.equal(result.url, api.ORIGIN + path);
+  assert.equal(result.expires_at, '2026-11-22T01:00:00Z');
+  assert.equal(calls[0].options.method, 'POST');
+  assert.equal(calls[0].options.header.signedPath, api.WORKBENCH + '/media/video-one/playback');
+  const otherOrigin = loadAPI({ url:'https://example.test' + path, expires_at:'2026-11-22T01:00:00Z' }).api;
+  await assert.rejects(otherOrigin.workbenchVideoPlayback('video-one'), /播放地址/);
+});
+
 test('phase3 API signs authenticated workbench and paginated self-visit requests', async () => {
   const { api, calls } = loadAPI();
   await api.workbenchContext();
@@ -968,8 +980,9 @@ test('editor renders and previews preserved layout with native video without fla
     saveContent: async draft => { savedDraft = draft; return { content_id: 'content-layout', revision: 3, version: 0, status: 'draft' }; },
     previewContent: async () => ({ preview_token: 'preview-layout', content: { ...content, revision: 3 } }),
   }, {
-    createVideoContext: id => ({ pause() { paused.push(id); } }),
+    createVideoContext: () => { throw new Error('原排版视频应通过组件暂停'); },
   });
+  page.selectComponent = selector => ({ pause() { paused.push(selector.slice(1)); } });
   page.setData({ id: 'content-layout' });
   await page.load();
 
@@ -980,6 +993,7 @@ test('editor renders and previews preserved layout with native video without fla
   assert.equal(page.data.layoutBlocks[1].url, 'wxfile://layout-video-0001');
   assert.match(page.data.layoutBlocks[1].style, /padding:12px/);
   assert.match(page.data.layoutBlocks[1].style, /border-left:2px solid #ddd/);
+  assert.equal(page.data.layoutBlocks[1].inlineArticle, true);
   assert.match(page.data.layoutBlocks[1].domId, /^contentedit-layout-media-/);
 
   await page.saveAndPreview();
@@ -997,6 +1011,63 @@ test('editor renders and previews preserved layout with native video without fla
   assert.match(wxml, /layoutBlocks/);
   assert.match(wxml, /template is="content-presentation"/);
   assert.match(wxml, /<video[^>]+controls/);
+});
+
+test('article editor and preview prefer scoped playback URLs and retry only inside the current draft', async () => {
+  const body=JSON.stringify({schema:1,layout_html:'<p>前</p><jd-video data-media-id="layout-video-0001"></jd-video><p>后</p>',blocks:[{kind:'video',media_id:'layout-video-0001'}]});
+  const content={title:'原文',owner_id:'owner-a',rights:'own',revision:2,status:'draft',body_format:'article_v2',body,media:[{media_id:'layout-video-0001',kind:'video',width:1280,height:720}]};
+  let issued=0, sessionToken='session-token';
+  const downloads=[];
+  const page=pageHarness('contentedit',{
+    workbenchContext:async()=>({enabled:true,can_manage:true,owners:['owner-a']}),
+    listWorkbenchMedia:async()=>({items:[]}),
+    getContent:async()=>content,
+    workbenchVideoPlayback:async()=>({url:'https://example.test/authorized'+(++issued),expires_at:'2026-11-22T01:00:00Z'}),
+    downloadWorkbenchMedia:async id=>{downloads.push(id);return 'wxfile://'+id;},
+    saveContent:async()=>({content_id:'layout',revision:3,version:0,status:'draft'}),
+    previewContent:async()=>({preview_token:'preview-layout',content:{...content,revision:3}}),
+  }, {getStorageSync:key=>key==='token'?sessionToken:''});
+  page.setData({id:'layout'});
+  await page.load();
+  assert.equal(page.data.layoutBlocks[1].url,'https://example.test/authorized1');
+  await page.saveAndPreview();
+  assert.equal(page.data.previewLayoutBlocks[1].url,'https://example.test/authorized2');
+  assert.equal(page.data.presentationView.media[0].url,'https://example.test/authorized2');
+  page.setData({presentationMediaErrors:{[page.data.layoutBlocks[1].errorKey]:'视频播放失败',another:'图片加载失败'}});
+  await page.retryArticlePlayback({currentTarget:{dataset:{mediaId:'layout-video-0001',editor:true,errorKey:page.data.layoutBlocks[1].errorKey}}});
+  assert.equal(page.data.layoutBlocks[1].url,'https://example.test/authorized3');
+  assert.equal(page.data.presentationMediaErrors[page.data.layoutBlocks[1].errorKey],undefined);
+  assert.equal(page.data.presentationMediaErrors.another,'图片加载失败');
+  await page.retryArticlePlayback({currentTarget:{dataset:{mediaId:'layout-video-0001'}}});
+  assert.equal(page.data.previewLayoutBlocks[1].url,'https://example.test/authorized4');
+  assert.equal(page.data.presentationView.media[0].url,'https://example.test/authorized4');
+  sessionToken='different-session';
+  await page.retryArticlePlayback({currentTarget:{dataset:{mediaId:'layout-video-0001',editor:true}}});
+  assert.equal(issued,4);
+  assert.deepEqual(downloads,[]);
+});
+
+test('article playback falls back to a private download only for same-session recoverable failures', async () => {
+  const video={media_id:'layout-video-0001',kind:'video'};
+  const downloads=[];
+  let token='session-token', mode=404, finish;
+  const page=pageHarness('contentedit',{
+    workbenchVideoPlayback:async()=>{
+      if(mode===0) return new Promise((_,reject)=>{finish=reject;});
+      throw Object.assign(new Error('播放失败'), {statusCode:mode});
+    },
+    downloadWorkbenchMedia:async id=>{downloads.push(id);return 'wxfile://'+id;},
+  },{getStorageSync:key=>key==='token'?token:''});
+  page._token=token; page._epoch=2;
+  const selected=new Set([video.media_id]);
+  assert.equal((await page.loadPrivatePaths([video],selected,2))[0].local_path,'wxfile://'+video.media_id);
+  mode=403;
+  assert.equal((await page.loadPrivatePaths([video],selected,2))[0].local_path,'');
+  mode=0;
+  const pending=page.loadPrivatePaths([video],selected,2);
+  await tick(); token='other-session'; finish(new Error('network'));
+  assert.equal((await pending)[0].local_path,'');
+  assert.deepEqual(downloads,[video.media_id]);
 });
 
 test('publish and revoke reuse the same idempotency key after a lost response', async () => {

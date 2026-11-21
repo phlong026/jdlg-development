@@ -37,8 +37,10 @@ function responseError(response, fallback) {
 
 function request(path, method = 'GET', body = {}, query = {}, timeout = 10000) {
   const fullPath = path + queryString(query);
+  const layoutHeaders = path === WORKBENCH + '/contents' || path.startsWith(WORKBENCH + '/contents/')
+    ? { 'X-JDLG-Article-Layout': 'backgrounds-v1' } : {};
   return new Promise((resolve, reject) => wx.request({
-    url: ORIGIN + fullPath, method, data: body, header: authHeaders(fullPath, body), timeout,
+    url: ORIGIN + fullPath, method, data: body, header: Object.assign(authHeaders(fullPath, body), layoutHeaders), timeout,
     success(response) {
       const data = response.data || {};
       if (response.statusCode >= 200 && response.statusCode < 300 && data.code === 0) resolve(data.data || {});
@@ -192,6 +194,16 @@ function downloadWorkbenchMedia(id) {
   }));
 }
 
+async function workbenchVideoPlayback(id) {
+  const playback = await request(WORKBENCH + '/media/' + encodeURIComponent(id) + '/playback', 'POST');
+  const url = String(playback.url || '');
+  const expiresAt = String(playback.expires_at || '');
+  if (!/^\/api\/v1\/shared-video\/[0-9a-f]{32}\?exp=[1-9]\d*&sig=[0-9a-f]{64}$/.test(url) || !Number.isFinite(Date.parse(expiresAt))) {
+    throw new Error('视频播放地址不可用');
+  }
+  return { url: ORIGIN + url, expires_at: expiresAt };
+}
+
 function downloadWorkbenchCover(id) {
   const path = WORKBENCH + '/media/' + encodeURIComponent(id) + '/cover';
   return downloadProjectNoteFile(path, 30000, '封面缩略图加载失败');
@@ -258,7 +270,7 @@ module.exports = {
   downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, getManagedContentVersion, getDocumentPreview, listWorkbenchMedia,
   saveContent, deleteCreatedContent, deleteContentDraft, previewContent, publishContent, revokeContent, mySharesContext, listMyShares, listMyVisitors, listMyVisits, listMyVisitorEntries, convertMyVisitorToLead, listMyContentStats, listMyShareVisits,
   importCapabilities, listImports, submitImport, getImport, retryImport,
-  downloadWorkbenchMedia, downloadWorkbenchCover, downloadDocumentPreviewPage, uploadWorkbenchMedia, mutationKey,
+  downloadWorkbenchMedia, workbenchVideoPlayback, downloadWorkbenchCover, downloadDocumentPreviewPage, uploadWorkbenchMedia, mutationKey,
   getProjectNoteHistory, getSharedProjectNoteHistory, getProjectNoteFeedback, getProjectNote, listProjectNoteProjects, createProjectNoteProject, updateProjectNoteProject, getProjectNoteProject,
   createProjectInvitation, listProjectInvitations, revokeProjectInvitation, getProjectInvitation, applyProjectInvitation, listProjectJoinRequests, approveProjectJoinRequest,
   revokeProjectNoteMember,

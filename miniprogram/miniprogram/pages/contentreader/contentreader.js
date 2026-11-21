@@ -152,16 +152,20 @@ Page({
                 const source = trackingApi.mediaURL(asset.url);
                 if (!/^https:\/\//.test(source || ''))
                     return { ...asset, url: '', preview_error: '素材地址不可用' };
-                if (asset.kind === 'video' && typeof trackingApi.signedMediaURL === 'function') {
+                if (asset.kind === 'video') {
                     try {
-                        const signed = await trackingApi.signedMediaURL(asset.media_id);
-                        if (signed)
-                            return { ...asset, url: signed };
+                        const url = this.managementPreview && typeof workbenchApi.workbenchVideoPlayback === 'function'
+                            ? (await workbenchApi.workbenchVideoPlayback(asset.media_id)).url
+                            : await trackingApi.signedMediaURL?.(asset.media_id);
+                        if (url)
+                            return { ...asset, url };
                     }
                     catch (_) { }
                 }
                 try {
-                    return { ...asset, url: await resolveReaderMediaURL(source) };
+                    const url = await resolveReaderMediaURL(source);
+                    // The layout renderer uses local_path only for files supplied by the protected-media downloader.
+                    return url === source ? { ...asset, url } : { ...asset, url, local_path: url };
                 }
                 catch (error) {
                     if (readerErrorFields(error).code === 'MEDIA_IDENTITY_CHANGED')
@@ -291,7 +295,7 @@ Page({
                     this.playerVisible[playerKey] = rect.intersectionRatio >= .5;
                     this.syncPlayerVisibility();
                     if (!this.playerVisible[playerKey] && this.fullscreenMedia !== playerKey)
-                        wx.createVideoContext(media.domId, this).pause();
+                        this.pauseRenderedVideo(media);
                 });
                 this.observers.push(observer);
             }
@@ -302,7 +306,15 @@ Page({
             this.stopObservingTracking = tracking.observe(this, (state) => { Object.keys(this.players).forEach(id => this.players[id].observe(state)); this.recordGalleryView(state); });
     },
     syncPlayerVisibility() { Object.keys(this.players || {}).forEach(id => this.players[id].visible(!!this.pageVisible && (!!this.playerVisible[id] || this.fullscreenMedia === id) && !this.data.sourceOpen)); },
-    pausePlayers() { (this.renderedMedia ? this.renderedMedia() : (this.data.media || [])).filter((media) => media.kind === 'video').forEach((media) => { wx.createVideoContext(media.domId, this).pause(); const p = this.players[media.playerKey || media.media_id]; if (p)
+    pauseRenderedVideo(media) {
+        if (media.inlineArticle) {
+            const component = this.selectComponent?.('#' + media.domId);
+            component?.pause?.();
+        }
+        else
+            wx.createVideoContext(media.domId, this).pause();
+    },
+    pausePlayers() { (this.renderedMedia ? this.renderedMedia() : (this.data.media || [])).filter((media) => media.kind === 'video').forEach((media) => { this.pauseRenderedVideo(media); const p = this.players[media.playerKey || media.media_id]; if (p)
         p.state('paused'); }); },
     playContentVideo(event) { const data = event && event.currentTarget && event.currentTarget.dataset || {}, id = String(data.domId || ''), key = String(data.playerKey || ''); if (!id || !key)
         return; this.setData({ videoStarted: { ...this.data.videoStarted, [key]: true } }, () => wx.createVideoContext(id, this).play()); },

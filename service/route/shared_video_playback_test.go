@@ -137,7 +137,7 @@ func TestSharedVideoPlaybackRequiresCompleteProfileForIssueAndStream(t *testing.
 			return &tracking.Error{Status: http.StatusPreconditionRequired, Message: "请先补充头像和昵称"}
 		}
 		return nil
-	})
+	}, nil)
 	root := v1.Group("/miniprogram/project-notes")
 	manage := root.Group("", func(c *gin.Context) { c.Set(projectNoteScopeKey, scope); c.Next() })
 	registerProjectNoteHandlers(root, manage, svc, projectNoteHandlerDeps{actor: func(*gin.Context) int64 { return *actor }})
@@ -255,7 +255,7 @@ func TestSharedVideoPlaybackRechecksBoundAccount(t *testing.T) {
 	registerSharedVideoPlaybackRoutes(router.Group("/api/v1"), svc, func(_ context.Context, actor int64, _ sharedVideoKind) error {
 		checked = actor == 101
 		return &tracking.Error{Status: http.StatusForbidden, Message: "账号已停用"}
-	})
+	}, nil)
 	rec := projectNoteRequest(t, router, http.MethodGet, path, nil)
 	if rec.Code != http.StatusForbidden || !checked {
 		t.Fatalf("inactive account=%d checked=%v body=%s", rec.Code, checked, rec.Body.String())
@@ -270,13 +270,13 @@ func TestSharedVideoPlaybackFailsClosedWhenDisabledOrVerifierMissing(t *testing.
 	}
 	t.Setenv("PROJECT_NOTES_ENABLED", "false")
 	router := gin.New()
-	registerSharedVideoPlaybackRoutes(router.Group("/api/v1"), svc, func(context.Context, int64, sharedVideoKind) error { return nil })
+	registerSharedVideoPlaybackRoutes(router.Group("/api/v1"), svc, func(context.Context, int64, sharedVideoKind) error { return nil }, nil)
 	if rec := projectNoteRequest(t, router, http.MethodGet, path, nil); rec.Code != http.StatusForbidden {
 		t.Fatalf("disabled=%d %s", rec.Code, rec.Body.String())
 	}
 	t.Setenv("PROJECT_NOTES_ENABLED", "true")
 	router = gin.New()
-	registerSharedVideoPlaybackRoutes(router.Group("/api/v1"), svc, nil)
+	registerSharedVideoPlaybackRoutes(router.Group("/api/v1"), svc, nil, nil)
 	if rec := projectNoteRequest(t, router, http.MethodGet, path, nil); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("missing verifier=%d %s", rec.Code, rec.Body.String())
 	}

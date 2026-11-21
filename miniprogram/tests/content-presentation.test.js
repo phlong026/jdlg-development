@@ -212,3 +212,23 @@ test('article view keeps images referenced exclusively as backgrounds', () => {
   assert.match(view.blocks[0].html, /background-image:url.*example\.test\/background-image\.jpg.*叠字/);
   assert.doesNotMatch(view.blocks[0].html, /unused-image/);
 });
+
+test('original-layout article uses the available viewport and keeps its video inline', () => {
+  const content = { ...article([{ kind: 'video', media_id: 'video-one' }]), body: JSON.stringify({
+    schema: 1,
+    layout_html: '<p>开篇</p><jd-video data-media-id="video-one"></jd-video><p>结尾</p>',
+    blocks: [{ kind: 'video', media_id: 'video-one' }],
+  }) };
+  const asset = video('video-one', 576, 1024);
+  const narrow = buildContentPresentation(content, [asset], { windowWidth: 220, windowHeight: 320 });
+  const landscape = buildContentPresentation(content, [asset], { windowWidth: 844, windowHeight: 210 });
+  assert.equal(narrow.frameWidth, 184);
+  assert.deepEqual(narrow.blocks.map(block => block.kind), ['layout', 'video', 'layout']);
+  assert.equal(narrow.media[0].inlineArticle, true);
+  assert.deepEqual([narrow.media[0].width, narrow.media[0].height], [123, 218]);
+  assert.deepEqual([landscape.media[0].width, landscape.media[0].height], [80, 143]);
+
+  const separateVideo = buildContentPresentation(article([{ kind: 'video', media_id: 'video-one' }]), [asset], { windowWidth: 390, windowHeight: 844 });
+  assert.equal(separateVideo.kind, 'video');
+  assert.equal(separateVideo.media[0].inlineArticle, undefined);
+});

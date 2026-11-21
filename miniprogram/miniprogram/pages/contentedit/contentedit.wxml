@@ -23,7 +23,21 @@
     <block wx:if="{{!preview}}">
      <view wx:if="{{presentation === 'article'}}" class="panel form-panel"><view class="editor-title-row"><input class="title-input" value="{{title}}" maxlength="80" data-field="title" bindinput="setField" placeholder="写一个清楚的标题" aria-label="内容标题" /><button wx:if="{{!layoutReadOnly && !serverReadOnly}}" class="text-action ai-action" bindtap="openAIWriting" data-target="title" disabled="{{busy || aiInlineStreaming}}">AI写标题</button></view><template is="editor-ai-suggestion" data="{{field: 'title', aiWritingTarget, aiInlineError, aiInlineNotice, aiSuggestion}}" /></view>
      <view wx:if="{{layoutReadOnly}}" class="notice">正文保留原排版，可修改标题和内容设置。</view>
-     <view wx:if="{{layoutReadOnly}}" class="panel article-layout-preview"><block wx:for="{{layoutBlocks}}" wx:key="key"><rich-text wx:if="{{item.kind === 'layout'}}" class="article-layout" nodes="{{item.html}}" selectable="{{true}}" /><view wx:else class="{{item.className}}" style="{{item.style}}"><video id="{{item.domId}}" src="{{item.url}}" style="width:100%;height:{{item.height}}px" controls object-fit="contain" /></view></block></view>
+     <view wx:if="{{layoutReadOnly}}" class="panel article-layout-preview">
+      <block wx:for="{{layoutBlocks}}" wx:key="key">
+       <block wx:if="{{item.kind === 'layout'}}">
+        <article-layout-part wx:if="{{item.regions}}" class="article-layout" part="{{item}}" />
+        <rich-text wx:else class="article-layout" nodes="{{item.html}}" selectable="{{true}}" />
+       </block>
+       <view wx:else class="{{item.className}} article-editor-video" style="{{item.style}}">
+        <article-video-player id="{{item.domId}}" asset="{{item}}" data-editor="{{true}}" data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" bindloadedmetadata="onContentVideoMetadata" binderror="mediaError" />
+        <view wx:if="{{presentationMediaErrors[item.errorKey]}}" class="presentation-media-error">
+         <text>{{presentationMediaErrors[item.errorKey]}}</text>
+         <button data-editor="{{true}}" data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" bindtap="retryArticlePlayback">重新加载</button>
+        </view>
+       </view>
+      </block>
+     </view>
 
      <block wx:if="{{!layoutReadOnly}}">
      <block wx:if="{{presentation === 'gallery'}}">
@@ -165,11 +179,15 @@
    </view>
    <view class="presentation-article">
     <block wx:for="{{view.blocks}}" wx:key="key">
-     <rich-text wx:if="{{item.kind === 'layout'}}" class="article-layout" nodes="{{item.html}}" selectable="{{true}}" />
+     <block wx:if="{{item.kind === 'layout'}}">
+      <article-layout-part wx:if="{{item.regions}}" class="article-layout" part="{{item}}" />
+      <rich-text wx:else class="article-layout" nodes="{{item.html}}" selectable="{{true}}" />
+     </block>
      <view wx:elif="{{item.kind === 'paragraph' || item.kind === 'heading' || item.kind === 'quote'}}" class="{{item.className}}" style="{{item.style}}" selectable="{{true}}">{{item.text}}</view>
      <view wx:elif="{{item.kind === 'list'}}" class="{{item.className}}" style="{{item.style}}"><view wx:for="{{item.items}}" wx:for-item="listItem" wx:for-index="listIndex" wx:key="listIndex" class="article-list-item"><text class="article-list-marker">{{item.ordered ? (listIndex + 1) + '.' : '•'}}</text><text selectable="{{true}}">{{listItem}}</text></view></view>
      <view wx:else class="{{item.className}} presentation-article-media" style="{{item.style}}">
       <image wx:if="{{item.kind === 'image'}}" class="presentation-article-image" aria-label="{{item.caption || item.title || view.title}}" style="width:{{item.width}}px;height:{{item.height}}px" src="{{item.url}}" mode="aspectFit" lazy-load="{{true}}" data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindtap="openImage" bindload="onContentVideoMetadata" binderror="mediaError" />
+      <article-video-player wx:elif="{{item.inlineArticle}}" id="{{item.domId}}" asset="{{item}}" data-media-id="{{item.media_id}}" data-player-key="{{item.playerKey}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindplay="videoState" bindpause="videoState" bindended="videoState" bindwaiting="videoState" binderror="videoState" bindloadedmetadata="onContentVideoMetadata" bindtimeupdate="videoProgress" bindratechange="videoRate" bindfullscreenchange="videoFullscreen" />
       <video wx:else id="{{item.domId}}" class="presentation-article-video" style="width:{{item.width}}px;height:{{item.height}}px" src="{{item.url}}" controls object-fit="contain" data-media-id="{{item.media_id}}" data-player-key="{{item.playerKey}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindplay="videoState" bindpause="videoState" bindended="videoState" bindwaiting="videoState" binderror="videoState" bindloadedmetadata="onContentVideoMetadata" bindtimeupdate="videoProgress" bindratechange="videoRate" bindfullscreenchange="videoFullscreen" />
       <text wx:if="{{item.caption}}" class="presentation-media-caption" selectable="{{true}}">{{item.caption}}</text>
       <view wx:if="{{mediaErrors[item.errorKey]}}" class="presentation-media-error"><text>{{mediaErrors[item.errorKey]}}</text><button data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" bindtap="retryMedia">重新加载</button></view>

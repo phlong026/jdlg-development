@@ -104,7 +104,7 @@ func newProjectNoteHandlerFixtureWithProfiles(t *testing.T, profiles projectNote
 		c.Next()
 	})
 	manage := root.Group("", func(c *gin.Context) { c.Set(projectNoteScopeKey, *scope); c.Next() })
-	registerSharedVideoPlaybackRoutes(router.Group("/api/v1"), svc, func(context.Context, int64, sharedVideoKind) error { return nil })
+	registerSharedVideoPlaybackRoutes(router.Group("/api/v1"), svc, func(context.Context, int64, sharedVideoKind) error { return nil }, nil)
 	registerProjectNoteHandlers(root, manage, svc, projectNoteHandlerDeps{
 		actor:    func(*gin.Context) int64 { return actor },
 		profiles: profiles,
