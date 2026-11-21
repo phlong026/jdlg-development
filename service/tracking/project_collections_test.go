@@ -572,3 +572,51 @@ func TestProjectCollectionDescriptionCountsCharacters(t *testing.T) {
 		t.Fatal("501汉字不得保存")
 	}
 }
+
+func TestProjectCollectionKeepsDocumentPrivateAcrossSaveAndPublish(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	owner := scope.Owners[0]
+	asset := Asset{ID: "collection-document-asset", Kind: "document", MIME: "application/pdf", URL: "/api/v1/miniprogram/tracking/media/collection-document-asset"}
+	if err := s.AddMedia(ctx, scope, asset, owner); err != nil {
+		t.Fatal(err)
+	}
+	document, err := s.SaveContent(ctx, scope, "", Draft{Title: "私有预算", Body: `{"schema":1,"media_id":"collection-document-asset"}`, BodyFormat: "document_v1", Owner: owner, Rights: "own", MediaIDs: []string{asset.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := collectionInput(owner, "collection-private-document", document)
+	saved, err := s.SaveProjectCollection(ctx, scope, "", input)
+	if err != nil || len(saved.Items) != 1 || saved.Items[0].ContentVersion != 0 || saved.Items[0].Type != "document" {
+		t.Fatalf("private document draft = %#v, %v", saved, err)
+	}
+	if _, err := s.PreviewProjectCollection(ctx, scope, saved.ID, saved.Revision); err == nil {
+		t.Fatal("document-only collection was eligible for public preview")
+	}
+	foreign := scope
+	foreign.Owners = []string{"owner-b"}
+	if _, err := s.SaveProjectCollection(ctx, foreign, "", collectionInput("owner-b", "collection-foreign-document", document)); err == nil {
+		t.Fatal("document from a different owner was accepted")
+	}
+	work := publishNativeReferenceContent(t, s, scope, "公开案例", "collection-private-document-work")
+	input = collectionInput(owner, "", document, work)
+	input.ExpectedRevision = saved.Revision
+	preferred := 1
+	input.CoverItemIndex = &preferred
+	saved, err = s.SaveProjectCollection(ctx, scope, saved.ID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.PreviewProjectCollection(ctx, scope, saved.ID, saved.Revision)
+	if err != nil || len(preview.Collection.Items) != 1 || preview.Collection.Items[0].ContentID != work.ID || preview.Collection.CoverItemIndex == nil || *preview.Collection.CoverItemIndex != 0 {
+		t.Fatalf("public preview exposed private item or lost cover position: %#v, %v", preview, err)
+	}
+	published, err := s.PublishProjectCollection(ctx, scope, saved.ID, saved.Revision, preview.PreviewToken, "collection-private-document-publish")
+	if err != nil || len(published.Items) != 1 || published.Items[0].ContentID != work.ID {
+		t.Fatalf("public manifest exposed the private item: %#v, %v", published, err)
+	}
+	current, err := s.ProjectCollection(ctx, scope, saved.ID)
+	if err != nil || len(current.Items) != 2 || current.Items[0].Title != "私有预算" {
+		t.Fatalf("management collection lost private membership: %#v, %v", current, err)
+	}
+}

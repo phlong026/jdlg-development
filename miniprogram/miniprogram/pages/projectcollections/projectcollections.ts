@@ -1,20 +1,24 @@
 // @ts-nocheck
 'use strict';
 const api = require('../../utils/project-collections-api');
+const { getContent } = require('../../utils/phase3-api');
 const { resolveProtectedMediaURL } = require('../../utils/protected-media');
 
 const initial = () => ({
   loading: false, loadingMore: false, busy: false, loginRequired: false, denied: false,
   error: '', notice: '', collections: [], nextCursor: '', editing: false,
   current: null, title: '', description: '', owners: [], ownerChoices: [], ownerIndex: 0,
-  candidates: [], candidateCursor: '', selectedItems: [], preview: null, dirty: false, coverItemIndex: null,
+  candidates: [], candidateCursor: '', selectedItems: [], pendingDocument: null, preview: null, dirty: false, coverItemIndex: null,
 });
 const sourceKey = item => String(item.content_id) + ':' + String(item.content_version);
 const formatLabel = item => ({ gallery: '图集笔记', video: '视频笔记', article: '文章', note: '项目笔记', document: '文件' }[item.presentation || item.type] || '内容');
 
 Page({
   data: initial(),
-  onLoad(options) { this.requestedID = String((options && options.id) || ''); },
+  onLoad(options) {
+    this.requestedID = String(options?.id || '');
+    this.requestedDocumentID = String(options?.add_document_id || '');
+  },
   onShow() {
     wx.hideShareMenu();
     this.visible = true;
@@ -29,7 +33,10 @@ Page({
   currentRequest(epoch) { return this.visible && epoch === this.epoch && this.account === String(wx.getStorageSync('token') || ''); },
   decorate(item) {
     const cover = item && item.cover ? api.mediaURL(item.cover.url) : '';
-    return Object.assign({}, item, { cover_url: cover, format_label: formatLabel(item), status_text: item.status === 'revoked' ? '已撤回' : item.version > 0 ? '已发布 V' + item.version : '草稿' });
+    return Object.assign({}, item, {
+      ...(item.type === 'document' ? { content_version: 0 } : {}),
+      cover_url: cover, format_label: formatLabel(item), status_text: item.status === 'revoked' ? '已撤回' : item.version > 0 ? '已发布 V' + item.version : '草稿',
+    });
   },
   async resolveCovers(items) {
     return Promise.all((items || []).map(async item => { const decorated = this.decorate(item); return decorated.cover_url ? Object.assign({}, decorated, { cover_url: await resolveProtectedMediaURL(decorated.cover_url) }) : decorated; }));
@@ -46,7 +53,18 @@ Page({
       const selectedOwner = this.data.current ? this.data.current.owner_id : selectedChoice && selectedChoice.owner_id;
       const collections = await this.resolveCovers(page.items);
       if (!this.currentRequest(epoch)) return;
-      this.setData({ owners, ownerChoices, ownerIndex: Math.max(0, ownerChoices.findIndex(item => item.owner_id === selectedOwner)), busy: false, collections, nextCursor: page.next_cursor || '', loading: false });
+      let pendingDocument = this.data.pendingDocument;
+      if (this.requestedDocumentID) {
+        const id = this.requestedDocumentID;
+        const document = await getContent(id);
+        if (!this.currentRequest(epoch)) return;
+        this.requestedDocumentID = '';
+        if (document.content_id !== id || document.type !== 'document' || document.status !== 'draft' || document.read_only || !owners.includes(document.owner_id)) {
+          throw new Error('该文档已不可访问');
+        }
+        pendingDocument = this.decorate({ content_id: id, title: document.title, owner_id: document.owner_id, type: 'document', available: true });
+      }
+      this.setData({ owners, ownerChoices, ownerIndex: Math.max(0, ownerChoices.findIndex(item => item.owner_id === selectedOwner)), busy: false, collections, nextCursor: page.next_cursor || '', loading: false, pendingDocument });
       this.loaded = true;
       if (this.requestedID) { const id = this.requestedID; this.requestedID = ''; await this.openEditorByID(id, epoch); }
     } catch (error) {
@@ -81,7 +99,10 @@ Page({
   async startCreate() {
     this.createKey = this.createKey || api.mutationKey('collection-create');
     this.publishKey = '';
-    this.setData({ editing: true, current: null, title: '', description: '', selectedItems: [], preview: null, error: '', notice: '', ownerIndex: 0, coverItemIndex: null, dirty: true });
+    const pending = this.data.pendingDocument;
+    const ownerIndex = pending ? this.data.ownerChoices.findIndex(item => item.owner_id === pending.owner_id) : 0;
+    if (ownerIndex < 0) { this.setData({ error: '该文档的内容归属已不可用' }); return; }
+    this.setData({ editing: true, current: null, title: '', description: '', selectedItems: pending ? [pending] : [], preview: null, error: '', notice: '', ownerIndex, coverItemIndex: null, dirty: true });
     await this.loadCandidates(false);
   },
   openEditor(event) { return this.openEditorByID(String(event.currentTarget.dataset.id || ''), this.epoch); },
@@ -96,8 +117,19 @@ Page({
       this.publishKey = '';
       const selectedItems = await this.resolveCovers(collection.items);
       if (!this.currentRequest(epoch)) return;
+      const pending = this.data.pendingDocument;
+      if (pending && (pending.owner_id !== collection.owner_id || collection.status === 'revoked')) {
+        this.setData({ busy: false, error: '请选择同一归属下可编辑的合集' });
+        return;
+      }
+      const added = !!pending && !selectedItems.some(item => sourceKey(item) === sourceKey(pending));
+      if (added) selectedItems.push(pending);
       const coverIndex = selectedItems.findIndex(item => collection.cover && collection.cover.media_id && item.cover && item.cover.media_id === collection.cover.media_id);
-      this.setData({ editing: true, current: collection, title: collection.title || '', description: collection.description || '', selectedItems, coverItemIndex: coverIndex >= 0 ? coverIndex : null, ownerIndex, busy: false, dirty: false });
+      this.setData({
+        editing: true, current: collection, title: collection.title || '', description: collection.description || '',
+        selectedItems, coverItemIndex: coverIndex >= 0 ? coverIndex : null, ownerIndex, busy: false,
+        dirty: added, notice: pending ? (added ? '保存草稿后文档将加入合集' : '此文档已在合集中') : '',
+      });
       await this.loadCandidates(false);
     } catch (error) { if (this.currentRequest(epoch)) this.setData({ busy: false, error: error.message || '合集不可访问' }); }
   },
@@ -112,7 +144,7 @@ Page({
   setTitle(event) { this.setData({ title: event.detail.value, dirty: true, preview: null }); },
   setDescription(event) { this.setData({ description: event.detail.value, dirty: true, preview: null }); },
   setOwner(event) {
-    if (this.data.current || this.data.busy) return;
+    if (this.data.current || this.data.pendingDocument || this.data.busy) return;
     const ownerIndex = Number(event.detail.value) || 0;
     if (ownerIndex === this.data.ownerIndex || !this.data.ownerChoices[ownerIndex]) return;
     this.setData({ ownerIndex, selectedItems: [], candidates: [], candidateCursor: '', coverItemIndex: null, dirty: true, preview: null });
@@ -216,11 +248,26 @@ Page({
       if (!this.currentRequest(epoch)) return null;
       changedDuringSave = changedDuringSave || JSON.stringify(this.draftInput()) !== JSON.stringify(input);
       this.createKey = '';
-      this.setData(Object.assign({ current: saved, busy: false, preview: null, notice: '已保存', dirty: changedDuringSave }, changedDuringSave ? {} : { title: saved.title, description: saved.description || '', selectedItems }));
+      const pending = this.data.pendingDocument;
+      const added = pending && input.items.some(item => item.content_id === pending.content_id && item.content_version === 0);
+      this.setData(Object.assign({
+        current: saved, busy: false, preview: null, notice: added ? '文档已加入合集' : '已保存',
+        dirty: changedDuringSave, pendingDocument: added ? null : pending,
+      }, changedDuringSave ? {} : { title: saved.title, description: saved.description || '', selectedItems }));
       return saved;
     } catch (error) { if (this.currentRequest(epoch)) this.setData({ busy: false, error: error.message || '保存失败' }); return null; }
   },
+  openDocument(event) {
+    const id = String(event.currentTarget.dataset.id || '');
+    if (this.data.selectedItems.some(item => item.type === 'document' && item.available && item.content_id === id)) {
+      wx.navigateTo({ url: '/pages/documentpreview/documentpreview?id=' + encodeURIComponent(id) });
+    }
+  },
   async previewCurrent() {
+    if (this.data.selectedItems.length && !this.data.selectedItems.some(item => Number(item.content_version) > 0)) {
+      this.setData({ error: '请先添加可公开发布的作品' });
+      return;
+    }
     let collection = this.data.current;
     if (!collection || this.data.dirty) collection = await this.saveDraft();
     if (!collection || this.data.busy || this.data.dirty) return;
@@ -250,7 +297,7 @@ Page({
       const published = await api.publishCollection(collection.collection_id, collection.revision, preview.preview_token, this.publishKey);
       if (!this.currentRequest(epoch)) return;
       this.publishKey = '';
-      const current = Object.assign({}, collection, published);
+      const current = Object.assign({}, collection, published, { items: collection.items, cover_item_index: collection.cover_item_index });
       this.setData({ current, preview: null, busy: false, notice: '已发布 V' + published.version });
       await this.refreshList(epoch);
     } catch (error) { if (this.currentRequest(epoch)) this.setData({ busy: false, error: error.message || '发布失败' }); }
