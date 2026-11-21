@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/png"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -178,6 +180,109 @@ func TestImportMediaIsPrivateValidatedAndRestartIdempotent(t *testing.T) {
 		t.Fatal("image masqueraded as video")
 	}
 }
+
+func TestDajialaArticleDraftPreservesImageAndVideoPlacement(t *testing.T) {
+	const articleURL = "https://mp.weixin.qq.com/s/dajiala-test"
+	const firstImage = "https://mmbiz.qpic.cn/mmbiz_png/first/0"
+	const secondImage = "https://mmbiz.qpic.cn/mmbiz_png/second/0"
+	const firstVideo = "https://mpvideo.qpic.cn/first.mp4?vid=wxv_11111111"
+	const secondVideo = "https://mpvideo.qpic.cn/second.mp4?vid=wxv_22222222"
+	const response = `{"code":0,"title":"多视频文章","url":"` + articleURL + `","content_multi_text":"<h2 style=\"text-align:center\">正文开头</h2><img data-src=\"` + firstImage + `\"><p>首段视频</p><iframe data-mpvid=\"wxv_11111111\"></iframe><p>两段之间</p><img data-src=\"` + secondImage + `\"><p>下一段视频</p><iframe data-mpvid=\"wxv_22222222\"></iframe><p>正文末尾</p>","video_urls":["` + secondVideo + `","` + firstVideo + `"]}`
+	resolver := contentimport.NewDajialaArticleResolver(contentimport.DajialaArticleConfig{APIKey: "test-only", HTTPClient: &http.Client{
+		Transport: identityTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(response))}, nil
+		}),
+	}})
+	ctx := context.Background()
+	doc, err := resolver.ResolveDocument(ctx, articleURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantURLs := []string{firstImage, firstVideo, secondImage, secondVideo}
+	if len(doc.Source.Media) != len(wantURLs) {
+		t.Fatalf("media count=%d, want %d", len(doc.Source.Media), len(wantURLs))
+	}
+	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONTENT_MEDIA_STORAGE", "filesystem")
+	t.Setenv("TRACKING_MEDIA_DIR", root)
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	router, svc := newWorkbenchHandlerFixture(t, &scope)
+	job := contentimport.Job{ID: "dajiala-fixture", Tenant: scope.Tenant, Actor: scope.Actor, Owner: "owner-a", Rights: "authorized", Platform: contentimport.WechatArticle}
+	var firstPNG, secondPNG bytes.Buffer
+	if err := png.Encode(&firstPNG, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(&secondPNG, image.NewRGBA(image.Rect(0, 0, 3, 2))); err != nil {
+		t.Fatal(err)
+	}
+	payloads := map[string][]byte{
+		firstImage: firstPNG.Bytes(), firstVideo: videoUploadMP4(640, 360),
+		secondImage: secondPNG.Bytes(), secondVideo: videoUploadMP4(720, 1280),
+	}
+	fetch := func(_ context.Context, platform contentimport.Platform, raw string, _ int64) (contentimport.MediaFile, error) {
+		data, ok := payloads[raw]
+		if platform != contentimport.WechatArticle || !ok {
+			return contentimport.MediaFile{}, errors.New("unexpected article media request")
+		}
+		path := filepath.Join(t.TempDir(), "media")
+		err := os.WriteFile(path, data, 0600)
+		return contentimport.MediaFile{Path: path, Size: int64(len(data))}, err
+	}
+	assets := make([]tracking.Asset, len(wantURLs))
+	for index, media := range doc.Source.Media {
+		if media.URL != wantURLs[index] {
+			t.Fatalf("media %d=%s, want %s", index, media.URL, wantURLs[index])
+		}
+		asset, err := saveImportedMediaFile(ctx, svc, scope, job, index, media, fetch)
+		if err != nil {
+			t.Fatalf("save media %d: %v", index, err)
+		}
+		data, err := os.ReadFile(filepath.Join(root, asset.ID))
+		if err != nil || !bytes.Equal(data, payloads[media.URL]) {
+			t.Fatalf("media %d does not match stored bytes: %v", index, err)
+		}
+		assets[index] = asset
+	}
+	draft, err := importDraft(job, doc, assets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := svc.SaveImportedDraft(ctx, scope, job.ID, draft, map[string]string{"source_id": doc.Source.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := callImport(router, "GET", "/workbench/contents/"+saved.ID, "")
+	var envelope struct {
+		Data tracking.Content `json:"data"`
+	}
+	if err := json.Unmarshal(read.Body.Bytes(), &envelope); err != nil || read.Code != http.StatusOK {
+		t.Fatalf("draft read: HTTP %d, error %v: %s", read.Code, err, read.Body.String())
+	}
+	if envelope.Data.Status != "draft" || envelope.Data.SourceURL != articleURL || len(envelope.Data.Media) != len(wantURLs) {
+		t.Fatalf("expected readable draft with four assets, got %+v", envelope.Data)
+	}
+	var body tracking.ArticleDocument
+	if err := json.Unmarshal([]byte(envelope.Data.Body), &body); err != nil {
+		t.Fatal(err)
+	}
+	layout := body.LayoutHTML
+	if !strings.Contains(layout, `style="text-align:center"`) || strings.Contains(layout, "remote-") {
+		t.Fatalf("expected preserved style and local asset references: %s", layout)
+	}
+	markers := []string{"正文开头", assets[0].ID, "首段视频", assets[1].ID, "两段之间", assets[2].ID, "下一段视频", assets[3].ID, "正文末尾"}
+	last := -1
+	for _, marker := range markers {
+		offset := strings.Index(layout, marker)
+		if offset <= last {
+			t.Fatalf("marker %q is missing or out of order: %s", marker, layout)
+		}
+		last = offset
+	}
+}
+
 func TestImportDraftReplacesEveryRemoteReference(t *testing.T) {
 	doc := contentimport.Document{Source: contentimport.Source{Title: "导入", SourceURL: "https://mp.weixin.qq.com/s/example", Media: []contentimport.RemoteMedia{{Kind: "image"}}}, Body: tracking.ArticleDocument{Schema: 1, Blocks: []tracking.ArticleBlock{{Kind: "image", MediaID: "remote-0000"}}}}
 	job := contentimport.Job{ID: "job-test", Owner: "one", Rights: "authorized"}

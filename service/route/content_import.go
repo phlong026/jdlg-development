@@ -159,6 +159,17 @@ func importCookieFile(path string) (string, error) {
 	return value, nil
 }
 
+func wechatArticleImportResolver(fetcher *contentimport.HTTPFetcher, capture *contentimport.CaptureWorker) (contentimport.DocumentResolver, bool) {
+	key := strings.TrimSpace(os.Getenv("DAJIALA_API_KEY"))
+	if key == "" {
+		return &contentimport.ArticleResolver{Fetcher: fetcher, VideoCapture: capture}, false
+	}
+	return contentimport.NewDajialaArticleResolver(contentimport.DajialaArticleConfig{
+		APIKey:     key,
+		VerifyCode: strings.TrimSpace(os.Getenv("DAJIALA_VERIFYCODE")),
+	}), true
+}
+
 func registerContentImports(parent context.Context, v1 *gin.RouterGroup, svc *tracking.Service, users *model.UserModel, codes *model.CodeSessionRedisModel, configs ...*config.Config) func() {
 	var appConfig *config.Config
 	if len(configs) > 0 {
@@ -189,7 +200,8 @@ func registerContentImports(parent context.Context, v1 *gin.RouterGroup, svc *tr
 		DialAddress:    os.Getenv("CONTENT_IMPORT_CAPTURE_DIAL_ADDRESS"),
 		Secret:         os.Getenv("CONTENT_IMPORT_CAPTURE_SECRET"),
 	})
-	resolvers := map[contentimport.Platform]contentimport.DocumentResolver{contentimport.WechatArticle: &contentimport.ArticleResolver{Fetcher: fetcher, VideoCapture: capture}}
+	articleResolver, dajialaConfigured := wechatArticleImportResolver(fetcher, capture)
+	resolvers := map[contentimport.Platform]contentimport.DocumentResolver{contentimport.WechatArticle: articleResolver}
 	appID, secret := os.Getenv("CONTENT_IMPORT_DOUYIDOU_APP_ID"), os.Getenv("CONTENT_IMPORT_DOUYIDOU_APP_SECRET")
 	var video contentimport.Resolver
 	if strings.TrimSpace(appID) != "" && strings.TrimSpace(secret) != "" {
@@ -216,7 +228,7 @@ func registerContentImports(parent context.Context, v1 *gin.RouterGroup, svc *tr
 				p.Reason = "该平台导入服务尚未开通"
 			}
 			if platform == contentimport.WechatArticle && p.Available {
-				p.EmbeddedVideo = capture.Available(ctx)
+				p.EmbeddedVideo = dajialaConfigured || capture.Available(ctx)
 				if !p.EmbeddedVideo {
 					p.Reason = "图文可导入；文内视频采集服务未就绪"
 				}

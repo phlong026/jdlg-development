@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"service/tracking"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -221,7 +222,7 @@ func (builder *articleBuilder) flow(node *html.Node, inherited tracking.ArticleS
 	case "img":
 		builder.flush()
 		if source := firstAttribute(node, "data-src", "src"); source != "" {
-			if cleaned := cleanArticleMediaURL(source); cleaned != "" {
+			if cleaned := cleanArticleImageURL(source); cleaned != "" {
 				// DOM image IDs are local to an article and may be repeated.
 				id := safeMediaSourceID("", cleaned)
 				builder.addMedia(RemoteMedia{ID: id, Kind: "image", URL: cleaned, Caption: normalizedText(firstAttribute(node, "alt"))})
@@ -385,7 +386,7 @@ func (builder *articleBuilder) writeLayoutNode(out *strings.Builder, node *html.
 	}
 	if tag == "img" {
 		source := firstAttribute(node, "data-src", "src")
-		cleaned := cleanArticleMediaURL(source)
+		cleaned := cleanArticleImageURL(source)
 		if cleaned == "" {
 			builder.warn("missing_image")
 			return nil
@@ -641,6 +642,19 @@ func videoIDFromURL(raw string) string {
 		return ""
 	}
 	return parsed.Query().Get("vid")
+}
+
+func cleanArticleImageURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if base, fragment, hasFragment := strings.Cut(raw, "#"); hasFragment {
+		if index, ok := strings.CutPrefix(fragment, "imgIndex="); ok {
+			if _, err := strconv.ParseUint(index, 10, 32); err == nil {
+				// WeChat uses this fragment for preview ordering, not the CDN request.
+				raw = base
+			}
+		}
+	}
+	return cleanArticleMediaURL(raw)
 }
 
 func cleanArticleMediaURL(raw string) string {

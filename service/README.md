@@ -311,6 +311,19 @@ result, err := strategy.Login(ctx, req)
 
 导入默认关闭，运行变量、独立迁移、平台适配范围及恢复规则见 [导入方案](../docs/phase3/content-import-plan-20261027.md)。主服务只使用服务端供应商配置和受保护的Cookie文件；公众号视频浏览器采集为独立进程，部署门禁见 [Capture Worker](contentcapture/README.md)。不要把配置已填、单元测试或临时媒体地址当作已导入/已发布/生产验收完成。
 
+### 公众号文章导入服务
+
+线上 Go 服务读取 `/www/wwwroot/jiadilingguang/api/.env.local`。在该文件原有条目中填写下列变量，保留 root 所有权和 0600 权限。进程环境中的同名变量优先。部署含该适配器的后端后，重启 Go 服务使配置生效。
+
+```dotenv
+DAJIALA_API_KEY=
+DAJIALA_VERIFYCODE=
+```
+
+- `DAJIALA_API_KEY` 非空时，公众号文章改用极致了的 [文章详情接口](https://s.apifox.cn/410674f9-f451-4b4f-957a-5f54f243bc83/402258301e0)。账户已设置 API 附加码时填写 `DAJIALA_VERIFYCODE`。真实密钥和附加码放在服务器私有配置中。
+- 每次解析请求调用一次接口，费用依供应商账户计费。沿用现有排版净化、私有媒体转存和草稿权限校验。公众号原生视频按正文中的 `wxv` 标识匹配接口返回的视频，逐个放回原位置。当前支持纯图文及公众号原生视频。正文中的视频号卡片暂不能导入，官方接口示例提供的明文代理链接无法与正文卡片安全对应。
+- 清空或移除 Go 服务中的 `DAJIALA_API_KEY` 并重启即可恢复直接读取公众号原文和独立视频采集流程。导入成功需以真实草稿正文、图片顺序和视频位置与原文对照为准。
+
 三期媒体可通过 `CONTENT_MEDIA_STORAGE=cos` 选用私有COS，Bucket/Region默认复用既有服务端COS配置，或用 `CONTENT_MEDIA_COS_BUCKET`、`CONTENT_MEDIA_COS_REGION` 显式指定；`CONTENT_MEDIA_COS_PREFIX` 默认 jd-content-private。图片/视频先校验并以私有ACL保存，再验证匿名读取被拒绝；客户端继续走原授权媒体接口，不得到COS公开直链。文件系统模式继续使用原本地文件；COS模式只读取私有COS，切换前应完成既有素材受检转存。支持JPEG、PNG、GIF、WebP和MP4；Range读取采用有界流，并发与来源限速独立于浏览事件写入。
 
 工作台文档使用腾讯云数据万象把 PDF、DOCX、PPTX 按需转成 JPEG。部署前须在对应 COS 桶开通计费的文档处理能力，服务端身份须能读原件、写私有缓存。采用 `CONTENT_MEDIA_STORAGE=cos` 时，原件继续保存在 `CONTENT_MEDIA_COS_PREFIX`，首次授权预览会把原件暂存到同一桶的 `${CONTENT_MEDIA_COS_PREFIX}/document-preview` 私有子目录；数据万象只需读取该子目录。原件在本地文件系统时，可显式设置 `CONTENT_DOCUMENT_PREVIEW_STAGE_LOCAL=true` 并配置同一组服务端 COS 参数，使用相同的暂存目录。该选项默认为 false。若要限制历史暂存及预览图保留时间，可为该子目录设置存储桶生命周期；过期后按需重建。配置完成前，用户仍可在预览失败提示下查看原文件。[接口及权限](../docs/api/workbench-document-preview.md)

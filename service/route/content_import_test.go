@@ -139,6 +139,25 @@ func TestImportCookieMustBeProtectedServerFile(t *testing.T) {
 		t.Fatal("relative cookie accepted")
 	}
 }
+func TestWechatArticleImportSelectsDajialaOnlyWithAPIKey(t *testing.T) {
+	fetcher := contentimport.NewHTTPFetcher()
+	capture := contentimport.NewCaptureWorker(contentimport.CaptureWorkerConfig{})
+	t.Setenv("DAJIALA_VERIFYCODE", "test-only-verifycode")
+	t.Setenv("DAJIALA_API_KEY", "  ")
+
+	fallback, configured := wechatArticleImportResolver(fetcher, capture)
+	legacy, ok := fallback.(*contentimport.ArticleResolver)
+	if !ok || configured || legacy.Fetcher != fetcher || legacy.VideoCapture != capture {
+		t.Fatalf("missing API key should preserve the existing article resolver, got %T configured=%v", fallback, configured)
+	}
+
+	t.Setenv("DAJIALA_API_KEY", "  test-only-api-key  ")
+	resolver, configured := wechatArticleImportResolver(fetcher, capture)
+	if _, ok := resolver.(*contentimport.DajialaArticleResolver); !ok || !configured {
+		t.Fatalf("configured API key should select the Dajiala resolver, got %T configured=%v", resolver, configured)
+	}
+}
+
 func TestImportRoutesRequireSignedMiniAccount(t *testing.T) {
 	t.Setenv("CONTENT_IMPORT_ENABLED", "false")
 	gin.SetMode(gin.TestMode)
