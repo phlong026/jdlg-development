@@ -787,7 +787,7 @@ test('a late gallery sort cannot reorder another account, draft or unloaded page
 
 test('adding or replacing a video uses one guarded chooser for phone or media library', () => {
   const editorWxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
-  assert.match(editorWxml, /class="video-compact-empty"[^>]*bindtap="chooseVideoSource"/);
+  assert.match(editorWxml, /class="video-compact-empty"[^>]*bindtap="chooseVideoSource"[^>]*aria-label="添加视频"[^>]*>\s*<text class="video-empty-plus">\+<\/text>\s*<\/button>/);
   assert.doesNotMatch(editorWxml, /class="video-empty-actions"/);
 
   const { page, actionSheets } = loadEditor();

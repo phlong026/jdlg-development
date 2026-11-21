@@ -66,8 +66,8 @@
          </block>
         </view>
        </view>
-       <button wx:else class="video-compact-empty" bindtap="chooseVideoSource" disabled="{{busy}}">
-        <text class="video-empty-plus">+</text><text>{{busy ? '正在上传' : '添加视频'}}</text>
+       <button wx:else class="video-compact-empty" bindtap="chooseVideoSource" disabled="{{busy}}" aria-label="添加视频">
+        <text class="video-empty-plus">+</text>
        </button>
        <view wx:if="{{videoUploadMessage}}" class="video-upload-status" role="status"><text>{{videoUploadMessage}}</text><view class="video-progress"><view style="width:{{videoUploadProgress}}%" /></view></view>
       </view>
