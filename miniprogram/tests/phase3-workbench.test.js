@@ -560,8 +560,11 @@ test('video editor puts text first and keeps media and optional actions compact'
   assert.ok(wxml.indexOf('class="editor-copy-group video-copy-group"') < wxml.indexOf('class="video-media-card"'));
   assert.match(style, /\.video-thumbnail\s*\{[^}]*width:\s*148rpx[^}]*height:\s*148rpx/);
   assert.match(wxml, /bindtap="chooseVideoSource"[^>]*>更换视频</);
-  assert.match(wxml, /bindtap="openCoverPicker"/);
-  assert.match(wxml, /videoOptionsPanel/);
+  const thumbnail = wxml.slice(wxml.indexOf('class="video-thumbnail-frame"'), wxml.indexOf('class="video-media-details"'));
+  assert.match(thumbnail, /bindtap="openEditorVideo"[\s\S]*<\/button>\s*<button class="video-cover-action"[^>]*bindtap="openCoverPicker"[^>]*>封面<\/button>/);
+  const videoDetails = wxml.slice(wxml.indexOf('class="video-media-details"'), wxml.indexOf('class="video-compact-empty"'));
+  assert.doesNotMatch(videoDetails, /bindtap="openCoverPicker"/);
+  assert.match(wxml, /class="video-options-row"[\s\S]*wx:if="\{\{presentation === 'video' && videoOptionsPanel\}\}"/);
   assert.match(wxml, /class="video-thumbnail"[\s\S]*item.media_id === cover_media_id/);
   assert.doesNotMatch(wxml, /class="video-cover-button"/);
   assert.match(wxml, /data-field="shareCopy" bindtap="copyVideoField"/);

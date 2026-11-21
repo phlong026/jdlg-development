@@ -50,16 +50,16 @@
       </view>
       <view class="video-media-card">
        <view wx:if="{{videoBlocks.length}}" class="video-media-summary">
-        <button class="video-thumbnail" data-media-id="{{videoBlocks[0].media_id}}" bindtap="openEditorVideo" aria-label="播放视频">
-         <image wx:if="{{videoBlocks[0].asset.poster_path}}" src="{{videoBlocks[0].asset.poster_path}}" mode="aspectFill" />
-         <block wx:for="{{media}}" wx:key="media_id"><image wx:if="{{item.media_id === cover_media_id && item.local_path}}" src="{{item.local_path}}" mode="aspectFill" /></block>
-         <view class="video-play-icon"><mini-icon name="play-circle" size="48rpx" color="#ffffff" /></view>
-        </button>
+        <view class="video-thumbnail-frame">
+         <button class="video-thumbnail" data-media-id="{{videoBlocks[0].media_id}}" bindtap="openEditorVideo" aria-label="播放视频">
+          <image wx:if="{{videoBlocks[0].asset.poster_path}}" src="{{videoBlocks[0].asset.poster_path}}" mode="aspectFill" />
+          <block wx:for="{{media}}" wx:key="media_id"><image wx:if="{{item.media_id === cover_media_id && item.local_path}}" src="{{item.local_path}}" mode="aspectFill" /></block>
+          <view class="video-play-icon"><mini-icon name="play-circle" size="48rpx" color="#ffffff" /></view>
+         </button>
+         <button class="video-cover-action" bindtap="openCoverPicker" disabled="{{busy}}" aria-label="{{cover_media_id ? '更换封面' : '设置封面'}}">封面</button>
+        </view>
         <view class="video-media-details">
-         <view class="video-media-actions">
-          <button class="text-action" bindtap="chooseVideoSource" disabled="{{busy}}">更换视频</button>
-          <button class="text-action" bindtap="openCoverPicker" disabled="{{busy}}">{{cover_media_id ? '更换封面' : '设置封面'}}</button>
-         </view>
+         <button class="text-action" bindtap="chooseVideoSource" disabled="{{busy}}">更换视频</button>
          <block wx:if="{{!videoBlocks[0].asset.local_path}}">
           <text wx:if="{{!videoBlocks[0].asset.preview_error}}" class="video-loading" role="status">正在加载视频…</text>
           <button class="text-action" data-media-id="{{videoBlocks[0].media_id}}" bindtap="previewMedia" disabled="{{busy}}">重新加载</button>
