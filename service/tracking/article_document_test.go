@@ -266,3 +266,26 @@ func TestArticleDocumentLayoutMediaMustBeAuthorizedAndTyped(t *testing.T) {
 		})
 	}
 }
+
+func TestArticleLayoutKeepsAuthorizedBackgroundReferences(t *testing.T) {
+	const input = `<section data-background-media-id="remote-0013" style="background-image:url(https://unknown.test/image);background-size:146.503% !important;background-position:40.1407% 9.69496% !important;background-repeat:no-repeat"><span data-background-media-id="remote-0020">正文叠字</span></section>`
+	const want = `<section data-background-media-id="remote-0013" style="background-size:146.503%;background-position:40.1407% 9.69496%;background-repeat:no-repeat"><span>正文叠字</span></section>`
+	layout, err := NormalizeArticleLayoutHTML(input)
+	if err != nil || layout != want {
+		t.Fatalf("background layout: %q, %v", layout, err)
+	}
+	refs, err := ArticleLayoutMediaReferences(layout)
+	if err != nil || len(refs) != 1 || refs["remote-0013"] != "image" {
+		t.Fatalf("background refs: %v, %v", refs, err)
+	}
+	replaced, err := RewriteArticleLayoutMediaIDs(layout, map[string]string{"remote-0013": "stored-background"})
+	if err != nil || replaced != strings.ReplaceAll(want, "remote-0013", "stored-background") {
+		t.Fatalf("rewritten layout: %q, %v", replaced, err)
+	}
+	if _, err := RewriteArticleLayoutMediaIDs(layout, nil); err == nil {
+		t.Fatal("expected an error for an unresolved background reference")
+	}
+	if _, err := ArticleLayoutMediaReferences(layout + `<jd-video data-media-id="remote-0013"></jd-video>`); err == nil {
+		t.Fatal("expected a type conflict for an image and video sharing the same ID")
+	}
+}

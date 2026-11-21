@@ -1,6 +1,7 @@
 package contentimport
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"html"
@@ -72,18 +73,30 @@ func (resolver *DajialaArticleResolver) ResolveDocument(ctx context.Context, art
 		`<meta name="account_name" content="` + html.EscapeString(article.Account) + `">` +
 		`<meta name="user_name" content="` + html.EscapeString(article.AccountID) + `">` +
 		`<div id="js_content">` + article.BodyHTML + `</div>`
-	doc, err := ParseArticleHTML(articleURL, page)
+	doc, err := parseArticleHTML(articleURL, page, true)
 	if err != nil {
 		return Document{}, err
 	}
-	// Only embeds actually present in the body determine what must be imported.
-	// The provider's sph_urls list can contain unrelated entries.
 	if len(doc.Warnings) > 0 {
 		return Document{}, fail("unsupported_embed")
 	}
 
 	if err := article.fillMedia(&doc); err != nil {
 		return Document{}, err
+	}
+	for index := range doc.Source.Media {
+		media := &doc.Source.Media[index]
+		if media.embeddedChannelExportID == "" {
+			continue
+		}
+		objectID, downloadURL, err := resolver.resolveEmbeddedChannel(ctx, media.embeddedChannelExportID)
+		if err != nil {
+			return Document{}, err
+		}
+		media.ID = "channels-" + objectID
+		media.URL = downloadURL
+		media.DownloadPlatform = Channels
+		media.embeddedChannelExportID = ""
 	}
 	return doc, validateDocument(doc)
 }
@@ -96,6 +109,9 @@ func (article dajialaArticleResponse) fillMedia(doc *Document) error {
 		media := &doc.Source.Media[index]
 		if media.Kind == "image" {
 			seenImages[dajialaImagePath(media.URL)] = true
+			continue
+		}
+		if media.embeddedChannelExportID != "" {
 			continue
 		}
 		if wxvIDPattern.MatchString(media.ID) {
@@ -139,33 +155,10 @@ func (resolver *DajialaArticleResolver) fetch(ctx context.Context, articleURL st
 	if resolver.verifyCode != "" {
 		query.Set("verifycode", resolver.verifyCode)
 	}
-	// The provider documents credentials in the query. Use only its fixed TLS
-	// endpoint, disable redirects, and never return transport errors with URLs.
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, dajialaArticleEndpoint+"?"+query.Encode(), nil)
-	if err != nil {
-		return article, fail("provider_request")
+	if err := resolver.request(ctx, dajialaArticleEndpoint, query, nil, &article); err != nil {
+		return article, err
 	}
-	request.Header.Set("Accept", "application/json")
-	response, err := resolver.client.Do(request)
-	if err != nil {
-		return article, uncertainResult()
-	}
-	defer response.Body.Close()
-	switch {
-	case response.StatusCode >= http.StatusInternalServerError:
-		return article, uncertainResult()
-	case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
-		return article, fail("provider_not_configured")
-	case response.StatusCode == http.StatusTooManyRequests:
-		return article, fail("rate_limited")
-	case response.StatusCode != http.StatusOK:
-		return article, fail("provider_failed")
-	}
-
-	// Allow for JSON escaping and metadata in addition to the bounded HTML.
-	const maxResponse = 2 * maxArticleHTMLBytes
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
-	if err != nil || len(body) > maxResponse || json.Unmarshal(body, &article) != nil || article.Code == nil {
+	if article.Code == nil {
 		return article, uncertainResult()
 	}
 	switch *article.Code {
@@ -176,6 +169,52 @@ func (resolver *DajialaArticleResolver) fetch(ctx context.Context, articleURL st
 	default:
 		return article, fail("parse_failed")
 	}
+}
+
+func (resolver *DajialaArticleResolver) request(ctx context.Context, endpoint string, query url.Values, payload any, result any) error {
+	var body io.Reader
+	if payload != nil {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return fail("provider_request")
+		}
+		body = bytes.NewReader(encoded)
+	}
+	if len(query) != 0 {
+		endpoint += "?" + query.Encode()
+	}
+	// Only fixed provider TLS endpoints are used. The client disallows redirects,
+	// and transport errors must never expose request URLs with credentials.
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body)
+	if err != nil {
+		return fail("provider_request")
+	}
+	request.Header.Set("Accept", "application/json")
+	if payload != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	response, err := resolver.client.Do(request)
+	if err != nil {
+		return uncertainResult()
+	}
+	defer response.Body.Close()
+	switch {
+	case response.StatusCode >= http.StatusInternalServerError:
+		return uncertainResult()
+	case response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden:
+		return fail("provider_not_configured")
+	case response.StatusCode == http.StatusTooManyRequests:
+		return fail("rate_limited")
+	case response.StatusCode != http.StatusOK:
+		return fail("provider_failed")
+	}
+
+	const maxResponse = 2 * maxArticleHTMLBytes
+	bodyBytes, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
+	if err != nil || len(bodyBytes) > maxResponse || json.Unmarshal(bodyBytes, result) != nil {
+		return uncertainResult()
+	}
+	return nil
 }
 
 func sameDajialaArticle(requested, returned string) bool {

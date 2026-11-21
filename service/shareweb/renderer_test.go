@@ -140,3 +140,18 @@ func TestShareWebRendererRejectsMissingLayoutMedia(t *testing.T) {
 		t.Fatal("rendered layout with missing media")
 	}
 }
+
+func TestShareWebBindsBackgroundToAuthorizedImage(t *testing.T) {
+	const layout = `<section data-background-media-id="layout-background" style="background-repeat:no-repeat"><p>保留叠字</p></section>`
+	media := map[string]tracking.Asset{"layout-background": {ID: "layout-background", Kind: "image"}}
+	rendered, err := renderArticleLayout(layout, media, func(id string) string { return "/share/" + id })
+	const expected = `<section style="background-repeat:no-repeat;background-image:url(&#34;/share/layout-background&#34;)"><p>保留叠字</p></section>`
+	if err != nil || rendered != expected {
+		t.Fatalf("background render: %q, %v", rendered, err)
+	}
+	for _, unsafe := range []string{`//other.test/logo`, `http://other.test/logo`, `https://foo.test/")onload="bad`, `https://user@example.com/image`} {
+		if _, err := renderArticleLayout(layout, media, func(string) string { return unsafe }); err == nil {
+			t.Fatalf("accepted invalid background URL: %q", unsafe)
+		}
+	}
+}

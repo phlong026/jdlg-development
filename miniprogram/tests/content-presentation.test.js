@@ -201,3 +201,14 @@ test('shared presentation template keeps swiper, native video controls, tracking
  assert.equal(build('完整文案', '完整文案').bodyText, '完整文案');
  assert.equal(build('完整文案', '补充说明').bodyText, '完整文案\n\n补充说明');
  });
+
+test('article view keeps images referenced exclusively as backgrounds', () => {
+  const content = { ...article([]), body: JSON.stringify({
+    schema: 1, layout_html: '<section data-background-media-id="background-image"><p>叠字</p></section>',
+    blocks: [{ kind: 'paragraph', text: '正文' }]
+  }) };
+  const view = buildContentPresentation(content, [image('background-image'), image('unused-image')], { windowWidth: 390 });
+  assert.equal(view.kind, 'article');
+  assert.match(view.blocks[0].html, /background-image:url.*example\.test\/background-image\.jpg.*叠字/);
+  assert.doesNotMatch(view.blocks[0].html, /unused-image/);
+});

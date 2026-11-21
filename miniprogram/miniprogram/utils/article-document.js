@@ -1,13 +1,14 @@
 'use strict';
 const LAYOUT_TAG=/^<\/?(?:section|div|p|span|strong|b|em|i|u|s|br|h[1-6]|blockquote|ul|ol|li|figure|figcaption|table|thead|tbody|tfoot|tr|td|th|hr|code|pre)(?: (?:style="[^"]*"|colspan="\d+"|rowspan="\d+"))*?>$/;
+const LAYOUT_BACKGROUND=/<(section|div) data-background-media-id="([A-Za-z0-9_-]{8,128})"(?: style="([^"]*)")?>/;
 const LAYOUT_IMAGE=/^<img data-media-id="([A-Za-z0-9_-]{8,128})"(?: alt="[^"]*")?(?: style="[^"]*")?>$/;
 const LAYOUT_VIDEO_TAG=/^(?:<jd-video data-media-id="[A-Za-z0-9_-]{8,128}"(?: style="[^"]*")?>|<\/jd-video>)$/;
-function safeLayout(layout){if(/(?:\b(?:src|href|on[a-z]+)=|<\/?(?:script|style|iframe|object|embed|svg|audio|link|meta)\b|url\s*\(|expression\s*\(|@import|\\|(?:position|z-index|transform|filter|visibility|opacity|content|behavior)\s*:)/i.test(layout))throw new Error('原排版正文含不安全内容');const tokens=layout.match(/<[^>]*>/g)||[];for(const token of tokens){if(!LAYOUT_TAG.test(token)&&!LAYOUT_IMAGE.test(token)&&!LAYOUT_VIDEO_TAG.test(token))throw new Error('原排版正文布局无效');}}
+function safeLayout(layout){if(/(?:\b(?:src|href|on[a-z]+)=|<\/?(?:script|style|iframe|object|embed|svg|audio|link|meta)\b|url\s*\(|expression\s*\(|@import|\\|(?:^|[^a-z0-9_-])(?:position|z-index|transform|filter|visibility|opacity|content|behavior)\s*:)/i.test(layout))throw new Error('原排版正文含不安全内容');const tokens=layout.match(/<[^>]*>/g)||[];for(const token of tokens){if(!LAYOUT_TAG.test(token)&&!LAYOUT_IMAGE.test(token)&&!LAYOUT_VIDEO_TAG.test(token)&&LAYOUT_BACKGROUND.exec(token)?.[0]!==token)throw new Error('原排版正文布局无效');}}
 function escapeAttribute(value){return String(value).replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 const VOID_LAYOUT_TAGS=new Set(['br','hr','img']);
 function layoutTagName(token){const match=/^<\/?([a-z0-9-]+)/.exec(token);return match&&match[1];}
 function layoutStyle(token){const match=/\sstyle="([^"]*)"/.exec(token);return match?match[1]:'';}
-function meaningfulLayout(html){return /<img\b/.test(html)||html.replace(/<[^>]*>/g,'').trim()!=='';}
+function meaningfulLayout(html){return /<img\b|data-background-media-id=/.test(html)||html.replace(/<[^>]*>/g,'').trim()!=='';}
 function balancedLayoutParts(layout){
  const tokens=layout.match(/<[^>]*>|[^<]+/g)||[],parts=[];let html='',videoOpen=false;
  const stack=[];
@@ -22,6 +23,21 @@ function balancedLayoutParts(layout){
  }
  if(videoOpen||stack.length)throw new Error('原排版正文布局无效');pushHTML(html);return parts;
 }
+function withArticleBackgrounds(layout,assets){
+ return layout.replace(new RegExp(LAYOUT_BACKGROUND.source,'g'),(_,tag,id,style='')=>{
+  const asset=assets.get(id);
+  if(asset&&asset.kind!=='image')throw new Error('原排版正文媒体类型无效');
+  const local=String(asset&&asset.local_path||'');
+  const url=String(local||asset&&asset.url||'');
+  const allowed=local ? /^(?:wxfile:\/\/[^/]|http:\/\/tmp\/|\/(?!\/))/.test(url)
+   : /^https:\/\/[a-z0-9]+(?:[.-][a-z0-9]+)*(?::[0-9]+)?(?:[/?#]|$)/i.test(url);
+  if(allowed&&!/[\u0000-\u0020\u007f"'\\<>()]/.test(url)){
+   const src=escapeAttribute(url);
+   style+=(style?';':'')+'background-image:url(&quot;'+src+'&quot;)';
+  }
+  return '<'+tag+(style?' style="'+style+'"':'')+'>';
+ });
+}
 function layoutBlocks(document,assets,width,prefix){
  const layout=String(document.layout_html||'');safeLayout(layout);
  // T5.3：媒体下载失败只降级为占位，不让整篇原排版分享失败。
@@ -29,7 +45,7 @@ function layoutBlocks(document,assets,width,prefix){
  const missingImage='<span class="article-media-missing">素材加载失败，可重试</span>';
  const missingVideo='<span class="article-media-missing">视频加载失败，可重试</span>';
  const withImages=layout.replace(/<img data-media-id="([A-Za-z0-9_-]{8,128})"((?: alt="[^"]*")?(?: style="[^"]*")?)>/g,(_,id,attrs)=>{const asset=assets.get(id);if(!asset)return missingImage;if(asset.kind!=='image')throw new Error('原排版正文媒体类型无效');const url=usableUrl(asset);if(!url)return missingImage;return '<img src="'+escapeAttribute(url)+'"'+attrs+'>';});
- return balancedLayoutParts(withImages).map((part,index)=>{if(part.kind==='layout')return {...part,key:prefix+'-'+index};const asset=assets.get(part.media_id);if(!asset)return {kind:'layout',html:missingVideo,key:prefix+'-'+index};if(asset.kind!=='video')throw new Error('原排版正文媒体类型无效');const url=usableUrl(asset);if(!url)return {kind:'layout',html:missingVideo,key:prefix+'-'+index};return {...asset,url,kind:'video',key:prefix+'-'+index,domId:prefix+'-media-'+index,playerKey:prefix+'-player-'+index,errorKey:prefix+'Media'+index,height:Math.max(120,Math.round(width*(asset.height||9)/(asset.width||16))),style:part.style,className:part.className};});
+ return balancedLayoutParts(withImages).map((part,index)=>{if(part.kind==='layout')return {...part,html:withArticleBackgrounds(part.html,assets),key:prefix+'-'+index};const asset=assets.get(part.media_id);if(!asset)return {kind:'layout',html:missingVideo,key:prefix+'-'+index};if(asset.kind!=='video')throw new Error('原排版正文媒体类型无效');const url=usableUrl(asset);if(!url)return {kind:'layout',html:missingVideo,key:prefix+'-'+index};return {...asset,url,kind:'video',key:prefix+'-'+index,domId:prefix+'-media-'+index,playerKey:prefix+'-player-'+index,errorKey:prefix+'Media'+index,height:Math.max(120,Math.round(width*(asset.height||9)/(asset.width||16))),style:part.style,className:part.className};});
 }
 function renderArticleDocument(body,media,width,prefix='article-layout'){
  const document=JSON.parse(body);

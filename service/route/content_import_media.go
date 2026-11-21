@@ -53,6 +53,14 @@ func saveImportedMediaFile(ctx context.Context, svc *tracking.Service, scope tra
 	if scope.Actor != job.Actor || scope.Tenant != job.Tenant || !scope.Manage || !scope.Allows(job.Owner) || !contentMediaConfigured(svc) {
 		return out, tracking.ErrUnavailable
 	}
+	platform := job.Platform
+	if source.DownloadPlatform != "" {
+		if job.Platform != contentimport.WechatArticle || source.Kind != "video" ||
+			source.DownloadPlatform != contentimport.Channels || !strings.HasPrefix(source.ID, "channels-") {
+			return tracking.Asset{}, &contentimport.ResolveError{Code: "invalid_media"}
+		}
+		platform = source.DownloadPlatform
+	}
 	scope.Owners = []string{job.Owner}
 	id, err := importedMediaID(job, index, source)
 	if err != nil {
@@ -67,7 +75,7 @@ func saveImportedMediaFile(ctx context.Context, svc *tracking.Service, scope tra
 	return persistImportedMediaFile(ctx, svc, scope, persistImportedMediaFileInput{
 		ID: id, Kind: source.Kind, URL: source.URL, Caption: source.Caption,
 		DefaultTitle: "链接导入素材", Max: max, Fetch: fetch,
-		PlatformForFetch: job.Platform, Origin: "import:" + string(job.Platform), Owner: job.Owner,
+		PlatformForFetch: platform, Origin: "import:" + string(job.Platform), Owner: job.Owner,
 	})
 }
 

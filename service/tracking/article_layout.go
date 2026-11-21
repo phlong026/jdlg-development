@@ -15,10 +15,11 @@ import (
 const maxArticleLayoutBytes = 80000
 
 var (
-	layoutLengthPattern = regexp.MustCompile(`^(?:0|[0-9]{1,3}(?:\.[0-9]{1,2})?(?:px|em|rem|%))$`)
-	layoutHexColor      = regexp.MustCompile(`^#[0-9a-f]{3,8}$`)
-	layoutRGBColor      = regexp.MustCompile(`^rgba?\([0-9]{1,3},[0-9]{1,3},[0-9]{1,3}(?:,(?:0|1|0?\.[0-9]{1,2}))?\)$`)
-	layoutBorderPattern = regexp.MustCompile(`^([0-9]{1,2}px) (solid|dashed|dotted) (.+)$`)
+	layoutLengthPattern    = regexp.MustCompile(`^(?:0|[0-9]{1,3}(?:\.[0-9]{1,2})?(?:px|em|rem|%))$`)
+	layoutBackgroundLength = regexp.MustCompile(`^(?:0|[0-9]{1,3}(?:\.[0-9]{1,5})?(?:px|%))$`)
+	layoutHexColor         = regexp.MustCompile(`^#[0-9a-f]{3,8}$`)
+	layoutRGBColor         = regexp.MustCompile(`^rgba?\([0-9]{1,3},[0-9]{1,3},[0-9]{1,3}(?:,(?:0|1|0?\.[0-9]{1,2}))?\)$`)
+	layoutBorderPattern    = regexp.MustCompile(`^([0-9]{1,2}px) (solid|dashed|dotted) (.+)$`)
 )
 
 var articleLayoutTags = map[string]bool{
@@ -125,8 +126,8 @@ func normalizedLayoutAttributes(tag string, attrs []nethtml.Attribute) ([]nethtm
 					values[key] = strconv.Itoa(number)
 				}
 			}
-		case "data-media-id":
-			if tag == "img" || tag == "jd-video" {
+		case "data-media-id", "data-background-media-id":
+			if articleLayoutMediaKind(tag, key) != "" {
 				values[key] = strings.TrimSpace(attr.Val)
 			}
 		}
@@ -136,12 +137,15 @@ func normalizedLayoutAttributes(tag string, attrs []nethtml.Attribute) ([]nethtm
 			return nil, errors.New("invalid article layout media")
 		}
 	}
+	if id, present := values["data-background-media-id"]; present && !validID(id) {
+		return nil, errors.New("invalid article layout background media")
+	}
 	keys := make([]string, 0, len(values))
 	for key := range values {
 		keys = append(keys, key)
 	}
 	sort.Slice(keys, func(i, j int) bool {
-		order := map[string]int{"data-media-id": 0, "alt": 1, "colspan": 2, "rowspan": 3, "style": 4}
+		order := map[string]int{"data-media-id": 0, "data-background-media-id": 0, "alt": 1, "colspan": 2, "rowspan": 3, "style": 4}
 		return order[keys[i]] < order[keys[j]]
 	})
 	out := make([]nethtml.Attribute, 0, len(keys))
@@ -160,6 +164,9 @@ func normalizeArticleLayoutStyle(input string) string {
 		}
 		property := strings.ToLower(strings.TrimSpace(parts[0]))
 		value := strings.ToLower(strings.Join(strings.Fields(parts[1]), " "))
+		if property == "background-position" || property == "background-size" || property == "background-repeat" {
+			value = strings.TrimSpace(strings.TrimSuffix(value, "!important"))
+		}
 		if safeArticleCSSValue(property, value) {
 			allowed = append(allowed, property+":"+value)
 		}
@@ -174,6 +181,12 @@ func safeArticleCSSValue(property, value string) bool {
 	switch property {
 	case "text-align":
 		return value == "left" || value == "center" || value == "right" || value == "justify"
+	case "background-repeat":
+		return value == "no-repeat" || value == "repeat" || value == "repeat-x" || value == "repeat-y"
+	case "background-size":
+		return value == "cover" || value == "contain" || safeArticleBackgroundValues(value, "auto")
+	case "background-position":
+		return safeArticleBackgroundValues(value, "left", "right", "center", "top", "bottom")
 	case "color", "background-color":
 		return safeArticleColor(value)
 	case "font-size", "line-height", "letter-spacing", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left", "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "border-radius", "gap", "width", "max-width", "min-height":
@@ -204,6 +217,40 @@ func safeArticleCSSValue(property, value string) bool {
 	default:
 		return false
 	}
+}
+
+func safeArticleBackgroundValues(value string, keywords ...string) bool {
+	parts := strings.Fields(value)
+	if len(parts) < 1 || len(parts) > 2 {
+		return false
+	}
+	for _, part := range parts {
+		matched := layoutBackgroundLength.MatchString(part)
+		for _, keyword := range keywords {
+			matched = matched || part == keyword
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
+}
+
+func articleLayoutMediaKind(tag, attr string) string {
+	switch attr {
+	case "data-media-id":
+		switch tag {
+		case "img":
+			return "image"
+		case "jd-video":
+			return "video"
+		}
+	case "data-background-media-id":
+		if tag == "section" || tag == "div" {
+			return "image"
+		}
+	}
+	return ""
 }
 
 func safeArticleLengthList(value string, multiple bool) bool {
@@ -260,21 +307,17 @@ func ArticleLayoutMediaReferences(layout string) (map[string]string, error) {
 	}
 	var walk func(*nethtml.Node) error
 	walk = func(node *nethtml.Node) error {
-		if node.Type == nethtml.ElementNode && (node.Data == "img" || node.Data == "jd-video") {
-			kind := "image"
-			if node.Data == "jd-video" {
-				kind = "video"
-			}
-			id := ""
+		if node.Type == nethtml.ElementNode {
 			for _, attr := range node.Attr {
-				if attr.Key == "data-media-id" {
-					id = attr.Val
+				kind := articleLayoutMediaKind(node.Data, attr.Key)
+				if kind == "" {
+					continue
 				}
+				if old := refs[attr.Val]; old != "" && old != kind {
+					return errors.New("article layout media kind conflict")
+				}
+				refs[attr.Val] = kind
 			}
-			if old := refs[id]; old != "" && old != kind {
-				return errors.New("article layout media kind conflict")
-			}
-			refs[id] = kind
 		}
 		for child := node.FirstChild; child != nil; child = child.NextSibling {
 			if err := walk(child); err != nil {
@@ -304,9 +347,9 @@ func RewriteArticleLayoutMediaIDs(layout string, replacements map[string]string)
 	}
 	var rewrite func(*nethtml.Node) error
 	rewrite = func(node *nethtml.Node) error {
-		if node.Type == nethtml.ElementNode && (node.Data == "img" || node.Data == "jd-video") {
+		if node.Type == nethtml.ElementNode {
 			for index := range node.Attr {
-				if node.Attr[index].Key != "data-media-id" {
+				if articleLayoutMediaKind(node.Data, node.Attr[index].Key) == "" {
 					continue
 				}
 				next, ok := replacements[node.Attr[index].Val]

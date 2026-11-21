@@ -4,8 +4,10 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"html"
 	"html/template"
 	"io"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -18,6 +20,7 @@ var files embed.FS
 
 var codePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{16,256}$`)
 var classPattern = regexp.MustCompile(`^[a-z]+$`)
+var layoutBackgroundPattern = regexp.MustCompile(`<(section|div) data-background-media-id="([A-Za-z0-9_-]{8,128})"(?: style="([^"]*)")?>`)
 
 type Page struct {
 	Code         string
@@ -215,11 +218,42 @@ func renderArticleLayout(input string, media map[string]tracking.Asset, mediaURL
 			layout = strings.ReplaceAll(layout, `<jd-video data-media-id="`+id+`"`, `<video data-media-id="`+id+`" src="`+url+`" controls playsinline preload="metadata"`)
 		}
 	}
+	layout = layoutBackgroundPattern.ReplaceAllStringFunc(layout, func(tag string) string {
+		match := layoutBackgroundPattern.FindStringSubmatch(tag)
+		src := mediaURL(match[2])
+		if !validLayoutBackgroundURL(src) {
+			err = errors.New("article background media unavailable")
+			return ""
+		}
+		style := match[3]
+		if style != "" {
+			style += ";"
+		}
+		style += html.EscapeString(`background-image:url("` + src + `")`)
+		return "<" + match[1] + ` style="` + style + `">`
+	})
+	if err != nil {
+		return "", err
+	}
 	layout = strings.ReplaceAll(layout, "</jd-video>", "</video>")
-	if strings.Contains(layout, `<img data-media-id=`) || strings.Contains(layout, "jd-video") {
+	if strings.Contains(layout, `<img data-media-id=`) || strings.Contains(layout, "jd-video") || strings.Contains(layout, "data-background-media-id") {
 		return "", errors.New("article media unavailable")
 	}
 	return layout, nil
+}
+
+func validLayoutBackgroundURL(raw string) bool {
+	if strings.ContainsAny(raw, "\"'\\<>()\x00\t\r\n ") {
+		return false
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User != nil || parsed.Opaque != "" && parsed.Host == "" {
+		return false
+	}
+	if parsed.Scheme == "https" && parsed.Hostname() != "" {
+		return true
+	}
+	return parsed.Scheme == "" && parsed.Host == "" && strings.HasPrefix(raw, "/") && !strings.HasPrefix(raw, "//")
 }
 
 func styleClass(style tracking.ArticleStyle) string {

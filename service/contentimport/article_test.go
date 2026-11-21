@@ -345,3 +345,87 @@ func TestParseArticleHTMLRejectsAggregateDocumentLimits(t *testing.T) {
 		})
 	}
 }
+
+func TestParseArticleHTMLRecognizesChannelsCardsOnlyWhenEnabled(t *testing.T) {
+	const articleURL = "https://mp.weixin.qq.com/s/test-embedded"
+	exportID := "export/" + strings.Repeat("aB0_-", 19) + "Q"
+	for _, attrs := range []string{
+		`data-mediatype="1" data-isdisabled="0" data-nonceid="17712345678901234567"`,
+		`data-pluginname="视频号" data-nonceid="1234567890123456789"`,
+	} {
+		raw := `<meta property="og:title" content="文章"><div id="js_content"><p>视频前</p>
+			<mp-common-videosnap data-type="video" data-id="` + exportID + `" ` + attrs + `
+			data-url="https://findermp.video.qq.com/251/20304/stodownload?cover=ABC"></mp-common-videosnap><p>视频后</p></div>`
+		if _, err := ParseArticleHTML(articleURL, raw); resolveErrorCode(err) != "unsupported_video" {
+			t.Fatalf("standalone article parser unexpectedly handled a Channels card: %v", err)
+		}
+		doc, err := parseArticleHTML(articleURL, raw, true)
+		if err != nil || len(doc.Source.Media) != 1 {
+			t.Fatalf("could not recover the Channels card: %v", err)
+		}
+		video := doc.Source.Media[0]
+		if video.Kind != "video" || video.URL != "" || video.ID != "channels-"+stableURLHash(exportID) || video.DownloadPlatform != "" ||
+			video.embeddedChannelExportID != exportID {
+			t.Fatalf("unexpected video media metadata")
+		}
+		want := `<p>视频前</p><jd-video data-media-id="remote-0000"></jd-video><p>视频后</p>`
+		if strings.Join(strings.Fields(doc.Body.LayoutHTML), "") != strings.Join(strings.Fields(want), "") || len(doc.Body.Blocks) != 3 || doc.Body.Blocks[1].Kind != "video" || doc.Body.Blocks[1].MediaID != "remote-0000" {
+			t.Fatalf("video card did not stay between paragraphs: %q", doc.Body.LayoutHTML)
+		}
+	}
+}
+
+func TestParseArticleHTMLRejectsInvalidChannelsVideoReference(t *testing.T) {
+	for _, attrs := range []string{
+		`data-type="live" data-id="export/abcdefghijklmnopqrstuvwxyz123456" data-nonceid="12345678"`,
+		`data-type="video" data-id="export/abcdefghijklmnopqrstuvwxyz123456?forged" data-nonceid="12345678"`,
+		`data-type="video" data-id="export/abcdefghijklmnopqrstuvwxyz123456" data-nonceid="invalid"`,
+	} {
+		raw := `<div id="js_content"><p>正文</p><mp-common-videosnap ` + attrs + `></mp-common-videosnap></div>`
+		if _, err := parseArticleHTML("https://mp.weixin.qq.com/s/test", raw, true); resolveErrorCode(err) != "unsupported_video" {
+			t.Fatalf("malformed Channels card was accepted: %v", err)
+		}
+	}
+}
+
+func TestParseArticleHTMLKeepsDajialaBackgroundImageAndOverlayInPlace(t *testing.T) {
+	const inline = "https://mmbiz.qpic.cn/a/inline.jpg"
+	const background = "https://mmbiz.qpic.cn/a/background.jpg"
+	raw := `<meta property="og:title" content="文章"><div id="js_content"><p>图片前</p><img data-src="` + inline + `">
+		<section style="display: inline-block;background-image: url("` + background + `");box-sizing: border-box;background-position: 0% 41.1877% !important;background-size: 100% !important;"><p>图上标题</p></section><p>图片后</p></div>`
+	doc, err := parseArticleHTML("https://mp.weixin.qq.com/s/test", raw, true)
+	if err != nil || len(doc.Source.Media) != 2 || doc.Source.Media[0].URL != inline || doc.Source.Media[1].URL != background {
+		t.Fatalf("could not recover the article image order: %v", err)
+	}
+	mediaStart := strings.Index(doc.Body.LayoutHTML, `data-background-media-id="remote-0001"`)
+	overlayStart := strings.Index(doc.Body.LayoutHTML, "<p>图上标题</p>")
+	if mediaStart < 0 || strings.Index(doc.Body.LayoutHTML, `data-media-id="remote-0000"`) >= mediaStart ||
+		overlayStart < mediaStart || strings.Index(doc.Body.LayoutHTML, "<p>图片后</p>") < overlayStart ||
+		strings.Contains(doc.Body.LayoutHTML, "qpic.cn") {
+		t.Fatalf("article background or overlay moved: %q", doc.Body.LayoutHTML)
+	}
+	if len(doc.Body.Blocks) != 5 || doc.Body.Blocks[2].Kind != "image" || doc.Body.Blocks[2].MediaID != "remote-0001" {
+		t.Fatalf("fallback background image did not stay between paragraphs")
+	}
+}
+
+func TestDajialaArticleDocumentUsesDraftCharacterLimit(t *testing.T) {
+	const articleURL = "https://mp.weixin.qq.com/s/test-embedded"
+	paragraph := "<p>" + strings.Repeat("字", 1500) + "</p>"
+	raw := `<meta property="og:title" content="文章"><div id="js_content">` + strings.Repeat(paragraph, 12) + "</div>"
+	if _, err := ParseArticleHTML(articleURL, raw); resolveErrorCode(err) != "article_too_large" {
+		t.Fatalf("legacy article byte limit changed: %v", err)
+	}
+	doc, err := parseArticleHTML(articleURL, raw, true)
+	if err != nil || len(doc.Body.Blocks) != 12 {
+		t.Fatalf("Dajiala draft character limit did not preserve the article: %v", err)
+	}
+}
+
+func TestArticleBackgroundImageRejectsUnapprovedHosts(t *testing.T) {
+	raw := `<div id="js_content"><section style="background-image: url("https://mmbiz.qpic.cn.example.org/x.jpg");"><p>正文</p></section></div>`
+	doc, err := parseArticleHTML("https://mp.weixin.qq.com/s/test", raw, true)
+	if err != nil || len(doc.Source.Media) != 0 || strings.Contains(doc.Body.LayoutHTML, "example.org") || strings.Contains(doc.Body.LayoutHTML, "background-media-id") {
+		t.Fatalf("unapproved background image survived article cleanup: %v", err)
+	}
+}

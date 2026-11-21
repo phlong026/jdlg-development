@@ -101,3 +101,17 @@ test('reader delegates all presentation kinds to the shared template', () => {
 	assert.match(editor, /layoutMediaIDs/);
 	assert.match(editorView, /正文保留原排版/);
 });
+
+test('article renderer binds an authorized background image without moving overlaid text', () => {
+  const body = JSON.stringify({ schema: 1, layout_html: '<section data-background-media-id="asset-0001" style="background-size:cover;background-position:40.1407% 9.69496%"><p>正文叠字</p></section>', blocks: [{ kind: 'paragraph', text: '兼容正文' }] });
+  const asset = { media_id: 'asset-0001', kind: 'image', url: 'https://example.test/image?a=1&b=2' };
+  const render = media => renderArticleDocument(body, media, 280)[0].html;
+  assert.match(render([asset]), /background-image:url\(&quot;https:\/\/example\.test\/image\?a=1&amp;b=2&quot;\).*<p>正文叠字<\/p>/);
+  assert.match(render([{ ...asset, local_path: 'wxfile://tmp_background' }]), /wxfile:\/\/tmp_background/);
+  for (const url of ['http://example.test/image', 'https://example.test/image")bad', 'https://name@example.test/image']) {
+    assert.doesNotMatch(render([{ ...asset, url }]), /background-image/);
+  }
+  assert.doesNotMatch(render([]), /background-image|data-background-media-id/);
+  assert.throws(() => render([{ ...asset, kind: 'video' }]), /媒体类型/);
+  assert.throws(() => renderArticleDocument(body.replace('background-position:','position:'), [asset], 280), /不安全/);
+});

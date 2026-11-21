@@ -21,13 +21,15 @@ const (
 )
 
 type RemoteMedia struct {
-	ID         string `json:"source_id,omitempty"`
-	Kind       string `json:"kind"`
-	URL        string `json:"url"`
-	Caption    string `json:"caption,omitempty"`
-	Width      int    `json:"width,omitempty"`
-	Height     int    `json:"height,omitempty"`
-	DurationMS int64  `json:"duration_ms,omitempty"`
+	ID                      string   `json:"source_id,omitempty"`
+	Kind                    string   `json:"kind"`
+	URL                     string   `json:"url"`
+	Caption                 string   `json:"caption,omitempty"`
+	Width                   int      `json:"width,omitempty"`
+	Height                  int      `json:"height,omitempty"`
+	DurationMS              int64    `json:"duration_ms,omitempty"`
+	DownloadPlatform        Platform `json:"download_platform,omitempty"`
+	embeddedChannelExportID string
 }
 
 type Source struct {

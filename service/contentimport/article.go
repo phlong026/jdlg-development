@@ -1,6 +1,7 @@
 package contentimport
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
@@ -19,8 +21,10 @@ import (
 const maxArticleHTMLBytes = 8 << 20
 
 var (
-	wxvIDPattern         = regexp.MustCompile(`^wxv_[A-Za-z0-9_-]{8,120}$`)
-	mediaSourceIDPattern = regexp.MustCompile(`^[A-Za-z0-9:_-]{8,128}$`)
+	wxvIDPattern                  = regexp.MustCompile(`^wxv_[A-Za-z0-9_-]{8,120}$`)
+	mediaSourceIDPattern          = regexp.MustCompile(`^[A-Za-z0-9:_-]{8,128}$`)
+	channelsExportIDPattern       = regexp.MustCompile(`^export/[A-Za-z0-9_-]{20,160}$`)
+	articleBackgroundQuotePattern = regexp.MustCompile(`(?i)(background-image\s*:\s*url\(\s*)"((?:https://|//)[^"<>[:space:]]+)"(\s*\))`)
 )
 
 // PageFetcher owns network policy (DNS/IP validation, response limits and
@@ -88,11 +92,20 @@ func (resolver ArticleResolver) ResolveDocument(ctx context.Context, articleURL 
 }
 
 func ParseArticleHTML(articleURL, raw string) (Document, error) {
+	return parseArticleHTML(articleURL, raw, false)
+}
+
+func parseArticleHTML(articleURL, raw string, allowChannels bool) (Document, error) {
 	if !validArticleURL(articleURL) {
 		return Document{}, fail("invalid_source_url")
 	}
 	if len(raw) == 0 || len(raw) > maxArticleHTMLBytes {
 		return Document{}, fail("invalid_article_response")
+	}
+	if allowChannels {
+		// Dajiala can return background-image URL quotes inside a double-quoted
+		// style attribute unescaped. Repair that spelling before HTML parsing.
+		raw = escapeArticleBackgroundQuotes(raw)
 	}
 	root, err := html.Parse(strings.NewReader(raw))
 	if err != nil {
@@ -112,9 +125,10 @@ func ParseArticleHTML(articleURL, raw string) (Document, error) {
 		return Document{}, fail("article_body_missing")
 	}
 	builder := articleBuilder{
-		document:   tracking.ArticleDocument{Schema: 1},
-		mediaByKey: make(map[string]int),
-		warningSet: make(map[string]bool),
+		allowChannels: allowChannels,
+		document:      tracking.ArticleDocument{Schema: 1},
+		mediaByKey:    make(map[string]int),
+		warningSet:    make(map[string]bool),
 	}
 	layout, err := builder.buildLayout(bodyRoot)
 	if err != nil {
@@ -130,7 +144,7 @@ func ParseArticleHTML(articleURL, raw string) (Document, error) {
 	if len(builder.document.Blocks) == 0 {
 		return Document{}, fail("article_body_missing")
 	}
-	if err := validateArticleDocumentLimits(builder.document, len(builder.media)); err != nil {
+	if err := validateArticleDocumentLimits(builder.document, len(builder.media), allowChannels); err != nil {
 		return Document{}, err
 	}
 
@@ -175,14 +189,15 @@ func ParseArticleHTML(articleURL, raw string) (Document, error) {
 }
 
 type articleBuilder struct {
-	document   tracking.ArticleDocument
-	media      []RemoteMedia
-	mediaByKey map[string]int
-	warnings   []string
-	warningSet map[string]bool
-	text       strings.Builder
-	textStyle  tracking.ArticleStyle
-	err        error
+	allowChannels bool
+	document      tracking.ArticleDocument
+	media         []RemoteMedia
+	mediaByKey    map[string]int
+	warnings      []string
+	warningSet    map[string]bool
+	text          strings.Builder
+	textStyle     tracking.ArticleStyle
+	err           error
 }
 
 func (builder *articleBuilder) flowChildren(node *html.Node, inherited tracking.ArticleStyle) {
@@ -207,16 +222,25 @@ func (builder *articleBuilder) flow(node *html.Node, inherited tracking.ArticleS
 		return
 	}
 	style := mergeArticleStyle(inherited, styleOf(node))
+	if builder.allowChannels {
+		if image, ok := articleBackgroundImage(node); ok {
+			builder.flush()
+			builder.addMedia(image)
+		}
+	}
 	switch tag {
-	case "mp-common-videosnap", "mpvideo", "mp-video":
+	case "mp-common-videosnap", "mpvideo", "mp-video", "iframe", "video":
 		builder.flush()
-		id := embeddedWXVAttribute(node)
-		if id == "" {
-			builder.err = fail("unsupported_video")
+		media, ok := layoutVideoMedia(node, tag, builder.allowChannels)
+		if !ok {
+			if tag == "iframe" {
+				builder.warn("unsupported_iframe_removed")
+			} else {
+				builder.err = fail("unsupported_video")
+			}
 			return
 		}
-		mediaURL := cleanCapturedVideoURL(firstAttribute(node, "data-video-url", "data-url"), id)
-		builder.addMedia(RemoteMedia{ID: id, Kind: "video", URL: mediaURL})
+		builder.addMedia(media)
 	case "br":
 		builder.appendText("\n", style)
 	case "img":
@@ -230,31 +254,6 @@ func (builder *articleBuilder) flow(node *html.Node, inherited tracking.ArticleS
 			}
 		}
 		builder.warn("missing_image")
-	case "iframe":
-		builder.flush()
-		id := embeddedWXVID(node)
-		if id == "" {
-			builder.warn("unsupported_iframe_removed")
-			return
-		}
-		mediaURL := cleanCapturedVideoURL(firstAttribute(node, "data-video-url", "data-url"), id)
-		builder.addMedia(RemoteMedia{ID: id, Kind: "video", URL: mediaURL})
-	case "video":
-		builder.flush()
-		id := firstAttribute(node, "data-mpvid", "data-vid", "data-id")
-		source := firstAttribute(node, "src", "data-src")
-		if source == "" {
-			source = firstDescendantAttribute(node, "source", "src")
-		}
-		cleaned := cleanArticleMediaURL(source)
-		if cleaned != "" {
-			id = safeMediaSourceID(id, cleaned)
-		}
-		if id != "" && (cleaned != "" || wxvIDPattern.MatchString(id)) {
-			builder.addMedia(RemoteMedia{ID: id, Kind: "video", URL: cleaned})
-			return
-		}
-		builder.err = fail("unsupported_video")
 	case "h1", "h2", "h3", "h4", "h5", "h6":
 		builder.flush()
 		level := 3
@@ -400,7 +399,7 @@ func (builder *articleBuilder) writeLayoutNode(out *strings.Builder, node *html.
 		return nil
 	}
 	if tag == "iframe" || tag == "video" || tag == "mp-common-videosnap" || tag == "mpvideo" || tag == "mp-video" {
-		media, ok := layoutVideoMedia(node, tag)
+		media, ok := layoutVideoMedia(node, tag, builder.allowChannels)
 		if !ok {
 			if tag == "iframe" {
 				builder.warn("unsupported_iframe_removed")
@@ -422,8 +421,16 @@ func (builder *articleBuilder) writeLayoutNode(out *strings.Builder, node *html.
 	}
 	out.WriteByte('<')
 	out.WriteString(tag)
-	if style := firstAttribute(node, "style"); style != "" {
-		out.WriteString(` style="` + stdhtml.EscapeString(style) + `"`)
+	layoutStyle := firstAttribute(node, "style")
+	if builder.allowChannels {
+		if image, ok := articleBackgroundImage(node); ok {
+			backgroundRef := builder.registerMedia(image)
+			out.WriteString(` data-background-media-id="` + stdhtml.EscapeString(backgroundRef) + `"`)
+			layoutStyle = articleStyleWithBackgroundMedia(layoutStyle)
+		}
+	}
+	if layoutStyle != "" {
+		out.WriteString(` style="` + stdhtml.EscapeString(layoutStyle) + `"`)
 	}
 	if (tag == "td" || tag == "th") && firstAttribute(node, "colspan") != "" {
 		out.WriteString(` colspan="` + stdhtml.EscapeString(firstAttribute(node, "colspan")) + `"`)
@@ -446,7 +453,97 @@ func (builder *articleBuilder) writeLayoutNode(out *strings.Builder, node *html.
 	return nil
 }
 
-func layoutVideoMedia(node *html.Node, tag string) (RemoteMedia, bool) {
+func escapeArticleBackgroundQuotes(raw string) string {
+	if !strings.Contains(strings.ToLower(raw), "background-image") {
+		return raw
+	}
+	tokens := html.NewTokenizer(strings.NewReader(raw))
+	var out strings.Builder
+	out.Grow(len(raw))
+	for {
+		tokenType := tokens.Next()
+		token := tokens.Raw()
+		if tokenType == html.StartTagToken || tokenType == html.SelfClosingTagToken {
+			tag, _ := tokens.TagName()
+			if bytes.Equal(tag, []byte("section")) || bytes.Equal(tag, []byte("div")) {
+				token = articleBackgroundQuotePattern.ReplaceAll(token, []byte(`${1}&quot;${2}&quot;${3}`))
+			}
+		}
+		out.Write(token)
+		if tokenType == html.ErrorToken {
+			return out.String()
+		}
+	}
+}
+
+func articleBackgroundImage(node *html.Node) (RemoteMedia, bool) {
+	if node.Data != "section" && node.Data != "div" {
+		return RemoteMedia{}, false
+	}
+	// CSS resolves repeated declarations in order; use the final supported
+	// background-image so the media reference follows the actual section.
+	var address string
+	for _, declaration := range strings.Split(firstAttribute(node, "style"), ";") {
+		property, value, ok := strings.Cut(declaration, ":")
+		if !ok || !strings.EqualFold(strings.TrimSpace(property), "background-image") {
+			continue
+		}
+		address = ""
+		value = trimCSSImportant(value)
+		if len(value) < 6 || !strings.EqualFold(value[:4], "url(") || !strings.HasSuffix(value, ")") {
+			continue
+		}
+		address = strings.TrimSpace(value[4 : len(value)-1])
+		if len(address) >= 2 && (address[0] == '\'' || address[0] == '"') && address[0] == address[len(address)-1] {
+			address = address[1 : len(address)-1]
+		}
+	}
+	if address = cleanArticleImageURL(address); address == "" {
+		return RemoteMedia{}, false
+	}
+	return RemoteMedia{ID: safeMediaSourceID("", address), Kind: "image", URL: address}, true
+}
+
+func articleStyleWithBackgroundMedia(style string) string {
+	var result []string
+	for _, declaration := range strings.Split(style, ";") {
+		property, value, ok := strings.Cut(declaration, ":")
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(property)) {
+		case "background-image":
+			continue
+		case "background-size", "background-position", "background-repeat":
+			value = trimCSSImportant(value)
+		}
+		result = append(result, property+":"+value)
+	}
+	return strings.Join(result, ";")
+}
+
+func trimCSSImportant(value string) string {
+	value = strings.TrimSpace(value)
+	const priority = "!important"
+	if len(value) >= len(priority) && strings.EqualFold(value[len(value)-len(priority):], priority) {
+		return strings.TrimSpace(value[:len(value)-len(priority)])
+	}
+	return value
+}
+
+func layoutVideoMedia(node *html.Node, tag string, allowChannels bool) (RemoteMedia, bool) {
+	if allowChannels && tag == "mp-common-videosnap" && attribute(node, "data-type") == "video" {
+		exportID := strings.TrimSpace(attribute(node, "data-id"))
+		nonceID := strings.TrimSpace(attribute(node, "data-nonceid"))
+		if nonce, err := strconv.ParseUint(nonceID, 10, 64); channelsExportIDPattern.MatchString(exportID) && err == nil && nonce != 0 {
+			// data-url is the card artwork. Only a confirmed video can fill URL.
+			return RemoteMedia{
+				ID:                      "channels-" + stableURLHash(exportID),
+				Kind:                    "video",
+				embeddedChannelExportID: exportID,
+			}, true
+		}
+	}
 	if tag == "iframe" || tag == "mp-common-videosnap" || tag == "mpvideo" || tag == "mp-video" {
 		id := embeddedWXVID(node)
 		if tag != "iframe" {
@@ -481,7 +578,7 @@ func isArticleLayoutTag(tag string) bool {
 	}
 }
 
-func validateArticleDocumentLimits(document tracking.ArticleDocument, mediaCount int) error {
+func validateArticleDocumentLimits(document tracking.ArticleDocument, mediaCount int, allowChannels bool) error {
 	if len(document.Blocks) > 500 || mediaCount > 50 {
 		return fail("article_too_large")
 	}
@@ -514,7 +611,13 @@ func validateArticleDocumentLimits(document tracking.ArticleDocument, mediaCount
 	if err != nil {
 		return fail("invalid_article_response")
 	}
-	if len(encoded) > 100000 {
+	documentLength := len(encoded)
+	if allowChannels {
+		// Dajiala drafts use the existing 100,000-character save limit, including
+		// multibyte Chinese text rather than its UTF-8 byte size.
+		documentLength = utf8.RuneCount(encoded)
+	}
+	if documentLength > 100000 {
 		return fail("article_too_large")
 	}
 	return nil

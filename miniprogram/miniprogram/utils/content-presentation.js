@@ -61,7 +61,7 @@ function referencedMediaIDs(document) {
   const ids = new Set();
   for (const block of document.blocks) if (['image', 'video'].includes(block.kind) && block.media_id) ids.add(block.media_id);
   if (document.layout_html) {
-    const pattern = /data-media-id="([A-Za-z0-9_-]{8,128})"/g;
+    const pattern = /data-(?:background-)?media-id="([A-Za-z0-9_-]{8,128})"/g;
     let match;
     while ((match = pattern.exec(document.layout_html))) ids.add(match[1]);
   }

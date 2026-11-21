@@ -384,3 +384,41 @@ func TestImportDedupeRejectsStoredObjectMIMEMismatch(t *testing.T) {
 		t.Fatal("dedupe buffered the video")
 	}
 }
+
+func TestEmbeddedChannelsVideoUsesChannelsDownloadPolicy(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONTENT_MEDIA_STORAGE", "filesystem")
+	t.Setenv("TRACKING_MEDIA_DIR", root)
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	_, svc := newWorkbenchHandlerFixture(t, &scope)
+	job := contentimport.Job{ID: "embedded-channels-test", Tenant: scope.Tenant, Actor: scope.Actor, Owner: "owner-a", Platform: contentimport.WechatArticle}
+	source := contentimport.RemoteMedia{ID: "channels-14940144898316503592", Kind: "video", URL: "https://finder.video.qq.com/251/20302/stodownload?token=example", DownloadPlatform: contentimport.Channels}
+	videos := 0
+	fetch := func(_ context.Context, platform contentimport.Platform, raw string, _ int64) (contentimport.MediaFile, error) {
+		if platform != contentimport.Channels || raw != source.URL {
+			t.Fatal("wrong platform policy for Channels download")
+		}
+		videos++
+		data := videoUploadMP4(640, 360)
+		path := filepath.Join(t.TempDir(), "video")
+		return contentimport.MediaFile{Path: path, Size: int64(len(data))}, os.WriteFile(path, data, 0600)
+	}
+	for _, invalid := range []struct {
+		job   contentimport.Job
+		media contentimport.RemoteMedia
+	}{
+		{job, contentimport.RemoteMedia{ID: source.ID, Kind: "image", DownloadPlatform: contentimport.Channels}},
+		{job, contentimport.RemoteMedia{ID: "unverified-video", Kind: "video", DownloadPlatform: contentimport.Channels}},
+		{contentimport.Job{Platform: contentimport.Xiaohongshu, Tenant: job.Tenant, Actor: job.Actor, Owner: job.Owner}, source},
+	} {
+		if _, err := saveImportedMediaFile(context.Background(), svc, scope, invalid.job, 0, invalid.media, fetch); err == nil {
+			t.Fatal("unexpected platform override")
+		}
+	}
+	if asset, err := saveImportedMediaFile(context.Background(), svc, scope, job, 0, source, fetch); err != nil || asset.Kind != "video" || videos != 1 {
+		t.Fatalf("asset kind=%q fetches=%d err=%v", asset.Kind, videos, err)
+	}
+}
