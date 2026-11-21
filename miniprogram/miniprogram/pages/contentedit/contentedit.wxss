@@ -878,6 +878,19 @@ textarea.compact-intro { box-sizing: border-box; width: 100%; min-height: 72rpx;
 }
 
 .editor-title-row .ai-action { flex: 0 0 auto; }
+.editor-copy-group .editor-title-row .ai-action { position: static; }
+.video-copy-group { padding-bottom: 24rpx; }
+.video-copy-group .ai-action, .inline-ai-feedback .ai-suggestion-copy {
+  position: static;
+  min-height: 72rpx;
+  padding: 0 22rpx;
+  border: 1rpx solid #dfcbb3;
+  border-radius: 16rpx;
+  background: #fff8ef;
+  font-size: 26rpx;
+}
+.inline-ai-feedback-copy { display: block; }
+.inline-ai-feedback-copy .heading-actions { margin-top: 12rpx; }
 .ai-suggestion-text, .ai-suggestion-preview { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ai-suggestion-preview { margin-top: 12rpx; color: #6d6254; font-size: 24rpx; }
 

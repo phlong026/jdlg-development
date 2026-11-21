@@ -33,13 +33,23 @@ test('native reader keeps the article beside a transient error but hides it afte
   const immersive = JSON.stringify(render({
     ...videoData,
     presentationView: { ...videoView, immersiveVideo: true, media: [{ ...videoView.media[0], fitMode: 'cover' }] },
-    videoStarted: { 'reader-player-0': true }, videoMuted: true, videoCanFollow: true,
+    videoStarted: { 'reader-player-0': true }, videoCanFollow: true, interactionAvailable: true, comments: [], commentCount: 0,
   }));
+  assert.match(immersive, /"class":"reader reader-video"/);
   assert.match(immersive, /"objectFit":"cover"/);
-  assert.match(immersive, /"muted":true/);
-  assert.match(immersive, /"bindtap":"toggleMainVideoPlayback"/);
+  assert.match(immersive, /"autoplay":true/);
+  assert.match(immersive, /"muted":false/);
+  assert.match(immersive, /"controls":true/);
+  assert.match(immersive, /"showMuteBtn":true/);
+  assert.match(immersive, /"showProgress":true/);
+  assert.match(immersive, /"showFullscreenBtn":true/);
+  assert.doesNotMatch(immersive, /开启声音|原比例全屏|写评论/);
+  assert.match(immersive, /"bindinput":"setCommentText"/);
+  assert.match(immersive, /"bindtap":"submitNoteComment"/);
   assert.match(immersive, /"bindtap":"toggleNoteLike"/);
   assert.match(immersive, /"bindtap":"toggleNoteFavorite"/);
+  const style = fs.readFileSync(path.join(root, 'pages/contentreader/contentreader.wxss'), 'utf8');
+  assert.match(style, /\.reader-video \.reader-navigation \{ margin-bottom: 0; \}/);
 
 });
 
@@ -66,11 +76,10 @@ function harness(options = {}) {
     },
   };
   let plays = 0, pauses = 0;
-  const fullScreens = [];
   const wx = {
     hideShareMenu() {}, showShareMenu() {},
     getWindowInfo: () => ({ windowWidth: 400, windowHeight: 800, statusBarHeight: 20 }),
-    createVideoContext: () => ({ pause() { pauses += 1; }, play() { plays += 1; }, requestFullScreen(option) { fullScreens.push(option); } }),
+    createVideoContext: () => ({ pause() { pauses += 1; }, play() { plays += 1; } }),
     getStorageSync: key => options.storage?.[key] || null,
     navigateTo: options.navigateTo || (() => {}),
   };
@@ -95,7 +104,7 @@ function harness(options = {}) {
     page,
     finish: (value, index = 0) => pendingReads[index].resolve(value),
     fail: (error, index = 0) => pendingReads[index].reject(error),
-    plays: () => plays, pauses: () => pauses, fullScreens,
+    plays: () => plays, pauses: () => pauses,
     trackingCalls,
   };
 }
@@ -250,8 +259,8 @@ test('media account boundary failure clears content instead of becoming a retry 
 });
 
 
-test('video reader begins muted on first visit, offers pause and resets original-fit mode on fullscreen exit', async () => {
-  const { page, plays, pauses, fullScreens } = harness({
+test('video reader starts on first visit and switches original-fit mode with native fullscreen events', async () => {
+  const { page, pauses } = harness({
     firstContent: { title: '竖屏视频', body_format: 'article_v2',
       body: JSON.stringify({ schema: 1, presentation: 'video', blocks: [{ kind: 'video', media_id: 'video-one' }] }),
       media: [{ media_id: 'video-one', kind: 'video', url: 'https://example.test/video.mp4', width: 1080, height: 1920 }] },
@@ -263,17 +272,10 @@ test('video reader begins muted on first visit, offers pause and resets original
   assert.equal(video.width, 400);
   assert.equal(video.fitMode, 'cover');
   assert.equal(page.data.videoStarted[video.playerKey], true);
-  assert.equal(page.data.videoMuted, true);
+  page.pageVisible = false;
   page.videoState({ type: 'play', currentTarget });
-  page.toggleMainVideoPlayback();
-  assert.equal(pauses(), 1);
-  page.videoState({ type: 'pause', currentTarget });
-  page.toggleMainVideoPlayback();
-  assert.equal(plays(), 1);
-  page.toggleNoteVideoSound();
-  assert.equal(page.data.videoMuted, false);
-  page.openOriginalVideo();
-  assert.equal(fullScreens[0].direction, 0);
+  assert.equal(pauses(), 1, 'a native autoplay event cannot play audio on a hidden page');
+  page.videoFullscreen({ currentTarget, detail: { fullScreen: true } });
   assert.equal(page.data.videoNativeFullscreen, true);
   page.videoFullscreen({ currentTarget, detail: { fullScreen: false } });
   assert.equal(page.data.videoNativeFullscreen, false);

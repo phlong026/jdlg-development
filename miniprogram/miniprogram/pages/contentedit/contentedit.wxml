@@ -45,7 +45,20 @@
        <view wx:if="{{videoUploadMessage}}" class="video-upload-status"><text>{{videoUploadMessage}}</text><view class="video-progress"><view style="width:{{videoUploadProgress}}%" /></view></view>
       </view>
       <text wx:if="{{fieldErrors.video}}" class="field-error">{{fieldErrors.video}}</text>
-      <view class="editor-copy-group video-copy-group"><view class="editor-title-row"><input class="title-input" value="{{title}}" maxlength="80" data-field="title" bindinput="setField" placeholder="添加视频标题" aria-label="视频标题" /><button wx:if="{{!layoutReadOnly && !serverReadOnly}}" class="text-action ai-action" bindtap="openAIWriting" data-target="title" disabled="{{busy || aiInlineStreaming}}">AI写标题</button></view><template is="editor-ai-suggestion" data="{{field: 'title', aiWritingTarget, aiInlineError, aiInlineNotice, aiSuggestion}}" /><text wx:if="{{fieldErrors.title}}" class="field-error">{{fieldErrors.title}}</text><view class="intro-field"><textarea class="compact-intro" value="{{postText}}" bindinput="editPostText" auto-height maxlength="10000" placeholder="写点介绍（选填）" /></view><button class="text-action ai-action" bindtap="openAIWriting" data-target="body" disabled="{{busy || aiInlineStreaming}}" loading="{{aiInlineStreaming && aiWritingTarget === 'body'}}"><mini-icon name="edit" size="28rpx" color="#806345" /><text>{{aiInlineStreaming && aiWritingTarget === 'body' ? '生成中' : 'AI写正文'}}</text></button><template is="editor-ai-suggestion" data="{{field: 'body', aiWritingTarget, aiInlineError, aiInlineNotice, aiSuggestion}}" /><view wx:if="{{!aiWritingTarget && (aiInlineError || aiInlineCanRestore || (aiInlineNotice && aiInlineNotice !== 'AI 正在生成介绍…'))}}" class="inline-ai-feedback" role="status"><text wx:if="{{aiInlineError}}" class="inline-ai-error">{{aiInlineError}}</text><text wx:elif="{{aiInlineNotice && aiInlineNotice !== 'AI 正在生成介绍…' && !(aiInlineNotice === '已生成' && aiInlineCanRestore)}}">{{aiInlineNotice}}</text><button wx:if="{{aiInlineCanRestore}}" class="text-action" bindtap="restoreInlineAIOriginal">恢复原介绍</button></view></view>
+      <view class="editor-copy-group video-copy-group">
+        <view class="editor-title-row">
+          <input class="title-input" value="{{title}}" maxlength="80" data-field="title" bindinput="setField" placeholder="添加视频标题" aria-label="视频标题" />
+          <button wx:if="{{!layoutReadOnly && !serverReadOnly}}" class="text-action ai-action" bindtap="openAIWriting" data-target="title" aria-label="AI优化标题" disabled="{{busy || aiInlineStreaming}}">AI优化</button>
+        </view>
+        <template is="editor-ai-suggestion" data="{{field: 'title', copyOnly: true, aiWritingTarget, aiInlineError, aiInlineNotice, aiSuggestion}}" />
+        <text wx:if="{{fieldErrors.title}}" class="field-error">{{fieldErrors.title}}</text>
+        <view class="intro-field"><textarea class="compact-intro" value="{{postText}}" bindinput="editPostText" auto-height maxlength="10000" placeholder="写点介绍（选填）" /></view>
+        <view class="heading-actions">
+          <button wx:if="{{!layoutReadOnly && !serverReadOnly}}" class="text-action ai-action" bindtap="openAIWriting" data-target="body" disabled="{{busy || aiInlineStreaming}}">{{aiInlineStreaming && aiWritingTarget === 'body' ? '生成中' : 'AI写正文'}}</button>
+        </view>
+        <template is="editor-ai-suggestion" data="{{field: 'body', copyOnly: true, aiWritingTarget, aiInlineError, aiInlineNotice, aiSuggestion}}" />
+        <view wx:if="{{!aiWritingTarget && (aiInlineError || aiInlineCanRestore || (aiInlineNotice && aiInlineNotice !== 'AI 正在生成介绍…'))}}" class="inline-ai-feedback" role="status"><text wx:if="{{aiInlineError}}" class="inline-ai-error">{{aiInlineError}}</text><text wx:elif="{{aiInlineNotice && aiInlineNotice !== 'AI 正在生成介绍…' && !(aiInlineNotice === '已生成' && aiInlineCanRestore)}}">{{aiInlineNotice}}</text><button wx:if="{{aiInlineCanRestore}}" class="text-action" bindtap="restoreInlineAIOriginal">恢复原介绍</button></view>
+      </view>
       <view class="video-collapse"><button class="settings-toggle" bindtap="toggleVideoShare" aria-expanded="{{videoShareExpanded}}"><text>分享文案</text><text class="muted">›</text></button></view>
       <view class="video-collapse"><button class="settings-toggle" bindtap="toggleVideoDisplay" aria-expanded="{{videoDisplayExpanded}}"><text>显示设置</text><text class="muted">›</text></button></view>
      </block>
@@ -95,13 +108,16 @@
 </view>
 
 <template name="editor-ai-suggestion">
- <view wx:if="{{aiWritingTarget === field && (aiSuggestion || aiInlineError || aiInlineNotice)}}" class="inline-ai-feedback" role="status">
+ <view wx:if="{{aiWritingTarget === field && (aiSuggestion || aiInlineError || aiInlineNotice)}}" class="inline-ai-feedback {{copyOnly ? 'inline-ai-feedback-copy' : ''}}" role="status">
   <text wx:if="{{aiInlineError}}" class="inline-ai-error">{{aiInlineError}}</text>
   <text wx:elif="{{aiInlineNotice}}">{{aiInlineNotice}}</text>
   <block wx:else>
    <text selectable class="ai-suggestion-text">{{aiSuggestion.text}}</text>
    <text wx:if="{{aiSuggestion.shareTitle}}" class="ai-suggestion-preview">卡片标题：{{aiSuggestion.shareTitle}}</text>
-   <view class="heading-actions"><button class="text-action" bindtap="adoptAIWritingSuggestion">采用{{aiSuggestion.label}}</button><button class="text-action" bindtap="discardAIWritingSuggestion">取消</button></view>
+   <view class="heading-actions">
+     <button wx:if="{{copyOnly}}" class="text-action ai-suggestion-copy" bindtap="copyAIWritingSuggestion">复制</button>
+     <block wx:else><button class="text-action" bindtap="adoptAIWritingSuggestion">采用{{aiSuggestion.label}}</button><button class="text-action" bindtap="discardAIWritingSuggestion">取消</button></block>
+   </view>
   </block>
  </view>
 </template>
@@ -135,14 +151,9 @@
       <image src="{{view.poster}}" mode="aspectFill" />
       <text class="presentation-video-play" aria-label="播放视频">▶</text>
      </view>
-     <video wx:else id="{{view.media[0].domId}}" class="presentation-video" style="width:{{view.media[0].width}}px;height:{{view.media[0].height}}px" src="{{view.media[0].url}}" poster="{{view.nativePoster}}" autoplay="{{videoStarted[view.media[0].playerKey]}}" controls="{{!view.immersiveVideo || videoNativeFullscreen}}" muted="{{view.immersiveVideo && videoMuted}}" object-fit="{{videoNativeFullscreen ? 'contain' : (view.media[0].fitMode || 'contain')}}" bindtap="{{view.immersiveVideo && !videoNativeFullscreen ? 'toggleMainVideoPlayback' : ''}}" data-source="{{view.media[0].url}}" data-media-id="{{view.media[0].media_id}}" data-player-key="{{view.media[0].playerKey}}" data-error-key="{{view.media[0].errorKey}}" data-tracking="{{tracking}}" bindplay="videoState" bindpause="videoState" bindended="videoState" bindwaiting="videoState" binderror="videoState" bindloadedmetadata="onContentVideoMetadata" bindtimeupdate="videoProgress" bindratechange="videoRate" bindfullscreenchange="videoFullscreen" />
+     <video wx:else id="{{view.media[0].domId}}" class="presentation-video" style="width:{{view.media[0].width}}px;height:{{view.media[0].height}}px" src="{{view.media[0].url}}" poster="{{view.nativePoster}}" autoplay="{{videoStarted[view.media[0].playerKey]}}" controls="{{true}}" muted="{{false}}" show-mute-btn="{{view.immersiveVideo}}" show-progress="{{true}}" show-fullscreen-btn="{{true}}" object-fit="{{videoNativeFullscreen ? 'contain' : (view.media[0].fitMode || 'contain')}}" data-source="{{view.media[0].url}}" data-media-id="{{view.media[0].media_id}}" data-player-key="{{view.media[0].playerKey}}" data-error-key="{{view.media[0].errorKey}}" data-tracking="{{tracking}}" bindplay="videoState" bindpause="videoState" bindended="videoState" bindwaiting="videoState" binderror="videoState" bindloadedmetadata="onContentVideoMetadata" bindtimeupdate="videoProgress" bindratechange="videoRate" bindfullscreenchange="videoFullscreen" />
     </view>
     <view wx:if="{{view.media[0] && mediaErrors[view.media[0].errorKey]}}" class="presentation-media-error"><text>{{mediaErrors[view.media[0].errorKey]}}</text><button data-media-id="{{view.media[0].media_id}}" data-error-key="{{view.media[0].errorKey}}" bindtap="retryMedia">重新加载</button></view>
-    <view wx:if="{{view.immersiveVideo && view.media[0].url}}" class="presentation-video-controls">
-     <button bindtap="toggleMainVideoPlayback">{{videoPlaying ? '暂停' : '播放'}}</button>
-     <button bindtap="toggleNoteVideoSound">{{videoMuted ? '开启声音' : '静音'}}</button>
-     <button bindtap="openOriginalVideo" disabled="{{!videoStarted[view.media[0].playerKey]}}">原比例全屏</button>
-    </view>
     <view class="presentation-note-copy presentation-video-copy">
      <view wx:if="{{view.title}}" class="presentation-title" selectable="{{true}}">{{view.title}}</view>
      <text wx:if="{{view.bodyText}}" class="presentation-body {{view.descriptionExpanded ? 'is-expanded' : ''}}" selectable="{{true}}">{{view.bodyText}}</text>

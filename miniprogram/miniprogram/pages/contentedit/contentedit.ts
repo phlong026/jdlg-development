@@ -740,6 +740,18 @@ Page({
     this._aiSuggestion = null;
     this.setData({ aiSuggestion: null, aiWritingTarget: '' });
   },
+  copyAIWritingSuggestion() {
+    const suggestion = this._aiSuggestion;
+    if (!suggestion || this.data.busy || this.data.aiInlineStreaming
+      || !this.inlineSocialIdentityMatches(suggestion.launch)
+      || suggestion.launch.expectedSignature !== this.draftSignature()) return;
+    wx.setClipboardData({
+      data: suggestion.text,
+      fail: () => {
+        if (this.inlineSocialIdentityMatches(suggestion.launch)) wx.showToast({ title: '复制失败，请重试', icon: 'none' });
+      },
+    });
+  },
   adoptAIWritingSuggestion() {
     const suggestion = this._aiSuggestion;
     if (!suggestion || this.data.busy || this.data.aiInlineStreaming) return;

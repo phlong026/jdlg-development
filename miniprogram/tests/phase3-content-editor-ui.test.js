@@ -37,7 +37,7 @@ function loadEditor(apiOverrides = {}, wxOverrides = {}) {
     navigateBack: options => backs.push(options),
     showActionSheet: options => actionSheets.push(options),
     chooseMedia: options => mediaChoosers.push(options),
-    setClipboardData: options => { clipboards.push(options.data); options.success(); },
+    setClipboardData: options => { clipboards.push(options.data); options.success?.(); },
     previewMedia: options => mediaPreviews.push(options),
     getWindowInfo: () => ({ windowWidth: 375 }),
     createVideoContext: () => ({ pause() {} }),
@@ -653,6 +653,36 @@ test('video copy actions copy only the requested generated field and explain emp
   assert.deepEqual(clipboards, ['转发这条视频']);
   page.copyVideoField({ currentTarget: { dataset: { field: 'momentsCopy' } } });
   assert.match(toasts.at(-1).title, /还没有可复制/);
+});
+
+test('video title and body suggestions expose one copy action and leave draft fields intact', () => {
+  const wxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
+  const videoCopy = wxml.slice(wxml.indexOf('class="editor-copy-group video-copy-group"'), wxml.indexOf('class="video-collapse"'));
+  assert.match(videoCopy, /data-target="title"[^>]*>AI优化<\/button>/);
+  assert.match(videoCopy, /field: 'title', copyOnly: true/);
+  assert.match(videoCopy, /field: 'body', copyOnly: true/);
+  assert.match(wxml, /wx:if="\{\{copyOnly\}\}"[^>]*bindtap="copyAIWritingSuggestion">复制<\/button>/);
+
+  const { page, aiStream, clipboards, token } = loadEditor();
+  page.setData({
+    presentation: 'video', context: { enabled: true, can_manage: true },
+    title: '原标题', postText: '原正文', blocks: [{ kind: 'paragraph', text: '原正文' }],
+  });
+  const originalBlocks = JSON.stringify(page.data.blocks);
+  const generate = (target, text) => {
+    page.openAIWriting({ currentTarget: { dataset: { target } } });
+    aiStream().onDone(text);
+  };
+  generate('title', '新标题');
+  page.copyAIWritingSuggestion();
+  generate('body', '新正文');
+  page.copyAIWritingSuggestion();
+  token('another-session');
+  page.copyAIWritingSuggestion();
+  assert.deepEqual(clipboards, ['新标题', '新正文']);
+  assert.equal(page.data.title, '原标题');
+  assert.equal(page.data.postText, '原正文');
+  assert.equal(JSON.stringify(page.data.blocks), originalBlocks);
 });
 
 test('batch upload aborts without state changes when the page token changes mid-flight', async () => {

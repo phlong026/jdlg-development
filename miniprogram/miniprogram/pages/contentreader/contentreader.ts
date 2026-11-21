@@ -54,7 +54,7 @@ function nativeShareTitle(value: unknown,fallback: unknown){return String(value|
 Page({
  ...noteActions.methods,
  ...noteInteractions.methods,
- data:{...noteActions.data,...noteInteractions.data,loading:true,error:'',content:null,contentReady:false,media:[],articleBlocks:[],presentationView:null,videoStarted:{},videoPlaying:false,videoMuted:true,videoNativeFullscreen:false,videoCanFollow:false,videoFollowed:false,videoFollowBusy:false,consentNotice:'',consentAvailable:false,consentChoicePending:false,consented:false,mediaErrors:{},sourceOpen:false,guideVisible:false,webLinkBusy:false,posterBusy:false,posterAvailable:false,managementPreview:false},
+ data:{...noteActions.data,...noteInteractions.data,loading:true,error:'',content:null,contentReady:false,media:[],articleBlocks:[],presentationView:null,videoStarted:{},videoNativeFullscreen:false,videoCanFollow:false,videoFollowed:false,videoFollowBusy:false,consentNotice:'',consentAvailable:false,consentChoicePending:false,consented:false,mediaErrors:{},sourceOpen:false,guideVisible:false,webLinkBusy:false,posterBusy:false,posterAvailable:false,managementPreview:false},
  onLoad(options: Record<string, string | undefined>){this.entryGeneration=(this.entryGeneration||0)+1;this.hasShown=false;this.managementPreview=String(options&&options.management_preview||'')==='1';this.entryAttributionAllowed=!this.managementPreview;this.options=options||{};this.galleryLoaded=new Set<string>();this.players={};this.playerVisible={};this.observers=[];this.setData({managementPreview:this.managementPreview});if(!this.managementPreview)this.evaluateGuide();this.loadContent();},
  onShow(){this.pageVisible=true;if(!this.managementPreview)tracking.block(this,false);if(this.hasShown)this.loadContent();this.hasShown=true;this.syncPlayerVisibility();},
  onHide(){this.entryGeneration=(this.entryGeneration||0)+1;this.entryAttributionAllowed=false;this.pageVisible=false;this.setData({webLinkBusy:false,noteMenuOpen:false,noteActionBusy:false,collectionsOpen:false});if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();this.syncPlayerVisibility();this.pausePlayers();},
@@ -69,7 +69,7 @@ Page({
   this.pausePlayers();
   this.fullscreenMedia='';
   if(wx.hideShareMenu)wx.hideShareMenu();
-  const playback={videoStarted:{},videoPlaying:false,videoMuted:true,videoNativeFullscreen:false,videoCanFollow:false,videoFollowed:false,videoFollowBusy:false};
+  const playback={videoStarted:{},videoNativeFullscreen:false,videoCanFollow:false,videoFollowed:false,videoFollowBusy:false};
   this.setData(quiet?{error:'',...playback}:{loading:true,error:'',content:null,media:[],articleBlocks:[],presentationView:null,...playback,contentReady:false});
   try{
    const resolvedOptions=this.managementPreview?this.options:await trackingApi.resolveReaderOptions(this.options);
@@ -238,31 +238,12 @@ Page({
    if(current())this.setData({videoFollowBusy:false});
   }
  },
- toggleMainVideoPlayback(){
-  const video=this.mainVideo();
-  if(!video?.url||!video.playerKey)return;
-  if(!this.data.videoStarted[video.playerKey]){
-   this.playContentVideo({currentTarget:{dataset:{domId:video.domId,playerKey:video.playerKey}}});
-   return;
-  }
-  const player=wx.createVideoContext(video.domId,this);
-  if(this.data.videoPlaying)player.pause();
-  else player.play();
- },
- toggleNoteVideoSound(){this.setData({videoMuted:!this.data.videoMuted});},
- openOriginalVideo(){
-  const video=this.mainVideo();
-  if(!video?.url||!video.playerKey||!this.data.videoStarted[video.playerKey])return;
-  const portrait=Number(video.intrinsicHeight)>Number(video.intrinsicWidth);
-  this.setData({videoNativeFullscreen:true},()=>wx.createVideoContext(video.domId,this).requestFullScreen({direction:portrait?0:90}));
- },
  videoState(event: ReaderEvent){
   const data=event.currentTarget.dataset;
   const key=(data.playerKey||data.mediaId) as string;
   const primary=this.mainVideo();
-  if(data.source&&primary?.playerKey===key&&primary.url!==data.source)return;
-  if(primary?.playerKey===key&&['play','pause','ended','error'].includes(event.type)){
-   this.setData({videoPlaying:event.type==='play'});
+  if(primary&&primary.playerKey===key){
+   if(data.source&&primary.url!==data.source)return;
    if(event.type==='play'&&this.pageVisible===false)wx.createVideoContext(primary.domId,this).pause();
   }
   if(event.type==='play'&&key&&!this.data.videoStarted[key])this.setData({videoStarted:{...this.data.videoStarted,[key]:true}});
@@ -314,18 +295,6 @@ Page({
    this.setData({posterAvailable:available});
    return available;
   }catch(_){if(current()){this.posterCapability=null;this.setData({posterAvailable:false});}return false;}
- },
- openVideoMore(){
-  const view=this.data.presentationView;
-  if(!this.data.contentReady||!view||view.kind!=='video'||typeof wx.showActionSheet!=='function')return;
-  const actions=[{label:'复制链接',handler:'copyWebLink'}];
-  if(this.posterAccessCurrent())actions.push({label:'生成海报',handler:'generatePoster'});
-  if(this.data.consentAvailable)actions.push({label:'访问分析设置',handler:'openTrackingSettings'});
-  wx.showActionSheet({itemList:actions.map(action=>action.label),success:result=>{
-   if(!this.data.contentReady||!this.data.presentationView||this.data.presentationView.kind!=='video')return;
-   const action=actions[Number(result&&result.tapIndex)],handler=action&&this[action.handler];
-   if(typeof handler==='function')handler.call(this);
-  }});
  },
  async copyWebLink(){
   if(this.data.webLinkBusy||!this.data.contentReady||!this.data.content)return;
