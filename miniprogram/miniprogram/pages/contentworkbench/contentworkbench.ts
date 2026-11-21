@@ -3,6 +3,7 @@
 const api = require('../../utils/phase3-api');
 
 const DEFAULT_SORT = 'created_at';
+const COST_REPORT_ROUTE = 'pages/aicostshare/aicostshare';
 const SORT_OPTIONS = [
   { key: DEFAULT_SORT, label: '创建时间' },
   { key: 'page_views', label: '查看次数' },
@@ -63,7 +64,7 @@ function contentRow(item, previous) {
     cover, kind, kind_label: { note: '项目笔记', document: '文件', gallery: '图集笔记', video: '视频笔记', article: '文章' }[kind],
     source_label: source ? platformText(source) : '',
     status_label: { published: '已发布', revoked: '已撤回', draft: '草稿' }[item.status] || '草稿',
-    action_label: kind === 'document' ? '预览文档' : item.status === 'published' && Number(item.version) > 0 ? '分享' : item.status === 'draft' ? '继续编辑' : '查看内容',
+    action_label: item.route_key === COST_REPORT_ROUTE ? '查看报告' : kind === 'document' ? '预览文档' : item.status === 'published' && Number(item.version) > 0 ? '分享' : item.status === 'draft' ? '继续编辑' : '查看内容',
     date_label: date && !Number.isNaN(date.getTime()) ? (date.getMonth() + 1) + '月' + date.getDate() + '日' : '',
     cover_path: previous && previous.cover_path && previous.owner_id === item.owner_id && previous.revision === item.revision && previous.version === item.version && previous.cover?.media_id === cover?.media_id ? previous.cover_path : '', cover_error: false,
     view_count: Number(item.page_views || 0),
@@ -485,7 +486,14 @@ Page({
     const id = String(data.id || '');
     const version = Number(data.version || 0);
     if (!id) return;
-	if (this._suppressOpenID === id) { this._suppressOpenID = ''; return; }
+    if (this._suppressOpenID === id) { this._suppressOpenID = ''; return; }
+    if (data.route === COST_REPORT_ROUTE || id.startsWith('costsnapshot:')) {
+      // The workbench ID identifies a tracking snapshot, not an editable content record.
+      const reportID = /^costsnapshot:([A-Za-z0-9_-]{32})$/.exec(id)?.[1];
+      if (reportID) this.navigate('/' + COST_REPORT_ROUTE + '?report_id=' + reportID);
+      else wx.showToast({ title: '造价报告链接无效', icon: 'none' });
+      return;
+    }
     if (data.kind === 'document') {
       this.navigate('/pages/documentpreview/documentpreview?id=' + encodeURIComponent(id));
       return;

@@ -176,11 +176,11 @@ for (const extension of ['ts', 'js']) {
     assert.equal(fixture.navigation.length, 0);
   });
 
-  test(`${extension}: AI 操作登录成功后直接返回原表单，不要求头像昵称`, async () => {
+  for (const route of ['pages/aigenerate/aigenerate', 'pages/aicost/aicost', 'pages/renovationbudget/index']) test(`${extension}: ${route} 微信登录成功后直接返回原表单`, async () => {
     const fixture = loadLoginPage(extension, {
       profileNickname: '',
       profileAvatar: '',
-      pageStack: [{ route: 'pages/aigenerate/aigenerate' }, { route: 'pages/login/login' }],
+      pageStack: [{ route }, { route: 'pages/login/login' }],
     });
     fixture.page.onLoad({ from: 'ai-action' });
     fixture.page.setData({ agreedPrivacy: true });

@@ -26,18 +26,19 @@ const settle = async () => { for (let i = 0; i < 16; i++) await new Promise(reso
 // Real installers, page, components, profile validation, cost API and tracking
 // modules run together. Only native WeChat I/O, signature generation and images
 // are replaced; no request can reach a network transport from this harness.
-function journey({ extension = 'js', token = '', profile = completeProfile, cachedID = profile.id, profileMode = 'ok', enabled = true, declined = false, defaultShare = false, reader = false } = {}) {
+function journey({ extension = 'js', token = '', profile = completeProfile, cachedID = profile.id, profileMode = 'ok', enabled = true, declined = false, defaultShare = false, reader = false, fromWorkbench = false } = {}) {
   const storage = { token, userInfo: token ? { id: cachedID, staleBusinessField: 'must-not-cross-account' } : {}, device_fingerprint: 'test-device', share_tracking_instance_v1: 'test-installation' };
   storage.share_tracking_consent_choice_v1 = { accepted: !declined, explicit: true, version: 'v1', notice: 'Public visit analytics.' };
   const server = { profile: { ...profile }, profileMode, holdProfile: false, persistNickname: true };
-  const requests = [], events = [], errors = [], pendingProfile = [], modules = new Map();
+  const requests = [], events = [], errors = [], pendingProfile = [], navigations = [], modules = new Map();
   let pageDefinition, componentDefinition, app, page, sequence = 0;
   const reply = (options, data, statusCode = 200) => queueMicrotask(() => options.success({ statusCode, data: { code: statusCode === 200 ? 0 : statusCode, data } }));
   const wx = {
     getStorageSync: key => storage[key], setStorageSync: (key, value) => { storage[key] = value; }, removeStorageSync: key => { delete storage[key]; },
     getPerformance: () => ({ now: () => 1000 }), getLaunchOptionsSync: () => ({ scene: 1007 }),
     getWindowInfo: () => ({ windowWidth: 400, windowHeight: 800 }),
-    onNetworkStatusChange() {}, showShareMenu() {}, hideShareMenu() {}, showToast() {}, navigateTo() {},
+    onNetworkStatusChange() {}, showShareMenu() {}, hideShareMenu() {}, showToast() {},
+    navigateTo: options => navigations.push(options.url),
     login: options => queueMicrotask(() => options.success({ code: 'test-wechat-code' })),
     uploadFile(options) {
       requests.push({ path: new URL(options.url).pathname, method: 'UPLOAD', header: { ...options.header } });
@@ -62,7 +63,10 @@ function journey({ extension = 'js', token = '', profile = completeProfile, cach
         if (server.persistNickname) server.profile.nickname = options.data.nickname;
         return reply(options, {});
       }
-      if ([reportID, nextReportID].some(id => requestPath === `/api/v1/miniprogram/ai/cost/shares/${id}`)) return reply(options, { report_id: requestPath.split('/').at(-1), expires_at: '2026-11-22T00:00:00Z', result });
+      if ([reportID, nextReportID].some(id => requestPath === `/api/v1/miniprogram/ai/cost/shares/${id}`)) {
+        if (fromWorkbench && options.header.token !== 'session-A') return reply(options, {}, 401);
+        return reply(options, { report_id: requestPath.split('/').at(-1), expires_at: '2026-11-22T00:00:00Z', result });
+      }
       if (requestPath.endsWith('/tracking/config')) return reply(options, { enabled, consent_version: 'v1', privacy_notice: 'Public visit analytics.' });
       if (requestPath.endsWith('/tracking/share-entry')) {
         assert.ok([firstScene, nextScene].includes(options.data.scene));
@@ -110,13 +114,19 @@ function journey({ extension = 'js', token = '', profile = completeProfile, cach
     });
     return module.exports;
   }
+  if (fromWorkbench) load('utils/profile-request-guard').install();
   load('utils/profile-access').install();
   const tracking = load('utils/tracking/index');
   tracking.install();
   context.App({});
   app.onLaunch({});
-  if (defaultShare) context.Page({ data: {} }); else load(reader ? readerRoute : reportRoute);
   const instantiate = definition => ({ ...definition, ...definition.methods, data: { ...definition.data }, setData(value, done) { Object.assign(this.data, value); if (done) done.call(this); } });
+  let workbench;
+  if (fromWorkbench) {
+    load('pages/contentworkbench/contentworkbench');
+    workbench = instantiate(pageDefinition);
+  }
+  if (defaultShare) context.Page({ data: {} }); else load(reader ? readerRoute : reportRoute);
   load('components/nickname-guard/nickname-guard');
   const editor = instantiate(componentDefinition);
   load('components/login-guard/login-guard');
@@ -129,7 +139,16 @@ function journey({ extension = 'js', token = '', profile = completeProfile, cach
   };
   const route = defaultShare ? 'pages/aicost/aicost' : reader ? readerRoute : reportRoute;
   const h = {
-    storage, server, requests, events, errors, editor, gate, tracking,
+    storage, server, requests, events, errors, editor, gate, tracking, navigations,
+    openWorkbenchReport(id = reportID) {
+      const dataset = { id: `costsnapshot:${id}`, route: reportRoute, kind: 'article', status: 'published', version: 5123, readOnly: true };
+      workbench.openContent({ currentTarget: { dataset } });
+      const url = navigations.at(-1);
+      if (!url) return;
+      const target = new URL(url, 'https://mini.example');
+      assert.equal(target.pathname, `/${reportRoute}`, '只读报告不能按普通内容进入编辑器');
+      return Object.fromEntries(target.searchParams);
+    },
     get page() { return page; },
     entries: () => requests.filter(request => request.path.endsWith('/tracking/entry')),
     shares: () => requests.filter(request => request.path.endsWith('/tracking/shares')),
@@ -231,6 +250,30 @@ for (const extension of ['ts', 'js']) {
     await h.mount(); assertBlocked(h);
     assert.ok(!h.storage.token); assert.equal(h.gate.data.needsLogin, true);
     await h.login(); await assertAccessibleAndAttributed(h);
+  });
+
+  for (const token of ['session-A', 'expired-session']) test(`${extension}: 打开工作台的公开造价报告并在需要时登录后恢复同一份报告（${token}）`, async t => {
+    const h = journey({ extension, token, fromWorkbench: true }); t.after(() => h.close());
+    await h.mount(h.openWorkbenchReport());
+    if (token === 'expired-session') {
+      assertBlocked(h);
+      assert.equal(h.gate.data.needsLogin, true);
+      await h.login();
+    }
+    assert.equal(h.page.data.reportId, reportID);
+    assert.equal(h.page.data.contentReady, true);
+    assert.equal(h.gate.data.visible, false);
+    assert.equal(h.storage.token, 'session-A');
+    assert.equal(h.reports().length, 1);
+    assert.equal(h.reports()[0].header.token, 'session-A');
+    assert.equal(h.requests.filter(request => request.path.endsWith('/miniprogram/login')).length, token === 'expired-session' ? 1 : 0);
+    assert.equal(h.navigations.length, 1);
+  });
+
+  test(`${extension}: 无效的公开造价报告标识不会落入通用编辑路由`, t => {
+    const h = journey({ extension, token: 'session-A', fromWorkbench: true }); t.after(() => h.close());
+    h.openWorkbenchReport('invalid');
+    assert.deepEqual(h.navigations, []);
   });
 
   test(`${extension}: profile network failure remains blocked and retry recovers same share`, async t => {
