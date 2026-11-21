@@ -173,7 +173,7 @@ Page({
   data: {
     id: '', loading: true, busy: false, mediaUploadMessage: '', error: '', denied: false, disabled: false, loginRequired: false, context: null,
     title: '', owner_id: '', ownerDisplayName: '', ownerIndex: 0, rights: 'own', source_note: '', source_url: '', cover_media_id: '', revision: 0, version: 0, status: 'draft', body_format: 'article_v2',
-    presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoShareExpanded: false, videoDisplayExpanded: false, videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {},
+    presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoOptionsPanel: '', videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {},
     galleryDragID: '', galleryDropID: '', galleryScrollLeft: 0, editorVideoPreview: null,
     blocks: [textBlock('')], renderedBlocks: [], imageBlocks: [], selectedImageBlock: null, videoBlocks: [], media: [], preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false,
     legacyReadOnly: false, legacyBody: '', legacyMedia: [], notice: '',
@@ -207,7 +207,7 @@ Page({
       this.closeEditorVideo();
       this.setData({ galleryScrollLeft: 0 });
       this.invalidateInlineSocialAI({ write: false, clearOriginal: true });
-      this.setData({ context: null, title: '', owner_id: '', ownerDisplayName: '', ownerIndex: 0, rights: 'own', source_note: '', source_url: '', cover_media_id: '', revision: 0, version: 0, status: 'draft', body_format: 'article_v2', presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoShareExpanded: false, videoDisplayExpanded: false, videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {}, blocks: [textBlock('')], renderedBlocks: [], imageBlocks: [], selectedImageBlock: null, videoBlocks: [], media: [], preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false, legacyReadOnly: false, legacyBody: '', legacyMedia: [], layoutReadOnly: false, layoutBody: '', layoutMediaIDs: [], layoutBlocks: [], documentReadOnly: false, documentAsset: null, documentCandidates: [], deleted: false, serverReadOnly: false, notice: '', error: '', denied: false, disabled: false, busy: false, mediaUploadMessage: '', aiInlineStreaming: false, aiInlineError: '', aiInlineNotice: '', aiInlineCanRestore: false, aiInlineConflict: false, aiSuggestion: null, aiWritingTarget: '' });
+      this.setData({ context: null, title: '', owner_id: '', ownerDisplayName: '', ownerIndex: 0, rights: 'own', source_note: '', source_url: '', cover_media_id: '', revision: 0, version: 0, status: 'draft', body_format: 'article_v2', presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoOptionsPanel: '', videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {}, blocks: [textBlock('')], renderedBlocks: [], imageBlocks: [], selectedImageBlock: null, videoBlocks: [], media: [], preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false, legacyReadOnly: false, legacyBody: '', legacyMedia: [], layoutReadOnly: false, layoutBody: '', layoutMediaIDs: [], layoutBlocks: [], documentReadOnly: false, documentAsset: null, documentCandidates: [], deleted: false, serverReadOnly: false, notice: '', error: '', denied: false, disabled: false, busy: false, mediaUploadMessage: '', aiInlineStreaming: false, aiInlineError: '', aiInlineNotice: '', aiInlineCanRestore: false, aiInlineConflict: false, aiSuggestion: null, aiWritingTarget: '' });
       this._publishSignature = ''; this._publishKey = ''; this._revokeSignature = ''; this._revokeKey = '';
       this._loaded = false;
       this._savedSignature = '';
@@ -444,14 +444,14 @@ Page({
     });
   },
   chooseVideoSource() {
-    if (this.data.busy || this.data.presentation !== 'video' || this.data.videoBlocks.length) return;
+    if (this.data.busy || this.data.presentation !== 'video') return;
     if (!this.prepareInlineEditorMutation()) return;
     const launch = { token: this._token, id: this.data.id, signature: this.draftSignature() };
     wx.showActionSheet({
       itemList: ['从手机选择', '从素材库选择'],
       success: result => {
         if (!this.sameSaveAccount(launch.token) || launch.id !== this.data.id || launch.signature !== this.draftSignature()
-          || this.data.busy || this.data.presentation !== 'video' || this.data.videoBlocks.length) return;
+          || this.data.busy || this.data.presentation !== 'video') return;
         if (result.tapIndex === 0) this.chooseMedia();
         if (result.tapIndex === 1) this.openMediaPicker();
       },
@@ -489,6 +489,7 @@ Page({
   },
   handleBack() {
     if (this.data.editorVideoPreview) { this.closeEditorVideo(); return; }
+    if (this.data.videoOptionsPanel) { this.backFromVideoOptions(); return; }
     if (this.data.busy) { wx.showToast({ title: '正在处理，请稍候', icon: 'none' }); return; }
     if (this.data.preview) { this.returnToEdit(); return; }
     const leave = () => wx.navigateBack({ fail: () => this.backToWorkbench() });
@@ -635,6 +636,17 @@ Page({
     }
     this.setData({ title: pending.title, blocks, postText: postText(blocks), ...blockViews(blocks, this.data.media), preview: null, notice: 'AI辅助结果已带入，请核对后保存' });
     return 'applied';
+  },
+  chooseVideoAI() {
+    if (this.data.busy || this.data.aiInlineStreaming || this.data.presentation !== 'video') return;
+    const identity = this.inlineSocialIdentity();
+    wx.showActionSheet({
+      itemList: ['优化标题', '写介绍'],
+      success: result => {
+        const target = ['title', 'body'][result.tapIndex];
+        if (target && this.inlineSocialIdentityMatches(identity)) this.openAIWriting({ currentTarget: { dataset: { target } } });
+      },
+    });
   },
   openAIWriting(event) {
     const context = this.data.context;
@@ -953,10 +965,16 @@ Page({
     if (!value) { wx.showToast({ title: '还没有可复制的文案', icon: 'none' }); return; }
     wx.setClipboardData({ data: value, success: () => this.setData({ notice: '文案已复制' }), fail: () => wx.showToast({ title: '复制失败，请重试', icon: 'none' }) });
   },
-  toggleVideoShare() { this.setData({ videoShareExpanded: !this.data.videoShareExpanded, videoDisplayExpanded: false }); },
-  toggleVideoDisplay() { this.setData({ videoDisplayExpanded: !this.data.videoDisplayExpanded, videoShareExpanded: false }); },
-  closeVideoOptions() { this.setData({ videoShareExpanded: false, videoDisplayExpanded: false }); },
-  openVideoSettings() { this.setData({ videoShareExpanded: false, videoDisplayExpanded: false, settingsExpanded: true }); },
+  openVideoOptions(event) {
+    const panel = event?.currentTarget?.dataset?.panel;
+    this.setData({ videoOptionsPanel: panel === 'share' || panel === 'display' ? panel : 'menu' });
+  },
+  backFromVideoOptions() {
+    if (this.data.videoOptionsPanel === 'menu') this.closeVideoOptions();
+    else this.openVideoOptions();
+  },
+  closeVideoOptions() { this.setData({ videoOptionsPanel: '' }); },
+  openVideoSettings() { this.setData({ videoOptionsPanel: '', settingsExpanded: true }); },
   setTags(event) { if (!this.prepareInlineEditorMutation()) return; this.setData({ tagsText: String(event.detail.value || ''), preview: null }); },
   togglePinned() { if (!this.data.aiInlineStreaming && !this.blockInlineAIConflict()) this.setData({ pinned: !this.data.pinned, preview: null }); },
   setRights(event) { if (!this.prepareInlineEditorMutation()) return; this.setData({ rights: event.detail.value, preview: null }); },
@@ -1415,6 +1433,7 @@ Page({
   },
   async saveAndPreview() {
     if (this.data.busy || this.data.aiInlineStreaming || this.blockInlineAIConflict()) return;
+    if (this.data.videoOptionsPanel) this.closeVideoOptions();
     const input = this.draftInput();
     if (!input) return;
     let epoch = this._epoch; const token = this._token; this.setData({ busy: true, error: '', notice: '', preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false, videoStarted: {} });
@@ -1562,7 +1581,7 @@ Page({
   },
   async revokeContent(reason) {
     if (this.data.aiInlineStreaming || this.blockInlineAIConflict()) return;
-    const epoch = this._epoch; this.setData({ busy: true, error: '' });
+    const epoch = this._epoch; this.setData({ busy: true, videoOptionsPanel: '', error: '' });
     try { const content = await api.revokeContent(this.data.id, this.data.revision, reason, this.revokeKey(reason)); if (this.current(epoch)) { this._revokeSignature = ''; this._revokeKey = ''; this.setData({ revision: content.revision, status: content.status, preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false, busy: false, notice: '已撤回' }); } }
     catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '撤回失败' }); }
   },
@@ -1575,7 +1594,7 @@ Page({
   },
   async deleteDraftConfirmed() {
     if (this.data.aiInlineStreaming || this.blockInlineAIConflict()) return;
-    const epoch = this._epoch; this.setData({ busy: true, error: '' });
+    const epoch = this._epoch; this.setData({ busy: true, videoOptionsPanel: '', error: '' });
     try {
       const deleted = await api.deleteContentDraft(this.data.id, this.data.revision);
       if (!this.current(epoch)) return;
