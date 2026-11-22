@@ -74,6 +74,29 @@ test('sort requests keep the active filters and discard a late response from the
   assert.equal(page.data.next_cursor, '');
 });
 
+test('filter icon menu closes on selection or dismissal and only changed sort reloads', async () => {
+  const { page, queries } = runtime();
+  await page.load(true);
+  const choose = key => page.selectSort({ currentTarget: { dataset: { key } } });
+
+  page.toggleMoreFilters();
+  await choose('created_at');
+  assert.equal(page.data.moreFiltersOpen, false);
+  assert.equal(queries.length, 1);
+
+  page.toggleMoreFilters();
+  await choose('page_views');
+  assert.equal(page.data.moreFiltersOpen, false);
+  assert.equal(queries.length, 2);
+  assert.equal(queries.at(-1).sort, 'page_views');
+
+  page.toggleMoreFilters();
+  page.closeMoreFilters();
+  assert.equal(page.data.moreFiltersOpen, false);
+  assert.equal(page.data.sort, 'page_views');
+  assert.equal(queries.length, 2);
+});
+
 test('collection grouping shows one heading per collection spanning pages, then ungrouped content', async () => {
   const at = '2026-11-18T02:00:00Z';
   const calls = [];
@@ -117,9 +140,11 @@ test('expired collection pagination refreshes the current ordering from its firs
   assert.equal(page.data.error, '');
 });
 
-test('studio template exposes sorting and shows square cropped thumbnails', () => {
+test('studio exposes sort in the search-row filter menu and shows square cropped thumbnails', () => {
   const template = fs.readFileSync(path.join(path.dirname(source), 'contentworkbench.wxml'), 'utf8');
-  assert.match(template, /class="category-scroll"[\s\S]*class="sort-row"[\s\S]*bindtap="selectSort"[\s\S]*class="content-list"/);
+  assert.match(template, /bindtap="toggleMoreFilters" aria-label="筛选与排序"[^>]*aria-expanded/);
+  assert.match(template, /wx:if="\{\{moreFiltersOpen\}\}"[\s\S]*class="filter-menu"[\s\S]*class="filter-sort-options"[\s\S]*bindtap="selectSort"[^>]*aria-pressed/);
+  assert.doesNotMatch(template, /class="sort-row"/);
   assert.match(template, /wx:if="\{\{item.collection_heading\}\}"/);
   assert.match(template, /src="\{\{item.cover_path\}\}" mode="aspectFill"/);
 });
@@ -339,7 +364,7 @@ test('studio fidelity keeps four primary filters and moves article and project n
   assert.match(template, /variant="workbench"/);
   assert.match(template, />我的内容</);
   assert.match(template, /class="category-tabs primary-categories"[\s\S]*data-key="all"[\s\S]*data-key="gallery"[\s\S]*data-key="video"[\s\S]*data-key="document"/);
-  assert.match(template, /wx:if="\{\{moreFiltersOpen\}\}" class="secondary-categories"[\s\S]*data-key="article"[\s\S]*data-key="note"/);
+  assert.match(template, /class="filter-menu"[\s\S]*class="secondary-categories"[\s\S]*data-key="article"[\s\S]*data-key="note"/);
   assert.doesNotMatch(template, /class="content-labels"|class="content-metrics"/);
   assert.match(style, /\.content-cover\s*\{[^}]*width:\s*148rpx[^}]*height:\s*148rpx/);
   harness.page.toggleMoreFilters();

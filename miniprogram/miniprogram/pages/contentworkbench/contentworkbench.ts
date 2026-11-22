@@ -221,9 +221,10 @@ Page({
   },
   selectSort(event) {
     const sort = event.currentTarget.dataset.key;
-    if (sort === this.data.sort || !SORT_OPTIONS.some(option => option.key === sort)) return;
+    if (!SORT_OPTIONS.some(option => option.key === sort)) return;
+    if (sort === this.data.sort) { this.closeMoreFilters(); return; }
     this.stopImportPoll();
-    this.setData({ sort });
+    this.setData({ sort, moreFiltersOpen: false });
     return this.load(true);
   },
   setKeyword(event) { this.setData({ keyword: String(event.detail.value || '').slice(0, 30) }); },
@@ -239,6 +240,7 @@ Page({
     return this.load(true);
   },
   toggleMoreFilters() { this.setData({ moreFiltersOpen: !this.data.moreFiltersOpen }); },
+  closeMoreFilters() { this.setData({ moreFiltersOpen: false }); },
   // B13 公司/个人空间 Tab：复用服务端 ?owner= 过滤（带权限交集校验），切换即整表重载。
   selectOwnerTab(event) {
     const ownerID = String(event.currentTarget.dataset.owner || '');

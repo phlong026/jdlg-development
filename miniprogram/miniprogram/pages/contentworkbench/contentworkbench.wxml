@@ -14,11 +14,31 @@
           <button class="owner-tab {{ownerFilter === '' ? 'active' : ''}}" data-owner="" bindtap="selectOwnerTab" role="tab" aria-selected="{{ownerFilter === ''}}">全部</button>
           <button wx:for="{{context.owner_choices}}" wx:key="owner_id" class="owner-tab {{ownerFilter === item.owner_id ? 'active' : ''}}" data-owner="{{item.owner_id}}" bindtap="selectOwnerTab" role="tab" aria-selected="{{ownerFilter === item.owner_id}}">{{item.display_name}}</button>
         </view>
-        <view class="search-row"><view class="search-box"><mini-icon name="search" size="30rpx" color="#756b61" /><input value="{{keyword}}" bindinput="setKeyword" bindconfirm="searchContents" confirm-type="search" maxlength="30" placeholder="搜索内容" aria-label="搜索内容标题" /><button wx:if="{{keyword}}" class="clear-search" bindtap="clearSearch" aria-label="清空搜索">×</button></view><button class="filter-button {{moreFiltersOpen || category === 'article' || category === 'note' ? 'active' : ''}}" bindtap="toggleMoreFilters" aria-label="更多类型筛选" aria-expanded="{{moreFiltersOpen}}"><mini-icon name="filter" size="34rpx" /></button></view>
-        <view class="category-scroll"><view class="category-tabs primary-categories" role="tablist"><button class="category-tab {{category === 'all' ? 'active' : ''}}" data-key="all" bindtap="selectCategory" role="tab" aria-selected="{{category === 'all'}}">全部</button><button class="category-tab {{category === 'gallery' ? 'active' : ''}}" data-key="gallery" bindtap="selectCategory" role="tab" aria-selected="{{category === 'gallery'}}">图文</button><button class="category-tab {{category === 'video' ? 'active' : ''}}" data-key="video" bindtap="selectCategory" role="tab" aria-selected="{{category === 'video'}}">视频</button><button class="category-tab {{category === 'document' ? 'active' : ''}}" data-key="document" bindtap="selectCategory" role="tab" aria-selected="{{category === 'document'}}">文档</button></view><view wx:if="{{moreFiltersOpen}}" class="secondary-categories"><button class="category-chip {{category === 'article' ? 'active' : ''}}" data-key="article" bindtap="selectCategory">文章</button><button class="category-chip {{category === 'note' ? 'active' : ''}}" data-key="note" bindtap="selectCategory">项目笔记</button></view></view>
-        <view class="sort-row" role="group" aria-label="排序方式">
-          <button wx:for="{{sortOptions}}" wx:key="key" class="sort-option {{sort === item.key ? 'active' : ''}}" data-key="{{item.key}}" bindtap="selectSort" aria-pressed="{{sort === item.key}}">{{item.label}}</button>
+        <view class="search-row">
+          <view class="search-box"><mini-icon name="search" size="30rpx" color="#756b61" /><input value="{{keyword}}" bindinput="setKeyword" bindconfirm="searchContents" confirm-type="search" maxlength="30" placeholder="搜索内容" aria-label="搜索内容标题" /><button wx:if="{{keyword}}" class="clear-search" bindtap="clearSearch" aria-label="清空搜索">×</button></view>
+          <button class="filter-button {{moreFiltersOpen ? 'is-open' : ''}} {{moreFiltersOpen || sort !== 'created_at' || category === 'article' || category === 'note' ? 'active' : ''}}"
+            bindtap="toggleMoreFilters" aria-label="筛选与排序" aria-expanded="{{moreFiltersOpen}}" aria-controls="content-filter-menu">
+            <mini-icon name="filter" size="34rpx" color="{{moreFiltersOpen || sort !== 'created_at' || category === 'article' || category === 'note' ? '#8b5c2d' : '#756b61'}}" />
+          </button>
+          <block wx:if="{{moreFiltersOpen}}">
+            <view class="filter-menu-backdrop" catchtap="closeMoreFilters" catchtouchmove="noop" />
+            <view id="content-filter-menu" class="filter-menu" catchtouchmove="noop">
+              <text class="filter-menu-label">排序方式</text>
+              <view class="filter-sort-options" role="group" aria-label="排序方式">
+                <button wx:for="{{sortOptions}}" wx:key="key" class="sort-option {{sort === item.key ? 'active' : ''}}"
+                  data-key="{{item.key}}" bindtap="selectSort" aria-pressed="{{sort === item.key}}">
+                  <text>{{item.label}}</text><text wx:if="{{sort === item.key}}" aria-hidden="{{true}}">✓</text>
+                </button>
+              </view>
+              <text class="filter-menu-label filter-type-label">更多类型</text>
+              <view class="secondary-categories" role="group" aria-label="更多类型">
+                <button class="category-chip {{category === 'article' ? 'active' : ''}}" data-key="article" bindtap="selectCategory" aria-pressed="{{category === 'article'}}">文章</button>
+                <button class="category-chip {{category === 'note' ? 'active' : ''}}" data-key="note" bindtap="selectCategory" aria-pressed="{{category === 'note'}}">项目笔记</button>
+              </view>
+            </view>
+          </block>
         </view>
+        <view class="category-scroll"><view class="category-tabs primary-categories" role="tablist"><button class="category-tab {{category === 'all' ? 'active' : ''}}" data-key="all" bindtap="selectCategory" role="tab" aria-selected="{{category === 'all'}}">全部</button><button class="category-tab {{category === 'gallery' ? 'active' : ''}}" data-key="gallery" bindtap="selectCategory" role="tab" aria-selected="{{category === 'gallery'}}">图文</button><button class="category-tab {{category === 'video' ? 'active' : ''}}" data-key="video" bindtap="selectCategory" role="tab" aria-selected="{{category === 'video'}}">视频</button><button class="category-tab {{category === 'document' ? 'active' : ''}}" data-key="document" bindtap="selectCategory" role="tab" aria-selected="{{category === 'document'}}">文档</button></view></view>
         <view wx:if="{{searchTerm}}" class="filter-note">“{{searchTerm}}”<button class="text-button" bindtap="clearSearch">清空</button></view>
         <view class="content-list">
           <view wx:if="{{loading}}" class="state-card content-list-loading" role="status"><view class="loading-mark"></view><text>正在加载内容…</text></view>

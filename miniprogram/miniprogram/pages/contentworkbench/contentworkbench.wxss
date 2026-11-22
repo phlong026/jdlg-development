@@ -61,6 +61,7 @@ button::after {
 }
 
 .search-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 16rpx;
@@ -90,13 +91,53 @@ button::after {
   font-size: 32rpx;
 }
 
-.search-row button.filter-button { flex: none; width: 76rpx; min-width: 76rpx; min-height: 76rpx; margin: 0; border-radius: 10rpx; background: #f0efed; color: #756b61; }
-.filter-button.active { color: #8b5c2d; background: #efe4d6; }
+.search-row button.filter-button { flex: none; width: 84rpx; min-width: 84rpx; min-height: 84rpx; margin: 0; border-radius: 10rpx; background: #f0efed; color: #756b61; }
+.search-row button.filter-button.active { background: #efe4d6; }
+.filter-button.is-open { position: relative; z-index: 23; }
+
+.filter-menu-backdrop { position: fixed; inset: 0; z-index: 21; }
+
+.filter-menu {
+  position: absolute;
+  top: calc(100% + 10rpx);
+  right: 0;
+  z-index: 22;
+  box-sizing: border-box;
+  width: 360rpx;
+  max-width: 100%;
+  padding: 14rpx;
+  border: 1rpx solid #e9dfd2;
+  border-radius: 18rpx;
+  background: #fffdf9;
+  box-shadow: 0 12rpx 36rpx rgba(61, 44, 26, .16);
+}
+
+.filter-menu-label { display: block; padding: 5rpx 12rpx; color: #6d5f51; font-size: 22rpx; }
+.filter-type-label { margin-top: 12rpx; padding-top: 12rpx; border-top: 1rpx solid #eee8e1; }
+
+.filter-sort-options button.sort-option {
+  width: 100%;
+  min-height: 70rpx;
+  justify-content: space-between;
+  margin: 0;
+  padding: 0 12rpx;
+  border-radius: 9rpx;
+  background: transparent;
+  color: #4b3a2a;
+  font-size: 26rpx;
+}
+
+.filter-sort-options button.sort-option.active {
+  background: #f1e5d3;
+  color: #794d25;
+  font-weight: 600;
+}
+
 .category-scroll { width: 100%; border-bottom: 1rpx solid #e6e1d9; }
 .category-tabs { display: flex; width: 100%; }
 .primary-categories .category-tab { flex: 1; justify-content: center; padding: 0 8rpx; }
-.secondary-categories { display: flex; gap: 12rpx; padding: 12rpx 0; border-top: 1rpx solid #f0ebe5; }
-.category-chip { min-height: 56rpx; padding: 0 22rpx; border: 1rpx solid #e5d9ca; border-radius: 999rpx; background: #fff; color: #7d6f62; font-size: 23rpx; }
+.secondary-categories { display: flex; gap: 10rpx; padding: 6rpx 4rpx 2rpx; }
+.category-chip { min-height: 64rpx; margin: 0; padding: 0 20rpx; border: 1rpx solid #e5d9ca; border-radius: 999rpx; background: #fff; color: #7d6f62; font-size: 23rpx; }
 .category-chip.active { border-color: #a87943; background: #f1e4d2; color: #8b5c2d; }
 
 .category-tab {
@@ -124,29 +165,6 @@ button::after {
   right: 12rpx;
   border-bottom: 5rpx solid #a87943;
   border-radius: 0;
-}
-
-.sort-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12rpx;
-  padding: 14rpx 0;
-  border-bottom: 1rpx solid #eae5df;
-}
-
-.sort-row button.sort-option {
-  min-height: 56rpx;
-  padding: 0 20rpx;
-  border-radius: 8rpx;
-  background: #f0ede8;
-  color: #6e6153;
-  font-size: 24rpx;
-}
-
-.sort-row button.sort-option.active {
-  background: #efe2d0;
-  color: #7b4e25;
-  font-weight: 600;
 }
 
 .collection-heading {

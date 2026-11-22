@@ -155,3 +155,34 @@ test('article management stays at the top and gallery management opens in note s
   assert.match(published, /分享已发布笔记[\s\S]*撤回发布/);
   assert.doesNotMatch(published, /删除草稿/);
 });
+
+test('workbench filter icon reveals three sort choices with one active selection', { skip: !available }, () => {
+  const file = './pages/contentworkbench/contentworkbench.wxml';
+  const result = compile(file);
+  assert.equal(result.status, 0, result.stderr);
+  const context = { window: {}, console };
+  vm.createContext(context); vm.runInContext(result.stdout, context);
+  const render = context.$gwx(file);
+  const data = {
+    __profileAccessMounted: true, view: 'studio', category: 'all', sort: 'page_views',
+    context: { owner_choices: [] }, visibleItems: [],
+    sortOptions: [
+      { key: 'created_at', label: '创建时间' },
+      { key: 'page_views', label: '查看次数' },
+      { key: 'collection', label: '按合集' },
+    ],
+  };
+  const nodes = node => node && typeof node === 'object' ? [node, ...(node.children || []).flatMap(nodes)] : [];
+  const collapsed = nodes(render({ ...data, moreFiltersOpen: false }));
+  const trigger = collapsed.find(node => node.attr?.bindtap === 'toggleMoreFilters');
+  assert.equal(trigger.attr.ariaExpanded, false);
+  assert.match(trigger.attr.class, /active/);
+  assert.equal(collapsed.some(node => node.attr?.bindtap === 'selectSort'), false);
+
+  const expanded = nodes(render({ ...data, moreFiltersOpen: true }));
+  const options = expanded.filter(node => node.attr?.bindtap === 'selectSort');
+  assert.deepEqual(Array.from(options, node => [node.attr['data-key'], node.attr.ariaPressed]), [
+    ['created_at', false], ['page_views', true], ['collection', false],
+  ]);
+  assert.equal(expanded.some(node => node.attr?.catchtap === 'closeMoreFilters'), true);
+});
