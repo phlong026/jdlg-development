@@ -157,9 +157,10 @@ func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string
 		return nil, fail(400, "合集作品数量无效")
 	}
 	targets := make([]NativeReferenceTarget, 0, len(input))
+	var documentIDs []string
 	seen := map[string]bool{}
 	for _, item := range input {
-		if !validID(item.ContentID) || item.ContentVersion < 1 {
+		if !validID(item.ContentID) || item.ContentVersion < 0 {
 			return nil, fail(400, "合集作品版本无效")
 		}
 		key := contentKey(item.ContentID, item.ContentVersion)
@@ -167,14 +168,30 @@ func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string
 			return nil, fail(400, "合集中不能重复添加同一作品版本")
 		}
 		seen[key] = true
-		targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
+		if item.ContentVersion > 0 {
+			targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
+		} else {
+			documentIDs = append(documentIDs, item.ContentID)
+		}
 	}
 	resolved, owners, err := s.nativeReferenceSources(r, ownerScope(scope, owner), targets)
 	if err != nil {
 		return nil, err
 	}
-	items := make([]ProjectCollectionItem, 0, len(targets))
-	for _, target := range targets {
+	documents, err := projectCollectionDocuments(r, owner, documentIDs)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]ProjectCollectionItem, 0, len(input))
+	for _, target := range input {
+		if target.ContentVersion == 0 {
+			item, ok := documents[target.ContentID]
+			if !ok {
+				return nil, fail(404, "文档不可访问，请移除后重试")
+			}
+			items = append(items, item)
+			continue
+		}
 		key := contentKey(target.ContentID, target.ContentVersion)
 		item, ok := resolved[key]
 		if !ok || owners[key] != owner {
@@ -187,6 +204,56 @@ func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string
 		})
 	}
 	return items, nil
+}
+
+// Draft-only documents use version zero in the owner's collection. Only the
+// private preview endpoint resolves the original file.
+func projectCollectionDocuments(r Repository, owner string, ids []string) (map[string]ProjectCollectionItem, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := scopedRecords(r, "content", RecordQuery{Owners: []string{owner}, IDs: ids})
+	if err != nil {
+		return nil, err
+	}
+	items := make(map[string]ProjectCollectionItem, len(rows))
+	for _, row := range rows {
+		var doc Content
+		if json.Unmarshal(row.Payload, &doc) != nil || doc.ID != row.ID || doc.Owner != row.Owner {
+			return nil, ErrUnavailable
+		}
+		if doc.Owner == owner && doc.Type == "document" && doc.BodyFormat == "document_v1" && doc.Status == "draft" && !doc.ReadOnly {
+			items[doc.ID] = ProjectCollectionItem{ContentID: doc.ID, Type: "document", Title: doc.Title, Available: true}
+		}
+	}
+	return items, nil
+}
+
+// Public positions are derived after removing private documents, so a chosen
+// cover still points to the same work in the public version.
+func (s *Service) projectCollectionForPublication(r Repository, scope Scope, collection ProjectCollection) (ProjectCollection, error) {
+	input := make([]ProjectCollectionItemInput, 0, len(collection.Items))
+	var preferred *int
+	for index, item := range collection.Items {
+		if item.ContentVersion == 0 {
+			continue
+		}
+		if collection.CoverItemIndex != nil && *collection.CoverItemIndex == index {
+			position := len(input)
+			preferred = &position
+		}
+		input = append(input, ProjectCollectionItemInput{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
+	}
+	if len(input) == 0 {
+		return ProjectCollection{}, fail(400, "请先添加可公开发布的作品")
+	}
+	items, err := s.projectCollectionItems(r, scope, collection.Owner, input)
+	if err != nil {
+		return ProjectCollection{}, err
+	}
+	collection.Items, collection.CoverItemIndex = items, preferred
+	collection.Cover = projectCollectionSavedCover(items, preferred, collection.Cover)
+	return collection, nil
 }
 
 func projectCollectionCover(items []ProjectCollectionItem, preferred *int) *Asset {
@@ -239,7 +306,7 @@ func projectCollectionOwned(r Repository, scope Scope, id string) (ProjectCollec
 }
 
 // SaveProjectCollection creates or updates one actor-owned collection. Source
-// metadata is server-derived from immutable, currently public content versions.
+// metadata is server-derived from public content versions or private catalog documents.
 func (s *Service) SaveProjectCollection(ctx context.Context, scope Scope, id string, in ProjectCollectionDraft) (ProjectCollection, error) {
 	var out ProjectCollection
 	if err := s.projectCollectionAccess(scope); err != nil {
@@ -348,7 +415,29 @@ func (s *Service) ProjectCollection(ctx context.Context, scope Scope, id string)
 	err := s.readQueryTransaction(ctx, func(r Repository) error {
 		var err error
 		out, err = projectCollectionOwned(r, scope, id)
-		return err
+		if err != nil {
+			return err
+		}
+		var documentIDs []string
+		for _, item := range out.Items {
+			if item.Type == "document" && item.ContentVersion == 0 {
+				documentIDs = append(documentIDs, item.ContentID)
+			}
+		}
+		documents, err := projectCollectionDocuments(r, out.Owner, documentIDs)
+		if err != nil {
+			return err
+		}
+		for i, item := range out.Items {
+			if item.Type == "document" && item.ContentVersion == 0 {
+				doc, ok := documents[item.ContentID]
+				if !ok {
+					doc = ProjectCollectionItem{ContentID: item.ContentID, Type: "document", Title: "文档已不可用"}
+				}
+				out.Items[i] = doc
+			}
+		}
+		return nil
 	})
 	return out, err
 }
@@ -402,15 +491,10 @@ func (s *Service) PreviewProjectCollection(ctx context.Context, scope Scope, id 
 		if collection.Status == "revoked" || collection.Revision != revision {
 			return fail(409, "合集已更新或不可发布")
 		}
-		input := make([]ProjectCollectionItemInput, 0, len(collection.Items))
-		for _, item := range collection.Items {
-			input = append(input, ProjectCollectionItemInput{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
-		}
-		items, err := s.projectCollectionItems(r, scope, collection.Owner, input)
+		collection, err = s.projectCollectionForPublication(r, scope, collection)
 		if err != nil {
 			return err
 		}
-		collection.Items, collection.Cover = items, projectCollectionSavedCover(items, collection.CoverItemIndex, collection.Cover)
 		now := s.Now().UTC()
 		expires := now.Add(15 * time.Minute)
 		token := opaque()
@@ -482,21 +566,24 @@ func (s *Service) PublishProjectCollection(ctx context.Context, scope Scope, id 
 		if preview.CollectionID != id || preview.Revision != revision || preview.Actor != scope.Actor || !s.Now().Before(preview.Expires) {
 			return fail(409, "请先预览当前合集")
 		}
-		input := make([]ProjectCollectionItemInput, 0, len(collection.Items))
-		for _, item := range collection.Items {
-			input = append(input, ProjectCollectionItemInput{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
-		}
-		items, err := s.projectCollectionItems(r, scope, collection.Owner, input)
+		public, err := s.projectCollectionForPublication(r, scope, collection)
 		if err != nil {
 			return err
 		}
 		now := s.Now().UTC()
-		collection.Items, collection.Cover = items, projectCollectionSavedCover(items, collection.CoverItemIndex, collection.Cover)
+		position := 0
+		for i, item := range collection.Items {
+			if item.ContentVersion > 0 {
+				collection.Items[i] = public.Items[position]
+				position++
+			}
+		}
+		collection.Cover = public.Cover
 		collection.Status = "published"
 		collection.Version++
 		collection.Revision++
 		collection.UpdatedAt, collection.PublishedAt = now, &now
-		out = PublishedProjectCollection{ID: collection.ID, Title: collection.Title, Description: collection.Description, Cover: collection.Cover, CoverItemIndex: collection.CoverItemIndex, Items: collection.Items, Status: "published", Revision: collection.Revision, Version: collection.Version, PublishedAt: now, Owner: collection.Owner}
+		out = PublishedProjectCollection{ID: collection.ID, Title: collection.Title, Description: collection.Description, Cover: public.Cover, CoverItemIndex: public.CoverItemIndex, Items: public.Items, Status: "published", Revision: collection.Revision, Version: collection.Version, PublishedAt: now, Owner: collection.Owner}
 		versionRow := record(projectCollectionVersionKind, projectCollectionVersionKey(collection.ID, collection.Version), collection.Owner, now, publishedProjectCollectionStored{PublishedProjectCollection: out, Owner: collection.Owner})
 		versionRow.Content = collection.ID
 		if err = r.Insert(versionRow); err != nil {
