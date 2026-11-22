@@ -331,6 +331,21 @@ test('new content type opens its chooser once after authorization without trigge
   assert.equal(selections, 1);
 });
 
+test('new video notes wait for the add card before opening a source chooser', () => {
+  const { page, actionSheets, mediaChoosers } = loadEditor();
+  page._loaded = true;
+  page.setData({ owner_id: 'owner-a', context: { enabled: true, can_manage: true, media_upload_configured: true, video_resumable_upload: true } });
+  page.onLoad({ kind: 'video' });
+  page.performCreateAction();
+  assert.equal(page.data.presentation, 'video');
+  assert.equal(mediaChoosers.length, 0);
+  assert.equal(actionSheets.length, 0);
+
+  page.chooseVideoSource();
+  actionSheets[0].success({ tapIndex: 0 });
+  assert.deepEqual(Array.from(mediaChoosers[0].mediaType), ['video']);
+});
+
 test('editor back preserves a preview before considering page exit', () => {
   const { page } = loadEditor();
   page.setData({ preview: { preview_token: 'preview' }, title: '未退出' });
@@ -643,7 +658,7 @@ test('social editors omit repeated helper and AI success copy while keeping reco
   assert.match(wxml, />恢复原介绍</);
   assert.match(wxml, />恢复原正文</);
   assert.match(wxml, />此内容需在管理后台编辑</);
-  assert.match(wxml, />版权来源</);
+  assert.doesNotMatch(wxml, /版权来源|自有素材|已获授权/);
   assert.match(wxml, /class="inline-ai-error">\{\{aiInlineError\}\}/);
 });
 
@@ -654,6 +669,25 @@ test('video copy actions copy only the requested generated field and explain emp
   assert.deepEqual(clipboards, ['转发这条视频']);
   page.copyVideoField({ currentTarget: { dataset: { field: 'momentsCopy' } } });
   assert.match(toasts.at(-1).title, /还没有可复制/);
+});
+
+test('long video titles remain editable in place and middle deletions are saved in order', async () => {
+  const wxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
+  assert.match(wxml, /<textarea class="video-title-input" value="\{\{title\}\}"[^>]*auto-height[^>]*maxlength="80"[^>]*bindinput="setField"/);
+  let savedTitle;
+  const { page } = loadEditor({
+    saveContent: async draft => {
+      savedTitle = draft.title;
+      return { content_id: 'video-draft', revision: 2, version: 0, status: 'draft' };
+    },
+  });
+  const title = '双拼乡墅，' + '想回乡建房的朋友可以参考'.repeat(5);
+  const edited = title.replace('朋友可以', '邻居');
+  page.setData({ presentation: 'video', owner_id: 'owner-a', context: { presentation_formats: ['video'] }, title, blocks: [{ kind: 'video', media_id: 'video-one' }] });
+  page.setField({ currentTarget: { dataset: { field: 'title' } }, detail: { value: edited, cursor: 15 } });
+  await page.saveDraft();
+  assert.equal(savedTitle, edited);
+  assert.equal(page.data.title, edited);
 });
 
 test('video title and body suggestions expose one copy action and leave draft fields intact', () => {
@@ -834,7 +868,7 @@ test('late photo actions cannot mutate another account, draft or unloaded page',
 
 test('adding or replacing a video uses one guarded chooser for phone or media library', () => {
   const editorWxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
-  assert.match(editorWxml, /class="video-compact-empty"[^>]*bindtap="chooseVideoSource"[^>]*aria-label="添加视频"[^>]*>\s*<text class="video-empty-plus">\+<\/text>\s*<\/button>/);
+  assert.match(editorWxml, /class="video-add-card"[^>]*bindtap="chooseVideoSource"[^>]*aria-label="\{\{videoBlocks.length \? '更换视频' : '添加视频'\}\}"[^>]*>\s*<text class="video-add-plus"[^>]*>\+<\/text>\s*<\/button>/);
   assert.doesNotMatch(editorWxml, /class="video-empty-actions"/);
 
   const { page, actionSheets } = loadEditor();
@@ -975,8 +1009,8 @@ test('gallery and video editors follow the approved compact note layout', () => 
   assert.match(editorStyle, /\.gallery-thumb\s*\{[^}]*width:\s*158rpx[^}]*height:\s*158rpx/);
   assert.match(editorStyle, /\.gallery-stage-empty\s*\{[^}]*width:\s*158rpx[^}]*height:\s*158rpx/);
   assert.match(editorStyle, /\.gallery-copy-group\s+\.intro-field,\s*\.video-copy-group\s+\.intro-field\s*\{[^}]*border-top:\s*0/);
-  assert.match(editorStyle, /\.editor-copy-group\s*>\s*\.title-input\s*\{[^}]*font-size:\s*40rpx[^}]*font-weight:\s*600/);
-  assert.match(editorStyle, /\.video-compact-empty\s*\{[^}]*border:\s*1rpx dashed/);
+  assert.match(editorStyle, /\.video-title-input\s*\{[^}]*font-size:\s*40rpx[^}]*font-weight:\s*600/);
+  assert.match(editorStyle, /\.video-add-card\s*\{[^}]*border:\s*1rpx dashed/);
   assert.match(editorStyle, /\.editor-copy-group\s*\{[^}]*border:\s*0/);
   assert.match(editorStyle, /\.video-media-card\s*\{[^}]*border:\s*0/);
 });
@@ -1015,7 +1049,7 @@ test('the video options menu reveals only the selected settings section', () => 
   assert.match(sheet, />标准视频</);
   assert.match(sheet, />沉浸视频</);
   assert.match(sheet, /仅影响小程序内的阅读效果/);
-  assert.match(sheet, /bindtap="openVideoSettings"[^>]*><text>版权与归属</);
+  assert.match(sheet, /bindtap="openVideoSettings"[^>]*><text>更多设置</);
   assert.doesNotMatch(sheet, /视频短注释/);
   assert.match(editorWxml, /settingsExpanded[\s\S]*presentation === 'video' && videoBlocks\.length[\s\S]*视频短注释/);
   const editorStyle = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxss'), 'utf8');
@@ -1024,10 +1058,11 @@ test('the video options menu reveals only the selected settings section', () => 
   assert.match(editorStyle, /\.video-layout-options button\.selected\s*\{[^}]*background:\s*#a87943[^}]*color:\s*#fff/);
 });
 
-test('video hides copyright and ownership fields until requested', () => {
+test('video settings keep source fields and omit the copyright selector and summary', () => {
   const editorWxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
   assert.match(editorWxml, /wx:if="\{\{presentation !== 'video' \|\| settingsExpanded\}\}" class="settings-card"/);
-  assert.match(editorWxml, /settingsExpanded[\s\S]*版权来源[\s\S]*原文链接/);
+  assert.match(editorWxml, /settingsExpanded[\s\S]*内容归属[\s\S]*来源说明[\s\S]*原文链接/);
+  assert.doesNotMatch(editorWxml, /版权来源|版权与归属|自有素材|已获授权|bindchange="setRights"/);
 
   const { page } = loadEditor();
   page.setData({ presentation: 'video', videoOptionsPanel: 'menu', settingsExpanded: false });
@@ -1057,7 +1092,7 @@ test('editor footer keeps preview optional and exposes save and direct publish t
   assert.doesNotMatch(editorWxml, />预览发布</);
 });
 
-test('U6 form polish: sticky error banner, rights wording and rejection toast carry the reason', () => {
+test('editor errors stay visible and the import form shows rights wording', () => {
   const { page, toasts } = loadEditor();
   page._loaded = true;
   page.setData({ context: { owners: ['owner-a'] }, owner_id: 'owner-a', title: '标题', blocks: [{ kind: 'paragraph', text: '正文' }] });
@@ -1068,7 +1103,7 @@ test('U6 form polish: sticky error banner, rights wording and rejection toast ca
   assert.ok(toasts.some(toast => /已发生变化/.test(toast.title)));
 
   const editorWxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
-  assert.match(editorWxml, /版权来源/);
+  assert.doesNotMatch(editorWxml, /版权来源/);
   assert.ok(editorWxml.indexOf('素材权属') < 0, '旧措辞不得残留');
   const workbenchWxml = fs.readFileSync(path.join(root, 'contentworkbench/contentworkbench.wxml'), 'utf8');
   assert.match(workbenchWxml, /版权来源/);
@@ -1174,7 +1209,7 @@ test('library videos without a thumbnail use a touchable preview card without an
   page.editorVideoMetadata({ currentTarget: { dataset: { previewId: id } }, detail: { width: 1920, height: 1080 } });
   assert.equal(page.data.editorVideoPreview.fit, 'contain');
   const template = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
-  const thumbnail = template.slice(template.indexOf('class="video-thumbnail"'), template.indexOf('class="video-media-details"'));
+  const thumbnail = template.slice(template.indexOf('class="video-thumbnail"'), template.indexOf('class="video-add-card"'));
   assert.ok(thumbnail.includes('bindtap="openEditorVideo"'));
   assert.doesNotMatch(thumbnail, /<video\b/, 'a controls=false native video would intercept the full-screen preview tap');
 });

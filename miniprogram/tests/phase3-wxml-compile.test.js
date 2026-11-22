@@ -186,3 +186,31 @@ test('workbench filter icon reveals three sort choices with one active selection
   ]);
   assert.equal(expanded.some(node => node.attr?.catchtap === 'closeMoreFilters'), true);
 });
+
+test('video editor renders an in-place title and a single add card in both media states', { skip: !available }, () => {
+  const file = './pages/contentedit/contentedit.wxml';
+  const result = compile(file);
+  assert.equal(result.status, 0, result.stderr);
+  const context = { window: {}, console };
+  vm.createContext(context); vm.runInContext(result.stdout, context);
+  const render = context.$gwx(file);
+  const title = '双拼乡墅和归乡建房方案'.repeat(5);
+  const nodes = node => node && typeof node === 'object' ? [node, ...(node.children || []).flatMap(nodes)] : [];
+  for (const hasVideo of [false, true]) {
+    const tree = render({
+      __profileAccessMounted: true, loading: false, presentation: 'video', title, rights: 'authorized',
+      context: { owner_choices: [] }, settingsExpanded: true, media: [],
+      videoBlocks: hasVideo ? [{ media_id: 'video-one', asset: { local_path: '/tmp/video.mp4' } }] : [],
+    });
+    const page = nodes(tree);
+    const field = page.find(node => node.tag === 'wx-textarea' && node.attr?.['data-field'] === 'title');
+    assert.equal(field.attr.value, title);
+    assert.equal(field.attr.autoHeight, true);
+    assert.equal(field.attr.bindinput, 'setField');
+    const cards = page.filter(node => node.attr?.bindtap === 'chooseVideoSource');
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].attr.ariaLabel, hasVideo ? '更换视频' : '添加视频');
+    assert.equal(page.some(node => node.attr?.bindtap === 'openEditorVideo'), hasVideo);
+    assert.doesNotMatch(JSON.stringify(tree), /版权来源|自有素材|已获授权/);
+  }
+});

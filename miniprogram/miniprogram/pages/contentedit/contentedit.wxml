@@ -20,6 +20,7 @@
    </block>
    <block wx:else>
     <block wx:if="{{!preview}}">
+     <button wx:if="{{rights === ''}}" class="text-action manual-source-button" bindtap="confirmManualImportRights">确认补充素材来源</button>
      <view wx:if="{{presentation === 'article'}}" class="panel form-panel"><view class="editor-title-row"><input class="title-input" value="{{title}}" maxlength="80" data-field="title" bindinput="setField" placeholder="写一个清楚的标题" aria-label="内容标题" /><button wx:if="{{!layoutReadOnly && !serverReadOnly}}" class="text-action ai-action" bindtap="openAIWriting" data-target="title" disabled="{{busy || aiInlineStreaming}}">AI写标题</button></view><template is="editor-ai-suggestion" data="{{field: 'title', aiWritingTarget, aiInlineError, aiInlineNotice, aiSuggestion}}" /></view>
      <view wx:if="{{layoutReadOnly}}" class="notice">正文保留原排版，可修改标题和内容设置。</view>
      <view wx:if="{{layoutReadOnly}}" class="panel article-layout-preview">
@@ -82,7 +83,7 @@
      <block wx:if="{{presentation === 'video'}}">
       <text wx:if="{{fieldErrors.owner_id}}" class="field-error">{{fieldErrors.owner_id}}</text>
       <view class="editor-copy-group video-copy-group">
-        <input class="title-input" value="{{title}}" maxlength="80" data-field="title" bindinput="setField" placeholder="添加视频标题" aria-label="视频标题" />
+        <textarea class="video-title-input" value="{{title}}" auto-height maxlength="80" data-field="title" bindinput="setField" confirm-type="done" placeholder="添加视频标题" aria-label="视频标题" />
         <template is="editor-ai-suggestion" data="{{field: 'title', copyOnly: true, aiWritingTarget, aiInlineError, aiInlineNotice, aiSuggestion}}" />
         <text wx:if="{{fieldErrors.title}}" class="field-error">{{fieldErrors.title}}</text>
         <view class="intro-field"><textarea class="compact-intro" value="{{postText}}" bindinput="editPostText" auto-height maxlength="10000" placeholder="写点介绍（选填）" /></view>
@@ -94,26 +95,24 @@
         <view wx:if="{{!aiWritingTarget && (aiInlineError || aiInlineCanRestore || (aiInlineNotice && aiInlineNotice !== 'AI 正在生成介绍…'))}}" class="inline-ai-feedback" role="status"><text wx:if="{{aiInlineError}}" class="inline-ai-error">{{aiInlineError}}</text><text wx:elif="{{aiInlineNotice && aiInlineNotice !== 'AI 正在生成介绍…' && !(aiInlineNotice === '已生成' && aiInlineCanRestore)}}">{{aiInlineNotice}}</text><button wx:if="{{aiInlineCanRestore}}" class="text-action" bindtap="restoreInlineAIOriginal">恢复原介绍</button></view>
       </view>
       <view class="video-media-card">
-       <view wx:if="{{videoBlocks.length}}" class="video-media-summary">
-        <view class="video-thumbnail-frame">
+       <view class="video-media-summary">
+        <view wx:if="{{videoBlocks.length}}" class="video-thumbnail-frame">
          <button class="video-thumbnail" data-media-id="{{videoBlocks[0].media_id}}" bindtap="openEditorVideo" aria-label="播放视频">
           <image wx:if="{{videoBlocks[0].asset.poster_path}}" src="{{videoBlocks[0].asset.poster_path}}" mode="aspectFill" />
           <block wx:for="{{media}}" wx:key="media_id"><image wx:if="{{item.media_id === cover_media_id && item.local_path}}" src="{{item.local_path}}" mode="aspectFill" /></block>
-          <view class="video-play-icon"><mini-icon name="play-circle" size="48rpx" color="#ffffff" /></view>
+          <view class="video-play-icon"><mini-icon name="play-circle" size="56rpx" color="#ffffff" /></view>
          </button>
          <button class="video-cover-action" bindtap="openCoverPicker" disabled="{{busy}}" aria-label="{{cover_media_id ? '更换封面' : '设置封面'}}">封面</button>
         </view>
-        <view class="video-media-details">
-         <button class="text-action" bindtap="chooseVideoSource" disabled="{{busy}}">更换视频</button>
-         <block wx:if="{{!videoBlocks[0].asset.local_path}}">
-          <text wx:if="{{!videoBlocks[0].asset.preview_error}}" class="video-loading" role="status">正在加载视频…</text>
-          <button class="text-action" data-media-id="{{videoBlocks[0].media_id}}" bindtap="previewMedia" disabled="{{busy}}">重新加载</button>
-         </block>
-        </view>
+        <button class="video-add-card" bindtap="chooseVideoSource" disabled="{{busy}}"
+         aria-label="{{videoBlocks.length ? '更换视频' : '添加视频'}}">
+         <text class="video-add-plus" aria-hidden="{{true}}">+</text>
+        </button>
        </view>
-       <button wx:else class="video-compact-empty" bindtap="chooseVideoSource" disabled="{{busy}}" aria-label="添加视频">
-        <text class="video-empty-plus">+</text>
-       </button>
+       <view wx:if="{{videoBlocks.length && !videoBlocks[0].asset.local_path}}" class="video-preview-status">
+        <text wx:if="{{!videoBlocks[0].asset.preview_error}}" class="video-loading" role="status">正在加载视频…</text>
+        <button class="text-action" data-media-id="{{videoBlocks[0].media_id}}" bindtap="previewMedia" disabled="{{busy}}">重新加载</button>
+       </view>
        <view wx:if="{{videoUploadMessage}}" class="video-upload-status" role="status"><text>{{videoUploadMessage}}</text><view class="video-progress"><view style="width:{{videoUploadProgress}}%" /></view></view>
       </view>
       <text wx:if="{{fieldErrors.video}}" class="field-error">{{fieldErrors.video}}</text>
@@ -134,12 +133,20 @@
      </block>
      </block>
 
-     <view wx:if="{{presentation !== 'video' || settingsExpanded}}" class="settings-card"><button class="settings-toggle" bindtap="toggleSettings" aria-expanded="{{settingsExpanded}}"><text>{{presentation === 'gallery' ? '笔记设置' : presentation === 'video' ? '更多设置' : '内容设置'}}</text><text class="muted">{{rights === 'authorized' ? '已获授权' : rights === 'own' ? '自有素材' : '请选择版权来源'}} {{settingsExpanded ? '⌃' : '›'}}</text></button><block wx:if="{{settingsExpanded}}">
-      <view wx:if="{{presentation === 'gallery' && id}}" class="gallery-note-actions">
-       <button wx:if="{{status === 'published' && version > 0}}" class="text-action" bindtap="openPublished" disabled="{{busy || aiInlineStreaming}}">分享已发布笔记</button>
-       <template is="editor-management-actions" data="{{id, version, status, pinned, serverReadOnly, busy, aiInlineStreaming, aiInlineConflict}}" />
-      </view>
-      <label wx:if="{{presentation === 'video' && videoBlocks.length}}" class="field"><text class="field-label">视频短注释（选填）</text><input class="video-caption caption-input" value="{{videoBlocks[0].caption}}" data-index="{{videoBlocks[0].blockIndex}}" bindinput="editCaption" maxlength="80" /></label><label wx:if="{{context.owner_choices.length > 1}}" class="field"><text class="field-label">内容归属</text><picker range="{{context.owner_choices}}" range-key="display_name" value="{{ownerIndex}}" bindchange="setOwner" disabled="{{busy || (presentation === 'video' && !!id)}}"><view class="picker">{{ownerDisplayName || '请选择'}}</view></picker></label><view class="field"><text class="field-label">版权来源</text><radio-group class="rights" bindchange="setRights"><label><radio value="own" checked="{{rights === 'own'}}" color="#a87943" />自有素材</label><label><radio value="authorized" checked="{{rights === 'authorized'}}" color="#a87943" />已获授权</label></radio-group></view><label class="field"><text class="field-label">来源说明</text><input value="{{source_note}}" data-field="source_note" bindinput="setField" /></label><label class="field"><text class="field-label">原文链接</text><input value="{{source_url}}" data-field="source_url" bindinput="setField" /></label><label class="field"><text class="field-label">标签</text><input value="{{tagsText}}" bindinput="setTags" maxlength="200" placeholder="空格分隔，最多10个" /></label></block></view>
+     <view wx:if="{{presentation !== 'video' || settingsExpanded}}" class="settings-card">
+      <button class="settings-toggle" bindtap="toggleSettings" aria-expanded="{{settingsExpanded}}"><text>{{presentation === 'gallery' ? '笔记设置' : presentation === 'video' ? '更多设置' : '内容设置'}}</text><text class="muted">{{settingsExpanded ? '⌃' : '›'}}</text></button>
+      <block wx:if="{{settingsExpanded}}">
+       <view wx:if="{{presentation === 'gallery' && id}}" class="gallery-note-actions">
+        <button wx:if="{{status === 'published' && version > 0}}" class="text-action" bindtap="openPublished" disabled="{{busy || aiInlineStreaming}}">分享已发布笔记</button>
+        <template is="editor-management-actions" data="{{id, version, status, pinned, serverReadOnly, busy, aiInlineStreaming, aiInlineConflict}}" />
+       </view>
+       <label wx:if="{{presentation === 'video' && videoBlocks.length}}" class="field"><text class="field-label">视频短注释（选填）</text><input class="video-caption caption-input" value="{{videoBlocks[0].caption}}" data-index="{{videoBlocks[0].blockIndex}}" bindinput="editCaption" maxlength="80" /></label>
+       <label wx:if="{{context.owner_choices.length > 1}}" class="field"><text class="field-label">内容归属</text><picker range="{{context.owner_choices}}" range-key="display_name" value="{{ownerIndex}}" bindchange="setOwner" disabled="{{busy || (presentation === 'video' && !!id)}}"><view class="picker">{{ownerDisplayName || '请选择'}}</view></picker></label>
+       <label class="field"><text class="field-label">来源说明</text><input value="{{source_note}}" data-field="source_note" bindinput="setField" /></label>
+       <label class="field"><text class="field-label">原文链接</text><input value="{{source_url}}" data-field="source_url" bindinput="setField" /></label>
+       <label class="field"><text class="field-label">标签</text><input value="{{tagsText}}" bindinput="setTags" maxlength="200" placeholder="空格分隔，最多10个" /></label>
+      </block>
+     </view>
      <block wx:if="{{presentation === 'video' && videoOptionsPanel}}">
       <view class="video-options-mask" bindtap="closeVideoOptions" />
       <view class="video-options-sheet">
@@ -153,7 +160,7 @@
         <button wx:if="{{id && status === 'published' && version > 0}}" class="settings-toggle" bindtap="openPublished" disabled="{{busy || aiInlineStreaming}}"><text>分享笔记</text><text class="muted">›</text></button>
         <button class="settings-toggle" data-panel="share" bindtap="openVideoOptions"><text>分享文案</text><text class="muted">›</text></button>
         <button class="settings-toggle" data-panel="display" bindtap="openVideoOptions"><text>阅读样式</text><text class="muted">›</text></button>
-        <button class="settings-toggle" bindtap="openVideoSettings"><text>版权与归属</text><text class="muted">›</text></button>
+        <button class="settings-toggle" bindtap="openVideoSettings"><text>更多设置</text><text class="muted">›</text></button>
         <view wx:if="{{id}}" class="video-sheet-actions"><template is="editor-management-actions" data="{{id, version, status, pinned, serverReadOnly, busy, aiInlineStreaming, aiInlineConflict}}" /></view>
        </block>
        <block wx:elif="{{videoOptionsPanel === 'share'}}">

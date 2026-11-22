@@ -277,7 +277,7 @@ Page({
       const ownerChoices = context.owner_choices || [];
       const ownerIndex = Math.max(0, ownerChoices.findIndex(item => item.owner_id === ownerID));
       this.setData({ context, presentation: layoutReadOnly ? 'article' : presentation, postText: postText(blocks), videoLayout: parsedDocument.video_layout === 'douyin' ? 'douyin' : 'channels', shareCopy: String(parsedDocument.share_copy || ''), momentsCopy: String(parsedDocument.moments_copy || ''), media, documentCandidates, title: content ? content.title : '', tagsText: content && content.tags ? content.tags.join(' ') : '', pinned: !!(content && content.pinned), owner_id: ownerID, ownerDisplayName: ownerChoices[ownerIndex] && ownerChoices[ownerIndex].display_name || '', ownerIndex, rights: content ? content.rights : 'own', source_note: content ? content.source_note || '' : '', source_url: content ? content.source_url || '' : '', cover_media_id: content && content.cover ? content.cover.media_id : '', revision: content ? content.revision : 0, version: content ? content.version : 0, status: content ? content.status : 'draft', body_format: bodyFormat, legacyReadOnly, legacyBody: legacyReadOnly ? content.body || '' : '', legacyMedia: legacyReadOnly ? loadedMedia.filter(asset => legacyIDs.has(asset.media_id)) : [], layoutReadOnly, layoutBody: layoutReadOnly ? content.body : '', layoutMediaIDs: layoutReadOnly ? (content.media || []).map(asset => asset.media_id) : [], layoutBlocks, documentReadOnly, documentAsset, serverReadOnly: !!(content && content.read_only), blocks, ...blockViews(blocks, media), loading: false, aiInlineConflict: false });
-      if (manual) this.setData({ source_url: manual.source_url || '', rights: '', settingsExpanded: true, notice: '已保留原文链接，请确认版权来源后补充正文或素材' });
+      if (manual) this.setData({ source_url: manual.source_url || '', rights: '', notice: '已保留原文链接，可补充正文或素材' });
       this.applyPendingPrefill();
       this._savedSignature = content ? this.draftSignature() : '';
       this.performCreateAction();
@@ -302,7 +302,7 @@ Page({
     this._pendingCreateAction = '';
     if (!action || this.data.id || this._createToken !== String(wx.getStorageSync('token') || '')) return;
     if (['gallery', 'video', 'article'].includes(action)) this.setData({ presentation: action, postText: postText(this.data.blocks) });
-    if (!this._manualImportID && (action === 'media' || action === 'gallery' || action === 'video')) this.chooseMedia();
+    if (!this._manualImportID && (action === 'media' || action === 'gallery')) this.chooseMedia();
     if (action === 'document') this.chooseDocument();
   },
   toggleSettings() { this.setData({ settingsExpanded: !this.data.settingsExpanded }); },
@@ -519,6 +519,7 @@ Page({
   },
   chooseVideoSource() {
     if (this.data.busy || this.data.presentation !== 'video') return;
+    if (this.data.rights === '') { this.confirmManualImportRights(); return; }
     if (!this.prepareInlineEditorMutation()) return;
     const launch = { token: this._token, id: this.data.id, signature: this.draftSignature() };
     wx.showActionSheet({
@@ -1073,7 +1074,21 @@ Page({
   openVideoSettings() { this.setData({ videoOptionsPanel: '', settingsExpanded: true }); },
   setTags(event) { if (!this.prepareInlineEditorMutation()) return; this.setData({ tagsText: String(event.detail.value || ''), preview: null }); },
   togglePinned() { if (!this.data.aiInlineStreaming && !this.blockInlineAIConflict()) this.setData({ pinned: !this.data.pinned, preview: null }); },
-  setRights(event) { if (!this.prepareInlineEditorMutation()) return; this.setData({ rights: event.detail.value, preview: null }); },
+  confirmManualImportRights() {
+    const token = this._token;
+    const importID = this._manualImportID;
+    const current = () => importID && importID === this._manualImportID && this.sameSaveAccount(token)
+      && !this.data.id && !this.data.busy && this.data.rights === '';
+    if (!current()) return;
+    wx.showActionSheet({
+      alertText: '补充素材的来源',
+      itemList: ['自有素材', '已获授权'],
+      success: ({ tapIndex }) => {
+        const rights = ['own', 'authorized'][tapIndex];
+        if (rights && current()) this.setData({ rights, error: '' });
+      },
+    });
+  },
   setOwner(event) {
     if (this.data.busy || this.data.id) return;
     if (!this.prepareInlineEditorMutation()) return;
@@ -1234,6 +1249,7 @@ Page({
   },
   chooseMedia() {
     if (this.data.busy) return;
+    if (this.data.rights === '') { this.confirmManualImportRights(); return; }
     if (!this.prepareInlineEditorMutation()) return;
     if (!this.data.context || !this.data.context.media_upload_configured) { wx.showToast({ title: '媒体上传尚未配置', icon: 'none' }); return; }
     if (!this.data.owner_id) { this.setData({ error: '请先选择内容归属', 'fieldErrors.owner_id': '请选择内容归属', settingsExpanded: true }); if (wx.pageScrollTo) wx.pageScrollTo({ scrollTop: 0 }); return; }
@@ -1424,6 +1440,7 @@ Page({
   draftInput(allowIncompleteVideo = false) {
     if (this.data.documentReadOnly) { this.setData({ error: '文档资料保留原文件，小程序不提供在线编辑或发布' }); return null; }
     if (this.data.legacyReadOnly) { this.setData({ error: '旧格式内容仅支持查看，请前往后台编辑，避免自动转换破坏原文。' }); return null; }
+    if (this.data.rights === '') { this.setData({ error: '请先确认补充素材来源' }); return null; }
     const title = String(this.data.title || '').trim(), blocks = this.validBlocks();
     if (!this.data.owner_id) { this.setData({ error: '请选择内容归属', 'fieldErrors.owner_id': '请选择内容归属', settingsExpanded: true }); if (wx.pageScrollTo) wx.pageScrollTo({ scrollTop: 0 }); return null; }
     const supported = Array.isArray(this.data.context && this.data.context.presentation_formats) && this.data.context.presentation_formats.includes(this.data.presentation);
