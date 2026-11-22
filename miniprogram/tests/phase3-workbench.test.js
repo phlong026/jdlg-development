@@ -348,7 +348,7 @@ test('editor keeps legacy video caption copy readable and exposes a real video l
   assert.equal(page.data.videoBlocks.length, 1);
   assert.equal(page.data.videoBlocks[0].caption, '');
   const wxml = fs.readFileSync(path.join(root, 'pages/contentedit/contentedit.wxml'), 'utf8');
-  assert.match(wxml, /wx:for="\{\{videoBlocks\}\}"/);
+  assert.match(wxml, /data-media-id="\{\{videoBlocks\[0\]\.media_id\}\}"/);
   assert.match(wxml, /正在加载视频…/);
 });
 
@@ -566,19 +566,21 @@ test('unsupported video capabilities explain the next user action without backen
   assert.equal(page.data.error, '当前版本暂不能保存视频文案，内容已保留，请联系管理员更新');
 });
 
-test('video editor leads with a full-width preview and keeps secondary copy settings folded', () => {
+test('video editor puts text first and keeps media and optional actions compact', () => {
   const wxml = fs.readFileSync(path.join(root, 'pages/contentedit/contentedit.wxml'), 'utf8');
   const style = fs.readFileSync(path.join(root, 'pages/contentedit/contentedit.wxss'), 'utf8');
-  assert.match(wxml, /class="video-media-card"/);
-  assert.match(wxml, /bindtap="openAIWriting"[\s\S]*AI写正文/);
-  assert.match(wxml, /maxlength="2000"/);
-  assert.match(style, /\.video-thumbnail\s*\{[^}]*width:\s*100%[^}]*height:\s*360rpx/);
-  assert.match(wxml, /class="video-media-summary"/);
-  assert.match(wxml, /videoShareExpanded/);
-  assert.match(wxml, /videoDisplayExpanded/);
+  assert.ok(wxml.indexOf('class="editor-copy-group video-copy-group"') < wxml.indexOf('class="video-media-card"'));
+  assert.match(style, /\.video-thumbnail\s*\{[^}]*width:\s*148rpx[^}]*height:\s*148rpx/);
+  assert.match(wxml, /bindtap="chooseVideoSource"[^>]*>更换视频</);
+  const thumbnail = wxml.slice(wxml.indexOf('class="video-thumbnail-frame"'), wxml.indexOf('class="video-media-details"'));
+  assert.match(thumbnail, /bindtap="openEditorVideo"[\s\S]*<\/button>\s*<button class="video-cover-action"[^>]*bindtap="openCoverPicker"[^>]*>封面<\/button>/);
+  const videoDetails = wxml.slice(wxml.indexOf('class="video-media-details"'), wxml.indexOf('class="video-compact-empty"'));
+  assert.doesNotMatch(videoDetails, /bindtap="openCoverPicker"/);
+  assert.match(wxml, /class="video-options-row"[\s\S]*wx:if="\{\{presentation === 'video' && videoOptionsPanel\}\}"/);
+  assert.match(wxml, /class="video-thumbnail"[\s\S]*item.media_id === cover_media_id/);
+  assert.doesNotMatch(wxml, /class="video-cover-button"/);
   assert.match(wxml, /data-field="shareCopy" bindtap="copyVideoField"/);
   assert.match(wxml, /data-field="momentsCopy" bindtap="copyVideoField"/);
-  assert.ok(wxml.indexOf('class="video-media-card"') < wxml.indexOf('class="editor-copy-group video-copy-group"'));
 });
 
 test('video preview builder receives the resolved private cover path on initial load and retry', async () => {

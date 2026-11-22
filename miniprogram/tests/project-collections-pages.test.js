@@ -469,3 +469,35 @@ test('collection candidates follow the target owner and ignore a previous-owner 
   finishes[0]({ items: [{ content_id: 'personal-old', content_version: 1 }] }); await first;
   assert.equal(page.data.candidates[0].content_id, 'company-one');
 });
+
+test('document collection entry preselects a private item in an owned collection', async () => {
+  const item = { content_id: 'document-0001', type: 'document', owner_id: 'owner-a', status: 'draft', title: '私有文档' };
+  const collection = { collection_id: 'collection-0001', owner_id: 'owner-a', title: '现有合集', revision: 4, items: [] };
+  const calls = [];
+  const { page, navigations } = pageRuntime({
+    workbenchContext: async () => ({ owners: ['owner-a'], owner_choices: [{ owner_id: 'owner-a' }] }),
+    getContent: async id => { assert.equal(id, item.content_id); return item; },
+    listCollections: async () => ({ items: [collection] }),
+    getCollection: async () => collection,
+    listCandidates: async () => ({ items: [] }),
+    saveCollection: async (input, id) => {
+      calls.push([input, id]);
+      return { ...collection, revision: 5, items: [{ ...input.items[0], type: 'document', available: true }] };
+    },
+    mediaURL: () => '',
+  });
+  page.onLoad({ add_document_id: item.content_id });
+  page.onShow(); await tick();
+  assert.equal(page.data.pendingDocument.title, item.title);
+  await page.openEditor({ currentTarget: { dataset: { id: collection.collection_id } } });
+  assert.equal(page.data.dirty, true);
+  await page.saveDraft();
+  assert.equal(calls[0][1], collection.collection_id);
+  assert.equal(calls[0][0].expected_revision, 4);
+  assert.equal(calls[0][0].items[0].content_id, item.content_id);
+  assert.equal(calls[0][0].items[0].content_version, 0);
+  await page.previewCurrent();
+  assert.equal(page.data.preview, null, 'only private documents cannot be published');
+  page.openDocument({ currentTarget: { dataset: { id: item.content_id } } });
+  assert.deepEqual(navigations, ['/pages/documentpreview/documentpreview?id=document-0001']);
+});

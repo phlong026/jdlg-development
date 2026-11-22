@@ -4,6 +4,7 @@ const api = require('../../utils/phase3-api');
 
 const DEFAULT_SORT = 'created_at';
 const DEFAULT_IMPORT_RIGHTS = 'authorized';
+const COST_REPORT_ROUTE = 'pages/aicostshare/aicostshare';
 const SORT_OPTIONS = [
   { key: DEFAULT_SORT, label: '创建时间' },
   { key: 'page_views', label: '查看次数' },
@@ -65,7 +66,7 @@ function contentRow(item, previous) {
     cover, kind, kind_label: { note: '项目笔记', document: '文件', gallery: '图集笔记', video: '视频笔记', article: '文章' }[kind],
     source_label: source ? platformText(source) : '',
     status_label: { published: '已发布', revoked: '已撤回', draft: '草稿' }[item.status] || '草稿',
-    action_label: kind === 'document' ? '预览文档' : item.status === 'published' && Number(item.version) > 0 ? '分享' : item.status === 'draft' ? '继续编辑' : '查看内容',
+    action_label: item.route_key === COST_REPORT_ROUTE ? '查看报告' : kind === 'document' ? '预览文档' : item.status === 'published' && Number(item.version) > 0 ? '分享' : item.status === 'draft' ? '继续编辑' : '查看内容',
     date_label: date && !Number.isNaN(date.getTime()) ? (date.getMonth() + 1) + '月' + date.getDate() + '日' : '',
     cover_path: previous && previous.cover_path && previous.owner_id === item.owner_id && previous.revision === item.revision && previous.version === item.version && previous.cover?.media_id === cover?.media_id ? previous.cover_path : '', cover_error: false,
     view_count: Number(item.page_views || 0),
@@ -552,7 +553,14 @@ Page({
     const id = String(data.id || '');
     const version = Number(data.version || 0);
     if (!id) return;
-	if (this._suppressOpenID === id) { this._suppressOpenID = ''; return; }
+    if (this._suppressOpenID === id) { this._suppressOpenID = ''; return; }
+    if (data.route === COST_REPORT_ROUTE || id.startsWith('costsnapshot:')) {
+      // The workbench ID identifies a tracking snapshot, not an editable content record.
+      const reportID = /^costsnapshot:([A-Za-z0-9_-]{32})$/.exec(id)?.[1];
+      if (reportID) this.navigate('/' + COST_REPORT_ROUTE + '?report_id=' + reportID);
+      else wx.showToast({ title: '造价报告链接无效', icon: 'none' });
+      return;
+    }
     if (data.kind === 'document') {
       this.navigate('/pages/documentpreview/documentpreview?id=' + encodeURIComponent(id));
       return;
@@ -573,18 +581,86 @@ Page({
     if (!item || item.read_only || !this.current(this._epoch)) return;
     const epoch = this._epoch, revision = Number(item.revision);
     const actions = [];
-    if (item.status === 'published' || canDuplicateContent(item)) actions.push({ label: '编辑内容', run: () => this.editContent(event) });
-    if (canShareContent(item)) actions.push({
-      label: '分享',
-      run: () => this.openContent({ currentTarget: { dataset: { id, kind: item.kind, status: item.status, version: item.version, route: item.route_key } } }),
-    });
-    if (this.data.context?.can_manage && canDuplicateContent(item)) actions.push({ label: '创建副本', run: () => void this.duplicateContent(item, epoch) });
+    if (item.kind === 'document') {
+      actions.push(
+        { label: '编辑文档', run: () => this.editDocumentTitle(item, epoch) },
+        { label: '转发原文件', run: () => void this.forwardDocument(item, epoch) },
+        { label: '加入合集', run: () => this.navigate('/pages/projectcollections/projectcollections?add_document_id=' + encodeURIComponent(id)) },
+      );
+    } else {
+      if (item.status === 'published' || canDuplicateContent(item)) actions.push({ label: '编辑内容', run: () => this.editContent(event) });
+      if (canShareContent(item)) actions.push({
+        label: '分享',
+        run: () => this.openContent({ currentTarget: { dataset: { id, kind: item.kind, status: item.status, version: item.version, route: item.route_key } } }),
+      });
+      if (this.data.context?.can_manage && canDuplicateContent(item)) actions.push({ label: '创建副本', run: () => void this.duplicateContent(item, epoch) });
+    }
     actions.push({ label: '删除内容', run: () => this.confirmContentDelete(id, revision, epoch) });
     wx.showActionSheet({ itemList: actions.map(action => action.label), success: result => {
       const current = this.data.items.find(row => row.content_id === id);
       if (!this.current(epoch) || !current || current.read_only || Number(current.revision) !== revision || current.status !== item.status) return;
       actions[result.tapIndex]?.run();
     } });
+  },
+  editDocumentTitle(item, epoch) {
+    wx.showModal({
+      title: '编辑文档名称', editable: true, content: item.title, placeholderText: '请输入文档名称', confirmText: '保存',
+      success: result => {
+        if (!result.confirm || !this.current(epoch)) return;
+        const title = String(result.content || '').trim();
+        if (!title || Array.from(title).length > 80) {
+          wx.showToast({ title: '文档名称须为 1 至 80 个字', icon: 'none' });
+          return;
+        }
+        if (title !== item.title) void this.saveDocumentTitle(item, title, epoch);
+      },
+    });
+  },
+  async saveDocumentTitle(item, title, epoch) {
+    try {
+      const document = await api.getContent(item.content_id);
+      if (!this.current(epoch)) return;
+      if (document.content_id !== item.content_id || document.owner_id !== item.owner_id || document.type !== 'document' || document.read_only || Number(document.revision) !== Number(item.revision)) {
+        throw Object.assign(new Error('文档已更新，请重新编辑'), { statusCode: 409 });
+      }
+      const saved = await api.saveContent({
+        title, body: document.body, body_format: document.body_format, owner_id: document.owner_id, rights: document.rights,
+        source_url: document.source_url || '', source_note: document.source_note || '', tags: document.tags,
+        media_ids: (document.media || []).map(asset => asset.media_id), expected_revision: document.revision,
+      }, document.content_id);
+      if (!this.current(epoch)) return;
+      this.setData({ items: this.data.items.map(row => row.content_id === saved.content_id ? { ...row, title: saved.title, revision: saved.revision } : row) });
+      this.filterItems();
+      if (this.data.searchTerm) void this.load(true, undefined, true);
+      wx.showToast({ title: '文档名称已保存', icon: 'success' });
+    } catch (error) {
+      if (!this.current(epoch)) return;
+      wx.showToast({ title: error.statusCode === 409 ? '文档已更新，请重新编辑' : (error.message || '保存文档名称失败'), icon: 'none' });
+      if (error.statusCode === 409) void this.load(true, undefined, true);
+    }
+  },
+  async forwardDocument(item, epoch) {
+    if (this._forwardingDocument) return;
+    if (!wx.shareFileMessage) {
+      this.navigate('/pages/documentpreview/documentpreview?id=' + encodeURIComponent(item.content_id));
+      wx.showToast({ title: '可在原文件右上角菜单转发', icon: 'none' });
+      return;
+    }
+    this._forwardingDocument = true;
+    try {
+      const document = await api.getContent(item.content_id);
+      if (!this.current(epoch)) return;
+      const asset = document.content_id === item.content_id && document.owner_id === item.owner_id && document.type === 'document' && !document.read_only
+        && (document.media || []).find(media => media.kind === 'document');
+      if (!asset?.media_id) throw new Error('原文件暂不可用');
+      const filePath = await api.downloadWorkbenchMedia(asset.media_id);
+      if (!this.current(epoch)) return;
+      await new Promise((resolve, reject) => wx.shareFileMessage({
+        filePath, fileName: asset.title || undefined, success: resolve, fail: reject,
+      }));
+    } catch (error) {
+      if (this.current(epoch) && !String(error?.errMsg || '').includes('cancel')) wx.showToast({ title: error?.message || '转发原文件失败，请重试', icon: 'none' });
+    } finally { this._forwardingDocument = false; }
   },
   async duplicateContent(item, epoch) {
     if (this._contentCopyActive || !this.current(epoch) || !this.data.context?.can_manage || !canDuplicateContent(item)) return;

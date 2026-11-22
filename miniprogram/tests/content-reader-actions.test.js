@@ -9,13 +9,17 @@ const root = path.join(__dirname, '../miniprogram');
 
 function reader(options = {}) {
   let definition;
-  const sheets = [];
+  const navigation = [];
   const account = options.account || { token: '' };
   const wx = {
-    showActionSheet(options) { sheets.push(options); },
+    navigateTo(request) { navigation.push(request.url); },
     getStorageSync(key) { return key === 'token' ? account.token : null; },
     setClipboardData(value) { value.success(); },
   };
+  const actions = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/note-reader-actions.js'), 'utf8'), {
+    module: actions, wx, require: () => ({ listCollections: async () => ({ items: [] }) }),
+  });
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/contentreader/contentreader.js'), 'utf8'), {
     Page: value => { definition = value; },
     wx, Promise, Object, Array, String, Number, Math, Error, Set, encodeURIComponent,
@@ -23,6 +27,7 @@ function reader(options = {}) {
       : name.includes('content-presentation') ? { buildContentPresentation: () => ({}) }
       : name.includes('protected-media') ? { resolveProtectedMediaURL: async value => value }
       : name.includes('tracking/video') ? { createVideoTracker: () => ({}) }
+      : name.includes('note-reader-actions') ? actions.exports
       : name.includes('phase3-api') ? options.phase3API || {}
       : {},
   });
@@ -34,7 +39,7 @@ function reader(options = {}) {
     generatePoster() { calls.push('poster'); },
     openTrackingSettings() { calls.push('tracking'); },
   });
-  return { page, sheets, calls, account };
+  return { page, calls, account, navigation };
 }
 
 test('video footer offers reactions and keeps copy and more in secondary actions', () => {
@@ -48,7 +53,7 @@ test('video footer offers reactions and keeps copy and more in secondary actions
     assert.ok(footer.includes(handler), handler);
   }
   assert.match(footer, /open-type="share"/);
-  assert.match(wxml, /class="video-secondary-actions"[^>]*>[\s\S]*bindtap="copyVideoCopy"[\s\S]*bindtap="openVideoMore"/);
+  assert.match(wxml, /class="video-secondary-actions"[^>]*>[\s\S]*bindtap="copyVideoCopy"[\s\S]*bindtap="openNoteMore"/);
   assert.match(wxml, /class="note-interaction-dock"/);
   assert.match(wxml, /bindtap="openNoteMore"/);
   assert.match(wxml, /class="note-menu-item" open-type="share"/);
@@ -56,38 +61,50 @@ test('video footer offers reactions and keeps copy and more in secondary actions
 
 });
 
-test('video more menu reuses existing actions and only offers analytics settings when available', () => {
-  const { page, sheets, calls } = reader({ account: { token: 'account-one' } });
+test('video uses the shared more menu and scopes edit and collections to current management permissions', async () => {
+  const { page, calls, navigation, account } = reader({ account: { token: 'account-one' } });
   page.options = { content_id: 'content-one', content_version: '3' };
   page.data.content = { owner_id: 'owner-a' };
-  page.openVideoMore();
-  assert.deepEqual(Array.from(sheets[0].itemList), ['复制链接']);
-  sheets[0].success({ tapIndex: 0 });
+
+  const has = key => page.data.noteMenu.some(item => item.key === key);
+  const select = key => page.selectNoteMenu({ currentTarget: { dataset: { key } } });
+  page.openNoteMore();
+  assert.equal(has('edit'), false);
+  assert.equal(has('collection'), false);
+  assert.equal(has('analytics'), false);
+  select('link');
   assert.deepEqual(calls, ['link']);
 
   page.data.consentAvailable = true;
-  page.openVideoMore();
-  assert.deepEqual(Array.from(sheets[1].itemList), ['复制链接', '访问分析设置']);
-  sheets[1].success({ tapIndex: 1 });
-  assert.deepEqual(calls, ['link', 'tracking']);
-
   page.posterCapabilitySequence = 1;
   page.posterCapability = { token: 'account-one', contentID: 'content-one', version: '3', owner: 'owner-a', sequence: 1 };
   page.data.posterAvailable = true;
-  page.openVideoMore();
-  assert.deepEqual(Array.from(sheets[2].itemList), ['复制链接', '生成海报', '访问分析设置']);
-  sheets[2].success({ tapIndex: 1 });
-  assert.deepEqual(calls, ['link', 'tracking', 'poster']);
+  page.openNoteMore();
+  assert.equal(has('edit'), true);
+  assert.equal(has('collection'), true);
+  assert.equal(has('analytics'), true);
+  select('edit');
+  assert.deepEqual(navigation, ['/pages/contentedit/contentedit?id=content-one']);
+
+  page.openNoteMore();
+  await select('collection');
+  assert.equal(page.data.collectionsOpen, true);
+  page.closeNoteCollections();
+  page.openNoteMore();
+  account.token = 'account-two';
+  select('edit');
+  assert.equal(navigation.length, 1);
 });
 
-test('more menu is unavailable outside a ready video reader', () => {
-  const { page, sheets } = reader();
-  page.data.presentationView.kind = 'article';
-  page.openVideoMore();
-  page.data.presentationView.kind = 'video';
+test('more menu opens only in an available public reader', () => {
+  const { page } = reader();
   page.data.contentReady = false;
-  page.openVideoMore();
-  assert.equal(sheets.length, 0);
+  page.openNoteMore();
+  assert.equal(page.data.noteMenuOpen, false);
+  page.data.contentReady = true;
+  page.data.managementPreview = true;
+  page.openNoteMore();
+  assert.equal(page.data.noteMenuOpen, false);
 });
 
 test('poster capability requires server can_manage and the current content owner', async () => {

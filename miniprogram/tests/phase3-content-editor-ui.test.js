@@ -37,7 +37,7 @@ function loadEditor(apiOverrides = {}, wxOverrides = {}) {
     navigateBack: options => backs.push(options),
     showActionSheet: options => actionSheets.push(options),
     chooseMedia: options => mediaChoosers.push(options),
-    setClipboardData: options => { clipboards.push(options.data); options.success(); },
+    setClipboardData: options => { clipboards.push(options.data); options.success?.(); },
     previewMedia: options => mediaPreviews.push(options),
     getWindowInfo: () => ({ windowWidth: 375 }),
     createVideoContext: () => ({ pause() {} }),
@@ -655,6 +655,38 @@ test('video copy actions copy only the requested generated field and explain emp
   assert.match(toasts.at(-1).title, /还没有可复制/);
 });
 
+test('video title and body suggestions expose one copy action and leave draft fields intact', () => {
+  const wxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
+  const videoCopy = wxml.slice(wxml.indexOf('class="editor-copy-group video-copy-group"'), wxml.indexOf('class="video-media-card"'));
+  assert.match(videoCopy, /bindtap="chooseVideoAI"[^>]*>[\s\S]*AI辅助/);
+  assert.match(videoCopy, /field: 'title', copyOnly: true/);
+  assert.match(videoCopy, /field: 'body', copyOnly: true/);
+  assert.match(wxml, /wx:if="\{\{copyOnly\}\}"[^>]*bindtap="copyAIWritingSuggestion">复制<\/button>/);
+
+  const { page, aiStream, clipboards, token, actionSheets } = loadEditor();
+  page.setData({
+    presentation: 'video', context: { enabled: true, can_manage: true },
+    title: '原标题', postText: '原正文', blocks: [{ kind: 'paragraph', text: '原正文' }],
+  });
+  const originalBlocks = JSON.stringify(page.data.blocks);
+  const generate = (target, text) => {
+    page.chooseVideoAI();
+    assert.deepEqual(Array.from(actionSheets.at(-1).itemList), ['优化标题', '写介绍']);
+    actionSheets.at(-1).success({ tapIndex: target === 'title' ? 0 : 1 });
+    aiStream().onDone(text);
+  };
+  generate('title', '新标题');
+  page.copyAIWritingSuggestion();
+  generate('body', '新正文');
+  page.copyAIWritingSuggestion();
+  token('another-session');
+  page.copyAIWritingSuggestion();
+  assert.deepEqual(clipboards, ['新标题', '新正文']);
+  assert.equal(page.data.title, '原标题');
+  assert.equal(page.data.postText, '原正文');
+  assert.equal(JSON.stringify(page.data.blocks), originalBlocks);
+});
+
 test('batch upload aborts without state changes when the page token changes mid-flight', async () => {
   let release;
   const gate = new Promise(resolve => { release = resolve; });
@@ -692,8 +724,7 @@ test('gallery uses compact thumbnails with one selected-image toolbar and video 
   assert.doesNotMatch(editorWxml, /class="editor-gallery"/, '有图后不再占用一屏显示大图编辑区');
   assert.doesNotMatch(editorWxml, /wx:for="\{\{imageBlocks\}\}"[^>]*class="gallery-item"/);
   assert.match(editorStyle, /\.gallery-thumbs/);
-  assert.match(editorWxml, />分享文案</);
-  assert.match(editorWxml, />显示设置</);
+  assert.match(editorWxml, /bindtap="openVideoOptions"[^>]*><text>更多选项<\/text>/);
   assert.doesNotMatch(editorWxml, /class="video-layout-card"/);
 });
 
@@ -754,9 +785,9 @@ test('a late gallery sort cannot reorder another account, draft or unloaded page
   }
 });
 
-test('empty video uses one guarded chooser for phone or media library', () => {
+test('adding or replacing a video uses one guarded chooser for phone or media library', () => {
   const editorWxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
-  assert.match(editorWxml, /class="video-compact-empty"[^>]*bindtap="chooseVideoSource"/);
+  assert.match(editorWxml, /class="video-compact-empty"[^>]*bindtap="chooseVideoSource"[^>]*aria-label="添加视频"[^>]*>\s*<text class="video-empty-plus">\+<\/text>\s*<\/button>/);
   assert.doesNotMatch(editorWxml, /class="video-empty-actions"/);
 
   const { page, actionSheets } = loadEditor();
@@ -768,6 +799,7 @@ test('empty video uses one guarded chooser for phone or media library', () => {
   page.chooseVideoSource();
   assert.deepEqual(Array.from(actionSheets[0].itemList), ['从手机选择', '从素材库选择']);
   actionSheets[0].success({ tapIndex: 0 });
+  page.setData({ blocks: [{ kind: 'video', media_id: 'first' }], videoBlocks: [{ media_id: 'first' }] });
   page.chooseVideoSource();
   actionSheets[1].success({ tapIndex: 1 });
   assert.equal(phoneSelections, 1);
@@ -888,7 +920,7 @@ test('gallery and video editors follow the approved compact note layout', () => 
   assert.match(editorJson, /"mini-icon"/);
   assert.match(editorWxml, /class="social-editor-toolbar"[\s\S]*bindtap="saveAndPreview"[\s\S]*name="more"/);
   assert.match(editorWxml, /class="gallery-add-tile"/);
-  assert.match(editorWxml, /name="edit"[\s\S]*AI写正文/);
+  assert.match(editorWxml, /name="edit"[\s\S]*AI辅助/);
   assert.match(editorWxml, /class="video-options-mask"/);
   assert.match(editorWxml, /class="video-options-sheet"/);
   assert.doesNotMatch(editorWxml, /class="preview-link"/);
@@ -902,33 +934,41 @@ test('gallery and video editors follow the approved compact note layout', () => 
   assert.match(editorStyle, /\.video-media-card\s*\{[^}]*border:\s*0/);
 });
 
-test('video option rows open one bottom sheet at a time and can be closed', () => {
-  const { page } = loadEditor();
-  page.toggleVideoShare();
-  assert.equal(page.data.videoShareExpanded, true);
-  assert.equal(page.data.videoDisplayExpanded, false);
-  page.toggleVideoDisplay();
-  assert.equal(page.data.videoShareExpanded, false);
-  assert.equal(page.data.videoDisplayExpanded, true);
-  page.closeVideoOptions();
-  assert.equal(page.data.videoShareExpanded, false);
-  assert.equal(page.data.videoDisplayExpanded, false);
+test('video options open on demand and Back returns from a section before closing the menu', () => {
+  const { page, backs } = loadEditor();
+  page.setData({ presentation: 'video' });
+  page.openVideoOptions();
+  assert.equal(page.data.videoOptionsPanel, 'menu');
+  page.openVideoOptions({ currentTarget: { dataset: { panel: 'share' } } });
+  assert.equal(page.data.videoOptionsPanel, 'share');
+  page.handleBack();
+  assert.equal(page.data.videoOptionsPanel, 'menu');
+  page.handleBack();
+  assert.equal(page.data.videoOptionsPanel, '');
+  assert.equal(backs.length, 0);
 });
 
-test('both video setting rows open the same complete share and display sheet', () => {
+test('the video options menu reveals only the selected settings section', () => {
   const editorWxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
   const start = editorWxml.indexOf('class="video-options-sheet"');
-  const end = editorWxml.indexOf('</view></block>', start);
+  const end = editorWxml.indexOf('<block wx:if="{{mediaExpanded}}">', start);
   const sheet = editorWxml.slice(start, end);
-  assert.match(sheet, />分享与显示</);
+  assert.match(sheet, /wx:if="\{\{videoOptionsPanel === 'menu'\}\}"/);
+  assert.match(sheet, /data-panel="share" bindtap="openVideoOptions"/);
+  assert.match(sheet, /data-panel="display" bindtap="openVideoOptions"/);
+  assert.match(sheet, /wx:elif="\{\{videoOptionsPanel === 'share'\}\}"[\s\S]*data-field="shareCopy"/);
+  assert.match(sheet, /wx:elif="\{\{videoOptionsPanel === 'display'\}\}"[\s\S]*>标准视频</);
+  assert.match(sheet, /bindtap="saveAndPreview"/);
+  assert.match(sheet, /bindtap="openPublished"/);
+  assert.match(sheet, /template is="editor-management-actions"/);
+  assert.doesNotMatch(editorWxml, /bindtap="toggleVideoShare"|bindtap="toggleVideoDisplay"/);
   assert.match(sheet, /data-field="shareCopy"/);
   assert.match(sheet, /data-field="momentsCopy"/);
   assert.match(sheet, />阅读样式</);
   assert.match(sheet, />标准视频</);
   assert.match(sheet, />沉浸视频</);
   assert.match(sheet, /仅影响小程序内的阅读效果/);
-  assert.match(sheet, /bindtap="openVideoSettings"[^>]*>更多设置</);
-  assert.doesNotMatch(sheet, /wx:if="\{\{videoShareExpanded\}\}"/);
+  assert.match(sheet, /bindtap="openVideoSettings"[^>]*><text>版权与归属</);
   assert.doesNotMatch(sheet, /视频短注释/);
   assert.match(editorWxml, /settingsExpanded[\s\S]*presentation === 'video' && videoBlocks\.length[\s\S]*视频短注释/);
   const editorStyle = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxss'), 'utf8');
@@ -937,16 +977,15 @@ test('both video setting rows open the same complete share and display sheet', (
   assert.match(editorStyle, /\.video-layout-options button\.selected\s*\{[^}]*background:\s*#a87943[^}]*color:\s*#fff/);
 });
 
-test('video hides the third settings row by default and the sheet can reveal the complete settings', () => {
+test('video hides copyright and ownership fields until requested', () => {
   const editorWxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
   assert.match(editorWxml, /wx:if="\{\{presentation !== 'video' \|\| settingsExpanded\}\}" class="settings-card"/);
   assert.match(editorWxml, /settingsExpanded[\s\S]*版权来源[\s\S]*原文链接/);
 
   const { page } = loadEditor();
-  page.setData({ presentation: 'video', videoShareExpanded: true, videoDisplayExpanded: false, settingsExpanded: false });
+  page.setData({ presentation: 'video', videoOptionsPanel: 'menu', settingsExpanded: false });
   page.openVideoSettings();
-  assert.equal(page.data.videoShareExpanded, false);
-  assert.equal(page.data.videoDisplayExpanded, false);
+  assert.equal(page.data.videoOptionsPanel, '');
   assert.equal(page.data.settingsExpanded, true);
 });
 

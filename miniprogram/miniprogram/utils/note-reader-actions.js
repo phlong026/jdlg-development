@@ -34,17 +34,19 @@ module.exports = {
   data: { noteMenuOpen: false, noteMenu: [], noteActionBusy: false, collectionsOpen: false, noteCollections: [], noteCollectionCursor: '', noteCollectionTitle: '', noteCollectionError: '' },
   methods: {
     openNoteMore() {
-      if (!this.data.contentReady || this.data.noteActionBusy) return;
-      const menu = managed(this) ? [{ key: 'edit', label: '编辑笔记', icon: 'edit' }] : [];
-      if (managed(this) && this.data.content.body_format !== 'document_v1') menu.push({ key: 'copy', label: '创建副本', icon: 'copy' });
-      if (managed(this)) menu.push({ key: 'collection', label: '加入合集', icon: 'folder' });
-      menu.push({ key: 'text', label: '复制文案', icon: 'copy', divider: true });
+      if (!this.data.contentReady || this.data.managementPreview || this.data.noteActionBusy) return;
+      const canManage = managed(this);
+      const isVideo = this.data.presentationView?.kind === 'video';
+      const menu = canManage ? [{ key: 'edit', label: '编辑笔记', icon: 'edit' }] : [];
+      if (canManage && this.data.content.body_format !== 'document_v1') menu.push({ key: 'copy', label: '创建副本', icon: 'copy' });
+      if (canManage) menu.push({ key: 'collection', label: '加入合集', icon: 'folder' });
+      if (!isVideo) menu.push({ key: 'text', label: '复制文案', icon: 'copy', divider: true });
       if ((this.data.media || []).some(item => item.kind === 'image')) menu.push({ key: 'images', label: '保存图片', icon: 'image' });
-      if (managed(this)) menu.push({ key: 'word', label: '导出 Word', icon: 'file' });
-      if (managed(this) && this.data.posterAvailable) menu.push({ key: 'poster', label: '生成海报', icon: 'image' });
+      if (canManage && !isVideo) menu.push({ key: 'word', label: '导出 Word', icon: 'file' });
+      if (canManage && this.data.posterAvailable) menu.push({ key: 'poster', label: '生成海报', icon: 'image' });
       menu.push({ key: 'link', label: '复制链接', icon: 'link' });
       if (this.data.consentAvailable) menu.push({ key: 'analytics', label: '访问分析设置', icon: 'setting', divider: true });
-      if (managed(this)) menu.push({ key: 'settings', label: '笔记设置', icon: 'setting' }, { key: 'delete', label: '删除笔记', icon: 'delete', danger: true });
+      if (canManage) menu.push({ key: 'settings', label: '笔记设置', icon: 'setting' }, { key: 'delete', label: '删除笔记', icon: 'delete', danger: true });
       this.setData({ noteMenu: menu, noteMenuOpen: !this.data.noteMenuOpen });
     },
     closeNoteMore() { this.setData({ noteMenuOpen: false }); },

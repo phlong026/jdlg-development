@@ -691,3 +691,38 @@ test('copy survives a page refresh in flight or a failed editor navigation', asy
   await page.duplicateContent(item, 2);
   assert.deepEqual(keys, ['key-1', 'key-1', 'key-1', 'key-2']);
 });
+
+test('private document menu edits the catalog title, forwards the original and joins collections', async () => {
+  const document = { content_id: 'document-a', title: '庭院方案', owner_id: 'owner-a', type: 'document', status: 'draft', revision: 4, body: '{"schema":1,"media_id":"document-asset"}', body_format: 'document_v1', rights: 'own', media: [{ kind: 'document', media_id: 'document-asset', title: '原始方案.pdf', mime: 'application/pdf' }] };
+  const calls = [];
+  const harness = runtime({
+    listContents: async () => ({ items: [document] }),
+    getContent: async () => document,
+    saveContent: async (draft, id) => { calls.push(['save', id, draft]); return { ...document, title: draft.title, revision: 5 }; },
+    downloadWorkbenchMedia: async id => { calls.push(['download', id]); return 'wxfile://private/original.pdf'; },
+  }, {
+    showModal(options) { assert.equal(options.editable, true); assert.equal(options.content, document.title); options.success({ confirm: true, content: '  庭院方案修订  ' }); },
+    shareFileMessage(options) { calls.push(['forward', options.filePath, options.fileName]); options.success(); },
+  });
+  await harness.page.load(true);
+  const event = { currentTarget: { dataset: { id: document.content_id } } };
+  harness.page.openContentMore(event);
+  assert.deepEqual(Array.from(harness.actionSheet().itemList), ['编辑文档', '转发原文件', '加入合集', '删除内容']);
+  harness.actionSheet().success({ tapIndex: 0 });
+  await tick();
+  assert.equal(calls[0][0], 'save');
+  assert.equal(calls[0][1], 'document-a');
+  assert.equal(calls[0][2].title, '庭院方案修订');
+  assert.equal(calls[0][2].expected_revision, 4);
+  assert.equal(calls[0][2].body, document.body);
+  assert.deepEqual(Array.from(calls[0][2].media_ids), ['document-asset']);
+  assert.equal(harness.page.data.items[0].title, '庭院方案修订');
+  document.title = '庭院方案修订'; document.revision = 5;
+  harness.page.openContentMore(event);
+  harness.actionSheet().success({ tapIndex: 1 });
+  await tick();
+  assert.deepEqual(calls.slice(1), [['download', 'document-asset'], ['forward', 'wxfile://private/original.pdf', '原始方案.pdf']]);
+  harness.page.openContentMore(event);
+  harness.actionSheet().success({ tapIndex: 2 });
+  assert.equal(harness.navigations.at(-1), '/pages/projectcollections/projectcollections?add_document_id=document-a');
+});
