@@ -185,6 +185,22 @@ func TestWorkerRestartsFromResolutionWithoutChargingParserAgain(t *testing.T) {
 		t.Fatal(m.order)
 	}
 }
+func TestWorkerDoesNotResumeLegacyXHSDisplayImages(t *testing.T) {
+	w, store := workerFixture()
+	store.job.Platform = Xiaohongshu
+	store.job.Document = &Document{
+		Source: Source{Platform: Xiaohongshu, Title: "旧图文", Media: []RemoteMedia{{Kind: "image", URL: "https://sns-webpic-qc.xhscdn.com/old.webp"}}},
+		Body:   tracking.ArticleDocument{Schema: 1, Blocks: []tracking.ArticleBlock{{Kind: "image", MediaID: "remote-0000"}}},
+	}
+	w.SaveMedia = func(context.Context, Job, int, RemoteMedia) (tracking.Asset, error) {
+		t.Fatal("legacy display image must not be downloaded or saved")
+		return tracking.Asset{}, nil
+	}
+	if ran, err := w.RunOnce(context.Background()); !ran || err != nil || store.finished != Failed {
+		t.Fatalf("ran=%v err=%v status=%q", ran, err, store.finished)
+	}
+}
+
 func TestWorkerUncertainAndMissingMediaCannotBecomeReady(t *testing.T) {
 	for _, kind := range []string{"uncertain", "missing"} {
 		t.Run(kind, func(t *testing.T) {

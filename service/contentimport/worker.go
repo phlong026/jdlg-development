@@ -90,6 +90,11 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 		status, code := failureState(err)
 		return true, finish(status, "", code)
 	}
+	// Resuming an old photo-note job must not import the watermarked web images
+	// saved before the gallery resolver used the provider.
+	if job.Platform == Xiaohongshu && len(doc.Source.Media) > 0 && doc.Source.Media[0].Kind == "image" && !doc.Source.WatermarkExtraction {
+		return true, finish(Failed, "", "xhs_gallery_incomplete")
+	}
 	assets := make([]tracking.Asset, 0, len(doc.Source.Media))
 	for i, media := range doc.Source.Media {
 		if err = w.renewLease(ctx, job); err != nil {
