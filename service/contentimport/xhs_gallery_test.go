@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -22,7 +23,7 @@ type stubXHSVideoResolver struct {
 	seen   string
 }
 
-func (resolver *stubXHSVideoResolver) Resolve(_ context.Context, raw string) (Source, error) {
+func (resolver *stubXHSVideoResolver) Resolve(_ context.Context, raw, _ string) (Source, error) {
 	resolver.calls++
 	resolver.seen = raw
 	return resolver.source, resolver.err
@@ -125,7 +126,7 @@ func TestParseXiaohongshuGalleryPreservesFullTextAndImageOrder(t *testing.T) {
 
 	fetcher := &stubXHSPageFetcher{body: page}
 	video := &stubXHSVideoResolver{}
-	resolved, err := (XHSResolver{Fetcher: fetcher, Video: video}).Resolve(context.Background(), source.SourceURL)
+	resolved, err := (XHSResolver{Fetcher: fetcher, Video: video.Resolve}).Resolve(context.Background(), source.SourceURL)
 	if err != nil || len(resolved.Media) != 3 || video.calls != 0 {
 		t.Fatalf("gallery resolution = %#v, %v; video calls=%d", resolved, err, video.calls)
 	}
@@ -147,7 +148,7 @@ func TestParseXiaohongshuGalleryRoutesVideoWithoutUsingItsCover(t *testing.T) {
 
 	fetcher := &stubXHSPageFetcher{body: page}
 	video := &stubXHSVideoResolver{source: Source{Platform: Xiaohongshu, ID: noteID}}
-	resolver := XHSResolver{Fetcher: fetcher, Video: video}
+	resolver := XHSResolver{Fetcher: fetcher, Video: video.Resolve}
 	source, err := resolver.Resolve(context.Background(), "https://www.xiaohongshu.com/explore/"+noteID)
 	if err != nil || source.ID != noteID {
 		t.Fatalf("Resolve() = %#v, %v", source, err)
@@ -157,10 +158,88 @@ func TestParseXiaohongshuGalleryRoutesVideoWithoutUsingItsCover(t *testing.T) {
 	}
 
 	video = &stubXHSVideoResolver{err: uncertainResult()}
-	resolver.Video = video
+	resolver.Video = video.Resolve
 	_, err = resolver.Resolve(context.Background(), "https://www.xiaohongshu.com/explore/"+noteID)
 	if resolved, ok := err.(*ResolveError); !ok || resolved.Code != "submission_uncertain" || !resolved.Uncertain || video.calls != 1 {
 		t.Fatalf("uncertain paid result = %#v, calls=%d", err, video.calls)
+	}
+}
+
+func TestXHSVideoImportValidatesLiWeigangNoteIdentity(t *testing.T) {
+	const noteID = "6a1000830000000035033b38"
+	const share = "86 【李维刚 | 小红书】 😆 https://www.xiaohongshu.com/discovery/item/" + noteID + "?xsec_token=example&xsec_source=pc_share"
+	const videoURL = "https://sns-video-qc.xhscdn.com/stream/example.mp4"
+	const coverURL = "https://ci.xiaohongshu.com/spectrum/example.jpg"
+	page := xhsInitialStatePage(noteID, "video", "老房改造", "", nil)
+	tests := []struct {
+		name           string
+		share          string
+		identityFields string
+		imagesOnly     bool
+		wantCode       string
+	}{
+		{name: "missing ID", share: share, identityFields: `"id":null`},
+		{name: "short link with missing ID", share: "https://xhslink.cn/m/sample", identityFields: `"id":null`},
+		{name: "matching ID", share: share, identityFields: `"note_id":"6A1000830000000035033B38"`},
+		{name: "different ID", share: share, identityFields: `"id":"6a1000830000000035033b39"`, wantCode: "provider_identity_mismatch"},
+		{name: "conflicting ID fields", share: share, identityFields: `"note_id":"6a1000830000000035033b38","id":"6a1000830000000035033b39"`, wantCode: "provider_identity_mismatch"},
+		{name: "image-only response for verified video", share: share, identityFields: `"id":null`, imagesOnly: true, wantCode: "missing_video"},
+		{name: "malformed ID", share: share, identityFields: `"id":"123"`, wantCode: "invalid_native_id"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			calls := 0
+			body := `{"code":0,"data":{"video":["` + videoURL + `"],"images":[],"title":null,"text":"上次50万改造的老宅基本完工","cover":"` + coverURL + `","type":"video","author":{"nickname":"李维刚"},` + test.identityFields + `}}`
+			if test.imagesOnly {
+				body = `{"code":0,"data":{"video":[],"images":["https://ci.xiaohongshu.com/notes_pre_post/sample"],"cover":null,"type":"note","id":null}}`
+			}
+			provider := NewDouyidouResolver(DouyidouConfig{AppID: "demo", AppSecret: "demo", HTTPClient: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				calls++
+				return response(http.StatusOK, body), nil
+			})}})
+			resolver := VideoDocumentResolver{Resolver: XHSResolver{Fetcher: &stubXHSPageFetcher{body: page}, Video: provider.ResolveXHSVideo}}
+			doc, err := resolver.ResolveDocument(context.Background(), test.share)
+			if calls != 1 || errorCode(err) != test.wantCode {
+				t.Fatalf("provider calls=%d, err=%v, want %q", calls, err, test.wantCode)
+			}
+			if test.wantCode != "" {
+				status, code := failureState(err)
+				if status == Uncertain || canRetryJob(Job{Status: status, ErrorCode: code, RequestSent: true}) {
+					t.Fatalf("identity error should be definitive and prevent a paid retry: %s, %s", status, code)
+				}
+				return
+			}
+			if doc.Source.ID != noteID || doc.Source.Author != "李维刚" || len(doc.Source.Media) != 2 || doc.Source.Media[0].URL != videoURL || doc.Source.Media[1].URL != coverURL || doc.CoverRef != "remote-0001" {
+				t.Fatalf("wrong video document: %#v", doc)
+			}
+		})
+	}
+}
+
+func TestXHSPublicPageImportsSixteenImageNoteWithoutCallingVideoProvider(t *testing.T) {
+	const noteID = "6a9206bc000000001e0160eb"
+	const text = "理想中的房子|家居审美案例回村盖别墅系列，亲戚看完都来抄作业"
+	images := make([]map[string]any, 0, 16)
+	for index := range 16 {
+		imageURL := fmt.Sprintf("https://ci.xiaohongshu.com/notes_pre_post/sample-%02d?imageView2/2/w/0/format/jpg", index)
+		images = append(images, xhsImage(imageURL, "", 1080, 1440))
+	}
+	video := &stubXHSVideoResolver{}
+	resolver := VideoDocumentResolver{Resolver: XHSResolver{
+		Fetcher: &stubXHSPageFetcher{body: xhsInitialStatePage(noteID, "normal", "", text, images)},
+		Video:   video.Resolve,
+	}}
+	doc, err := resolver.ResolveDocument(context.Background(), "https://www.xiaohongshu.com/explore/"+noteID)
+	if err != nil || video.calls != 0 {
+		t.Fatalf("gallery resolve error=%v, paid calls=%d", err, video.calls)
+	}
+	if doc.Source.ID != noteID || doc.Source.Text != text || len(doc.Source.Media) != 16 || doc.CoverRef != "remote-0000" {
+		t.Fatalf("gallery lost content or cover: %#v", doc)
+	}
+	for index, image := range doc.Source.Media {
+		if image.Kind != "image" || !strings.Contains(image.URL, fmt.Sprintf("sample-%02d", index)) {
+			t.Fatalf("gallery image %d is out of order: %#v", index, image)
+		}
 	}
 }
 
@@ -240,7 +319,7 @@ func TestXiaohongshuGalleryResolverPreservesPageErrorsAndCanonicalToken(t *testi
 	const noteID = "6a9206bc000000001e0160eb"
 	fetcher := &stubXHSPageFetcher{err: fail("risk_control")}
 	video := &stubXHSVideoResolver{}
-	resolver := XHSResolver{Fetcher: fetcher, Video: video}
+	resolver := XHSResolver{Fetcher: fetcher, Video: video.Resolve}
 	raw := "笔记 https://www.xiaohongshu.com/discovery/item/" + strings.ToUpper(noteID) + "?xsec_token=token%2Bvalue&xsec_source=pc_feed&ignored=1"
 	_, err := resolver.Resolve(context.Background(), raw)
 	if errorCode(err) != "risk_control" {

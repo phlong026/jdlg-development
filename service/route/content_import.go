@@ -203,14 +203,15 @@ func registerContentImports(parent context.Context, v1 *gin.RouterGroup, svc *tr
 	articleResolver, dajialaConfigured := wechatArticleImportResolver(fetcher, capture)
 	resolvers := map[contentimport.Platform]contentimport.DocumentResolver{contentimport.WechatArticle: articleResolver}
 	appID, secret := os.Getenv("CONTENT_IMPORT_DOUYIDOU_APP_ID"), os.Getenv("CONTENT_IMPORT_DOUYIDOU_APP_SECRET")
-	var video contentimport.Resolver
+	var xhsVideo func(context.Context, string, string) (contentimport.Source, error)
 	if strings.TrimSpace(appID) != "" && strings.TrimSpace(secret) != "" {
-		video = contentimport.NewDouyidouResolver(contentimport.DouyidouConfig{AppID: appID, AppSecret: secret})
+		video := contentimport.NewDouyidouResolver(contentimport.DouyidouConfig{AppID: appID, AppSecret: secret})
+		xhsVideo = video.ResolveXHSVideo
 		resolvers[contentimport.Douyin] = contentimport.VideoDocumentResolver{Resolver: video}
 		// B18-B：快手与抖音同一网关凭据，一并注册。
 		resolvers[contentimport.Kuaishou] = contentimport.VideoDocumentResolver{Resolver: video}
 	}
-	resolvers[contentimport.Xiaohongshu] = contentimport.VideoDocumentResolver{Resolver: contentimport.XHSResolver{Fetcher: fetcher, Video: video}}
+	resolvers[contentimport.Xiaohongshu] = contentimport.VideoDocumentResolver{Resolver: contentimport.XHSResolver{Fetcher: fetcher, Video: xhsVideo}}
 	if enabled && os.Getenv("CONTENT_IMPORT_YUANBAO_ENABLED") == "true" {
 		cookie, err := importCookieFile(os.Getenv("CONTENT_IMPORT_YUANBAO_COOKIE_FILE"))
 		if err != nil {
@@ -233,7 +234,7 @@ func registerContentImports(parent context.Context, v1 *gin.RouterGroup, svc *tr
 					p.Reason = "图文可导入；文内视频采集服务未就绪"
 				}
 			}
-			if platform == contentimport.Xiaohongshu && p.Available && video == nil {
+			if platform == contentimport.Xiaohongshu && p.Available && xhsVideo == nil {
 				p.Reason = "需公开页可读取的完整分享链接；视频需配置解析服务"
 			}
 			if platform == contentimport.Channels && p.Available {

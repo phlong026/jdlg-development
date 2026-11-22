@@ -44,6 +44,18 @@ func NewDouyidouResolver(config DouyidouConfig) *DouyidouResolver {
 }
 
 func (resolver *DouyidouResolver) Resolve(ctx context.Context, raw string) (Source, error) {
+	return resolver.resolve(ctx, raw, "")
+}
+
+func (resolver *DouyidouResolver) ResolveXHSVideo(ctx context.Context, raw, verifiedNoteID string) (Source, error) {
+	verifiedNoteID = validXiaohongshuID(verifiedNoteID)
+	if verifiedNoteID == "" {
+		return Source{}, fail("invalid_native_id")
+	}
+	return resolver.resolve(ctx, raw, verifiedNoteID)
+}
+
+func (resolver *DouyidouResolver) resolve(ctx context.Context, raw, verifiedNoteID string) (Source, error) {
 	if resolver.appID == "" || resolver.appSecret == "" {
 		return Source{}, fail("provider_not_configured")
 	}
@@ -53,6 +65,15 @@ func (resolver *DouyidouResolver) Resolve(ctx context.Context, raw string) (Sour
 	}
 	if link.Platform != Douyin && link.Platform != Xiaohongshu && link.Platform != Kuaishou {
 		return Source{}, fail("unsupported_platform")
+	}
+
+	if verifiedNoteID != "" {
+		if link.Platform != Xiaohongshu {
+			return Source{}, fail("unsupported_platform")
+		}
+		if linkID := xhsNoteIDFromURL(link.URL); linkID != "" && linkID != verifiedNoteID {
+			return Source{}, fail("invalid_native_id")
+		}
 	}
 
 	query, signature := douyidouSignature(resolver.appID, resolver.appSecret, link.URL)
@@ -88,8 +109,14 @@ func (resolver *DouyidouResolver) Resolve(ctx context.Context, raw string) (Sour
 		}
 		return Source{}, uncertainResult()
 	}
-	source, err := douyidouSource(link, payload)
+	source, err := douyidouSource(link, payload, verifiedNoteID)
 	if err != nil {
+		if verifiedNoteID != "" {
+			switch resolveErrorCode(err) {
+			case "invalid_native_id", "provider_identity_mismatch", "missing_video":
+				return Source{}, err
+			}
+		}
 		return Source{}, uncertainResult()
 	}
 	return source, nil
@@ -162,8 +189,11 @@ func decodeDouyidou(body []byte) (douyidouPayload, error) {
 	return payload, nil
 }
 
-func douyidouSource(link ParsedLink, payload douyidouPayload) (Source, error) {
+func douyidouSource(link ParsedLink, payload douyidouPayload, verifiedNoteID string) (Source, error) {
 	videoURL := firstRemoteURL(payload.Video)
+	if verifiedNoteID != "" && videoURL == "" {
+		return Source{}, fail("missing_video")
+	}
 	imageURLs := douyidouImageURLs(payload.Images)
 	if videoURL == "" && len(imageURLs) == 0 {
 		return Source{}, fail("no_video")
@@ -173,6 +203,22 @@ func douyidouSource(link ParsedLink, payload douyidouPayload) (Source, error) {
 	switch link.Platform {
 	case Xiaohongshu:
 		sourceID = validXiaohongshuID(firstRawString(payload.NoteID, payload.ItemID, payload.ID))
+		if verifiedNoteID != "" {
+			for _, field := range []json.RawMessage{payload.NoteID, payload.ItemID, payload.ID} {
+				reported := strings.TrimSpace(string(field))
+				if reported == "" || reported == "null" || reported == `""` {
+					continue
+				}
+				reportedID := validXiaohongshuID(rawString(field))
+				if reportedID == "" {
+					return Source{}, fail("invalid_native_id")
+				}
+				if reportedID != verifiedNoteID {
+					return Source{}, fail("provider_identity_mismatch")
+				}
+			}
+			sourceID = verifiedNoteID
+		}
 	case Kuaishou:
 		// 官方契约仅保证 platform=1（抖音）的 id 字段语义；快手 ID 放宽为
 		// 非空短标识，避免把合法链接误判为无效。

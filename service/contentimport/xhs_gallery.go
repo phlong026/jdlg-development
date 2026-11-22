@@ -21,7 +21,7 @@ type XHSPageFetcher interface {
 // video note may consume one configured provider request.
 type XHSResolver struct {
 	Fetcher XHSPageFetcher
-	Video   Resolver
+	Video   func(ctx context.Context, shareURL, verifiedNoteID string) (Source, error)
 }
 
 func (resolver XHSResolver) Resolve(ctx context.Context, raw string) (Source, error) {
@@ -46,7 +46,7 @@ func (resolver XHSResolver) Resolve(ctx context.Context, raw string) (Source, er
 	if resolver.Video == nil {
 		return Source{}, fail("provider_not_configured")
 	}
-	return resolver.Video.Resolve(ctx, link.URL)
+	return resolver.Video(ctx, link.URL, source.ID)
 }
 
 type xhsInitialState struct {
@@ -121,7 +121,8 @@ func ParseXiaohongshuGallery(sourceURL string, page []byte) (Source, error) {
 
 	switch strings.ToLower(strings.TrimSpace(note.Type)) {
 	case "video":
-		return Source{}, fail("xhs_video_source")
+		// Pass the verified identity to the video resolver even for short links.
+		return Source{ID: noteID}, fail("xhs_video_source")
 	case "normal":
 		// Continue below. A video cover is therefore never mistaken for a gallery.
 	default:
@@ -343,7 +344,7 @@ func validXHSImageURL(raw string) string {
 		return ""
 	}
 	host := strings.ToLower(parsed.Hostname())
-	if host != "xhscdn.com" && !strings.HasSuffix(host, ".xhscdn.com") {
+	if host != "ci.xiaohongshu.com" && host != "xhscdn.com" && !strings.HasSuffix(host, ".xhscdn.com") {
 		return ""
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {

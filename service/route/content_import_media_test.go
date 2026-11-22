@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"service/contentimport"
 	"service/contentstorage"
@@ -122,6 +123,139 @@ func TestImportVideoUsesCOSPutFileAndHeadForDedupe(t *testing.T) {
 	second, err := saveImportedMediaFile(context.Background(), svc, scope, job, 0, source, fetch)
 	if err != nil || first.ID != second.ID || objects.filePuts != 1 || objects.gets != 0 || fetches != 1 {
 		t.Fatalf("first=%+v second=%+v puts=%d gets=%d fetches=%d err=%v", first, second, objects.filePuts, objects.gets, fetches, err)
+	}
+}
+
+type xhsImportFixturePage string
+
+func (page xhsImportFixturePage) FetchXHSPage(context.Context, string) ([]byte, error) {
+	return []byte(page), nil
+}
+
+type xhsImportFixtureStore struct {
+	contentimport.JobStore
+	job contentimport.Job
+}
+
+func (store *xhsImportFixtureStore) Claim(context.Context, time.Time, time.Duration) (contentimport.Job, error) {
+	return store.job, nil
+}
+
+func (store *xhsImportFixtureStore) BeginResolve(context.Context, string, string) error { return nil }
+func (store *xhsImportFixtureStore) Renew(context.Context, string, string, time.Time, time.Duration) error {
+	return nil
+}
+
+func (store *xhsImportFixtureStore) SaveResolution(_ context.Context, _, _ string, doc contentimport.Document) error {
+	store.job.Document = &doc
+	return nil
+}
+
+func (store *xhsImportFixtureStore) Finish(_ context.Context, _, _, status, contentID, code string) error {
+	store.job.Status = status
+	store.job.ContentID = contentID
+	store.job.ErrorCode = code
+	return nil
+}
+
+func TestXHSImportStoresLiWeigangVideoAndCoverInDraft(t *testing.T) {
+	const noteID = "6a1000830000000035033b38"
+	const shareURL = "https://www.xiaohongshu.com/discovery/item/" + noteID + "?source=webshare&xhsshare=pc_web&xsec_token=sample&xsec_source=pc_share"
+	const videoURL = "https://sns-video-qc.xhscdn.com/stream/sample.mp4?sign=sample"
+	const coverURL = "https://ci.xiaohongshu.com/spectrum/sample?imageView2/2/w/0/format/jpg"
+	const caption = "上次50万改造的老宅基本完工，看看这次总共又多花了多少钱"
+
+	ctx := context.Background()
+	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONTENT_MEDIA_STORAGE", "filesystem")
+	t.Setenv("TRACKING_MEDIA_DIR", root)
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	router, svc := newWorkbenchHandlerFixture(t, &scope)
+	link, err := contentimport.ParseSourceLink(shareURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &xhsImportFixtureStore{job: contentimport.Job{ID: "xhs-import-regression", Tenant: scope.Tenant, Actor: scope.Actor, Owner: "owner-a", Platform: link.Platform, URL: link.URL, Rights: "authorized"}}
+	var page contentimport.XHSPageFetcher = xhsImportFixturePage(`<script>window.__INITIAL_STATE__={"note":{"noteDetailMap":{"` + noteID + `":{"note":{"noteId":"` + noteID + `","type":"video"}}}}};</script>`)
+	providerCalls := 0
+	paid := contentimport.NewDouyidouResolver(contentimport.DouyidouConfig{AppID: "test-app", AppSecret: "test-secret", HTTPClient: &http.Client{
+		Transport: identityTransport(func(req *http.Request) (*http.Response, error) {
+			providerCalls++
+			if !strings.Contains(req.URL.Query().Get("url"), noteID) {
+				t.Fatal("upstream request did not identify the requested note")
+			}
+			body := `{"code":0,"data":{"video":["` + videoURL + `"],"images":[],"cover":"` + coverURL + `","type":"video","title":null,"text":"` + caption + `","id":null,"author":{"nickname":"李维刚"},"other":{"duration":0}},"message":"ok"}`
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}),
+	}})
+	var cover bytes.Buffer
+	if err := png.Encode(&cover, image.NewRGBA(image.Rect(0, 0, 20, 30))); err != nil {
+		t.Fatal(err)
+	}
+	video := videoUploadMP4(720, 1280)
+	media := map[string][]byte{videoURL: video, coverURL: cover.Bytes()}
+	fetch := func(_ context.Context, platform contentimport.Platform, raw string, _ int64) (contentimport.MediaFile, error) {
+		payload, ok := media[raw]
+		if !ok || platform != contentimport.Xiaohongshu {
+			return contentimport.MediaFile{}, errors.New("unexpected media fetch")
+		}
+		path := filepath.Join(t.TempDir(), "download")
+		if err := os.WriteFile(path, payload, 0600); err != nil {
+			return contentimport.MediaFile{}, err
+		}
+		return contentimport.MediaFile{Path: path, Size: int64(len(payload))}, nil
+	}
+	worker := &contentimport.Worker{
+		Store:         store,
+		LeaseDuration: time.Minute,
+		Resolvers: map[contentimport.Platform]contentimport.DocumentResolver{
+			contentimport.Xiaohongshu: contentimport.VideoDocumentResolver{Resolver: contentimport.XHSResolver{Fetcher: page, Video: paid.ResolveXHSVideo}},
+		},
+		Authorize: func(context.Context, contentimport.Job) error { return nil },
+		SaveMedia: func(ctx context.Context, job contentimport.Job, index int, media contentimport.RemoteMedia) (tracking.Asset, error) {
+			return saveImportedMediaFile(ctx, svc, scope, job, index, media, fetch)
+		},
+		SaveDraft: func(ctx context.Context, job contentimport.Job, doc contentimport.Document, assets []tracking.Asset) (string, error) {
+			draft, err := importDraft(job, doc, assets)
+			if err != nil {
+				return "", err
+			}
+			content, err := svc.SaveImportedDraft(ctx, scope, job.ID, draft, map[string]string{"source_id": doc.Source.ID})
+			return content.ID, err
+		},
+	}
+	if ran, err := worker.RunOnce(ctx); err != nil || !ran || store.job.Status != contentimport.Ready || providerCalls != 1 {
+		t.Fatalf("ran=%v status=%s error_code=%s provider_calls=%d err=%v", ran, store.job.Status, store.job.ErrorCode, providerCalls, err)
+	}
+	if store.job.Document == nil || store.job.Document.Source.ID != noteID {
+		t.Fatal("worker did not persist the requested note identity")
+	}
+	response := callImport(router, "GET", "/workbench/contents/"+store.job.ContentID, "")
+	var envelope struct {
+		Data tracking.Content `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil || response.Code != http.StatusOK {
+		t.Fatalf("workbench draft read: HTTP %d: %s, error %v", response.Code, response.Body.String(), err)
+	}
+	content := envelope.Data
+	if content.Status != "draft" || content.Presentation != "video" || content.SourceURL != store.job.Document.Source.SourceURL || !strings.Contains(content.Body, caption) || len(content.Media) != 1 || content.Cover == nil {
+		t.Fatalf("unexpected draft: %+v", content)
+	}
+	videoAsset, coverAsset := content.Media[0], *content.Cover
+	if videoAsset.MIME != "video/mp4" || coverAsset.MIME != "image/png" || !strings.Contains(content.Body, videoAsset.ID) || strings.Contains(content.Body, "remote-") {
+		t.Fatalf("draft media references: body=%s video=%+v cover=%+v", content.Body, videoAsset, coverAsset)
+	}
+	for _, fixture := range []struct {
+		asset tracking.Asset
+		bytes []byte
+	}{{videoAsset, video}, {coverAsset, cover.Bytes()}} {
+		stored, err := os.ReadFile(filepath.Join(root, fixture.asset.ID))
+		if err != nil || !bytes.Equal(stored, fixture.bytes) {
+			t.Fatalf("stored %s did not match source file, err=%v", fixture.asset.Kind, err)
+		}
 	}
 }
 
