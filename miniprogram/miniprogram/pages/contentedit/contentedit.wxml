@@ -140,10 +140,11 @@
         <button wx:if="{{status === 'published' && version > 0}}" class="text-action" bindtap="openPublished" disabled="{{busy || aiInlineStreaming}}">分享已发布笔记</button>
         <template is="editor-management-actions" data="{{id, version, status, pinned, serverReadOnly, busy, aiInlineStreaming, aiInlineConflict}}" />
        </view>
-       <label wx:if="{{presentation === 'video' && videoBlocks.length}}" class="field"><text class="field-label">视频短注释（选填）</text><input class="video-caption caption-input" value="{{videoBlocks[0].caption}}" data-index="{{videoBlocks[0].blockIndex}}" bindinput="editCaption" maxlength="80" /></label>
        <label wx:if="{{context.owner_choices.length > 1}}" class="field"><text class="field-label">内容归属</text><picker range="{{context.owner_choices}}" range-key="display_name" value="{{ownerIndex}}" bindchange="setOwner" disabled="{{busy || (presentation === 'video' && !!id)}}"><view class="picker">{{ownerDisplayName || '请选择'}}</view></picker></label>
-       <label class="field"><text class="field-label">来源说明</text><input value="{{source_note}}" data-field="source_note" bindinput="setField" /></label>
-       <label class="field"><text class="field-label">原文链接</text><input value="{{source_url}}" data-field="source_url" bindinput="setField" /></label>
+       <block wx:if="{{presentation !== 'video'}}">
+        <label class="field"><text class="field-label">来源说明</text><input value="{{source_note}}" data-field="source_note" bindinput="setField" /></label>
+        <label class="field"><text class="field-label">原文链接</text><input value="{{source_url}}" data-field="source_url" bindinput="setField" /></label>
+       </block>
        <label class="field"><text class="field-label">标签</text><input value="{{tagsText}}" bindinput="setTags" maxlength="200" placeholder="空格分隔，最多10个" /></label>
       </block>
      </view>

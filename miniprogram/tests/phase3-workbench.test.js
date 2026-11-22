@@ -570,7 +570,7 @@ test('video editor puts editable text above an enlarged preview and add card', (
   const wxml = fs.readFileSync(path.join(root, 'pages/contentedit/contentedit.wxml'), 'utf8');
   const style = fs.readFileSync(path.join(root, 'pages/contentedit/contentedit.wxss'), 'utf8');
   assert.ok(wxml.indexOf('class="editor-copy-group video-copy-group"') < wxml.indexOf('class="video-media-card"'));
-  assert.match(style, /\.video-thumbnail\s*\{[^}]*width:\s*224rpx[^}]*height:\s*224rpx/);
+  assert.match(style, /button\.video-thumbnail,\s*button\.video-add-card\s*\{[^}]*width:\s*224rpx[^}]*height:\s*224rpx/);
   assert.match(wxml, /class="video-add-card"[^>]*bindtap="chooseVideoSource"/);
   assert.doesNotMatch(wxml, />更换视频<\/button>/);
   const thumbnail = wxml.slice(wxml.indexOf('class="video-thumbnail-frame"'), wxml.indexOf('class="video-add-card"'));

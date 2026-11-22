@@ -211,6 +211,12 @@ test('video editor renders an in-place title and a single add card in both media
     assert.equal(cards.length, 1);
     assert.equal(cards[0].attr.ariaLabel, hasVideo ? '更换视频' : '添加视频');
     assert.equal(page.some(node => node.attr?.bindtap === 'openEditorVideo'), hasVideo);
-    assert.doesNotMatch(JSON.stringify(tree), /版权来源|自有素材|已获授权/);
+    const markup = JSON.stringify(tree);
+    assert.doesNotMatch(markup, /版权来源|自有素材|已获授权|视频短注释|来源说明|原文链接/);
+    assert.match(markup, /标签/);
+  }
+  for (const presentation of ['gallery', 'article']) {
+    const tree = render({ __profileAccessMounted: true, presentation, settingsExpanded: true, context: { owner_choices: [] } });
+    assert.match(JSON.stringify(tree), /来源说明[\s\S]*原文链接/);
   }
 });

@@ -1051,17 +1051,17 @@ test('the video options menu reveals only the selected settings section', () => 
   assert.match(sheet, /仅影响小程序内的阅读效果/);
   assert.match(sheet, /bindtap="openVideoSettings"[^>]*><text>更多设置</);
   assert.doesNotMatch(sheet, /视频短注释/);
-  assert.match(editorWxml, /settingsExpanded[\s\S]*presentation === 'video' && videoBlocks\.length[\s\S]*视频短注释/);
+  assert.doesNotMatch(editorWxml, /视频短注释/);
   const editorStyle = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxss'), 'utf8');
   assert.match(editorStyle, /\.video-sheet-head\s*\{[^}]*justify-content:\s*center[^}]*position:\s*relative/);
   assert.match(editorStyle, /\.video-options-sheet \.video-copy-card textarea\s*\{[^}]*min-height:\s*72rpx/);
   assert.match(editorStyle, /\.video-layout-options button\.selected\s*\{[^}]*background:\s*#a87943[^}]*color:\s*#fff/);
 });
 
-test('video settings keep source fields and omit the copyright selector and summary', () => {
+test('video settings open from more options and keep tags and ownership', () => {
   const editorWxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
   assert.match(editorWxml, /wx:if="\{\{presentation !== 'video' \|\| settingsExpanded\}\}" class="settings-card"/);
-  assert.match(editorWxml, /settingsExpanded[\s\S]*内容归属[\s\S]*来源说明[\s\S]*原文链接/);
+  assert.match(editorWxml, /settingsExpanded[\s\S]*内容归属[\s\S]*>标签</);
   assert.doesNotMatch(editorWxml, /版权来源|版权与归属|自有素材|已获授权|bindchange="setRights"/);
 
   const { page } = loadEditor();

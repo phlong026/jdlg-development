@@ -725,7 +725,6 @@ button.settings-toggle { width: 100%; }
 .gallery-copy-group .intro-field,
 .video-copy-group .intro-field { border-top: 0; }
 textarea.compact-intro { box-sizing: border-box; width: 100%; min-height: 72rpx; height: 72rpx; margin-top: 4rpx; padding: 8rpx 0; border: 0; background: transparent; line-height: 1.55; }
-.video-caption { margin: 18rpx 0; background: #fff; }
 .video-cover-row { display: flex; align-items: center; justify-content: space-between; padding: 18rpx 22rpx; color: #6d6258; font-size: 24rpx; }
 .video-cover-row image { width: 104rpx; height: 78rpx; border-radius: 10rpx; }
 .video-field-head { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; }
@@ -734,14 +733,18 @@ textarea.compact-intro { box-sizing: border-box; width: 100%; min-height: 72rpx;
 .video-media-card { margin: 24rpx 0 0; padding: 0 0 24rpx; border: 0; }
 .video-media-summary { display: flex; align-items: flex-start; gap: 20rpx; }
 .video-thumbnail-frame { position: relative; flex: none; }
-button.video-thumbnail {
-  position: relative;
+button.video-thumbnail,
+button.video-add-card {
+  flex: none;
   width: 224rpx;
   height: 224rpx;
   margin: 0;
+  border-radius: 16rpx;
+}
+button.video-thumbnail {
+  position: relative;
   padding: 0 0 56rpx;
   overflow: hidden;
-  border-radius: 16rpx;
   background: #302922;
 }
 .video-thumbnail image { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -762,13 +765,8 @@ button.video-cover-action {
   font-size: 24rpx;
 }
 button.video-add-card {
-  flex: none;
-  width: 160rpx;
-  height: 160rpx;
-  margin: 0;
   padding: 0;
   border: 1rpx dashed #c7ac8e;
-  border-radius: 16rpx;
   background: #f7f2ea;
   color: #805b36;
 }
