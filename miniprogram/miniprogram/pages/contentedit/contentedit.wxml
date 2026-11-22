@@ -41,7 +41,7 @@
 
      <block wx:if="{{!layoutReadOnly}}">
      <block wx:if="{{presentation === 'gallery'}}">
-      <scroll-view wx:if="{{imageBlocks.length}}" scroll-x enhanced show-scrollbar="{{false}}" scroll-left="{{galleryScrollLeft}}"
+      <scroll-view wx:if="{{imageBlocks.length || !serverReadOnly}}" scroll-x enhanced show-scrollbar="{{false}}" scroll-left="{{galleryScrollLeft}}"
        bindscroll="galleryDragScroll" bindtouchmove="moveGalleryDrag" bindtouchend="finishGalleryDrag" bindtouchcancel="cancelGalleryDrag" class="gallery-thumbs">
        <view class="gallery-thumb-row">
         <view wx:for="{{imageBlocks}}" wx:key="media_id"
@@ -55,16 +55,13 @@
          <button wx:if="{{!serverReadOnly && !galleryDragID}}" class="gallery-image-actions" data-media-id="{{item.media_id}}"
           catchtap="openGalleryImageActions" disabled="{{busy || aiInlineStreaming || aiInlineConflict}}" aria-label="第{{index + 1}}张图片的更多操作"><text>⋯</text></button>
         </view>
+        <button wx:if="{{!serverReadOnly}}" class="gallery-add-tile" bindtap="chooseMedia"
+         disabled="{{busy || !!galleryDragID}}" aria-label="添加图片"><text class="gallery-add-plus" aria-hidden="{{true}}">+</text></button>
        </view>
       </scroll-view>
-      <button wx:else class="gallery-add-tile gallery-stage-empty" bindtap="chooseMedia" disabled="{{busy || serverReadOnly}}" loading="{{busy}}">
-       <text wx:if="{{!busy}}" class="gallery-add-plus">+</text><text>{{busy ? '正在上传' : '添加图片'}}</text>
-      </button>
-      <view wx:if="{{(imageBlocks.length && !serverReadOnly) || notice === '有未保存修改'}}" class="gallery-meta">
+      <view wx:if="{{(imageBlocks.length > 1 && !serverReadOnly) || notice === '有未保存修改'}}" class="gallery-meta">
        <text wx:if="{{imageBlocks.length > 1 && !serverReadOnly}}">长按图片拖动排序</text>
        <text wx:if="{{notice === '有未保存修改'}}" class="gallery-dirty" role="status">未保存</text>
-       <button wx:if="{{imageBlocks.length && !serverReadOnly}}" class="gallery-add-button" bindtap="chooseMedia"
-        disabled="{{busy || !!galleryDragID}}" aria-label="添加图片">＋ 添加图片</button>
       </view>
       <block wx:if="{{galleryCaptionID && !serverReadOnly}}">
        <block wx:for="{{imageBlocks}}" wx:key="media_id">

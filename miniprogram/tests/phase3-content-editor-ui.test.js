@@ -573,7 +573,7 @@ test('multi-select media uploads serially and batches state updates with failure
   assert.ok(page.data.notice.indexOf('失败') >= 0);
 });
 
-test('video chooser consumes the top-level media type and reports cancel or service upgrade clearly', async () => {
+test('video chooser consumes the top-level media type and explains service upgrade when needed', async () => {
   const { page, mediaChoosers } = loadEditor();
   page._token = 'session-token';
   page._epoch = 3;
@@ -587,7 +587,7 @@ test('video chooser consumes the top-level media type and reports cancel or serv
 
   page.chooseMedia();
   mediaChoosers[1].fail({ errMsg: 'chooseMedia:fail cancel' });
-  assert.match(page.data.notice, /取消.*原内容/);
+  assert.equal(page.data.notice, '', '退出选片不显示消息');
 
   page.setData({ context: { media_upload_configured: true, video_resumable_upload: false } });
   page.chooseMedia();
@@ -1001,13 +1001,12 @@ test('gallery and video editors follow the approved compact note layout', () => 
   assert.match(editorWxml, /'新建视频笔记'/);
   assert.match(editorJson, /"mini-icon"/);
   assert.match(editorWxml, /class="gallery-note-actions"[\s\S]*bindtap="openPublished"[\s\S]*is="editor-management-actions"/);
-  assert.match(editorWxml, /class="gallery-add-button"[^>]*aria-label="添加图片"/);
+  assert.match(editorWxml, /class="gallery-add-tile"[^>]*aria-label="添加图片"/);
   assert.match(editorWxml, /name="edit"[\s\S]*AI辅助/);
   assert.match(editorWxml, /class="video-options-mask"/);
   assert.match(editorWxml, /class="video-options-sheet"/);
   assert.doesNotMatch(editorWxml, /class="preview-link"/);
-  assert.match(editorStyle, /\.gallery-thumb\s*\{[^}]*width:\s*158rpx[^}]*height:\s*158rpx/);
-  assert.match(editorStyle, /\.gallery-stage-empty\s*\{[^}]*width:\s*158rpx[^}]*height:\s*158rpx/);
+  assert.match(editorStyle, /\.gallery-thumb,\s*button\.gallery-add-tile\s*\{[^}]*width:\s*158rpx[^}]*height:\s*158rpx/);
   assert.match(editorStyle, /\.gallery-copy-group\s+\.intro-field,\s*\.video-copy-group\s+\.intro-field\s*\{[^}]*border-top:\s*0/);
   assert.match(editorStyle, /\.video-title-input\s*\{[^}]*font-size:\s*40rpx[^}]*font-weight:\s*600/);
   assert.match(editorStyle, /\.video-add-card\s*\{[^}]*border:\s*1rpx dashed/);
@@ -1214,6 +1213,26 @@ test('library videos without a thumbnail use a touchable preview card without an
   assert.doesNotMatch(thumbnail, /<video\b/, 'a controls=false native video would intercept the full-screen preview tap');
 });
 
+
+test('cancelling the gallery picker is silent while denied access still reports an error', () => {
+  const { page, mediaChoosers, toasts } = loadEditor();
+  page.setData({
+    presentation: 'gallery', owner_id: 'owner-a', context: { media_upload_configured: true },
+    blocks: [{ kind: 'image', media_id: 'existing-image' }], notice: '有未保存修改',
+  });
+  const original = page.data.blocks;
+
+  page.chooseMedia();
+  mediaChoosers[0].fail({ errMsg: 'chooseMedia:fail cancel' });
+  assert.equal(page.data.blocks, original);
+  assert.equal(page.data.notice, '有未保存修改');
+  assert.equal(page.data.error, '');
+  assert.equal(toasts.length, 0);
+
+  page.chooseMedia();
+  mediaChoosers[1].fail({ errMsg: 'chooseMedia:fail auth deny' });
+  assert.match(page.data.error, /检查权限/);
+});
 
 test('image upload survives the picker returning after its success callback', async () => {
   let finish;

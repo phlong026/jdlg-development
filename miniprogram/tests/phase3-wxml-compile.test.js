@@ -220,3 +220,28 @@ test('video editor renders an in-place title and a single add card in both media
     assert.match(JSON.stringify(tree), /来源说明[\s\S]*原文链接/);
   }
 });
+
+test('gallery renders one plus-only add tile after the thumbnails and uses it in the empty state', { skip: !available }, () => {
+  const file = './pages/contentedit/contentedit.wxml';
+  const result = compile(file);
+  assert.equal(result.status, 0, result.stderr);
+  const context = { window: {}, console };
+  vm.createContext(context); vm.runInContext(result.stdout, context);
+  const render = context.$gwx(file);
+  const nodes = node => node && typeof node === 'object' ? [node, ...(node.children || []).flatMap(nodes)] : [];
+  const images = [{ media_id: 'front' }, { media_id: 'back' }];
+  for (const imageBlocks of [[], images]) {
+    const tree = render({ __profileAccessMounted: true, presentation: 'gallery', context: { owner_choices: [] }, imageBlocks });
+    const row = nodes(tree).find(node => node.attr?.class === 'gallery-thumb-row');
+    const tiles = Array.from(row.children);
+    assert.equal(tiles.length, imageBlocks.length + 1);
+    for (const tile of tiles.slice(0, -1)) {
+      assert.ok(nodes(tile).some(node => node.attr?.bindlongpress === 'beginGalleryDrag'));
+    }
+    const add = tiles.at(-1);
+    assert.equal(add.attr.class, 'gallery-add-tile');
+    assert.equal(add.attr.bindtap, 'chooseMedia');
+    assert.equal(add.attr.ariaLabel, '添加图片');
+    assert.deepEqual(Array.from(add.children[0].children), ['+']);
+  }
+});

@@ -1267,8 +1267,8 @@ Page({
       if (!chooserCurrent()) return;
       const epoch = this._epoch;
       if (!this.current(epoch)) return;
-      if (/cancel/i.test(String(result && result.errMsg || ''))) this.setData({ notice: '已取消选择，原内容保持不变' });
-      else this.setData({ error: '无法打开相册或读取视频，请检查权限后重试' });
+      if (/cancel/i.test(String(result && result.errMsg || ''))) return;
+      this.setData({ error: '无法打开相册或读取视频，请检查权限后重试' });
     } });
   },
   beginDocumentOperation() {

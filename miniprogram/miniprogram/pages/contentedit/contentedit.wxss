@@ -598,13 +598,17 @@ button.settings-toggle { width: 100%; }
 
 .gallery-thumb-row { display: inline-flex; align-items: center; gap: 10rpx; padding: 2rpx; }
 
-.gallery-thumb {
+.gallery-thumb,
+button.gallery-add-tile {
   box-sizing: border-box;
-  position: relative;
   width: 158rpx;
   height: 158rpx;
   flex: 0 0 158rpx;
   border-radius: 14rpx;
+}
+
+.gallery-thumb {
+  position: relative;
   border: 2rpx solid transparent;
   background: #f0ede8;
 }
@@ -658,38 +662,18 @@ button.settings-toggle { width: 100%; }
   font-size: 32rpx;
 }
 
-.gallery-add-tile {
-  box-sizing: border-box;
-  width: 158rpx;
-  height: 158rpx;
-  min-height: 158rpx;
-  flex: 0 0 158rpx;
+button.gallery-add-tile {
   margin: 0;
   padding: 0;
-  flex-direction: column;
-  gap: 6rpx;
   border: 1rpx dashed #cfae88;
-  border-radius: 14rpx;
   background: #f7f2ea;
   color: #805b36;
-  font-size: 24rpx;
 }
 
 .gallery-add-plus { font-size: 48rpx; line-height: 1; }
 
 .gallery-meta { display: flex; align-items: center; gap: 12rpx; margin-top: 2rpx; color: #796b5c; font-size: 22rpx; }
 .gallery-dirty { margin-left: auto; }
-.gallery-add-button {
-  flex: none;
-  min-height: 64rpx;
-  margin: 0 0 0 auto;
-  padding: 0 0 0 12rpx;
-  background: transparent;
-  color: #805b36;
-  font-size: 23rpx;
-}
-.gallery-dirty + .gallery-add-button { margin-left: 0; }
-
 .gallery-caption-editor { display: flex; align-items: center; gap: 12rpx; margin-top: 12rpx; }
 .gallery-caption-label { color: #796b5c; font-size: 23rpx; }
 .gallery-caption-editor .caption-input { flex: 1; min-width: 0; margin: 0; }
@@ -797,11 +781,6 @@ button.video-add-card {
   .media-stage { margin-left: 0; margin-right: 0; border-radius: 18rpx; }
 }
 
-.gallery-stage-empty {
-  width: 158rpx;
-  height: 158rpx;
-  margin: 4rpx 0 14rpx;
-}
 .gallery-upload-status { margin: 12rpx 0; color: #8c5e32; font-size: 24rpx; text-align: center; }
 
 .video-options-mask {
