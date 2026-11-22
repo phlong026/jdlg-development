@@ -3,6 +3,7 @@
 const api = require('../../utils/phase3-api');
 
 const DEFAULT_SORT = 'created_at';
+const DEFAULT_IMPORT_RIGHTS = 'authorized';
 const SORT_OPTIONS = [
   { key: DEFAULT_SORT, label: '创建时间' },
   { key: 'page_views', label: '查看次数' },
@@ -81,7 +82,7 @@ Page({
     loading: true, loadingMore: false, error: '', denied: false, disabled: false, loginRequired: false, hasShareVisitAccess: false,
     context: null, items: [], next_cursor: '', snapshot: null,
     importServiceEnabled: false, importEnabled: false, importCapabilityLoading: true, importCapabilityReason: '', importPlatforms: [], importURL: '', importOwner: '', importOwnerIndex: 0,
-    importRights: '', importBusy: false, importError: '', imports: [], importPolling: false, createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false,
+    importRights: DEFAULT_IMPORT_RIGHTS, importBusy: false, importError: '', imports: [], importPolling: false, importSwipeID: '', createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false,
   },
   onLoad(options) { this.setData({ view: options && options.view === 'import' ? 'import' : 'studio' }); },
   onShow() {
@@ -110,6 +111,9 @@ Page({
     this.stopCoverObserver();
     this._coverState = null;
     this._importActionActive = null;
+    this._importTouch = null;
+    this._importDeletePrompt = null;
+    this._suppressImportTap = null;
     this._contentCopyActive = null;
     this._epoch = (this._epoch || 0) + 1;
     this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1;
@@ -118,12 +122,12 @@ Page({
       context: null, items: [], visibleItems: [], next_cursor: '', snapshot: null, error: '', denied: false, disabled: false, hasShareVisitAccess: false,
       keyword: '', searchTerm: '', ownerFilter: '', category: 'all', sort: DEFAULT_SORT,
       loginRequired: false, loading: false, loadingMore: false, importServiceEnabled: false, importEnabled: false, importCapabilityLoading: true, importCapabilityReason: '',
-      importPlatforms: [], importURL: '', importOwner: '', importOwnerIndex: 0, importRights: '', importBusy: false,
-      importError: '', imports: [], importPolling: false, createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false,
+      importPlatforms: [], importURL: '', importOwner: '', importOwnerIndex: 0, importRights: DEFAULT_IMPORT_RIGHTS, importBusy: false,
+      importError: '', imports: [], importPolling: false, importSwipeID: '', createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false,
       ...state,
     });
   },
-  onHide() { this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this.setData({ createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false }); this.stopImportPoll(); },
+  onHide() { this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this.cancelImportSwipe(); this.setData({ createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false, importSwipeID: '' }); this.stopImportPoll(); },
   onUnload() { this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this._importActionActive = null; this.setData({ hasShareVisitAccess: false, importBusy: false }); this.stopImportPoll(); },
   current(epoch) { return this._visible !== false && epoch === this._epoch && this._token === String(wx.getStorageSync('token') || ''); },
   onPullDownRefresh() {
@@ -358,19 +362,25 @@ Page({
     if (!this.current(epoch) || !this.data.importServiceEnabled || this._importPollEpoch === epoch) return;
     this._importPollEpoch = epoch;
     this.setData({ importPolling: true });
+    const writeVersion = this._importWriteVersion || 0;
     try {
-      const writeVersion = this._importWriteVersion || 0;
       const result = await api.listImports();
       if (!this.current(epoch) || writeVersion !== (this._importWriteVersion || 0)) return;
       const imports = (result.items || []).map(decorateImport);
-      this.setData({ imports, importError: '', importPolling: false });
+      const importSwipeID = imports.some(item => item.import_id === this.data.importSwipeID) ? this.data.importSwipeID : '';
+      this.setData({ imports, importSwipeID, importError: '', importPolling: false });
       if (imports.some(item => pendingImport(item.status))) this.scheduleImportPoll(epoch);
     } catch (error) {
-      if (this.current(epoch)) {
+      if (this.current(epoch) && writeVersion === (this._importWriteVersion || 0)) {
         this.setData({ importError: error.message || '导入进度刷新失败', importPolling: false });
         if (error.statusCode !== 401 && error.statusCode !== 403) this.scheduleImportPoll(epoch);
       }
-    } finally { if (this._importPollEpoch === epoch) this._importPollEpoch = null; }
+    } finally {
+      if (this._importPollEpoch === epoch) {
+        this._importPollEpoch = null;
+        if (this.current(epoch) && this.data.importPolling) this.setData({ importPolling: false });
+      }
+    }
   },
   scheduleImportPoll(epoch) {
     this.stopImportPoll();
@@ -471,9 +481,65 @@ Page({
       success: result => { if (result.tapIndex === 0 || result.tapIndex === 1) open(result.tapIndex === 0 ? 'gallery' : 'video'); },
     });
   },
+  startImportSwipe(event) {
+    const touch = event.touches?.length === 1 && event.touches[0];
+    this._importTouch = touch && this.current(this._epoch)
+      ? { id: event.currentTarget.dataset.id, touchID: touch.identifier, x: touch.clientX, y: touch.clientY } : null;
+  },
+  cancelImportSwipe() { this._importTouch = null; },
+  endImportSwipe(event) {
+    const start = this._importTouch;
+    this.cancelImportSwipe();
+    const id = event.currentTarget.dataset.id;
+    const touch = start && event.changedTouches?.find(t => t.identifier === start.touchID);
+    if (!touch || start.id !== id || !this.current(this._epoch)) return;
+    const horizontal = touch.clientX - start.x;
+    if (Math.abs(horizontal) < 40 || Math.abs(horizontal) < Math.abs(touch.clientY - start.y) * 1.5) return;
+    this._suppressImportTap = { id, until: Date.now() + 400 };
+    this.setData({ importSwipeID: horizontal < 0 ? id : '' });
+  },
+  confirmImportDelete(event) {
+    const id = String(event.currentTarget.dataset.id || '');
+    const epoch = this._epoch;
+    if (!this.current(epoch) || this.data.importBusy || this._importDeletePrompt || !this.data.imports.some(item => item.import_id === id)) return;
+    this.cancelImportSwipe();
+    this._suppressImportTap = { id, until: Date.now() + 400 };
+    const prompt = {};
+    this._importDeletePrompt = prompt;
+    wx.showModal({
+      title: '删除导入记录', content: '这条记录将从列表移除。已生成的草稿和素材会保留，进行中的任务会继续处理。',
+      confirmText: '删除', confirmColor: '#c4543a',
+      success: result => {
+        if (this._importDeletePrompt !== prompt) return;
+        this._importDeletePrompt = null;
+        if (result.confirm && this.current(epoch)) void this.deleteImportRecord(id);
+      },
+      fail: () => { if (this._importDeletePrompt === prompt) this._importDeletePrompt = null; },
+    });
+  },
+  async deleteImportRecord(id) {
+    if (this.data.importBusy || !this.data.imports.some(item => item.import_id === id)) return;
+    const action = this.beginImportAction();
+    try {
+      await api.deleteImport(id);
+      if (!this.importActionCurrent(action)) return;
+      this._importWriteVersion = (this._importWriteVersion || 0) + 1;
+      const imports = this.data.imports.filter(item => item.import_id !== id);
+      this.finishImportAction(action, { imports, importSwipeID: '', importPolling: false });
+      if (this._visible !== false) {
+        wx.showToast({ title: '导入记录已删除', icon: 'success' });
+        if (imports.some(item => pendingImport(item.status))) this.scheduleImportPoll(this._epoch);
+        else this.stopImportPoll();
+      }
+    } catch (error) {
+      if (this.importActionCurrent(action)) this.finishImportAction(action, { importError: error.message || '导入记录删除失败，请重试' });
+    }
+  },
   openImport(event) {
     if (!this.current(this._epoch)) return;
     const id = String(event.currentTarget.dataset.id || '');
+    if (this._suppressImportTap?.id === id && Date.now() < this._suppressImportTap.until) return;
+    if (this.data.importSwipeID) { this.setData({ importSwipeID: '' }); return; }
     const item = this.data.imports.find(job => job.import_id === id);
     if (item && item.status === 'ready' && item.content_id) wx.navigateTo({ url: '/pages/contentedit/contentedit?id=' + encodeURIComponent(item.content_id) });
   },

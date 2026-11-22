@@ -88,6 +88,7 @@ function listImports() { return request(IMPORTS); }
 function submitImport(input) { return request(IMPORTS, 'POST', input); }
 function getImport(id) { return request(IMPORTS + '/' + encodeURIComponent(id)); }
 function retryImport(id) { return request(IMPORTS + '/' + encodeURIComponent(id) + '/retry', 'POST', {}); }
+function deleteImport(id) { return request(IMPORTS + '/' + encodeURIComponent(id), 'DELETE'); }
 
 function listNativeReferenceCandidates(query) { return request(WORKBENCH + '/native-reference-candidates', 'GET', {}, query); }
 function listNativeReferences(query) { return request(WORKBENCH + '/native-references', 'GET', {}, query); }
@@ -269,7 +270,7 @@ async function writingPrompts() {
 module.exports = {
   downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, getManagedContentVersion, getDocumentPreview, listWorkbenchMedia,
   saveContent, deleteCreatedContent, deleteContentDraft, previewContent, publishContent, revokeContent, mySharesContext, listMyShares, listMyVisitors, listMyVisits, listMyVisitorEntries, convertMyVisitorToLead, listMyContentStats, listMyShareVisits,
-  importCapabilities, listImports, submitImport, getImport, retryImport,
+  importCapabilities, listImports, submitImport, getImport, retryImport, deleteImport,
   downloadWorkbenchMedia, workbenchVideoPlayback, downloadWorkbenchCover, downloadDocumentPreviewPage, uploadWorkbenchMedia, mutationKey,
   getProjectNoteHistory, getSharedProjectNoteHistory, getProjectNoteFeedback, getProjectNote, listProjectNoteProjects, createProjectNoteProject, updateProjectNoteProject, getProjectNoteProject,
   createProjectInvitation, listProjectInvitations, revokeProjectInvitation, getProjectInvitation, applyProjectInvitation, listProjectJoinRequests, approveProjectJoinRequest,

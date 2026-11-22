@@ -64,8 +64,8 @@ func TestGetAndListAreActorScopedAndReturnMetadataOnly(t *testing.T) {
 	payload, _ := json.Marshal(document)
 	job := Job{ID: "job-1", Tenant: "tenant-a", Actor: 7, Owner: "owner-1", URL: "https://v.douyin.com/public", Platform: Douyin, Rights: "own", Key: "private-key", Status: Downloading, LeaseToken: "private-lease", LeaseUntil: now.Add(time.Minute), RequestSent: true, CreatedAt: now, UpdatedAt: now}
 	script := &sqlScript{t: t, steps: []sqlStep{
-		{kind: "query", contains: "actor_id=? AND import_id=?", args: []any{"tenant-a", int64(7), "job-1"}, rows: [][]driver.Value{jobValues(job, "hash", payload)}},
-		{kind: "query", contains: "actor_id=? AND owner_id IN (?)", args: []any{"tenant-a", int64(7), "owner-1", 10}, rows: [][]driver.Value{jobValues(job, "hash", payload)}},
+		{kind: "query", contains: "actor_id=? AND import_id=? AND history_hidden_at IS NULL", args: []any{"tenant-a", int64(7), "job-1"}, rows: [][]driver.Value{jobValues(job, "hash", payload)}},
+		{kind: "query", contains: "actor_id=? AND owner_id IN (?) AND history_hidden_at IS NULL", args: []any{"tenant-a", int64(7), "owner-1", 10}, rows: [][]driver.Value{jobValues(job, "hash", payload)}},
 	}}
 	store, _ := NewSQLStore(scriptDB(script), "tenant-a")
 	got, err := store.Get(context.Background(), 7, "job-1")
@@ -78,6 +78,53 @@ func TestGetAndListAreActorScopedAndReturnMetadataOnly(t *testing.T) {
 		t.Fatalf("jobs=%+v err=%v", jobs, err)
 	}
 	assertPublicJob(t, jobs[0])
+	script.assertDone()
+}
+
+func TestDeleteHistoryLeavesJobAndWorkerStateIntact(t *testing.T) {
+	now := time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC)
+	key := []any{"tenant-a", int64(7), "job-1", "owner-a", "owner-b"}
+	update := append([]any{now}, key...)
+	predicate := "tenant_id=? AND actor_id=? AND import_id=? AND owner_id IN (?,?)"
+	hide := "SET history_hidden_at=? WHERE " + predicate + " AND history_hidden_at IS NULL"
+	script := &sqlScript{t: t, steps: []sqlStep{
+		{kind: "exec", contains: hide, args: update, affected: 1},
+		{kind: "exec", contains: hide, args: update, affected: 0},
+		{kind: "query", contains: "SELECT 1 FROM content_import_jobs WHERE " + predicate, args: key, rows: [][]driver.Value{{int64(1)}}},
+		{kind: "exec", contains: hide, args: update, affected: 0},
+		{kind: "query", contains: "SELECT 1 FROM content_import_jobs WHERE " + predicate, args: key},
+	}}
+	store, _ := NewSQLStore(scriptDB(script), "tenant-a")
+	store.now = func() time.Time { return now }
+	for _, want := range []error{nil, nil, ErrNotFound} {
+		if err := store.DeleteHistory(context.Background(), 7, []string{"owner-b", "owner-a", "owner-b"}, "job-1"); !errors.Is(err, want) {
+			t.Fatalf("delete error=%v, want %v", err, want)
+		}
+	}
+	script.assertDone()
+}
+
+func TestHiddenHistoryCannotReplayOrRetryTheOriginalJob(t *testing.T) {
+	req := Request{Tenant: "tenant-a", Actor: 7, Owner: "owner-a", Platform: Douyin, URL: "https://v.douyin.com/demo/", Rights: "authorized", Key: "request-010"}
+	probe, _ := NewSQLStore(newScriptDB(t), req.Tenant)
+	normalized, hash, err := probe.validateRequest(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC)
+	existing := jobValues(Job{Tenant: req.Tenant, ID: "job-1", Actor: req.Actor, Owner: req.Owner, Key: req.Key, Platform: req.Platform, URL: normalized.URL, Rights: req.Rights, Status: Ready, CreatedAt: now, UpdatedAt: now}, hash, nil)
+	existing[len(existing)-1] = true
+	script := &sqlScript{t: t, steps: []sqlStep{
+		{kind: "query", contains: "idempotency_key=? FOR UPDATE", rows: [][]driver.Value{existing}},
+		{kind: "query", contains: "import_id=? AND history_hidden_at IS NULL FOR UPDATE"},
+	}}
+	store, _ := NewSQLStore(scriptDB(script), req.Tenant)
+	if _, err := store.Submit(context.Background(), req); !errors.Is(err, ErrConflict) {
+		t.Fatalf("hidden original request was resubmitted: %v", err)
+	}
+	if _, err := store.Retry(context.Background(), req.Actor, "job-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("hidden original job was retried: %v", err)
+	}
 	script.assertDone()
 }
 
@@ -142,7 +189,7 @@ func TestResolutionAndTerminalWritesRequireLiveLease(t *testing.T) {
 func TestRetryNeverRequeuesUncertainAndUsesSnapshotForDownload(t *testing.T) {
 	now := time.Date(2026, 10, 27, 10, 0, 0, 0, time.UTC)
 	uncertain := Job{ID: "job-uncertain", Tenant: "tenant-a", Actor: 7, Owner: "owner-1", URL: "https://v.douyin.com/public", Platform: Douyin, Rights: "own", Key: "request-005", Status: Uncertain, RequestSent: true, CreatedAt: now, UpdatedAt: now}
-	uncertainScript := &sqlScript{t: t, steps: []sqlStep{{kind: "query", contains: "actor_id=? AND import_id=? FOR UPDATE", rows: [][]driver.Value{jobValues(uncertain, "hash", nil)}}}}
+	uncertainScript := &sqlScript{t: t, steps: []sqlStep{{kind: "query", contains: "actor_id=? AND import_id=? AND history_hidden_at IS NULL FOR UPDATE", rows: [][]driver.Value{jobValues(uncertain, "hash", nil)}}}}
 	store, _ := NewSQLStore(scriptDB(uncertainScript), "tenant-a")
 	if _, err := store.Retry(context.Background(), 7, uncertain.ID); !errors.Is(err, ErrConflict) {
 		t.Fatalf("Retry uncertain err=%v", err)
@@ -154,7 +201,7 @@ func TestRetryNeverRequeuesUncertainAndUsesSnapshotForDownload(t *testing.T) {
 	failed := uncertain
 	failed.ID, failed.Status, failed.ErrorCode = "job-failed", Failed, "download_failed"
 	retryScript := &sqlScript{t: t, steps: []sqlStep{
-		{kind: "query", contains: "actor_id=? AND import_id=? FOR UPDATE", rows: [][]driver.Value{jobValues(failed, "hash", payload)}},
+		{kind: "query", contains: "actor_id=? AND import_id=? AND history_hidden_at IS NULL FOR UPDATE", rows: [][]driver.Value{jobValues(failed, "hash", payload)}},
 		{kind: "query", contains: "SELECT COUNT(*)", rows: [][]driver.Value{{int64(0)}}},
 		{kind: "exec", contains: "status IN ('failed','blocked')", affected: 1},
 	}}
@@ -202,7 +249,7 @@ func jobValues(job Job, semanticHash string, payload []byte) []driver.Value {
 	if !job.LeaseUntil.IsZero() {
 		leaseUntil = job.LeaseUntil
 	}
-	return []driver.Value{job.Tenant, job.ID, job.Actor, job.Owner, job.Key, semanticHash, job.URL, string(job.Platform), job.Rights, job.TargetMPAppID, job.Status, job.ContentID, job.ErrorCode, job.RequestSent, payload, leaseToken, leaseUntil, job.CreatedAt, job.UpdatedAt}
+	return []driver.Value{job.Tenant, job.ID, job.Actor, job.Owner, job.Key, semanticHash, job.URL, string(job.Platform), job.Rights, job.TargetMPAppID, job.Status, job.ContentID, job.ErrorCode, job.RequestSent, payload, leaseToken, leaseUntil, job.CreatedAt, job.UpdatedAt, false}
 }
 
 type sqlStep struct {
@@ -339,7 +386,7 @@ func TestExpiredSnapshotRetryRequeuesFreshResolution(t *testing.T) {
 	}
 	payload, _ := json.Marshal(job.Document)
 	script := &sqlScript{t: t, steps: []sqlStep{
-		{kind: "query", contains: "actor_id=? AND import_id=? FOR UPDATE", rows: [][]driver.Value{jobValues(job, "hash", payload)}},
+		{kind: "query", contains: "actor_id=? AND import_id=? AND history_hidden_at IS NULL FOR UPDATE", rows: [][]driver.Value{jobValues(job, "hash", payload)}},
 		{kind: "query", contains: "SELECT COUNT(*)", rows: [][]driver.Value{{int64(0)}}},
 		{kind: "exec", contains: "resolution_json=CASE", affected: 1},
 	}}
@@ -356,7 +403,7 @@ func TestFreeCaptureAndRefreshedLoginCanRetryWithoutPaidReplay(t *testing.T) {
 		if !publicJob(job).CanRetry {
 			t.Fatal(code, "not retryable")
 		}
-		script := &sqlScript{t: t, steps: []sqlStep{{kind: "query", contains: "actor_id=? AND import_id=? FOR UPDATE", rows: [][]driver.Value{jobValues(job, "hash", nil)}}, {kind: "query", contains: "SELECT COUNT(*)", rows: [][]driver.Value{{int64(0)}}}, {kind: "exec", contains: "status IN ('failed','blocked')", affected: 1}}}
+		script := &sqlScript{t: t, steps: []sqlStep{{kind: "query", contains: "actor_id=? AND import_id=? AND history_hidden_at IS NULL FOR UPDATE", rows: [][]driver.Value{jobValues(job, "hash", nil)}}, {kind: "query", contains: "SELECT COUNT(*)", rows: [][]driver.Value{{int64(0)}}}, {kind: "exec", contains: "status IN ('failed','blocked')", affected: 1}}}
 		store, _ := NewSQLStore(scriptDB(script), "tenant-a")
 		out, err := store.Retry(context.Background(), 7, job.ID)
 		if err != nil || out.Status != Queued {

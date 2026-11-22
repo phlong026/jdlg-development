@@ -102,6 +102,11 @@ func registerContentImportHandlers(g *gin.RouterGroup, store contentimport.JobSt
 		return out, err
 	}
 	jobs.GET("/:id", func(c *gin.Context) { out, err := ownJob(c); importResponse(c, out, err) })
+	jobs.DELETE("/:id", func(c *gin.Context) {
+		s := scope(c)
+		err := store.DeleteHistory(c.Request.Context(), s.Actor, s.Owners, c.Param("id"))
+		importResponse(c, gin.H{"deleted": err == nil}, err)
+	})
 	jobs.POST("/:id/retry", func(c *gin.Context) {
 		var in struct{}
 		if !trackingBind(c, &in) {

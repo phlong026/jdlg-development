@@ -311,6 +311,8 @@ result, err := strategy.Login(ctx, req)
 
 导入默认关闭，运行变量、独立迁移、平台适配范围及恢复规则见 [导入方案](../docs/phase3/content-import-plan-20261027.md)。主服务只使用服务端供应商配置和受保护的Cookie文件；公众号视频浏览器采集为独立进程，部署门禁见 [Capture Worker](contentcapture/README.md)。不要把配置已填、单元测试或临时媒体地址当作已导入/已发布/生产验收完成。
 
+`DELETE /api/v1/miniprogram/workbench/imports/:id` 按当前登录账号和获准管理的归属删除最近导入记录，重复请求可返回 `200` 和 `{"deleted":true}`。删除后详情和重试接口返回 `404`，原幂等键仍保留。导入任务继续按原状态处理，生成的草稿和素材仍可在内容创作中访问。部署前先执行 [导入历史迁移](sql/phase3_content_import_history_up.sql)，应用回退时保留该可空列及隐藏记录。
+
 ### 公众号文章导入服务
 
 线上 Go 服务读取 `/www/wwwroot/jiadilingguang/api/.env.local`。在该文件原有条目中填写下列变量，保留 root 所有权和 0600 权限。进程环境中的同名变量优先。部署含该适配器的后端后，重启 Go 服务使配置生效。

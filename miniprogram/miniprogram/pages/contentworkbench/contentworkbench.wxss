@@ -440,12 +440,47 @@ button::after {
   font-weight: 400;
 }
 
+.import-row-shell {
+  position: relative;
+  overflow: hidden;
+  border-bottom: 1rpx solid #eee6dc;
+}
+
 .import-row {
   display: flex;
   align-items: center;
   gap: 18rpx;
   padding: 28rpx 0;
-  border-bottom: 1rpx solid #eee6dc;
+  touch-action: pan-y;
+  transition: transform 160ms ease-out;
+}
+
+.import-row-swiped {
+  transform: translateX(-120rpx);
+}
+
+.import-delete {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 120rpx;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border-radius: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  background: #b34735;
+  font-size: 26rpx;
+  line-height: 1;
+}
+
+.import-delete::after {
+  border: 0;
 }
 
 .import-job-icon {

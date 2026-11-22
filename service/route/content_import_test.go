@@ -19,6 +19,15 @@ type importRouteStore struct {
 	submitted contentimport.Request
 	job       contentimport.Job
 	retries   int
+	deletions int
+}
+
+func (s *importRouteStore) DeleteHistory(_ context.Context, actor int64, owners []string, id string) error {
+	if actor != 11 || id != s.job.ID || len(owners) != 1 || owners[0] != s.job.Owner {
+		return contentimport.ErrNotFound
+	}
+	s.deletions++
+	return nil
 }
 
 func (s *importRouteStore) Submit(_ context.Context, in contentimport.Request) (contentimport.Job, error) {
@@ -87,6 +96,27 @@ func TestImportRoutesRevokedOwnerCannotGetOrRetry(t *testing.T) {
 	}
 	if s.retries != 0 {
 		t.Fatal("retried revoked owner")
+	}
+}
+
+func TestImportHistoryDeleteUsesCurrentAccountAndKeepsTheDraft(t *testing.T) {
+	s := &importRouteStore{job: contentimport.Job{ID: "job-1", Owner: "owner-a", Status: contentimport.Ready, ContentID: "draft-1"}}
+	router, scope := importRoutesFixture(t, s)
+	path := "/imports/job-1"
+	for _, tc := range []struct {
+		actor  int64
+		owner  string
+		manage bool
+		code   int
+	}{{11, "owner-b", true, 404}, {99, "owner-a", true, 404}, {11, "owner-a", false, 403}, {11, "owner-a", true, 200}, {11, "owner-a", true, 200}} {
+		scope.Actor, scope.Owners, scope.Manage = tc.actor, []string{tc.owner}, tc.manage
+		rec := callImport(router, "DELETE", path, "")
+		if rec.Code != tc.code || tc.code == 200 && !strings.Contains(rec.Body.String(), `"deleted":true`) {
+			t.Fatalf("DELETE code=%d want=%d body=%s", rec.Code, tc.code, rec.Body.String())
+		}
+	}
+	if s.deletions != 2 || s.job.ContentID != "draft-1" {
+		t.Fatalf("history deletion altered draft or was not idempotent: %+v", s)
 	}
 }
 func TestImportRoutesUnavailableAndNoSnapshotLeak(t *testing.T) {
@@ -174,5 +204,8 @@ func TestImportRoutesRequireSignedMiniAccount(t *testing.T) {
 		if w.Code != 401 {
 			t.Fatal(path, w.Code, w.Body.String())
 		}
+	}
+	if w := callImport(r, "DELETE", "/api/v1/miniprogram/workbench/imports/job-1?actor_id=11", ""); w.Code != 401 {
+		t.Fatal(w.Code, w.Body.String())
 	}
 }

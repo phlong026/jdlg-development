@@ -46,7 +46,7 @@ func NewSQLStore(db *sql.DB, tenant string) (*SQLStore, error) {
 }
 
 func (s *SQLStore) VerifySchema(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT tenant_id,import_id,actor_id,owner_id,idempotency_key,semantics_hash,source_url,platform,rights,target_mp_appid,status,content_id,error_code,request_sent,resolution_json,lease_token,lease_until,created_at,updated_at FROM content_import_jobs LIMIT 0`)
+	rows, err := s.db.QueryContext(ctx, jobSelect+` LIMIT 0`)
 	if err != nil {
 		return importStoreError("verify_schema", err)
 	}
@@ -69,7 +69,7 @@ func (s *SQLStore) Submit(ctx context.Context, request Request) (Job, error) {
 
 	existing, err := queryJob(ctx, tx, jobSelect+` WHERE tenant_id=? AND actor_id=? AND idempotency_key=? FOR UPDATE`, s.tenant, request.Actor, request.Key)
 	if err == nil {
-		if existing.semanticsHash != semanticHash {
+		if existing.historyHidden || existing.semanticsHash != semanticHash {
 			return Job{}, ErrConflict
 		}
 		if err := tx.Commit(); err != nil {
@@ -100,7 +100,7 @@ func (s *SQLStore) Submit(ctx context.Context, request Request) (Job, error) {
 		// inside this transaction rather than interpreting driver-specific errors.
 		existing, lookupErr := queryJob(ctx, tx, jobSelect+` WHERE tenant_id=? AND actor_id=? AND idempotency_key=?`, s.tenant, request.Actor, request.Key)
 		if lookupErr == nil {
-			if existing.semanticsHash != semanticHash {
+			if existing.historyHidden || existing.semanticsHash != semanticHash {
 				return Job{}, ErrConflict
 			}
 			if commitErr := tx.Commit(); commitErr != nil {
@@ -120,7 +120,7 @@ func (s *SQLStore) Get(ctx context.Context, actor int64, id string) (Job, error)
 	if actor <= 0 || !storeIDPattern.MatchString(id) {
 		return Job{}, errInvalidRequest
 	}
-	row, err := queryJob(ctx, s.db, metadataJobSelect+` WHERE tenant_id=? AND actor_id=? AND import_id=?`, s.tenant, actor, id)
+	row, err := queryJob(ctx, s.db, metadataJobSelect+` WHERE tenant_id=? AND actor_id=? AND import_id=? AND history_hidden_at IS NULL`, s.tenant, actor, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Job{}, ErrNotFound
 	}
@@ -131,30 +131,16 @@ func (s *SQLStore) Get(ctx context.Context, actor int64, id string) (Job, error)
 }
 
 func (s *SQLStore) List(ctx context.Context, actor int64, owners []string, limit int) ([]Job, error) {
-	if actor <= 0 || limit < 1 || limit > 50 || len(owners) == 0 || len(owners) > 100 {
+	if actor <= 0 || limit < 1 || limit > 50 {
 		return nil, errInvalidRequest
 	}
-	ownerSet := make(map[string]struct{}, len(owners))
-	for _, owner := range owners {
-		if !storeIDPattern.MatchString(owner) {
-			return nil, errInvalidRequest
-		}
-		ownerSet[owner] = struct{}{}
+	predicate, ownerArgs, err := importOwnerFilter(owners)
+	if err != nil {
+		return nil, err
 	}
-	owners = owners[:0]
-	for owner := range ownerSet {
-		owners = append(owners, owner)
-	}
-	sort.Strings(owners)
-	args := make([]any, 0, len(owners)+3)
-	args = append(args, s.tenant, actor)
-	marks := make([]string, len(owners))
-	for index, owner := range owners {
-		marks[index] = "?"
-		args = append(args, owner)
-	}
+	args := append([]any{s.tenant, actor}, ownerArgs...)
 	args = append(args, limit)
-	rows, err := s.db.QueryContext(ctx, metadataJobSelect+` WHERE tenant_id=? AND actor_id=? AND owner_id IN (`+strings.Join(marks, ",")+`) ORDER BY created_at DESC,import_id DESC LIMIT ?`, args...)
+	rows, err := s.db.QueryContext(ctx, metadataJobSelect+` WHERE tenant_id=? AND actor_id=? AND `+predicate+` AND history_hidden_at IS NULL ORDER BY created_at DESC,import_id DESC LIMIT ?`, args...)
 	if err != nil {
 		return nil, importStoreError("list", err)
 	}
@@ -171,6 +157,64 @@ func (s *SQLStore) List(ctx context.Context, actor int64, owners []string, limit
 		return nil, importStoreError("list_rows", err)
 	}
 	return jobs, nil
+}
+
+// DeleteHistory marks the entry as hidden while leaving the worker's queue,
+// billing evidence and idempotency key in place.
+func (s *SQLStore) DeleteHistory(ctx context.Context, actor int64, owners []string, id string) error {
+	if actor <= 0 || len(owners) == 0 || !storeIDPattern.MatchString(id) {
+		return ErrNotFound
+	}
+	ownerPredicate, ownerArgs, err := importOwnerFilter(owners)
+	if err != nil {
+		return err
+	}
+	predicate := ` WHERE tenant_id=? AND actor_id=? AND import_id=? AND ` + ownerPredicate
+	args := append([]any{s.tenant, actor, id}, ownerArgs...)
+	updateArgs := append([]any{s.now().UTC()}, args...)
+	result, err := s.db.ExecContext(ctx, `UPDATE content_import_jobs SET history_hidden_at=?`+predicate+` AND history_hidden_at IS NULL`, updateArgs...)
+	if err != nil {
+		return importStoreError("delete_history", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return importStoreError("delete_history_affected", err)
+	}
+	if affected == 1 {
+		return nil
+	}
+	var present int
+	err = s.db.QueryRowContext(ctx, `SELECT 1 FROM content_import_jobs`+predicate, args...).Scan(&present)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return importStoreError("delete_history_verify", err)
+	}
+	return nil
+}
+
+func importOwnerFilter(owners []string) (string, []any, error) {
+	if len(owners) == 0 || len(owners) > 100 {
+		return "", nil, errInvalidRequest
+	}
+	ownerSet := make(map[string]struct{}, len(owners))
+	for _, owner := range owners {
+		if !storeIDPattern.MatchString(owner) {
+			return "", nil, errInvalidRequest
+		}
+		ownerSet[owner] = struct{}{}
+	}
+	ordered := make([]string, 0, len(ownerSet))
+	for owner := range ownerSet {
+		ordered = append(ordered, owner)
+	}
+	sort.Strings(ordered)
+	args := make([]any, 0, len(ordered))
+	for _, owner := range ordered {
+		args = append(args, owner)
+	}
+	return "owner_id IN (" + strings.Repeat("?,", len(args)-1) + "?)", args, nil
 }
 
 func (s *SQLStore) Claim(ctx context.Context, now time.Time, lease time.Duration) (Job, error) {
@@ -269,7 +313,7 @@ func (s *SQLStore) Retry(ctx context.Context, actor int64, id string) (Job, erro
 		return Job{}, importStoreError("retry_begin", err)
 	}
 	defer tx.Rollback()
-	row, err := queryJob(ctx, tx, jobSelect+` WHERE tenant_id=? AND actor_id=? AND import_id=? FOR UPDATE`, s.tenant, actor, id)
+	row, err := queryJob(ctx, tx, jobSelect+` WHERE tenant_id=? AND actor_id=? AND import_id=? AND history_hidden_at IS NULL FOR UPDATE`, s.tenant, actor, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Job{}, ErrNotFound
 	}
@@ -315,9 +359,10 @@ func (s *SQLStore) Retry(ctx context.Context, actor int64, id string) (Job, erro
 type jobRow struct {
 	Job
 	semanticsHash string
+	historyHidden bool
 }
 
-const jobSelect = `SELECT tenant_id,import_id,actor_id,owner_id,idempotency_key,semantics_hash,source_url,platform,rights,target_mp_appid,status,content_id,error_code,request_sent,resolution_json,lease_token,lease_until,created_at,updated_at FROM content_import_jobs`
+const jobSelect = `SELECT tenant_id,import_id,actor_id,owner_id,idempotency_key,semantics_hash,source_url,platform,rights,target_mp_appid,status,content_id,error_code,request_sent,resolution_json,lease_token,lease_until,created_at,updated_at,history_hidden_at IS NOT NULL AS history_hidden FROM content_import_jobs`
 
 // Poll metadata retains snapshot presence for retry and only the primary
 // media kind for choosing a manual editor after an XHS import fails.
@@ -346,7 +391,7 @@ func scanJob(scanner rowScanner) (jobRow, error) {
 	var payload []byte
 	var leaseToken sql.NullString
 	var leaseUntil sql.NullTime
-	err := scanner.Scan(&row.Tenant, &row.ID, &row.Actor, &row.Owner, &row.Key, &row.semanticsHash, &row.URL, &row.Platform, &row.Rights, &row.TargetMPAppID, &row.Status, &row.ContentID, &row.ErrorCode, &row.RequestSent, &payload, &leaseToken, &leaseUntil, &row.CreatedAt, &row.UpdatedAt)
+	err := scanner.Scan(&row.Tenant, &row.ID, &row.Actor, &row.Owner, &row.Key, &row.semanticsHash, &row.URL, &row.Platform, &row.Rights, &row.TargetMPAppID, &row.Status, &row.ContentID, &row.ErrorCode, &row.RequestSent, &payload, &leaseToken, &leaseUntil, &row.CreatedAt, &row.UpdatedAt, &row.historyHidden)
 	if err != nil {
 		return jobRow{}, err
 	}

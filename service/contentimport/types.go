@@ -132,6 +132,7 @@ type JobStore interface {
 	Submit(context.Context, Request) (Job, error)
 	Get(context.Context, int64, string) (Job, error)
 	List(context.Context, int64, []string, int) ([]Job, error)
+	DeleteHistory(context.Context, int64, []string, string) error
 	Claim(context.Context, time.Time, time.Duration) (Job, error)
 	BeginResolve(context.Context, string, string) error
 	SaveResolution(context.Context, string, string, Document) error

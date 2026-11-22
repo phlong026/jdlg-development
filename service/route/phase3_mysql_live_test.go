@@ -274,6 +274,7 @@ func applyPhase3MySQLMigrations(t *testing.T, db *sql.DB) {
 		"share_tracking_bounded_queries_up.sql",
 		"phase3_share_actor_index_up.sql",
 		"phase3_content_import_up.sql",
+		"phase3_content_import_history_up.sql",
 		"phase3_notifications_up.sql",
 	}
 	for _, name := range files {
@@ -441,6 +442,29 @@ func exercisePhase3ImportLifecycle(t *testing.T, ctx context.Context, jobs *cont
 	if err != nil || ready.Status != contentimport.Ready || ready.ContentID != content.ID {
 		t.Fatalf("ready job mismatch: %+v err=%v", ready, err)
 	}
+	if err = jobs.DeleteHistory(ctx, scope.Actor, []string{"different-owner"}, claimed.ID); !errors.Is(err, contentimport.ErrNotFound) {
+		t.Fatalf("unowned job was deleted: %v", err)
+	}
+	for i := 0; i < 2; i++ {
+		if err = jobs.DeleteHistory(ctx, scope.Actor, scope.Owners, claimed.ID); err != nil {
+			t.Fatalf("delete history attempt %d: %v", i+1, err)
+		}
+	}
+	if _, err = jobs.Get(ctx, scope.Actor, claimed.ID); !errors.Is(err, contentimport.ErrNotFound) {
+		t.Fatalf("deleted history was readable: %v", err)
+	}
+	if _, err = jobs.Retry(ctx, scope.Actor, claimed.ID); !errors.Is(err, contentimport.ErrNotFound) {
+		t.Fatalf("deleted history was retryable: %v", err)
+	}
+	if _, err = jobs.Submit(ctx, request); !errors.Is(err, contentimport.ErrConflict) {
+		t.Fatalf("deleted history released the original request key: %v", err)
+	}
+	if rows, err := jobs.List(ctx, scope.Actor, scope.Owners, 20); err != nil || len(rows) != 0 {
+		t.Fatalf("deleted history appeared in list: %v %v", rows, err)
+	}
+	if _, err = svc.Media(ctx, &scope, asset.ID); err != nil {
+		t.Fatalf("history deletion removed the draft asset: %v", err)
+	}
 
 	expiryRequest := request
 	expiryRequest.Key = "mysql-live-import-expiry-0001"
@@ -462,6 +486,32 @@ func exercisePhase3ImportLifecycle(t *testing.T, ctx context.Context, jobs *cont
 	uncertain, err := jobs.Get(ctx, scope.Actor, expiring.ID)
 	if err != nil || uncertain.Status != contentimport.Uncertain || uncertain.ErrorCode != "provider_result_unknown" {
 		t.Fatalf("expired paid request did not become uncertain: %+v err=%v", uncertain, err)
+	}
+	if err = jobs.DeleteHistory(ctx, scope.Actor, scope.Owners, expiring.ID); err != nil {
+		t.Fatalf("uncertain job was not removed from history: %v", err)
+	}
+
+	inFlightRequest := request
+	inFlightRequest.Key = "mysql-live-import-hidden-queued"
+	inFlight, err := jobs.Submit(ctx, inFlightRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = jobs.DeleteHistory(ctx, scope.Actor, scope.Owners, inFlight.ID); err != nil {
+		t.Fatal(err)
+	}
+	hiddenClaim, err := jobs.Claim(ctx, time.Now().UTC(), time.Minute)
+	if err != nil || hiddenClaim.ID != inFlight.ID {
+		t.Fatalf("history deletion removed the queued job: %v", err)
+	}
+	if err = jobs.BeginResolve(ctx, hiddenClaim.ID, hiddenClaim.LeaseToken); err != nil {
+		t.Fatal(err)
+	}
+	if err = jobs.Finish(ctx, hiddenClaim.ID, hiddenClaim.LeaseToken, contentimport.Failed, "", "parse_failed"); err != nil {
+		t.Fatalf("worker could not finish hidden job: %v", err)
+	}
+	if rows, err := jobs.List(ctx, scope.Actor, scope.Owners, 20); err != nil || len(rows) != 0 {
+		t.Fatalf("worker restored deleted history: %v %v", rows, err)
 	}
 	return content
 }
