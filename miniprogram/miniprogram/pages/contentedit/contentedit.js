@@ -95,13 +95,12 @@ function decorateBlocks(blocks, media) {
     return { ...block, index, asset, mediaHeight: asset ? mediaHeight(asset) : 0 };
   });
 }
-function blockViews(blocks, media, selectedMediaID) {
+function blockViews(blocks, media) {
   const renderedBlocks = decorateBlocks(blocks, media);
   const imageBlocks = renderedBlocks.filter(block => block.kind === 'image').map(block => ({ ...block, blockIndex: block.index }));
   return {
     renderedBlocks,
     imageBlocks,
-    selectedImageBlock: imageBlocks.find(block => block.media_id === selectedMediaID) || imageBlocks[0] || null,
     videoBlocks: renderedBlocks.filter(block => block.kind === 'video').map(block => ({ ...block, blockIndex: block.index })),
   };
 }
@@ -182,7 +181,7 @@ Page({
     title: '', owner_id: '', ownerDisplayName: '', ownerIndex: 0, rights: 'own', source_note: '', source_url: '', cover_media_id: '', revision: 0, version: 0, status: 'draft', body_format: 'article_v2',
     presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoOptionsPanel: '', videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {},
     galleryDragID: '', galleryDropID: '', galleryScrollLeft: 0, editorVideoPreview: null,
-    blocks: [textBlock('')], renderedBlocks: [], imageBlocks: [], selectedImageBlock: null, videoBlocks: [], media: [], preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false,
+    blocks: [textBlock('')], renderedBlocks: [], imageBlocks: [], galleryCaptionID: '', videoBlocks: [], media: [], preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false,
     legacyReadOnly: false, legacyBody: '', legacyMedia: [], notice: '',
     layoutReadOnly: false, layoutBody: '', layoutMediaIDs: [], layoutBlocks: [],
     documentReadOnly: false, documentAsset: null, documentCandidates: [], deleted: false, serverReadOnly: false,
@@ -215,7 +214,7 @@ Page({
       this.closeEditorVideo();
       this.setData({ galleryScrollLeft: 0 });
       this.invalidateInlineSocialAI({ write: false, clearOriginal: true });
-      this.setData({ context: null, title: '', owner_id: '', ownerDisplayName: '', ownerIndex: 0, rights: 'own', source_note: '', source_url: '', cover_media_id: '', revision: 0, version: 0, status: 'draft', body_format: 'article_v2', presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoOptionsPanel: '', videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {}, blocks: [textBlock('')], renderedBlocks: [], imageBlocks: [], selectedImageBlock: null, videoBlocks: [], media: [], preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false, legacyReadOnly: false, legacyBody: '', legacyMedia: [], layoutReadOnly: false, layoutBody: '', layoutMediaIDs: [], layoutBlocks: [], documentReadOnly: false, documentAsset: null, documentCandidates: [], deleted: false, serverReadOnly: false, notice: '', error: '', denied: false, disabled: false, busy: false, mediaUploadMessage: '', aiInlineStreaming: false, aiInlineError: '', aiInlineNotice: '', aiInlineCanRestore: false, aiInlineConflict: false, aiSuggestion: null, aiWritingTarget: '' });
+      this.setData({ context: null, title: '', owner_id: '', ownerDisplayName: '', ownerIndex: 0, rights: 'own', source_note: '', source_url: '', cover_media_id: '', revision: 0, version: 0, status: 'draft', body_format: 'article_v2', presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoOptionsPanel: '', videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {}, blocks: [textBlock('')], renderedBlocks: [], imageBlocks: [], galleryCaptionID: '', videoBlocks: [], media: [], preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false, legacyReadOnly: false, legacyBody: '', legacyMedia: [], layoutReadOnly: false, layoutBody: '', layoutMediaIDs: [], layoutBlocks: [], documentReadOnly: false, documentAsset: null, documentCandidates: [], deleted: false, serverReadOnly: false, notice: '', error: '', denied: false, disabled: false, busy: false, mediaUploadMessage: '', aiInlineStreaming: false, aiInlineError: '', aiInlineNotice: '', aiInlineCanRestore: false, aiInlineConflict: false, aiSuggestion: null, aiWritingTarget: '' });
       this._publishSignature = ''; this._publishKey = ''; this._revokeSignature = ''; this._revokeKey = '';
       this._loaded = false;
       this._savedSignature = '';
@@ -329,16 +328,38 @@ Page({
     this.setData({ postText: text, blocks: next, ...blockViews(next, this.data.media), preview: null, notice: '有未保存修改' });
   },
   selectBlock(event) { this.setData({ activeBlockIndex: Number(event.currentTarget.dataset.index) }); },
-  selectGalleryImage(event) {
-    const blockIndex = Number(event.currentTarget.dataset.index);
-    const selectedImageBlock = this.data.imageBlocks.find(block => block.blockIndex === blockIndex) || null;
-    if (selectedImageBlock) this.setData({ selectedImageBlock });
+  startGalleryTouch() { this._galleryLongPressed = false; },
+  async openGalleryImage(event) {
+    if (this._galleryLongPressed) { this._galleryLongPressed = false; return; }
+    const token = this._token;
+    const epoch = this._epoch;
+    const mediaID = String(event.currentTarget.dataset.mediaId || '');
+    if (this.data.busy || !this.sameSaveAccount(token)) return;
+    const image = this.data.imageBlocks.find(block => block.media_id === mediaID);
+    if (!image?.asset) {
+      wx.showToast({ title: '图片暂不可用', icon: 'none' });
+      return;
+    }
+    if (!image.asset.local_path) await this.previewMedia(event);
+    if (!this.current(epoch) || !this.sameSaveAccount(token) || this.data.preview || this.data.presentation !== 'gallery') return;
+    const images = this.data.imageBlocks;
+    const current = images.find(block => block.media_id === mediaID)?.asset?.local_path;
+    if (!current) return;
+    const urls = images.map(block => block.asset?.local_path).filter(Boolean);
+    wx.previewImage({
+      current, urls,
+      fail: () => {
+        if (this.current(epoch)) wx.showToast({ title: '无法打开图片，请重试', icon: 'none' });
+      },
+    });
   },
   beginGalleryDrag(event) {
     const mediaID = String(event.currentTarget.dataset.mediaId || '');
     const images = this.data.imageBlocks;
     const touch = (event.changedTouches || [])[0] || (event.touches || [])[0];
-    if (!touch || this.data.busy || this.data.aiInlineStreaming || this.data.serverReadOnly || this.data.presentation !== 'gallery'
+    if (!touch || this.data.presentation !== 'gallery') return;
+    this._galleryLongPressed = true;
+    if (this.data.busy || this.data.aiInlineStreaming || this.data.aiInlineConflict || this.data.serverReadOnly
       || images.length < 2 || !images.some(image => image.media_id === mediaID) || !wx.createSelectorQuery) return;
     this.cancelGalleryDrag();
     const drag = { token: this._token, touchID: touch.identifier, signature: this.draftSignature(), mediaID, targetID: mediaID, timer: null };
@@ -427,21 +448,54 @@ Page({
       this.setData({ notice: '有未保存修改' });
     }
   },
-  sortSelectedGalleryImage() {
-    const selected = this.data.selectedImageBlock;
-    if (this.data.busy || !selected) return;
-    if (!this.prepareInlineEditorMutation()) return;
-    const launch = { token: this._token, id: this.data.id, signature: this.draftSignature(), mediaID: selected.media_id };
-    wx.showActionSheet({
-      itemList: ['前移', '后移'],
-      success: result => {
-        const current = this.data.selectedImageBlock;
-        if (!this.sameSaveAccount(launch.token) || launch.id !== this.data.id || launch.signature !== this.draftSignature()
-          || this.data.busy || !current || current.media_id !== launch.mediaID || (result.tapIndex !== 0 && result.tapIndex !== 1)) return;
-        this.moveBlock({ currentTarget: { dataset: { index: current.blockIndex, step: result.tapIndex === 0 ? -1 : 1 } } });
+  openGalleryImageActions(event) {
+    const token = this._token;
+    const mediaID = String(event.currentTarget.dataset.mediaId || '');
+    const images = this.data.imageBlocks;
+    const index = images.findIndex(image => image.media_id === mediaID);
+    const editable = () => this.sameSaveAccount(token) && this.data.presentation === 'gallery'
+      && !this.data.busy && !this.data.aiInlineStreaming && !this.data.aiInlineConflict && !this.data.serverReadOnly && !this.data.preview;
+    if (index < 0 || !editable()) return;
+    const signature = this.draftSignature();
+    const current = () => editable() && signature === this.draftSignature();
+    const blockIndex = images[index].blockIndex;
+    const blockEvent = step => ({ currentTarget: { dataset: { index: blockIndex, step } } });
+    const actions = [];
+    if (this.data.cover_media_id !== mediaID) actions.push({
+      label: '设为封面',
+      run: () => {
+        if (!this.prepareInlineEditorMutation()) return;
+        this.setData({ cover_media_id: mediaID, preview: null, notice: '有未保存修改' });
+        wx.showToast({ title: '已设为封面', icon: 'none' });
       },
     });
+    actions.push({ label: '编辑图片说明', run: () => this.setData({ galleryCaptionID: mediaID }) });
+    const move = step => {
+      this.moveBlock(blockEvent(step));
+      this.setData({ notice: '有未保存修改' });
+    };
+    if (index > 0) actions.push({ label: '向前移一张', run: () => move(-1) });
+    if (index < images.length - 1) actions.push({ label: '向后移一张', run: () => move(1) });
+    actions.push({
+      label: '移除图片',
+      run: () => wx.showModal({
+        title: '移除这张图片？', content: '图片将从这篇笔记中移除，原素材仍可使用。', confirmText: '移除',
+        success: result => {
+          if (!result.confirm || !current()) return;
+          this.removeBlock(blockEvent());
+          if (!this.data.imageBlocks.some(image => image.media_id === mediaID)) {
+            if (this.data.galleryCaptionID === mediaID) this.closeGalleryCaption();
+            this.setData({ notice: '有未保存修改' });
+          }
+        },
+      }),
+    });
+    wx.showActionSheet({
+      itemList: actions.map(action => action.label),
+      success: result => { if (current()) actions[result.tapIndex]?.run(); },
+    });
   },
+  closeGalleryCaption() { this.setData({ galleryCaptionID: '' }); },
   openCoverPicker() {
     if (this.data.busy || this.data.documentReadOnly || this.data.legacyReadOnly) return;
     if (!this.prepareInlineEditorMutation()) return;
@@ -951,9 +1005,10 @@ Page({
     if (!asset || asset.local_path || this.data.busy) return;
     const epoch = this._epoch; this.setData({ busy: true, error: '' });
     try {
-      const media = this.data.media.slice();
-      media[index] = { ...asset, local_path: await api.downloadWorkbenchMedia(asset.media_id), preview_error: '' };
+      const localPath = await api.downloadWorkbenchMedia(asset.media_id);
       if (!this.current(epoch)) return;
+      const media = this.data.media.map(item => item.media_id === asset.media_id
+        ? { ...item, local_path: localPath, preview_error: '' } : item);
       this.setData({ media, ...blockViews(this.data.blocks, media), busy: false });
     } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '私有媒体预览加载失败' }); }
   },
@@ -1099,7 +1154,7 @@ Page({
     const blocks = this.data.blocks.slice(), index = Number(event.currentTarget.dataset.index);
     if (!blocks[index] || (blocks[index].kind !== 'image' && blocks[index].kind !== 'video')) return;
     blocks[index] = { ...blocks[index], caption: event.detail.value };
-    this.setData({ blocks, ...blockViews(blocks, this.data.media, blocks[index].media_id), preview: null, notice: '有未保存修改' });
+    this.setData({ blocks, ...blockViews(blocks, this.data.media), preview: null, notice: '有未保存修改' });
   },
   editListItem(event) {
     if (this.data.layoutReadOnly) return;
@@ -1151,7 +1206,6 @@ Page({
     this.setData({ blocks, ...blockViews(blocks, this.data.media), preview: null });
   },
   setCover(event) { if (!this.prepareInlineEditorMutation()) return; const asset = this.data.media[Number(event.currentTarget.dataset.index)]; if (asset && asset.kind === 'image') this.setData({ cover_media_id: asset.media_id, preview: null }); },
-  setBlockCover(event) { if (!this.prepareInlineEditorMutation()) return; const mediaID = String(event.currentTarget.dataset.mediaId || ''); if (mediaID) this.setData({ cover_media_id: mediaID, preview: null, notice: '已设为封面' }); },
   moveBlock(event) {
     if (this.data.layoutReadOnly) return;
     if (!this.prepareInlineEditorMutation()) return;
@@ -1166,7 +1220,7 @@ Page({
     }
     if (to < 0 || to >= blocks.length) return;
     const item = blocks.splice(from, 1)[0]; blocks.splice(to, 0, item);
-    this.setData({ blocks, ...blockViews(blocks, this.data.media, item.media_id), preview: null });
+    this.setData({ blocks, ...blockViews(blocks, this.data.media), preview: null });
   },
   removeBlock(event) {
     if (this.data.layoutReadOnly) return;
