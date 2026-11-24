@@ -424,6 +424,7 @@ Page({
     this.closeNoteVideoPreview();
     this._protectedGeneration = (this._protectedGeneration || 0) + 1;
     this._saveAttempt = null; this._projectCreationInstance = ''; this._saveConflict = false;
+    this._mediaSettings = null;
     this._noteFormBaseline = null; this._projectFormBaseline = null; this._loadedFormState = null; this.resetDraftInstance(); this._noteMediaFailures = null; this._noteMediaPending = null; this._noteMediaUpload = null; this._pendingPickerFeedback = null; this._hydrateResumePending = false; this._projectListGeneration = (this._projectListGeneration || 0) + 1; this._projectListPreviewRequest = (this._projectListPreviewRequest || 0) + 1; this._projectListPreviewContext = null; this._projectListPreviewPromise = null; this._noteRowPreviewRequest = (this._noteRowPreviewRequest || 0) + 1; this._noteRowPreviewContext = null; this._noteRowPreviewPromise = null; this._sendAttempt = null; this._aiPanelRequest = (this._aiPanelRequest || 0) + 1; this._aiPanelLaunch = null; this.abortNoteAI();
     this.setData(Object.assign(blankProtected(), { loading: false, loginRequired: false, accessRecheckRequired: false, error: '', notice: '', busy: false }));
   },
@@ -1911,9 +1912,41 @@ Page({
     writePendingMediaStore(store);
     this.setData({ noteMedia: [...this.data.noteMedia, ...assets], notice: '已补回后台完成的上传素材。' });
   },
+  openMediaSettings() {
+    const project = this.data.selectedProject;
+    if (!project || !this.data.mediaPermissionDenied || this.data.busy || this.data.historyMode || this.data.bodyReadOnly
+      || this._noteMediaUpload || this._mediaPicker || this._mediaSettings || !this.current(this._epoch) || this._unloaded) return;
+    const owner = { token: this._token, projectID: project.project_id, instanceID: this.currentDraftInstanceID(), generation: this._protectedGeneration || 0 };
+    this._mediaSettings = owner;
+    this._pendingPickerFeedback = null;
+    const finish = feedback => {
+      if (this._mediaSettings !== owner) return;
+      this._mediaSettings = null;
+      if (this._unloaded || owner.token !== this._token || owner.token !== String(wx.getStorageSync('token') || '')
+        || owner.generation !== (this._protectedGeneration || 0) || !this.data.selectedProject || owner.projectID !== this.data.selectedProject.project_id
+        || owner.instanceID !== this.currentDraftInstanceID()) return;
+      // 原生回调可能早于 onShow；复用草稿绑定提示，权限重验后再呈现，不自动重开选择器。
+      this._pendingPickerFeedback = { owner, data: feedback };
+      if (!this.data.accessRecheckRequired) this.setData(feedback);
+    };
+    const failed = error => finish({ error: '', notice: /cancel/i.test(String(error && (error.errMsg || error.message) || ''))
+      ? '已取消设置，原内容保持不变。' : '暂时无法打开权限设置，请稍后重试。', mediaPermissionDenied: true });
+    if (typeof wx.openSetting !== 'function') { failed(); return; }
+    try {
+      wx.openSetting({
+        success: result => {
+          const settings = result && result.authSetting || {};
+          const denied = ['scope.camera', 'scope.record'].some(scope => settings[scope] === false);
+          finish({ error: '', notice: denied ? '相关权限仍未开启，可调整设置后重新选择素材。' : '设置已返回，请重新选择图片或视频。', mediaPermissionDenied: denied });
+        },
+        fail: failed,
+        complete: () => { if (this._mediaSettings === owner) this._mediaSettings = null; },
+      });
+    } catch (error) { failed(error); }
+  },
   chooseNoteMedia() {
     const project = this.data.selectedProject;
-    if (!project || this.data.busy || this._noteMediaUpload || this._mediaPicker) return;
+    if (!project || this.data.busy || this._noteMediaUpload || this._mediaPicker || this._mediaSettings) return;
     // 选择器发起时绑定身份：原生 success 与 onShow 顺序不固定，迟到回调用原身份校验，避免跨账号上传。
     const picker = { token: this._token, projectID: project.project_id, instanceID: this.currentDraftInstanceID(), generation: this._protectedGeneration || 0 };
     this._mediaPicker = picker;
@@ -1928,8 +1961,9 @@ Page({
       success: result => {
         if (!pickerOwned()) return;
         release();
-        this.setData({ mediaPermissionDenied: false });
         if (!pickerInDraft() || this.data.busy || this.data.historyMode || this.data.bodyReadOnly) return;
+        this._pendingPickerFeedback = null;
+        this.setData({ mediaPermissionDenied: false });
         this.uploadNoteMedia(result.tempFiles || []);
       },
       fail: error => {
@@ -1938,10 +1972,13 @@ Page({
         // 失效的旧回调不得污染新账号/新项目的提示。
         if (!pickerInDraft()) return;
         const message = String(error && (error.errMsg || error.message) || '');
-        // T2.1：取消与权限拒绝不再静默，且不改变已填内容；提示跨重验保留。
-        const feedback = /cancel/i.test(message)
-          ? { notice: '已取消，原内容保持不变。', error: '', mediaPermissionDenied: false }
-          : { error: '未获得相册/相机权限，请到设置中开启后重试。', notice: '', mediaPermissionDenied: true };
+        // 只为明确的小程序拒权提供设置入口；系统/隐私限制与普通失败分别提示。
+        let feedback;
+        if (/cancel/i.test(message)) feedback = { notice: '已取消，原内容保持不变。', error: '', mediaPermissionDenied: false };
+        else if (/privacy|隐私/i.test(message)) feedback = { error: '素材选择受隐私授权限制，请检查隐私授权后重试。', notice: '', mediaPermissionDenied: false };
+        else if (/(?:system|系统).*(?:permission|auth|权限)/i.test(message)) feedback = { error: '微信的系统相册/相机权限未开启，请在手机设置中允许后重试。', notice: '', mediaPermissionDenied: false };
+        else if (/auth(?:orize|orization)?[\s:_-]*(?:deny|denied)|permission[\s:_-]*(?:is[\s:_-]*)?denied|(?:权限|授权).*(?:拒绝|未开启|未授权)/i.test(message)) feedback = { error: '未获得相册/相机权限，请到设置中开启后重试。', notice: '', mediaPermissionDenied: true };
+        else feedback = { error: '素材选择失败，请稍后重新选择。', notice: '', mediaPermissionDenied: false };
         this._pendingPickerFeedback = { owner: { token: picker.token, projectID: picker.projectID, instanceID: picker.instanceID, generation: picker.generation }, data: feedback };
         this.setData(feedback);
       },
