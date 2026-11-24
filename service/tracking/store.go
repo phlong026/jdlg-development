@@ -282,6 +282,14 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 			where = append(where, "JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.active'))='true'")
 		}
 	}
+	if q.ProjectSearch != "" || q.ProjectStatus != "" {
+		if kind != projectNoteProjectKind {
+			where = append(where, "1=0")
+		} else {
+			projectWhere, projectArgs := projectNoteProjectPredicates(q.ProjectSearch, q.ProjectStatus)
+			where, args = append(where, projectWhere...), append(args, projectArgs...)
+		}
+	}
 	stamp := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05.999999") }
 	if !q.AtFrom.IsZero() {
 		where = append(where, "r.occurred_at>=?")

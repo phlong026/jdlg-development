@@ -170,7 +170,7 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 	registerProjectInvitationHandlers(root, manage, svc, deps)
 	manage.GET("/projects", func(c *gin.Context) {
 		limit, _ := strconv.Atoi(c.Query("limit"))
-		out, err := svc.ProjectNoteListProjects(c.Request.Context(), projectNoteScope(c), limit, c.Query("cursor"), c.Query("status"))
+		out, err := svc.ProjectNoteListProjectsQuery(c.Request.Context(), projectNoteScope(c), tracking.ProjectNoteProjectQuery{Limit: limit, Cursor: c.Query("cursor"), Search: c.Query("q"), Status: c.Query("status")})
 		if err == nil {
 			presented, presentationErr := presentProjectNoteProjects(c.Request.Context(), out.Items, deps.profiles)
 			if presentationErr != nil {

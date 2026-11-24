@@ -2,7 +2,6 @@ package tracking
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -92,6 +91,7 @@ type ProjectNotePreviewMedia struct {
 type ProjectNoteProjectPage struct {
 	Items      []ProjectNoteProject `json:"items"`
 	NextCursor string               `json:"next_cursor,omitempty"`
+	TotalCount int64                `json:"total_count"`
 }
 
 type ProjectNoteVersionSummary struct {
@@ -591,53 +591,7 @@ func (s *Service) ProjectNoteUpdateProject(ctx context.Context, scope Scope, pro
 }
 
 func (s *Service) ProjectNoteListProjects(ctx context.Context, scope Scope, limit int, cursor string, statusFilter string) (ProjectNoteProjectPage, error) {
-	out := ProjectNoteProjectPage{Items: []ProjectNoteProject{}}
-	if err := s.authorized(scope); err != nil {
-		return out, err
-	}
-	if !scope.Manage {
-		return out, fail(403, "无私人项目管理权限")
-	}
-	if limit <= 0 {
-		limit = 30
-	}
-	if limit > 100 {
-		limit = 100
-	}
-	query := RecordQuery{Owners: scope.Owners, VisitorKeys: []string{projectNoteActorKey(scope.Actor)}, ExactVisitors: true, Descending: true, Limit: limit + 1}
-	if cursor != "" {
-		decoded, err := base64.RawURLEncoding.DecodeString(cursor)
-		var c projectNoteCursor
-		if err != nil || json.Unmarshal(decoded, &c) != nil || c.ID == "" || c.At.IsZero() {
-			return out, fail(400, "分页游标无效")
-		}
-		query.BeforeAt, query.BeforeID = c.At, c.ID
-	}
-	err := s.readQueryTransaction(ctx, func(r Repository) error {
-		rows, err := pageRecords(r, projectNoteProjectKind, query)
-		if err != nil {
-			return err
-		}
-		if len(rows) > limit {
-			last := rows[limit-1]
-			encoded, _ := json.Marshal(projectNoteCursor{At: last.At, ID: last.ID})
-			out.NextCursor = base64.RawURLEncoding.EncodeToString(encoded)
-			rows = rows[:limit]
-		}
-		for _, row := range rows {
-			var project ProjectNoteProject
-			if json.Unmarshal(row.Payload, &project) != nil || project.DesignerID != scope.Actor {
-				return ErrUnavailable
-			}
-			normalized := projectNoteNormalizeProject(project)
-			if statusFilter != "" && normalized.Status != statusFilter {
-				continue
-			}
-			out.Items = append(out.Items, normalized)
-		}
-		return projectNoteAttachPreviewMedia(r, scope, out.Items)
-	})
-	return out, err
+	return s.ProjectNoteListProjectsQuery(ctx, scope, ProjectNoteProjectQuery{Limit: limit, Cursor: cursor, Status: statusFilter})
 }
 
 func projectNoteVersionPreviewMedia(version ProjectNoteVersion) *ProjectNotePreviewMedia {

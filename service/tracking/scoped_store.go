@@ -34,6 +34,8 @@ type RecordQuery struct {
 	AssetKinds  []string
 	// ProjectNoteActiveMembers excludes revoked memberships before paging.
 	ProjectNoteActiveMembers bool
+	// Private project search/status predicates apply before keyset pagination.
+	ProjectSearch, ProjectStatus string
 	// Types narrows kind="event" scans to payloads whose event_type is listed.
 	// It must be pushed into the SQL WHERE clause: scanning a share-covered
 	// session set without it pulls every filler segment into the read budget
@@ -467,6 +469,24 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 		}
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return false, err
+		}
+	}
+	if q.ProjectSearch != "" || q.ProjectStatus != "" {
+		if row.Kind != projectNoteProjectKind {
+			return false, nil
+		}
+		var project ProjectNoteProject
+		if json.Unmarshal(row.Payload, &project) != nil {
+			return false, ErrUnavailable
+		}
+		if q.ProjectStatus != "" && projectNoteNormalizeProject(project).Status != q.ProjectStatus {
+			return false, nil
+		}
+		if search := strings.ToLower(q.ProjectSearch); search != "" &&
+			!strings.Contains(strings.ToLower(project.Name), search) &&
+			!strings.Contains(strings.ToLower(project.Location), search) &&
+			!strings.Contains(strings.ToLower(project.Style), search) {
+			return false, nil
 		}
 	}
 	return true, nil
