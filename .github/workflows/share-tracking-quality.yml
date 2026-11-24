@@ -86,6 +86,9 @@ jobs:
       - name: Check all mini-program TypeScript types
         run: npm run typecheck
 
+      - name: Run project notes and delivery regression tests
+        run: node --test tests/private-project-*.test.js tests/project-*.test.js tests/note-*.test.js
+
       - name: Run focused tracking regression tests
         run: npm run test:tracking
 
