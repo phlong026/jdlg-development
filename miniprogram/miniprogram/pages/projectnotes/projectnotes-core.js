@@ -253,7 +253,7 @@ Page({
       }
       if (resumeProjects && this.data.pageView === 'members') return this.loadMembers();
       if (this.data.pageView === 'shares') return this.loadVersionShares();
-      if (this.data.shareManagementMode && this.data.pageView === 'history' && !this.data.accessRecheckRequired) return this.loadHistory();
+      if (this.data.pageView === 'history' && !this.data.accessRecheckRequired) return this.loadHistory();
     };
     if (this._writingLaunch && this._writingLaunch.token === token) {
       this._writingLaunch = null;
@@ -274,7 +274,7 @@ Page({
     this._memberRequest = (this._memberRequest || 0) + 1;
     this._versionSharesRequest = (this._versionSharesRequest || 0) + 1;
     this.setData({ memberLoading: false, versionSharesLoading: false });
-    if (this.data.shareManagementMode && this.data.pageView === 'history') {
+    if (this.data.pageView === 'history') {
       this._historyRequest = (this._historyRequest || 0) + 1;
       this.setData({ historyLoading: false });
     }
@@ -535,7 +535,8 @@ Page({
       if (!await this.confirmDiscardChanges() || !unchanged()) return;
       this.restoreLoadedForms();
       this.resetDraftInstance();
-      this.setData({ pageView: 'detail', navigationTitle: this.data.selectedProject && this.data.selectedProject.name || '项目详情', projectSettingsOpen: false, error: '', notice: '' }, () => this.scrollPage('detail'));
+      this._historyRequest = (this._historyRequest || 0) + 1;
+      this.setData({ pageView: 'detail', navigationTitle: this.data.selectedProject && this.data.selectedProject.name || '项目详情', projectSettingsOpen: false, historyLoading: false, error: '', notice: '' }, () => this.scrollPage('detail'));
       return;
     }
     if (!await this.confirmDiscardChanges() || !unchanged()) return;

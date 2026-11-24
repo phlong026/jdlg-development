@@ -450,6 +450,48 @@ test('opening managed shares during version pagination leaves the history page r
   assert.equal(page.data.historyItems[0].version_id, 'older-version');
 });
 
+test('leaving ordinary history releases its loading lock without letting old responses finish a new request', async () => {
+  const pendingReads = [];
+  const page = memberManagementPage({ getProjectNoteHistory: () => new Promise(resolve => pendingReads.push(resolve)) });
+  const first = page.openHistory();
+  assert.equal(page.data.historyLoading, true);
+  await page.handleBack();
+  assert.equal(page.data.pageView, 'detail');
+  assert.equal(page.data.historyLoading, false);
+  const second = page.openHistory();
+  assert.equal(pendingReads.length, 2);
+  pendingReads[0]({ items: [{ version_id: 'stale-version' }] }); await first;
+  assert.equal(page.data.historyLoading, true);
+  assert.equal(page.data.historyItems.length, 0);
+  pendingReads[1]({ items: [{ version_id: 'current-version' }] }); await second;
+  assert.equal(page.data.historyLoading, false);
+  assert.equal(page.data.historyItems[0].version_id, 'current-version');
+});
+
+test('ordinary history resumes after foreground access recheck and ignores a hidden request failure', async () => {
+  let failFirst, finishSecond, finishAccess, reads = 0;
+  const page = memberManagementPage({
+    getProjectNoteHistory: () => ++reads === 1
+      ? new Promise((resolve, reject) => { failFirst = reject; })
+      : new Promise(resolve => { finishSecond = resolve; }),
+    getProjectNoteProject: () => new Promise(resolve => { finishAccess = resolve; }),
+  });
+  const first = page.openHistory();
+  page.onHide();
+  assert.equal(page.data.historyLoading, false);
+  const showing = page.onShow();
+  assert.equal(reads, 1, 'history must wait for the foreground access recheck');
+  finishAccess({ project: { project_id: 'project-one' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 2);
+  failFirst(new Error('hidden request failed')); await first;
+  assert.equal(page.data.historyLoading, true);
+  assert.equal(page.data.error, '');
+  finishSecond({ items: [{ version_id: 'foreground-version' }] }); await showing;
+  assert.equal(page.data.historyLoading, false);
+  assert.equal(page.data.historyItems[0].version_id, 'foreground-version');
+});
+
 function authorizedSharedReader(api, wxOverrides = {}) {
   const page = pageHarness('projectnoteview', api, wxOverrides);
   page._visible = true; page._accountToken = 'session-token'; page._epoch = 1;
