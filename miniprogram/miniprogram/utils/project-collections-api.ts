@@ -29,7 +29,7 @@ function request(path, method = 'GET', body = {}, authenticated = true) {
     success(response) {
       const result = response.data || {};
       if (response.statusCode >= 200 && response.statusCode < 300 && result.code === 0) resolve(result.data || {});
-      else reject(Object.assign(new Error(result.msg || '项目合集暂不可用'), { statusCode: response.statusCode, code: result.code }));
+      else reject(Object.assign(new Error(result.msg || '项目合集暂不可用'), { statusCode: response.statusCode, code: result.code, data: result.data }));
     },
     fail() { reject(Object.assign(new Error('网络不可用，请检查连接'), { networkError: true })); },
   }));
