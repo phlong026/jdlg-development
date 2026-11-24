@@ -261,6 +261,21 @@ test('member mutation cancelled by a project switch cannot apply the old row to 
   assert.equal(page.data.selectedProject.project_id, 'project-two');
 });
 
+test('member mutation ignores confirmation after same-project reload or leaving the member page', async () => {
+  for (const change of [page => { page._projectRequest = (page._projectRequest || 0) + 1; }, page => page.setData({ pageView: 'history' })]) {
+    let modal, mutations = 0;
+    const page = memberManagementPage({ setProjectNoteConfirmer: async () => { mutations += 1; } }, { showModal: options => { modal = options; } });
+    page.setData({ pageView: 'members' });
+    page.rememberLoadedForms();
+    page.setData({ noteBody: '未保存', memberRows: [{ member_id: 'old', actor_id: 101, active: true }] });
+    const pending = page.setProjectNoteConfirmer({ currentTarget: { dataset: { account: 101 } } });
+    change(page);
+    modal.success({ confirm: true }); await pending;
+    assert.equal(mutations, 0);
+    assert.equal(page.data.busy, false);
+  }
+});
+
 function authorizedSharedReader(api, wxOverrides = {}) {
   const page = pageHarness('projectnoteview', api, wxOverrides);
   page._visible = true; page._accountToken = 'session-token'; page._epoch = 1;

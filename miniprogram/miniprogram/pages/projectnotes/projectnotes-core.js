@@ -1688,7 +1688,9 @@ Page({
     const member = this.data.memberRows.find(item => Number(item.actor_id) === account && item.active !== false);
     if (!project || !member || !Number.isInteger(account) || account <= 0 || this.data.busy || this.data.accessRecheckRequired) return;
     const epoch = this._epoch, owner = draftAccount(), generation = this._protectedGeneration || 0;
+    const projectRequest = this._projectRequest || 0, view = this.data.pageView;
     const current = () => this.current(epoch) && owner === draftAccount() && generation === (this._protectedGeneration || 0)
+      && projectRequest === (this._projectRequest || 0) && this.data.pageView === view
       && this.data.selectedProject && this.data.selectedProject.project_id === project.project_id;
     if (!await this.confirmDiscardChanges() || !current() || this.data.busy) return;
     this._memberRequest = (this._memberRequest || 0) + 1;
