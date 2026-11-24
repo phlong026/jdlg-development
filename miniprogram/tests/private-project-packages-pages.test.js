@@ -596,3 +596,101 @@ test('media authorization loss invalidates an already-pending package confirmati
   assert.equal(page.data.versionView, null); assert.equal(page.data.confirmed, false);
   assert.equal(page.data.feedbackText, ''); assert.equal(page.data.error, 'access revoked');
 });
+
+
+function tapProjectRetry(page) {
+  const template = fs.readFileSync(path.join(root, 'pages/projectpackage/projectpackage.wxml'), 'utf8');
+  const handler = template.match(/wx:elif="\{\{error\}\}"[^\n]*bindtap="([^"]+)"/)[1];
+  return page[handler]({ type: 'tap', timeStamp: 123, target: { id: '', dataset: {} }, currentTarget: { id: '', dataset: {} }, detail: { x: 20, y: 40 } });
+}
+
+test('package error retry handles a real tap event after the project service recovers', async () => {
+  let failing = true;
+  const page = pageHarness('projectpackage', {
+    getProjectPackageProject: async () => {
+      if (failing) throw Object.assign(new Error('暂时无法连接'), { networkError: true });
+      return { project: { project_id: 'project-one', name: '张宅', confirmer_id: 102 }, members: [{ actor_id: 102 }], versions: [{ version_id: 'version-one' }] };
+    },
+    getProjectPackageHistory: async () => ({ deliveries: [], receipts: [] }),
+  });
+  page.onLoad({ project_id: 'project-one' }); await page.onShow();
+  assert.equal(page.data.error, '暂时无法连接');
+  failing = false; await tapProjectRetry(page);
+  assert.equal(page.data.error, ''); assert.equal(page.data.loading, false);
+  assert.equal(page.data.project.project_id, 'project-one');
+});
+
+test('package retry preserves prior selections through a transient outage and removes unavailable choices', async () => {
+  let failing = false, removed = false;
+  const page = pageHarness('projectpackage', {
+    getProjectPackageProject: async () => {
+      if (failing) throw Object.assign(new Error('service unavailable'), { statusCode: 503 });
+      return {
+        project: { project_id: 'project-one', name: '张宅', confirmer_id: 102 },
+        notes: [{ note_id: 'note-one', revision: 1 }, ...(!removed ? [{ note_id: 'note-removed', revision: 1 }] : [])],
+        versions: [{ version_id: 'version-one' }, ...(!removed ? [{ version_id: 'version-removed' }] : [])],
+        members: [{ actor_id: 101 }, { actor_id: 102 }, ...(!removed ? [{ actor_id: 103 }] : [])],
+      };
+    },
+    getProjectPackageHistory: async () => ({ deliveries: [], receipts: [] }),
+  });
+  page.onLoad({ project_id: 'project-one' }); await page.onShow();
+  page.setData({ selectedNoteIDs: ['note-one', 'note-removed'], selectedVersionIDs: ['version-one', 'version-removed'], selectedRecipientIDs: [101, 103] });
+  page.onHide(); failing = true; await page.onShow();
+  assert.equal(page.data.project, null); assert.equal(page.data.error, 'service unavailable');
+  assert.deepEqual(Array.from(page.data.selectedNoteIDs), ['note-one', 'note-removed']);
+  failing = false; removed = true; await tapProjectRetry(page);
+  assert.equal(page.data.error, '');
+  assert.deepEqual(Array.from(page.data.selectedNoteIDs), ['note-one']);
+  assert.deepEqual(Array.from(page.data.selectedVersionIDs), ['version-one']);
+  assert.deepEqual(Array.from(page.data.selectedRecipientIDs), [101]);
+  assert.equal(page.data.notes[0].selected, true); assert.equal(page.data.versions[0].selected, true);
+  assert.equal(page.data.members[0].selected, true); assert.equal(page.data.members[1].selected, false);
+});
+
+test('project loading defensively ignores malformed selection arguments', async () => {
+  const page = pageHarness('projectpackage', {
+    getProjectPackageProject: async () => ({ project: { project_id: 'project-one' }, notes: [{ note_id: 'note-one', revision: 1 }], versions: [{ version_id: 'version-one' }], members: [{ actor_id: 101 }] }),
+    getProjectPackageHistory: async () => ({ deliveries: [], receipts: [] }),
+  });
+  page.onLoad({ project_id: 'project-one' }); await page.onShow();
+  for (const malformed of [{ type: 'tap', currentTarget: { dataset: {} } }, { noteIDs: 'note-one', versionIDs: [], recipientIDs: [] }, { noteIDs: [], versionIDs: null, recipientIDs: [101] }]) {
+    page.setData({ selectedNoteIDs: ['note-one'], selectedVersionIDs: ['version-one'], selectedRecipientIDs: [101] });
+    await page.loadProject(malformed, false);
+    assert.equal(page.data.error, '');
+    assert.deepEqual(Array.from(page.data.selectedNoteIDs), ['note-one']);
+    assert.deepEqual(Array.from(page.data.selectedVersionIDs), ['version-one']);
+    assert.deepEqual(Array.from(page.data.selectedRecipientIDs), [101]);
+  }
+});
+
+test('project authorization failure clears selections instead of retaining them for retry', async () => {
+  for (const statusCode of [401, 403, 404]) {
+    let forbidden = false;
+    const page = pageHarness('projectpackage', {
+      getProjectPackageProject: async () => {
+        if (forbidden) throw Object.assign(new Error('项目暂不可访问'), { statusCode });
+        return { project: { project_id: 'project-one' }, notes: [{ note_id: 'note-one', revision: 1 }], versions: [{ version_id: 'version-one' }], members: [{ actor_id: 101 }] };
+      },
+      getProjectPackageHistory: async () => ({ deliveries: [], receipts: [] }),
+    });
+    page.onLoad({ project_id: 'project-one' }); await page.onShow();
+    page.setData({ selectedNoteIDs: ['note-one'], selectedVersionIDs: ['version-one'], selectedRecipientIDs: [101] });
+    page.onHide(); forbidden = true; await page.onShow();
+    assert.equal(page.data.project, null);
+    assert.equal(page.data.selectedNoteIDs.length, 0); assert.equal(page.data.selectedVersionIDs.length, 0); assert.equal(page.data.selectedRecipientIDs.length, 0);
+  }
+});
+
+test('project retry rechecks a changed account before loading its selections', async () => {
+  const page = pageHarness('projectpackage', {
+    getProjectPackageProject: async () => ({ project: { project_id: 'project-one', confirmer_id: 102 }, notes: [{ note_id: 'note-one', revision: 1 }], versions: [{ version_id: 'version-one' }], members: [{ actor_id: 101 }, { actor_id: 102 }] }),
+    getProjectPackageHistory: async () => ({ deliveries: [], receipts: [] }),
+  });
+  page.onLoad({ project_id: 'project-one' }); await page.onShow();
+  page.setData({ selectedNoteIDs: ['note-one'], selectedVersionIDs: ['version-one'], selectedRecipientIDs: [101], error: '暂时无法连接' });
+  page.setToken('new-account'); await tapProjectRetry(page);
+  assert.equal(page.data.error, ''); assert.equal(page.data.loading, false);
+  assert.equal(page.data.selectedNoteIDs.length, 0); assert.equal(page.data.selectedVersionIDs.length, 0);
+  assert.deepEqual(Array.from(page.data.selectedRecipientIDs), [102]);
+});
