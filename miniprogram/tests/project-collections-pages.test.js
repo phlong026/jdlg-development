@@ -469,3 +469,212 @@ test('collection candidates follow the target owner and ignore a previous-owner 
   finishes[0]({ items: [{ content_id: 'personal-old', content_version: 1 }] }); await first;
   assert.equal(page.data.candidates[0].content_id, 'company-one');
 });
+
+function sourceUnavailable(items) {
+  return Object.assign(new Error('请移除失效作品后重试'), {
+    statusCode: 404,
+    data: { reason: 'project_collection_sources_unavailable', unavailable_items: items },
+  });
+}
+
+function activeEditor(api = {}, items = [{ content_id: 'source-a', content_version: 1, title: '案例甲' }]) {
+  const runtime = pageRuntime({ mediaURL: value => value, ...api });
+  Object.assign(runtime.page, { visible: true, epoch: 1, account: runtime.storage.token });
+  runtime.page.setData({
+    editing: true, title: '精选案例', description: '原简介', selectedItems: items, candidates: items,
+    current: { collection_id: 'collection-a', revision: 7, owner_id: 'owner-a', status: 'draft', items },
+  });
+  return runtime;
+}
+
+test('collection editor opens unavailable sources and failed optional covers without losing fixed versions', async () => {
+  const downloads = [];
+  const items = [
+    { content_id: 'source-a', content_version: 1, title: '失效旧版', available: false, cover: { media_id: 'old-cover', url: '/old-cover' } },
+    { content_id: 'source-a', content_version: 2, title: '可用新版', available: true, cover: { media_id: 'new-cover', url: '/new-cover' } },
+  ];
+  const collection = { collection_id: 'collection-a', revision: 4, owner_id: 'owner-a', title: '合集', items, cover: items[0].cover };
+  const { page } = pageRuntime({
+    getCollection: async () => collection,
+    listCandidates: async () => ({ items: [], next_cursor: 'more-sources' }),
+    mediaURL: value => value,
+  }, 'designer-session', async url => { downloads.push(url); throw new Error('cover download unavailable'); });
+  Object.assign(page, { visible: true, epoch: 1, account: 'designer-session' });
+  await page.openEditorByID('collection-a', 1);
+  assert.equal(page.data.editing, true);
+  assert.equal(page.data.error, '');
+  assert.equal(page.data.current.revision, 4);
+  assert.equal(page.data.unavailableCount, 1);
+  assert.equal(page.data.selectedItems[0].title, '失效旧版');
+  assert.equal(page.data.selectedItems[1].available, true, 'a missing candidate page or failed cover does not invalidate a source');
+  assert.deepEqual(downloads, ['/new-cover']);
+  assert.deepEqual(Array.from(page.data.selectedItems, item => item.cover_url), ['', '']);
+  assert.deepEqual(Array.from(page.data.selectedItems, item => item.source_key), ['source-a:1', 'source-a:2']);
+  assert.equal(page.data.coverItemIndex, null);
+  assert.equal(page.data.dirty, false, 'read-time availability does not save or dirty the draft');
+});
+
+test('collection cleanup changes only the draft selection and preserves surviving order and cover', async () => {
+  const saved = [];
+  const items = [
+    { content_id: 'source-a', content_version: 1, available: false },
+    { content_id: 'source-a', content_version: 2, available: true },
+    { content_id: 'source-b', content_version: 3, available: true },
+  ];
+  const { page } = activeEditor({
+    saveCollection: async input => { saved.push(input); return { ...page.data.current, revision: 8, title: input.title, items: input.items }; },
+  }, items);
+  page.setData({ coverItemIndex: 2, preview: { preview_token: 'old-token' }, unavailableCount: 1 });
+  page.removeUnavailableItems();
+  assert.equal(saved.length, 0, 'cleanup remains local until Save');
+  assert.equal(page.data.current.items.length, 3, 'stored snapshot is not mutated in place');
+  assert.deepEqual(Array.from(page.data.selectedItems, item => [item.content_id, item.content_version]), [['source-a', 2], ['source-b', 3]]);
+  assert.equal(page.data.coverItemIndex, 1);
+  assert.equal(page.data.unavailableCount, 0);
+  assert.equal(page.data.preview, null);
+  assert.equal(page.data.dirty, true);
+  assert.equal(page.data.title, '精选案例');
+  assert.equal(page.data.description, '原简介');
+  await page.saveDraft();
+  assert.deepEqual(JSON.parse(JSON.stringify(saved[0].items)), [{ content_id: 'source-a', content_version: 2 }, { content_id: 'source-b', content_version: 3 }]);
+  assert.equal(saved[0].expected_revision, 7);
+  assert.equal(saved[0].cover_item_index, 1);
+});
+
+test('collection cleanup of all unavailable sources lets the user add a replacement before saving', async () => {
+  let saves = 0;
+  const { page } = activeEditor({
+    saveCollection: async input => { saves += 1; return { ...page.data.current, revision: 8, title: input.title, items: input.items }; },
+  }, [{ content_id: 'source-a', content_version: 1, available: false }]);
+  page.setData({ coverItemIndex: 0, unavailableCount: 1 });
+  page.removeUnavailableItems();
+  assert.equal(page.data.editing, true);
+  assert.equal(page.data.selectedItems.length, 0);
+  assert.equal(page.data.coverItemIndex, null);
+  await page.saveDraft();
+  assert.equal(saves, 0);
+  assert.match(page.data.error, /至少选择一个作品/);
+  page.setData({ candidates: [{ content_id: 'replacement', content_version: 4, available: true }] });
+  page.toggleCandidate({ currentTarget: { dataset: { id: 'replacement', version: 4 } } });
+  await page.saveDraft();
+  assert.equal(saves, 1);
+  assert.equal(page.data.current.items[0].content_id, 'replacement');
+});
+
+test('collection known-unavailable sources block saving, preview and publishing before any request', async () => {
+  let requests = 0;
+  const { page } = activeEditor({
+    saveCollection: async () => { requests += 1; },
+    previewCollection: async () => { requests += 1; },
+    publishCollection: async () => { requests += 1; },
+  }, [{ content_id: 'source-a', content_version: 1, available: false }]);
+  for (const method of ['saveDraft', 'previewCurrent', 'publishCurrent']) {
+    page.setData({ preview: { preview_token: 'old-token' } });
+    await page[method]();
+    assert.equal(page.data.preview, null);
+    assert.match(page.data.error, /移除或重新选择/);
+  }
+  assert.equal(requests, 0);
+});
+
+test('collection source errors mark the exact requested version without overwriting newer edits', async () => {
+  let rejectSave;
+  const items = [
+    { content_id: 'source-a', content_version: 1, cover_url: '/old-cover' },
+    { content_id: 'source-a', content_version: 2, cover_url: '/new-cover' },
+    { content_id: 'source-b', content_version: 1 },
+  ];
+  const { page } = activeEditor({ saveCollection: () => new Promise((_, reject) => { rejectSave = reject; }) }, items);
+  const pending = page.saveDraft();
+  page.setTitle({ detail: { value: '正在修改的标题' } });
+  page.setDescription({ detail: { value: '正在修改的简介' } });
+  const newItem = { content_id: 'new-source', content_version: 9 };
+  page.setData({ selectedItems: [items[2], items[1], items[0], newItem], coverItemIndex: 2 });
+  rejectSave(sourceUnavailable([items[0], newItem]));
+  await pending;
+  assert.equal(page.data.title, '正在修改的标题');
+  assert.equal(page.data.description, '正在修改的简介');
+  assert.equal(page.data.current.revision, 7);
+  assert.equal(page.data.dirty, true);
+  assert.deepEqual(Array.from(page.data.selectedItems, item => [item.content_id, item.content_version]), [['source-b', 1], ['source-a', 2], ['source-a', 1], ['new-source', 9]]);
+  assert.equal(page.data.selectedItems[2].available, false);
+  assert.equal(page.data.selectedItems[2].cover_url, '');
+  assert.equal(page.data.selectedItems[1].available, undefined, 'another fixed version is preserved');
+  assert.equal(page.data.selectedItems[3].available, undefined, 'an item not in the failed request cannot be marked');
+  assert.equal(page.data.unavailableCount, 1);
+  assert.equal(page.data.coverItemIndex, null);
+  assert.equal(page.data.busy, false);
+  assert.match(page.data.error, /移除或重新选择/);
+});
+
+for (const method of ['previewCurrent', 'publishCurrent']) {
+  test(`collection ${method} reports a newly unavailable source and discards the obsolete preview`, async () => {
+    const item = { content_id: 'source-a', content_version: 1 };
+    const { page } = activeEditor({
+      mutationKey: () => 'publish-key',
+      previewCollection: async () => { throw sourceUnavailable([item]); },
+      publishCollection: async () => { throw sourceUnavailable([item]); },
+    }, [item]);
+    page.setData({ preview: { preview_token: 'old-preview' }, dirty: false });
+    page._previewSignature = JSON.stringify(page.draftInput());
+    await page[method]();
+    assert.equal(page.data.unavailableCount, 1);
+    assert.equal(page.data.preview, null);
+    assert.equal(page._previewSignature, '');
+    assert.equal(page.publishKey, '');
+    assert.equal(page.data.current.revision, 7);
+    assert.equal(page.data.busy, false);
+  });
+}
+
+test('collection unrelated request failures do not mark sources unavailable', async () => {
+  const { page } = activeEditor({ saveCollection: async () => { throw Object.assign(new Error('合集已删除'), { statusCode: 404 }); } });
+  await page.saveDraft();
+  assert.equal(page.data.unavailableCount, 0);
+  assert.equal(page.data.selectedItems[0].available, undefined);
+  assert.equal(page.data.error, '合集已删除');
+});
+
+for (const transition of ['account', 'hide', 'editor']) {
+  test(`collection source errors arriving after ${transition} cannot change the next editing state`, async () => {
+    let rejectSave;
+    const { page, storage } = activeEditor({ saveCollection: () => new Promise((_, reject) => { rejectSave = reject; }) });
+    const pending = page.saveDraft();
+    const next = [{ content_id: 'source-a', content_version: 1, title: '另一个草稿' }];
+    if (transition === 'account') storage.token = 'another-session';
+    if (transition === 'hide') page.onHide();
+    if (transition === 'editor') page._editorGeneration = (page._editorGeneration || 0) + 1;
+    page.setData({ selectedItems: next, title: '新的输入', busy: false, error: '', unavailableCount: 0 });
+    rejectSave(sourceUnavailable(next));
+    await pending;
+    assert.equal(page.data.title, '新的输入');
+    assert.equal(page.data.selectedItems[0].available, undefined);
+    assert.equal(page.data.error, '');
+    assert.equal(page.data.unavailableCount, 0);
+  });
+}
+
+test('late candidate and home reads cannot unlock selection controls during a save', async () => {
+  let finishCandidates, finishHome, finishSave;
+  const { page } = activeEditor({
+    workbenchContext: async () => ({ owners: ['owner-a'], owner_choices: [{ owner_id: 'owner-a' }] }),
+    listCollections: () => new Promise(resolve => { finishHome = resolve; }),
+    listCandidates: () => new Promise(resolve => { finishCandidates = resolve; }),
+    saveCollection: () => new Promise(resolve => { finishSave = resolve; }),
+  });
+  page.loaded = true;
+  const home = page.loadHome(page.epoch);
+  const candidates = page.loadCandidates(false);
+  const saving = page.saveDraft();
+  finishCandidates({ items: [] });
+  finishHome({ items: [] });
+  await Promise.all([home, candidates]);
+  assert.equal(page.data.busy, true);
+  page.setData({ selectedItems: [{ content_id: 'source-a', content_version: 1, available: false }], unavailableCount: 1 });
+  page.removeUnavailableItems();
+  page.removeItem({ currentTarget: { dataset: { index: 0 } } });
+  assert.equal(page.data.selectedItems.length, 1, 'selection remains locked until the save settles');
+  finishSave({ collection_id: 'collection-a', revision: 8, title: '精选案例', items: [{ content_id: 'source-a', content_version: 1 }] });
+  await saving;
+  assert.equal(page.data.busy, false);
+});
