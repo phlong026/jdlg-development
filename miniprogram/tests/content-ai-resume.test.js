@@ -41,7 +41,7 @@ function loadPage(name, shared) {
     Set,
     Map,
     require(id) {
-      if (id.includes('phase3-api')) return { writingPrompts: async () => { throw new Error('offline'); } };
+      if (id.includes('phase3-api')) return { workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }), writingPrompts: async () => { throw new Error('offline'); } };
       if (id.includes('ai-stream')) return { startAIStream: options => aiStreamStub.startAIStream(options) };
       if (id.includes('writing-policy')) return require(path.join(__dirname, '../miniprogram/utils/writing-policy.js'));
       if (id.includes('article-document')) return { preserveLayoutBody: (_layout, fallback) => fallback, renderArticleDocument: () => [] };
@@ -54,6 +54,7 @@ function loadPage(name, shared) {
     setData(values) { Object.assign(this.data, values); },
     getOpenerEventChannel: () => channel,
   };
+  page.data.authorization = { allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }; page.data.authorizationLoading = false;
   return { page, navigations, toasts, listeners, emitted, channel, backs, storage, aiStreamStub, token(value) { token = value; } };
 }
 

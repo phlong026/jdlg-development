@@ -23,7 +23,7 @@ test('我的页按目标图组织账户、工作台、资料和服务', () => {
   assert.match(wxml, /class="section-grid section-grid-two"/);
   assert.doesNotMatch(wxml, /待处理反馈|今日回访/);
   assert.doesNotMatch(wxml, /class="share-visits-entry"/);
-  assert.match(scssForLayout(), /\.page \.workbench-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*1fr\)/s);
+  assert.match(scssForLayout(), /\.page \.workbench-grid\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/s);
   assert.doesNotMatch(scssForLayout(), /\.workbench-grid-3\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*1fr\)/s);
 });
 
@@ -33,7 +33,7 @@ function scssForLayout() {
 
 test('工作台入口由后端创作能力控制，普通功能移出设计师分区', () => {
   const source = read('my.ts');
-  for (const action of ['myProjects', 'contentWorkbench', 'aiVideoStudio', 'customers']) {
+  for (const action of ['myProjects', 'contentWorkbench', 'customers']) {
     assert.match(source, new RegExp(`action: '${action}'`));
   }
   assert.doesNotMatch(source.match(/function buildWorkbenchMenuItems[\s\S]+?return items;/)[0], /action: 'designerHome'/);
@@ -68,7 +68,7 @@ test('我的页使用本地 mini-icon 线性图标并保持暖白背景', () => 
   assert.equal(config.usingComponents['mini-icon'], '/components/mini-icon/mini-icon');
   assert.ok(!config.usingComponents['t-icon'], 't-icon 应已从我的页移除');
   const iconStyles = fs.readFileSync(path.join(root, '../../components/mini-icon/mini-icon.wxss'), 'utf8');
-  for (const icon of ['folder', 'video', 'play-circle', 'usergroup', 'file', 'share', 'star', 'verified', 'mobile', 'notification', 'setting', 'user', 'order-list', 'logout']) {
+  for (const icon of ['folder', 'video', 'play-circle', 'usergroup', 'file', 'star', 'verified', 'mobile', 'notification', 'setting', 'user', 'order-list', 'logout']) {
     assert.ok(source.includes(`icon: '${icon}'`) || wxml.includes(`name="${icon}"`), `应使用已校验图标 ${icon}`);
     assert.ok(iconStyles.includes(`.mi-${icon} `) || new RegExp(`\\.mi-${icon}\\b`).test(iconStyles), `mini-icon 库应包含 ${icon}`);
   }

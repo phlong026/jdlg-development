@@ -3,11 +3,13 @@
   <navigation-bar title="{{view === 'import' ? '导入分享链接' : '内容创作'}}" back="{{true}}" variant="workbench" background="#fbfaf7" />
   <view class="studio-body">
     <view wx:if="{{loginRequired}}" class="state-card"><text class="state-title">登录后开始创作</text><button class="gold-button" bindtap="goLogin">去登录</button></view>
-    <view wx:elif="{{denied}}" class="state-card"><text class="state-title">暂未获得内容管理权限</text><text class="muted">请联系管理员开通</text><button class="outline-button" bindtap="retry">重新检查</button></view>
+    <view wx:elif="{{authorizationLoading}}" class="state-card" role="status"><text>正在确认工作台授权…</text></view>
+    <view wx:elif="{{denied}}" class="state-card"><text class="state-title">{{authorization.title || '设计师工作台未授权'}}</text><text class="muted">{{authorizationMessage || '请联系平台管理员开通工作台授权。'}}</text><button class="outline-button" bindtap="retry">重新检查</button></view>
     <view wx:elif="{{disabled}}" class="state-card"><text class="state-title">内容创作暂未开通</text><button class="outline-button" bindtap="retry">重新检查</button></view>
     <view wx:elif="{{loading && !context}}" class="state-card" role="status"><view class="loading-mark"></view><text>正在加载…</text></view>
     <view wx:elif="{{error && !context}}" class="state-card"><text class="state-title">内容加载失败</text><text class="muted">{{error}}</text><button class="outline-button" bindtap="retry">重试</button></view>
     <block wx:else>
+      <view wx:if="{{authorization.allowed}}" class="workbench-authorization-line">{{authorization.organization_name}} · 有效期至 {{authorization.expires_text}}</view>
       <block wx:if="{{view === 'studio'}}">
         <view class="workspace-tabs" role="tablist"><text class="workspace-tab active" role="tab" aria-selected="{{true}}">我的内容</text><button class="workspace-tab" bindtap="openCollections">合集</button><button class="workspace-tab" bindtap="openExistingAssets">资料库</button></view>
         <view wx:if="{{context.owner_choices.length > 1}}" class="owner-tabs" role="tablist">
@@ -66,7 +68,7 @@
       </block>
     </block>
   </view>
-  <view wx:if="{{view === 'studio' && !loading && !loginRequired && !denied && !disabled}}" class="studio-footer"><button class="gold-button" bindtap="openCreateMenu">＋ 新建内容</button></view>
+  <view wx:if="{{view === 'studio' && authorization.allowed && !authorizationLoading && !loading && !loginRequired && !denied && !disabled}}" class="studio-footer"><button class="gold-button" bindtap="openCreateMenu">＋ 新建内容</button></view>
   <view wx:if="{{createMenuOpen}}" class="create-mask" catchtap="closeCreateMenu"><view class="create-sheet" catchtap="noop"><view class="create-handle"></view><view class="create-sheet-head"><text>新建内容</text><button bindtap="closeCreateMenu" aria-label="关闭新建菜单">×</button></view><view class="create-primary"><button class="create-choice" data-route="/pages/contentedit/contentedit?kind=gallery" bindtap="chooseCreate"><mini-icon name="image" size="60rpx" color="#49331f" /><text>图文笔记</text></button><button class="create-choice" data-route="/pages/contentedit/contentedit?kind=video" bindtap="chooseCreate"><mini-icon name="video" size="60rpx" color="#49331f" /><text>视频笔记</text></button></view><button class="create-row" data-route="/pages/contentworkbench/contentworkbench?view=import" bindtap="chooseCreate"><mini-icon name="link" size="34rpx" color="#8d755d" /><view class="create-row-copy"><text>导入链接</text></view><text class="create-chevron">›</text></button><button class="create-row" bindtap="openMoreCreateMenu" aria-expanded="{{createMoreOpen}}"><mini-icon name="more" size="34rpx" color="#8d755d" /><view class="create-row-copy"><text>更多类型</text><text class="create-row-subtitle">文章、文件</text></view><text class="create-chevron">{{createMoreOpen ? '⌃' : '›'}}</text></button><view wx:if="{{createMoreOpen}}" class="create-more"><button data-route="/pages/contentedit/contentedit?kind=article" bindtap="chooseCreate">写文章</button><button data-route="/pages/contentedit/contentedit?action=document" bindtap="chooseCreate">上传文件</button></view></view></view>
 </view>
 </block>

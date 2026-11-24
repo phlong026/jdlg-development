@@ -6,7 +6,7 @@ require('./build-content-templates');
 const fs=require('node:fs'),path=require('node:path');
 const root=path.join(__dirname,'../miniprogram');
 const {compileReader}=require('./compile-content-reader');
-const typedSources = new Set(['pages/contentreader/contentreader.ts', 'utils/costEstimateShare.ts', 'utils/renovationCostShareImage.ts', 'pages/aicostshare/aicostshare.ts']);
+const typedSources = new Set(['pages/my/my.ts', 'pages/chat/chat.ts', 'pages/contentreader/contentreader.ts', 'utils/costEstimateShare.ts', 'utils/renovationCostShareImage.ts', 'pages/aicostshare/aicostshare.ts']);
 const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsWith('.ts')).map(x=>'utils/tracking/'+x).concat([
  'utils/profile-access.ts',
  'utils/renovation-pricing.ts',
@@ -18,6 +18,9 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
  'utils/protected-media.ts',
  'utils/profile-request-guard.ts',
  'utils/phase3-api.ts',
+ 'utils/ai-stream.ts',
+ 'pages/my/my.ts',
+ 'pages/chat/chat.ts',
  'utils/ai-video-studio.ts',
  'utils/ai-video-studio-api.ts',
  'utils/ai-video-tutorial.ts',

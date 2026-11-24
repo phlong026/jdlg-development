@@ -2,7 +2,7 @@
 'use strict';
 const api = require('../../utils/phase3-api');
 const pageTitle = pickerMode => pickerMode === 'media' ? '选择素材' : pickerMode === 'content' ? '选择内容' : '资料库';
-const empty = (pickerMode = '', mediaKinds = '') => ({ pickerMode, mediaKinds, navigationTitle: pageTitle(pickerMode), libraryTab: 'selected', search: '', references: [], candidates: [], media: [], referenceCursor: '', candidateCursor: '', mediaCursor: '', loading: false, busy: false, searching: false, error: '', notice: '', loginRequired: false });
+const empty = (pickerMode = '', mediaKinds = '') => ({ pickerMode, mediaKinds, navigationTitle: pageTitle(pickerMode), libraryTab: 'selected', search: '', references: [], candidates: [], media: [], referenceCursor: '', candidateCursor: '', mediaCursor: '', loading: false, busy: false, searching: false, error: '', notice: '', loginRequired: false, denied: false });
 const candidateKey = item => String(item.content_id) + ':' + String(item.content_version);
 const searchQuery = (search, extra = {}) => ({ limit: 20, ...extra, ...(search ? { q: search } : {}) });
 const mediaRow = item => {
@@ -32,6 +32,14 @@ Page({
   onHide() { this._loadPending = 0; this._visible = false; this._epoch += 1; },
   onUnload() { this._loadPending = 0; this._visible = false; this._epoch += 1; this._attempts = new Map(); this.setData(empty(this._pickerMode, this._mediaKinds)); },
   current(epoch) { return this._visible && epoch === this._epoch && this._token === String(wx.getStorageSync('token') || ''); },
+  authorizationFailure(error) {
+    if (error.statusCode !== 401 && error.statusCode !== 403) return false;
+    this._epoch = (this._epoch || 0) + 1; this._loaded = false; this._loadPending = 0;
+    this._attempts = new Map();
+    this.setData({ ...empty(this._pickerMode, this._mediaKinds), loginRequired: error.statusCode === 401,
+      denied: error.statusCode === 403, error: error.message || '工作台授权已失效，请联系管理员后重试。' });
+    return true;
+  },
   async load() {
     const key = JSON.stringify([this._token, this.data.pickerMode, this.data.mediaKinds, this.data.search]);
     if (this._loadPending && this._loadKey === key) return;
@@ -39,7 +47,8 @@ Page({
     const epoch = this._epoch = (this._epoch || 0) + 1;
     this._loadPending = epoch;
     const quiet = this._loaded === true;
-    this.setData({ loading: !quiet, busy: false, searching: true, error: '', notice: '' });
+    const rechecking = this.data.denied === true;
+    this.setData({ loading: !quiet, busy: false, searching: true, error: '', notice: '', denied: false });
     try {
       if (this.data.pickerMode === 'media') {
         const media = await api.listWorkbenchMedia(searchQuery(this.data.search, { ...(this._pickerOwner ? { owner: this._pickerOwner } : {}), ...(this.data.mediaKinds ? { kind: this.data.mediaKinds } : {}) }));
@@ -56,16 +65,15 @@ Page({
       if (this.current(epoch)) { this._loaded = true; this.setData({ references: refs.items || [], candidates: candidates.items || [], referenceCursor: refs.next_cursor || '', candidateCursor: candidates.next_cursor || '', loading: false }); }
     } catch (error) {
       if (!this.current(epoch)) return;
-      const authFailed = error.statusCode === 401 || error.statusCode === 403;
-      if (authFailed) { this._loaded = false; this.setData(empty(this._pickerMode, this._mediaKinds)); }
-      this.setData({ loading: false, loginRequired: error.statusCode === 401, error: error.statusCode === 403 ? '暂无资料库权限' : error.statusCode === 401 ? '' : (error.message || '原生内容暂不可用') });
+      if (this.authorizationFailure(error)) return;
+      this.setData({ loading: false, denied: rechecking, error: error.message || '原生内容暂不可用' });
     } finally {
       if (this._loadPending === epoch) this._loadPending = 0;
       if (this.current(epoch)) this.setData({ searching: false });
     }
   },
   async loadMore(event) {
-    if (this.data.busy || this.data.searching) return;
+    if (this.data.busy || this.data.searching || this.data.denied || this.data.loginRequired) return;
     if (event.currentTarget.dataset.kind === 'media') {
       const cursor = this.data.mediaCursor; if (!cursor) return;
       const epoch = this._epoch; this.setData({ busy: true, error: '' });
@@ -76,7 +84,7 @@ Page({
         const incoming = (page.items || []).filter(item => !seen.has(item.media_id)).map(mediaRow);
         this.setData({ media: [...this.data.media, ...incoming], mediaCursor: page.next_cursor || '', busy: false });
         await this.loadMediaPreviews(epoch, incoming);
-      } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '加载失败，可重试' }); }
+      } catch (error) { if (this.current(epoch) && !this.authorizationFailure(error)) this.setData({ busy: false, error: error.message || '加载失败，可重试' }); }
       return;
     }
     const candidates = event.currentTarget.dataset.kind === 'candidates';
@@ -91,7 +99,7 @@ Page({
       const existing = replaceWindow ? [] : this.data[listKey];
       const seen = new Set(existing.map(key));
       this.setData({ [listKey]: [...existing, ...(page.items || []).filter(item => !seen.has(key(item)))], [cursorKey]: page.next_cursor || '', busy: false, notice: replaceWindow ? '已切换到后续内容。重新加载可回到第一页。' : '' });
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '加载失败，可重试' }); }
+    } catch (error) { if (this.current(epoch) && !this.authorizationFailure(error)) this.setData({ busy: false, error: error.message || '加载失败，可重试' }); }
   },
   onSearchInput(event) { this.setData({ search: String(event.detail.value || '').slice(0, 100) }); },
   submitSearch() { return this.load(); },
@@ -102,7 +110,8 @@ Page({
       while (queue.length && this.current(epoch)) {
         const item = queue.shift();
         let path = '';
-        try { path = await api.downloadWorkbenchMedia(item.media_id); } catch (_) { /* 缩略图失败不影响选择。 */ }
+        try { path = await api.downloadWorkbenchMedia(item.media_id); }
+        catch (error) { if (this.current(epoch) && this.authorizationFailure(error)) return; /* 普通缩略图失败不影响选择。 */ }
         if (!this.current(epoch)) return;
         if (this.data.media.some(asset => asset.media_id === item.media_id)) this.setData({ media: this.data.media.map(asset => asset.media_id === item.media_id ? Object.assign({}, asset, { preview_path: path }) : asset) });
       }
@@ -125,7 +134,7 @@ Page({
     this._pickerChannel.emit('selectMaterial', { kind: 'content', target }); wx.navigateBack();
   },
   async saveReference(event) {
-    if (this.data.busy) return;
+    if (this.data.busy || this.data.denied || this.data.loginRequired) return;
     const id = String(event.currentTarget.dataset.id || ''), version = Number(event.currentTarget.dataset.version);
     const source = this.data.candidates.find(item => item.content_id === id && item.content_version === version); if (!source) return;
     const signature = candidateKey(source);
@@ -136,10 +145,10 @@ Page({
       if (!this.current(epoch)) return;
       this._attempts.delete(signature);
       this.setData({ references: [ref, ...this.data.references.filter(item => item.reference_id !== ref.reference_id)], busy: false, notice: '已选用' });
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '选用失败，可重试' }); }
+    } catch (error) { if (this.current(epoch) && !this.authorizationFailure(error)) this.setData({ busy: false, error: error.message || '选用失败，可重试' }); }
   },
   async openReference(event) {
-    if (this.data.busy) return;
+    if (this.data.busy || this.data.denied || this.data.loginRequired) return;
     const epoch = this._epoch; this.setData({ busy: true, error: '' });
     try {
       const target = await api.getNativeReferenceTarget(String(event.currentTarget.dataset.id || ''));
@@ -147,7 +156,7 @@ Page({
       if (!/^\/pages\/contentreader\/contentreader\?content_id=[A-Za-z0-9_-]{8,128}&content_version=[1-9]\d{0,8}$/.test(target.path || '')) throw new Error('内容目标无效，请刷新后重试');
       this.setData({ busy: false });
       wx.navigateTo({ url: target.path, fail: () => { if (this.current(epoch)) this.setData({ error: '目标页面打开失败，请重试' }); } });
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '来源已失效，无法打开' }); }
+    } catch (error) { if (this.current(epoch) && !this.authorizationFailure(error)) this.setData({ busy: false, error: error.message || '来源已失效，无法打开' }); }
   },
   removeReference(event) {
     if (this.data.busy) return;
@@ -169,7 +178,7 @@ Page({
 	if (!this.current(epoch)) return;
 	this.setData({ busy: true, error: '' });
 	try { await api.deleteNativeReference(id); if (this.current(epoch)) this.setData({ references: this.data.references.filter(item => item.reference_id !== id), busy: false, notice: '已移除，原作品保留' }); }
-	catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '移除失败' }); }
+	catch (error) { if (this.current(epoch) && !this.authorizationFailure(error)) this.setData({ busy: false, error: error.message || '移除失败' }); }
   },
   retry() { this.load(); },
   goLogin() { wx.navigateTo({ url: '/pages/login/login' }); },

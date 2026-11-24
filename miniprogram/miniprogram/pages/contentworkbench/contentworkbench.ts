@@ -50,6 +50,7 @@ Page({
     sort: DEFAULT_SORT, sortOptions: SORT_OPTIONS,
     categories: [{ key: 'all', label: '全部' }, { key: 'gallery', label: '图集' }, { key: 'video', label: '视频' }, { key: 'article', label: '文章' }, { key: 'note', label: '项目笔记' }, { key: 'document', label: '文件' }],
     loading: true, loadingMore: false, error: '', denied: false, disabled: false, loginRequired: false, hasShareVisitAccess: false,
+    authorization: null, authorizationLoading: true, authorizationMessage: '',
     context: null, items: [], next_cursor: '', snapshot: null,
     importServiceEnabled: false, importEnabled: false, importCapabilityLoading: true, importCapabilityReason: '', importPlatforms: [], importURL: '', importOwner: '', importOwnerIndex: 0,
     importRights: '', importBusy: false, importError: '', imports: [], importPolling: false, createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false,
@@ -84,7 +85,7 @@ Page({
     this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1;
     this.stopImportPoll();
     this.setData({
-      context: null, items: [], visibleItems: [], next_cursor: '', snapshot: null, error: '', denied: false, disabled: false, hasShareVisitAccess: false,
+      context: null, authorization: null, authorizationLoading: false, authorizationMessage: '', items: [], visibleItems: [], next_cursor: '', snapshot: null, error: '', denied: false, disabled: false, hasShareVisitAccess: false,
       keyword: '', searchTerm: '', ownerFilter: '', category: 'all', sort: DEFAULT_SORT,
       loginRequired: false, loading: false, loadingMore: false, importServiceEnabled: false, importEnabled: false, importCapabilityLoading: true, importCapabilityReason: '',
       importPlatforms: [], importURL: '', importOwner: '', importOwnerIndex: 0, importRights: '', importBusy: false,
@@ -100,6 +101,11 @@ Page({
     const epoch = (this._epoch || 0) + 1; this._epoch = epoch; this._morePending = false;
     void this.loadShareVisitAccess(this._token);
     this.load(true, epoch).finally(() => wx.stopPullDownRefresh());
+  },
+  handleAuthorizationFailure(error) {
+    if (![401, 403].includes(Number(error && error.statusCode)) || this._token !== String(wx.getStorageSync('token') || '')) return false;
+    this.resetPrivateState({ denied: error.statusCode === 403, loginRequired: error.statusCode === 401, authorizationMessage: error.message || '工作台授权已失效，请联系管理员。' });
+    return true;
   },
   async loadShareVisitAccess(token) {
     const requestId = (this._shareAccessRequestId || 0) + 1;
@@ -124,18 +130,29 @@ Page({
     if (!reset) this._morePending = true;
     if (reset) {
       this._morePending = false;
+      this.setData({ authorizationLoading: true, authorization: null });
       this.setData(quiet
         ? { error: '', denied: false, disabled: false }
         : { loading: true, loadingMore: false, error: '', denied: false, disabled: false, items: [], visibleItems: [], next_cursor: '', snapshot: null });
     } else this.setData({ loadingMore: true, error: '' });
     try {
       let context = this.data.context;
-      if (reset || !context) context = await api.workbenchContext();
+      if (reset || !context) {
+        const authorization = await api.workbenchAuthorization();
+        if (!this.current(epoch)) return;
+        if (!authorization.allowed) {
+          this.resetPrivateState({ authorization, denied: true, authorizationMessage: authorization.message });
+          return;
+        }
+        this.setData({ authorization });
+        context = await api.workbenchContext();
+      }
       if (!this.current(epoch)) return;
       if (!context.enabled || context.can_manage === false) {
         this.resetPrivateState({ disabled: !context.enabled, denied: context.can_manage === false });
         return;
       }
+      this.setData({ authorizationLoading: false });
       const query = { limit: 20, sort: this.data.sort };
       if (this.data.category !== 'all') query.type = this.data.category;
       if (this.data.searchTerm) query.content_q = this.data.searchTerm;
@@ -170,7 +187,9 @@ Page({
       if (!this.current(epoch)) return;
       if (!reset && this.data.sort === 'collection' && error.statusCode === 409) return this.load(true);
       if (error.statusCode === 401 || error.statusCode === 403) {
-        this.resetPrivateState({ denied: error.statusCode === 403, loginRequired: error.statusCode === 401 });
+        this.resetPrivateState({ denied: error.statusCode === 403, loginRequired: error.statusCode === 401, authorizationMessage: error.message || '请联系管理员重新授权。' });
+      } else if (this.data.authorizationLoading) {
+        this.resetPrivateState({ error: error.message || '暂时无法确认工作台授权，请重试。' });
       } else this.setData({ error: error.message || '内容工作台加载失败', loading: false, loadingMore: false });
     } finally { if (this.current(epoch)) { this._morePending = false; this.setData({ loading: false, loadingMore: false }); } }
   },
@@ -243,7 +262,7 @@ Page({
     await Promise.all([consume(), consume()]);
     state.running = false;
   },
-  navigate(url) { wx.navigateTo({ url, fail: () => wx.showToast({ title: '页面打开失败，请重试', icon: 'none' }) }); },
+  navigate(url) { if (!this.data.authorization?.allowed || this.data.authorizationLoading || this._token !== String(wx.getStorageSync('token') || '')) return; wx.navigateTo({ url, fail: () => wx.showToast({ title: '页面打开失败，请重试', icon: 'none' }) }); },
   backToContent() { wx.redirectTo({ url: '/pages/contentworkbench/contentworkbench', fail: () => wx.showToast({ title: '页面打开失败，请重试', icon: 'none' }) }); },
   openImportView() { this.navigate('/pages/contentworkbench/contentworkbench?view=import'); },
   openCollections() { this.navigate('/pages/projectcollections/projectcollections'); },
@@ -255,7 +274,7 @@ Page({
   openNotes() { this.navigate('/pages/projectnotes/projectnotes'); },
   openAIWriting() { this.navigate('/pages/contentwriting/contentwriting'); },
   noop() {},
-  openCreateMenu() { this.setData({ createMenuOpen: true, createMoreOpen: false }); },
+  openCreateMenu() { if (!this.data.authorization?.allowed || this.data.authorizationLoading) return; this.setData({ createMenuOpen: true, createMoreOpen: false }); },
   closeCreateMenu() { this.setData({ createMenuOpen: false, createMoreOpen: false }); },
   openMoreCreateMenu() { this.setData({ createMoreOpen: !this.data.createMoreOpen }); },
   chooseCreate(event) {
@@ -286,6 +305,7 @@ Page({
       await this.refreshImports(epoch);
     } catch (error) {
       if (this.current(epoch)) {
+        if (this.handleAuthorizationFailure(error)) return;
         this.stopImportPoll();
         this.setData({ importServiceEnabled: false, importEnabled: false, importCapabilityLoading: false, importCapabilityReason: '链接导入能力暂不可用', importError: '', importPolling: false });
       }
@@ -304,6 +324,7 @@ Page({
       if (imports.some(item => pendingImport(item.status))) this.scheduleImportPoll(epoch);
     } catch (error) {
       if (this.current(epoch)) {
+        if (this.handleAuthorizationFailure(error)) return;
         this.setData({ importError: error.message || '导入进度刷新失败', importPolling: false });
         if (error.statusCode !== 401 && error.statusCode !== 403) this.scheduleImportPoll(epoch);
       }
@@ -362,7 +383,7 @@ Page({
       const decorated = decorateImport(job);
       this.finishImportAction(action, { imports: [decorated].concat(this.data.imports.filter(item => item.import_id !== job.import_id)) });
       if (pendingImport(job.status)) this.scheduleImportPoll(this._epoch);
-    } catch (error) { if (this.importActionCurrent(action)) this.finishImportAction(action, { importError: error.message || '链接提交失败，请重试' }); }
+    } catch (error) { if (this.importActionCurrent(action) && !this.handleAuthorizationFailure(error)) this.finishImportAction(action, { importError: error.message || '链接提交失败，请重试' }); }
   },
   async retryImport(event) {
     if (!this.current(this._epoch)) return;
@@ -377,7 +398,7 @@ Page({
       this.finishImportAction(action, { imports: [decorateImport(job)].concat(this.data.imports.filter(item => item.import_id !== job.import_id)) });
       if (pendingImport(job.status)) this.scheduleImportPoll(this._epoch);
     }
-    catch (error) { if (this.importActionCurrent(action)) this.finishImportAction(action, { importError: error.message || '暂时无法重试' }); }
+    catch (error) { if (this.importActionCurrent(action) && !this.handleAuthorizationFailure(error)) this.finishImportAction(action, { importError: error.message || '暂时无法重试' }); }
   },
   prepareReimport(event) {
     if (!this.current(this._epoch)) return;
@@ -468,6 +489,7 @@ Page({
 		wx.showToast({ title: '已删除', icon: 'success' });
 	} catch (error) {
 		if (!this.current(epoch)) return;
+		if (this.handleAuthorizationFailure(error)) return;
 		wx.showToast({ title: error.statusCode === 409 ? '内容已更新，请重试' : (error.message || '删除失败'), icon: 'none' });
 		if (error.statusCode === 409) this.load(true);
 	}

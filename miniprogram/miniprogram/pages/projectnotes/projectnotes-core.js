@@ -8,6 +8,7 @@ const { startAIStream } = require('../../utils/ai-stream');
 const { ANTI_FABRICATION_CLAUSE, noteWritingPrompt } = require('../../utils/writing-policy');
 
 const blankProtected = () => ({
+  authorization: null, authorizationLoading: false, authorizationDenied: false,
   pageView: 'list', navigationTitle: '我的项目', projectSettingsOpen: false, projectManagementOpen: false, projectLoadFailed: false,
   projectKeyword: '', projectVisibleCount: 0, shareCountLabel: '', pendingFeedbackCount: 0,
   customerRef: '', customerName: '', customerPickerOpen: false, projectCustomers: [], customerKeyword: '', customerCursor: '', customerAsOf: '', customerShareCursor: '', customerWindowNext: '', customerLoading: false, customerError: '',
@@ -218,6 +219,7 @@ Page({
     if (this.data.pageView === 'editor') this.acceptPendingMedia();
     const afterRecheck = (resumeProjects = true) => {
       this.flushPickerFeedback();
+      if (!this.data.authorization?.allowed || this.data.authorizationDenied || this.data.accessRecheckRequired) return;
       if (resumeProjects) this.resumeProjectListPreviews();
       this.resumeNoteMediaPreviews(); this.resumeNoteRowPreviews();
       if (this.data.pageView === 'version' || this.data.pageView === 'members') {
@@ -378,6 +380,33 @@ Page({
     if (index >= 0) return this.selectNote({ detail: { value: index } });
   },
 
+  handleAuthorizationFailure(error) {
+    const status = Number(error && error.statusCode);
+    if (![401, 403].includes(status) || this._unloaded || this._token !== String(wx.getStorageSync('token') || '')) return false;
+    this._epoch = (this._epoch || 0) + 1;
+    this._protectedGeneration = (this._protectedGeneration || 0) + 1;
+    this._noteMediaUpload = null; this._sendAttempt = null; this._aiPanelLaunch = null;
+    this._aiPanelRequest = (this._aiPanelRequest || 0) + 1;
+    this.abortNoteAI(); this.closeNoteVideoPreview();
+    // The editor stays in memory so renewal can resume unsaved work. No creator
+    // controls or downloads are rendered until entitlement AND project scope pass.
+    this.setData({ authorization: null, authorizationLoading: false, authorizationDenied: status === 403,
+      loginRequired: status === 401, loading: false, busy: false, aiPanelOpen: false, aiPanelStreaming: false,
+      aiPanelText: '', error: error.message || '工作台授权已失效，请联系管理员。', notice: '' });
+    return true;
+  },
+  async checkWorkbenchAuthorization(epoch, holdForProjectScope = false) {
+    this.setData({ authorization: null, authorizationLoading: true, authorizationDenied: false });
+    const authorization = await api.workbenchAuthorization();
+    if (!this.current(epoch)) return false;
+    if (!authorization.allowed) {
+      this.handleAuthorizationFailure({ statusCode: 403, message: authorization.message });
+      this.setData({ authorization, authorizationDenied: true });
+      return false;
+    }
+    this.setData({ authorization, authorizationLoading: holdForProjectScope });
+    return true;
+  },
   async revalidateProjectAccess() {
     const epoch = this._epoch = (this._epoch || 0) + 1;
     const project = this.data.selectedProject;
@@ -388,9 +417,10 @@ Page({
       ? { busy: !!this._noteMediaUpload, loginRequired: false, accessRecheckRequired: false, error: '', notice: '' }
       : { busy: false, loading: true, loginRequired: false, accessRecheckRequired: false, error: '', notice: '' });
     try {
+      if (!await this.checkWorkbenchAuthorization(epoch, true)) return;
       if (project) await api.getProjectNoteProject(project.project_id); else await api.workbenchContext();
       if (!this.current(epoch)) return;
-      this.setData({ loading: false, accessRecheckRequired: false, notice: '' });
+      this.setData({ loading: false, authorizationLoading: false, accessRecheckRequired: false, notice: '' });
     } catch (error) {
       if (!this.current(epoch)) return;
       const status = Number(error.statusCode);
@@ -399,7 +429,7 @@ Page({
         this.setData({ loginRequired: status === 401, projectLoadFailed: status !== 401, error: status === 401 ? '' : '项目访问权限已变更，请重新加载或联系管理员。' });
         return;
       }
-      this.setData({ loading: false, accessRecheckRequired: true, notice: '权限重验失败，未保存内容已保留，请重试。' });
+      this.setData({ loading: false, authorization: null, authorizationLoading: false, accessRecheckRequired: true, notice: '授权重验失败，未保存内容已保留，请重试。' });
     }
   },
   retryProjectAccess() { return this._loaded ? this.revalidateProjectAccess() : this.loadProjects(); },
@@ -430,6 +460,7 @@ Page({
     const listGeneration = this._projectListGeneration = (this._projectListGeneration || 0) + 1;
     this.setData(Object.assign(blankProtected(), { loading: true, loginRequired: false, error: '', notice: '' }));
     try {
+      if (!await this.checkWorkbenchAuthorization(epoch)) return;
       const [projects, context] = await Promise.all([this.fetchAllProjects(), api.workbenchContext()]);
       if (!this.current(epoch)) return;
       const owners = context.owners || [];
@@ -448,7 +479,7 @@ Page({
       if (!this.current(epoch)) return;
       this._loaded = false;
       this.clearProtected();
-      this.setData({ loading: false, projectLoadFailed: true, loginRequired: error.statusCode === 401, error: error.statusCode === 403 ? (error.message || '暂无私人项目管理权限，请联系管理员。') : '私人项目暂不可用，请稍后重试。' });
+      this.setData({ loading: false, authorizationLoading: false, authorizationDenied: error.statusCode === 403, projectLoadFailed: true, loginRequired: error.statusCode === 401, error: error.statusCode === 403 ? (error.message || '暂无私人项目管理权限，请联系管理员。') : '私人项目暂不可用，请稍后重试。' });
     }
   },
 
@@ -639,7 +670,7 @@ Page({
       }
       this.setData({ previewLoading: false, previewBodyFormat: draft.body_format, previewBody: draft.body, previewBlocks: blocks, previewMedia: presentation.media, previewMediaGroups: presentation.groups, previewPresentation, previewMediaErrors: {}, previewVideoStarted: {} });
     } catch (error) {
-      if (current()) this.setData({ previewLoading: false, previewError: error.message || '预览加载失败，内容已保留，请重试。' });
+      if (current() && !this.handleAuthorizationFailure(error)) this.setData({ previewLoading: false, previewError: error.message || '预览加载失败，内容已保留，请重试。' });
     }
   },
   // T2.2：重开草稿时按 media_id 补缩略图；只补目标项、并发去重、失败收尾，补下载路径不进入保存载荷。
@@ -867,7 +898,7 @@ Page({
         this._projectFormBaseline = this.projectFormSignature();
         if (this._loadedFormState) this._loadedFormState.projectEdit = Object.assign({}, this.data.projectEdit);
       });
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '项目资料保存失败，请重新载入后重试' }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '项目资料保存失败，请重新载入后重试' }); }
   },
   async preselectProjectCustomer(epoch) {
     const ref = this._targetCustomerRef, request = this._customerRequest = (this._customerRequest || 0) + 1;
@@ -882,6 +913,7 @@ Page({
       this.setData({ customerRef: item.customer_ref, customerName: item.nickname || '已识别客户' });
     } catch (error) {
       if (!this.current(epoch) || this._targetCustomerRef !== ref || request !== this._customerRequest || this.data.pageView !== 'create') return;
+      if (this.handleAuthorizationFailure(error)) return;
       this._targetCustomerRef = '';
       this.setData({ customerLoading: false, error: error.message || '客户权限核验失败，请重新选择。' });
     }
@@ -914,7 +946,7 @@ Page({
       const items = append === true ? this.data.projectCustomers.concat(page.items || []) : page.items || [];
       const seen = new Set();
       this.setData({ customerLoading: false, projectCustomers: items.filter(item => { if (!item.customer_ref || seen.has(item.customer_ref)) return false; seen.add(item.customer_ref); return true; }), customerCursor: page.next_cursor || page.cursor || '', customerAsOf: page.as_of || this.data.customerAsOf, customerWindowNext: page.share_window && page.share_window.next_cursor || '' });
-    } catch (error) { if (this.current(epoch) && request === this._customerRequest) this.setData({ customerLoading: false, customerError: error.message || '客户加载失败，可重试' }); }
+    } catch (error) { if (this.current(epoch) && request === this._customerRequest && !this.handleAuthorizationFailure(error)) this.setData({ customerLoading: false, customerError: error.message || '客户加载失败，可重试' }); }
   },
   selectProjectCustomer(event) {
     const item = this.data.projectCustomers.find(item => item.customer_ref === String(event.currentTarget.dataset.ref || ''));
@@ -938,7 +970,7 @@ Page({
         notice: saved.customer_ref ? '客户已关联到项目。' : '已解除客户关联。',
       }, projectState));
     } catch (error) {
-      if (this.current(launch.epoch) && this._token === launch.token) this.setData({ busy: false, error: error.message || '客户关联保存失败，请重试。' });
+      if (this.current(launch.epoch) && this._token === launch.token && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '客户关联保存失败，请重试。' });
     }
   },
   async createProjectNoteProject() {
@@ -953,7 +985,7 @@ Page({
       if (this.data.customerRef) input.customer_ref = this.data.customerRef;
       const project = await api.createProjectNoteProject(input);
       if (this.current(epoch)) { this._selectedProjectID = project.project_id; this._selectedNoteID = ''; this._selectedVersionID = ''; this._newNote = false; this.setData(Object.assign({ projectName: '', busy: false }, filteredProjectState([project, ...this.data.projects], this.data.projectKeyword))); this.applyProjectDetail({ project }, '项目已创建。', null, null, 'detail'); setTimeout(() => { if (this.current(epoch)) void this.startNewNote(); }, 0); }
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '项目创建失败' }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '项目创建失败' }); }
   },
   async selectProject(event) {
     const id = String(event.currentTarget.dataset.id || '');
@@ -987,6 +1019,7 @@ Page({
       this.setData(Object.assign({ busy: false, notice: '项目已删除。' }, filteredProjectState(this.data.projects.filter(item => item.project_id !== launch.id), this.data.projectKeyword)));
     } catch (error) {
       if (!this.current(launch.epoch) || this._token !== launch.token) return;
+      if (this.handleAuthorizationFailure(error)) return;
       const message = Number(error && error.statusCode) === 409 ? '项目已更新，请刷新后再删除。' : error.message || '项目删除失败';
       this.setData({ busy: false, error: message });
     }
@@ -1146,7 +1179,7 @@ Page({
         displayTime: localTime(item.frozen_at || item.resolved_at || item.confirmed_at || item.updated_at || item.created_at),
       }));
       this.setData({ historyItems: items, historyPage: page, historyCursors: cursors, historyNextCursor: result.next_cursor || '', historyLoaded: true, historyLoading: false });
-    } catch (error) { if (current()) this.setData({ historyLoading: false, error: error.message || '历史记录加载失败，可重试' }); }
+    } catch (error) { if (current() && !this.handleAuthorizationFailure(error)) this.setData({ historyLoading: false, error: error.message || '历史记录加载失败，可重试' }); }
   },
   async openHistoryItem(event) {
     const item = this.data.historyItems[Number(event.currentTarget.dataset.index)];
@@ -1225,7 +1258,7 @@ Page({
       if (!selected()) return;
       await new Promise((resolve, reject) => wx.openDocument({ filePath, fileType: 'docx', showMenu: true, success: resolve, fail: () => reject(new Error('Word 文件打开失败，请重试')) }));
       if (selected()) this.setData({ busy: false, notice: '已打开所选固定版本的 Word 文件。' });
-    } catch (error) { if (selected()) this.setData({ busy: false, error: error.message || 'Word 导出失败' }); }
+    } catch (error) { if (selected() && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || 'Word 导出失败' }); }
   },
 
   async loadJoinRequests() {
@@ -1245,6 +1278,7 @@ Page({
       });
       if (this._joinRequestsRetry && this.current(epoch) && !this.data.requestsLoading) { this._joinRequestsRetry = false; void this.loadJoinRequests(); }
     } catch (error) {
+      if (this.current(epoch) && request === this._joinRequestsRequest && this.handleAuthorizationFailure(error)) return;
       if (request === this._joinRequestsRequest && this.data.requestsLoading) {
         this.setData({ requestsLoading: false });
         if (this.current(epoch) && this.data.selectedProject && this.data.selectedProject.project_id === projectID
@@ -1271,7 +1305,7 @@ Page({
       this.setData({ busy: false, memberInvitation: invitation, memberInvitationPath: invitationPath, memberInvitations, notice: '邀请链接已复制，发给对方即可。' }, () => {
         if (typeof wx.setClipboardData === 'function') wx.setClipboardData({ data: invitationPath, fail: () => {} });
       });
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '邀请生成失败' }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '邀请生成失败' }); }
   },
   async revokeProjectInvitation(event) {
     const project = this.data.selectedProject;
@@ -1290,7 +1324,7 @@ Page({
         memberInvitations: this.data.memberInvitations.filter(item => item.invitation_id !== invitationID),
         notice: '邀请已撤销。',
       });
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '邀请撤销失败' }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '邀请撤销失败' }); }
   },
   async revokeAllProjectInvitations() {
     if (this.data.busy || !(this.data.memberInvitations || []).length) return;
@@ -1301,7 +1335,7 @@ Page({
       if (!this.current(epoch)) return;
       this.setData({ memberInvitations: [], busy: false, notice: '有效邀请已全部撤销。' });
     } catch (error) {
-      if (this.current(epoch)) this.setData({ busy: false, error: error.message || '撤销邀请失败' });
+      if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '撤销邀请失败' });
     }
   },
   async approveProjectJoinRequest(event) {
@@ -1318,7 +1352,7 @@ Page({
       this.setData({ busy: false });
       await this.refreshProject('已批准加入项目。');
       if (this.current(epoch)) await this.openMembers();
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '批准失败' }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '批准失败' }); }
   },
   async revokeProjectNoteMember(event) { return this.memberMutation(event && event.currentTarget.dataset.account); },
   async memberMutation(supplied) {
@@ -1330,7 +1364,7 @@ Page({
       await api.revokeProjectNoteMember(project.project_id, account);
       if (!this.current(epoch)) return;
       this.setData({ busy: false }); await this.refreshProject('访问权限已移除。');
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '成员设置失败' }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '成员设置失败' }); }
   },
   async setProjectNoteConfirmer() {
     const project = this.data.selectedProject, account = Number(this.data.confirmerAccount);
@@ -1338,7 +1372,7 @@ Page({
     if (!await this.confirmDiscardChanges()) return;
     const epoch = this._epoch; this.setData({ busy: true, error: '', notice: '' });
     try { await api.setProjectNoteConfirmer(project.project_id, account); if (!this.current(epoch)) return; this.setData({ busy: false }); await this.refreshProject('指定业主已设为方案确认人。'); }
-    catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '确认人设置失败' }); }
+    catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '确认人设置失败' }); }
   },
 
   noteDraft() {
@@ -1455,9 +1489,14 @@ Page({
           const text = String(full || '').trim();
           this.setData({ aiPanelStreaming: false, aiPanelText: text, aiPanelNotice: text ? '已生成，可编辑后插入或复制。' : '生成为空，请调整资料后重试。' });
         },
-        onError: message => {
+        onError: (message, statusCode) => {
           if (!current()) return;
           this._aiPanelTask = null;
+          if (statusCode === 401 || statusCode === 403) {
+            this._loaded = false; this.clearProtected();
+            this.setData({ authorizationDenied: statusCode === 403, loginRequired: statusCode === 401, error: message || '工作台授权已失效，请联系管理员。' });
+            return;
+          }
           this.setData({ aiPanelStreaming: false, aiPanelError: message || '生成失败，请重试' });
         },
       });
@@ -1632,7 +1671,7 @@ Page({
       this._selectedNoteID = copy.note_id; this._newNote = false; this._selectedVersionID = '';
       this.setData({ busy: false });
       await this.refreshProject('已复制保存过的笔记内容；副本不含历史分享、业主反馈或确认记录。');
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '笔记复制失败' }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '笔记复制失败' }); }
   },
   async deleteProjectNote(target, fromList, launched) {
     const note = target && target.note_id ? target : this.data.note; if (!note || this.data.busy || this.data.historyMode) return;
@@ -1663,7 +1702,7 @@ Page({
       this.resetDraftInstance();
       this.setData({ busy: false });
       await this.refreshProject('草稿已移除，历史版本与业主记录仍保留。');
-    } catch (error) { if (this.current(epoch) && this._token === token) this.setData({ busy: false, error: Number(error && error.statusCode) === 409 ? '笔记已更新，请刷新后再删除。' : error.message || '笔记删除失败' }); }
+    } catch (error) { if (this.current(epoch) && this._token === token && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: Number(error && error.statusCode) === 409 ? '笔记已更新，请刷新后再删除。' : error.message || '笔记删除失败' }); }
   },
   async createProjectNote() { return this.persistNote(false); },
   async saveProjectNote() { return this.persistNote(true); },
@@ -1700,7 +1739,7 @@ Page({
         this.setData({ noteDirty: false });
       }
       return saved;
-    } catch (error) { if (sameIdentity()) this.setData({ busy: false, error: error.message || '笔记保存失败' }); return null; }
+    } catch (error) { if (sameIdentity() && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '笔记保存失败' }); return null; }
   },
   // 失败队列按「账号+项目+草稿」分开保存：切换笔记不丢、连续新建不串、刷新竞态不覆盖。
   mediaFailureOwnerKey() {
@@ -2062,7 +2101,7 @@ Page({
       wx.navigateTo({ url: '/pages/projectnoteview/projectnoteview?pns=' + encodeURIComponent(share.share_token), fail: () => this.setData({ error: '预览打开失败，内容和分享已保留，可再次点击“发给客户”。' }) });
       return share;
     } catch (error) {
-      if (this.sendOperationCurrent(launch, false)) this.setData({ busy: false, error: error.message || '发送准备失败，可从当前步骤继续。' });
+      if (this.sendOperationCurrent(launch, false)) { if (this.handleAuthorizationFailure(error)) return null; this.setData({ busy: false, error: error.message || '发送准备失败，可从当前步骤继续。' }); }
       else this.stopStaleSend(launch);
       return null;
     }
@@ -2086,7 +2125,7 @@ Page({
         await this.refreshProject('版本已冻结，可直接创建分享发给客户。');
       }
     }
-    catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '版本冻结失败' }); }
+    catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '版本冻结失败' }); }
   },
   async createProjectNoteShare() {
     const version = this.data.frozenVersion; if (!version || this.data.busy) return;
@@ -2101,13 +2140,13 @@ Page({
       this.setData({ activeShare: share, busy: false, notice: '私密分享入口已生成，正在打开预览。' }, () => {
         if (typeof wx.navigateTo === 'function') wx.navigateTo({ url: '/pages/projectnoteview/projectnoteview?pns=' + encodeURIComponent(share.share_token), fail: () => {} });
       });
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '分享创建失败，可直接重试本次请求。' }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '分享创建失败，可直接重试本次请求。' }); }
   },
   async revokeProjectNoteShare() {
     const share = this.data.activeShare; if (!share || this.data.busy) return;
     const epoch = this._epoch; this.setData({ busy: true, error: '', notice: '' });
     try { await api.revokeProjectNoteShare(share.share_id); if (!this.current(epoch)) return; if (this._issuedShare && this._issuedShare.share_id === share.share_id) this._issuedShare = null; forgetShareToken(share.share_id); this._shareAttempt = null; this.setData({ activeShare: null, busy: false, notice: '分享已撤回，原入口立即失效。' }); }
-    catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '分享撤回失败' }); }
+    catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '分享撤回失败' }); }
   },
   async regenerateProjectShare() {
     const share = this.data.activeShare;
@@ -2121,7 +2160,7 @@ Page({
       this.setData({ activeShare: null, busy: false });
       await this.createProjectNoteShare();
     } catch (error) {
-      if (this.current(epoch)) this.setData({ busy: false, error: error.message || '重新生成分享失败' });
+      if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '重新生成分享失败' });
     }
   },
   copySharePath() { const token = this.data.activeShare && this.data.activeShare.share_token; if (token) wx.setClipboardData({ data: 'pages/projectnoteview/projectnoteview?pns=' + encodeURIComponent(token) }); },
@@ -2133,7 +2172,7 @@ Page({
     const signature = [this.data.feedbackID, this.data.feedbackReply].join('\n');
     if (!this._resolutionAttempt || this._resolutionAttempt.signature !== signature) this._resolutionAttempt = { signature, key: api.mutationKey('project-note-feedback') };
     try { await api.resolveProjectNoteFeedback(this.data.feedbackID, this.data.feedbackReply, this._resolutionAttempt.key); if (!this.current(epoch)) return; this._resolutionAttempt = null; this.setData({ busy: false, feedbackID: '', feedbackReply: '', selectedFeedback: null }); await this.refreshProject('反馈已处理；此操作不会代替业主的版本确认。'); }
-    catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '反馈处理失败' }); }
+    catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '反馈处理失败' }); }
   },
   goLogin() { wx.navigateTo({ url: '/pages/login/login' }); },
   onShareAppMessage(event) {

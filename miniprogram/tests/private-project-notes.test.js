@@ -28,6 +28,7 @@ function loadAPI(wxOverrides = {}) {
 }
 
 function pageHarness(name, api, wxOverrides = {}) {
+  api = Object.assign({ workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }) }, api);
   let definition;
   const source = fs.readFileSync(path.join(root, `pages/${name}/${name}.js`), 'utf8');
   const wx = Object.assign({
@@ -4321,3 +4322,52 @@ test('adopted structured note previews original image and both videos in documen
   assert.deepEqual(Array.from(savedPayload.media_ids), ['original-image', 'original-video', 'adopted-video']);
   page.onUnload();
 });
+
+
+test('live project note save revocation closes the workbench while preserving unsaved text until recheck', async () => {
+  let verified = 0;
+  const page = pageHarness('projectnotes', {
+    saveProjectNote: async () => { throw Object.assign(new Error('机构授权已暂停'), { statusCode: 403 }); },
+    getProjectNoteProject: async () => { verified++; return { project: { project_id: 'project-one' } }; },
+  });
+  page._visible = true; page._loaded = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [{ note_id: 'note-one', revision: 1, title: '标题', body: '已保存', body_format: 'plain' }], versions: [] });
+  page.setData({ authorization: { allowed: true, status: 'active' }, noteBody: '未保存的修改' });
+  await page.saveProjectNote();
+  assert.equal(page.data.authorizationDenied, true);
+  assert.equal(page.data.authorization, null);
+  assert.equal(page.data.busy, false);
+  assert.equal(page.data.noteBody, '未保存的修改');
+  await page.retryProjectAccess();
+  assert.equal(verified, 1);
+  assert.equal(page.data.authorizationDenied, false);
+  assert.equal(page.data.authorization.allowed, true);
+  assert.equal(page.data.noteBody, '未保存的修改');
+});
+
+for (const revoked of [false, true]) {
+  test('project recheck keeps the editor gated until its exact project scope resolves: revoked=' + revoked, async () => {
+    let finish, reject;
+    const page = pageHarness('projectnotes', {
+      getProjectNoteProject: () => new Promise((resolve, fail) => { finish = resolve; reject = fail; }),
+    });
+    page._visible = true; page._loaded = true; page._token = 'session-token'; page._epoch = 1;
+    page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [], versions: [] });
+    page.setData({ noteBody: '尚未核准的旧草稿' });
+    const checking = page.revalidateProjectAccess();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(typeof finish, 'function');
+    assert.equal(page.data.authorizationLoading, true, '机构授权通过后仍须等原项目范围确认');
+    if (revoked) reject(Object.assign(new Error('项目已不可访问'), { statusCode: 403 }));
+    else finish({ project: { project_id: 'project-one' } });
+    await checking;
+    if (revoked) {
+      assert.equal(page.data.authorization?.allowed === true, false);
+      assert.equal(page.data.projectLoadFailed, true);
+    } else {
+      assert.equal(page.data.authorizationLoading, false);
+      assert.equal(page.data.authorization.allowed, true);
+      assert.equal(page.data.noteBody, '尚未核准的旧草稿');
+    }
+  });
+}

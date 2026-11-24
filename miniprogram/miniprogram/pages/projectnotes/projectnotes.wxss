@@ -63,3 +63,6 @@ button{display:flex;min-height:82rpx;align-items:center;justify-content:center;b
 .note-video-preview-head{position:relative;z-index:2;flex:none;padding:calc(env(safe-area-inset-top) + 24rpx) 24rpx 12rpx;background:#000}
 .note-video-preview-head button{width:230rpx!important;margin:0;justify-content:flex-start;padding:12rpx;color:#fff;background:transparent;font-size:30rpx}
 .note-video-preview-player{display:block;width:100%;min-height:0;flex:1;padding-bottom:env(safe-area-inset-bottom);box-sizing:border-box}
+
+.workbench-authorization-line { margin: 0 0 20rpx; padding: 14rpx 18rpx; border-radius: 12rpx; background: #f5ede2; color: #8d6238; font-size: 22rpx; line-height: 1.6; word-break: break-all; }
+.workbench-authorization-message { display: block; margin-top: 14rpx; color: #8c7d70; font-size: 26rpx; line-height: 1.6; }

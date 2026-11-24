@@ -26,7 +26,7 @@ function harness() {
     Number,
     Uint8Array,
     require(id) {
-      if (id.endsWith('/parameter')) return { generateRequestParams: () => ({}), paramsToHeaders: () => ({}) };
+      if (id.endsWith('/parameter')) return { generateRequestParams: (_token, _body, signedPath) => ({ signedPath }), paramsToHeaders: value => value };
       if (id.endsWith('/deviceFingerprint')) return { getCachedDeviceFingerprint: () => 'test-device' };
       throw new Error(`unexpected require ${id}`);
     },
@@ -45,6 +45,7 @@ function harness() {
     chunkHandler({ data: bytes.buffer });
   };
   return {
+    requestOptions,
     chunks,
     done,
     errors,
@@ -150,7 +151,7 @@ test('HTTP 200 remains the completion fallback when the stream has no sentinel',
   assert.deepEqual(h.errors, []);
 });
 
-test('402 keeps the signed billing error and settles exactly once', () => {
+test('unexpected billing response fails safely without asking licensed users to recharge', () => {
   const h = harness();
   h.push('data: {"type":"content","content":"计费前半截"}\n\n');
   h.success(402, { data: { required: 12, current: 3 } });
@@ -159,7 +160,22 @@ test('402 keeps the signed billing error and settles exactly once', () => {
   assert.deepEqual(h.done, []);
   assert.equal(h.errors.length, 1);
   assert.equal(h.errors[0].status, 402);
-  assert.match(h.errors[0].message, /12/);
-  assert.match(h.errors[0].message, /3/);
-  assert.match(h.errors[0].message, /充值/);
+  assert.match(h.errors[0].message, /授权.*管理员/);
+  assert.doesNotMatch(h.errors[0].message, /充值|灵石/);
+});
+
+
+test('workbench writing uses its included endpoint and signs that exact path', () => {
+  const h = harness();
+  assert.equal(h.requestOptions.url, 'https://api.jiadilingguang.com/api/v1/miniprogram/workbench/writing/stream');
+  assert.equal(h.requestOptions.header.signedPath, '/api/v1/miniprogram/workbench/writing/stream');
+  assert.equal(Object.prototype.hasOwnProperty.call(h.requestOptions.data, 'free'), false);
+});
+
+test('revoked workbench writing shows the server authorization reason', () => {
+  const h = harness();
+  h.success(403, { code: 403, msg: '机构授权已到期，请联系管理员续期' });
+  assert.equal(h.errors[0].status, 403);
+  assert.equal(h.errors[0].message, '机构授权已到期，请联系管理员续期');
+  assert.deepEqual(h.done, []);
 });

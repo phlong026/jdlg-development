@@ -54,14 +54,30 @@
       <block wx:if="{{showWorkbenchSection}}">
       <view class="menu-section-title workbench-heading"><text>{{workbenchSectionTitle}}</text><view wx:if="{{hasContentWorkbenchAccess}}" class="workbench-more" bindtap="onWorkbenchMore"><text>更多</text><text class="workbench-more-arrow">›</text></view></view>
       <view class="workbench-card">
+        <view class="workbench-license"><text class="workbench-company">{{workbenchAuthorization.organization_name}}</text><text class="workbench-expiry">有效期至 {{workbenchAuthorization.expires_text}}</text></view>
         <view class="workbench-grid workbench-grid-{{workbenchMenuItems.length}}">
           <view wx:for="{{workbenchMenuItems}}" wx:key="action" class="workbench-item {{item.available === false ? 'workbench-item-disabled' : ''}}" bindtap="onWorkbenchMenuTap" data-action="{{item.action}}">
             <mini-icon class="workbench-icon" name="{{item.icon}}" size="25px" />
             <text class="workbench-label">{{item.label}}</text>
           </view>
         </view>
+        <view class="workbench-included">授权期内工作台功能无需额外付费</view>
       </view>
       </block>
+      <block wx:elif="{{hasLoginToken}}">
+        <view class="menu-section-title">设计师工作台</view>
+        <view class="workbench-card workbench-gate">
+          <text class="workbench-gate-title">{{workbenchAccessLoading ? '正在确认工作台授权…' : (workbenchAuthorizationError ? '工作台暂不可用' : (workbenchAuthorization.title || '设计师工作台未授权'))}}</text>
+          <text class="workbench-gate-message" wx:if="{{!workbenchAccessLoading}}">{{workbenchAuthorizationError || workbenchAuthorization.message || '请联系平台管理员开通工作台授权。'}}</text>
+          <text class="workbench-gate-message" wx:if="{{workbenchAuthorization.organization_name}}">{{workbenchAuthorization.organization_name}}{{workbenchAuthorization.expires_text ? ' · 有效期至 ' + workbenchAuthorization.expires_text : ''}}</text>
+          <button class="workbench-recheck" bindtap="loadWorkbenchAccess" loading="{{workbenchAccessLoading}}" disabled="{{workbenchAccessLoading}}">重新检查授权</button>
+        </view>
+      </block>
+
+      <view wx:if="{{hasLoginToken}}" class="ai-video-entry {{isApprovedDesigner ? '' : 'ai-video-entry-disabled'}}" bindtap="onWorkbenchMenuTap" data-action="aiVideoStudio" role="button" aria-label="AI 视频，独立计费">
+        <mini-icon class="section-grid-icon" name="play-circle" size="25px" />
+        <view class="ai-video-copy"><text class="ai-video-title">AI 视频</text><text class="ai-video-description">独立计费{{isApprovedDesigner ? ' · 视频创作' : ' · 仅已认证设计师可用'}}</text></view><text class="menu-list-arrow">›</text>
+      </view>
 
       <view id="shareMaterialsPanel" wx:if="{{showShareMaterialsPanel && hasContentWorkbenchAccess && shareMaterialsState !== 'hidden'}}" class="share-materials-section">
         <view class="menu-section-title">可分享素材</view>

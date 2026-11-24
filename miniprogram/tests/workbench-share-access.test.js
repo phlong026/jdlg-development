@@ -26,6 +26,7 @@ function loadPage({ token = 'account-a', shareContext } = {}) {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
   }).outputText;
   const api = {
+    workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }),
     workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['designer-7'] }),
     listContents: async () => ({ items: [], next_cursor: '' }),
     importCapabilities: async () => ({ enabled: false, platforms: [] }),
@@ -140,7 +141,7 @@ test('点击分享记录时再次核对当前会话和权限', () => {
   harness.page._epoch = 3;
   harness.page._token = 'account-a';
 
-  harness.page.setData({ hasShareVisitAccess: false });
+  harness.page.setData({ hasShareVisitAccess: false, authorization: { allowed: true, status: 'active' }, authorizationLoading: false });
   harness.page.openShareVisits();
   assert.deepEqual(harness.navigations, []);
 

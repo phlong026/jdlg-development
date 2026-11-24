@@ -952,7 +952,7 @@ page {
   box-shadow: 0 12rpx 28rpx rgba(117, 82, 46, 0.08);
   overflow: hidden;
 }
-.page .workbench-grid { display: grid; grid-template-columns: repeat(2, 1fr); }
+.page .workbench-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .page .workbench-grid-2 { grid-template-columns: repeat(2, 1fr); }
 .page .workbench-item {
   min-height: 126rpx;
@@ -965,8 +965,8 @@ page {
   justify-content: center;
   box-sizing: border-box;
 }
-.page .workbench-item:nth-child(2n) { border-right: 0; }
-.page .workbench-item:nth-last-child(-n+2) { border-bottom: 0; }
+.page .workbench-item { border-bottom: 0; }
+.page .workbench-item:last-child { border-right: 0; }
 .page .workbench-item-disabled { background: rgba(247, 243, 237, 0.45); }
 .page .workbench-icon { height: 48rpx; color: #492613; font-size: 43rpx; line-height: 48rpx; }
 .page .workbench-label { margin-top: 10rpx; color: #342014; font-size: 25rpx; line-height: 1.2; font-weight: 400; white-space: nowrap; }
@@ -1027,3 +1027,19 @@ page {
   background: rgba(255, 255, 255, 0.72);
 }
 .page .login-prompt .prompt-text { color: #8c7d70; }
+
+/* 机构授权与独立 AI 视频入口，沿用“我的”页暖金卡片。 */
+.page .workbench-license { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8rpx; padding: 22rpx 24rpx; border-bottom: 1rpx solid #eee4d7; color: #8d6238; font-size: 22rpx; }
+.page .workbench-company { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #5b3822; font-weight: 500; }
+.page .workbench-expiry { white-space: nowrap; color: #8c7d70; }
+.page .workbench-included { padding: 16rpx 24rpx; color: #8d6238; font-size: 21rpx; text-align: center; border-top: 1rpx solid #eee4d7; background: #fcf8f0; }
+.page .workbench-gate { box-sizing: border-box; padding: 26rpx; }
+.page .workbench-gate-title { display: block; color: #5b3822; font-size: 28rpx; font-weight: 500; }
+.page .workbench-gate-message { display: block; margin-top: 12rpx; color: #8c7d70; font-size: 24rpx; line-height: 1.6; }
+.page .workbench-recheck { display: inline-flex; align-items: center; margin: 18rpx 0 0; padding: 0 22rpx; border: 1rpx solid #d6bd9d; border-radius: 12rpx; color: #8d6238; background: #fffdf8; font-size: 24rpx; line-height: 2.4; }
+.page .workbench-recheck::after { border: 0; }
+.page .ai-video-entry { display: flex; align-items: center; gap: 18rpx; margin-top: 20rpx; padding: 24rpx; border: 1rpx solid #e6d6c2; border-radius: 20rpx; background: #fffdf9; }
+.page .ai-video-copy { flex: 1; min-width: 0; }
+.page .ai-video-title { display: block; color: #3d2211; font-size: 28rpx; }
+.page .ai-video-description { display: block; margin-top: 6rpx; color: #8c7d70; font-size: 22rpx; }
+.page .ai-video-entry-disabled .section-grid-icon { color: #a3917e; }

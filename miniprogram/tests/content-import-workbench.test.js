@@ -32,6 +32,7 @@ function harness(api, options = {}) {
 function baseAPI(overrides = {}) {
   let sequence = 0;
   return Object.assign({
+    workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }),
     workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a', 'owner-b'] }),
     mySharesContext: async () => ({ can_view: false, owners: [] }),
     listContents: async () => ({ items: [] }),

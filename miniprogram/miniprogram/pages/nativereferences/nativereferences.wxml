@@ -2,6 +2,7 @@
 <navigation-bar title="{{navigationTitle}}" back="{{true}}" background="#fbfaf7" />
 <view class="page">
   <view wx:if="{{loginRequired}}" class="state"><text>登录后使用资料库</text><button class="primary" bindtap="goLogin">去登录</button></view>
+  <view wx:elif="{{denied}}" class="state"><text>设计师工作台暂不可用</text><text>{{error || '请联系管理员重新授权。'}}</text><button class="primary" bindtap="retry">重新检查授权</button></view>
   <view wx:elif="{{loading}}" class="state">正在加载…</view>
   <block wx:else>
     <view wx:if="{{error}}" class="notice error"><text>{{error}}</text><button bindtap="retry" disabled="{{busy}}">重试</button></view>

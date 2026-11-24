@@ -18,6 +18,7 @@ function compiledWXML(page, data) {
 }
 
 function runtime(name, api) {
+  api = Object.assign({ workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }) }, api);
   let definition;
   const storage = { token: 'account-one' }, navigation = [], toasts = [];
   const source = fs.readFileSync(path.join(__dirname, '../miniprogram/pages', name, name + '.ts'), 'utf8').replace(/\nexport \{\};?\s*$/, '');
@@ -25,6 +26,7 @@ function runtime(name, api) {
     wx: { getStorageSync: key => storage[key], hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => navigation.push(value.url), showToast: value => toasts.push(value.title), showModal() {} },
     Date, Promise, Number, String, Set, encodeURIComponent, setTimeout, clearTimeout, console });
   const page = { ...definition, data: structuredClone(definition.data), setData(value) { Object.assign(this.data, value); } };
+  page.data.authorization = { allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }; page.data.authorizationLoading = false;
   return { page, storage, navigation, toasts };
 }
 
@@ -97,7 +99,7 @@ test('客户详情仅对普通内容固定版本显示管理预览入口',()=>{
 });
 
 test('原生编译树只给合法固定版本绑定管理预览点击', { skip: !fs.existsSync(wxmlCompiler) }, () => {
-  const shareBase = { __profileAccessMounted: true, activeTab: 'customers', customerViewMode: 'visits', loading: false, rangeOptions: [], intentOptions: [], sourceOptions: [] };
+  const shareBase = { __profileAccessMounted: true, authorization: { allowed: true }, authorizationLoading: false, activeTab: 'customers', customerViewMode: 'visits', loading: false, rangeOptions: [], intentOptions: [], sourceOptions: [] };
   const invalidShare = compiledWXML('sharevisits', { ...shareBase, customerVisits: [{ visit_key: 'collection', title: '合集作品', can_manage_preview: false }] });
   const validShare = compiledWXML('sharevisits', { ...shareBase, customerVisits: [{ visit_key: 'content', title: '普通内容', can_manage_preview: true }] });
   assert.doesNotMatch(invalidShare, /openVisitContent|合集作品 ›/);

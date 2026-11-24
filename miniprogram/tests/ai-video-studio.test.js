@@ -8,14 +8,15 @@ const vm = require('node:vm');
 
 const studio = require('../miniprogram/utils/ai-video-studio');
 
-for (const extension of ['ts', 'js']) test(`workbench ${extension} exposes the four fixed designer entries and keeps the legacy video separate`, () => {
+for (const extension of ['ts', 'js']) test(`workbench ${extension} exposes three authorized entries and keeps AI video outside the workbench`, () => {
   const source = fs.readFileSync(path.resolve(__dirname, `../miniprogram/pages/my/my.${extension}`), 'utf8');
   const functionStart = source.indexOf('function buildWorkbenchMenuItems');
   const menuStart = source.indexOf(extension === 'ts' ? 'const items: MyMenuItem[]' : 'const items =', functionStart);
   const menu = source.slice(menuStart, source.indexOf('return items;', menuStart));
   assert.ok(menu.indexOf("action: 'myProjects'") < menu.indexOf("action: 'contentWorkbench'"));
-  assert.ok(menu.indexOf("action: 'contentWorkbench'") < menu.indexOf("action: 'aiVideoStudio'"));
-  assert.ok(menu.indexOf("action: 'aiVideoStudio'") < menu.indexOf("action: 'customers'"));
+  assert.ok(menu.indexOf("action: 'contentWorkbench'") < menu.indexOf("action: 'customers'"));
+  assert.doesNotMatch(menu, /aiVideoStudio/);
+  assert.match(fs.readFileSync(path.resolve(__dirname, '../miniprogram/pages/my/my.wxml'), 'utf8'), /class="ai-video-entry[^"\n]*"[\s\S]*data-action="aiVideoStudio"/);
   assert.doesNotMatch(menu, /designerHome/);
   assert.match(source, /pages\/aivideostudio\/index/);
   assert.doesNotMatch(source.match(/if \(action === 'aiVideoStudio'\)[\s\S]{0,300}/)[0], /pages\/aivideo\/aivideo/);
