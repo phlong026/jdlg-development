@@ -443,10 +443,6 @@ func projectNoteValidArea(area float64) bool {
 	return !math.IsNaN(area) && !math.IsInf(area, 0) && area >= 0 && area <= 10000000
 }
 
-func projectNoteValidMetadata(name, location, style string, area float64, floors int) bool {
-	return name != "" && len(name) <= 100 && len(location) <= 200 && len(style) <= 100 && projectNoteValidArea(area) && floors >= 0 && floors <= 1000
-}
-
 func projectNoteEditableStatus(status string) bool {
 	return status == ProjectNoteProjectStatusInitial || status == ProjectNoteProjectStatusRevising
 }
@@ -491,8 +487,11 @@ func (s *Service) ProjectNoteCreateProject(ctx context.Context, scope Scope, inp
 	if err := s.authorized(scope); err != nil {
 		return out, err
 	}
-	if !scope.Manage || !scope.Allows(input.Owner) || len(input.CRMID) > 128 || !projectNoteValidMetadata(input.Name, input.Location, input.Style, input.BuildingArea, input.Floors) {
+	if !scope.Manage || !scope.Allows(input.Owner) || len(input.CRMID) > 128 {
 		return out, fail(400, "私人项目名称或归属无效")
+	}
+	if err := projectNoteValidateMetadata(input.Name, input.Location, input.Style, input.BuildingArea, input.Floors); err != nil {
+		return out, err
 	}
 	if input.OperationID != "" && !validID(input.OperationID) {
 		return out, fail(400, "创建操作标识无效")
@@ -574,8 +573,8 @@ func (s *Service) ProjectNoteUpdateProject(ctx context.Context, scope Scope, pro
 			}
 			project.Status = target
 		}
-		if !projectNoteValidMetadata(project.Name, project.Location, project.Style, project.BuildingArea, project.Floors) {
-			return fail(400, "项目结构资料无效")
+		if err = projectNoteValidateMetadata(project.Name, project.Location, project.Style, project.BuildingArea, project.Floors); err != nil {
+			return err
 		}
 		project.Revision++
 		project.UpdatedAt = s.Now().UTC()

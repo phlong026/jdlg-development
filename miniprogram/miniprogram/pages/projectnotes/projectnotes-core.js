@@ -45,6 +45,16 @@ const projectSnapshotSignature = project => JSON.stringify({
   building_area: Number(project && project.building_area || 0), floors: Number(project && project.floors || 0),
   style: String(project && project.style || ''),
 });
+// Match the server's UTF-16 length contract and WeUI maxlength (.length).
+// Keep this explicit even when native input maxlength already limits typing:
+// restored/imported values and multi-code-point emoji follow the same rule.
+const projectMetadataError = form => {
+  if (!String(form.name || '').trim()) return '请填写项目名称';
+  for (const [field, limit, label] of [['name', 100, '项目名称'], ['location', 200, '项目地点'], ['style', 100, '建筑风格']]) {
+    if (String(form[field] || '').trim().length > limit) return `${label}最多${limit}个字符`;
+  }
+  return '';
+};
 // 分享入口凭证只在本机保存（服务端只存 token 哈希），用于同一设备重进页面后继续预览/复制。
 const SHARE_TOKEN_CACHE_KEY = 'project_note_share_tokens_v1';
 const shareTokenCache = () => {
@@ -1010,7 +1020,9 @@ Page({
   },
   async saveProjectDetails() {
     const project = this.data.selectedProject, form = this.data.projectEdit;
-    if (!project || this.data.busy || !String(form.name || '').trim()) return;
+    if (!project || this.data.busy) return;
+    const metadataError = projectMetadataError(form);
+    if (metadataError) { this.setData({ error: metadataError }); return; }
     const area = Number(form.building_area || 0), floors = Number(form.floors || 0);
     if (!Number.isFinite(area) || area < 0 || !Number.isInteger(floors) || floors < 0) { this.setData({ error: '建筑面积须为非负数，层数须为非负整数。' }); return; }
     return this.updateProjectDetails({ name: form.name.trim(), location: String(form.location || '').trim(), building_area: area, floors, style: String(form.style || '').trim() });
@@ -1107,7 +1119,9 @@ Page({
   async createProjectNoteProject() {
     if (this.data.customerLoading || this.data.busy || this.data.loading || this.data.projectLoadFailed) return;
     if (!this.data.ownerID) { this.setData({ error: '暂无可用的项目归属，请返回重新加载。' }); return; }
-    if (!this.data.projectName) { this.setData({ error: '请填写项目名称。' }); return; }
+    const recovering = this._saveAttempt && this._saveAttempt.kind === 'create_project' && this.saveAttemptMatches(this._saveAttempt);
+    const metadataError = recovering ? '' : projectMetadataError({ name: this.data.projectName });
+    if (metadataError) { this.setData({ error: metadataError }); return; }
     const epoch = this._epoch;
     if (!await this.confirmDiscardChanges() || !this.current(epoch) || this.data.busy) return;
     const input = { name: this.data.projectName, owner_id: this.data.ownerID };
