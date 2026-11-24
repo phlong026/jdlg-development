@@ -51,7 +51,8 @@ Page({
     wx.hideShareMenu();
     this._packageToken = String(options && options.pps || '').trim();
     this._visible = true;
-    this._receiptIDs = new Map(); this._acknowledgedVersions = new Set(); this._confirmAttempts = new Map(); this._feedbackAttempt = null;
+    this._receiptIDs = new Map(); this._acknowledgedVersions = new Set(); this._confirmAttempts = new Map();
+    this._feedbackDrafts = new Map(); this._feedbackAttempts = new Map(); this._feedbackDraftKey = '';
   },
   onShow() {
     const token = String(wx.getStorageSync('token') || '');
@@ -59,7 +60,7 @@ Page({
     const accountChanged = token !== this._accountToken;
     if (accountChanged) {
       this._accountToken = token; this._epoch = (this._epoch || 0) + 1;
-      this._receiptIDs = new Map(); this._acknowledgedVersions = new Set(); this._confirmAttempts = new Map(); this._feedbackAttempt = null;
+      this._receiptIDs = new Map(); this._acknowledgedVersions = new Set(); this._confirmAttempts = new Map();
     }
     this._visible = true;
     this.clearProtected(!accountChanged);
@@ -67,10 +68,26 @@ Page({
   },
   onHide() { this._visible = false; this._epoch = (this._epoch || 0) + 1; this.clearProtected(true); },
   onUnload() { this._visible = false; this._epoch = (this._epoch || 0) + 1; this.clearProtected(); },
+  feedbackDraftKey(versionView) {
+    const version = versionView && versionView.version;
+    if (!version || !version.version_id || !this._accountToken) return '';
+    const delivery = versionView.package && versionView.package.delivery || this.data.directory && this.data.directory.delivery;
+    return JSON.stringify([this._accountToken, this._packageToken, delivery && delivery.delivery_id || '', version.version_id]);
+  },
+  rememberFeedbackDraft() {
+    const key = this._feedbackDraftKey;
+    if (!key || key !== this.feedbackDraftKey(this.data.versionView) || this._accountToken !== String(wx.getStorageSync('token') || '')) return;
+    if (!this.data.feedbackText && !this.data.satisfaction) this._feedbackDrafts.delete(key);
+    else this._feedbackDrafts.set(key, { text: this.data.feedbackText, satisfaction: this.data.satisfaction });
+  },
   clearProtected(preserveInput) {
+    if (preserveInput) this.rememberFeedbackDraft();
+    else { this._feedbackDrafts.clear(); this._feedbackAttempts.clear(); }
+    this._versionRequest = (this._versionRequest || 0) + 1;
+    this._feedbackDraftKey = '';
     this.setData({
       directory: null, versionView: null, media: [], mediaGroups: [], galleryPositions: {}, articleBlocks: [], pageView: 'directory',
-      feedbackText: preserveInput ? this.data.feedbackText : '', satisfaction: preserveInput ? this.data.satisfaction : '',
+      feedbackText: '', satisfaction: '',
       readAcknowledged: false, confirmed: false, mediaFailuresCount: 0, notice: '', error: '', loginRequired: false, loading: true, busy: false,
     });
   },
@@ -84,7 +101,10 @@ Page({
       if (!this.current(epoch)) return;
       this.setData({ directory, loading: false, pageView: 'directory' });
     } catch (error) {
-      if (this.current(epoch)) this.setData({ loading: false, loginRequired: Number(error.statusCode) === 401, error: Number(error.statusCode) === 401 ? '' : '该分享资料暂不可访问。' });
+      if (this.current(epoch)) {
+        if ([401, 403, 404].includes(Number(error.statusCode))) this.clearProtected();
+        this.setData({ loading: false, loginRequired: Number(error.statusCode) === 401, error: Number(error.statusCode) === 401 ? '' : '该分享资料暂不可访问。' });
+      }
     }
   },
   async openVersion(event) {
@@ -122,8 +142,11 @@ Page({
       const replies = new Map((versionView.resolutions || []).map(item => [item.feedback_id, item.reply || '']));
       versionView.feedbacks = (versionView.feedbacks || []).map(item => Object.assign({}, item, { resolution_reply: item.reply || replies.get(item.feedback_id) || '' }));
       const versionKey = String(versionView.version && versionView.version.version_id || versionID);
-      this.setData({ versionView, media, mediaGroups: groupNoteImages(media, media, windowInfo), galleryPositions: {}, articleBlocks, pageView: 'version', busy: false, mediaFailuresCount: mediaFailureCount(media), notice: mediaFailureCount(media) ? '部分素材加载失败，可重试；正文仍可阅读。' : '', confirmed: !!versionView.confirmation, readAcknowledged: this._acknowledgedVersions.has(versionKey) });
-    } catch (error) { if (this.current(epoch)) {
+      this.rememberFeedbackDraft();
+      this._feedbackDraftKey = this.feedbackDraftKey(versionView);
+      const draft = this._feedbackDrafts.get(this._feedbackDraftKey) || { text: '', satisfaction: '' };
+      this.setData({ versionView, media, mediaGroups: groupNoteImages(media, media, windowInfo), galleryPositions: {}, articleBlocks, pageView: 'version', feedbackText: draft.text, satisfaction: draft.satisfaction, busy: false, mediaFailuresCount: mediaFailureCount(media), notice: mediaFailureCount(media) ? '部分素材加载失败，可重试；正文仍可阅读。' : '', confirmed: !!versionView.confirmation, readAcknowledged: this._acknowledgedVersions.has(versionKey) });
+    } catch (error) { if (this.current(epoch) && request === this._versionRequest) {
       if ([401, 403, 404].includes(Number(error.statusCode))) { this.clearProtected(); this.setData({ loading: false, error: error.message || '方案暂不可访问', loginRequired: Number(error.statusCode) === 401 }); }
       else this.setData({ busy: false, notice: error.message || '方案加载失败' });
     } }
@@ -131,59 +154,76 @@ Page({
   handleBack() {
     this._versionRequest = (this._versionRequest || 0) + 1;
     if (this.data.pageView === 'version') {
-      this.setData({ pageView: 'directory', versionView: null, media: [], mediaGroups: [], galleryPositions: {}, articleBlocks: [], mediaFailuresCount: 0, feedbackText: '', satisfaction: '', notice: '' });
+      this.rememberFeedbackDraft(); this._feedbackDraftKey = '';
+      this.setData({ pageView: 'directory', versionView: null, media: [], mediaGroups: [], galleryPositions: {}, articleBlocks: [], mediaFailuresCount: 0, feedbackText: '', satisfaction: '', notice: '', busy: false });
       return;
     }
     wx.navigateBack();
   },
-  setFeedbackText(event) { this.setData({ feedbackText: String(event.detail && event.detail.value || '') }); },
-  setSatisfaction(event) { const value = String(event.detail && event.detail.value || ''); if (labels[value]) this.setData({ satisfaction: value }); },
+  setFeedbackText(event) {
+    if (!this.current(this._epoch) || !this._feedbackDraftKey || this._feedbackDraftKey !== this.feedbackDraftKey(this.data.versionView)) return;
+    this.setData({ feedbackText: String(event.detail && event.detail.value || '') }); this.rememberFeedbackDraft();
+  },
+  setSatisfaction(event) {
+    if (!this.current(this._epoch) || !this._feedbackDraftKey || this._feedbackDraftKey !== this.feedbackDraftKey(this.data.versionView)) return;
+    const value = String(event.detail && event.detail.value || '');
+    if (labels[value]) { this.setData({ satisfaction: value }); this.rememberFeedbackDraft(); }
+  },
   async submitFeedback() {
     const text = this.data.feedbackText.trim(), version = this.data.versionView && this.data.versionView.version;
-    if (!text || !version || this.data.busy) return;
-    const epoch = this._epoch;
+    const draftKey = this._feedbackDraftKey;
+    if (!text || !version || this.data.busy || this.data.pageView !== 'version' || !this.current(this._epoch) || !draftKey || draftKey !== this.feedbackDraftKey(this.data.versionView)) return;
+    const epoch = this._epoch, request = this._versionRequest;
     const satisfaction = this.data.satisfaction;
-    const signature = [version.version_id, text, satisfaction].join(':');
-    if (!this._feedbackAttempt || this._feedbackAttempt.signature !== signature) this._feedbackAttempt = { signature, key: api.mutationKey('project-package-feedback'), text, satisfaction };
-    const attempt = this._feedbackAttempt;
+    const signature = JSON.stringify([text, satisfaction]);
+    let attempt = this._feedbackAttempts.get(draftKey);
+    if (!attempt || attempt.signature !== signature) {
+      attempt = { signature, key: api.mutationKey('project-package-feedback'), text, satisfaction };
+      this._feedbackAttempts.set(draftKey, attempt);
+    }
     this.setData({ busy: true, notice: '' });
     try {
       const feedback = await api.addSharedProjectPackageFeedback(this._packageToken, version.version_id, attempt.text, attempt.satisfaction, attempt.key);
-      if (!this.current(epoch)) return;
-      const versionView = Object.assign({}, this.data.versionView, { feedbacks: [...(this.data.versionView.feedbacks || []), feedback] });
-      if (this._feedbackAttempt === attempt) this._feedbackAttempt = null;
+      if (!this.current(epoch) || request !== this._versionRequest || draftKey !== this._feedbackDraftKey || draftKey !== this.feedbackDraftKey(this.data.versionView)) return;
+      const feedbacks = this.data.versionView.feedbacks || [];
+      const versionView = Object.assign({}, this.data.versionView, { feedbacks: feedbacks.some(item => item.feedback_id === feedback.feedback_id) ? feedbacks : [...feedbacks, feedback] });
+      if (this._feedbackAttempts.get(draftKey) === attempt) this._feedbackAttempts.delete(draftKey);
       const unchanged = this.data.feedbackText.trim() === attempt.text && this.data.satisfaction === attempt.satisfaction;
       this.setData({ versionView, feedbackText: unchanged ? '' : this.data.feedbackText, satisfaction: unchanged ? '' : this.data.satisfaction, busy: false, notice: '反馈已提交。' });
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, notice: error.message || '反馈提交失败' }); }
+      this.rememberFeedbackDraft();
+    } catch (error) { if (this.current(epoch) && request === this._versionRequest && draftKey === this._feedbackDraftKey && draftKey === this.feedbackDraftKey(this.data.versionView)) {
+      if ([401, 403, 404].includes(Number(error.statusCode))) { this.clearProtected(); this.setData({ loading: false, loginRequired: Number(error.statusCode) === 401, error: error.message || '方案暂不可访问' }); }
+      else this.setData({ busy: false, notice: error.message || '反馈提交失败' });
+    } }
   },
   async confirmVersion() {
     const version = this.data.versionView && this.data.versionView.version;
     if (!version || !this.data.versionView.can_confirm || this.data.confirmed || this.data.busy) return;
-    const epoch = this._epoch;
+    const epoch = this._epoch, request = this._versionRequest;
     const versionID = String(version.version_id || '');
     if (!this._confirmAttempts.has(versionID)) this._confirmAttempts.set(versionID, api.mutationKey('project-package-confirm'));
     const key = this._confirmAttempts.get(versionID);
     this.setData({ busy: true, notice: '' });
     try {
       const confirmation = await api.confirmSharedProjectPackageVersion(this._packageToken, versionID, key);
-      if (!this.current(epoch)) return;
+      if (!this.current(epoch) || request !== this._versionRequest) return;
       this._confirmAttempts.delete(versionID);
       this.setData({ versionView: Object.assign({}, this.data.versionView, { confirmation }), confirmed: true, busy: false, notice: '已确认当前固定版本。' });
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, notice: error.message || '版本确认失败' }); }
+    } catch (error) { if (this.current(epoch) && request === this._versionRequest) this.setData({ busy: false, notice: error.message || '版本确认失败' }); }
   },
   async acknowledgeRead() {
     const version = this.data.versionView && this.data.versionView.version;
     if (!version || this.data.readAcknowledged || this.data.busy) return;
-    const epoch = this._epoch;
+    const epoch = this._epoch, request = this._versionRequest;
     const versionID = String(version.version_id || '');
     if (!this._receiptIDs.has(versionID)) this._receiptIDs.set(versionID, eventID());
     this.setData({ busy: true, notice: '' });
     try {
       await api.acknowledgeSharedProjectPackage(this._packageToken, versionID, this._receiptIDs.get(versionID));
-      if (!this.current(epoch)) return;
+      if (!this.current(epoch) || request !== this._versionRequest) return;
       this._acknowledgedVersions.add(versionID);
       this.setData({ readAcknowledged: true, busy: false, notice: '已发送阅读回执。' });
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, notice: error.message || '回执发送失败' }); }
+    } catch (error) { if (this.current(epoch) && request === this._versionRequest) this.setData({ busy: false, notice: error.message || '回执发送失败' }); }
   },
   openImage(event) {
     const asset = this.data.media.find(item => item.media_id === String(event.currentTarget.dataset.id || '') && item.kind === 'image');
@@ -192,9 +232,10 @@ Page({
   async saveImage(event) {
     const asset = this.data.media.find(item => item.media_id === String(event.currentTarget.dataset.id || '') && item.kind === 'image');
     if (!asset || this.data.busy) return;
+    const epoch = this._epoch, request = this._versionRequest;
     this.setData({ busy: true, notice: '' });
-    try { await new Promise((resolve, reject) => wx.saveImageToPhotosAlbum({ filePath: asset.local_path, success: resolve, fail: reject })); this.setData({ busy: false, notice: '原图已保存。' }); }
-    catch (_) { this.setData({ busy: false, notice: '保存失败，请检查相册权限。' }); }
+    try { await new Promise((resolve, reject) => wx.saveImageToPhotosAlbum({ filePath: asset.local_path, success: resolve, fail: reject })); if (this.current(epoch) && request === this._versionRequest) this.setData({ busy: false, notice: '原图已保存。' }); }
+    catch (_) { if (this.current(epoch) && request === this._versionRequest) this.setData({ busy: false, notice: '保存失败，请检查相册权限。' }); }
   },
   async retryMediaDownloads() {
     const version = this.data.versionView && this.data.versionView.version;

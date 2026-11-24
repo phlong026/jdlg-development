@@ -13,7 +13,7 @@ const blankProtected = () => ({
   customerRef: '', customerName: '', customerPickerOpen: false, projectCustomers: [], customerKeyword: '', customerCursor: '', customerAsOf: '', customerShareCursor: '', customerWindowNext: '', customerLoading: false, customerError: '',
   historyType: 'versions', historyIndex: 0, historyItems: [], historyPage: 0, historyCursors: [''], historyNextCursor: '', historyLoaded: false, historyLoading: false,
   projectEdit: {}, projectStatusLabel: '', notes: [], noteIndex: 0, versionChoices: [], selectedFeedback: null,
-  projects: [], owners: [], ownerChoices: [], ownerIndex: 0, ownerID: '', projectName: '', crmID: '', selectedProject: null,
+  projects: [], owners: [], ownerChoices: [], ownerIndex: 0, ownerID: '', projectName: '', projectCreatePending: false, crmID: '', selectedProject: null,
   members: [], activeMembers: [], joinRequests: [], memberInvitations: [], requestsLoading: false, confirmerChoices: [], confirmerIndex: 0, confirmerAccount: '',
   memberInvitation: null, memberInvitationPath: '',
   note: null, noteTitle: '', noteBody: '', noteDirty: false, noteBodyFocused: false, bodyReadOnly: false, noteMedia: [], noteVideoPreview: null, frozenVersion: null, activeShare: null,
@@ -36,8 +36,10 @@ const mediaID = item => String(item && (item.media_id || item.id || item.asset &
 const noteContentSignature = draft => {
   const copy = Object.assign({}, draft);
   delete copy.expected_revision;
+  delete copy.operation_id;
   return JSON.stringify(copy);
 };
+const savedNoteDraft = note => ({ title: note.title || '', body: note.body || '', body_format: note.body_format || 'plain', cover_media_id: note.cover_media_id || '', media_ids: (note.media_ids || []).slice(), expected_revision: note.revision || 0 });
 const projectSnapshotSignature = project => JSON.stringify({
   name: String(project && project.name || ''), location: String(project && project.location || ''),
   building_area: Number(project && project.building_area || 0), floors: Number(project && project.floors || 0),
@@ -252,6 +254,154 @@ Page({
     wx.pageScrollTo({ scrollTop: view === 'list' ? Number(this._listScrollTop || 0) : 0, duration: 0 });
   },
   current(epoch) { return this._visible !== false && epoch === this._epoch && this._token === String(wx.getStorageSync('token') || ''); },
+  saveAttemptMatches(attempt) {
+    if (!attempt || this._saveAttempt !== attempt || attempt.token !== this._token || attempt.token !== String(wx.getStorageSync('token') || '')
+      || attempt.account !== draftAccount() || attempt.generation !== (this._protectedGeneration || 0)) return false;
+    if (attempt.kind === 'create_project') return attempt.creationInstance === this._projectCreationInstance && this.data.pageView === attempt.pageView;
+    if (!this.data.selectedProject || this.data.selectedProject.project_id !== attempt.projectID
+      || attempt.projectRequest !== (this._projectRequest || 0)) return false;
+    return !attempt.kind.endsWith('_note') || attempt.instanceID === this.currentDraftInstanceID()
+      && attempt.noteID === String(this.data.note && this.data.note.note_id || '');
+  },
+  newSaveAttempt(kind, input) {
+    const action = kind === 'update_project' && Object.prototype.hasOwnProperty.call(input, 'status') ? 'status' : 'content';
+    if (this._saveAttempt && this._saveAttempt.kind === kind && this._saveAttempt.action === action && this.saveAttemptMatches(this._saveAttempt)) return this._saveAttempt;
+    const payload = JSON.parse(JSON.stringify(input));
+    if (kind.startsWith('create_')) payload.operation_id = typeof api.mutationKey === 'function' ? api.mutationKey(kind) : kind + '-' + this.newDraftInstanceID();
+    if (kind === 'create_project' && !this._projectCreationInstance) this._projectCreationInstance = this.newDraftInstanceID();
+    const attempt = {
+      kind, action, payload, token: this._token, account: draftAccount(), generation: this._protectedGeneration || 0,
+      projectID: this.data.selectedProject && this.data.selectedProject.project_id || '',
+      projectRequest: this._projectRequest || 0,
+      noteID: this.data.note && this.data.note.note_id || '', instanceID: kind.endsWith('_note') ? this.ensureDraftInstance() : '',
+      creationInstance: this._projectCreationInstance, pageView: this.data.pageView,
+      formSignature: this.projectFormSignature(), draftSignature: noteContentSignature(input),
+      media: (this.data.noteMedia || []).map(item => Object.assign({}, item)), result: null, error: null, promise: null,
+    };
+    this._saveAttempt = attempt;
+    return attempt;
+  },
+  async runSaveAttempt(attempt) {
+    const epoch = this._epoch;
+    this.setData({ busy: true, error: '', notice: '', projectCreatePending: attempt.kind === 'create_project' });
+    if (!attempt.result && !attempt.promise) {
+      attempt.needsValidation = !!attempt.requests;
+      attempt.requests = (attempt.requests || 0) + 1;
+      attempt.error = null;
+      const request = (async () => {
+        if (attempt.kind === 'create_note') return api.createProjectNote(attempt.projectID, attempt.payload);
+        if (attempt.kind === 'update_note') return api.saveProjectNote(attempt.noteID, attempt.payload);
+        if (attempt.kind === 'create_project') return api.createProjectNoteProject(attempt.payload);
+        return api.updateProjectNoteProject(attempt.projectID, attempt.payload);
+      })();
+      // 结果与页面可见性分开保存，切后台不会丢掉服务端已经提交的回执。
+      attempt.promise = request.then(result => { attempt.result = result; }, error => { attempt.error = error; }).finally(() => { attempt.promise = null; });
+    }
+    if (attempt.promise) await attempt.promise;
+    if (!this.current(epoch) || !this.saveAttemptMatches(attempt)) return null;
+    await this.recoverSaveResult(attempt);
+    if (!this.current(epoch) || !this.saveAttemptMatches(attempt)) return null;
+    if (attempt.needsValidation && !await this.validateSaveReceipt(attempt, null, epoch)) return null;
+    if (!this.current(epoch) || !this.saveAttemptMatches(attempt)) return null;
+    return this.finishSaveAttempt(attempt);
+  },
+  async validateSaveReceipt(attempt, detail, epoch) {
+    if (!attempt.result) return true;
+    attempt.needsValidation = true;
+    try {
+      let current, matches;
+      if (attempt.kind.endsWith('_note')) {
+        current = await api.getProjectNote(attempt.projectID, attempt.result.note_id);
+        if (!current || current.project_id !== attempt.projectID || current.note_id !== attempt.result.note_id) throw Object.assign(new Error('笔记已不可用'), { statusCode: 404 });
+        matches = noteContentSignature(savedNoteDraft(current)) === noteContentSignature(savedNoteDraft(attempt.result));
+      } else {
+        if (!detail) detail = await api.getProjectNoteProject(attempt.result.project_id);
+        current = detail && detail.project;
+        if (!current || current.project_id !== attempt.result.project_id) throw Object.assign(new Error('项目已不可用'), { statusCode: 404 });
+        matches = projectSnapshotSignature(current) === projectSnapshotSignature(attempt.result)
+          && String(current.customer_ref || '') === String(attempt.result.customer_ref || '');
+      }
+      if (!this.current(epoch) || !this.saveAttemptMatches(attempt)) return false;
+      if (matches && Number(current.revision) >= Number(attempt.result.revision)) attempt.result = current;
+      else if (!matches) attempt.conflict = true;
+      attempt.needsValidation = false;
+      return true;
+    } catch (error) {
+      if (!this.current(epoch) || !this.saveAttemptMatches(attempt)) return false;
+      if ([401, 403, 404].includes(Number(error.statusCode))) { attempt.result = null; attempt.error = error; return true; }
+      this.setData({ busy: false, accessRecheckRequired: true, notice: '保存结果核对失败，未保存内容已保留，请重试。' });
+      return false;
+    }
+  },
+  async recoverSaveResult(attempt, detail) {
+    if (attempt.result || !attempt.error || !attempt.kind.startsWith('update_')) return;
+    const status = Number(attempt.error.statusCode);
+    if (status && status < 500 && status !== 409) return;
+    try {
+      let saved;
+      if (attempt.kind === 'update_note') {
+        saved = (detail && detail.notes || []).find(item => item.note_id === attempt.noteID);
+        if (!saved && typeof api.getProjectNote === 'function') saved = await api.getProjectNote(attempt.projectID, attempt.noteID);
+        if (!saved || saved.note_id !== attempt.noteID || saved.project_id !== attempt.projectID
+          || noteContentSignature(savedNoteDraft(saved)) !== attempt.draftSignature) return;
+      } else {
+        if (!detail && typeof api.getProjectNoteProject === 'function') detail = await api.getProjectNoteProject(attempt.projectID);
+        saved = detail && detail.project;
+        if (!saved || saved.project_id !== attempt.projectID || Object.keys(attempt.payload).some(key => key !== 'expected_revision' && saved[key] !== attempt.payload[key])) return;
+      }
+      if (Number(saved.revision) > Number(attempt.payload.expected_revision)) { attempt.result = saved; attempt.error = null; }
+    } catch (error) { if ([401, 403, 404].includes(Number(error.statusCode))) attempt.error = error; }
+  },
+  finishSaveAttempt(attempt) {
+    if (!this.saveAttemptMatches(attempt)) return null;
+    if (!attempt.result) {
+      const error = attempt.error || new Error('保存结果待确认，请重试保存。'), status = Number(error.statusCode);
+      if ([401, 403, 404].includes(status)) {
+        this._loaded = false; this.clearProtected();
+        this.setData({ loginRequired: status === 401, projectLoadFailed: status !== 401, error: status === 401 ? '' : error.message });
+      } else {
+        // 明确拒绝允许修正输入；网络/服务故障继续沿用原始创建载荷与操作标识。
+        if (status >= 400 && status < 500 && ![408, 429].includes(status)) this._saveAttempt = null;
+        this.setData({ busy: false, projectCreatePending: !!this._saveAttempt && attempt.kind === 'create_project', error: error.message || '保存失败，请重试。' });
+      }
+      return null;
+    }
+    const saved = attempt.result;
+    this._saveAttempt = null;
+    if (attempt.kind === 'create_project') {
+      this._selectedProjectID = saved.project_id; this._selectedNoteID = ''; this._selectedVersionID = ''; this._newNote = false;
+      this.setData(Object.assign({ projectName: '', projectCreatePending: false, busy: false }, filteredProjectState([saved, ...this.data.projects.filter(item => item.project_id !== saved.project_id)], this.data.projectKeyword)));
+      this.applyProjectDetail({ project: saved }, '项目已创建。', null, null, 'detail');
+      const epoch = this._epoch;
+      if (!attempt.conflict) setTimeout(() => { if (this.current(epoch) && this.data.selectedProject && this.data.selectedProject.project_id === saved.project_id) void this.startNewNote(); }, 0);
+    } else if (attempt.kind === 'update_project') {
+      const savedForm = projectForm(saved), unchanged = attempt.formSignature === this.projectFormSignature();
+      const projectState = filteredProjectState(this.data.projects.map(item => item.project_id === saved.project_id ? Object.assign({}, item, saved) : item), this.data.projectKeyword);
+      this.setData(Object.assign({ selectedProject: saved, projectEdit: unchanged ? savedForm : this.data.projectEdit,
+        projectStatusLabel: statusLabels[saved.status] || '初步方案', busy: false,
+        notice: unchanged ? '项目资料已保存，已冻结版本仍保留原有资料。' : '请求发起时的资料已保存，当前新修改尚未保存。',
+      }, projectState));
+      this._projectFormBaseline = JSON.stringify(savedForm);
+      if (this._loadedFormState) this._loadedFormState.projectEdit = Object.assign({}, savedForm);
+    } else {
+      const unchanged = attempt.draftSignature === noteContentSignature(this.noteDraft());
+      this._shareAttempt = null; this._selectedNoteID = saved.note_id; this._newNote = false; this._selectedVersionID = ''; this.adoptMediaFailureQueue(saved.note_id);
+      this.setData({ notes: [saved, ...this.data.notes.filter(item => item.note_id !== saved.note_id)], noteIndex: 0, note: saved,
+        frozenVersion: null, activeShare: null, busy: false, noteDirty: !unchanged,
+        notice: unchanged ? '笔记已保存。' : '请求发起时的内容已保存，当前新修改尚未保存。' });
+      // 基线和丢弃目标只来自提交成功的快照，不能把后续输入误标为已保存。
+      this._noteFormBaseline = unchanged ? this.noteFormSignature() : JSON.stringify({ project_id: attempt.projectID, note_id: saved.note_id, new_note: false, draft: savedNoteDraft(saved) });
+      this._loadedFormState = Object.assign({}, this._loadedFormState || { projectEdit: Object.assign({}, this.data.projectEdit) },
+        { noteTitle: saved.title, noteBody: this.data.bodyReadOnly ? '' : saved.body, noteMedia: attempt.media });
+    }
+    if (attempt.conflict) {
+      // 保留本地输入和已创建的 ID，但必须重新打开核对远端版本后才能覆盖保存。
+      this._saveConflict = true;
+      this.setData({ noteDirty: true, notice: '', error: '内容已在其他设备更新，请返回项目并重新打开，核对最新内容后再保存。' });
+      return null;
+    }
+    return saved;
+  },
   // 选择器反馈跨权限重验保留：重验会清空 error/notice，完成后回填一次。
   flushPickerFeedback() {
     const pending = this._pendingPickerFeedback;
@@ -273,6 +423,7 @@ Page({
     // 保护性清空递增失效代际：在途上传/回调据此判断自己是否已作废，不得重建已清空的受保护状态。
     this.closeNoteVideoPreview();
     this._protectedGeneration = (this._protectedGeneration || 0) + 1;
+    this._saveAttempt = null; this._projectCreationInstance = ''; this._saveConflict = false;
     this._noteFormBaseline = null; this._projectFormBaseline = null; this._loadedFormState = null; this.resetDraftInstance(); this._noteMediaFailures = null; this._noteMediaPending = null; this._noteMediaUpload = null; this._pendingPickerFeedback = null; this._hydrateResumePending = false; this._projectListGeneration = (this._projectListGeneration || 0) + 1; this._projectListPreviewRequest = (this._projectListPreviewRequest || 0) + 1; this._projectListPreviewContext = null; this._projectListPreviewPromise = null; this._noteRowPreviewRequest = (this._noteRowPreviewRequest || 0) + 1; this._noteRowPreviewContext = null; this._noteRowPreviewPromise = null; this._sendAttempt = null; this._aiPanelRequest = (this._aiPanelRequest || 0) + 1; this._aiPanelLaunch = null; this.abortNoteAI();
     this.setData(Object.assign(blankProtected(), { loading: false, loginRequired: false, accessRecheckRequired: false, error: '', notice: '', busy: false }));
   },
@@ -286,7 +437,7 @@ Page({
     this._loadedFormState = { projectEdit: Object.assign({}, this.data.projectEdit), noteTitle: this.data.noteTitle, noteBody: this.data.noteBody, noteMedia: (this.data.noteMedia || []).map(item => Object.assign({}, item)) };
   },
   hasUnsavedChanges() {
-    return this._noteFormBaseline != null && this._noteFormBaseline !== this.noteFormSignature()
+    return !!this._saveConflict || this._noteFormBaseline != null && this._noteFormBaseline !== this.noteFormSignature()
       || this._projectFormBaseline != null && this._projectFormBaseline !== this.projectFormSignature();
   },
   confirmDiscardChanges(hasChanges) {
@@ -296,6 +447,7 @@ Page({
   },
 
   restoreLoadedForms() {
+    this._saveAttempt = null;
     const state = this._loadedFormState;
     if (state) this.setData({ aiPanelOpen: false, aiPanelStreaming: false, aiPanelText: '', aiPanelPrompt: '', aiPanelError: '', aiPanelNotice: '', projectEdit: Object.assign({}, state.projectEdit), noteTitle: state.noteTitle, noteBody: state.noteBody, noteMedia: state.noteMedia.map(item => Object.assign({}, item)) });
   },
@@ -308,7 +460,8 @@ Page({
       const epoch = this._epoch, view = this.data.pageView;
       if (!await this.confirmDiscardChanges(!!this.data.projectName || !!this.data.customerRef)
         || !this.current(epoch) || this.data.pageView !== view || this.data.busy) return;
-      this.setData({ pageView: 'list', navigationTitle: '我的项目', projectName: '', ownerIndex: 0, ownerID: this.data.owners[0] || '', error: '', notice: '' }, () => this.scrollPage('list'));
+      this._saveAttempt = null; this._projectCreationInstance = '';
+      this.setData({ pageView: 'list', navigationTitle: '我的项目', projectName: '', projectCreatePending: false, ownerIndex: 0, ownerID: this.data.owners[0] || '', error: '', notice: '' }, () => this.scrollPage('list'));
       return;
     }
     if (this.data.pageView === 'members' && this._returnToPackage) {
@@ -325,6 +478,7 @@ Page({
       return;
     }
     if (!await this.confirmDiscardChanges() || !unchanged()) return;
+    this._saveAttempt = null;
     const kept = { projects: this.data.projects, projectKeyword: this.data.projectKeyword, projectVisibleCount: this.data.projectVisibleCount, owners: this.data.owners, ownerChoices: this.data.ownerChoices, ownerID: this.data.ownerID, ownerIndex: this.data.ownerIndex };
     this._selectedProjectID = ''; this._selectedNoteID = ''; this._selectedVersionID = ''; this._newNote = false;
     this._noteFormBaseline = null; this._projectFormBaseline = null; this._loadedFormState = null;
@@ -337,7 +491,8 @@ Page({
   openProjectCreation() {
     if (this.data.busy || this.data.loading || this.data.projectLoadFailed) return;
     if (!this.data.owners.length) { this.setData({ projectLoadFailed: true, error: '暂无可用的项目归属，请重新加载或联系管理员。' }); return; }
-    this.setData({ pageView: 'create', navigationTitle: '新建项目', projectName: '', customerRef: '', customerName: '', customerPickerOpen: false, projectCustomers: [], customerCursor: '', customerAsOf: '', customerShareCursor: '', customerWindowNext: '', customerKeyword: '', customerLoading: false, ownerIndex: 0, ownerID: this.data.owners[0] || '', error: '', notice: '' }, () => this.scrollPage('create'));
+    this._projectCreationInstance = this.newDraftInstanceID(); this._saveAttempt = null;
+    this.setData({ pageView: 'create', navigationTitle: '新建项目', projectName: '', projectCreatePending: false, customerRef: '', customerName: '', customerPickerOpen: false, projectCustomers: [], customerCursor: '', customerAsOf: '', customerShareCursor: '', customerWindowNext: '', customerKeyword: '', customerLoading: false, ownerIndex: 0, ownerID: this.data.owners[0] || '', error: '', notice: '' }, () => this.scrollPage('create'));
   },
   async closeProjectSettings() {
     if (this.data.busy) return;
@@ -345,6 +500,7 @@ Page({
     const changed = this._projectFormBaseline != null && this._projectFormBaseline !== this.projectFormSignature();
     if (!await this.confirmDiscardChanges(changed) || !this.current(epoch) || this.data.selectedProject !== project || this.data.pageView !== view || this.data.busy) return;
     // 收起项目资料仅恢复项目字段，不能丢弃仍在编辑的笔记。
+    if (this._saveAttempt && this._saveAttempt.kind === 'update_project') this._saveAttempt = null;
     if (this._loadedFormState) this.setData({ projectEdit: Object.assign({}, this._loadedFormState.projectEdit) });
     this.setData({ projectSettingsOpen: false });
   },
@@ -381,16 +537,23 @@ Page({
   async revalidateProjectAccess() {
     const epoch = this._epoch = (this._epoch || 0) + 1;
     const project = this.data.selectedProject;
-    // 已加载过的页面静默重验：返回本页时不再整页切到"正在加载…"造成闪屏。
-    // 新 epoch 已废弃上一轮写操作，在发起重验时同步释放旧锁；
-    // 重验完成回调不再写 busy，避免清掉新 epoch 后启动的操作。
+    const pending = this.saveAttemptMatches(this._saveAttempt) ? this._saveAttempt : null;
+    // 保存回执尚未核对前继续锁住操作；无保存时沿用静默重验，避免闪屏。
     this.setData(this._loaded
-      ? { busy: !!this._noteMediaUpload, loginRequired: false, accessRecheckRequired: false, error: '', notice: '' }
-      : { busy: false, loading: true, loginRequired: false, accessRecheckRequired: false, error: '', notice: '' });
+      ? { busy: !!this._noteMediaUpload || !!pending, loginRequired: false, accessRecheckRequired: false, error: '', notice: '' }
+      : { busy: !!pending, loading: true, loginRequired: false, accessRecheckRequired: false, error: '', notice: '' });
     try {
-      if (project) await api.getProjectNoteProject(project.project_id); else await api.workbenchContext();
+      if (pending && pending.promise) await pending.promise;
+      if (!this.current(epoch)) return;
+      const projectID = pending && pending.kind === 'create_project' && pending.result ? pending.result.project_id : project && project.project_id;
+      const detail = projectID ? await api.getProjectNoteProject(projectID) : await api.workbenchContext();
       if (!this.current(epoch)) return;
       this.setData({ loading: false, accessRecheckRequired: false, notice: '' });
+      if (pending && this._saveAttempt === pending && this.saveAttemptMatches(pending)) {
+        await this.recoverSaveResult(pending, detail);
+        if (this.current(epoch) && this._saveAttempt === pending && await this.validateSaveReceipt(pending, detail, epoch)
+          && this.current(epoch) && this._saveAttempt === pending) this.finishSaveAttempt(pending);
+      }
     } catch (error) {
       if (!this.current(epoch)) return;
       const status = Number(error.statusCode);
@@ -517,8 +680,8 @@ Page({
       ? Object.assign({}, item, { preview_path: '', preview_loading: false, preview_error: '缩略图暂时无法显示' }) : item) });
   },
 
-  setProjectName(event) { this.setData({ projectName: value(event) }); },
-  setOwnerID(event) { const index = Number(event.detail.value) || 0, choice = this.data.ownerChoices[index]; this.setData({ ownerIndex: index, ownerID: choice && choice.owner_id || this.data.owners[index] || '' }); },
+  setProjectName(event) { if (!this.data.projectCreatePending) this.setData({ projectName: value(event) }); },
+  setOwnerID(event) { if (this.data.projectCreatePending) return; const index = Number(event.detail.value) || 0, choice = this.data.ownerChoices[index]; this.setData({ ownerIndex: index, ownerID: choice && choice.owner_id || this.data.owners[index] || '' }); },
   setConfirmerChoice(event) { const index = Number(event.detail.value) || 0, member = this.data.confirmerChoices[index]; this.setData({ confirmerIndex: index, confirmerAccount: member ? member.actor_id : '' }); },
   setNoteTitle(event) { this.setData({ noteTitle: value(event) }, () => this.setData({ noteDirty: this.hasUnsavedChanges() })); },
   setNoteBody(event) { if (!this.data.bodyReadOnly) { this._noteCursor = Number(event.detail && event.detail.cursor); this.setData({ noteBody: String(event.detail && event.detail.value || '') }, () => this.setData({ noteDirty: this.hasUnsavedChanges() })); } },
@@ -852,22 +1015,20 @@ Page({
     return this.updateProjectDetails({ name: form.name.trim(), location: String(form.location || '').trim(), building_area: area, floors, style: String(form.style || '').trim() });
   },
   async markProjectRevising() {
+    if (this.data.busy || !this.data.selectedProject) return;
+    const epoch = this._epoch, project = this.data.selectedProject, view = this.data.pageView;
     const projectChanged = this._projectFormBaseline != null && this._projectFormBaseline !== this.projectFormSignature();
-    if (!await this.confirmDiscardChanges(projectChanged)) return;
+    if (!await this.confirmDiscardChanges(projectChanged) || !this.current(epoch) || this.data.selectedProject !== project || this.data.pageView !== view || this.data.busy) return;
+    if (projectChanged) {
+      if (this._saveAttempt && this._saveAttempt.kind === 'update_project') this._saveAttempt = null;
+      if (this._loadedFormState) this.setData({ projectEdit: Object.assign({}, this._loadedFormState.projectEdit) });
+    }
     return this.updateProjectDetails({ status: 'revising' });
   },
   async updateProjectDetails(patch) {
     const project = this.data.selectedProject; if (!project || this.data.busy) return;
-    const epoch = this._epoch; this.setData({ busy: true, error: '', notice: '' });
-    try {
-      const saved = await api.updateProjectNoteProject(project.project_id, Object.assign({}, patch, { expected_revision: project.revision }));
-      if (!this.current(epoch) || this._selectedProjectID && this._selectedProjectID !== project.project_id) return;
-      const projectState = filteredProjectState(this.data.projects.map(item => item.project_id === saved.project_id ? saved : item), this.data.projectKeyword);
-      this.setData(Object.assign({ selectedProject: saved, projectEdit: projectForm(saved), projectStatusLabel: statusLabels[saved.status] || '初步方案', busy: false, notice: '项目资料已保存，已冻结版本仍保留原有资料。' }, projectState), () => {
-        this._projectFormBaseline = this.projectFormSignature();
-        if (this._loadedFormState) this._loadedFormState.projectEdit = Object.assign({}, this.data.projectEdit);
-      });
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '项目资料保存失败，请重新载入后重试' }); }
+    if (this._saveConflict) { this.setData({ error: '请返回项目并重新打开，核对最新内容后再保存。' }); return; }
+    return this.runSaveAttempt(this.newSaveAttempt('update_project', Object.assign({}, patch, { expected_revision: project.revision })));
   },
   async preselectProjectCustomer(epoch) {
     const ref = this._targetCustomerRef, request = this._customerRequest = (this._customerRequest || 0) + 1;
@@ -893,6 +1054,7 @@ Page({
   },
   closeProjectCustomers() { this._customerRequest = (this._customerRequest || 0) + 1; this.setData({ customerPickerOpen: false, customerLoading: false, customerError: '' }); },
   clearProjectCustomer() {
+    if (this.data.projectCreatePending) return;
     this.closeProjectCustomers();
     if (this.data.pageView === 'detail' && this.data.selectedProject) return this.updateProjectCustomer('', '');
     this.setData({ customerRef: '', customerName: '' });
@@ -942,18 +1104,14 @@ Page({
     }
   },
   async createProjectNoteProject() {
-    if (this.data.customerLoading) return;
-    if (this.data.busy || this.data.loading || this.data.projectLoadFailed) return;
+    if (this.data.customerLoading || this.data.busy || this.data.loading || this.data.projectLoadFailed) return;
     if (!this.data.ownerID) { this.setData({ error: '暂无可用的项目归属，请返回重新加载。' }); return; }
     if (!this.data.projectName) { this.setData({ error: '请填写项目名称。' }); return; }
-    if (!await this.confirmDiscardChanges()) return;
-    const epoch = this._epoch; this.setData({ busy: true, error: '', notice: '' });
-    try {
-      const input = { name: this.data.projectName, owner_id: this.data.ownerID };
-      if (this.data.customerRef) input.customer_ref = this.data.customerRef;
-      const project = await api.createProjectNoteProject(input);
-      if (this.current(epoch)) { this._selectedProjectID = project.project_id; this._selectedNoteID = ''; this._selectedVersionID = ''; this._newNote = false; this.setData(Object.assign({ projectName: '', busy: false }, filteredProjectState([project, ...this.data.projects], this.data.projectKeyword))); this.applyProjectDetail({ project }, '项目已创建。', null, null, 'detail'); setTimeout(() => { if (this.current(epoch)) void this.startNewNote(); }, 0); }
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '项目创建失败' }); }
+    const epoch = this._epoch;
+    if (!await this.confirmDiscardChanges() || !this.current(epoch) || this.data.busy) return;
+    const input = { name: this.data.projectName, owner_id: this.data.ownerID };
+    if (this.data.customerRef) input.customer_ref = this.data.customerRef;
+    return this.runSaveAttempt(this.newSaveAttempt('create_project', input));
   },
   async selectProject(event) {
     const id = String(event.currentTarget.dataset.id || '');
@@ -1054,6 +1212,7 @@ Page({
     return { media: fittedMedia, blocks, groups: groupNoteImages(fittedMedia, fittedMedia, windowInfo) };
   },
   applyProjectDetail(result, notice, fixed, presentation, requestedView) {
+    this._saveConflict = false;
     const project = result.project || result, notes = result.notes || [], versions = result.versions || [], shares = result.shares || [];
     const requested = this._selectedVersionID || this._targetVersionID;
     if (fixed) { this._selectedNoteID = fixed.note_id; this._newNote = false; }
@@ -1178,6 +1337,7 @@ Page({
   },
   async startNewNote() {
     if (this.data.busy || !await this.confirmDiscardChanges()) return;
+    this._saveConflict = false;
     this._newNote = true; this._selectedNoteID = ''; this._selectedVersionID = ''; this._targetVersionID = ''; this._shareAttempt = null; this._sendAttempt = null;
     this.editNote(); this._editorScrollTop = 0;
     this.setData({ pageView: 'editor', navigationTitle: '项目笔记', projectSettingsOpen: false, note: null, noteTitle: '', noteBody: '', noteMedia: [], bodyReadOnly: false, historyMode: false, versionView: null, versionMedia: [], versionBlocks: [], historyNotice: '', feedbacks: [], confirmations: [], selectedFeedback: null, feedbackID: '', feedbackReply: '' }, () => { this.ensureDraftInstance(true); this.publishMediaFailures(); this._noteFormBaseline = this.noteFormSignature(); this.scrollPage('editor'); });
@@ -1670,37 +1830,11 @@ Page({
   async persistNote(update) {
     const project = this.data.selectedProject, note = this.data.note, draft = this.noteDraft();
     if (!project || !draft.title || (!this.data.bodyReadOnly && !draft.body.trim()) || update && !note || this.data.busy) return;
-    // 创建接口采用严格字段校验，修订号仅用于编辑已有笔记的并发校验。
+    if (this._saveConflict) { this.setData({ error: '请返回项目并重新打开，核对最新内容后再保存。' }); return; }
+    // 一旦恢复创建结果，后续编辑必须走更新，不能再次创建同一份草稿。
+    update = !!note;
     if (!update) delete draft.expected_revision;
-    const launch = {
-      epoch: this._epoch, token: this._token, generation: this._protectedGeneration || 0,
-      account: draftAccount(), projectID: project.project_id, noteID: note && note.note_id || '',
-      instanceID: this.currentDraftInstanceID(), signature: this.noteFormSignature(), draftSignature: noteContentSignature(draft),
-    };
-    const sameIdentity = () => this.current(launch.epoch) && this._token === launch.token
-      && (this._protectedGeneration || 0) === launch.generation && draftAccount() === launch.account
-      && !!this.data.selectedProject && this.data.selectedProject.project_id === launch.projectID
-      && this.currentDraftInstanceID() === launch.instanceID;
-    this.setData({ busy: true, error: '', notice: '' });
-    try {
-      const saved = update ? await api.saveProjectNote(note.note_id, draft) : await api.createProjectNote(project.project_id, draft);
-      if (!sameIdentity()) return null;
-      const formUnchanged = launch.draftSignature === noteContentSignature(this.noteDraft());
-      this._shareAttempt = null; this._selectedNoteID = saved.note_id; this._newNote = false; this._selectedVersionID = ''; this.adoptMediaFailureQueue(saved.note_id);
-      this.setData({
-        notes: [saved, ...this.data.notes.filter(item => item.note_id !== saved.note_id)], noteIndex: 0, note: saved,
-        frozenVersion: null, activeShare: null, busy: false,
-        notice: formUnchanged ? '笔记已保存。' : '请求发起时的内容已保存，当前新修改尚未保存。',
-      });
-      // 微信 setData 的 this.data 会同步更新，但渲染完成回调异步。发送编排必须立即看到新基线，
-      // 否则首次点击“发给客户”只会保存，必须再点一次。
-      if (formUnchanged) {
-        this._noteFormBaseline = this.noteFormSignature();
-        this._loadedFormState = { projectEdit: Object.assign({}, this.data.projectEdit), noteTitle: this.data.noteTitle, noteBody: this.data.noteBody, noteMedia: (this.data.noteMedia || []).map(item => Object.assign({}, item)) };
-        this.setData({ noteDirty: false });
-      }
-      return saved;
-    } catch (error) { if (sameIdentity()) this.setData({ busy: false, error: error.message || '笔记保存失败' }); return null; }
+    return this.runSaveAttempt(this.newSaveAttempt(update ? 'update_note' : 'create_note', draft));
   },
   // 失败队列按「账号+项目+草稿」分开保存：切换笔记不丢、连续新建不串、刷新竞态不覆盖。
   mediaFailureOwnerKey() {
@@ -2003,6 +2137,7 @@ Page({
   async prepareProjectNoteSend() {
     const project = this.data.selectedProject, draft = this.noteDraft();
     if (!project || this.data.busy || !draft.title || (!this.data.bodyReadOnly && !draft.body.trim())) return;
+    if (this._saveConflict) { this.setData({ error: '请重新打开笔记，核对最新内容后再发送。' }); return; }
     this.setData({ error: '', notice: '' });
     let note = this.data.note;
     if (!note || this._noteFormBaseline !== this.noteFormSignature()) {
@@ -2068,6 +2203,7 @@ Page({
     }
   },
   async freezeProjectNoteVersion() {
+    if (this._saveConflict) { this.setData({ error: '请重新打开笔记，核对最新内容后再生成版本。' }); return; }
     const note = this.data.note; if (!note || this.data.busy) return;
     const draft = this.noteDraft();
     const sameDraft = draft.title === note.title && draft.body === note.body && draft.body_format === note.body_format

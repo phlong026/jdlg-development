@@ -21,9 +21,9 @@
     <block wx:elif="{{pageView === 'create'}}">
       <view class="create-form">
         <text class="field-label">项目名称</text>
-        <input value="{{projectName}}" bindinput="setProjectName" maxlength="100" placeholder="例如：林宅改造" focus="{{true}}" />
-        <label wx:if="{{ownerChoices.length > 1}}" class="owner-field"><text class="field-label">项目归属</text><picker range="{{ownerChoices}}" range-key="display_name" value="{{ownerIndex}}" bindchange="setOwnerID"><view class="picker compact-picker">{{ownerChoices[ownerIndex].display_name}} <text class="arrow small">›</text></view></picker></label>
-        <view wx:if="{{customerRef}}" class="linked-customer"><text class="project-meta">将关联 {{customerName || '当前客户'}}</text><button class="text-button" bindtap="clearProjectCustomer">取消</button></view>
+        <input value="{{projectName}}" bindinput="setProjectName" disabled="{{projectCreatePending}}" maxlength="100" placeholder="例如：林宅改造" focus="{{true}}" />
+        <label wx:if="{{ownerChoices.length > 1}}" class="owner-field"><text class="field-label">项目归属</text><picker range="{{ownerChoices}}" range-key="display_name" value="{{ownerIndex}}" bindchange="setOwnerID" disabled="{{projectCreatePending}}"><view class="picker compact-picker">{{ownerChoices[ownerIndex].display_name}} <text class="arrow small">›</text></view></picker></label>
+        <view wx:if="{{customerRef}}" class="linked-customer"><text class="project-meta">将关联 {{customerName || '当前客户'}}</text><button class="text-button" bindtap="clearProjectCustomer" disabled="{{projectCreatePending}}">取消</button></view>
         <text class="create-hint">客户与项目资料可稍后补充</text>
       </view>
       <view class="create-dock"><button class="primary" loading="{{busy}}" disabled="{{busy || customerLoading || !projectName || !ownerID}}" bindtap="createProjectNoteProject">创建并写笔记</button></view>

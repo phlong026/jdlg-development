@@ -67,6 +67,247 @@ function authorizedSharedReader(api, wxOverrides = {}) {
   return page;
 }
 
+async function savingNotePage(api, wxOverrides = {}, savedNote) {
+  const page = pageHarness('projectnotes', api, wxOverrides);
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._loaded = true;
+  page.applyProjectDetail({ project: { project_id: 'save-project', name: '项目', revision: 1 }, notes: savedNote ? [savedNote] : [], versions: [] }, '', null, null, savedNote ? 'editor' : 'detail');
+  if (!savedNote) await page.startNewNote();
+  page.setNoteTitle({ detail: { value: '提交标题' } });
+  page.setNoteBody({ detail: { value: '提交正文' } });
+  return page;
+}
+
+test('M01 hidden create restores its receipt after access recheck without creating a duplicate', async () => {
+  let finish, saved, creates = 0;
+  const project = { project_id: 'save-project', name: '项目', revision: 1 };
+  const page = await savingNotePage({
+    createProjectNote: (_id, draft) => { creates++; saved = { ...draft, project_id: project.project_id, note_id: 'saved-note', revision: 1 }; return new Promise(resolve => { finish = () => resolve(saved); }); },
+    getProjectNoteProject: async () => ({ project, notes: [], versions: [] }),
+    getProjectNote: async () => saved,
+  });
+  const pending = page.createProjectNote();
+  page.onHide(); finish(); await pending;
+  assert.equal(page.data.note, null, 'hidden results must not update protected UI');
+  await page.onShow();
+  assert.equal(page.data.note.note_id, 'saved-note');
+  assert.equal(page.data.note.revision, 1);
+  assert.equal(page.data.busy, false);
+  assert.equal(page.hasUnsavedChanges(), false);
+  assert.equal(creates, 1);
+});
+
+test('M01 foreground recheck keeps an in-flight save locked and preserves newer input', async () => {
+  let finish, saved;
+  const page = await savingNotePage({
+    createProjectNote: (_id, draft) => new Promise(resolve => { saved = { ...draft, project_id: 'save-project', note_id: 'saved-note', revision: 1 }; finish = () => resolve(saved); }),
+    getProjectNoteProject: async () => ({ project: { project_id: 'save-project' }, notes: [], versions: [] }),
+    getProjectNote: async () => saved,
+  });
+  const pending = page.createProjectNote();
+  page.setNoteBody({ detail: { value: '保存期间继续输入' } });
+  page.onHide(); const showing = page.onShow();
+  await Promise.resolve();
+  assert.equal(page.data.busy, true);
+  finish(); await pending; await showing;
+  assert.equal(page.data.note.note_id, 'saved-note');
+  assert.equal(page.data.noteBody, '保存期间继续输入');
+  assert.equal(page.hasUnsavedChanges(), true);
+  assert.equal(page._loadedFormState.noteBody, '提交正文');
+});
+
+test('M01 uncertain create retries its original operation and payload before saving newer edits', async () => {
+  const calls = []; let saved;
+  const page = await savingNotePage({
+    createProjectNote: async (_id, draft) => {
+      calls.push(JSON.parse(JSON.stringify(draft)));
+      saved = saved || { ...draft, project_id: 'save-project', note_id: 'saved-note', revision: 1 };
+      if (calls.length === 1) throw new Error('响应丢失');
+      return saved;
+    },
+    saveProjectNote: async (_id, draft) => ({ ...draft, project_id: 'save-project', note_id: 'saved-note', revision: 2 }),
+    getProjectNote: async () => saved,
+  });
+  await page.createProjectNote();
+  page.setNoteBody({ detail: { value: '重试前继续输入' } });
+  await page.createProjectNote();
+  assert.ok(calls[0].operation_id);
+  assert.deepEqual(calls[1], calls[0]);
+  assert.equal(page.data.noteBody, '重试前继续输入');
+  assert.equal(page.hasUnsavedChanges(), true);
+  await page.saveProjectNote();
+  assert.equal(page.data.note.revision, 2);
+  assert.equal(page.hasUnsavedChanges(), false);
+});
+
+test('M01 lost update response reconciles the committed revision without overwriting current text', async () => {
+  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  let saved = initial;
+  const page = await savingNotePage({
+    saveProjectNote: async (_id, draft) => { saved = { ...draft, project_id: 'save-project', note_id: 'saved-note', revision: 4 }; throw new Error('响应丢失'); },
+    getProjectNoteProject: async () => ({ project: { project_id: 'save-project', revision: 1 }, notes: [saved], versions: [] }),
+    getProjectNote: async () => saved,
+  }, {}, initial);
+  await page.saveProjectNote();
+  page.setNoteBody({ detail: { value: '随后继续输入' } });
+  page.onHide(); await page.onShow();
+  assert.equal(page.data.note.revision, 4);
+  assert.equal(page.data.noteBody, '随后继续输入');
+  assert.equal(page.hasUnsavedChanges(), true);
+});
+
+test('M01 revoked access discards a hidden successful create receipt', async () => {
+  let finish;
+  const page = await savingNotePage({
+    createProjectNote: (_id, draft) => new Promise(resolve => { finish = () => resolve({ ...draft, project_id: 'save-project', note_id: 'saved-note', revision: 1 }); }),
+    getProjectNoteProject: async () => { throw Object.assign(new Error('权限失效'), { statusCode: 403 }); },
+  });
+  const pending = page.createProjectNote(); page.onHide(); finish(); await pending;
+  await page.onShow();
+  assert.equal(page.data.selectedProject, null);
+  assert.equal(page.data.note, null);
+  assert.equal(page._saveAttempt, null);
+});
+
+test('M01 hidden project creation is recovered once and creation inputs stay bound during an uncertain retry', async () => {
+  let finish, calls = 0;
+  const payloads = [];
+  const saved = { project_id: 'created-project', name: '新项目', owner_id: 'owner-one', revision: 1 };
+  const page = pageHarness('projectnotes', {
+    createProjectNoteProject: input => { calls++; payloads.push(JSON.parse(JSON.stringify(input))); return new Promise(resolve => { finish = () => resolve(saved); }); },
+    getProjectNoteProject: async id => { assert.equal(id, saved.project_id); return { project: saved, notes: [], versions: [] }; },
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._loaded = true;
+  page.setData({ loading: false, owners: ['owner-one'], ownerID: 'owner-one' });
+  page.openProjectCreation(); page.setProjectName({ detail: { value: '新项目' } });
+  const pending = page.createProjectNoteProject(); await new Promise(resolve => setImmediate(resolve));
+  page.setProjectName({ detail: { value: '不能覆盖在途创建' } });
+  assert.equal(page.data.projectName, '新项目');
+  page.onHide(); finish(); await pending;
+  assert.equal(page.data.selectedProject, null);
+  await page.onShow();
+  assert.equal(page.data.selectedProject.project_id, saved.project_id);
+  assert.ok(payloads[0].operation_id);
+  assert.equal(page.data.projectCreatePending, false);
+  assert.equal(calls, 1);
+});
+
+test('M01 hidden metadata save restores its revision while preserving later fields', async () => {
+  let finish, saved;
+  const project = { project_id: 'p', name: '原名', revision: 1 };
+  const page = pageHarness('projectnotes', {
+    updateProjectNoteProject: (_id, input) => new Promise(resolve => { saved = { ...project, ...input, revision: 2 }; finish = () => resolve(saved); }),
+    getProjectNoteProject: async () => ({ project: saved || project, notes: [], versions: [] }),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._loaded = true;
+  page.applyProjectDetail({ project, notes: [], versions: [] });
+  page.setProjectField({ currentTarget: { dataset: { field: 'name' } }, detail: { value: '提交名称' } });
+  const pending = page.saveProjectDetails();
+  page.setProjectField({ currentTarget: { dataset: { field: 'name' } }, detail: { value: '后续名称' } });
+  page.onHide(); finish(); await pending; await page.onShow();
+  assert.equal(page.data.selectedProject.revision, 2);
+  assert.equal(page.data.projectEdit.name, '后续名称');
+  assert.equal(page._loadedFormState.projectEdit.name, '提交名称');
+  assert.equal(page.hasUnsavedChanges(), true);
+});
+
+test('M01 switched account or draft cannot receive a late save result', async () => {
+  for (const change of ['account', 'draft']) {
+    let finish;
+    const storage = { token: 'session-token', userInfo: { id: 101 } };
+    const page = await savingNotePage({
+      createProjectNote: (_id, draft) => new Promise(resolve => { finish = () => resolve({ ...draft, project_id: 'save-project', note_id: 'old-result', revision: 1 }); }),
+    }, { getStorageSync: key => storage[key] || '' });
+    const pending = page.createProjectNote();
+    if (change === 'account') { storage.token = 'new-account'; storage.userInfo = { id: 202 }; page.clearProtected(); }
+    else { page.resetDraftInstance(); page.ensureDraftInstance(true); page.setData({ noteTitle: '另一个草稿', noteBody: '新草稿正文' }); }
+    finish(); await pending;
+    assert.equal(page.data.note, null);
+    if (change === 'draft') assert.equal(page.data.noteBody, '新草稿正文');
+  }
+});
+
+test('M01 an unrelated remote update is not adopted as a successful local save', async () => {
+  const original = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const remote = { ...original, revision: 4, body: '另一台设备的正文' };
+  const page = await savingNotePage({
+    saveProjectNote: async () => { throw Object.assign(new Error('版本冲突，请重新读取'), { statusCode: 409 }); },
+    getProjectNote: async () => remote,
+  }, {}, original);
+  await page.saveProjectNote();
+  assert.equal(page.data.note.revision, 3);
+  assert.equal(page.data.noteBody, '提交正文');
+  assert.equal(page.hasUnsavedChanges(), true);
+  assert.match(page.data.error, /版本冲突/);
+});
+
+test('M01 cached save receipt cannot restore a note deleted before returning', async () => {
+  let finish;
+  const page = await savingNotePage({
+    createProjectNote: (_id, input) => new Promise(resolve => { finish = () => resolve({ ...input, project_id: 'save-project', note_id: 'deleted-note', revision: 1 }); }),
+    getProjectNoteProject: async () => ({ project: { project_id: 'save-project' }, notes: [], versions: [] }),
+    getProjectNote: async () => { throw Object.assign(new Error('笔记已删除'), { statusCode: 404 }); },
+  });
+  const pending = page.createProjectNote(); page.onHide(); finish(); await pending; await page.onShow();
+  assert.equal(page.data.note, null);
+  assert.equal(page.data.selectedProject, null);
+  assert.equal(page._saveAttempt, null);
+});
+
+test('M01 recovered creation keeps its ID but blocks overwriting a later remote revision', async () => {
+  let finish, saved, updates = 0;
+  const page = await savingNotePage({
+    createProjectNote: (_id, input) => new Promise(resolve => { saved = { ...input, project_id: 'save-project', note_id: 'saved-note', revision: 1 }; finish = () => resolve(saved); }),
+    getProjectNoteProject: async () => ({ project: { project_id: 'save-project' }, notes: [], versions: [] }),
+    getProjectNote: async () => ({ ...saved, revision: 2, body: '其他设备修改' }),
+    saveProjectNote: async () => { updates++; return {}; },
+  });
+  const pending = page.createProjectNote(); page.setNoteBody({ detail: { value: '本机继续输入' } });
+  page.onHide(); finish(); await pending; await page.onShow();
+  assert.equal(page.data.note.note_id, 'saved-note');
+  assert.equal(page.data.noteBody, '本机继续输入');
+  assert.equal(page.hasUnsavedChanges(), true);
+  assert.match(page.data.error, /其他设备更新/);
+  await page.saveProjectNote();
+  assert.equal(updates, 0);
+  page.applyProjectDetail({ project: { project_id: 'save-project' }, notes: [{ ...saved, revision: 2, body: '其他设备修改' }], versions: [] }, '', null, null, 'editor');
+  assert.equal(page._saveConflict, false, 'fresh authorized reload clears the conflict lock');
+  page.setNoteBody({ detail: { value: '核对远端后再次修改' } });
+  await page.saveProjectNote();
+  assert.equal(updates, 1);
+});
+
+test('M01 retry cannot bypass a failed receipt target validation', async () => {
+  let finish, saved, reads = 0;
+  const page = await savingNotePage({
+    createProjectNote: (_id, input) => new Promise(resolve => { saved = { ...input, project_id: 'save-project', note_id: 'saved-note', revision: 1 }; finish = () => resolve(saved); }),
+    getProjectNoteProject: async () => ({ project: { project_id: 'save-project' }, notes: [], versions: [] }),
+    getProjectNote: async () => { reads++; throw new Error('读取暂时失败'); },
+  });
+  const pending = page.createProjectNote(); page.onHide(); finish(); await pending; await page.onShow();
+  assert.equal(page.data.note, null);
+  assert.equal(page.data.accessRecheckRequired, true);
+  await page.createProjectNote();
+  assert.equal(reads, 2);
+  assert.equal(page.data.note, null);
+});
+
+test('M01 send stops when retrying an uncertain create discovers a remote edit', async () => {
+  let saved, creates = 0, freezes = 0;
+  const page = await savingNotePage({
+    createProjectNote: async (_id, input) => {
+      creates++; saved = saved || { ...input, project_id: 'save-project', note_id: 'saved-note', revision: 1 };
+      if (creates === 1) throw new Error('创建回执丢失');
+      return saved;
+    },
+    getProjectNote: async () => ({ ...saved, revision: 2, body: '远端的新正文' }),
+    freezeProjectNoteVersion: async () => { freezes++; return {}; },
+  });
+  await page.createProjectNote(); await page.prepareProjectNoteSend();
+  assert.equal(page.data.note.note_id, 'saved-note');
+  assert.equal(freezes, 0);
+  assert.match(page.data.error, /其他设备更新/);
+});
+
 test('expired shared history clears protected data after checking the share again', async () => {
   let reads = 0, hidden = 0;
   const expired = Object.assign(new Error('分享不存在或已失效'), { statusCode: 404 });
@@ -746,6 +987,38 @@ test('project metadata update sends the selected revision and preserves confirme
   assert.equal(calls[0].patch.status, undefined);
   assert.equal(page.data.selectedProject.revision, 8);
   assert.equal(page.data.selectedProject.status, 'confirmed');
+});
+
+test('project save keeps newer field edits dirty while adopting the saved revision and discard baseline', async () => {
+  let finish;
+  const calls = [];
+  const page = pageHarness('projectnotes', {
+    updateProjectNoteProject: (id, patch) => {
+      calls.push({ id, patch });
+      return new Promise(resolve => { finish = () => resolve({ project_id: id, ...patch, revision: calls.length + 1, status: 'initial' }); });
+    },
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'p1', name: '原名', revision: 1 }, notes: [], versions: [] });
+  const edit = (field, text) => page.setProjectField({ currentTarget: { dataset: { field } }, detail: { value: text } });
+  edit('name', '提交名称');
+  const pending = page.saveProjectDetails();
+  for (const [field, text] of Object.entries({ name: '后续名称', location: '后续地址', building_area: '240', floors: '3', style: '现代' })) edit(field, text);
+  finish(); await pending;
+  assert.equal(page.data.projectEdit.name, '后续名称');
+  assert.equal(page.data.projectEdit.location, '后续地址');
+  assert.equal(page.data.projectEdit.building_area, '240');
+  assert.equal(page.data.projectEdit.floors, '3');
+  assert.equal(page.data.projectEdit.style, '现代');
+  assert.equal(page.data.selectedProject.revision, 2);
+  assert.equal(page.hasUnsavedChanges(), true);
+  assert.equal(page._loadedFormState.projectEdit.name, '提交名称');
+  assert.match(page.data.notice, /尚未保存/);
+  const next = page.saveProjectDetails();
+  assert.equal(calls[1].patch.expected_revision, 2);
+  finish(); await next;
+  assert.equal(page.hasUnsavedChanges(), false);
+  assert.equal(page._loadedFormState.projectEdit.name, '后续名称');
 });
 
 test('selecting a draft picks its own versions and returning from a fixed version restores that draft', async () => {
@@ -1503,6 +1776,79 @@ test('marking a project revising asks only when unsaved project fields would be 
   assert.equal(page.data.projectEdit.name, '未保存项目名');
 });
 
+for (const discard of ['settings', 'status', 'back']) {
+  test(`M01 discarded metadata save is never replayed by a status action (${discard})`, async () => {
+    const project = { project_id: 'discard-project', name: '原项目', revision: 1, status: 'initial' };
+    const calls = [];
+    const page = pageHarness('projectnotes', {
+      updateProjectNoteProject: async (_id, input) => {
+        calls.push(JSON.parse(JSON.stringify(input)));
+        if (calls.length === 1) throw new Error('未提交的网络故障');
+        return { ...project, ...input, revision: 2 };
+      },
+      getProjectNoteProject: async () => ({ project, notes: [], versions: [] }),
+    }, { showModal: options => options.success({ confirm: true }) });
+    page._visible = true; page._token = 'session-token'; page._epoch = 1;
+    page.applyProjectDetail({ project, notes: [], versions: [] }, '', null, null, 'editor');
+    page.openProjectSettings();
+    page.setProjectField({ currentTarget: { dataset: { field: 'name' } }, detail: { value: '已放弃名称' } });
+    await page.saveProjectDetails();
+    const discarded = page._saveAttempt;
+    assert.ok(discarded);
+    if (discard === 'settings') await page.closeProjectSettings();
+    if (discard === 'back') await page.handleBack();
+    await page.markProjectRevising();
+    assert.deepEqual(calls[1], { status: 'revising', expected_revision: 1 });
+    assert.equal(page.data.selectedProject.name, '原项目');
+    assert.equal(page.data.selectedProject.status, 'revising');
+    assert.equal(page.data.projectEdit.name, '原项目');
+    assert.equal(page.saveAttemptMatches(discarded), false);
+  });
+}
+
+test('M01 a metadata save cannot reuse an uncertain status mutation', async () => {
+  const project = { project_id: 'action-project', name: '原项目', revision: 1, status: 'initial' };
+  const calls = [];
+  const page = pageHarness('projectnotes', {
+    updateProjectNoteProject: async (_id, input) => {
+      calls.push(JSON.parse(JSON.stringify(input)));
+      if (calls.length === 1) throw new Error('状态请求未提交');
+      return { ...project, ...input, revision: 2 };
+    },
+    getProjectNoteProject: async () => ({ project, notes: [], versions: [] }),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project, notes: [], versions: [] });
+  await page.markProjectRevising();
+  page.setProjectField({ currentTarget: { dataset: { field: 'name' } }, detail: { value: '新资料名称' } });
+  await page.saveProjectDetails();
+  assert.equal(calls[1].name, '新资料名称');
+  assert.equal(Object.hasOwn(calls[1], 'status'), false);
+  assert.equal(page.data.selectedProject.name, '新资料名称');
+});
+
+test('M01 cancelled discard preserves its retry and delayed status confirmation cannot mutate another project', async () => {
+  let modal, mutations = 0;
+  const project = { project_id: 'old-project', name: '原项目', revision: 1, status: 'initial' };
+  const page = pageHarness('projectnotes', {
+    updateProjectNoteProject: async () => { mutations++; throw new Error('未提交'); },
+    getProjectNoteProject: async () => ({ project, notes: [], versions: [] }),
+  }, { showModal: options => { modal = options; } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project, notes: [], versions: [] });
+  page.setProjectField({ currentTarget: { dataset: { field: 'name' } }, detail: { value: '保留的修改' } });
+  await page.saveProjectDetails();
+  const attempt = page._saveAttempt;
+  const closing = page.closeProjectSettings(); modal.success({ confirm: false }); await closing;
+  assert.equal(page._saveAttempt, attempt);
+  assert.equal(page.data.projectEdit.name, '保留的修改');
+  const marking = page.markProjectRevising();
+  page.applyProjectDetail({ project: { ...project, project_id: 'new-project' }, notes: [], versions: [] });
+  modal.success({ confirm: true }); await marking;
+  assert.equal(mutations, 1);
+  assert.equal(page.data.selectedProject.project_id, 'new-project');
+});
+
 test('AI panel result is cleared with the draft after permission revocation', async () => {
   let options, checks = 0;
   const page = pageHarness('projectnotes', {
@@ -1593,6 +1939,7 @@ for (const update of [false, true]) {
   test(`project note ${update ? 'update retains revision' : 'creation omits update-only revision'} for the strict request schema`, async () => {
     const allowed = ['title', 'body', 'body_format', 'cover_media_id', 'media_ids'];
     if (update) allowed.push('expected_revision');
+    else allowed.push('operation_id');
     let accepted = null;
     const strictSave = async (id, input) => {
       if (Object.keys(input).some(key => !allowed.includes(key))) throw Object.assign(new Error('请求字段或体积无效'), { statusCode: 400 });
