@@ -224,22 +224,30 @@ test('new package templates keep the workflow compact and avoid fake file-packag
   assert.doesNotMatch(composer + invited, /一键生成所有文件|自动选择全部成员|Word资料包/);
 });
 
-test('invited package clears protected content on hide, preserves same-account input, and revalidates on foreground', async () => {
+test('invited package clears visible input on hide and restores it only for the same authorized version', async () => {
   let reads = 0;
   const page = pageHarness('projectpackageview', {
-    getSharedProjectPackage: async () => { reads += 1; return { project: { name: '张宅' }, items: [{ version_id: 'version-one' }] }; },
+    getSharedProjectPackage: async () => { reads += 1; return { delivery: { delivery_id: 'delivery-one' }, project: { name: '张宅' }, items: [{ version_id: 'version-one' }] }; },
+    getSharedProjectPackageVersion: async (_token, version) => ({ package: { delivery: { delivery_id: 'delivery-one' } }, version: { version_id: version, body_format: 'plain', media: [] } }),
   });
   page.onLoad({ pps: 'package-token' });
   await page.onShow();
-  page.setData({ pageView: 'version', versionView: { version: { version_id: 'version-one' } }, feedbackText: '尚未提交的修改意见', satisfaction: 'needs_adjustment', busy: true });
+  await page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
+  page.setFeedbackText({ detail: { value: '尚未提交的修改意见' } });
+  page.setSatisfaction({ detail: { value: 'needs_adjustment' } });
+  page.setData({ busy: true });
   page.onHide();
   assert.equal(page.data.directory, null);
   assert.equal(page.data.versionView, null);
-  assert.equal(page.data.feedbackText, '尚未提交的修改意见');
+  assert.equal(page.data.feedbackText, '');
+  assert.equal(page.data.satisfaction, '');
   assert.equal(page.data.busy, false);
   await page.onShow();
   assert.equal(reads, 2);
+  assert.equal(page.data.feedbackText, '');
+  await page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
   assert.equal(page.data.feedbackText, '尚未提交的修改意见');
+  assert.equal(page.data.satisfaction, 'needs_adjustment');
 });
 
 test('package feedback retries one key and does not erase text typed while saving', async () => {
@@ -248,6 +256,7 @@ test('package feedback retries one key and does not erase text typed while savin
   const pending = new Promise(resolve => { finish = resolve; });
   const page = pageHarness('projectpackageview', {
     mutationKey: prefix => prefix + '-' + (keys.length + 1),
+    getSharedProjectPackageVersion: async (_token, version) => ({ package: { delivery: { delivery_id: 'delivery-one' } }, version: { version_id: version, body_format: 'plain', media: [] }, feedbacks: [] }),
     addSharedProjectPackageFeedback: async (_token, _version, text, _rating, key) => {
       keys.push(key);
       if (keys.length === 1) throw new Error('response lost');
@@ -257,7 +266,9 @@ test('package feedback retries one key and does not erase text typed while savin
   });
   page.onLoad({ pps: 'package-token' });
   page._epoch = 1; page._accountToken = 'session-token';
-  page.setData({ versionView: { version: { version_id: 'version-one' }, feedbacks: [] }, feedbackText: '原意见', satisfaction: 'needs_adjustment' });
+  await page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
+  page.setFeedbackText({ detail: { value: '原意见' } });
+  page.setSatisfaction({ detail: { value: 'needs_adjustment' } });
   await page.submitFeedback();
   const saving = page.submitFeedback();
   page.setFeedbackText({ detail: { value: '请求期间新输入' } });
@@ -386,4 +397,202 @@ test('leaving package version before its request returns does not reopen the pri
   const pending = page.openVersion({ currentTarget: { dataset: { id: 'v1' } } });
   page.handleBack(); release({ version: { version_id: 'v1', body: '旧正文', body_format: 'plain', media: [] } }); await pending;
   assert.equal(page.data.versionView, null); assert.equal(page.data.pageView, 'directory');
+});
+
+
+async function feedbackReader(overrides = {}) {
+  let sequence = 0;
+  const page = pageHarness('projectpackageview', Object.assign({
+    mutationKey: () => 'feedback-request-' + (++sequence),
+    getSharedProjectPackage: async () => ({ delivery: { delivery_id: 'delivery-one' }, project: { name: '项目' }, items: [{ version_id: 'version-a' }, { version_id: 'version-b' }] }),
+    getSharedProjectPackageVersion: async (_token, version) => ({ package: { delivery: { delivery_id: 'delivery-one' } }, version: { version_id: version, body_format: 'plain', media: [] }, feedbacks: [] }),
+    addSharedProjectPackageFeedback: async (_token, _version, text) => ({ feedback_id: 'feedback-one', text }),
+  }, overrides));
+  page.onLoad({ pps: 'package-token' });
+  await page.onShow();
+  await page.openVersion({ currentTarget: { dataset: { id: 'version-a' } } });
+  return page;
+}
+
+const openFeedbackVersion = (page, id) => page.openVersion({ currentTarget: { dataset: { id } } });
+
+test('package feedback drafts and ratings never cross versions after backgrounding', async () => {
+  const submitted = [];
+  const page = await feedbackReader({ addSharedProjectPackageFeedback: async (_token, version, text, satisfaction) => { submitted.push({ version, text, satisfaction }); return { feedback_id: 'feedback-b', text }; } });
+  page.setFeedbackText({ detail: { value: '请修改方案 A 的入户门' } });
+  page.setSatisfaction({ detail: { value: 'needs_adjustment' } });
+  page.onHide(); await page.onShow();
+  await openFeedbackVersion(page, 'version-b');
+  assert.equal(page.data.feedbackText, ''); assert.equal(page.data.satisfaction, '');
+  await page.submitFeedback(); assert.equal(submitted.length, 0);
+  page.setFeedbackText({ detail: { value: '方案 B 的客厅很满意' } });
+  page.setSatisfaction({ detail: { value: 'very_satisfied' } });
+  page.handleBack(); await openFeedbackVersion(page, 'version-a');
+  assert.equal(page.data.feedbackText, '请修改方案 A 的入户门'); assert.equal(page.data.satisfaction, 'needs_adjustment');
+  page.handleBack(); await openFeedbackVersion(page, 'version-b');
+  assert.equal(page.data.feedbackText, '方案 B 的客厅很满意'); assert.equal(page.data.satisfaction, 'very_satisfied');
+  await page.submitFeedback();
+  assert.deepEqual(submitted, [{ version: 'version-b', text: '方案 B 的客厅很满意', satisfaction: 'very_satisfied' }]);
+  assert.equal(page.data.feedbackText, ''); assert.equal(page.data.satisfaction, '');
+});
+
+test('package feedback drafts and retry keys are discarded on account changes', async () => {
+  const submissions = [];
+  const page = await feedbackReader({ addSharedProjectPackageFeedback: async (_token, version, text, satisfaction, key) => { submissions.push({ version, text, satisfaction, key }); throw new Error('response lost'); } });
+  page.setFeedbackText({ detail: { value: '相同意见' } }); page.setSatisfaction({ detail: { value: 'unsatisfied' } });
+  await page.submitFeedback();
+  page.onHide(); page.setToken('another-account'); await page.onShow(); await openFeedbackVersion(page, 'version-a');
+  assert.equal(page.data.feedbackText, ''); assert.equal(page.data.satisfaction, '');
+  page.setFeedbackText({ detail: { value: '相同意见' } }); page.setSatisfaction({ detail: { value: 'unsatisfied' } });
+  await page.submitFeedback();
+  assert.notEqual(submissions[0].key, submissions[1].key);
+  page.onHide(); page.setToken('session-token'); await page.onShow(); await openFeedbackVersion(page, 'version-a');
+  assert.equal(page.data.feedbackText, ''); assert.equal(page.data.satisfaction, '');
+});
+
+test('package feedback retry keys remain independent when alternating versions', async () => {
+  const submissions = [];
+  const page = await feedbackReader({ addSharedProjectPackageFeedback: async (_token, version, text, _satisfaction, key) => { submissions.push({ version, text, key }); throw new Error('response lost'); } });
+  page.setFeedbackText({ detail: { value: '方案 A 意见' } }); await page.submitFeedback();
+  page.handleBack(); await openFeedbackVersion(page, 'version-b');
+  page.setFeedbackText({ detail: { value: '方案 B 意见' } }); await page.submitFeedback();
+  page.handleBack(); await openFeedbackVersion(page, 'version-a'); await page.submitFeedback();
+  assert.equal(submissions[0].key, submissions[2].key);
+  assert.notEqual(submissions[0].key, submissions[1].key);
+  assert.equal(submissions[2].text, '方案 A 意见');
+});
+
+test('late feedback response cannot append to a different version or erase its draft', async () => {
+  let finish;
+  const page = await feedbackReader({ addSharedProjectPackageFeedback: () => new Promise(resolve => { finish = resolve; }) });
+  page.setFeedbackText({ detail: { value: '方案 A 意见' } });
+  const pending = page.submitFeedback();
+  page.handleBack(); await openFeedbackVersion(page, 'version-b');
+  page.setFeedbackText({ detail: { value: '方案 B 意见' } }); page.setSatisfaction({ detail: { value: 'very_satisfied' } });
+  finish({ feedback_id: 'feedback-a', text: '方案 A 意见' }); await pending;
+  assert.equal(page.data.versionView.version.version_id, 'version-b');
+  assert.equal(page.data.versionView.feedbacks.length, 0);
+  assert.equal(page.data.feedbackText, '方案 B 意见'); assert.equal(page.data.satisfaction, 'very_satisfied');
+});
+
+test('package feedback refuses a draft whose bound version differs from the displayed version', async () => {
+  let calls = 0;
+  const page = await feedbackReader({ addSharedProjectPackageFeedback: async () => { calls += 1; return { feedback_id: 'wrong-version' }; } });
+  page.setFeedbackText({ detail: { value: '方案 A 意见' } });
+  page.setData({ versionView: { package: { delivery: { delivery_id: 'delivery-one' } }, version: { version_id: 'version-b' }, feedbacks: [] } });
+  await page.submitFeedback();
+  assert.equal(calls, 0);
+});
+
+test('package access revocation clears retained feedback before a later reauthorization', async () => {
+  let revoked = false;
+  const page = await feedbackReader({ getSharedProjectPackage: async () => {
+    if (revoked) throw Object.assign(new Error('revoked'), { statusCode: 403 });
+    return { delivery: { delivery_id: 'delivery-one' }, project: { name: '项目' }, items: [{ version_id: 'version-a' }] };
+  } });
+  page.setFeedbackText({ detail: { value: '撤权前意见' } }); page.setSatisfaction({ detail: { value: 'unsatisfied' } });
+  page.onHide(); revoked = true; await page.onShow();
+  assert.equal(page.data.feedbackText, ''); assert.equal(page.data.satisfaction, '');
+  revoked = false; await page.onShow(); await openFeedbackVersion(page, 'version-a');
+  assert.equal(page.data.feedbackText, ''); assert.equal(page.data.satisfaction, '');
+});
+
+test('package feedback ratings render the restored version-specific selection', () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectpackageview/projectpackageview.wxml'), 'utf8');
+  for (const rating of ['very_satisfied', 'needs_adjustment', 'unsatisfied']) {
+    assert.ok(template.includes(`checked="{{satisfaction === '${rating}'}}"`));
+  }
+});
+
+
+test('package feedback drafts remain bound to their delivery even when the version is identical', async () => {
+  let delivery = 'delivery-one';
+  const page = await feedbackReader({
+    getSharedProjectPackage: async () => ({ delivery: { delivery_id: delivery }, project: { name: '项目' }, items: [{ version_id: 'version-a' }] }),
+    getSharedProjectPackageVersion: async (_token, version) => ({ package: { delivery: { delivery_id: delivery } }, version: { version_id: version, body_format: 'plain', media: [] }, feedbacks: [] }),
+  });
+  page.setFeedbackText({ detail: { value: '第一次交付意见' } }); page.setSatisfaction({ detail: { value: 'needs_adjustment' } });
+  page.onHide(); delivery = 'delivery-two'; await page.onShow(); await openFeedbackVersion(page, 'version-a');
+  assert.equal(page.data.feedbackText, ''); assert.equal(page.data.satisfaction, '');
+});
+
+test('revoked feedback submission clears drafts before reauthorization', async () => {
+  const page = await feedbackReader({ addSharedProjectPackageFeedback: async () => { throw Object.assign(new Error('revoked'), { statusCode: 403 }); } });
+  page.setFeedbackText({ detail: { value: '未提交意见' } }); page.setSatisfaction({ detail: { value: 'unsatisfied' } });
+  await page.submitFeedback();
+  assert.equal(page.data.versionView, null); assert.equal(page.data.feedbackText, ''); assert.equal(page.data.satisfaction, '');
+  await page.onShow(); await openFeedbackVersion(page, 'version-a');
+  assert.equal(page.data.feedbackText, ''); assert.equal(page.data.satisfaction, '');
+});
+
+test('late receipt and confirmation responses do not mark another package version', async () => {
+  for (const method of ['acknowledgeRead', 'confirmVersion']) {
+    let finish;
+    const page = await feedbackReader({
+      getSharedProjectPackageVersion: async (_token, version) => ({ package: { delivery: { delivery_id: 'delivery-one' } }, version: { version_id: version, body_format: 'plain', media: [] }, feedbacks: [], can_confirm: true }),
+      acknowledgeSharedProjectPackage: () => new Promise(resolve => { finish = resolve; }),
+      confirmSharedProjectPackageVersion: () => new Promise(resolve => { finish = resolve; }),
+    });
+    const pending = page[method]();
+    page.handleBack(); await openFeedbackVersion(page, 'version-b');
+    finish({ confirmation_id: 'confirmation-a' }); await pending;
+    assert.equal(page.data.versionView.version.version_id, 'version-b');
+    assert.equal(page.data.confirmed, false); assert.equal(page.data.readAcknowledged, false);
+    assert.equal(page.data.versionView.confirmation, undefined);
+  }
+});
+
+
+test('late failed package version load cannot clear a newer version or its feedback', async () => {
+  let rejectOld, deferred = false;
+  const page = await feedbackReader({ getSharedProjectPackageVersion: async (_token, version) => {
+    if (version === 'version-a' && deferred) return new Promise((_resolve, reject) => { rejectOld = reject; });
+    return { package: { delivery: { delivery_id: 'delivery-one' } }, version: { version_id: version, body_format: 'plain', media: [] }, feedbacks: [] };
+  } });
+  deferred = true;
+  const stale = openFeedbackVersion(page, 'version-a');
+  page.handleBack(); await openFeedbackVersion(page, 'version-b');
+  page.setFeedbackText({ detail: { value: '方案 B 意见' } });
+  rejectOld(Object.assign(new Error('old version revoked'), { statusCode: 403 })); await stale;
+  assert.equal(page.data.versionView.version.version_id, 'version-b');
+  assert.equal(page.data.feedbackText, '方案 B 意见'); assert.equal(page.data.error, '');
+});
+
+test('feedback completed while hidden retries the same key without duplicating the returned history', async () => {
+  const submittedKeys = [];
+  const feedback = { feedback_id: 'feedback-a', text: '方案 A 意见' };
+  let finish, saved = false;
+  const page = await feedbackReader({
+    getSharedProjectPackageVersion: async (_token, version) => ({ package: { delivery: { delivery_id: 'delivery-one' } }, version: { version_id: version, body_format: 'plain', media: [] }, feedbacks: saved ? [feedback] : [] }),
+    addSharedProjectPackageFeedback: async (_token, _version, _text, _satisfaction, key) => {
+      submittedKeys.push(key);
+      if (!saved) await new Promise(resolve => { finish = resolve; });
+      return feedback;
+    },
+  });
+  page.setFeedbackText({ detail: { value: '方案 A 意见' } });
+  const pending = page.submitFeedback(); page.onHide(); saved = true; finish(); await pending;
+  await page.onShow(); await openFeedbackVersion(page, 'version-a');
+  assert.equal(page.data.feedbackText, '方案 A 意见');
+  await page.submitFeedback();
+  assert.equal(submittedKeys[0], submittedKeys[1]);
+  assert.equal(page.data.versionView.feedbacks.length, 1);
+  assert.equal(page.data.feedbackText, '');
+});
+
+
+test('media authorization loss invalidates an already-pending package confirmation', async () => {
+  let finish;
+  const page = await feedbackReader({
+    getSharedProjectPackageVersion: async (_token, version) => ({ package: { delivery: { delivery_id: 'delivery-one' } }, version: { version_id: version, body_format: 'plain', media: [] }, feedbacks: [], can_confirm: true }),
+    confirmSharedProjectPackageVersion: () => new Promise(resolve => { finish = resolve; }),
+    downloadSharedProjectPackageMedia: async () => { throw Object.assign(new Error('access revoked'), { statusCode: 403 }); },
+  });
+  page.setFeedbackText({ detail: { value: '受保护的意见' } });
+  page.setData({ media: [{ media_id: 'failed-image', kind: 'image', local_path: '', preview_error: 'failed' }] });
+  const pending = page.confirmVersion();
+  await page.retryMediaDownloads();
+  finish({ confirmation_id: 'stale-confirmation' }); await pending;
+  assert.equal(page.data.versionView, null); assert.equal(page.data.confirmed, false);
+  assert.equal(page.data.feedbackText, ''); assert.equal(page.data.error, 'access revoked');
 });
