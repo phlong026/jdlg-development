@@ -24,7 +24,8 @@ var ErrQueryTooLarge = fail(422, "查询范围过大，请缩小时间或归属�
 // VisitorKeys selects original OR snapshot-linked identities; the fact layer
 // still resolves the exact identity before exposing any result.
 type RecordQuery struct {
-	ProjectDesigner                            int64 // Server-selected actor; filters project fact ownership before LIMIT.
+	ProjectDesigner                            int64     // Server-selected actor; filters project fact ownership before LIMIT.
+	ProjectNoteActiveInvitationsAt             time.Time // Server time; excludes revoked/expired invitations before LIMIT.
 	Owners, IDs, Sessions, VisitorKeys, Shares []string
 	Content, View                              string
 	ContentIDs                                 []string // Sorted values for the indexed record content_id column.
@@ -324,6 +325,18 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 			return false, ErrUnavailable
 		}
 		if !member.Active {
+			return false, nil
+		}
+	}
+	if !q.ProjectNoteActiveInvitationsAt.IsZero() {
+		if row.Kind != projectNoteInvitationKind {
+			return false, nil
+		}
+		var invitation ProjectNoteInvitation
+		if json.Unmarshal(row.Payload, &invitation) != nil {
+			return false, ErrUnavailable
+		}
+		if invitation.Revoked || !q.ProjectNoteActiveInvitationsAt.Before(invitation.ExpiresAt) {
 			return false, nil
 		}
 	}

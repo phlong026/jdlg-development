@@ -1654,15 +1654,31 @@ Page({
     } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '邀请撤销失败' }); }
   },
   async revokeAllProjectInvitations() {
-    if (this.data.busy || !(this.data.memberInvitations || []).length) return;
-    const items = this.data.memberInvitations.slice(), epoch = this._epoch;
+    const project = this.data.selectedProject;
+    if (!project || this.data.busy) return;
+    const projectID = project.project_id, epoch = this._epoch, account = draftAccount(), generation = this._protectedGeneration || 0, projectRequest = this._projectRequest;
+    const current = () => this.current(epoch) && draftAccount() === account && generation === (this._protectedGeneration || 0) && projectRequest === this._projectRequest
+      && this.data.selectedProject && this.data.selectedProject.project_id === projectID;
     this.setData({ busy: true, error: '', notice: '' });
     try {
-      for (const item of items) await api.revokeProjectInvitation(this.data.selectedProject && this.data.selectedProject.project_id, item.invitation_id);
-      if (!this.current(epoch)) return;
-      this.setData({ memberInvitations: [], busy: false, notice: '有效邀请已全部撤销。' });
+      await api.revokeAllProjectInvitations(projectID);
+      if (!current()) return;
+      this._invitationAttempt = null;
+      // A pre-revocation list response must not restore revoked invitations.
+      this._joinRequestsRequest = (this._joinRequestsRequest || 0) + 1;
+      this._joinRequestsRetry = false;
+      this.setData({ memberInvitations: [], memberInvitation: null, memberInvitationPath: '', requestsLoading: false, busy: false, notice: '有效邀请已全部撤销。' });
     } catch (error) {
-      if (this.current(epoch)) this.setData({ busy: false, error: error.message || '撤销邀请失败' });
+      if (!current()) return;
+      const status = Number(error && error.statusCode);
+      if ([401, 403, 404].includes(status)) {
+        this._loaded = false; this._invitationAttempt = null;
+        this._joinRequestsRequest = (this._joinRequestsRequest || 0) + 1;
+        this.clearProtected();
+        this.setData({ loginRequired: status === 401, projectLoadFailed: status !== 401, error: status === 401 ? '' : '项目访问权限已变更，请重新加载或联系管理员。' });
+        return;
+      }
+      this.setData({ busy: false, error: error.message || '撤销邀请失败' });
     }
   },
   async approveProjectJoinRequest(event) {

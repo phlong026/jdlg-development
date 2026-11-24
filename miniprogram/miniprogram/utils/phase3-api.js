@@ -102,6 +102,7 @@ function getProjectNoteVersion(projectID, versionID) { return request(projectNot
 function createProjectInvitation(projectID, expiresAt, key) { return request(projectNotePath('/projects/' + encodeURIComponent(projectID) + '/member-invitations'), 'POST', { expires_at: expiresAt, idempotency_key: key }); }
 function listProjectInvitations(projectID) { return request(projectNotePath('/projects/' + encodeURIComponent(projectID) + '/member-invitations')); }
 function revokeProjectInvitation(projectID, invitationID) { return request(projectNotePath('/projects/' + encodeURIComponent(projectID) + '/member-invitations/' + encodeURIComponent(invitationID)), 'DELETE'); }
+function revokeAllProjectInvitations(projectID) { return request(projectNotePath('/projects/' + encodeURIComponent(projectID) + '/member-invitations/revoke-all'), 'POST', {}); }
 function getProjectInvitation(token) { return request(projectNotePath('/member-invitations/' + encodeURIComponent(token))); }
 function applyProjectInvitation(token, key) { return request(projectNotePath('/member-invitations/' + encodeURIComponent(token) + '/apply'), 'POST', { idempotency_key: key }); }
 function listProjectJoinRequests(projectID) { return request(projectNotePath('/projects/' + encodeURIComponent(projectID) + '/member-requests')); }
@@ -239,7 +240,7 @@ module.exports = {
   importCapabilities, listImports, submitImport, getImport, retryImport,
   downloadWorkbenchMedia, uploadWorkbenchMedia, mutationKey,
   getProjectNoteHistory, getSharedProjectNoteHistory, getProjectNoteFeedback, getProjectNote, listProjectNoteProjects, createProjectNoteProject, updateProjectNoteProject, getProjectNoteProject,
-  createProjectInvitation, listProjectInvitations, revokeProjectInvitation, getProjectInvitation, applyProjectInvitation, listProjectJoinRequests, approveProjectJoinRequest,
+  createProjectInvitation, listProjectInvitations, revokeProjectInvitation, revokeAllProjectInvitations, getProjectInvitation, applyProjectInvitation, listProjectJoinRequests, approveProjectJoinRequest,
   listProjectNoteMembers, revokeProjectNoteMember,
   setProjectNoteConfirmer, copyProjectNote, deleteProjectNoteProject, deleteProjectNote, createProjectNote, saveProjectNote, freezeProjectNoteVersion, createProjectNoteShare,
   revokeProjectNoteShare, resolveProjectNoteFeedback, getSharedProjectNote, openSharedProjectNote,
