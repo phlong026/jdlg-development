@@ -1776,6 +1776,79 @@ test('marking a project revising asks only when unsaved project fields would be 
   assert.equal(page.data.projectEdit.name, '未保存项目名');
 });
 
+for (const discard of ['settings', 'status', 'back']) {
+  test(`M01 discarded metadata save is never replayed by a status action (${discard})`, async () => {
+    const project = { project_id: 'discard-project', name: '原项目', revision: 1, status: 'initial' };
+    const calls = [];
+    const page = pageHarness('projectnotes', {
+      updateProjectNoteProject: async (_id, input) => {
+        calls.push(JSON.parse(JSON.stringify(input)));
+        if (calls.length === 1) throw new Error('未提交的网络故障');
+        return { ...project, ...input, revision: 2 };
+      },
+      getProjectNoteProject: async () => ({ project, notes: [], versions: [] }),
+    }, { showModal: options => options.success({ confirm: true }) });
+    page._visible = true; page._token = 'session-token'; page._epoch = 1;
+    page.applyProjectDetail({ project, notes: [], versions: [] }, '', null, null, 'editor');
+    page.openProjectSettings();
+    page.setProjectField({ currentTarget: { dataset: { field: 'name' } }, detail: { value: '已放弃名称' } });
+    await page.saveProjectDetails();
+    const discarded = page._saveAttempt;
+    assert.ok(discarded);
+    if (discard === 'settings') await page.closeProjectSettings();
+    if (discard === 'back') await page.handleBack();
+    await page.markProjectRevising();
+    assert.deepEqual(calls[1], { status: 'revising', expected_revision: 1 });
+    assert.equal(page.data.selectedProject.name, '原项目');
+    assert.equal(page.data.selectedProject.status, 'revising');
+    assert.equal(page.data.projectEdit.name, '原项目');
+    assert.equal(page.saveAttemptMatches(discarded), false);
+  });
+}
+
+test('M01 a metadata save cannot reuse an uncertain status mutation', async () => {
+  const project = { project_id: 'action-project', name: '原项目', revision: 1, status: 'initial' };
+  const calls = [];
+  const page = pageHarness('projectnotes', {
+    updateProjectNoteProject: async (_id, input) => {
+      calls.push(JSON.parse(JSON.stringify(input)));
+      if (calls.length === 1) throw new Error('状态请求未提交');
+      return { ...project, ...input, revision: 2 };
+    },
+    getProjectNoteProject: async () => ({ project, notes: [], versions: [] }),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project, notes: [], versions: [] });
+  await page.markProjectRevising();
+  page.setProjectField({ currentTarget: { dataset: { field: 'name' } }, detail: { value: '新资料名称' } });
+  await page.saveProjectDetails();
+  assert.equal(calls[1].name, '新资料名称');
+  assert.equal(Object.hasOwn(calls[1], 'status'), false);
+  assert.equal(page.data.selectedProject.name, '新资料名称');
+});
+
+test('M01 cancelled discard preserves its retry and delayed status confirmation cannot mutate another project', async () => {
+  let modal, mutations = 0;
+  const project = { project_id: 'old-project', name: '原项目', revision: 1, status: 'initial' };
+  const page = pageHarness('projectnotes', {
+    updateProjectNoteProject: async () => { mutations++; throw new Error('未提交'); },
+    getProjectNoteProject: async () => ({ project, notes: [], versions: [] }),
+  }, { showModal: options => { modal = options; } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project, notes: [], versions: [] });
+  page.setProjectField({ currentTarget: { dataset: { field: 'name' } }, detail: { value: '保留的修改' } });
+  await page.saveProjectDetails();
+  const attempt = page._saveAttempt;
+  const closing = page.closeProjectSettings(); modal.success({ confirm: false }); await closing;
+  assert.equal(page._saveAttempt, attempt);
+  assert.equal(page.data.projectEdit.name, '保留的修改');
+  const marking = page.markProjectRevising();
+  page.applyProjectDetail({ project: { ...project, project_id: 'new-project' }, notes: [], versions: [] });
+  modal.success({ confirm: true }); await marking;
+  assert.equal(mutations, 1);
+  assert.equal(page.data.selectedProject.project_id, 'new-project');
+});
+
 test('AI panel result is cleared with the draft after permission revocation', async () => {
   let options, checks = 0;
   const page = pageHarness('projectnotes', {

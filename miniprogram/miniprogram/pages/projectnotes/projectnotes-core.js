@@ -255,7 +255,7 @@ Page({
   },
   current(epoch) { return this._visible !== false && epoch === this._epoch && this._token === String(wx.getStorageSync('token') || ''); },
   saveAttemptMatches(attempt) {
-    if (!attempt || attempt.token !== this._token || attempt.token !== String(wx.getStorageSync('token') || '')
+    if (!attempt || this._saveAttempt !== attempt || attempt.token !== this._token || attempt.token !== String(wx.getStorageSync('token') || '')
       || attempt.account !== draftAccount() || attempt.generation !== (this._protectedGeneration || 0)) return false;
     if (attempt.kind === 'create_project') return attempt.creationInstance === this._projectCreationInstance && this.data.pageView === attempt.pageView;
     if (!this.data.selectedProject || this.data.selectedProject.project_id !== attempt.projectID
@@ -264,12 +264,13 @@ Page({
       && attempt.noteID === String(this.data.note && this.data.note.note_id || '');
   },
   newSaveAttempt(kind, input) {
-    if (this._saveAttempt && this._saveAttempt.kind === kind && this.saveAttemptMatches(this._saveAttempt)) return this._saveAttempt;
+    const action = kind === 'update_project' && Object.prototype.hasOwnProperty.call(input, 'status') ? 'status' : 'content';
+    if (this._saveAttempt && this._saveAttempt.kind === kind && this._saveAttempt.action === action && this.saveAttemptMatches(this._saveAttempt)) return this._saveAttempt;
     const payload = JSON.parse(JSON.stringify(input));
     if (kind.startsWith('create_')) payload.operation_id = typeof api.mutationKey === 'function' ? api.mutationKey(kind) : kind + '-' + this.newDraftInstanceID();
     if (kind === 'create_project' && !this._projectCreationInstance) this._projectCreationInstance = this.newDraftInstanceID();
     const attempt = {
-      kind, payload, token: this._token, account: draftAccount(), generation: this._protectedGeneration || 0,
+      kind, action, payload, token: this._token, account: draftAccount(), generation: this._protectedGeneration || 0,
       projectID: this.data.selectedProject && this.data.selectedProject.project_id || '',
       projectRequest: this._projectRequest || 0,
       noteID: this.data.note && this.data.note.note_id || '', instanceID: kind.endsWith('_note') ? this.ensureDraftInstance() : '',
@@ -446,6 +447,7 @@ Page({
   },
 
   restoreLoadedForms() {
+    this._saveAttempt = null;
     const state = this._loadedFormState;
     if (state) this.setData({ aiPanelOpen: false, aiPanelStreaming: false, aiPanelText: '', aiPanelPrompt: '', aiPanelError: '', aiPanelNotice: '', projectEdit: Object.assign({}, state.projectEdit), noteTitle: state.noteTitle, noteBody: state.noteBody, noteMedia: state.noteMedia.map(item => Object.assign({}, item)) });
   },
@@ -476,6 +478,7 @@ Page({
       return;
     }
     if (!await this.confirmDiscardChanges() || !unchanged()) return;
+    this._saveAttempt = null;
     const kept = { projects: this.data.projects, projectKeyword: this.data.projectKeyword, projectVisibleCount: this.data.projectVisibleCount, owners: this.data.owners, ownerChoices: this.data.ownerChoices, ownerID: this.data.ownerID, ownerIndex: this.data.ownerIndex };
     this._selectedProjectID = ''; this._selectedNoteID = ''; this._selectedVersionID = ''; this._newNote = false;
     this._noteFormBaseline = null; this._projectFormBaseline = null; this._loadedFormState = null;
@@ -497,6 +500,7 @@ Page({
     const changed = this._projectFormBaseline != null && this._projectFormBaseline !== this.projectFormSignature();
     if (!await this.confirmDiscardChanges(changed) || !this.current(epoch) || this.data.selectedProject !== project || this.data.pageView !== view || this.data.busy) return;
     // 收起项目资料仅恢复项目字段，不能丢弃仍在编辑的笔记。
+    if (this._saveAttempt && this._saveAttempt.kind === 'update_project') this._saveAttempt = null;
     if (this._loadedFormState) this.setData({ projectEdit: Object.assign({}, this._loadedFormState.projectEdit) });
     this.setData({ projectSettingsOpen: false });
   },
@@ -1011,8 +1015,14 @@ Page({
     return this.updateProjectDetails({ name: form.name.trim(), location: String(form.location || '').trim(), building_area: area, floors, style: String(form.style || '').trim() });
   },
   async markProjectRevising() {
+    if (this.data.busy || !this.data.selectedProject) return;
+    const epoch = this._epoch, project = this.data.selectedProject, view = this.data.pageView;
     const projectChanged = this._projectFormBaseline != null && this._projectFormBaseline !== this.projectFormSignature();
-    if (!await this.confirmDiscardChanges(projectChanged)) return;
+    if (!await this.confirmDiscardChanges(projectChanged) || !this.current(epoch) || this.data.selectedProject !== project || this.data.pageView !== view || this.data.busy) return;
+    if (projectChanged) {
+      if (this._saveAttempt && this._saveAttempt.kind === 'update_project') this._saveAttempt = null;
+      if (this._loadedFormState) this.setData({ projectEdit: Object.assign({}, this._loadedFormState.projectEdit) });
+    }
     return this.updateProjectDetails({ status: 'revising' });
   },
   async updateProjectDetails(patch) {
