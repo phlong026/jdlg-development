@@ -858,15 +858,20 @@ Page({
   },
   async updateProjectDetails(patch) {
     const project = this.data.selectedProject; if (!project || this.data.busy) return;
-    const epoch = this._epoch; this.setData({ busy: true, error: '', notice: '' });
+    const epoch = this._epoch, signature = this.projectFormSignature();
+    this.setData({ busy: true, error: '', notice: '' });
     try {
       const saved = await api.updateProjectNoteProject(project.project_id, Object.assign({}, patch, { expected_revision: project.revision }));
       if (!this.current(epoch) || this._selectedProjectID && this._selectedProjectID !== project.project_id) return;
+      const savedForm = projectForm(saved), unchanged = signature === this.projectFormSignature();
       const projectState = filteredProjectState(this.data.projects.map(item => item.project_id === saved.project_id ? saved : item), this.data.projectKeyword);
-      this.setData(Object.assign({ selectedProject: saved, projectEdit: projectForm(saved), projectStatusLabel: statusLabels[saved.status] || '初步方案', busy: false, notice: '项目资料已保存，已冻结版本仍保留原有资料。' }, projectState), () => {
-        this._projectFormBaseline = this.projectFormSignature();
-        if (this._loadedFormState) this._loadedFormState.projectEdit = Object.assign({}, this.data.projectEdit);
-      });
+      this.setData(Object.assign({ selectedProject: saved, projectEdit: unchanged ? savedForm : this.data.projectEdit,
+        projectStatusLabel: statusLabels[saved.status] || '初步方案', busy: false,
+        notice: unchanged ? '项目资料已保存，已冻结版本仍保留原有资料。' : '请求发起时的资料已保存，当前新修改尚未保存。',
+      }, projectState));
+      // 保存基线只记录已提交的数据；迟到的响应不能吞掉用户继续输入的字段。
+      this._projectFormBaseline = JSON.stringify(savedForm);
+      if (this._loadedFormState) this._loadedFormState.projectEdit = Object.assign({}, savedForm);
     } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '项目资料保存失败，请重新载入后重试' }); }
   },
   async preselectProjectCustomer(epoch) {

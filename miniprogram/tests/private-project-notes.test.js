@@ -748,6 +748,38 @@ test('project metadata update sends the selected revision and preserves confirme
   assert.equal(page.data.selectedProject.status, 'confirmed');
 });
 
+test('project save keeps newer field edits dirty while adopting the saved revision and discard baseline', async () => {
+  let finish;
+  const calls = [];
+  const page = pageHarness('projectnotes', {
+    updateProjectNoteProject: (id, patch) => {
+      calls.push({ id, patch });
+      return new Promise(resolve => { finish = () => resolve({ project_id: id, ...patch, revision: calls.length + 1, status: 'initial' }); });
+    },
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'p1', name: '原名', revision: 1 }, notes: [], versions: [] });
+  const edit = (field, text) => page.setProjectField({ currentTarget: { dataset: { field } }, detail: { value: text } });
+  edit('name', '提交名称');
+  const pending = page.saveProjectDetails();
+  for (const [field, text] of Object.entries({ name: '后续名称', location: '后续地址', building_area: '240', floors: '3', style: '现代' })) edit(field, text);
+  finish(); await pending;
+  assert.equal(page.data.projectEdit.name, '后续名称');
+  assert.equal(page.data.projectEdit.location, '后续地址');
+  assert.equal(page.data.projectEdit.building_area, '240');
+  assert.equal(page.data.projectEdit.floors, '3');
+  assert.equal(page.data.projectEdit.style, '现代');
+  assert.equal(page.data.selectedProject.revision, 2);
+  assert.equal(page.hasUnsavedChanges(), true);
+  assert.equal(page._loadedFormState.projectEdit.name, '提交名称');
+  assert.match(page.data.notice, /尚未保存/);
+  const next = page.saveProjectDetails();
+  assert.equal(calls[1].patch.expected_revision, 2);
+  finish(); await next;
+  assert.equal(page.hasUnsavedChanges(), false);
+  assert.equal(page._loadedFormState.projectEdit.name, '后续名称');
+});
+
 test('selecting a draft picks its own versions and returning from a fixed version restores that draft', async () => {
   const detail = { project: { project_id: 'project-one' }, notes: [
     { note_id: 'note-b', title: 'B草稿', body: 'B正文', body_format: 'plain', revision: 2 },
