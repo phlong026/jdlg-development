@@ -73,6 +73,51 @@ func makeProjectNoteProfileResolver(db *sql.DB) projectNoteProfileResolver {
 	}
 }
 
+func presentProjectNoteMember(member tracking.ProjectNoteMember, profiles map[int64]model.UserProfilePresentation) projectNoteMemberPresentation {
+	profile := model.UserProfilePresentation{}
+	if member.Active {
+		profile = profiles[member.ActorID]
+	}
+	name := strings.TrimSpace(profile.Nickname)
+	if name == "" {
+		name = "项目成员"
+	}
+	inviterName := ""
+	if member.Active && member.InviterID > 0 {
+		inviterName = projectNoteCreatorDisplayName(profiles[member.InviterID])
+	}
+	return projectNoteMemberPresentation{ProjectNoteMember: member, DisplayName: name, Avatar: sanitizePublicImageURL(profile.Avatar), InviterName: inviterName}
+}
+
+func presentProjectNoteMembers(ctx context.Context, members []tracking.ProjectNoteMember, resolve projectNoteProfileResolver) ([]projectNoteMemberPresentation, error) {
+	ids := []int64{}
+	seen := map[int64]bool{}
+	for _, member := range members {
+		if !member.Active {
+			continue
+		}
+		for _, id := range []int64{member.ActorID, member.InviterID} {
+			if id > 0 && !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	profiles := map[int64]model.UserProfilePresentation{}
+	if resolve != nil && len(ids) > 0 {
+		var err error
+		profiles, err = resolve(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+	}
+	out := make([]projectNoteMemberPresentation, 0, len(members))
+	for _, member := range members {
+		out = append(out, presentProjectNoteMember(member, profiles))
+	}
+	return out, nil
+}
+
 func presentProjectNoteProjectDetail(ctx context.Context, detail tracking.ProjectNoteProjectDetail, resolve projectNoteProfileResolver) (projectNoteProjectDetailPresentation, error) {
 	ids := make([]int64, 0, 1+len(detail.Members)+len(detail.Confirmations))
 	seen := make(map[int64]bool, cap(ids))
@@ -107,24 +152,7 @@ func presentProjectNoteProjectDetail(ctx context.Context, detail tracking.Projec
 	}
 	out.Project.CreatorDisplayName = projectNoteCreatorDisplayName(profiles[detail.Project.DesignerID])
 	for _, member := range detail.Members {
-		profile := model.UserProfilePresentation{}
-		if member.Active {
-			profile = profiles[member.ActorID]
-		}
-		name := strings.TrimSpace(profile.Nickname)
-		if name == "" {
-			name = "项目成员"
-		}
-		inviterName := ""
-		if member.Active && member.InviterID > 0 {
-			inviterName = projectNoteCreatorDisplayName(profiles[member.InviterID])
-		}
-		out.Members = append(out.Members, projectNoteMemberPresentation{
-			ProjectNoteMember: member,
-			DisplayName:       name,
-			Avatar:            sanitizePublicImageURL(profile.Avatar),
-			InviterName:       inviterName,
-		})
+		out.Members = append(out.Members, presentProjectNoteMember(member, profiles))
 	}
 	for _, confirmation := range detail.Confirmations {
 		profile := profiles[confirmation.ConfirmerID]

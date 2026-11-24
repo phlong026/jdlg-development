@@ -275,6 +275,36 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 			addIn("JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.kind'))", q.AssetKinds)
 		}
 	}
+	if q.ProjectNoteActiveMembers {
+		if kind != projectNoteMemberKind {
+			where = append(where, "1=0")
+		} else {
+			where = append(where, "JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.active'))='true'")
+		}
+	}
+	if q.ProjectSearch != "" || q.ProjectStatus != "" {
+		if kind != projectNoteProjectKind {
+			where = append(where, "1=0")
+		} else {
+			projectWhere, projectArgs := projectNoteProjectPredicates(q.ProjectSearch, q.ProjectStatus)
+			where, args = append(where, projectWhere...), append(args, projectArgs...)
+		}
+	}
+	if !q.ProjectNoteActiveInvitationsAt.IsZero() {
+		if kind != projectNoteInvitationKind {
+			where = append(where, "1=0")
+		} else {
+			// Invitation writes always persist expires_at in UTC RFC3339Nano.
+			// Pad the optional fractional seconds before comparing: raw RFC3339
+			// strings misorder a whole second (Z) and its fractional instants (.).
+			expires := "JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.expires_at'))"
+			where = append(where, "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.revoked')),'false')<>'true'",
+				"JSON_TYPE(JSON_EXTRACT(r.payload,'$.expires_at'))='STRING'",
+				"RIGHT("+expires+",1)='Z'",
+				"CONCAT(LEFT("+expires+",19),'.',RPAD(SUBSTRING_INDEX(SUBSTRING("+expires+",21),'Z',1),9,'0'))>?")
+			args = append(args, q.ProjectNoteActiveInvitationsAt.UTC().Format("2006-01-02T15:04:05.000000000"))
+		}
+	}
 	stamp := func(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05.999999") }
 	if !q.AtFrom.IsZero() {
 		where = append(where, "r.occurred_at>=?")

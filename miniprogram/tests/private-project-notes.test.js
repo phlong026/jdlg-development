@@ -7,9 +7,9 @@ const vm = require('node:vm');
 
 const root = path.join(__dirname, '../miniprogram');
 
-function loadAPI(wxOverrides = {}) {
+function loadAPI(wxOverrides = {}, extension = 'js') {
   const calls = [];
-  const source = fs.readFileSync(path.join(root, 'utils/phase3-api.js'), 'utf8');
+  const source = fs.readFileSync(path.join(root, `utils/phase3-api.${extension}`), 'utf8');
   const module = { exports: {} };
   const wx = Object.assign({
     getStorageSync: key => key === 'token' ? 'session-token' : key === 'device_fingerprint' ? 'device-one' : '',
@@ -54,6 +54,443 @@ function pageHarness(name, api, wxOverrides = {}) {
   const page = Object.assign({ data: JSON.parse(JSON.stringify(definition.data)), setData(values, done) { Object.assign(this.data, values); if (done) done(); } }, definition);
   return page;
 }
+
+function memberManagementPage(api = {}, wxOverrides = {}) {
+  const page = pageHarness('projectnotes', Object.assign({
+    listProjectJoinRequests: async () => ({ items: [] }),
+    listProjectInvitations: async () => ({ items: [] }),
+    listProjectNoteMembers: async () => ({ items: [] }),
+  }, api), Object.assign({ showModal: options => options.success({ confirm: true }) }, wxOverrides));
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._loaded = true;
+  page._selectedProjectID = 'project-one';
+  page.setData({ loading: false, pageView: 'detail', selectedProject: { project_id: 'project-one', name: '张宅' }, activeMembers: [] });
+  return page;
+}
+
+test('member pagination API signs the same project search contract in JS and TS', async () => {
+  for (const extension of ['js', 'ts']) {
+    const { api, calls } = loadAPI({}, extension);
+    await api.listProjectNoteMembers('project/one', { limit: 30, cursor: 'cursor+one', q: '张女士' });
+    const request = calls[0].options;
+    const parsed = new URL(request.url);
+    assert.equal(parsed.pathname, '/api/v1/miniprogram/project-notes/projects/project%2Fone/members');
+    assert.equal(parsed.searchParams.get('limit'), '30');
+    assert.equal(parsed.searchParams.get('cursor'), 'cursor+one');
+    assert.equal(parsed.searchParams.get('q'), '张女士');
+    assert.equal(request.method, 'GET');
+    assert.equal(request.header.signedPath, parsed.pathname + parsed.search);
+  }
+});
+
+test('member pagination loads all members independently of the truncated project detail', async () => {
+  const calls = [];
+  const page = memberManagementPage({ listProjectNoteMembers: async (project, query) => {
+    calls.push([project, Object.assign({}, query)]);
+    return query.cursor ? { items: [{ member_id: 'old', actor_id: 101, active: true, display_name: '早期成员' }] }
+      : { items: Array.from({ length: 30 }, (_, index) => ({ member_id: `new-${index}`, actor_id: index + 201, active: true })), next_cursor: 'older-members' };
+  } });
+  await page.openMembers();
+  assert.equal(page.data.memberRows.length, 30);
+  await page.loadMoreMembers();
+  assert.equal(page.data.memberRows.length, 31);
+  assert.equal(page.data.memberRows[30].actor_id, 101);
+  assert.equal(page.data.memberCursor, '');
+  assert.equal(calls[1][1].cursor, 'older-members');
+  assert.equal(page.data.activeMembers.length, 0);
+});
+
+test('member search resets paging and ignores an older search response', async () => {
+  let finishOld;
+  const calls = [];
+  const page = memberManagementPage({ listProjectNoteMembers: async (project, query) => {
+    calls.push(Object.assign({}, query));
+    if (query.q === '张') return new Promise(resolve => { finishOld = resolve; });
+    return { items: [{ member_id: 'li', actor_id: 102, active: true, display_name: '李女士' }] };
+  } });
+  page.setData({ pageView: 'members', memberCursor: 'previous-page' });
+  page.setMemberKeyword({ detail: { value: '张' } });
+  const old = page.searchMembers();
+  page.setMemberKeyword({ detail: { value: '李' } });
+  await page.searchMembers();
+  finishOld({ items: [{ member_id: 'zhang', actor_id: 101, active: true }], next_cursor: 'obsolete' });
+  await old;
+  assert.equal(calls[0].cursor, '');
+  assert.equal(calls[1].q, '李');
+  assert.equal(page.data.memberRows[0].actor_id, 102);
+  assert.equal(page.data.memberCursor, '');
+  assert.equal(page.data.memberLoading, false);
+});
+
+test('clearing a member search invalidates its late failure', async () => {
+  let failSearch;
+  const page = memberManagementPage({ listProjectNoteMembers: async (project, query) => {
+    if (query.q) return new Promise((resolve, reject) => { failSearch = reject; });
+    return { items: [{ member_id: 'all', actor_id: 202, active: true }] };
+  } });
+  page.setData({ pageView: 'members' });
+  page.setMemberKeyword({ detail: { value: '张' } });
+  const old = page.searchMembers();
+  await page.clearMemberSearch();
+  failSearch(new Error('旧搜索失败')); await old;
+  assert.equal(page.data.memberKeyword, '');
+  assert.equal(page.data.memberRows[0].actor_id, 202);
+  assert.equal(page.data.memberError, '');
+});
+
+test('member rows outside the detail window can become confirmer and be removed', async () => {
+  let memberActive = true, confirmer = 0;
+  const mutations = [];
+  const page = memberManagementPage({
+    listProjectNoteMembers: async () => ({ items: memberActive ? [{ member_id: 'old', actor_id: 101, active: true, display_name: '张女士' }] : [] }),
+    getProjectNoteProject: async () => ({ project: { project_id: 'project-one', confirmer_id: confirmer }, members: [] }),
+    setProjectNoteConfirmer: async (project, account) => { mutations.push(['confirm', project, account]); confirmer = account; },
+    revokeProjectNoteMember: async (project, account) => { mutations.push(['remove', project, account]); memberActive = false; },
+  });
+  await page.openMembers();
+  const event = { currentTarget: { dataset: { account: 101 } } };
+  await page.setProjectNoteConfirmer(event);
+  assert.equal(page.data.selectedProject.confirmer_id, 101);
+  assert.match(page.data.notice, /确认人/);
+  assert.equal(page.data.activeMembers.length, 0);
+  await page.revokeProjectNoteMember(event);
+  assert.deepEqual(mutations, [['confirm', 'project-one', 101], ['remove', 'project-one', 101]]);
+  assert.equal(page.data.memberRows.length, 0);
+});
+
+test('member page does not apply results after account change or protected clearing', async () => {
+  for (const mode of ['account', 'clear']) {
+    let finish, account = 101;
+    const page = memberManagementPage({ listProjectNoteMembers: () => new Promise(resolve => { finish = resolve; }) }, {
+      getStorageSync: key => key === 'token' ? 'session-token' : key === 'userInfo' ? { id: account } : '',
+    });
+    const pending = page.openMembers();
+    if (mode === 'account') account = 102; else page.clearProtected();
+    finish({ items: [{ member_id: 'secret', actor_id: 999, active: true }] }); await pending;
+    assert.equal(page.data.memberRows.length, 0, mode);
+  }
+});
+
+test('member pagination keeps prior rows on retryable errors and clears them on revoked authority', async () => {
+  let status = 500;
+  const page = memberManagementPage({ listProjectNoteMembers: async () => { throw Object.assign(new Error('加载失败'), { statusCode: status }); } });
+  page.setData({ pageView: 'members', memberRows: [{ member_id: 'old', actor_id: 101, active: true }], memberCursor: 'more', memberLoaded: true });
+  await page.loadMoreMembers();
+  assert.equal(page.data.memberRows.length, 1);
+  assert.equal(page.data.memberCursor, 'more');
+  assert.equal(page.data.memberLoading, false);
+  assert.match(page.data.memberError, /加载失败/);
+  status = 403;
+  await page.loadMoreMembers();
+  assert.equal(page.data.memberRows.length, 0);
+  assert.equal(page.data.selectedProject, null);
+});
+
+test('member background refresh ignores the old request without releasing the new loading state', async () => {
+  let first, second, reads = 0;
+  const page = memberManagementPage({
+    getProjectNoteProject: async () => ({ project: { project_id: 'project-one' } }),
+    listProjectNoteMembers: () => new Promise(resolve => { if (++reads === 1) first = resolve; else second = resolve; }),
+  });
+  const old = page.openMembers();
+  page.onHide();
+  assert.equal(page.data.memberLoading, false);
+  const resumed = page.onShow();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 2);
+  first({ items: [{ member_id: 'stale', actor_id: 101, active: true }] }); await old;
+  assert.equal(page.data.memberLoading, true);
+  assert.equal(page.data.memberRows.length, 0);
+  second({ items: [{ member_id: 'fresh', actor_id: 202, active: true }] }); await resumed;
+  assert.equal(page.data.memberRows[0].actor_id, 202);
+  assert.equal(page.data.memberLoading, false);
+});
+
+test('member page ignores another project response and resets its search', async () => {
+  let first, second;
+  const calls = [];
+  const page = memberManagementPage({
+    getProjectNoteProject: async projectID => ({ project: { project_id: projectID } }),
+    listProjectNoteMembers: (projectID, query) => new Promise(resolve => {
+      calls.push([projectID, query.q]);
+      if (projectID === 'project-one') first = resolve; else second = resolve;
+    }),
+  });
+  page.setData({ memberKeyword: '张' });
+  const old = page.openMembers();
+  const switched = page.openProject('project-two', page._epoch);
+  await Promise.resolve(); await Promise.resolve();
+  first({ items: [{ member_id: 'old', actor_id: 101, active: true }] }); await old;
+  assert.equal(page.data.memberLoading, true);
+  assert.equal(page.data.memberRows.length, 0);
+  second({ items: [{ member_id: 'new', actor_id: 202, active: true }] }); await switched;
+  assert.deepEqual(calls, [['project-one', '张'], ['project-two', '']]);
+  assert.equal(page.data.memberRows[0].actor_id, 202);
+});
+
+test('member row WXML actions use their own actor and preserve the current search after changes', async () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  const memberView = template.split("pageView === 'members' && selectedProject")[1].split("pageView === 'history'")[0];
+  const confirmButton = memberView.match(/<button[^>]*data-account="\{\{item.actor_id\}\}"[^>]*bindtap="(setProjectNoteConfirmer)"[^>]*>/);
+  assert.ok(confirmButton);
+  assert.match(memberView, /bindinput="setMemberKeyword" bindconfirm="searchMembers"/);
+  assert.match(memberView, /bindtap="loadMoreMembers"/);
+  assert.doesNotMatch(memberView, /confirmerChoices/);
+  const mutations = [], queries = [];
+  const page = memberManagementPage({
+    listProjectNoteMembers: async (project, query) => { queries.push(query.q); return { items: [{ member_id: 'found', actor_id: 909, active: true, display_name: '早期成员' }] }; },
+    setProjectNoteConfirmer: async (project, actor) => { mutations.push([project, actor]); },
+    getProjectNoteProject: async () => ({ project: { project_id: 'project-one', confirmer_id: 909 }, members: [] }),
+  });
+  page.setData({ memberKeyword: '早期' });
+  await page.openMembers();
+  await page[confirmButton[1]]({ type: 'tap', target: { dataset: {} }, currentTarget: { dataset: { account: 909 } } });
+  assert.deepEqual(mutations, [['project-one', 909]]);
+  assert.deepEqual(queries, ['早期', '早期']);
+  assert.equal(page.data.memberKeyword, '早期');
+});
+
+test('member mutation cancelled by a project switch cannot apply the old row to the new project', async () => {
+  let modal, mutations = 0;
+  const page = memberManagementPage({ setProjectNoteConfirmer: async () => { mutations += 1; } }, { showModal: options => { modal = options; } });
+  page.rememberLoadedForms();
+  page.setData({ noteBody: '未保存', memberRows: [{ member_id: 'old', actor_id: 101, active: true }] });
+  const pending = page.setProjectNoteConfirmer({ currentTarget: { dataset: { account: 101 } } });
+  page.setData({ selectedProject: { project_id: 'project-two' }, memberRows: [{ member_id: 'new', actor_id: 202, active: true }] });
+  modal.success({ confirm: true }); await pending;
+  assert.equal(mutations, 0);
+  assert.equal(page.data.selectedProject.project_id, 'project-two');
+});
+
+test('member mutation ignores confirmation after same-project reload or leaving the member page', async () => {
+  for (const change of [page => { page._projectRequest = (page._projectRequest || 0) + 1; }, page => page.setData({ pageView: 'history' })]) {
+    let modal, mutations = 0;
+    const page = memberManagementPage({ setProjectNoteConfirmer: async () => { mutations += 1; } }, { showModal: options => { modal = options; } });
+    page.setData({ pageView: 'members' });
+    page.rememberLoadedForms();
+    page.setData({ noteBody: '未保存', memberRows: [{ member_id: 'old', actor_id: 101, active: true }] });
+    const pending = page.setProjectNoteConfirmer({ currentTarget: { dataset: { account: 101 } } });
+    change(page);
+    modal.success({ confirm: true }); await pending;
+    assert.equal(mutations, 0);
+    assert.equal(page.data.busy, false);
+  }
+});
+
+const managedShare = (id, versionID = 'old-version', status = 'active') => ({
+  share_id: id, project_id: 'project-one', version_id: versionID, status, revoked: status === 'revoked',
+  created_at: '2026-11-20T08:00:00Z', expires_at: '2099-11-20T08:00:00Z',
+});
+
+function shareManagementPage(api = {}, wxOverrides = {}) {
+  return memberManagementPage(Object.assign({
+    getProjectNoteHistory: async () => ({ items: [{ version_id: 'old-version', title: '旧固定版本', revision: 1 }] }),
+    listProjectNoteVersionShares: async () => ({ items: [] }),
+  }, api), wxOverrides);
+}
+
+test('member removal explicitly confirms independent shares and only removes membership', async () => {
+  const calls = [], prompts = [];
+  const page = memberManagementPage({
+    revokeProjectNoteMember: async (project, account) => { calls.push(['member', project, account]); },
+    revokeProjectNoteShare: async shareID => { calls.push(['share', shareID]); },
+    getProjectNoteProject: async () => ({ project: { project_id: 'project-one' } }),
+  }, { showModal: options => { prompts.push(options); options.success({ confirm: true }); } });
+  page.setData({ pageView: 'members', memberRows: [{ actor_id: 101, active: true, display_name: '张女士' }] });
+  await page.revokeProjectNoteMember({ type: 'tap', currentTarget: { dataset: { account: 101 } } });
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0].content, /独立分享链接/);
+  assert.match(prompts[0].content, /对应固定版本撤销/);
+  assert.deepEqual(calls, [['member', 'project-one', 101]]);
+  assert.match(page.data.notice, /项目成员资格已移除/);
+  assert.match(page.data.notice, /独立分享链接仍需在对应固定版本撤销/);
+  assert.doesNotMatch(page.data.notice, /访问权限已移除/);
+});
+
+test('cancelling member removal preserves membership and unsaved input', async () => {
+  let calls = 0, prompt;
+  const page = memberManagementPage({ revokeProjectNoteMember: async () => { calls += 1; } }, { showModal: options => { prompt = options; options.success({ confirm: false }); } });
+  page.rememberLoadedForms();
+  page.setData({ pageView: 'members', noteBody: '尚未保存', memberRows: [{ actor_id: 101, active: true }] });
+  await page.revokeProjectNoteMember({ currentTarget: { dataset: { account: 101 } } });
+  assert.match(prompt.content, /未保存/);
+  assert.match(prompt.content, /独立分享链接/);
+  assert.equal(calls, 0);
+  assert.equal(page.data.memberRows.length, 1);
+  assert.equal(page.data.noteBody, '尚未保存');
+});
+
+test('share management API keeps JS and TS on the project and exact version pagination contract', async () => {
+  for (const extension of ['js', 'ts']) {
+    const { api, calls } = loadAPI({}, extension);
+    await api.listProjectNoteVersionShares('project/one', 'version/old', { limit: 30, cursor: 'more+links' });
+    const options = calls[0].options, parsed = new URL(options.url);
+    assert.equal(parsed.pathname, '/api/v1/miniprogram/project-notes/projects/project%2Fone/versions/version%2Fold/shares');
+    assert.equal(parsed.searchParams.get('cursor'), 'more+links');
+    assert.equal(options.header.signedPath, parsed.pathname + parsed.search);
+    assert.equal(options.method, 'GET');
+  }
+});
+
+test('member share-management entry reaches an older paginated version without relying on detail shares', async () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  const members = template.split("pageView === 'members' && selectedProject")[1].split("pageView === 'history'")[0];
+  const entry = members.match(/bindtap="(openProjectShareManagement)"[^>]*>管理已发分享</);
+  assert.ok(entry);
+  const calls = [];
+  const page = shareManagementPage({
+    getProjectNoteHistory: async (project, type, query) => query.cursor
+      ? { items: [{ version_id: 'old-version', title: '早期固定版本', revision: 1 }] }
+      : { items: [{ version_id: 'new-version', title: '最近版本', revision: 55 }], next_cursor: 'older-versions' },
+    listProjectNoteVersionShares: async (project, version, query) => { calls.push([project, version, query.cursor]); return { items: [managedShare('old-link')] }; },
+    getProjectNoteVersion: async () => { throw new Error('share management does not need version body'); },
+  });
+  await page[entry[1]]();
+  assert.equal(page.data.pageView, 'history');
+  assert.equal(page.data.shareManagementMode, true);
+  await page.loadHistory({ currentTarget: { dataset: { direction: 'next' } } });
+  await page.openHistoryItem({ currentTarget: { dataset: { index: 0 } } });
+  assert.deepEqual(calls, [['project-one', 'old-version', '']]);
+  assert.equal(page.data.pageView, 'shares');
+  assert.equal(page.data.selectedShareVersion.version_id, 'old-version');
+  assert.equal(page.data.versionShareRows[0].share_id, 'old-link');
+  await page.handleBack();
+  assert.equal(page.data.pageView, 'history');
+  assert.equal(page.data.historyPage, 1);
+});
+
+test('version share management loads more than fifty links and distinguishes every status without tokens', async () => {
+  const page = shareManagementPage({ listProjectNoteVersionShares: async (project, version, query) => query.cursor
+    ? { items: Array.from({ length: 25 }, (_, i) => managedShare(`old-${i}`, version, i === 0 ? 'expired' : 'active')) }
+    : { items: Array.from({ length: 30 }, (_, i) => Object.assign(managedShare(`new-${i}`, version, i === 0 ? 'revoked' : 'active'), { share_token: 'must-not-display', token_hash: 'private-hash' })), next_cursor: 'older-links' } });
+  await page.openVersionShares({ version_id: 'old-version', title: '历史方案' });
+  await page.loadMoreVersionShares();
+  assert.equal(page.data.versionShareRows.length, 55);
+  assert.equal(page.data.versionShareRows[0].statusLabel, '已撤销');
+  assert.equal(page.data.versionShareRows[30].statusLabel, '已过期');
+  assert.equal(page.data.versionShareRows[31].statusLabel, '有效');
+  assert.doesNotMatch(JSON.stringify(page.data.versionShareRows), /must-not-display|private-hash|share_token|token_hash/);
+  assert.equal(page.data.versionSharesCursor, '');
+});
+
+test('revoking one managed share uses its real id and leaves independent links untouched', async () => {
+  const revoked = [];
+  const page = shareManagementPage({
+    listProjectNoteVersionShares: async () => ({ items: [managedShare('first-link'), managedShare('second-link'), managedShare('expired-link', 'old-version', 'expired')] }),
+    revokeProjectNoteShare: async shareID => { revoked.push(shareID); },
+  });
+  page._issuedShare = { share_id: 'second-link', share_token: 'retained-token' };
+  await page.openVersionShares({ version_id: 'old-version' });
+  for (const id of ['unknown-link', 'expired-link']) await page.revokeManagedShare({ currentTarget: { dataset: { id } } });
+  await page.revokeManagedShare({ type: 'tap', currentTarget: { dataset: { id: 'first-link' } } });
+  assert.deepEqual(revoked, ['first-link']);
+  assert.equal(page.data.versionShareRows[0].status, 'revoked');
+  assert.equal(page.data.versionShareRows[1].status, 'active');
+  assert.equal(page._issuedShare.share_token, 'retained-token');
+  assert.match(page.data.notice, /其他分享链接不受影响/);
+});
+
+test('version share management clears private state when authority is revoked', async () => {
+  const page = shareManagementPage({ listProjectNoteVersionShares: async () => { throw Object.assign(new Error('权限已撤销'), { statusCode: 403 }); } });
+  page.setData({ versionShareRows: [managedShare('private-link')] });
+  await page.openVersionShares({ version_id: 'old-version', title: '私密标题' });
+  assert.equal(page.data.selectedProject, null);
+  assert.equal(page.data.selectedShareVersion, null);
+  assert.equal(page.data.versionShareRows.length, 0);
+  assert.equal(page.data.projectLoadFailed, true);
+});
+
+test('switching share versions rejects a late list response and keeps the new request locked', async () => {
+  let first, second;
+  const page = shareManagementPage({ listProjectNoteVersionShares: (project, version) => new Promise(resolve => {
+    if (version === 'version-a') first = resolve; else second = resolve;
+  }) });
+  const old = page.openVersionShares({ version_id: 'version-a' });
+  const current = page.openVersionShares({ version_id: 'version-b' });
+  first({ items: [managedShare('link-a', 'version-a')] }); await old;
+  assert.equal(page.data.versionShareRows.length, 0);
+  assert.equal(page.data.versionSharesLoading, true);
+  second({ items: [managedShare('link-b', 'version-b')] }); await current;
+  assert.equal(page.data.versionShareRows[0].share_id, 'link-b');
+});
+
+test('late managed-share revoke response cannot clear another version or its busy state', async () => {
+  let finish;
+  const page = shareManagementPage({
+    listProjectNoteVersionShares: async () => ({ items: [managedShare('link-a', 'version-a')] }),
+    revokeProjectNoteShare: () => new Promise(resolve => { finish = resolve; }),
+  });
+  await page.openVersionShares({ version_id: 'version-a' });
+  const pending = page.revokeManagedShare({ currentTarget: { dataset: { id: 'link-a' } } });
+  await new Promise(resolve => setImmediate(resolve));
+  page.setData({ selectedShareVersion: { version_id: 'version-b' }, versionShareRows: [managedShare('link-b', 'version-b')], busy: true, notice: '' });
+  finish({}); await pending;
+  assert.equal(page.data.versionShareRows[0].share_id, 'link-b');
+  assert.equal(page.data.busy, true);
+  assert.equal(page.data.notice, '');
+});
+
+test('opening managed shares during version pagination leaves the history page retryable on return', async () => {
+  let finishNext, nextReads = 0;
+  const page = shareManagementPage({ getProjectNoteHistory: async (project, type, query) => {
+    if (!query.cursor) return { items: [{ version_id: 'old-version', title: '原页版本' }], next_cursor: 'next-versions' };
+    if (++nextReads === 1) return new Promise(resolve => { finishNext = resolve; });
+    return { items: [{ version_id: 'older-version', title: '下一页版本' }] };
+  } });
+  await page.openProjectShareManagement();
+  const next = page.loadHistory({ type: 'tap', currentTarget: { dataset: { direction: 'next' } } });
+  assert.equal(page.data.historyLoading, true);
+  await page.openHistoryItem({ type: 'tap', currentTarget: { dataset: { index: 0 } } });
+  finishNext({ items: [{ version_id: 'stale-page-version' }] }); await next;
+  await page.handleBack();
+  assert.equal(page.data.pageView, 'history');
+  assert.equal(page.data.historyLoading, false);
+  assert.equal(page.data.historyItems[0].version_id, 'old-version');
+  await page.loadHistory({ type: 'tap', currentTarget: { dataset: { direction: 'next' } } });
+  assert.equal(page.data.historyPage, 1);
+  assert.equal(page.data.historyItems[0].version_id, 'older-version');
+});
+
+test('leaving ordinary history releases its loading lock without letting old responses finish a new request', async () => {
+  const pendingReads = [];
+  const page = memberManagementPage({ getProjectNoteHistory: () => new Promise(resolve => pendingReads.push(resolve)) });
+  const first = page.openHistory();
+  assert.equal(page.data.historyLoading, true);
+  await page.handleBack();
+  assert.equal(page.data.pageView, 'detail');
+  assert.equal(page.data.historyLoading, false);
+  const second = page.openHistory();
+  assert.equal(pendingReads.length, 2);
+  pendingReads[0]({ items: [{ version_id: 'stale-version' }] }); await first;
+  assert.equal(page.data.historyLoading, true);
+  assert.equal(page.data.historyItems.length, 0);
+  pendingReads[1]({ items: [{ version_id: 'current-version' }] }); await second;
+  assert.equal(page.data.historyLoading, false);
+  assert.equal(page.data.historyItems[0].version_id, 'current-version');
+});
+
+test('ordinary history resumes after foreground access recheck and ignores a hidden request failure', async () => {
+  let failFirst, finishSecond, finishAccess, reads = 0;
+  const page = memberManagementPage({
+    getProjectNoteHistory: () => ++reads === 1
+      ? new Promise((resolve, reject) => { failFirst = reject; })
+      : new Promise(resolve => { finishSecond = resolve; }),
+    getProjectNoteProject: () => new Promise(resolve => { finishAccess = resolve; }),
+  });
+  const first = page.openHistory();
+  page.onHide();
+  assert.equal(page.data.historyLoading, false);
+  const showing = page.onShow();
+  assert.equal(reads, 1, 'history must wait for the foreground access recheck');
+  finishAccess({ project: { project_id: 'project-one' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 2);
+  failFirst(new Error('hidden request failed')); await first;
+  assert.equal(page.data.historyLoading, true);
+  assert.equal(page.data.error, '');
+  finishSecond({ items: [{ version_id: 'foreground-version' }] }); await showing;
+  assert.equal(page.data.historyLoading, false);
+  assert.equal(page.data.historyItems[0].version_id, 'foreground-version');
+});
 
 function authorizedSharedReader(api, wxOverrides = {}) {
   const page = pageHarness('projectnoteview', api, wxOverrides);
@@ -700,7 +1137,7 @@ test('shared note clears protected content when account changes before response 
 
 test('designer account guard clears every protected form and ownership field', () => {
   const page = pageHarness('projectnotes', {});
-  Object.assign(page.data, { projects: [{ project_id: 'private-project' }], owners: ['owner-a'], ownerChoices: [{ owner_id: 'owner-a', display_name: '设计师' }], ownerID: 'owner-a', projectName: '张宅', crmID: 'crm-secret', noteTitle: '私密标题', noteBody: '私密草稿', joinRequests: [{ request_id: 'request-one' }], memberInvitations: [{ invitation_id: 'invitation-one' }], memberInvitation: { invitation_id: 'invitation-one' }, memberInvitationPath: '/private', confirmerAccount: '101', feedbackID: 'feedback-secret', feedbackReply: '已处理', noteMedia: [{ media_id: 'private-media' }] });
+  Object.assign(page.data, { projects: [{ project_id: 'private-project' }], owners: ['owner-a'], ownerChoices: [{ owner_id: 'owner-a', display_name: '设计师' }], ownerID: 'owner-a', projectName: '张宅', crmID: 'crm-secret', noteTitle: '私密标题', noteBody: '私密草稿', joinRequests: [{ request_id: 'request-one' }], memberInvitations: [{ invitation_id: 'invitation-one' }], memberInvitation: { invitation_id: 'invitation-one' }, memberInvitationPath: '/private', memberRows: [{ actor_id: 101 }], memberKeyword: '张女士', memberCursor: 'private-cursor', feedbackID: 'feedback-secret', feedbackReply: '已处理', noteMedia: [{ media_id: 'private-media' }] });
   page.clearProtected();
   assert.equal(page.data.projects.length, 0);
   assert.equal(page.data.owners.length, 0);
@@ -714,7 +1151,9 @@ test('designer account guard clears every protected form and ownership field', (
   assert.equal(page.data.memberInvitations.length, 0);
   assert.equal(page.data.memberInvitation, null);
   assert.equal(page.data.memberInvitationPath, '');
-  assert.equal(page.data.confirmerAccount, '');
+  assert.equal(page.data.memberRows.length, 0);
+  assert.equal(page.data.memberKeyword, '');
+  assert.equal(page.data.memberCursor, '');
   assert.equal(page.data.feedbackReply, '');
   assert.equal(page.data.feedbackID, '');
   assert.equal(page.data.noteMedia.length, 0);
@@ -806,9 +1245,10 @@ test('project list and detail keep one title and one empty-note action', () => {
   assert.doesNotMatch(template, />开始记录</);
   assert.doesNotMatch(template, /\{\{ownerID \|\| '选择项目归属'\}\}/);
   assert.doesNotMatch(template, /组合方案并指定接收人|版本、意见与确认/);
-  assert.match(template, /class="sheet-meta">\{\{activeMembers\.length\}\} 人/);
-  assert.match(template, /\{\{activeMembers\.length\}\} 位成员/);
-  assert.match(template, /wx:if="\{\{activeMembers\.length\}\}" class="card"><text class="section-title">方案确认人/);
+  assert.match(template, /wx:if="\{\{activeMemberCount !== null\}\}" class="sheet-meta">\{\{activeMemberCount\}\} 人/);
+  assert.match(template, /activeMemberCount === null \? '项目成员' : activeMemberCount \+ ' 位成员'/);
+  assert.match(template, /wx:for="\{\{memberRows\}\}"/);
+  assert.doesNotMatch(template, /range="\{\{confirmerChoices\}\}"/);
   const projectList = template.split("pageView === 'list'")[2].split("pageView === 'create'")[0];
   assert.match(projectList, /class="list-dock"/);
   assert.equal((projectList.match(/bindtap="openProjectCreation"/g) || []).length, 1, 'empty and populated lists share one bottom create action');
@@ -882,8 +1322,7 @@ test('project detail opens share materials and keeps profile labels bound to rea
     members: [{ member_id: 'member-one', actor_id: 101, active: true, display_name: '张女士', avatar: 'https://public.example/avatar.png' }],
   }, '', null, null, 'detail');
   assert.equal(page.data.activeMembers[0].actor_id, 101);
-  assert.equal(page.data.confirmerChoices[1].actor_id, 101);
-  assert.equal(page.data.confirmerChoices[1].label, '张女士');
+  assert.equal(page.data.activeMembers[0].display_name, '张女士');
   page.openProjectPackage();
   assert.equal(navigated, '/pages/projectpackage/projectpackage?project_id=project-one');
 });
@@ -1389,7 +1828,7 @@ test('private media upload unwraps the project-only asset response', async () =>
   assert.equal(page.data.noteMedia[0].title, '现场.jpg');
 });
 
-test('project list follows next_cursor and exact version outside the first fifty remains readable', async () => {
+test('project list keeps its cursor and opens a deep-linked version beyond the initial page', async () => {
   const projects = Array.from({ length: 31 }, (_, index) => ({ project_id: `project-${index + 1}`, name: `项目${index + 1}` }));
   const listCalls = [];
   const page = pageHarness('projectnotes', {
@@ -1400,8 +1839,9 @@ test('project list follows next_cursor and exact version outside the first fifty
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page._targetProjectID = 'project-31'; page._targetVersionID = 'wanted-51';
   await page.loadProjects(1);
-  assert.equal(page.data.projects.length, 31);
-  assert.equal(listCalls[1].cursor, 'page-2');
+  assert.equal(page.data.projects.length, 30);
+  assert.equal(listCalls.length, 1);
+  assert.equal(page.data.projectCursor, 'page-2');
   assert.equal(page.data.frozenVersion.version_id, 'wanted-51');
   assert.equal(page.data.note, null);
   assert.equal(page.data.feedbacks.length, 0);
@@ -1514,17 +1954,16 @@ test('an in-flight Word download cannot open after switching the selected projec
   assert.equal(opened.length, 0);
 });
 
-test('approved join request refreshes active members and confirmer is selected from them', async () => {
+test('approved join request refreshes the member page and confirmer is selected from its rows', async () => {
   let reads = 0;
   const detail = () => ({ project: { project_id: 'project-one', name: '张宅', confirmer_id: reads > 1 ? 202 : 0 }, notes: [], versions: [], shares: [], feedbacks: [], confirmations: [], truncated: {}, members: [{ actor_id: 202, active: true }] });
   const page = pageHarness('projectnotes', {
-    getProjectNoteProject: async () => { reads += 1; return detail(); }, approveProjectJoinRequest: async () => ({}), listProjectJoinRequests: async () => ({ items: [] }), setProjectNoteConfirmer: async () => ({}), mutationKey: () => 'approval-key',
+    getProjectNoteProject: async () => { reads += 1; return detail(); }, approveProjectJoinRequest: async () => ({}), listProjectJoinRequests: async () => ({ items: [] }), listProjectInvitations: async () => ({ items: [] }), listProjectNoteMembers: async () => ({ items: [{ actor_id: 202, active: true }] }), setProjectNoteConfirmer: async () => ({}), mutationKey: () => 'approval-key',
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page.setData({ selectedProject: { project_id: 'project-one' } });
   await page.approveProjectJoinRequest({ currentTarget: { dataset: { id: 'request-one' } } });
-  assert.equal(page.data.activeMembers[0].actor_id, 202);
-  page.setData({ confirmerIndex: 1, confirmerAccount: 202 });
-  await page.setProjectNoteConfirmer();
+  assert.equal(page.data.memberRows[0].actor_id, 202);
+  await page.setProjectNoteConfirmer({ currentTarget: { dataset: { account: 202 } } });
   assert.equal(page.data.selectedProject.confirmer_id, 202);
 });
 
@@ -1738,7 +2177,7 @@ test('cancelled project creation and collaboration mutations keep unsaved draft 
   const actions = [
     page => { page.setData({ loading: false, projectName: '新项目', ownerID: 'owner-one' }); return page.createProjectNoteProject(); },
     page => page.revokeProjectNoteMember({ currentTarget: { dataset: { account: 202 } } }),
-    page => { page.setData({ confirmerAccount: 202 }); return page.setProjectNoteConfirmer(); },
+    page => page.setProjectNoteConfirmer({ currentTarget: { dataset: { account: 202 } } }),
     page => { page.setData({ feedbackID: 'feedback-one', feedbackReply: '已处理' }); return page.resolveProjectNoteFeedback(); },
   ];
   for (const action of actions) {
@@ -1751,7 +2190,7 @@ test('cancelled project creation and collaboration mutations keep unsaved draft 
     }, { showModal: options => { modalCount += 1; options.success({ confirm: false }); } });
     page._visible = true; page._token = 'session-token'; page._epoch = 1;
     page.applyProjectDetail(detail);
-    page.setData({ noteBody: '尚未保存的新内容' });
+    page.setData({ noteBody: '尚未保存的新内容', memberRows: [{ actor_id: 202, active: true }] });
     await action(page);
     assert.equal(modalCount, 1);
     assert.equal(mutationCount, 0);
@@ -3899,7 +4338,7 @@ test('project list, detail, create and more sheet follow the approved compact hi
   const createView = template.slice(template.indexOf("<block wx:elif=\"{{pageView === 'create'}}\">"), template.indexOf("<block wx:elif=\"{{pageView === 'detail'"));
   const detailView = template.slice(template.indexOf("<block wx:elif=\"{{pageView === 'detail'"), template.indexOf("<block wx:elif=\"{{pageView === 'editor'"));
   assert.match(listView, /class="project-search"/);
-  assert.match(listView, /placeholder="搜索项目"/);
+  assert.match(listView, /placeholder="搜索名称、地点或风格"/);
   assert.match(createView, /class="create-hint"[^>]*>客户与项目资料可稍后补充</);
   assert.match(createView, /class="create-dock"/);
   assert.match(detailView, /class="detail-summary-row"/);
@@ -4259,7 +4698,7 @@ test('project row thumbnail state never enters the editable note payload', () =>
   assert.equal(JSON.stringify(payload).includes('/tmp/row.jpg'), false);
 });
 
-test('project search filters only the already authorized local list', () => {
+test('project search filters authorized local rows immediately before its server query', () => {
   const page = pageHarness('projectnotes', {});
   page.setData({ projects: [
     { project_id: 'p1', name: '林宅改造', location: '杭州' },
