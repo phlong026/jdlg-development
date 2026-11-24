@@ -89,6 +89,9 @@ jobs:
       - name: Run focused tracking regression tests
         run: npm run test:tracking
 
+      - name: Run project collection editor regressions
+        run: node --test tests/project-collections-api.test.js tests/project-collections-pages.test.js
+
       - name: Check the authentication signer runtime
         run: npm run check:auth-signer
 
