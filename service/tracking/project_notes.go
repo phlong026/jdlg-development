@@ -35,6 +35,7 @@ const (
 )
 
 type ProjectNoteProjectInput struct {
+	OperationID  string  `json:"operation_id,omitempty"`
 	Name         string  `json:"name"`
 	Owner        string  `json:"owner_id"`
 	CRMID        string  `json:"crm_id,omitempty"`
@@ -138,11 +139,14 @@ type ProjectNoteMember struct {
 }
 
 type ProjectNoteDraft struct {
-	Title      string   `json:"title"`
-	Body       string   `json:"body"`
-	BodyFormat string   `json:"body_format"`
-	CoverID    string   `json:"cover_media_id,omitempty"`
-	MediaIDs   []string `json:"media_ids,omitempty"`
+	// OperationID identifies one create attempt and its retries. Updates keep
+	// using expected_revision and do not treat this field as an update receipt.
+	OperationID string   `json:"operation_id,omitempty"`
+	Title       string   `json:"title"`
+	Body        string   `json:"body"`
+	BodyFormat  string   `json:"body_format"`
+	CoverID     string   `json:"cover_media_id,omitempty"`
+	MediaIDs    []string `json:"media_ids,omitempty"`
 }
 
 type ProjectNote struct {
@@ -490,6 +494,9 @@ func (s *Service) ProjectNoteCreateProject(ctx context.Context, scope Scope, inp
 	if !scope.Manage || !scope.Allows(input.Owner) || len(input.CRMID) > 128 || !projectNoteValidMetadata(input.Name, input.Location, input.Style, input.BuildingArea, input.Floors) {
 		return out, fail(400, "私人项目名称或归属无效")
 	}
+	if input.OperationID != "" && !validID(input.OperationID) {
+		return out, fail(400, "创建操作标识无效")
+	}
 	now := s.Now().UTC()
 	out = ProjectNoteProject{
 		ID: opaque(), Name: input.Name, Owner: input.Owner, CRMID: input.CRMID, CustomerRef: input.CustomerRef,
@@ -498,8 +505,36 @@ func (s *Service) ProjectNoteCreateProject(ctx context.Context, scope Scope, inp
 	}
 	out.Stage, out.NextAction = projectNoteStage(out)
 	err := s.transaction(ctx, func(r Repository) error {
+		requestID := projectNoteCreationID(scope.Actor, input.Owner, input.OperationID)
+		fingerprint := hash(string(marshal(input)))
+		if requestID != "" {
+			receipt, err := decode[projectNoteProjectCreation](r, projectNoteProjectCreationKind, requestID)
+			if err == nil {
+				if receipt.Fingerprint != fingerprint {
+					return fail(409, "创建操作已用于其他项目资料")
+				}
+				current, err := s.projectNoteManaged(r, scope, receipt.Project.ID)
+				if err != nil {
+					return err
+				}
+				if current.Owner != input.Owner || receipt.Project.DesignerID != scope.Actor {
+					return ErrUnavailable
+				}
+				out = receipt.Project
+				return nil
+			} else if !errors.Is(err, ErrNotFound) {
+				return err
+			}
+		}
 		row := projectNoteRecord(projectNoteProjectKind, out.ID, out.Owner, now, out, projectNoteActorKey(scope.Actor), "", out.ID, "")
-		return r.Insert(row)
+		if err := r.Insert(row); err != nil {
+			return err
+		}
+		if requestID == "" {
+			return nil
+		}
+		return r.Insert(projectNoteRecord(projectNoteProjectCreationKind, requestID, out.Owner, now,
+			projectNoteProjectCreation{Fingerprint: fingerprint, Project: out}, projectNoteActorKey(scope.Actor), out.ID, out.ID, ""))
 	})
 	return out, err
 }
@@ -922,6 +957,9 @@ func (s *Service) projectNoteValidateDraft(scope Scope, owner string, draft Proj
 
 func (s *Service) ProjectNoteCreateNote(ctx context.Context, scope Scope, projectID string, draft ProjectNoteDraft) (ProjectNote, error) {
 	var out ProjectNote
+	if draft.OperationID != "" && !validID(draft.OperationID) {
+		return out, fail(400, "创建操作标识无效")
+	}
 	err := s.transaction(ctx, func(r Repository) error {
 		project, err := s.projectNoteManaged(r, scope, projectID)
 		if err != nil {
@@ -931,12 +969,46 @@ func (s *Service) ProjectNoteCreateNote(ctx context.Context, scope Scope, projec
 		if err != nil {
 			return err
 		}
+		requestID := projectNoteCreationID(scope.Actor, project.ID, draft.OperationID)
+		fingerprint := hash(string(marshal(draft)))
+		if requestID != "" {
+			receipt, err := decode[projectNoteCreation](r, projectNoteCreationKind, requestID)
+			if err == nil {
+				if receipt.Fingerprint != fingerprint {
+					return fail(409, "创建操作已用于其他笔记内容")
+				}
+				if receipt.Note.ProjectID != project.ID {
+					return ErrUnavailable
+				}
+				current, err := projectNoteRequired[ProjectNote](r, projectNoteKind, receipt.Note.ID, "项目笔记不存在")
+				if err != nil {
+					return err
+				}
+				if current.ProjectID != project.ID {
+					return ErrUnavailable
+				}
+				if err = projectNoteRequireActive(r, current.ID); err != nil {
+					return err
+				}
+				out = receipt.Note
+				return nil
+			} else if !errors.Is(err, ErrNotFound) {
+				return err
+			}
+		}
 		if _, _, err = projectNoteSnapshotAssets(r, project.ID, project.Owner, draft); err != nil {
 			return err
 		}
 		now := s.Now().UTC()
 		out = ProjectNote{ID: opaque(), ProjectID: projectID, Revision: 1, Title: draft.Title, Body: draft.Body, BodyFormat: draft.BodyFormat, CoverID: draft.CoverID, MediaIDs: draft.MediaIDs, CreatedAt: now, UpdatedAt: now}
-		return r.Insert(projectNoteRecord(projectNoteKind, out.ID, project.Owner, now, out, projectNoteActorKey(project.DesignerID), projectID, projectID, ""))
+		if err := r.Insert(projectNoteRecord(projectNoteKind, out.ID, project.Owner, now, out, projectNoteActorKey(project.DesignerID), projectID, projectID, "")); err != nil {
+			return err
+		}
+		if requestID == "" {
+			return nil
+		}
+		return r.Insert(projectNoteRecord(projectNoteCreationKind, requestID, project.Owner, now,
+			projectNoteCreation{Fingerprint: fingerprint, Note: out}, projectNoteActorKey(scope.Actor), project.ID, project.ID, ""))
 	})
 	return out, err
 }
