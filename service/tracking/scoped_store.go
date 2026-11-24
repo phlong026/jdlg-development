@@ -32,6 +32,8 @@ type RecordQuery struct {
 	// them into the query so media/content pagination never scans a whole tenant.
 	TitleSearch string
 	AssetKinds  []string
+	// ProjectNoteActiveMembers excludes revoked memberships before paging.
+	ProjectNoteActiveMembers bool
 	// Types narrows kind="event" scans to payloads whose event_type is listed.
 	// It must be pushed into the SQL WHERE clause: scanning a share-covered
 	// session set without it pulls every filler segment into the read budget
@@ -310,6 +312,18 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 	}
 	if len(row.Payload) > maxQueryPayloadBytes {
 		return false, ErrQueryTooLarge
+	}
+	if q.ProjectNoteActiveMembers {
+		if row.Kind != projectNoteMemberKind {
+			return false, nil
+		}
+		var member ProjectNoteMember
+		if json.Unmarshal(row.Payload, &member) != nil {
+			return false, ErrUnavailable
+		}
+		if !member.Active {
+			return false, nil
+		}
 	}
 	if q.TitleSearch != "" || q.AssetKinds != nil {
 		switch row.Kind {

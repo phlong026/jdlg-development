@@ -63,3 +63,5 @@ button{display:flex;min-height:82rpx;align-items:center;justify-content:center;b
 .note-video-preview-head{position:relative;z-index:2;flex:none;padding:calc(env(safe-area-inset-top) + 24rpx) 24rpx 12rpx;background:#000}
 .note-video-preview-head button{width:230rpx!important;margin:0;justify-content:flex-start;padding:12rpx;color:#fff;background:transparent;font-size:30rpx}
 .note-video-preview-player{display:block;width:100%;min-height:0;flex:1;padding-bottom:env(safe-area-inset-bottom);box-sizing:border-box}
+
+.member-search{display:flex;align-items:center;gap:16rpx;margin-bottom:16rpx}.member-search input{min-width:0;flex:1;width:auto!important;margin:0!important}.member-search button{flex:none}.member-actions{display:flex;flex:none;flex-direction:column;align-items:flex-end;gap:8rpx}.member-row .member-profile{min-width:0;flex:1}.member-copy .row-title{overflow-wrap:anywhere}.member-list-error{display:flex;align-items:center;justify-content:space-between;gap:16rpx;margin-top:18rpx}

@@ -14,7 +14,8 @@ const blankProtected = () => ({
   historyType: 'versions', historyIndex: 0, historyItems: [], historyPage: 0, historyCursors: [''], historyNextCursor: '', historyLoaded: false, historyLoading: false,
   projectEdit: {}, projectStatusLabel: '', notes: [], noteIndex: 0, versionChoices: [], selectedFeedback: null,
   projects: [], owners: [], ownerChoices: [], ownerIndex: 0, ownerID: '', projectName: '', projectCreatePending: false, crmID: '', selectedProject: null,
-  members: [], activeMembers: [], joinRequests: [], memberInvitations: [], requestsLoading: false, confirmerChoices: [], confirmerIndex: 0, confirmerAccount: '',
+  members: [], activeMembers: [], joinRequests: [], memberInvitations: [], requestsLoading: false,
+  memberRows: [], memberKeyword: '', memberCursor: '', memberLoaded: false, memberLoading: false, memberError: '',
   memberInvitation: null, memberInvitationPath: '',
   note: null, noteTitle: '', noteBody: '', noteDirty: false, noteBodyFocused: false, bodyReadOnly: false, noteMedia: [], noteVideoPreview: null, frozenVersion: null, activeShare: null,
   feedbacks: [], confirmations: [], feedbackID: '', feedbackReply: '', truncationNotice: '', historyNotice: '',
@@ -189,7 +190,6 @@ const memberAttribution = item => Object.assign({}, item, {
   joined_label: attributionDate(item && item.joined_at),
   inviter_label: item && item.inviter_name ? '由 ' + item.inviter_name + ' 邀请' : '',
 });
-const memberLabel = member => String(member && member.display_name || '').trim() || '项目成员';
 const invitationLabel = item => {
   const date = new Date(item && item.expires_at || '');
   if (Number.isNaN(date.getTime())) return '有效中';
@@ -241,6 +241,7 @@ Page({
       if (this.data.pageView === 'version' || this.data.pageView === 'members') {
         if (this.data.requestsLoading) this._joinRequestsRetry = true; else this.loadJoinRequests();
       }
+      if (resumeProjects && this.data.pageView === 'members') return this.loadMembers();
     };
     if (this._writingLaunch && this._writingLaunch.token === token) {
       this._writingLaunch = null;
@@ -253,6 +254,8 @@ Page({
   onHide() {
     this.closeNoteVideoPreview();
     this._visible = false; this._epoch = (this._epoch || 0) + 1;
+    this._memberRequest = (this._memberRequest || 0) + 1;
+    this.setData({ memberLoading: false });
     // 登录守卫锁定/切后台都走这里：AI 面板属于私密内容，必须立即失效并清空。
     this._aiPanelRequest = (this._aiPanelRequest || 0) + 1;
     this._aiPanelLaunch = null;
@@ -440,6 +443,7 @@ Page({
     this.closeNoteVideoPreview();
     this._protectedGeneration = (this._protectedGeneration || 0) + 1;
     this._versionMediaContext = null;
+    this._memberRequest = (this._memberRequest || 0) + 1;
     this._saveAttempt = null; this._projectCreationInstance = ''; this._saveConflict = false;
     this._mediaSettings = null;
     this._noteFormBaseline = null; this._projectFormBaseline = null; this._loadedFormState = null; this.resetDraftInstance(); this._noteMediaFailures = null; this._noteMediaPending = null; this._noteMediaUpload = null; this._pendingPickerFeedback = null; this._hydrateResumePending = false; this._projectListGeneration = (this._projectListGeneration || 0) + 1; this._projectListPreviewRequest = (this._projectListPreviewRequest || 0) + 1; this._projectListPreviewContext = null; this._projectListPreviewPromise = null; this._noteRowPreviewRequest = (this._noteRowPreviewRequest || 0) + 1; this._noteRowPreviewContext = null; this._noteRowPreviewPromise = null; this._sendAttempt = null; this._aiPanelRequest = (this._aiPanelRequest || 0) + 1; this._aiPanelLaunch = null; this.abortNoteAI();
@@ -522,7 +526,11 @@ Page({
     if (this._loadedFormState) this.setData({ projectEdit: Object.assign({}, this._loadedFormState.projectEdit) });
     this.setData({ projectSettingsOpen: false });
   },
-  openMembers() { this.setData({ pageView: 'members', navigationTitle: '项目成员', projectSettingsOpen: false, projectManagementOpen: false }, () => this.scrollPage('members')); return this.loadJoinRequests(); },
+  openMembers() {
+    if (this.data.busy || this.data.accessRecheckRequired || !this.data.selectedProject) return;
+    this.setData({ pageView: 'members', navigationTitle: '项目成员', projectSettingsOpen: false, projectManagementOpen: false }, () => this.scrollPage('members'));
+    return Promise.all([this.loadMembers(), this.loadJoinRequests()]);
+  },
   openHistory() { this.setData({ pageView: 'history', navigationTitle: '项目记录', projectSettingsOpen: false, projectManagementOpen: false }, () => this.scrollPage('history')); if (!this.data.historyLoaded) return this.loadHistory(); },
   openHistorySection(type) {
     const index = this.data.historyTypes.findIndex(item => item.key === type);
@@ -703,7 +711,6 @@ Page({
 
   setProjectName(event) { if (!this.data.projectCreatePending) this.setData({ projectName: value(event) }); },
   setOwnerID(event) { if (this.data.projectCreatePending) return; const index = Number(event.detail.value) || 0, choice = this.data.ownerChoices[index]; this.setData({ ownerIndex: index, ownerID: choice && choice.owner_id || this.data.owners[index] || '' }); },
-  setConfirmerChoice(event) { const index = Number(event.detail.value) || 0, member = this.data.confirmerChoices[index]; this.setData({ confirmerIndex: index, confirmerAccount: member ? member.actor_id : '' }); },
   setNoteTitle(event) { this.setData({ noteTitle: value(event) }, () => this.setData({ noteDirty: this.hasUnsavedChanges() })); },
   setNoteBody(event) { if (!this.data.bodyReadOnly) { this._noteCursor = Number(event.detail && event.detail.cursor); this.setData({ noteBody: String(event.detail && event.detail.value || '') }, () => this.setData({ noteDirty: this.hasUnsavedChanges() })); } },
   focusNoteBody() { this.setData({ noteBodyFocused: true }); },
@@ -1185,7 +1192,8 @@ Page({
     const requestedView = this._nextPageView || (requested ? 'version' : ['editor', 'members', 'history'].includes(this.data.pageView) ? this.data.pageView : 'detail');
     this._nextPageView = '';
     this._selectedProjectID = projectID; this._selectedVersionID = requested; this._targetVersionID = '';
-    const kept = { projects: this.data.projects, projectKeyword: this.data.projectKeyword, projectVisibleCount: this.data.projectVisibleCount, owners: this.data.owners, ownerChoices: this.data.ownerChoices, ownerID: this.data.ownerID, ownerIndex: this.data.ownerIndex };
+    const kept = { projects: this.data.projects, projectKeyword: this.data.projectKeyword, projectVisibleCount: this.data.projectVisibleCount, owners: this.data.owners, ownerChoices: this.data.ownerChoices, ownerID: this.data.ownerID, ownerIndex: this.data.ownerIndex,
+      memberKeyword: requestedView === 'members' && this.data.selectedProject && this.data.selectedProject.project_id === projectID ? this.data.memberKeyword : '' };
     this.setData(Object.assign(blankProtected(), kept, { busy: true, error: '', notice: notice || '' }));
     try {
       const result = await api.getProjectNoteProject(projectID);
@@ -1213,7 +1221,7 @@ Page({
       if (this.current(epoch) && request === this._projectRequest) {
         this.applyProjectDetail(result, notice, fixed, presentation, requestedView);
         if (fixed) this.resumeFixedVersionMedia();
-        if (requestedView === 'members') await this.loadJoinRequests();
+        if (requestedView === 'members') await Promise.all([this.loadMembers(), this.loadJoinRequests()]);
       }
     } catch (_) {
       if (!this.current(epoch) || request !== this._projectRequest) return;
@@ -1386,8 +1394,7 @@ Page({
     let share = targetID && result.active_share && result.active_share.version_id === targetID ? result.active_share : targetID ? shares.find(item => !item.revoked && item.version_id === targetID) || null : null;
     if (share && this._issuedShare && this._issuedShare.share_token && share.share_id === this._issuedShare.share_id) share = Object.assign({}, share, { share_token: this._issuedShare.share_token });
     if (share && !share.share_token) { const saved = cachedShareToken(share.share_id); if (saved) share = Object.assign({}, share, { share_token: saved }); }
-    const members = (result.members || []).map(memberAttribution), available = activeMembers(members), foundIndex = available.findIndex(item => Number(item.actor_id) === Number(project.confirmer_id));
-    const confirmerChoices = [{ actor_id: '', label: '选择确认人' }, ...available.map(item => Object.assign({}, item, { label: memberLabel(item) }))];
+    const members = (result.members || []).map(memberAttribution), available = activeMembers(members);
     const bodyReadOnly = !!note && note.body_format !== 'plain' && note.body_format !== 'plain_text';
     const historyNotice = requested ? '通知对应的固定版本，草稿不会在此修改。' : version && !note ? '历史草稿未加载，仅显示版本摘要。' : '';
     const pageView = requestedView || (requested || fixed ? 'version' : 'detail');
@@ -1406,9 +1413,8 @@ Page({
     this._loaded = true;
     this.setData({
       pageView, navigationTitle: navigationTitles[pageView] || project.name || '项目详情', projectSettingsOpen: false, projectManagementOpen: false,
-      selectedProject: project, projectEdit: projectForm(project), projectStatusLabel: statusLabels[project.status] || '初步方案', notes: noteRows, noteIndex: Math.max(0, noteRows.findIndex(item => item.note_id === noteID)), versionChoices, members, activeMembers: available, confirmerChoices,
+      selectedProject: project, projectEdit: projectForm(project), projectStatusLabel: statusLabels[project.status] || '初步方案', notes: noteRows, noteIndex: Math.max(0, noteRows.findIndex(item => item.note_id === noteID)), versionChoices, members, activeMembers: available,
       ...projectCountState(result),
-      confirmerIndex: foundIndex < 0 ? 0 : foundIndex + 1, confirmerAccount: foundIndex < 0 ? '' : available[foundIndex].actor_id,
       note, noteTitle: note && note.title || '', noteBody: note && note.body || '', bodyReadOnly,
       noteMedia: note ? ((note.media && note.media.length ? note.media.map(assetOf) : (note.media_ids || []).map(id => ({ media_id: id, kind: id === note.cover_media_id ? 'image' : 'private' }))).map(item => Object.assign({}, item, { media_id: mediaID(item) }))) : [],
       frozenVersion: version, activeShare: share,
@@ -1543,6 +1549,46 @@ Page({
     } catch (error) { if (selected()) this.setData({ busy: false, error: error.message || 'Word 导出失败' }); }
   },
 
+  setMemberKeyword(event) {
+    this._memberRequest = (this._memberRequest || 0) + 1;
+    this.setData({ memberKeyword: value(event), memberRows: [], memberCursor: '', memberLoaded: false, memberLoading: false, memberError: '' });
+  },
+  searchMembers() { return this.loadMembers(); },
+  clearMemberSearch() { this.setMemberKeyword({ detail: { value: '' } }); return this.loadMembers(); },
+  loadMoreMembers() { return this.loadMembers(true); },
+  retryMembers() { return this.loadMembers(!!this.data.memberCursor); },
+  async loadMembers(append = false) {
+    const project = this.data.selectedProject;
+    if (!project || this.data.pageView !== 'members' || this.data.busy || this.data.accessRecheckRequired
+      || append && (this.data.memberLoading || !this.data.memberCursor)) return;
+    const epoch = this._epoch, projectID = project.project_id, account = draftAccount();
+    const generation = this._protectedGeneration || 0, request = this._memberRequest = (this._memberRequest || 0) + 1;
+    const keyword = this.data.memberKeyword, cursor = append ? this.data.memberCursor : '';
+    const current = () => this.current(epoch) && account === draftAccount() && generation === (this._protectedGeneration || 0)
+      && request === this._memberRequest && this.data.pageView === 'members' && this.data.selectedProject
+      && this.data.selectedProject.project_id === projectID && this.data.memberKeyword === keyword;
+    this.setData(Object.assign({ memberLoading: true, memberError: '' }, append ? {} : { memberRows: [], memberCursor: '', memberLoaded: false }));
+    try {
+      const page = await api.listProjectNoteMembers(projectID, { limit: 30, cursor, q: keyword });
+      if (!current()) return;
+      const rows = append ? this.data.memberRows.slice() : [], seen = new Set(rows.map(item => item.actor_id));
+      for (const member of activeMembers(page.items)) {
+        if (seen.has(member.actor_id)) continue;
+        seen.add(member.actor_id); rows.push(memberAttribution(member));
+      }
+      this.setData({ memberRows: rows, memberCursor: String(page.next_cursor || ''), memberLoaded: true, memberLoading: false });
+    } catch (error) {
+      if (!current()) return;
+      const status = Number(error.statusCode);
+      if ([401, 403, 404].includes(status)) {
+        this._loaded = false; this.clearProtected();
+        this.setData({ loginRequired: status === 401, projectLoadFailed: status !== 401, error: status === 401 ? '' : '项目访问权限已变更，请重新加载。' });
+      } else this.setData({ memberLoading: false, memberError: error.message || '成员加载失败，请重试。' });
+    } finally {
+      if (request === this._memberRequest && this.data.memberLoading) this.setData({ memberLoading: false });
+    }
+  },
+
   async loadJoinRequests() {
     const project = this.data.selectedProject;
     if (!project || this.data.requestsLoading) return;
@@ -1636,24 +1682,24 @@ Page({
     } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '批准失败' }); }
   },
   async revokeProjectNoteMember(event) { return this.memberMutation(event && event.currentTarget.dataset.account); },
-  async memberMutation(supplied) {
+  async setProjectNoteConfirmer(event) { return this.memberMutation(event && event.currentTarget.dataset.account, 'confirmer'); },
+  async memberMutation(supplied, action = 'remove') {
     const project = this.data.selectedProject, account = Number(supplied);
-    if (!project || !Number.isInteger(account) || account <= 0 || this.data.busy) return;
-    if (!await this.confirmDiscardChanges()) return;
-    const epoch = this._epoch; this.setData({ busy: true, error: '', notice: '' });
+    const member = this.data.memberRows.find(item => Number(item.actor_id) === account && item.active !== false);
+    if (!project || !member || !Number.isInteger(account) || account <= 0 || this.data.busy || this.data.accessRecheckRequired) return;
+    const epoch = this._epoch, owner = draftAccount(), generation = this._protectedGeneration || 0;
+    const current = () => this.current(epoch) && owner === draftAccount() && generation === (this._protectedGeneration || 0)
+      && this.data.selectedProject && this.data.selectedProject.project_id === project.project_id;
+    if (!await this.confirmDiscardChanges() || !current() || this.data.busy) return;
+    this._memberRequest = (this._memberRequest || 0) + 1;
+    this.setData({ busy: true, memberLoading: false, error: '', notice: '' });
     try {
-      await api.revokeProjectNoteMember(project.project_id, account);
-      if (!this.current(epoch)) return;
-      this.setData({ busy: false }); await this.refreshProject('访问权限已移除。');
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '成员设置失败' }); }
-  },
-  async setProjectNoteConfirmer() {
-    const project = this.data.selectedProject, account = Number(this.data.confirmerAccount);
-    if (!project || !Number.isInteger(account) || account <= 0 || this.data.busy) return;
-    if (!await this.confirmDiscardChanges()) return;
-    const epoch = this._epoch; this.setData({ busy: true, error: '', notice: '' });
-    try { await api.setProjectNoteConfirmer(project.project_id, account); if (!this.current(epoch)) return; this.setData({ busy: false }); await this.refreshProject('指定业主已设为方案确认人。'); }
-    catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '确认人设置失败' }); }
+      if (action === 'confirmer') await api.setProjectNoteConfirmer(project.project_id, account);
+      else await api.revokeProjectNoteMember(project.project_id, account);
+      if (!current()) return;
+      this.setData({ busy: false });
+      await this.refreshProject(action === 'confirmer' ? '指定成员已设为方案确认人。' : '访问权限已移除。');
+    } catch (error) { if (current()) this.setData({ busy: false, error: error.message || '成员设置失败' }); }
   },
 
   noteDraft() {

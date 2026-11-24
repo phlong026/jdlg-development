@@ -7,9 +7,9 @@ const vm = require('node:vm');
 
 const root = path.join(__dirname, '../miniprogram');
 
-function loadAPI(wxOverrides = {}) {
+function loadAPI(wxOverrides = {}, extension = 'js') {
   const calls = [];
-  const source = fs.readFileSync(path.join(root, 'utils/phase3-api.js'), 'utf8');
+  const source = fs.readFileSync(path.join(root, `utils/phase3-api.${extension}`), 'utf8');
   const module = { exports: {} };
   const wx = Object.assign({
     getStorageSync: key => key === 'token' ? 'session-token' : key === 'device_fingerprint' ? 'device-one' : '',
@@ -54,6 +54,212 @@ function pageHarness(name, api, wxOverrides = {}) {
   const page = Object.assign({ data: JSON.parse(JSON.stringify(definition.data)), setData(values, done) { Object.assign(this.data, values); if (done) done(); } }, definition);
   return page;
 }
+
+function memberManagementPage(api = {}, wxOverrides = {}) {
+  const page = pageHarness('projectnotes', Object.assign({
+    listProjectJoinRequests: async () => ({ items: [] }),
+    listProjectInvitations: async () => ({ items: [] }),
+    listProjectNoteMembers: async () => ({ items: [] }),
+  }, api), wxOverrides);
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._loaded = true;
+  page._selectedProjectID = 'project-one';
+  page.setData({ loading: false, pageView: 'detail', selectedProject: { project_id: 'project-one', name: '张宅' }, activeMembers: [] });
+  return page;
+}
+
+test('member pagination API signs the same project search contract in JS and TS', async () => {
+  for (const extension of ['js', 'ts']) {
+    const { api, calls } = loadAPI({}, extension);
+    await api.listProjectNoteMembers('project/one', { limit: 30, cursor: 'cursor+one', q: '张女士' });
+    const request = calls[0].options;
+    const parsed = new URL(request.url);
+    assert.equal(parsed.pathname, '/api/v1/miniprogram/project-notes/projects/project%2Fone/members');
+    assert.equal(parsed.searchParams.get('limit'), '30');
+    assert.equal(parsed.searchParams.get('cursor'), 'cursor+one');
+    assert.equal(parsed.searchParams.get('q'), '张女士');
+    assert.equal(request.method, 'GET');
+    assert.equal(request.header.signedPath, parsed.pathname + parsed.search);
+  }
+});
+
+test('member pagination loads all members independently of the truncated project detail', async () => {
+  const calls = [];
+  const page = memberManagementPage({ listProjectNoteMembers: async (project, query) => {
+    calls.push([project, Object.assign({}, query)]);
+    return query.cursor ? { items: [{ member_id: 'old', actor_id: 101, active: true, display_name: '早期成员' }] }
+      : { items: Array.from({ length: 30 }, (_, index) => ({ member_id: `new-${index}`, actor_id: index + 201, active: true })), next_cursor: 'older-members' };
+  } });
+  await page.openMembers();
+  assert.equal(page.data.memberRows.length, 30);
+  await page.loadMoreMembers();
+  assert.equal(page.data.memberRows.length, 31);
+  assert.equal(page.data.memberRows[30].actor_id, 101);
+  assert.equal(page.data.memberCursor, '');
+  assert.equal(calls[1][1].cursor, 'older-members');
+  assert.equal(page.data.activeMembers.length, 0);
+});
+
+test('member search resets paging and ignores an older search response', async () => {
+  let finishOld;
+  const calls = [];
+  const page = memberManagementPage({ listProjectNoteMembers: async (project, query) => {
+    calls.push(Object.assign({}, query));
+    if (query.q === '张') return new Promise(resolve => { finishOld = resolve; });
+    return { items: [{ member_id: 'li', actor_id: 102, active: true, display_name: '李女士' }] };
+  } });
+  page.setData({ pageView: 'members', memberCursor: 'previous-page' });
+  page.setMemberKeyword({ detail: { value: '张' } });
+  const old = page.searchMembers();
+  page.setMemberKeyword({ detail: { value: '李' } });
+  await page.searchMembers();
+  finishOld({ items: [{ member_id: 'zhang', actor_id: 101, active: true }], next_cursor: 'obsolete' });
+  await old;
+  assert.equal(calls[0].cursor, '');
+  assert.equal(calls[1].q, '李');
+  assert.equal(page.data.memberRows[0].actor_id, 102);
+  assert.equal(page.data.memberCursor, '');
+  assert.equal(page.data.memberLoading, false);
+});
+
+test('clearing a member search invalidates its late failure', async () => {
+  let failSearch;
+  const page = memberManagementPage({ listProjectNoteMembers: async (project, query) => {
+    if (query.q) return new Promise((resolve, reject) => { failSearch = reject; });
+    return { items: [{ member_id: 'all', actor_id: 202, active: true }] };
+  } });
+  page.setData({ pageView: 'members' });
+  page.setMemberKeyword({ detail: { value: '张' } });
+  const old = page.searchMembers();
+  await page.clearMemberSearch();
+  failSearch(new Error('旧搜索失败')); await old;
+  assert.equal(page.data.memberKeyword, '');
+  assert.equal(page.data.memberRows[0].actor_id, 202);
+  assert.equal(page.data.memberError, '');
+});
+
+test('member rows outside the detail window can become confirmer and be removed', async () => {
+  let memberActive = true, confirmer = 0;
+  const mutations = [];
+  const page = memberManagementPage({
+    listProjectNoteMembers: async () => ({ items: memberActive ? [{ member_id: 'old', actor_id: 101, active: true, display_name: '张女士' }] : [] }),
+    getProjectNoteProject: async () => ({ project: { project_id: 'project-one', confirmer_id: confirmer }, members: [] }),
+    setProjectNoteConfirmer: async (project, account) => { mutations.push(['confirm', project, account]); confirmer = account; },
+    revokeProjectNoteMember: async (project, account) => { mutations.push(['remove', project, account]); memberActive = false; },
+  });
+  await page.openMembers();
+  const event = { currentTarget: { dataset: { account: 101 } } };
+  await page.setProjectNoteConfirmer(event);
+  assert.equal(page.data.selectedProject.confirmer_id, 101);
+  assert.match(page.data.notice, /确认人/);
+  assert.equal(page.data.activeMembers.length, 0);
+  await page.revokeProjectNoteMember(event);
+  assert.deepEqual(mutations, [['confirm', 'project-one', 101], ['remove', 'project-one', 101]]);
+  assert.equal(page.data.memberRows.length, 0);
+});
+
+test('member page does not apply results after account change or protected clearing', async () => {
+  for (const mode of ['account', 'clear']) {
+    let finish, account = 101;
+    const page = memberManagementPage({ listProjectNoteMembers: () => new Promise(resolve => { finish = resolve; }) }, {
+      getStorageSync: key => key === 'token' ? 'session-token' : key === 'userInfo' ? { id: account } : '',
+    });
+    const pending = page.openMembers();
+    if (mode === 'account') account = 102; else page.clearProtected();
+    finish({ items: [{ member_id: 'secret', actor_id: 999, active: true }] }); await pending;
+    assert.equal(page.data.memberRows.length, 0, mode);
+  }
+});
+
+test('member pagination keeps prior rows on retryable errors and clears them on revoked authority', async () => {
+  let status = 500;
+  const page = memberManagementPage({ listProjectNoteMembers: async () => { throw Object.assign(new Error('加载失败'), { statusCode: status }); } });
+  page.setData({ pageView: 'members', memberRows: [{ member_id: 'old', actor_id: 101, active: true }], memberCursor: 'more', memberLoaded: true });
+  await page.loadMoreMembers();
+  assert.equal(page.data.memberRows.length, 1);
+  assert.equal(page.data.memberCursor, 'more');
+  assert.equal(page.data.memberLoading, false);
+  assert.match(page.data.memberError, /加载失败/);
+  status = 403;
+  await page.loadMoreMembers();
+  assert.equal(page.data.memberRows.length, 0);
+  assert.equal(page.data.selectedProject, null);
+});
+
+test('member background refresh ignores the old request without releasing the new loading state', async () => {
+  let first, second, reads = 0;
+  const page = memberManagementPage({
+    getProjectNoteProject: async () => ({ project: { project_id: 'project-one' } }),
+    listProjectNoteMembers: () => new Promise(resolve => { if (++reads === 1) first = resolve; else second = resolve; }),
+  });
+  const old = page.openMembers();
+  page.onHide();
+  assert.equal(page.data.memberLoading, false);
+  const resumed = page.onShow();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads, 2);
+  first({ items: [{ member_id: 'stale', actor_id: 101, active: true }] }); await old;
+  assert.equal(page.data.memberLoading, true);
+  assert.equal(page.data.memberRows.length, 0);
+  second({ items: [{ member_id: 'fresh', actor_id: 202, active: true }] }); await resumed;
+  assert.equal(page.data.memberRows[0].actor_id, 202);
+  assert.equal(page.data.memberLoading, false);
+});
+
+test('member page ignores another project response and resets its search', async () => {
+  let first, second;
+  const calls = [];
+  const page = memberManagementPage({
+    getProjectNoteProject: async projectID => ({ project: { project_id: projectID } }),
+    listProjectNoteMembers: (projectID, query) => new Promise(resolve => {
+      calls.push([projectID, query.q]);
+      if (projectID === 'project-one') first = resolve; else second = resolve;
+    }),
+  });
+  page.setData({ memberKeyword: '张' });
+  const old = page.openMembers();
+  const switched = page.openProject('project-two', page._epoch);
+  await Promise.resolve(); await Promise.resolve();
+  first({ items: [{ member_id: 'old', actor_id: 101, active: true }] }); await old;
+  assert.equal(page.data.memberLoading, true);
+  assert.equal(page.data.memberRows.length, 0);
+  second({ items: [{ member_id: 'new', actor_id: 202, active: true }] }); await switched;
+  assert.deepEqual(calls, [['project-one', '张'], ['project-two', '']]);
+  assert.equal(page.data.memberRows[0].actor_id, 202);
+});
+
+test('member row WXML actions use their own actor and preserve the current search after changes', async () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  const memberView = template.split("pageView === 'members' && selectedProject")[1].split("pageView === 'history'")[0];
+  const confirmButton = memberView.match(/<button[^>]*data-account="\{\{item.actor_id\}\}"[^>]*bindtap="(setProjectNoteConfirmer)"[^>]*>/);
+  assert.ok(confirmButton);
+  assert.match(memberView, /bindinput="setMemberKeyword" bindconfirm="searchMembers"/);
+  assert.match(memberView, /bindtap="loadMoreMembers"/);
+  assert.doesNotMatch(memberView, /confirmerChoices/);
+  const mutations = [], queries = [];
+  const page = memberManagementPage({
+    listProjectNoteMembers: async (project, query) => { queries.push(query.q); return { items: [{ member_id: 'found', actor_id: 909, active: true, display_name: '早期成员' }] }; },
+    setProjectNoteConfirmer: async (project, actor) => { mutations.push([project, actor]); },
+    getProjectNoteProject: async () => ({ project: { project_id: 'project-one', confirmer_id: 909 }, members: [] }),
+  });
+  page.setData({ memberKeyword: '早期' });
+  await page.openMembers();
+  await page[confirmButton[1]]({ type: 'tap', target: { dataset: {} }, currentTarget: { dataset: { account: 909 } } });
+  assert.deepEqual(mutations, [['project-one', 909]]);
+  assert.deepEqual(queries, ['早期', '早期']);
+  assert.equal(page.data.memberKeyword, '早期');
+});
+
+test('member mutation cancelled by a project switch cannot apply the old row to the new project', async () => {
+  let modal, mutations = 0;
+  const page = memberManagementPage({ setProjectNoteConfirmer: async () => { mutations += 1; } }, { showModal: options => { modal = options; } });
+  page.rememberLoadedForms();
+  page.setData({ noteBody: '未保存', memberRows: [{ member_id: 'old', actor_id: 101, active: true }] });
+  const pending = page.setProjectNoteConfirmer({ currentTarget: { dataset: { account: 101 } } });
+  page.setData({ selectedProject: { project_id: 'project-two' }, memberRows: [{ member_id: 'new', actor_id: 202, active: true }] });
+  modal.success({ confirm: true }); await pending;
+  assert.equal(mutations, 0);
+  assert.equal(page.data.selectedProject.project_id, 'project-two');
+});
 
 function authorizedSharedReader(api, wxOverrides = {}) {
   const page = pageHarness('projectnoteview', api, wxOverrides);
@@ -700,7 +906,7 @@ test('shared note clears protected content when account changes before response 
 
 test('designer account guard clears every protected form and ownership field', () => {
   const page = pageHarness('projectnotes', {});
-  Object.assign(page.data, { projects: [{ project_id: 'private-project' }], owners: ['owner-a'], ownerChoices: [{ owner_id: 'owner-a', display_name: '设计师' }], ownerID: 'owner-a', projectName: '张宅', crmID: 'crm-secret', noteTitle: '私密标题', noteBody: '私密草稿', joinRequests: [{ request_id: 'request-one' }], memberInvitations: [{ invitation_id: 'invitation-one' }], memberInvitation: { invitation_id: 'invitation-one' }, memberInvitationPath: '/private', confirmerAccount: '101', feedbackID: 'feedback-secret', feedbackReply: '已处理', noteMedia: [{ media_id: 'private-media' }] });
+  Object.assign(page.data, { projects: [{ project_id: 'private-project' }], owners: ['owner-a'], ownerChoices: [{ owner_id: 'owner-a', display_name: '设计师' }], ownerID: 'owner-a', projectName: '张宅', crmID: 'crm-secret', noteTitle: '私密标题', noteBody: '私密草稿', joinRequests: [{ request_id: 'request-one' }], memberInvitations: [{ invitation_id: 'invitation-one' }], memberInvitation: { invitation_id: 'invitation-one' }, memberInvitationPath: '/private', memberRows: [{ actor_id: 101 }], memberKeyword: '张女士', memberCursor: 'private-cursor', feedbackID: 'feedback-secret', feedbackReply: '已处理', noteMedia: [{ media_id: 'private-media' }] });
   page.clearProtected();
   assert.equal(page.data.projects.length, 0);
   assert.equal(page.data.owners.length, 0);
@@ -714,7 +920,9 @@ test('designer account guard clears every protected form and ownership field', (
   assert.equal(page.data.memberInvitations.length, 0);
   assert.equal(page.data.memberInvitation, null);
   assert.equal(page.data.memberInvitationPath, '');
-  assert.equal(page.data.confirmerAccount, '');
+  assert.equal(page.data.memberRows.length, 0);
+  assert.equal(page.data.memberKeyword, '');
+  assert.equal(page.data.memberCursor, '');
   assert.equal(page.data.feedbackReply, '');
   assert.equal(page.data.feedbackID, '');
   assert.equal(page.data.noteMedia.length, 0);
@@ -808,7 +1016,8 @@ test('project list and detail keep one title and one empty-note action', () => {
   assert.doesNotMatch(template, /组合方案并指定接收人|版本、意见与确认/);
   assert.match(template, /wx:if="\{\{activeMemberCount !== null\}\}" class="sheet-meta">\{\{activeMemberCount\}\} 人/);
   assert.match(template, /activeMemberCount === null \? '项目成员' : activeMemberCount \+ ' 位成员'/);
-  assert.match(template, /wx:if="\{\{activeMembers\.length\}\}" class="card"><text class="section-title">方案确认人/);
+  assert.match(template, /wx:for="\{\{memberRows\}\}"/);
+  assert.doesNotMatch(template, /range="\{\{confirmerChoices\}\}"/);
   const projectList = template.split("pageView === 'list'")[2].split("pageView === 'create'")[0];
   assert.match(projectList, /class="list-dock"/);
   assert.equal((projectList.match(/bindtap="openProjectCreation"/g) || []).length, 1, 'empty and populated lists share one bottom create action');
@@ -882,8 +1091,7 @@ test('project detail opens share materials and keeps profile labels bound to rea
     members: [{ member_id: 'member-one', actor_id: 101, active: true, display_name: '张女士', avatar: 'https://public.example/avatar.png' }],
   }, '', null, null, 'detail');
   assert.equal(page.data.activeMembers[0].actor_id, 101);
-  assert.equal(page.data.confirmerChoices[1].actor_id, 101);
-  assert.equal(page.data.confirmerChoices[1].label, '张女士');
+  assert.equal(page.data.activeMembers[0].display_name, '张女士');
   page.openProjectPackage();
   assert.equal(navigated, '/pages/projectpackage/projectpackage?project_id=project-one');
 });
@@ -1514,17 +1722,16 @@ test('an in-flight Word download cannot open after switching the selected projec
   assert.equal(opened.length, 0);
 });
 
-test('approved join request refreshes active members and confirmer is selected from them', async () => {
+test('approved join request refreshes the member page and confirmer is selected from its rows', async () => {
   let reads = 0;
   const detail = () => ({ project: { project_id: 'project-one', name: '张宅', confirmer_id: reads > 1 ? 202 : 0 }, notes: [], versions: [], shares: [], feedbacks: [], confirmations: [], truncated: {}, members: [{ actor_id: 202, active: true }] });
   const page = pageHarness('projectnotes', {
-    getProjectNoteProject: async () => { reads += 1; return detail(); }, approveProjectJoinRequest: async () => ({}), listProjectJoinRequests: async () => ({ items: [] }), setProjectNoteConfirmer: async () => ({}), mutationKey: () => 'approval-key',
+    getProjectNoteProject: async () => { reads += 1; return detail(); }, approveProjectJoinRequest: async () => ({}), listProjectJoinRequests: async () => ({ items: [] }), listProjectInvitations: async () => ({ items: [] }), listProjectNoteMembers: async () => ({ items: [{ actor_id: 202, active: true }] }), setProjectNoteConfirmer: async () => ({}), mutationKey: () => 'approval-key',
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page.setData({ selectedProject: { project_id: 'project-one' } });
   await page.approveProjectJoinRequest({ currentTarget: { dataset: { id: 'request-one' } } });
-  assert.equal(page.data.activeMembers[0].actor_id, 202);
-  page.setData({ confirmerIndex: 1, confirmerAccount: 202 });
-  await page.setProjectNoteConfirmer();
+  assert.equal(page.data.memberRows[0].actor_id, 202);
+  await page.setProjectNoteConfirmer({ currentTarget: { dataset: { account: 202 } } });
   assert.equal(page.data.selectedProject.confirmer_id, 202);
 });
 
@@ -1738,7 +1945,7 @@ test('cancelled project creation and collaboration mutations keep unsaved draft 
   const actions = [
     page => { page.setData({ loading: false, projectName: '新项目', ownerID: 'owner-one' }); return page.createProjectNoteProject(); },
     page => page.revokeProjectNoteMember({ currentTarget: { dataset: { account: 202 } } }),
-    page => { page.setData({ confirmerAccount: 202 }); return page.setProjectNoteConfirmer(); },
+    page => page.setProjectNoteConfirmer({ currentTarget: { dataset: { account: 202 } } }),
     page => { page.setData({ feedbackID: 'feedback-one', feedbackReply: '已处理' }); return page.resolveProjectNoteFeedback(); },
   ];
   for (const action of actions) {
@@ -1751,7 +1958,7 @@ test('cancelled project creation and collaboration mutations keep unsaved draft 
     }, { showModal: options => { modalCount += 1; options.success({ confirm: false }); } });
     page._visible = true; page._token = 'session-token'; page._epoch = 1;
     page.applyProjectDetail(detail);
-    page.setData({ noteBody: '尚未保存的新内容' });
+    page.setData({ noteBody: '尚未保存的新内容', memberRows: [{ actor_id: 202, active: true }] });
     await action(page);
     assert.equal(modalCount, 1);
     assert.equal(mutationCount, 0);
