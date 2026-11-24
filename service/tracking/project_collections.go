@@ -21,6 +21,20 @@ type ProjectCollectionItemInput struct {
 	ContentVersion int    `json:"content_version"`
 }
 
+// ProjectCollectionSourcesError identifies only the requested references that
+// are no longer available. It never includes metadata from inaccessible sources.
+type ProjectCollectionSourcesError struct {
+	UnavailableItems []ProjectCollectionItemInput
+}
+
+func (e *ProjectCollectionSourcesError) Error() string {
+	return fmt.Sprintf("合集中有 %d 个作品已不可访问，请移除失效作品后重试", len(e.UnavailableItems))
+}
+
+func (e *ProjectCollectionSourcesError) Unwrap() error {
+	return fail(404, e.Error())
+}
+
 type ProjectCollectionDraft struct {
 	Title       string                       `json:"title"`
 	Description string                       `json:"description,omitempty"`
@@ -174,11 +188,13 @@ func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string
 		return nil, err
 	}
 	items := make([]ProjectCollectionItem, 0, len(targets))
+	unavailable := make([]ProjectCollectionItemInput, 0)
 	for _, target := range targets {
 		key := contentKey(target.ContentID, target.ContentVersion)
 		item, ok := resolved[key]
 		if !ok || owners[key] != owner {
-			return nil, fail(404, "已发布来源不可访问")
+			unavailable = append(unavailable, ProjectCollectionItemInput{ContentID: target.ContentID, ContentVersion: target.ContentVersion})
+			continue
 		}
 		items = append(items, ProjectCollectionItem{
 			Type: item.Type, Presentation: item.Presentation,
@@ -186,7 +202,43 @@ func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string
 			Title: item.Title, Cover: item.Cover, PublishedAt: item.PublishedAt, Available: true,
 		})
 	}
+	if len(unavailable) > 0 {
+		return nil, &ProjectCollectionSourcesError{UnavailableItems: unavailable}
+	}
 	return items, nil
+}
+
+// Private editing reads keep the actor-owned snapshot labels so stale entries
+// can be removed deliberately. Reads must not rewrite the saved draft or any
+// published manifest, nor expose this metadata through the public reader.
+func (s *Service) projectCollectionAvailability(r Repository, scope Scope, collection ProjectCollection) (ProjectCollection, error) {
+	targets := make([]NativeReferenceTarget, 0, len(collection.Items))
+	for _, item := range collection.Items {
+		targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
+	}
+	resolved, owners, err := s.nativeReferenceSources(r, ownerScope(scope, collection.Owner), targets)
+	if err != nil {
+		return ProjectCollection{}, err
+	}
+	items := make([]ProjectCollectionItem, len(collection.Items))
+	for index, item := range collection.Items {
+		key := contentKey(item.ContentID, item.ContentVersion)
+		source, ok := resolved[key]
+		item.Available = ok && owners[key] == collection.Owner
+		if item.Available {
+			item = ProjectCollectionItem{
+				Type: source.Type, Presentation: source.Presentation,
+				RouteKey: source.RouteKey, ContentID: source.ContentID, ContentVersion: source.ContentVersion,
+				Title: source.Title, Cover: source.Cover, PublishedAt: source.PublishedAt, Available: true,
+			}
+		} else {
+			item.Cover = nil
+		}
+		items[index] = item
+	}
+	collection.Cover = projectCollectionSavedCover(items, collection.CoverItemIndex, collection.Cover)
+	collection.Items = items
+	return collection, nil
 }
 
 func projectCollectionCover(items []ProjectCollectionItem, preferred *int) *Asset {
@@ -348,6 +400,10 @@ func (s *Service) ProjectCollection(ctx context.Context, scope Scope, id string)
 	err := s.readQueryTransaction(ctx, func(r Repository) error {
 		var err error
 		out, err = projectCollectionOwned(r, scope, id)
+		if err != nil {
+			return err
+		}
+		out, err = s.projectCollectionAvailability(r, scope, out)
 		return err
 	})
 	return out, err
