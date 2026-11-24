@@ -55,6 +55,7 @@ export const platformSections: NavSection[] = [
             { path: '/certification', label: '资质认证与审核', icon: FiUserCheck },
             { path: '/designer-center', label: '设计师中心', icon: FiUsers },
             { path: '/membership-operations', label: '用户会员运营', icon: FiUserCheck },
+            { path: '/organizations', label: '机构授权', icon: FiUsers },
             { path: '/customer-leads', label: '客服线索工作台', icon: FiFileText },
             { path: '/distribution', label: '分销邀请中心', icon: FiShare2 },
             { path: '/templates', label: '模板广场管理', icon: FiLayers },
@@ -106,6 +107,8 @@ export function visibleSections(scope: string | undefined, crmEnabled: boolean |
 export interface NavPage {
     path: string;
     label: string;
+    /** 详情页应高亮的列表 Tab。 */
+    parentPath?: string;
     /** 在 Tab 上显示数量角标：取线索总览里的该字段（见 leadOverviewStore），为 0 时不显示 */
     badgeKey?: string;
     /** 卡片式导航（display: 'cards'）用：卡片右侧的大图标、渐变色，以及「未启用」之类的小注 */
@@ -168,8 +171,9 @@ export const navGroups: NavGroup[] = [
             { path: '/designer-center', label: '设计师' },
             { path: '/certification', label: '认证审核' },
             { path: '/membership-operations', label: '会员运营' },
+            { path: '/organizations', label: '机构授权' },
         ],
-        related: [{ path: '/user-workbench', label: '用户详情' }],
+        related: [{ path: '/user-workbench', label: '用户详情' }, { path: '/organizations/:id', label: '机构详情', parentPath: '/organizations' }],
     },
     {
         id: 'orders', label: '订单与支付', icon: FiDollarSign,
@@ -279,10 +283,15 @@ export interface NavLocation {
 
 /** 根据当前路径找到所属分组；不在任何分组里返回 undefined。 */
 export function locate(pathname: string, groups: NavGroup[] = navGroups): NavLocation | undefined {
+    const matches = (pattern: string) => {
+        const expected = pattern.split('/');
+        const actual = pathname.split('/');
+        return expected.length === actual.length && expected.every((part, index) => part.startsWith(':') ? !!actual[index] : part === actual[index]);
+    };
     for (const group of groups) {
-        const page = group.pages.find((p) => p.path === pathname) ?? group.related?.find((p) => p.path === pathname);
+        const page = group.pages.find((p) => matches(p.path)) ?? group.related?.find((p) => matches(p.path));
         if (page) return { group, page, inSecondary: false };
-        const secondary = group.secondary?.pages.find((p) => p.path === pathname);
+        const secondary = group.secondary?.pages.find((p) => matches(p.path));
         if (secondary) return { group, page: secondary, inSecondary: true };
     }
     return undefined;
@@ -292,7 +301,7 @@ export function locate(pathname: string, groups: NavGroup[] = navGroups): NavLoc
 export function searchablePages(groups: NavGroup[]): { path: string; label: string; group: string }[] {
     return groups.flatMap((g) => [
         ...g.pages.map((p) => ({ path: p.path, label: p.label, group: g.label })),
-        ...(g.related ?? []).map((p) => ({ path: p.path, label: p.label, group: g.label })),
+        ...(g.related ?? []).filter((p) => !p.path.includes(':')).map((p) => ({ path: p.path, label: p.label, group: g.label })),
         ...(g.secondary?.pages ?? []).map((p) => ({ path: p.path, label: p.label, group: `${g.label} › ${g.secondary!.label}` })),
     ]);
 }

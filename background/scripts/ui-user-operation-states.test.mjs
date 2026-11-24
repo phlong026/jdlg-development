@@ -64,6 +64,8 @@ const context = vm.createContext({
     if (name === 'react-icons/fi') return new Proxy({}, { get: (_, icon) => icon });
     if (name === '../component/managementSearchPanel') return { __esModule: true, default: 'ManagementSearchPanel' };
     if (name === '../api/users') return new Proxy({}, { get: (_, method) => (...args) => api[method](...args) });
+    if (name === '../api/workbenchOrganizations') return { getWorkbenchOrganizations: async () => ({ list: [], total: 0, page: 1, page_size: 100 }) };
+    if (name === '../component/WorkbenchAuthorization') return { WorkbenchAuthorizationStatus: 'WorkbenchAuthorizationStatus' };
     if (requireDisplayUtil(name)) return requireDisplayUtil(name);
     throw new Error(`Unexpected import: ${name}`);
   },

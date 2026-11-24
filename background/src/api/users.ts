@@ -1,5 +1,6 @@
 import { get, post, put, del } from '../utils/request';
 import { API_ENDPOINTS } from '../config/api';
+import type { WorkbenchAuthorization, WorkbenchStatus } from './workbenchOrganizations';
 
 // 用户接口类型（适配后端）
 export interface User {
@@ -24,6 +25,7 @@ export interface User {
     risk_tags?: string[];          // recent_device_change 等，与 360 同源
     member_status?: string;        // active | expired | ''（无会员）
     member_plan_title?: string;
+    workbench_authorization?: WorkbenchAuthorization;
     created_at: string;
     updated_at: string;
 }
@@ -60,6 +62,8 @@ export interface UserListParams {
     stones_max?: number;
     risk?: 0 | 1;
     member?: 'active' | 'none';
+    organization_id?: number;
+    workbench_status?: WorkbenchStatus;
     sort_by?: 'stones' | 'created_at';
     sort_order?: 'asc' | 'desc';
     page?: number;

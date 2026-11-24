@@ -37,6 +37,7 @@ import { formatUserName, visibleUsername } from '../utils/displayName';
 import { formatAiScene, shortCode } from '../utils/displayLabels';
 import './userWorkbench.scss';
 import MobileFold from '../component/MobileFold';
+import { UserWorkbenchAuthorizationCard } from '../component/WorkbenchAuthorization';
 
 interface RecentUserItem {
     id: string;
@@ -917,6 +918,8 @@ const UserWorkbench: React.FC = () => {
                                 </button>
                             </div>
                         </div>
+
+                        <UserWorkbenchAuthorizationCard key={selectedUser.id} user={selectedUser} />
 
                         {(['wechat', 'certifications', 'summary'] as UserModuleKey[]).filter((module) => moduleStates[module] === 'error').map((module) => (
                             <div key={module} className="section-card" role="alert">
