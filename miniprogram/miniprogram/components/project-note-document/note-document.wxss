@@ -31,3 +31,4 @@
 @media (max-width:360px){.note-document{font-size:28rpx}.note-document .article-heading-2{font-size:35rpx}.note-document .article-heading-3{font-size:31rpx}}
 .note-media-missing{display:block;width:100%;box-sizing:border-box;margin:12rpx 0;padding:24rpx;text-align:center;color:#8a6d3b;background:#fbf3e2;border-radius:8rpx;font-size:24rpx;line-height:1.6}
 .note-media-missing::after{border:0}
+.note-gallery-slide .note-media-missing{display:flex;align-items:center;justify-content:center;height:100%;margin:0;border-radius:0}

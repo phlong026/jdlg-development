@@ -2,7 +2,7 @@
 <navigation-bar title="分享资料" back="{{true}}" custom-back="{{true}}" bind:back="handleBack" />
 <view class="page">
   <view wx:if="{{loading}}" class="state">正在加载…</view>
-  <view wx:elif="{{error}}" class="state"><text>{{error}}</text><button class="secondary" bindtap="loadProject">重试</button></view>
+  <view wx:elif="{{error}}" class="state"><text>{{error}}</text><button class="secondary" bindtap="retryProject">重试</button></view>
   <block wx:else>
     <view class="header">
       <text class="title">{{projectName}}</text>

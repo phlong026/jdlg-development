@@ -1447,19 +1447,19 @@ test('late fixed-version result after account change cannot restore private cont
   assert.equal(page.data.versionView, null); assert.equal(page.data.frozenVersion, null);
 });
 
-test('a failed fixed-version media load never renders a partial snapshot or continues queued downloads', async () => {
+test('an unauthorized fixed-version media load clears the snapshot and stops queued downloads', async () => {
   const downloads = []; let finishSecond;
   const page = pageHarness('projectnotes', {
     getProjectNoteProject: async () => ({ project: { project_id: 'project-one' }, notes: [], versions: [] }),
     getProjectNoteVersion: async () => ({ project_id: 'project-one', version_id: 'version-one', body_format: 'plain', body: '固定正文', media: [{ media_id: 'image-one', kind: 'image' }, { media_id: 'image-two', kind: 'image' }, { media_id: 'image-three', kind: 'image' }] }),
-    downloadProjectNoteMedia: async (_project, id) => { downloads.push(id); if (id === 'image-one') throw new Error('素材缺失'); return new Promise(resolve => { finishSecond = resolve; }); },
+    downloadProjectNoteMedia: async (_project, id) => { downloads.push(id); if (id === 'image-one') throw Object.assign(new Error('访问失效'), { statusCode: 403 }); return new Promise(resolve => { finishSecond = resolve; }); },
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page._targetVersionID = 'version-one';
   await page.openProject('project-one', 1);
   finishSecond('/tmp/image-two.png'); await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(downloads, ['image-one', 'image-two']);
   assert.equal(page.data.versionView, null); assert.equal(page.data.versionMedia.length, 0);
-  assert.match(page.data.error, /不可访问/);
+  assert.match(page.data.error, /访问权限已变更/);
 });
 
 test('Word opens the selected fixed version and late download cannot open across accounts', async () => {
@@ -4667,4 +4667,154 @@ test('adopted structured note previews original image and both videos in documen
   assert.equal(savedPayload.body, body); assert.equal(savedPayload.body_format, 'article_v2'); assert.equal(savedPayload.cover_media_id, 'original-image');
   assert.deepEqual(Array.from(savedPayload.media_ids), ['original-image', 'original-video', 'adopted-video']);
   page.onUnload();
+});
+
+
+function mediaSettingsEditor(wxOverrides = {}, apiOverrides = {}) {
+  const page = pageHarness('projectnotes', Object.assign({
+    getProjectNoteProject: async () => ({ project: { project_id: 'settings-project' }, notes: [], versions: [] }),
+  }, apiOverrides), wxOverrides);
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._loaded = true;
+  page.setData({ loading: false, pageView: 'editor', selectedProject: { project_id: 'settings-project' }, note: { note_id: 'settings-note', revision: 1, body_format: 'plain' }, noteTitle: '已保存标题', noteBody: '已保存正文', noteMedia: [{ media_id: 'kept-image', kind: 'image', local_path: '/tmp/kept.jpg' }] });
+  page.ensureDraftInstance(true); page.rememberLoadedForms();
+  page.setData({ noteTitle: '未保存标题', noteBody: '未保存正文', mediaPermissionDenied: true, error: '未获得相机权限' });
+  return page;
+}
+
+function tapMediaSettings(page) {
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  const handler = template.match(/mediaPermissionDenied[^\n]*bindtap="([^"]+)"/)[1];
+  return page[handler]({ type: 'tap', currentTarget: { dataset: {} }, detail: {} });
+}
+
+test('media settings opens once and preserves unsaved input when native success precedes onShow', async () => {
+  const settings = []; let pickers = 0, modals = 0;
+  const page = mediaSettingsEditor({ openSetting: options => settings.push(options), chooseMedia: () => { pickers += 1; }, showModal: () => { modals += 1; } });
+  tapMediaSettings(page); tapMediaSettings(page); page.chooseNoteMedia();
+  assert.equal(settings.length, 1); assert.equal(pickers, 0);
+  page.onHide(); settings[0].success({ authSetting: { 'scope.camera': true, 'scope.record': true } });
+  await page.onShow();
+  assert.equal(page.data.noteTitle, '未保存标题'); assert.equal(page.data.noteBody, '未保存正文'); assert.equal(page.data.noteMedia[0].media_id, 'kept-image');
+  assert.equal(page.hasUnsavedChanges(), true); assert.equal(page.data.mediaPermissionDenied, false); assert.equal(page.data.error, '');
+  assert.match(page.data.notice, /重新选择/);
+  assert.equal(settings.length, 1); assert.equal(pickers, 0); assert.equal(modals, 0);
+});
+
+test('media settings feedback survives onShow before the native callback and pending access check', async () => {
+  const settings = []; let resolveAccess;
+  const page = mediaSettingsEditor({ openSetting: options => settings.push(options) }, { getProjectNoteProject: () => new Promise(resolve => { resolveAccess = resolve; }) });
+  tapMediaSettings(page); page.onHide(); const showing = page.onShow();
+  settings[0].success({ authSetting: { 'scope.camera': true } });
+  resolveAccess({ project: { project_id: 'settings-project' } }); await showing;
+  assert.equal(page.data.mediaPermissionDenied, false); assert.match(page.data.notice, /重新选择/);
+  assert.equal(page.data.noteBody, '未保存正文'); assert.equal(page.hasUnsavedChanges(), true);
+});
+
+test('late media settings responses cannot rewrite another account project draft or unloaded page', () => {
+  for (const changed of ['account', 'project', 'draft', 'unload']) {
+    const settings = []; let token = 'session-token';
+    const page = mediaSettingsEditor({ openSetting: options => settings.push(options), getStorageSync: key => key === 'token' ? token : key === 'userInfo' ? { id: 101 } : '' });
+    tapMediaSettings(page);
+    if (changed === 'account') token = 'another-account';
+    if (changed === 'project') { page.setData({ selectedProject: { project_id: 'other-project' } }); page.ensureDraftInstance(true); }
+    if (changed === 'draft') { page.setData({ note: { note_id: 'other-note', revision: 1 } }); page.ensureDraftInstance(true); }
+    if (changed === 'unload') page.onUnload();
+    page.setData({ notice: '当前页面提示', error: '', mediaPermissionDenied: true });
+    settings[0].success({ authSetting: { 'scope.camera': true } });
+    assert.equal(page.data.notice, '当前页面提示', changed); assert.equal(page.data.mediaPermissionDenied, true, changed);
+  }
+});
+
+test('clearing protected state releases settings ownership and rejects its old callback', () => {
+  const settings = [];
+  const page = mediaSettingsEditor({ openSetting: options => settings.push(options) });
+  tapMediaSettings(page); page.clearProtected();
+  page.setData({ pageView: 'editor', selectedProject: { project_id: 'settings-project' }, noteBody: '新草稿正文', mediaPermissionDenied: true, notice: '新草稿提示' }); page.ensureDraftInstance(true);
+  tapMediaSettings(page); assert.equal(settings.length, 2);
+  settings[0].fail({ errMsg: 'openSetting:fail old error' });
+  assert.equal(page.data.notice, '新草稿提示');
+  tapMediaSettings(page); assert.equal(settings.length, 2, '旧回调不得释放新设置操作的锁');
+  settings[1].success({ authSetting: { 'scope.camera': true } });
+  assert.equal(page.data.noteBody, '新草稿正文'); assert.equal(page.data.mediaPermissionDenied, false);
+});
+
+test('settings denied cancelled and failed outcomes retain the draft without reopening the picker', () => {
+  const settings = []; let pickers = 0;
+  const page = mediaSettingsEditor({ openSetting: options => settings.push(options), chooseMedia: () => { pickers += 1; } });
+  tapMediaSettings(page); settings[0].success({ authSetting: { 'scope.camera': false } });
+  assert.equal(page.data.mediaPermissionDenied, true); assert.match(page.data.notice, /未开启/);
+  tapMediaSettings(page); settings[1].fail({ errMsg: 'openSetting:fail cancel' });
+  assert.equal(page.data.mediaPermissionDenied, true); assert.match(page.data.notice, /取消/);
+  tapMediaSettings(page); settings[2].fail({ errMsg: 'openSetting:fail unavailable' });
+  assert.equal(page.data.mediaPermissionDenied, true); assert.match(page.data.notice, /暂时无法|暂时不能/);
+  assert.equal(page.data.noteBody, '未保存正文'); assert.equal(pickers, 0);
+});
+
+test('media settings does not claim permission was granted from an empty result', () => {
+  const settings = [];
+  const page = mediaSettingsEditor({ openSetting: options => settings.push(options) });
+  tapMediaSettings(page); settings[0].success({ authSetting: {} });
+  assert.match(page.data.notice, /重新选择/); assert.doesNotMatch(page.data.notice, /已授权|已开启/);
+});
+
+test('media picker differentiates cancellation denial and ordinary system or privacy failures', () => {
+  const cases = [
+    ['chooseMedia:fail cancel', false, /取消/, 'notice'],
+    ['chooseMedia:fail auth deny', true, /权限/, 'error'],
+    ['chooseMedia:fail auth denied', true, /权限/, 'error'],
+    ['chooseMedia:fail permission denied', true, /权限/, 'error'],
+    ['chooseMedia:fail file unavailable', false, /选择失败/, 'error'],
+    ['chooseMedia:fail system permission denied', false, /系统/, 'error'],
+    ['chooseMedia:fail privacy permission is not authorized', false, /隐私/, 'error'],
+  ];
+  for (const [errMsg, denied, message, field] of cases) {
+    const pickers = [];
+    const page = mediaSettingsEditor({ chooseMedia: options => pickers.push(options) });
+    page.chooseNoteMedia(); pickers[0].fail({ errMsg });
+    assert.equal(page.data.mediaPermissionDenied, denied, errMsg); assert.match(page.data[field], message);
+    assert.equal(page.data.noteBody, '未保存正文'); assert.equal(page.data.noteMedia[0].media_id, 'kept-image');
+  }
+});
+
+test('stale picker success cannot clear the new accounts permission feedback', () => {
+  const pickers = []; let token = 'session-token';
+  const page = mediaSettingsEditor({ chooseMedia: options => pickers.push(options), getStorageSync: key => key === 'token' ? token : '' });
+  page.chooseNoteMedia(); token = 'other-account';
+  page.setData({ mediaPermissionDenied: true, error: '新账号权限提示' });
+  pickers[0].success({ tempFiles: [] });
+  assert.equal(page.data.mediaPermissionDenied, true); assert.equal(page.data.error, '新账号权限提示');
+});
+
+test('a successful media selection does not replay an earlier permission error on foreground', async () => {
+  const pickers = [];
+  const page = mediaSettingsEditor({ chooseMedia: options => pickers.push(options) });
+  page.chooseNoteMedia(); pickers[0].fail({ errMsg: 'chooseMedia:fail auth deny' });
+  page.chooseNoteMedia(); pickers[1].success({ tempFiles: [] });
+  await page.onShow();
+  assert.equal(page.data.mediaPermissionDenied, false); assert.equal(page.data.error, '');
+});
+
+test('access recheck failure outranks media settings feedback regardless of callback order', async () => {
+  for (const order of ['before-recheck', 'after-recheck']) {
+    const settings = [];
+    const page = mediaSettingsEditor({ openSetting: options => settings.push(options) }, { getProjectNoteProject: async () => { throw new Error('network unavailable'); } });
+    tapMediaSettings(page); page.onHide();
+    if (order === 'before-recheck') settings[0].success({ authSetting: { 'scope.camera': false } });
+    await page.onShow();
+    if (order === 'after-recheck') settings[0].success({ authSetting: { 'scope.camera': false } });
+    assert.equal(page.data.accessRecheckRequired, true); assert.match(page.data.notice, /重验失败/);
+    assert.equal(page.data.noteBody, '未保存正文');
+  }
+});
+
+
+test('unavailable or synchronously failed settings calls preserve input and allow a later tap', () => {
+  const unsupported = mediaSettingsEditor();
+  assert.doesNotThrow(() => tapMediaSettings(unsupported));
+  assert.match(unsupported.data.notice, /暂时无法/); assert.equal(unsupported.data.noteBody, '未保存正文');
+  let attempts = 0;
+  const page = mediaSettingsEditor({ openSetting: () => { attempts += 1; throw new Error('native unavailable'); } });
+  tapMediaSettings(page); tapMediaSettings(page);
+  assert.equal(attempts, 2); assert.match(page.data.notice, /暂时无法/);
+  assert.equal(page.data.noteBody, '未保存正文'); assert.equal(page.data.mediaPermissionDenied, true);
 });

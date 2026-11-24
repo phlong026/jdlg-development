@@ -18,7 +18,7 @@ const blankProtected = () => ({
   memberInvitation: null, memberInvitationPath: '',
   note: null, noteTitle: '', noteBody: '', noteDirty: false, noteBodyFocused: false, bodyReadOnly: false, noteMedia: [], noteVideoPreview: null, frozenVersion: null, activeShare: null,
   feedbacks: [], confirmations: [], feedbackID: '', feedbackReply: '', truncationNotice: '', historyNotice: '',
-  historyMode: false, versionView: null, versionBlocks: [], versionMedia: [],
+  historyMode: false, versionView: null, versionBlocks: [], versionMedia: [], versionMediaContext: '', versionMediaActions: [],
   editorMode: 'edit', previewLoading: false, previewError: '', previewBodyFormat: 'plain', previewBody: '', previewBlocks: [], previewMedia: [], keyboardHeight: 0,
   previewPresentation: null, previewMediaErrors: {}, previewVideoStarted: {},
   previewMediaGroups: [], versionMediaGroups: [], galleryPositions: {}, mediaUploadFailures: [], mediaFailureSummary: '', mediaRetryLabel: '',
@@ -45,6 +45,16 @@ const projectSnapshotSignature = project => JSON.stringify({
   building_area: Number(project && project.building_area || 0), floors: Number(project && project.floors || 0),
   style: String(project && project.style || ''),
 });
+// Match the server's UTF-16 length contract and WeUI maxlength (.length).
+// Keep this explicit even when native input maxlength already limits typing:
+// restored/imported values and multi-code-point emoji follow the same rule.
+const projectMetadataError = form => {
+  if (!String(form.name || '').trim()) return '请填写项目名称';
+  for (const [field, limit, label] of [['name', 100, '项目名称'], ['location', 200, '项目地点'], ['style', 100, '建筑风格']]) {
+    if (String(form[field] || '').trim().length > limit) return `${label}最多${limit}个字符`;
+  }
+  return '';
+};
 // 分享入口凭证只在本机保存（服务端只存 token 哈希），用于同一设备重进页面后继续预览/复制。
 const SHARE_TOKEN_CACHE_KEY = 'project_note_share_tokens_v1';
 const shareTokenCache = () => {
@@ -423,7 +433,9 @@ Page({
     // 保护性清空递增失效代际：在途上传/回调据此判断自己是否已作废，不得重建已清空的受保护状态。
     this.closeNoteVideoPreview();
     this._protectedGeneration = (this._protectedGeneration || 0) + 1;
+    this._versionMediaContext = null;
     this._saveAttempt = null; this._projectCreationInstance = ''; this._saveConflict = false;
+    this._mediaSettings = null;
     this._noteFormBaseline = null; this._projectFormBaseline = null; this._loadedFormState = null; this.resetDraftInstance(); this._noteMediaFailures = null; this._noteMediaPending = null; this._noteMediaUpload = null; this._pendingPickerFeedback = null; this._hydrateResumePending = false; this._projectListGeneration = (this._projectListGeneration || 0) + 1; this._projectListPreviewRequest = (this._projectListPreviewRequest || 0) + 1; this._projectListPreviewContext = null; this._projectListPreviewPromise = null; this._noteRowPreviewRequest = (this._noteRowPreviewRequest || 0) + 1; this._noteRowPreviewContext = null; this._noteRowPreviewPromise = null; this._sendAttempt = null; this._aiPanelRequest = (this._aiPanelRequest || 0) + 1; this._aiPanelLaunch = null; this.abortNoteAI();
     this.setData(Object.assign(blankProtected(), { loading: false, loginRequired: false, accessRecheckRequired: false, error: '', notice: '', busy: false }));
   },
@@ -554,6 +566,7 @@ Page({
         if (this.current(epoch) && this._saveAttempt === pending && await this.validateSaveReceipt(pending, detail, epoch)
           && this.current(epoch) && this._saveAttempt === pending) this.finishSaveAttempt(pending);
       }
+      if (this.current(epoch)) this.resumeFixedVersionMedia();
     } catch (error) {
       if (!this.current(epoch)) return;
       const status = Number(error.statusCode);
@@ -753,6 +766,8 @@ Page({
     this.setData({ previewMedia, versionMedia, previewMediaGroups: groupNoteImages(previewMedia, previewMedia, windowInfo), versionMediaGroups: groupNoteImages(versionMedia, versionMedia, windowInfo), previewBlocks: fitNoteBlocks(this.data.previewBlocks, previewMedia, windowInfo), versionBlocks: fitNoteBlocks(this.data.versionBlocks, versionMedia, windowInfo) });
   },
   onNoteVideoMetadata(event) {
+    const context = event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.context;
+    if (context && (!this.fixedVersionMediaCurrent(this._versionMediaContext) || context !== this.data.versionMediaContext)) return;
     const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
     const previewMedia = noteVideoMetadata(this.data.previewMedia, event, windowInfo), versionMedia = noteVideoMetadata(this.data.versionMedia, event, windowInfo);
     this.setData({ previewMedia, versionMedia, previewMediaGroups: groupNoteImages(previewMedia, previewMedia, windowInfo), versionMediaGroups: groupNoteImages(versionMedia, versionMedia, windowInfo), previewBlocks: fitNoteBlocks(this.data.previewBlocks, previewMedia, windowInfo), versionBlocks: fitNoteBlocks(this.data.versionBlocks, versionMedia, windowInfo) });
@@ -993,6 +1008,8 @@ Page({
     this.setData({ noteMedia: (this.data.noteMedia || []).map(entry => mediaID(entry) === launch.mediaID && entry.local_path === launch.src ? Object.assign({}, entry, { local_path: '', preview_error: '视频加载失败', preview_loading: false }) : entry) });
   },
   openImage(event) {
+    const context = event.currentTarget.dataset.context;
+    if (context && (!this.fixedVersionMediaCurrent(this._versionMediaContext) || context !== this.data.versionMediaContext)) return;
     const id = String(event.currentTarget.dataset.id || '');
     const media = this.data.pageView === 'version' ? this.data.versionMedia : this.data.editorMode === 'preview' ? this.data.previewMedia : this.data.noteMedia;
     const images = (media || []).filter(item => item.kind === 'image' && item.local_path);
@@ -1009,7 +1026,9 @@ Page({
   },
   async saveProjectDetails() {
     const project = this.data.selectedProject, form = this.data.projectEdit;
-    if (!project || this.data.busy || !String(form.name || '').trim()) return;
+    if (!project || this.data.busy) return;
+    const metadataError = projectMetadataError(form);
+    if (metadataError) { this.setData({ error: metadataError }); return; }
     const area = Number(form.building_area || 0), floors = Number(form.floors || 0);
     if (!Number.isFinite(area) || area < 0 || !Number.isInteger(floors) || floors < 0) { this.setData({ error: '建筑面积须为非负数，层数须为非负整数。' }); return; }
     return this.updateProjectDetails({ name: form.name.trim(), location: String(form.location || '').trim(), building_area: area, floors, style: String(form.style || '').trim() });
@@ -1106,7 +1125,9 @@ Page({
   async createProjectNoteProject() {
     if (this.data.customerLoading || this.data.busy || this.data.loading || this.data.projectLoadFailed) return;
     if (!this.data.ownerID) { this.setData({ error: '暂无可用的项目归属，请返回重新加载。' }); return; }
-    if (!this.data.projectName) { this.setData({ error: '请填写项目名称。' }); return; }
+    const recovering = this._saveAttempt && this._saveAttempt.kind === 'create_project' && this.saveAttemptMatches(this._saveAttempt);
+    const metadataError = recovering ? '' : projectMetadataError({ name: this.data.projectName });
+    if (metadataError) { this.setData({ error: metadataError }); return; }
     const epoch = this._epoch;
     if (!await this.confirmDiscardChanges() || !this.current(epoch) || this.data.busy) return;
     const input = { name: this.data.projectName, owner_id: this.data.ownerID };
@@ -1179,15 +1200,141 @@ Page({
         if (feedback.project_id !== projectID || requested && feedback.version_id !== requested) throw new Error('反馈不匹配');
         result.feedbacks = [...(result.feedbacks || []), feedback];
       }
-      const presentation = fixed ? await this.fixedVersionPresentation(projectID, fixed, epoch, request) : null;
+      // 固定正文先展示；图片独立补齐，视频仅在用户点击时加载。
+      const presentation = fixed ? this.renderFixedVersion(fixed, this.fixedVersionMediaItems(fixed)) : null;
       if (this.current(epoch) && request === this._projectRequest) {
         this.applyProjectDetail(result, notice, fixed, presentation, requestedView);
+        if (fixed) this.resumeFixedVersionMedia();
         if (requestedView === 'members') await this.loadJoinRequests();
       }
     } catch (_) {
       if (!this.current(epoch) || request !== this._projectRequest) return;
       this.clearProtected(); this.setData(Object.assign({}, kept, { error: requested ? '目标固定版本暂不可访问，未切换到其他版本。' : '私人项目暂不可访问。', busy: false }));
     }
+  },
+  fixedVersionMediaItems(fixed) {
+    const assets = [], seen = new Set();
+    for (const asset of [fixed.cover, ...(fixed.media || [])]) {
+      const id = mediaID(asset);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const path = asset.local_path && localFileUsable(asset.local_path) ? asset.local_path : '';
+      assets.push(Object.assign({}, asset, { media_id: id, local_path: path, preview_error: '',
+        preview_loading: asset.kind === 'image' && !path, play_requested: false,
+        preview_label: (asset.kind === 'video' ? '视频 ' : '图片 ') + (assets.length + 1) }));
+    }
+    return assets;
+  },
+  renderFixedVersion(fixed, media) {
+    const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
+    const fitted = fitNoteMedia(media, windowInfo);
+    const structured = fixed.body_format === 'article_v2';
+    const blocks = structured ? fitNoteBlocks(renderArticleDocument(fixed.body, fitted, windowInfo.windowWidth * 636 / 750, 'fixed-note'), fitted, windowInfo) : [];
+    // 原排版 rich-text 内的媒体占位不能绑定独立按钮，在正文后提供对应附件入口。
+    const layout = structured && !!JSON.parse(fixed.body).layout_html;
+    return { media: fitted, blocks, groups: groupNoteImages(fitted, fitted, windowInfo),
+      actions: layout ? fitted.filter(item => ['image', 'video'].includes(item.kind) && !item.local_path) : [] };
+  },
+  fixedVersionMediaCurrent(context) {
+    return !!context && this._versionMediaContext === context && this.current(context.epoch)
+      && context.token === this._token && context.account === draftAccount()
+      && context.generation === (this._protectedGeneration || 0) && context.projectRequest === this._projectRequest
+      && this.data.pageView === 'version' && !!this.data.selectedProject && this.data.selectedProject.project_id === context.projectID
+      && !!this.data.versionView && this.data.versionView.version_id === context.versionID;
+  },
+  updateFixedVersionMedia(context, id, patch) {
+    if (!this.fixedVersionMediaCurrent(context)) return;
+    const media = this.data.versionMedia.map(item => !id || mediaID(item) === id ? Object.assign({}, item, patch) : item);
+    const presentation = this.renderFixedVersion(this.data.versionView, media);
+    this.setData({ versionMedia: presentation.media, versionBlocks: presentation.blocks, versionMediaGroups: presentation.groups, versionMediaActions: presentation.actions });
+  },
+  resumeFixedVersionMedia() {
+    const project = this.data.selectedProject, fixed = this.data.versionView;
+    if (!project || !fixed || this.data.pageView !== 'version' || this.data.accessRecheckRequired || !this.current(this._epoch)) return;
+    const previous = this._versionMediaContext;
+    if (this.fixedVersionMediaCurrent(previous)) return this._versionMediaPromise;
+    const sameOwner = previous && previous.token === this._token && previous.account === draftAccount()
+      && previous.generation === (this._protectedGeneration || 0) && previous.projectID === project.project_id && previous.versionID === fixed.version_id;
+    const context = {
+      token: this._token, account: draftAccount(), epoch: this._epoch, generation: this._protectedGeneration || 0,
+      projectID: project.project_id, versionID: fixed.version_id, projectRequest: this._projectRequest,
+      key: 'fixed-media-' + (this._versionMediaSequence = (this._versionMediaSequence || 0) + 1),
+      inflight: sameOwner ? previous.inflight : new Map(), active: new Set(), validity: null,
+    };
+    this._versionMediaContext = context;
+    const media = this.data.versionMedia.map(item => Object.assign({}, item, {
+      local_path: item.local_path && localFileUsable(item.local_path) ? item.local_path : '',
+      preview_loading: false, play_requested: false,
+    }));
+    const presentation = this.renderFixedVersion(fixed, media);
+    this.setData({ versionMediaContext: context.key, versionMedia: presentation.media, versionBlocks: presentation.blocks,
+      versionMediaGroups: presentation.groups, versionMediaActions: presentation.actions });
+    const targets = media.filter(item => !item.local_path && !item.preview_error
+      && (item.kind === 'image' || item.kind === 'video' && context.inflight.has(mediaID(item))));
+    this._versionMediaPromise = this.hydrateFixedVersionMedia(context, targets);
+    return this._versionMediaPromise;
+  },
+  async checkFixedVersionMediaAccess(context) {
+    if (!context.validity) {
+      context.validity = api.getProjectNoteVersion(context.projectID, context.versionID).then(fixed => {
+        if (!fixed || fixed.project_id !== context.projectID || fixed.version_id !== context.versionID) throw Object.assign(new Error('方案已不可访问'), { statusCode: 404 });
+      }).finally(() => { context.validity = null; });
+    }
+    return context.validity;
+  },
+  async hydrateFixedVersionMedia(context, targets, playRequested) {
+    const selected = targets.filter(item => !context.active.has(mediaID(item)));
+    for (const item of selected) {
+      context.active.add(mediaID(item));
+      this.updateFixedVersionMedia(context, mediaID(item), { preview_loading: true, preview_error: '' });
+    }
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < selected.length && this.fixedVersionMediaCurrent(context)) {
+        const item = selected[cursor++], id = mediaID(item);
+        try {
+          let pending = context.inflight.get(id);
+          if (!pending) {
+            pending = Promise.resolve().then(() => api.downloadProjectNoteMedia(context.projectID, id))
+              .finally(() => { if (context.inflight.get(id) === pending) context.inflight.delete(id); });
+            context.inflight.set(id, pending);
+          }
+          const path = await pending;
+          if (!path) throw new Error('素材下载失败');
+          this.updateFixedVersionMedia(context, id, { local_path: path, preview_loading: false, preview_error: '', play_requested: !!playRequested && item.kind === 'video' });
+        } catch (error) {
+          if (!this.fixedVersionMediaCurrent(context)) return;
+          const status = Number(error && error.statusCode);
+          if (status === 401 || status === 403) { this.handleNoteMediaAccessFailure(status); return; }
+          if (status === 404) {
+            try { await this.checkFixedVersionMediaAccess(context); }
+            catch (failure) {
+              if (!this.fixedVersionMediaCurrent(context)) return;
+              const code = Number(failure && failure.statusCode);
+              this.handleNoteMediaAccessFailure(code);
+              if (![401, 403, 404].includes(code)) this.setData({ error: '暂时无法核对方案访问权限，请重新加载。' });
+              return;
+            }
+          }
+          this.updateFixedVersionMedia(context, id, { local_path: '', preview_loading: false, preview_error: '素材加载失败，请重试', play_requested: false });
+        } finally { context.active.delete(id); }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(2, selected.length) }, worker));
+  },
+  loadFixedVersionMedia(event) {
+    const context = this._versionMediaContext, dataset = event && event.currentTarget && event.currentTarget.dataset || {};
+    if (!this.fixedVersionMediaCurrent(context) || dataset.context !== context.key) return;
+    const item = this.data.versionMedia.find(asset => mediaID(asset) === String(dataset.id || ''));
+    if (!item || !['image', 'video'].includes(item.kind) || item.preview_loading) return;
+    return this.hydrateFixedVersionMedia(context, [item], item.kind === 'video');
+  },
+  fixedVersionMediaError(event) {
+    const context = this._versionMediaContext, dataset = event && event.currentTarget && event.currentTarget.dataset || {};
+    if (!this.fixedVersionMediaCurrent(context) || dataset.context !== context.key) return;
+    const item = this.data.versionMedia.find(asset => mediaID(asset) === String(dataset.id || ''));
+    if (!item || !item.local_path || item.local_path !== dataset.src) return;
+    this.updateFixedVersionMedia(context, mediaID(item), { local_path: '', preview_error: '素材无法显示，请重试', preview_loading: false, play_requested: false });
   },
   async fixedVersionPresentation(projectID, fixed, epoch, request) {
     const assets = [], seen = new Set();
@@ -1259,6 +1406,7 @@ Page({
       noteMedia: note ? ((note.media && note.media.length ? note.media.map(assetOf) : (note.media_ids || []).map(id => ({ media_id: id, kind: id === note.cover_media_id ? 'image' : 'private' }))).map(item => Object.assign({}, item, { media_id: mediaID(item) }))) : [],
       frozenVersion: version, activeShare: share,
       historyMode: !!requested, versionView: fixed || null, versionMedia: presentation && presentation.media || [], versionBlocks: presentation && presentation.blocks || [],
+      versionMediaActions: presentation && presentation.actions || [], versionMediaContext: '',
       versionMediaGroups: presentation && presentation.groups || [], galleryPositions: {},
       feedbacks, selectedFeedback, feedbackID: selectedFeedback && selectedFeedback.feedback_id || '', feedbackReply: '',
       confirmations: targetID ? (result.confirmations || []).filter(item => item.version_id === targetID).map(item => Object.assign({}, item, { confirmed_at: localTime(item.confirmed_at) })) : [],
@@ -1911,9 +2059,41 @@ Page({
     writePendingMediaStore(store);
     this.setData({ noteMedia: [...this.data.noteMedia, ...assets], notice: '已补回后台完成的上传素材。' });
   },
+  openMediaSettings() {
+    const project = this.data.selectedProject;
+    if (!project || !this.data.mediaPermissionDenied || this.data.busy || this.data.historyMode || this.data.bodyReadOnly
+      || this._noteMediaUpload || this._mediaPicker || this._mediaSettings || !this.current(this._epoch) || this._unloaded) return;
+    const owner = { token: this._token, projectID: project.project_id, instanceID: this.currentDraftInstanceID(), generation: this._protectedGeneration || 0 };
+    this._mediaSettings = owner;
+    this._pendingPickerFeedback = null;
+    const finish = feedback => {
+      if (this._mediaSettings !== owner) return;
+      this._mediaSettings = null;
+      if (this._unloaded || owner.token !== this._token || owner.token !== String(wx.getStorageSync('token') || '')
+        || owner.generation !== (this._protectedGeneration || 0) || !this.data.selectedProject || owner.projectID !== this.data.selectedProject.project_id
+        || owner.instanceID !== this.currentDraftInstanceID()) return;
+      // 原生回调可能早于 onShow；复用草稿绑定提示，权限重验后再呈现，不自动重开选择器。
+      this._pendingPickerFeedback = { owner, data: feedback };
+      if (!this.data.accessRecheckRequired) this.setData(feedback);
+    };
+    const failed = error => finish({ error: '', notice: /cancel/i.test(String(error && (error.errMsg || error.message) || ''))
+      ? '已取消设置，原内容保持不变。' : '暂时无法打开权限设置，请稍后重试。', mediaPermissionDenied: true });
+    if (typeof wx.openSetting !== 'function') { failed(); return; }
+    try {
+      wx.openSetting({
+        success: result => {
+          const settings = result && result.authSetting || {};
+          const denied = ['scope.camera', 'scope.record'].some(scope => settings[scope] === false);
+          finish({ error: '', notice: denied ? '相关权限仍未开启，可调整设置后重新选择素材。' : '设置已返回，请重新选择图片或视频。', mediaPermissionDenied: denied });
+        },
+        fail: failed,
+        complete: () => { if (this._mediaSettings === owner) this._mediaSettings = null; },
+      });
+    } catch (error) { failed(error); }
+  },
   chooseNoteMedia() {
     const project = this.data.selectedProject;
-    if (!project || this.data.busy || this._noteMediaUpload || this._mediaPicker) return;
+    if (!project || this.data.busy || this._noteMediaUpload || this._mediaPicker || this._mediaSettings) return;
     // 选择器发起时绑定身份：原生 success 与 onShow 顺序不固定，迟到回调用原身份校验，避免跨账号上传。
     const picker = { token: this._token, projectID: project.project_id, instanceID: this.currentDraftInstanceID(), generation: this._protectedGeneration || 0 };
     this._mediaPicker = picker;
@@ -1928,8 +2108,9 @@ Page({
       success: result => {
         if (!pickerOwned()) return;
         release();
-        this.setData({ mediaPermissionDenied: false });
         if (!pickerInDraft() || this.data.busy || this.data.historyMode || this.data.bodyReadOnly) return;
+        this._pendingPickerFeedback = null;
+        this.setData({ mediaPermissionDenied: false });
         this.uploadNoteMedia(result.tempFiles || []);
       },
       fail: error => {
@@ -1938,10 +2119,13 @@ Page({
         // 失效的旧回调不得污染新账号/新项目的提示。
         if (!pickerInDraft()) return;
         const message = String(error && (error.errMsg || error.message) || '');
-        // T2.1：取消与权限拒绝不再静默，且不改变已填内容；提示跨重验保留。
-        const feedback = /cancel/i.test(message)
-          ? { notice: '已取消，原内容保持不变。', error: '', mediaPermissionDenied: false }
-          : { error: '未获得相册/相机权限，请到设置中开启后重试。', notice: '', mediaPermissionDenied: true };
+        // 只为明确的小程序拒权提供设置入口；系统/隐私限制与普通失败分别提示。
+        let feedback;
+        if (/cancel/i.test(message)) feedback = { notice: '已取消，原内容保持不变。', error: '', mediaPermissionDenied: false };
+        else if (/privacy|隐私/i.test(message)) feedback = { error: '素材选择受隐私授权限制，请检查隐私授权后重试。', notice: '', mediaPermissionDenied: false };
+        else if (/(?:system|系统).*(?:permission|auth|权限)/i.test(message)) feedback = { error: '微信的系统相册/相机权限未开启，请在手机设置中允许后重试。', notice: '', mediaPermissionDenied: false };
+        else if (/auth(?:orize|orization)?[\s:_-]*(?:deny|denied)|permission[\s:_-]*(?:is[\s:_-]*)?denied|(?:权限|授权).*(?:拒绝|未开启|未授权)/i.test(message)) feedback = { error: '未获得相册/相机权限，请到设置中开启后重试。', notice: '', mediaPermissionDenied: true };
+        else feedback = { error: '素材选择失败，请稍后重新选择。', notice: '', mediaPermissionDenied: false };
         this._pendingPickerFeedback = { owner: { token: picker.token, projectID: picker.projectID, instanceID: picker.instanceID, generation: picker.generation }, data: feedback };
         this.setData(feedback);
       },
