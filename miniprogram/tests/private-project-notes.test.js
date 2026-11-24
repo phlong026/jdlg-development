@@ -1447,19 +1447,19 @@ test('late fixed-version result after account change cannot restore private cont
   assert.equal(page.data.versionView, null); assert.equal(page.data.frozenVersion, null);
 });
 
-test('a failed fixed-version media load never renders a partial snapshot or continues queued downloads', async () => {
+test('an unauthorized fixed-version media load clears the snapshot and stops queued downloads', async () => {
   const downloads = []; let finishSecond;
   const page = pageHarness('projectnotes', {
     getProjectNoteProject: async () => ({ project: { project_id: 'project-one' }, notes: [], versions: [] }),
     getProjectNoteVersion: async () => ({ project_id: 'project-one', version_id: 'version-one', body_format: 'plain', body: '固定正文', media: [{ media_id: 'image-one', kind: 'image' }, { media_id: 'image-two', kind: 'image' }, { media_id: 'image-three', kind: 'image' }] }),
-    downloadProjectNoteMedia: async (_project, id) => { downloads.push(id); if (id === 'image-one') throw new Error('素材缺失'); return new Promise(resolve => { finishSecond = resolve; }); },
+    downloadProjectNoteMedia: async (_project, id) => { downloads.push(id); if (id === 'image-one') throw Object.assign(new Error('访问失效'), { statusCode: 403 }); return new Promise(resolve => { finishSecond = resolve; }); },
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page._targetVersionID = 'version-one';
   await page.openProject('project-one', 1);
   finishSecond('/tmp/image-two.png'); await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(downloads, ['image-one', 'image-two']);
   assert.equal(page.data.versionView, null); assert.equal(page.data.versionMedia.length, 0);
-  assert.match(page.data.error, /不可访问/);
+  assert.match(page.data.error, /访问权限已变更/);
 });
 
 test('Word opens the selected fixed version and late download cannot open across accounts', async () => {

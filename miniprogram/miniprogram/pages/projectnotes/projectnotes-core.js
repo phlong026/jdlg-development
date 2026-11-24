@@ -18,7 +18,7 @@ const blankProtected = () => ({
   memberInvitation: null, memberInvitationPath: '',
   note: null, noteTitle: '', noteBody: '', noteDirty: false, noteBodyFocused: false, bodyReadOnly: false, noteMedia: [], noteVideoPreview: null, frozenVersion: null, activeShare: null,
   feedbacks: [], confirmations: [], feedbackID: '', feedbackReply: '', truncationNotice: '', historyNotice: '',
-  historyMode: false, versionView: null, versionBlocks: [], versionMedia: [],
+  historyMode: false, versionView: null, versionBlocks: [], versionMedia: [], versionMediaContext: '', versionMediaActions: [],
   editorMode: 'edit', previewLoading: false, previewError: '', previewBodyFormat: 'plain', previewBody: '', previewBlocks: [], previewMedia: [], keyboardHeight: 0,
   previewPresentation: null, previewMediaErrors: {}, previewVideoStarted: {},
   previewMediaGroups: [], versionMediaGroups: [], galleryPositions: {}, mediaUploadFailures: [], mediaFailureSummary: '', mediaRetryLabel: '',
@@ -433,6 +433,7 @@ Page({
     // 保护性清空递增失效代际：在途上传/回调据此判断自己是否已作废，不得重建已清空的受保护状态。
     this.closeNoteVideoPreview();
     this._protectedGeneration = (this._protectedGeneration || 0) + 1;
+    this._versionMediaContext = null;
     this._saveAttempt = null; this._projectCreationInstance = ''; this._saveConflict = false;
     this._mediaSettings = null;
     this._noteFormBaseline = null; this._projectFormBaseline = null; this._loadedFormState = null; this.resetDraftInstance(); this._noteMediaFailures = null; this._noteMediaPending = null; this._noteMediaUpload = null; this._pendingPickerFeedback = null; this._hydrateResumePending = false; this._projectListGeneration = (this._projectListGeneration || 0) + 1; this._projectListPreviewRequest = (this._projectListPreviewRequest || 0) + 1; this._projectListPreviewContext = null; this._projectListPreviewPromise = null; this._noteRowPreviewRequest = (this._noteRowPreviewRequest || 0) + 1; this._noteRowPreviewContext = null; this._noteRowPreviewPromise = null; this._sendAttempt = null; this._aiPanelRequest = (this._aiPanelRequest || 0) + 1; this._aiPanelLaunch = null; this.abortNoteAI();
@@ -565,6 +566,7 @@ Page({
         if (this.current(epoch) && this._saveAttempt === pending && await this.validateSaveReceipt(pending, detail, epoch)
           && this.current(epoch) && this._saveAttempt === pending) this.finishSaveAttempt(pending);
       }
+      if (this.current(epoch)) this.resumeFixedVersionMedia();
     } catch (error) {
       if (!this.current(epoch)) return;
       const status = Number(error.statusCode);
@@ -764,6 +766,8 @@ Page({
     this.setData({ previewMedia, versionMedia, previewMediaGroups: groupNoteImages(previewMedia, previewMedia, windowInfo), versionMediaGroups: groupNoteImages(versionMedia, versionMedia, windowInfo), previewBlocks: fitNoteBlocks(this.data.previewBlocks, previewMedia, windowInfo), versionBlocks: fitNoteBlocks(this.data.versionBlocks, versionMedia, windowInfo) });
   },
   onNoteVideoMetadata(event) {
+    const context = event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.context;
+    if (context && (!this.fixedVersionMediaCurrent(this._versionMediaContext) || context !== this.data.versionMediaContext)) return;
     const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
     const previewMedia = noteVideoMetadata(this.data.previewMedia, event, windowInfo), versionMedia = noteVideoMetadata(this.data.versionMedia, event, windowInfo);
     this.setData({ previewMedia, versionMedia, previewMediaGroups: groupNoteImages(previewMedia, previewMedia, windowInfo), versionMediaGroups: groupNoteImages(versionMedia, versionMedia, windowInfo), previewBlocks: fitNoteBlocks(this.data.previewBlocks, previewMedia, windowInfo), versionBlocks: fitNoteBlocks(this.data.versionBlocks, versionMedia, windowInfo) });
@@ -1004,6 +1008,8 @@ Page({
     this.setData({ noteMedia: (this.data.noteMedia || []).map(entry => mediaID(entry) === launch.mediaID && entry.local_path === launch.src ? Object.assign({}, entry, { local_path: '', preview_error: '视频加载失败', preview_loading: false }) : entry) });
   },
   openImage(event) {
+    const context = event.currentTarget.dataset.context;
+    if (context && (!this.fixedVersionMediaCurrent(this._versionMediaContext) || context !== this.data.versionMediaContext)) return;
     const id = String(event.currentTarget.dataset.id || '');
     const media = this.data.pageView === 'version' ? this.data.versionMedia : this.data.editorMode === 'preview' ? this.data.previewMedia : this.data.noteMedia;
     const images = (media || []).filter(item => item.kind === 'image' && item.local_path);
@@ -1194,15 +1200,141 @@ Page({
         if (feedback.project_id !== projectID || requested && feedback.version_id !== requested) throw new Error('反馈不匹配');
         result.feedbacks = [...(result.feedbacks || []), feedback];
       }
-      const presentation = fixed ? await this.fixedVersionPresentation(projectID, fixed, epoch, request) : null;
+      // 固定正文先展示；图片独立补齐，视频仅在用户点击时加载。
+      const presentation = fixed ? this.renderFixedVersion(fixed, this.fixedVersionMediaItems(fixed)) : null;
       if (this.current(epoch) && request === this._projectRequest) {
         this.applyProjectDetail(result, notice, fixed, presentation, requestedView);
+        if (fixed) this.resumeFixedVersionMedia();
         if (requestedView === 'members') await this.loadJoinRequests();
       }
     } catch (_) {
       if (!this.current(epoch) || request !== this._projectRequest) return;
       this.clearProtected(); this.setData(Object.assign({}, kept, { error: requested ? '目标固定版本暂不可访问，未切换到其他版本。' : '私人项目暂不可访问。', busy: false }));
     }
+  },
+  fixedVersionMediaItems(fixed) {
+    const assets = [], seen = new Set();
+    for (const asset of [fixed.cover, ...(fixed.media || [])]) {
+      const id = mediaID(asset);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const path = asset.local_path && localFileUsable(asset.local_path) ? asset.local_path : '';
+      assets.push(Object.assign({}, asset, { media_id: id, local_path: path, preview_error: '',
+        preview_loading: asset.kind === 'image' && !path, play_requested: false,
+        preview_label: (asset.kind === 'video' ? '视频 ' : '图片 ') + (assets.length + 1) }));
+    }
+    return assets;
+  },
+  renderFixedVersion(fixed, media) {
+    const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
+    const fitted = fitNoteMedia(media, windowInfo);
+    const structured = fixed.body_format === 'article_v2';
+    const blocks = structured ? fitNoteBlocks(renderArticleDocument(fixed.body, fitted, windowInfo.windowWidth * 636 / 750, 'fixed-note'), fitted, windowInfo) : [];
+    // 原排版 rich-text 内的媒体占位不能绑定独立按钮，在正文后提供对应附件入口。
+    const layout = structured && !!JSON.parse(fixed.body).layout_html;
+    return { media: fitted, blocks, groups: groupNoteImages(fitted, fitted, windowInfo),
+      actions: layout ? fitted.filter(item => ['image', 'video'].includes(item.kind) && !item.local_path) : [] };
+  },
+  fixedVersionMediaCurrent(context) {
+    return !!context && this._versionMediaContext === context && this.current(context.epoch)
+      && context.token === this._token && context.account === draftAccount()
+      && context.generation === (this._protectedGeneration || 0) && context.projectRequest === this._projectRequest
+      && this.data.pageView === 'version' && !!this.data.selectedProject && this.data.selectedProject.project_id === context.projectID
+      && !!this.data.versionView && this.data.versionView.version_id === context.versionID;
+  },
+  updateFixedVersionMedia(context, id, patch) {
+    if (!this.fixedVersionMediaCurrent(context)) return;
+    const media = this.data.versionMedia.map(item => !id || mediaID(item) === id ? Object.assign({}, item, patch) : item);
+    const presentation = this.renderFixedVersion(this.data.versionView, media);
+    this.setData({ versionMedia: presentation.media, versionBlocks: presentation.blocks, versionMediaGroups: presentation.groups, versionMediaActions: presentation.actions });
+  },
+  resumeFixedVersionMedia() {
+    const project = this.data.selectedProject, fixed = this.data.versionView;
+    if (!project || !fixed || this.data.pageView !== 'version' || this.data.accessRecheckRequired || !this.current(this._epoch)) return;
+    const previous = this._versionMediaContext;
+    if (this.fixedVersionMediaCurrent(previous)) return this._versionMediaPromise;
+    const sameOwner = previous && previous.token === this._token && previous.account === draftAccount()
+      && previous.generation === (this._protectedGeneration || 0) && previous.projectID === project.project_id && previous.versionID === fixed.version_id;
+    const context = {
+      token: this._token, account: draftAccount(), epoch: this._epoch, generation: this._protectedGeneration || 0,
+      projectID: project.project_id, versionID: fixed.version_id, projectRequest: this._projectRequest,
+      key: 'fixed-media-' + (this._versionMediaSequence = (this._versionMediaSequence || 0) + 1),
+      inflight: sameOwner ? previous.inflight : new Map(), active: new Set(), validity: null,
+    };
+    this._versionMediaContext = context;
+    const media = this.data.versionMedia.map(item => Object.assign({}, item, {
+      local_path: item.local_path && localFileUsable(item.local_path) ? item.local_path : '',
+      preview_loading: false, play_requested: false,
+    }));
+    const presentation = this.renderFixedVersion(fixed, media);
+    this.setData({ versionMediaContext: context.key, versionMedia: presentation.media, versionBlocks: presentation.blocks,
+      versionMediaGroups: presentation.groups, versionMediaActions: presentation.actions });
+    const targets = media.filter(item => !item.local_path && !item.preview_error
+      && (item.kind === 'image' || item.kind === 'video' && context.inflight.has(mediaID(item))));
+    this._versionMediaPromise = this.hydrateFixedVersionMedia(context, targets);
+    return this._versionMediaPromise;
+  },
+  async checkFixedVersionMediaAccess(context) {
+    if (!context.validity) {
+      context.validity = api.getProjectNoteVersion(context.projectID, context.versionID).then(fixed => {
+        if (!fixed || fixed.project_id !== context.projectID || fixed.version_id !== context.versionID) throw Object.assign(new Error('方案已不可访问'), { statusCode: 404 });
+      }).finally(() => { context.validity = null; });
+    }
+    return context.validity;
+  },
+  async hydrateFixedVersionMedia(context, targets, playRequested) {
+    const selected = targets.filter(item => !context.active.has(mediaID(item)));
+    for (const item of selected) {
+      context.active.add(mediaID(item));
+      this.updateFixedVersionMedia(context, mediaID(item), { preview_loading: true, preview_error: '' });
+    }
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < selected.length && this.fixedVersionMediaCurrent(context)) {
+        const item = selected[cursor++], id = mediaID(item);
+        try {
+          let pending = context.inflight.get(id);
+          if (!pending) {
+            pending = Promise.resolve().then(() => api.downloadProjectNoteMedia(context.projectID, id))
+              .finally(() => { if (context.inflight.get(id) === pending) context.inflight.delete(id); });
+            context.inflight.set(id, pending);
+          }
+          const path = await pending;
+          if (!path) throw new Error('素材下载失败');
+          this.updateFixedVersionMedia(context, id, { local_path: path, preview_loading: false, preview_error: '', play_requested: !!playRequested && item.kind === 'video' });
+        } catch (error) {
+          if (!this.fixedVersionMediaCurrent(context)) return;
+          const status = Number(error && error.statusCode);
+          if (status === 401 || status === 403) { this.handleNoteMediaAccessFailure(status); return; }
+          if (status === 404) {
+            try { await this.checkFixedVersionMediaAccess(context); }
+            catch (failure) {
+              if (!this.fixedVersionMediaCurrent(context)) return;
+              const code = Number(failure && failure.statusCode);
+              this.handleNoteMediaAccessFailure(code);
+              if (![401, 403, 404].includes(code)) this.setData({ error: '暂时无法核对方案访问权限，请重新加载。' });
+              return;
+            }
+          }
+          this.updateFixedVersionMedia(context, id, { local_path: '', preview_loading: false, preview_error: '素材加载失败，请重试', play_requested: false });
+        } finally { context.active.delete(id); }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(2, selected.length) }, worker));
+  },
+  loadFixedVersionMedia(event) {
+    const context = this._versionMediaContext, dataset = event && event.currentTarget && event.currentTarget.dataset || {};
+    if (!this.fixedVersionMediaCurrent(context) || dataset.context !== context.key) return;
+    const item = this.data.versionMedia.find(asset => mediaID(asset) === String(dataset.id || ''));
+    if (!item || !['image', 'video'].includes(item.kind) || item.preview_loading) return;
+    return this.hydrateFixedVersionMedia(context, [item], item.kind === 'video');
+  },
+  fixedVersionMediaError(event) {
+    const context = this._versionMediaContext, dataset = event && event.currentTarget && event.currentTarget.dataset || {};
+    if (!this.fixedVersionMediaCurrent(context) || dataset.context !== context.key) return;
+    const item = this.data.versionMedia.find(asset => mediaID(asset) === String(dataset.id || ''));
+    if (!item || !item.local_path || item.local_path !== dataset.src) return;
+    this.updateFixedVersionMedia(context, mediaID(item), { local_path: '', preview_error: '素材无法显示，请重试', preview_loading: false, play_requested: false });
   },
   async fixedVersionPresentation(projectID, fixed, epoch, request) {
     const assets = [], seen = new Set();
@@ -1274,6 +1406,7 @@ Page({
       noteMedia: note ? ((note.media && note.media.length ? note.media.map(assetOf) : (note.media_ids || []).map(id => ({ media_id: id, kind: id === note.cover_media_id ? 'image' : 'private' }))).map(item => Object.assign({}, item, { media_id: mediaID(item) }))) : [],
       frozenVersion: version, activeShare: share,
       historyMode: !!requested, versionView: fixed || null, versionMedia: presentation && presentation.media || [], versionBlocks: presentation && presentation.blocks || [],
+      versionMediaActions: presentation && presentation.actions || [], versionMediaContext: '',
       versionMediaGroups: presentation && presentation.groups || [], galleryPositions: {},
       feedbacks, selectedFeedback, feedbackID: selectedFeedback && selectedFeedback.feedback_id || '', feedbackReply: '',
       confirmations: targetID ? (result.confirmations || []).filter(item => item.version_id === targetID).map(item => Object.assign({}, item, { confirmed_at: localTime(item.confirmed_at) })) : [],
