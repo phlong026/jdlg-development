@@ -1612,7 +1612,7 @@ test('private media upload unwraps the project-only asset response', async () =>
   assert.equal(page.data.noteMedia[0].title, '现场.jpg');
 });
 
-test('project list follows next_cursor and exact version outside the first fifty remains readable', async () => {
+test('project list keeps its cursor and opens a deep-linked version beyond the initial page', async () => {
   const projects = Array.from({ length: 31 }, (_, index) => ({ project_id: `project-${index + 1}`, name: `项目${index + 1}` }));
   const listCalls = [];
   const page = pageHarness('projectnotes', {
@@ -1623,8 +1623,9 @@ test('project list follows next_cursor and exact version outside the first fifty
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page._targetProjectID = 'project-31'; page._targetVersionID = 'wanted-51';
   await page.loadProjects(1);
-  assert.equal(page.data.projects.length, 31);
-  assert.equal(listCalls[1].cursor, 'page-2');
+  assert.equal(page.data.projects.length, 30);
+  assert.equal(listCalls.length, 1);
+  assert.equal(page.data.projectCursor, 'page-2');
   assert.equal(page.data.frozenVersion.version_id, 'wanted-51');
   assert.equal(page.data.note, null);
   assert.equal(page.data.feedbacks.length, 0);
@@ -4121,7 +4122,7 @@ test('project list, detail, create and more sheet follow the approved compact hi
   const createView = template.slice(template.indexOf("<block wx:elif=\"{{pageView === 'create'}}\">"), template.indexOf("<block wx:elif=\"{{pageView === 'detail'"));
   const detailView = template.slice(template.indexOf("<block wx:elif=\"{{pageView === 'detail'"), template.indexOf("<block wx:elif=\"{{pageView === 'editor'"));
   assert.match(listView, /class="project-search"/);
-  assert.match(listView, /placeholder="搜索项目"/);
+  assert.match(listView, /placeholder="搜索名称、地点或风格"/);
   assert.match(createView, /class="create-hint"[^>]*>客户与项目资料可稍后补充</);
   assert.match(createView, /class="create-dock"/);
   assert.match(detailView, /class="detail-summary-row"/);
@@ -4481,7 +4482,7 @@ test('project row thumbnail state never enters the editable note payload', () =>
   assert.equal(JSON.stringify(payload).includes('/tmp/row.jpg'), false);
 });
 
-test('project search filters only the already authorized local list', () => {
+test('project search filters authorized local rows immediately before its server query', () => {
   const page = pageHarness('projectnotes', {});
   page.setData({ projects: [
     { project_id: 'p1', name: '林宅改造', location: '杭州' },

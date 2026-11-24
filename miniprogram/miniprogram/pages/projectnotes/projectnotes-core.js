@@ -9,7 +9,8 @@ const { ANTI_FABRICATION_CLAUSE, noteWritingPrompt } = require('../../utils/writ
 
 const blankProtected = () => ({
   pageView: 'list', navigationTitle: '我的项目', projectSettingsOpen: false, projectManagementOpen: false, projectLoadFailed: false,
-  projectKeyword: '', projectVisibleCount: 0, packageDeliveryCount: null, pendingFeedbackCount: null, activeMemberCount: null,
+  projectKeyword: '', projectVisibleCount: 0, projectCursor: '', projectTotal: null, projectListLoading: false, projectListError: '', projectStatus: '', projectStatusIndex: 0,
+  projectStatusChoices: [{ key: '', label: '全部状态' }, { key: 'initial', label: '初步方案' }, { key: 'revising', label: '修改中' }, { key: 'confirmed', label: '已确认' }, { key: 'archived', label: '已归档' }], packageDeliveryCount: null, pendingFeedbackCount: null, activeMemberCount: null,
   customerRef: '', customerName: '', customerPickerOpen: false, projectCustomers: [], customerKeyword: '', customerCursor: '', customerAsOf: '', customerShareCursor: '', customerWindowNext: '', customerLoading: false, customerError: '',
   historyType: 'versions', historyIndex: 0, historyItems: [], historyPage: 0, historyCursors: [''], historyNextCursor: '', historyLoaded: false, historyLoading: false,
   projectEdit: {}, projectStatusLabel: '', notes: [], noteIndex: 0, versionChoices: [], selectedFeedback: null,
@@ -85,6 +86,13 @@ const NOTE_ROW_PREVIEW_LIMIT = 6;
 const NOTE_ROW_PREVIEW_WORKERS = 2;
 const PROJECT_LIST_PREVIEW_LIMIT = 6;
 const PROJECT_LIST_PREVIEW_WORKERS = 2;
+const PROJECT_PAGE_SIZE = 30;
+const projectListFields = ['projects', 'projectKeyword', 'projectVisibleCount', 'projectCursor', 'projectTotal', 'projectListError', 'projectStatus', 'projectStatusIndex', 'owners', 'ownerChoices', 'ownerID', 'ownerIndex'];
+const projectListState = data => {
+  const state = {};
+  for (const key of projectListFields) state[key] = data[key];
+  return state;
+};
 const noteRowPreviewAsset = note => {
   const assets = (note && note.media || []).map(assetOf).filter(Boolean);
   const coverID = String(note && note.cover_media_id || '');
@@ -196,7 +204,7 @@ const invitationLabel = item => {
   const pad = value => String(value).padStart(2, '0');
   return `有效至 ${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 };
-const statusLabels = { initial: '初步方案', revising: '修改中', confirmed: '已确认' };
+const statusLabels = { initial: '初步方案', revising: '修改中', confirmed: '已确认', archived: '已归档' };
 const satisfactionLabels = { very_satisfied: '非常满意', needs_adjustment: '基本满意，需要调整', unsatisfied: '不太满意' };
 const localTime = raw => {
   const date = new Date(raw || '');
@@ -236,7 +244,7 @@ Page({
     if (this.data.pageView === 'editor') this.acceptPendingMedia();
     const afterRecheck = (resumeProjects = true) => {
       this.flushPickerFeedback();
-      if (resumeProjects) this.resumeProjectListPreviews();
+      if (resumeProjects) this.resumeProjectList();
       this.resumeNoteMediaPreviews(); this.resumeNoteRowPreviews();
       if (this.data.pageView === 'version' || this.data.pageView === 'members') {
         if (this.data.requestsLoading) this._joinRequestsRetry = true; else this.loadJoinRequests();
@@ -252,6 +260,11 @@ Page({
     return Promise.resolve(this.loadProjects(this._epoch)).then(() => afterRecheck(false));
   },
   onHide() {
+    this.stopProjectListObservation();
+    clearTimeout(this._projectSearchTimer); this._projectSearchTimer = null;
+    this._projectListRequest = (this._projectListRequest || 0) + 1;
+    if (this.data.projectListLoading) this._projectListRefreshNeeded = true;
+    this.setData({ projectListLoading: false });
     this.closeNoteVideoPreview();
     this._visible = false; this._epoch = (this._epoch || 0) + 1;
     this._memberRequest = (this._memberRequest || 0) + 1;
@@ -265,9 +278,10 @@ Page({
   },
   onUnload() { this._unloaded = true; this._visible = false; this._epoch = (this._epoch || 0) + 1; this.clearProtected(); },
   onPageScroll(event) {
-    if (this.data.pageView === 'list') this._listScrollTop = Number(event && event.scrollTop || 0);
+    if (this.data.pageView === 'list') { this._listScrollTop = Number(event && event.scrollTop || 0); if (!this._projectListObserver) this.measureProjectListPreviews(); }
     if (this.data.pageView === 'editor' && this.data.editorMode === 'edit') this._editorScrollTop = Number(event && event.scrollTop || 0);
   },
+  onReachBottom() { if (this.data.pageView === 'list') return this.loadMoreProjects(); },
   scrollPage(view) {
     if (typeof wx.pageScrollTo !== 'function') return;
     wx.pageScrollTo({ scrollTop: view === 'list' ? Number(this._listScrollTop || 0) : 0, duration: 0 });
@@ -388,12 +402,14 @@ Page({
     const saved = attempt.result;
     this._saveAttempt = null;
     if (attempt.kind === 'create_project') {
+      this._projectListRefreshNeeded = true;
       this._selectedProjectID = saved.project_id; this._selectedNoteID = ''; this._selectedVersionID = ''; this._newNote = false;
       this.setData(Object.assign({ projectName: '', projectCreatePending: false, busy: false }, filteredProjectState([saved, ...this.data.projects.filter(item => item.project_id !== saved.project_id)], this.data.projectKeyword)));
       this.applyProjectDetail({ project: saved }, '项目已创建。', null, null, 'detail');
       const epoch = this._epoch;
       if (!attempt.conflict) setTimeout(() => { if (this.current(epoch) && this.data.selectedProject && this.data.selectedProject.project_id === saved.project_id) void this.startNewNote(); }, 0);
     } else if (attempt.kind === 'update_project') {
+      this._projectListRefreshNeeded = true;
       const savedForm = projectForm(saved), unchanged = attempt.formSignature === this.projectFormSignature();
       const projectState = filteredProjectState(this.data.projects.map(item => item.project_id === saved.project_id ? Object.assign({}, item, saved) : item), this.data.projectKeyword);
       this.setData(Object.assign({ selectedProject: saved, projectEdit: unchanged ? savedForm : this.data.projectEdit,
@@ -439,6 +455,9 @@ Page({
     this.setData(pending.data);
   },
   clearProtected() {
+    this.stopProjectListObservation();
+    clearTimeout(this._projectSearchTimer); this._projectSearchTimer = null; this._projectListRefreshNeeded = false;
+    this._projectListRequest = (this._projectListRequest || 0) + 1;
     // 保护性清空递增失效代际：在途上传/回调据此判断自己是否已作废，不得重建已清空的受保护状态。
     this.closeNoteVideoPreview();
     this._protectedGeneration = (this._protectedGeneration || 0) + 1;
@@ -483,7 +502,7 @@ Page({
       if (!await this.confirmDiscardChanges(!!this.data.projectName || !!this.data.customerRef)
         || !this.current(epoch) || this.data.pageView !== view || this.data.busy) return;
       this._saveAttempt = null; this._projectCreationInstance = '';
-      this.setData({ pageView: 'list', navigationTitle: '我的项目', projectName: '', projectCreatePending: false, ownerIndex: 0, ownerID: this.data.owners[0] || '', error: '', notice: '' }, () => this.scrollPage('list'));
+      this.setData({ pageView: 'list', navigationTitle: '我的项目', projectName: '', projectCreatePending: false, ownerIndex: 0, ownerID: this.data.owners[0] || '', error: '', notice: '' }, () => { this.scrollPage('list'); this.resumeProjectList(); });
       return;
     }
     if (this.data.pageView === 'members' && this._returnToPackage) {
@@ -501,20 +520,48 @@ Page({
     }
     if (!await this.confirmDiscardChanges() || !unchanged()) return;
     this._saveAttempt = null;
-    const kept = { projects: this.data.projects, projectKeyword: this.data.projectKeyword, projectVisibleCount: this.data.projectVisibleCount, owners: this.data.owners, ownerChoices: this.data.ownerChoices, ownerID: this.data.ownerID, ownerIndex: this.data.ownerIndex };
+    const kept = projectListState(this.data);
     this._selectedProjectID = ''; this._selectedNoteID = ''; this._selectedVersionID = ''; this._newNote = false;
     this._noteFormBaseline = null; this._projectFormBaseline = null; this._loadedFormState = null;
-    this.setData(Object.assign(blankProtected(), kept), () => this.scrollPage('list'));
+    this.setData(Object.assign(blankProtected(), kept), () => { this.scrollPage('list'); this.resumeProjectList(); });
   },
 
   openProjectSettings() { this.setData({ projectSettingsOpen: true }); },
   toggleProjectManagement() { this.setData({ projectManagementOpen: !this.data.projectManagementOpen }); },
-  setProjectKeyword(event) { this.setData(Object.assign({ projectKeyword: value(event) }, filteredProjectState(this.data.projects, value(event)))); },
+  setProjectKeyword(event) {
+    const keyword = value(event).slice(0, 100);
+    this._projectListRequest = (this._projectListRequest || 0) + 1;
+    this._projectListRefreshNeeded = true;
+    clearTimeout(this._projectSearchTimer);
+    this.stopProjectListObservation();
+    this.setData(Object.assign({ projectKeyword: keyword, projectCursor: '', projectTotal: null, projectListError: '', projectListLoading: !!this._loaded }, filteredProjectState(this.data.projects, keyword)));
+    if (this._loaded && this._visible !== false) this._projectSearchTimer = setTimeout(() => { this._projectSearchTimer = null; void this.searchProjects(); }, 250);
+  },
+  setProjectStatus(event) {
+    const index = Number(event.detail && event.detail.value) || 0, choice = this.data.projectStatusChoices[index];
+    if (!choice) return;
+    this.setData({ projectStatus: choice.key, projectStatusIndex: index });
+    return this.searchProjects();
+  },
+  searchProjects() {
+    clearTimeout(this._projectSearchTimer); this._projectSearchTimer = null;
+    return this.loadProjectPage(true);
+  },
+  loadMoreProjects() { if (!this.data.projectCursor || this.data.projectListLoading || this._projectListRefreshNeeded) return; return this.loadProjectPage(false); },
+  retryProjectList() { return this._projectListRefreshNeeded || !this.data.projectCursor ? this.searchProjects() : this.loadMoreProjects(); },
+  resumeProjectList() {
+    if (this.data.pageView !== 'list' || this.data.accessRecheckRequired) return;
+    if (this._projectListRefreshNeeded) return this.searchProjects();
+    return this.resumeProjectListPreviews();
+  },
   openProjectCreation() {
     if (this.data.busy || this.data.loading || this.data.projectLoadFailed) return;
     if (!this.data.owners.length) { this.setData({ projectLoadFailed: true, error: '暂无可用的项目归属，请重新加载或联系管理员。' }); return; }
+    this.stopProjectListObservation(); clearTimeout(this._projectSearchTimer); this._projectSearchTimer = null;
+    this._projectListRequest = (this._projectListRequest || 0) + 1;
+    if (this.data.projectListLoading) this._projectListRefreshNeeded = true;
     this._projectCreationInstance = this.newDraftInstanceID(); this._saveAttempt = null;
-    this.setData({ pageView: 'create', navigationTitle: '新建项目', projectName: '', projectCreatePending: false, customerRef: '', customerName: '', customerPickerOpen: false, projectCustomers: [], customerCursor: '', customerAsOf: '', customerShareCursor: '', customerWindowNext: '', customerKeyword: '', customerLoading: false, ownerIndex: 0, ownerID: this.data.owners[0] || '', error: '', notice: '' }, () => this.scrollPage('create'));
+    this.setData({ pageView: 'create', navigationTitle: '新建项目', projectName: '', projectCreatePending: false, projectListLoading: false, customerRef: '', customerName: '', customerPickerOpen: false, projectCustomers: [], customerCursor: '', customerAsOf: '', customerShareCursor: '', customerWindowNext: '', customerKeyword: '', customerLoading: false, ownerIndex: 0, ownerID: this.data.owners[0] || '', error: '', notice: '' }, () => this.scrollPage('create'));
   },
   async closeProjectSettings() {
     if (this.data.busy) return;
@@ -596,34 +643,57 @@ Page({
   },
   retryProjectAccess() { return this._loaded ? this.revalidateProjectAccess() : this.loadProjects(); },
 
-  async fetchAllProjects() {
-    // 甲第工作流阶段短标签（后端只给 stage 数字，pill 文案在前端映射）
+  async fetchProjectPage(cursor, keyword, status) {
+    const page = await api.listProjectNoteProjects({ limit: PROJECT_PAGE_SIZE, cursor: cursor || '', q: keyword || '', status: status || '' });
+    if (!page || !Array.isArray(page.items)) throw new Error('项目列表返回异常，请重试。');
     const stageLabels = { 2: '方案制作', 4: '待转发', 5: '待反馈', 6: '已归档' };
-    const items = [], seen = new Set(); let cursor = '';
-    do {
-      const page = await api.listProjectNoteProjects({ limit: 50, cursor });
-      for (const item of page.items || []) {
-        if (seen.has(item.project_id)) continue;
-        seen.add(item.project_id);
-        const preview = item.preview_media && item.preview_media.kind === 'image' ? item.preview_media : null;
-        items.push(Object.assign({}, item, {
-          stage_label: stageLabels[item.stage] || '',
-          preview_media_id: preview ? mediaID(preview) : '', preview_path: '', preview_loading: false, preview_error: '',
-        }));
-      }
-      const next = String(page.next_cursor || '');
-      if (!next || next === cursor) break;
-      cursor = next;
-    } while (items.length < 500);
-    return items;
+    const seen = new Set(), projects = [];
+    for (const item of page.items) {
+      if (!item || !item.project_id || seen.has(item.project_id)) continue;
+      seen.add(item.project_id);
+      const preview = item.preview_media && item.preview_media.kind === 'image' ? item.preview_media : null;
+      projects.push(Object.assign({}, item, { stage_label: stageLabels[item.stage] || '', preview_media_id: preview ? mediaID(preview) : '', preview_path: '', preview_loading: false, preview_error: '' }));
+    }
+    const next = String(page.next_cursor || '');
+    if (next && next === cursor) throw new Error('项目分页已变化，请重新搜索。');
+    return { projects, cursor: next, total: Number.isSafeInteger(page.total_count) && page.total_count >= 0 ? page.total_count : null };
+  },
+  async loadProjectPage(reset) {
+    if (!this._loaded || this.data.pageView !== 'list' || this._visible === false) return;
+    const launch = { epoch: this._epoch, token: this._token, account: draftAccount(), generation: this._protectedGeneration || 0,
+      request: this._projectListRequest = (this._projectListRequest || 0) + 1, keyword: this.data.projectKeyword, status: this.data.projectStatus };
+    const current = () => this.current(launch.epoch) && this._projectListRequest === launch.request && this._token === launch.token
+      && draftAccount() === launch.account && (this._protectedGeneration || 0) === launch.generation && this.data.pageView === 'list'
+      && this.data.projectKeyword === launch.keyword && this.data.projectStatus === launch.status;
+    if (reset) {
+      this.stopProjectListObservation();
+      this._projectListGeneration = (this._projectListGeneration || 0) + 1;
+      this._projectListRefreshNeeded = true;
+    }
+    this.setData({ projectListLoading: true, projectListError: '', ...(reset ? { projectCursor: '', projectTotal: null } : {}) });
+    try {
+      const page = await this.fetchProjectPage(reset ? '' : this.data.projectCursor, launch.keyword, launch.status);
+      if (!current()) return;
+      const prior = reset ? [] : this.data.projects, ids = new Set(prior.map(item => item.project_id));
+      const projects = prior.concat(page.projects.filter(item => !ids.has(item.project_id)));
+      this._projectListRefreshNeeded = false;
+      this.setData(Object.assign({ projectCursor: page.cursor, projectTotal: page.total, projectListLoading: false, projectListError: '' }, filteredProjectState(projects, '')), () => this.observeProjectListPreviews());
+    } catch (error) {
+      if (!current()) return;
+      const status = Number(error && error.statusCode);
+      if (status === 401 || status === 403) { this.handleNoteMediaAccessFailure(status); return; }
+      if (status === 400) this._projectListRefreshNeeded = true;
+      this.setData({ projectListLoading: false, projectListError: error.message || '项目加载失败，请重试。' });
+    }
   },
   async loadProjects(suppliedEpoch) {
     const epoch = suppliedEpoch || (this._epoch = (this._epoch || 0) + 1);
-    const listGeneration = this._projectListGeneration = (this._projectListGeneration || 0) + 1;
+    const account = draftAccount();
+    this._projectListGeneration = (this._projectListGeneration || 0) + 1;
     this.setData(Object.assign(blankProtected(), { loading: true, loginRequired: false, error: '', notice: '' }));
     try {
-      const [projects, context] = await Promise.all([this.fetchAllProjects(), api.workbenchContext()]);
-      if (!this.current(epoch)) return;
+      const [page, context] = await Promise.all([this.fetchProjectPage('', '', ''), api.workbenchContext()]);
+      if (!this.current(epoch) || draftAccount() !== account) return;
       const owners = context.owners || [];
       const choices = Array.isArray(context.owner_choices) ? context.owner_choices : [];
       const ownerChoices = owners.map((ownerID, index) => {
@@ -631,71 +701,139 @@ Page({
         return { owner_id: ownerID, display_name: choice && choice.display_name || (owners.length === 1 ? '当前账号' : `项目归属 ${index + 1}`) };
       });
       this._loaded = true;
-      this.setData(Object.assign({ owners, ownerChoices, ownerID: owners[0] || '', ownerIndex: 0, loading: false }, filteredProjectState(projects, '')));
-      this._projectListPreviewPromise = this.hydrateProjectListPreviews(epoch, listGeneration);
+      this._projectListRefreshNeeded = false;
+      this.setData(Object.assign({ owners, ownerChoices, ownerID: owners[0] || '', ownerIndex: 0, loading: false, projectCursor: page.cursor, projectTotal: page.total }, filteredProjectState(page.projects, '')), () => this.observeProjectListPreviews());
       const selectedID = this._targetProjectID || this._selectedProjectID;
       if (selectedID) { this._targetProjectID = ''; if (this._targetNoteID) { this._selectedNoteID = this._targetNoteID; this._targetNoteID = ''; } if (this._targetView) { this._nextPageView = this._targetView; this._targetView = ''; } await this.openProject(selectedID, epoch); }
       else if (this._targetCustomerRef) await this.preselectProjectCustomer(epoch);
     } catch (error) {
-      if (!this.current(epoch)) return;
+      if (!this.current(epoch) || draftAccount() !== account) return;
       this._loaded = false;
       this.clearProtected();
       this.setData({ loading: false, projectLoadFailed: true, loginRequired: error.statusCode === 401, error: error.statusCode === 403 ? (error.message || '暂无私人项目管理权限，请联系管理员。') : '私人项目暂不可用，请稍后重试。' });
     }
   },
 
+  stopProjectListObservation(invalidate = true) {
+    if (this._projectListObserver) this._projectListObserver.disconnect();
+    this._projectListObserver = null;
+    if (invalidate) {
+      this._projectPreviewVisible = null;
+      this._projectListPreviewRequest = (this._projectListPreviewRequest || 0) + 1;
+      this._projectListPreviewContext = null;
+    }
+  },
+  observeProjectListPreviews() {
+    if (this.data.pageView !== 'list' || this._visible === false) return;
+    this.stopProjectListObservation(false);
+    const epoch = this._epoch, generation = this._projectListGeneration;
+    const create = typeof this.createIntersectionObserver === 'function' ? options => this.createIntersectionObserver(options)
+      : typeof wx.createIntersectionObserver === 'function' ? options => wx.createIntersectionObserver(this, options) : null;
+    if (!create) {
+      this._projectPreviewVisible = null;
+      this._projectListPreviewPromise = this.hydrateProjectListPreviews(epoch, generation);
+      this.measureProjectListPreviews();
+      return this._projectListPreviewPromise;
+    }
+    this._projectPreviewVisible = new Set();
+    const observer = create({ observeAll: true, thresholds: [0] });
+    this._projectListObserver = observer;
+    observer.relativeToViewport({ top: 100, bottom: 200 }).observe('.project-row', result => {
+      if (this._projectListObserver !== observer || !this.current(epoch) || generation !== this._projectListGeneration || this.data.pageView !== 'list') return;
+      const id = String(result.dataset && result.dataset.id || '');
+      if (!id) return;
+      if (result.intersectionRatio > 0) this._projectPreviewVisible.add(id); else this._projectPreviewVisible.delete(id);
+      this._projectListPreviewPromise = this.hydrateProjectListPreviews(epoch, generation);
+    });
+  },
+  measureProjectListPreviews() {
+    if (this._projectListObserver || this.data.pageView !== 'list' || typeof wx.createSelectorQuery !== 'function') return;
+    const epoch = this._epoch, generation = this._projectListGeneration;
+    const info = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
+    wx.createSelectorQuery().selectAll('.project-row').fields({ rect: true, dataset: true }, rows => {
+      if (!this.current(epoch) || generation !== this._projectListGeneration || this.data.pageView !== 'list') return;
+      this._projectPreviewVisible = new Set((rows || []).filter(row => row.bottom > -100 && row.top < Number(info.windowHeight || 800) + 200).map(row => String(row.dataset && row.dataset.id || '')));
+      this._projectListPreviewPromise = this.hydrateProjectListPreviews(epoch, generation);
+    }).exec();
+  },
+  downloadProjectListCover(target) {
+    // 页面隐藏或换查询只失效展示归属，在途下载仍占用同一容量，返回时可接回同一请求。
+    const pool = this._projectCoverPool || (this._projectCoverPool = { active: 0, jobs: new Map(), queue: [] });
+    const owner = { token: this._token, account: draftAccount(), generation: this._protectedGeneration || 0 };
+    const key = JSON.stringify([owner.token, owner.account, owner.generation, target.project_id, target.preview_media_id]);
+    if (pool.jobs.has(key)) return pool.jobs.get(key).promise;
+    const job = { key, owner, projectID: target.project_id, mediaID: target.preview_media_id };
+    job.promise = new Promise((resolve, reject) => { job.resolve = resolve; job.reject = reject; });
+    pool.jobs.set(key, job); pool.queue.push(job);
+    this.drainProjectCoverQueue();
+    return job.promise;
+  },
+  drainProjectCoverQueue() {
+    const pool = this._projectCoverPool;
+    if (!pool) return;
+    while (pool.active < PROJECT_LIST_PREVIEW_WORKERS && pool.queue.length) {
+      const job = pool.queue.shift(), context = this._projectListPreviewContext;
+      const allowed = context && this.current(context.epoch) && this.data.pageView === 'list' && !this.data.accessRecheckRequired
+        && this._token === job.owner.token && draftAccount() === job.owner.account && (this._protectedGeneration || 0) === job.owner.generation
+        && (this.data.projects || []).some(item => item.project_id === job.projectID && item.preview_media_id === job.mediaID && item.search_visible !== false);
+      if (!allowed) {
+        pool.jobs.delete(job.key); job.reject(Object.assign(new Error('封面请求已失效'), { cancelled: true })); continue;
+      }
+      pool.active++;
+      const request = (async () => api.downloadProjectNoteMedia(job.projectID, job.mediaID))();
+      request.then(job.resolve, job.reject).finally(() => {
+        pool.active--; pool.jobs.delete(job.key); this.drainProjectCoverQueue();
+      });
+    }
+  },
   async hydrateProjectListPreviews(epoch, listGeneration) {
+    const active = this._projectListPreviewContext;
+    if (active && active.running && active.epoch === epoch && active.listGeneration === listGeneration && active.token === this._token && active.account === draftAccount() && active.generation === (this._protectedGeneration || 0)) return active.promise;
     const launch = {
       epoch, listGeneration, token: this._token, account: draftAccount(),
-      generation: this._protectedGeneration || 0, request: (this._projectListPreviewRequest || 0) + 1,
+      generation: this._protectedGeneration || 0, request: (this._projectListPreviewRequest || 0) + 1, running: true,
     };
     this._projectListPreviewRequest = launch.request;
     this._projectListPreviewContext = launch;
-    const current = () => this.current(launch.epoch)
-      && this._projectListPreviewRequest === launch.request
-      && this._projectListGeneration === launch.listGeneration
-      && this._token === launch.token && draftAccount() === launch.account
-      && (this._protectedGeneration || 0) === launch.generation
-      && this.data.pageView === 'list';
-    if (!current()) return;
-    const targets = (this.data.projects || []).slice(0, PROJECT_LIST_PREVIEW_LIMIT)
-      .filter(item => item.preview_media_id && !item.preview_error && (!item.preview_path || !localFileUsable(item.preview_path)));
-    if (!targets.length) return;
-    const targetIDs = new Set(targets.map(item => item.project_id));
-    this.setData({ projects: (this.data.projects || []).map(item => targetIDs.has(item.project_id)
-      ? Object.assign({}, item, { preview_path: localFileUsable(item.preview_path) ? item.preview_path : '', preview_loading: true, preview_error: '' }) : item) });
-    let cursor = 0;
+    const current = () => this.current(launch.epoch) && this._projectListPreviewRequest === launch.request
+      && this._projectListGeneration === launch.listGeneration && this._token === launch.token && draftAccount() === launch.account
+      && (this._protectedGeneration || 0) === launch.generation && this.data.pageView === 'list';
+    if (!current()) { launch.running = false; return; }
+    const seen = new Set();
+    const next = () => {
+      const rows = (this.data.projects || []).filter(item => item.search_visible !== false);
+      const visible = this._projectPreviewVisible;
+      return (visible ? rows.filter(item => visible.has(item.project_id)) : rows.slice(0, PROJECT_LIST_PREVIEW_LIMIT))
+        .find(item => !seen.has(item.project_id) && item.preview_media_id && !item.preview_error && (!item.preview_path || !localFileUsable(item.preview_path)));
+    };
     const update = (target, patch) => {
       if (!current()) return;
-      this.setData({ projects: (this.data.projects || []).map(item => item.project_id === target.project_id && item.preview_media_id === target.preview_media_id
-        ? Object.assign({}, item, patch) : item) });
+      this.setData({ projects: (this.data.projects || []).map(item => item.project_id === target.project_id && item.preview_media_id === target.preview_media_id ? Object.assign({}, item, patch) : item) });
     };
     const consume = async () => {
-      while (cursor < targets.length && current()) {
-        const target = targets[cursor++];
+      while (current()) {
+        const target = next(); if (!target) return;
+        seen.add(target.project_id);
+        update(target, { preview_path: '', preview_loading: true, preview_error: '' });
         try {
-          const path = await api.downloadProjectNoteMedia(target.project_id, target.preview_media_id);
+          const path = await this.downloadProjectListCover(target);
           update(target, { preview_path: path, preview_loading: false, preview_error: '' });
         } catch (error) {
           if (!current()) return;
+          if (error && error.cancelled) { update(target, { preview_loading: false }); continue; }
           const status = Number(error && error.statusCode);
-          if (status === 401 || status === 403) {
-            this.handleNoteMediaAccessFailure(status);
-            return;
-          }
+          if (status === 401 || status === 403) { this.handleNoteMediaAccessFailure(status); return; }
           update(target, { preview_path: '', preview_loading: false, preview_error: '缩略图暂时无法显示' });
         }
       }
     };
-    await Promise.all(Array.from({ length: Math.min(PROJECT_LIST_PREVIEW_WORKERS, targets.length) }, () => consume()));
+    launch.promise = Promise.all(Array.from({ length: PROJECT_LIST_PREVIEW_WORKERS }, () => consume())).finally(() => { launch.running = false; if (current() && next()) return this.hydrateProjectListPreviews(epoch, listGeneration); });
+    return launch.promise;
   },
   resumeProjectListPreviews() {
     if (this.data.pageView !== 'list') return;
-    const resumable = new Set((this.data.projects || []).slice(0, PROJECT_LIST_PREVIEW_LIMIT).filter(item => item.preview_media_id).map(item => item.project_id));
-    this.setData({ projects: (this.data.projects || []).map(item => resumable.has(item.project_id) && (item.preview_loading || item.preview_error)
-      ? Object.assign({}, item, { preview_loading: false, preview_error: '' }) : item) });
-    this._projectListPreviewPromise = this.hydrateProjectListPreviews(this._epoch, this._projectListGeneration);
-    return this._projectListPreviewPromise;
+    this.setData({ projects: (this.data.projects || []).map(item => item.preview_loading || item.preview_error ? Object.assign({}, item, { preview_loading: false, preview_error: '' }) : item) });
+    return this.observeProjectListPreviews();
   },
   projectListPreviewLoadError(event) {
     const dataset = event.currentTarget.dataset || {};
@@ -1178,7 +1316,9 @@ Page({
     try {
       await api.deleteProjectNoteProject(launch.id, launch.revision);
       if (!this.current(launch.epoch) || this._token !== launch.token) return;
+      this._projectListRefreshNeeded = true;
       this.setData(Object.assign({ busy: false, notice: '项目已删除。' }, filteredProjectState(this.data.projects.filter(item => item.project_id !== launch.id), this.data.projectKeyword)));
+      if (this.data.pageView === 'list') void this.searchProjects();
     } catch (error) {
       if (!this.current(launch.epoch) || this._token !== launch.token) return;
       const message = Number(error && error.statusCode) === 409 ? '项目已更新，请刷新后再删除。' : error.message || '项目删除失败';
@@ -1187,13 +1327,15 @@ Page({
   },
   async openProject(projectID, epoch, notice) {
     if (!projectID) return;
+    this.stopProjectListObservation(false); clearTimeout(this._projectSearchTimer); this._projectSearchTimer = null;
+    this._projectListRequest = (this._projectListRequest || 0) + 1;
+    if (this.data.projectListLoading) this._projectListRefreshNeeded = true;
     const request = this._projectRequest = (this._projectRequest || 0) + 1;
     const requested = this._targetVersionID || this._selectedVersionID || '';
     const requestedView = this._nextPageView || (requested ? 'version' : ['editor', 'members', 'history'].includes(this.data.pageView) ? this.data.pageView : 'detail');
     this._nextPageView = '';
     this._selectedProjectID = projectID; this._selectedVersionID = requested; this._targetVersionID = '';
-    const kept = { projects: this.data.projects, projectKeyword: this.data.projectKeyword, projectVisibleCount: this.data.projectVisibleCount, owners: this.data.owners, ownerChoices: this.data.ownerChoices, ownerID: this.data.ownerID, ownerIndex: this.data.ownerIndex,
-      memberKeyword: requestedView === 'members' && this.data.selectedProject && this.data.selectedProject.project_id === projectID ? this.data.memberKeyword : '' };
+    const kept = Object.assign(projectListState(this.data), { memberKeyword: requestedView === 'members' && this.data.selectedProject && this.data.selectedProject.project_id === projectID ? this.data.memberKeyword : '' });
     this.setData(Object.assign(blankProtected(), kept, { busy: true, error: '', notice: notice || '' }));
     try {
       const result = await api.getProjectNoteProject(projectID);
