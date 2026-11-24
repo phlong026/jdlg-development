@@ -806,8 +806,8 @@ test('project list and detail keep one title and one empty-note action', () => {
   assert.doesNotMatch(template, />开始记录</);
   assert.doesNotMatch(template, /\{\{ownerID \|\| '选择项目归属'\}\}/);
   assert.doesNotMatch(template, /组合方案并指定接收人|版本、意见与确认/);
-  assert.match(template, /class="sheet-meta">\{\{activeMembers\.length\}\} 人/);
-  assert.match(template, /\{\{activeMembers\.length\}\} 位成员/);
+  assert.match(template, /wx:if="\{\{activeMemberCount !== null\}\}" class="sheet-meta">\{\{activeMemberCount\}\} 人/);
+  assert.match(template, /activeMemberCount === null \? '项目成员' : activeMemberCount \+ ' 位成员'/);
   assert.match(template, /wx:if="\{\{activeMembers\.length\}\}" class="card"><text class="section-title">方案确认人/);
   const projectList = template.split("pageView === 'list'")[2].split("pageView === 'create'")[0];
   assert.match(projectList, /class="list-dock"/);

@@ -123,6 +123,12 @@ type ProjectNoteProjectDetail struct {
 	Resolutions   []ProjectNoteFeedbackResolution `json:"resolutions"`
 	Confirmations []ProjectNoteConfirmation       `json:"confirmations"`
 	Truncated     ProjectNoteDetailTruncated      `json:"truncated"`
+	// These totals cover the entire authorized project, independently of the
+	// bounded detail arrays. Deliveries exclude revoked records but include
+	// expired historical deliveries; they are not a count of accessible links.
+	PackageDeliveryCount    int64 `json:"package_delivery_count"`
+	UnresolvedFeedbackCount int64 `json:"unresolved_feedback_count"`
+	ActiveMemberCount       int64 `json:"active_member_count"`
 }
 
 type ProjectNoteMember struct {
@@ -740,6 +746,11 @@ func (s *Service) ProjectNoteGetProjectDetail(ctx context.Context, scope Scope, 
 			return err
 		}
 		out.Project = project
+		counts, err := projectNoteCountsFor(r, project.Owner, project.ID)
+		if err != nil {
+			return err
+		}
+		out.PackageDeliveryCount, out.UnresolvedFeedbackCount, out.ActiveMemberCount = counts.Deliveries, counts.Feedbacks, counts.Members
 		if rows, truncated, err := projectNoteDetailRows(r, projectNoteMemberKind, projectID); err != nil {
 			return err
 		} else {

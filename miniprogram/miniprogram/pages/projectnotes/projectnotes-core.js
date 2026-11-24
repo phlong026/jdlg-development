@@ -9,7 +9,7 @@ const { ANTI_FABRICATION_CLAUSE, noteWritingPrompt } = require('../../utils/writ
 
 const blankProtected = () => ({
   pageView: 'list', navigationTitle: '我的项目', projectSettingsOpen: false, projectManagementOpen: false, projectLoadFailed: false,
-  projectKeyword: '', projectVisibleCount: 0, shareCountLabel: '', pendingFeedbackCount: 0,
+  projectKeyword: '', projectVisibleCount: 0, packageDeliveryCount: null, pendingFeedbackCount: null, activeMemberCount: null,
   customerRef: '', customerName: '', customerPickerOpen: false, projectCustomers: [], customerKeyword: '', customerCursor: '', customerAsOf: '', customerShareCursor: '', customerWindowNext: '', customerLoading: false, customerError: '',
   historyType: 'versions', historyIndex: 0, historyItems: [], historyPage: 0, historyCursors: [''], historyNextCursor: '', historyLoaded: false, historyLoading: false,
   projectEdit: {}, projectStatusLabel: '', notes: [], noteIndex: 0, versionChoices: [], selectedFeedback: null,
@@ -25,6 +25,12 @@ const blankProtected = () => ({
   mediaPermissionDenied: false, aiPanelOpen: false, aiPanelStreaming: false, aiPanelText: '', aiPanelPrompt: '', aiPanelError: '', aiPanelNotice: '',
 });
 const value = event => String(event.detail && event.detail.value || '').trim();
+const projectAggregateCount = count => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : null;
+const projectCountState = result => ({
+  packageDeliveryCount: projectAggregateCount(result && result.package_delivery_count),
+  pendingFeedbackCount: projectAggregateCount(result && result.unresolved_feedback_count),
+  activeMemberCount: projectAggregateCount(result && result.active_member_count),
+});
 const filteredProjectState = (projects, keyword) => {
   const query = String(keyword || '').trim().toLowerCase();
   const rows = (projects || []).map(project => Object.assign({}, project, {
@@ -549,6 +555,7 @@ Page({
   async revalidateProjectAccess() {
     const epoch = this._epoch = (this._epoch || 0) + 1;
     const project = this.data.selectedProject;
+    const projectRequest = this._projectRequest;
     const pending = this.saveAttemptMatches(this._saveAttempt) ? this._saveAttempt : null;
     // 保存回执尚未核对前继续锁住操作；无保存时沿用静默重验，避免闪屏。
     this.setData(this._loaded
@@ -560,7 +567,8 @@ Page({
       const projectID = pending && pending.kind === 'create_project' && pending.result ? pending.result.project_id : project && project.project_id;
       const detail = projectID ? await api.getProjectNoteProject(projectID) : await api.workbenchContext();
       if (!this.current(epoch)) return;
-      this.setData({ loading: false, accessRecheckRequired: false, notice: '' });
+      const counts = project && projectRequest === this._projectRequest && this.data.selectedProject && this.data.selectedProject.project_id === project.project_id ? projectCountState(detail) : {};
+      this.setData(Object.assign({ loading: false, accessRecheckRequired: false, notice: '' }, counts));
       if (pending && this._saveAttempt === pending && this.saveAttemptMatches(pending)) {
         await this.recoverSaveResult(pending, detail);
         if (this.current(epoch) && this._saveAttempt === pending && await this.validateSaveReceipt(pending, detail, epoch)
@@ -1394,13 +1402,12 @@ Page({
         preview_media_id: preview ? mediaID(preview) : '', preview_path: '', preview_loading: false, preview_error: '',
       });
     });
-    const shareCount = shares.length, shareCountLabel = shareCount ? String(shareCount) + (result.truncated && result.truncated.shares ? '+' : '') : '';
     this._targetVersionID = ''; this._selectedProjectID = project.project_id;
     this._loaded = true;
     this.setData({
       pageView, navigationTitle: navigationTitles[pageView] || project.name || '项目详情', projectSettingsOpen: false, projectManagementOpen: false,
       selectedProject: project, projectEdit: projectForm(project), projectStatusLabel: statusLabels[project.status] || '初步方案', notes: noteRows, noteIndex: Math.max(0, noteRows.findIndex(item => item.note_id === noteID)), versionChoices, members, activeMembers: available, confirmerChoices,
-      shareCountLabel, pendingFeedbackCount: (result.feedbacks || []).filter(item => !item.resolved).length,
+      ...projectCountState(result),
       confirmerIndex: foundIndex < 0 ? 0 : foundIndex + 1, confirmerAccount: foundIndex < 0 ? '' : available[foundIndex].actor_id,
       note, noteTitle: note && note.title || '', noteBody: note && note.body || '', bodyReadOnly,
       noteMedia: note ? ((note.media && note.media.length ? note.media.map(assetOf) : (note.media_ids || []).map(id => ({ media_id: id, kind: id === note.cover_media_id ? 'image' : 'private' }))).map(item => Object.assign({}, item, { media_id: mediaID(item) }))) : [],
