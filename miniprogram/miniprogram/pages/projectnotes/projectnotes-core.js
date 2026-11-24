@@ -13,6 +13,7 @@ const blankProtected = () => ({
   projectStatusChoices: [{ key: '', label: '全部状态' }, { key: 'initial', label: '初步方案' }, { key: 'revising', label: '修改中' }, { key: 'confirmed', label: '已确认' }, { key: 'archived', label: '已归档' }], packageDeliveryCount: null, pendingFeedbackCount: null, activeMemberCount: null,
   customerRef: '', customerName: '', customerPickerOpen: false, projectCustomers: [], customerKeyword: '', customerCursor: '', customerAsOf: '', customerShareCursor: '', customerWindowNext: '', customerLoading: false, customerError: '',
   historyType: 'versions', historyIndex: 0, historyItems: [], historyPage: 0, historyCursors: [''], historyNextCursor: '', historyLoaded: false, historyLoading: false,
+  shareManagementMode: false, selectedShareVersion: null, versionShareRows: [], versionSharesCursor: '', versionSharesLoaded: false, versionSharesLoading: false, versionSharesError: '',
   projectEdit: {}, projectStatusLabel: '', notes: [], noteIndex: 0, versionChoices: [], selectedFeedback: null,
   projects: [], owners: [], ownerChoices: [], ownerIndex: 0, ownerID: '', projectName: '', projectCreatePending: false, crmID: '', selectedProject: null,
   members: [], activeMembers: [], joinRequests: [], memberInvitations: [], requestsLoading: false,
@@ -205,6 +206,7 @@ const invitationLabel = item => {
   return `有效至 ${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 };
 const statusLabels = { initial: '初步方案', revising: '修改中', confirmed: '已确认', archived: '已归档' };
+const managedShareStatusLabels = { active: '有效', revoked: '已撤销', expired: '已过期' };
 const satisfactionLabels = { very_satisfied: '非常满意', needs_adjustment: '基本满意，需要调整', unsatisfied: '不太满意' };
 const localTime = raw => {
   const date = new Date(raw || '');
@@ -250,6 +252,8 @@ Page({
         if (this.data.requestsLoading) this._joinRequestsRetry = true; else this.loadJoinRequests();
       }
       if (resumeProjects && this.data.pageView === 'members') return this.loadMembers();
+      if (this.data.pageView === 'shares') return this.loadVersionShares();
+      if (this.data.shareManagementMode && this.data.pageView === 'history' && !this.data.accessRecheckRequired) return this.loadHistory();
     };
     if (this._writingLaunch && this._writingLaunch.token === token) {
       this._writingLaunch = null;
@@ -268,7 +272,12 @@ Page({
     this.closeNoteVideoPreview();
     this._visible = false; this._epoch = (this._epoch || 0) + 1;
     this._memberRequest = (this._memberRequest || 0) + 1;
-    this.setData({ memberLoading: false });
+    this._versionSharesRequest = (this._versionSharesRequest || 0) + 1;
+    this.setData({ memberLoading: false, versionSharesLoading: false });
+    if (this.data.shareManagementMode && this.data.pageView === 'history') {
+      this._historyRequest = (this._historyRequest || 0) + 1;
+      this.setData({ historyLoading: false });
+    }
     // 登录守卫锁定/切后台都走这里：AI 面板属于私密内容，必须立即失效并清空。
     this._aiPanelRequest = (this._aiPanelRequest || 0) + 1;
     this._aiPanelLaunch = null;
@@ -463,6 +472,7 @@ Page({
     this._protectedGeneration = (this._protectedGeneration || 0) + 1;
     this._versionMediaContext = null;
     this._memberRequest = (this._memberRequest || 0) + 1;
+    this._versionSharesRequest = (this._versionSharesRequest || 0) + 1;
     this._saveAttempt = null; this._projectCreationInstance = ''; this._saveConflict = false;
     this._mediaSettings = null;
     this._noteFormBaseline = null; this._projectFormBaseline = null; this._loadedFormState = null; this.resetDraftInstance(); this._noteMediaFailures = null; this._noteMediaPending = null; this._noteMediaUpload = null; this._pendingPickerFeedback = null; this._hydrateResumePending = false; this._projectListGeneration = (this._projectListGeneration || 0) + 1; this._projectListPreviewRequest = (this._projectListPreviewRequest || 0) + 1; this._projectListPreviewContext = null; this._projectListPreviewPromise = null; this._noteRowPreviewRequest = (this._noteRowPreviewRequest || 0) + 1; this._noteRowPreviewContext = null; this._noteRowPreviewPromise = null; this._sendAttempt = null; this._aiPanelRequest = (this._aiPanelRequest || 0) + 1; this._aiPanelLaunch = null; this.abortNoteAI();
@@ -496,6 +506,16 @@ Page({
   async handleBack() {
     if (this.data.noteVideoPreview) { this.closeNoteVideoPreview(); return; }
     if (this.data.busy) return;
+    if (this.data.pageView === 'shares') {
+      this._versionSharesRequest = (this._versionSharesRequest || 0) + 1;
+      this.setData({ pageView: 'history', navigationTitle: '管理已发分享', selectedShareVersion: null, versionShareRows: [], versionSharesCursor: '', versionSharesLoaded: false, versionSharesLoading: false, versionSharesError: '', error: '', notice: '' }, () => this.scrollPage('history'));
+      return;
+    }
+    if (this.data.pageView === 'history' && this.data.shareManagementMode) {
+      this._historyRequest = (this._historyRequest || 0) + 1;
+      this.setData({ shareManagementMode: false, historyLoading: false, error: '', notice: '' });
+      return this.openMembers();
+    }
     if (this.data.pageView === 'list') { wx.navigateBack({ fail: () => wx.switchTab({ url: '/pages/my/my' }) }); return; }
     if (this.data.pageView === 'create') {
       const epoch = this._epoch, view = this.data.pageView;
@@ -578,15 +598,19 @@ Page({
     this.setData({ pageView: 'members', navigationTitle: '项目成员', projectSettingsOpen: false, projectManagementOpen: false }, () => this.scrollPage('members'));
     return Promise.all([this.loadMembers(), this.loadJoinRequests()]);
   },
-  openHistory() { this.setData({ pageView: 'history', navigationTitle: '项目记录', projectSettingsOpen: false, projectManagementOpen: false }, () => this.scrollPage('history')); if (!this.data.historyLoaded) return this.loadHistory(); },
-  openHistorySection(type) {
+  openHistory() { this.setData({ pageView: 'history', navigationTitle: '项目记录', shareManagementMode: false, projectSettingsOpen: false, projectManagementOpen: false }, () => this.scrollPage('history')); if (!this.data.historyLoaded) return this.loadHistory(); },
+  openHistorySection(type, shareManagementMode = false) {
     const index = this.data.historyTypes.findIndex(item => item.key === type);
     if (index < 0 || this.data.busy) return;
     this._historyRequest = (this._historyRequest || 0) + 1;
-    this.setData({ pageView: 'history', navigationTitle: type === 'feedbacks' ? '客户反馈' : '历史版本', projectSettingsOpen: false, projectManagementOpen: false, historyType: type, historyIndex: index, historyItems: [], historyPage: 0, historyCursors: [''], historyNextCursor: '', historyLoaded: false, historyLoading: false }, () => this.scrollPage('history'));
+    this.setData({ pageView: 'history', navigationTitle: shareManagementMode ? '管理已发分享' : type === 'feedbacks' ? '客户反馈' : '历史版本', shareManagementMode, projectSettingsOpen: false, projectManagementOpen: false, historyType: type, historyIndex: index, historyItems: [], historyPage: 0, historyCursors: [''], historyNextCursor: '', historyLoaded: false, historyLoading: false }, () => this.scrollPage('history'));
     return this.loadHistory();
   },
   openVersionHistory() { return this.openHistorySection('versions'); },
+  openProjectShareManagement() {
+    if (!this.data.selectedProject || this.data.accessRecheckRequired) return;
+    return this.openHistorySection('versions', true);
+  },
   openFeedbackHistory() { return this.openHistorySection('feedbacks'); },
   openLatestVersionForExport() {
     const version = this.data.versionChoices[0];
@@ -1596,8 +1620,11 @@ Page({
     if (direction === 'next') { if (!this.data.historyNextCursor) return; page++; cursors[page] = this.data.historyNextCursor; }
     if (direction === 'previous') { if (!page) return; page--; }
     const epoch = this._epoch, type = this.data.historyType, request = this._historyRequest = (this._historyRequest || 0) + 1;
+    const view = this.data.pageView, account = draftAccount(), generation = this._protectedGeneration || 0;
     this.setData({ historyLoading: true, error: '' });
-    const current = () => this.current(epoch) && request === this._historyRequest && this.data.selectedProject && this.data.selectedProject.project_id === project.project_id;
+    const current = () => this.current(epoch) && request === this._historyRequest && this.data.pageView === view
+      && account === draftAccount() && generation === (this._protectedGeneration || 0)
+      && this.data.selectedProject && this.data.selectedProject.project_id === project.project_id;
     try {
       const result = await api.getProjectNoteHistory(project.project_id, type, { limit: 30, cursor: cursors[page] || '' });
       if (!current()) return;
@@ -1608,11 +1635,17 @@ Page({
         displayTime: localTime(item.frozen_at || item.resolved_at || item.confirmed_at || item.updated_at || item.created_at),
       }));
       this.setData({ historyItems: items, historyPage: page, historyCursors: cursors, historyNextCursor: result.next_cursor || '', historyLoaded: true, historyLoading: false });
-    } catch (error) { if (current()) this.setData({ historyLoading: false, error: error.message || '历史记录加载失败，可重试' }); }
+    } catch (error) {
+      if (!current()) return;
+      if (this.data.shareManagementMode && this.handleShareManagementAccessFailure(error)) return;
+      this.setData({ historyLoading: false, error: error.message || '历史记录加载失败，可重试' });
+    }
   },
   async openHistoryItem(event) {
     const item = this.data.historyItems[Number(event.currentTarget.dataset.index)];
-    if (!item || this.data.busy || !await this.confirmDiscardChanges()) return;
+    if (!item || this.data.busy) return;
+    if (this.data.shareManagementMode && this.data.historyType === 'versions') return this.openVersionShares(item);
+    if (!await this.confirmDiscardChanges()) return;
     this._targetFeedbackID = this.data.historyType === 'feedbacks' ? item.feedback_id : '';
     if (this.data.historyType === 'notes') { this._selectedNoteID = item.note_id; this._newNote = false; this._selectedVersionID = ''; this._targetVersionID = ''; this._nextPageView = 'editor'; }
     else if (item.version_id) { this._selectedVersionID = item.version_id; this._nextPageView = 'version'; }
@@ -1840,6 +1873,11 @@ Page({
     } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '批准失败' }); }
   },
   async revokeProjectNoteMember(event) { return this.memberMutation(event && event.currentTarget.dataset.account); },
+  confirmMemberRemoval(member) {
+    const content = '将移除“' + String(member.display_name || '项目成员') + '”的项目成员资格。已发出的独立分享链接仍可使用，需在对应固定版本撤销。'
+      + (this.hasUnsavedChanges() ? '\n当前未保存的修改将一并丢弃。' : '');
+    return new Promise(resolve => wx.showModal({ title: '移除项目成员？', content, confirmText: '移除成员', confirmColor: '#a33b31', success: result => resolve(result.confirm === true), fail: () => resolve(false) }));
+  },
   async setProjectNoteConfirmer(event) { return this.memberMutation(event && event.currentTarget.dataset.account, 'confirmer'); },
   async memberMutation(supplied, action = 'remove') {
     const project = this.data.selectedProject, account = Number(supplied);
@@ -1850,7 +1888,8 @@ Page({
     const current = () => this.current(epoch) && owner === draftAccount() && generation === (this._protectedGeneration || 0)
       && projectRequest === (this._projectRequest || 0) && this.data.pageView === view
       && this.data.selectedProject && this.data.selectedProject.project_id === project.project_id;
-    if (!await this.confirmDiscardChanges() || !current() || this.data.busy) return;
+    const confirmed = action === 'remove' ? await this.confirmMemberRemoval(member) : await this.confirmDiscardChanges();
+    if (!confirmed || !current() || this.data.busy) return;
     this._memberRequest = (this._memberRequest || 0) + 1;
     this.setData({ busy: true, memberLoading: false, error: '', notice: '' });
     try {
@@ -1858,7 +1897,7 @@ Page({
       else await api.revokeProjectNoteMember(project.project_id, account);
       if (!current()) return;
       this.setData({ busy: false });
-      await this.refreshProject(action === 'confirmer' ? '指定成员已设为方案确认人。' : '访问权限已移除。');
+      await this.refreshProject(action === 'confirmer' ? '指定成员已设为方案确认人。' : '项目成员资格已移除；已发出的独立分享链接仍需在对应固定版本撤销。');
     } catch (error) { if (current()) this.setData({ busy: false, error: error.message || '成员设置失败' }); }
   },
 
@@ -2635,6 +2674,84 @@ Page({
         if (typeof wx.navigateTo === 'function') wx.navigateTo({ url: '/pages/projectnoteview/projectnoteview?pns=' + encodeURIComponent(share.share_token), fail: () => {} });
       });
     } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '分享创建失败，可直接重试本次请求。' }); }
+  },
+  openVersionShares(version) {
+    if (!version || !version.version_id || !this.data.selectedProject || this.data.busy || this.data.accessRecheckRequired) return;
+    this._historyRequest = (this._historyRequest || 0) + 1;
+    this.setData({ pageView: 'shares', navigationTitle: '管理已发分享', shareManagementMode: true, historyLoading: false,
+      selectedShareVersion: { version_id: version.version_id, title: version.title || '固定版本', revision: version.revision || 0 },
+      versionShareRows: [], versionSharesCursor: '', versionSharesLoaded: false, versionSharesLoading: false, versionSharesError: '', error: '', notice: '',
+    }, () => this.scrollPage('shares'));
+    return this.loadVersionShares();
+  },
+  loadMoreVersionShares() { return this.loadVersionShares(true); },
+  retryVersionShares() { return this.loadVersionShares(!!this.data.versionSharesCursor); },
+  handleShareManagementAccessFailure(error) {
+    const status = Number(error && error.statusCode);
+    if (![401, 403, 404].includes(status)) return false;
+    this._loaded = false; this.clearProtected();
+    this.setData({ loginRequired: status === 401, projectLoadFailed: status !== 401, error: status === 401 ? '' : '项目分享管理权限已变更，请重新加载。' });
+    return true;
+  },
+  async loadVersionShares(append = false) {
+    const project = this.data.selectedProject, version = this.data.selectedShareVersion;
+    if (!project || !version || this.data.pageView !== 'shares' || this.data.busy || this.data.accessRecheckRequired
+      || append && (this.data.versionSharesLoading || !this.data.versionSharesCursor)) return;
+    const epoch = this._epoch, account = draftAccount(), generation = this._protectedGeneration || 0, projectRequest = this._projectRequest || 0;
+    const request = this._versionSharesRequest = (this._versionSharesRequest || 0) + 1, cursor = append ? this.data.versionSharesCursor : '';
+    const current = () => this.current(epoch) && account === draftAccount() && generation === (this._protectedGeneration || 0)
+      && projectRequest === (this._projectRequest || 0) && request === this._versionSharesRequest && this.data.pageView === 'shares'
+      && this.data.selectedProject && this.data.selectedProject.project_id === project.project_id
+      && this.data.selectedShareVersion && this.data.selectedShareVersion.version_id === version.version_id;
+    this.setData(Object.assign({ versionSharesLoading: true, versionSharesError: '' }, append ? {} : { versionShareRows: [], versionSharesCursor: '', versionSharesLoaded: false }));
+    try {
+      const page = await api.listProjectNoteVersionShares(project.project_id, version.version_id, { limit: 30, cursor });
+      if (!current()) return;
+      if (!Array.isArray(page.items) || page.items.some(item => !item.share_id || item.project_id !== project.project_id
+        || item.version_id !== version.version_id || !managedShareStatusLabels[item.status])) throw new Error('分享记录不匹配，请重试。');
+      const rows = append ? this.data.versionShareRows.slice() : [], seen = new Set(rows.map(item => item.share_id));
+      for (const item of page.items) {
+        if (seen.has(item.share_id)) continue;
+        seen.add(item.share_id);
+        // 管理记录仅保留可展示的元数据；不从记录伪造或恢复原始链接。
+        rows.push({ share_id: item.share_id, project_id: item.project_id, version_id: item.version_id,
+          status: item.status, statusLabel: managedShareStatusLabels[item.status], createdLabel: localTime(item.created_at), expiresLabel: localTime(item.expires_at) });
+      }
+      this.setData({ versionShareRows: rows, versionSharesCursor: String(page.next_cursor || ''), versionSharesLoaded: true, versionSharesLoading: false });
+    } catch (error) {
+      if (!current()) return;
+      if (!this.handleShareManagementAccessFailure(error)) this.setData({ versionSharesLoading: false, versionSharesError: error.message || '分享记录加载失败，请重试。' });
+    } finally {
+      if (request === this._versionSharesRequest && this.data.versionSharesLoading) this.setData({ versionSharesLoading: false });
+    }
+  },
+  async revokeManagedShare(event) {
+    const shareID = String(event && event.currentTarget && event.currentTarget.dataset.id || '');
+    const share = this.data.versionShareRows.find(item => item.share_id === shareID), project = this.data.selectedProject, version = this.data.selectedShareVersion;
+    if (!share || share.status !== 'active' || !project || !version || this.data.pageView !== 'shares' || this.data.busy || this.data.accessRecheckRequired) return;
+    const epoch = this._epoch, account = draftAccount(), generation = this._protectedGeneration || 0, projectRequest = this._projectRequest || 0;
+    const current = () => this.current(epoch) && account === draftAccount() && generation === (this._protectedGeneration || 0)
+      && projectRequest === (this._projectRequest || 0) && this.data.pageView === 'shares'
+      && this.data.selectedProject && this.data.selectedProject.project_id === project.project_id
+      && this.data.selectedShareVersion && this.data.selectedShareVersion.version_id === version.version_id;
+    const confirmed = await new Promise(resolve => wx.showModal({ title: '撤销此分享链接？',
+      content: '撤销后，所有持有该链接的人都无法再通过它查看此固定版本。其他分享链接不受影响。',
+      confirmText: '撤销链接', confirmColor: '#a33b31', success: result => resolve(result.confirm === true), fail: () => resolve(false) }));
+    if (!confirmed || !current() || this.data.busy || !this.data.versionShareRows.some(item => item.share_id === shareID && item.status === 'active')) return;
+    this._versionSharesRequest = (this._versionSharesRequest || 0) + 1;
+    this.setData({ busy: true, versionSharesLoading: false, versionSharesError: '', error: '', notice: '' });
+    try {
+      await api.revokeProjectNoteShare(shareID);
+      if (!current()) return;
+      forgetShareToken(shareID);
+      if (this._issuedShare && this._issuedShare.share_id === shareID) this._issuedShare = null;
+      if (this.data.activeShare && this.data.activeShare.share_id === shareID) { this._shareAttempt = null; this.setData({ activeShare: null }); }
+      this.setData({ busy: false, versionShareRows: this.data.versionShareRows.map(item => item.share_id === shareID
+        ? Object.assign({}, item, { status: 'revoked', statusLabel: managedShareStatusLabels.revoked }) : item), notice: '该分享链接已撤销，其他分享链接不受影响。' });
+    } catch (error) {
+      if (!current()) return;
+      if (!this.handleShareManagementAccessFailure(error)) this.setData({ busy: false, versionSharesError: error.message || '分享撤销失败，请重试。' });
+    }
   },
   async revokeProjectNoteShare() {
     const share = this.data.activeShare; if (!share || this.data.busy) return;

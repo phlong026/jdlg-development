@@ -166,6 +166,7 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 	registerProjectNoteExportHandlers(root, manage, svc, deps)
 	registerProjectNoteLifecycleHandlers(manage, svc)
 	registerProjectNoteHistoryHandlers(root, manage, svc, deps)
+	registerProjectNoteShareHistoryHandlers(manage, svc)
 	registerProjectNoteMemberHandlers(manage, svc, deps)
 	registerProjectInvitationHandlers(root, manage, svc, deps)
 	manage.GET("/projects", func(c *gin.Context) {

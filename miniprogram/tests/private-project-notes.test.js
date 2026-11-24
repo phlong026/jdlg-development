@@ -60,7 +60,7 @@ function memberManagementPage(api = {}, wxOverrides = {}) {
     listProjectJoinRequests: async () => ({ items: [] }),
     listProjectInvitations: async () => ({ items: [] }),
     listProjectNoteMembers: async () => ({ items: [] }),
-  }, api), wxOverrides);
+  }, api), Object.assign({ showModal: options => options.success({ confirm: true }) }, wxOverrides));
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page._loaded = true;
   page._selectedProjectID = 'project-one';
   page.setData({ loading: false, pageView: 'detail', selectedProject: { project_id: 'project-one', name: '张宅' }, activeMembers: [] });
@@ -274,6 +274,180 @@ test('member mutation ignores confirmation after same-project reload or leaving 
     assert.equal(mutations, 0);
     assert.equal(page.data.busy, false);
   }
+});
+
+const managedShare = (id, versionID = 'old-version', status = 'active') => ({
+  share_id: id, project_id: 'project-one', version_id: versionID, status, revoked: status === 'revoked',
+  created_at: '2026-11-20T08:00:00Z', expires_at: '2099-11-20T08:00:00Z',
+});
+
+function shareManagementPage(api = {}, wxOverrides = {}) {
+  return memberManagementPage(Object.assign({
+    getProjectNoteHistory: async () => ({ items: [{ version_id: 'old-version', title: '旧固定版本', revision: 1 }] }),
+    listProjectNoteVersionShares: async () => ({ items: [] }),
+  }, api), wxOverrides);
+}
+
+test('member removal explicitly confirms independent shares and only removes membership', async () => {
+  const calls = [], prompts = [];
+  const page = memberManagementPage({
+    revokeProjectNoteMember: async (project, account) => { calls.push(['member', project, account]); },
+    revokeProjectNoteShare: async shareID => { calls.push(['share', shareID]); },
+    getProjectNoteProject: async () => ({ project: { project_id: 'project-one' } }),
+  }, { showModal: options => { prompts.push(options); options.success({ confirm: true }); } });
+  page.setData({ pageView: 'members', memberRows: [{ actor_id: 101, active: true, display_name: '张女士' }] });
+  await page.revokeProjectNoteMember({ type: 'tap', currentTarget: { dataset: { account: 101 } } });
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0].content, /独立分享链接/);
+  assert.match(prompts[0].content, /对应固定版本撤销/);
+  assert.deepEqual(calls, [['member', 'project-one', 101]]);
+  assert.match(page.data.notice, /项目成员资格已移除/);
+  assert.match(page.data.notice, /独立分享链接仍需在对应固定版本撤销/);
+  assert.doesNotMatch(page.data.notice, /访问权限已移除/);
+});
+
+test('cancelling member removal preserves membership and unsaved input', async () => {
+  let calls = 0, prompt;
+  const page = memberManagementPage({ revokeProjectNoteMember: async () => { calls += 1; } }, { showModal: options => { prompt = options; options.success({ confirm: false }); } });
+  page.rememberLoadedForms();
+  page.setData({ pageView: 'members', noteBody: '尚未保存', memberRows: [{ actor_id: 101, active: true }] });
+  await page.revokeProjectNoteMember({ currentTarget: { dataset: { account: 101 } } });
+  assert.match(prompt.content, /未保存/);
+  assert.match(prompt.content, /独立分享链接/);
+  assert.equal(calls, 0);
+  assert.equal(page.data.memberRows.length, 1);
+  assert.equal(page.data.noteBody, '尚未保存');
+});
+
+test('share management API keeps JS and TS on the project and exact version pagination contract', async () => {
+  for (const extension of ['js', 'ts']) {
+    const { api, calls } = loadAPI({}, extension);
+    await api.listProjectNoteVersionShares('project/one', 'version/old', { limit: 30, cursor: 'more+links' });
+    const options = calls[0].options, parsed = new URL(options.url);
+    assert.equal(parsed.pathname, '/api/v1/miniprogram/project-notes/projects/project%2Fone/versions/version%2Fold/shares');
+    assert.equal(parsed.searchParams.get('cursor'), 'more+links');
+    assert.equal(options.header.signedPath, parsed.pathname + parsed.search);
+    assert.equal(options.method, 'GET');
+  }
+});
+
+test('member share-management entry reaches an older paginated version without relying on detail shares', async () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  const members = template.split("pageView === 'members' && selectedProject")[1].split("pageView === 'history'")[0];
+  const entry = members.match(/bindtap="(openProjectShareManagement)"[^>]*>管理已发分享</);
+  assert.ok(entry);
+  const calls = [];
+  const page = shareManagementPage({
+    getProjectNoteHistory: async (project, type, query) => query.cursor
+      ? { items: [{ version_id: 'old-version', title: '早期固定版本', revision: 1 }] }
+      : { items: [{ version_id: 'new-version', title: '最近版本', revision: 55 }], next_cursor: 'older-versions' },
+    listProjectNoteVersionShares: async (project, version, query) => { calls.push([project, version, query.cursor]); return { items: [managedShare('old-link')] }; },
+    getProjectNoteVersion: async () => { throw new Error('share management does not need version body'); },
+  });
+  await page[entry[1]]();
+  assert.equal(page.data.pageView, 'history');
+  assert.equal(page.data.shareManagementMode, true);
+  await page.loadHistory({ currentTarget: { dataset: { direction: 'next' } } });
+  await page.openHistoryItem({ currentTarget: { dataset: { index: 0 } } });
+  assert.deepEqual(calls, [['project-one', 'old-version', '']]);
+  assert.equal(page.data.pageView, 'shares');
+  assert.equal(page.data.selectedShareVersion.version_id, 'old-version');
+  assert.equal(page.data.versionShareRows[0].share_id, 'old-link');
+  await page.handleBack();
+  assert.equal(page.data.pageView, 'history');
+  assert.equal(page.data.historyPage, 1);
+});
+
+test('version share management loads more than fifty links and distinguishes every status without tokens', async () => {
+  const page = shareManagementPage({ listProjectNoteVersionShares: async (project, version, query) => query.cursor
+    ? { items: Array.from({ length: 25 }, (_, i) => managedShare(`old-${i}`, version, i === 0 ? 'expired' : 'active')) }
+    : { items: Array.from({ length: 30 }, (_, i) => Object.assign(managedShare(`new-${i}`, version, i === 0 ? 'revoked' : 'active'), { share_token: 'must-not-display', token_hash: 'private-hash' })), next_cursor: 'older-links' } });
+  await page.openVersionShares({ version_id: 'old-version', title: '历史方案' });
+  await page.loadMoreVersionShares();
+  assert.equal(page.data.versionShareRows.length, 55);
+  assert.equal(page.data.versionShareRows[0].statusLabel, '已撤销');
+  assert.equal(page.data.versionShareRows[30].statusLabel, '已过期');
+  assert.equal(page.data.versionShareRows[31].statusLabel, '有效');
+  assert.doesNotMatch(JSON.stringify(page.data.versionShareRows), /must-not-display|private-hash|share_token|token_hash/);
+  assert.equal(page.data.versionSharesCursor, '');
+});
+
+test('revoking one managed share uses its real id and leaves independent links untouched', async () => {
+  const revoked = [];
+  const page = shareManagementPage({
+    listProjectNoteVersionShares: async () => ({ items: [managedShare('first-link'), managedShare('second-link'), managedShare('expired-link', 'old-version', 'expired')] }),
+    revokeProjectNoteShare: async shareID => { revoked.push(shareID); },
+  });
+  page._issuedShare = { share_id: 'second-link', share_token: 'retained-token' };
+  await page.openVersionShares({ version_id: 'old-version' });
+  for (const id of ['unknown-link', 'expired-link']) await page.revokeManagedShare({ currentTarget: { dataset: { id } } });
+  await page.revokeManagedShare({ type: 'tap', currentTarget: { dataset: { id: 'first-link' } } });
+  assert.deepEqual(revoked, ['first-link']);
+  assert.equal(page.data.versionShareRows[0].status, 'revoked');
+  assert.equal(page.data.versionShareRows[1].status, 'active');
+  assert.equal(page._issuedShare.share_token, 'retained-token');
+  assert.match(page.data.notice, /其他分享链接不受影响/);
+});
+
+test('version share management clears private state when authority is revoked', async () => {
+  const page = shareManagementPage({ listProjectNoteVersionShares: async () => { throw Object.assign(new Error('权限已撤销'), { statusCode: 403 }); } });
+  page.setData({ versionShareRows: [managedShare('private-link')] });
+  await page.openVersionShares({ version_id: 'old-version', title: '私密标题' });
+  assert.equal(page.data.selectedProject, null);
+  assert.equal(page.data.selectedShareVersion, null);
+  assert.equal(page.data.versionShareRows.length, 0);
+  assert.equal(page.data.projectLoadFailed, true);
+});
+
+test('switching share versions rejects a late list response and keeps the new request locked', async () => {
+  let first, second;
+  const page = shareManagementPage({ listProjectNoteVersionShares: (project, version) => new Promise(resolve => {
+    if (version === 'version-a') first = resolve; else second = resolve;
+  }) });
+  const old = page.openVersionShares({ version_id: 'version-a' });
+  const current = page.openVersionShares({ version_id: 'version-b' });
+  first({ items: [managedShare('link-a', 'version-a')] }); await old;
+  assert.equal(page.data.versionShareRows.length, 0);
+  assert.equal(page.data.versionSharesLoading, true);
+  second({ items: [managedShare('link-b', 'version-b')] }); await current;
+  assert.equal(page.data.versionShareRows[0].share_id, 'link-b');
+});
+
+test('late managed-share revoke response cannot clear another version or its busy state', async () => {
+  let finish;
+  const page = shareManagementPage({
+    listProjectNoteVersionShares: async () => ({ items: [managedShare('link-a', 'version-a')] }),
+    revokeProjectNoteShare: () => new Promise(resolve => { finish = resolve; }),
+  });
+  await page.openVersionShares({ version_id: 'version-a' });
+  const pending = page.revokeManagedShare({ currentTarget: { dataset: { id: 'link-a' } } });
+  await new Promise(resolve => setImmediate(resolve));
+  page.setData({ selectedShareVersion: { version_id: 'version-b' }, versionShareRows: [managedShare('link-b', 'version-b')], busy: true, notice: '' });
+  finish({}); await pending;
+  assert.equal(page.data.versionShareRows[0].share_id, 'link-b');
+  assert.equal(page.data.busy, true);
+  assert.equal(page.data.notice, '');
+});
+
+test('opening managed shares during version pagination leaves the history page retryable on return', async () => {
+  let finishNext, nextReads = 0;
+  const page = shareManagementPage({ getProjectNoteHistory: async (project, type, query) => {
+    if (!query.cursor) return { items: [{ version_id: 'old-version', title: '原页版本' }], next_cursor: 'next-versions' };
+    if (++nextReads === 1) return new Promise(resolve => { finishNext = resolve; });
+    return { items: [{ version_id: 'older-version', title: '下一页版本' }] };
+  } });
+  await page.openProjectShareManagement();
+  const next = page.loadHistory({ type: 'tap', currentTarget: { dataset: { direction: 'next' } } });
+  assert.equal(page.data.historyLoading, true);
+  await page.openHistoryItem({ type: 'tap', currentTarget: { dataset: { index: 0 } } });
+  finishNext({ items: [{ version_id: 'stale-page-version' }] }); await next;
+  await page.handleBack();
+  assert.equal(page.data.pageView, 'history');
+  assert.equal(page.data.historyLoading, false);
+  assert.equal(page.data.historyItems[0].version_id, 'old-version');
+  await page.loadHistory({ type: 'tap', currentTarget: { dataset: { direction: 'next' } } });
+  assert.equal(page.data.historyPage, 1);
+  assert.equal(page.data.historyItems[0].version_id, 'older-version');
 });
 
 function authorizedSharedReader(api, wxOverrides = {}) {
