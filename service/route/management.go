@@ -252,6 +252,14 @@ func RegisterManagementRoutes(r *gin.RouterGroup, authProcessor *processor.AuthP
 					filters.StonesMax = &n
 				}
 			}
+			filters.WorkbenchOrganizationID = int64(parsePositiveQueryInt(c.Query("organization_id")))
+			filters.WorkbenchStatus = strings.TrimSpace(c.Query("workbench_status"))
+			switch filters.WorkbenchStatus {
+			case "", "all", "active", "unauthorized", "not_started", "expired", "organization_disabled", "member_disabled", "account_banned":
+			default:
+				workbenchAPIError(c, 400, "无效的工作台授权状态")
+				return
+			}
 			filters.RiskOnly = c.Query("risk") == "1"
 			filters.Member = strings.TrimSpace(c.Query("member"))
 			filters.SortBy = strings.TrimSpace(c.Query("sort_by"))
@@ -272,6 +280,16 @@ func RegisterManagementRoutes(r *gin.RouterGroup, authProcessor *processor.AuthP
 					"code": 500,
 					"msg":  "获取用户总数失败: " + err.Error(),
 				})
+				return
+			}
+
+			userIDs := make([]int64, 0, len(users))
+			for _, user := range users {
+				userIDs = append(userIDs, user.ID)
+			}
+			authorizations, err := model.WorkbenchAuthorizationsForUsers(c.Request.Context(), userDBModel.DB, userIDs)
+			if err != nil {
+				workbenchAPIError(c, 503, "工作台授权状态暂不可用")
 				return
 			}
 
@@ -300,6 +318,7 @@ func RegisterManagementRoutes(r *gin.RouterGroup, authProcessor *processor.AuthP
 				}
 				userList = append(userList, gin.H{
 					"id":                            u.ID,
+					"workbench_authorization":       authorizations[u.ID],
 					"username":                      u.Username,
 					"user_type":                     u.UserType,
 					"stones":                        stones,

@@ -29,17 +29,19 @@ type UserModel struct {
 }
 
 type ManagementUserListFilters struct {
-	Keyword                string
-	EnterpriseWechatStatus string
-	IdentityType           string // 精确匹配身份类型（乡墅业主/设计师/施工队/建材商/机构用户）
-	Status                 string // active=仅正常, banned=仅封禁, 空=全部
-	CreatedWithinDays      int    // >0 时按注册时间过滤
-	StonesMin              *int64
-	StonesMax              *int64
-	RiskOnly               bool   // 仅看结构化风险信号（近7天换绑设备/同设备多账号），与统计卡口径一致
-	Member                 string // active=会员生效中, none=无会员, 空=全部
-	SortBy                 string // stones | created_at，空=id DESC（默认）
-	SortDesc               bool
+	WorkbenchOrganizationID int64
+	WorkbenchStatus         string
+	Keyword                 string
+	EnterpriseWechatStatus  string
+	IdentityType            string // 精确匹配身份类型（乡墅业主/设计师/施工队/建材商/机构用户）
+	Status                  string // active=仅正常, banned=仅封禁, 空=全部
+	CreatedWithinDays       int    // >0 时按注册时间过滤
+	StonesMin               *int64
+	StonesMax               *int64
+	RiskOnly                bool   // 仅看结构化风险信号（近7天换绑设备/同设备多账号），与统计卡口径一致
+	Member                  string // active=会员生效中, none=无会员, 空=全部
+	SortBy                  string // stones | created_at，空=id DESC（默认）
+	SortDesc                bool
 }
 
 type ManagementUserListItem struct {
@@ -121,6 +123,26 @@ func buildManagementUserListWhere(filters ManagementUserListFilters) (string, []
 		whereParts = append(whereParts, "um.status = 'active' AND um.expired_at > NOW()")
 	case "none":
 		whereParts = append(whereParts, "um.user_id IS NULL")
+	}
+
+	if filters.WorkbenchOrganizationID > 0 {
+		whereParts = append(whereParts, "wm.organization_id = ?")
+		args = append(args, filters.WorkbenchOrganizationID)
+	}
+	if status := strings.TrimSpace(filters.WorkbenchStatus); status != "" && status != "all" {
+		// Same precedence as ResolveWorkbenchAuthorization, including disabled
+		// historical records. Both list and count use the same current-membership join.
+		whereParts = append(whereParts, `(CASE
+          WHEN COALESCE(u.merge_status,'normal')='merged_source' THEN 'unauthorized'
+          WHEN COALESCE(u.status,'active')<>'active' THEN 'account_banned'
+          WHEN wm.id IS NULL OR o.id IS NULL THEN 'unauthorized'
+          WHEN wm.enabled=FALSE THEN 'member_disabled'
+          WHEN o.enabled=FALSE THEN 'organization_disabled'
+          WHEN o.starts_at_ms>? THEN 'not_started'
+          WHEN o.expires_at_ms<=? THEN 'expired'
+          ELSE 'active' END) = ?`)
+		now := time.Now().UnixMilli()
+		args = append(args, now, now, status)
 	}
 
 	return " WHERE " + strings.Join(whereParts, " AND "), args
@@ -592,7 +614,7 @@ func (m *UserModel) ListManagementUsers(filters ManagementUserListFilters, limit
 	                  COALESCE(um.status, ''), um.expired_at, COALESCE(um.plan_title, '')
 	          FROM users u
 	          LEFT JOIN user_profiles p ON p.user_id = u.id
-	          LEFT JOIN user_memberships um ON um.user_id = u.id` + whereSQL + buildManagementUserListOrder(filters) + `
+	          LEFT JOIN user_memberships um ON um.user_id = u.id` + workbenchAuthorizationJoins + whereSQL + buildManagementUserListOrder(filters) + `
 	          LIMIT ? OFFSET ?`
 
 	queryArgs := append(args, limit, offset)
@@ -650,7 +672,8 @@ func (m *UserModel) CountManagementUsers(filters ManagementUserListFilters) (int
 	whereSQL, args := buildManagementUserListWhere(filters)
 	query := `SELECT COUNT(*)
 	          FROM users u
-	          LEFT JOIN user_profiles p ON p.user_id = u.id` + whereSQL
+	          LEFT JOIN user_profiles p ON p.user_id = u.id
+              LEFT JOIN user_memberships um ON um.user_id = u.id` + workbenchAuthorizationJoins + whereSQL
 
 	var count int64
 	if err := m.DB.QueryRow(query, args...).Scan(&count); err != nil {

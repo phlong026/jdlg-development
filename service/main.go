@@ -120,6 +120,11 @@ func main() {
 		log.Fatalf("初始化用户表失败: %v", err)
 	}
 
+	// 工作台机构授权独立于认证与微信登录；空表不会自动放行历史用户。
+	if err := model.NewWorkbenchOrganizationModel(db).InitTable(); err != nil {
+		log.Fatalf("初始化机构工作台授权失败: %v", err)
+	}
+
 	// 5.1. 创建默认管理员账号
 	if err := createDefaultAdmin(userDBModel); err != nil {
 		log.Printf("创建默认管理员警告: %v", err)

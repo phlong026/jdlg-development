@@ -30,7 +30,14 @@ func (myScopeDriver) Open(string) (driver.Conn, error)  { return myScopeConn{}, 
 func (myScopeConn) Prepare(string) (driver.Stmt, error) { return nil, driver.ErrSkip }
 func (myScopeConn) Close() error                        { return nil }
 func (myScopeConn) Begin() (driver.Tx, error)           { return nil, driver.ErrSkip }
+
+// Actor 22 has an institution license but explicit view denials for both its
+// personal owner and company owner. A manage flag cannot override those denials.
 func (myScopeConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if strings.Contains(query, "workbench_organization_members") {
+		return workbenchAuthorizationFixtureRows("miniprogram", "active", true), nil
+	}
+
 	for _, predicate := range []string{"t.can_view=TRUE", "u.user_type='miniprogram'", "COALESCE(u.status,'active')='active'"} {
 		if !strings.Contains(query, predicate) {
 			return nil, errors.New("missing predicate: " + predicate)
@@ -131,7 +138,7 @@ func TestMySharesRejectMetricVersionBeforeServiceRead(t *testing.T) {
 	}
 }
 
-func TestMySharesScopeRequiresExplicitViewGrant(t *testing.T) {
+func TestMySharesScopePreservesExplicitOwnerViewDenials(t *testing.T) {
 	db, err := sql.Open("tracking-my-scope", "")
 	if err != nil {
 		t.Fatal(err)
@@ -142,11 +149,11 @@ func TestMySharesScopeRequiresExplicitViewGrant(t *testing.T) {
 		t.Fatalf("view grant = %+v err=%v", allowed, err)
 	}
 	if _, err = loadMiniTrackingMyScope(context.Background(), db, "tenant", 22); err == nil {
-		t.Fatal("manage-only account received visitor access")
+		t.Fatal("explicit owner view denials were bypassed")
 	} else {
 		var denied *tracking.Error
 		if !errors.As(err, &denied) || denied.Status != http.StatusForbidden {
-			t.Fatalf("manage-only error = %v, want 403", err)
+			t.Fatalf("owner-denied error = %v, want 403", err)
 		}
 	}
 	router := gin.New()
@@ -157,7 +164,7 @@ func TestMySharesScopeRequiresExplicitViewGrant(t *testing.T) {
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/my-shares", nil))
 	if response.Code != http.StatusForbidden {
-		t.Fatalf("manage-only route status = %d body=%s", response.Code, response.Body.String())
+		t.Fatalf("owner-denied route status = %d body=%s", response.Code, response.Body.String())
 	}
 }
 
