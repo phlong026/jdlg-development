@@ -218,10 +218,11 @@ test('pagination reuses a pending cover download and late covers cannot cross ac
   assert.equal(page.data.items[0].cover_path, '');
 });
 
-test('link import is an explicit view and paste reuses the existing submission form', () => {
+test('link import is an explicit view and paste reuses the existing submission form', async () => {
   const { page, navigations } = runtime();
   page.onLoad({ view: 'import' });
   assert.equal(page.data.view, 'import');
+  page.onShow(); await tick(); await tick();
   page.pasteImportLink();
   assert.equal(page.data.importURL, 'https://mp.weixin.qq.com/s/original');
   page.openImportView();
