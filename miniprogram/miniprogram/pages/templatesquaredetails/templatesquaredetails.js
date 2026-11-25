@@ -11,9 +11,9 @@ const favoriteApi_1 = require("../../utils/favoriteApi");
 const API_BASE_URL = 'https://api.jiadilingguang.com'; // 根据实际情况修改
 const LOCAL_ENTERPRISE_WECHAT_QRCODE = (0, asset_1.resolveAssetPath)('/assets/企业微信二维码.png');
 const PAGE_BACKGROUND_TOP = '#e6daca';
-const PAGE_BACKGROUND_BOTTOM = '#ece4d9';
+const PAGE_BACKGROUND_BOTTOM = '#fff8ef';
 const TEMPLATE_DETAIL_CACHE_TTL = 3 * 60 * 1000;
-const DEFAULT_HERO_HEIGHT_PX = 420;
+const DEFAULT_HERO_HEIGHT_PX = 351;
 function buildPublicTemplateDetailCacheKey(templateId) {
     return `template-detail:public:${Number(templateId || 0)}`;
 }
@@ -1174,7 +1174,8 @@ Page({
             const menuRect = wx.getMenuButtonBoundingClientRect();
             const systemInfo = (wx.getWindowInfo ? Object.assign({}, wx.getDeviceInfo && wx.getDeviceInfo(), wx.getWindowInfo(), wx.getAppBaseInfo && wx.getAppBaseInfo()) : wx.getSystemInfoSync());
             const safeTop = Number(systemInfo.statusBarHeight || ((_a = systemInfo.safeArea) === null || _a === void 0 ? void 0 : _a.top) || 20);
-            const heroHeight = Math.round((systemInfo.windowWidth || 375) * 0.72);
+            // Square gallery inside the existing 24rpx side gutters; keep it stable when swiping.
+            const heroHeight = Math.round((systemInfo.windowWidth || 375) * 702 / 750);
             this.setData({
                 navTop: Math.max(safeTop + 4, Number((menuRect === null || menuRect === void 0 ? void 0 : menuRect.top) || safeTop + 8) - 2),
                 navBarHeight: Math.max(64, Number((menuRect === null || menuRect === void 0 ? void 0 : menuRect.height) || 32) + 18),

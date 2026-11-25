@@ -1,11 +1,12 @@
 {
   "usingComponents": {
     "navigation-bar": "/components/navigation-bar/navigation-bar",
-    "login-guard": "/components/login-guard/login-guard"
+    "login-guard": "/components/login-guard/login-guard",
+    "mini-icon": "/components/mini-icon/mini-icon"
   },
   "enablePullDownRefresh": false,
   "navigationStyle": "custom",
-  "backgroundColor": "#ece4d9",
+  "backgroundColor": "#fff8ef",
   "backgroundColorTop": "#e6daca",
-  "backgroundColorBottom": "#ece4d9"
+  "backgroundColorBottom": "#fff8ef"
 }
