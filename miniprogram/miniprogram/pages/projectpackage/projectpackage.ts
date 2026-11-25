@@ -46,8 +46,15 @@ Page({
     this.setData({ projectName: '', project: null, notes: [], versions: [], members: [], selectedNoteIDs: selections.noteIDs, selectedVersionIDs: selections.versionIDs, selectedRecipientIDs: selections.recipientIDs, draft: null, preview: null, delivery: null, sharePath: '', historyDeliveries: [], historyReceipts: [], historyTruncated: false, step: 'select', notice: '', error: '', loading: true, busy: false });
   },
   current(epoch) { return this._visible && epoch === this._epoch && this._accountToken === String(wx.getStorageSync('token') || ''); },
+  retryProject() {
+    if (this.data.loading || this.data.busy || !this._visible) return;
+    const token = String(wx.getStorageSync('token') || '');
+    if (!token || token !== this._accountToken) return this.onShow();
+    return this.loadProject(this.selectionSnapshot(), false);
+  },
   async loadProject(selections, quiet) {
     if (!this._projectID) { this.setData({ loading: false, error: '项目不存在。' }); return; }
+    if (selections != null && !['noteIDs', 'versionIDs', 'recipientIDs'].every(key => Array.isArray(selections[key]))) selections = this.selectionSnapshot();
     const epoch = this._epoch = (this._epoch || 0) + 1;
     this._visible = true;
     // 静默刷新保留已渲染内容；首次进入仍显示加载态。
@@ -63,7 +70,12 @@ Page({
       this._loadedOnce = true;
       this.setData({ loading: false, notice: historyResult.error ? '分享记录暂时无法加载，请稍后刷新。' : '' });
     } catch (error) {
-      if (this.current(epoch)) { this.clearProtected(); this.setData({ loading: false, error: error.message || '项目加载失败' }); }
+      if (this.current(epoch)) {
+        const status = Number(error.statusCode);
+        const retryable = error.networkError === true || status === 408 || status === 429 || status >= 500;
+        this.clearProtected(retryable);
+        this.setData({ loading: false, error: error.message || '项目加载失败' });
+      }
     }
   },
   applyProject(detail, selections) {

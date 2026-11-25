@@ -1,11 +1,28 @@
 package route
 
 import (
+	"errors"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"service/tracking"
 )
+
+func projectCollectionResponse(c *gin.Context, value any, err error) {
+	var unavailable *tracking.ProjectCollectionSourcesError
+	if errors.As(err, &unavailable) {
+		c.AbortWithStatusJSON(404, gin.H{
+			"code": 404,
+			"msg":  unavailable.Error(),
+			"data": gin.H{
+				"reason":            "project_collection_sources_unavailable",
+				"unavailable_items": unavailable.UnavailableItems,
+			},
+		})
+		return
+	}
+	trackingResponse(c, value, err)
+}
 
 func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Service) {
 	collections := group.Group("/project-collections", func(c *gin.Context) {
@@ -40,7 +57,7 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 			return
 		}
 		out, err := svc.SaveProjectCollection(c.Request.Context(), scope(c), "", input)
-		trackingResponse(c, out, err)
+		projectCollectionResponse(c, out, err)
 	})
 	collections.GET("/:id", func(c *gin.Context) {
 		out, err := svc.ProjectCollection(c.Request.Context(), scope(c), c.Param("id"))
@@ -52,7 +69,7 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 			return
 		}
 		out, err := svc.SaveProjectCollection(c.Request.Context(), scope(c), c.Param("id"), input)
-		trackingResponse(c, out, err)
+		projectCollectionResponse(c, out, err)
 	})
 	collections.DELETE("/:id", func(c *gin.Context) {
 		var input struct {
@@ -82,7 +99,7 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 			return
 		}
 		out, err := svc.PreviewProjectCollection(c.Request.Context(), scope(c), c.Param("id"), input.Revision)
-		trackingResponse(c, out, err)
+		projectCollectionResponse(c, out, err)
 	})
 	collections.POST("/:id/publish", func(c *gin.Context) {
 		var input struct {
@@ -94,7 +111,7 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 			return
 		}
 		out, err := svc.PublishProjectCollection(c.Request.Context(), scope(c), c.Param("id"), input.Revision, input.PreviewToken, input.Key)
-		trackingResponse(c, out, err)
+		projectCollectionResponse(c, out, err)
 	})
 	collections.POST("/:id/revoke", func(c *gin.Context) {
 		var input struct {

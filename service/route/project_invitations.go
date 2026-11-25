@@ -71,6 +71,14 @@ func registerProjectInvitationHandlers(root, manage *gin.RouterGroup, svc *track
 		err := svc.ProjectNoteRevokeInvitation(c.Request.Context(), projectNoteScope(c), c.Param("id"), c.Param("invitation"))
 		trackingResponse(c, gin.H{"revoked": err == nil}, err)
 	})
+	manage.POST("/projects/:id/member-invitations/revoke-all", func(c *gin.Context) {
+		var input struct{}
+		if !projectNoteBind(c, &input) {
+			return
+		}
+		revoked, err := svc.ProjectNoteRevokeAllInvitations(c.Request.Context(), projectNoteScope(c), c.Param("id"))
+		trackingResponse(c, gin.H{"revoked_count": revoked}, err)
+	})
 	root.GET("/member-invitations/:token", func(c *gin.Context) {
 		out, err := svc.ProjectNoteReadInvitation(c.Request.Context(), c.Param("token"), deps.actor(c))
 		if err != nil {

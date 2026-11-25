@@ -223,3 +223,41 @@ test('an ordinary collection save error keeps the editor available for retry', a
   assert.equal(page.data.busy, false);
   assert.match(page.data.error, /网络中断/);
 });
+
+test('collection unavailable-source repair survives an authorization pause and scope-verified renewal', async () => {
+  const survivor = { content_id: 'content-0002', content_version: 2, title: '保留作品' };
+  let saves = 0;
+  const { page, api } = await mount('projectcollections', {
+    listCandidates: async () => ({ items: [survivor] }),
+    saveCollection: async input => {
+      saves += 1;
+      if (saves === 1) throw Object.assign(new Error('来源已失效'), { statusCode: 404,
+        data: { reason: 'project_collection_sources_unavailable', unavailable_items: [selected] } });
+      return { collection_id: 'collection-0001', owner_id: 'owner-a', revision: 2, title: input.title, items: input.items };
+    },
+  });
+  editDraft(page);
+  page.setData({ selectedItems: [selected, survivor], coverItemIndex: 1 });
+  await page.saveDraft();
+  assert.equal(page.data.denied, false);
+  assert.equal(page.data.unavailableCount, 1);
+  api.listCollections = async () => { throw denied(); };
+  await page.refreshList(page.epoch);
+  assert.equal(page.data.denied, true);
+  assert.equal(page.data.selectedItems.length, 2);
+  assert.equal(page.data.unavailableCount, 1);
+  api.listCollections = async () => ({ items: [] });
+  await page.loadHome(page.epoch);
+  assert.equal(page.data.denied, false);
+  assert.equal(page.data.title, '尚未保存的名称');
+  assert.equal(page.data.selectedItems[0].available, false);
+  assert.equal(page.data.coverItemIndex, 1);
+  await page.saveDraft();
+  assert.equal(saves, 1, '恢复授权不能绕过失效作品检查');
+  page.removeUnavailableItems();
+  assert.equal(page.data.coverItemIndex, 0);
+  await page.saveDraft();
+  assert.equal(saves, 2);
+  assert.equal(page.data.current.revision, 2);
+  assert.equal(page.data.current.items[0].content_id, survivor.content_id);
+});
