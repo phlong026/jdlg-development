@@ -20,7 +20,7 @@ Page({
     wx.hideShareMenu();
     this.visible = true;
     const token = String(wx.getStorageSync('token') || '');
-    if (this.account !== token) { this.account = token; this.loaded = false; this.createKey = ''; this.publishKey = ''; this.setData(initial()); }
+    if (this.account !== token) { this.account = token; this.loaded = false; this.authorizationRecheck = false; this.createKey = ''; this.publishKey = ''; this.setData(initial()); }
     this.epoch = (this.epoch || 0) + 1;
     if (!token) { this.setData({ loginRequired: true, loading: false }); return; }
     this.loadHome(this.epoch);
@@ -28,6 +28,17 @@ Page({
   onHide() { this.visible = false; this.epoch = (this.epoch || 0) + 1; this.setData({ loadingMore: false, busy: false }); },
   onUnload() { this.visible = false; this.epoch = (this.epoch || 0) + 1; },
   currentRequest(epoch) { return this.visible && epoch === this.epoch && this.account === String(wx.getStorageSync('token') || ''); },
+  authorizationFailure(error) {
+    if (error.statusCode !== 401 && error.statusCode !== 403) return false;
+    this.epoch = (this.epoch || 0) + 1; this._candidateRequest = (this._candidateRequest || 0) + 1;
+    this.loaded = false; this.authorizationRecheck = true; this.publishKey = ''; this._previewSignature = '';
+    // 同账号未保存的编辑留在内存，门禁隐藏它们；授权恢复并核对原合集后才能继续。
+    this.setData({ ...(this.data.editing && this.data.dirty ? {} : initial()),
+      loading: false, loadingMore: false, busy: false, denied: error.statusCode === 403,
+      loginRequired: error.statusCode === 401, error: error.message || '工作台授权已失效，请联系管理员后重试。',
+      preview: null, candidates: [], candidateCursor: '', collections: [], nextCursor: '' });
+    return true;
+  },
   editorRequest() {
     const epoch = this.epoch, editor = this._editorGeneration || 0;
     const operation = this._editorOperation = (this._editorOperation || 0) + 1;
@@ -39,13 +50,16 @@ Page({
   },
   async resolveCovers(items) {
     const decorated = (items || []).map(item => this.decorate(item));
-    let next = 0;
+    let next = 0, authorizationLost = false;
     const worker = async () => {
-      while (next < decorated.length) {
+      while (!authorizationLost && next < decorated.length) {
         const item = decorated[next++];
         if (!item.cover_url) continue;
         try { item.cover_url = await resolveProtectedMediaURL(item.cover_url); }
-        catch (_) { item.cover_url = ''; }
+        catch (error) {
+          if (error.statusCode === 401 || error.statusCode === 403) { authorizationLost = true; throw error; }
+          item.cover_url = '';
+        }
       }
     };
     await Promise.all(Array.from({ length: Math.min(4, decorated.length) }, worker));
@@ -67,7 +81,8 @@ Page({
         const item = items[next++];
         if (item.cover_url || item.available === false || !item.cover || !item.cover.url) continue;
         let url = '';
-        try { url = await resolveProtectedMediaURL(api.mediaURL(item.cover.url)); } catch (_) {}
+        try { url = await resolveProtectedMediaURL(api.mediaURL(item.cover.url)); }
+        catch (error) { if (current() && this.authorizationFailure(error)) return; }
         if (!current()) return;
         // Selection may have been reordered while images were loading.
         const list = path === 'selectedItems' ? this.data.selectedItems : this.data.preview && this.data.preview.collection.items;
@@ -91,7 +106,10 @@ Page({
         if (!item) return;
         const key = coverKey(item);
         queue.seen.add(key); queue.active += 1;
-        Promise.resolve().then(() => resolveProtectedMediaURL(api.mediaURL(item.cover.url))).catch(() => '').then(url => {
+        Promise.resolve().then(() => resolveProtectedMediaURL(api.mediaURL(item.cover.url))).catch(error => {
+          if (current()) this.authorizationFailure(error);
+          return '';
+        }).then(url => {
           if (!current()) return;
           const index = this.data.selectedItems.findIndex(ref => ref.available !== false && ref.cover && coverKey(ref) === key);
           if (index >= 0) this.setData({ ['selectedItems[' + index + '].cover_url']: url });
@@ -105,43 +123,49 @@ Page({
     const operation = this._editorOperation || 0;
     this.setData({ loading: !quiet, loginRequired: false, denied: false, error: '', notice: '' });
     try {
-      const [context, page] = await Promise.all([api.workbenchContext(), api.listCollections({ limit: 20 })]);
+      const context = await api.workbenchContext();
       if (!this.currentRequest(epoch)) return;
       const owners = Array.isArray(context.owners) ? context.owners : [];
       const ownerChoices = Array.isArray(context.owner_choices) ? context.owner_choices : [];
       const selectedChoice = this.data.ownerChoices[this.data.ownerIndex];
       const selectedOwner = this.data.current ? this.data.current.owner_id : selectedChoice && selectedChoice.owner_id;
+      // A fresh scope must never reassign a retained draft to the next picker option.
+      if (this.data.editing && selectedOwner && !owners.includes(selectedOwner)) throw Object.assign(new Error('原内容空间已无管理权限，请返回列表重新选择。'), { statusCode: 403 });
+      const restoringDraft = this.authorizationRecheck && this.data.editing;
+      if (this.data.owners.some(owner => !owners.includes(owner))) {
+        this.setData({ owners, ownerChoices, ownerIndex: Math.max(0, ownerChoices.findIndex(item => item.owner_id === selectedOwner)), collections: [], nextCursor: '', loadingMore: false });
+      }
+      const page = await api.listCollections({ limit: 20 });
+      if (!this.currentRequest(epoch)) return;
+      if (restoringDraft && this.data.current) {
+        await api.getCollection(this.data.current.collection_id);
+        if (!this.currentRequest(epoch)) return;
+      }
       const collections = await this.resolveCovers((page.items || []).map(collectionSummary));
       if (!this.currentRequest(epoch)) return;
       this.setData({ owners, ownerChoices, maxItems: Number(page.max_items) > 0 ? Number(page.max_items) : this.data.maxItems, ownerIndex: Math.max(0, ownerChoices.findIndex(item => item.owner_id === selectedOwner)), ...(operation === (this._editorOperation || 0) ? { busy: false } : {}), collections, nextCursor: page.next_cursor || '', loading: false });
       this.loaded = true;
+      this.authorizationRecheck = false;
       if (this.data.editing) {
         const editor = this._editorGeneration || 0;
         const current = () => this.currentRequest(epoch) && editor === (this._editorGeneration || 0);
         this.hydrateItems('selectedItems', this.data.selectedItems, current);
         const preview = this.data.preview;
         if (preview) this.hydrateItems('preview.collection.items', preview.collection.items, () => current() && this.data.preview === preview);
-        if (!this.data.candidates.length && operation === (this._editorOperation || 0)) this.loadCandidates(false);
+        if (!this.data.candidates.length && operation === (this._editorOperation || 0)) await this.loadCandidates(false);
       }
       if (this.requestedID) { const id = this.requestedID; this.requestedID = ''; await this.openEditorByID(id, epoch); }
     } catch (error) {
       if (!this.currentRequest(epoch)) return;
-      const denied = error.statusCode === 403, loginRequired = error.statusCode === 401;
-      if (denied || loginRequired) {
-        this.loaded = false;
-        this.epoch = (this.epoch || 0) + 1;
-        this.createKey = ''; this.publishKey = '';
-        this.setData({ ...initial(), denied, loginRequired });
-        return;
-      }
+      if (this.authorizationFailure(error)) return;
       this.setData({
-        loading: false, denied, loginRequired,
-        error: denied || loginRequired ? '' : (error.message || '合集加载失败'),
+        loading: false, denied: this.authorizationRecheck === true,
+        error: error.message || '合集加载失败',
       });
     }
   },
   async loadMore() {
-    if (this.data.loadingMore || !this.data.nextCursor) return;
+    if (this.data.loadingMore || !this.data.nextCursor || this.data.denied || this.data.loginRequired) return;
     const epoch = this.epoch;
     this.setData({ loadingMore: true, error: '' });
     try {
@@ -151,10 +175,10 @@ Page({
       const incoming = await this.resolveCovers((page.items || []).filter(item => !seen.has(item.collection_id)).map(collectionSummary));
       if (!this.currentRequest(epoch)) return;
       this.setData({ collections: this.data.collections.concat(incoming), nextCursor: page.next_cursor || '', loadingMore: false });
-    } catch (error) { if (this.currentRequest(epoch)) this.setData({ loadingMore: false, error: error.message || '加载失败' }); }
+    } catch (error) { if (this.currentRequest(epoch) && !this.authorizationFailure(error)) this.setData({ loadingMore: false, error: error.message || '加载失败' }); }
   },
   async startCreate() {
-    if (this.data.busy) return;
+    if (this.data.busy || this.data.denied || this.data.loginRequired || this.authorizationRecheck) return;
     this._editorGeneration = (this._editorGeneration || 0) + 1;
     this.createKey = this.createKey || api.mutationKey('collection-create');
     this.publishKey = '';
@@ -163,7 +187,7 @@ Page({
   },
   openEditor(event) { return this.openEditorByID(String(event.currentTarget.dataset.id || ''), this.epoch); },
   async openEditorByID(id, epoch = this.epoch) {
-    if (!id || this.data.busy || !this.currentRequest(epoch)) return;
+    if (!id || this.data.busy || this.data.denied || this.data.loginRequired || this.authorizationRecheck || !this.currentRequest(epoch)) return;
     this._editorGeneration = (this._editorGeneration || 0) + 1;
     const current = this.editorRequest();
     this.setData({ busy: true, error: '', preview: null });
@@ -179,7 +203,7 @@ Page({
       this.setData({ editing: true, current: collection, title: collection.title || '', description: collection.description || '', selectedItems, unavailableCount: selectedItems.filter(item => item.available === false).length, coverItemIndex: coverIndex >= 0 ? coverIndex : null, ownerIndex, busy: false, dirty: false });
       this.hydrateItems('selectedItems', selectedItems, current);
       await this.loadCandidates(false);
-    } catch (error) { if (current()) this.setData({ busy: false, error: error.message || '合集不可访问' }); }
+    } catch (error) { if (current() && !this.authorizationFailure(error)) this.setData({ busy: false, error: error.message || '合集不可访问' }); }
   },
   closeEditor() {
     if (this.data.busy) return;
@@ -201,7 +225,7 @@ Page({
     return this.loadCandidates(false);
   },
   async loadCandidates(more) {
-    if (this.data.busy && more) return;
+    if (this.data.busy && more || this.data.denied || this.data.loginRequired || this.authorizationRecheck) return;
     const cursor = more ? this.data.candidateCursor : '';
     if (more && !cursor) return;
     const epoch = this.epoch, editor = this._editorGeneration || 0, owner = this.data.current ? this.data.current.owner_id : (this.data.ownerChoices[this.data.ownerIndex] || {}).owner_id;
@@ -217,7 +241,7 @@ Page({
       const base = more ? this.data.candidates : [];
       const seen = new Set(base.map(sourceKey));
       this.setData({ candidates: base.concat(incoming.filter(item => !seen.has(sourceKey(item)))), candidateCursor: page.next_cursor || '', ...(more ? { busy: false } : {}) });
-    } catch (error) { if (current()) this.setData({ ...(more ? { busy: false } : {}), error: error.message || '可选内容加载失败' }); }
+    } catch (error) { if (current() && !this.authorizationFailure(error)) this.setData({ ...(more ? { busy: false } : {}), error: error.message || '可选内容加载失败' }); }
   },
   loadMoreCandidates() { return this.loadCandidates(true); },
   toggleCandidate(event) {
@@ -294,6 +318,7 @@ Page({
     return true;
   },
   mutationError(error, requestedItems, fallback) {
+    if (this.authorizationFailure(error)) return;
     const detail = error.data || {};
     if (detail.reason !== 'project_collection_sources_unavailable' || !Array.isArray(detail.unavailable_items)) {
       this.setData({ busy: false, error: error.message || fallback });
@@ -330,7 +355,7 @@ Page({
     return input;
   },
   async saveDraft() {
-    if (this.data.busy) return null;
+    if (this.data.busy || this.data.denied || this.data.loginRequired || this.authorizationRecheck) return null;
     if (this.blockUnavailableSources()) return null;
     const input = this.draftInput();
     if (!input.title) { this.setData({ error: '请填写合集名称' }); return null; }
@@ -356,6 +381,7 @@ Page({
     } catch (error) { if (current()) this.mutationError(error, input.items, '保存失败'); return null; }
   },
   async previewCurrent() {
+    if (this.data.denied || this.data.loginRequired || this.authorizationRecheck) return;
     if (this.data.busy || this.blockUnavailableSources()) return;
     if (!this.data.selectedItems.length) { this.setData({ error: '请添加至少一个作品后预览发布' }); return; }
     let collection = this.data.current;
@@ -381,6 +407,7 @@ Page({
   },
   closePreview() { if (!this.data.busy) this.setData({ preview: null }); },
   async publishCurrent() {
+    if (this.data.denied || this.data.loginRequired || this.authorizationRecheck) return;
     if (this.data.busy || this.blockUnavailableSources()) return;
     const collection = this.data.current, preview = this.data.preview;
     if (!collection || !preview || this.data.busy || this.data.dirty || this._previewSignature !== JSON.stringify(this.draftInput())) return;
@@ -397,10 +424,12 @@ Page({
     } catch (error) { if (active()) this.mutationError(error, items, '发布失败'); }
   },
   async refreshList(epoch) {
-    const page = await api.listCollections({ limit: 20 });
-    if (!this.currentRequest(epoch)) return;
-    const collections = await this.resolveCovers((page.items || []).map(collectionSummary));
-    if (this.currentRequest(epoch)) this.setData({ collections, nextCursor: page.next_cursor || '' });
+    try {
+      const page = await api.listCollections({ limit: 20 });
+      if (!this.currentRequest(epoch)) return;
+      const collections = await this.resolveCovers((page.items || []).map(collectionSummary));
+      if (this.currentRequest(epoch)) this.setData({ collections, nextCursor: page.next_cursor || '' });
+    } catch (error) { if (this.currentRequest(epoch) && !this.authorizationFailure(error)) this.setData({ error: error.message || '合集加载失败' }); }
   },
   openCollectionMore(event) {
     if (this.data.busy) return;
@@ -437,9 +466,10 @@ Page({
     wx.showModal({ title: '删除草稿', content: '原作品不会被删除。', success: result => { if (result.confirm) this.performDelete(collection); } });
   },
   async performDelete(collection) {
+    if (this.data.denied || this.data.loginRequired || this.authorizationRecheck) return;
     const epoch = this.epoch; this.setData({ busy: true, error: '' });
     try { await api.deleteCollection(collection.collection_id, collection.revision); if (this.currentRequest(epoch)) this.setData({ collections: this.data.collections.filter(item => item.collection_id !== collection.collection_id), busy: false }); }
-    catch (error) { if (this.currentRequest(epoch)) { this.setData({ busy: false, error: error.message || '删除失败' }); if (error.statusCode === 409) this.refreshList(epoch); } }
+    catch (error) { if (this.currentRequest(epoch) && !this.authorizationFailure(error)) { this.setData({ busy: false, error: error.message || '删除失败' }); if (error.statusCode === 409) this.refreshList(epoch); } }
   },
   revokePublished(event) {
     const collection = this.data.collections.find(item => item.collection_id === String(event.currentTarget.dataset.id || ''));
@@ -447,9 +477,10 @@ Page({
     wx.showModal({ title: '撤回合集', content: '撤回后已发出的合集将不可访问。', success: result => { if (result.confirm) this.performRevoke(collection); } });
   },
   async performRevoke(collection) {
+    if (this.data.denied || this.data.loginRequired || this.authorizationRecheck) return;
     const epoch = this.epoch, key = api.mutationKey('collection-revoke'); this.setData({ busy: true, error: '' });
     try { await api.revokeCollection(collection.collection_id, collection.revision, '创建者撤回', key); if (this.currentRequest(epoch)) await this.refreshList(epoch); }
-    catch (error) { if (this.currentRequest(epoch)) this.setData({ error: error.message || '撤回失败' }); }
+    catch (error) { if (this.currentRequest(epoch) && !this.authorizationFailure(error)) this.setData({ error: error.message || '撤回失败' }); }
     finally { if (this.currentRequest(epoch)) this.setData({ busy: false }); }
   },
   openPublished() {

@@ -17,6 +17,7 @@ function deferred() {
 
 function loadPage({
   token = 'account-a',
+  authorization = async () => ({ allowed: true, status: 'active', organization_name: '示例机构', expires_text: '2027.11.23' }),
   context = async () => ({ can_manage: true, owners: ['designer-7'] }),
   shareContext = async () => { throw Object.assign(new Error('forbidden'), { statusCode: 403 }); },
 } = {}) {
@@ -31,7 +32,7 @@ function loadPage({
     exports: {},
     Page(value) { definition = value; },
     require(id) {
-      if (id.endsWith('/phase3-api')) return { workbenchContext: context, mySharesContext: shareContext };
+      if (id.endsWith('/phase3-api')) return { workbenchAuthorization: authorization, workbenchContext: context, mySharesContext: shareContext };
       if (id.endsWith('/asset')) return { resolveAssetPath: value => value };
       if (id.endsWith('/parameter')) return { generateRequestParams: () => ({}), paramsToHeaders: () => ({}) };
       if (id.endsWith('/deviceFingerprint')) return { generateDeviceFingerprint: async () => '', getCachedDeviceFingerprint: () => '', cacheDeviceFingerprint() {} };
@@ -102,19 +103,20 @@ test('认证资料只决定设计师标题和主页，不替代后端创作授�
   const explicitlyGranted = loadPage();
   explicitlyGranted.page.setData({ certStatus: 'approved', certType: 'enterprise', certIdentityType: '企业主' });
   await explicitlyGranted.page.loadWorkbenchAccess();
-  assert.equal(explicitlyGranted.page.data.workbenchSectionTitle, '内容创作工作台');
+  assert.equal(explicitlyGranted.page.data.workbenchSectionTitle, '设计师工作台');
   assert.equal(explicitlyGranted.page.data.workbenchMenuItems.some(item => item.action === 'designerHome'), false);
 });
 
-test('工作台授权先返回时仍保留 AI 视频第四格，认证完成后原位启用', async () => {
+test('工作台授权不会授予 AI 视频资格，认证完成后使用独立入口', async () => {
   const harness = loadPage();
   await harness.page.loadWorkbenchAccess();
 
   assert.deepEqual(Array.from(harness.page.data.workbenchMenuItems, item => item.action), [
-    'myProjects', 'contentWorkbench', 'aiVideoStudio', 'customers',
+    'myProjects', 'contentWorkbench', 'customers',
   ]);
   const pendingAI = harness.page.data.workbenchMenuItems.find(item => item.action === 'aiVideoStudio');
-  assert.equal(pendingAI.available, false);
+  assert.equal(pendingAI, undefined);
+  assert.equal(harness.page.data.isApprovedDesigner, false);
   harness.page.onWorkbenchMenuTap({ currentTarget: { dataset: { action: 'aiVideoStudio' } } });
   assert.deepEqual(harness.navigations, []);
   assert.equal(harness.toasts.at(-1), '仅已认证设计师可用');
@@ -122,7 +124,8 @@ test('工作台授权先返回时仍保留 AI 视频第四格，认证完成后�
   harness.page.setData({ certStatus: 'approved', certType: 'designer', certIdentityType: '设计师' });
   harness.page.refreshWorkbenchMenuItems();
   const approvedAI = harness.page.data.workbenchMenuItems.find(item => item.action === 'aiVideoStudio');
-  assert.equal(approvedAI.available, true);
+  assert.equal(approvedAI, undefined);
+  assert.equal(harness.page.data.isApprovedDesigner, true);
   harness.page.onWorkbenchMenuTap({ currentTarget: { dataset: { action: 'aiVideoStudio' } } });
   assert.deepEqual(harness.navigations, ['/pages/aivideostudio/index']);
 });
@@ -131,7 +134,7 @@ test('账号切换后旧请求不能把前一个账号的工作台重新显示',
   const first = deferred();
   let callCount = 0;
   const harness = loadPage({
-    context: () => {
+    authorization: () => {
       callCount += 1;
       if (callCount === 1) return first.promise;
       throw Object.assign(new Error('forbidden'), { statusCode: 403 });
@@ -140,30 +143,30 @@ test('账号切换后旧请求不能把前一个账号的工作台重新显示',
   const pending = harness.page.loadWorkbenchAccess();
   harness.setToken('account-b');
   const second = harness.page.loadWorkbenchAccess();
-  first.resolve({ can_manage: true, owners: ['designer-old'] });
+  first.resolve({ allowed: true, status: 'active' });
   await pending;
   assert.equal(harness.page.data.showWorkbenchSection, false);
   await second;
   assert.equal(harness.page.data.showWorkbenchSection, false);
 });
 
-test('同账号后台复核期间保留已授权工作台，复核拒绝后再收起', async () => {
+test('同账号授权复核开始立即收起入口，复核拒绝后保持关闭', async () => {
   const next = deferred();
   const harness = loadPage({ context: () => next.promise });
   harness.page.setData({ hasContentWorkbenchAccess: true, showWorkbenchSection: true });
   const pending = harness.page.loadWorkbenchAccess();
-  assert.equal(harness.page.data.showWorkbenchSection, true, '复核等待期间保留当前授权视图');
+  assert.equal(harness.page.data.showWorkbenchSection, false, '复核等待期间不可继续使用旧授权');
   next.resolve({ can_manage: false, owners: [] });
   await pending;
   assert.equal(harness.page.data.showWorkbenchSection, false, '服务端明确拒绝后及时收起');
 });
 
-test('同账号后台复核网络失败时保留上次已确认权限', async () => {
+test('同账号授权复核网络失败时不可继续使用上次权限', async () => {
   const harness = loadPage({ context: async () => { throw new Error('offline'); } });
   harness.page.setData({ hasContentWorkbenchAccess: true, showWorkbenchSection: true });
   await harness.page.loadWorkbenchAccess();
-  assert.equal(harness.page.data.showWorkbenchSection, true);
-  assert.equal(harness.page.data.hasContentWorkbenchAccess, true);
+  assert.equal(harness.page.data.showWorkbenchSection, false);
+  assert.equal(harness.page.data.hasContentWorkbenchAccess, false);
   assert.equal(harness.page.data.workbenchAccessLoading, false);
 });
 
@@ -192,9 +195,9 @@ test('分享访问使用独立 can_view，不能从内容管理权限推断', as
   });
   await Promise.all([viewer.page.loadWorkbenchAccess(), viewer.page.loadShareVisitAccess()]);
   assert.equal(viewer.page.data.showWorkbenchSection, false);
-  assert.equal(viewer.page.data.commonMenuItems.some(item => item.action === 'shareVisits'), true);
+  assert.equal(viewer.page.data.commonMenuItems.some(item => item.action === 'shareVisits'), false);
   viewer.page.onProjectMenuTap({ currentTarget: { dataset: { action: 'shareVisits' } } });
-  assert.deepEqual(viewer.navigations, ['/pages/sharevisits/sharevisits']);
+  assert.deepEqual(viewer.navigations, []);
 });
 
 test('分享权限旧响应不能跨账号回显', async () => {
@@ -246,12 +249,12 @@ test('工作台区块按权限隐藏，普通生成记录与独立客户管理�
 });
 
 
-test('认证设计师工作台使用确认的2×2主项顺序，收起能力仍从内容页继续可达', async () => {
+test('设计师工作台使用确认的三项一行，普通视频笔记仍可从内容页到达', async () => {
   const designer = loadPage();
   designer.page.setData({ certStatus: 'approved', certType: 'designer', certIdentityType: '设计师' });
   await designer.page.loadWorkbenchAccess();
   assert.deepEqual(Array.from(designer.page.data.workbenchMenuItems, item => item.action), [
-    'myProjects', 'contentWorkbench', 'aiVideoStudio', 'customers',
+    'myProjects', 'contentWorkbench', 'customers',
   ]);
   designer.page.onWorkbenchMenuTap({ currentTarget: { dataset: { action: 'contentWorkbench' } } });
   assert.deepEqual(designer.navigations, ['/pages/contentworkbench/contentworkbench']);
@@ -261,3 +264,37 @@ test('认证设计师工作台使用确认的2×2主项顺序，收起能力仍�
   assert.deepEqual(owner.navigations, []);
   assert.equal(owner.toasts.length, 1);
 });
+
+
+test('旧认证用户未重新授权时无工作台入口，AI 视频仍按自己的资格独立进入', async () => {
+  const harness = loadPage({ authorization: async () => ({ allowed: false, status: 'unauthorized', title: '设计师工作台未授权' }) });
+  harness.page.setData({ certStatus: 'approved', certType: 'designer', certIdentityType: '设计师' });
+  await harness.page.loadWorkbenchAccess();
+  assert.equal(harness.page.data.isApprovedDesigner, true);
+  assert.equal(harness.page.data.hasContentWorkbenchAccess, false);
+  assert.equal(harness.page.data.workbenchMenuItems.length, 0);
+  harness.page.onWorkbenchMenuTap({ currentTarget: { dataset: { action: 'aiVideoStudio' } } });
+  assert.deepEqual(harness.navigations, ['/pages/aivideostudio/index']);
+});
+
+test('有效机构授权允许未认证用户进入工作台，认证标签和 AI 视频不会被提升', async () => {
+  const harness = loadPage();
+  await harness.page.loadWorkbenchAccess();
+  assert.equal(harness.page.data.hasContentWorkbenchAccess, true);
+  assert.equal(harness.page.data.isApprovedDesigner, false);
+  assert.equal(harness.page.data.certStatus, '');
+  harness.page.onWorkbenchMenuTap({ currentTarget: { dataset: { action: 'aiVideoStudio' } } });
+  assert.deepEqual(harness.navigations, []);
+});
+
+for (const status of ['unauthorized', 'not_started', 'expired', 'organization_disabled', 'member_disabled', 'account_banned']) {
+  test('授权状态 ' + status + ' 不请求工作台数据且清除旧入口', async () => {
+    let contextCalls = 0;
+    const harness = loadPage({ authorization: async () => ({ allowed: false, status }), context: async () => { contextCalls++; return { can_manage: true, owners: ['designer-7'] }; } });
+    harness.page.setData({ hasContentWorkbenchAccess: true, showWorkbenchSection: true });
+    await harness.page.loadWorkbenchAccess();
+    assert.equal(contextCalls, 0);
+    assert.equal(harness.page.data.hasContentWorkbenchAccess, false);
+    assert.equal(harness.page.data.workbenchAuthorization.status, status);
+  });
+}

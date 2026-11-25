@@ -26,6 +26,15 @@ func ManagementAuditRecorder(writer *model.AuditWriter) gin.HandlerFunc {
 
 		// 路径形如 /api/v1/management/<target_type>[/<id>[/...]]：取资源段做目标
 		targetType, targetID := parseAuditTarget(c.Request.URL.Path)
+		// Handlers may provide non-sensitive, server-derived resource/action IDs.
+		// This records which member was enabled even when its ID arrived in JSON.
+		if value := c.GetString("management.audit.target_type"); value != "" {
+			targetType = value
+		}
+		if value := c.GetString("management.audit.target_id"); value != "" {
+			targetID = value
+		}
+
 		writer.Offer(&model.ManagementOperationAudit{
 			UserID:     GetUserID(c),
 			Username:   GetUsername(c),

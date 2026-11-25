@@ -28,6 +28,7 @@ function loadAPI(responseData = { items: [], next_cursor: 'next-one' }) {
 }
 
 function pageHarness(name, api, wxOverrides = {}) {
+  api = Object.assign({ workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }) }, api);
   let definition;
   const source = fs.readFileSync(path.join(root, `pages/${name}/${name}.js`), 'utf8');
   const wx = Object.assign({

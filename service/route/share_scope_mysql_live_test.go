@@ -3,17 +3,20 @@ package route
 import (
 	"context"
 	"errors"
+	mysql "github.com/go-sql-driver/mysql"
 	"reflect"
+	"service/model"
 	"sort"
 	"testing"
+	"time"
 
 	"service/tracking"
 )
 
-// TestCertifiedDesignerOwnShareScopeMySQL is opt-in through the same private,
+// TestInstitutionAuthorizedOwnShareScopeMySQL is opt-in through the same private,
 // disposable MySQL configuration as the phase-three lifecycle test. It checks
 // the production SQL rather than a query-shape mock.
-func TestCertifiedDesignerOwnShareScopeMySQL(t *testing.T) {
+func TestInstitutionAuthorizedOwnShareScopeMySQL(t *testing.T) {
 	db := openPhase3MySQLLiveDB(t)
 	defer db.Close()
 	ctx := context.Background()
@@ -22,7 +25,8 @@ func TestCertifiedDesignerOwnShareScopeMySQL(t *testing.T) {
 		`CREATE TABLE IF NOT EXISTS users (
 			id BIGINT PRIMARY KEY,
 			user_type VARCHAR(24) NOT NULL,
-			status VARCHAR(24) NULL
+			status VARCHAR(24) NULL,
+            merge_status VARCHAR(24) NOT NULL DEFAULT 'normal'
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 		`CREATE TABLE IF NOT EXISTS certification_applications (
 			id BIGINT PRIMARY KEY,
@@ -42,10 +46,22 @@ func TestCertifiedDesignerOwnShareScopeMySQL(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// This suite may share a disposable schema with older phase-three fixtures.
+	if _, err := db.ExecContext(ctx, `ALTER TABLE users ADD COLUMN merge_status VARCHAR(24) NOT NULL DEFAULT 'normal'`); err != nil {
+		var mysqlErr *mysql.MySQLError
+		if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1060 {
+			t.Fatal(err)
+		}
+	}
+	organizations := model.NewWorkbenchOrganizationModel(db)
+	if err := organizations.InitTable(); err != nil {
+		t.Fatal(err)
+	}
 	applyPhase3MySQLMigrations(t, db)
 
 	const tenant = "share-scope-live"
 	for _, cleanup := range []string{
+		`DELETE FROM workbench_organization_members WHERE user_id BETWEEN 90501 AND 90504`,
 		`DELETE FROM tracking_access WHERE user_id BETWEEN 90501 AND 90504`,
 		`DELETE FROM tracking_access WHERE user_id BETWEEN 90601 AND 90604`,
 		`DELETE FROM tracking_records WHERE tenant_id IN (?, ?)`,
@@ -68,6 +84,17 @@ func TestCertifiedDesignerOwnShareScopeMySQL(t *testing.T) {
 		(90503,'miniprogram','banned'),(90504,'miniprogram','active'),
 		(90601,'management','active'),(90602,'management','active'),
 		(90603,'management','banned'),(90604,'management','active')`); err != nil {
+		t.Fatal(err)
+	}
+	organization := model.WorkbenchOrganization{Name: "已授权测试机构", Enabled: true, StartsAt: time.Now().Add(-time.Hour), ExpiresAt: time.Now().Add(time.Hour)}
+	if err := organizations.Create(ctx, &organization); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		db.Exec(`DELETE FROM workbench_organization_members WHERE organization_id=?`, organization.ID)
+		db.Exec(`DELETE FROM workbench_organizations WHERE id=?`, organization.ID)
+	}()
+	if err := organizations.SetMember(ctx, organization.ID, 90501, true, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO management_access(user_id,scope,enabled,version) VALUES
@@ -120,7 +147,7 @@ func TestCertifiedDesignerOwnShareScopeMySQL(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Run("approved designer receives only permitted own-share owners", func(t *testing.T) {
+	t.Run("licensed user receives only permitted own-share owners", func(t *testing.T) {
 		scope, err := loadMiniTrackingMyScope(ctx, db, tenant, 90501)
 		want := []string{"designer-90501", "legacy", "organization", "public"}
 		sort.Strings(scope.Owners)
@@ -148,22 +175,31 @@ func TestCertifiedDesignerOwnShareScopeMySQL(t *testing.T) {
 		}
 	})
 
-	t.Run("unapproved and banned accounts fail closed", func(t *testing.T) {
+	t.Run("unlicensed and banned accounts fail closed", func(t *testing.T) {
 		for _, actor := range []int64{90502, 90503, 90504} {
 			scope, err := loadMiniTrackingMyScope(ctx, db, tenant, actor)
-			if !errors.Is(err, errMySharesViewDenied) || scope.View || len(scope.Owners) != 0 {
+			var denied *tracking.Error
+			if !errors.As(err, &denied) || denied.Status != 403 || scope.View || len(scope.Owners) != 0 {
 				t.Fatalf("actor %d unexpectedly received share scope: %+v err=%v", actor, scope, err)
 			}
 		}
 	})
 
-	t.Run("certification revocation removes derived owners immediately", func(t *testing.T) {
+	t.Run("certification is independent, institution revocation closes all creator scope", func(t *testing.T) {
 		if _, err := db.ExecContext(ctx, `UPDATE certification_applications SET status='rejected' WHERE user_id=90501`); err != nil {
 			t.Fatal(err)
 		}
 		scope, err := loadMiniTrackingMyScope(ctx, db, tenant, 90501)
-		if err != nil || !scope.View || !reflect.DeepEqual(scope.Owners, []string{"organization"}) {
-			t.Fatalf("revoked designer retained derived owners: %+v err=%v", scope, err)
+		if err != nil || !scope.View || !scope.Allows("designer-90501") {
+			t.Fatalf("identity altered institution license: %+v %v", scope, err)
+		}
+		if err := organizations.SetMember(ctx, organization.ID, 90501, false, false); err != nil {
+			t.Fatal(err)
+		}
+		scope, err = loadMiniTrackingMyScope(ctx, db, tenant, 90501)
+		var denied *tracking.Error
+		if !errors.As(err, &denied) || denied.Status != 403 || scope.View || len(scope.Owners) > 0 {
+			t.Fatalf("revoked license retained scope: %+v %v", scope, err)
 		}
 	})
 

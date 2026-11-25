@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -418,19 +420,36 @@ func TestSlowPartDoesNotBlockAnotherUploadStatus(t *testing.T) {
 		}
 		return decoded.Data.UploadID
 	}
+	uploadRoot, err := videoUploadRootPath()
+	if err != nil {
+		t.Fatal(err)
+	}
 	slowID := begin(strings.Repeat("e", 40), videoUploadChunkSize)
 	otherID := begin(strings.Repeat("f", 40), 1)
-	for suffix := byte('g'); videoUploadSessionLock(root, slowID) == videoUploadSessionLock(root, otherID) && suffix <= 'z'; suffix++ {
-		otherID = begin(strings.Repeat(string(suffix), 40), 1)
+	// The handlers hash the configured upload directory, not its media parent.
+	// Using the parent here can mistake a real stripe collision for independent locks.
+	for candidate := 0; videoUploadSessionLock(uploadRoot, slowID) == videoUploadSessionLock(uploadRoot, otherID) && candidate < videoUploadLockCount; candidate++ {
+		otherID = begin(fmt.Sprintf("%040x", candidate), 1)
 	}
-	if videoUploadSessionLock(root, slowID) == videoUploadSessionLock(root, otherID) {
+	if videoUploadSessionLock(uploadRoot, slowID) == videoUploadSessionLock(uploadRoot, otherID) {
 		t.Fatal("test could not select distinct lock stripes")
 	}
 	reader, writer := io.Pipe()
 	multipartWriter := multipart.NewWriter(writer)
 	started := make(chan struct{})
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseBody := func() { releaseOnce.Do(func() { close(release) }) }
+	var requests sync.WaitGroup
+	t.Cleanup(func() {
+		releaseBody()
+		_ = reader.Close()
+		_ = writer.Close()
+		requests.Wait()
+	})
+	requests.Add(1)
 	go func() {
+		defer requests.Done()
 		defer writer.Close()
 		part, err := multipartWriter.CreateFormFile("file", "part.bin")
 		if err != nil {
@@ -447,7 +466,9 @@ func TestSlowPartDoesNotBlockAnotherUploadStatus(t *testing.T) {
 	request := httptest.NewRequest(http.MethodPost, "/workbench/media-uploads/"+slowID+"/parts/0", reader)
 	request.Header.Set("Content-Type", multipartWriter.FormDataContentType())
 	partDone := make(chan *httptest.ResponseRecorder, 1)
+	requests.Add(1)
 	go func() {
+		defer requests.Done()
 		response := httptest.NewRecorder()
 		router.ServeHTTP(response, request)
 		partDone <- response
@@ -458,7 +479,9 @@ func TestSlowPartDoesNotBlockAnotherUploadStatus(t *testing.T) {
 		t.Fatal("slow upload did not start")
 	}
 	statusDone := make(chan *httptest.ResponseRecorder, 1)
+	requests.Add(1)
 	go func() {
+		defer requests.Done()
 		statusDone <- workbenchRequest(t, router, http.MethodGet, "/workbench/media-uploads/"+otherID, nil)
 	}()
 	select {
@@ -469,7 +492,7 @@ func TestSlowPartDoesNotBlockAnotherUploadStatus(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 		t.Fatal("another upload status was blocked by slow network body")
 	}
-	close(release)
+	releaseBody()
 	if response := <-partDone; response.Code != http.StatusOK {
 		t.Fatalf("part=%d %s", response.Code, response.Body.String())
 	}

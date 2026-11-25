@@ -63,6 +63,7 @@ const context = vm.createContext({
     if (name === 'react-icons/fi') return new Proxy({}, { get: (_, icon) => icon });
     if (name === '../component/managementSearchPanel') return { __esModule: true, default: 'ManagementSearchPanel' };
     if (name === '../api/users' || name === '../api/certification') return new Proxy({}, { get: (_, method) => (...args) => api[method](...args) });
+    if (name === '../component/WorkbenchAuthorization') return { UserWorkbenchAuthorizationCard: 'UserWorkbenchAuthorizationCard' };
     if (requireDisplayUtil(name)) return requireDisplayUtil(name);
     throw new Error(`Unexpected import: ${name}`);
   },

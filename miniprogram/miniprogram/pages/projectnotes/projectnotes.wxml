@@ -3,11 +3,13 @@
 <import src="/components/content-presentation/content-presentation.wxml" />
 <navigation-bar title="{{navigationTitle}}" variant="workbench" back="{{true}}" custom-back="{{true}}" bind:back="handleBack" background="#fbfaf7" />
 <view class="page {{pageView === 'editor' ? 'page-editor' : ''}} {{pageView === 'detail' ? 'page-detail' : ''}} {{pageView === 'create' ? 'page-create' : ''}} {{pageView === 'list' ? 'page-list' : ''}}">
-  <view wx:if="{{loading}}" class="state">正在加载…</view>
+  <view wx:if="{{loading || authorizationLoading}}" class="state">正在加载…</view>
   <view wx:elif="{{loginRequired}}" class="state"><text>登录后管理项目</text><button class="primary state-action" bindtap="goLogin">去登录</button></view>
+  <view wx:elif="{{authorizationDenied}}" class="state"><text>{{authorization.title || '设计师工作台暂不可用'}}</text><text class="workbench-authorization-message">{{authorization.message || error || '请联系平台管理员重新授权。'}}</text><button class="secondary state-action" bindtap="retryProjectAccess">重新检查授权</button></view>
   <view wx:elif="{{projectLoadFailed}}" class="state"><text>{{error}}</text><button class="secondary state-action" bindtap="retryProjectAccess">重新加载</button></view>
   <view wx:elif="{{accessRecheckRequired}}" class="state"><text>{{notice}}</text><button class="secondary state-action" bindtap="retryProjectAccess">重新加载</button></view>
   <block wx:else>
+    <view wx:if="{{authorization.allowed}}" class="workbench-authorization-line">{{authorization.organization_name}} · 有效期至 {{authorization.expires_text}}</view>
     <view wx:if="{{error && pageView !== 'editor'}}" class="alert error">{{error}}</view><view wx:if="{{notice && pageView !== 'editor'}}" class="alert success">{{notice}}</view><view wx:if="{{truncationNotice && !shareManagementMode}}" class="alert warning">{{truncationNotice}}</view><view wx:if="{{historyNotice}}" class="alert warning">{{historyNotice}}</view>
 
     <block wx:if="{{pageView === 'list'}}">

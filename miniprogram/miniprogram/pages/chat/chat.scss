@@ -692,6 +692,11 @@
 }
 .page.writing-chat {
   background: #faf8f4;
+  .writing-access-state { margin: 36rpx 28rpx; padding: 40rpx 32rpx; background: #fff; border: 1rpx solid #eee8df; border-radius: 20rpx; text-align: center; }
+  .writing-access-title { display: block; color: #5e412f; font-size: 30rpx; font-weight: 600; }
+  .writing-access-message { display: block; margin-top: 18rpx; color: #8d8173; font-size: 25rpx; line-height: 1.7; }
+  .writing-access-state button { margin-top: 26rpx; background: #a87943; color: #fff; font-size: 26rpx; border-radius: 12rpx; }
+  .writing-access-state button::after { border: 0; }
   .chat-content { background: #faf8f4; }
   .chat-content .chat-cost-banner { background: #f2e9db; border-color: #e9dccb; }
   .chat-content .chat-cost-banner .chat-cost-title { color: #755331; }

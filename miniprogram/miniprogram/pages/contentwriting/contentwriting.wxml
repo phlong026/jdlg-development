@@ -2,11 +2,14 @@
 <view class="writing-page">
   <view class="writing-navigation"><navigation-bar title="AI辅助" back="{{true}}" background="#fbfaf7" /></view>
   <view class="writing-body">
-    <view wx:if="{{!videoBundle}}" class="writing-tabs" role="tablist">
+    <view wx:if="{{authorization.allowed && !authorizationLoading && !videoBundle}}" class="writing-tabs" role="tablist">
       <button wx:for="{{writingTypes}}" wx:key="key" class="writing-tab {{type === item.key ? 'active' : ''}}" data-type="{{item.key}}" bindtap="selectType" aria-role="tab" aria-selected="{{type === item.key}}">{{item.label}}</button>
     </view>
     <view wx:if="{{loginRequired}}" class="login-state"><text>登录后使用AI辅助</text><button class="secondary" bindtap="goLogin">去登录</button></view>
+    <view wx:elif="{{authorizationLoading}}" class="login-state" role="status">正在确认工作台授权…</view>
+    <view wx:elif="{{!authorization.allowed}}" class="login-state"><text>{{authorization.title || '设计师工作台暂不可用'}}</text><text>{{authorizationError || authorization.message || '请联系平台管理员开通工作台授权。'}}</text><button class="secondary" bindtap="checkWorkbenchAuthorization">重新检查授权</button></view>
     <block wx:else>
+      <view class="workbench-authorization-line">机构授权期内 AI 辅助写作无需额外付费</view>
       <view class="writing-panel facts-panel">
         <text class="section-title">创作素材</text>
         <label class="field"><text class="field-title">{{videoBundle ? '视频主题' : '标题'}} <text class="optional">{{videoBundle ? '' : '选填'}}</text></text><input value="{{title}}" maxlength="80" bindinput="editTitle" placeholder="输入标题" placeholder-class="placeholder" /></label>
@@ -46,7 +49,7 @@
       <text wx:if="{{error}}" class="writing-error writing-error-reserve" aria-hidden="{{true}}">{{error}}</text>
     </block>
   </view>
-  <view wx:if="{{!loginRequired}}" class="writing-footer">
+  <view wx:if="{{!loginRequired && authorization.allowed && !authorizationLoading}}" class="writing-footer">
     <text wx:if="{{error}}" class="writing-error" role="alert">{{error}}</text>
     <view class="writing-footer-actions">
     <button wx:if="{{streaming}}" class="secondary" bindtap="stopStream">停止生成</button>

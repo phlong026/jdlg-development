@@ -20,7 +20,7 @@ function loadUtil(file) {
     return module.exports;
 }
 
-const files = { displayName: 'displayName.ts', displayLabels: 'displayLabels.ts' };
+const files = { displayName: 'displayName.ts', displayLabels: 'displayLabels.ts', workbenchAuthorization: 'workbenchAuthorization.ts' };
 
 // 统一页面标题组件：结构与 src/component/PageTitle.tsx 一致（header > h1.admin-page-title + 附加内容）
 const PageTitle = ({ title, children, className }) => React.createElement('header', { className: ['admin-page-head', className].filter(Boolean).join(' ') },
@@ -29,7 +29,7 @@ const PageTitle = ({ title, children, className }) => React.createElement('heade
 /** 页面里共用显示件的 require：`../utils/displayName`、`../utils/displayLabels`、`../component/PageTitle`；其他返回 undefined */
 export function requireDisplayUtil(name) {
     if (name === '../component/PageTitle') return { __esModule: true, default: PageTitle };
-    const match = /^\.\.\/utils\/(displayName|displayLabels)$/.exec(name);
+    const match = /^\.\.\/utils\/(displayName|displayLabels|workbenchAuthorization)$/.exec(name);
     return match ? loadUtil(files[match[1]]) : undefined;
 }
 

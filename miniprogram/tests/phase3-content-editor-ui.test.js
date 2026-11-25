@@ -22,6 +22,7 @@ function loadEditor(apiOverrides = {}) {
   let aiStreamOptions = null;
   let sessionToken = 'session-token';
   const api = {
+    workbenchAuthorization: async () => ({ allowed: true, status: 'active' }),
     mutationKey: prefix => `${prefix}-key`,
     saveContent: async () => ({ content_id: 'content-one', revision: 2, version: 0, status: 'draft' }),
     previewContent: async () => ({ preview_token: 'preview-one', content: { title: '服务端预览', body_format: 'article_v2', body: '{"schema":1,"blocks":[{"kind":"paragraph","text":"正文"}]}' } }),
@@ -1257,4 +1258,75 @@ test('media and cover pickers carry the target content owner', () => {
   page.setData({ owner_id: 'owner-company' });
   page.openMediaPicker(); page.openCoverPicker();
   assert.ok(navigations.every(url => url.includes('owner=owner-company')));
+});
+
+
+for (const statusCode of [401, 403]) {
+  test('editor saving after live ' + statusCode + ' hides creator controls and preserves the unsaved draft', async () => {
+    const { page } = loadEditor({ saveContent: async () => { throw Object.assign(new Error('机构授权已到期'), { statusCode }); } });
+    page._loaded = true;
+    page.setData({ authorization: { allowed: true, status: 'active' }, authorizationLoading: false,
+      title: '未保存标题', owner_id: 'owner-a', blocks: [{ kind: 'paragraph', text: '未保存正文' }],
+      preview: { preview_token: 'old-preview' }, moreExpanded: true });
+    await page.saveDraft();
+    assert.equal(page.data.authorization, null);
+    assert.equal(page.data.denied, statusCode === 403);
+    assert.equal(page.data.loginRequired, statusCode === 401);
+    assert.equal(page.data.preview, null);
+    assert.equal(page.data.moreExpanded, false);
+    assert.equal(page.data.busy, false);
+    assert.equal(page.data.title, '未保存标题');
+    assert.equal(page.data.blocks[0].text, '未保存正文');
+  });
+}
+
+test('renewing a denied editor rechecks current owner scope and resumes the unsaved draft', async () => {
+  let reads = 0;
+  const { page } = loadEditor({
+    saveContent: async () => { throw Object.assign(new Error('授权到期'), { statusCode: 403 }); },
+    workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a'] }),
+    getContent: async () => { reads++; return { title: '服务端旧标题' }; },
+  });
+  page._loaded = true;
+  page.setData({ id: 'content-one', revision: 2, authorization: { allowed: true }, authorizationLoading: false,
+    title: '未保存标题', owner_id: 'owner-a', blocks: [{ kind: 'paragraph', text: '未保存正文' }] });
+  await page.saveDraft();
+  await page.retry();
+  assert.equal(reads, 1);
+  assert.equal(page.data.denied, false);
+  assert.equal(page.data.authorization.allowed, true);
+  assert.equal(page.data.title, '未保存标题');
+  assert.equal(page.data.blocks[0].text, '未保存正文');
+});
+
+test('an editor grant alone cannot restore a revoked content owner scope', async () => {
+  const { page } = loadEditor({
+    workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['different-owner'] }),
+  });
+  page._loaded = true;
+  page.setData({ owner_id: 'owner-a', title: '保留草稿' });
+  page.handleAuthorizationFailure({ statusCode: 403, message: '内容归属已撤销' });
+  await page.retry();
+  assert.equal(page.data.denied, true);
+  assert.equal(page.data.authorization?.allowed === true, false);
+  assert.equal(page.data.title, '保留草稿');
+});
+
+test('an account switch clears the prior editor resource denial before loading the new owner', async () => {
+  const { page, token } = loadEditor({
+    workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-b'] }),
+    listWorkbenchMedia: async () => ({ items: [] }),
+  });
+  page._loaded = true;
+  page.setData({ owner_id: 'owner-a', title: '旧账号未保存草稿' });
+  page.handleAuthorizationFailure({ statusCode: 403, message: '旧账号授权已撤销' });
+  assert.equal(page._resourceAuthorizationDenied, true);
+  const load = page.load; let loading;
+  page.load = function(...args) { loading = load.apply(this, args); return loading; };
+  token('session-two'); page.onShow(); await loading;
+  assert.equal(page._resourceAuthorizationDenied, false);
+  assert.equal(page.data.denied, false);
+  assert.equal(page.data.authorization.allowed, true);
+  assert.equal(page.data.owner_id, 'owner-b');
+  assert.equal(page.data.title, '');
 });

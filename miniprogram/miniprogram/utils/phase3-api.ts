@@ -32,7 +32,7 @@ function queryString(values) {
 
 function responseError(response, fallback) {
   const data = response && response.data || {};
-  return Object.assign(new Error(data.msg || fallback), { statusCode: response && response.statusCode || 0, code: data.code });
+  return Object.assign(new Error(data.msg || fallback), { statusCode: response && response.statusCode || 0, code: data.code, authorization: data.data && data.data.authorization });
 }
 
 function request(path, method = 'GET', body = {}, query = {}) {
@@ -46,6 +46,37 @@ function request(path, method = 'GET', body = {}, query = {}) {
     },
     fail() { reject(Object.assign(new Error('网络不可用，请检查连接'), { networkError: true })); },
   }));
+}
+
+// Company dates use China business time. Expiry is exclusive; the last included
+// day is displayed without letting the device clock decide access rights.
+function authorizationDate(value, exclusiveEnd = false) {
+  const timestamp = Date.parse(String(value || ''));
+  if (!Number.isFinite(timestamp)) return '';
+  const date = new Date(timestamp + 8 * 60 * 60 * 1000 - (exclusiveEnd ? 1 : 0));
+  return [date.getUTCFullYear(), String(date.getUTCMonth() + 1).padStart(2, '0'), String(date.getUTCDate()).padStart(2, '0')].join('.');
+}
+
+function presentWorkbenchAuthorization(value) {
+  const input = value || {};
+  const titles = {
+    active: '机构授权生效中', unauthorized: '设计师工作台未授权', not_started: '工作台授权尚未生效',
+    expired: '工作台授权已到期', organization_disabled: '机构授权已暂停',
+    member_disabled: '工作台账号授权已停用', account_banned: '当前账号已被封禁',
+  };
+  const known = Object.prototype.hasOwnProperty.call(titles, input.status);
+  const allowed = known && input.status === 'active' && input.allowed === true;
+  const status = known && (input.status !== 'active' || allowed) ? input.status : 'unavailable';
+  return Object.assign({}, input, {
+    allowed, status,
+    title: allowed ? titles.active : (titles[status] || '暂时无法确认工作台授权'),
+    message: String(input.message || (allowed ? '授权期内工作台功能无需额外付费' : '请联系平台管理员开通或恢复工作台授权。')),
+    starts_text: authorizationDate(input.starts_at), expires_text: authorizationDate(input.expires_at, true),
+  });
+}
+
+async function workbenchAuthorization() {
+  return presentWorkbenchAuthorization(await request('/api/v1/miniprogram/workbench-authorization'));
 }
 
 async function workbenchContext() {
@@ -238,6 +269,7 @@ async function writingPrompts() {
 }
 
 module.exports = {
+  workbenchAuthorization, presentWorkbenchAuthorization, authorizationDate,
   downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, listWorkbenchMedia,
   saveContent, deleteCreatedContent, deleteContentDraft, previewContent, publishContent, revokeContent, mySharesContext, listMyShares, listMyVisitors, listMyVisits, listMyVisitorEntries, convertMyVisitorToLead, listMyContentStats, listMyShareVisits,
   importCapabilities, listImports, submitImport, reuseContent, getImport, retryImport,

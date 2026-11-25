@@ -40,7 +40,7 @@ const SubNav: React.FC<SubNavProps> = ({ group, location }) => {
     const inSecondary = location.inSecondary && !!group.secondary;
     const tabs = inSecondary ? group.secondary!.pages : group.pages;
     // 详情页（如用户 360）不在 Tab 里：高亮其所属分组的落地 Tab
-    const activePath = group.pages.some((p) => p.path === location.page.path) || inSecondary ? location.page.path : group.pages[0].path;
+    const activePath = location.page.parentPath ?? (group.pages.some((p) => p.path === location.page.path) || inSecondary ? location.page.path : group.pages[0].path);
     const showEntry = !inSecondary && !!group.secondary;
 
     const trackRef = useRef<HTMLDivElement>(null);

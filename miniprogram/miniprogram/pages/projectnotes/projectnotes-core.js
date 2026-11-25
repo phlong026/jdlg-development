@@ -8,6 +8,7 @@ const { startAIStream } = require('../../utils/ai-stream');
 const { ANTI_FABRICATION_CLAUSE, noteWritingPrompt } = require('../../utils/writing-policy');
 
 const blankProtected = () => ({
+  authorization: null, authorizationLoading: false, authorizationDenied: false,
   pageView: 'list', navigationTitle: '我的项目', projectSettingsOpen: false, projectManagementOpen: false, projectLoadFailed: false,
   projectKeyword: '', projectVisibleCount: 0, projectCursor: '', projectTotal: null, projectListLoading: false, projectListError: '', projectStatus: '', projectStatusIndex: 0,
   projectStatusChoices: [{ key: '', label: '全部状态' }, { key: 'initial', label: '初步方案' }, { key: 'revising', label: '修改中' }, { key: 'confirmed', label: '已确认' }, { key: 'archived', label: '已归档' }], packageDeliveryCount: null, pendingFeedbackCount: null, activeMemberCount: null,
@@ -34,6 +35,15 @@ const projectCountState = result => ({
   pendingFeedbackCount: projectAggregateCount(result && result.unresolved_feedback_count),
   activeMemberCount: projectAggregateCount(result && result.active_member_count),
 });
+const projectOwnerState = context => {
+  const owners = context.owners || [];
+  const choices = Array.isArray(context.owner_choices) ? context.owner_choices : [];
+  const ownerChoices = owners.map((ownerID, index) => {
+    const choice = choices.find(item => item && item.owner_id === ownerID);
+    return { owner_id: ownerID, display_name: choice && choice.display_name || (owners.length === 1 ? '当前账号' : `项目归属 ${index + 1}`) };
+  });
+  return { owners, ownerChoices, ownerID: owners[0] || '', ownerIndex: 0 };
+};
 const filteredProjectState = (projects, keyword) => {
   const query = String(keyword || '').trim().toLowerCase();
   const rows = (projects || []).map(project => Object.assign({}, project, {
@@ -88,7 +98,7 @@ const NOTE_ROW_PREVIEW_WORKERS = 2;
 const PROJECT_LIST_PREVIEW_LIMIT = 6;
 const PROJECT_LIST_PREVIEW_WORKERS = 2;
 const PROJECT_PAGE_SIZE = 30;
-const projectListFields = ['projects', 'projectKeyword', 'projectVisibleCount', 'projectCursor', 'projectTotal', 'projectListError', 'projectStatus', 'projectStatusIndex', 'owners', 'ownerChoices', 'ownerID', 'ownerIndex'];
+const projectListFields = ['authorization', 'authorizationLoading', 'authorizationDenied', 'projects', 'projectKeyword', 'projectVisibleCount', 'projectCursor', 'projectTotal', 'projectListError', 'projectStatus', 'projectStatusIndex', 'owners', 'ownerChoices', 'ownerID', 'ownerIndex'];
 const projectListState = data => {
   const state = {};
   for (const key of projectListFields) state[key] = data[key];
@@ -246,6 +256,7 @@ Page({
     if (this.data.pageView === 'editor') this.acceptPendingMedia();
     const afterRecheck = (resumeProjects = true) => {
       this.flushPickerFeedback();
+      if (!this.data.authorization?.allowed || this.data.authorizationLoading || this.data.authorizationDenied || this.data.accessRecheckRequired) return;
       if (resumeProjects) this.resumeProjectList();
       this.resumeNoteMediaPreviews(); this.resumeNoteRowPreviews();
       if (this.data.pageView === 'version' || this.data.pageView === 'members') {
@@ -324,6 +335,7 @@ Page({
     return attempt;
   },
   async runSaveAttempt(attempt) {
+    if (this.data.authorizationLoading || this.data.authorizationDenied || this.data.loginRequired) return null;
     const epoch = this._epoch;
     this.setData({ busy: true, error: '', notice: '', projectCreatePending: attempt.kind === 'create_project' });
     if (!attempt.result && !attempt.promise) {
@@ -398,9 +410,12 @@ Page({
     if (!this.saveAttemptMatches(attempt)) return null;
     if (!attempt.result) {
       const error = attempt.error || new Error('保存结果待确认，请重试保存。'), status = Number(error.statusCode);
-      if ([401, 403, 404].includes(status)) {
+      if ([401, 403].includes(status)) {
+        this._saveAttempt = null;
+        this.handleAuthorizationFailure(error);
+      } else if (status === 404) {
         this._loaded = false; this.clearProtected();
-        this.setData({ loginRequired: status === 401, projectLoadFailed: status !== 401, error: status === 401 ? '' : error.message });
+        this.setData({ projectLoadFailed: true, error: error.message });
       } else {
         // 明确拒绝允许修正输入；网络/服务故障继续沿用原始创建载荷与操作标识。
         if (status >= 400 && status < 500 && ![408, 429].includes(status)) this._saveAttempt = null;
@@ -571,7 +586,7 @@ Page({
   loadMoreProjects() { if (!this.data.projectCursor || this.data.projectListLoading || this._projectListRefreshNeeded) return; return this.loadProjectPage(false); },
   retryProjectList() { return this._projectListRefreshNeeded || !this.data.projectCursor ? this.searchProjects() : this.loadMoreProjects(); },
   resumeProjectList() {
-    if (this.data.pageView !== 'list' || this.data.accessRecheckRequired) return;
+    if (this.data.pageView !== 'list' || this.data.accessRecheckRequired || this.data.authorizationLoading || this.data.authorizationDenied || this.data.loginRequired) return;
     if (this._projectListRefreshNeeded) return this.searchProjects();
     return this.resumeProjectListPreviews();
   },
@@ -632,6 +647,52 @@ Page({
     if (index >= 0) return this.selectNote({ detail: { value: index } });
   },
 
+  handleAuthorizationFailure(error) {
+    const status = Number(error && error.statusCode);
+    if (![401, 403].includes(status) || this._unloaded || this._token !== String(wx.getStorageSync('token') || '')) return false;
+    const pendingSave = this.saveAttemptMatches(this._saveAttempt) ? this._saveAttempt : null;
+    this._epoch = (this._epoch || 0) + 1;
+    this._protectedGeneration = (this._protectedGeneration || 0) + 1;
+    // Retain this draft's unrelated save receipt. Old callbacks lose their
+    // epoch; renewal verifies the exact project and record before adopting it.
+    if (pendingSave) pendingSave.generation = this._protectedGeneration;
+    this.stopProjectListObservation();
+    clearTimeout(this._projectSearchTimer); this._projectSearchTimer = null;
+    if (this.data.pageView === 'list' || this.data.projectListLoading) this._projectListRefreshNeeded = true;
+    this._projectListRequest = (this._projectListRequest || 0) + 1;
+    this._memberRequest = (this._memberRequest || 0) + 1;
+    this._versionSharesRequest = (this._versionSharesRequest || 0) + 1;
+    this._joinRequestsRequest = (this._joinRequestsRequest || 0) + 1;
+    this._joinRequestsRetry = false;
+    this._invitationAttempt = null;
+    this._noteMediaUpload = null; this._sendAttempt = null; this._aiPanelLaunch = null;
+    this._aiPanelRequest = (this._aiPanelRequest || 0) + 1;
+    this.abortNoteAI(); this.closeNoteVideoPreview();
+    // The editor stays in memory so renewal can resume unsaved work. No creator
+    // controls or downloads are rendered until entitlement AND project scope pass.
+    this.setData(Object.assign({ authorization: null, authorizationLoading: false, authorizationDenied: status === 403,
+      loginRequired: status === 401, loading: false, busy: false, aiPanelOpen: false, aiPanelStreaming: false,
+      projectCreatePending: !!pendingSave && pendingSave.kind === 'create_project',
+      projectListLoading: false, memberLoading: false, versionSharesLoading: false, requestsLoading: false, historyLoading: false,
+      memberRows: [], memberCursor: '', memberLoaded: false, memberError: '', joinRequests: [],
+      memberInvitations: [], memberInvitation: null, memberInvitationPath: '',
+      versionShareRows: [], versionSharesCursor: '', versionSharesLoaded: false, versionSharesError: '',
+      aiPanelText: '', error: error.message || '工作台授权已失效，请联系管理员。', notice: '' },
+      this.data.pageView === 'list' ? { projects: [], projectVisibleCount: 0, projectCursor: '', projectTotal: null, projectListError: '' } : {}));
+    return true;
+  },
+  async checkWorkbenchAuthorization(epoch, holdForProjectScope = false) {
+    this.setData({ authorization: null, authorizationLoading: true, authorizationDenied: false });
+    const authorization = await api.workbenchAuthorization();
+    if (!this.current(epoch)) return false;
+    if (!authorization.allowed) {
+      this.handleAuthorizationFailure({ statusCode: 403, message: authorization.message });
+      this.setData({ authorization, authorizationDenied: true });
+      return false;
+    }
+    this.setData({ authorization, authorizationLoading: holdForProjectScope });
+    return true;
+  },
   async revalidateProjectAccess() {
     const epoch = this._epoch = (this._epoch || 0) + 1;
     const project = this.data.selectedProject;
@@ -642,13 +703,15 @@ Page({
       ? { busy: !!this._noteMediaUpload || !!pending, loginRequired: false, accessRecheckRequired: false, error: '', notice: '' }
       : { busy: !!pending, loading: true, loginRequired: false, accessRecheckRequired: false, error: '', notice: '' });
     try {
+      if (!await this.checkWorkbenchAuthorization(epoch, true)) return;
       if (pending && pending.promise) await pending.promise;
       if (!this.current(epoch)) return;
       const projectID = pending && pending.kind === 'create_project' && pending.result ? pending.result.project_id : project && project.project_id;
       const detail = projectID ? await api.getProjectNoteProject(projectID) : await api.workbenchContext();
       if (!this.current(epoch)) return;
       const counts = project && projectRequest === this._projectRequest && this.data.selectedProject && this.data.selectedProject.project_id === project.project_id ? projectCountState(detail) : {};
-      this.setData(Object.assign({ loading: false, accessRecheckRequired: false, notice: '' }, counts));
+      const owners = !projectID && this.data.pageView === 'list' ? projectOwnerState(detail) : {};
+      this.setData(Object.assign({ loading: false, authorizationLoading: false, accessRecheckRequired: false, notice: '' }, counts, owners));
       if (pending && this._saveAttempt === pending && this.saveAttemptMatches(pending)) {
         await this.recoverSaveResult(pending, detail);
         if (this.current(epoch) && this._saveAttempt === pending && await this.validateSaveReceipt(pending, detail, epoch)
@@ -663,10 +726,18 @@ Page({
         this.setData({ loginRequired: status === 401, projectLoadFailed: status !== 401, error: status === 401 ? '' : '项目访问权限已变更，请重新加载或联系管理员。' });
         return;
       }
-      this.setData({ loading: false, accessRecheckRequired: true, notice: '权限重验失败，未保存内容已保留，请重试。' });
+      this.setData({ loading: false, authorization: null, authorizationLoading: false, accessRecheckRequired: true, notice: '授权重验失败，未保存内容已保留，请重试。' });
     }
   },
-  retryProjectAccess() { return this._loaded ? this.revalidateProjectAccess() : this.loadProjects(); },
+  async retryProjectAccess() {
+    await (this._loaded ? this.revalidateProjectAccess() : this.loadProjects());
+    if (!this.data.authorization?.allowed || this.data.authorizationLoading || this.data.authorizationDenied
+      || this.data.accessRecheckRequired || this.data.loginRequired) return;
+    if (this.data.pageView === 'members') return Promise.all([this.loadMembers(), this.loadJoinRequests()]);
+    if (this.data.pageView === 'shares') return this.loadVersionShares();
+    if (this.data.pageView === 'history') return this.loadHistory();
+    if (this.data.pageView === 'list') return this.resumeProjectList();
+  },
 
   async fetchProjectPage(cursor, keyword, status) {
     const page = await api.listProjectNoteProjects({ limit: PROJECT_PAGE_SIZE, cursor: cursor || '', q: keyword || '', status: status || '' });
@@ -684,7 +755,7 @@ Page({
     return { projects, cursor: next, total: Number.isSafeInteger(page.total_count) && page.total_count >= 0 ? page.total_count : null };
   },
   async loadProjectPage(reset) {
-    if (!this._loaded || this.data.pageView !== 'list' || this._visible === false) return;
+    if (!this._loaded || this.data.pageView !== 'list' || this._visible === false || this.data.authorizationLoading || this.data.authorizationDenied || this.data.loginRequired || this.data.accessRecheckRequired) return;
     const launch = { epoch: this._epoch, token: this._token, account: draftAccount(), generation: this._protectedGeneration || 0,
       request: this._projectListRequest = (this._projectListRequest || 0) + 1, keyword: this.data.projectKeyword, status: this.data.projectStatus };
     const current = () => this.current(launch.epoch) && this._projectListRequest === launch.request && this._token === launch.token
@@ -717,17 +788,13 @@ Page({
     this._projectListGeneration = (this._projectListGeneration || 0) + 1;
     this.setData(Object.assign(blankProtected(), { loading: true, loginRequired: false, error: '', notice: '' }));
     try {
+      if (!await this.checkWorkbenchAuthorization(epoch)) return;
       const [page, context] = await Promise.all([this.fetchProjectPage('', '', ''), api.workbenchContext()]);
       if (!this.current(epoch) || draftAccount() !== account) return;
-      const owners = context.owners || [];
-      const choices = Array.isArray(context.owner_choices) ? context.owner_choices : [];
-      const ownerChoices = owners.map((ownerID, index) => {
-        const choice = choices.find(item => item && item.owner_id === ownerID);
-        return { owner_id: ownerID, display_name: choice && choice.display_name || (owners.length === 1 ? '当前账号' : `项目归属 ${index + 1}`) };
-      });
+      const owners = projectOwnerState(context);
       this._loaded = true;
       this._projectListRefreshNeeded = false;
-      this.setData(Object.assign({ owners, ownerChoices, ownerID: owners[0] || '', ownerIndex: 0, loading: false, projectCursor: page.cursor, projectTotal: page.total }, filteredProjectState(page.projects, '')), () => this.observeProjectListPreviews());
+      this.setData(Object.assign({ loading: false, projectCursor: page.cursor, projectTotal: page.total }, owners, filteredProjectState(page.projects, '')), () => this.observeProjectListPreviews());
       const selectedID = this._targetProjectID || this._selectedProjectID;
       if (selectedID) { this._targetProjectID = ''; if (this._targetNoteID) { this._selectedNoteID = this._targetNoteID; this._targetNoteID = ''; } if (this._targetView) { this._nextPageView = this._targetView; this._targetView = ''; } await this.openProject(selectedID, epoch); }
       else if (this._targetCustomerRef) await this.preselectProjectCustomer(epoch);
@@ -735,7 +802,7 @@ Page({
       if (!this.current(epoch) || draftAccount() !== account) return;
       this._loaded = false;
       this.clearProtected();
-      this.setData({ loading: false, projectLoadFailed: true, loginRequired: error.statusCode === 401, error: error.statusCode === 403 ? (error.message || '暂无私人项目管理权限，请联系管理员。') : '私人项目暂不可用，请稍后重试。' });
+      this.setData({ loading: false, authorizationLoading: false, authorizationDenied: error.statusCode === 403, projectLoadFailed: true, loginRequired: error.statusCode === 401, error: error.statusCode === 403 ? (error.message || '暂无私人项目管理权限，请联系管理员。') : '私人项目暂不可用，请稍后重试。' });
     }
   },
 
@@ -749,7 +816,7 @@ Page({
     }
   },
   observeProjectListPreviews() {
-    if (this.data.pageView !== 'list' || this._visible === false) return;
+    if (this.data.pageView !== 'list' || this._visible === false || this.data.authorizationLoading || this.data.authorizationDenied || this.data.loginRequired) return;
     this.stopProjectListObservation(false);
     const epoch = this._epoch, generation = this._projectListGeneration;
     const create = typeof this.createIntersectionObserver === 'function' ? options => this.createIntersectionObserver(options)
@@ -772,7 +839,7 @@ Page({
     });
   },
   measureProjectListPreviews() {
-    if (this._projectListObserver || this.data.pageView !== 'list' || typeof wx.createSelectorQuery !== 'function') return;
+    if (this._projectListObserver || this.data.pageView !== 'list' || typeof wx.createSelectorQuery !== 'function' || this.data.authorizationLoading || this.data.authorizationDenied || this.data.loginRequired) return;
     const epoch = this._epoch, generation = this._projectListGeneration;
     const info = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
     wx.createSelectorQuery().selectAll('.project-row').fields({ rect: true, dataset: true }, rows => {
@@ -799,6 +866,7 @@ Page({
     while (pool.active < PROJECT_LIST_PREVIEW_WORKERS && pool.queue.length) {
       const job = pool.queue.shift(), context = this._projectListPreviewContext;
       const allowed = context && this.current(context.epoch) && this.data.pageView === 'list' && !this.data.accessRecheckRequired
+        && !this.data.authorizationLoading && !this.data.authorizationDenied && !this.data.loginRequired
         && this._token === job.owner.token && draftAccount() === job.owner.account && (this._protectedGeneration || 0) === job.owner.generation
         && (this.data.projects || []).some(item => item.project_id === job.projectID && item.preview_media_id === job.mediaID && item.search_visible !== false);
       if (!allowed) {
@@ -995,7 +1063,7 @@ Page({
       }
       this.setData({ previewLoading: false, previewBodyFormat: draft.body_format, previewBody: draft.body, previewBlocks: blocks, previewMedia: presentation.media, previewMediaGroups: presentation.groups, previewPresentation, previewMediaErrors: {}, previewVideoStarted: {} });
     } catch (error) {
-      if (current()) this.setData({ previewLoading: false, previewError: error.message || '预览加载失败，内容已保留，请重试。' });
+      if (current() && !this.handleAuthorizationFailure(error)) this.setData({ previewLoading: false, previewError: error.message || '预览加载失败，内容已保留，请重试。' });
     }
   },
   // T2.2：重开草稿时按 media_id 补缩略图；只补目标项、并发去重、失败收尾，补下载路径不进入保存载荷。
@@ -1240,6 +1308,7 @@ Page({
       this.setData({ customerRef: item.customer_ref, customerName: item.nickname || '已识别客户' });
     } catch (error) {
       if (!this.current(epoch) || this._targetCustomerRef !== ref || request !== this._customerRequest || this.data.pageView !== 'create') return;
+      if (this.handleAuthorizationFailure(error)) return;
       this._targetCustomerRef = '';
       this.setData({ customerLoading: false, error: error.message || '客户权限核验失败，请重新选择。' });
     }
@@ -1273,7 +1342,7 @@ Page({
       const items = append === true ? this.data.projectCustomers.concat(page.items || []) : page.items || [];
       const seen = new Set();
       this.setData({ customerLoading: false, projectCustomers: items.filter(item => { if (!item.customer_ref || seen.has(item.customer_ref)) return false; seen.add(item.customer_ref); return true; }), customerCursor: page.next_cursor || page.cursor || '', customerAsOf: page.as_of || this.data.customerAsOf, customerWindowNext: page.share_window && page.share_window.next_cursor || '' });
-    } catch (error) { if (this.current(epoch) && request === this._customerRequest) this.setData({ customerLoading: false, customerError: error.message || '客户加载失败，可重试' }); }
+    } catch (error) { if (this.current(epoch) && request === this._customerRequest && !this.handleAuthorizationFailure(error)) this.setData({ customerLoading: false, customerError: error.message || '客户加载失败，可重试' }); }
   },
   selectProjectCustomer(event) {
     const item = this.data.projectCustomers.find(item => item.customer_ref === String(event.currentTarget.dataset.ref || ''));
@@ -1297,7 +1366,7 @@ Page({
         notice: saved.customer_ref ? '客户已关联到项目。' : '已解除客户关联。',
       }, projectState));
     } catch (error) {
-      if (this.current(launch.epoch) && this._token === launch.token) this.setData({ busy: false, error: error.message || '客户关联保存失败，请重试。' });
+      if (this.current(launch.epoch) && this._token === launch.token && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '客户关联保存失败，请重试。' });
     }
   },
   async createProjectNoteProject() {
@@ -1346,12 +1415,13 @@ Page({
       if (this.data.pageView === 'list') void this.searchProjects();
     } catch (error) {
       if (!this.current(launch.epoch) || this._token !== launch.token) return;
+      if (this.handleAuthorizationFailure(error)) return;
       const message = Number(error && error.statusCode) === 409 ? '项目已更新，请刷新后再删除。' : error.message || '项目删除失败';
       this.setData({ busy: false, error: message });
     }
   },
   async openProject(projectID, epoch, notice) {
-    if (!projectID) return;
+    if (!projectID || this.data.authorizationLoading || this.data.authorizationDenied || this.data.loginRequired || this.data.accessRecheckRequired) return;
     this.stopProjectListObservation(false); clearTimeout(this._projectSearchTimer); this._projectSearchTimer = null;
     this._projectListRequest = (this._projectListRequest || 0) + 1;
     if (this.data.projectListLoading) this._projectListRefreshNeeded = true;
@@ -1390,8 +1460,9 @@ Page({
         if (fixed) this.resumeFixedVersionMedia();
         if (requestedView === 'members') await Promise.all([this.loadMembers(), this.loadJoinRequests()]);
       }
-    } catch (_) {
+    } catch (error) {
       if (!this.current(epoch) || request !== this._projectRequest) return;
+      if (this.handleAuthorizationFailure(error)) return;
       this.clearProtected(); this.setData(Object.assign({}, kept, { error: requested ? '目标固定版本暂不可访问，未切换到其他版本。' : '私人项目暂不可访问。', busy: false }));
     }
   },
@@ -1614,7 +1685,9 @@ Page({
     await this.loadHistory();
   },
   async loadHistory(event) {
-    const project = this.data.selectedProject; if (!project || this.data.historyLoading || this.data.busy) return;
+    const project = this.data.selectedProject;
+    if (!project || this.data.historyLoading || this.data.busy || this.data.accessRecheckRequired
+      || this.data.authorizationLoading || this.data.authorizationDenied || this.data.loginRequired) return;
     const direction = event && event.currentTarget && event.currentTarget.dataset.direction;
     let page = this.data.historyPage;
     const cursors = this.data.historyCursors.slice();
@@ -1638,6 +1711,7 @@ Page({
       this.setData({ historyItems: items, historyPage: page, historyCursors: cursors, historyNextCursor: result.next_cursor || '', historyLoaded: true, historyLoading: false });
     } catch (error) {
       if (!current()) return;
+      if (this.handleAuthorizationFailure(error)) return;
       if (this.data.shareManagementMode && this.handleShareManagementAccessFailure(error)) return;
       this.setData({ historyLoading: false, error: error.message || '历史记录加载失败，可重试' });
     }
@@ -1722,7 +1796,7 @@ Page({
       if (!selected()) return;
       await new Promise((resolve, reject) => wx.openDocument({ filePath, fileType: 'docx', showMenu: true, success: resolve, fail: () => reject(new Error('Word 文件打开失败，请重试')) }));
       if (selected()) this.setData({ busy: false, notice: '已打开所选固定版本的 Word 文件。' });
-    } catch (error) { if (selected()) this.setData({ busy: false, error: error.message || 'Word 导出失败' }); }
+    } catch (error) { if (selected() && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || 'Word 导出失败' }); }
   },
 
   setMemberKeyword(event) {
@@ -1735,7 +1809,7 @@ Page({
   retryMembers() { return this.loadMembers(!!this.data.memberCursor); },
   async loadMembers(append = false) {
     const project = this.data.selectedProject;
-    if (!project || this.data.pageView !== 'members' || this.data.busy || this.data.accessRecheckRequired
+    if (!project || this.data.pageView !== 'members' || this.data.busy || this.data.accessRecheckRequired || this.data.authorizationLoading || this.data.authorizationDenied || this.data.loginRequired
       || append && (this.data.memberLoading || !this.data.memberCursor)) return;
     const epoch = this._epoch, projectID = project.project_id, account = draftAccount();
     const generation = this._protectedGeneration || 0, request = this._memberRequest = (this._memberRequest || 0) + 1;
@@ -1755,8 +1829,9 @@ Page({
       this.setData({ memberRows: rows, memberCursor: String(page.next_cursor || ''), memberLoaded: true, memberLoading: false });
     } catch (error) {
       if (!current()) return;
+      if (this.handleAuthorizationFailure(error)) return;
       const status = Number(error.statusCode);
-      if ([401, 403, 404].includes(status)) {
+      if (status === 404) {
         this._loaded = false; this.clearProtected();
         this.setData({ loginRequired: status === 401, projectLoadFailed: status !== 401, error: status === 401 ? '' : '项目访问权限已变更，请重新加载。' });
       } else this.setData({ memberLoading: false, memberError: error.message || '成员加载失败，请重试。' });
@@ -1767,7 +1842,7 @@ Page({
 
   async loadJoinRequests() {
     const project = this.data.selectedProject;
-    if (!project || this.data.requestsLoading) return;
+    if (!project || this.data.requestsLoading || this.data.authorizationLoading || this.data.authorizationDenied || this.data.loginRequired) return;
     const epoch = this._epoch, projectID = project.project_id;
     const request = this._joinRequestsRequest = (this._joinRequestsRequest || 0) + 1;
     this._joinRequestsRetry = false;
@@ -1782,6 +1857,7 @@ Page({
       });
       if (this._joinRequestsRetry && this.current(epoch) && !this.data.requestsLoading) { this._joinRequestsRetry = false; void this.loadJoinRequests(); }
     } catch (error) {
+      if (this.current(epoch) && request === this._joinRequestsRequest && this.handleAuthorizationFailure(error)) return;
       if (request === this._joinRequestsRequest && this.data.requestsLoading) {
         this.setData({ requestsLoading: false });
         if (this.current(epoch) && this.data.selectedProject && this.data.selectedProject.project_id === projectID
@@ -1808,7 +1884,7 @@ Page({
       this.setData({ busy: false, memberInvitation: invitation, memberInvitationPath: invitationPath, memberInvitations, notice: '邀请链接已复制，发给对方即可。' }, () => {
         if (typeof wx.setClipboardData === 'function') wx.setClipboardData({ data: invitationPath, fail: () => {} });
       });
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '邀请生成失败' }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '邀请生成失败' }); }
   },
   async revokeProjectInvitation(event) {
     const project = this.data.selectedProject;
@@ -1827,11 +1903,11 @@ Page({
         memberInvitations: this.data.memberInvitations.filter(item => item.invitation_id !== invitationID),
         notice: '邀请已撤销。',
       });
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '邀请撤销失败' }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '邀请撤销失败' }); }
   },
   async revokeAllProjectInvitations() {
     const project = this.data.selectedProject;
-    if (!project || this.data.busy) return;
+    if (!project || this.data.busy || this.data.authorizationLoading || this.data.authorizationDenied || this.data.loginRequired) return;
     const projectID = project.project_id, epoch = this._epoch, account = draftAccount(), generation = this._protectedGeneration || 0, projectRequest = this._projectRequest;
     const current = () => this.current(epoch) && draftAccount() === account && generation === (this._protectedGeneration || 0) && projectRequest === this._projectRequest
       && this.data.selectedProject && this.data.selectedProject.project_id === projectID;
@@ -1846,8 +1922,9 @@ Page({
       this.setData({ memberInvitations: [], memberInvitation: null, memberInvitationPath: '', requestsLoading: false, busy: false, notice: '有效邀请已全部撤销。' });
     } catch (error) {
       if (!current()) return;
+      if (this.handleAuthorizationFailure(error)) return;
       const status = Number(error && error.statusCode);
-      if ([401, 403, 404].includes(status)) {
+      if (status === 404) {
         this._loaded = false; this._invitationAttempt = null;
         this._joinRequestsRequest = (this._joinRequestsRequest || 0) + 1;
         this.clearProtected();
@@ -1871,7 +1948,7 @@ Page({
       this.setData({ busy: false });
       await this.refreshProject('已批准加入项目。');
       if (this.current(epoch)) await this.openMembers();
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '批准失败' }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '批准失败' }); }
   },
   async revokeProjectNoteMember(event) { return this.memberMutation(event && event.currentTarget.dataset.account); },
   confirmMemberRemoval(member) {
@@ -1883,7 +1960,7 @@ Page({
   async memberMutation(supplied, action = 'remove') {
     const project = this.data.selectedProject, account = Number(supplied);
     const member = this.data.memberRows.find(item => Number(item.actor_id) === account && item.active !== false);
-    if (!project || !member || !Number.isInteger(account) || account <= 0 || this.data.busy || this.data.accessRecheckRequired) return;
+    if (!project || !member || !Number.isInteger(account) || account <= 0 || this.data.busy || this.data.accessRecheckRequired || this.data.authorizationLoading || this.data.authorizationDenied || this.data.loginRequired) return;
     const epoch = this._epoch, owner = draftAccount(), generation = this._protectedGeneration || 0;
     const projectRequest = this._projectRequest || 0, view = this.data.pageView;
     const current = () => this.current(epoch) && owner === draftAccount() && generation === (this._protectedGeneration || 0)
@@ -1899,7 +1976,7 @@ Page({
       if (!current()) return;
       this.setData({ busy: false });
       await this.refreshProject(action === 'confirmer' ? '指定成员已设为方案确认人。' : '项目成员资格已移除；已发出的独立分享链接仍需在对应固定版本撤销。');
-    } catch (error) { if (current()) this.setData({ busy: false, error: error.message || '成员设置失败' }); }
+    } catch (error) { if (current() && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '成员设置失败' }); }
   },
 
   noteDraft() {
@@ -2016,9 +2093,14 @@ Page({
           const text = String(full || '').trim();
           this.setData({ aiPanelStreaming: false, aiPanelText: text, aiPanelNotice: text ? '已生成，可编辑后插入或复制。' : '生成为空，请调整资料后重试。' });
         },
-        onError: message => {
+        onError: (message, statusCode) => {
           if (!current()) return;
           this._aiPanelTask = null;
+          if (statusCode === 401 || statusCode === 403) {
+            this._loaded = false; this.clearProtected();
+            this.setData({ authorizationDenied: statusCode === 403, loginRequired: statusCode === 401, error: message || '工作台授权已失效，请联系管理员。' });
+            return;
+          }
           this.setData({ aiPanelStreaming: false, aiPanelError: message || '生成失败，请重试' });
         },
       });
@@ -2193,7 +2275,7 @@ Page({
       this._selectedNoteID = copy.note_id; this._newNote = false; this._selectedVersionID = '';
       this.setData({ busy: false });
       await this.refreshProject('已复制保存过的笔记内容；副本不含历史分享、业主反馈或确认记录。');
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '笔记复制失败' }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '笔记复制失败' }); }
   },
   async deleteProjectNote(target, fromList, launched) {
     const note = target && target.note_id ? target : this.data.note; if (!note || this.data.busy || this.data.historyMode) return;
@@ -2224,7 +2306,7 @@ Page({
       this.resetDraftInstance();
       this.setData({ busy: false });
       await this.refreshProject('草稿已移除，历史版本与业主记录仍保留。');
-    } catch (error) { if (this.current(epoch) && this._token === token) this.setData({ busy: false, error: Number(error && error.statusCode) === 409 ? '笔记已更新，请刷新后再删除。' : error.message || '笔记删除失败' }); }
+    } catch (error) { if (this.current(epoch) && this._token === token && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: Number(error && error.statusCode) === 409 ? '笔记已更新，请刷新后再删除。' : error.message || '笔记删除失败' }); }
   },
   async createProjectNote() { return this.persistNote(false); },
   async saveProjectNote() { return this.persistNote(true); },
@@ -2488,8 +2570,13 @@ Page({
     }
     if (accountValid) this.publishMediaFailures();
   },
-  // 权限终态同时废弃在途详情与媒体响应，避免清空后被旧请求恢复私密内容。
+  // 认证/授权失败隐藏同账号草稿并废弃旧响应；资源不存在仍清空。
   handleNoteMediaAccessFailure(status) {
+    if (status === 401 || status === 403) {
+      this.handleAuthorizationFailure({ statusCode: status, message: status === 401
+        ? '登录已失效，请重新登录。' : '项目访问权限或工作台授权已变更，请重新检查或联系管理员。' });
+      return;
+    }
     this._epoch = (this._epoch || 0) + 1;
     this._loaded = false;
     this.clearProtected();
@@ -2634,7 +2721,7 @@ Page({
       wx.navigateTo({ url: '/pages/projectnoteview/projectnoteview?pns=' + encodeURIComponent(share.share_token), fail: () => this.setData({ error: '预览打开失败，内容和分享已保留，可再次点击“发给客户”。' }) });
       return share;
     } catch (error) {
-      if (this.sendOperationCurrent(launch, false)) this.setData({ busy: false, error: error.message || '发送准备失败，可从当前步骤继续。' });
+      if (this.sendOperationCurrent(launch, false)) { if (this.handleAuthorizationFailure(error)) return null; this.setData({ busy: false, error: error.message || '发送准备失败，可从当前步骤继续。' }); }
       else this.stopStaleSend(launch);
       return null;
     }
@@ -2659,7 +2746,7 @@ Page({
         await this.refreshProject('版本已冻结，可直接创建分享发给客户。');
       }
     }
-    catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '版本冻结失败' }); }
+    catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '版本冻结失败' }); }
   },
   async createProjectNoteShare() {
     const version = this.data.frozenVersion; if (!version || this.data.busy) return;
@@ -2674,7 +2761,7 @@ Page({
       this.setData({ activeShare: share, busy: false, notice: '私密分享入口已生成，正在打开预览。' }, () => {
         if (typeof wx.navigateTo === 'function') wx.navigateTo({ url: '/pages/projectnoteview/projectnoteview?pns=' + encodeURIComponent(share.share_token), fail: () => {} });
       });
-    } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '分享创建失败，可直接重试本次请求。' }); }
+    } catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '分享创建失败，可直接重试本次请求。' }); }
   },
   openVersionShares(version) {
     if (!version || !version.version_id || !this.data.selectedProject || this.data.busy || this.data.accessRecheckRequired) return;
@@ -2688,15 +2775,16 @@ Page({
   loadMoreVersionShares() { return this.loadVersionShares(true); },
   retryVersionShares() { return this.loadVersionShares(!!this.data.versionSharesCursor); },
   handleShareManagementAccessFailure(error) {
+    if (this.handleAuthorizationFailure(error)) return true;
     const status = Number(error && error.statusCode);
-    if (![401, 403, 404].includes(status)) return false;
+    if (status !== 404) return false;
     this._loaded = false; this.clearProtected();
     this.setData({ loginRequired: status === 401, projectLoadFailed: status !== 401, error: status === 401 ? '' : '项目分享管理权限已变更，请重新加载。' });
     return true;
   },
   async loadVersionShares(append = false) {
     const project = this.data.selectedProject, version = this.data.selectedShareVersion;
-    if (!project || !version || this.data.pageView !== 'shares' || this.data.busy || this.data.accessRecheckRequired
+    if (!project || !version || this.data.pageView !== 'shares' || this.data.busy || this.data.accessRecheckRequired || this.data.authorizationLoading || this.data.authorizationDenied || this.data.loginRequired
       || append && (this.data.versionSharesLoading || !this.data.versionSharesCursor)) return;
     const epoch = this._epoch, account = draftAccount(), generation = this._protectedGeneration || 0, projectRequest = this._projectRequest || 0;
     const request = this._versionSharesRequest = (this._versionSharesRequest || 0) + 1, cursor = append ? this.data.versionSharesCursor : '';
@@ -2729,7 +2817,7 @@ Page({
   async revokeManagedShare(event) {
     const shareID = String(event && event.currentTarget && event.currentTarget.dataset.id || '');
     const share = this.data.versionShareRows.find(item => item.share_id === shareID), project = this.data.selectedProject, version = this.data.selectedShareVersion;
-    if (!share || share.status !== 'active' || !project || !version || this.data.pageView !== 'shares' || this.data.busy || this.data.accessRecheckRequired) return;
+    if (!share || share.status !== 'active' || !project || !version || this.data.pageView !== 'shares' || this.data.busy || this.data.accessRecheckRequired || this.data.authorizationLoading || this.data.authorizationDenied || this.data.loginRequired) return;
     const epoch = this._epoch, account = draftAccount(), generation = this._protectedGeneration || 0, projectRequest = this._projectRequest || 0;
     const current = () => this.current(epoch) && account === draftAccount() && generation === (this._protectedGeneration || 0)
       && projectRequest === (this._projectRequest || 0) && this.data.pageView === 'shares'
@@ -2758,7 +2846,7 @@ Page({
     const share = this.data.activeShare; if (!share || this.data.busy) return;
     const epoch = this._epoch; this.setData({ busy: true, error: '', notice: '' });
     try { await api.revokeProjectNoteShare(share.share_id); if (!this.current(epoch)) return; if (this._issuedShare && this._issuedShare.share_id === share.share_id) this._issuedShare = null; forgetShareToken(share.share_id); this._shareAttempt = null; this.setData({ activeShare: null, busy: false, notice: '分享已撤回，原入口立即失效。' }); }
-    catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '分享撤回失败' }); }
+    catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '分享撤回失败' }); }
   },
   async regenerateProjectShare() {
     const share = this.data.activeShare;
@@ -2772,7 +2860,7 @@ Page({
       this.setData({ activeShare: null, busy: false });
       await this.createProjectNoteShare();
     } catch (error) {
-      if (this.current(epoch)) this.setData({ busy: false, error: error.message || '重新生成分享失败' });
+      if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '重新生成分享失败' });
     }
   },
   copySharePath() { const token = this.data.activeShare && this.data.activeShare.share_token; if (token) wx.setClipboardData({ data: 'pages/projectnoteview/projectnoteview?pns=' + encodeURIComponent(token) }); },
@@ -2784,7 +2872,7 @@ Page({
     const signature = [this.data.feedbackID, this.data.feedbackReply].join('\n');
     if (!this._resolutionAttempt || this._resolutionAttempt.signature !== signature) this._resolutionAttempt = { signature, key: api.mutationKey('project-note-feedback') };
     try { await api.resolveProjectNoteFeedback(this.data.feedbackID, this.data.feedbackReply, this._resolutionAttempt.key); if (!this.current(epoch)) return; this._resolutionAttempt = null; this.setData({ busy: false, feedbackID: '', feedbackReply: '', selectedFeedback: null }); await this.refreshProject('反馈已处理；此操作不会代替业主的版本确认。'); }
-    catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '反馈处理失败' }); }
+    catch (error) { if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ busy: false, error: error.message || '反馈处理失败' }); }
   },
   goLogin() { wx.navigateTo({ url: '/pages/login/login' }); },
   onShareAppMessage(event) {

@@ -15,8 +15,8 @@ import (
 var errMySharesViewDenied = &tracking.Error{Status: 403, Message: "无本人分享记录查看权限"}
 
 // loadMiniTrackingMyScope turns current mini-account grants into the owner
-// boundary for self-only share feedback. Certified designers may view their own
-// shares, including forwarded public materials; can_manage alone is not enough.
+// boundary for self-only share feedback. An institution license opens the workbench;
+// explicit view denials and the exact sharer boundary still constrain customer data.
 func loadMiniTrackingMyScope(ctx context.Context, db *sql.DB, tenant string, actor int64) (tracking.Scope, error) {
 	scope := tracking.Scope{Tenant: tenant, Actor: actor, Owners: []string{}}
 	if actor <= 0 {
@@ -25,11 +25,14 @@ func loadMiniTrackingMyScope(ctx context.Context, db *sql.DB, tenant string, act
 	if db == nil || tenant == "" {
 		return scope, tracking.ErrUnavailable
 	}
+	if err := requireMiniWorkbenchAuthorization(ctx, db, actor); err != nil {
+		return scope, err
+	}
 	// The owner belongs to the material, not necessarily its sharer. Discover
 	// only this actor's share owners; the service still enforces exact Sharer.
 	sharer := "u:" + strconv.FormatInt(actor, 10)
 	rows, err := tracking.SourceReadDB(ctx, db).QueryContext(ctx, `SELECT t.owner_id FROM tracking_access t JOIN users u ON u.id=t.user_id
-        WHERE t.user_id=? AND t.tenant_id=? AND t.enabled=TRUE AND t.can_view=TRUE AND u.user_type='miniprogram' AND COALESCE(u.status,'active')='active'
+        WHERE t.user_id=? AND t.tenant_id=? AND t.enabled=TRUE AND t.can_view=TRUE AND u.user_type='miniprogram' AND COALESCE(u.status,'active')='active' AND COALESCE(u.merge_status,'normal')<>'merged_source'
         UNION
         SELECT candidate.owner_id FROM users u CROSS JOIN (
             SELECT CONCAT('designer-', ?) AS owner_id
@@ -37,9 +40,7 @@ func loadMiniTrackingMyScope(ctx context.Context, db *sql.DB, tenant string, act
             SELECT r.owner_id FROM tracking_records r WHERE r.tenant_id=? AND r.kind='share'
                 AND (r.visitor_key=? OR (r.visitor_key='' AND JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.sharer_id'))=?))
         ) candidate
-        WHERE u.id=? AND u.user_type='miniprogram' AND COALESCE(u.status,'active')='active'
-            AND EXISTS (SELECT 1 FROM certification_applications ca WHERE ca.user_id=u.id
-                AND ca.type='designer' AND ca.status='approved' AND TRIM(ca.identity_type)='设计师')
+        WHERE u.id=? AND u.user_type='miniprogram' AND COALESCE(u.status,'active')='active' AND COALESCE(u.merge_status,'normal')<>'merged_source'
             AND NOT EXISTS (SELECT 1 FROM tracking_access denied WHERE denied.user_id=u.id
                 AND denied.tenant_id=? AND denied.owner_id=candidate.owner_id
                 AND (denied.enabled=FALSE OR denied.can_view=FALSE))`, actor, tenant, actor, tenant, sharer, sharer, actor, tenant)

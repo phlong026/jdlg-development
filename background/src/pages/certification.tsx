@@ -310,7 +310,7 @@ const Certification: React.FC = () => {
         <div className="certification-container">
             <ManagementSearchPanel
                 title="认证审核队列"
-                description="以下统计为全库真实口径。"
+                description="以下统计为全库真实口径。设计师认证与工作台授权分别管理；认证通过后仍需分配机构授权。"
                 actions={(
                     <>
                         <button className="btn-secondary" onClick={refreshAll} disabled={loading}>
@@ -623,7 +623,7 @@ const Certification: React.FC = () => {
                         </div>
                         {drawerApp.status === 'pending_review' && (
                             <div className="cert-drawer-foot">
-                                <span className="foot-note">通过后自动开通可提现，并同步设计师/企业主页</span>
+                                <span className="foot-note">通过后自动开通可提现，并同步设计师/企业主页；工作台需另行授权</span>
                                 <button
                                     className="btn-reject"
                                     onClick={() => submitReview('reject')}

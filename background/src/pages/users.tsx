@@ -18,6 +18,9 @@ import './users.scss';
 import MobileFold from '../component/MobileFold';
 import { useIsMobile } from '../component/useIsMobile';
 import { formatUserName, visibleUsername } from '../utils/displayName';
+import { getWorkbenchOrganizations, type WorkbenchAuthorization, type WorkbenchOrganization, type WorkbenchStatus } from '../api/workbenchOrganizations';
+import { WorkbenchAuthorizationStatus } from '../component/WorkbenchAuthorization';
+import { authorizationDate, WORKBENCH_STATUS_LABELS } from '../utils/workbenchAuthorization';
 
 interface UserRow {
     id: string;
@@ -34,6 +37,7 @@ interface UserRow {
     memberStatus: string;
     memberPlanTitle: string;
     enterpriseWechatVerified: boolean;
+    workbenchAuthorization?: WorkbenchAuthorization;
 }
 
 const pageSizeOptions = [20, 50, 100];
@@ -77,6 +81,10 @@ const Users: React.FC = () => {
         wechatParam === 'pending' || wechatParam === 'verified' ? wechatParam : 'all',
     );
     const [memberFilter, setMemberFilter] = useState('');
+    const [organizationFilter, setOrganizationFilter] = useState('');
+    const [workbenchFilter, setWorkbenchFilter] = useState<WorkbenchStatus | ''>('');
+    const [organizations, setOrganizations] = useState<WorkbenchOrganization[]>([]);
+    const [organizationsError, setOrganizationsError] = useState('');
     const [createdFilter, setCreatedFilter] = useState('');
     const [stonesFilter, setStonesFilter] = useState('');
     const [riskFilter, setRiskFilter] = useState(false);
@@ -134,6 +142,7 @@ const Users: React.FC = () => {
         memberStatus: apiUser.member_status || '',
         memberPlanTitle: apiUser.member_plan_title || '',
         enterpriseWechatVerified: !!apiUser.enterprise_wechat_verified,
+        workbenchAuthorization: apiUser.workbench_authorization,
     });
 
     const buildListParams = useCallback((overrides: Partial<UserListParams> = {}): UserListParams => {
@@ -146,6 +155,8 @@ const Users: React.FC = () => {
         if (statusFilter) params.status = statusFilter;
         if (wechatFilter !== 'all') params.enterprise_wechat_status = wechatFilter;
         if (memberFilter) params.member = memberFilter as 'active' | 'none';
+        if (organizationFilter) params.organization_id = Number(organizationFilter);
+        if (workbenchFilter) params.workbench_status = workbenchFilter;
         if (createdFilter) params.created_within_days = Number(createdFilter);
         if (stonesFilter) {
             const range = STONES_RANGES.find((item) => item.key === stonesFilter);
@@ -160,31 +171,57 @@ const Users: React.FC = () => {
             params.sort_order = sortDesc ? 'desc' : 'asc';
         }
         return { ...params, ...overrides };
-    }, [page, pageSize, searchKeyword, identityFilter, statusFilter, wechatFilter, memberFilter, createdFilter, stonesFilter, riskFilter, sortBy, sortDesc]);
+    }, [page, pageSize, searchKeyword, identityFilter, statusFilter, wechatFilter, memberFilter, organizationFilter, workbenchFilter, createdFilter, stonesFilter, riskFilter, sortBy, sortDesc]);
 
     const refresh = () => setReloadSeed((value) => value + 1);
 
     useEffect(() => {
+        let current = true;
         const load = async () => {
             const requestPage = window.location.pathname;
             setLoading(true);
             try {
                 const response = await getUserList(buildListParams());
+                if (!current) return;
                 setRows(response.list.map(convertRow));
                 setTotal(response.total || 0);
                 setRevealedPhones({});
                 reportPageLoadRecovered('加载用户列表失败', requestPage);
             } catch (error) {
+                if (!current) return;
                 console.error('加载用户列表失败:', error);
                 reportPageLoadError(error, '加载用户列表失败');
             } finally {
-                setLoading(false);
+                if (current) setLoading(false);
             }
         };
         void load();
+        return () => { current = false; };
         // 列表重载只依赖筛选与分页状态；buildListParams 是它们的纯函数
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [page, pageSize, searchKeyword, identityFilter, statusFilter, wechatFilter, memberFilter, createdFilter, stonesFilter, riskFilter, sortBy, sortDesc, reloadSeed]);
+    }, [page, pageSize, searchKeyword, identityFilter, statusFilter, wechatFilter, memberFilter, organizationFilter, workbenchFilter, createdFilter, stonesFilter, riskFilter, sortBy, sortDesc, reloadSeed]);
+
+    useEffect(() => {
+        let current = true;
+        setOrganizationsError('');
+        const load = async () => {
+            try {
+                const options: WorkbenchOrganization[] = [];
+                let nextPage = 1;
+                while (current) {
+                    const result = await getWorkbenchOrganizations({ page: nextPage, page_size: 100 });
+                    options.push(...result.list);
+                    if (options.length >= result.total || result.list.length === 0) break;
+                    nextPage += 1;
+                }
+                if (current) setOrganizations(options);
+            } catch (error) {
+                if (current) setOrganizationsError((error as Error).message || '机构筛选项加载失败');
+            }
+        };
+        void load();
+        return () => { current = false; };
+    }, [reloadSeed]);
 
     // 全库统计与列表解耦：进入页面与每次刷新/封禁操作后重取
     useEffect(() => {
@@ -200,7 +237,7 @@ const Users: React.FC = () => {
 
     const hasActiveFilters = () =>
         !!searchKeyword || !!identityFilter || !!statusFilter || wechatFilter !== 'all' ||
-        !!memberFilter || !!createdFilter || !!stonesFilter || riskFilter;
+        !!memberFilter || !!organizationFilter || !!workbenchFilter || !!createdFilter || !!stonesFilter || riskFilter;
 
     const handleSearch = () => {
         const next = searchInput.trim();
@@ -219,6 +256,8 @@ const Users: React.FC = () => {
         setStatusFilter('');
         setWechatFilter('all');
         setMemberFilter('');
+        setOrganizationFilter('');
+        setWorkbenchFilter('');
         setCreatedFilter('');
         setStonesFilter('');
         setRiskFilter(false);
@@ -406,6 +445,8 @@ const Users: React.FC = () => {
     if (statusFilter) filterChips.push({ label: `状态：${statusFilter === 'banned' ? '已封禁' : '正常'}`, clear: () => setStatusFilter('') });
     if (wechatFilter !== 'all') filterChips.push({ label: `手机授权：${wechatFilter === 'verified' ? '已授权' : '待授权'}`, clear: () => setWechatFilter('all') });
     if (memberFilter) filterChips.push({ label: `会员：${memberFilter === 'active' ? '生效中' : '无会员'}`, clear: () => setMemberFilter('') });
+    if (organizationFilter) filterChips.push({ label: `机构：${organizations.find(item => String(item.id) === organizationFilter)?.name || organizationFilter}`, clear: () => { setOrganizationFilter(''); setPage(1); } });
+    if (workbenchFilter) filterChips.push({ label: `工作台：${WORKBENCH_STATUS_LABELS[workbenchFilter]}`, clear: () => { setWorkbenchFilter(''); setPage(1); } });
     if (createdFilter) filterChips.push({ label: `注册：${CREATED_RANGES.find((r) => r.key === createdFilter)?.label ?? ''}`, clear: () => setCreatedFilter('') });
     if (stonesFilter) filterChips.push({ label: `余额：${STONES_RANGES.find((r) => r.key === stonesFilter)?.label ?? ''}`, clear: () => setStonesFilter('') });
     if (riskFilter) filterChips.push({ label: '风险信号账号', clear: () => setRiskFilter(false) });
@@ -484,7 +525,16 @@ const Users: React.FC = () => {
                             <option value="">灵石余额：全部</option>
                             {STONES_RANGES.map((range) => <option key={range.key} value={range.key}>{range.label}</option>)}
                         </select>
+                        <select className="filter-select" aria-label="所属机构" value={organizationFilter} onChange={(e) => { setOrganizationFilter(e.target.value); setPage(1); }}>
+                            <option value="">所属机构：全部</option>
+                            {organizations.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                        </select>
+                        <select className="filter-select" aria-label="工作台授权状态" value={workbenchFilter} onChange={(e) => { setWorkbenchFilter(e.target.value as WorkbenchStatus | ''); setPage(1); }}>
+                            <option value="">工作台：全部</option>
+                            {Object.entries(WORKBENCH_STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                        </select>
                     </div>
+                    {organizationsError && <p className="org-error" role="alert">机构筛选项未加载：{organizationsError}<button className="org-link" onClick={refresh}>重试</button></p>}
                     </MobileFold>
                     {filterChips.length > 0 && (
                         <div className="filter-chips">
@@ -527,6 +577,7 @@ const Users: React.FC = () => {
                             <th>风险</th>
                             <th>手机授权</th>
                             <th>会员</th>
+                            <th>设计师工作台</th>
                             <th className="sortable" onClick={() => toggleSort('stones')}>
                                 灵石余额 {sortBy === 'stones' ? (sortDesc ? '↓' : '↑') : '↕'}
                             </th>
@@ -539,7 +590,7 @@ const Users: React.FC = () => {
                     <tbody>
                         {rows.length === 0 ? (
                             <tr>
-                                <td colSpan={10} className="empty-state">
+                                <td colSpan={11} className="empty-state">
                                     {loading ? '加载中...' : '没有符合当前筛选条件的用户'}
                                 </td>
                             </tr>
@@ -600,6 +651,13 @@ const Users: React.FC = () => {
                                                 : row.memberStatus === 'expired'
                                                     ? <span className="member-badge expired">已到期</span>
                                                     : <span className="user-phone-none">—</span>}
+                                        </td>
+                                        <td>
+                                            <div className="org-auth-cell">
+                                                <WorkbenchAuthorizationStatus value={row.workbenchAuthorization} />
+                                                {row.workbenchAuthorization?.organization_name && <small>{row.workbenchAuthorization.organization_name}</small>}
+                                                {row.workbenchAuthorization?.expires_at && <small>有效至 {authorizationDate(row.workbenchAuthorization.expires_at, true)}</small>}
+                                            </div>
                                         </td>
                                         <td>
                                             <span className="points-balance">
@@ -669,6 +727,12 @@ const Users: React.FC = () => {
                                             )}
                                         </div>
                                     )}
+                                    <div className="user-card-info">
+                                        <span>设计师工作台</span><WorkbenchAuthorizationStatus value={row.workbenchAuthorization} />
+                                    </div>
+                                    {row.workbenchAuthorization?.organization_name && <div className="user-card-info">
+                                        <span>{row.workbenchAuthorization.organization_name}</span><span>{authorizationDate(row.workbenchAuthorization.expires_at, true)} 到期</span>
+                                    </div>}
                                     <div className="user-card-info">
                                         <span className="points-balance">
                                             <span style={{ display: 'inline', marginRight: '4px', verticalAlign: 'middle' }}>✦</span>

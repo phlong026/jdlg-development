@@ -10,7 +10,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function harness(apiOverrides = {}, wxOverrides = {}) {
   let definition;
-  const api = { workbenchContext: async () => ({ owners: ['designer-one'] }), ...apiOverrides };
+  const api = { workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构' }), workbenchContext: async () => ({ owners: ['designer-one'] }), ...apiOverrides };
   const wx = { getStorageSync: key => key === 'token' ? 'session' : key === 'userInfo' ? { id: 101 } : '', hideShareMenu() {},
     getWindowInfo: () => ({ windowWidth: 375, windowHeight: 800 }), createVideoContext: () => ({ pause() {} }), ...wxOverrides };
   vm.runInNewContext(fs.readFileSync(corePath, 'utf8'), {
@@ -36,6 +36,125 @@ test('M06 first page is bounded and all 501 projects remain reachable with real 
   while (page.data.projectCursor) await page.onReachBottom();
   assert.equal(page.data.projects.length, 501); assert.equal(calls.length, 17);
   assert.equal(new Set(page.data.projects.map(row => row.project_id)).size, 501);
+});
+
+test('M06 institutional authorization blocks a project deep link before list and count requests', async () => {
+  const calls = [];
+  const page = harness({
+    workbenchAuthorization: async () => ({ allowed: false, status: 'unauthorized', message: '请联系管理员授权' }),
+    workbenchContext: async () => { calls.push('context'); return { owners: ['designer-one'] }; },
+    listProjectNoteProjects: async () => { calls.push('list'); return { items: [] }; },
+    getProjectNoteProject: async () => { calls.push('detail-and-counts'); return { project: { project_id: 'private-project' }, active_member_count: 2 }; },
+  });
+  page.onLoad({ project_id: 'private-project' });
+  await page.onShow();
+  assert.deepEqual(calls, []);
+  assert.equal(page.data.authorizationDenied, true);
+  assert.equal(page.data.selectedProject, null);
+  assert.equal(page.data.activeMemberCount, null);
+});
+
+test('M06 live list revocation stops paging and old observers until authorization and scope both recover', async () => {
+  let listReads = 0, checks = 0, contexts = 0, authorize, verify, disconnected = 0;
+  const callbacks = [], downloads = [];
+  const page = harness({
+    workbenchAuthorization: () => ++checks === 1
+      ? Promise.resolve({ allowed: true, status: 'active', organization_name: '测试机构' })
+      : new Promise(resolve => { authorize = resolve; }),
+    workbenchContext: () => ++contexts === 1 ? Promise.resolve({ owners: ['designer-one'] }) : new Promise(resolve => { verify = resolve; }),
+    listProjectNoteProjects: async query => {
+      listReads++;
+      if (query.cursor) throw Object.assign(new Error('机构授权已暂停'), { statusCode: 403 });
+      return { items: [{ project_id: 'one', name: '一', preview_media: { kind: 'image', media_id: 'cover' } }], next_cursor: 'next' };
+    },
+    downloadProjectNoteMedia: async (_id, media) => { downloads.push(media); return '/tmp/' + media; },
+  }, { createIntersectionObserver: () => ({ disconnect() { disconnected++; }, relativeToViewport() { return this; }, observe(_selector, callback) { callbacks.push(callback); } }) });
+  await page.onShow();
+  await page.loadMoreProjects();
+  assert.equal(page.data.authorizationDenied, true);
+  assert.equal(page.data.authorization, null);
+  assert.ok(disconnected > 0);
+  callbacks[0]({ dataset: { id: 'one' }, intersectionRatio: 1 });
+  await page.loadMoreProjects(); await page.searchProjects(); await page.retryProjectList();
+  assert.equal(listReads, 2);
+  assert.deepEqual(downloads, []);
+  const retry = page.retryProjectAccess();
+  await tick();
+  authorize({ allowed: true, status: 'active', organization_name: '测试机构' }); await tick();
+  assert.equal(page.data.authorizationLoading, true);
+  await page.searchProjects();
+  assert.equal(listReads, 2, 'the first successful gate must still wait for the original scope check');
+  verify({ owners: ['designer-one'] }); await retry;
+  assert.equal(page.data.authorizationLoading, false);
+  assert.equal(page.data.authorization.allowed, true);
+  assert.equal(listReads, 3);
+  assert.equal(page.data.projectListLoading, false);
+});
+
+test('M06 closing the institution gate cancels a debounced search without discarding its query', async () => {
+  let reads = 0;
+  const page = harness({ listProjectNoteProjects: async () => { reads++; return { items: [] }; } });
+  await page.onShow();
+  page.setProjectKeyword({ detail: { value: '尚未发送的搜索' } });
+  assert.ok(page._projectSearchTimer);
+  page.handleAuthorizationFailure(Object.assign(new Error('机构授权已暂停'), { statusCode: 403 }));
+  assert.equal(page._projectSearchTimer, null);
+  assert.equal(page.data.projectListLoading, false);
+  assert.equal(page.data.projectKeyword, '尚未发送的搜索');
+  await page.resumeProjectList();
+  assert.equal(reads, 1);
+});
+
+test('M06 a revoked cover requires fresh owners and a new project page before old cards can reappear', async () => {
+  let listReads = 0, contextReads = 0, downloads = 0, finishPage;
+  const page = harness({
+    workbenchContext: async () => ({ owners: [++contextReads === 1 ? 'original-owner' : 'new-owner'] }),
+    listProjectNoteProjects: async () => {
+      if (++listReads === 1) return { items: [{ project_id: 'revoked-project', name: '已失权项目', preview_media: { kind: 'image', media_id: 'old-cover' } }] };
+      return new Promise(resolve => { finishPage = resolve; });
+    },
+    downloadProjectNoteMedia: async () => { downloads++; throw Object.assign(new Error('项目成员资格已取消'), { statusCode: 403 }); },
+  });
+  await page.onShow(); await page._projectListPreviewPromise;
+  assert.equal(page.data.authorizationDenied, true);
+  assert.equal(page.data.projects.length, 0);
+  assert.equal(page._projectListRefreshNeeded, true);
+  const retry = page.retryProjectAccess(); await tick();
+  assert.equal(listReads, 2);
+  assert.equal(contextReads, 2);
+  assert.equal(page.data.ownerID, 'new-owner');
+  assert.deepEqual(Array.from(page.data.owners), ['new-owner']);
+  assert.equal(page.data.projects.length, 0, 'old cards must remain absent while the replacement page is pending');
+  assert.equal(page.data.projectListLoading, true);
+  finishPage({ items: [{ project_id: 'allowed-project', name: '可用项目' }], total_count: 1 }); await retry;
+  assert.equal(page.data.authorization.allowed, true);
+  assert.deepEqual(Array.from(page.data.projects, row => row.project_id), ['allowed-project']);
+  assert.equal(downloads, 1, 'the revoked cover must never be retried after its project disappears');
+});
+
+test('M06 navigation retains the organization line and a failed detail request returns to the gate', async () => {
+  let denied = false, details = 0;
+  const page = harness({
+    listProjectNoteProjects: async () => ({ items: [{ project_id: 'one', name: '一' }] }),
+    getProjectNoteProject: async () => {
+      details++;
+      if (denied) throw Object.assign(new Error('机构授权已暂停'), { statusCode: 403 });
+      return { project: { project_id: 'one', name: '一' }, notes: [], versions: [] };
+    },
+  });
+  await page.onShow();
+  await page.openProject('one', page._epoch);
+  assert.equal(page.data.authorization.allowed, true);
+  assert.equal(page.data.authorization.organization_name, '测试机构');
+  await page.handleBack();
+  assert.equal(page.data.pageView, 'list');
+  assert.equal(page.data.authorization.allowed, true);
+  denied = true; await page.openProject('one', page._epoch);
+  assert.equal(page.data.authorizationDenied, true);
+  assert.equal(page.data.authorization, null);
+  assert.equal(page.data.selectedProject, null);
+  await page.openProject('one', page._epoch);
+  assert.equal(details, 2, 'an old row event cannot reopen creator data before the recheck');
 });
 
 test('M06 server search and status find projects outside the loaded page', async () => {

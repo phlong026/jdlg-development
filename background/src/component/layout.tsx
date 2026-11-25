@@ -33,13 +33,13 @@ const AdminLayout: React.FC = () => {
     const [collapsed, setCollapsed] = useState(() => window.matchMedia('(max-width: 1024px)').matches);
     const [isMobile, setIsMobile] = useState(() => window.matchMedia('(max-width: 1024px)').matches);
     const contentRef = useRef<HTMLDivElement>(null);
-    const current = routes.find((route) => route.path === pathname);
     const session = useManagementSession();
     const [navMode, setNavMode] = useState<NavMode>(readNavMode);
     const [searchOpen, setSearchOpen] = useState(false);
     const groups = visibleGroups(session.user?.scope, session.user?.crmEnabled);
     // 在当前账号可见的分组里定位：启用 CRM 时 /customer-management 属于「销售线索」的二级页
     const where = locate(pathname, groups);
+    const current = routes.find((route) => route.path === pathname || route.path === where?.page.path);
     const subnavGroup = where?.group;
     const pageTitle = where?.page.label ?? current?.title;
 
@@ -159,7 +159,7 @@ const AdminLayout: React.FC = () => {
                 {navMode === 'new' && where && subnavGroup
                     ? (subnavGroup.display === 'cards' ? <SubNavCards group={subnavGroup} location={where} /> : <SubNav group={subnavGroup} location={where} />)
                     : null}
-                <div className="layout-content" data-admin-page={pathname} ref={contentRef}>
+                <div className="layout-content" data-admin-page={current?.path ?? pathname} ref={contentRef}>
                     {loadFailure && <div className="page-load-error" role="alert"><div><strong>页面数据未能加载</strong><p>{loadFailure}</p><small>部分数据未能加载，相关统计或列表可能不完整，请重试后再据此操作。</small></div><button type="button" onClick={() => window.location.reload()}>重新加载</button></div>}
                     {pageTitle && !PAGES_WITH_OWN_TITLE.has(pathname) ? <PageTitle title={pageTitle} /> : null}
                     <Outlet />

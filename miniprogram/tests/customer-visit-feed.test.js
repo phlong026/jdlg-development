@@ -7,6 +7,7 @@ function runtime(feed,stubs={}){
  let definition;const navigation=[],clipboard=[],queries=[],warnings=[],actionSheets=[];
  let storageToken=stubs.storageToken||'login-token';
  const apiStub=Object.assign({
+  workbenchAuthorization:async()=> ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }),
   ORIGIN:'https://api.jiadilingguang.com',
   listMyVisits:async query=>{queries.push(query);return{items:feed,as_of:'2026-11-13T08:00:00Z',next_cursor:'next-feed',share_window:{next_cursor:'older'}}},
   listMyVisitors:async()=>({items:[]}),listMyContentStats:async()=>({items:[]}),listMyShares:async()=>({items:[]}),
@@ -16,7 +17,7 @@ function runtime(feed,stubs={}){
  const protectedMedia=stubs.protectedMedia||{resolveProtectedMediaURL:async url=>'resolved:'+url};
  vm.runInNewContext(source(),{Page:o=>definition=o,wx,require:id=>id.includes('phase3-api')?apiStub:protectedMedia,Promise,Date,Number,String,Math,Set,encodeURIComponent,decodeURIComponent,setTimeout,clearTimeout,console:{log(){},warn(...args){warnings.push(args)},error(){}}});
  const page={...definition,data:structuredClone(definition.data),setData(value){Object.assign(this.data,value)}};
- return{page,navigation,clipboard,queries,warnings,actionSheets,setToken(value){storageToken=value}};
+ page.data.authorization={ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' };page.data.authorizationLoading=false;return{page,navigation,clipboard,queries,warnings,actionSheets,setToken(value){storageToken=value}};
 }
 
 const feed=[

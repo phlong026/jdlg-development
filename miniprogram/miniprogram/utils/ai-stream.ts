@@ -1,12 +1,12 @@
 // @ts-nocheck
 'use strict';
-// AI 流式生成通道（B6 抽取自 chat 页）：复用 /ai/chat/stream SSE 端点与跨块解析，
-// 供聊天页与文案页等就地生成场景共用。计费确认、余额不足提示由调用方处理。
+// 工作台专用写作通道：服务端校验机构授权，授权期内不扣个人灵石。
+// 普通聊天和 AI 视频继续使用各自的接口与计费规则。
 const { generateRequestParams, paramsToHeaders } = require('./parameter');
 const { getCachedDeviceFingerprint } = require('./deviceFingerprint');
 
 const API_BASE_URL = 'https://api.jiadilingguang.com';
-const STREAM_PATH = '/api/v1/miniprogram/ai/chat/stream';
+const STREAM_PATH = '/api/v1/miniprogram/workbench/writing/stream';
 
 function arrayBufferToString(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -150,11 +150,8 @@ function startAIStream(options) {
     data: { messages, system_prompt: '' },
     enableChunked: true,
     success: res => {
-      if (res.statusCode === 402 && res.data) {
-        const data = res.data || {};
-        const required = Number((data.data || {}).required || 0);
-        const current = Number((data.data || {}).current || 0);
-        finish(false, `当前生成需要 ${required} 灵石，你的余额为 ${current} 灵石，请先充值后再试。`, 402);
+      if (res.statusCode === 402) {
+        finish(false, '工作台写作授权状态异常，请联系管理员处理。', 402);
         return;
       }
       if (res.statusCode === 200 && res.data && typeof res.data === 'object' && res.data.code !== undefined && res.data.code !== 0) {
@@ -162,7 +159,8 @@ function startAIStream(options) {
         return;
       }
       if (res.statusCode !== 200) {
-        finish(false, `生成失败：${res.statusCode}`, res.statusCode);
+        const message = res.data && typeof res.data === 'object' && res.data.msg;
+        finish(false, message || (res.statusCode === 403 ? '工作台授权已失效，请联系管理员后重试。' : res.statusCode === 401 ? '登录已失效，请重新登录。' : `生成失败：${res.statusCode}`), res.statusCode);
         return;
       }
       processBytes(new Uint8Array(0), true);

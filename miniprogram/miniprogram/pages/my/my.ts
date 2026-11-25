@@ -24,7 +24,7 @@ type MyMenuItem = {
   available?: boolean;
 };
 
-function hasDesignerWorkbenchAccess(options: {
+function hasCertifiedDesignerAccess(options: {
   hasLoginToken?: boolean;
   certStatus?: string;
   certType?: string;
@@ -96,19 +96,12 @@ function resolveVipDisplays(hasLoginToken: boolean, ...sources: any[]) {
   };
 }
 
-function buildCommonMenuItems(options: {
-  hasShareVisitAccess?: boolean;
-  hasContentWorkbenchAccess?: boolean;
-  workbenchAccessLoading?: boolean;
-} = {}): MyMenuItem[] {
+function buildCommonMenuItems(): MyMenuItem[] {
   const items: MyMenuItem[] = [
     { action: 'favorite', label: '我的收藏', icon: 'star', meta: '已保存的内容' },
     { action: 'buildingCodeDocs', label: '规范资料', icon: 'file', meta: '全站问答' },
     { action: 'project', label: '生成记录', icon: 'file', meta: '各类AI成果' },
   ];
-  if (options.hasShareVisitAccess && !options.hasContentWorkbenchAccess && !options.workbenchAccessLoading) {
-    items.push({ action: 'shareVisits', label: '我的分享访问', icon: 'share', meta: '仅查看本人分享' });
-  }
   return items;
 }
 
@@ -134,22 +127,12 @@ function buildWorkbenchMenuItems(options: {
   certIdentityType?: string;
   hasContentWorkbenchAccess?: boolean;
 }): MyMenuItem[] {
-  const hasLoginToken = !!options.hasLoginToken;
-  const certStatus = String(options.certStatus || '');
-  const certIdentityType = String(options.certIdentityType || '');
-  const hasDesignerAccess = hasDesignerWorkbenchAccess({
-    hasLoginToken,
-    certStatus,
-    certType: String(options.certType || ''),
-    certIdentityType,
-  });
   const hasContentAccess = !!options.hasContentWorkbenchAccess;
   if (!hasContentAccess) return [];
 
   const items: MyMenuItem[] = [
     { action: 'myProjects', label: '我的项目', icon: 'folder', description: '项目与方案', available: true },
     { action: 'contentWorkbench', label: '内容创作', icon: 'video', description: '作品与资料', available: true },
-    { action: 'aiVideoStudio', label: 'AI 视频', icon: 'play-circle', description: '独立视频创作', available: hasDesignerAccess, meta: hasDesignerAccess ? '' : '仅已认证设计师可用' },
     { action: 'customers', label: '客户跟踪', icon: 'user', description: '浏览 · 意向 · 追踪', available: true },
   ];
   return items;
@@ -181,7 +164,9 @@ Page({
     workbenchAccessLoading: false,
     hasShareVisitAccess: false,
     shareVisitAccessLoading: false,
-    workbenchSectionTitle: '内容创作工作台',
+    workbenchSectionTitle: '设计师工作台',
+    workbenchAuthorization: null as any,
+    workbenchAuthorizationError: '',
     isApprovedDesigner: false,
     showShareMaterialsPanel: false,
     brandOrganization: '华匠邦',
@@ -298,16 +283,16 @@ Page({
       workbenchAccessLoading: this.data.workbenchAccessLoading,
       ...overrides,
     };
-    const isApprovedDesigner = hasDesignerWorkbenchAccess(nextState);
+    const isApprovedDesigner = hasCertifiedDesignerAccess(nextState);
     const hasContentWorkbenchAccess = !!nextState.hasContentWorkbenchAccess;
     this.setData({
       workbenchMenuItems: buildWorkbenchMenuItems(nextState),
-      commonMenuItems: buildCommonMenuItems(nextState),
+      commonMenuItems: buildCommonMenuItems(),
       serviceMenuItems: buildServiceMenuItems(nextState),
       hasContentWorkbenchAccess,
       isApprovedDesigner,
       showWorkbenchSection: hasContentWorkbenchAccess,
-      workbenchSectionTitle: isApprovedDesigner ? '设计师工作台' : '内容创作工作台',
+      workbenchSectionTitle: '设计师工作台',
     });
   },
 
@@ -315,42 +300,35 @@ Page({
     const token = String(this.data.token || wx.getStorageSync('token') || '');
     const requestId = Number(this.__workbenchAccessRequestId || 0) + 1;
     this.__workbenchAccessRequestId = requestId;
-
-    this.setData({
-      showShareMaterialsPanel: false,
-      workbenchAccessLoading: !!token,
-    });
+    // 每次复核都收起入口；认证结果或上一次授权不能代替当前服务端授权。
+    this.setData({ showShareMaterialsPanel: false, workbenchAccessLoading: !!token,
+      hasContentWorkbenchAccess: false, workbenchAuthorization: null, workbenchAuthorizationError: '' });
+    this.refreshWorkbenchMenuItems({ hasContentWorkbenchAccess: false });
     if (!token || token !== String(wx.getStorageSync('token') || '')) {
-      this.setData({ hasContentWorkbenchAccess: false, showWorkbenchSection: false, workbenchAccessLoading: false });
-      this.refreshWorkbenchMenuItems({ hasContentWorkbenchAccess: false });
+      this.setData({ workbenchAccessLoading: false });
       return;
     }
-
+    const current = () => requestId === this.__workbenchAccessRequestId
+      && token === String(this.data.token || '') && token === String(wx.getStorageSync('token') || '');
     try {
+      const authorization = await phase3API.workbenchAuthorization();
+      if (!current()) return;
+      this.setData({ workbenchAuthorization: authorization });
+      if (!authorization.allowed) { this.setData({ workbenchAccessLoading: false }); return; }
       const context = await phase3API.workbenchContext();
-      if (
-        requestId !== this.__workbenchAccessRequestId
-        || token !== String(this.data.token || '')
-        || token !== String(wx.getStorageSync('token') || '')
-      ) return;
-      const hasContentWorkbenchAccess = context?.enabled !== false
-        && context?.can_manage === true
-        && Array.isArray(context?.owners)
-        && context.owners.length > 0;
-      this.setData({ hasContentWorkbenchAccess, workbenchAccessLoading: false });
+      if (!current()) return;
+      const hasContentWorkbenchAccess = context?.enabled !== false && context?.can_manage === true
+        && Array.isArray(context?.owners) && context.owners.length > 0;
+      this.setData({ hasContentWorkbenchAccess, workbenchAccessLoading: false,
+        workbenchAuthorizationError: hasContentWorkbenchAccess ? '' : '工作台服务暂未开通，请联系管理员。' });
       this.refreshWorkbenchMenuItems({ hasContentWorkbenchAccess });
       if (hasContentWorkbenchAccess) this.refreshShareMaterials();
     } catch (error: any) {
-      if (
-        requestId !== this.__workbenchAccessRequestId
-        || token !== String(this.data.token || '')
-        || token !== String(wx.getStorageSync('token') || '')
-      ) return;
-      console.warn('获取内容创作权限失败:', error);
-      const revoked = error?.statusCode === 401 || error?.statusCode === 403;
-      const hasContentWorkbenchAccess = revoked ? false : this.data.hasContentWorkbenchAccess;
-      this.setData({ hasContentWorkbenchAccess, workbenchAccessLoading: false });
-      this.refreshWorkbenchMenuItems({ hasContentWorkbenchAccess });
+      if (!current()) return;
+      console.warn('获取工作台授权失败:', error);
+      this.setData({ hasContentWorkbenchAccess: false, workbenchAccessLoading: false,
+        workbenchAuthorization: null, workbenchAuthorizationError: error?.message || '暂时无法确认授权，请检查网络后重试。' });
+      this.refreshWorkbenchMenuItems({ hasContentWorkbenchAccess: false });
     }
   },
 
@@ -423,14 +401,11 @@ Page({
         certRealName: accountChanged ? '' : this.data.certRealName,
         certRealNameMasked: accountChanged ? '' : this.data.certRealNameMasked,
         isApprovedDesigner: accountChanged ? false : this.data.isApprovedDesigner,
+        workbenchAuthorization: accountChanged ? null : this.data.workbenchAuthorization,
         hasContentWorkbenchAccess: accountChanged ? false : this.data.hasContentWorkbenchAccess,
         showWorkbenchSection: accountChanged ? false : this.data.showWorkbenchSection,
         hasShareVisitAccess: accountChanged ? false : this.data.hasShareVisitAccess,
-        commonMenuItems: buildCommonMenuItems({
-          hasShareVisitAccess: accountChanged ? false : this.data.hasShareVisitAccess,
-          hasContentWorkbenchAccess: accountChanged ? false : this.data.hasContentWorkbenchAccess,
-          workbenchAccessLoading: true,
-        }),
+        commonMenuItems: buildCommonMenuItems(),
         serviceMenuItems: buildServiceMenuItems({ hasLoginToken: true, certStatus }),
         workbenchMenuItems: buildWorkbenchMenuItems({
           hasLoginToken: true,
@@ -487,6 +462,8 @@ Page({
         lastCertificationRefreshTime: 0,
         lastCertificationRefreshToken: '',
         hasContentWorkbenchAccess: false,
+        workbenchAuthorization: null,
+        workbenchAuthorizationError: '',
         showWorkbenchSection: false,
         workbenchAccessLoading: false,
         hasShareVisitAccess: false,
@@ -1161,16 +1138,20 @@ Page({
     }
 
     const storedToken = String(wx.getStorageSync('token') || '');
+    if (!storedToken || storedToken !== String(this.data.token || '')) {
+      wx.showToast({ title: '账号已切换，请重新加载', icon: 'none' });
+      return;
+    }
     if (
       (action === 'shareVisits' || action === 'customers')
-      && (!this.data.hasShareVisitAccess || !storedToken || storedToken !== String(this.data.token || ''))
+      && (!this.data.hasContentWorkbenchAccess || !this.data.hasShareVisitAccess || !storedToken || storedToken !== String(this.data.token || ''))
     ) {
       // customers 与 shareVisits 同页同权限：无追踪授权的账号进入只会收到 403，提前拦截
       wx.showToast({ title: '当前账号无分享访问权限', icon: 'none' });
       return;
     }
 
-    const contentActions = ['myProjects', 'projectNotes', 'contentWorkbench', 'aiWriting', 'assetLibrary', 'shareMaterials', 'publish', 'aiVideoStudio'];
+    const contentActions = ['myProjects', 'projectNotes', 'contentWorkbench', 'aiWriting', 'assetLibrary', 'shareMaterials', 'publish'];
     if (
       contentActions.includes(action)
       && (!this.data.hasContentWorkbenchAccess || !storedToken || storedToken !== String(this.data.token || ''))
@@ -1185,7 +1166,7 @@ Page({
     }
 
     if (action === 'aiVideoStudio') {
-      const hasDesignerAccess = hasDesignerWorkbenchAccess({
+      const hasDesignerAccess = hasCertifiedDesignerAccess({
         hasLoginToken: this.data.hasLoginToken,
         certStatus: this.data.certStatus,
         certType: this.data.certType,

@@ -76,6 +76,7 @@ test('reference page rejects late previous-account data and untrusted target pat
   finish({ items: [{ reference_id: 'private-old' }] }); await tick();
   assert.equal(page.data.references.length, 0); assert.equal(page.data.loginRequired, true);
   storage.token = 'account-a'; page._token = storage.token; page._visible = true;
+  page.setData({ loginRequired: false });
   await page.openReference({ currentTarget: { dataset: { id: 'ref-0001' } } });
   assert.equal(navigation.length, 0); assert.match(page.data.error, /目标/);
 });

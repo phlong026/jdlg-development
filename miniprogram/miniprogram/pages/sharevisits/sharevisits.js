@@ -98,6 +98,7 @@ function compactTime(value) {
 
 Page({
   data: {
+    authorization: null, authorizationLoading: true, authorizationError: '',
     activeTab: 'customers', navigationTitle: '客户跟踪', contentFilter: '', contentVersion: 0, contentRoute: '', contentTitle: '', materialSummary: null,
     shareWindowCursor: '', shareWindowNext: '', shareWindowIndex: 0,
     rangeOptions: ['全部', '近3天', '近7天', '近30天', '自定义'], rangeIndex: 3, filterStart: '', filterEnd: '',
@@ -207,8 +208,11 @@ Page({
     this[key] = (this[key] || 0) + 1;
     return this[key];
   },
-  onShow() {
+  async onShow() {
     wx.hideShareMenu();
+    this._visible = true;
+    const requestId = this._authorizationRequest = (this._authorizationRequest || 0) + 1;
+    this.setData({ authorization: null, authorizationLoading: true, authorizationError: '' });
     const token = String(wx.getStorageSync('token') || '');
     const tokenChanged = this._tokenInitialized === true && this._token !== token;
     if (tokenChanged) { this.setData({ materialSummary: null }); this._drillAsOf = ''; this.clearShareWindow(); }
@@ -217,32 +221,63 @@ Page({
     this._tokenInitialized = true;
     ['customers', 'materials', 'shares'].forEach(which => this.bumpEpoch(which));
     this.setData({ loginRequired: !this._token });
-    if (!this._token) return;
+    if (!this._token) { this.clearAuthorizedData(); this.setData({ authorizationLoading: false }); return; }
+    try {
+      const authorization = await api.workbenchAuthorization();
+      if (requestId !== this._authorizationRequest || token !== String(wx.getStorageSync('token') || '') || this._visible === false) return;
+      this.setData({ authorization, authorizationLoading: false });
+      if (!authorization.allowed) { this.clearAuthorizedData(); return; }
+    } catch (error) {
+      if (requestId !== this._authorizationRequest || token !== String(wx.getStorageSync('token') || '') || this._visible === false) return;
+      this.clearAuthorizedData();
+      this.setData({ authorizationLoading: false, authorizationError: error.message || '暂时无法确认工作台授权，请重试。', loginRequired: error.statusCode === 401 });
+      return;
+    }
     // 每次 onShow 刷新当前激活 Tab（旧页语义：onShow 必重拉）；其余 Tab 待切换时再拉。
     this._loadedTabs = {};
     this.reloadCustomerView(this._epochCustomers);
     if (this.data.activeTab === 'shares') this.loadShares(true, this._epochShares);
     else if (this.data.activeTab === 'materials') this.loadMaterials(true, this._epochMaterials);
   },
-  current(epoch) { return epoch === this._epochCustomers && this._token === String(wx.getStorageSync('token') || ''); },
+  current(epoch) { return this._visible !== false && epoch === this._epochCustomers && this._token === String(wx.getStorageSync('token') || ''); },
+  clearAuthorizedData() {
+    ['customers', 'materials', 'shares'].forEach(which => this.bumpEpoch(which));
+    this.setData({ customerVisits: [], customers: [], materials: [], items: [], materialSummary: null,
+      customerVisitsCursor: '', customers_cursor: '', materials_cursor: '', next_cursor: '',
+      customerVisitLoading: false, customerLoading: false, materialLoading: false, loading: false,
+      customerVisitLoadingMore: false, customerLoadingMore: false, materialLoadingMore: false, loadingMore: false });
+  },
+  authorizationFailure(error) {
+    if (error.statusCode !== 401 && error.statusCode !== 403) return false;
+    this._authorizationRequest = (this._authorizationRequest || 0) + 1;
+    this.clearAuthorizedData();
+    this.setData({ authorization: null, authorizationLoading: false, authorizationError: error.message || '请联系管理员重新授权。', loginRequired: error.statusCode === 401 });
+    return true;
+  },
+  retryAuthorization() { return this.onShow(); },
+  onHide() {
+    this._visible = false;
+    this._authorizationRequest = (this._authorizationRequest || 0) + 1;
+    ['customers', 'materials', 'shares'].forEach(which => this.bumpEpoch(which));
+    this.setData({ authorizationLoading: true });
+  },
   onUnload() {
+    this.onHide();
     if (this._shareQueryTimer) clearTimeout(this._shareQueryTimer);
     ['customers', 'materials', 'shares'].forEach(which => this.bumpEpoch(which));
   },
   tokenAlive(epoch, which) {
     const map = { customers: '_epochCustomers', materials: '_epochMaterials', shares: '_epochShares' };
-    return epoch === this[map[which]] && this._token === String(wx.getStorageSync('token') || '');
+    return this._visible !== false && epoch === this[map[which]] && this._token === String(wx.getStorageSync('token') || '');
   },
   onPullDownRefresh() {
     this.invalidateMaterialSummary();
     this._drillAsOf = ''; if (this.data.activeTab !== 'shares') this.clearShareWindow();
     this.refreshRollingRange();
-    const done = () => wx.stopPullDownRefresh();
-    if (this.data.activeTab === 'customers') this.reloadCustomerView(this.bumpEpoch('customers')).finally(done);
-    else if (this.data.activeTab === 'shares') this.loadShares(true, this.bumpEpoch('shares')).finally(done);
-    else this.loadMaterials(true, this.bumpEpoch('materials')).finally(done);
+    return Promise.resolve(this.onShow()).finally(() => wx.stopPullDownRefresh());
   },
   switchTab(event) {
+    if (!this.data.authorization?.allowed || this.data.authorizationLoading) return;
     const tab = event.currentTarget.dataset.tab;
     if (tab === this.data.activeTab) { this.reloadActive(); return; }
     if (!['customers', 'materials', 'shares'].includes(tab)) return;
@@ -280,6 +315,7 @@ Page({
     return this.data.activeTab === 'materials' ? this.loadMaterials(true) : this.reloadCustomerView();
   },
   reloadActive() {
+    if (!this.data.authorization?.allowed || this.data.authorizationLoading) return this.onShow();
     const tab = this.data.activeTab;
     if (tab === 'customers') return this.reloadCustomerView();
     else if (tab === 'materials') this.loadMaterials(true);
@@ -337,7 +373,7 @@ Page({
         customerLoading: false, customerLoadingMore: false, customerError: '',
       });
     } catch (error) {
-      if (this.tokenAlive(epoch, 'customers')) this.setData({ customerError: error.message || '客户加载失败', customerLoading: false, customerLoadingMore: false });
+      if (this.tokenAlive(epoch, 'customers') && !this.authorizationFailure(error)) this.setData({ customerError: error.message || '客户加载失败', customerLoading: false, customerLoadingMore: false });
     // 锁只由持有者释放（codex 复审 P2：reset 不持分页锁，不得误清新分页的锁）；loading UI 态仅在请求存活时重置。
     } finally { if (this._customerMorePending === epoch) this._customerMorePending = false; if (this.tokenAlive(epoch, 'customers')) this.setData({ customerLoading: false, customerLoadingMore: false }); }
   },
@@ -385,7 +421,7 @@ Page({
       this.setData({ customerVisits: merged, customerVisitsCursor: page.next_cursor || '', customerVisitsAsOf: page.as_of || this.data.customerVisitsAsOf, customerVisitLoading: false, customerVisitLoadingMore: false, customerVisitError: '' });
       this.loadCustomerVisitCovers(rows, epoch);
     } catch (error) {
-      if (this.tokenAlive(epoch, 'customers')) this.setData({ customerVisitError: error.message || '客户访问记录加载失败', customerVisitLoading: false, customerVisitLoadingMore: false });
+      if (this.tokenAlive(epoch, 'customers') && !this.authorizationFailure(error)) this.setData({ customerVisitError: error.message || '客户访问记录加载失败', customerVisitLoading: false, customerVisitLoadingMore: false });
     } finally { if (this._customerVisitMorePending === epoch) this._customerVisitMorePending = false; if (this.tokenAlive(epoch, 'customers')) this.setData({ customerVisitLoading: false, customerVisitLoadingMore: false }); }
   },
   async loadCustomerVisitCovers(rows, epoch) {
@@ -483,7 +519,7 @@ Page({
       });
       this.loadMaterialCovers(rows, epoch);
     } catch (error) {
-      if (this.tokenAlive(epoch, 'materials')) this.setData({ materialError: error.message || '素材热度加载失败', materialLoading: false, materialLoadingMore: false });
+      if (this.tokenAlive(epoch, 'materials') && !this.authorizationFailure(error)) this.setData({ materialError: error.message || '素材热度加载失败', materialLoading: false, materialLoadingMore: false });
     } finally { if (this._materialMorePending === epoch) this._materialMorePending = false; if (this.tokenAlive(epoch, 'materials')) this.setData({ materialLoading: false, materialLoadingMore: false }); }
   },
 
@@ -529,7 +565,7 @@ Page({
       this._loadedTabs = this._loadedTabs || {};
       this._loadedTabs.shares = true;
       this.setData({ items: reset ? rows : this.data.items.concat(rows), next_cursor: page.next_cursor || '', as_of: page.as_of || this.data.as_of, metric_version: page.metric_version || this.data.metric_version, loading: false, loadingMore: false });
-    } catch (error) { if (this.tokenAlive(epoch, 'shares')) this.setData({ error: error.message || '本人分享记录加载失败', denied: error.statusCode === 403, loginRequired: error.statusCode === 401, loading: false, loadingMore: false }); }
+    } catch (error) { if (this.tokenAlive(epoch, 'shares') && !this.authorizationFailure(error)) this.setData({ error: error.message || '本人分享记录加载失败', denied: error.statusCode === 403, loginRequired: error.statusCode === 401, loading: false, loadingMore: false }); }
     // 锁只由持有者释放；loading UI 态仅在请求仍存活时重置。
     finally { if (this._shareMorePending === epoch) this._shareMorePending = false; if (this.tokenAlive(epoch, 'shares')) this.setData({ loading: false, loadingMore: false }); }
   },

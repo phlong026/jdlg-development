@@ -2,9 +2,9 @@
 <view class="private-page">
  <navigation-bar title="{{preview ? '预览' : presentation === 'gallery' ? (id ? '图文笔记' : '新建图文笔记') : presentation === 'video' ? (id ? '视频笔记' : '新建视频笔记') : '编辑内容'}}" back="{{true}}" custom-back="{{true}}" bind:back="handleBack" background="#fbfaf7" variant="workbench" />
  <view class="page-body">
-  <view wx:if="{{loading}}" class="state" role="status">正在加载…</view>
+  <view wx:if="{{loading || authorizationLoading}}" class="state" role="status">正在加载…</view>
   <view wx:elif="{{loginRequired}}" class="state"><text>登录后编辑内容</text><button class="primary compact" bindtap="goLogin">去登录</button></view>
-  <view wx:elif="{{denied}}" class="state"><text>暂无内容管理权限</text><button class="secondary compact" bindtap="retry">重新检查</button></view>
+  <view wx:elif="{{denied}}" class="state"><text>{{authorization.title || '设计师工作台暂不可用'}}</text><text class="workbench-authorization-message">{{authorizationMessage || '请联系平台管理员重新授权。'}}</text><button class="secondary compact" bindtap="retry">重新检查</button></view>
   <view wx:elif="{{disabled}}" class="state">内容创作暂未开通</view>
   <block wx:else>
    <view wx:if="{{!preview && (presentation === 'gallery' || presentation === 'video') && id}}" class="social-editor-toolbar"><view class="social-toolbar-actions"><button class="toolbar-action" bindtap="saveAndPreview" disabled="{{busy || aiInlineStreaming || aiInlineConflict}}">预览</button><button wx:if="{{!deleted && !documentReadOnly && !legacyReadOnly}}" class="toolbar-action toolbar-more editor-more" bindtap="toggleMore" aria-expanded="{{moreExpanded}}" aria-controls="content-more-menu" disabled="{{busy || aiInlineStreaming || aiInlineConflict}}"><text>更多</text><mini-icon name="more" size="28rpx" color="#806345" /></button></view><view class="social-toolbar-state"><button wx:if="{{status === 'published' && version > 0}}" class="toolbar-action" bindtap="openPublished" disabled="{{aiInlineStreaming}}">分享</button><text wx:if="{{aiInlineStreaming || busy || notice === '有未保存修改'}}">{{aiInlineStreaming ? '生成中' : busy ? '保存中' : notice === '有未保存修改' ? '未保存' : ''}}</text></view></view>

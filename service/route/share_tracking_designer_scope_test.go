@@ -6,15 +6,14 @@ import (
 	"database/sql/driver"
 	"errors"
 	"fmt"
+	"github.com/gin-gonic/gin"
 	"reflect"
+	"service/model"
+	"service/tracking"
 	"sort"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/gin-gonic/gin"
-	"service/model"
-	"service/tracking"
 )
 
 type designerScopeCertification struct{ kind, status, identity string }
@@ -26,6 +25,7 @@ type designerScopeAccount struct {
 	userType, status string
 	certifications   []designerScopeCertification
 	grants           []designerScopeGrant
+	licensed         bool
 }
 type designerScopeConnector struct {
 	accounts map[int64]designerScopeAccount
@@ -41,42 +41,48 @@ func (*designerScopeConnector) Driver() driver.Driver         { return materialS
 func (designerScopeConn) Prepare(string) (driver.Stmt, error) { return nil, driver.ErrSkip }
 func (designerScopeConn) Close() error                        { return nil }
 func (designerScopeConn) Begin() (driver.Tx, error)           { return nil, driver.ErrSkip }
+func workbenchAuthorizationFixtureRows(kind, status string, licensed bool) driver.Rows {
+	values := []driver.Value{kind, status, "normal", nil, nil, nil, nil, nil, nil}
+	if licensed {
+		values = []driver.Value{kind, status, "normal", int64(1), true, "授权机构", true, time.Now().Add(-time.Hour).UnixMilli(), time.Now().Add(time.Hour).UnixMilli()}
+	}
+	return &profileGateAuthRows{columns: []string{"user_type", "status", "merge_status", "organization_id", "member_enabled", "name", "organization_enabled", "starts_at_ms", "expires_at_ms"}, values: [][]driver.Value{values}}
+}
 func (c designerScopeConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	c.state.queries++
 	query = strings.Join(strings.Fields(query), " ")
-	viewOnly := strings.Contains(query, "t.can_view=TRUE")
-	for _, predicate := range []string{"t.user_id=?", "t.tenant_id=?", "t.enabled=TRUE", "u.user_type='miniprogram'", "COALESCE(u.status,'active')='active'"} {
+	actor := args[0].Value.(int64)
+	account := c.state.accounts[actor]
+	if strings.Contains(query, "workbench_organization_members") {
+		if len(args) != 1 || strings.Contains(query, "certification_applications") {
+			return nil, errors.New("license must bind current user and have no certification fallback")
+		}
+		return workbenchAuthorizationFixtureRows(account.userType, account.status, account.licensed), nil
+	}
+	for _, predicate := range []string{"t.user_id=?", "t.tenant_id=?", "t.enabled=TRUE", "u.user_type='miniprogram'", "COALESCE(u.status,'active')='active'", "UNION"} {
 		if !strings.Contains(query, predicate) {
-			return nil, fmt.Errorf("missing account predicate: %s", predicate)
+			return nil, fmt.Errorf("missing owner predicate: %s", predicate)
 		}
 	}
-	if !viewOnly || strings.Contains(query, "certification_applications ca") {
-		for _, predicate := range []string{"UNION", "u.id=?", "EXISTS", "certification_applications ca", "ca.user_id=u.id", "ca.type='designer'", "ca.status='approved'", "TRIM(ca.identity_type)='设计师'"} {
-			if !strings.Contains(query, predicate) {
-				return nil, fmt.Errorf("missing certification predicate: %s", predicate)
-			}
-		}
-		if strings.Count(query, "u.user_type='miniprogram'") != 2 || strings.Count(query, "COALESCE(u.status,'active')='active'") != 2 || !viewOnly && (len(args) != 3 || args[2].Value != args[0].Value) {
-			return nil, errors.New("personal scope must use the same active mini-account")
-		}
+	if strings.Contains(query, "certification_applications") || strings.Contains(query, "can_withdraw") || strings.Contains(query, "user_profiles") {
+		return nil, errors.New("identity must not control data ownership")
 	}
+	viewOnly := strings.Contains(query, "t.can_view=TRUE")
+	tenant := args[1].Value.(string)
 	if viewOnly {
 		for _, predicate := range []string{"r.tenant_id=?", "r.kind='share'", "r.visitor_key=?", "r.visitor_key=''", "'$.sharer_id'", "NOT EXISTS", "denied.user_id=u.id", "denied.tenant_id=?", "denied.owner_id=candidate.owner_id", "denied.enabled=FALSE OR denied.can_view=FALSE"} {
 			if !strings.Contains(query, predicate) {
 				return nil, fmt.Errorf("missing self-share boundary: %s", predicate)
 			}
 		}
-		if len(args) != 8 || args[2].Value != args[0].Value || args[6].Value != args[0].Value || args[3].Value != args[1].Value || args[7].Value != args[1].Value || args[4].Value != fmt.Sprintf("u:%d", args[0].Value) || args[5].Value != args[4].Value {
-			return nil, errors.New("self-share scope must bind the current actor and tenant")
+		if len(args) != 8 || args[2].Value != args[0].Value || args[6].Value != args[0].Value || args[3].Value != args[1].Value || args[7].Value != args[1].Value || args[4].Value != fmt.Sprintf("u:%d", actor) || args[5].Value != args[4].Value {
+			return nil, errors.New("incorrect actor/tenant binding")
 		}
+	} else if len(args) != 4 || args[2].Value != args[0].Value || args[3].Value != args[1].Value {
+		return nil, errors.New("personal owner must match current user")
 	}
-	if strings.Contains(query, "can_withdraw") || strings.Contains(query, "user_profiles") {
-		return nil, errors.New("self-declared identity is not certification authority")
-	}
-	actor, tenant := args[0].Value.(int64), args[1].Value.(string)
-	account, found := c.state.accounts[actor]
 	rows := &materialScopeRows{}
-	if !found || account.userType != "miniprogram" || account.status != "active" {
+	if account.userType != "miniprogram" || account.status != "active" {
 		return rows, nil
 	}
 	for _, grant := range account.grants {
@@ -84,33 +90,25 @@ func (c designerScopeConn) QueryContext(_ context.Context, query string, args []
 			rows.values = append(rows.values, grant.owner)
 		}
 	}
-	if !viewOnly || strings.Contains(query, "certification_applications ca") {
-		for _, certification := range account.certifications {
-			if certification.kind == "designer" && certification.status == "approved" && strings.TrimSpace(certification.identity) == "设计师" {
-				owners := []string{fmt.Sprintf("designer-%d", actor)}
-				if viewOnly {
-					owners = append(owners, c.state.shares[actor]...)
+	owners := []string{fmt.Sprintf("designer-%d", actor)}
+	if viewOnly {
+		owners = append(owners, c.state.shares[actor]...)
+	}
+	for _, owner := range owners {
+		denied := false
+		{
+			for _, grant := range account.grants {
+				if grant.owner == owner && (!grant.enabled || viewOnly && !grant.view || !viewOnly && !grant.manage) {
+					denied = true
 				}
-				for _, owner := range owners {
-					denied := false
-					if viewOnly {
-						for _, grant := range account.grants {
-							if grant.owner == owner && (!grant.enabled || !grant.view) {
-								denied = true
-							}
-						}
-					}
-					if !denied {
-						rows.values = append(rows.values, owner)
-					}
-				}
-				break
 			}
+		}
+		if !denied {
+			rows.values = append(rows.values, owner)
 		}
 	}
 	return rows, nil
 }
-
 func designerScopeDB(t *testing.T, accounts map[int64]designerScopeAccount) (*sql.DB, *designerScopeConnector) {
 	t.Helper()
 	state := &designerScopeConnector{accounts: accounts}
@@ -119,94 +117,77 @@ func designerScopeDB(t *testing.T, accounts map[int64]designerScopeAccount) (*sq
 	t.Cleanup(func() { db.Close() })
 	return db, state
 }
-
-func TestCertifiedDesignerMaterialScopeAuthorityMatrix(t *testing.T) {
-	approved := designerScopeCertification{"designer", "approved", "设计师"}
+func TestWorkbenchInstitutionMaterialScopeAuthorityMatrix(t *testing.T) {
+	approved := []designerScopeCertification{{"designer", "approved", "设计师"}}
 	cases := []struct {
 		name    string
 		account designerScopeAccount
 		owners  []string
 	}{
-		{"approved designer", designerScopeAccount{"miniprogram", "active", []designerScopeCertification{approved}, nil}, []string{"designer-41"}},
-		{"trim approved identity", designerScopeAccount{"miniprogram", "active", []designerScopeCertification{{"designer", "approved", " 设计师 "}}, nil}, []string{"designer-41"}},
-		{"approved survives later pending application", designerScopeAccount{"miniprogram", "active", []designerScopeCertification{approved, {"designer", "pending_review", "设计师"}}, nil}, []string{"designer-41"}},
-		{"self-declared only", designerScopeAccount{"miniprogram", "active", nil, nil}, nil},
-		{"pending review", designerScopeAccount{"miniprogram", "active", []designerScopeCertification{{"designer", "pending_review", "设计师"}}, nil}, nil},
-		{"pending payment", designerScopeAccount{"miniprogram", "active", []designerScopeCertification{{"designer", "pending_payment", "设计师"}}, nil}, nil},
-		{"rejected", designerScopeAccount{"miniprogram", "active", []designerScopeCertification{{"designer", "rejected", "设计师"}}, nil}, nil},
-		{"enterprise", designerScopeAccount{"miniprogram", "active", []designerScopeCertification{{"enterprise", "approved", "设计师"}}, nil}, nil},
-		{"construction team", designerScopeAccount{"miniprogram", "active", []designerScopeCertification{{"designer", "approved", "施工队"}}, nil}, nil},
-		{"empty historical identity", designerScopeAccount{"miniprogram", "active", []designerScopeCertification{{"designer", "approved", ""}}, nil}, nil},
-		{"banned designer", designerScopeAccount{"miniprogram", "banned", []designerScopeCertification{approved}, nil}, nil},
-		{"management account", designerScopeAccount{"management", "active", []designerScopeCertification{approved}, nil}, nil},
-		{"explicit non-designer", designerScopeAccount{"miniprogram", "active", nil, []designerScopeGrant{{"organization-a", true, true, false}}}, []string{"organization-a"}},
-		{"revoked certification with independent grant", designerScopeAccount{"miniprogram", "active", []designerScopeCertification{{"designer", "rejected", "设计师"}}, []designerScopeGrant{{"organization-a", true, true, false}}}, []string{"organization-a"}},
-		{"banned explicit operator", designerScopeAccount{"miniprogram", "banned", nil, []designerScopeGrant{{"organization-a", true, true, false}}}, nil},
-		{"view grant alone", designerScopeAccount{"miniprogram", "active", nil, []designerScopeGrant{{"organization-a", true, false, true}}}, nil},
-		{"disabled grant", designerScopeAccount{"miniprogram", "active", nil, []designerScopeGrant{{"organization-a", false, true, false}}}, nil},
-		{"merge and deduplicate explicit grants", designerScopeAccount{"miniprogram", "active", []designerScopeCertification{approved}, []designerScopeGrant{{"organization-a", true, true, false}, {"designer-41", true, true, false}}}, []string{"designer-41", "organization-a"}},
+		{"old certified without license", designerScopeAccount{userType: "miniprogram", status: "active", certifications: approved}, nil},
+		{"old explicit grant without license", designerScopeAccount{userType: "miniprogram", status: "active", grants: []designerScopeGrant{{"company", true, true, true}}}, nil},
+		{"ordinary licensed WeChat user", designerScopeAccount{userType: "miniprogram", status: "active", licensed: true}, []string{"designer-41"}},
+		{"certified licensed user", designerScopeAccount{userType: "miniprogram", status: "active", certifications: approved, licensed: true}, []string{"designer-41"}},
+		{"licensed explicit owner", designerScopeAccount{userType: "miniprogram", status: "active", licensed: true, grants: []designerScopeGrant{{"company", true, true, false}}}, []string{"company", "designer-41"}},
+		{"disabled explicit owner", designerScopeAccount{userType: "miniprogram", status: "active", licensed: true, grants: []designerScopeGrant{{"company", false, true, true}}}, []string{"designer-41"}},
+		{"view-only team owner remains excluded", designerScopeAccount{userType: "miniprogram", status: "active", licensed: true, grants: []designerScopeGrant{{"company", true, false, true}}}, []string{"designer-41"}},
+		{"explicit personal denial", designerScopeAccount{userType: "miniprogram", status: "active", licensed: true, grants: []designerScopeGrant{{"designer-41", false, true, true}}}, nil},
+		{"banned licensed account", designerScopeAccount{userType: "miniprogram", status: "banned", licensed: true}, nil},
+		{"management account", designerScopeAccount{userType: "management", status: "active", licensed: true}, nil},
 	}
-	for _, test := range cases {
-		t.Run(test.name, func(t *testing.T) {
-			db, state := designerScopeDB(t, map[int64]designerScopeAccount{41: test.account})
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			db, _ := designerScopeDB(t, map[int64]designerScopeAccount{41: tt.account})
 			scope, err := loadMiniTrackingMaterialScope(context.Background(), db, "tenant-a", 41)
-			if state.queries != 1 {
-				t.Fatalf("scope must use one source query, got %d", state.queries)
-			}
-			if len(test.owners) == 0 {
+			if len(tt.owners) == 0 {
 				var denied *tracking.Error
 				if !errors.As(err, &denied) || denied.Status != 403 {
-					t.Fatalf("want denied scope, got %+v error=%v", scope, err)
+					t.Fatalf("want403: %+v %v", scope, err)
 				}
 				return
 			}
 			sort.Strings(scope.Owners)
-			if err != nil || !reflect.DeepEqual(scope.Owners, test.owners) || scope.Actor != 41 || scope.Tenant != "tenant-a" || !scope.Manage || scope.View || scope.CRM || scope.Delete || scope.Rules {
-				t.Fatalf("unexpected material scope: %+v error=%v", scope, err)
+			if err != nil || !reflect.DeepEqual(scope.Owners, tt.owners) || !scope.Manage || scope.View || scope.CRM || scope.Delete || scope.Rules {
+				t.Fatalf("scope=%+v err=%v", scope, err)
 			}
 		})
 	}
 }
-
-func TestCertifiedDesignerOwnSharesAuthority(t *testing.T) {
-	approved := designerScopeCertification{"designer", "approved", "设计师"}
+func TestWorkbenchInstitutionOwnSharesBoundary(t *testing.T) {
 	cases := []struct {
-		name    string
-		account designerScopeAccount
-		owners  []string
+		name     string
+		licensed bool
+		grants   []designerScopeGrant
+		owners   []string
 	}{
-		{"approved designer", designerScopeAccount{"miniprogram", "active", []designerScopeCertification{approved}, nil}, []string{"company", "designer-41"}},
-		{"self declared", designerScopeAccount{"miniprogram", "active", nil, nil}, nil},
-		{"pending", designerScopeAccount{"miniprogram", "active", []designerScopeCertification{{"designer", "pending_review", "设计师"}}, nil}, nil},
-		{"revoked certification", designerScopeAccount{"miniprogram", "active", []designerScopeCertification{{"designer", "rejected", "设计师"}}, nil}, nil},
-		{"other identity", designerScopeAccount{"miniprogram", "active", []designerScopeCertification{{"designer", "approved", "施工队"}}, nil}, nil},
-		{"banned", designerScopeAccount{"miniprogram", "banned", []designerScopeCertification{approved}, nil}, nil},
-		{"management", designerScopeAccount{"management", "active", []designerScopeCertification{approved}, nil}, nil},
-		{"explicit owner denial", designerScopeAccount{"miniprogram", "active", []designerScopeCertification{approved}, []designerScopeGrant{{"company", true, true, false}}}, []string{"designer-41"}},
-		{"explicit owner disabled", designerScopeAccount{"miniprogram", "active", []designerScopeCertification{approved}, []designerScopeGrant{{"company", false, true, true}}}, []string{"designer-41"}},
-		{"independent explicit view", designerScopeAccount{"miniprogram", "active", nil, []designerScopeGrant{{"organization", true, false, true}}}, []string{"organization"}},
+		{"old certified license absent", false, nil, nil},
+		{"licensed only own share owners", true, nil, []string{"company", "designer-41"}},
+		{"explicit owner view denial", true, []designerScopeGrant{{"company", true, true, false}}, []string{"designer-41"}},
+		{"explicit owner disabled", true, []designerScopeGrant{{"company", false, true, true}}, []string{"designer-41"}},
+		{"separate explicit view", true, []designerScopeGrant{{"organization", true, false, true}}, []string{"company", "designer-41", "organization"}},
 	}
-	for _, test := range cases {
-		t.Run(test.name, func(t *testing.T) {
-			db, state := designerScopeDB(t, map[int64]designerScopeAccount{41: test.account})
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			db, state := designerScopeDB(t, map[int64]designerScopeAccount{41: {userType: "miniprogram", status: "active", licensed: tt.licensed, grants: tt.grants}})
 			state.shares = map[int64][]string{41: {"company"}}
 			scope, err := loadMiniTrackingMyScope(context.Background(), db, "tenant-a", 41)
-			if len(test.owners) == 0 {
-				if !errors.Is(err, errMySharesViewDenied) {
-					t.Fatalf("expected denial: %+v %v", scope, err)
+			if tt.owners == nil {
+				var denied *tracking.Error
+				if !errors.As(err, &denied) || denied.Status != 403 {
+					t.Fatal(scope, err)
 				}
 				return
 			}
 			sort.Strings(scope.Owners)
-			if err != nil || !reflect.DeepEqual(scope.Owners, test.owners) || !scope.View || scope.Manage || scope.CRM || scope.Delete || scope.Rules || scope.Actor != 41 {
-				t.Fatalf("wrong self-only scope: %+v %v", scope, err)
+			if err != nil || !reflect.DeepEqual(scope.Owners, tt.owners) || !scope.View || scope.Manage || scope.CRM || scope.Delete || scope.Rules {
+				t.Fatal(scope, err)
 			}
 		})
 	}
 }
 
-func TestCertifiedDesignerIsolationAndLiveProjectPermissionRevocation(t *testing.T) {
-	account := designerScopeAccount{"miniprogram", "active", []designerScopeCertification{{"designer", "approved", "设计师"}}, nil}
+func TestWorkbenchIsolationAndLicenseRevocationPreservesDeliveredProject(t *testing.T) {
+	account := designerScopeAccount{userType: "miniprogram", status: "active", licensed: true}
 	db, state := designerScopeDB(t, map[int64]designerScopeAccount{41: account, 42: account})
 	ctx := context.Background()
 	designer, err := loadMiniTrackingMaterialScope(ctx, db, "tenant-a", 41)
@@ -278,21 +259,25 @@ func TestCertifiedDesignerIsolationAndLiveProjectPermissionRevocation(t *testing
 	if eligible, err := svc.ProjectNoteNoticeEligible(ctx, notice.ID, designer.Actor, designer.Owners...); err != nil || !eligible {
 		t.Fatalf("current designer feedback notice denied: eligible=%v error=%v", eligible, err)
 	}
-	account.certifications = []designerScopeCertification{{"designer", "rejected", "设计师"}}
+	account.licensed = false
 	state.accounts[41] = account
 	if _, err = loadMiniTrackingMaterialScope(ctx, db, "tenant-a", 41); err == nil {
-		t.Fatal("revoked certification retained material scope")
+		t.Fatal("revoked institution retained creator access")
 	}
-	if allowed, err := svc.IsContentOperator(ctx, 41, "designer-41"); err != nil || allowed {
-		t.Fatalf("live operator check ignored revocation: allowed=%v error=%v", allowed, err)
+	// Institution expiry/revocation changes creator entry, not previously delivered
+	// customer access. Their own share token, membership and author account still apply.
+	if allowed, err := svc.IsContentOperator(ctx, 41, "designer-41"); err != nil || !allowed {
+		t.Fatalf("ownership was mistaken for license: %v %v", allowed, err)
 	}
+	if _, err = svc.ProjectNoteReadShare(ctx, share.Token, 101); err != nil {
+		t.Fatal("customer lost delivered project", err)
+	}
+	if _, err = svc.ProjectNoteAddFeedback(ctx, share.Token, 101, "调整庭院", "license-revoked-feedback"); err != nil {
+		t.Fatal("customer feedback lost delivery rights", err)
+	}
+	account.status = "banned"
+	state.accounts[41] = account
 	if _, err = svc.ProjectNoteReadShare(ctx, share.Token, 101); err == nil {
-		t.Fatal("member read survived designer certification revocation")
-	}
-	if _, err = svc.ProjectNoteAddFeedback(ctx, share.Token, 101, "不应被采纳", "revoked-feedback-1"); err == nil {
-		t.Fatal("member feedback survived designer certification revocation")
-	}
-	if eligible, err := svc.ProjectNoteNoticeEligible(ctx, notice.ID, designer.Actor, designer.Owners...); err != nil || eligible {
-		t.Fatalf("feedback notice survived certification revocation: eligible=%v error=%v", eligible, err)
+		t.Fatal("existing author account ban check was bypassed")
 	}
 }

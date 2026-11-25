@@ -10,22 +10,25 @@ function harness(name) {
   let definition;
   const calls = [], listeners = {}, channel = { on(name, fn) { listeners[name] = fn; }, off() {}, emit(name, value) { calls.push({ event: name, value }); } };
   let token = 'session-one', stream, chunk;
-  const apiStub = { writingPrompts: async () => { throw new Error('offline'); } };
+  const apiStub = { workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }), writingPrompts: async () => { throw new Error('offline'); } };
   const aiStreamStub = { startAIStream: () => ({ abort() {} }) };
   const wx = {
     hideShareMenu() {}, getStorageSync: () => token, pageScrollTo() {}, showToast(value) { calls.push({ toast: value }); },
     navigateTo(value) { calls.push({ navigate: value }); }, navigateBack(value) { calls.push({ back: value }); },
     request(options) {
-      if (options.url.includes('/ai/pricing')) { options.success({ statusCode: 200, data: { code: 0, data: { prices: { ai_chat_single: 12 } } } }); return {}; }
+      if (options.url.includes('/ai/pricing')) { calls.push({ pricing: options }); options.success({ statusCode: 200, data: { code: 0, data: { prices: { ai_chat_single: 12 } } } }); return {}; }
       stream = options; calls.push({ request: options });
-      return { onChunkReceived(fn) { chunk = fn; }, abort() {} };
+      return { onChunkReceived(fn) { chunk = fn; }, abort() { calls.push({ aborted: true }); } };
     },
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, `pages/${name}/${name}.js`), 'utf8'), {
     Page(value) { definition = value; }, wx, exports: {}, module: { exports: {} }, console,
     require(id) {
       if (id.endsWith('/ai-stream')) return { startAIStream: options => aiStreamStub.startAIStream(options) };
-      if (id.endsWith('/phase3-api')) return apiStub;
+      if (id.endsWith('/phase3-api')) return {
+        workbenchAuthorization: (...args) => apiStub.workbenchAuthorization(...args),
+        writingPrompts: (...args) => apiStub.writingPrompts(...args),
+      };
       if (id.endsWith('/parameter')) return { generateRequestParams: () => ({}), paramsToHeaders: () => ({}) };
       if (id.endsWith('/deviceFingerprint')) return { getCachedDeviceFingerprint: () => '' };
       if (id.endsWith('/aiError')) return { sanitizeAIGenerationErrorMessage: value => value };
@@ -37,6 +40,7 @@ function harness(name) {
     encodeURIComponent, decodeURIComponent, escape,
   });
   const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values) { Object.assign(this.data, values); }, getOpenerEventChannel: () => channel });
+  page.data.authorization = { allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }; page.data.authorizationLoading = false;
   return {
     page, calls, listeners, channel, apiStub, aiStreamStub, token(value) { token = value; },
     chunk(text) { const bytes = Uint8Array.from(Buffer.from(text)); chunk({ data: bytes.buffer }); },
@@ -47,8 +51,8 @@ function harness(name) {
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-test('voice input degrades gracefully without the plugin and appends speech into facts', () => {
-  const h = harness('contentwriting'); h.page.onLoad({}); h.page.onShow();
+test('voice input degrades gracefully without the plugin and appends speech into facts', async () => {
+  const h = harness('contentwriting'); h.page.onLoad({}); await h.page.onShow();
   // VM 环境无 requirePlugin：必须降级提示而不是抛错阻塞创作
   h.page.startVoiceInput();
   assert.match(h.page.data.error, /不可用/);
@@ -78,7 +82,7 @@ test('voice input degrades gracefully without the plugin and appends speech into
   assert.match(h.page.data.error, /语音识别失败/);
 });
 
-test('app.json declares the WechatSI speech plugin and wxml wires the voice button', () => {
+test('app.json declares the WechatSI speech plugin and wxml wires the voice button', async () => {
   const appJson = fs.readFileSync(path.join(root, 'app.json'), 'utf8');
   assert.match(appJson, /"WechatSI"/);
   assert.match(appJson, /wx069ba97219f66d99/);
@@ -99,7 +103,7 @@ test('tab examples arrive from the server registry and never feed fabricated fac
     { key: 'design', label: '设计说明', heading: '方案设计说明', example: '服务端示例：三层框架结构与闽派立面。', instruction: '请撰写方案设计说明。面向专业读者。' },
     { key: 'promotion', label: '推广文案', heading: '作品推广文案', example: '服务端示例：老宅翻新故事。', instruction: '请撰写推广文案。短句为主。' },
   ] });
-  h.page.onLoad({}); h.page.onShow();
+  h.page.onLoad({}); await h.page.onShow();
   await new Promise(resolve => setImmediate(resolve));
   assert.ok(h.page.data.example.indexOf('服务端示例') === 0, '示例来自服务端注册表');
   h.page.selectType({ currentTarget: { dataset: { type: 'promotion' } } });
@@ -109,28 +113,28 @@ test('tab examples arrive from the server registry and never feed fabricated fac
 
 });
 
-test('first show reuses the prompt request started by onLoad', async () => {
+test('first authorized show loads prompts once and subsequent shows reuse them', async () => {
   const h = harness('contentwriting');
   let calls = 0;
   let finish;
   h.apiStub.writingPrompts = () => { calls += 1; return new Promise(resolve => { finish = resolve; }); };
   h.page.onLoad({});
-  h.page.onShow();
+  await h.page.onShow();
   assert.equal(calls, 1);
   finish({ prompts: [] });
   await tick();
-  h.page.onShow();
+  await h.page.onShow();
   assert.equal(calls, 1);
 });
 
 test('account switch clears personal intro presets before loading the new account', async () => {
   const h = harness('contentwriting');
   h.apiStub.writingPrompts = async () => ({ prompts: [], intro_presets: [{ id: 1, name: '旧账号名片', content: '旧账号私有介绍' }] });
-  h.page.onLoad({}); await tick();
+  h.page.onLoad({}); await h.page.onShow(); await tick();
   h.page.selectIntroPreset({ detail: { value: 0 } });
   let finish;
   h.apiStub.writingPrompts = () => new Promise(resolve => { finish = resolve; });
-  h.token('session-two'); h.page.onShow();
+  h.token('session-two'); await h.page.onShow();
   assert.equal(h.page.data.introPresets.length, 0);
   assert.equal(h.page.data.introPresetIndex, -1);
   h.page.setData({ facts: '新账号资料' });
@@ -143,8 +147,8 @@ test('late prompt response cannot cross accounts or release the new account requ
   const h = harness('contentwriting');
   const requests = [];
   h.apiStub.writingPrompts = () => new Promise(resolve => requests.push(resolve));
-  h.page.onLoad({});
-  h.token('session-two'); h.page.onShow();
+  h.page.onLoad({}); await h.page.onShow();
+  h.token('session-two'); await h.page.onShow();
   assert.equal(requests.length, 2);
   const currentRequest = h.page._typesRequest;
   requests[0]({ prompts: [], intro_presets: [{ name: '旧账号', content: '旧资料' }] }); await tick();
@@ -160,7 +164,7 @@ test('prompt response checks current storage even before account-change onShow',
   const h = harness('contentwriting');
   let finish;
   h.apiStub.writingPrompts = () => new Promise(resolve => { finish = resolve; });
-  h.page.onLoad({}); h.token('session-two');
+  h.page.onLoad({}); await h.page.onShow(); h.token('session-two');
   finish({ prompts: [], intro_presets: [{ name: '旧账号', content: '旧资料' }] }); await tick();
   assert.equal(h.page.data.introPresets.length, 0);
   assert.notEqual(h.page._typesLoadedOnce, true);
@@ -171,7 +175,7 @@ test('prompt registry drives generation while the anti-fabrication clause stays 
   h.apiStub.writingPrompts = async () => ({ prompts: [
     { key: 'design', label: '设计说明', heading: '服务端设计标题', example: '示例', instruction: '服务端定制指令。' },
   ] });
-  h.page.onLoad({}); h.page.onShow();
+  h.page.onLoad({}); await h.page.onShow();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(h.page.data.heading, '方案设计说明');
   h.page.setData({ title: '庭院方案', facts: '保留现有大树，入口朝南。' });
@@ -195,8 +199,8 @@ test('prompt registry drives generation while the anti-fabrication clause stays 
   }
 });
 
-test('writing page requires known facts and never triggers model requests or stores private content', () => {
-  const h = harness('contentwriting'); h.page.onLoad({}); h.page.onShow();
+test('writing page requires known facts and never triggers model requests or stores private content', async () => {
+  const h = harness('contentwriting'); h.page.onLoad({}); await h.page.onShow();
   h.page.generateWriting();
   assert.equal(h.calls.some(call => call.navigate || call.request), false);
   assert.ok(h.page.data.error);
@@ -211,8 +215,8 @@ test('writing page requires known facts and never triggers model requests or sto
   assert.equal(h.calls.some(call => call.request), false);
 });
 
-test('accepted writing is editable and prefills an unpublished content editor through its event channel', () => {
-  const h = harness('contentwriting'); h.page.onLoad({}); h.page.onShow();
+test('accepted writing is editable and prefills an unpublished content editor through its event channel', async () => {
+  const h = harness('contentwriting'); h.page.onLoad({}); await h.page.onShow();
   h.page.setData({ title: '庭院方案', facts: '南向入口' }); h.page.generateWriting();
   const chat = h.calls.find(call => call.navigate).navigate;
   chat.events.contentWritingResult({ text: '原生成文案' });
@@ -227,8 +231,8 @@ test('accepted writing is editable and prefills an unpublished content editor th
   assert.equal(prefill.value.title, '庭院方案');
 });
 
-test('writing result from a previous account is rejected', () => {
-  const h = harness('contentwriting'); h.page.onLoad({}); h.page.onShow();
+test('writing result from a previous account is rejected', async () => {
+  const h = harness('contentwriting'); h.page.onLoad({}); await h.page.onShow();
   h.page.setData({ facts: '南向入口' }); h.page.generateWriting();
   const chat = h.calls.find(call => call.navigate).navigate;
   h.token('session-two'); chat.events.contentWritingResult({ text: '上一账号的文案' });
@@ -239,17 +243,108 @@ test('writing result from a previous account is rejected', () => {
 test('only exact writing source receives a task; it only prefills user input without spending', async () => {
   const ordinary = harness('chat'); ordinary.page.onLoad({ mode: 'chat', source: 'other' });
   assert.equal(ordinary.listeners.contentWritingTask, undefined);
-  const h = harness('chat'); h.page.onLoad({ mode: 'chat', source: 'content-writing' }); await tick();
+  const h = harness('chat'); h.page.onLoad({ mode: 'chat', source: 'content-writing' }); await h.page.onShow(); await tick();
   h.listeners.contentWritingTask({ text: '请根据真实事实生成设计说明' });
   assert.equal(h.page.data.inputText, '请根据真实事实生成设计说明');
-  assert.equal(h.page.data.chatCost, 12);
+  assert.equal(h.page.data.chatCost, 0);
+  assert.equal(h.calls.some(call => call.pricing), false);
   assert.equal(h.calls.some(call => call.request), false);
   h.page.adoptWriting();
   assert.equal(h.calls.some(call => call.event === 'contentWritingResult'), false);
 });
 
+test('workbench conversation uses the included stream for the first send and continued dialogue', async () => {
+  const h = harness('chat'); h.page.onLoad({ mode: 'chat', source: 'content-writing' }); await h.page.onShow();
+  for (const text of ['按已知资料写说明', '保留事实并精简上一轮']) {
+    await h.page.sendChatMessage(text);
+    assert.match(h.calls.filter(call => call.request).at(-1).request.url, /\/workbench\/writing\/stream$/);
+    assert.equal('free' in h.calls.filter(call => call.request).at(-1).request.data, false);
+    h.chunk('data: {"type":"content","content":"真实文案"}\n\ndata: {"type":"done"}\n\n'); h.success();
+  }
+  assert.equal(h.calls.filter(call => call.request).length, 2);
+  assert.equal(h.calls.some(call => call.pricing), false);
+});
+
+test('direct workbench conversation links remain closed until current authorization succeeds', async () => {
+  for (const status of ['unauthorized', 'expired', 'member_disabled']) {
+    const h = harness('chat');
+    h.apiStub.workbenchAuthorization = async () => ({ allowed: false, status, message: '请联系管理员重新授权' });
+    h.page.onLoad({ source: 'content-writing' });
+    h.page.setData({ inputText: '未授权不能发送' }); h.page.onSendMessage();
+    assert.equal(h.calls.some(call => call.request), false);
+    await h.page.onShow();
+    assert.equal(h.page.data.mode, 'chat');
+    assert.equal(h.page.writingAccessReady(), false);
+    h.page.onSendMessage(); await h.page.sendChatMessage('直接调用也不发送'); h.page.adoptWriting();
+    assert.equal(h.calls.some(call => call.request || call.event === 'contentWritingResult'), false);
+    assert.equal(h.page.data.writingAuthorizationMessage, '请联系管理员重新授权');
+  }
+});
+
+test('live workbench conversation revocation closes sending and adoption until a new grant check', async () => {
+  const h = harness('chat'); h.page.onLoad({ mode: 'chat', source: 'content-writing' }); await h.page.onShow();
+  await h.page.sendChatMessage('请生成');
+  h.success(403, { code: 403, msg: '机构授权已暂停' });
+  assert.equal(h.page.writingAccessReady(), false);
+  assert.equal(h.page.data.writingAuthorizationMessage, '机构授权已暂停');
+  assert.equal(h.page.data.writingBusy, false);
+  assert.equal(h.page.data.writingResultID, '');
+  h.chunk('data: {"type":"content","content":"迟到的内容"}\n\ndata: {"type":"done"}\n\n'); h.success();
+  h.page.setData({ inputText: '不能重试' }); h.page.onSendMessage(); await h.page.sendChatMessage('不能续写'); h.page.adoptWriting();
+  assert.equal(h.calls.filter(call => call.request).length, 1);
+  assert.equal(h.calls.some(call => call.event === 'contentWritingResult'), false);
+  assert.equal(h.page.data.messages.some(message => message.content === '迟到的内容'), false);
+  await h.page.checkWritingAuthorization();
+  assert.equal(h.page.writingAccessReady(), true);
+});
+
+test('a failed or late workbench conversation authorization never restores a previous grant', async () => {
+  const h = harness('chat'); h.page.onLoad({ mode: 'chat', source: 'content-writing' }); await h.page.onShow();
+  h.apiStub.workbenchAuthorization = async () => { throw new Error('网络不可用'); };
+  await h.page.onShow();
+  assert.equal(h.page.writingAccessReady(), false);
+  let finish;
+  h.apiStub.workbenchAuthorization = () => new Promise(resolve => { finish = resolve; });
+  const checking = h.page.checkWritingAuthorization();
+  h.token('session-two'); finish({ allowed: true, status: 'active' }); await checking;
+  assert.equal(h.page.writingAccessReady(), false);
+  await h.page.onShow();
+  assert.equal(h.page.data.messages.length, 0);
+  assert.match(h.page.data.writingAuthorizationMessage, /账号已变化/);
+});
+
+test('hiding a workbench conversation aborts its stream and stale chunks stay hidden', async () => {
+  const h = harness('chat'); h.page.onLoad({ mode: 'chat', source: 'content-writing' }); await h.page.onShow();
+  await h.page.sendChatMessage('请生成'); h.page.onHide();
+  assert.equal(h.page.writingAccessReady(), false);
+  assert.equal(h.calls.filter(call => call.aborted).length, 1);
+  h.chunk('data: {"type":"content","content":"迟到的内容"}\n\ndata: {"type":"done"}\n\n'); h.success();
+  assert.equal(h.page.data.writingResultID, '');
+  assert.equal(h.page.data.messages.some(message => message.content === '迟到的内容'), false);
+});
+
+test('ordinary chat keeps its original priced endpoint and balance response', async () => {
+  const h = harness('chat'); let checks = 0;
+  h.apiStub.workbenchAuthorization = async () => { checks++; throw new Error('must not be needed'); };
+  h.page.onLoad({ mode: 'chat' }); h.page.onShow(); await tick();
+  assert.equal(checks, 0);
+  assert.equal(h.page.data.chatCost, 12);
+  assert.equal(h.calls.filter(call => call.pricing).length, 1);
+  await h.page.sendChatMessage('普通设计咨询');
+  assert.match(h.calls.find(call => call.request).request.url, /\/ai\/chat\/stream$/);
+  h.success(402, { data: { required: 12, current: 3 } });
+  assert.match(h.page.data.messages.at(-1).content, /12 灵石.*3 灵石.*充值/);
+});
+
+test('an unexpected workbench writing balance response never asks for a personal recharge', async () => {
+  const h = harness('chat'); h.page.onLoad({ mode: 'chat', source: 'content-writing' }); await h.page.onShow();
+  await h.page.sendChatMessage('请生成'); h.success(402, { data: { required: 12, current: 0 } });
+  assert.match(h.page.data.messages.at(-1).content, /授权状态异常/);
+  assert.doesNotMatch(h.page.data.messages.at(-1).content, /充值|灵石/);
+});
+
 test('only a successful completed nonempty AI stream can be adopted, even with split SSE chunks', async () => {
-  const h = harness('chat'); h.page.onLoad({ mode: 'chat', source: 'content-writing' });
+  const h = harness('chat'); h.page.onLoad({ mode: 'chat', source: 'content-writing' }); await h.page.onShow();
   h.listeners.contentWritingTask({ text: '为南向庭院写说明' });
   await h.page.sendChatMessage('为南向庭院写说明');
   h.chunk('data: {"type":"content","content":"南向'); h.chunk('入口。"}\n\ndata: {"type":"done"}\n\n');
@@ -263,7 +358,7 @@ test('only a successful completed nonempty AI stream can be adopted, even with s
 
 test('partial stream, network failure, balance failure and SSE error cannot be adopted', async () => {
   for (const failure of ['partial', 'network', 'balance', 'sse']) {
-    const h = harness('chat'); h.page.onLoad({ mode: 'chat', source: 'content-writing' });
+    const h = harness('chat'); h.page.onLoad({ mode: 'chat', source: 'content-writing' }); await h.page.onShow();
     await h.page.sendChatMessage('请生成'); h.chunk('data: {"type":"content","content":"不完整文案"}\n\n');
     if (failure === 'network') h.fail();
     else if (failure === 'balance') h.success(402, { data: { required: 12, current: 0 } });
@@ -276,7 +371,7 @@ test('partial stream, network failure, balance failure and SSE error cannot be a
 
 test('ordinary chat and a changed writing account cannot export generated content', async () => {
   for (const source of ['other', 'content-writing']) {
-    const h = harness('chat'); h.page.onLoad({ mode: 'chat', source });
+    const h = harness('chat'); h.page.onLoad({ mode: 'chat', source }); await h.page.onShow();
     await h.page.sendChatMessage('请生成'); h.chunk('data: {"type":"content","content":"真实生成"}\n\ndata: {"type":"done"}\n\n'); h.success();
     if (source === 'content-writing') h.token('session-two');
     h.page.adoptWriting();
@@ -285,29 +380,29 @@ test('ordinary chat and a changed writing account cannot export generated conten
 });
 
 test('a multibyte character crossing network chunks is preserved; empty completion cannot be adopted', async () => {
-  const h = harness('chat'); h.page.onLoad({ mode: 'chat', source: 'content-writing' });
+  const h = harness('chat'); h.page.onLoad({ mode: 'chat', source: 'content-writing' }); await h.page.onShow();
   await h.page.sendChatMessage('请生成');
   const payload = Buffer.from('data: {"type":"content","content":"庭院"}\n\ndata: {"type":"done"}\n\n');
   const offset = payload.indexOf(Buffer.from('庭')) + 1;
   h.bytes(payload.subarray(0, offset)); h.bytes(payload.subarray(offset)); h.success(); h.page.adoptWriting();
   assert.equal(h.calls.find(call => call.event === 'contentWritingResult').value.text, '庭院');
-  const empty = harness('chat'); empty.page.onLoad({ mode: 'chat', source: 'content-writing' });
+  const empty = harness('chat'); empty.page.onLoad({ mode: 'chat', source: 'content-writing' }); await empty.page.onShow();
   await empty.page.sendChatMessage('请生成'); empty.chunk('data: {"type":"done"}\n\n'); empty.success(); empty.page.adoptWriting();
   assert.equal(empty.calls.some(call => call.event === 'contentWritingResult'), false);
 });
 
-test('navigation failure and returning from chat preserve user-entered facts and result', () => {
-  const h = harness('contentwriting'); h.page.onLoad({}); h.page.onShow();
+test('navigation failure and returning from chat preserve user-entered facts and result', async () => {
+  const h = harness('contentwriting'); h.page.onLoad({}); await h.page.onShow();
   h.page.setData({ facts: '实际已知资料', result: '手动编辑的文案' }); h.page.generateWriting();
   const chat = h.calls.find(call => call.navigate).navigate; chat.fail();
   assert.equal(h.page.data.navigating, false);
-  h.page.onShow();
+  await h.page.onShow();
   assert.equal(h.page.data.facts, '实际已知资料');
   assert.equal(h.page.data.result, '手动编辑的文案');
 });
 
 test('writing opened by the editor returns to that same editor only after the opener acknowledges', async () => {
-  const h = harness('contentwriting'); h.page.onLoad({ source: 'editor' }); h.page.onShow();
+  const h = harness('contentwriting'); h.page.onLoad({ source: 'editor' }); await h.page.onShow();
   h.page.setData({ title: '庭院方案', result: '用户核对后的设计说明' });
   h.page.saveToDraft();
   assert.equal(h.calls.some(call => call.navigate), false);
@@ -321,7 +416,7 @@ test('writing opened by the editor returns to that same editor only after the op
 });
 
 test('the actual send button includes the current user message once and preserves a genuine repeated historical question', async () => {
-  const h = harness('chat'); h.page.onLoad({ mode: 'chat', source: 'content-writing' });
+  const h = harness('chat'); h.page.onLoad({ mode: 'chat', source: 'content-writing' }); await h.page.onShow();
   h.page.setData({ messages: [
     { id: 'history-user', role: 'user', content: '请写庭院说明', time: '09:01' },
     { id: 'history-ai', role: 'ai', content: '上一轮说明', time: '09:02' },
@@ -337,14 +432,14 @@ test('the actual send button includes the current user message once and preserve
 });
 
 for (const boundary of ['stop', 'unload', 'account-change', 'storage-change']) {
-  test(`quick generation ignores late callbacks after ${boundary}`, () => {
+  test(`quick generation ignores late callbacks after ${boundary}`, async () => {
     const h = harness('contentwriting'); let callbacks, aborted = 0;
     h.aiStreamStub.startAIStream = options => { callbacks = options; return { abort() { aborted++; options.onError('abort callback'); } }; };
-    h.page.onLoad({}); h.page.onShow(); h.page.setData({ facts: '真实资料' }); h.page.quickGenerate();
+    h.page.onLoad({}); await h.page.onShow(); h.page.setData({ facts: '真实资料' }); h.page.quickGenerate();
     if (boundary === 'stop') h.page.stopStream();
     if (boundary === 'unload') h.page.onUnload();
     if (boundary === 'account-change' || boundary === 'storage-change') h.token('session-two');
-    if (boundary === 'account-change') h.page.onShow();
+    if (boundary === 'account-change') await h.page.onShow();
     const before = JSON.stringify(h.page.data);
     callbacks.onChunk('旧片段'); callbacks.onDone('旧账号文案'); callbacks.onError('旧错误');
     assert.equal(JSON.stringify(h.page.data), before);
@@ -353,20 +448,20 @@ for (const boundary of ['stop', 'unload', 'account-change', 'storage-change']) {
   });
 }
 
-test('stopped stream cannot overwrite or stop its replacement', () => {
+test('stopped stream cannot overwrite or stop its replacement', async () => {
   const h = harness('contentwriting'); const requests = [];
   h.aiStreamStub.startAIStream = options => { requests.push(options); return { abort() { options.onError('aborted'); } }; };
-  h.page.onLoad({}); h.page.onShow(); h.page.setData({ facts: '资料' }); h.page.quickGenerate(); h.page.stopStream(); h.page.quickGenerate();
+  h.page.onLoad({}); await h.page.onShow(); h.page.setData({ facts: '资料' }); h.page.quickGenerate(); h.page.stopStream(); h.page.quickGenerate();
   requests[1].onChunk('新片段'); requests[0].onDone('旧结果'); requests[0].onError('旧错误');
   assert.equal(h.page.data.streaming, true); assert.equal(h.page.data.streamPartial, '新片段'); assert.equal(h.page.data.error, '');
   requests[1].onDone('新结果'); requests[1].onChunk('完成后的片段'); requests[1].onError('完成后的错误');
   assert.equal(h.page.data.result, '新结果'); assert.equal(h.page.data.streaming, false); assert.equal(h.page.data.streamPartial, ''); assert.equal(h.page.data.error, '');
 });
 
-test('synchronously completed stream leaves no active task and startup errors recover', () => {
+test('synchronously completed stream leaves no active task and startup errors recover', async () => {
   const h = harness('contentwriting'); let aborted = 0;
   h.aiStreamStub.startAIStream = options => { options.onDone('同步结果'); return { abort() { aborted++; } }; };
-  h.page.onLoad({}); h.page.onShow(); h.page.setData({ facts: '资料' }); h.page.quickGenerate();
+  h.page.onLoad({}); await h.page.onShow(); h.page.setData({ facts: '资料' }); h.page.quickGenerate();
   assert.equal(h.page.data.result, '同步结果'); assert.equal(h.page.data.streaming, false); assert.ok(!h.page._streamTask);
   h.aiStreamStub.startAIStream = () => { throw new Error('request unavailable'); };
   h.page.quickGenerate(); assert.equal(h.page.data.streaming, false); assert.ok(h.page.data.error); assert.equal(aborted, 0);
@@ -378,7 +473,7 @@ test('known writing types keep product names while retaining server instructions
     ...['design', 'project', 'promotion'].map(key => ({ key, label: 'è®¾', heading: '服务端标题', instruction: key + ' 服务端专用指令' })),
     { key: 'custom', label: '招募文案', heading: '自定义标题', instruction: '自定义指令' },
   ] });
-  h.page.onLoad({}); h.page.onShow(); await tick();
+  h.page.onLoad({}); await h.page.onShow(); await tick();
   assert.deepEqual(Array.from(h.page.data.writingTypes, item => item.label), ['设计说明', '项目介绍', '推广文案', '招募文案']);
   h.page.setData({ facts: '真实资料' });
   for (const key of ['design', 'project', 'promotion', 'custom']) {
@@ -393,7 +488,7 @@ const nativeCompiler = process.env.WXML_COMPILER || '/Applications/wechatwebdevt
 // An explicitly supplied compiler path must work, rather than being skipped.
 test('native error rendering places complete feedback above footer actions and reserves its height', {
   skip: !process.env.WXML_COMPILER && !fs.existsSync(nativeCompiler) ? 'WeChat native WXML compiler not installed' : false,
-}, () => {
+}, async () => {
   const compiler = nativeCompiler;
   const file = './pages/contentwriting/contentwriting.wxml';
   const source = require('node:child_process').execFileSync(compiler, [file], { cwd: root, encoding: 'utf8' });
@@ -402,7 +497,7 @@ test('native error rendering places complete feedback above footer actions and r
   const error = '请先填写已知资料和要求，AI 将以这些事实为依据。\n补充项目地点与设计重点后重试。';
   const nodes = tree => typeof tree === 'object' && tree ? [tree, ...(tree.children || []).flatMap(nodes)] : [];
   const text = tree => typeof tree === 'string' ? tree : (tree?.children || []).map(text).join('');
-  const tree = context.$gwx(file)({ __profileAccessMounted: true, loginRequired: false, error, result: '', writingTypes: [], introPresets: [] });
+  const tree = context.$gwx(file)({ __profileAccessMounted: true, authorization: { allowed: true }, authorizationLoading: false, loginRequired: false, error, result: '', writingTypes: [], introPresets: [] });
   const all = nodes(tree);
   const footer = all.find(node => node.attr?.class === 'writing-footer');
   const alert = nodes(footer).find(node => node.attr?.role === 'alert');
@@ -414,7 +509,7 @@ test('native error rendering places complete feedback above footer actions and r
   assert.equal(text(reserve), error, 'reserve the actual wrapped message height without truncating');
 });
 
-test('manual writing clears stale generation errors without changing the entered result', () => {
+test('manual writing clears stale generation errors without changing the entered result', async () => {
   const h = harness('contentwriting');
   h.page.setData({ error: '请先填写创作要求' });
   h.page.editResult({ detail: { value: '手动填写的文案' } });
@@ -422,8 +517,8 @@ test('manual writing clears stale generation errors without changing the entered
   assert.equal(h.page.data.error, '');
 });
 
-test('video writing generates a validated bundle and adopts only selected fields', () => {
- const h = harness('contentwriting'); h.page.onLoad({source:'editor'}); h.page.onShow();
+test('video writing generates a validated bundle and adopts only selected fields', async () => {
+ const h = harness('contentwriting'); h.page.onLoad({source:'editor'}); await h.page.onShow();
  h.listeners.writingContext({source:'editor',target:'video_bundle',content_id:'video-content',revision:4,title:'人工标题',facts:'庭院改造',share_copy:'人工转发文案'});
  assert.equal(h.page.data.videoBundle,true);
  assert.match(h.page.buildPrompt(), /share_copy/); assert.match(h.page.buildPrompt(), /不得编造/);
@@ -435,8 +530,8 @@ test('video writing generates a validated bundle and adopts only selected fields
  assert.equal(emitted.video_copy.moments_copy,'生成朋友圈');assert.equal(emitted.video_copy.title,undefined);assert.equal(emitted.video_copy.share_copy,undefined);
 });
 
-test('video writing rejects malformed structured output and preserves previous results', () => {
- const h=harness('contentwriting');h.page.onLoad({source:'editor'});h.page.onShow();h.listeners.writingContext({source:'editor',target:'video_bundle',title:'已知主题',facts:''});
+test('video writing rejects malformed structured output and preserves previous results', async () => {
+ const h=harness('contentwriting');h.page.onLoad({source:'editor'});await h.page.onShow();h.listeners.writingContext({source:'editor',target:'video_bundle',title:'已知主题',facts:''});
  let callbacks;h.aiStreamStub.startAIStream=options=>{callbacks=options;return {abort(){}}};
  h.page.quickGenerate();assert.equal(h.page.data.streaming,true,'video theme alone can supply known facts');callbacks.onDone('没有结构化字段的普通正文');
  assert.equal(h.page.data.streaming,false);assert.match(h.page.data.error,/格式|结构/);assert.equal(h.page.data.videoCopy,null);

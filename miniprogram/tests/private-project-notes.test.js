@@ -28,6 +28,7 @@ function loadAPI(wxOverrides = {}, extension = 'js') {
 }
 
 function pageHarness(name, api, wxOverrides = {}) {
+  api = Object.assign({ workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }) }, api);
   let definition;
   const source = fs.readFileSync(path.join(root, `pages/${name}/${name}.js`), 'utf8');
   const wx = Object.assign({
@@ -182,7 +183,8 @@ test('member pagination keeps prior rows on retryable errors and clears them on 
   status = 403;
   await page.loadMoreMembers();
   assert.equal(page.data.memberRows.length, 0);
-  assert.equal(page.data.selectedProject, null);
+  assertCreatorGate(page, 403);
+  assert.equal(page.data.selectedProject.project_id, 'project-one', 'retain only the scope anchor behind the gate');
 });
 
 test('member background refresh ignores the old request without releasing the new loading state', async () => {
@@ -389,15 +391,48 @@ test('revoking one managed share uses its real id and leaves independent links u
   assert.match(page.data.notice, /其他分享链接不受影响/);
 });
 
-test('version share management clears private state when authority is revoked', async () => {
+test('version share management clears its rows and gates its scope when authority is revoked', async () => {
   const page = shareManagementPage({ listProjectNoteVersionShares: async () => { throw Object.assign(new Error('权限已撤销'), { statusCode: 403 }); } });
   page.setData({ versionShareRows: [managedShare('private-link')] });
   await page.openVersionShares({ version_id: 'old-version', title: '私密标题' });
-  assert.equal(page.data.selectedProject, null);
-  assert.equal(page.data.selectedShareVersion, null);
+  assertCreatorGate(page, 403);
+  assert.equal(page.data.selectedProject.project_id, 'project-one');
+  assert.equal(page.data.selectedShareVersion.version_id, 'old-version');
   assert.equal(page.data.versionShareRows.length, 0);
-  assert.equal(page.data.projectLoadFailed, true);
+  assert.equal(page.data.versionSharesLoaded, false);
 });
+
+for (const view of ['members', 'shares']) {
+  test(`institution renewal reloads the ${view} page only after the original project scope passes`, async () => {
+    let reads = 0, finishScope;
+    const read = async () => {
+      if (++reads === 1) throw Object.assign(new Error('机构授权已暂停'), { statusCode: 403 });
+      return { items: view === 'members' ? [{ actor_id: 202, active: true, display_name: '新成员' }] : [managedShare('fresh-link')] };
+    };
+    const page = shareManagementPage({
+      getProjectNoteProject: id => { assert.equal(id, 'project-one'); return new Promise(resolve => { finishScope = resolve; }); },
+      listProjectNoteMembers: read,
+      listProjectNoteVersionShares: async (project, version) => { assert.equal(project, 'project-one'); assert.equal(version, 'old-version'); return read(); },
+    });
+    page.setData({ pageView: view, noteBody: '未保存的正文', selectedShareVersion: { version_id: 'old-version' },
+      memberRows: [{ actor_id: 101, active: true }], versionShareRows: [managedShare('old-link')], authorization: { allowed: true, status: 'active' } });
+    await (view === 'members' ? page.loadMembers() : page.loadVersionShares());
+    assertCreatorGate(page, 403);
+    assert.equal(page.data.memberRows.length, 0);
+    assert.equal(page.data.versionShareRows.length, 0);
+    const retry = page.retryProjectAccess(); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(page.data.authorizationLoading, true);
+    await page.loadMembers(); await page.loadVersionShares();
+    assert.equal(reads, 1);
+    finishScope({ project: { project_id: 'project-one' } }); await retry;
+    assert.equal(page.data.authorizationLoading, false);
+    assert.equal(page.data.authorization.allowed, true);
+    assert.equal(reads, 2);
+    assert.equal(page.data.noteBody, '未保存的正文');
+    if (view === 'members') assert.equal(page.data.memberRows[0].actor_id, 202);
+    else assert.equal(page.data.versionShareRows[0].share_id, 'fresh-link');
+  });
+}
 
 test('switching share versions rejects a late list response and keeps the new request locked', async () => {
   let first, second;
@@ -481,6 +516,7 @@ test('ordinary history resumes after foreground access recheck and ignores a hid
   assert.equal(page.data.historyLoading, false);
   const showing = page.onShow();
   assert.equal(reads, 1, 'history must wait for the foreground access recheck');
+  await new Promise(resolve => setImmediate(resolve));
   finishAccess({ project: { project_id: 'project-one' } });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(reads, 2);
@@ -513,6 +549,104 @@ async function savingNotePage(api, wxOverrides = {}, savedNote) {
   page.setNoteBody({ detail: { value: '提交正文' } });
   return page;
 }
+
+function assertCreatorGate(page, status) {
+  assert.equal(page.data.authorization, null);
+  assert.equal(page.data.authorizationLoading, false);
+  assert.equal(page.data.authorizationDenied, status === 403);
+  assert.equal(page.data.loginRequired, status === 401);
+}
+
+test('an institution pause masks an in-flight create and renewal verifies its receipt without duplicating the note', async () => {
+  let allowed = true, finish, saved, creates = 0, verified = 0;
+  const project = { project_id: 'save-project', name: '项目', revision: 1 };
+  const page = await savingNotePage({
+    workbenchAuthorization: async () => ({ allowed, status: allowed ? 'active' : 'organization_disabled', message: allowed ? '' : '机构授权已暂停' }),
+    createProjectNote: (_id, input) => {
+      creates++; saved = { ...input, project_id: project.project_id, note_id: 'saved-note', revision: 1 };
+      return new Promise(resolve => { finish = () => resolve(saved); });
+    },
+    getProjectNoteProject: async id => { assert.equal(id, project.project_id); return { project, notes: [], versions: [] }; },
+    getProjectNote: async (id, noteID) => { verified++; assert.equal(id, project.project_id); assert.equal(noteID, 'saved-note'); return saved; },
+  });
+  const pending = page.createProjectNote();
+  page.onHide(); allowed = false; await page.onShow();
+  assert.equal(page.data.authorizationDenied, true);
+  assert.equal(page.data.authorization.allowed, false);
+  assert.equal(page.data.noteBody, '提交正文');
+  finish(); await pending;
+  assert.equal(page.data.note, null, 'the hidden success must not restore creator controls');
+  allowed = true; await page.retryProjectAccess();
+  assert.equal(page.data.authorization.allowed, true);
+  assert.equal(page.data.note.note_id, 'saved-note');
+  assert.equal(verified, 1);
+  assert.equal(creates, 1);
+  assert.equal(page._saveAttempt, null);
+});
+
+test('a denied project creation releases the creation lock while preserving its inputs behind the gate', async () => {
+  const page = pageHarness('projectnotes', {
+    createProjectNoteProject: async () => { throw Object.assign(new Error('机构授权已暂停'), { statusCode: 403 }); },
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._loaded = true;
+  page.setData({ loading: false, owners: ['owner-one'], ownerID: 'owner-one' });
+  page.openProjectCreation(); page.setProjectName({ detail: { value: '未保存项目' } });
+  await page.createProjectNoteProject();
+  assertCreatorGate(page, 403);
+  assert.equal(page.data.projectName, '未保存项目');
+  assert.equal(page.data.projectCreatePending, false);
+  assert.equal(page._saveAttempt, null);
+});
+
+test('a media 403 masks an in-flight create and renewal adopts its verified receipt exactly once', async () => {
+  let finish, saved, creates = 0, verified = 0;
+  const page = await savingNotePage({
+    createProjectNote: (_id, input) => {
+      creates++; saved = { ...input, project_id: 'save-project', note_id: 'saved-note', revision: 1 };
+      return new Promise(resolve => { finish = () => resolve(saved); });
+    },
+    downloadProjectNoteMedia: async () => { throw Object.assign(new Error('机构授权已暂停'), { statusCode: 403 }); },
+    getProjectNoteProject: async id => { assert.equal(id, 'save-project'); return { project: { project_id: id }, notes: [], versions: [] }; },
+    getProjectNote: async (id, noteID) => { verified++; assert.equal(id, 'save-project'); assert.equal(noteID, 'saved-note'); return saved; },
+  });
+  page.setData({ noteMedia: [{ media_id: 'cover-one', kind: 'image' }] });
+  const pending = page.createProjectNote();
+  await page.hydrateNoteMedia(page._epoch, 'save-project');
+  assertCreatorGate(page, 403);
+  assert.equal(page.data.noteBody, '提交正文');
+  assert.equal(page.data.noteMedia[0].media_id, 'cover-one');
+  finish(); await pending;
+  assertCreatorGate(page, 403);
+  assert.equal(page.data.note, null);
+  await page.retryProjectAccess();
+  assert.equal(page.data.authorization.allowed, true);
+  assert.equal(page.data.note.note_id, 'saved-note');
+  assert.equal(page.data.noteBody, '提交正文');
+  assert.equal(creates, 1);
+  assert.equal(verified, 1);
+  assert.equal(page._saveAttempt, null);
+});
+
+test('resource removal or a changed account clears a media-denied draft and cannot restore its create receipt', async () => {
+  for (const boundary of ['resource', 'account']) {
+    let finish, token = 'session-token';
+    const page = await savingNotePage({
+      createProjectNote: (_id, input) => new Promise(resolve => { finish = () => resolve({ ...input, project_id: 'save-project', note_id: 'old-note', revision: 1 }); }),
+      listProjectNoteProjects: async () => ({ items: [] }),
+      workbenchContext: async () => ({ owners: ['new-owner'] }),
+    }, { getStorageSync: key => key === 'token' ? token : key === 'userInfo' ? { id: token === 'session-token' ? 101 : 102 } : '' });
+    const pending = page.createProjectNote();
+    page.handleNoteMediaAccessFailure(403);
+    assertCreatorGate(page, 403);
+    if (boundary === 'resource') page.handleNoteMediaAccessFailure(404);
+    else { token = 'session-two'; await page.onShow(); }
+    finish(); await pending;
+    assert.equal(page._saveAttempt, null, boundary);
+    assert.equal(page.data.selectedProject, null, boundary);
+    assert.equal(page.data.noteBody, '', boundary);
+    assert.equal(page.data.note, null, boundary);
+  }
+});
 
 test('M01 hidden create restores its receipt after access recheck without creating a duplicate', async () => {
   let finish, saved, creates = 0;
@@ -1887,7 +2021,7 @@ test('late fixed-version result after account change cannot restore private cont
   assert.equal(page.data.versionView, null); assert.equal(page.data.frozenVersion, null);
 });
 
-test('an unauthorized fixed-version media load clears the snapshot and stops queued downloads', async () => {
+test('an unauthorized fixed-version media load hides the snapshot and stops queued downloads', async () => {
   const downloads = []; let finishSecond;
   const page = pageHarness('projectnotes', {
     getProjectNoteProject: async () => ({ project: { project_id: 'project-one' }, notes: [], versions: [] }),
@@ -1898,8 +2032,10 @@ test('an unauthorized fixed-version media load clears the snapshot and stops que
   await page.openProject('project-one', 1);
   finishSecond('/tmp/image-two.png'); await new Promise(resolve => setTimeout(resolve, 0));
   assert.deepEqual(downloads, ['image-one', 'image-two']);
-  assert.equal(page.data.versionView, null); assert.equal(page.data.versionMedia.length, 0);
-  assert.match(page.data.error, /访问权限已变更/);
+  assertCreatorGate(page, 403);
+  assert.equal(page.data.versionView.body, '固定正文');
+  assert.equal(page.data.versionMedia.some(item => !!item.local_path), false, 'late media must not fill the gated snapshot');
+  assert.match(page.data.error, /访问权限.*已变更/);
 });
 
 test('Word opens the selected fixed version and late download cannot open across accounts', async () => {
@@ -3225,7 +3361,7 @@ test('the notes page marks itself unloaded so late uploads never write back', as
 });
 
 // F3 / 批次 1：上传接口权限终态、并发重入、token 变化未 onShow 的锁释放。
-test('an upload permission failure clears protected content and never enters the retry queue', async () => {
+test('an upload permission failure hides the draft and never enters the retry queue', async () => {
   const calls = [];
   const page = pageHarness('projectnotes', {
     uploadProjectNoteMedia: async (projectID, path) => { calls.push(path); throw Object.assign(new Error('无权访问'), { statusCode: 403 }); },
@@ -3234,10 +3370,10 @@ test('an upload permission failure clears protected content and never enters the
   page.setData({ selectedProject: { project_id: 'p' }, noteMedia: [{ media_id: 'old' }], noteBody: '私密正文' });
   await page.uploadNoteMedia([{ tempFilePath: '/tmp/1.jpg' }, { tempFilePath: '/tmp/2.jpg' }, { tempFilePath: '/tmp/3.jpg' }]);
   assert.deepEqual(calls, ['/tmp/1.jpg'], '权限终态后立即停止余下请求');
-  assert.equal(page.data.noteMedia.length, 0, '清空受保护素材');
-  assert.equal(page.data.noteBody, '', '清空受保护正文');
+  assertCreatorGate(page, 403);
+  assert.equal(page.data.noteMedia.length, 1, '保留同账号草稿素材，失败上传不能加入');
+  assert.equal(page.data.noteBody, '私密正文', '正文仅在门禁后保留');
   assert.equal(page.data.mediaUploadFailures.length, 0, '权限错误不得进入重试队列');
-  assert.equal(page.data.projectLoadFailed, true);
   assert.equal(page.data.busy, false);
 });
 
@@ -3710,7 +3846,7 @@ test('hydration never rewrites the loaded cover or dirties the form', async () =
   assert.equal(page.hasUnsavedChanges(), false, '补图不得污染 dirty state');
 });
 
-test('a media auth failure during hydration clears protected content and stops', async () => {
+test('a media auth failure during hydration hides the draft and stops', async () => {
   const calls = [];
   const note = { note_id: 'n1', revision: 1, title: '标题', body: '私密正文', body_format: 'plain', cover_media_id: 'cover', media_ids: ['cover', 'other'] };
   const page = pageHarness('projectnotes', {
@@ -3720,8 +3856,8 @@ test('a media auth failure during hydration clears protected content and stops',
   page.applyProjectDetail({ project: { project_id: 'p' }, notes: [note], versions: [] }, '', null, null, 'editor');
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.deepEqual(calls, ['cover'], '鉴权终态后停止后续下载');
-  assert.equal(page.data.noteBody, '', '清空受保护正文');
-  assert.equal(page.data.projectLoadFailed, true);
+  assertCreatorGate(page, 403);
+  assert.equal(page.data.noteBody, '私密正文', '正文仅在门禁后保留');
 });
 
 test('a stale media auth failure cannot clear the new identity state', async () => {
@@ -4383,7 +4519,7 @@ test('project list downloads only six fixed-version covers with two workers', as
 });
 
 for (const status of [401, 403]) {
-  test(`project list cover ${status} clears private state before a slow peer can return`, async () => {
+  test(`project list cover ${status} gates private state before a slow peer can return`, async () => {
     const downloads = [];
     let deny, finish;
     const page = pageHarness('projectnotes', {
@@ -4401,14 +4537,13 @@ for (const status of [401, 403]) {
     const pending = page.hydrateProjectListPreviews(1, 1);
     deny(Object.assign(new Error('项目访问权限已失效'), { statusCode: status }));
     await new Promise(resolve => setTimeout(resolve, 0));
-    const afterFailure = { count: page.data.projects.length, loginRequired: page.data.loginRequired, projectLoadFailed: page.data.projectLoadFailed };
+    assertCreatorGate(page, status);
+    assert.equal(page.data.projects.some(item => !!item.preview_path), false);
     finish('/tmp/late-private-cover.jpg');
     await pending;
-    assert.equal(afterFailure.count, 0, '权限失败须立即清空，不等待慢素材');
-    assert.equal(afterFailure.loginRequired, status === 401);
-    assert.equal(afterFailure.projectLoadFailed, status === 403);
-    assert.equal(page._loaded, false);
-    assert.equal(page.data.projects.length, 0, '迟到封面不得恢复私密项目');
+    assertCreatorGate(page, status);
+    assert.equal(page._loaded, true, 'retained state requires a fresh authorization check before resuming');
+    assert.equal(page.data.projects.some(item => !!item.preview_path), false, '迟到封面不得恢复私密图片');
     assert.deepEqual(downloads, ['denied', 'slow'], '权限失败后不再下载排队封面');
   });
 
@@ -4424,20 +4559,19 @@ for (const status of [401, 403]) {
     const detail = page.openProject('project-one', 1);
     deny(Object.assign(new Error('项目访问权限已失效'), { statusCode: status }));
     await cover;
-    const afterFailure = { selectedProject: page.data.selectedProject, loginRequired: page.data.loginRequired, projectLoadFailed: page.data.projectLoadFailed };
+    assertCreatorGate(page, status);
+    assert.equal(page.data.selectedProject, null);
     finish({
       project: { project_id: 'project-one', name: '迟到的私密项目', owner_id: 'owner-a' },
       notes: [{ note_id: 'note-one', revision: 1, title: '迟到的笔记', body: '不应恢复的私密正文', body_format: 'plain' }],
     });
     await detail;
-    assert.equal(afterFailure.selectedProject, null);
-    assert.equal(afterFailure.loginRequired, status === 401);
-    assert.equal(afterFailure.projectLoadFailed, status === 403);
+    assertCreatorGate(page, status);
     assert.equal(page.data.selectedProject, null, '权限终态后在途详情不得重新打开项目');
     assert.equal(page.data.notes.length, 0);
     assert.equal(page.data.noteBody, '', '权限终态后在途详情不得恢复私密正文');
     assert.equal(page.data.pageView, 'list');
-    assert.equal(page._loaded, false);
+    assert.equal(page._loaded, true, 'retained state cannot resume before fresh authorization');
   });
 }
 
@@ -4594,13 +4728,10 @@ test('project detail thumbnail keeps missing media local but closes current auth
     page._visible = true; page._token = 'session-token'; page._epoch = 1; page._projectRequest = 1;
     page.setData({ pageView: 'detail', selectedProject: { project_id: 'project-one' }, notes: [{ note_id: 'note-one', preview_media_id: 'image-one', preview_path: '', preview_loading: false }] });
     await page.hydrateNoteRowPreviews(1, 1, 'project-one');
-    if (statusCode === 401) {
-      assert.equal(page.data.selectedProject, null);
-      assert.equal(page.data.loginRequired, true);
-      assert.equal(page.data.projectLoadFailed, false);
-    } else if (statusCode === 403) {
-      assert.equal(page.data.selectedProject, null);
-      assert.equal(page.data.projectLoadFailed, true);
+    if (statusCode === 401 || statusCode === 403) {
+      assertCreatorGate(page, statusCode);
+      assert.equal(page.data.selectedProject.project_id, 'project-one');
+      assert.equal(page.data.notes[0].preview_path, '');
     } else {
       assert.equal(page.data.selectedProject.project_id, 'project-one');
       assert.match(page.data.notes[0].preview_error, /暂时无法显示/);
@@ -5109,6 +5240,54 @@ test('adopted structured note previews original image and both videos in documen
 });
 
 
+test('live project note save revocation closes the workbench while preserving unsaved text until recheck', async () => {
+  let verified = 0;
+  const page = pageHarness('projectnotes', {
+    saveProjectNote: async () => { throw Object.assign(new Error('机构授权已暂停'), { statusCode: 403 }); },
+    getProjectNoteProject: async () => { verified++; return { project: { project_id: 'project-one' } }; },
+  });
+  page._visible = true; page._loaded = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [{ note_id: 'note-one', revision: 1, title: '标题', body: '已保存', body_format: 'plain' }], versions: [] });
+  page.setData({ authorization: { allowed: true, status: 'active' }, noteBody: '未保存的修改' });
+  await page.saveProjectNote();
+  assert.equal(page.data.authorizationDenied, true);
+  assert.equal(page.data.authorization, null);
+  assert.equal(page.data.busy, false);
+  assert.equal(page.data.noteBody, '未保存的修改');
+  await page.retryProjectAccess();
+  assert.equal(verified, 1);
+  assert.equal(page.data.authorizationDenied, false);
+  assert.equal(page.data.authorization.allowed, true);
+  assert.equal(page.data.noteBody, '未保存的修改');
+});
+
+for (const revoked of [false, true]) {
+  test('project recheck keeps the editor gated until its exact project scope resolves: revoked=' + revoked, async () => {
+    let finish, reject;
+    const page = pageHarness('projectnotes', {
+      getProjectNoteProject: () => new Promise((resolve, fail) => { finish = resolve; reject = fail; }),
+    });
+    page._visible = true; page._loaded = true; page._token = 'session-token'; page._epoch = 1;
+    page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [], versions: [] });
+    page.setData({ noteBody: '尚未核准的旧草稿' });
+    const checking = page.revalidateProjectAccess();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(typeof finish, 'function');
+    assert.equal(page.data.authorizationLoading, true, '机构授权通过后仍须等原项目范围确认');
+    if (revoked) reject(Object.assign(new Error('项目已不可访问'), { statusCode: 403 }));
+    else finish({ project: { project_id: 'project-one' } });
+    await checking;
+    if (revoked) {
+      assert.equal(page.data.authorization?.allowed === true, false);
+      assert.equal(page.data.projectLoadFailed, true);
+    } else {
+      assert.equal(page.data.authorizationLoading, false);
+      assert.equal(page.data.authorization.allowed, true);
+      assert.equal(page.data.noteBody, '尚未核准的旧草稿');
+    }
+  });
+}
+
 function mediaSettingsEditor(wxOverrides = {}, apiOverrides = {}) {
   const page = pageHarness('projectnotes', Object.assign({
     getProjectNoteProject: async () => ({ project: { project_id: 'settings-project' }, notes: [], versions: [] }),
@@ -5144,6 +5323,7 @@ test('media settings feedback survives onShow before the native callback and pen
   const page = mediaSettingsEditor({ openSetting: options => settings.push(options) }, { getProjectNoteProject: () => new Promise(resolve => { resolveAccess = resolve; }) });
   tapMediaSettings(page); page.onHide(); const showing = page.onShow();
   settings[0].success({ authSetting: { 'scope.camera': true } });
+  await new Promise(resolve => setImmediate(resolve));
   resolveAccess({ project: { project_id: 'settings-project' } }); await showing;
   assert.equal(page.data.mediaPermissionDenied, false); assert.match(page.data.notice, /重新选择/);
   assert.equal(page.data.noteBody, '未保存正文'); assert.equal(page.hasUnsavedChanges(), true);

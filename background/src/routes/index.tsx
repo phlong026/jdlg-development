@@ -53,6 +53,8 @@ const MembershipPlans = lazy(() => import('../pages/membershipPlans'));
 const MembershipOperations = lazy(() => import('../pages/membershipOperations'));
 const Certification = lazy(() => import('../pages/certification'));
 const UserWorkbench = lazy(() => import('../pages/userWorkbench'));
+const Organizations = lazy(() => import('../pages/organizations'));
+const OrganizationDetail = lazy(() => import('../pages/organizationDetail'));
 
 const withSuspense = (node: React.ReactNode) => (
     <Suspense fallback={<div className="route-loading">页面加载中...</div>}>
@@ -94,6 +96,18 @@ export const routes: AppRoute[] = [
         title: '用户详情',
         element: withSuspense(<UserWorkbench />),
         icon: FiCompass,
+    },
+    {
+        path: '/organizations',
+        title: '机构授权',
+        element: withSuspense(<Organizations />),
+        icon: FiUsers,
+    },
+    {
+        path: '/organizations/:id',
+        title: '机构详情',
+        element: withSuspense(<OrganizationDetail />),
+        icon: FiUsers,
     },
     {
         path: '/designer-center',
