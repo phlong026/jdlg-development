@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -64,6 +65,48 @@ func projectCollectionRouteData[T any](t *testing.T, recorderBody []byte) T {
 		t.Fatal(err)
 	}
 	return response.Data
+}
+
+func TestProjectCollectionBindingAcceptsCapacityAndKeepsStrictBoundary(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.POST("/collections", func(c *gin.Context) {
+		var in tracking.ProjectCollectionDraft
+		if projectCollectionBind(c, &in) {
+			c.JSON(http.StatusOK, gin.H{"count": len(in.Items)})
+		}
+	})
+	in := tracking.ProjectCollectionDraft{Title: strings.Repeat("中", 80), Description: strings.Repeat("文", 500), Owner: "owner-one", IdempotencyKey: "collection-body-limit"}
+	for index := 0; index < tracking.MaxProjectCollectionItems; index++ {
+		in.Items = append(in.Items, tracking.ProjectCollectionItemInput{ContentID: strings.Repeat("a", 124) + fmt.Sprintf("%04d", index), ContentVersion: 12345})
+	}
+	body, err := json.Marshal(in)
+	if err != nil || len(body) <= 64<<10 || len(body) >= 128<<10 {
+		t.Fatalf("fixture payload size=%d err=%v", len(body), err)
+	}
+	for _, tc := range []struct {
+		name   string
+		body   []byte
+		status int
+	}{
+		{"capacity", body, http.StatusOK},
+		{"unknown field", []byte(`{"title":"合集","unexpected":true}`), http.StatusBadRequest},
+		{"trailing document", append(append([]byte{}, body...), []byte(` {}`)...), http.StatusBadRequest},
+		{"oversized", []byte(`{"title":"` + strings.Repeat("a", 128<<10) + `"}`), http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodPost, "/collections", bytes.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			router.ServeHTTP(recorder, req)
+			if recorder.Code != tc.status {
+				t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+			}
+			if tc.status == http.StatusOK && !strings.Contains(recorder.Body.String(), `"count":500`) {
+				t.Fatalf("items were truncated: %s", recorder.Body.String())
+			}
+		})
+	}
 }
 
 func TestProjectCollectionRoutesManagePublishAndPublicFixedItem(t *testing.T) {

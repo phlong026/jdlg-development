@@ -271,6 +271,7 @@ func applyPhase3MySQLMigrations(t *testing.T, db *sql.DB) {
 	root := filepath.Join(filepath.Dir(current), "..", "sql")
 	files := []string{
 		"share_tracking_up.sql",
+		"phase3_record_kind_widen_up.sql",
 		"share_tracking_bounded_queries_up.sql",
 		"phase3_share_actor_index_up.sql",
 		"phase3_content_import_up.sql",

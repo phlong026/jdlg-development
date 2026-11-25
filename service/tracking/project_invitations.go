@@ -199,11 +199,11 @@ func (s *Service) ProjectNoteListInvitations(ctx context.Context, scope Scope, p
 		if err != nil {
 			return err
 		}
-		rows, err := pageRecords(r, projectNoteInvitationKind, RecordQuery{Owners: []string{project.Owner}, Sessions: []string{project.ID}, Descending: true, Limit: 100})
+		now := s.Now().UTC()
+		rows, err := pageRecords(r, projectNoteInvitationKind, RecordQuery{Owners: []string{project.Owner}, Sessions: []string{project.ID}, ProjectNoteActiveInvitationsAt: now, Descending: true, Limit: 100})
 		if err != nil {
 			return err
 		}
-		now := s.Now()
 		for _, row := range rows {
 			var invitation projectNoteInvitationRecord
 			if err = json.Unmarshal(row.Payload, &invitation); err != nil {
@@ -424,4 +424,42 @@ func (s *Service) ProjectNoteRevokeInvitation(ctx context.Context, scope Scope, 
 		invitation.Revoked = true
 		return r.Put(projectNoteRecord(projectNoteInvitationKind, rows[0].ID, project.Owner, s.Now().UTC(), invitation, rows[0].Visitor, rows[0].Session, rows[0].Content, rows[0].Share))
 	})
+}
+
+// ProjectNoteRevokeAllInvitations revokes the complete active invitation set in
+// one project transaction. It must not reuse the bounded presentation list:
+// recent revoked/expired records can otherwise hide older live invitations.
+func (s *Service) ProjectNoteRevokeAllInvitations(ctx context.Context, scope Scope, projectID string) (int, error) {
+	revoked := 0
+	err := s.transaction(ctx, func(r Repository) error {
+		r = boundedQueryRepository(r)
+		project, err := s.projectNoteManaged(r, scope, projectID)
+		if err != nil {
+			return err
+		}
+		now := s.Now().UTC()
+		rows, err := scopedRecords(r, projectNoteInvitationKind, RecordQuery{Owners: []string{project.Owner}, Sessions: []string{project.ID}, ProjectNoteActiveInvitationsAt: now})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			var invitation projectNoteInvitationRecord
+			if json.Unmarshal(row.Payload, &invitation) != nil || invitation.ProjectID != project.ID || invitation.DesignerID != project.DesignerID || invitation.TokenHash != row.ID {
+				return ErrUnavailable
+			}
+			if invitation.Revoked || !now.Before(invitation.ExpiresAt) {
+				continue
+			}
+			invitation.Revoked = true
+			if err = r.Put(projectNoteRecord(projectNoteInvitationKind, row.ID, project.Owner, now, invitation, row.Visitor, row.Session, row.Content, row.Share)); err != nil {
+				return err
+			}
+			revoked++
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return revoked, nil
 }

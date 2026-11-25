@@ -1,0 +1,20 @@
+[
+  { "name": "chinese-at-name-limit", "text": "宅", "repeat": 100, "suffix": "", "units": 100 },
+  { "name": "chinese-over-name-limit", "text": "宅", "repeat": 101, "suffix": "", "units": 101 },
+  { "name": "chinese-at-address-limit", "text": "路", "repeat": 200, "suffix": "", "units": 200 },
+  { "name": "chinese-over-address-limit", "text": "路", "repeat": 201, "suffix": "", "units": 201 },
+  { "name": "mixed-at-name-limit", "text": "宅A😀", "repeat": 25, "suffix": "", "units": 100 },
+  { "name": "mixed-over-name-limit", "text": "宅A😀", "repeat": 25, "suffix": "宅", "units": 101 },
+  { "name": "emoji-at-name-limit", "text": "😀", "repeat": 50, "suffix": "", "units": 100 },
+  { "name": "emoji-over-name-limit", "text": "😀", "repeat": 51, "suffix": "", "units": 102 },
+  { "name": "emoji-at-address-limit", "text": "😀", "repeat": 100, "suffix": "", "units": 200 },
+  { "name": "emoji-over-address-limit", "text": "😀", "repeat": 101, "suffix": "", "units": 202 },
+  { "name": "joined-emoji-at-name-limit", "text": "👨‍👩‍👧‍👦", "repeat": 9, "suffix": "A", "units": 100 },
+  { "name": "joined-emoji-over-name-limit", "text": "👨‍👩‍👧‍👦", "repeat": 9, "suffix": "宅A", "units": 101 },
+  { "name": "combining-mark-at-name-limit", "text": "é", "repeat": 50, "suffix": "", "units": 100 },
+  { "name": "combining-mark-over-name-limit", "text": "é", "repeat": 50, "suffix": "A", "units": 101 },
+  { "name": "flag-at-name-limit", "text": "🇨🇳", "repeat": 25, "suffix": "", "units": 100 },
+  { "name": "flag-over-name-limit", "text": "🇨🇳", "repeat": 26, "suffix": "", "units": 104 },
+  { "name": "supplementary-han-at-name-limit", "text": "𠮷", "repeat": 50, "suffix": "", "units": 100 },
+  { "name": "supplementary-han-over-name-limit", "text": "𠮷", "repeat": 51, "suffix": "", "units": 102 }
+]

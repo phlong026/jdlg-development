@@ -379,3 +379,8 @@ DAJIALA_VERIFYCODE=
 ### AI 预览与账号鉴权
 
 公开 AI 价格及已发布工具定义采用精确 GET 路径允许匿名；AI 执行、上传和个人任务保留有效账号鉴权，不再要求头像昵称。其他分享内容的完整资料门禁不变，无数据库或环境变量变更。详细路径、状态码与跟踪边界见 [AI 访问契约](../docs/api/ai-preview-access.md)。
+
+
+### 工作台复用本站分享链接
+
+工作台启用时，`GET /api/v1/miniprogram/workbench/context` 返回 `content_reuse_enabled`。已认证的编辑者可调用 `POST /api/v1/miniprogram/workbench/reuse-content`，提交 `source_url`、`owner_id`、`rights` 和 `idempotency_key` 创建草稿。源内容固定为该分享对应的版本，编辑者须拥有源内容的管理权，且新草稿使用同一内容归属。
