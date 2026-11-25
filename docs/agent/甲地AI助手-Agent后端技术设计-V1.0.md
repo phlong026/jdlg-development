@@ -1,11 +1,11 @@
 # 甲地AI助手 Agent 后端技术设计 V1.0
 
-> 文档状态：架构已确认，待专项评审  
-> 版本：V1.0  
-> 日期：2026-11-25  
-> 目标仓库：phlong026/jdlg-development  
-> 适用端：甲第灵光微信小程序、Go 后端、MySQL、Redis、腾讯 COS  
-> 本文范围：后端架构、数据模型、API 契约、执行状态机、计费与安全、研发拆分和验收标准  
+> 文档状态：架构已确认，待专项评审
+> 版本：V1.0
+> 日期：2026-11-25
+> 目标仓库：phlong026/jdlg-development
+> 适用端：甲第灵光微信小程序、Go 后端、MySQL、Redis、腾讯 COS
+> 本文范围：后端架构、数据模型、API 契约、执行状态机、计费与安全、研发拆分和验收标准
 > 明确边界：本 PR 仅提交技术设计文档，不包含业务代码、数据库迁移或生产配置变更。
 
 ---
@@ -547,11 +547,15 @@ user_orders 增加可空业务幂等键，Agent 生图扣费使用稳定幂等�
 
 不得把「Responses API 重试」等同于「重新创建一笔生图任务」。
 
+### 8.4 Responses 内置生图工具的定位
+
+Responses API 也提供内置 image_generation 工具，可以作为未来直接生成图片的备选方案。第一阶段不同时启用内置 image_generation 和平台 generate_image，避免形成两套不同的生图供应商、计费、成果存储和版本逻辑。后续如需评估内置生图，必须单独比较输出质量、图片编辑能力、成本、数据保留和与现有 ai_tasks 的衔接方式。
+
 ---
 
 ## 9. API 契约
 
-统一前缀：/api/v1/miniprogram/agent  
+统一前缀：/api/v1/miniprogram/agent
 统一响应格式沿用现有 {code,msg,data}。
 
 ### 9.1 GET /models
@@ -727,6 +731,10 @@ data: {"task_no":"agent_run_xxx","status":"completed"}
 
 Run 汇总成本 = 当前 Run 所有模型调用成本之和。生图供应商成本继续记录在现有 ai_tasks 成本字段中。
 
+### 11.3 OpenAI API 组织与额度
+
+Responses API 的调用费用记入 API Platform 组织，不应默认认为 ChatGPT 订阅额度会自动抵扣。OpenAI 当前提供符合条件的 ChatGPT Pro/Business 订阅用户领取 API credits 的机制，但需要满足资格条件，并主动将订阅关联到自己拥有的 API Organization。正式上线前必须确认实际使用的 API Organization、额度领取状态、余额、速率限制和支出上限；未完成绑定或额度耗尽时，应有明确的服务降级和告警。
+
 后台后续可以按用户、模型、工具、Run、日期统计成本和失败率。
 
 ---
@@ -745,6 +753,7 @@ Run 汇总成本 = 当前 Run 所有模型调用成本之和。生图供应商�
 10. 文件、OpenAI 临时 File、加密 provider context 均有清理策略和审计记录。
 11. 不向用户展示模型内部推理文本。
 12. OpenAI API 数据不用于训练的默认规则不等于零保留；默认滥用监控日志最长可保留 30 天。若未来要求更严格的数据保留，需要单独核对账户资格和 OpenAI 数据控制政策。
+13. OpenAI 会对图片和文件输入进行安全扫描；若检测到潜在 CSAM 内容，可能触发人工审核保留例外，即使组织启用了更严格的数据保留控制，也不能宣传为绝对零保留。应在隐私说明和文件上传政策中明确遵循供应商规则。
 
 ---
 
@@ -957,6 +966,7 @@ Run 汇总成本 = 当前 Run 所有模型调用成本之和。生图供应商�
 - [Data Controls](https://developers.openai.com/api/docs/guides/your-data)
 - [Background Mode](https://developers.openai.com/api/docs/guides/background)
 - [Image Generation](https://developers.openai.com/api/docs/guides/image-generation)
+- [API credits for ChatGPT subscribers](https://developers.openai.com/api/docs/guides/chatgpt-api-credits)
 
 ### 开源项目
 
