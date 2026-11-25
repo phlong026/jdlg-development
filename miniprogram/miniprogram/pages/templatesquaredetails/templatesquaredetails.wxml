@@ -70,14 +70,32 @@
     </view>
 
     <view class="comment-card">
-      <view class="section-header">
-        <view class="comment-heading">
-          <text class="section-title">评论</text>
-          <text class="comment-count">{{commentCount || 0}}</text>
-        </view>
-        <button class="comment-write-btn" bindtap="onComment">写评论</button>
+      <view class="comment-heading">
+        <text class="section-title">评论</text>
+        <text class="comment-count">{{commentCount || 0}}</text>
       </view>
-      <view class="comment-loading" wx:if="{{commentsLoading}}">
+      <view class="comment-composer" wx:if="{{template}}">
+        <view class="comment-field">
+          <textarea
+            class="comment-input"
+            value="{{commentDraft}}"
+            placeholder="说点什么…"
+            placeholder-class="comment-placeholder"
+            aria-label="评论内容"
+            bindinput="onCommentInput"
+            maxlength="300"
+            auto-height="{{true}}"
+            show-confirm-bar="{{false}}"
+            disable-default-padding="{{true}}"
+            cursor-spacing="96"
+            disabled="{{commentSubmitting}}"
+          />
+        </view>
+        <button class="comment-send" wx:if="{{commentHasText}}" bindtap="submitComment" disabled="{{commentsLoading || commentSubmitting}}">
+          {{commentSubmitting ? '发送中' : '发送'}}
+        </button>
+      </view>
+      <view class="comment-loading" wx:if="{{commentsLoading && !localComments.length}}">
         <text>评论加载中...</text>
       </view>
       <view class="comment-list" wx:elif="{{localComments.length}}">
@@ -87,56 +105,38 @@
             <view wx:else class="comment-avatar comment-avatar-fallback">{{item.userAvatarText}}</view>
           </view>
           <view class="comment-body">
-            <view class="comment-head">
-              <text class="comment-name">{{item.userName}}</text>
-              <text class="comment-time">{{item.createdAt}}</text>
-            </view>
+            <text class="comment-name">{{item.userName}}</text>
             <text class="comment-content">{{item.content}}</text>
+            <text class="comment-time">{{item.createdAt}}</text>
           </view>
         </view>
       </view>
-      <view class="comment-empty" wx:else>
+      <view class="comment-empty" wx:elif="{{template && !commentsAccessStatus && !commentsLoadFailed}}">
         <text>暂无评论</text>
       </view>
+      <button class="comment-retry" wx:if="{{commentsLoadFailed}}" bindtap="loadComments">评论加载失败，点击重试</button>
+      <button class="comment-retry" wx:elif="{{commentsAccessStatus}}" bindtap="onOpenCommentAccess">
+        {{commentsAccessStatus === 'profile' ? '补充头像和昵称后查看评论' : '登录后查看评论'}}
+      </button>
     </view>
   </view>
 
   <view class="template-action-bar" wx:if="{{template}}">
     <button class="toolbar-action {{isLiked ? 'is-active' : ''}}" bindtap="onLike" aria-label="{{isLiked ? '取消收藏' : '收藏模板'}}">
-      <mini-icon name="{{isLiked ? 'heart-filled' : 'heart'}}" size="26px" />
+      <mini-icon name="{{isLiked ? 'heart-filled' : 'heart'}}" size="24px" />
       <text>{{isLiked ? '已收藏' : '收藏'}}</text>
     </button>
     <button class="toolbar-action" open-type="share" bindtap="clearActionSelection" disabled="{{!contentReady}}" aria-label="分享当前模板图片">
-      <mini-icon name="forward" size="26px" />
+      <mini-icon name="forward" size="24px" />
       <text>分享</text>
     </button>
     <button class="toolbar-action" bindtap="onDownloadTemplateImage" aria-label="下载当前图片">
-      <mini-icon name="download" size="26px" />
+      <mini-icon name="download" size="24px" />
       <text>下载</text>
     </button>
     <button class="primary-action" bindtap="onMakeSame">
       <text>{{primaryActionText}}</text>
     </button>
-  </view>
-
-  <view class="comment-modal" wx:if="{{showCommentModal}}" catchtap="closeCommentModal">
-    <view class="comment-modal-content" catchtap="noop">
-      <view class="comment-modal-header">
-        <text class="comment-modal-title">写评论</text>
-        <view class="comment-modal-close" bindtap="closeCommentModal">关闭</view>
-      </view>
-      <textarea show-confirm-bar="{{false}}" disable-default-padding="{{true}}" cursor-spacing="140" confirm-hold="{{true}}"
-        class="comment-textarea"
-        value="{{commentDraft}}"
-        placeholder="说说你觉得这套模板适合什么场景，或者你想怎么做同款..."
-        maxlength="300"
-        bindinput="onCommentInput"
-      />
-      <view class="comment-modal-footer">
-        <view class="comment-cancel-btn" bindtap="closeCommentModal">取消</view>
-        <view class="comment-submit-btn" bindtap="submitComment">发布评论</view>
-      </view>
-    </view>
   </view>
 
   <view class="enterprise-modal" wx:if="{{showEnterpriseWechatModal}}" bindtap="closeEnterpriseWechatModal">
