@@ -14,6 +14,8 @@ import (
 const (
 	projectCollectionKind        = "project_collection"
 	projectCollectionVersionKind = "project_collection_version"
+	// A collection stores fixed references, not copies of each source body.
+	MaxProjectCollectionItems = 500
 )
 
 type ProjectCollectionItemInput struct {
@@ -83,6 +85,7 @@ type ProjectCollection struct {
 type ProjectCollectionPage struct {
 	Items      []ProjectCollection `json:"items"`
 	NextCursor string              `json:"next_cursor,omitempty"`
+	MaxItems   int                 `json:"max_items"`
 }
 
 type ProjectCollectionPreview struct {
@@ -167,8 +170,8 @@ func (s *Service) projectCollectionAccess(scope Scope) error {
 }
 
 func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string, input []ProjectCollectionItemInput) ([]ProjectCollectionItem, error) {
-	if len(input) == 0 || len(input) > 50 {
-		return nil, fail(400, "合集作品数量无效")
+	if len(input) > MaxProjectCollectionItems {
+		return nil, fail(400, fmt.Sprintf("每个合集最多 %d 个作品，请移除部分作品后重试", MaxProjectCollectionItems))
 	}
 	targets := make([]NativeReferenceTarget, 0, len(input))
 	seen := map[string]bool{}
@@ -183,7 +186,7 @@ func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string
 		seen[key] = true
 		targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
 	}
-	resolved, owners, err := s.nativeReferenceSources(r, ownerScope(scope, owner), targets)
+	resolved, owners, err := s.projectCollectionSources(r, ownerScope(scope, owner), targets)
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +211,12 @@ func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string
 	return items, nil
 }
 
+// Resolve the complete manifest in the same transaction without reading source
+// bodies. Authorization, revocation and immutable-version checks stay unchanged.
+func (s *Service) projectCollectionSources(r Repository, scope Scope, targets []NativeReferenceTarget) (map[string]NativeReferenceTarget, map[string]string, error) {
+	return s.nativeReferenceSourcesWithMetadata(r, scope, targets, true)
+}
+
 // Private editing reads keep the actor-owned snapshot labels so stale entries
 // can be removed deliberately. Reads must not rewrite the saved draft or any
 // published manifest, nor expose this metadata through the public reader.
@@ -216,7 +225,7 @@ func (s *Service) projectCollectionAvailability(r Repository, scope Scope, colle
 	for _, item := range collection.Items {
 		targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
 	}
-	resolved, owners, err := s.nativeReferenceSources(r, ownerScope(scope, collection.Owner), targets)
+	resolved, owners, err := s.projectCollectionSources(r, ownerScope(scope, collection.Owner), targets)
 	if err != nil {
 		return ProjectCollection{}, err
 	}
@@ -410,7 +419,7 @@ func (s *Service) ProjectCollection(ctx context.Context, scope Scope, id string)
 }
 
 func (s *Service) ProjectCollections(ctx context.Context, scope Scope, cursor string, limit int) (ProjectCollectionPage, error) {
-	out := ProjectCollectionPage{Items: []ProjectCollection{}}
+	out := ProjectCollectionPage{Items: []ProjectCollection{}, MaxItems: MaxProjectCollectionItems}
 	if err := s.projectCollectionAccess(scope); err != nil {
 		return out, err
 	}
@@ -457,6 +466,9 @@ func (s *Service) PreviewProjectCollection(ctx context.Context, scope Scope, id 
 		}
 		if collection.Status == "revoked" || collection.Revision != revision {
 			return fail(409, "合集已更新或不可发布")
+		}
+		if len(collection.Items) == 0 {
+			return fail(400, "请添加至少一个作品后预览发布")
 		}
 		input := make([]ProjectCollectionItemInput, 0, len(collection.Items))
 		for _, item := range collection.Items {
@@ -522,6 +534,9 @@ func (s *Service) PublishProjectCollection(ctx context.Context, scope Scope, id 
 		}
 		if collection.Status == "revoked" || collection.Revision != revision {
 			return fail(409, "合集草稿已更新")
+		}
+		if len(collection.Items) == 0 {
+			return fail(400, "请添加至少一个作品后发布")
 		}
 		preview, err := decode[struct {
 			CollectionID string    `json:"collection_id"`
@@ -589,7 +604,7 @@ func (s *Service) ReadPublishedProjectCollection(ctx context.Context, id string,
 			targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
 		}
 		publicScope := Scope{Owners: []string{out.Owner}}
-		available, _, err := s.nativeReferenceSources(r, publicScope, targets)
+		available, _, err := s.projectCollectionSources(r, publicScope, targets)
 		if err != nil {
 			return err
 		}

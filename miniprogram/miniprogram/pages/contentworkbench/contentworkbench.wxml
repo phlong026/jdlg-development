@@ -1,3 +1,4 @@
+<import src="./content-card.wxml" />
 <block wx:if="{{__profileAccessMounted}}">
 <view class="studio-page">
   <navigation-bar title="{{view === 'import' ? '导入分享链接' : '内容创作'}}" back="{{true}}" variant="workbench" background="#fbfaf7" />
@@ -20,20 +21,17 @@
           <button wx:for="{{sortOptions}}" wx:key="key" class="sort-option {{sort === item.key ? 'active' : ''}}" data-key="{{item.key}}" bindtap="selectSort" aria-pressed="{{sort === item.key}}">{{item.label}}</button>
         </view>
         <view wx:if="{{searchTerm}}" class="filter-note">“{{searchTerm}}”<button class="text-button" bindtap="clearSearch">清空</button></view>
+        <view wx:if="{{refreshing}}" class="refresh-note" role="status">正在更新内容…</view>
         <view class="content-list">
           <view wx:if="{{loading}}" class="state-card content-list-loading" role="status"><view class="loading-mark"></view><text>正在加载内容…</text></view>
           <view wx:elif="{{error && !visibleItems.length}}" class="state-card"><text class="state-title">内容加载失败</text><text class="muted">{{error}}</text><button class="outline-button" bindtap="retry">重试</button></view>
           <block wx:elif="{{visibleItems.length > 0}}">
-            <block wx:for="{{visibleItems}}" wx:key="content_id">
+            <block wx:for="{{contentGroups}}" wx:key="key">
               <view wx:if="{{item.collection_heading}}" class="collection-heading" role="heading">{{item.collection_heading}}</view>
-              <view class="content-row {{item.kind}}" data-id="{{item.content_id}}" data-status="{{item.status}}" data-version="{{item.version}}" data-read-only="{{item.read_only}}" data-route="{{item.route_key}}" bindtap="openContent" bindlongpress="deleteContentMenu" role="button" aria-label="{{item.title}}">
-                <view class="content-cover {{item.kind}}"><image wx:if="{{item.cover_path}}" src="{{item.cover_path}}" mode="aspectFit" /><view wx:else class="cover-placeholder"><mini-icon name="{{item.kind === 'video' ? 'video' : 'file'}}" size="44rpx" color="#b49a7e" /><text>{{item.kind_label}}</text></view><view wx:if="{{item.kind === 'video'}}" class="play-mark">▶</view></view>
-                <view class="content-info">
-                  <text class="content-title">{{item.title || '未命名内容'}}</text>
-                  <text class="content-meta">{{item.status_label}}{{item.date_label ? ' · ' + item.date_label : ''}}{{sort === 'page_views' ? ' · 查看 ' + item.view_count + ' 次' : ''}}</text>
-                  <view class="content-row-actions"><text class="content-action">{{item.action_label}}</text><button wx:if="{{!item.read_only}}" class="edit-link" catchtap="openContentMore" data-id="{{item.content_id}}" aria-label="更多操作"><mini-icon name="more" size="34rpx" color="#8d6238" /></button></view>
+              <view class="content-waterfall">
+                <view wx:for="{{item.columns}}" wx:for-item="column" wx:key="key" class="content-column">
+                  <block wx:for="{{column.indexes}}" wx:for-item="cardIndex" wx:key="*this"><template is="content-card" data="{{item: visibleItems[cardIndex], sort: sort}}" /></block>
                 </view>
-                <text class="row-chevron">›</text>
               </view>
             </block>
           </block>
@@ -46,7 +44,8 @@
           </view>
         </view>
         <view wx:if="{{error && visibleItems.length}}" class="inline-error">{{error}}</view>
-        <button wx:if="{{next_cursor}}" class="load-more" bindtap="loadMore" loading="{{loadingMore}}" disabled="{{loadingMore}}">加载更多</button>
+        <button wx:if="{{next_cursor || error && visibleItems.length}}" class="load-more" bindtap="loadMore" loading="{{loadingMore || refreshing}}" disabled="{{loadingMore || refreshing}}">{{error ? '重试加载' : loadingMore ? '正在加载…' : refreshing ? '正在更新…' : '加载更多'}}</button>
+        <view wx:elif="{{visibleItems.length && !loading && !refreshing}}" class="list-end">已显示全部内容</view>
       </block>
       <block wx:else>
         <view wx:if="{{importCapabilityLoading}}" class="import-gate import-gate-loading" role="status"><view class="loading-mark"></view><text>正在确认导入能力…</text></view>
@@ -54,10 +53,12 @@
         <view wx:else class="import-editor">
           <text class="import-heading">粘贴分享链接</text>
           <view class="link-input-box"><textarea value="{{importURL}}" bindinput="setImportURL" maxlength="4000" placeholder="粘贴完整链接或分享文字" auto-height="{{false}}" aria-label="分享链接" /><button class="paste-button" bindtap="pasteImportLink"><t-icon name="file-copy" size="17px" /> 粘贴</button></view>
-          <view class="available-platforms"><block wx:for="{{importPlatforms}}" wx:key="platform"><text wx:if="{{item.available}}">{{item.label}}</text></block></view>
+          <view class="available-platforms"><text wx:if="{{contentReuseEnabled}}">甲第灵光作品</text><block wx:for="{{importPlatforms}}" wx:key="platform"><text wx:if="{{item.available}}">{{item.label}}</text></block></view>
+          <view wx:if="{{importHint}}" class="import-hint" role="status">{{importHint}}</view><view wx:elif="{{contentReuseEnabled}}" class="import-hint">本站作品链接可导入到原有内容归属，需拥有该作品的管理权限。微信原生短链请先打开作品后创建副本。</view>
           <view class="import-options"><view wx:if="{{context.owner_choices.length > 1}}" class="form-row"><text>内容归属</text><picker mode="selector" range="{{context.owner_choices}}" range-key="display_name" value="{{importOwnerIndex}}" bindchange="setImportOwner"><view>{{context.owner_choices[importOwnerIndex].display_name || '请选择'}} <text class="row-chevron">›</text></view></picker></view><view class="form-row rights-row"><text>版权来源</text><radio-group bindchange="setImportRights"><label><radio value="own" color="#a87943" checked="{{importRights === 'own'}}" />自有素材</label><label><radio value="authorized" color="#a87943" checked="{{importRights === 'authorized'}}" />已获授权</label></radio-group></view><button class="gold-button import-submit" bindtap="submitImport" loading="{{importBusy}}" disabled="{{importBusy}}">{{importBusy ? '正在提交…' : '解析并导入'}}</button></view>
         </view>
         <view wx:if="{{importError}}" class="inline-error">{{importError}}</view>
+        <button wx:if="{{importCreatedID}}" class="outline-button" bindtap="openReusedContent">打开已导入草稿</button>
         <view wx:if="{{importServiceEnabled}}" class="recent-imports">
           <view class="recent-heading"><text>最近导入</text><button class="text-button" bindtap="refreshImportList" disabled="{{importPolling}}">{{importPolling ? '刷新中' : '刷新'}} ↻</button></view>
           <view wx:if="{{!imports.length}}" class="empty-state compact"><text class="muted">暂无导入记录</text></view>

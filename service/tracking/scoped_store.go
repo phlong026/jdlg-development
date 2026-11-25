@@ -24,6 +24,9 @@ var ErrQueryTooLarge = fail(422, "查询范围过大，请缩小时间或归属�
 // VisitorKeys selects original OR snapshot-linked identities; the fact layer
 // still resolves the exact identity before exposing any result.
 type RecordQuery struct {
+	// CollectionSourceMetadata returns only fields needed by fixed collection
+	// references. SQL excludes body/media before charging the shared read budget.
+	CollectionSourceMetadata                   bool
 	ProjectDesigner                            int64     // Server-selected actor; filters project fact ownership before LIMIT.
 	ProjectNoteActiveInvitationsAt             time.Time // Server time; excludes revoked/expired invitations before LIMIT.
 	Owners, IDs, Sessions, VisitorKeys, Shares []string
@@ -183,7 +186,14 @@ func (r *queryRepository) ListScoped(kind string, q RecordQuery) ([]Record, erro
 	if err != nil {
 		return nil, err
 	}
-	for _, row := range rows {
+	for index, row := range rows {
+		if q.CollectionSourceMetadata {
+			row, err = projectCollectionMetadataRecord(row)
+			if err != nil {
+				return nil, err
+			}
+			rows[index] = row
+		}
 		if err = r.budget.consume(row); err != nil {
 			return nil, err
 		}
@@ -228,6 +238,12 @@ func scopedRecords(r Repository, kind string, q RecordQuery) ([]Record, error) {
 		}
 		if !match {
 			continue
+		}
+		if q.CollectionSourceMetadata {
+			row, err = projectCollectionMetadataRecord(row)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if err = budget.consume(row); err != nil {
 			return nil, err

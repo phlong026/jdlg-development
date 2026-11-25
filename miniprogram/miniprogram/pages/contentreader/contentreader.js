@@ -332,11 +332,12 @@ Page({
             return;
         const actions = [{ label: '复制链接', handler: 'copyWebLink' }];
         if (this.posterAccessCurrent())
-            actions.push({ label: '生成海报', handler: 'generatePoster' });
+            actions.push({ label: '创建副本', handler: 'copyNote' }, { label: '加入合集', handler: 'openNoteCollections' }, { label: '生成海报', handler: 'generatePoster' });
         if (this.data.consentAvailable)
             actions.push({ label: '访问分析设置', handler: 'openTrackingSettings' });
+        const menu = { token: String(wx.getStorageSync('token') || ''), contentID: this.options && this.options.content_id, version: this.options && this.options.content_version, sequence: this.loadSequence };
         wx.showActionSheet({ itemList: actions.map(action => action.label), success: result => {
-                if (!this.data.contentReady || !this.data.presentationView || this.data.presentationView.kind !== 'video')
+                if (this.pageVisible === false || !this.data.contentReady || !this.data.presentationView || this.data.presentationView.kind !== 'video' || menu.token !== String(wx.getStorageSync('token') || '') || menu.contentID !== (this.options && this.options.content_id) || menu.version !== (this.options && this.options.content_version) || menu.sequence !== this.loadSequence)
                     return;
                 const action = actions[Number(result && result.tapIndex)], handler = action && this[action.handler];
                 if (typeof handler === 'function')

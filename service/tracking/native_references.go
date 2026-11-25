@@ -77,6 +77,10 @@ func nativeReferenceCursor(row Record) string {
 // Enrich a bounded page in three scoped reads, never one SQL lookup per row.
 // Both the mutable master and the immutable published snapshot must be valid.
 func (s *Service) nativeReferenceSources(r Repository, scope Scope, targets []NativeReferenceTarget) (map[string]NativeReferenceTarget, map[string]string, error) {
+	return s.nativeReferenceSourcesWithMetadata(r, scope, targets, false)
+}
+
+func (s *Service) nativeReferenceSourcesWithMetadata(r Repository, scope Scope, targets []NativeReferenceTarget, metadataOnly bool) (map[string]NativeReferenceTarget, map[string]string, error) {
 	items, owners := map[string]NativeReferenceTarget{}, map[string]string{}
 	if err := s.Config.validateRoute(publishedReaderRoute); err != nil {
 		return nil, nil, err
@@ -89,7 +93,7 @@ func (s *Service) nativeReferenceSources(r Repository, scope Scope, targets []Na
 		ids = append(ids, target.ContentID)
 		versions = append(versions, contentKey(target.ContentID, target.ContentVersion))
 	}
-	masters, err := scopedRecords(r, "content", RecordQuery{Owners: scope.Owners, IDs: ids})
+	masters, err := scopedRecords(r, "content", RecordQuery{Owners: scope.Owners, IDs: ids, CollectionSourceMetadata: metadataOnly})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -108,11 +112,17 @@ func (s *Service) nativeReferenceSources(r Repository, scope Scope, targets []Na
 	for _, row := range revoked {
 		delete(masterByID, row.ID)
 	}
-	snapshots, err := scopedRecords(r, "version", RecordQuery{Owners: scope.Owners, IDs: versions})
+	snapshots, err := scopedRecords(r, "version", RecordQuery{Owners: scope.Owners, IDs: versions, CollectionSourceMetadata: metadataOnly})
 	if err != nil {
 		return nil, nil, err
 	}
 	for _, row := range snapshots {
+		if metadataOnly {
+			row, err = projectCollectionMetadataRecord(row)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
 		var c Content
 		if json.Unmarshal(row.Payload, &c) != nil || contentKey(c.ID, c.Version) != row.ID || c.Owner != row.Owner {
 			return nil, nil, ErrUnavailable
@@ -123,6 +133,9 @@ func (s *Service) nativeReferenceSources(r Repository, scope Scope, targets []Na
 		}
 		target := nativeReferenceTarget(PublishedMaterial{ID: c.ID, Version: c.Version, Title: c.Title, Cover: c.Cover, PublishedAt: c.PublishedAt, Route: publishedReaderRoute})
 		target.Type, target.Presentation = c.Type, ContentPresentation(c)
+		if metadataOnly {
+			target.Presentation = c.Presentation
+		}
 		items[row.ID] = target
 		owners[row.ID] = master.Owner
 	}

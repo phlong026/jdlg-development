@@ -142,6 +142,7 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 			"url_link_configured":         media && trackingURLLinkEnabled() && miniprogramCredentials().AppID != "" && miniprogramCredentials().Secret != "",
 			"official_account_configured": os.Getenv("OFFICIAL_ACCOUNT_APP_ID") != "" && os.Getenv("OFFICIAL_ACCOUNT_APP_SECRET") != "",
 			"import_capabilities_path":    "/api/v1/miniprogram/workbench/imports/capabilities",
+			"content_reuse_enabled":       workbenchEnabled(),
 			"stones_balance":              stones,
 			"month_generations":           monthGenerations,
 		}, nil)
@@ -209,9 +210,11 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 		}
 		c.Next()
 	})
+	registerContentReuseHandler(writes, svc, scope)
 	save := func(c *gin.Context) {
 		var in tracking.Draft
-		if !trackingBind(c, &in) {
+		// The existing 100k-character body can exceed the usual 64 KiB JSON limit.
+		if !trackingBindLimit(c, &in, 1<<20) {
 			return
 		}
 		out, err := svc.SaveContent(c.Request.Context(), scope(c), c.Param("id"), in)
