@@ -4,6 +4,7 @@
 const ORIGIN = 'https://api.jiadilingguang.com';
 const WORKBENCH = '/api/v1/miniprogram/workbench';
 const PUBLIC = '/api/v1/miniprogram/tracking';
+const MAX_ITEMS = 500;
 
 function queryString(query = {}) {
   const parts = [];
@@ -67,7 +68,7 @@ function mediaURL(value) {
 }
 
 module.exports = {
-  ORIGIN, WORKBENCH, PUBLIC, request, workbenchContext,
+  ORIGIN, WORKBENCH, PUBLIC, MAX_ITEMS, request, workbenchContext,
   listCandidates, listCollections, getCollection, saveCollection, deleteCollectionDraft, deleteCollection,
   previewCollection, publishCollection, revokeCollection,
   readPublishedCollection, openPublishedItem, mutationKey, mediaURL,

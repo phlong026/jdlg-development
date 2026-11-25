@@ -8,6 +8,12 @@ import (
 	"service/tracking"
 )
 
+// 500 fixed references, including maximum-length IDs, fit below 128 KiB.
+// Keep strict JSON parsing while leaving unrelated mutations at their limits.
+func projectCollectionBind(c *gin.Context, input *tracking.ProjectCollectionDraft) bool {
+	return trackingBindLimit(c, input, 128<<10)
+}
+
 func projectCollectionResponse(c *gin.Context, value any, err error) {
 	var unavailable *tracking.ProjectCollectionSourcesError
 	if errors.As(err, &unavailable) {
@@ -53,7 +59,7 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 	})
 	collections.POST("", func(c *gin.Context) {
 		var input tracking.ProjectCollectionDraft
-		if !trackingBind(c, &input) {
+		if !projectCollectionBind(c, &input) {
 			return
 		}
 		out, err := svc.SaveProjectCollection(c.Request.Context(), scope(c), "", input)
@@ -65,7 +71,7 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 	})
 	collections.PATCH("/:id", func(c *gin.Context) {
 		var input tracking.ProjectCollectionDraft
-		if !trackingBind(c, &input) {
+		if !projectCollectionBind(c, &input) {
 			return
 		}
 		out, err := svc.SaveProjectCollection(c.Request.Context(), scope(c), c.Param("id"), input)

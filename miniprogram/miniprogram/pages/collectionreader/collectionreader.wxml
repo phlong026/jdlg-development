@@ -5,11 +5,25 @@
     <view wx:if="{{loading}}" class="state">正在加载合集…</view>
     <view wx:elif="{{error && !collection}}" class="state"><text>{{error}}</text><button bindtap="loadCollection">重试</button></view>
     <block wx:else>
-      <view class="hero {{collection.cover ? '' : 'no-cover'}}"><image wx:if="{{collection.cover}}" src="{{collection.cover.url}}" mode="aspectFill" /><view class="hero-overlay"><text class="hero-title">{{collection.title}}</text><text wx:if="{{collection.description}}" class="hero-description">{{collection.description}}</text><text class="hero-meta">{{items.length}}个作品</text></view></view>
-      <view class="directory"><view wx:for="{{items}}" wx:key="index" class="item {{item.available ? '' : 'unavailable'}}" data-index="{{index}}" bindtap="openItem">
-        <image wx:if="{{item.available && item.cover_url}}" class="item-cover" src="{{item.cover_url}}" mode="aspectFill" /><view wx:else class="item-cover placeholder">{{item.available ? index + 1 : '—'}}</view>
-        <view class="item-main"><text class="item-title">{{item.available ? item.title : '该作品已不可访问'}}</text><text wx:if="{{item.available}}" class="item-meta">{{item.format_label}}</text></view><text wx:if="{{item.available}}" class="chevron">{{opening === index ? '…' : '›'}}</text>
-      </view></view>
+      <view class="hero {{collection.cover.url ? '' : 'no-cover'}}"><image wx:if="{{collection.cover.url}}" src="{{collection.cover.url}}" mode="aspectFill" binderror="heroFailed" /><view class="hero-overlay"><text class="hero-title">{{collection.title}}</text><text wx:if="{{collection.description}}" class="hero-description">{{collection.description}}</text><text class="hero-meta">{{items.length}}个作品</text></view></view>
+      <view class="browse-controls">
+        <view class="type-filters"><text class="type-filter {{typeFilter === 'all' ? 'active' : ''}}" data-type="all" bindtap="setTypeFilter">全部</text><text class="type-filter {{typeFilter === 'image' ? 'active' : ''}}" data-type="image" bindtap="setTypeFilter">图文</text><text class="type-filter {{typeFilter === 'video' ? 'active' : ''}}" data-type="video" bindtap="setTypeFilter">视频</text><text class="type-filter {{typeFilter === 'document' ? 'active' : ''}}" data-type="document" bindtap="setTypeFilter">文档</text></view>
+        <view class="sort-row"><text>共{{matchingCount}}个作品</text><picker range="{{sortLabels}}" value="{{sortIndex}}" bindchange="setSort"><view class="sort-choice">{{sortLabels[sortIndex]}}<text>⌄</text></view></picker></view>
+      </view>
+      <view wx:if="{{matchingCount}}" class="waterfall">
+        <view wx:for="{{columns}}" wx:for-item="column" wx:key="index" class="waterfall-column">
+          <view wx:for="{{column}}" wx:for-item="item" wx:key="index" class="item-card {{item.available ? '' : 'unavailable'}}" data-index="{{item.index}}" bindtap="openItem">
+            <view class="item-media" style="height: {{item.cover_height}}rpx">
+              <image wx:if="{{item.available && item.cover_url}}" class="item-cover" src="{{item.cover_url}}" mode="aspectFit" lazy-load="{{true}}" data-index="{{item.index}}" binderror="coverFailed" />
+              <view wx:else class="placeholder">{{item.available ? item.format_label : '暂不可访问'}}</view>
+              <text wx:if="{{item.available}}" class="format-badge">{{opening === item.index ? '正在打开…' : item.format_label}}</text>
+            </view>
+            <view class="item-main"><text class="item-title">{{item.available ? item.title : '该作品已不可访问'}}</text><text wx:if="{{item.available && item.date_label}}" class="item-meta">{{item.date_label}}</text></view>
+          </view>
+        </view>
+      </view>
+      <view wx:else class="empty-items">暂无此类作品，试试其他类型</view>
+      <button wx:if="{{hasMore}}" class="load-more" bindtap="loadMoreItems">加载更多作品</button><view wx:elif="{{matchingCount}}" class="list-end">已显示全部作品</view>
       <view class="share-actions"><button class="copy-link" bindtap="copyWebLink" loading="{{webLinkBusy}}" disabled="{{webLinkBusy}}">复制链接</button><button class="share-primary" open-type="share">分享合集</button></view>
       <view wx:if="{{error}}" class="error">{{error}}</view>
     </block>

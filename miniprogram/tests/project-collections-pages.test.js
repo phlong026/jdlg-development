@@ -31,7 +31,7 @@ function pageRuntime(api, token = 'designer-session', resolveProtectedMediaURL =
     data: JSON.parse(JSON.stringify(definition.data)),
     setData(values, callback) {
       for (const [key, value] of Object.entries(values)) {
-        const parts = key.split('.');
+        const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.');
         let target = this.data;
         for (const part of parts.slice(0, -1)) target = target[part];
         target[parts.at(-1)] = value;
@@ -179,7 +179,7 @@ test('collection owner picker shows labels but saves the authorized owner ID', a
   assert.doesNotMatch(template, /{{owners\[ownerIndex\]}}/);
 });
 
-function readerRuntime(api, token = '') {
+function readerRuntime(api, token = '', resolveProtectedMediaURL = async url => 'wxfile://tmp/' + url.split('/').at(-1)) {
   const events = [];
   const tracking = {splitPath:require('../miniprogram/utils/tracking/index').splitPath,resolvePageOptions(){}, collectionToken:()=>token, preheatTimelineShare(){},emit:(...args)=>events.push(args)};
   let definition;
@@ -191,10 +191,10 @@ function readerRuntime(api, token = '') {
     navigateBack() {}, switchTab() {},
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/collectionreader/collectionreader.js'), 'utf8'), {
-    Page: value => { definition = value; }, require: name => name.includes('tracking/index') ? tracking : name.includes('protected-media') ? { resolveProtectedMediaURL: async url => 'wxfile://tmp/' + url.split('/').at(-1) } : api, wx,
+    Page: value => { definition = value; }, require: name => name.includes('tracking/index') ? tracking : name.includes('protected-media') ? { resolveProtectedMediaURL } : api, wx,
     Promise, Object, Array, String, Number, Error, encodeURIComponent,
   });
-  const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { Object.assign(this.data, values); if (callback) callback(); } });
+  const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(values)) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let target = this.data; for (const part of parts.slice(0, -1)) target = target[part]; target[parts.at(-1)] = value; } if (callback) callback(); } });
   return { page, navigations, events };
 }
 
@@ -226,6 +226,143 @@ test('collection reader opens only the server-validated fixed child target and c
   assert.match(plain.page.onShareTimeline().query, /[?&]untracked_share=1(?:&|$)/);
 });
 
+test('collection reader filters and sorts the full manifest while opening its original source position', async () => {
+  const items = Array.from({ length: 80 }, (_, index) => ({ title: '案例' + index, available: true, presentation: index % 2 ? 'video' : 'gallery', published_at: new Date(Date.UTC(2026, 0, 1 + index)).toISOString() }));
+  const opened = [];
+  const { page, navigations } = readerRuntime({
+    readPublishedCollection: async () => ({ collection_id: 'collection-large', version: 2, items }),
+    mediaURL: url => url,
+    openPublishedItem: async (id, version, position) => { opened.push(position); return { route_key: 'pages/contentreader/contentreader', path: '/pages/contentreader/contentreader?collection_id=' + id + '&collection_version=' + version + '&content_id=content-original&content_version=4&item_position=' + position }; },
+  });
+  page.onLoad({ collection_id: 'collection-large', collection_version: '2' });
+  await tick();
+  assert.equal(page.data.columns.flat().length, 24);
+  assert.equal(page.data.hasMore, true);
+  page.setTypeFilter({ currentTarget: { dataset: { type: 'video' } } });
+  page.setSort({ detail: { value: 1 } });
+  assert.equal(page.data.matchingCount, 40, 'filtering includes items beyond the first rendered page');
+  assert.equal(page.data.columns[0][0].index, 79);
+  await page.openItem({ currentTarget: { dataset: { index: page.data.columns[0][0].index } } });
+  assert.deepEqual(opened, [79]);
+  assert.match(navigations[0], /item_position=79/);
+  page.onReachBottom();
+  assert.equal(page.data.columns.flat().length, 40);
+  assert.equal(page.data.hasMore, false);
+  page.setSort({ detail: { value: 2 } });
+  assert.equal(page.data.columns[0][0].index, 1);
+  assert.equal(page.data.columns.flat().length, 24);
+  page.setTypeFilter({ currentTarget: { dataset: { type: 'document' } } });
+  assert.equal(page.data.matchingCount, 0);
+  assert.equal(page.data.columns.flat().length, 0);
+  const template = fs.readFileSync(path.join(root, 'pages/collectionreader/collectionreader.wxml'), 'utf8');
+  assert.match(template, /data-index="{{item.index}}"/);
+});
+
+test('collection reader renders before optional covers, bounds downloads and isolates a failed image', async () => {
+  const pending = [];
+  const { page } = readerRuntime({
+    readPublishedCollection: async () => ({ collection_id: 'collection-large', version: 1, cover: { url: '/hero' }, items: Array.from({ length: 500 }, (_, index) => ({ title: '作品' + index, available: true, presentation: 'gallery', cover: { url: '/cover-' + index, width: 400, height: 500 } })) }),
+    mediaURL: url => url,
+  }, '', url => new Promise((resolve, reject) => pending.push({ url, resolve, reject })));
+  page.onLoad({ collection_id: 'collection-large', collection_version: '1' });
+  await tick();
+  assert.equal(page.data.contentReady, true);
+  assert.equal(page.data.loading, false);
+  assert.equal(page.data.columns.flat().length, 24);
+  assert.equal(pending.length, 5, 'four visible item covers plus the independent hero');
+  pending.find(item => item.url === '/hero').reject(new Error('broken hero'));
+  pending.find(item => item.url === '/cover-0').reject(new Error('broken cover'));
+  pending.find(item => item.url === '/cover-1').resolve('wxfile://cover-1');
+  await tick();
+  assert.equal(page.data.contentReady, true);
+  assert.equal(page.data.error, '');
+  assert.equal(page.data.items[0].cover_url, '');
+  assert.equal(page.data.items[1].cover_url, 'wxfile://cover-1');
+  assert.equal(pending.length, 7, 'each settled cover advances one worker');
+  page.onHide();
+  pending.find(item => item.url === '/cover-2').resolve('wxfile://late-cover');
+  await tick();
+  assert.equal(page.data.items[2].cover_url, '', 'late image results cannot revive a hidden load');
+});
+
+test('collection editor renders a large selection before cover resolution and enforces the advertised limit', async () => {
+  const pending = [];
+  const items = Array.from({ length: 60 }, (_, index) => ({ content_id: 'source-' + index, content_version: 1, available: true, cover: { media_id: 'cover-' + index, url: '/cover-' + index } }));
+  const { page } = pageRuntime({
+    getCollection: async () => ({ collection_id: 'collection-large', revision: 1, title: '大合集', owner_id: 'owner-a', items }),
+    listCandidates: async () => ({ items: [] }),
+    mediaURL: url => url,
+  }, 'designer-session', url => new Promise(resolve => pending.push({ url, resolve })));
+  page.visible = true; page.epoch = 1; page.account = 'designer-session';
+  page.setData({ maxItems: 60, ownerChoices: [{ owner_id: 'owner-a' }] });
+  await page.openEditorByID('collection-large', 1);
+  assert.equal(page.data.editing, true);
+  assert.equal(page.data.busy, false);
+  assert.equal(page.data.selectedItems.length, 60);
+  assert.equal(pending.length, 4);
+  page.setData({ candidates: [{ content_id: 'one-too-many', content_version: 1, available: true }] });
+  page.toggleCandidate({ currentTarget: { dataset: { id: 'one-too-many', version: 1 } } });
+  assert.equal(page.data.selectedItems.length, 60);
+  assert.match(page.data.error, /最多 60 个/);
+  page.moveItem({ currentTarget: { dataset: { index: 0, direction: 1 } } });
+  pending[0].resolve('wxfile://cover-zero');
+  await tick();
+  assert.equal(page.data.selectedItems[1].content_id, 'source-0');
+  assert.equal(page.data.selectedItems[1].cover_url, 'wxfile://cover-zero', 'a delayed cover follows its source after a reorder');
+});
+
+test('returning to an open collection editor resumes unfinished covers without losing unsaved edits', async () => {
+  const pending = [];
+  const item = { content_id: 'source-one', content_version: 1, available: true, cover: { media_id: 'cover-one', url: '/cover-one' } };
+  const { page } = pageRuntime({
+    workbenchContext: async () => ({ owners: ['owner-a'], owner_choices: [{ owner_id: 'owner-a' }] }),
+    listCollections: async () => ({ items: [] }),
+    getCollection: async () => ({ collection_id: 'collection-resume', revision: 1, title: '原名称', owner_id: 'owner-a', items: [item] }),
+    listCandidates: async () => ({ items: [] }),
+    mediaURL: url => url,
+  }, 'designer-session', url => new Promise(resolve => pending.push({ url, resolve })));
+  page.onShow(); await tick();
+  await page.openEditorByID('collection-resume', page.epoch);
+  page.setTitle({ detail: { value: '未保存的新名称' } });
+  assert.equal(pending.length, 1);
+  page.onHide(); page.onShow();
+  await tick(); await tick();
+  assert.equal(pending.length, 2, 'the new foreground lifecycle resumes missing selected covers');
+  pending[0].resolve('wxfile://obsolete');
+  pending[1].resolve('wxfile://resumed');
+  await tick();
+  assert.equal(page.data.selectedItems[0].cover_url, 'wxfile://resumed');
+  assert.equal(page.data.title, '未保存的新名称');
+  assert.equal(page.data.dirty, true);
+  assert.equal(page.data.editing, true);
+});
+
+test('closing a publication preview does not cancel the editor selection cover queue', async () => {
+  const pending = [];
+  const items = Array.from({ length: 8 }, (_, index) => ({ content_id: 'source-' + index, content_version: 1, available: true, cover: { media_id: 'cover-' + index, url: '/cover-' + index } }));
+  const collection = { collection_id: 'collection-preview', revision: 1, title: '合集', owner_id: 'owner-a', items };
+  const { page } = pageRuntime({
+    getCollection: async () => collection,
+    previewCollection: async () => ({ preview_token: 'preview-current', collection }),
+    listCandidates: async () => ({ items: [] }),
+    mediaURL: url => url,
+  }, 'designer-session', url => new Promise(resolve => pending.push({ url, resolve })));
+  page.visible = true; page.epoch = 1; page.account = 'designer-session';
+  await page.openEditorByID(collection.collection_id, 1);
+  assert.equal(pending.length, 4);
+  await page.previewCurrent();
+  assert.equal(pending.length, 8, 'selection and preview each have four bounded workers');
+  page.closePreview();
+  pending[0].resolve('wxfile://selection-resolved');
+  pending[4].resolve('wxfile://obsolete-preview');
+  await tick();
+  assert.equal(page.data.selectedItems[0].cover_url, 'wxfile://selection-resolved');
+  assert.equal(page.data.preview, null);
+  assert.equal(pending.length, 9, 'only the live selection advances to its next cover');
+  page.hydrateItems('selectedItems', page.data.selectedItems, () => true);
+  assert.equal(pending.length, 9, 'restarting selection hydration reuses the same four workers');
+});
+
 test('collection pages stay clean and use the existing navigation and brand palette', () => {
   for (const name of ['projectcollections', 'collectionreader']) {
     const config = JSON.parse(fs.readFileSync(path.join(root, 'pages', name, name + '.json'), 'utf8'));
@@ -255,7 +392,7 @@ test('collection editing and reading keep each work format visible', async () =>
   const editor = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxml'), 'utf8');
   const reader = fs.readFileSync(path.join(root, 'pages/collectionreader/collectionreader.wxml'), 'utf8');
   assert.match(editor, /{{item\.format_label}}/);
-  assert.match(reader, /{{item\.format_label}}/);
+  assert.match(reader, /item\.format_label/);
 });
 
 test('collection editor keeps a single hierarchy and disables preview without works', () => {
@@ -367,8 +504,9 @@ test('collection preview resolves its hero and item covers while preserving the 
     listCollections: async () => ({ items: [] }),
   }, 'designer-session', async url => { downloads.push(url); return 'wxfile://' + url.split('/').at(-1); });
   page.visible = true; page.account = 'designer-session'; page.epoch = 1;
-  page.setData({ current: { collection_id: 'collection-a', revision: 3 }, dirty: false });
+  page.setData({ current: { collection_id: 'collection-a', revision: 3 }, selectedItems: [{ content_id: 'work-a', content_version: 2 }], dirty: false });
   await page.previewCurrent();
+  await tick();
   assert.equal(page.data.preview.preview_token, 'verified-token');
   assert.equal(page.data.preview.collection.cover_url, 'wxfile://hero');
   assert.equal(page.data.preview.collection.items[0].cover_url, 'wxfile://work');
@@ -387,7 +525,7 @@ test('collection preview cover completion cannot restore a previous account prev
     listCollections: async () => ({ items: [] }),
   }, 'designer-session', () => new Promise(resolve => { finish = resolve; }));
   page.visible = true; page.account = 'designer-session'; page.epoch = 1;
-  page.setData({ current: { collection_id: 'collection-a', revision: 3 }, dirty: false });
+  page.setData({ current: { collection_id: 'collection-a', revision: 3 }, selectedItems: [{ content_id: 'work-a', content_version: 2 }], dirty: false });
   const pending = page.previewCurrent();
   await tick();
   storage.token = 'other-account';
@@ -541,7 +679,7 @@ test('collection cleanup changes only the draft selection and preserves survivin
   assert.equal(saved[0].cover_item_index, 1);
 });
 
-test('collection cleanup of all unavailable sources lets the user add a replacement before saving', async () => {
+test('collection cleanup can save an empty draft and later add a replacement without publishing empty content', async () => {
   let saves = 0;
   const { page } = activeEditor({
     saveCollection: async input => { saves += 1; return { ...page.data.current, revision: 8, title: input.title, items: input.items }; },
@@ -552,12 +690,15 @@ test('collection cleanup of all unavailable sources lets the user add a replacem
   assert.equal(page.data.selectedItems.length, 0);
   assert.equal(page.data.coverItemIndex, null);
   await page.saveDraft();
-  assert.equal(saves, 0);
-  assert.match(page.data.error, /至少选择一个作品/);
+  assert.equal(saves, 1);
+  assert.equal(page.data.current.items.length, 0);
+  assert.equal(page.data.collections[0].item_count, 0);
+  await page.previewCurrent();
+  assert.match(page.data.error, /至少一个作品/);
   page.setData({ candidates: [{ content_id: 'replacement', content_version: 4, available: true }] });
   page.toggleCandidate({ currentTarget: { dataset: { id: 'replacement', version: 4 } } });
   await page.saveDraft();
-  assert.equal(saves, 1);
+  assert.equal(saves, 2);
   assert.equal(page.data.current.items[0].content_id, 'replacement');
 });
 
@@ -666,6 +807,7 @@ test('late candidate and home reads cannot unlock selection controls during a sa
   const home = page.loadHome(page.epoch);
   const candidates = page.loadCandidates(false);
   const saving = page.saveDraft();
+  await tick(); // The home read verifies the current owner scope before requesting the list.
   finishCandidates({ items: [] });
   finishHome({ items: [] });
   await Promise.all([home, candidates]);
@@ -696,6 +838,7 @@ for (const statusCode of [401, 403]) {
         page.setData({ editing: true, current: collection, title: collection.title, selectedItems: [item], dirty: false });
         await page.previewCurrent();
       }
+      await tick(); // Large selections hydrate covers after the editor/preview is rendered.
       assert.equal(page.data.loginRequired, statusCode === 401);
       assert.equal(page.data.denied, statusCode === 403);
       assert.equal(page.data.preview, null);
@@ -706,3 +849,126 @@ for (const statusCode of [401, 403]) {
     });
   }
 }
+
+
+for (const target of ['selection', 'preview']) {
+  test(`collection ${target} cover revocation stops its bounded queue and ignores late images`, async () => {
+    const pending = [];
+    const items = Array.from({ length: 12 }, (_, index) => ({ content_id: 'source-' + index, content_version: 1, available: true, cover: { media_id: 'cover-' + index, url: '/cover-' + index } }));
+    const collection = { collection_id: 'collection-queue', revision: 1, owner_id: 'owner-a', title: '私有合集', items };
+    const { page } = pageRuntime({
+      getCollection: async () => collection,
+      listCandidates: async () => ({ items: [] }),
+      previewCollection: async () => ({ preview_token: 'private-preview', collection }),
+      mediaURL: url => url,
+    }, 'designer-session', url => new Promise((resolve, reject) => pending.push({ url, resolve, reject })));
+    Object.assign(page, { visible: true, epoch: 1, account: 'designer-session' });
+    if (target === 'selection') {
+      await page.openEditorByID(collection.collection_id);
+      page.setTitle({ detail: { value: '未保存名称' } });
+    } else {
+      page.setData({ editing: true, current: collection, title: collection.title, selectedItems: items.map(({ content_id, content_version }) => ({ content_id, content_version })), dirty: false });
+      await page.previewCurrent();
+    }
+    assert.equal(pending.length, 4);
+    pending[0].reject(Object.assign(new Error('授权已失效'), { statusCode: 403 }));
+    await tick();
+    assert.equal(page.data.denied, true);
+    assert.equal(page.authorizationRecheck, true);
+    assert.equal(page.data.preview, null);
+    for (const request of pending.slice(1)) request.resolve('wxfile://late-private-cover');
+    await tick();
+    assert.equal(pending.length, 4, 'revocation prevents starting the remaining private downloads');
+    assert.equal(page.data.selectedItems.some(item => item.cover_url), false, 'late siblings cannot restore a revoked image');
+    if (target === 'selection') {
+      assert.equal(page.data.title, '未保存名称');
+      assert.equal(page.data.dirty, true);
+    } else {
+      assert.equal(page.data.current, null);
+      assert.equal(page.data.selectedItems.length, 0);
+    }
+  });
+}
+
+test('collection delayed cover denial from another account cannot gate the new account', async () => {
+  const pending = [];
+  const { page, storage } = pageRuntime({
+    getCollection: async () => ({ collection_id: 'collection-old', owner_id: 'owner-old', title: '旧合集', items: [{ content_id: 'source-old', content_version: 1, cover: { media_id: 'cover-old', url: '/old-cover' } }] }),
+    workbenchContext: async () => ({ owners: ['owner-new'], owner_choices: [{ owner_id: 'owner-new' }] }),
+    listCollections: async () => ({ items: [{ collection_id: 'collection-new', title: '新账号合集', items: [] }] }),
+    listCandidates: async () => ({ items: [] }),
+    mediaURL: url => url,
+  }, 'designer-session', url => new Promise((resolve, reject) => pending.push({ url, resolve, reject })));
+  Object.assign(page, { visible: true, epoch: 1, account: 'designer-session' });
+  await page.openEditorByID('collection-old');
+  assert.equal(pending.length, 1);
+  storage.token = 'new-account';
+  page.onShow(); await tick();
+  pending[0].reject(Object.assign(new Error('旧账号授权失效'), { statusCode: 401 }));
+  await tick();
+  assert.equal(page.data.loginRequired, false);
+  assert.equal(page.data.denied, false);
+  assert.equal(page.data.current, null);
+  assert.equal(page.data.selectedItems.length, 0);
+  assert.equal(page.data.collections[0].collection_id, 'collection-new');
+});
+
+
+for (const saved of [false, true]) {
+  test(`collection foreground scope loss keeps a ${saved ? 'saved' : 'new'} draft in its original owner and gates before a failed list read`, async () => {
+    let owners = ['owner-old', 'owner-new'], listCalls = 0, saves = 0;
+    const oldCollection = { collection_id: 'collection-old', owner_id: 'owner-old', revision: 1, title: '原稿', items: [{ content_id: 'source-old', content_version: 1 }] };
+    const { page } = pageRuntime({
+      workbenchContext: async () => ({ owners, owner_choices: owners.map(owner_id => ({ owner_id })) }),
+      listCollections: async () => {
+        listCalls += 1;
+        if (listCalls > 1) throw new Error('目录暂时无法加载');
+        return { items: [] };
+      },
+      mutationKey: () => 'draft-intent',
+      getCollection: async () => oldCollection,
+      listCandidates: async () => ({ items: [] }),
+      saveCollection: async () => { saves += 1; return oldCollection; },
+      mediaURL: url => url,
+    });
+    page.onShow(); await tick();
+    if (saved) await page.openEditorByID(oldCollection.collection_id);
+    else await page.startCreate();
+    page.setTitle({ detail: { value: '尚未保存的新名称' } });
+    page.setData({ selectedItems: oldCollection.items });
+    assert.equal(page.draftInput().owner_id, 'owner-old');
+    owners = ['owner-new'];
+    page.onHide(); page.onShow(); await tick();
+    assert.equal(page.data.denied, true);
+    assert.equal(page.authorizationRecheck, true);
+    assert.equal(page.data.title, '尚未保存的新名称');
+    assert.equal(page.data.dirty, true);
+    assert.equal(page.draftInput().owner_id, 'owner-old', 'scope loss cannot move unsaved content to another owner');
+    assert.equal(page.data.collections.length + page.data.candidates.length, 0);
+    assert.equal(listCalls, 1, 'original draft ownership is verified before a catalog request can fail');
+    await page.saveDraft();
+    assert.equal(saves, 0);
+  });
+}
+
+test('collection foreground scope loss discards old owner cards even when the replacement catalog fails', async () => {
+  let owners = ['owner-old', 'owner-new'], calls = 0;
+  const { page } = pageRuntime({
+    workbenchContext: async () => ({ owners, owner_choices: owners.map(owner_id => ({ owner_id })) }),
+    listCollections: async () => {
+      calls += 1;
+      if (calls > 1) throw new Error('目录暂时无法加载');
+      return { items: [{ collection_id: 'collection-old', owner_id: 'owner-old', items: [] }], next_cursor: 'old-cursor' };
+    },
+    mediaURL: url => url,
+  });
+  page.onShow(); await tick();
+  assert.equal(page.data.collections.length, 1);
+  owners = ['owner-new'];
+  page.onHide(); page.onShow(); await tick();
+  assert.equal(page.data.denied, false);
+  assert.equal(page.data.collections.length, 0);
+  assert.equal(page.data.nextCursor, '');
+  assert.equal(page.data.ownerChoices[page.data.ownerIndex].owner_id, 'owner-new');
+  assert.match(page.data.error, /目录暂时无法加载/);
+});

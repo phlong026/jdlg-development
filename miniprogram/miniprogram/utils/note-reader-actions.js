@@ -31,7 +31,7 @@ async function albumImagePath(source) {
 }
 
 module.exports = {
-  data: { noteMenuOpen: false, noteMenu: [], noteActionBusy: false, collectionsOpen: false, noteCollections: [], noteCollectionCursor: '', noteCollectionTitle: '', noteCollectionError: '' },
+  data: { noteMenuOpen: false, noteMenu: [], noteActionBusy: false, collectionsOpen: false, noteCollections: [], noteCollectionCursor: '', noteCollectionTitle: '', noteCollectionError: '', noteCollectionMaxItems: 500 },
   methods: {
     openNoteMore() {
       if (!this.data.contentReady || this.data.noteActionBusy) return;
@@ -133,8 +133,9 @@ module.exports = {
       try {
         const page = await require('./project-collections-api').listCollections({ cursor: more === true ? this.data.noteCollectionCursor : '', limit: 20 });
         if (!current(this, proof) || !managed(this)) return;
-        const items = (page.items || []).filter(item => item.owner_id === this.data.content.owner_id && item.status !== 'revoked');
-        this.setData({ noteCollections: more === true ? this.data.noteCollections.concat(items) : items, noteCollectionCursor: page.next_cursor || '' });
+        const items = (page.items || []).filter(item => item.owner_id === this.data.content.owner_id && item.status !== 'revoked').map(item => { const summary = Object.assign({}, item, { item_count: (item.items || []).length }); delete summary.items; return summary; });
+        const base = more === true ? this.data.noteCollections : [], seen = new Set(base.map(item => item.collection_id));
+        this.setData({ noteCollections: base.concat(items.filter(item => !seen.has(item.collection_id))), noteCollectionCursor: page.next_cursor || '', noteCollectionMaxItems: Number(page.max_items) > 0 ? Number(page.max_items) : this.data.noteCollectionMaxItems });
       } catch (error) { if (current(this, proof)) this.setData({ noteCollectionError: error.message || '合集读取失败，请重试' }); }
       finally { if (current(this, proof)) this.setData({ noteActionBusy: false }); }
     },
@@ -152,13 +153,31 @@ module.exports = {
         const api = require('./project-collections-api');
         const collection = id ? await api.getCollection(id) : null;
         if (!current(this, proof) || !managed(this)) return;
-        const items = collection ? (collection.items || []).map(item => ({ content_id: item.content_id, content_version: item.content_version })) : [];
-        if (!items.some(item => item.content_id === proof.id && Number(item.content_version) === proof.version)) items.push({ content_id: proof.id, content_version: proof.version });
+        const existing = collection ? collection.items || [] : [];
+        if (existing.some(item => item.available !== false && item.content_id === proof.id && Number(item.content_version) === proof.version)) {
+          this.setData({ collectionsOpen: false });
+          toast('该作品已在合集内');
+          return;
+        }
+        const unavailable = existing.filter(item => item.available === false);
+        if (unavailable.length) {
+          const confirmed = await new Promise(resolve => wx.showModal({ title: '移除失效作品后加入？', content: '此合集有 ' + unavailable.length + ' 个作品已失效。确认后将移除这些引用，并把当前作品加入合集草稿。已发布版本保持原状。', confirmText: '移除并加入', success: result => resolve(result.confirm === true), fail: () => resolve(false) }));
+          if (!confirmed || !current(this, proof) || !managed(this)) return;
+        }
+        const remaining = existing.filter(item => item.available !== false);
+        if (remaining.length >= this.data.noteCollectionMaxItems) {
+          this.setData({ noteCollectionError: '每个合集最多 ' + this.data.noteCollectionMaxItems + ' 个作品，请先在合集编辑页移除部分作品' });
+          return;
+        }
+        const items = remaining.map(item => ({ content_id: item.content_id, content_version: item.content_version }));
+        items.push({ content_id: proof.id, content_version: proof.version });
+        const selectedCover = collection && (collection.cover_item_index != null ? existing[collection.cover_item_index] : existing.find(item => item.cover && collection.cover && item.cover.media_id === collection.cover.media_id));
+        const coverIndex = selectedCover ? remaining.indexOf(selectedCover) : -1;
         if (!id) {
           const identity = JSON.stringify([proof.token, proof.id, proof.version, title]);
           if (!this._noteCollectionAttempt || this._noteCollectionAttempt.identity !== identity) this._noteCollectionAttempt = { identity, key: api.mutationKey('note-collection') };
         }
-        await api.saveCollection({ title: collection ? collection.title : title, description: collection && collection.description || '', owner_id: this.data.content.owner_id, items, expected_revision: collection ? collection.revision : 0, idempotency_key: id ? '' : this._noteCollectionAttempt.key, ...(collection && collection.cover_item_index != null ? { cover_item_index: collection.cover_item_index } : {}) }, id);
+        await api.saveCollection({ title: collection ? collection.title : title, description: collection && collection.description || '', owner_id: this.data.content.owner_id, items, collaborators: collection && collection.collaborators || [], expected_revision: collection ? collection.revision : 0, idempotency_key: id ? '' : this._noteCollectionAttempt.key, ...(coverIndex >= 0 ? { cover_item_index: coverIndex } : {}) }, id);
         if (!current(this, proof) || !managed(this)) return;
         this._noteCollectionAttempt = null;
         this.setData({ collectionsOpen: false, noteCollectionTitle: '' });

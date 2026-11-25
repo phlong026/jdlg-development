@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -570,5 +571,101 @@ func TestProjectCollectionDescriptionCountsCharacters(t *testing.T) {
 	input.IdempotencyKey = "description-too-long"
 	if _, err := s.SaveProjectCollection(context.Background(), scope, "", input); err == nil {
 		t.Fatal("501汉字不得保存")
+	}
+}
+
+func TestProjectCollectionCapacityPreservesAllReferencesAcrossSavePublishAndEdit(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	source := publishNativeReferenceContent(t, s, scope, "规模化合集案例", "collection-capacity-source")
+	contents := make([]Content, MaxProjectCollectionItems+1)
+	if err := s.Store.Transaction(ctx, s.Config.Tenant, func(r Repository) error {
+		for index := range contents {
+			contents[index] = source
+			contents[index].ID = fmt.Sprintf("collection-source-%04d", index)
+			// Reading both masters and snapshots would exceed the shared 32 MiB
+			// budget; a complete manifest only needs their metadata.
+			contents[index].Body = strings.Repeat("x", 40<<10)
+			if err := r.Insert(record("content", contents[index].ID, source.Owner, s.Now(), contents[index])); err != nil {
+				return err
+			}
+			if err := r.Insert(record("version", contentKey(contents[index].ID, source.Version), source.Owner, s.Now(), contents[index])); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	in := collectionInput(scope.Owners[0], "collection-capacity-create", contents[:MaxProjectCollectionItems]...)
+	in.Collaborators = []int64{42, 99}
+	draft, err := s.SaveProjectCollection(ctx, scope, "", in)
+	if err != nil || len(draft.Items) != MaxProjectCollectionItems {
+		t.Fatalf("saved count=%d err=%v", len(draft.Items), err)
+	}
+	page, err := s.ProjectCollections(ctx, scope, "", 20)
+	if err != nil || page.MaxItems != MaxProjectCollectionItems || len(page.Items) != 1 || len(page.Items[0].Items) != MaxProjectCollectionItems {
+		t.Fatalf("list count=%d capacity=%d err=%v", len(page.Items), page.MaxItems, err)
+	}
+	preview, err := s.PreviewProjectCollection(ctx, scope, draft.ID, draft.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := s.PublishProjectCollection(ctx, scope, draft.ID, draft.Revision, preview.PreviewToken, "collection-capacity-publish")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := s.ReadPublishedProjectCollection(ctx, draft.ID, published.Version)
+	if err != nil || len(read.Items) != MaxProjectCollectionItems || read.Items[MaxProjectCollectionItems-1].ContentID != contents[MaxProjectCollectionItems-1].ID {
+		t.Fatalf("read count=%d err=%v", len(read.Items), err)
+	}
+	// Beyond the last old page, replace one source without truncation or changing V1.
+	in.Items = append(in.Items[1:], ProjectCollectionItemInput{ContentID: contents[MaxProjectCollectionItems].ID, ContentVersion: source.Version})
+	in.IdempotencyKey, in.ExpectedRevision = "", published.Revision
+	updated, err := s.SaveProjectCollection(ctx, scope, draft.ID, in)
+	if err != nil || len(updated.Items) != MaxProjectCollectionItems || updated.Items[0].ContentID != contents[1].ID || len(updated.Collaborators) != 2 {
+		t.Fatalf("updated count=%d err=%v", len(updated.Items), err)
+	}
+	old, err := s.ReadPublishedProjectCollection(ctx, draft.ID, published.Version)
+	if err != nil || old.Items[0].ContentID != contents[0].ID {
+		t.Fatalf("published version changed: %v", err)
+	}
+	tooMany := collectionInput(scope.Owners[0], "collection-capacity-over", contents...)
+	if _, err = s.SaveProjectCollection(ctx, scope, "", tooMany); err == nil || !strings.Contains(err.Error(), "500") {
+		t.Fatalf("expected an explicit capacity error, got %v", err)
+	}
+}
+
+func TestProjectCollectionCanSaveEmptyDraftWithoutPublishingOrChangingLiveVersion(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	source := publishNativeReferenceContent(t, s, scope, "保留已发布案例", "collection-empty-source")
+	draft, err := s.SaveProjectCollection(ctx, scope, "", collectionInput(scope.Owners[0], "collection-empty-create", source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.PreviewProjectCollection(ctx, scope, draft.ID, draft.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := s.PublishProjectCollection(ctx, scope, draft.ID, draft.Revision, preview.PreviewToken, "collection-empty-publish")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := collectionInput(scope.Owners[0], "")
+	in.ExpectedRevision = published.Revision
+	empty, err := s.SaveProjectCollection(ctx, scope, draft.ID, in)
+	if err != nil || len(empty.Items) != 0 || empty.Cover != nil {
+		t.Fatalf("empty draft=%#v err=%v", empty, err)
+	}
+	if _, err = s.PreviewProjectCollection(ctx, scope, empty.ID, empty.Revision); err == nil || !strings.Contains(err.Error(), "至少一个作品") {
+		t.Fatalf("empty preview err=%v", err)
+	}
+	if _, err = s.PublishProjectCollection(ctx, scope, empty.ID, empty.Revision, preview.PreviewToken, "collection-empty-block"); err == nil || !strings.Contains(err.Error(), "至少一个作品") {
+		t.Fatalf("empty publish err=%v", err)
+	}
+	old, err := s.ReadPublishedProjectCollection(ctx, draft.ID, published.Version)
+	if err != nil || len(old.Items) != 1 || old.Items[0].ContentID != source.ID {
+		t.Fatalf("live version changed=%#v err=%v", old, err)
 	}
 }

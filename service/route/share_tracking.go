@@ -126,7 +126,11 @@ func miniprogramOptionalAuth(codes *model.CodeSessionRedisModel) gin.HandlerFunc
 }
 
 func trackingBind(c *gin.Context, v any) bool {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 65536)
+	return trackingBindLimit(c, v, 65536)
+}
+
+func trackingBindLimit(c *gin.Context, v any, limit int64) bool {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
 	d := json.NewDecoder(c.Request.Body)
 	d.DisallowUnknownFields()
 	if e := d.Decode(v); e != nil {
