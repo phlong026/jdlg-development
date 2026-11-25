@@ -13,6 +13,7 @@ const root = path.resolve(__dirname, '../miniprogram');
 function compile(file) {
   const shared = './components/project-note-document/note-document.wxml';
   const files = /pages\/(?:projectnotes|projectnoteview|projectpackageview)\//.test(file) ? [file, shared] : /pages\/(?:contentedit|contentreader)\//.test(file) ? [file, './components/content-presentation/content-presentation.wxml'] : [file];
+  if (/pages\/contentworkbench\//.test(file)) files.push('./pages/contentworkbench/content-card.wxml');
   const result = spawnSync(compiler, files, { cwd: root, encoding: 'utf8', timeout: 10000, maxBuffer: 4 * 1024 * 1024 });
   if (result.error) throw result.error;
   return result;

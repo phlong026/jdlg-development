@@ -169,10 +169,11 @@ test('waterfall columns use bounded source proportions, keep prior placements on
   const indices = page.data.contentGroups.flatMap(group => group.columns.flatMap(column => column.indexes));
   assert.deepEqual(indices.sort((a, b) => a - b), [0, 1, 2, 3]);
   const markup = fs.readFileSync(path.join(root, 'contentworkbench.wxml'), 'utf8');
+  const card = fs.readFileSync(path.join(root, 'content-card.wxml'), 'utf8');
   assert.match(markup, /class="content-waterfall"/);
   assert.match(markup, /class="content-column"/);
-  assert.match(markup, /lazy-load="\{\{true\}\}"/);
-  assert.doesNotMatch(markup, /<video[\s>]/);
+  assert.match(card, /lazy-load="\{\{true\}\}"/);
+  assert.doesNotMatch(markup + card, /<video[\s>]/);
 });
 
 test('a late import capability check cannot clear an in-flight next-page lock', async () => {

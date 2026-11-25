@@ -1,18 +1,4 @@
-<template name="content-card">
-  <view class="content-card {{item.kind}}" data-id="{{item.content_id}}" data-status="{{item.status}}" data-version="{{item.version}}" data-read-only="{{item.read_only}}" data-route="{{item.route_key}}" bindtap="openContent" bindlongpress="deleteContentMenu" role="button" aria-label="{{item.title || '未命名内容'}}">
-    <view class="content-cover {{item.kind}}" style="height: {{item.cover_height_rpx}}rpx;">
-      <image wx:if="{{item.cover_path}}" src="{{item.cover_path}}" mode="aspectFit" lazy-load="{{true}}" data-id="{{item.content_id}}" data-path="{{item.cover_path}}" binderror="onCoverError" />
-      <view wx:else class="cover-placeholder"><mini-icon name="{{item.kind === 'video' ? 'video' : item.kind === 'gallery' ? 'image' : 'file'}}" size="54rpx" color="#b49a7e" /><text>{{item.cover_error ? '封面暂不可用' : item.kind_label}}</text></view>
-      <view wx:if="{{item.kind === 'video'}}" class="play-mark">▶</view>
-    </view>
-    <view class="content-info">
-      <text class="content-title">{{item.title || '未命名内容'}}</text>
-      <text class="content-meta">{{item.status_label}}{{item.date_label ? ' · ' + item.date_label : ''}}</text>
-      <text wx:if="{{sort === 'page_views'}}" class="content-meta">查看 {{item.view_count}} 次</text>
-      <view class="content-row-actions"><text class="content-action">{{item.action_label}}</text><button wx:if="{{!item.read_only}}" class="edit-link" catchtap="openContentMore" data-id="{{item.content_id}}" aria-label="更多操作"><mini-icon name="more" size="34rpx" color="#8d6238" /></button></view>
-    </view>
-  </view>
-</template>
+<import src="./content-card.wxml" />
 <block wx:if="{{__profileAccessMounted}}">
 <view class="studio-page">
   <navigation-bar title="{{view === 'import' ? '导入分享链接' : '内容创作'}}" back="{{true}}" variant="workbench" background="#fbfaf7" />

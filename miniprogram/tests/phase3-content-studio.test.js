@@ -118,9 +118,12 @@ test('expired collection pagination refreshes the current ordering from its firs
 
 test('studio template exposes sorting and fits uncropped thumbnails', () => {
   const template = fs.readFileSync(path.join(path.dirname(source), 'contentworkbench.wxml'), 'utf8');
+  const card = fs.readFileSync(path.join(path.dirname(source), 'content-card.wxml'), 'utf8');
+  assert.match(template, /^<import src="\.\/content-card\.wxml"\s*\/>/);
+  assert.match(template, /<template is="content-card" data="\{\{item: visibleItems\[cardIndex\], sort: sort\}\}"/);
   assert.match(template, /class="category-scroll"[\s\S]*class="sort-row"[\s\S]*bindtap="selectSort"[\s\S]*class="content-list"/);
   assert.match(template, /wx:if="\{\{item.collection_heading\}\}"/);
-  assert.match(template, /src="\{\{item.cover_path\}\}" mode="aspectFit"/);
+  assert.match(card, /src="\{\{item.cover_path\}\}" mode="aspectFit"/);
 });
 
 test('confirmed workbench access loss clears all private state and invalidates pending requests', async () => {
@@ -391,7 +394,7 @@ test('published content keeps editing in its more menu while the row remains the
   assert.deepEqual(Array.from(harness.actionSheet().itemList), ['编辑内容', '删除内容']);
   harness.actionSheet().success({ tapIndex: 0 });
   assert.deepEqual(harness.navigations, ['/pages/contentedit/contentedit?id=published-a']);
-  const template = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/contentworkbench/contentworkbench.wxml'), 'utf8');
+  const template = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/contentworkbench/content-card.wxml'), 'utf8');
   assert.match(template, /catchtap="openContentMore"/);
   assert.doesNotMatch(template, />编辑<\/button>/);
 });
