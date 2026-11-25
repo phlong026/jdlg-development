@@ -92,6 +92,9 @@ Page({
     quickProvince: '',
     quickCity: '',
     quickArea: '',
+    assistantPrompt: '',
+    assistantAttachments: [] as Array<{ id: string; name: string; path: string; kind: 'image' | 'file'; typeLabel: string; size: number }>,
+    assistantModelLabel: '6 Pro',
     homeAssets: HOME_ASSETS,
     heroBgImage: resolveAssetPath('/assets/home/logo+背景图.png'),
     coreEntryImage: resolveAssetPath('/assets/home/核心输入区.png'),
@@ -216,6 +219,110 @@ Page({
   },
   getTimelineSharePayload,
   onShareTimeline() { return getTimelineSharePayload.call(this); },
+
+  onAssistantPromptInput(e: any) {
+    this.setData({ assistantPrompt: String(e?.detail?.value || '') });
+  },
+
+  onAssistantHistoryTap() {
+    wx.showToast({ title: '历史记录功能将在下一阶段接入', icon: 'none' });
+  },
+
+  onAssistantModelTap() {
+    wx.showToast({ title: '模型配置将在AI服务接入后开放', icon: 'none' });
+  },
+
+  onAssistantVoiceTap() {
+    wx.showToast({ title: '语音输入功能将在下一阶段接入', icon: 'none' });
+  },
+
+  onAssistantAttach() {
+    if (this.data.assistantAttachments.length >= 9) {
+      wx.showToast({ title: '最多添加9个附件', icon: 'none' });
+      return;
+    }
+    wx.showActionSheet({
+      itemList: ['选择图片', '选择文件'],
+      success: (result: any) => {
+        const wxApi: any = wx as any;
+        const remaining = Math.max(1, 9 - this.data.assistantAttachments.length);
+        if (result.tapIndex === 0) {
+          if (typeof wxApi.chooseMedia !== 'function') {
+            wx.showToast({ title: '当前微信版本暂不支持选择图片', icon: 'none' });
+            return;
+          }
+          wxApi.chooseMedia({
+            count: remaining,
+            mediaType: ['image'],
+            sourceType: ['album', 'camera'],
+            success: (selected: any) => this.appendAssistantAttachments(selected.tempFiles || [], 'image'),
+          });
+          return;
+        }
+        if (typeof wxApi.chooseMessageFile !== 'function') {
+          wx.showToast({ title: '当前微信版本暂不支持选择文件', icon: 'none' });
+          return;
+        }
+        wxApi.chooseMessageFile({
+          count: remaining,
+          type: 'file',
+          extension: ['pdf', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'txt', 'md'],
+          success: (selected: any) => this.appendAssistantAttachments(selected.tempFiles || [], 'file'),
+        });
+      },
+    });
+  },
+
+  appendAssistantAttachments(files: any[], fallbackKind: 'image' | 'file' = 'file') {
+    const current = this.data.assistantAttachments || [];
+    const remaining = Math.max(0, 9 - current.length);
+    const normalized = (Array.isArray(files) ? files : []).slice(0, remaining).map((file: any, index: number) => {
+      const fallbackName = fallbackKind === 'image'
+        ? `图片${current.length + index + 1}`
+        : `文件${current.length + index + 1}`;
+      const name = String(file.name || fallbackName);
+      const path = String(file.tempFilePath || file.path || '');
+      const kind: 'image' | 'file' = fallbackKind === 'image' || /\.(png|jpe?g|gif|webp|bmp)$/i.test(name)
+        ? 'image'
+        : 'file';
+      const extension = name.includes('.') ? String(name.split('.').pop() || '').toUpperCase() : (kind === 'image' ? 'IMG' : 'FILE');
+      return {
+        id: `${Date.now()}-${current.length + index}`,
+        name,
+        path,
+        kind,
+        typeLabel: kind === 'image' ? '图' : extension.slice(0, 4),
+        size: Number(file.size || 0),
+      };
+    }).filter((item: any) => item.path);
+    if (normalized.length === 0) return;
+    this.setData({ assistantAttachments: [...current, ...normalized] });
+    if (Array.isArray(files) && files.length > normalized.length && current.length + normalized.length >= 9) {
+      wx.showToast({ title: '最多添加9个附件', icon: 'none' });
+    }
+  },
+
+  onAssistantRemoveAttachment(e: any) {
+    const id = String(e?.currentTarget?.dataset?.id || '');
+    this.setData({
+      assistantAttachments: this.data.assistantAttachments.filter((item: any) => item.id !== id),
+    });
+  },
+
+  onAssistantSubmit() {
+    const prompt = String(this.data.assistantPrompt || '').trim();
+    const hasAttachments = this.data.assistantAttachments.length > 0;
+    if (!prompt && !hasAttachments) {
+      wx.showToast({ title: '请先输入需求或上传资料', icon: 'none' });
+      return;
+    }
+    wx.showModal({
+      title: '甲地AI助手',
+      content: '首页输入和本地附件选择已完成。AI任务提交、文件上传与结果详情页尚未接入；当前不会发送请求或扣除灵石。',
+      showCancel: false,
+      confirmText: '知道了',
+    });
+  },
   onOpenPage(e: any) {
     const { url } = e.currentTarget.dataset;
 
