@@ -6,7 +6,7 @@ const { test } = require('node:test');
 
 const root = path.resolve(__dirname, '../miniprogram');
 
-function loadPage({ detail, accountDetail, accountResponses, prepareShareCardImage, prepareTimelineShareImage, requestError, token = '' } = {}) {
+function loadPage({ detail, accountDetail, accountResponses, prepareShareCardImage, prepareTimelineShareImage, requestError, commentRequest, token = '' } = {}) {
   let definition;
   const toasts = [];
   const requests = [];
@@ -19,6 +19,10 @@ function loadPage({ detail, accountDetail, accountResponses, prepareShareCardIma
     getSystemInfoSync: () => ({ statusBarHeight: 20, windowWidth: 375 }),
     request(options) {
       requests.push(options);
+      if (commentRequest && options.url.includes('/comments')) {
+        commentRequest(options);
+        return;
+      }
       if (requestError) {
         options.fail(requestError);
         return;
@@ -50,6 +54,8 @@ function loadPage({ detail, accountDetail, accountResponses, prepareShareCardIma
       if (key === 'getPageCache') return () => null;
       if (key === 'setPageCache' || key === 'prefetchImages') return () => {};
       if (key === 'getCachedDeviceFingerprint') return () => '';
+      if (key === 'generateRequestParams') return (token, body, apiPath) => ({ token, apiPath });
+      if (key === 'paramsToHeaders') return params => params;
       return () => ({});
     },
   });
@@ -92,6 +98,98 @@ const detail = {
   ],
   is_free: true,
 };
+
+test('模板详情在评论列表前提供常驻输入框', () => {
+  const wxml = fs.readFileSync(path.join(root, 'pages/templatesquaredetails/templatesquaredetails.wxml'), 'utf8');
+  const comments = wxml.slice(wxml.indexOf('class="comment-card"'), wxml.indexOf('class="template-action-bar"'));
+  assert.match(comments, /<textarea\b[\s\S]*?bindinput="onCommentInput"[\s\S]*?maxlength="300"/);
+  assert.match(comments, /class="comment-send"\s+wx:if="\{\{commentHasText\}\}"/);
+  assert.match(comments, /bindtap="submitComment"[\s\S]*?class="comment-list"/);
+  assert.match(comments, /item\.userName[\s\S]*?item\.content[\s\S]*?item\.createdAt/);
+  assert.doesNotMatch(wxml, /写评论|comment-modal/);
+});
+
+test('评论输入包含实际内容时才显示发送按钮', () => {
+  const page = createPage(loadPage().definition);
+  assert.equal(page.data.commentHasText, false);
+  page.onCommentInput({ detail: { value: ' \n ' } });
+  assert.equal(page.data.commentHasText, false);
+  page.onCommentInput({ detail: { value: '想了解这个户型' } });
+  assert.equal(page.data.commentHasText, true);
+});
+
+test('发送中的评论只提交一次，成功后显示完整正文和刚刚', async () => {
+  let pending;
+  const { definition, requests } = loadPage({ token: 'test-token', commentRequest: options => { pending = options; } });
+  const page = createPage(definition, { templateId: 21, template: detail });
+  page.onCommentInput({ detail: { value: '  第一行\n第二行  ' } });
+
+  const submission = page.submitComment();
+  void page.submitComment();
+  assert.equal(requests.length, 1);
+  assert.equal(pending.method, 'POST');
+  assert.equal(pending.data.content, '第一行\n第二行');
+  pending.success({ statusCode: 200, data: { code: 0, data: {
+    id: 8,
+    author_name: '业主',
+    content: pending.data.content,
+    created_at: '0001-01-01T00:00:00Z',
+    comment_count: 1,
+  } } });
+  await submission;
+
+  assert.equal(page.data.commentDraft, '');
+  assert.equal(page.data.commentHasText, false);
+  assert.equal(page.data.commentSubmitting, false);
+  assert.equal(page.data.localComments[0].content, '第一行\n第二行');
+  assert.equal(page.data.localComments[0].createdAt, '刚刚');
+  assert.equal(page.data.commentCount, 1);
+});
+
+test('评论发送失败或访客未登录时保留草稿', async () => {
+  const failed = loadPage({ token: 'test-token', commentRequest: options => options.fail(new Error('网络不可用')) });
+  const visitor = loadPage();
+  for (const { definition } of [failed, visitor]) {
+    const page = createPage(definition, { templateId: 21, template: detail });
+    page.onCommentInput({ detail: { value: '保留这条草稿' } });
+    await page.submitComment();
+    assert.equal(page.data.commentDraft, '保留这条草稿');
+    assert.equal(page.data.commentSubmitting, false);
+    assert.equal(page.data.localComments.length, 0);
+  }
+  assert.equal(visitor.requests.length, 0);
+  assert.equal(visitor.toasts[0].title, '请先登录后评论');
+});
+
+test('评论请求失败时可重试，成功返回空列表时清除旧计数', async () => {
+  let attempts = 0;
+  const { definition } = loadPage({ commentRequest: options => {
+    if (attempts++ === 0) options.fail(new Error('网络不可用'));
+    else options.success({ statusCode: 200, data: { code: 0, data: { list: [], total: 0 } } });
+  } });
+  const page = createPage(definition, { templateId: 21, commentCount: 3 });
+  await page.loadComments();
+  assert.equal(page.data.commentsLoadFailed, true);
+  await page.loadComments();
+  assert.equal(page.data.commentsLoadFailed, false);
+  assert.equal(page.data.commentCount, 0);
+});
+
+test('评论列表使用现有会话签名，401 和 428 显示对应入口', async () => {
+  const endpoint = '/api/v1/miniprogram/templates/21/comments?page=1&page_size=20';
+  for (const [statusCode, accessStatus] of [[401, 'login'], [428, 'profile']]) {
+    const { definition, requests } = loadPage({ token: 'test-token', commentRequest: options => {
+      options.success({ statusCode, data: { code: statusCode } });
+    } });
+    const page = createPage(definition, { templateId: 21, template: detail });
+    await page.loadComments();
+    assert.equal(requests[0].url, `https://api.jiadilingguang.com${endpoint}`);
+    assert.equal(requests[0].header.token, 'test-token');
+    assert.equal(requests[0].header.apiPath, endpoint);
+    assert.equal(page.data.commentsAccessStatus, accessStatus);
+    assert.equal(page.data.commentsLoadFailed, false);
+  }
+});
 
 test('logged-in readers load the same public detail projection without profile-gated endpoint', async () => {
   const { definition, requests } = loadPage({ detail, token: 'incomplete-profile-token' });

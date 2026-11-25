@@ -10,9 +10,9 @@ import { toggleFavorite } from '../../utils/favoriteApi';
 const API_BASE_URL = 'https://api.jiadilingguang.com'; // 根据实际情况修改
 const LOCAL_ENTERPRISE_WECHAT_QRCODE = resolveAssetPath('/assets/企业微信二维码.png');
 const PAGE_BACKGROUND_TOP = '#e6daca';
-const PAGE_BACKGROUND_BOTTOM = '#ece4d9';
+const PAGE_BACKGROUND_BOTTOM = '#fff8ef';
 const TEMPLATE_DETAIL_CACHE_TTL = 3 * 60 * 1000;
-const DEFAULT_HERO_HEIGHT_PX = 420;
+const DEFAULT_HERO_HEIGHT_PX = 351;
 
 function buildPublicTemplateDetailCacheKey(templateId: number) {
   return `template-detail:public:${Number(templateId || 0)}`;
@@ -110,9 +110,12 @@ Page({
     primaryActionHint: '直接按当前效果图快速生成相似风格',
     statusBadgeText: '免费模板',
     localComments: [] as LocalCommentItem[],
-    showCommentModal: false,
     commentDraft: '',
+    commentHasText: false,
+    commentSubmitting: false,
     commentsLoading: false,
+    commentsLoadFailed: false,
+    commentsAccessStatus: '' as '' | 'login' | 'profile',
     previewShowMenu: false,
     canDownloadImages: false,
     accountEnhancementState: 'idle',
@@ -301,41 +304,26 @@ Page({
   getTimelineSharePayload,
   onShareTimeline() { return getTimelineSharePayload.call(this); },
 
-  noop() {
-  },
-
-  /**
-   * 点击评论
-   */
-  onComment() {
-    const token = wx.getStorageSync('token');
-    if (!token) {
-      wx.showToast({
-        title: '请先登录后评论',
-        icon: 'none',
-      });
-      return;
-    }
-    this.setData({
-      showCommentModal: true,
-      commentDraft: '',
-    });
-  },
-
-  closeCommentModal() {
-    this.setData({
-      showCommentModal: false,
-      commentDraft: '',
-    });
-  },
-
   onCommentInput(e: any) {
+    const commentDraft = String(e.detail.value || '');
     this.setData({
-      commentDraft: String(e.detail.value || ''),
+      commentDraft,
+      commentHasText: !!commentDraft.trim(),
+    });
+  },
+
+  onOpenCommentAccess() {
+    this.detailNeedsRefreshOnShow = true;
+    wx.navigateTo({
+      url: this.data.commentsAccessStatus === 'profile'
+        ? '/pages/myInformationmodification/myInformationmodification'
+        : '/pages/login/login',
     });
   },
 
   async submitComment() {
+    if (!this.data.template || !this.data.templateId || this.data.commentSubmitting || this.data.commentsLoading) return;
+
     const content = String(this.data.commentDraft || '').trim();
     if (!content) {
       wx.showToast({
@@ -354,6 +342,7 @@ Page({
       return;
     }
 
+    this.setData({ commentSubmitting: true });
     try {
       const deviceID = getCachedDeviceFingerprint() || '';
       const apiPath = `/api/v1/miniprogram/templates/${this.data.templateId}/comments`;
@@ -386,12 +375,13 @@ Page({
       });
 
       const nextComment = this.normalizeCommentItem(response);
-      const nextComments = [nextComment, ...(this.data.localComments || [])];
+      const nextComments = [nextComment, ...this.data.localComments.filter(item => item.id !== nextComment.id)];
       this.setData({
         localComments: nextComments,
-        commentCount: Number(response.comment_count || nextComments.length),
-        showCommentModal: false,
+        commentCount: Math.max(Number(response.comment_count || 0), nextComments.length),
         commentDraft: '',
+        commentHasText: false,
+        commentsAccessStatus: '',
       });
       wx.showToast({
         title: '评论已发布',
@@ -402,6 +392,8 @@ Page({
         title: error?.message || '评论发布失败',
         icon: 'none',
       });
+    } finally {
+      this.setData({ commentSubmitting: false });
     }
   },
 
@@ -1149,12 +1141,13 @@ Page({
       this.prepareHeroImageHeights(imageList, Number(res.image_width || 0), Number(res.image_height || 0));
       this.detailLoadedToken = String(token || '').trim();
       void prefetchImages([mainImage, ...imageList], 2);
+      void this.loadComments();
       await this.prepareCurrentShareImages(imageList[currentImageIndex] || mainImage || imageList[0] || '');
       if (Number(userInfo.userId) > 0) {
         void this.loadCreatorCertificationStatus(Number(userInfo.userId));
       }
       this.updatePrimaryActionState();
-      void Promise.allSettled([this.loadLikedState(), this.loadComments()]);
+      void this.loadLikedState();
       if (token) void this.loadTemplateAccountEnhancement(token);
     } catch (error: any) {
       console.error('加载模板详情失败:', error);
@@ -1261,7 +1254,8 @@ Page({
       const menuRect = wx.getMenuButtonBoundingClientRect();
       const systemInfo = (wx.getWindowInfo ? Object.assign({}, wx.getDeviceInfo && wx.getDeviceInfo(), wx.getWindowInfo(), wx.getAppBaseInfo && wx.getAppBaseInfo()) : wx.getSystemInfoSync());
       const safeTop = Number(systemInfo.statusBarHeight || systemInfo.safeArea?.top || 20);
-      const heroHeight = Math.round((systemInfo.windowWidth || 375) * 0.72);
+      // Square gallery inside the existing 24rpx side gutters; keep it stable when swiping.
+      const heroHeight = Math.round((systemInfo.windowWidth || 375) * 702 / 750);
       this.setData({
         navTop: Math.max(safeTop + 4, Number(menuRect?.top || safeTop + 8) - 2),
         navBarHeight: Math.max(64, Number(menuRect?.height || 32) + 18),
@@ -1612,49 +1606,59 @@ Page({
 
   normalizeCommentItem(item: any): LocalCommentItem {
     const userName = String(item?.author_name || item?.userName || '用户').trim() || '用户';
+    const createdAt = String(item?.created_at || '');
     return {
       id: String(item?.id || Date.now()),
       userName,
       userAvatar: String(item?.author_avatar || item?.userAvatar || '').trim(),
       userAvatarText: userName.slice(0, 1) || '用',
       content: String(item?.content || '').trim(),
-      createdAt: this.formatDateText(item?.created_at, '刚刚'),
+      // The create response may return Go's zero time until the database row is read back.
+      createdAt: createdAt.startsWith('0001-01-01') ? '刚刚' : this.formatDateText(createdAt, '刚刚'),
     };
   },
 
   async loadComments() {
-    if (!this.data.templateId) {
+    if (!this.data.templateId || this.data.commentsLoading || this.data.commentSubmitting) {
       return;
     }
-    this.setData({ commentsLoading: true });
+    this.setData({ commentsLoading: true, commentsLoadFailed: false, commentsAccessStatus: '' });
     try {
-      const response = await new Promise<any>((resolve, reject) => {
+      const apiPath = `/api/v1/miniprogram/templates/${this.data.templateId}/comments?page=1&page_size=20`;
+      const token = String(wx.getStorageSync('token') || '').trim();
+      const header = token
+        ? paramsToHeaders(generateRequestParams(token, {}, apiPath, getCachedDeviceFingerprint() || ''))
+        : {};
+      const response = await new Promise<WechatMiniprogram.RequestSuccessCallbackResult>((resolve, reject) => {
         wx.request({
-          url: `${API_BASE_URL}/api/v1/miniprogram/templates/${this.data.templateId}/comments?page=1&page_size=20`,
+          url: `${API_BASE_URL}${apiPath}`,
           method: 'GET',
-          success: (res) => {
-            if (res.statusCode === 200 && res.data) {
-              const data = res.data as any;
-              if (data.code === 0) {
-                resolve(data.data || {});
-                return;
-              }
-              reject(new Error(data.msg || '获取评论失败'));
-              return;
-            }
-            reject(new Error(`请求失败: ${res.statusCode}`));
-          },
+          header,
+          success: resolve,
           fail: reject,
         });
       });
-      const list = Array.isArray(response.list) ? response.list.map((item: any) => this.normalizeCommentItem(item)) : [];
+      const body = response.data as any;
+      if (response.statusCode === 401 || response.statusCode === 428) {
+        this.setData({
+          localComments: [],
+          commentsAccessStatus: response.statusCode === 401 ? 'login' : 'profile',
+        });
+        return;
+      }
+      if (response.statusCode !== 200 || body?.code !== 0) {
+        throw new Error(body?.msg || `获取评论失败: ${response.statusCode}`);
+      }
+      const result = body.data || {};
+      const list = Array.isArray(result.list) ? result.list.map((item: any) => this.normalizeCommentItem(item)) : [];
       this.setData({
         localComments: list,
-        commentCount: Number(response.total || list.length || this.data.commentCount || 0),
-        commentsLoading: false,
+        commentCount: Math.max(Number(result.total || 0), list.length),
       });
     } catch (error) {
       console.error('加载评论失败:', error);
+      this.setData({ commentsLoadFailed: true });
+    } finally {
       this.setData({ commentsLoading: false });
     }
   },
