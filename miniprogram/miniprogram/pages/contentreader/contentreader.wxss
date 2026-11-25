@@ -9,6 +9,7 @@ page {
   box-sizing: border-box;
   width: 100%;
   min-height: 100vh;
+  padding: 0 18px 112px;
   padding: 0 18px calc(env(safe-area-inset-bottom) + 112px);
   overflow-wrap: anywhere;
   background: #fff;
@@ -245,6 +246,7 @@ page {
   left: 0;
   right: 0;
   margin: 0;
+  padding: 12px 18px;
   padding: 12px 18px calc(12px + env(safe-area-inset-bottom));
   border-top: 1px solid #e8e0d8;
   background: rgba(255, 255, 255, 0.97);
@@ -734,6 +736,7 @@ button:not([size='mini']) { width: auto; min-width: 0; box-sizing: border-box; }
   bottom: 0;
   left: 0;
   display: flex;
+  padding: 10px 18px;
   padding: 10px 18px calc(10px + env(safe-area-inset-bottom));
   align-items: center;
   gap: 14px;

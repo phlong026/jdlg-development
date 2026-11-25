@@ -156,6 +156,86 @@ func TestArticleDocumentRejectsInvalidShapeAndLimits(t *testing.T) {
 	}
 }
 
+func TestArticleLongBodySurvivesTailEditPreviewAndPublication(t *testing.T) {
+	for _, presentation := range []string{"gallery", "video"} {
+		t.Run(presentation, func(t *testing.T) {
+			s, scope := fixture(t)
+			ctx := context.Background()
+			kind, mime := "image", "image/jpeg"
+			if presentation == "video" {
+				kind, mime = "video", "video/mp4"
+			}
+			asset := Asset{ID: "asset-long", Kind: kind, URL: "/api/v1/miniprogram/tracking/media/asset-long", Width: 1200, Height: 900, MIME: mime}
+			if err := s.AddMedia(ctx, scope, asset, "owner-a"); err != nil {
+				t.Fatal(err)
+			}
+			// Imported content can have many individually short paragraphs. The
+			// social editor sends the same text as one paragraph after editing.
+			paragraphs := make([]string, 10)
+			blocks := []ArticleBlock{{Kind: kind, MediaID: asset.ID}}
+			for i := range paragraphs {
+				paragraphs[i] = strings.Repeat("客餐厅、厨房和走廊保持同色系通铺。🙂", 150)
+				if len(paragraphs[i]) > 10000 {
+					t.Fatal("fixture must fit the previous per-paragraph import limit")
+				}
+				blocks = append(blocks, ArticleBlock{Kind: "paragraph", Text: paragraphs[i]})
+			}
+			encoded, _ := json.Marshal(ArticleDocument{Schema: 1, Presentation: presentation, Blocks: blocks})
+			if len(encoded) <= 65536 || len(encoded) > 100000 {
+				t.Fatal("fixture must exercise the old HTTP size boundary while fitting the import document limit")
+			}
+			draft := Draft{Title: "完整长正文", Body: string(encoded), BodyFormat: "article_v2", Rights: "own", Owner: "owner-a", MediaIDs: []string{asset.ID}}
+			original, err := s.SaveContent(ctx, scope, "", draft)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edited := strings.Join(paragraphs, "\n\n") + "\n\n最后一段已修改：没有门槛石，没有拼色。🙂"
+			encoded, _ = json.Marshal(ArticleDocument{Schema: 1, Presentation: presentation, Blocks: []ArticleBlock{{Kind: kind, MediaID: asset.ID}, {Kind: "paragraph", Text: edited}}})
+			draft.Body, draft.Revision = string(encoded), original.Revision
+			saved, err := s.SaveContent(ctx, scope, original.ID, draft)
+			if err != nil {
+				t.Fatalf("editing a valid long document must remain saveable: %v", err)
+			}
+			var document ArticleDocument
+			if err := json.Unmarshal([]byte(saved.Body), &document); err != nil || document.Blocks[1].Text != edited {
+				t.Fatalf("saved body changed or lost the final paragraph: %v", err)
+			}
+			preview, err := s.Preview(ctx, scope, saved.ID, saved.Revision)
+			if err != nil || preview["content"].(Content).Body != saved.Body {
+				t.Fatalf("preview must retain the saved body: %v", err)
+			}
+			if _, err := s.Publish(ctx, scope, saved.ID, saved.Revision, preview["preview_token"].(string), "publish-long-body"); err != nil {
+				t.Fatal(err)
+			}
+			published, err := s.ReadContent(ctx, saved.ID, 1)
+			if err != nil || published.Body != saved.Body {
+				t.Fatalf("published body differs from preview: %v", err)
+			}
+		})
+	}
+}
+
+func TestArticleLongParagraphKeepsExistingDocumentAndOtherBlockLimits(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	makeDraft := func(text string) Draft {
+		body, _ := json.Marshal(ArticleDocument{Schema: 1, Blocks: []ArticleBlock{{Kind: "paragraph", Text: text}}})
+		return Draft{Title: "长正文", Body: string(body), BodyFormat: "article_v2", Rights: "own", Owner: "owner-a"}
+	}
+	if _, err := s.SaveContent(ctx, scope, "", makeDraft(strings.Repeat("🙂", 60000))); err != nil {
+		t.Fatalf("the existing document limit counts Unicode characters, not UTF-8 bytes: %v", err)
+	}
+	if _, err := s.SaveContent(ctx, scope, "", makeDraft(strings.Repeat("长", 100000))); err == nil {
+		t.Fatal("document metadata plus the body must still fit the existing 100,000-character limit")
+	}
+	if _, err := normalizeArticleBlock(ArticleBlock{Kind: "paragraph", Text: strings.Repeat("长", 100001)}); err == nil {
+		t.Fatal("oversized paragraphs must not bypass normalization")
+	}
+	if _, err := normalizeArticleBlock(ArticleBlock{Kind: "quote", Text: strings.Repeat("a", 10001)}); err == nil {
+		t.Fatal("the quote limit must not change with the editable paragraph limit")
+	}
+}
+
 func TestArticleDocumentRequiresAuthorizedMediaAndPreservesRepeatedReferences(t *testing.T) {
 	s, scope := fixture(t)
 	ctx := context.Background()

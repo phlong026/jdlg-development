@@ -11,6 +11,10 @@
   - 只返回当前项目的有效邀请 ID、状态和到期时间，不再返回原始 token，供页面刷新后继续撤销。
 - `DELETE /api/v1/miniprogram/project-notes/projects/:id/member-invitations/:invitation`
   - 撤销后，原邀请不能再提交或批准申请。
+- `POST /api/v1/miniprogram/project-notes/projects/:id/member-invitations/revoke-all`
+  - 请求体为 `{}`。在一个事务中撤销当前项目的全部有效邀请，返回 `revoked_count`。
+- `GET /api/v1/miniprogram/project-notes/projects/:id/members`
+  - 按 `q` 搜索有效成员，支持 `limit` 和 `cursor`，响应含 `items` 和可选 `next_cursor`。
 - `GET /api/v1/miniprogram/project-notes/projects/:id/member-requests`
   - 返回申请人昵称、头像与审核状态。账号 ID 仅作为服务端绑定值，页面不常驻展示。
 - `POST /api/v1/miniprogram/project-notes/projects/:id/member-requests/:request/approve`

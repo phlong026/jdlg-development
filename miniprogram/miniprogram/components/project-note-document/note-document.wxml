@@ -1,9 +1,18 @@
+<template name="managed-note-asset">
+  <block wx:if="{{item.local_path}}">
+    <image wx:if="{{item.kind === 'image'}}" class="{{gallery ? 'note-gallery-image' : ''}}" src="{{item.local_path}}" mode="{{gallery ? 'aspectFit' : 'widthFix'}}" lazy-load data-id="{{item.media_id}}" data-src="{{item.local_path}}" data-context="{{mediaContext}}" bindtap="openImage" binderror="fixedVersionMediaError" />
+    <video wx:else src="{{item.local_path}}" controls autoplay="{{item.play_requested}}" object-fit="contain" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" data-src="{{item.local_path}}" data-context="{{mediaContext}}" bindloadedmetadata="onNoteVideoMetadata" binderror="fixedVersionMediaError" />
+  </block>
+  <button wx:else class="note-media-missing" data-id="{{item.media_id}}" data-context="{{mediaContext}}" bindtap="loadFixedVersionMedia" loading="{{item.preview_loading}}" disabled="{{item.preview_loading}}">{{item.preview_loading ? '正在加载…' : item.preview_error ? (item.kind === 'video' ? '视频加载失败，点击重试' : '图片加载失败，点击重试') : item.kind === 'video' ? '点击加载并播放视频' : '点击加载图片'}}</button>
+</template>
+
 <template name="note-gallery">
   <view class="note-gallery">
     <swiper class="note-gallery-swiper" style="height:{{gallery.frameHeight}}px" current="{{positions[gallery.key] || 0}}" data-key="{{gallery.key}}" bindchange="onNoteGalleryChange" circular="{{false}}" autoplay="{{false}}">
       <swiper-item wx:for="{{gallery.items}}" wx:for-item="galleryItem" wx:key="galleryItemKey">
         <view class="note-gallery-slide">
-          <image wx:if="{{galleryItem.local_path}}" class="note-gallery-image" src="{{galleryItem.local_path}}" mode="aspectFill" lazy-load data-id="{{galleryItem.media_id}}" bindtap="openImage" />
+          <template wx:if="{{managedMedia}}" is="managed-note-asset" data="{{item: galleryItem, gallery: true, mediaContext: mediaContext}}" />
+          <image wx:elif="{{galleryItem.local_path}}" class="note-gallery-image" src="{{galleryItem.local_path}}" mode="aspectFill" lazy-load data-id="{{galleryItem.media_id}}" bindtap="openImage" />
           <view wx:else class="note-gallery-missing">图片加载失败</view>
         </view>
       </swiper-item>
@@ -29,9 +38,10 @@
         <view wx:elif="{{item.kind === 'list'}}" class="{{item.className}}" style="{{item.style}}">
           <view wx:for="{{item.items}}" wx:for-item="listItem" wx:for-index="listIndex" wx:key="listIndex" class="note-list-item"><text class="note-list-marker">{{item.ordered ? (listIndex + 1) + '.' : '•'}}</text><text selectable="{{true}}">{{listItem}}</text></view>
         </view>
-        <template wx:elif="{{item.kind === 'gallery'}}" is="note-gallery" data="{{gallery: item, positions: galleryPositions}}" />
+        <template wx:elif="{{item.kind === 'gallery'}}" is="note-gallery" data="{{gallery: item, positions: galleryPositions, managedMedia: managedMedia, mediaContext: mediaContext}}" />
         <view wx:elif="{{item.kind === 'image' || item.kind === 'video'}}" class="note-media">
-          <block wx:if="{{item.local_path}}"><image wx:if="{{item.kind === 'image'}}" src="{{item.local_path}}" mode="widthFix" data-id="{{item.media_id}}" bindtap="openImage" /><video wx:elif="{{handleVideoErrors}}" id="note-video-{{item.key}}" src="{{item.local_path}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" data-src="{{item.local_path}}" bindloadedmetadata="onNoteVideoMetadata" binderror="onSharedNoteVideoError" /><video wx:else id="note-video-{{item.key}}" src="{{item.local_path}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" bindloadedmetadata="onNoteVideoMetadata" /></block>
+          <template wx:if="{{managedMedia}}" is="managed-note-asset" data="{{item: item, mediaContext: mediaContext}}" />
+          <block wx:elif="{{item.local_path}}"><image wx:if="{{item.kind === 'image'}}" src="{{item.local_path}}" mode="widthFix" data-id="{{item.media_id}}" bindtap="openImage" /><video wx:elif="{{handleVideoErrors}}" id="note-video-{{item.key}}" src="{{item.local_path}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" data-src="{{item.local_path}}" bindloadedmetadata="onNoteVideoMetadata" binderror="onSharedNoteVideoError" /><video wx:else id="note-video-{{item.key}}" src="{{item.local_path}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" bindloadedmetadata="onNoteVideoMetadata" /></block>
           <button wx:elif="{{handleVideoErrors && item.kind === 'video'}}" class="note-media-missing" bindtap="retryMediaDownloads">视频播放失败，重新加载</button>
           <view wx:else class="note-media-missing">素材加载失败，可重试</view>
           <text wx:if="{{item.caption}}" class="note-caption" selectable="{{true}}">{{item.caption}}</text>
@@ -42,9 +52,10 @@
     <text wx:else class="note-plain" selectable="{{true}}">{{body}}</text>
 
     <block wx:for="{{format === 'article_v2' ? media : (groups || media)}}" wx:key="key">
-      <template wx:if="{{format !== 'article_v2' && item.kind === 'gallery'}}" is="note-gallery" data="{{gallery: item, positions: galleryPositions}}" />
+      <template wx:if="{{format !== 'article_v2' && item.kind === 'gallery'}}" is="note-gallery" data="{{gallery: item, positions: galleryPositions, managedMedia: managedMedia, mediaContext: mediaContext}}" />
       <view wx:elif="{{format !== 'article_v2' && (item.kind === 'image' || item.kind === 'video')}}" class="note-media">
-        <block wx:if="{{item.local_path}}"><image wx:if="{{item.kind === 'image'}}" src="{{item.local_path}}" mode="widthFix" data-id="{{item.media_id}}" bindtap="openImage" /><video wx:elif="{{handleVideoErrors}}" id="note-video-{{item.key}}" src="{{item.local_path}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" data-src="{{item.local_path}}" bindloadedmetadata="onNoteVideoMetadata" binderror="onSharedNoteVideoError" /><video wx:else id="note-video-{{item.key}}" src="{{item.local_path}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" bindloadedmetadata="onNoteVideoMetadata" /></block>
+        <template wx:if="{{managedMedia}}" is="managed-note-asset" data="{{item: item, mediaContext: mediaContext}}" />
+        <block wx:elif="{{item.local_path}}"><image wx:if="{{item.kind === 'image'}}" src="{{item.local_path}}" mode="widthFix" data-id="{{item.media_id}}" bindtap="openImage" /><video wx:elif="{{handleVideoErrors}}" id="note-video-{{item.key}}" src="{{item.local_path}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" data-src="{{item.local_path}}" bindloadedmetadata="onNoteVideoMetadata" binderror="onSharedNoteVideoError" /><video wx:else id="note-video-{{item.key}}" src="{{item.local_path}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" bindloadedmetadata="onNoteVideoMetadata" /></block>
         <button wx:elif="{{handleVideoErrors && item.kind === 'video'}}" class="note-media-missing" bindtap="retryMediaDownloads">视频播放失败，重新加载</button>
         <view wx:else class="note-media-missing">素材加载失败，可重试</view>
       </view>

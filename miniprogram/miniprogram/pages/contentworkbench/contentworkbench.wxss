@@ -168,7 +168,7 @@ button::after {
 }
 
 .collection-heading {
-  margin-top: 16rpx;
+  margin: 16rpx 0;
   padding: 12rpx 16rpx;
   border-radius: 8rpx;
   background: #f2ebe1;
@@ -177,20 +177,29 @@ button::after {
   font-weight: 600;
 }
 
-.content-row {
+.content-waterfall {
   display: flex;
-  align-items: center;
-  gap: 20rpx;
-  padding: 24rpx 0;
-  border-bottom: 1rpx solid #eae5df;
+  align-items: flex-start;
+  gap: 12rpx;
+}
+
+.content-column {
+  flex: 1;
+  min-width: 0;
+}
+
+.content-card {
+  margin-bottom: 16rpx;
+  border-radius: 22rpx;
+  overflow: hidden;
+  background: #fff;
+  box-shadow: 0 6rpx 18rpx rgba(67, 47, 28, 0.06);
 }
 
 .content-cover {
-  width: 148rpx;
-  height: 148rpx;
+  width: 100%;
+  height: 320rpx;
   position: relative;
-  flex-shrink: 0;
-  border-radius: 10rpx;
   overflow: hidden;
   background: #f1ece4;
 }
@@ -229,8 +238,8 @@ button::after {
 }
 
 .content-info {
-  flex: 1;
   min-width: 0;
+  padding: 16rpx;
   display: flex;
   flex-direction: column;
   gap: 9rpx;
@@ -250,6 +259,35 @@ button::after {
   display: block;
   color: #968d83;
   font-size: 24rpx;
+}
+
+.content-card .content-title {
+  min-height: 78rpx;
+  font-size: 26rpx;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.content-card .content-meta {
+  font-size: 21rpx;
+  line-height: 1.5;
+}
+
+.content-card .content-row-actions {
+  justify-content: space-between;
+  gap: 8rpx;
+}
+
+.content-card .edit-link {
+  min-width: 52rpx;
+  min-height: 48rpx;
+}
+
+.refresh-note, .list-end {
+  color: #968d83;
+  font-size: 24rpx;
+  text-align: center;
+  padding: 24rpx 0;
 }
 
 .content-action {
@@ -603,3 +641,5 @@ button.create-row { width: 100%; min-height: 118rpx; justify-content: flex-start
 button.retry-button { flex: none; min-height: 72rpx; margin: 0; padding: 0 20rpx; }
 
 button.load-more, button.import-submit { width: 100%; }
+
+.import-hint { margin: 20rpx 0; color: #756b61; font-size: 25rpx; line-height: 1.6; overflow-wrap: anywhere; }

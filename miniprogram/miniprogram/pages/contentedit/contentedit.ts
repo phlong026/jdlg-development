@@ -188,6 +188,7 @@ Page({
     documentReadOnly: false, documentAsset: null, documentCandidates: [], deleted: false, serverReadOnly: false,
     settingsExpanded: false, mediaExpanded: false, moreExpanded: false, tagsText: '', pinned: false,
     aiInlineStreaming: false, aiInlineError: '', aiInlineNotice: '', aiInlineCanRestore: false, aiInlineConflict: false, aiSuggestion: null, aiWritingTarget: '',
+    keyboardHeight: 0,
   },
   onLoad(options) {
     this._unloaded = false;
@@ -207,6 +208,7 @@ Page({
   },
   onShow() {
     wx.hideShareMenu();
+    this.setData({ keyboardHeight: 0 });
     const token = String(wx.getStorageSync('token') || ''), actor = editorActor();
     const changed = token !== this._token || this._actor !== undefined && actor !== this._actor;
     if (changed) {
@@ -230,7 +232,7 @@ Page({
     if (token && !this._loaded) this.load(this._epoch);
     else if (token && this._loaded) void this.resumeMediaPreviews(this._epoch);
   },
-  onHide() { this.cancelGalleryDrag(); this.closeEditorVideo(); this.invalidateInlineSocialAI({ restore: true, clearOriginal: !!this._inlineAIActive, notice: '' }); this.pauseLayoutVideos(); },
+  onHide() { this.setData({ keyboardHeight: 0 }); this.cancelGalleryDrag(); this.closeEditorVideo(); this.invalidateInlineSocialAI({ restore: true, clearOriginal: !!this._inlineAIActive, notice: '' }); this.pauseLayoutVideos(); },
   onUnload() { this._unloaded = true; this.cancelGalleryDrag(); this.closeEditorVideo(); this.invalidateInlineSocialAI({ write: false, clearOriginal: true }); this._contentPublishActive = null; this._epoch = (this._epoch || 0) + 1; this.pauseLayoutVideos(); },
   current(epoch) { return epoch === this._epoch && this._token === String(wx.getStorageSync('token') || ''); },
   goLogin() { wx.navigateTo({ url: '/pages/login/login' }); },
@@ -327,6 +329,10 @@ Page({
     const blocks = text.trim() ? media.concat(textBlock(text)) : media;
     const next = blocks.length ? blocks : [textBlock('')];
     this.setData({ postText: text, blocks: next, ...blockViews(next, this.data.media), preview: null, notice: '有未保存修改' });
+  },
+  onEditorKeyboardHeight(event) {
+    const height = Number(event.detail && event.detail.height);
+    this.setData({ keyboardHeight: Number.isFinite(height) ? Math.max(0, height) : 0 });
   },
   selectBlock(event) { this.setData({ activeBlockIndex: Number(event.currentTarget.dataset.index) }); },
   startGalleryTouch() { this._galleryLongPressed = false; },
@@ -1459,6 +1465,8 @@ Page({
     if (this.data.presentation === 'video' && hasNewVideoFields && !this.data.context.video_editor_fields) { this.setData({ error: '当前版本暂不能保存视频文案，内容已保留，请联系管理员更新' }); return null; }
     const videoFields = this.data.presentation === 'video' && this.data.context.video_editor_fields ? { videoLayout: this.data.videoLayout, shareCopy: String(this.data.shareCopy || '').trim(), momentsCopy: String(this.data.momentsCopy || '').trim() } : null;
     const body = preserveLayoutBody(this.data.layoutBody, articleBody(blocks, this.data.presentation, supported, videoFields, incompleteVideo));
+    // Match the existing server document limit without truncating text in the input.
+    if (Array.from(body).length > 100000) { this.setData({ error: '正文超过可保存长度，请分成多篇内容后保存。当前文字已保留。' }); return null; }
     const tags = String(this.data.tagsText || '').split(/[\s,，]+/).map(t => t.trim()).filter(Boolean).slice(0, 10);
     return { blocks, draft: { title, body, body_format: 'article_v2', source_url: String(this.data.source_url || '').trim(), source_note: String(this.data.source_note || '').trim(), rights: this.data.rights, owner_id: this.data.owner_id, cover_media_id: this.data.cover_media_id, media_ids: this.data.layoutReadOnly ? this.data.layoutMediaIDs : mediaIDs(blocks), tags, pinned: this.data.pinned, expected_revision: this.data.revision } };
   },

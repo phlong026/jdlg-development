@@ -17,11 +17,11 @@ type XHSPageFetcher interface {
 	FetchXHSPage(context.Context, string) ([]byte, error)
 }
 
-// XHSResolver reads the public note page first. Only an explicitly identified
-// video note may consume one configured provider request.
+// XHSResolver uses the public note to verify its identity and dispatch to the provider.
 type XHSResolver struct {
 	Fetcher XHSPageFetcher
 	Video   func(ctx context.Context, shareURL, verifiedNoteID string) (Source, error)
+	Gallery func(ctx context.Context, shareURL, verifiedNoteID string, expectedImages int) (Source, error)
 }
 
 func (resolver XHSResolver) Resolve(ctx context.Context, raw string) (Source, error) {
@@ -40,13 +40,30 @@ func (resolver XHSResolver) Resolve(ctx context.Context, raw string) (Source, er
 		return Source{}, err
 	}
 	source, err := ParseXiaohongshuGallery(link.URL, page)
-	if resolveErrorCode(err) != "xhs_video_source" {
-		return source, err
+	if resolveErrorCode(err) == "xhs_video_source" {
+		if resolver.Video == nil {
+			return Source{}, fail("provider_not_configured")
+		}
+		return resolver.Video(ctx, link.URL, source.ID)
 	}
-	if resolver.Video == nil {
-		return Source{}, fail("provider_not_configured")
+	if err != nil {
+		return Source{}, err
 	}
-	return resolver.Video(ctx, link.URL, source.ID)
+	if resolver.Gallery == nil {
+		return Source{}, fail("xhs_gallery_incomplete")
+	}
+	gallery, err := resolver.Gallery(ctx, link.URL, source.ID, len(source.Media))
+	if err != nil {
+		switch resolveErrorCode(err) {
+		case "provider_not_configured", "provider_failed", "parse_failed":
+			return Source{}, fail("xhs_gallery_incomplete")
+		}
+		return Source{}, err
+	}
+	source.Media = gallery.Media
+	source.CoverURL = gallery.CoverURL
+	source.WatermarkExtraction = gallery.WatermarkExtraction
+	return source, nil
 }
 
 type xhsInitialState struct {

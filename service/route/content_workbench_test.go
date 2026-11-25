@@ -29,6 +29,7 @@ func TestWorkbenchUsesSignedMiniAuthentication(t *testing.T) {
 		{"GET", "/api/v1/miniprogram/workbench/contents/document-one/document-preview"},
 		{"GET", "/api/v1/miniprogram/workbench/contents/document-one/document-preview/pages/1"},
 		{"POST", "/api/v1/miniprogram/workbench/contents"},
+		{"POST", "/api/v1/miniprogram/workbench/reuse-content"},
 		{"PATCH", "/api/v1/miniprogram/workbench/contents/other"},
 		{"DELETE", "/api/v1/miniprogram/workbench/contents/other"},
 		{"POST", "/api/v1/miniprogram/workbench/media"},
@@ -41,6 +42,54 @@ func TestWorkbenchUsesSignedMiniAuthentication(t *testing.T) {
 		if w.Code != http.StatusUnauthorized {
 			t.Fatalf("%s %s: %d %s", target.method, target.path, w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestWorkbenchLongBodySaveKeepsStrictBoundedJSON(t *testing.T) {
+	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	router, _ := newWorkbenchHandlerFixture(t, &scope)
+	draft := tracking.Draft{Title: "长正文末段编辑", Body: strings.Repeat("完整正文🙂", 12000), BodyFormat: "plain", Rights: "own", Owner: "owner-a"}
+	created := workbenchRequest(t, router, http.MethodPost, "/workbench/contents", draft)
+	if created.Code != http.StatusOK {
+		t.Fatalf("large create: %d %s", created.Code, created.Body.String())
+	}
+	var response struct {
+		Data tracking.Content `json:"data"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Data.Body != draft.Body {
+		t.Fatal("created body was truncated")
+	}
+	draft.Body += "\n最后一段已完整修改。"
+	draft.Revision = response.Data.Revision
+	updated := workbenchRequest(t, router, http.MethodPatch, "/workbench/contents/"+response.Data.ID, draft)
+	if updated.Code != http.StatusOK {
+		t.Fatalf("large patch: %d %s", updated.Code, updated.Body.String())
+	}
+	if err := json.Unmarshal(updated.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Data.Body != draft.Body {
+		t.Fatal("updated body lost its tail")
+	}
+	for _, tc := range []struct {
+		name, body string
+		status     int
+	}{
+		{"oversized", `{"body":"` + strings.Repeat("x", 1<<20) + `"}`, http.StatusRequestEntityTooLarge},
+		{"unknown field", `{"unknown":true}`, http.StatusBadRequest},
+		{"extra object", `{} {}`, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/workbench/contents", strings.NewReader(tc.body)))
+			if recorder.Code != tc.status {
+				t.Fatalf("%d %s", recorder.Code, recorder.Body.String())
+			}
+		})
 	}
 }
 

@@ -31,7 +31,7 @@ function runtime(overrides = {}, wxOverrides = {}) {
     wx: { getStorageSync: key => storage.get(key), setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key), hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => { navigations.push(value.url); value.success?.(); }, showToast() {}, ...wxOverrides, showActionSheet(options) { actionSheet = options; }, getClipboardData: options => options.success({ data: 'https://mp.weixin.qq.com/s/original' }) },
     setTimeout, clearTimeout, console,
   });
-  const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(values)) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let object = this.data; for (const part of parts.slice(0, -1)) object = object[part]; object[parts.at(-1)] = value; } if (callback) callback(); } });
+  const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(JSON.parse(JSON.stringify(values)))) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let object = this.data; for (const part of parts.slice(0, -1)) object = object[part]; object[parts.at(-1)] = value; } if (callback) callback(); } });
   return { page, queries, navigations, actionSheet: () => actionSheet };
 }
 
@@ -140,13 +140,17 @@ test('expired collection pagination refreshes the current ordering from its firs
   assert.equal(page.data.error, '');
 });
 
-test('studio exposes sort in the search-row filter menu and shows square cropped thumbnails', () => {
+test('studio keeps sorting in the search-row filter menu and preserves waterfall cover ratios', () => {
   const template = fs.readFileSync(path.join(path.dirname(source), 'contentworkbench.wxml'), 'utf8');
+  const card = fs.readFileSync(path.join(path.dirname(source), 'content-card.wxml'), 'utf8');
   assert.match(template, /bindtap="toggleMoreFilters" aria-label="筛选与排序"[^>]*aria-expanded/);
   assert.match(template, /wx:if="\{\{moreFiltersOpen\}\}"[\s\S]*class="filter-menu"[\s\S]*class="filter-sort-options"[\s\S]*bindtap="selectSort"[^>]*aria-pressed/);
   assert.doesNotMatch(template, /class="sort-row"/);
+  assert.match(template, /^<import src="\.\/content-card\.wxml"\s*\/>/);
+  assert.match(template, /class="content-waterfall"[\s\S]*<template is="content-card" data="\{\{item: visibleItems\[cardIndex\], sort: sort[^}]*\}\}"/);
   assert.match(template, /wx:if="\{\{item.collection_heading\}\}"/);
-  assert.match(template, /src="\{\{item.cover_path\}\}" mode="aspectFill"/);
+  assert.match(card, /style="height: \{\{item.cover_height_rpx\}\}rpx;"/);
+  assert.match(card, /src="\{\{item.cover_path\}\}" mode="aspectFit"/);
 });
 
 test('confirmed workbench access loss clears all private state and invalidates pending requests', async () => {
@@ -244,10 +248,11 @@ test('pagination reuses a pending cover download and late covers cannot cross ac
   assert.equal(page.data.items[0].cover_path, '');
 });
 
-test('link import is an explicit view and paste reuses the existing submission form', () => {
+test('link import is an explicit view and paste reuses the existing submission form', async () => {
   const { page, navigations } = runtime();
   page.onLoad({ view: 'import' });
   assert.equal(page.data.view, 'import');
+  page.onShow(); await tick(); await tick();
   page.pasteImportLink();
   assert.equal(page.data.importURL, 'https://mp.weixin.qq.com/s/original');
   page.openImportView();
@@ -366,7 +371,8 @@ test('studio fidelity keeps four primary filters and moves article and project n
   assert.match(template, /class="category-tabs primary-categories"[\s\S]*data-key="all"[\s\S]*data-key="gallery"[\s\S]*data-key="video"[\s\S]*data-key="document"/);
   assert.match(template, /class="filter-menu"[\s\S]*class="secondary-categories"[\s\S]*data-key="article"[\s\S]*data-key="note"/);
   assert.doesNotMatch(template, /class="content-labels"|class="content-metrics"/);
-  assert.match(style, /\.content-cover\s*\{[^}]*width:\s*148rpx[^}]*height:\s*148rpx/);
+  assert.match(style, /\.content-waterfall\s*\{[^}]*display:\s*flex[^}]*align-items:\s*flex-start/);
+  assert.match(style, /\.content-cover\s*\{[^}]*width:\s*100%/);
   harness.page.toggleMoreFilters();
   assert.equal(harness.page.data.moreFiltersOpen, true);
   await harness.page.selectCategory({ currentTarget: { dataset: { key: 'note' } } });
@@ -432,7 +438,7 @@ test('published content keeps editing in its more menu while the row remains the
   assert.deepEqual(Array.from(harness.actionSheet().itemList), ['编辑内容', '删除内容']);
   harness.actionSheet().success({ tapIndex: 0 });
   assert.deepEqual(harness.navigations, ['/pages/contentedit/contentedit?id=published-a']);
-  const template = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/contentworkbench/contentworkbench.wxml'), 'utf8');
+  const template = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/contentworkbench/content-card.wxml'), 'utf8');
   assert.match(template, /catchtap="openContentMore"/);
   assert.doesNotMatch(template, />编辑<\/button>/);
 });

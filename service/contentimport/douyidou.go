@@ -44,7 +44,7 @@ func NewDouyidouResolver(config DouyidouConfig) *DouyidouResolver {
 }
 
 func (resolver *DouyidouResolver) Resolve(ctx context.Context, raw string) (Source, error) {
-	return resolver.resolve(ctx, raw, "")
+	return resolver.resolve(ctx, raw, "", 0)
 }
 
 func (resolver *DouyidouResolver) ResolveXHSVideo(ctx context.Context, raw, verifiedNoteID string) (Source, error) {
@@ -52,10 +52,21 @@ func (resolver *DouyidouResolver) ResolveXHSVideo(ctx context.Context, raw, veri
 	if verifiedNoteID == "" {
 		return Source{}, fail("invalid_native_id")
 	}
-	return resolver.resolve(ctx, raw, verifiedNoteID)
+	return resolver.resolve(ctx, raw, verifiedNoteID, 0)
 }
 
-func (resolver *DouyidouResolver) resolve(ctx context.Context, raw, verifiedNoteID string) (Source, error) {
+func (resolver *DouyidouResolver) ResolveXHSGallery(ctx context.Context, raw, verifiedNoteID string, expectedImages int) (Source, error) {
+	verifiedNoteID = validXiaohongshuID(verifiedNoteID)
+	if verifiedNoteID == "" {
+		return Source{}, fail("invalid_native_id")
+	}
+	if expectedImages < 1 || expectedImages > 50 {
+		return Source{}, fail("xhs_gallery_incomplete")
+	}
+	return resolver.resolve(ctx, raw, verifiedNoteID, expectedImages)
+}
+
+func (resolver *DouyidouResolver) resolve(ctx context.Context, raw, verifiedNoteID string, expectedImages int) (Source, error) {
 	if resolver.appID == "" || resolver.appSecret == "" {
 		return Source{}, fail("provider_not_configured")
 	}
@@ -108,6 +119,9 @@ func (resolver *DouyidouResolver) resolve(ctx context.Context, raw, verifiedNote
 			return Source{}, err
 		}
 		return Source{}, uncertainResult()
+	}
+	if expectedImages > 0 {
+		return douyidouXHSGallerySource(payload, verifiedNoteID, expectedImages)
 	}
 	source, err := douyidouSource(link, payload, verifiedNoteID)
 	if err != nil {
@@ -202,22 +216,10 @@ func douyidouSource(link ParsedLink, payload douyidouPayload, verifiedNoteID str
 	var sourceID string
 	switch link.Platform {
 	case Xiaohongshu:
-		sourceID = validXiaohongshuID(firstRawString(payload.NoteID, payload.ItemID, payload.ID))
-		if verifiedNoteID != "" {
-			for _, field := range []json.RawMessage{payload.NoteID, payload.ItemID, payload.ID} {
-				reported := strings.TrimSpace(string(field))
-				if reported == "" || reported == "null" || reported == `""` {
-					continue
-				}
-				reportedID := validXiaohongshuID(rawString(field))
-				if reportedID == "" {
-					return Source{}, fail("invalid_native_id")
-				}
-				if reportedID != verifiedNoteID {
-					return Source{}, fail("provider_identity_mismatch")
-				}
-			}
-			sourceID = verifiedNoteID
+		var err error
+		sourceID, err = douyidouXHSID(payload, verifiedNoteID)
+		if err != nil {
+			return Source{}, err
 		}
 	case Kuaishou:
 		// 官方契约仅保证 platform=1（抖音）的 id 字段语义；快手 ID 放宽为
@@ -262,6 +264,51 @@ func douyidouSource(link ParsedLink, payload douyidouPayload, verifiedNoteID str
 		Author:              truncateRunes(douyidouAuthor(payload.Author), 120),
 		Media:               media,
 		CoverURL:            validRemoteURL(payload.Cover),
+		WatermarkExtraction: true,
+	}, nil
+}
+
+func douyidouXHSID(payload douyidouPayload, verifiedNoteID string) (string, error) {
+	if verifiedNoteID == "" {
+		return validXiaohongshuID(firstRawString(payload.NoteID, payload.ItemID, payload.ID)), nil
+	}
+	for _, field := range []json.RawMessage{payload.NoteID, payload.ItemID, payload.ID} {
+		reported := strings.TrimSpace(string(field))
+		if reported == "" || reported == "null" || reported == `""` {
+			continue
+		}
+		reportedID := validXiaohongshuID(rawString(field))
+		if reportedID == "" {
+			return "", fail("invalid_native_id")
+		}
+		if reportedID != verifiedNoteID {
+			return "", fail("provider_identity_mismatch")
+		}
+	}
+	return verifiedNoteID, nil
+}
+
+func douyidouXHSGallerySource(payload douyidouPayload, verifiedNoteID string, expectedImages int) (Source, error) {
+	noteID, err := douyidouXHSID(payload, verifiedNoteID)
+	if err != nil {
+		return Source{}, err
+	}
+	var images []string
+	if strings.EqualFold(strings.TrimSpace(payload.Type), "video") || firstRemoteURL(payload.Video) != "" ||
+		json.Unmarshal(payload.Images, &images) != nil || len(images) != expectedImages {
+		return Source{}, fail("xhs_gallery_incomplete")
+	}
+	media := make([]RemoteMedia, 0, len(images))
+	for index, raw := range images {
+		imageURL := validXHSImageURL(raw)
+		if imageURL == "" {
+			return Source{}, fail("xhs_gallery_incomplete")
+		}
+		// Keep every array position and use a different identity from the web display images.
+		media = append(media, RemoteMedia{ID: fmt.Sprintf("%s:image:%d", noteID, index), Kind: "image", URL: imageURL})
+	}
+	return Source{
+		Platform: Xiaohongshu, ID: noteID, Media: media, CoverURL: media[0].URL,
 		WatermarkExtraction: true,
 	}, nil
 }

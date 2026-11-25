@@ -2,7 +2,6 @@ package tracking
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +34,7 @@ const (
 )
 
 type ProjectNoteProjectInput struct {
+	OperationID  string  `json:"operation_id,omitempty"`
 	Name         string  `json:"name"`
 	Owner        string  `json:"owner_id"`
 	CRMID        string  `json:"crm_id,omitempty"`
@@ -91,6 +91,7 @@ type ProjectNotePreviewMedia struct {
 type ProjectNoteProjectPage struct {
 	Items      []ProjectNoteProject `json:"items"`
 	NextCursor string               `json:"next_cursor,omitempty"`
+	TotalCount int64                `json:"total_count"`
 }
 
 type ProjectNoteVersionSummary struct {
@@ -122,6 +123,12 @@ type ProjectNoteProjectDetail struct {
 	Resolutions   []ProjectNoteFeedbackResolution `json:"resolutions"`
 	Confirmations []ProjectNoteConfirmation       `json:"confirmations"`
 	Truncated     ProjectNoteDetailTruncated      `json:"truncated"`
+	// These totals cover the entire authorized project, independently of the
+	// bounded detail arrays. Deliveries exclude revoked records but include
+	// expired historical deliveries; they are not a count of accessible links.
+	PackageDeliveryCount    int64 `json:"package_delivery_count"`
+	UnresolvedFeedbackCount int64 `json:"unresolved_feedback_count"`
+	ActiveMemberCount       int64 `json:"active_member_count"`
 }
 
 type ProjectNoteMember struct {
@@ -138,11 +145,14 @@ type ProjectNoteMember struct {
 }
 
 type ProjectNoteDraft struct {
-	Title      string   `json:"title"`
-	Body       string   `json:"body"`
-	BodyFormat string   `json:"body_format"`
-	CoverID    string   `json:"cover_media_id,omitempty"`
-	MediaIDs   []string `json:"media_ids,omitempty"`
+	// OperationID identifies one create attempt and its retries. Updates keep
+	// using expected_revision and do not treat this field as an update receipt.
+	OperationID string   `json:"operation_id,omitempty"`
+	Title       string   `json:"title"`
+	Body        string   `json:"body"`
+	BodyFormat  string   `json:"body_format"`
+	CoverID     string   `json:"cover_media_id,omitempty"`
+	MediaIDs    []string `json:"media_ids,omitempty"`
 }
 
 type ProjectNote struct {
@@ -439,10 +449,6 @@ func projectNoteValidArea(area float64) bool {
 	return !math.IsNaN(area) && !math.IsInf(area, 0) && area >= 0 && area <= 10000000
 }
 
-func projectNoteValidMetadata(name, location, style string, area float64, floors int) bool {
-	return name != "" && len(name) <= 100 && len(location) <= 200 && len(style) <= 100 && projectNoteValidArea(area) && floors >= 0 && floors <= 1000
-}
-
 func projectNoteEditableStatus(status string) bool {
 	return status == ProjectNoteProjectStatusInitial || status == ProjectNoteProjectStatusRevising
 }
@@ -487,8 +493,14 @@ func (s *Service) ProjectNoteCreateProject(ctx context.Context, scope Scope, inp
 	if err := s.authorized(scope); err != nil {
 		return out, err
 	}
-	if !scope.Manage || !scope.Allows(input.Owner) || len(input.CRMID) > 128 || !projectNoteValidMetadata(input.Name, input.Location, input.Style, input.BuildingArea, input.Floors) {
+	if !scope.Manage || !scope.Allows(input.Owner) || len(input.CRMID) > 128 {
 		return out, fail(400, "私人项目名称或归属无效")
+	}
+	if err := projectNoteValidateMetadata(input.Name, input.Location, input.Style, input.BuildingArea, input.Floors); err != nil {
+		return out, err
+	}
+	if input.OperationID != "" && !validID(input.OperationID) {
+		return out, fail(400, "创建操作标识无效")
 	}
 	now := s.Now().UTC()
 	out = ProjectNoteProject{
@@ -498,8 +510,36 @@ func (s *Service) ProjectNoteCreateProject(ctx context.Context, scope Scope, inp
 	}
 	out.Stage, out.NextAction = projectNoteStage(out)
 	err := s.transaction(ctx, func(r Repository) error {
+		requestID := projectNoteCreationID(scope.Actor, input.Owner, input.OperationID)
+		fingerprint := hash(string(marshal(input)))
+		if requestID != "" {
+			receipt, err := decode[projectNoteProjectCreation](r, projectNoteProjectCreationKind, requestID)
+			if err == nil {
+				if receipt.Fingerprint != fingerprint {
+					return fail(409, "创建操作已用于其他项目资料")
+				}
+				current, err := s.projectNoteManaged(r, scope, receipt.Project.ID)
+				if err != nil {
+					return err
+				}
+				if current.Owner != input.Owner || receipt.Project.DesignerID != scope.Actor {
+					return ErrUnavailable
+				}
+				out = receipt.Project
+				return nil
+			} else if !errors.Is(err, ErrNotFound) {
+				return err
+			}
+		}
 		row := projectNoteRecord(projectNoteProjectKind, out.ID, out.Owner, now, out, projectNoteActorKey(scope.Actor), "", out.ID, "")
-		return r.Insert(row)
+		if err := r.Insert(row); err != nil {
+			return err
+		}
+		if requestID == "" {
+			return nil
+		}
+		return r.Insert(projectNoteRecord(projectNoteProjectCreationKind, requestID, out.Owner, now,
+			projectNoteProjectCreation{Fingerprint: fingerprint, Project: out}, projectNoteActorKey(scope.Actor), out.ID, out.ID, ""))
 	})
 	return out, err
 }
@@ -539,8 +579,8 @@ func (s *Service) ProjectNoteUpdateProject(ctx context.Context, scope Scope, pro
 			}
 			project.Status = target
 		}
-		if !projectNoteValidMetadata(project.Name, project.Location, project.Style, project.BuildingArea, project.Floors) {
-			return fail(400, "项目结构资料无效")
+		if err = projectNoteValidateMetadata(project.Name, project.Location, project.Style, project.BuildingArea, project.Floors); err != nil {
+			return err
 		}
 		project.Revision++
 		project.UpdatedAt = s.Now().UTC()
@@ -551,53 +591,7 @@ func (s *Service) ProjectNoteUpdateProject(ctx context.Context, scope Scope, pro
 }
 
 func (s *Service) ProjectNoteListProjects(ctx context.Context, scope Scope, limit int, cursor string, statusFilter string) (ProjectNoteProjectPage, error) {
-	out := ProjectNoteProjectPage{Items: []ProjectNoteProject{}}
-	if err := s.authorized(scope); err != nil {
-		return out, err
-	}
-	if !scope.Manage {
-		return out, fail(403, "无私人项目管理权限")
-	}
-	if limit <= 0 {
-		limit = 30
-	}
-	if limit > 100 {
-		limit = 100
-	}
-	query := RecordQuery{Owners: scope.Owners, VisitorKeys: []string{projectNoteActorKey(scope.Actor)}, ExactVisitors: true, Descending: true, Limit: limit + 1}
-	if cursor != "" {
-		decoded, err := base64.RawURLEncoding.DecodeString(cursor)
-		var c projectNoteCursor
-		if err != nil || json.Unmarshal(decoded, &c) != nil || c.ID == "" || c.At.IsZero() {
-			return out, fail(400, "分页游标无效")
-		}
-		query.BeforeAt, query.BeforeID = c.At, c.ID
-	}
-	err := s.readQueryTransaction(ctx, func(r Repository) error {
-		rows, err := pageRecords(r, projectNoteProjectKind, query)
-		if err != nil {
-			return err
-		}
-		if len(rows) > limit {
-			last := rows[limit-1]
-			encoded, _ := json.Marshal(projectNoteCursor{At: last.At, ID: last.ID})
-			out.NextCursor = base64.RawURLEncoding.EncodeToString(encoded)
-			rows = rows[:limit]
-		}
-		for _, row := range rows {
-			var project ProjectNoteProject
-			if json.Unmarshal(row.Payload, &project) != nil || project.DesignerID != scope.Actor {
-				return ErrUnavailable
-			}
-			normalized := projectNoteNormalizeProject(project)
-			if statusFilter != "" && normalized.Status != statusFilter {
-				continue
-			}
-			out.Items = append(out.Items, normalized)
-		}
-		return projectNoteAttachPreviewMedia(r, scope, out.Items)
-	})
-	return out, err
+	return s.ProjectNoteListProjectsQuery(ctx, scope, ProjectNoteProjectQuery{Limit: limit, Cursor: cursor, Status: statusFilter})
 }
 
 func projectNoteVersionPreviewMedia(version ProjectNoteVersion) *ProjectNotePreviewMedia {
@@ -706,6 +700,11 @@ func (s *Service) ProjectNoteGetProjectDetail(ctx context.Context, scope Scope, 
 			return err
 		}
 		out.Project = project
+		counts, err := projectNoteCountsFor(r, project.Owner, project.ID)
+		if err != nil {
+			return err
+		}
+		out.PackageDeliveryCount, out.UnresolvedFeedbackCount, out.ActiveMemberCount = counts.Deliveries, counts.Feedbacks, counts.Members
 		if rows, truncated, err := projectNoteDetailRows(r, projectNoteMemberKind, projectID); err != nil {
 			return err
 		} else {
@@ -922,6 +921,9 @@ func (s *Service) projectNoteValidateDraft(scope Scope, owner string, draft Proj
 
 func (s *Service) ProjectNoteCreateNote(ctx context.Context, scope Scope, projectID string, draft ProjectNoteDraft) (ProjectNote, error) {
 	var out ProjectNote
+	if draft.OperationID != "" && !validID(draft.OperationID) {
+		return out, fail(400, "创建操作标识无效")
+	}
 	err := s.transaction(ctx, func(r Repository) error {
 		project, err := s.projectNoteManaged(r, scope, projectID)
 		if err != nil {
@@ -931,12 +933,46 @@ func (s *Service) ProjectNoteCreateNote(ctx context.Context, scope Scope, projec
 		if err != nil {
 			return err
 		}
+		requestID := projectNoteCreationID(scope.Actor, project.ID, draft.OperationID)
+		fingerprint := hash(string(marshal(draft)))
+		if requestID != "" {
+			receipt, err := decode[projectNoteCreation](r, projectNoteCreationKind, requestID)
+			if err == nil {
+				if receipt.Fingerprint != fingerprint {
+					return fail(409, "创建操作已用于其他笔记内容")
+				}
+				if receipt.Note.ProjectID != project.ID {
+					return ErrUnavailable
+				}
+				current, err := projectNoteRequired[ProjectNote](r, projectNoteKind, receipt.Note.ID, "项目笔记不存在")
+				if err != nil {
+					return err
+				}
+				if current.ProjectID != project.ID {
+					return ErrUnavailable
+				}
+				if err = projectNoteRequireActive(r, current.ID); err != nil {
+					return err
+				}
+				out = receipt.Note
+				return nil
+			} else if !errors.Is(err, ErrNotFound) {
+				return err
+			}
+		}
 		if _, _, err = projectNoteSnapshotAssets(r, project.ID, project.Owner, draft); err != nil {
 			return err
 		}
 		now := s.Now().UTC()
 		out = ProjectNote{ID: opaque(), ProjectID: projectID, Revision: 1, Title: draft.Title, Body: draft.Body, BodyFormat: draft.BodyFormat, CoverID: draft.CoverID, MediaIDs: draft.MediaIDs, CreatedAt: now, UpdatedAt: now}
-		return r.Insert(projectNoteRecord(projectNoteKind, out.ID, project.Owner, now, out, projectNoteActorKey(project.DesignerID), projectID, projectID, ""))
+		if err := r.Insert(projectNoteRecord(projectNoteKind, out.ID, project.Owner, now, out, projectNoteActorKey(project.DesignerID), projectID, projectID, "")); err != nil {
+			return err
+		}
+		if requestID == "" {
+			return nil
+		}
+		return r.Insert(projectNoteRecord(projectNoteCreationKind, requestID, project.Owner, now,
+			projectNoteCreation{Fingerprint: fingerprint, Note: out}, projectNoteActorKey(scope.Actor), project.ID, project.ID, ""))
 	})
 	return out, err
 }

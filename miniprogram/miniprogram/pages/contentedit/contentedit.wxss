@@ -10,6 +10,7 @@ page {
 }
 
 .page-body {
+  padding: 24rpx 28rpx 190rpx;
   padding: 24rpx 28rpx calc(190rpx + env(safe-area-inset-bottom));
 }
 
@@ -425,6 +426,7 @@ input, textarea, .picker {
   flex-wrap: wrap;
   gap: 16rpx;
   margin: 0;
+  padding: 20rpx 28rpx;
   padding: 20rpx 28rpx calc(20rpx + env(safe-area-inset-bottom));
   border-top: 1rpx solid #e8e0d8;
   background: rgba(255, 255, 255, 0.96);
@@ -708,7 +710,7 @@ button.gallery-add-tile {
 .intro-field { margin-top: 8rpx; padding-top: 8rpx; border-top: 1rpx solid #f0ebe5; }
 .gallery-copy-group .intro-field,
 .video-copy-group .intro-field { border-top: 0; }
-textarea.compact-intro { box-sizing: border-box; width: 100%; min-height: 72rpx; height: 72rpx; margin-top: 4rpx; padding: 8rpx 0; border: 0; background: transparent; line-height: 1.55; }
+textarea.compact-intro { box-sizing: border-box; width: 100%; min-height: 72rpx; margin-top: 4rpx; padding: 8rpx 0; border: 0; background: transparent; line-height: 1.75; }
 .video-cover-row { display: flex; align-items: center; justify-content: space-between; padding: 18rpx 22rpx; color: #6d6258; font-size: 24rpx; }
 .video-cover-row image { width: 104rpx; height: 78rpx; border-radius: 10rpx; }
 .video-field-head { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; }

@@ -14,11 +14,27 @@ import (
 const (
 	projectCollectionKind        = "project_collection"
 	projectCollectionVersionKind = "project_collection_version"
+	// A collection stores fixed references, not copies of each source body.
+	MaxProjectCollectionItems = 500
 )
 
 type ProjectCollectionItemInput struct {
 	ContentID      string `json:"content_id"`
 	ContentVersion int    `json:"content_version"`
+}
+
+// ProjectCollectionSourcesError identifies only the requested references that
+// are no longer available. It never includes metadata from inaccessible sources.
+type ProjectCollectionSourcesError struct {
+	UnavailableItems []ProjectCollectionItemInput
+}
+
+func (e *ProjectCollectionSourcesError) Error() string {
+	return fmt.Sprintf("合集中有 %d 个作品已不可访问，请移除失效作品后重试", len(e.UnavailableItems))
+}
+
+func (e *ProjectCollectionSourcesError) Unwrap() error {
+	return fail(404, e.Error())
 }
 
 type ProjectCollectionDraft struct {
@@ -69,6 +85,7 @@ type ProjectCollection struct {
 type ProjectCollectionPage struct {
 	Items      []ProjectCollection `json:"items"`
 	NextCursor string              `json:"next_cursor,omitempty"`
+	MaxItems   int                 `json:"max_items"`
 }
 
 type ProjectCollectionPreview struct {
@@ -153,8 +170,8 @@ func (s *Service) projectCollectionAccess(scope Scope) error {
 }
 
 func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string, input []ProjectCollectionItemInput) ([]ProjectCollectionItem, error) {
-	if len(input) == 0 || len(input) > 50 {
-		return nil, fail(400, "合集作品数量无效")
+	if len(input) > MaxProjectCollectionItems {
+		return nil, fail(400, fmt.Sprintf("每个合集最多 %d 个作品，请移除部分作品后重试", MaxProjectCollectionItems))
 	}
 	targets := make([]NativeReferenceTarget, 0, len(input))
 	var documentIDs []string
@@ -174,7 +191,7 @@ func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string
 			documentIDs = append(documentIDs, item.ContentID)
 		}
 	}
-	resolved, owners, err := s.nativeReferenceSources(r, ownerScope(scope, owner), targets)
+	resolved, owners, err := s.projectCollectionSources(r, ownerScope(scope, owner), targets)
 	if err != nil {
 		return nil, err
 	}
@@ -183,11 +200,13 @@ func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string
 		return nil, err
 	}
 	items := make([]ProjectCollectionItem, 0, len(input))
+	unavailable := make([]ProjectCollectionItemInput, 0)
 	for _, target := range input {
 		if target.ContentVersion == 0 {
 			item, ok := documents[target.ContentID]
 			if !ok {
-				return nil, fail(404, "文档不可访问，请移除后重试")
+				unavailable = append(unavailable, target)
+				continue
 			}
 			items = append(items, item)
 			continue
@@ -195,13 +214,17 @@ func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string
 		key := contentKey(target.ContentID, target.ContentVersion)
 		item, ok := resolved[key]
 		if !ok || owners[key] != owner {
-			return nil, fail(404, "已发布来源不可访问")
+			unavailable = append(unavailable, ProjectCollectionItemInput{ContentID: target.ContentID, ContentVersion: target.ContentVersion})
+			continue
 		}
 		items = append(items, ProjectCollectionItem{
 			Type: item.Type, Presentation: item.Presentation,
 			RouteKey: item.RouteKey, ContentID: item.ContentID, ContentVersion: item.ContentVersion,
 			Title: item.Title, Cover: item.Cover, PublishedAt: item.PublishedAt, Available: true,
 		})
+	}
+	if len(unavailable) > 0 {
+		return nil, &ProjectCollectionSourcesError{UnavailableItems: unavailable}
 	}
 	return items, nil
 }
@@ -253,6 +276,62 @@ func (s *Service) projectCollectionForPublication(r Repository, scope Scope, col
 	}
 	collection.Items, collection.CoverItemIndex = items, preferred
 	collection.Cover = projectCollectionSavedCover(items, preferred, collection.Cover)
+	return collection, nil
+}
+
+// Resolve the complete manifest in the same transaction without reading source
+// bodies. Authorization, revocation and immutable-version checks stay unchanged.
+func (s *Service) projectCollectionSources(r Repository, scope Scope, targets []NativeReferenceTarget) (map[string]NativeReferenceTarget, map[string]string, error) {
+	return s.nativeReferenceSourcesWithMetadata(r, scope, targets, true)
+}
+
+// Private editing reads keep the actor-owned snapshot labels so stale entries
+// can be removed deliberately. Reads must not rewrite the saved draft or any
+// published manifest, nor expose this metadata through the public reader.
+func (s *Service) projectCollectionAvailability(r Repository, scope Scope, collection ProjectCollection) (ProjectCollection, error) {
+	targets := make([]NativeReferenceTarget, 0, len(collection.Items))
+	var documentIDs []string
+	for _, item := range collection.Items {
+		if item.ContentVersion == 0 {
+			documentIDs = append(documentIDs, item.ContentID)
+		} else {
+			targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
+		}
+	}
+	documents, err := projectCollectionDocuments(r, collection.Owner, documentIDs)
+	if err != nil {
+		return ProjectCollection{}, err
+	}
+	resolved, owners, err := s.projectCollectionSources(r, ownerScope(scope, collection.Owner), targets)
+	if err != nil {
+		return ProjectCollection{}, err
+	}
+	items := make([]ProjectCollectionItem, len(collection.Items))
+	for index, item := range collection.Items {
+		if item.ContentVersion == 0 {
+			document, ok := documents[item.ContentID]
+			if !ok {
+				document = ProjectCollectionItem{ContentID: item.ContentID, Type: "document", Title: "文档已不可用"}
+			}
+			items[index] = document
+			continue
+		}
+		key := contentKey(item.ContentID, item.ContentVersion)
+		source, ok := resolved[key]
+		item.Available = ok && owners[key] == collection.Owner
+		if item.Available {
+			item = ProjectCollectionItem{
+				Type: source.Type, Presentation: source.Presentation,
+				RouteKey: source.RouteKey, ContentID: source.ContentID, ContentVersion: source.ContentVersion,
+				Title: source.Title, Cover: source.Cover, PublishedAt: source.PublishedAt, Available: true,
+			}
+		} else {
+			item.Cover = nil
+		}
+		items[index] = item
+	}
+	collection.Cover = projectCollectionSavedCover(items, collection.CoverItemIndex, collection.Cover)
+	collection.Items = items
 	return collection, nil
 }
 
@@ -418,32 +497,14 @@ func (s *Service) ProjectCollection(ctx context.Context, scope Scope, id string)
 		if err != nil {
 			return err
 		}
-		var documentIDs []string
-		for _, item := range out.Items {
-			if item.Type == "document" && item.ContentVersion == 0 {
-				documentIDs = append(documentIDs, item.ContentID)
-			}
-		}
-		documents, err := projectCollectionDocuments(r, out.Owner, documentIDs)
-		if err != nil {
-			return err
-		}
-		for i, item := range out.Items {
-			if item.Type == "document" && item.ContentVersion == 0 {
-				doc, ok := documents[item.ContentID]
-				if !ok {
-					doc = ProjectCollectionItem{ContentID: item.ContentID, Type: "document", Title: "文档已不可用"}
-				}
-				out.Items[i] = doc
-			}
-		}
-		return nil
+		out, err = s.projectCollectionAvailability(r, scope, out)
+		return err
 	})
 	return out, err
 }
 
 func (s *Service) ProjectCollections(ctx context.Context, scope Scope, cursor string, limit int) (ProjectCollectionPage, error) {
-	out := ProjectCollectionPage{Items: []ProjectCollection{}}
+	out := ProjectCollectionPage{Items: []ProjectCollection{}, MaxItems: MaxProjectCollectionItems}
 	if err := s.projectCollectionAccess(scope); err != nil {
 		return out, err
 	}
@@ -490,6 +551,9 @@ func (s *Service) PreviewProjectCollection(ctx context.Context, scope Scope, id 
 		}
 		if collection.Status == "revoked" || collection.Revision != revision {
 			return fail(409, "合集已更新或不可发布")
+		}
+		if len(collection.Items) == 0 {
+			return fail(400, "请添加至少一个作品后预览发布")
 		}
 		collection, err = s.projectCollectionForPublication(r, scope, collection)
 		if err != nil {
@@ -550,6 +614,9 @@ func (s *Service) PublishProjectCollection(ctx context.Context, scope Scope, id 
 		}
 		if collection.Status == "revoked" || collection.Revision != revision {
 			return fail(409, "合集草稿已更新")
+		}
+		if len(collection.Items) == 0 {
+			return fail(400, "请添加至少一个作品后发布")
 		}
 		preview, err := decode[struct {
 			CollectionID string    `json:"collection_id"`
@@ -620,7 +687,7 @@ func (s *Service) ReadPublishedProjectCollection(ctx context.Context, id string,
 			targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
 		}
 		publicScope := Scope{Owners: []string{out.Owner}}
-		available, _, err := s.nativeReferenceSources(r, publicScope, targets)
+		available, _, err := s.projectCollectionSources(r, publicScope, targets)
 		if err != nil {
 			return err
 		}

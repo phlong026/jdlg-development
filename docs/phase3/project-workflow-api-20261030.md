@@ -47,6 +47,12 @@
 - 历史版本反馈、历史版本确认继续作为不可变协作事实保存，但不会覆盖当前项目状态。
 - 只有 `version_id == current_version_id` 且对应笔记尚无更新修订时，该版本反馈或确认才可驱动项目状态。老项目尚无指针时仅有界读取该项目最近一个冻结版本（`limit=1`）作为兼容判断，不扫描全部历史。
 
+## 我的项目分页与创建重试
+
+- `GET /api/v1/miniprogram/project-notes/projects` 支持 `q`（匹配项目名称、地点、风格）、`status`、`limit` 和 `cursor`。默认 30 条，最多 100 条。响应中的 `total_count` 为当前筛选条件下的总数。更新筛选条件或遇到旧版游标 400 时，从第一页重新请求。
+- 创建项目和项目笔记时可传 `operation_id`。同一操作重试时复用该标识。用同一标识提交不同参数返回 409。
+- `GET /api/v1/miniprogram/project-notes/projects/:id/versions/:version/shares` 按固定版本分页返回分享记录。支持 `limit` 和 `cursor`。
+
 ## 不可变版本中的项目快照
 
 `POST /notes/:id/versions` 冻结版本时，版本对象新增 `project_snapshot`：

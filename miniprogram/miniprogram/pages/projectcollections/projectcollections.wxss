@@ -45,3 +45,10 @@ button.primary, button.secondary { display: flex; align-items: center; justify-c
 
 .editor-actions button:not([size="mini"]), .preview-actions button:not([size="mini"]) { width: 0; min-width: 0; flex: 1; }
 button.load-more { width: 100%; }
+
+.unavailable-notice { margin: 0 0 22rpx; padding: 24rpx; background: #f7e7e1; border: 1rpx solid #ead0c6; border-radius: 14rpx; color: #8a3e34; font-size: 25rpx; line-height: 1.6; }
+.unavailable-notice > text { display: block; }
+.unavailable-title { font-size: 28rpx; font-weight: 600; margin-bottom: 8rpx; }
+.unavailable-notice button { margin: 18rpx 0 0; min-height: 68rpx; color: #8a3e34; background: #fff8f4; }
+.unavailable-label { display: block; margin-top: 10rpx; color: #98564b; font-size: 24rpx; line-height: 1.5; }
+.unavailable-row .work-cover { opacity: .55; }
