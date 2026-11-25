@@ -374,6 +374,7 @@ Worker 使用数据库事务领取 queued/retry_waiting 任务，领取后设置
 | idempotency_key | VARCHAR(64) | 客户端请求幂等键 |
 | attempt_count | INT | 执行次数 |
 | lease_owner/lease_until | VARCHAR/DATETIME | Worker 租约 |
+| heartbeat_at/next_retry_at | DATETIME | 心跳和下次重试时间 |
 | cancel_requested | TINYINT | 取消标志 |
 | input_tokens/output_tokens | BIGINT | 汇总用量 |
 | estimated_cost_microusd | BIGINT | 模型成本估算，微美元 |
@@ -463,7 +464,7 @@ tool_call_id 必须唯一，作为一次模型工具调用的幂等标识。工�
 - input_price_per_million、output_price_per_million
 - currency、created_at、updated_at
 
-前端只拿到 model_code、display_name 和能力信息，不返回 API Key、真实 Endpoint 或供应商密钥。
+前端只拿到 model_code、display_name 和能力信息，不返回 API Key、真实 Endpoint 或供应商密钥。api_config_id 指向 ai_api_config 的供应商连接配置；现有 GetByTaskType 只选择单个 active 配置，Agent 必须增加按配置 ID 或 task_type + provider_code 的明确查询方法，不能误用单 active provider 语义。现有 ai_api_config 的 api_key 字段需要在 A03 专项评审中确认加密存储、访问审计和轮换方案；任何情况下都不得返回前端或写入普通日志。
 
 #### agent_model_usage
 
@@ -815,7 +816,7 @@ Run 汇总成本 = 当前 Run 所有模型调用成本之和。生图供应商�
 | A00 | 架构设计文档 | 本文、状态机、接口契约、验收标准 | 已完成设计 |
 | A01 | Agent 数据模型 | 9 张 Agent 表、模型层、索引、迁移测试 | A00 |
 | A02 | Agent 附件服务 | PDF/图片上传、COS、oss_files 关联、文件权限和清理 | A01 |
-| A03 | Responses Adapter | 模型目录、Responses 请求、PDF/Image 输入、Function Calling、SSE 解析、usage | A01 |
+| A03 | Responses Adapter | 模型目录、按 api_config_id/provider_code 解析供应商、Responses 请求、PDF/Image 输入、Function Calling、SSE 解析、usage | A01 |
 | A04 | Agent Run Processor | 持久化队列、租约、状态机、重试、取消、事件写入 | A01、A03 |
 | A05 | Tool Registry + 生图工具 | 工具白名单、AIDrawService 抽取、ai_tasks 子任务、扣费幂等 | A01、A04 |
 | A06 | Agent 查询与历史 API | Run 快照、Conversation 列表、事件续传 | A01、A04 |
@@ -947,15 +948,15 @@ Run 汇总成本 = 当前 Run 所有模型调用成本之和。生图供应商�
 
 ### OpenAI 官方文档
 
-- [Responses API](https://platform.openai.com/docs/guides/text)
-- [Function Calling](https://platform.openai.com/docs/guides/function-calling)
-- [File Inputs / PDF](https://platform.openai.com/docs/guides/file-inputs)
-- [Images and Vision](https://platform.openai.com/docs/guides/images-vision)
-- [Streaming Responses](https://platform.openai.com/docs/guides/streaming-responses)
-- [Conversation State](https://platform.openai.com/docs/guides/conversation-state)
-- [Data Controls](https://platform.openai.com/docs/guides/your-data)
-- [Background Mode](https://platform.openai.com/docs/guides/background)
-- [Image Generation](https://platform.openai.com/docs/guides/image-generation)
+- [Responses API](https://developers.openai.com/api/docs/guides/migrate-to-responses)
+- [Function Calling](https://developers.openai.com/api/docs/guides/function-calling)
+- [File Inputs / PDF](https://developers.openai.com/api/docs/guides/file-inputs)
+- [Images and Vision](https://developers.openai.com/api/docs/guides/images-vision)
+- [Streaming Responses](https://developers.openai.com/api/docs/guides/streaming-responses)
+- [Conversation State](https://developers.openai.com/api/docs/guides/conversation-state)
+- [Data Controls](https://developers.openai.com/api/docs/guides/your-data)
+- [Background Mode](https://developers.openai.com/api/docs/guides/background)
+- [Image Generation](https://developers.openai.com/api/docs/guides/image-generation)
 
 ### 开源项目
 
