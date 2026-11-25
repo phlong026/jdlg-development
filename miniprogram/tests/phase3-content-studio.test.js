@@ -30,7 +30,7 @@ function runtime(overrides = {}) {
     wx: { getStorageSync: () => 'account-a', hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => navigations.push(value.url), showToast() {}, showActionSheet(options) { actionSheet = options; }, getClipboardData: options => options.success({ data: 'https://mp.weixin.qq.com/s/original' }) },
     setTimeout, clearTimeout, console,
   });
-  const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(values)) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let object = this.data; for (const part of parts.slice(0, -1)) object = object[part]; object[parts.at(-1)] = value; } if (callback) callback(); } });
+  const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(JSON.parse(JSON.stringify(values)))) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let object = this.data; for (const part of parts.slice(0, -1)) object = object[part]; object[parts.at(-1)] = value; } if (callback) callback(); } });
   return { page, queries, navigations, actionSheet: () => actionSheet };
 }
 
@@ -340,7 +340,8 @@ test('studio fidelity keeps four primary filters and moves article and project n
   assert.match(template, /class="category-tabs primary-categories"[\s\S]*data-key="all"[\s\S]*data-key="gallery"[\s\S]*data-key="video"[\s\S]*data-key="document"/);
   assert.match(template, /wx:if="\{\{moreFiltersOpen\}\}" class="secondary-categories"[\s\S]*data-key="article"[\s\S]*data-key="note"/);
   assert.doesNotMatch(template, /class="content-labels"|class="content-metrics"/);
-  assert.match(style, /\.content-cover\s*\{[^}]*width:\s*220rpx[^}]*height:\s*148rpx/);
+  assert.match(style, /\.content-waterfall\s*\{[^}]*display:\s*flex[^}]*align-items:\s*flex-start/);
+  assert.match(style, /\.content-cover\s*\{[^}]*width:\s*100%/);
   harness.page.toggleMoreFilters();
   assert.equal(harness.page.data.moreFiltersOpen, true);
   await harness.page.selectCategory({ currentTarget: { dataset: { key: 'note' } } });

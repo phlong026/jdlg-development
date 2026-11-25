@@ -36,25 +36,35 @@ function contentRow(item, previous) {
   const kind = contentKind(item);
   const date = item.created_at ? new Date(item.created_at) : null;
   const source = item.source_platform || item.platform || item.source?.platform || '';
-  return Object.assign({}, item, {
+  const cover = item.cover ? { media_id: item.cover.media_id || '', kind: item.cover.kind || '', width: Number(item.cover.width) || 0, height: Number(item.cover.height) || 0 } : null;
+  // A list card does not need article bodies, documents or every media asset.
+  // Keeping those in setData made a few long articles exceed the native bridge limit.
+  return {
+    content_id: item.content_id, title: item.title || '', type: item.type || '', presentation: item.presentation || '',
+    status: item.status || 'draft', version: Number(item.version || 0), revision: Number(item.revision || 0),
+    read_only: !!item.read_only, route_key: item.route_key || '', owner_id: item.owner_id || '',
+    collection_id: item.collection_id || '', collection_title: item.collection_title || '', cover,
+    cover_height_rpx: cover && cover.width > 0 && cover.height > 0
+      ? Math.max(200, Math.min(460, Math.round(337 * cover.height / cover.width)))
+      : kind === 'video' ? 220 : kind === 'document' || kind === 'note' ? 240 : 320,
     kind, kind_label: { note: '项目笔记', document: '文件', gallery: '图集笔记', video: '视频笔记', article: '文章' }[kind],
     source_label: source ? platformText(source) : '',
     status_label: { published: '已发布', revoked: '已撤回', draft: '草稿' }[item.status] || '草稿',
     action_label: item.status === 'published' && Number(item.version) > 0 ? '分享' : item.status === 'draft' ? '继续编辑' : '查看内容',
     date_label: date && !Number.isNaN(date.getTime()) ? (date.getMonth() + 1) + '月' + date.getDate() + '日' : '',
-    cover_path: previous && previous.cover_path && previous.version === item.version && previous.cover?.media_id === item.cover?.media_id ? previous.cover_path : '', cover_error: false,
+    cover_path: previous && previous.cover_path && previous.version === Number(item.version || 0) && previous.cover?.media_id === cover?.media_id ? previous.cover_path : '', cover_error: false,
     view_count: Number(item.page_views || 0),
     share_count: Number(item.share_count || 0),
     visitor_count: Number(item.identified_count || 0) + Number(item.anonymous_count || 0),
-  });
+  };
 }
 
 Page({
   data: {
-    view: 'studio', keyword: '', searchTerm: '', category: 'all', visibleItems: [], ownerFilter: '',
+    view: 'studio', keyword: '', searchTerm: '', category: 'all', visibleItems: [], contentGroups: [], ownerFilter: '',
     sort: DEFAULT_SORT, sortOptions: SORT_OPTIONS,
     categories: [{ key: 'all', label: '全部' }, { key: 'gallery', label: '图集' }, { key: 'video', label: '视频' }, { key: 'article', label: '文章' }, { key: 'note', label: '项目笔记' }, { key: 'document', label: '文件' }],
-    loading: true, loadingMore: false, error: '', denied: false, disabled: false, loginRequired: false, hasShareVisitAccess: false,
+    loading: true, loadingMore: false, refreshing: false, error: '', denied: false, disabled: false, loginRequired: false, hasShareVisitAccess: false,
     context: null, items: [], next_cursor: '', snapshot: null,
     importServiceEnabled: false, importEnabled: false, importCapabilityLoading: true, importCapabilityReason: '', importPlatforms: [], importURL: '', importOwner: '', importOwnerIndex: 0,
     importRights: '', importBusy: false, importError: '', importHint: '', importCreatedID: '', contentReuseEnabled: false, importExternalAvailable: false, imports: [], importPolling: false, createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false,
@@ -82,16 +92,20 @@ Page({
   },
   resetPrivateState(state = {}) {
     this._loaded = false;
+    this._loadedPageCount = 0;
+    this._pageCursors = new Set();
+    this._deletedContentIDs = new Set();
     this._morePending = false;
+    this._refreshFailed = false;
     this._coverState = null;
     this._importActionActive = null;
     this._epoch = (this._epoch || 0) + 1;
     this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1;
     this.stopImportPoll();
     this.setData({
-      context: null, items: [], visibleItems: [], next_cursor: '', snapshot: null, error: '', denied: false, disabled: false, hasShareVisitAccess: false,
+      context: null, items: [], visibleItems: [], contentGroups: [], next_cursor: '', snapshot: null, error: '', denied: false, disabled: false, hasShareVisitAccess: false,
       keyword: '', searchTerm: '', ownerFilter: '', category: 'all', sort: DEFAULT_SORT,
-      loginRequired: false, loading: false, loadingMore: false, importServiceEnabled: false, importEnabled: false, importCapabilityLoading: true, importCapabilityReason: '',
+      loginRequired: false, loading: false, loadingMore: false, refreshing: false, importServiceEnabled: false, importEnabled: false, importCapabilityLoading: true, importCapabilityReason: '',
       importPlatforms: [], importURL: '', importOwner: '', importOwnerIndex: 0, importRights: '', importBusy: false,
       importError: '', importHint: '', importCreatedID: '', contentReuseEnabled: false, importExternalAvailable: false, imports: [], importPolling: false, createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false,
       ...state,
@@ -124,14 +138,18 @@ Page({
   },
   async load(reset, suppliedEpoch, quiet) {
     if (!this._token) this._token = String(wx.getStorageSync('token') || '');
-    if (!this._token || !reset && (this._morePending || !this.data.next_cursor)) return;
+    if (!this._token || !reset && (this._morePending || this.data.loading || this.data.refreshing || !this.data.next_cursor)) return;
     const epoch = suppliedEpoch || (reset ? (this._epoch = (this._epoch || 0) + 1) : this._epoch);
+    const requestID = this._listRequestID = (this._listRequestID || 0) + 1;
+    const targetPages = reset && quiet ? Math.max(1, this._loadedPageCount || 1) : 1;
+    this._refreshFailed = false;
     if (!reset) this._morePending = true;
     if (reset) {
       this._morePending = false;
       this.setData(quiet
-        ? { error: '', denied: false, disabled: false }
-        : { loading: true, loadingMore: false, error: '', denied: false, disabled: false, items: [], visibleItems: [], next_cursor: '', snapshot: null });
+        ? { refreshing: true, loadingMore: false, error: '', denied: false, disabled: false }
+        : { loading: true, loadingMore: false, refreshing: false, error: '', denied: false, disabled: false, items: [], visibleItems: [], contentGroups: [], next_cursor: '', snapshot: null });
+      if (!quiet) this._loadedPageCount = 0;
     } else this.setData({ loadingMore: true, error: '' });
     try {
       let context = this.data.context;
@@ -158,26 +176,77 @@ Page({
         if (reset) await this.loadImports(epoch);
         return;
       }
-      const page = await api.listContents(query);
-      if (!this.current(epoch)) return;
-      const snapshot = page.as_of ? { as_of: page.as_of, metric_version: page.metric_version } : this.data.snapshot;
       const previousRows = new Map(this.data.items.map(item => [item.content_id, item]));
-      const incoming = (page.items || []).map(item => contentRow(item, previousRows.get(item.content_id)));
+      const rows = reset ? [] : this.data.items.slice();
+      const positions = new Map(rows.map((item, index) => [item.content_id, index]));
+      const cursors = reset ? new Set() : new Set(this._pageCursors || []);
+      const coverRows = [];
+      let snapshot = reset ? null : this.data.snapshot;
+      let nextCursor = '', pagesLoaded = 0;
+      // On return, refresh the complete browsed window while old cards stay visible.
+      // Each subsequent request uses the new first page's snapshot, never the old cursor.
+      for (let pageIndex = 0; pageIndex < targetPages; pageIndex += 1) {
+        const cursor = query.cursor || '';
+        const page = await api.listContents({ ...query });
+        if (!this.current(epoch)) return;
+        cursors.add(cursor);
+        nextCursor = page.next_cursor || '';
+        if (nextCursor && cursors.has(nextCursor)) throw new Error('分页位置未更新，请重试加载');
+        if (page.as_of) snapshot = { as_of: page.as_of, metric_version: page.metric_version };
+        (page.items || []).forEach(item => {
+          const row = contentRow(item, previousRows.get(item.content_id));
+          if (positions.has(row.content_id)) rows[positions.get(row.content_id)] = row;
+          else { positions.set(row.content_id, rows.length); rows.push(row); }
+          coverRows.push(row);
+        });
+        pagesLoaded += 1;
+        if (!nextCursor) break;
+        query.cursor = nextCursor;
+        if (snapshot) { query.as_of = snapshot.as_of; query.metric_version = snapshot.metric_version; }
+      }
+      // A delete may finish while this page (or a quiet refresh) is in flight.
+      // Never reintroduce a successfully removed card from that older response.
+      this.updateListRows('items', rows.filter(item => !this._deletedContentIDs?.has(item.content_id)));
       this.setData({
-        context, items: reset ? incoming : this.data.items.concat(incoming), next_cursor: page.next_cursor || '', snapshot,
-        importOwner: selectedOwner, importOwnerIndex: Math.max(0, owners.indexOf(selectedOwner)), loading: false, loadingMore: false,
+        context, next_cursor: nextCursor, snapshot,
+        importOwner: selectedOwner, importOwnerIndex: Math.max(0, owners.indexOf(selectedOwner)), loading: false, loadingMore: false, refreshing: false,
       });
       this._loaded = true;
+      this._loadedPageCount = (reset ? 0 : this._loadedPageCount || 0) + pagesLoaded;
+      this._pageCursors = cursors;
       this.filterItems();
-      this.loadCovers(epoch, page.items || []);
+      this.loadCovers(epoch, coverRows);
       if (reset) await this.loadImports(epoch);
     } catch (error) {
       if (!this.current(epoch)) return;
-      if (!reset && this.data.sort === 'collection' && error.statusCode === 409) return this.load(true);
+      if (!reset && (error.statusCode === 409 || error.statusCode === 400 && /游标/.test(error.message || ''))) return this.load(true, undefined, true);
       if (error.statusCode === 401 || error.statusCode === 403) {
         this.resetPrivateState({ denied: error.statusCode === 403, loginRequired: error.statusCode === 401 });
-      } else this.setData({ error: error.message || '内容工作台加载失败', loading: false, loadingMore: false });
-    } finally { if (this.current(epoch)) { this._morePending = false; this.setData({ loading: false, loadingMore: false }); } }
+      } else {
+        this._refreshFailed = !!reset && !!quiet;
+        this.setData({ error: error.message || '内容工作台加载失败', loading: false, loadingMore: false, refreshing: false });
+      }
+    } finally {
+      // Import capability checks can finish after the next content page starts.
+      if (this.current(epoch) && requestID === this._listRequestID) {
+        this._morePending = false;
+        this.setData({ loading: false, loadingMore: false, refreshing: false });
+      }
+    }
+  },
+  updateListRows(field, rows) {
+    const existing = this.data[field];
+    // A shorter refreshed catalog must discard stale tail entries. Normal appends
+    // and same-size refreshes only send changed card indices, not the entire feed.
+    if (rows.length < existing.length) this.setData({ [field]: [] });
+    for (let offset = 0; offset < rows.length; offset += 40) {
+      const patch = {};
+      rows.slice(offset, offset + 40).forEach((row, index) => {
+        const previous = this.data[field][offset + index];
+        if (previous !== row && JSON.stringify(previous) !== JSON.stringify(row)) patch[field + '[' + (offset + index) + ']'] = row;
+      });
+      if (Object.keys(patch).length) this.setData(patch);
+    }
   },
   filterItems() {
     let visibleItems = this.data.items.filter(item => this.data.category === 'all' || item.kind === this.data.category);
@@ -187,7 +256,19 @@ Page({
         return { ...item, collection_heading: startsGroup ? item.collection_title || '未归入合集' : '' };
       });
     }
-    this.setData({ visibleItems });
+    this.updateListRows('visibleItems', visibleItems);
+    const groups = [];
+    let group, heights;
+    visibleItems.forEach((item, index) => {
+      if (!group || item.collection_heading) {
+        group = { key: this.data.sort === 'collection' ? item.content_id : 'all', collection_heading: item.collection_heading || '', columns: [{ key: 'left', indexes: [] }, { key: 'right', indexes: [] }] };
+        groups.push(group); heights = [0, 0];
+      }
+      const column = heights[0] <= heights[1] ? 0 : 1;
+      group.columns[column].indexes.push(index);
+      heights[column] += (item.cover_height_rpx || 320) + 210;
+    });
+    this.setData({ contentGroups: groups });
   },
   selectSort(event) {
     const sort = event.currentTarget.dataset.key;
@@ -225,8 +306,9 @@ Page({
     const existingByID = new Map(this.data.items.map(row => [row.content_id, row]));
     rows.filter(item => item.cover && item.cover.kind === 'image').forEach(item => {
       const existing = existingByID.get(item.content_id);
-      if (existing?.cover_path && existing.version === item.version && existing.cover?.media_id === item.cover.media_id) return;
-      if (!state.seen.has(item.content_id)) { state.seen.add(item.content_id); state.queue.push(item); }
+      if (!existing || existing.version !== item.version || existing.cover?.media_id !== item.cover.media_id || existing.cover_path) return;
+      const key = item.content_id + ':' + item.version + ':' + item.cover.media_id;
+      if (!state.seen.has(key)) { state.seen.add(key); state.queue.push(item); }
     });
     if (state.running) return;
     state.running = true;
@@ -238,6 +320,7 @@ Page({
         try { local = await api.downloadWorkbenchMedia(item.cover.media_id); } catch (_) { /* A failed cover keeps the content row usable. */ }
         if (!this.current(epoch)) return;
         const index = this.data.items.findIndex(row => row.content_id === item.content_id);
+        if (index < 0 || this.data.items[index].version !== item.version || this.data.items[index].cover?.media_id !== item.cover.media_id) continue;
         const visible = this.data.visibleItems.findIndex(row => row.content_id === item.content_id);
         const patch = {};
         if (index >= 0) { patch['items[' + index + '].cover_path'] = local; patch['items[' + index + '].cover_error'] = !local; }
@@ -247,6 +330,18 @@ Page({
     };
     await Promise.all([consume(), consume()]);
     state.running = false;
+  },
+  onCoverError(event) {
+    const { id, path } = event.currentTarget.dataset;
+    const patch = {};
+    for (const field of ['items', 'visibleItems']) {
+      const index = this.data[field].findIndex(item => item.content_id === id && item.cover_path === path);
+      if (index >= 0) {
+        patch[field + '[' + index + '].cover_path'] = '';
+        patch[field + '[' + index + '].cover_error'] = true;
+      }
+    }
+    if (Object.keys(patch).length) this.setData(patch);
   },
   navigate(url) { wx.navigateTo({ url, fail: () => wx.showToast({ title: '页面打开失败，请重试', icon: 'none' }) }); },
   backToContent() { wx.redirectTo({ url: '/pages/contentworkbench/contentworkbench', fail: () => wx.showToast({ title: '页面打开失败，请重试', icon: 'none' }) }); },
@@ -432,8 +527,11 @@ Page({
     const item = this.data.imports.find(job => job.import_id === id);
     if (item && item.status === 'ready' && item.content_id) wx.navigateTo({ url: '/pages/contentedit/contentedit?id=' + encodeURIComponent(item.content_id) });
   },
-  retry() { this.load(true); },
-  loadMore() { this.load(false, this._epoch); },
+  retry() { return this.load(true); },
+  loadMore() { return this._refreshFailed ? this.load(true, undefined, true) : this.load(false, this._epoch); },
+  onReachBottom() {
+    if (this.data.view === 'studio' && !this.data.error) return this.loadMore();
+  },
   goLogin() { wx.navigateTo({ url: '/pages/login/login' }); },
   createContent() { this.navigate('/pages/contentedit/contentedit'); },
   openContent(event) {
@@ -491,7 +589,9 @@ Page({
 	try {
 		await api.deleteCreatedContent(id, revision);
 		if (!this.current(epoch)) return;
-		this.setData({ items: this.data.items.filter(row => row.content_id !== id) });
+		if (!this._deletedContentIDs) this._deletedContentIDs = new Set();
+		this._deletedContentIDs.add(id);
+		this.updateListRows('items', this.data.items.filter(row => row.content_id !== id));
 		this.filterItems();
 		wx.showToast({ title: '已删除', icon: 'success' });
 	} catch (error) {
