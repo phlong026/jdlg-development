@@ -200,6 +200,12 @@ func normalizeArticleStyle(style ArticleStyle) (ArticleStyle, error) {
 	return ArticleStyle{Align: style.Align, FontSize: style.FontSize, SpacingBefore: style.SpacingBefore, SpacingAfter: style.SpacingAfter, Border: style.Border}, nil
 }
 
+// ArticleMediaReferences returns the validated body references without counting
+// a separate cover as one of the fifty editable body assets.
+func ArticleMediaReferences(body string) (map[string]string, error) {
+	return articleMediaReferences(body)
+}
+
 func articleMediaReferences(body string) (map[string]string, error) {
 	var doc ArticleDocument
 	if err := json.Unmarshal([]byte(body), &doc); err != nil {

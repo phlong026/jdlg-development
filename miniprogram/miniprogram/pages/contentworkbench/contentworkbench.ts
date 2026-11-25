@@ -2,6 +2,12 @@
 'use strict';
 const api = require('../../utils/phase3-api');
 
+const NATIVE_IMPORT_HINT = '这是微信小程序分享链接，当前暂不能直接提取原生短链。若为本站作品，请先在微信中打开作品，再通过“更多 → 创建副本”保存到内容创作（需管理权限）。';
+function importLinkKind(text) {
+  if (/#小程序:\/\/|weixin:\/\/|https?:\/\/(?:wxaurl\.cn|wxmpurl\.cn)\//i.test(text)) return 'native';
+  return /https?:\/\/[^\s/?#]+\/share\/s\//i.test(text) ? 'own' : 'external';
+}
+
 const DEFAULT_SORT = 'created_at';
 const SORT_OPTIONS = [
   { key: DEFAULT_SORT, label: '创建时间' },
@@ -52,7 +58,7 @@ Page({
     loading: true, loadingMore: false, error: '', denied: false, disabled: false, loginRequired: false, hasShareVisitAccess: false,
     context: null, items: [], next_cursor: '', snapshot: null,
     importServiceEnabled: false, importEnabled: false, importCapabilityLoading: true, importCapabilityReason: '', importPlatforms: [], importURL: '', importOwner: '', importOwnerIndex: 0,
-    importRights: '', importBusy: false, importError: '', imports: [], importPolling: false, createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false,
+    importRights: '', importBusy: false, importError: '', importHint: '', importCreatedID: '', contentReuseEnabled: false, importExternalAvailable: false, imports: [], importPolling: false, createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false,
   },
   onLoad(options) { this.setData({ view: options && options.view === 'import' ? 'import' : 'studio' }); },
   onShow() {
@@ -88,7 +94,7 @@ Page({
       keyword: '', searchTerm: '', ownerFilter: '', category: 'all', sort: DEFAULT_SORT,
       loginRequired: false, loading: false, loadingMore: false, importServiceEnabled: false, importEnabled: false, importCapabilityLoading: true, importCapabilityReason: '',
       importPlatforms: [], importURL: '', importOwner: '', importOwnerIndex: 0, importRights: '', importBusy: false,
-      importError: '', imports: [], importPolling: false, createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false,
+      importError: '', importHint: '', importCreatedID: '', contentReuseEnabled: false, importExternalAvailable: false, imports: [], importPolling: false, createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false,
       ...state,
     });
   },
@@ -264,10 +270,15 @@ Page({
     this.closeCreateMenu();
     this.navigate(route);
   },
-  pasteImportLink() { wx.getClipboardData({ success: result => this.setImportURL({ detail: { value: result.data } }), fail: () => wx.showToast({ title: '未能读取剪贴板，请手动粘贴', icon: 'none' }) }); },
+  pasteImportLink() {
+    const epoch = this._epoch;
+    if (!this.current(epoch)) return;
+    wx.getClipboardData({ success: result => { if (this.current(epoch)) this.setImportURL({ detail: { value: result.data } }); }, fail: () => { if (this.current(epoch)) wx.showToast({ title: '未能读取剪贴板，请手动粘贴', icon: 'none' }); } });
+  },
   refreshImportList() { return this.loadImports(this._epoch); },
   async loadImports(epoch) {
     this.setData({ importCapabilityLoading: true, importCapabilityReason: '' });
+    const reuseEnabled = !!(this.data.context && this.data.context.content_reuse_enabled);
     try {
       const capability = await api.importCapabilities();
       if (!this.current(epoch)) return;
@@ -277,7 +288,7 @@ Page({
       const platformReasons = [...new Set(platforms.map(item => String(item.reason || '').trim()).filter(Boolean))];
       const reason = capability.reason || (!available ? platformReasons.join('；') : '');
       this.setData({
-        importServiceEnabled: serviceEnabled, importEnabled: available, importCapabilityLoading: false,
+        importServiceEnabled: serviceEnabled, importEnabled: available || reuseEnabled, contentReuseEnabled: reuseEnabled, importExternalAvailable: available, importCapabilityLoading: false,
         importCapabilityReason: reason || (!serviceEnabled ? '链接导入功能当前未开启' : ''),
         importPlatforms: platforms, importError: '', importPolling: false,
         ...(!serviceEnabled ? { imports: [] } : {}),
@@ -287,7 +298,7 @@ Page({
     } catch (error) {
       if (this.current(epoch)) {
         this.stopImportPoll();
-        this.setData({ importServiceEnabled: false, importEnabled: false, importCapabilityLoading: false, importCapabilityReason: '链接导入能力暂不可用', importError: '', importPolling: false });
+        this.setData({ importServiceEnabled: false, importEnabled: reuseEnabled, contentReuseEnabled: reuseEnabled, importExternalAvailable: false, importCapabilityLoading: false, importCapabilityReason: reuseEnabled ? '外部平台导入暂不可用，可导入本站作品链接' : '链接导入能力暂不可用', importError: '', importPolling: false });
       }
     }
   },
@@ -316,13 +327,13 @@ Page({
   },
   stopImportPoll() { if (this._importTimer) clearTimeout(this._importTimer); this._importTimer = null; },
   resetImportKey() { this._importSignature = ''; this._importKey = ''; },
-  setImportURL(event) { const value = String(event.detail.value || ''); if (value !== this.data.importURL) this.resetImportKey(); this.setData({ importURL: value, importError: '' }); },
+  setImportURL(event) { const value = String(event.detail.value || ''); if (value !== this.data.importURL) this.resetImportKey(); this.setData({ importURL: value, importError: '', importCreatedID: '', importHint: importLinkKind(value) === 'native' ? NATIVE_IMPORT_HINT : '' }); },
   setImportOwner(event) {
     const index = Number(event.detail.value || 0); const choices = this.data.context && this.data.context.owner_choices || [];
     const owner = choices[index] && choices[index].owner_id || ''; if (owner !== this.data.importOwner) this.resetImportKey();
-    this.setData({ importOwnerIndex: index, importOwner: owner, importError: '' });
+    this.setData({ importOwnerIndex: index, importOwner: owner, importError: '', importCreatedID: '' });
   },
-  setImportRights(event) { const value = event.detail.value; if (value !== this.data.importRights) this.resetImportKey(); this.setData({ importRights: value, importError: '' }); },
+  setImportRights(event) { const value = event.detail.value; if (value !== this.data.importRights) this.resetImportKey(); this.setData({ importRights: value, importError: '', importCreatedID: '' }); },
   importKey(signature) {
     if (signature !== this._importSignature) { this._importSignature = signature; this._importKey = api.mutationKey('content-import'); }
     return this._importKey;
@@ -349,20 +360,38 @@ Page({
     const sourceURL = String(this.data.importURL || '').trim();
     const owner = String(this.data.importOwner || '');
     const rights = String(this.data.importRights || '');
+    const kind = importLinkKind(sourceURL);
+    if (kind === 'native') { this.setData({ importHint: NATIVE_IMPORT_HINT, importError: '' }); return; }
     if (!this.data.importEnabled || !sourceURL || !owner || (rights !== 'own' && rights !== 'authorized') || this.data.importBusy) {
       this.setData({ importError: '请填写分享链接、内容归属并确认素材权属' }); return;
     }
+    if (kind === 'own' && !this.data.contentReuseEnabled) { this.setData({ importError: '本站作品导入暂未开通，请打开作品后创建副本' }); return; }
+    if (kind === 'external' && this.data.contentReuseEnabled && !this.data.importExternalAvailable) { this.setData({ importError: this.data.importCapabilityReason || '外部平台导入暂不可用，请使用本站作品分享链接' }); return; }
     const signature = [sourceURL, owner, rights].join('\n');
     const action = this.beginImportAction();
     try {
-      const job = await api.submitImport({ source_url: sourceURL, owner_id: owner, rights, idempotency_key: this.importKey(signature) });
+      const input = { source_url: sourceURL, owner_id: owner, rights, idempotency_key: this.importKey(signature) };
+      const job = await (kind === 'own' ? api.reuseContent(input) : api.submitImport(input));
       if (!this.importActionCurrent(action)) return;
       if (signature !== [String(this.data.importURL || '').trim(), this.data.importOwner, this.data.importRights].join('\n')) { this.finishImportAction(action); return; }
+      if (kind === 'own') {
+        if (!job.content_id || job.status !== 'draft') throw new Error('未取得导入草稿，请重试');
+        this.finishImportAction(action, { importCreatedID: job.content_id });
+        if (this.current(this._epoch)) this.openReusedContent();
+        return;
+      }
       this._importWriteVersion = (this._importWriteVersion || 0) + 1;
       const decorated = decorateImport(job);
       this.finishImportAction(action, { imports: [decorated].concat(this.data.imports.filter(item => item.import_id !== job.import_id)) });
       if (pendingImport(job.status)) this.scheduleImportPoll(this._epoch);
     } catch (error) { if (this.importActionCurrent(action)) this.finishImportAction(action, { importError: error.message || '链接提交失败，请重试' }); }
+  },
+  openReusedContent() {
+    if (!this.current(this._epoch) || !this.data.importCreatedID) return;
+    const id = this.data.importCreatedID, token = this._token;
+    wx.navigateTo({ url: '/pages/contentedit/contentedit?id=' + encodeURIComponent(id), fail: () => {
+      if (this.current(this._epoch) && token === this._token && this.data.importCreatedID === id) this.setData({ importError: '草稿已保存，页面打开失败，可点击“打开已导入草稿”重试' });
+    } });
   },
   async retryImport(event) {
     if (!this.current(this._epoch)) return;

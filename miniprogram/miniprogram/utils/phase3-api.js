@@ -79,6 +79,7 @@ function listMyContentStats(query) { return request(MY_CONTENT_STATS, 'GET', {},
 function importCapabilities() { return request(IMPORTS + '/capabilities'); }
 function listImports() { return request(IMPORTS); }
 function submitImport(input) { return request(IMPORTS, 'POST', input); }
+function reuseContent(input) { return request(WORKBENCH + '/reuse-content', 'POST', input); }
 function getImport(id) { return request(IMPORTS + '/' + encodeURIComponent(id)); }
 function retryImport(id) { return request(IMPORTS + '/' + encodeURIComponent(id) + '/retry', 'POST', {}); }
 
@@ -238,7 +239,7 @@ async function writingPrompts() {
 module.exports = {
   downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, listWorkbenchMedia,
   saveContent, deleteCreatedContent, deleteContentDraft, previewContent, publishContent, revokeContent, mySharesContext, listMyShares, listMyVisitors, listMyVisits, listMyVisitorEntries, convertMyVisitorToLead, listMyContentStats, listMyShareVisits,
-  importCapabilities, listImports, submitImport, getImport, retryImport,
+  importCapabilities, listImports, submitImport, reuseContent, getImport, retryImport,
   downloadWorkbenchMedia, uploadWorkbenchMedia, mutationKey,
   getProjectNoteHistory, getSharedProjectNoteHistory, getProjectNoteFeedback, getProjectNote, listProjectNoteProjects, createProjectNoteProject, updateProjectNoteProject, getProjectNoteProject,
   createProjectInvitation, listProjectInvitations, revokeProjectInvitation, revokeAllProjectInvitations, getProjectInvitation, applyProjectInvitation, listProjectJoinRequests, approveProjectJoinRequest,

@@ -32,6 +32,8 @@ function reader(options = {}) {
     setData(values, callback) { Object.assign(this.data, values); if (callback) callback.call(this); },
     copyWebLink: options.realCopy ? definition.copyWebLink : function () { calls.push('link'); },
     generatePoster() { calls.push('poster'); },
+    copyNote() { calls.push('copy'); },
+    openNoteCollections() { calls.push('collection'); },
     openTrackingSettings() { calls.push('tracking'); },
   });
   return { page, sheets, calls, account };
@@ -72,9 +74,11 @@ test('video more menu reuses existing actions and only offers analytics settings
   page.posterCapability = { token: 'account-one', contentID: 'content-one', version: '3', owner: 'owner-a', sequence: 1 };
   page.data.posterAvailable = true;
   page.openVideoMore();
-  assert.deepEqual(Array.from(sheets[2].itemList), ['复制链接', '生成海报', '访问分析设置']);
+  assert.deepEqual(Array.from(sheets[2].itemList), ['复制链接', '创建副本', '加入合集', '生成海报', '访问分析设置']);
   sheets[2].success({ tapIndex: 1 });
-  assert.deepEqual(calls, ['link', 'tracking', 'poster']);
+  sheets[2].success({ tapIndex: 2 });
+  sheets[2].success({ tapIndex: 3 });
+  assert.deepEqual(calls, ['link', 'tracking', 'copy', 'collection', 'poster']);
 });
 
 test('more menu is unavailable outside a ready video reader', () => {
@@ -85,6 +89,22 @@ test('more menu is unavailable outside a ready video reader', () => {
   page.data.contentReady = false;
   page.openVideoMore();
   assert.equal(sheets.length, 0);
+});
+
+test('a delayed video more menu cannot act on another account, content, load or hidden page', () => {
+  for (const change of ['account', 'content', 'version', 'load', 'hide']) {
+    const { page, sheets, calls, account } = reader({ account: { token: 'account-one' } });
+    page.options = { content_id: 'content-one', content_version: '3' };
+    page.loadSequence = 1;
+    page.openVideoMore();
+    if (change === 'account') account.token = 'account-two';
+    if (change === 'content') page.options.content_id = 'content-two';
+    if (change === 'version') page.options.content_version = '4';
+    if (change === 'load') page.loadSequence += 1;
+    if (change === 'hide') page.pageVisible = false;
+    sheets[0].success({ tapIndex: 0 });
+    assert.deepEqual(calls, [], change);
+  }
 });
 
 test('poster capability requires server can_manage and the current content owner', async () => {

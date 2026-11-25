@@ -551,3 +551,5 @@ button.create-row { width: 100%; min-height: 118rpx; justify-content: flex-start
 button.retry-button { flex: none; min-height: 72rpx; margin: 0; padding: 0 20rpx; }
 
 button.load-more, button.import-submit { width: 100%; }
+
+.import-hint { margin: 20rpx 0; color: #756b61; font-size: 25rpx; line-height: 1.6; overflow-wrap: anywhere; }
