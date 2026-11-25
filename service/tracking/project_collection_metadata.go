@@ -1,0 +1,77 @@
+package tracking
+
+import (
+	"encoding/json"
+	"strings"
+	"time"
+)
+
+// Collection manifests need authorization and display metadata, not 500 copies
+// of the source bodies. The SQL projection happens before the shared read budget.
+// Old article_v2 versions without a stored presentation retain only the block
+// kinds/styles needed by the existing presentation classifier.
+func projectCollectionMetadataSQL() string {
+	fields := []string{"content_id", "owner_id", "version", "status", "read_only", "title", "type", "cover", "published_at", "presentation", "body_format"}
+	parts := make([]string, 0, len(fields)+5)
+	for _, field := range fields {
+		parts = append(parts, "'"+field+"',JSON_EXTRACT(r.payload,'$."+field+"')")
+	}
+	body := "JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.body'))"
+	document := "(CASE WHEN COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.presentation')),'')='' AND JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.body_format'))='article_v2' AND JSON_VALID(" + body + ") THEN " + body + " ELSE '{}' END)"
+	parts = append(parts,
+		"'__collection_metadata',1",
+		"'__collection_document',JSON_OBJECT('presentation',JSON_EXTRACT("+document+",'$.presentation'),'draft_only',JSON_EXTRACT("+document+",'$.draft_only'),'layout_html',IF(COALESCE(JSON_UNQUOTE(JSON_EXTRACT("+document+",'$.layout_html')),'')<>'','layout',''))",
+		"'__collection_kinds',JSON_EXTRACT("+document+",'$.blocks[*].kind')",
+		"'__collection_styles',JSON_EXTRACT("+document+",'$.blocks[*].style')",
+	)
+	return "JSON_OBJECT(" + strings.Join(parts, ",") + ")"
+}
+
+func projectCollectionMetadataRecord(row Record) (Record, error) {
+	if row.Kind != "content" && row.Kind != "version" {
+		return row, nil
+	}
+	var content Content
+	if json.Unmarshal(row.Payload, &content) != nil {
+		return row, ErrUnavailable
+	}
+	if content.Presentation == "" {
+		var projected struct {
+			Metadata int             `json:"__collection_metadata"`
+			Document ArticleDocument `json:"__collection_document"`
+			Kinds    []string        `json:"__collection_kinds"`
+			Styles   []ArticleStyle  `json:"__collection_styles"`
+		}
+		if json.Unmarshal(row.Payload, &projected) != nil {
+			return row, ErrUnavailable
+		}
+		if projected.Metadata != 0 {
+			for _, kind := range projected.Kinds {
+				projected.Document.Blocks = append(projected.Document.Blocks, ArticleBlock{Kind: kind})
+			}
+			// Any styled block makes this an article; its exact position is irrelevant.
+			for _, style := range projected.Styles {
+				if style != (ArticleStyle{}) {
+					projected.Document.Blocks = append(projected.Document.Blocks, ArticleBlock{Style: style})
+					break
+				}
+			}
+			content.Body = string(marshal(projected.Document))
+		}
+		content.Presentation = ContentPresentation(content)
+	}
+	// The same allowlist is used for in-memory repositories and SQL results.
+	row.Payload = marshal(struct {
+		ID           string     `json:"content_id"`
+		Owner        string     `json:"owner_id"`
+		Version      int        `json:"version"`
+		Status       string     `json:"status"`
+		ReadOnly     bool       `json:"read_only"`
+		Title        string     `json:"title"`
+		Type         string     `json:"type"`
+		Cover        *Asset     `json:"cover,omitempty"`
+		PublishedAt  *time.Time `json:"published_at,omitempty"`
+		Presentation string     `json:"presentation,omitempty"`
+	}{content.ID, content.Owner, content.Version, content.Status, content.ReadOnly, content.Title, content.Type, content.Cover, content.PublishedAt, content.Presentation})
+	return row, nil
+}
