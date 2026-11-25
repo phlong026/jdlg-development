@@ -51,6 +51,7 @@ function loadEditor(apiOverrides = {}) {
         if (id.includes('phase3-api')) return api;
         if (id.includes('ai-stream')) return { startAIStream: options => { aiStreamOptions = options; return { abort() {} }; } };
         if (id.includes('writing-policy')) return require(path.join(__dirname, '../miniprogram/utils/writing-policy.js'));
+        if (id.includes('content-presentation')) return require(path.join(__dirname, '../miniprogram/utils/content-presentation.js'));
         return { preserveLayoutBody: (_layout, fallback) => fallback, renderArticleDocument: () => [] };
       },
     },
@@ -627,9 +628,87 @@ test('empty gallery exposes AI assistance and both social editors use one compac
   assert.match(wxml, /presentation === 'gallery'[\s\S]*class="editor-copy-group gallery-copy-group"[\s\S]*bindtap="openAIWriting"[\s\S]*AI辅助/);
   assert.match(wxml, /class="editor-copy-group video-copy-group"/);
   assert.match(wxml, /class="compact-intro"/);
-  assert.match(style, /\.compact-intro\s*\{[^}]*min-height:\s*72rpx[^}]*height:\s*72rpx/);
+  assert.match(style, /\.compact-intro\s*\{[^}]*min-height:\s*72rpx/);
+  assert.doesNotMatch(style.match(/textarea\.compact-intro\s*\{[^}]*\}/)[0], /(?:^|[;{])\s*(?:max-)?height:/, '正文随内容增高，不固定或截断高度');
   assert.doesNotMatch(wxml, /class="panel video-title-card"/);
   assert.doesNotMatch(wxml, /class="copy-card video-copy-card"[^>]*>\s*<text class="field-label">视频介绍/);
+});
+
+test('long imported gallery body can edit its last paragraph, save, reload and preview without losing text', async () => {
+  const paragraphs = Array.from({ length: 10 }, (_, index) => `第${index + 1}段：${'客餐厅、厨房和走廊保持同色系通铺。🙂'.repeat(150)}`);
+  paragraphs.push('原始最后一段');
+  const originalText = paragraphs.join('\n\n');
+  assert.ok(originalText.length > 10000);
+  const media = [{ media_id: 'image-one', kind: 'image', width: 1200, height: 900 }];
+  let stored = {
+    content_id: 'content-one', title: '完整长图文', owner_id: 'owner-a', rights: 'own',
+    revision: 1, version: 0, status: 'draft', body_format: 'article_v2', media,
+    body: JSON.stringify({ schema: 1, presentation: 'gallery', blocks: [{ kind: 'image', media_id: 'image-one' }, ...paragraphs.map(text => ({ kind: 'paragraph', text }))] }),
+  };
+  assert.ok(Buffer.byteLength(stored.body) > 65536 && Buffer.byteLength(stored.body) < 100000, '覆盖原请求大小边界，同时保持在现有导入大小范围内');
+  const { page } = loadEditor({
+    workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a'], presentation_formats: ['gallery', 'video', 'article'] }),
+    getContent: async () => stored,
+    listWorkbenchMedia: async () => ({ items: media }),
+    saveContent: async draft => {
+      stored = { ...stored, ...draft, revision: stored.revision + 1 };
+      return stored;
+    },
+  });
+  page.setData({ id: 'content-one' });
+  await page.load();
+  assert.equal(page.data.postText, originalText);
+
+  const edited = originalText.replace('原始最后一段', '最后一段已修改：没有门槛石，没有拼色。🙂');
+  page.editPostText({ detail: { value: edited } });
+  await page.saveDraft();
+  assert.equal(page.data.notice, '草稿已保存');
+  assert.equal(JSON.parse(stored.body).blocks.at(-1).text, edited, '保留全部文字和原有换行，不强制切段');
+
+  await page.load();
+  assert.equal(page.data.postText, edited, '重新进入编辑器仍能读取已修改的最后一段');
+  const preview = await page.previewView({ content: stored });
+  const published = require('../miniprogram/utils/content-presentation').buildContentPresentation(stored, media, { windowWidth: 390, windowHeight: 844 });
+  assert.equal(preview.presentation.bodyText, edited);
+  assert.equal(published.bodyText, edited);
+  assert.equal(published.bodyExpandable, false, '图文正文完整呈现，不采用视频简介的折叠规则');
+});
+
+test('body size validation counts Unicode characters and leaves oversized edits intact', () => {
+  const { page } = loadEditor();
+  page.setData({ title: '长正文', owner_id: 'owner-a' });
+  const withinLimit = '🙂'.repeat(60000);
+  page.editPostText({ detail: { value: withinLimit } });
+  assert.ok(page.draftInput(), '不能把 UTF-16 代理对误算成两个字符');
+
+  const oversized = '长'.repeat(100000) + '\n最后一段仍保留';
+  page.editPostText({ detail: { value: oversized } });
+  assert.equal(page.draftInput(), null);
+  assert.match(page.data.error, /正文超过可保存长度/);
+  assert.equal(page.data.postText, oversized);
+  assert.equal(page.data.blocks[0].text, oversized);
+});
+
+test('typing keeps the fixed editor dock clear of the keyboard and restores it on return', () => {
+  const { page } = loadEditor();
+  page.onEditorKeyboardHeight({ detail: { height: 320 } });
+  assert.equal(page.data.keyboardHeight, 320);
+  page.onEditorKeyboardHeight({ detail: { height: 0 } });
+  assert.equal(page.data.keyboardHeight, 0);
+  page.onEditorKeyboardHeight({ detail: { height: 280 } });
+  page.onHide();
+  assert.equal(page.data.keyboardHeight, 0);
+
+  const wxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
+  assert.match(wxml, /wx:if="\{\{keyboardHeight === 0\}\}" class="editor-actions"/);
+  const socialInputs = wxml.match(/<textarea class="compact-intro"[^>]+\/>/g);
+  assert.equal(socialInputs.length, 2);
+  for (const input of socialInputs) {
+    assert.match(input, /auto-height maxlength="-1"/);
+    assert.match(input, /bindkeyboardheightchange="onEditorKeyboardHeight"/);
+    assert.match(input, /cursor-spacing="140" disable-default-padding/);
+  }
+  assert.match(wxml, /bindinput="editBlock"[^>]+item.kind === 'quote' \? 10000 : -1/);
 });
 
 test('social editors omit repeated helper and AI success copy while keeping recovery and business guidance', () => {

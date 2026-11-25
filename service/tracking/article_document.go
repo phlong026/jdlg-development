@@ -144,7 +144,9 @@ func normalizeArticleBlock(block ArticleBlock) (ArticleBlock, error) {
 	out := ArticleBlock{Kind: block.Kind, Style: style}
 	switch block.Kind {
 	case "paragraph":
-		if block.Text == "" || len(block.Text) > 10000 {
+		// Social editors keep the full body in one paragraph. Keep its limit in
+		// sync with the existing 100,000-rune document limit in validateDraft.
+		if block.Text == "" || utf8.RuneCountInString(block.Text) > 100000 {
 			return ArticleBlock{}, fail(400, "段落内容无效")
 		}
 		out.Text = block.Text
