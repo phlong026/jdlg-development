@@ -8,7 +8,7 @@
 
 微信登录继续识别原有 `users.id`。设计师认证用于身份与已有独立业务资格，工作台使用权由明确的机构成员授权决定。旧设计师、原有显式工作台用户、新注册微信用户统一使用这一规则；建表不会自动把历史认证或权限转换成新授权。
 
-机构默认提供 **10 个启用账号名额**。生产的存量授权组经单独配置为不限名额，后台继续显示实际启用账号数。新建机构按默认上限执行，机构改名与后台创建、编辑请求均不会改变名额策略。停用成员释放名额并保留历史，暂停机构或机构到期保留已启用的成员。一名用户同时只能在一个机构启用，转机构须先停用原机构成员。允许预先为尚未生效或暂停的机构分配账号，使用时仍须满足授权条件。
+普通机构默认提供 **10 个启用账号名额**。线下确认收款后，平台管理员可在机构详情的「启用账号」区域点「修改上限」，直接编辑总上限。将 10 改为 11 并确认后，剩余名额增加 1，系统保存 1 个加购名额。加购席位与机构共用有效期，费用在线下处理。生产的存量授权组经单独配置为不限名额，后台显示实际启用账号数。停用成员释放名额并保留历史，暂停机构或机构到期保留已启用的成员。一名用户同时只能在一个机构启用，转机构须先停用原机构成员。
 
 一次请求可进入工作台须同时满足：当前会话账号正常且不是合并源账号、成员已启用、机构已启用、开始时间已到且结束时间未到。授权不缓存到 Redis，下一次服务器请求会重新核验暂停、停用和到期状态。客户端网络失败、未知状态或旧账号响应均不能作为授权依据。
 
@@ -58,6 +58,7 @@ AI 视频自己的上传、生成与计费不受机构许可变化影响；其�
 | --- | --- | --- |
 | GET / POST | `/api/v1/management/workbench-organizations` | 分页机构列表 / 新建 |
 | GET / PATCH | `/api/v1/management/workbench-organizations/:id` | 详情 / 局部修改、续期、启停 |
+| PATCH | `/api/v1/management/workbench-organizations/:id/purchased-seats` | 调整加购总席位，提交 `purchased_seats` 与页面读取的 `expected_purchased_seats` |
 | POST | `/api/v1/management/workbench-organizations/:id/members` | 为已有用户分配名额，正文 `user_id` |
 | PATCH | `/api/v1/management/workbench-organizations/:id/members/:userId` | 启停成员，正文 `enabled` |
 | GET | `/api/v1/management/users/:id/workbench-authorization` | 用户详情授权卡 |
@@ -65,17 +66,17 @@ AI 视频自己的上传、生成与计费不受机构许可变化影响；其�
 | GET | `/api/v1/miniprogram/workbench-authorization` | 当前微信会话自己的授权状态；已登录但未授权仍正常返回状态 |
 | POST | `/api/v1/miniprogram/workbench/writing/stream` | 授权期内 AI 文案，核验签名、账号、授权和原数据范围 |
 
-响应沿用 `{code,msg,data}`。机构和授权状态响应包含只读字段 `unlimited_seats`。为 `true` 时 `seat_limit` 和 `remaining_seats` 的 0 表示不适用，`used_seats` 仍是实际启用数。状态为 `active`、`unauthorized`、`not_started`、`expired`、`organization_disabled`、`member_disabled`、`account_banned`。受保护请求未获授权返回 403，数据库错误失败关闭。
+响应沿用 `{code,msg,data}`。机构数据的 `purchased_seats` 为加购名额数，`seat_limit` 是 10 加加购名额数。机构详情的 `seat_changes` 返回最近 10 条调整记录，包含前后加购数、操作人 ID 与时间。机构和授权状态响应包含只读字段 `unlimited_seats`，为 `true` 时 `seat_limit` 和 `remaining_seats` 为 0，表示上限不适用，`used_seats` 仍是实际启用数。状态为 `active`、`unauthorized`、`not_started`、`expired`、`organization_disabled`、`member_disabled`、`account_banned`。受保护请求未获授权返回 403，数据库错误失败关闭。
 
 机构日期按北京时间选择和显示，结束日期包含当天全天。接口采用带时区的 RFC3339，内部是 `[starts_at, expires_at)` 半开区间，数据库保存 UTC 毫秒。设备时钟不参与服务器授权判断。
 
-`workbench_organizations` 保存机构、有效期和名额策略，`workbench_organization_members` 保存成员历史。成员启停事务先锁用户行，再锁机构行读取策略并检查适用的名额，生成列唯一键约束同一用户只能有一个启用机构。机构修改使用锁内局部更新，并发续期和暂停不会互相覆盖未修改字段。已有环境可先应用 `service/sql/workbench_authorization_unlimited_seats_up.sql`，所有机构默认保留上限，指定机构的不限名额配置按生产发布记录写入。
+`workbench_organizations` 保存机构、有效期和名额策略，`workbench_organization_members` 保存成员历史。成员启停事务先锁用户行，再锁机构行读取名额，生成列唯一键约束同一用户只能有一个启用机构。名额调整与成员启停共用机构锁，拒绝将上限调到低于已启用人数，调整和写入历史在同一事务完成。已有机构授权环境部署前可应用 `service/sql/workbench_authorization_purchased_seats_up.sql`，所有机构的加购名额初始为 0。
 
 ## 旧用户重新授权与发布顺序
 
 1. 在预发布环境演练建表、机构录入、授权、撤权和恢复。建表脚本为 `service/sql/workbench_authorization_up.sql`；新服务启动也会幂等初始化，结构失败会阻止启动。
 2. 用本目录 `legacy-candidates.sql` 只读列出历史候选人。先在同一数据库会话把 `@workbench_candidate_tenant` 设为实际 `TRACKING_TENANT`；未指定租户时名单为空。核实真实公司与应保留账号。候选名单不是新的授权事实，不能用 `can_withdraw` 或自填身份代替设计师认证记录。
-3. 按机构准备明确名单，普通机构最多 10 个启用账号。没有确定机构的用户保留原微信账号和内容，不自动获得工作台权限。用户 ID 不变，原项目和客户不迁移到公司共享空间。
+3. 按机构准备明确名单，普通机构的上限按基础 10 席加已开通的加购名额计算。没有确定机构的用户保留原微信账号和内容，不自动获得工作台权限。用户 ID 不变，原项目和客户不迁移到公司共享空间。
 4. 在预发布环境分别验收授权用户、未授权旧设计师、到期机构、停用成员及账号切换，完成微信开发者工具/真机验证，再安排正式发布窗口。
 5. 发布窗口配套部署服务端、后台、小程序并录入已核实生产授权。**没有额外门禁切换开关，新后端接入生产流量即强制授权。** 空授权表会拒绝全部旧工作台用户；名单录入完成前存在工作台维护空窗，须安排通知与核对。
 6. 小程序必须配套更新，特别是文案及继续对话的新接口。旧客户端调用通用聊天接口无法被服务器可靠识别为工作台写作，仅部署后端不能实现旧客户端的写作免扣费。发布后核对生产授权状态和原数据归属。

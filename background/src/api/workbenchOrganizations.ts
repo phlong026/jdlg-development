@@ -23,6 +23,7 @@ export interface WorkbenchOrganization {
     expires_at: string;
     note: string;
     seat_limit: number;
+    purchased_seats: number;
     used_seats: number;
     remaining_seats: number;
     unlimited_seats: boolean;
@@ -60,6 +61,19 @@ export interface OrganizationList {
 export interface OrganizationDetail {
     organization: WorkbenchOrganization;
     members: WorkbenchOrganizationMember[];
+    seat_changes?: WorkbenchSeatChange[];
+}
+
+export interface WorkbenchSeatChange {
+    previous_purchased_seats: number;
+    purchased_seats: number;
+    operator_user_id: number;
+    created_at: string;
+}
+
+export interface PurchasedSeatsInput {
+    purchased_seats: number;
+    expected_purchased_seats: number;
 }
 
 const base = '/api/v1/management/workbench-organizations';
@@ -79,6 +93,10 @@ export const createWorkbenchOrganization = async (input: OrganizationInput): Pro
 
 export const updateWorkbenchOrganization = async (id: number, input: Partial<OrganizationInput>): Promise<WorkbenchOrganization> =>
     dataOf(await patch<WorkbenchOrganization>(`${base}/${id}`, input));
+
+export const updateWorkbenchPurchasedSeats = async (id: number, input: PurchasedSeatsInput): Promise<void> => {
+    await patch(`${base}/${id}/purchased-seats`, input);
+};
 
 export const addWorkbenchMember = async (organizationId: number, userId: number): Promise<void> => {
     await post(`${base}/${organizationId}/members`, { user_id: userId });

@@ -72,7 +72,7 @@ export function OrganizationEditor({ organization, onClose, onSaved }: {
             <div className="org-drawer-body">
                 <p className="org-help">账号按机构有效期使用设计师工作台。</p>
                 <label>机构名称<input required maxLength={120} value={name} disabled={busy} onChange={event => { if (!inFlight.current) setName(event.target.value); }} placeholder="请输入公司或机构名称" /></label>
-                <label>账号上限<input value={organization?.unlimited_seats ? '不限名额（存量授权）' : '10 个启用账号'} readOnly /></label>
+                <label>账号上限<input value={organization?.unlimited_seats ? '不限名额（存量授权）' : organization ? `${organization.seat_limit} 个启用账号（含加购 ${organization.purchased_seats} 个）` : '10 个基础账号'} readOnly /></label>
                 <div className="org-date-fields">
                     <label>开始日期<input type="date" required value={start} disabled={busy} onChange={event => { if (!inFlight.current) setStart(event.target.value); }} /></label>
                     <label>截止日期<input type="date" required min={start || undefined} value={end} disabled={busy} onChange={event => { if (!inFlight.current) setEnd(event.target.value); }} /></label>
@@ -194,7 +194,7 @@ export function AuthorizationGrantDrawer({ organization: fixedOrganization, user
                 {organizationLoading && <p className="org-help">正在核对机构名额…</p>}
                 {organization && <div className="org-selection-summary"><strong>{organization.name}</strong><span>{organizationSeatCountLabel(organization)} · {organizationSeatAvailabilityLabel(organization)}</span><span>有效期：{authorizationDateRange(organization.starts_at, organization.expires_at)}</span><span>机构状态：{ORGANIZATION_STATUS_LABELS[organization.status]}</span></div>}
                 {fixedOrganization && user && <p className="org-help">将授权给 {formatUserName(user, user.id)}（ID {user.id}），{organization?.unlimited_seats ? '计入已用账号，不限制名额。' : '占用 1 个启用名额。'}</p>}
-                {full && <p className="org-error">该机构 10 个名额已满，请先停用不再使用的成员。</p>}
+                {full && organization && <p className="org-error">该机构 {organization.seat_limit} 个名额已满，请先停用不再使用的成员。</p>}
                 {existingCompany && <p className="org-error">该用户在「{currentGrant?.organization_name}」已有启用名额。请先在原机构明确停用，再重新授权。</p>}
                 {organization && organization.status !== 'active' && <p className="org-notice">可以预先分配账号；只有机构启用且处于有效期内，成员才可使用工作台。</p>}
                 <p className="org-help">授权沿用原微信账号及个人项目、内容和客户数据。AI 视频权限与计费独立。</p>

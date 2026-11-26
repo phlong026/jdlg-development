@@ -26,7 +26,7 @@
 .org-card-body { justify-content: space-between; align-items: flex-start; }
 .org-card-body p { color: #817365; margin: 8px 0 0; line-height: 1.7; }
 .org-actions { gap: 8px; }
-.org-card-meta { margin-top: 18px; gap: 28px; }
+.org-card-meta { margin-top: 18px; gap: 28px; align-items: flex-start; }
 .org-card-meta > div { display: flex; flex-direction: column; gap: 8px; }
 .org-card-meta span { color: #8f8276; font-size: var(--admin-font-caption); }
 .org-card-meta strong { font-size: var(--admin-font-body); font-weight: 600; }
@@ -82,6 +82,8 @@
   &:disabled, &[readonly] { color: #8a7b6e; background: #f8f6f2; }
 }
 .org-page .org-search-row { flex: 1; max-width: 520px; }
+.org-seat-editor input { width: 7rem; }
+.org-seat-editor .org-help, .org-seat-editor .org-error { margin: 8px 0 0; }
 .org-pagination { justify-content: flex-end; color: #8c7e71; margin-top: 18px; font-size: var(--admin-font-body); }
 .org-table-wrap { overflow-x: auto; width: 100%; }
 .org-table { border-collapse: collapse; width: 100%; font-size: var(--admin-font-body); }

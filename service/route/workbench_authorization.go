@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -64,11 +65,14 @@ func workbenchModelError(c *gin.Context, err error) {
 		workbenchAPIError(c, 400, invalid.Error())
 	case errors.Is(err, model.ErrWorkbenchOrganizationNotFound), errors.Is(err, model.ErrWorkbenchMemberNotFound):
 		workbenchAPIError(c, 404, err.Error())
-	case errors.Is(err, model.ErrWorkbenchSeatLimit), errors.Is(err, model.ErrWorkbenchOtherOrganization):
+	case errors.Is(err, model.ErrWorkbenchSeatLimit), errors.Is(err, model.ErrWorkbenchOtherOrganization),
+		errors.Is(err, model.ErrWorkbenchCapacityChanged), errors.Is(err, model.ErrWorkbenchCapacityBelowUsed),
+		errors.Is(err, model.ErrWorkbenchUnlimitedCapacity):
 		workbenchAPIError(c, 409, err.Error())
 	case errors.Is(err, model.ErrWorkbenchUserUnavailable):
 		workbenchAPIError(c, 400, err.Error())
 	default:
+		log.Printf("[workbench-authorization] operation=%s method=%s: %v", c.FullPath(), c.Request.Method, err)
 		workbenchAPIError(c, 503, "机构授权操作失败，请刷新后重试")
 	}
 }
@@ -194,7 +198,12 @@ func RegisterWorkbenchOrganizationRoutes(r *gin.RouterGroup, m *model.WorkbenchO
 			workbenchModelError(c, err)
 			return
 		}
-		workbenchAPIOK(c, gin.H{"organization": item, "members": members})
+		changes, err := m.RecentSeatChanges(c.Request.Context(), id)
+		if err != nil {
+			workbenchModelError(c, err)
+			return
+		}
+		workbenchAPIOK(c, gin.H{"organization": item, "members": members, "seat_changes": changes})
 	})
 	organizations.PATCH("/:id", func(c *gin.Context) {
 		id, ok := workbenchPathID(c, "id")
@@ -220,6 +229,42 @@ func RegisterWorkbenchOrganizationRoutes(r *gin.RouterGroup, m *model.WorkbenchO
 		}
 		c.Set("management.audit.target_type", action)
 		c.Set("management.audit.target_id", strconv.FormatInt(id, 10))
+		workbenchAPIOK(c, item)
+	})
+	organizations.PATCH("/:id/purchased-seats", func(c *gin.Context) {
+		id, ok := workbenchPathID(c, "id")
+		if !ok {
+			return
+		}
+		var input struct {
+			Purchased *int `json:"purchased_seats"`
+			Expected  *int `json:"expected_purchased_seats"`
+		}
+		if !workbenchBind(c, &input) {
+			return
+		}
+		if input.Purchased == nil || input.Expected == nil {
+			workbenchAPIError(c, 400, "请提供当前和调整后的加购名额")
+			return
+		}
+		operator := GetUserID(c)
+		if operator <= 0 {
+			workbenchAPIError(c, 401, "请先登录管理后台")
+			return
+		}
+		value, _ := c.Get("management.access")
+		access, ok := value.(managementAccess)
+		if !ok || !access.Enabled || access.Scope != "platform_admin" {
+			workbenchAPIError(c, 403, "仅平台管理员可以修改账号上限")
+			return
+		}
+		c.Set("management.audit.target_type", "workbench_organization_purchased_seats")
+		c.Set("management.audit.target_id", strconv.FormatInt(id, 10))
+		item, err := m.UpdatePurchasedSeats(c.Request.Context(), id, operator, *input.Expected, *input.Purchased)
+		if err != nil {
+			workbenchModelError(c, err)
+			return
+		}
 		workbenchAPIOK(c, item)
 	})
 	memberResponse := func(c *gin.Context, organizationID, userID int64) {

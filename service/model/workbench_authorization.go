@@ -5,17 +5,22 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
 
 const WorkbenchSeatLimit = 10
+const maxWorkbenchPurchasedSeats = math.MaxInt32 - WorkbenchSeatLimit
 
 var (
 	ErrWorkbenchOrganizationNotFound = errors.New("机构不存在")
 	ErrWorkbenchMemberNotFound       = errors.New("该用户不在此机构中")
-	ErrWorkbenchSeatLimit            = errors.New("机构的 10 个账号名额已用满，请先停用不再使用的账号")
+	ErrWorkbenchSeatLimit            = errors.New("机构账号名额已用满")
+	ErrWorkbenchCapacityChanged      = errors.New("账号上限已被调整，请刷新机构详情后重试")
+	ErrWorkbenchCapacityBelowUsed    = errors.New("调整后的上限低于已启用账号数，请先停用相应成员")
+	ErrWorkbenchUnlimitedCapacity    = errors.New("不限名额的机构无需调整账号上限")
 	ErrWorkbenchOtherOrganization    = errors.New("用户已在其他机构启用，请先停用原机构授权")
 	ErrWorkbenchUserUnavailable      = errors.New("只能授权正常、未合并的已注册小程序用户")
 )
@@ -58,6 +63,7 @@ type WorkbenchOrganization struct {
 	ExpiresAt      time.Time `json:"expires_at"`
 	Note           string    `json:"note"`
 	UnlimitedSeats bool      `json:"unlimited_seats"`
+	PurchasedSeats int       `json:"purchased_seats"`
 	SeatLimit      int       `json:"seat_limit"`
 	UsedSeats      int       `json:"used_seats"`
 	RemainingSeats int       `json:"remaining_seats"`
@@ -90,6 +96,13 @@ type WorkbenchOrganizationMember struct {
 	Authorization WorkbenchAuthorization `json:"authorization"`
 }
 
+type WorkbenchSeatChange struct {
+	PreviousPurchasedSeats int       `json:"previous_purchased_seats"`
+	PurchasedSeats         int       `json:"purchased_seats"`
+	OperatorUserID         int64     `json:"operator_user_id"`
+	CreatedAt              time.Time `json:"created_at"`
+}
+
 type WorkbenchOrganizationModel struct{ DB *sql.DB }
 
 func NewWorkbenchOrganizationModel(db *sql.DB) *WorkbenchOrganizationModel {
@@ -109,6 +122,7 @@ func (m *WorkbenchOrganizationModel) InitTable() error {
    expires_at_ms BIGINT NOT NULL,
    note VARCHAR(2000) NOT NULL DEFAULT '',
    unlimited_seats BOOLEAN NOT NULL DEFAULT FALSE,
+   purchased_seats INT UNSIGNED NOT NULL DEFAULT 0,
    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
    updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
    INDEX idx_workbench_organization_name (name),
@@ -127,20 +141,33 @@ func (m *WorkbenchOrganizationModel) InitTable() error {
    INDEX idx_workbench_user_history (user_id,enabled,updated_at,id),
    INDEX idx_workbench_org_seats (organization_id,enabled)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+		`CREATE TABLE IF NOT EXISTS workbench_organization_seat_changes (
+   id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+   organization_id BIGINT UNSIGNED NOT NULL,
+   previous_purchased_seats INT UNSIGNED NOT NULL,
+   purchased_seats INT UNSIGNED NOT NULL,
+   operator_user_id BIGINT UNSIGNED NOT NULL,
+   created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+   INDEX idx_workbench_seat_change_org (organization_id,id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 	} {
 		if _, err := m.DB.Exec(schema); err != nil {
 			return err
 		}
 	}
-	var hasUnlimitedSeats bool
-	if err := m.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM information_schema.COLUMNS
- WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='workbench_organizations' AND COLUMN_NAME='unlimited_seats')`).Scan(&hasUnlimitedSeats); err != nil {
-		return err
-	}
-	if !hasUnlimitedSeats {
-		_, err := m.DB.Exec(`ALTER TABLE workbench_organizations ADD COLUMN unlimited_seats BOOLEAN NOT NULL DEFAULT FALSE`)
-		if err != nil && !isIdempotentAlterSkip(err) {
+	for _, migration := range []struct{ column, statement string }{
+		{"unlimited_seats", `ALTER TABLE workbench_organizations ADD COLUMN unlimited_seats BOOLEAN NOT NULL DEFAULT FALSE`},
+		{"purchased_seats", `ALTER TABLE workbench_organizations ADD COLUMN purchased_seats INT UNSIGNED NOT NULL DEFAULT 0`},
+	} {
+		var exists bool
+		if err := m.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM information_schema.COLUMNS
+ WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='workbench_organizations' AND COLUMN_NAME=?)`, migration.column).Scan(&exists); err != nil {
 			return err
+		}
+		if !exists {
+			if _, err := m.DB.Exec(migration.statement); err != nil && !isIdempotentAlterSkip(err) {
+				return err
+			}
 		}
 	}
 	return nil
@@ -168,15 +195,15 @@ func ValidateWorkbenchOrganization(o *WorkbenchOrganization) error {
 
 // Unlimited capacity is a stored operations policy. Zero is the API's
 // non-applicable value for a limit, never a cap for an unrestricted institution.
-func workbenchSeatLimit(unlimited bool) int {
+func workbenchSeatLimit(unlimited bool, purchased int) int {
 	if unlimited {
 		return 0
 	}
-	return WorkbenchSeatLimit
+	return WorkbenchSeatLimit + purchased
 }
 
 func (o *WorkbenchOrganization) present(now time.Time) {
-	o.SeatLimit = workbenchSeatLimit(o.UnlimitedSeats)
+	o.SeatLimit = workbenchSeatLimit(o.UnlimitedSeats, o.PurchasedSeats)
 	o.RemainingSeats = max(0, o.SeatLimit-o.UsedSeats)
 	switch {
 	case !o.Enabled:
@@ -192,13 +219,13 @@ func (o *WorkbenchOrganization) present(now time.Time) {
 
 type workbenchRowScanner interface{ Scan(...any) error }
 
-const workbenchOrganizationColumns = `o.id,o.name,o.enabled,o.starts_at_ms,o.expires_at_ms,o.note,o.created_at,o.updated_at,o.unlimited_seats,
+const workbenchOrganizationColumns = `o.id,o.name,o.enabled,o.starts_at_ms,o.expires_at_ms,o.note,o.created_at,o.updated_at,o.unlimited_seats,o.purchased_seats,
  (SELECT COUNT(*) FROM workbench_organization_members wm WHERE wm.organization_id=o.id AND wm.enabled=TRUE)`
 
 func scanWorkbenchOrganization(row workbenchRowScanner, now time.Time) (WorkbenchOrganization, error) {
 	var o WorkbenchOrganization
 	var start, end int64
-	err := row.Scan(&o.ID, &o.Name, &o.Enabled, &start, &end, &o.Note, &o.CreatedAt, &o.UpdatedAt, &o.UnlimitedSeats, &o.UsedSeats)
+	err := row.Scan(&o.ID, &o.Name, &o.Enabled, &start, &end, &o.Note, &o.CreatedAt, &o.UpdatedAt, &o.UnlimitedSeats, &o.PurchasedSeats, &o.UsedSeats)
 	o.StartsAt = time.UnixMilli(start).UTC()
 	o.ExpiresAt = time.UnixMilli(end).UTC()
 	o.present(now)
@@ -330,7 +357,8 @@ func (m *WorkbenchOrganizationModel) SetMember(ctx context.Context, organization
 		return ErrWorkbenchUserUnavailable
 	}
 	var unlimited bool
-	err = tx.QueryRowContext(ctx, `SELECT unlimited_seats FROM workbench_organizations WHERE id=? FOR UPDATE`, organizationID).Scan(&unlimited)
+	var purchased int
+	err = tx.QueryRowContext(ctx, `SELECT unlimited_seats,purchased_seats FROM workbench_organizations WHERE id=? FOR UPDATE`, organizationID).Scan(&unlimited, &purchased)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrWorkbenchOrganizationNotFound
 	}
@@ -363,8 +391,8 @@ func (m *WorkbenchOrganizationModel) SetMember(ctx context.Context, organization
 			if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM workbench_organization_members WHERE organization_id=? AND enabled=TRUE`, organizationID).Scan(&used); err != nil {
 				return err
 			}
-			if used >= WorkbenchSeatLimit {
-				return ErrWorkbenchSeatLimit
+			if limit := workbenchSeatLimit(false, purchased); used >= limit {
+				return fmt.Errorf("%w，当前上限 %d 个", ErrWorkbenchSeatLimit, limit)
 			}
 		}
 	}
@@ -380,7 +408,7 @@ func (m *WorkbenchOrganizationModel) SetMember(ctx context.Context, organization
 }
 
 const workbenchAuthorizationColumns = `u.user_type,COALESCE(u.status,'active'),COALESCE(u.merge_status,'normal'),
- wm.organization_id,wm.enabled,o.name,o.enabled,o.starts_at_ms,o.expires_at_ms,o.unlimited_seats`
+ wm.organization_id,wm.enabled,o.name,o.enabled,o.starts_at_ms,o.expires_at_ms,o.unlimited_seats,COALESCE(o.purchased_seats,0)`
 const workbenchAuthorizationJoins = ` LEFT JOIN workbench_organization_members wm ON wm.id=(
  SELECT wm2.id FROM workbench_organization_members wm2 WHERE wm2.user_id=u.id ORDER BY wm2.enabled DESC,wm2.updated_at DESC,wm2.id DESC LIMIT 1)
  LEFT JOIN workbench_organizations o ON o.id=wm.organization_id`
@@ -405,7 +433,8 @@ func scanWorkbenchAuthorization(row workbenchRowScanner, now time.Time, userID *
 	var orgID, start, end sql.NullInt64
 	var name sql.NullString
 	var member, orgEnabled, unlimited sql.NullBool
-	dest := []any{&userType, &status, &mergeStatus, &orgID, &member, &name, &orgEnabled, &start, &end, &unlimited}
+	var purchased int
+	dest := []any{&userType, &status, &mergeStatus, &orgID, &member, &name, &orgEnabled, &start, &end, &unlimited, &purchased}
 	if userID != nil {
 		dest = append([]any{userID}, dest...)
 	}
@@ -425,7 +454,7 @@ func scanWorkbenchAuthorization(row workbenchRowScanner, now time.Time, userID *
 		a.StartsAt = &s
 		a.ExpiresAt = &e
 		a.UnlimitedSeats = unlimited.Bool
-		a.SeatLimit = workbenchSeatLimit(a.UnlimitedSeats)
+		a.SeatLimit = workbenchSeatLimit(a.UnlimitedSeats, purchased)
 	}
 	return evaluateWorkbenchAuthorization(a, userType, status, mergeStatus, orgEnabled.Valid && orgEnabled.Bool, now), nil
 }
@@ -509,7 +538,7 @@ func (m *WorkbenchOrganizationModel) Members(ctx context.Context, organization W
 		}
 		item.PhoneMasked = maskWorkbenchPhone(phone)
 		enabled := item.Enabled
-		item.Authorization = evaluateWorkbenchAuthorization(WorkbenchAuthorization{UnlimitedSeats: organization.UnlimitedSeats, SeatLimit: workbenchSeatLimit(organization.UnlimitedSeats), OrganizationID: organization.ID, OrganizationName: organization.Name, StartsAt: &organization.StartsAt, ExpiresAt: &organization.ExpiresAt, MemberEnabled: &enabled}, userType, status, mergeStatus, organization.Enabled, now)
+		item.Authorization = evaluateWorkbenchAuthorization(WorkbenchAuthorization{UnlimitedSeats: organization.UnlimitedSeats, SeatLimit: workbenchSeatLimit(organization.UnlimitedSeats, organization.PurchasedSeats), OrganizationID: organization.ID, OrganizationName: organization.Name, StartsAt: &organization.StartsAt, ExpiresAt: &organization.ExpiresAt, MemberEnabled: &enabled}, userType, status, mergeStatus, organization.Enabled, now)
 		items = append(items, item)
 	}
 	return items, rows.Err()

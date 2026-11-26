@@ -35,8 +35,9 @@ func (managementSessionAuth) Login(_ context.Context, req interface{}) (*process
 }
 
 type managementSessionDB struct {
-	enabled bool
-	scope   string
+	enabled    bool
+	scope      string
+	queryError error
 }
 
 func (d *managementSessionDB) Connect(context.Context) (driver.Conn, error) { return d, nil }
@@ -48,6 +49,9 @@ func (d *managementSessionDB) Begin() (driver.Tx, error)                    { re
 func (d *managementSessionDB) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if !strings.Contains(query, "FROM management_access") || len(args) != 1 || args[0].Value != int64(7) {
 		return nil, errors.New("unexpected query")
+	}
+	if d.queryError != nil {
+		return nil, d.queryError
 	}
 	return &profileGateAuthRows{columns: []string{"scope", "enabled", "version"}, values: [][]driver.Value{{d.scope, d.enabled, int64(1)}}}, nil
 }

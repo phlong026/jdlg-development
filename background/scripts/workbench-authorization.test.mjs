@@ -13,7 +13,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : !node || typeof node !== 'object' ? [] : [node, ...nodes(node.props?.children)];
 const text = node => Array.isArray(node) ? node.map(text).join('') : node == null || typeof node === 'boolean' ? '' : typeof node === 'object' ? text(node.props?.children) : String(node);
-const organization = (id = 1, overrides = {}) => ({ id, name: `机构 ${id}`, enabled: true, status: 'active', starts_at: '2026-11-24T00:00:00+08:00', expires_at: '2027-11-24T00:00:00+08:00', note: '', seat_limit: 10, used_seats: 9, remaining_seats: 1, unlimited_seats: false, ...overrides });
+const organization = (id = 1, overrides = {}) => ({ id, name: `机构 ${id}`, enabled: true, status: 'active', starts_at: '2026-11-24T00:00:00+08:00', expires_at: '2027-11-24T00:00:00+08:00', note: '', seat_limit: 10, purchased_seats: 0, used_seats: 9, remaining_seats: 1, unlimited_seats: false, ...overrides });
 const user = (id = 7, overrides = {}) => ({ id, nickname: `微信用户 ${id}`, user_type: 'miniprogram', status: 'active', workbench_authorization: { allowed: false, status: 'unauthorized', seat_limit: 10, unlimited_seats: false }, ...overrides });
 
 function environment(overrides = {}) {
@@ -27,6 +27,7 @@ function environment(overrides = {}) {
         addWorkbenchMember: async (...args) => { env.calls.push({ kind: 'grant', args }); },
         createWorkbenchOrganization: async input => { env.calls.push({ kind: 'create', input }); return organization(3, input); },
         updateWorkbenchOrganization: async (id, input) => { env.calls.push({ kind: 'update', id, input }); return organization(id, input); },
+        updateWorkbenchPurchasedSeats: async (id, input) => { env.calls.push({ kind: 'purchased-seats', id, input }); },
         setWorkbenchMemberEnabled: async (...args) => { env.calls.push({ kind: 'member', args }); },
         ...overrides,
     };
@@ -113,6 +114,7 @@ test('renewal sends exact day boundaries without overwriting enabled state; dupl
     assert.equal(closes, 0); assert.equal(env.calls.length, 1);
     assert.equal(env.calls[0].input.expires_at, '2028-02-01T00:00:00+08:00');
     assert.equal('enabled' in env.calls[0].input, false);
+    assert.equal('purchased_seats' in env.calls[0].input, false);
     assert.equal(h.button('保存中…').props.disabled, true);
     pending.reject(new Error('fixture save failure')); await first; h.render();
     assert.match(text(h.tree), /fixture save failure/);
@@ -121,12 +123,12 @@ test('renewal sends exact day boundaries without overwriting enabled state; dupl
     await h.submit(); assert.equal(saved, 1);
 });
 
-test('grant blocks the eleventh seat and users with another enabled institution without issuing a write', async () => {
-    const env = environment({ getWorkbenchOrganization: async id => ({ organization: organization(id, { used_seats: 10, remaining_seats: 0 }), members: [] }) });
+test('grant blocks the next seat at the actual purchased limit and users with another enabled institution without issuing a write', async () => {
+    const env = environment({ getWorkbenchOrganization: async id => ({ organization: organization(id, { purchased_seats: 2, seat_limit: 12, used_seats: 12, remaining_seats: 0 }), members: [] }) });
     let h = env.mount('component/WorkbenchAuthorization.tsx', 'AuthorizationGrantDrawer', { organization: organization(), onClose() {}, onSaved() {} });
     await h.flush(); h.pick(7);
     assert.equal(h.button('确认授权').props.disabled, true); await h.submit(); assert.equal(env.calls.length, 0);
-    assert.match(text(h.tree), /10 个名额已满/);
+    assert.match(text(h.tree), /12 个名额已满/);
     env.api.getWorkbenchOrganization = async id => ({ organization: organization(id), members: [] });
     h = env.mount('component/WorkbenchAuthorization.tsx', 'AuthorizationGrantDrawer', { user: user(7, { workbench_authorization: { status: 'organization_disabled', member_enabled: true, organization_id: 99, organization_name: '原机构' } }), onClose() {}, onSaved() {} });
     await h.flush(); h.pick(1); await h.flush();
@@ -159,6 +161,56 @@ test('legacy unlimited institution stays selectable and grantable while every ca
     assert.match(text(detail.tree), /已用 15 个，不限名额/);
     assert.equal(detail.button('添加账号').props.disabled, false);
     assert.doesNotMatch(text(detail.tree), /10 个名额已满/);
+});
+
+test('purchased-seat editor submits total seats with optimistic version, preserves conflicts, and stays hidden for unlimited institutions', async () => {
+    const normal = organization(3, { purchased_seats: 2, seat_limit: 12, used_seats: 11, remaining_seats: 1 });
+    const conflict = Object.assign(new Error('加购名额已由其他管理员修改'), { status: 409 });
+    const env = environment({
+        getWorkbenchOrganization: async () => ({
+            organization: normal,
+            members: [],
+            seat_changes: [{ previous_purchased_seats: 1, purchased_seats: 2, operator_user_id: 9, created_at: '2026-11-27T10:00:00+08:00' }],
+        }),
+        updateWorkbenchPurchasedSeats: async (id, input) => { env.calls.push({ kind: 'purchased-seats', id, input }); throw conflict; },
+    });
+    const h = env.mount('pages/organizationDetail.tsx', 'OrganizationDetailContent', { id: 3 });
+    await h.flush();
+    assert.match(text(h.tree), /基础名额 10 个.*加购名额 2 个.*总上限 12 个/);
+    assert.match(text(h.tree), /加购名额调整记录.*1 个.*2 个.*管理员 ID 9/);
+    assert.equal(h.button('修改上限').props.disabled, undefined);
+    h.button('修改上限').props.onClick();
+    h.render();
+    const accountCount = h.find(node => node.props.className === 'org-card-meta');
+    assert.ok(nodes(accountCount).some(node => node.type === env.load('pages/organizationDetail.tsx').PurchasedSeatsEditor));
+    const editor = env.mount('pages/organizationDetail.tsx', 'PurchasedSeatsEditor', { organization: normal, onClose() {}, onSaved() {} });
+    assert.equal(editor.tree.type, 'form');
+    assert.equal(editor.field('总账号上限').props.value, '12');
+    assert.match(text(editor.tree), /基础 10 个.*加购 2 个/);
+    editor.change('总账号上限', '10');
+    assert.equal(editor.button('确认调整').props.disabled, true);
+    assert.match(text(editor.tree), /不能低于已用账号/);
+    editor.change('总账号上限', '13');
+    await editor.submit(); editor.render();
+    assert.equal(env.calls[0].kind, 'purchased-seats');
+    assert.equal(env.calls[0].id, 3);
+    assert.equal(env.calls[0].input.purchased_seats, 3);
+    assert.equal(env.calls[0].input.expected_purchased_seats, 2);
+    assert.match(text(editor.tree), /加购名额已由其他管理员修改.*当前输入已保留.*刷新机构详情后重试/);
+    assert.equal(editor.field('总账号上限').props.value, '13');
+    assert.equal(editor.button('确认调整').props.disabled, true);
+
+    const fallbackEnv = environment({ updateWorkbenchPurchasedSeats: async () => { throw Object.assign(new Error(''), { status: 409 }); } });
+    const fallbackEditor = fallbackEnv.mount('pages/organizationDetail.tsx', 'PurchasedSeatsEditor', { organization: normal, onClose() {}, onSaved() {} });
+    fallbackEditor.change('总账号上限', '13');
+    await fallbackEditor.submit(); fallbackEditor.render();
+    assert.match(text(fallbackEditor.tree), /机构状态已变化，请刷新后重试.*当前输入已保留/);
+    assert.equal(fallbackEditor.button('确认调整').props.disabled, true);
+
+    const unlimitedEnv = environment({ getWorkbenchOrganization: async () => ({ organization: organization(8, { unlimited_seats: true, seat_limit: 0, purchased_seats: 0, used_seats: 20, remaining_seats: 0 }), members: [] }) });
+    const unlimited = unlimitedEnv.mount('pages/organizationDetail.tsx', 'OrganizationDetailContent', { id: 8 });
+    await unlimited.flush();
+    assert.equal(nodes(unlimited.tree).some(node => node.type === 'button' && text(node) === '修改上限'), false);
 });
 
 test('late institution selection cannot replace the current target; only one grant submits and unmount ignores its result', async () => {
