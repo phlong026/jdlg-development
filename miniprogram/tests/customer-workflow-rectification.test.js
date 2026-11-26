@@ -237,14 +237,20 @@ test('K01 客户明细只展示项目活动摘要且可打开本人项目，保�
  h.page.openCustomerProject({currentTarget:{dataset:{id:'project-one'}}});assert.match(h.navigation[0],/project_id=project-one/);
 });
 
-test('分享记录原生编译后显示封面和本人访问，左滑项提供删除按钮', { skip: !fs.existsSync(wxmlCompiler) }, () => {
+test('分享记录原生编译后显示实图和真实访客指标，左滑项提供删除按钮', { skip: !fs.existsSync(wxmlCompiler) }, () => {
  const tree=compiledWXML('sharevisits',{
-  __profileAccessMounted:true,authorization:{allowed:true},activeTab:'shares',shareSwipeID:'self-share',
-  items:[{share_id:'self-share',cover:'wxfile://actual.jpg',title:'测试方案',self_visits_text:'本人访问 1 次',has_visits:false}],
+  __profileAccessMounted:true,activeTab:'shares',shareSwipeID:'share',
+  items:[
+   {share_id:'share',cover:'wxfile://actual.jpg',title:'测试方案',visitor_count:2,page_views:3,has_visits:true,last_visit_text:'2026-11-26 14:10',self_visits_text:'本人访问 1 次'},
+   {share_id:'empty',visitor_count:0,page_views:0,has_visits:false},
+  ],
  });
  assert.match(tree,/wxfile:\/\/actual.jpg/);
- assert.match(tree,/本人访问 1 次/);
+ assert.match(tree,/2 位访客/);
+ assert.match(tree,/3 次浏览/);
+ assert.match(tree,/最近客户访问 2026-11-26 14:10/);
  assert.match(tree,/暂无客户访问/);
+ assert.doesNotMatch(tree,/本人访问/);
  assert.match(tree,/share-card-swiped/);
  assert.match(tree,/confirmShareDelete/);
 });

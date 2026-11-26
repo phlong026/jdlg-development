@@ -250,16 +250,3 @@ test('分享记录删除确认离页后失效，服务端拒绝时清理当前�
  page.confirmShareDelete(tap);
  assert.equal(dialogs.length,0);
 });
-
-test('本人打开分享独立显示次数和时间，客户指标保持后端口径',async()=>{
- const {page}=runtime([{
-  share_id:'own-share',visitor_count:0,page_views:0,self_page_views:2,last_self_visit:'2026-11-26T06:10:00Z',
- }]);
- page._token='login-token';
- await page.reloadShares();
- const share=page.data.items[0];
- assert.equal(share.self_visits_text,'本人访问 2 次 · 2026-11-26 14:10');
- assert.equal(share.has_visits,false);
- assert.equal(share.visitor_count,0);
- assert.equal(share.page_views,0);
-});

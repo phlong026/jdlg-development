@@ -544,8 +544,6 @@ Page({
       const rows = (page.items || []).map(item => {
         const visitorCount = Number(item.visitor_count || 0);
         const pageViews = Number(item.page_views || 0);
-        const selfViews = Number(item.self_page_views || 0);
-        const lastSelfVisit = displayTime(item.last_self_visit);
         return {
           ...item,
           title: displayTitle(item),
@@ -563,7 +561,6 @@ Page({
           has_visits: visitorCount > 0 || pageViews > 0 || !!item.last_visit,
           last_visit_text: displayTime(item.last_visit),
           created_at_text: displayTime(item.created_at),
-          self_visits_text: selfViews > 0 ? '本人访问 ' + selfViews + ' 次' + (lastSelfVisit ? ' · ' + lastSelfVisit : '') : '',
         };
       });
       this._loadedTabs = this._loadedTabs || {};
