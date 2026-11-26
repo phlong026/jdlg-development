@@ -60,6 +60,7 @@ func TestWorkbenchOrganizationRejectsMalformedDatesAndClientSeatLimit(t *testing
 		`{}`, `{"name":"公司","starts_at":"2026-11-24","expires_at":"2027-11-24"}`,
 		`{"name":"公司","starts_at":"2026-11-24T00:00:00+08:00","expires_at":"2026-11-24T00:00:00+08:00"}`,
 		`{"name":"公司","starts_at":"2026-11-24T00:00:00+08:00","expires_at":"2027-11-24T00:00:00+08:00","seat_limit":100}`,
+		`{"name":"公司","starts_at":"2026-11-24T00:00:00+08:00","expires_at":"2027-11-24T00:00:00+08:00","unlimited_seats":true}`,
 		`{} {}`, strings.Repeat(" ", 17<<10) + `{}`,
 	} {
 		response := httptest.NewRecorder()
@@ -67,6 +68,11 @@ func TestWorkbenchOrganizationRejectsMalformedDatesAndClientSeatLimit(t *testing
 		if response.Code != 400 {
 			t.Fatalf("invalid create accepted: status=%d body=%s", response.Code, response.Body.String())
 		}
+	}
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest("PATCH", "/management/workbench-organizations/1", strings.NewReader(`{"unlimited_seats":true}`)))
+	if response.Code != 400 {
+		t.Fatalf("capacity override accepted in update: %d", response.Code)
 	}
 }
 

@@ -256,6 +256,54 @@ func TestWorkbenchAuthorizationMySQLCrossOrganizationAndFreshStatus(t *testing.T
 	}
 }
 
+func TestWorkbenchAuthorizationMySQLUnlimitedCapacityIsPerOrganization(t *testing.T) {
+	db := workbenchAuthorizationTestDB(t)
+	m := NewWorkbenchOrganizationModel(db)
+	ctx := context.Background()
+	legacy := createWorkbenchTestOrganization(t, m, "存量工作台授权")
+	regular := createWorkbenchTestOrganization(t, m, legacy.Name)
+	if _, err := db.Exec(`ALTER TABLE workbench_organizations DROP COLUMN unlimited_seats`); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.InitTable(); err != nil {
+		t.Fatalf("upgrade existing organization table: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE workbench_organizations SET unlimited_seats=TRUE WHERE id=?`, legacy.ID); err != nil {
+		t.Fatal(err)
+	}
+	for id := int64(1); id <= 12; id++ {
+		if err := m.SetMember(ctx, legacy.ID, id, true, true); err != nil {
+			t.Fatalf("add legacy member %d: %v", id, err)
+		}
+	}
+	for id := int64(21); id <= 30; id++ {
+		if err := m.SetMember(ctx, regular.ID, id, true, true); err != nil {
+			t.Fatalf("add regular member %d: %v", id, err)
+		}
+	}
+	if err := m.SetMember(ctx, regular.ID, 31, true, true); !errors.Is(err, ErrWorkbenchSeatLimit) {
+		t.Fatalf("ordinary institution with the same name bypassed capacity: %v", err)
+	}
+	if err := m.SetMember(ctx, legacy.ID, 21, true, true); !errors.Is(err, ErrWorkbenchOtherOrganization) {
+		t.Fatalf("unlimited institution bypassed the one-institution rule: %v", err)
+	}
+	got, err := m.Get(ctx, legacy.ID)
+	if err != nil || !got.UnlimitedSeats || got.UsedSeats != 12 || got.SeatLimit != 0 || got.RemainingSeats != 0 {
+		t.Fatalf("unlimited institution capacity: %+v %v", got, err)
+	}
+	statuses, err := WorkbenchAuthorizationsForUsers(ctx, db, []int64{12, 21, 31})
+	if err != nil || !statuses[12].Allowed || !statuses[12].UnlimitedSeats || statuses[12].SeatLimit != 0 ||
+		!statuses[21].Allowed || statuses[21].UnlimitedSeats || statuses[21].SeatLimit != WorkbenchSeatLimit || statuses[31].Allowed {
+		t.Fatalf("workbench status capacity: %+v %v", statuses, err)
+	}
+	if err := m.SetMember(ctx, legacy.ID, 12, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetMember(ctx, legacy.ID, 12, true, false); err != nil {
+		t.Fatalf("re-enable unlimited institution member over ten: %v", err)
+	}
+}
+
 func TestWorkbenchAuthorizationMySQLUserFilterParityAndNoImplicitGrant(t *testing.T) {
 	db := workbenchAuthorizationTestDB(t)
 	m := NewWorkbenchOrganizationModel(db)

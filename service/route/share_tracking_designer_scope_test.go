@@ -42,11 +42,11 @@ func (designerScopeConn) Prepare(string) (driver.Stmt, error) { return nil, driv
 func (designerScopeConn) Close() error                        { return nil }
 func (designerScopeConn) Begin() (driver.Tx, error)           { return nil, driver.ErrSkip }
 func workbenchAuthorizationFixtureRows(kind, status string, licensed bool) driver.Rows {
-	values := []driver.Value{kind, status, "normal", nil, nil, nil, nil, nil, nil}
+	values := []driver.Value{kind, status, "normal", nil, nil, nil, nil, nil, nil, nil}
 	if licensed {
-		values = []driver.Value{kind, status, "normal", int64(1), true, "授权机构", true, time.Now().Add(-time.Hour).UnixMilli(), time.Now().Add(time.Hour).UnixMilli()}
+		values = []driver.Value{kind, status, "normal", int64(1), true, "授权机构", true, time.Now().Add(-time.Hour).UnixMilli(), time.Now().Add(time.Hour).UnixMilli(), false}
 	}
-	return &profileGateAuthRows{columns: []string{"user_type", "status", "merge_status", "organization_id", "member_enabled", "name", "organization_enabled", "starts_at_ms", "expires_at_ms"}, values: [][]driver.Value{values}}
+	return &profileGateAuthRows{columns: []string{"user_type", "status", "merge_status", "organization_id", "member_enabled", "name", "organization_enabled", "starts_at_ms", "expires_at_ms", "unlimited_seats"}, values: [][]driver.Value{values}}
 }
 func (c designerScopeConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	c.state.queries++

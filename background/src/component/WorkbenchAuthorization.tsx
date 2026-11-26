@@ -10,7 +10,8 @@ import {
 import { formatUserName } from '../utils/displayName';
 import {
     authorizationDate, authorizationDatePayload, authorizationDateRange,
-    organizationDetailPath, ORGANIZATION_STATUS_LABELS, WORKBENCH_STATUS_LABELS,
+    organizationDetailPath, organizationHasAvailableSeat, organizationSeatAvailabilityLabel,
+    organizationSeatCountLabel, ORGANIZATION_STATUS_LABELS, WORKBENCH_STATUS_LABELS,
 } from '../utils/workbenchAuthorization';
 import './workbenchAuthorization.scss';
 
@@ -69,9 +70,9 @@ export function OrganizationEditor({ organization, onClose, onSaved }: {
     return <AuthorizationDrawer title={organization ? '编辑机构与有效期' : '新建机构授权'} busy={busy} onClose={close}>
         <form onSubmit={save} className="org-form">
             <div className="org-drawer-body">
-                <p className="org-help">每家机构最多启用 10 个已有微信用户账号，按机构有效期使用设计师工作台。</p>
+                <p className="org-help">普通机构最多启用 10 个已有微信用户账号；存量工作台授权不限制名额。账号统一按机构有效期使用设计师工作台。</p>
                 <label>机构名称<input required maxLength={120} value={name} disabled={busy} onChange={event => { if (!inFlight.current) setName(event.target.value); }} placeholder="请输入公司或机构名称" /></label>
-                <label>账号上限<input value="10 个启用账号" readOnly /></label>
+                <label>账号上限<input value={organization?.unlimited_seats ? '不限名额（存量授权）' : '10 个启用账号'} readOnly /></label>
                 <div className="org-date-fields">
                     <label>开始日期<input type="date" required value={start} disabled={busy} onChange={event => { if (!inFlight.current) setStart(event.target.value); }} /></label>
                     <label>截止日期<input type="date" required min={start || undefined} value={end} disabled={busy} onChange={event => { if (!inFlight.current) setEnd(event.target.value); }} /></label>
@@ -147,7 +148,7 @@ export function AuthorizationGrantDrawer({ organization: fixedOrganization, user
     const currentGrant = user?.workbench_authorization;
     const existingCompany = currentGrant?.member_enabled && currentGrant.organization_id && currentGrant.organization_id !== organization?.id;
     const sameEnabledMember = currentGrant?.member_enabled && currentGrant.organization_id === organization?.id;
-    const full = !!organization && organization.remaining_seats <= 0 && !sameEnabledMember;
+    const full = !!organization && !organizationHasAvailableSeat(organization) && !sameEnabledMember;
     const canSubmit = !!organization && !!user && user.user_type === 'miniprogram' && user.status !== 'banned' && !existingCompany && !full && !loading && !organizationLoading;
     const save = async (event: React.FormEvent) => {
         event.preventDefault();
@@ -185,14 +186,14 @@ export function AuthorizationGrantDrawer({ organization: fixedOrganization, user
                             {fixedOrganization ? users.map(item => <button key={item.id} type="button" className={`org-picker-row ${user?.id === item.id ? 'selected' : ''}`} disabled={busy || item.status === 'banned'} onClick={() => { if (!inFlight.current) { setUser(item); setError(''); } }}>
                                 <span><strong>{formatUserName(item, item.id)}</strong><small>ID {item.id} · {item.phone || '未授权手机号'}</small></span><WorkbenchAuthorizationStatus value={item.workbench_authorization} />
                             </button>) : organizations.map(item => <button key={item.id} type="button" className={`org-picker-row ${organization?.id === item.id ? 'selected' : ''}`} disabled={busy} onClick={() => void selectOrganization(item)}>
-                                <span><strong>{item.name}</strong><small>{ORGANIZATION_STATUS_LABELS[item.status]} · {item.used_seats}/{item.seat_limit} 个账号</small></span><span>{item.remaining_seats > 0 ? `剩余 ${item.remaining_seats} 个` : '名额已满'}</span>
+                                <span><strong>{item.name}</strong><small>{ORGANIZATION_STATUS_LABELS[item.status]} · {organizationSeatCountLabel(item)}</small></span><span>{organizationSeatAvailabilityLabel(item)}</span>
                             </button>)}
                             {(fixedOrganization ? users : organizations).length === 0 && <p className="org-empty">暂无符合条件的{fixedOrganization ? '已有微信用户' : '机构'}。</p>}
                         </div>}
                 {!loading && total > 20 && <div className="org-pagination"><button type="button" className="org-button" disabled={busy || page <= 1} onClick={() => setPage(value => value - 1)}>上一页</button><span>{page} / {Math.ceil(total / 20)}</span><button type="button" className="org-button" disabled={busy || page * 20 >= total} onClick={() => setPage(value => value + 1)}>下一页</button></div>}
                 {organizationLoading && <p className="org-help">正在核对机构名额…</p>}
-                {organization && <div className="org-selection-summary"><strong>{organization.name}</strong><span>已用 {organization.used_seats}/{organization.seat_limit} · 剩余 {organization.remaining_seats} 个账号</span><span>有效期：{authorizationDateRange(organization.starts_at, organization.expires_at)}</span><span>机构状态：{ORGANIZATION_STATUS_LABELS[organization.status]}</span></div>}
-                {fixedOrganization && user && <p className="org-help">将授权给 {formatUserName(user, user.id)}（ID {user.id}），占用 1 个启用名额。</p>}
+                {organization && <div className="org-selection-summary"><strong>{organization.name}</strong><span>{organizationSeatCountLabel(organization)} · {organizationSeatAvailabilityLabel(organization)}</span><span>有效期：{authorizationDateRange(organization.starts_at, organization.expires_at)}</span><span>机构状态：{ORGANIZATION_STATUS_LABELS[organization.status]}</span></div>}
+                {fixedOrganization && user && <p className="org-help">将授权给 {formatUserName(user, user.id)}（ID {user.id}），{organization?.unlimited_seats ? '计入已用账号，不限制名额。' : '占用 1 个启用名额。'}</p>}
                 {full && <p className="org-error">该机构 10 个名额已满，请先停用不再使用的成员。</p>}
                 {existingCompany && <p className="org-error">该用户在「{currentGrant?.organization_name}」已有启用名额。请先在原机构明确停用，再重新授权。</p>}
                 {organization && organization.status !== 'active' && <p className="org-notice">可以预先分配账号；只有机构启用且处于有效期内，成员才可使用工作台。</p>}

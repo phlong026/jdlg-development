@@ -7,7 +7,10 @@ import {
 } from '../api/workbenchOrganizations';
 import { AuthorizationDrawer, AuthorizationGrantDrawer, OrganizationEditor, WorkbenchAuthorizationStatus } from '../component/WorkbenchAuthorization';
 import { formatUserName } from '../utils/displayName';
-import { authorizationDateRange, ORGANIZATION_STATUS_LABELS } from '../utils/workbenchAuthorization';
+import {
+    authorizationDateRange, organizationHasAvailableSeat, organizationSeatAvailabilityLabel,
+    organizationSeatCountLabel, ORGANIZATION_STATUS_LABELS,
+} from '../utils/workbenchAuthorization';
 import '../component/workbenchAuthorization.scss';
 
 type StateChange = { enabled: boolean; member?: WorkbenchOrganizationMember };
@@ -56,20 +59,20 @@ export function OrganizationDetailContent({ id }: { id: number }) {
                 : <>
                     <section className="org-card">
                         <div className="org-card-title"><div><h2>{organization.name}<span className={`org-status ${organization.status === 'active' ? 'active' : organization.status === 'not_started' ? 'pending' : 'neutral'}`}>{ORGANIZATION_STATUS_LABELS[organization.status]}</span></h2><p className="org-help">机构 ID {organization.id}</p></div><div className="org-actions"><button className="org-button" onClick={() => setEdit(true)}>编辑 / 续期</button><button className={`org-button ${organization.enabled ? 'danger' : ''}`} onClick={() => openChange({ enabled: !organization.enabled })}>{organization.enabled ? '停用机构' : '启用机构'}</button></div></div>
-                        <div className="org-card-meta"><div><span>启用账号</span><strong>{organization.used_seats} / {organization.seat_limit}，剩余 {organization.remaining_seats} 个名额</strong></div><div><span>有效期（北京时间）</span><strong>{authorizationDateRange(organization.starts_at, organization.expires_at)}</strong></div></div>
+                        <div className="org-card-meta"><div><span>启用账号</span><strong>{organizationSeatCountLabel(organization)}，{organizationSeatAvailabilityLabel(organization)}</strong></div><div><span>有效期（北京时间）</span><strong>{authorizationDateRange(organization.starts_at, organization.expires_at)}</strong></div></div>
                         {organization.note && <p className="org-help">备注：{organization.note}</p>}
                     </section>
-                    <div className="org-notice">只有机构已启用、处于有效期内且成员账号已启用，才能使用工作台。停用成员会释放名额，历史记录和个人资料仍保留。AI 视频独立计费。</div>
+                    <div className="org-notice">只有机构已启用、处于有效期内且成员账号已启用，才能使用工作台。{organization.unlimited_seats ? '存量工作台授权不限制名额；' : '停用成员会释放名额；'}历史记录和个人资料仍保留。AI 视频独立计费。</div>
                     <section className="org-card">
-                        <div className="org-card-title"><div><h3>授权账号</h3><p className="org-help">已启用 {organization.used_seats} 个 · 历史记录 {detail.members.length} 条</p></div><div className="org-actions"><button className="org-button" onClick={() => setReload(value => value + 1)}>刷新</button><button className="org-button primary" disabled={organization.remaining_seats <= 0} onClick={() => setGrant(true)}><FiPlus />添加账号</button></div></div>
-                        {organization.remaining_seats <= 0 && <p className="org-help">10 个名额已满。停用不再使用的账号后，可为其他用户授权。</p>}
+                        <div className="org-card-title"><div><h3>授权账号</h3><p className="org-help">已启用 {organization.used_seats} 个 · {organizationSeatAvailabilityLabel(organization)} · 历史记录 {detail.members.length} 条</p></div><div className="org-actions"><button className="org-button" onClick={() => setReload(value => value + 1)}>刷新</button><button className="org-button primary" disabled={!organizationHasAvailableSeat(organization)} onClick={() => setGrant(true)}><FiPlus />添加账号</button></div></div>
+                        {!organizationHasAvailableSeat(organization) && <p className="org-help">10 个名额已满。停用不再使用的账号后，可为其他用户授权。</p>}
                         <div className="org-table-wrap"><table className="org-table"><thead><tr><th>微信用户</th><th>手机号</th><th>成员账号</th><th>工作台状态</th><th>操作</th></tr></thead><tbody>
                             {detail.members.length === 0 ? <tr><td colSpan={5} className="org-empty">尚未添加账号。请从已注册的微信用户中选择。</td></tr> : detail.members.map(member => <tr key={member.user_id}>
                                 <td><strong>{formatUserName({ nickname: member.nickname, phone: member.phone_masked, username: member.username }, member.user_id)}</strong><small>ID {member.user_id}</small></td>
                                 <td>{member.phone_masked || '未授权手机号'}</td>
-                                <td><span className={`org-status ${member.enabled ? 'active' : 'neutral'}`}>{member.enabled ? '已启用' : '已停用'}</span><small>{member.enabled ? '占用 1 个名额' : '不占用名额'}</small></td>
+                                <td><span className={`org-status ${member.enabled ? 'active' : 'neutral'}`}>{member.enabled ? '已启用' : '已停用'}</span><small>{organization.unlimited_seats ? member.enabled ? '计入已用账号，不限名额' : '未计入已用账号' : member.enabled ? '占用 1 个名额' : '不占用名额'}</small></td>
                                 <td><WorkbenchAuthorizationStatus value={member.authorization} /></td>
-                                <td><div className="org-actions"><Link className="org-link" to={`/user-workbench?userId=${member.user_id}`}>用户详情</Link><button className="org-link" disabled={!member.enabled && organization.remaining_seats <= 0} onClick={() => openChange({ member, enabled: !member.enabled })}>{member.enabled ? '停用账号' : '启用账号'}</button></div></td>
+                                <td><div className="org-actions"><Link className="org-link" to={`/user-workbench?userId=${member.user_id}`}>用户详情</Link><button className="org-link" disabled={!member.enabled && !organizationHasAvailableSeat(organization)} onClick={() => openChange({ member, enabled: !member.enabled })}>{member.enabled ? '停用账号' : '启用账号'}</button></div></td>
                             </tr>)}
                         </tbody></table></div>
                     </section>
@@ -79,7 +82,7 @@ export function OrganizationDetailContent({ id }: { id: number }) {
         {change && detail && <AuthorizationDrawer title={changeTitle} busy={busy} onClose={closeChange}>
             <div className="org-drawer-body"><div className="org-selection-summary"><strong>{detail.organization.name}</strong>{change.member && <span>{formatUserName({ nickname: change.member.nickname, username: change.member.username, phone: change.member.phone_masked }, change.member.user_id)} · ID {change.member.user_id}</span>}</div>
                 <p className="org-help">{change.member
-                    ? change.enabled ? '启用后占用 1 个名额。用户能否使用工作台，还取决于机构有效期、机构启用状态及账号状态。' : '停用后该用户将不能使用设计师工作台，并释放 1 个名额。微信登录及原有资料保留。'
+                    ? change.enabled ? detail.organization.unlimited_seats ? '启用后计入已用账号，存量工作台授权不限制名额。用户能否使用工作台，还取决于机构有效期、机构启用状态及账号状态。' : '启用后占用 1 个名额。用户能否使用工作台，还取决于机构有效期、机构启用状态及账号状态。' : detail.organization.unlimited_seats ? '停用后该用户将不能使用设计师工作台，并从已用账号中移除。微信登录及原有资料保留。' : '停用后该用户将不能使用设计师工作台，并释放 1 个名额。微信登录及原有资料保留。'
                     : change.enabled ? '启用机构后，已启用成员可在有效期内使用工作台。' : '停用后，该机构所有成员将不能使用设计师工作台。成员名额和历史资料保留。'}</p>
                 {changeError && <p className="org-error" role="alert">{changeError}</p>}
             </div><footer className="org-drawer-footer"><button className="org-button" disabled={busy} onClick={closeChange}>取消</button><button className={`org-button ${change.enabled ? 'primary' : 'danger'}`} disabled={busy} onClick={() => void submitChange()}>{busy ? '提交中…' : `确认${change.enabled ? '启用' : '停用'}`}</button></footer>

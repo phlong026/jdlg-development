@@ -12,6 +12,7 @@ export interface WorkbenchAuthorization {
     expires_at?: string;
     member_enabled?: boolean;
     seat_limit: number;
+    unlimited_seats: boolean;
 }
 
 export interface WorkbenchOrganization {
@@ -24,6 +25,7 @@ export interface WorkbenchOrganization {
     seat_limit: number;
     used_seats: number;
     remaining_seats: number;
+    unlimited_seats: boolean;
     status: 'active' | 'not_started' | 'expired' | 'disabled';
     created_at: string;
     updated_at: string;

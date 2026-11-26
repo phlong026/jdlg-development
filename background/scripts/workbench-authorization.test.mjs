@@ -13,8 +13,8 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : !node || typeof node !== 'object' ? [] : [node, ...nodes(node.props?.children)];
 const text = node => Array.isArray(node) ? node.map(text).join('') : node == null || typeof node === 'boolean' ? '' : typeof node === 'object' ? text(node.props?.children) : String(node);
-const organization = (id = 1, overrides = {}) => ({ id, name: `机构 ${id}`, enabled: true, status: 'active', starts_at: '2026-11-24T00:00:00+08:00', expires_at: '2027-11-24T00:00:00+08:00', note: '', seat_limit: 10, used_seats: 9, remaining_seats: 1, ...overrides });
-const user = (id = 7, overrides = {}) => ({ id, nickname: `微信用户 ${id}`, user_type: 'miniprogram', status: 'active', workbench_authorization: { allowed: false, status: 'unauthorized', seat_limit: 10 }, ...overrides });
+const organization = (id = 1, overrides = {}) => ({ id, name: `机构 ${id}`, enabled: true, status: 'active', starts_at: '2026-11-24T00:00:00+08:00', expires_at: '2027-11-24T00:00:00+08:00', note: '', seat_limit: 10, used_seats: 9, remaining_seats: 1, unlimited_seats: false, ...overrides });
+const user = (id = 7, overrides = {}) => ({ id, nickname: `微信用户 ${id}`, user_type: 'miniprogram', status: 'active', workbench_authorization: { allowed: false, status: 'unauthorized', seat_limit: 10, unlimited_seats: false }, ...overrides });
 
 function environment(overrides = {}) {
     let active;
@@ -23,7 +23,7 @@ function environment(overrides = {}) {
         getWorkbenchOrganizations: async () => ({ list: [organization(1), organization(2)], total: 2, page: 1, page_size: 20 }),
         getWorkbenchOrganization: async id => ({ organization: organization(id), members: [] }),
         getUserList: async () => ({ list: [user()], total: 1 }),
-        getUserWorkbenchAuthorization: async () => ({ allowed: false, status: 'unauthorized', message: '请联系管理员开通', seat_limit: 10 }),
+        getUserWorkbenchAuthorization: async () => ({ allowed: false, status: 'unauthorized', message: '请联系管理员开通', seat_limit: 10, unlimited_seats: false }),
         addWorkbenchMember: async (...args) => { env.calls.push({ kind: 'grant', args }); },
         createWorkbenchOrganization: async input => { env.calls.push({ kind: 'create', input }); return organization(3, input); },
         updateWorkbenchOrganization: async (id, input) => { env.calls.push({ kind: 'update', id, input }); return organization(id, input); },
@@ -132,6 +132,33 @@ test('grant blocks the eleventh seat and users with another enabled institution 
     await h.flush(); h.pick(1); await h.flush();
     assert.match(text(h.tree), /先在原机构明确停用/);
     assert.equal(h.button('确认授权').props.disabled, true); await h.submit(); assert.equal(env.calls.length, 0);
+});
+
+test('legacy unlimited institution stays selectable and grantable while every capacity surface says unlimited', async () => {
+    const legacy = organization(8, { name: '存量工作台授权', seat_limit: 0, used_seats: 15, remaining_seats: 0, unlimited_seats: true });
+    const env = environment({
+        getWorkbenchOrganizations: async () => ({ list: [legacy], total: 1, page: 1, page_size: 20 }),
+        getWorkbenchOrganization: async () => ({ organization: legacy, members: [] }),
+    });
+
+    const grant = env.mount('component/WorkbenchAuthorization.tsx', 'AuthorizationGrantDrawer', { user: user(), onClose() {}, onSaved() {} });
+    await grant.flush(); grant.pick(8); await grant.flush();
+    assert.match(text(grant.tree), /不限名额/);
+    assert.doesNotMatch(text(grant.tree), /名额已满|15\/0/);
+    assert.equal(grant.button('确认授权').props.disabled, false);
+    await grant.submit();
+    assert.deepEqual(env.calls[0], { kind: 'grant', args: [8, 7] });
+
+    const list = env.mount('pages/organizations.tsx', 'default');
+    await list.flush();
+    assert.match(text(list.tree), /已用 15 个.*不限名额/);
+    assert.doesNotMatch(text(list.tree), /15 \/ 0|名额已满/);
+
+    const detail = env.mount('pages/organizationDetail.tsx', 'OrganizationDetailContent', { id: 8 });
+    await detail.flush();
+    assert.match(text(detail.tree), /已用 15 个，不限名额/);
+    assert.equal(detail.button('添加账号').props.disabled, false);
+    assert.doesNotMatch(text(detail.tree), /10 个名额已满/);
 });
 
 test('late institution selection cannot replace the current target; only one grant submits and unmount ignores its result', async () => {

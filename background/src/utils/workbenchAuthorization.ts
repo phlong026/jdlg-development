@@ -1,4 +1,4 @@
-import type { WorkbenchStatus } from '../api/workbenchOrganizations';
+import type { WorkbenchOrganization, WorkbenchStatus } from '../api/workbenchOrganizations';
 
 export const WORKBENCH_STATUS_LABELS: Record<WorkbenchStatus, string> = {
     active: '已授权',
@@ -41,4 +41,17 @@ export function authorizationDatePayload(start: string, inclusiveEnd: string): {
 
 export function organizationDetailPath(id: number): string {
     return `/organizations/${id}`;
+}
+
+export function organizationHasAvailableSeat(organization: WorkbenchOrganization): boolean {
+    return organization.unlimited_seats || organization.remaining_seats > 0;
+}
+
+export function organizationSeatCountLabel(organization: WorkbenchOrganization): string {
+    return organization.unlimited_seats ? `已用 ${organization.used_seats} 个` : `${organization.used_seats} / ${organization.seat_limit}`;
+}
+
+export function organizationSeatAvailabilityLabel(organization: WorkbenchOrganization): string {
+    if (organization.unlimited_seats) return '不限名额';
+    return organization.remaining_seats > 0 ? `剩余 ${organization.remaining_seats} 个名额` : '名额已满';
 }
