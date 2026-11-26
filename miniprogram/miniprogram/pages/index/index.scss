@@ -1147,3 +1147,217 @@ page {
   color: #fff;
   box-shadow: 0 12rpx 26rpx rgba(113, 80, 63, 0.18);
 }
+
+.assistant-entry {
+  margin: 22rpx 24rpx 20rpx;
+  padding: 18rpx 16rpx 14rpx;
+  border: 1rpx solid #d9b783;
+  border-radius: 34rpx;
+  background: linear-gradient(180deg, #fffaf3 0%, #f5eadc 100%);
+  box-shadow: 0 7rpx 20rpx rgba(130, 90, 47, 0.12);
+  box-sizing: border-box;
+}
+.assistant-entry-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 62rpx;
+  padding: 0 16rpx 16rpx;
+  box-sizing: border-box;
+}
+.assistant-entry-brand {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+  min-width: 0;
+}
+.assistant-entry-sparkle {
+  color: #a97631;
+  font-size: 42rpx;
+  line-height: 1;
+}
+.assistant-entry-title {
+  color: #50381f;
+  font-size: 34rpx;
+  line-height: 1.25;
+  font-weight: 700;
+}
+.assistant-entry-history {
+  display: flex;
+  align-items: center;
+  gap: 8rpx;
+  min-height: 60rpx;
+  padding: 0 4rpx 0 12rpx;
+  color: #73583f;
+  font-size: 27rpx;
+  flex-shrink: 0;
+}
+.assistant-entry-chevron {
+  color: #a88a68;
+  font-size: 38rpx;
+  line-height: 1;
+}
+.assistant-composer {
+  display: flex;
+  flex-direction: column;
+  min-height: 202rpx;
+  padding: 20rpx 24rpx 14rpx;
+  border: 1rpx solid #e8dfd5;
+  border-radius: 32rpx;
+  background: #fff;
+  box-shadow: 0 4rpx 14rpx rgba(90, 65, 43, 0.08);
+  box-sizing: border-box;
+}
+.assistant-input {
+  display: block;
+  width: 100%;
+  min-height: 100rpx;
+  max-height: 260rpx;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #4b3521;
+  font-size: 29rpx;
+  line-height: 1.55;
+  box-sizing: border-box;
+}
+.assistant-input-placeholder {
+  color: #aaa6a0;
+  font-size: 29rpx;
+  line-height: 1.55;
+}
+.assistant-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 62rpx;
+  margin-top: 10rpx;
+}
+.assistant-add-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 60rpx;
+  height: 60rpx;
+  color: #4a2f1a;
+  font-size: 48rpx;
+  line-height: 1;
+}
+.assistant-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 22rpx;
+}
+.assistant-model-button {
+  display: flex;
+  align-items: center;
+  gap: 8rpx;
+  padding: 8rpx 0;
+  color: #4c3a2b;
+  font-size: 26rpx;
+  white-space: nowrap;
+}
+.assistant-model-chevron {
+  color: #8b7d70;
+  font-size: 28rpx;
+  line-height: 1;
+}
+.assistant-mic-button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 48rpx;
+  height: 56rpx;
+}
+.assistant-mic-head {
+  width: 15rpx;
+  height: 26rpx;
+  border: 3rpx solid #4a3321;
+  border-radius: 10rpx;
+  box-sizing: border-box;
+}
+.assistant-mic-base {
+  width: 25rpx;
+  height: 15rpx;
+  margin-top: -1rpx;
+  border: 3rpx solid #4a3321;
+  border-top: 0;
+  border-radius: 0 0 14rpx 14rpx;
+  box-sizing: border-box;
+}
+.assistant-send-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 64rpx;
+  height: 64rpx;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #d8ad68 0%, #b47a2d 100%);
+  box-shadow: 0 4rpx 10rpx rgba(148, 98, 39, 0.22);
+  color: #fff;
+}
+.assistant-send-button text {
+  font-size: 46rpx;
+  line-height: 1;
+  font-weight: 400;
+  transform: translateY(-3rpx);
+}
+.assistant-attachments {
+  width: 100%;
+  margin-bottom: 16rpx;
+  white-space: nowrap;
+}
+.assistant-attachment-list {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+.assistant-attachment {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  max-width: 310rpx;
+  padding: 9rpx 10rpx;
+  border: 1rpx solid #e6ddd3;
+  border-radius: 16rpx;
+  background: #fbf8f3;
+  gap: 9rpx;
+  box-sizing: border-box;
+}
+.assistant-attachment-thumb,
+.assistant-attachment-file-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48rpx;
+  height: 48rpx;
+  flex-shrink: 0;
+  border-radius: 9rpx;
+}
+.assistant-attachment-thumb {
+  background: #e8e2d8;
+}
+.assistant-attachment-file-icon {
+  background: #e77958;
+  color: #fff;
+  font-size: 15rpx;
+  font-weight: 600;
+}
+.assistant-attachment-name {
+  max-width: 175rpx;
+  overflow: hidden;
+  color: #50381f;
+  font-size: 22rpx;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.assistant-attachment-remove {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 32rpx;
+  height: 32rpx;
+  color: #a69a8e;
+  font-size: 28rpx;
+}
