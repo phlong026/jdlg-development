@@ -293,7 +293,7 @@ func BuildWorkbenchCover(data []byte) ([]byte, error) {
 	return encodeJPEGRegion(img, crop, target, target, 74)
 }
 
-// BuildContentShareCover crops the published image to the native share ratio.
+// BuildContentShareCover fits the entire published image inside the native share ratio.
 func BuildContentShareCover(data []byte, timeline bool) ([]byte, error) {
 	img, width, height, err := decodeVariantSource(data)
 	if err != nil {
@@ -303,15 +303,30 @@ func BuildContentShareCover(data []byte, timeline bool) ([]byte, error) {
 	if timeline {
 		targetHeight = targetWidth
 	}
-	cropWidth, cropHeight := width, height
+	fitWidth, fitHeight := targetWidth, targetHeight
 	if width*targetHeight > height*targetWidth {
-		cropWidth = max(1, height*targetWidth/targetHeight)
+		fitHeight = max(1, (height*targetWidth+width/2)/width)
 	} else {
-		cropHeight = max(1, width*targetHeight/targetWidth)
+		fitWidth = max(1, (width*targetHeight+height/2)/height)
 	}
-	start := img.Bounds().Min.Add(image.Pt((width-cropWidth)/2, (height-cropHeight)/2))
-	crop := image.Rectangle{Min: start, Max: start.Add(image.Pt(cropWidth, cropHeight))}
-	return encodeJPEGRegion(img, crop, targetWidth, targetHeight, 82)
+	dst := image.NewRGBA(image.Rect(0, 0, targetWidth, targetHeight))
+	stddraw.Draw(dst, dst.Bounds(), image.White, image.Point{}, stddraw.Src)
+	origin := image.Pt((targetWidth-fitWidth)/2, (targetHeight-fitHeight)/2)
+	bounds := img.Bounds()
+	// A GIF frame can cover only part of the logical canvas. Preserve its
+	// offset and size while scaling the entire canvas to the card.
+	fit := image.Rect(
+		origin.X+bounds.Min.X*fitWidth/width,
+		origin.Y+bounds.Min.Y*fitHeight/height,
+		origin.X+(bounds.Max.X*fitWidth+width-1)/width,
+		origin.Y+(bounds.Max.Y*fitHeight+height-1)/height,
+	)
+	xdraw.CatmullRom.Scale(dst, fit, img, bounds, xdraw.Over, nil)
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: 82}); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 func encodeJPEGRegion(src image.Image, crop image.Rectangle, targetWidth, targetHeight, quality int) ([]byte, error) {

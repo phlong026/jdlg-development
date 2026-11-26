@@ -27,6 +27,14 @@ func servePublicContentShareCover(c *gin.Context, svc *tracking.Service) {
 	id := c.Param("id")
 	version, err := strconv.Atoi(c.Param("version"))
 	format := c.Query("format")
+	// Explicit full-image formats make older backends reject the request
+	// instead of serving a cropped cover to a newer client.
+	switch format {
+	case "chat-full":
+		format = "chat"
+	case "timeline-full":
+		format = "timeline"
+	}
 	if err != nil || version < 1 || (format != "chat" && format != "timeline") {
 		c.Status(http.StatusBadRequest)
 		return
@@ -97,7 +105,7 @@ func loadContentShareCover(ctx context.Context, svc *tracking.Service, content t
 	if len(sources) == 0 {
 		return nil, contentstorage.ErrNotFound
 	}
-	key := "content-share-600-jpeg82-v1\x00" + svc.Config.Tenant + "\x00" + content.ID + "\x00" + strconv.Itoa(content.Version) + "\x00" + format
+	key := "content-share-600-jpeg82-contain-v2\x00" + svc.Config.Tenant + "\x00" + content.ID + "\x00" + strconv.Itoa(content.Version) + "\x00" + format
 	return loadCachedContentCover(ctx, svc, key, func() ([]byte, error) {
 		var lastErr error
 		for _, asset := range sources {

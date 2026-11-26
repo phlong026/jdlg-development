@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"image"
 	"image/color"
+	"image/gif"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"net/http"
@@ -21,6 +23,35 @@ import (
 
 	"service/config"
 )
+
+func TestBuildContentShareCoverKeepsPartialGIFFrameInItsCanvas(t *testing.T) {
+	frame := image.NewPaletted(image.Rect(60, 90, 100, 190), color.Palette{color.Black, color.White})
+	var src bytes.Buffer
+	if err := gif.EncodeAll(&src, &gif.GIF{
+		Image: []*image.Paletted{frame}, Delay: []int{0},
+		Config: image.Config{ColorModel: frame.Palette, Width: 200, Height: 200},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cover, err := BuildContentShareCover(src.Bytes(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := jpeg.Decode(bytes.NewReader(cover))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, point := range []image.Point{{2, 2}, {160, 350}, {310, 350}, {220, 580}} {
+		if r, _, _, _ := img.At(point.X, point.Y).RGBA(); r < 0xf000 {
+			t.Fatalf("GIF canvas around the first frame was not preserved at %v", point)
+		}
+	}
+	for _, point := range []image.Point{{190, 280}, {290, 560}} {
+		if r, _, _, _ := img.At(point.X, point.Y).RGBA(); r > 0x1000 {
+			t.Fatalf("GIF frame was not fully drawn at %v", point)
+		}
+	}
+}
 
 func TestImageVariantsReuseSameContentWithinNamespace(t *testing.T) {
 	imageData := testPNG(t)

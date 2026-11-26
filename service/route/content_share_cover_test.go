@@ -80,21 +80,43 @@ func TestPublicContentShareCoverUsesVersionAndRechecksRevocation(t *testing.T) {
 	content := result["content"].(tracking.Content)
 	get(content.Version+1, "chat", http.StatusNotFound)
 	get(content.Version, "bad-format", http.StatusBadRequest)
+	// Simulate a cropped image already cached by the previous deployment.
+	oldCacheSeed := "content-share-600-jpeg82-v1\x00" + svc.Config.Tenant + "\x00" + content.ID + "\x00" + strconv.Itoa(content.Version) + "\x00chat"
+	if _, err := loadCachedContentCover(ctx, svc, oldCacheSeed, func() ([]byte, error) {
+		return []byte("legacy cached bytes"), nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		format        string
 		width, height int
-	}{{"chat", 600, 480}, {"timeline", 600, 600}} {
+	}{{"chat-full", 600, 480}, {"timeline-full", 600, 600}} {
 		b := get(content.Version, tc.format, http.StatusOK)
 		dimensions, err := jpeg.DecodeConfig(bytes.NewReader(b))
 		if err != nil || dimensions.Width != tc.width || dimensions.Height != tc.height {
 			t.Fatalf("unexpected %s dimensions: %+v, %v", tc.format, dimensions, err)
 		}
+		img, err := jpeg.Decode(bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The dark 900x640 source is wider than both target canvases.
+		// A full-image card preserves the whole source and adds white above it.
+		top, _, _, _ := img.At(tc.width/2, 2).RGBA()
+		center, _, _, _ := img.At(tc.width/2, tc.height/2).RGBA()
+		if top < 0xf000 || center > 0x1000 {
+			t.Fatalf("%s did not keep a dark image centered inside the white canvas", tc.format)
+		}
+		if legacy := get(content.Version, strings.TrimSuffix(tc.format, "-full"), http.StatusOK); !bytes.Equal(legacy, b) {
+			t.Fatal("legacy client did not receive the same full-image cover")
+		}
+
 		if again := get(content.Version, tc.format, http.StatusOK); !bytes.Equal(again, b) {
 			t.Fatal("cached rendition differs")
 		}
 	}
-	if cache.puts != 2 || src.gets != 4 {
-		t.Fatalf("expected one render per format (fallback image), got %d renders and %d source reads", cache.puts, src.gets)
+	if cache.puts != 3 || src.gets != 4 {
+		t.Fatalf("expected one old cache entry and one render per format, got %d cache writes and %d source reads", cache.puts, src.gets)
 	}
 	if _, err = svc.Revoke(ctx, scope, content.ID, content.Revision, "test revocation", "cover-revoke-test"); err != nil {
 		t.Fatal(err)
