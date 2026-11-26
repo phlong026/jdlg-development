@@ -70,4 +70,3 @@ EXECUTE agent_draw_stmt;
 DEALLOCATE PREPARE agent_draw_stmt;
 
 DROP TEMPORARY TABLE agent_draw_rollback_guard;
-

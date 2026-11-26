@@ -41,5 +41,3 @@ SET @agent_draw_ddl = IF(NOT EXISTS(SELECT 1 FROM information_schema.statistics 
 PREPARE agent_draw_stmt FROM @agent_draw_ddl;
 EXECUTE agent_draw_stmt;
 DEALLOCATE PREPARE agent_draw_stmt;
-
-
