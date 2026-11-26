@@ -7,6 +7,7 @@ let config, route, toast, api;
 vm.runInNewContext(source, {
   exports: {},
   require: name => {
+    if (name.endsWith('agent-home')) return require('./home-agent-stub');
     if (name.endsWith('costRegions')) return require('../miniprogram/utils/costRegions.js');
     if (name.endsWith('homeAssets')) return require('../miniprogram/utils/homeAssets.js');
     return { resolveAssetPath: p => p };

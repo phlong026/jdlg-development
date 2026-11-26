@@ -7,7 +7,7 @@ require('./build-agent-parser');
 const fs=require('node:fs'),path=require('node:path');
 const root=path.join(__dirname,'../miniprogram');
 const {compileReader}=require('./compile-content-reader');
-const typedSources = new Set(['pages/my/my.ts', 'pages/chat/chat.ts', 'pages/contentreader/contentreader.ts', 'utils/costEstimateShare.ts', 'utils/renovationCostShareImage.ts', 'pages/aicostshare/aicostshare.ts']);
+const typedSources = new Set(['pages/index/index.ts', 'pages/my/my.ts', 'pages/chat/chat.ts', 'pages/contentreader/contentreader.ts', 'utils/costEstimateShare.ts', 'utils/renovationCostShareImage.ts', 'pages/aicostshare/aicostshare.ts']);
 const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsWith('.ts')).map(x=>'utils/tracking/'+x).concat([
  'utils/profile-access.ts',
  'utils/renovation-pricing.ts',
@@ -23,6 +23,8 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
  'utils/agent-api.ts',
  'utils/agent-stream.ts',
  'utils/agent-download.ts',
+ 'utils/agent-home.ts',
+ 'pages/index/index.ts',
  'pages/agentdetail/agentdetail.ts',
  'pages/agenthistory/agenthistory.ts',
  'pages/my/my.ts',
@@ -74,4 +76,17 @@ for (const page of ['agentdetail', 'agenthistory']) {
     }
   } else fs.writeFileSync(output, content);
 }
+// The existing homepage uses nested SCSS. Its Agent integration must ship the
+// same runtime styles as the editable source, compiled by the locked Sass.
+const homeStyles = path.join(root, 'pages/index/index.scss');
+const homeRuntimeStyles = homeStyles.replace(/\.scss$/, '.wxss');
+const homeCSS = require('../tests/report-runtime')('sass').compile(homeStyles, {
+  style: 'expanded', charset: false,
+}).css.trimEnd() + '\n';
+if (process.argv.includes('--check')) {
+  if (fs.readFileSync(homeRuntimeStyles, 'utf8') !== homeCSS) {
+    console.error('Source/build mismatch: pages/index/index.scss');
+    failed = true;
+  }
+} else fs.writeFileSync(homeRuntimeStyles, homeCSS);
 if(failed)process.exitCode=1;
