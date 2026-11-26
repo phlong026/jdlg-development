@@ -1,6 +1,8 @@
 package route
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -84,33 +86,46 @@ func RegisterUserMergeManagementRoutes(r *gin.RouterGroup, userDBModel *model.Us
 			if err != nil {
 				return nil, err
 			}
+			workbenchSeats, err := count(`SELECT COUNT(*) FROM workbench_organization_members WHERE user_id = ? AND enabled = TRUE`, userID)
+			if err != nil {
+				return nil, err
+			}
 			return gin.H{
-				"user_id":              userID,
-				"username":             username,
-				"user_type":            userType,
-				"status":               status,
-				"stones":               stones,
-				"phone":                phone,
+				"user_id":                   userID,
+				"username":                  username,
+				"user_type":                 userType,
+				"status":                    status,
+				"stones":                    stones,
+				"phone":                     phone,
 				"enterprise_wechat_contact": wechatContact,
-				"orders":               orders,
-				"stone_records":        stoneRecords,
-				"ai_tasks":             tasks,
-				"ai_video_tasks":       videoTasks,
-				"templates":            templates,
-				"memberships":          membership,
-				"certifications":       certs,
-				"phone_identities":     identities,
+				"orders":                    orders,
+				"stone_records":             stoneRecords,
+				"ai_tasks":                  tasks,
+				"ai_video_tasks":            videoTasks,
+				"templates":                 templates,
+				"memberships":               membership,
+				"certifications":            certs,
+				"phone_identities":          identities,
+				"workbench_enabled_seats":   workbenchSeats,
 			}, nil
 		}
 
 		fromAccount, err := readAccount(fromID)
 		if err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "源账号不存在"})
+			if errors.Is(err, sql.ErrNoRows) {
+				c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "源账号不存在"})
+			} else {
+				c.JSON(http.StatusServiceUnavailable, gin.H{"code": 503, "msg": "账号合并预检暂不可用，请稍后重试"})
+			}
 			return
 		}
 		toAccount, err := readAccount(toID)
 		if err != nil {
-			c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "主账号不存在"})
+			if errors.Is(err, sql.ErrNoRows) {
+				c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "主账号不存在"})
+			} else {
+				c.JSON(http.StatusServiceUnavailable, gin.H{"code": 503, "msg": "账号合并预检暂不可用，请稍后重试"})
+			}
 			return
 		}
 		if fromAccount["user_type"] != "miniprogram" || toAccount["user_type"] != "miniprogram" {
@@ -120,6 +135,9 @@ func RegisterUserMergeManagementRoutes(r *gin.RouterGroup, userDBModel *model.Us
 
 		// 冲突点提示：双方都持有的、合并时需要人工决策的资源
 		conflicts := make([]string, 0)
+		if sourceSeats, _ := fromAccount["workbench_enabled_seats"].(int64); sourceSeats > 0 {
+			conflicts = append(conflicts, "源账号有启用中的工作台机构授权：须先停用并确认主账号的机构及剩余名额，再按主账号重新授权；不能随身份认证自动迁移，也不能扩展原项目或客户归属。")
+		}
 		if m1, _ := fromAccount["memberships"].(int64); m1 > 0 {
 			if m2, _ := toAccount["memberships"].(int64); m2 > 0 {
 				conflicts = append(conflicts, "双方都有会员记录：需人工决定保留哪个计划（参考既有脚本：保留主账号、删除源账号记录）")
@@ -140,9 +158,9 @@ func RegisterUserMergeManagementRoutes(r *gin.RouterGroup, userDBModel *model.Us
 			"code": 0,
 			"msg":  "success",
 			"data": gin.H{
-				"from": fromAccount,
-				"to":   toAccount,
-				"conflicts": conflicts,
+				"from":           fromAccount,
+				"to":             toAccount,
+				"conflicts":      conflicts,
 				"execution_note": "执行合并（20+ 张表事务迁移，涉及资金与身份）不在管理端开放：以本预检为输入，由 DBA 按既有 sql/merge_*_execute 模式定制执行并写入 user_merge_batches 审计。",
 			},
 		})

@@ -100,7 +100,7 @@ function mount(path = '/user-workbench') {
     const overlay = root.append(new Element('div', 'modal-overlay')); overlay.zIndex = String(z);
     const panel = overlay.append(new Element('section', kind));
     panel.append(new Element('h3', '', title));
-    const className = ({ 'modal-content': 'modal-close', 'cert-drawer': 'cert-drawer-close', 'order-drawer': 'drawer-close', 'aip-modal': 'aip-modal-close', 'aca-modal': 'aca-modal-close', 'aca-preview': 'aca-btn', 'customer-lead-modal': 'customer-lead-modal-close', 'customer-lead-action-modal': 'customer-lead-modal-close' })[kind];
+    const className = ({ 'modal-content': 'modal-close', 'cert-drawer': 'cert-drawer-close', 'order-drawer': 'drawer-close', 'aip-modal': 'aip-modal-close', 'aca-modal': 'aca-modal-close', 'aca-preview': 'aca-btn', 'customer-lead-modal': 'customer-lead-modal-close', 'customer-lead-action-modal': 'customer-lead-modal-close', 'org-drawer': 'org-drawer-close' })[kind];
     const closeButton = close ? panel.append(new Element('button', className, '关闭')) : null;
     if (closeButton) closeButton.onClick = () => overlay.remove();
     const field = input ? panel.append(new Element('textarea')) : null;
@@ -110,7 +110,7 @@ function mount(path = '/user-workbench') {
   return { doc, root, container, opener, Element, flush, key, dialog, cleanup, observers, listeners, windowListeners, windowCaptureListeners, api: module.exports };
 }
 
-for (const kind of ['modal-content', 'cert-drawer', 'order-drawer', 'aip-modal', 'aca-modal', 'aca-preview']) {
+for (const kind of ['modal-content', 'cert-drawer', 'order-drawer', 'aip-modal', 'aca-modal', 'aca-preview', 'org-drawer']) {
   test(`${kind}: gets a named dialog, neutral focus, and Escape through the original close`, () => {
     const page = mount(); const dialog = page.dialog(kind); page.flush();
     assert.equal(dialog.panel.getAttribute('role'), 'dialog');

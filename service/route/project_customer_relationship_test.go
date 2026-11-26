@@ -24,6 +24,10 @@ func (customerLinkConn) Prepare(string) (driver.Stmt, error) { return nil, drive
 func (customerLinkConn) Close() error                        { return nil }
 func (customerLinkConn) Begin() (driver.Tx, error)           { return nil, driver.ErrSkip }
 func (customerLinkConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	if strings.Contains(query, "workbench_organization_members") {
+		return workbenchAuthorizationFixtureRows("miniprogram", "active", true), nil
+	}
+
 	if strings.Contains(query, "SELECT p.user_id") {
 		return &customerChoiceRows{values: []driver.Value{int64(101), "张女士", "", "乡墅业主"}}, nil
 	}

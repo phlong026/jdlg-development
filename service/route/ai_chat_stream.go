@@ -59,6 +59,12 @@ func RegisterAIChatStreamRoute(r *gin.RouterGroup, codeSessionModel *model.CodeS
 }
 
 func handleChatStream(c *gin.Context, codeSessionModel *model.CodeSessionRedisModel, userModel *model.UserRedisModel, pricingModel *model.AIPricingModel, apiConfigModel *model.AIAPIConfigModel, cfg *config.Config) {
+	handleChatStreamWithEntitlement(c, userModel, pricingModel, apiConfigModel, cfg, false)
+}
+
+// included is supplied only by the workbench route after its server-side grant
+// check. It is never taken from request JSON, headers, or general AI membership.
+func handleChatStreamWithEntitlement(c *gin.Context, userModel *model.UserRedisModel, pricingModel aiPricingReader, apiConfigModel *model.AIAPIConfigModel, cfg *config.Config, included bool) {
 	var req ChatStreamRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": FormatValidationError("参数错误: " + err.Error())})
@@ -75,10 +81,14 @@ func handleChatStream(c *gin.Context, codeSessionModel *model.CodeSessionRedisMo
 		return
 	}
 
-	pricing, err := pricingModel.GetByScene("ai_chat_single")
-	if err != nil {
-		log.Printf("[ChatStream] 未配置聊天计费，使用免费模式")
-		pricing = &model.AIPricing{Stones: 0}
+	var err error
+	pricing := &model.AIPricing{Stones: 0}
+	if !included {
+		pricing, err = pricingModel.GetByScene("ai_chat_single")
+		if err != nil {
+			log.Printf("[ChatStream] 未配置聊天计费，使用免费模式")
+			pricing = &model.AIPricing{Stones: 0}
+		}
 	}
 	if pricing.Stones > 0 {
 		if err := userModel.DeductStones(codeSession.UserID, pricing.Stones); err != nil {
@@ -267,7 +277,7 @@ func handleChatStream(c *gin.Context, codeSessionModel *model.CodeSessionRedisMo
 		}
 		endpoint = endpoint + separator + apiKeyName + "=" + apiKey
 	}
-	httpReq, err := http.NewRequest(method, endpoint, bytes.NewBuffer(requestJSON))
+	httpReq, err := http.NewRequestWithContext(c.Request.Context(), method, endpoint, bytes.NewBuffer(requestJSON))
 	if err != nil {
 		if pricing.Stones > 0 {
 			userModel.AddStones(codeSession.UserID, pricing.Stones)

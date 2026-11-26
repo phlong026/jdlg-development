@@ -27,6 +27,14 @@ func (materialScopeConn) Prepare(string) (driver.Stmt, error) { return nil, driv
 func (materialScopeConn) Close() error                        { return nil }
 func (materialScopeConn) Begin() (driver.Tx, error)           { return nil, driver.ErrSkip }
 func (materialScopeConn) QueryContext(_ context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
+	if strings.Contains(q, "workbench_organization_members") {
+		actor := args[0].Value.(int64)
+		if actor == 503 {
+			return nil, errors.New("private database failure")
+		}
+		return workbenchAuthorizationFixtureRows("miniprogram", "active", actor == 1), nil
+	}
+
 	for _, required := range []string{"JOIN users u ON u.id=t.user_id", "t.user_id=?", "t.tenant_id=?", "t.enabled=TRUE", "t.can_manage=TRUE", "u.user_type='miniprogram'", "COALESCE(u.status,'active')='active'"} {
 		if !strings.Contains(q, required) {
 			return nil, errors.New("missing server predicate: " + required)

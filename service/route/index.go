@@ -83,6 +83,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		) {
 			v1.Use(gateMiddleware)
 		}
+		RegisterMiniWorkbenchAuthorizationRoutes(v1, userDBModel, codeSessionModel)
 		trackingService := RegisterTrackingRoutes(v1, userDBModel, codeSessionModel, customerServiceModel)
 		aiVideoStudioStore := model.NewAIVideoStudioStore(userDBModel.DB)
 		aiVideoStudioMediaStore := model.NewAIVideoStudioMediaStore(userDBModel.DB)
@@ -138,6 +139,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		RegisterAITaskInfoRoutes(miniprogramAI, codeSessionModel, taskModel)
 		// AI流式聊天接口（需要token验证）
 		RegisterAIChatStreamRoute(miniprogramAI, codeSessionModel, userModel, pricingModel, apiConfigModel, cfg)
+		registerWorkbenchWritingRoute(v1, codeSessionModel, userDBModel, userModel, pricingModel, apiConfigModel, cfg, trackingService.Config.Tenant)
 		// AI意图识别流式接口（需要token验证）
 		RegisterAIIntentStreamRoute(miniprogramAI, codeSessionModel, cfg)
 		// AI提示词优化接口（需要token验证+会员）
@@ -214,6 +216,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		auditWriter = model.NewAuditWriter(managementAuditModel, 256)
 		managementAuth.Use(ManagementAuditRecorder(auditWriter))
 		RegisterManagementAuditRoutes(managementAuth, managementAuditModel)
+		RegisterWorkbenchOrganizationRoutes(managementAuth, model.NewWorkbenchOrganizationModel(userDBModel.DB))
 		RegisterCRMManagementRoutes(managementAuth, userDBModel)
 		RegisterDashboardManagementRoutes(managementAuth, userDBModel, customerServiceModel)
 		// AI 定价版本表（调价留痕）：建表 fail-soft，失败只影响留痕不影响调价主流程
