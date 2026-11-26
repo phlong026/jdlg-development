@@ -1,10 +1,7 @@
 package route
 
 import (
-	"bytes"
-	"io"
 	"net/http"
-	"strings"
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
@@ -163,23 +160,11 @@ func TokenAuthRequired(codeSessionModel *model.CodeSessionRedisModel) gin.Handle
 			return
 		}
 
-		// 6. 读取请求体并验证sin
-		bodyBytes, err := io.ReadAll(c.Request.Body)
-		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{
-				"code": 400,
-				"msg":  FormatParamError("读取请求体失败: " + err.Error()),
-			})
-			c.Abort()
+		// 6. Agent 上传沿用 {} 签名，不在鉴权时预读文件；其他 Agent
+		// 请求先限制读取大小和时间，再验证完整请求体的 sin。
+		bodyForSin, bodyOK := tokenAuthBodyForSin(c)
+		if !bodyOK {
 			return
-		}
-		// 恢复请求体，以便后续处理函数使用
-		c.Request.Body = io.NopCloser(bytes.NewBuffer(bodyBytes))
-
-		// multipart 上传时前端用 "{}" 参与签名，此处用 "{}" 校验 sin
-		bodyForSin := bodyBytes
-		if strings.Contains(c.GetHeader("Content-Type"), "multipart/form-data") {
-			bodyForSin = []byte("{}")
 		}
 		// 验证sin
 		sinValid, err := function.VerifySin(bodyForSin, sin)
