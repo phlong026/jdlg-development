@@ -34,7 +34,7 @@ function mapDesignerCertStatusLabel(status) {
 function getTimelineSharePayload() {
     const shareSourceUrl = this.getPublicShareSourceUrl();
     const timelineImageUrl = this.getPreparedTimelineShareImageUrl(shareSourceUrl);
-    if (!this.data.contentReady || !this.data.timelineShareReady || !timelineImageUrl) {
+    if (!this.data.contentReady || !timelineImageUrl) {
         return {};
     }
     return {
@@ -1460,7 +1460,7 @@ Page({
     onSwiperChange(e) {
         var _a, _b;
         const current = (_b = (_a = e.detail) === null || _a === void 0 ? void 0 : _a.current) !== null && _b !== void 0 ? _b : 0;
-        this.setData({ currentImageIndex: current, timelineShareReady: false });
+        this.setData({ currentImageIndex: current });
         this.refreshHeroHeightByIndex(current);
         void this.prepareCurrentShareImages();
     },
@@ -1492,24 +1492,31 @@ Page({
         if (sourceUrl && this.data.shareImageSourceUrl === sourceUrl && this.data.shareImageUrl) {
             return this.data.shareImageUrl;
         }
-        return (0, shareImage_1.contentShareFallbackImage)();
+        return sourceUrl || (0, shareImage_1.contentShareFallbackImage)();
     },
     getPreparedTimelineShareImageUrl(sourceUrl) {
         return this.data.timelineShareImageSourceUrl === sourceUrl && this.data.timelineShareImageUrl
             ? this.data.timelineShareImageUrl
-            : '';
+            : sourceUrl;
     },
     async preparePublicShareImage(sourceUrl, timeline = false) {
-        const backup = this.data.publicShareImages.find(url => url !== sourceUrl);
         const prepare = timeline ? shareImage_1.prepareTimelineShareImage : shareImage_1.prepareShareCardImage;
-        const image = await prepare(sourceUrl, 'contain');
-        return image || (backup ? prepare(backup, 'contain') : '');
+        try {
+            return await prepare(sourceUrl, 'contain');
+        }
+        catch (error) {
+            console.warn('[template] 分享封面生成失败', error instanceof Error ? error.name : typeof error);
+            return '';
+        }
     },
     async prepareCurrentShareImages() {
+        if (!this.data.contentReady)
+            return;
         const shareSourceUrl = this.getPublicShareSourceUrl();
-        if (this.data.timelineShareReady)
-            this.setData({ timelineShareReady: false });
-        if (!this.data.contentReady || !shareSourceUrl)
+        const timelineShareReady = Boolean(shareSourceUrl);
+        if (this.data.timelineShareReady !== timelineShareReady)
+            this.setData({ timelineShareReady });
+        if (!shareSourceUrl)
             return;
         await Promise.all([
             this.prepareCurrentShareImage(shareSourceUrl),
@@ -1525,9 +1532,9 @@ Page({
     },
     async prepareCurrentTimelineShareImage(shareSourceUrl) {
         this.setData({ timelineShareImageUrl: '', timelineShareImageSourceUrl: shareSourceUrl });
-        const timelineShareImageUrl = await this.preparePublicShareImage(shareSourceUrl, true) || (0, shareImage_1.contentShareFallbackImage)(true);
-        if (this.data.contentReady && this.getPublicShareSourceUrl() === shareSourceUrl) {
-            this.setData({ timelineShareImageUrl, timelineShareImageSourceUrl: shareSourceUrl, timelineShareReady: true });
+        const timelineShareImageUrl = await this.preparePublicShareImage(shareSourceUrl, true);
+        if (timelineShareImageUrl && this.data.contentReady && this.getPublicShareSourceUrl() === shareSourceUrl) {
+            this.setData({ timelineShareImageUrl, timelineShareImageSourceUrl: shareSourceUrl });
         }
     },
     formatDateText(value, fallback = '刚刚发布') {

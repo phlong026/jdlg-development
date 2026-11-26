@@ -117,10 +117,47 @@ test('an inspiration detail uses its whole image with separate friend and Moment
   page.data.inspirationId = 23;
   page.applyDetail({ title: '乡墅灵感', images: [photo] });
   const share = page.onShareAppMessage();
-  assert.equal(share.imageUrl, 'chat-default');
-  assert.equal(page.onShareTimeline().imageUrl, 'square-default');
+  assert.equal(share.imageUrl, photo);
+  assert.equal(page.onShareTimeline().imageUrl, photo);
   assert.equal((await share.promise).imageUrl, 'chat-fitted');
   assert.equal(page.onShareTimeline().imageUrl, 'square-fitted');
   assert.equal(share.path, '/pages/inspirationdetail/inspirationdetail?id=23');
   assert.ok(calls.every(([url, fit]) => url === photo && fit === 'contain'));
+});
+
+test('inspiration share uses the public cover even when no local share image can be created', async () => {
+  const photo = 'https://img/inspiration-cover.jpg';
+  const { page } = loadPage('pages/inspirationdetail/inspirationdetail.js', {
+    shareImages: {
+      contentShareFallbackImage: timeline => timeline ? 'square-default' : 'chat-default',
+      prepareShareCardImage: async () => '',
+      prepareTimelineShareImage: async () => '',
+    },
+  });
+  page.data.inspirationId = 23;
+  page.applyDetail({ title: '乡墅灵感', images: ['', photo] });
+  const chat = page.onShareAppMessage();
+  assert.equal(chat.imageUrl, photo);
+  assert.equal(page.onShareTimeline().imageUrl, photo);
+  assert.equal((await chat.promise).imageUrl, photo);
+  page.applyDetail({ title: '无图灵感', images: [] });
+  assert.equal(page.onShareAppMessage().imageUrl, 'chat-default');
+  assert.equal(page.onShareTimeline().imageUrl, 'square-default');
+});
+
+test('inspiration friend share retains the public image when preparing it times out', async () => {
+  const photo = 'https://img/inspiration-timeout.jpg';
+  const { page } = loadPage('pages/inspirationdetail/inspirationdetail.js', {
+    shareImages: {
+      contentShareFallbackImage: () => 'default',
+      prepareShareCardImage: () => new Promise(() => {}),
+      prepareTimelineShareImage: async () => '',
+    },
+  });
+  page.data.inspirationId = 23;
+  page.applyDetail({ title: '乡墅灵感', cover_image: photo });
+  const chat = page.onShareAppMessage();
+  assert.equal(chat.imageUrl, photo);
+  assert.equal((await chat.promise).imageUrl, photo);
+  assert.equal(page.onShareTimeline().imageUrl, photo);
 });

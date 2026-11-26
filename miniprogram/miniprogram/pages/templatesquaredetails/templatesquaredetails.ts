@@ -46,7 +46,7 @@ function mapDesignerCertStatusLabel(status: string): string {
 function getTimelineSharePayload(this: any) {
   const shareSourceUrl = this.getPublicShareSourceUrl();
   const timelineImageUrl = this.getPreparedTimelineShareImageUrl(shareSourceUrl);
-  if (!this.data.contentReady || !this.data.timelineShareReady || !timelineImageUrl) {
+  if (!this.data.contentReady || !timelineImageUrl) {
     return {};
   }
   return {
@@ -1544,7 +1544,7 @@ Page({
 
   onSwiperChange(e: any) {
     const current = e.detail?.current ?? 0;
-    this.setData({ currentImageIndex: current, timelineShareReady: false });
+    this.setData({ currentImageIndex: current });
     this.refreshHeroHeightByIndex(current);
     void this.prepareCurrentShareImages();
   },
@@ -1581,26 +1581,31 @@ Page({
     if (sourceUrl && this.data.shareImageSourceUrl === sourceUrl && this.data.shareImageUrl) {
       return this.data.shareImageUrl;
     }
-    return contentShareFallbackImage();
+    return sourceUrl || contentShareFallbackImage();
   },
 
   getPreparedTimelineShareImageUrl(sourceUrl: string): string {
     return this.data.timelineShareImageSourceUrl === sourceUrl && this.data.timelineShareImageUrl
       ? this.data.timelineShareImageUrl
-      : '';
+      : sourceUrl;
   },
 
   async preparePublicShareImage(sourceUrl: string, timeline = false): Promise<string> {
-    const backup = this.data.publicShareImages.find(url => url !== sourceUrl);
     const prepare = timeline ? prepareTimelineShareImage : prepareShareCardImage;
-    const image = await prepare(sourceUrl, 'contain');
-    return image || (backup ? prepare(backup, 'contain') : '');
+    try {
+      return await prepare(sourceUrl, 'contain');
+    } catch (error) {
+      console.warn('[template] 分享封面生成失败', error instanceof Error ? error.name : typeof error);
+      return '';
+    }
   },
 
   async prepareCurrentShareImages() {
+    if (!this.data.contentReady) return;
     const shareSourceUrl = this.getPublicShareSourceUrl();
-    if (this.data.timelineShareReady) this.setData({ timelineShareReady: false });
-    if (!this.data.contentReady || !shareSourceUrl) return;
+    const timelineShareReady = Boolean(shareSourceUrl);
+    if (this.data.timelineShareReady !== timelineShareReady) this.setData({ timelineShareReady });
+    if (!shareSourceUrl) return;
     await Promise.all([
       this.prepareCurrentShareImage(shareSourceUrl),
       this.prepareCurrentTimelineShareImage(shareSourceUrl),
@@ -1617,9 +1622,9 @@ Page({
 
   async prepareCurrentTimelineShareImage(shareSourceUrl: string) {
     this.setData({ timelineShareImageUrl: '', timelineShareImageSourceUrl: shareSourceUrl });
-    const timelineShareImageUrl = await this.preparePublicShareImage(shareSourceUrl, true) || contentShareFallbackImage(true);
-    if (this.data.contentReady && this.getPublicShareSourceUrl() === shareSourceUrl) {
-      this.setData({ timelineShareImageUrl, timelineShareImageSourceUrl: shareSourceUrl, timelineShareReady: true });
+    const timelineShareImageUrl = await this.preparePublicShareImage(shareSourceUrl, true);
+    if (timelineShareImageUrl && this.data.contentReady && this.getPublicShareSourceUrl() === shareSourceUrl) {
+      this.setData({ timelineShareImageUrl, timelineShareImageSourceUrl: shareSourceUrl });
     }
   },
 

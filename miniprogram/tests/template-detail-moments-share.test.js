@@ -389,7 +389,7 @@ test('快速切换图片时较慢的旧封面结果不能覆盖新图', async ()
   assert.equal(page.onShareTimeline().query, `id=21&image_ref=${page.buildShareImageRef(detail.images[1])}`);
 });
 
-test('朋友圈方图失败时使用固定比例备用图，好友转发继续使用已生成的封面', async () => {
+test('朋友圈方图失败时使用同一张公开实图，好友转发继续使用已生成的封面', async () => {
   let timelineAvailable = false;
   const { definition } = loadPage({
     prepareShareCardImage: async () => 'local:friend',
@@ -409,13 +409,34 @@ test('朋友圈方图失败时使用固定比例备用图，好友转发继续�
   assert.equal(page.data.contentReady, true);
   assert.equal(page.data.timelineShareReady, true);
   assert.equal(page.onShareAppMessage().imageUrl, 'local:friend');
-  assert.equal(page.onShareTimeline().imageUrl, 'https://static.example.com/timeline-default.jpg');
+  assert.equal(page.onShareTimeline().imageUrl, detail.images[0]);
 
   timelineAvailable = true;
   await page.prepareCurrentShareImages();
   assert.equal(page.data.contentReady, true);
   assert.equal(page.data.timelineShareReady, true);
   assert.equal(page.onShareTimeline().imageUrl, 'local:timeline-square');
+});
+
+test('朋友圈同步回调在方图准备期间也给出选中的公开实图', async () => {
+  let resolveSquare;
+  const { definition } = loadPage({
+    prepareTimelineShareImage: () => new Promise(resolve => { resolveSquare = resolve; }),
+  });
+  const selected = detail.images[1];
+  const page = createPage(definition, {
+    templateId: 21, contentReady: true, imageList: detail.images, publicShareImages: detail.images, currentImageIndex: 1,
+  });
+
+  const preparing = page.prepareCurrentShareImages();
+  assert.equal(page.data.timelineShareReady, true);
+  const unprepared = page.onShareTimeline();
+  assert.equal(unprepared.imageUrl, selected);
+  assert.equal(unprepared.query, 'id=21&image_ref=' + page.buildShareImageRef(selected));
+  assert.equal(unprepared.promise, undefined);
+  resolveSquare('wxfile://same-square.jpg');
+  await preparing;
+  assert.equal(page.onShareTimeline().imageUrl, 'wxfile://same-square.jpg');
 });
 
 test('模板好友和朋友圈都以整张公开图生成封面', async () => {
@@ -433,7 +454,7 @@ test('模板好友和朋友圈都以整张公开图生成封面', async () => {
   assert.equal(page.onShareTimeline().imageUrl, 'wxfile://whole-timeline.jpg');
 });
 
-test('好友封面挂起也不阻塞模板、账号权益或朋友圈，并使用固定比例备用图', async () => {
+test('好友封面超时也不阻塞模板、账号权益或朋友圈，并使用同一张公开图', async () => {
   const { definition, requests } = loadPage({
     detail,
     token: 'test-token',
@@ -446,9 +467,9 @@ test('好友封面挂起也不阻塞模板、账号权益或朋友圈，并使�
   assert.equal(page.data.contentReady, true);
   assert.equal(page.data.timelineShareReady, true);
   const share = page.onShareAppMessage();
-  assert.equal(share.imageUrl, 'https://static.example.com/share-default.jpg');
+  assert.equal(share.imageUrl, detail.images[0]);
   assert.ok(share.promise instanceof Promise);
-  assert.equal((await share.promise).imageUrl, 'https://static.example.com/share-default.jpg');
+  assert.equal((await share.promise).imageUrl, detail.images[0]);
   assert.equal(page.onShareTimeline().imageUrl, `timeline:${detail.images[0]}`);
   assert.ok(requests.some(request => request.url.endsWith('/templates/21/detail')));
 });
@@ -471,6 +492,7 @@ test('生成中的微信好友封面使用本次转发选中的模板实图', as
     publicShareImages: [selected, detail.images[1]],
   });
   const share = page.onShareAppMessage();
+  assert.equal(share.imageUrl, selected);
   page.onSwiperChange({ detail: { current: 1 } });
   pending.get(selected)?.finish('wxfile://share-images/front.jpg');
   const prepared = await share.promise;
@@ -480,23 +502,23 @@ test('生成中的微信好友封面使用本次转发选中的模板实图', as
   assert.match(share.path, new RegExp('image_ref=' + page.buildShareImageRef(selected) + '$'));
 });
 
-test('选中的公开 WebP 转换失败时，仍定位所选图片并使用固定比例备用图', async () => {
+test('选中的公开 WebP 转换失败时，使用原始公开图并保留对应的定位', async () => {
   const selected = 'https://static.example.com/front.webp';
   const publicCover = 'https://static.example.com/thumbnail.jpg';
   const { definition } = loadPage({
     detail: { ...detail, preview_url: selected, images: [selected], thumbnail: publicCover },
-    prepareShareCardImage: async () => '',
+    prepareShareCardImage: async () => { throw new Error('模拟系统转换失败'); },
   });
   const page = createPage(definition);
   page.onLoad({ id: '21' });
   await new Promise(resolve => setImmediate(resolve));
   const share = page.onShareAppMessage();
-  assert.equal(share.imageUrl, 'https://static.example.com/share-default.jpg');
-  assert.equal((await share.promise).imageUrl, 'https://static.example.com/share-default.jpg');
+  assert.equal(share.imageUrl, selected);
+  assert.equal((await share.promise).imageUrl, selected);
   assert.match(share.path, new RegExp('image_ref=' + page.buildShareImageRef(selected) + '$'));
 });
 
-test('选中图片失败时先全图适配同一模板的备用公开图，仍保留所选图片定位', async () => {
+test('一张图片转换失败时，其他公开图也不能与它的图片定位配对', async () => {
   const selected = 'https://static.example.com/front.webp';
   const publicCover = 'https://static.example.com/thumbnail.jpg';
   const { definition } = loadPage({
@@ -508,9 +530,11 @@ test('选中图片失败时先全图适配同一模板的备用公开图，仍�
   page.onLoad({ id: '21' });
   await new Promise(resolve => setImmediate(resolve));
   const chat = page.onShareAppMessage();
-  assert.equal(chat.imageUrl, 'wxfile://backup-chat.jpg');
-  assert.equal(page.onShareTimeline().imageUrl, 'wxfile://backup-square.jpg');
+  assert.equal(chat.imageUrl, selected);
+  assert.equal((await chat.promise).imageUrl, selected);
+  assert.equal(page.onShareTimeline().imageUrl, selected);
   assert.match(chat.path, new RegExp('image_ref=' + page.buildShareImageRef(selected) + '$'));
+  assert.equal(page.onShareTimeline().query, 'id=21&image_ref=' + page.buildShareImageRef(selected));
 });
 
 test('解锁后当前原图仅用于账号展示，转发封面和短标识仍使用公开预览', async () => {
@@ -531,8 +555,9 @@ test('解锁后当前原图仅用于账号展示，转发封面和短标识仍�
 
   page.onSwiperChange({ detail: { current: 1 } });
   const share = page.onShareAppMessage();
-  assert.equal(share.imageUrl, 'https://static.example.com/share-default.jpg');
+  assert.equal(share.imageUrl, detail.preview_url);
   assert.equal(share.path, `/pages/templatesquaredetails/templatesquaredetails?id=21&image_ref=${page.buildShareImageRef(detail.preview_url)}`);
+  assert.equal((await share.promise).imageUrl, detail.preview_url);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(page.onShareTimeline().imageUrl, `timeline:${detail.preview_url}`);
   assert.ok(prepared.length > 0 && prepared.every(url => url === detail.preview_url));

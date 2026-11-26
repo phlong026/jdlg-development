@@ -191,11 +191,13 @@ Page({
   applyDetail(detail: InspirationDetail) {
     const normalizedImages = (Array.isArray(detail.images) ? detail.images : []).map((img: string) => normalizeCosUrl(img));
     const normalizedCover = normalizeCosUrl(detail.cover_image || '');
-    const shareSourceUrl = normalizedImages[0] || normalizedCover || '';
+    const shareSourceUrl = normalizedImages.find(Boolean) || normalizedCover || '';
+    const sourceChanged = shareSourceUrl !== this.data.shareImageSourceUrl;
     this.setData({
       detail,
       currentImage: shareSourceUrl,
       loading: false,
+      ...(sourceChanged ? { shareImageSourceUrl: shareSourceUrl, shareImageUrl: '', timelineShareImageUrl: '' } : {}),
     });
     void prefetchImages([normalizedCover, ...normalizedImages], 2);
     void this.prepareCurrentShareImage(shareSourceUrl);
@@ -235,16 +237,17 @@ Page({
     const share = {
       title,
       path: `/pages/inspirationdetail/inspirationdetail?id=${this.data.inspirationId}`,
-      imageUrl: this.data.shareImageUrl || contentShareFallbackImage(),
+      imageUrl: this.data.shareImageUrl || sourceUrl || contentShareFallbackImage(),
     };
     if (!sourceUrl || this.data.shareImageUrl) return share;
 
     const promise = new Promise<typeof share>(resolve => {
       const timeout = setTimeout(() => resolve(share), FRIEND_SHARE_IMAGE_WAIT_MS);
-      void prepareShareCardImage(sourceUrl, 'contain').then(imageUrl => {
+      const finish = (imageUrl: string) => {
         clearTimeout(timeout);
         resolve(imageUrl ? { ...share, imageUrl } : share);
-      });
+      };
+      void prepareShareCardImage(sourceUrl, 'contain').then(finish, () => finish(''));
     });
     return { ...share, promise };
   },
@@ -253,7 +256,7 @@ Page({
     return {
       title: this.data.detail?.title || '模板详情',
       query: `id=${this.data.inspirationId}`,
-      imageUrl: this.data.timelineShareImageUrl || contentShareFallbackImage(true),
+      imageUrl: this.data.timelineShareImageUrl || this.data.shareImageSourceUrl || contentShareFallbackImage(true),
     };
   },
 
@@ -262,16 +265,19 @@ Page({
   },
 
   async prepareCurrentShareImage(shareSourceUrl: string) {
-    this.setData({ shareImageUrl: '', timelineShareImageUrl: '', shareImageSourceUrl: shareSourceUrl });
     if (!shareSourceUrl) return;
 
-    await Promise.all([
-      prepareShareCardImage(shareSourceUrl, 'contain').then(imageUrl => {
-        if (imageUrl && this.data.shareImageSourceUrl === shareSourceUrl) this.setData({ shareImageUrl: imageUrl });
-      }),
-      prepareTimelineShareImage(shareSourceUrl, 'contain').then(imageUrl => {
-        if (imageUrl && this.data.shareImageSourceUrl === shareSourceUrl) this.setData({ timelineShareImageUrl: imageUrl });
-      }),
-    ]);
+    try {
+      await Promise.all([
+        prepareShareCardImage(shareSourceUrl, 'contain').then(imageUrl => {
+          if (imageUrl && this.data.shareImageSourceUrl === shareSourceUrl) this.setData({ shareImageUrl: imageUrl });
+        }),
+        prepareTimelineShareImage(shareSourceUrl, 'contain').then(imageUrl => {
+          if (imageUrl && this.data.shareImageSourceUrl === shareSourceUrl) this.setData({ timelineShareImageUrl: imageUrl });
+        }),
+      ]);
+    } catch (error) {
+      console.warn('[inspiration] 分享封面生成失败', error instanceof Error ? error.name : typeof error);
+    }
   },
 });
