@@ -14,7 +14,7 @@ test('content pages explicitly register their custom navigation component', () =
   }
 });
 
-function runtime(overrides = {}, wxOverrides = {}) {
+function runtime(overrides = {}, wxOverrides = {}, timerOverrides = {}) {
   let definition;
   const queries = [], navigations = [];
   let actionSheet;
@@ -29,7 +29,7 @@ function runtime(overrides = {}, wxOverrides = {}) {
   vm.runInNewContext(fs.readFileSync(source, 'utf8'), {
     Page: value => { definition = value; }, require: () => api,
     wx: { getStorageSync: key => storage.get(key), setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key), hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => { navigations.push(value.url); value.success?.(); }, showToast() {}, ...wxOverrides, showActionSheet(options) { actionSheet = options; }, getClipboardData: options => options.success({ data: 'https://mp.weixin.qq.com/s/original' }) },
-    setTimeout, clearTimeout, console,
+    setTimeout, clearTimeout, console, ...timerOverrides,
   });
   const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(JSON.parse(JSON.stringify(values)))) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let object = this.data; for (const part of parts.slice(0, -1)) object = object[part]; object[parts.at(-1)] = value; } if (callback) callback(); } });
   return { page, queries, navigations, actionSheet: () => actionSheet };
@@ -419,6 +419,35 @@ test('published rows open their immutable reader while drafts continue in the ed
   ]);
 });
 
+test('published videos have a management preview independent of their share reader', async () => {
+  const { page, navigations, actionSheet } = runtime({
+    listContents: async () => ({ items: [
+      { content_id: 'video-a', presentation: 'video', status: 'published', version: 3 },
+      { content_id: 'video-b', presentation: 'video', status: 'draft' },
+      { content_id: 'video-c', presentation: 'video', status: 'published', version: 2, read_only: true },
+    ] }),
+  });
+  page.onShow(); await tick();
+  const [published, draft, readOnly] = page.data.items;
+  assert.equal(published.can_preview_video, true);
+  assert.equal(draft.can_preview_video, false);
+  assert.equal(readOnly.can_preview_video, false);
+  const template = fs.readFileSync(path.join(path.dirname(source), 'content-card.wxml'), 'utf8');
+  assert.match(template, /<button wx:if="\{\{item.can_preview_video\}\}"[^>]*catchtap="openVideoPreview"[^>]*>预览<\/button>/);
+  const event = id => ({ currentTarget: { dataset: { id } } });
+  page.openVideoPreview(event('video-b'));
+  page.openVideoPreview(event('video-c'));
+  page.openVideoPreview(event('video-a'));
+  assert.deepEqual(navigations, ['/pages/contentreader/contentreader?management_preview=1&content_id=video-a&content_version=3']);
+  page.openContentMore(event('video-a'));
+  const share = actionSheet();
+  share.success({ tapIndex: share.itemList.indexOf('分享') });
+  assert.equal(navigations.at(-1), '/pages/contentreader/contentreader?content_id=video-a&content_version=3');
+  page.setData({ 'context.can_manage': false });
+  page.openVideoPreview(event('video-a'));
+  assert.equal(navigations.length, 2);
+});
+
 test('document rows open the private inline preview and label the action truthfully', async () => {
   const harness = runtime();
   harness.page.onShow(); await tick(); await tick();
@@ -561,9 +590,14 @@ test('reusing an existing document opens authorized documents instead of uploadi
 test('native viewport observation prioritizes visible covers and disconnects when hidden', async () => {
   const calls = [];
   let observed, disconnected = false;
+  const template = fs.readFileSync(path.join(path.dirname(source), 'content-card.wxml'), 'utf8');
+  const card = template.match(/<view class="([^"]+)"[^>]*bindtap="openContent"/);
+  assert.ok(card);
   const observer = {
     relativeToViewport() { return observer; },
-    observe(selector, callback) { observed = callback; },
+    observe(selector, callback) {
+      if (card[1].split(' ').includes(selector.slice(1))) observed = callback;
+    },
     disconnect() { disconnected = true; },
   };
   const { page } = runtime({
@@ -574,6 +608,7 @@ test('native viewport observation prioritizes visible covers and disconnects whe
   }, { createIntersectionObserver: () => observer });
   page.onShow(); await tick();
   assert.deepEqual(calls, []);
+  assert.equal(typeof observed, 'function');
   observed({ dataset: { id: 'c3' }, intersectionRatio: 0.3 });
   observed({ dataset: { id: 'c2' }, intersectionRatio: 0 });
   await tick();
@@ -583,6 +618,39 @@ test('native viewport observation prioritizes visible covers and disconnects whe
   await tick();
   assert.equal(disconnected, true);
   assert.deepEqual(calls, ['photo3']);
+});
+
+test('missing viewport callbacks fall back to the first four cards and retain lazy loading', async () => {
+  const calls = [];
+  let observed, fallback;
+  const observer = {
+    relativeToViewport() { return observer; },
+    observe(selector, callback) { observed = callback; },
+    disconnect() {},
+  };
+  const { page } = runtime({
+    listContents: async () => ({ items: [1, 2, 3, 4, 5, 6].map(id => ({
+      content_id: 'c' + id, presentation: 'video', cover: { media_id: 'photo' + id, kind: 'image' },
+    })) }),
+    downloadWorkbenchCover: async id => { calls.push(id); return '/tmp/' + id; },
+  }, { createIntersectionObserver: () => observer }, {
+    setTimeout(callback) { fallback = callback; return 1; },
+    clearTimeout() { fallback = undefined; },
+  });
+  page.onShow(); await tick();
+  assert.deepEqual(calls, []);
+  assert.equal(typeof fallback, 'function');
+  observed({ dataset: { id: 'c1' }, intersectionRatio: 0 });
+  observed({ dataset: { id: 'c2' }, intersectionRatio: 1 });
+  await tick();
+  assert.deepEqual(calls, ['photo2']);
+  fallback();
+  await tick();
+  assert.deepEqual(calls, ['photo2', 'photo1', 'photo3', 'photo4']);
+  observed({ dataset: { id: 'c1' }, intersectionRatio: 1 });
+  observed({ dataset: { id: 'c6' }, intersectionRatio: 1 });
+  await tick();
+  assert.deepEqual(calls, ['photo2', 'photo1', 'photo3', 'photo4', 'photo6']);
 });
 
 test('quick actions open a published share or create one isolated copy from the authorized version', async () => {

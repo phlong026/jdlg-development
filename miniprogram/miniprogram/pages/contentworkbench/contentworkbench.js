@@ -10,6 +10,8 @@ function importLinkKind(text) {
 const DEFAULT_SORT = 'created_at';
 const DEFAULT_IMPORT_RIGHTS = 'authorized';
 const COST_REPORT_ROUTE = 'pages/aicostshare/aicostshare';
+const FIRST_SCREEN_COVER_COUNT = 4;
+const COVER_OBSERVER_FALLBACK_MS = 400;
 const SORT_OPTIONS = [
   { key: DEFAULT_SORT, label: '创建时间' },
   { key: 'page_views', label: '查看次数' },
@@ -62,7 +64,7 @@ function listCover(item, kind) {
   return images[0];
 }
 
-function contentRow(item, previous) {
+function contentRow(item, previous, canManage) {
   const kind = contentKind(item);
   const cover = listCover(item, kind);
   const date = item.created_at ? new Date(item.created_at) : null;
@@ -79,6 +81,7 @@ function contentRow(item, previous) {
     source_label: source ? platformText(source) : '',
     status_label: { published: '已发布', revoked: '已撤回', draft: '草稿' }[item.status] || '草稿',
     action_label: item.route_key === COST_REPORT_ROUTE ? '查看报告' : kind === 'document' ? '预览文档' : item.status === 'published' && Number(item.version) > 0 ? '分享' : item.status === 'draft' ? '继续编辑' : '查看内容',
+    can_preview_video: canManage && kind === 'video' && !item.read_only && canShareContent(item),
     date_label: date && !Number.isNaN(date.getTime()) ? (date.getMonth() + 1) + '月' + date.getDate() + '日' : '',
     cover_path: previous && previous.cover_path && previous.owner_id === (item.owner_id || '') && previous.revision === Number(item.revision || 0) && previous.version === Number(item.version || 0) && previous.cover?.media_id === cover?.media_id ? previous.cover_path : '', cover_error: false,
     view_count: Number(item.page_views || 0),
@@ -227,7 +230,7 @@ Page({
         if (nextCursor && cursors.has(nextCursor)) throw new Error('分页位置未更新，请重试加载');
         if (page.as_of) snapshot = { as_of: page.as_of, metric_version: page.metric_version };
         (page.items || []).forEach(item => {
-          const row = contentRow(item, previousRows.get(item.content_id));
+          const row = contentRow(item, previousRows.get(item.content_id), context.can_manage === true);
           if (positions.has(row.content_id)) rows[positions.get(row.content_id)] = row;
           else { positions.set(row.content_id, rows.length); rows.push(row); }
           coverRows.push(row);
@@ -334,6 +337,8 @@ Page({
     return this.load(true);
   },
   stopCoverObserver() {
+    if (this._coverFallbackTimer != null) clearTimeout(this._coverFallbackTimer);
+    this._coverFallbackTimer = null;
     if (this._coverObserver) this._coverObserver.disconnect();
     this._coverObserver = null;
   },
@@ -348,8 +353,14 @@ Page({
     }
     const byID = new Map(rows.map(row => [row.content_id, row]));
     const observer = wx.createIntersectionObserver(this, { observeAll: true });
+    const firstScreen = this.data.visibleItems.slice(0, FIRST_SCREEN_COVER_COUNT).filter(row => byID.has(row.content_id));
     this._coverObserver = observer;
-    observer.relativeToViewport({ bottom: 180 }).observe('.content-row', entry => {
+    // Backfill first-screen covers if the native observer skips any card.
+    this._coverFallbackTimer = setTimeout(() => {
+      this._coverFallbackTimer = null;
+      if (this._coverObserver === observer && this.current(epoch)) void this.loadCovers(epoch, firstScreen);
+    }, COVER_OBSERVER_FALLBACK_MS);
+    observer.relativeToViewport({ bottom: 180 }).observe('.content-card', entry => {
       if (entry.intersectionRatio <= 0 || this._coverObserver !== observer || !this.current(epoch)) return;
       // Some runtimes omit the dataset on multi-target observation callbacks.
       // Queue the visible catalog in order there, retaining the same download limit.
@@ -372,7 +383,7 @@ Page({
       const key = item.content_id + ':' + item.version + ':' + item.cover.media_id;
       if (!state.seen.has(key)) { state.seen.add(key); state.queue.push(item); }
     });
-    if (state.running) return;
+    if (state.running || !state.queue.length) return;
     state.running = true;
     // Two workers share the queue across pages; full video files are never fetched as covers.
     const consume = async () => {
@@ -390,7 +401,9 @@ Page({
         this.setData(patch);
       }
     };
-    await Promise.all([consume(), consume()]);
+    while (state.queue.length && this.current(epoch)) {
+      await Promise.all([consume(), consume()]);
+    }
     state.running = false;
   },
   onCoverError(event) {
@@ -696,6 +709,12 @@ Page({
       return;
     }
     this.navigate('/pages/contentedit/contentedit?id=' + encodeURIComponent(id));
+  },
+  openVideoPreview(event) {
+    const id = String(event.currentTarget.dataset.id || '');
+    const item = this.data.items.find(row => row.content_id === id);
+    if (!item?.can_preview_video || this.data.context?.can_manage !== true || !this.current(this._epoch)) return;
+    this.navigate('/pages/contentreader/contentreader?management_preview=1&content_id=' + encodeURIComponent(id) + '&content_version=' + encodeURIComponent(String(item.version)));
   },
   editContent(event) {
     const id = String(event.currentTarget.dataset.id || '');

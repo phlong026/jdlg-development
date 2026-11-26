@@ -278,6 +278,18 @@ button::after {
   gap: 8rpx;
 }
 
+.content-primary-actions {
+  display: flex;
+  align-items: center;
+  gap: 18rpx;
+}
+
+.content-primary-actions .preview-link {
+  min-height: 48rpx;
+  color: #91622f;
+  font-size: 23rpx;
+}
+
 .content-card .edit-link {
   min-width: 52rpx;
   min-height: 48rpx;
