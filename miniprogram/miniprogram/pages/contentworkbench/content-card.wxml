@@ -1,7 +1,7 @@
 <template name="content-card">
   <view class="content-card {{item.kind}}" data-id="{{item.content_id}}" data-kind="{{item.kind}}" data-status="{{item.status}}" data-version="{{item.version}}" data-read-only="{{item.read_only}}" data-route="{{item.route_key}}" bindtap="openContent" bindlongpress="deleteContentMenu" role="button" aria-label="{{item.title || '未命名内容'}}">
     <view class="content-cover {{item.kind}}" style="height: {{item.cover_height_rpx}}rpx;">
-      <image wx:if="{{item.cover_path}}" src="{{item.cover_path}}" mode="aspectFit" lazy-load="{{true}}" data-id="{{item.content_id}}" data-path="{{item.cover_path}}" binderror="onCoverError" />
+      <image wx:if="{{item.cover_path}}" src="{{item.cover_path}}" mode="aspectFill" lazy-load="{{true}}" data-id="{{item.content_id}}" data-path="{{item.cover_path}}" binderror="onCoverError" />
       <view wx:else class="cover-placeholder"><mini-icon name="{{item.kind === 'video' ? 'video' : item.kind === 'gallery' ? 'image' : 'file'}}" size="54rpx" color="#b49a7e" /><text>{{item.cover_error ? '封面暂不可用' : item.kind_label}}</text></view>
       <view wx:if="{{item.kind === 'video'}}" class="play-mark">▶</view>
     </view>

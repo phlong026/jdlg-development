@@ -11,6 +11,8 @@ function importLinkKind(text) {
 const DEFAULT_SORT = 'created_at';
 const DEFAULT_IMPORT_RIGHTS = 'authorized';
 const COST_REPORT_ROUTE = 'pages/aicostshare/aicostshare';
+// Square server thumbnails fill one column: (750rpx - 64rpx page padding - 12rpx gap) / 2.
+const WORKBENCH_COVER_EDGE_RPX = 337;
 const FIRST_SCREEN_COVER_COUNT = 4;
 const COVER_OBSERVER_FALLBACK_MS = 400;
 const SORT_OPTIONS = [
@@ -75,9 +77,7 @@ function contentRow(item, previous, canManage) {
     status: item.status || 'draft', version: Number(item.version || 0), revision: Number(item.revision || 0),
     read_only: !!item.read_only, route_key: item.route_key || '', owner_id: item.owner_id || '',
     collection_id: item.collection_id || '', collection_title: item.collection_title || '', cover,
-    cover_height_rpx: cover && cover.width > 0 && cover.height > 0
-      ? Math.max(200, Math.min(460, Math.round(337 * cover.height / cover.width)))
-      : kind === 'video' ? 220 : kind === 'document' || kind === 'note' ? 240 : 320,
+    cover_height_rpx: cover ? WORKBENCH_COVER_EDGE_RPX : kind === 'video' ? 220 : kind === 'document' || kind === 'note' ? 240 : 320,
     kind, kind_label: { note: '项目笔记', document: '文件', gallery: '图集笔记', video: '视频笔记', article: '文章' }[kind],
     source_label: source ? platformText(source) : '',
     status_label: { published: '已发布', revoked: '已撤回', draft: '草稿' }[item.status] || '草稿',

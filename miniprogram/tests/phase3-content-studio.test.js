@@ -140,7 +140,7 @@ test('expired collection pagination refreshes the current ordering from its firs
   assert.equal(page.data.error, '');
 });
 
-test('studio keeps sorting in the search-row filter menu and preserves waterfall cover ratios', () => {
+test('studio keeps sorting in the search-row filter menu and renders the waterfall cards', () => {
   const template = fs.readFileSync(path.join(path.dirname(source), 'contentworkbench.wxml'), 'utf8');
   const card = fs.readFileSync(path.join(path.dirname(source), 'content-card.wxml'), 'utf8');
   assert.match(template, /bindtap="toggleMoreFilters" aria-label="筛选与排序"[^>]*aria-expanded/);
@@ -150,7 +150,20 @@ test('studio keeps sorting in the search-row filter menu and preserves waterfall
   assert.match(template, /class="content-waterfall"[\s\S]*<template is="content-card" data="\{\{item: visibleItems\[cardIndex\], sort: sort[^}]*\}\}"/);
   assert.match(template, /wx:if="\{\{item.collection_heading\}\}"/);
   assert.match(card, /style="height: \{\{item.cover_height_rpx\}\}rpx;"/);
-  assert.match(card, /src="\{\{item.cover_path\}\}" mode="aspectFit"/);
+  assert.match(card, /src="\{\{item.cover_path\}\}" mode="aspectFill"/);
+});
+
+test('workbench thumbnails use the square rendition ratio even when source sizes differ', async () => {
+  const { page } = runtime({
+    listContents: async () => ({ items: [
+      { content_id: 'portrait', presentation: 'video', cover: { media_id: 'a', kind: 'image', width: 720, height: 1280 } },
+      { content_id: 'landscape', presentation: 'video', cover: { media_id: 'b', kind: 'image', width: 1280, height: 720 } },
+      { content_id: 'legacy', presentation: 'gallery', cover: { media_id: 'c', kind: 'image' } },
+      { content_id: 'missing', presentation: 'video' },
+    ] }),
+  });
+  await page.load(true);
+  assert.deepEqual(Array.from(page.data.visibleItems, row => row.cover_height_rpx), [337, 337, 337, 220]);
 });
 
 test('confirmed workbench access loss clears all private state and invalidates pending requests', async () => {
