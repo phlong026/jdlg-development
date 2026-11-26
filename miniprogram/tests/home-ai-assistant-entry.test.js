@@ -12,14 +12,15 @@ const js = fs.readFileSync(path.join(pageDir, 'index.js'), 'utf8');
 const scss = fs.readFileSync(path.join(pageDir, 'index.scss'), 'utf8');
 const wxss = fs.readFileSync(path.join(pageDir, 'index.wxss'), 'utf8');
 
-test('homepage keeps the released content-creation entry beside the assistant', () => {
+test('the homepage shows the assistant above the estimator without a content-creation module', () => {
   assert.match(wxml, /class="assistant-entry"/);
   assert.match(wxml, /甲地AI助手/);
   assert.match(wxml, /历史记录/);
-  assert.match(wxml, /问问甲地AI助手，描述你的需求或上传资料…/);
   assert.match(wxml, /assistantModelLabel/);
   assert.match(wxml, /onAssistantSubmit/);
-  assert.match(wxml, /class="workbench-entry"[^>]+data-url="\/pages\/contentworkbench\/contentworkbench\?source=index_entry"/);
+  assert.doesNotMatch(wxml, /class="workbench-entry"|source=index_entry/);
+  assert.ok(wxml.indexOf('aria-label="综合设计"') < wxml.indexOf('class="assistant-entry"'));
+  assert.ok(wxml.indexOf('class="assistant-entry"') < wxml.indexOf('class="cost-estimator"'));
 });
 
 test('assistant controls and attachment state are represented in the page markup', () => {
@@ -37,10 +38,23 @@ test('assistant layout styles are present in editable SCSS and runtime WXSS', ()
       '.assistant-composer {',
       '.assistant-toolbar {',
       '.assistant-send-button {',
-      '.workbench-entry {',
     ]) {
       assert.ok(source.includes(selector), `missing style selector: ${selector}`);
     }
+  }
+});
+
+test('the homepage matches the reference with a two-line prompt and nested composer card', () => {
+  assert.match(wxml, /class="assistant-input-placeholder" wx:if="\{\{!assistantPrompt\}\}" aria-hidden="true">\s*<text>问问甲地AI助手，<\/text>\s*<text>描述你的需求或上传资料…<\/text>/);
+  assert.match(wxml, /class="assistant-input"[\s\S]*?disable-default-padding[\s\S]*?bindinput="onAssistantPromptInput"/);
+  assert.match(wxml, /onAssistantAttach[^>]*>\s*<mini-icon name="plus"[^>]*\/>\s*<\/view>/);
+  const styleBlock = (source, selector) => source.split(selector + ' {')[1]?.split('}')[0];
+  for (const source of [scss, wxss]) {
+    assert.match(styleBlock(source, '.assistant-section'), /position:\s*relative;[\s\S]*z-index:\s*1;/);
+    assert.match(styleBlock(source, '.assistant-entry'), /background:\s*linear-gradient/);
+    assert.match(styleBlock(source, '.assistant-composer'), /background:\s*#fff;/);
+    assert.match(styleBlock(source, '.assistant-send-icon'), /background:\s*linear-gradient/);
+    assert.doesNotMatch(styleBlock(source, '.assistant-toolbar'), /border-top:/);
   }
 });
 
