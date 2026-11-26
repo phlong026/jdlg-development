@@ -42,7 +42,7 @@ func TestBuildContentShareCoverKeepsPartialGIFFrameInItsCanvas(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, point := range []image.Point{{2, 2}, {160, 350}, {310, 350}, {220, 580}} {
-		if r, _, _, _ := img.At(point.X, point.Y).RGBA(); r < 0xf000 {
+		if r, _, _, _ := img.At(point.X, point.Y).RGBA(); r < 0xa000 || r > 0xc800 {
 			t.Fatalf("GIF canvas around the first frame was not preserved at %v", point)
 		}
 	}

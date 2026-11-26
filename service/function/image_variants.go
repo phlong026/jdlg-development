@@ -293,7 +293,7 @@ func BuildWorkbenchCover(data []byte) ([]byte, error) {
 	return encodeJPEGRegion(img, crop, target, target, 74)
 }
 
-// BuildContentShareCover fits the entire published image inside the native share ratio.
+// BuildContentShareCover fits the whole published image over its softened colors.
 func BuildContentShareCover(data []byte, timeline bool) ([]byte, error) {
 	img, width, height, err := decodeVariantSource(data)
 	if err != nil {
@@ -310,7 +310,10 @@ func BuildContentShareCover(data []byte, timeline bool) ([]byte, error) {
 		fitWidth = max(1, (width*targetHeight+height/2)/height)
 	}
 	dst := image.NewRGBA(image.Rect(0, 0, targetWidth, targetHeight))
-	stddraw.Draw(dst, dst.Bounds(), image.White, image.Point{}, stddraw.Src)
+	stddraw.Draw(dst, dst.Bounds(), image.NewUniform(color.RGBA{R: 184, G: 175, B: 162, A: 255}), image.Point{}, stddraw.Src)
+	if fitWidth != targetWidth || fitHeight != targetHeight {
+		drawShareCoverBackground(dst, img)
+	}
 	origin := image.Pt((targetWidth-fitWidth)/2, (targetHeight-fitHeight)/2)
 	bounds := img.Bounds()
 	// A GIF frame can cover only part of the logical canvas. Preserve its
@@ -327,6 +330,26 @@ func BuildContentShareCover(data []byte, timeline bool) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+func drawShareCoverBackground(dst *image.RGBA, src image.Image) {
+	const sampleWidth = 12
+	width, height := dst.Bounds().Dx(), dst.Bounds().Dy()
+	sampleHeight := (sampleWidth*height + width/2) / width
+	sample := image.NewRGBA(image.Rect(0, 0, sampleWidth, sampleHeight))
+	bounds := src.Bounds()
+	cropWidth, cropHeight := bounds.Dx(), bounds.Dy()
+	if cropWidth*height > cropHeight*width {
+		cropWidth = max(1, cropHeight*width/height)
+	} else {
+		cropHeight = max(1, cropWidth*height/width)
+	}
+	start := bounds.Min.Add(image.Pt((bounds.Dx()-cropWidth)/2, (bounds.Dy()-cropHeight)/2))
+	crop := image.Rectangle{Min: start, Max: start.Add(image.Pt(cropWidth, cropHeight))}
+	// The background needs color, not detail, so avoid a second full-size filter pass.
+	xdraw.ApproxBiLinear.Scale(sample, sample.Bounds(), src, crop, xdraw.Src, nil)
+	xdraw.BiLinear.Scale(dst, dst.Bounds(), sample, sample.Bounds(), xdraw.Over,
+		&xdraw.Options{DstMask: image.NewUniform(color.Alpha{A: 166})})
 }
 
 func encodeJPEGRegion(src image.Image, crop image.Rectangle, targetWidth, targetHeight, quality int) ([]byte, error) {

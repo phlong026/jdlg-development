@@ -80,8 +80,8 @@ func TestPublicContentShareCoverUsesVersionAndRechecksRevocation(t *testing.T) {
 	content := result["content"].(tracking.Content)
 	get(content.Version+1, "chat", http.StatusNotFound)
 	get(content.Version, "bad-format", http.StatusBadRequest)
-	// Simulate a cropped image already cached by the previous deployment.
-	oldCacheSeed := "content-share-600-jpeg82-v1\x00" + svc.Config.Tenant + "\x00" + content.ID + "\x00" + strconv.Itoa(content.Version) + "\x00chat"
+	// Simulate a white-padded cover cached by the previous deployment.
+	oldCacheSeed := "content-share-600-jpeg82-contain-v2\x00" + svc.Config.Tenant + "\x00" + content.ID + "\x00" + strconv.Itoa(content.Version) + "\x00chat"
 	if _, err := loadCachedContentCover(ctx, svc, oldCacheSeed, func() ([]byte, error) {
 		return []byte("legacy cached bytes"), nil
 	}); err != nil {
@@ -90,7 +90,7 @@ func TestPublicContentShareCoverUsesVersionAndRechecksRevocation(t *testing.T) {
 	for _, tc := range []struct {
 		format        string
 		width, height int
-	}{{"chat-full", 600, 480}, {"timeline-full", 600, 600}} {
+	}{{"chat-soft", 600, 480}, {"timeline-soft", 600, 600}} {
 		b := get(content.Version, tc.format, http.StatusOK)
 		dimensions, err := jpeg.DecodeConfig(bytes.NewReader(b))
 		if err != nil || dimensions.Width != tc.width || dimensions.Height != tc.height {
@@ -101,18 +101,18 @@ func TestPublicContentShareCoverUsesVersionAndRechecksRevocation(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The dark 900x640 source is wider than both target canvases.
-		// A full-image card preserves the whole source and adds white above it.
+		// The top must show the softened image background and the center the original.
 		top, _, _, _ := img.At(tc.width/2, 2).RGBA()
 		center, _, _, _ := img.At(tc.width/2, tc.height/2).RGBA()
-		if top < 0xf000 || center > 0x1000 {
-			t.Fatalf("%s did not keep a dark image centered inside the white canvas", tc.format)
+		if top < 0x2800 || top > 0x7000 || center > 0x1000 {
+			t.Fatalf("%s did not keep a dark image centered against its softened background", tc.format)
 		}
-		if legacy := get(content.Version, strings.TrimSuffix(tc.format, "-full"), http.StatusOK); !bytes.Equal(legacy, b) {
+		if legacy := get(content.Version, strings.TrimSuffix(tc.format, "-soft"), http.StatusOK); !bytes.Equal(legacy, b) {
 			t.Fatal("legacy client did not receive the same full-image cover")
 		}
 
-		if again := get(content.Version, tc.format, http.StatusOK); !bytes.Equal(again, b) {
-			t.Fatal("cached rendition differs")
+		if again := get(content.Version, strings.TrimSuffix(tc.format, "-soft")+"-full", http.StatusOK); !bytes.Equal(again, b) {
+			t.Fatal("previous full format did not receive the same softened cover")
 		}
 	}
 	if cache.puts != 3 || src.gets != 4 {
