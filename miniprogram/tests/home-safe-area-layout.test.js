@@ -38,7 +38,7 @@ assert.match(markup, /data-url="\/pages\/privacy\/privacy\?type=privacy"/);
 assert.doesNotMatch(markup, /估算结果仅供参考/);
 console.log('Restored cards, estimator and cases do not overlap, with safe bottom padding');
 for (const stylesheet of [styles, compiledStyles]) {
-  const entryStyle = stylesheet.match(/\.workbench-entry\s*\{([^}]+)\}/)?.[1] || '';
-  assert.match(entryStyle, /position:\s*relative/, 'The entry must paint above the taller home background');
+  const entryStyle = stylesheet.match(/\.assistant-section\s*\{([^}]+)\}/)?.[1] || '';
+  assert.match(entryStyle, /position:\s*relative/, 'The assistant section must paint above the taller home background');
   assert.match(entryStyle, /z-index:\s*1\b/);
 }
