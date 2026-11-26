@@ -89,6 +89,41 @@ func (p *agentAuthReadProbe) Read(b []byte) (int, error) {
 	return n, err
 }
 
+func TestAgentAuthWrongPassNeverDisclosesExpectedCredential(t *testing.T) {
+	// The fixture keeps development error details enabled, so this also checks
+	// the response path that previously exposed the expected signature.
+	previousConfig, previousMode := globalConfig, gin.Mode()
+	globalConfig = nil
+	t.Cleanup(func() { globalConfig = previousConfig; gin.SetMode(previousMode) })
+	for _, gate := range []string{"off", "on"} {
+		t.Run(gate, func(t *testing.T) {
+			f := newAgentAuthFixture(t, gate)
+			service := &fakeAgentAttachmentAPI{}
+			registerAgentAttachmentRoutes(f.agent, service)
+			request := agentValidUploadTestRequest(t)
+			probe := &agentAuthReadProbe{reader: request.Body}
+			request.Body = io.NopCloser(probe)
+			f.sign(t, request, []byte("{}"))
+			expected := request.Header.Get("pass")
+			provided := strings.Repeat("x", 128)
+			if len(expected) != 128 || expected == provided {
+				t.Fatal("invalid credential fixture")
+			}
+			request.Header.Set("pass", provided)
+			w := httptest.NewRecorder()
+			f.router.ServeHTTP(w, request)
+			if (w.Code != 400 && w.Code != 401) || probe.reads != 0 || len(service.recorded()) != 0 {
+				t.Fatalf("wrong credential reached upload: status=%d reads=%d", w.Code, probe.reads)
+			}
+			for _, credential := range []string{expected, provided, f.token, request.Header.Get("token-signature"), request.Header.Get("md5-signature")} {
+				if credential != "" && strings.Contains(w.Body.String(), credential) {
+					t.Fatal("authentication failure disclosed a request credential")
+				}
+			}
+		})
+	}
+}
+
 func TestAgentAuthMultipartIsUnreadUntilBoundedHandler(t *testing.T) {
 	for _, gate := range []string{"off", "on"} {
 		t.Run(gate, func(t *testing.T) {

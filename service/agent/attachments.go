@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -56,12 +57,16 @@ type attachmentRepository interface {
 	Abandon(context.Context, int64, string) error
 	BeginDelete(context.Context, int64, string, bool) (*model.AgentAttachmentRecord, error)
 	FinishDelete(context.Context, int64, string) error
-	CleanupCandidates(context.Context, int) ([]*model.AgentAttachmentRecord, error)
+	CleanupCandidatesAfter(context.Context, int64, int) ([]*model.AgentAttachmentRecord, error)
 }
 
 type AttachmentService struct {
 	repo    attachmentRepository
 	storage AttachmentStorage
+	// This cursor is scheduling state, not deletion state. It may safely reset
+	// on restart; ownership, references and deletion remain authoritative in SQL.
+	cleanupMu      sync.Mutex
+	cleanupAfterID int64
 }
 
 func NewAttachmentService(repo *model.AgentAttachmentModel, storage AttachmentStorage) *AttachmentService {
@@ -248,11 +253,22 @@ func (s *AttachmentService) Cleanup(ctx context.Context, limit int) (int, error)
 	if !s.ready() {
 		return 0, ErrUnavailable
 	}
+	if !s.cleanupMu.TryLock() {
+		return 0, ErrConflict
+	}
+	defer s.cleanupMu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	items, err := s.repo.CleanupCandidates(ctx, limit)
+	items, err := s.repo.CleanupCandidatesAfter(ctx, s.cleanupAfterID, limit)
 	if err != nil {
 		return 0, attachmentError(err)
+	}
+	if len(items) == 0 && s.cleanupAfterID > 0 {
+		s.cleanupAfterID = 0
+		items, err = s.repo.CleanupCandidatesAfter(ctx, 0, limit)
+		if err != nil {
+			return 0, attachmentError(err)
+		}
 	}
 	cleaned := 0
 	var cleanupErr error
@@ -260,6 +276,12 @@ func (s *AttachmentService) Cleanup(ctx context.Context, limit int) (int, error)
 		if ctx.Err() != nil {
 			return cleaned, ErrUnavailable
 		}
+		if candidate == nil || candidate.ID <= s.cleanupAfterID {
+			return cleaned, ErrUnavailable
+		}
+		// A failed object must not occupy the head of every future batch. Advance
+		// for each attempt, including database/COS failures, and retry on wrap.
+		s.cleanupAfterID = candidate.ID
 		a, err := s.repo.BeginDelete(ctx, candidate.UserID, candidate.AttachmentNo, true)
 		if errors.Is(err, ErrConflict) || errors.Is(err, ErrNotFound) {
 			continue
