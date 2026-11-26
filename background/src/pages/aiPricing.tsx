@@ -509,7 +509,7 @@ const AIPricing: React.FC = () => {
                             <div key={`${supplier.role}-${supplier.model}`} className={`aip-prov-card ${supplier.role === 'primary' ? 'primary' : ''} ${supplier.alerting ? 'alerting' : ''}`}>
                                 <div className="aip-prov-tags">
                                     <span className={`aip-prov-tag ${supplier.role === 'primary' ? 'main' : ''}`}>
-                                        {supplier.role === 'primary' ? '主力' : supplier.role === 'fallback_1' ? '备用 1' : supplier.role === 'fallback_2' ? '备用 2' : '历史/其他'}
+                                        {supplier.role === 'primary' ? '主力' : supplier.role === 'fallback_1' ? '备用 1' : supplier.role === 'fallback_2' ? '备用 2' : supplier.role === 'fallback_3' ? '备用 3' : '历史/其他'}
                                     </span>
                                     {supplier.alerting ? <span className="aip-prov-tag alert">近1小时失败率超标</span> : null}
                                 </div>

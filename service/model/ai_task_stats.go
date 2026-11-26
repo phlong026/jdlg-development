@@ -4,6 +4,8 @@ import (
 	"math"
 	"strings"
 	"time"
+
+	"service/config"
 )
 
 // SupportTicketSourceTypeAIProviderAlert 供应商失败率告警工单的来源标识。
@@ -12,12 +14,15 @@ const SupportTicketSourceTypeAIProviderAlert = "ai_provider_alert"
 
 // ───────────────────────── 模型单价（成本估算的唯一数据源） ─────────────────────────
 // processor 结算落库、总览/定价页估算共用这一份；按模型名前缀匹配。
-// 单价为 2026-10 供应商账单的量级估算（元/张），调价时同步更新这里并注明日期。
+// 单价为供应商账单的量级估算（元/张），调价时同步更新这里并注明日期。
 var aiModelUnitCostYuan = []struct {
 	prefix string
 	yuan   float64
 }{
 	{"gpt-image-2-vip", 0.20},
+	// 2026-11 老张两款按次模型均为 $0.03/张，沿用既有 VIP 的折算口径。
+	{config.LaoZhangWebImageModel, 0.20},
+	{config.LaoZhangVIPFallbackImageModel, 0.20},
 	{"gemini-3-pro-image-preview", 0.12},
 	{"seedream-4", 0.10},
 	{"gemini-3.1-flash-image-preview", 0.05},

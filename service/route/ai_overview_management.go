@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"service/config"
 	"service/model"
 )
 
@@ -27,7 +28,7 @@ const aiProviderAlertSourceType = model.SupportTicketSourceTypeAIProviderAlert
 // 与 component.AITaskProcessor.getFallbackAIConfigs 的硬编码链路一一对应：
 // 调整执行链路时必须同步更新此处描述（本页只读展示，在线调序属后续能力）。
 type aiSupplierChainNode struct {
-	Role          string `json:"role"` // primary / fallback_1 / fallback_2
+	Role          string `json:"role"` // primary / fallback_1 / fallback_2 / fallback_3
 	Model         string `json:"model"`
 	ProviderName  string `json:"provider_name"`
 	ProviderCode  string `json:"provider_code"`
@@ -51,12 +52,36 @@ func aiProtocolLabel(protocol string) string {
 	}
 }
 
-func aiDrawSupplierChain() []aiSupplierChainNode {
-	return []aiSupplierChainNode{
-		{Role: "primary", Model: "gpt-image-2-vip", ProviderName: "GPT-Image-2 VIP", ProviderCode: "gpt-image-2-vip", Protocol: "openai_image_sync", ProtocolLabel: aiProtocolLabel("openai_image_sync"), Note: "主力：后台可配的主配置（AI 配置 → API 配置）"},
-		{Role: "fallback_1", Model: "gemini-3-pro-image-preview", ProviderName: "Gemini 3 Pro Image", ProviderCode: "laozhang", Protocol: "gemini_sync", ProtocolLabel: aiProtocolLabel("gemini_sync"), Note: "备用1：主力失败自动切换"},
-		{Role: "fallback_2", Model: "seedream-4-5-251128", ProviderName: "Seedream 4.5", ProviderCode: "laozhang", Protocol: "openai_image_sync", ProtocolLabel: aiProtocolLabel("openai_image_sync"), Note: "备用2：最后承接"},
+func aiDrawSupplierChain(primaryModel string) []aiSupplierChainNode {
+	primary := aiSupplierChainNode{
+		Role: "primary", Model: primaryModel, ProviderName: primaryModel,
+		ProviderCode: "gpt-image-2-vip", Protocol: "openai_image_sync",
+		ProtocolLabel: aiProtocolLabel("openai_image_sync"), Note: "主力：老张绘图路线使用的模型",
 	}
+	switch primaryModel {
+	case "gpt-image-2-vip":
+		primary.ProviderName = "GPT-Image-2 VIP"
+	case config.LaoZhangWebImageModel:
+		primary.ProviderName = "GPT Image 2.6 Web"
+	case config.LaoZhangVIPFallbackImageModel:
+		primary.ProviderName = "GPT Image 2.5 Sunburst VIP"
+	}
+	chain := []aiSupplierChainNode{primary}
+	if primaryModel == config.LaoZhangWebImageModel {
+		backup := primary
+		backup.Model = config.LaoZhangVIPFallbackImageModel
+		backup.ProviderName = "GPT Image 2.5 Sunburst VIP"
+		backup.Note = "主力失败后自动切换"
+		chain = append(chain, backup)
+	}
+	chain = append(chain,
+		aiSupplierChainNode{Model: "gemini-3-pro-image-preview", ProviderName: "Gemini 3 Pro Image", ProviderCode: "laozhang", Protocol: "gemini_sync", ProtocolLabel: aiProtocolLabel("gemini_sync"), Note: "前序模型失败后自动切换"},
+		aiSupplierChainNode{Model: "seedream-4-5-251128", ProviderName: "Seedream 4.5", ProviderCode: "laozhang", Protocol: "openai_image_sync", ProtocolLabel: aiProtocolLabel("openai_image_sync"), Note: "最后承接"},
+	)
+	for i := 1; i < len(chain); i++ {
+		chain[i].Role = fmt.Sprintf("fallback_%d", i)
+	}
+	return chain
 }
 
 // aiSceneMeta 场景中文名与计费单位（与前端 ai-config 的映射同源，后端再放一份供接口返回）
@@ -149,7 +174,7 @@ func buildAIOverviewKPI(imageKPI model.DayKPI, videoKPI model.DayKPI, videoCostY
 }
 
 // aiChainSuggestion 基于近7日健康度给出降级链调序建议（只读建议，不自动执行）。
-// 规则：相邻两个备用节点中，若低优先级节点（B）同时满足 失败率明显更低（差 ≥5 个百分点）
+// 规则：比较前两个备用节点，若低优先级节点（B）同时满足 失败率明显更低（差 ≥5 个百分点）
 // 且 平均耗时更短，且两者 7 日调用量都 ≥30（样本可信），建议对调。
 func aiChainSuggestion(suppliers []gin.H) *gin.H {
 	type node struct {
@@ -176,7 +201,7 @@ func aiChainSuggestion(suppliers []gin.H) *gin.H {
 		return nil
 	}
 	if fb1.total < 30 || fb2.total < 30 {
-		return &gin.H{"suggested": false, "reason": "备用节点近7日样本不足（各需 ≥30 次），暂不给调序建议"}
+		return &gin.H{"suggested": false, "reason": "备用 1、2 近7日样本不足（各需 ≥30 次），暂不给调序建议"}
 	}
 	if fb2.failedRate+0.05 <= fb1.failedRate && fb2.avgSeconds < fb1.avgSeconds {
 		return &gin.H{
@@ -186,7 +211,7 @@ func aiChainSuggestion(suppliers []gin.H) *gin.H {
 				fb2.name, fb2.failedRate*100, fb2.avgSeconds, fb1.name, fb1.failedRate*100, fb1.avgSeconds, fb2.name),
 		}
 	}
-	return &gin.H{"suggested": false, "reason": "当前顺序与健康度表现一致，无需调整"}
+	return &gin.H{"suggested": false, "reason": "备用 1、2 的当前顺序与健康度表现一致"}
 }
 
 // RegisterAIOverviewManagementRoutes 注册 AI 运营总览相关路由
@@ -408,7 +433,7 @@ func RegisterAIOverviewManagementRoutes(
 		for _, s := range windowStats {
 			windowByModel[strings.ToLower(s.Model)] = s
 		}
-		chain := aiDrawSupplierChain()
+		chain := aiDrawSupplierChain(config.Get().AI.LaoZhangImageModel)
 		suppliers := make([]gin.H, 0, len(chain))
 		fallbackOut := int64(0)
 		for _, node := range chain {

@@ -74,6 +74,48 @@ func TestLaoZhangDrawFallbackChainRegression(t *testing.T) {
 	}
 }
 
+func TestLaoZhangWebUsesPreviousVIPAsFirstFallback(t *testing.T) {
+	processor := NewAITaskProcessor(nil, nil, nil, nil, nil, nil, nil, nil, &config.Config{AI: config.AIConfig{
+		LaoZhangAPIKey:     "chain-key",
+		LaoZhangImageModel: "gpt-image-2.6-web",
+	}})
+	for _, hasImage := range []bool{false, true} {
+		primary := processor.getHardcodedAIConfig("ai_draw", hasImage)
+		fallbacks := processor.getFallbackAIConfigs("ai_draw", hasImage, primary)
+		if len(fallbacks) != 3 {
+			t.Fatalf("hasImage=%v: got %d backups, want 3", hasImage, len(fallbacks))
+		}
+		for index, want := range []string{"gpt-image-2.5-sunburst-vip", "gemini-3-pro-image-preview", "seedream-4-5-251128"} {
+			if got := resolveConfiguredModel(fallbacks[index]); got != want {
+				t.Fatalf("fallback %d model = %q, want %q", index+1, got, want)
+			}
+		}
+		for index, candidate := range []*AIAPIConfigData{primary, fallbacks[0]} {
+			if candidate.APIEndpoint != primary.APIEndpoint || candidate.APIKey != "chain-key" || candidate.ProtocolType != "openai_image_sync" {
+				t.Fatalf("attempt %d did not reuse the configured LaoZhang image route", index)
+			}
+			task := &AITaskContext{
+				APIConfig: candidate, TaskType: "ai_draw", Prompt: "test image",
+				Payload: map[string]interface{}{"image_size": "1536x1152"},
+			}
+			if hasImage {
+				task.ImageURL = "https://example.com/reference.png"
+			}
+			body, err := (&RequestPool{}).buildRequestBody(task)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if body["size"] != "1536X1152" {
+				t.Errorf("attempt %d size = %v, want 1536X1152", index, body["size"])
+			}
+			image, exists := body["image"]
+			if exists != hasImage || (hasImage && image != task.ImageURL) {
+				t.Errorf("attempt %d: got image %v (present=%v), want %q when hasImage=%v", index, image, exists, task.ImageURL, hasImage)
+			}
+		}
+	}
+}
+
 // 非绘画任务不降级：聊天任务返回空链
 func TestChatTaskHasNoFallbackRegression(t *testing.T) {
 	primary := &AIAPIConfigData{TaskType: "ai_chat", ProviderCode: "default", ProtocolType: "chat_sync"}

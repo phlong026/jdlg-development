@@ -99,6 +99,11 @@ type Config struct {
 	TencentSMS       TencentSMSConfig
 }
 
+const (
+	LaoZhangWebImageModel         = "gpt-image-2.6-web"
+	LaoZhangVIPFallbackImageModel = "gpt-image-2.5-sunburst-vip"
+)
+
 // AIConfig AI服务配置
 // ArkAPIKey：火山引擎方舟（豆包聊天）使用，来自 ARK_API_KEY
 // LaoZhangAPIKey：老张平台（生图 / AI 视频等）使用，来自 LAOZHANG_API_KEY

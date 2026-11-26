@@ -2,6 +2,17 @@ package model
 
 import "testing"
 
+func TestLaoZhangDrawModelUnitCost(t *testing.T) {
+	for _, name := range []string{"gpt-image-2.6-web", "gpt-image-2.5-sunburst-vip"} {
+		if got := AIModelUnitCostYuan(name); got != 0.20 {
+			t.Errorf("AIModelUnitCostYuan(%q) = %.2f, want 0.20", name, got)
+		}
+		if got := AIModelUnitCostFen(name, 3); got != 60 {
+			t.Errorf("AIModelUnitCostFen(%q, 3) = %d, want 60", name, got)
+		}
+	}
+}
+
 func TestClassifyAIFailReason(t *testing.T) {
 	cases := []struct {
 		name string

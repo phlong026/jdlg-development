@@ -20,6 +20,7 @@ const supplierRoleLabel: Record<string, string> = {
     primary: '主力',
     fallback_1: '备用 1',
     fallback_2: '备用 2',
+    fallback_3: '备用 3',
     other: '历史/其他',
 };
 

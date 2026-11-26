@@ -806,7 +806,14 @@ func (p *AITaskProcessor) getFallbackAIConfigs(taskType string, hasImage bool, p
 	}
 
 	apiKey := p.getLaoZhangAPIKey()
-	fallbacks := make([]*AIAPIConfigData, 0, 2)
+	fallbacks := make([]*AIAPIConfigData, 0, 3)
+	if isGPTImage2VipConfig(primaryConfig) && resolveConfiguredModel(primaryConfig) == config.LaoZhangWebImageModel {
+		previous := cloneAIAPIConfigData(primaryConfig)
+		previous.ProviderName = "GPT Image 2.5 Sunburst VIP"
+		previous.APIKey = apiKey
+		previous.BodyTemplate = getLaoZhangGPTImage2VipDrawBodyTemplate(config.LaoZhangVIPFallbackImageModel, p.laoZhangImageQuality(), hasImage)
+		fallbacks = append(fallbacks, previous)
+	}
 	fallbacks = append(fallbacks, &AIAPIConfigData{
 		TaskType:       "ai_draw",
 		ProviderCode:   "laozhang",

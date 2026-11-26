@@ -31,7 +31,7 @@ export interface AIOverviewScene {
 }
 
 export interface AIOverviewSupplier {
-    role: 'primary' | 'fallback_1' | 'fallback_2' | 'other';
+    role: 'primary' | 'fallback_1' | 'fallback_2' | 'fallback_3' | 'other';
     model: string;
     provider_name: string;
     provider_code: string;
