@@ -130,6 +130,7 @@ Page({
     const routedShareCursor = routeValue(options && options.share_cursor);
     this._shareWindows = [routedShareCursor];
     const routedStart = validDate(options && options.start), routedEnd = validDate(options && options.end);
+    this._hasRoutedRange = Boolean(routedStart || routedEnd);
     const normalizedIndex = Number.isInteger(rangeIndex) && rangeIndex >= 0 && rangeIndex <= 4 ? rangeIndex : 3;
     const rollingRange = visitRange([0, 3, 7, 30][normalizedIndex]);
     this.setData({ rangeIndex: normalizedIndex, filterStart: routedStart || rollingRange.start, filterEnd: routedEnd || rollingRange.end, customStartDate: localDate(routedStart || rollingRange.start), customEndDate: localDate(routedEnd || rollingRange.end) });
@@ -150,6 +151,16 @@ Page({
     const range = visitRange(days);
     this.setData({ filterStart: range.start, filterEnd: range.end, customStartDate: localDate(range.start), customEndDate: localDate(range.end) });
   },
+  refreshCurrentCustomerWindow() {
+    const { shareWindowIndex, contentFilter, contentRoute } = this.data;
+    if (shareWindowIndex > 0 || (this._shareWindows && this._shareWindows[0]) || this._drillAsOf || this._hasRoutedRange || contentFilter || contentRoute) return false;
+    this.clearShareWindow();
+    this.refreshRollingRange();
+    // 素材跟踪共用分享窗口，返回客户查看时作废旧窗口的在途响应。
+    this.bumpEpoch('materials');
+    if (this._loadedTabs) this._loadedTabs.materials = false;
+    return true;
+  },
   filterQuery() {
     const query = {};
     if (this.data.shareWindowCursor && this.data.activeTab !== 'shares') query.share_cursor = this.data.shareWindowCursor;
@@ -167,6 +178,7 @@ Page({
     if (index === 4) { this.setData({ rangeIndex: 4, customRangeOpen: true }); return; }
     if (days === undefined) return;
     this.invalidateMaterialSummary();
+    this._hasRoutedRange = false;
     this._drillAsOf = ''; this.clearShareWindow();
     const range = visitRange(days);
     ['customers', 'materials', 'shares'].forEach(tab => this.bumpEpoch(tab));
@@ -228,8 +240,10 @@ Page({
     if (!this._token) return;
     // 每次 onShow 刷新当前激活 Tab（旧页语义：onShow 必重拉）；其余 Tab 待切换时再拉。
     this._loadedTabs = {};
-    this.reloadCustomerView(this._epochCustomers);
-    if (this.data.activeTab === 'shares') this.loadShares(true, this._epochShares);
+    if (this.data.activeTab === 'customers') {
+      this.refreshCurrentCustomerWindow();
+      this.reloadCustomerView(this._epochCustomers);
+    } else if (this.data.activeTab === 'shares') this.loadShares(true, this._epochShares);
     else if (this.data.activeTab === 'materials') this.loadMaterials(true, this._epochMaterials);
   },
   current(epoch) { return this.tokenAlive(epoch, 'customers'); },
@@ -258,13 +272,16 @@ Page({
   },
   switchTab(event) {
     const tab = event.currentTarget.dataset.tab;
-    if (tab === this.data.activeTab) { this.reloadActive(); return; }
+    if (tab === this.data.activeTab) {
+      if (tab === 'customers' && this._token) this.refreshCurrentCustomerWindow();
+      return this.reloadActive();
+    }
     if (!['customers', 'materials', 'shares'].includes(tab)) return;
     this._loadedTabs = this._loadedTabs || {};
     this.cancelShareSwipe();
     this.setData({ activeTab: tab, navigationTitle: this.tabTitle(tab), shareSwipeID: '' });
     if (!this._token) return;
-    if (tab === 'customers' && !this.data.customerVisits.length && !this.data.customers.length && !this.data.customerVisitError && !this.data.customerError) this.reloadCustomerView();
+    if (tab === 'customers' && (this.refreshCurrentCustomerWindow() || (!this.data.customerVisits.length && !this.data.customers.length && !this.data.customerVisitError && !this.data.customerError))) this.reloadCustomerView();
     if (tab === 'materials' && !this._loadedTabs.materials) { this._loadedTabs.materials = true; this.loadMaterials(true); }
     if (tab === 'shares' && !this._loadedTabs.shares) { this._loadedTabs.shares = true; this.loadShares(true); }
   },
@@ -292,6 +309,7 @@ Page({
   changeShareWindow(index) {
     ['customers', 'materials'].forEach(tab => this.bumpEpoch(tab)); this._loadedTabs = {};
     this.setData({ shareWindowIndex: index, shareWindowCursor: (this._shareWindows || [''])[index] || '', shareWindowNext: '', customerVisits: [], customers: [], materials: [], customerVisitsCursor: '', customerVisitsAsOf: '', customers_cursor: '', materials_cursor: '', customers_as_of: '', materials_as_of: '' });
+    if (this.data.activeTab === 'customers') this.refreshCurrentCustomerWindow();
     return this.data.activeTab === 'materials' ? this.loadMaterials(true) : this.reloadCustomerView();
   },
   reloadActive() {
@@ -308,6 +326,7 @@ Page({
       success: result => {
         const mode = ['visits', 'people'][Number(result.tapIndex)];
         if (!mode) return;
+        if (this.data.activeTab !== 'customers') this.refreshCurrentCustomerWindow();
         this.setData({ activeTab: 'customers', customerViewMode: mode });
         this.reloadCustomerView();
       },
