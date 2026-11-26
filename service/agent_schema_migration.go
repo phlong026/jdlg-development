@@ -1,0 +1,116 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"database/sql/driver"
+	"fmt"
+	"strings"
+	"time"
+)
+
+const (
+	agentSchemaUpFile   = "agent_assistant_v1_up.sql"
+	agentSchemaDownFile = "agent_assistant_v1_down.sql"
+	agentDrawUpFile     = "agent_draw_v1_up.sql"
+	agentDrawDownFile   = "agent_draw_v1_down.sql"
+)
+
+func agentSchemaLockName(database string) string {
+	digest := sha256.Sum256([]byte(database))
+	return fmt.Sprintf("jdlg:agent-schema:%x", digest[:16])
+}
+
+// runAgentSchemaMigration is deliberately limited to the paired manual, idempotent
+// Agent schema scripts. CREATE/DROP TABLE cannot be rolled back in MySQL, so a
+// failed attempt must remain retryable. Existing data migrations keep their
+// transaction semantics in runEmbeddedDataMigration.
+func runAgentSchemaMigration(ctx context.Context, db *sql.DB, name string, statements []string) (bool, error) {
+	opposite := agentSchemaDownFile
+	switch name {
+	case agentSchemaUpFile:
+	case agentSchemaDownFile:
+		opposite = agentSchemaUpFile
+	case agentDrawUpFile:
+		opposite = agentDrawDownFile
+	case agentDrawDownFile:
+		opposite = agentDrawUpFile
+	default:
+		return false, fmt.Errorf("unsupported Agent schema migration: %s", name)
+	}
+	if len(statements) == 0 {
+		return false, fmt.Errorf("empty Agent schema migration: %s", name)
+	}
+
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return false, fmt.Errorf("open Agent migration connection: %w", err)
+	}
+	defer conn.Close()
+
+	var database sql.NullString
+	if err := conn.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database); err != nil {
+		return false, fmt.Errorf("read Agent migration database: %w", err)
+	}
+	if !database.Valid || strings.TrimSpace(database.String) == "" {
+		return false, fmt.Errorf("Agent migration requires a selected database")
+	}
+	lockName := agentSchemaLockName(database.String)
+	var acquired sql.NullInt64
+	if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK(?, 10)", lockName).Scan(&acquired); err != nil {
+		// A canceled/network-failed request may have acquired the lock without
+		// delivering its response. Never return that session to the pool.
+		discardAgentMigrationConnection(conn)
+		return false, fmt.Errorf("acquire Agent migration lock: %w", err)
+	}
+	if !acquired.Valid || acquired.Int64 != 1 {
+		return false, fmt.Errorf("Agent schema migration is already running")
+	}
+	defer releaseAgentSchemaLock(conn, lockName)
+
+	// Keep tracking and all DDL on the same connection that owns the lock.
+	if _, err := conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS app_data_migrations (
+		name VARCHAR(255) NOT NULL PRIMARY KEY,
+		executed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+	) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`); err != nil {
+		return false, fmt.Errorf("create Agent migration tracking table: %w", err)
+	}
+	var applied int
+	if err := conn.QueryRowContext(ctx, "SELECT COUNT(*) FROM app_data_migrations WHERE name = ?", name).Scan(&applied); err != nil {
+		return false, fmt.Errorf("read Agent migration completion: %w", err)
+	}
+	if applied != 0 {
+		return false, nil
+	}
+
+	// Invalidate the opposite state BEFORE DDL. If down stops after dropping
+	// one table, both a down retry and an up repair must be allowed to run.
+	if _, err := conn.ExecContext(ctx, "DELETE FROM app_data_migrations WHERE name = ?", opposite); err != nil {
+		return false, fmt.Errorf("reset opposite Agent migration completion: %w", err)
+	}
+	for i, statement := range statements {
+		if _, err := conn.ExecContext(ctx, statement); err != nil {
+			return false, fmt.Errorf("execute Agent migration %s statement %d: %w", name, i+1, err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, "INSERT INTO app_data_migrations (name) VALUES (?)", name); err != nil {
+		return false, fmt.Errorf("record Agent migration completion %s: %w", name, err)
+	}
+	return true, nil
+}
+
+func releaseAgentSchemaLock(conn *sql.Conn, lockName string) {
+	// The caller's context may already be canceled. A separate short timeout
+	// ensures a live pooled session never retains the advisory lock.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var released sql.NullInt64
+	if err := conn.QueryRowContext(ctx, "SELECT RELEASE_LOCK(?)", lockName).Scan(&released); err != nil || !released.Valid || released.Int64 != 1 {
+		discardAgentMigrationConnection(conn)
+	}
+}
+
+func discardAgentMigrationConnection(conn *sql.Conn) {
+	_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+}

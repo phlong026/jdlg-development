@@ -142,6 +142,12 @@ func runEmbeddedDataMigration(ctx context.Context, db *sql.DB, name string) (boo
 		return false, fmt.Errorf("迁移文件没有可执行 SQL: %s", migrationName)
 	}
 
+	// MySQL DDL commits implicitly. The paired Agent schema scripts need
+	// completion-only tracking and a shared lock, rather than the DML path below.
+	if migrationName == agentSchemaUpFile || migrationName == agentSchemaDownFile || migrationName == agentDrawUpFile || migrationName == agentDrawDownFile {
+		return runAgentSchemaMigration(ctx, db, migrationName, statements)
+	}
+
 	if err := ensureMigrationTrackingTable(ctx, db); err != nil {
 		return false, err
 	}

@@ -260,6 +260,10 @@ func RegisterAITaskManagementRoutes(r *gin.RouterGroup, pricingModel *model.AIPr
 			c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "任务不存在"})
 			return
 		}
+		if strings.HasPrefix(task.TaskNo, "agt_") {
+			c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "助手子任务须通过所属会话核对或重新提交"})
+			return
+		}
 		if task.Status != "failed" {
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "仅失败任务支持重新执行"})
 			return

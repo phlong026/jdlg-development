@@ -1,0 +1,447 @@
+package agent
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"service/model"
+)
+
+func (x *runProcessorExecution) prepare() (bool, error) {
+	if err := x.lease.fresh(); err != nil {
+		return true, err
+	}
+	if x.lease.userCancel.Load() {
+		return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep("read_files", "skipped"))
+	}
+	if x.lease.claim.Run.Status != model.AgentRunStatusPreparingFiles {
+		if err := x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusValidating, Stage: "read_files", Step: runStandardStep("read_files", "running")}, false); err != nil {
+			return true, err
+		}
+	}
+	if err := x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusPreparingFiles, Stage: "read_files"}, false); err != nil {
+		return true, err
+	}
+	if len(x.state.Tools) == 0 && x.p.tools != nil && x.state.Selection.Supports("function_call") {
+		defs := x.p.tools.Definitions()
+		if len(defs) > 1 {
+			return true, x.finish(model.AgentRunStatusFailed, "tool_definition_invalid", runStandardStep("read_files", "failed"))
+		}
+		for _, def := range defs {
+			x.state.Tools = append(x.state.Tools, RunToolDefinition{Name: def.Name, Description: def.Description, Parameters: append(json.RawMessage(nil), def.Parameters...)})
+		}
+	}
+	if err := x.prepareInputs(); err != nil {
+		return x.inputFailure(err)
+	}
+	x.state.Phase = RunPhaseModelReady
+	return false, x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusUnderstanding, Stage: "understand_requirements", Step: runStandardStep("read_files", "completed")}, true)
+}
+
+func (x *runProcessorExecution) prepareInputs() error {
+	if x.prepared != nil {
+		return nil
+	}
+	ctx, stop := x.lease.operation(true, 90*time.Second)
+	defer stop()
+	attachments := make([]AttachmentInput, 0, len(x.state.Attachments))
+	for _, ref := range x.state.Attachments {
+		if x.p.files == nil {
+			return &RunProcessorError{Code: "files_unavailable"}
+		}
+		if ref.Kind == "pdf" && (!x.state.Selection.Supports("pdf_input") || !x.state.Selection.Supports("image_input")) ||
+			ref.Kind == "image" && !x.state.Selection.Supports("image_input") {
+			return &RunProcessorError{Code: "model_capability"}
+		}
+		file, err := x.p.files.Read(ctx, x.lease.claim.Run.UserID, ref.ID)
+		if err != nil {
+			return &RunProcessorError{Code: "files_unavailable"}
+		}
+		hash := sha256.Sum256(file.Data)
+		if file.AttachmentID != ref.ID || uint64(len(file.Data)) != ref.Size || file.FileSize != int64(ref.Size) ||
+			file.FileName != ref.Name || file.MIMEType != ref.MIMEType || file.FileKind != ref.Kind || file.Status != "ready" ||
+			hex.EncodeToString(hash[:]) != ref.SHA256 {
+			return &RunProcessorError{Code: "attachment_changed"}
+		}
+		attachments = append(attachments, file)
+	}
+	input, text, err := runInitialInput(x.state)
+	if err != nil {
+		return err
+	}
+	raw, err := BuildResponsesUserMessage(text, attachments)
+	if err != nil {
+		return err
+	}
+	input = append(input, raw)
+	x.prepared = input
+	return nil
+}
+
+func (x *runProcessorExecution) inputFailure(err error) (bool, error) {
+	if x.lease.lost.Load() {
+		return true, model.ErrAgentRunLeaseLost
+	}
+	if x.lease.userCancel.Load() {
+		return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep(x.lease.claim.Run.CurrentStage, "skipped"))
+	}
+	if x.lease.parent.Err() != nil {
+		return true, x.park("worker_stopping", time.Second, false)
+	}
+	code := "input_invalid"
+	var processor *RunProcessorError
+	var response *ResponsesError
+	if errors.As(err, &processor) {
+		code = processor.Code
+	} else if errors.As(err, &response) && response.Code == "input_too_large" {
+		code = "input_too_large"
+	}
+	return true, x.finish(model.AgentRunStatusFailed, code, runStandardStep(x.lease.claim.Run.CurrentStage, "failed"))
+}
+
+func (x *runProcessorExecution) request() ResponsesRequest {
+	input := make([]json.RawMessage, 0, len(x.prepared)+len(x.state.Replay))
+	input = append(input, x.prepared...)
+	input = append(input, x.state.Replay...)
+	tools := make([]ToolDefinition, 0, len(x.state.Tools))
+	for _, def := range x.state.Tools {
+		tools = append(tools, ToolDefinition{Name: def.Name, Description: def.Description, Parameters: def.Parameters})
+	}
+	return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, InputItems: input, Tools: tools, MaxOutputTokens: 4096,
+		Instructions: runModelInstructions}
+}
+
+func (x *runProcessorExecution) callModel() (bool, error) {
+	if err := x.lease.fresh(); err != nil {
+		return true, err
+	}
+	if x.lease.userCancel.Load() {
+		return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep(x.modelStage(), "skipped"))
+	}
+	if x.state.RequestSeq >= runProcessorMaxRequests {
+		return true, x.finish(model.AgentRunStatusFailed, "model_call_limit", runStandardStep(x.modelStage(), "failed"))
+	}
+	if x.p.catalog == nil || x.p.usage == nil {
+		return true, x.park("model_unavailable", time.Minute, false)
+	}
+	if len(x.state.Tools) > 0 && !x.toolRuntimeMatches() {
+		return true, x.park("tool_runtime_unavailable", time.Minute, false)
+	}
+	if err := x.prepareInputs(); err != nil {
+		return x.inputFailure(err)
+	}
+	req := x.request()
+	// Reject local serialization/size/schema failures before the paid-request
+	// journal marker. SDK still repeats these checks at the transport boundary.
+	if _, _, err := buildResponsesParams(req); err != nil {
+		return x.inputFailure(err)
+	}
+	connectCtx, connectStop := x.lease.operation(true, 10*time.Second)
+	connection, err := x.p.catalog.Connection(connectCtx, x.state.Selection)
+	connectStop()
+	if err != nil {
+		if x.lease.userCancel.Load() {
+			return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep(x.modelStage(), "skipped"))
+		}
+		return true, x.park("model_unavailable", time.Minute, false)
+	}
+	factory := x.p.ResponderFactory
+	if factory == nil {
+		factory = func(c ResponsesConnection) (RunResponder, error) { return NewResponsesAdapter(c) }
+	}
+	responder, err := factory(connection)
+	if err != nil || responder == nil {
+		return true, x.park("model_unavailable", time.Minute, false)
+	}
+	x.state.RequestSeq++
+	x.state.Phase, x.state.Pending = RunPhaseModelInflight, nil
+	if err := x.save(model.AgentRunCheckpoint{Status: x.modelStatus(), Stage: x.modelStage(), Step: runStandardStep(x.modelStage(), "running")}, true); err != nil {
+		return true, err
+	}
+	if err := x.lease.fresh(); err != nil {
+		return true, err
+	}
+	if x.lease.userCancel.Load() {
+		return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep(x.modelStage(), "skipped"))
+	}
+	collector := newRunDeltaCollector(x)
+	ctx, stop := x.lease.operation(true, 5*time.Minute)
+	result, responseErr := responder.Respond(ctx, req, collector.add)
+	stop()
+	if x.lease.lost.Load() {
+		return true, model.ErrAgentRunLeaseLost
+	}
+	if result != nil && responseErr == nil {
+		// Some providers supply visible text only in the completed response. Its
+		// authoritative text may extend, but cannot rewrite, a committed delta.
+		if err := collector.complete(result.Text); err != nil {
+			responseErr = err
+		}
+	}
+	if err := collector.flush(); err != nil {
+		if errors.Is(err, model.ErrAgentRunLeaseLost) {
+			return true, err
+		}
+		// A completed upstream result is still recorded for accounting, but no
+		// downstream tool is executed after visible-output persistence failed.
+		responseErr = &ResponsesError{Code: "callback_failed", RequestStarted: true, OutcomeUnknown: result == nil || result.Status != "completed"}
+	}
+	x.state.Pending = runResponseCheckpoint(result, responseErr)
+	x.state.Phase = RunPhaseUsagePending
+	x.setUsageRecord()
+	cp := model.AgentRunCheckpoint{Status: x.modelStatus(), Stage: x.modelStage()}
+	err = x.save(cp, true)
+	if errors.Is(err, ErrRunContextInvalid) {
+		// No child from this response has started. Preserve its known usage in a
+		// small abort checkpoint instead of losing it or resending the request.
+		x.state.Replay = nil
+		x.state.Pending.OutputItems, x.state.Pending.ToolCalls, x.state.Pending.Text = nil, nil, ""
+		x.state.Pending.Error = &ResponsesError{Code: "context_limit", RequestStarted: true, OutcomeUnknown: x.state.Pending.Status != "completed"}
+		x.setUsageRecord()
+		err = x.save(cp, true)
+	}
+	return false, err
+}
+
+func runResponseCheckpoint(result *ResponsesResult, err error) *RunResponseCheckpoint {
+	pending := &RunResponseCheckpoint{Status: "failed", Usage: ResponsesUsage{State: "missing"}}
+	if result != nil {
+		pending.ResponseID, pending.Text, pending.Status, pending.Usage, pending.Refused = result.ResponseID, result.Text, result.Status, result.Usage, result.Refused
+		for _, raw := range result.OutputItems {
+			pending.OutputItems = append(pending.OutputItems, append(json.RawMessage(nil), raw...))
+		}
+		for _, call := range result.ToolCalls {
+			pending.ToolCalls = append(pending.ToolCalls, RunToolCall{CallID: call.CallID, Name: call.Name, OutputItemID: call.OutputItemID, Arguments: append(json.RawMessage(nil), call.Arguments...)})
+		}
+	}
+	if err != nil {
+		var safe *ResponsesError
+		if errors.As(err, &safe) {
+			copy := *safe
+			copy.Code = runResponseErrorCode(copy.Code)
+			pending.Error = &copy
+		} else {
+			pending.Error = &ResponsesError{Code: "provider_outcome_unknown", RequestStarted: true, OutcomeUnknown: true}
+		}
+	} else if result == nil || result.Status != "completed" || !responsesSafeResponseID(result.ResponseID) || len(result.OutputItems) == 0 {
+		pending.Error = &ResponsesError{Code: "protocol_error", RequestStarted: true, OutcomeUnknown: true}
+	}
+	return pending
+}
+
+func runResponseErrorCode(code string) string {
+	switch code {
+	case "invalid_connection", "invalid_input", "invalid_tool", "input_too_large", "output_too_large", "cancelled", "timeout", "rate_limited", "incomplete", "usage_invalid", "callback_failed", "protocol_error", "provider_error", "provider_outcome_unknown", "context_limit":
+		return code
+	default:
+		return "provider_error"
+	}
+}
+
+func (x *runProcessorExecution) setUsageRecord() {
+	pending := x.state.Pending
+	catalog := x.state.Selection.Catalog
+	u := model.AgentModelUsage{RunID: x.lease.claim.Run.ID, UserID: x.lease.claim.Run.UserID, RequestSeq: x.state.RequestSeq,
+		ProviderCode: catalog.ProviderCode, ModelID: catalog.ModelID, ResponseID: pending.ResponseID,
+		InputPricePerMillion: catalog.InputPricePerMillion, CachedInputPricePerMillion: catalog.CachedInputPricePerMillion,
+		OutputPricePerMillion: catalog.OutputPricePerMillion, Currency: catalog.Currency, RequestStatus: "usage_unknown"}
+	if !responsesSafeResponseID(u.ResponseID) {
+		u.ResponseID = ""
+	}
+	if pending.Error != nil {
+		u.ErrorCode = pending.Error.Code
+	}
+	if pending.Usage.State == "valid" {
+		u.InputTokens, u.CachedInputTokens, u.OutputTokens = pending.Usage.InputTokens, pending.Usage.CachedInputTokens, pending.Usage.OutputTokens
+		cost, err := model.EstimateAgentUsageCost(u)
+		if err == nil {
+			u.EstimatedCostMicroUSD, u.RequestStatus = cost, "success"
+			if pending.Error != nil {
+				u.RequestStatus = "failed"
+				if pending.Error.Code == "cancelled" {
+					u.RequestStatus = "cancelled"
+				}
+			}
+		} else {
+			u.InputTokens, u.CachedInputTokens, u.OutputTokens = 0, 0, 0
+			u.ErrorCode = "usage_invalid"
+			pending.Error = &ResponsesError{Code: "usage_invalid", RequestStarted: true}
+		}
+	} else if u.ErrorCode == "" {
+		u.ErrorCode = "usage_missing"
+		if pending.Usage.State == "invalid" {
+			u.ErrorCode = "usage_invalid"
+			pending.Error = &ResponsesError{Code: "usage_invalid", RequestStarted: true}
+		}
+	}
+	pending.UsageRecord = u
+}
+
+func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
+	pending := x.state.Pending
+	if pending == nil || x.state.RequestSeq == 0 {
+		return true, x.park("context_invalid", time.Minute, false)
+	}
+	// Only immutable facts from a successfully fenced UsagePending checkpoint
+	// reach Record. It opens its own transaction; no Run row is locked here.
+	if pending.Error == nil || pending.Error.RequestStarted {
+		if x.p.usage == nil {
+			return true, x.park("usage_unavailable", time.Minute, false)
+		}
+		fact := pending.UsageRecord
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(x.lease.parent), 5*time.Second)
+		err := x.p.usage.Record(ctx, &fact)
+		cancel()
+		if x.lease.lost.Load() {
+			return true, model.ErrAgentRunLeaseLost
+		}
+		if err != nil {
+			return true, x.park("usage_unavailable", 5*time.Second, false)
+		}
+	}
+	if err := x.lease.fresh(); err != nil {
+		return true, err
+	}
+	if x.lease.userCancel.Load() {
+		code := "user_cancelled"
+		if pending.Error != nil && pending.Error.OutcomeUnknown {
+			code = "provider_outcome_unknown"
+		}
+		return true, x.finish(model.AgentRunStatusCancelled, code, runStandardStep(x.modelStage(), "skipped"))
+	}
+	if pending.Error != nil {
+		failure := pending.Error
+		if failure.Retryable && failure.HTTPStatus == 429 && failure.RequestStarted && !failure.OutcomeUnknown &&
+			x.state.SafeRetryCount < runProcessorMaxRetries && x.state.RequestSeq < runProcessorMaxRequests {
+			x.state.SafeRetryCount++
+			x.state.Phase, x.state.Pending = RunPhaseModelReady, nil
+			delay := time.Second << x.state.SafeRetryCount
+			return true, x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusRetryWaiting, Stage: x.modelStage(),
+				ErrorCode: "rate_limited", ErrorMessage: runProcessorMessage("rate_limited"), Release: true, RetryAfter: delay,
+				Step: runStandardStep(x.modelStage(), "running")}, true)
+		}
+		code := failure.Code
+		if failure.OutcomeUnknown {
+			code = "provider_outcome_unknown"
+		}
+		return true, x.finish(model.AgentRunStatusFailed, code, runStandardStep(x.modelStage(), "failed"))
+	}
+	if x.state.ToolCount == 0 {
+		if err := x.save(model.AgentRunCheckpoint{Status: x.modelStatus(), Stage: x.modelStage(), Step: runStandardStep("understand_requirements", "completed")}, false); err != nil {
+			return true, err
+		}
+	}
+	if len(pending.ToolCalls) > 0 {
+		if len(pending.ToolCalls) > runProcessorMaxTools-int(x.state.ToolCount) {
+			return true, x.finish(model.AgentRunStatusFailed, "tool_limit", nil)
+		}
+		if !x.validNewToolCalls() {
+			return true, x.finish(model.AgentRunStatusFailed, "protocol_error", nil)
+		}
+		if !x.toolRuntimeMatches() {
+			return true, x.park("tool_runtime_unavailable", time.Minute, false)
+		}
+		x.state.Replay = append(x.state.Replay, pending.OutputItems...)
+		pending.OutputItems = nil // Raw model output occurs exactly once in the blob.
+		x.state.ToolIndex, x.state.Phase = 0, RunPhaseToolPending
+		x.state.ToolCount++
+		step := x.toolStep("pending")
+		err := x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusWaitingTool, Stage: step.StepCode, Step: step}, true)
+		if errors.Is(err, ErrRunContextInvalid) {
+			return true, x.finish(model.AgentRunStatusFailed, "context_limit", nil)
+		}
+		return false, err
+	}
+	x.state.Phase = RunPhaseFinalizing
+	return false, x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusFinalizing, Stage: "finalize_result", Step: runStandardStep("finalize_result", "running")}, true)
+}
+
+func (x *runProcessorExecution) finalize() (bool, error) {
+	if x.state.Pending == nil || x.state.Pending.Error != nil || len(x.state.Pending.ToolCalls) != 0 || x.state.Pending.Status != "completed" {
+		return true, x.park("context_invalid", time.Minute, false)
+	}
+	if err := x.lease.fresh(); err != nil {
+		return true, err
+	}
+	if x.lease.userCancel.Load() {
+		return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep("finalize_result", "skipped"))
+	}
+	return true, x.finish(model.AgentRunStatusCompleted, "", runStandardStep("finalize_result", "completed"))
+}
+
+type runDeltaCollector struct {
+	x         *runProcessorExecution
+	prefix    string
+	current   strings.Builder
+	persisted string
+	lastFlush time.Time
+}
+
+func newRunDeltaCollector(x *runProcessorExecution) *runDeltaCollector {
+	prefix := x.state.VisibleText
+	if prefix != "" && !strings.HasSuffix(prefix, "\n") {
+		prefix += "\n"
+	}
+	return &runDeltaCollector{x: x, prefix: prefix, persisted: x.state.VisibleText, lastFlush: time.Now()}
+}
+
+func (c *runDeltaCollector) add(delta string) error {
+	if c.x.lease.lost.Load() {
+		return model.ErrAgentRunLeaseLost
+	}
+	if !utf8.ValidString(delta) || len(delta) > ResponsesMaxTextBytes-len(c.prefix)-c.current.Len() {
+		return &RunProcessorError{Code: "context_limit"}
+	}
+	c.current.WriteString(delta)
+	c.x.state.VisibleText = c.prefix + c.current.String()
+	if len(c.x.state.VisibleText)-len(c.persisted) >= 512 || time.Since(c.lastFlush) >= 250*time.Millisecond {
+		return c.flush()
+	}
+	return nil
+}
+
+func (c *runDeltaCollector) complete(text string) error {
+	if text == "" {
+		if c.current.Len() == 0 {
+			return nil
+		}
+		// Dropping already streamed content is a protocol mismatch, including
+		// an unflushed batch. Do not persist an otherwise invisible separator.
+		return &ResponsesError{Code: "protocol_error", RequestStarted: true}
+	}
+	visible := c.prefix + text
+	if !utf8.ValidString(visible) || len(visible) > ResponsesMaxTextBytes {
+		return &ResponsesError{Code: "context_limit", RequestStarted: true}
+	}
+	if !strings.HasPrefix(visible, c.persisted) {
+		return &ResponsesError{Code: "protocol_error", RequestStarted: true}
+	}
+	c.current.Reset()
+	c.current.WriteString(text)
+	c.x.state.VisibleText = visible
+	return nil
+}
+
+func (c *runDeltaCollector) flush() error {
+	if c.current.Len() == 0 || c.x.state.VisibleText == c.persisted {
+		return nil
+	}
+	if !strings.HasPrefix(c.x.state.VisibleText, c.persisted) {
+		return &RunProcessorError{Code: "visible_text_invalid"}
+	}
+	text := c.x.state.VisibleText
+	delta := text[len(c.persisted):]
+	// Do not re-encrypt/rewrite an 8 MiB context for every visible text batch.
+	// Inflight crash recovery preserves the independently persisted visible text.
+	if err := c.x.save(model.AgentRunCheckpoint{Status: c.x.modelStatus(), Stage: c.x.modelStage(), VisibleText: &text, MessageDelta: delta}, false); err != nil {
+		return err
+	}
+	c.persisted, c.lastFlush = text, time.Now()
+	return nil
+}

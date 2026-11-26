@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/gin-gonic/gin"
 	"log"
+	"service/agent"
 	"service/component"
 	"service/config"
 	"service/model"
@@ -55,6 +56,8 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 	stopImports := func() {}
 	stopStudio := func() {}
 	stopPolish := func() {}
+	stopAgentAttachments := func() {}
+	stopAgentRuns := func() {}
 	reportModule, reportErr := NewReportModule(reportContext, component.GetDB(), cfg)
 	if reportErr != nil {
 		log.Printf("[report] error module=disabled reason=readiness_check_failed")
@@ -121,6 +124,23 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		miniprogramAI := miniprogram.Group("")
 		miniprogramAI.Use(TokenAuthRequired(codeSessionModel))
 		miniprogramAI.Use(MiniprogramBannedBlock(userDBModel))
+		agentAttachmentStorage := agent.NewCOSAttachmentStorage(component.GetCOSClient(), cfg)
+		agentAttachments := agent.NewAttachmentService(model.NewAgentAttachmentModel(userDBModel.DB), agentAttachmentStorage)
+		registerAgentAttachmentRoutes(miniprogramAI.Group("/agent"), agentAttachments)
+		agentModels := agent.NewCatalogService(model.NewAgentCatalogModel(userDBModel.DB), model.NewAgentProviderModel(userDBModel.DB))
+		registerAgentModelRoutes(miniprogramAI.Group("/agent"), agentModels)
+		agentCipher, _ := agent.RunContextCipherFromEnvironment()
+		agentRuns := model.NewAgentRunModel(userDBModel.DB)
+		agentArtifacts := model.NewAgentArtifactModel(userDBModel.DB)
+		agentDraw := component.NewAIDrawService(model.NewAIDrawStore(userDBModel.DB))
+		agentTools := agent.NewImageToolRuntime(agentDraw, agentArtifacts)
+		agentRunService := agent.NewRunService(agentRuns, agentModels, agentCipher, agentTools)
+		registerAgentRunRoutes(miniprogramAI.Group("/agent"), agentRunService)
+		agentQueries := agent.NewQueryService(model.NewAgentQueryModel(userDBModel.DB), agentAttachmentStorage, agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg))
+		registerAgentQueryRoutes(miniprogramAI.Group("/agent"), agentQueries)
+		agentWorker := agent.NewRunProcessor(agentRuns, agentModels, agentAttachments, agentCipher, model.NewAgentUsageModel(userDBModel.DB), agentTools)
+		stopAgentRuns = startAgentRunProcessor(reportContext, userDBModel.DB, agentWorker, agentCipher)
+		stopAgentAttachments = startAgentAttachmentCleanup(reportContext, agentAttachments)
 		RegisterReportRoutes(miniprogram, miniprogramAI, v1, reportModule)
 		RegisterAIRoutes(miniprogramAI, codeSessionModel, userModel, pricingModel, taskModel, stoneRecordModel, userOrderModel, inviteRelationModel, aiToolModel, templateModel, templateUnlockModel)
 		RegisterRuralVillaDesignRoutes(miniprogramAI, codeSessionModel, userModel, pricingModel, taskModel, stoneRecordModel, userOrderModel, inviteRelationModel)
@@ -230,6 +250,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 			log.Printf("[AI运营] 初始化告警设置表失败（告警将使用默认阈值）: %v", err)
 		}
 		RegisterAIManagementRoutes(managementAuth, pricingModel, apiConfigModel, pricingVersionModel)
+		registerAgentModelManagementRoutes(managementAuth, agentModels)
 		RegisterAIVideoStudioManagementRoutes(managementAuth, aiVideoStudioStore, trackingService, polishService)
 		RegisterAIOverviewManagementRoutes(managementAuth, taskModel, videoTaskModel, pricingModel, pricingVersionModel, aiToolModel, supportTicketModel, aiOpsSettingsModel)
 		// 内容抽检（4a）：模型在 main.go 初始化并注入 processor；nil 安全（建表失败时接口返回空）
@@ -264,6 +285,8 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		RegisterUtilityToolRoutes(miniprogram, utilityToolModel)
 	}
 	return func() {
+		stopAgentRuns()
+		stopAgentAttachments()
 		stopPolish()
 		stopStudio()
 		stopImports()

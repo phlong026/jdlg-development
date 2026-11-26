@@ -365,7 +365,7 @@ func VerifyPass(receivedPass, sin, md5Signature, deviceID, expectedTimestamp str
 
 	// 3. 比较（直接字符串比较）
 	if pass != expectedPass {
-		return false, fmt.Errorf("pass验证失败：期望 %s，实际 %s", expectedPass, pass)
+		return false, errors.New("pass验证失败")
 	}
 
 	return true, nil

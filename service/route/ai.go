@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -696,139 +697,27 @@ func handleAIRequest(c *gin.Context, codeSessionModel *model.CodeSessionRedisMod
 		req.Payload["hide_prompt_in_response"] = true
 	}
 
-	// 3. 获取计费配置
-	pricing, err := pricingModel.GetByScene(req.Scene)
+	// Wallet, ledgers, order and queue insertion share one SQL transaction.
+	// The same service is used by generate_image; no compensating AddStones
+	// runs after an uncertain Commit response.
+	draw := component.NewAIDrawService(model.NewAIDrawStore(taskModel.DB))
+	task, err := draw.Create(c.Request.Context(), component.AIDrawCreateInput{
+		UserID: codeSession.UserID, Scene: req.Scene, ToolID: resolvedToolID, Payload: req.Payload,
+		BillingTitle: func(count int64) string { return aiConsumeTitle(req.Scene, count) },
+	})
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
-			"code": 400,
-			"msg":  FormatValidationError("无效的场景配置: "+err.Error(), "Scene"),
-		})
+		switch {
+		case errors.Is(err, model.ErrInsufficientStones):
+			c.JSON(http.StatusPaymentRequired, gin.H{"code": 402, "msg": "余额不足"})
+		case errors.Is(err, model.ErrAIDrawInvalid):
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "绘图参数无效"})
+		case errors.Is(err, model.ErrAIDrawUnavailable):
+			c.JSON(http.StatusServiceUnavailable, gin.H{"code": 503, "msg": "当前场景暂不可用"})
+		default:
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "任务提交结果暂不可确认，请先查看任务记录"})
+		}
 		return
 	}
-
-	// 5. 根据生成数量计算费用
-	generateCount := int64(1) // 默认1张
-	if pricingConfig := parsePricingExtraConfig(pricing); pricingConfig != nil {
-		if configGenerateCount, ok := getPricingIntOption(pricingConfig, "generate_count", "default_generate_count"); ok && configGenerateCount > 0 {
-			generateCount = configGenerateCount
-		}
-	}
-	if payloadGenerateCount, ok := req.Payload["generate_count"].(float64); ok {
-		generateCount = int64(payloadGenerateCount)
-		if generateCount <= 0 {
-			generateCount = 1 // 至少生成1张
-		}
-	}
-	if generateCount > 3 {
-		generateCount = 3
-	}
-	if strings.HasPrefix(req.Scene, "ai_draw") {
-		req.Payload["prompt"] = component.BuildAIDrawPrompt(req.Payload)
-	}
-	payloadJSON, err := json.Marshal(req.Payload)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code": 500,
-			"msg":  "处理请求数据失败: " + err.Error(),
-		})
-		return
-	}
-
-	// 计算总费用（每张图片的费用 × 生成数量）
-	totalStones := pricing.Stones * generateCount
-
-	// 6. 原子扣减灵石（Redis Lua 脚本保证并发安全，check + deduct 在同一原子操作中完成）
-	if err := userModel.DeductStones(codeSession.UserID, totalStones); err != nil {
-		if strings.Contains(err.Error(), "余额不足") {
-			currentStones, _ := userModel.GetStones(codeSession.UserID)
-			c.JSON(http.StatusPaymentRequired, gin.H{
-				"code": 402,
-				"msg":  "余额不足",
-				"data": gin.H{
-					"required": totalStones,
-					"current":  currentStones,
-				},
-			})
-			return
-		}
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code": 500,
-			"msg":  "扣费失败: " + err.Error(),
-		})
-		return
-	}
-
-	tx, err := taskModel.DB.Begin()
-	if err != nil {
-		_ = userModel.AddStones(codeSession.UserID, totalStones)
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code": 500,
-			"msg":  "创建事务失败: " + err.Error(),
-		})
-		return
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
-	consumeTitle := aiConsumeTitle(req.Scene, generateCount)
-	if stoneRecordModel != nil {
-		if err := stoneRecordModel.CreateWithTx(tx, codeSession.UserID, "consume", totalStones, consumeTitle, ""); err != nil {
-			_ = userModel.AddStones(codeSession.UserID, totalStones)
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"code": 500,
-				"msg":  "写入灵石明细失败: " + err.Error(),
-			})
-			return
-		}
-	}
-	if userOrderModel != nil {
-		orderNo := model.GenerateOrderNo("ORD")
-		if err := userOrderModel.CreateWithTx(tx, codeSession.UserID, orderNo, "consume", -totalStones, "success", consumeTitle, ""); err != nil {
-			_ = userModel.AddStones(codeSession.UserID, totalStones)
-			c.JSON(http.StatusInternalServerError, gin.H{
-				"code": 500,
-				"msg":  "写入订单失败: " + err.Error(),
-			})
-			return
-		}
-	}
-
-	// 8. 生成32位唯一任务编号
-	taskNo := function.GenerateTaskNo()
-
-	// 9. 创建任务并加入队列
-	task := &model.AITask{
-		TaskNo:         taskNo,
-		UserID:         codeSession.UserID,
-		Scene:          req.Scene,
-		RequestPayload: string(payloadJSON),
-		Status:         "pending",
-		StonesUsed:     totalStones,
-	}
-	if resolvedToolID > 0 {
-		task.ToolID = sql.NullInt64{Int64: resolvedToolID, Valid: true}
-	}
-
-	if err := taskModel.CreateWithTx(tx, task); err != nil {
-		_ = userModel.AddStones(codeSession.UserID, totalStones)
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code": 500,
-			"msg":  "创建任务失败: " + err.Error(),
-		})
-		return
-	}
-	if err := tx.Commit(); err != nil {
-		_ = userModel.AddStones(codeSession.UserID, totalStones)
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"code": 500,
-			"msg":  "提交事务失败: " + err.Error(),
-		})
-		return
-	}
-	committed = true
 
 	// 异步更新工具使用次数（非关键操作，失败不影响主流程）
 	if resolvedToolID > 0 && aiToolModel != nil {

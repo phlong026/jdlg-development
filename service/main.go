@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
+	"service/agent"
 	"service/component"
 	"service/component/virtualpay"
 	"service/component/wechatpay"
@@ -445,7 +446,12 @@ func main() {
 		log.Printf("[AI运营] 初始化内容抽检表失败（抽检将停用）: %v", err)
 		contentAuditModel = nil
 	}
-	component.InitAITaskProcessor(taskModel, apiConfigModel, userModel, stoneRecordModel, supportTicketModel, aiOpsSettingsModel, contentAuditModel, requestPool, cfg)
+	// Install private reference access before restoring the drawing queue.
+	// A restarted server can already have paid Agent children waiting in MySQL.
+	agentReferences := agent.NewDrawReferenceResolver(model.NewAgentDrawReferenceModel(db),
+		agent.NewAttachmentService(model.NewAgentAttachmentModel(db), agent.NewCOSAttachmentStorage(component.GetCOSClient(), cfg)),
+		model.NewAgentArtifactModel(db), agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg))
+	component.InitAITaskProcessor(taskModel, apiConfigModel, userModel, stoneRecordModel, supportTicketModel, aiOpsSettingsModel, contentAuditModel, requestPool, cfg, agentReferences)
 	route.ResumePendingAIVideoTasks(videoTaskModel, userModel, pricingModel, stoneRecordModel, supportTicketModel, cfg)
 
 	// 7. 初始化Gin路由

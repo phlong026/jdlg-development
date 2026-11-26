@@ -1,0 +1,148 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"service/model"
+)
+
+var ErrQueryUnavailable = errors.New("agent query service unavailable")
+
+type QueryRepository interface {
+	OwnedRunSnapshot(context.Context, int64, string) (*model.AgentRunSnapshotRecord, error)
+	ListOwnedConversations(context.Context, int64, string, int) (*model.AgentConversationPage, error)
+	OwnedConversationDetail(context.Context, int64, string, string, int) (*model.AgentConversationDetailRecord, error)
+	OwnedRunEvents(context.Context, int64, string, uint64, int) (*model.AgentRunEventPage, error)
+}
+
+// Query signing does not require model credentials, a readable execution
+// context, file bytes, or a currently enabled model catalog entry.
+type QueryPreviewSigner interface {
+	PreviewURL(context.Context, string) (string, error)
+}
+
+type QueryUsageView struct {
+	InputTokens  uint64 `json:"input_tokens"`
+	OutputTokens uint64 `json:"output_tokens"`
+	Unknown      bool   `json:"unknown"`
+}
+
+type QueryRunView struct {
+	ConversationID  string         `json:"conversation_id"`
+	TaskNo          string         `json:"task_no"`
+	Title           string         `json:"title"`
+	ModelCode       string         `json:"model_code"`
+	Status          string         `json:"status"`
+	CurrentStage    string         `json:"current_stage"`
+	CancelRequested bool           `json:"cancel_requested"`
+	ErrorCode       string         `json:"error_code,omitempty"`
+	ErrorMessage    string         `json:"error_message,omitempty"`
+	Retryable       bool           `json:"retryable"`
+	Usage           QueryUsageView `json:"usage"`
+	CreatedAt       time.Time      `json:"created_at"`
+	UpdatedAt       time.Time      `json:"updated_at"`
+	StartedAt       *time.Time     `json:"started_at,omitempty"`
+	CompletedAt     *time.Time     `json:"completed_at,omitempty"`
+}
+
+type QueryMessageView struct {
+	TaskNo      string    `json:"task_no"`
+	Role        string    `json:"role"`
+	MessageType string    `json:"message_type"`
+	ContentText string    `json:"content_text"`
+	SequenceNo  string    `json:"sequence_no"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+type QueryAttachmentView struct {
+	AttachmentView
+	PreviewUnavailable bool `json:"preview_unavailable"`
+}
+
+type QueryStepView struct {
+	StepCode     string     `json:"step_code"`
+	StepName     string     `json:"step_name"`
+	StepOrder    uint32     `json:"step_order"`
+	Status       string     `json:"status"`
+	Progress     uint8      `json:"progress"`
+	ToolName     string     `json:"tool_name,omitempty"`
+	ChildTaskNo  string     `json:"child_task_no,omitempty"`
+	ErrorCode    string     `json:"error_code,omitempty"`
+	ErrorMessage string     `json:"error_message,omitempty"`
+	StartedAt    *time.Time `json:"started_at,omitempty"`
+	CompletedAt  *time.Time `json:"completed_at,omitempty"`
+}
+
+type QueryArtifactView struct {
+	ArtifactID         string    `json:"artifact_id"`
+	ParentArtifactID   string    `json:"parent_artifact_id,omitempty"`
+	TaskNo             string    `json:"task_no"`
+	ChildTaskNo        string    `json:"child_task_no"`
+	ArtifactType       string    `json:"artifact_type"`
+	VersionNo          uint32    `json:"version_no"`
+	ImageIndex         int       `json:"image_index"`
+	DownloadImageIndex int       `json:"download_image_index"`
+	Title              string    `json:"title"`
+	Description        string    `json:"description,omitempty"`
+	Status             string    `json:"status"`
+	PreviewURL         string    `json:"preview_url"`
+	ThumbnailURL       string    `json:"thumbnail_url"`
+	PreviewUnavailable bool      `json:"preview_unavailable"`
+	CreatedAt          time.Time `json:"created_at"`
+}
+
+type RunSnapshotView struct {
+	QueryRunView
+	UserMessage      QueryMessageView      `json:"user_message"`
+	AssistantMessage QueryMessageView      `json:"assistant_message"`
+	Attachments      []QueryAttachmentView `json:"attachments"`
+	Steps            []QueryStepView       `json:"steps"`
+	Artifacts        []QueryArtifactView   `json:"artifacts"`
+	SourceArtifact   *QueryArtifactView    `json:"source_artifact,omitempty"`
+	LastEventID      string                `json:"last_event_id"`
+}
+
+type ConversationListView struct {
+	ConversationID string             `json:"conversation_id"`
+	Title          string             `json:"title"`
+	Status         string             `json:"status"`
+	LastRunTaskNo  string             `json:"last_run_task_no"`
+	LastRunStatus  string             `json:"last_run_status"`
+	LastMessageAt  *time.Time         `json:"last_message_at,omitempty"`
+	CreatedAt      time.Time          `json:"created_at"`
+	CoverArtifact  *QueryArtifactView `json:"cover_artifact,omitempty"`
+}
+
+type ConversationPageView struct {
+	Items      []ConversationListView `json:"items"`
+	NextCursor string                 `json:"next_cursor"`
+	HasMore    bool                   `json:"has_more"`
+}
+
+type ConversationDetailView struct {
+	Conversation ConversationListView `json:"conversation"`
+	Runs         []QueryRunView       `json:"runs"`
+	Messages     []QueryMessageView   `json:"messages"`
+	Artifacts    []QueryArtifactView  `json:"artifacts"`
+	NextCursor   string               `json:"next_cursor"`
+	HasMore      bool                 `json:"has_more"`
+}
+
+// These two types belong to the server-to-SSE boundary, not a JSON response.
+// The route emits Seq as a decimal SSE id and writes only the safe Payload.
+type RunEventView struct {
+	Seq     uint64
+	Type    string
+	Payload json.RawMessage
+}
+
+type RunEventPageView struct {
+	Status       string
+	Events       []RunEventView
+	LastEventID  uint64
+	NextAfterSeq uint64
+	HasMore      bool
+}
