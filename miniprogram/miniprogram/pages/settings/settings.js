@@ -39,6 +39,7 @@ function buildDefaultPersonalInfoItems() {
     ];
 }
 Page({
+    __personalInfoRequestId: 0,
     data: {
         darkMode: false,
         cacheSize: '0MB',
@@ -75,6 +76,9 @@ Page({
         this.loadPersonalInfo();
         this.syncPermissionSettings();
         this.syncTrackingEnabled();
+    },
+    onUnload() {
+        this.__personalInfoRequestId++;
     },
     syncTrackingEnabled() {
         trackingConsent.refreshConfig().then(() => {
@@ -193,7 +197,7 @@ Page({
         });
     },
     loadProfileIdentity() {
-        const token = wx.getStorageSync('token');
+        const token = String(wx.getStorageSync('token') || '');
         if (!token) {
             this.setData({ identityType: '', identityTypeIndex: 0 });
             return;
@@ -206,6 +210,8 @@ Page({
             method: 'GET',
             header: (0, parameter_1.paramsToHeaders)(params),
             success: (res) => {
+                if (token !== String(wx.getStorageSync('token') || ''))
+                    return;
                 const body = res.data || {};
                 if (res.statusCode !== 200 || body.code !== 0) {
                     return;
@@ -220,12 +226,13 @@ Page({
         });
     },
     loadPersonalInfo() {
-        if (!this.ensureLoggedIn()) {
-            this.setData({ personalInfoItems: buildDefaultPersonalInfoItems() });
+        const requestId = ++this.__personalInfoRequestId;
+        this.setData({ personalInfoItems: buildDefaultPersonalInfoItems() });
+        if (!this.ensureLoggedIn())
             return Promise.resolve();
-        }
-        const token = String(wx.getStorageSync('token') || '').trim();
-        const userInfo = wx.getStorageSync('userInfo') || {};
+        const token = String(wx.getStorageSync('token') || '');
+        const current = () => requestId === this.__personalInfoRequestId
+            && token === String(wx.getStorageSync('token') || '');
         const deviceID = (0, deviceFingerprint_1.getCachedDeviceFingerprint)() || '';
         const apiPath = '/api/v1/miniprogram/profile';
         const params = (0, parameter_1.generateRequestParams)(token, {}, apiPath, deviceID);
@@ -235,15 +242,22 @@ Page({
                 method: 'GET',
                 header: (0, parameter_1.paramsToHeaders)(params),
                 success: (res) => {
+                    if (!current())
+                        return resolve();
                     const body = res.data || {};
-                    const profile = body.code === 0 ? (body.data || {}) : {};
+                    const profile = body.data || {};
+                    const accountId = Number(profile.id ?? profile.user_id);
+                    if (res.statusCode !== 200 || body.code !== 0 || !Number.isSafeInteger(accountId) || accountId <= 0)
+                        return resolve();
+                    const cached = wx.getStorageSync('userInfo') || {};
+                    const userInfo = Number(cached.id) === accountId ? cached : {};
                     const personalInfoItems = [
-                        { label: '用户名', value: String(userInfo.username || profile.username || '--') },
+                        { label: '用户名', value: String(profile.username || userInfo.username || '--') },
                         { label: '昵称', value: String(profile.nickname || userInfo.nickname || '--') },
                         { label: '手机号', value: maskPhone(String(profile.phone || userInfo.phone || '')) },
-                        { label: '身份类型', value: String(profile.identity_type || this.data.identityType || '--') },
-                        { label: '会员等级', value: String(userInfo.vip_level || userInfo.member_level || profile.vip_level || '--') },
-                        { label: '账号 ID', value: String(userInfo.id || profile.user_id || '--') },
+                        { label: '身份类型', value: String(profile.identity_type || '--') },
+                        { label: '会员等级', value: String(profile.vip_level || userInfo.vip_level || userInfo.member_level || '--') },
+                        { label: '账号 ID', value: String(accountId) },
                         { label: '是否设置密码', value: profile.has_password ? '已设置' : '未设置' },
                         { label: '企业微信验证', value: profile.enterprise_wechat_verified ? '已验证' : '未验证' },
                     ];
@@ -251,7 +265,8 @@ Page({
                     resolve();
                 },
                 fail: (error) => {
-                    console.error('加载个人信息失败:', error);
+                    if (current())
+                        console.error('加载个人信息失败:', error);
                     resolve();
                 },
             });

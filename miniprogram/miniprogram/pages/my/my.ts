@@ -240,7 +240,10 @@ Page({
   },
 
   onHide() { this.hideShareMaterials(); },
-  onUnload() { this.hideShareMaterials(); },
+  onUnload() {
+    this.__userProfileRequestId = Number(this.__userProfileRequestId || 0) + 1;
+    this.hideShareMaterials();
+  },
   onShow() {
     this.syncWindowBackground();
     this.syncTabBar();
@@ -397,13 +400,13 @@ Page({
   loadUserData(forceRemote = false) {
     const token = wx.getStorageSync('token');
     if (this.__materialsAccount !== String(token || '')) this.resetShareMaterials();
-    const userInfo = wx.getStorageSync('userInfo') || null;
-    const currentUserInfo = this.data.userInfo || null;
-    const displayUserInfo = userInfo || currentUserInfo;
+    const cachedUserInfo = wx.getStorageSync('userInfo') || null;
+    const userInfo = token && cachedUserInfo?.token === token ? cachedUserInfo : null;
+    const accountChanged = String(this.data.token || '') !== String(token || '');
+    const displayUserInfo = userInfo || (accountChanged ? null : this.data.userInfo);
     const vipDisplays = resolveVipDisplays(!!token, displayUserInfo);
 
     if (token) {
-      const accountChanged = String(this.data.token || '') !== String(token);
       const certStatus = accountChanged ? '' : this.data.certStatus;
       const certType = accountChanged ? '' : this.data.certType;
       const certIdentityType = accountChanged ? '' : this.data.certIdentityType;
@@ -599,9 +602,11 @@ Page({
    */
   async loadUserProfile() {
     const token = this.data.token;
-    if (!token) {
-      return;
-    }
+    if (!token || token !== wx.getStorageSync('token')) return;
+    const requestId = Number(this.__userProfileRequestId || 0) + 1;
+    this.__userProfileRequestId = requestId;
+    const sameRequest = () => requestId === this.__userProfileRequestId;
+    const current = () => sameRequest() && token === this.data.token && token === wx.getStorageSync('token');
 
     try {
       const apiPath = '/api/v1/miniprogram/profile';
@@ -616,6 +621,7 @@ Page({
           method: 'GET',
           header: headers,
           success: (res) => {
+            if (!current()) return resolve(null);
             const data = (res.data || {}) as any;
             if (res.statusCode === 200 && data.code === 0) {
               resolve(data.data);
@@ -627,7 +633,7 @@ Page({
               wx.removeStorageSync('userInfo');
               wx.showToast({ title: '登录已失效，请重新登录', icon: 'none', duration: 2000 });
               setTimeout(() => {
-                wx.reLaunch({ url: '/pages/login/login' });
+                if (sameRequest() && !wx.getStorageSync('token')) wx.reLaunch({ url: '/pages/login/login' });
               }, 500);
               reject(new Error(data.msg || '登录已失效，请重新登录'));
               return;
@@ -635,16 +641,20 @@ Page({
             reject(new Error(data.msg || `请求失败: ${res.statusCode}`));
           },
           fail: (err) => {
-            reject(err);
+            if (current()) reject(err);
+            else resolve(null);
           },
         });
       });
+      if (!res || !current()) return;
 
       const cachedUserInfo = (wx.getStorageSync('userInfo') || {}) as any;
+      const sameAccount = (profile: any) => profile?.token === token && Number(profile.id) === Number(res.id);
       const mergedUserInfo = {
-        ...cachedUserInfo,
-        ...(this.data.userInfo || {}),
+        ...(sameAccount(cachedUserInfo) ? cachedUserInfo : {}),
+        ...(sameAccount(this.data.userInfo) ? this.data.userInfo : {}),
         ...res,
+        token,
       };
 
       if (!mergedUserInfo.username && res.nickname) {
@@ -672,7 +682,7 @@ Page({
       // 存量已登录用户昵称补检（登录流程已拦截新登录，这里兜底老用户）
       this.maybePromptNickname(res);
     } catch (error: any) {
-      console.error('获取用户资料失败:', error);
+      if (current()) console.error('获取用户资料失败:', error);
     }
   },
 
