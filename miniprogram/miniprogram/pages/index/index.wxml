@@ -48,10 +48,15 @@
         <scroll-view wx:if="{{assistantAttachments.length > 0}}" class="assistant-attachments" scroll-x="true">
           <view class="assistant-attachment-list">
             <view class="assistant-attachment" wx:for="{{assistantAttachments}}" wx:key="id">
-              <image wx:if="{{item.kind === 'image'}}" class="assistant-attachment-thumb" src="{{item.path}}" mode="aspectFill" />
+              <image wx:if="{{item.kind === 'image' && item.path}}" class="assistant-attachment-thumb" src="{{item.path}}" mode="aspectFill" />
               <view wx:else class="assistant-attachment-file-icon"><text>{{item.typeLabel}}</text></view>
-              <text class="assistant-attachment-name">{{item.name}}</text>
-              <view class="assistant-attachment-remove" catchtap="onAssistantRemoveAttachment" data-id="{{item.id}}">×</view>
+              <view class="assistant-attachment-copy">
+                <text class="assistant-attachment-name">{{item.name}}</text>
+                <text class="assistant-attachment-status {{item.retryable ? 'assistant-attachment-error' : ''}}">{{item.statusLabel}}</text>
+                <text wx:if="{{item.error}}" class="assistant-attachment-detail">{{item.error}}</text>
+              </view>
+              <view wx:if="{{item.retryable && !assistantLocked}}" class="assistant-attachment-retry" catchtap="onAssistantRetryAttachment" data-id="{{item.id}}" role="button" aria-label="重试附件操作">重试</view>
+              <view wx:if="{{!assistantLocked}}" class="assistant-attachment-remove" catchtap="onAssistantRemoveAttachment" data-id="{{item.id}}" role="button" aria-label="移除附件">×</view>
             </view>
           </view>
         </scroll-view>
@@ -66,30 +71,41 @@
             aria-label="输入需求"
             auto-height
             disable-default-padding
-            maxlength="5000"
+            maxlength="2000"
+            disabled="{{assistantLocked}}"
             bindinput="onAssistantPromptInput"
             bindconfirm="onAssistantSubmit"
             confirm-type="send"
           ></textarea>
         </view>
         <view class="assistant-toolbar">
-          <view class="assistant-add-button" bindtap="onAssistantAttach" role="button" aria-label="添加图片或文件">
+          <view class="assistant-add-button {{assistantLocked ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantAttach" role="button" aria-label="添加图片或文件" aria-disabled="{{assistantLocked}}">
             <mini-icon name="plus" size="45rpx" aria-hidden="true" />
           </view>
           <view class="assistant-toolbar-right">
-            <view class="assistant-model-button" bindtap="onAssistantModelTap" role="button" aria-label="选择模型">
-              <text>{{assistantModelLabel}}</text>
-              <view class="assistant-model-chevron" aria-hidden="true"></view>
+            <picker wx:if="{{assistantModels.length && !assistantLocked}}" mode="selector" range="{{assistantModelLabels}}" value="{{assistantModelIndex}}" bindchange="onAssistantModelChange">
+              <view class="assistant-model-button {{assistantLocked ? 'assistant-control-disabled' : ''}}" role="button" aria-label="选择模型">
+                <text>{{assistantModelLabel}}</text>
+                <view class="assistant-model-chevron" aria-hidden="true"></view>
+              </view>
+            </picker>
+            <view wx:else class="assistant-model-button {{assistantLocked ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantModelTap" role="button" aria-label="选择模型" aria-disabled="{{assistantLocked}}">
+              <text>{{assistantModelLabel}}</text><view class="assistant-model-chevron" aria-hidden="true"></view>
             </view>
             <view class="assistant-mic-button" bindtap="onAssistantVoiceTap" role="button" aria-label="语音输入">
               <view class="assistant-mic-head"></view>
               <view class="assistant-mic-base"></view>
             </view>
-            <view class="assistant-send-button" bindtap="onAssistantSubmit" role="button" aria-label="发送需求">
-              <view class="assistant-send-icon" aria-hidden="true"></view>
+            <view class="assistant-send-button {{assistantSubmitting || assistantHasUploadWork ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantSubmit" role="button" aria-label="{{assistantSubmitLabel}}" aria-disabled="{{assistantSubmitting}}">
+              <view class="assistant-send-icon {{assistantSubmitting ? 'assistant-send-busy' : ''}}" aria-hidden="true"><text wx:if="{{assistantSubmitting}}" class="assistant-send-working">···</text></view>
             </view>
           </view>
         </view>
+        <view wx:if="{{assistantModelError}}" class="assistant-feedback assistant-feedback-error">
+          <text>{{assistantModelError}}</text><text class="assistant-feedback-action" bindtap="onAssistantRetryModels" role="button">重试</text>
+        </view>
+        <view wx:if="{{assistantError}}" class="assistant-feedback" aria-live="polite"><text>{{assistantError}}</text></view>
+        <view wx:if="{{assistantPendingState !== 'none'}}" class="assistant-pending-action" bindtap="onAssistantSubmit" role="button" aria-disabled="{{assistantSubmitting}}">{{assistantSubmitting ? '正在确认任务…' : assistantSubmitLabel}}</view>
       </view>
     </view>
   </view>

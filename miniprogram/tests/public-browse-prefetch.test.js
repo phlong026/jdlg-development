@@ -16,6 +16,7 @@ function loadPage(relativePath, { token = '', userInfo } = {}) {
   const sourcePath = path.join(root, relativePath);
   const sourceDir = path.dirname(sourcePath);
   const requireStub = name => {
+    if (name.endsWith('/agent-home')) return require('./home-agent-stub');
     if (name.includes('profile-validation')) return require(path.join(root, 'components/nickname-guard/profile-validation.js'));
     if (name.endsWith('/asset')) return { resolveAssetPath: value => value, normalizeCosUrl: value => value };
     if (name.endsWith('/cloudImage')) return { prepareCloudImage: value => Promise.resolve(value) };

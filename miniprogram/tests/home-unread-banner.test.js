@@ -23,6 +23,7 @@ function load(extension, options = {}) {
     : source;
   const asset = value => value;
   const dependencies = {
+    '../../utils/agent-home': require('./home-agent-stub'),
     '../../utils/asset': { resolveAssetPath: asset, normalizeCosUrl: asset },
     '../../utils/cloudImage': { prepareCloudImage: async value => value },
     '../../utils/homeAssets': { HOME_ASSETS: {} },
