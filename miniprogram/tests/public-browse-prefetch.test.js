@@ -104,7 +104,7 @@ test('the template square shares a fixed-format cover for its list in both chann
   assert.match(timeline.imageUrl, /\/assets\/share\/home-timeline-v2\.jpg$/);
 });
 
-test('an inspiration detail uses its whole image with separate friend and Moments ratios', async () => {
+test('an inspiration detail fills the friend cover and retains the whole image in Moments', async () => {
   const calls = [];
   const photo = 'https://img/inspiration.png';
   const { page } = loadPage('pages/inspirationdetail/inspirationdetail.js', {
@@ -122,7 +122,7 @@ test('an inspiration detail uses its whole image with separate friend and Moment
   assert.equal((await share.promise).imageUrl, 'chat-fitted');
   assert.equal(page.onShareTimeline().imageUrl, 'square-fitted');
   assert.equal(share.path, '/pages/inspirationdetail/inspirationdetail?id=23');
-  assert.ok(calls.every(([url, fit]) => url === photo && fit === 'contain-soft'));
+  assert.deepEqual(calls.map(([url, fit]) => [url, fit]), [[photo, 'cover'], [photo, 'contain-soft'], [photo, 'cover']]);
 });
 
 test('inspiration share uses the public cover even when no local share image can be created', async () => {

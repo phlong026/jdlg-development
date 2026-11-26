@@ -206,7 +206,7 @@ test('public note sharing preloads two images scoped to the exact published vers
   const work = page.prepareNoteShareImages(page.data.content, [], 1);
   const share = page.onShareAppMessage();
   assert.equal(share.imageUrl, page.data.content.cover.url);
-  assert.deepEqual(downloads.map(job => job.url), ['chat-soft', 'timeline-soft'].map(format =>
+  assert.deepEqual(downloads.map(job => job.url), ['chat-cover', 'timeline-soft'].map(format =>
     'https://example.test/api/v1/miniprogram/tracking/contents/content-one/versions/3/share-cover?format=' + format));
   assert.ok(downloads.every(job => !job.header), 'a reusable public derivative sends no login headers');
   downloads[0].success({ statusCode: 200, tempFilePath: 'wxfile://share-chat.jpg' });
@@ -286,13 +286,13 @@ test('an imageless note prepares title covers immediately without calling the im
   assert.equal(page.timelineShareValue().imageUrl, 'wxfile://title-timeline.jpg');
 });
 
-test('note keeps the whole portrait and panorama over a soft full-card background', async () => {
+test('note friends crop to fill 5:4 and Moments retain the full image', async () => {
   const calls = [], sizes = [];
   let rejectSample = false;
   const wx = {
     env: { USER_DATA_PATH: '/tmp' },
     getImageInfo({ src, success }) {
-      const [width, height] = src.includes('portrait') ? [900, 1600] : [1600, 900];
+      const [width, height] = src.includes('portrait') ? [900, 1600] : src.includes('exact') ? [1000, 800] : [1600, 900];
       success({ path: src, width, height });
     },
     createOffscreenCanvas({ width, height }) {
@@ -320,17 +320,21 @@ test('note keeps the whole portrait and panorama over a soft full-card backgroun
     wx, exports: module.exports, console: { warn() {} }, require() { return { normalizeCosUrl: src => src }; },
   });
   await module.exports.prepareContentShareImage(['wxfile://portrait.jpg']);
+  await module.exports.prepareContentShareImage(['wxfile://panorama.jpg']);
+  await module.exports.prepareContentShareImage(['wxfile://exact.jpg']);
   await module.exports.prepareContentShareImage(['wxfile://panorama.jpg'], true);
-  assert.deepEqual(sizes, [[1000, 800], [12, 10], [1000, 1000], [12, 12]]);
-  assert.deepEqual(calls.filter(call => call[0] === 1000), [
-    [1000, 'fill', '#b8afa2'], [1000, 12, 0.65, 0, 0, 1000, 800], [1000, 'image', 1, 275, 0, 450, 800],
-    [1000, 'fill', '#b8afa2'], [1000, 12, 0.65, 0, 0, 1000, 1000], [1000, 'image', 1, 0, 219, 1000, 563],
+  assert.deepEqual(sizes, [[1000, 800], [1000, 800], [1000, 800], [1000, 1000], [12, 12]]);
+  assert.deepEqual(calls.filter(call => call[0] === 1000 && call[1] === 'image'), [
+    [1000, 'image', 1, 0, -489, 1000, 1778],
+    [1000, 'image', 1, -211, 0, 1422, 800],
+    [1000, 'image', 1, 0, 0, 1000, 800],
+    [1000, 'image', 1, 0, 219, 1000, 563],
   ]);
 
   rejectSample = true;
-  assert.ok(await module.exports.prepareContentShareImage(['wxfile://another-portrait.jpg']));
+  assert.ok(await module.exports.prepareContentShareImage(['wxfile://another-portrait.jpg'], true));
   assert.deepEqual(calls.filter(call => call[0] === 1000).slice(-2), [
-    [1000, 'fill', '#b8afa2'], [1000, 'image', 1, 275, 0, 450, 800],
+    [1000, 'fill', '#b8afa2'], [1000, 'image', 1, 219, 0, 563, 1000],
   ]);
 });
 

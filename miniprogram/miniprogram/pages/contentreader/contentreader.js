@@ -69,7 +69,7 @@ function noteShareImageKey(options, content, media) {
 function downloadNoteShareCover(id, version, timeline) {
     if (!trackingApi.ORIGIN || !trackingApi.ROOT || typeof wx.downloadFile !== 'function' || !/^[A-Za-z0-9_-]{8,128}$/.test(id) || !Number.isSafeInteger(version) || version < 1)
         return Promise.resolve('');
-    const url = trackingApi.ORIGIN + trackingApi.ROOT + '/contents/' + id + '/versions/' + version + '/share-cover?format=' + (timeline ? 'timeline-soft' : 'chat-soft');
+    const url = trackingApi.ORIGIN + trackingApi.ROOT + '/contents/' + id + '/versions/' + version + '/share-cover?format=' + (timeline ? 'timeline-soft' : 'chat-cover');
     return new Promise(resolve => wx.downloadFile({
         url, timeout: SHARE_COVER_DOWNLOAD_TIMEOUT_MS,
         success: result => resolve(result.statusCode === 200 ? result.tempFilePath || '' : ''),
