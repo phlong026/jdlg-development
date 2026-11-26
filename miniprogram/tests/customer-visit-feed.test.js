@@ -354,6 +354,21 @@ test('封面解析失败只降级单卡，不阻塞访问列表',async()=>{
  assert.equal(warnings[0][1].view_id,'v1');assert.equal(warnings[0][1].status,403);assert.doesNotMatch(JSON.stringify(warnings),/private url/);
 });
 
+test('a delayed image error cannot clear a refreshed card or another account', () => {
+ const {page,setToken}=runtime([]);page._token='login-token';
+ page.setData({customerVisits:[{visit_key:'key',cover:'wxfile://new',cover_error:false}]});
+ const error=cover=>page.onVisitCoverError({currentTarget:{dataset:{key:'key',cover}}});
+ error('wxfile://old');
+ assert.equal(page.data.customerVisits[0].cover,'wxfile://new');
+ setToken('other-account');
+ error('wxfile://new');
+ assert.equal(page.data.customerVisits[0].cover,'wxfile://new');
+ setToken('login-token');
+ error('wxfile://new');
+ assert.equal(page.data.customerVisits[0].cover,'');
+ assert.equal(page.data.customerVisits[0].cover_error,true);
+});
+
 test('封面同时有 url 和 media_id 时优先读取可发布URL，不要求素材管理权限',async()=>{
  let downloads=0,resolvedURL='';
  const relativeURL='/api/v1/miniprogram/tracking/media/1234567890abcdef1234567890abcdef';

@@ -139,9 +139,35 @@ Page({
     const contextAccount = String(wx.getStorageSync('token') || '');
     const channel = this.getOpenerEventChannel && this.getOpenerEventChannel();
     if (channel && channel.on) channel.on('materialContext', summary => {
-      if (!contextAccount || contextAccount !== String(wx.getStorageSync('token') || '')) return;
-      if (summary && summary.content_id === this.data.contentFilter && Number(summary.content_version) === this.data.contentVersion && summary.route_key === this.data.contentRoute && summary.summary_as_of === this._windowAsOf && summary.summary_start === this.data.filterStart && summary.summary_end === this.data.filterEnd) this.setData({ materialSummary: { ...summary, countsCurrent: true } });
+      if (this._visible === false || !contextAccount || contextAccount !== String(wx.getStorageSync('token') || '') || !this.matchesMaterialSummary(summary)) return;
+      this._materialSummaryCoverRequest = null;
+      this.setData({ materialSummary: { ...summary, countsCurrent: true } });
+      void this.loadMaterialSummaryCover(contextAccount);
     });
+  },
+  matchesMaterialSummary(summary) {
+    return summary && summary.content_id === this.data.contentFilter
+      && Number(summary.content_version) === this.data.contentVersion && summary.route_key === this.data.contentRoute
+      && summary.summary_as_of === this._windowAsOf && summary.summary_start === this.data.filterStart && summary.summary_end === this.data.filterEnd;
+  },
+  async loadMaterialSummaryCover(account) {
+    const summary = this.data.materialSummary;
+    if (!account || this._visible === false || !summary?.countsCurrent || !this.matchesMaterialSummary(summary)
+      || summary.cover || summary.coverError || summary.coverAsset?.kind !== 'image' || this._materialSummaryCoverRequest) return;
+    const request = {};
+    this._materialSummaryCoverRequest = request;
+    try {
+      const cover = await resolveTrackingCover(summary.coverAsset);
+      const current = this.data.materialSummary;
+      if (!cover || this._materialSummaryCoverRequest !== request || this._visible === false
+        || account !== String(wx.getStorageSync('token') || '') || !current?.countsCurrent
+        || !this.matchesMaterialSummary(summary) || current.cover) return;
+      this.setData({ materialSummary: { ...current, cover } });
+    } catch (error) {
+      console.warn('[sharevisits] material summary cover resolve failed', { id: summary.content_id, status: error && (error.statusCode || error.code) || 'unknown' });
+    } finally {
+      if (this._materialSummaryCoverRequest === request) this._materialSummaryCoverRequest = null;
+    }
   },
   tabTitle() { return '客户意向'; },
   goBack() { wx.navigateBack({ delta: 1, fail: () => wx.switchTab({ url: '/pages/index/index' }) }); },
@@ -238,6 +264,7 @@ Page({
     ['customers', 'materials', 'shares'].forEach(which => this.bumpEpoch(which));
     this.setData({ loginRequired: !this._token });
     if (!this._token) return;
+    void this.loadMaterialSummaryCover(token);
     // 每次 onShow 刷新当前激活 Tab（旧页语义：onShow 必重拉）；其余 Tab 待切换时再拉。
     this._loadedTabs = {};
     if (this.data.activeTab === 'customers') {
@@ -249,6 +276,7 @@ Page({
   current(epoch) { return this.tokenAlive(epoch, 'customers'); },
   onHide() {
     this._visible = false;
+    this._materialSummaryCoverRequest = null;
     this.cancelShareSwipe();
     this._shareDeleteDialog = null;
     this._suppressShareTap = null;
@@ -457,8 +485,9 @@ Page({
     this.setData({ materials: this.data.materials.map(row => row.content_key === key && row.cover === cover ? { ...row, cover: '', coverError: true } : row) });
   },
   onVisitCoverError(event) {
-    const visitKey = event.currentTarget.dataset.key;
-    this.setData({ customerVisits: this.data.customerVisits.map(row => row.visit_key === visitKey ? { ...row, cover: '', cover_error: true } : row) });
+    if (this._token !== String(wx.getStorageSync('token') || '')) return;
+    const { key, cover } = event.currentTarget.dataset;
+    this.setData({ customerVisits: this.data.customerVisits.map(row => row.visit_key === key && row.cover === cover ? { ...row, cover: '', cover_error: true } : row) });
   },
   visitDetailURL(item) {
     if (!item || !item.visitor_key) return '';

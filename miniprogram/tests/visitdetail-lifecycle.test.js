@@ -7,7 +7,7 @@ const source=()=>fs.readFileSync(path.join(root,'visitdetail.js'),'utf8');
 function loadPage(options,apiStub){
  let definition;
  const api=Object.assign({listMyShareVisits:async()=>({items:[]}),listMyVisitorEntries:async()=>({items:[]})},apiStub);
- vm.runInNewContext(source(),{Page:o=>definition=o,wx:{getStorageSync:()=>'login-token',hideShareMenu(){},navigateTo(){},stopPullDownRefresh(){}},require:()=>api,Promise,Date,Number,String,encodeURIComponent,console,setTimeout,clearTimeout});
+ vm.runInNewContext(source(),{Page:o=>definition=o,wx:{getStorageSync:()=>'login-token',hideShareMenu(){},navigateTo(){},stopPullDownRefresh(){}},require:name=>name.endsWith('/protected-media')?{resolveProtectedMediaURL:async url=>url}:api,Promise,Date,Number,String,encodeURIComponent,console,setTimeout,clearTimeout});
  const page={...definition,data:structuredClone(definition.data),setData(value){Object.assign(this.data,value)}};
  page.onLoad(options);
  return page;
@@ -40,7 +40,7 @@ test('客户详情仅为仍发布的工作台素材开放预览，并显示模�
   listMyVisitorEntries:async()=>({items:[
    {view_id:'revoked',route_key:route,content_id:'private-entry',content_version:2,status:'revoked',title:'素材已撤回'},
    {view_id:'published',route_key:route,content_id:'live-entry',content_version:2,status:'published'},
-   {view_id:'template',route_key:'pages/templatesquaredetails/templatesquaredetails',content_id:'legacy:abc:1',content_version:3,status:'published',cover:{url:cover}},
+   {view_id:'template',route_key:'pages/templatesquaredetails/templatesquaredetails',content_id:'legacy:abc:1',content_version:3,status:'published',cover:{kind:'image',url:cover}},
   ]}),
  });
  page._entryCoverContext={cover:'wxfile://stale',route_key:route,content_id:'private-entry',content_version:2};

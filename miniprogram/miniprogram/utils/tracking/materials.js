@@ -26,7 +26,12 @@ const methods={
   try{
    const result=await api.request('/materials?limit=20'+(cursor?'&cursor='+encodeURIComponent(cursor):''),'GET',{},undefined,true);
    if(!current(this,sequence,token))return;
-   const items=await Promise.all((result.items||[]).filter(item=>item.status==='published'&&item.route_key===READER&&/^[A-Za-z0-9_-]{8,128}$/.test(item.content_id)&&Number.isInteger(item.content_version)&&item.content_version>0).map(async item=>{const url=item.cover?api.mediaURL(item.cover.url):'';return {...item,coverURL:url?await resolveProtectedMediaURL(url):''};}));
+   const items=await Promise.all((result.items||[]).filter(item=>item.status==='published'&&item.route_key===READER&&/^[A-Za-z0-9_-]{8,128}$/.test(item.content_id)&&Number.isInteger(item.content_version)&&item.content_version>0).map(async item=>{
+    const url=item.cover?api.mediaURL(item.cover.url):'';
+    let coverURL='';
+    try{if(url)coverURL=await resolveProtectedMediaURL(url);}catch(_){/* An unavailable image leaves its authorized card usable. */}
+    return {...item,coverURL};
+   }));
    if(!current(this,sequence,token))return;
    const all=more?this.data.shareMaterials.concat(items):items;
    this.setData({shareMaterials:all,shareMaterialsCursor:result.next_cursor||'',shareMaterialsLoading:false,shareMaterialsState:all.length?'ready':'empty'});
@@ -34,6 +39,14 @@ const methods={
    if(!current(this,sequence,token))return;
    const denied=error.statusCode===401||error.statusCode===403||error.statusCode===404;
    this.setData({shareMaterials:[],shareMaterialsCursor:'',shareMaterialsLoading:false,shareMaterialsState:denied?'hidden':'error'});
+  }
+ },
+ onShareMaterialCoverError(event){
+  const {id,path}=event.currentTarget.dataset||{};
+  if(!id||!path||!current(this,this.__materialsSequence,this.__materialsAccount))return;
+  const items=this.data.shareMaterials;
+  if(items.some(item=>item.content_id===id&&item.coverURL===path)){
+   this.setData({shareMaterials:items.map(item=>item.content_id===id&&item.coverURL===path?{...item,coverURL:''}:item)});
   }
  },
  async openShareMaterial(event){

@@ -36,6 +36,40 @@ test('material drilldown passes its actual snapshot summary without changing sta
   assert.equal(child.page.filterQuery().share_cursor, 'window-a');
   assert.equal(child.page._windowAsOf, '2026-11-15T00:00:00Z');
 });
+test('material drilldown loads an artwork that was still pending on its parent card', async () => {
+  const origin = 'https://api.jiadilingguang.com';
+  const relative = '/api/v1/miniprogram/tracking/media/1234567890abcdef1234567890abcdef';
+  const parent = runtime('sharevisits');
+  const item = { content_id: 'content-one', content_version: 2, route_key: 'pages/contentreader/contentreader', title: '方案', cover: '', coverAsset: { kind: 'image', url: relative } };
+  parent.page.setData({ materials: [item], materials_as_of: '2026-11-15T00:00:00Z', filterStart: '2026-11-01T00:00:00Z', filterEnd: '2026-11-15T00:00:00Z' });
+  parent.page.openMaterial({ currentTarget: { dataset: { index: 0 } } });
+  const navigation = parent.navigations[0];
+  const options = Object.fromEntries(new URL('https://example.invalid' + navigation.url).searchParams);
+  const listeners = {};
+  const pending = [];
+  const child = runtime('sharevisits', {
+    ORIGIN: origin,
+    resolveProtectedMediaURL(url) {
+      assert.equal(url, origin + relative);
+      return new Promise(resolve => pending.push(resolve));
+    },
+  }, { on(name, callback) { listeners[name] = callback; } });
+  child.page.onLoad(options);
+  const receive = () => navigation.success({ eventChannel: { emit(name, data) { listeners[name](data); } } });
+  receive();
+  assert.equal(pending.length, 1);
+  pending[0]('wxfile://material-cover');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(child.page.data.materialSummary.cover, 'wxfile://material-cover');
+
+  receive();
+  assert.equal(pending.length, 2);
+  child.setToken('account-two');
+  pending[1]('wxfile://prior-account-cover');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(child.page.data.materialSummary.cover, '');
+});
+
 test('material drilldown normalizes legacy route and version before matching the child snapshot', () => {
   const parent = runtime('sharevisits');
   parent.page.setData({ materials: [{ content_id: 'legacy-content', title: '旧素材', visitor_count: 3, views: 7 }], materials_as_of: '2026-11-15T00:00:00Z', filterStart: '2026-11-01T00:00:00Z', filterEnd: '2026-11-15T00:00:00Z' });
@@ -117,6 +151,51 @@ test('a cover handed from a visit card applies only to the same content version 
   assert.equal(h.page.data.entries[2].cover, '');
   assert.equal(h.page.data.entries.length, 3);
 });
+test('customer history resolves native and external artwork without using revoked entry or a prior account', async () => {
+  const origin = 'https://api.jiadilingguang.com';
+  const relative = '/api/v1/miniprogram/tracking/media/1234567890abcdef1234567890abcdef';
+  const external = 'https://cdn.example/cover.jpg';
+  const calls = [];
+  let finishNative;
+  const h = runtime('visitdetail', {
+    ORIGIN: origin,
+    listMyVisitorEntries: async () => ({ items: [
+      { view_id: 'native', status: 'published', cover: { kind: 'image', url: relative } },
+      { view_id: 'external', status: 'published', cover: { kind: 'image', url: external } },
+      { view_id: 'revoked', status: 'revoked', cover: { kind: 'image', url: 'https://cdn.example/revoked.jpg' } },
+    ] }),
+    resolveProtectedMediaURL: url => {
+      calls.push(url);
+      return url === origin + relative ? new Promise(resolve => { finishNative = resolve; }) : Promise.resolve(url);
+    },
+  });
+  h.page.onLoad({ visitor: 'u:77' }); h.page._token = 'account-one'; h.page._epoch = 1;
+  await h.page.loadCustomerEntries(true, 1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [origin + relative, external]);
+  assert.equal(h.page.data.entries[0].cover, '');
+  assert.equal(h.page.data.visibleEntries[1].cover, external);
+  assert.equal(h.page.data.entries[2].cover, '');
+  h.setToken('account-two');
+  finishNative('wxfile://prior-account-cover');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.page.data.entries[0].cover, '');
+});
+
+test('customer history stores resolved artwork on both the collapsed and full timelines', async () => {
+  const relative = '/api/v1/miniprogram/tracking/media/1234567890abcdef1234567890abcdef';
+  const h = runtime('visitdetail', {
+    ORIGIN: 'https://api.jiadilingguang.com',
+    listMyVisitorEntries: async () => ({ items: [{ view_id: 'native', status: 'published', cover: { kind: 'image', url: relative } }] }),
+    resolveProtectedMediaURL: async () => 'wxfile://tracking/cover',
+  });
+  h.page.onLoad({ visitor: 'u:77' }); h.page._token = 'account-one'; h.page._epoch = 1;
+  await h.page.loadCustomerEntries(true, 1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.page.data.entries[0].cover, 'wxfile://tracking/cover');
+  assert.equal(h.page.data.visibleEntries[0].cover, 'wxfile://tracking/cover');
+});
+
 test('failed avatar URLs fall back locally without clearing a newer avatar or customer metrics', async () => {
   const feed = runtime('sharevisits'); feed.page._token = 'account-one';
   feed.page.setData({ customerVisits: [{ visitor_key: 'u:77', avatar: 'https://avatar.example/old', views: 4 }], customers: [{ visitor_key: 'u:77', avatar: 'https://avatar.example/new', views: 4 }] });

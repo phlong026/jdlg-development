@@ -4,14 +4,14 @@ const root=path.join(__dirname,'../miniprogram');
 const route='pages/contentreader/contentreader';
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 const material={content_id:'material_one',content_version:2,title:'已发布文章',status:'published',route_key:route,cover:{url:'/api/v1/miniprogram/tracking/media/image_one'}};
-function runtime(token='account-a',contentAccess=true){
+function runtime(token='account-a',contentAccess=true,resolveCover=async url=>'wxfile://tmp/'+url.split('/').at(-1)){
  const storage={token,device_fingerprint:'cached-login-device',userInfo:{id:7,nickname:'设计师',avatar:'https://cdn.example/avatar.png',token}},requests=[],navigations=[],toasts=[],signatures=[],capabilityCalls=[];let definition;
  const wx={getStorageSync:key=>storage[key],setStorageSync:(key,value)=>storage[key]=value,removeStorageSync:key=>delete storage[key],
  request:r=>requests.push(r),navigateTo:r=>navigations.push(r),showToast:r=>toasts.push(r),setBackgroundColor(){},stopPullDownRefresh(){}};
  const signer={generateRequestParams:(token,body,p,device)=>{signatures.push({token,body,path:p,device});return{token};},paramsToHeaders:x=>({...x,pass:'signed'})};
  const sandbox={wx,module:{exports:{}},require:()=>signer,Promise};
  vm.runInNewContext(fs.readFileSync(path.join(root,'utils/tracking/api.js'),'utf8'),sandbox);const api=sandbox.module.exports;
- const protectedMedia={resolveProtectedMediaURL:async url=>'wxfile://tmp/'+url.split('/').at(-1)};
+ const protectedMedia={resolveProtectedMediaURL:resolveCover};
  const mixin={wx,module:{exports:{}},require:name=>name.endsWith('/protected-media')?protectedMedia:api,Promise};vm.runInNewContext(fs.readFileSync(path.join(root,'utils/tracking/materials.js'),'utf8'),mixin);
  const tracking={consented:()=>false,refreshConfig:()=>Promise.resolve({enabled:false})};
  const phase3={workbenchContext:async()=>{capabilityCalls.push(storage.token);if(!contentAccess)throw Object.assign(new Error('forbidden'),{statusCode:403});return{enabled:true,can_manage:true,owners:['designer-7']};},mySharesContext:async()=>{throw Object.assign(new Error('forbidden'),{statusCode:403});}};
@@ -28,6 +28,21 @@ test('existing My page loads signed published cards and opens the server-verifie
  t.ok(0,{items:[material]});await settle();assert.equal(t.page.data.shareMaterialsState,'ready');assert.equal(t.page.data.shareMaterials[0].title,material.title);assert.equal(t.page.data.shareMaterials[0].coverURL,'wxfile://tmp/image_one');
  const click={currentTarget:{dataset:{id:material.content_id}}};t.page.openShareMaterial(click);t.page.openShareMaterial(click);assert.equal(t.matching().length,2);assert.equal(t.navigations.length,0);
  t.ok(1,material);await settle();assert.equal(t.navigations.length,1);assert.equal(t.navigations[0].url,'/'+route+'?content_id=material_one&content_version=2');
+});
+test('one failed share material cover leaves both cards and permits clearing only the current image',async()=>{
+ const t=runtime('account-a',true,async url=>{
+  if(url.endsWith('image_one'))throw new Error('missing cover');
+  return 'wxfile://tmp/image_two';
+ });
+ await t.show();t.ok(0,{items:[material,{...material,content_id:'material_two',cover:{url:'/api/v1/miniprogram/tracking/media/image_two'}}]});await settle();
+ assert.equal(t.page.data.shareMaterialsState,'ready');
+ assert.deepEqual(Array.from(t.page.data.shareMaterials,item=>item.coverURL),['','wxfile://tmp/image_two']);
+ const error=path=>({currentTarget:{dataset:{id:'material_two',path}}});
+ t.page.onShareMaterialCoverError(error('wxfile://tmp/stale'));
+ assert.equal(t.page.data.shareMaterials[1].coverURL,'wxfile://tmp/image_two');
+ t.page.onShareMaterialCoverError(error('wxfile://tmp/image_two'));
+ assert.equal(t.page.data.shareMaterials[1].coverURL,'');
+ assert.equal(t.page.data.shareMaterials.length,2);
 });
 test('anonymous My page never requests private materials',async()=>{const t=runtime('');await t.show();assert.equal(t.matching().length,0);assert.equal(t.page.data.shareMaterialsState,'hidden');});
 test('content capability denial never requests private materials',async()=>{const t=runtime('account-a',false);await t.show();assert.equal(t.capabilityCalls.length,1);assert.equal(t.matching().length,0);assert.equal(t.page.data.shareMaterialsState,'hidden');});
