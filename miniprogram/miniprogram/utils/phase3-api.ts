@@ -77,6 +77,7 @@ function publishContent(id, revision, previewToken, key) { return request(WORKBE
 function revokeContent(id, revision, reason, key) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/revoke', 'POST', { expected_revision: revision, reason, idempotency_key: key }); }
 function mySharesContext() { return request(MY_SHARES + '/context'); }
 function listMyShares(query) { return request(MY_SHARES, 'GET', {}, query); }
+function deleteMyShare(id) { return request(MY_SHARES + '/' + encodeURIComponent(id), 'DELETE'); }
 function listMyShareVisits(id, query) { return request(MY_SHARES + '/' + encodeURIComponent(id) + '/visits', 'GET', {}, query); }
 function listMyVisitors(query) { return request(MY_VISITORS, 'GET', {}, query); }
 function listMyVisits(query) { return request(MY_VISITS, 'GET', {}, query); }
@@ -273,7 +274,7 @@ async function writingPrompts() {
 
 module.exports = {
   downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, getManagedContentVersion, getDocumentPreview, listWorkbenchMedia,
-  saveContent, deleteCreatedContent, deleteContentDraft, previewContent, publishContent, revokeContent, mySharesContext, listMyShares, listMyVisitors, listMyVisits, listMyVisitorEntries, convertMyVisitorToLead, listMyContentStats, listMyShareVisits,
+  saveContent, deleteCreatedContent, deleteContentDraft, previewContent, publishContent, revokeContent, mySharesContext, listMyShares, deleteMyShare, listMyVisitors, listMyVisits, listMyVisitorEntries, convertMyVisitorToLead, listMyContentStats, listMyShareVisits,
   importCapabilities, listImports, submitImport, reuseContent, getImport, retryImport, deleteImport,
   downloadWorkbenchMedia, workbenchVideoPlayback, downloadWorkbenchCover, downloadDocumentPreviewPage, uploadWorkbenchMedia, mutationKey,
   getProjectNoteHistory, getSharedProjectNoteHistory, getProjectNoteFeedback, getProjectNote, listProjectNoteProjects, createProjectNoteProject, updateProjectNoteProject, getProjectNoteProject,

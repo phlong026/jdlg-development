@@ -243,18 +243,37 @@ async function prepareShare(page, original, channel, cacheKey, emitIntent = true
   const target=splitPath(channel==='timeline'?'/'+sourceRoute+'?'+(original.query||''):original.path,sourceRoute);
   if (!routes.policy(target.route).collect) return original;
   const content=routes.binding(target.route,target.query);
-  let context=state && state.context;
+  const pageContext=state && state.context;
+  const bindingAtStart=state && state.content;
+  const requestAtStart=state && state.request;
+  const shareRevisionAtStart=state && state.shareRevision;
+  // A cold direct entry can obtain a separate credential for the share target.
+  // A pending inbound share needs its own verified parent before it can be forwarded.
+  const validPage=()=>!state || (s.get(page)===state && (pageContext ? state.context===pageContext :
+    emitIntent && !cacheKey && state.visible && state.ready && state.content===bindingAtStart &&
+    state.request===requestAtStart && state.shareRevision===shareRevisionAtStart && !state.share &&
+    !state.pendingEntry?.previous?.share_id && !state.context?.share_id));
+  const validShare=()=>isCurrent() && validityAtStart===entryInvalidation &&
+    accountAtStart===safely(()=>String(wx.getStorageSync('token')||''),'') && s.diagnostics().enabled && validPage();
+  if(!validShare())return original;
+  let context=pageContext;
   try {
-    if(!context){if(!instance)instance=await anonymousInstance();context=await api.request('/entry','POST',{route_key:target.route,content_id:content.id,content_version:content.version,client_instance:instance,anonymous_id:instance,consent_version:enabledConsent()},undefined,true);}
-    if(!context.entry_token)return original;
-    let version=content.version || (state && state.route===target.route && state.content.id===content.id ? context.content_version : 0);
+    if(!context){
+      if(!instance)instance=await anonymousInstance();
+      if(!validShare())return original;
+      context=await api.request('/entry','POST',{route_key:target.route,content_id:content.id,content_version:content.version,client_instance:instance,anonymous_id:instance,consent_version:enabledConsent()},undefined,true);
+    }
+    if(!context.entry_token || !validShare())return original;
+    let version=content.version || (!pageContext || (state.route===target.route && state.content.id===content.id) ? context.content_version : 0);
     if(content.id && !version){const targetEntry=await api.request('/entry','POST',{route_key:target.route,content_id:content.id,client_instance:instance,anonymous_id:instance,consent_version:enabledConsent()},undefined,true);version=targetEntry.content_version;}
+    if(!validShare())return original;
     const share=await api.request('/shares','POST',{route_key:target.route,content_id:content.id,content_version:version,
       parent_share_id:context.share_id || undefined,channel,prepared:emitIntent===false,idempotency_key:id()},context.entry_token,true);
-    if (!isCurrent() || !share.share_token || validityAtStart!==entryInvalidation || accountAtStart!==safely(()=>String(wx.getStorageSync('token')||''),'') || !s.diagnostics().enabled || (state && (s.get(page)!==state || state.context!==context))) return original;
+    if(!share.share_token || !validShare())return original;
     const cacheState=state || (page.__trackingShareState=page.__trackingShareState||{shareCache:{}});
-    if(cacheKey) { cacheState.shareIds=cacheState.shareIds||{}; cacheState.shareIds[cacheKey]={id:share.share_id,context,route:state?state.route:target.route,content:state?state.content:content,expires:share.expires_at ? Date.parse(share.expires_at):Date.now()+300000,account:accountAtStart,validity:validityAtStart,view:state&&state.view}; }
-    if(emitIntent)s.shareIntent(context,state?state.route:target.route,state?state.content:content,share.share_id,channel);
+    const intentRoute=pageContext?state.route:target.route, intentContent=pageContext?bindingAtStart:content;
+    if(cacheKey) { cacheState.shareIds=cacheState.shareIds||{}; cacheState.shareIds[cacheKey]={id:share.share_id,context,route:intentRoute,content:intentContent,expires:share.expires_at ? Date.parse(share.expires_at):Date.now()+300000,account:accountAtStart,validity:validityAtStart,view:state&&state.view}; }
+    if(emitIntent)s.shareIntent(context,intentRoute,intentContent,share.share_id,channel);
     return channel==='timeline' ? { ...original,query:appendToken('?'+(original.query||''),share.share_token).replace(/^\?/,'') } : {...original,path:appendToken(original.path||'/'+state.route,share.share_token)};
   } catch (error) {
     if(state)state.shareFailure={stage:'share_prepare',statusCode:Number(error&&error.statusCode)||0,code:error&&error.code||'unavailable',networkError:!!(error&&error.networkError)};

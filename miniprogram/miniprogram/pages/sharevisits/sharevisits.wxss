@@ -34,3 +34,10 @@ button{margin:0;color:inherit}button::after{border:0}
 .visit-intent { flex: none; padding: 5rpx 14rpx; border-radius: 8rpx; font-size: 23rpx; color: #665e53; background: #efece6; }
 .visit-intent.intent-high { color: #853b20; background: #fae2ce; }
 .visit-intent.intent-medium { color: #705126; background: #f4e9d3; }
+
+.share-row{position:relative;overflow:hidden}
+.share-card{position:relative;transition:transform .16s ease}
+.share-card-swiped{transform:translateX(-132rpx)}
+.share-delete{position:absolute;right:0;top:50%;transform:translateY(-50%);width:114rpx;height:72rpx;line-height:72rpx;padding:0;border:0;border-radius:12rpx;background:#a7362f;color:#fff;font-size:26rpx}
+.share-delete::after{border:0}
+.share-delete[disabled]{background:#9f746d;color:#fff}

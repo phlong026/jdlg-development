@@ -236,3 +236,15 @@ test('K01 客户明细只展示项目活动摘要且可打开本人项目，保�
  assert.equal(h.page.data.customerViews,0);assert.equal(h.page.data.projectActivities.length,1);assert.match(h.page.data.projectActivities[0].kindText,/反馈/);
  h.page.openCustomerProject({currentTarget:{dataset:{id:'project-one'}}});assert.match(h.navigation[0],/project_id=project-one/);
 });
+
+test('分享记录原生编译后显示封面和本人访问，左滑项提供删除按钮', { skip: !fs.existsSync(wxmlCompiler) }, () => {
+ const tree=compiledWXML('sharevisits',{
+  __profileAccessMounted:true,authorization:{allowed:true},activeTab:'shares',shareSwipeID:'self-share',
+  items:[{share_id:'self-share',cover:'wxfile://actual.jpg',title:'测试方案',self_visits_text:'本人访问 1 次',has_visits:false}],
+ });
+ assert.match(tree,/wxfile:\/\/actual.jpg/);
+ assert.match(tree,/本人访问 1 次/);
+ assert.match(tree,/暂无客户访问/);
+ assert.match(tree,/share-card-swiped/);
+ assert.match(tree,/confirmShareDelete/);
+});

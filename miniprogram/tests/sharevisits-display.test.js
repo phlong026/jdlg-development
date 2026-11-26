@@ -4,11 +4,11 @@ const root=path.join(__dirname,'../miniprogram/pages/sharevisits');
 const source=()=>fs.readFileSync(path.join(root,'sharevisits.ts'),'utf8').replace(/^\/\/ @ts-nocheck\n/,'').replace(/\nexport {};\n?$/,'\n');
 function runtime(items,stubs){
  stubs=stubs||{};
- let definition;const navigation=[];
+ let definition;const navigation=[], dialogs=[], toasts=[];
  const apiStub=Object.assign({listMyShares:async()=>({items}),listMyVisitors:async(query)=>({items:(stubs.__visitors||[]).filter(v=>!query.q||(v.nickname||'').includes(query.q))}),listMyContentStats:async()=>({items:[]}),listMyVisitorEntries:async()=>({items:[]})},stubs);
- vm.runInNewContext(source(),{Page:o=>definition=o,wx:{getStorageSync:()=> 'login-token',hideShareMenu(){},navigateTo:o=>navigation.push(o.url)},require:()=>apiStub,Promise,Date,Number,String,encodeURIComponent,setTimeout,clearTimeout,console});
+ vm.runInNewContext(source(),{Page:o=>definition=o,wx:{getStorageSync:()=> 'login-token',hideShareMenu(){},navigateTo:o=>navigation.push(o.url),showModal:o=>dialogs.push(o),showToast:o=>toasts.push(o)},require:()=>apiStub,Promise,Date,Number,String,encodeURIComponent,setTimeout,clearTimeout,console});
  const page={...definition,data:structuredClone(definition.data),setData(value){Object.assign(this.data,value)}};
- return {page,navigation};
+ return {page,navigation,dialogs,toasts};
 }
 function myVisitor(key,nick,level,views){return{visitor_key:key,nickname:nick,intent:{level},page_views:views,last_visit:'2026-10-27T02:00:00Z',visible_ms:65000};}
 
@@ -161,4 +161,105 @@ test('codex终审回归：旧分页挂起时reset成功后新分页可用，旧f
  await newMore;
  assert.deepEqual(page.data.items.map(i=>i.share_id),['fresh','p3']);
  assert.equal(page._shareMorePending,false);
+});
+
+test('分享记录将公开封面和受管封面解析为图片地址',async()=>{
+ const calls=[];
+ const {page}=runtime([
+  {share_id:'template',cover:{kind:'image',media_id:'legacy:template:cover',url:'https://cdn.example/template.jpg'}},
+  {share_id:'article',cover:{kind:'image',media_id:'cover-1',url:'/api/v1/miniprogram/tracking/media/cover-1'}},
+ ],{
+  ORIGIN:'https://api.jiadilingguang.com',
+  resolveProtectedMediaURL:async url=>{calls.push(url);return url.includes('/media/')?'wxfile://article.jpg':url;},
+ });
+ page._token='login-token';
+ await page.reloadShares();
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(calls, ['https://cdn.example/template.jpg','https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/cover-1']);
+ assert.deepEqual(Array.from(page.data.items,item=>item.cover), ['https://cdn.example/template.jpg','wxfile://article.jpg']);
+ const wxml=fs.readFileSync(path.join(root,'sharevisits.wxml'),'utf8');
+ assert.match(wxml,/class="share-cover"[\s\S]+binderror="shareCoverLoadError"/);
+});
+
+test('分享记录横向左滑露出删除，按住可确认删除本人单条记录',async()=>{
+ let items=[{share_id:'share-a'},{share_id:'share-b'}];
+ const removed=[];
+ const {page,navigation,dialogs}=runtime([],{
+  listMyShares:async()=>({items}),
+  deleteMyShare:async id=>{removed.push(id);items=items.filter(item=>item.share_id!==id);},
+ });
+ page._token='login-token';
+ page.setData({activeTab:'shares'});
+ await page.reloadShares();
+ const row=(id,x,y)=>({currentTarget:{dataset:{id,index:0}},changedTouches:[{clientX:x,clientY:y}]});
+ page.startShareSwipe(row('share-a',100,80));
+ page.endShareSwipe(row('share-a',30,150));
+ assert.equal(page.data.shareSwipeID,'');
+ page.startShareSwipe(row('share-a',100,80));
+ page.endShareSwipe(row('share-a',30,81));
+ assert.equal(page.data.shareSwipeID,'share-a');
+ page.openVisits(row('share-a'));
+ assert.equal(navigation.length,0);
+ page.confirmShareDelete(row('share-a'));
+ assert.equal(dialogs.length,1);
+ assert.match(dialogs[0].content,/原分享链接/);
+ await dialogs.shift().success({confirm:false});
+ assert.deepEqual(removed,[]);
+ page.confirmShareDelete(row('share-a'));
+ await dialogs.shift().success({confirm:true});
+ assert.deepEqual(removed,['share-a']);
+ assert.deepEqual(Array.from(page.data.items,item=>item.share_id),['share-b']);
+});
+
+test('删除请求失败时保留分享项并显示原因',async()=>{
+ const {page,dialogs,toasts}=runtime([{share_id:'share-a'}],{
+  deleteMyShare:async()=>{throw new Error('网络异常');},
+ });
+ page._token='login-token';
+ page.setData({activeTab:'shares'});
+ await page.reloadShares();
+ page.confirmShareDelete({currentTarget:{dataset:{id:'share-a'}}});
+ await dialogs[0].success({confirm:true});
+ assert.equal(page.data.items[0].share_id,'share-a');
+ assert.equal(page.data.deletingShareID,'');
+ assert.equal(toasts[0].title,'网络异常');
+});
+
+test('分享记录删除确认离页后失效，服务端拒绝时清理当前列表',async()=>{
+ const requests=[];
+ const {page,dialogs}=runtime([{share_id:'share-a'}],{
+  deleteMyShare:async id=>{requests.push(id);throw Object.assign(new Error('权限不足'),{statusCode:403});},
+ });
+ const tap={currentTarget:{dataset:{id:'share-a'}}};
+ page._token='login-token';
+ page.setData({activeTab:'shares'});
+ await page.reloadShares();
+ page.confirmShareDelete(tap);
+ assert.equal(dialogs.length,1);
+ page.onHide();
+ await dialogs.shift().success({confirm:true});
+ assert.deepEqual(requests,[]);
+
+ page.onShow();
+ await new Promise(resolve=>setImmediate(resolve));
+ page.confirmShareDelete(tap);
+ await dialogs.shift().success({confirm:true});
+ assert.deepEqual(requests,['share-a']);
+ assert.equal(page.data.denied,true);
+ assert.equal(page.data.items.length,0);
+ page.confirmShareDelete(tap);
+ assert.equal(dialogs.length,0);
+});
+
+test('本人打开分享独立显示次数和时间，客户指标保持后端口径',async()=>{
+ const {page}=runtime([{
+  share_id:'own-share',visitor_count:0,page_views:0,self_page_views:2,last_self_visit:'2026-11-26T06:10:00Z',
+ }]);
+ page._token='login-token';
+ await page.reloadShares();
+ const share=page.data.items[0];
+ assert.equal(share.self_visits_text,'本人访问 2 次 · 2026-11-26 14:10');
+ assert.equal(share.has_visits,false);
+ assert.equal(share.visitor_count,0);
+ assert.equal(share.page_views,0);
 });

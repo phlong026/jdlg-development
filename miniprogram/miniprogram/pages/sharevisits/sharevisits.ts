@@ -117,7 +117,7 @@ Page({
     customers: [], customers_cursor: '', customers_as_of: '', customerQuery: '', customerIntent: '', customerLoading: true, customerLoadingMore: false, customerError: '',
     materials: [], materials_cursor: '', materials_as_of: '', materialQuery: '', materialLoading: false, materialLoadingMore: false, materialError: '', materialsLoaded: false,
     shareQuery: '', loading: false, loadingMore: false, error: '', denied: false, loginRequired: false,
-    items: [], next_cursor: '', as_of: '', metric_version: '', sharesLoaded: false,
+    items: [], next_cursor: '', as_of: '', metric_version: '', sharesLoaded: false, shareSwipeID: '', deletingShareID: '',
   },
   onLoad(options) {
     this._tokenInitialized = false;
@@ -217,6 +217,7 @@ Page({
   },
   onShow() {
     wx.hideShareMenu();
+    this._visible = true;
     const token = String(wx.getStorageSync('token') || '');
     const tokenChanged = this._tokenInitialized === true && this._token !== token;
     if (tokenChanged) { this.setData({ materialSummary: null }); this._drillAsOf = ''; this.clearShareWindow(); }
@@ -232,14 +233,20 @@ Page({
     if (this.data.activeTab === 'shares') this.loadShares(true, this._epochShares);
     else if (this.data.activeTab === 'materials') this.loadMaterials(true, this._epochMaterials);
   },
-  current(epoch) { return epoch === this._epochCustomers && this._token === String(wx.getStorageSync('token') || ''); },
-  onUnload() {
+  current(epoch) { return this.tokenAlive(epoch, 'customers'); },
+  onHide() {
+    this._visible = false;
+    this.cancelShareSwipe();
+    this._shareDeleteDialog = null;
+    this._suppressShareTap = null;
     if (this._shareQueryTimer) clearTimeout(this._shareQueryTimer);
     ['customers', 'materials', 'shares'].forEach(which => this.bumpEpoch(which));
+    this.setData({ shareSwipeID: '', deletingShareID: '' });
   },
+  onUnload() { this.onHide(); },
   tokenAlive(epoch, which) {
     const map = { customers: '_epochCustomers', materials: '_epochMaterials', shares: '_epochShares' };
-    return epoch === this[map[which]] && this._token === String(wx.getStorageSync('token') || '');
+    return this._visible !== false && epoch === this[map[which]] && this._token === String(wx.getStorageSync('token') || '');
   },
   onPullDownRefresh() {
     this.invalidateMaterialSummary();
@@ -255,7 +262,8 @@ Page({
     if (tab === this.data.activeTab) { this.reloadActive(); return; }
     if (!['customers', 'materials', 'shares'].includes(tab)) return;
     this._loadedTabs = this._loadedTabs || {};
-    this.setData({ activeTab: tab, navigationTitle: this.tabTitle(tab) });
+    this.cancelShareSwipe();
+    this.setData({ activeTab: tab, navigationTitle: this.tabTitle(tab), shareSwipeID: '' });
     if (!this._token) return;
     if (tab === 'customers' && !this.data.customerVisits.length && !this.data.customers.length && !this.data.customerVisitError && !this.data.customerError) this.reloadCustomerView();
     if (tab === 'materials' && !this._loadedTabs.materials) { this._loadedTabs.materials = true; this.loadMaterials(true); }
@@ -484,29 +492,36 @@ Page({
         materials_as_of: page.as_of || this.data.materials_as_of,
         materialLoading: false, materialLoadingMore: false, materialError: '',
       });
-      this.loadMaterialCovers(rows, epoch);
+      this.loadListCovers(rows, epoch, 'materials');
     } catch (error) {
       if (this.tokenAlive(epoch, 'materials')) this.setData({ materialError: error.message || '素材热度加载失败', materialLoading: false, materialLoadingMore: false });
     } finally { if (this._materialMorePending === epoch) this._materialMorePending = false; if (this.tokenAlive(epoch, 'materials')) this.setData({ materialLoading: false, materialLoadingMore: false }); }
   },
 
   // ===== 分享 Tab（原 sharevisits 迁入） =====
-  async loadMaterialCovers(rows, epoch) {
+  async loadListCovers(rows, epoch, tab) {
+    const list = tab === 'shares' ? 'items' : 'materials';
+    const key = tab === 'shares' ? 'share_id' : 'content_key';
     const queue = rows.filter(item => item.coverAsset && item.coverAsset.kind === 'image');
     const worker = async () => {
-      while (queue.length && this.tokenAlive(epoch, 'materials')) {
-        const item = queue.shift(), asset = item.coverAsset;
+      while (queue.length && this.tokenAlive(epoch, tab)) {
+        const item = queue.shift();
         let cover = '';
         try {
-          cover = await resolveTrackingCover(asset);
+          cover = await resolveTrackingCover(item.coverAsset);
         } catch (error) {
-          console.warn('[sharevisits] material cover resolve failed', { content_key: item.content_key, status: error && (error.statusCode || error.status || error.code) || 'unknown' });
+          console.warn('[sharevisits] list cover resolve failed', { tab, id: item[key], status: error && (error.statusCode || error.status || error.code) || 'unknown' });
         }
-        if (!this.tokenAlive(epoch, 'materials')) return;
-        this.setData({ materials: this.data.materials.map(row => row.content_key === item.content_key ? { ...row, cover, coverError: !cover } : row) });
+        if (!this.tokenAlive(epoch, tab)) return;
+        this.setData({ [list]: this.data[list].map(row => row[key] === item[key] ? { ...row, cover, coverError: !cover } : row) });
       }
     };
     await Promise.all([worker(), worker()]);
+  },
+  shareCoverLoadError(event) {
+    if (this._token !== String(wx.getStorageSync('token') || '')) return;
+    const { id, cover } = event.currentTarget.dataset;
+    this.setData({ items: this.data.items.map(row => row.share_id === id && row.cover === cover ? { ...row, cover: '', coverError: true } : row) });
   },
   setShareQuery(e) { this.setData({ shareQuery: e.detail.value }); this._shareQueryTimer && clearTimeout(this._shareQueryTimer); this._shareQueryTimer = setTimeout(() => this.reloadShares(), 400); },
   reloadShares() { return this.loadShares(true); },
@@ -514,10 +529,10 @@ Page({
     if (!this._token) this._token = String(wx.getStorageSync('token') || '');
     if (!this._token) return;
     if (!reset && (this._shareMorePending || !this.data.next_cursor)) return;
-    const epoch = suppliedEpoch || this.bumpEpoch('shares');
+    const epoch = typeof suppliedEpoch === 'number' ? suppliedEpoch : (reset ? this.bumpEpoch('shares') : this._epochShares);
     if (!reset) this._shareMorePending = epoch;
     if (reset && this._shareMorePending && !this.tokenAlive(this._shareMorePending, 'shares')) this._shareMorePending = false;
-    if (reset) this.setData({ loading: true, error: '', denied: false, items: [], next_cursor: '', as_of: '', metric_version: '' });
+    if (reset) this.setData({ loading: true, error: '', denied: false, items: [], next_cursor: '', as_of: '', metric_version: '', shareSwipeID: '' });
     else this.setData({ loadingMore: true, error: '' });
     try {
       const query = { limit: 20, ...this.filterQuery() };
@@ -527,21 +542,110 @@ Page({
       const page = await api.listMyShares(query);
       if (!this.tokenAlive(epoch, 'shares')) return;
       const rows = (page.items || []).map(item => {
-        const visitorCount = Number(item.visitor_count || 0), pageViews = Number(item.page_views || 0);
-        return { ...item, title: displayTitle(item), is_collection: item.route_key === 'pages/collectionreader/collectionreader', directory_views: Number(item.directory_views || 0), content_views: Number(item.content_views || 0), visitor_count: visitorCount, page_views: pageViews, avg_views_per_visitor: Number(item.avg_views_per_visitor || 0) || '', status_text: displayStatus(item), channel_text: displayChannel(item.channel), has_visits: visitorCount > 0 || pageViews > 0 || !!item.last_visit, last_visit_text: displayTime(item.last_visit), created_at_text: displayTime(item.created_at) };
+        const visitorCount = Number(item.visitor_count || 0);
+        const pageViews = Number(item.page_views || 0);
+        const selfViews = Number(item.self_page_views || 0);
+        const lastSelfVisit = displayTime(item.last_self_visit);
+        return {
+          ...item,
+          title: displayTitle(item),
+          coverAsset: item.cover || null,
+          cover: '',
+          coverError: false,
+          is_collection: item.route_key === 'pages/collectionreader/collectionreader',
+          directory_views: Number(item.directory_views || 0),
+          content_views: Number(item.content_views || 0),
+          visitor_count: visitorCount,
+          page_views: pageViews,
+          avg_views_per_visitor: Number(item.avg_views_per_visitor || 0) || '',
+          status_text: displayStatus(item),
+          channel_text: displayChannel(item.channel),
+          has_visits: visitorCount > 0 || pageViews > 0 || !!item.last_visit,
+          last_visit_text: displayTime(item.last_visit),
+          created_at_text: displayTime(item.created_at),
+          self_visits_text: selfViews > 0 ? '本人访问 ' + selfViews + ' 次' + (lastSelfVisit ? ' · ' + lastSelfVisit : '') : '',
+        };
       });
       this._loadedTabs = this._loadedTabs || {};
       this._loadedTabs.shares = true;
       this.setData({ items: reset ? rows : this.data.items.concat(rows), next_cursor: page.next_cursor || '', as_of: page.as_of || this.data.as_of, metric_version: page.metric_version || this.data.metric_version, loading: false, loadingMore: false });
+      this.loadListCovers(rows, epoch, 'shares');
     } catch (error) { if (this.tokenAlive(epoch, 'shares')) this.setData({ error: error.message || '本人分享记录加载失败', denied: error.statusCode === 403, loginRequired: error.statusCode === 401, loading: false, loadingMore: false }); }
     // 锁只由持有者释放；loading UI 态仅在请求仍存活时重置。
     finally { if (this._shareMorePending === epoch) this._shareMorePending = false; if (this.tokenAlive(epoch, 'shares')) this.setData({ loading: false, loadingMore: false }); }
+  },
+  startShareSwipe(event) {
+    const touches = event.touches || event.changedTouches || [];
+    const touch = touches.length === 1 && touches[0];
+    this._shareTouch = touch && { id: event.currentTarget.dataset.id, touchID: touch.identifier, x: touch.clientX, y: touch.clientY };
+  },
+  cancelShareSwipe() { this._shareTouch = null; },
+  endShareSwipe(event) {
+    const start = this._shareTouch;
+    this.cancelShareSwipe();
+    const id = event.currentTarget.dataset.id;
+    const touch = start && event.changedTouches?.find(item => item.identifier === start.touchID);
+    if (!touch || start.id !== id || !this.tokenAlive(this._epochShares, 'shares')) return;
+    const horizontal = touch.clientX - start.x;
+    if (Math.abs(horizontal) < 40 || Math.abs(horizontal) < Math.abs(touch.clientY - start.y) * 1.5) return;
+    this._suppressShareTap = { id, until: Date.now() + 400 };
+    this.setData({ shareSwipeID: horizontal < 0 ? id : '' });
+  },
+  confirmShareDelete(event) {
+    const id = event.currentTarget.dataset.id, epoch = this._epochShares;
+    if (!this._token || this.data.loginRequired || this.data.denied || !this.tokenAlive(epoch, 'shares') ||
+        this._shareDeleteDialog || this._shareDeletion?.account === this._token ||
+        !this.data.items.some(item => item.share_id === id)) return;
+    this.cancelShareSwipe();
+    this._suppressShareTap = { id, until: Date.now() + 400 };
+    const dialog = {};
+    this._shareDeleteDialog = dialog;
+    wx.showModal({
+      title: '删除分享记录',
+      content: '这条记录将从你的分享列表移除。原分享链接和客户访问记录仍会保留。',
+      confirmText: '删除',
+      confirmColor: '#a7362f',
+      success: result => {
+        if (this._shareDeleteDialog !== dialog) return;
+        this._shareDeleteDialog = null;
+        if (result.confirm && this.tokenAlive(epoch, 'shares')) return this.deleteShareRecord(id);
+      },
+      fail: () => { if (this._shareDeleteDialog === dialog) this._shareDeleteDialog = null; },
+    });
+  },
+  async deleteShareRecord(id) {
+    const account = this._token;
+    const deletion = { id, account };
+    this._shareDeletion = deletion;
+    this.setData({ deletingShareID: id });
+    const current = () => this._shareDeletion === deletion && this._visible !== false && account === this._token && account === String(wx.getStorageSync('token') || '');
+    try {
+      await api.deleteMyShare(id);
+      if (!current()) return;
+      this.setData({ shareSwipeID: '', items: this.data.items.filter(item => item.share_id !== id) });
+      wx.showToast({ title: '分享记录已删除', icon: 'success' });
+      if (this.data.activeTab === 'shares') await this.reloadShares();
+      else if (this._loadedTabs) this._loadedTabs.shares = false;
+    } catch (error) {
+      if (!current()) return;
+      if (error.statusCode === 401 || error.statusCode === 403) {
+        this.bumpEpoch('shares');
+        this.setData({ loginRequired: error.statusCode === 401, denied: error.statusCode === 403, items: [], next_cursor: '', shareSwipeID: '' });
+      }
+      wx.showToast({ title: error.message || '分享记录删除失败，请重试', icon: 'none' });
+    } finally {
+      if (current()) this.setData({ deletingShareID: '' });
+      if (this._shareDeletion === deletion) this._shareDeletion = null;
+    }
   },
   retry() { return this.loadShares(true); },
   loadMore() { return this.loadShares(false); },
   goLogin() { wx.navigateTo({ url: '/pages/login/login' }); },
   openVisits(event) {
-    const item = this.data.items[Number(event.currentTarget.dataset.index)];
+    const { id, index } = event.currentTarget.dataset;
+    if (this._suppressShareTap && this._suppressShareTap.id === id && Date.now() < this._suppressShareTap.until) return;
+    if (this.data.shareSwipeID) { this.setData({ shareSwipeID: '' }); return; }
+    const item = id ? this.data.items.find(row => row.share_id === id) : this.data.items[Number(index)];
     if (item) wx.navigateTo({ url: '/pages/visitdetail/visitdetail?id=' + encodeURIComponent(item.share_id) + '&title=' + encodeURIComponent(displayTitle(item)) + '&as_of=' + encodeURIComponent(this.data.as_of || '') + '&start=' + encodeURIComponent(this.data.filterStart || '') + '&end=' + encodeURIComponent(this.data.filterEnd || '') });
   },
 });

@@ -4,13 +4,13 @@ const ts=require('./report-runtime')('typescript');
 const root=path.join(__dirname,'../miniprogram');
 const settle=()=>new Promise(resolve=>setImmediate(resolve));
 const notice='Optional public visit analytics, account nickname and avatar for authorized operators.';
-function runtime({accepted=true,declined=false,enabled=true,account='',deferShares=false,failShares=false,attributionStatus,shareLifetime=60000}={}) {
+function runtime({accepted=true,declined=false,enabled=true,account='',deferFirstEntry=false,deferShares=false,failShares=false,attributionStatus,shareLifetime=60000}={}) {
   let definition,app,clock=1000,wall=1700000000000,shareSequence=0,entrySequence=0;
   const storage={token:account,share_tracking_instance_v1:'random-installation-only'};
   if(declined)storage.share_tracking_consent_choice_v1={accepted:false,explicit:true,version:'v1',notice};
   else if(accepted)storage.share_tracking_consent_choice_v1={accepted:true,explicit:true,version:'v1',notice};
   const entries=[],shares=[],events=[],pending=[],menus=[],timers=new Map();
-  let nextTimer=0;
+  let nextTimer=0,completeFirstEntry;
   const schedule=(callback,delay)=>{const timer=++nextTimer;timers.set(timer,{callback,at:wall+delay});return timer;};
   const cancel=timer=>timers.delete(timer);
   const config={enabled,consent_version:'v1',privacy_notice:notice};
@@ -18,7 +18,9 @@ function runtime({accepted=true,declined=false,enabled=true,account='',deferShar
     if(suffix==='/config')return config;
     if(suffix==='/entry'){
       entries.push(body);entrySequence++;
-      return{entry_token:'entry_'+entrySequence,session_id:'session_'+entrySequence,content_version:body.content_version||1,content_accessible:true,attribution_status:attributionStatus,share_id:body.share_token?'incoming-share-id':undefined};
+      const value={entry_token:'entry_'+entrySequence,session_id:'session_'+entrySequence,content_version:body.content_version||1,content_accessible:true,attribution_status:attributionStatus,share_id:body.share_token?'incoming-share-id':undefined};
+      if(deferFirstEntry&&entrySequence===1)return new Promise(resolve=>{completeFirstEntry=()=>resolve(value);});
+      return value;
     }
     if(suffix==='/shares'){
       shares.push(body);const n=++shareSequence;
@@ -64,7 +66,13 @@ function runtime({accepted=true,declined=false,enabled=true,account='',deferShar
       onShareTimeline(){this.gestures=(this.gestures||0)+1;return this.getTimelineSharePayload();}});
     return make(route,definition);
   }
-  return{adapter,storage,entries,shares,events,pending,menus,actual,custom,
+  function friendReader(){
+    const route='pages/contentreader/contentreader';
+    sandbox.Page({data:{contentReady:true},onShareAppMessage(){return{title:'作品',path:'/'+route+'?content_id=content_one&content_version=1'};},onShareTimeline(){return{};}});
+    return make(route,definition);
+  }
+  return{adapter,storage,entries,shares,events,pending,menus,actual,custom,friendReader,
+    resolveFirstEntry(){assert.ok(completeFirstEntry);completeFirstEntry();},
     async mount(page,options={}){page.onLoad(options);page.onShow();page.onReady();for(let i=0;i<10;i++)await settle();},
     async ready(page){for(let i=0;i<10;i++){await settle();if(adapter.getSDK().get(page)?.timelineStatus==='ready')return;}},
     advance(ms){clock+=ms;wall+=ms;},advanceWall(ms){wall+=ms;},timerDelays:()=>[...timers.values()].map(t=>t.at-wall),async tick(){adapter.getSDK().tick();await settle();},
@@ -203,4 +211,79 @@ test('copied prepared link confirms one intent without creating another Share',a
  assert.equal(t.events.filter(e=>e.event_type==='share_intent'&&e.share_id===id).length,1);
  assert.equal(t.shares.length,before+1);
  t.close(page);
+});
+
+test('作品首次打开后立即转发，阅读访问建联未返回也能生成带归因令牌的好友卡片',async()=>{
+  const t=runtime({account:'designer-one',deferFirstEntry:true});
+  const page=t.friendReader();
+  await t.mount(page,{content_id:'content_one',content_version:1});
+  assert.equal(t.entries.length,1);
+  assert.equal(t.adapter.getSDK().get(page).entryReady,false);
+  const shared=await page.onShareAppMessage().promise;
+  assert.equal(t.entries.length,2);
+  assert.equal(t.shares.length,1);
+  assert.match(shared.path,/[?&]st=token_1$/);
+  await t.flush();
+  const intent=t.events.find(event=>event.event_type==='share_intent');
+  assert.equal(intent?.session_id,'session_2','转发意向用实际建联的会话');
+  assert.equal(intent?.content_id,'content_one');
+  t.resolveFirstEntry();
+  await settle();
+  t.close(page);
+});
+
+test('好友卡片请求期间切换账号、切换作品或撤回采集，丢弃旧请求返回的归因令牌',async()=>{
+  for(const action of [
+    t=>{t.storage.token='customer-two';},
+    t=>{t.adapter.setConsent(false);},
+    (t,page)=>{
+      page.__trackingOptions={content_id:'content_two',content_version:2};
+      page.setData({contentReady:true});
+    },
+  ]){
+    const t=runtime({account:'designer-one',deferFirstEntry:true,deferShares:true});
+    const page=t.friendReader();
+    await t.mount(page,{content_id:'content_one',content_version:1});
+    const result=page.onShareAppMessage().promise;
+    await settle();
+    assert.equal(t.shares.length,1);
+    action(t,page);
+    t.resolve();
+    assert.doesNotMatch((await result).path,/[?&]st=/);
+    assert.equal(t.events.some(event=>event.event_type==='share_intent'),false);
+    t.resolveFirstEntry();
+    await settle();
+    t.close(page);
+  }
+});
+
+test('作品访问建联先于好友卡片完成时，仍可交付同一作品的归因令牌',async()=>{
+  const t=runtime({account:'designer-one',deferFirstEntry:true,deferShares:true});
+  const page=t.friendReader();
+  await t.mount(page,{content_id:'content_one',content_version:1});
+  const result=page.onShareAppMessage().promise;
+  await settle();
+  assert.equal(t.shares.length,1);
+  t.resolveFirstEntry();
+  await settle();
+  assert.equal(t.adapter.getSDK().get(page).entryReady,true);
+  t.resolve();
+  assert.match((await result).path,/[?&]st=token_1$/);
+  t.close(page);
+});
+
+test('原分享的访问建联尚未完成时，不另建失去父级归因的分享',async()=>{
+  const t=runtime({account:'designer-one',deferFirstEntry:true});
+  const page=t.friendReader();
+  await t.mount(page,{content_id:'content_one',content_version:1,st:'incoming-share'});
+  const earlyShare=await page.onShareAppMessage().promise;
+  assert.equal(t.entries.length,1);
+  assert.equal(t.shares.length,0);
+  assert.doesNotMatch(earlyShare.path,/[?&]st=/);
+  t.resolveFirstEntry();
+  await settle();
+  const readyShare=await page.onShareAppMessage().promise;
+  assert.equal(t.shares[0].parent_share_id,'incoming-share-id');
+  assert.match(readyShare.path,/[?&]st=token_1$/);
+  t.close(page);
 });

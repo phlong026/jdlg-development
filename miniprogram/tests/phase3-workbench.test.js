@@ -51,6 +51,17 @@ function pageHarness(name, api, wxOverrides = {}) {
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
+test('delete share record sends the signed, encoded DELETE request', async () => {
+  const { api, calls } = loadAPI({});
+  await api.deleteMyShare('share/one');
+  const request = calls[0].options;
+  const signedPath = '/api/v1/miniprogram/tracking/my-shares/share%2Fone';
+  assert.equal(request.method, 'DELETE');
+  assert.equal(request.url, api.ORIGIN + signedPath);
+  assert.equal(request.header.signedPath, signedPath);
+  assert.equal(request.header.token, 'session-token');
+});
+
 test('workbench ownership labels follow authorized ID order without exposing internal identifiers', async () => {
   const original = { owners: ['designer-40', 'team-a'], owner_choices: [
     { owner_id: 'team-a', display_name: '设计团队' },

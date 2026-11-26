@@ -68,7 +68,7 @@ test('素材跟踪优先使用公开模板封面 URL 而非快照的 media_id', 
  const {page}=runtime([]);page._token='login-token';page._epochMaterials=1;
  const row={content_key:'legacy:abc:1:1',coverAsset:{kind:'image',media_id:'legacy:abc:1:cover',url:cover}};
  page.setData({materials:[row]});
- await page.loadMaterialCovers([row],1);
+ await page.loadListCovers([row],1,'materials');
  assert.equal(page.data.materials[0].cover,'resolved:'+cover);
 });
 
