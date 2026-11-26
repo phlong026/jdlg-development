@@ -23,7 +23,7 @@ function load(file, ext, {storage={token:'diagnostic-token',userInfo:{id:101}}, 
     resumeReportAfterLogin:()=>false,cityOptionsMap:{福建:['福州']}};
   const source=fs.readFileSync(path.join(root,`${file}.${ext}`),'utf8');
   const code=ext==='ts'?ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText:source;
-  vm.runInNewContext(code,{exports:{},require:name=>name.endsWith('profile-validation')?require(path.join(root,'components/nickname-guard/profile-validation.js')):deps,Page:d=>definition=d,Component:d=>definition=d,
+  vm.runInNewContext(code,{exports:{},require:name=>name.endsWith('agent-home')?require('./home-agent-stub'):name.endsWith('profile-validation')?require(path.join(root,'components/nickname-guard/profile-validation.js')):deps,Page:d=>definition=d,Component:d=>definition=d,
     wx,getApp:()=>({}),console:{error(){},warn(){},log(){}},setTimeout:f=>{f();return 1;},clearTimeout(){},setInterval(){},clearInterval(){},Date,Promise});
   const instance={...definition,...definition.methods,data:{...definition.data},
     setData:(v,done)=>{Object.assign(instance.data,v);if(done)done.call(instance);},triggerEvent:(name,detail)=>events.push({name,detail}),selectComponent:()=>component};

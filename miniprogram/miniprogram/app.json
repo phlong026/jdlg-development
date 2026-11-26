@@ -16,6 +16,18 @@
   ],
   "subPackages": [
     {
+      "root": "pages/agentdetail",
+      "pages": [
+        "agentdetail"
+      ]
+    },
+    {
+      "root": "pages/agenthistory",
+      "pages": [
+        "agenthistory"
+      ]
+    },
+    {
       "root": "pages/report",
       "pages": [
         "landing",

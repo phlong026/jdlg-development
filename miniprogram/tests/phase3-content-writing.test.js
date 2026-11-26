@@ -24,6 +24,7 @@ function harness(name) {
   vm.runInNewContext(fs.readFileSync(path.join(root, `pages/${name}/${name}.js`), 'utf8'), {
     Page(value) { definition = value; }, wx, exports: {}, module: { exports: {} }, console,
     require(id) {
+      if (id.endsWith('/wechat-voice')) return require(path.join(root, 'utils/wechat-voice.js'));
       if (id.endsWith('/ai-stream')) return { startAIStream: options => aiStreamStub.startAIStream(options) };
       if (id.endsWith('/phase3-api')) return apiStub;
       if (id.endsWith('/parameter')) return { generateRequestParams: () => ({}), paramsToHeaders: () => ({}) };
@@ -47,14 +48,13 @@ function harness(name) {
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-test('voice input degrades gracefully without the plugin and appends speech into facts', () => {
-  const h = harness('contentwriting'); h.page.onLoad({}); h.page.onShow();
+test('voice input degrades gracefully without the plugin and appends speech into facts', async () => {
+  const h = harness('contentwriting'); h.page.onLoad({}); await h.page.onShow();
   // VM 环境无 requirePlugin：必须降级提示而不是抛错阻塞创作
   h.page.startVoiceInput();
   assert.match(h.page.data.error, /不可用/);
   // 注入伪识别器并绑定回调，走完整识别链路
   const fake = { start(options) { this.started = options; }, stop() {} };
-  h.page.attachVoiceHandlers(fake);
   h.page._voiceManager = fake;
   h.page.setData({ error: '', facts: '占地120平' });
   h.page.startVoiceInput();
@@ -69,13 +69,40 @@ test('voice input degrades gracefully without the plugin and appends speech into
   assert.equal(h.page.data.facts, '占地120平\n三层框架结构，带阁楼层。');
   // 追加超出输入框上限时截断到 6000
   h.page.setData({ facts: 'a'.repeat(5995) });
+  h.page.startVoiceInput();
   fake.onStop({ result: 'bcd'.repeat(10) });
   assert.equal(h.page.data.facts.length, 6000);
   // 麦克风未授权与普通失败给出可行动文案
+  h.page.startVoiceInput();
   fake.onError({ msg: 'operateWXData:fail permission denied' });
   assert.match(h.page.data.error, /麦克风/);
+  h.page.startVoiceInput();
   fake.onError({ msg: 'network error' });
   assert.match(h.page.data.error, /语音识别失败/);
+});
+
+test('workbench voice never replaces callbacks or starts while another page owns the shared recorder', () => {
+  const h = harness('contentwriting');
+  const sharedVoice = require(path.join(root, 'utils/wechat-voice.js'));
+  const retained = () => {};
+  const recorder = { onStop: retained, start() { this.starts = (this.starts || 0) + 1; }, stop() {} };
+  h.page._voiceManager = recorder;
+  const otherPage = {};
+  assert.equal(sharedVoice.holdSpeechRecorder(recorder, otherPage), true);
+  h.page.startVoiceInput();
+  assert.equal(recorder.onStop, retained);
+  assert.equal(recorder.starts || 0, 0);
+  assert.match(h.page.data.error, /正在使用/);
+
+  sharedVoice.releaseSpeechRecorder(recorder, otherPage);
+  h.page.startVoiceInput();
+  assert.equal(recorder.starts, 1);
+  assert.equal(sharedVoice.holdSpeechRecorder(recorder, otherPage), false);
+  recorder.onStart();
+  recorder.onStop({ result: '工作台的识别结果' });
+  assert.match(h.page.data.facts, /工作台的识别结果/);
+  assert.equal(sharedVoice.holdSpeechRecorder(recorder, otherPage), true);
+  sharedVoice.releaseSpeechRecorder(recorder, otherPage);
 });
 
 test('app.json declares the WechatSI speech plugin and wxml wires the voice button', () => {

@@ -18,7 +18,9 @@ function loadPage(extension, { resumeReportAfterLogin = () => false, discardRepo
     : source;
   vm.runInNewContext(code, {
     exports: {},
-    require: name => name.endsWith('reportNavigation')
+    require: name => name.endsWith('agent-home')
+      ? require('./home-agent-stub')
+      : name.endsWith('reportNavigation')
       ? { resumeReportAfterLogin, discardReportLoginReturn }
       : name.endsWith('costRegions')
       ? require('../miniprogram/utils/costRegions.js')

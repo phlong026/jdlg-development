@@ -17,7 +17,7 @@ test('the homepage shows the assistant above the estimator without a content-cre
   assert.match(wxml, /aria-label="甲第AI助手"/);
   assert.match(wxml, /class="assistant-entry-title">甲第AI助手</);
   for (const source of [wxml, ts, js]) assert.doesNotMatch(source, /甲地AI助手/);
-  for (const source of [ts, js]) assert.match(source, /title: '甲第AI助手'/);
+  for (const source of [ts, js]) assert.match(source, /onAssistantSubmit\(\) \{ return this\._agentHome\?\.submit\(\); \}/);
   assert.match(wxml, /历史记录/);
   assert.match(wxml, /assistantModelLabel/);
   assert.match(wxml, /onAssistantSubmit/);

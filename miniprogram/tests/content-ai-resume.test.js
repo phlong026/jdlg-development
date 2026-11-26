@@ -41,6 +41,7 @@ function loadPage(name, shared) {
     Set,
     Map,
     require(id) {
+      if (id === '../../utils/wechat-voice') return require('../miniprogram/utils/wechat-voice.js');
       if (id.includes('phase3-api')) return { writingPrompts: async () => { throw new Error('offline'); } };
       if (id.includes('ai-stream')) return { startAIStream: options => aiStreamStub.startAIStream(options) };
       if (id.includes('writing-policy')) return require(path.join(__dirname, '../miniprogram/utils/writing-policy.js'));
