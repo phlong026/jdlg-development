@@ -449,7 +449,7 @@ test('模板好友和朋友圈都以整张公开图生成封面', async () => {
   const page = createPage(definition);
   page.onLoad({ id: '21' });
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(fits, [[detail.images[0], 'contain'], [detail.images[0], 'contain']]);
+  assert.deepEqual(fits, [[detail.images[0], 'contain-soft'], [detail.images[0], 'contain-soft']]);
   assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://whole-chat.jpg');
   assert.equal(page.onShareTimeline().imageUrl, 'wxfile://whole-timeline.jpg');
 });

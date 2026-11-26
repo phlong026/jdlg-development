@@ -122,7 +122,7 @@ test('an inspiration detail uses its whole image with separate friend and Moment
   assert.equal((await share.promise).imageUrl, 'chat-fitted');
   assert.equal(page.onShareTimeline().imageUrl, 'square-fitted');
   assert.equal(share.path, '/pages/inspirationdetail/inspirationdetail?id=23');
-  assert.ok(calls.every(([url, fit]) => url === photo && fit === 'contain'));
+  assert.ok(calls.every(([url, fit]) => url === photo && fit === 'contain-soft'));
 });
 
 test('inspiration share uses the public cover even when no local share image can be created', async () => {

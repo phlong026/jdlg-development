@@ -9,6 +9,9 @@ exports.prepareShareTitleImage = prepareShareTitleImage;
 const asset_1 = require("./asset");
 const SHARE_CARD_WIDTH = 1000;
 const SHARE_CARD_HEIGHT = 800;
+const SHARE_BACKGROUND_SAMPLE_WIDTH = 12;
+const SHARE_BACKGROUND_COLOR = '#b8afa2';
+const SHARE_BACKGROUND_OPACITY = 0.65;
 const shareImagePromiseCache = {};
 const shareImageResultCache = {};
 function buildShareImageCacheKey(sourceUrl) {
@@ -122,6 +125,29 @@ function computeCoverRect(srcWidth, srcHeight, dstWidth, dstHeight) {
         height,
     };
 }
+function drawSoftBackground(ctx, image, sourceWidth, sourceHeight, height) {
+    const width = SHARE_BACKGROUND_SAMPLE_WIDTH;
+    const sampleHeight = Math.round(width * height / SHARE_CARD_WIDTH);
+    try {
+        const sampleCanvas = wx.createOffscreenCanvas({ type: '2d', width, height: sampleHeight });
+        const sample = sampleCanvas.getContext('2d');
+        if (!sample)
+            return;
+        // Upscaling a tiny sample softens the colors without relying on Canvas filters.
+        const rect = computeCoverRect(sourceWidth, sourceHeight, width, sampleHeight);
+        sample.drawImage(image, rect.x, rect.y, rect.width, rect.height);
+        ctx.imageSmoothingEnabled = true;
+        ctx.globalAlpha = SHARE_BACKGROUND_OPACITY;
+        ctx.drawImage(sampleCanvas, 0, 0, SHARE_CARD_WIDTH, height);
+    }
+    catch (error) {
+        // Keep the complete foreground over the neutral base on restricted runtimes.
+        console.warn('[share-image] 分享图背景生成失败', error instanceof Error ? error.name : typeof error);
+    }
+    finally {
+        ctx.globalAlpha = 1;
+    }
+}
 async function createShareCardImage(sourceUrl, height, fit) {
     if (typeof wx.createOffscreenCanvas === 'undefined') {
         return '';
@@ -144,12 +170,14 @@ async function createShareCardImage(sourceUrl, height, fit) {
     const image = await loadCanvasImage(canvas, sourcePath);
     const sourceWidth = Number(imageInfo.width || image.width || 0);
     const sourceHeight = Number(imageInfo.height || image.height || 0);
-    // JPEG has no alpha channel; transparent source pixels must not turn black.
-    ctx.fillStyle = '#ffffff';
+    // JPEG has no alpha channel; supply an opaque base for transparent images.
+    ctx.fillStyle = fit === 'contain-soft' ? SHARE_BACKGROUND_COLOR : '#ffffff';
     ctx.fillRect(0, 0, SHARE_CARD_WIDTH, height);
-    if (fit === 'contain') {
-        // Keep the whole source visible inside the fixed-ratio share card.
+    if (fit !== 'cover') {
         const size = computeContainSize(sourceWidth, sourceHeight, SHARE_CARD_WIDTH, height);
+        if (fit === 'contain-soft' && (size.width !== SHARE_CARD_WIDTH || size.height !== height)) {
+            drawSoftBackground(ctx, image, sourceWidth, sourceHeight, height);
+        }
         ctx.drawImage(image, Math.round((SHARE_CARD_WIDTH - size.width) / 2), Math.round((height - size.height) / 2), size.width, size.height);
     }
     else {
@@ -205,7 +233,7 @@ async function prepareContentShareImage(sources, timeline = false) {
     const height = timeline ? SHARE_CARD_WIDTH : SHARE_CARD_HEIGHT;
     const candidates = [...new Set(sources.map(normalizeShareSourceUrl).filter(Boolean))];
     for (const source of candidates) {
-        const image = await prepareImage(source, height, 'contain');
+        const image = await prepareImage(source, height, 'contain-soft');
         if (image)
             return image;
     }

@@ -1593,7 +1593,7 @@ Page({
   async preparePublicShareImage(sourceUrl: string, timeline = false): Promise<string> {
     const prepare = timeline ? prepareTimelineShareImage : prepareShareCardImage;
     try {
-      return await prepare(sourceUrl, 'contain');
+      return await prepare(sourceUrl, 'contain-soft');
     } catch (error) {
       console.warn('[template] 分享封面生成失败', error instanceof Error ? error.name : typeof error);
       return '';

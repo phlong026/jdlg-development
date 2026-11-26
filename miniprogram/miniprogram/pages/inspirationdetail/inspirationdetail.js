@@ -221,7 +221,7 @@ Page({
                 clearTimeout(timeout);
                 resolve(imageUrl ? { ...share, imageUrl } : share);
             };
-            void (0, shareImage_1.prepareShareCardImage)(sourceUrl, 'contain').then(finish, () => finish(''));
+            void (0, shareImage_1.prepareShareCardImage)(sourceUrl, 'contain-soft').then(finish, () => finish(''));
         });
         return { ...share, promise };
     },
@@ -240,11 +240,11 @@ Page({
             return;
         try {
             await Promise.all([
-                (0, shareImage_1.prepareShareCardImage)(shareSourceUrl, 'contain').then(imageUrl => {
+                (0, shareImage_1.prepareShareCardImage)(shareSourceUrl, 'contain-soft').then(imageUrl => {
                     if (imageUrl && this.data.shareImageSourceUrl === shareSourceUrl)
                         this.setData({ shareImageUrl: imageUrl });
                 }),
-                (0, shareImage_1.prepareTimelineShareImage)(shareSourceUrl, 'contain').then(imageUrl => {
+                (0, shareImage_1.prepareTimelineShareImage)(shareSourceUrl, 'contain-soft').then(imageUrl => {
                     if (imageUrl && this.data.shareImageSourceUrl === shareSourceUrl)
                         this.setData({ timelineShareImageUrl: imageUrl });
                 }),

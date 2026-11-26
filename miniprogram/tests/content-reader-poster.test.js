@@ -206,7 +206,7 @@ test('public note sharing preloads two images scoped to the exact published vers
   const work = page.prepareNoteShareImages(page.data.content, [], 1);
   const share = page.onShareAppMessage();
   assert.equal(share.imageUrl, page.data.content.cover.url);
-  assert.deepEqual(downloads.map(job => job.url), ['chat-full', 'timeline-full'].map(format =>
+  assert.deepEqual(downloads.map(job => job.url), ['chat-soft', 'timeline-soft'].map(format =>
     'https://example.test/api/v1/miniprogram/tracking/contents/content-one/versions/3/share-cover?format=' + format));
   assert.ok(downloads.every(job => !job.header), 'a reusable public derivative sends no login headers');
   downloads[0].success({ statusCode: 200, tempFilePath: 'wxfile://share-chat.jpg' });
@@ -286,21 +286,26 @@ test('an imageless note prepares title covers immediately without calling the im
   assert.equal(page.timelineShareValue().imageUrl, 'wxfile://title-timeline.jpg');
 });
 
-test('note keeps the whole portrait and panorama on their share canvases', async () => {
+test('note keeps the whole portrait and panorama over a soft full-card background', async () => {
   const calls = [], sizes = [];
-  const context = {
-    fillRect() {},
-    drawImage(_image, ...args) { calls.push(args); },
-  };
+  let rejectSample = false;
   const wx = {
     env: { USER_DATA_PATH: '/tmp' },
     getImageInfo({ src, success }) {
-      const [width, height] = src.includes('portrait') ? [600, 1200] : [1600, 400];
+      const [width, height] = src.includes('portrait') ? [900, 1600] : [1600, 900];
       success({ path: src, width, height });
     },
     createOffscreenCanvas({ width, height }) {
       sizes.push([width, height]);
+      const context = {
+        fillRect() { calls.push([width, 'fill', this.fillStyle]); },
+        drawImage(image, ...args) {
+          if (rejectSample && width === 1000 && image.width === 12) throw new Error('cross-canvas draw unsupported');
+          calls.push([width, image.width || 'image', this.globalAlpha || 1, ...args]);
+        },
+      };
       return {
+        width,
         getContext() { return context; },
         createImage() { return { set src(_value) { this.onload(); } }; },
         toDataURL() { return 'data:image/jpeg;base64,AA=='; },
@@ -312,12 +317,21 @@ test('note keeps the whole portrait and panorama on their share canvases', async
   const file = path.join(root, '../../utils/shareImage.js');
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
-    wx, exports: module.exports, require() { return { normalizeCosUrl: src => src }; },
+    wx, exports: module.exports, console: { warn() {} }, require() { return { normalizeCosUrl: src => src }; },
   });
   await module.exports.prepareContentShareImage(['wxfile://portrait.jpg']);
   await module.exports.prepareContentShareImage(['wxfile://panorama.jpg'], true);
-  assert.deepEqual(sizes, [[1000, 800], [1000, 1000]]);
-  assert.deepEqual(calls, [[300, 0, 400, 800], [0, 375, 1000, 250]]);
+  assert.deepEqual(sizes, [[1000, 800], [12, 10], [1000, 1000], [12, 12]]);
+  assert.deepEqual(calls.filter(call => call[0] === 1000), [
+    [1000, 'fill', '#b8afa2'], [1000, 12, 0.65, 0, 0, 1000, 800], [1000, 'image', 1, 275, 0, 450, 800],
+    [1000, 'fill', '#b8afa2'], [1000, 12, 0.65, 0, 0, 1000, 1000], [1000, 'image', 1, 0, 219, 1000, 563],
+  ]);
+
+  rejectSample = true;
+  assert.ok(await module.exports.prepareContentShareImage(['wxfile://another-portrait.jpg']));
+  assert.deepEqual(calls.filter(call => call[0] === 1000).slice(-2), [
+    [1000, 'fill', '#b8afa2'], [1000, 'image', 1, 275, 0, 450, 800],
+  ]);
 });
 
 test('failed rendering never returns an unprepared image and the title painter preserves each title', async () => {
