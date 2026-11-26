@@ -87,6 +87,7 @@ const NOTE_ROW_PREVIEW_LIMIT = 6;
 const NOTE_ROW_PREVIEW_WORKERS = 2;
 const PROJECT_LIST_PREVIEW_LIMIT = 6;
 const PROJECT_LIST_PREVIEW_WORKERS = 2;
+const PROJECT_LIST_OBSERVER_FALLBACK_MS = 350;
 const PROJECT_PAGE_SIZE = 30;
 const projectListFields = ['projects', 'projectKeyword', 'projectVisibleCount', 'projectCursor', 'projectTotal', 'projectListError', 'projectStatus', 'projectStatusIndex', 'owners', 'ownerChoices', 'ownerID', 'ownerIndex'];
 const projectListState = data => {
@@ -740,6 +741,8 @@ Page({
   },
 
   stopProjectListObservation(invalidate = true) {
+    clearTimeout(this._projectListCoverTimer);
+    this._projectListCoverTimer = null;
     if (this._projectListObserver) this._projectListObserver.disconnect();
     this._projectListObserver = null;
     if (invalidate) {
@@ -763,11 +766,32 @@ Page({
     this._projectPreviewVisible = new Set();
     const observer = create({ observeAll: true, thresholds: [0] });
     this._projectListObserver = observer;
+    // If native observation never reports a visible card, use the bounded first screen.
+    this._projectListCoverTimer = setTimeout(() => {
+      this._projectListCoverTimer = null;
+      if (this._projectListObserver !== observer || !this.current(epoch)
+        || generation !== this._projectListGeneration || this.data.pageView !== 'list') return;
+      this._projectPreviewVisible = null;
+      this._projectListPreviewPromise = this.hydrateProjectListPreviews(epoch, generation);
+    }, PROJECT_LIST_OBSERVER_FALLBACK_MS);
     observer.relativeToViewport({ top: 100, bottom: 200 }).observe('.project-row', result => {
       if (this._projectListObserver !== observer || !this.current(epoch) || generation !== this._projectListGeneration || this.data.pageView !== 'list') return;
       const id = String(result.dataset && result.dataset.id || '');
-      if (!id) return;
-      if (result.intersectionRatio > 0) this._projectPreviewVisible.add(id); else this._projectPreviewVisible.delete(id);
+      if (!id) {
+        if (result.intersectionRatio > 0 && typeof wx.createSelectorQuery === 'function') {
+          this.stopProjectListObservation(false);
+          this.measureProjectListPreviews();
+        }
+        return;
+      }
+      if (!this._projectPreviewVisible) this._projectPreviewVisible = new Set();
+      if (result.intersectionRatio > 0) {
+        clearTimeout(this._projectListCoverTimer);
+        this._projectListCoverTimer = null;
+        this._projectPreviewVisible.add(id);
+      } else {
+        this._projectPreviewVisible.delete(id);
+      }
       this._projectListPreviewPromise = this.hydrateProjectListPreviews(epoch, generation);
     });
   },

@@ -4479,6 +4479,39 @@ test('first onShow hydrates six project covers once with at most two actual down
   assert.equal(page.data.projects.every(item => item.preview_path && !item.preview_loading), true);
 });
 
+test('project covers load when the native observer skips a callback or omits its dataset', async () => {
+  const downloads = [];
+  let report, disconnected = 0;
+  const observer = {
+    relativeToViewport() { return this; },
+    observe(_selector, callback) { report = callback; },
+    disconnect() { disconnected++; },
+  };
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: async (_projectID, id) => { downloads.push(id); return '/tmp/' + id + '.jpg'; },
+  }, { createIntersectionObserver: () => observer, createSelectorQuery: () => ({
+    selectAll() { return this; },
+    fields(_options, callback) {
+      callback([{ dataset: { id: 'project-7' }, top: 0, bottom: 100 }]);
+      return this;
+    },
+    exec() {},
+  }) });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._projectListGeneration = 1;
+  page.setData({ pageView: 'list', projects: Array.from({ length: 8 }, (_, i) => ({
+    project_id: 'project-' + i, preview_media_id: 'cover-' + i,
+  })) });
+  page.observeProjectListPreviews();
+  await new Promise(resolve => setTimeout(resolve, 400));
+  await page._projectListPreviewPromise;
+  assert.deepEqual(downloads, Array.from({ length: 6 }, (_, i) => 'cover-' + i));
+  report({ intersectionRatio: 1 });
+  await page._projectListPreviewPromise;
+  assert.equal(disconnected, 1);
+  assert.equal(downloads.at(-1), 'cover-7');
+  assert.equal(downloads.includes('cover-6'), false);
+});
+
 test('project list load maps the optional backend preview DTO and starts protected hydration', async () => {
   const downloads = [];
   const page = pageHarness('projectnotes', {

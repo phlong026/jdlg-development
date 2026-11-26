@@ -641,6 +641,81 @@ test('document collection entry preselects a private item in an owned collection
   assert.deepEqual(navigations, ['/pages/documentpreview/documentpreview?id=document-0001']);
 });
 
+test('private selected documents hydrate page one without exposing it in publication preview', async () => {
+  const document = { content_id: 'document-private', type: 'document', owner_id: 'owner-a', status: 'draft', title: '私有 PDF' };
+  const work = { content_id: 'work-public', content_version: 2, title: '公开作品' };
+  const collection = { collection_id: 'collection-private-doc', owner_id: 'owner-a', title: '现有合集', revision: 1, items: [work] };
+  const pending = [];
+  const { page } = pageRuntime({
+    workbenchContext: async () => ({ owners: ['owner-a'], owner_choices: [{ owner_id: 'owner-a' }] }),
+    getContent: async () => document,
+    listCollections: async () => ({ items: [collection] }),
+    getCollection: async () => collection,
+    listCandidates: async () => ({ items: [] }),
+    downloadDocumentPreviewPage: (id, number) => new Promise(resolve => pending.push({ id, number, resolve })),
+    saveCollection: async input => ({
+      ...collection, revision: 2, items: input.items.map(item => item.content_version ? work : { ...document, available: true }),
+    }),
+    previewCollection: async () => ({ preview_token: 'public-preview', collection: { ...collection, items: [work] } }),
+    mediaURL: () => '',
+  });
+  page.onLoad({ add_document_id: document.content_id });
+  page.onShow(); await tick();
+  await page.openEditor({ currentTarget: { dataset: { id: collection.collection_id } } });
+  page.topItem({ currentTarget: { dataset: { index: 1 } } });
+  assert.deepEqual(pending.map(({ id, number }) => [id, number]), [['document-private', 1]]);
+  pending[0].resolve('wxfile://private-page-one');
+  await tick();
+  assert.equal(page.data.selectedItems[0].cover_url, 'wxfile://private-page-one');
+  await page.saveDraft();
+  assert.equal(page.data.selectedItems[0].cover_url, 'wxfile://private-page-one');
+  await page.previewCurrent();
+  assert.equal(page.data.preview.collection.items.length, 1);
+  assert.equal(page.data.preview.collection.items[0].content_id, 'work-public');
+  assert.doesNotMatch(JSON.stringify(page.data.preview), /private-page-one/);
+  assert.equal(pending.length, 1);
+});
+
+test('new collection downloads the selected document cover and discards it on account change', async () => {
+  const document = { content_id: 'document-first', type: 'document', owner_id: 'owner-a', status: 'draft', title: '私有 PDF' };
+  const pending = [];
+  const { page, storage } = pageRuntime({
+    workbenchContext: async () => ({ owners: ['owner-a'], owner_choices: [{ owner_id: 'owner-a' }] }),
+    getContent: async () => document,
+    listCollections: async () => ({ items: [] }),
+    listCandidates: async () => ({ items: [] }),
+    downloadDocumentPreviewPage: (id, number) => new Promise(resolve => pending.push({ id, number, resolve })),
+    mediaURL: () => '',
+    mutationKey: () => 'create-key',
+  });
+  page.onLoad({ add_document_id: document.content_id });
+  page.onShow(); await tick();
+  await page.startCreate();
+  assert.deepEqual(pending.map(({ id, number }) => [id, number]), [['document-first', 1]]);
+  storage.token = '';
+  page.onShow();
+  pending[0].resolve('wxfile://previous-account-private-page');
+  await tick();
+  assert.equal(page.data.loginRequired, true);
+  assert.equal(page.data.selectedItems.length, 0);
+  assert.doesNotMatch(JSON.stringify(page.data), /previous-account-private-page/);
+});
+
+test('when a collection cover finishes after saving, the list gets the resolved file', async () => {
+  const cover = { media_id: 'cover-work', url: '/stored-cover' };
+  const work = { content_id: 'work-one', content_version: 1, cover, available: true };
+  const pending = [];
+  const { page } = activeEditor({
+    saveCollection: async () => ({ collection_id: 'collection-late-cover', revision: 8, cover, items: [work] }),
+  }, [work], url => new Promise(resolve => pending.push({ url, resolve })));
+  await page.saveDraft();
+  assert.equal(page.data.collections[0].cover_url, '');
+  page.closeEditor();
+  pending.forEach(item => item.resolve('wxfile://tmp/stored-cover'));
+  await tick();
+  assert.equal(page.data.collections[0].cover_url, 'wxfile://tmp/stored-cover');
+});
+
 function sourceUnavailable(items) {
   return Object.assign(new Error('请移除失效作品后重试'), {
     statusCode: 404,
@@ -648,8 +723,8 @@ function sourceUnavailable(items) {
   });
 }
 
-function activeEditor(api = {}, items = [{ content_id: 'source-a', content_version: 1, title: '案例甲' }]) {
-  const runtime = pageRuntime({ mediaURL: value => value, ...api });
+function activeEditor(api = {}, items = [{ content_id: 'source-a', content_version: 1, title: '案例甲' }], resolveProtectedMediaURL) {
+  const runtime = pageRuntime({ mediaURL: value => value, ...api }, undefined, resolveProtectedMediaURL);
   Object.assign(runtime.page, { visible: true, epoch: 1, account: runtime.storage.token });
   runtime.page.setData({
     editing: true, title: '精选案例', description: '原简介', selectedItems: items, candidates: items,

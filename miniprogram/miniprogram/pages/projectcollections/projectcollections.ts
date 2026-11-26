@@ -1,7 +1,7 @@
 // @ts-nocheck
 'use strict';
 const api = require('../../utils/project-collections-api');
-const { getContent } = require('../../utils/phase3-api');
+const { getContent, downloadDocumentPreviewPage } = require('../../utils/phase3-api');
 const { resolveProtectedMediaURL } = require('../../utils/protected-media');
 
 const initial = () => ({
@@ -12,6 +12,11 @@ const initial = () => ({
   maxItems: api.MAX_ITEMS || 500,
 });
 const sourceKey = item => String(item.content_id) + ':' + String(item.content_version);
+function selectionCoverKey(item) {
+  if (item.type === 'document') return item.available === true && item.content_id ? sourceKey(item) + ':document-preview' : '';
+  if (item.available === false || !item.cover?.url) return '';
+  return sourceKey(item) + ':' + item.cover.media_id + ':' + item.cover.url;
+}
 const collectionSummary = item => { const summary = Object.assign({}, item, { item_count: (item.items || []).length }); delete summary.items; return summary; };
 const formatLabel = item => ({ gallery: '图集笔记', video: '视频笔记', article: '文章', note: '项目笔记', document: '文件' }[item.presentation || item.type] || '内容');
 
@@ -57,11 +62,12 @@ Page({
     await Promise.all(Array.from({ length: Math.min(4, decorated.length) }, worker));
     return decorated;
   },
-  deferredItems(items) {
+  deferredItems(items, includePrivateDocuments = false) {
     return (items || []).map(item => {
       const decorated = this.decorate(item);
-      const existing = this.data.selectedItems.find(ref => sourceKey(ref) === sourceKey(decorated) && ref.cover_url && ref.cover && item.cover && ref.cover.media_id === item.cover.media_id);
-      decorated.cover_url = decorated.available !== false && existing ? existing.cover_url : '';
+      const key = decorated.type !== 'document' || includePrivateDocuments ? selectionCoverKey(decorated) : '';
+      const existing = key && this.data.selectedItems.find(ref => ref.cover_url && selectionCoverKey(ref) === key);
+      decorated.cover_url = existing ? existing.cover_url : '';
       return decorated;
     });
   },
@@ -71,7 +77,7 @@ Page({
     const worker = async () => {
       while (current() && next < items.length) {
         const item = items[next++];
-        if (item.cover_url || item.available === false || !item.cover || !item.cover.url) continue;
+        if (item.type === 'document' || item.cover_url || item.available === false || !item.cover || !item.cover.url) continue;
         let url = '';
         try { url = await resolveProtectedMediaURL(api.mediaURL(item.cover.url)); } catch (_) {}
         if (!current()) return;
@@ -90,16 +96,22 @@ Page({
     if (!current()) return;
     let queue = this._selectedCovers;
     if (!queue || queue.epoch !== epoch || queue.editor !== editor) queue = this._selectedCovers = { epoch, editor, active: 0, seen: new Set() };
-    const coverKey = item => sourceKey(item) + ':' + item.cover.media_id + ':' + item.cover.url;
     const pump = () => {
       while (current() && queue.active < 4) {
-        const item = this.data.selectedItems.find(ref => ref.available !== false && !ref.cover_url && ref.cover && ref.cover.url && !queue.seen.has(coverKey(ref)));
+        const item = this.data.selectedItems.find(ref => {
+          const key = selectionCoverKey(ref);
+          return key && !ref.cover_url && !queue.seen.has(key);
+        });
         if (!item) return;
-        const key = coverKey(item);
+        const key = selectionCoverKey(item);
         queue.seen.add(key); queue.active += 1;
-        Promise.resolve().then(() => resolveProtectedMediaURL(api.mediaURL(item.cover.url))).catch(() => '').then(url => {
-          if (!current()) return;
-          const index = this.data.selectedItems.findIndex(ref => ref.available !== false && ref.cover && coverKey(ref) === key);
+        Promise.resolve().then(() => {
+          if (!current()) return '';
+          if (item.type === 'document') return downloadDocumentPreviewPage(item.content_id, 1);
+          return resolveProtectedMediaURL(api.mediaURL(item.cover.url));
+        }).catch(() => '').then(url => {
+          if (!current() || !url) return;
+          const index = this.data.selectedItems.findIndex(ref => selectionCoverKey(ref) === key);
           if (index >= 0) this.setData({ ['selectedItems[' + index + '].cover_url']: url });
         }).finally(() => { queue.active -= 1; pump(); });
       }
@@ -179,6 +191,7 @@ Page({
     const ownerIndex = pending ? this.data.ownerChoices.findIndex(item => item.owner_id === pending.owner_id) : 0;
     if (ownerIndex < 0) { this.setData({ error: '该文档的内容归属已不可用' }); return; }
     this.setData({ editing: true, current: null, title: '', description: '', selectedItems: pending ? [pending] : [], unavailableCount: 0, preview: null, error: '', notice: '', ownerIndex, coverItemIndex: null, dirty: true });
+    this.hydrateSelection();
     await this.loadCandidates(false);
   },
   openEditor(event) { return this.openEditorByID(String(event.currentTarget.dataset.id || ''), this.epoch); },
@@ -193,7 +206,7 @@ Page({
       const ownerIndex = Math.max(0, this.data.ownerChoices.findIndex(item => item.owner_id === collection.owner_id));
       this.createKey = '';
       this.publishKey = '';
-      const selectedItems = this.deferredItems(collection.items);
+      const selectedItems = this.deferredItems(collection.items, true);
       if (!current()) return;
       const pending = this.data.pendingDocument;
       if (pending && (pending.owner_id !== collection.owner_id || collection.status === 'revoked')) {
@@ -368,26 +381,35 @@ Page({
     if (!input.title) { this.setData({ error: '请填写合集名称' }); return null; }
     if (!input.owner_id) { this.setData({ error: '请选择内容归属' }); return null; }
     if (input.items.length > this.data.maxItems) { this.setData({ error: '每个合集最多 ' + this.data.maxItems + ' 个作品，请移除部分作品' }); return null; }
-    const current = this.editorRequest(), id = this.data.current && this.data.current.collection_id;
+    const epoch = this.epoch, current = this.editorRequest(), id = this.data.current && this.data.current.collection_id;
     this.setData({ busy: true, error: '', notice: '' });
     try {
       const saved = await api.saveCollection(input, id || '');
       if (!current()) return null;
       let changedDuringSave = JSON.stringify(this.draftInput()) !== JSON.stringify(input);
-      const selectedItems = changedDuringSave ? [] : this.deferredItems(saved.items);
+      const selectedItems = changedDuringSave ? [] : this.deferredItems(saved.items, true);
       if (!current()) return null;
       changedDuringSave = changedDuringSave || JSON.stringify(this.draftInput()) !== JSON.stringify(input);
       this.createKey = '';
       const pending = this.data.pendingDocument;
       const added = pending && input.items.some(item => sourceKey(item) === sourceKey(pending));
       const row = this.decorate(collectionSummary(saved));
-      const savedCover = selectedItems.find(item => saved.cover && item.cover && item.cover.media_id === saved.cover.media_id);
-      if (savedCover) row.cover_url = savedCover.cover_url;
+      const savedCover = selectedItems.find(item => saved.cover?.media_id && item.cover?.media_id === saved.cover.media_id
+        && item.cover.url === saved.cover.url && item.available !== false && item.cover_url);
+      row.cover_url = savedCover ? savedCover.cover_url : '';
       const collections = [row].concat(this.data.collections.filter(item => item.collection_id !== saved.collection_id));
       this.setData(Object.assign({
         current: saved, collections, busy: false, preview: null,
         notice: added ? '文档已加入合集' : '已保存草稿', dirty: changedDuringSave, pendingDocument: added ? null : pending,
       }, changedDuringSave ? {} : { title: saved.title, description: saved.description || '', selectedItems, unavailableCount: selectedItems.filter(item => item.available === false).length }));
+      if (row.cover?.url && !row.cover_url) {
+        this.resolveCovers([row]).then(([resolved]) => {
+          if (!this.currentRequest(epoch) || !resolved.cover_url) return;
+          const index = this.data.collections.findIndex(item => item.collection_id === row.collection_id
+            && item.revision === row.revision && item.cover?.url === row.cover.url && !item.cover_url);
+          if (index >= 0) this.setData({ ['collections[' + index + '].cover_url']: resolved.cover_url });
+        });
+      }
       if (!changedDuringSave) this.hydrateItems('selectedItems', selectedItems, current);
       return saved;
     } catch (error) { if (current()) this.mutationError(error, input.items, '保存失败'); return null; }
