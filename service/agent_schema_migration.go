@@ -13,6 +13,8 @@ import (
 const (
 	agentSchemaUpFile   = "agent_assistant_v1_up.sql"
 	agentSchemaDownFile = "agent_assistant_v1_down.sql"
+	agentDrawUpFile     = "agent_draw_v1_up.sql"
+	agentDrawDownFile   = "agent_draw_v1_down.sql"
 )
 
 func agentSchemaLockName(database string) string {
@@ -20,7 +22,7 @@ func agentSchemaLockName(database string) string {
 	return fmt.Sprintf("jdlg:agent-schema:%x", digest[:16])
 }
 
-// runAgentSchemaMigration is deliberately limited to the two manual, idempotent
+// runAgentSchemaMigration is deliberately limited to the paired manual, idempotent
 // Agent schema scripts. CREATE/DROP TABLE cannot be rolled back in MySQL, so a
 // failed attempt must remain retryable. Existing data migrations keep their
 // transaction semantics in runEmbeddedDataMigration.
@@ -30,6 +32,10 @@ func runAgentSchemaMigration(ctx context.Context, db *sql.DB, name string, state
 	case agentSchemaUpFile:
 	case agentSchemaDownFile:
 		opposite = agentSchemaUpFile
+	case agentDrawUpFile:
+		opposite = agentDrawDownFile
+	case agentDrawDownFile:
+		opposite = agentDrawUpFile
 	default:
 		return false, fmt.Errorf("unsupported Agent schema migration: %s", name)
 	}

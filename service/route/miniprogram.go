@@ -596,6 +596,9 @@ func resolveAITaskType(scene string) string {
 }
 
 func buildFilteredAITaskResult(task *model.AITask) gin.H {
+	if agentDrawTask(task) {
+		return agentDrawPublicResult(task, agentDrawStorage())
+	}
 	resultStr := task.GetResultPayload()
 	if strings.TrimSpace(resultStr) == "" {
 		return nil
@@ -654,6 +657,9 @@ func stringSliceValueFromMap(data map[string]interface{}, key string) []string {
 }
 
 func buildAITaskResponseData(task *model.AITask, aiToolModel *model.AIToolModel) gin.H {
+	if agentDrawTask(task) {
+		return agentDrawPublicTask(task)
+	}
 	userPrompt := parseUserPromptFromPayload(task.RequestPayload)
 	originalImageURLs := parseOriginalImagesFromPayload(task.RequestPayload)
 	referenceImageURLs := parseReferenceImagesFromPayload(task.RequestPayload)
@@ -3467,6 +3473,10 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "只能删除自己的任务"})
 			return
 		}
+		if agentDrawTask(task) {
+			c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "助手子任务需保留执行及结算记录"})
+			return
+		}
 		if err := taskModel.DeleteByTaskNo(taskNo); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "删除失败: " + err.Error()})
 			return
@@ -3646,6 +3656,10 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "请先完成手机号授权验证后再下载保存"})
 			return
 		}
+		if agentDrawTask(task) {
+			serveAgentDrawOriginal(c, task, req.ImageIndex, false, agentDrawStorage())
+			return
+		}
 		resultStr := task.GetResultPayload()
 		if resultStr == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "无结果数据"})
@@ -3717,6 +3731,10 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 		}
 		if profile == nil || !profile.EnterpriseWechatVerified || !hasValidEnterpriseWechatContact(profile.EnterpriseWechatContact) {
 			c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "请先完成手机号授权验证后再下载保存"})
+			return
+		}
+		if agentDrawTask(task) {
+			serveAgentDrawOriginal(c, task, imageIndex, true, agentDrawStorage())
 			return
 		}
 		resultStr := task.GetResultPayload()

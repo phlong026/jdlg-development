@@ -1,10 +1,13 @@
 package component
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math/rand"
+	"net/url"
 	"service/safeerror"
 	"strings"
 	"sync"
@@ -47,6 +50,9 @@ type AITaskProcessor struct {
 	stopChan           chan struct{}
 	wg                 sync.WaitGroup
 	pollInterval       time.Duration
+	drawService        *AIDrawService
+	privateMu          sync.RWMutex
+	privateReferences  PrivateReferenceResolver
 }
 
 // NewAITaskProcessor 创建AI任务处理器。
@@ -63,7 +69,7 @@ func NewAITaskProcessor(
 	requestPool *RequestPool,
 	cfg *config.Config,
 ) *AITaskProcessor {
-	return &AITaskProcessor{
+	p := &AITaskProcessor{
 		taskModel:          taskModel,
 		apiConfigModel:     apiConfigModel,
 		userModel:          userModel,
@@ -76,6 +82,21 @@ func NewAITaskProcessor(
 		stopChan:           make(chan struct{}),
 		pollInterval:       2 * time.Second, // 每2秒轮询一次
 	}
+	if taskModel != nil && taskModel.DB != nil {
+		p.drawService = NewAIDrawService(model.NewAIDrawStore(taskModel.DB))
+	}
+	return p
+}
+
+// Configure the resolver before enabling Agent tools. A lock also makes route
+// startup safe when the shared legacy processor has already started polling.
+func (p *AITaskProcessor) SetPrivateReferenceResolver(resolver PrivateReferenceResolver) {
+	if p == nil {
+		return
+	}
+	p.privateMu.Lock()
+	p.privateReferences = resolver
+	p.privateMu.Unlock()
 }
 
 // Start 启动任务处理器
@@ -110,6 +131,9 @@ func (p *AITaskProcessor) Stop() {
 // pollLoop 轮询任务队列
 func (p *AITaskProcessor) pollLoop() {
 	defer p.wg.Done()
+	// Recover only once before this processor starts claiming new work. Repeating
+	// this while its in-memory queue is active would enqueue the same child again.
+	recovered := p.recoverUnsent()
 
 	ticker := time.NewTicker(p.pollInterval)
 	defer ticker.Stop()
@@ -119,9 +143,41 @@ func (p *AITaskProcessor) pollLoop() {
 		case <-p.stopChan:
 			return
 		case <-ticker.C:
+			if !recovered {
+				recovered = p.recoverUnsent()
+				if !recovered {
+					continue
+				}
+			}
 			p.processPendingTasks()
 		}
 	}
+}
+
+// Finish startup recovery before claiming new work. A bounded failed batch is
+// retried next tick; recovered rows are already pending and are not duplicated.
+func (p *AITaskProcessor) recoverUnsent() bool {
+	if p.drawService == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for ctx.Err() == nil {
+		select {
+		case <-p.stopChan:
+			return false
+		default:
+		}
+		n, err := p.drawService.store.RequeueUnsent(ctx, 100)
+		if err != nil {
+			log.Printf("[AITaskProcessor] queued recovery unavailable")
+			return false
+		}
+		if n < 100 {
+			return true
+		}
+	}
+	return false
 }
 
 // 供应商失败率告警：阈值与间隔来自 ai_ops_settings（后台可调，下个周期生效），
@@ -195,10 +251,10 @@ func (p *AITaskProcessor) checkSupplierHealth(settings *model.AIOpsSettings) {
 			Priority:  "high",
 			CreatedBy: "系统",
 			SourcePayload: map[string]interface{}{
-				"model":        stat.Model,
-				"window_total": stat.Total,
+				"model":         stat.Model,
+				"window_total":  stat.Total,
 				"window_failed": stat.Failed,
-				"failed_rate":  stat.FailedRate,
+				"failed_rate":   stat.FailedRate,
 			},
 		})
 		if createErr != nil {
@@ -238,9 +294,12 @@ func (p *AITaskProcessor) processPendingTasks() {
 
 		// 提交任务到请求池
 		if err := p.submitTask(task); err != nil {
-			log.Printf("[AITaskProcessor] 提交任务失败: TaskNo=%s, Error=%v", task.TaskNo, err)
-			// 回退状态为待处理
-			p.taskModel.UpdateStatusByTaskNo(task.TaskNo, "pending", "", "")
+			log.Printf("[AITaskProcessor] task preparation unavailable: task=%s", task.TaskNo)
+			if errors.Is(err, ErrRequestPoolNotAccepted) && p.drawService != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				_ = p.drawService.store.ReleaseUnsent(ctx, task.TaskNo)
+				cancel()
+			}
 		}
 	}
 }
@@ -250,24 +309,46 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 	if task != nil && task.Scene == "ai_cost_doc" {
 		return fmt.Errorf("ai_cost_doc 不由通用任务处理器执行")
 	}
+	if task == nil || p.drawService == nil {
+		return model.ErrAIDrawUnavailable
+	}
+	lookupCtx, lookupStop := context.WithTimeout(context.Background(), 5*time.Second)
+	bound, err := p.drawService.store.GetByTaskNo(lookupCtx, task.TaskNo)
+	lookupStop()
+	if err != nil || bound == nil {
+		return model.ErrAIDrawUnavailable
+	}
+	trustedAgent := bound.AgentRunID != nil && bound.ExecutionID != "" && bound.TaskNo == model.AgentDrawTaskNo(bound.ExecutionID) && bound.UserID == task.UserID
+	if (strings.HasPrefix(task.TaskNo, "agt_") || bound.AgentRunID != nil || bound.ExecutionID != "") && !trustedAgent {
+		return model.ErrAIDrawInvalid
+	}
+	if trustedAgent && bound.DispatchState != "queued" {
+		return nil
+	}
+	if bound.Status == "success" || bound.Status == "failed" || bound.Status == "cancelled" {
+		return nil
+	}
+	task = &bound.AITask
 
 	// 确定任务类型
 	taskType := "ai_draw"
-	if task.Scene == "ai_chat_single" || task.Scene == "ai_chat_multi" {
+	if task.Scene == "ai_chat_single" || task.Scene == "ai_chat_multi" || task.Scene == "building_code_chat" {
 		taskType = "ai_chat"
 	}
 	// 乡村别墅设计、全能设计、建筑换新和亲子设计也是绘画任务
 	if task.Scene == "rural_villa_design" || task.Scene == "allround_design" || task.Scene == "building_replacement" || task.Scene == "parent_child_design" {
 		taskType = "ai_draw"
 	}
-	log.Printf("[AITaskProcessor] 任务场景: %s -> 任务类型: %s", task.Scene, taskType)
+	if !trustedAgent {
+		log.Printf("[AITaskProcessor] 任务场景: %s -> 任务类型: %s", task.Scene, taskType)
+	}
 
 	// 解析请求载荷
 	var payload map[string]interface{}
 	if task.RequestPayload != "" {
 		if err := json.Unmarshal([]byte(task.RequestPayload), &payload); err != nil {
-			p.taskModel.UpdateStatusByTaskNo(task.TaskNo, "failed", "", safeerror.SanitizeAIGenerationError("解析请求参数失败: "+err.Error()))
-			return err
+			p.handleTaskResult(task, &AITaskResult{TaskNo: task.TaskNo, AgentOutcome: "failed", AgentErrorCode: "input_invalid", Error: "任务资料无效", PreDispatchFailure: true})
+			return nil
 		}
 	} else {
 		payload = make(map[string]interface{})
@@ -314,19 +395,27 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 
 	// AI 绘画任务：若无前缀/后缀则后端兜底拼接「请帮我生成图片，」及画面风格/清晰度/画布大小
 	// 乡村别墅设计、全能设计、建筑换新和亲子设计已经有完整的提示词，不需要再次处理
-	if taskType == "ai_draw" && task.Scene != "rural_villa_design" && task.Scene != "allround_design" && task.Scene != "building_replacement" && task.Scene != "parent_child_design" && task.Scene != "new_minnan_tool_text_to_image" && task.Scene != "new_minnan_tool_image_to_image" {
+	if !trustedAgent && taskType == "ai_draw" && task.Scene != "rural_villa_design" && task.Scene != "allround_design" && task.Scene != "building_replacement" && task.Scene != "parent_child_design" && task.Scene != "new_minnan_tool_text_to_image" && task.Scene != "new_minnan_tool_image_to_image" {
 		prompt = BuildAIDrawPrompt(payload)
 	}
 
-	log.Printf("[AITaskProcessor] 提示词: %s", prompt)
-	if len(imageURLs) > 0 {
+	if !trustedAgent {
+		log.Printf("[AITaskProcessor] 提示词: %s", prompt)
+	}
+	if !trustedAgent && len(imageURLs) > 0 {
 		log.Printf("[AITaskProcessor] 多图URL数量: %d", len(imageURLs))
-	} else {
+	} else if !trustedAgent {
 		log.Printf("[AITaskProcessor] 单图URL: %s", imageURL)
 	}
 
 	// 直接使用内置配置（有图片就传 true，无论是单图还是多图）
 	hasImage := imageURL != "" || len(imageURLs) > 0
+	if trustedAgent {
+		imageURL, imageURLs = "", nil
+		refs, _ := payload["agent_reference_attachment_ids"].([]interface{})
+		source, _ := payload["agent_source_artifact_id"].(string)
+		hasImage = len(refs) > 0 || source != ""
+	}
 	apiConfigData := p.getConfiguredAIConfig(taskType, hasImage)
 	if task.Scene == "new_minnan_tool_text_to_image" {
 		apiConfigData = p.getRunningHubTextToImageConfig()
@@ -336,10 +425,13 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 	if apiConfigData == nil {
 		errMsg := "不支持的任务类型: " + taskType
 		log.Printf("[AITaskProcessor] %s", errMsg)
-		p.taskModel.UpdateStatusByTaskNo(task.TaskNo, "failed", "", safeerror.SanitizeAIGenerationError(errMsg))
-		return fmt.Errorf("%s", errMsg)
+		p.handleTaskResult(task, &AITaskResult{TaskNo: task.TaskNo, AgentOutcome: "failed", AgentErrorCode: "provider_config_invalid", Error: "绘图配置暂不可用", PreDispatchFailure: true})
+		return nil
 	}
-	fallbackConfigs := p.getFallbackAIConfigs(taskType, hasImage, apiConfigData)
+	var fallbackConfigs []*AIAPIConfigData
+	if !trustedAgent {
+		fallbackConfigs = p.getFallbackAIConfigs(taskType, hasImage, apiConfigData)
+	}
 	requestedGenerateCount := getRequestedGenerateCountFromTask(task)
 	primaryModel := resolveConfiguredModel(apiConfigData)
 	log.Printf("[AITaskProcessor] 任务执行计划: requested_generate_count=%d, has_reference_images=%t, primary_model=%s, fallback_count=%d", requestedGenerateCount, hasImage, primaryModel, len(fallbackConfigs))
@@ -355,6 +447,16 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 		imageURL,
 		imageURLs,
 	)
+	taskCtx.agentDispatch = func(ctx context.Context) error {
+		_, err := p.drawService.store.BeginDispatch(ctx, task.TaskNo)
+		return err
+	}
+	if trustedAgent {
+		taskCtx.agentTask = bound
+		p.privateMu.RLock()
+		taskCtx.privateResolver = p.privateReferences
+		p.privateMu.RUnlock()
+	}
 
 	// 提交到请求池
 	return p.requestPool.SubmitAITask(taskCtx, func(result *AITaskResult) {
@@ -544,12 +646,12 @@ func (p *AITaskProcessor) getConfiguredAIConfig(taskType string, hasImage bool) 
 			apiConfigData = p.applyRuntimeAIDrawProviderDefaults(apiConfigData, taskType, hasImage)
 			apiConfigData = p.normalizeRuntimeAIConfigData(apiConfigData, taskType, hasImage)
 			if apiConfigData.APIEndpoint != "" && apiConfigData.Method != "" && apiConfigData.BodyTemplate != "" {
-				log.Printf("[AITaskProcessor] 使用数据库配置: %s -> %s", taskType, apiConfigData.APIEndpoint)
+				log.Printf("[AITaskProcessor] 使用数据库配置: %s", taskType)
 				return apiConfigData
 			}
 			log.Printf("[AITaskProcessor] 数据库中的 %s 配置不完整，回退到内置配置", taskType)
 		} else if err != nil {
-			log.Printf("[AITaskProcessor] 读取数据库配置失败，回退到内置配置: taskType=%s, err=%v", taskType, err)
+			log.Printf("[AITaskProcessor] 读取数据库配置失败，回退到内置配置: taskType=%s", taskType)
 		}
 	}
 	return p.getHardcodedAIConfig(taskType, hasImage)
@@ -745,7 +847,7 @@ func (p *AITaskProcessor) getHardcodedAIConfig(taskType string, hasImage bool) *
 
 	if taskType == "ai_draw" {
 		if hasImage {
-			log.Printf("[AITaskProcessor] 使用内置生图配置: model=%s, endpoint=%s, has_reference_images=true", p.laoZhangImageModel(), p.laoZhangImageGenerationEndpoint())
+			log.Printf("[AITaskProcessor] 使用内置生图配置: model=%s, has_reference_images=true", p.laoZhangImageModel())
 			return &AIAPIConfigData{
 				TaskType:       "ai_draw",
 				ProviderCode:   "gpt-image-2-vip",
@@ -761,7 +863,7 @@ func (p *AITaskProcessor) getHardcodedAIConfig(taskType string, hasImage bool) *
 			}
 		}
 
-		log.Printf("[AITaskProcessor] 使用内置生图配置: model=%s, endpoint=%s, has_reference_images=false", p.laoZhangImageModel(), p.laoZhangImageGenerationEndpoint())
+		log.Printf("[AITaskProcessor] 使用内置生图配置: model=%s, has_reference_images=false", p.laoZhangImageModel())
 		return &AIAPIConfigData{
 			TaskType:       "ai_draw",
 			ProviderCode:   "gpt-image-2-vip",
@@ -978,175 +1080,116 @@ func getGeneratedImageCountFromResult(result *AITaskResult) int64 {
 
 // handleTaskResult 处理任务结果
 func (p *AITaskProcessor) handleTaskResult(task *model.AITask, result *AITaskResult) {
-	log.Printf("========================================")
-	log.Printf("[AITaskProcessor] 📨 收到任务执行结果回调")
-	log.Printf("[AITaskProcessor] 任务编号: %s", task.TaskNo)
-	log.Printf("[AITaskProcessor] 执行结果: %v", result.Success)
-	log.Printf("[AITaskProcessor] 执行耗时: %v", result.Duration)
-
-	if result.Success {
-		log.Printf("[AITaskProcessor] ✅ 任务执行成功!")
-		requestedCount := getRequestedGenerateCountFromTask(task)
-		generatedCount := getGeneratedImageCountFromResult(result)
-		if requestedCount < 1 {
-			requestedCount = 1
+	if task == nil || result == nil || p.drawService == nil || result.AgentOutcome == "unchanged" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	bound, err := p.drawService.store.GetByTaskNo(ctx, task.TaskNo)
+	if err != nil || bound == nil {
+		log.Printf("[AITaskProcessor] settlement lookup unavailable: task=%s", task.TaskNo)
+		return
+	}
+	requested := bound.RequestedCount
+	if requested < 1 {
+		requested = 1
+	}
+	generated := getGeneratedImageCountFromResult(result)
+	status, code := "failed", "generation_failed"
+	payload := map[string]interface{}{"duration": result.Duration.Milliseconds(), "requested_count": requested}
+	safeMessage := safeerror.SanitizeAIGenerationError(result.Error)
+	if bound.AgentRunID != nil {
+		status = result.AgentOutcome
+		if status != "success" && status != "failed" && status != "uncertain" {
+			status = "uncertain"
 		}
-		if generatedCount < 0 {
-			generatedCount = 0
-		}
-		if generatedCount > requestedCount {
-			generatedCount = requestedCount
-		}
-		settledStones := task.StonesUsed
-		refundImageCount := int64(0)
-		refundedStones := int64(0)
-		if requestedCount > 0 && generatedCount < requestedCount && task.StonesUsed > 0 {
-			unitStones := task.StonesUsed / requestedCount
-			refundImageCount = requestedCount - generatedCount
-			refundedStones = unitStones * refundImageCount
-			if refundedStones > 0 {
-				settledStones = task.StonesUsed - refundedStones
-				log.Printf("[AITaskProcessor] 检测到部分出图成功: requested=%d, generated=%d, refund_images=%d, refund_stones=%d", requestedCount, generatedCount, refundImageCount, refundedStones)
-				if err := p.userModel.AddStones(task.UserID, refundedStones); err != nil {
-					log.Printf("[AITaskProcessor] ❌ 部分退款失败: %v", err)
-					settledStones = task.StonesUsed
-					refundImageCount = 0
-					refundedStones = 0
-				} else {
-					log.Printf("[AITaskProcessor] ✓ 已退回部分灵石: %d", refundedStones)
-					if p.stoneRecordModel != nil {
-						_ = p.stoneRecordModel.Create(task.UserID, "task", refundedStones, fmt.Sprintf("部分出图退回-%d张", refundImageCount), "")
-					}
+		code = result.AgentErrorCode
+		safeMessage = "绘图任务暂未完成，请稍后查看"
+		generated = 0
+		if result.AgentManifest != nil {
+			payload["agent_storage"] = result.AgentManifest
+			for _, item := range result.AgentManifest.Images {
+				if item.Preview != nil {
+					generated++
 				}
 			}
 		}
-
-		// 构建结果 JSON：url 为带水印（默认返回），url_raw 为原图（按规则下载）
-		resultPayload := map[string]interface{}{
-			"url":             result.ResultURL,
-			"url_raw":         result.ResultURLRaw,
-			"duration":        result.Duration.Milliseconds(),
-			"requested_count": requestedCount,
-			"generated_count": generatedCount,
-			"stones_used":     settledStones,
+		if agentDrawExternalID(result.ExternalTaskID) {
+			payload["external_task_id"] = result.ExternalTaskID
 		}
-		if strings.TrimSpace(result.ThumbnailURL) != "" {
-			resultPayload["thumbnail_url"] = strings.TrimSpace(result.ThumbnailURL)
-		}
-		if result.UsedModel != "" || result.APIEndpoint != "" || result.ProviderCode != "" || result.ProtocolType != "" || result.ExternalTaskID != "" || len(result.AttemptedModels) > 0 || len(result.AttemptedEndpoints) > 0 {
-			resultPayload["execution_meta"] = map[string]interface{}{
-				"used_model":          result.UsedModel,
-				"api_endpoint":        result.APIEndpoint,
-				"provider_code":       result.ProviderCode,
-				"provider_name":       result.ProviderName,
-				"protocol_type":       result.ProtocolType,
-				"external_task_id":    result.ExternalTaskID,
-				"external_status":     result.ExternalStatus,
-				"attempted_models":    result.AttemptedModels,
-				"attempted_endpoints": result.AttemptedEndpoints,
-			}
-		}
-		if len(result.ResultURLs) > 0 {
-			resultPayload["images"] = result.ResultURLs
-		}
-		if len(result.ResultURLsRaw) > 0 {
-			resultPayload["raw_images"] = result.ResultURLsRaw
-		}
-		if len(result.ThumbnailURLs) > 0 {
-			resultPayload["thumbnail_urls"] = result.ThumbnailURLs
-		}
-		if refundedStones > 0 {
-			resultPayload["refunded_stones"] = refundedStones
-			resultPayload["refunded_image_count"] = refundImageCount
-		}
-		resultJSON, _ := json.Marshal(resultPayload)
-
-		if err := p.taskModel.UpdateStatusAndMetaByTaskNo(task.TaskNo, "success", string(resultJSON), "", result.UsedModel, result.APIEndpoint); err != nil {
-			log.Printf("[AITaskProcessor] ❌ 更新任务成功状态失败: %v", err)
-		} else {
-			// 二期（2026-10）：任务级成本落库（分）。units：绘画=出图张数，对话=1 次。
-			// 写失败不影响任务结果，只损失成本统计精度。
-			units := int64(generatedCount)
-			if task.Scene == "ai_chat_single" || task.Scene == "ai_chat_multi" {
-				units = 1
-			}
-			providerCode := strings.TrimSpace(result.ProviderCode)
-			if providerCode == "" {
-				providerCode = strings.TrimSpace(result.UsedModel)
-			}
-			if err := p.taskModel.UpdateExecutionCostByTaskNo(task.TaskNo, providerCode, model.AIModelUnitCostFen(result.UsedModel, units)); err != nil {
-				log.Printf("[AITaskProcessor] ⚠ 任务成本落库失败（不影响任务结果）: TaskNo=%s, err=%v", task.TaskNo, err)
-			}
-			// 内容抽检（4a）：按设置比例把成功结果抽入审核队列（fail-soft）
-			p.maybeSampleContentForAudit(task, result, generatedCount)
-			if settledStones != task.StonesUsed {
-				if err := p.taskModel.UpdateStonesUsedByTaskNo(task.TaskNo, settledStones); err != nil {
-					log.Printf("[AITaskProcessor] ❌ 更新任务实际扣费失败: %v", err)
-				} else {
-					log.Printf("[AITaskProcessor] ✓ 任务实际扣费已更新为: %d", settledStones)
-				}
-			}
-			log.Printf("[AITaskProcessor] ✓ 任务状态已更新为 success")
-			log.Printf("[AITaskProcessor] ✓ 结果URL: %s", result.ResultURL)
+		if len(result.ExternalStatus) <= 32 && agentDrawExternalID(result.ExternalStatus) {
+			payload["external_status"] = result.ExternalStatus
 		}
 	} else {
-		log.Printf("[AITaskProcessor] ❌ 任务执行失败!")
-		log.Printf("[AITaskProcessor] 错误信息: %s", result.Error)
-		safeError := safeerror.SanitizeAIGenerationError(result.Error)
-		requestedCount := getRequestedGenerateCountFromTask(task)
-		refundedStones := task.StonesUsed
-
-		// 任务失败，回退灵石
-		if task.StonesUsed > 0 {
-			log.Printf("[AITaskProcessor] 正在回退灵石: UserID=%d, Stones=%d", task.UserID, task.StonesUsed)
-			if err := p.userModel.AddStones(task.UserID, task.StonesUsed); err != nil {
-				log.Printf("[AITaskProcessor] ❌ 回退灵石失败: %v", err)
-				refundedStones = 0
-			} else {
-				log.Printf("[AITaskProcessor] ✓ 灵石已回退: %d", task.StonesUsed)
-				if p.stoneRecordModel != nil {
-					_ = p.stoneRecordModel.Create(task.UserID, "task", task.StonesUsed, "任务失败退回", "")
-				}
+		if result.Success {
+			status, code = "success", ""
+		}
+		if task.Scene == "ai_chat_single" || task.Scene == "ai_chat_multi" || task.Scene == "building_code_chat" {
+			generated = 0
+			if result.Success {
+				generated = 1
 			}
 		}
-
-		failurePayload := map[string]interface{}{
-			"duration":             result.Duration.Milliseconds(),
-			"requested_count":      requestedCount,
-			"generated_count":      0,
-			"stones_used":          0,
-			"refunded_stones":      refundedStones,
-			"refunded_image_count": requestedCount,
+		if generated > requested {
+			generated = requested
 		}
-		if result.UsedModel != "" || result.APIEndpoint != "" || result.ProviderCode != "" || result.ProtocolType != "" || result.ExternalTaskID != "" || len(result.AttemptedModels) > 0 || len(result.AttemptedEndpoints) > 0 {
-			failurePayload["execution_meta"] = map[string]interface{}{
-				"used_model":          result.UsedModel,
-				"api_endpoint":        result.APIEndpoint,
-				"provider_code":       result.ProviderCode,
-				"provider_name":       result.ProviderName,
-				"protocol_type":       result.ProtocolType,
-				"external_task_id":    result.ExternalTaskID,
-				"external_status":     result.ExternalStatus,
-				"attempted_models":    result.AttemptedModels,
-				"attempted_endpoints": result.AttemptedEndpoints,
-			}
+		payload["url"], payload["url_raw"] = result.ResultURL, result.ResultURLRaw
+		if len(result.ResultURLs) > 0 {
+			payload["images"] = result.ResultURLs
 		}
-		failureJSON, _ := json.Marshal(failurePayload)
-
-		if err := p.taskModel.UpdateStatusAndMetaByTaskNo(task.TaskNo, "failed", string(failureJSON), safeError, result.UsedModel, result.APIEndpoint); err != nil {
-			log.Printf("[AITaskProcessor] ❌ 更新任务失败状态失败: %v", err)
-		} else {
-			if refundedStones > 0 {
-				if err := p.taskModel.UpdateStonesUsedByTaskNo(task.TaskNo, 0); err != nil {
-					log.Printf("[AITaskProcessor] ❌ 更新失败任务实际扣费失败: %v", err)
-				} else {
-					log.Printf("[AITaskProcessor] ✓ 失败任务实际扣费已更新为: 0")
-				}
-			}
-			log.Printf("[AITaskProcessor] ✓ 任务状态已更新为 failed")
+		if len(result.ResultURLsRaw) > 0 {
+			payload["raw_images"] = result.ResultURLsRaw
+		}
+		if result.ThumbnailURL != "" {
+			payload["thumbnail_url"] = result.ThumbnailURL
+		}
+		if len(result.ThumbnailURLs) > 0 {
+			payload["thumbnail_urls"] = result.ThumbnailURLs
+		}
+		payload["execution_meta"] = map[string]interface{}{
+			"used_model": result.UsedModel, "api_endpoint": safeDrawEndpoint(result.APIEndpoint),
+			"provider_code": result.ProviderCode, "provider_name": result.ProviderName, "protocol_type": result.ProtocolType,
+			"external_task_id": result.ExternalTaskID, "external_status": result.ExternalStatus,
+			"attempted_models": result.AttemptedModels,
 		}
 	}
-	log.Printf("========================================")
+	if status == "success" {
+		code, safeMessage = "", ""
+	}
+	payload["generated_count"] = generated
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	input := model.AIDrawSettlement{TaskNo: task.TaskNo, Status: status, GeneratedCount: generated, ResultPayload: encoded,
+		ErrorCode: code, ErrorMessage: safeMessage, UsedModel: result.UsedModel, APIEndpoint: safeDrawEndpoint(result.APIEndpoint),
+		ProviderCode: result.ProviderCode, APICost: model.AIModelUnitCostFen(result.UsedModel, generated), PreDispatchFailure: result.PreDispatchFailure}
+	// Retrying this immutable settlement is safe; a provider request is never
+	// retried here. The store atomically updates the task, wallet and ledger.
+	for attempt := 0; attempt < 3; attempt++ {
+		_, err = p.drawService.Settle(ctx, input)
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if err != nil {
+		log.Printf("[AITaskProcessor] settlement unavailable: task=%s", task.TaskNo)
+		return
+	}
+	if status == "success" && bound.AgentRunID == nil {
+		p.maybeSampleContentForAudit(task, result, generated)
+	}
+}
+
+func safeDrawEndpoint(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host + u.EscapedPath()
 }
 
 // ProcessSingleTask 立即处理单个任务（用于测试或手动触发）
@@ -1206,9 +1249,13 @@ func InitAITaskProcessor(
 	contentAuditModel *model.AIContentAuditModel,
 	requestPool *RequestPool,
 	cfg *config.Config,
+	resolvers ...PrivateReferenceResolver,
 ) *AITaskProcessor {
 	processorOnce.Do(func() {
 		globalAITaskProcessor = NewAITaskProcessor(taskModel, apiConfigModel, userModel, stoneRecordModel, supportTicketModel, opsSettingsModel, contentAuditModel, requestPool, cfg)
+		if len(resolvers) > 0 {
+			globalAITaskProcessor.SetPrivateReferenceResolver(resolvers[0])
+		}
 		globalAITaskProcessor.Start()
 	})
 	return globalAITaskProcessor

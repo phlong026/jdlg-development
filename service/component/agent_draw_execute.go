@@ -1,0 +1,518 @@
+package component
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"service/model"
+)
+
+// executeAgentDrawTask uses the existing queue, selected provider and template,
+// but deliberately does not enter legacy retries or diagnostic body logging.
+// A dispatch marker represents the entire bounded generation plan. It is never
+// replayed, including after a partially successful batch or local storage error.
+func (p *RequestPool) executeAgentDrawTask(task *AITaskContext) (result *AITaskResult) {
+	started := time.Now()
+	result = &AITaskResult{TaskID: task.TaskID, TaskNo: task.TaskNo, AgentOutcome: "failed", PreDispatchFailure: true}
+	sent := false
+	defer func() {
+		if recover() != nil {
+			result.Success = false
+			result.AgentErrorCode = "execution_unavailable"
+			result.AgentOutcome = "failed"
+			if sent {
+				result.AgentOutcome = "uncertain"
+			}
+		}
+		result.Duration = time.Since(started)
+		if result.AgentErrorCode != "" {
+			result.Error = "绘图任务暂未完成，请稍后查看"
+		}
+		// The raw bytes are needed only by this live execution, never its journal.
+		task.agentImages = nil
+	}()
+	fail := func(err error) *AITaskResult {
+		var safe *agentDrawError
+		result.AgentErrorCode = "execution_unavailable"
+		if result.AgentOutcome != "unchanged" {
+			result.AgentOutcome = "failed"
+			if sent {
+				result.AgentOutcome = "uncertain"
+			}
+		}
+		if errors.As(err, &safe) {
+			result.AgentErrorCode = safe.code
+			if result.AgentOutcome != "unchanged" {
+				result.AgentOutcome = "failed"
+				if safe.uncertain {
+					result.AgentOutcome = "uncertain"
+				}
+			}
+		}
+		if result.AgentOutcome == "" {
+			result.AgentOutcome = "failed"
+		}
+		return result
+	}
+	if task.agentTask == nil || task.agentTask.AgentRunID == nil || task.agentTask.ExecutionID == "" || task.TaskNo != model.AgentDrawTaskNo(task.agentTask.ExecutionID) || task.UserID != task.agentTask.UserID || task.TaskType != "ai_draw" || task.agentDispatch == nil {
+		return fail(&agentDrawError{code: "agent_binding_invalid"})
+	}
+	if task.ctx == nil || task.ctx.Err() != nil {
+		return fail(&agentDrawError{code: "request_expired"})
+	}
+	if err := p.agentOutputReady(task); err != nil {
+		return fail(err)
+	}
+	if err := p.materializeAgentReferences(task); err != nil {
+		return fail(err)
+	}
+	httpRequest, native, err := p.buildAgentDrawRequest(task)
+	if err != nil {
+		return fail(err)
+	}
+	count := task.agentTask.RequestedCount
+	if count < 1 || count > 3 {
+		return fail(&agentDrawError{code: "generation_count_invalid"})
+	}
+	result.UsedModel = resolveConfiguredModel(task.APIConfig)
+	u, _ := url.Parse(task.APIConfig.APIEndpoint)
+	result.APIEndpoint = u.Scheme + "://" + u.Host + u.EscapedPath() // never persist credential query parameters
+	result.ProviderCode = task.APIConfig.ProviderCode
+	result.ProviderName = task.APIConfig.ProviderName
+	result.ProtocolType = task.APIConfig.ProtocolType
+	if err := task.agentDispatch(task.ctx); err != nil {
+		// Cancellation has already settled atomically, or another worker may be
+		// executing this request. Neither condition authorizes a second settle.
+		result.AgentOutcome = "unchanged"
+		return fail(&agentDrawError{code: "dispatch_not_acquired"})
+	}
+	sent = true
+	result.PreDispatchFailure = false
+	manifest := &AgentImageManifest{Version: 1, Images: []AgentStoredImage{}}
+	result.AgentManifest = manifest
+	planned := int(count)
+	if native {
+		planned = 1
+	}
+	knownFailures := 0
+	for slot := 0; slot < planned; slot++ {
+		status, body, err := p.agentDo(task.ctx, httpRequest, agentDrawResponseLimit)
+		if err = agentDrawHTTPFailure(status, err); err != nil {
+			var safe *agentDrawError
+			if errors.As(err, &safe) && !safe.uncertain {
+				knownFailures++
+				continue
+			}
+			return fail(err)
+		}
+		if isToAPIsAsyncConfig(task.APIConfig) || isRunningHubAsyncConfig(task.APIConfig) {
+			body, err = p.agentPollResult(task, httpRequest, body, result)
+			if err != nil {
+				var safe *agentDrawError
+				if errors.As(err, &safe) && !safe.uncertain {
+					knownFailures++
+					continue
+				}
+				return fail(err)
+			}
+		}
+		remaining := 1
+		if native {
+			remaining = int(count)
+		}
+		images, err := p.agentResponseImages(task.ctx, body, remaining)
+		if err != nil {
+			return fail(err)
+		}
+		for _, data := range images {
+			index := slot
+			if native {
+				index = len(manifest.Images)
+			}
+			stored, err := p.agentStoreImage(task.ctx, task, index, data)
+			if stored.Raw.ObjectKey != "" {
+				manifest.Images = append(manifest.Images, stored)
+			}
+			if err != nil {
+				return fail(err)
+			}
+		}
+	}
+	if len(manifest.Images) == 0 && knownFailures > 0 {
+		return fail(&agentDrawError{code: "provider_rejected"})
+	}
+	if len(manifest.Images) == 0 {
+		return fail(&agentDrawError{code: "provider_result_invalid", uncertain: true})
+	}
+	result.Success, result.AgentOutcome = true, "success"
+	return result
+}
+
+func (p *RequestPool) materializeAgentReferences(task *AITaskContext) error {
+	expected := 0
+	if refs, ok := task.Payload["agent_reference_attachment_ids"].([]interface{}); ok {
+		expected = len(refs)
+	}
+	if refs, ok := task.Payload["agent_reference_attachment_ids"].([]string); ok {
+		expected = len(refs)
+	}
+	if source, ok := task.Payload["agent_source_artifact_id"].(string); ok && source != "" {
+		expected++
+	}
+	if expected > 5 {
+		return &agentDrawError{code: "reference_invalid"}
+	}
+	if expected == 0 {
+		return nil
+	}
+	if task.privateResolver == nil {
+		return &agentDrawError{code: "reference_unavailable"}
+	}
+	ctx, cancel := context.WithTimeout(task.ctx, 90*time.Second)
+	defer cancel()
+	images, err := task.privateResolver.Resolve(ctx, task.TaskNo, task.UserID)
+	if err != nil || len(images) != expected {
+		return &agentDrawError{code: "reference_unavailable"}
+	}
+	total := 0
+	for _, img := range images {
+		if len(img.Data) > AgentDrawMaxInputBytes-total {
+			return &agentDrawError{code: "reference_invalid"}
+		}
+		contentType, _, err := validateAgentDrawImage(img.Data)
+		if err != nil || contentType != img.MIMEType {
+			return &agentDrawError{code: "reference_invalid"}
+		}
+		total += len(img.Data)
+		task.agentImages = append(task.agentImages, PrivateReferenceImage{MIMEType: contentType, Data: append([]byte(nil), img.Data...)})
+	}
+	return nil
+}
+
+func (p *RequestPool) buildAgentDrawRequest(task *AITaskContext) (*HTTPRequest, bool, error) {
+	if task.APIConfig == nil {
+		return nil, false, &agentDrawError{code: "provider_config_invalid"}
+	}
+	if _, err := agentDrawURL(task.APIConfig.APIEndpoint); err != nil {
+		return nil, false, err
+	}
+	if strings.TrimSpace(task.APIConfig.Method) != "" && !strings.EqualFold(task.APIConfig.Method, http.MethodPost) {
+		return nil, false, &agentDrawError{code: "provider_config_invalid"}
+	}
+	// Body construction sees only controlled drawing settings. Private IDs,
+	// billing metadata and arbitrary payload fields never reach the provider.
+	clean := *task
+	clean.ImageURL, clean.ImageURLs = "", nil
+	clean.Payload = make(map[string]interface{})
+	for _, key := range []string{"aspect_ratio", "canvas", "quality", "image_size", "resolution", "style", "generate_count", "width", "height", "batch_size"} {
+		if value, ok := task.Payload[key]; ok {
+			clean.Payload[key] = value
+		}
+	}
+	clean.APIConfig = cloneAIAPIConfigData(task.APIConfig)
+	if isRunningHubAsyncConfig(clean.APIConfig) && len(task.agentImages) > 0 {
+		// This protocol needs a provider-specific binary media upload. Do not
+		// replace private references with public URLs or omit them on failure.
+		return nil, false, &agentDrawError{code: "provider_reference_unsupported"}
+	}
+	body, err := p.buildRequestBody(&clean)
+	if err != nil {
+		return nil, false, &agentDrawError{code: "provider_config_invalid"}
+	}
+	if err := injectAgentImages(body, task.APIConfig, task.agentImages); err != nil {
+		return nil, false, err
+	}
+	native := isRunningHubAsyncConfig(task.APIConfig) || isSeedreamAPIConfig(task.APIConfig) && task.agentTask.RequestedCount > 1
+	if isSeedreamAPIConfig(task.APIConfig) && native {
+		body["sequential_image_generation"] = "auto"
+		body["sequential_image_generation_options"] = map[string]interface{}{"max_images": task.agentTask.RequestedCount}
+	} else if !isRunningHubAsyncConfig(task.APIConfig) && !isGeminiGenerateContentConfig(task.APIConfig) && body["messages"] == nil {
+		body["n"] = 1
+	}
+	headers, err := p.parseHeaders(task.APIConfig.Headers)
+	if err != nil {
+		return nil, false, &agentDrawError{code: "provider_config_invalid"}
+	}
+	endpoint := task.APIConfig.APIEndpoint
+	key := task.APIConfig.APIKey
+	if key != "" && task.APIConfig.APIKeyLocation != "none" {
+		switch task.APIConfig.APIKeyLocation {
+		case "header_bearer":
+			headers["Authorization"] = "Bearer " + key
+		case "header_custom":
+			name := task.APIConfig.APIKeyName
+			if name == "" {
+				name = "X-API-Key"
+			}
+			headers[name] = key
+		case "query":
+			u, _ := url.Parse(endpoint)
+			q := u.Query()
+			name := task.APIConfig.APIKeyName
+			if name == "" {
+				name = "api_key"
+			}
+			q.Set(name, key)
+			u.RawQuery = q.Encode()
+			endpoint = u.String()
+		case "body":
+			name := task.APIConfig.APIKeyName
+			if name == "" {
+				name = "api_key"
+			}
+			body[name] = key
+		default:
+			return nil, false, &agentDrawError{code: "provider_config_invalid"}
+		}
+	}
+	for name, value := range headers {
+		if strings.EqualFold(name, "Host") || strings.EqualFold(name, "Content-Length") || strings.ContainsAny(name+value, "\r\n") {
+			return nil, false, &agentDrawError{code: "provider_config_invalid"}
+		}
+	}
+	encoded, err := json.Marshal(body)
+	if err != nil || len(encoded) > 64<<20 {
+		return nil, false, &agentDrawError{code: "provider_input_invalid"}
+	}
+	return &HTTPRequest{URL: endpoint, Method: http.MethodPost, Body: encoded, Headers: headers, Timeout: resolveAIRequestTimeout(task), ContentType: "application/json"}, native, nil
+}
+
+func injectAgentImages(body map[string]interface{}, cfg *AIAPIConfigData, images []PrivateReferenceImage) error {
+	urls := make([]string, 0, len(images))
+	for _, img := range images {
+		urls = append(urls, "data:"+img.MIMEType+";base64,"+base64.StdEncoding.EncodeToString(img.Data))
+	}
+	if contents, ok := body["contents"].([]interface{}); ok && len(contents) > 0 {
+		content, ok := contents[0].(map[string]interface{})
+		if !ok {
+			return &agentDrawError{code: "provider_config_invalid"}
+		}
+		parts, _ := content["parts"].([]interface{})
+		clean := make([]interface{}, 0, len(parts)+len(images))
+		for _, part := range parts {
+			if !isImagePlaceholderPart(part) {
+				clean = append(clean, part)
+			}
+		}
+		for _, img := range images {
+			clean = append(clean, map[string]interface{}{"inline_data": map[string]interface{}{"mime_type": img.MIMEType, "data": base64.StdEncoding.EncodeToString(img.Data)}})
+		}
+		content["parts"] = clean
+		return nil
+	}
+	if messages, ok := body["messages"].([]interface{}); ok && len(messages) > 0 {
+		message, ok := messages[0].(map[string]interface{})
+		if !ok {
+			return &agentDrawError{code: "provider_config_invalid"}
+		}
+		var parts []interface{}
+		switch value := message["content"].(type) {
+		case string:
+			parts = []interface{}{map[string]interface{}{"type": "text", "text": value}}
+		case []interface{}:
+			parts = value
+		}
+		clean := make([]interface{}, 0, len(parts)+len(images))
+		for _, part := range parts {
+			obj, _ := part.(map[string]interface{})
+			if obj["type"] != "image_url" {
+				clean = append(clean, part)
+			}
+		}
+		for _, imageURL := range urls {
+			clean = append(clean, map[string]interface{}{"type": "image_url", "image_url": map[string]interface{}{"url": imageURL}})
+		}
+		message["content"] = clean
+		return nil
+	}
+	if isToAPIsAsyncConfig(cfg) {
+		setToAPIsReferenceImagePayload(body, cfg, urls)
+		return nil
+	}
+	if len(urls) == 0 {
+		delete(body, "image")
+		return nil
+	}
+	if len(urls) == 1 {
+		body["image"] = urls[0]
+	} else {
+		body["image"] = urls
+	}
+	return nil
+}
+
+func (p *RequestPool) agentPollResult(task *AITaskContext, original *HTTPRequest, body []byte, result *AITaskResult) ([]byte, error) {
+	var data map[string]interface{}
+	if json.Unmarshal(body, &data) != nil {
+		return nil, &agentDrawError{code: "provider_response_invalid", uncertain: true}
+	}
+	runningHub := isRunningHubAsyncConfig(task.APIConfig)
+	id, status := extractToAPIsTaskID(data), extractToAPIsStatus(data)
+	if runningHub {
+		id, status = extractRunningHubTaskID(data), extractRunningHubStatus(data)
+	}
+	if !agentDrawExternalID(id) {
+		return nil, &agentDrawError{code: "provider_response_invalid", uncertain: true}
+	}
+	result.ExternalTaskID = id
+	deadline := time.Now().Add(toapisMaxWait)
+	if runningHub {
+		deadline = time.Now().Add(p.runningHubMaxWait())
+	}
+	interval := p.AgentPollInterval
+	if interval <= 0 || interval > 10*time.Second {
+		interval = 3 * time.Second
+	}
+	for {
+		result.ExternalStatus = status
+		success, failed, pending := isToAPIsSuccessStatus(status), isToAPIsFailedStatus(status), isToAPIsPendingStatus(status)
+		if runningHub {
+			success, failed, pending = isRunningHubSuccessStatus(status), isRunningHubFailedStatus(status), !isRunningHubSuccessStatus(status) && !isRunningHubFailedStatus(status)
+		}
+		if success {
+			if runningHub {
+				return json.Marshal(map[string]interface{}{"data": extractRunningHubResults(data)})
+			}
+			return json.Marshal(normalizeToAPIsImageResponse(data, id, status))
+		}
+		if failed {
+			return nil, &agentDrawError{code: "provider_job_failed"}
+		}
+		if !pending || time.Now().After(deadline) {
+			return nil, &agentDrawError{code: "provider_outcome_unknown", uncertain: true}
+		}
+		timer := time.NewTimer(interval)
+		select {
+		case <-task.ctx.Done():
+			timer.Stop()
+			return nil, &agentDrawError{code: "provider_outcome_unknown", uncertain: true}
+		case <-timer.C:
+		}
+		poll := &HTTPRequest{URL: buildToAPIsStatusEndpoint(original.URL, id), Method: http.MethodGet, Headers: original.Headers, Timeout: 25 * time.Second}
+		if runningHub {
+			poll.URL, poll.Method, poll.Body = runningHubQueryEndpoint, http.MethodPost, map[string]interface{}{"taskId": id}
+		}
+		httpStatus, next, err := p.agentDo(task.ctx, poll, 4<<20)
+		if err != nil || httpStatus < 200 || httpStatus >= 300 || json.Unmarshal(next, &data) != nil {
+			return nil, &agentDrawError{code: "provider_outcome_unknown", uncertain: true}
+		}
+		status = extractToAPIsStatus(data)
+		if runningHub {
+			status = extractRunningHubStatus(data)
+		}
+	}
+}
+
+func agentDrawExternalID(value string) bool {
+	if len(value) == 0 || len(value) > 128 {
+		return false
+	}
+	for _, r := range value {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *RequestPool) agentResponseImages(ctx context.Context, body []byte, limit int) ([][]byte, error) {
+	bad := func() ([][]byte, error) {
+		return nil, &agentDrawError{code: "provider_result_invalid", uncertain: true}
+	}
+	if limit < 1 || limit > 3 {
+		return bad()
+	}
+	if strings.HasPrefix(http.DetectContentType(body), "image/") {
+		if len(body) > AgentDrawMaxImageBytes {
+			return bad()
+		}
+		return [][]byte{body}, nil
+	}
+	var data map[string]interface{}
+	if json.Unmarshal(body, &data) != nil {
+		return bad()
+	}
+	var encoded, urls []string
+	if items, ok := data["data"].([]interface{}); ok {
+		for _, item := range items {
+			obj, _ := item.(map[string]interface{})
+			if b64, _ := obj["b64_json"].(string); b64 != "" {
+				encoded = append(encoded, b64)
+			} else if rawURL, _ := obj["url"].(string); rawURL != "" {
+				urls = append(urls, rawURL)
+			}
+		}
+	}
+	if candidates, ok := data["candidates"].([]interface{}); ok {
+		for _, candidate := range candidates {
+			obj, _ := candidate.(map[string]interface{})
+			content, _ := obj["content"].(map[string]interface{})
+			parts, _ := content["parts"].([]interface{})
+			for _, part := range parts {
+				p, _ := part.(map[string]interface{})
+				inline, _ := p["inlineData"].(map[string]interface{})
+				if inline == nil {
+					inline, _ = p["inline_data"].(map[string]interface{})
+				}
+				if value, _ := inline["data"].(string); value != "" {
+					encoded = append(encoded, value)
+				}
+			}
+		}
+	}
+	if len(encoded)+len(urls) == 0 {
+		choices, _ := data["choices"].([]interface{})
+		if len(choices) > 0 {
+			first, _ := choices[0].(map[string]interface{})
+			message, _ := first["message"].(map[string]interface{})
+			content, _ := message["content"].(string)
+			for _, marker := range []string{"![image](", "![Image]("} {
+				if start := strings.Index(content, marker); start >= 0 {
+					value := content[start+len(marker):]
+					if end := strings.Index(value, ")"); end >= 0 {
+						value = value[:end]
+						if strings.HasPrefix(value, "https://") {
+							urls = append(urls, value)
+						} else {
+							if strings.HasPrefix(value, "data:image/") {
+								if comma := strings.IndexByte(value, ','); comma >= 0 {
+									value = value[comma+1:]
+								}
+							}
+							encoded = append(encoded, value)
+						}
+					}
+					break
+				}
+			}
+		}
+	}
+	if len(encoded)+len(urls) == 0 || len(encoded)+len(urls) > limit {
+		return bad()
+	}
+	images := make([][]byte, 0, len(encoded)+len(urls))
+	for _, value := range encoded {
+		if len(value) > base64.StdEncoding.EncodedLen(AgentDrawMaxImageBytes) {
+			return bad()
+		}
+		imageData, err := base64.StdEncoding.Strict().DecodeString(value)
+		if err != nil || len(imageData) > AgentDrawMaxImageBytes {
+			return bad()
+		}
+		images = append(images, imageData)
+	}
+	for _, value := range urls {
+		imageData, err := p.agentFetchImage(ctx, value)
+		if err != nil {
+			return nil, err
+		}
+		images = append(images, imageData)
+	}
+	return images, nil
+}

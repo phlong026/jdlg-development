@@ -187,6 +187,12 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 		stepStatus = "completed"
 	case "failed":
 		stepStatus, failure = "failed", "tool_failed"
+		// Only our fixed business codes may become public. Upstream/runtime
+		// messages are never copied into a Run or persisted event.
+		switch outcome.ErrorCode {
+		case "insufficient_stones", "image_limit_exceeded", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed":
+			failure = outcome.ErrorCode
+		}
 	case "cancelled":
 		stepStatus, failure = "skipped", "tool_cancelled"
 	default:

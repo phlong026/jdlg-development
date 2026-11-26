@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"service/config"
+	"service/model"
 
 	"github.com/google/uuid"
 	"github.com/shirou/gopsutil/v3/cpu"
@@ -46,6 +48,8 @@ const (
 	toapisMaxWait                = 120 * time.Second
 	runningHubMediaUploadURL     = "https://www.runninghub.cn/openapi/v2/media/upload/binary"
 )
+
+var ErrRequestPoolNotAccepted = errors.New("request pool did not accept task")
 
 // SystemResources 系统资源信息
 type SystemResources struct {
@@ -164,6 +168,10 @@ type AITaskContext struct {
 	CreatedAt       time.Time              `json:"created_at"` // 创建时间
 	ctx             context.Context        // 上下文（用于取消）
 	cancel          context.CancelFunc     // 取消函数
+	agentTask       *model.AIDrawTask
+	agentDispatch   func(context.Context) error
+	privateResolver PrivateReferenceResolver
+	agentImages     []PrivateReferenceImage
 }
 
 // AIAPIConfigData API配置数据
@@ -205,6 +213,10 @@ type AITaskResult struct {
 	ResultData         map[string]interface{} `json:"result_data"`
 	Error              string                 `json:"error"`
 	Duration           time.Duration          `json:"duration"`
+	AgentOutcome       string                 `json:"-"` // success/failed/uncertain; only DB-bound Agent execution
+	AgentErrorCode     string                 `json:"-"`
+	AgentManifest      *AgentImageManifest    `json:"-"`
+	PreDispatchFailure bool                   `json:"-"`
 }
 
 // TaskCallbackFunc 任务完成回调函数类型
@@ -212,14 +224,20 @@ type TaskCallbackFunc func(result *AITaskResult)
 
 // RequestPool HTTP请求池（线程池）
 type RequestPool struct {
-	maxWorkers    int                 // 最大工作协程数
-	taskQueue     chan *aiTaskWrapper // 任务队列
-	activeWorkers int                 // 当前活跃协程数
-	mu            sync.Mutex          // 互斥锁
-	wg            sync.WaitGroup      // 等待组
-	cfg           *config.Config      // 配置
-	cosClient     *cos.Client         // COS客户端
-	running       bool                // 是否运行中
+	maxWorkers        int                 // 最大工作协程数
+	taskQueue         chan *aiTaskWrapper // 任务队列
+	activeWorkers     int                 // 当前活跃协程数
+	mu                sync.Mutex          // 互斥锁
+	wg                sync.WaitGroup      // 等待组
+	cfg               *config.Config      // 配置
+	cosClient         *cos.Client         // COS客户端
+	running           bool                // 是否运行中
+	AgentHTTPClient   *http.Client
+	AgentStorage      AgentImageStorage
+	AgentWatermark    func([]byte) ([]byte, error)
+	AgentPollInterval time.Duration
+	agentClientOnce   sync.Once
+	agentClient       *http.Client
 }
 
 // aiTaskWrapper AI任务包装器
@@ -308,9 +326,12 @@ func (p *RequestPool) worker(id int) {
 
 // SubmitAITask 提交AI任务到队列
 func (p *RequestPool) SubmitAITask(taskCtx *AITaskContext, callback TaskCallbackFunc) error {
+	if p == nil || taskCtx == nil {
+		return ErrRequestPoolNotAccepted
+	}
 	if !p.running {
 		log.Printf("[RequestPool] ❌ 任务提交失败: 请求池已停止, TaskNo=%s", taskCtx.TaskNo)
-		return fmt.Errorf("请求池已停止")
+		return ErrRequestPoolNotAccepted
 	}
 
 	select {
@@ -331,12 +352,20 @@ func (p *RequestPool) SubmitAITask(taskCtx *AITaskContext, callback TaskCallback
 		return nil
 	default:
 		log.Printf("[RequestPool] ❌ 任务提交失败: 任务队列已满, TaskNo=%s", taskCtx.TaskNo)
-		return fmt.Errorf("任务队列已满")
+		return ErrRequestPoolNotAccepted
 	}
 }
 
 // executeAITask 执行AI任务
 func (p *RequestPool) executeAITask(taskCtx *AITaskContext) *AITaskResult {
+	if taskCtx != nil && taskCtx.agentTask != nil {
+		return p.executeAgentDrawTask(taskCtx)
+	}
+	if taskCtx != nil && taskCtx.agentDispatch != nil {
+		if err := taskCtx.agentDispatch(taskCtx.ctx); err != nil {
+			return &AITaskResult{TaskNo: taskCtx.TaskNo, TaskID: taskCtx.TaskID, AgentOutcome: "unchanged"}
+		}
+	}
 	startTime := time.Now()
 	result := &AITaskResult{
 		TaskID: taskCtx.TaskID,
