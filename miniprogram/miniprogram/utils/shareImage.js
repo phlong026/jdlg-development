@@ -5,6 +5,7 @@ exports.prepareTimelineShareImage = prepareTimelineShareImage;
 exports.prefetchShareCardImage = prefetchShareCardImage;
 exports.contentShareFallbackImage = contentShareFallbackImage;
 exports.prepareContentShareImage = prepareContentShareImage;
+exports.prepareShareTitleImage = prepareShareTitleImage;
 const asset_1 = require("./asset");
 const SHARE_CARD_WIDTH = 1000;
 const SHARE_CARD_HEIGHT = 800;
@@ -247,10 +248,56 @@ function contentShareFallbackImage(timeline = false) {
 }
 async function prepareContentShareImage(sources, timeline = false) {
     const height = timeline ? SHARE_CARD_WIDTH : SHARE_CARD_HEIGHT;
-    for (const source of new Set(sources.filter(Boolean))) {
+    const candidates = [...new Set(sources.map(normalizeShareSourceUrl).filter(Boolean))];
+    for (const source of candidates) {
         const image = await prepareImage(source, height, 'content-cover');
         if (image)
             return image;
     }
-    return contentShareFallbackImage(timeline);
+    // A runtime without Canvas can still send the original verified image.
+    for (const source of candidates) {
+        const image = await getImageInfo(source).catch(() => null);
+        if (image?.width && image?.height)
+            return image.path || source;
+    }
+    return '';
+}
+async function prepareShareTitleImage(title, timeline = false) {
+    if (typeof wx.createOffscreenCanvas !== 'function')
+        return '';
+    const text = Array.from(title.trim());
+    if (!text.length)
+        return '';
+    const height = timeline ? SHARE_CARD_WIDTH : SHARE_CARD_HEIGHT;
+    const createOffscreenCanvas = wx.createOffscreenCanvas;
+    const canvas = createOffscreenCanvas({ type: '2d', width: SHARE_CARD_WIDTH, height });
+    const context = canvas?.getContext('2d');
+    if (!context)
+        return '';
+    context.fillStyle = '#f7f3eb';
+    context.fillRect(0, 0, SHARE_CARD_WIDTH, height);
+    context.fillStyle = '#947047';
+    context.fillRect(82, height * 0.28, 76, 8);
+    context.fillStyle = '#352a20';
+    context.font = 'bold 54px sans-serif';
+    context.textBaseline = 'top';
+    const maxWidth = SHARE_CARD_WIDTH - 164;
+    const lines = [''];
+    for (const character of text) {
+        const last = lines.length - 1;
+        const line = lines[last] + character;
+        // Reserve room for the ellipsis on the final line.
+        if (context.measureText(last === 2 ? line + '…' : line).width <= maxWidth) {
+            lines[last] = line;
+        }
+        else if (lines.length === 3) {
+            lines[last] += '…';
+            break;
+        }
+        else {
+            lines.push(character);
+        }
+    }
+    lines.forEach((line, index) => context.fillText(line, 82, height * 0.38 + index * 82));
+    return writeBase64Image(buildShareImageCacheKey(`title-v1:${height}:${title}`), canvasToDataURL(canvas));
 }

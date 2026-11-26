@@ -10,6 +10,7 @@ const noteInteractions=require('../../utils/note-interactions');
 const ROUTE='pages/contentreader/contentreader';
 // 留出时间让跟踪层生成分享归因令牌。
 const FRIEND_SHARE_IMAGE_WAIT_MS=800;
+const SHARE_COVER_DOWNLOAD_TIMEOUT_MS=5000;
 const INVALID_ENTRY_ERRORS=new Set(['扫码入口无效','扫码内容不可访问','内容入口不完整','合集入口不完整','合集作品已改变']);
 const SUPPORTED_BODY_FORMATS=new Set(['','plain','plain_text','rich_text','article_v2']);
 type ReaderErrorFields = { code?: unknown; message?: unknown; networkError?: unknown; statusCode?: unknown };
@@ -54,6 +55,19 @@ function readerMonotonicNow(): number | null {
 }
 function presentationOptions(window: ReaderWindow | null | undefined,galleryIndex: number | undefined,descriptionExpanded: boolean | undefined){const safeBottom=window&&window.safeArea&&window.screenHeight?Math.max(0,window.screenHeight-window.safeArea.bottom):0;return{prefix:'reader',galleryIndex,descriptionExpanded,fullWidthGallery:true,fullWidthVideo:true,immersiveVideo:true,videoChromeHeight:(Number(window&&window.statusBarHeight)||20)+44+76+safeBottom};}
 function nativeShareTitle(value: unknown,fallback: unknown){return String(value||fallback||'自有内容').replace(/\s+/g,' ').trim().slice(0,80);}
+function noteShareSources(content: ReaderContent,media: ReaderRenderedMedia[]){
+ const firstImage=media.find(asset=>asset.kind==='image'&&asset.url);
+ return [content.cover?.url||'',firstImage?.url||''].filter(Boolean);
+}
+function downloadNoteShareCover(id: string,version: number,timeline: boolean): Promise<string>{
+ if(!trackingApi.ORIGIN||!trackingApi.ROOT||typeof wx.downloadFile!=='function'||!/^[A-Za-z0-9_-]{8,128}$/.test(id)||!Number.isSafeInteger(version)||version<1)return Promise.resolve('');
+ const url=trackingApi.ORIGIN+trackingApi.ROOT+'/contents/'+id+'/versions/'+version+'/share-cover?format='+(timeline?'timeline':'chat');
+ return new Promise(resolve=>wx.downloadFile({
+  url,timeout:SHARE_COVER_DOWNLOAD_TIMEOUT_MS,
+  success:result=>resolve(result.statusCode===200?result.tempFilePath||'':''),
+  fail:()=>resolve(''),
+ }));
+}
 Page({
  ...noteActions.methods,
  ...noteInteractions.methods,
@@ -142,7 +156,7 @@ Page({
    this.setData({content,media,articleBlocks,presentationView,mediaErrors,videoStarted,loading:false,contentReady:true},()=>{
     if(this.managementPreview)return;
     this.observePlayers();
-    if(typeof wx.createOffscreenCanvas==='function')void this.prepareNoteShareImages(content,presentationView.media,sequence);
+    if(typeof wx.downloadFile==='function'||typeof wx.createOffscreenCanvas==='function')void this.prepareNoteShareImages(content,presentationView.media,sequence,inCollection);
     if(this.pageVisible&&wx.showShareMenu)wx.showShareMenu({menus:['shareAppMessage','shareTimeline']});
     tracking.preheatTimelineShare(this,this.timelineShareValue());
     this.refreshPosterAvailability(content,sequence,posterCapabilitySequence);
@@ -371,36 +385,47 @@ Page({
   this.setData({guideVisible:false});
   try{const saved=wx.getStorageSync('share_reader_guide_v1');const record=saved&&typeof saved==='object'?saved:{};record.dismissedUntil=Date.now()+7*86400000;wx.setStorageSync('share_reader_guide_v1',record);}catch(e){}
  },
- async prepareNoteShareImages(content: ReaderContent,media: ReaderRenderedMedia[],sequence: number){
-  if(sequence!==this.loadSequence||!this.data.contentReady)return;
+ async prepareNoteShareImages(content: ReaderContent,media: ReaderRenderedMedia[],sequence: number,inCollection=false){
+  if(sequence!==this.loadSequence||!this.data.contentReady||this.managementPreview)return;
   const shareImages=require('../../utils/shareImage');
-  const firstImage=media.find(asset=>asset.kind==='image'&&asset.url);
-  const sources=[content.cover?.url||'',firstImage?.url||''].filter(Boolean);
-  if(!sources.length)return;
-  const prepare=(timeline: boolean): Promise<string>=>shareImages.prepareContentShareImage(sources,timeline).catch((error: unknown)=>{
+  const sources=noteShareSources(content,media);
+  const id=String(this.options.content_id||''),version=Number(this.options.content_version);
+  const title=nativeShareTitle(content.title,'');
+  const prepare=async (timeline: boolean): Promise<string>=>{
+   if(!sources.length)return shareImages.prepareShareTitleImage(title,timeline);
+   const derivative=inCollection||!trackingApi.ORIGIN?'':await downloadNoteShareCover(id,version,timeline);
+   if(derivative)return derivative;
+   // The original artwork remains usable when native canvas cannot crop it.
+   const original=await shareImages.prepareContentShareImage(sources,timeline);
+   return original||await shareImages.prepareShareTitleImage(title,timeline)||sources[0];
+  };
+  const safePrepare=(timeline: boolean)=>prepare(timeline).catch((error: unknown)=>{
    console.warn('[contentreader] 分享封面生成失败',readerErrorFields(error).code||'unknown');
    return '';
   });
-  const images: ReaderShareImages={chatPending:prepare(false)};
+  const images: ReaderShareImages={chatPending:safePrepare(false)};
   this.noteShareImages=images;
   await Promise.all([
    images.chatPending.then(imageUrl=>{images.chat=imageUrl;}),
-   prepare(true).then(imageUrl=>{
-    if(this.noteShareImages!==images||sequence!==this.loadSequence||!this.data.contentReady)return;
+   safePrepare(true).then(imageUrl=>{
+    if(this.noteShareImages!==images||sequence!==this.loadSequence||!this.data.contentReady||!imageUrl||imageUrl===sources[0])return;
     images.timeline=imageUrl;
     if(this.pageVisible!==false)tracking.preheatTimelineShare(this,this.timelineShareValue());
    }),
   ]);
  },
  noteShareImage(timeline: boolean){
-  return (timeline?this.noteShareImages?.timeline:this.noteShareImages?.chat)||require('../../utils/shareImage').contentShareFallbackImage(timeline);
+  const ready=timeline?this.noteShareImages?.timeline:this.noteShareImages?.chat;
+  const content=this.data.content,view=this.data.presentationView;
+  return ready||(content?noteShareSources(content,view?.media||[])[0]:undefined);
  },
  onShareAppMessage(){
   if(this.managementPreview)return {};
   const content=this.data.content,view=this.data.presentationView;
   if(!this.data.contentReady||!content)return {};
   const plain=String(this.options.untracked_share||'')==='1'?'&untracked_share=1':'';
-  const share={title:nativeShareTitle(view&&view.shareCopy,content.title),path:'/'+ROUTE+'?content_id='+encodeURIComponent(this.options.content_id||'')+'&content_version='+encodeURIComponent(this.options.content_version||'')+plain,imageUrl:this.noteShareImage(false)};
+  const imageUrl=this.noteShareImage(false);
+  const share={title:nativeShareTitle(view&&view.shareCopy,content.title),path:'/'+ROUTE+'?content_id='+encodeURIComponent(this.options.content_id||'')+'&content_version='+encodeURIComponent(this.options.content_version||'')+plain,...(imageUrl?{imageUrl}:{})};
   const images: ReaderShareImages | null | undefined=this.noteShareImages;
   if(!images||images.chat)return share;
   const promise=new Promise<typeof share>(resolve=>{
@@ -413,8 +438,14 @@ Page({
   return {...share,promise};
  },
  onShareTimeline(){return this.managementPreview?{}:this.timelineShareValue();},
- // 与 onShareTimeline 同源取值：预热（preheatTimelineShare）以此对象为缓存键，首次分享即带 st 归因令牌
- timelineShareValue(){const content=this.data.content,view=this.data.presentationView;if(!this.data.contentReady||!content)return {};const plain=String(this.options.untracked_share||'')==='1'?'&untracked_share=1':'';return {title:nativeShareTitle(view&&view.momentsCopy,content.title),query:'content_id='+encodeURIComponent(this.options.content_id||'')+'&content_version='+encodeURIComponent(this.options.content_version||'')+plain,imageUrl:this.noteShareImage(true)};},
+ // 与 onShareTimeline 同源取值：预热使用同一份分享参数。
+ timelineShareValue(){
+  const content=this.data.content,view=this.data.presentationView;
+  if(!this.data.contentReady||!content)return {};
+  const plain=String(this.options.untracked_share||'')==='1'?'&untracked_share=1':'';
+  const imageUrl=this.noteShareImage(true);
+  return {title:nativeShareTitle(view&&view.momentsCopy,content.title),query:'content_id='+encodeURIComponent(this.options.content_id||'')+'&content_version='+encodeURIComponent(this.options.content_version||'')+plain,...(imageUrl?{imageUrl}:{})};
+ },
  // B14: 生成分享海报——封面+标题+小程序码 canvas 合成保存相册
  async generatePoster(){
   if(this.data.posterBusy||!this.posterAccessCurrent())return;

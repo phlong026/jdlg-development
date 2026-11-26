@@ -41,8 +41,8 @@ function posterReader(options = {}) {
       if (['../../utils/note-reader-actions', '../../utils/note-interactions'].includes(id)) return { data: {}, methods: {} };
       if (id === '../../utils/phase3-api') return { request: options.request || (async () => ({ poster_url: 'https://example.test/qr.png' })) };
       if (id === '../../utils/tracking/index') return { preheatTimelineShare() {} };
-      if (id === '../../utils/shareImage') return { contentShareFallbackImage(timeline) { return timeline ? '/assets/share/home-timeline-v2.jpg' : '/assets/share/home-chat.jpg'; }, ...options.shareImages };
-      if (id === '../../utils/tracking/api') return {};
+      if (id === '../../utils/shareImage') return { contentShareFallbackImage(timeline) { return timeline ? '/assets/share/home-timeline-v2.jpg' : '/assets/share/home-chat.jpg'; }, prepareShareTitleImage: async () => '', ...options.shareImages };
+      if (id === '../../utils/tracking/api') return options.trackingApi || {};
       if (id === '../../utils/tracking/video') return { createVideoTracker: () => ({}) };
       if (id === '../../utils/content-presentation') return { buildContentPresentation: () => ({}) };
       if (id === '../../utils/protected-media') return { resolveProtectedMediaURL: async value => value };
@@ -118,9 +118,9 @@ test('reader reuses the in-flight friend cover without waiting for Moments', asy
   page.loadSequence = 1;
   const work = page.prepareNoteShareImages(page.data.content, [photo], 1);
   const shared = page.onShareAppMessage();
-  assert.match(shared.imageUrl, /home-chat\.jpg$/);
+  assert.equal(shared.imageUrl, cover);
   assert.equal(typeof shared.promise?.then, 'function');
-  assert.match(page.timelineShareValue().imageUrl, /home-timeline-v2\.jpg$/);
+  assert.equal(page.timelineShareValue().imageUrl, cover);
   assert.deepEqual(Array.from(jobs[0].sources), [cover, photo.url]);
   assert.deepEqual(jobs.map(job => job.timeline), [false, true]);
   jobs[0].resolve('wxfile://friend-crop.jpg');
@@ -128,7 +128,7 @@ test('reader reuses the in-flight friend cover without waiting for Moments', asy
   assert.equal(result.imageUrl, 'wxfile://friend-crop.jpg');
   assert.equal(result.path, shared.path);
   assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://friend-crop.jpg');
-  assert.match(page.timelineShareValue().imageUrl, /home-timeline-v2\.jpg$/);
+  assert.equal(page.timelineShareValue().imageUrl, cover);
   jobs[1].resolve('wxfile://timeline-crop.jpg');
   await work;
   assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://friend-crop.jpg');
@@ -179,8 +179,62 @@ test('friend share falls back after its cover deadline and preserves the origina
   assert.equal(typeof expire, 'function');
   expire();
   const result = await share.promise;
-  assert.match(result.imageUrl, /home-chat\.jpg$/);
+  assert.equal(result.imageUrl, page.data.content.cover.url);
   assert.equal(result.path, share.path);
+});
+
+test('public note sharing preloads two images scoped to the exact published version', async () => {
+  const { page, downloads } = posterReader({
+    trackingApi: { ORIGIN: 'https://example.test', ROOT: '/api/v1/miniprogram/tracking' },
+    shareImages: { prepareContentShareImage() { throw new Error('successful derivative must skip local crop'); } },
+  });
+  page.loadSequence = 1;
+  page.options.untracked_share = '1';
+  const work = page.prepareNoteShareImages(page.data.content, [], 1);
+  const share = page.onShareAppMessage();
+  assert.equal(share.imageUrl, page.data.content.cover.url);
+  assert.deepEqual(downloads.map(job => job.url), ['chat', 'timeline'].map(format =>
+    'https://example.test/api/v1/miniprogram/tracking/contents/content-one/versions/3/share-cover?format=' + format));
+  assert.ok(downloads.every(job => !job.header), 'a reusable public derivative sends no login headers');
+  downloads[0].success({ statusCode: 200, tempFilePath: 'wxfile://share-chat.jpg' });
+  downloads[1].success({ statusCode: 200, tempFilePath: 'wxfile://share-timeline.jpg' });
+  await work;
+  assert.equal((await share.promise).imageUrl, 'wxfile://share-chat.jpg');
+  assert.match(share.path, /content_version=3&untracked_share=1$/);
+  assert.equal(page.timelineShareValue().imageUrl, 'wxfile://share-timeline.jpg');
+});
+
+test('collection-only covers never call the standalone endpoint, and a failed crop keeps the work image', async () => {
+  const { page, downloads } = posterReader({
+    trackingApi: { ORIGIN: 'https://example.test', ROOT: '/api/v1/miniprogram/tracking' },
+    shareImages: { prepareContentShareImage: async () => '' },
+  });
+  page.loadSequence = 1;
+  page.options.collection_id = 'collection-abc';
+  const source = page.data.content.cover.url;
+  await page.prepareNoteShareImages(page.data.content, [], 1, true);
+  assert.equal(downloads.length, 0);
+  assert.equal(page.onShareAppMessage().imageUrl, source);
+  assert.equal(page.timelineShareValue().imageUrl, source);
+});
+
+test('an imageless note prepares title covers immediately without calling the image endpoint', async () => {
+  const { page, downloads } = posterReader({
+    trackingApi: { ORIGIN: 'https://example.test', ROOT: '/api/v1/miniprogram/tracking' },
+    shareImages: { prepareContentShareImage: async () => '', prepareShareTitleImage(title, timeline) {
+      assert.equal(title, '无图片的设计文章');
+      return Promise.resolve(timeline ? 'wxfile://title-timeline.jpg' : 'wxfile://title-chat.jpg');
+    } },
+  });
+  page.data.content = { title: '无图片的设计文章' };
+  page.loadSequence = 1;
+  const work = page.prepareNoteShareImages(page.data.content, [], 1);
+  const share = page.onShareAppMessage();
+  assert.equal(share.imageUrl, undefined, 'the native capture is available if no image has loaded yet');
+  assert.equal(downloads.length, 0);
+  await work;
+  assert.equal((await share.promise).imageUrl, 'wxfile://title-chat.jpg');
+  assert.equal(page.timelineShareValue().imageUrl, 'wxfile://title-timeline.jpg');
 });
 
 test('note cover crops only detected opaque black bands before applying the native card ratio', async () => {
@@ -222,4 +276,41 @@ test('note cover crops only detected opaque black bands before applying the nati
   assert.deepEqual(sizes, [[1000, 800]]);
   assert.deepEqual(calls[1].slice(0, 4), [0, 220, 1000, 580]);
   assert.equal(calls[1][7], 800);
+});
+
+test('crop fallback prefers a validated original and the title painter preserves each title', async () => {
+  const painted = [], sizes = [];
+  const context = {
+    fillRect() {},
+    measureText(text) { return { width: Array.from(text).length * 54 }; },
+    fillText(text) { painted.push(text); },
+  };
+  const wx = {
+    env: { USER_DATA_PATH: '/tmp' },
+    getImageInfo({ src, success, fail }) {
+      if (src.endsWith('broken.jpg')) fail({ errMsg: 'network image invalid' });
+      else success({ path: src, width: 1000, height: 800 });
+    },
+    createOffscreenCanvas({ width, height }) {
+      sizes.push([width, height]);
+      return {
+        getContext() { return context; },
+        createImage() { return { set src(_value) { this.onerror(); } }; },
+        toDataURL() { return 'data:image/jpeg;base64,AA=='; },
+      };
+    },
+    base64ToArrayBuffer() { return new ArrayBuffer(1); },
+    getFileSystemManager() { return { mkdir({ success }) { success(); }, writeFile({ success }) { success(); } }; },
+  };
+  const module = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(root, '../../utils/shareImage.js'), 'utf8'), {
+    wx, exports: module.exports, console: { warn() {} }, require() { return { normalizeCosUrl: src => src }; },
+  });
+  assert.equal(await module.exports.prepareContentShareImage(['https://example.test/broken.jpg', 'wxfile://real.jpg']), 'wxfile://real.jpg');
+  assert.equal(await module.exports.prepareContentShareImage(['https://example.test/broken.jpg']), '');
+  const chat = await module.exports.prepareShareTitleImage('第一篇设计文章');
+  const timeline = await module.exports.prepareShareTitleImage('第二篇设计文章', true);
+  assert.notEqual(chat, timeline);
+  assert.deepEqual(sizes.slice(-2), [[1000, 800], [1000, 1000]]);
+  assert.deepEqual(painted, ['第一篇设计文章', '第二篇设计文章']);
 });
