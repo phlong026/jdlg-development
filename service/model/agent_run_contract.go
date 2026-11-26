@@ -1,0 +1,91 @@
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+var (
+	ErrAgentRunNotFound  = errors.New("agent run not found")
+	ErrAgentRunInvalid   = errors.New("invalid agent run")
+	ErrAgentRunConflict  = errors.New("agent run request conflicts with existing state")
+	ErrAgentRunQuota     = errors.New("agent run quota exceeded")
+	ErrAgentRunLeaseLost = errors.New("agent run lease lost")
+)
+
+// Stored in the original user message, independently of disposable ciphertext.
+// Attachment order is semantic; row locking may sort a separate copy.
+type AgentRunRequestMeta struct {
+	RequestDigest           string   `json:"request_digest"`
+	RequestedConversationNo string   `json:"requested_conversation_no"`
+	AttachmentIDs           []string `json:"attachment_ids"`
+	SourceArtifactID        string   `json:"source_artifact_id,omitempty"`
+}
+
+type AgentRunRecord struct {
+	Run            AgentRun
+	ConversationNo string
+	Request        AgentRunRequestMeta
+}
+
+type AgentRunCreateSpec struct {
+	Run               AgentRun
+	NewConversationNo string
+	Title             string
+	Request           AgentRunRequestMeta
+	MaxActivePerUser  int
+	MaxRunsPerUserDay int
+}
+
+// Only metadata and bounded completed conversation messages, never file bodies.
+// Seal is a pure local operation inside the creation transaction.
+type AgentRunSeed struct {
+	Record         AgentRunRecord
+	Attachments    []AgentAttachment
+	SourceArtifact *AgentArtifact
+	History        []AgentMessage
+	SummaryJSON    string
+}
+
+type AgentRunClaim struct{ AgentRunRecord }
+
+type AgentEventInput struct {
+	Type    string
+	Payload json.RawMessage
+}
+
+// Typed checkpoint, accepted only from a fresh lease. State, visible text, steps
+// and events commit atomically; terminal writes always release the lease.
+type AgentRunCheckpoint struct {
+	Status            string
+	Stage             string
+	ContextCiphertext string
+	ErrorCode         string
+	ErrorMessage      string
+	VisibleText       *string
+	MessageDelta      string
+	Step              *AgentRunStep
+	Events            []AgentEventInput
+	Release           bool
+	RetryAfter        time.Duration
+}
+
+// A04's execution interface. A06 adds owned query APIs without changing these
+// write and fencing contracts. Each method uses context-aware database calls.
+type AgentRunRepository interface {
+	ByIdempotency(context.Context, int64, string) (*AgentRunRecord, error)
+	Find(context.Context, int64, string) (*AgentRunRecord, error)
+	Create(context.Context, AgentRunCreateSpec, func(AgentRunSeed) (string, error)) (*AgentRunRecord, error)
+	Cancel(context.Context, int64, string) (*AgentRunRecord, error)
+	Claim(context.Context, time.Duration) (*AgentRunClaim, error)
+	// Renew returns the current cancel_requested flag, not lease freshness.
+	// A stale, expired or terminal lease must return ErrAgentRunLeaseLost.
+	Renew(context.Context, int64, string, time.Duration) (bool, error)
+	Checkpoint(context.Context, int64, string, AgentRunCheckpoint) (*AgentRunRecord, error)
+}
+
+func AgentRunTerminal(status string) bool {
+	return status == AgentRunStatusCompleted || status == AgentRunStatusFailed || status == AgentRunStatusCancelled
+}

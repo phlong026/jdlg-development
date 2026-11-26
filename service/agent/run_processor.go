@@ -1,0 +1,405 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"service/model"
+)
+
+const (
+	runProcessorMaxRequests = 6
+	runProcessorMaxTools    = 3
+	runProcessorMaxRetries  = 2
+)
+
+// RunProcessor owns no in-memory job truth. Configure its optional timing fields
+// before Run starts; every execution is fenced by a fresh repository claim.
+type RunProcessor struct {
+	repo    model.AgentRunRepository
+	catalog RunModelCatalog
+	files   RunFileReader
+	cipher  *RunContextCipher
+	usage   RunUsageRecorder
+	tools   ToolRuntime
+
+	ResponderFactory RunResponderFactory
+	Workers          int
+	LeaseDuration    time.Duration
+	RenewInterval    time.Duration
+	PollInterval     time.Duration
+}
+
+func NewRunProcessor(repo model.AgentRunRepository, catalog RunModelCatalog, files RunFileReader, cipher *RunContextCipher, usage RunUsageRecorder, tools ToolRuntime) *RunProcessor {
+	return &RunProcessor{repo: repo, catalog: catalog, files: files, cipher: cipher, usage: usage, tools: tools,
+		Workers: 2, LeaseDuration: 90 * time.Second, RenewInterval: 10 * time.Second, PollInterval: time.Second}
+}
+
+// RunProcessorError contains an internal safe category, never a dependency error
+// or a provider response. Run does not log prompts, encrypted state or keys.
+type RunProcessorError struct{ Code string }
+
+func (e *RunProcessorError) Error() string { return "Agent 任务处理暂不可用" }
+
+type runProcessorTiming struct{ lease, renew, poll time.Duration }
+
+func (p *RunProcessor) timing() runProcessorTiming {
+	t := runProcessorTiming{lease: p.LeaseDuration, renew: p.RenewInterval, poll: p.PollInterval}
+	if t.lease < time.Second || t.lease > 5*time.Minute {
+		t.lease = 90 * time.Second
+	}
+	if t.renew <= 0 || t.renew > t.lease/3 {
+		t.renew = t.lease / 3
+	}
+	if t.poll <= 0 || t.poll > time.Minute {
+		t.poll = time.Second
+	}
+	return t
+}
+
+func (p *RunProcessor) Run(ctx context.Context) {
+	if p == nil || ctx == nil {
+		return
+	}
+	workers := p.Workers
+	if workers < 1 || workers > 8 {
+		workers = 2
+	}
+	timing := p.timing()
+	var group sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			for ctx.Err() == nil {
+				_, err := p.RunOnce(ctx)
+				if err != nil && ctx.Err() == nil {
+					log.Printf("[AgentRunProcessor] execution error type=%T", err)
+				}
+				timer := time.NewTimer(timing.poll)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+			}
+		}()
+	}
+	group.Wait()
+}
+
+func (p *RunProcessor) RunOnce(ctx context.Context) (bool, error) {
+	if p == nil || p.repo == nil || ctx == nil {
+		return false, &RunProcessorError{Code: "processor_unavailable"}
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	claim, err := p.repo.Claim(ctx, p.timing().lease)
+	if err != nil {
+		return false, &RunProcessorError{Code: "claim_unavailable"}
+	}
+	if claim == nil {
+		return false, nil
+	}
+	lease := newRunProcessorLease(ctx, p, *claim)
+	defer lease.close()
+	x := &runProcessorExecution{p: p, lease: lease}
+	state, err := p.cipher.Open(claim.AgentRunRecord)
+	if err != nil {
+		code := "context_invalid"
+		if errors.Is(err, ErrRunContextKeyUnavailable) || errors.Is(err, ErrRunContextUnavailable) {
+			code = "context_key_unavailable"
+		}
+		// An unreadable checkpoint may refer to an active paid child. Preserve it
+		// even when cancellation was requested; never guess that child is stopped.
+		return true, x.park(code, time.Minute, false)
+	}
+	x.state = state
+	for {
+		if lease.lost.Load() {
+			return true, model.ErrAgentRunLeaseLost
+		}
+		if ctx.Err() != nil {
+			// Keep the durable phase unchanged. Inflight recovery remains uncertain.
+			return true, x.park("worker_stopping", time.Second, false)
+		}
+		var done bool
+		switch state.Phase {
+		case RunPhaseReady:
+			done, err = x.prepare()
+		case RunPhaseModelReady:
+			done, err = x.callModel()
+		case RunPhaseModelInflight:
+			// No locally known response survived the crash. Store=false provides no
+			// reliable way to retrieve it, and lease expiry never permits resending.
+			state.Pending = &RunResponseCheckpoint{Status: "failed", Usage: ResponsesUsage{State: "missing"},
+				Error: &ResponsesError{Code: "provider_outcome_unknown", RequestStarted: true, OutcomeUnknown: true}}
+			x.setUsageRecord()
+			state.Phase = RunPhaseUsagePending
+			err = x.save(model.AgentRunCheckpoint{Status: x.modelStatus(), Stage: x.modelStage()}, true)
+		case RunPhaseUsagePending:
+			done, err = x.recordUsageAndAdvance()
+		case RunPhaseToolPending:
+			done, err = x.advanceTool()
+		case RunPhaseFinalizing:
+			done, err = x.finalize()
+		default:
+			done, err = true, x.park("context_invalid", time.Minute, false)
+		}
+		if err != nil || done {
+			return true, err
+		}
+	}
+}
+
+type runProcessorLease struct {
+	p          *RunProcessor
+	parent     context.Context
+	ctx        context.Context
+	cancel     context.CancelFunc
+	claim      model.AgentRunClaim // only the execution goroutine modifies this copy
+	timing     runProcessorTiming
+	lost       atomic.Bool
+	userCancel atomic.Bool
+	released   atomic.Bool
+	stop       chan struct{}
+	done       chan struct{}
+	opMu       sync.Mutex
+	opCancel   context.CancelFunc
+}
+
+func newRunProcessorLease(parent context.Context, p *RunProcessor, claim model.AgentRunClaim) *runProcessorLease {
+	ctx, cancel := context.WithCancel(parent)
+	l := &runProcessorLease{p: p, parent: parent, ctx: ctx, cancel: cancel, claim: claim, timing: p.timing(), stop: make(chan struct{}), done: make(chan struct{})}
+	l.userCancel.Store(claim.Run.CancelRequested || claim.Run.Status == model.AgentRunStatusCancelRequested)
+	// Capture immutable fencing data; Checkpoint updates the execution's record.
+	id, owner := claim.Run.ID, claim.Run.LeaseOwner
+	go func() {
+		defer close(l.done)
+		ticker := time.NewTicker(l.timing.renew)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-l.stop:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if l.released.Load() {
+					return
+				}
+				if err := l.renew(id, owner); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	return l
+}
+
+func (l *runProcessorLease) close() {
+	close(l.stop)
+	l.cancel()
+	<-l.done
+}
+
+func (l *runProcessorLease) markLost() {
+	l.lost.Store(true)
+	l.cancel()
+}
+
+func (l *runProcessorLease) noteCancellation() {
+	l.userCancel.Store(true)
+	l.opMu.Lock()
+	if l.opCancel != nil {
+		l.opCancel()
+	}
+	l.opMu.Unlock()
+}
+
+func (l *runProcessorLease) renew(id int64, owner string) error {
+	if l.lost.Load() {
+		return model.ErrAgentRunLeaseLost
+	}
+	if l.ctx.Err() != nil {
+		return l.ctx.Err()
+	}
+	timeout := 5 * time.Second
+	if l.timing.lease/3 < timeout {
+		timeout = l.timing.lease / 3
+	}
+	ctx, cancel := context.WithTimeout(l.ctx, timeout)
+	defer cancel()
+	requested, err := l.p.repo.Renew(ctx, id, owner, l.timing.lease)
+	if err != nil {
+		// A failed renewal cannot prove continued ownership. Stop external work.
+		l.markLost()
+		return model.ErrAgentRunLeaseLost
+	}
+	if requested {
+		l.noteCancellation()
+	}
+	return nil
+}
+
+func (l *runProcessorLease) fresh() error { return l.renew(l.claim.Run.ID, l.claim.Run.LeaseOwner) }
+
+func (l *runProcessorLease) operation(cancelOnUser bool, timeout time.Duration) (context.Context, func()) {
+	ctx, cancel := context.WithTimeout(l.ctx, timeout)
+	if cancelOnUser {
+		l.opMu.Lock()
+		l.opCancel = cancel
+		if l.userCancel.Load() {
+			cancel()
+		}
+		l.opMu.Unlock()
+	}
+	return ctx, func() {
+		if cancelOnUser {
+			l.opMu.Lock()
+			l.opCancel = nil
+			l.opMu.Unlock()
+		}
+		cancel()
+	}
+}
+
+type runProcessorExecution struct {
+	p        *RunProcessor
+	lease    *runProcessorLease
+	state    *RunExecutionContext
+	prepared []json.RawMessage
+}
+
+func (x *runProcessorExecution) save(cp model.AgentRunCheckpoint, seal bool) error {
+	if x.lease.lost.Load() {
+		return model.ErrAgentRunLeaseLost
+	}
+	if x.lease.userCancel.Load() && !model.AgentRunTerminal(cp.Status) {
+		cp.Status = model.AgentRunStatusCancelRequested
+	}
+	if seal {
+		ciphertext, err := x.p.cipher.Seal(x.lease.claim.AgentRunRecord, x.state)
+		if err != nil {
+			return err
+		}
+		cp.ContextCiphertext = ciphertext
+	}
+	// Shutdown must not discard an already received response. The DB fence still
+	// applies to this bounded cleanup context; it does not revive an old lease.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(x.lease.parent), 5*time.Second)
+	defer cancel()
+	record, err := x.p.repo.Checkpoint(ctx, x.lease.claim.Run.ID, x.lease.claim.Run.LeaseOwner, cp)
+	if errors.Is(err, model.ErrAgentRunLeaseLost) {
+		x.lease.markLost()
+		return err
+	}
+	if err != nil || record == nil {
+		return &RunProcessorError{Code: "checkpoint_unavailable"}
+	}
+	x.lease.claim.AgentRunRecord = *record
+	if record.Run.CancelRequested {
+		x.lease.noteCancellation()
+	}
+	if cp.Release || model.AgentRunTerminal(cp.Status) {
+		x.lease.released.Store(true)
+	}
+	return nil
+}
+
+func (x *runProcessorExecution) park(code string, delay time.Duration, seal bool) error {
+	if delay < time.Second {
+		delay = time.Second
+	}
+	stage := x.lease.claim.Run.CurrentStage
+	if stage == "" {
+		stage = "read_files"
+	}
+	return x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusRetryWaiting, Stage: stage,
+		ErrorCode: code, ErrorMessage: runProcessorMessage(code), Release: true, RetryAfter: delay}, seal)
+}
+
+func (x *runProcessorExecution) finish(status, code string, step *model.AgentRunStep) error {
+	cp := model.AgentRunCheckpoint{Status: status, Stage: x.lease.claim.Run.CurrentStage,
+		ErrorCode: code, ErrorMessage: runProcessorMessage(code), Step: step}
+	if status == model.AgentRunStatusCompleted {
+		cp.Stage = "finalize_result"
+	}
+	if cp.Stage == "" {
+		cp.Stage = "read_files"
+	}
+	// Visible text is committed only with its delta by the collector. A crash
+	// may leave the encrypted snapshot behind that independent stream journal;
+	// never overwrite the journal from a recovered (older) context at terminal.
+	return x.save(cp, false)
+}
+
+func (x *runProcessorExecution) modelStatus() string {
+	if x.state != nil && x.state.ToolCount > 0 {
+		return model.AgentRunStatusFinalizing
+	}
+	return model.AgentRunStatusUnderstanding
+}
+
+func (x *runProcessorExecution) modelStage() string {
+	if x.state != nil && x.state.ToolCount > 0 {
+		return "finalize_result"
+	}
+	return "understand_requirements"
+}
+
+func runStandardStep(code, status string) *model.AgentRunStep {
+	step := &model.AgentRunStep{StepCode: code, Status: status}
+	switch code {
+	case "read_files":
+		step.StepName, step.StepOrder = "读取资料", 10
+	case "understand_requirements":
+		step.StepName, step.StepOrder = "理解需求", 20
+	case "finalize_result":
+		step.StepName, step.StepOrder = "整理最终结果", 900
+	}
+	if status == "completed" {
+		step.Progress = 100
+	}
+	return step
+}
+
+func runProcessorMessage(code string) string {
+	switch code {
+	case "":
+		return ""
+	case "user_cancelled":
+		return "任务已取消"
+	case "context_key_unavailable", "context_invalid":
+		return "任务恢复信息暂不可用，正在等待处理"
+	case "provider_outcome_unknown":
+		return "模型请求结果尚未确认，已暂停自动重试"
+	case "rate_limited":
+		return "模型服务繁忙，稍后重试"
+	case "input_too_large", "context_limit":
+		return "任务资料或上下文超过处理范围"
+	case "attachment_changed":
+		return "上传资料与任务记录不一致"
+	case "files_unavailable":
+		return "任务资料暂不可读取"
+	case "tool_limit", "model_call_limit":
+		return "本次任务已达到调用次数上限"
+	case "tool_pending_retry", "tool_runtime_unavailable", "tool_result_invalid":
+		return "工具任务正在等待结果确认"
+	case "tool_failed", "tool_cancelled":
+		return "工具任务未能完成"
+	case "usage_invalid", "usage_unavailable":
+		return "模型用量正在等待核对"
+	case "incomplete":
+		return "模型未能完整完成请求"
+	default:
+		return "任务处理暂不可用，请稍后查看"
+	}
+}

@@ -92,6 +92,7 @@ var miniprogramProfileAuthOnly = map[string]map[string]bool{
 	},
 	http.MethodPost: {
 		miniprogramAPIPrefix + "/agent/attachments":               true,
+		miniprogramAPIPrefix + "/agent/runs":                      true,
 		miniprogramAPIPrefix + "/ai/draw":                         true,
 		miniprogramAPIPrefix + "/ai/chat":                         true,
 		miniprogramAPIPrefix + "/ai/generate-prompt":              true,
@@ -248,6 +249,10 @@ func isMiniprogramProfileAuthOnly(method, path string) bool {
 		return true
 	}
 	switch method {
+	case http.MethodPost:
+		prefix, suffix := miniprogramAPIPrefix+"/agent/runs/", "/cancel"
+		segment := pathSingleSegmentBetween(path, prefix, suffix)
+		return segment != "" && path == prefix+segment+suffix
 	case http.MethodGet:
 		return pathSingleSegmentBetween(path, miniprogramAPIPrefix+"/agent/attachments/", "") != "" ||
 			positiveIDSegment(path, miniprogramAPIPrefix+"/ai/task/", "/info") ||
