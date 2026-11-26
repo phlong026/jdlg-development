@@ -36,6 +36,7 @@ function posterReader(options = {}) {
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'contentreader.js'), 'utf8'), {
     Page(value) { definition = value; }, wx, Promise, Object, Array, String, Number, Math, Error, Set, Date, encodeURIComponent,
+    setTimeout: options.setTimeout || setTimeout, clearTimeout: options.clearTimeout || clearTimeout,
     require(id) {
       if (['../../utils/note-reader-actions', '../../utils/note-interactions'].includes(id)) return { data: {}, methods: {} };
       if (id === '../../utils/phase3-api') return { request: options.request || (async () => ({ poster_url: 'https://example.test/qr.png' })) };
@@ -105,7 +106,7 @@ test('an obsolete poster request cannot unlock the next account request', async 
   assert.equal(page.data.posterBusy, false);
 });
 
-test('reader warms cropped channel covers and uses branded fallback before they are ready', async () => {
+test('reader reuses the in-flight friend cover without waiting for Moments', async () => {
   const jobs = [];
   const { page } = posterReader({
     shareImages: { prepareContentShareImage(sources, timeline) {
@@ -116,16 +117,70 @@ test('reader warms cropped channel covers and uses branded fallback before they 
   const photo = { kind: 'image', url: 'wxfile://next.jpg' };
   page.loadSequence = 1;
   const work = page.prepareNoteShareImages(page.data.content, [photo], 1);
-  assert.match(page.onShareAppMessage().imageUrl, /home-chat\.jpg$/);
+  const shared = page.onShareAppMessage();
+  assert.match(shared.imageUrl, /home-chat\.jpg$/);
+  assert.equal(typeof shared.promise?.then, 'function');
   assert.match(page.timelineShareValue().imageUrl, /home-timeline-v2\.jpg$/);
   assert.deepEqual(Array.from(jobs[0].sources), [cover, photo.url]);
   assert.deepEqual(jobs.map(job => job.timeline), [false, true]);
   jobs[0].resolve('wxfile://friend-crop.jpg');
+  const result = await shared.promise;
+  assert.equal(result.imageUrl, 'wxfile://friend-crop.jpg');
+  assert.equal(result.path, shared.path);
+  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://friend-crop.jpg');
+  assert.match(page.timelineShareValue().imageUrl, /home-timeline-v2\.jpg$/);
   jobs[1].resolve('wxfile://timeline-crop.jpg');
   await work;
   assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://friend-crop.jpg');
   assert.equal(page.timelineShareValue().imageUrl, 'wxfile://timeline-crop.jpg');
   assert.match(page.onShareAppMessage().path, /content_version=3/);
+});
+
+test('a published reader share keeps its own cover and version when the next entry loads', async () => {
+  const jobs = [];
+  const { page } = posterReader({
+    shareImages: { prepareContentShareImage(sources, timeline) {
+      return new Promise(resolve => jobs.push({ sources, timeline, resolve }));
+    } },
+  });
+  page.loadSequence = 1;
+  const first = page.prepareNoteShareImages(page.data.content, [], 1);
+  const oldShare = page.onShareAppMessage();
+  assert.equal(typeof oldShare.promise?.then, 'function');
+
+  page.loadSequence = 2;
+  page.data.content = { title: '下一篇作品', cover: { url: 'wxfile://next.jpg' } };
+  page.options = { content_id: 'content-two', content_version: '4' };
+  const second = page.prepareNoteShareImages(page.data.content, [], 2);
+  jobs[2].resolve('wxfile://next-friend.jpg');
+  jobs[3].resolve('wxfile://next-moments.jpg');
+  await second;
+
+  jobs[0].resolve('wxfile://old-friend.jpg');
+  jobs[1].resolve('wxfile://old-moments.jpg');
+  await first;
+  const oldResult = await oldShare.promise;
+  assert.match(oldResult.path, /content_id=content-one&content_version=3$/);
+  assert.equal(oldResult.imageUrl, 'wxfile://old-friend.jpg');
+  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://next-friend.jpg');
+  assert.equal(page.timelineShareValue().imageUrl, 'wxfile://next-moments.jpg');
+});
+
+test('friend share falls back after its cover deadline and preserves the original link', async () => {
+  let expire;
+  const { page } = posterReader({
+    setTimeout(callback, delay) { assert.equal(delay, 800); expire = callback; return 1; },
+    clearTimeout() {},
+    shareImages: { prepareContentShareImage() { return new Promise(() => {}); } },
+  });
+  page.loadSequence = 1;
+  void page.prepareNoteShareImages(page.data.content, [], 1);
+  const share = page.onShareAppMessage();
+  assert.equal(typeof expire, 'function');
+  expire();
+  const result = await share.promise;
+  assert.match(result.imageUrl, /home-chat\.jpg$/);
+  assert.equal(result.path, share.path);
 });
 
 test('note cover crops only detected opaque black bands before applying the native card ratio', async () => {
