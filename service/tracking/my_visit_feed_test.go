@@ -563,6 +563,54 @@ func TestMyCustomerTrackingResolvesTemplateOpenedFromHomepageShare(t *testing.T)
 	})
 }
 
+func TestMyVisitorEntriesIncludeAuthorizedVersionCover(t *testing.T) {
+	s, rows, scope, now := myVisitorsFixture(t)
+	row := rows["share/token-share-1"]
+	var share Share
+	if err := json.Unmarshal(row.Payload, &share); err != nil {
+		t.Fatal(err)
+	}
+	share.Route, share.Content, share.Version = publishedReaderRoute, "c-1", 1
+	row.Payload = marshal(share)
+	rows["share/token-share-1"] = row
+	cover := Asset{ID: "contentcoveroneabcdefghijklmnopq", Kind: "image"}
+	cover.URL = "/api/v1/miniprogram/tracking/media/" + cover.ID
+	content := Content{ID: share.Content, Version: share.Version, Title: "图文分享", Status: "published", Owner: share.Owner, Cover: &cover}
+	for _, r := range []Record{
+		record("content", content.ID, content.Owner, now, content),
+		record("version", contentKey(content.ID, content.Version), content.Owner, now, content),
+		record("media", cover.ID, content.Owner, now, cover),
+	} {
+		if err := rows.Put(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	f := Filter{AsOf: now, Visitor: "u:77", Limit: 20}
+	detail, err := s.MyVisitorEntries(context.Background(), scope, scope.Actor, f)
+	if err != nil || len(detail.Items) != 2 {
+		t.Fatalf("customer details: items=%+v err=%v", detail.Items, err)
+	}
+	for _, item := range detail.Items {
+		if item.Status != "published" || item.Version != 1 || item.Cover == nil || item.Cover.URL != cover.URL {
+			t.Fatalf("expected the authorized visit version cover, got %+v", item)
+		}
+	}
+
+	if err := rows.Put(record("media", cover.ID, "other-company", now, cover)); err != nil {
+		t.Fatal(err)
+	}
+	detail, err = s.MyVisitorEntries(context.Background(), scope, scope.Actor, f)
+	if err != nil || len(detail.Items) != 2 {
+		t.Fatalf("customer details: items=%+v err=%v", detail.Items, err)
+	}
+	for _, item := range detail.Items {
+		if item.Cover != nil {
+			t.Fatalf("foreign cover leaked into authorized visit: %+v", item)
+		}
+	}
+}
+
 func TestMyVisitorEntriesShowsRevokedReadingStatusWithoutCover(t *testing.T) {
 	s, rows, scope, now := myVisitorsFixture(t)
 	row := rows["share/token-share-1"]

@@ -910,10 +910,7 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 			key, ok := myEventContentKey(Event{Route: entry.Route, Content: entry.Content, Version: entry.Version, Share: entry.ShareID}, shareIndex)
 			if ok {
 				if material, exists := materials[key]; exists {
-					entry.Title, entry.Status = material.Title, material.Status
-					if entry.Route == templateTrackingRoute {
-						entry.Cover = material.Cover
-					}
+					entry.Title, entry.Status, entry.Cover = material.Title, material.Status, material.Cover
 				}
 			}
 			if strings.TrimSpace(entry.Title) == "" || entry.Title == entry.Route || strings.HasPrefix(entry.Title, "pages/") {

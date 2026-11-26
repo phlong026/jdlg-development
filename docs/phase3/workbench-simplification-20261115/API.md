@@ -11,7 +11,7 @@
 ## 指定素材的本人访客
 
 - `GET /api/v1/miniprogram/tracking/my-visitors`
-- `GET /api/v1/miniprogram/tracking/my-visitors/entries?visitor=<visitor_key>`
+- `GET /api/v1/miniprogram/tracking/my-visitors/entries?visitor=<visitor_key>` 返回本人分享链路内的逐次访问。可访问且有封面的素材按浏览时的版本返回 `cover`，撤回或不可访问素材不返回封面。
 
 在原日期、快照、分页、访客和权限参数上，可提供`route_key`、`content_id`、`content_version`。版本必须与素材ID一起提供。筛选在服务端聚合和分页之前执行，采用与`my-content-stats`相同的合集归组键；同一访客跨本人分享去重，浏览次数仍累加。指定素材时，不加入仅有关联项目但未浏览该素材的客户。
 
