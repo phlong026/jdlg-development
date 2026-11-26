@@ -33,8 +33,6 @@ type MyShare struct {
 	DirectoryViews int        `json:"directory_views,omitempty"`
 	ContentViews   int        `json:"content_views,omitempty"`
 	LastVisit      *time.Time `json:"last_visit,omitempty"`
-	SelfPageViews  int        `json:"self_page_views,omitempty"`
-	LastSelfVisit  *time.Time `json:"last_self_visit,omitempty"`
 	// AvgViewsPerVisitor 是"人均浏览"口径的参与度参考（B17）：总浏览/访客数，
 	// 保留一位小数。它是比值不是事实声明——访客数受匿名与登录流失影响。
 	AvgViewsPerVisitor float64 `json:"avg_views_per_visitor,omitempty"`
@@ -211,7 +209,6 @@ func (s *Service) MyShares(ctx context.Context, scope Scope, actor int64, f Filt
 				item := MyShare{ID: share.ID, At: row.at, Route: share.Route, Content: share.Content, Version: share.Version, Channel: share.Channel, Expires: share.Expires, Revoked: share.Revoked}
 				stats := traffic[share.ID]
 				item.Visitors, item.Views, item.DirectoryViews, item.ContentViews, item.LastVisit = len(stats.visitors), stats.views, stats.directoryViews, stats.contentViews, stats.last
-				item.SelfPageViews, item.LastSelfVisit = stats.selfViews, stats.lastSelf
 				if item.Visitors > 0 && item.Views > 0 {
 					item.AvgViewsPerVisitor = math.Round(float64(item.Views)/float64(item.Visitors)*10) / 10
 				}
@@ -271,7 +268,6 @@ func (s *Service) MyShares(ctx context.Context, scope Scope, actor int64, f Filt
 				item := MyShare{ID: share.ID, At: row.at, Route: share.Route, Content: share.Content, Version: share.Version, Channel: share.Channel, Expires: share.Expires, Revoked: share.Revoked}
 				stats := traffic[share.ID]
 				item.Visitors, item.Views, item.DirectoryViews, item.ContentViews, item.LastVisit = len(stats.visitors), stats.views, stats.directoryViews, stats.contentViews, stats.last
-				item.SelfPageViews, item.LastSelfVisit = stats.selfViews, stats.lastSelf
 				if item.Visitors > 0 && item.Views > 0 {
 					item.AvgViewsPerVisitor = math.Round(float64(item.Views)/float64(item.Visitors)*10) / 10
 				}
@@ -519,8 +515,6 @@ type myShareTrafficStats struct {
 	directoryViews int
 	contentViews   int
 	last           *time.Time
-	selfViews      int
-	lastSelf       *time.Time
 }
 
 func myShareTraffic(r Repository, owners, shares []string, f Filter, actor string) (map[string]myShareTrafficStats, error) {
@@ -539,7 +533,7 @@ func myShareTraffic(r Repository, owners, shares []string, f Filter, actor strin
 		if json.Unmarshal(row.Payload, &event) != nil {
 			return nil, ErrUnavailable
 		}
-		if event.Type != "page_view" || event.Share == "" || event.Share != row.Share || event.Received.After(f.AsOf) || event.Occurred.After(f.AsOf) || invalidMyShareEvent(event) {
+		if event.Type != "page_view" || event.Share == "" || event.Share != row.Share || event.Received.After(f.AsOf) || event.Occurred.After(f.AsOf) || excludedMyShareEvent(event) {
 			continue
 		}
 		events = append(events, myShareAcceptedEvent{row, event})
@@ -556,27 +550,11 @@ func myShareTraffic(r Repository, owners, shares []string, f Filter, actor strin
 	}
 	for _, item := range events {
 		visitor := resolve(item.row)
-		if meta.deleted[item.row.Session] || deleted[visitor] {
+		if visitor == actor || meta.deleted[item.row.Session] || deleted[visitor] {
 			continue
 		}
 		event := item.event
 		stats := out[event.Share]
-		at := event.Occurred
-		if visitor == actor {
-			// A self-open is visible only when the server verified the share
-			// attribution for the current sharer's identity.
-			if event.Attribution == "share" {
-				stats.selfViews++
-				if stats.lastSelf == nil || at.After(*stats.lastSelf) {
-					stats.lastSelf = &at
-				}
-				out[event.Share] = stats
-			}
-			continue
-		}
-		if hasFlag(event, "self") {
-			continue
-		}
 		if stats.visitors == nil {
 			stats.visitors = map[string]bool{}
 		}
@@ -587,6 +565,7 @@ func myShareTraffic(r Repository, owners, shares []string, f Filter, actor strin
 		} else if event.Route == publishedReaderRoute && event.Content != "" {
 			stats.contentViews++
 		}
+		at := event.Occurred
 		if stats.last == nil || at.After(*stats.last) {
 			stats.last = &at
 		}
@@ -595,12 +574,8 @@ func myShareTraffic(r Repository, owners, shares []string, f Filter, actor strin
 	return out, nil
 }
 
-func invalidMyShareEvent(event Event) bool {
-	return hasFlag(event, "preview") || hasFlag(event, "test") || hasFlag(event, "abnormal") || hasFlag(event, "duplicate")
-}
-
 func excludedMyShareEvent(event Event) bool {
-	return hasFlag(event, "self") || invalidMyShareEvent(event)
+	return hasFlag(event, "self") || hasFlag(event, "preview") || hasFlag(event, "test") || hasFlag(event, "abnormal") || hasFlag(event, "duplicate")
 }
 
 // MyShareVisits returns only traffic attributed to one share that is still
