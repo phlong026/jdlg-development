@@ -312,6 +312,25 @@ func (p *AITaskProcessor) submitTask(task *model.AITask) error {
 		}
 	}
 
+	if taskType == "ai_draw" && isDrawCanvasFollowSource(payload) {
+		// The dimensions describe the uploaded main image, even when a tool or
+		// template appends style images through the generic reference fields.
+		source, _ := payload["original_image_url"].(string)
+		if source = strings.TrimSpace(source); source != "" {
+			if len(imageURLs) == 0 {
+				imageURL = source
+			} else {
+				ordered := []string{source}
+				for _, url := range imageURLs {
+					if strings.TrimSpace(url) != source {
+						ordered = append(ordered, url)
+					}
+				}
+				imageURLs = ordered
+			}
+		}
+	}
+
 	// AI 绘画任务：若无前缀/后缀则后端兜底拼接「请帮我生成图片，」及画面风格/清晰度/画布大小
 	// 乡村别墅设计、全能设计、建筑换新和亲子设计已经有完整的提示词，不需要再次处理
 	if taskType == "ai_draw" && task.Scene != "rural_villa_design" && task.Scene != "allround_design" && task.Scene != "building_replacement" && task.Scene != "parent_child_design" && task.Scene != "new_minnan_tool_text_to_image" && task.Scene != "new_minnan_tool_image_to_image" {

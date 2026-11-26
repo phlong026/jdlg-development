@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 
+	"service/component"
 	"service/function"
 	"service/model"
 
@@ -25,6 +26,8 @@ type AllroundDesignRequest struct {
 	DesignType    string `json:"design_type" binding:"required,oneof=style_transform poster cultural"` // 设计类型
 	Quality       string `json:"quality"`                                                              // 清晰度
 	Canvas        string `json:"canvas"`                                                               // 画布比例
+	SourceWidth   int    `json:"source_width"`                                                         // 自动比例使用的主图宽度
+	SourceHeight  int    `json:"source_height"`                                                        // 自动比例使用的主图高度
 	GenerateCount int64  `json:"generate_count"`                                                       // 生成张数
 	UserPrompt    string `json:"user_prompt"`                                                          // 用户补充描述
 
@@ -76,6 +79,20 @@ func handleAllroundDesign(c *gin.Context, codeSessionModel *model.CodeSessionRed
 			"msg":  FormatValidationError("参数错误: " + err.Error()),
 		})
 		return
+	}
+
+	followSource := strings.TrimSpace(req.Canvas) == component.DrawCanvasFollowSource
+	if followSource {
+		if req.DesignType != "style_transform" || strings.TrimSpace(req.OriginalImage) == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "请先上传风格转换的主图，或手动选择画面比例"})
+			return
+		}
+		if err := component.ValidateDrawSourceCanvas(map[string]interface{}{
+			"canvas": req.Canvas, "source_width": req.SourceWidth, "source_height": req.SourceHeight,
+		}); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
+			return
+		}
 	}
 
 	// 获取计费配置
@@ -166,6 +183,11 @@ func handleAllroundDesign(c *gin.Context, codeSessionModel *model.CodeSessionRed
 		payload["product_type"] = req.ProductType
 	}
 
+	if followSource {
+		payload["original_image_url"] = referenceImageURL
+		payload["source_width"] = req.SourceWidth
+		payload["source_height"] = req.SourceHeight
+	}
 	if referenceImageURL != "" {
 		payload["image_url"] = referenceImageURL
 		if len(req.ReferenceImages) > 0 {

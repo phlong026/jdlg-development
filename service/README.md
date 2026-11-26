@@ -182,6 +182,10 @@ AI_VIDEO_MODEL=veo-3.1-landscape-fast-fl
 
 线上将 `LAOZHANG_IMAGE_MODEL` 设为 `gpt-image-2.6-web`。老张绘图主链失败时依次尝试 `gpt-image-2.5-sunburst-vip`、Gemini 3 Pro Image 和 Seedream 4.5。2.6 Web 成功出图按老张公开价为 0.03 美元/张，原生细节约 2K，4K 输出由约 2K 放大。[老张 GPT Image 2.6 文档](https://docs.laozhang.ai/en/api-capabilities/gpt-image-2-6)
 
+图生图的「跟随原图」请求使用 `canvas: "source"`。普通 `/ai/draw` 将 `original_image_url`、`source_width`、`source_height` 放在 `payload` 内。`/ai/allround-design` 的 `style_transform` 使用顶层 `original_image` 和同名尺寸字段。宽高为主图按正确方向显示的整数像素尺寸。手动比例只需传原有 `canvas` 值。
+
+服务端优先请求合法的同比例尺寸。上游只能接近目标比例时，结果在存储前等比缩放并居中补白，原图下载和水印预览都使用修正后的画布。来源尺寸单边上限为 16384 像素，约分后的最小同比例画布超过 16777216 像素时，接口提示手动选择比例。
+
 流式聊天的老张默认接口为 `https://api2.laozhang.ai/v1/chat/completions`（[官方备用域名公告](https://www.laozhang.ai/zh-cn)），模型仍为 `gpt-5.5`。`ai_api_config` 中启用的 `ai_chat` 配置可覆盖接口和密钥；修改数据库后需失效 Redis 的 `ai_api_config:task_type:ai_chat` 缓存。供应商决定模型及环境密钥，接口路径决定 Completions 或 Responses 协议；二者独立，不能根据 Completions 路径推断为老张。显式供应商与已知接口主机冲突时会拒绝请求。未配置老张密钥时继续沿用方舟默认；后台明确配置的原域名不会被强制替换。
 
 ## 数据库表结构

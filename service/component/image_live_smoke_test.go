@@ -3,10 +3,12 @@
 package component
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	_ "golang.org/x/image/webp"
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
@@ -32,6 +34,11 @@ type liveImageSmokeSummary struct {
 	Kind             string   `json:"kind"`
 	Width            int      `json:"width"`
 	Height           int      `json:"height"`
+	RawWidth         int      `json:"raw_width"`
+	RawHeight        int      `json:"raw_height"`
+	SourceWidth      int      `json:"source_width,omitempty"`
+	SourceHeight     int      `json:"source_height,omitempty"`
+	RequestedSize    string   `json:"requested_size"`
 	FallbackModels   []string `json:"fallback_models"`
 	ImageBytes       int64    `json:"image_bytes"`
 	StorageHost      string   `json:"storage_host"`
@@ -80,10 +87,18 @@ func TestLiveImageSmoke(t *testing.T) {
 	processor := NewAITaskProcessor(nil, nil, nil, nil, nil, nil, nil, nil, cfg)
 	referenceURL := os.Getenv("JDLG_DRAW_SMOKE_REFERENCE")
 	hasReference := referenceURL != ""
-	kind, canvas, wantWidth, wantHeight := "text-to-image", "1:1", 2048, 2048
-	prompt := liveImageSmokePrompt
+	kind, prompt := "text-to-image", liveImageSmokePrompt
+	payload := map[string]interface{}{"generate_count": 1, "canvas": "1:1", "quality": "hd"}
+	var source liveImageFile
 	if hasReference {
-		kind, canvas, wantHeight = "image-to-image", "16:9", 1152
+		source, err = readLiveImageFile(context.Background(), referenceURL)
+		if err != nil {
+			t.Fatalf("read synthetic reference dimensions: %v", err)
+		}
+		kind = "image-to-image"
+		payload["canvas"] = DrawCanvasFollowSource
+		payload["original_image_url"] = referenceURL
+		payload["source_width"], payload["source_height"] = source.Width, source.Height
 		prompt = "Use the attached reference. Keep its background, aspect ratio and central lettering. Add a small thin outline circle in the upper left corner."
 	}
 	runtimeConfig := processor.applyRuntimeAIDrawProviderDefaults(dbConfig, "ai_draw", hasReference)
@@ -118,17 +133,18 @@ func TestLiveImageSmoke(t *testing.T) {
 		"ai_draw",
 		runtimeConfig,
 		nil,
-		map[string]interface{}{
-			"generate_count": 1,
-			"canvas":         canvas,
-			"quality":        "hd",
-		},
+		payload,
 		prompt,
 		referenceURL,
 		nil,
 	)
 	defer taskCtx.Cancel()
 
+	body, err := pool.buildRequestBody(taskCtx)
+	if err != nil {
+		t.Fatalf("build live smoke request: %v", err)
+	}
+	requestedSize, _ := body["size"].(string)
 	result := pool.executeAITask(taskCtx)
 	if !result.Success {
 		t.Fatalf("image pipeline failed; inspect the private smoke log")
@@ -137,38 +153,39 @@ func TestLiveImageSmoke(t *testing.T) {
 		t.Fatalf("expected exactly one generated image, got %d", len(result.ResultURLs))
 	}
 
-	status, size, storageHost, err := verifyGeneratedImage(taskCtx.ctx, result.ResultURL)
+	preview, err := readLiveImageFile(taskCtx.ctx, result.ResultURL)
 	if err != nil {
-		t.Fatalf("verify generated image URL: %v", err)
+		t.Fatalf("read stored preview: %v", err)
 	}
-
-	downloadCtx, cancel := context.WithTimeout(taskCtx.ctx, 45*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(downloadCtx, http.MethodGet, result.ResultURL, nil)
+	raw, err := readLiveImageFile(taskCtx.ctx, result.ResultURLRaw)
 	if err != nil {
-		t.Fatal("could not build served output dimensions check")
+		t.Fatalf("read stored original: %v", err)
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal("could not download served output for dimensions check")
-	}
-	defer resp.Body.Close()
-	imageConfig, _, err := image.DecodeConfig(io.LimitReader(resp.Body, 32<<20))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatal("could not decode served image header")
-	}
-	if imageConfig.Width != wantWidth || imageConfig.Height != wantHeight {
-		t.Fatalf("served dimensions %dx%d, want %dx%d", imageConfig.Width, imageConfig.Height, wantWidth, wantHeight)
+	for _, file := range []liveImageFile{preview, raw} {
+		if hasReference && file.Width*source.Height != file.Height*source.Width {
+			t.Fatalf("stored dimensions %dx%d differ from reference ratio %d:%d", file.Width, file.Height, source.Width, source.Height)
+		}
+		if !hasReference && (file.Width != 2048 || file.Height != 2048) {
+			t.Fatalf("stored text-to-image dimensions %dx%d, want 2048x2048", file.Width, file.Height)
+		}
 	}
 
 	summaryJSON, err := json.Marshal(liveImageSmokeSummary{
-		Kind: kind, Width: imageConfig.Width, Height: imageConfig.Height, FallbackModels: fallbackModels,
 		Model:            result.UsedModel,
 		EndpointHost:     hostname(result.APIEndpoint),
 		GeneratedCount:   len(result.ResultURLs),
-		ImageBytes:       size,
-		StorageHost:      storageHost,
-		StorageGETStatus: status,
+		Kind:             kind,
+		Width:            preview.Width,
+		Height:           preview.Height,
+		RawWidth:         raw.Width,
+		RawHeight:        raw.Height,
+		SourceWidth:      source.Width,
+		SourceHeight:     source.Height,
+		RequestedSize:    requestedSize,
+		FallbackModels:   fallbackModels,
+		ImageBytes:       preview.Bytes,
+		StorageHost:      preview.Host,
+		StorageGETStatus: preview.Status,
 	})
 	if err != nil {
 		t.Fatalf("marshal smoke summary: %v", err)
@@ -208,42 +225,45 @@ func readLiveImageConfig(ctx context.Context, tx *sql.Tx) (*AIAPIConfigData, err
 	return result, nil
 }
 
-func verifyGeneratedImage(ctx context.Context, imageURL string) (status int, size int64, host string, err error) {
-	parsed, err := url.Parse(imageURL)
-	if err != nil {
-		return 0, 0, "", err
-	}
-	if parsed.Scheme != "https" || parsed.Hostname() == "" {
-		return 0, 0, "", fmt.Errorf("result URL is not HTTPS")
-	}
+type liveImageFile struct {
+	Width, Height int
+	Bytes         int64
+	Host          string
+	Status        int
+}
 
+func readLiveImageFile(ctx context.Context, imageURL string) (liveImageFile, error) {
+	parsed, err := url.Parse(imageURL)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
+		return liveImageFile{}, fmt.Errorf("image URL is not HTTPS")
+	}
 	requestCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, imageURL, nil)
 	if err != nil {
-		return 0, 0, parsed.Hostname(), err
+		return liveImageFile{}, err
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return 0, 0, parsed.Hostname(), err
+		return liveImageFile{}, fmt.Errorf("image download failed")
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return resp.StatusCode, 0, parsed.Hostname(), fmt.Errorf("storage returned HTTP %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "image/") {
+		return liveImageFile{}, fmt.Errorf("image download returned HTTP %d or non-image content", resp.StatusCode)
 	}
-	if contentType := strings.ToLower(resp.Header.Get("Content-Type")); !strings.HasPrefix(contentType, "image/") {
-		return resp.StatusCode, 0, parsed.Hostname(), fmt.Errorf("storage returned non-image content type")
-	}
-
 	const maxImageBytes = int64(32 << 20)
-	size, err = io.Copy(io.Discard, io.LimitReader(resp.Body, maxImageBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
+	if err != nil || int64(len(data)) > maxImageBytes {
+		return liveImageFile{}, fmt.Errorf("unexpected image download size")
+	}
+	header, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		return resp.StatusCode, size, parsed.Hostname(), err
+		return liveImageFile{}, fmt.Errorf("read image dimensions: %w", err)
 	}
-	if size == 0 || size > maxImageBytes {
-		return resp.StatusCode, size, parsed.Hostname(), fmt.Errorf("unexpected image size")
-	}
-	return resp.StatusCode, size, parsed.Hostname(), nil
+	return liveImageFile{
+		Width: header.Width, Height: header.Height, Bytes: int64(len(data)),
+		Host: parsed.Hostname(), Status: resp.StatusCode,
+	}, nil
 }
 
 func hostname(rawURL string) string {

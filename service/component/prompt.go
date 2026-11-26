@@ -52,7 +52,9 @@ func BuildAIDrawPrompt(payload map[string]interface{}) string {
 		}
 	}
 	canvas, _ := payload["canvas"].(string)
-	if canvas == "" {
+	if isDrawCanvasFollowSource(payload) {
+		canvas = "跟随上传主图"
+	} else if canvas == "" {
 		canvas = "16:9"
 	}
 	prompt = StripUserPromptFromAIDraw(prompt)

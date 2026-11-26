@@ -81,7 +81,7 @@
             bindtap="onSelectCanvas"
             data-value="{{item.value}}"
           >
-            <view class="aitoolworkbench-canvas-icon canvas-{{item.value === '16:9' ? 'landscape' : item.value === '1:1' ? 'square' : 'portrait'}}"></view>
+            <view class="aitoolworkbench-canvas-icon canvas-{{item.icon}}"></view>
             <text class="aitoolworkbench-canvas-text">{{item.size}}</text>
           </view>
         </view>

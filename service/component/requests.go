@@ -894,7 +894,7 @@ func stripGPTImage2VipDrawTopLevelFields(body map[string]interface{}) {
 
 func shouldMergePayloadFieldToRequestBody(taskCtx *AITaskContext, key string) bool {
 	switch key {
-	case "prompt", "image", "image_url", "images", "image_urls", "reference_images", "original_image_urls", "reference_image_urls", "ordered_image_urls":
+	case "prompt", "image", "image_url", "images", "image_urls", "reference_images", "original_image_urls", "reference_image_urls", "ordered_image_urls", "source_width", "source_height":
 		return false
 	}
 	if taskCtx != nil && taskCtx.TaskType == "ai_draw" && isGeminiGenerateContentConfig(taskCtx.APIConfig) {
@@ -1906,6 +1906,10 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 	if rawImageURL != "" {
 		replacePlaceholder(body, "{{image_url}}", rawImageURL)
 	}
+	followSource := taskCtx.TaskType == "ai_draw" && isDrawCanvasFollowSource(taskCtx.Payload)
+	if followSource && strings.TrimSpace(rawImageURL) == "" {
+		return nil, fmt.Errorf("请先上传主图，或手动选择画面比例")
+	}
 	if isRunningHubAsyncConfig(taskCtx.APIConfig) {
 		replacePlaceholder(body, "{{width}}", payloadStringValue(taskCtx.Payload, "848", "width"))
 		replacePlaceholder(body, "{{height}}", payloadStringValue(taskCtx.Payload, "1280", "height"))
@@ -1980,10 +1984,31 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 		aspectRatio = GetAspectRatioFromPayload(taskCtx.Payload)
 		normalizedImageSize = GetImageSizeFromPayload(taskCtx.Payload)
 		requestImageSize = normalizedImageSize
-		if isGPTImage2VipConfig(taskCtx.APIConfig) {
+		if followSource {
+			aspect, err := readDrawSourceAspect(taskCtx.Payload)
+			if err != nil {
+				return nil, err
+			}
+			var preferredLongEdge int
+			normalizedImageSize, preferredLongEdge = drawSourceQuality(taskCtx.Payload)
+			aspectRatio = closestDrawAspect(aspect, drawSourceFallbackAspects)
+			requestImageSize = normalizedImageSize
+			switch {
+			case isGPTImage2VipConfig(taskCtx.APIConfig):
+				switch resolveConfiguredModel(taskCtx.APIConfig) {
+				case config.LaoZhangWebImageModel, config.LaoZhangVIPFallbackImageModel, "gpt-image-2.5-flare-vip":
+					size := drawSourceProviderSize(aspect, preferredLongEdge)
+					requestImageSize = fmt.Sprintf("%dx%d", size.width, size.height)
+				default:
+					legacyAspect := closestDrawAspect(aspect, drawSourceLegacyGPTAspects)
+					requestImageSize = gptImage2VipPixelSizeMap[normalizedImageSize][legacyAspect]
+				}
+			case isSeedreamAPIConfig(taskCtx.APIConfig):
+				requestImageSize = seedreamPixelSizeMap[normalizedImageSize][aspectRatio]
+			}
+		} else if isGPTImage2VipConfig(taskCtx.APIConfig) {
 			requestImageSize = GetGPTImage2VipSizeFromPayload(taskCtx.Payload)
-		}
-		if isSeedreamAPIConfig(taskCtx.APIConfig) {
+		} else if isSeedreamAPIConfig(taskCtx.APIConfig) {
 			requestImageSize = GetSeedreamImageSizeFromPayload(taskCtx.Payload)
 		}
 		if aspectRatio != "" {
@@ -1996,6 +2021,9 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 
 	// 合并用户自定义参数
 	for k, v := range taskCtx.Payload {
+		if followSource && k == "canvas" {
+			continue
+		}
 		if shouldMergePayloadFieldToRequestBody(taskCtx, k) {
 			body[k] = v
 		}
@@ -2667,13 +2695,33 @@ func (p *RequestPool) saveResultToOSS(taskCtx *AITaskContext, data []byte, respo
 		}
 	}
 
+	followSource := taskCtx.TaskType == "ai_draw" && isDrawCanvasFollowSource(taskCtx.Payload)
+	if followSource {
+		aspect, err := readDrawSourceAspect(taskCtx.Payload)
+		if err != nil {
+			return "", "", err
+		}
+		_, preferredLongEdge := drawSourceQuality(taskCtx.Payload)
+		target := aspect.outputSize(preferredLongEdge)
+		imageData, err = normalizeDrawSourceOutput(imageData, target.width, target.height)
+		if err != nil {
+			return "", "", fmt.Errorf("校验跟随原图的成图失败: %w", err)
+		}
+		contentType = http.DetectContentType(imageData)
+	}
+
 	now := time.Now()
 	prefix := NormalizePrefix(p.cfg.COS.Prefix)
 	baseDir := path.Join("ai_results", taskCtx.TaskType, now.Format("2006/01/02"))
 	uid := uuid.New().String()[:8]
 
 	uploadOne := func(keySuffix string, body []byte, ct string) (string, error) {
-		objectKey := path.Join(baseDir, fmt.Sprintf("%s_%s_%s%s", taskCtx.TaskNo, uid, keySuffix, ext))
+		fileExt := ext
+		if followSource {
+			ct = http.DetectContentType(body)
+			fileExt = imageExtFromContentType(ct)
+		}
+		objectKey := path.Join(baseDir, fmt.Sprintf("%s_%s_%s%s", taskCtx.TaskNo, uid, keySuffix, fileExt))
 		fullKey := objectKey
 		if prefix != "" {
 			fullKey = path.Join(prefix, objectKey)

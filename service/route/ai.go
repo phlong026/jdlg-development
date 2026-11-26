@@ -619,6 +619,16 @@ func RegisterAIRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSessionRed
 	})
 }
 
+func validateAIRequestSourceCanvas(scene string, payload map[string]interface{}) error {
+	if strings.TrimSpace(getStringFromPayload(payload, "canvas")) != component.DrawCanvasFollowSource {
+		return nil
+	}
+	if !strings.HasPrefix(scene, "ai_draw") || strings.TrimSpace(getStringFromPayload(payload, "original_image_url")) == "" {
+		return fmt.Errorf("请先上传主图，或手动选择画面比例")
+	}
+	return component.ValidateDrawSourceCanvas(payload)
+}
+
 // handleAIRequest 统一的AI请求处理
 func handleAIRequest(c *gin.Context, codeSessionModel *model.CodeSessionRedisModel, userModel *model.UserRedisModel, pricingModel *model.AIPricingModel, taskModel *model.AITaskModel, stoneRecordModel *model.StoneRecordModel, userOrderModel *model.UserOrderModel, inviteRelationModel *model.InviteRelationModel, aiToolModel *model.AIToolModel, templateModel *model.TemplateModel, templateUnlockModel *model.TemplateUnlockModel) {
 	var req AIRequest
@@ -637,6 +647,11 @@ func handleAIRequest(c *gin.Context, codeSessionModel *model.CodeSessionRedisMod
 			"code": 401,
 			"msg":  "未通过token验证",
 		})
+		return
+	}
+
+	if err := validateAIRequestSourceCanvas(req.Scene, req.Payload); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
 		return
 	}
 
