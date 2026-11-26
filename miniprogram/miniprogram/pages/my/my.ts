@@ -1171,13 +1171,16 @@ Page({
     }
 
     const storedToken = String(wx.getStorageSync('token') || '');
-    if (
-      (action === 'shareVisits' || action === 'customers')
-      && (!this.data.hasShareVisitAccess || !storedToken || storedToken !== String(this.data.token || ''))
-    ) {
-      // customers 与 shareVisits 同页同权限：无追踪授权的账号进入只会收到 403，提前拦截
-      wx.showToast({ title: '当前账号无分享访问权限', icon: 'none' });
-      return;
+    if (action === 'shareVisits' || action === 'customers') {
+      const sameAccount = storedToken && storedToken === String(this.data.token || '');
+      if (sameAccount && this.data.shareVisitAccessLoading) {
+        wx.showToast({ title: '正在核对分享访问权限', icon: 'none' });
+        return;
+      }
+      if (!sameAccount || !this.data.hasShareVisitAccess) {
+        wx.showToast({ title: '当前账号无分享访问权限', icon: 'none' });
+        return;
+      }
     }
 
     const contentActions = ['myProjects', 'projectNotes', 'contentWorkbench', 'aiWriting', 'assetLibrary', 'shareMaterials', 'publish', 'aiVideoStudio'];

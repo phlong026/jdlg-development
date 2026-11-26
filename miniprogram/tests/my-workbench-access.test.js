@@ -261,3 +261,38 @@ test('认证设计师工作台使用确认的2×2主项顺序，收起能力仍�
   assert.deepEqual(owner.navigations, []);
   assert.equal(owner.toasts.length, 1);
 });
+
+test('客户意向在本人分享权限加载期间提示核对中，获准后同一入口可以进入', async () => {
+  const permission = deferred();
+  const { page, navigations, toasts } = loadPage({ shareContext: () => permission.promise });
+  const loading = page.loadShareVisitAccess();
+  await page.loadWorkbenchAccess();
+  const tap = { currentTarget: { dataset: { action: 'customers' } } };
+
+  assert.ok(page.data.workbenchMenuItems.some(item => item.action === 'customers'));
+  page.onWorkbenchMenuTap(tap);
+  assert.equal(toasts.at(-1), '正在核对分享访问权限');
+  assert.deepEqual(navigations, []);
+
+  permission.resolve({ can_view: true, owners: ['designer-7'] });
+  await loading;
+  page.onWorkbenchMenuTap(tap);
+  assert.deepEqual(navigations, ['/pages/sharevisits/sharevisits']);
+});
+
+test('本人分享权限在响应明确拒绝后才提示无权限', async () => {
+  const permission = deferred();
+  const { page, navigations, toasts } = loadPage({ shareContext: () => permission.promise });
+  const loading = page.loadShareVisitAccess();
+  await page.loadWorkbenchAccess();
+  const tap = { currentTarget: { dataset: { action: 'customers' } } };
+
+  page.onWorkbenchMenuTap(tap);
+  assert.equal(toasts.at(-1), '正在核对分享访问权限');
+  permission.resolve({ can_view: false, owners: [] });
+  await loading;
+
+  page.onWorkbenchMenuTap(tap);
+  assert.equal(toasts.at(-1), '当前账号无分享访问权限');
+  assert.deepEqual(navigations, []);
+});
