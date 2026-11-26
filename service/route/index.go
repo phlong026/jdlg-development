@@ -125,6 +125,8 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		miniprogramAI.Use(MiniprogramBannedBlock(userDBModel))
 		agentAttachments := agent.NewAttachmentService(model.NewAgentAttachmentModel(userDBModel.DB), agent.NewCOSAttachmentStorage(component.GetCOSClient(), cfg))
 		registerAgentAttachmentRoutes(miniprogramAI.Group("/agent"), agentAttachments)
+		agentModels := agent.NewCatalogService(model.NewAgentCatalogModel(userDBModel.DB), model.NewAgentProviderModel(userDBModel.DB))
+		registerAgentModelRoutes(miniprogramAI.Group("/agent"), agentModels)
 		stopAgentAttachments = startAgentAttachmentCleanup(reportContext, agentAttachments)
 		RegisterReportRoutes(miniprogram, miniprogramAI, v1, reportModule)
 		RegisterAIRoutes(miniprogramAI, codeSessionModel, userModel, pricingModel, taskModel, stoneRecordModel, userOrderModel, inviteRelationModel, aiToolModel, templateModel, templateUnlockModel)
@@ -235,6 +237,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 			log.Printf("[AI运营] 初始化告警设置表失败（告警将使用默认阈值）: %v", err)
 		}
 		RegisterAIManagementRoutes(managementAuth, pricingModel, apiConfigModel, pricingVersionModel)
+		registerAgentModelManagementRoutes(managementAuth, agentModels)
 		RegisterAIVideoStudioManagementRoutes(managementAuth, aiVideoStudioStore, trackingService, polishService)
 		RegisterAIOverviewManagementRoutes(managementAuth, taskModel, videoTaskModel, pricingModel, pricingVersionModel, aiToolModel, supportTicketModel, aiOpsSettingsModel)
 		// 内容抽检（4a）：模型在 main.go 初始化并注入 processor；nil 安全（建表失败时接口返回空）
