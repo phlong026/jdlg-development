@@ -24,6 +24,25 @@ import (
 	"service/config"
 )
 
+func TestCenterCropFillsChatCover(t *testing.T) {
+	tests := []struct {
+		name string
+		src  image.Rectangle
+		want image.Rectangle
+	}{
+		{"landscape", image.Rect(0, 0, 1600, 900), image.Rect(237, 0, 1362, 900)},
+		{"portrait", image.Rect(0, 0, 900, 1600), image.Rect(0, 440, 900, 1160)},
+		{"matching", image.Rect(5, 8, 1005, 808), image.Rect(5, 8, 1005, 808)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := centerCrop(tt.src, 600, 480); got != tt.want {
+				t.Fatalf("crop = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestBuildContentShareCoverKeepsPartialGIFFrameInItsCanvas(t *testing.T) {
 	frame := image.NewPaletted(image.Rect(60, 90, 100, 190), color.Palette{color.Black, color.White})
 	var src bytes.Buffer

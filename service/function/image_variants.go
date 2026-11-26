@@ -293,6 +293,16 @@ func BuildWorkbenchCover(data []byte) ([]byte, error) {
 	return encodeJPEGRegion(img, crop, target, target, 74)
 }
 
+// BuildChatShareCover fills a 5:4 card with a centered crop of the image.
+func BuildChatShareCover(data []byte) ([]byte, error) {
+	img, _, _, err := decodeVariantSource(data)
+	if err != nil {
+		return nil, err
+	}
+	const width, height = 600, 480
+	return encodeJPEGRegion(img, centerCrop(img.Bounds(), width, height), width, height, 82)
+}
+
 // BuildContentShareCover fits the whole published image over its softened colors.
 func BuildContentShareCover(data []byte, timeline bool) ([]byte, error) {
 	img, width, height, err := decodeVariantSource(data)
@@ -337,7 +347,13 @@ func drawShareCoverBackground(dst *image.RGBA, src image.Image) {
 	width, height := dst.Bounds().Dx(), dst.Bounds().Dy()
 	sampleHeight := (sampleWidth*height + width/2) / width
 	sample := image.NewRGBA(image.Rect(0, 0, sampleWidth, sampleHeight))
-	bounds := src.Bounds()
+	// The background needs color, not detail, so avoid a second full-size filter pass.
+	xdraw.ApproxBiLinear.Scale(sample, sample.Bounds(), src, centerCrop(src.Bounds(), width, height), xdraw.Src, nil)
+	xdraw.BiLinear.Scale(dst, dst.Bounds(), sample, sample.Bounds(), xdraw.Over,
+		&xdraw.Options{DstMask: image.NewUniform(color.Alpha{A: 166})})
+}
+
+func centerCrop(bounds image.Rectangle, width, height int) image.Rectangle {
 	cropWidth, cropHeight := bounds.Dx(), bounds.Dy()
 	if cropWidth*height > cropHeight*width {
 		cropWidth = max(1, cropHeight*width/height)
@@ -345,11 +361,7 @@ func drawShareCoverBackground(dst *image.RGBA, src image.Image) {
 		cropHeight = max(1, cropWidth*height/width)
 	}
 	start := bounds.Min.Add(image.Pt((bounds.Dx()-cropWidth)/2, (bounds.Dy()-cropHeight)/2))
-	crop := image.Rectangle{Min: start, Max: start.Add(image.Pt(cropWidth, cropHeight))}
-	// The background needs color, not detail, so avoid a second full-size filter pass.
-	xdraw.ApproxBiLinear.Scale(sample, sample.Bounds(), src, crop, xdraw.Src, nil)
-	xdraw.BiLinear.Scale(dst, dst.Bounds(), sample, sample.Bounds(), xdraw.Over,
-		&xdraw.Options{DstMask: image.NewUniform(color.Alpha{A: 166})})
+	return image.Rectangle{Min: start, Max: start.Add(image.Pt(cropWidth, cropHeight))}
 }
 
 func encodeJPEGRegion(src image.Image, crop image.Rectangle, targetWidth, targetHeight, quality int) ([]byte, error) {

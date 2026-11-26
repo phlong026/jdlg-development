@@ -65,7 +65,7 @@ func TestPublicContentShareCoverUsesVersionAndRechecksRevocation(t *testing.T) {
 		return res.Body.Bytes()
 	}
 
-	get(1, "chat", http.StatusNotFound)
+	get(1, "chat-cover", http.StatusNotFound)
 	if cache.gets != 0 || src.gets != 0 {
 		t.Fatal("draft request accessed media storage")
 	}
@@ -115,14 +115,27 @@ func TestPublicContentShareCoverUsesVersionAndRechecksRevocation(t *testing.T) {
 			t.Fatal("previous full format did not receive the same softened cover")
 		}
 	}
-	if cache.puts != 3 || src.gets != 4 {
+	filled := get(content.Version, "chat-cover", http.StatusOK)
+	cover, err := jpeg.Decode(bytes.NewReader(filled))
+	if err != nil || cover.Bounds().Size() != image.Pt(600, 480) {
+		t.Fatalf("expected a 5:4 JPEG: %v", err)
+	}
+	for _, point := range []image.Point{{2, 2}, {597, 2}, {2, 477}, {597, 477}} {
+		if r, _, _, _ := cover.At(point.X, point.Y).RGBA(); r > 0x1000 {
+			t.Fatalf("cover edge %v contains padding", point)
+		}
+	}
+	if again := get(content.Version, "chat-cover", http.StatusOK); !bytes.Equal(again, filled) {
+		t.Fatal("cached crop differs")
+	}
+	if cache.puts != 4 || src.gets != 6 {
 		t.Fatalf("expected one old cache entry and one render per format, got %d cache writes and %d source reads", cache.puts, src.gets)
 	}
 	if _, err = svc.Revoke(ctx, scope, content.ID, content.Revision, "test revocation", "cover-revoke-test"); err != nil {
 		t.Fatal(err)
 	}
 	reads := cache.gets
-	get(content.Version, "chat", http.StatusNotFound)
+	get(content.Version, "chat-cover", http.StatusNotFound)
 	if cache.gets != reads {
 		t.Fatal("revoked version accessed cached media")
 	}

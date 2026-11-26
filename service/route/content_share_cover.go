@@ -15,6 +15,8 @@ import (
 	"service/tracking"
 )
 
+const chatCoverFormat = "chat-cover"
+
 var (
 	contentShareCoverReadLimiter = newTrackingPeerLimiter(10000, 120, time.Now)
 	contentShareCoverReadSlots   = make(chan struct{}, 8)
@@ -28,14 +30,14 @@ func servePublicContentShareCover(c *gin.Context, svc *tracking.Service) {
 	version, err := strconv.Atoi(c.Param("version"))
 	format := c.Query("format")
 	// Explicit styles make older backends reject the request
-	// instead of serving a cropped cover or a plain white background to a newer client.
+	// so the client can render the requested style locally.
 	switch format {
 	case "chat-full", "chat-soft":
 		format = "chat"
 	case "timeline-full", "timeline-soft":
 		format = "timeline"
 	}
-	if err != nil || version < 1 || (format != "chat" && format != "timeline") {
+	if err != nil || version < 1 || (format != "chat" && format != "timeline" && format != chatCoverFormat) {
 		c.Status(http.StatusBadRequest)
 		return
 	}
@@ -105,7 +107,15 @@ func loadContentShareCover(ctx context.Context, svc *tracking.Service, content t
 	if len(sources) == 0 {
 		return nil, contentstorage.ErrNotFound
 	}
-	key := "content-share-600-jpeg82-soft-v3\x00" + svc.Config.Tenant + "\x00" + content.ID + "\x00" + strconv.Itoa(content.Version) + "\x00" + format
+	cacheVersion := "content-share-600-jpeg82-soft-v3"
+	render := func(source []byte) ([]byte, error) {
+		return function.BuildContentShareCover(source, format == "timeline")
+	}
+	if format == chatCoverFormat {
+		cacheVersion = "content-share-600-jpeg82-cover-v1"
+		render = function.BuildChatShareCover
+	}
+	key := cacheVersion + "\x00" + svc.Config.Tenant + "\x00" + content.ID + "\x00" + strconv.Itoa(content.Version) + "\x00" + format
 	return loadCachedContentCover(ctx, svc, key, func() ([]byte, error) {
 		var lastErr error
 		for _, asset := range sources {
@@ -117,7 +127,7 @@ func loadContentShareCover(ctx context.Context, svc *tracking.Service, content t
 			if err != nil {
 				return nil, err
 			}
-			data, err := function.BuildContentShareCover(source, format == "timeline")
+			data, err := render(source)
 			if err == nil {
 				return data, nil
 			}
@@ -143,7 +153,7 @@ func prewarmContentShareCovers(svc *tracking.Service, publication map[string]any
 		defer func() { <-contentShareCoverPrewarmSlot }()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		for _, format := range []string{"chat", "timeline"} {
+		for _, format := range []string{chatCoverFormat, "timeline"} {
 			if _, err := loadContentShareCover(ctx, svc, content, format); err != nil && !errors.Is(err, contentstorage.ErrNotFound) {
 				log.Printf("[content-media] error operation=warm_share_cover content=%s version=%d format=%s error_type=%T", content.ID, content.Version, format, err)
 			}
