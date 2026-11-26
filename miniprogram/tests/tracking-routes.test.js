@@ -15,7 +15,7 @@ function fixture() {
 }
 
 test('actual app, runtime policies and Go inventory agree for every reviewed route', () => {
-  assert.deepEqual(checkRepository(), { total: 83, public: 24, excluded: 59 });
+  assert.deepEqual(checkRepository(), { total: 85, public: 24, excluded: 61 });
 });
 
 const mutations = [

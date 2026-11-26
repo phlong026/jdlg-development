@@ -2,6 +2,18 @@
 'use strict';
 // Generated from fixed-baseline app.json; see docs/route-inventory.md.
 const ROUTES = {
+  "pages/agentdetail/agentdetail": {
+    "kind": "excluded",
+    "readiness": "excluded-private-conversation",
+    "collect": false,
+    "exclusionReason": "private-conversation"
+  },
+  "pages/agenthistory/agenthistory": {
+    "kind": "excluded",
+    "readiness": "excluded-private-conversation",
+    "collect": false,
+    "exclusionReason": "private-conversation"
+  },
   "pages/index/index": {
     "kind": "home",
     "readiness": "rendered",

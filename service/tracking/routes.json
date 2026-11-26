@@ -1,4 +1,16 @@
 {
+  "pages/agentdetail/agentdetail": {
+    "Title": "甲地AI助手任务详情",
+    "Type": "excluded",
+    "Public": false,
+    "Audience": "neutral"
+  },
+  "pages/agenthistory/agenthistory": {
+    "Title": "甲地AI助手历史记录",
+    "Type": "excluded",
+    "Public": false,
+    "Audience": "neutral"
+  },
   "pages/index/index": {
     "Title": "pages/index/index",
     "Type": "home",

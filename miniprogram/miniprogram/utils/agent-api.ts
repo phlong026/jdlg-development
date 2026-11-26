@@ -1,0 +1,361 @@
+// @ts-nocheck
+'use strict';
+
+const { generateRequestParams, paramsToHeaders } = require('./parameter');
+const ORIGIN = 'https://api.jiadilingguang.com';
+const PREFIX = '/api/v1/miniprogram/agent';
+const RUN = /^run_[0-9a-f]{32}$/;
+const CONVERSATION = /^conv_[0-9a-f]{32}$/;
+const ATTACHMENT = /^att_[0-9a-f]{32}$/;
+const ARTIFACT = /^art_[0-9a-f]{32}$/;
+const MODEL = /^[a-z][a-z0-9_-]{0,63}$/;
+const MAX_SEQUENCE = '18446744073709551615';
+const RUN_STATUSES = new Set(['queued', 'validating', 'preparing_files', 'understanding', 'waiting_tool', 'executing_tool', 'waiting_child_task', 'finalizing', 'retry_waiting', 'completed', 'failed', 'cancel_requested', 'cancelled']);
+let requestSequence = 0;
+
+function failure(message, details) {
+  return Object.assign(new Error(message), details || {});
+}
+
+function currentToken() {
+  return String(wx.getStorageSync('token') || '');
+}
+
+function sessionError() {
+  return failure('登录账号已变更，请重新打开任务', { code: 'AGENT_SESSION_CHANGED', sessionChanged: true });
+}
+
+function utf8Size(value) {
+  let size = 0;
+  for (const character of String(value)) {
+    const point = character.codePointAt(0);
+    size += point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+  }
+  return size;
+}
+
+function validSequence(value) {
+  return typeof value === 'string' && /^(0|[1-9]\d{0,19})$/.test(value)
+    && (value.length < MAX_SEQUENCE.length || value <= MAX_SEQUENCE);
+}
+
+function validID(value, pattern) {
+  if (typeof value !== 'string' || !pattern.test(value)) {
+    throw failure('任务或资料编号无效', { statusCode: 400, code: 'AGENT_INVALID_INPUT', outcome: 'rejected' });
+  }
+  return value;
+}
+
+function invalidResponse() {
+  return failure('助手返回的数据暂不可读取，请刷新后重试', { code: 'AGENT_INVALID_RESPONSE' });
+}
+
+function plainObject(value) {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function statusMessage(status) {
+  const messages = {
+    400: '请检查任务描述、模型和所选资料', 401: '请先登录', 403: '当前账号无权进行此操作',
+    404: '任务或相关资料不存在', 408: '请求超时，请稍后重试', 409: '任务状态已变化，请刷新后重试',
+    413: '文件超过大小限制', 415: '文件格式不受支持', 422: '请检查提交内容',
+    428: '请完成此操作所需的账号验证', 429: '操作较多，请稍后重试',
+  };
+  return messages[status] || '助手服务暂不可用，请稍后重试';
+}
+
+function retryAfter(response) {
+  const headers = response && response.header || {};
+  const key = Object.keys(headers).find(name => name.toLowerCase() === 'retry-after');
+  const seconds = key && /^\d{1,4}$/.test(String(headers[key])) ? Number(headers[key]) : 0;
+  return Math.min(30000, Math.max(0, seconds * 1000));
+}
+
+function responseError(response, body) {
+  const statusCode = Number(response && response.statusCode || 0);
+  const code = plainObject(body) && Number.isSafeInteger(body.code) ? body.code : statusCode;
+  // Never display proxy HTML, native request URLs, or an unbounded raw body.
+  return failure(statusMessage(statusCode), { statusCode, code, retryAfterMs: retryAfter(response) });
+}
+
+function createOutcome(error) {
+  if (error.outcome) return error;
+  const rejected = new Set([400, 401, 403, 404, 409, 413, 415, 422, 428, 429]);
+  error.outcome = rejected.has(error.statusCode) && !error.networkError && !error.sessionChanged ? 'rejected' : 'unknown';
+  return error;
+}
+
+function headersFor(token, path, body, json = true) {
+  const device = String(wx.getStorageSync('device_fingerprint') || '');
+  const headers = paramsToHeaders(generateRequestParams(token, body, path, device));
+  if (json) headers['Content-Type'] = 'application/json';
+  return headers;
+}
+
+function queryPath(path, query) {
+  const values = query || {};
+  const parts = [];
+  for (const name of Object.keys(values)) {
+    if (values[name] !== undefined && values[name] !== null && values[name] !== '') {
+      parts.push(encodeURIComponent(name) + '=' + encodeURIComponent(String(values[name])));
+    }
+  }
+  return path + (parts.length ? '?' + parts.join('&') : '');
+}
+
+function request(path, method = 'GET', body = {}, query = {}, validate) {
+  return new Promise((resolve, reject) => {
+    const token = currentToken();
+    if (!token) { reject(failure('请先登录', { statusCode: 401, outcome: 'rejected' })); return; }
+    const fullPath = queryPath(path, query);
+    let settled = false;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      if (currentToken() !== token) { reject(sessionError()); return; }
+      if (error) reject(error); else resolve(value);
+    };
+    try {
+      wx.request({
+        url: ORIGIN + fullPath, method, data: body,
+        header: headersFor(token, fullPath, body), timeout: 20000,
+        success(response) {
+          if (currentToken() !== token) { finish(sessionError()); return; }
+          const envelope = response && response.data;
+          if (!(response.statusCode >= 200 && response.statusCode < 300) || !plainObject(envelope) || envelope.code !== 0) {
+            finish(responseError(response, envelope)); return;
+          }
+          const data = envelope.data;
+          if (!plainObject(data) || validate && !validate(data)) { finish(invalidResponse()); return; }
+          finish(null, data);
+        },
+        fail(error) {
+          finish(error && error.sessionChanged ? sessionError() : failure('网络不可用，请稍后重试', { code: 'AGENT_NETWORK_ERROR', networkError: true }));
+        },
+      });
+    } catch (_) {
+      finish(failure('网络请求未能完成，请稍后重试', { code: 'AGENT_NETWORK_ERROR', networkError: true }));
+    }
+  });
+}
+
+function pageQuery(query, maximum) {
+  const result = {};
+  if (query && query.cursor !== undefined && query.cursor !== '') {
+    if (typeof query.cursor !== 'string' || query.cursor.length > 2048 || /[\u0000-\u001f\u007f]/.test(query.cursor)) {
+      throw failure('分页参数无效', { statusCode: 400, outcome: 'rejected' });
+    }
+    result.cursor = query.cursor;
+  }
+  if (query && query.limit !== undefined) {
+    if (!Number.isInteger(query.limit) || query.limit < 1 || query.limit > maximum) throw failure('分页参数无效', { statusCode: 400, outcome: 'rejected' });
+    result.limit = query.limit;
+  }
+  return result;
+}
+
+function validPage(data, listName) {
+  return Array.isArray(data[listName]) && typeof data.next_cursor === 'string' && typeof data.has_more === 'boolean'
+    && (!data.has_more || data.next_cursor !== '');
+}
+
+function validReceipt(data) {
+  return RUN.test(data.task_no) && CONVERSATION.test(data.conversation_id) && RUN_STATUSES.has(data.status) && typeof data.title === 'string';
+}
+
+async function listModels() {
+  return request(PREFIX + '/models', 'GET', {}, {}, data => Array.isArray(data.models) && data.models.length <= 100
+    && typeof data.default_model_code === 'string'
+    && data.models.every(item => plainObject(item) && MODEL.test(item.model_code) && typeof item.display_name === 'string' && Array.isArray(item.capabilities))
+    && (data.default_model_code === '' || data.models.some(item => item.model_code === data.default_model_code)));
+}
+
+async function getRun(taskNo) {
+  validID(taskNo, RUN);
+  return request(PREFIX + '/runs/' + taskNo, 'GET', {}, {}, data => data.task_no === taskNo
+    && CONVERSATION.test(data.conversation_id) && RUN_STATUSES.has(data.status) && validSequence(data.last_event_id)
+    && plainObject(data.user_message) && plainObject(data.assistant_message)
+    && Array.isArray(data.attachments) && Array.isArray(data.steps) && Array.isArray(data.artifacts));
+}
+
+async function listConversations(query) {
+  return request(PREFIX + '/conversations', 'GET', {}, pageQuery(query, 50), data => validPage(data, 'items'));
+}
+
+async function getConversation(conversationId, query) {
+  validID(conversationId, CONVERSATION);
+  return request(PREFIX + '/conversations/' + conversationId, 'GET', {}, pageQuery(query, 5), data => plainObject(data.conversation)
+    && data.conversation.conversation_id === conversationId && validPage(data, 'runs') && Array.isArray(data.messages) && Array.isArray(data.artifacts));
+}
+
+function normalizedCreate(input) {
+  const reject = () => { throw failure('请检查任务描述、模型和所选资料', { statusCode: 400, code: 'AGENT_INVALID_INPUT', outcome: 'rejected' }); };
+  if (!plainObject(input)) reject();
+  const allowed = new Set(['client_request_id', 'conversation_id', 'prompt', 'attachment_ids', 'model_code', 'source_artifact_id']);
+  if (Object.keys(input).some(key => !allowed.has(key))) reject();
+  const prompt = typeof input.prompt === 'string' ? input.prompt.trim() : '';
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(input.client_request_id || '') || !MODEL.test(input.model_code || '')
+    || !prompt || utf8Size(prompt) > 8192 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(prompt)) reject();
+  const attachments = input.attachment_ids == null ? [] : input.attachment_ids;
+  if (!Array.isArray(attachments) || attachments.length > 5 || attachments.some(value => typeof value !== 'string' || !ATTACHMENT.test(value)) || new Set(attachments).size !== attachments.length) reject();
+  const conversation = input.conversation_id == null ? '' : input.conversation_id;
+  const source = input.source_artifact_id == null ? '' : input.source_artifact_id;
+  if (conversation !== '' && (typeof conversation !== 'string' || !CONVERSATION.test(conversation))) reject();
+  if (source !== '' && (typeof source !== 'string' || !ARTIFACT.test(source) || !conversation)) reject();
+  return { client_request_id: input.client_request_id, conversation_id: conversation, prompt, attachment_ids: attachments.slice(), model_code: input.model_code, source_artifact_id: source };
+}
+
+async function createRun(input) {
+  try {
+    const body = normalizedCreate(input);
+    return await request(PREFIX + '/runs', 'POST', body, {}, validReceipt);
+  } catch (error) {
+    throw createOutcome(error);
+  }
+}
+
+async function cancelRun(taskNo) {
+  validID(taskNo, RUN);
+  return request(PREFIX + '/runs/' + taskNo + '/cancel', 'POST', {}, {}, data => validReceipt(data) && data.task_no === taskNo);
+}
+
+async function getAttachment(attachmentId) {
+  validID(attachmentId, ATTACHMENT);
+  return request(PREFIX + '/attachments/' + attachmentId, 'GET', {}, {}, data => data.attachment_id === attachmentId && typeof data.file_name === 'string');
+}
+
+async function deleteAttachment(attachmentId) {
+  validID(attachmentId, ATTACHMENT);
+  return request(PREFIX + '/attachments/' + attachmentId, 'DELETE', {}, {}, data => data.deleted === true);
+}
+
+function newClientRequestID() {
+  requestSequence = (requestSequence + 1) % 0x7fffffff;
+  // A deduplication identifier, not an authentication credential. Randomness
+  // separates simultaneous requests from different devices of the same user.
+  return 'agent_' + Date.now().toString(36) + '_' + requestSequence.toString(36) + '_' + Math.random().toString(36).slice(2, 14) + Math.random().toString(36).slice(2, 14);
+}
+
+function isUncertainCreateError(error) { return !!error && error.outcome === 'unknown'; }
+
+function uploadName(value) {
+  if (typeof value !== 'string') throw failure('请选择有效文件', { statusCode: 400 });
+  const name = value.trim();
+  if (!name || utf8Size(name) > 200 || /[\\/\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/.test(name)) throw failure('文件名无效', { statusCode: 400 });
+  const match = /\.([a-z0-9]+)$/i.exec(name);
+  if (!match || match.index === 0) throw failure('文件格式不受支持', { statusCode: 415 });
+  const extension = match[1].toLowerCase();
+  const limits = { pdf: 20 << 20, png: 10 << 20, jpg: 10 << 20, jpeg: 10 << 20, webp: 10 << 20, txt: 2 << 20, md: 2 << 20 };
+  if (!limits[extension]) throw failure('支持 PDF、JPG/PNG/WebP 和 TXT/MD 文件', { statusCode: 415 });
+  return { name, limit: limits[extension] };
+}
+
+function fsOperation(fs, operation, input) {
+  return new Promise((resolve, reject) => {
+    try { fs[operation]({ ...input, success: resolve, fail: () => reject(failure('文件读取失败，请重新选择', { code: 'AGENT_LOCAL_FILE_ERROR' })) }); }
+    catch (_) { reject(failure('文件读取失败，请重新选择', { code: 'AGENT_LOCAL_FILE_ERROR' })); }
+  });
+}
+
+function uploadAttachment(input) {
+  const token = currentToken();
+  const selection = { filePath: input && input.filePath, fileName: input && input.fileName, conversationId: input && input.conversationId };
+  let task = null;
+  let fs = null;
+  let directory = '';
+  let directoryCreated = false;
+  let stagedFile = '';
+  let preparing = true;
+  let finished = false;
+  let cleaning = false;
+  let outcome;
+  let resolvePromise;
+  let rejectPromise;
+  const progressHandlers = new Set();
+  const promise = new Promise((resolve, reject) => { resolvePromise = resolve; rejectPromise = reject; });
+  const cleanup = async () => {
+    if (cleaning || preparing || !finished) return;
+    cleaning = true;
+    if (fs && stagedFile) { try { await fsOperation(fs, 'unlink', { filePath: stagedFile }); } catch (_) {} }
+    if (fs && directoryCreated) { try { await fsOperation(fs, 'rmdir', { dirPath: directory, recursive: true }); } catch (_) {} }
+    progressHandlers.clear();
+  };
+  const finish = (error, data) => {
+    if (finished) return;
+    finished = true;
+    outcome = error;
+    // Reject immediately on cancellation even if a native file copy is still
+    // completing. The preparation finally block removes any late-created file.
+    if (error) rejectPromise(error); else resolvePromise(data);
+    void cleanup();
+  };
+  const unchanged = () => token !== '' && token === currentToken();
+  const abort = () => {
+    if (finished) return;
+    finish(failure('已取消上传', { code: 'AGENT_UPLOAD_ABORTED', aborted: true }));
+    if (task && typeof task.abort === 'function') task.abort();
+  };
+
+  Promise.resolve().then(async () => {
+    try {
+      if (finished) return;
+      if (!token) throw failure('请先登录', { statusCode: 401 });
+      if (!unchanged()) throw sessionError();
+      const selected = uploadName(selection.fileName);
+      if (typeof selection.filePath !== 'string' || !selection.filePath || selection.filePath.length > 2048 || selection.filePath.includes('\0')) throw failure('请选择有效文件', { statusCode: 400 });
+      const conversation = selection.conversationId || '';
+      if (conversation) validID(conversation, CONVERSATION);
+      if (!wx.env || !wx.env.USER_DATA_PATH || typeof wx.getFileSystemManager !== 'function') throw failure('当前环境无法读取文件，请更新微信后重试', { code: 'AGENT_FILE_UNSUPPORTED' });
+      fs = wx.getFileSystemManager();
+      const info = await fsOperation(fs, 'getFileInfo', { filePath: selection.filePath });
+      if (finished) return;
+      if (!unchanged()) throw sessionError();
+      if (!Number.isSafeInteger(info.size) || info.size < 1 || info.size > selected.limit) throw failure('文件为空或超过大小限制', { statusCode: 413 });
+      directory = wx.env.USER_DATA_PATH + '/agent-upload-' + newClientRequestID();
+      await fsOperation(fs, 'mkdir', { dirPath: directory, recursive: false });
+      directoryCreated = true;
+      if (finished) return;
+      if (!unchanged()) throw sessionError();
+      stagedFile = directory + '/' + selected.name;
+      await fsOperation(fs, 'copyFile', { srcPath: selection.filePath, destPath: stagedFile });
+      if (finished) return;
+      if (!unchanged()) throw sessionError();
+      const path = PREFIX + '/attachments';
+      task = wx.uploadFile({
+        url: ORIGIN + path, filePath: stagedFile, name: 'file',
+        header: headersFor(token, path, {}, false), timeout: 100000,
+        formData: conversation ? { purpose: 'user_input', conversation_id: conversation } : { purpose: 'user_input' },
+        success(response) {
+          if (finished) return;
+          if (!unchanged()) { finish(sessionError()); return; }
+          let envelope;
+          try { envelope = JSON.parse(response.data || ''); } catch (_) { finish(invalidResponse()); return; }
+          if (!(response.statusCode >= 200 && response.statusCode < 300) || !plainObject(envelope) || envelope.code !== 0) {
+            try { require('./profile-request-guard').handleProfileAccessResponse(response.statusCode, envelope, token); } catch (_) {}
+            finish(responseError(response, envelope)); return;
+          }
+          const data = envelope.data;
+          if (!plainObject(data) || !ATTACHMENT.test(data.attachment_id) || typeof data.file_name !== 'string' || data.status !== 'ready') { finish(invalidResponse()); return; }
+          finish(null, data);
+        },
+        fail() { finish(unchanged() ? failure('上传网络异常，请稍后重试', { code: 'AGENT_NETWORK_ERROR', networkError: true }) : sessionError()); },
+      });
+      if (task && typeof task.onProgressUpdate === 'function') task.onProgressUpdate(progress => {
+        if (finished) return;
+        if (!unchanged()) { finish(sessionError()); if (task && task.abort) task.abort(); return; }
+        const value = { progress: Math.max(0, Math.min(100, Number(progress.progress) || 0)), totalBytesSent: Math.max(0, Number(progress.totalBytesSent) || 0), totalBytesExpectedToSend: Math.max(0, Number(progress.totalBytesExpectedToSend) || 0) };
+        for (const handler of progressHandlers) { try { handler(value); } catch (_) {} }
+      });
+      if (finished && outcome && task && typeof task.abort === 'function') task.abort();
+    } catch (error) {
+      finish(error && (typeof error.code === 'string' && error.code.startsWith('AGENT_') || error.statusCode >= 400 && error.statusCode < 500)
+        ? error : failure('上传暂不可用，请稍后重试', { code: 'AGENT_UPLOAD_ERROR' }));
+    }
+    finally { preparing = false; await cleanup(); }
+  });
+
+  return { promise, abort, onProgress(handler) { if (typeof handler === 'function' && !finished) progressHandlers.add(handler); return () => progressHandlers.delete(handler); } };
+}
+
+module.exports = { listModels, getRun, listConversations, getConversation, createRun, cancelRun, getAttachment, deleteAttachment, uploadAttachment, newClientRequestID, isUncertainCreateError };
+export {};

@@ -1,0 +1,20 @@
+<block wx:if="{{__profileAccessMounted}}">
+  <view class="history-page">
+    <navigation-bar title="助手历史" background="#eee4d8" color="#51381b" />
+    <view class="history-body">
+      <view class="history-heading"><view><text class="heading-title">历史记录</text><text class="heading-description">查看你的任务与生成成果</text></view><button class="text-button" bindtap="refresh" disabled="{{loading}}">刷新</button></view>
+      <view wx:if="{{error}}" class="error-card"><text>{{error}}</text><button class="text-button" bindtap="refresh">重新读取</button></view>
+      <view wx:if="{{loading && !items.length}}" class="state-card"><view class="loading-dot"></view><text>正在读取历史记录…</text></view>
+      <view wx:elif="{{!loading && !items.length && !error}}" class="state-card"><view class="empty-mark">✧</view><text class="empty-title">还没有助手记录</text><text class="empty-description">回到首页，描述需求或上传资料，开始你的第一次创作。</text><button class="gold-button" bindtap="goHome">回首页发起任务</button></view>
+      <text wx:if="{{windowed}}" class="window-note">正在查看更早记录，下拉刷新可返回最近任务。</text>
+      <view class="conversation-card" wx:for="{{items}}" wx:key="conversation_id" data-id="{{item.conversation_id}}" bindtap="openConversation" role="button" aria-label="{{item.title}}">
+        <image wx:if="{{item.cover_url && !item.cover_failed}}" class="conversation-cover" src="{{item.cover_url}}" mode="aspectFill" lazy-load data-id="{{item.conversation_id}}" binderror="coverFailed" />
+        <view wx:else class="conversation-placeholder"><text>✧</text><text class="placeholder-caption">甲地AI</text></view>
+        <view class="conversation-copy"><text class="conversation-title">{{item.title}}</text><text class="status status--{{item.status}}">{{item.status_label}}</text><text class="conversation-time">{{item.time}}</text></view><text class="chevron">›</text>
+      </view>
+      <button wx:if="{{hasMore}}" class="more-button" bindtap="more" disabled="{{loadingMore}}">{{loadingMore ? '正在加载…' : '加载更多记录'}}</button>
+      <text wx:elif="{{items.length && !loading}}" class="end-note">已显示此分页范围内的全部记录</text>
+    </view>
+  </view>
+</block>
+<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

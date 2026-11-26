@@ -1,5 +1,6 @@
 'use strict';
 require('./build-content-templates');
+require('./build-agent-parser');
 // JS-compatible TypeScript stays readable; typed pages and share helpers use
 // the locked compiler runtime already shared with the authentication signer.
 // This deterministic build avoids relying on a developer's IDE transpilation settings.
@@ -19,6 +20,11 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
  'utils/profile-request-guard.ts',
  'utils/phase3-api.ts',
  'utils/ai-stream.ts',
+ 'utils/agent-api.ts',
+ 'utils/agent-stream.ts',
+ 'utils/agent-download.ts',
+ 'pages/agentdetail/agentdetail.ts',
+ 'pages/agenthistory/agenthistory.ts',
  'pages/my/my.ts',
  'pages/chat/chat.ts',
  'utils/ai-video-studio.ts',
@@ -55,4 +61,17 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
 ]);
 let failed=false;
 for(const source of sources){const file=path.join(root,source),js=file.replace(/\.ts$/,'.js');const sourceText=fs.readFileSync(file,'utf8');const output=typedSources.has(source)?compileReader(sourceText,file):sourceText.replace(/^\/\/ @ts-nocheck\n/, '').replace(/\nexport \{\};\n?$/, '\n');if(process.argv.includes('--check')){if(fs.readFileSync(js,'utf8')!==output){console.error('Source/build mismatch: '+source);failed=true;}}else fs.writeFileSync(js,output);}
+// These native Agent styles intentionally use standard CSS in editable SCSS.
+// Keep checked-in WXSS deterministic without depending on an IDE compiler.
+for (const page of ['agentdetail', 'agenthistory']) {
+  const source = path.join(root, 'pages', page, page + '.scss');
+  const output = source.replace(/\.scss$/, '.wxss');
+  const content = fs.readFileSync(source, 'utf8');
+  if (process.argv.includes('--check')) {
+    if (!fs.existsSync(output) || fs.readFileSync(output, 'utf8') !== content) {
+      console.error('Source/build mismatch: ' + path.relative(root, source));
+      failed = true;
+    }
+  } else fs.writeFileSync(output, content);
+}
 if(failed)process.exitCode=1;

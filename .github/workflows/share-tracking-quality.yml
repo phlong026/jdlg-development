@@ -8,6 +8,7 @@ name: Share tracking quality
       - '.github/workflows/share-tracking-quality.yml'
       - 'service/**'
       - 'miniprogram/**'
+      - 'third_party/eventsource-parser/**'
       - 'docs/share-tracking/**'
   workflow_dispatch:
 
@@ -128,6 +129,9 @@ jobs:
 
       - name: Run focused tracking regression tests
         run: npm run test:tracking
+
+      - name: Verify Agent streaming, private pages and retry contracts
+        run: npm run test:agent
 
       - name: Run project collection editor regressions
         run: node --test tests/project-collections-api.test.js tests/project-collections-pages.test.js

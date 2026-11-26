@@ -35,7 +35,7 @@ const anonymousBusinessRoutes = new Set([
 ]);
 
 test('every business route hides its content behind the shared profile guard', () => {
-  assert.equal(businessRoutes.length, 80);
+  assert.equal(businessRoutes.length, 82);
   for (const route of businessRoutes) {
     const template = fs.readFileSync(path.join(root, route + '.wxml'), 'utf8');
     const config = JSON.parse(fs.readFileSync(path.join(root, route + '.json'), 'utf8'));
@@ -183,12 +183,26 @@ test('ordinary business pages are protected even when analytics collection is di
   h.grant();
   assert.deepEqual(h.calls.map(x => x[0]), ['load', 'show', 'ready']);
 });
-  for (const route of ['pages/generatedetails/generatedetails', 'pages/generatehistory/generatehistory', 'pages/generateprogress/generateprogress', 'pages/aicostresult/aicostresult', 'pages/renovationbudget/result']) {
+for (const route of ['pages/agentdetail/agentdetail', 'pages/agenthistory/agenthistory', 'pages/generatedetails/generatedetails', 'pages/generatehistory/generatehistory', 'pages/generateprogress/generateprogress', 'pages/aicostresult/aicostresult', 'pages/renovationbudget/result']) {
   test(`${route}: private AI account pages request account verification without requiring public profile`, () => {
     const h = harness(route); h.mount({ task_no: 'private-task' });
     assert.equal(h.checks(), 1);
     assert.equal(h.guard.options.accountOnly, true);
     assert.deepEqual(h.calls, []);
+  });
+}
+for (const route of ['pages/agentdetail/agentdetail', 'pages/agenthistory/agenthistory']) {
+  test(`${route}: a server-verified account can open its records without avatar or nickname`, () => {
+    const h = harness(route);
+    h.storage.token = 'verified-agent-account';
+    h.page.selectComponent = () => null;
+    h.mount({ task_no: 'run_fixture' });
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.page.data.__profileAccessMounted, false);
+    h.requests[0].success({ statusCode: 200, data: { code: 0, data: { id: 42, nickname: '', avatar: '' } } });
+    assert.equal(h.page.data.__profileAccessReady, true);
+    assert.deepEqual(h.calls.map(call => call[0]), ['load', 'show', 'ready']);
+    assert.equal(h.navigations.length, 0);
   });
 }
 test('AI input survives anonymous login return but is cleared when switching between logged-in accounts', () => {

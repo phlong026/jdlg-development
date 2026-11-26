@@ -1,0 +1,217 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const root = path.join(__dirname, '../miniprogram');
+const plain = value => JSON.parse(JSON.stringify(value));
+const id = (prefix, n) => prefix + '_' + n.toString(16).padStart(32, '0');
+const run = n => id('run', n), conv = id('conv', 1), att = n => id('att', n), art = n => id('art', n);
+const tick = () => new Promise(resolve => setImmediate(resolve));
+function deferred() { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
+let requestSequence = 0;
+function snapshot(n = 1, patch = {}) {
+  return Object.assign({ task_no: run(n), conversation_id: conv, title: '别墅设计方案', status: 'completed', model_code: 'model_a', created_at: '2026-11-26T10:00:00Z', last_event_id: '9007199254740993',
+    user_message: { role: 'user', content_text: '根据PDF生成方案' }, assistant_message: { role: 'assistant', content_text: '方案已生成。' },
+    attachments: [1, 2].map(i => ({ attachment_id: att(i), file_name: '参考' + i + '.png', file_kind: 'image', preview_url: 'https://example.invalid/input' + i, file_size: 100 })),
+    steps: [{ step_code: 'read_files', step_name: '读取资料', status: 'completed', progress: 100 }],
+    artifacts: [{ artifact_id: art(n), task_no: run(n), child_task_no: 'agt_' + String(n).repeat(28), download_image_index: 1, image_index: 2, version_no: 1, title: '方案图', preview_url: 'https://example.invalid/preview-old', thumbnail_url: 'https://example.invalid/thumb' }],
+    source_artifact: null, usage: { input_tokens: 10, output_tokens: 20, unknown: false }, retryable: false, cancel_requested: false }, patch);
+}
+function harness(kind, extension, overrides = {}, store) {
+  const storage = store || new Map([['token', 'token-1'], ['userInfo', { id: 1, token: 'token-1' }]]);
+  const calls = { create: [], cancel: [], list: [], conversation: [], redirects: [], navigation: [], toasts: [], clipboard: [], patches: [], watchers: [], downloads: [] };
+  let definition, failWrites = false;
+  const wx = {
+    getStorageSync(key) { const value = storage.get(key); return value && typeof value === 'object' ? plain(value) : value; },
+    setStorageSync(key, value) { if (failWrites) throw new Error('disk full'); storage.set(key, plain(value)); },
+    removeStorageSync(key) { storage.delete(key); },
+    redirectTo: value => calls.redirects.push(value), navigateTo: value => calls.navigation.push(value), switchTab: value => calls.navigation.push(value),
+    showToast: value => calls.toasts.push(value), setClipboardData: value => calls.clipboard.push(value.data), previewImage() {}, stopPullDownRefresh() {}, pageScrollTo() {},
+  };
+  const api = {
+    listModels: () => overrides.listModels ? overrides.listModels() : Promise.resolve({ models: [{ model_code: 'model_a', display_name: '模型A' }, { model_code: 'model_b', display_name: '模型B' }], default_model_code: 'model_a' }),
+    getRun: no => Promise.resolve(snapshot(Number(no.slice(-1)))),
+    getConversation(no, query) { calls.conversation.push({ no, query: plain(query) }); return overrides.getConversation ? overrides.getConversation(no, query) : Promise.resolve({ runs: [], messages: [], next_cursor: '', has_more: false }); },
+    listConversations(query) { calls.list.push(plain(query)); return overrides.listConversations ? overrides.listConversations(query) : Promise.resolve({ items: [], next_cursor: '', has_more: false }); },
+    createRun(body) { calls.create.push(plain(body)); return overrides.createRun ? overrides.createRun(body) : Promise.resolve({ task_no: run(9), conversation_id: conv }); },
+    cancelRun(no) { calls.cancel.push(no); return Promise.resolve({ status: 'cancel_requested' }); },
+    newClientRequestID: () => 'agent_test_request_' + (++requestSequence),
+    isUncertainCreateError: error => !error || error.outcome !== 'rejected',
+  };
+  const stream = { watchRun(options) { const watcher = { options, stops: 0, refreshes: 0, stop() { this.stops++; }, refresh() { this.refreshes++; } }; calls.watchers.push(watcher); return watcher; } };
+  let source = fs.readFileSync(path.join(root, 'pages', kind, kind + '.' + extension), 'utf8');
+  if (extension === 'ts') source = source.replace(/^\/\/ @ts-nocheck\n/, '').replace(/\nexport \{\};\n?$/, '\n');
+  vm.runInNewContext(source, { wx, console, Page: value => { definition = value; },
+    require(name) {
+      if (name.endsWith('/agent-api')) return api;
+      if (name.endsWith('/agent-stream')) return stream;
+      if (name.endsWith('/agent-download')) return { createAgentDownload: options => ({ close() {}, save(item) { calls.downloads.push(plain(item)); }, authorizePhone() {} }) };
+      if (name.endsWith('/note-time')) return { formatNoteTime: value => String(value || '') };
+      throw new Error('unexpected dependency ' + name);
+    },
+  }, { filename: kind + '.' + extension });
+  const page = Object.assign({}, definition, { data: plain(definition.data), setData(patch) { calls.patches.push(plain(patch)); Object.assign(this.data, patch); } });
+  return { page, calls, storage, wx, overrides, failWrites: value => { failWrites = value; },
+    deliver(value) { calls.watchers.at(-1).options.onSnapshot(plain(value)); },
+  };
+}
+async function ready(h, value = snapshot()) { h.page.onLoad({ task_no: value.task_no, conversation_id: value.conversation_id }); h.deliver(value); await tick(); }
+function row(n) { return { conversation_id: id('conv', n), last_run_task_no: run(n), title: '会话' + n, last_run_status: 'completed', last_message_at: '2026-11-26T10:00:00Z', cover_artifact: null }; }
+
+for (const extension of ['ts', 'js']) {
+  test(`${extension}: detail replaces same-head snapshots and preserves complete large replies without duplicate page bodies`, async () => {
+    const h = harness('agentdetail', extension);
+    const text = '𠮷'.repeat(65536);
+    await ready(h, snapshot(1, { assistant_message: { content_text: text } }));
+    assert.equal(h.page.data.answerHasMore, true);
+    assert.equal(h.page.data.answerChunks.length, 6);
+    h.page.expandAnswer();
+    assert.equal(h.page.data.answerChunks.map(item => item.text).join(''), text);
+    h.page.copyAnswer(); assert.equal(h.calls.clipboard[0], text);
+    assert.equal(h.page.data.snapshot, undefined);
+    assert.ok(h.calls.patches.every(patch => Buffer.byteLength(JSON.stringify(patch)) < 1024 * 1024));
+    const updated = snapshot(1, { assistant_message: { content_text: text }, usage: { unknown: true } });
+    updated.artifacts[0].preview_url = 'https://example.invalid/fresh-signature';
+    h.deliver(updated);
+    assert.equal(h.page.data.artifacts[0].preview_url, updated.artifacts[0].preview_url);
+    assert.match(h.page.data.usageText, /待确认/);
+  });
+
+  test(`${extension}: same-run hide/show retains draft, source, attachment selection and model; stale callbacks and hide never cancel`, async () => {
+    const h = harness('agentdetail', extension); await ready(h);
+    h.page.onDraftInput({ detail: { value: '保留庭院，改成暖色灯光' } });
+    h.page.toggleAttachment({ currentTarget: { dataset: { id: att(2) } } });
+    h.page.selectSource({ currentTarget: { dataset: { id: art(1) } } });
+    h.page.onModelChange({ detail: { value: 1 } });
+    const oldWatch = h.calls.watchers[0];
+    h.page.onHide(); h.page.onShow(); h.deliver(snapshot()); await tick();
+    assert.equal(h.page.data.draft, '保留庭院，改成暖色灯光');
+    assert.deepEqual(plain(h.page.data.selectedAttachmentIDs), [att(1)]);
+    assert.equal(h.page.data.selectedSource.artifact_id, art(1)); assert.equal(h.page.data.modelLabel, '模型B');
+    oldWatch.options.onSnapshot(snapshot(1, { title: '迟到旧内容' }));
+    assert.notEqual(h.page.data.title, '迟到旧内容');
+    assert.equal(oldWatch.options.onEvent({ event: 'message.delta', data: { task_no: run(1), delta: '旧流' } }), false);
+    assert.deepEqual(h.calls.cancel, []);
+    h.page.startRun(run(2)); h.deliver(snapshot(2)); await tick();
+    assert.equal(h.page.data.draft, ''); assert.equal(h.page.data.selectedSource, null); assert.equal(h.page.data.modelLabel, '模型A');
+    h.storage.set('token', 'token-2'); h.storage.set('userInfo', { id: 2, token: 'token-2' });
+    h.page.onShow(); assert.equal(h.page.data.draft, ''); assert.deepEqual(plain(h.page.data.artifacts), []);
+  });
+
+  test(`${extension}: unknown submission freezes body/key through re-entry and stopped model; double taps do not create a second request`, async () => {
+    const pending = deferred(), h = harness('agentdetail', extension, { createRun: () => pending.promise }); await ready(h);
+    h.page.onDraftInput({ detail: { value: '优化屋顶' } }); h.page.onModelChange({ detail: { value: 1 } });
+    h.page.selectSource({ currentTarget: { dataset: { id: art(1) } } });
+    h.page.toggleAttachment({ currentTarget: { dataset: { id: att(2) } } });
+    const work = h.page.submit(); h.page.submit();
+    assert.equal(h.calls.create.length, 1);
+    h.page.onDraftInput({ detail: { value: '不应覆盖已提交内容' } }); assert.equal(h.page.data.draft, '优化屋顶');
+    pending.reject(Object.assign(new Error('timeout'), { outcome: 'unknown' })); await work;
+    const frozen = h.calls.create[0];
+    h.page.onUnload();
+    const resumed = harness('agentdetail', extension, { listModels: () => Promise.resolve({ models: [{ model_code: 'model_a', display_name: '模型A' }], default_model_code: 'model_a' }) }, h.storage);
+    await ready(resumed);
+    assert.equal(resumed.page.data.modelLabel, 'model_b'); assert.equal(resumed.page.data.pendingSubmission, true);
+    await resumed.page.submit(); assert.deepEqual(resumed.calls.create[0], frozen);
+    assert.equal(resumed.calls.redirects.length, 1);
+    resumed.calls.redirects[0].fail(); await resumed.page.submit();
+    assert.equal(resumed.calls.create.length, 1, 'navigation retry must use receipt, not POST');
+    assert.equal(resumed.calls.redirects.length, 2);
+  });
+
+  test(`${extension}: definite rejection releases intent, explicit retry uses new ID; storage failure prevents POST`, async () => {
+    const h = harness('agentdetail', extension, { createRun: () => Promise.reject(Object.assign(new Error('额度不足'), { outcome: 'rejected' })) }); await ready(h);
+    h.page.onDraftInput({ detail: { value: '再次生成方案' } }); await h.page.submit();
+    assert.equal(h.page.data.pendingSubmission, false);
+    h.overrides.createRun = () => Promise.resolve({ task_no: run(9), conversation_id: conv });
+    await h.page.submit(); assert.notEqual(h.calls.create[0].client_request_id, h.calls.create[1].client_request_id);
+    const blocked = harness('agentdetail', extension); await ready(blocked);
+    blocked.page.onDraftInput({ detail: { value: '新的修改' } }); blocked.failWrites(true); await blocked.page.submit();
+    assert.equal(blocked.calls.create.length, 0); assert.match(blocked.page.data.submitError, /保存提交信息/);
+  });
+
+  test(`${extension}: reading the submitted Run itself clears its receipt without redirecting to itself`, async () => {
+    const h = harness('agentdetail', extension); await ready(h);
+    h.page.onDraftInput({ detail: { value: '生成新方案' } }); await h.page.submit();
+    const key = 'jdlg_agent_pending_run_v1:1:' + conv;
+    assert.equal(h.storage.get(key).receipt.task_no, run(9));
+    h.page.onHide();
+    const target = harness('agentdetail', extension, {}, h.storage); await ready(target, snapshot(9));
+    assert.equal(target.storage.has(key), false); assert.equal(target.page.data.pendingReceipt, false); assert.equal(target.page.data.pendingSubmission, false);
+    assert.equal(target.calls.redirects.length, 0); assert.equal(target.calls.create.length, 0);
+  });
+
+  for (const newerIntent of [false, true]) {
+    test(`${extension}: hidden old receipt cannot ${newerIntent ? 'overwrite newer unknown intent' : 'recreate cleared intent'}`, async () => {
+      const oldReply = deferred(), a = harness('agentdetail', extension, { createRun: () => oldReply.promise }); await ready(a);
+      a.page.onDraftInput({ detail: { value: '第一次修改' } }); const oldWork = a.page.submit(); const oldID = a.calls.create[0].client_request_id;
+      const key = 'jdlg_agent_pending_run_v1:1:' + conv; a.page.onHide();
+      const b = harness('agentdetail', extension, {}, a.storage); await ready(b); await b.page.submit();
+      b.calls.redirects[0].success(); b.page.onUnload(); assert.equal(a.storage.has(key), false);
+      let c, secondWork, nextReply;
+      if (newerIntent) {
+        nextReply = deferred(); c = harness('agentdetail', extension, { createRun: () => nextReply.promise }, a.storage); await ready(c, snapshot(9));
+        c.page.onDraftInput({ detail: { value: '第二次修改' } }); secondWork = c.page.submit();
+        assert.notEqual(c.calls.create[0].client_request_id, oldID);
+      }
+      oldReply.resolve({ task_no: run(9), conversation_id: conv }); await oldWork;
+      if (!newerIntent) assert.equal(a.storage.has(key), false);
+      else {
+        assert.deepEqual(a.storage.get(key).body, c.calls.create[0]);
+        nextReply.reject(Object.assign(new Error('timeout'), { outcome: 'unknown' })); await secondWork;
+        const d = harness('agentdetail', extension, {}, a.storage); await ready(d, snapshot(9)); await d.page.submit();
+        assert.deepEqual(d.calls.create[0], c.calls.create[0]);
+      }
+    });
+  }
+
+  test(`${extension}: old navigation failure is epoch-bound; malformed snapshot and first-load network errors have working retry`, async () => {
+    const h = harness('agentdetail', extension); await ready(h); h.page.onDraftInput({ detail: { value: '修改外立面' } }); await h.page.submit();
+    const navigation = h.calls.redirects[0]; h.page.startRun(run(2)); h.deliver(snapshot(2)); await tick();
+    const message = h.page.data.submitError; navigation.fail(); assert.equal(h.page.data.submitError, message);
+    h.deliver({ task_no: run(2), conversation_id: conv, status: 'completed' });
+    assert.equal(h.page._watch, null); const count = h.calls.watchers.length; h.page.refreshTask(); assert.equal(h.calls.watchers.length, count + 1);
+    h.calls.watchers.at(-1).options.onError({ recoverable: true, message: '网络暂不可用' });
+    assert.match(h.page.data.error, /网络/); assert.equal(h.page.data.loading, false);
+    h.deliver(snapshot(2)); assert.equal(h.page.data.error, '');
+  });
+
+  test(`${extension}: cancellation follows server state, terminal events refresh, and history stores excerpts rather than full bodies`, async () => {
+    const h = harness('agentdetail', extension, { getConversation: () => Promise.resolve({ runs: [snapshot(2), snapshot(1)], messages: [{ task_no: run(2), role: 'user', content_text: '大'.repeat(8192) }, { task_no: run(2), role: 'assistant', content_text: '长'.repeat(87000) }], has_more: true, next_cursor: 'opaque-history' }) });
+    await ready(h, snapshot(1, { status: 'understanding' })); await h.page.cancelRun();
+    assert.equal(h.page.data.status, 'understanding'); assert.equal(h.calls.cancel.length, 1); assert.ok(h.calls.watchers[0].refreshes > 0);
+    h.calls.watchers[0].options.onEvent({ event: 'run.status', data: { task_no: run(1), status: 'cancel_requested' } });
+    assert.equal(h.page.data.statusLabel, '正在取消'); assert.equal(h.page.data.canCancel, false);
+    assert.equal(h.calls.watchers[0].options.onEvent({ event: 'run.completed', data: { task_no: run(1) } }), false);
+    h.page.openRunHistory(); await tick();
+    assert.equal(h.page.data.historyRuns[0].prompt.length, 120);
+    assert.equal(h.page.data.messages, undefined); assert.ok(Buffer.byteLength(JSON.stringify(h.page.data.historyRuns)) < 3000);
+    h.page.onUnload(); assert.equal(h.calls.cancel.length, 1);
+  });
+
+  test(`${extension}: history uses opaque keyset cursors, blocks load-more during refresh, and drops stale pages`, async () => {
+    const replies = [], h = harness('agenthistory', extension, { listConversations: () => { const item = deferred(); replies.push(item); return item.promise; } });
+    h.page.onLoad(); replies[0].resolve({ items: [row(1)], next_cursor: 'first-anchor', has_more: true }); await tick();
+    const refreshing = h.page.refresh(); h.page.onReachBottom(); await tick();
+    assert.equal(h.calls.list.length, 2); assert.equal(h.calls.list[1].cursor, ''); assert.equal(h.page.data.refreshing, true);
+    replies[1].resolve({ items: [row(2)], next_cursor: 'new-anchor', has_more: true }); await refreshing;
+    const more = h.page.more(); assert.equal(h.calls.list[2].cursor, 'new-anchor');
+    const fresh = h.page.refresh(); replies[2].resolve({ items: [row(3)], next_cursor: '', has_more: false }); await more;
+    assert.deepEqual(plain(h.page.data.items.map(item => item.conversation_id)), [id('conv', 2)]);
+    replies[3].resolve({ items: [row(4)], next_cursor: '', has_more: false }); await fresh;
+    assert.deepEqual(plain(h.page.data.items.map(item => item.conversation_id)), [id('conv', 4)]);
+    h.page.openConversation({ currentTarget: { dataset: { id: id('conv', 4) } } }); assert.match(h.calls.navigation[0].url, new RegExp(run(4)));
+  });
+
+  test(`${extension}: same-page warm reload has monotonic epochs and account switches cannot display earlier history`, async () => {
+    const replies = [], h = harness('agenthistory', extension, { listConversations: () => { const item = deferred(); replies.push(item); return item.promise; } });
+    h.page.onLoad(); h.page.onUnload(); h.page.onLoad();
+    replies[0].resolve({ items: [row(1)], next_cursor: '', has_more: false }); await tick(); assert.equal(h.page.data.items.length, 0);
+    replies[1].resolve({ items: [row(2)], next_cursor: '', has_more: false }); await tick(); assert.equal(h.page.data.items[0].conversation_id, id('conv', 2));
+    const late = h.page.refresh(); h.storage.set('token', 'token-2'); h.storage.set('userInfo', { id: 2, token: 'token-2' }); h.page.onShow();
+    replies[2].resolve({ items: [row(3)], next_cursor: '', has_more: false }); await late; assert.equal(h.page.data.items.length, 0);
+    replies[3].resolve({ items: [row(4)], next_cursor: '', has_more: false }); await tick(); assert.equal(h.page.data.items[0].conversation_id, id('conv', 4));
+  });
+}
