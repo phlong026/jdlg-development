@@ -1,10 +1,18 @@
 <block wx:if="{{__profileAccessMounted}}">
 <view class="page">
-  <navigation-bar title="{{pageTitle}}" background="#e6daca" />
-  <scroll-view class="public-report" scroll-y>
-    <view class="report-card" wx:if="{{loading}}">正在读取分享人公开的报告…</view>
-    <view class="report-card" wx:elif="{{error}}">
-      <text>{{error}}</text><button bindtap="retry">重试</button>
+  <navigation-bar title="{{pageTitle}}" background="#e6daca" style="flex-shrink: 0;" />
+  <scroll-view class="public-report" scroll-y enhanced show-scrollbar="{{false}}">
+    <view class="state-card" wx:if="{{loading}}">
+      <mini-icon name="file" size="44rpx" color="#9b7146" aria-hidden="true" />
+      <text class="state-title">正在读取公开报告</text>
+    </view>
+    <view class="state-card" wx:elif="{{error}}">
+      <text class="state-title">这份报告暂时无法打开</text>
+      <text class="state-copy">{{error}}</text>
+      <view class="state-actions">
+        <button wx:if="{{reportId}}" class="public-primary" bindtap="retry"><text>重试</text></button>
+        <button class="public-secondary" bindtap="startOwnEstimate"><text>{{startLabel}}</text></button>
+      </view>
     </view>
     <block wx:elif="{{result}}">
       <view class="renovation-public" wx:if="{{isRenovation}}">
@@ -14,7 +22,7 @@
       <view class="report-card">
         <text class="heading">{{result.totalLabel}}</text><text class="amount">{{result.estimatedTotalCost}}</text>
         <text>{{result.unitLabel}}：{{result.estimatedUnitCost}}</text>
-        <text class="notice">分享人已主动公开这份固定快照，链接持有人可查看。有效期30天，内容以本次公开时为准。</text>
+        <text class="notice">报告自公开之日起有效 30 天，显示公开时的报价。</text>
       </view>
       <view class="report-card">
         <text class="heading">公开基础信息</text>
@@ -30,8 +38,8 @@
         <text class="notice">以上为快速参考估算，最终价格需结合图纸、现场条件和施工范围确认。</text>
       </view>
       </block>
+      <button class="start" bindtap="startOwnEstimate"><view class="button-content"><text>{{startLabel}}</text><mini-icon name="chevron-right" size="28rpx" color="#79573b" aria-hidden="true" /></view></button>
     </block>
-    <button class="start" bindtap="startOwnEstimate">{{startLabel}}</button>
   </scroll-view>
   <nickname-guard id="nicknameGuard" />
 </view>

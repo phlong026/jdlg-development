@@ -8,16 +8,17 @@ const source = path.join(__dirname, '../miniprogram/pages/contentworkbench/conte
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 test('content pages explicitly register their custom navigation component', () => {
-  for (const name of ['contentworkbench', 'contentedit', 'contentwriting', 'contentreader', 'nativereferences', 'sharevisits', 'visitdetail']) {
+  for (const name of ['contentworkbench', 'contentedit', 'contentwriting', 'contentreader', 'documentpreview', 'nativereferences', 'sharevisits', 'visitdetail']) {
     const config = JSON.parse(fs.readFileSync(path.join(__dirname, '../miniprogram/pages', name, name + '.json'), 'utf8'));
     assert.equal(config.usingComponents && config.usingComponents['navigation-bar'], '/components/navigation-bar/navigation-bar');
   }
 });
 
-function runtime(overrides = {}) {
+function runtime(overrides = {}, wxOverrides = {}, timerOverrides = {}) {
   let definition;
   const queries = [], navigations = [];
   let actionSheet;
+  const storage = new Map([['token', 'account-a']]);
   const api = Object.assign({
     mySharesContext: async () => ({ can_view: true, owners: ['owner-a'] }),
     workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }),
@@ -28,8 +29,8 @@ function runtime(overrides = {}) {
   }, overrides);
   vm.runInNewContext(fs.readFileSync(source, 'utf8'), {
     Page: value => { definition = value; }, require: () => api,
-    wx: { getStorageSync: () => 'account-a', hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => navigations.push(value.url), showToast() {}, showActionSheet(options) { actionSheet = options; }, getClipboardData: options => options.success({ data: 'https://mp.weixin.qq.com/s/original' }) },
-    setTimeout, clearTimeout, console,
+    wx: { getStorageSync: key => storage.get(key), setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key), hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => { navigations.push(value.url); value.success?.(); }, showToast() {}, ...wxOverrides, showActionSheet(options) { actionSheet = options; }, getClipboardData: options => options.success({ data: 'https://mp.weixin.qq.com/s/original' }) },
+    setTimeout, clearTimeout, console, ...timerOverrides,
   });
   const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(JSON.parse(JSON.stringify(values)))) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let object = this.data; for (const part of parts.slice(0, -1)) object = object[part]; object[parts.at(-1)] = value; } if (callback) callback(); } });
   page.data.authorization = { allowed: true, status: 'active' }; page.data.authorizationLoading = false; page._token = 'account-a';
@@ -75,6 +76,29 @@ test('sort requests keep the active filters and discard a late response from the
   assert.equal(page.data.next_cursor, '');
 });
 
+test('filter icon menu closes on selection or dismissal and only changed sort reloads', async () => {
+  const { page, queries } = runtime();
+  await page.load(true);
+  const choose = key => page.selectSort({ currentTarget: { dataset: { key } } });
+
+  page.toggleMoreFilters();
+  await choose('created_at');
+  assert.equal(page.data.moreFiltersOpen, false);
+  assert.equal(queries.length, 1);
+
+  page.toggleMoreFilters();
+  await choose('page_views');
+  assert.equal(page.data.moreFiltersOpen, false);
+  assert.equal(queries.length, 2);
+  assert.equal(queries.at(-1).sort, 'page_views');
+
+  page.toggleMoreFilters();
+  page.closeMoreFilters();
+  assert.equal(page.data.moreFiltersOpen, false);
+  assert.equal(page.data.sort, 'page_views');
+  assert.equal(queries.length, 2);
+});
+
 test('collection grouping shows one heading per collection spanning pages, then ungrouped content', async () => {
   const at = '2026-11-18T02:00:00Z';
   const calls = [];
@@ -118,14 +142,30 @@ test('expired collection pagination refreshes the current ordering from its firs
   assert.equal(page.data.error, '');
 });
 
-test('studio template exposes sorting and fits uncropped thumbnails', () => {
+test('studio keeps sorting in the search-row filter menu and renders the waterfall cards', () => {
   const template = fs.readFileSync(path.join(path.dirname(source), 'contentworkbench.wxml'), 'utf8');
   const card = fs.readFileSync(path.join(path.dirname(source), 'content-card.wxml'), 'utf8');
+  assert.match(template, /bindtap="toggleMoreFilters" aria-label="筛选与排序"[^>]*aria-expanded/);
+  assert.match(template, /wx:if="\{\{moreFiltersOpen\}\}"[\s\S]*class="filter-menu"[\s\S]*class="filter-sort-options"[\s\S]*bindtap="selectSort"[^>]*aria-pressed/);
+  assert.doesNotMatch(template, /class="sort-row"/);
   assert.match(template, /^<import src="\.\/content-card\.wxml"\s*\/>/);
-  assert.match(template, /<template is="content-card" data="\{\{item: visibleItems\[cardIndex\], sort: sort\}\}"/);
-  assert.match(template, /class="category-scroll"[\s\S]*class="sort-row"[\s\S]*bindtap="selectSort"[\s\S]*class="content-list"/);
+  assert.match(template, /class="content-waterfall"[\s\S]*<template is="content-card" data="\{\{item: visibleItems\[cardIndex\], sort: sort[^}]*\}\}"/);
   assert.match(template, /wx:if="\{\{item.collection_heading\}\}"/);
-  assert.match(card, /src="\{\{item.cover_path\}\}" mode="aspectFit"/);
+  assert.match(card, /style="height: \{\{item.cover_height_rpx\}\}rpx;"/);
+  assert.match(card, /src="\{\{item.cover_path\}\}" mode="aspectFill"/);
+});
+
+test('workbench thumbnails use the square rendition ratio even when source sizes differ', async () => {
+  const { page } = runtime({
+    listContents: async () => ({ items: [
+      { content_id: 'portrait', presentation: 'video', cover: { media_id: 'a', kind: 'image', width: 720, height: 1280 } },
+      { content_id: 'landscape', presentation: 'video', cover: { media_id: 'b', kind: 'image', width: 1280, height: 720 } },
+      { content_id: 'legacy', presentation: 'gallery', cover: { media_id: 'c', kind: 'image' } },
+      { content_id: 'missing', presentation: 'video' },
+    ] }),
+  });
+  await page.load(true);
+  assert.deepEqual(Array.from(page.data.visibleItems, row => row.cover_height_rpx), [337, 337, 337, 220]);
 });
 
 test('confirmed workbench access loss clears all private state and invalidates pending requests', async () => {
@@ -213,7 +253,7 @@ test('pagination reuses a pending cover download and late covers cannot cross ac
   let finishCover;
   const { page } = runtime({
     listContents: async query => ({ items: [{ content_id: query.cursor ? 'article-b' : 'article-a', type: 'article', media: [], cover: { kind: 'image', media_id: query.cursor ? 'cover-b' : 'cover-a' } }], next_cursor: query.cursor ? '' : 'page-2' }),
-    downloadWorkbenchMedia: id => { calls.push(id); if (id === 'cover-a') return new Promise(resolve => { finishCover = resolve; }); return Promise.resolve('/tmp/b'); },
+    downloadWorkbenchCover: id => { calls.push(id); if (id === 'cover-a') return new Promise(resolve => { finishCover = resolve; }); return Promise.resolve('/tmp/b'); },
   });
   page.onShow(); await tick(); await tick();
   await page.load(false, page._epoch); await tick();
@@ -262,7 +302,7 @@ test('quiet refresh preserves matching cover and share entry while fresh checks 
       contentCalls += 1;
       return { items: [{ content_id: 'article-a', version: contentCalls < 3 ? 1 : 2, type: 'article', status: 'draft', media: [], cover: { kind: 'image', media_id: 'cover-a' } }] };
     },
-    downloadWorkbenchMedia: async id => { coverCalls += 1; return '/tmp/' + id; },
+    downloadWorkbenchCover: async id => { coverCalls += 1; return '/tmp/' + id; },
   });
   page.onShow(); await tick(); await tick(); await tick();
   assert.equal(page.data.items[0].cover_path, '/tmp/cover-a');
@@ -344,7 +384,7 @@ test('studio fidelity keeps four primary filters and moves article and project n
   assert.match(template, /variant="workbench"/);
   assert.match(template, />我的内容</);
   assert.match(template, /class="category-tabs primary-categories"[\s\S]*data-key="all"[\s\S]*data-key="gallery"[\s\S]*data-key="video"[\s\S]*data-key="document"/);
-  assert.match(template, /wx:if="\{\{moreFiltersOpen\}\}" class="secondary-categories"[\s\S]*data-key="article"[\s\S]*data-key="note"/);
+  assert.match(template, /class="filter-menu"[\s\S]*class="secondary-categories"[\s\S]*data-key="article"[\s\S]*data-key="note"/);
   assert.doesNotMatch(template, /class="content-labels"|class="content-metrics"/);
   assert.match(style, /\.content-waterfall\s*\{[^}]*display:\s*flex[^}]*align-items:\s*flex-start/);
   assert.match(style, /\.content-cover\s*\{[^}]*width:\s*100%/);
@@ -375,7 +415,13 @@ test('failed imports can go straight to a truthful manual editor path', () => {
   harness.page._visible = true; harness.page._token = 'account-a'; harness.page._epoch = 1;
   harness.page.setData({ imports: [{ import_id: 'failed-xhs', platform: 'xiaohongshu', status: 'failed' }] });
   harness.page.manualImport({ currentTarget: { dataset: { id: 'failed-xhs' } } });
-  assert.deepEqual(harness.navigations, ['/pages/contentedit/contentedit?kind=gallery']);
+  assert.equal(harness.navigations.length, 0);
+  assert.deepEqual(Array.from(harness.actionSheet().itemList), ['图文笔记', '视频笔记']);
+  harness.actionSheet().success({ tapIndex: 1 });
+  assert.deepEqual(harness.navigations, ['/pages/contentedit/contentedit?kind=video&import_id=failed-xhs']);
+  harness.page.setData({ imports: [{ import_id: 'known-video', platform: 'xiaohongshu', status: 'blocked', error_code: 'provider_not_configured' }] });
+  harness.page.manualImport({ currentTarget: { dataset: { id: 'known-video' } } });
+  assert.equal(harness.navigations.at(-1), '/pages/contentedit/contentedit?kind=video&import_id=known-video');
 });
 
 test('published rows open their immutable reader while drafts continue in the editor', () => {
@@ -386,6 +432,46 @@ test('published rows open their immutable reader while drafts continue in the ed
     '/pages/contentreader/contentreader?content_id=video-a&content_version=3',
     '/pages/contentedit/contentedit?id=article-a',
   ]);
+});
+
+test('published videos have a management preview independent of their share reader', async () => {
+  const { page, navigations, actionSheet } = runtime({
+    listContents: async () => ({ items: [
+      { content_id: 'video-a', presentation: 'video', status: 'published', version: 3 },
+      { content_id: 'video-b', presentation: 'video', status: 'draft' },
+      { content_id: 'video-c', presentation: 'video', status: 'published', version: 2, read_only: true },
+    ] }),
+  });
+  page.onShow(); await tick();
+  const [published, draft, readOnly] = page.data.items;
+  assert.equal(published.can_preview_video, true);
+  assert.equal(draft.can_preview_video, false);
+  assert.equal(readOnly.can_preview_video, false);
+  const template = fs.readFileSync(path.join(path.dirname(source), 'content-card.wxml'), 'utf8');
+  assert.match(template, /<button wx:if="\{\{item.can_preview_video\}\}"[^>]*catchtap="openVideoPreview"[^>]*>预览<\/button>/);
+  const event = id => ({ currentTarget: { dataset: { id } } });
+  page.openVideoPreview(event('video-b'));
+  page.openVideoPreview(event('video-c'));
+  page.openVideoPreview(event('video-a'));
+  assert.deepEqual(navigations, ['/pages/contentreader/contentreader?management_preview=1&content_id=video-a&content_version=3']);
+  page.openContentMore(event('video-a'));
+  const share = actionSheet();
+  share.success({ tapIndex: share.itemList.indexOf('分享') });
+  assert.equal(navigations.at(-1), '/pages/contentreader/contentreader?content_id=video-a&content_version=3');
+  page.setData({ 'context.can_manage': false });
+  page.openVideoPreview(event('video-a'));
+  assert.equal(navigations.length, 2);
+});
+
+test('document rows open the private inline preview and label the action truthfully', async () => {
+  const harness = runtime();
+  harness.page.onShow(); await tick(); await tick();
+  const document = harness.page.data.items.find(item => item.content_id === 'document-a');
+  assert.equal(document.action_label, '预览文档');
+  harness.page.openContent({ currentTarget: { dataset: { id: 'document-a', kind: 'document', status: 'draft', version: 0 } } });
+  assert.equal(harness.navigations.at(-1), '/pages/documentpreview/documentpreview?id=document-a');
+  const template = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/contentworkbench/contentworkbench.wxml'), 'utf8');
+  assert.match(template, /data-kind="\{\{item\.kind\}\}"/);
 });
 
 test('published content keeps editing in its more menu while the row remains the share entry', () => {
@@ -460,7 +546,7 @@ test('switching owner reloads the selected catalog from its first page', async (
 });
 
 test('an imported cover preserves the complete native list and searchable rows', async () => {
-  const { page } = runtime({ downloadWorkbenchMedia: async () => '/tmp/imported-cover' });
+  const { page } = runtime({ downloadWorkbenchCover: async () => '/tmp/imported-cover' });
   page._token = 'account-a';
   page._visible = true;
   page._epoch = 1;
@@ -497,4 +583,273 @@ test('live content delete revocation clears the catalog and closes all creator m
   assert.equal(page.data.items.length, 0);
   assert.equal(page.data.createMenuOpen, false);
   assert.equal(page.data.moreFiltersOpen, false);
+});
+
+test('historical galleries request a thumbnail of their first displayed image and documents stay placeholders', async () => {
+  const downloads = [];
+  const images = [{ kind: 'image', media_id: 'second-image' }, { kind: 'image', media_id: 'first-image' }];
+  const { page } = runtime({
+    listContents: async () => ({ items: [
+      { content_id: 'legacy', presentation: 'gallery', media: images,
+        body: JSON.stringify({ blocks: [{ kind: 'image', media_id: 'first-image' }] }) },
+      { content_id: 'explicit', presentation: 'video', cover: images[0], media: [{ kind: 'video', media_id: 'video' }] },
+      { content_id: 'private-doc', type: 'document', media: images },
+    ] }),
+    downloadWorkbenchCover: async id => { downloads.push(id); return '/tmp/' + id; },
+    downloadWorkbenchMedia: () => { throw Error('列表不应下载原图'); },
+  });
+  page.onShow(); await tick(); await tick();
+  assert.deepEqual(downloads, ['first-image', 'second-image']);
+  assert.equal(page.data.items[0].cover_path, '/tmp/first-image');
+  assert.equal(page.data.items[2].cover_path, '');
+});
+
+test('reusing an existing document opens authorized documents instead of uploading a duplicate', async () => {
+  const harness = runtime();
+  harness.page.onShow(); await tick(); await tick();
+  harness.page.setData({ category: 'video', keyword: '别墅', searchTerm: '别墅', createMenuOpen: true, ownerFilter: 'owner-a' });
+  await harness.page.selectExistingDocument();
+  assert.equal(harness.queries.at(-1).type, 'document');
+  assert.equal(harness.queries.at(-1).owner, 'owner-a');
+  assert.ok(!harness.queries.at(-1).content_q);
+  assert.equal(harness.page.data.createMenuOpen, false);
+});
+
+test('native viewport observation prioritizes visible covers and disconnects when hidden', async () => {
+  const calls = [];
+  let observed, disconnected = false;
+  const template = fs.readFileSync(path.join(path.dirname(source), 'content-card.wxml'), 'utf8');
+  const card = template.match(/<view class="([^"]+)"[^>]*bindtap="openContent"/);
+  assert.ok(card);
+  const observer = {
+    relativeToViewport() { return observer; },
+    observe(selector, callback) {
+      if (card[1].split(' ').includes(selector.slice(1))) observed = callback;
+    },
+    disconnect() { disconnected = true; },
+  };
+  const { page } = runtime({
+    listContents: async () => ({ items: [1, 2, 3].map(id => ({
+      content_id: 'c' + id, type: 'article', cover: { media_id: 'photo' + id, kind: 'image' },
+    })) }),
+    downloadWorkbenchCover: async id => { calls.push(id); return '/tmp/' + id; },
+  }, { createIntersectionObserver: () => observer });
+  page.onShow(); await tick();
+  assert.deepEqual(calls, []);
+  assert.equal(typeof observed, 'function');
+  observed({ dataset: { id: 'c3' }, intersectionRatio: 0.3 });
+  observed({ dataset: { id: 'c2' }, intersectionRatio: 0 });
+  await tick();
+  assert.deepEqual(calls, ['photo3']);
+  page.onHide();
+  observed({ dataset: { id: 'c1' }, intersectionRatio: 1 });
+  await tick();
+  assert.equal(disconnected, true);
+  assert.deepEqual(calls, ['photo3']);
+});
+
+test('missing viewport callbacks fall back to the first four cards and retain lazy loading', async () => {
+  const calls = [];
+  let observed, fallback;
+  const observer = {
+    relativeToViewport() { return observer; },
+    observe(selector, callback) { observed = callback; },
+    disconnect() {},
+  };
+  const { page } = runtime({
+    listContents: async () => ({ items: [1, 2, 3, 4, 5, 6].map(id => ({
+      content_id: 'c' + id, presentation: 'video', cover: { media_id: 'photo' + id, kind: 'image' },
+    })) }),
+    downloadWorkbenchCover: async id => { calls.push(id); return '/tmp/' + id; },
+  }, { createIntersectionObserver: () => observer }, {
+    setTimeout(callback) { fallback = callback; return 1; },
+    clearTimeout() { fallback = undefined; },
+  });
+  page.onShow(); await tick();
+  assert.deepEqual(calls, []);
+  assert.equal(typeof fallback, 'function');
+  observed({ dataset: { id: 'c1' }, intersectionRatio: 0 });
+  observed({ dataset: { id: 'c2' }, intersectionRatio: 1 });
+  await tick();
+  assert.deepEqual(calls, ['photo2']);
+  fallback();
+  await tick();
+  assert.deepEqual(calls, ['photo2', 'photo1', 'photo3', 'photo4']);
+  observed({ dataset: { id: 'c1' }, intersectionRatio: 1 });
+  observed({ dataset: { id: 'c6' }, intersectionRatio: 1 });
+  await tick();
+  assert.deepEqual(calls, ['photo2', 'photo1', 'photo3', 'photo4', 'photo6']);
+});
+
+test('quick actions open a published share or create one isolated copy from the authorized version', async () => {
+  const original = {
+    content_id: 'published-a', status: 'published', revision: 4, version: 2, kind: 'gallery',
+    owner_id: 'owner-a', title: '庭院改造', body_format: 'article_v2', rights: 'own',
+    body: '{"schema":1,"presentation":"gallery","blocks":[{"kind":"image","media_id":"image-a"}]}',
+    cover: { media_id: 'cover-a' }, media: [{ media_id: 'image-a' }], tags: ['庭院'], page_views: 50, pinned: true,
+  };
+  const saves = [], versionReads = [];
+  let finish;
+  const { page, navigations, actionSheet } = runtime({
+    getContent: async () => original,
+    getManagedContentVersion: async (id, version) => { versionReads.push([id, version]); return original; },
+    mutationKey: prefix => prefix + '-operation',
+    saveContent: input => { saves.push(input); return new Promise(resolve => { finish = resolve; }); },
+  });
+  page._visible = true; page._token = 'account-a'; page._epoch = 1;
+  page.setData({ context: { can_manage: true }, items: [original] });
+  const event = { currentTarget: { dataset: { id: original.content_id } } };
+  page.openContentMore(event);
+  const options = actionSheet();
+  const labels = Array.from(options.itemList);
+  assert.deepEqual(labels, ['编辑内容', '分享', '创建副本', '删除内容']);
+  options.success({ tapIndex: 1 });
+  assert.equal(navigations.at(-1), '/pages/contentreader/contentreader?content_id=published-a&content_version=2');
+  options.success({ tapIndex: 2 });
+  options.success({ tapIndex: 2 });
+  await tick();
+  assert.equal(saves.length, 1);
+  assert.deepEqual(versionReads, [['published-a', 2]]);
+  assert.equal(saves[0].title, '庭院改造（副本）');
+  assert.equal(saves[0].owner_id, 'owner-a');
+  assert.deepEqual(Array.from(saves[0].media_ids), ['image-a']);
+  assert.equal(saves[0].cover_media_id, 'cover-a');
+  assert.equal(saves[0].idempotency_key, 'duplicate-content-operation');
+  assert.equal(saves[0].page_views, undefined);
+  assert.equal(saves[0].pinned, undefined);
+  finish({ content_id: 'copied-a' });
+  await tick();
+  assert.equal(navigations.at(-1), '/pages/contentedit/contentedit?id=copied-a');
+  assert.equal(original.page_views, 50);
+});
+
+test('copy respects access and reuses the operation after an uncertain create response', async () => {
+  const original = {
+    content_id: 'draft-a', status: 'draft', revision: 1, version: 0, kind: 'video',
+    owner_id: 'owner-a', rights: 'authorized', title: '本地视频', body_format: 'article_v2',
+    body: '{"schema":1,"presentation":"video","blocks":[{"kind":"video","media_id":"video-a"}]}',
+    media: [{ media_id: 'video-a' }],
+  };
+  let sourceOwner = 'someone-else', operations = 0;
+  const keys = [];
+  const { page } = runtime({
+    mutationKey: () => 'copy-operation-' + ++operations,
+    getContent: async () => ({ ...original, owner_id: sourceOwner }),
+    saveContent: async input => {
+      keys.push(input.idempotency_key);
+      if (keys.length === 1) throw new Error('network timeout');
+      return { content_id: 'video-copy' };
+    },
+  });
+  page._visible = true; page._token = 'account-a'; page._epoch = 1;
+  page.setData({ context: { can_manage: true }, items: [original] });
+  await page.duplicateContent(original, 1);
+  assert.equal(keys.length, 0);
+  sourceOwner = 'owner-a';
+  await page.duplicateContent(original, 1);
+  await page.duplicateContent(original, 1);
+  assert.equal(keys.length, 2);
+  assert.equal(keys[0], keys[1]);
+});
+
+test('uncertain copy keys survive another source and reopening the workbench', async () => {
+  const item = id => ({
+    content_id: id, status: 'draft', revision: 1, version: 0, kind: 'gallery', owner_id: 'owner-a',
+    rights: 'own', title: id, body_format: 'article_v2',
+    body: '{"schema":1,"presentation":"gallery","blocks":[{"kind":"paragraph","text":"正文"}]}',
+  });
+  const operationKeys = [];
+  let sequence = 0;
+  const storage = new Map([['token', 'account-a'], ['userInfo', { id: 7 }]]);
+  const open = () => {
+    const { page } = runtime({
+      getContent: async id => item(id),
+      mutationKey: prefix => prefix + '-' + ++sequence,
+      saveContent: async draft => {
+        operationKeys.push(draft.idempotency_key);
+        if (operationKeys.length === 1) throw new Error('响应丢失');
+        return { content_id: 'copy-' + draft.title };
+      },
+    }, {
+      getStorageSync: key => storage.get(key),
+      setStorageSync: (key, value) => storage.set(key, value),
+      removeStorageSync: key => storage.delete(key),
+    });
+    page._visible = true; page._token = 'account-a'; page._epoch = 1;
+    page.setData({ context: { can_manage: true } });
+    return page;
+  };
+  const page = open();
+  await page.duplicateContent(item('A'), 1);
+  await page.duplicateContent(item('B'), 1);
+  await open().duplicateContent(item('A'), 1);
+  assert.equal(operationKeys.length, 3);
+  assert.equal(operationKeys[0], operationKeys[2]);
+  assert.notEqual(operationKeys[0], operationKeys[1]);
+  assert.equal(storage.size, 2);
+});
+
+test('copy survives a page refresh in flight or a failed editor navigation', async () => {
+  const item = {
+    content_id: 'source-a', status: 'draft', revision: 1, version: 0, kind: 'gallery', owner_id: 'owner-a',
+    rights: 'own', title: '庭院改造', body_format: 'article_v2', body: '{"schema":1,"presentation":"gallery","blocks":[]}',
+  };
+  const keys = [];
+  let finish, sequence = 0, failNavigation = true;
+  const { page } = runtime({
+    getContent: async () => item,
+    mutationKey: () => 'key-' + ++sequence,
+    saveContent: async draft => {
+      keys.push(draft.idempotency_key);
+      if (keys.length === 1) return new Promise(resolve => { finish = resolve; });
+      return { content_id: 'copy-a' };
+    },
+  }, { navigateTo: options => failNavigation ? options.fail() : options.success() });
+  page._visible = true; page._token = 'account-a'; page._epoch = 1;
+  page.setData({ context: { can_manage: true } });
+  const pending = page.duplicateContent(item, 1);
+  await tick();
+  page._epoch = 2;
+  finish({ content_id: 'copy-a' });
+  await pending;
+  await page.duplicateContent(item, 2);
+  failNavigation = false;
+  await page.duplicateContent(item, 2);
+  await page.duplicateContent(item, 2);
+  assert.deepEqual(keys, ['key-1', 'key-1', 'key-1', 'key-2']);
+});
+
+test('private document menu edits the catalog title, forwards the original and joins collections', async () => {
+  const document = { content_id: 'document-a', title: '庭院方案', owner_id: 'owner-a', type: 'document', status: 'draft', revision: 4, body: '{"schema":1,"media_id":"document-asset"}', body_format: 'document_v1', rights: 'own', media: [{ kind: 'document', media_id: 'document-asset', title: '原始方案.pdf', mime: 'application/pdf' }] };
+  const calls = [];
+  const harness = runtime({
+    listContents: async () => ({ items: [document] }),
+    getContent: async () => document,
+    saveContent: async (draft, id) => { calls.push(['save', id, draft]); return { ...document, title: draft.title, revision: 5 }; },
+    downloadWorkbenchMedia: async id => { calls.push(['download', id]); return 'wxfile://private/original.pdf'; },
+  }, {
+    showModal(options) { assert.equal(options.editable, true); assert.equal(options.content, document.title); options.success({ confirm: true, content: '  庭院方案修订  ' }); },
+    shareFileMessage(options) { calls.push(['forward', options.filePath, options.fileName]); options.success(); },
+  });
+  await harness.page.load(true);
+  const event = { currentTarget: { dataset: { id: document.content_id } } };
+  harness.page.openContentMore(event);
+  assert.deepEqual(Array.from(harness.actionSheet().itemList), ['编辑文档', '转发原文件', '加入合集', '删除内容']);
+  harness.actionSheet().success({ tapIndex: 0 });
+  await tick();
+  assert.equal(calls[0][0], 'save');
+  assert.equal(calls[0][1], 'document-a');
+  assert.equal(calls[0][2].title, '庭院方案修订');
+  assert.equal(calls[0][2].expected_revision, 4);
+  assert.equal(calls[0][2].body, document.body);
+  assert.deepEqual(Array.from(calls[0][2].media_ids), ['document-asset']);
+  assert.equal(harness.page.data.items[0].title, '庭院方案修订');
+  document.title = '庭院方案修订'; document.revision = 5;
+  harness.page.openContentMore(event);
+  harness.actionSheet().success({ tapIndex: 1 });
+  await tick();
+  assert.deepEqual(calls.slice(1), [['download', 'document-asset'], ['forward', 'wxfile://private/original.pdf', '原始方案.pdf']]);
+  harness.page.openContentMore(event);
+  harness.actionSheet().success({ tapIndex: 2 });
+  assert.equal(harness.navigations.at(-1), '/pages/projectcollections/projectcollections?add_document_id=document-a');
 });

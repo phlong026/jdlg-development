@@ -41,16 +41,21 @@ test('仅主页作品继续进入对应设计师主页，广场作品进入详�
   assert.equal(navigations[1],'/pages/templatesquaredetails/templatesquaredetails?id=13');
 });
 
-test('原生WXML编译后确实展示双作品和独立排序按钮', () => {
+test('原生WXML编译后展示双作品、整图封面和独立排序按钮', () => {
   const {execFileSync} = require('node:child_process');
   const compiler = '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
   if (!fs.existsSync(compiler)) return;
   const source = execFileSync(compiler,['miniprogram/pages/distribution/distribution.wxml'],{cwd:path.join(__dirname,'..'),encoding:'utf8'});
   const context = {window:{},console}; vm.createContext(context);vm.runInContext(source,context);
-  const tree = context.$gwx('miniprogram/pages/distribution/distribution.wxml')({__profileAccessMounted:true,tabs:[],traitFilters:[],designerCards:[{designerUserId:7,designerName:'测试设计师',works:[{id:1,title:'作品甲',likesText:'99'},{id:2,title:'作品乙',likesText:'12'}],workSort:'popular'}]});
+  const tree = context.$gwx('miniprogram/pages/distribution/distribution.wxml')({__profileAccessMounted:true,tabs:[],traitFilters:[],designerCards:[{designerUserId:7,designerName:'测试设计师',works:[{id:1,title:'作品甲',image:'wide.jpg',likesText:'99'},{id:2,title:'作品乙',image:'portrait.jpg',likesText:'12'}],workSort:'popular'}]});
   const rendered = JSON.stringify(tree);
   assert.ok(rendered.includes('作品甲') && rendered.includes('作品乙'));
   assert.ok(rendered.includes('点赞最多') && rendered.includes('最新发布'));
+  const findImages = node => [node, ...(node.children || []).flatMap(findImages)]
+    .filter(item => item.tag === 'wx-image' && ['wide.jpg', 'portrait.jpg'].includes(item.attr.src));
+  const covers = findImages(tree);
+  assert.equal(covers.length, 2);
+  for (const cover of covers) assert.equal(cover.attr.mode, 'widthFix');
 });
 
 test('公开灵感入口在分类加载后选择案例精选并清除上次搜索', () => {

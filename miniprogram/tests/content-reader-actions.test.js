@@ -9,13 +9,17 @@ const root = path.join(__dirname, '../miniprogram');
 
 function reader(options = {}) {
   let definition;
-  const sheets = [];
+  const navigation = [];
   const account = options.account || { token: '' };
   const wx = {
-    showActionSheet(options) { sheets.push(options); },
+    navigateTo(request) { navigation.push(request.url); },
     getStorageSync(key) { return key === 'token' ? account.token : null; },
     setClipboardData(value) { value.success(); },
   };
+  const actions = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/note-reader-actions.js'), 'utf8'), {
+    module: actions, wx, require: () => ({ listCollections: async () => ({ items: [] }) }),
+  });
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/contentreader/contentreader.js'), 'utf8'), {
     Page: value => { definition = value; },
     wx, Promise, Object, Array, String, Number, Math, Error, Set, encodeURIComponent,
@@ -23,6 +27,7 @@ function reader(options = {}) {
       : name.includes('content-presentation') ? { buildContentPresentation: () => ({}) }
       : name.includes('protected-media') ? { resolveProtectedMediaURL: async value => value }
       : name.includes('tracking/video') ? { createVideoTracker: () => ({}) }
+      : name.includes('note-reader-actions') ? actions.exports
       : name.includes('phase3-api') ? options.phase3API || {}
       : {},
   });
@@ -32,22 +37,23 @@ function reader(options = {}) {
     setData(values, callback) { Object.assign(this.data, values); if (callback) callback.call(this); },
     copyWebLink: options.realCopy ? definition.copyWebLink : function () { calls.push('link'); },
     generatePoster() { calls.push('poster'); },
-    copyNote() { calls.push('copy'); },
-    openNoteCollections() { calls.push('collection'); },
     openTrackingSettings() { calls.push('tracking'); },
   });
-  return { page, sheets, calls, account };
+  return { page, calls, account, navigation };
 }
 
-test('video footer replaces the duplicate copy button while non-video actions stay intact', () => {
+test('video footer offers reactions and keeps copy and more in secondary actions', () => {
   const wxml = fs.readFileSync(path.join(root, 'pages/contentreader/contentreader.wxml'), 'utf8');
   assert.doesNotMatch(wxml, /video-copy-action|复制视频转发文案/);
   const start = wxml.indexOf('class="reader-actions video-reader-actions"');
-  const end = wxml.indexOf('</view>', start);
+  const end = wxml.indexOf('class="note-interaction-dock"', start);
   const footer = wxml.slice(start, end);
   assert.ok(start >= 0, 'video footer missing');
-  assert.ok(footer.indexOf('分享给好友') < footer.indexOf('复制文案'));
-  assert.ok(footer.indexOf('复制文案') < footer.indexOf('更多'));
+  for (const handler of ['toggleVideoAuthorFollow', 'toggleNoteLike', 'toggleNoteFavorite', 'scrollToNoteComments']) {
+    assert.ok(footer.includes(handler), handler);
+  }
+  assert.match(footer, /open-type="share"/);
+  assert.match(wxml, /class="video-secondary-actions"[^>]*>[\s\S]*bindtap="copyVideoCopy"[\s\S]*bindtap="openNoteMore"/);
   assert.match(wxml, /class="note-interaction-dock"/);
   assert.match(wxml, /bindtap="openNoteMore"/);
   assert.match(wxml, /class="note-menu-item" open-type="share"/);
@@ -55,54 +61,64 @@ test('video footer replaces the duplicate copy button while non-video actions st
 
 });
 
-test('video more menu reuses existing actions and only offers analytics settings when available', () => {
-  const { page, sheets, calls } = reader({ account: { token: 'account-one' } });
+test('video uses the shared more menu and scopes edit and collections to current management permissions', async () => {
+  const { page, calls, navigation, account } = reader({ account: { token: 'account-one' } });
   page.options = { content_id: 'content-one', content_version: '3' };
   page.data.content = { owner_id: 'owner-a' };
-  page.openVideoMore();
-  assert.deepEqual(Array.from(sheets[0].itemList), ['复制链接']);
-  sheets[0].success({ tapIndex: 0 });
+
+  const has = key => page.data.noteMenu.some(item => item.key === key);
+  const select = key => page.selectNoteMenu({ currentTarget: { dataset: { key } } });
+  page.openNoteMore();
+  assert.equal(has('edit'), false);
+  assert.equal(has('collection'), false);
+  assert.equal(has('analytics'), false);
+  select('link');
   assert.deepEqual(calls, ['link']);
 
   page.data.consentAvailable = true;
-  page.openVideoMore();
-  assert.deepEqual(Array.from(sheets[1].itemList), ['复制链接', '访问分析设置']);
-  sheets[1].success({ tapIndex: 1 });
-  assert.deepEqual(calls, ['link', 'tracking']);
-
   page.posterCapabilitySequence = 1;
   page.posterCapability = { token: 'account-one', contentID: 'content-one', version: '3', owner: 'owner-a', sequence: 1 };
   page.data.posterAvailable = true;
-  page.openVideoMore();
-  assert.deepEqual(Array.from(sheets[2].itemList), ['复制链接', '创建副本', '加入合集', '生成海报', '访问分析设置']);
-  sheets[2].success({ tapIndex: 1 });
-  sheets[2].success({ tapIndex: 2 });
-  sheets[2].success({ tapIndex: 3 });
-  assert.deepEqual(calls, ['link', 'tracking', 'copy', 'collection', 'poster']);
+  page.openNoteMore();
+  assert.equal(has('edit'), true);
+  assert.equal(has('collection'), true);
+  assert.equal(has('analytics'), true);
+  select('edit');
+  assert.deepEqual(navigation, ['/pages/contentedit/contentedit?id=content-one']);
+
+  page.openNoteMore();
+  await select('collection');
+  assert.equal(page.data.collectionsOpen, true);
+  page.closeNoteCollections();
+  page.openNoteMore();
+  account.token = 'account-two';
+  select('edit');
+  assert.equal(navigation.length, 1);
 });
 
-test('more menu is unavailable outside a ready video reader', () => {
-  const { page, sheets } = reader();
-  page.data.presentationView.kind = 'article';
-  page.openVideoMore();
-  page.data.presentationView.kind = 'video';
+test('more menu opens only in an available public reader', () => {
+  const { page } = reader();
   page.data.contentReady = false;
-  page.openVideoMore();
-  assert.equal(sheets.length, 0);
+  page.openNoteMore();
+  assert.equal(page.data.noteMenuOpen, false);
+  page.data.contentReady = true;
+  page.data.managementPreview = true;
+  page.openNoteMore();
+  assert.equal(page.data.noteMenuOpen, false);
 });
 
 test('a delayed video more menu cannot act on another account, content, load or hidden page', () => {
   for (const change of ['account', 'content', 'version', 'load', 'hide']) {
-    const { page, sheets, calls, account } = reader({ account: { token: 'account-one' } });
+    const { page, calls, account } = reader({ account: { token: 'account-one' } });
     page.options = { content_id: 'content-one', content_version: '3' };
     page.loadSequence = 1;
-    page.openVideoMore();
+    page.openNoteMore();
     if (change === 'account') account.token = 'account-two';
     if (change === 'content') page.options.content_id = 'content-two';
     if (change === 'version') page.options.content_version = '4';
     if (change === 'load') page.loadSequence += 1;
     if (change === 'hide') page.pageVisible = false;
-    sheets[0].success({ tapIndex: 0 });
+    page.selectNoteMenu({ currentTarget: { dataset: { key: 'link' } } });
     assert.deepEqual(calls, [], change);
   }
 });

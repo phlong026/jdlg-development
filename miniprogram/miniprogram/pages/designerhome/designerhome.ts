@@ -1,6 +1,6 @@
 export {};
 
-import { normalizeCosUrl, resolveAssetPath } from '../../utils/asset';
+import { normalizeCosUrl } from '../../utils/asset';
 import {
   DEFAULT_ENTERPRISE_SERVICE_PHONE,
   DEFAULT_ENTERPRISE_WECHAT_QRCODE,
@@ -14,18 +14,31 @@ import { fetchFavoriteStatus, toggleFavorite } from '../../utils/favoriteApi';
 
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const DEFAULT_CONSULT_WECHAT_TIP = '扫码添加企业微信，备注“设计咨询”，即可继续沟通服务内容、合作方式和报价。';
-const DEFAULT_DESIGNER_WORK_IMAGE = resolveAssetPath('/assets/images/home.jpg');
+const WORK_COLUMN_WIDTH_RPX = 347;
 const INITIAL_VISIBLE_WORK_COUNT = 24;
 const WORK_COUNT_STEP = 24;
+const ALL_WORK_STYLES = { label: '全部风格', value: '' };
+const WORK_STYLES = [
+  { label: '新闽派', value: 'new_minnan' },
+  { label: '新中式', value: 'new_chinese' },
+  { label: '现代风格', value: 'modern' },
+  { label: '经典欧式', value: 'classic_european' },
+  { label: '地域特色', value: 'regional' },
+];
 
 type DesignerWorkItem = {
   id: number;
   title: string;
   image: string;
+  thumbnail: string;
+  mediaHeight: number;
   publishScope: string;
   tags: string[];
   viewsText: string;
   likesText: string;
+  likes: number;
+  createdAt: number;
+  style: string;
 };
 
 type DesignerReviewItem = {
@@ -91,6 +104,16 @@ function mapCertStatusLabel(status: string): string {
   return '';
 }
 
+function formatDesignerExperience(value: string): string {
+  const prefix = '设计经验：';
+  const duration = (value.startsWith(prefix) ? value.slice(prefix.length) : value).trim();
+  if (duration === '待完善') return '';
+  const years = Number(duration.slice(0, -1));
+  return duration.endsWith('年') && Number.isInteger(years) && years > 0
+    ? `从业 ${years} 年`
+    : duration;
+}
+
 function buildSpecialtyTags(value: string, fallbackTitle: string): string[] {
   const cleanValue = String(value || '').replace(/^专业领域[:：]?/, '').trim();
   const source = cleanValue || fallbackTitle;
@@ -147,6 +170,8 @@ function buildAvatarManageHint(isSelfHomepage: boolean, expanded: boolean): stri
 }
 
 Page({
+  allWorks: [] as DesignerWorkItem[],
+  matchingWorks: [] as DesignerWorkItem[],
   data: {
     contentReady: false,
     userId: 0,
@@ -176,8 +201,8 @@ Page({
       avatar: '',
       avatarText: '设',
       title: '室内设计师',
-      experienceText: '一年经验',
-      bioText: '个人信息：室内设计师',
+      experienceText: '',
+      bioText: '室内设计师',
       specialtiesText: '专业领域：室内设计，室外设计，庭院设计',
       region: '',
       certStatusLabel: '',
@@ -207,12 +232,12 @@ Page({
     showProfileOverviewSections: false,
     avatarManageHint: '',
     specialtyTags: [] as string[],
-    allWorks: [] as DesignerWorkItem[],
-    visibleWorks: [] as DesignerWorkItem[],
-    visibleWorkCount: INITIAL_VISIBLE_WORK_COUNT,
-    worksHasMore: false,
-    worksLeft: [] as DesignerWorkItem[],
-    worksRight: [] as DesignerWorkItem[],
+    workColumns: [] as { side: string; works: DesignerWorkItem[] }[],
+    worksRemaining: 0,
+    hasWorks: false,
+    workSort: 'latest',
+    workStyles: [ALL_WORK_STYLES],
+    workStyleIndex: 0,
     allReviews: [] as DesignerReviewItem[],
     filteredReviews: [] as DesignerReviewItem[],
   },
@@ -253,34 +278,53 @@ Page({
     this.loadFavoriteState();
   },
 
-  splitWorks(works: DesignerWorkItem[]) {
-    const left: DesignerWorkItem[] = [];
-    const right: DesignerWorkItem[] = [];
-    works.forEach((item, index) => {
-      if (index % 2 === 0) {
-        left.push(item);
-      } else {
-        right.push(item);
-      }
-    });
-    return { left, right };
+  onWorkSortChange(event: { currentTarget: { dataset: { sort: string } } }) {
+    const { sort } = event.currentTarget.dataset;
+    if ((sort !== 'latest' && sort !== 'popular') || sort === this.data.workSort) return;
+    this.setData({ workSort: sort });
+    this.showNextWorks(true);
   },
 
-  syncVisibleWorks(allWorks: DesignerWorkItem[], visibleWorkCount?: number) {
-    const nextVisibleWorkCount = Math.min(
-      Math.max(visibleWorkCount ?? this.data.visibleWorkCount ?? INITIAL_VISIBLE_WORK_COUNT, 0),
-      allWorks.length,
-    );
-    const visibleWorks = allWorks.slice(0, nextVisibleWorkCount);
-    const columns = this.splitWorks(visibleWorks);
-    this.setData({
-      allWorks,
-      visibleWorks,
-      visibleWorkCount: nextVisibleWorkCount,
-      worksHasMore: nextVisibleWorkCount < allWorks.length,
-      worksLeft: columns.left,
-      worksRight: columns.right,
-    });
+  onWorkStyleChange(event: { detail: { value: string } }) {
+    const index = Number(event.detail.value);
+    if (!this.data.workStyles[index] || index === this.data.workStyleIndex) return;
+    this.setData({ workStyleIndex: index });
+    this.showNextWorks(true);
+  },
+
+  showNextWorks(reset = false) {
+    if (reset) {
+      const currentStyle = this.data.workStyles[this.data.workStyleIndex]?.value;
+      const popular = this.data.workSort === 'popular';
+      const works: DesignerWorkItem[] = this.allWorks;
+      this.matchingWorks = works
+        .filter(work => !currentStyle || work.style === currentStyle)
+        .sort((a, b) => (popular ? b.likes - a.likes : 0) || b.createdAt - a.createdAt
+          || (a.createdAt > 0 ? b.id - a.id : 0));
+    }
+    const columns = reset
+      ? [{ side: 'left', works: [] as DesignerWorkItem[] }, { side: 'right', works: [] as DesignerWorkItem[] }]
+      : this.data.workColumns.map(column => ({ ...column, works: column.works.slice() }));
+    const count = columns[0].works.length + columns[1].works.length;
+    const weight = (work: DesignerWorkItem) => (work.mediaHeight || WORK_COLUMN_WIDTH_RPX) + 110 + (work.tags.length ? 46 : 0);
+    const heights = columns.map(column => column.works.reduce((sum, work) => sum + weight(work), 0));
+    const next = this.matchingWorks.slice(count, count + (reset ? INITIAL_VISIBLE_WORK_COUNT : WORK_COUNT_STEP));
+    for (const work of next) {
+      const side = heights[0] <= heights[1] ? 0 : 1;
+      columns[side].works.push(work);
+      heights[side] += weight(work);
+    }
+    this.setData({ workColumns: columns, worksRemaining: this.matchingWorks.length - count - next.length });
+  },
+
+  onWorkImageLoad(event: any) {
+    const { col, index, id } = event.currentTarget.dataset;
+    const work = this.data.workColumns[col]?.works[index];
+    const { width, height } = event.detail;
+    if (work && work.id === Number(id) && !work.mediaHeight && width > 0 && height > 0) {
+      // WidthFix has already sized the image. Use that measured height when adding the next page.
+      this.setData({ [`workColumns[${col}].works[${index}].mediaHeight`]: Math.round(WORK_COLUMN_WIDTH_RPX * height / width) || 1 });
+    }
   },
 
   applyReviewFilter(tab?: string) {
@@ -444,11 +488,18 @@ Page({
       const mappedWorks: DesignerWorkItem[] = works.map((item: any) => ({
         id: Number(item?.id) || 0,
         title: String(item?.title || '未命名作品'),
-        image: normalizeImageUrl(String(item?.image || ''), DEFAULT_DESIGNER_WORK_IMAGE),
+        image: normalizeImageUrl(String(item?.image || '')),
+        thumbnail: normalizeImageUrl(String(item?.thumbnail ?? item?.image ?? '')),
+        mediaHeight: item?.image_width > 0 && item?.image_height > 0
+          ? Math.max(1, Math.round(WORK_COLUMN_WIDTH_RPX * item.image_height / item.image_width)) : 0,
         publishScope: String(item?.publish_scope || 'square'),
         tags: Array.isArray(item?.tags) ? item.tags.slice(0, 3).map((tag: any) => String(tag || '')) : [],
         viewsText: formatCompactCount(Number(item?.views) || 0),
         likesText: formatCompactCount(Number(item?.likes) || 0),
+        likes: Number(item?.likes) || 0,
+        createdAt: Date.parse(item?.created_at) || 0,
+        style: WORK_STYLES.find(({ value }) =>
+          [item?.sub_tab, item?.third_tab, item?.category, item?.main_tab].includes(value))?.value || '',
       }));
       const workTitleIdMap = mappedWorks.reduce((map, item) => {
         const title = String(item?.title || '').trim();
@@ -478,6 +529,8 @@ Page({
         };
       });
 
+      const biography = String(data?.profile?.bio_text || '室内设计师').trim();
+      const bioPrefix = '个人信息：';
       this.setData({
         loading: false,
         contentReady: !!data.profile && typeof data.profile.name === 'string' && !!data.profile.name.trim(),
@@ -486,8 +539,8 @@ Page({
           avatar: normalizeImageUrl(String(data?.profile?.avatar || '')),
           avatarText: getAvatarText(String(data?.profile?.name || '设计师主页')),
           title: String(data?.profile?.title || '室内设计师'),
-          experienceText: String(data?.profile?.experience_text || '一年经验'),
-          bioText: String(data?.profile?.bio_text || '个人信息：室内设计师'),
+          experienceText: formatDesignerExperience(String(data?.profile?.experience_text || '')),
+          bioText: biography.startsWith(bioPrefix) ? biography.slice(bioPrefix.length).trim() : biography,
           specialtiesText: String(data?.profile?.specialties_text || '专业领域：室内设计，室外设计，庭院设计'),
           region: String(data?.profile?.designer_region || '').trim(),
           certStatusLabel: mapCertStatusLabel(String(data?.profile?.cert_status || '')),
@@ -520,17 +573,23 @@ Page({
         ),
         allReviews: mappedReviews,
       });
-      this.syncVisibleWorks(mappedWorks, Math.min(INITIAL_VISIBLE_WORK_COUNT, mappedWorks.length));
+      this.allWorks = mappedWorks;
+      const selectedStyle = this.data.workStyles[this.data.workStyleIndex]?.value;
+      const stylesInUse = new Set(mappedWorks.map(work => work.style));
+      const workStyles = [ALL_WORK_STYLES, ...WORK_STYLES.filter(({ value }) => stylesInUse.has(value))];
+      this.setData({
+        hasWorks: mappedWorks.length > 0,
+        workStyles,
+        workStyleIndex: Math.max(0, workStyles.findIndex(({ value }) => value === selectedStyle)),
+      });
+      this.showNextWorks(true);
       this.applyReviewFilter(this.data.currentReviewTab);
     } catch (error: any) {
       this.setData({
         loading: false,
-        allWorks: [],
-        visibleWorks: [],
-        visibleWorkCount: INITIAL_VISIBLE_WORK_COUNT,
-        worksHasMore: false,
-        worksLeft: [],
-        worksRight: [],
+        workColumns: [],
+        worksRemaining: 0,
+        hasWorks: false,
         allReviews: [],
         filteredReviews: [],
       });
@@ -564,11 +623,7 @@ Page({
   },
 
   onLoadMoreWorks() {
-    const allWorks = Array.isArray(this.data.allWorks) ? this.data.allWorks : [];
-    if (!allWorks.length || !this.data.worksHasMore) {
-      return;
-    }
-    this.syncVisibleWorks(allWorks, this.data.visibleWorkCount + WORK_COUNT_STEP);
+    if (this.data.worksRemaining > 0) this.showNextWorks();
   },
 
   onGoToOrderReview() {
@@ -1026,17 +1081,11 @@ Page({
     });
   },
 
-  // 小程序原生客服按钮 bindcontact 回调
-  onNativeContactSuccess() {
-    this.setData({ contactPopupVisible: false });
-  },
   // 智能客服：尝试拉起企微客服，失败弹二维码
   async onSmartServiceTap() {
     const config = this.getEnterpriseWechatServiceConfig();
     const result = await openEnterpriseCustomerServiceChat(config);
     if (!result.opened) {
-      // 企微客服拉起失败，关闭弹窗，弹出二维码预览
-      this.setData({ contactPopupVisible: false });
       if (this.data.supplierWechatQrAvailable && this.data.supplierWechatQr) {
         wx.previewImage({
           urls: [this.data.supplierWechatQr],

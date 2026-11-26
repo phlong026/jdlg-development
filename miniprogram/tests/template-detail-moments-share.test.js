@@ -10,6 +10,7 @@ function loadPage({ detail, accountDetail, accountResponses, prepareShareCardIma
   let definition;
   const toasts = [];
   const requests = [];
+  const navigations = [];
   const errors = [];
   let accountRequestIndex = 0;
   const wx = {
@@ -45,10 +46,12 @@ function loadPage({ detail, accountDetail, accountResponses, prepareShareCardIma
       options.success({ statusCode: 200, data: { code: 0, data: responseDetail } });
     },
     showToast(options) { toasts.push(options); },
+    navigateTo(options) { navigations.push(options.url); },
   };
   const dependency = new Proxy({}, {
     get: (_, key) => {
       if (key === 'resolveAssetPath' || key === 'normalizeCosUrl') return value => value;
+      if (key === 'contentShareFallbackImage') return () => 'https://static.example.com/share-default.jpg';
       if (key === 'prepareShareCardImage') return prepareShareCardImage || (async value => `local:${value}`);
       if (key === 'prepareTimelineShareImage') return prepareTimelineShareImage || (async value => `timeline:${value}`);
       if (key === 'getPageCache') return () => null;
@@ -72,7 +75,7 @@ function loadPage({ detail, accountDetail, accountResponses, prepareShareCardIma
     setTimeout,
     clearTimeout,
   });
-  return { definition, toasts, requests, errors };
+  return { definition, toasts, requests, errors, navigations };
 }
 
 function createPage(definition, data = {}) {
@@ -281,11 +284,12 @@ test('朋友圈分享把当前第二张图的短标识与封面绑定到同一�
     template: detail,
     templateName: detail.name,
     imageList: detail.images,
+    publicShareImages: detail.images,
     currentImageIndex: 1,
     contentReady: true,
   });
 
-  await page.prepareCurrentShareImages(detail.images[1]);
+  await page.prepareCurrentShareImages();
   const share = page.onShareTimeline();
 
   assert.equal(share.title, `${detail.name}\n建别墅从这里开始`);
@@ -302,6 +306,7 @@ test('从朋友圈打开时按图片短标识恢复同一模板的同一张图',
   const sourcePage = createPage(definition, {
     templateId: 21,
     imageList: detail.images,
+    publicShareImages: detail.images,
     currentImageIndex: 1,
   });
   const imageRef = sourcePage.buildShareImageRef(detail.images[1]);
@@ -362,13 +367,14 @@ test('快速切换图片时较慢的旧封面结果不能覆盖新图', async ()
     template: detail,
     templateName: detail.name,
     imageList: detail.images,
+    publicShareImages: detail.images,
     currentImageIndex: 0,
     contentReady: true,
   });
 
-  const first = page.prepareCurrentShareImages(detail.images[0]);
+  const first = page.prepareCurrentShareImages();
   page.data.currentImageIndex = 1;
-  const second = page.prepareCurrentShareImages(detail.images[1]);
+  const second = page.prepareCurrentShareImages();
   pendingFriend.get(detail.images[1])('local:second');
   pendingTimeline.get(detail.images[1])('timeline:second');
   await second;
@@ -383,7 +389,7 @@ test('快速切换图片时较慢的旧封面结果不能覆盖新图', async ()
   assert.equal(page.onShareTimeline().query, `id=21&image_ref=${page.buildShareImageRef(detail.images[1])}`);
 });
 
-test('朋友圈方图准备失败时保持关闭，重试成功后才开放且不回退远程原图', async () => {
+test('朋友圈方图失败只关闭朋友圈，好友转发继续使用已生成的封面', async () => {
   let timelineAttempts = 0;
   const { definition } = loadPage({
     prepareShareCardImage: async () => 'local:friend',
@@ -397,17 +403,76 @@ test('朋友圈方图准备失败时保持关闭，重试成功后才开放且�
     template: detail,
     templateName: detail.name,
     imageList: detail.images,
+    publicShareImages: detail.images,
     currentImageIndex: 0,
+    contentReady: true,
   });
 
-  await page.prepareCurrentShareImages(detail.images[0]);
-  assert.equal(page.data.contentReady, false);
+  await page.prepareCurrentShareImages();
+  assert.equal(page.data.contentReady, true);
+  assert.equal(page.data.timelineShareReady, false);
+  assert.equal(page.onShareAppMessage().imageUrl, 'local:friend');
   assert.equal(page.getPreparedTimelineShareImageUrl(detail.images[0]), '');
   assert.equal(Object.keys(page.onShareTimeline()).length, 0);
 
-  await page.prepareCurrentShareImages(detail.images[0]);
+  await page.prepareCurrentShareImages();
   assert.equal(page.data.contentReady, true);
+  assert.equal(page.data.timelineShareReady, true);
   assert.equal(page.onShareTimeline().imageUrl, 'local:timeline-square');
+});
+
+test('好友封面挂起也不阻塞已加载模板、账号权益或朋友圈，并立即分享公开图', async () => {
+  const { definition, requests } = loadPage({
+    detail,
+    token: 'test-token',
+    prepareShareCardImage: () => new Promise(() => {}),
+  });
+  const page = createPage(definition);
+  page.onLoad({ id: '21' });
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(page.data.contentReady, true);
+  assert.equal(page.data.timelineShareReady, true);
+  assert.equal(page.onShareAppMessage().imageUrl, detail.images[0]);
+  assert.equal(page.onShareTimeline().imageUrl, `timeline:${detail.images[0]}`);
+  assert.ok(requests.some(request => request.url.endsWith('/templates/21/detail')));
+});
+
+test('解锁后当前原图仅用于账号展示，转发封面和短标识仍使用公开预览', async () => {
+  const publicDetail = { ...detail, is_free: false, price: 30, images: [] };
+  const privateOriginal = 'https://static.example.com/private-original.jpg';
+  const accountDetail = { ...publicDetail, unlocked: true, images: [privateOriginal] };
+  const prepared = [];
+  const { definition } = loadPage({
+    detail: publicDetail,
+    accountDetail,
+    token: 'test-token',
+    prepareShareCardImage: async url => { prepared.push(url); return ''; },
+  });
+  const page = createPage(definition);
+  page.onLoad({ id: '21' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(Array.from(page.data.imageList), [detail.preview_url, privateOriginal]);
+
+  page.onSwiperChange({ detail: { current: 1 } });
+  const share = page.onShareAppMessage();
+  assert.equal(share.imageUrl, detail.preview_url);
+  assert.equal(share.path, `/pages/templatesquaredetails/templatesquaredetails?id=21&image_ref=${page.buildShareImageRef(detail.preview_url)}`);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.onShareTimeline().imageUrl, `timeline:${detail.preview_url}`);
+  assert.ok(prepared.length > 0 && prepared.every(url => url === detail.preview_url));
+});
+
+test('没有公开预览的模板使用通用好友封面和模板 ID', async () => {
+  const { definition } = loadPage({ detail: { ...detail, preview_url: '', images: [] } });
+  const page = createPage(definition);
+  page.onLoad({ id: '21' });
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(page.data.contentReady, true);
+  assert.equal(page.onShareAppMessage().imageUrl, 'https://static.example.com/share-default.jpg');
+  assert.equal(page.onShareAppMessage().path, '/pages/templatesquaredetails/templatesquaredetails?id=21');
+  assert.equal(Object.keys(page.onShareTimeline()).length, 0);
 });
 
 test('TypeScript 与 JavaScript 都保留模板分享图片标识和内容就绪保护', () => {
@@ -420,4 +485,30 @@ test('TypeScript 与 JavaScript 都保留模板分享图片标识和内容就绪
     assert.match(source, /prepareTimelineShareImage/);
     assert.match(source, /timelineShareImageUrl/);
   }
+});
+
+test('display-only template opts into the hidden prompt by passing only its ID and public references', async () => {
+  const publicDetail = { ...detail, has_original_task: false, has_make_same_prompt: false, creator: 'admin' };
+  const h = loadPage({ detail: publicDetail });
+  const page = createPage(h.definition, { templateId: 21, loading: false });
+  await page.loadTemplateDetail();
+  // A configuration saved after the visitor opened the detail takes effect on the next tap.
+  publicDetail.has_make_same_prompt = true;
+  await page.startUseTemplateFlow('make_same');
+  assert.match(h.navigations[0], /[?&]templateId=21(?:&|$)/);
+  assert.match(h.navigations[0], /[?&]templateReferenceOnly=1(?:&|$)/);
+  assert.doesNotMatch(h.navigations[0], /prompt=/);
+  publicDetail.has_make_same_prompt = false;
+  await page.startUseTemplateFlow('make_same');
+  assert.doesNotMatch(h.navigations[1], /templateId=/);
+});
+
+test('a paid display template with an override still needs unlock before navigating', async () => {
+  const h = loadPage({ detail: { ...detail, is_free: false, price: 10, has_make_same_prompt: true, creator: 'admin' } });
+  const page = createPage(h.definition, { templateId: 21, loading: false });
+  await page.loadTemplateDetail();
+  await page.startUseTemplateFlow('make_same');
+  assert.equal(h.navigations.length, 0);
+  assert.equal(page.data.primaryActionText, '解锁后做同款');
+  assert.equal(h.toasts[0]?.title, '请先登录后解锁模板');
 });

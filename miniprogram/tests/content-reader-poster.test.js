@@ -39,7 +39,8 @@ function posterReader(options = {}) {
     require(id) {
       if (['../../utils/note-reader-actions', '../../utils/note-interactions'].includes(id)) return { data: {}, methods: {} };
       if (id === '../../utils/phase3-api') return { request: options.request || (async () => ({ poster_url: 'https://example.test/qr.png' })) };
-      if (id === '../../utils/tracking/index') return {};
+      if (id === '../../utils/tracking/index') return { preheatTimelineShare() {} };
+      if (id === '../../utils/shareImage') return { contentShareFallbackImage(timeline) { return timeline ? '/assets/share/home-timeline-v2.jpg' : '/assets/share/home-chat.jpg'; }, ...options.shareImages };
       if (id === '../../utils/tracking/api') return {};
       if (id === '../../utils/tracking/video') return { createVideoTracker: () => ({}) };
       if (id === '../../utils/content-presentation') return { buildContentPresentation: () => ({}) };
@@ -102,4 +103,68 @@ test('an obsolete poster request cannot unlock the next account request', async 
   downloads[0].fail({ errMsg: 'downloadFile:fail timeout' });
   await newTask;
   assert.equal(page.data.posterBusy, false);
+});
+
+test('reader warms cropped channel covers and uses branded fallback before they are ready', async () => {
+  const jobs = [];
+  const { page } = posterReader({
+    shareImages: { prepareContentShareImage(sources, timeline) {
+      return new Promise(resolve => jobs.push({ sources, timeline, resolve }));
+    } },
+  });
+  const cover = page.data.content.cover.url;
+  const photo = { kind: 'image', url: 'wxfile://next.jpg' };
+  page.loadSequence = 1;
+  const work = page.prepareNoteShareImages(page.data.content, [photo], 1);
+  assert.match(page.onShareAppMessage().imageUrl, /home-chat\.jpg$/);
+  assert.match(page.timelineShareValue().imageUrl, /home-timeline-v2\.jpg$/);
+  assert.deepEqual(Array.from(jobs[0].sources), [cover, photo.url]);
+  assert.deepEqual(jobs.map(job => job.timeline), [false, true]);
+  jobs[0].resolve('wxfile://friend-crop.jpg');
+  jobs[1].resolve('wxfile://timeline-crop.jpg');
+  await work;
+  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://friend-crop.jpg');
+  assert.equal(page.timelineShareValue().imageUrl, 'wxfile://timeline-crop.jpg');
+  assert.match(page.onShareAppMessage().path, /content_version=3/);
+});
+
+test('note cover crops only detected opaque black bands before applying the native card ratio', async () => {
+  const calls = [], sizes = [], pixels = new Uint8ClampedArray(80 * 80 * 4).fill(255);
+  // A tall black band plus a charcoal toolbar with a few bright controls.
+  for (let y = 0; y < 22; y++) {
+    for (let x = 0; x < 80; x++) {
+      if (y < 3 && x < 21) continue;
+      const pixel = (y * 80 + x) * 4;
+      pixels.fill(y < 3 ? 27 : 0, pixel, pixel + 3);
+    }
+  }
+  const context = {
+    clearRect() {},
+    fillRect() {},
+    getImageData() { return { data: pixels }; },
+    drawImage(_image, ...args) { calls.push(args); },
+  };
+  const wx = {
+    env: { USER_DATA_PATH: '/tmp' },
+    getImageInfo({ src, success }) { success({ path: src, width: 1000, height: 800 }); },
+    createOffscreenCanvas({ width, height }) {
+      sizes.push([width, height]);
+      return {
+        getContext() { return context; },
+        createImage() { return { set src(_value) { this.onload(); } }; },
+        toDataURL() { return 'data:image/jpeg;base64,AA=='; },
+      };
+    },
+    base64ToArrayBuffer() { return new ArrayBuffer(1); },
+    getFileSystemManager() { return { mkdir({ success }) { success(); }, writeFile({ success }) { success(); } }; },
+  };
+  const file = path.join(root, '../../utils/shareImage.js');
+  const module = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
+    wx, exports: module.exports, require() { return { normalizeCosUrl: src => src }; },
+  });
+  await module.exports.prepareContentShareImage(['wxfile://source.jpg']);
+  assert.deepEqual(sizes, [[1000, 800]]);
+  assert.deepEqual(calls[1].slice(0, 4), [0, 220, 1000, 580]);
+  assert.equal(calls[1][7], 800);
 });

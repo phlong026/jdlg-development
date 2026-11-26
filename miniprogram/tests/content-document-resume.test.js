@@ -99,3 +99,12 @@ for (const stage of ['upload', 'archive']) test(`document ${stage} failure after
   assert.equal(h.page._mediaUploadActive, null);
   assert.equal(h.page.data.error, '文档服务暂不可用');
 });
+
+test('unsupported legacy file and oversized supported file explain different remedies', async () => {
+  const h = harness();
+  await h.page.uploadDocument({ ...file, name: '旧文件.ppt' });
+  assert.match(h.page.data.error, /另存为 PPTX/);
+  await h.page.uploadDocument({ ...file, size: 20 * 1024 * 1024 + 1 });
+  assert.match(h.page.data.error, /超过 20MB/);
+  assert.equal(h.calls.length, 0);
+});

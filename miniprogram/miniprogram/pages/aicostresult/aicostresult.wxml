@@ -1,7 +1,7 @@
 <block wx:if="{{__profileAccessMounted}}">
 <!--pages/aicostresult/aicostresult.wxml-->
 <view class="page">
-  <navigation-bar title="造价测算报告" background="#e6daca" />
+  <navigation-bar title="造价测算报告" background="#e6daca" style="flex-shrink: 0;" />
   <scroll-view class="result-scroll" scroll-y enhanced show-scrollbar="{{false}}">
     <view class="report-state-card" wx:if="{{reportLoading}}">
       <text class="report-state-title">正在加载分享报告</text>
@@ -11,8 +11,8 @@
       <text class="report-state-title">这份报告暂时无法打开</text>
       <text class="report-state-copy">{{reportError}}</text>
       <view class="report-state-actions">
-        <button class="state-secondary-btn" bindtap="onRetrySharedReport">重试</button>
-        <button class="state-primary-btn" bindtap="onRecalculate">重新测算</button>
+        <button class="state-secondary-btn" bindtap="onRetrySharedReport"><text>重试</text></button>
+        <button class="state-primary-btn" bindtap="onRecalculate"><text>重新测算</text></button>
       </view>
     </view>
     <block wx:else>
@@ -39,10 +39,13 @@
         </view>
       </view>
       <view class="action-row">
-        <button class="detail-btn" bindtap="onViewCostDetails">{{showCostDetails ? '收起费用明细' : '查看费用明细'}}</button>
-        <button class="contact-btn" bindtap="onContactService">联系设计师优化</button>
+        <button class="detail-btn" bindtap="onViewCostDetails">
+          <view class="button-content"><text>{{showCostDetails ? '收起费用明细' : '查看费用明细'}}</text><view class="detail-icon {{showCostDetails ? 'is-open' : ''}}"><mini-icon name="chevron-down" size="28rpx" color="#79573b" aria-hidden="true" /></view></view>
+        </button>
+        <button class="contact-btn" bindtap="onContactService">
+          <view class="button-content"><text>联系设计师优化</text><mini-icon name="chevron-right" size="28rpx" color="#fffaf0" aria-hidden="true" /></view>
+        </button>
       </view>
-      <view class="designer-tip">一户一档，可由设计师进一步深化方案。</view>
     </view>
 
     <view class="report-card detail-panel" wx:if="{{showCostDetails}}">
@@ -65,9 +68,10 @@
       </view>
       <view class="breakdown-tip">室内装修另计。</view>
     </view>
-    <view class="report-card">
-      <text class="report-state-copy">仅在你点击后公开这份固定快照。链接持有人可查看其中的地区、面积、基础信息和造价明细，有效期30天。</text>
-      <button class="state-primary-btn" bindtap="onPrepareShareReport" loading="{{sharePreparing}}" disabled="{{sharePreparing}}">{{shareReportId ? '打开公开分享页' : '公开分享这份快照'}}</button>
+    <view class="report-card share-card">
+      <view class="share-card-head"><mini-icon name="share-up" size="34rpx" color="#9b7146" aria-hidden="true" /><text>公开分享</text></view>
+      <text class="share-copy">公开后生成固定快照，有效期 30 天。查看者需登录并完成资料核验，可看到房屋信息和造价明细。</text>
+      <button class="share-button" bindtap="onPrepareShareReport" loading="{{sharePreparing}}" disabled="{{sharePreparing}}"><text>{{shareReportId ? '打开公开分享页' : '公开分享报告'}}</text></button>
     </view>
     <view class="report-disclaimer">以上为快速估算结果，最终价格需结合图纸、现场情况和施工范围确认。</view>
     </block>

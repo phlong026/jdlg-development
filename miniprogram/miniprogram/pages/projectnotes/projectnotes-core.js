@@ -2,7 +2,7 @@
 'use strict';
 const api = require('../../utils/phase3-api');
 const { renderArticleDocument } = require('../../utils/article-document');
-const { fitNoteMedia, fitNoteBlocks, groupNoteImages, noteVideoMetadata } = require('../../utils/project-note-media');
+const { fitNoteMedia, fitNoteBlocks, groupNoteImages, noteVideoMetadata, portraitVideo } = require('../../utils/project-note-media');
 const { buildContentPresentation } = require('../../utils/content-presentation');
 const { startAIStream } = require('../../utils/ai-stream');
 const { ANTI_FABRICATION_CLAUSE, noteWritingPrompt } = require('../../utils/writing-policy');
@@ -1235,13 +1235,22 @@ Page({
       projectID: this.data.selectedProject && this.data.selectedProject.project_id,
       mediaID: id, src: item.local_path, generation,
     };
-    this.setData({ noteVideoPreview: { media_id: id, src: item.local_path, poster: item.thumb_path || '', generation } });
+    this.setData({ noteVideoPreview: { media_id: id, src: item.local_path, poster: item.thumb_path || '', fit: portraitVideo(item) ? 'cover' : 'contain', generation } });
   },
   closeNoteVideoPreview() {
     if (this.data.noteVideoPreview && typeof wx.createVideoContext === 'function') wx.createVideoContext('noteEditorVideoPreview', this).pause();
     this._noteVideoPreviewGeneration = (this._noteVideoPreviewGeneration || 0) + 1;
     this._noteVideoPreviewLaunch = null;
     if (this.data.noteVideoPreview) this.setData({ noteVideoPreview: null });
+  },
+  noteEditorVideoMetadata(event) {
+    const preview = this.data.noteVideoPreview;
+    const dataset = event.currentTarget.dataset;
+    if (!preview || Number(dataset.generation) !== preview.generation || dataset.src !== preview.src || !this.current(this._epoch)) return;
+    const { width, height } = event.detail || {};
+    if (!(width > 0 && height > 0)) return;
+    const fit = height > width ? 'cover' : 'contain';
+    if (fit !== preview.fit) this.setData({ 'noteVideoPreview.fit': fit });
   },
   noteVideoPreviewError(event) {
     const launch = this._noteVideoPreviewLaunch;

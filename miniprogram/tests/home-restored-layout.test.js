@@ -24,7 +24,7 @@ test('原山水首页保留四大金刚，并把可交互的估算表单放在�
   assert.ok(formStart > markup.indexOf('aria-label="综合设计"'));
   assert.ok(casesStart > formStart);
   const form = markup.slice(formStart, casesStart);
-  for (const text of ['10秒估算建房报价', '项目类型', '别墅工程', '室内装修', '所在地区', '建筑面积', '立即估算', '《隐私协议》']) {
+  for (const text of ['建房造价快速估算', '项目类型', '别墅工程', '室内装修', '所在地区', '建筑面积', '装修面积', '继续填写']) {
     assert.ok(form.includes(text), `缺少表单内容: ${text}`);
   }
   for (const handler of ['onQuickProjectChange', 'onQuickRegionChange', 'onQuickAreaInput', 'onQuickEstimate']) {

@@ -5,6 +5,18 @@ const path = require('node:path');
 
 const stylePath = path.join(__dirname, '../miniprogram/pages/designerhome/designerhome.scss');
 
+test('主页资料使用职业经验行和纯文本简介，排序和风格筛选共用一行', () => {
+  const wxml = fs.readFileSync(stylePath.replace('.scss', '.wxml'), 'utf8');
+  const style = fs.readFileSync(stylePath, 'utf8');
+  assert.ok(wxml.includes('class="designer-profile-meta"'));
+  assert.ok(wxml.includes("' · ' + profile.experienceText"));
+  assert.ok(wxml.includes('class="designer-profile-bio"'));
+  assert.ok(!wxml.includes('designer-profile-chip'));
+  assert.match(style, /\.designer-work-filters\s*\{[^}]*display:\s*flex[^}]*justify-content:\s*space-between/s);
+  const stylePicker = wxml.split('\n').find(line => line.includes('class="designer-work-style-picker"'));
+  assert.ok(stylePicker?.includes('bindchange="onWorkStyleChange"'));
+});
+
 test('设计师主页拥有独立完整的页面布局样式', () => {
   const style = fs.readFileSync(stylePath, 'utf8');
 
@@ -29,5 +41,96 @@ test('设计师主页约束长文本和窄屏操作区', () => {
   assert.match(style, /\.designer-profile-info\s*\{[^}]*min-width:\s*0/s);
   assert.match(style, /\.designer-service-value\s*\{[^}]*overflow-wrap:\s*anywhere/s);
   assert.match(style, /\.profile-action-button\s*\{[^}]*min-width:/s);
-  assert.match(style, /\.designer-work-image\s*\{[^}]*aspect-ratio:/s);
+  assert.match(style, /\.designer-work-column\s*\{[^}]*min-width:\s*0/s);
+});
+
+test('首页按图片比例分列，展开后旧卡位置稳定，点击主页作品预览大图', async () => {
+  const vm = require('node:vm');
+  const source = fs.readFileSync(stylePath.replace('.scss', '.js'), 'utf8');
+  const works = Array.from({ length: 27 }, (_, i) => ({
+    id: i + 1, title: '作品', thumbnail: '/small/' + i, image: '/large/' + i,
+    image_width: 480, image_height: i === 0 ? 2400 : 240, publish_scope: 'homepage',
+  }));
+  works[23].image_width = 0;
+  let page, preview;
+  const wx = {
+    getStorageSync() { return ''; },
+    request(options) { options.success({ statusCode: 200, data: { code: 0, data: { profile: { name: '甲', experience_text: '设计经验：18年', bio_text: '个人信息：乡墅宅全案设计。' }, works } } }); },
+    stopPullDownRefresh() {},
+    previewImage(options) { preview = options.current; },
+  };
+  vm.runInNewContext(source, { exports: {}, Page: p => { page = p; }, wx, require: () => ({ normalizeCosUrl: v => v, resolveAssetPath: v => v }) });
+  page.setData = patch => Object.assign(page.data, patch);
+  page.data.userId = 9;
+  await page.loadDesignerHomepage();
+  assert.equal(page.data.profile.experienceText, '从业 18 年');
+  assert.equal(page.data.profile.bioText, '乡墅宅全案设计。');
+  const ids = () => Array.from(page.data.workColumns, col => Array.from(col.works, work => work.id));
+  const before = ids();
+  assert.equal(before.flat().length, 24);
+  assert.deepEqual(before[1].slice(0, 3), [2, 3, 4]);
+  const first = page.data.workColumns[0].works[0];
+  assert.ok(first.thumbnail.endsWith('/small/0'));
+  page.onWorkTap({ currentTarget: { dataset: first } });
+  assert.ok(preview.endsWith('/large/0'));
+  const col = before.findIndex(column => column.includes(24));
+  const index = before[col].indexOf(24);
+  const measuredKey = `workColumns[${col}].works[${index}].mediaHeight`;
+  const load = id => page.onWorkImageLoad({
+    currentTarget: { dataset: { col, index, id } }, detail: { width: 480, height: 260 },
+  });
+  load(1234);
+  assert.equal(page.data[measuredKey], undefined);
+  load(24);
+  assert.equal(page.data[measuredKey], 188);
+  page.onLoadMoreWorks();
+  const after = ids();
+  assert.deepEqual(after.map((col, i) => col.slice(0, before[i].length)), before);
+  assert.equal(new Set(after.flat()).size, 27);
+  assert.equal(page.data.worksRemaining, 0);
+});
+
+
+test('作品按原始点赞和时间稳定排序，风格筛选只匹配已登记的分类', async () => {
+  const vm = require('node:vm');
+  const source = fs.readFileSync(stylePath.replace('.scss', '.js'), 'utf8');
+  const works = [
+    { id: 3, likes: 1099, created_at: '2026-11-18T00:00:00Z', main_tab: 'style', sub_tab: 'modern' },
+    { id: 2, likes: 1099, created_at: '2026-11-18T00:00:00Z', category: 'modern' },
+    { id: 1, likes: 1100, created_at: '2026-11-17T00:00:00Z', main_tab: 'style', sub_tab: 'new_minnan' },
+    { id: 4, likes: 0, created_at: '2026-11-19T00:00:00Z', title: '新闽派仅在标题' },
+  ];
+  let page;
+  let requests = 0;
+  const wx = {
+    getStorageSync() { return ''; },
+    request(options) {
+      requests++;
+      options.success({ statusCode: 200, data: { code: 0, data: { profile: { name: '甲' }, works } } });
+    },
+    stopPullDownRefresh() {},
+  };
+  vm.runInNewContext(source, { exports: {}, Page: p => { page = p; }, wx, require: () => ({ normalizeCosUrl: v => v, resolveAssetPath: v => v }) });
+  page.setData = patch => Object.assign(page.data, patch);
+  page.data.userId = 9;
+  await page.loadDesignerHomepage();
+  const columns = () => Array.from(page.data.workColumns, col => Array.from(col.works, work => work.id));
+  assert.deepEqual(columns(), [[4, 2], [3, 1]]);
+  page.onWorkSortChange({ currentTarget: { dataset: { sort: 'popular' } } });
+  assert.deepEqual(columns(), [[1, 2], [3, 4]]);
+  const styleIndex = String(page.data.workStyles.findIndex(style => style.value === 'new_minnan'));
+  page.onWorkStyleChange({ detail: { value: styleIndex } });
+  assert.deepEqual(columns(), [[1], []]);
+  page.onWorkStyleChange({ detail: { value: '0' } });
+  assert.deepEqual(columns(), [[1, 2], [3, 4]]);
+  assert.equal(requests, 1);
+});
+
+test('在线客服是可直接点击的原生按钮，返回后可继续选备用电话', () => {
+  const wxml = fs.readFileSync(stylePath.replace('.scss', '.wxml'), 'utf8');
+  const contactButton = wxml.match(/<button[^>]*open-type="contact"[^>]*>([\s\S]*?)<\/button>/);
+  assert.ok(contactButton);
+  assert.match(contactButton[1], /立即咨询/);
+  assert.doesNotMatch(contactButton[0], /bindcontact=/);
+  assert.match(wxml, /bindtap="onCallSupplier"/);
 });

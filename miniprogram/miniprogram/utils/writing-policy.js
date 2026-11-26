@@ -20,4 +20,12 @@ function socialIntroPrompt(options) {
     description ? '已有介绍：\n' + description : '', captions ? '素材短注释：\n' + captions : '',
     mediaSummary ? '可确认的素材信息：' + mediaSummary : '', '只输出介绍正文，不要输出标题、字段名、Markdown 或解释。'].filter(Boolean).join('\n\n');
 }
-module.exports = { ANTI_FABRICATION_CLAUSE, noteWritingPrompt, socialIntroPrompt };
+function fieldWritingPrompt(options) {
+  const { label, maxLength, title, facts, current } = options;
+  return [`请写一条${label}，最多 ${maxLength} 字，只输出可编辑的文案正文，不加字段名或解释。`,
+    ANTI_FABRICATION_CLAUSE, '素材说明仅供参考，你看不到原始图片或视频。',
+    title ? '当前标题：' + title : '', facts ? '已知要点：' + facts : '',
+    current && label !== '标题' ? '现有文案：' + String(current).slice(0, 2000) : '',
+  ].filter(Boolean).join('\n\n');
+}
+module.exports = { ANTI_FABRICATION_CLAUSE, noteWritingPrompt, socialIntroPrompt, fieldWritingPrompt };

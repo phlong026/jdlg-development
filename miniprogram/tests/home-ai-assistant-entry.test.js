@@ -12,14 +12,14 @@ const js = fs.readFileSync(path.join(pageDir, 'index.js'), 'utf8');
 const scss = fs.readFileSync(path.join(pageDir, 'index.scss'), 'utf8');
 const wxss = fs.readFileSync(path.join(pageDir, 'index.wxss'), 'utf8');
 
-test('homepage replaces the content-creation row with an empty-state assistant', () => {
+test('homepage keeps the released content-creation entry beside the assistant', () => {
   assert.match(wxml, /class="assistant-entry"/);
   assert.match(wxml, /甲地AI助手/);
   assert.match(wxml, /历史记录/);
   assert.match(wxml, /问问甲地AI助手，描述你的需求或上传资料…/);
   assert.match(wxml, /assistantModelLabel/);
   assert.match(wxml, /onAssistantSubmit/);
-  assert.doesNotMatch(wxml, /class="workbench-entry"/);
+  assert.match(wxml, /class="workbench-entry"[^>]+data-url="\/pages\/contentworkbench\/contentworkbench\?source=index_entry"/);
 });
 
 test('assistant controls and attachment state are represented in the page markup', () => {
@@ -37,6 +37,7 @@ test('assistant layout styles are present in editable SCSS and runtime WXSS', ()
       '.assistant-composer {',
       '.assistant-toolbar {',
       '.assistant-send-button {',
+      '.workbench-entry {',
     ]) {
       assert.ok(source.includes(selector), `missing style selector: ${selector}`);
     }

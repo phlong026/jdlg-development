@@ -43,3 +43,10 @@ test('typed content reader exactly matches its committed compiler output', () =>
   const expected = compileReader(fs.readFileSync(file, 'utf8'), file);
   assert.equal(fs.readFileSync(file.replace(/\.ts$/, '.js'), 'utf8'), expected);
 });
+
+test('typed document preview exactly matches its committed compiler output', () => {
+  const file = path.join(root, 'pages/documentpreview/documentpreview.ts');
+  const expected = compileReader(fs.readFileSync(file, 'utf8'), file)
+    .replace('Object.defineProperty(exports, "__esModule", { value: true });\n', '');
+  assert.equal(fs.readFileSync(file.replace(/\.ts$/, '.js'), 'utf8'), expected);
+});

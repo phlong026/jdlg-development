@@ -172,11 +172,17 @@
 
 .group-head > view {
   display: flex;
+  align-items: center;
   gap: 20rpx;
 }
 
-.chevron {
+.group-chevron {
   color: #a06e29;
+  transition: transform 160ms ease;
+}
+
+.group-chevron.expanded {
+  transform: rotate(180deg);
 }
 
 .table-head, .item {
@@ -262,6 +268,49 @@
   padding: 10rpx 12rpx;
   box-sizing: border-box;
   border-bottom: 1px solid #eee4da;
+}
+
+@media (max-width: 360px) {
+  .summary-card,
+  .space-card,
+  .info-card {
+    padding: 18rpx;
+  }
+
+  .chart-row {
+    padding: 12rpx 0;
+  }
+
+  .ring {
+    width: 190rpx;
+    height: 190rpx;
+  }
+
+  .ring-hole {
+    width: 128rpx;
+    height: 128rpx;
+  }
+
+  .legend {
+    margin-left: 20rpx;
+  }
+
+  .legend > view {
+    gap: 8rpx;
+    margin: 14rpx 0;
+    font-size: 25rpx;
+  }
+
+  .table-head,
+  .item {
+    gap: 4rpx;
+    padding: 12rpx 8rpx;
+    font-size: 21rpx;
+  }
+
+  .info-item {
+    min-height: 66rpx;
+  }
 }
 
 .info-item.full {

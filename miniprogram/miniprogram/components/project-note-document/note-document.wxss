@@ -19,9 +19,13 @@
 .note-gallery-swiper{width:100%;border-radius:16rpx;background:#eee8df;overflow:hidden}
 .note-gallery-slide{width:100%;height:100%}
 .note-gallery-image{display:block;width:100%;height:100%}
-.note-gallery-meta{display:flex;align-items:flex-start;justify-content:flex-end;gap:18rpx;padding:14rpx 10rpx 0;color:#85786b;font-size:23rpx;line-height:1.6}
-.note-gallery-caption{min-width:0;flex:1;white-space:pre-wrap}
-.note-gallery-count{flex:none;color:#9a7b5a;font-variant-numeric:tabular-nums;white-space:nowrap}
+.note-gallery-meta{display:flex;position:relative;align-items:center;justify-content:center;gap:18rpx;padding:14rpx 10rpx 0;color:#85786b;font-size:23rpx;line-height:1.6}
+.note-gallery-caption{display:block;height:72rpx;box-sizing:border-box;padding:0 10rpx;color:#85786b;font-size:23rpx;line-height:36rpx;text-align:center;white-space:pre-wrap}
+.note-gallery-dots{display:flex;flex:1;height:30rpx;align-items:center;justify-content:center;gap:10rpx}
+.note-gallery-dot{width:8rpx;height:8rpx;border-radius:50%;background:#d6cdc4}
+.note-gallery-dot.is-current{width:12rpx;height:12rpx;background:#a06d3e}
+.note-gallery-missing{display:flex;height:100%;align-items:center;justify-content:center;color:#8a6d3b}
+.note-gallery-count{position:absolute;right:10rpx;color:#9a7b5a;font-variant-numeric:tabular-nums;white-space:nowrap}
 .note-attachment{display:flex;width:100%;min-height:84rpx;align-items:center;justify-content:center;box-sizing:border-box;margin:18rpx 0 0;padding:18rpx 24rpx;border:1rpx solid #c9a77f;border-radius:14rpx;background:#fff;color:#80572f;font-size:26rpx}
 .note-attachment::after{border:0}.note-attachment-unavailable{color:#8b7d70;background:#f7f4ef}
 .note-document .article-align-center{text-align:center}.note-document .article-align-right{text-align:right}

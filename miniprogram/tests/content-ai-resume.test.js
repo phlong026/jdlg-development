@@ -1010,3 +1010,84 @@ test('quick adjustments stay on page while the deep chat entry still navigates',
   quick.forEach(tag => assert.match(tag, /bindtap="quickGenerate"/, '快速调整必须就地生成'));
   assert.match(wxml, /class="text-action deep-chat" bindtap="generateWriting"/, '继续对话仍走 chat');
 });
+
+test('inline title and share suggestions apply only to the chosen field after adoption', () => {
+  const h = loadPage('contentedit');
+  let stream;
+  h.aiStreamStub.startAIStream = options => { stream = options; return { abort() {} }; };
+  h.page.setData({
+    presentation: 'video', context: { video_editor_fields: true },
+    title: '', postText: '保留院中老树', shareCopy: '原转发', momentsCopy: '原朋友圈',
+    blocks: [{ kind: 'video', media_id: 'private-video', caption: '庭院改造' }, { kind: 'paragraph', text: '保留院中老树' }],
+  });
+  const begin = field => h.page.openAIWriting({ currentTarget: { dataset: { target: field } } });
+  begin('title');
+  assert.match(stream.messages[0].content, /保留院中老树/);
+  assert.doesNotMatch(stream.messages[0].content, /private-video/);
+  stream.onChunk('半截标题');
+  assert.equal(h.page.data.title, '');
+  stream.onDone('保留老树的庭院改造');
+  assert.equal(h.page.data.aiSuggestion.text, '保留老树的庭院改造');
+  assert.equal(h.page.data.title, '');
+  h.page.adoptAIWritingSuggestion();
+  assert.equal(h.page.data.title, '保留老树的庭院改造');
+
+  for (const target of ['shareCopy', 'momentsCopy']) {
+    begin(target);
+    stream.onDone('欢迎看看\n' + '院'.repeat(85));
+    assert.match(h.page.data.aiSuggestion.shareTitle, /^欢迎看看 院/);
+    assert.equal(h.page.data.aiSuggestion.shareTitle.length, 80);
+    assert.match(h.page.data[target], /^原/);
+    h.page.adoptAIWritingSuggestion();
+    assert.match(h.page.data[target], /^欢迎看看\n/);
+    assert.equal(h.page.data.title, '保留老树的庭院改造');
+    assert.equal(h.page.data.postText, '保留院中老树');
+  }
+  assert.equal(h.page.data.blocks[0].media_id, 'private-video');
+});
+
+test('field suggestion is never applied after draft edits, account change or model failure', () => {
+  const h = loadPage('contentedit');
+  let stream;
+  h.aiStreamStub.startAIStream = options => { stream = options; return { abort() {} }; };
+  h.page.setData({ title: '原标题', presentation: 'gallery' });
+  const begin = () => h.page.openAIWriting({ currentTarget: { dataset: { target: 'title' } } });
+  begin();
+  stream.onDone('候选标题');
+  h.page.setField({ currentTarget: { dataset: { field: 'title' } }, detail: { value: '手动标题' } });
+  h.page.adoptAIWritingSuggestion();
+  assert.equal(h.page.data.title, '手动标题');
+
+  begin();
+  stream.onError('服务暂不可用');
+  assert.equal(h.page.data.aiSuggestion, null);
+  assert.equal(h.page.data.aiInlineError, '服务暂不可用');
+
+  begin();
+  stream.onDone('旧账号的标题');
+  h.token('session-two');
+  h.page.adoptAIWritingSuggestion();
+  assert.equal(h.page.data.title, '手动标题');
+});
+
+test('article body suggestion leaves structured draft intact until adoption', () => {
+  const h = loadPage('contentedit');
+  let stream;
+  h.aiStreamStub.startAIStream = options => { stream = options; return { abort() {} }; };
+  h.page.setData({ title: '保留院内老树', presentation: 'article', blocks: [
+    { kind: 'heading', text: '改造要点' },
+    { kind: 'image', media_id: 'private-image', caption: '老树位置' },
+    { kind: 'paragraph', text: '' },
+  ] });
+  h.page.openAIWriting({ currentTarget: { dataset: { target: 'body' } } });
+  stream.onChunk('半截内容');
+  assert.equal(h.page.data.blocks[2].text, '');
+  stream.onDone('保留院内老树。');
+  assert.equal(h.page.data.blocks[2].text, '');
+  h.page.adoptAIWritingSuggestion();
+  assert.equal(h.page.data.blocks[0].text, '改造要点');
+  assert.equal(h.page.data.blocks[1].media_id, 'private-image');
+  assert.equal(h.page.data.blocks[2].text, '保留院内老树。');
+  h.page.restoreInlineAIOriginal();
+  assert.equal(h.page.data.blocks[2].text, '');
+});

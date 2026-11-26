@@ -47,7 +47,7 @@ test('article renderer keeps sanitized layout and splits nested video into a nat
   ];
   const blocks = renderArticleDocument(body, media, 280);
   assert.deepEqual(blocks.map(block => block.kind), ['layout', 'video', 'layout']);
-  assert.match(blocks[0].html, /<img src="https:\/\/example\.test\/image\?a=1&amp;b=2">/);
+  assert.match(blocks[0].html, /<img src="https:\/\/example\.test\/image\?a=1&amp;b=2"(?: style="[^"]*")?>/);
   assert.match(blocks[0].html, /前文/);
   assert.equal(blocks[1].media_id, 'asset-0002');
   assert.match(blocks[1].style, /padding:12px/);
@@ -100,4 +100,95 @@ test('reader delegates all presentation kinds to the shared template', () => {
 	assert.match(editor, /preserveLayoutBody\(this\.data\.layoutBody/);
 	assert.match(editor, /layoutMediaIDs/);
 	assert.match(editorView, /正文保留原排版/);
+});
+
+test('article renderer binds an authorized background image without moving overlaid text', () => {
+  const body = JSON.stringify({ schema: 1, layout_html: '<section data-background-media-id="asset-0001" style="background-size:cover;background-position:40.1407% 9.69496%"><p>正文叠字</p></section>', blocks: [{ kind: 'paragraph', text: '兼容正文' }] });
+  const asset = { media_id: 'asset-0001', kind: 'image', url: 'https://example.test/image?a=1&b=2' };
+  const render = media => renderArticleDocument(body, media, 280)[0].html;
+  assert.match(render([asset]), /background-image:url\(&quot;https:\/\/example\.test\/image\?a=1&amp;b=2&quot;\).*<p>正文叠字<\/p>/);
+  assert.match(render([{ ...asset, local_path: 'wxfile://tmp_background' }]), /wxfile:\/\/tmp_background/);
+  for (const url of ['http://example.test/image', 'https://example.test/image")bad', 'https://name@example.test/image']) {
+    assert.doesNotMatch(render([{ ...asset, url }]), /background-image/);
+  }
+  assert.doesNotMatch(render([]), /background-image|data-background-media-id/);
+  assert.throws(() => render([{ ...asset, kind: 'video' }]), /媒体类型/);
+  assert.throws(() => renderArticleDocument(body.replace('background-position:','position:'), [asset], 280), /不安全/);
+});
+
+test('article rich text constrains large fixed dimensions and preserves proportional authored styles', () => {
+  const body = JSON.stringify({
+    schema: 1,
+    blocks: [{ kind: 'paragraph', text: '图文' }],
+    layout_html: '<section style="width:680px"><img data-media-id="image-wide" alt="宽幅图片" style="width:600px;min-height:200px"><img data-media-id="image-long" style="width:80%;max-width:95%"><div data-background-media-id="image-bg" style="width:600px;background-size:146.503%;background-position:40.1407% 9.69496%;min-height:145px"><p>背景叠字</p></div></section>',
+  });
+  const media = [
+    { kind: 'image', media_id: 'image-wide', url: 'https://example.test/wide', width: 1200, height: 450 },
+    { kind: 'image', media_id: 'image-long', url: 'https://example.test/long', width: 220, height: 2300 },
+    { kind: 'image', media_id: 'image-bg', url: 'https://example.test/background' },
+  ];
+  const html = renderArticleDocument(body, media, 260)[0].html;
+  assert.match(html, /<section style="[^"]*width:680px[^"]*max-width:100%/);
+  assert.match(html, /<img src="https:\/\/example\.test\/wide" alt="宽幅图片" style="[^"]*width:600px[^"]*max-width:100%[^"]*height:auto/);
+  assert.match(html, /<img src="https:\/\/example\.test\/long" style="[^"]*width:80%[^"]*max-width:95%[^"]*height:auto/);
+  assert.doesNotMatch(html, /<img[^>]*min-height:200px/);
+  assert.match(html, /<div style="[^"]*background-size:146\.503%;background-position:40\.1407% 9\.69496%;min-height:145px[^"]*max-width:100%[^"]*background-image:url.*背景叠字/);
+});
+
+test('article background regions keep surrounding text balanced and expose native dimensions and styling', () => {
+  const body = JSON.stringify({schema:1,blocks:[{kind:'paragraph',text:'正文'}],layout_html:
+    '<section style="font-size:15px"><p>前</p><section style="text-align:center;justify-content:center;display:flex;margin:10px 0%"><div data-background-media-id="image-bg" style="border-radius:10px;background-size:146.503%;background-position:40% 20%;background-repeat:no-repeat"><p>叠字</p></div></section><p>中</p><div data-background-media-id="image-empty"></div><p>后</p></section>'});
+  const media = [
+    {kind:'image',media_id:'image-bg',url:'https://example.test/background',local_path:'wxfile://private-bg',width:800,height:450},
+    {kind:'image',media_id:'image-empty',url:'https://example.test/empty'},
+  ];
+  const [block] = renderArticleDocument(body, media, 320);
+  assert.match(block.html, /background-image:url/);
+  const [before, first, middle, empty, after] = block.regions;
+  assert.deepEqual(block.regions.map(region => region.kind), ['layout','background','layout','background','layout']);
+  assert.equal(new Set(block.regions.map(region => region.key)).size, 5);
+  assert.equal(before.html, '<section style="font-size:15px"><p>前</p></section>');
+  assert.equal(middle.html, '<section style="font-size:15px"><p>中</p></section>');
+  assert.equal(after.html, '<section style="font-size:15px"><p>后</p></section>');
+  assert.equal(first.html, '<p>叠字</p>');
+  assert.equal(first.style, 'border-radius:10px');
+  assert.match(first.outerStyle, /font-size:15px.*text-align:center.*justify-content:center.*display:flex.*margin:10px 0%/);
+  assert.deepEqual([first.url,first.intrinsicWidth,first.intrinsicHeight,first.backgroundSize,first.backgroundPosition,first.backgroundRepeat], ['wxfile://private-bg',800,450,'146.503%','40% 20%','no-repeat']);
+  assert.equal(empty.html, '');
+  assert.equal(empty.url, 'https://example.test/empty');
+
+  const withoutSafeBackground = renderArticleDocument(body, media.map(asset => ({...asset,local_path:'',url:'http://example.test/untrusted'})), 320)[0];
+  assert.equal(withoutSafeBackground.regions, undefined);
+  assert.match(withoutSafeBackground.html, /叠字/);
+  assert.doesNotMatch(withoutSafeBackground.html, /untrusted|data-background-media-id/);
+});
+
+test('nested backgrounds stay within their overlay instead of escaping the outer region', () => {
+  const body = JSON.stringify({schema:1,blocks:[{kind:'paragraph',text:'正文'}],layout_html:
+    '<div data-background-media-id="outer-bg"><section data-background-media-id="inner-bg"><p>叠字</p></section></div><p>后</p>'});
+  const media = [
+    {kind:'image',media_id:'outer-bg',url:'https://example.test/outer'},
+    {kind:'image',media_id:'inner-bg',url:'https://example.test/inner'},
+  ];
+  const [block] = renderArticleDocument(body, media, 300);
+  assert.deepEqual(block.regions.map(region => region.kind), ['background','layout']);
+  assert.match(block.regions[0].html, /^<section style="background-image:url\(&quot;https:\/\/example\.test\/inner&quot;\)"><p>叠字<\/p><\/section>$/);
+  assert.equal(block.regions[1].html, '<p>后</p>');
+});
+
+test('native article video defers missing metadata to a 16:9 ratio and fits short windows', () => {
+  const body = JSON.stringify({
+    schema: 1,
+    blocks: [{ kind: 'paragraph', text: '图文' }],
+    layout_html: '<p>视频前</p><jd-video data-media-id="video-portrait"></jd-video><jd-video data-media-id="video-wide"></jd-video><jd-video data-media-id="video-later"></jd-video><p>视频后</p>',
+  });
+  const media = [
+    { kind: 'video', media_id: 'video-portrait', url: 'https://example.test/portrait', width: 576, height: 1024 },
+    { kind: 'video', media_id: 'video-wide', url: 'https://example.test/wide', width: 1920, height: 480 },
+    { kind: 'video', media_id: 'video-later', url: 'https://example.test/later', width: 1280 },
+  ];
+  const blocks = renderArticleDocument(body, media, 210, 'draft', 280);
+  assert.deepEqual(blocks.map(block => block.kind), ['layout', 'video', 'video', 'video', 'layout']);
+  assert.deepEqual(blocks.slice(1, 4).map(({width,height}) => [width, height]), [[107, 190], [210, 53], [210, 118]]);
+  assert.deepEqual(blocks.slice(1, 4).map(({intrinsicWidth,intrinsicHeight}) => [intrinsicWidth, intrinsicHeight]), [[576, 1024], [1920, 480], [16, 9]]);
 });

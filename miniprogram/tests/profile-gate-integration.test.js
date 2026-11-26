@@ -77,7 +77,7 @@ function loadCombined({ profileResponses = [completeProfile], deferProfiles = fa
     exports: requestGuardModule.exports,
     wx,
     getCurrentPages: () => [page],
-    require: () => auth,
+    require: name => name === './profile-access' ? require('../miniprogram/utils/profile-access') : auth,
     console,
     Promise,
   });

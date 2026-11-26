@@ -3,7 +3,7 @@ import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
 import { getCachedDeviceFingerprint } from '../../utils/deviceFingerprint';
 import { resolveAssetPath, normalizeCosUrl } from '../../utils/asset';
 import { getPageCache, prefetchImages, setPageCache } from '../../utils/perf';
-import { prepareShareCardImage, prepareTimelineShareImage } from '../../utils/shareImage';
+import { contentShareFallbackImage, prepareShareCardImage, prepareTimelineShareImage } from '../../utils/shareImage';
 import { toggleFavorite } from '../../utils/favoriteApi';
 
 // API基础地址
@@ -42,9 +42,9 @@ function mapDesignerCertStatusLabel(status: string): string {
 }
 
 function getTimelineSharePayload(this: any) {
-  const shareSourceUrl = this.getCurrentShareSourceUrl();
+  const shareSourceUrl = this.getPublicShareSourceUrl();
   const timelineImageUrl = this.getPreparedTimelineShareImageUrl(shareSourceUrl);
-  if (!this.data.contentReady || !this.data.template || !shareSourceUrl || !timelineImageUrl) {
+  if (!this.data.contentReady || !this.data.timelineShareReady || !timelineImageUrl) {
     return {};
   }
   return {
@@ -65,6 +65,8 @@ Page({
     templateId: 0,
     template: null as any,
     contentReady: false,
+    timelineShareReady: false,
+    publicShareImages: [] as string[],
     unlocked: false,
     token: '',
     loading: false,
@@ -91,6 +93,8 @@ Page({
     usageCount: 0, // 使用人数
     // 是否有原始 AI 任务（管理员创建的展示模板一般没有）
     hasOriginalTask: true,
+    hasMakeSamePrompt: false,
+    startingMakeSame: false,
     isExhibitionTemplate: false,
     imageHeight: 500,
     imageHeights: [] as number[],
@@ -155,6 +159,8 @@ Page({
       token,
       previewShowMenu: false,
       contentReady: false,
+      timelineShareReady: false,
+      publicShareImages: [],
       template: null,
       templateName: '',
       mainImage: '',
@@ -286,10 +292,10 @@ Page({
    * 生命周期函数--监听页面显示
    */
   onShareAppMessage() {
-    const shareSourceUrl = this.getCurrentShareSourceUrl();
-    if (!this.data.contentReady || !this.data.template || !shareSourceUrl) {
+    if (!this.data.contentReady) {
       return {};
     }
+    const shareSourceUrl = this.getPublicShareSourceUrl();
     const query = this.buildTemplateShareQuery(shareSourceUrl);
     return {
       title: this.data.templateName || '甲第灵光 · 模板详情',
@@ -398,8 +404,13 @@ Page({
   },
 
   async onMakeSame() {
-    this.setData({ selectedAction: 'make_same' });
-    await this.startUseTemplateFlow('make_same');
+    if (this.data.startingMakeSame) return;
+    this.setData({ selectedAction: 'make_same', startingMakeSame: true });
+    try {
+      await this.startUseTemplateFlow('make_same');
+    } finally {
+      this.setData({ startingMakeSame: false });
+    }
   },
 
   clearActionSelection() {
@@ -969,13 +980,14 @@ Page({
         downloadActionText: String(res.download_action_text || this.data.downloadActionText),
         downloadActionHint: String(res.download_action_hint || this.data.downloadActionHint),
         enterpriseWechatVerified: !!res.user_phone_verified,
+        timelineShareReady: false,
         accountEnhancementState: 'ready',
         accountEnhancementError: '',
       });
       this.prepareHeroImageHeights(imageList, Number(res.image_width || 0), Number(res.image_height || 0));
       void prefetchImages(imageList, 2);
       this.updatePrimaryActionState();
-      await this.prepareCurrentShareImages(this.getCurrentShareSourceUrl());
+      void this.prepareCurrentShareImages();
     } catch (error: any) {
       const statusCode = Number(error?.statusCode || 0);
       const responseCode = Number(error?.responseCode || 0);
@@ -1006,40 +1018,37 @@ Page({
     return this.loadTemplateAccountEnhancement(token);
   },
 
+  requestPublicTemplateDetail(): Promise<any> {
+    return new Promise((resolve, reject) => {
+      wx.request({
+        url: `${API_BASE_URL}/api/v1/miniprogram/templates/${this.data.templateId}`,
+        method: 'GET',
+        header: {},
+        data: {},
+        success: (response) => {
+          const body = response.data as any;
+          if (response.statusCode === 200 && body?.code === 0) {
+            resolve(body.data);
+            return;
+          }
+          reject(new Error(body?.msg || '获取模板详情失败'));
+        },
+        fail: reject,
+      });
+    });
+  },
+
   async loadTemplateDetail(silent = false): Promise<void> {
     if (this.data.loading && !silent) return;
     if (!silent) {
       this.setData({ loading: true });
     }
-    this.setData({ contentReady: false });
+    this.setData({ contentReady: false, timelineShareReady: false });
 
     const token = this.data.token;
-    const apiPath = `/api/v1/miniprogram/templates/${this.data.templateId}`;
-    const url = `${API_BASE_URL}${apiPath}`;
     try {
       const cacheKey = buildPublicTemplateDetailCacheKey(this.data.templateId);
-      const cachedDetail = getPageCache<any>(cacheKey);
-      const res = cachedDetail || await new Promise<any>((resolve, reject) => {
-        wx.request({
-          url,
-          method: 'GET',
-          header: {},
-          data: {},
-          success: (requestRes) => {
-            if (requestRes.statusCode === 200 && requestRes.data) {
-              const data = requestRes.data as any;
-              if (data.code === 0) {
-                resolve(data.data);
-                return;
-              }
-              reject(new Error(data.msg || '获取模板详情失败'));
-              return;
-            }
-            reject(new Error(`请求失败: ${requestRes.statusCode}`));
-          },
-          fail: reject,
-        });
-      });
+      const res = getPageCache<any>(cacheKey) || await this.requestPublicTemplateDetail();
       setPageCache(cacheKey, res, TEMPLATE_DETAIL_CACHE_TTL);
 
       let imageList: string[] = [];
@@ -1113,6 +1122,8 @@ Page({
 
       this.setData({
         template: res,
+        contentReady: Number(res.id) === this.data.templateId && this.data.templateId > 0,
+        publicShareImages: imageList.map(normalizeCosUrl).filter(Boolean),
         unlocked: !!res.unlocked,
         loading: false,
         templateName: res.name || '',
@@ -1127,6 +1138,7 @@ Page({
         userInfo,
         usageCount: Number(res.download_count || res.usage_count || 0),
         hasOriginalTask,
+        hasMakeSamePrompt: res.has_make_same_prompt === true,
         isExhibitionTemplate: !hasOriginalTask || isAdminTemplate,
         postDate: this.formatDateText(res.created_at),
         price: Number(res.price || 0),
@@ -1142,7 +1154,7 @@ Page({
       this.detailLoadedToken = String(token || '').trim();
       void prefetchImages([mainImage, ...imageList], 2);
       void this.loadComments();
-      await this.prepareCurrentShareImages(imageList[currentImageIndex] || mainImage || imageList[0] || '');
+      void this.prepareCurrentShareImages();
       if (Number(userInfo.userId) > 0) {
         void this.loadCreatorCertificationStatus(Number(userInfo.userId));
       }
@@ -1157,6 +1169,8 @@ Page({
       this.setData({
         loading: false,
         contentReady: false,
+        timelineShareReady: false,
+        publicShareImages: [],
         template: null,
         templateName: '',
         mainImage: '',
@@ -1332,8 +1346,9 @@ Page({
     const query = [
       `source=${encodeURIComponent(source || 'make_same')}`,
     ];
-    if (this.data.hasOriginalTask) {
+    if (this.data.hasOriginalTask || this.data.hasMakeSamePrompt) {
       query.push(`templateId=${this.data.templateId || 0}`);
+      if (!this.data.hasOriginalTask) query.push('templateReferenceOnly=1');
     }
 
     if (referenceImage) {
@@ -1354,7 +1369,16 @@ Page({
   },
 
   async startUseTemplateFlow(source: string) {
-    if (!this.data.isExhibitionTemplate) {
+    if (this.data.isExhibitionTemplate) {
+      try {
+        const detail = await this.requestPublicTemplateDetail();
+        this.setData({ hasMakeSamePrompt: detail.has_make_same_prompt === true });
+        this.updatePrimaryActionState();
+      } catch (error) {
+        console.warn('刷新做同款配置失败', { templateId: this.data.templateId });
+      }
+    }
+    if (!this.data.isExhibitionTemplate || this.data.hasMakeSamePrompt) {
       const ready = await this.ensureTemplateUsable();
       if (!ready) {
         return;
@@ -1489,15 +1513,22 @@ Page({
 
   onSwiperChange(e: any) {
     const current = e.detail?.current ?? 0;
-    this.setData({ currentImageIndex: current, contentReady: false });
+    this.setData({ currentImageIndex: current, timelineShareReady: false });
     this.refreshHeroHeightByIndex(current);
-    void this.prepareCurrentShareImages(this.getCurrentShareSourceUrl(current));
+    void this.prepareCurrentShareImages();
   },
 
-  getCurrentShareSourceUrl(index?: number): string {
+  getCurrentShareSourceUrl(): string {
     const imageList = Array.isArray(this.data.imageList) ? this.data.imageList : [];
-    const safeIndex = typeof index === 'number' ? Math.max(0, Number(index)) : Math.max(0, Number(this.data.currentImageIndex || 0));
+    const safeIndex = Math.max(0, Number(this.data.currentImageIndex || 0));
     return String(imageList[safeIndex] || this.data.mainImage || imageList[0] || '').trim();
+  },
+
+  getPublicShareSourceUrl(): string {
+    // The account endpoint may replace the gallery with paid original images.
+    const currentImage = normalizeCosUrl(this.getCurrentShareSourceUrl());
+    const publicImages = this.data.publicShareImages;
+    return publicImages.includes(currentImage) ? currentImage : publicImages[0] || '';
   },
 
   buildShareImageRef(sourceUrl: string): string {
@@ -1516,9 +1547,10 @@ Page({
   },
 
   getPreparedShareImageUrl(sourceUrl: string): string {
-    return this.data.shareImageSourceUrl === sourceUrl && this.data.shareImageUrl
-      ? this.data.shareImageUrl
-      : sourceUrl;
+    if (sourceUrl && this.data.shareImageSourceUrl === sourceUrl && this.data.shareImageUrl) {
+      return this.data.shareImageUrl;
+    }
+    return sourceUrl.startsWith('https://') ? sourceUrl : contentShareFallbackImage();
   },
 
   getPreparedTimelineShareImageUrl(sourceUrl: string): string {
@@ -1527,67 +1559,29 @@ Page({
       : '';
   },
 
-  async prepareCurrentShareImages(sourceUrl?: string) {
-    const shareSourceUrl = String(sourceUrl || this.getCurrentShareSourceUrl()).trim();
-    this.setData({ contentReady: false });
+  async prepareCurrentShareImages() {
+    const shareSourceUrl = this.getPublicShareSourceUrl();
+    if (this.data.timelineShareReady) this.setData({ timelineShareReady: false });
+    if (!this.data.contentReady || !shareSourceUrl) return;
     await Promise.all([
       this.prepareCurrentShareImage(shareSourceUrl),
       this.prepareCurrentTimelineShareImage(shareSourceUrl),
     ]);
-    if (
-      shareSourceUrl
-      && this.data.template
-      && this.getCurrentShareSourceUrl() === shareSourceUrl
-      && this.data.shareImageSourceUrl === shareSourceUrl
-      && this.data.timelineShareImageSourceUrl === shareSourceUrl
-      && Boolean(this.data.shareImageUrl)
-      && Boolean(this.data.timelineShareImageUrl)
-    ) {
-      this.setData({ contentReady: true });
-    }
   },
 
-  async prepareCurrentShareImage(sourceUrl?: string) {
-    const shareSourceUrl = String(sourceUrl || this.getCurrentShareSourceUrl()).trim();
-    if (!shareSourceUrl) {
-      this.setData({
-        shareImageUrl: '',
-        shareImageSourceUrl: '',
-      });
-      return;
-    }
-    this.setData({
-      shareImageUrl: '',
-      shareImageSourceUrl: shareSourceUrl,
-    });
+  async prepareCurrentShareImage(shareSourceUrl: string) {
+    this.setData({ shareImageUrl: '', shareImageSourceUrl: shareSourceUrl });
     const shareImageUrl = await prepareShareCardImage(shareSourceUrl);
-    if (this.data.shareImageSourceUrl !== shareSourceUrl) {
-      return;
-    }
-    if (shareImageUrl) {
-      this.setData({ shareImageUrl });
+    if (shareImageUrl && this.data.contentReady && this.getPublicShareSourceUrl() === shareSourceUrl) {
+      this.setData({ shareImageUrl, shareImageSourceUrl: shareSourceUrl });
     }
   },
 
-  async prepareCurrentTimelineShareImage(sourceUrl?: string) {
-    const shareSourceUrl = String(sourceUrl || this.getCurrentShareSourceUrl()).trim();
-    if (!shareSourceUrl) {
-      this.setData({
-        timelineShareImageUrl: '',
-        timelineShareImageSourceUrl: '',
-      });
-      return;
-    }
-    this.setData({
-      timelineShareImageUrl: '',
-      timelineShareImageSourceUrl: shareSourceUrl,
-    });
+  async prepareCurrentTimelineShareImage(shareSourceUrl: string) {
+    this.setData({ timelineShareImageUrl: '', timelineShareImageSourceUrl: shareSourceUrl });
     const timelineShareImageUrl = await prepareTimelineShareImage(shareSourceUrl);
-    if (this.data.timelineShareImageSourceUrl !== shareSourceUrl) {
-      return;
-    }
-    if (timelineShareImageUrl) {
-      this.setData({ timelineShareImageUrl });
+    if (timelineShareImageUrl && this.data.contentReady && this.getPublicShareSourceUrl() === shareSourceUrl) {
+      this.setData({ timelineShareImageUrl, timelineShareImageSourceUrl: shareSourceUrl, timelineShareReady: true });
     }
   },
 
@@ -1705,7 +1699,7 @@ Page({
     if (this.data.isExhibitionTemplate) {
       this.setData({
         statusBadgeText: '仅展示',
-        primaryActionText: '做同款',
+        primaryActionText: this.data.hasMakeSamePrompt && !this.data.isFree && !this.data.unlocked ? '解锁后做同款' : '做同款',
         primaryActionHint: '基于当前展示图与说明，继续生成相似风格方案',
       });
       return;

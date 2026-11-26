@@ -75,6 +75,14 @@
       {
         "type": "file",
         "value": "components/content-presentation/content-presentation.wxml"
+      },
+      {
+        "type": "file",
+        "value": "pages/renovationbudget/assets/invite-chat.jpg"
+      },
+      {
+        "type": "file",
+        "value": "pages/renovationbudget/assets/invite-timeline.jpg"
       }
     ]
   },

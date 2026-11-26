@@ -188,6 +188,12 @@
       ]
     },
     {
+      "root": "pages/documentpreview",
+      "pages": [
+        "documentpreview"
+      ]
+    },
+    {
       "root": "pages/contentedit",
       "pages": [
         "contentedit"

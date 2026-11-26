@@ -1,0 +1,47 @@
+<view
+  wx:for="{{sources}}" wx:for-item="source" wx:key="key"
+  class="article-player" style="width:{{frameWidth ? frameWidth + 'px' : '100%'}};height:{{frameHeight}}px"
+>
+  <video
+    id="article-video" class="article-player__video" src="{{source.address}}" data-source-key="{{source.key}}"
+    controls="{{nativeControls || fullscreen}}"
+    show-center-play-btn="{{nativeControls || fullscreen}}"
+    show-play-btn="{{nativeControls || fullscreen}}"
+    show-fullscreen-btn="{{nativeControls || fullscreen}}"
+    show-progress="{{nativeControls || fullscreen}}"
+    enable-progress-gesture="{{nativeControls || fullscreen}}"
+    object-fit="contain"
+    bindplay="handleVideoEvent" bindpause="handleVideoEvent" bindended="handleVideoEvent"
+    bindwaiting="handleVideoEvent" binderror="handleVideoEvent" bindloadedmetadata="handleVideoEvent"
+    bindtimeupdate="handleVideoEvent" bindratechange="handleVideoEvent"
+    bindfullscreenchange="handleVideoEvent" bindrendererror="handleVideoEvent"
+  />
+  <block wx:if="{{!nativeControls && !fullscreen}}">
+    <view class="article-player__center">
+      <button
+        class="article-player__action article-player__toggle {{playing ? 'article-player__toggle--playing' : ''}}"
+        size="mini" aria-label="{{playing ? '暂停' : '播放'}}" catchtap="togglePlayback"
+      >
+        <view wx:if="{{playing}}" class="article-player__pause-icon"></view>
+        <view wx:else class="article-player__play-icon"></view>
+      </button>
+    </view>
+    <view class="article-player__toolbar">
+      <slider
+        class="article-player__progress" aria-label="视频进度"
+        value="{{progress}}" min="0" max="1000" step="1"
+        block-size="12" block-color="#ffffff" activeColor="#e8bc78" backgroundColor="rgba(255,255,255,0.42)"
+        disabled="{{!duration}}" data-source-key="{{source.key}}" bindchanging="seekChanging" bindchange="seekChanged"
+      />
+      <text class="article-player__time">{{timeLabel}} / {{durationLabel}}</text>
+      <button class="article-player__action article-player__fullscreen" size="mini" aria-label="全屏" catchtap="enterFullscreen">
+        <view class="article-player__fullscreen-icon">
+          <view class="article-player__corner article-player__corner--tl"></view>
+          <view class="article-player__corner article-player__corner--tr"></view>
+          <view class="article-player__corner article-player__corner--bl"></view>
+          <view class="article-player__corner article-player__corner--br"></view>
+        </view>
+      </button>
+    </view>
+  </block>
+</view>

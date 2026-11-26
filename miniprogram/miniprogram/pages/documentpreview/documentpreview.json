@@ -1,0 +1,9 @@
+{
+  "navigationBarTitleText": "文档预览",
+  "navigationStyle": "custom",
+  "onReachBottomDistance": 400,
+  "usingComponents": {
+    "login-guard": "/components/login-guard/login-guard",
+    "navigation-bar": "/components/navigation-bar/navigation-bar"
+  }
+}

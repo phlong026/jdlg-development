@@ -1,0 +1,137 @@
+.article-player {
+  position: relative;
+  max-width: 100%;
+  margin: 0 auto;
+  overflow: hidden;
+  background: #121314;
+}
+
+.article-player__video {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.article-player__center {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.article-player__action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.article-player__action::after {
+  border: 0;
+}
+
+.article-player__toggle {
+  width: 50px;
+  height: 50px;
+  border: 1px solid rgba(255, 255, 255, 0.58);
+  border-radius: 50%;
+  background: rgba(21, 22, 23, 0.62);
+}
+
+.article-player__toggle--playing {
+  border-color: rgba(255, 255, 255, 0.38);
+  background: rgba(21, 22, 23, 0.42);
+}
+
+.article-player__play-icon {
+  margin-left: 3px;
+  border-top: 8px solid transparent;
+  border-bottom: 8px solid transparent;
+  border-left: 13px solid #fff;
+}
+
+.article-player__pause-icon {
+  box-sizing: border-box;
+  width: 12px;
+  height: 15px;
+  border-right: 4px solid #fff;
+  border-left: 4px solid #fff;
+}
+
+.article-player__toolbar {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  padding: 4px 4px 0 12px;
+  background: linear-gradient(transparent, rgba(15, 16, 17, 0.84));
+}
+
+.article-player__progress {
+  flex: 1;
+  min-width: 0;
+  margin: 0 8px 0 0;
+}
+
+.article-player__time {
+  flex-shrink: 0;
+  color: #fff;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.article-player__fullscreen {
+  width: 40px;
+  height: 40px;
+  flex-shrink: 0;
+}
+
+.article-player__fullscreen-icon {
+  position: relative;
+  width: 16px;
+  height: 16px;
+}
+
+.article-player__corner {
+  position: absolute;
+  box-sizing: border-box;
+  width: 6px;
+  height: 6px;
+  border-style: solid;
+  border-color: #fff;
+}
+
+.article-player__corner--tl {
+  top: 0;
+  left: 0;
+  border-width: 2px 0 0 2px;
+}
+
+.article-player__corner--tr {
+  top: 0;
+  right: 0;
+  border-width: 2px 2px 0 0;
+}
+
+.article-player__corner--bl {
+  bottom: 0;
+  left: 0;
+  border-width: 0 0 2px 2px;
+}
+
+.article-player__corner--br {
+  right: 0;
+  bottom: 0;
+  border-width: 0 2px 2px 0;
+}

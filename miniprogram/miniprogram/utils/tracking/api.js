@@ -5,6 +5,10 @@ function request(suffix, method = 'GET', body = {}, credential, authenticated = 
   const operation = suffix.split('?')[0];
   const path = ROOT + suffix;
   let header = { 'Content-Type': 'application/json' };
+  if (operation.startsWith('/contents/') ||
+      (operation.startsWith('/project-collections/') && operation.endsWith('/content'))) {
+    header['X-JDLG-Article-Layout'] = 'backgrounds-v1';
+  }
   if (credential) header['X-Tracking-Token'] = credential;
   if (authenticated) {
     const token = String(wx.getStorageSync('token') || '');
