@@ -152,9 +152,17 @@
         <text class="orientation-title">画面方向</text>
 
         <view class="orientation-row canvas-row">
-          <view wx:if="{{mainImageUrl}}" class="canvas-option {{selectedCanvas === 'source' ? 'active' : ''}}" bindtap="onSelectCanvas" data-value="source">
+          <view
+            class="canvas-option {{mainImageUrl ? (selectedCanvas === 'source' ? 'active' : '') : 'disabled'}}"
+            bindtap="onSelectCanvas"
+            data-value="source"
+            role="button"
+            aria-disabled="{{!mainImageUrl}}"
+            aria-label="{{mainImageUrl ? '跟随原图' : '跟随原图，请先上传主图'}}"
+          >
             <view class="canvas-icon canvas-icon-source"></view>
             <text class="canvas-label">跟随原图</text>
+            <text wx:if="{{!mainImageUrl}}" class="canvas-option-hint">请先上传主图</text>
           </view>
           <view
             class="canvas-option {{selectedCanvas === item.value || (selectedCanvas === 'source' && !mainImageUrl && item.value === '16:9') ? 'active' : ''}}"

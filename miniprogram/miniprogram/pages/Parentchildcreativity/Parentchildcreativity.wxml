@@ -138,6 +138,31 @@
       </view>
     </view>
 
+    <view class="source-canvas-section">
+      <text class="source-canvas-title">画面方向</text>
+      <view class="source-canvas-options">
+        <view
+          class="source-canvas-option {{(hasMainImage) ? (selectedCanvas === 'source' ? 'active' : '') : 'disabled'}}"
+          bindtap="onSelectCanvas"
+          data-value="source"
+          role="button"
+          aria-disabled="{{!(hasMainImage)}}"
+          aria-label="{{(hasMainImage) ? '跟随原图' : '跟随原图，请先上传主图'}}"
+        >
+          <text>跟随原图</text>
+          <text wx:if="{{!(hasMainImage)}}" class="source-canvas-hint">请先上传主图</text>
+        </view>
+        <view
+          wx:for="{{canvasOptions}}"
+          wx:key="*this"
+          class="source-canvas-option {{selectedCanvas === item || (selectedCanvas === 'source' && !(hasMainImage) && item === '16:9') ? 'active' : ''}}"
+          bindtap="onSelectCanvas"
+          data-value="{{item}}"
+          role="button"
+        >{{item}}</view>
+      </view>
+    </view>
+
     <!-- 生成结果展示 -->
     <view class="result-section" wx:if="{{generatedImages.length > 0}}">
       <text class="section-title">生成的作品</text>

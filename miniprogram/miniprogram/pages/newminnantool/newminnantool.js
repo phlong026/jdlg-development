@@ -4,6 +4,7 @@ const parameter_1 = require("../../utils/parameter");
 const deviceFingerprint_1 = require("../../utils/deviceFingerprint");
 const aiError_1 = require("../../utils/aiError");
 const promptReview_1 = require("../../utils/promptReview");
+const aiImageDimensions_1 = require("../../utils/aiImageDimensions");
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const TEXT_TO_IMAGE_SCENE = 'new_minnan_tool_text_to_image';
 const IMAGE_TO_IMAGE_SCENE = 'new_minnan_tool_image_to_image';
@@ -24,10 +25,7 @@ const NEW_MINNAN_TEMPLATE_TOOL = {
 };
 function normalizeDimension(value) {
     const num = Number(String(value || '').trim());
-    if (!Number.isFinite(num) || num <= 0) {
-        return 0;
-    }
-    return Math.floor(num);
+    return Number.isSafeInteger(num) && num > 0 ? num : 0;
 }
 Page({
     data: {
@@ -38,6 +36,7 @@ Page({
         promptText: '',
         optimizingPrompt: false,
         originalImageUrl: '',
+        originalImageDimensions: null,
         referenceImageUrl: '',
         uploadingOriginal: false,
         uploadingReference: false,
@@ -47,8 +46,11 @@ Page({
             { key: 'custom', label: '自定义', desc: '输入尺寸' },
         ],
         selectedCanvasKey: 'portrait',
+        imageCanvasKey: 'source',
         customWidth: '',
         customHeight: '',
+        imageCustomWidth: '',
+        imageCustomHeight: '',
         generateCountOptions: [1, 2, 3],
         selectedGenerateCount: DEFAULT_GENERATE_COUNT,
         unitCost: 0,
@@ -104,16 +106,21 @@ Page({
         return this.data.activeMode === 'image_to_image' ? IMAGE_TO_IMAGE_SCENE : TEXT_TO_IMAGE_SCENE;
     },
     getSelectedCanvas() {
-        if (this.data.selectedCanvasKey === 'custom') {
+        const imageMode = this.data.activeMode === 'image_to_image';
+        const key = imageMode ? this.data.imageCanvasKey : this.data.selectedCanvasKey;
+        if (key === 'source') {
+            return { key, label: '跟随原图', desc: '按主图比例' };
+        }
+        if (key === 'custom') {
             return {
                 key: 'custom',
                 label: '自定义',
                 desc: '输入尺寸',
-                width: normalizeDimension(this.data.customWidth),
-                height: normalizeDimension(this.data.customHeight),
+                width: normalizeDimension(imageMode ? this.data.imageCustomWidth : this.data.customWidth),
+                height: normalizeDimension(imageMode ? this.data.imageCustomHeight : this.data.customHeight),
             };
         }
-        return (this.data.canvasOptions || []).find((item) => item.key === this.data.selectedCanvasKey) || this.data.canvasOptions[0];
+        return this.data.canvasOptions.find((item) => item.key === key) || this.data.canvasOptions[0];
     },
     buildBottomTipText(options) {
         const pricingLoaded = typeof options?.pricingLoaded === 'boolean' ? options.pricingLoaded : this.data.pricingLoaded;
@@ -284,7 +291,7 @@ Page({
     },
     onUploadImage(e) {
         const target = String(e.currentTarget.dataset.target || '');
-        if (target !== 'original' && target !== 'reference') {
+        if ((target !== 'original' && target !== 'reference') || this.data.uploadingOriginal || this.data.uploadingReference) {
             return;
         }
         const token = this.ensureToken();
@@ -296,6 +303,8 @@ Page({
             mediaType: ['image'],
             sourceType: ['camera', 'album'],
             success: async (res) => {
+                if (this.data.uploadingOriginal || this.data.uploadingReference || this.getToken() !== token)
+                    return;
                 const tempFiles = (res.tempFiles || []);
                 const tempFilePath = String(tempFiles[0]?.tempFilePath || '');
                 if (!tempFilePath) {
@@ -303,12 +312,26 @@ Page({
                     return;
                 }
                 const uploadingKey = target === 'original' ? 'uploadingOriginal' : 'uploadingReference';
-                const imageKey = target === 'original' ? 'originalImageUrl' : 'referenceImageUrl';
+                const firstOriginal = !this.data.originalImageUrl;
                 this.setData({ [uploadingKey]: true });
                 wx.showLoading({ title: '上传中...', mask: true });
                 try {
-                    const uploadedURL = await this.uploadImageFile(tempFilePath, token);
-                    this.setData({ [imageKey]: uploadedURL });
+                    const [uploadedURL, dimensions] = await Promise.all([
+                        this.uploadImageFile(tempFilePath, token),
+                        target === 'original' ? (0, aiImageDimensions_1.readImageDimensions)(tempFilePath) : null,
+                    ]);
+                    if (this.getToken() !== token)
+                        return;
+                    if (target === 'original') {
+                        this.setData({
+                            originalImageUrl: uploadedURL,
+                            originalImageDimensions: dimensions,
+                            imageCanvasKey: firstOriginal ? 'source' : this.data.imageCanvasKey,
+                        });
+                    }
+                    else {
+                        this.setData({ referenceImageUrl: uploadedURL });
+                    }
                 }
                 catch (error) {
                     wx.showToast({ title: error?.message || '上传失败', icon: 'none' });
@@ -343,8 +366,10 @@ Page({
     },
     onRemoveUploadImage(e) {
         const target = String(e.currentTarget.dataset.target || '');
+        if (this.data.uploadingOriginal || this.data.uploadingReference)
+            return;
         if (target === 'original') {
-            this.setData({ originalImageUrl: '' });
+            this.setData({ originalImageUrl: '', originalImageDimensions: null });
         }
         else if (target === 'reference') {
             this.setData({ referenceImageUrl: '' });
@@ -362,19 +387,25 @@ Page({
     },
     onSelectCanvas(e) {
         const key = String(e.currentTarget.dataset.key || '');
-        if (!key || key === this.data.selectedCanvasKey) {
+        const imageMode = this.data.activeMode === 'image_to_image';
+        if (key === 'source' && (!imageMode || !this.data.originalImageUrl)) {
+            wx.showToast({ title: '请先上传主图', icon: 'none' });
             return;
         }
-        this.setData({ selectedCanvasKey: key });
+        if (key === this.getSelectedCanvas().key || (key !== 'source' && !this.data.canvasOptions.some(item => item.key === key))) {
+            return;
+        }
+        this.setData(imageMode ? { imageCanvasKey: key } : { selectedCanvasKey: key });
     },
     onCustomDimensionInput(e) {
         const field = String(e.currentTarget.dataset.field || '');
         const value = String(e.detail.value || '').replace(/[^\d]/g, '');
+        const imageMode = this.data.activeMode === 'image_to_image';
         if (field === 'width') {
-            this.setData({ customWidth: value });
+            this.setData(imageMode ? { imageCustomWidth: value } : { customWidth: value });
         }
         else if (field === 'height') {
-            this.setData({ customHeight: value });
+            this.setData(imageMode ? { imageCustomHeight: value } : { customHeight: value });
         }
     },
     onSelectGenerateCount(e) {
@@ -420,7 +451,7 @@ Page({
         }
     },
     async onStartCreate() {
-        if (this.data.generating) {
+        if (this.data.generating || this.data.uploadingOriginal || this.data.uploadingReference) {
             return;
         }
         const promptText = String(this.data.promptText || '').trim();
@@ -446,34 +477,13 @@ Page({
             this.loadAIPricing();
             return;
         }
-        try {
-            const stones = await this.requestStoneBalance(token);
-            this.setData({ stoneBalance: stones, balanceLoaded: true }, () => this.syncCurrentCost());
-            if (stones < this.data.currentCost) {
-                wx.showModal({
-                    title: '余额不足',
-                    content: `当前余额：${stones}灵石，需要：${this.data.currentCost}灵石`,
-                    confirmText: '去充值',
-                    success: (res) => {
-                        if (res.confirm) {
-                            wx.navigateTo({ url: '/pages/topupcenter/topupcenter' });
-                        }
-                    },
-                });
-                return;
-            }
-        }
-        catch (_error) {
-            wx.showToast({
-                title: '检查余额失败',
-                icon: 'none',
-            });
-            return;
-        }
+        const scene = this.getCurrentScene();
         const isImageToImage = this.data.activeMode === 'image_to_image';
         const originalImageUrl = String(this.data.originalImageUrl || '').trim();
         const referenceImageUrl = String(this.data.referenceImageUrl || '').trim();
         const canvas = this.getSelectedCanvas();
+        const followsSource = isImageToImage && canvas.key === 'source';
+        const sourceDimensions = this.data.originalImageDimensions;
         if (isImageToImage) {
             if (!originalImageUrl) {
                 wx.showToast({ title: '请先上传原图', icon: 'none' });
@@ -484,7 +494,11 @@ Page({
                 return;
             }
         }
-        else if (!canvas.width || !canvas.height) {
+        if (followsSource && !sourceDimensions) {
+            wx.showToast({ title: '无法读取原图尺寸，请手动选择比例', icon: 'none' });
+            return;
+        }
+        if (!followsSource && (!canvas.width || !canvas.height)) {
             wx.showToast({
                 title: '请输入自定义尺寸',
                 icon: 'none',
@@ -492,6 +506,7 @@ Page({
             return;
         }
         const generateCount = this.getCurrentGenerateCount();
+        const requestCost = this.data.currentCost;
         const tool = this.data.tool || NEW_MINNAN_TEMPLATE_TOOL;
         const payload = {
             tool_code: tool.code,
@@ -507,20 +522,55 @@ Page({
             payload.reference_image_url = referenceImageUrl;
             payload.image_url = originalImageUrl;
             payload.images = [originalImageUrl, referenceImageUrl];
+            if (followsSource && sourceDimensions) {
+                payload.canvas = 'source';
+                payload.source_width = sourceDimensions.width;
+                payload.source_height = sourceDimensions.height;
+            }
+            else {
+                payload.canvas = 'manual';
+            }
         }
-        else {
+        if (!followsSource) {
             payload.width = canvas.width;
             payload.height = canvas.height;
         }
-        const scene = this.getCurrentScene();
-        const requestBody = { scene, payload };
-        const apiPath = '/api/v1/miniprogram/ai/draw';
-        const deviceID = (0, deviceFingerprint_1.getCachedDeviceFingerprint)() || '';
-        const params = (0, parameter_1.generateRequestParams)(token, requestBody, apiPath, deviceID);
-        const headers = (0, parameter_1.paramsToHeaders)(params);
         this.setData({ generating: true });
-        wx.showLoading({ title: '创作中...', mask: true });
+        let submitting = false;
         try {
+            const stones = await this.requestStoneBalance(token);
+            const selected = this.getSelectedCanvas();
+            const imagesChanged = isImageToImage && (this.data.uploadingOriginal || this.data.uploadingReference
+                || this.data.originalImageUrl !== originalImageUrl || this.data.referenceImageUrl !== referenceImageUrl
+                || (followsSource && (this.data.originalImageDimensions?.width !== sourceDimensions?.width
+                    || this.data.originalImageDimensions?.height !== sourceDimensions?.height)));
+            if (this.getToken() !== token || this.getCurrentScene() !== scene || imagesChanged
+                || selected.key !== canvas.key || selected.width !== canvas.width || selected.height !== canvas.height
+                || this.getCurrentGenerateCount() !== generateCount || this.data.currentCost !== requestCost || !this.data.pricingLoaded) {
+                wx.showToast({ title: '生成设置已变更，请重新生成', icon: 'none' });
+                return;
+            }
+            this.setData({ stoneBalance: stones, balanceLoaded: true }, () => this.syncCurrentCost());
+            if (stones < requestCost) {
+                wx.showModal({
+                    title: '余额不足',
+                    content: `当前余额：${stones}灵石，需要：${requestCost}灵石`,
+                    confirmText: '去充值',
+                    success: (res) => {
+                        if (res.confirm) {
+                            wx.navigateTo({ url: '/pages/topupcenter/topupcenter' });
+                        }
+                    },
+                });
+                return;
+            }
+            const requestBody = { scene, payload };
+            const apiPath = '/api/v1/miniprogram/ai/draw';
+            const deviceID = (0, deviceFingerprint_1.getCachedDeviceFingerprint)() || '';
+            const params = (0, parameter_1.generateRequestParams)(token, requestBody, apiPath, deviceID);
+            const headers = (0, parameter_1.paramsToHeaders)(params);
+            submitting = true;
+            wx.showLoading({ title: '创作中...', mask: true });
             const res = await new Promise((resolve, reject) => {
                 wx.request({
                     url: `${API_BASE_URL}${apiPath}`,
@@ -562,7 +612,7 @@ Page({
                         status: 'pending',
                         requested_count: generateCount,
                         generated_count: 0,
-                        stones_used: this.data.currentCost,
+                        stones_used: requestCost,
                         result: {},
                         error_message: '',
                         created_at: new Date().toISOString(),
@@ -571,7 +621,7 @@ Page({
                         prompt: promptText,
                         user_prompt: promptText,
                         quality: 'uhd',
-                        canvas: isImageToImage ? 'image_to_image' : `${canvas.width}x${canvas.height}`,
+                        canvas: followsSource ? 'source' : `${canvas.width}x${canvas.height}`,
                         tool_name: tool.name,
                     });
                 },
@@ -585,15 +635,17 @@ Page({
         }
         catch (error) {
             wx.showToast({
-                title: (0, aiError_1.sanitizeAIGenerationErrorMessage)(error?.message || '生成失败'),
+                title: submitting ? (0, aiError_1.sanitizeAIGenerationErrorMessage)(error?.message || '生成失败') : '检查余额失败',
                 icon: 'none',
                 duration: 2000,
             });
         }
         finally {
-            wx.hideLoading();
             this.setData({ generating: false });
-            this.loadStoneBalance();
+            if (submitting) {
+                wx.hideLoading();
+                this.loadStoneBalance();
+            }
         }
     },
     onShareAppMessage() {

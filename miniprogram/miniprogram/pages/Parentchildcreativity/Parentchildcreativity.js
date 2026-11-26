@@ -4,8 +4,14 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const parameter_1 = require("../../utils/parameter");
 const deviceFingerprint_1 = require("../../utils/deviceFingerprint");
 const aiError_1 = require("../../utils/aiError");
+const aiImageDimensions_1 = require("../../utils/aiImageDimensions");
 // API基础地址
 const API_BASE_URL = 'https://api.jiadilingguang.com';
+const referenceFields = {
+    doll: 'dollReferenceImages',
+    poster: 'posterReferenceImages',
+    cultural: 'culturalReferenceImages',
+};
 function getTaskStatusPollDelay(attempt) {
     if (attempt < 2) {
         return 3000;
@@ -20,6 +26,9 @@ Page({
      * 页面的初始数据
      */
     data: {
+        selectedCanvas: 'source',
+        canvasOptions: ['16:9', '1:1', '9:16'],
+        hasMainImage: false,
         selectedPrototype: 'landmark',
         selectedStyle: 'cute',
         prototypes: [
@@ -33,7 +42,7 @@ Page({
             { label: '复古', value: 'retro' },
             { label: '科幻', value: 'scifi' }
         ],
-        selectedType: 'doll', // doll, poster, cultural
+        selectedType: 'doll',
         designTypes: [
             { label: '玩偶设计', value: 'doll', icon: 'heart' },
             { label: '海报设计', value: 'poster', icon: 'image' },
@@ -55,6 +64,34 @@ Page({
         generatedImages: [],
         generating: false,
         canGenerate: false
+    },
+    getReferenceImages(type) {
+        return this.data[referenceFields[type]];
+    },
+    setReferenceImages(field, images) {
+        if (field !== referenceFields[this.data.selectedType]) {
+            this.setData({ [field]: images });
+            return;
+        }
+        const hasMainImage = images.length > 0;
+        this.setData({
+            [field]: images,
+            hasMainImage,
+            ...(!this.data.hasMainImage && hasMainImage ? { selectedCanvas: 'source' } : {})
+        });
+    },
+    onSelectCanvas(e) {
+        const value = String(e.currentTarget.dataset.value || '');
+        if (value === 'source') {
+            if (!this.data.hasMainImage) {
+                wx.showToast({ title: '请先上传主图', icon: 'none' });
+                return;
+            }
+        }
+        else if (!this.data.canvasOptions.includes(value)) {
+            return;
+        }
+        this.setData({ selectedCanvas: value });
     },
     /**
      * 生命周期函数--监听页面加载
@@ -131,8 +168,12 @@ Page({
      */
     onSelectType(e) {
         const value = e.currentTarget.dataset.value;
+        if (value !== 'doll' && value !== 'poster' && value !== 'cultural')
+            return;
+        const hasMainImage = this.getReferenceImages(value).length > 0;
         this.setData({
-            selectedType: value
+            selectedType: value,
+            hasMainImage
         });
         this.checkCanGenerate();
     },
@@ -167,9 +208,7 @@ Page({
                 const tempFiles = res.tempFiles.map(file => file.tempFilePath);
                 const currentImages = this.data.dollReferenceImages || [];
                 const newImages = [...currentImages, ...tempFiles].slice(0, 9);
-                this.setData({
-                    dollReferenceImages: newImages
-                });
+                this.setReferenceImages('dollReferenceImages', newImages);
             },
             fail: (err) => {
                 console.error('选择图片失败', err);
@@ -185,11 +224,9 @@ Page({
      */
     onDeleteDollReferenceImage(e) {
         const index = e.currentTarget.dataset.index;
-        const images = this.data.dollReferenceImages;
+        const images = [...this.data.dollReferenceImages];
         images.splice(index, 1);
-        this.setData({
-            dollReferenceImages: images
-        });
+        this.setReferenceImages('dollReferenceImages', images);
     },
     // ========== 海报设计相关 ==========
     /**
@@ -222,9 +259,7 @@ Page({
                 const tempFiles = res.tempFiles.map(file => file.tempFilePath);
                 const currentImages = this.data.posterReferenceImages || [];
                 const newImages = [...currentImages, ...tempFiles].slice(0, 9);
-                this.setData({
-                    posterReferenceImages: newImages
-                });
+                this.setReferenceImages('posterReferenceImages', newImages);
             },
             fail: (err) => {
                 console.error('选择图片失败', err);
@@ -240,11 +275,9 @@ Page({
      */
     onDeletePosterReferenceImage(e) {
         const index = e.currentTarget.dataset.index;
-        const images = this.data.posterReferenceImages;
+        const images = [...this.data.posterReferenceImages];
         images.splice(index, 1);
-        this.setData({
-            posterReferenceImages: images
-        });
+        this.setReferenceImages('posterReferenceImages', images);
     },
     // ========== 文创设计相关 ==========
     /**
@@ -277,9 +310,7 @@ Page({
                 const tempFiles = res.tempFiles.map(file => file.tempFilePath);
                 const currentImages = this.data.culturalReferenceImages || [];
                 const newImages = [...currentImages, ...tempFiles].slice(0, 9);
-                this.setData({
-                    culturalReferenceImages: newImages
-                });
+                this.setReferenceImages('culturalReferenceImages', newImages);
             },
             fail: (err) => {
                 console.error('选择图片失败', err);
@@ -295,11 +326,9 @@ Page({
      */
     onDeleteCulturalReferenceImage(e) {
         const index = e.currentTarget.dataset.index;
-        const images = this.data.culturalReferenceImages;
+        const images = [...this.data.culturalReferenceImages];
         images.splice(index, 1);
-        this.setData({
-            culturalReferenceImages: images
-        });
+        this.setReferenceImages('culturalReferenceImages', images);
     },
     /**
      * 检查是否可以生成
@@ -327,6 +356,8 @@ Page({
      * AI生成创意设计
      */
     async onGenerate() {
+        if (this.data.generating)
+            return;
         if (!this.data.canGenerate) {
             wx.showToast({
                 title: '请填写必要信息',
@@ -347,75 +378,41 @@ Page({
             title: '正在生成...',
         });
         try {
-            const selectedType = this.data.selectedType;
-            let requestData = {
+            const { selectedType, selectedCanvas } = this.data;
+            const imagePaths = [...this.getReferenceImages(selectedType)];
+            const mainImagePath = imagePaths[0] || '';
+            const canvas = selectedCanvas === 'source' && !mainImagePath ? '16:9' : selectedCanvas;
+            const sourceDimensions = canvas === 'source' ? await (0, aiImageDimensions_1.readImageDimensions)(mainImagePath) : null;
+            if (canvas === 'source' && !sourceDimensions) {
+                throw new Error('无法读取原图尺寸，请手动选择比例');
+            }
+            const referenceUrls = [];
+            for (const [index, path] of imagePaths.entries()) {
+                const url = /^https?:\/\//.test(path) ? path : await this.uploadImageToOSS(path, token);
+                if (sourceDimensions && index === 0 && !url) {
+                    throw new Error('主图未上传成功，请重试');
+                }
+                if (url)
+                    referenceUrls.push(url);
+            }
+            if (this.data.selectedType !== selectedType || this.data.selectedCanvas !== selectedCanvas
+                || (this.getReferenceImages(this.data.selectedType)[0] || '') !== mainImagePath) {
+                throw new Error('主图或比例已变化，请重新生成');
+            }
+            const fields = selectedType === 'doll'
+                ? { theme: this.data.dollTheme, requirements: this.data.dollRequirements }
+                : selectedType === 'poster'
+                    ? { theme: this.data.posterTheme, text: this.data.posterText }
+                    : { product_type: this.data.culturalProductType, requirements: this.data.culturalRequirements };
+            const requestData = {
                 design_type: selectedType,
                 prototype: this.data.selectedPrototype,
-                style: this.data.selectedStyle
+                style: this.data.selectedStyle,
+                canvas,
+                ...(sourceDimensions ? { source_width: sourceDimensions.width, source_height: sourceDimensions.height } : {}),
+                ...fields,
+                reference_images: referenceUrls
             };
-            if (selectedType === 'doll') {
-                // 玩偶设计
-                const referenceUrls = [];
-                for (const imagePath of this.data.dollReferenceImages) {
-                    if (imagePath.startsWith('http://') || imagePath.startsWith('https://')) {
-                        referenceUrls.push(imagePath);
-                    }
-                    else {
-                        const url = await this.uploadImageToOSS(imagePath, token);
-                        if (url) {
-                            referenceUrls.push(url);
-                        }
-                    }
-                }
-                requestData = {
-                    ...requestData,
-                    theme: this.data.dollTheme,
-                    requirements: this.data.dollRequirements,
-                    reference_images: referenceUrls
-                };
-            }
-            else if (selectedType === 'poster') {
-                // 海报设计
-                const referenceUrls = [];
-                for (const imagePath of this.data.posterReferenceImages) {
-                    if (imagePath.startsWith('http://') || imagePath.startsWith('https://')) {
-                        referenceUrls.push(imagePath);
-                    }
-                    else {
-                        const url = await this.uploadImageToOSS(imagePath, token);
-                        if (url) {
-                            referenceUrls.push(url);
-                        }
-                    }
-                }
-                requestData = {
-                    ...requestData,
-                    theme: this.data.posterTheme,
-                    text: this.data.posterText,
-                    reference_images: referenceUrls
-                };
-            }
-            else if (selectedType === 'cultural') {
-                // 文创设计
-                const referenceUrls = [];
-                for (const imagePath of this.data.culturalReferenceImages) {
-                    if (imagePath.startsWith('http://') || imagePath.startsWith('https://')) {
-                        referenceUrls.push(imagePath);
-                    }
-                    else {
-                        const url = await this.uploadImageToOSS(imagePath, token);
-                        if (url) {
-                            referenceUrls.push(url);
-                        }
-                    }
-                }
-                requestData = {
-                    ...requestData,
-                    product_type: this.data.culturalProductType,
-                    requirements: this.data.culturalRequirements,
-                    reference_images: referenceUrls
-                };
-            }
             // 调用后端API
             const apiPath = '/api/v1/miniprogram/ai/parent-child-design';
             // 获取设备ID

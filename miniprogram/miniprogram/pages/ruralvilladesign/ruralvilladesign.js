@@ -4,11 +4,14 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const parameter_1 = require("../../utils/parameter");
 const deviceFingerprint_1 = require("../../utils/deviceFingerprint");
 const aiError_1 = require("../../utils/aiError");
+const aiImageDimensions_1 = require("../../utils/aiImageDimensions");
 Page({
     /**
      * 页面的初始数据
      */
     data: {
+        selectedCanvas: 'source',
+        canvasOptions: ['16:9', '1:1', '9:16'],
         selectedTemplate: '100',
         templates: [
             { label: '100m²', value: '100' },
@@ -49,6 +52,22 @@ Page({
             prompt: false
         },
         allStepsCompleted: false // 所有步骤是否完成
+    },
+    getMainImagePath() {
+        return this.data.referenceImages[0] || this.data.sizeImages[0] || '';
+    },
+    onSelectCanvas(e) {
+        const value = String(e.currentTarget.dataset.value || '');
+        if (value === 'source') {
+            if (!this.getMainImagePath()) {
+                wx.showToast({ title: '请先上传主图', icon: 'none' });
+                return;
+            }
+        }
+        else if (!this.data.canvasOptions.includes(value)) {
+            return;
+        }
+        this.setData({ selectedCanvas: value });
     },
     /**
      * 生命周期函数--监听页面加载
@@ -170,7 +189,8 @@ Page({
                 const currentImages = this.data.sizeImages || [];
                 const newImages = [...currentImages, ...tempFiles].slice(0, 9); // 最多9张
                 this.setData({
-                    sizeImages: newImages
+                    sizeImages: newImages,
+                    ...(!this.getMainImagePath() && newImages.length > 0 ? { selectedCanvas: 'source' } : {})
                 });
                 this.checkStepCompleted('size');
             },
@@ -277,7 +297,8 @@ Page({
                 const currentImages = this.data.referenceImages || [];
                 const newImages = [...currentImages, ...tempFiles].slice(0, 9); // 最多9张
                 this.setData({
-                    referenceImages: newImages
+                    referenceImages: newImages,
+                    ...(!this.getMainImagePath() && newImages.length > 0 ? { selectedCanvas: 'source' } : {})
                 });
                 this.checkStepCompleted('reference');
             },
@@ -377,37 +398,24 @@ Page({
             title: '正在生成设计...',
         });
         try {
-            // 先上传图片到OSS（如果有）
-            const sizeImageUrls = [];
-            const referenceImageUrls = [];
-            // 上传尺寸图片（如果还没有上传到OSS）
-            for (const imagePath of this.data.sizeImages) {
-                // 如果已经是URL，直接使用；否则上传
-                if (imagePath.startsWith('http://') || imagePath.startsWith('https://')) {
-                    sizeImageUrls.push(imagePath);
-                }
-                else {
-                    const url = await this.uploadImageToOSS(imagePath, token);
-                    if (url) {
-                        sizeImageUrls.push(url);
-                    }
-                }
+            const { selectedCanvas } = this.data;
+            const sizeImages = [...this.data.sizeImages];
+            const referenceImages = [...this.data.referenceImages];
+            const mainImagePath = referenceImages[0] || sizeImages[0] || '';
+            const canvas = selectedCanvas === 'source' && !mainImagePath ? '16:9' : selectedCanvas;
+            const sourceDimensions = canvas === 'source' ? await (0, aiImageDimensions_1.readImageDimensions)(mainImagePath) : null;
+            if (canvas === 'source' && !sourceDimensions) {
+                throw new Error('无法读取原图尺寸，请手动选择比例');
             }
-            // 上传参考图片（如果还没有上传到OSS）
-            for (const imagePath of this.data.referenceImages) {
-                // 如果已经是URL，直接使用；否则上传
-                if (imagePath.startsWith('http://') || imagePath.startsWith('https://')) {
-                    referenceImageUrls.push(imagePath);
-                }
-                else {
-                    const url = await this.uploadImageToOSS(imagePath, token);
-                    if (url) {
-                        referenceImageUrls.push(url);
-                    }
-                }
+            const sizeImageUrls = await this.uploadDesignImages(sizeImages, token, !!sourceDimensions && referenceImages.length === 0);
+            const referenceImageUrls = await this.uploadDesignImages(referenceImages, token, !!sourceDimensions);
+            if (this.getMainImagePath() !== mainImagePath || this.data.selectedCanvas !== selectedCanvas) {
+                throw new Error('主图或比例已变化，请重新生成');
             }
             // 构建请求数据
             const designData = {
+                canvas,
+                ...(sourceDimensions ? { source_width: sourceDimensions.width, source_height: sourceDimensions.height } : {}),
                 template: this.data.selectedTemplate,
                 custom_length: this.data.customLength,
                 custom_width: this.data.customWidth,
@@ -476,6 +484,18 @@ Page({
     /**
      * 上传图片到OSS
      */
+    async uploadDesignImages(paths, token, firstIsMain) {
+        const urls = [];
+        for (const [index, path] of paths.entries()) {
+            const url = /^https?:\/\//.test(path) ? path : await this.uploadImageToOSS(path, token);
+            if (firstIsMain && index === 0 && !url) {
+                throw new Error('主图未上传成功，请重试');
+            }
+            if (url)
+                urls.push(url);
+        }
+        return urls;
+    },
     async uploadImageToOSS(imagePath, token) {
         try {
             const API_BASE_URL = 'https://api.jiadilingguang.com';

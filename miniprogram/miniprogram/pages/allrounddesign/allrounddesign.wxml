@@ -120,7 +120,7 @@
         <view class="upload-card-header">
           <view class="upload-card-title-wrap">
             <text class="upload-card-title">参考图</text>
-            <text class="upload-card-subtitle">可选，最多上传6张，用于参考风格、元素和构图</text>
+            <text class="upload-card-subtitle">可选，最多上传6张，第一张作为主图</text>
           </view>
           <view class="upload-card-badge"><text>可选</text></view>
         </view>
@@ -220,11 +220,12 @@
       <view class="orientation-card-inner">
         <text class="orientation-title">画面设置</text>
         <view class="orientation-row canvas-row">
-          <view wx:if="{{activeTab === 'style'}}" class="canvas-option {{selectedStyleCanvas === 'source' ? 'active' : ''}}" bindtap="onSelectCanvas" data-value="source">
+          <view class="canvas-option canvas-option-source {{!activeMainImage ? 'canvas-disabled' : (activeCanvas === 'source' ? 'active' : '')}}" bindtap="onSelectCanvas" data-value="source" role="button" aria-disabled="{{!activeMainImage}}">
             <view class="canvas-icon canvas-icon-source"></view>
             <text class="canvas-label">跟随原图</text>
+            <text wx:if="{{!activeMainImage}}" class="canvas-source-hint">请先上传主图</text>
           </view>
-          <view class="canvas-option {{(activeTab === 'style' ? selectedStyleCanvas : selectedCanvas) === item.value ? 'active' : ''}}" wx:for="{{canvasOptions}}" wx:key="value" bindtap="onSelectCanvas" data-value="{{item.value}}">
+          <view class="canvas-option {{activeCanvas === item.value ? 'active' : ''}}" wx:for="{{canvasOptions}}" wx:key="value" bindtap="onSelectCanvas" data-value="{{item.value}}">
             <view class="canvas-icon canvas-icon-{{item.value === '16:9' ? 'landscape' : item.value === '1:1' ? 'square' : 'portrait'}}"></view>
             <text class="canvas-label">{{item.size}}</text>
           </view>

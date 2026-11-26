@@ -329,3 +329,56 @@
     }
   }
 }
+
+.source-canvas-section {
+  margin: 24rpx 0;
+  padding: 20rpx;
+  background: #fffaf4;
+  border: 2rpx solid #dfd1c1;
+  border-radius: 24rpx;
+}
+
+.source-canvas-title {
+  display: block;
+  margin-bottom: 16rpx;
+  color: #6f5945;
+  font-size: 28rpx;
+  font-weight: 600;
+}
+
+.source-canvas-options {
+  display: flex;
+  gap: 12rpx;
+}
+
+.source-canvas-option {
+  flex: 1;
+  min-height: 76rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4rpx;
+  border: 2rpx solid #dfd1c1;
+  border-radius: 16rpx;
+  color: #6f5945;
+  font-size: 24rpx;
+  white-space: nowrap;
+
+  &.active {
+    color: #86582d;
+    background: #fff0e0;
+    border-color: #c48b5b;
+  }
+
+  &.disabled {
+    color: #817971;
+    background: #eeeae5;
+    border-color: #d2ccc5;
+  }
+}
+
+.source-canvas-hint {
+  color: #766f68;
+  font-size: 16rpx;
+}

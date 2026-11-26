@@ -2,6 +2,7 @@
 import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
 import { getCachedDeviceFingerprint } from '../../utils/deviceFingerprint';
 import { sanitizeAIGenerationErrorMessage } from '../../utils/aiError';
+import { readImageDimensions } from '../../utils/aiImageDimensions';
 
 // API基础地址
 const API_BASE_URL = 'https://api.jiadilingguang.com';
@@ -21,6 +22,8 @@ Page({
    * 页面的初始数据
    */
   data: {
+    selectedCanvas: 'source',
+    canvasOptions: ['16:9', '1:1', '9:16'],
     facadeImage: '', // 外立面图片
     interiorImage: '', // 内部图片
     selectedDirection: 'facade', // 改造方向
@@ -48,6 +51,23 @@ Page({
     generating: false // 是否正在生成
   },
 
+  getMainImagePath(): string {
+    return this.data.facadeImage || this.data.interiorImage
+  },
+
+  onSelectCanvas(e: WechatMiniprogram.CustomEvent) {
+    const value = String(e.currentTarget.dataset.value || '')
+    if (value === 'source') {
+      if (!this.getMainImagePath()) {
+        wx.showToast({ title: '请先上传主图', icon: 'none' })
+        return
+      }
+    } else if (!this.data.canvasOptions.includes(value)) {
+      return
+    }
+    this.setData({ selectedCanvas: value })
+  },
+
   /**
    * 生命周期函数--监听页面加载
    */
@@ -66,7 +86,8 @@ Page({
       success: (res) => {
         const imagePath = res.tempFiles[0].tempFilePath
         this.setData({
-          facadeImage: imagePath
+          facadeImage: imagePath,
+          ...(!this.getMainImagePath() && imagePath ? { selectedCanvas: 'source' } : {})
         })
       },
       fail: (err) => {
@@ -99,7 +120,8 @@ Page({
       success: (res) => {
         const imagePath = res.tempFiles[0].tempFilePath
         this.setData({
-          interiorImage: imagePath
+          interiorImage: imagePath,
+          ...(!this.getMainImagePath() && imagePath ? { selectedCanvas: 'source' } : {})
         })
       },
       fail: (err) => {
@@ -177,8 +199,11 @@ Page({
    * AI生成改造方案
    */
   async onGenerate() {
+    if (this.data.generating) return
+    const { facadeImage, interiorImage, selectedCanvas } = this.data
+    const mainImagePath = facadeImage || interiorImage
     // 检查必填项
-    if (!this.data.facadeImage && !this.data.interiorImage) {
+    if (!mainImagePath) {
       wx.showToast({
         title: '请至少上传一张图片',
         icon: 'none'
@@ -201,21 +226,35 @@ Page({
     })
 
     try {
+      const sourceDimensions = selectedCanvas === 'source' ? await readImageDimensions(mainImagePath) : null
+      if (selectedCanvas === 'source' && !sourceDimensions) {
+        throw new Error('无法读取原图尺寸，请手动选择比例')
+      }
+
       // 上传图片到OSS
-      const facadeImageUrl = this.data.facadeImage
-        ? (this.data.facadeImage.startsWith('http://') || this.data.facadeImage.startsWith('https://'))
-          ? this.data.facadeImage
-          : await this.uploadImageToOSS(this.data.facadeImage, token) || ''
+      const facadeImageUrl = facadeImage
+        ? (facadeImage.startsWith('http://') || facadeImage.startsWith('https://'))
+          ? facadeImage
+          : await this.uploadImageToOSS(facadeImage, token) || ''
         : ''
 
-      const interiorImageUrl = this.data.interiorImage
-        ? (this.data.interiorImage.startsWith('http://') || this.data.interiorImage.startsWith('https://'))
-          ? this.data.interiorImage
-          : await this.uploadImageToOSS(this.data.interiorImage, token) || ''
+      const interiorImageUrl = interiorImage
+        ? (interiorImage.startsWith('http://') || interiorImage.startsWith('https://'))
+          ? interiorImage
+          : await this.uploadImageToOSS(interiorImage, token) || ''
         : ''
+
+      if (sourceDimensions && !(facadeImage ? facadeImageUrl : interiorImageUrl)) {
+        throw new Error('主图未上传成功，请重试')
+      }
+      if (this.getMainImagePath() !== mainImagePath || this.data.selectedCanvas !== selectedCanvas) {
+        throw new Error('主图或比例已变化，请重新生成')
+      }
 
       // 构建请求数据
       const requestData = {
+        canvas: selectedCanvas,
+        ...(sourceDimensions ? { source_width: sourceDimensions.width, source_height: sourceDimensions.height } : {}),
         facade_image: facadeImageUrl,
         interior_image: interiorImageUrl,
         direction: this.data.selectedDirection,

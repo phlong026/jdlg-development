@@ -162,6 +162,31 @@
         </view>
       </view>
     </view>
+    <view class="source-canvas-section">
+      <text class="source-canvas-title">画面方向</text>
+      <view class="source-canvas-options">
+        <view
+          class="source-canvas-option {{(referenceImages.length || sizeImages.length) ? (selectedCanvas === 'source' ? 'active' : '') : 'disabled'}}"
+          bindtap="onSelectCanvas"
+          data-value="source"
+          role="button"
+          aria-disabled="{{!(referenceImages.length || sizeImages.length)}}"
+          aria-label="{{(referenceImages.length || sizeImages.length) ? '跟随原图' : '跟随原图，请先上传主图'}}"
+        >
+          <text>跟随原图</text>
+          <text wx:if="{{!(referenceImages.length || sizeImages.length)}}" class="source-canvas-hint">请先上传主图</text>
+        </view>
+        <view
+          wx:for="{{canvasOptions}}"
+          wx:key="*this"
+          class="source-canvas-option {{selectedCanvas === item || (selectedCanvas === 'source' && !(referenceImages.length || sizeImages.length) && item === '16:9') ? 'active' : ''}}"
+          bindtap="onSelectCanvas"
+          data-value="{{item}}"
+          role="button"
+        >{{item}}</view>
+      </view>
+    </view>
+
   </view>
 
   <!-- AI生成设计按钮（四步都完成后显示） -->

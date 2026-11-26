@@ -450,7 +450,11 @@ Page({
             this.uploadImageFile(tempFilePath, token),
             readImageDimensions(tempFilePath),
           ])
-          this.setData({ uploadedOriginalImageUrl: uploadedUrl, originalImageDimensions })
+          this.setData({
+            uploadedOriginalImageUrl: uploadedUrl,
+            originalImageDimensions,
+            selectedCanvas: this.data.uploadedOriginalImageUrl ? this.data.selectedCanvas : SOURCE_CANVAS,
+          })
           wx.showToast({ title: '上传成功', icon: 'success' })
         } catch (error: any) {
           wx.showToast({ title: error?.message || '上传失败', icon: 'none' })
@@ -548,6 +552,10 @@ Page({
 
   onSelectCanvas(e: any) {
     const value = String(e.currentTarget.dataset.value || '')
+    if (value === SOURCE_CANVAS && !this.data.uploadedOriginalImageUrl) {
+      wx.showToast({ title: '请先上传主图', icon: 'none' })
+      return
+    }
     if (!value || value === this.data.selectedCanvas) {
       return
     }

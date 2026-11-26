@@ -428,6 +428,33 @@
   }
 }
 
+.canvas-option-source {
+  box-sizing: border-box;
+  flex-direction: column;
+  gap: 4rpx;
+  min-height: 100rpx;
+  padding: 6rpx 0;
+
+  &.canvas-disabled {
+    border-color: #c9c4bc;
+    background: #ebe8e3;
+
+    .canvas-icon {
+      border-color: #8b857f;
+    }
+
+    .canvas-label {
+      color: #6f6b66;
+    }
+  }
+}
+
+.canvas-source-hint {
+  color: #6f6b66;
+  font-size: 18rpx;
+  white-space: nowrap;
+}
+
 .canvas-icon {
   border: 4rpx solid #b98b58;
   border-radius: 8rpx;
