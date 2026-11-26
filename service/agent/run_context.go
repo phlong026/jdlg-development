@@ -1,0 +1,232 @@
+package agent
+
+import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"unicode/utf8"
+
+	"service/model"
+)
+
+var ErrRunContextUnavailable = errors.New("agent execution encryption unavailable")
+var ErrRunContextKeyUnavailable = errors.New("agent execution key unavailable")
+var ErrRunContextInvalid = errors.New("invalid agent execution checkpoint")
+
+var runContextKeyID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,32}$`)
+
+type RunContextCipher struct {
+	current string
+	keys    map[string]cipher.AEAD
+}
+
+type runContextEnvelope struct {
+	Version int    `json:"version"`
+	KeyID   string `json:"key_id"`
+	Data    string `json:"data"`
+}
+
+func NewRunContextCipher(current string, keys map[string][]byte) (*RunContextCipher, error) {
+	if !runContextKeyID.MatchString(current) || len(keys) == 0 || len(keys) > 4 {
+		return nil, ErrRunContextUnavailable
+	}
+	c := &RunContextCipher{current: current, keys: make(map[string]cipher.AEAD)}
+	for id, key := range keys {
+		if !runContextKeyID.MatchString(id) || len(key) != 32 {
+			return nil, ErrRunContextUnavailable
+		}
+		block, err := aes.NewCipher(key)
+		if err != nil {
+			return nil, ErrRunContextUnavailable
+		}
+		aead, err := cipher.NewGCMWithRandomNonce(block)
+		if err != nil {
+			return nil, ErrRunContextUnavailable
+		}
+		c.keys[id] = aead
+	}
+	if c.keys[current] == nil {
+		return nil, ErrRunContextUnavailable
+	}
+	return c, nil
+}
+
+// Dedicated deployment secret, independent of provider and mini-program keys.
+// No fallback to plaintext, generated keys or global authentication credentials.
+func RunContextCipherFromEnvironment() (*RunContextCipher, error) {
+	raw := os.Getenv("AGENT_CONTEXT_KEYS_JSON")
+	if len(raw) == 0 || len(raw) > 2048 {
+		return nil, ErrRunContextUnavailable
+	}
+	var encoded map[string]string
+	if json.Unmarshal([]byte(raw), &encoded) != nil {
+		return nil, ErrRunContextUnavailable
+	}
+	keys := make(map[string][]byte, len(encoded))
+	for id, value := range encoded {
+		key, err := base64.StdEncoding.Strict().DecodeString(value)
+		if err != nil {
+			return nil, ErrRunContextUnavailable
+		}
+		keys[id] = key
+	}
+	return NewRunContextCipher(os.Getenv("AGENT_CONTEXT_CURRENT_KEY_ID"), keys)
+}
+
+func (c *RunContextCipher) Ready() bool { return c != nil && c.keys[c.current] != nil }
+
+func runContextAAD(record model.AgentRunRecord) ([]byte, error) {
+	if record.Run.ID <= 0 || record.Run.UserID <= 0 || record.Run.ConversationID <= 0 || record.Run.TaskNo == "" || record.ConversationNo == "" {
+		return nil, ErrRunContextInvalid
+	}
+	return []byte(fmt.Sprintf("jdlg-agent-execution:v1:%d:%d:%d:%s:%s", record.Run.UserID, record.Run.ConversationID, record.Run.ID, record.ConversationNo, record.Run.TaskNo)), nil
+}
+
+func (c *RunContextCipher) Seal(record model.AgentRunRecord, state *RunExecutionContext) (string, error) {
+	if !c.Ready() {
+		return "", ErrRunContextUnavailable
+	}
+	if err := validateRunExecutionContext(state); err != nil {
+		return "", err
+	}
+	plain, err := json.Marshal(state)
+	if err != nil || len(plain) > RunContextMaxBytes {
+		return "", ErrRunContextInvalid
+	}
+	aad, err := runContextAAD(record)
+	if err != nil {
+		return "", err
+	}
+	sealed := c.keys[c.current].Seal(nil, nil, plain, aad)
+	envelope, err := json.Marshal(runContextEnvelope{Version: 1, KeyID: c.current, Data: base64.StdEncoding.EncodeToString(sealed)})
+	if err != nil {
+		return "", ErrRunContextInvalid
+	}
+	return string(envelope), nil
+}
+
+func (c *RunContextCipher) Open(record model.AgentRunRecord) (*RunExecutionContext, error) {
+	if !c.Ready() {
+		return nil, ErrRunContextUnavailable
+	}
+	if len(record.Run.ContextCiphertext) == 0 || len(record.Run.ContextCiphertext) > 12<<20 {
+		return nil, ErrRunContextInvalid
+	}
+	var envelope runContextEnvelope
+	decoder := json.NewDecoder(bytes.NewBufferString(record.Run.ContextCiphertext))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&envelope) != nil || envelope.Version != 1 || !runContextKeyID.MatchString(envelope.KeyID) {
+		return nil, ErrRunContextInvalid
+	}
+	var extra any
+	if decoder.Decode(&extra) != io.EOF {
+		return nil, ErrRunContextInvalid
+	}
+	aead := c.keys[envelope.KeyID]
+	if aead == nil {
+		return nil, ErrRunContextKeyUnavailable
+	}
+	sealed, err := base64.StdEncoding.Strict().DecodeString(envelope.Data)
+	if err != nil || len(sealed) > RunContextMaxBytes+aead.Overhead() {
+		return nil, ErrRunContextInvalid
+	}
+	aad, err := runContextAAD(record)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := aead.Open(nil, nil, sealed, aad)
+	if err != nil || len(plain) > RunContextMaxBytes {
+		return nil, ErrRunContextInvalid
+	}
+	var state RunExecutionContext
+	decoder = json.NewDecoder(bytes.NewReader(plain))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&state) != nil || validateRunExecutionContext(&state) != nil {
+		return nil, ErrRunContextInvalid
+	}
+	if decoder.Decode(&extra) != io.EOF {
+		return nil, ErrRunContextInvalid
+	}
+	if state.Selection.Catalog.ModelCode != record.Run.ModelCode || state.Selection.Catalog.ProviderCode != record.Run.ProviderCode || state.Selection.Catalog.ModelID != record.Run.ModelID || state.Prompt != record.Run.UserPrompt {
+		return nil, ErrRunContextInvalid
+	}
+	if state.SourceArtifactID != record.Request.SourceArtifactID || len(state.Attachments) != len(record.Request.AttachmentIDs) {
+		return nil, ErrRunContextInvalid
+	}
+	for i, ref := range state.Attachments {
+		if ref.ID != record.Request.AttachmentIDs[i] {
+			return nil, ErrRunContextInvalid
+		}
+	}
+	if state.Pending != nil {
+		u := state.Pending.UsageRecord
+		prices := state.Selection.Catalog
+		if u.RunID != record.Run.ID || u.UserID != record.Run.UserID || u.RequestSeq != state.RequestSeq || u.ModelID != record.Run.ModelID || u.ProviderCode != record.Run.ProviderCode || u.InputPricePerMillion != prices.InputPricePerMillion || u.CachedInputPricePerMillion != prices.CachedInputPricePerMillion || u.OutputPricePerMillion != prices.OutputPricePerMillion || u.Currency != prices.Currency {
+			return nil, ErrRunContextInvalid
+		}
+	}
+	return &state, nil
+}
+
+func validateRunExecutionContext(state *RunExecutionContext) error {
+	if state == nil || state.Version != 1 || len(state.Prompt) == 0 || len(state.Prompt) > 8<<10 || len(state.Attachments) > ResponsesMaxAttachments || len(state.VisibleText) > ResponsesMaxTextBytes || len(state.History) > 12 || len(state.Tools) > 1 || len(state.Replay) > 256 || state.RequestSeq > 8 || state.ToolCount > 3 || state.SafeRetryCount > 3 || state.ToolIndex < 0 || state.ToolIndex > 3 {
+		return ErrRunContextInvalid
+	}
+	switch state.Phase {
+	case RunPhaseReady, RunPhaseModelReady:
+		if state.Pending != nil {
+			return ErrRunContextInvalid
+		}
+	case RunPhaseModelInflight:
+		if state.RequestSeq == 0 || state.Pending != nil {
+			return ErrRunContextInvalid
+		}
+	case RunPhaseUsagePending:
+		if state.RequestSeq == 0 || state.Pending == nil {
+			return ErrRunContextInvalid
+		}
+	case RunPhaseToolPending:
+		if state.Pending == nil || len(state.Pending.ToolCalls) == 0 || state.ToolIndex >= len(state.Pending.ToolCalls) || state.ToolCount == 0 {
+			return ErrRunContextInvalid
+		}
+	case RunPhaseFinalizing:
+		if state.Pending == nil || len(state.Pending.ToolCalls) != 0 || state.Pending.Error != nil || state.Pending.Status != "completed" {
+			return ErrRunContextInvalid
+		}
+	default:
+		return ErrRunContextInvalid
+	}
+	if _, err := validateCatalogEntry(&state.Selection.Catalog); err != nil || !state.Selection.Catalog.IsEnabled || state.Selection.Catalog.APIConfigID == nil || state.Selection.ProviderFingerprint == "" {
+		return ErrRunContextInvalid
+	}
+	var size uint64
+	seen := map[string]bool{}
+	for _, ref := range state.Attachments {
+		if ref.ID == "" || seen[ref.ID] || ref.Size == 0 || ref.Size > ResponsesMaxRawInputBytes || len(ref.SHA256) != 64 {
+			return ErrRunContextInvalid
+		}
+		size += ref.Size
+		seen[ref.ID] = true
+	}
+	if size > ResponsesMaxRawInputBytes {
+		return ErrRunContextInvalid
+	}
+	historyBytes := 0
+	for _, message := range state.History {
+		if (message.Role != "user" && message.Role != "assistant") || !utf8.ValidString(message.Text) {
+			return ErrRunContextInvalid
+		}
+		historyBytes += len(message.Text)
+	}
+	if historyBytes > 32<<10 || len(state.SummaryJSON) > 8<<10 || len(state.SourceArtifactDescription) > 2048 {
+		return ErrRunContextInvalid
+	}
+	return nil
+}

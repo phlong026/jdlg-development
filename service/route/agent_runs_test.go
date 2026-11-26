@@ -1,0 +1,277 @@
+package route
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"service/agent"
+	"service/model"
+)
+
+const agentRunTestBase = "/api/v1/miniprogram/agent/runs"
+const agentRunTestTask = "run_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+type agentRunAPICall struct {
+	operation string
+	userID    int64
+	task      string
+	input     agent.CreateRunInput
+	ctx       context.Context
+	remaining time.Duration
+}
+
+type agentRunAPIFixture struct {
+	calls  []agentRunAPICall
+	result agent.RunReceipt
+	err    error
+}
+
+func (f *agentRunAPIFixture) mark(ctx context.Context, call agentRunAPICall) {
+	call.ctx = ctx
+	if deadline, ok := ctx.Deadline(); ok {
+		call.remaining = time.Until(deadline)
+	}
+	f.calls = append(f.calls, call)
+}
+func (f *agentRunAPIFixture) Create(ctx context.Context, userID int64, in agent.CreateRunInput) (agent.RunReceipt, error) {
+	f.mark(ctx, agentRunAPICall{operation: "create", userID: userID, input: in})
+	return f.result, f.err
+}
+func (f *agentRunAPIFixture) Cancel(ctx context.Context, userID int64, task string) (agent.RunReceipt, error) {
+	f.mark(ctx, agentRunAPICall{operation: "cancel", userID: userID, task: task})
+	return f.result, f.err
+}
+
+func agentRunTestRouter(service agentRunAPI, userID any) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	group := router.Group("/api/v1/miniprogram/agent", func(c *gin.Context) {
+		if userID != nil {
+			c.Set("user_id", userID)
+		}
+		c.Next()
+	})
+	registerAgentRunRoutes(group, service)
+	return router
+}
+
+func agentRunValidJSON() string {
+	return `{"client_request_id":"request_fixture_0001","conversation_id":"conv_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","prompt":"根据这份PDF生成建筑方案","attachment_ids":["att_cccccccccccccccccccccccccccccccc"],"model_code":"design_pro","source_artifact_id":"art_dddddddddddddddddddddddddddddddd"}`
+}
+
+func TestAgentRunRoutesAuthenticateBeforeReadingOrCallingService(t *testing.T) {
+	for _, owner := range []any{nil, int64(0), int64(-1), "41"} {
+		for _, path := range []string{agentRunTestBase, agentRunTestBase + "/" + agentRunTestTask + "/cancel"} {
+			t.Run(fmt.Sprintf("%T_%v/%s", owner, owner, path), func(t *testing.T) {
+				service := &agentRunAPIFixture{}
+				probe := &agentAuthReadProbe{reader: strings.NewReader("private request body")}
+				request := httptest.NewRequest(http.MethodPost, path+"?user_id=41", probe)
+				request.Header.Set("X-User-ID", "41")
+				response := httptest.NewRecorder()
+				agentRunTestRouter(service, owner).ServeHTTP(response, request)
+				assertAgentHTTPResponse(t, response, http.StatusUnauthorized)
+				if probe.reads != 0 || len(service.calls) != 0 {
+					t.Fatal("unauthenticated body/service was accessed")
+				}
+			})
+		}
+	}
+}
+
+func TestAgentRunRoutesForwardOwnedInputsDeadlinesAndReceipts(t *testing.T) {
+	for _, operation := range []string{"create", "cancel"} {
+		t.Run(operation, func(t *testing.T) {
+			service := &agentRunAPIFixture{result: agent.RunReceipt{ConversationID: "conv_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", TaskNo: agentRunTestTask, Status: model.AgentRunStatusCancelRequested, Title: "建筑方案", Reused: true}}
+			path, body := agentRunTestBase, agentRunValidJSON()
+			maxDuration := 15 * time.Second
+			if operation == "cancel" {
+				path += "/" + agentRunTestTask + "/cancel"
+				body = "{}"
+				maxDuration = 10 * time.Second
+			}
+			request := httptest.NewRequest(http.MethodPost, path+"?user_id=999&task_no=run_foreign", strings.NewReader(body))
+			request.Header.Set("Content-Type", "application/json")
+			request.Header.Set("X-User-ID", "999")
+			response := httptest.NewRecorder()
+			agentRunTestRouter(service, int64(41)).ServeHTTP(response, request)
+			envelope := assertAgentHTTPResponse(t, response, http.StatusOK)
+			if len(service.calls) != 1 {
+				t.Fatal("handler did not call service exactly once")
+			}
+			call := service.calls[0]
+			if call.operation != operation || call.userID != 41 || call.remaining <= 0 || call.remaining > maxDuration || !errors.Is(call.ctx.Err(), context.Canceled) {
+				t.Fatalf("wrong request scope/lifecycle: %+v", call)
+			}
+			if operation == "cancel" {
+				if call.task != agentRunTestTask {
+					t.Fatal("cancel used query task or owner")
+				}
+			} else {
+				var expected agent.CreateRunInput
+				if err := json.Unmarshal([]byte(body), &expected); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(call.input, expected) {
+					t.Fatalf("request input changed: %+v", call.input)
+				}
+			}
+			var receipt agent.RunReceipt
+			if err := json.Unmarshal(envelope["data"], &receipt); err != nil || receipt != service.result {
+				t.Fatalf("receipt mismatch: %+v %v", receipt, err)
+			}
+		})
+	}
+	// Handler timeouts must not extend an earlier server/client deadline.
+	service := &agentRunAPIFixture{}
+	parent, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	request := httptest.NewRequest(http.MethodPost, agentRunTestBase, strings.NewReader(agentRunValidJSON())).WithContext(parent)
+	response := httptest.NewRecorder()
+	agentRunTestRouter(service, int64(41)).ServeHTTP(response, request)
+	if len(service.calls) != 1 || service.calls[0].remaining <= 0 || service.calls[0].remaining > 300*time.Millisecond {
+		t.Fatal("handler extended parent deadline")
+	}
+}
+
+func TestAgentRunRoutesRejectUnknownTrailingMalformedAndOversizedJSON(t *testing.T) {
+	for _, test := range []struct{ name, body string }{
+		{"unknown_owner", `{"user_id":999,"prompt":"资料"}`},
+		{"unknown_key", `{"api_key":"private-key-must-not-echo"}`},
+		{"unknown_model_id", `{"model_id":"provider-private-model"}`},
+		{"trailing_object", agentRunValidJSON() + ` {"prompt":"another"}`},
+		{"trailing_null", agentRunValidJSON() + ` null`},
+		{"malformed", `{"prompt":`},
+		{"array", `[{"prompt":"not an object"}]`},
+		{"oversized", `{"prompt":"` + strings.Repeat("x", 33<<10) + `"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			service := &agentRunAPIFixture{}
+			probe := &agentAuthReadProbe{reader: strings.NewReader(test.body)}
+			request := httptest.NewRequest(http.MethodPost, agentRunTestBase, probe)
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			agentRunTestRouter(service, int64(41)).ServeHTTP(response, request)
+			assertAgentHTTPResponse(t, response, http.StatusBadRequest)
+			if len(service.calls) != 0 || probe.bytes > (16<<10)+1 {
+				t.Fatalf("invalid body reached service or exceeded read budget: calls=%d bytes=%d", len(service.calls), probe.bytes)
+			}
+			for _, secret := range []string{"private-key-must-not-echo", "provider-private-model", "unknown field", "invalid character"} {
+				if strings.Contains(response.Body.String(), secret) {
+					t.Fatalf("request/parser detail leaked: %s", secret)
+				}
+			}
+		})
+	}
+	service := &agentRunAPIFixture{}
+	response := httptest.NewRecorder()
+	agentRunTestRouter(service, int64(41)).ServeHTTP(response, httptest.NewRequest(http.MethodPost, agentRunTestBase, strings.NewReader(agentRunValidJSON()+" \n\t")))
+	assertAgentHTTPResponse(t, response, http.StatusOK)
+	if len(service.calls) != 1 {
+		t.Fatal("valid trailing whitespace rejected")
+	}
+}
+
+func TestAgentRunRoutesMapWrappedErrorsWithoutLeakingDependencies(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"not_found", model.ErrAgentRunNotFound, 404},
+		{"file_not_found", agent.ErrNotFound, 404},
+		{"invalid", model.ErrAgentRunInvalid, 400},
+		{"capability", agent.ErrModelCapability, 400},
+		{"conflict", model.ErrAgentRunConflict, 409},
+		{"file_conflict", agent.ErrConflict, 409},
+		{"quota", model.ErrAgentRunQuota, 429},
+		{"unavailable", agent.ErrRunUnavailable, 503},
+		{"catalog", agent.ErrModelUnavailable, 503},
+		{"cipher", agent.ErrRunContextUnavailable, 503},
+		{"context", context.DeadlineExceeded, 503},
+		{"database", errors.New("sql-password=private-fixture"), 503},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, path := range []string{agentRunTestBase, agentRunTestBase + "/" + agentRunTestTask + "/cancel"} {
+				service := &agentRunAPIFixture{err: fmt.Errorf("private-provider-token: %w", test.err)}
+				response := httptest.NewRecorder()
+				agentRunTestRouter(service, int64(41)).ServeHTTP(response, httptest.NewRequest(http.MethodPost, path, strings.NewReader(agentRunValidJSON())))
+				assertAgentHTTPResponse(t, response, test.status)
+				if len(service.calls) != 1 || strings.Contains(response.Body.String(), "private") || strings.Contains(response.Body.String(), "sql-password") || strings.Contains(response.Body.String(), test.err.Error()) {
+					t.Fatalf("unsafe error response: %s", response.Body.String())
+				}
+			}
+		})
+	}
+}
+
+func TestAgentRunRoutesRealSignatureAndProfileGate(t *testing.T) {
+	for _, gate := range []string{"off", "on"} {
+		t.Run(gate, func(t *testing.T) {
+			fixture := newAgentAuthFixture(t, gate)
+			service := &agentRunAPIFixture{result: agent.RunReceipt{TaskNo: agentRunTestTask, Status: model.AgentRunStatusQueued}}
+			registerAgentRunRoutes(fixture.agent, service)
+			for _, operation := range []string{"create", "cancel"} {
+				path, body := agentRunTestBase, agentRunValidJSON()
+				if operation == "cancel" {
+					path += "/" + agentRunTestTask + "/cancel"
+					body = "{}"
+				}
+				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+				request.Header.Set("Content-Type", "application/json")
+				fixture.sign(t, request, []byte(body))
+				before := len(service.calls)
+				response := httptest.NewRecorder()
+				fixture.router.ServeHTTP(response, request)
+				assertAgentHTTPResponse(t, response, http.StatusOK)
+				if len(service.calls) != before+1 || service.calls[before].userID != 41 || service.calls[before].operation != operation {
+					t.Fatal("real authentication did not bind the session owner")
+				}
+			}
+			// A multipart-style {} signature cannot authorize a different JSON Run.
+			request := httptest.NewRequest(http.MethodPost, agentRunTestBase, strings.NewReader(agentRunValidJSON()))
+			request.Header.Set("Content-Type", "application/json")
+			fixture.sign(t, request, []byte("{}"))
+			before := len(service.calls)
+			response := httptest.NewRecorder()
+			fixture.router.ServeHTTP(response, request)
+			assertAgentHTTPResponse(t, response, http.StatusUnauthorized)
+			if len(service.calls) != before {
+				t.Fatal("forged body signature reached Run service")
+			}
+			body := `{"client_request_id":"request_123","unexpected":"private request"}`
+			request = httptest.NewRequest(http.MethodPost, agentRunTestBase, strings.NewReader(body))
+			request.Header.Set("Content-Type", "application/json")
+			fixture.sign(t, request, []byte(body))
+			response = httptest.NewRecorder()
+			fixture.router.ServeHTTP(response, request)
+			assertAgentHTTPResponse(t, response, http.StatusBadRequest)
+			if len(service.calls) != before {
+				t.Fatal("signed unknown JSON bypassed strict binding")
+			}
+		})
+	}
+	for _, test := range []struct {
+		method, path string
+		allowed      bool
+	}{
+		{http.MethodPost, agentRunTestBase, true},
+		{http.MethodPost, agentRunTestBase + "/" + agentRunTestTask + "/cancel", true},
+		{http.MethodGet, agentRunTestBase, false},
+		{http.MethodPost, agentRunTestBase + "/" + agentRunTestTask + "/cancel/extra", false},
+		{http.MethodPost, agentRunTestBase + "/" + agentRunTestTask + "/extra/cancel", false},
+		{http.MethodPost, agentRunTestBase + "/cancel", false},
+	} {
+		if got := isMiniprogramProfileAuthOnly(test.method, test.path); got != test.allowed {
+			t.Fatalf("profile exception %s %s = %v", test.method, test.path, got)
+		}
+	}
+}

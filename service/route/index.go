@@ -57,6 +57,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 	stopStudio := func() {}
 	stopPolish := func() {}
 	stopAgentAttachments := func() {}
+	stopAgentRuns := func() {}
 	reportModule, reportErr := NewReportModule(reportContext, component.GetDB(), cfg)
 	if reportErr != nil {
 		log.Printf("[report] error module=disabled reason=readiness_check_failed")
@@ -127,6 +128,12 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		registerAgentAttachmentRoutes(miniprogramAI.Group("/agent"), agentAttachments)
 		agentModels := agent.NewCatalogService(model.NewAgentCatalogModel(userDBModel.DB), model.NewAgentProviderModel(userDBModel.DB))
 		registerAgentModelRoutes(miniprogramAI.Group("/agent"), agentModels)
+		agentCipher, _ := agent.RunContextCipherFromEnvironment()
+		agentRuns := model.NewAgentRunModel(userDBModel.DB)
+		agentRunService := agent.NewRunService(agentRuns, agentModels, agentCipher, nil)
+		registerAgentRunRoutes(miniprogramAI.Group("/agent"), agentRunService)
+		agentWorker := agent.NewRunProcessor(agentRuns, agentModels, agentAttachments, agentCipher, model.NewAgentUsageModel(userDBModel.DB), nil)
+		stopAgentRuns = startAgentRunProcessor(reportContext, userDBModel.DB, agentWorker, agentCipher)
 		stopAgentAttachments = startAgentAttachmentCleanup(reportContext, agentAttachments)
 		RegisterReportRoutes(miniprogram, miniprogramAI, v1, reportModule)
 		RegisterAIRoutes(miniprogramAI, codeSessionModel, userModel, pricingModel, taskModel, stoneRecordModel, userOrderModel, inviteRelationModel, aiToolModel, templateModel, templateUnlockModel)
@@ -272,6 +279,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		RegisterUtilityToolRoutes(miniprogram, utilityToolModel)
 	}
 	return func() {
+		stopAgentRuns()
 		stopAgentAttachments()
 		stopPolish()
 		stopStudio()
