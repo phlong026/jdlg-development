@@ -44,6 +44,7 @@ func (s *Service) visitedContent(ctx context.Context, r Repository, scope Scope,
 	// Owned articles require an authorized current master and no revocation.
 	// Legacy metadata requires the original public source to remain public.
 	materialOwner := ""
+	var templateCover *Asset
 	if !LegacyRoute(route) {
 		row, err := r.Get("content", id)
 		if errors.Is(err, ErrNotFound) {
@@ -72,13 +73,16 @@ func (s *Service) visitedContent(ctx context.Context, r Repository, scope Scope,
 			return out, nil
 		}
 	} else {
-		_, err := s.resolveLegacy(sourceReadContext(ctx, r), route, id)
+		current, err := s.resolveLegacy(sourceReadContext(ctx, r), route, id)
 		if err != nil {
 			var te *Error
 			if errors.As(err, &te) && (te.Status == 404 || te.Status == 410) {
 				return out, nil
 			}
 			return out, err
+		}
+		if route == templateTrackingRoute {
+			templateCover = current.Cover
 		}
 	}
 	row, err := r.Get("version", contentKey(id, version))
@@ -100,7 +104,9 @@ func (s *Service) visitedContent(ctx context.Context, r Repository, scope Scope,
 		return out, nil
 	}
 	out.Title, out.Type, out.Status, out.Accessible = c.Title, c.Type, c.Status, true
-	if c.Cover != nil && c.Cover.Kind == "image" {
+	if route == templateTrackingRoute {
+		out.Cover = templateCover
+	} else if c.Cover != nil && c.Cover.Kind == "image" {
 		a := *c.Cover
 		// Managed assets still pass the existing media endpoint authorization.
 		if LegacyRoute(route) {

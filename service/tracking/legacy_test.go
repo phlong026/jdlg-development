@@ -95,3 +95,28 @@ func TestLegacyAuthoritativeMetadataAndVersions(t *testing.T) {
 		t.Fatal("unpublished item accepted")
 	}
 }
+
+func TestTemplatePublicCoverPreservesExistingShareVersion(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	s.Config.Routes[templateTrackingRoute] = Route{Title: "模板详情", Public: true}
+	originalCover := "https://example.com/old-original.jpg"
+	metadata := LegacyMetadata{Title: "模板", Type: "template", CoverURL: originalCover, VersionSeed: "original-template"}
+	s.ResolveLegacy = func(_ string, _ int64) (LegacyMetadata, error) { return metadata, nil }
+	entryInput := EntryInput{Route: templateTrackingRoute, Content: LegacyID(templateTrackingRoute, 17), Client: "author-template", Consent: "v1"}
+	author, err := s.Enter(ctx, entryInput, scope.Actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	share, err := s.CreateShare(ctx, ShareInput{Route: author.Route, Content: author.Content, Version: author.Version, Key: "original-template-share"}, author.Token, scope.Actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	metadata.CoverURL, metadata.VersionCoverURL = "https://example.com/public-template.jpg", &originalCover
+	entryInput.Client, entryInput.ShareToken = "reader-template", share["share_token"].(string)
+	reader, err := s.Enter(ctx, entryInput, 77)
+	if err != nil || reader.Version != author.Version || reader.Attribution != "share" || reader.Share != share["share_id"] {
+		t.Fatalf("public-cover update invalidated existing share: version=%d old version=%d attribution=%q err=%v", reader.Version, author.Version, reader.Attribution, err)
+	}
+}

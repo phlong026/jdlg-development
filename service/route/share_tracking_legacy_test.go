@@ -45,6 +45,13 @@ func (legacyTestConn) QueryContext(_ context.Context, q string, args []driver.Na
 			v = "公共庭院"
 		case "thumbnail", "list_cover_image", "cover_image", "avatar":
 			v = "https://public.example/cover.jpg"
+			if n == "thumbnail" && (id == 4 || id == 5) {
+				v = "https://public.example/paid-original.jpg"
+			}
+		case "preview_url":
+			if id == 4 {
+				v = "https://static.jiadilingguang.com/derived_images/templates/admin/" + testTemplateDerivativeSHA1 + "_detail_preview.jpg"
+			}
 		case "description":
 			v = "公开描述\n\n提示词: private-prompt"
 		case "internal_prompt":
@@ -82,7 +89,12 @@ func (legacyTestConn) QueryContext(_ context.Context, q string, args []driver.Na
 			v = nil
 		case "password", "COALESCE(openid, '')", "COALESCE(unionid, '')", "phone", "device_id", "enterprise_wechat_contact":
 			v = "private-account-data"
-		case "price", "is_free", "is_featured", "download_count", "like_count", "creator_user_id", "original_task_id", "sort_order", "show_usage_tips", "is_common", "usage_count", "view_count", "COALESCE(can_withdraw,0)", "designer_experience_years", "service_quote", "service_enabled", "enterprise_wechat_verified", "has_password":
+		case "price":
+			v = int64(0)
+			if id == 4 || id == 5 {
+				v = int64(30)
+			}
+		case "is_free", "is_featured", "download_count", "like_count", "creator_user_id", "original_task_id", "sort_order", "show_usage_tips", "is_common", "usage_count", "view_count", "COALESCE(can_withdraw,0)", "designer_experience_years", "service_quote", "service_enabled", "enterprise_wechat_verified", "has_password":
 			v = int64(0)
 		}
 		r.values = append(r.values, v)
@@ -119,6 +131,31 @@ func TestLegacyTemplateResolverEnforcesPublicSource(t *testing.T) {
 	}
 	if m.Title != "公共庭院" || m.Width != 900 || m.Height != 1600 || strings.Contains(m.VersionSeed, "private") {
 		t.Fatalf("bad safe metadata %+v", m)
+	}
+}
+
+func TestLegacyTemplateResolverUsesPublicCoverForPaidTemplates(t *testing.T) {
+	db, err := sql.Open("tracking-legacy-test", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	resolve := makeTrackingLegacyResolver(db)
+	route := "pages/templatesquaredetails/templatesquaredetails"
+	withPreview, err := resolve(context.Background(), route, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "https://static.jiadilingguang.com/derived_images/templates/admin/" + testTemplateDerivativeSHA1 + "_detail_preview.jpg"
+	if withPreview.CoverURL != want {
+		t.Fatalf("paid template cover = %q, want approved preview %q", withPreview.CoverURL, want)
+	}
+	withoutPreview, err := resolve(context.Background(), route, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withoutPreview.CoverURL != "" {
+		t.Fatalf("paid template without a public preview returned %q", withoutPreview.CoverURL)
 	}
 }
 

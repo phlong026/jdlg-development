@@ -11,9 +11,7 @@ import (
 type MyVisitFeedItem struct {
 	MyVisitEntry
 	Visitor           Visitor     `json:"visitor"`
-	Cover             *Asset      `json:"cover,omitempty"`
 	Type              string      `json:"type,omitempty"`
-	Status            string      `json:"status,omitempty"`
 	Source            VisitSource `json:"source"`
 	ContentPageViews  int         `json:"content_page_views"`
 	ProgressAvailable bool        `json:"progress_available"`
@@ -30,22 +28,34 @@ func myVisitFeedSourceMatches(source VisitSource, channel string) bool {
 	return visitSourceMatches(source, channel)
 }
 
-func myVisitFeedMaterialRows(shares []Share) []actorShareRow {
+// myVisitMaterialRows also loads templates opened after a visitor followed a share.
+func myVisitMaterialRows(shares []Share, events []myShareScanEvent, f Filter) []actorShareRow {
 	rows := make([]actorShareRow, 0, len(shares))
 	seen := map[struct {
 		owner, route, content string
 		version               int
 	}]bool{}
-	for _, share := range shares {
+	add := func(share Share) {
 		key := struct {
 			owner, route, content string
 			version               int
 		}{share.Owner, share.Route, share.Content, share.Version}
 		if seen[key] {
-			continue
+			return
 		}
 		seen[key] = true
 		rows = append(rows, actorShareRow{share: share})
+	}
+	for _, share := range shares {
+		add(share)
+	}
+	for _, item := range events {
+		ev := item.ev
+		if ev.Route != templateTrackingRoute || ev.Type != "page_view" ||
+			!within(ev.Occurred, f) || f.Visitor != "" && item.visitor != f.Visitor {
+			continue
+		}
+		add(Share{Route: ev.Route, Content: ev.Content, Version: ev.Version, Owner: item.row.Owner})
 	}
 	return rows
 }
@@ -110,7 +120,7 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 			shareIndex[share.ID] = share
 			groups = append(groups, &visitGroup{share: share.ID})
 		}
-		materials, err := s.myShareMaterials(ctx, r, effective, myVisitFeedMaterialRows(shares))
+		materials, err := s.myShareMaterials(ctx, r, effective, myVisitMaterialRows(shares, events, f))
 		if err != nil {
 			return err
 		}

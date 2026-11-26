@@ -156,7 +156,7 @@ func TestMyVisitFeedDeduplicatesMaterialReadsWithinOwner(t *testing.T) {
 		{Route: base.Route, Content: base.Content, Version: base.Version, Owner: "other-company"},
 		{Route: base.Route, Content: "collection-b", Version: base.Version, Owner: base.Owner},
 	}
-	rows := myVisitFeedMaterialRows(shares)
+	rows := myVisitMaterialRows(shares, nil, Filter{})
 	if len(rows) != 3 {
 		t.Fatalf("material rows = %d, want 3 owner/content scoped reads: %+v", len(rows), rows)
 	}
@@ -422,6 +422,168 @@ func TestGalleryObservationUsesPublishedVersionAndForeground(t *testing.T) {
 		err := s.validateEvent(context.Background(), repo, en, &event, available)
 		if (err == nil) != tc.wantValid || (tc.wantValid && event.GalleryTotal != 2) {
 			t.Errorf("gallery observation for %+v: error=%v total=%d", tc, err, event.GalleryTotal)
+		}
+	}
+}
+
+func TestMyCustomerTrackingResolvesTemplateOpenedFromHomepageShare(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	home := "pages/home/home"
+	template := templateTrackingRoute
+	templateID := LegacyID(template, 17)
+	s.Config.Routes[template] = Route{Title: template, Type: "detail", Public: true}
+	coverURL := "https://example.com/public-template.jpg"
+	metadata := LegacyMetadata{Title: "访问时的模板标题", Type: "template", CoverURL: "https://example.com/old-original.jpg", VersionSeed: "version-one"}
+	public := true
+	s.ResolveLegacy = func(route string, id int64) (LegacyMetadata, error) {
+		if !public || route != template || id != 17 {
+			return LegacyMetadata{}, fail(404, "原内容不可访问")
+		}
+		return metadata, nil
+	}
+	author := enter(t, s, scope.Actor)
+	share, err := s.CreateShare(ctx, ShareInput{Route: home, Channel: "app_message", Key: "share-home-template"}, author.Token, scope.Actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := EntryInput{Route: home, Client: "reader-template", Consent: "v1", ShareToken: share["share_token"].(string)}
+	root, err := s.Enter(ctx, reader, 77)
+	if err != nil || root.Share == "" {
+		t.Fatalf("homepage referral: entry=%+v err=%v", root, err)
+	}
+	homeView := ev(s, root, "home-template-view", "page_view", s.Now())
+	if got := accept(t, s, root, homeView); got[0].Status != "accepted" {
+		t.Fatalf("homepage view: %+v", got)
+	}
+	reader.Route, reader.Content, reader.Previous, reader.ShareToken = template, templateID, root.Token, ""
+	next, err := s.Enter(ctx, reader, 77)
+	if err != nil || next.Share != root.Share || next.Session != root.Session {
+		t.Fatalf("template navigation lost homepage referral: entry=%+v err=%v", next, err)
+	}
+	templateView := ev(s, next, "template-view-entry", "page_view", s.Now())
+	templateView.View, templateView.Previous = "pageview-template", homeView.View
+	if got := accept(t, s, next, templateView); got[0].Status != "accepted" {
+		t.Fatalf("template view: %+v", got)
+	}
+
+	metadata.Title, metadata.VersionSeed, metadata.CoverURL = "后来改过的标题", "version-two", coverURL
+	f := Filter{AsOf: s.Now(), Limit: 20}
+	t.Run("visit feed", func(t *testing.T) {
+		out, err := s.MyVisitFeed(ctx, scope, scope.Actor, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := myVisitFeedItems(t, out)
+		if len(items) != 2 || items[0].Title != "首页" {
+			t.Fatalf("actual homepage visit should be preserved: %+v", items)
+		}
+		item := items[1]
+		if item.Title != "访问时的模板标题" || item.Status != "published" || item.Cover == nil || item.Cover.URL != coverURL || item.Source.Channel != "app_message" {
+			t.Fatalf("template visit missing original metadata or referral: %+v", item)
+		}
+	})
+	t.Run("customer details", func(t *testing.T) {
+		detailFilter := f
+		detailFilter.Visitor = "u:77"
+		out, err := s.MyVisitorEntries(ctx, scope, scope.Actor, detailFilter)
+		if err != nil || len(out.Items) != 2 {
+			t.Fatalf("customer details: items=%+v err=%v", out.Items, err)
+		}
+		item := out.Items[1]
+		if item.Title != "访问时的模板标题" || item.Status != "published" || item.Cover == nil || item.Cover.URL != coverURL {
+			t.Fatalf("customer details missing template metadata: %+v", item)
+		}
+	})
+	t.Run("material drill-down", func(t *testing.T) {
+		out, err := s.MyContentStats(ctx, scope, scope.Actor, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := out.Items.([]MyContentStat)
+		if len(items) != 1 || items[0].ContentID != templateID || items[0].Version != next.Version ||
+			items[0].Title != "访问时的模板标题" || items[0].Cover == nil || items[0].Cover.URL != coverURL {
+			t.Fatalf("material metadata or drill-down identity missing: %+v", items)
+		}
+		item := items[0]
+		drill := Filter{AsOf: out.AsOf, Limit: 20, Route: item.Route, Content: item.ContentID, ContentVersion: item.Version}
+		customers, err := s.MyVisitors(ctx, scope, scope.Actor, drill)
+		if err != nil {
+			t.Fatal(err)
+		}
+		visitors := myVisitorItems(t, customers)
+		if len(visitors) != 1 || visitors[0].Key != "u:77" || visitors[0].Views != 1 {
+			t.Fatalf("material drill-down did not find the template visitor: %+v", visitors)
+		}
+	})
+	t.Run("template cover is public at query time", func(t *testing.T) {
+		s.ResolveLegacyBatchContext = func(_ context.Context, route string, ids []string) (map[string]LegacyMetadata, error) {
+			if route != template || len(ids) != 1 || ids[0] != templateID {
+				t.Fatalf("unexpected metadata lookup: route=%q ids=%v", route, ids)
+			}
+			if !public {
+				return map[string]LegacyMetadata{}, nil
+			}
+			return map[string]LegacyMetadata{templateID: metadata}, nil
+		}
+		for _, publicCover := range []string{coverURL, ""} {
+			metadata.CoverURL = publicCover
+			out, err := s.MyVisitFeed(ctx, scope, scope.Actor, f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := myVisitFeedItems(t, out)[1]
+			if item.Title != "访问时的模板标题" || item.Version != next.Version {
+				t.Fatalf("template visit lost its fixed title or version: %+v", item)
+			}
+			if publicCover == "" && item.Cover != nil || publicCover != "" && (item.Cover == nil || item.Cover.URL != publicCover) {
+				t.Fatalf("cover = %+v, want current public cover %q", item.Cover, publicCover)
+			}
+			contents, err := s.VisitorContents(ctx, scope, "u:77", f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			global := contents.Items.([]VisitorContent)
+			if len(global) != 1 || global[0].Title != item.Title || global[0].Version != item.Version ||
+				publicCover == "" && global[0].Cover != nil || publicCover != "" && (global[0].Cover == nil || global[0].Cover.URL != publicCover) {
+				t.Fatalf("visitor contents = %+v, want fixed template with current public cover %q", global, publicCover)
+			}
+		}
+	})
+	t.Run("unpublished template", func(t *testing.T) {
+		public = false
+		out, err := s.MyVisitFeed(ctx, scope, scope.Actor, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := myVisitFeedItems(t, out)
+		if len(items) != 2 || items[1].Status != "unavailable" || items[1].Title != "素材暂不可访问" || items[1].Cover != nil {
+			t.Fatalf("unpublished template must retain the visit without exposing its old metadata: %+v", items)
+		}
+	})
+}
+
+func TestMyVisitorEntriesShowsRevokedReadingStatusWithoutCover(t *testing.T) {
+	s, rows, scope, now := myVisitorsFixture(t)
+	row := rows["share/token-share-1"]
+	var share Share
+	if err := json.Unmarshal(row.Payload, &share); err != nil {
+		t.Fatal(err)
+	}
+	share.Route, share.Content, share.Version = publishedReaderRoute, "c-1", 1
+	row.Payload = marshal(share)
+	rows["share/token-share-1"] = row
+	if err := rows.Put(record("content_revoked", share.Content, share.Owner, now, map[string]bool{"revoked": true})); err != nil {
+		t.Fatal(err)
+	}
+
+	detail, err := s.MyVisitorEntries(context.Background(), scope, scope.Actor, Filter{AsOf: now, Visitor: "u:77", Limit: 20})
+	if err != nil || len(detail.Items) != 2 {
+		t.Fatalf("customer details: items=%+v err=%v", detail.Items, err)
+	}
+	for _, item := range detail.Items {
+		if item.Status != "revoked" || item.Title != "素材已撤回" || item.Cover != nil {
+			t.Fatalf("revoked reading exposes preview data or misses its status: %+v", item)
 		}
 	}
 }

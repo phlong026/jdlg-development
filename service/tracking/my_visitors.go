@@ -38,6 +38,8 @@ type MyVisitEntry struct {
 	Content           string    `json:"content_id,omitempty"`
 	Version           int       `json:"content_version,omitempty"`
 	Title             string    `json:"title,omitempty"`
+	Status            string    `json:"status,omitempty"`
+	Cover             *Asset    `json:"cover,omitempty"`
 	ShareID           string    `json:"share_id,omitempty"`
 	Visible           int64     `json:"visible_ms"`
 	VideoWatch        int64     `json:"video_watch_ms"`
@@ -858,10 +860,11 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 			return ruleErr
 		}
 		ruleFilter := Filter{Start: f.AsOf.AddDate(0, 0, -rule.WindowDays), End: f.AsOf.Add(time.Nanosecond), AsOf: f.AsOf, Owner: f.Owner, ShareCursor: f.ShareCursor}
-		dispAgg, shares, err := s.myVisitorAggregates(ctx, r, scope, actor, f)
+		events, shares, window, err := s.myShareEventScan(ctx, r, scope, actor, f)
 		if err != nil {
 			return err
 		}
+		dispAgg := foldMyVisitorAggregates(events, shares, window, f)
 		projectActivities, projectTruncated, err := s.myProjectCustomerActivities(ctx, r, scope, actor, f)
 		if err != nil {
 			return err
@@ -897,11 +900,7 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 			}
 			return entries[i].Occurred.After(entries[j].Occurred)
 		})
-		rows := make([]actorShareRow, 0, len(shares))
-		for _, share := range shares {
-			rows = append(rows, actorShareRow{share: share})
-		}
-		materials, err := s.myShareMaterials(ctx, r, effective, rows)
+		materials, err := s.myShareMaterials(ctx, r, effective, myVisitMaterialRows(shares, events, f))
 		if err != nil {
 			return err
 		}
@@ -910,8 +909,11 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 			entry := &entries[i]
 			key, ok := myEventContentKey(Event{Route: entry.Route, Content: entry.Content, Version: entry.Version, Share: entry.ShareID}, shareIndex)
 			if ok {
-				if material, exists := materials[key]; exists && strings.TrimSpace(material.Title) != "" {
-					entry.Title = material.Title
+				if material, exists := materials[key]; exists {
+					entry.Title, entry.Status = material.Title, material.Status
+					if entry.Route == templateTrackingRoute {
+						entry.Cover = material.Cover
+					}
 				}
 			}
 			if strings.TrimSpace(entry.Title) == "" || entry.Title == entry.Route || strings.HasPrefix(entry.Title, "pages/") {
@@ -1033,11 +1035,7 @@ func (s *Service) MyContentStats(ctx context.Context, scope Scope, actor int64, 
 		if len(acc) == 0 {
 			return nil
 		}
-		rows := make([]actorShareRow, 0, len(shares))
-		for _, share := range shares {
-			rows = append(rows, actorShareRow{share: share})
-		}
-		materials, err := s.myShareMaterials(ctx, r, ownerScope(scope, f.Owner), rows)
+		materials, err := s.myShareMaterials(ctx, r, ownerScope(scope, f.Owner), myVisitMaterialRows(shares, events, f))
 		if err != nil {
 			return err
 		}
@@ -1048,7 +1046,7 @@ func (s *Service) MyContentStats(ctx context.Context, scope Scope, actor int64, 
 			if idx := strings.Index(key, "\x00"); idx >= 0 {
 				item.Route = key[:idx]
 				ck := key[idx+1:]
-				if cidx := strings.Index(ck, ":"); cidx >= 0 {
+				if cidx := strings.LastIndex(ck, ":"); cidx >= 0 {
 					item.ContentID = ck[:cidx]
 					if v, perr := strconv.Atoi(ck[cidx+1:]); perr == nil {
 						item.Version = v
@@ -1080,6 +1078,9 @@ func (s *Service) MyContentStats(ctx context.Context, scope Scope, actor int64, 
 			}
 			if items[i].Visitors != items[j].Visitors {
 				return items[i].Visitors > items[j].Visitors
+			}
+			if items[i].Route == items[j].Route && items[i].ContentID == items[j].ContentID {
+				return items[i].Version < items[j].Version
 			}
 			return items[i].Route+items[i].ContentID < items[j].Route+items[j].ContentID
 		})

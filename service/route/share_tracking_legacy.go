@@ -118,7 +118,16 @@ func makeTrackingLegacyBatchResolver(db *sql.DB) func(context.Context, string, [
 				v.IsFree = free == 1
 				v.Description, _ = model.SplitTemplateDescriptionPrompt(v.Description)
 				if isPublicSquareTemplate(v) {
-					out[contentByID[v.ID]] = tracking.LegacyMetadata{Title: v.Name, Type: "template", CoverURL: normalizeCosImageURL(v.Thumbnail), Width: v.ImageWidth, Height: v.ImageHeight, VersionSeed: legacySeed([]any{v.Name, v.Description, v.Thumbnail, v.PreviewURL, v.Images, v.Price, v.IsFree, v.Category, v.MainTab, v.SubTab, v.ThirdTab})}
+					cover, preview, _ := publicTemplateMediaFields(v)
+					if cover == "" {
+						cover = preview
+					}
+					versionCover := normalizeCosImageURL(v.Thumbnail)
+					out[contentByID[v.ID]] = tracking.LegacyMetadata{
+						Title: v.Name, Type: "template", CoverURL: cover, VersionCoverURL: &versionCover,
+						Width: v.ImageWidth, Height: v.ImageHeight,
+						VersionSeed: legacySeed([]any{v.Name, v.Description, v.Thumbnail, v.PreviewURL, v.Images, v.Price, v.IsFree, v.Category, v.MainTab, v.SubTab, v.ThirdTab}),
+					}
 				}
 			}
 			return out, rows.Err()

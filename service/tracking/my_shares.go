@@ -311,12 +311,15 @@ func (s *Service) myShareMaterials(ctx context.Context, r Repository, scope Scop
 	out := map[string]VisitorContent{}
 	contentIDs, versionIDs := []string{}, []string{}
 	legacyByRoute := map[string][]string{}
+	seenVersions, seenLegacy := map[string]bool{}, map[string]bool{}
 	for _, row := range shares {
 		share := row.share
 		if share.Content == "" || share.Version <= 0 {
 			continue
 		}
-		key := share.Route + "\x00" + contentKey(share.Content, share.Version)
+		versionKey := contentKey(share.Content, share.Version)
+		materialKey := share.Route + "\x00" + share.Content
+		key := share.Route + "\x00" + versionKey
 		if share.Route == projectCollectionReaderRoute {
 			material, err := s.projectCollectionShareMaterial(r, share)
 			if err != nil {
@@ -326,15 +329,21 @@ func (s *Service) myShareMaterials(ctx context.Context, r Repository, scope Scop
 			continue
 		}
 		out[key] = VisitorContent{ID: share.Content, Version: share.Version, Route: share.Route, Title: "素材暂不可访问", Status: "unavailable"}
+		if !seenVersions[versionKey] {
+			versionIDs = append(versionIDs, versionKey)
+			seenVersions[versionKey] = true
+		}
 		if LegacyRoute(share.Route) {
-			legacyByRoute[share.Route] = appendUnique(legacyByRoute[share.Route], share.Content)
-			versionIDs = appendUnique(versionIDs, contentKey(share.Content, share.Version))
+			if !seenLegacy[materialKey] {
+				legacyByRoute[share.Route] = append(legacyByRoute[share.Route], share.Content)
+				seenLegacy[materialKey] = true
+			}
 			continue
 		}
 		contentIDs = appendUnique(contentIDs, share.Content)
-		versionIDs = appendUnique(versionIDs, contentKey(share.Content, share.Version))
 	}
 	legacyAvailable := map[string]bool{}
+	templateCovers := map[string]*Asset{}
 	for route, contents := range legacyByRoute {
 		if route != CostSnapshotRoute && s.ResolveLegacyBatchContext != nil {
 			resolved, err := s.ResolveLegacyBatchContext(sourceReadContext(ctx, r), route, contents)
@@ -343,12 +352,17 @@ func (s *Service) myShareMaterials(ctx context.Context, r Repository, scope Scop
 			}
 			for _, content := range contents {
 				metadata, ok := resolved[content]
-				legacyAvailable[route+"\x00"+content] = ok && strings.TrimSpace(metadata.Title) != "" && metadata.VersionSeed != ""
+				available := ok && strings.TrimSpace(metadata.Title) != "" && metadata.VersionSeed != ""
+				legacyAvailable[route+"\x00"+content] = available
+				if available && route == templateTrackingRoute {
+					templateCovers[content] = legacyCover(content, metadata)
+				}
 			}
 			continue
 		}
 		for _, content := range contents {
-			if _, err := s.resolveLegacy(sourceReadContext(ctx, r), route, content); err != nil {
+			metadata, err := s.resolveLegacy(sourceReadContext(ctx, r), route, content)
+			if err != nil {
 				var unavailable *Error
 				if errors.As(err, &unavailable) && (unavailable.Status == 404 || unavailable.Status == 410) {
 					continue
@@ -356,6 +370,9 @@ func (s *Service) myShareMaterials(ctx context.Context, r Repository, scope Scop
 				return nil, err
 			}
 			legacyAvailable[route+"\x00"+content] = true
+			if route == templateTrackingRoute {
+				templateCovers[content] = metadata.Cover
+			}
 		}
 	}
 	masters := []Record{}
@@ -440,7 +457,10 @@ func (s *Service) myShareMaterials(ctx context.Context, r Repository, scope Scop
 				continue
 			}
 			material := VisitorContent{ID: share.Content, Version: share.Version, Route: share.Route, Title: version.Title, Type: version.Type, Status: version.Status, Accessible: true}
-			if version.Cover != nil && version.Cover.Kind == "image" && safeURL(version.Cover.URL) {
+			if share.Route == templateTrackingRoute {
+				// An older template snapshot can still carry a URL that is no longer public.
+				material.Cover = templateCovers[share.Content]
+			} else if version.Cover != nil && version.Cover.Kind == "image" && safeURL(version.Cover.URL) {
 				cover := *version.Cover
 				material.Cover = &cover
 			}

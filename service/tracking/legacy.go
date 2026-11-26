@@ -17,9 +17,13 @@ import (
 type LegacyMetadata struct {
 	Title, Type, CoverURL, VersionSeed string
 	Width, Height                      int
+
+	// VersionCoverURL preserves the hash of an existing share when its cover is sanitized.
+	VersionCoverURL *string `json:"-"`
 }
 
 const CostSnapshotRoute = "pages/aicostshare/aicostshare"
+const templateTrackingRoute = "pages/templatesquaredetails/templatesquaredetails"
 
 // Public snapshots use unguessable, immutable report IDs, never private task IDs.
 func CostSnapshotID(reportID string) string { return "costsnapshot:" + reportID }
@@ -41,7 +45,7 @@ func LegacyRoute(route string) bool {
 	switch route {
 	case CostSnapshotRoute:
 		return true
-	case "pages/aitooldetail/aitooldetail", "pages/aitoolworkbench/aitoolworkbench", "pages/inspirationdetail/inspirationdetail", "pages/utilitytooldetail/utilitytooldetail", "pages/templatesquaredetails/templatesquaredetails", "pages/designerhome/designerhome":
+	case "pages/aitooldetail/aitooldetail", "pages/aitoolworkbench/aitoolworkbench", "pages/inspirationdetail/inspirationdetail", "pages/utilitytooldetail/utilitytooldetail", templateTrackingRoute, "pages/designerhome/designerhome":
 		return true
 	}
 	return false
@@ -92,13 +96,21 @@ func (s *Service) resolveLegacy(ctx context.Context, route, content string) (Con
 	}
 	version := SourceSnapshotVersion(m)
 	c = Content{ID: content, Version: version, Title: m.Title, Type: m.Type, Status: "published", Media: []Asset{}, BodyFormat: "text", Rights: "source", ReadOnly: true, Route: route, VersionMode: "source_snapshot", SourceNote: "原业务内容快照，仅保留访问时标题和封面；原页面不支持历史正文回放。"}
-	if safeURL(m.CoverURL) {
-		c.Cover = &Asset{ID: content + ":cover", Kind: "image", URL: m.CoverURL, Width: m.Width, Height: m.Height}
-	}
+	c.Cover = legacyCover(content, m)
 	return c, nil
 }
 
+func legacyCover(content string, m LegacyMetadata) *Asset {
+	if !safeURL(m.CoverURL) {
+		return nil
+	}
+	return &Asset{ID: content + ":cover", Kind: "image", URL: m.CoverURL, Width: m.Width, Height: m.Height}
+}
+
 func SourceSnapshotVersion(m LegacyMetadata) int {
+	if m.VersionCoverURL != nil {
+		m.CoverURL = *m.VersionCoverURL
+	}
 	sum := sha256.Sum256(marshal(m))
 	version := int(binary.BigEndian.Uint64(sum[:8]) & ((1 << 53) - 1))
 	if version == 0 {
