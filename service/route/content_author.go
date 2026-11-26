@@ -123,6 +123,7 @@ func readFollowableContentAuthors(ctx context.Context, query model.SQLProfileQue
 }
 
 func registerPublicContentReadHandler(group *gin.RouterGroup, svc *tracking.Service, profiles projectNoteProfileResolver) {
+	group.GET("/contents/:id/versions/:version/share-cover", func(c *gin.Context) { servePublicContentShareCover(c, svc) })
 	group.GET("/contents/:id/versions/:version", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		version, err := strconv.Atoi(c.Param("version"))

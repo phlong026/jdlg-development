@@ -266,6 +266,9 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 		}
 		out, err := svc.Publish(c.Request.Context(), scope(c), c.Param("id"), in.Revision, in.Preview, in.Key)
 		miniprogramArticleLayoutResponse(c, out, err)
+		if err == nil {
+			prewarmContentShareCovers(svc, out)
+		}
 	})
 	writes.POST("/contents/:id/revoke", func(c *gin.Context) {
 		var in struct {

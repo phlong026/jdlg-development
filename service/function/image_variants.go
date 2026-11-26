@@ -293,6 +293,27 @@ func BuildWorkbenchCover(data []byte) ([]byte, error) {
 	return encodeJPEGRegion(img, crop, target, target, 74)
 }
 
+// BuildContentShareCover crops the published image to the native share ratio.
+func BuildContentShareCover(data []byte, timeline bool) ([]byte, error) {
+	img, width, height, err := decodeVariantSource(data)
+	if err != nil {
+		return nil, err
+	}
+	targetWidth, targetHeight := 600, 480
+	if timeline {
+		targetHeight = targetWidth
+	}
+	cropWidth, cropHeight := width, height
+	if width*targetHeight > height*targetWidth {
+		cropWidth = max(1, height*targetWidth/targetHeight)
+	} else {
+		cropHeight = max(1, width*targetHeight/targetWidth)
+	}
+	start := img.Bounds().Min.Add(image.Pt((width-cropWidth)/2, (height-cropHeight)/2))
+	crop := image.Rectangle{Min: start, Max: start.Add(image.Pt(cropWidth, cropHeight))}
+	return encodeJPEGRegion(img, crop, targetWidth, targetHeight, 82)
+}
+
 func encodeJPEGRegion(src image.Image, crop image.Rectangle, targetWidth, targetHeight, quality int) ([]byte, error) {
 	quality = normalizeVariantQuality(quality)
 	dst := image.NewRGBA(image.Rect(0, 0, targetWidth, targetHeight))

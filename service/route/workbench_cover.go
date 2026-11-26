@@ -16,11 +16,11 @@ import (
 	"service/tracking"
 )
 
-const maxWorkbenchCoverBytes = 1 << 20
+const maxContentCoverBytes = 1 << 20
 
 // A cold miss decodes a full source bitmap. Bound concurrent decodes across all
 // owners independently of network concurrency for already rendered covers.
-var workbenchCoverRenderSlots = [...]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)}
+var contentCoverRenderSlots = [...]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)}
 
 func serveWorkbenchCover(c *gin.Context, svc *tracking.Service, scope tracking.Scope) {
 	id := c.Param("id")
@@ -55,38 +55,48 @@ func serveWorkbenchCover(c *gin.Context, svc *tracking.Service, scope tracking.S
 }
 
 func loadWorkbenchCover(ctx context.Context, svc *tracking.Service, asset tracking.Asset) ([]byte, error) {
-	// Source media IDs are immutable. Version the rendition key so a future
-	// crop/encoder change never serves a previous rendition from COS.
+	// Keep the existing list rendition key stable across upgrades.
+	return loadCachedContentCover(ctx, svc, "workbench-square-480-jpeg74-v1\x00"+svc.Config.Tenant+"\x00"+asset.ID, func() ([]byte, error) {
+		source, err := readContentCoverSource(ctx, svc, asset)
+		if err != nil {
+			return nil, err
+		}
+		return function.BuildWorkbenchCover(source)
+	})
+}
+
+func readContentCoverSource(ctx context.Context, svc *tracking.Service, asset tracking.Asset) ([]byte, error) {
+	source, found, err := readContentMedia(ctx, svc, asset.ID, contentMediaLimit(asset))
+	if err == nil && !found {
+		return nil, contentstorage.ErrNotFound
+	}
+	return source, err
+}
+
+func loadCachedContentCover(ctx context.Context, svc *tracking.Service, cacheSeed string, render func() ([]byte, error)) ([]byte, error) {
 	if svc.CoverObjects == nil && (os.Getenv("CONTENT_MEDIA_STORAGE") == "cos" || os.Getenv("CONTENT_DOCUMENT_PREVIEW_STAGE_LOCAL") == "true") {
 		return nil, contentstorage.ErrUnavailable
 	}
-	sum := sha256.Sum256([]byte("workbench-square-480-jpeg74-v1\x00" + svc.Config.Tenant + "\x00" + asset.ID))
+	sum := sha256.Sum256([]byte(cacheSeed))
 	key := hex.EncodeToString(sum[:16])
-	data, err := readWorkbenchCover(ctx, svc, key)
+	data, err := readCachedContentCover(ctx, svc, key)
 	if !errors.Is(err, contentstorage.ErrNotFound) {
 		return data, err
 	}
 	// Requests for the same image share a slot and recheck the cache after
 	// waiting. Parallel publishers on other hosts are covered by COS conditional writes.
-	slot := workbenchCoverRenderSlots[int(sum[0])%len(workbenchCoverRenderSlots)]
+	slot := contentCoverRenderSlots[int(sum[0])%len(contentCoverRenderSlots)]
 	select {
 	case slot <- struct{}{}:
 		defer func() { <-slot }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	data, err = readWorkbenchCover(ctx, svc, key)
+	data, err = readCachedContentCover(ctx, svc, key)
 	if !errors.Is(err, contentstorage.ErrNotFound) {
 		return data, err
 	}
-	src, found, err := readContentMedia(ctx, svc, asset.ID, contentMediaLimit(asset))
-	if err != nil {
-		return nil, err
-	}
-	if !found {
-		return nil, contentstorage.ErrNotFound
-	}
-	data, err = function.BuildWorkbenchCover(src)
+	data, err = render()
 	if err != nil {
 		return nil, err
 	}
@@ -98,15 +108,15 @@ func loadWorkbenchCover(ctx context.Context, svc *tracking.Service, asset tracki
 	return data, err
 }
 
-func readWorkbenchCover(ctx context.Context, svc *tracking.Service, key string) ([]byte, error) {
+func readCachedContentCover(ctx context.Context, svc *tracking.Service, key string) ([]byte, error) {
 	if svc.CoverObjects != nil {
-		data, mime, err := svc.CoverObjects.Get(ctx, svc.Config.Tenant, key, maxWorkbenchCoverBytes)
+		data, mime, err := svc.CoverObjects.Get(ctx, svc.Config.Tenant, key, maxContentCoverBytes)
 		if err == nil && mime != "image/jpeg" {
 			return nil, contentstorage.ErrIntegrity
 		}
 		return data, err
 	}
-	data, found, err := readContentMedia(ctx, svc, key, maxWorkbenchCoverBytes)
+	data, found, err := readContentMedia(ctx, svc, key, maxContentCoverBytes)
 	if err == nil && !found {
 		return nil, contentstorage.ErrNotFound
 	}

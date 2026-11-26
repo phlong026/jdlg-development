@@ -716,6 +716,7 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 		v, e := svc.Publish(c.Request.Context(), sc(c), c.Param("id"), in.Revision, in.Preview, in.Key)
 		if e == nil {
 			addPublishShareMethods(c.Request.Context(), svc, wechatAPI, sc(c), v)
+			prewarmContentShareCovers(svc, v)
 		}
 		trackingResponse(c, v, e)
 	})
