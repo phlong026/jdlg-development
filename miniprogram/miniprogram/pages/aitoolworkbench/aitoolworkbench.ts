@@ -5,12 +5,13 @@ import { blockUnsafeText } from '../../utils/promptReview'
 import { AIToolItem, AIToolPresetReference, getCategoryLabel } from '../../utils/aiTools'
 import { fetchAIToolDetail } from '../../utils/aiToolApi'
 import { shouldUseMinimalAIToolPresentation } from '../../utils/aiToolPresentation'
+import { ImageDimensions, readImageDimensions } from '../../utils/aiImageDimensions'
 
 const API_BASE_URL = 'https://api.jiadilingguang.com'
 const DEFAULT_SERVICE_TYPE = 'normal'
 const DEFAULT_SERVICE = 'normal_style_change'
 const DEFAULT_QUALITY = 'uhd'
-const DEFAULT_CANVAS = '1:1'
+const SOURCE_CANVAS = 'source'
 const DEFAULT_GENERATE_COUNT = 1
 const DEFAULT_DRAW_SINGLE_COST = 0
 const DEFAULT_DRAW_MULTI_COST = 0
@@ -128,6 +129,7 @@ Page({
     promptText: '',
     optimizingPrompt: false,
     uploadedOriginalImageUrl: '',
+    originalImageDimensions: null as ImageDimensions | null,
     uploadingOriginal: false,
     generating: false,
     qualityOptions: [
@@ -136,11 +138,12 @@ Page({
     ],
     selectedQuality: DEFAULT_QUALITY,
     canvasOptions: [
-      { size: '16:9', value: '16:9', desc: '横版' },
-      { size: '1:1', value: '1:1', desc: '默认' },
-      { size: '9:16', value: '9:16', desc: '竖版' },
+      { size: '跟随原图', value: SOURCE_CANVAS, icon: 'source' },
+      { size: '16:9', value: '16:9', icon: 'landscape' },
+      { size: '1:1', value: '1:1', icon: 'square' },
+      { size: '9:16', value: '9:16', icon: 'portrait' },
     ],
-    selectedCanvas: DEFAULT_CANVAS,
+    selectedCanvas: SOURCE_CANVAS,
     generateCountOptions: [1, 2, 3],
     selectedGenerateCount: DEFAULT_GENERATE_COUNT,
     drawSingleCost: DEFAULT_DRAW_SINGLE_COST,
@@ -419,11 +422,15 @@ Page({
   },
 
   onUploadOriginal() {
+    if (this.data.uploadingOriginal) {
+      return
+    }
     const token = this.ensureToken()
     if (!token) {
       return
     }
 
+    this.setData({ uploadingOriginal: true })
     wx.chooseMedia({
       count: 1,
       mediaType: ['image'],
@@ -432,15 +439,18 @@ Page({
         const tempFiles = (res.tempFiles || []) as Array<{ tempFilePath: string }>
         const tempFilePath = String(tempFiles[0]?.tempFilePath || '')
         if (!tempFilePath) {
+          this.setData({ uploadingOriginal: false })
           return
         }
 
-        this.setData({ uploadingOriginal: true })
         wx.showLoading({ title: '上传原图中...', mask: true })
 
         try {
-          const uploadedUrl = await this.uploadImageFile(tempFilePath, token)
-          this.setData({ uploadedOriginalImageUrl: uploadedUrl })
+          const [uploadedUrl, originalImageDimensions] = await Promise.all([
+            this.uploadImageFile(tempFilePath, token),
+            readImageDimensions(tempFilePath),
+          ])
+          this.setData({ uploadedOriginalImageUrl: uploadedUrl, originalImageDimensions })
           wx.showToast({ title: '上传成功', icon: 'success' })
         } catch (error: any) {
           wx.showToast({ title: error?.message || '上传失败', icon: 'none' })
@@ -450,6 +460,7 @@ Page({
         }
       },
       fail: (err) => {
+        this.setData({ uploadingOriginal: false })
         const message = String(err?.errMsg || '')
         if (message.indexOf('cancel') >= 0) {
           return
@@ -460,7 +471,10 @@ Page({
   },
 
   onDeleteOriginal() {
-    this.setData({ uploadedOriginalImageUrl: '' })
+    if (this.data.uploadingOriginal) {
+      return
+    }
+    this.setData({ uploadedOriginalImageUrl: '', originalImageDimensions: null })
   },
 
   onPreviewOriginal() {
@@ -589,7 +603,7 @@ Page({
 
   async onStartCreate() {
     const tool = this.data.tool
-    if (!tool || this.data.generating) {
+    if (!tool || this.data.generating || this.data.uploadingOriginal) {
       return
     }
 
@@ -604,6 +618,12 @@ Page({
         title: '请先上传待处理图片',
         icon: 'none',
       })
+      return
+    }
+    const canvas = this.data.selectedCanvas
+    const originalImageDimensions = canvas === SOURCE_CANVAS ? this.data.originalImageDimensions : null
+    if (canvas === SOURCE_CANVAS && !originalImageDimensions) {
+      wx.showToast({ title: '无法读取原图尺寸，请手动选择比例', icon: 'none' })
       return
     }
 
@@ -633,6 +653,14 @@ Page({
 
     try {
       const stones = await this.requestStoneBalance(token)
+      if (this.data.generating) {
+        return
+      }
+      if (this.data.uploadingOriginal || normalizeUploadedImageUrl(this.data.uploadedOriginalImageUrl) !== originalImageUrl
+        || this.data.selectedCanvas !== canvas) {
+        wx.showToast({ title: '图片或比例已变更，请重新开始创作', icon: 'none' })
+        return
+      }
       this.setData({
         stoneBalance: stones,
         balanceLoaded: true,
@@ -663,7 +691,7 @@ Page({
       service_type: DEFAULT_SERVICE_TYPE,
       service: DEFAULT_SERVICE,
       quality: this.data.selectedQuality,
-      canvas: this.data.selectedCanvas,
+      canvas,
       generate_count: generateCount,
       tool_id: normalizeToolId(tool.id),
       user_prompt: promptText,
@@ -675,6 +703,10 @@ Page({
       images: imageUrls,
     }
 
+    if (originalImageDimensions) {
+      payload.source_width = originalImageDimensions.width
+      payload.source_height = originalImageDimensions.height
+    }
     if (selectedStyle?.name) {
       payload.style = selectedStyle.name
     }
@@ -745,7 +777,7 @@ Page({
             reference_image_url: selectedStyleImageUrl || '',
             original_image_url: originalImageUrl,
             quality: this.data.selectedQuality,
-            canvas: this.data.selectedCanvas,
+            canvas,
             tool_id: tool.id,
             tool_name: tool.name,
           })

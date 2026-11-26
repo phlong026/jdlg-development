@@ -5,10 +5,12 @@ const parameter_1 = require("../../utils/parameter");
 const deviceFingerprint_1 = require("../../utils/deviceFingerprint");
 const aiError_1 = require("../../utils/aiError");
 const promptReview_1 = require("../../utils/promptReview");
+const aiImageDimensions_1 = require("../../utils/aiImageDimensions");
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const DEFAULT_ALLROUND_COST = 20;
 const DEFAULT_PARENT_COST = 20;
 const MAX_REFERENCE_IMAGE_COUNT = 6;
+const SOURCE_CANVAS = 'source';
 function normalizeImages(values = [], maxCount = MAX_REFERENCE_IMAGE_COUNT) {
     return values
         .map((item) => (typeof item === 'string' ? item.trim() : ''))
@@ -96,6 +98,7 @@ Page({
         parentReferenceImages: [],
         selectedQuality: 'uhd',
         selectedCanvas: '1:1',
+        selectedStyleCanvas: SOURCE_CANVAS,
         selectedGenerateCount: 1,
         qualityOptions: [
             { label: '高清', value: 'hd' },
@@ -239,7 +242,13 @@ Page({
         this.setData({ selectedQuality: String(e.currentTarget.dataset.value || 'uhd') });
     },
     onSelectCanvas(e) {
-        this.setData({ selectedCanvas: String(e.currentTarget.dataset.value || '1:1') });
+        const value = String(e.currentTarget.dataset.value || '1:1');
+        if (this.data.activeTab === 'style') {
+            this.setData({ selectedStyleCanvas: value });
+        }
+        else if (value !== SOURCE_CANVAS) {
+            this.setData({ selectedCanvas: value });
+        }
     },
     onSelectGenerateCount(e) {
         const value = Number(e.currentTarget.dataset.count);
@@ -497,7 +506,7 @@ Page({
         }
         return (this.data.parentTheme || this.data.parentRequirements) ? '' : '请填写创作主题或设计要求';
     },
-    buildAllroundRequest(originalImageUrl, referenceImages) {
+    buildAllroundRequest(originalImageUrl, referenceImages, sourceDimensions = null) {
         const generateCount = this.getCurrentGenerateCount();
         const basePayload = {
             quality: this.data.selectedQuality,
@@ -506,8 +515,14 @@ Page({
             user_prompt: String(this.data.promptText || '').trim(),
         };
         if (this.data.activeTab === 'style') {
+            const canvas = this.data.selectedStyleCanvas;
             return {
                 ...basePayload,
+                canvas,
+                ...(canvas === SOURCE_CANVAS && sourceDimensions ? {
+                    source_width: sourceDimensions.width,
+                    source_height: sourceDimensions.height,
+                } : {}),
                 design_type: 'style_transform',
                 original_image: originalImageUrl,
                 target_style: this.data.targetStyle,
@@ -583,8 +598,20 @@ Page({
         if (!token) {
             return;
         }
+        const activeTab = this.data.activeTab;
+        const styleOriginalImage = this.data.styleOriginalImage;
+        const styleCanvas = this.data.selectedStyleCanvas;
+        const selectionChanged = () => this.data.activeTab !== activeTab || (activeTab === 'style'
+            && (this.data.styleOriginalImage !== styleOriginalImage || this.data.selectedStyleCanvas !== styleCanvas));
         try {
             const stones = await this.requestStoneBalance(token);
+            if (this.data.generating) {
+                return;
+            }
+            if (selectionChanged()) {
+                wx.showToast({ title: '设计设置已变更，请重新开始', icon: 'none' });
+                return;
+            }
             if (stones < this.data.currentCost) {
                 wx.showModal({
                     title: '余额不足',
@@ -606,15 +633,23 @@ Page({
         this.setData({ generating: true });
         wx.showLoading({ title: '正在提交...', mask: true });
         try {
-            const activeTab = this.data.activeTab;
             let apiPath = '/api/v1/miniprogram/ai/allround-design';
             let scene = 'allround_design';
             let requestData;
             let referenceImages = [];
             let originalImageUrl = '';
             if (activeTab === 'style') {
-                originalImageUrl = await this.uploadImageToOSS(this.data.styleOriginalImage, token);
-                requestData = this.buildAllroundRequest(originalImageUrl, []);
+                const sourceDimensions = styleCanvas === SOURCE_CANVAS ? await (0, aiImageDimensions_1.readImageDimensions)(styleOriginalImage) : null;
+                if (styleCanvas === SOURCE_CANVAS && !sourceDimensions) {
+                    wx.showToast({ title: '无法读取原图尺寸，请手动选择比例', icon: 'none' });
+                    return;
+                }
+                originalImageUrl = await this.uploadImageToOSS(styleOriginalImage, token);
+                if (selectionChanged()) {
+                    wx.showToast({ title: '设计设置已变更，请重新开始', icon: 'none' });
+                    return;
+                }
+                requestData = this.buildAllroundRequest(originalImageUrl, [], sourceDimensions);
             }
             else if (activeTab === 'poster') {
                 referenceImages = await this.uploadImageList(this.data.posterReferenceImages, token);
@@ -688,7 +723,7 @@ Page({
                         original_image_urls: originalImageUrl ? [originalImageUrl] : [],
                         ordered_image_urls: referenceImages.length > 0 ? referenceImages : (originalImageUrl ? [originalImageUrl] : []),
                         quality: this.data.selectedQuality,
-                        canvas: this.data.selectedCanvas,
+                        canvas: requestData.canvas,
                     });
                 },
                 fail: () => wx.showToast({ title: '页面跳转失败', icon: 'none' }),

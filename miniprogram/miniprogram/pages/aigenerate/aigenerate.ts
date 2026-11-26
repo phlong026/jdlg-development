@@ -4,6 +4,7 @@ import { getCachedDeviceFingerprint } from '../../utils/deviceFingerprint';
 import { resolveAssetPath } from '../../utils/asset';
 import { sanitizeAIGenerationErrorMessage } from '../../utils/aiError';
 import { blockUnsafeText } from '../../utils/promptReview';
+import { readImageDimensions, type ImageDimensions } from '../../utils/aiImageDimensions';
 
 // API基础地址
 const API_BASE_URL = 'https://api.jiadilingguang.com';
@@ -18,6 +19,8 @@ const MAX_REFERENCE_IMAGE_COUNT = 6;
 const FIXED_ORIGINAL_IMAGE_COUNT = 2;
 const MAX_MAKE_SAME_REFERENCE_IMAGE_COUNT = 4;
 const GENERATE_DRAFT_STORAGE_KEY = 'jdlg_ai_generate_local_draft_v1';
+const FOLLOW_SOURCE_CANVAS = 'source';
+const DEFAULT_TEXT_CANVAS = '16:9';
 
 type ImageSlotsPrefill = {
   originalImages: string[];
@@ -41,6 +44,7 @@ type GenerateDraftData = {
   originalImages: string[];
   referenceImages: string[];
   uploadedImages: string[];
+  referenceOnlyImages: string[];
   templateId: number;
 };
 
@@ -129,14 +133,18 @@ function normalizeOriginalImageUrls(values: any[]): string[] {
 }
 
 function buildOriginalImageSlots(values: any[]): string[] {
-  const normalized = normalizeOriginalImageUrls(values);
   const slots = new Array<string>(FIXED_ORIGINAL_IMAGE_COUNT).fill('');
-  normalized.forEach((item, index) => {
-    if (index < FIXED_ORIGINAL_IMAGE_COUNT) {
-      slots[index] = item;
+  values.slice(0, FIXED_ORIGINAL_IMAGE_COUNT).forEach((value, index) => {
+    const url = normalizeOriginalImageUrls([value])[0];
+    if (url && !slots.includes(url)) {
+      slots[index] = url;
     }
   });
   return slots;
+}
+
+function resolveMainImageUrl(useFixedSlots: boolean, originals: string[], uploads: string[], referenceOnly: string[]): string {
+  return useFixedSlots ? (originals[0] || '') : (uploads.find(url => !referenceOnly.includes(url)) || '');
 }
 
 function buildOrderedImageUrls(originalImages: any[], referenceImages: any[]): string[] {
@@ -246,8 +254,10 @@ Page({
       { size: '1:1', value: '1:1', desc: '方图' },
       { size: '9:16', value: '9:16', desc: '竖屏' },
     ],
-    selectedCanvas: '16:9',
+    selectedCanvas: FOLLOW_SOURCE_CANVAS,
+    mainImageUrl: '',
     uploadedImages: [] as string[],
+    referenceOnlyImages: [] as string[],
     originalImages: buildOriginalImageSlots([]),
     referenceImages: [] as string[],
     useFixedSlots: false,
@@ -295,6 +305,7 @@ Page({
   lastPreviewTapIndex: -1,
   lastPreviewTapScope: 'uploaded' as 'uploaded' | 'original' | 'reference',
   imageDragActive: false,
+  localUploads: null as Map<string, string> | null,
   imageDragStartIndex: -1,
   imageGridRect: null as WechatMiniprogram.BoundingClientRectCallbackResult | null,
   imageItemRect: null as WechatMiniprogram.BoundingClientRectCallbackResult | null,
@@ -319,6 +330,8 @@ Page({
       originalImages: buildOriginalImageSlots([]),
       referenceImages: [],
       uploadedImages: [],
+      referenceOnlyImages: [],
+      mainImageUrl: '',
     }, () => this.syncStyleOptions());
 
     const eventChannel = this.getOpenerEventChannel();
@@ -375,13 +388,14 @@ Page({
       selectedService: String(this.data.selectedService || DEFAULT_SERVICE),
       selectedStyle: String(this.data.selectedStyle || ''),
       selectedQuality: String(this.data.selectedQuality || 'uhd'),
-      selectedCanvas: String(this.data.selectedCanvas || '16:9'),
+      selectedCanvas: this.data.selectedCanvas,
       selectedGenerateCount: this.getCurrentGenerateCount(),
       promptText: String(this.data.promptText || '').trim(),
       useFixedSlots: !!this.data.useFixedSlots,
       originalImages: buildOriginalImageSlots(this.data.originalImages || []),
       referenceImages: normalizeReferenceImageUrls(this.data.referenceImages || [], MAX_MAKE_SAME_REFERENCE_IMAGE_COUNT),
       uploadedImages: normalizeReferenceImageUrls(this.data.uploadedImages || []),
+      referenceOnlyImages: normalizeReferenceImageUrls(this.data.referenceOnlyImages || []),
       templateId: Number(this.data.templateId || 0),
     };
   },
@@ -396,7 +410,7 @@ Page({
       || hasImages
       || !!draft.selectedStyle
       || draft.selectedQuality !== 'uhd'
-      || draft.selectedCanvas !== '16:9'
+      || (draft.selectedCanvas !== FOLLOW_SOURCE_CANVAS && draft.selectedCanvas !== DEFAULT_TEXT_CANVAS)
       || draft.selectedGenerateCount !== DEFAULT_SELECTED_GENERATE_COUNT
       || draft.useFixedSlots
       || draft.templateId > 0;
@@ -434,15 +448,19 @@ Page({
     const uploadedImages = useFixedSlots
       ? buildOrderedImageUrls(originalImages, referenceImages)
       : normalizeReferenceImageUrls(rawDraft.uploadedImages || rawDraft.referenceImages || []);
+    const source = String(rawDraft.source || '');
+    const legacyReferences = source === 'scene_template' || isReferencePrioritySource(source) ? uploadedImages : [];
+    const referenceOnlyImages = normalizeReferenceImageUrls(rawDraft.referenceOnlyImages ?? legacyReferences);
     this.setData({
-      entrySource: String(rawDraft.source || ''),
+      entrySource: source,
       showSceneTabs: !!rawDraft.showSceneTabs,
       selectedSceneTab: rawDraft.selectedSceneTab === 'interior' ? 'interior' : 'exterior',
       selectedType: String(rawDraft.selectedType || DEFAULT_SERVICE_TYPE),
       selectedService: String(rawDraft.selectedService || DEFAULT_SERVICE),
       selectedStyle: String(rawDraft.selectedStyle || ''),
       selectedQuality: String(rawDraft.selectedQuality || 'uhd'),
-      selectedCanvas: String(rawDraft.selectedCanvas || '16:9'),
+      selectedCanvas: String(rawDraft.selectedCanvas || FOLLOW_SOURCE_CANVAS),
+      mainImageUrl: resolveMainImageUrl(useFixedSlots, originalImages, uploadedImages, referenceOnlyImages),
       selectedGenerateCount: Math.min(3, Math.max(1, Math.floor(Number(rawDraft.selectedGenerateCount || DEFAULT_SELECTED_GENERATE_COUNT)))),
       promptText: String(rawDraft.promptText || ''),
       promptDirty: !!String(rawDraft.promptText || '').trim(),
@@ -450,6 +468,7 @@ Page({
       originalImages,
       referenceImages,
       uploadedImages,
+      referenceOnlyImages,
       templateId: Number(rawDraft.templateId || 0),
     }, () => {
       this.syncStyleOptions();
@@ -488,11 +507,18 @@ Page({
     return normalizeReferenceImageUrls(this.data.uploadedImages);
   },
 
+  async getMainImageDimensions(url: string): Promise<ImageDimensions | null> {
+    const localPath = this.localUploads?.get(url);
+    const localDimensions = localPath ? await readImageDimensions(localPath) : null;
+    return localDimensions ?? await readImageDimensions(url);
+  },
+
   applyImageCollectionState(nextValues: {
     useFixedSlots?: boolean;
     originalImages?: string[];
     referenceImages?: string[];
     uploadedImages?: string[];
+    referenceOnlyImages?: string[];
     [p: string]: any;
   }, callback?: () => void) {
     const nextUseFixedSlots = typeof nextValues.useFixedSlots === 'boolean'
@@ -507,12 +533,19 @@ Page({
     const nextUploadedImages = nextUseFixedSlots
       ? buildOrderedImageUrls(nextOriginalImages, nextReferenceImages)
       : normalizeReferenceImageUrls(nextValues.uploadedImages ?? nextReferenceImages);
+    const referenceOnlyImages = (nextValues.referenceOnlyImages ?? this.data.referenceOnlyImages)
+      .filter(url => nextUploadedImages.includes(url));
+    this.localUploads?.forEach((_, url, localUploads) => {
+      if (!nextUploadedImages.includes(url)) localUploads.delete(url);
+    });
     this.setData({
       ...nextValues,
       useFixedSlots: nextUseFixedSlots,
       originalImages: nextOriginalImages,
       referenceImages: nextReferenceImages,
       uploadedImages: nextUploadedImages,
+      referenceOnlyImages,
+      mainImageUrl: resolveMainImageUrl(nextUseFixedSlots, nextOriginalImages, nextUploadedImages, referenceOnlyImages),
     }, () => {
       this.syncCurrentCost();
       this.saveGenerateDraft();
@@ -522,7 +555,7 @@ Page({
     });
   },
 
-  applyPrefillData(prefill: Record<string, any> = {}) {
+  applyPrefillData(prefill: Record<string, any> = {}, restoringTask: boolean = false) {
     const nextData: Record<string, any> = {};
     const prompt = typeof prefill.prompt === 'string' ? sanitizeIncomingPrompt(prefill.prompt) : '';
     if (prompt && !this.data.promptDirty) {
@@ -530,10 +563,9 @@ Page({
     }
     if (this.data.useFixedSlots) {
       const slots = extractImageSlotsPrefill(prefill);
-      const mergedOriginalImages = buildOriginalImageSlots([
-        ...(Array.isArray(this.data.originalImages) ? this.data.originalImages : []),
-        ...slots.originalImages,
-      ]);
+      const mergedOriginalImages = buildOriginalImageSlots(
+        slots.originalImages.map((url, index) => this.data.originalImages[index] || url),
+      );
       const mergedReferenceImages = normalizeReferenceImageUrls([
         ...(Array.isArray(this.data.referenceImages) ? this.data.referenceImages : []),
         ...slots.referenceImages,
@@ -545,12 +577,27 @@ Page({
       });
       return;
     }
+    const explicitOriginals = normalizeOriginalImageUrls([
+      prefill.original_image_url,
+      ...(Array.isArray(prefill.original_image_urls) ? prefill.original_image_urls : []),
+    ]);
     const incomingImages = normalizeReferenceImageUrls([
+      ...explicitOriginals,
+      ...(Array.isArray(prefill.ordered_image_urls) ? prefill.ordered_image_urls : []),
+      ...(Array.isArray(prefill.image_urls) ? prefill.image_urls : []),
       ...(Array.isArray(prefill.reference_image_urls) ? prefill.reference_image_urls : []),
       prefill.reference_image_url,
     ]);
     if (incomingImages.length > 0) {
-      if (prefill.style_reference_mode || isReferencePrioritySource(String(this.data.entrySource || ''))) {
+      const source = this.data.entrySource;
+      const styleReferenceMode = prefill.style_reference_mode || isReferencePrioritySource(source);
+      const legacyOriginals = restoringTask && !styleReferenceMode && source !== 'scene_template' && !this.data.templateId
+        && explicitOriginals.length === 0 ? incomingImages : [];
+      const knownOriginals = [...explicitOriginals, ...legacyOriginals];
+      const newReferences = incomingImages.filter(url => !knownOriginals.includes(url) && !this.data.uploadedImages.includes(url));
+      nextData.referenceOnlyImages = mergeReferenceImageUrls(this.data.referenceOnlyImages, newReferences)
+        .filter(url => !knownOriginals.includes(url));
+      if (styleReferenceMode) {
         nextData.referenceImages = mergeReferenceImageUrls(this.data.referenceImages, incomingImages);
         nextData.uploadedImages = mergeReferenceImageUrls(this.data.uploadedImages, incomingImages);
       } else {
@@ -703,7 +750,10 @@ Page({
   },
 
   onSelectCanvas(e: any) {
-    const value = e.currentTarget.dataset.value;
+    const value = String(e.currentTarget.dataset.value || '');
+    if (value === FOLLOW_SOURCE_CANVAS ? !this.data.mainImageUrl : !this.data.canvasOptions.some(item => item.value === value)) {
+      return;
+    }
     this.setData({
       selectedCanvas: value
     }, () => this.saveGenerateDraft());
@@ -869,7 +919,10 @@ Page({
         const urls: string[] = [];
         for (let i = 0; i < pickedFiles.length; i++) {
           try {
-            const url = await this.uploadReferenceImage(pickedFiles[i].tempFilePath);
+            const localPath = pickedFiles[i].tempFilePath;
+            const url = await this.uploadReferenceImage(localPath);
+            if (!this.localUploads) this.localUploads = new Map();
+            this.localUploads.set(url, localPath);
             urls.push(url);
           } catch (e: any) {
             console.error('参考图上传失败', e);
@@ -1134,7 +1187,7 @@ Page({
   },
 
   async onGenerate() {
-    if (this.data.generating) {
+    if (this.data.generating || this.data.uploadingRefs) {
       return;
     }
 
@@ -1157,7 +1210,12 @@ Page({
     if (!token) {
       return;
     }
+    if (this.data.useFixedSlots && !this.data.mainImageUrl) {
+      wx.showToast({ title: '请先上传原1', icon: 'none' });
+      return;
+    }
 
+    this.setData({ generating: true });
     try {
       const stonesRes = await new Promise<any>((resolve, reject) => {
         wx.request({
@@ -1184,6 +1242,7 @@ Page({
       });
 
       if (stonesRes.stones < this.data.currentCost) {
+        this.setData({ generating: false });
         wx.showModal({
           title: '余额不足',
           content: `当前余额：${stonesRes.stones}灵石，需要：${this.data.currentCost}灵石`,
@@ -1199,28 +1258,38 @@ Page({
     } catch (error: any) {
       console.error('检查余额失败:', error);
       wx.showToast({ title: '检查余额失败', icon: 'none' });
+      this.setData({ generating: false });
       return;
-    }
-
-    this.setData({ generating: true });
-    if (!this.data.hasShownGenerateTip) {
-      this.setData({ hasShownGenerateTip: true });
-      wx.showModal({
-        title: '提示',
-        content: 'AI 正在生成作品，通常需要几秒钟。生成完成后会自动弹出预览弹窗，你可以在里面重新生成、保存为模板或保存到相册。',
-        showCancel: false,
-      });
     }
 
     wx.showLoading({ title: '生成中...', mask: true });
 
     try {
-      const originalImageUrls = normalizeOriginalImageUrls(this.data.originalImages || []);
+      const mainImageUrl = this.data.mainImageUrl;
+      const canvasChoice = this.data.selectedCanvas;
+      const followsSource = canvasChoice === FOLLOW_SOURCE_CANVAS && !!mainImageUrl;
+      const sourceDimensions = followsSource ? await this.getMainImageDimensions(mainImageUrl) : null;
+      if (this.data.uploadingRefs || this.data.selectedCanvas !== canvasChoice
+        || this.data.mainImageUrl !== mainImageUrl || wx.getStorageSync('token') !== token) {
+        wx.hideLoading();
+        this.setData({ generating: false }, () => this.saveGenerateDraft());
+        wx.showToast({ title: '图片或比例已变更，请重新生成', icon: 'none' });
+        return;
+      }
+      if (followsSource && !sourceDimensions) {
+        wx.hideLoading();
+        this.setData({ generating: false });
+        wx.showToast({ title: '无法读取原图尺寸，请手动选择比例', icon: 'none' });
+        return;
+      }
+      const originalImageUrls = this.data.useFixedSlots
+        ? normalizeOriginalImageUrls(this.data.originalImages || [])
+        : mainImageUrl ? [mainImageUrl] : [];
       const referencePriorityMode = isReferencePrioritySource(String(this.data.entrySource || ''));
       const referenceImageUrls = this.data.useFixedSlots || referencePriorityMode
         ? normalizeReferenceImageUrls(this.data.referenceImages || [], MAX_MAKE_SAME_REFERENCE_IMAGE_COUNT)
         : normalizeReferenceImageUrls(this.data.uploadedImages || []);
-      if (this.data.useFixedSlots && !originalImageUrls[0]) {
+      if (this.data.useFixedSlots && !mainImageUrl) {
         wx.hideLoading();
         this.setData({ generating: false });
         wx.showToast({ title: '请先上传原1', icon: 'none' });
@@ -1228,7 +1297,8 @@ Page({
       }
       const orderedImageUrls = this.data.useFixedSlots
         ? buildOrderedImageUrls(originalImageUrls, referenceImageUrls)
-        : referenceImageUrls;
+        : mainImageUrl ? normalizeImageUrls([mainImageUrl, ...referenceImageUrls]) : referenceImageUrls;
+      const referenceOnlyImageUrls = referenceImageUrls.filter(url => !originalImageUrls.includes(url));
       const generateCount = this.getCurrentGenerateCount();
       const selectedStyle = String(this.data.selectedStyle || '').trim();
       const sceneLabel = this.data.selectedSceneTab === 'interior' ? '室内' : '外立面';
@@ -1245,9 +1315,16 @@ Page({
         service_type: this.data.selectedType,
         service: this.data.selectedService,
         quality: this.data.selectedQuality,
-        canvas: this.data.selectedCanvas,
+        canvas: followsSource ? FOLLOW_SOURCE_CANVAS : canvasChoice === FOLLOW_SOURCE_CANVAS ? DEFAULT_TEXT_CANVAS : canvasChoice,
         generate_count: generateCount,
       };
+      if (mainImageUrl) {
+        payload.original_image_url = mainImageUrl;
+      }
+      if (sourceDimensions) {
+        payload.source_width = sourceDimensions.width;
+        payload.source_height = sourceDimensions.height;
+      }
       if (isTemplateFlow) {
         payload.template_id = Number(this.data.templateId || 0);
         payload.user_prompt = finalUserPrompt;
@@ -1267,15 +1344,23 @@ Page({
         }
         payload.images = orderedImageUrls;
       }
-      if (this.data.useFixedSlots || referencePriorityMode) {
+      if (this.data.useFixedSlots || referencePriorityMode || mainImageUrl) {
         payload.original_image_urls = originalImageUrls;
-        payload.reference_image_urls = referenceImageUrls;
+        payload.reference_image_urls = referenceOnlyImageUrls;
         payload.ordered_image_urls = orderedImageUrls;
       }
       if (referencePriorityMode) {
         payload.style_reference_mode = true;
         payload.style_reference_priority = 'high';
         payload.reference_priority_instruction = referencePriorityInstruction;
+      }
+      if (!this.data.hasShownGenerateTip) {
+        this.setData({ hasShownGenerateTip: true });
+        wx.showModal({
+          title: '提示',
+          content: 'AI 正在生成作品，通常需要几秒钟。生成完成后会自动弹出预览弹窗，你可以在里面重新生成、保存为模板或保存到相册。',
+          showCancel: false,
+        });
       }
       const scene = orderedImageUrls.length > 1 ? 'ai_draw_multi' : 'ai_draw_single';
       const requestBody = { scene, payload };
@@ -1336,8 +1421,8 @@ Page({
               task_type: 'ai_draw',
               prompt: promptText,
               user_prompt: promptText,
-              reference_image_url: referenceImageUrls[0] || '',
-              reference_image_urls: referenceImageUrls,
+              reference_image_url: referenceOnlyImageUrls[0] || '',
+              reference_image_urls: referenceOnlyImageUrls,
               original_image_urls: originalImageUrls,
               ordered_image_urls: orderedImageUrls,
             });
@@ -1630,7 +1715,7 @@ Page({
           fail: reject
         });
       });
-      this.applyPrefillData(res);
+      this.applyPrefillData(res, true);
     } catch (error: any) {
       console.error('加载任务信息失败:', error);
       wx.showToast({ title: error.message || '加载失败', icon: 'none' });

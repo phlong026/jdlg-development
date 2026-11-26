@@ -63,6 +63,9 @@ function loadGeneratePage() {
       if (name.endsWith('asset')) return { resolveAssetPath: value => value };
       if (name.endsWith('aiError')) return { sanitizeAIGenerationErrorMessage: value => value };
       if (name.endsWith('promptReview')) return { blockUnsafeText: () => false };
+      if (name.endsWith('aiImageDimensions')) {
+        return { readImageDimensions() { throw new Error('anonymous form must not read image dimensions'); } };
+      }
       throw new Error(`unexpected require ${name}`);
     },
     wx: {
@@ -137,6 +140,7 @@ test('public AI style metadata uses reference mode for pricing without exposing 
       if (name.endsWith('aiTools')) return { getCategoryLabel: () => '建筑' };
       if (name.endsWith('aiToolApi')) return { fetchAIToolDetail: async () => ({}) };
       if (name.endsWith('aiToolPresentation')) return { shouldUseMinimalAIToolPresentation: () => false };
+      if (name.endsWith('aiImageDimensions')) return {};
       throw new Error(`unexpected require ${name}`);
     },
     wx: { getStorageSync: () => '', hideLoading() {} },

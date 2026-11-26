@@ -90,6 +90,7 @@
         <view class="uploaded-images {{uploadedImages.length > 3 ? 'multi-row' : ''}}" wx:else>
           <view class="image-item {{uploadedImages.length > 3 ? 'compact' : ''}} {{draggingImageIndex === index ? 'dragging' : ''}} {{dragOverImageIndex === index && draggingImageIndex !== index ? 'drag-over' : ''}}" wx:for="{{uploadedImages}}" wx:key="index" bindtap="onPreviewImageTap" bindlongpress="onImageLongPress" bindtouchmove="onImageDragMove" bindtouchend="onImageDragEnd" bindtouchcancel="onImageDragEnd" data-index="{{index}}">
             <image class="upload-image" src="{{item}}" mode="aspectFill" />
+            <view class="slot-chip" wx:if="{{item === mainImageUrl}}"><text>主图</text></view>
             <view class="image-preview-tip">
               <text>{{draggingImageIndex === index ? '拖动中' : '双击预览'}}</text>
             </view>
@@ -151,8 +152,12 @@
         <text class="orientation-title">画面方向</text>
 
         <view class="orientation-row canvas-row">
+          <view wx:if="{{mainImageUrl}}" class="canvas-option {{selectedCanvas === 'source' ? 'active' : ''}}" bindtap="onSelectCanvas" data-value="source">
+            <view class="canvas-icon canvas-icon-source"></view>
+            <text class="canvas-label">跟随原图</text>
+          </view>
           <view
-            class="canvas-option {{selectedCanvas === item.value ? 'active' : ''}}"
+            class="canvas-option {{selectedCanvas === item.value || (selectedCanvas === 'source' && !mainImageUrl && item.value === '16:9') ? 'active' : ''}}"
             wx:for="{{canvasOptions}}"
             wx:key="value"
             bindtap="onSelectCanvas"
