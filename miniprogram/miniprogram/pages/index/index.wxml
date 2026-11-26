@@ -33,11 +33,11 @@
     <image class="service-card all-card" src="{{allRoundDesignImage}}" mode="scaleToFill" bindtap="onOpenPage" data-url="/pages/allrounddesign/allrounddesign" role="button" aria-label="综合设计" />
   </view>
   <view class="assistant-section">
-    <view class="assistant-entry" role="region" aria-label="甲地AI助手">
+    <view class="assistant-entry" role="region" aria-label="甲第AI助手">
       <view class="assistant-entry-header">
         <view class="assistant-entry-brand">
           <image class="assistant-entry-sparkle" src="{{homeAssets.sparkles}}" mode="aspectFit" aria-hidden="true" />
-          <text class="assistant-entry-title">甲地AI助手</text>
+          <text class="assistant-entry-title">甲第AI助手</text>
         </view>
         <view class="assistant-entry-history" bindtap="onAssistantHistoryTap" role="button" aria-label="历史记录">
           <text>历史记录</text>
@@ -57,7 +57,7 @@
         </scroll-view>
         <view class="assistant-input-wrap">
           <view class="assistant-input-placeholder" wx:if="{{!assistantPrompt}}" aria-hidden="true">
-            <text>问问甲地AI助手，</text>
+            <text>问问甲第AI助手，</text>
             <text>描述你的需求或上传资料…</text>
           </view>
           <textarea

@@ -65,6 +65,7 @@ Page({
   },
   onUnload() { this._contextAlive = false; this._entryCoverContext = null; this._epoch = (this._epoch || 0) + 1; },
   withEntryCover(entry) {
+    if (entry.cover || entry.status !== 'published') return entry;
     const context = this._entryCoverContext;
     return context && context.cover && context.content_id === entry.content_id && Number(context.content_version) === entry.content_version && context.route_key === entry.route_key ? { ...entry, cover: context.cover } : entry;
   },
@@ -118,7 +119,8 @@ Page({
         route_key: entry.route_key || '',
         content_id: entry.content_id || '',
         content_version: Number(entry.content_version || 0),
-        can_manage_preview: entry.route_key === 'pages/contentreader/contentreader' && !!entry.content_id && Number(entry.content_version || 0) > 0,
+        status: entry.status,
+        can_manage_preview: entry.status === 'published' && entry.route_key === 'pages/contentreader/contentreader' && !!entry.content_id && Number(entry.content_version || 0) > 0,
         occurred_at: entry.occurred_at, occurred_text: displayTime(entry.occurred_at), occurred_short_text: compactTime(entry.occurred_at), cover: entry.cover && entry.cover.url || '', is_video: entry.type === 'video' || Number(entry.video_watch_ms || 0) > 0,
         title: entry.title && !String(entry.title).startsWith('pages/') ? entry.title : '分享内容',
         visible_text: duration(entry.visible_ms),

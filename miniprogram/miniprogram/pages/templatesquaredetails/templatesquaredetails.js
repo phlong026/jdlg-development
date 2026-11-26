@@ -14,6 +14,14 @@ const PAGE_BACKGROUND_TOP = '#e6daca';
 const PAGE_BACKGROUND_BOTTOM = '#fff8ef';
 const TEMPLATE_DETAIL_CACHE_TTL = 3 * 60 * 1000;
 const DEFAULT_HERO_HEIGHT_PX = 351;
+// Leave time for the tracking wrapper to attach the share token.
+const FRIEND_SHARE_IMAGE_WAIT_MS = 800;
+function isRemoteShareCardImage(url) {
+    if (!url.startsWith('https://'))
+        return false;
+    const path = url.split('?', 1)[0].split('#', 1)[0].toLowerCase();
+    return path.endsWith('.jpg') || path.endsWith('.jpeg') || path.endsWith('.png');
+}
 function buildPublicTemplateDetailCacheKey(templateId) {
     return `template-detail:public:${Number(templateId || 0)}`;
 }
@@ -266,7 +274,7 @@ Page({
         }
         const shareSourceUrl = this.getPublicShareSourceUrl();
         const query = this.buildTemplateShareQuery(shareSourceUrl);
-        return {
+        const share = {
             title: this.data.templateName || '甲第灵光 · 模板详情',
             path: `/pages/templatesquaredetails/templatesquaredetails?${query}`,
             imageUrl: this.getPreparedShareImageUrl(shareSourceUrl),
@@ -274,6 +282,18 @@ Page({
                 this.handleShareSuccess();
             },
         };
+        if (!shareSourceUrl || (this.data.shareImageSourceUrl === shareSourceUrl && this.data.shareImageUrl)) {
+            return share;
+        }
+        const promise = new Promise(resolve => {
+            const timeout = setTimeout(() => resolve(share), FRIEND_SHARE_IMAGE_WAIT_MS);
+            const finish = (imageUrl) => {
+                clearTimeout(timeout);
+                resolve(imageUrl ? Object.assign(Object.assign({}, share), { imageUrl }) : share);
+            };
+            (0, shareImage_1.prepareShareCardImage)(shareSourceUrl).then(finish, () => finish(''));
+        });
+        return Object.assign(Object.assign({}, share), { promise });
     },
     getTimelineSharePayload,
     onShareTimeline() { return getTimelineSharePayload.call(this); },
@@ -996,7 +1016,8 @@ Page({
                     console.error('解析图片列表失败:', error);
                 }
             }
-            let mainImage = (0, asset_1.normalizeCosUrl)(res.preview_url || res.thumbnail || '');
+            const publicThumbnail = (0, asset_1.normalizeCosUrl)(res.thumbnail || '');
+            let mainImage = (0, asset_1.normalizeCosUrl)(res.preview_url || '') || publicThumbnail;
             if (!mainImage && imageList.length > 0) {
                 mainImage = imageList[0];
             }
@@ -1044,7 +1065,7 @@ Page({
             this.setData({
                 template: res,
                 contentReady: Number(res.id) === this.data.templateId && this.data.templateId > 0,
-                publicShareImages: imageList.map(asset_1.normalizeCosUrl).filter(Boolean),
+                publicShareImages: Array.from(new Set([...imageList.map(asset_1.normalizeCosUrl), publicThumbnail].filter(Boolean))),
                 unlocked: !!res.unlocked,
                 loading: false,
                 templateName: res.name || '',
@@ -1449,7 +1470,10 @@ Page({
         if (sourceUrl && this.data.shareImageSourceUrl === sourceUrl && this.data.shareImageUrl) {
             return this.data.shareImageUrl;
         }
-        return sourceUrl.startsWith('https://') ? sourceUrl : (0, shareImage_1.contentShareFallbackImage)();
+        if (isRemoteShareCardImage(sourceUrl))
+            return sourceUrl;
+        return this.data.publicShareImages.find(isRemoteShareCardImage) ||
+            (sourceUrl.startsWith('https://') ? sourceUrl : (0, shareImage_1.contentShareFallbackImage)());
     },
     getPreparedTimelineShareImageUrl(sourceUrl) {
         return this.data.timelineShareImageSourceUrl === sourceUrl && this.data.timelineShareImageUrl

@@ -433,9 +433,55 @@ test('好友封面挂起也不阻塞已加载模板、账号权益或朋友圈�
 
   assert.equal(page.data.contentReady, true);
   assert.equal(page.data.timelineShareReady, true);
-  assert.equal(page.onShareAppMessage().imageUrl, detail.images[0]);
+  const share = page.onShareAppMessage();
+  assert.equal(share.imageUrl, detail.images[0]);
+  assert.ok(share.promise instanceof Promise);
+  assert.equal((await share.promise).imageUrl, detail.images[0]);
   assert.equal(page.onShareTimeline().imageUrl, `timeline:${detail.images[0]}`);
   assert.ok(requests.some(request => request.url.endsWith('/templates/21/detail')));
+});
+
+test('生成中的微信好友封面使用本次转发选中的模板实图', async () => {
+  const selected = 'https://static.example.com/front.webp';
+  const pending = new Map();
+  const { definition } = loadPage({
+    prepareShareCardImage(url) {
+      if (!pending.has(url)) {
+        let finish;
+        const promise = new Promise(resolve => { finish = resolve; });
+        pending.set(url, { promise, finish });
+      }
+      return pending.get(url).promise;
+    },
+  });
+  const page = createPage(definition, {
+    templateId: 21, contentReady: true, imageList: [selected, detail.images[1]],
+    publicShareImages: [selected, detail.images[1]],
+  });
+  const share = page.onShareAppMessage();
+  page.onSwiperChange({ detail: { current: 1 } });
+  pending.get(selected)?.finish('wxfile://share-images/front.jpg');
+  const prepared = await share.promise;
+  assert.equal(prepared?.imageUrl, 'wxfile://share-images/front.jpg');
+  assert.equal(prepared.path, share.path);
+  assert.equal(prepared.title, share.title);
+  assert.match(share.path, new RegExp('image_ref=' + page.buildShareImageRef(selected) + '$'));
+});
+
+test('选中的公开 WebP 转换失败时，使用同一模板公开 JPG 封面', async () => {
+  const selected = 'https://static.example.com/front.webp';
+  const publicCover = 'https://static.example.com/thumbnail.jpg';
+  const { definition } = loadPage({
+    detail: { ...detail, preview_url: selected, images: [selected], thumbnail: publicCover },
+    prepareShareCardImage: async () => '',
+  });
+  const page = createPage(definition);
+  page.onLoad({ id: '21' });
+  await new Promise(resolve => setImmediate(resolve));
+  const share = page.onShareAppMessage();
+  assert.equal(share.imageUrl, publicCover);
+  assert.equal((await share.promise).imageUrl, publicCover);
+  assert.match(share.path, new RegExp('image_ref=' + page.buildShareImageRef(selected) + '$'));
 });
 
 test('解锁后当前原图仅用于账号展示，转发封面和短标识仍使用公开预览', async () => {

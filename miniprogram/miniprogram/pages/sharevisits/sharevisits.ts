@@ -4,6 +4,13 @@ const api = require('../../utils/phase3-api');
 function routeValue(value) { try { return decodeURIComponent(String(value || '')); } catch (_) { return String(value || ''); } }
 const { resolveProtectedMediaURL } = require('../../utils/protected-media');
 
+function resolveTrackingCover(asset) {
+  if (!asset.url) return asset.media_id ? api.downloadWorkbenchMedia(asset.media_id) : '';
+  const url = String(asset.url);
+  if (url.startsWith('//')) throw Object.assign(new Error('素材地址无效'), { code: 'INVALID_MEDIA_URL' });
+  return resolveProtectedMediaURL(url.startsWith('/') ? api.ORIGIN + url : url);
+}
+
 function displayTime(value) {
   if (!value) return '';
   const date = new Date(value);
@@ -379,7 +386,7 @@ Page({
           progress_text: progressAvailable ? '进度' + Math.min(100, Math.max(0, Number(item.progress_pct || 0))) + '%' : '', views_text: '累计浏览' + Number(item.content_page_views || 1) + '次',
           coverAsset: item.cover || null, cover: '', cover_error: false, content_type: item.type || '', media_kind: media.kind, media_icon: media.icon,
           content_id: item.content_id || '', content_version: Number(item.content_version || 0), route_key: item.route_key || '',
-          can_manage_preview: item.route_key === 'pages/contentreader/contentreader' && !!item.content_id && Number(item.content_version || 0) > 0,
+          can_manage_preview: item.status === 'published' && item.route_key === 'pages/contentreader/contentreader' && !!item.content_id && Number(item.content_version || 0) > 0,
         };
       });
       const seen = new Set(), merged = (reset ? rows : this.data.customerVisits.concat(rows)).filter(item => item.visit_key && !seen.has(item.visit_key) && seen.add(item.visit_key));
@@ -395,12 +402,7 @@ Page({
       while (queue.length && this.tokenAlive(epoch, 'customers')) {
         const item = queue.shift(), asset = item.coverAsset; let cover = '';
         try {
-          if (asset.url) {
-            const rawURL = String(asset.url), url = rawURL.startsWith('/') && !rawURL.startsWith('//') ? api.ORIGIN + rawURL : rawURL;
-            if (rawURL.startsWith('//')) throw Object.assign(new Error('素材地址无效'), { code: 'INVALID_MEDIA_URL' });
-            cover = await resolveProtectedMediaURL(url);
-          }
-          else if (asset.media_id) cover = await api.downloadWorkbenchMedia(asset.media_id);
+          cover = await resolveTrackingCover(asset);
         } catch (error) {
           console.warn('[sharevisits] visit cover resolve failed', { view_id: item.visit_key, status: error && (error.statusCode || error.status || error.code) || 'unknown' });
         }
@@ -496,9 +498,10 @@ Page({
         const item = queue.shift(), asset = item.coverAsset;
         let cover = '';
         try {
-          if (asset.media_id) cover = await api.downloadWorkbenchMedia(asset.media_id);
-          else if (asset.url) cover = await resolveProtectedMediaURL(asset.url);
-        } catch (_) { /* Keep the material usable when its cover cannot be read. */ }
+          cover = await resolveTrackingCover(asset);
+        } catch (error) {
+          console.warn('[sharevisits] material cover resolve failed', { content_key: item.content_key, status: error && (error.statusCode || error.status || error.code) || 'unknown' });
+        }
         if (!this.tokenAlive(epoch, 'materials')) return;
         this.setData({ materials: this.data.materials.map(row => row.content_key === item.content_key ? { ...row, cover, coverError: !cover } : row) });
       }

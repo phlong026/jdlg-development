@@ -105,7 +105,7 @@ test('changing a material date range invalidates the old summary instead of rela
 test('a cover handed from a visit card applies only to the same content version and route', async () => {
   const listeners = {};
   const h = runtime('visitdetail', { listMyVisitorEntries: async () => ({ nickname: '林女士', identity_state: 'identified', items: [
-    { view_id: 'one', content_id: 'content-one', content_version: 2, route_key: 'pages/contentreader/contentreader' },
+    { view_id: 'one', content_id: 'content-one', content_version: 2, route_key: 'pages/contentreader/contentreader', status: 'published' },
     { view_id: 'older', content_id: 'content-one', content_version: 1, route_key: 'pages/contentreader/contentreader' },
     { view_id: 'other', content_id: 'content-two', content_version: 2, route_key: 'pages/contentreader/contentreader' },
   ] }) }, { on(name, callback) { listeners[name] = callback; } });

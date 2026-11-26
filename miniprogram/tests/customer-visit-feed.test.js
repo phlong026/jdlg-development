@@ -48,6 +48,30 @@ test('客户查看默认按次加载近30天，并把卡片字段映射为可读
  assert.equal(article.media_kind,'video');assert.equal(article.media_icon,'▶');
 });
 
+test('已撤回素材保留客户访问记录并进入客户详情', async () => {
+ const published={...feed[0], status:'published'};
+ const revoked={...feed[0], view_id:'revoked', status:'revoked', title:'素材已撤回', cover:null};
+ const {page,navigation}=runtime([published,revoked]);page._token='login-token';page._epochCustomers=1;
+ await page.loadCustomerVisits(true,1);
+ const tap=index=>({currentTarget:{dataset:{index}}});
+ assert.equal(page.data.customerVisits[0].can_manage_preview,true);
+ assert.equal(page.data.customerVisits[1].can_manage_preview,false);
+ assert.equal(page.data.customerVisits[1].title,'素材已撤回');
+ page.openVisitContent(tap(1));
+ assert.equal(navigation.length,0);
+ page.openVisitCustomer(tap(1));
+ assert.match(navigation[0],/visitdetail.*visitor=u%3A7/);
+});
+
+test('素材跟踪优先使用公开模板封面 URL 而非快照的 media_id', async () => {
+ const cover='https://cdn.example/template.jpg';
+ const {page}=runtime([]);page._token='login-token';page._epochMaterials=1;
+ const row={content_key:'legacy:abc:1:1',coverAsset:{kind:'image',media_id:'legacy:abc:1:cover',url:cover}};
+ page.setData({materials:[row]});
+ await page.loadMaterialCovers([row],1);
+ assert.equal(page.data.materials[0].cover,'resolved:'+cover);
+});
+
 test('按次筛选在服务端分页前传递客户、意向、来源，自定义日期包含结束日',async()=>{
  const {page,queries}=runtime([]);page._token='login-token';page._epochCustomers=1;
  page.setData({customerQuery:'张',customerIntent:'high',customerChannel:'timeline',customStartDate:'2026-11-01',customEndDate:'2026-11-13'});

@@ -14,7 +14,10 @@ const wxss = fs.readFileSync(path.join(pageDir, 'index.wxss'), 'utf8');
 
 test('the homepage shows the assistant above the estimator without a content-creation module', () => {
   assert.match(wxml, /class="assistant-entry"/);
-  assert.match(wxml, /甲地AI助手/);
+  assert.match(wxml, /aria-label="甲第AI助手"/);
+  assert.match(wxml, /class="assistant-entry-title">甲第AI助手</);
+  for (const source of [wxml, ts, js]) assert.doesNotMatch(source, /甲地AI助手/);
+  for (const source of [ts, js]) assert.match(source, /title: '甲第AI助手'/);
   assert.match(wxml, /历史记录/);
   assert.match(wxml, /assistantModelLabel/);
   assert.match(wxml, /onAssistantSubmit/);
@@ -45,7 +48,7 @@ test('assistant layout styles are present in editable SCSS and runtime WXSS', ()
 });
 
 test('the homepage matches the reference with a two-line prompt and nested composer card', () => {
-  assert.match(wxml, /class="assistant-input-placeholder" wx:if="\{\{!assistantPrompt\}\}" aria-hidden="true">\s*<text>问问甲地AI助手，<\/text>\s*<text>描述你的需求或上传资料…<\/text>/);
+  assert.match(wxml, /class="assistant-input-placeholder" wx:if="\{\{!assistantPrompt\}\}" aria-hidden="true">\s*<text>问问甲第AI助手，<\/text>\s*<text>描述你的需求或上传资料…<\/text>/);
   assert.match(wxml, /class="assistant-input"[\s\S]*?disable-default-padding[\s\S]*?bindinput="onAssistantPromptInput"/);
   assert.match(wxml, /onAssistantAttach[^>]*>\s*<mini-icon name="plus"[^>]*\/>\s*<\/view>/);
   const styleBlock = (source, selector) => source.split(selector + ' {')[1]?.split('}')[0];

@@ -312,7 +312,7 @@ Page({
             return;
         }
         wx.showModal({
-            title: '甲地AI助手',
+            title: '甲第AI助手',
             content: '首页输入和本地附件选择已完成。AI任务提交、文件上传与结果详情页尚未接入；当前不会发送请求或扣除灵石。',
             showCancel: false,
             confirmText: '知道了',
