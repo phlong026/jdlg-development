@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/gin-gonic/gin"
 	"log"
+	"service/agent"
 	"service/component"
 	"service/config"
 	"service/model"
@@ -55,6 +56,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 	stopImports := func() {}
 	stopStudio := func() {}
 	stopPolish := func() {}
+	stopAgentAttachments := func() {}
 	reportModule, reportErr := NewReportModule(reportContext, component.GetDB(), cfg)
 	if reportErr != nil {
 		log.Printf("[report] error module=disabled reason=readiness_check_failed")
@@ -121,6 +123,9 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		miniprogramAI := miniprogram.Group("")
 		miniprogramAI.Use(TokenAuthRequired(codeSessionModel))
 		miniprogramAI.Use(MiniprogramBannedBlock(userDBModel))
+		agentAttachments := agent.NewAttachmentService(model.NewAgentAttachmentModel(userDBModel.DB), agent.NewCOSAttachmentStorage(component.GetCOSClient(), cfg))
+		registerAgentAttachmentRoutes(miniprogramAI.Group("/agent"), agentAttachments)
+		stopAgentAttachments = startAgentAttachmentCleanup(reportContext, agentAttachments)
 		RegisterReportRoutes(miniprogram, miniprogramAI, v1, reportModule)
 		RegisterAIRoutes(miniprogramAI, codeSessionModel, userModel, pricingModel, taskModel, stoneRecordModel, userOrderModel, inviteRelationModel, aiToolModel, templateModel, templateUnlockModel)
 		RegisterRuralVillaDesignRoutes(miniprogramAI, codeSessionModel, userModel, pricingModel, taskModel, stoneRecordModel, userOrderModel, inviteRelationModel)
@@ -264,6 +269,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		RegisterUtilityToolRoutes(miniprogram, utilityToolModel)
 	}
 	return func() {
+		stopAgentAttachments()
 		stopPolish()
 		stopStudio()
 		stopImports()
