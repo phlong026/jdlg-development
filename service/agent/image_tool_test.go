@@ -22,6 +22,29 @@ func imageToolTestInvocation() ToolInvocation {
 	return in
 }
 
+func TestAgentImageToolSchemaUsesPortableStrictKeywords(t *testing.T) {
+	params, schemas, err := buildResponsesParams(ResponsesRequest{
+		ModelID:    "test-model",
+		InputItems: []json.RawMessage{json.RawMessage(`{"type":"message","role":"user","content":"design"}`)},
+		Tools:      []ToolDefinition{ImageToolDefinition()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"strict":true`) || schemas["generate_image"].properties["generate_count"].(map[string]any)["maximum"] == nil {
+		t.Fatal("strict mode or local tool constraints were removed")
+	}
+	for _, key := range []string{"minimum", "maximum", "minLength", "maxLength", "maxItems"} {
+		if strings.Contains(string(body), `"`+key+`":`) {
+			t.Errorf("provider request includes unsupported strict keyword %s", key)
+		}
+	}
+}
+
 func TestAgentImageToolStrictArguments(t *testing.T) {
 	in := imageToolTestInvocation()
 	if _, _, err := buildResponsesParams(ResponsesRequest{ModelID: "test-model", InputItems: []json.RawMessage{json.RawMessage(`{"type":"message","role":"user","content":"design"}`)}, Tools: []ToolDefinition{ImageToolDefinition()}}); err != nil {
@@ -41,6 +64,7 @@ func TestAgentImageToolStrictArguments(t *testing.T) {
 		"fractional count":     strings.Replace(imageToolTestArgs, `"generate_count":1`, `"generate_count":1.5`, 1),
 		"exponent count":       strings.Replace(imageToolTestArgs, `"generate_count":1`, `"generate_count":1e0`, 1),
 		"count coercion":       strings.Replace(imageToolTestArgs, `"generate_count":1`, `"generate_count":"1"`, 1),
+		"invalid floors":       strings.Replace(imageToolTestArgs, `"floors":2`, `"floors":100`, 1),
 		"over budget":          strings.Replace(imageToolTestArgs, `"generate_count":1`, `"generate_count":4`, 1),
 		"nullable boolean":     strings.Replace(imageToolTestArgs, `"preserve_structure":true`, `"preserve_structure":null`, 1),
 		"empty instruction":    strings.Replace(imageToolTestArgs, `根据设计需求生成效果图`, `  `, 1),

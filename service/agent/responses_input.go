@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"maps"
 	"path"
 	"strings"
 	"unicode/utf8"
@@ -99,6 +100,28 @@ type responsesToolSchema struct {
 	properties map[string]any
 }
 
+// Some Responses providers reject length and range constraints in strict tools.
+// Keep them in the frozen Run definition and validate them in the tool runtime.
+func responsesProviderToolSchema(schema map[string]any) map[string]any {
+	wire := maps.Clone(schema)
+	for _, keyword := range []string{"minimum", "maximum", "minLength", "maxLength", "maxItems"} {
+		delete(wire, keyword)
+	}
+	if properties, ok := schema["properties"].(map[string]any); ok {
+		wireProperties := maps.Clone(properties)
+		for name, value := range properties {
+			if child, ok := value.(map[string]any); ok {
+				wireProperties[name] = responsesProviderToolSchema(child)
+			}
+		}
+		wire["properties"] = wireProperties
+	}
+	if items, ok := schema["items"].(map[string]any); ok {
+		wire["items"] = responsesProviderToolSchema(items)
+	}
+	return wire
+}
+
 func buildResponsesParams(req ResponsesRequest) (responses.ResponseNewParams, map[string]responsesToolSchema, error) {
 	var params responses.ResponseNewParams
 	bad := func(code string) (responses.ResponseNewParams, map[string]responsesToolSchema, error) {
@@ -141,7 +164,7 @@ func buildResponsesParams(req ResponsesRequest) (responses.ResponseNewParams, ma
 		}
 		schemas[tool.Name] = responsesToolSchema{parameters: obj, properties: props}
 		params.Tools = append(params.Tools, responses.ToolUnionParam{OfFunction: &responses.FunctionToolParam{
-			Name: tool.Name, Description: openai.String(tool.Description), Strict: openai.Bool(true), Parameters: obj,
+			Name: tool.Name, Description: openai.String(tool.Description), Strict: openai.Bool(true), Parameters: responsesProviderToolSchema(obj),
 		}})
 	}
 	input := make(responses.ResponseInputParam, 0, len(req.InputItems))
