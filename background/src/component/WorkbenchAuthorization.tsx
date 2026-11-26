@@ -70,7 +70,7 @@ export function OrganizationEditor({ organization, onClose, onSaved }: {
     return <AuthorizationDrawer title={organization ? '编辑机构与有效期' : '新建机构授权'} busy={busy} onClose={close}>
         <form onSubmit={save} className="org-form">
             <div className="org-drawer-body">
-                <p className="org-help">普通机构最多启用 10 个已有微信用户账号；存量工作台授权不限制名额。账号统一按机构有效期使用设计师工作台。</p>
+                <p className="org-help">账号按机构有效期使用设计师工作台。</p>
                 <label>机构名称<input required maxLength={120} value={name} disabled={busy} onChange={event => { if (!inFlight.current) setName(event.target.value); }} placeholder="请输入公司或机构名称" /></label>
                 <label>账号上限<input value={organization?.unlimited_seats ? '不限名额（存量授权）' : '10 个启用账号'} readOnly /></label>
                 <div className="org-date-fields">

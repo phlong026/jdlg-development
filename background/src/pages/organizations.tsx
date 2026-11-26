@@ -35,7 +35,7 @@ export default function Organizations() {
     const search = () => { setPage(1); setKeyword(input.trim()); setReload(value => value + 1); };
     return <div className="org-page">
         <section className="org-card">
-            <div className="org-card-title"><div><h2>机构授权管理</h2><p className="org-help">普通机构最多启用 10 个账号；存量工作台授权不限名额。统一按有效期使用设计师工作台。</p></div><button className="org-button primary" onClick={() => setEditor('new')}><FiPlus />新建机构</button></div>
+            <div className="org-card-title"><div><h2>机构授权管理</h2><p className="org-help">普通机构最多启用 10 个账号。名单会标出不限名额的机构。</p></div><button className="org-button primary" onClick={() => setEditor('new')}><FiPlus />新建机构</button></div>
             <div className="org-toolbar">
                 <div className="org-search-row"><input aria-label="搜索机构名称" placeholder="搜索机构名称" value={input} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') search(); }} /><button className="org-button" disabled={loading} onClick={search}><FiSearch />搜索</button></div>
                 <div className="org-actions"><select aria-label="机构授权状态" value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}><option value="">授权状态：全部</option>{Object.entries(ORGANIZATION_STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><button className="org-button" disabled={loading} onClick={() => setReload(value => value + 1)}>刷新</button></div>
