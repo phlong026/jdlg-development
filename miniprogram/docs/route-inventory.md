@@ -1,5 +1,12 @@
 # 小程序真实路由与接入盘点
 
+2026-11-26（A07）：在已审查的 83 条路由上新增 `pages/agentdetail/agentdetail` 与 `pages/agenthistory/agenthistory` 两个独立分包页面，当前共 85 条：24 条公开源、61 条排除源。两页需要有效账号，不要求补齐头像昵称，均明确归为 `excluded-private-conversation`；前后端不采集私有需求、附件、执行状态或生成成果。页面分享菜单关闭，选中任务与会话编号仅用于本人授权查询。以下早期基线描述保留其原有审计时间，设备验收状态不会因代码注册而自动变更。
+
+| 新增路由 | 登录与资料策略 | Tracking 策略 | 设备证据 |
+| --- | --- | --- | --- |
+| pages/agentdetail/agentdetail | ACCOUNT_ONLY_ROUTES + shared login-guard | excluded-private-conversation | 待微信开发者工具及真机验证 |
+| pages/agenthistory/agenthistory | ACCOUNT_ONLY_ROUTES + shared login-guard | excluded-private-conversation | 待微信开发者工具及真机验证 |
+
 基线 c4e761d7a54cead8b1f43bec9fe391d7bcf3db89，实际配置57个既有页面，另新增1个通用阅读页。表中均为静态代码审计，不是设备验收。统一适配器保留所有既有分享回调与返回值；采集开关及独立告知同意均默认关闭。
 
 2026-10-23：新增独立公开造价快照页后共59条策略，22条公开源、37条排除源。原始测算结果、问卷、预览和交付继续排除。原始结果仅在用户点击“公开分享这份快照”后创建固定快照；公开页 GET 成功后才就绪，服务端以 `costsnapshot:<report_id>` 绑定仍有效的快照和版本，撤销或过期即拒绝。原结果页旧 `report_id` 链接跳转至公开页并保留 `st`。

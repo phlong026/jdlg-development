@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const root = path.join(__dirname, '../miniprogram/utils/tracking');
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-for (const route of ['pages/generatedetails/generatedetails', 'pages/generatehistory/generatehistory', 'pages/generateprogress/generateprogress']) {
+for (const route of ['pages/agentdetail/agentdetail', 'pages/agenthistory/agenthistory', 'pages/generatedetails/generatedetails', 'pages/generatehistory/generatehistory', 'pages/generateprogress/generateprogress']) {
   test(route + ' can render account content without collecting private generation visits', async () => {
     const requests = [];
     const storage = { token: 'account-token', userInfo: { id: 42 } };

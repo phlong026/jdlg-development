@@ -1,0 +1,48 @@
+<block wx:if="{{__profileAccessMounted}}">
+  <view class="agent-page {{hasSnapshot && (canContinue || pendingSubmission) ? 'agent-page--composer' : ''}}">
+    <navigation-bar title="甲地AI助手" background="#eee4d8" color="#51381b" />
+    <view class="agent-body">
+      <view class="page-actions"><button class="text-button" bindtap="openRunHistory" disabled="{{!hasSnapshot}}">会话记录</button><button class="text-button" bindtap="goHistory">历史记录 ›</button></view>
+      <view wx:if="{{loading && !hasSnapshot}}" class="state-card"><view class="loading-dot"></view><text>正在读取任务…</text></view>
+      <view wx:if="{{error}}" class="notice notice--error"><text>{{error}}</text><button class="text-button" bindtap="refreshTask">重新读取</button></view>
+      <block wx:if="{{hasSnapshot}}">
+        <view class="task-heading"><text class="task-title">{{title}}</text><view class="task-meta"><text class="status-pill status-pill--{{status}}">{{statusLabel}}</text><text class="muted">{{createdAt}}</text></view></view>
+        <view wx:if="{{connectionText}}" class="connection-note">{{connectionText}}</view>
+        <view class="card request-card">
+          <text class="section-title">我的需求</text><text class="request-text" selectable>{{userPrompt}}</text>
+          <view wx:if="{{attachments.length}}" class="attachment-list">
+            <view class="attachment" wx:for="{{attachments}}" wx:key="attachment_id">
+              <image wx:if="{{item.file_kind === 'image' && item.preview_url}}" class="attachment-thumb" src="{{item.preview_url}}" mode="aspectFill" data-id="{{item.attachment_id}}" bindtap="previewAttachment" binderror="previewFailed" />
+              <view wx:else class="file-badge">{{item.file_kind === 'pdf' ? 'PDF' : item.file_kind === 'image' ? '图片' : '文本'}}</view><text class="attachment-name">{{item.file_name}}</text>
+            </view>
+          </view>
+          <view wx:if="{{sourceArtifact}}" class="source-row"><text>来源成果 · 版本 {{sourceArtifact.version_no}}</text><button class="text-button" bindtap="viewSource">回看来源 ›</button></view>
+        </view>
+        <view class="card steps-card">
+          <view class="section-heading"><text class="section-title">执行进度</text><button wx:if="{{canCancel}}" class="text-button" bindtap="cancelRun" disabled="{{cancelling}}">{{cancelling ? '正在提交取消…' : '取消任务'}}</button></view>
+          <view class="step step--{{item.status}}" wx:for="{{steps}}" wx:key="step_code"><view class="step-marker">{{item.status === 'completed' ? '✓' : item.status === 'failed' ? '!' : ''}}</view><text class="step-name">{{item.step_name}}</text><text class="step-label">{{item.status_label}}</text></view>
+          <text wx:if="{{status === 'cancel_requested'}}" class="hint">已收到取消请求，正在确认处理结果。</text>
+          <view wx:if="{{taskError}}" class="task-error"><text>{{taskError}}</text><button wx:if="{{canRetry}}" class="text-button" bindtap="retryRun" disabled="{{submitting || pendingSubmission}}">重试此任务</button></view>
+        </view>
+        <view wx:if="{{hasAnswer}}" class="card answer-card"><view class="section-heading"><text class="section-title">助手回复</text><button class="text-button" bindtap="copyAnswer">复制全文</button></view><text class="answer-part" wx:for="{{answerChunks}}" wx:key="key" selectable>{{item.text}}</text><button wx:if="{{answerHasMore}}" class="expand-button" bindtap="expandAnswer">展开完整回复</button><text wx:if="{{usageText}}" class="hint">{{usageText}}</text></view>
+        <view wx:if="{{artifacts.length}}" class="results-heading"><text class="section-title">生成成果</text><text class="muted">{{artifacts.length}} 张</text></view>
+        <view class="card result-card" wx:for="{{artifacts}}" wx:key="artifact_id">
+          <view class="result-preview" data-id="{{item.artifact_id}}" bindtap="previewArtifact"><image wx:if="{{item.preview_url}}" src="{{item.preview_url}}" mode="widthFix" data-id="{{item.artifact_id}}" binderror="previewFailed" /><view wx:else class="preview-empty"><text>预览暂不可用</text><button class="text-button" bindtap="refreshTask">刷新预览</button></view><text class="version-badge">版本 {{item.version_no}}</text></view>
+          <view class="result-copy"><text class="result-title">{{item.title}}</text><text wx:if="{{item.description}}" class="result-description">{{item.description}}</text><view class="result-actions"><button class="outline-button" data-id="{{item.artifact_id}}" bindtap="saveOriginal" disabled="{{downloadBusy || downloadVerifying}}">{{downloadBusy ? '正在保存…' : '保存原图'}}</button><button class="gold-button" data-id="{{item.artifact_id}}" bindtap="selectSource" disabled="{{!canContinue || pendingSubmission || submitting}}">基于此图修改</button></view></view>
+        </view>
+        <view wx:if="{{downloadError && !downloadAuthOpen}}" class="notice notice--error">{{downloadError}}</view>
+        <view wx:if="{{!hasAnswer && !artifacts.length && canContinue}}" class="card state-card"><text>本次任务没有生成可展示成果</text><text class="hint">可以调整需求后继续提交。</text></view>
+      </block>
+    </view>
+    <view wx:if="{{hasSnapshot && (canContinue || pendingSubmission)}}" class="composer-dock">
+      <view wx:if="{{selectedSource}}" class="selected-source"><text>修改：{{selectedSource.title}}{{selectedSource.version_no ? ' · 版本 ' + selectedSource.version_no : ''}}</text><button class="text-button" bindtap="clearSource" disabled="{{pendingSubmission || submitting}}">移除</button></view>
+      <scroll-view wx:if="{{intentAttachments.length}}" scroll-x class="intent-files"><view class="intent-files-row"><button wx:for="{{intentAttachments}}" wx:key="attachment_id" class="intent-file {{item.selected ? 'intent-file--selected' : ''}}" data-id="{{item.attachment_id}}" bindtap="toggleAttachment" disabled="{{pendingSubmission || submitting}}">{{item.selected ? '✓ ' : '+ '}}{{item.file_name}}</button></view></scroll-view>
+      <view wx:if="{{submitError}}" class="submit-notice">{{submitError}}</view>
+      <view wx:if="{{modelError && !pendingSubmission}}" class="model-notice"><text>{{modelError}}</text><button class="text-button" bindtap="retryModels">重新加载</button></view>
+      <view class="composer"><textarea class="composer-input" value="{{draft}}" placeholder="继续描述你的修改需求…" auto-height maxlength="2000" disabled="{{submitting || pendingSubmission || pendingBlocked}}" focus="{{draftFocus}}" bindinput="onDraftInput" confirm-type="send" bindconfirm="submit" /><view class="composer-toolbar"><picker range="{{modelLabels}}" value="{{modelIndex}}" bindchange="onModelChange" disabled="{{pendingSubmission || submitting || !models.length}}"><view class="model-picker">{{modelLabel}}⌄</view></picker><text class="draft-count">{{draftCount}}/2000</text><button class="send-button" bindtap="submit" disabled="{{submitting || pendingBlocked || (!pendingSubmission && (!draft || !models.length))}}" aria-label="提交修改需求">{{submitting ? '提交中' : pendingReceipt ? '查看任务' : pendingSubmission ? '确认上次提交' : '发送 ↑'}}</button></view></view>
+    </view>
+    <view wx:if="{{historyOpen}}" class="overlay" catchtap="closeRunHistory" catchtouchmove="noop"><view class="sheet" catchtap="noop"><view class="sheet-heading"><text class="section-title">会话记录</text><button class="text-button" bindtap="closeRunHistory">关闭</button></view><scroll-view scroll-y class="history-scroll"><text wx:if="{{historyWindowed}}" class="hint">正在查看较早记录，刷新可返回最近任务。</text><view class="history-run {{item.selected ? 'history-run--selected' : ''}}" wx:for="{{historyRuns}}" wx:key="task_no" data-task="{{item.task_no}}" bindtap="selectHistoryRun"><view class="section-heading"><text class="history-run-title">{{item.title}}</text><text class="muted">{{item.status_label}}</text></view><text class="history-run-prompt">{{item.prompt}}</text><text class="muted">{{item.created_at}}</text></view><text wx:if="{{historyError}}" class="hint">{{historyError}}</text><button wx:if="{{historyHasMore}}" class="expand-button" bindtap="moreRunHistory" disabled="{{historyLoading}}">{{historyLoading ? '加载中…' : '查看更早任务'}}</button><button class="text-button" bindtap="recentRunHistory" disabled="{{historyLoading}}">{{historyLoading ? '正在读取…' : '刷新最近任务'}}</button></scroll-view></view></view>
+    <view wx:if="{{downloadAuthOpen}}" class="overlay" catchtap="closeDownloadAuth" catchtouchmove="noop"><view class="auth-sheet" catchtap="noop"><text class="section-title">保存原图</text><text class="auth-description">授权微信手机号后即可保存原图。已生成的图片不会重复扣费。</text><text wx:if="{{downloadError}}" class="task-error">{{downloadError}}</text><button class="gold-button auth-button" open-type="getPhoneNumber" bindgetphonenumber="authorizeDownload" loading="{{downloadVerifying}}" disabled="{{downloadVerifying}}">授权手机号并保存</button><button class="text-button" bindtap="closeDownloadAuth">暂不保存</button></view></view>
+  </view>
+</block>
+<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />
