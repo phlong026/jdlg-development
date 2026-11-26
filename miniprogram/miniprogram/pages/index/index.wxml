@@ -57,17 +57,20 @@
       <textarea
         class="assistant-input"
         value="{{assistantPrompt}}"
-        placeholder="问问甲地AI助手，描述你的需求或上传资料…"
+        placeholder="描述你的需求"
         placeholder-class="assistant-input-placeholder"
+        aria-label="输入需求"
         auto-height
+        disable-default-padding
         maxlength="5000"
         bindinput="onAssistantPromptInput"
         bindconfirm="onAssistantSubmit"
         confirm-type="send"
       ></textarea>
       <view class="assistant-toolbar">
-        <view class="assistant-add-button" bindtap="onAssistantAttach" role="button" aria-label="上传文件或图片">
-          <text>＋</text>
+        <view class="assistant-add-button" bindtap="onAssistantAttach" role="button" aria-label="添加图片或文件">
+          <mini-icon name="plus" size="34rpx" aria-hidden="true" />
+          <text>添加附件</text>
         </view>
         <view class="assistant-toolbar-right">
           <view class="assistant-model-button" bindtap="onAssistantModelTap" role="button" aria-label="选择模型">
@@ -78,8 +81,8 @@
             <view class="assistant-mic-head"></view>
             <view class="assistant-mic-base"></view>
           </view>
-          <view class="assistant-send-button" bindtap="onAssistantSubmit" role="button" aria-label="发送需求">
-            <text>↑</text>
+          <view class="assistant-send-button {{assistantPrompt || assistantAttachments.length ? 'assistant-send-ready' : ''}}" bindtap="onAssistantSubmit" role="button" aria-label="发送需求">
+            <text class="assistant-send-icon" aria-hidden="true">↑</text>
           </view>
         </view>
       </view>
