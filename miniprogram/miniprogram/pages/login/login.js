@@ -4,6 +4,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const deviceFingerprint_1 = require("../../utils/deviceFingerprint");
 const parameter_1 = require("../../utils/parameter");
 const asset_1 = require("../../utils/asset");
+const wechat_login_agreement_1 = require("../../utils/wechat-login-agreement");
 const profile_validation_1 = require("../../components/nickname-guard/profile-validation");
 // API基础地址
 const API_BASE_URL = 'https://api.jiadilingguang.com'; // 根据实际情况修改
@@ -514,11 +515,11 @@ Page({
     onProfileAuthRequired() { return this.enterAppAfterLogin(); },
     onRetryProfile() { return this.enterAppAfterLogin(); },
     toggleAgreement() {
-        const nextValue = !this.data.agreedPrivacy;
-        this.setData({
-            agreedPrivacy: nextValue,
-        });
-        wx.setStorageSync(LOGIN_PRIVACY_AGREEMENT_STORAGE_KEY, nextValue);
+        this.setAgreement(!this.data.agreedPrivacy);
+    },
+    setAgreement(agreedPrivacy) {
+        wx.setStorageSync(LOGIN_PRIVACY_AGREEMENT_STORAGE_KEY, agreedPrivacy);
+        this.setData({ agreedPrivacy });
     },
     openPrivacyPolicy() {
         wx.navigateTo({
@@ -575,14 +576,17 @@ Page({
         if (this.data.loading) {
             return;
         }
-        if (!this.ensureAgreementAccepted()) {
-            return;
-        }
         const context = this.captureLoginContext();
         if (!this.isLoginContextCurrent(context))
             return;
         this.setData({ loading: true });
         try {
+            if (!this.data.agreedPrivacy) {
+                const agreed = await (0, wechat_login_agreement_1.confirmWechatLoginAgreement)();
+                if (!agreed || !this.isLoginContextCurrent(context))
+                    return;
+                this.setAgreement(true);
+            }
             // 1. 获取设备指纹（优先使用缓存的）
             let deviceID = await this.ensureDeviceId();
             if (!this.isLoginContextCurrent(context))

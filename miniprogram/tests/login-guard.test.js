@@ -17,7 +17,7 @@ test('真实登录与资料补全仍保留明确的拒绝或返回入口', () =>
 });
 function load(extension, { token = '', loginOk = true, profile = complete, status = 200, defer = false, deferLogin = false, offline = false, cachedProfile = null } = {}) {
   let definition;
-  const storage = { token, userInfo: cachedProfile ? { id: 9, ...cachedProfile } : { id: 9 } }, toasts = [], events = [], requests = [], shows = [], navigations = [];
+  const storage = { token, userInfo: cachedProfile ? { id: 9, ...cachedProfile } : { id: 9 } }, toasts = [], events = [], requests = [], shows = [], navigations = [], modals = [];
   const nicknameGuard = { data: { visible: false }, setData(v) { Object.assign(this.data, v); }, show(v) { shows.push(v); this.data.visible = true; } };
   const wx = {
     getStorageSync: key => storage[key], setStorageSync: (key, value) => { storage[key] = value; }, removeStorageSync: key => { delete storage[key]; },
@@ -30,18 +30,20 @@ function load(extension, { token = '', loginOk = true, profile = complete, statu
       if (offline) return o.fail(new Error('offline'));
       o.success({ statusCode: status, data: { code: status === 200 ? 0 : status, data: profile } });
     },
-    showToast: o => toasts.push(o.title), navigateTo() {},
+    showToast: o => toasts.push(o.title), showModal: o => modals.push(o), navigateTo() {},
     getCurrentPages: () => [{ route: 'pages/index/index' }, { route: 'pages/aigenerate/aigenerate' }],
     navigateBack: o => navigations.push({ kind: 'back', delta: o && o.delta }),
     switchTab: o => navigations.push({ kind: 'switchTab', url: o && o.url }),
   };
   const source = fs.readFileSync(path.join(root, `miniprogram/components/login-guard/login-guard.${extension}`), 'utf8');
   const code = extension === 'ts' ? ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText : source;
-  vm.runInNewContext(code, { exports: {}, require: name => name.endsWith('profile-validation') ? require(path.join(root, 'miniprogram/components/nickname-guard/profile-validation.js')) : name.endsWith('profile-access') ? { isPublicBrowseRoute: route => String(route || '').startsWith('pages/index/') } : name.endsWith('deviceFingerprint')
+  vm.runInNewContext(code, { exports: {}, require: name => name.endsWith('wechat-login-agreement')
+    ? vm.runInNewContext(fs.readFileSync(path.join(root, 'miniprogram/utils/wechat-login-agreement.js'), 'utf8') + '\nexports;', { exports: {}, wx, Promise })
+    : name.endsWith('profile-validation') ? require(path.join(root, 'miniprogram/components/nickname-guard/profile-validation.js')) : name.endsWith('profile-access') ? { isPublicBrowseRoute: route => String(route || '').startsWith('pages/index/') } : name.endsWith('deviceFingerprint')
     ? { generateDeviceFingerprint: async () => 'dev', getCachedDeviceFingerprint: () => 'dev', cacheDeviceFingerprint() {} }
     : { generateRequestParams: () => ({}), paramsToHeaders: () => ({}) }, Component: d => { definition = d; }, wx, getCurrentPages: wx.getCurrentPages, console: { error() {} } });
   const instance = { ...definition.methods, data: { ...definition.data }, setData(v) { Object.assign(this.data, v); }, selectComponent: () => nicknameGuard, triggerEvent(name, detail) { events.push({ name, detail }); } };
-  return { instance, storage, toasts, events, requests, shows, navigations, nicknameGuard, detach: () => definition.lifetimes.detached.call(instance) };
+  return { instance, storage, toasts, events, requests, shows, navigations, nicknameGuard, modals, detach: () => definition.lifetimes.detached.call(instance) };
 }
 for (const ext of ['ts', 'js']) {
   test(`${ext}: 拒绝登录关闭浮层并返回上一页（审核整改）`, async () => {
@@ -183,7 +185,37 @@ for (const ext of ['ts', 'js']) {
     assert.equal(f.events.filter(e => e.name === 'authenticated').length, 0);
   });
   test(`${ext}: privacy agreement remains necessary for wx login`, async () => {
-    const f = load(ext); await f.instance.check(); await f.instance.onWxLogin(); assert.equal(f.requests.length, 0); assert.ok(f.toasts.some(t => /协议/.test(t)));
+    const f = load(ext);
+    await f.instance.check();
+    const pending = f.instance.onWxLogin();
+    assert.equal(f.modals.length, 1);
+    assert.equal(f.requests.length, 0);
+    f.modals[0].success({ confirm: false, cancel: true });
+    await pending;
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.instance.data.agreedPrivacy, false);
+    assert.equal(f.instance.data.loggingIn, false);
+  });
+  test(`${ext}: 登录浮层同意后自动勾选，关闭后的迟到确认无效`, async () => {
+    const f = load(ext);
+    await f.instance.check();
+    const abandoned = f.instance.onWxLogin();
+    assert.equal(f.modals.length, 1);
+    f.instance.onDismiss();
+    f.modals[0].success({ confirm: true, cancel: false });
+    await abandoned;
+    assert.equal(f.instance.data.agreedPrivacy, false);
+    assert.equal(f.requests.length, 0);
+
+    await f.instance.check();
+    const start = f.instance.onWxLogin();
+    await f.instance.onWxLogin();
+    assert.equal(f.modals.length, 2);
+    f.modals[1].success({ confirm: true, cancel: false });
+    await start;
+    assert.equal(f.instance.data.agreedPrivacy, true);
+    assert.equal(f.storage.token, 'NT');
+    assert.equal(f.requests.filter(request => request.url.endsWith('/login')).length, 1);
   });
   test(`${ext}: failed login cannot grant access or store token`, async () => {
     const f = load(ext, { loginOk: false }); await f.instance.check(); f.instance.onTogglePrivacy(); await f.instance.onWxLogin(); assert.ok(!f.storage.token); assert.equal(f.instance.data.visible, true);
