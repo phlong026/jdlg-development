@@ -20,17 +20,10 @@
                 <text class="designer-profile-name">{{profile.name}}</text>
                 <text class="designer-profile-cert" wx:if="{{profile.certStatusLabel}}">{{profile.certStatusLabel}}</text>
               </view>
-              <view class="designer-profile-chip-row">
-                <view class="designer-profile-chip">
-                  <text class="designer-profile-chip-text">{{profile.experienceText}}</text>
-                </view>
-                <view class="designer-profile-chip designer-profile-chip-clickable" bindtap="onPreviewText" data-title="专业身份" data-content="{{profile.title}}">
-                  <text class="designer-profile-chip-text">{{profile.title}}</text>
-                </view>
-              </view>
+              <text class="designer-profile-meta" bindtap="onPreviewText" data-title="专业身份" data-content="{{profile.title}}">{{profile.title}}{{profile.experienceText ? ' · ' + profile.experienceText : ''}}</text>
             </view>
           </view>
-          <text class="designer-profile-desc designer-profile-desc-clickable" bindtap="onPreviewText" data-title="设计师简介" data-content="{{profile.bioText}}">{{profile.bioText}}</text>
+          <text class="designer-profile-bio" bindtap="onPreviewText" data-title="设计师简介" data-content="{{profile.bioText}}">{{profile.bioText}}</text>
           <view class="designer-profile-region" wx:if="{{profile.region}}">
             <text class="designer-profile-region-label">所在地</text>
             <text class="designer-profile-region-value">{{profile.region}}</text>
@@ -126,8 +119,11 @@
               <button class="designer-work-filter {{workSort === 'latest' ? 'designer-work-filter-selected' : ''}}" bindtap="onWorkSortChange" data-sort="latest">最新发布</button>
               <button class="designer-work-filter {{workSort === 'popular' ? 'designer-work-filter-selected' : ''}}" bindtap="onWorkSortChange" data-sort="popular">点赞最多</button>
             </view>
-            <picker wx:if="{{workStyles.length > 1}}" mode="selector" range="{{workStyles}}" range-key="label" value="{{workStyleIndex}}" bindchange="onWorkStyleChange">
-              <view class="designer-work-filter designer-work-style">{{workStyles[workStyleIndex].label}} ▾</view>
+            <picker wx:if="{{workStyles.length > 1}}" class="designer-work-style-picker" mode="selector" range="{{workStyles}}" range-key="label" value="{{workStyleIndex}}" bindchange="onWorkStyleChange">
+              <view class="designer-work-filter designer-work-style">
+                <text class="designer-work-style-label">{{workStyles[workStyleIndex].label}}</text>
+                <text class="designer-work-style-arrow">▾</text>
+              </view>
             </picker>
           </view>
           <view class="designer-works-waterfall" wx:if="{{workColumns[0].works.length}}">

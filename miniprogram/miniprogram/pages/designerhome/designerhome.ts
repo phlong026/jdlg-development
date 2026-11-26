@@ -104,6 +104,16 @@ function mapCertStatusLabel(status: string): string {
   return '';
 }
 
+function formatDesignerExperience(value: string): string {
+  const prefix = '设计经验：';
+  const duration = (value.startsWith(prefix) ? value.slice(prefix.length) : value).trim();
+  if (duration === '待完善') return '';
+  const years = Number(duration.slice(0, -1));
+  return duration.endsWith('年') && Number.isInteger(years) && years > 0
+    ? `从业 ${years} 年`
+    : duration;
+}
+
 function buildSpecialtyTags(value: string, fallbackTitle: string): string[] {
   const cleanValue = String(value || '').replace(/^专业领域[:：]?/, '').trim();
   const source = cleanValue || fallbackTitle;
@@ -191,8 +201,8 @@ Page({
       avatar: '',
       avatarText: '设',
       title: '室内设计师',
-      experienceText: '一年经验',
-      bioText: '个人信息：室内设计师',
+      experienceText: '',
+      bioText: '室内设计师',
       specialtiesText: '专业领域：室内设计，室外设计，庭院设计',
       region: '',
       certStatusLabel: '',
@@ -519,6 +529,8 @@ Page({
         };
       });
 
+      const biography = String(data?.profile?.bio_text || '室内设计师').trim();
+      const bioPrefix = '个人信息：';
       this.setData({
         loading: false,
         contentReady: !!data.profile && typeof data.profile.name === 'string' && !!data.profile.name.trim(),
@@ -527,8 +539,8 @@ Page({
           avatar: normalizeImageUrl(String(data?.profile?.avatar || '')),
           avatarText: getAvatarText(String(data?.profile?.name || '设计师主页')),
           title: String(data?.profile?.title || '室内设计师'),
-          experienceText: String(data?.profile?.experience_text || '一年经验'),
-          bioText: String(data?.profile?.bio_text || '个人信息：室内设计师'),
+          experienceText: formatDesignerExperience(String(data?.profile?.experience_text || '')),
+          bioText: biography.startsWith(bioPrefix) ? biography.slice(bioPrefix.length).trim() : biography,
           specialtiesText: String(data?.profile?.specialties_text || '专业领域：室内设计，室外设计，庭院设计'),
           region: String(data?.profile?.designer_region || '').trim(),
           certStatusLabel: mapCertStatusLabel(String(data?.profile?.cert_status || '')),

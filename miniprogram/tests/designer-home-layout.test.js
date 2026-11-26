@@ -5,6 +5,18 @@ const path = require('node:path');
 
 const stylePath = path.join(__dirname, '../miniprogram/pages/designerhome/designerhome.scss');
 
+test('主页资料使用职业经验行和纯文本简介，排序和风格筛选共用一行', () => {
+  const wxml = fs.readFileSync(stylePath.replace('.scss', '.wxml'), 'utf8');
+  const style = fs.readFileSync(stylePath, 'utf8');
+  assert.ok(wxml.includes('class="designer-profile-meta"'));
+  assert.ok(wxml.includes("' · ' + profile.experienceText"));
+  assert.ok(wxml.includes('class="designer-profile-bio"'));
+  assert.ok(!wxml.includes('designer-profile-chip'));
+  assert.match(style, /\.designer-work-filters\s*\{[^}]*display:\s*flex[^}]*justify-content:\s*space-between/s);
+  const stylePicker = wxml.split('\n').find(line => line.includes('class="designer-work-style-picker"'));
+  assert.ok(stylePicker?.includes('bindchange="onWorkStyleChange"'));
+});
+
 test('设计师主页拥有独立完整的页面布局样式', () => {
   const style = fs.readFileSync(stylePath, 'utf8');
 
@@ -43,7 +55,7 @@ test('首页按图片比例分列，展开后旧卡位置稳定，点击主页�
   let page, preview;
   const wx = {
     getStorageSync() { return ''; },
-    request(options) { options.success({ statusCode: 200, data: { code: 0, data: { profile: { name: '甲' }, works } } }); },
+    request(options) { options.success({ statusCode: 200, data: { code: 0, data: { profile: { name: '甲', experience_text: '设计经验：18年', bio_text: '个人信息：乡墅宅全案设计。' }, works } } }); },
     stopPullDownRefresh() {},
     previewImage(options) { preview = options.current; },
   };
@@ -51,6 +63,8 @@ test('首页按图片比例分列，展开后旧卡位置稳定，点击主页�
   page.setData = patch => Object.assign(page.data, patch);
   page.data.userId = 9;
   await page.loadDesignerHomepage();
+  assert.equal(page.data.profile.experienceText, '从业 18 年');
+  assert.equal(page.data.profile.bioText, '乡墅宅全案设计。');
   const ids = () => Array.from(page.data.workColumns, col => Array.from(col.works, work => work.id));
   const before = ids();
   assert.equal(before.flat().length, 24);
