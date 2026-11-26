@@ -7,6 +7,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"net/http"
 	"net/url"
@@ -23,12 +26,16 @@ import (
 const liveImageSmokePrompt = "A clean architectural concept sketch of a small modern courtyard house, white background, simple black lines, no text, no logo"
 
 type liveImageSmokeSummary struct {
-	Model            string `json:"model"`
-	EndpointHost     string `json:"endpoint_host"`
-	GeneratedCount   int    `json:"generated_count"`
-	ImageBytes       int64  `json:"image_bytes"`
-	StorageHost      string `json:"storage_host"`
-	StorageGETStatus int    `json:"storage_get_status"`
+	Model            string   `json:"model"`
+	EndpointHost     string   `json:"endpoint_host"`
+	GeneratedCount   int      `json:"generated_count"`
+	Kind             string   `json:"kind"`
+	Width            int      `json:"width"`
+	Height           int      `json:"height"`
+	FallbackModels   []string `json:"fallback_models"`
+	ImageBytes       int64    `json:"image_bytes"`
+	StorageHost      string   `json:"storage_host"`
+	StorageGETStatus int      `json:"storage_get_status"`
 }
 
 func TestLiveImageSmoke(t *testing.T) {
@@ -40,7 +47,7 @@ func TestLiveImageSmoke(t *testing.T) {
 	if cfg.AI.LaoZhangImageBaseURL != defaultLaoZhangImageBaseURL {
 		t.Fatalf("image gateway safety gate rejected host %q", hostname(cfg.AI.LaoZhangImageBaseURL))
 	}
-	if cfg.AI.LaoZhangImageModel != defaultLaoZhangImageModel {
+	if cfg.AI.LaoZhangImageModel != config.LaoZhangWebImageModel {
 		t.Fatalf("image model safety gate rejected %q", cfg.AI.LaoZhangImageModel)
 	}
 	if strings.TrimSpace(cfg.AI.LaoZhangAPIKey) == "" {
@@ -71,16 +78,33 @@ func TestLiveImageSmoke(t *testing.T) {
 	cancelDB()
 
 	processor := NewAITaskProcessor(nil, nil, nil, nil, nil, nil, nil, nil, cfg)
-	runtimeConfig := processor.applyRuntimeAIDrawProviderDefaults(dbConfig, "ai_draw", false)
-	runtimeConfig = processor.normalizeRuntimeAIConfigData(runtimeConfig, "ai_draw", false)
+	referenceURL := os.Getenv("JDLG_DRAW_SMOKE_REFERENCE")
+	hasReference := referenceURL != ""
+	kind, canvas, wantWidth, wantHeight := "text-to-image", "1:1", 2048, 2048
+	prompt := liveImageSmokePrompt
+	if hasReference {
+		kind, canvas, wantHeight = "image-to-image", "16:9", 1152
+		prompt = "Use the attached reference. Keep its background, aspect ratio and central lettering. Add a small thin outline circle in the upper left corner."
+	}
+	runtimeConfig := processor.applyRuntimeAIDrawProviderDefaults(dbConfig, "ai_draw", hasReference)
+	runtimeConfig = processor.normalizeRuntimeAIConfigData(runtimeConfig, "ai_draw", hasReference)
 	if runtimeConfig == nil {
 		t.Fatal("production image config resolved to nil")
 	}
 
 	model := resolveConfiguredModel(runtimeConfig)
 	endpointHost := hostname(runtimeConfig.APIEndpoint)
-	if endpointHost != "api2.laozhang.ai" || model != defaultLaoZhangImageModel {
+	if endpointHost != "api2.laozhang.ai" || model != config.LaoZhangWebImageModel {
 		t.Fatalf("runtime route safety gate rejected model=%q host=%q", model, endpointHost)
+	}
+
+	fallbackModels := make([]string, 0, 3)
+	for _, fallback := range processor.getFallbackAIConfigs("ai_draw", hasReference, runtimeConfig) {
+		fallbackModels = append(fallbackModels, resolveConfiguredModel(fallback))
+	}
+	if len(fallbackModels) != 3 || fallbackModels[0] != config.LaoZhangVIPFallbackImageModel ||
+		fallbackModels[1] != "gemini-3-pro-image-preview" || fallbackModels[2] != "seedream-4-5-251128" {
+		t.Fatalf("unexpected configured fallback chain %v", fallbackModels)
 	}
 
 	cosClient, err := InitCOSClient(cfg, nil)
@@ -89,17 +113,18 @@ func TestLiveImageSmoke(t *testing.T) {
 	}
 	pool := &RequestPool{cfg: cfg, cosClient: cosClient}
 	taskCtx := CreateAITaskContext(
-		fmt.Sprintf("live-smoke-%d", time.Now().Unix()),
+		fmt.Sprintf("draw-web-live-smoke-%d", time.Now().UnixNano()),
 		0,
 		"ai_draw",
 		runtimeConfig,
 		nil,
 		map[string]interface{}{
 			"generate_count": 1,
-			"image_size":     "1024x1024",
+			"canvas":         canvas,
+			"quality":        "hd",
 		},
-		liveImageSmokePrompt,
-		"",
+		prompt,
+		referenceURL,
 		nil,
 	)
 	defer taskCtx.Cancel()
@@ -117,7 +142,27 @@ func TestLiveImageSmoke(t *testing.T) {
 		t.Fatalf("verify generated image URL: %v", err)
 	}
 
+	downloadCtx, cancel := context.WithTimeout(taskCtx.ctx, 45*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(downloadCtx, http.MethodGet, result.ResultURL, nil)
+	if err != nil {
+		t.Fatal("could not build served output dimensions check")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal("could not download served output for dimensions check")
+	}
+	defer resp.Body.Close()
+	imageConfig, _, err := image.DecodeConfig(io.LimitReader(resp.Body, 32<<20))
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatal("could not decode served image header")
+	}
+	if imageConfig.Width != wantWidth || imageConfig.Height != wantHeight {
+		t.Fatalf("served dimensions %dx%d, want %dx%d", imageConfig.Width, imageConfig.Height, wantWidth, wantHeight)
+	}
+
 	summaryJSON, err := json.Marshal(liveImageSmokeSummary{
+		Kind: kind, Width: imageConfig.Width, Height: imageConfig.Height, FallbackModels: fallbackModels,
 		Model:            result.UsedModel,
 		EndpointHost:     hostname(result.APIEndpoint),
 		GeneratedCount:   len(result.ResultURLs),
