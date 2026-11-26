@@ -3,7 +3,7 @@ import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
 import { getCachedDeviceFingerprint } from '../../utils/deviceFingerprint';
 import { resolveAssetPath, normalizeCosUrl } from '../../utils/asset';
 import { getPageCache, prefetchImages, setPageCache } from '../../utils/perf';
-import { prepareShareCardImage, prepareTimelineShareImage } from '../../utils/shareImage';
+import { contentShareFallbackImage, prepareShareCardImage, prepareTimelineShareImage } from '../../utils/shareImage';
 import { toggleFavorite } from '../../utils/favoriteApi';
 
 // API基础地址
@@ -42,9 +42,9 @@ function mapDesignerCertStatusLabel(status: string): string {
 }
 
 function getTimelineSharePayload(this: any) {
-  const shareSourceUrl = this.getCurrentShareSourceUrl();
+  const shareSourceUrl = this.getPublicShareSourceUrl();
   const timelineImageUrl = this.getPreparedTimelineShareImageUrl(shareSourceUrl);
-  if (!this.data.contentReady || !this.data.template || !shareSourceUrl || !timelineImageUrl) {
+  if (!this.data.contentReady || !this.data.timelineShareReady || !timelineImageUrl) {
     return {};
   }
   return {
@@ -65,6 +65,8 @@ Page({
     templateId: 0,
     template: null as any,
     contentReady: false,
+    timelineShareReady: false,
+    publicShareImages: [] as string[],
     unlocked: false,
     token: '',
     loading: false,
@@ -157,6 +159,8 @@ Page({
       token,
       previewShowMenu: false,
       contentReady: false,
+      timelineShareReady: false,
+      publicShareImages: [],
       template: null,
       templateName: '',
       mainImage: '',
@@ -288,10 +292,10 @@ Page({
    * 生命周期函数--监听页面显示
    */
   onShareAppMessage() {
-    const shareSourceUrl = this.getCurrentShareSourceUrl();
-    if (!this.data.contentReady || !this.data.template || !shareSourceUrl) {
+    if (!this.data.contentReady) {
       return {};
     }
+    const shareSourceUrl = this.getPublicShareSourceUrl();
     const query = this.buildTemplateShareQuery(shareSourceUrl);
     return {
       title: this.data.templateName || '甲第灵光 · 模板详情',
@@ -976,13 +980,14 @@ Page({
         downloadActionText: String(res.download_action_text || this.data.downloadActionText),
         downloadActionHint: String(res.download_action_hint || this.data.downloadActionHint),
         enterpriseWechatVerified: !!res.user_phone_verified,
+        timelineShareReady: false,
         accountEnhancementState: 'ready',
         accountEnhancementError: '',
       });
       this.prepareHeroImageHeights(imageList, Number(res.image_width || 0), Number(res.image_height || 0));
       void prefetchImages(imageList, 2);
       this.updatePrimaryActionState();
-      await this.prepareCurrentShareImages(this.getCurrentShareSourceUrl());
+      void this.prepareCurrentShareImages();
     } catch (error: any) {
       const statusCode = Number(error?.statusCode || 0);
       const responseCode = Number(error?.responseCode || 0);
@@ -1038,7 +1043,7 @@ Page({
     if (!silent) {
       this.setData({ loading: true });
     }
-    this.setData({ contentReady: false });
+    this.setData({ contentReady: false, timelineShareReady: false });
 
     const token = this.data.token;
     try {
@@ -1117,6 +1122,8 @@ Page({
 
       this.setData({
         template: res,
+        contentReady: Number(res.id) === this.data.templateId && this.data.templateId > 0,
+        publicShareImages: imageList.map(normalizeCosUrl).filter(Boolean),
         unlocked: !!res.unlocked,
         loading: false,
         templateName: res.name || '',
@@ -1147,7 +1154,7 @@ Page({
       this.detailLoadedToken = String(token || '').trim();
       void prefetchImages([mainImage, ...imageList], 2);
       void this.loadComments();
-      await this.prepareCurrentShareImages(imageList[currentImageIndex] || mainImage || imageList[0] || '');
+      void this.prepareCurrentShareImages();
       if (Number(userInfo.userId) > 0) {
         void this.loadCreatorCertificationStatus(Number(userInfo.userId));
       }
@@ -1162,6 +1169,8 @@ Page({
       this.setData({
         loading: false,
         contentReady: false,
+        timelineShareReady: false,
+        publicShareImages: [],
         template: null,
         templateName: '',
         mainImage: '',
@@ -1504,15 +1513,22 @@ Page({
 
   onSwiperChange(e: any) {
     const current = e.detail?.current ?? 0;
-    this.setData({ currentImageIndex: current, contentReady: false });
+    this.setData({ currentImageIndex: current, timelineShareReady: false });
     this.refreshHeroHeightByIndex(current);
-    void this.prepareCurrentShareImages(this.getCurrentShareSourceUrl(current));
+    void this.prepareCurrentShareImages();
   },
 
-  getCurrentShareSourceUrl(index?: number): string {
+  getCurrentShareSourceUrl(): string {
     const imageList = Array.isArray(this.data.imageList) ? this.data.imageList : [];
-    const safeIndex = typeof index === 'number' ? Math.max(0, Number(index)) : Math.max(0, Number(this.data.currentImageIndex || 0));
+    const safeIndex = Math.max(0, Number(this.data.currentImageIndex || 0));
     return String(imageList[safeIndex] || this.data.mainImage || imageList[0] || '').trim();
+  },
+
+  getPublicShareSourceUrl(): string {
+    // The account endpoint may replace the gallery with paid original images.
+    const currentImage = normalizeCosUrl(this.getCurrentShareSourceUrl());
+    const publicImages = this.data.publicShareImages;
+    return publicImages.includes(currentImage) ? currentImage : publicImages[0] || '';
   },
 
   buildShareImageRef(sourceUrl: string): string {
@@ -1531,9 +1547,10 @@ Page({
   },
 
   getPreparedShareImageUrl(sourceUrl: string): string {
-    return this.data.shareImageSourceUrl === sourceUrl && this.data.shareImageUrl
-      ? this.data.shareImageUrl
-      : sourceUrl;
+    if (sourceUrl && this.data.shareImageSourceUrl === sourceUrl && this.data.shareImageUrl) {
+      return this.data.shareImageUrl;
+    }
+    return sourceUrl.startsWith('https://') ? sourceUrl : contentShareFallbackImage();
   },
 
   getPreparedTimelineShareImageUrl(sourceUrl: string): string {
@@ -1542,67 +1559,29 @@ Page({
       : '';
   },
 
-  async prepareCurrentShareImages(sourceUrl?: string) {
-    const shareSourceUrl = String(sourceUrl || this.getCurrentShareSourceUrl()).trim();
-    this.setData({ contentReady: false });
+  async prepareCurrentShareImages() {
+    const shareSourceUrl = this.getPublicShareSourceUrl();
+    if (this.data.timelineShareReady) this.setData({ timelineShareReady: false });
+    if (!this.data.contentReady || !shareSourceUrl) return;
     await Promise.all([
       this.prepareCurrentShareImage(shareSourceUrl),
       this.prepareCurrentTimelineShareImage(shareSourceUrl),
     ]);
-    if (
-      shareSourceUrl
-      && this.data.template
-      && this.getCurrentShareSourceUrl() === shareSourceUrl
-      && this.data.shareImageSourceUrl === shareSourceUrl
-      && this.data.timelineShareImageSourceUrl === shareSourceUrl
-      && Boolean(this.data.shareImageUrl)
-      && Boolean(this.data.timelineShareImageUrl)
-    ) {
-      this.setData({ contentReady: true });
-    }
   },
 
-  async prepareCurrentShareImage(sourceUrl?: string) {
-    const shareSourceUrl = String(sourceUrl || this.getCurrentShareSourceUrl()).trim();
-    if (!shareSourceUrl) {
-      this.setData({
-        shareImageUrl: '',
-        shareImageSourceUrl: '',
-      });
-      return;
-    }
-    this.setData({
-      shareImageUrl: '',
-      shareImageSourceUrl: shareSourceUrl,
-    });
+  async prepareCurrentShareImage(shareSourceUrl: string) {
+    this.setData({ shareImageUrl: '', shareImageSourceUrl: shareSourceUrl });
     const shareImageUrl = await prepareShareCardImage(shareSourceUrl);
-    if (this.data.shareImageSourceUrl !== shareSourceUrl) {
-      return;
-    }
-    if (shareImageUrl) {
-      this.setData({ shareImageUrl });
+    if (shareImageUrl && this.data.contentReady && this.getPublicShareSourceUrl() === shareSourceUrl) {
+      this.setData({ shareImageUrl, shareImageSourceUrl: shareSourceUrl });
     }
   },
 
-  async prepareCurrentTimelineShareImage(sourceUrl?: string) {
-    const shareSourceUrl = String(sourceUrl || this.getCurrentShareSourceUrl()).trim();
-    if (!shareSourceUrl) {
-      this.setData({
-        timelineShareImageUrl: '',
-        timelineShareImageSourceUrl: '',
-      });
-      return;
-    }
-    this.setData({
-      timelineShareImageUrl: '',
-      timelineShareImageSourceUrl: shareSourceUrl,
-    });
+  async prepareCurrentTimelineShareImage(shareSourceUrl: string) {
+    this.setData({ timelineShareImageUrl: '', timelineShareImageSourceUrl: shareSourceUrl });
     const timelineShareImageUrl = await prepareTimelineShareImage(shareSourceUrl);
-    if (this.data.timelineShareImageSourceUrl !== shareSourceUrl) {
-      return;
-    }
-    if (timelineShareImageUrl) {
-      this.setData({ timelineShareImageUrl });
+    if (timelineShareImageUrl && this.data.contentReady && this.getPublicShareSourceUrl() === shareSourceUrl) {
+      this.setData({ timelineShareImageUrl, timelineShareImageSourceUrl: shareSourceUrl, timelineShareReady: true });
     }
   },
 
