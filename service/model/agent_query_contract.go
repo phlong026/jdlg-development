@@ -1,0 +1,92 @@
+package model
+
+import (
+	"errors"
+	"time"
+)
+
+// A valid event cursor that cannot be continued must be replaced by a fresh
+// owned Run snapshot. Malformed input still uses ErrAgentRunInvalid.
+var ErrAgentQueryResetRequired = errors.New("agent event cursor requires a fresh snapshot")
+
+// Query records are internal service inputs. They have no JSON contract: the
+// service constructs an explicit public projection and signs preview objects.
+// No query record contains execution ciphertext or provider configuration.
+type AgentQueryRun struct {
+	ID, UserID, ConversationID               int64
+	TaskNo, ConversationNo, Title, ModelCode string
+	Status, CurrentStage, ErrorCode          string
+	CancelRequested                          bool
+	InputTokens, OutputTokens                uint64
+	UsageUnknown                             bool
+	CreatedAt, UpdatedAt                     time.Time
+	StartedAt, CompletedAt                   *time.Time
+}
+
+type AgentQueryMessage struct {
+	TaskNo, Role, MessageType, ContentText string
+	SequenceNo                             uint64
+	CreatedAt                              time.Time
+}
+
+type AgentQueryStep struct {
+	StepCode, StepName, Status, ToolName, ChildTaskNo, ErrorCode string
+	StepOrder                                                    uint32
+	Progress                                                     uint8
+	StartedAt, CompletedAt                                       *time.Time
+}
+
+type AgentQueryArtifact struct {
+	Record             AgentArtifactRecord
+	TaskNo             string
+	DownloadImageIndex int // position among the child's complete images, not its original slot
+}
+
+type AgentRunSnapshotRecord struct {
+	Run            AgentQueryRun
+	Request        AgentRunRequestMeta
+	Messages       []AgentQueryMessage
+	Attachments    []AgentAttachmentRecord
+	Steps          []AgentQueryStep
+	Artifacts      []AgentQueryArtifact
+	SourceArtifact *AgentQueryArtifact
+	LastEventID    uint64
+}
+
+type AgentConversationListItem struct {
+	ID, UserID                    int64
+	ConversationNo, Title, Status string
+	LastRunTaskNo, LastRunStatus  string
+	LastMessageAt                 *time.Time
+	CreatedAt                     time.Time
+	CoverArtifact                 *AgentQueryArtifact
+}
+
+type AgentConversationPage struct {
+	Items      []AgentConversationListItem
+	NextCursor string
+	HasMore    bool
+}
+
+type AgentConversationDetailRecord struct {
+	Conversation AgentConversationListItem
+	Runs         []AgentQueryRun
+	Messages     []AgentQueryMessage
+	Artifacts    []AgentQueryArtifact
+	NextCursor   string
+	HasMore      bool
+}
+
+type AgentQueryEvent struct {
+	Seq               uint64
+	Type, PayloadJSON string
+	CreatedAt         time.Time
+}
+
+type AgentRunEventPage struct {
+	Run          AgentQueryRun
+	Events       []AgentQueryEvent
+	LastEventID  uint64 // event head in the same repeatable-read snapshot
+	NextAfterSeq uint64 // last returned event, or the input cursor for an empty page
+	HasMore      bool   // persisted events remain; not a signal that the Run is active
+}

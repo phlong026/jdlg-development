@@ -79,7 +79,8 @@ var miniprogramProfilePublicTransport = map[string]map[string]bool{
 // Keep every static path explicit; dynamic paths are matched by their route shape.
 var miniprogramProfileAuthOnly = map[string]map[string]bool{
 	http.MethodGet: {
-		miniprogramAPIPrefix + "/agent/models": true,
+		miniprogramAPIPrefix + "/agent/models":        true,
+		miniprogramAPIPrefix + "/agent/conversations": true,
 		// Permission discovery on My is account metadata, not a creator operation.
 		miniprogramAPIPrefix + "/workbench-authorization":              true,
 		miniprogramAPIPrefix + "/building-code-documents":              true,
@@ -254,7 +255,7 @@ func isMiniprogramProfileAuthOnly(method, path string) bool {
 		segment := pathSingleSegmentBetween(path, prefix, suffix)
 		return segment != "" && path == prefix+segment+suffix
 	case http.MethodGet:
-		return pathSingleSegmentBetween(path, miniprogramAPIPrefix+"/agent/attachments/", "") != "" ||
+		return exactAgentQueryAuthPath(path) || pathSingleSegmentBetween(path, miniprogramAPIPrefix+"/agent/attachments/", "") != "" ||
 			positiveIDSegment(path, miniprogramAPIPrefix+"/ai/task/", "/info") ||
 			pathSingleSegmentBetween(path, miniprogramAPIPrefix+"/ai/video/poll/", "") != "" ||
 			pathSingleSegmentBetween(path, miniprogramAPIPrefix+"/ai/video/query/", "") != ""
