@@ -11,6 +11,36 @@ function importLinkKind(text) {
 const DEFAULT_SORT = 'created_at';
 const DEFAULT_IMPORT_RIGHTS = 'authorized';
 const COST_REPORT_ROUTE = 'pages/aicostshare/aicostshare';
+const READER_ROUTE = 'pages/contentreader/contentreader';
+const SOURCE_ROUTES = new Map([
+  ['pages/aitooldetail/aitooldetail', 'id'],
+  ['pages/aitoolworkbench/aitoolworkbench', 'id'],
+  ['pages/inspirationdetail/inspirationdetail', 'id'],
+  ['pages/utilitytooldetail/utilitytooldetail', 'id'],
+  ['pages/templatesquaredetails/templatesquaredetails', 'id'],
+  ['pages/designerhome/designerhome', 'userId'],
+]);
+const CONTENT_LABELS = { note: '项目笔记', document: '文件', gallery: '图集笔记', video: '视频笔记', article: '文章' };
+const SOURCE_LABELS = { ai_tool: 'AI 工具', template: '模板', inspiration: '灵感', utility_tool: '实用工具', designer: '设计师主页', cost_snapshot: '造价报告' };
+const DOCUMENT_LABELS = {
+  'application/pdf': 'PDF',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'Word',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'PPT',
+};
+
+function sourceContentURL(route, contentID) {
+  const key = SOURCE_ROUTES.get(route);
+  const sourceID = /^legacy:[a-f0-9]{1,8}:([1-9]\d{0,15})$/.exec(contentID)?.[1];
+  if (!key || !sourceID || !Number.isSafeInteger(Number(sourceID))) return '';
+  const { binding } = require('../../utils/tracking/routes');
+  if (binding(route, { [key]: sourceID }).id !== contentID) return '';
+  return '/' + route + '?' + key + '=' + sourceID;
+}
+
+function readerURL(id, version, preview = false) {
+  return '/' + READER_ROUTE + '?' + (preview ? 'management_preview=1&' : '')
+    + 'content_id=' + encodeURIComponent(id) + '&content_version=' + encodeURIComponent(String(version));
+}
 // Square server thumbnails fill one column: (750rpx - 64rpx page padding - 12rpx gap) / 2.
 const WORKBENCH_COVER_EDGE_RPX = 337;
 const FIRST_SCREEN_COVER_COUNT = 4;
@@ -41,7 +71,7 @@ function contentKind(item) {
   return 'article';
 }
 function canShareContent(item) {
-  return item.status === 'published' && Number(item.version) > 0 && (!item.route_key || item.route_key === 'pages/contentreader/contentreader');
+  return !item.read_only && item.status === 'published' && Number(item.version) > 0 && (!item.route_key || item.route_key === READER_ROUTE);
 }
 function canDuplicateContent(item) {
   return !item.read_only && ['gallery', 'video'].includes(item.kind || contentKind(item))
@@ -52,12 +82,10 @@ function copyOperationStorageKey(account, item) {
   for (let index = 0; index < account.length; index += 1) hash = Math.imul(hash ^ account.charCodeAt(index), 16777619);
   return ['workbench-copy', (hash >>> 0).toString(16), item.owner_id, item.content_id, item.revision, item.version].join(':');
 }
-function listCover(item, kind) {
-  if (kind === 'document') return null;
-  if (item.cover?.kind === 'image' && item.cover.media_id) return item.cover;
+function firstContentImage(item, kind) {
   const images = (item.media || []).filter(asset => asset.kind === 'image' && asset.media_id);
   if (!images.length) return null;
-  if (kind === 'gallery' && item.body) {
+  if ((kind === 'gallery' || item.body_format === 'article_v2') && item.body) {
     try {
       const blocks = JSON.parse(item.body).blocks;
       const first = Array.isArray(blocks) && blocks.find(block => block.kind === 'image' && block.media_id);
@@ -67,9 +95,45 @@ function listCover(item, kind) {
   return images[0];
 }
 
+function resolveListCover(item, kind) {
+  if (item.read_only) {
+    if (item.cover?.kind !== 'image' || !item.cover.url) return null;
+    const { normalizeCosUrl } = require('../../utils/asset');
+    const url = normalizeCosUrl(String(item.cover.url).trim());
+    return /^https:\/\/[a-z0-9.-]+(?:[/?#][^\s]*)?$/i.test(url) ? { kind: 'source', url } : null;
+  }
+  if (kind === 'document') {
+    const asset = (item.media || []).find(media => media.kind === 'document' && media.media_id);
+    return asset ? { kind: 'document', media_id: asset.media_id } : null;
+  }
+  const first = firstContentImage(item, kind);
+  if (item.cover?.kind !== 'image' || !item.cover.media_id) return first || null;
+  return {
+    ...item.cover,
+    fallback_id: first && first.media_id !== item.cover.media_id ? first.media_id : '',
+  };
+}
+
+function previewSummary(item, kind) {
+  if (kind !== 'article' || item.read_only) return '';
+  const body = String(item.body || '');
+  if (item.body_format !== 'article_v2') return body.trim().slice(0, 70);
+  try {
+    const first = JSON.parse(body).blocks?.find(block => block.kind === 'paragraph' && typeof block.text === 'string' && block.text.trim());
+    return first ? first.text.trim().slice(0, 70) : '';
+  } catch (_) { return ''; }
+}
+
 function contentRow(item, previous, canManage) {
   const kind = contentKind(item);
-  const cover = listCover(item, kind);
+  const cover = resolveListCover(item, kind);
+  const isShareable = canShareContent(item);
+  const document = kind === 'document' ? (item.media || []).find(asset => asset.kind === 'document') : null;
+  const label = item.read_only ? SOURCE_LABELS[item.type] || '原内容' : DOCUMENT_LABELS[document?.mime] || CONTENT_LABELS[kind];
+  const existingCover = previous && previous.owner_id === (item.owner_id || '')
+    && previous.revision === Number(item.revision || 0) && previous.version === Number(item.version || 0)
+    && previous.cover?.kind === cover?.kind && previous.cover?.media_id === cover?.media_id
+    && previous.cover?.fallback_id === cover?.fallback_id;
   const date = item.created_at ? new Date(item.created_at) : null;
   const source = item.source_platform || item.platform || item.source?.platform || '';
   return {
@@ -78,13 +142,14 @@ function contentRow(item, previous, canManage) {
     read_only: !!item.read_only, route_key: item.route_key || '', owner_id: item.owner_id || '',
     collection_id: item.collection_id || '', collection_title: item.collection_title || '', cover,
     cover_height_rpx: cover ? WORKBENCH_COVER_EDGE_RPX : kind === 'video' ? 220 : kind === 'document' || kind === 'note' ? 240 : 320,
-    kind, kind_label: { note: '项目笔记', document: '文件', gallery: '图集笔记', video: '视频笔记', article: '文章' }[kind],
+    kind, preview_label: label, preview_summary: previewSummary(item, kind),
     source_label: source ? platformText(source) : '',
     status_label: { published: '已发布', revoked: '已撤回', draft: '草稿' }[item.status] || '草稿',
-    action_label: item.route_key === COST_REPORT_ROUTE ? '查看报告' : kind === 'document' ? '预览文档' : item.status === 'published' && Number(item.version) > 0 ? '分享' : item.status === 'draft' ? '继续编辑' : '查看内容',
-    can_preview_video: canManage && kind === 'video' && !item.read_only && canShareContent(item),
+    action_label: item.route_key === COST_REPORT_ROUTE ? '查看报告' : item.read_only ? '查看原内容'
+      : kind === 'document' ? '预览文档' : isShareable ? '预览' : item.status === 'draft' ? '继续编辑' : '查看内容',
+    can_preview: !!canManage && isShareable, can_share: isShareable,
     date_label: date && !Number.isNaN(date.getTime()) ? (date.getMonth() + 1) + '月' + date.getDate() + '日' : '',
-    cover_path: previous && previous.cover_path && previous.owner_id === (item.owner_id || '') && previous.revision === Number(item.revision || 0) && previous.version === Number(item.version || 0) && previous.cover?.media_id === cover?.media_id ? previous.cover_path : '', cover_error: false,
+    cover_path: cover?.url || (existingCover ? previous.cover_path : '') || '',
     view_count: Number(item.page_views || 0),
     share_count: Number(item.share_count || 0),
     visitor_count: Number(item.identified_count || 0) + Number(item.anonymous_count || 0),
@@ -346,7 +411,7 @@ Page({
   watchCovers(epoch) {
     if (!this.current(epoch)) return;
     this.stopCoverObserver();
-    const rows = this.data.visibleItems.filter(row => row.cover && !row.cover_path);
+    const rows = this.data.visibleItems.filter(row => row.cover && row.cover.kind !== 'source' && !row.cover_path);
     if (!rows.length) return;
     if (!wx.createIntersectionObserver) {
       void this.loadCovers(epoch, rows);
@@ -375,13 +440,13 @@ Page({
     });
   },
   async loadCovers(epoch, rows) {
-    if (!api.downloadWorkbenchCover) return;
     if (!this._coverState || this._coverState.epoch !== epoch) this._coverState = { epoch, queue: [], seen: new Set(), running: false };
     const state = this._coverState;
-    rows.filter(item => item.cover && item.cover.kind === 'image').forEach(item => {
+    rows.filter(item => item.cover && item.cover.kind !== 'source').forEach(item => {
       const existing = this.data.items.find(row => row.content_id === item.content_id);
-      if (!existing || existing.version !== item.version || existing.cover?.media_id !== item.cover.media_id || existing.cover_path) return;
-      const key = item.content_id + ':' + item.version + ':' + item.cover.media_id;
+      if (!existing || existing.revision !== item.revision || existing.version !== item.version
+        || existing.cover?.media_id !== item.cover.media_id || existing.cover_path) return;
+      const key = [item.content_id, item.version, item.revision, item.cover.media_id].join(':');
       if (!state.seen.has(key)) { state.seen.add(key); state.queue.push(item); }
     });
     if (state.running || !state.queue.length) return;
@@ -391,14 +456,22 @@ Page({
       while (state.queue.length && this.current(epoch)) {
         const item = state.queue.shift();
         let local = '';
-        try { local = await api.downloadWorkbenchCover(item.cover.media_id); } catch (_) { /* A failed cover keeps the content row usable. */ }
+        try {
+          local = item.cover.kind === 'document'
+            ? await api.downloadDocumentPreviewPage?.(item.content_id, 1)
+            : await api.downloadWorkbenchCover?.(item.cover.media_id);
+        } catch (_) { /* The preview still identifies the content if its image is unavailable. */ }
+        if (!local && item.cover.fallback_id && this.current(epoch)) {
+          try { local = await api.downloadWorkbenchCover?.(item.cover.fallback_id); } catch (_) { /* Keep the title preview. */ }
+        }
         if (!this.current(epoch)) return;
         const index = this.data.items.findIndex(row => row.content_id === item.content_id);
-        if (index < 0 || this.data.items[index].version !== item.version || this.data.items[index].cover?.media_id !== item.cover.media_id) continue;
+        if (index < 0 || this.data.items[index].revision !== item.revision || this.data.items[index].version !== item.version
+          || this.data.items[index].cover?.media_id !== item.cover.media_id) continue;
         const visible = this.data.visibleItems.findIndex(row => row.content_id === item.content_id);
         const patch = {};
-        if (index >= 0) { patch['items[' + index + '].cover_path'] = local; patch['items[' + index + '].cover_error'] = !local; }
-        if (visible >= 0) { patch['visibleItems[' + visible + '].cover_path'] = local; patch['visibleItems[' + visible + '].cover_error'] = !local; }
+        patch['items[' + index + '].cover_path'] = local || '';
+        if (visible >= 0) patch['visibleItems[' + visible + '].cover_path'] = local || '';
         this.setData(patch);
       }
     };
@@ -414,7 +487,6 @@ Page({
       const index = this.data[field].findIndex(item => item.content_id === id && item.cover_path === path);
       if (index >= 0) {
         patch[field + '[' + index + '].cover_path'] = '';
-        patch[field + '[' + index + '].cover_error'] = true;
       }
     }
     if (Object.keys(patch).length) this.setData(patch);
@@ -701,21 +773,29 @@ Page({
       else wx.showToast({ title: '造价报告链接无效', icon: 'none' });
       return;
     }
+    if (data.readOnly || id.startsWith('legacy:')) {
+      const url = sourceContentURL(data.route, id);
+      if (url) this.navigate(url);
+      else wx.showToast({ title: '原内容已不可用', icon: 'none' });
+      return;
+    }
     if (data.kind === 'document') {
       this.navigate('/pages/documentpreview/documentpreview?id=' + encodeURIComponent(id));
       return;
     }
-    if (data.status === 'published' && version > 0 && !data.readOnly && (!data.route || data.route === 'pages/contentreader/contentreader')) {
-      this.navigate('/pages/contentreader/contentreader?content_id=' + encodeURIComponent(id) + '&content_version=' + encodeURIComponent(String(version)));
+    if (data.status === 'published' && version > 0 && (!data.route || data.route === READER_ROUTE)) {
+      const item = this.data.items.find(row => row.content_id === id && row.version === version);
+      const preview = item?.can_preview && this.data.context?.can_manage === true && this.current(this._epoch);
+      this.navigate(readerURL(id, version, preview));
       return;
     }
     this.navigate('/pages/contentedit/contentedit?id=' + encodeURIComponent(id));
   },
-  openVideoPreview(event) {
+  openPublishedShare(event) {
     const id = String(event.currentTarget.dataset.id || '');
     const item = this.data.items.find(row => row.content_id === id);
-    if (!item?.can_preview_video || this.data.context?.can_manage !== true || !this.current(this._epoch)) return;
-    this.navigate('/pages/contentreader/contentreader?management_preview=1&content_id=' + encodeURIComponent(id) + '&content_version=' + encodeURIComponent(String(item.version)));
+    if (!item || !canShareContent(item) || !this.current(this._epoch)) return;
+    this.navigate(readerURL(id, item.version));
   },
   editContent(event) {
     const id = String(event.currentTarget.dataset.id || '');
@@ -737,7 +817,7 @@ Page({
       if (item.status === 'published' || canDuplicateContent(item)) actions.push({ label: '编辑内容', run: () => this.editContent(event) });
       if (canShareContent(item)) actions.push({
         label: '分享',
-        run: () => this.openContent({ currentTarget: { dataset: { id, kind: item.kind, status: item.status, version: item.version, route: item.route_key } } }),
+        run: () => this.openPublishedShare(event),
       });
       if (this.data.context?.can_manage && canDuplicateContent(item)) actions.push({ label: '创建副本', run: () => void this.duplicateContent(item, epoch) });
     }

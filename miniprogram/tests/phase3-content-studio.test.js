@@ -27,7 +27,11 @@ function runtime(overrides = {}, wxOverrides = {}, timerOverrides = {}) {
     listImports: async () => ({ items: [] }),
   }, overrides);
   vm.runInNewContext(fs.readFileSync(source, 'utf8'), {
-    Page: value => { definition = value; }, require: () => api,
+    Page: value => { definition = value; }, require: name => {
+      if (name === '../../utils/tracking/routes') return require('../miniprogram/utils/tracking/routes');
+      if (name === '../../utils/asset') return require('../miniprogram/utils/asset');
+      return api;
+    },
     wx: { getStorageSync: key => storage.get(key), setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key), hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => { navigations.push(value.url); value.success?.(); }, showToast() {}, ...wxOverrides, showActionSheet(options) { actionSheet = options; }, getClipboardData: options => options.success({ data: 'https://mp.weixin.qq.com/s/original' }) },
     setTimeout, clearTimeout, console, ...timerOverrides,
   });
@@ -402,7 +406,8 @@ test('studio trusts presentation and never turns a mixed article into a video ro
   });
   page.onShow(); await tick(); await tick();
   assert.deepEqual(page.data.items.map(item => item.kind), ['article', 'gallery']);
-  assert.equal(page.data.items[1].action_label, '分享');
+  assert.equal(page.data.items[1].action_label, '预览');
+  assert.equal(page.data.items[1].can_share, true);
   assert.deepEqual(page.data.categories.map(item => item.key), ['all', 'gallery', 'video', 'article', 'note', 'document']);
   await page.selectCategory({ currentTarget: { dataset: { key: 'gallery' } } });
   assert.equal(seen.at(-1).type, 'gallery');
@@ -432,33 +437,41 @@ test('published rows open their immutable reader while drafts continue in the ed
   ]);
 });
 
-test('published videos have a management preview independent of their share reader', async () => {
+test('published works have a management preview independent of their share reader', async () => {
   const { page, navigations, actionSheet } = runtime({
     listContents: async () => ({ items: [
       { content_id: 'video-a', presentation: 'video', status: 'published', version: 3 },
       { content_id: 'video-b', presentation: 'video', status: 'draft' },
       { content_id: 'video-c', presentation: 'video', status: 'published', version: 2, read_only: true },
+      { content_id: 'gallery-a', presentation: 'gallery', status: 'published', version: 4 },
     ] }),
   });
   page.onShow(); await tick();
-  const [published, draft, readOnly] = page.data.items;
-  assert.equal(published.can_preview_video, true);
-  assert.equal(draft.can_preview_video, false);
-  assert.equal(readOnly.can_preview_video, false);
+  const [published, draft, readOnly, gallery] = page.data.items;
+  assert.equal(published.can_preview, true);
+  assert.equal(draft.can_preview, false);
+  assert.equal(readOnly.can_preview, false);
+  assert.equal(gallery.can_preview, true);
   const template = fs.readFileSync(path.join(path.dirname(source), 'content-card.wxml'), 'utf8');
-  assert.match(template, /<button wx:if="\{\{item.can_preview_video\}\}"[^>]*catchtap="openVideoPreview"[^>]*>预览<\/button>/);
+  assert.match(template, /catchtap="openPublishedShare"[^>]*>分享<\/button>/);
   const event = id => ({ currentTarget: { dataset: { id } } });
-  page.openVideoPreview(event('video-b'));
-  page.openVideoPreview(event('video-c'));
-  page.openVideoPreview(event('video-a'));
-  assert.deepEqual(navigations, ['/pages/contentreader/contentreader?management_preview=1&content_id=video-a&content_version=3']);
+  page.openPublishedShare(event('video-b'));
+  page.openPublishedShare(event('video-c'));
+  page.openContent({ currentTarget: { dataset: { id: 'video-a', status: 'published', version: 3 } } });
+  page.openContent({ currentTarget: { dataset: { id: 'gallery-a', status: 'published', version: 4 } } });
+  assert.deepEqual(navigations, [
+    '/pages/contentreader/contentreader?management_preview=1&content_id=video-a&content_version=3',
+    '/pages/contentreader/contentreader?management_preview=1&content_id=gallery-a&content_version=4',
+  ]);
+  page.openPublishedShare(event('gallery-a'));
+  assert.equal(navigations.at(-1), '/pages/contentreader/contentreader?content_id=gallery-a&content_version=4');
   page.openContentMore(event('video-a'));
   const share = actionSheet();
   share.success({ tapIndex: share.itemList.indexOf('分享') });
   assert.equal(navigations.at(-1), '/pages/contentreader/contentreader?content_id=video-a&content_version=3');
   page.setData({ 'context.can_manage': false });
-  page.openVideoPreview(event('video-a'));
-  assert.equal(navigations.length, 2);
+  page.openContent({ currentTarget: { dataset: { id: 'video-a', status: 'published', version: 3 } } });
+  assert.equal(navigations.at(-1), '/pages/contentreader/contentreader?content_id=video-a&content_version=3');
 });
 
 test('document rows open the private inline preview and label the action truthfully', async () => {
@@ -485,10 +498,54 @@ test('published content keeps editing in its more menu while the row remains the
   assert.doesNotMatch(template, />编辑<\/button>/);
 });
 
-test('legacy snapshots keep their existing read-only editor instead of calling native published-content APIs', () => {
-  const harness = runtime();
-  harness.page.openContent({ currentTarget: { dataset: { id: 'legacy-a', status: 'published', version: 3, readOnly: true, route: 'pages/work/work' } } });
-  assert.deepEqual(harness.navigations, ['/pages/contentedit/contentedit?id=legacy-a']);
+test('legacy snapshots open the allowed source page and never send snapshot IDs into the editor', async () => {
+  const snapshots = [
+    ['legacy:ca57ffbb:2', 'pages/aitooldetail/aitooldetail', 'id=2'],
+    ['legacy:d7394f5b:2', 'pages/aitoolworkbench/aitoolworkbench', 'id=2'],
+    ['legacy:82777fbb:425', 'pages/templatesquaredetails/templatesquaredetails', 'id=425'],
+  ];
+  const notices = [];
+  const { page, navigations } = runtime({ listContents: async () => ({ items: snapshots.map(([id, route]) => ({
+    content_id: id, route_key: route, status: 'published', version: 1, read_only: true,
+  })) }) }, { showToast: value => notices.push(value.title) });
+  await page.load(true);
+  for (const [id, route] of snapshots) {
+    page.openContent({ currentTarget: { dataset: { id, readOnly: true, route, status: 'published', version: 1 } } });
+  }
+  page.openContent({ currentTarget: { dataset: { id: snapshots[0][0], readOnly: true, route: snapshots[2][1] } } });
+  page.openContent({ currentTarget: { dataset: { id: 'legacy:abcdef:1', readOnly: true, route: 'pages/login/login' } } });
+  assert.deepEqual(navigations, snapshots.map(([, route, query]) => '/' + route + '?' + query));
+  assert.deepEqual(notices, ['原内容已不可用', '原内容已不可用']);
+  assert.equal(page.data.items[0].action_label, '查看原内容');
+});
+
+test('legacy covers use original HTTPS images and PDF previews request the first authorized page', async () => {
+  const calls = [];
+  const cover = url => ({ kind: 'image', media_id: 'legacy:ca57ffbb:2:cover', url });
+  const { page } = runtime({
+    listContents: async () => ({ items: [
+      { content_id: 'legacy:ca57ffbb:2', title: '户型填色', read_only: true, type: 'ai_tool', cover: cover('https://static.jiadilingguang.com/tool.jpg') },
+      { content_id: 'legacy:ca57ffbb:3', title: '另一工具', read_only: true, type: 'ai_tool', cover: cover('//untrusted.invalid/file') },
+      { content_id: 'private-doc', title: 'jiadi_A5_print', type: 'document', media: [{ kind: 'document', media_id: 'original-pdf', mime: 'application/pdf' }] },
+      { content_id: 'no-image', title: '旧视频', presentation: 'video' },
+    ] }),
+    downloadDocumentPreviewPage: async (id, page) => { calls.push(['document', id, page]); return '/tmp/pdf-first-page'; },
+    downloadWorkbenchCover: id => { calls.push(['cover', id]); return '/tmp/image'; },
+  });
+  await page.load(true);
+  await tick();
+  const [legacy, invalid, document, video] = page.data.items;
+  assert.deepEqual(calls, [['document', 'private-doc', 1]]);
+  assert.equal(legacy.cover_path, 'https://static.jiadilingguang.com/tool.jpg');
+  assert.equal(invalid.cover_path, '');
+  assert.equal(document.cover_path, '/tmp/pdf-first-page');
+  assert.equal(document.preview_label, 'PDF');
+  assert.equal(video.preview_label, '视频笔记');
+  page.onCoverError({ currentTarget: { dataset: { id: document.content_id, path: document.cover_path } } });
+  assert.equal(page.data.items[2].cover_path, '');
+  const template = fs.readFileSync(path.join(path.dirname(source), 'content-card.wxml'), 'utf8');
+  assert.match(template, /cover-preview-title[^>]*>\{\{item.title/);
+  assert.doesNotMatch(template, /封面暂不可用/);
 });
 
 test('studio template removes duplicate create and unavailable note controls', () => {
@@ -587,6 +644,27 @@ test('historical galleries request a thumbnail of their first displayed image an
   assert.deepEqual(downloads, ['first-image', 'second-image']);
   assert.equal(page.data.items[0].cover_path, '/tmp/first-image');
   assert.equal(page.data.items[2].cover_path, '');
+});
+
+test('a failed custom cover uses the first picture in the article instead of the title preview', async () => {
+  const inline = ['second', 'first'].map(media_id => ({ kind: 'image', media_id }));
+  const calls = [];
+  const { page } = runtime({
+    listContents: async () => ({ items: [{
+      content_id: 'article', type: 'article', body_format: 'article_v2', media: inline,
+      cover: { kind: 'image', media_id: 'custom' },
+      body: JSON.stringify({ blocks: [{ kind: 'image', media_id: 'first' }] }),
+    }] }),
+    downloadWorkbenchCover: async id => {
+      calls.push(id);
+      if (id === 'custom') throw new Error('unavailable');
+      return '/tmp/' + id;
+    },
+  });
+  await page.load(true);
+  await tick();
+  assert.deepEqual(calls, ['custom', 'first']);
+  assert.equal(page.data.items[0].cover_path, '/tmp/first');
 });
 
 test('reusing an existing document opens authorized documents instead of uploading a duplicate', async () => {

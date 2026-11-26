@@ -210,15 +210,37 @@ button::after {
   height: 100%;
 }
 
-.cover-placeholder {
+.cover-preview {
+  box-sizing: border-box;
   height: 100%;
+  padding: 24rpx;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  gap: 6rpx;
-  color: #a48a6d;
-  font-size: 22rpx;
+  gap: 8rpx;
+  background: linear-gradient(145deg, #f8f3ea, #eadbc7);
+  color: #473624;
+}
+
+.cover-preview-label,
+.cover-preview-summary {
+  color: #765b3f;
+  font-size: 21rpx;
+}
+
+.cover-preview-title {
+  font-size: 29rpx;
+  line-height: 1.25;
+  font-weight: 600;
+}
+
+.cover-preview-title,
+.cover-preview-summary {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 
 .play-mark {
@@ -284,7 +306,7 @@ button::after {
   gap: 18rpx;
 }
 
-.content-primary-actions .preview-link {
+.content-primary-actions .share-link {
   min-height: 48rpx;
   color: #91622f;
   font-size: 23rpx;
