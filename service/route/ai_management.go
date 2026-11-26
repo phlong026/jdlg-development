@@ -121,7 +121,7 @@ func registerAIAPIConfigTestRoute(ai *gin.RouterGroup, apiConfigModel *model.AIA
 		}
 
 		config, err := lookupAIAPIConfig(apiConfigModel, req.ID, req.TaskType, req.ProviderCode)
-		if err != nil || config == nil {
+		if err != nil || config == nil || config.TaskType == "ai_agent" {
 			c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "配置不存在"})
 			return
 		}

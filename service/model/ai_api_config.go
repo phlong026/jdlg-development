@@ -151,6 +151,9 @@ func NewAIAPIConfigModel(db *sql.DB, rdb *redis.Client) *AIAPIConfigModel {
 
 // GetByTaskType 根据任务类型获取API配置（优先从Redis读取）
 func (m *AIAPIConfigModel) GetByTaskType(taskType string) (*AIAPIConfig, error) {
+	if strings.EqualFold(strings.TrimSpace(taskType), "ai_agent") {
+		return nil, ErrAgentProviderInvalid
+	}
 	// 先尝试从Redis读取
 	key := "ai_api_config:task_type:" + taskType
 	val, err := m.Redis.Get(m.ctx, key).Result()
@@ -179,7 +182,7 @@ func (m *AIAPIConfigModel) GetByTaskType(taskType string) (*AIAPIConfig, error) 
 // GetAll 获取所有API配置
 func (m *AIAPIConfigModel) GetAll() ([]*AIAPIConfig, error) {
 	query := `SELECT id, task_type, provider_code, provider_name, protocol_type, is_active, api_endpoint, method, api_key, api_key_location, api_key_name, headers, body_template, prompt_path, enable_prompt_optimization, image_path, created_at, updated_at
-	          FROM ai_api_config ORDER BY task_type, is_active DESC, id ASC`
+	          FROM ai_api_config WHERE task_type <> 'ai_agent' ORDER BY task_type, is_active DESC, id ASC`
 	rows, err := m.DB.Query(query)
 	if err != nil {
 		return nil, err
@@ -228,12 +231,24 @@ func MaskAPIKey(key string) string {
 
 // Upsert 创建或更新API配置
 func (m *AIAPIConfigModel) Upsert(config *AIAPIConfig) error {
+	if config == nil || strings.EqualFold(strings.TrimSpace(config.TaskType), "ai_agent") {
+		return ErrAgentProviderInvalid
+	}
 	normalizeAIAPIConfig(config)
 	tx, err := m.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if config.ID > 0 {
+		var existingTaskType string
+		if err := tx.QueryRow(`SELECT task_type FROM ai_api_config WHERE id = ? FOR UPDATE`, config.ID).Scan(&existingTaskType); err != nil {
+			return err
+		}
+		if strings.EqualFold(strings.TrimSpace(existingTaskType), "ai_agent") {
+			return ErrAgentProviderInvalid
+		}
+	}
 
 	if config.IsActive {
 		if _, err := tx.Exec(`UPDATE ai_api_config SET is_active = 0 WHERE task_type = ?`, config.TaskType); err != nil {

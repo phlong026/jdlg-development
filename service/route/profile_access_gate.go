@@ -79,6 +79,7 @@ var miniprogramProfilePublicTransport = map[string]map[string]bool{
 // Keep every static path explicit; dynamic paths are matched by their route shape.
 var miniprogramProfileAuthOnly = map[string]map[string]bool{
 	http.MethodGet: {
+		miniprogramAPIPrefix + "/agent/models": true,
 		// Permission discovery on My is account metadata, not a creator operation.
 		miniprogramAPIPrefix + "/workbench-authorization":              true,
 		miniprogramAPIPrefix + "/building-code-documents":              true,

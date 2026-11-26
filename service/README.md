@@ -2,7 +2,7 @@
 
 基于 Go + MySQL + Redis + Gin + SessionID 的后端服务，使用策略模式实现多种登录方式。
 
-依赖要求 Go 1.25.0 或更高版本。2026-09-16 客户管理发布使用 Go 1.26.8 构建；生产构建应使用已修复安全问题的工具链，验证记录见 [Go 发布安全验证](../docs/customer-management/Go发布安全验证-20260916.md)。
+依赖要求 Go 1.26.0 或更高版本，当前 CI 使用已验证的 Go 1.27.2。生产构建应使用已修复安全问题的工具链；既往验证记录见 [Go 发布安全验证](../docs/customer-management/Go发布安全验证-20260916.md)。
 
 ## 灵光助手附件
 
@@ -28,6 +28,51 @@ Agent 专项数据库测试只接受显式配置的回环测试地址和 `jdlg_a
 AGENT_MYSQL_TEST_DSN='root@tcp(127.0.0.1:3306)/jdlg_agent_test?parseTime=true' \
   go test -race -count=1 . ./agent ./model ./route -run 'TestAgent|TestAutoStartupMigrations'
 ```
+
+## 灵光助手模型与 Responses（A03）
+
+适配器锁定官方 `github.com/openai/openai-go/v3 v3.108.0`。使用独立 Responses service 和显式连接参数，不读取进程的默认 `OPENAI_*` 配置，不复用旧聊天接口的单 active 供应商回退。
+
+| 接口 | 权限与行为 |
+| --- | --- |
+| `GET /api/v1/miniprogram/agent/models` | 小程序认证与封禁检查；只返回可用模型的 `model_code`、`display_name`、`capabilities` 和默认 code |
+| `GET/POST /api/v1/management/ai/agent/providers` | 明确授予 `platform_admin` 的管理会话；查询、配置供应商连接 |
+| `GET/POST /api/v1/management/ai/agent/models` | 同上；查询、配置模型目录和每百万 token 的 micro-USD 价格 |
+
+连接复用 `ai_api_config`，固定 `task_type=ai_agent`、`protocol_type=openai_responses`，可独立启停多个供应商。旧聊天/生图的列表、探测和保存入口不能操作 Agent 连接，避免更改其现有供应商选择语义。模型按配置 ID 和供应商 code 精确查找；没有 ID 时只按唯一的 Agent provider code 查找，并在执行快照中冻结实际 ID。不自动添加模型或猜测真实 model ID；UI 名称与 API model ID 是两个字段。
+
+### 密钥与配置
+
+新的 Agent 连接**不把密钥明文写入数据库**。`secret_ref` 只接受 `env:AGENT_PROVIDER_KEY_<NAME>` 格式，真实值由部署 Secret 注入相应服务器环境变量。管理接口不接受 `api_key` 字段；读取只返回引用和是否已配置。旧 `ai_chat/ai_draw` 密钥存储方式未在此任务迁移，也不会被 Agent 读取。
+
+轮换时由部署管理员更新对应 Secret 并滚动重启服务，同一引用下的轮换不改变 Run 的模型快照。供应商变更、引用变更和模型配置写操作经过既有管理审计，记录操作者、资源 ID、时间与结果，不记录请求体、密钥或文件内容。实际 Secret 的读取与轮换审计由部署 Secret 系统负责。不得把真实值写入配置示例、源码、命令历史或普通日志。
+
+先通过管理会话保存一个禁用的供应商，再由部署管理员配置 Secret 并启用。请求示例不含真实密钥：
+
+```json
+{
+  "provider_code": "openai_primary",
+  "display_name": "主模型接口",
+  "endpoint": "https://api.openai.com/v1/responses",
+  "secret_ref": "env:AGENT_PROVIDER_KEY_PRIMARY",
+  "enabled": false,
+  "headers": {}
+}
+```
+
+Endpoint 接受 HTTPS API base 或完整 `/responses` 地址，仅允许 443。代理、重定向、URL 凭证和查询参数被拒绝；连接实际解析出的 socket 必须为公共地址，防止 DNS 重新解析绕过检查。额外 header 仅接受 `OpenAI-Organization`、`OpenAI-Project`。启用供应商或模型前验证密钥引用已就绪；兼容网关是否支持完整文件输入、stateless reasoning 和 Responses SSE，仍需在测试环境用获准凭证验证，不能仅凭 endpoint 可访问就宣称兼容。
+
+模型目录使用实际可访问的 `model_id` 和能力数组 `text`、`image_input`、`pdf_input`、`function_call`。PDF 必须同时声明图片输入能力。`is_default` 最多一个且必须启用；价格字段均是**每百万 token 的 micro-USD**，例如 1 美元/百万 token 对应 `1000000`。缓存输入从总输入中扣除后按独立价格计算，按单次请求向上取整到 micro-USD。
+
+### 请求、响应与用量边界
+
+请求显式 `store:false`、`parallel_tool_calls:false`、SDK 重试次数为 0。PDF 和图片使用归属校验后的 data URL；TXT/MD 作为用户资料文本输入，不能提升为系统指令。一次最多 5 个附件、原始文件总计 40 MiB、编码后请求最多 64 MiB。普通请求默认 120 秒；SSE 总量最多 8 MiB，原始 output 最多 4 MiB，可见文本最多 256 KiB。
+
+只转发 `response.output_text.delta` 的可见文本，工具参数不会随着增量执行。必须收到有效 `response.completed` 才认为模型完成；EOF、缺失终态、failed 和 incomplete 都不能当成功。完整 output item 保留顺序和未知扩展字段，包括加密 reasoning，交由后续 Run 层加密保存；不得透传给前端。工具结果按 `call_id` 配对，A03 只提供 `generate_image` 声明和解析，实际执行由 A05 负责。
+
+HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SDK 不自动重发潜在已计费请求。有效 usage 记录 input/cached/output token、请求价格快照及 response ID；缺失用量明确标记 `usage_unknown`，不能记为已确认零成本。`agent_model_usage` 的 `(run_id,request_seq)` 重放必须内容一致；单次插入与 Run 累计成本在同一事务中完成。
+
+官方依据：[SDK v3.108.0](https://github.com/openai/openai-go/releases/tag/v3.108.0)、[文件输入](https://developers.openai.com/api/docs/guides/file-inputs)、[Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[Stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning)。测试使用 fake HTTP transport 与独立 MySQL 数据库，不访问真实模型或供应商密钥。
 
 ## 项目结构
 
