@@ -4,6 +4,31 @@
 
 依赖要求 Go 1.25.0 或更高版本。2026-09-16 客户管理发布使用 Go 1.26.8 构建；生产构建应使用已修复安全问题的工具链，验证记录见 [Go 发布安全验证](../docs/customer-management/Go发布安全验证-20260916.md)。
 
+## 灵光助手附件
+
+Agent 表通过 `./service migrate agent_assistant_v1_up.sql` 手动建立。附件接口不会自动建表；表结构或 COS 配置未就绪时返回 503。当前 CI 使用 Go 1.27.2、MySQL 8.4.7 验证。
+
+| 接口 | 用途 |
+| --- | --- |
+| `POST /api/v1/miniprogram/agent/attachments` | 上传一个文件，返回 `attachment_id`、文件信息及 5 分钟预览地址 |
+| `GET /api/v1/miniprogram/agent/attachments/:id` | 查询当前用户附件并更新预览地址 |
+| `DELETE /api/v1/miniprogram/agent/attachments/:id` | 删除当前用户尚未被任务引用的附件 |
+
+以上接口沿用小程序 token 验证与封禁账号检查，不要求补充头像和昵称。上传使用 multipart 字段 `file`，可选 `conversation_id`（公开会话编号）和 `purpose=user_input`。客户端提供的用户 ID、对象键或存储地址不作为授权依据。
+
+支持 PDF（20 MiB）、JPEG/PNG/WebP（10 MiB）及 UTF-8 TXT/MD（2 MiB）。图片还限制为单边最多 8192 像素、总计最多 16,777,216 像素，防止解码时内存膨胀。上传请求正文总量最多 21 MiB，正文读取限时 45 秒，每进程同时处理两个上传请求。
+
+原文件使用现有 COS 客户端和 `oss_files` 元数据，写入私有对象 ACL。配置前缀在上传前解析为完整对象键并持久化，后续读取和删除不依赖当前前缀。COS/CDN 的存储桶策略也需允许该对象路径使用私有访问；预览使用短时签名地址，数据库不保存永久公开地址。非图片文件使用附件下载响应。
+
+未被任务引用的文件总量按用户限制为 200 MiB，上传失败及删除待重试的对象也计入占用。每 5 分钟清理一批临时记录：未使用的已上传文件保留 24 小时，中断的上传保留 1 小时；已被任务引用的文件不进入这项临时清理。删除先记录状态，再删除 COS 对象；失败时保留记录供后续重试。
+
+Agent 专项数据库测试只接受显式配置的回环测试地址和 `jdlg_agent_test` 数据库名前缀，并创建、清理各自的随机测试库：
+
+```bash
+AGENT_MYSQL_TEST_DSN='root@tcp(127.0.0.1:3306)/jdlg_agent_test?parseTime=true' \
+  go test -race -count=1 . ./agent ./model ./route -run 'TestAgent|TestAutoStartupMigrations'
+```
+
 ## 项目结构
 
 ```

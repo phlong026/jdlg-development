@@ -90,6 +90,7 @@ var miniprogramProfileAuthOnly = map[string]map[string]bool{
 		miniprogramAPIPrefix + "/user/ai/video/download-original-file": true,
 	},
 	http.MethodPost: {
+		miniprogramAPIPrefix + "/agent/attachments":               true,
 		miniprogramAPIPrefix + "/ai/draw":                         true,
 		miniprogramAPIPrefix + "/ai/chat":                         true,
 		miniprogramAPIPrefix + "/ai/generate-prompt":              true,
@@ -247,11 +248,13 @@ func isMiniprogramProfileAuthOnly(method, path string) bool {
 	}
 	switch method {
 	case http.MethodGet:
-		return positiveIDSegment(path, miniprogramAPIPrefix+"/ai/task/", "/info") ||
+		return pathSingleSegmentBetween(path, miniprogramAPIPrefix+"/agent/attachments/", "") != "" ||
+			positiveIDSegment(path, miniprogramAPIPrefix+"/ai/task/", "/info") ||
 			pathSingleSegmentBetween(path, miniprogramAPIPrefix+"/ai/video/poll/", "") != "" ||
 			pathSingleSegmentBetween(path, miniprogramAPIPrefix+"/ai/video/query/", "") != ""
 	case http.MethodDelete:
-		return positiveIDSegment(path, miniprogramAPIPrefix+"/building-code-documents/", "") ||
+		return pathSingleSegmentBetween(path, miniprogramAPIPrefix+"/agent/attachments/", "") != "" ||
+			positiveIDSegment(path, miniprogramAPIPrefix+"/building-code-documents/", "") ||
 			pathSingleSegmentBetween(path, miniprogramAPIPrefix+"/user/tasks/", "") != ""
 	}
 	return false

@@ -54,3 +54,7 @@ jobs:
           # Tests generate their own temporary database; never use MYSQL_DSN.
           AGENT_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_agent_test?parseTime=true'
         run: go test -race -count=1 -v . -run 'TestAgent|TestAutoStartupMigrations'
+      - name: Verify Agent attachment ownership, lifecycle and upload contracts
+        env:
+          AGENT_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_agent_test?parseTime=true'
+        run: go test -race -count=1 -v ./agent ./model ./route -run 'TestAgent'
