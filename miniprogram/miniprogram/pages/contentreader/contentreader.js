@@ -11,6 +11,7 @@ const ROUTE = 'pages/contentreader/contentreader';
 // 留出时间让跟踪层生成分享归因令牌。
 const FRIEND_SHARE_IMAGE_WAIT_MS = 800;
 const SHARE_COVER_DOWNLOAD_TIMEOUT_MS = 5000;
+const SHARE_COVER_LOCAL_START_MS = 250;
 const INVALID_ENTRY_ERRORS = new Set(['扫码入口无效', '扫码内容不可访问', '内容入口不完整', '合集入口不完整', '合集作品已改变']);
 const SUPPORTED_BODY_FORMATS = new Set(['', 'plain', 'plain_text', 'rich_text', 'article_v2']);
 function readerErrorFields(error) { return error !== null && (typeof error === 'object' || typeof error === 'function') ? error : {}; }
@@ -65,12 +66,27 @@ function noteShareSources(content, media) {
 function downloadNoteShareCover(id, version, timeline) {
     if (!trackingApi.ORIGIN || !trackingApi.ROOT || typeof wx.downloadFile !== 'function' || !/^[A-Za-z0-9_-]{8,128}$/.test(id) || !Number.isSafeInteger(version) || version < 1)
         return Promise.resolve('');
-    const url = trackingApi.ORIGIN + trackingApi.ROOT + '/contents/' + id + '/versions/' + version + '/share-cover?format=' + (timeline ? 'timeline' : 'chat');
+    const url = trackingApi.ORIGIN + trackingApi.ROOT + '/contents/' + id + '/versions/' + version + '/share-cover?format=' + (timeline ? 'timeline-full' : 'chat-full');
     return new Promise(resolve => wx.downloadFile({
         url, timeout: SHARE_COVER_DOWNLOAD_TIMEOUT_MS,
         success: result => resolve(result.statusCode === 200 ? result.tempFilePath || '' : ''),
         fail: () => resolve(''),
     }));
+}
+function prepareNoteShareCover(server, render) {
+    if (typeof wx.createOffscreenCanvas !== 'function')
+        return server.then(image => image || render());
+    return new Promise(resolve => {
+        let local;
+        const fit = () => local ?? (local = Promise.resolve().then(render));
+        // Give the cached derivative a head start, then allow the local render to win.
+        const timer = setTimeout(() => {
+            void fit().then(image => { if (image)
+                resolve(image); }, () => { });
+        }, SHARE_COVER_LOCAL_START_MS);
+        const finish = (image) => { clearTimeout(timer); resolve(image || fit()); };
+        void server.then(finish, () => finish(''));
+    });
 }
 Page({
     ...noteActions.methods,
@@ -588,12 +604,11 @@ Page({
         const prepare = async (timeline) => {
             if (!sources.length)
                 return shareImages.prepareShareTitleImage(title, timeline);
-            const derivative = inCollection || !trackingApi.ORIGIN ? '' : await downloadNoteShareCover(id, version, timeline);
-            if (derivative)
-                return derivative;
-            // The original artwork remains usable when native canvas cannot crop it.
-            const original = await shareImages.prepareContentShareImage(sources, timeline);
-            return original || await shareImages.prepareShareTitleImage(title, timeline) || sources[0];
+            const render = () => shareImages.prepareContentShareImage(sources, timeline);
+            const image = inCollection || !trackingApi.ORIGIN
+                ? await render()
+                : await prepareNoteShareCover(downloadNoteShareCover(id, version, timeline), render);
+            return image || await shareImages.prepareShareTitleImage(title, timeline);
         };
         const safePrepare = (timeline) => prepare(timeline).catch((error) => {
             console.warn('[contentreader] 分享封面生成失败', readerErrorFields(error).code || 'unknown');
@@ -604,7 +619,7 @@ Page({
         await Promise.all([
             images.chatPending.then(imageUrl => { images.chat = imageUrl; }),
             safePrepare(true).then(imageUrl => {
-                if (this.noteShareImages !== images || sequence !== this.loadSequence || !this.data.contentReady || !imageUrl || imageUrl === sources[0])
+                if (this.noteShareImages !== images || sequence !== this.loadSequence || !this.data.contentReady || !imageUrl)
                     return;
                 images.timeline = imageUrl;
                 if (this.pageVisible !== false)
@@ -614,8 +629,7 @@ Page({
     },
     noteShareImage(timeline) {
         const ready = timeline ? this.noteShareImages?.timeline : this.noteShareImages?.chat;
-        const content = this.data.content, view = this.data.presentationView;
-        return ready || (content ? noteShareSources(content, view?.media || [])[0] : undefined);
+        return ready || require('../../utils/shareImage').contentShareFallbackImage(timeline);
     },
     onShareAppMessage() {
         if (this.managementPreview)
@@ -624,8 +638,7 @@ Page({
         if (!this.data.contentReady || !content)
             return {};
         const plain = String(this.options.untracked_share || '') === '1' ? '&untracked_share=1' : '';
-        const imageUrl = this.noteShareImage(false);
-        const share = { title: nativeShareTitle(view && view.shareCopy, content.title), path: '/' + ROUTE + '?content_id=' + encodeURIComponent(this.options.content_id || '') + '&content_version=' + encodeURIComponent(this.options.content_version || '') + plain, ...(imageUrl ? { imageUrl } : {}) };
+        const share = { title: nativeShareTitle(view && view.shareCopy, content.title), path: '/' + ROUTE + '?content_id=' + encodeURIComponent(this.options.content_id || '') + '&content_version=' + encodeURIComponent(this.options.content_version || '') + plain, imageUrl: this.noteShareImage(false) };
         const images = this.noteShareImages;
         if (!images || images.chat)
             return share;
@@ -645,8 +658,7 @@ Page({
         if (!this.data.contentReady || !content)
             return {};
         const plain = String(this.options.untracked_share || '') === '1' ? '&untracked_share=1' : '';
-        const imageUrl = this.noteShareImage(true);
-        return { title: nativeShareTitle(view && view.momentsCopy, content.title), query: 'content_id=' + encodeURIComponent(this.options.content_id || '') + '&content_version=' + encodeURIComponent(this.options.content_version || '') + plain, ...(imageUrl ? { imageUrl } : {}) };
+        return { title: nativeShareTitle(view && view.momentsCopy, content.title), query: 'content_id=' + encodeURIComponent(this.options.content_id || '') + '&content_version=' + encodeURIComponent(this.options.content_version || '') + plain, imageUrl: this.noteShareImage(true) };
     },
     // B14: 生成分享海报——封面+标题+小程序码 canvas 合成保存相册
     async generatePoster() {

@@ -16,12 +16,6 @@ const TEMPLATE_DETAIL_CACHE_TTL = 3 * 60 * 1000;
 const DEFAULT_HERO_HEIGHT_PX = 351;
 // Leave time for the tracking wrapper to attach the share token.
 const FRIEND_SHARE_IMAGE_WAIT_MS = 800;
-function isRemoteShareCardImage(url) {
-    if (!url.startsWith('https://'))
-        return false;
-    const path = url.split('?', 1)[0].split('#', 1)[0].toLowerCase();
-    return path.endsWith('.jpg') || path.endsWith('.jpeg') || path.endsWith('.png');
-}
 function buildPublicTemplateDetailCacheKey(templateId) {
     return `template-detail:public:${Number(templateId || 0)}`;
 }
@@ -291,7 +285,7 @@ Page({
                 clearTimeout(timeout);
                 resolve(imageUrl ? Object.assign(Object.assign({}, share), { imageUrl }) : share);
             };
-            (0, shareImage_1.prepareShareCardImage)(shareSourceUrl).then(finish, () => finish(''));
+            this.preparePublicShareImage(shareSourceUrl).then(finish, () => finish(''));
         });
         return Object.assign(Object.assign({}, share), { promise });
     },
@@ -1470,15 +1464,18 @@ Page({
         if (sourceUrl && this.data.shareImageSourceUrl === sourceUrl && this.data.shareImageUrl) {
             return this.data.shareImageUrl;
         }
-        if (isRemoteShareCardImage(sourceUrl))
-            return sourceUrl;
-        return this.data.publicShareImages.find(isRemoteShareCardImage) ||
-            (sourceUrl.startsWith('https://') ? sourceUrl : (0, shareImage_1.contentShareFallbackImage)());
+        return (0, shareImage_1.contentShareFallbackImage)();
     },
     getPreparedTimelineShareImageUrl(sourceUrl) {
         return this.data.timelineShareImageSourceUrl === sourceUrl && this.data.timelineShareImageUrl
             ? this.data.timelineShareImageUrl
             : '';
+    },
+    async preparePublicShareImage(sourceUrl, timeline = false) {
+        const backup = this.data.publicShareImages.find(url => url !== sourceUrl);
+        const prepare = timeline ? shareImage_1.prepareTimelineShareImage : shareImage_1.prepareShareCardImage;
+        const image = await prepare(sourceUrl, 'contain');
+        return image || (backup ? prepare(backup, 'contain') : '');
     },
     async prepareCurrentShareImages() {
         const shareSourceUrl = this.getPublicShareSourceUrl();
@@ -1493,15 +1490,15 @@ Page({
     },
     async prepareCurrentShareImage(shareSourceUrl) {
         this.setData({ shareImageUrl: '', shareImageSourceUrl: shareSourceUrl });
-        const shareImageUrl = await (0, shareImage_1.prepareShareCardImage)(shareSourceUrl);
+        const shareImageUrl = await this.preparePublicShareImage(shareSourceUrl);
         if (shareImageUrl && this.data.contentReady && this.getPublicShareSourceUrl() === shareSourceUrl) {
             this.setData({ shareImageUrl, shareImageSourceUrl: shareSourceUrl });
         }
     },
     async prepareCurrentTimelineShareImage(shareSourceUrl) {
         this.setData({ timelineShareImageUrl: '', timelineShareImageSourceUrl: shareSourceUrl });
-        const timelineShareImageUrl = await (0, shareImage_1.prepareTimelineShareImage)(shareSourceUrl);
-        if (timelineShareImageUrl && this.data.contentReady && this.getPublicShareSourceUrl() === shareSourceUrl) {
+        const timelineShareImageUrl = await this.preparePublicShareImage(shareSourceUrl, true) || (0, shareImage_1.contentShareFallbackImage)(true);
+        if (this.data.contentReady && this.getPublicShareSourceUrl() === shareSourceUrl) {
             this.setData({ timelineShareImageUrl, timelineShareImageSourceUrl: shareSourceUrl, timelineShareReady: true });
         }
     },

@@ -2,6 +2,7 @@
 
 import { resolveAssetPath, normalizeCosUrl } from '../../utils/asset';
 import { getPageCache, prefetchImages, setPageCache } from '../../utils/perf';
+import { contentShareFallbackImage } from '../../utils/shareImage';
 const { hasCompleteProfile } = require('../../components/nickname-guard/profile-validation');
 
 export {};
@@ -10,6 +11,10 @@ const API_BASE_URL = 'https://api.jiadilingguang.com';
 const TEMPLATE_CARD_COLUMN_WIDTH_RPX = 347;
 const DEFAULT_CARD_MEDIA_HEIGHT_RPX = 320;
 const TEMPLATE_FETCH_BATCH_SIZE = 500;
+
+function templateSquareTimelineShare() {
+  return { title: '模板广场', imageUrl: contentShareFallbackImage(true) };
+}
 
 function hasRegisteredSession() {
   if (typeof wx.getStorageSync !== 'function') return false;
@@ -679,8 +684,12 @@ Page({
     return {
       title: '模板广场',
       path: '/pages/template/template',
+      imageUrl: contentShareFallbackImage(),
     };
   },
+
+  getTimelineSharePayload: templateSquareTimelineShare,
+  onShareTimeline: templateSquareTimelineShare,
 
   getCurrentMainTab(): MainTabItem {
     return this.data.mainTabs[this.data.currentMainTabIndex] || this.data.mainTabs[0] || TEMPLATE_MAIN_TABS[0];

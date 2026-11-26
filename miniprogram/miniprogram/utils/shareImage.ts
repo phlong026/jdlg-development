@@ -2,7 +2,7 @@ import { normalizeCosUrl, resolveAssetPath } from './asset';
 
 const SHARE_CARD_WIDTH = 1000;
 const SHARE_CARD_HEIGHT = 800;
-type ShareImageFit = 'cover' | 'contain' | 'content-cover';
+type ShareImageFit = 'cover' | 'contain';
 
 const shareImagePromiseCache: Record<string, Promise<string>> = {};
 const shareImageResultCache: Record<string, string> = {};
@@ -126,40 +126,6 @@ function computeCoverRect(srcWidth: number, srcHeight: number, dstWidth: number,
   };
 }
 
-// Trim only continuous, nearly black, opaque edge bands. A bounded sample
-// avoids decoding a second full-size canvas and preserves dark compositions.
-function contentImageBounds(ctx: any, image: any, width: number, height: number) {
-  const sample = 80;
-  ctx.clearRect(0, 0, sample, sample);
-  ctx.drawImage(image, 0, 0, sample, sample);
-  const pixels = ctx.getImageData(0, 0, sample, sample).data;
-  const band = (vertical: boolean, reverse: boolean) => {
-    for (let edge = 0; edge <= Math.floor(sample * 0.35); edge++) {
-      const line = reverse ? sample - 1 - edge : edge;
-      let dark = 0;
-      for (let n = 0; n < sample; n++) {
-        const i = (vertical ? n * sample + line : line * sample + n) * 4;
-        if (pixels[i + 3] >= 250 && Math.max(pixels[i], pixels[i + 1], pixels[i + 2]) <= 32) dark++;
-      }
-      // The first few edge rows may include player controls. Only a distinct
-      // transition to brighter content ends a band, so gradients stay intact.
-      const coverage = dark / sample;
-      if (coverage < (edge < 3 ? 0.70 : 0.88)) return edge >= 4 && coverage < 0.6 ? edge : 0;
-    }
-    return 0;
-  };
-  const left = band(true, false), right = band(true, true);
-  const top = band(false, false), bottom = band(false, true);
-  const keptWidth = sample - left - right, keptHeight = sample - top - bottom;
-  if (keptWidth < sample / 2 || keptHeight < sample / 2) return { x: 0, y: 0, width, height };
-  return {
-    x: Math.round(width * left / sample),
-    y: Math.round(height * top / sample),
-    width: Math.round(width * keptWidth / sample),
-    height: Math.round(height * keptHeight / sample),
-  };
-}
-
 async function createShareCardImage(sourceUrl: string, height: number, fit: ShareImageFit): Promise<string> {
   if (typeof wx.createOffscreenCanvas === 'undefined') {
     return '';
@@ -186,26 +152,17 @@ async function createShareCardImage(sourceUrl: string, height: number, fit: Shar
   const sourceWidth = Number(imageInfo.width || image.width || 0);
   const sourceHeight = Number(imageInfo.height || image.height || 0);
 
-  let source = { x: 0, y: 0, width: sourceWidth, height: sourceHeight };
-  if (fit === 'content-cover' && typeof ctx.getImageData === 'function' && Number.isFinite(sourceWidth) && Number.isFinite(sourceHeight) && sourceWidth > 0 && sourceHeight > 0) {
-    source = contentImageBounds(ctx, image, sourceWidth, sourceHeight);
-  }
-
   // JPEG has no alpha channel; transparent source pixels must not turn black.
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, SHARE_CARD_WIDTH, height);
   if (fit === 'contain') {
-    // Invitation posters must keep their text and QR code fully visible.
+    // Keep the whole source visible inside the fixed-ratio share card.
     const size = computeContainSize(sourceWidth, sourceHeight, SHARE_CARD_WIDTH, height);
     ctx.drawImage(image, Math.round((SHARE_CARD_WIDTH - size.width) / 2), Math.round((height - size.height) / 2), size.width, size.height);
   } else {
     // Native share cards have a fixed ratio; crop the edges instead of adding a frame.
-    const rect = computeCoverRect(source.width, source.height, SHARE_CARD_WIDTH, height);
-    if (fit === 'content-cover') {
-      ctx.drawImage(image, source.x, source.y, source.width, source.height, rect.x, rect.y, rect.width, rect.height);
-    } else {
-      ctx.drawImage(image, rect.x, rect.y, rect.width, rect.height);
-    }
+    const rect = computeCoverRect(sourceWidth, sourceHeight, SHARE_CARD_WIDTH, height);
+    ctx.drawImage(image, rect.x, rect.y, rect.width, rect.height);
   }
 
   const dataUrl = await canvasToDataURL(canvas);
@@ -246,8 +203,8 @@ export function prepareShareCardImage(sourceUrl: string, fit: ShareImageFit = 'c
   return prepareImage(sourceUrl, SHARE_CARD_HEIGHT, fit);
 }
 
-export function prepareTimelineShareImage(sourceUrl: string): Promise<string> {
-  return prepareImage(sourceUrl, SHARE_CARD_WIDTH);
+export function prepareTimelineShareImage(sourceUrl: string, fit: ShareImageFit = 'cover'): Promise<string> {
+  return prepareImage(sourceUrl, SHARE_CARD_WIDTH, fit);
 }
 
 export function prefetchShareCardImage(sourceUrl: string) {
@@ -262,13 +219,8 @@ export async function prepareContentShareImage(sources: string[], timeline = fal
   const height = timeline ? SHARE_CARD_WIDTH : SHARE_CARD_HEIGHT;
   const candidates = [...new Set(sources.map(normalizeShareSourceUrl).filter(Boolean))];
   for (const source of candidates) {
-    const image = await prepareImage(source, height, 'content-cover');
+    const image = await prepareImage(source, height, 'contain');
     if (image) return image;
-  }
-  // A runtime without Canvas can still send the original verified image.
-  for (const source of candidates) {
-    const image = await getImageInfo(source).catch(() => null);
-    if (image?.width && image?.height) return image.path || source;
   }
   return '';
 }

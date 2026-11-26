@@ -29,6 +29,7 @@ function posterReader(options = {}) {
   const wx = {
     getStorageSync(key) { return key === 'token' ? account.token : null; },
     downloadFile(request) { downloads.push(request); },
+    createOffscreenCanvas: options.localCanvas,
     createSelectorQuery() { return { in() { return this; }, select() { return this; }, fields(_fields, callback) { callback({ node: options.canvas }); return this; }, exec() {} }; },
     canvasToTempFilePath(request) { exports += 1; request.success({ tempFilePath: '/tmp/poster.png' }); },
     saveImageToPhotosAlbum(request) { saves += 1; request.success(); },
@@ -118,21 +119,21 @@ test('reader reuses the in-flight friend cover without waiting for Moments', asy
   page.loadSequence = 1;
   const work = page.prepareNoteShareImages(page.data.content, [photo], 1);
   const shared = page.onShareAppMessage();
-  assert.equal(shared.imageUrl, cover);
+  assert.equal(shared.imageUrl, '/assets/share/home-chat.jpg');
   assert.equal(typeof shared.promise?.then, 'function');
-  assert.equal(page.timelineShareValue().imageUrl, cover);
+  assert.equal(page.timelineShareValue().imageUrl, '/assets/share/home-timeline-v2.jpg');
   assert.deepEqual(Array.from(jobs[0].sources), [cover, photo.url]);
   assert.deepEqual(jobs.map(job => job.timeline), [false, true]);
-  jobs[0].resolve('wxfile://friend-crop.jpg');
+  jobs[0].resolve('wxfile://friend-full.jpg');
   const result = await shared.promise;
-  assert.equal(result.imageUrl, 'wxfile://friend-crop.jpg');
+  assert.equal(result.imageUrl, 'wxfile://friend-full.jpg');
   assert.equal(result.path, shared.path);
-  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://friend-crop.jpg');
-  assert.equal(page.timelineShareValue().imageUrl, cover);
-  jobs[1].resolve('wxfile://timeline-crop.jpg');
+  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://friend-full.jpg');
+  assert.equal(page.timelineShareValue().imageUrl, '/assets/share/home-timeline-v2.jpg');
+  jobs[1].resolve('wxfile://timeline-full.jpg');
   await work;
-  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://friend-crop.jpg');
-  assert.equal(page.timelineShareValue().imageUrl, 'wxfile://timeline-crop.jpg');
+  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://friend-full.jpg');
+  assert.equal(page.timelineShareValue().imageUrl, 'wxfile://timeline-full.jpg');
   assert.match(page.onShareAppMessage().path, /content_version=3/);
 });
 
@@ -179,21 +180,21 @@ test('friend share falls back after its cover deadline and preserves the origina
   assert.equal(typeof expire, 'function');
   expire();
   const result = await share.promise;
-  assert.equal(result.imageUrl, page.data.content.cover.url);
+  assert.equal(result.imageUrl, '/assets/share/home-chat.jpg');
   assert.equal(result.path, share.path);
 });
 
 test('public note sharing preloads two images scoped to the exact published version', async () => {
   const { page, downloads } = posterReader({
     trackingApi: { ORIGIN: 'https://example.test', ROOT: '/api/v1/miniprogram/tracking' },
-    shareImages: { prepareContentShareImage() { throw new Error('successful derivative must skip local crop'); } },
+    shareImages: { prepareContentShareImage() { throw new Error('successful derivative must skip local rendering'); } },
   });
   page.loadSequence = 1;
   page.options.untracked_share = '1';
   const work = page.prepareNoteShareImages(page.data.content, [], 1);
   const share = page.onShareAppMessage();
-  assert.equal(share.imageUrl, page.data.content.cover.url);
-  assert.deepEqual(downloads.map(job => job.url), ['chat', 'timeline'].map(format =>
+  assert.equal(share.imageUrl, '/assets/share/home-chat.jpg');
+  assert.deepEqual(downloads.map(job => job.url), ['chat-full', 'timeline-full'].map(format =>
     'https://example.test/api/v1/miniprogram/tracking/contents/content-one/versions/3/share-cover?format=' + format));
   assert.ok(downloads.every(job => !job.header), 'a reusable public derivative sends no login headers');
   downloads[0].success({ statusCode: 200, tempFilePath: 'wxfile://share-chat.jpg' });
@@ -204,18 +205,54 @@ test('public note sharing preloads two images scoped to the exact published vers
   assert.equal(page.timelineShareValue().imageUrl, 'wxfile://share-timeline.jpg');
 });
 
-test('collection-only covers never call the standalone endpoint, and a failed crop keeps the work image', async () => {
+test('a slow cover download does not hold back a locally fitted first share', async () => {
+  const callbacks = new Map();
+  const { page, downloads } = posterReader({
+    localCanvas() {},
+    trackingApi: { ORIGIN: 'https://example.test', ROOT: '/api/v1/miniprogram/tracking' },
+    shareImages: { prepareContentShareImage: async (_, timeline) => timeline ? 'wxfile://square.jpg' : 'wxfile://wide.jpg' },
+    setTimeout(callback, delay) {
+      callbacks.set(delay, [...(callbacks.get(delay) || []), callback]);
+      return delay;
+    },
+    clearTimeout() {},
+  });
+  page.loadSequence = 1;
+  const work = page.prepareNoteShareImages(page.data.content, [], 1);
+  const share = page.onShareAppMessage();
+  for (const startLocalRender of callbacks.get(250) || []) startLocalRender();
+  assert.equal(callbacks.get(250)?.length, 2);
+  assert.equal((await share.promise).imageUrl, 'wxfile://wide.jpg');
+  assert.equal(downloads.length, 2);
+  await work;
+  assert.equal(page.timelineShareValue().imageUrl, 'wxfile://square.jpg');
+});
+
+test('an older backend rejecting full formats falls back to the locally fitted covers', async () => {
+  const { page, downloads } = posterReader({
+    trackingApi: { ORIGIN: 'https://example.test', ROOT: '/api/v1/miniprogram/tracking' },
+    shareImages: { prepareContentShareImage: async (_, timeline) => timeline ? 'wxfile://square.jpg' : 'wxfile://wide.jpg' },
+  });
+  page.loadSequence = 1;
+  const work = page.prepareNoteShareImages(page.data.content, [], 1);
+  const share = page.onShareAppMessage();
+  for (const download of downloads) download.success({ statusCode: 400, tempFilePath: 'wxfile://error.json' });
+  await work;
+  assert.equal((await share.promise).imageUrl, 'wxfile://wide.jpg');
+  assert.equal(page.timelineShareValue().imageUrl, 'wxfile://square.jpg');
+});
+
+test('collection-only covers never call the standalone endpoint, and a failed render uses a fitted fallback', async () => {
   const { page, downloads } = posterReader({
     trackingApi: { ORIGIN: 'https://example.test', ROOT: '/api/v1/miniprogram/tracking' },
     shareImages: { prepareContentShareImage: async () => '' },
   });
   page.loadSequence = 1;
   page.options.collection_id = 'collection-abc';
-  const source = page.data.content.cover.url;
   await page.prepareNoteShareImages(page.data.content, [], 1, true);
   assert.equal(downloads.length, 0);
-  assert.equal(page.onShareAppMessage().imageUrl, source);
-  assert.equal(page.timelineShareValue().imageUrl, source);
+  assert.equal(page.onShareAppMessage().imageUrl, '/assets/share/home-chat.jpg');
+  assert.equal(page.timelineShareValue().imageUrl, '/assets/share/home-timeline-v2.jpg');
 });
 
 test('an imageless note prepares title covers immediately without calling the image endpoint', async () => {
@@ -230,32 +267,25 @@ test('an imageless note prepares title covers immediately without calling the im
   page.loadSequence = 1;
   const work = page.prepareNoteShareImages(page.data.content, [], 1);
   const share = page.onShareAppMessage();
-  assert.equal(share.imageUrl, undefined, 'the native capture is available if no image has loaded yet');
+  assert.equal(share.imageUrl, '/assets/share/home-chat.jpg');
   assert.equal(downloads.length, 0);
   await work;
   assert.equal((await share.promise).imageUrl, 'wxfile://title-chat.jpg');
   assert.equal(page.timelineShareValue().imageUrl, 'wxfile://title-timeline.jpg');
 });
 
-test('note cover crops only detected opaque black bands before applying the native card ratio', async () => {
-  const calls = [], sizes = [], pixels = new Uint8ClampedArray(80 * 80 * 4).fill(255);
-  // A tall black band plus a charcoal toolbar with a few bright controls.
-  for (let y = 0; y < 22; y++) {
-    for (let x = 0; x < 80; x++) {
-      if (y < 3 && x < 21) continue;
-      const pixel = (y * 80 + x) * 4;
-      pixels.fill(y < 3 ? 27 : 0, pixel, pixel + 3);
-    }
-  }
+test('note keeps the whole portrait and panorama on their share canvases', async () => {
+  const calls = [], sizes = [];
   const context = {
-    clearRect() {},
     fillRect() {},
-    getImageData() { return { data: pixels }; },
     drawImage(_image, ...args) { calls.push(args); },
   };
   const wx = {
     env: { USER_DATA_PATH: '/tmp' },
-    getImageInfo({ src, success }) { success({ path: src, width: 1000, height: 800 }); },
+    getImageInfo({ src, success }) {
+      const [width, height] = src.includes('portrait') ? [600, 1200] : [1600, 400];
+      success({ path: src, width, height });
+    },
     createOffscreenCanvas({ width, height }) {
       sizes.push([width, height]);
       return {
@@ -272,13 +302,13 @@ test('note cover crops only detected opaque black bands before applying the nati
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
     wx, exports: module.exports, require() { return { normalizeCosUrl: src => src }; },
   });
-  await module.exports.prepareContentShareImage(['wxfile://source.jpg']);
-  assert.deepEqual(sizes, [[1000, 800]]);
-  assert.deepEqual(calls[1].slice(0, 4), [0, 220, 1000, 580]);
-  assert.equal(calls[1][7], 800);
+  await module.exports.prepareContentShareImage(['wxfile://portrait.jpg']);
+  await module.exports.prepareContentShareImage(['wxfile://panorama.jpg'], true);
+  assert.deepEqual(sizes, [[1000, 800], [1000, 1000]]);
+  assert.deepEqual(calls, [[300, 0, 400, 800], [0, 375, 1000, 250]]);
 });
 
-test('crop fallback prefers a validated original and the title painter preserves each title', async () => {
+test('failed rendering never returns an unprepared image and the title painter preserves each title', async () => {
   const painted = [], sizes = [];
   const context = {
     fillRect() {},
@@ -306,7 +336,7 @@ test('crop fallback prefers a validated original and the title painter preserves
   vm.runInNewContext(fs.readFileSync(path.join(root, '../../utils/shareImage.js'), 'utf8'), {
     wx, exports: module.exports, console: { warn() {} }, require() { return { normalizeCosUrl: src => src }; },
   });
-  assert.equal(await module.exports.prepareContentShareImage(['https://example.test/broken.jpg', 'wxfile://real.jpg']), 'wxfile://real.jpg');
+  assert.equal(await module.exports.prepareContentShareImage(['https://example.test/broken.jpg', 'wxfile://real.jpg']), '');
   assert.equal(await module.exports.prepareContentShareImage(['https://example.test/broken.jpg']), '');
   const chat = await module.exports.prepareShareTitleImage('第一篇设计文章');
   const timeline = await module.exports.prepareShareTitleImage('第二篇设计文章', true);
