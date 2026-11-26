@@ -52,23 +52,28 @@ func TestAgentUpMigrationCreatesAllExpectedTablesWithoutDestructiveSQL(t *testin
 		t.Fatalf("split agent up migration: %v", err)
 	}
 	created := map[string]bool{}
+	expected := map[string]bool{}
+	for _, table := range agentTables {
+		expected[strings.ToUpper(table)] = true
+	}
 	for _, statement := range statements {
 		upper := strings.ToUpper(strings.TrimSpace(statement))
-		if !strings.HasPrefix(upper, "CREATE TABLE IF NOT EXISTS ") {
+		fields := strings.Fields(upper)
+		if !strings.HasPrefix(upper, "CREATE TABLE IF NOT EXISTS ") || len(fields) < 7 || fields[6] != "(" {
 			t.Errorf("unexpected non-additive statement in Agent up migration: %.100s", statement)
 			continue
 		}
-		for _, table := range agentTables {
-			if strings.Contains(upper, "CREATE TABLE IF NOT EXISTS "+strings.ToUpper(table)+" ") {
-				created[table] = true
-			}
+		table := fields[5]
+		if !expected[table] || created[table] {
+			t.Errorf("unexpected or duplicate Agent table: %s", table)
 		}
+		created[table] = true
 	}
 	if len(statements) != len(agentTables) {
 		t.Fatalf("expected %d create statements, got %d", len(agentTables), len(statements))
 	}
 	for _, table := range agentTables {
-		if !created[table] {
+		if !created[strings.ToUpper(table)] {
 			t.Errorf("Agent up migration does not create %s", table)
 		}
 	}
@@ -88,11 +93,8 @@ func TestAgentDownMigrationDropsOnlyAgentTablesInReverseDependencyOrder(t *testi
 	}
 	for i, statement := range statements {
 		upper := strings.ToUpper(strings.TrimSpace(statement))
-		if !strings.HasPrefix(upper, "DROP TABLE IF EXISTS ") {
-			t.Errorf("unexpected statement in Agent down migration: %s", statement)
-		}
 		expected := strings.ToUpper(agentTables[len(agentTables)-1-i])
-		if !strings.Contains(upper, expected) {
+		if upper != "DROP TABLE IF EXISTS "+expected {
 			t.Errorf("down migration statement %d should drop %s: %s", i, expected, statement)
 		}
 	}
