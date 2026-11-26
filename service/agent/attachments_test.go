@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -102,16 +103,26 @@ func (m *attachmentMemoryRepository) FinishDelete(ctx context.Context, userID in
 	m.rows[no].ParseStatus = "deleted"
 	return nil
 }
-func (m *attachmentMemoryRepository) CleanupCandidates(ctx context.Context, limit int) ([]*model.AgentAttachmentRecord, error) {
+func (m *attachmentMemoryRepository) CleanupCandidatesAfter(ctx context.Context, afterID int64, limit int) ([]*model.AgentAttachmentRecord, error) {
 	var out []*model.AgentAttachmentRecord
 	for _, a := range m.rows {
-		if a.RunID != nil {
+		if a.RunID != nil || a.ID <= afterID {
 			continue
 		}
 		if a.ParseStatus == "deleting" || (a.ParseStatus == "uploading" && time.Since(a.CreatedAt) > time.Hour) || (a.ParseStatus == "ready" && time.Since(a.CreatedAt) > 24*time.Hour) {
 			copy := *a
 			out = append(out, &copy)
 		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if limit < 1 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out, nil
 }

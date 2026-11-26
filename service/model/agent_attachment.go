@@ -199,8 +199,18 @@ func (m *AgentAttachmentModel) FinishDelete(ctx context.Context, userID int64, n
 }
 
 func (m *AgentAttachmentModel) CleanupCandidates(ctx context.Context, limit int) ([]*AgentAttachmentRecord, error) {
+	return m.CleanupCandidatesAfter(ctx, 0, limit)
+}
+
+// CleanupCandidatesAfter scans eligible rows in stable primary-key order.
+// The caller may wrap to zero after reaching the end; expiry is still based on
+// created_at, never on a retry timestamp or the logical deletion timestamp.
+func (m *AgentAttachmentModel) CleanupCandidatesAfter(ctx context.Context, afterID int64, limit int) ([]*AgentAttachmentRecord, error) {
 	if m == nil || m.DB == nil {
 		return nil, fmt.Errorf("attachment database unavailable")
+	}
+	if afterID < 0 {
+		afterID = 0
 	}
 	if limit < 1 {
 		limit = 20
@@ -209,10 +219,10 @@ func (m *AgentAttachmentModel) CleanupCandidates(ctx context.Context, limit int)
 		limit = 100
 	}
 	rows, err := m.DB.QueryContext(ctx, "SELECT "+agentAttachmentColumns+` FROM agent_attachments a JOIN oss_files o ON o.id=a.oss_file_id
-		WHERE a.run_id IS NULL AND (a.parse_status='deleting' OR
+		WHERE a.id > ? AND a.run_id IS NULL AND (a.parse_status='deleting' OR
 		(a.deleted_at IS NULL AND ((a.parse_status IN ('uploading','pending') AND a.created_at < CURRENT_TIMESTAMP(3) - INTERVAL 1 HOUR) OR
 		(a.parse_status='ready' AND a.created_at < CURRENT_TIMESTAMP(3) - INTERVAL 24 HOUR))))
-		ORDER BY a.created_at, a.id LIMIT ?`, limit)
+		ORDER BY a.id LIMIT ?`, afterID, limit)
 	if err != nil {
 		return nil, err
 	}

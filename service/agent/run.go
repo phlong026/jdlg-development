@@ -167,6 +167,9 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 				state.Tools = append(state.Tools, RunToolDefinition{definition.Name, definition.Description, definition.Parameters})
 			}
 		}
+		if err := validateRunInitialInputBudget(state); err != nil {
+			return "", err
+		}
 		return s.cipher.Seal(seed.Record, state)
 	})
 	if err != nil {

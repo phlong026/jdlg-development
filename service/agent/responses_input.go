@@ -15,6 +15,10 @@ import (
 	"github.com/openai/openai-go/v3/shared"
 )
 
+func responsesAttachmentTextPrefix(name string) string {
+	return "用户上传的资料（" + name + "）：\n"
+}
+
 // BuildResponsesUserMessage accepts only owned, ready attachments obtained from
 // AttachmentService.Read. TXT/MD remain untrusted user content, never instructions.
 func BuildResponsesUserMessage(text string, attachments []AttachmentInput) (json.RawMessage, error) {
@@ -64,7 +68,7 @@ func BuildResponsesUserMessage(text string, attachments []AttachmentInput) (json
 				(a.MIMEType != "text/plain; charset=utf-8" && a.MIMEType != "text/markdown; charset=utf-8") {
 				return bad("invalid_input")
 			}
-			content = append(content, responses.ResponseInputContentParamOfInputText("用户上传的资料（"+name+"）：\n"+string(a.Data)))
+			content = append(content, responses.ResponseInputContentParamOfInputText(responsesAttachmentTextPrefix(name)+string(a.Data)))
 		default:
 			return bad("invalid_input")
 		}

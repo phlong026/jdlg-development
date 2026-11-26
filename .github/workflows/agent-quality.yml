@@ -57,4 +57,4 @@ jobs:
       - name: Verify Agent contracts, drawing dispatch, billing and private results
         env:
           AGENT_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_agent_test?parseTime=true'
-        run: go test -race -count=1 -v ./agent ./model ./route ./component -run 'TestAgent'
+        run: go test -race -count=1 -v ./agent ./model ./route ./component ./cmd/agent_reconcile -run 'TestAgent'
