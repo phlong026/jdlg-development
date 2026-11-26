@@ -28,7 +28,7 @@ type ReaderContent = { body_format?: string; cover?: { url?: string }; media?: R
 type ReaderPresentation = { author?: { designerID?: string }; blocks?: unknown[]; bodyText?: string; descriptionExpanded?: boolean; galleryIndex?: number; kind: string; media: ReaderRenderedMedia[]; momentsCopy?: string; shareCopy?: string; title?: string };
 type ReaderWindow = { safeArea?: { bottom: number }; screenHeight?: number; statusBarHeight?: number; windowHeight?: number };
 type ReaderObserver = { disconnect(): void };
-type ReaderShareImages = { chatPending: Promise<string>; chat?: string; timeline?: string };
+type ReaderShareImages = { key: string; chatPending: Promise<string>; chat?: string; timeline?: string };
 function readerErrorFields(error: unknown): ReaderErrorFields {return error!==null&&(typeof error==='object'||typeof error==='function')?error as ReaderErrorFields:{};}
 function readerErrorMessage(error: unknown,fallback: string){const message=readerErrorFields(error).message;return typeof message==='string'&&message.length>0?message:fallback;}
 function clearsVerifiedContent(error: unknown){const details=readerErrorFields(error),status=Number(details.statusCode);return [401,403,404,410].includes(status)||[401,403,404,410].includes(Number(details.code))||details.code==='MEDIA_IDENTITY_CHANGED'||INVALID_ENTRY_ERRORS.has(String(details.message||''));}
@@ -59,6 +59,9 @@ function nativeShareTitle(value: unknown,fallback: unknown){return String(value|
 function noteShareSources(content: ReaderContent,media: ReaderRenderedMedia[]){
  const firstImage=media.find(asset=>asset.kind==='image'&&asset.url);
  return [content.cover?.url||'',firstImage?.url||''].filter(Boolean);
+}
+function noteShareImageKey(options: Record<string,string|undefined>,content: ReaderContent,media: ReaderRenderedMedia[]){
+ return JSON.stringify([options.content_id,options.content_version,options.collection_id,options.collection_version,options.item_position,content.title,noteShareSources(content,media)]);
 }
 function downloadNoteShareCover(id: string,version: number,timeline: boolean): Promise<string>{
  if(!trackingApi.ORIGIN||!trackingApi.ROOT||typeof wx.downloadFile!=='function'||!/^[A-Za-z0-9_-]{8,128}$/.test(id)||!Number.isSafeInteger(version)||version<1)return Promise.resolve('');
@@ -163,7 +166,8 @@ Page({
    assertUsableContent(content,presentationView);
    const articleBlocks=presentationView.blocks;
    const mediaErrors: Record<string, string>={};presentationView.media.filter((item: ReaderRenderedMedia)=>item.preview_error||!item.url).forEach((item: ReaderRenderedMedia)=>{mediaErrors[item.errorKey]=item.preview_error||'素材暂不可用，请重试。';});
-   this.noteShareImages=null;
+   const cachedShareImages=this.noteShareImages as ReaderShareImages | null | undefined;
+   if(cachedShareImages?.key!==noteShareImageKey(this.options,content,presentationView.media))this.noteShareImages=null;
    const primaryVideo: ReaderRenderedMedia | undefined=presentationView.kind==='video'?presentationView.media[0]:undefined;
    const autoStart=!this.managementPreview&&!quiet&&this.pageVisible!==false&&primaryVideo?.url&&primaryVideo.playerKey;
    const videoStarted=autoStart?{[autoStart]:true}:{};
@@ -401,6 +405,10 @@ Page({
  },
  async prepareNoteShareImages(content: ReaderContent,media: ReaderRenderedMedia[],sequence: number,inCollection=false){
   if(sequence!==this.loadSequence||!this.data.contentReady||this.managementPreview)return;
+  const key=noteShareImageKey(this.options,content,media);
+  const previous: ReaderShareImages | null | undefined=this.noteShareImages;
+  const cached=previous?.key===key?previous:null;
+  if(cached?.chat&&cached.timeline)return;
   const shareImages=require('../../utils/shareImage');
   const sources=noteShareSources(content,media);
   const id=String(this.options.content_id||''),version=Number(this.options.content_version);
@@ -417,11 +425,14 @@ Page({
    console.warn('[contentreader] 分享封面生成失败',readerErrorFields(error).code||'unknown');
    return '';
   });
-  const images: ReaderShareImages={chatPending:safePrepare(false)};
+  const images: ReaderShareImages={
+   key,chat:cached?.chat,timeline:cached?.timeline,
+   chatPending:cached?.chat?Promise.resolve(cached.chat):safePrepare(false)
+  };
   this.noteShareImages=images;
   await Promise.all([
    images.chatPending.then(imageUrl=>{images.chat=imageUrl;}),
-   safePrepare(true).then(imageUrl=>{
+   (images.timeline?Promise.resolve(images.timeline):safePrepare(true)).then(imageUrl=>{
     if(this.noteShareImages!==images||sequence!==this.loadSequence||!this.data.contentReady||!imageUrl)return;
     images.timeline=imageUrl;
     if(this.pageVisible!==false)tracking.preheatTimelineShare(this,this.timelineShareValue());
@@ -430,7 +441,9 @@ Page({
  },
  noteShareImage(timeline: boolean){
   const ready=timeline?this.noteShareImages?.timeline:this.noteShareImages?.chat;
-  return ready||require('../../utils/shareImage').contentShareFallbackImage(timeline);
+  const source=noteShareSources(this.data.content||{},this.data.media||[])[0];
+  // WeChat can use this synchronous payload while the fitted image is still rendering.
+  return ready||source||require('../../utils/shareImage').contentShareFallbackImage(timeline);
  },
  onShareAppMessage(){
   if(this.managementPreview)return {};

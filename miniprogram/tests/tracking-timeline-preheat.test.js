@@ -347,3 +347,19 @@ test('作品好友归因超时后保留已经生成的封面，迟到结果不�
   assert.match((await retry.promise).path,/[?&]st=token_2$/);
   t.close(page);
 });
+
+test('a reader tracking failure still returns the original share cover',async()=>{
+  const t=runtime({account:'designer-one'}),page=t.friendReader();
+  await t.mount(page,{content_id:'content_one',content_version:1});
+  const tracker=t.adapter.getSDK(),observe=tracker.observation;
+  tracker.observation=()=>{throw Error('fixture tracking failure');};
+  try{
+    const card=await page.onShareAppMessage().promise;
+    assert.equal(card.imageUrl,'friend:cover');
+    assert.match(card.path,/content_id=content_one&content_version=1$/);
+    assert.equal(t.shares.length,0);
+  }finally{
+    tracker.observation=observe;
+    t.close(page);
+  }
+});

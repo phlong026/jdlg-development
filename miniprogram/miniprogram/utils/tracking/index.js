@@ -520,7 +520,13 @@ function wrapPage(definition) {
       title:DEFAULT_SHARE_TITLE,path:routes.policy(route).collect?'/'+route+(query?'?'+query:''):'/pages/index/index'
     };
     if (!original || typeof original!=='object' || this.__trackingPlainShare || !sdk || !sdk.diagnostics().enabled) return original;
-    if(route==='pages/contentreader/contentreader'&&original.path)return trackReaderFriendShare(this,original);
+    if(route==='pages/contentreader/contentreader'&&original.path){
+      try{return trackReaderFriendShare(this,original);}
+      catch(_){
+        console.warn('[tracking] 作品分享归因准备失败');
+        return original;
+      }
+    }
     // Original callback executes once. Preserve original synchronous fallback, title/image and original promise semantics.
     return {...original,promise:Promise.resolve(original.promise || {}).then(value=>new Promise(resolve=>{
       const fallback={...original,...value}; const timeout=setTimeout(()=>resolve(fallback),1800);

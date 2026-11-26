@@ -107,6 +107,18 @@ test('an obsolete poster request cannot unlock the next account request', async 
   assert.equal(page.data.posterBusy, false);
 });
 
+test('the first share uses the first content image before cover preparation starts', () => {
+  const { page } = posterReader();
+  page.data.content = { title: '首图笔记' };
+  page.data.media = [
+    { kind: 'video', url: 'https://example.test/video.mp4' },
+    { kind: 'image', url: 'https://example.test/first.jpg' },
+  ];
+
+  assert.equal(page.onShareAppMessage().imageUrl, 'https://example.test/first.jpg');
+  assert.equal(page.timelineShareValue().imageUrl, 'https://example.test/first.jpg');
+});
+
 test('reader reuses the in-flight friend cover without waiting for Moments', async () => {
   const jobs = [];
   const { page } = posterReader({
@@ -119,9 +131,9 @@ test('reader reuses the in-flight friend cover without waiting for Moments', asy
   page.loadSequence = 1;
   const work = page.prepareNoteShareImages(page.data.content, [photo], 1);
   const shared = page.onShareAppMessage();
-  assert.equal(shared.imageUrl, '/assets/share/home-chat.jpg');
+  assert.equal(shared.imageUrl, cover);
   assert.equal(typeof shared.promise?.then, 'function');
-  assert.equal(page.timelineShareValue().imageUrl, '/assets/share/home-timeline-v2.jpg');
+  assert.equal(page.timelineShareValue().imageUrl, cover);
   assert.deepEqual(Array.from(jobs[0].sources), [cover, photo.url]);
   assert.deepEqual(jobs.map(job => job.timeline), [false, true]);
   jobs[0].resolve('wxfile://friend-full.jpg');
@@ -129,7 +141,7 @@ test('reader reuses the in-flight friend cover without waiting for Moments', asy
   assert.equal(result.imageUrl, 'wxfile://friend-full.jpg');
   assert.equal(result.path, shared.path);
   assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://friend-full.jpg');
-  assert.equal(page.timelineShareValue().imageUrl, '/assets/share/home-timeline-v2.jpg');
+  assert.equal(page.timelineShareValue().imageUrl, cover);
   jobs[1].resolve('wxfile://timeline-full.jpg');
   await work;
   assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://friend-full.jpg');
@@ -167,7 +179,7 @@ test('a published reader share keeps its own cover and version when the next ent
   assert.equal(page.timelineShareValue().imageUrl, 'wxfile://next-moments.jpg');
 });
 
-test('friend share falls back after its cover deadline and preserves the original link', async () => {
+test('friend share retains the content image after a fitted cover timeout', async () => {
   let expire;
   const { page } = posterReader({
     setTimeout(callback, delay) { assert.equal(delay, 800); expire = callback; return 1; },
@@ -180,7 +192,7 @@ test('friend share falls back after its cover deadline and preserves the origina
   assert.equal(typeof expire, 'function');
   expire();
   const result = await share.promise;
-  assert.equal(result.imageUrl, '/assets/share/home-chat.jpg');
+  assert.equal(result.imageUrl, page.data.content.cover.url);
   assert.equal(result.path, share.path);
 });
 
@@ -193,7 +205,7 @@ test('public note sharing preloads two images scoped to the exact published vers
   page.options.untracked_share = '1';
   const work = page.prepareNoteShareImages(page.data.content, [], 1);
   const share = page.onShareAppMessage();
-  assert.equal(share.imageUrl, '/assets/share/home-chat.jpg');
+  assert.equal(share.imageUrl, page.data.content.cover.url);
   assert.deepEqual(downloads.map(job => job.url), ['chat-full', 'timeline-full'].map(format =>
     'https://example.test/api/v1/miniprogram/tracking/contents/content-one/versions/3/share-cover?format=' + format));
   assert.ok(downloads.every(job => !job.header), 'a reusable public derivative sends no login headers');
@@ -242,7 +254,7 @@ test('an older backend rejecting full formats falls back to the locally fitted c
   assert.equal(page.timelineShareValue().imageUrl, 'wxfile://square.jpg');
 });
 
-test('collection-only covers never call the standalone endpoint, and a failed render uses a fitted fallback', async () => {
+test('collection-only covers never call the standalone endpoint and retain their resolved source', async () => {
   const { page, downloads } = posterReader({
     trackingApi: { ORIGIN: 'https://example.test', ROOT: '/api/v1/miniprogram/tracking' },
     shareImages: { prepareContentShareImage: async () => '' },
@@ -251,8 +263,8 @@ test('collection-only covers never call the standalone endpoint, and a failed re
   page.options.collection_id = 'collection-abc';
   await page.prepareNoteShareImages(page.data.content, [], 1, true);
   assert.equal(downloads.length, 0);
-  assert.equal(page.onShareAppMessage().imageUrl, '/assets/share/home-chat.jpg');
-  assert.equal(page.timelineShareValue().imageUrl, '/assets/share/home-timeline-v2.jpg');
+  assert.equal(page.onShareAppMessage().imageUrl, page.data.content.cover.url);
+  assert.equal(page.timelineShareValue().imageUrl, page.data.content.cover.url);
 });
 
 test('an imageless note prepares title covers immediately without calling the image endpoint', async () => {
@@ -343,4 +355,42 @@ test('failed rendering never returns an unprepared image and the title painter p
   assert.notEqual(chat, timeline);
   assert.deepEqual(sizes.slice(-2), [[1000, 800], [1000, 1000]]);
   assert.deepEqual(painted, ['第一篇设计文章', '第二篇设计文章']);
+});
+
+test('the same published version keeps its generated covers on refresh', async () => {
+  const { page, downloads } = posterReader({
+    trackingApi: { ORIGIN: 'https://example.test', ROOT: '/api/v1/miniprogram/tracking' },
+  });
+  page.loadSequence = 1;
+  const first = page.prepareNoteShareImages(page.data.content, [], 1);
+  downloads[0].success({ statusCode: 200, tempFilePath: 'wxfile://first-chat.jpg' });
+  downloads[1].success({ statusCode: 200, tempFilePath: 'wxfile://first-moments.jpg' });
+  await first;
+
+  page.loadSequence = 2;
+  const refresh = page.prepareNoteShareImages({ ...page.data.content }, [], 2);
+  assert.equal(downloads.length, 2, 'the same source and version should not be downloaded twice');
+  await refresh;
+  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://first-chat.jpg');
+  assert.equal(page.timelineShareValue().imageUrl, 'wxfile://first-moments.jpg');
+});
+
+test('refresh keeps a ready friend cover while the Moments cover is still pending', async () => {
+  const { page, downloads } = posterReader({
+    trackingApi: { ORIGIN: 'https://example.test', ROOT: '/api/v1/miniprogram/tracking' },
+  });
+  page.loadSequence = 1;
+  const first = page.prepareNoteShareImages(page.data.content, [], 1);
+  downloads[0].success({ statusCode: 200, tempFilePath: 'wxfile://first-chat.jpg' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://first-chat.jpg');
+
+  page.loadSequence = 2;
+  const refresh = page.prepareNoteShareImages(page.data.content, [], 2);
+  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://first-chat.jpg');
+  assert.equal(downloads.length, 3, 'only the missing Moments cover is prepared again');
+  downloads[1].fail();
+  downloads[2].success({ statusCode: 200, tempFilePath: 'wxfile://new-moments.jpg' });
+  await Promise.all([first, refresh]);
+  assert.equal(page.timelineShareValue().imageUrl, 'wxfile://new-moments.jpg');
 });

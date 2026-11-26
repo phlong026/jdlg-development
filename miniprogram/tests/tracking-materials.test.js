@@ -71,7 +71,7 @@ test('reader native share uses the published target, title and cover, with menus
  const share=page.onShareAppMessage();assert.equal(share.title,material.title);assert.equal(share.path,'/'+route+'?content_id=material_one&content_version=2');assert.equal(share.imageUrl,'wxfile://chat.jpg');assert.equal(page.data.media[0].url,'wxfile://tmp/image_one');assert.equal(page.data.presentationView.media[0].url,'wxfile://tmp/image_one');assert.equal(shown.length,1);
  assert.equal(page.onShareTimeline().query,'content_id=material_one&content_version=2');
  assert.equal(preheats.length,2);
- assert.equal(preheats[0].imageUrl,'/assets/share/fit.jpg');
+ assert.equal(preheats[0].imageUrl,'wxfile://tmp/image_one','the first native payload already contains the work image');
  const successShare=page.onShareTimeline();assert.deepEqual(preheats[1],successShare);
  page.loadContent();await settle();rejectRead(Object.assign(new Error('revoked'),{statusCode:410}));await settle();assert.equal(page.data.contentReady,false);assert.equal(page.data.content,null);assert.equal(Object.keys(page.onShareAppMessage()).length,0);assert.equal(Object.keys(page.onShareTimeline()).length,0);assert.equal(hidden.length,2);assert.equal(preheats.length,2,'failed reload must not preheat');
  // 预热缓存键一致性：预热收到的对象必须与 onShareTimeline 返回值完全一致，否则首次分享拿不到缓存令牌
