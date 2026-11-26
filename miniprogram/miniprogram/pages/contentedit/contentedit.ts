@@ -181,7 +181,7 @@ Page({
     id: '', loading: true, busy: false, mediaUploadMessage: '', error: '', denied: false, disabled: false, loginRequired: false, context: null,
     title: '', owner_id: '', ownerDisplayName: '', ownerIndex: 0, rights: 'own', source_note: '', source_url: '', cover_media_id: '', revision: 0, version: 0, status: 'draft', body_format: 'article_v2',
     presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoOptionsPanel: '', videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {},
-    galleryDragID: '', galleryDropID: '', galleryScrollLeft: 0, editorVideoPreview: null,
+    galleryDragFrom: -1, galleryDragOffset: 0, galleryShifts: [], galleryScrollLeft: 0, editorVideoPreview: null,
     blocks: [textBlock('')], renderedBlocks: [], imageBlocks: [], galleryCaptionID: '', videoBlocks: [], media: [], preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false,
     legacyReadOnly: false, legacyBody: '', legacyMedia: [], notice: '',
     layoutReadOnly: false, layoutBody: '', layoutMediaIDs: [], layoutBlocks: [],
@@ -363,30 +363,36 @@ Page({
   beginGalleryDrag(event) {
     const mediaID = String(event.currentTarget.dataset.mediaId || '');
     const images = this.data.imageBlocks;
+    const from = images.findIndex(image => image.media_id === mediaID);
     const touch = (event.changedTouches || [])[0] || (event.touches || [])[0];
-    if (!touch || this.data.presentation !== 'gallery') return;
+    if (!touch || !Number.isFinite(touch.clientX) || !Number.isFinite(touch.clientY) || this.data.presentation !== 'gallery') return;
     this._galleryLongPressed = true;
     if (this.data.busy || this.data.aiInlineStreaming || this.data.aiInlineConflict || this.data.serverReadOnly
-      || images.length < 2 || !images.some(image => image.media_id === mediaID) || !wx.createSelectorQuery) return;
+      || images.length < 2 || from < 0 || !wx.createSelectorQuery) return;
     this.cancelGalleryDrag();
-    const drag = { token: this._token, touchID: touch.identifier, signature: this.draftSignature(), mediaID, targetID: mediaID, timer: null };
+    const drag = { token: this._token, touchID: touch.identifier, startX: touch.clientX, point: touch,
+      signature: this.draftSignature(), from, to: from, timer: null };
     this._galleryDrag = drag;
-    this.moveGalleryDrag({ touches: [touch] });
     const query = wx.createSelectorQuery();
-    query.select('.gallery-thumbs').fields({ rect: true, size: true, scrollOffset: true });
+    query.select('.gallery-thumbs').fields({ rect: true, size: true, scrollOffset: true, node: true });
     query.select('.gallery-thumb-row').boundingClientRect();
     query.selectAll('.gallery-thumb').boundingClientRect();
     query.exec(([frame, row, thumbs]) => {
-      if (this._galleryDrag !== drag || !this.sameSaveAccount(drag.token)) return;
-      if (!frame || !row || !thumbs || thumbs.length !== images.length) { this.cancelGalleryDrag(); return; }
+      if (this._galleryDrag !== drag) return;
+      if (!frame || !row || !thumbs || thumbs.length !== images.length
+        || !this.sameSaveAccount(drag.token) || drag.signature !== this.draftSignature()) { this.cancelGalleryDrag(); return; }
       drag.frame = frame;
-      drag.scrollLeft = Number(frame.scrollLeft) || 0;
+      drag.startScrollLeft = drag.scrollLeft = Number(frame.scrollLeft) || 0;
       drag.maxScroll = Math.max(0, row.width - frame.width);
-      drag.centers = thumbs.map((thumb, index) => ({
-        id: images[index].media_id, x: thumb.left - frame.left + thumb.width / 2 + drag.scrollLeft,
-      }));
-      this.setData({ galleryDragID: mediaID, galleryDropID: mediaID, galleryScrollLeft: drag.scrollLeft });
+      drag.centers = thumbs.map(thumb => thumb.left + thumb.width / 2);
+      if (typeof frame.node?.scrollTo === 'function') {
+        // During a reorder, only edge scrolling should move the strip.
+        drag.scrollView = frame.node;
+        drag.scrollView.scrollEnabled = false;
+      }
+      this.setData({ galleryDragFrom: from, galleryScrollLeft: drag.scrollLeft });
       this.updateGalleryDrop(drag);
+      if (drag.maxScroll) drag.timer = setInterval(() => this.scrollGalleryAtEdge(drag), 50);
     });
   },
   moveGalleryDrag(event) {
@@ -396,19 +402,21 @@ Page({
     if (!touch || !Number.isFinite(touch.clientX) || !Number.isFinite(touch.clientY)) return;
     drag.point = touch;
     this.updateGalleryDrop(drag);
-    if (!drag.frame || drag.timer !== null || !drag.maxScroll) return;
-    drag.timer = setInterval(() => {
-      if (this._galleryDrag !== drag) return;
-      const frame = drag.frame;
-      const x = drag.point.clientX;
-      const edge = Math.min(36, frame.width / 4);
-      const step = !drag.targetID ? 0 : x < frame.left + edge ? -20 : x > frame.right - edge ? 20 : 0;
-      const left = Math.max(0, Math.min(drag.maxScroll, drag.scrollLeft + step));
-      if (left === drag.scrollLeft) return;
-      drag.scrollLeft = left;
-      this.setData({ galleryScrollLeft: left });
-      this.updateGalleryDrop(drag);
-    }, 60);
+  },
+  scrollGalleryAtEdge(drag) {
+    if (this._galleryDrag !== drag || drag.to < 0) return;
+    const { clientX } = drag.point;
+    const { width, left, right } = drag.frame;
+    const edge = Math.min(36, width / 4);
+    const step = clientX < left + edge ? -20 : clientX > right - edge ? 20 : 0;
+    if (!step) return;
+    // 已请求位置用于连续滚动，滚动事件回传的实际位置用于拖动预览。
+    const previous = drag.requestedLeft ?? drag.scrollLeft;
+    const requestedLeft = Math.max(0, Math.min(drag.maxScroll, previous + step));
+    if (requestedLeft === previous) return;
+    drag.requestedLeft = requestedLeft;
+    if (drag.scrollView) drag.scrollView.scrollTo({ left: requestedLeft, animated: false });
+    else this.setData({ galleryScrollLeft: requestedLeft });
   },
   galleryDragScroll(event) {
     const drag = this._galleryDrag;
@@ -420,23 +428,33 @@ Page({
     if (!drag.frame || !drag.point) return;
     const { clientX, clientY } = drag.point;
     const frame = drag.frame;
-    let targetID = '';
+    const offset = clientX - drag.startX + drag.scrollLeft - drag.startScrollLeft;
+    let to = -1;
     if (clientX >= frame.left - 24 && clientX <= frame.right + 24 && clientY >= frame.top - 24 && clientY <= frame.bottom + 24) {
-      const point = clientX - frame.left + drag.scrollLeft;
-      const closest = drag.centers.reduce((best, thumb) => Math.abs(thumb.x - point) < Math.abs(best.x - point) ? thumb : best);
-      targetID = closest.id;
+      const center = drag.centers[drag.from] + offset;
+      to = drag.centers.reduce((best, slot, index) => Math.abs(slot - center) < Math.abs(drag.centers[best] - center) ? index : best, drag.from);
     }
-    if (targetID !== drag.targetID) {
-      drag.targetID = targetID;
-      this.setData({ galleryDropID: targetID });
+    if (drag.to === to && this.data.galleryDragOffset === offset) return;
+    const visual = { galleryDragOffset: offset };
+    if (drag.to !== to) {
+      // Keep the long-pressed node mounted until touchend. Only shift tiles to show the pending order.
+      visual.galleryShifts = drag.centers.map((slot, index) => {
+        if (to < 0 || index === drag.from) return 0;
+        if (index > drag.from && index <= to) return drag.centers[index - 1] - slot;
+        if (index < drag.from && index >= to) return drag.centers[index + 1] - slot;
+        return 0;
+      });
     }
+    drag.to = to;
+    this.setData(visual);
   },
   cancelGalleryDrag() {
     const drag = this._galleryDrag;
     if (!drag) return;
     this._galleryDrag = null;
     if (drag.timer !== null) clearInterval(drag.timer);
-    if (!this._unloaded) this.setData({ galleryDragID: '', galleryDropID: '' });
+    if (drag.scrollView) drag.scrollView.scrollEnabled = true;
+    if (!this._unloaded) this.setData({ galleryDragFrom: -1, galleryDragOffset: 0, galleryShifts: [] });
   },
   finishGalleryDrag(event) {
     const drag = this._galleryDrag;
@@ -446,14 +464,10 @@ Page({
     this.moveGalleryDrag({ touches: [touch] });
     this.cancelGalleryDrag();
     if (!drag.frame || this.data.busy || this.data.aiInlineStreaming || !this.sameSaveAccount(drag.token)
-      || drag.signature !== this.draftSignature() || !drag.targetID || drag.mediaID === drag.targetID) return;
-    const images = this.data.imageBlocks;
-    const from = images.findIndex(image => image.media_id === drag.mediaID);
-    const to = images.findIndex(image => image.media_id === drag.targetID);
-    if (from >= 0 && to >= 0) {
-      this.moveBlock({ currentTarget: { dataset: { index: images[from].blockIndex, step: to - from } } });
-      this.setData({ notice: '有未保存修改' });
-    }
+      || drag.signature !== this.draftSignature() || drag.to < 0 || drag.from === drag.to) return;
+    const index = this.data.imageBlocks[drag.from].blockIndex;
+    this.moveBlock({ currentTarget: { dataset: { index, step: drag.to - drag.from } } });
+    this.setData({ notice: '有未保存修改' });
   },
   openGalleryImageActions(event) {
     const token = this._token;

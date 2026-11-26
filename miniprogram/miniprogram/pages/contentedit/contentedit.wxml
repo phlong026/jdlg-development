@@ -45,18 +45,19 @@
        bindscroll="galleryDragScroll" bindtouchmove="moveGalleryDrag" bindtouchend="finishGalleryDrag" bindtouchcancel="cancelGalleryDrag" class="gallery-thumbs">
        <view class="gallery-thumb-row">
         <view wx:for="{{imageBlocks}}" wx:key="media_id"
-         class="gallery-thumb {{cover_media_id === item.media_id ? 'is-cover' : ''}} {{galleryDragID === item.media_id ? 'gallery-dragging' : ''}} {{galleryDropID === item.media_id ? 'gallery-drop-target' : ''}}">
+         class="gallery-thumb {{cover_media_id === item.media_id ? 'is-cover' : ''}} {{index === galleryDragFrom ? 'gallery-dragging' : galleryDragFrom >= 0 ? 'gallery-reordering' : ''}}"
+         style="{{galleryDragFrom >= 0 ? 'transform: translateX(' + (index === galleryDragFrom ? galleryDragOffset : galleryShifts[index] || 0) + 'px);' : ''}}">
          <button class="gallery-image-button" data-media-id="{{item.media_id}}" bindtouchstart="startGalleryTouch"
           bindtap="openGalleryImage" bindlongpress="beginGalleryDrag" aria-label="查看第{{index + 1}}张图片">
           <image wx:if="{{item.asset && item.asset.local_path}}" src="{{item.asset.local_path}}" mode="aspectFill" />
           <view wx:else class="gallery-thumb-placeholder"><mini-icon name="image" size="34rpx" color="#918477" /></view>
           <text wx:if="{{cover_media_id === item.media_id}}" class="cover-mark">封面</text>
          </button>
-         <button wx:if="{{!serverReadOnly && !galleryDragID}}" class="gallery-image-actions" data-media-id="{{item.media_id}}"
+         <button wx:if="{{!serverReadOnly && galleryDragFrom < 0}}" class="gallery-image-actions" data-media-id="{{item.media_id}}"
           catchtap="openGalleryImageActions" disabled="{{busy || aiInlineStreaming || aiInlineConflict}}" aria-label="第{{index + 1}}张图片的更多操作"><text>⋯</text></button>
         </view>
-        <button wx:if="{{!serverReadOnly}}" class="gallery-add-tile" bindtap="chooseMedia"
-         disabled="{{busy || !!galleryDragID}}" aria-label="添加图片"><text class="gallery-add-plus" aria-hidden="{{true}}">+</text></button>
+        <button wx:if="{{!serverReadOnly}}" class="gallery-add-tile" bindtap="chooseMedia" aria-label="添加图片"
+         disabled="{{busy || galleryDragFrom >= 0}}"><text class="gallery-add-plus" aria-hidden="{{true}}">+</text></button>
        </view>
       </scroll-view>
       <view wx:if="{{(imageBlocks.length > 1 && !serverReadOnly) || notice === '有未保存修改'}}" class="gallery-meta">

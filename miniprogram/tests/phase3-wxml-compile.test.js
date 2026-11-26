@@ -232,7 +232,7 @@ test('gallery renders one plus-only add tile after the thumbnails and uses it in
   const nodes = node => node && typeof node === 'object' ? [node, ...(node.children || []).flatMap(nodes)] : [];
   const images = [{ media_id: 'front' }, { media_id: 'back' }];
   for (const imageBlocks of [[], images]) {
-    const tree = render({ __profileAccessMounted: true, presentation: 'gallery', context: { owner_choices: [] }, imageBlocks });
+    const tree = render({ __profileAccessMounted: true, presentation: 'gallery', context: { owner_choices: [] }, imageBlocks, galleryDragFrom: -1 });
     const row = nodes(tree).find(node => node.attr?.class === 'gallery-thumb-row');
     const tiles = Array.from(row.children);
     assert.equal(tiles.length, imageBlocks.length + 1);
@@ -245,4 +245,15 @@ test('gallery renders one plus-only add tile after the thumbnails and uses it in
     assert.equal(add.attr.ariaLabel, '添加图片');
     assert.deepEqual(Array.from(add.children[0].children), ['+']);
   }
+  const moving = render({
+    __profileAccessMounted: true, presentation: 'gallery', context: { owner_choices: [] }, imageBlocks: images,
+    cover_media_id: 'front', galleryDragFrom: 0, galleryDragOffset: 74, galleryShifts: [0, -90],
+  });
+  const [dragged, shifted, add] = nodes(moving).find(node => node.attr?.class === 'gallery-thumb-row').children;
+  assert.match(dragged.attr.class, /is-cover gallery-dragging/);
+  assert.equal(dragged.attr.style, 'transform: translateX(74px);');
+  assert.match(shifted.attr.class, /gallery-reordering/);
+  assert.equal(shifted.attr.style, 'transform: translateX(-90px);');
+  assert.ok(nodes(dragged).some(node => node.attr?.bindlongpress === 'beginGalleryDrag'));
+  assert.equal(add.attr.disabled, true);
 });

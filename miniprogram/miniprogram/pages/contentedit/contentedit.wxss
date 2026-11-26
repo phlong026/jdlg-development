@@ -616,8 +616,8 @@ button.gallery-add-tile {
 }
 
 .gallery-thumb.is-cover { border-color: #a87943; }
-.gallery-thumb.gallery-dragging { opacity: .55; }
-.gallery-thumb.gallery-drop-target { border-color: #855d36; box-shadow: 0 0 0 2rpx #855d36; }
+.gallery-thumb.gallery-dragging { z-index: 1; box-shadow: 0 3rpx 12rpx rgba(57, 37, 19, .32); }
+.gallery-thumb.gallery-reordering { transition: transform 150ms ease-out; }
 
 .gallery-image-button {
   position: relative;
@@ -656,10 +656,10 @@ button.gallery-add-tile {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 42rpx;
+  width: 38rpx;
   height: 38rpx;
-  border-radius: 8rpx;
-  background: rgba(39,31,25,.78);
+  border-radius: 50%;
+  background: rgba(39,31,25,.73);
   color: #fff;
   font-size: 32rpx;
 }

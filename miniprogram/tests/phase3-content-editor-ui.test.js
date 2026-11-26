@@ -10,7 +10,7 @@ const { spawnSync } = require('node:child_process');
 const root = path.join(__dirname, '../miniprogram/pages');
 const wxmlCompiler = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
 
-function loadEditor(apiOverrides = {}, wxOverrides = {}) {
+function loadEditor(apiOverrides = {}, wxOverrides = {}, timerOverrides = {}) {
   let definition;
   const navigations = [];
   const navigationOptions = [];
@@ -48,7 +48,7 @@ function loadEditor(apiOverrides = {}, wxOverrides = {}) {
   vm.runInNewContext(
     fs.readFileSync(path.join(root, 'contentedit/contentedit.js'), 'utf8'),
     {
-      Page: page => { definition = page; }, wx, Promise, JSON, Set, Map, setInterval, clearInterval,
+      Page: page => { definition = page; }, wx, Promise, JSON, Set, Map, setInterval, clearInterval, ...timerOverrides,
       require: id => {
         if (id.includes('phase3-api')) return api;
         if (id.includes('ai-stream')) return { startAIStream: options => { aiStreamOptions = options; return { abort() {} }; } };
@@ -1415,7 +1415,13 @@ test('dragging a gallery image preserves its caption and cover without opening p
     changedTouches: [{ identifier: 1, clientX: 485, clientY: 130 }],
   });
   assert.deepEqual(page.data.blocks, blocks, 'a different finger cannot set the drop position');
-  start(); move(); page.cancelGalleryDrag(); finish();
+  start(); move();
+  assert.equal(page.data.galleryDragFrom, 5);
+  assert.deepEqual(Array.from(page.data.galleryShifts), [0, 90, 90, 90, 90, 0], 'the tiles between source and destination make room before touchend');
+  assert.equal(page.data.galleryDragOffset, -352, 'the dragged card tracks the original grab point');
+  assert.deepEqual(page.data.blocks, blocks, 'dragging only changes visual positions');
+  page.cancelGalleryDrag(); finish();
+  assert.equal(page.data.galleryDragFrom, -1);
   assert.deepEqual(page.data.blocks, blocks);
   start(); move(); token('other-account'); finish();
   assert.deepEqual(page.data.blocks, blocks);
@@ -1430,4 +1436,36 @@ test('dragging a gallery image preserves its caption and cover without opening p
   page.startGalleryTouch();
   await page.openGalleryImage(tap);
   assert.equal(imagePreviews[0].current, '/tmp/image-5.jpg');
+});
+
+test('holding a gallery image at the edge scrolls without more touch events', () => {
+  let tick;
+  const scrollRequests = [];
+  const node = { scrollEnabled: true, scrollTo: options => scrollRequests.push(options.left) };
+  const rect = { left: 0, top: 100, width: 225, right: 225, bottom: 180, scrollLeft: 0, node };
+  const images = Array.from({ length: 5 }, (_, index) => ({ kind: 'image', media_id: 'image-' + index, blockIndex: index }));
+  const query = {
+    select() { return this; }, selectAll() { return this; },
+    fields() { return this; }, boundingClientRect() { return this; },
+    exec(callback) { callback([rect, { width: 530 }, images.map((_, index) => ({ left: index * 90, width: 80 }))]); },
+  };
+  const { page } = loadEditor({}, { createSelectorQuery: () => query }, {
+    setInterval: callback => { tick = callback; return 1; },
+    clearInterval: () => { tick = null; },
+  });
+  page.setData({ presentation: 'gallery', blocks: images, imageBlocks: images });
+  page.beginGalleryDrag({ currentTarget: { dataset: { mediaId: 'image-2' } }, touches: [{ identifier: 1, clientX: 220, clientY: 135 }] });
+  assert.equal(node.scrollEnabled, false, 'the scroll-view cannot take over the active drag');
+  assert.equal(typeof tick, 'function');
+  tick(); tick();
+  page.galleryDragScroll({ detail: { scrollLeft: 20 } });
+  tick();
+  assert.deepEqual(scrollRequests, [20, 40, 60], 'a delayed scroll event does not rewind the requested offset');
+  page.galleryDragScroll({ detail: { scrollLeft: 60 } });
+  assert.equal(page.data.galleryDragOffset, 60, 'the image stays under the finger while the strip scrolls');
+  assert.deepEqual(Array.from(page.data.galleryShifts), [0, 0, 0, -90, 0]);
+  page.finishGalleryDrag({ changedTouches: [{ identifier: 1, clientX: 220, clientY: 240 }] });
+  assert.deepEqual(page.data.blocks, images, 'releasing outside the strip cancels the rearrangement');
+  assert.equal(node.scrollEnabled, true, 'ordinary swiping resumes when the drag ends');
+  assert.equal(tick, null);
 });
