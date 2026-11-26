@@ -20,9 +20,9 @@ func validDrawSourceOutputSize(width, height int) bool {
 		width*height <= maxDrawSourceOutputPixels
 }
 
-// normalizeDrawSourceOutput keeps an already matching image byte-for-byte and
-// fits other images into the requested canvas without cropping their content.
-func normalizeDrawSourceOutput(data []byte, targetWidth, targetHeight int) ([]byte, error) {
+// normalizeDrawOutput preserves matching images. Explicit dimensions can require
+// resizing an image whose aspect ratio already matches.
+func normalizeDrawOutput(data []byte, targetWidth, targetHeight int, exactSize bool) ([]byte, error) {
 	if !validDrawSourceOutputSize(targetWidth, targetHeight) {
 		return nil, fmt.Errorf("目标画布尺寸超出限制: %d×%d", targetWidth, targetHeight)
 	}
@@ -46,7 +46,7 @@ func normalizeDrawSourceOutput(data []byte, targetWidth, targetHeight int) ([]by
 
 	sourceCross := sourceWidth * targetHeight
 	targetCross := targetWidth * sourceHeight
-	if sourceCross == targetCross {
+	if (sourceWidth == targetWidth && sourceHeight == targetHeight) || (!exactSize && sourceCross == targetCross) {
 		return data, nil
 	}
 

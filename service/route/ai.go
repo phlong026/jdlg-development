@@ -620,11 +620,22 @@ func RegisterAIRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSessionRed
 }
 
 func validateAIRequestSourceCanvas(scene string, payload map[string]interface{}) error {
-	if strings.TrimSpace(getStringFromPayload(payload, "canvas")) != component.DrawCanvasFollowSource {
+	canvas := strings.TrimSpace(getStringFromPayload(payload, "canvas"))
+	if canvas != component.DrawCanvasFollowSource && canvas != component.DrawCanvasManualSize {
 		return nil
 	}
-	if !strings.HasPrefix(scene, "ai_draw") || strings.TrimSpace(getStringFromPayload(payload, "original_image_url")) == "" {
+	newMinnanImage := scene == "new_minnan_tool_image_to_image"
+	if (!isAIToolPayloadScene(scene) && !newMinnanImage) || strings.TrimSpace(getStringFromPayload(payload, "original_image_url")) == "" {
 		return fmt.Errorf("请先上传主图，或手动选择画面比例")
+	}
+	if newMinnanImage && strings.TrimSpace(getStringFromPayload(payload, "reference_image_url")) == "" {
+		return fmt.Errorf("请先上传参考图")
+	}
+	if canvas == component.DrawCanvasManualSize {
+		if !newMinnanImage {
+			return fmt.Errorf("请选择支持的画面比例")
+		}
+		return component.ValidateDrawManualSize(payload)
 	}
 	return component.ValidateDrawSourceCanvas(payload)
 }

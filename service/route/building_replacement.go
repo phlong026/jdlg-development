@@ -22,11 +22,14 @@ func RegisterBuildingReplacementRoutes(r *gin.RouterGroup, codeSessionModel *mod
 
 // BuildingReplacementRequest 建筑换新请求
 type BuildingReplacementRequest struct {
-	FacadeImage   string `json:"facade_image"`   // 外立面图片URL
-	InteriorImage string `json:"interior_image"` // 内部图片URL
+	Canvas        string `json:"canvas"`
+	SourceWidth   int    `json:"source_width"`
+	SourceHeight  int    `json:"source_height"`
+	FacadeImage   string `json:"facade_image"`                                                              // 外立面图片URL
+	InteriorImage string `json:"interior_image"`                                                            // 内部图片URL
 	Direction     string `json:"direction" binding:"required,oneof=facade beautification cultural overall"` // 改造方向
-	Material      string `json:"material" binding:"required"` // 材料/风格
-	CustomPrompt  string `json:"custom_prompt"` // 自定义提示词
+	Material      string `json:"material" binding:"required"`                                               // 材料/风格
+	CustomPrompt  string `json:"custom_prompt"`                                                             // 自定义提示词
 }
 
 // handleBuildingReplacement 处理建筑换新请求
@@ -45,7 +48,7 @@ func handleBuildingReplacement(c *gin.Context, codeSessionModel *model.CodeSessi
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code": 400,
-			"msg":  FormatValidationError("参数错误: "+err.Error()),
+			"msg":  FormatValidationError("参数错误: " + err.Error()),
 		})
 		return
 	}
@@ -56,6 +59,18 @@ func handleBuildingReplacement(c *gin.Context, codeSessionModel *model.CodeSessi
 			"code": 400,
 			"msg":  "请至少上传一张图片（外立面或内部）",
 		})
+		return
+	}
+
+	// 选择主要参考图：优先使用外立面，如果没有则使用内部
+	referenceImageURL := req.FacadeImage
+	if referenceImageURL == "" {
+		referenceImageURL = req.InteriorImage
+	}
+
+	canvasFields, err := designCanvasPayload(req.Canvas, referenceImageURL, req.SourceWidth, req.SourceHeight)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
 		return
 	}
 
@@ -115,21 +130,18 @@ func handleBuildingReplacement(c *gin.Context, codeSessionModel *model.CodeSessi
 	// 构建提示词
 	prompt := buildBuildingReplacementPrompt(req)
 
-	// 选择主要参考图：优先使用外立面，如果没有则使用内部
-	referenceImageURL := req.FacadeImage
-	if referenceImageURL == "" {
-		referenceImageURL = req.InteriorImage
-	}
-
 	// 构建请求payload
 	payload := map[string]interface{}{
-		"prompt":      prompt,
-		"direction":   req.Direction,
-		"material":    req.Material,
-		"facade_image": req.FacadeImage,
+		"prompt":         prompt,
+		"direction":      req.Direction,
+		"material":       req.Material,
+		"facade_image":   req.FacadeImage,
 		"interior_image": req.InteriorImage,
 	}
 
+	for key, value := range canvasFields {
+		payload[key] = value
+	}
 	if referenceImageURL != "" {
 		payload["image_url"] = referenceImageURL
 		// 如果有两张图片，都作为参考图

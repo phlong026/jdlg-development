@@ -1907,7 +1907,8 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 		replacePlaceholder(body, "{{image_url}}", rawImageURL)
 	}
 	followSource := taskCtx.TaskType == "ai_draw" && isDrawCanvasFollowSource(taskCtx.Payload)
-	if followSource && strings.TrimSpace(rawImageURL) == "" {
+	manualSize := taskCtx.TaskType == "ai_draw" && isNewMinnanManualCanvas(taskCtx.Payload)
+	if (followSource || manualSize) && strings.TrimSpace(rawImageURL) == "" {
 		return nil, fmt.Errorf("请先上传主图，或手动选择画面比例")
 	}
 	if isRunningHubAsyncConfig(taskCtx.APIConfig) {
@@ -1984,8 +1985,18 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 		aspectRatio = GetAspectRatioFromPayload(taskCtx.Payload)
 		normalizedImageSize = GetImageSizeFromPayload(taskCtx.Payload)
 		requestImageSize = normalizedImageSize
-		if followSource {
-			aspect, err := readDrawSourceAspect(taskCtx.Payload)
+		if followSource || manualSize {
+			var aspect drawCanvasSize
+			var err error
+			if followSource {
+				aspect, err = readDrawSourceAspect(taskCtx.Payload)
+			} else {
+				var size drawCanvasSize
+				size, err = readDrawManualSize(taskCtx.Payload)
+				if err == nil {
+					aspect = size.aspect()
+				}
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -2021,7 +2032,7 @@ func (p *RequestPool) buildRequestBody(taskCtx *AITaskContext) (map[string]inter
 
 	// 合并用户自定义参数
 	for k, v := range taskCtx.Payload {
-		if followSource && k == "canvas" {
+		if ((followSource || manualSize) && k == "canvas") || (manualSize && (k == "width" || k == "height")) {
 			continue
 		}
 		if shouldMergePayloadFieldToRequestBody(taskCtx, k) {
@@ -2696,16 +2707,26 @@ func (p *RequestPool) saveResultToOSS(taskCtx *AITaskContext, data []byte, respo
 	}
 
 	followSource := taskCtx.TaskType == "ai_draw" && isDrawCanvasFollowSource(taskCtx.Payload)
-	if followSource {
-		aspect, err := readDrawSourceAspect(taskCtx.Payload)
+	manualSize := taskCtx.TaskType == "ai_draw" && isNewMinnanManualCanvas(taskCtx.Payload)
+	if followSource || manualSize {
+		var target drawCanvasSize
+		var err error
+		if followSource {
+			var aspect drawCanvasSize
+			aspect, err = readDrawSourceAspect(taskCtx.Payload)
+			if err == nil {
+				_, preferredLongEdge := drawSourceQuality(taskCtx.Payload)
+				target = aspect.outputSize(preferredLongEdge)
+			}
+		} else {
+			target, err = readDrawManualSize(taskCtx.Payload)
+		}
 		if err != nil {
 			return "", "", err
 		}
-		_, preferredLongEdge := drawSourceQuality(taskCtx.Payload)
-		target := aspect.outputSize(preferredLongEdge)
-		imageData, err = normalizeDrawSourceOutput(imageData, target.width, target.height)
+		imageData, err = normalizeDrawOutput(imageData, target.width, target.height, manualSize)
 		if err != nil {
-			return "", "", fmt.Errorf("校验跟随原图的成图失败: %w", err)
+			return "", "", fmt.Errorf("校验成图画布尺寸失败: %w", err)
 		}
 		contentType = http.DetectContentType(imageData)
 	}
@@ -2717,7 +2738,7 @@ func (p *RequestPool) saveResultToOSS(taskCtx *AITaskContext, data []byte, respo
 
 	uploadOne := func(keySuffix string, body []byte, ct string) (string, error) {
 		fileExt := ext
-		if followSource {
+		if followSource || manualSize {
 			ct = http.DetectContentType(body)
 			fileExt = imageExtFromContentType(ct)
 		}

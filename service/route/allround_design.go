@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 
-	"service/component"
 	"service/function"
 	"service/model"
 
@@ -81,18 +80,20 @@ func handleAllroundDesign(c *gin.Context, codeSessionModel *model.CodeSessionRed
 		return
 	}
 
-	followSource := strings.TrimSpace(req.Canvas) == component.DrawCanvasFollowSource
-	if followSource {
-		if req.DesignType != "style_transform" || strings.TrimSpace(req.OriginalImage) == "" {
-			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "请先上传风格转换的主图，或手动选择画面比例"})
-			return
-		}
-		if err := component.ValidateDrawSourceCanvas(map[string]interface{}{
-			"canvas": req.Canvas, "source_width": req.SourceWidth, "source_height": req.SourceHeight,
-		}); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
-			return
-		}
+	// 处理参考图：根据设计类型选择主要参考图
+	referenceImageURL := ""
+	if req.DesignType == "style_transform" {
+		// 风格变换：使用原图作为参考
+		referenceImageURL = req.OriginalImage
+	} else if len(req.ReferenceImages) > 0 {
+		// 海报设计和文创设计：使用第一张参考图
+		referenceImageURL = req.ReferenceImages[0]
+	}
+
+	canvasFields, err := designCanvasPayload(req.Canvas, referenceImageURL, req.SourceWidth, req.SourceHeight)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
+		return
 	}
 
 	// 获取计费配置
@@ -153,16 +154,6 @@ func handleAllroundDesign(c *gin.Context, codeSessionModel *model.CodeSessionRed
 	// 构建提示词
 	prompt := buildAllroundDesignPrompt(req)
 
-	// 处理参考图：根据设计类型选择主要参考图
-	referenceImageURL := ""
-	if req.DesignType == "style_transform" {
-		// 风格变换：使用原图作为参考
-		referenceImageURL = req.OriginalImage
-	} else if len(req.ReferenceImages) > 0 {
-		// 海报设计和文创设计：使用第一张参考图
-		referenceImageURL = req.ReferenceImages[0]
-	}
-
 	// 构建请求payload
 	payload := map[string]interface{}{
 		"prompt":         prompt,
@@ -183,10 +174,8 @@ func handleAllroundDesign(c *gin.Context, codeSessionModel *model.CodeSessionRed
 		payload["product_type"] = req.ProductType
 	}
 
-	if followSource {
-		payload["original_image_url"] = referenceImageURL
-		payload["source_width"] = req.SourceWidth
-		payload["source_height"] = req.SourceHeight
+	for key, value := range canvasFields {
+		payload[key] = value
 	}
 	if referenceImageURL != "" {
 		payload["image_url"] = referenceImageURL

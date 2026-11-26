@@ -14,12 +14,16 @@ func TestValidateAIRequestSourceCanvas(t *testing.T) {
 		{"fractional width", "ai_draw_single", "source", "https://example.com/main.png", 1200.5, 900.0, true},
 		{"size outside limit", "ai_draw_single", "source", "https://example.com/main.png", 100000.0, 100000.0, true},
 		{"manual", "ai_draw_single", "4:3", "", nil, nil, false},
-		{"unrelated drawing pipeline", "new_minnan_tool_image_to_image", "source", "https://example.com/main.png", 1200.0, 900.0, true},
+		{"new minnan source", "new_minnan_tool_image_to_image", "source", "https://example.com/main.png", 1200.0, 900.0, false},
+		{"new minnan manual exact size", "new_minnan_tool_image_to_image", "manual", "https://example.com/main.png", 1200.0, 900.0, false},
+		{"new minnan manual missing height", "new_minnan_tool_image_to_image", "manual", "https://example.com/main.png", 1200.0, nil, true},
+		{"new minnan manual too large", "new_minnan_tool_image_to_image", "manual", "https://example.com/main.png", 5000.0, 5000.0, true},
+		{"new minnan text source", "new_minnan_tool_text_to_image", "source", "https://example.com/main.png", 1200.0, 900.0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			payload := map[string]interface{}{
 				"canvas": tc.canvas, "original_image_url": tc.main,
-				"source_width": tc.width, "source_height": tc.height,
+				"source_width": tc.width, "source_height": tc.height, "width": tc.width, "height": tc.height,
 				"reference_image_url": "https://example.com/style.png",
 			}
 			if err := validateAIRequestSourceCanvas(tc.scene, payload); (err != nil) != tc.wantError {

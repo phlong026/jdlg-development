@@ -22,6 +22,8 @@ func RegisterParentChildDesignRoutes(r *gin.RouterGroup, codeSessionModel *model
 
 // ParentChildDesignRequest 亲子设计请求
 type ParentChildDesignRequest struct {
+	SourceWidth   int    `json:"source_width"`
+	SourceHeight  int    `json:"source_height"`
 	DesignType    string `json:"design_type" binding:"required,oneof=doll poster cultural"` // 设计类型
 	Prototype     string `json:"prototype"`                                                 // 原型
 	Style         string `json:"style"`                                                     // 风格
@@ -63,6 +65,18 @@ func handleParentChildDesign(c *gin.Context, codeSessionModel *model.CodeSession
 			"code": 400,
 			"msg":  FormatValidationError("参数错误: " + err.Error()),
 		})
+		return
+	}
+
+	// 处理参考图：选择第一张作为主要参考图
+	referenceImageURL := ""
+	if len(req.ReferenceImages) > 0 {
+		referenceImageURL = req.ReferenceImages[0]
+	}
+
+	canvasFields, err := designCanvasPayload(req.Canvas, referenceImageURL, req.SourceWidth, req.SourceHeight)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
 		return
 	}
 
@@ -124,12 +138,6 @@ func handleParentChildDesign(c *gin.Context, codeSessionModel *model.CodeSession
 	// 构建提示词
 	prompt := buildParentChildDesignPrompt(req)
 
-	// 处理参考图：选择第一张作为主要参考图
-	referenceImageURL := ""
-	if len(req.ReferenceImages) > 0 {
-		referenceImageURL = req.ReferenceImages[0]
-	}
-
 	// 构建请求payload
 	payload := map[string]interface{}{
 		"prompt":         prompt,
@@ -153,6 +161,9 @@ func handleParentChildDesign(c *gin.Context, codeSessionModel *model.CodeSession
 		payload["requirements"] = req.Requirements
 	}
 
+	for key, value := range canvasFields {
+		payload[key] = value
+	}
 	if referenceImageURL != "" {
 		payload["image_url"] = referenceImageURL
 		if len(req.ReferenceImages) > 0 {

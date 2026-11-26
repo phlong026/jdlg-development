@@ -25,7 +25,7 @@ func TestNormalizeDrawSourceOutputPreservesMatchingImages(t *testing.T) {
 		"webp": webp,
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := normalizeDrawSourceOutput(encoded, 96, 48)
+			got, err := normalizeDrawOutput(encoded, 96, 48, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -58,7 +58,7 @@ func TestNormalizeDrawSourceOutputFitsWithoutCropping(t *testing.T) {
 			source := image.NewRGBA(image.Rect(0, 0, test.width, test.height))
 			draw.Draw(source, test.redArea, image.NewUniform(red), image.Point{}, draw.Src)
 			draw.Draw(source, test.blueArea, image.NewUniform(blue), image.Point{}, draw.Src)
-			normalized, err := normalizeDrawSourceOutput(encodeDrawSourceFixture(t, source, false), 96, 96)
+			normalized, err := normalizeDrawOutput(encodeDrawSourceFixture(t, source, false), 96, 96, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -104,7 +104,7 @@ func TestNormalizeDrawSourceOutputRejectsInvalidDimensionsOrData(t *testing.T) {
 		{"empty target", valid, 0, 32},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := normalizeDrawSourceOutput(test.data, test.width, test.height); err == nil {
+			if _, err := normalizeDrawOutput(test.data, test.width, test.height, false); err == nil {
 				t.Fatal("expected an error")
 			}
 		})
@@ -133,5 +133,34 @@ func assertDrawSourcePixel(t *testing.T, img image.Image, point image.Point, wan
 		if difference < -12 || difference > 12 {
 			t.Fatalf("pixel %v = %v, want approximately %v", point, got, want)
 		}
+	}
+}
+
+func TestNormalizeDrawOutputManualSizeResizesEvenWhenRatioMatches(t *testing.T) {
+	source := encodeDrawSourceFixture(t, image.NewRGBA(image.Rect(0, 0, 64, 32)), false)
+	result, err := normalizeDrawOutput(source, 96, 48, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	header, _, err := image.DecodeConfig(bytes.NewReader(result))
+	if err != nil || header.Width != 96 || header.Height != 48 {
+		t.Fatalf("manual result dimensions = %dx%d, error = %v", header.Width, header.Height, err)
+	}
+}
+
+func TestNewMinnanManualCanvasIsLimitedToItsOwnImagePayload(t *testing.T) {
+	payload := map[string]interface{}{
+		"canvas": DrawCanvasManualSize, "tool_code": "new_minnan_tool",
+		"width": 1280.0, "height": 848.0,
+	}
+	if !isNewMinnanManualCanvas(payload) {
+		t.Fatal("new minnan manual image payload should fit the result exactly")
+	}
+	if err := ValidateDrawManualSize(payload); err != nil {
+		t.Fatal(err)
+	}
+	payload["tool_code"] = "another_tool"
+	if isNewMinnanManualCanvas(payload) {
+		t.Fatal("other providers and tools must retain their old manual sizing")
 	}
 }

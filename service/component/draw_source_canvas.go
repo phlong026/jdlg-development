@@ -9,6 +9,7 @@ import (
 
 const (
 	DrawCanvasFollowSource = "source"
+	DrawCanvasManualSize   = "manual"
 
 	drawProviderSizeStep  = 16
 	drawProviderMaxEdge   = 3840
@@ -39,12 +40,35 @@ func readDrawSourceAspect(payload map[string]interface{}) (drawCanvasSize, error
 	if width == 0 || height == 0 {
 		return drawCanvasSize{}, fmt.Errorf("无法识别主图尺寸，请重新上传或手动选择画面比例")
 	}
-	divisor := greatestCommonDivisor(width, height)
-	aspect := drawCanvasSize{width / divisor, height / divisor}
+	aspect := drawCanvasSize{width, height}.aspect()
 	if !validDrawSourceOutputSize(aspect.width, aspect.height) {
 		return drawCanvasSize{}, fmt.Errorf("这个原图比例所需的输出尺寸过大，请手动选择画面比例")
 	}
 	return aspect, nil
+}
+
+// ValidateDrawManualSize validates explicit output dimensions before a task is charged.
+func ValidateDrawManualSize(payload map[string]interface{}) error {
+	_, err := readDrawManualSize(payload)
+	return err
+}
+
+func readDrawManualSize(payload map[string]interface{}) (drawCanvasSize, error) {
+	size := drawCanvasSize{drawSourceDimension(payload["width"]), drawSourceDimension(payload["height"])}
+	if !validDrawSourceOutputSize(size.width, size.height) {
+		return drawCanvasSize{}, fmt.Errorf("请输入有效的自定义画布尺寸")
+	}
+	return size, nil
+}
+
+func isNewMinnanManualCanvas(payload map[string]interface{}) bool {
+	canvas, _ := payload["canvas"].(string)
+	return payload["tool_code"] == "new_minnan_tool" && strings.TrimSpace(canvas) == DrawCanvasManualSize
+}
+
+func (size drawCanvasSize) aspect() drawCanvasSize {
+	divisor := greatestCommonDivisor(size.width, size.height)
+	return drawCanvasSize{size.width / divisor, size.height / divisor}
 }
 
 func drawSourceDimension(value interface{}) int {

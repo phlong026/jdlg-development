@@ -28,18 +28,21 @@ func RegisterRuralVillaDesignRoutes(r *gin.RouterGroup, codeSessionModel *model.
 
 // RuralVillaDesignRequest 乡村别墅设计请求
 type RuralVillaDesignRequest struct {
+	Canvas       string `json:"canvas"`
+	SourceWidth  int    `json:"source_width"`
+	SourceHeight int    `json:"source_height"`
 	// 尺寸选择
-	Template      string   `json:"template"`       // 标准模板值
-	CustomLength  string   `json:"custom_length"`  // 自定义长度
-	CustomWidth   string   `json:"custom_width"`    // 自定义宽度
-	CustomArea    string   `json:"custom_area"`    // 自定义面积
-	SizeImages    []string `json:"size_images"`    // 地形图/简图照片URL列表
+	Template     string   `json:"template"`      // 标准模板值
+	CustomLength string   `json:"custom_length"` // 自定义长度
+	CustomWidth  string   `json:"custom_width"`  // 自定义宽度
+	CustomArea   string   `json:"custom_area"`   // 自定义面积
+	SizeImages   []string `json:"size_images"`   // 地形图/简图照片URL列表
 
 	// 风格选择
 	Style string `json:"style" binding:"required"` // 风格：modern, chinese, min, traditional, shanghai, countryside
 
 	// 地块补充
-	PlotDescription string `json:"plot_description"`  // 地块描述
+	PlotDescription  string `json:"plot_description"`  // 地块描述
 	PlotRequirements string `json:"plot_requirements"` // 特殊要求
 	CustomPrompt     string `json:"custom_prompt"`     // 自定义提示词
 
@@ -63,8 +66,23 @@ func handleRuralVillaDesign(c *gin.Context, codeSessionModel *model.CodeSessionR
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"code": 400,
-			"msg":  FormatValidationError("参数错误: "+err.Error()),
+			"msg":  FormatValidationError("参数错误: " + err.Error()),
 		})
+		return
+	}
+
+	// 处理参考图：如果有参考图，选择第一张作为主要参考图
+	referenceImageURL := ""
+	if len(req.ReferenceImages) > 0 {
+		referenceImageURL = req.ReferenceImages[0]
+	} else if len(req.SizeImages) > 0 {
+		// 如果没有参考图，使用第一张地形图作为参考
+		referenceImageURL = req.SizeImages[0]
+	}
+
+	canvasFields, err := designCanvasPayload(req.Canvas, referenceImageURL, req.SourceWidth, req.SourceHeight)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
 		return
 	}
 
@@ -124,21 +142,15 @@ func handleRuralVillaDesign(c *gin.Context, codeSessionModel *model.CodeSessionR
 	// 构建提示词
 	prompt := buildRuralVillaPrompt(req)
 
-	// 处理参考图：如果有参考图，选择第一张作为主要参考图
-	referenceImageURL := ""
-	if len(req.ReferenceImages) > 0 {
-		referenceImageURL = req.ReferenceImages[0]
-	} else if len(req.SizeImages) > 0 {
-		// 如果没有参考图，使用第一张地形图作为参考
-		referenceImageURL = req.SizeImages[0]
-	}
-
 	// 构建请求payload
 	payload := map[string]interface{}{
 		"prompt":      prompt,
 		"style":       req.Style,
 		"template":    req.Template,
 		"custom_area": req.CustomArea,
+	}
+	for key, value := range canvasFields {
+		payload[key] = value
 	}
 	if referenceImageURL != "" {
 		payload["image_url"] = referenceImageURL

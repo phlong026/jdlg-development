@@ -182,7 +182,9 @@ AI_VIDEO_MODEL=veo-3.1-landscape-fast-fl
 
 线上将 `LAOZHANG_IMAGE_MODEL` 设为 `gpt-image-2.6-web`。老张绘图主链失败时依次尝试 `gpt-image-2.5-sunburst-vip`、Gemini 3 Pro Image 和 Seedream 4.5。2.6 Web 成功出图按老张公开价为 0.03 美元/张，原生细节约 2K，4K 输出由约 2K 放大。[老张 GPT Image 2.6 文档](https://docs.laozhang.ai/en/api-capabilities/gpt-image-2-6)
 
-图生图的「跟随原图」请求使用 `canvas: "source"`。普通 `/ai/draw` 将 `original_image_url`、`source_width`、`source_height` 放在 `payload` 内。`/ai/allround-design` 的 `style_transform` 使用顶层 `original_image` 和同名尺寸字段。宽高为主图按正确方向显示的整数像素尺寸。手动比例只需传原有 `canvas` 值。
+图生图的「跟随原图」请求使用 `canvas: "source"`。普通 `/ai/draw` 将 `original_image_url`、`source_width`、`source_height` 放在 `payload` 内。综合设计、亲子设计、乡村别墅和建筑换新使用顶层 `canvas` 与尺寸字段，后端从原有图片字段选出主图。首张用户上传的参考图可作为海报、文创和亲子模式的主图。宽高为主图按正确方向显示的整数像素尺寸。通用手动比例继续使用 `16:9`、`1:1`、`9:16`。
+
+新闽派图生图沿用相同的自动比例字段，手动时使用 `canvas: "manual"` 和整数 `width`、`height`。它的 RunningHub 图生图工作流在生成后校正输出画布，文生图仍通过工作流的尺寸节点接收宽高。
 
 服务端优先请求合法的同比例尺寸。上游只能接近目标比例时，结果在存储前等比缩放并居中补白，原图下载和水印预览都使用修正后的画布。来源尺寸单边上限为 16384 像素，约分后的最小同比例画布超过 16777216 像素时，接口提示手动选择比例。
 
