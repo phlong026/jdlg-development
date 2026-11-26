@@ -32,66 +32,66 @@
     </view>
     <image class="service-card all-card" src="{{allRoundDesignImage}}" mode="scaleToFill" bindtap="onOpenPage" data-url="/pages/allrounddesign/allrounddesign" role="button" aria-label="综合设计" />
   </view>
-  <view class="assistant-entry" role="region" aria-label="甲地AI助手">
-    <view class="assistant-entry-header">
-      <view class="assistant-entry-brand">
-        <text class="assistant-entry-sparkle">✧</text>
-        <text class="assistant-entry-title">甲地AI助手</text>
+  <view class="assistant-section">
+    <view class="assistant-entry" role="region" aria-label="甲地AI助手">
+      <view class="assistant-entry-header">
+        <view class="assistant-entry-brand">
+          <image class="assistant-entry-sparkle" src="{{homeAssets.sparkles}}" mode="aspectFit" aria-hidden="true" />
+          <text class="assistant-entry-title">甲地AI助手</text>
+        </view>
+        <view class="assistant-entry-history" bindtap="onAssistantHistoryTap" role="button" aria-label="历史记录">
+          <text>历史记录</text>
+          <view class="assistant-entry-chevron" aria-hidden="true"></view>
+        </view>
       </view>
-      <view class="assistant-entry-history" bindtap="onAssistantHistoryTap" role="button" aria-label="历史记录">
-        <text>历史记录</text>
-        <text class="assistant-entry-chevron">›</text>
+      <view class="assistant-composer">
+        <scroll-view wx:if="{{assistantAttachments.length > 0}}" class="assistant-attachments" scroll-x="true">
+          <view class="assistant-attachment-list">
+            <view class="assistant-attachment" wx:for="{{assistantAttachments}}" wx:key="id">
+              <image wx:if="{{item.kind === 'image'}}" class="assistant-attachment-thumb" src="{{item.path}}" mode="aspectFill" />
+              <view wx:else class="assistant-attachment-file-icon"><text>{{item.typeLabel}}</text></view>
+              <text class="assistant-attachment-name">{{item.name}}</text>
+              <view class="assistant-attachment-remove" catchtap="onAssistantRemoveAttachment" data-id="{{item.id}}">×</view>
+            </view>
+          </view>
+        </scroll-view>
+        <view class="assistant-input-wrap">
+          <view class="assistant-input-placeholder" wx:if="{{!assistantPrompt}}" aria-hidden="true">
+            <text>问问甲地AI助手，</text>
+            <text>描述你的需求或上传资料…</text>
+          </view>
+          <textarea
+            class="assistant-input"
+            value="{{assistantPrompt}}"
+            aria-label="输入需求"
+            auto-height
+            disable-default-padding
+            maxlength="5000"
+            bindinput="onAssistantPromptInput"
+            bindconfirm="onAssistantSubmit"
+            confirm-type="send"
+          ></textarea>
+        </view>
+        <view class="assistant-toolbar">
+          <view class="assistant-add-button" bindtap="onAssistantAttach" role="button" aria-label="添加图片或文件">
+            <mini-icon name="plus" size="45rpx" aria-hidden="true" />
+          </view>
+          <view class="assistant-toolbar-right">
+            <view class="assistant-model-button" bindtap="onAssistantModelTap" role="button" aria-label="选择模型">
+              <text>{{assistantModelLabel}}</text>
+              <view class="assistant-model-chevron" aria-hidden="true"></view>
+            </view>
+            <view class="assistant-mic-button" bindtap="onAssistantVoiceTap" role="button" aria-label="语音输入">
+              <view class="assistant-mic-head"></view>
+              <view class="assistant-mic-base"></view>
+            </view>
+            <view class="assistant-send-button" bindtap="onAssistantSubmit" role="button" aria-label="发送需求">
+              <view class="assistant-send-icon" aria-hidden="true"></view>
+            </view>
+          </view>
+        </view>
       </view>
     </view>
-    <view class="assistant-composer">
-      <scroll-view wx:if="{{assistantAttachments.length > 0}}" class="assistant-attachments" scroll-x="true">
-        <view class="assistant-attachment-list">
-          <view class="assistant-attachment" wx:for="{{assistantAttachments}}" wx:key="id">
-            <image wx:if="{{item.kind === 'image'}}" class="assistant-attachment-thumb" src="{{item.path}}" mode="aspectFill" />
-            <view wx:else class="assistant-attachment-file-icon"><text>{{item.typeLabel}}</text></view>
-            <text class="assistant-attachment-name">{{item.name}}</text>
-            <view class="assistant-attachment-remove" catchtap="onAssistantRemoveAttachment" data-id="{{item.id}}">×</view>
-          </view>
-        </view>
-      </scroll-view>
-      <textarea
-        class="assistant-input"
-        value="{{assistantPrompt}}"
-        placeholder="描述你的需求"
-        placeholder-class="assistant-input-placeholder"
-        aria-label="输入需求"
-        auto-height
-        disable-default-padding
-        maxlength="5000"
-        bindinput="onAssistantPromptInput"
-        bindconfirm="onAssistantSubmit"
-        confirm-type="send"
-      ></textarea>
-      <view class="assistant-toolbar">
-        <view class="assistant-add-button" bindtap="onAssistantAttach" role="button" aria-label="添加图片或文件">
-          <mini-icon name="plus" size="34rpx" aria-hidden="true" />
-          <text>添加附件</text>
-        </view>
-        <view class="assistant-toolbar-right">
-          <view class="assistant-model-button" bindtap="onAssistantModelTap" role="button" aria-label="选择模型">
-            <text>{{assistantModelLabel}}</text>
-            <text class="assistant-model-chevron">⌄</text>
-          </view>
-          <view class="assistant-mic-button" bindtap="onAssistantVoiceTap" role="button" aria-label="语音输入">
-            <view class="assistant-mic-head"></view>
-            <view class="assistant-mic-base"></view>
-          </view>
-          <view class="assistant-send-button {{assistantPrompt || assistantAttachments.length ? 'assistant-send-ready' : ''}}" bindtap="onAssistantSubmit" role="button" aria-label="发送需求">
-            <text class="assistant-send-icon" aria-hidden="true">↑</text>
-          </view>
-        </view>
-      </view>
-    </view>
-  </view>
-  <view class="workbench-entry" bindtap="onOpenPage" data-url="/pages/contentworkbench/contentworkbench?source=index_entry" role="button" aria-label="内容创作工作台">
-    <view class="workbench-entry-icon"><mini-icon name="edit" size="30rpx" aria-hidden="true" /></view>
-    <view class="workbench-entry-texts"><text class="workbench-entry-title">内容创作</text><text class="workbench-entry-desc">图文、AI文案与项目分享，一键发给客户</text></view>
-    <view class="workbench-entry-arrow"><mini-icon name="chevron-right" size="32rpx" aria-hidden="true" /></view>
   </view>
   <view class="cost-estimator" role="region" aria-label="{{quickProjectType === 'renovation' ? '装修造价快速估算' : '建房造价快速估算'}}">
     <view class="cost-panel"></view>
