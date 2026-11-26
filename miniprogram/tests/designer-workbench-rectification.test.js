@@ -17,16 +17,18 @@ test('设计师主页提供明确编辑与预览入口并保留服务编辑入�
   assert.doesNotMatch(wxml, /工作服务/);
 });
 
-test('设计师主页单列作品仍使用可见分页集合，预览模式只切换展示态', () => {
+test('设计师主页按两列显示本页作品，预览模式只切换展示态', () => {
   const wxml = read('designerhome.wxml');
   const ts = read('designerhome.ts');
   const js = read('designerhome.js');
-  assert.match(wxml, /designer-works-single/);
-  assert.match(wxml, /wx:for="\{\{visibleWorks\}\}"/);
+  assert.match(wxml, /designer-works-waterfall/);
+  assert.match(wxml, /wx:for="\{\{workColumns\}\}"/);
+  assert.match(wxml, /src="{{work.thumbnail}}"/);
+  assert.match(wxml, /data-image="{{work.image}}"/);
   assert.match(ts, /isPreviewMode/);
   assert.match(js, /isPreviewMode/);
-  assert.match(ts, /visibleWorks/);
-  assert.match(js, /visibleWorks/);
+  assert.match(ts, /workColumns/);
+  assert.match(js, /workColumns/);
   assert.match(ts, /preview=1/);
   assert.match(js, /preview=1/);
 });

@@ -144,3 +144,31 @@ test('reader still clears verified content after 401 and media identity loss', a
   assert.equal(identityChanged.data.contentReady, false);
   assert.equal(identityChanged.data.content, null);
 });
+
+test('图集进度只记录当前可见且载入的图片，按访问去重并排除作者预览', () => {
+  const {page, events} = reader();
+  page.data.loading = false;
+  page.data.presentationView = {kind: 'gallery', galleryIndex: 0, media: [
+    {media_id: 'first', url: '/1.jpg'}, {media_id: 'second', url: '/2.jpg'},
+  ]};
+  page.galleryLoaded = new Set(['second']);
+  const observation = {active: true, generation: 'visit-a'};
+  page.galleryVisible = true;
+  page.recordGalleryView(observation);
+  page.galleryLoaded.add('first');
+  page.recordGalleryView({active:false, generation:'visit-a'});
+  page.galleryVisible = false;
+  page.recordGalleryView(observation);
+  assert.equal(events.length, 0);
+  page.galleryVisible = true;
+  page.recordGalleryView(observation);
+  page.recordGalleryView(observation);
+  page.data.presentationView.galleryIndex = 1;
+  page.recordGalleryView(observation);
+  page.managementPreview = true;
+  page.recordGalleryView({active:true, generation:'visit-b'});
+  assert.deepEqual(events.map(event => event.media_id), ['first','second']);
+  page.managementPreview = false;
+  page.recordGalleryView({active:true, generation:'visit-b'});
+  assert.equal(events.length, 3);
+});

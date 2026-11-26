@@ -49,7 +49,7 @@ function estimateToSnapshot(estimate) {
     { label: '面宽', value: input.width == null ? '未填写' : `${input.width}m` },
     { label: '进深', value: input.depth == null ? '未填写' : `${input.depth}m` },
     { label: '户型', value: `${rooms.bedroom}室${rooms.living}厅${rooms.kitchen}厨${rooms.bathroom}卫${rooms.balcony}阳台` },
-    { label: '室内风格', value: input.style },
+    { label: '室内风格', value: input.style.trim() || '未填写' },
     { label: '装修标准', value: { economy: '经济型', standard: '标准型', quality: '品质型' }[input.standard] },
   ];
   const amounts = [estimate.materialAmount, estimate.auxiliaryAmount, estimate.laborAmount];
@@ -107,24 +107,7 @@ function readRenovationReport() {
   return clone(record);
 }
 
-function readBuildingPrefill() {
-  const userID = getBudgetAccountId();
-  if (!userID) return null;
-  const report = wx.getStorageSync(`aicostEstimateResult:${userID}`);
-  if (!isCostEstimateShareResult(report) || report.version !== 4) return null;
-  const info = label => {
-    const row = report.basicInfo.find(item => item.label === label);
-    return row ? row.value : '';
-  };
-  const region = info('所在地区').split('/').map(value => value.trim());
-  if (region.length !== 2 || !region.every(Boolean)) return null;
-  return {
-    province: region[0], city: region[1], area: parseFloat(info('总建筑面积')),
-    floorCount: parseFloat(info('楼层数')), height: parseFloat(info('首层高度')),
-  };
-}
-
 module.exports = {
   getBudgetAccountId, requestBudgetLogin, formatAmount, estimateToSnapshot,
-  writeRenovationReport, readRenovationReport, readBuildingPrefill,
+  writeRenovationReport, readRenovationReport,
 };

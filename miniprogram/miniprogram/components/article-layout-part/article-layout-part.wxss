@@ -1,0 +1,48 @@
+.article-layout {
+  display: block;
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.article-background__outer {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.article-background__surface {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.article-background__clip {
+  position: absolute;
+  z-index: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.article-background__image {
+  position: absolute;
+  display: block;
+  max-width: none;
+}
+
+.article-background__probe {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.article-background__overlay {
+  position: relative;
+  z-index: 1;
+}

@@ -33,3 +33,6 @@ button{margin:0;color:inherit}button::after{border:0}
 
 .workbench-authorization-line { margin: 0 0 20rpx; padding: 14rpx 18rpx; border-radius: 12rpx; background: #f5ede2; color: #8d6238; font-size: 22rpx; line-height: 1.6; word-break: break-all; }
 .workbench-authorization-message { display: block; margin-top: 14rpx; color: #8c7d70; font-size: 26rpx; line-height: 1.6; }
+.visit-intent { flex: none; padding: 5rpx 14rpx; border-radius: 8rpx; font-size: 23rpx; color: #665e53; background: #efece6; }
+.visit-intent.intent-high { color: #853b20; background: #fae2ce; }
+.visit-intent.intent-medium { color: #705126; background: #f4e9d3; }

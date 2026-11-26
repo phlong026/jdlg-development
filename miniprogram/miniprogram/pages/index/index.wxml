@@ -3,13 +3,13 @@
 <view class="pages">
   <!-- APP 式未读消息横幅：打开小程序时显示，点击进入消息中心 -->
   <view wx:if="{{unreadBannerVisible && unreadCount > 0}}" class="unread-banner" style="top: {{unreadBannerTop}}px" bindtap="goToMessageCenter">
-    <view class="unread-banner-icon">🔔</view>
+    <view class="unread-banner-icon"><mini-icon name="notification" size="32rpx" aria-hidden="true" /></view>
     <view class="unread-banner-body">
       <text class="unread-banner-title">你有 {{unreadCount}} 条新消息</text>
       <text class="unread-banner-desc">查看访问提醒与项目动态</text>
     </view>
-    <text class="unread-banner-arrow">›</text>
-    <view class="unread-banner-close" catchtap="dismissUnreadBanner" role="button" aria-label="关闭消息提醒">✕</view>
+    <view class="unread-banner-arrow"><mini-icon name="chevron-right" size="28rpx" aria-hidden="true" /></view>
+    <view class="unread-banner-close" catchtap="dismissUnreadBanner" role="button" aria-label="关闭消息提醒"><mini-icon name="close" size="30rpx" aria-hidden="true" /></view>
   </view>
   <view class="home-canvas">
     <image class="bg-image" src="{{heroBgImage}}" mode="scaleToFill" />
@@ -27,7 +27,7 @@
     <image class="service-card rural-card" src="{{ruralVillaImage}}" mode="scaleToFill" bindtap="onOpenPage" data-url="/pages/aigenerate/aigenerate?source=rural_villa&amp;showSceneTabs=1&amp;tab=exterior" role="button" aria-label="乡村别墅" />
     <image class="service-card city-card" src="{{cityRenewalImage}}" mode="scaleToFill" bindtap="onOpenPage" data-url="/pages/aigenerate/aigenerate?source=urban_renewal&amp;showSceneTabs=0" role="button" aria-label="城市更新" />
     <view class="service-card parent-card cost-card" bindtap="onOpenPage" data-url="/pages/aicost/aicost" role="button" aria-label="造价测算">
-      <view class="cost-card-art"><image class="cost-card-image" src="{{parentWorkshopImage}}" mode="scaleToFill" /></view>
+      <view class="cost-card-art"><mini-icon name="calculator" size="68rpx" color="#897765" aria-hidden="true" /></view>
       <text class="cost-card-label">造价测算</text>
     </view>
     <image class="service-card all-card" src="{{allRoundDesignImage}}" mode="scaleToFill" bindtap="onOpenPage" data-url="/pages/allrounddesign/allrounddesign" role="button" aria-label="综合设计" />
@@ -85,23 +85,27 @@
       </view>
     </view>
   </view>
-  <view class="cost-estimator" role="region" aria-label="10秒估算建房报价">
+  <view class="workbench-entry" bindtap="onOpenPage" data-url="/pages/contentworkbench/contentworkbench?source=index_entry" role="button" aria-label="内容创作工作台">
+    <view class="workbench-entry-icon"><mini-icon name="edit" size="30rpx" aria-hidden="true" /></view>
+    <view class="workbench-entry-texts"><text class="workbench-entry-title">内容创作</text><text class="workbench-entry-desc">图文、AI文案与项目分享，一键发给客户</text></view>
+    <view class="workbench-entry-arrow"><mini-icon name="chevron-right" size="32rpx" aria-hidden="true" /></view>
+  </view>
+  <view class="cost-estimator" role="region" aria-label="{{quickProjectType === 'renovation' ? '装修造价快速估算' : '建房造价快速估算'}}">
     <view class="cost-panel"></view>
     <view class="cost-stat-icon"><image class="cost-stat-bars" src="{{homeAssets.costStats}}" mode="aspectFit" aria-hidden="true" /></view>
-    <text class="cost-title">10秒估算建房报价</text>
-    <text class="cost-copy">快速估算项目造价，合理规划您的理想之家</text>
+    <text class="cost-title">{{quickProjectType === 'renovation' ? '装修造价快速估算' : '建房造价快速估算'}}</text>
     <view class="cost-form-panel"></view>
     <text class="cost-project-label">项目类型</text>
     <view class="quick-project quick-project--rural {{quickProjectType === 'rural_villa' ? 'quick-project--selected' : ''}}" bindtap="onQuickProjectChange" data-type="rural_villa" role="button" aria-label="别墅工程" aria-pressed="{{quickProjectType === 'rural_villa'}}"><image src="{{homeAssets.ruralVilla}}" mode="aspectFit" aria-hidden="true" /><text>别墅工程</text></view>
-    <view class="quick-project quick-project--urban {{quickProjectType === 'urban_renewal' ? 'quick-project--selected' : ''}}" bindtap="onQuickProjectChange" data-type="urban_renewal" role="button" aria-label="室内装修" aria-pressed="{{quickProjectType === 'urban_renewal'}}"><image src="{{homeAssets.urbanBuilding}}" mode="aspectFit" aria-hidden="true" /><text>室内装修</text></view>
+    <view class="quick-project quick-project--urban {{quickProjectType === 'renovation' ? 'quick-project--selected' : ''}}" bindtap="onQuickProjectChange" data-type="renovation" role="button" aria-label="室内装修" aria-pressed="{{quickProjectType === 'renovation'}}"><image src="{{homeAssets.urbanBuilding}}" mode="aspectFit" aria-hidden="true" /><text>室内装修</text></view>
     <text class="cost-region-label">所在地区</text>
-    <text class="cost-area-label">建筑面积</text>
+    <text class="cost-area-label">{{quickProjectType === 'renovation' ? '装修面积' : '建筑面积'}}</text>
     <picker class="quick-region" mode="multiSelector" range="{{quickRegionOptions}}" value="{{quickRegionIndex}}" bindcolumnchange="onQuickRegionColumnChange" bindchange="onQuickRegionChange" bindcancel="onQuickRegionCancel" aria-label="所在地区">
-      <view class="quick-region-hitbox"><image src="{{homeAssets.location}}" mode="scaleToFill" aria-hidden="true" /><text class="quick-region-value {{quickRegionText ? 'quick-region-value--selected' : ''}}">{{quickRegionText || '请选择'}}</text><view class="field-chevron"></view></view>
+      <view class="quick-region-hitbox"><image src="{{homeAssets.location}}" mode="aspectFit" aria-hidden="true" /><text class="quick-region-value {{quickRegionText ? 'quick-region-value--selected' : ''}}">{{quickRegionText || '请选择'}}</text><view class="field-chevron"><mini-icon name="chevron-down" size="22rpx" aria-hidden="true" /></view></view>
     </picker>
-    <view class="quick-area"><image src="{{homeAssets.ruler}}" mode="aspectFit" aria-hidden="true" /><input class="quick-area-input" type="digit" value="{{quickArea}}" placeholder="请输入" placeholder-class="quick-area-placeholder" bindinput="onQuickAreaInput" aria-label="建筑面积，平方米" /><text class="area-unit">m²</text></view>
-    <button class="hotspot quick-estimate" bindtap="onQuickEstimate" aria-label="立即估算"><image class="estimate-button-art" src="{{homeAssets.estimateButton}}" mode="scaleToFill" aria-hidden="true" /><text>立即估算</text></button>
-    <view class="estimate-note"><text>点击按钮视为同意</text><text class="privacy-link" bindtap="onOpenPage" data-url="/pages/privacy/privacy?type=privacy" role="link" aria-label="查看隐私协议">《隐私协议》</text></view>
+    <view class="quick-area"><image src="{{homeAssets.ruler}}" mode="aspectFit" aria-hidden="true" /><input class="quick-area-input" type="digit" value="{{quickArea}}" placeholder="请输入" placeholder-class="quick-area-placeholder" bindinput="onQuickAreaInput" aria-label="{{quickProjectType === 'renovation' ? '装修面积' : '建筑面积'}}，平方米" /><text class="area-unit">m²</text></view>
+    <button class="hotspot quick-estimate" bindtap="onQuickEstimate" aria-label="继续填写"><image class="estimate-button-art" src="{{homeAssets.estimateButton}}" mode="scaleToFill" aria-hidden="true" /><text>继续填写</text></button>
+    <view class="estimate-note"><text>继续即同意</text><text class="privacy-link" bindtap="onOpenPage" data-url="/pages/privacy/privacy?type=privacy" role="link" aria-label="查看隐私协议">《隐私协议》</text></view>
   </view>
   <!-- 昵称为空的已登录用户：每天最多提醒一次（逻辑在组件内）；放在受保护的 content 之前 -->
   <nickname-guard id="nicknameGuard" />
@@ -222,8 +226,8 @@
       </view>
 
       <!-- 关闭按钮 -->
-      <view class="home-intro-close" bindtap="closeHomeIntroPopup">
-        <text class="home-intro-close-icon">×</text>
+      <view class="home-intro-close" bindtap="closeHomeIntroPopup" role="button" aria-label="关闭功能介绍">
+        <view class="home-intro-close-icon"><mini-icon name="close" size="32rpx" aria-hidden="true" /></view>
       </view>
 
       <!-- 标题区域 -->
@@ -277,7 +281,7 @@
 
       <!-- 联系客服 -->
       <view class="home-intro-service" bindtap="onHomeIntroContact">
-        <text class="home-intro-service-icon">☎</text>
+        <view class="home-intro-service-icon"><mini-icon name="call" size="24rpx" aria-hidden="true" /></view>
         <text class="home-intro-service-text">联系客服</text>
       </view>
     </view>
@@ -290,46 +294,46 @@
           <text class="popup-title">联系服务商</text>
           <text class="popup-subtitle">选择更适合你的沟通方式，快速获得帮助</text>
         </view>
-        <view class="popup-close" bindtap="closeContactPopup">×</view>
+        <view class="popup-close" bindtap="closeContactPopup" role="button" aria-label="关闭联系服务商"><mini-icon name="close" size="30rpx" aria-hidden="true" /></view>
       </view>
 
       <!-- 在线客服（小程序原生客服） -->
       <view class="supplier-option supplier-option-contact">
-        <view class="supplier-option-icon supplier-chat-icon">💬</view>
+        <view class="supplier-option-icon supplier-chat-icon"><mini-icon name="comment" size="38rpx" aria-hidden="true" /></view>
         <view class="supplier-option-content">
           <text class="supplier-option-title">在线客服</text>
           <text class="supplier-option-desc">在线消息咨询</text>
         </view>
         <view class="supplier-option-right">
           <text class="supplier-option-badge green">立即咨询</text>
-          <text class="supplier-option-arrow">›</text>
+          <view class="supplier-option-arrow"><mini-icon name="chevron-right" size="30rpx" aria-hidden="true" /></view>
         </view>
-        <button class="supplier-option-contact-btn" open-type="contact" bindcontact="onNativeContactSuccess"></button>
+        <button class="supplier-option-contact-btn" open-type="contact" bindcontact="onNativeContactSuccess" aria-label="在线客服"></button>
       </view>
 
       <!-- 电话咨询 -->
-      <view class="supplier-option" bindtap="onCallSupplier">
-        <view class="supplier-option-icon supplier-phone-icon">☎</view>
+      <view class="supplier-option" bindtap="onCallSupplier" role="button" aria-label="电话咨询">
+        <view class="supplier-option-icon supplier-phone-icon"><mini-icon name="call" size="38rpx" aria-hidden="true" /></view>
         <view class="supplier-option-content">
           <text class="supplier-option-title">电话咨询</text>
           <text class="supplier-option-desc">{{supplierPhone}}</text>
         </view>
         <view class="supplier-option-right">
           <text class="supplier-option-badge warm">立即联系</text>
-          <text class="supplier-option-arrow">›</text>
+          <view class="supplier-option-arrow"><mini-icon name="chevron-right" size="30rpx" aria-hidden="true" /></view>
         </view>
       </view>
 
       <!-- 智能客服（企微客服，失败弹二维码） -->
-      <view class="supplier-option" bindtap="onSmartServiceTap">
-        <view class="supplier-option-icon supplier-ai-icon">🤖</view>
+      <view class="supplier-option" bindtap="onSmartServiceTap" role="button" aria-label="智能客服">
+        <view class="supplier-option-icon supplier-ai-icon"><image class="supplier-ai-image" src="{{homeAssets.customerService}}" mode="aspectFit" aria-hidden="true" /></view>
         <view class="supplier-option-content">
           <text class="supplier-option-title">智能客服</text>
           <text class="supplier-option-desc">AI 智能问答</text>
         </view>
         <view class="supplier-option-right">
           <text class="supplier-option-badge green">立即体验</text>
-          <text class="supplier-option-arrow">›</text>
+          <view class="supplier-option-arrow"><mini-icon name="chevron-right" size="30rpx" aria-hidden="true" /></view>
         </view>
       </view>
     </view>
@@ -342,7 +346,7 @@
           <text class="popup-title">企业微信咨询</text>
           <text class="popup-subtitle">长按识别二维码，添加后可继续一对一沟通与服务跟进</text>
         </view>
-        <view class="popup-close" bindtap="closeWechatQrcode">×</view>
+        <view class="popup-close" bindtap="closeWechatQrcode" role="button" aria-label="关闭企业微信二维码"><mini-icon name="close" size="30rpx" aria-hidden="true" /></view>
       </view>
 
       <view class="wechat-summary-card">

@@ -122,9 +122,13 @@ test('补图按当前分类匹配，补图并发最多三位设计师，新接�
   assert.equal(h2.requests.length, 1);
 });
 
-test('四个入口保留原图形并内嵌到样式，打包排除assets/designer不再影响图标', () => {
+test('找设计师默认隐藏快捷目录并保留搜索、分类和筛选', () => {
   const wxml = fs.readFileSync(path.join(root, 'pages/distribution/distribution.wxml'), 'utf8');
   const scss = fs.readFileSync(path.join(root, 'pages/distribution/distribution.scss'), 'utf8');
+  assert.match(wxml, /class="feature-row" wx:if="{{false}}"/);
+  for (const action of ['onSearchConfirm', 'onMainTabTap', 'onTraitPickerChange', 'onRegionChange', 'onDesignerSortChange', 'onLoadMoreDesigners']) {
+    assert.ok(wxml.includes(action));
+  }
   assert.ok(!wxml.includes('/assets/designer/'));
   for (const name of ['cases', 'villa', 'courtyard', 'collections']) {
     assert.ok(wxml.includes(`feature-icon-${name}`));

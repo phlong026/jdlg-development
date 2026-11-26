@@ -30,6 +30,27 @@ test('native reader keeps the article beside a transient error but hides it afte
   const requested = JSON.stringify(render({ ...videoData, videoStarted: { 'reader-player-0': true } }));
   assert.doesNotMatch(requested, /wxfile:\/\/cover\.jpg/);
   assert.match(requested, /wxfile:\/\/video\.mp4/, '点击请求后才创建原生 video');
+  const immersive = JSON.stringify(render({
+    ...videoData,
+    presentationView: { ...videoView, immersiveVideo: true, media: [{ ...videoView.media[0], fitMode: 'cover' }] },
+    videoStarted: { 'reader-player-0': true }, videoCanFollow: true, interactionAvailable: true, comments: [], commentCount: 0,
+  }));
+  assert.match(immersive, /"class":"reader reader-video"/);
+  assert.match(immersive, /"objectFit":"cover"/);
+  assert.match(immersive, /"autoplay":true/);
+  assert.match(immersive, /"muted":false/);
+  assert.match(immersive, /"controls":true/);
+  assert.match(immersive, /"showMuteBtn":true/);
+  assert.match(immersive, /"showProgress":true/);
+  assert.match(immersive, /"showFullscreenBtn":true/);
+  assert.doesNotMatch(immersive, /开启声音|原比例全屏|写评论/);
+  assert.match(immersive, /"bindinput":"setCommentText"/);
+  assert.match(immersive, /"bindtap":"submitNoteComment"/);
+  assert.match(immersive, /"bindtap":"toggleNoteLike"/);
+  assert.match(immersive, /"bindtap":"toggleNoteFavorite"/);
+  const style = fs.readFileSync(path.join(root, 'pages/contentreader/contentreader.wxss'), 'utf8');
+  assert.match(style, /\.reader-video \.reader-navigation \{ margin-bottom: 0; \}/);
+
 });
 
 function harness(options = {}) {
@@ -54,21 +75,23 @@ function harness(options = {}) {
       return new Promise((resolve, reject) => { pendingReads.push({ resolve, reject }); });
     },
   };
-  let plays = 0;
+  let plays = 0, pauses = 0;
   const wx = {
     hideShareMenu() {}, showShareMenu() {},
     getWindowInfo: () => ({ windowWidth: 400, windowHeight: 800, statusBarHeight: 20 }),
-    createVideoContext: () => ({ pause() {}, play() { plays += 1; } }),
-    getStorageSync: () => null,
+    createVideoContext: () => ({ pause() { pauses += 1; }, play() { plays += 1; } }),
+    getStorageSync: key => options.storage?.[key] || null,
+    navigateTo: options.navigateTo || (() => {}),
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/contentreader/contentreader.js'), 'utf8'), {
     Page: value => { definition = value; }, wx, Promise, Object, Array, String, Number, Math, Error, encodeURIComponent,
     require: name => name.includes('tracking/index') ? tracking
       : name.includes('tracking/api') ? api
-      : name.includes('protected-media') ? { resolveProtectedMediaURL: async value => { if (options.mediaError) throw options.mediaError; if (options.failMedia || options.failVideoMedia && /video/.test(value)) throw new Error('cdn unavailable'); return value; } }
+      : name.includes('protected-media') ? { resolveProtectedMediaURL: async value => { if (options.mediaError) throw options.mediaError; if (options.failMedia || options.failVideoMedia && /video/.test(value)) throw new Error('cdn unavailable'); return options.mediaPaths?.[value] || value; } }
+      : name.endsWith('/shareImage') ? require(path.join(root, 'utils/shareImage'))
       : name.includes('content-presentation') ? require(path.join(root, 'utils/content-presentation'))
       : name.includes('article-document') ? { renderArticleDocument: () => [] }
-      : name.includes('phase3-api') ? { WORKBENCH: '/api/v1/miniprogram/workbench', request: async path => { assert.equal(path, '/api/v1/miniprogram/workbench/contents/content-0001/versions/1'); return options.managedContent; } }
+      : name.includes('phase3-api') ? { WORKBENCH: '/api/v1/miniprogram/workbench', request: options.workbenchRequest || (async path => { assert.equal(path, '/api/v1/miniprogram/workbench/contents/content-0001/versions/1'); return options.managedContent; }) }
       : { createVideoTracker: () => ({}) },
   });
   const page = Object.assign({}, definition, {
@@ -81,7 +104,7 @@ function harness(options = {}) {
     page,
     finish: (value, index = 0) => pendingReads[index].resolve(value),
     fail: (error, index = 0) => pendingReads[index].reject(error),
-    plays: () => plays,
+    plays: () => plays, pauses: () => pauses,
     trackingCalls,
   };
 }
@@ -95,6 +118,36 @@ test('authorized management preview reads exact version without initializing tra
   assert.equal(page.data.contentReady, true);
   assert.deepEqual(trackingCalls, { resolve: 0, refresh: 0, preheat: 0 });
   assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
+});
+
+test('article reader renders downloaded backgrounds and inline images around the native video', async () => {
+  const background = 'https://example.test/background.jpg';
+  const inlineImage = 'https://example.test/inline.jpg';
+  const video = 'https://example.test/video.mp4';
+  const { page } = harness({
+    mediaPaths: { [background]: 'wxfile://downloaded-background', [inlineImage]: 'http://tmp/downloaded-image' },
+    firstContent: {
+      title: '原位图文',
+      body_format: 'article_v2',
+      body: JSON.stringify({
+        schema: 1,
+        layout_html: '<section data-background-media-id="background-one"><p>背景上的标题</p></section><jd-video data-media-id="video-one"></jd-video><img data-media-id="inline-image">',
+        blocks: [{ kind: 'image', media_id: 'background-one' }, { kind: 'video', media_id: 'video-one' }, { kind: 'image', media_id: 'inline-image' }],
+      }),
+      media: [
+        { media_id: 'background-one', kind: 'image', url: background },
+        { media_id: 'video-one', kind: 'video', url: video },
+        { media_id: 'inline-image', kind: 'image', url: inlineImage },
+      ],
+    },
+  });
+  await page.loadContent();
+  assert.equal(page.data.contentReady, true);
+  const [before, player, after] = page.data.articleBlocks;
+  assert.match(before.html, /background-image:url.*wxfile:\/\/downloaded-background.*背景上的标题/);
+  assert.equal(player.kind, 'video');
+  assert.equal(player.url, video);
+  assert.match(after.html, /<img src="http:\/\/tmp\/downloaded-image"(?: style="[^"]*")?>/);
 });
 
 test('reader keeps note copy and an inline retry when protected media is temporarily unavailable', async () => {
@@ -233,4 +286,62 @@ test('media account boundary failure clears content instead of becoming a retry 
  const {page}=harness({mediaError:Object.assign(new Error('account changed'),{code:'MEDIA_IDENTITY_CHANGED'}),firstContent:{title:'旧账户内容',body:'正文',media:[{media_id:'image-one',kind:'image',url:'https://example.test/image.jpg'}]}});
  await page.loadContent();
  assert.equal(page.data.contentReady,false);assert.equal(page.data.content,null);
+});
+
+
+test('video reader starts on first visit and switches original-fit mode with native fullscreen events', async () => {
+  const { page, pauses } = harness({
+    firstContent: { title: '竖屏视频', body_format: 'article_v2',
+      body: JSON.stringify({ schema: 1, presentation: 'video', blocks: [{ kind: 'video', media_id: 'video-one' }] }),
+      media: [{ media_id: 'video-one', kind: 'video', url: 'https://example.test/video.mp4', width: 1080, height: 1920 }] },
+  });
+  page.pageVisible = true;
+  await page.loadContent();
+  const video = page.data.presentationView.media[0];
+  const currentTarget = { dataset: { domId: video.domId, playerKey: video.playerKey, errorKey: video.errorKey } };
+  assert.equal(video.width, 400);
+  assert.equal(video.fitMode, 'cover');
+  assert.equal(page.data.videoStarted[video.playerKey], true);
+  page.pageVisible = false;
+  page.videoState({ type: 'play', currentTarget });
+  assert.equal(pauses(), 1, 'a native autoplay event cannot play audio on a hidden page');
+  page.videoFullscreen({ currentTarget, detail: { fullScreen: true } });
+  assert.equal(page.data.videoNativeFullscreen, true);
+  page.videoFullscreen({ currentTarget, detail: { fullScreen: false } });
+  assert.equal(page.data.videoNativeFullscreen, false);
+});
+
+
+test('video follow uses its verified author ID and ignores responses from an old account', async () => {
+  const calls = [], navigation = [];
+  const storage = { token: 'account-a', userInfo: { id: 101 } };
+  const { page } = harness({
+    storage,
+    navigateTo: value => navigation.push(value.url),
+    workbenchRequest(path, method = 'GET') {
+      if (path.endsWith('/context')) return Promise.resolve({ can_manage: false });
+      return new Promise(resolve => calls.push({ path, method, resolve }));
+    },
+    firstContent: { title: '别墅视频', body_format: 'article_v2',
+      author: { display_name: '设计师', designer_user_id: '9' },
+      body: JSON.stringify({ schema: 1, presentation: 'video', blocks: [{ kind: 'video', media_id: 'video-one' }] }),
+      media: [{ media_id: 'video-one', kind: 'video', url: 'https://example.test/video.mp4' }] },
+  });
+  page.pageVisible = true;
+  await page.loadContent();
+  assert.equal(page.data.videoCanFollow, true);
+  assert.equal(calls[0].path, '/api/v1/miniprogram/user/designers/9/follow');
+  assert.equal(calls[0].method, 'GET');
+  calls[0].resolve({ followed: false });
+  await tick();
+  page.toggleVideoAuthorFollow();
+  assert.equal(calls[1].method, 'POST');
+  storage.token = 'account-b';
+  calls[1].resolve({ followed: true });
+  await tick();
+  assert.equal(page.data.videoFollowed, false);
+  storage.token = '';
+  page.refreshVideoAuthorFollow(page.loadSequence);
+  page.toggleVideoAuthorFollow();
+  assert.deepEqual(navigation, ['/pages/login/login']);
 });

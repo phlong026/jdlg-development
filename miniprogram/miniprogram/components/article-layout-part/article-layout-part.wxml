@@ -1,0 +1,32 @@
+<block wx:if="{{part.regions && part.regions.length}}">
+  <block wx:for="{{part.regions}}" wx:for-item="region" wx:for-index="regionIndex" wx:key="key">
+    <view wx:if="{{region.kind === 'background'}}" class="article-background__outer" style="{{region.outerStyle}}">
+      <view class="article-background__surface" style="{{region.style}}">
+        <view class="article-background__clip" data-region-index="{{regionIndex}}">
+          <block wx:if="{{region.url && !backgrounds[regionIndex].failed}}">
+            <block wx:if="{{backgrounds[regionIndex].tiles.length}}">
+              <image
+                wx:for="{{backgrounds[regionIndex].tiles}}" wx:for-item="tile" wx:key="key"
+                class="article-background__image" mode="scaleToFill" src="{{region.url}}" style="{{tile.style}}"
+                data-region-index="{{regionIndex}}" data-layout-generation="{{layoutGeneration}}"
+                aria-hidden="true" binderror="onImageError"
+              />
+            </block>
+            <image
+              wx:elif="{{!region.intrinsicWidth || !region.intrinsicHeight}}"
+              class="article-background__probe" src="{{region.url}}"
+              data-region-index="{{regionIndex}}" data-layout-generation="{{layoutGeneration}}"
+              aria-hidden="true" bindload="onImageLoad" binderror="onImageError"
+            />
+          </block>
+        </view>
+        <rich-text
+          wx:if="{{region.html}}" class="article-layout article-background__overlay"
+          nodes="{{region.html}}" selectable="{{true}}"
+        />
+      </view>
+    </view>
+    <rich-text wx:else class="article-layout" nodes="{{region.html}}" selectable="{{true}}" />
+  </block>
+</block>
+<rich-text wx:else class="article-layout" nodes="{{part.html}}" selectable="{{true}}" />

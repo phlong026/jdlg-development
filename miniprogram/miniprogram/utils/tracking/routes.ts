@@ -367,6 +367,12 @@ const ROUTES = {
     "collect": false,
     "exclusionReason": "private-workbench"
   },
+  "pages/documentpreview/documentpreview": {
+    "kind": "excluded",
+    "readiness": "excluded-private-workbench",
+    "collect": false,
+    "exclusionReason": "private-workbench"
+  },
   "pages/contentedit/contentedit": {
     "kind": "excluded",
     "readiness": "excluded-private-workbench",

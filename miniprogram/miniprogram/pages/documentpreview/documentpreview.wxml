@@ -1,0 +1,27 @@
+<block wx:if="{{__profileAccessMounted}}">
+<navigation-bar title="文档预览" back="{{true}}" background="#fbfaf7" variant="workbench" />
+<block wx:if="{{!loginRequired}}">
+  <view class="preview-page">
+    <view wx:if="{{loading}}" class="state"><view class="spinner"></view><text>正在生成文档预览…</text></view>
+    <view wx:elif="{{error && !pages.length}}" class="state error-state"><text class="state-title">文档暂时无法预览</text><text>{{error}}</text><button class="primary" bindtap="retry">重试预览</button><button class="secondary" bindtap="openOriginal" loading="{{openingOriginal}}" disabled="{{openingOriginal}}">查看原文件</button><text wx:if="{{originalError}}" class="inline-error">{{originalError}}</text></view>
+    <block wx:else>
+      <view class="document-heading"><text class="document-title">{{title}}</text><text class="page-count">共 {{totalPages}} 页</text></view>
+      <view class="document-pages">
+        <view wx:for="{{pages}}" wx:key="page" class="document-page">
+          <image wx:if="{{!item.error}}" src="{{item.local_path}}" mode="widthFix" lazy-load="{{true}}" data-page="{{item.page}}" data-src="{{item.local_path}}" bindtap="previewPage" bindload="pageImageLoaded" binderror="pageImageError" />
+          <view wx:else class="page-error"><text>第 {{item.page}} 页显示失败</text><button class="secondary compact" data-page="{{item.page}}" bindtap="retryPreviewPage" disabled="{{loadingPage}}">重新加载</button></view>
+          <text class="page-number">{{item.page}} / {{totalPages}}</text>
+        </view>
+      </view>
+      <view wx:if="{{loadingPage}}" class="load-state"><view class="spinner small"></view><text>正在加载下一页…</text></view>
+      <view wx:if="{{pageError}}" class="page-load-error"><text>{{pageError}}</text><button class="secondary compact" bindtap="retryNextPage">重试</button></view>
+      <button wx:if="{{hasMore && !loadingPage && !pageError}}" class="load-more" bindtap="loadNextPage">继续加载</button>
+      <view wx:if="{{!hasMore && pages.length}}" class="end-mark">已显示全部内容</view>
+      <button class="original-link" bindtap="openOriginal" loading="{{openingOriginal}}" disabled="{{openingOriginal}}">查看原文件</button>
+      <view wx:if="{{originalError}}" class="inline-error">{{originalError}}</view>
+      <view wx:if="{{error}}" class="inline-error">{{error}}</view>
+    </block>
+  </view>
+</block>
+</block>
+<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

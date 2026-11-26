@@ -126,7 +126,7 @@
       <mini-icon name="{{isLiked ? 'heart-filled' : 'heart'}}" size="24px" />
       <text>{{isLiked ? '已收藏' : '收藏'}}</text>
     </button>
-    <button class="toolbar-action" open-type="share" bindtap="clearActionSelection" disabled="{{!contentReady}}" aria-label="分享当前模板图片">
+    <button class="toolbar-action" open-type="share" bindtap="clearActionSelection" disabled="{{!contentReady}}" aria-label="分享模板">
       <mini-icon name="forward" size="24px" />
       <text>分享</text>
     </button>

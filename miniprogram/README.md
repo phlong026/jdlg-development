@@ -15,7 +15,7 @@ npm run test:tracking
 
 `miniprogram/utils/parameter.js` 是确定性生成物，不应手工修改。CI 质量门禁会同时验证 TypeScript 源码、JavaScript 运行文件和 Go 鉴权中间件的跨语言契约；不需要微信或生产服务器凭据。
 
-内容阅读与编辑预览的正文模板以 `miniprogram/components/content-presentation/content-presentation.wxml` 为唯一维护源。`npm run build:tracking` 将模板同步到两个页面的生成标记内，保证页面单独编译时也携带正文定义；不要手改生成区。发布前运行 `npm run check:tracking` 与 `node --test tests/content-reader-package.test.js`，分别检查模板同步和图集、视频、文章及编辑预览的独立编译渲染。
+内容阅读与编辑预览的正文模板以 `miniprogram/components/content-presentation/content-presentation.wxml` 为唯一维护源。`npm run build:tracking` 将模板同步到内容阅读页、内容编辑页和项目笔记编辑页的生成标记内，保证页面单独编译时也携带正文定义；不要手改生成区。发布前运行 `npm run check:tracking` 与 `node --test tests/content-reader-package.test.js`，分别检查模板同步和图集、视频、文章及编辑预览的独立编译渲染。
 
 图片发布清单为 `assets-cloud-manifest.json`，记录 45 张原图的字节数、SHA-256 和不可变 CDN 地址。当前发布前缀：
 
@@ -23,7 +23,7 @@ npm run test:tracking
 
 `utils/asset.ts` 对清单中的图片返回对应版本 URL。更新图片时需先上传新版本、校验 CDN 原件，再同步清单与解析表，避免覆盖旧 URL 导致封面缓存混用。恢复首页已有的 `homeAssets.ts` 继续使用经过验证的原 CDN 版本。
 
-两个 `project.config.json` 同步排除云图，保留原生 TabBar 配置要求的 5 张本地图标（123,513 字节）；这些图标也已备份到云端。不要忽略整个 `assets` 目录，也不要恢复强制包含整个 `assets/share` 的配置。
+两个 `project.config.json` 同步排除云图，保留原生 TabBar 配置要求的 5 张本地图标（123,513 字节）；这些图标也已备份到云端。装修邀请使用装修报价子包内的两张小图，并在两个入口显式包含。不要忽略整个 `assets` 目录，也不要恢复强制包含整个 `assets/share` 的配置。
 
 ## TDesign 图标组件
 

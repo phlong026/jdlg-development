@@ -71,6 +71,18 @@ test('workbench ownership labels follow authorized ID order without exposing int
   assert.deepEqual(Array.from(missing.owner_choices, item => item.display_name), ['内容归属 1', '内容归属 2']);
 });
 
+test('workbench video playback signs the media request and accepts only an opaque same-origin URL', async () => {
+  const path = '/api/v1/shared-video/' + 'a'.repeat(32) + '?exp=1795000000&sig=' + 'b'.repeat(64);
+  const { api, calls } = loadAPI({ url:path, expires_at:'2026-11-22T01:00:00Z' });
+  const result = await api.workbenchVideoPlayback('video-one');
+  assert.equal(result.url, api.ORIGIN + path);
+  assert.equal(result.expires_at, '2026-11-22T01:00:00Z');
+  assert.equal(calls[0].options.method, 'POST');
+  assert.equal(calls[0].options.header.signedPath, api.WORKBENCH + '/media/video-one/playback');
+  const otherOrigin = loadAPI({ url:'https://example.test' + path, expires_at:'2026-11-22T01:00:00Z' }).api;
+  await assert.rejects(otherOrigin.workbenchVideoPlayback('video-one'), /播放地址/);
+});
+
 test('phase3 API signs authenticated workbench and paginated self-visit requests', async () => {
   const { api, calls } = loadAPI();
   await api.workbenchContext();
@@ -337,7 +349,7 @@ test('editor keeps legacy video caption copy readable and exposes a real video l
   assert.equal(page.data.videoBlocks.length, 1);
   assert.equal(page.data.videoBlocks[0].caption, '');
   const wxml = fs.readFileSync(path.join(root, 'pages/contentedit/contentedit.wxml'), 'utf8');
-  assert.match(wxml, /wx:for="\{\{videoBlocks\}\}"/);
+  assert.match(wxml, /data-media-id="\{\{videoBlocks\[0\]\.media_id\}\}"/);
   assert.match(wxml, /正在加载视频…/);
 });
 
@@ -378,20 +390,20 @@ test('video metadata replaces fallback ratios in the editor media model and shar
   assert.equal(repeatedWrites, 0, '编辑预览相同尺寸的load/metadata不应再次重建');
 });
 
-test('editor gallery swipe rebuilds the selected media height', () => {
-  const page = pageHarness('contentedit', {});
+test('editor gallery swipe keeps the original frame height', () => {
+  const windowInfo = { windowWidth: 390, windowHeight: 844 };
+  const page = pageHarness('contentedit', {}, { getWindowInfo: () => windowInfo });
   const content = { title: '混合图集', body_format: 'article_v2', body: JSON.stringify({ schema: 1, presentation: 'gallery', blocks: [{ kind: 'image', media_id: 'wide' }, { kind: 'image', media_id: 'tall' }] }) };
   const media = [
     { media_id: 'wide', kind: 'image', url: '/tmp/wide.jpg', width: 1920, height: 1080 },
     { media_id: 'tall', kind: 'image', url: '/tmp/tall.jpg', width: 900, height: 1600 },
   ];
-  const presentationView = require(path.join(root, 'utils/content-presentation.js')).buildContentPresentation(content, media, { windowWidth: 390, windowHeight: 844 }, { prefix: 'contentedit-preview' });
+  const presentationView = require(path.join(root, 'utils/content-presentation.js')).buildContentPresentation(content, media, windowInfo, { prefix: 'contentedit-preview' });
   page.setData({ preview: { content }, presentationView });
   const firstHeight = page.data.presentationView.galleryHeight;
   page.onContentGalleryChange({ detail: { current: 1 } });
   assert.equal(page.data.presentationView.galleryIndex, 1);
-  assert.equal(page.data.presentationView.galleryHeight, page.data.presentationView.media[1].height);
-  assert.notEqual(page.data.presentationView.galleryHeight, firstHeight);
+  assert.equal(page.data.presentationView.galleryHeight, firstHeight);
 });
 
 test('editor preview creates the native video after tapping the cover and restores it after an error', () => {
@@ -555,19 +567,21 @@ test('unsupported video capabilities explain the next user action without backen
   assert.equal(page.data.error, '当前版本暂不能保存视频文案，内容已保留，请联系管理员更新');
 });
 
-test('video editor leads with a full-width preview and keeps secondary copy settings folded', () => {
+test('video editor puts editable text above an enlarged preview and add card', () => {
   const wxml = fs.readFileSync(path.join(root, 'pages/contentedit/contentedit.wxml'), 'utf8');
   const style = fs.readFileSync(path.join(root, 'pages/contentedit/contentedit.wxss'), 'utf8');
-  assert.match(wxml, /class="video-media-card"/);
-  assert.match(wxml, /bindtap="openAIWriting"[\s\S]*AI辅助/);
-  assert.match(wxml, /maxlength="2000"/);
-  assert.match(style, /\.video-thumbnail\s*\{[^}]*width:\s*100%[^}]*height:\s*360rpx/);
-  assert.match(wxml, /class="video-media-summary"/);
-  assert.match(wxml, /videoShareExpanded/);
-  assert.match(wxml, /videoDisplayExpanded/);
+  assert.ok(wxml.indexOf('class="editor-copy-group video-copy-group"') < wxml.indexOf('class="video-media-card"'));
+  assert.match(style, /button\.video-thumbnail,\s*button\.video-add-card\s*\{[^}]*width:\s*224rpx[^}]*height:\s*224rpx/);
+  assert.match(wxml, /class="video-add-card"[^>]*bindtap="chooseVideoSource"/);
+  assert.doesNotMatch(wxml, />更换视频<\/button>/);
+  const thumbnail = wxml.slice(wxml.indexOf('class="video-thumbnail-frame"'), wxml.indexOf('class="video-add-card"'));
+  assert.match(thumbnail, /bindtap="openEditorVideo"[\s\S]*<\/button>\s*<button class="video-cover-action"[^>]*bindtap="openCoverPicker"[^>]*>封面<\/button>/);
+  assert.equal((wxml.match(/bindtap="openCoverPicker"/g) || []).length, 1);
+  assert.match(wxml, /class="video-options-row"[\s\S]*wx:if="\{\{presentation === 'video' && videoOptionsPanel\}\}"/);
+  assert.match(wxml, /class="video-thumbnail"[\s\S]*item.media_id === cover_media_id/);
+  assert.doesNotMatch(wxml, /class="video-cover-button"/);
   assert.match(wxml, /data-field="shareCopy" bindtap="copyVideoField"/);
   assert.match(wxml, /data-field="momentsCopy" bindtap="copyVideoField"/);
-  assert.ok(wxml.indexOf('class="video-media-card"') < wxml.indexOf('class="editor-copy-group video-copy-group"'));
 });
 
 test('video preview builder receives the resolved private cover path on initial load and retry', async () => {
@@ -772,6 +786,9 @@ test('reopened document metadata stays read-only and downloads only after explic
   assert.equal(page.data.documentAsset.media_id, 'document-asset-0001');
   assert.equal(page.data.media.length, 0, '文档不应混入图片/视频正文素材库');
   assert.equal(downloads.length, 0, '重开只加载元数据，不应自动下载原文件');
+  const wxml = fs.readFileSync(path.join(root, 'pages/contentedit/contentedit.wxml'), 'utf8');
+  assert.match(wxml, /bindtap="previewDocument"/);
+  assert.match(wxml, /预览正文/);
   await page.openDocument();
   assert.deepEqual(downloads, ['document-asset-0001']);
   assert.equal(opened, '/tmp/reopened.pdf');
@@ -966,8 +983,9 @@ test('editor renders and previews preserved layout with native video without fla
     saveContent: async draft => { savedDraft = draft; return { content_id: 'content-layout', revision: 3, version: 0, status: 'draft' }; },
     previewContent: async () => ({ preview_token: 'preview-layout', content: { ...content, revision: 3 } }),
   }, {
-    createVideoContext: id => ({ pause() { paused.push(id); } }),
+    createVideoContext: () => { throw new Error('原排版视频应通过组件暂停'); },
   });
+  page.selectComponent = selector => ({ pause() { paused.push(selector.slice(1)); } });
   page.setData({ id: 'content-layout' });
   await page.load();
 
@@ -978,6 +996,7 @@ test('editor renders and previews preserved layout with native video without fla
   assert.equal(page.data.layoutBlocks[1].url, 'wxfile://layout-video-0001');
   assert.match(page.data.layoutBlocks[1].style, /padding:12px/);
   assert.match(page.data.layoutBlocks[1].style, /border-left:2px solid #ddd/);
+  assert.equal(page.data.layoutBlocks[1].inlineArticle, true);
   assert.match(page.data.layoutBlocks[1].domId, /^contentedit-layout-media-/);
 
   await page.saveAndPreview();
@@ -995,6 +1014,64 @@ test('editor renders and previews preserved layout with native video without fla
   assert.match(wxml, /layoutBlocks/);
   assert.match(wxml, /template is="content-presentation"/);
   assert.match(wxml, /<video[^>]+controls/);
+});
+
+test('article editor and preview prefer scoped playback URLs and retry only inside the current draft', async () => {
+  const body=JSON.stringify({schema:1,layout_html:'<p>前</p><jd-video data-media-id="layout-video-0001"></jd-video><p>后</p>',blocks:[{kind:'video',media_id:'layout-video-0001'}]});
+  const content={title:'原文',owner_id:'owner-a',rights:'own',revision:2,status:'draft',body_format:'article_v2',body,media:[{media_id:'layout-video-0001',kind:'video',width:1280,height:720}]};
+  let issued=0, sessionToken='session-token';
+  const downloads=[];
+  const page=pageHarness('contentedit',{
+    workbenchContext:async()=>({enabled:true,can_manage:true,owners:['owner-a']}),
+    listWorkbenchMedia:async()=>({items:[]}),
+    getContent:async()=>content,
+    workbenchVideoPlayback:async()=>({url:'https://example.test/authorized'+(++issued),expires_at:'2026-11-22T01:00:00Z'}),
+    downloadWorkbenchMedia:async id=>{downloads.push(id);return 'wxfile://'+id;},
+    saveContent:async()=>({content_id:'layout',revision:3,version:0,status:'draft'}),
+    previewContent:async()=>({preview_token:'preview-layout',content:{...content,revision:3}}),
+  }, {getStorageSync:key=>key==='token'?sessionToken:''});
+  page.setData({id:'layout'});
+  await page.load();
+  assert.equal(page.data.layoutBlocks[1].url,'https://example.test/authorized1');
+  await page.saveAndPreview();
+  assert.equal(page.data.previewLayoutBlocks[1].url,'https://example.test/authorized2');
+  assert.equal(page.data.presentationView.media[0].url,'https://example.test/authorized2');
+  page.setData({presentationMediaErrors:{[page.data.layoutBlocks[1].errorKey]:'视频播放失败',another:'图片加载失败'}});
+  await page.retryArticlePlayback({currentTarget:{dataset:{mediaId:'layout-video-0001',editor:true,errorKey:page.data.layoutBlocks[1].errorKey}}});
+  assert.equal(page.data.layoutBlocks[1].url,'https://example.test/authorized3');
+  assert.equal(page.data.presentationMediaErrors[page.data.layoutBlocks[1].errorKey],undefined);
+  assert.equal(page.data.presentationMediaErrors.another,'图片加载失败');
+  await page.retryArticlePlayback({currentTarget:{dataset:{mediaId:'layout-video-0001'}}});
+  assert.equal(page.data.previewLayoutBlocks[1].url,'https://example.test/authorized4');
+  assert.equal(page.data.presentationView.media[0].url,'https://example.test/authorized4');
+  sessionToken='different-session';
+  await page.retryArticlePlayback({currentTarget:{dataset:{mediaId:'layout-video-0001',editor:true}}});
+  assert.equal(issued,4);
+  assert.deepEqual(downloads,[]);
+});
+
+test('article playback falls back to a private download only for same-session recoverable failures', async () => {
+  const video={media_id:'layout-video-0001',kind:'video'};
+  const downloads=[];
+  let token='session-token', mode=404, finish;
+  const page=pageHarness('contentedit',{
+    workbenchVideoPlayback:async()=>{
+      if(mode===0) return new Promise((_,reject)=>{finish=reject;});
+      throw Object.assign(new Error('播放失败'), {statusCode:mode});
+    },
+    downloadWorkbenchMedia:async id=>{downloads.push(id);return 'wxfile://'+id;},
+  },{getStorageSync:key=>key==='token'?token:''});
+  page._token=token; page._epoch=2;
+  const selected=new Set([video.media_id]);
+  assert.equal((await page.loadPrivatePaths([video],selected,2))[0].local_path,'wxfile://'+video.media_id);
+  mode=0;
+  const pending=page.loadPrivatePaths([video],selected,2);
+  await tick(); token='other-session'; finish(new Error('network'));
+  assert.equal((await pending)[0].local_path,'');
+  token='session-token'; mode=403;
+  assert.equal((await page.loadPrivatePaths([video],selected,2))[0].local_path,'');
+  assert.equal(page.data.denied,true);
+  assert.deepEqual(downloads,[video.media_id]);
 });
 
 test('publish and revoke reuse the same idempotency key after a lost response', async () => {
@@ -1124,3 +1201,42 @@ for (const field of ['tagsText', 'pinned']) {
     page.handleBack(); assert.equal(warned, 2);
   });
 }
+
+test('manual import confirms its explicit rights outside settings before saving the same owner and source', async () => {
+  const source = 'https://mp.weixin.qq.com/s/example';
+  for (const [tapIndex, rights] of [[0, 'own'], [1, 'authorized']]) {
+    let prompt;
+    let token = 'session-token';
+    const page = pageHarness('contentedit', {
+      workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['first','owner-a'] }),
+      getImport: async id => { assert.equal(id, 'job-a'); return { status: 'blocked', source_url: source, owner_id: 'owner-a' }; },
+      listWorkbenchMedia: async input => { assert.equal(input.owner, 'owner-a'); return { items: [] }; },
+    }, {
+      getStorageSync: key => key === 'token' ? token : '',
+      showActionSheet: options => { prompt = options; },
+    });
+    page.onLoad({ kind: 'article', import_id: 'job-a' });
+    page._token = 'session-token'; page._epoch = 1;
+    await page.load(1);
+    assert.equal(page.data.source_url, source);
+    assert.equal(page.data.owner_id, 'owner-a');
+    assert.equal(page.data.rights, '');
+    assert.equal(page.data.settingsExpanded, false);
+    assert.equal(page.data.blocks[0].text, '');
+
+    page.setData({ title: '补充作品', blocks: [{ kind: 'paragraph', text: '补充正文' }] });
+    assert.equal(page.draftInput(), null);
+    page.confirmManualImportRights();
+    assert.deepEqual(Array.from(prompt.itemList), ['自有素材', '已获授权']);
+    token = 'other-account';
+    prompt.success({ tapIndex });
+    assert.equal(page.data.rights, '', '切换账号后不得采纳旧确认');
+    token = 'session-token';
+    page.confirmManualImportRights();
+    prompt.success({ tapIndex });
+    const { draft } = page.draftInput();
+    assert.equal(draft.rights, rights);
+    assert.equal(draft.owner_id, 'owner-a');
+    assert.equal(draft.source_url, source);
+  }
+});

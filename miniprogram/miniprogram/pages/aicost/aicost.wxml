@@ -15,6 +15,7 @@
                 <picker mode="multiSelector" range="{{regionOptions}}" value="{{regionIndex}}" bindcolumnchange="onRegionColumnChange" bindchange="onRegionChange" bindcancel="onRegionCancel">
                   <view class="form-select">
                     <text class="select-text">{{province}} / {{city}}</text>
+                    <view class="select-chevron"><mini-icon name="chevron-down" size="30rpx" color="#a9855b" aria-hidden="true" /></view>
                   </view>
                 </picker>
               </view>
@@ -73,6 +74,7 @@
                 <picker mode="selector" range="{{basementOptions}}" value="{{basementIndex}}" data-field="basementType" data-options="basementOptions" data-index-field="basementIndex" bindchange="onOptionChange">
                   <view class="form-select">
                     <text class="select-text">{{basementType}}</text>
+                    <view class="select-chevron"><mini-icon name="chevron-down" size="30rpx" color="#a9855b" aria-hidden="true" /></view>
                   </view>
                 </picker>
               </view>
@@ -87,6 +89,7 @@
                 <picker mode="selector" range="{{buildingStyleOptions}}" value="{{buildingStyleIndex}}" data-field="buildingStyle" data-options="buildingStyleOptions" data-index-field="buildingStyleIndex" bindchange="onOptionChange">
                   <view class="form-select">
                     <text class="select-text">{{buildingStyle}}</text>
+                    <view class="select-chevron"><mini-icon name="chevron-down" size="30rpx" color="#a9855b" aria-hidden="true" /></view>
                   </view>
                 </picker>
               </view>
@@ -95,6 +98,7 @@
                 <picker mode="selector" range="{{structureOptions}}" value="{{structureIndex}}" data-field="structureType" data-options="structureOptions" data-index-field="structureIndex" bindchange="onOptionChange">
                   <view class="form-select">
                     <text class="select-text">{{structureType}}</text>
+                    <view class="select-chevron"><mini-icon name="chevron-down" size="30rpx" color="#a9855b" aria-hidden="true" /></view>
                   </view>
                 </picker>
               </view>
@@ -106,6 +110,7 @@
                 <picker mode="selector" range="{{roofOptions}}" value="{{roofIndex}}" data-field="roofType" data-options="roofOptions" data-index-field="roofIndex" bindchange="onOptionChange">
                   <view class="form-select">
                     <text class="select-text">{{roofType}}</text>
+                    <view class="select-chevron"><mini-icon name="chevron-down" size="30rpx" color="#a9855b" aria-hidden="true" /></view>
                   </view>
                 </picker>
               </view>
@@ -114,6 +119,7 @@
                 <picker mode="selector" range="{{facadeOptions}}" value="{{facadeIndex}}" data-field="facadeStyle" data-options="facadeOptions" data-index-field="facadeIndex" bindchange="onOptionChange">
                   <view class="form-select">
                     <text class="select-text">{{facadeStyle}}</text>
+                    <view class="select-chevron"><mini-icon name="chevron-down" size="30rpx" color="#a9855b" aria-hidden="true" /></view>
                   </view>
                 </picker>
               </view>
@@ -125,6 +131,7 @@
                 <picker mode="selector" range="{{foundationOptions}}" value="{{foundationIndex}}" data-field="foundationType" data-options="foundationOptions" data-index-field="foundationIndex" bindchange="onOptionChange">
                   <view class="form-select">
                     <text class="select-text">{{foundationType}}</text>
+                    <view class="select-chevron"><mini-icon name="chevron-down" size="30rpx" color="#a9855b" aria-hidden="true" /></view>
                   </view>
                 </picker>
               </view>
@@ -133,6 +140,7 @@
                 <picker mode="selector" range="{{decorationOptions}}" value="{{decorationIndex}}" data-field="decorationStyle" data-options="decorationOptions" data-index-field="decorationIndex" bindchange="onOptionChange">
                   <view class="form-select">
                     <text class="select-text">{{decorationStyle}}</text>
+                    <view class="select-chevron"><mini-icon name="chevron-down" size="30rpx" color="#a9855b" aria-hidden="true" /></view>
                   </view>
                 </picker>
               </view>
@@ -141,7 +149,10 @@
               <view class="form-item half">
                 <text class="form-label">门窗标准</text>
                 <picker mode="selector" range="{{windowOptions}}" value="{{windowIndex}}" data-field="windowStandard" data-options="windowOptions" data-index-field="windowIndex" bindchange="onOptionChange">
-                  <view class="form-select"><text class="select-text">{{windowStandard}}</text></view>
+                  <view class="form-select">
+                    <text class="select-text">{{windowStandard}}</text>
+                    <view class="select-chevron"><mini-icon name="chevron-down" size="30rpx" color="#a9855b" aria-hidden="true" /></view>
+                  </view>
                 </picker>
               </view>
               <view class="form-item half"></view>
@@ -154,7 +165,7 @@
   </view>
 
   <view class="bottom-action">
-    <button class="submit-btn" bindtap="onEstimateCost">生成参考造价</button>
+    <button class="submit-btn" bindtap="onEstimateCost"><text>生成参考造价</text></button>
   </view>
 </view>
 </block>

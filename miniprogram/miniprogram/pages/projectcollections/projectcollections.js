@@ -1,12 +1,13 @@
 'use strict';
 const api = require('../../utils/project-collections-api');
+const { getContent } = require('../../utils/phase3-api');
 const { resolveProtectedMediaURL } = require('../../utils/protected-media');
 
 const initial = () => ({
   loading: false, loadingMore: false, busy: false, loginRequired: false, denied: false,
   error: '', notice: '', collections: [], nextCursor: '', editing: false,
   current: null, title: '', description: '', owners: [], ownerChoices: [], ownerIndex: 0,
-  candidates: [], candidateCursor: '', selectedItems: [], unavailableCount: 0, preview: null, dirty: false, coverItemIndex: null,
+  candidates: [], candidateCursor: '', selectedItems: [], unavailableCount: 0, pendingDocument: null, preview: null, dirty: false, coverItemIndex: null,
   maxItems: api.MAX_ITEMS || 500,
 });
 const sourceKey = item => String(item.content_id) + ':' + String(item.content_version);
@@ -15,7 +16,10 @@ const formatLabel = item => ({ gallery: '图集笔记', video: '视频笔记', a
 
 Page({
   data: initial(),
-  onLoad(options) { this.requestedID = String((options && options.id) || ''); },
+  onLoad(options) {
+    this.requestedID = String(options?.id || '');
+    this.requestedDocumentID = String(options?.add_document_id || '');
+  },
   onShow() {
     wx.hideShareMenu();
     this.visible = true;
@@ -45,8 +49,9 @@ Page({
     return () => this.currentRequest(epoch) && editor === (this._editorGeneration || 0) && operation === this._editorOperation;
   },
   decorate(item) {
-    const cover = item && item.available !== false && item.cover ? api.mediaURL(item.cover.url) : '';
-    return Object.assign({}, item, { source_key: sourceKey(item), cover_url: cover, format_label: formatLabel(item), status_text: item.status === 'revoked' ? '已撤回' : item.version > 0 ? '已发布 V' + item.version : '草稿' });
+    const reference = item.type === 'document' ? { ...item, content_version: 0 } : item;
+    const cover = reference.available !== false && reference.cover ? api.mediaURL(reference.cover.url) : '';
+    return Object.assign({}, reference, { source_key: sourceKey(reference), cover_url: cover, format_label: formatLabel(reference), status_text: reference.status === 'revoked' ? '已撤回' : reference.version > 0 ? '已发布 V' + reference.version : '草稿' });
   },
   async resolveCovers(items) {
     const decorated = (items || []).map(item => this.decorate(item));
@@ -68,8 +73,8 @@ Page({
   deferredItems(items) {
     return (items || []).map(item => {
       const decorated = this.decorate(item);
-      const existing = this.data.selectedItems.find(ref => sourceKey(ref) === sourceKey(item) && ref.cover_url && ref.cover && item.cover && ref.cover.media_id === item.cover.media_id);
-      decorated.cover_url = existing ? existing.cover_url : '';
+      const existing = this.data.selectedItems.find(ref => sourceKey(ref) === sourceKey(decorated) && ref.cover_url && ref.cover && item.cover && ref.cover.media_id === item.cover.media_id);
+      decorated.cover_url = decorated.available !== false && existing ? existing.cover_url : '';
       return decorated;
     });
   },
@@ -143,7 +148,19 @@ Page({
       }
       const collections = await this.resolveCovers((page.items || []).map(collectionSummary));
       if (!this.currentRequest(epoch)) return;
-      this.setData({ owners, ownerChoices, maxItems: Number(page.max_items) > 0 ? Number(page.max_items) : this.data.maxItems, ownerIndex: Math.max(0, ownerChoices.findIndex(item => item.owner_id === selectedOwner)), ...(operation === (this._editorOperation || 0) ? { busy: false } : {}), collections, nextCursor: page.next_cursor || '', loading: false });
+      let pendingDocument = this.data.pendingDocument;
+      if (pendingDocument && !owners.includes(pendingDocument.owner_id)) pendingDocument = null;
+      const id = this.requestedDocumentID || (restoringDraft && pendingDocument?.content_id);
+      if (id) {
+        const document = await getContent(id);
+        if (!this.currentRequest(epoch)) return;
+        this.requestedDocumentID = '';
+        if (document.content_id !== id || document.type !== 'document' || document.status !== 'draft' || document.read_only || !owners.includes(document.owner_id)) {
+          throw new Error('该文档已不可访问');
+        }
+        pendingDocument = this.decorate({ content_id: id, title: document.title, owner_id: document.owner_id, type: 'document', available: true });
+      }
+      this.setData({ owners, ownerChoices, maxItems: Number(page.max_items) > 0 ? Number(page.max_items) : this.data.maxItems, ownerIndex: Math.max(0, ownerChoices.findIndex(item => item.owner_id === selectedOwner)), ...(operation === (this._editorOperation || 0) ? { busy: false } : {}), collections, nextCursor: page.next_cursor || '', loading: false, pendingDocument });
       this.loaded = true;
       this.authorizationRecheck = false;
       if (this.data.editing) {
@@ -182,7 +199,10 @@ Page({
     this._editorGeneration = (this._editorGeneration || 0) + 1;
     this.createKey = this.createKey || api.mutationKey('collection-create');
     this.publishKey = '';
-    this.setData({ editing: true, current: null, title: '', description: '', selectedItems: [], unavailableCount: 0, preview: null, error: '', notice: '', ownerIndex: 0, coverItemIndex: null, dirty: true });
+    const pending = this.data.pendingDocument;
+    const ownerIndex = pending ? this.data.ownerChoices.findIndex(item => item.owner_id === pending.owner_id) : 0;
+    if (ownerIndex < 0) { this.setData({ error: '该文档的内容归属已不可用' }); return; }
+    this.setData({ editing: true, current: null, title: '', description: '', selectedItems: pending ? [pending] : [], unavailableCount: 0, preview: null, error: '', notice: '', ownerIndex, coverItemIndex: null, dirty: true });
     await this.loadCandidates(false);
   },
   openEditor(event) { return this.openEditorByID(String(event.currentTarget.dataset.id || ''), this.epoch); },
@@ -199,8 +219,20 @@ Page({
       this.publishKey = '';
       const selectedItems = this.deferredItems(collection.items);
       if (!current()) return;
+      const pending = this.data.pendingDocument;
+      if (pending && (pending.owner_id !== collection.owner_id || collection.status === 'revoked')) {
+        this.setData({ busy: false, error: '请选择同一归属下可编辑的合集' });
+        return;
+      }
+      const added = !!pending && !selectedItems.some(item => sourceKey(item) === sourceKey(pending));
+      if (added) selectedItems.push(pending);
       const coverIndex = selectedItems.findIndex(item => item.available !== false && collection.cover && collection.cover.media_id && item.cover && item.cover.media_id === collection.cover.media_id);
-      this.setData({ editing: true, current: collection, title: collection.title || '', description: collection.description || '', selectedItems, unavailableCount: selectedItems.filter(item => item.available === false).length, coverItemIndex: coverIndex >= 0 ? coverIndex : null, ownerIndex, busy: false, dirty: false });
+      this.setData({
+        editing: true, current: collection, title: collection.title || '', description: collection.description || '',
+        selectedItems, unavailableCount: selectedItems.filter(item => item.available === false).length,
+        coverItemIndex: coverIndex >= 0 ? coverIndex : null, ownerIndex, busy: false,
+        dirty: added, notice: pending ? (added ? '保存草稿后文档将加入合集' : '此文档已在合集中') : '',
+      });
       this.hydrateItems('selectedItems', selectedItems, current);
       await this.loadCandidates(false);
     } catch (error) { if (current() && !this.authorizationFailure(error)) this.setData({ busy: false, error: error.message || '合集不可访问' }); }
@@ -217,7 +249,7 @@ Page({
   setTitle(event) { this.setData({ title: event.detail.value, dirty: true, preview: null }); },
   setDescription(event) { this.setData({ description: event.detail.value, dirty: true, preview: null }); },
   setOwner(event) {
-    if (this.data.current || this.data.busy) return;
+    if (this.data.current || this.data.pendingDocument || this.data.busy) return;
     const ownerIndex = Number(event.detail.value) || 0;
     if (ownerIndex === this.data.ownerIndex || !this.data.ownerChoices[ownerIndex]) return;
     this._editorGeneration = (this._editorGeneration || 0) + 1;
@@ -299,7 +331,7 @@ Page({
   setCoverItem(event) {
     if (this.data.busy) return;
     const index = Number(event.currentTarget.dataset.index);
-    if (!Number.isInteger(index) || index < 0 || index >= this.data.selectedItems.length || this.data.selectedItems[index].available === false) return;
+    if (!Number.isInteger(index) || index < 0 || index >= this.data.selectedItems.length || this.data.selectedItems[index].type === 'document' || this.data.selectedItems[index].available === false) return;
     this.setData({ coverItemIndex: this.data.coverItemIndex === index ? null : index, preview: null, dirty: true });
   },
   reindexCover(items) {
@@ -371,19 +403,35 @@ Page({
       if (!current()) return null;
       changedDuringSave = changedDuringSave || JSON.stringify(this.draftInput()) !== JSON.stringify(input);
       this.createKey = '';
+      const pending = this.data.pendingDocument;
+      const added = pending && input.items.some(item => sourceKey(item) === sourceKey(pending));
       const row = this.decorate(collectionSummary(saved));
       const savedCover = selectedItems.find(item => saved.cover && item.cover && item.cover.media_id === saved.cover.media_id);
       if (savedCover) row.cover_url = savedCover.cover_url;
       const collections = [row].concat(this.data.collections.filter(item => item.collection_id !== saved.collection_id));
-      this.setData(Object.assign({ current: saved, collections, busy: false, preview: null, notice: '已保存草稿', dirty: changedDuringSave }, changedDuringSave ? {} : { title: saved.title, description: saved.description || '', selectedItems, unavailableCount: selectedItems.filter(item => item.available === false).length }));
+      this.setData(Object.assign({
+        current: saved, collections, busy: false, preview: null,
+        notice: added ? '文档已加入合集' : '已保存草稿', dirty: changedDuringSave, pendingDocument: added ? null : pending,
+      }, changedDuringSave ? {} : { title: saved.title, description: saved.description || '', selectedItems, unavailableCount: selectedItems.filter(item => item.available === false).length }));
       if (!changedDuringSave) this.hydrateItems('selectedItems', selectedItems, current);
       return saved;
     } catch (error) { if (current()) this.mutationError(error, input.items, '保存失败'); return null; }
+  },
+  openDocument(event) {
+    if (this.data.denied || this.data.loginRequired || this.authorizationRecheck) return;
+    const id = String(event.currentTarget.dataset.id || '');
+    if (this.data.selectedItems.some(item => item.type === 'document' && item.available && item.content_id === id)) {
+      wx.navigateTo({ url: '/pages/documentpreview/documentpreview?id=' + encodeURIComponent(id) });
+    }
   },
   async previewCurrent() {
     if (this.data.denied || this.data.loginRequired || this.authorizationRecheck) return;
     if (this.data.busy || this.blockUnavailableSources()) return;
     if (!this.data.selectedItems.length) { this.setData({ error: '请添加至少一个作品后预览发布' }); return; }
+    if (this.data.selectedItems.length && !this.data.selectedItems.some(item => Number(item.content_version) > 0)) {
+      this.setData({ error: '请先添加可公开发布的作品' });
+      return;
+    }
     let collection = this.data.current;
     if (!collection || this.data.dirty) collection = await this.saveDraft();
     if (!collection || this.data.busy || this.data.dirty) return;
@@ -418,7 +466,7 @@ Page({
       const published = await api.publishCollection(collection.collection_id, collection.revision, preview.preview_token, this.publishKey);
       if (!active()) return;
       this.publishKey = '';
-      const current = Object.assign({}, collection, published);
+      const current = Object.assign({}, collection, published, { items: collection.items, cover_item_index: collection.cover_item_index });
       this.setData({ current, preview: null, busy: false, notice: '已发布 V' + published.version });
       await this.refreshList(epoch);
     } catch (error) { if (active()) this.mutationError(error, items, '发布失败'); }

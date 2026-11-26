@@ -382,12 +382,11 @@ function showTimelineShareMenu(page, hasCustomTimelineShare) {
     return;
   }
   const state=sdk&&sdk.get(page);
-  if(sdk&&sdk.diagnostics().enabled&&state&&state.timelineStatus==='pending'){
-    if(typeof wx.showShareMenu==='function')wx.showShareMenu({menus:['shareAppMessage']});
-    if(typeof wx.hideShareMenu==='function')wx.hideShareMenu({menus:['shareTimeline']});
-    return;
-  }
-  if(typeof wx.showShareMenu==='function')wx.showShareMenu({menus:['shareAppMessage','shareTimeline'],fail(error){console.warn('分享菜单开启失败',page.route,error);}});
+  const timelineBlocked=page.data?.timelineShareReady===false
+    || Boolean(sdk&&sdk.diagnostics().enabled&&state&&state.timelineStatus==='pending');
+  const menus=timelineBlocked?['shareAppMessage']:['shareAppMessage','shareTimeline'];
+  if(typeof wx.showShareMenu==='function')wx.showShareMenu({menus,fail(error){console.warn('分享菜单开启失败',page.route,error);}});
+  if(timelineBlocked&&typeof wx.hideShareMenu==='function')wx.hideShareMenu({menus:['shareTimeline']});
 }
 function wrapPage(definition) {
   const result={...definition};
@@ -456,7 +455,9 @@ function wrapPage(definition) {
           // Sharing readiness must work even when analytics is unavailable.
           updateReady(this);
           warmTimeline(this);
-          if(Object.prototype.hasOwnProperty.call(data,'contentReady')&&this.__trackingConsentVisible===true)showTimelineShareMenu(this,hasCustomTimelineShare);
+          if(this.__trackingConsentVisible===true && ('contentReady' in data || 'timelineShareReady' in data)) {
+            showTimelineShareMenu(this,hasCustomTimelineShare);
+          }
         }); if(callback)callback.call(this); });
       };
     });

@@ -45,7 +45,9 @@ function harness(extension, { denied = false, albumDenied = false } = {}) {
   };
   const guardModule = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/profile-request-guard.js'), 'utf8'), {
-    module: guardModule, wx, require: () => auth, getCurrentPages: () => [],
+    module: guardModule, wx,
+    require: name => name === './profile-access' ? require('../miniprogram/utils/profile-access') : auth,
+    getCurrentPages: () => [],
   });
   guardModule.exports.install();
   let source = fs.readFileSync(path.join(root, `pages/generatedetails/generatedetails.${extension}`), 'utf8');

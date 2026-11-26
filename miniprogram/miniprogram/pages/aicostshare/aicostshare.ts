@@ -24,11 +24,11 @@ Page({
   onLoad(options: Record<string, string | undefined>) {
     this.pageDestroyed = false;
     const reportId = String(options.report_id || '');
-    this.setData({ reportId });
     if (!REPORT_ID.test(reportId)) {
       this.setData({ loading: false, error: '分享报告链接无效，请向分享人获取新链接。' });
       return;
     }
+    this.setData({ reportId });
     void this.loadPublicSnapshot();
   },
   onReady() { this.pageReady = true; void this.prepareCovers(); },

@@ -17,6 +17,7 @@ function harness(api, options = {}) {
     getStorageSync: key => storage[key] || '',
     hideShareMenu() {}, stopPullDownRefresh() {}, showToast() {},
     navigateTo: value => navigations.push(value.url),
+    ...options.wx,
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/contentworkbench/contentworkbench.js'), 'utf8'), {
     Page: value => { definition = value; }, wx,
@@ -56,14 +57,80 @@ test('import API uses the authenticated workbench import routes', async () => {
   await module.exports.submitImport({ source_url: 'https://mp.weixin.qq.com/s/example', owner_id: 'owner-a', rights: 'own', idempotency_key: 'import-1' });
   await module.exports.getImport('job one');
   await module.exports.retryImport('job one');
+  await module.exports.deleteImport('job one');
   await module.exports.reuseContent({ source_url: 'https://www.jiadilingguang.com/share/s/token-one', owner_id: 'owner-a', rights: 'own', idempotency_key: 'reuse-one' });
-  assert.deepEqual(calls.map(call => call.method), ['GET', 'GET', 'POST', 'GET', 'POST', 'POST']);
+  assert.deepEqual(calls.map(call => call.method), ['GET', 'GET', 'POST', 'GET', 'POST', 'DELETE', 'POST']);
   assert.deepEqual(calls.map(call => call.header.signedPath), [
     '/api/v1/miniprogram/workbench/imports/capabilities', '/api/v1/miniprogram/workbench/imports',
     '/api/v1/miniprogram/workbench/imports', '/api/v1/miniprogram/workbench/imports/job%20one',
-    '/api/v1/miniprogram/workbench/imports/job%20one/retry',
+    '/api/v1/miniprogram/workbench/imports/job%20one/retry', '/api/v1/miniprogram/workbench/imports/job%20one',
     '/api/v1/miniprogram/workbench/reuse-content',
   ]);
+});
+
+test('new import sessions default to authorized and still allow own material', async () => {
+  const { page, storage } = harness(baseAPI());
+  page.onLoad({ view: 'import' });
+  page.onShow();
+  await tick();
+  assert.equal(page.data.importRights, 'authorized');
+  page.setImportRights({ detail: { value: 'own' } });
+  assert.equal(page.data.importRights, 'own');
+  await tick();
+  page.onHide();
+  page.onShow();
+  assert.equal(page.data.importRights, 'own');
+  storage.token = 'account-b';
+  page.onShow();
+  assert.equal(page.data.importRights, 'authorized');
+});
+
+test('left swipe exposes a delete button and long press confirms without opening the draft', async () => {
+  const calls = [], modals = [];
+  const { page, navigations } = harness(baseAPI({ deleteImport: async id => { calls.push(id); } }), {
+    wx: { showModal: modal => modals.push(modal) },
+  });
+  page._token = 'account-a';
+  page._epoch = 1;
+  page.setData({ imports: [{ import_id: 'job-one', status: 'ready', content_id: 'draft-one' }, { import_id: 'job-two', status: 'uncertain' }] });
+  const row = id => ({ currentTarget: { dataset: { id } } });
+  const gesture = (id, x, y, start) => ({ ...row(id), [start ? 'touches' : 'changedTouches']: [{ identifier: 1, clientX: x, clientY: y }] });
+  page.startImportSwipe(gesture('job-one', 100, 50, true));
+  page.endImportSwipe(gesture('job-one', 86, 160, false));
+  assert.equal(page.data.importSwipeID, '', 'vertical scroll must not reveal deletion');
+  page.startImportSwipe(gesture('job-one', 100, 50, true));
+  page.endImportSwipe(gesture('job-one', 20, 55, false));
+  assert.equal(page.data.importSwipeID, 'job-one');
+  page.openImport(row('job-one'));
+  assert.deepEqual(navigations, []);
+  page.confirmImportDelete(row('job-one'));
+  assert.match(modals[0].content, /保留.*草稿|草稿.*保留/);
+  modals[0].success({ cancel: true });
+  assert.deepEqual(calls, []);
+  page.confirmImportDelete(row('job-two'));
+  modals[1].success({ confirm: true });
+  await tick();
+  assert.deepEqual(calls, ['job-two']);
+  assert.equal(page.data.imports.length, 1);
+  assert.equal(page.data.imports[0].import_id, 'job-one');
+});
+
+test('a list refreshed before deletion cannot restore the removed record', async () => {
+  let finishList;
+  const { page } = harness(baseAPI({
+    listImports: () => new Promise(resolve => { finishList = resolve; }),
+    deleteImport: async () => {},
+  }), { wx: { showModal: modal => modal.success({ confirm: true }) } });
+  page._token = 'account-a';
+  page._epoch = 1;
+  page.setData({ importServiceEnabled: true, imports: [{ import_id: 'job-old', status: 'ready' }] });
+  const list = page.refreshImports(1);
+  page.confirmImportDelete({ currentTarget: { dataset: { id: 'job-old' } } });
+  await tick();
+  finishList({ items: [{ import_id: 'job-old', status: 'ready' }] });
+  await list;
+  assert.equal(page.data.imports.length, 0);
+  assert.equal(page.data.importPolling, false);
 });
 
 test('native mini-program links are recognized without starting an external import or reporting success', async () => {
@@ -256,7 +323,7 @@ test('uncertain tasks never retry while safe retry and ready draft actions remai
   const retried = [];
   const runtime = harness(baseAPI({ retryImport: async id => { retried.push(id); return { import_id: id, status: 'queued' }; } }));
   runtime.page._visible = true; runtime.page._token = 'account-a'; runtime.page._epoch = 1;
-  runtime.page.setData({ imports: [
+  runtime.page.setData({ authorization: { allowed: true }, authorizationLoading: false, imports: [
     { import_id: 'job-uncertain', status: 'uncertain', can_retry: true },
     { import_id: 'job-safe', status: 'failed', can_retry: true },
     { import_id: 'job-ready', status: 'ready', content_id: 'content-one' },

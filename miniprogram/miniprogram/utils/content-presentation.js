@@ -61,7 +61,7 @@ function referencedMediaIDs(document) {
   const ids = new Set();
   for (const block of document.blocks) if (['image', 'video'].includes(block.kind) && block.media_id) ids.add(block.media_id);
   if (document.layout_html) {
-    const pattern = /data-media-id="([A-Za-z0-9_-]{8,128})"/g;
+    const pattern = /data-(?:background-)?media-id="([A-Za-z0-9_-]{8,128})"/g;
     let match;
     while ((match = pattern.exec(document.layout_html))) ids.add(match[1]);
   }
@@ -85,7 +85,8 @@ function contentAuthor(content) {
   const displayName = String(source.display_name || '').trim();
   if (!displayName) return null;
   const avatar = String(source.avatar || '').trim();
-  return { displayName, avatar: /^https:\/\//.test(avatar) ? avatar : '' };
+  const designerID = String(source.designer_user_id || '');
+  return { displayName, avatar: /^https:\/\//.test(avatar) ? avatar : '', ...(/^[1-9]\d{0,18}$/.test(designerID) ? { designerID } : {}) };
 }
 
 function mediaFrame(asset, index, frameWidth, windowHeight, prefix, caption, maxHeightOverride) {
@@ -133,12 +134,7 @@ function galleryCopy(bodyText, captions) {
 
 function articleBlocks(content, media, document, frameWidth, windowHeight, prefix) {
   if (document) {
-    const assets = new Map(media.map(item => [item.media_id, item]));
-    return renderArticleDocument(content.body, media, frameWidth, prefix).map((block, index) => {
-      if (!['image', 'video'].includes(block.kind)) return block;
-      const framed = mediaFrame(assets.get(block.media_id) || block, index, frameWidth, windowHeight, prefix, block.caption);
-      return { ...block, width: framed.width, height: framed.height, intrinsicWidth: framed.intrinsicWidth, intrinsicHeight: framed.intrinsicHeight };
-    });
+    return renderArticleDocument(content.body, media, frameWidth, prefix, windowHeight);
   }
   const blocks = [];
   if (content.body_format === 'rich_text') blocks.push({ kind: 'layout', key: `${prefix}-rich-text`, html: content.body });
@@ -153,15 +149,15 @@ function buildContentPresentation(content, media, windowInfo, options = {}) {
   const document = articleDocument(safeContent);
   const availableMedia = sourceMedia(safeContent, media, document);
   const kind = inferContentPresentation({ ...safeContent, media: availableMedia });
-  const inset = kind === 'gallery' && options.fullWidthGallery === true ? 0 : 36;
-  const frameWidth = Math.max(240, Math.round(Number(windowInfo && windowInfo.windowWidth || 375) - inset));
-  const windowHeight = Math.max(240, Number(windowInfo && windowInfo.windowHeight || 667));
+  const immersiveVideo = kind === 'video' && options.immersiveVideo === true;
+  const fullWidth = kind === 'gallery' && options.fullWidthGallery === true || kind === 'video' && options.fullWidthVideo === true;
+  const inset = fullWidth ? 0 : 36;
+  const frameWidth = Math.max(kind === 'article' ? 1 : 240, Math.round(Number(windowInfo && windowInfo.windowWidth || 375) - inset));
+  const windowHeight = Math.max(kind === 'article' ? 1 : 240, Number(windowInfo && windowInfo.windowHeight || 667));
   const prefix = String(options.prefix || 'content-presentation').replace(/[^A-Za-z0-9_-]/g, '-') || 'content-presentation';
   const videoLayout = document && document.video_layout === 'douyin' ? 'douyin' : 'channels';
   const videoChromeHeight = Math.max(120, Number(options.videoChromeHeight) || 150);
-  // Both layouts keep copy in normal flow so native controls never cover text actions.
-  const videoReserve = videoChromeHeight + 160;
-  const videoMaxHeight = Math.max(240, windowHeight - videoReserve);
+  const videoMaxHeight = Math.max(240, windowHeight - videoChromeHeight - (immersiveVideo ? 0 : 160));
   const poster = String(safeContent.cover && safeContent.cover.url || '');
   let bodyText = textBody(safeContent, document);
   let blocks = [];
@@ -180,11 +176,23 @@ function buildContentPresentation(content, media, windowInfo, options = {}) {
     const videoBlock = document && document.blocks.find(block => block.kind === 'video');
     const caption = String(videoBlock && videoBlock.caption || primary && primary.caption || '').trim();
     bodyText = [bodyText, caption].filter(Boolean).filter((value, index, all) => all.indexOf(value) === index).join('\n\n');
-    viewMedia = primary ? [mediaFrame(primary, 0, frameWidth, windowHeight, prefix, undefined, videoMaxHeight)] : [];
+    if (primary) {
+      const media = mediaFrame(primary, 0, frameWidth, windowHeight, prefix, undefined, videoMaxHeight);
+      const portrait = media.intrinsicHeight > media.intrinsicWidth;
+      const naturalHeight = Math.round(frameWidth * media.intrinsicHeight / media.intrinsicWidth);
+      viewMedia = [{ ...media, width: frameWidth, height: portrait ? Math.min(naturalHeight, videoMaxHeight) : naturalHeight, fitMode: portrait ? 'cover' : 'contain' }];
+    }
   }
 
   const maxGalleryIndex = Math.max(0, viewMedia.length - 1);
   const galleryIndex = Math.min(maxGalleryIndex, Math.max(0, Number(options.galleryIndex) || 0));
+  const firstDot = Math.max(0, Math.min(galleryIndex - 3, viewMedia.length - 7));
+  const galleryDots = kind === 'gallery' && viewMedia.length > 1
+    ? viewMedia.slice(firstDot, firstDot + 7).map((_, index) => firstDot + index)
+    : [];
+  const galleryHeight = kind === 'gallery' && viewMedia.length
+    ? Math.max(1, Math.min(Math.round(frameWidth * 1.12), Math.round(windowHeight * 0.62)))
+    : 0;
   const sourceNote = String(safeContent.source_note || '').trim();
   return {
     kind,
@@ -197,6 +205,7 @@ function buildContentPresentation(content, media, windowInfo, options = {}) {
     bodyExpandable: kind === 'video' && bodyText.length > 110,
     descriptionExpanded: options.descriptionExpanded === true,
     videoLayout,
+    immersiveVideo,
     shareCopy: String(document && document.share_copy || ''),
     momentsCopy: String(document && document.moments_copy || ''),
     poster,
@@ -205,7 +214,9 @@ function buildContentPresentation(content, media, windowInfo, options = {}) {
     media: viewMedia,
     frameWidth,
     galleryIndex,
-    galleryHeight: viewMedia[galleryIndex] && viewMedia[galleryIndex].height || 0,
+    galleryHeight,
+    galleryDots,
+    galleryHasCaptions: kind === 'gallery' && viewMedia.some(item => item.caption),
   };
 }
 

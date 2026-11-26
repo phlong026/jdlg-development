@@ -53,7 +53,7 @@ test('compiled multi-image preview presents the selected caption and native swip
   vm.createContext(context); vm.runInContext(result.stdout, context);
   const tree = context.$gwx('./pages/projectnotes/projectnotes.wxml')({
     __profileAccessMounted: true, pageView: 'editor', editorMode: 'preview', selectedProject: { name: '示例项目' }, noteTitle: '庭院方案',
-    previewBodyFormat: 'article_v2', galleryPositions: { 'note-gallery-0': 1 }, previewBlocks: [{ kind: 'gallery', key: 'note-gallery-0', frameHeight: 400, items: [
+    previewBodyFormat: 'article_v2', galleryPositions: { 'note-gallery-0': 1 }, previewBlocks: [{ kind: 'gallery', key: 'note-gallery-0', frameHeight: 400, hasCaptions: true, items: [
       { media_id: 'image-one', galleryItemKey: 'image-0', local_path: '/tmp/one.png', caption: '第一张的说明' },
       { media_id: 'image-two', galleryItemKey: 'image-1', local_path: '/tmp/two.png', caption: '第二张的说明' },
     ] }],
@@ -62,7 +62,8 @@ test('compiled multi-image preview presents the selected caption and native swip
   assert.match(rendered, /note-gallery-swiper/);
   assert.match(rendered, /第二张的说明/);
   assert.doesNotMatch(rendered, /第一张的说明/);
-  assert.match(rendered, /aspectFit/);
+  assert.match(rendered, /aspectFill/);
+  assert.match(rendered, /note-gallery-dot is-current/);
 });
 
 test('native WXML compiler reproduces the escaped-operator runtime error', { skip: !available }, () => {
@@ -76,7 +77,7 @@ test('native WXML compiler reproduces the escaped-operator runtime error', { ski
   } finally { fs.rmSync(directory, { recursive: true, force: true }); }
 });
 
-for (const page of ['my', 'chat', 'contentworkbench', 'contentedit', 'contentreader', 'contentwriting', 'nativereferences', 'sharevisits', 'visitdetail', 'messagecenter', 'projectnotes', 'projectnoteview', 'projectcollections', 'collectionreader', 'projectpackage', 'projectpackageview', 'projectinvite']) {
+for (const page of ['my', 'chat', 'contentworkbench', 'contentedit', 'contentreader', 'contentwriting', 'documentpreview', 'nativereferences', 'sharevisits', 'visitdetail', 'messagecenter', 'projectnotes', 'projectnoteview', 'projectcollections', 'collectionreader', 'projectpackage', 'projectpackageview', 'projectinvite']) {
   test('native WXML compiler accepts ' + page, { skip: !available }, () => {
     const result = compile(`./pages/${page}/${page}.wxml`);
     assert.equal(result.status, 0, result.stderr || result.stdout);
@@ -129,20 +130,130 @@ for (const kind of ['gallery', 'video', 'article']) {
  });
 }
 
-test('editor more actions open beside the status bar before the long form', { skip: !available }, () => {
+test('article management stays at the top and gallery management opens in note settings', { skip: !available }, () => {
   const result = compile('./pages/contentedit/contentedit.wxml');
   assert.equal(result.status, 0, result.stderr);
   const context = { window: {}, console };
   vm.createContext(context); vm.runInContext(result.stdout, context);
   const render = context.$gwx('./pages/contentedit/contentedit.wxml');
-  const data = { __profileAccessMounted: true, loading: false, id: 'fixture-draft', status: 'draft', version: 0, moreExpanded: true, presentation: 'gallery', context: { owner_choices: [] }, imageBlocks: [], videoBlocks: [], media: [] };
+  const data = { __profileAccessMounted: true, loading: false, id: 'fixture-draft', status: 'draft', version: 0, moreExpanded: true, presentation: 'article', context: { owner_choices: [] }, imageBlocks: [], videoBlocks: [], media: [] };
   const expanded = JSON.stringify(render(data));
   assert.match(expanded, /editor-more/);
-  assert.ok(expanded.indexOf('more-menu') < expanded.indexOf('gallery-stage'), 'opened actions must be reachable above the long editor');
-  assert.ok(expanded.indexOf('删除草稿') < expanded.indexOf('gallery-stage'));
+  assert.ok(expanded.indexOf('more-menu') < expanded.indexOf('form-panel'), '文章管理操作在长正文之前');
+  assert.match(expanded, /删除草稿/);
   assert.doesNotMatch(JSON.stringify(render({ ...data, moreExpanded: false })), /删除草稿/);
   for (const patch of [{ preview: {} }, { deleted: true }, { documentReadOnly: true }, { legacyReadOnly: true }]) {
     const hidden = JSON.stringify(render({ ...data, ...patch }));
     assert.doesNotMatch(hidden, /editor-more|more-menu/);
   }
+
+  const gallery = { ...data, presentation: 'gallery' };
+  const folded = JSON.stringify(render(gallery));
+  assert.doesNotMatch(folded, /editor-more|more-menu|删除草稿/);
+  const settings = JSON.stringify(render({ ...gallery, settingsExpanded: true }));
+  assert.match(settings, /笔记设置[\s\S]*gallery-note-actions[\s\S]*删除草稿/);
+  const published = JSON.stringify(render({ ...gallery, status: 'published', version: 2, settingsExpanded: true }));
+  assert.match(published, /分享已发布笔记[\s\S]*撤回发布/);
+  assert.doesNotMatch(published, /删除草稿/);
+});
+
+test('workbench filter icon reveals three sort choices with one active selection', { skip: !available }, () => {
+  const file = './pages/contentworkbench/contentworkbench.wxml';
+  const result = compile(file);
+  assert.equal(result.status, 0, result.stderr);
+  const context = { window: {}, console };
+  vm.createContext(context); vm.runInContext(result.stdout, context);
+  const render = context.$gwx(file);
+  const data = {
+    __profileAccessMounted: true, view: 'studio', category: 'all', sort: 'page_views',
+    context: { owner_choices: [] }, visibleItems: [],
+    sortOptions: [
+      { key: 'created_at', label: '创建时间' },
+      { key: 'page_views', label: '查看次数' },
+      { key: 'collection', label: '按合集' },
+    ],
+  };
+  const nodes = node => node && typeof node === 'object' ? [node, ...(node.children || []).flatMap(nodes)] : [];
+  const collapsed = nodes(render({ ...data, moreFiltersOpen: false }));
+  const trigger = collapsed.find(node => node.attr?.bindtap === 'toggleMoreFilters');
+  assert.equal(trigger.attr.ariaExpanded, false);
+  assert.match(trigger.attr.class, /active/);
+  assert.equal(collapsed.some(node => node.attr?.bindtap === 'selectSort'), false);
+
+  const expanded = nodes(render({ ...data, moreFiltersOpen: true }));
+  const options = expanded.filter(node => node.attr?.bindtap === 'selectSort');
+  assert.deepEqual(Array.from(options, node => [node.attr['data-key'], node.attr.ariaPressed]), [
+    ['created_at', false], ['page_views', true], ['collection', false],
+  ]);
+  assert.equal(expanded.some(node => node.attr?.catchtap === 'closeMoreFilters'), true);
+});
+
+test('video editor renders an in-place title and a single add card in both media states', { skip: !available }, () => {
+  const file = './pages/contentedit/contentedit.wxml';
+  const result = compile(file);
+  assert.equal(result.status, 0, result.stderr);
+  const context = { window: {}, console };
+  vm.createContext(context); vm.runInContext(result.stdout, context);
+  const render = context.$gwx(file);
+  const title = '双拼乡墅和归乡建房方案'.repeat(5);
+  const nodes = node => node && typeof node === 'object' ? [node, ...(node.children || []).flatMap(nodes)] : [];
+  for (const hasVideo of [false, true]) {
+    const tree = render({
+      __profileAccessMounted: true, loading: false, presentation: 'video', title, rights: 'authorized',
+      context: { owner_choices: [] }, settingsExpanded: true, media: [],
+      videoBlocks: hasVideo ? [{ media_id: 'video-one', asset: { local_path: '/tmp/video.mp4' } }] : [],
+    });
+    const page = nodes(tree);
+    const field = page.find(node => node.tag === 'wx-textarea' && node.attr?.['data-field'] === 'title');
+    assert.equal(field.attr.value, title);
+    assert.equal(field.attr.autoHeight, true);
+    assert.equal(field.attr.bindinput, 'setField');
+    const cards = page.filter(node => node.attr?.bindtap === 'chooseVideoSource');
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].attr.ariaLabel, hasVideo ? '更换视频' : '添加视频');
+    assert.equal(page.some(node => node.attr?.bindtap === 'openEditorVideo'), hasVideo);
+    const markup = JSON.stringify(tree);
+    assert.doesNotMatch(markup, /版权来源|自有素材|已获授权|视频短注释|来源说明|原文链接/);
+    assert.match(markup, /标签/);
+  }
+  for (const presentation of ['gallery', 'article']) {
+    const tree = render({ __profileAccessMounted: true, presentation, settingsExpanded: true, context: { owner_choices: [] } });
+    assert.match(JSON.stringify(tree), /来源说明[\s\S]*原文链接/);
+  }
+});
+
+test('gallery renders one plus-only add tile after the thumbnails and uses it in the empty state', { skip: !available }, () => {
+  const file = './pages/contentedit/contentedit.wxml';
+  const result = compile(file);
+  assert.equal(result.status, 0, result.stderr);
+  const context = { window: {}, console };
+  vm.createContext(context); vm.runInContext(result.stdout, context);
+  const render = context.$gwx(file);
+  const nodes = node => node && typeof node === 'object' ? [node, ...(node.children || []).flatMap(nodes)] : [];
+  const images = [{ media_id: 'front' }, { media_id: 'back' }];
+  for (const imageBlocks of [[], images]) {
+    const tree = render({ __profileAccessMounted: true, presentation: 'gallery', context: { owner_choices: [] }, imageBlocks, galleryDragFrom: -1 });
+    const row = nodes(tree).find(node => node.attr?.class === 'gallery-thumb-row');
+    const tiles = Array.from(row.children);
+    assert.equal(tiles.length, imageBlocks.length + 1);
+    for (const tile of tiles.slice(0, -1)) {
+      assert.ok(nodes(tile).some(node => node.attr?.bindlongpress === 'beginGalleryDrag'));
+    }
+    const add = tiles.at(-1);
+    assert.equal(add.attr.class, 'gallery-add-tile');
+    assert.equal(add.attr.bindtap, 'chooseMedia');
+    assert.equal(add.attr.ariaLabel, '添加图片');
+    assert.deepEqual(Array.from(add.children[0].children), ['+']);
+  }
+  const moving = render({
+    __profileAccessMounted: true, presentation: 'gallery', context: { owner_choices: [] }, imageBlocks: images,
+    cover_media_id: 'front', galleryDragFrom: 0, galleryDragOffset: 74, galleryShifts: [0, -90],
+  });
+  const [dragged, shifted, add] = nodes(moving).find(node => node.attr?.class === 'gallery-thumb-row').children;
+  assert.match(dragged.attr.class, /is-cover gallery-dragging/);
+  assert.equal(dragged.attr.style, 'transform: translateX(74px);');
+  assert.match(shifted.attr.class, /gallery-reordering/);
+  assert.equal(shifted.attr.style, 'transform: translateX(-90px);');
+  assert.ok(nodes(dragged).some(node => node.attr?.bindlongpress === 'beginGalleryDrag'));
+  assert.equal(add.attr.disabled, true);
 });

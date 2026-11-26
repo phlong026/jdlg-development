@@ -98,6 +98,7 @@ function runtime({ accepted = false, deferScene = false, deferConfig = false, pr
           return { title: '管理固定版', body: '只读正文', media: [] };
         }
       }
+      : name.endsWith('/shareImage') ? require(path.join(root, 'utils/shareImage'))
       : name.endsWith('/content-presentation') ? require(path.join(root, 'utils/content-presentation'))
       : require(path.join(root, 'utils/tracking/video'))
   });

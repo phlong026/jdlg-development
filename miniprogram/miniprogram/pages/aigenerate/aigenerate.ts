@@ -327,7 +327,9 @@ Page({
     });
 
     const token = String(wx.getStorageSync('token') || '');
-    const requestsPrivateState = options.draft === '1' || Number(options.taskId || 0) > 0 || Number(options.templateId || 0) > 0;
+    const templateId = Number(options.templateId || 0);
+    const usesTemplate = Number.isSafeInteger(templateId) && templateId > 0;
+    const requestsPrivateState = options.draft === '1' || Number(options.taskId || 0) > 0 || usesTemplate;
     if (requestsPrivateState && !token) this.ensureAIAccount('登录后可恢复你的 AI 草稿或任务');
 
     if (token && options.draft === '1' && this.restoreGenerateDraft()) {
@@ -350,12 +352,9 @@ Page({
       });
     }
 
-    if (token && options.templateId) {
-      const templateId = parseInt(options.templateId);
-      if (templateId > 0) {
-        this.setData({ templateId });
-        await this.loadTemplateOriginalTask(templateId);
-      }
+    if (usesTemplate) {
+      this.setData({ templateId });
+      if (token && options.templateReferenceOnly !== '1') await this.loadTemplateOriginalTask(templateId);
     }
 
     if (token && options.taskId) {

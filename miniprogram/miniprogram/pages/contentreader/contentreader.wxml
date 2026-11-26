@@ -1,5 +1,5 @@
 <block wx:if="{{__profileAccessMounted}}">
-<view class="reader">
+<view class="reader {{presentationView.kind === 'gallery' ? 'reader-gallery' : (presentationView.kind === 'video' ? 'reader-video' : '')}}">
  <navigation-bar class="reader-navigation" title="笔记" back="{{true}}" background="#f7f5f1" />
  <view wx:if="{{loading}}" class="state" role="status">正在加载内容…</view>
  <view wx:elif="{{error && !contentReady}}" class="state"><text>{{error}}</text><button class="secondary" bindtap="loadContent">重试</button></view>
@@ -8,12 +8,21 @@
   <view wx:if="{{presentationView.kind !== 'video'}}" class="note-toolbar">
    <view wx:if="{{presentationView.author}}" class="note-author"><view class="note-avatar note-avatar-placeholder"><text>{{presentationView.author.displayName[0]}}</text><image wx:if="{{presentationView.author.avatar}}" src="{{presentationView.author.avatar}}" mode="aspectFill" data-avatar="{{presentationView.author.avatar}}" binderror="presentationAuthorAvatarError" /></view><text class="note-author-name">{{presentationView.author.displayName}}</text></view>
    <button wx:if="{{!managementPreview}}" class="note-toolbar-action {{noteMenuOpen ? 'is-active' : ''}}" bindtap="openNoteMore" loading="{{noteActionBusy}}" disabled="{{noteActionBusy}}" aria-label="更多操作">更多</button>
-   <block wx:if="{{noteMenuOpen && !managementPreview}}"><view class="note-menu-dismiss" bindtap="closeNoteMore"></view><view class="note-menu" catchtap="keepNoteMenuOpen"><button class="note-menu-item" open-type="share" bindtap="closeNoteMore"><mini-icon class="note-menu-icon" name="share-up" size="19px" /><text>分享给好友</text></button><button wx:for="{{noteMenu}}" wx:key="key" class="note-menu-item {{item.divider ? 'has-divider' : ''}} {{item.danger ? 'is-danger' : ''}}" data-key="{{item.key}}" bindtap="selectNoteMenu"><mini-icon class="note-menu-icon" name="{{item.icon}}" size="19px" /><text>{{item.label}}</text></button></view></block>
+   <template wx:if="{{noteMenuOpen && !managementPreview}}" is="reader-note-menu" data="{{noteMenu: noteMenu}}"/>
   </view>
   <view wx:if="{{error}}" class="error"><text>{{error}}</text><button class="secondary" bindtap="loadContent">重试</button></view>
-  <view class="article-paper article-paper-{{presentationView.kind}}"><template is="content-presentation" data="{{view: presentationView, tracking: !managementPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, hideAuthor: presentationView.kind !== 'video'}}"/></view>
+  <view class="article-paper article-paper-{{presentationView.kind}}"><template is="content-presentation" data="{{view: presentationView, tracking: !managementPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, videoNativeFullscreen: videoNativeFullscreen, hideAuthor: !managementPreview || presentationView.kind !== 'video'}}"/></view>
 
-  <view wx:if="{{!managementPreview && presentationView.kind !== 'video'}}" class="note-comments" id="note-comments"><view class="note-comments-head"><text>评论{{commentCount !== null ? ' ' + commentCount : ''}}</text><button wx:if="{{!interactionLoading}}" bindtap="loadNoteInteractions" class="note-text-button">刷新</button></view>
+  <view wx:if="{{!managementPreview && presentationView.kind === 'video'}}" class="video-secondary-actions">
+   <button bindtap="copyVideoCopy">复制文案</button>
+   <button class="{{noteMenuOpen ? 'is-active' : ''}}" bindtap="openNoteMore" loading="{{noteActionBusy}}" disabled="{{noteActionBusy}}" aria-label="更多操作">更多</button>
+   <template wx:if="{{noteMenuOpen}}" is="reader-note-menu" data="{{noteMenu: noteMenu}}"/>
+  </view>
+  <view wx:if="{{!managementPreview}}" class="note-comments" id="note-comments"><view class="note-comments-head"><text>评论{{commentCount !== null ? ' ' + commentCount : ''}}</text><view class="note-comments-actions"><button wx:if="{{!interactionLoading}}" bindtap="loadNoteInteractions" class="note-text-button">刷新</button></view></view>
+   <view wx:if="{{presentationView.kind === 'video' && interactionAvailable}}" class="note-comment-inline">
+    <textarea value="{{commentText}}" bindinput="setCommentText" maxlength="500" auto-height="{{true}}" adjust-position="{{true}}" cursor-spacing="100" disabled="{{commentSubmitting}}" placeholder="说点什么…" aria-label="评论内容"/>
+    <button class="note-text-button" bindtap="submitNoteComment" loading="{{commentSubmitting}}" disabled="{{commentSubmitting || interactionBusy || !commentText}}">发送</button>
+   </view>
    <text wx:if="{{interactionLoading && !comments.length}}" class="note-muted">正在加载评论…</text>
    <view wx:if="{{interactionError}}" class="note-interaction-error"><text>{{interactionError}}</text><button class="note-text-button" bindtap="loadNoteInteractions">重试</button></view>
    <text wx:elif="{{interactionAvailable && !comments.length}}" class="note-muted">暂无评论</text>
@@ -24,7 +33,19 @@
   <view wx:if="{{consentAvailable && consentChoicePending}}" class="notice"><text class="notice-title">是否开启访问分析？</text><text>{{consentNotice}}</text><text class="notice-caption">访问分析默认开启，可在设置中关闭，关闭后不再记录。</text><view class="notice-actions"><button class="primary" bindtap="acceptTracking">同意开启</button><button class="secondary" bindtap="declineTracking">保持关闭</button></view></view>
   <view wx:elif="{{consentUnavailable}}" class="notice"><text>访问分析暂不可用，不影响阅读。</text></view>
 
-  <view wx:if="{{!managementPreview && presentationView.kind === 'video'}}" class="reader-actions video-reader-actions"><button class="share-action" open-type="share"><text class="action-icon">↗</text><text>分享给好友</text></button><button class="copy-action" bindtap="copyVideoCopy"><text class="action-icon">⌘</text><text>复制文案</text></button><button class="more-action" bindtap="openVideoMore"><text class="action-icon">•••</text><text>更多</text></button></view>
+  <view wx:if="{{!managementPreview && presentationView.kind === 'video'}}" class="reader-actions video-reader-actions">
+   <view wx:if="{{presentationView.author}}" class="video-dock-author">
+    <view class="note-avatar note-avatar-placeholder"><text>{{presentationView.author.displayName[0]}}</text><image wx:if="{{presentationView.author.avatar}}" src="{{presentationView.author.avatar}}" mode="aspectFill" data-avatar="{{presentationView.author.avatar}}" binderror="presentationAuthorAvatarError" /></view>
+    <text class="video-dock-author-name">{{presentationView.author.displayName}}</text>
+    <button wx:if="{{videoCanFollow}}" class="video-dock-follow" bindtap="toggleVideoAuthorFollow" disabled="{{videoFollowBusy}}">{{videoFollowed ? '已关注' : '关注'}}</button>
+   </view>
+   <view class="video-dock-actions">
+    <button class="note-dock-action {{liked ? 'is-active' : ''}}" bindtap="toggleNoteLike" disabled="{{interactionBusy || !interactionAvailable}}" aria-label="{{liked ? '取消点赞' : '点赞'}}"><mini-icon name="{{liked ? 'heart-filled' : 'heart'}}" size="23px" /><text>{{likeCount > 0 ? likeCount : '赞'}}</text></button>
+    <button class="note-dock-action" open-type="share" aria-label="分享"><mini-icon name="share-up" size="23px" /><text>分享</text></button>
+    <button class="note-dock-action {{favorited ? 'is-active' : ''}}" bindtap="toggleNoteFavorite" disabled="{{interactionBusy || !interactionAvailable}}" aria-label="{{favorited ? '取消收藏' : '收藏'}}"><mini-icon name="{{favorited ? 'star-filled' : 'star'}}" size="23px" /><text>{{favoriteCount > 0 ? favoriteCount : '收藏'}}</text></button>
+    <button class="note-dock-action" bindtap="scrollToNoteComments" aria-label="查看评论"><mini-icon name="comment" size="23px" /><text>{{commentCount > 0 ? commentCount : '评论'}}</text></button>
+   </view>
+  </view>
   <view wx:elif="{{!managementPreview}}" class="note-interaction-dock"><button class="note-comment-entry" bindtap="openCommentComposer" disabled="{{!interactionAvailable}}"><mini-icon name="edit" size="18px" /><text>说点什么…</text></button><button class="note-dock-action {{liked ? 'is-active' : ''}}" bindtap="toggleNoteLike" disabled="{{interactionBusy || !interactionAvailable}}" aria-label="{{liked ? '取消点赞' : '点赞'}}"><mini-icon name="{{liked ? 'heart-filled' : 'heart'}}" size="25px" /><text>{{likeCount > 0 ? likeCount : '赞'}}</text></button><button class="note-dock-action {{favorited ? 'is-active' : ''}}" bindtap="toggleNoteFavorite" disabled="{{interactionBusy || !interactionAvailable}}" aria-label="{{favorited ? '取消收藏' : '收藏'}}"><mini-icon name="{{favorited ? 'star-filled' : 'star'}}" size="25px" /><text>{{favoriteCount > 0 ? favoriteCount : '收藏'}}</text></button><button class="note-dock-action" bindtap="scrollToNoteComments" aria-label="查看评论"><mini-icon name="comment" size="25px" /><text>{{commentCount > 0 ? commentCount : '评论'}}</text></button></view>
   <view wx:if="{{commentComposerOpen}}" class="note-modal-mask" bindtap="closeCommentComposer"><view class="note-composer" catchtap="keepNoteMenuOpen"><view class="note-sheet-head"><text>写评论</text><button class="note-text-button" bindtap="closeCommentComposer">关闭</button></view><textarea value="{{commentText}}" bindinput="setCommentText" maxlength="500" auto-focus="{{true}}" adjust-position="{{true}}" cursor-spacing="100" placeholder="说说你的想法，最多500字"/><text wx:if="{{interactionError}}" class="note-interaction-error">{{interactionError}}</text><text class="note-muted">评论将随当前笔记版本公开展示</text><button class="primary" bindtap="submitNoteComment" loading="{{commentSubmitting}}" disabled="{{commentSubmitting || !commentText}}">发送评论</button></view></view>
   <view wx:if="{{collectionsOpen}}" class="note-modal-mask" bindtap="closeNoteCollections"><view class="note-collection-sheet" catchtap="keepNoteMenuOpen"><view class="note-sheet-head"><text>加入合集</text><button class="note-text-button" bindtap="closeNoteCollections">关闭</button></view><text class="note-muted">保存到合集草稿，发布后生效</text><scroll-view scroll-y="{{true}}" class="note-collection-list"><button wx:for="{{noteCollections}}" wx:key="collection_id" class="note-collection-row" data-id="{{item.collection_id}}" bindtap="addNoteCollection" disabled="{{noteActionBusy}}"><view><text>{{item.title}}</text><text class="note-muted"> {{item.item_count}} / {{noteCollectionMaxItems}} 项</text></view><text>＋</text></button><button wx:if="{{noteCollectionCursor}}" class="note-text-button" bindtap="loadMoreNoteCollections" disabled="{{noteActionBusy}}">加载更多</button></scroll-view><input value="{{noteCollectionTitle}}" bindinput="setNoteCollectionTitle" maxlength="80" placeholder="新建合集名称"/><text wx:if="{{noteCollectionError}}" class="note-interaction-error">{{noteCollectionError}}</text><button class="primary" bindtap="addNoteCollection" disabled="{{noteActionBusy || !noteCollectionTitle}}" loading="{{noteActionBusy}}">新建并加入</button></view></view>
@@ -32,6 +53,14 @@
  </block>
 
 </view>
+
+<template name="reader-note-menu">
+ <view class="note-menu-dismiss" bindtap="closeNoteMore"></view>
+ <view class="note-menu" catchtap="keepNoteMenuOpen">
+  <button class="note-menu-item" open-type="share" bindtap="closeNoteMore"><mini-icon class="note-menu-icon" name="share-up" size="19px" /><text>分享给好友</text></button>
+  <button wx:for="{{noteMenu}}" wx:key="key" class="note-menu-item {{item.divider ? 'has-divider' : ''}} {{item.danger ? 'is-danger' : ''}}" data-key="{{item.key}}" bindtap="selectNoteMenu"><mini-icon class="note-menu-icon" name="{{item.icon}}" size="19px" /><text>{{item.label}}</text></button>
+ </view>
+</template>
 
 <!-- content-presentation:generated:start -->
 <template name="content-presentation">
@@ -41,14 +70,17 @@
     <swiper current="{{view.galleryIndex}}" style="height:{{view.galleryHeight}}px" data-tracking="{{tracking}}" bindchange="onContentGalleryChange">
      <swiper-item wx:for="{{view.media}}" wx:key="key">
       <view class="presentation-gallery-slide">
-       <image class="presentation-gallery-image" style="width:{{item.width}}px;height:{{item.height}}px" src="{{item.url}}" mode="aspectFit" lazy-load="{{true}}" aria-label="{{item.caption || view.title}}" data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindtap="openImage" bindload="onContentVideoMetadata" binderror="mediaError" />
+       <image class="presentation-gallery-image" src="{{item.url}}" mode="aspectFill" lazy-load="{{true}}" aria-label="{{item.caption || view.title}}" data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindtap="openImage" bindload="onContentVideoMetadata" binderror="mediaError" />
       </view>
      </swiper-item>
     </swiper>
     <text wx:if="{{view.media.length > 1}}" class="presentation-gallery-count">{{view.galleryIndex + 1}}/{{view.media.length}}</text>
+    <view wx:if="{{mediaErrors[view.media[view.galleryIndex].errorKey]}}" class="presentation-media-error presentation-gallery-error"><text>{{mediaErrors[view.media[view.galleryIndex].errorKey]}}</text><button data-media-id="{{view.media[view.galleryIndex].media_id}}" data-error-key="{{view.media[view.galleryIndex].errorKey}}" bindtap="retryMedia">重新加载</button></view>
    </view>
-   <text wx:if="{{view.media[view.galleryIndex].caption}}" class="presentation-media-caption" selectable="{{true}}">{{view.media[view.galleryIndex].caption}}</text>
-   <view wx:if="{{mediaErrors[view.media[view.galleryIndex].errorKey]}}" class="presentation-media-error"><text>{{mediaErrors[view.media[view.galleryIndex].errorKey]}}</text><button data-media-id="{{view.media[view.galleryIndex].media_id}}" data-error-key="{{view.media[view.galleryIndex].errorKey}}" bindtap="retryMedia">重新加载</button></view>
+   <view wx:if="{{view.galleryDots.length}}" class="presentation-gallery-dots" aria-hidden="{{true}}">
+    <view wx:for="{{view.galleryDots}}" wx:for-item="dot" wx:key="*this" class="presentation-gallery-dot {{view.galleryIndex === dot ? 'is-current' : ''}}" />
+   </view>
+   <scroll-view wx:if="{{view.galleryHasCaptions}}" scroll-y="{{true}}" class="presentation-gallery-caption"><text selectable="{{true}}">{{view.media[view.galleryIndex].caption}}</text></scroll-view>
   </block>
 
   <block wx:elif="{{view.kind === 'video'}}">
@@ -59,7 +91,7 @@
       <image src="{{view.poster}}" mode="aspectFill" />
       <text class="presentation-video-play" aria-label="播放视频">▶</text>
      </view>
-     <video wx:else id="{{view.media[0].domId}}" class="presentation-video" style="width:{{view.media[0].width}}px;height:{{view.media[0].height}}px" src="{{view.media[0].url}}" poster="{{view.nativePoster}}" autoplay="{{videoStarted[view.media[0].playerKey]}}" controls object-fit="contain" data-media-id="{{view.media[0].media_id}}" data-player-key="{{view.media[0].playerKey}}" data-error-key="{{view.media[0].errorKey}}" data-tracking="{{tracking}}" bindplay="videoState" bindpause="videoState" bindended="videoState" bindwaiting="videoState" binderror="videoState" bindloadedmetadata="onContentVideoMetadata" bindtimeupdate="videoProgress" bindratechange="videoRate" bindfullscreenchange="videoFullscreen" />
+     <video wx:else id="{{view.media[0].domId}}" class="presentation-video" style="width:{{view.media[0].width}}px;height:{{view.media[0].height}}px" src="{{view.media[0].url}}" poster="{{view.nativePoster}}" autoplay="{{videoStarted[view.media[0].playerKey]}}" controls="{{true}}" muted="{{false}}" show-mute-btn="{{view.immersiveVideo}}" show-progress="{{true}}" show-fullscreen-btn="{{true}}" object-fit="{{videoNativeFullscreen ? 'contain' : (view.media[0].fitMode || 'contain')}}" data-source="{{view.media[0].url}}" data-media-id="{{view.media[0].media_id}}" data-player-key="{{view.media[0].playerKey}}" data-error-key="{{view.media[0].errorKey}}" data-tracking="{{tracking}}" bindplay="videoState" bindpause="videoState" bindended="videoState" bindwaiting="videoState" binderror="videoState" bindloadedmetadata="onContentVideoMetadata" bindtimeupdate="videoProgress" bindratechange="videoRate" bindfullscreenchange="videoFullscreen" />
     </view>
     <view wx:if="{{view.media[0] && mediaErrors[view.media[0].errorKey]}}" class="presentation-media-error"><text>{{mediaErrors[view.media[0].errorKey]}}</text><button data-media-id="{{view.media[0].media_id}}" data-error-key="{{view.media[0].errorKey}}" bindtap="retryMedia">重新加载</button></view>
     <view class="presentation-note-copy presentation-video-copy">
@@ -84,11 +116,15 @@
    </view>
    <view class="presentation-article">
     <block wx:for="{{view.blocks}}" wx:key="key">
-     <rich-text wx:if="{{item.kind === 'layout'}}" class="article-layout" nodes="{{item.html}}" selectable="{{true}}" />
+     <block wx:if="{{item.kind === 'layout'}}">
+      <article-layout-part wx:if="{{item.regions}}" class="article-layout" part="{{item}}" />
+      <rich-text wx:else class="article-layout" nodes="{{item.html}}" selectable="{{true}}" />
+     </block>
      <view wx:elif="{{item.kind === 'paragraph' || item.kind === 'heading' || item.kind === 'quote'}}" class="{{item.className}}" style="{{item.style}}" selectable="{{true}}">{{item.text}}</view>
      <view wx:elif="{{item.kind === 'list'}}" class="{{item.className}}" style="{{item.style}}"><view wx:for="{{item.items}}" wx:for-item="listItem" wx:for-index="listIndex" wx:key="listIndex" class="article-list-item"><text class="article-list-marker">{{item.ordered ? (listIndex + 1) + '.' : '•'}}</text><text selectable="{{true}}">{{listItem}}</text></view></view>
      <view wx:else class="{{item.className}} presentation-article-media" style="{{item.style}}">
       <image wx:if="{{item.kind === 'image'}}" class="presentation-article-image" aria-label="{{item.caption || item.title || view.title}}" style="width:{{item.width}}px;height:{{item.height}}px" src="{{item.url}}" mode="aspectFit" lazy-load="{{true}}" data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindtap="openImage" bindload="onContentVideoMetadata" binderror="mediaError" />
+      <article-video-player wx:elif="{{item.inlineArticle}}" id="{{item.domId}}" asset="{{item}}" data-media-id="{{item.media_id}}" data-player-key="{{item.playerKey}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindplay="videoState" bindpause="videoState" bindended="videoState" bindwaiting="videoState" binderror="videoState" bindloadedmetadata="onContentVideoMetadata" bindtimeupdate="videoProgress" bindratechange="videoRate" bindfullscreenchange="videoFullscreen" />
       <video wx:else id="{{item.domId}}" class="presentation-article-video" style="width:{{item.width}}px;height:{{item.height}}px" src="{{item.url}}" controls object-fit="contain" data-media-id="{{item.media_id}}" data-player-key="{{item.playerKey}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindplay="videoState" bindpause="videoState" bindended="videoState" bindwaiting="videoState" binderror="videoState" bindloadedmetadata="onContentVideoMetadata" bindtimeupdate="videoProgress" bindratechange="videoRate" bindfullscreenchange="videoFullscreen" />
       <text wx:if="{{item.caption}}" class="presentation-media-caption" selectable="{{true}}">{{item.caption}}</text>
       <view wx:if="{{mediaErrors[item.errorKey]}}" class="presentation-media-error"><text>{{mediaErrors[item.errorKey]}}</text><button data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" bindtap="retryMedia">重新加载</button></view>

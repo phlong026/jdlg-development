@@ -51,10 +51,10 @@ test('gallery view shows one note body and only keeps genuinely distinct image c
   ]), [image('image-a'), image('image-b')], { windowWidth: 390, windowHeight: 844 });
   assert.deepEqual(distinct.media.map(item => item.caption), ['南立面', '室内']);
   const mixedRatios = buildContentPresentation(article([{ kind: 'image', media_id: 'wide' }, { kind: 'image', media_id: 'tall' }]), [image('wide'), { ...image('tall'), width: 900, height: 1600 }], { windowWidth: 390, windowHeight: 844 });
-  assert.equal(mixedRatios.galleryHeight, mixedRatios.media[0].height, '图集容器应跟随当前素材而不是预留最高黑边');
   const tallSelected = buildContentPresentation(article([{ kind: 'image', media_id: 'wide' }, { kind: 'image', media_id: 'tall' }]), [image('wide'), { ...image('tall'), width: 900, height: 1600 }], { windowWidth: 390, windowHeight: 844 }, { galleryIndex: 1 });
-  assert.equal(tallSelected.galleryHeight, tallSelected.media[1].height);
-  assert.notEqual(tallSelected.galleryHeight, mixedRatios.galleryHeight, '滑动后由当前图片重新计算舞台高度');
+  assert.equal(tallSelected.galleryHeight, mixedRatios.galleryHeight, '图集切换横竖图时，标题所在位置保持稳定');
+  assert.deepEqual(tallSelected.galleryDots, [0, 1]);
+  assert.equal(buildContentPresentation(article([{ kind: 'image', media_id: 'wide' }]), [image('wide')], { windowWidth: 390, windowHeight: 844 }).galleryDots.length, 0);
 });
 
 test('media geometry preserves extreme aspect ratios without artificial letterboxing', () => {
@@ -76,7 +76,8 @@ test('media geometry adapts to viewport changes and late video metadata', () => 
   assert.equal(unknown.media[0].intrinsicWidth / unknown.media[0].intrinsicHeight, 16 / 9, '元数据未到时使用稳定的视频回退比例');
   const portrait = buildContentPresentation(content, [video('video-a', 1080, 1920)], { windowWidth: 390, windowHeight: 844 });
   assert.notDeepEqual([portrait.media[0].width, portrait.media[0].height], [unknown.media[0].width, unknown.media[0].height], '元数据到达后必须重建真实比例');
-  assert.ok(Math.abs(portrait.media[0].width / portrait.media[0].height - 1080 / 1920) < 0.01);
+  assert.equal(portrait.media[0].intrinsicWidth / portrait.media[0].intrinsicHeight, 1080 / 1920);
+  assert.equal(portrait.media[0].fitMode, 'cover');
 
   const landscapeWindow = buildContentPresentation(article([{ kind: 'image', media_id: 'wide' }]), [{ ...image('wide'), width: 1920, height: 1080 }], { windowWidth: 844, windowHeight: 390 });
   assert.equal(landscapeWindow.frameWidth, 808);
@@ -103,7 +104,8 @@ test('video view preserves native player identity and caps portrait and landscap
 
   const portrait = buildContentPresentation(content, [video('video-a', 1080, 1920)], { windowWidth: 390, windowHeight: 600 }, { prefix: 'reader' });
   assert.ok(portrait.media[0].height <= 360, 'portrait video must reserve navigation, copy and dock space instead of using a blanket viewport percentage');
-  assert.ok(portrait.media[0].width < portrait.frameWidth, 'portrait video should be centered without stretching to full width');
+  assert.equal(portrait.media[0].width, portrait.frameWidth, 'portrait video should fill preview width');
+  assert.equal(portrait.media[0].fitMode, 'cover');
   const square = buildContentPresentation(content, [video('video-a', 1080, 1080)], { windowWidth: 390, windowHeight: 844 });
   assert.equal(square.media[0].width, square.media[0].height, 'square video remains square without stretching');
   const remote = buildContentPresentation({ ...content, cover: { url: 'https://example.test/cover.jpg' } }, [video('video-a')], { windowWidth: 390, windowHeight: 844 });
@@ -153,6 +155,7 @@ test('presentation shows only the server author projection without mutating cont
   const view = buildContentPresentation(content, [image('image-a')], { windowWidth: 390, windowHeight: 844 });
   assert.deepEqual(view.author, { displayName: '李设计师', avatar: 'https://cdn.example.com/avatar.png' });
   assert.equal(JSON.stringify(content), before);
+  assert.equal(buildContentPresentation({ ...content, author: { ...content.author, designer_user_id: '9007199254740993' } }, [image('image-a')], { windowWidth: 390, windowHeight: 844 }).author.designerID, '9007199254740993');
   assert.equal(buildContentPresentation({ ...content, author: { display_name: '' } }, [image('image-a')], { windowWidth: 390, windowHeight: 844 }).author, null);
   assert.deepEqual(buildContentPresentation({ ...content, author: { display_name: '真实作者', avatar: 'file:///private/avatar.png' } }, [image('image-a')], { windowWidth: 390, windowHeight: 844 }).author, { displayName: '真实作者', avatar: '' });
 });
@@ -161,6 +164,8 @@ test('shared presentation template keeps swiper, native video controls, tracking
   const template = fs.readFileSync(path.join(root, 'components/content-presentation/content-presentation.wxml'), 'utf8');
   assert.match(template, /<template name="content-presentation">/);
   assert.match(template, /<swiper[^>]*bindchange="onContentGalleryChange"/);
+  assert.match(template, /presentation-gallery-dots[^>]*>[\s\S]*view\.galleryDots/);
+  assert.match(template, /presentation-gallery-image[^>]*mode="aspectFill"/);
   assert.match(template, /\{\{view\.galleryIndex \+ 1\}\}\/\{\{view\.media\.length\}\}/);
   assert.match(template, /<video wx:else[^>]*autoplay="\{\{videoStarted\[view\.media\[0\]\.playerKey\]\}\}"[^>]*controls[^>]*bindplay="videoState"[^>]*bindfullscreenchange="videoFullscreen"/s);
   assert.match(template, /poster="\{\{view\.nativePoster\}\}"/);
@@ -182,7 +187,7 @@ test('shared presentation template keeps swiper, native video controls, tracking
   assert.match(reader.split(/\r?\n/)[0], /^<block wx:if=/);
   assert.match(reader, /<block wx:if="{{__profileAccessMounted}}">/);
   assert.ok(reader.includes(template.trim()), 'reader ships the canonical template definition');
-  assert.match(reader, /<template is="content-presentation" data="\{\{view: presentationView, tracking: !managementPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, hideAuthor: presentationView.kind !== 'video'\}\}"\/>/);
+  assert.match(reader, /<template is="content-presentation" data="\{\{view: presentationView, tracking: !managementPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, videoNativeFullscreen: videoNativeFullscreen, hideAuthor: !managementPreview \|\| presentationView.kind !== 'video'\}\}"\/>/);
   for (const page of ['contentreader', 'contentedit']) {
     const source = fs.readFileSync(path.join(root, `pages/${page}/${page}.ts`), 'utf8');
     assert.match(source, /presentationAuthorAvatarError\(event(?::\s*WechatMiniprogram\.CustomEvent)?\)/);
@@ -196,3 +201,34 @@ test('shared presentation template keeps swiper, native video controls, tracking
  assert.equal(build('完整文案', '完整文案').bodyText, '完整文案');
  assert.equal(build('完整文案', '补充说明').bodyText, '完整文案\n\n补充说明');
  });
+
+test('article view keeps images referenced exclusively as backgrounds', () => {
+  const content = { ...article([]), body: JSON.stringify({
+    schema: 1, layout_html: '<section data-background-media-id="background-image"><p>叠字</p></section>',
+    blocks: [{ kind: 'paragraph', text: '正文' }]
+  }) };
+  const view = buildContentPresentation(content, [image('background-image'), image('unused-image')], { windowWidth: 390 });
+  assert.equal(view.kind, 'article');
+  assert.match(view.blocks[0].html, /background-image:url.*example\.test\/background-image\.jpg.*叠字/);
+  assert.doesNotMatch(view.blocks[0].html, /unused-image/);
+});
+
+test('original-layout article uses the available viewport and keeps its video inline', () => {
+  const content = { ...article([{ kind: 'video', media_id: 'video-one' }]), body: JSON.stringify({
+    schema: 1,
+    layout_html: '<p>开篇</p><jd-video data-media-id="video-one"></jd-video><p>结尾</p>',
+    blocks: [{ kind: 'video', media_id: 'video-one' }],
+  }) };
+  const asset = video('video-one', 576, 1024);
+  const narrow = buildContentPresentation(content, [asset], { windowWidth: 220, windowHeight: 320 });
+  const landscape = buildContentPresentation(content, [asset], { windowWidth: 844, windowHeight: 210 });
+  assert.equal(narrow.frameWidth, 184);
+  assert.deepEqual(narrow.blocks.map(block => block.kind), ['layout', 'video', 'layout']);
+  assert.equal(narrow.media[0].inlineArticle, true);
+  assert.deepEqual([narrow.media[0].width, narrow.media[0].height], [123, 218]);
+  assert.deepEqual([landscape.media[0].width, landscape.media[0].height], [80, 143]);
+
+  const separateVideo = buildContentPresentation(article([{ kind: 'video', media_id: 'video-one' }]), [asset], { windowWidth: 390, windowHeight: 844 });
+  assert.equal(separateVideo.kind, 'video');
+  assert.equal(separateVideo.media[0].inlineArticle, undefined);
+});

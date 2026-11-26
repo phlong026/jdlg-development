@@ -102,7 +102,6 @@ Page({
     inviteFriendImage: resolveAssetPath('/assets/home/邀请好友.png'),
     ruralVillaImage: resolveAssetPath('/assets/home/乡村别墅.png'),
     cityRenewalImage: resolveAssetPath('/assets/home/城市更新.png'),
-    parentWorkshopImage: resolveAssetPath('/assets/home/亲子工坊.png'),
     allRoundDesignImage: resolveAssetPath('/assets/home/综合设计.png'),
     defaultCoverImage: resolveAssetPath('/assets/images/home.jpg'),
     introLogoImage: resolveAssetPath('/assets/home/intro-logo.png'),
@@ -353,7 +352,7 @@ Page({
   },
   onQuickProjectChange(e: any) {
     const type = e.currentTarget.dataset.type;
-    if (type === 'rural_villa' || type === 'urban_renewal') {
+    if (type === 'rural_villa' || type === 'renovation') {
       this.setData({ quickProjectType: type });
     }
   },
@@ -405,11 +404,13 @@ Page({
     }
     const area = Number(String(this.data.quickArea).trim());
     if (!Number.isFinite(area) || area <= 0) {
-      wx.showToast({ title: '请输入有效的建筑面积', icon: 'none' });
+      wx.showToast({ title: this.data.quickProjectType === 'renovation' ? '请输入有效的装修面积' : '请输入有效的建筑面积', icon: 'none' });
       return;
     }
-    // 复用完整造价表单补齐占地、楼层和结构参数，不推导用户尚未提供的成本条件。
-    const url = `/pages/aicost/aicost?source=home_quick_estimate&projectType=${this.data.quickProjectType}&province=${encodeURIComponent(this.data.quickProvince)}&city=${encodeURIComponent(this.data.quickCity)}&buildingArea=${area}`;
+    // 两种估算的完整表单独立，首页只传递用户已填的地区和面积。
+    const url = this.data.quickProjectType === 'renovation'
+      ? `/pages/renovationbudget/index?source=home_quick_estimate&province=${encodeURIComponent(this.data.quickProvince)}&city=${encodeURIComponent(this.data.quickCity)}&area=${area}`
+      : `/pages/aicost/aicost?source=home_quick_estimate&projectType=rural_villa&province=${encodeURIComponent(this.data.quickProvince)}&city=${encodeURIComponent(this.data.quickCity)}&buildingArea=${area}`;
     this.onOpenPage({ currentTarget: { dataset: { url } } });
   },
   showHomeIntroPopupOnce() {

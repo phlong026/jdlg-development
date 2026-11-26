@@ -1,5 +1,6 @@
 // @ts-nocheck
 'use strict';
+const { isPublicBrowseRoute, isAccountOnlyRoute } = require('./profile-access');
 const API_ORIGIN = 'https://api.jiadilingguang.com';
 const API_PREFIX = '/api/v1/miniprogram/';
 const OPEN_PATHS = new Set([
@@ -12,30 +13,6 @@ const OPEN_PATHS = new Set([
   '/api/v1/miniprogram/tracking/share-entry',
 ]);
 const GATE_ROUTES = new Set(['pages/login/login', 'pages/privacy/privacy', 'pages/passwordrecovery/passwordrecovery']);
-const PUBLIC_BROWSE_ROUTES = new Set([
-  'pages/index/index',
-  'pages/template/template',
-  'pages/distribution/distribution',
-  'pages/templatesquaredetails/templatesquaredetails',
-  'pages/contentreader/contentreader',
-  'pages/collectionreader/collectionreader',
-  'pages/designerhome/designerhome',
-  'pages/inspirationdetail/inspirationdetail',
-  'pages/aigenerate/aigenerate',
-  'pages/aivideo/aivideo',
-  'pages/aitools/aitools',
-  'pages/aitooldetail/aitooldetail',
-  'pages/aitoolworkbench/aitoolworkbench',
-  'pages/aicost/aicost',
-  'pages/newminnantool/newminnantool',
-  'pages/allrounddesign/allrounddesign',
-]);
-const ACCOUNT_ONLY_ROUTES = new Set([
-  'pages/generatedetails/generatedetails',
-  'pages/generatehistory/generatehistory',
-  'pages/generateprogress/generateprogress',
-  'pages/aicostresult/aicostresult',
-]);
 const AUTH_HEADERS = ['token', 'token-signature', 'sin', 'md5-signature', 'pass', 'tm'];
 
 let installed = false;
@@ -99,10 +76,6 @@ function activePage() {
   return pages[pages.length - 1];
 }
 
-function isPublicBrowsePage(page) {
-  return PUBLIC_BROWSE_ROUTES.has(String(page?.route || '').replace(/^\//, ''));
-}
-
 function clearSessionStorage() {
   wx.removeStorageSync('token');
   wx.removeStorageSync('userInfo');
@@ -123,8 +96,7 @@ function checkInlineProfileGate(page, requireFullProfile = false) {
     page.__profileGateCheckToken = undefined;
   };
   try {
-    const route = String(page.route || '').replace(/^\//, '');
-    Promise.resolve(guard.check(!requireFullProfile && ACCOUNT_ONLY_ROUTES.has(route) ? { accountOnly: true } : undefined)).then(done, done);
+    Promise.resolve(guard.check(!requireFullProfile && isAccountOnlyRoute(page.route) ? { accountOnly: true } : undefined)).then(done, done);
   } catch (_) {
     done();
     return false;
@@ -158,7 +130,7 @@ function handleProfileAccessResponse(statusCode, body, requestToken) {
   if (String(wx.getStorageSync('token') || '') !== String(requestToken || '')) return false;
   const data = body || {};
   if (statusCode === 401 || data.code === 401) {
-    if (isPublicBrowsePage(activePage())) {
+    if (isPublicBrowseRoute(activePage()?.route)) {
       // 公开浏览页的后台请求失败不应变成强制登录。仅当请求确实带了
       // 已过期会话时清理缓存；纯匿名 tracking entry 失败不制造会话变化。
       if (String(requestToken || '')) clearSessionStorage();
@@ -168,7 +140,7 @@ function handleProfileAccessResponse(statusCode, body, requestToken) {
     return true;
   }
   if (statusCode === 428 || data.code === 428) {
-    if (isPublicBrowsePage(activePage())) return true;
+    if (isPublicBrowseRoute(activePage()?.route)) return true;
     openProfileGate(false, true);
     return true;
   }

@@ -225,7 +225,7 @@ for (const statusCode of [401, 403]) {
   test(`a cover ${statusCode} clears waterfall cards and rejects a pending next page until authorization is rechecked`, async () => {
     let rejectCover, finishPage, requests = 0;
     const { page } = runtime({
-      downloadWorkbenchMedia: () => new Promise((_resolve, reject) => { rejectCover = reject; }),
+      downloadWorkbenchCover: () => new Promise((_resolve, reject) => { rejectCover = reject; }),
       listContents: async query => {
         requests += 1;
         if (query.cursor) return new Promise(resolve => { finishPage = resolve; });

@@ -34,10 +34,12 @@ function responseError(response, fallback) {
   return Object.assign(new Error(data.msg || fallback), { statusCode: response && response.statusCode || 0, code: data.code, authorization: data.data && data.data.authorization });
 }
 
-function request(path, method = 'GET', body = {}, query = {}) {
+function request(path, method = 'GET', body = {}, query = {}, timeout = 10000) {
   const fullPath = path + queryString(query);
+  const layoutHeaders = path === WORKBENCH + '/contents' || path.startsWith(WORKBENCH + '/contents/')
+    ? { 'X-JDLG-Article-Layout': 'backgrounds-v1' } : {};
   return new Promise((resolve, reject) => wx.request({
-    url: ORIGIN + fullPath, method, data: body, header: authHeaders(fullPath, body), timeout: 10000,
+    url: ORIGIN + fullPath, method, data: body, header: Object.assign(authHeaders(fullPath, body), layoutHeaders), timeout,
     success(response) {
       const data = response.data || {};
       if (response.statusCode >= 200 && response.statusCode < 300 && data.code === 0) resolve(data.data || {});
@@ -92,6 +94,10 @@ async function workbenchContext() {
 }
 function listContents(query) { return request(WORKBENCH + '/contents', 'GET', {}, query); }
 function getContent(id) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id)); }
+function getManagedContentVersion(id, version) {
+  return request(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/versions/' + encodeURIComponent(version));
+}
+function getDocumentPreview(id) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/document-preview', 'GET', {}, {}, 60000); }
 function listWorkbenchMedia(query) { return request(WORKBENCH + '/media', 'GET', {}, query); }
 function saveContent(draft, id) { return request(WORKBENCH + '/contents' + (id ? '/' + encodeURIComponent(id) : ''), id ? 'PATCH' : 'POST', draft); }
 function deleteCreatedContent(id, revision) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/delete', 'POST', { expected_revision: Number(revision) }); }
@@ -113,6 +119,7 @@ function submitImport(input) { return request(IMPORTS, 'POST', input); }
 function reuseContent(input) { return request(WORKBENCH + '/reuse-content', 'POST', input); }
 function getImport(id) { return request(IMPORTS + '/' + encodeURIComponent(id)); }
 function retryImport(id) { return request(IMPORTS + '/' + encodeURIComponent(id) + '/retry', 'POST', {}); }
+function deleteImport(id) { return request(IMPORTS + '/' + encodeURIComponent(id), 'DELETE'); }
 
 function listNativeReferenceCandidates(query) { return request(WORKBENCH + '/native-reference-candidates', 'GET', {}, query); }
 function listNativeReferences(query) { return request(WORKBENCH + '/native-references', 'GET', {}, query); }
@@ -222,6 +229,33 @@ function downloadWorkbenchMedia(id) {
   }));
 }
 
+async function workbenchVideoPlayback(id) {
+  const playback = await request(WORKBENCH + '/media/' + encodeURIComponent(id) + '/playback', 'POST');
+  const url = String(playback.url || '');
+  const expiresAt = String(playback.expires_at || '');
+  if (!/^\/api\/v1\/shared-video\/[0-9a-f]{32}\?exp=[1-9]\d*&sig=[0-9a-f]{64}$/.test(url) || !Number.isFinite(Date.parse(expiresAt))) {
+    throw new Error('视频播放地址不可用');
+  }
+  return { url: ORIGIN + url, expires_at: expiresAt };
+}
+
+function downloadWorkbenchCover(id) {
+  const path = WORKBENCH + '/media/' + encodeURIComponent(id) + '/cover';
+  return downloadProjectNoteFile(path, 30000, '封面缩略图加载失败');
+}
+
+function downloadDocumentPreviewPage(id, page) {
+  const path = WORKBENCH + '/contents/' + encodeURIComponent(id) + '/document-preview/pages/' + Number(page);
+  return new Promise((resolve, reject) => wx.downloadFile({
+    url: ORIGIN + path, header: authHeaders(path, {}), timeout: 60000,
+    success(response) {
+      if (response.statusCode >= 200 && response.statusCode < 300 && response.tempFilePath) resolve(response.tempFilePath);
+      else reject(responseError(response, '文档预览页加载失败'));
+    },
+    fail() { reject(new Error('文档预览页加载失败，请检查网络后重试')); },
+  }));
+}
+
 function uploadWorkbenchMedia(filePath, kind, owner, rights, originalName) {
   const path = WORKBENCH + '/media';
   return new Promise((resolve, reject) => wx.uploadFile({
@@ -269,10 +303,10 @@ async function writingPrompts() {
 
 module.exports = {
   workbenchAuthorization, presentWorkbenchAuthorization, authorizationDate,
-  downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, listWorkbenchMedia,
+  downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, getManagedContentVersion, getDocumentPreview, listWorkbenchMedia,
   saveContent, deleteCreatedContent, deleteContentDraft, previewContent, publishContent, revokeContent, mySharesContext, listMyShares, listMyVisitors, listMyVisits, listMyVisitorEntries, convertMyVisitorToLead, listMyContentStats, listMyShareVisits,
-  importCapabilities, listImports, submitImport, reuseContent, getImport, retryImport,
-  downloadWorkbenchMedia, uploadWorkbenchMedia, mutationKey,
+  importCapabilities, listImports, submitImport, reuseContent, getImport, retryImport, deleteImport,
+  downloadWorkbenchMedia, workbenchVideoPlayback, downloadWorkbenchCover, downloadDocumentPreviewPage, uploadWorkbenchMedia, mutationKey,
   getProjectNoteHistory, getSharedProjectNoteHistory, getProjectNoteFeedback, getProjectNote, listProjectNoteProjects, createProjectNoteProject, updateProjectNoteProject, getProjectNoteProject,
   createProjectInvitation, listProjectInvitations, revokeProjectInvitation, revokeAllProjectInvitations, getProjectInvitation, applyProjectInvitation, listProjectJoinRequests, approveProjectJoinRequest,
   listProjectNoteMembers, listProjectNoteVersionShares, revokeProjectNoteMember,
