@@ -24,6 +24,7 @@ function isCurrent(page,proof){
   ref.id===proof.id&&ref.version===proof.version&&sessionToken()===proof.token&&
   page.loadSequence===proof.loadSequence&&(page._noteInteractionGeneration||0)===proof.generation;
 }
+function usesLoadedIdentity(page,proof){return !page._noteInteractionLoadedKey||page._noteInteractionLoadedKey===proof.identity;}
 function count(value){if(value===null||value===undefined||value==='')return null;const number=Number(value);return Number.isInteger(number)&&number>=0?number:null;}
 function commentID(item){return String(item&&item.comment_id||'');}
 function mergeComments(current,incoming){
@@ -103,7 +104,7 @@ const methods={
   if(this.data.commentSubmitting||this.data.interactionBusy)return;
   const text=Array.from(String(this.data.commentText||'').trim()).slice(0,500).join('');
   if(!text){notifyFailure('请输入评论内容');return;}
-  const proof=capture(this);if(!proof)return;
+  const proof=capture(this);if(!proof||!usesLoadedIdentity(this,proof))return;
   const requestID=(this._noteInteractionCommentID||0)+1;this._noteInteractionCommentID=requestID;
   this._noteInteractionLoadedKey=proof.identity;
   this._noteInteractionLoadID=(this._noteInteractionLoadID||0)+1;
@@ -125,7 +126,7 @@ const methods={
  async _setNoteReaction(resource,stateKey,countKey){
   if(!requireSession())return;
   const proof=capture(this);
-  if(!proof||!this.data.interactionAvailable||!isCurrent(this,proof))return;
+  if(!proof||!this.data.interactionAvailable||!isCurrent(this,proof)||!usesLoadedIdentity(this,proof))return;
   const pendingKey=resource+'Pending',requests=this._noteReactionRequests||(this._noteReactionRequests={});
   if(requests[resource])return;
 
@@ -178,7 +179,7 @@ const methods={
   if(!requireSession())return;
   const id=String(event&&event.currentTarget&&event.currentTarget.dataset&&event.currentTarget.dataset.commentId||event&&event.comment_id||'');
   if(!id||this.data.interactionBusy||this.data.commentSubmitting)return;
-  const proof=capture(this);if(!proof)return;
+  const proof=capture(this);if(!proof||!usesLoadedIdentity(this,proof))return;
   const requestID=(this._noteInteractionActionID||0)+1;this._noteInteractionActionID=requestID;
   this._noteInteractionLoadedKey=proof.identity;
   this._noteInteractionLoadID=(this._noteInteractionLoadID||0)+1;

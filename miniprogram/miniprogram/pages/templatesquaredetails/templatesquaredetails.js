@@ -1139,7 +1139,7 @@ Page({
             return;
         }
         const templateId = Number(this.data.templateId);
-        if (!templateId || this.data.favoriteLoading)
+        if (!templateId || this.data.favoriteLoading || token !== this.data.token)
             return;
         const requestID = ++this.favoriteRequestID;
         const current = () => this.favoriteRequestID === requestID

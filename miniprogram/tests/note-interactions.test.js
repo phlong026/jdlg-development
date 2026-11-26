@@ -135,6 +135,14 @@ test('an account change cancels an old reaction without its finally unlocking th
  t.ok(3,{active:true,count:4});await current;assert.equal(t.page.data.favoritePending,false);assert.equal(t.page.data.favorited,true);assert.equal(t.page.data.favoriteCount,4);
 });
 
+test('cannot toggle based on the previous account status before loading the new account',async()=>{
+ const t=runtime();const initial=t.page.loadNoteInteractions();
+ t.ok(0,{like_count:4,favorite_count:2,comment_count:0,liked:true,favorited:false,comments:[]});await initial;
+ t.storage.token='account-b';const writing=t.page.toggleNoteLike();
+ assert.equal(t.requests.length,1);
+ await writing;
+});
+
 test('a late GET cannot overwrite a newer successful reaction',async()=>{
  const t=runtime();const initial=t.page.loadNoteInteractions();
  t.ok(0,{like_count:4,favorite_count:0,comment_count:0,liked:false,favorited:false,comments:[]});await initial;
