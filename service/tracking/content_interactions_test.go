@@ -371,3 +371,33 @@ func TestContentInteractionsAreIsolatedByPublishedVersion(t *testing.T) {
 		t.Fatalf("v2 interactions mixed: %#v", v2)
 	}
 }
+
+type interactionReadCounter struct {
+	Repository
+	reads map[string]int
+}
+
+func (r interactionReadCounter) Get(kind, id string) (Record, error) {
+	r.reads[kind]++
+	return r.Repository.Get(kind, id)
+}
+
+func TestContentInteractionChecksEachContentRecordOnce(t *testing.T) {
+	s, _, content := publishedInteractionFixture(t)
+	ctx := context.Background()
+	err := s.transaction(ctx, func(r Repository) error {
+		counted := interactionReadCounter{Repository: r, reads: make(map[string]int)}
+		if _, _, err := s.interactionContent(counted, content.ID, content.Version); err != nil {
+			return err
+		}
+		for _, kind := range []string{"content_revoked", "content", "version"} {
+			if got := counted.reads[kind]; got != 1 {
+				t.Errorf("%s read %d times, want 1", kind, got)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

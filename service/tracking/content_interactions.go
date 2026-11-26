@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,25 +58,16 @@ func contentInteractionTarget(id string, version int) (string, error) {
 	return hash(contentKey(id, version)), nil
 }
 
-func (s *Service) interactionContent(ctx context.Context, r Repository, id string, version int) (Content, string, error) {
+func (s *Service) interactionContent(r Repository, id string, version int) (Content, string, error) {
 	var empty Content
 	target, err := contentInteractionTarget(id, version)
 	if err != nil {
 		return empty, "", err
 	}
-	if _, err = r.Get("content_revoked", id); err == nil {
-		return empty, "", fail(404, "内容不可访问")
-	} else if !errors.Is(err, ErrNotFound) {
+	if err = s.Config.validateRoute(publishedReaderRoute); err != nil {
 		return empty, "", err
 	}
-	if err = s.available(ctx, r, publishedReaderRoute, id, version); err != nil {
-		return empty, "", err
-	}
-	master, err := decode[Content](r, "content", id)
-	if err != nil {
-		return empty, "", err
-	}
-	snapshot, err := decode[Content](r, "version", contentKey(id, version))
+	master, snapshot, err := s.availablePublishedContent(r, id, version)
 	if err != nil {
 		return empty, "", err
 	}
@@ -120,9 +112,12 @@ func (s *Service) setContentReaction(ctx context.Context, id string, version int
 	if actor <= 0 {
 		return 0, fail(401, "未登录")
 	}
+	started := time.Now()
+	var workStarted time.Time
 	count := 0
 	err := s.transaction(ctx, func(r Repository) error {
-		content, target, err := s.interactionContent(ctx, r, id, version)
+		workStarted = time.Now()
+		content, target, err := s.interactionContent(r, id, version)
 		if err != nil {
 			return err
 		}
@@ -170,6 +165,14 @@ func (s *Service) setContentReaction(ctx context.Context, id string, version int
 		count, _, err = validateReactionRows(rows, kind, content.Owner, target, actor)
 		return err
 	})
+	if elapsed := time.Since(started); elapsed >= 300*time.Millisecond {
+		wait := elapsed
+		if !workStarted.IsZero() {
+			wait = workStarted.Sub(started)
+		}
+		log.Printf("[content-interactions] slow write kind=%s duration_ms=%d transaction_wait_ms=%d failed=%t",
+			kind, elapsed.Milliseconds(), wait.Milliseconds(), err != nil)
+	}
 	return count, err
 }
 
@@ -191,7 +194,7 @@ func (s *Service) AddContentComment(ctx context.Context, id string, version int,
 		return out, fail(400, "评论需为1至500个字")
 	}
 	err := s.transaction(ctx, func(r Repository) error {
-		content, target, err := s.interactionContent(ctx, r, id, version)
+		content, target, err := s.interactionContent(r, id, version)
 		if err != nil {
 			return err
 		}
@@ -211,7 +214,7 @@ func (s *Service) DeleteContentComment(ctx context.Context, id string, version i
 		return fail(404, "评论不存在")
 	}
 	return s.transaction(ctx, func(r Repository) error {
-		content, target, err := s.interactionContent(ctx, r, id, version)
+		content, target, err := s.interactionContent(r, id, version)
 		if err != nil {
 			return err
 		}
@@ -265,7 +268,7 @@ func (s *Service) ContentInteractions(ctx context.Context, id string, version in
 		limit = 50
 	}
 	err := s.readQueryTransaction(ctx, func(r Repository) error {
-		content, target, err := s.interactionContent(ctx, r, id, version)
+		content, target, err := s.interactionContent(r, id, version)
 		if err != nil {
 			return err
 		}
