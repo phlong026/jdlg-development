@@ -176,6 +176,11 @@ func registerTrackingMyHandlers(my *gin.RouterGroup, svc *tracking.Service) {
 		out, err := svc.MyShares(c.Request.Context(), current, current.Actor, filter)
 		trackingResponse(c, out, err)
 	})
+	my.DELETE("/:id", func(c *gin.Context) {
+		current := scope(c)
+		err := svc.DeleteMyShare(c.Request.Context(), current, current.Actor, c.Param("id"))
+		trackingResponse(c, gin.H{"removed": true}, err)
+	})
 	my.GET("/:id/visits", func(c *gin.Context) {
 		filter, err := trackingFilter(c)
 		if err != nil {

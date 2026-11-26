@@ -221,9 +221,10 @@ type Share struct {
 	// Origin is set by the server: "console" for codes/URL Links minted in the
 	// management console, "miniprogram" for shares made inside the mini program.
 	// Older rows have none; there a missing session marks a console share.
-	Origin  string    `json:"origin,omitempty"`
-	Expires time.Time `json:"expires_at"`
-	Revoked bool      `json:"revoked"`
+	Origin             string    `json:"origin,omitempty"`
+	Expires            time.Time `json:"expires_at"`
+	Revoked            bool      `json:"revoked"`
+	HiddenFromMyShares bool      `json:"hidden_from_my_shares,omitempty"`
 }
 type EntryInput struct {
 	Route             string `json:"route_key"`

@@ -494,3 +494,48 @@ func TestMySharesMarksMissingMaterialVersionExpired(t *testing.T) {
 		t.Fatalf("missing version material = %+v", items)
 	}
 }
+
+func TestMySharesReturnsAuthorizedCoverWithOrWithoutSearch(t *testing.T) {
+	s, rows, scope, now := reviewFixture()
+	scope.Actor = 11
+	scope.Owners = []string{"company"}
+	cover := &Asset{ID: "cover-1", Kind: "image", URL: "/api/v1/miniprogram/tracking/media/cover-1"}
+	content := Content{ID: "item-1", Version: 1, Title: "庭院方案", Type: "article", Status: "published", Owner: "company", Cover: cover}
+	share := Share{ID: "share-1", Route: publishedReaderRoute, Content: content.ID, Version: 1, Owner: "company", Sharer: "u:11", Origin: "miniprogram", Expires: now.Add(time.Hour)}
+	shareRecord := record("share", "token-share-1", "company", now.Add(-time.Minute), share)
+	shareRecord.Share, shareRecord.Visitor = share.ID, share.Sharer
+	for _, row := range []Record{
+		shareRecord,
+		record("content", content.ID, "company", now, content),
+		record("version", contentKey(content.ID, 1), "company", now, content),
+		record("media", cover.ID, "company", now, cover),
+	} {
+		if err := rows.Put(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func(search string) MyShare {
+		t.Helper()
+		out, err := s.MyShares(context.Background(), scope, 11, Filter{Search: search})
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := myShareItems(t, out)
+		if len(items) != 1 {
+			t.Fatalf("search %q: %+v", search, items)
+		}
+		return items[0]
+	}
+	for _, search := range []string{"", "庭院"} {
+		got := list(search).Cover
+		if got == nil || got.URL != cover.URL {
+			t.Fatalf("search %q cover = %+v", search, got)
+		}
+	}
+	if err := rows.Put(record("media", cover.ID, "other", now, cover)); err != nil {
+		t.Fatal(err)
+	}
+	if got := list("").Cover; got != nil {
+		t.Fatalf("cross-owner cover returned: %+v", got)
+	}
+}

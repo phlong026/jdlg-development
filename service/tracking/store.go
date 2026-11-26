@@ -244,6 +244,10 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 	} else {
 		addIn(recordShareColumn(kind), q.Shares)
 	}
+	if kind == "share" && q.ExcludeHiddenShares {
+		hidden := "JSON_EXTRACT(r.payload,'$.hidden_from_my_shares')"
+		where = append(where, "COALESCE(JSON_TYPE("+hidden+")='BOOLEAN' AND JSON_UNQUOTE("+hidden+")='true',FALSE)=FALSE")
+	}
 	if q.Content != "" {
 		column := "r.content_id"
 		if kind == "content" || kind == "legacy_catalog" {

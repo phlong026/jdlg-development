@@ -50,6 +50,8 @@ type RecordQuery struct {
 	// ExactVisitors disables identity-link expansion. It is used when a server
 	// selected principal (for example Share.Sharer) must match exactly.
 	ExactVisitors bool
+	// ExcludeHiddenShares affects only the sharer's management list.
+	ExcludeHiddenShares bool
 	// WithoutExactSummary keeps only rows whose session lacks a complete
 	// projection without a legacy deferred marker. Current projections include
 	// future accepted events and create all their buckets; BuiltAt gates their use.
@@ -409,10 +411,13 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 			original = link["visitor_key"]
 		}
 	case "share":
-		if q.VisitorKeys != nil || q.Shares != nil || q.Sessions != nil {
+		if q.VisitorKeys != nil || q.Shares != nil || q.Sessions != nil || q.ExcludeHiddenShares {
 			var sh Share
 			if json.Unmarshal(row.Payload, &sh) != nil {
 				return false, ErrUnavailable
+			}
+			if q.ExcludeHiddenShares && sh.HiddenFromMyShares {
+				return false, nil
 			}
 			original, share, session = sh.Sharer, sh.ID, sh.Session
 		}

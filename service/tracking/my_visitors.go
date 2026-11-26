@@ -170,7 +170,7 @@ func (s *Service) myActorShares(r Repository, scope Scope, actor int64, f Filter
 		if remaining := myVisitorShareCap + 1 - len(out); remaining < limit {
 			limit = remaining
 		}
-		rows, err := s.actorShares(r, scope, actor, f, "", beforeAt, beforeID, limit)
+		rows, err := s.actorShares(r, scope, actor, f, "", beforeAt, beforeID, limit, false)
 		if err != nil {
 			return nil, nil, err
 		}
