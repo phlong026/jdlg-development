@@ -72,11 +72,54 @@ test('comment submission trims to 500 characters and appends the authoritative s
  assert.equal(t.page.data.comments.at(-1).comment_id,'mine-one');assert.equal(t.page.data.commentCount,1);assert.equal(t.page.data.commentText,'');assert.equal(t.page.data.commentComposerOpen,false);
 });
 
-test('like and favorite update only from successful authoritative responses',async()=>{
+test('like and favorite update separately before the server replies and one failure only rolls back its own state',async()=>{
  const t=runtime();Object.assign(t.page.data,{interactionAvailable:true,liked:false,favorited:false,likeCount:4,favoriteCount:5});
- let writing=t.page.toggleNoteLike();assert.equal(t.requests[0].body.active,true);assert.equal(t.page.data.liked,false,'no optimistic mutation');t.fail(0);await writing;assert.equal(t.page.data.liked,false);assert.equal(t.page.data.likeCount,4);
- writing=t.page.toggleNoteLike();t.ok(1,{active:true,count:5});await writing;assert.equal(t.page.data.liked,true);assert.equal(t.page.data.likeCount,5);
- writing=t.page.toggleNoteFavorite();assert.equal(t.requests[2].body.active,true);t.ok(2,{active:true,count:6});await writing;assert.equal(t.page.data.favorited,true);assert.equal(t.page.data.favoriteCount,6);
+ const like=t.page.toggleNoteLike(),favorite=t.page.toggleNoteFavorite();
+ assert.equal(t.page.data.liked,true);assert.equal(t.page.data.likeCount,5);assert.equal(t.page.data.likePending,true);
+ assert.equal(t.page.data.favorited,true);assert.equal(t.page.data.favoriteCount,6);assert.equal(t.page.data.favoritePending,true);
+ await t.page.toggleNoteLike();await t.page.toggleNoteFavorite();
+ assert.deepEqual(t.requests.map(r=>[r.suffix.split('/').at(-1),r.body.active]),[['like',true],['favorite',true]]);
+ t.ok(1,{active:true,count:8});await favorite;
+ assert.equal(t.page.data.favoritePending,false);assert.equal(t.page.data.likePending,true);
+ t.fail(0);await like;
+ assert.equal(t.page.data.liked,false);assert.equal(t.page.data.likeCount,4);
+ assert.equal(t.page.data.favorited,true);assert.equal(t.page.data.favoriteCount,8);assert.equal(t.page.data.likePending,false);
+});
+
+test('checks the saved reaction when a network failure makes the write outcome unknown',async()=>{
+ const t=runtime();Object.assign(t.page.data,{interactionAvailable:true,liked:true,likeCount:4,favoriteCount:1});
+ const writing=t.page.toggleNoteLike();
+ assert.equal(t.page.data.liked,false);assert.equal(t.page.data.likeCount,3);
+ t.requests[0].pending.reject(Object.assign(new Error('timeout'),{networkError:true}));
+ await new Promise(setImmediate);
+ assert.equal(t.requests.length,2);assert.equal(t.requests[1].method,'GET');
+ assert.equal(t.page.data.likePending,true);
+ t.ok(1,{liked:false,like_count:6,favorited:true,favorite_count:99});await writing;
+ assert.equal(t.page.data.liked,false);assert.equal(t.page.data.likeCount,6);assert.equal(t.page.data.favoriteCount,1);
+ assert.equal(t.page.data.likePending,false);assert.equal(t.toasts.length,0);
+});
+
+test('leaves the previous state in place when the saved reaction cannot be checked',async()=>{
+ const t=runtime();Object.assign(t.page.data,{interactionAvailable:true,favoriteCount:3});
+ const writing=t.page.toggleNoteFavorite();
+ t.requests[0].pending.reject(Object.assign(new Error('timeout'),{networkError:true}));
+ await new Promise(setImmediate);
+ t.fail(1);await writing;
+ assert.equal(t.page.data.favorited,false);assert.equal(t.page.data.favoriteCount,3);
+ assert.equal(t.page.data.favoritePending,false);assert.match(t.toasts[0].title,/暂未确认/);
+});
+
+test('ignores a timed out reaction confirmation after switching accounts',async()=>{
+ const t=runtime();Object.assign(t.page.data,{interactionAvailable:true,likeCount:4});
+ const old=t.page.toggleNoteLike();
+ t.requests[0].pending.reject(Object.assign(new Error('timeout'),{networkError:true}));
+ await new Promise(setImmediate);
+ t.storage.token='account-b';const loading=t.page.loadNoteInteractions();
+ t.ok(2,{liked:false,like_count:9,favorited:false,favorite_count:2,comments:[]});await loading;
+ const current=t.page.toggleNoteLike();
+ t.ok(1,{liked:true,like_count:100});await old;
+ assert.equal(t.page.data.likePending,true);assert.equal(t.page.data.likeCount,10);
+ t.ok(3,{active:true,count:11});await current;assert.equal(t.page.data.likePending,false);
 });
 
 test('an older request finally block cannot unlock a newer request',async()=>{
@@ -85,27 +128,37 @@ test('an older request finally block cannot unlock a newer request',async()=>{
 
 test('an account change cancels an old reaction without its finally unlocking the new account action',async()=>{
  const t=runtime();let loading=t.page.loadNoteInteractions();t.ok(0,{like_count:4,favorite_count:2,comment_count:0,liked:false,favorited:false,comments:[]});await loading;
- const old=t.page.toggleNoteLike();assert.equal(t.page.data.interactionBusy,true);
- t.storage.token='account-b';loading=t.page.loadNoteInteractions();assert.equal(t.page.data.interactionBusy,false);t.ok(2,{like_count:1,favorite_count:3,comment_count:0,liked:false,favorited:false,comments:[]});await loading;
- const current=t.page.toggleNoteFavorite();assert.equal(t.page.data.interactionBusy,true);
- t.ok(1,{active:true,count:5});await old;assert.equal(t.page.data.interactionBusy,true);assert.equal(t.page.data.liked,false);assert.equal(t.page.data.likeCount,1);
- t.ok(3,{active:true,count:4});await current;assert.equal(t.page.data.interactionBusy,false);assert.equal(t.page.data.favorited,true);assert.equal(t.page.data.favoriteCount,4);
+ const old=t.page.toggleNoteLike();assert.equal(t.page.data.likePending,true);
+ t.storage.token='account-b';loading=t.page.loadNoteInteractions();assert.equal(t.page.data.likePending,false);t.ok(2,{like_count:1,favorite_count:3,comment_count:0,liked:false,favorited:false,comments:[]});await loading;
+ const current=t.page.toggleNoteFavorite();assert.equal(t.page.data.favoritePending,true);
+ t.ok(1,{active:true,count:5});await old;assert.equal(t.page.data.favoritePending,true);assert.equal(t.page.data.liked,false);assert.equal(t.page.data.likeCount,1);
+ t.ok(3,{active:true,count:4});await current;assert.equal(t.page.data.favoritePending,false);assert.equal(t.page.data.favorited,true);assert.equal(t.page.data.favoriteCount,4);
 });
 
 test('a late GET cannot overwrite a newer successful reaction',async()=>{
- const t=runtime();Object.assign(t.page.data,{interactionAvailable:true,likeCount:4,liked:false});
- const reading=t.page.loadNoteInteractions();const writing=t.page.toggleNoteLike();assert.equal(t.requests.length,2);assert.equal(t.page.data.interactionLoading,false);
- t.ok(1,{active:true,count:5});await writing;assert.equal(t.page.data.liked,true);assert.equal(t.page.data.likeCount,5);
- t.ok(0,{like_count:4,favorite_count:0,comment_count:0,liked:false,favorited:false,comments:[]});await reading;
+ const t=runtime();const initial=t.page.loadNoteInteractions();
+ t.ok(0,{like_count:4,favorite_count:0,comment_count:0,liked:false,favorited:false,comments:[]});await initial;
+ const reading=t.page.loadNoteInteractions(),writing=t.page.toggleNoteLike();
+ assert.equal(t.requests.length,3);assert.equal(t.page.data.interactionLoading,false);
+ t.ok(2,{active:true,count:5});await writing;assert.equal(t.page.data.liked,true);assert.equal(t.page.data.likeCount,5);
+ t.ok(1,{like_count:4,favorite_count:0,comment_count:0,liked:false,favorited:false,comments:[]});await reading;
  assert.equal(t.page.data.liked,true);assert.equal(t.page.data.likeCount,5);
 });
 
-test('reads and all mutations are mutually exclusive while a write is pending',async()=>{
- const t=runtime();Object.assign(t.page.data,{interactionAvailable:true,commentCount:0,commentText:'新评论'});
- const comment=t.page.submitNoteComment();t.page.loadNoteInteractions();t.page.toggleNoteLike();assert.equal(t.requests.length,1,'comment blocks reads and reactions');
- t.ok(0,{...first,comment_id:'mine-two',mine:true});await comment;
- const reaction=t.page.toggleNoteLike();t.page.loadNoteInteractions();t.page.submitNoteComment();assert.equal(t.requests.length,2,'reaction blocks reads and comments');
+test('comment and reaction writes can overlap without permitting overlapping comment mutations',async()=>{
+ const t=runtime();
+ Object.assign(t.page.data,{interactionAvailable:true,commentCount:1,commentText:'新评论',comments:[{...first,mine:true}]});
+ const writing=t.page.submitNoteComment();
+ const reaction=t.page.toggleNoteLike();
+ await t.page.loadNoteInteractions();await t.page.deleteNoteComment({currentTarget:{dataset:{commentId:first.comment_id}}});
+ assert.equal(t.requests.length,2);
  t.ok(1,{active:true,count:1});await reaction;
- t.page.data.commentText='另一条';const deleting=t.page.deleteNoteComment({currentTarget:{dataset:{commentId:'mine-two'}}});t.page.loadNoteInteractions();t.page.submitNoteComment();assert.equal(t.requests.length,3,'delete blocks reads and comments');
- t.ok(2,{deleted:true});await deleting;assert.equal(t.page.data.comments.length,0);assert.equal(t.page.data.commentCount,0);
+ t.ok(0,{...first,comment_id:'mine-two',mine:true});await writing;
+ assert.equal(t.page.data.commentCount,2);assert.equal(t.page.data.liked,true);
+ const deleting=t.page.deleteNoteComment({currentTarget:{dataset:{commentId:'mine-two'}}});
+ const favoriting=t.page.toggleNoteFavorite();
+ t.page.data.commentText='另一条';await t.page.submitNoteComment();
+ assert.equal(t.requests.length,4);
+ t.ok(2,{deleted:true});await deleting;t.ok(3,{active:true,count:1});await favoriting;
+ assert.equal(t.page.data.comments.length,1);assert.equal(t.page.data.commentCount,1);assert.equal(t.page.data.favorited,true);
 });

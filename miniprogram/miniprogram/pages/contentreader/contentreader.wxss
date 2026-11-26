@@ -745,8 +745,9 @@ button:not([size='mini']) { width: auto; min-width: 0; box-sizing: border-box; }
 }
 .note-comment-entry { display: flex; min-width: 0; min-height: 38px; margin: 0; padding: 8px 14px; flex: 1; align-items: center; gap: 8px; border-radius: 24px; background: #f3f0ec; color: #9d8f81; font-size: 14px; text-align: left; }
 .note-dock-action { display: flex; min-width: 36px; min-height: 44px; margin: 0; padding: 0; flex: none; flex-direction: column; align-items: center; justify-content: center; border: 0; background: transparent; color: #332a24; font-size: 10px; }
-.note-dock-action.is-active { color: #a87943; }
-.note-dock-action[disabled] { background: transparent; color: #a99d90; }
+.note-dock-action[disabled] { background: transparent; color: #332a24; }
+.note-dock-action.is-active, .note-dock-action.is-active[disabled] { color: #a87943; }
+.note-dock-action.is-unavailable[disabled] { color: #a99d90; }
 
 .note-modal-mask { position: fixed; z-index: 40; inset: 0; display: flex; align-items: flex-end; background: rgba(35,27,20,.26); }
 .note-composer,

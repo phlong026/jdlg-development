@@ -4,7 +4,7 @@ import { getCachedDeviceFingerprint } from '../../utils/deviceFingerprint';
 import { resolveAssetPath, normalizeCosUrl } from '../../utils/asset';
 import { getPageCache, prefetchImages, setPageCache } from '../../utils/perf';
 import { contentShareFallbackImage, prepareShareCardImage, prepareTimelineShareImage } from '../../utils/shareImage';
-import { toggleFavorite } from '../../utils/favoriteApi';
+import { fetchFavoriteStatus, toggleFavorite } from '../../utils/favoriteApi';
 
 // API基础地址
 const API_BASE_URL = 'https://api.jiadilingguang.com'; // 根据实际情况修改
@@ -92,6 +92,7 @@ Page({
     likeCount: 0,
     shareCount: 0,
     isLiked: false,
+    favoriteLoading: false,
     usageCount: 0, // 使用人数
     // 是否有原始 AI 任务（管理员创建的展示模板一般没有）
     hasOriginalTask: true,
@@ -147,6 +148,7 @@ Page({
   },
 
   enterpriseWechatAutoCheckTimer: null as any,
+  favoriteRequestID: 0,
   detailLoadedToken: '',
   detailNeedsRefreshOnShow: false,
   requestedShareImageRef: '',
@@ -193,7 +195,8 @@ Page({
     const token = wx.getStorageSync('token') || '';
     const tokenChanged = token !== this.detailLoadedToken;
     if (token !== this.data.token) {
-      this.setData({ token });
+      this.favoriteRequestID += 1;
+      this.setData({ token, isLiked: false, favoriteLoading: false });
     }
     if (this.data.showEnterpriseWechatModal && Number(this.data.pendingDownloadImageIndex) >= 0) {
       this.startEnterpriseWechatAutoCheck();
@@ -212,6 +215,7 @@ Page({
   },
 
   onUnload() {
+    this.favoriteRequestID += 1;
     this.stopEnterpriseWechatAutoCheck();
   },
 
@@ -1060,6 +1064,7 @@ Page({
     this.setData({ contentReady: false, timelineShareReady: false });
 
     const token = this.data.token;
+    const favoriteRequestID = this.favoriteRequestID;
     try {
       const cacheKey = buildPublicTemplateDetailCacheKey(this.data.templateId);
       const res = getPageCache<any>(cacheKey) || await this.requestPublicTemplateDetail();
@@ -1135,8 +1140,11 @@ Page({
       const hasOriginalTask = typeof res.has_original_task === 'boolean' ? res.has_original_task : false;
       const isAdminTemplate = res.creator === 'admin';
 
+      const likeCount = this.favoriteRequestID === favoriteRequestID && !this.data.favoriteLoading
+        ? Number(res.like_count || 0)
+        : this.data.likeCount;
       this.setData({
-        template: res,
+        template: { ...res, like_count: likeCount },
         contentReady: Number(res.id) === this.data.templateId && this.data.templateId > 0,
         publicShareImages: Array.from(new Set([...imageList.map(normalizeCosUrl), publicThumbnail].filter(Boolean))),
         unlocked: !!res.unlocked,
@@ -1147,7 +1155,7 @@ Page({
         mainImage: mainImage || '',
         imageList,
         currentImageIndex,
-        likeCount: Number(res.like_count || 0),
+        likeCount,
         commentCount: Number(res.comment_count || 0),
         shareCount: Number(res.share_count || 0),
         userInfo,
@@ -1204,42 +1212,50 @@ Page({
    */
   async onLike() {
     const token = wx.getStorageSync('token');
-
     if (!token) {
-      wx.showToast({
-        title: '请先登录',
-        icon: 'none'
-      });
+      wx.showToast({ title: '请先登录', icon: 'none' });
       return;
     }
 
-    if (!this.data.templateId) {
-      return;
-    }
+    const templateId = Number(this.data.templateId);
+    if (!templateId || this.data.favoriteLoading) return;
 
+    const requestID = ++this.favoriteRequestID;
+    const current = () => this.favoriteRequestID === requestID
+      && token === wx.getStorageSync('token') && templateId === Number(this.data.templateId);
+    const wasLiked = this.data.isLiked;
+    const previousCount = this.data.likeCount;
+    const updateFavorite = (liked: boolean) => {
+      const delta = liked === wasLiked ? 0 : (liked ? 1 : -1);
+      const likeCount = Math.max(0, previousCount + delta);
+      this.setData({ isLiked: liked, likeCount, 'template.like_count': likeCount });
+    };
+
+    this.setData({ favoriteLoading: true });
+    updateFavorite(!wasLiked);
     try {
-      // 走统一收藏接口：服务端同步模板收藏数，并在带采集令牌时确认收藏回执（意向证据）
-      const wasLiked = !!this.data.isLiked;
-      const res = await toggleFavorite('template', Number(this.data.templateId), wasLiked);
-      const nextLiked = !!res.favorited;
-      const delta = nextLiked === wasLiked ? 0 : (nextLiked ? 1 : -1);
-      const nextLikeCount = Math.max(0, this.data.likeCount + delta);
-      this.setData({
-        'template.like_count': nextLikeCount,
-        likeCount: nextLikeCount,
-        isLiked: nextLiked,
-      });
-      wx.showToast({
-        title: nextLiked ? '已收藏' : '已取消收藏',
-        icon: 'none'
-      });
+      const result = await toggleFavorite('template', templateId, wasLiked);
+      if (!current()) return;
+      if (typeof result.favorited !== 'boolean') throw new Error('收藏响应无效');
+      updateFavorite(result.favorited);
+      wx.showToast({ title: result.favorited ? '已收藏' : '已取消收藏', icon: 'none' });
     } catch (error: any) {
-      console.error('收藏失败:', error);
-
-      wx.showToast({
-        title: error.message || '收藏失败',
-        icon: 'none'
-      });
+      if (!current()) return;
+      updateFavorite(wasLiked);
+      // The first write may have succeeded even if its response or legacy sync failed.
+      try {
+        const status = await fetchFavoriteStatus('template', templateId);
+        if (!current()) return;
+        if (typeof status.favorited === 'boolean') {
+          updateFavorite(status.favorited);
+          if (status.favorited !== wasLiked) return;
+        }
+      } catch (statusError) {
+        if (current()) console.warn('确认模板收藏状态失败:', statusError);
+      }
+      if (current()) wx.showToast({ title: error?.message || '收藏失败', icon: 'none' });
+    } finally {
+      if (this.favoriteRequestID === requestID) this.setData({ favoriteLoading: false });
     }
   },
 
@@ -1743,42 +1759,19 @@ Page({
 
   async loadLikedState() {
     const token = this.data.token;
-    if (!token || !this.data.templateId) {
+    const templateId = Number(this.data.templateId);
+    if (!token || !templateId) {
       this.setData({ isLiked: false });
       return;
     }
+    if (this.data.favoriteLoading) return;
+    const requestID = this.favoriteRequestID;
     try {
-      const deviceID = getCachedDeviceFingerprint() || '';
-      const apiPath = '/api/v1/miniprogram/templates/liked-ids';
-      const params = generateRequestParams(token, {}, apiPath, deviceID);
-      const headers = {
-        ...paramsToHeaders(params),
-        'Content-Type': 'application/json',
-      };
-      const data = await new Promise<any>((resolve, reject) => {
-        wx.request({
-          url: `${API_BASE_URL}${apiPath}`,
-          method: 'GET',
-          header: headers,
-          success: (res) => {
-            if (res.statusCode === 200 && res.data) {
-              const responseData = res.data as any;
-              if (responseData.code === 0) {
-                resolve(responseData.data || {});
-                return;
-              }
-              reject(new Error(responseData.msg || '获取收藏状态失败'));
-              return;
-            }
-            reject(new Error(`请求失败: ${res.statusCode}`));
-          },
-          fail: reject,
-        });
-      });
-      const ids = Array.isArray(data.ids) ? data.ids.map((item: any) => Number(item)) : [];
-      this.setData({
-        isLiked: ids.includes(Number(this.data.templateId)),
-      });
+      const result = await fetchFavoriteStatus('template', templateId);
+      if (requestID === this.favoriteRequestID && token === wx.getStorageSync('token')
+        && templateId === Number(this.data.templateId)) {
+        this.setData({ isLiked: result.favorited === true });
+      }
     } catch (error) {
       console.error('获取收藏状态失败:', error);
     }

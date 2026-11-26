@@ -4,7 +4,7 @@ const api=require('./tracking/api');
 const data={
  interactionAvailable:false,interactionLoading:false,interactionError:'',comments:[],commentCount:null,
  likeCount:null,favoriteCount:null,liked:false,favorited:false,commentText:'',commentSubmitting:false,
- interactionBusy:false,commentCursor:'',commentHasMore:false,commentComposerOpen:false
+ interactionBusy:false,likePending:false,favoritePending:false,commentCursor:'',commentHasMore:false,commentComposerOpen:false
 };
 
 function sessionToken(){return String(wx.getStorageSync('token')||'');}
@@ -48,13 +48,19 @@ const methods={
   this._noteInteractionLoadID=(this._noteInteractionLoadID||0)+1;
   this._noteInteractionActionID=(this._noteInteractionActionID||0)+1;
   this._noteInteractionCommentID=(this._noteInteractionCommentID||0)+1;
-  if(this.data&&(this.data.interactionLoading||this.data.interactionBusy||this.data.commentSubmitting))this.setData({interactionLoading:false,interactionBusy:false,commentSubmitting:false});
+  const pendingReactions=this._noteReactionRequests||{};
+  this._noteReactionRequests={};
+  if(this.data&&(this.data.interactionLoading||this.data.interactionBusy||this.data.commentSubmitting||this.data.likePending||this.data.favoritePending)){
+   this.setData({interactionLoading:false,interactionBusy:false,commentSubmitting:false,likePending:false,favoritePending:false,
+    ...(pendingReactions.like && pendingReactions.like.previous),
+    ...(pendingReactions.favorite && pendingReactions.favorite.previous)});
+  }
  },
  async loadNoteInteractions(more=false){
   more=more===true;
   const proof=capture(this);if(!proof||!this.data||this.data.contentReady!==true)return;
   const changedIdentity=!more&&this._noteInteractionLoadedKey!==proof.identity;
-  if((this.data.interactionBusy||this.data.commentSubmitting)&&!changedIdentity)return;
+  if((this.data.interactionBusy||this.data.commentSubmitting||this.data.likePending||this.data.favoritePending)&&!changedIdentity)return;
   if(more&&(!this.data.commentHasMore||this.data.interactionLoading))return;
   const requestID=(this._noteInteractionLoadID||0)+1;this._noteInteractionLoadID=requestID;
   const cursor=more?String(this.data.commentCursor||''):'';
@@ -62,11 +68,12 @@ const methods={
   if(changedIdentity){
    this._noteInteractionActionID=(this._noteInteractionActionID||0)+1;
    this._noteInteractionCommentID=(this._noteInteractionCommentID||0)+1;
+   this._noteReactionRequests={};
   }
   this.setData(changedIdentity?{
    interactionLoading:true,interactionError:'',interactionAvailable:false,comments:[],commentCount:null,
    likeCount:null,favoriteCount:null,liked:false,favorited:false,commentCursor:'',commentHasMore:false,
-   interactionBusy:false,commentSubmitting:false,commentText:'',commentComposerOpen:false
+   interactionBusy:false,likePending:false,favoritePending:false,commentSubmitting:false,commentText:'',commentComposerOpen:false
   }:{interactionLoading:true,interactionError:''});
   try{
    const result=await api.request(suffix,'GET',{},undefined,true);
@@ -117,22 +124,54 @@ const methods={
  async toggleNoteFavorite(){return this._setNoteReaction('favorite','favorited','favoriteCount');},
  async _setNoteReaction(resource,stateKey,countKey){
   if(!requireSession())return;
-  const proof=capture(this);if(!proof||this.data.interactionBusy||this.data.commentSubmitting)return;
-  const active=this.data[stateKey]!==true,requestID=(this._noteInteractionActionID||0)+1;this._noteInteractionActionID=requestID;
+  const proof=capture(this);
+  if(!proof||!this.data.interactionAvailable||!isCurrent(this,proof))return;
+  const pendingKey=resource+'Pending',requests=this._noteReactionRequests||(this._noteReactionRequests={});
+  if(requests[resource])return;
+
+  const active=this.data[stateKey]!==true,previousCount=count(this.data[countKey]);
+  const previous={[stateKey]:!active,[countKey]:previousCount};
+  const request={previous};
+  requests[resource]=request;
+  const ownsRequest=()=>this._noteReactionRequests===requests&&requests[resource]===request;
+  const current=()=>ownsRequest()&&isCurrent(this,proof);
   this._noteInteractionLoadedKey=proof.identity;
   this._noteInteractionLoadID=(this._noteInteractionLoadID||0)+1;
-  this.setData({interactionBusy:true,interactionLoading:false,interactionError:''});
+  this.setData({[pendingKey]:true,[stateKey]:active,[countKey]:previousCount===null?null:Math.max(0,previousCount+(active?1:-1)),interactionLoading:false,interactionError:''});
   try{
    const result=await api.request(proof.path+'/'+resource,'POST',{active},undefined,true);
-   if(requestID!==this._noteInteractionActionID||!isCurrent(this,proof))return;
+   if(!current())return;
    const authoritativeCount=count(result&&result.count);
-   if(typeof(result&&result.active)!=='boolean'||authoritativeCount===null)throw new Error('互动响应无效');
-   this.setData({interactionAvailable:true,[stateKey]:result.active,[countKey]:authoritativeCount});
+   if(typeof(result&&result.active)!=='boolean'||authoritativeCount===null)throw Object.assign(new Error('互动响应无效'),{unknownOutcome:true});
+   this.setData({[stateKey]:result.active,[countKey]:authoritativeCount});
   }catch(error){
-   if(requestID!==this._noteInteractionActionID||!isCurrent(this,proof))return;
-   this.setData({interactionError:'操作失败，请重试'});notifyFailure('操作失败，请重试');
+   if(!current())return;
+   this.setData(previous);
+   let message='操作失败，请重试';
+   const uncertain=error&&(error.networkError||error.unknownOutcome||[408,502,504].includes(errorStatus(error)));
+   if(uncertain){
+    message='暂未确认，请刷新重试';
+    // A response can be lost after commit. Refresh only this reaction so the other write can finish independently.
+    try{
+     const result=await api.request(proof.path+'?limit=1','GET',{},undefined,true);
+     if(!current())return;
+     const savedCount=count(result&&result[resource+'_count']),savedState=result&&result[stateKey];
+     if(typeof savedState==='boolean'&&savedCount!==null){
+      this.setData({[stateKey]:savedState,[countKey]:savedCount});
+      if(savedState===active)return;
+      message='操作失败，请重试';
+     }
+    }catch(_){
+     // Keep the rolled-back display and surface that the server outcome is still unknown.
+     if(!current())return;
+    }
+   }
+   this.setData({interactionError:message});notifyFailure(message);
   }finally{
-   if(requestID===this._noteInteractionActionID)this.setData({interactionBusy:false});
+   if(ownsRequest()){
+    delete requests[resource];
+    this.setData({[pendingKey]:false});
+   }
   }
  },
  async deleteNoteComment(event){

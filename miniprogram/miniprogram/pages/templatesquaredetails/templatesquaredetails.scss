@@ -477,7 +477,13 @@ page {
   font-size: 25rpx;
   line-height: 1.2;
 
-  &.is-active {
+  &[disabled] {
+    background: transparent;
+    color: #5e412f;
+  }
+
+  &.is-active,
+  &.is-active[disabled] {
     color: #c16f65;
   }
 }

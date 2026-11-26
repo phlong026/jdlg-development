@@ -122,7 +122,7 @@
   </view>
 
   <view class="template-action-bar" wx:if="{{template}}">
-    <button class="toolbar-action {{isLiked ? 'is-active' : ''}}" bindtap="onLike" aria-label="{{isLiked ? '取消收藏' : '收藏模板'}}">
+    <button class="toolbar-action {{isLiked ? 'is-active' : ''}}" bindtap="onLike" disabled="{{favoriteLoading}}" aria-label="{{isLiked ? '取消收藏' : '收藏模板'}}">
       <mini-icon name="{{isLiked ? 'heart-filled' : 'heart'}}" size="24px" />
       <text>{{isLiked ? '已收藏' : '收藏'}}</text>
     </button>
