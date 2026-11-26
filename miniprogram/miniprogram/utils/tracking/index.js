@@ -406,6 +406,34 @@ function showTimelineShareMenu(page, hasCustomTimelineShare) {
   if(typeof wx.showShareMenu==='function')wx.showShareMenu({menus,fail(error){console.warn('分享菜单开启失败',page.route,error);}});
   if(timelineBlocked&&typeof wx.hideShareMenu==='function')wx.hideShareMenu({menus:['shareTimeline']});
 }
+const READER_FRIEND_SHARE_WAIT_MS=2600;
+function trackReaderFriendShare(page, original) {
+  sdk.observation(page);
+  const state=sdk.get(page),content=state?.content,shareRevision=state?.shareRevision;
+  const validAtTap=captureEntryValidity();
+  let finished=false,cover=original,trackedPath=original.path;
+  const current=()=>!finished&&validAtTap()&&sdk.diagnostics().enabled&&
+    sdk.get(page)===state&&state?.content===content&&state?.shareRevision===shareRevision;
+  const promise=new Promise(resolve=>{
+    const finish=()=>{
+      if(finished)return;
+      clearTimeout(timeout);
+      const path=current()?trackedPath:original.path;
+      const unavailable=current()&&path===original.path;
+      finished=true;
+      if(unavailable)safely(()=>wx.showToast({title:'已使用普通分享，下次分享可重试访问记录',icon:'none'}));
+      resolve({...cover,path});
+    };
+    // WeChat's share callback uses one Promise. Run the independently
+    // prepared cover and tracking path within the same deadline.
+    const timeout=setTimeout(finish,READER_FRIEND_SHARE_WAIT_MS);
+    const image=Promise.resolve(original.promise).then(value=>{cover={...original,...value};},()=>{});
+    const attribution=prepareShare(page,original,'app_message',undefined,true,current)
+      .then(value=>{trackedPath=value.path;},()=>{});
+    Promise.all([image,attribution]).then(finish);
+  });
+  return {...original,promise};
+}
 function wrapPage(definition) {
   const result={...definition};
   const hasCustomAppShare=typeof definition.onShareAppMessage==='function';
@@ -492,6 +520,7 @@ function wrapPage(definition) {
       title:DEFAULT_SHARE_TITLE,path:routes.policy(route).collect?'/'+route+(query?'?'+query:''):'/pages/index/index'
     };
     if (!original || typeof original!=='object' || this.__trackingPlainShare || !sdk || !sdk.diagnostics().enabled) return original;
+    if(route==='pages/contentreader/contentreader'&&original.path)return trackReaderFriendShare(this,original);
     // Original callback executes once. Preserve original synchronous fallback, title/image and original promise semantics.
     return {...original,promise:Promise.resolve(original.promise || {}).then(value=>new Promise(resolve=>{
       const fallback={...original,...value}; const timeout=setTimeout(()=>resolve(fallback),1800);

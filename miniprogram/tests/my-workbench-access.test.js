@@ -296,3 +296,23 @@ test('本人分享权限在响应明确拒绝后才提示无权限', async () =>
   assert.equal(toasts.at(-1), '当前账号无分享访问权限');
   assert.deepEqual(navigations, []);
 });
+
+test('首次权限核对超时可以重新核对，服务恢复后能打开客户意向', async () => {
+  let calls = 0;
+  const { page, navigations, toasts } = loadPage({
+    shareContext: async () => {
+      if (++calls === 1) throw Object.assign(new Error('unavailable'), { statusCode: 503 });
+      return { can_view: true, owners: ['designer-4'] };
+    },
+  });
+  await page.loadShareVisitAccess();
+  const tap = { currentTarget: { dataset: { action: 'customers' } } };
+
+  await page.onWorkbenchMenuTap(tap);
+  assert.equal(toasts.at(-1), '分享访问权限核对失败，正在重试');
+  assert.equal(calls, 2);
+  assert.deepEqual(navigations, []);
+
+  page.onWorkbenchMenuTap(tap);
+  assert.deepEqual(navigations, ['/pages/sharevisits/sharevisits']);
+});

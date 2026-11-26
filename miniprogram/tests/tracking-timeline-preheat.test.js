@@ -9,7 +9,7 @@ function runtime({accepted=true,declined=false,enabled=true,account='',deferFirs
   const storage={token:account,share_tracking_instance_v1:'random-installation-only'};
   if(declined)storage.share_tracking_consent_choice_v1={accepted:false,explicit:true,version:'v1',notice};
   else if(accepted)storage.share_tracking_consent_choice_v1={accepted:true,explicit:true,version:'v1',notice};
-  const entries=[],shares=[],events=[],pending=[],menus=[],timers=new Map();
+  const entries=[],shares=[],events=[],pending=[],menus=[],toasts=[],timers=new Map();
   let nextTimer=0,completeFirstEntry;
   const schedule=(callback,delay)=>{const timer=++nextTimer;timers.set(timer,{callback,at:wall+delay});return timer;};
   const cancel=timer=>timers.delete(timer);
@@ -35,7 +35,7 @@ function runtime({accepted=true,declined=false,enabled=true,account='',deferFirs
   class TestDate extends Date{constructor(...args){super(...(args.length?args:[wall]));}static now(){return wall;}}
   const wx={getPerformance:()=>({now:()=>clock}),getStorageSync:k=>storage[k],setStorageSync:(k,v)=>storage[k]=v,removeStorageSync:k=>delete storage[k],
     showShareMenu:o=>menus.push({show:[...o.menus]}),hideShareMenu:o=>menus.push({hide:[...o.menus]}),getLaunchOptionsSync:()=>({scene:1001}),
-    onNetworkStatusChange(){},showToast(){},setBackgroundColor(){},getMenuButtonBoundingClientRect:()=>({top:24,height:32}),
+    onNetworkStatusChange(){},showToast(options){toasts.push(options.title);},setBackgroundColor(){},getMenuButtonBoundingClientRect:()=>({top:24,height:32}),
     getSystemInfoSync:()=>({statusBarHeight:20,windowWidth:375}),request:o=>o.success({statusCode:200,data:{code:0,data:{list:[]}}}),env:{USER_DATA_PATH:'wxfile://usr'}};
   const sandbox={module:{exports:{}},require:n=>n==='./api'?api:require(path.join(root,'utils/tracking',n.slice(2))),wx,
     Page:d=>definition=d,App:d=>app=d,setInterval:()=>1,setTimeout:schedule,clearTimeout:cancel,Date:TestDate,Math,Promise,Uint8Array,console};
@@ -66,12 +66,15 @@ function runtime({accepted=true,declined=false,enabled=true,account='',deferFirs
       onShareTimeline(){this.gestures=(this.gestures||0)+1;return this.getTimelineSharePayload();}});
     return make(route,definition);
   }
-  function friendReader(){
+  function friendReader(coverPending=Promise.resolve()){
     const route='pages/contentreader/contentreader';
-    sandbox.Page({data:{contentReady:true},onShareAppMessage(){return{title:'作品',path:'/'+route+'?content_id=content_one&content_version=1'};},onShareTimeline(){return{};}});
+    const friendPayload=()=>({title:'作品',path:'/'+route+'?content_id=content_one&content_version=1'});
+    sandbox.Page({data:{contentReady:true},
+      onShareAppMessage(){const value=friendPayload();return {...value,promise:coverPending.then(()=>({...value,imageUrl:'friend:cover'}))};},
+      onShareTimeline(){return{};}});
     return make(route,definition);
   }
-  return{adapter,storage,entries,shares,events,pending,menus,actual,custom,friendReader,
+  return{adapter,storage,entries,shares,events,pending,menus,toasts,actual,custom,friendReader,
     resolveFirstEntry(){assert.ok(completeFirstEntry);completeFirstEntry();},
     async mount(page,options={}){page.onLoad(options);page.onShow();page.onReady();for(let i=0;i<10;i++)await settle();},
     async ready(page){for(let i=0;i<10;i++){await settle();if(adapter.getSDK().get(page)?.timelineStatus==='ready')return;}},
@@ -285,5 +288,62 @@ test('原分享的访问建联尚未完成时，不另建失去父级归因的�
   const readyShare=await page.onShareAppMessage().promise;
   assert.equal(t.shares[0].parent_share_id,'incoming-share-id');
   assert.match(readyShare.path,/[?&]st=token_1$/);
+  t.close(page);
+});
+
+test('作品好友分享点击后并行获取归因和封面，一次手势只创建一条分享',async()=>{
+  let coverReady;
+  const coverPending=new Promise(resolve=>{coverReady=resolve;});
+  const t=runtime({account:'designer-one',deferShares:true}),page=t.friendReader(coverPending);
+  await t.mount(page,{content_id:'content_one',content_version:1});
+  assert.equal(t.shares.length,0,'浏览作品不创建分享');
+  const shared=page.onShareAppMessage();
+  await settle();
+  assert.equal(t.shares.length,1,'归因发起无需等待封面');
+  assert.equal(t.shares[0].prepared,false);
+  t.resolve();
+  coverReady();
+  const withCover=await shared.promise;
+  assert.match(withCover.path,/[?&]st=token_1$/);
+  assert.equal(withCover.imageUrl,'friend:cover');
+  assert.equal(t.shares.length,1);
+  await t.flush();
+  assert.equal(t.events.filter(e=>e.event_type==='share_intent').length,1);
+  t.close(page);
+});
+
+test('作品好友归因失败提示普通卡片，允许下次手势重试；明确关闭时只保留普通分享', async()=>{
+  const t=runtime({account:'designer-one',failShares:true}),page=t.friendReader();
+  await t.mount(page,{content_id:'content_one',content_version:1});
+  const failed=await page.onShareAppMessage().promise;
+  assert.doesNotMatch(failed.path,/[?&]st=/);
+  assert.match(t.toasts.at(-1),/普通分享.*重试/);
+  await page.onShareAppMessage().promise;
+  assert.equal(t.shares.length,2);
+  t.adapter.setConsent(false);
+  const plain=await page.onShareAppMessage().promise;
+  assert.doesNotMatch(plain.path,/[?&]st=/);
+  assert.equal(t.shares.length,2);
+  t.close(page);
+});
+
+test('作品好友归因超时后保留已经生成的封面，迟到结果不记录分享意向，下次正常重试',async()=>{
+  const t=runtime({account:'designer-one',deferShares:true}),page=t.friendReader();
+  await t.mount(page,{content_id:'content_one',content_version:1});
+  const shared=page.onShareAppMessage();
+  await settle();
+  t.advance(2601);
+  await t.runTimers();
+  const ordinary=await shared.promise;
+  assert.equal(ordinary.imageUrl,'friend:cover');
+  assert.doesNotMatch(ordinary.path,/[?&]st=/);
+  t.resolve();
+  await settle();
+  await t.flush();
+  assert.equal(t.events.filter(e=>e.event_type==='share_intent').length,0);
+  const retry=page.onShareAppMessage();
+  await settle();
+  t.resolve(1);
+  assert.match((await retry.promise).path,/[?&]st=token_2$/);
   t.close(page);
 });

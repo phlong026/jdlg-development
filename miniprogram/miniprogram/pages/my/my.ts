@@ -181,6 +181,7 @@ Page({
     workbenchAccessLoading: false,
     hasShareVisitAccess: false,
     shareVisitAccessLoading: false,
+    shareVisitAccessError: false,
     workbenchSectionTitle: '内容创作工作台',
     isApprovedDesigner: false,
     showShareMaterialsPanel: false,
@@ -361,7 +362,7 @@ Page({
     const token = String(this.data.token || wx.getStorageSync('token') || '');
     const requestId = Number(this.__shareVisitAccessRequestId || 0) + 1;
     this.__shareVisitAccessRequestId = requestId;
-    this.setData({ shareVisitAccessLoading: !!token });
+    this.setData({ shareVisitAccessLoading: !!token, shareVisitAccessError: false });
     if (!token || token !== String(wx.getStorageSync('token') || '')) {
       this.setData({ hasShareVisitAccess: false, shareVisitAccessLoading: false });
       this.refreshWorkbenchMenuItems({ hasShareVisitAccess: false });
@@ -389,7 +390,7 @@ Page({
       console.warn('获取分享访问权限失败:', error);
       const revoked = error?.statusCode === 401 || error?.statusCode === 403;
       const hasShareVisitAccess = revoked ? false : this.data.hasShareVisitAccess;
-      this.setData({ hasShareVisitAccess, shareVisitAccessLoading: false });
+      this.setData({ hasShareVisitAccess, shareVisitAccessLoading: false, shareVisitAccessError: !revoked });
       this.refreshWorkbenchMenuItems({ hasShareVisitAccess });
     }
   },
@@ -494,6 +495,7 @@ Page({
         workbenchAccessLoading: false,
         hasShareVisitAccess: false,
         shareVisitAccessLoading: false,
+        shareVisitAccessError: false,
         isApprovedDesigner: false,
       });
       this.__workbenchAccessRequestId = Number(this.__workbenchAccessRequestId || 0) + 1;
@@ -1176,6 +1178,10 @@ Page({
       if (sameAccount && this.data.shareVisitAccessLoading) {
         wx.showToast({ title: '正在核对分享访问权限', icon: 'none' });
         return;
+      }
+      if (sameAccount && this.data.shareVisitAccessError && !this.data.hasShareVisitAccess) {
+        wx.showToast({ title: '分享访问权限核对失败，正在重试', icon: 'none' });
+        return this.loadShareVisitAccess();
       }
       if (!sameAccount || !this.data.hasShareVisitAccess) {
         wx.showToast({ title: '当前账号无分享访问权限', icon: 'none' });
