@@ -122,11 +122,13 @@ Page({
         const playback = { videoStarted: {}, videoNativeFullscreen: false, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false };
         this.setData(quiet ? { error: '', ...playback } : { loading: true, error: '', content: null, media: [], articleBlocks: [], presentationView: null, ...playback, contentReady: false });
         try {
-            const resolvedOptions = this.managementPreview ? this.options : await trackingApi.resolveReaderOptions(this.options);
+            const workbenchPreview = String(this.options.workbench_preview || '') === '1';
+            const preview = this.managementPreview || workbenchPreview;
+            const resolvedOptions = preview ? this.options : await trackingApi.resolveReaderOptions(this.options);
             if (sequence !== this.loadSequence)
                 return;
             this.options = { ...resolvedOptions };
-            if (entryGeneration !== this.entryGeneration || this.entryAttributionAllowed === false || !entryValid()) {
+            if (preview || entryGeneration !== this.entryGeneration || this.entryAttributionAllowed === false || !entryValid()) {
                 delete this.options.st;
                 delete this.options.ht;
             }
@@ -142,7 +144,7 @@ Page({
             const id = String(this.options.content_id || ''), version = Number(this.options.content_version);
             if (!/^[A-Za-z0-9_-]{8,128}$/.test(id) || !Number.isInteger(version) || version < 1)
                 throw new Error('内容入口不完整');
-            const configurationPromise = this.managementPreview ? Promise.resolve({ enabled: false }) : tracking.refreshConfig();
+            const configurationPromise = preview ? Promise.resolve({ enabled: false }) : tracking.refreshConfig();
             // Public published content is independently readable, even when analytics is disabled or declined.
             let readPath = '/contents/' + encodeURIComponent(id) + '/versions/' + version;
             const collectionID = this.options.collection_id, collectionVersion = Number(this.options.collection_version), position = Number(this.options.item_position);
@@ -220,9 +222,9 @@ Page({
             if (cachedShareImages?.key !== noteShareImageKey(this.options, content, presentationView.media))
                 this.noteShareImages = null;
             const primaryVideo = presentationView.kind === 'video' ? presentationView.media[0] : undefined;
-            const autoStart = !this.managementPreview && !quiet && this.pageVisible !== false && primaryVideo?.url && primaryVideo.playerKey;
+            const autoStart = !preview && !quiet && this.pageVisible !== false && primaryVideo?.url && primaryVideo.playerKey;
             const videoStarted = autoStart ? { [autoStart]: true } : {};
-            this.setData({ content, media, articleBlocks, presentationView, mediaErrors, videoStarted, loading: false, contentReady: true }, () => {
+            this.setData({ content, media, articleBlocks, presentationView, mediaErrors, videoStarted, workbenchPreview, loading: false, contentReady: true }, () => {
                 if (this.managementPreview)
                     return;
                 this.observePlayers();
@@ -230,7 +232,8 @@ Page({
                     void this.prepareNoteShareImages(content, presentationView.media, sequence, inCollection);
                 if (this.pageVisible && wx.showShareMenu)
                     wx.showShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] });
-                tracking.preheatTimelineShare(this, this.timelineShareValue());
+                if (!workbenchPreview)
+                    tracking.preheatTimelineShare(this, this.timelineShareValue());
                 this.refreshPosterAvailability(content, sequence, posterCapabilitySequence);
                 if (presentationView.kind === 'video')
                     this.refreshVideoAuthorFollow(sequence);
@@ -282,7 +285,7 @@ Page({
     declineTracking() { this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; const saved = tracking.setConsent(false); this.setData({ consented: false, consentChoicePending: false, consentNotice: saved ? this.data.consentNotice : this.data.consentNotice + '（关闭暂未保存成功，本次会话已停止记录）' }); },
     async openTrackingSettings() { await tracking.showConsentChoices(this); const choice = consentState(); this.setData({ consented: choice.accepted, consentChoicePending: this.data.consentAvailable && !choice.resolved }); },
     recordGalleryView(state) {
-        if (this.managementPreview || !this.pageVisible || !this.galleryVisible || this.data.sourceOpen || this.data.loading || this.data.noteMenuOpen)
+        if (this.managementPreview || this.data.workbenchPreview || !this.pageVisible || !this.galleryVisible || this.data.sourceOpen || this.data.loading || this.data.noteMenuOpen)
             return;
         const view = this.data.presentationView;
         if (!view || view.kind !== 'gallery')
@@ -548,7 +551,7 @@ Page({
         }
     },
     onPageScroll(event) {
-        if (this.managementPreview)
+        if (this.managementPreview || this.data?.workbenchPreview)
             return;
         const now = Date.now();
         if (now - (this.lastScroll || 0) < 2000)
@@ -635,7 +638,7 @@ Page({
                 if (this.noteShareImages !== images || sequence !== this.loadSequence || !this.data.contentReady || !imageUrl)
                     return;
                 images.timeline = imageUrl;
-                if (this.pageVisible !== false)
+                if (this.pageVisible !== false && !this.data.workbenchPreview)
                     tracking.preheatTimelineShare(this, this.timelineShareValue());
             }),
         ]);

@@ -187,7 +187,7 @@ test('shared presentation template keeps swiper, native video controls, tracking
   assert.match(reader.split(/\r?\n/)[0], /^<block wx:if=/);
   assert.match(reader, /<block wx:if="{{__profileAccessMounted}}">/);
   assert.ok(reader.includes(template.trim()), 'reader ships the canonical template definition');
-  assert.match(reader, /<template is="content-presentation" data="\{\{view: presentationView, tracking: !managementPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, videoNativeFullscreen: videoNativeFullscreen, hideAuthor: !managementPreview \|\| presentationView.kind !== 'video'\}\}"\/>/);
+  assert.match(reader, /<template is="content-presentation" data="\{\{view: presentationView, tracking: !managementPreview && !workbenchPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, videoNativeFullscreen: videoNativeFullscreen, hideAuthor: !managementPreview \|\| presentationView.kind !== 'video'\}\}"\/>/);
   for (const page of ['contentreader', 'contentedit']) {
     const source = fs.readFileSync(path.join(root, `pages/${page}/${page}.ts`), 'utf8');
     assert.match(source, /presentationAuthorAvatarError\(event(?::\s*WechatMiniprogram\.CustomEvent)?\)/);

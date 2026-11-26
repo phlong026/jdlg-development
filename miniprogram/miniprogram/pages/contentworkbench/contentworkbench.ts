@@ -37,8 +37,8 @@ function sourceContentURL(route, contentID) {
   return '/' + route + '?' + key + '=' + sourceID;
 }
 
-function readerURL(id, version, preview = false) {
-  return '/' + READER_ROUTE + '?' + (preview ? 'management_preview=1&' : '')
+function readerURL(id, version, previewMode = '') {
+  return '/' + READER_ROUTE + '?' + (previewMode ? previewMode + '=1&' : '')
     + 'content_id=' + encodeURIComponent(id) + '&content_version=' + encodeURIComponent(String(version));
 }
 // Square server thumbnails fill one column: (750rpx - 64rpx page padding - 12rpx gap) / 2.
@@ -786,8 +786,11 @@ Page({
     }
     if (data.status === 'published' && version > 0 && (!data.route || data.route === READER_ROUTE)) {
       const item = this.data.items.find(row => row.content_id === id && row.version === version);
-      const preview = item?.can_preview && this.data.context?.can_manage === true && this.current(this._epoch);
-      this.navigate(readerURL(id, version, preview));
+      let previewMode = '';
+      if (item?.can_preview === true && item.status === 'published' && this.data.context?.can_manage === true && this.current(this._epoch)) {
+        previewMode = ['article', 'gallery', 'video'].includes(item.kind) ? 'workbench_preview' : 'management_preview';
+      }
+      this.navigate(readerURL(id, version, previewMode));
       return;
     }
     this.navigate('/pages/contentedit/contentedit?id=' + encodeURIComponent(id));

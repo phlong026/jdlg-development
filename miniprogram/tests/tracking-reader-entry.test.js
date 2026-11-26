@@ -15,11 +15,11 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const untilReady = async (page, tries = 20) => { for (let i = 0; i < tries && !page.data.contentReady; i++) await settle(); };
 const direct = { content_id: 'content_one', content_version: '1', st: 'original_share' };
 
-function runtime({ accepted = false, deferScene = false, deferConfig = false, profileGate = false } = {}) {
+function runtime({ accepted = false, deferScene = false, deferConfig = false, profileGate = false, presentation = 'article' } = {}) {
   let pageDefinition, appDefinition, currentPage, mono = 1000;
   const storage = accepted ? { share_tracking_consent_v1: { version: 'v1' } } : {};
   const reads = [];
-  const entries = [], events = [], pendingScenes = [], pendingConfigs = [], modals = [], shownMenus = [];
+  const entries = [], events = [], shares = [], pendingScenes = [], pendingConfigs = [], modals = [], shownMenus = [];
   const configuration = { enabled: true, consent_version: 'v1', privacy_notice: notice };
   if(accepted) storage.share_tracking_consent_choice_v1={accepted:true,explicit:true,version:'v1',notice};
   const ok = (request, data) => request.success({ statusCode: 200, data: { code: 0, data } });
@@ -54,12 +54,20 @@ function runtime({ accepted = false, deferScene = false, deferConfig = false, pr
           share_id: request.data.share_token ? 'share:' + request.data.share_token : undefined
         });
       }
+      if (suffix === '/shares') {
+        shares.push({ ...request.data });
+        return ok(request, { share_id: 'new-share', share_token: 'outgoing_token' });
+      }
       if (suffix === '/events/batch') {
         events.push(...request.data.events);
         return ok(request, { results: request.data.events.map(event => ({ event_id: event.event_id, status: 'accepted' })) });
       }
       if (suffix.startsWith('/project-collections/')) { reads.push(suffix); return ok(request, { content_id: 'content_one', version: 1, title: '合集作品', body: '合集正文', media: [] }); }
-      if (suffix.startsWith('/contents/')) return ok(request, { title: request.data.title || '可读内容', body: '可读正文', media: [] });
+      if (suffix.startsWith('/contents/')) {
+        const kind = presentation === 'gallery' ? 'image' : 'video';
+        const media = presentation === 'article' ? [] : [{ kind, media_id: 'source_asset', url: 'https://media.example.test/work.' + (kind === 'image' ? 'jpg' : 'mp4') }];
+        return ok(request, { title: request.data.title || '可读内容', body: '可读正文', presentation, media });
+      }
       throw new Error('Unexpected request ' + suffix);
     }
   };
@@ -108,7 +116,7 @@ function runtime({ accepted = false, deferScene = false, deferConfig = false, pr
   };
   currentPage = page;
   return {
-    adapter, page, entries, events, reads, storage, modals, pendingScenes, pendingConfigs, shownMenus,
+    adapter, page, entries, events, shares, reads, storage, modals, pendingScenes, pendingConfigs, shownMenus,
     // 阅读器就绪流程会重发 /config，解析全部待定请求
     resolveConfig() { while (pendingConfigs.length) ok(pendingConfigs.shift(), configuration); },
     async mount(options = direct) { page.onLoad({ ...options }); page.onShow(); page.onReady(); await settle(); },
@@ -287,4 +295,66 @@ test('collection child reads only through revocation-aware collection endpoint',
 test('malformed collection context never falls back to ordinary public content',async()=>{
  const t=runtime({accepted:true});await t.mount({...direct,collection_id:'collection-a',collection_version:'2'});await settle();
  assert.equal(t.page.data.contentReady,false);assert.ok(t.page.data.error);assert.equal(t.entries.length,0);
+});
+
+for (const presentation of ['article', 'gallery', 'video']) test(`workbench ${presentation} preview browsing registers no visit but an explicit friend share can be attributed`, async () => {
+  const t = runtime({ accepted: true, presentation });
+  await t.adapter.refreshConfig();
+  await t.mount({ ...direct, workbench_preview: '1' });
+  await untilReady(t.page);
+  await settle();
+
+  assert.equal(t.page.data.contentReady, true);
+  assert.equal(t.page.data.presentationView.kind, presentation);
+  assert.equal(t.adapter.getSDK().get(t.page), undefined);
+  assert.equal(t.entries.length, 0);
+  assert.equal(t.shares.length, 0, 'viewing the preview does not preheat a share record');
+  assert.equal(t.views().length, 0);
+  assert.equal(await t.adapter.showConsentChoices(t.page), false);
+  assert.equal(t.modals.length, 0);
+  assert.ok(t.shownMenus.some(menu => menu.menus.includes('shareAppMessage')));
+  const timeline = t.page.onShareTimeline();
+  assert.doesNotMatch(timeline.query, /(?:^|&)workbench_preview=1(?:&|$)/);
+  assert.equal(t.shares.length, 0, 'Moments may use its normal public link without a prepared token');
+
+  const original = t.page.onShareAppMessage();
+  const result = await original.promise;
+  assert.match(result.path, /[?&]st=outgoing_token$/);
+  assert.doesNotMatch(result.path, /[?&]workbench_preview=1(?:&|$)/);
+  assert.equal(t.entries.length, 1, 'only the gesture creates an entry to bind the share');
+  assert.equal(t.entries[0].share_token, undefined, 'preview launch parameters are never inherited by a new share');
+  assert.equal(t.shares.length, 1);
+  assert.equal(t.views().length, 0);
+});
+
+test('external public share on a previously previewed page starts a real attributed view', async () => {
+  const t = runtime({ accepted: true });
+  await t.adapter.refreshConfig();
+  await t.mount({ ...direct, workbench_preview: '1' });
+  assert.equal(t.entries.length, 0);
+  await t.external({ content_id: 'content_two', content_version: '2', st: 'real_recipient_share' });
+  await untilReady(t.page);
+  await settle();
+
+  assert.equal(t.entries.at(-1).share_token, 'real_recipient_share');
+  assert.equal(t.views().at(-1).content_id, 'content_two');
+  assert.equal(t.views().at(-1).share_id, 'share:real_recipient_share');
+});
+
+test('switching into a workbench preview while the consent dialog config is loading suppresses the dialog', async () => {
+  const t = runtime({ accepted: true, deferConfig: true });
+  await t.mount(direct);
+  t.resolveConfig();
+  await untilReady(t.page);
+  const before = t.views().length;
+  assert.ok(before > 0);
+
+  const dialog = t.adapter.showConsentChoices(t.page);
+  await t.external({ content_id: 'content_two', content_version: '2', workbench_preview: '1' });
+  t.resolveConfig();
+  await settle();
+  assert.equal(t.modals.length, 0);
+  assert.equal(await dialog, false);
+  assert.equal(t.adapter.getSDK().get(t.page), undefined);
+  assert.equal(t.views().length, before);
 });

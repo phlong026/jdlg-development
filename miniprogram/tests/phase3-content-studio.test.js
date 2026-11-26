@@ -437,21 +437,23 @@ test('published rows open their immutable reader while drafts continue in the ed
   ]);
 });
 
-test('published works have a management preview independent of their share reader', async () => {
+test('published articles, galleries and videos preview like the public reader while drafts and links keep their routes', async () => {
   const { page, navigations, actionSheet } = runtime({
     listContents: async () => ({ items: [
       { content_id: 'video-a', presentation: 'video', status: 'published', version: 3 },
       { content_id: 'video-b', presentation: 'video', status: 'draft' },
       { content_id: 'video-c', presentation: 'video', status: 'published', version: 2, read_only: true },
       { content_id: 'gallery-a', presentation: 'gallery', status: 'published', version: 4 },
+      { content_id: 'article-a', type: 'article', status: 'published', version: 5 },
     ] }),
   });
   page.onShow(); await tick();
-  const [published, draft, readOnly, gallery] = page.data.items;
+  const [published, draft, readOnly, gallery, article] = page.data.items;
   assert.equal(published.can_preview, true);
   assert.equal(draft.can_preview, false);
   assert.equal(readOnly.can_preview, false);
   assert.equal(gallery.can_preview, true);
+  assert.equal(article.can_preview, true);
   const template = fs.readFileSync(path.join(path.dirname(source), 'content-card.wxml'), 'utf8');
   assert.match(template, /catchtap="openPublishedShare"[^>]*>分享<\/button>/);
   const event = id => ({ currentTarget: { dataset: { id } } });
@@ -459,9 +461,17 @@ test('published works have a management preview independent of their share reade
   page.openPublishedShare(event('video-c'));
   page.openContent({ currentTarget: { dataset: { id: 'video-a', status: 'published', version: 3 } } });
   page.openContent({ currentTarget: { dataset: { id: 'gallery-a', status: 'published', version: 4 } } });
+  page.openContent({ currentTarget: { dataset: { id: 'article-a', status: 'published', version: 5 } } });
+  page.openContent({ currentTarget: { dataset: { id: 'video-b', status: 'draft', version: 0 } } });
+  page.openContent({ currentTarget: { dataset: { id: 'video-a', status: 'published', version: 4 } } });
+  page.openContent({ currentTarget: { dataset: { id: 'video-c', status: 'published', version: 2 } } });
   assert.deepEqual(navigations, [
-    '/pages/contentreader/contentreader?management_preview=1&content_id=video-a&content_version=3',
-    '/pages/contentreader/contentreader?management_preview=1&content_id=gallery-a&content_version=4',
+    '/pages/contentreader/contentreader?workbench_preview=1&content_id=video-a&content_version=3',
+    '/pages/contentreader/contentreader?workbench_preview=1&content_id=gallery-a&content_version=4',
+    '/pages/contentreader/contentreader?workbench_preview=1&content_id=article-a&content_version=5',
+    '/pages/contentedit/contentedit?id=video-b',
+    '/pages/contentreader/contentreader?content_id=video-a&content_version=4',
+    '/pages/contentreader/contentreader?content_id=video-c&content_version=2',
   ]);
   page.openPublishedShare(event('gallery-a'));
   assert.equal(navigations.at(-1), '/pages/contentreader/contentreader?content_id=gallery-a&content_version=4');
