@@ -4,6 +4,15 @@ const api = require('../../utils/phase3-api');
 const pageTitle = pickerMode => pickerMode === 'media' ? '选择素材' : pickerMode === 'content' ? '选择内容' : '资料库';
 const empty = (pickerMode = '', mediaKinds = '') => ({ pickerMode, mediaKinds, navigationTitle: pageTitle(pickerMode), libraryTab: 'selected', search: '', references: [], candidates: [], media: [], referenceCursor: '', candidateCursor: '', mediaCursor: '', loading: false, busy: false, searching: false, error: '', notice: '', loginRequired: false });
 const candidateKey = item => String(item.content_id) + ':' + String(item.content_version);
+const previewKey = (list, item) => list === 'media' ? item.media_id : list === 'references' ? item.reference_id : candidateKey(item);
+const listPreviewLabel = item => ({ gallery: '图文', video: '视频', document: '文件' }[item?.presentation || item?.type] || '文章');
+const candidateRow = item => ({ ...item, preview_path: '', preview_label: listPreviewLabel(item) });
+const referenceRow = item => ({ ...item, preview_path: '', preview_label: listPreviewLabel(item.target) });
+function previewMediaID(list, item) {
+  if (list === 'media') return item.kind === 'image' ? item.media_id : '';
+  const cover = list === 'references' ? (item.available ? item.target?.cover : null) : item.cover;
+  return cover?.kind === 'image' ? cover.media_id : '';
+}
 const searchQuery = (search, extra = {}) => ({ limit: 20, ...extra, ...(search ? { q: search } : {}) });
 const mediaRow = item => {
   const mime = String(item.mime || item.mime_type || '');
@@ -47,13 +56,18 @@ Page({
           this._loaded = true;
           const rows = (media.items || []).map(mediaRow);
           this.setData({ media: rows, mediaCursor: media.next_cursor || '', loading: false });
-          await this.loadMediaPreviews(epoch, rows);
+          void this.loadPreviews(epoch, { media: rows });
         }
         return;
       }
       const query = searchQuery(this.data.search);
       const [refs, candidates] = await Promise.all([this.data.pickerMode ? Promise.resolve({ items: [] }) : api.listNativeReferences({ limit: 20 }), api.listNativeReferenceCandidates(query)]);
-      if (this.current(epoch)) { this._loaded = true; this.setData({ references: refs.items || [], candidates: candidates.items || [], referenceCursor: refs.next_cursor || '', candidateCursor: candidates.next_cursor || '', loading: false }); }
+      if (this.current(epoch)) {
+        this._loaded = true;
+        const rows = { references: (refs.items || []).map(referenceRow), candidates: (candidates.items || []).map(candidateRow) };
+        this.setData({ ...rows, referenceCursor: refs.next_cursor || '', candidateCursor: candidates.next_cursor || '', loading: false });
+        void this.loadPreviews(epoch, rows);
+      }
     } catch (error) {
       if (!this.current(epoch)) return;
       const authFailed = error.statusCode === 401 || error.statusCode === 403;
@@ -75,7 +89,7 @@ Page({
         const seen = new Set(this.data.media.map(item => item.media_id));
         const incoming = (page.items || []).filter(item => !seen.has(item.media_id)).map(mediaRow);
         this.setData({ media: [...this.data.media, ...incoming], mediaCursor: page.next_cursor || '', busy: false });
-        await this.loadMediaPreviews(epoch, incoming);
+        void this.loadPreviews(epoch, { media: incoming });
       } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '加载失败，可重试' }); }
       return;
     }
@@ -90,24 +104,37 @@ Page({
       const key = candidates ? candidateKey : item => item.reference_id;
       const existing = replaceWindow ? [] : this.data[listKey];
       const seen = new Set(existing.map(key));
-      this.setData({ [listKey]: [...existing, ...(page.items || []).filter(item => !seen.has(key(item)))], [cursorKey]: page.next_cursor || '', busy: false, notice: replaceWindow ? '已切换到后续内容。重新加载可回到第一页。' : '' });
+      const incoming = (page.items || []).filter(item => !seen.has(key(item))).map(candidates ? candidateRow : referenceRow);
+      this.setData({ [listKey]: [...existing, ...incoming], [cursorKey]: page.next_cursor || '', busy: false, notice: replaceWindow ? '已切换到后续内容。重新加载可回到第一页。' : '' });
+      void this.loadPreviews(epoch, { [listKey]: incoming });
     } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '加载失败，可重试' }); }
   },
   onSearchInput(event) { this.setData({ search: String(event.detail.value || '').slice(0, 100) }); },
   submitSearch() { return this.load(); },
-  async loadMediaPreviews(epoch, rows) {
-    if (!api.downloadWorkbenchMedia) return;
-    const queue = rows.filter(item => item.kind === 'image');
+  async loadPreviews(epoch, lists) {
+    if (!api.downloadWorkbenchCover) return;
+    const queue = Object.entries(lists).flatMap(([list, rows]) => rows.map(row => ({
+      list, key: previewKey(list, row), mediaID: previewMediaID(list, row),
+    }))).filter(item => item.mediaID);
     const consume = async () => {
       while (queue.length && this.current(epoch)) {
-        const item = queue.shift();
+        const { list, key, mediaID } = queue.shift();
         let path = '';
-        try { path = await api.downloadWorkbenchMedia(item.media_id); } catch (_) { /* 缩略图失败不影响选择。 */ }
-        if (!this.current(epoch)) return;
-        if (this.data.media.some(asset => asset.media_id === item.media_id)) this.setData({ media: this.data.media.map(asset => asset.media_id === item.media_id ? Object.assign({}, asset, { preview_path: path }) : asset) });
+        try { path = await api.downloadWorkbenchCover(mediaID); } catch (_) { /* Keep the preview label if this thumbnail is unavailable. */ }
+        if (!this.current(epoch) || !path) continue;
+        const rows = this.data[list];
+        if (rows.some(row => previewKey(list, row) === key && previewMediaID(list, row) === mediaID)) {
+          this.setData({ [list]: rows.map(row => previewKey(list, row) === key && previewMediaID(list, row) === mediaID
+            ? { ...row, preview_path: path } : row) });
+        }
       }
     };
     await Promise.all([consume(), consume(), consume()]);
+  },
+  onPreviewError(event) {
+    const { list, path } = event.currentTarget.dataset;
+    if (!path || !['references', 'candidates', 'media'].includes(list) || !this.current(this._epoch)) return;
+    this.setData({ [list]: this.data[list].map(row => row.preview_path === path ? { ...row, preview_path: '' } : row) });
   },
   selectLibraryTab(event) {
     const tab = String(event.currentTarget.dataset.tab || '');
@@ -121,7 +148,8 @@ Page({
   },
   selectContent(event) {
     const id = String(event.currentTarget.dataset.id || ''), version = Number(event.currentTarget.dataset.version);
-    const target = this.data.candidates.find(item => item.content_id === id && item.content_version === version); if (!target || !this._pickerChannel) return;
+    const row = this.data.candidates.find(item => item.content_id === id && item.content_version === version); if (!row || !this._pickerChannel) return;
+    const { preview_path, preview_label, ...target } = row;
     this._pickerChannel.emit('selectMaterial', { kind: 'content', target }); wx.navigateBack();
   },
   async saveReference(event) {
@@ -135,7 +163,11 @@ Page({
       const ref = await api.saveNativeReference(id, version, this._attempts.get(signature));
       if (!this.current(epoch)) return;
       this._attempts.delete(signature);
-      this.setData({ references: [ref, ...this.data.references.filter(item => item.reference_id !== ref.reference_id)], busy: false, notice: '已选用' });
+      const row = referenceRow(ref);
+      const preview = source.cover?.media_id === ref.target?.cover?.media_id ? source.preview_path : '';
+      if (row.available && preview) row.preview_path = preview;
+      this.setData({ references: [row, ...this.data.references.filter(item => item.reference_id !== ref.reference_id)], busy: false, notice: '已选用' });
+      if (!row.preview_path) void this.loadPreviews(epoch, { references: [row] });
     } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '选用失败，可重试' }); }
   },
   async openReference(event) {

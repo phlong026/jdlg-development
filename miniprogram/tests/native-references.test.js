@@ -138,16 +138,66 @@ test('bounded reference window can still reach sources after the first two hundr
 });
 
 test('media picker uses server paging and returns the selected asset without creating a favorite', async () => {
-  const calls = [];
+  const calls = [], previews = [];
   const asset = { media_id: 'media-0001', kind: 'image', title: '庭院图' };
   const { page, emitted } = pageHarness({
     listWorkbenchMedia: async query => { calls.push(query); return { items: [asset], next_cursor: 'media-next' }; },
+    downloadWorkbenchCover: async id => { previews.push(id); return '/tmp/media-cover'; },
   });
   page.onLoad({ picker: 'media', kind: 'image,video' });
   page.onShow(); await tick();
   assert.deepEqual(JSON.parse(JSON.stringify(calls[0])), { limit: 20, kind: 'image,video' });
+  assert.deepEqual(previews, ['media-0001']);
+  assert.equal(page.data.media[0].preview_path, '/tmp/media-cover');
   page.selectMedia({ currentTarget: { dataset: { id: 'media-0001' } } });
   assert.deepEqual(JSON.parse(JSON.stringify(emitted)), [{ name: 'selectMaterial', value: { kind: 'media', asset } }]);
+});
+
+test('library resolves available content and selected references through authorized thumbnails', async () => {
+  const calls = [];
+  const cover = media_id => ({ kind: 'image', media_id, url: '/api/v1/miniprogram/tracking/media/' + media_id });
+  const candidate = (id, mediaID) => ({ content_id: id, content_version: 1, presentation: 'gallery', cover: cover(mediaID) });
+  const { page } = pageHarness({
+    listNativeReferences: async () => ({ items: [
+      { reference_id: 'ref-active', available: true, target: candidate('content-selected', 'cover-active') },
+      { reference_id: 'ref-expired', available: false, target: candidate('content-expired', 'cover-expired') },
+    ] }),
+    listNativeReferenceCandidates: async () => ({ items: [candidate('content-published', 'cover-published'), candidate('content-missing', 'cover-missing')] }),
+    downloadWorkbenchCover: async id => {
+      calls.push(id);
+      if (id === 'cover-missing') throw new Error('cover missing');
+      return '/tmp/' + id;
+    },
+    downloadWorkbenchMedia: () => assert.fail('thumbnail must use the authorized cover endpoint'),
+  });
+  page.onShow(); await tick();
+  assert.deepEqual(calls.sort(), ['cover-active', 'cover-missing', 'cover-published']);
+  assert.equal(page.data.references[0].preview_path, '/tmp/cover-active');
+  assert.equal(page.data.references[1].preview_path, '');
+  assert.equal(page.data.candidates[0].preview_path, '/tmp/cover-published');
+  assert.equal(page.data.candidates[1].preview_path, '');
+  const template = fs.readFileSync(path.join(root, 'pages/nativereferences/nativereferences.wxml'), 'utf8');
+  assert.equal((template.match(/is="library-preview"/g) || []).length, 3);
+  assert.match(template, /src="{{item.preview_path}}"/);
+});
+
+test('a previous account cannot attach its thumbnail to a newly loaded content row', async () => {
+  let finishOldCover;
+  const storage = { token: 'account-a' };
+  const { page } = pageHarness({
+    listNativeReferences: async () => ({ items: [] }),
+    listNativeReferenceCandidates: async () => ({ items: [{
+      content_id: 'content-same', content_version: 1, cover: { kind: 'image', media_id: storage.token },
+    }] }),
+    downloadWorkbenchCover: id => id === 'account-a'
+      ? new Promise(resolve => { finishOldCover = resolve; })
+      : Promise.resolve('/tmp/new-account-cover'),
+  }, storage);
+  page.onLoad({ picker: 'content' }); page.onShow(); await tick();
+  assert.equal(typeof finishOldCover, 'function');
+  storage.token = 'account-b'; page.onShow(); await tick();
+  finishOldCover('/tmp/old-account-cover'); await tick();
+  assert.equal(page.data.candidates[0].preview_path, '/tmp/new-account-cover');
 });
 
 test('content picker searches on the server and returns a fixed version without saving a reference', async () => {

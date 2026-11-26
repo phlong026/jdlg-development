@@ -1,0 +1,6 @@
+<template name="library-preview">
+  <view class="media-thumb">
+    <image wx:if="{{item.preview_path}}" src="{{item.preview_path}}" mode="aspectFill" data-list="{{list}}" data-path="{{item.preview_path}}" binderror="onPreviewError" />
+    <text wx:else>{{item.preview_label}}</text>
+  </view>
+</template>

@@ -519,6 +519,32 @@ test('legacy snapshots open the allowed source page and never send snapshot IDs 
   assert.equal(page.data.items[0].action_label, '查看原内容');
 });
 
+test('native video and gallery covers with stored media URLs still load through authorized thumbnails', async () => {
+  const image = media_id => ({ kind: 'image', media_id, url: '/api/v1/miniprogram/tracking/media/' + media_id });
+  const downloads = [];
+  const pending = new Map();
+  const { page } = runtime({
+    listContents: async () => ({ items: [
+      { content_id: 'video', presentation: 'video', cover: image('poster') },
+      { content_id: 'gallery', presentation: 'gallery', media: [image('first-photo')] },
+    ] }),
+    downloadWorkbenchCover: id => {
+      downloads.push(id);
+      return new Promise(resolve => pending.set(id, resolve));
+    },
+  });
+  await page.load(true);
+  await tick();
+  assert.deepEqual(downloads, ['poster', 'first-photo']);
+  assert.deepEqual(Array.from(page.data.items, row => row.cover_path), ['', '']);
+  pending.get('poster')('/tmp/video-thumbnail.jpg');
+  pending.get('first-photo')('/tmp/gallery-thumbnail.jpg');
+  await tick();
+  assert.deepEqual(Array.from(page.data.visibleItems, row => row.cover_path), [
+    '/tmp/video-thumbnail.jpg', '/tmp/gallery-thumbnail.jpg',
+  ]);
+});
+
 test('legacy covers use original HTTPS images and PDF previews request the first authorized page', async () => {
   const calls = [];
   const cover = url => ({ kind: 'image', media_id: 'legacy:ca57ffbb:2:cover', url });
@@ -576,7 +602,7 @@ test('content pages use one clear title and hide unavailable writing actions', (
   assert.match(references, /bindtap="selectLibraryTab"/);
   assert.match(references, /class="media-thumb/);
   assert.match(references, /{{item\.meta_label}}/);
-  assert.match(referenceSource, /downloadWorkbenchMedia/);
+  assert.match(referenceSource, /downloadWorkbenchCover/);
   assert.doesNotMatch(references, /保存已发布的固定版本|仅展示当前授权范围/);
   assert.match(workbench, /wx:if="{{context\.owner_choices\.length > 1}}"/);
   assert.match(workbench, /class="workspace-tabs"/);

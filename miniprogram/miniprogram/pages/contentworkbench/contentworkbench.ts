@@ -149,7 +149,8 @@ function contentRow(item, previous, canManage) {
       : kind === 'document' ? '预览文档' : isShareable ? '预览' : item.status === 'draft' ? '继续编辑' : '查看内容',
     can_preview: !!canManage && isShareable, can_share: isShareable,
     date_label: date && !Number.isNaN(date.getTime()) ? (date.getMonth() + 1) + '月' + date.getDate() + '日' : '',
-    cover_path: cover?.url || (existingCover ? previous.cover_path : '') || '',
+    // Only public source snapshots can use a URL directly. Native uploads need an authorized thumbnail.
+    cover_path: cover?.kind === 'source' ? cover.url : (existingCover ? previous.cover_path : '') || '',
     view_count: Number(item.page_views || 0),
     share_count: Number(item.share_count || 0),
     visitor_count: Number(item.identified_count || 0) + Number(item.anonymous_count || 0),
