@@ -144,7 +144,7 @@ func runEmbeddedDataMigration(ctx context.Context, db *sql.DB, name string) (boo
 
 	// MySQL DDL commits implicitly. The paired Agent schema scripts need
 	// completion-only tracking and a shared lock, rather than the DML path below.
-	if migrationName == agentSchemaUpFile || migrationName == agentSchemaDownFile {
+	if migrationName == agentSchemaUpFile || migrationName == agentSchemaDownFile || migrationName == agentDrawUpFile || migrationName == agentDrawDownFile {
 		return runAgentSchemaMigration(ctx, db, migrationName, statements)
 	}
 

@@ -395,6 +395,18 @@ func runProcessorMessage(code string) string {
 		return "工具任务正在等待结果确认"
 	case "tool_failed", "tool_cancelled":
 		return "工具任务未能完成"
+	case "insufficient_stones":
+		return "灵石余额不足，未创建绘图任务"
+	case "image_limit_exceeded":
+		return "本次任务累计最多生成3张图片"
+	case "image_reference_unavailable":
+		return "参考图片不可用，请重新上传后提交"
+	case "image_arguments_invalid":
+		return "绘图要求暂不可执行，请调整描述后提交"
+	case "drawing_unavailable":
+		return "绘图服务暂不可用，未创建绘图任务"
+	case "image_generation_failed":
+		return "绘图未能完成，灵石已按实际结果结算"
 	case "usage_invalid", "usage_unavailable":
 		return "模型用量正在等待核对"
 	case "incomplete":

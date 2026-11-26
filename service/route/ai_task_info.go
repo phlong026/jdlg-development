@@ -71,6 +71,11 @@ func handleGetTaskInfo(c *gin.Context, codeSessionModel *model.CodeSessionRedisM
 		return
 	}
 
+	if agentDrawTask(task) {
+		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"prompt": "", "image_urls": []string{}, "source": "agent"}})
+		return
+	}
+
 	// 解析请求payload
 	var payload map[string]interface{}
 	if err := json.Unmarshal([]byte(task.RequestPayload), &payload); err != nil {
