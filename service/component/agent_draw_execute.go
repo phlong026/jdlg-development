@@ -1,15 +1,19 @@
 package component
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"strings"
 	"time"
 
+	"service/config"
 	"service/model"
 )
 
@@ -81,7 +85,7 @@ func (p *RequestPool) executeAgentDrawTask(task *AITaskContext) (result *AITaskR
 		return fail(&agentDrawError{code: "generation_count_invalid"})
 	}
 	result.UsedModel = resolveConfiguredModel(task.APIConfig)
-	u, _ := url.Parse(task.APIConfig.APIEndpoint)
+	u, _ := url.Parse(httpRequest.URL)
 	result.APIEndpoint = u.Scheme + "://" + u.Host + u.EscapedPath() // never persist credential query parameters
 	result.ProviderCode = task.APIConfig.ProviderCode
 	result.ProviderName = task.APIConfig.ProviderName
@@ -225,8 +229,14 @@ func (p *RequestPool) buildAgentDrawRequest(task *AITaskContext) (*HTTPRequest, 
 	if err != nil {
 		return nil, false, &agentDrawError{code: "provider_config_invalid"}
 	}
-	if err := injectAgentImages(body, task.APIConfig, task.agentImages); err != nil {
-		return nil, false, err
+	editEndpoint := ""
+	if len(task.agentImages) > 0 {
+		editEndpoint = laoZhangAgentEditEndpoint(task.APIConfig)
+	}
+	if editEndpoint == "" {
+		if err := injectAgentImages(body, task.APIConfig, task.agentImages); err != nil {
+			return nil, false, err
+		}
 	}
 	native := isRunningHubAsyncConfig(task.APIConfig) || isSeedreamAPIConfig(task.APIConfig) && task.agentTask.RequestedCount > 1
 	if isSeedreamAPIConfig(task.APIConfig) && native {
@@ -276,11 +286,77 @@ func (p *RequestPool) buildAgentDrawRequest(task *AITaskContext) (*HTTPRequest, 
 			return nil, false, &agentDrawError{code: "provider_config_invalid"}
 		}
 	}
-	encoded, err := json.Marshal(body)
+	var encoded []byte
+	contentType := "application/json"
+	if editEndpoint != "" {
+		if task.APIConfig.APIKeyLocation != "header_bearer" {
+			return nil, false, &agentDrawError{code: "provider_config_invalid"}
+		}
+		endpoint = editEndpoint
+		encoded, contentType, err = encodeAgentImageEdit(body, task.agentImages)
+	} else {
+		encoded, err = json.Marshal(body)
+	}
 	if err != nil || len(encoded) > 64<<20 {
 		return nil, false, &agentDrawError{code: "provider_input_invalid"}
 	}
-	return &HTTPRequest{URL: endpoint, Method: http.MethodPost, Body: encoded, Headers: headers, Timeout: resolveAIRequestTimeout(task), ContentType: "application/json"}, native, nil
+	return &HTTPRequest{URL: endpoint, Method: http.MethodPost, Body: encoded, Headers: headers, Timeout: resolveAIRequestTimeout(task), ContentType: contentType}, native, nil
+}
+
+func laoZhangAgentEditEndpoint(cfg *AIAPIConfigData) string {
+	if !isGPTImage2VipConfig(cfg) {
+		return ""
+	}
+	u, err := agentDrawURL(cfg.APIEndpoint)
+	if err != nil || u.EscapedPath() != "/v1/images/generations" || u.RawQuery != "" || u.ForceQuery {
+		return ""
+	}
+	switch strings.ToLower(u.Hostname()) {
+	case "api.laozhang.ai", "api2.laozhang.ai":
+		u.Path = "/v1/images/edits"
+		return u.String()
+	default:
+		return ""
+	}
+}
+
+// LaoZhang's Images API accepts private references as multipart file bytes on edits.
+// Keep the filenames synthetic and forward only fields documented for this operation.
+func encodeAgentImageEdit(body map[string]interface{}, images []PrivateReferenceImage) ([]byte, string, error) {
+	var raw bytes.Buffer
+	form := multipart.NewWriter(&raw)
+	for _, name := range []string{"model", "prompt", "size", "quality"} {
+		value, _ := body[name].(string)
+		if value == "" || name == "quality" && body["model"] == config.LaoZhangWebImageModel {
+			continue
+		}
+		if err := form.WriteField(name, value); err != nil {
+			return nil, "", err
+		}
+	}
+	if err := form.WriteField("n", "1"); err != nil {
+		return nil, "", err
+	}
+	for _, image := range images {
+		extension := map[string]string{"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}[image.MIMEType]
+		if extension == "" {
+			return nil, "", &agentDrawError{code: "reference_invalid"}
+		}
+		header := make(textproto.MIMEHeader, 2)
+		header.Set("Content-Disposition", `form-data; name="image[]"; filename="reference.`+extension+`"`)
+		header.Set("Content-Type", image.MIMEType)
+		part, err := form.CreatePart(header)
+		if err != nil {
+			return nil, "", err
+		}
+		if _, err := part.Write(image.Data); err != nil {
+			return nil, "", err
+		}
+	}
+	if err := form.Close(); err != nil {
+		return nil, "", err
+	}
+	return raw.Bytes(), form.FormDataContentType(), nil
 }
 
 func injectAgentImages(body map[string]interface{}, cfg *AIAPIConfigData, images []PrivateReferenceImage) error {

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -420,25 +421,16 @@ func (f *acceptanceFixture) checkDrawImages(t *testing.T, index int, images [][]
 	t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	body := f.drawRequests[index]
-	var actual []string
-	if len(images) == 1 {
-		var single string
-		if err := json.Unmarshal(body["image"], &single); err != nil {
-			t.Fatal(err)
-		}
-		actual = []string{single}
-	} else if err := json.Unmarshal(body["image"], &actual); err != nil {
-		t.Fatal(err)
-	}
-	if len(actual) != len(images) {
+	trace := f.drawRequests[index]
+	if len(trace.references) != len(images) {
 		t.Fatal("drawing reference count changed")
 	}
 	for i, data := range images {
-		if actual[i] != "data:image/png;base64,"+base64.StdEncoding.EncodeToString(data) {
+		if !bytes.Equal(trace.references[i], data) {
 			t.Fatal("drawing reference bytes or source-first order changed")
 		}
 	}
+	body := trace.fields
 	for key := range body {
 		if strings.HasPrefix(key, "agent_") {
 			t.Fatal("internal billing/reference metadata escaped into provider request")

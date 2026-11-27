@@ -185,6 +185,66 @@ func TestAgentDrawPrivateReferenceAtDequeue(t *testing.T) {
 	}
 }
 
+func TestAgentDrawLaoZhangUsesPrivateMultipartForReferenceImages(t *testing.T) {
+	for _, modelID := range []string{"gpt-image-2.5-sunburst-vip", "gpt-image-2.6-web"} {
+		t.Run(modelID, func(t *testing.T) {
+			pool, task, _ := agentDrawFixture(t)
+			task.APIConfig.APIEndpoint = "https://api2.laozhang.ai/v1/images/generations"
+			task.APIConfig.BodyTemplate = getLaoZhangGPTImage2VipDrawBodyTemplate(modelID, "", true)
+			task.APIConfig.Headers = `{"content-type":"application/json"}`
+			task.Payload["agent_source_artifact_id"] = "art_private"
+			task.Payload["agent_reference_attachment_ids"] = []string{"att_private"}
+			inputs := [][]byte{agentDrawPNG(t, 18), agentDrawPNG(t, 43)}
+			task.privateResolver = agentDrawResolverFunc(func(context.Context, string, int64) ([]PrivateReferenceImage, error) {
+				return []PrivateReferenceImage{{MIMEType: "image/png", Data: inputs[0]}, {MIMEType: "image/png", Data: inputs[1]}}, nil
+			})
+			requests := 0
+			pool.AgentHTTPClient = &http.Client{Transport: agentDrawRoundTrip(func(request *http.Request) (*http.Response, error) {
+				requests++
+				if request.URL.String() != "https://api2.laozhang.ai/v1/images/edits" || request.Header.Get("Authorization") != "Bearer test-credential" {
+					t.Errorf("unexpected edit URL or authentication mode")
+					return agentDrawHTTPResponse(http.StatusBadRequest, nil), nil
+				}
+				if err := request.ParseMultipartForm(1 << 20); err != nil {
+					t.Error(err)
+					return agentDrawHTTPResponse(http.StatusBadRequest, nil), nil
+				}
+				defer request.MultipartForm.RemoveAll()
+				photos := request.MultipartForm.File["image[]"]
+				if len(request.MultipartForm.File) != 1 || len(photos) != len(inputs) || request.FormValue("model") != modelID ||
+					request.FormValue("prompt") != "private building prompt" || request.FormValue("n") != "1" || request.FormValue("size") == "" {
+					t.Error("documented edit fields are missing")
+					return agentDrawHTTPResponse(http.StatusBadRequest, nil), nil
+				}
+				for name := range request.MultipartForm.Value {
+					switch name {
+					case "model", "prompt", "size", "quality", "n":
+					default:
+						t.Errorf("unexpected multipart field %q", name)
+					}
+				}
+				for i, photo := range photos {
+					part, err := photo.Open()
+					if err != nil {
+						t.Error(err)
+						continue
+					}
+					raw, err := io.ReadAll(part)
+					part.Close()
+					if err != nil || photo.Header.Get("Content-Type") != "image/png" || !bytes.Equal(raw, inputs[i]) {
+						t.Error("wrong reference byte order or MIME")
+					}
+				}
+				return agentDrawHTTPResponse(http.StatusOK, agentDrawImageResponse(agentDrawPNG(t, 190))), nil
+			})}
+			result := pool.executeAgentDrawTask(task)
+			if requests != 1 || !result.Success || result.APIEndpoint != "https://api2.laozhang.ai/v1/images/edits" {
+				t.Fatalf("requests=%d outcome=%s err=%s", requests, result.AgentOutcome, result.AgentErrorCode)
+			}
+		})
+	}
+}
+
 func TestAgentDrawPreparationAndDispatchFailures(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

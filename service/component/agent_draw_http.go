@@ -118,6 +118,9 @@ func (p *RequestPool) agentDo(ctx context.Context, request *HTTPRequest, limit i
 		}
 		r.Header.Set(key, value)
 	}
+	if request.ContentType != "" {
+		r.Header.Set("Content-Type", request.ContentType)
+	}
 	client := p.agentHTTPClient()
 	response, err := client.Do(r)
 	if err != nil {

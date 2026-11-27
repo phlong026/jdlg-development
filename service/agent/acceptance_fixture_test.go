@@ -118,6 +118,11 @@ type acceptanceDrawReply struct {
 	data    []byte
 	unknown bool
 }
+type acceptanceDrawRequest struct {
+	fields     map[string]json.RawMessage
+	references [][]byte
+}
+
 type acceptanceFixture struct {
 	db            *sql.DB
 	ctx           context.Context
@@ -140,7 +145,7 @@ type acceptanceFixture struct {
 	modelReplies  []acceptanceModelReply
 	drawReplies   []acceptanceDrawReply
 	modelRequests []map[string]json.RawMessage
-	drawRequests  []map[string]json.RawMessage
+	drawRequests  []acceptanceDrawRequest
 	unexpected    []string
 }
 
@@ -259,8 +264,8 @@ func newAcceptanceFixture(t *testing.T) *acceptanceFixture {
 	cfg := &config.Config{}
 	cfg.COS.Prefix = "acceptance"
 	cfg.AI.LaoZhangAPIKey = "acceptance-draw-credential"
-	cfg.AI.LaoZhangImageBaseURL = "https://draw.acceptance.example.test"
-	cfg.AI.LaoZhangImageModel = "gpt-image-2-vip"
+	cfg.AI.LaoZhangImageBaseURL = "https://api2.laozhang.ai"
+	cfg.AI.LaoZhangImageModel = "gpt-image-2.5-sunburst-vip"
 	// This outer acceptance owns the package's only pool, with -count=1 as in
 	// CI. No production global processor is initialized, and no polling starts.
 	if component.GetRequestPool() != nil {
@@ -322,15 +327,53 @@ func (f *acceptanceFixture) modelHTTP(req *http.Request) (*http.Response, error)
 func (f *acceptanceFixture) drawHTTP(req *http.Request) (*http.Response, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if req.URL.String() != "https://draw.acceptance.example.test/v1/images/generations" || req.Method != http.MethodPost || req.Header.Get("Authorization") != "Bearer acceptance-draw-credential" || len(f.drawReplies) == 0 {
+	if req.URL.Host != "api2.laozhang.ai" || req.URL.RawQuery != "" || req.Method != http.MethodPost ||
+		req.Header.Get("Authorization") != "Bearer acceptance-draw-credential" || len(f.drawReplies) == 0 {
 		f.unexpected = append(f.unexpected, "draw")
 		return nil, errors.New("non-fixture draw request rejected")
 	}
-	var body map[string]json.RawMessage
-	if json.NewDecoder(req.Body).Decode(&body) != nil {
-		return nil, errors.New("invalid fixture draw request")
+	trace := acceptanceDrawRequest{fields: make(map[string]json.RawMessage)}
+	switch req.URL.Path {
+	case "/v1/images/generations":
+		if req.Header.Get("Content-Type") != "application/json" || json.NewDecoder(req.Body).Decode(&trace.fields) != nil ||
+			trace.fields["image"] != nil || trace.fields["images"] != nil {
+			return nil, errors.New("invalid fixture text-to-image request")
+		}
+	case "/v1/images/edits":
+		if err := req.ParseMultipartForm(1 << 20); err != nil {
+			return nil, errors.New("invalid fixture image edit request")
+		}
+		defer req.MultipartForm.RemoveAll()
+		parts := req.MultipartForm.File["image[]"]
+		if len(parts) == 0 || len(req.MultipartForm.File) != 1 {
+			return nil, errors.New("image edit missing private references")
+		}
+		for field, values := range req.MultipartForm.Value {
+			if len(values) != 1 {
+				return nil, errors.New("duplicate edit form field")
+			}
+			trace.fields[field], _ = json.Marshal(values[0])
+		}
+		for _, part := range parts {
+			if part.Header.Get("Content-Type") != "image/png" {
+				return nil, errors.New("incorrect image edit MIME")
+			}
+			file, err := part.Open()
+			if err != nil {
+				return nil, err
+			}
+			data, err := io.ReadAll(file)
+			file.Close()
+			if err != nil {
+				return nil, err
+			}
+			trace.references = append(trace.references, data)
+		}
+	default:
+		f.unexpected = append(f.unexpected, "draw")
+		return nil, errors.New("unknown fixture draw endpoint")
 	}
-	f.drawRequests = append(f.drawRequests, body)
+	f.drawRequests = append(f.drawRequests, trace)
 	reply := f.drawReplies[0]
 	f.drawReplies = f.drawReplies[1:]
 	if reply.unknown {
