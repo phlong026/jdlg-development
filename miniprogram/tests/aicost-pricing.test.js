@@ -23,32 +23,33 @@ function form(overrides = {}, storageFails = false) {
   return { page, saved, toast, route };
 }
 const normal = form();
+const adjusted = oldAmount => Math.round(oldAmount * 105) / 100;
 assert.equal(normal.saved.version, 4);
-assert.equal(normal.saved.estimatedTotalCost, '53.68万元');
-assert.equal(normal.saved.estimatedUnitCost, '1677.38元/㎡');
-assert.deepEqual(Array.from(normal.saved.costBreakdown, i => i.amount), [70200, 211680, 53280, 48960, 123840, 28800]);
+assert.equal(normal.saved.estimatedTotalCost, '56.36万元');
+assert.equal(normal.saved.estimatedUnitCost, '1761.24元/㎡');
+assert.deepEqual(Array.from(normal.saved.costBreakdown, i => i.amount), [70200, 211680, 53280, 48960, 123840, 28800].map(adjusted));
 assert.equal(normal.saved.basicInfo.length, 14);
 assert.equal(normal.route, '/pages/aicostresult/aicostresult');
 normal.page.data.buildingArea = '999';
 assert.equal(normal.saved.basicInfo.find(i => i.label === '总建筑面积').value, '320㎡');
-assert.equal(form({ foundationType: '条形基础' }).saved.costBreakdown[0].amount, 97200);
-assert.equal(form({ foundationType: '筏板基础' }).saved.costBreakdown[0].amount, 129600);
-assert.equal(form({ roofType: '燕尾脊' }).saved.costBreakdown[2].amount, 58354.2);
+assert.equal(form({ foundationType: '条形基础' }).saved.costBreakdown[0].amount, 102060);
+assert.equal(form({ foundationType: '筏板基础' }).saved.costBreakdown[0].amount, 136080);
+assert.equal(form({ roofType: '燕尾脊' }).saved.costBreakdown[2].amount, 61271.91);
 for (const [structureType, price] of [['砖混结构',685], ['框架结构',735], ['钢结构',830]]) {
-  assert.equal(form({ structureType }).saved.costBreakdown[1].amount, 320 * price * 0.9);
+  assert.equal(form({ structureType }).saved.costBreakdown[1].amount, adjusted(320 * price * 0.9));
 }
 for (const [roofType, price] of [['平屋顶',105], ['组合屋顶',145], ['坡屋顶',185]]) {
-  assert.equal(form({ roofType }).saved.costBreakdown[2].amount, 320 * price * 0.9);
+  assert.equal(form({ roofType }).saved.costBreakdown[2].amount, adjusted(320 * price * 0.9));
 }
 for (const [facadeStyle, price] of [['涂料外墙',430], ['真石漆',430], ['陶瓷砖外墙',450], ['石材外墙',750], ['铝板/金属外立面',750]]) {
-  assert.equal(form({ facadeStyle }).saved.costBreakdown[4].amount, 320 * price * 0.9);
+  assert.equal(form({ facadeStyle }).saved.costBreakdown[4].amount, adjusted(320 * price * 0.9));
 }
 for (const [windowStandard, price] of [['经济型', 530], ['标准型', 680], ['品质型', 1000]]) {
   const report = form({ windowStandard, buildingArea: '440' }).saved;
-  assert.equal(report.costBreakdown[3].amount, 440 * 0.25 * price * 0.9);
+  assert.equal(report.costBreakdown[3].amount, adjusted(440 * 0.25 * price * 0.9));
   assert.equal(report.basicInfo.find(item => item.label === '门窗标准').value, windowStandard);
   assert.equal(report.costBreakdown[5].name, '水电及其它费用');
-  assert.equal(report.costBreakdown[5].amount, 440 * 100 * 0.9);
+  assert.equal(report.costBreakdown[5].amount, adjusted(440 * 100 * 0.9));
 }
 assert.equal(form({ windowStandard: '常规' }).saved, undefined);
 assert.equal(form({ windowStandard: '系统窗高档' }).saved, undefined);
@@ -58,7 +59,7 @@ assert.equal(pile.totalLabel, '已测算部分合计');
 assert.equal(pile.unitLabel, '已测算部分单价');
 assert.equal(pile.costBreakdown[0].amountText, '按图纸核算');
 assert.equal(pile.costBreakdown[0].estimable, false);
-assert.equal(pile.estimatedTotalCost, '46.66万元');
+assert.equal(pile.estimatedTotalCost, '48.99万元');
 assert.equal(form({ footprintArea: '' }).saved, undefined);
 assert.equal(form({ buildingArea: '-1' }).saved, undefined);
 assert.equal(form({ footprintArea: '321' }).saved, undefined);
@@ -68,7 +69,7 @@ assert.equal(form({ floorCount: '1', upperFloorHeight: '', hasUpperFloorHeight: 
 assert.equal(form({}, true).route, undefined);
 console.log('Six-part pricing, all tiers, derived rates, snapshots, partial estimates and validation passed');
 
-for (const [basementType, cost, total] of [['半地下室', 91800, '62.86万元'], ['全地下室', 183600, '72.04万元']]) {
+for (const [basementType, cost, total] of [['半地下室', 96390, '66.00万元'], ['全地下室', 192780, '75.64万元']]) {
   const report = form({ basementType }).saved;
   assert.equal(report.costBreakdown.length, 7);
   assert.equal(report.costBreakdown[6].name, '地下室工程');
