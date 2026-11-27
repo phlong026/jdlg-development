@@ -754,3 +754,27 @@ page {
     border: none;
   }
 }
+
+
+.template-engagement {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12rpx 24rpx;
+  margin-top: 20rpx;
+  color: #6d5948;
+  font-size: 24rpx;
+}
+
+.template-engagement-like {
+  margin: 0;
+  padding: 0 16rpx;
+  color: inherit;
+  font-size: inherit;
+  line-height: 52rpx;
+  background: #f2e8da;
+}
+
+.template-engagement-like.is-active {
+  color: #8c432b;
+}

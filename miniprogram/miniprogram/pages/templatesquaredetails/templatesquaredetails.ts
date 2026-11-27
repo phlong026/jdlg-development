@@ -91,8 +91,15 @@ Page({
     commentCount: 0,
     likeCount: 0,
     shareCount: 0,
+    shareCountReady: false,
+    explicitLikeCount: null as number | null,
+    favoriteCount: null as number | null,
+    explicitLiked: null as boolean | null,
+    explicitLikeSaving: false,
     isLiked: false,
     favoriteLoading: false,
+    canSaveTemplateNote: false,
+    savingTemplateNote: false,
     usageCount: 0, // 使用人数
     // 是否有原始 AI 任务（管理员创建的展示模板一般没有）
     hasOriginalTask: true,
@@ -149,6 +156,8 @@ Page({
 
   enterpriseWechatAutoCheckTimer: null as any,
   favoriteRequestID: 0,
+  explicitLikeRequestID: 0,
+  templateNoteOperation: null as object | null,
   detailLoadedToken: '',
   detailNeedsRefreshOnShow: false,
   requestedShareImageRef: '',
@@ -196,7 +205,8 @@ Page({
     const tokenChanged = token !== this.detailLoadedToken;
     if (token !== this.data.token) {
       this.favoriteRequestID += 1;
-      this.setData({ token, isLiked: false, favoriteLoading: false });
+      this.explicitLikeRequestID += 1;
+      this.setData({ token, isLiked: false, favoriteLoading: false, canSaveTemplateNote: false, savingTemplateNote: false, explicitLiked: null, explicitLikeSaving: false });
     }
     if (this.data.showEnterpriseWechatModal && Number(this.data.pendingDownloadImageIndex) >= 0) {
       this.startEnterpriseWechatAutoCheck();
@@ -211,11 +221,15 @@ Page({
    * 生命周期函数--监听页面隐藏
    */
   onHide() {
+    this.templateNoteOperation = null;
+    if (this.data.savingTemplateNote) this.setData({ savingTemplateNote: false });
     this.stopEnterpriseWechatAutoCheck();
   },
 
   onUnload() {
+    this.explicitLikeRequestID += 1;
     this.favoriteRequestID += 1;
+    this.templateNoteOperation = null;
     this.stopEnterpriseWechatAutoCheck();
   },
 
@@ -418,6 +432,56 @@ Page({
       });
     } finally {
       this.setData({ commentSubmitting: false });
+    }
+  },
+
+  async toggleTemplateExplicitLike() {
+    const token = String(wx.getStorageSync('token') || '');
+    if (!token) { wx.showToast({ title: '请先登录', icon: 'none' }); return; }
+    if (!this.data.contentReady || this.data.explicitLikeCount === null || this.data.explicitLiked === null || this.data.explicitLikeSaving) return;
+    const templateId = this.data.templateId, requestId = ++this.explicitLikeRequestID;
+    const current = () => this.explicitLikeRequestID === requestId && this.data.templateId === templateId
+      && token === String(wx.getStorageSync('token') || '');
+    const liked = !this.data.explicitLiked;
+    this.setData({ explicitLikeSaving: true });
+    try {
+      const { request } = require('../../utils/phase3-api');
+      const result = await request('/api/v1/miniprogram/templates/' + encodeURIComponent(templateId) + '/explicit-like', 'POST', { liked });
+      if (!current()) return;
+      if (typeof result.explicit_liked !== 'boolean') throw new Error('点赞响应无效');
+      this.setData({
+        explicitLiked: result.explicit_liked,
+        explicitLikeCount: Number.isInteger(result.explicit_like_count) ? result.explicit_like_count : null,
+      });
+    } catch (error: any) {
+      if (current()) wx.showToast({ title: error?.message || '点赞失败，请重试', icon: 'none' });
+    } finally {
+      if (current()) this.setData({ explicitLikeSaving: false });
+    }
+  },
+
+  async saveTemplateNote() {
+    const token = String(wx.getStorageSync('token') || '');
+    const templateId = Number(this.data.templateId);
+    const accountID = Number(wx.getStorageSync('userInfo')?.id);
+    if (!token || this.data.savingTemplateNote || !this.data.contentReady || !this.data.canSaveTemplateNote
+      || !accountID || accountID !== Number(this.data.template?.creator_user_id)) return;
+    const operation = {};
+    this.templateNoteOperation = operation;
+    const current = () => this.templateNoteOperation === operation
+      && token === String(wx.getStorageSync('token') || '') && this.data.templateId === templateId;
+    this.setData({ savingTemplateNote: true });
+    try {
+      const { request } = require('../../utils/phase3-api');
+      const result = await request('/api/v1/miniprogram/workbench/contents/from-template', 'POST', { template_id: templateId }, {}, 50000);
+      if (!current()) return;
+      if (!result.content_id) throw new Error('未取得图文笔记，请重试');
+      wx.navigateTo({ url: '/pages/contentedit/contentedit?id=' + encodeURIComponent(result.content_id) });
+    } catch (error: any) {
+      if (current()) wx.showToast({ title: error?.message || '保存图文笔记失败', icon: 'none' });
+    } finally {
+      if (current()) this.setData({ savingTemplateNote: false });
+      if (this.templateNoteOperation === operation) this.templateNoteOperation = null;
     }
   },
 
@@ -946,6 +1010,8 @@ Page({
     if (!token || token !== String(wx.getStorageSync('token') || '').trim()) return;
     const apiPath = `/api/v1/miniprogram/templates/${this.data.templateId}/detail`;
     const params = generateRequestParams(token, {}, apiPath, getCachedDeviceFingerprint() || '');
+    const explicitLikeRequestID = this.explicitLikeRequestID;
+    const favoriteRequestID = this.favoriteRequestID;
     this.setData({ accountEnhancementState: 'loading', accountEnhancementError: '' });
     try {
       const res = await new Promise<any>((resolve, reject) => {
@@ -987,6 +1053,12 @@ Page({
 
       this.setData({
         template: res,
+        explicitLiked: this.explicitLikeRequestID === explicitLikeRequestID && !this.data.explicitLikeSaving
+          ? (typeof res.explicit_liked === 'boolean' ? res.explicit_liked : null) : this.data.explicitLiked,
+        explicitLikeCount: this.explicitLikeRequestID === explicitLikeRequestID && !this.data.explicitLikeSaving && Number.isInteger(res.explicit_like_count)
+          ? res.explicit_like_count : this.data.explicitLikeCount,
+        favoriteCount: this.favoriteRequestID === favoriteRequestID && !this.data.favoriteLoading && Number.isInteger(res.favorite_count)
+          ? res.favorite_count : this.data.favoriteCount,
         unlocked: !!res.unlocked,
         mainImage,
         imageList,
@@ -1065,6 +1137,7 @@ Page({
 
     const token = this.data.token;
     const favoriteRequestID = this.favoriteRequestID;
+    const explicitLikeRequestID = this.explicitLikeRequestID;
     try {
       const cacheKey = buildPublicTemplateDetailCacheKey(this.data.templateId);
       const res = getPageCache<any>(cacheKey) || await this.requestPublicTemplateDetail();
@@ -1146,6 +1219,8 @@ Page({
       this.setData({
         template: { ...res, like_count: likeCount },
         contentReady: Number(res.id) === this.data.templateId && this.data.templateId > 0,
+        canSaveTemplateNote: Boolean(wx.getStorageSync('token')) && Number(res.creator_user_id) > 0
+          && Number(res.creator_user_id) === Number(wx.getStorageSync('userInfo')?.id),
         publicShareImages: Array.from(new Set([...imageList.map(normalizeCosUrl), publicThumbnail].filter(Boolean))),
         unlocked: !!res.unlocked,
         loading: false,
@@ -1158,6 +1233,11 @@ Page({
         likeCount,
         commentCount: Number(res.comment_count || 0),
         shareCount: Number(res.share_count || 0),
+        shareCountReady: Number.isInteger(res.share_count) && res.share_count >= 0,
+        explicitLikeCount: this.explicitLikeRequestID === explicitLikeRequestID && !this.data.explicitLikeSaving
+          ? (Number.isInteger(res.explicit_like_count) ? res.explicit_like_count : null) : this.data.explicitLikeCount,
+        favoriteCount: this.favoriteRequestID === favoriteRequestID && !this.data.favoriteLoading
+          ? (Number.isInteger(res.favorite_count) ? res.favorite_count : null) : this.data.favoriteCount,
         userInfo,
         usageCount: Number(res.download_count || res.usage_count || 0),
         hasOriginalTask,
@@ -1225,10 +1305,13 @@ Page({
       && token === wx.getStorageSync('token') && templateId === Number(this.data.templateId);
     const wasLiked = this.data.isLiked;
     const previousCount = this.data.likeCount;
+    const previousFavorites = this.data.favoriteCount;
     const updateFavorite = (liked: boolean) => {
       const delta = liked === wasLiked ? 0 : (liked ? 1 : -1);
       const likeCount = Math.max(0, previousCount + delta);
-      this.setData({ isLiked: liked, likeCount, 'template.like_count': likeCount });
+      this.setData({ isLiked: liked, likeCount, 'template.like_count': likeCount,
+        favoriteCount: previousFavorites === null ? null : Math.max(0, previousFavorites + delta),
+      });
     };
 
     this.setData({ favoriteLoading: true });
@@ -1731,7 +1814,8 @@ Page({
         });
       });
       this.setData({
-        shareCount: Number(response.share_count || this.data.shareCount || 0),
+        shareCount: Number.isInteger(response.share_count) ? response.share_count : this.data.shareCount,
+        shareCountReady: Number.isInteger(response.share_count) || this.data.shareCountReady,
       });
     } catch (error) {
       console.error('记录分享失败:', error);

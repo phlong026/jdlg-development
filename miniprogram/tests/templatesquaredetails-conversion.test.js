@@ -27,8 +27,9 @@ for (const extension of ['ts', 'js']) {
   });
 }
 
-function mountTemplate() {
-  const writes = [], reads = [], toasts = [];
+function mountTemplate(importTemplate) {
+  const writes = [], reads = [], toasts = [], navigations = [];
+  const storage = { token: "session-a", userInfo: { id: 15 } };
   const favoriteApi = {
     toggleFavorite(...args) {
       return new Promise((resolve, reject) => writes.push({ args, resolve, reject }));
@@ -40,6 +41,7 @@ function mountTemplate() {
   const modules = {
     '../../utils/asset': { resolveAssetPath: value => value },
     '../../utils/favoriteApi': favoriteApi,
+    '../../utils/phase3-api': { request: importTemplate },
   };
   let page;
   const source = fs.readFileSync(path.join(root, 'miniprogram/pages/templatesquaredetails/templatesquaredetails.js'), 'utf8');
@@ -47,11 +49,11 @@ function mountTemplate() {
     exports: {},
     require: name => modules[name] || {},
     Page: options => { page = options; },
-    wx: { getStorageSync: () => 'session-a', showToast: opts => toasts.push(opts.title) },
+    wx: { getStorageSync: key => storage[key], showToast: opts => toasts.push(opts.title), navigateTo: opts => navigations.push(opts.url) },
   });
   Object.assign(page.data, { templateId: 15, token: 'session-a', likeCount: 2, template: { like_count: 2 } });
   page.setData = patch => Object.assign(page.data, patch);
-  return { page, writes, reads, toasts };
+  return { page, writes, reads, toasts, navigations, storage };
 }
 
 test('template favorite flips immediately, suppresses repeated taps and restores state on an unsuccessful write', async () => {
@@ -83,4 +85,44 @@ test('stale template favorite status cannot replace the latest write', async () 
   await reading;
   assert.equal(page.data.isLiked, true);
   assert.equal(page.data.likeCount, 3);
+});
+
+
+test('the template owner opens one editable note and ignores a late account response', async () => {
+  let finish, requests = [];
+  const { page, navigations, storage } = mountTemplate((...args) => {
+    requests.push(args);
+    return new Promise(resolve => { finish = resolve; });
+  });
+  Object.assign(page.data, { contentReady: true, canSaveTemplateNote: true, template: { creator_user_id: 15 } });
+  const save = page.saveTemplateNote();
+  await page.saveTemplateNote();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0][0], '/api/v1/miniprogram/workbench/contents/from-template');
+  assert.equal(requests[0][2].template_id, 15);
+  finish({ content_id: 'draft-one' });
+  await save;
+  assert.equal(navigations[0], '/pages/contentedit/contentedit?id=draft-one');
+  const pending = page.saveTemplateNote();
+  storage.token = 'session-b';
+  finish({ content_id: 'previous-account-draft' });
+  await pending;
+  assert.equal(navigations.length, 1);
+});
+
+test('explicit like updates only the independent count and retains a known zero', async () => {
+  const { page, writes } = mountTemplate(async (path, method, body) => {
+    assert.match(path, /\/templates\/15\/explicit-like$/);
+    assert.equal(method, 'POST');
+    assert.equal(body.liked, false);
+    return { explicit_liked: false, explicit_like_count: 0 };
+  });
+  Object.assign(page.data, { contentReady: true, explicitLiked: true, explicitLikeCount: 1, isLiked: true, favoriteCount: 3 });
+  await page.toggleTemplateExplicitLike();
+  assert.equal(page.data.explicitLiked, false);
+  assert.equal(page.data.explicitLikeCount, 0);
+  assert.equal(page.data.isLiked, true);
+  assert.equal(page.data.favoriteCount, 3);
+  assert.equal(writes.length, 0);
+  assert.match(wxml, /浏览 暂无统计/);
 });
