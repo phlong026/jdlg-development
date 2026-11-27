@@ -21,7 +21,8 @@ function normalizedMedia(item, type, mediaID) {
 
 Page({
   data: {
-    loading: true, loadError: '', error: '', notice: '', saving: false, quoting: false, submitting: false, polishing: false, submissionUncertain: false,
+    loading: true, loadError: '', checkingCapabilities: false, draftLoading: false, draftLoadError: '',
+    error: '', notice: '', saving: false, quoting: false, submitting: false, polishing: false, submissionUncertain: false,
     polishCapability: { enabled: false, disabled_reason: '', total_stones: 0, config_version: 0 }, polishPending: false,
     capabilities: {}, limits: rules.DEFAULT_LIMITS, modeOptions: [], activeTab: 'creation', mode: 'text', selectedModeEnabled: false,
     name: '', prompt: '', reference_prompt: '', draft_id: '', revision: 0,
@@ -42,7 +43,7 @@ Page({
     this._token = String(wx.getStorageSync('token') || '');
     this._editVersion = 0;
     this._tabStates = {};
-    this.setData({ saving: false, quoting: false, submitting: false, polishing: false });
+    this.setData({ saving: false, quoting: false, submitting: false, polishing: false, draftLoading: !!this.options.draft_id, draftLoadError: '' });
     try { if (api.pendingPolish && api.pendingPolish()) this.setData({ polishPending: true }); }
     catch (_) { /* Account profile loading must not prevent draft editing. */ }
     try { if (api.pendingSubmission && api.pendingSubmission()) this.setData({ submissionUncertain: true }); }
@@ -69,34 +70,54 @@ Page({
 
   async load() {
     const epoch = this._loadEpoch = (this._loadEpoch || 0) + 1;
-    this.setData({ loading: true, loadError: '' });
+    this.setData({ loading: true, draftLoading: !!this.options.draft_id, loadError: '' });
+    const capabilities = await this.readCapabilities();
+    if (!this.current(epoch)) return;
+    const initialMode = this.options.kind === 'reference' ? 'reference' : 'text';
+    this.setData({ loading: false, activeTab: initialMode === 'reference' ? 'reference' : 'creation', mode: initialMode });
+    this.applyCapabilities(capabilities, false);
+    this.seedTabStates();
+    const polish = this.loadPolishCapability(epoch);
+    if (this.options.draft_id) await this.restoreDraft(this.options.draft_id, epoch);
+    else this.scheduleAutoQuote();
+    await polish;
+    if (!this.current(epoch)) return;
+    if (this.data.submissionUncertain) await this.checkSubmission();
+    if (this.data.polishPending) await this.checkPolishPending();
+  },
+
+  async readCapabilities() {
     try {
       const capabilities = await api.capabilities();
-      if (!this.current(epoch)) return;
-      const modeOptions = ['text', 'first_frame', 'first_last_frame', 'reference'].map(code => {
-        const server = (capabilities.modes || []).find(item => item.code === code) || {};
-        return { code, enabled: !!server.enabled, disabled_reason: server.disabled_reason || '' };
-      });
-      const initialMode = this.options.kind === 'reference' ? 'reference' : 'text';
-      const base = this.parameterState(capabilities, initialMode, (capabilities.resolutions || [])[0]);
-      this.setData(Object.assign({
-        loading: false, capabilities, limits: Object.assign({}, rules.DEFAULT_LIMITS, capabilities.reference_limits || {}),
-        modeOptions, activeTab: initialMode === 'reference' ? 'reference' : 'creation', mode: initialMode,
-        selectedModeEnabled: this.modeEnabled(initialMode, modeOptions),
-      }, base));
-      this.seedTabStates();
-      await this.loadPolishCapability(epoch);
-      if (this.options.draft_id) await this.restoreDraft(this.options.draft_id, epoch);
-      else this.scheduleAutoQuote();
-      if (!this.current(epoch)) return;
-      if (this.data.submissionUncertain) await this.checkSubmission();
-      if (this.data.polishPending) await this.checkPolishPending();
-    } catch (error) {
-      if (!this.current(epoch)) return;
-      const base = this.parameterState({}, 'text', '768p');
-      this.setData(Object.assign({ loading: false, loadError: error.message || '生成能力加载失败，仍可编辑并保存草稿' }, base));
-      this.seedTabStates();
-    }
+      return capabilities && typeof capabilities.enabled === 'boolean' ? capabilities : null;
+    } catch (_) { return null; }
+  },
+  applyCapabilities(value, preserveDraft) {
+    const capabilities = value || {};
+    const modeOptions = ['text', 'first_frame', 'first_last_frame', 'reference'].map(code => {
+      const server = (capabilities.modes || []).find(item => item.code === code) || {};
+      return { code, enabled: !!server.enabled, disabled_reason: server.disabled_reason || '' };
+    });
+    const mode = this.data.mode;
+    const parameters = this.parameterState(capabilities, mode, this.data.resolution, this.data, preserveDraft);
+    this.setData(Object.assign({
+      capabilities, limits: Object.assign({}, rules.DEFAULT_LIMITS, capabilities.reference_limits || {}),
+      loadError: value ? '' : '暂时无法读取生成状态，可继续编辑草稿',
+      modeOptions, selectedModeEnabled: this.modeEnabled(mode, modeOptions), quote: null, quoteReady: false,
+    }, parameters));
+  },
+  async retryCapabilities() {
+    if (this.data.checkingCapabilities || this.data.saving || this.data.quoting || this.data.submitting || this.data.polishing) return;
+    const epoch = this._loadEpoch;
+    this.setData({ checkingCapabilities: true });
+    const capabilities = await this.readCapabilities();
+    if (!this.current(epoch)) return;
+    this.setData({ checkingCapabilities: false });
+    this.applyCapabilities(capabilities, true);
+    this.scheduleAutoQuote();
+  },
+  retryDraftLoad() {
+    if (this.options.draft_id && !this.data.draftLoading) return this.restoreDraft(this.options.draft_id, this._loadEpoch);
   },
 
   modeEnabled(mode, options) { return !!((options || this.data.modeOptions).find(item => item.code === mode) || {}).enabled; },
@@ -109,14 +130,18 @@ Page({
       if (this.current(epoch)) this.setData({ polishCapability: { enabled: false, disabled_reason: error.message || 'AI 润色暂不可用', total_stones: 0, config_version: 0 } });
     }
   },
-  parameterState(capabilities, mode, resolution, previous) {
-    const resolutions = capabilities.resolutions || ['768p'];
+  parameterState(capabilities, mode, resolution, previous, preserveDraft = false) {
+    const resolutions = capabilities.resolutions?.length ? capabilities.resolutions.slice() : ['768p', '2k'];
+    if (preserveDraft && ['768p', '2k'].includes(resolution) && !resolutions.includes(resolution)) resolutions.push(resolution);
     const nextResolution = resolutions.includes(resolution) ? resolution : resolutions[0];
-    const ratios = rules.ratioOptionsForMode(mode, capabilities.ratios || ['16:9', '9:16']);
-    const durations = (capabilities.durations_by_resolution || {})[nextResolution] || [5];
+    const ratios = rules.ratioOptionsForMode(mode, capabilities.ratios || ['16:9', '9:16', '1:1', 'adaptive']);
+    const availableDurations = (capabilities.durations_by_resolution || {})[nextResolution];
+    const durations = availableDurations?.length ? availableDurations.slice() : Array.from({ length: 12 }, (_, index) => index + 4);
+    const savedDuration = Number(previous && previous.duration);
+    if (preserveDraft && Number.isInteger(savedDuration) && savedDuration >= 4 && savedDuration <= 30 && !durations.includes(savedDuration)) durations.push(savedDuration);
     const quantities = Array.from({ length: Number(capabilities.quantity_max || 1) }, (_, index) => index + 1);
     const ratio = ratios.includes(previous && previous.ratio) ? previous.ratio : ratios[0] || '';
-    const duration = durations.includes(Number(previous && previous.duration)) ? Number(previous.duration) : durations[0];
+    const duration = durations.includes(savedDuration) ? savedDuration : durations.includes(5) ? 5 : durations[0];
     const quantity = quantities.includes(Number(previous && previous.quantity)) ? Number(previous.quantity) : quantities[0];
     return {
       ratioOptions: ratios, resolutionOptions: resolutions, durationOptions: durations, quantityOptions: quantities,
@@ -127,7 +152,7 @@ Page({
       durationLabel: `${duration}秒`, quantityLabel: `${quantity}条`,
     };
   },
-  parameterPatch(mode, resolution) { return this.parameterState(this.data.capabilities, mode, resolution || this.data.resolution, this.data); },
+  parameterPatch(mode, resolution) { return this.parameterState(this.data.capabilities, mode, resolution || this.data.resolution, this.data, !resolution || resolution === this.data.resolution); },
   decorateReferences(references) {
     const counts = { image: 0, video: 0, audio: 0 };
     return (references || []).map((item, index) => {
@@ -165,22 +190,27 @@ Page({
     this._tabStates[this.data.activeTab] = this.captureTab(this.data.activeTab);
     const saved = this._tabStates[tab] || this.defaultTab(tab);
     const mode = tab === 'reference' ? 'reference' : (saved.mode || 'text');
-    const parameters = this.parameterState(this.data.capabilities, mode, saved.resolution, saved);
+    const parameters = this.parameterState(this.data.capabilities, mode, saved.resolution, saved, true);
     this._editVersion += 1;
     this.setData(Object.assign({}, saved, parameters, { activeTab: tab, mode, selectedModeEnabled: this.modeEnabled(mode), quote: null, error: '', notice: '' }));
     this.scheduleAutoQuote();
   },
 
   async restoreDraft(id, epoch) {
+    this.setData({ draftLoading: true, draftLoadError: '' });
     const editVersion = this._editVersion || 0;
     try {
       const draft = await api.getDraft(id);
-      if (!this.current(epoch) || editVersion !== (this._editVersion || 0)) return;
+      if (!this.current(epoch)) return;
+      if (editVersion !== (this._editVersion || 0)) {
+        this.setData({ draftLoadError: '草稿尚未恢复，请重试读取' });
+        return;
+      }
       const activeTab = draft.mode === 'reference' ? 'reference' : 'creation';
       const references = this.decorateReferences((draft.references || []).map((item, index) => Object.assign(normalizedMedia(item, item.media_type, item.media_id), {
         position: Number(item.position || index + 1), label: item.name || `参考素材 ${item.position || index + 1}`,
       })));
-      const parameters = this.parameterState(this.data.capabilities, draft.mode, draft.resolution, draft);
+      const parameters = this.parameterState(this.data.capabilities, draft.mode, draft.resolution, draft, true);
       this.setData(Object.assign({}, draft, parameters, {
         loading: false, activeTab, references,
         firstFrame: normalizedMedia(draft.first_frame, 'image', draft.first_frame_media_id),
@@ -192,7 +222,11 @@ Page({
       if (!this.current(epoch) || editVersion !== (this._editVersion || 0)) return;
       this.seedTabStates();
       this.scheduleAutoQuote();
-    } catch (error) { if (this.current(epoch)) this.setData({ error: error.message || '草稿恢复失败，可重试' }); }
+    } catch (_) {
+      if (this.current(epoch)) this.setData({ draftLoadError: '草稿暂时无法恢复' });
+    } finally {
+      if (this.current(epoch)) this.setData({ draftLoading: false });
+    }
   },
   async hydrateDraftMedia(epoch, editVersion) {
     const requests = [];
@@ -391,12 +425,13 @@ Page({
   },
   validate() { const checked = rules.validateCreation(this.validationInput(), this.data.capabilities); if (!checked.ok) this.setData({ error: checked.message }); return checked.ok; },
   async persistDraft() {
+    if (this.options?.draft_id && !this.data.draft_id) throw new Error('请先恢复原草稿');
     const input = this.draftInput();
     if (this.data.draft_id) return api.updateDraft(this.data.draft_id, Object.assign({}, input, { expected_revision: Number(this.data.revision) }));
     return api.createDraft(input);
   },
   async saveDraft() {
-    if (this.data.saving || this.data.quoting || this.data.submitting || this.data.polishing) return null;
+    if (this.data.draftLoading || this.data.draftLoadError || this.data.saving || this.data.quoting || this.data.submitting || this.data.polishing) return null;
     const session = this.session();
     const version = this._editVersion || 0;
     this.setData({ saving: true, error: '', notice: '' });
@@ -413,8 +448,15 @@ Page({
     }
   },
 
+  pricedParametersAvailable() {
+    const { capabilities, resolution, duration } = this.data;
+    const durations = capabilities.durations_by_resolution?.[resolution];
+    return (!capabilities.resolutions || capabilities.resolutions.includes(resolution))
+      && (!capabilities.durations_by_resolution || !!durations?.includes(duration));
+  },
   generationReady() {
-    return !!this.data.capabilities.enabled && !!this.data.selectedModeEnabled && rules.validateCreation(this.validationInput(), this.data.capabilities).ok;
+    return !!this.data.capabilities.enabled && !!this.data.selectedModeEnabled && this.pricedParametersAvailable()
+      && rules.validateCreation(this.validationInput(), this.data.capabilities).ok;
   },
   scheduleAutoQuote() {
     if (this._quoteTimer) clearTimeout(this._quoteTimer);
@@ -429,6 +471,10 @@ Page({
         ? this.data.modeOptions.find(item => item.code === this.data.mode)?.disabled_reason
         : this.data.capabilities.disabled_reason;
       this.setData({ quote: null, quoteReady: false, quoteStatus: 'disabled', quoteHint: reason || '生成能力尚未开放' });
+      return;
+    }
+    if (!this.pricedParametersAvailable()) {
+      this.setData({ quote: null, quoteReady: false, quoteStatus: 'disabled', quoteHint: '当前清晰度或时长暂未开放，可保存草稿' });
       return;
     }
     if (!this.generationReady()) {

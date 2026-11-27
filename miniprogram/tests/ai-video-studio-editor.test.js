@@ -165,6 +165,66 @@ test('saving a draft does not require generation-ready inputs', async () => {
   assert.equal(page.data.draft_id, 'draft-empty');
 });
 
+test('an unpriced workspace still saves a valid new reference draft', async () => {
+  let savedInput;
+  const page = instance(loadPage({
+    capabilities: async () => ({ enabled: false, resolutions: [], durations_by_resolution: {}, modes: [] }),
+    createDraft: async input => { savedInput = input; return { draft_id: 'offline-new', revision: 1 }; },
+  }), { options: { kind: 'reference' }, _tabStates: {} });
+  await page.load();
+  await page.saveDraft();
+  assert.equal(savedInput.mode, 'reference');
+  assert.equal(savedInput.resolution, '768p');
+  assert.ok(savedInput.duration >= 4 && savedInput.duration <= 15);
+  assert.equal(page.data.quoteReady, false);
+});
+
+test('capability failure still restores the existing draft and retries without resetting edits', async () => {
+  let capsReads = 0, savedInput, creates = 0, quotes = 0;
+  const page = instance(loadPage({
+    capabilities: async () => {
+      if (++capsReads === 1) throw new Error('network');
+      return { enabled: true, resolutions: ['768p'], durations_by_resolution: { '768p': [5] }, modes: [{ code: 'reference', enabled: true }] };
+    },
+    getDraft: async () => ({ draft_id: 'draft-2k', revision: 3, mode: 'reference', reference_prompt: '旧描述', resolution: '2k', duration: 8, ratio: '1:1', quantity: 1 }),
+    createDraft: async () => { creates++; },
+    updateDraft: async (id, input) => { savedInput = { id, ...input }; return { draft_id: id, revision: 4 }; },
+    quote: async () => { quotes++; },
+  }), { options: { draft_id: 'draft-2k' }, _tabStates: {} });
+  await page.load();
+  assert.match(page.data.loadError, /无法读取生成状态/);
+  assert.equal(page.data.draft_id, 'draft-2k');
+  assert.equal(page.data.resolution, '2k');
+  assert.equal(page.data.duration, 8);
+  assert.equal(page.data.ratio, '1:1');
+  page.inputField({ currentTarget: { dataset: { field: 'reference_prompt' } }, detail: { value: '正在编辑的新描述' } });
+  await page.retryCapabilities();
+  assert.equal(page.data.loadError, '');
+  assert.equal(page.data.reference_prompt, '正在编辑的新描述');
+  assert.equal(page.data.quoteReady, false);
+  await page.saveDraft();
+  assert.equal(savedInput.id, 'draft-2k');
+  assert.equal(savedInput.expected_revision, 3);
+  assert.equal(savedInput.reference_prompt, '正在编辑的新描述');
+  assert.equal(savedInput.resolution, '2k');
+  assert.equal(savedInput.duration, 8);
+  assert.equal(creates, 0);
+  assert.equal(quotes, 0);
+});
+
+test('a missing existing draft cannot be accidentally saved as a new draft', async () => {
+  let creates = 0;
+  const page = instance(loadPage({
+    capabilities: async () => ({ enabled: false }),
+    getDraft: async () => { throw new Error('draft unavailable'); },
+    createDraft: async () => { creates++; return { draft_id: 'unexpected' }; },
+  }), { options: { draft_id: 'missing-draft' }, _tabStates: {} });
+  await page.load();
+  assert.equal(await page.saveDraft(), null);
+  assert.equal(creates, 0);
+  assert.equal(page.data.draftLoadError, '草稿暂时无法恢复');
+});
+
 test('manual save is serialized behind an automatic quote write', async () => {
   let creates = 0;
   const page = instance(loadPage({ createDraft: async () => { creates += 1; return { draft_id: 'unexpected', revision: 1 }; } }), {

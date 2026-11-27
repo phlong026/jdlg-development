@@ -178,3 +178,25 @@ for (const extension of ['ts', 'js']) {
     assert.equal(page.data.capabilities.disabled_reason, '运营暂未开放');
   });
 }
+
+
+test('studio creation is the first actionable section and both record lists use the same history selector', () => {
+  const root = path.resolve(__dirname, '../miniprogram/pages/aivideostudio');
+  const markup = fs.readFileSync(path.join(root, 'index.wxml'), 'utf8');
+  const source = fs.readFileSync(path.join(root, 'index.js'), 'utf8');
+  assert.doesNotMatch(markup, /studio-hero|<image\s/);
+  assert.ok(markup.indexOf('data-kind="standard"') < markup.indexOf('创作记录'));
+  assert.match(markup, /data-tab="drafts" bindtap="switchHistoryTab"/);
+  assert.match(markup, /data-tab="batches" bindtap="switchHistoryTab"/);
+  let page;
+  vm.runInNewContext(source, { require: () => ({}), Page(value) {
+    page = { ...value, setData(patch) { Object.assign(this.data, patch); } };
+  } });
+  assert.equal(page.data.historyTab, 'drafts');
+  page.switchHistoryTab({ currentTarget: { dataset: { tab: 'batches' } } });
+  assert.equal(page.data.historyTab, 'batches');
+  page.switchHistoryTab({ currentTarget: { dataset: { tab: 'unrecognized' } } });
+  assert.equal(page.data.historyTab, 'batches');
+  page.switchHistoryTab({ currentTarget: { dataset: { tab: 'drafts' } } });
+  assert.equal(page.data.historyTab, 'drafts');
+});

@@ -9,7 +9,7 @@
     <view class="draft-row">
       <input class="draft-name" maxlength="60" value="{{name}}" data-field="name" bindinput="inputField" placeholder="给这次创作起个名字" />
       <mini-icon class="edit-mark" name="edit" size="16px" />
-      <button class="draft-save" bindtap="saveDraft" loading="{{saving}}" disabled="{{saving || quoting || submitting || polishing}}">存草稿</button>
+      <button class="draft-save" bindtap="saveDraft" loading="{{saving}}" disabled="{{loading || draftLoading || draftLoadError || saving || quoting || submitting || polishing}}">存草稿</button>
     </view>
 
     <view class="tool-row">
@@ -21,7 +21,9 @@
     </view>
 
     <view wx:if="{{loading}}" class="inline-state">正在读取生成能力…</view>
-    <view wx:if="{{loadError}}" class="inline-state state-error"><text>{{loadError}}</text><text class="retry" bindtap="load">重试</text></view>
+    <view wx:if="{{loadError}}" class="inline-state state-error"><text>{{loadError}}</text><text class="retry" bindtap="retryCapabilities">{{checkingCapabilities ? '正在重试…' : '重试'}}</text></view>
+    <view wx:if="{{draftLoading}}" class="inline-state">正在恢复原草稿…</view>
+    <view wx:if="{{draftLoadError}}" class="inline-state state-error"><text>{{draftLoadError}}</text><text class="retry" bindtap="retryDraftLoad">重试</text></view>
     <view wx:if="{{!loading && !loadError && !capabilities.enabled}}" class="capability-note">{{capabilities.disabled_reason || '生成暂未开放'}}，可先保存草稿</view>
     <view wx:if="{{submissionUncertain}}" class="inline-state"><text>上次提交结果待核对</text><text class="retry" bindtap="checkSubmission">查询</text><text class="retry" bindtap="recoverSubmission">按原请求恢复</text></view>
     <view wx:if="{{polishPending}}" class="inline-state"><text>上次润色任务待核对</text><text class="retry" bindtap="checkPolishPending">查询</text></view>
