@@ -319,7 +319,7 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 			trackingResponse(c, nil, err)
 			return
 		}
-		serveContentMediaBytes(c, svc, media.Asset)
+		serveProjectNoteMedia(c, svc, media.Asset)
 	})
 	manage.PATCH("/notes/:id", func(c *gin.Context) {
 		var input struct {
@@ -419,7 +419,7 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 			trackingResponse(c, nil, err)
 			return
 		}
-		serveContentMediaBytes(c, svc, asset)
+		serveProjectNoteMedia(c, svc, asset)
 	})
 	root.POST("/shared/:token/media/:id/playback", func(c *gin.Context) {
 		asset, err := svc.ProjectNoteReadShareMedia(c.Request.Context(), c.Param("token"), deps.actor(c), c.Param("id"))

@@ -175,8 +175,13 @@ func projectNoteRequest(t *testing.T, router http.Handler, method, path string, 
 
 func projectNoteMediaUpload(t *testing.T, router http.Handler, path string) *httptest.ResponseRecorder {
 	t.Helper()
+	return projectNoteMediaUploadSize(t, router, path, 2, 3)
+}
+
+func projectNoteMediaUploadSize(t *testing.T, router http.Handler, path string, width, height int) *httptest.ResponseRecorder {
+	t.Helper()
 	var imageData bytes.Buffer
-	if err := png.Encode(&imageData, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
+	if err := png.Encode(&imageData, image.NewRGBA(image.Rect(0, 0, width, height))); err != nil {
 		t.Fatal(err)
 	}
 	var body bytes.Buffer

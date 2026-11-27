@@ -692,3 +692,29 @@ func TestNonmemberShareReceiptKeepsNotificationEligibilityUntilShareRevoked(t *t
 		t.Fatalf("revoked share retained notice: %v %v", ok, err)
 	}
 }
+
+func TestProjectNoteProjectListUsesSavedDraftCoverUntilDeleted(t *testing.T) {
+	svc, designer, _ := projectNoteFixture(t)
+	ctx := context.Background()
+	project, err := svc.ProjectNoteCreateProject(ctx, designer, ProjectNoteProjectInput{Name: "未固定草稿", Owner: "owner-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cover := Asset{ID: "draft-cover-0001", Kind: "image", URL: projectNoteMediaURL(project.ID, "draft-cover-0001"), Width: 1000, Height: 800, MIME: "image/jpeg"}
+	seedProjectNoteMediaRecord(t, svc, project, cover)
+	note, err := svc.ProjectNoteCreateNote(ctx, designer, project.ID, ProjectNoteDraft{Title: "草稿封面", Body: "正文", BodyFormat: "plain", CoverID: cover.ID, MediaIDs: []string{cover.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := svc.ProjectNoteListProjects(ctx, designer, 30, "", "")
+	if err != nil || len(page.Items) != 1 || page.Items[0].PreviewMedia == nil || page.Items[0].PreviewMedia.ID != cover.ID {
+		t.Fatalf("draft preview = %+v, err=%v", page, err)
+	}
+	if _, err := svc.ProjectNoteDelete(ctx, designer, note.ID, note.Revision); err != nil {
+		t.Fatal(err)
+	}
+	page, err = svc.ProjectNoteListProjects(ctx, designer, 30, "", "")
+	if err != nil || len(page.Items) != 1 || page.Items[0].PreviewMedia != nil {
+		t.Fatalf("deleted draft preview = %+v, err=%v", page, err)
+	}
+}

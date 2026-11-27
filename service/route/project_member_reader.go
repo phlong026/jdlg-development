@@ -22,7 +22,7 @@ func registerProjectMemberReader(root *gin.RouterGroup, svc *tracking.Service, d
 			trackingResponse(c, nil, err)
 			return
 		}
-		serveContentMediaBytes(c, svc, asset)
+		serveProjectNoteMedia(c, svc, asset)
 	})
 	root.POST("/member-projects/:id/versions/:version/media/:media/playback", func(c *gin.Context) {
 		actor := deps.actor(c)

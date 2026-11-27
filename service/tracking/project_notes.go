@@ -626,7 +626,7 @@ func projectNoteAttachPreviewMedia(r Repository, scope Scope, projects []Project
 		versionProjects[versionID] = append(versionProjects[versionID], index)
 	}
 	if len(versionIDs) == 0 {
-		return nil
+		return projectNoteAttachDraftPreviewMedia(r, scope, projects)
 	}
 	rows, err := pageRecords(r, projectNoteVersionKind, RecordQuery{
 		Owners: scope.Owners, IDs: versionIDs, Limit: len(versionIDs),
@@ -649,6 +649,75 @@ func projectNoteAttachPreviewMedia(r Repository, scope Scope, projects []Project
 				continue
 			}
 			projects[index].PreviewMedia = projectNoteVersionPreviewMedia(version)
+		}
+	}
+	return projectNoteAttachDraftPreviewMedia(r, scope, projects)
+}
+
+// Missing fixed-version covers can use a recently saved active draft in the
+// designer list. Keep this lookup bounded even for projects with a long history.
+func projectNoteAttachDraftPreviewMedia(r Repository, scope Scope, projects []ProjectNoteProject) error {
+	projectIndexes := make(map[string]int, len(projects))
+	var projectIDs []string
+	for index, project := range projects {
+		if project.PreviewMedia == nil && project.DesignerID == scope.Actor && scope.Allows(project.Owner) {
+			projectIndexes[project.ID] = index
+			projectIDs = append(projectIDs, project.ID)
+		}
+	}
+	if len(projectIDs) == 0 {
+		return nil
+	}
+	rows, err := pageRecords(r, projectNoteKind, RecordQuery{
+		Owners: scope.Owners, Sessions: projectIDs, Descending: true, Limit: 150,
+	})
+	if err != nil {
+		return err
+	}
+	type candidate struct {
+		projectID string
+		mediaIDs  []string
+	}
+	var candidates []candidate
+	var assetIDs []string
+	assetSeen := make(map[string]bool)
+	projectCount := make(map[string]int)
+	for _, row := range rows {
+		index, ok := projectIndexes[row.Session]
+		if !ok || row.Owner != projects[index].Owner || projectCount[row.Session] >= 3 {
+			continue
+		}
+		var note ProjectNote
+		if json.Unmarshal(row.Payload, &note) != nil || note.ID != row.ID || note.ProjectID != row.Session {
+			continue
+		}
+		ids := append([]string{note.CoverID}, note.MediaIDs...)
+		if len(ids) > 1 || note.CoverID != "" {
+			projectCount[row.Session]++
+			candidates = append(candidates, candidate{note.ProjectID, ids})
+		}
+		for _, id := range ids {
+			if id != "" && !assetSeen[id] {
+				assetIDs = append(assetIDs, id)
+				assetSeen[id] = true
+			}
+		}
+	}
+	assets, err := projectNoteReadPreviewAssets(r, scope.Owners, assetIDs)
+	if err != nil {
+		return err
+	}
+	for _, candidate := range candidates {
+		project := &projects[projectIndexes[candidate.projectID]]
+		if project.PreviewMedia != nil {
+			continue
+		}
+		for _, id := range candidate.mediaIDs {
+			media := assets[id]
+			if media.ProjectID == project.ID && media.Owner == project.Owner && media.Asset.Kind == "image" {
+				project.PreviewMedia = &ProjectNotePreviewMedia{ID: id, Kind: "image", Width: media.Asset.Width, Height: media.Asset.Height}
+				break
+			}
 		}
 	}
 	return nil
@@ -680,6 +749,28 @@ func projectNoteDetailRows(r Repository, kind, projectID string) ([]Record, bool
 		rows = rows[:50]
 	}
 	return rows, truncated, nil
+}
+
+// Batch metadata lookups keep project detail bounded when several notes have many attachments.
+func projectNoteReadPreviewAssets(r Repository, owners, ids []string) (map[string]ProjectNoteMedia, error) {
+	const batchSize = 200
+	assets := make(map[string]ProjectNoteMedia, len(ids))
+	for start := 0; start < len(ids); start += batchSize {
+		batch := ids[start:min(start+batchSize, len(ids))]
+		rows, err := scopedRecords(r, projectNoteMediaKind, RecordQuery{Owners: owners, IDs: batch, Limit: len(batch)})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			var stored ProjectNoteMedia
+			if json.Unmarshal(row.Payload, &stored) != nil || stored.ProjectID == "" || stored.Owner != row.Owner || stored.Asset.ID != row.ID {
+				continue
+			}
+			stored.Asset.URL = ""
+			assets[row.ID] = stored
+		}
+	}
+	return assets, nil
 }
 
 // ProjectNoteGetProjectDetail is the bounded restore payload for the designer
@@ -721,36 +812,34 @@ func (s *Service) ProjectNoteGetProjectDetail(ctx context.Context, scope Scope, 
 			return err
 		} else {
 			out.Truncated.Notes = truncated
+			seen := make(map[string]bool)
+			var mediaIDs []string
 			for _, row := range rows {
-				var value ProjectNote
-				if json.Unmarshal(row.Payload, &value) != nil {
+				var note ProjectNote
+				if json.Unmarshal(row.Payload, &note) != nil {
 					return ErrUnavailable
 				}
-				// D2/D11：按草稿 media_ids/cover 回填轻量类型元数据，客户端不再靠扩展名猜测。
-				seen := map[string]bool{}
-				ordered := append([]string{}, value.MediaIDs...)
-				if value.CoverID != "" {
-					ordered = append([]string{value.CoverID}, ordered...)
+				out.Notes = append(out.Notes, note)
+				for _, id := range append([]string{note.CoverID}, note.MediaIDs...) {
+					if id != "" && !seen[id] {
+						mediaIDs = append(mediaIDs, id)
+						seen[id] = true
+					}
 				}
-				for _, mediaID := range ordered {
-					if mediaID == "" || seen[mediaID] {
-						continue
+			}
+			assets, err := projectNoteReadPreviewAssets(r, []string{project.Owner}, mediaIDs)
+			if err != nil {
+				return err
+			}
+			for i := range out.Notes {
+				note := &out.Notes[i]
+				seen := make(map[string]bool)
+				for _, id := range append([]string{note.CoverID}, note.MediaIDs...) {
+					if media, found := assets[id]; found && media.ProjectID == project.ID && media.Owner == project.Owner && !seen[id] {
+						note.Media = append(note.Media, media.Asset)
+						seen[id] = true
 					}
-					seen[mediaID] = true
-					record, readErr := r.Get(projectNoteMediaKind, mediaID)
-					if errors.Is(readErr, ErrNotFound) {
-						continue
-					}
-					if readErr != nil {
-						return readErr
-					}
-					var stored ProjectNoteMedia
-					if json.Unmarshal(record.Payload, &stored) != nil || stored.ProjectID != project.ID {
-						continue
-					}
-					value.Media = append(value.Media, Asset{ID: stored.Asset.ID, Kind: stored.Asset.Kind, Width: stored.Asset.Width, Height: stored.Asset.Height, MIME: stored.Asset.MIME, Title: stored.Asset.Title})
 				}
-				out.Notes = append(out.Notes, value)
 			}
 		}
 		if rows, truncated, err := projectNoteDetailRows(r, projectNoteVersionKind, projectID); err != nil {
