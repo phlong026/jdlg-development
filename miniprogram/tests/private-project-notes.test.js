@@ -1467,6 +1467,7 @@ test('selecting a draft picks its own versions and returning from a fixed versio
   ], versions: [{ version_id: 'version-b', note_id: 'note-b', revision: 2 }, { version_id: 'version-a', note_id: 'note-a', revision: 1 }], feedbacks: [], shares: [] };
   const page = pageHarness('projectnotes', {
     getProjectNoteProject: async () => detail,
+    getProjectNote: async (projectID, id) => ({ ...detail.notes.find(item => item.note_id === id), project_id: projectID }),
     getProjectNoteVersion: async (_, id) => ({ project_id: 'project-one', version_id: id, note_id: 'note-a', revision: 1, title: 'A旧版', body: 'A旧正文', body_format: 'plain', media: [] }),
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
@@ -2697,6 +2698,7 @@ test('discarding edits through the version view rotates the draft instance on re
   const detail = { project: { project_id: 'p' }, notes: [{ note_id: 'n1', revision: 2, title: '方案', body: '正文', body_format: 'plain' }], versions: [{ version_id: 'v1', note_id: 'n1', revision: 2, label: 'V2' }] };
   const page = pageHarness('projectnotes', {
     getProjectNoteProject: async () => detail,
+    getProjectNote: async (projectID, noteID) => ({ ...detail.notes.find(item => item.note_id === noteID), project_id: projectID }),
     getProjectNoteVersion: async (projectID, versionID) => ({ project_id: projectID, version_id: versionID, note_id: 'n1', revision: 2, title: '方案', body: '正文', body_format: 'plain', media: [] }),
   }, {
     showModal: options => options.success({ confirm: true }),
@@ -5545,4 +5547,112 @@ test('clicking the shared preview requests the original with authorization', asy
   await page.openImage({ currentTarget: { dataset: { id: 'image-one' } } });
   assert.deepEqual(downloads, [['private-share-one', 'image-one', undefined]]);
   assert.deepEqual(opened, ['/tmp/original.jpg']);
+});
+
+test('shared reader loads only the visible gallery slide and fetches its next slide on swipe', async () => {
+  const downloads = [];
+  let rows = [{ top: 100, bottom: 500, dataset: { gallery: 'note-gallery-0' } }];
+  const media = ['image-a', 'image-b', 'image-c'].map(media_id => ({ media_id, kind: 'image' }));
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => ({ share: { share_id: 'share-one' }, version: { version_id: 'version-one', body_format: 'plain', body: '正文', media } }),
+    downloadSharedProjectNoteMedia: async (_share, id) => { downloads.push(id); return '/tmp/' + id; },
+  }, {
+    createSelectorQuery() {
+      return { selectAll() { return this; }, fields(_fields, callback) { this.callback = callback; return this; }, exec() { this.callback(rows); } };
+    },
+  });
+  page.onLoad({ pns: 'private-share-one' });
+  await page.loadShared();
+  assert.deepEqual(downloads, ['image-a']);
+  await page.onNoteGalleryChange({ currentTarget: { dataset: { key: 'note-gallery-0' } }, detail: { current: 1 } });
+  assert.deepEqual(downloads, ['image-a', 'image-b']);
+  assert.equal(page.data.media[1].local_path, '/tmp/image-b');
+  rows = [{ top: 2000, bottom: 2400, dataset: { gallery: 'note-gallery-0' } }];
+  await page.onNoteGalleryChange({ currentTarget: { dataset: { key: 'note-gallery-0' } }, detail: { current: 2 } });
+  assert.deepEqual(downloads, ['image-a', 'image-b']);
+});
+
+test('an existing draft prefers the exact single-note request and ignores a slower previous tap', async () => {
+  const pending = new Map(), calls = [];
+  const project = { project_id: 'project-one', name: '项目' };
+  const notes = ['one', 'two'].map(note_id => ({ project_id: project.project_id, note_id, title: note_id, body: '旧正文', body_format: 'plain' }));
+  const page = pageHarness('projectnotes', {
+    getProjectNoteProject: async () => { calls.push('detail'); return { project, notes, versions: [] }; },
+    getProjectNote: (projectID, noteID) => { calls.push([projectID, noteID]); return new Promise(resolve => pending.set(noteID, resolve)); },
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project, notes, versions: [] });
+  const first = page.selectNote({ detail: { value: 0 } });
+  const second = page.selectNote({ detail: { value: 1 } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [['project-one', 'one'], ['project-one', 'two']]);
+  pending.get('two')({ ...notes[1], body: '第二篇新正文' });
+  await second;
+  pending.get('one')({ ...notes[0], body: '慢速第一篇' });
+  await first;
+  assert.equal(page.data.pageView, 'editor');
+  assert.equal(page.data.note.note_id, 'two');
+  assert.equal(page.data.noteBody, '第二篇新正文');
+});
+
+test('reader first-screen fallback is bounded and scroll brings an offscreen image into the queue', async () => {
+  let rows = [];
+  const ids = ['image-a', 'image-b', 'image-c', 'image-d'];
+  const downloads = [];
+  const body = JSON.stringify({ schema: 1, blocks: ids.flatMap(media_id => [{ kind: 'paragraph', text: media_id }, { kind: 'image', media_id }]) });
+  const makeQuery = () => ({ selectAll() { return this; }, fields(_fields, callback) { this.callback = callback; return this; }, exec() { this.callback(rows); } });
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => ({ share: { share_id: 'share-one' }, version: { version_id: 'v', body_format: 'article_v2', body, media: ids.map(media_id => ({ media_id, kind: 'image' })) } }),
+    downloadSharedProjectNoteMedia: async (_share, id) => { downloads.push(id); return '/tmp/' + id; },
+  }, { createSelectorQuery: makeQuery });
+  page.onLoad({ pns: 'private-share-one' });
+  await page.loadShared();
+  assert.deepEqual(downloads, ids.slice(0, 2));
+  rows = [{ top: 80, bottom: 250, dataset: { id: 'image-d' } }, { top: 2400, bottom: 2550, dataset: { id: 'image-c' } }];
+  page.onPageScroll();
+  await new Promise(resolve => setTimeout(resolve, 110));
+  assert.deepEqual(downloads, ['image-a', 'image-b', 'image-d']);
+  await page.loadReaderMediaItem({ currentTarget: { dataset: { id: 'image-c' } } });
+  assert.deepEqual(downloads, ['image-a', 'image-b', 'image-d', 'image-c']);
+});
+
+test('a stale or mismatched single-note result cannot reopen an editor after leaving the project', async () => {
+  let finish;
+  const project = { project_id: 'project-one', name: '项目' };
+  const note = { project_id: project.project_id, note_id: 'one', title: '一', body: '正文', body_format: 'plain' };
+  const page = pageHarness('projectnotes', { getProjectNote: () => new Promise(resolve => { finish = resolve; }) });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project, notes: [note] });
+  let pending = page.selectNote({ detail: { value: 0 } });
+  await new Promise(resolve => setImmediate(resolve));
+  finish({ ...note, project_id: 'other', body: '不同项目的正文' });
+  await pending;
+  assert.equal(page.data.pageView, 'detail');
+  assert.match(page.data.error, /信息不匹配/);
+
+  pending = page.selectNote({ detail: { value: 0 } });
+  await new Promise(resolve => setImmediate(resolve));
+  await page.handleBack();
+  finish({ ...note, body: '迟到正文' });
+  await pending;
+  assert.equal(page.data.pageView, 'list');
+  assert.equal(page.data.noteBody, '');
+  assert.equal(page.data.noteOpenID, '');
+});
+
+test('single-note 404 rechecks project access without opening another draft', async () => {
+  const project = { project_id: 'project-one', name: '项目' };
+  const note = { project_id: project.project_id, note_id: 'one', title: '一', body: '正文', body_format: 'plain' };
+  let detailCalls = 0;
+  const page = pageHarness('projectnotes', {
+    getProjectNote: async () => { throw Object.assign(new Error('笔记已删除'), { statusCode: 404 }); },
+    getProjectNoteProject: async () => { detailCalls++; return { project, notes: [] }; },
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project, notes: [note] });
+  await page.selectNote({ detail: { value: 0 } });
+  assert.equal(detailCalls, 1);
+  assert.equal(page.data.pageView, 'detail');
+  assert.match(page.data.error, /笔记已删除/);
+  assert.equal(page.data.noteOpenID, '');
 });

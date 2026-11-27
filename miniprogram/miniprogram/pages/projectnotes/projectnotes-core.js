@@ -8,7 +8,7 @@ const { startAIStream } = require('../../utils/ai-stream');
 const { ANTI_FABRICATION_CLAUSE, noteWritingPrompt } = require('../../utils/writing-policy');
 
 const blankProtected = () => ({
-  pageView: 'list', navigationTitle: '我的项目', projectSettingsOpen: false, projectManagementOpen: false, projectLoadFailed: false,
+  pageView: 'list', noteOpenID: '', navigationTitle: '我的项目', projectSettingsOpen: false, projectManagementOpen: false, projectLoadFailed: false,
   projectKeyword: '', projectVisibleCount: 0, projectCursor: '', projectTotal: null, projectListLoading: false, projectListError: '', projectStatus: '', projectStatusIndex: 0,
   projectStatusChoices: [{ key: '', label: '全部状态' }, { key: 'initial', label: '初步方案' }, { key: 'revising', label: '修改中' }, { key: 'confirmed', label: '已确认' }, { key: 'archived', label: '已归档' }], packageDeliveryCount: null, pendingFeedbackCount: null, activeMemberCount: null,
   customerRef: '', customerName: '', customerPickerOpen: false, projectCustomers: [], customerKeyword: '', customerCursor: '', customerAsOf: '', customerShareCursor: '', customerWindowNext: '', customerLoading: false, customerError: '',
@@ -300,7 +300,8 @@ Page({
     if (this.data.projectListLoading) this._projectListRefreshNeeded = true;
     this.setData({ projectListLoading: false });
     this.closeNoteVideoPreview();
-    this._noteImageRequest = null; this._noteRowScan = null;
+    this._noteImageRequest = null; this._noteRowScan = null; this._noteOpenRequest = null;
+    this.setData({ noteOpenID: '' });
     this._visible = false; this._epoch = (this._epoch || 0) + 1;
     this._memberRequest = (this._memberRequest || 0) + 1;
     this._versionSharesRequest = (this._versionSharesRequest || 0) + 1;
@@ -506,6 +507,7 @@ Page({
     this._noteMediaUpload = null;
     abortNoteUploadTasks(upload);
     this._versionMediaContext = null;
+    this._projectDetailSnapshot = null; this._noteOpenRequest = null;
     this._noteImageRequest = null; this._noteRowScan = null;
     this._memberRequest = (this._memberRequest || 0) + 1;
     this._versionSharesRequest = (this._versionSharesRequest || 0) + 1;
@@ -542,6 +544,8 @@ Page({
   async handleBack() {
     if (this.data.noteVideoPreview) { this.closeNoteVideoPreview(); return; }
     if (this.data.busy) return;
+    this._noteOpenRequest = null;
+    if (this.data.noteOpenID) this.setData({ noteOpenID: '' });
     if (this.data.pageView === 'shares') {
       this._versionSharesRequest = (this._versionSharesRequest || 0) + 1;
       this.setData({ pageView: 'history', navigationTitle: '管理已发分享', selectedShareVersion: null, versionShareRows: [], versionSharesCursor: '', versionSharesLoaded: false, versionSharesLoading: false, versionSharesError: '', error: '', notice: '' }, () => this.scrollPage('history'));
@@ -1658,6 +1662,7 @@ Page({
   applyProjectDetail(result, notice, fixed, presentation, requestedView) {
     this._saveConflict = false;
     const project = result.project || result, notes = result.notes || [], versions = result.versions || [], shares = result.shares || [];
+    this._projectDetailSnapshot = { ...result, project };
     const requested = this._selectedVersionID || this._targetVersionID;
     if (fixed) { this._selectedNoteID = fixed.note_id; this._newNote = false; }
     const selectedNote = this._selectedNoteID ? notes.find(item => item.note_id === this._selectedNoteID) : null;
@@ -1763,9 +1768,9 @@ Page({
     const item = this.data.historyItems[Number(event.currentTarget.dataset.index)];
     if (!item || this.data.busy) return;
     if (this.data.shareManagementMode && this.data.historyType === 'versions') return this.openVersionShares(item);
-    if (!await this.confirmDiscardChanges()) return;
+    if (!await this.confirmNoteNavigation()) return;
     this._targetFeedbackID = this.data.historyType === 'feedbacks' ? item.feedback_id : '';
-    if (this.data.historyType === 'notes') { this._selectedNoteID = item.note_id; this._newNote = false; this._selectedVersionID = ''; this._targetVersionID = ''; this._nextPageView = 'editor'; }
+    if (this.data.historyType === 'notes') return this.openExistingProjectNote(item.note_id);
     else if (item.version_id) { this._selectedVersionID = item.version_id; this._nextPageView = 'version'; }
     else return;
     await this.refreshProject();
@@ -1773,12 +1778,74 @@ Page({
   async selectNote(event) {
     if (this.data.busy) return;
     const note = this.data.notes[Number(event.detail.value)]; if (!note) return;
-    if (!await this.confirmDiscardChanges()) return;
-    // 已确认放弃当前编辑实例：即使之后回到同一笔记，也必须换新的草稿实例。
-    this.resetDraftInstance();
-    this._targetFeedbackID = ''; this._selectedNoteID = note.note_id; this._newNote = false; this._selectedVersionID = ''; this._targetVersionID = '';
-    this._nextPageView = 'editor';
-    return this.refreshProject();
+    if (!await this.confirmNoteNavigation()) return;
+    return this.openExistingProjectNote(note.note_id);
+  },
+  async confirmNoteNavigation() {
+    const epoch = this._epoch, request = this._projectRequest, view = this.data.pageView;
+    const projectID = this.data.selectedProject && this.data.selectedProject.project_id;
+    return await this.confirmDiscardChanges() && this.current(epoch) && request === this._projectRequest
+      && view === this.data.pageView && this.data.selectedProject && this.data.selectedProject.project_id === projectID && !this.data.busy;
+  },
+  async openExistingProjectNote(noteID) {
+    const project = this.data.selectedProject, snapshot = this._projectDetailSnapshot;
+    if (!project || !noteID || this.data.busy || this.data.accessRecheckRequired || !this.current(this._epoch)) return;
+    const select = () => {
+      // 已确认放弃当前编辑实例，再从精确读取的草稿建立新实例。
+      this.resetDraftInstance();
+      this._targetFeedbackID = ''; this._selectedNoteID = noteID; this._newNote = false; this._selectedVersionID = ''; this._targetVersionID = '';
+    };
+    if (!snapshot || !snapshot.project || snapshot.project.project_id !== project.project_id) {
+      select(); this._nextPageView = 'editor';
+      return this.refreshProject();
+    }
+    const epoch = this._epoch, view = this.data.pageView, request = this._projectRequest, opening = {};
+    const noteSignature = this.noteFormSignature(), projectSignature = this.projectFormSignature();
+    const current = () => this.current(epoch) && this._noteOpenRequest === opening && this._projectRequest === request
+      && this.data.pageView === view && this.data.selectedProject && this.data.selectedProject.project_id === project.project_id;
+    this._noteOpenRequest = opening;
+    this.setData({ noteOpenID: noteID, error: '', notice: '' });
+    try {
+      let draft = await api.getProjectNote(project.project_id, noteID);
+      if (!current()) return;
+      if (!draft || draft.project_id !== project.project_id || draft.note_id !== noteID) throw new Error('笔记信息不匹配，请重新打开。');
+      if (this.data.busy || this.noteFormSignature() !== noteSignature || this.projectFormSignature() !== projectSignature) return;
+      const notes = snapshot.notes || [];
+      const cached = notes.find(item => item.note_id === noteID);
+      // 兼容旧接口。回退仅补同一笔记且同一媒体 ID 的类型元数据。
+      if (!Array.isArray(draft.media) && Array.isArray(cached && cached.media)) {
+        const ids = new Set([draft.cover_media_id, ...(draft.media_ids || [])]);
+        draft = { ...draft, media: cached.media.filter(asset => ids.has(mediaID(asset))) };
+      }
+      select();
+      this.editNote(); this._editorScrollTop = 0;
+      const revised = cached ? notes.map(item => item.note_id === noteID ? draft : item) : [...notes, draft];
+      this.applyProjectDetail({ ...snapshot, project, notes: revised }, '', null, null, 'editor');
+    } catch (error) {
+      if (!current()) return;
+      const status = Number(error && error.statusCode);
+      if (status === 401 || status === 403) { this.handleNoteMediaAccessFailure(status); return; }
+      if (status === 404) {
+        // 单篇不存在和项目已失效都可返回 404。只在这种情况下重验整个项目。
+        try {
+          const fresh = await api.getProjectNoteProject(project.project_id);
+          if (!current()) return;
+          if (!fresh || (fresh.project || fresh).project_id !== project.project_id) { this.handleNoteMediaAccessFailure(404); return; }
+        } catch (failure) {
+          if (!current()) return;
+          const code = Number(failure && failure.statusCode);
+          if ([401, 403, 404].includes(code)) { this.handleNoteMediaAccessFailure(code); return; }
+          this.setData({ accessRecheckRequired: true, notice: '暂时无法核对项目访问权限，请重新加载。' });
+          return;
+        }
+      }
+      this.setData({ error: error && error.message || '笔记暂时无法打开，请重试。' });
+    } finally {
+      if (this._noteOpenRequest === opening) {
+        this._noteOpenRequest = null;
+        if (this.current(epoch)) this.setData({ noteOpenID: '' });
+      }
+    }
   },
   async selectVersion(event) {
     const id = String(event.currentTarget.dataset.id || '');
@@ -1827,7 +1894,7 @@ Page({
     this.setData({ selectedFeedback: feedback, feedbackID: feedback.feedback_id, feedbackReply: feedback.resolution_reply || '' });
   },
   async refreshProject(notice) { const project = this.data.selectedProject; if (project) await this.openProject(project.project_id, this._epoch, notice); },
-  async returnToDraft() { const project = this.data.selectedProject; if (!project || this.data.busy || !await this.confirmDiscardChanges()) return; this._targetVersionID = ''; this._selectedVersionID = ''; this._nextPageView = 'editor'; await this.openProject(project.project_id, this._epoch); },
+  async returnToDraft() { const project = this.data.selectedProject; if (!project || this.data.busy || !await this.confirmNoteNavigation()) return; if (this._selectedNoteID) return this.openExistingProjectNote(this._selectedNoteID); this._targetVersionID = ''; this._selectedVersionID = ''; this._nextPageView = 'editor'; await this.openProject(project.project_id, this._epoch); },
   async exportProjectNoteWord() {
     const project = this.data.selectedProject, version = this.data.frozenVersion;
     if (!project || !version || this.data.busy) return;
