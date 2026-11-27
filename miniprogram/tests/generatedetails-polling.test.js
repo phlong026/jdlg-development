@@ -77,6 +77,34 @@ function harness(extension, context, useProfileGuard = false) {
 }
 
 for (const extension of ['js', 'ts']) {
+  test(`${extension}: draw running and uncertain statuses never display final consumption`, async context => {
+    const { page, requests, open } = harness(extension, context);
+    open();
+    await settle();
+    const first = ok('running');
+    first.data.data.stones_used = 40;
+    requests[0].success(first);
+    await settle();
+    assert.equal(page.data.statusText, '生成中');
+    assert.equal(page.data.stonesLabel, '已先扣，待结算');
+    assert.equal(page.data.displayStones, 40);
+    assert.doesNotMatch(page.data.resultSummary, /成功|实际扣费/);
+    context.mock.timers.tick(3000);
+    await settle();
+    requests[1].success(ok('running', { settlement_status: 'uncertain', charged_stones: 40 }));
+    await settle();
+    assert.equal(page.data.statusText, '结果待核对');
+    assert.equal(page.data.stonesLabel, '已先扣，待结算');
+    context.mock.timers.tick(3000);
+    await settle();
+    requests[2].success(ok('success', { requested_count: 2, generated_count: 1, images: images.slice(0, 1), charged_stones: 40, refunded_stones: 20, stones_used: 20 }));
+    await settle();
+    assert.equal(page.data.statusText, '已完成');
+    assert.equal(page.data.stonesLabel, '实际消耗');
+    assert.equal(page.data.displayStones, 20);
+    assert.match(page.data.resultSummary, /成功生成1张，已退回20灵石，实际扣费20灵石/);
+  });
+
   test(`${extension}: malformed replies and network failures keep the same draw task polling`, async context => {
     const { page, requests, open } = harness(extension, context);
     open();
@@ -121,6 +149,13 @@ for (const extension of ['js', 'ts']) {
     assert.equal(page.data.taskData.status, 'success');
     assert.equal(page.data.taskData.resultImages.length, 0);
     assert.equal(requests.length, 3);
+    assert.match(page.data.resultSummary, /同步/);
+    assert.doesNotMatch(page.data.resultSummary, /成功生成0张/);
+    page.retryTaskStatus();
+    await settle();
+    requests[3].success(ok('success', { images }));
+    await settle();
+    assert.equal(page.data.taskData.resultImages.length, 2);
   });
 
   test(`${extension}: a late response from before foreground recovery cannot replace the result`, async context => {

@@ -9,6 +9,7 @@ const AGENT_HOME_LIMITS = Object.freeze({ attachments: 5, fileBytes: 40 * 1024 *
 const FILE_LIMITS = Object.freeze({ pdf: 20 << 20, jpg: 10 << 20, jpeg: 10 << 20, png: 10 << 20, webp: 10 << 20, txt: 2 << 20, md: 2 << 20 });
 const ATTACHMENT = /^att_[0-9a-f]{32}$/, RUN = /^run_[0-9a-f]{32}$/, CONVERSATION = /^conv_[0-9a-f]{32}$/;
 const MODEL = /^[a-z][a-z0-9_-]{0,63}$/;
+const VOICE_CALLBACK_TIMEOUT_MS = 8000;
 let localSequence = 0;
 const copy = value => JSON.parse(JSON.stringify(value));
 const bytes = value => { try { return encodeURIComponent(value).replace(/%[A-F\d]{2}/g, 'x').length; } catch (_) { return Infinity; } };
@@ -86,7 +87,25 @@ function createAgentHomeController(page) {
     return voiceAttempt === attempt && alive() && visible && !locked()
       && voiceToken() === attempt.token && (!attempt.account || sameSession(attempt.account));
   }
+  function clearVoiceTimer(attempt) {
+    if (attempt.timer !== undefined) clearTimeout(attempt.timer);
+    attempt.timer = undefined;
+  }
+  function watchVoiceCallback(attempt, failure) {
+    clearVoiceTimer(attempt);
+    attempt.timer = setTimeout(() => {
+      attempt.timer = undefined;
+      if (currentVoice(attempt)) {
+        // The UI can recover while the native session still owns its callbacks.
+        voiceAttempt = null;
+        update({ assistantVoiceStage: 'idle' });
+        error(failure);
+      }
+    }, VOICE_CALLBACK_TIMEOUT_MS);
+    if (attempt.timer?.unref) attempt.timer.unref();
+  }
   function finishVoice(attempt) {
+    clearVoiceTimer(attempt);
     attempt.ended = true;
     if (releaseSpeechRecorder(attempt.manager, attempt)) {
       for (const [name, previous] of Object.entries(attempt.previous)) {
@@ -102,7 +121,9 @@ function createAgentHomeController(page) {
   function stopVoice(attempt) {
     if (!attempt.started || attempt.stopping) return;
     attempt.stopping = true;
+    if (currentVoice(attempt)) watchVoiceCallback(attempt, '语音识别未响应，可继续使用键盘输入');
     try { attempt.manager.stop(); } catch (_) {
+      clearVoiceTimer(attempt);
       // Wait for the recorder's own terminal event before handing it to a
       // new homepage. A failed stop can leave native recording in progress.
       if (currentVoice(attempt)) {
@@ -115,6 +136,7 @@ function createAgentHomeController(page) {
   function cancelVoice() {
     const attempt = voiceAttempt;
     if (!attempt) return;
+    clearVoiceTimer(attempt);
     voiceAttempt = null;
     update({ assistantVoiceStage: 'idle' });
     stopVoice(attempt);
@@ -172,6 +194,7 @@ function createAgentHomeController(page) {
       attempt.handlers = {
         onStart() {
           if (attempt.ended || attempt.started) return;
+          clearVoiceTimer(attempt);
           attempt.started = true;
           if (currentVoice(attempt)) update({ assistantVoiceStage: 'recording' });
           else stopVoice(attempt);
@@ -192,6 +215,7 @@ function createAgentHomeController(page) {
         manager[name] = handler;
       }
       update({ assistantVoiceStage: 'starting' });
+      watchVoiceCallback(attempt, '语音启动未响应，可继续使用键盘输入');
       manager.start({ lang: 'zh_CN', duration: 60000 });
     } catch (_) {
       if (finishVoice(attempt)) error('无法开始语音输入，请重试或使用键盘输入');

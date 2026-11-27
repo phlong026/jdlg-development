@@ -103,6 +103,10 @@
               <t-icon name="close-circle" size="88rpx" color="#c48357" />
               <text class="result-state-text">{{taskData.error_message || '这次生成没有成功，请调整内容后再试一次。'}}</text>
             </view>
+            <view class="result-state" wx:elif="{{imageResultPending || taskData.status === 'uncertain'}}">
+              <text class="result-state-text">{{statusText}}</text>
+              <button size="mini" bindtap="retryTaskStatus">刷新结果</button>
+            </view>
             <view class="result-state" wx:else>
               <t-icon name="image-error" size="88rpx" color="#c7b8a4" />
               <text class="result-state-text">暂无可展示图片</text>
@@ -197,7 +201,7 @@
           <text class="info-value">{{taskData.requested_count || 1}} 张</text>
         </view>
 
-        <view class="info-row" wx:if="{{taskData.taskKind === 'image'}}">
+        <view class="info-row" wx:if="{{taskData.taskKind === 'image' && (taskData.status === 'failed' || taskData.status === 'success' && !imageResultPending)}}">
           <text class="info-label">成功生成</text>
           <text class="info-value">{{taskData.generated_count || 0}} 张</text>
         </view>
@@ -212,9 +216,9 @@
           <text class="info-value refund">{{taskData.refunded_stones}} 灵石</text>
         </view>
 
-        <view class="info-row">
-          <text class="info-label">实际消耗</text>
-          <text class="info-value stones">{{taskData.stones_used}} 灵石</text>
+        <view class="info-row" wx:if="{{displayStones !== null}}">
+          <text class="info-label">{{stonesLabel}}</text>
+          <text class="info-value stones">{{displayStones}} 灵石</text>
         </view>
 
         <view class="info-row">

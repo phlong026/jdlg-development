@@ -150,3 +150,31 @@ test('studio list pages reject late same-account responses and keep primary acti
     assert.match(source, /epoch\s*===\s*this\._epoch|epoch\s*===\s*this\._loadEpoch/, name);
   }
 });
+
+
+for (const extension of ['ts', 'js']) {
+  test(`studio ${extension} distinguishes unavailable capability data from disabled generation`, async () => {
+    let capability;
+    let page;
+    const source = fs.readFileSync(path.resolve(__dirname, '../miniprogram/pages/aivideostudio/index.' + extension), 'utf8');
+    vm.runInNewContext(source, {
+      wx: { getStorageSync: () => 'session' },
+      require: () => ({
+        capabilities: async () => { if (!capability) throw new Error('network'); return capability; },
+        listDrafts: async () => ({ items: [{ draft_id: 'draft-1', mode: 'text' }] }),
+        listBatches: async () => ({ items: [{ batch_id: 'batch-1', status: 'running' }] }),
+      }),
+      Page(value) {
+        page = { ...value, _token: 'session', setData(patch) { Object.assign(this.data, patch); } };
+      },
+    });
+    await page.load();
+    assert.match(page.data.capabilityError, /无法读取生成状态/);
+    assert.equal(page.data.drafts[0].draft_id, 'draft-1');
+    assert.equal(page.data.batches[0].status_label, '生成中');
+    capability = { enabled: false, disabled_reason: '运营暂未开放' };
+    await page.load();
+    assert.equal(page.data.capabilityError, '');
+    assert.equal(page.data.capabilities.disabled_reason, '运营暂未开放');
+  });
+}

@@ -190,6 +190,21 @@ test('an automatic quote response is discarded when the editor changes while it 
   assert.equal(page.data.quoting, false);
 });
 
+test('a disabled generation mode shows its reason and can still save a draft', async () => {
+  const page = instance(loadPage(), { data: {
+    capabilities: { enabled: true },
+    mode: 'reference',
+    modeOptions: [{ code: 'reference', enabled: false, disabled_reason: '参考素材暂不可用' }],
+    selectedModeEnabled: false,
+    reference_prompt: '原描述',
+  } });
+  const saved = await page.saveDraft();
+  assert.equal(saved.draft_id, 'draft-1');
+  assert.equal(page.data.reference_prompt, '原描述');
+  assert.equal(page.data.quoteReady, false);
+  assert.equal(page.data.quoteHint, '参考素材暂不可用');
+});
+
 test('generation-ready edits debounce automatic server quotes', async () => {
   let quoteCalls = 0;
   const page = instance(loadPage({ quote: async () => { quoteCalls += 1; return { quote_id: 'auto', total_stones: 12, expires_at: '2999-01-01T00:00:00Z' }; } }), {

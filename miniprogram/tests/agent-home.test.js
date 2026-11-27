@@ -51,7 +51,7 @@ function harness(extension, overrides = {}, shared) {
   const module = { exports: {} };
   let source = fs.readFileSync(path.join(root, 'agent-home.' + extension), 'utf8');
   if (extension === 'ts') source = source.replace(/\nexport \{\};\n?$/, '\n');
-  vm.runInNewContext(source, { module, exports: module.exports, wx, console, Promise, Date, Map, Set,
+  vm.runInNewContext(source, { module, exports: module.exports, wx, console, Promise, Date, Map, Set, setTimeout, clearTimeout,
     require(name) { if (name === './agent-api') return api; if (name === './wechat-voice') return voiceRuntime.exports; throw new Error('unexpected dependency ' + name); },
   }, { filename: 'agent-home.' + extension });
   const page = { data: module.exports.initialAgentHomeData(), __accessOptimistic: false, __accessActiveToken: 'account-a', __accessUserID: 1,
@@ -130,6 +130,29 @@ for (const extension of ['ts', 'js']) {
     assert.equal(h.page.data.assistantPrompt, '');
     h.manager.onStop({ result: '当前页面录音' });
     assert.equal(h.page.data.assistantPrompt, '当前页面录音');
+  });
+
+  test(`${extension}: a missing recording callback returns the homepage to editable text`, async context => {
+    context.mock.timers.enable({ apis: ['setTimeout'] });
+    const h = voiceFixture(extension, { permission: true }); await h.show();
+    h.controller.input('原需求');
+    await h.controller.voice();
+    assert.equal(h.page.data.assistantVoiceStage, 'starting');
+    context.mock.timers.tick(8000);
+    assert.equal(h.page.data.assistantVoiceStage, 'idle');
+    assert.match(h.page.data.assistantError, /键盘输入/);
+    h.manager.onStart();
+    assert.equal(h.voiceCalls.stop, 1);
+    h.manager.onStop({ result: '迟到的语音' });
+    assert.equal(h.page.data.assistantPrompt, '原需求');
+    await h.controller.voice();
+    h.manager.onStart();
+    await h.controller.voice();
+    context.mock.timers.tick(8000);
+    assert.equal(h.page.data.assistantVoiceStage, 'idle');
+    assert.match(h.page.data.assistantError, /键盘输入/);
+    h.manager.onStop({ result: '迟到的转写' });
+    assert.equal(h.page.data.assistantPrompt, '原需求');
   });
 
   test(`${extension}: homepage cannot take over an existing recording on the shared recorder`, async () => {

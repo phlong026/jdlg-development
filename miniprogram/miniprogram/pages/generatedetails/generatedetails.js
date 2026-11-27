@@ -8,6 +8,22 @@ const perf_1 = require("../../utils/perf");
 const shareImage_1 = require("../../utils/shareImage");
 // API基础地址
 const API_BASE_URL = 'https://api.jiadilingguang.com';
+function isDrawTask(data) {
+    return data.task_type === 'ai_draw' || String(data.scene || '').startsWith('ai_draw_') || String(data.scene || '').startsWith('new_minnan_tool_');
+}
+function getTaskDisplayStatus(data) {
+    if (!isDrawTask(data))
+        return data.status;
+    if (data.result?.settlement_status === 'uncertain')
+        return 'uncertain';
+    return data.status === 'running' ? 'processing' : data.status;
+}
+function getDrawDisplayStones(data) {
+    const amount = data.status === 'success' || data.status === 'failed'
+        ? data.result?.stones_used ?? data.stones_used
+        : data.result?.charged_stones ?? data.stones_used;
+    return Number.isSafeInteger(amount) && amount >= 0 ? amount : undefined;
+}
 function getTaskStatusPollDelay(attempt) {
     if (attempt < 2) {
         return 3000;
@@ -168,6 +184,9 @@ Page({
         contentSaving: false,
         loading: true,
         statusText: '',
+        stonesLabel: '实际消耗',
+        displayStones: 0,
+        imageResultPending: false,
         durationText: '',
         resultSummary: '我已为你生成装修图。',
         visualProgressPercent: 6,
@@ -395,6 +414,7 @@ Page({
         }
     },
     setTaskData(data) {
+        data = { ...data, status: getTaskDisplayStatus(data) };
         const previousStatus = String(this.data.taskData?.status || '');
         const restoredProgress = this.getStoredProgressState(data.task_no);
         const nextEntrySource = resolveDetailEntrySource(this.data.entrySource, data);
@@ -424,6 +444,7 @@ Page({
             'processing': '生成中',
             'success': '已完成',
             'failed': '已失败',
+            'uncertain': '结果待核对',
         };
         const createdAtText = this.formatTime(data.created_at);
         data.createdAtText = createdAtText || data.createdAtText || '';
@@ -471,6 +492,10 @@ Page({
             const seconds = (data.result.duration / 1000).toFixed(1);
             durationText = `${seconds}秒`;
         }
+        const isDraw = isDrawTask(data);
+        const isFinal = data.status === 'success' || data.status === 'failed';
+        const displayStones = isDraw ? getDrawDisplayStones(data) : data.stones_used;
+        const imageResultPending = isDraw && data.status === 'success' && !data.resultImages?.length;
         const resultImageInfos = this.buildResultImageInfos(data);
         const safeResultImageIndex = resultImageInfos.length && this.data.currentResultImageIndex < resultImageInfos.length
             ? this.data.currentResultImageIndex
@@ -489,7 +514,10 @@ Page({
         this.setData({
             entrySource: nextEntrySource,
             taskData: data,
-            statusText: statusMap[data.status] || data.status,
+            statusText: imageResultPending ? '结果同步中' : statusMap[data.status] || (isDraw ? '状态待确认' : data.status),
+            stonesLabel: isDraw && !isFinal ? '已先扣，待结算' : '实际消耗',
+            displayStones: displayStones ?? null,
+            imageResultPending,
             durationText: durationText,
             resultSummary: this.buildResultSummary(data),
             currentResultImageIndex: safeResultImageIndex,
@@ -705,7 +733,10 @@ Page({
             if (this.taskStatusPoll !== poll || response?.statusCode !== 200 || response.data?.code !== 0)
                 return;
             const data = response.data.data;
-            if (!data || data.task_no !== taskNo || !['pending', 'processing', 'success', 'failed'].includes(data.status))
+            if (!data || data.task_no !== taskNo)
+                return;
+            const status = getTaskDisplayStatus(data);
+            if (!['pending', 'processing', 'uncertain', 'success', 'failed'].includes(status))
                 return;
             const previous = this.data.taskData;
             const mergedData = {
@@ -729,9 +760,9 @@ Page({
                 ordered_image_urls: Array.isArray(data.ordered_image_urls) ? data.ordered_image_urls : previous.ordered_image_urls,
                 excel_url: data.result?.excel_url ?? previous.excel_url,
             };
-            if (data.status === 'success' && (mergedData.scene === 'ai_draw_single' || mergedData.scene === 'ai_draw_multi')
+            if (status === 'success' && isDrawTask(mergedData)
                 && !this.extractResultImages(mergedData).length) {
-                // 若结果持续缺图，用现有空态收尾，避免一直显示生成中。
+                // Give media time to arrive, then leave a manual query for the same task.
                 poll.emptyImageReplies += 1;
                 if (poll.emptyImageReplies < 3)
                     return;
@@ -741,7 +772,7 @@ Page({
             }
             this.setTaskData(mergedData);
             this.hasLoadedTaskStatus = true;
-            if (data.status === 'success' || data.status === 'failed')
+            if (status === 'success' || status === 'failed')
                 this.stopPolling();
         }
         catch (error) {
@@ -760,6 +791,14 @@ Page({
                 }, delay);
             }
         }
+    },
+    retryTaskStatus() {
+        const taskNo = String(this.data.taskData?.task_no || '').trim();
+        if (!taskNo)
+            return;
+        if (this.taskStatusPoll?.timer !== undefined)
+            this.stopPolling();
+        this.startPolling(taskNo);
     },
     startPolling(taskNo) {
         if (this.taskStatusPoll?.taskNo === taskNo)
@@ -895,16 +934,19 @@ Page({
         return 0;
     },
     buildResultSummary(data) {
+        if (data.status === 'uncertain')
+            return '生成结果待核对，请稍后查看当前任务。';
+        if (isDrawTask(data) && data.status === 'success' && !data.resultImages?.length) {
+            return '效果图正在同步，可以稍后刷新查看。';
+        }
+        if (!['pending', 'processing', 'success', 'failed'].includes(data.status)) {
+            return '正在确认当前任务状态，请稍后查看。';
+        }
         const requestedCount = this.getRequestedCount(data);
         const generatedCount = this.getGeneratedCount(data);
         const refundedStones = this.getRefundedStones(data);
-        const resultSettledStones = Number(data?.result?.stones_used);
-        const directSettledStones = Number(data.stones_used);
-        const settledStones = Number.isFinite(resultSettledStones)
-            ? resultSettledStones
-            : Number.isFinite(directSettledStones)
-                ? directSettledStones
-                : 0;
+        const settledStones = getDrawDisplayStones(data);
+        const chargeText = settledStones === undefined ? '。' : `，实际扣费${settledStones}灵石。`;
         if (data.status === 'pending' || data.status === 'processing') {
             return `本次计划生成${requestedCount}张效果图，请稍等片刻。`;
         }
@@ -914,9 +956,9 @@ Page({
                 : '这次生成没有成功，你可以重新调整描述再试一次。';
         }
         if (requestedCount > generatedCount && refundedStones > 0) {
-            return `本次计划生成${requestedCount}张，成功生成${generatedCount}张，已退回${refundedStones}灵石，实际扣费${settledStones}灵石。`;
+            return `本次计划生成${requestedCount}张，成功生成${generatedCount}张，已退回${refundedStones}灵石${chargeText}`;
         }
-        return `本次已成功生成${generatedCount}张效果图，实际扣费${settledStones}灵石。`;
+        return `本次已成功生成${generatedCount}张效果图${chargeText}`;
     },
     buildResultImageInfos(data) {
         const images = data.resultImages || [];

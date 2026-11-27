@@ -16,7 +16,10 @@
     <view wx:if="{{loading}}" class="state">加载中…</view>
     <view wx:elif="{{error}}" class="state error"><text>{{error}}</text><button class="button-secondary" bindtap="load">重试</button></view>
     <block wx:else>
-      <text wx:if="{{!capabilities.enabled}}" class="availability-note">生成暂未开放，可继续编辑草稿</text>
+      <view wx:if="{{capabilityError}}" class="section-error">
+        <text>{{capabilityError}}</text><text class="text-link" bindtap="load">重试</text>
+      </view>
+      <text wx:elif="{{!capabilities.enabled}}" class="availability-note">{{capabilities.disabled_reason || '生成暂未开放'}}，可继续编辑草稿</text>
       <view class="section">
         <view class="row section-heading"><text class="section-title grow">继续草稿</text><text class="text-link" data-url="/pages/aivideostudio/records?tab=drafts" bindtap="navigate">全部 ›</text></view>
         <view wx:if="{{draftsError}}" class="section-error"><text>{{draftsError}}</text><text class="text-link" bindtap="load">重试</text></view>

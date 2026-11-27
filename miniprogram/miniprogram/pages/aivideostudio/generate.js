@@ -425,7 +425,10 @@ Page({
       return;
     }
     if (!this.data.capabilities.enabled || !this.data.selectedModeEnabled) {
-      this.setData({ quote: null, quoteReady: false, quoteStatus: 'disabled', quoteHint: this.data.capabilities.disabled_reason || '生成能力尚未开放' });
+      const reason = this.data.capabilities.enabled
+        ? this.data.modeOptions.find(item => item.code === this.data.mode)?.disabled_reason
+        : this.data.capabilities.disabled_reason;
+      this.setData({ quote: null, quoteReady: false, quoteStatus: 'disabled', quoteHint: reason || '生成能力尚未开放' });
       return;
     }
     if (!this.generationReady()) {
