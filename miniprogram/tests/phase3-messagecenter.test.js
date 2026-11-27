@@ -3,9 +3,10 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const source=()=>fs.readFileSync(path.join(__dirname,'../miniprogram/pages/messagecenter/messagecenter.ts'),'utf8').replace(/^\/\/ @ts-nocheck\n/,'').replace(/\nexport \{\};\n?$/,'\n');
 function runtime(handler,token='login-token'){
  let definition;const calls=[],navigation=[];const storage={token};
+ const timers=new Map();let timerId=0;
  const wx={getStorageSync:k=>storage[k],hideShareMenu(){},navigateTo:o=>navigation.push(o.url),showModal(){},showToast(){}};
- vm.runInNewContext(source(),{Page:o=>definition=o,wx,require:()=>({request:async(...args)=>{calls.push(args);return handler(...args);}}),Promise,Date,encodeURIComponent,console});
- const page={...definition,data:structuredClone(definition.data),setData(o){Object.assign(this.data,o)}};return {page,calls,storage,navigation};
+ vm.runInNewContext(source(),{Page:o=>definition=o,wx,require:()=>({request:async(...args)=>{calls.push(args);return handler(...args);}}),Promise,Date,encodeURIComponent,console,setTimeout:(callback,delay)=>{timers.set(++timerId,{callback,delay});return timerId;},clearTimeout:id=>timers.delete(id)});
+ const page={...definition,data:structuredClone(definition.data),setData(o){Object.assign(this.data,o)}};return {page,calls,storage,navigation,timers};
 }
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
 test('message center requires login and does not share private records',async()=>{
@@ -15,6 +16,22 @@ test('message center shows real records and reads only selected notification',as
  const {page,calls,navigation}=runtime((url)=>url.includes('unread-count')?{unread_count:2}:url.includes('official-account')?{capability:{binding_available:false}}:url.endsWith('/read')?{}:url.endsWith('/notice-one')?{notification_id:'notice-one',share_id:'share-one',body:'有人浏览了分享内容'}:{items:[{notification_id:'notice-one',share_id:'share-one',title:'浏览提醒',created_at:'2026-10-27T01:00:00Z'}],next_cursor:'next-page'});
  page.onShow();await tick();assert.equal(page.data.messages.length,1);assert.equal(page.data.unread,2);
  await page.onOpenMessage({currentTarget:{dataset:{id:'notice-one'}}});assert.ok(calls.some(c=>c[0].endsWith('/notice-one/read')&&c[1]==='PATCH'));assert.ok(navigation[0].includes('share_id=share-one'));
+});
+test('visible inbox refresh updates merged notices and keeps loaded history without flicker',async()=>{
+ let latest={notification_id:'browse-one',body:'首次访问'};
+ const {page,timers}=runtime((url,method,body,query)=>{
+  if(url.endsWith('/unread-count'))return {unread_count:1};
+  if(query.cursor)return {items:[{notification_id:'history-one'}],next_cursor:'after-history'};
+  return {items:[latest],next_cursor:'after-latest'};
+ });
+ page.onShow();await tick();await page.loadMessages(true);
+ latest={notification_id:'browse-one',body:'再次访问'};
+ const [id,timer]=[...timers][0];assert.equal(timer.delay,10000);
+ timers.delete(id);const refreshing=timer.callback();assert.equal(page.data.loading,false);
+ await refreshing;await tick();
+ assert.equal(page.data.messages[0].body,'再次访问');assert.equal(page.data.messages[1].notification_id,'history-one');
+ assert.equal(page.data.cursor,'after-history');
+ page.onHide();assert.equal(timers.size,0);
 });
 test('account change discards previous account response',async()=>{
  let resolve;const {page,storage}=runtime(url=>url.endsWith('/notifications')?new Promise(r=>resolve=r):{});

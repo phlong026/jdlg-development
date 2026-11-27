@@ -2,6 +2,7 @@
 const {request}=require('../../utils/phase3-api');
 const ROOT='/api/v1/miniprogram/notifications';
 const BINDING='/api/v1/miniprogram/official-account/binding';
+const INBOX_REFRESH_INTERVAL_MS=10000;
 function privateProjectNoteRoute(item){const route=String(item&&item.route_key||'');if(item&&item.kind==='project_note_join_request')return /^pages\/projectnotes\/projectnotes\?project_id=[A-Za-z0-9_-]{8,128}&view=members$/.test(route)?'/'+route:'';if(item&&item.kind==='project_note_feedback'){const id=/^[A-Za-z0-9_-]{8,128}$/;const version=String(item.content_id||''),notice=String(item.notification_id||''),feedback=notice.startsWith('feedback:')?notice.slice(9):'';return /^pages\/projectnotes\/projectnotes\?project_id=[A-Za-z0-9_-]{8,128}$/.test(route)&&id.test(version)&&id.test(feedback)?'/'+route+'&version_id='+encodeURIComponent(version)+'&feedback_id='+encodeURIComponent(feedback):'';}return /^pages\/projectnotes\/projectnotes\?project_id=[A-Za-z0-9_-]{8,128}&version_id=[A-Za-z0-9_-]{8,128}$/.test(route)?'/'+route:'';}
 function safeFallbackRoute(item){const route=String(item&&item.route_key||'');if(item&&(item.kind==='collection_directory_browse'||item.kind==='collection_content_browse')&&/^pages\/collectionreader\/collectionreader\?collection_id=[A-Za-z0-9_-]{8,128}&collection_version=\d+$/.test(route))return '/'+route;return '';}
 function localDay(date){return new Date(date.getFullYear(),date.getMonth(),date.getDate()).getTime();}
@@ -20,25 +21,47 @@ Page({
  data:{loading:false,messages:[],cursor:'',unread:0,error:'',unreadError:'',loginRequired:false,settingsOpen:false,settingsLoading:false,settingsError:'',bindingLabel:'提醒状态待读取',bindingError:'',canBind:false,bindingBusy:false,prefsVisible:true,prefsLoaded:false,prefsBusy:false,browseDelivery:true,projectDelivery:true},
  onLoad(options){this._pendingNotice=String(options.notification_id||'');},
  onShow(){
+  this.stopInboxRefresh();
   wx.hideShareMenu();this._epoch=(this._epoch||0)+1;this._token=String(wx.getStorageSync('token')||'');
+  this._loadedHistory=false;
   this.setData({messages:[],cursor:'',unread:0,error:'',unreadError:'',loading:false,loginRequired:!this._token,settingsOpen:false,settingsLoading:false,settingsError:'',bindingLabel:'提醒状态待读取',bindingError:'',canBind:false,prefsLoaded:false,prefsBusy:false,bindingBusy:false});
   if(!this._token)return;
   this.loadMessages(false);
+  this.scheduleInboxRefresh(this._epoch);
  },
- onUnload(){this._epoch=(this._epoch||0)+1;},
- current(epoch){return epoch===this._epoch&&this._token===String(wx.getStorageSync('token')||'');},
- async loadMessages(more){
-  if(this.data.loading||!this._token)return;const epoch=this._epoch;this.setData({loading:true,error:''});
-  try{
-   const page=await request(ROOT,'GET',{}, {limit:20,cursor:more?this.data.cursor:''});
+ onHide(){this.stopInboxRefresh();this._epoch=(this._epoch||0)+1;},
+ onUnload(){this.onHide();},
+ scheduleInboxRefresh(epoch){
+  if(!this.current(epoch)||typeof setTimeout!=='function')return;
+  this._inboxRefreshTimer=setTimeout(async()=>{
+   this._inboxRefreshTimer=undefined;
    if(!this.current(epoch))return;
+   await this.loadMessages(false,true);
+   this.scheduleInboxRefresh(epoch);
+  },INBOX_REFRESH_INTERVAL_MS);
+ },
+ stopInboxRefresh(){
+  if(this._inboxRefreshTimer!==undefined)clearTimeout(this._inboxRefreshTimer);
+  this._inboxRefreshTimer=undefined;
+ },
+ current(epoch){return epoch===this._epoch&&this._token===String(wx.getStorageSync('token')||'');},
+ async loadMessages(more,quiet=false){
+  if(this.data.loading||!this._token)return;
+  const epoch=this._epoch, prior=this.data.messages, cursor=this.data.cursor;
+  if(!quiet)this.setData({loading:true,error:''});
+  try{
+   const page=await request(ROOT,'GET',{}, {limit:20,cursor:more?cursor:''});
+   if(!this.current(epoch)||(quiet&&(this.data.loading||this.data.messages!==prior)))return;
    const rows=Array.isArray(page.items)?page.items:[];
-   const seen=new Set();const merged=(more?this.data.messages.concat(rows):rows).filter(row=>!seen.has(row.notification_id)&&seen.add(row.notification_id));const messages=presentMessages(merged);
-   this.setData({messages,cursor:page.next_cursor||''});
+   const keepHistory=quiet&&this._loadedHistory;
+   const entries=more?prior.concat(rows):keepHistory?rows.concat(prior):rows;
+   const seen=new Set();const messages=presentMessages(entries.filter(row=>!seen.has(row.notification_id)&&seen.add(row.notification_id)));
+   if(!quiet)this._loadedHistory=more;
+   this.setData({messages,cursor:keepHistory?cursor:page.next_cursor||'',error:''});
    await this.loadUnread(epoch);
    if(this._pendingNotice){const id=this._pendingNotice;this._pendingNotice='';await this.onOpenMessage({currentTarget:{dataset:{id}}});}
-  }catch(error){if(this.current(epoch))this.setData({error:error.statusCode===401?'登录已失效，请重新登录':'消息暂时无法加载，请重试'});}
-  finally{if(this.current(epoch))this.setData({loading:false});}
+  }catch(error){if(!quiet&&this.current(epoch))this.setData({error:error.statusCode===401?'登录已失效，请重新登录':'消息暂时无法加载，请重试'});}
+  finally{if(!quiet&&this.current(epoch))this.setData({loading:false});}
  },
  async loadUnread(epoch){try{const result=await request(ROOT+'/unread-count');if(this.current(epoch))this.setData({unread:Number(result.unread_count)||0,unreadError:''});}catch(error){if(this.current(epoch))this.setData({unreadError:'未读数暂时无法更新'});}},
  async loadBinding(){const epoch=this._epoch;try{const status=await request(BINDING);if(!this.current(epoch))return;

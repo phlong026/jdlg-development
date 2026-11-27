@@ -26,7 +26,8 @@ const HOME_TIMELINE_COVER = resolveAssetPath('/assets/share/home-timeline-v2.jpg
 const HOME_INTRO_POPUP_STORAGE_KEY = 'homeIntroPopupSeen:v2'
 const TEMPLATE_DETAIL_CACHE_TTL = 2 * 60 * 1000
 const featuredDetailPrefetching = new Set<number>()
-const dismissedUnreadBannerTokens = new Set<string>()
+const dismissedUnreadCounts = new Map<string, number>()
+const UNREAD_REFRESH_INTERVAL_MS = 10000
 
 function hasRegisteredSession() {
   if (typeof wx.getStorageSync !== 'function') return false
@@ -121,17 +122,33 @@ Page({
     this.initializeUnreadBannerLayout();
   },
   onShow() {
+    this.stopUnreadRefresh();
     if (resumeReportAfterLogin()) return;
     this._agentHome?.show();
     this.syncTabBar();
     this.loadFeaturedGroups();
     this._unreadBannerPageVisible = true;
     if (typeof this.checkUnreadNotifications === 'function') this.checkUnreadNotifications();
+    this.scheduleUnreadRefresh();
   },
   initializeUnreadBannerLayout() {
     this.setData({ unreadBannerTop: unreadBannerTop() });
   },
-  // 关闭只抑制当前运行期的横幅，消息仍保持未读。
+  scheduleUnreadRefresh() {
+    if (!this._unreadBannerPageVisible || !wx.getStorageSync('token') || typeof setTimeout !== 'function') return;
+    this._unreadRefreshTimer = setTimeout(async () => {
+      this._unreadRefreshTimer = undefined;
+      const cycle = this._unreadRefreshCycle;
+      await this.checkUnreadNotifications();
+      if (cycle === this._unreadRefreshCycle) this.scheduleUnreadRefresh();
+    }, UNREAD_REFRESH_INTERVAL_MS);
+  },
+  stopUnreadRefresh() {
+    this._unreadRefreshCycle = (this._unreadRefreshCycle || 0) + 1;
+    if (this._unreadRefreshTimer !== undefined) clearTimeout(this._unreadRefreshTimer);
+    this._unreadRefreshTimer = undefined;
+  },
+  // 关闭只隐藏当前这批未读消息。有新的未读时可以再次提醒。
   async checkUnreadNotifications() {
     const epoch = (this._unreadRequestEpoch || 0) + 1;
     this._unreadRequestEpoch = epoch;
@@ -149,9 +166,12 @@ Page({
         || this._unreadBannerPageVisible === false
         || token !== String(wx.getStorageSync('token') || '')) return;
       const count = Number((result as any).unread_count || 0);
+      const dismissedCount = dismissedUnreadCounts.get(token);
+      if (dismissedCount !== undefined && count < dismissedCount) dismissedUnreadCounts.set(token, count);
+      if (dismissedCount !== undefined && count > dismissedCount) dismissedUnreadCounts.delete(token);
       this.setData({
         unreadCount: count,
-        unreadBannerVisible: count > 0 && !dismissedUnreadBannerTokens.has(token),
+        unreadBannerVisible: count > 0 && !dismissedUnreadCounts.has(token),
       });
     } catch (error) {
       if (epoch === this._unreadRequestEpoch && token === String(wx.getStorageSync('token') || '')) {
@@ -161,13 +181,13 @@ Page({
   },
   dismissUnreadBanner() {
     const token = String(wx.getStorageSync('token') || '');
-    if (token) dismissedUnreadBannerTokens.add(token);
+    if (token) dismissedUnreadCounts.set(token, this.data.unreadCount);
     this._unreadRequestEpoch = (this._unreadRequestEpoch || 0) + 1;
     this.setData({ unreadBannerVisible: false });
   },
   goToMessageCenter() {
     const token = String(wx.getStorageSync('token') || '');
-    if (token) dismissedUnreadBannerTokens.add(token);
+    if (token) dismissedUnreadCounts.set(token, this.data.unreadCount);
     this._unreadRequestEpoch = (this._unreadRequestEpoch || 0) + 1;
     const navigationEpoch = this._unreadRequestEpoch;
     this.setData({ unreadBannerVisible: false });
@@ -177,7 +197,7 @@ Page({
         if (navigationEpoch !== this._unreadRequestEpoch
           || this._unreadBannerPageVisible === false
           || token !== String(wx.getStorageSync('token') || '')) return;
-        if (token) dismissedUnreadBannerTokens.delete(token);
+        if (token) dismissedUnreadCounts.delete(token);
         if (token === String(wx.getStorageSync('token') || '') && this.data.unreadCount > 0) {
           this.setData({ unreadBannerVisible: true });
         }
@@ -188,11 +208,13 @@ Page({
   onHide() {
     this._agentHome?.hide();
     this._unreadBannerPageVisible = false;
+    this.stopUnreadRefresh();
     this._unreadRequestEpoch = (this._unreadRequestEpoch || 0) + 1;
   },
   onUnload() {
     this._agentHome?.destroy();
     this._unreadBannerPageVisible = false;
+    this.stopUnreadRefresh();
     this._unreadRequestEpoch = (this._unreadRequestEpoch || 0) + 1;
   },
   // 已登录但昵称为空时强制完善资料（登录即完善，新老用户一致）；首页引导弹窗显示期间不叠加，等下次进入首页再检查。

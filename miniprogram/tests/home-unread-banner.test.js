@@ -15,6 +15,8 @@ function load(extension, options = {}) {
   const navigations = [];
   const toasts = [];
   const warnings = [];
+  const timers = new Map();
+  let timerId = 0;
   const storage = { token: options.token === undefined ? 'account-a' : options.token };
   const pagePath = path.join(root, `miniprogram/pages/index/index.${extension}`);
   const source = fs.readFileSync(pagePath, 'utf8');
@@ -54,13 +56,15 @@ function load(extension, options = {}) {
   vm.runInNewContext(code, {
     exports: {}, module: { exports: {} }, require: name => dependencies[name] || {}, Page: value => { definition = value; },
     wx, console: { warn: (...args) => warnings.push(args), error() {}, log() {} }, Promise, Set, Date, Math, Object,
+    setTimeout: (callback, delay) => { timers.set(++timerId, { callback, delay }); return timerId; },
+    clearTimeout: id => timers.delete(id),
   });
   const createPage = () => {
     const page = { ...definition, data: structuredClone(definition.data) };
     page.setData = values => Object.assign(page.data, values);
     return page;
   };
-  return { createPage, requests, navigations, storage, toasts, warnings };
+  return { createPage, requests, navigations, storage, toasts, warnings, timers };
 }
 
 async function settle() {
@@ -68,6 +72,26 @@ async function settle() {
 }
 
 for (const extension of ['ts', 'js']) {
+  test(`${extension}: poll refreshes unread while visible and stops in the background`, async () => {
+    const runtime = load(extension);
+    const page = runtime.createPage();
+    page.loadFeaturedGroups = () => {};
+    page.onShow();
+    runtime.requests[0].resolve({ unread_count: 1 });
+    await settle();
+    page.dismissUnreadBanner();
+    const [id, timer] = [...runtime.timers][0];
+    assert.equal(timer.delay, 10000);
+    runtime.timers.delete(id);
+    timer.callback();
+    runtime.requests[1].resolve({ unread_count: 2 });
+    await settle();
+    assert.equal(page.data.unreadBannerVisible, true);
+    assert.equal(page.data.unreadCount, 2);
+    assert.equal(runtime.timers.size, 1);
+    page.onHide();
+    assert.equal(runtime.timers.size, 0);
+  });
   test(`${extension}: dismiss survives home page recreation for the same runtime account`, async () => {
     const runtime = load(extension);
     const first = runtime.createPage();

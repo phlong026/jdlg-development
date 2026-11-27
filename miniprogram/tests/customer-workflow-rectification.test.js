@@ -110,13 +110,14 @@ test('原生编译树只给合法固定版本绑定管理预览点击', { skip: 
   assert.match(validDetail, /openEntryContent|普通内容 ›/);
 });
 
-test('K05 设置保存期间返回，释放旧操作UI锁且不允许旧响应覆盖新状态', async () => {
+test('K05 设置保存期间返回，释放旧操作UI锁且不允许旧响应覆盖新状态', async (t) => {
   let release;
   const h = runtime('messagecenter', { request: async (url, method) => {
     if (url.endsWith('/preferences') && method === 'PUT') return new Promise(resolve => release = resolve);
     if (url.endsWith('/unread-count')) return { unread_count: 0 };
     return { items: [] };
   } });
+  t.after(() => h.page.onUnload());
   h.page._token = 'account-one'; h.page._epoch = 1;
   const pending = h.page.savePrefs(false, false);
   h.page.onShow(); release({}); await pending;
@@ -167,7 +168,7 @@ test('客户列表进入明细携带同一快照与筛选窗口', () => {
   assert.equal(query.get('start'), '2026-11-01T00:00:00Z');
 });
 
-test('消息中心首屏不要求关联或加载外发设置，显式展开后才读取', async () => {
+test('消息中心首屏不要求关联或加载外发设置，显式展开后才读取', async (t) => {
   const calls = [];
   const { page } = runtime('messagecenter', { request: async url => {
     calls.push(url);
@@ -175,6 +176,7 @@ test('消息中心首屏不要求关联或加载外发设置，显式展开后�
     if (url.endsWith('/preferences')) return { browse_delivery: true, project_delivery: true };
     return { items: [] };
   } });
+  t.after(() => page.onUnload());
   page.onShow(); await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.some(url => url.includes('official-account') || url.endsWith('/preferences')), false);
   await page.toggleSettings();
