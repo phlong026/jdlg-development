@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS template_explicit_likes (
+  template_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED NOT NULL,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (template_id, user_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
