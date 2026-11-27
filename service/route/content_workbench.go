@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"service/contentimport"
 	"service/model"
 	"service/tracking"
 )
@@ -60,6 +61,9 @@ func registerContentWorkbenchRoutes(v1 *gin.RouterGroup, svc *tracking.Service, 
 	})
 	registerWritingPromptsRoute(g, users.DB)
 	registerGenerationImportRoute(g, svc, users)
+	g.POST("/contents/from-template", newTemplateContentImportHandler(svc, model.NewTemplateModel(users.DB).GetByID, contentimport.NewHTTPFetcher().FetchMedia, func(c *gin.Context) tracking.Scope {
+		return c.MustGet("workbench.scope").(tracking.Scope)
+	}))
 	registerSharePosterRoute(g, svc)
 	registerPublishReminderRoutes(g, users.DB)
 }

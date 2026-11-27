@@ -157,6 +157,12 @@ func allowedImportURL(platform Platform, raw string, article bool) (*url.URL, er
 		} else if platform != WechatArticle || u.Hostname() != "mp.weixin.qq.com" {
 			return nil, fail("media_host_not_allowed")
 		}
+	} else if platform == "square_template" {
+		switch strings.ToLower(u.Hostname()) {
+		case "static.jiadilingguang.com", "jiadilingguangcos-1393500756.cos.ap-chongqing.myqcloud.com":
+		default:
+			return nil, fail("media_host_not_allowed")
+		}
 	} else {
 		domains := map[Platform][]string{
 			WechatArticle: {"qpic.cn", "qlogo.cn"},
