@@ -116,10 +116,7 @@ func mergeTemplatePromptPayload(payload map[string]interface{}, userID int64, te
 	}
 
 	userPrompt := strings.TrimSpace(getStringFromPayload(payload, "user_prompt"))
-	hiddenPrompt := template.MakeSamePromptValue()
-	if hiddenPrompt == "" {
-		hiddenPrompt = strings.TrimSpace(template.InternalPrompt)
-	}
+	hiddenPrompt, _ := template.MobileMakeSamePrompt()
 	basePrompt := strings.TrimSpace(getStringFromPayload(payload, "prompt"))
 	if basePrompt == "" {
 		basePrompt = userPrompt

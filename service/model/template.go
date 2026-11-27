@@ -53,6 +53,17 @@ func (t *Template) MakeSamePromptValue() string {
 	return strings.TrimSpace(*t.MakeSamePrompt)
 }
 
+// MobileMakeSamePrompt returns the template segment used by /ai/draw.
+func (t *Template) MobileMakeSamePrompt() (prompt, source string) {
+	if prompt := t.MakeSamePromptValue(); prompt != "" {
+		return prompt, "override"
+	}
+	if prompt := strings.TrimSpace(t.InternalPrompt); prompt != "" {
+		return prompt, "internal"
+	}
+	return "", "none"
+}
+
 const LegacyTemplatePromptPrefix = "\n\n提示词: "
 
 func SplitTemplateDescriptionPrompt(description string) (publicDescription, prompt string) {

@@ -72,6 +72,8 @@ const defaultForm = {
     category: '',
     description: '',
     makeSamePrompt: undefined as string | undefined,
+    mobileMakeSamePrompt: undefined as ApiTemplate['mobile_make_same_prompt'],
+    mobileMakeSamePromptSource: undefined as ApiTemplate['mobile_make_same_prompt_source'],
     mainTab: '',
     subTab: '',
     thirdTab: '',
@@ -850,6 +852,8 @@ const Templates: React.FC = () => {
                 thirdTab: (detail as any).third_tab || '',
                 description: detail.description || '',
                 makeSamePrompt: detail.make_same_prompt,
+                mobileMakeSamePrompt: detail.mobile_make_same_prompt,
+                mobileMakeSamePromptSource: detail.mobile_make_same_prompt_source,
                 imageUrls: existedImageUrls,
                 price: detail.price ?? 0,
                 isFree: detail.is_free ?? true,
@@ -1915,7 +1919,15 @@ const Templates: React.FC = () => {
                                     <div className="form-group">
                                         <label htmlFor="template-make-same-prompt">做同款提示词</label>
                                         <textarea id="template-make-same-prompt" className="form-input" rows={4} maxLength={8000} value={editFormData.makeSamePrompt} onChange={(e) => updateEditForm(f => ({ ...f, makeSamePrompt: e.target.value }))} />
-                                        <small>覆盖该模板的生成提示词。留空使用原有生成规则。</small>
+                                        <small>覆盖该模板的生成提示词。留空恢复默认规则。</small>
+                                        {editFormData.mobileMakeSamePromptSource === 'override' && <small>当前已保存的手机端模板词来源为运营覆盖。</small>}
+                                        {editFormData.mobileMakeSamePromptSource === 'internal' && (
+                                            <>
+                                                <label htmlFor="template-mobile-effective-prompt">当前手机端模板词（模板内置）</label>
+                                                <textarea id="template-mobile-effective-prompt" className="form-input" rows={3} value={editFormData.mobileMakeSamePrompt || ''} readOnly />
+                                            </>
+                                        )}
+                                        {editFormData.mobileMakeSamePromptSource === 'none' && <small>当前手机端未配置模板提示词。</small>}
                                     </div>
                                 )}
                                 <div className="readonly-info-panel">

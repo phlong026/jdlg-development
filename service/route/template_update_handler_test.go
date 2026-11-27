@@ -286,3 +286,28 @@ func TestTemplateManagementDetailExposesOverrideOnlyToEnabledPlatformAdmin(t *te
 		}
 	}
 }
+
+func TestTemplateManagementDetailShowsMobileEffectivePrompt(t *testing.T) {
+	override := "new override"
+	for _, tc := range []struct {
+		template model.Template
+		source   string
+		prompt   string
+	}{
+		{model.Template{MakeSamePrompt: &override, InternalPrompt: "internal prompt"}, "override", override},
+		{model.Template{InternalPrompt: "internal prompt"}, "internal", "internal prompt"},
+		{model.Template{}, "none", ""},
+	} {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Set("management.access", managementAccess{Scope: "platform_admin", Enabled: true})
+		c.JSON(200, templateManagementDetail(c, &tc.template))
+		var result map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result["mobile_make_same_prompt_source"] != tc.source || result["mobile_make_same_prompt"] != tc.prompt {
+			t.Fatalf("wrong effective mobile prompt for %q: %v", tc.source, result)
+		}
+	}
+}

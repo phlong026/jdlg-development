@@ -32,6 +32,8 @@ export interface TemplateItem {
     third_tab?: string;
     description: string;
     make_same_prompt?: string;
+    mobile_make_same_prompt?: string;
+    mobile_make_same_prompt_source?: 'override' | 'internal' | 'none';
     thumbnail?: string;
     preview_url?: string;
     images?: string;
