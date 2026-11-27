@@ -1,0 +1,186 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const ts = require('./report-runtime')('typescript');
+
+const taskNo = 'draw-task-fixture';
+const images = ['https://example.test/one.png', 'https://example.test/two.png'];
+const ok = (status, result = {}) => ({
+  statusCode: 200,
+  data: { code: 0, data: { task_no: taskNo, scene: 'ai_draw_single', status, result } },
+});
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+function harness(extension, context, useProfileGuard = false) {
+  context.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const requests = [];
+  let page;
+  let receiveTask;
+  const wx = {
+    getStorageSync: key => key === 'token' ? 'test-session' : undefined,
+    setStorageSync() {},
+    removeStorageSync() {},
+    request(options) {
+      if (options.url.endsWith('/ai/task/status')) requests.push(options);
+    },
+  };
+  const modules = {
+    '../../utils/parameter': { generateRequestParams: () => ({}), paramsToHeaders: x => x },
+    '../../utils/asset': { resolveAssetPath: x => x },
+    '../../utils/aiError': { sanitizeAIGenerationErrorMessage: x => x },
+    '../../utils/perf': { prefetchImages() {} },
+    '../../utils/shareImage': { prepareShareCardImage() {}, prefetchShareCardImage() {} },
+  };
+  const profileAccess = { exports: {} };
+  if (useProfileGuard) {
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../miniprogram/utils/profile-access.js'), 'utf8'), {
+      wx, module: profileAccess,
+      require: name => require(path.join(__dirname, '../miniprogram/utils', name)),
+    });
+  }
+  let source = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/generatedetails/generatedetails.' + extension), 'utf8');
+  if (extension === 'ts') {
+    source = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2018 },
+    }).outputText;
+  }
+  vm.runInNewContext(source, {
+    exports: {}, wx, console, setTimeout, clearTimeout, setInterval, clearInterval,
+    require: name => modules[name],
+    Page(definition) {
+      page = {
+        ...(useProfileGuard ? profileAccess.exports.wrapProfileAccess(definition) : definition),
+        route: 'pages/generatedetails/generatedetails',
+        setData(patch, callback) { Object.assign(this.data, patch); callback?.(); },
+        getOpenerEventChannel: () => ({ on: (_, callback) => { receiveTask = callback; } }),
+        selectComponent: () => ({
+          check() {
+            page.onProfileAccessGranted({ detail: { token: 'test-session', profile: { id: 1 } } });
+            return Promise.resolve(true);
+          },
+        }),
+        initNavLayout() {},
+        loadTemplateTabConfig() {},
+        prepareCurrentShareImage() {},
+        prefetchResultShareImages() {},
+        loadEnterpriseWechatConfig() {},
+      };
+    },
+  });
+  return {
+    page, requests,
+    open(options = { task_no: taskNo }) { page.onLoad(options); page.onShow(); page.onReady?.(); },
+    sendInitialTask(data) { receiveTask(data); },
+  };
+}
+
+for (const extension of ['js', 'ts']) {
+  test(`${extension}: malformed replies and network failures keep the same draw task polling`, async context => {
+    const { page, requests, open } = harness(extension, context);
+    open();
+    await settle();
+    const replies = [
+      request => request.success({ statusCode: 200, data: null }),
+      request => request.success({ statusCode: 200, data: { code: 0, data: null } }),
+      request => request.success(ok('success')),
+      request => request.success(ok('unknown')),
+      request => request.success({ statusCode: 502, data: 'Bad Gateway' }),
+      request => request.fail({ errMsg: 'request:fail timeout' }),
+      request => request.success(ok('processing')),
+    ];
+    for (const [index, respond] of replies.entries()) {
+      assert.equal(requests[index].data.task_no, taskNo);
+      respond(requests[index]);
+      assert.equal(requests.length, index + 1);
+      await settle();
+      assert.notEqual(page.data.taskData.status, 'success');
+      context.mock.timers.tick(index < 2 ? 3000 : index < 6 ? 4000 : 5000);
+      await settle();
+    }
+    requests.at(-1).success(ok('success', { images }));
+    await settle();
+    assert.deepEqual(Array.from(page.data.taskData.resultImages), images);
+    assert.equal(page.data.taskData.status, 'success');
+    context.mock.timers.tick(10000);
+    await settle();
+    assert.equal(requests.length, replies.length + 1);
+  });
+
+  test(`${extension}: repeated completed replies without images reach the existing empty result state`, async context => {
+    const { page, requests, open } = harness(extension, context);
+    open();
+    await settle();
+    for (let index = 0; index < 3; index += 1) {
+      requests[index].success(ok('success'));
+      await settle();
+      context.mock.timers.tick(3000);
+      await settle();
+    }
+    assert.equal(page.data.taskData.status, 'success');
+    assert.equal(page.data.taskData.resultImages.length, 0);
+    assert.equal(requests.length, 3);
+  });
+
+  test(`${extension}: a late response from before foreground recovery cannot replace the result`, async context => {
+    const { page, requests, open, sendInitialTask } = harness(extension, context, true);
+    open();
+    await settle();
+    const stale = requests.at(-1);
+    page.onProfileAccessAppHide();
+    page.onHide();
+    context.mock.timers.tick(10000);
+    page.onShow();
+    await settle();
+    requests.at(-1).success(ok('success', { images }));
+    await settle();
+    stale.success(ok('processing'));
+    sendInitialTask({ task_no: taskNo, scene: 'ai_draw_single', status: 'pending', result: {} });
+    context.mock.timers.tick(10000);
+    await settle();
+    assert.equal(page.data.taskData.status, 'success');
+    assert.deepEqual(Array.from(page.data.taskData.resultImages), images);
+    assert.equal(requests.length, 2);
+  });
+
+  test(`${extension}: leaving after a retry is scheduled cancels it and returning queries immediately`, async context => {
+    const { page, requests, open } = harness(extension, context);
+    open();
+    await settle();
+    requests.at(-1).success(ok('processing'));
+    await settle();
+    page.onHide();
+    context.mock.timers.tick(10000);
+    await settle();
+    assert.equal(requests.length, 1);
+    page.onShow();
+    await settle();
+    assert.equal(requests.length, 2);
+    requests.at(-1).success(ok('failed'));
+    await settle();
+    context.mock.timers.tick(10000);
+    await settle();
+    assert.equal(page.data.taskData.status, 'failed');
+    assert.equal(requests.length, 2);
+  });
+
+  for (const [scene, no, result] of [
+    ['ai_video', 'v120', { url: 'https://example.test/video.mp4' }],
+    ['ai_cost_doc', 'cost_120', { excel_url: 'https://example.test/estimate.xlsx' }],
+  ]) {
+    test(`${extension}: the shared detail page accepts completed ${scene} results`, async context => {
+      const { page, requests, open } = harness(extension, context);
+      open({ task_no: no, task_type: scene });
+      await settle();
+      assert.equal(requests[0].data.task_type, scene);
+      requests[0].success({ statusCode: 200, data: { code: 0, data: { task_no: no, scene, status: 'success', result } } });
+      await settle();
+      context.mock.timers.tick(10000);
+      assert.equal(requests.length, 1);
+      assert.equal(page.data.taskData.status, 'success');
+      assert.equal(page.data.taskData.taskKind, scene.slice(3));
+      assert.equal(page.data.taskData.result, result);
+    });
+  }
+}

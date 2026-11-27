@@ -230,13 +230,14 @@ Page({
         subTabIndex: -1,
         thirdTabIndex: -1,
     },
-    pollingTimer: null,
-    pollingAttempt: 0,
+    taskStatusPoll: null,
+    hasLoadedTaskStatus: false,
     progressTimer: null,
     resultRevealTimer: null,
     enterpriseWechatAutoCheckTimer: null,
     enterpriseWechatAutoResumeInProgress: false,
     onLoad(options) {
+        this.hasLoadedTaskStatus = false;
         this.contentSaveUnloaded = false;
         this.contentSaveOperation = null;
         this.contentSaveAccountToken = String(wx.getStorageSync('token') || '');
@@ -258,11 +259,6 @@ Page({
         });
         const eventChannel = this.getOpenerEventChannel();
         const incomingReferenceImages = parseIncomingReferenceImageUrls(options || {});
-        // 接收传递的任务数据
-        eventChannel.on('taskData', (data) => {
-            this.setTaskData(data);
-        });
-        // 如果有task_no参数但没有通过eventChannel接收到数据，则从API获取
         if (options.task_no) {
             this.setTaskData({
                 id: 0,
@@ -284,8 +280,13 @@ Page({
                 reference_image_url: incomingReferenceImages[0] || '',
                 reference_image_urls: incomingReferenceImages,
             });
-            void this.loadTaskDetail(decodedTaskNo, true);
         }
+        // 跳转时传来的快照可能晚于状态接口，避免用等待状态覆盖已出图的任务。
+        eventChannel.on('taskData', (data) => {
+            if (!this.hasLoadedTaskStatus && (!decodedTaskNo || data.task_no === decodedTaskNo)) {
+                this.setTaskData(data);
+            }
+        });
     },
     initNavLayout() {
         try {
@@ -549,6 +550,8 @@ Page({
                 });
             }
             this.startVisualProgress(taskStatus);
+        }
+        if (!this.hasLoadedTaskStatus || (taskStatus !== 'success' && taskStatus !== 'failed')) {
             this.startPolling(taskNo);
         }
     },
@@ -670,7 +673,8 @@ Page({
         const params = (0, parameter_1.generateRequestParams)(token, body, path);
         return (0, parameter_1.paramsToHeaders)(params);
     },
-    async loadTaskDetail(taskNo, silent = false) {
+    async loadTaskDetail(poll) {
+        const { taskNo } = poll;
         const taskData = this.data.taskData;
         let taskType = 'ai_draw';
         if (taskData?.scene === 'ai_video' || taskData?.task_type === 'ai_video' || taskNo.startsWith('v')) {
@@ -685,93 +689,91 @@ Page({
                 task_type: taskType
             });
             const headers = await this.getAuthHeaders(body, '/api/v1/miniprogram/ai/task/status');
-            wx.request({
-                url: `${API_BASE_URL}/api/v1/miniprogram/ai/task/status`,
-                method: 'POST',
-                header: {
-                    ...headers,
-                    'Content-Type': 'application/json'
-                },
-                data: {
-                    task_no: taskNo,
-                    task_type: taskType
-                },
-                success: (res) => {
-                    if (res.data.code === 0) {
-                        const data = res.data.data;
-                        // 合并现有数据
-                        const mergedData = {
-                            ...this.data.taskData,
-                            ...data,
-                            id: data.id || this.data.taskData.id || 0,
-                            created_at: data.created_at || this.data.taskData.created_at || '',
-                            updated_at: data.updated_at || this.data.taskData.updated_at || '',
-                            createdAtText: '',
-                            requested_count: data.requested_count ?? data.result?.requested_count,
-                            generated_count: data.generated_count ?? data.result?.generated_count,
-                            refunded_stones: data.refunded_stones ?? data.result?.refunded_stones,
-                            refunded_image_count: data.refunded_image_count ?? data.result?.refunded_image_count,
-                            stones_used: data.stones_used ?? data.result?.stones_used ?? this.data.taskData.stones_used,
-                            imageUrl: data.result?.url || data.result?.image_url || this.data.taskData.imageUrl,
-                            watermarkedImageUrl: data.result?.url || data.result?.image_url || this.data.taskData.watermarkedImageUrl,
-                            originalImageUrl: data.result?.url_raw ?? this.data.taskData.originalImageUrl,
-                            reference_image_url: data.reference_image_url ?? this.data.taskData.reference_image_url,
-                            reference_image_urls: Array.isArray(data.reference_image_urls) ? data.reference_image_urls : this.data.taskData.reference_image_urls,
-                            original_image_urls: Array.isArray(data.original_image_urls) ? data.original_image_urls : this.data.taskData.original_image_urls,
-                            ordered_image_urls: Array.isArray(data.ordered_image_urls) ? data.ordered_image_urls : this.data.taskData.ordered_image_urls,
-                            excel_url: data.result?.excel_url ?? this.data.taskData.excel_url,
-                        };
-                        this.setTaskData(mergedData);
-                        // 如果任务完成或失败，停止轮询
-                        if (data.status === 'success' || data.status === 'failed') {
-                            this.stopPolling();
-                        }
-                        else {
-                            this.scheduleNextPoll(taskNo);
-                        }
-                    }
-                    else if (silent) {
-                        this.scheduleNextPoll(taskNo);
-                    }
-                },
-                fail: (err) => {
-                    if (!silent) {
-                        console.error('加载任务详情失败:', err);
-                    }
-                    else {
-                        this.scheduleNextPoll(taskNo);
-                    }
-                }
+            if (this.taskStatusPoll !== poll)
+                return;
+            const response = await new Promise(resolve => {
+                wx.request({
+                    url: `${API_BASE_URL}/api/v1/miniprogram/ai/task/status`,
+                    method: 'POST',
+                    timeout: 15000,
+                    header: { ...headers, 'Content-Type': 'application/json' },
+                    data: { task_no: taskNo, task_type: taskType },
+                    success: resolve,
+                    fail: () => resolve(null),
+                });
             });
-        }
-        catch (error) {
-            if (!silent) {
-                console.error('加载任务详情失败:', error);
-                this.setData({ loading: false });
+            if (this.taskStatusPoll !== poll || response?.statusCode !== 200 || response.data?.code !== 0)
+                return;
+            const data = response.data.data;
+            if (!data || data.task_no !== taskNo || !['pending', 'processing', 'success', 'failed'].includes(data.status))
+                return;
+            const previous = this.data.taskData;
+            const mergedData = {
+                ...previous,
+                ...data,
+                id: data.id || previous.id || 0,
+                created_at: data.created_at || previous.created_at || '',
+                updated_at: data.updated_at || previous.updated_at || '',
+                createdAtText: '',
+                requested_count: data.requested_count ?? data.result?.requested_count,
+                generated_count: data.generated_count ?? data.result?.generated_count,
+                refunded_stones: data.refunded_stones ?? data.result?.refunded_stones,
+                refunded_image_count: data.refunded_image_count ?? data.result?.refunded_image_count,
+                stones_used: data.stones_used ?? data.result?.stones_used ?? previous.stones_used,
+                imageUrl: data.result?.url || data.result?.image_url || previous.imageUrl,
+                watermarkedImageUrl: data.result?.url || data.result?.image_url || previous.watermarkedImageUrl,
+                originalImageUrl: data.result?.url_raw ?? previous.originalImageUrl,
+                reference_image_url: data.reference_image_url ?? previous.reference_image_url,
+                reference_image_urls: Array.isArray(data.reference_image_urls) ? data.reference_image_urls : previous.reference_image_urls,
+                original_image_urls: Array.isArray(data.original_image_urls) ? data.original_image_urls : previous.original_image_urls,
+                ordered_image_urls: Array.isArray(data.ordered_image_urls) ? data.ordered_image_urls : previous.ordered_image_urls,
+                excel_url: data.result?.excel_url ?? previous.excel_url,
+            };
+            if (data.status === 'success' && (mergedData.scene === 'ai_draw_single' || mergedData.scene === 'ai_draw_multi')
+                && !this.extractResultImages(mergedData).length) {
+                // 若结果持续缺图，用现有空态收尾，避免一直显示生成中。
+                poll.emptyImageReplies += 1;
+                if (poll.emptyImageReplies < 3)
+                    return;
             }
             else {
-                this.scheduleNextPoll(taskNo);
+                poll.emptyImageReplies = 0;
+            }
+            this.setTaskData(mergedData);
+            this.hasLoadedTaskStatus = true;
+            if (data.status === 'success' || data.status === 'failed')
+                this.stopPolling();
+        }
+        catch (error) {
+            if (this.taskStatusPoll === poll) {
+                console.warn('更新生成任务状态失败', error instanceof Error ? error.name : 'unknown');
+            }
+        }
+        finally {
+            // 隐藏前发出的请求可能在重新进入后才返回，旧轮询不能再写入或安排查询。
+            if (this.taskStatusPoll === poll) {
+                const delay = getTaskStatusPollDelay(poll.attempt);
+                poll.attempt += 1;
+                poll.timer = setTimeout(() => {
+                    poll.timer = undefined;
+                    void this.loadTaskDetail(poll);
+                }, delay);
             }
         }
     },
-    scheduleNextPoll(taskNo) {
-        this.stopPolling();
-        const delay = getTaskStatusPollDelay(this.pollingAttempt);
-        this.pollingAttempt += 1;
-        this.pollingTimer = setTimeout(() => {
-            this.loadTaskDetail(taskNo, true);
-        }, delay);
-    },
     startPolling(taskNo) {
+        if (this.taskStatusPoll?.taskNo === taskNo)
+            return;
         this.stopPolling();
-        this.pollingAttempt = 0;
-        this.loadTaskDetail(taskNo, true);
+        const poll = { taskNo, attempt: 0, emptyImageReplies: 0 };
+        this.taskStatusPoll = poll;
+        void this.loadTaskDetail(poll);
     },
     stopPolling() {
-        if (this.pollingTimer) {
-            clearTimeout(this.pollingTimer);
-            this.pollingTimer = null;
-        }
+        const poll = this.taskStatusPoll;
+        this.taskStatusPoll = null;
+        if (poll?.timer !== undefined)
+            clearTimeout(poll.timer);
     },
     persistCurrentProgressState() {
         const taskStatus = String(this.data.taskData?.status || '');
