@@ -30,6 +30,7 @@ function loadPage(extension, { resumeReportAfterLogin = () => false, discardRepo
     Page: value => { definition = value; },
     wx: {
       showShareMenu: options => menus.push(options),
+      getStorageSync: () => '',
       env: { USER_DATA_PATH: 'wxfile://usr' },
     },
     console: { warn: (...args) => warnings.push(args) },
@@ -156,6 +157,9 @@ for (const extension of ['ts', 'js']) {
       });
       let contentLoads = 0;
       const page = {
+        ...definition,
+        data: { ...definition.data },
+        setData(values) { Object.assign(this.data, values); },
         prepareHomeShareCovers() {},
         showHomeIntroPopupOnce() {},
         initializeUnreadBannerLayout() {},
@@ -177,7 +181,7 @@ for (const extension of ['ts', 'js']) {
   test(`${extension}: 普通登录返回首页仍可恢复报告`, () => {
     let resumeCalls = 0;
     const { definition } = loadPage(extension, { resumeReportAfterLogin: () => { resumeCalls++; return true; } });
-    const page = { prepareHomeShareCovers() {}, showHomeIntroPopupOnce() {}, initializeUnreadBannerLayout() {}, syncTabBar() { assert.fail('应先恢复报告'); } };
+    const page = { ...definition, prepareHomeShareCovers() {}, showHomeIntroPopupOnce() {}, initializeUnreadBannerLayout() {}, syncTabBar() { assert.fail('应先恢复报告'); } };
     definition.onLoad.call(page, {});
     definition.onShow.call(page);
     assert.equal(resumeCalls, 1);
