@@ -36,6 +36,9 @@ type RecordQuery struct {
 	// them into the query so media/content pagination never scans a whole tenant.
 	TitleSearch string
 	AssetKinds  []string
+	// SearchPublishedTitle resolves the latest fixed version of a content row
+	// before matching its title. Only applies to a nonempty TitleSearch.
+	SearchPublishedTitle bool
 	// ProjectNoteActiveMembers excludes revoked memberships before paging.
 	ProjectNoteActiveMembers bool
 	// Private project search/status predicates apply before keyset pagination.
@@ -373,7 +376,25 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 			if json.Unmarshal(row.Payload, &content) != nil {
 				return false, ErrUnavailable
 			}
-			if (q.TitleSearch != "" && !strings.Contains(strings.ToLower(content.Title), strings.ToLower(q.TitleSearch))) || q.AssetKinds != nil {
+			title := content.Title
+			if q.TitleSearch != "" && q.SearchPublishedTitle {
+				if content.Version < 1 {
+					return false, nil
+				}
+				version, err := r.Get("version", contentKey(row.ID, content.Version))
+				if errors.Is(err, ErrNotFound) {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
+				var published Content
+				if version.Owner != row.Owner || json.Unmarshal(version.Payload, &published) != nil {
+					return false, ErrUnavailable
+				}
+				title = published.Title
+			}
+			if (q.TitleSearch != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(q.TitleSearch))) || q.AssetKinds != nil {
 				return false, nil
 			}
 		default:

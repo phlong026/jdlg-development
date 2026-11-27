@@ -359,3 +359,73 @@ func TestPublicProjectCollectionContentKeepsStandaloneAuthorAndReadAvailability(
 		})
 	}
 }
+
+func TestCollectionCandidateSearchKeepsOwnerAndPublishedVersion(t *testing.T) {
+	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a", "owner-b"}, Manage: true}
+	router, svc := newProjectCollectionRouteFixture(t, &scope)
+	first := publishCollectionRouteContent(t, svc, tracking.Scope{Tenant: scope.Tenant, Actor: scope.Actor, Owners: []string{"owner-a"}, Manage: true}, "Roof Design", "collection-search-a")
+	_ = publishCollectionRouteContent(t, svc, tracking.Scope{Tenant: scope.Tenant, Actor: scope.Actor, Owners: []string{"owner-b"}, Manage: true}, "Roof Plan", "collection-search-b")
+	_ = publishCollectionRouteContent(t, svc, tracking.Scope{Tenant: scope.Tenant, Actor: scope.Actor, Owners: []string{"owner-a"}, Manage: true}, "Garden Plan", "collection-search-c")
+	get := func(query string) *httptest.ResponseRecorder {
+		return workbenchRequest(t, router, http.MethodGet, "/workbench/project-collections/candidates?"+query, nil)
+	}
+	response := get("q=Roof&owner=owner-a&limit=20")
+	page := projectCollectionRouteData[tracking.NativeReferenceCandidatePage](t, response.Body.Bytes())
+	if response.Code != 200 || len(page.Items) != 1 || page.Items[0].ContentID != first.ID || page.Items[0].ContentVersion != first.Version {
+		t.Fatalf("incorrect search page: %d %s", response.Code, response.Body)
+	}
+	if got := get("q=Roof&owner=owner-foreign"); got.Code != 403 {
+		t.Fatalf("foreign owner query returned %d", got.Code)
+	}
+	if got := get("q=" + strings.Repeat("x", 101) + "&owner=owner-a"); got.Code != 400 {
+		t.Fatalf("oversized query returned %d", got.Code)
+	}
+}
+
+func TestCollectionCandidateSearchMatchesPublishedTitleAfterDraftRename(t *testing.T) {
+	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
+	ctx := context.Background()
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	router, svc := newProjectCollectionRouteFixture(t, &scope)
+	first := publishCollectionRouteContent(t, svc, scope, "Roof First", "collection-published-title-a")
+	second := publishCollectionRouteContent(t, svc, scope, "Roof Second", "collection-published-title-b")
+	draft, err := svc.SaveContent(ctx, scope, first.ID, tracking.Draft{
+		Title: "Unpublished Patio", Body: "原作品的新草稿", BodyFormat: "plain",
+		Owner: "owner-a", Rights: "own", Revision: first.Revision,
+	})
+	if err != nil || draft.Title == first.Title {
+		t.Fatalf("could not change the draft title: %v", err)
+	}
+
+	get := func(q, cursor string) tracking.NativeReferenceCandidatePage {
+		query := "/workbench/project-collections/candidates?limit=1&owner=owner-a&q=" + q
+		if cursor != "" {
+			query += "&cursor=" + cursor
+		}
+		response := workbenchRequest(t, router, http.MethodGet, query, nil)
+		if response.Code != 200 {
+			t.Fatalf("search: %d %s", response.Code, response.Body)
+		}
+		return projectCollectionRouteData[tracking.NativeReferenceCandidatePage](t, response.Body.Bytes())
+	}
+	found := make(map[string]tracking.NativeReferenceTarget)
+	for cursor, pageIndex := "", 0; pageIndex < 2; pageIndex++ {
+		page := get("Roof", cursor)
+		if len(page.Items) != 1 {
+			t.Fatalf("published title search page %d: %+v", pageIndex, page)
+		}
+		found[page.Items[0].ContentID] = page.Items[0]
+		cursor = page.NextCursor
+		if pageIndex == 0 && cursor == "" {
+			t.Fatal("lost cursor to the remaining candidate")
+		}
+	}
+	if found[first.ID].Title != first.Title || found[first.ID].ContentVersion != first.Version ||
+		found[second.ID].Title != second.Title || found[second.ID].ContentVersion != second.Version {
+		t.Fatalf("search returned mutable draft data: %+v", found)
+	}
+	if result := get("Patio", ""); len(result.Items) != 0 || result.NextCursor != "" {
+		t.Fatalf("private draft appeared in published search: %+v", result)
+	}
+}

@@ -265,7 +265,18 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 		args = append(args, q.View)
 	}
 	if q.TitleSearch != "" {
-		if kind != "media" && kind != "content" {
+		if kind == "content" && q.SearchPublishedTitle {
+			// Preserve the content catalog's owner/keyset scan. A primary-key
+			// lookup resolves the title before LIMIT, using the version it links.
+			where = append(where, `EXISTS (
+				SELECT 1 FROM tracking_records AS published
+				WHERE published.tenant_id=r.tenant_id AND published.kind='version'
+				  AND published.record_id=CONCAT(r.record_id,':',JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.version')))
+				  AND published.owner_id=r.owner_id
+				  AND LOCATE(LOWER(?),LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(published.payload,'$.title')),'')))>0
+			)`)
+			args = append(args, q.TitleSearch)
+		} else if kind != "media" && kind != "content" {
 			where = append(where, "1=0")
 		} else {
 			where = append(where, "LOCATE(LOWER(?),LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.title')),'')))>0")

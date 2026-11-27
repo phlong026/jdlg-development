@@ -49,7 +49,7 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 			trackingResponse(c, nil, err)
 			return
 		}
-		out, err := svc.ProjectCollectionCandidates(c.Request.Context(), currentScope, c.Query("cursor"), limit)
+		out, err := svc.ProjectCollectionCandidates(c.Request.Context(), currentScope, c.Query("cursor"), limit, c.Query("q"))
 		trackingResponse(c, out, err)
 	})
 	collections.GET("", func(c *gin.Context) {

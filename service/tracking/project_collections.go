@@ -482,8 +482,8 @@ func (s *Service) SaveProjectCollection(ctx context.Context, scope Scope, id str
 	return out, err
 }
 
-func (s *Service) ProjectCollectionCandidates(ctx context.Context, scope Scope, cursor string, limit int) (NativeReferenceCandidatePage, error) {
-	return s.NativeReferenceCandidates(ctx, scope, cursor, limit)
+func (s *Service) ProjectCollectionCandidates(ctx context.Context, scope Scope, cursor string, limit int, search string) (NativeReferenceCandidatePage, error) {
+	return s.searchNativeReferenceCandidates(ctx, scope, cursor, limit, search, true)
 }
 
 func (s *Service) ProjectCollection(ctx context.Context, scope Scope, id string) (ProjectCollection, error) {

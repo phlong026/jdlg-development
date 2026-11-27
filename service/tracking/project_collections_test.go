@@ -94,7 +94,7 @@ func TestProjectCollectionRejectsDraftForeignLegacyAndDuplicateSources(t *testin
 		}
 	}
 
-	candidates, err := s.ProjectCollectionCandidates(ctx, scope, "", 20)
+	candidates, err := s.ProjectCollectionCandidates(ctx, scope, "", 20, "")
 	if err != nil || len(candidates.Items) != 1 || candidates.Items[0].ContentID != published.ID {
 		t.Fatalf("candidates=%#v err=%v", candidates, err)
 	}

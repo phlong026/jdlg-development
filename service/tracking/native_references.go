@@ -162,6 +162,10 @@ func (s *Service) NativeReferenceCandidates(ctx context.Context, scope Scope, cu
 }
 
 func (s *Service) SearchNativeReferenceCandidates(ctx context.Context, scope Scope, cursor string, limit int, search string) (NativeReferenceCandidatePage, error) {
+	return s.searchNativeReferenceCandidates(ctx, scope, cursor, limit, search, false)
+}
+
+func (s *Service) searchNativeReferenceCandidates(ctx context.Context, scope Scope, cursor string, limit int, search string, searchPublishedTitle bool) (NativeReferenceCandidatePage, error) {
 	out := NativeReferenceCandidatePage{Items: []NativeReferenceTarget{}}
 	if err := s.publishedMaterialAccess(scope); err != nil {
 		return out, err
@@ -175,6 +179,7 @@ func (s *Service) SearchNativeReferenceCandidates(ctx context.Context, scope Sco
 		return out, err
 	}
 	q.TitleSearch = search
+	q.SearchPublishedTitle = searchPublishedTitle
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
 		rows, err := pageRecords(r, "content", q)
 		if err != nil {
