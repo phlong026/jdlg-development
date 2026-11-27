@@ -239,6 +239,7 @@ func isMiniprogramProfilePublicTransport(method, path string) bool {
 		return false
 	}
 	return positiveIDSegment(path, miniprogramAPIPrefix+"/templates/", "") ||
+		positiveIDSegment(path, miniprogramAPIPrefix+"/templates/", "/views") ||
 		positiveIDSegment(path, miniprogramAPIPrefix+"/designers/", "/homepage") ||
 		positiveIDSegment(path, miniprogramAPIPrefix+"/inspirations/", "") ||
 		positiveIDSegment(path, miniprogramAPIPrefix+"/ai-tools/", "") ||
