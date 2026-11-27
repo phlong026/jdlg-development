@@ -773,6 +773,35 @@ func projectNoteReadPreviewAssets(r Repository, owners, ids []string) (map[strin
 	return assets, nil
 }
 
+func projectNoteAttachDraftAssets(r Repository, project ProjectNoteProject, notes []ProjectNote) error {
+	seen := make(map[string]bool)
+	var mediaIDs []string
+	for _, note := range notes {
+		for _, id := range append([]string{note.CoverID}, note.MediaIDs...) {
+			if id != "" && !seen[id] {
+				mediaIDs = append(mediaIDs, id)
+				seen[id] = true
+			}
+		}
+	}
+	assets, err := projectNoteReadPreviewAssets(r, []string{project.Owner}, mediaIDs)
+	if err != nil {
+		return err
+	}
+	for index := range notes {
+		note := &notes[index]
+		note.Media = nil
+		seen := make(map[string]bool)
+		for _, id := range append([]string{note.CoverID}, note.MediaIDs...) {
+			if media, found := assets[id]; found && media.ProjectID == project.ID && media.Owner == project.Owner && !seen[id] {
+				note.Media = append(note.Media, media.Asset)
+				seen[id] = true
+			}
+		}
+	}
+	return nil
+}
+
 // ProjectNoteGetProjectDetail is the bounded restore payload for the designer
 // workspace. Frozen version bodies stay behind the exact share/member check.
 func (s *Service) ProjectNoteGetProjectDetail(ctx context.Context, scope Scope, projectID string) (ProjectNoteProjectDetail, error) {
@@ -812,34 +841,15 @@ func (s *Service) ProjectNoteGetProjectDetail(ctx context.Context, scope Scope, 
 			return err
 		} else {
 			out.Truncated.Notes = truncated
-			seen := make(map[string]bool)
-			var mediaIDs []string
 			for _, row := range rows {
 				var note ProjectNote
 				if json.Unmarshal(row.Payload, &note) != nil {
 					return ErrUnavailable
 				}
 				out.Notes = append(out.Notes, note)
-				for _, id := range append([]string{note.CoverID}, note.MediaIDs...) {
-					if id != "" && !seen[id] {
-						mediaIDs = append(mediaIDs, id)
-						seen[id] = true
-					}
-				}
 			}
-			assets, err := projectNoteReadPreviewAssets(r, []string{project.Owner}, mediaIDs)
-			if err != nil {
+			if err := projectNoteAttachDraftAssets(r, project, out.Notes); err != nil {
 				return err
-			}
-			for i := range out.Notes {
-				note := &out.Notes[i]
-				seen := make(map[string]bool)
-				for _, id := range append([]string{note.CoverID}, note.MediaIDs...) {
-					if media, found := assets[id]; found && media.ProjectID == project.ID && media.Owner == project.Owner && !seen[id] {
-						note.Media = append(note.Media, media.Asset)
-						seen[id] = true
-					}
-				}
 			}
 		}
 		if rows, truncated, err := projectNoteDetailRows(r, projectNoteVersionKind, projectID); err != nil {

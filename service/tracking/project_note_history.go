@@ -265,7 +265,8 @@ func (s *Service) ProjectNoteGetFeedback(ctx context.Context, scope Scope, proje
 func (s *Service) ProjectNoteGetNote(ctx context.Context, scope Scope, projectID, noteID string) (ProjectNote, error) {
 	var out ProjectNote
 	err := s.readQueryTransaction(ctx, func(r Repository) error {
-		if _, err := s.projectNoteManaged(r, scope, projectID); err != nil {
+		project, err := s.projectNoteManaged(r, scope, projectID)
+		if err != nil {
 			return err
 		}
 		note, err := projectNoteRequired[ProjectNote](r, projectNoteKind, noteID, "项目笔记不存在")
@@ -278,7 +279,11 @@ func (s *Service) ProjectNoteGetNote(ctx context.Context, scope Scope, projectID
 		if err = projectNoteRequireActive(r, note.ID); err != nil {
 			return err
 		}
-		out = note
+		notes := []ProjectNote{note}
+		if err := projectNoteAttachDraftAssets(r, project, notes); err != nil {
+			return err
+		}
+		out = notes[0]
 		return nil
 	})
 	return out, err

@@ -173,3 +173,24 @@ func TestProjectNoteGetNoteRequiresSameProjectAndActiveDraft(t *testing.T) {
 		t.Fatal("deleted note remained available as an active draft")
 	}
 }
+
+func TestProjectNoteSingleDraftReturnsProjectScopedMediaMetadata(t *testing.T) {
+	ctx := context.Background()
+	svc, designer, _ := projectNoteFixture(t)
+	project, err := svc.ProjectNoteCreateProject(ctx, designer, ProjectNoteProjectInput{Name: "带附件草稿", Owner: "owner-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := Asset{ID: "draft-image-0001", Kind: "image", URL: projectNoteMediaURL(project.ID, "draft-image-0001"), Width: 1200, Height: 900, MIME: "image/jpeg"}
+	video := Asset{ID: "draft-video-0001", Kind: "video", URL: projectNoteMediaURL(project.ID, "draft-video-0001"), Width: 1920, Height: 1080, MIME: "video/mp4"}
+	seedProjectNoteMediaRecord(t, svc, project, image)
+	seedProjectNoteMediaRecord(t, svc, project, video)
+	note, err := svc.ProjectNoteCreateNote(ctx, designer, project.ID, ProjectNoteDraft{Title: "草稿", Body: "正文", BodyFormat: "plain", CoverID: image.ID, MediaIDs: []string{video.ID, image.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.ProjectNoteGetNote(ctx, designer, project.ID, note.ID)
+	if err != nil || len(got.Media) != 2 || got.Media[0].ID != image.ID || got.Media[1].Kind != "video" || got.Media[0].URL != "" || got.Media[1].URL != "" {
+		t.Fatalf("draft media = %+v, err=%v", got.Media, err)
+	}
+}
