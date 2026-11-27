@@ -243,7 +243,7 @@
         </view>
 
         <!-- 在线客服 -->
-        <button class="supplier-option supplier-option-contact-btn" open-type="contact" aria-label="在线客服，立即咨询">
+        <view class="supplier-option supplier-option-contact">
           <view class="supplier-option-icon supplier-chat-icon">💬</view>
           <view class="supplier-option-content">
             <text class="supplier-option-title">在线客服</text>
@@ -253,7 +253,8 @@
             <text class="supplier-option-badge green">立即咨询</text>
             <text class="supplier-option-arrow">›</text>
           </view>
-        </button>
+          <button class="supplier-option-contact-btn" open-type="contact" aria-label="在线客服，立即咨询"></button>
+        </view>
 
         <!-- 电话咨询 -->
         <view class="supplier-option" bindtap="onCallSupplier">
