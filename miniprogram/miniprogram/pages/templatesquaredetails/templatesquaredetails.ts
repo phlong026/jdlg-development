@@ -92,6 +92,8 @@ Page({
     likeCount: 0,
     shareCount: 0,
     shareCountReady: false,
+    recentViewCount: null as number | null,
+    recentViewsLoading: false,
     explicitLikeCount: null as number | null,
     favoriteCount: null as number | null,
     explicitLiked: null as boolean | null,
@@ -157,6 +159,8 @@ Page({
   enterpriseWechatAutoCheckTimer: null as any,
   favoriteRequestID: 0,
   explicitLikeRequestID: 0,
+  recentViewsTemplateID: 0,
+  recentViewsRequest: null as { templateId: number } | null,
   templateNoteOperation: null as object | null,
   detailLoadedToken: '',
   detailNeedsRefreshOnShow: false,
@@ -227,6 +231,7 @@ Page({
   },
 
   onUnload() {
+    this.recentViewsRequest = null;
     this.explicitLikeRequestID += 1;
     this.favoriteRequestID += 1;
     this.templateNoteOperation = null;
@@ -433,6 +438,31 @@ Page({
     } finally {
       this.setData({ commentSubmitting: false });
     }
+  },
+
+  loadTemplateRecentViews(templateId: number) {
+    if (!(templateId > 0) || templateId !== this.data.templateId || this.recentViewsRequest?.templateId === templateId) return;
+    const request = { templateId };
+    this.recentViewsRequest = request;
+    const isNewTemplate = this.recentViewsTemplateID !== templateId;
+    this.recentViewsTemplateID = templateId;
+    this.setData({ recentViewsLoading: true, ...(isNewTemplate ? { recentViewCount: null } : {}) });
+    const finish = (count: number | null) => {
+      if (this.recentViewsRequest !== request || this.data.templateId !== templateId) return;
+      this.recentViewsRequest = null;
+      this.setData({ recentViewsLoading: false, recentViewCount: count });
+    };
+    wx.request({
+      url: API_BASE_URL + '/api/v1/miniprogram/templates/' + encodeURIComponent(templateId) + '/views',
+      method: 'GET',
+      timeout: 2500,
+      success: response => {
+        const body = (response.data || {}) as { code?: number; data?: { view_count_30d?: number } };
+        const count = body.data?.view_count_30d;
+        finish(response.statusCode === 200 && body.code === 0 && typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : null);
+      },
+      fail: () => finish(null),
+    });
   },
 
   async toggleTemplateExplicitLike() {
@@ -1254,6 +1284,7 @@ Page({
         enterpriseWechatVerified: !!res.user_phone_verified,
       });
       this.prepareHeroImageHeights(imageList, Number(res.image_width || 0), Number(res.image_height || 0));
+      if (this.data.contentReady) this.loadTemplateRecentViews(Number(res.id));
       this.detailLoadedToken = String(token || '').trim();
       void prefetchImages([mainImage, ...imageList], 2);
       void this.loadComments();

@@ -3,11 +3,17 @@ const api = require('../../utils/project-collections-api');
 const { getContent, getManagedContentVersion, downloadDocumentPreviewPage } = require('../../utils/phase3-api');
 const { resolveProtectedMediaURL } = require('../../utils/protected-media');
 
+const initialCandidates = () => ({
+  candidates: [], candidateCursor: '', candidateSearchInput: '', candidateSearch: '',
+  candidateLoading: false, candidateError: '',
+});
+
 const initial = () => ({
+  ...initialCandidates(),
   loading: false, loadingMore: false, busy: false, loginRequired: false, denied: false,
   error: '', notice: '', collections: [], nextCursor: '', editing: false,
   current: null, title: '', description: '', owners: [], ownerChoices: [], ownerIndex: 0,
-  candidates: [], candidateCursor: '', selectedItems: [], unavailableCount: 0, pendingItem: null, preview: null, dirty: false, coverItemIndex: null,
+  selectedItems: [], unavailableCount: 0, pendingItem: null, preview: null, dirty: false, coverItemIndex: null,
   maxItems: api.MAX_ITEMS || 500,
 });
 const sourceKey = item => String(item.content_id) + ':' + String(item.content_version);
@@ -36,7 +42,7 @@ Page({
     if (!token) { this.setData({ loginRequired: true, loading: false }); return; }
     this.loadHome(this.epoch);
   },
-  onHide() { this.visible = false; this.epoch = (this.epoch || 0) + 1; this.setData({ loadingMore: false, busy: false }); },
+  onHide() { this.visible = false; this.epoch = (this.epoch || 0) + 1; this.setData({ loadingMore: false, busy: false, candidateLoading: false }); },
   onUnload() { this.visible = false; this.epoch = (this.epoch || 0) + 1; },
   currentRequest(epoch) { return this.visible && epoch === this.epoch && this.account === String(wx.getStorageSync('token') || ''); },
   editorRequest() {
@@ -245,7 +251,7 @@ Page({
     const pending = this.data.pendingItem;
     const ownerIndex = pending ? this.data.ownerChoices.findIndex(item => item.owner_id === pending.owner_id) : 0;
     if (ownerIndex < 0) { this.setData({ error: '该内容的归属已不可用' }); return; }
-    this.setData({ editing: true, current: null, title: '', description: '', selectedItems: pending ? [pending] : [], unavailableCount: 0, preview: null, error: '', notice: '', ownerIndex, coverItemIndex: null, dirty: true });
+    this.setData({ ...initialCandidates(), editing: true, current: null, title: '', description: '', selectedItems: pending ? [pending] : [], unavailableCount: 0, preview: null, error: '', notice: '', ownerIndex, coverItemIndex: null, dirty: true });
     this.hydrateSelection();
     await this.loadCandidates(false);
   },
@@ -276,7 +282,7 @@ Page({
       if (added) selectedItems.push(pending);
       const coverIndex = selectedItems.findIndex(item => item.available !== false && collection.cover && collection.cover.media_id && item.cover && item.cover.media_id === collection.cover.media_id);
       this.setData({
-        editing: true, current: collection, title: collection.title || '', description: collection.description || '',
+        ...initialCandidates(), editing: true, current: collection, title: collection.title || '', description: collection.description || '',
         selectedItems, unavailableCount: selectedItems.filter(item => item.available === false).length,
         coverItemIndex: coverIndex >= 0 ? coverIndex : null, ownerIndex, busy: false,
         dirty: added, notice: pending ? (added ? '保存后将加入合集草稿' : '此内容已在合集中') : '',
@@ -289,7 +295,7 @@ Page({
     if (this.data.busy) return;
     const epoch = this.epoch;
     const editor = this._editorGeneration || 0;
-    const close = () => { if (!this.currentRequest(epoch) || editor !== (this._editorGeneration || 0) || this.data.busy) return; this._editorGeneration = editor + 1; this.createKey = ''; this.setData({ editing: false, current: null, preview: null, candidates: [], candidateCursor: '', selectedItems: [], unavailableCount: 0, error: '', notice: '', dirty: false }); };
+    const close = () => { if (!this.currentRequest(epoch) || editor !== (this._editorGeneration || 0) || this.data.busy) return; this._editorGeneration = editor + 1; this.createKey = ''; this.setData({ ...initialCandidates(), editing: false, current: null, preview: null, selectedItems: [], unavailableCount: 0, error: '', notice: '', dirty: false }); };
     if (!this.data.dirty) { close(); return; }
     wx.showModal({ title: '放弃未保存的修改？', confirmText: '放弃修改', cancelText: '继续编辑', success: result => { if (result.confirm) close(); } });
   },
@@ -301,29 +307,69 @@ Page({
     const ownerIndex = Number(event.detail.value) || 0;
     if (ownerIndex === this.data.ownerIndex || !this.data.ownerChoices[ownerIndex]) return;
     this._editorGeneration = (this._editorGeneration || 0) + 1;
-    this.setData({ ownerIndex, selectedItems: [], unavailableCount: 0, candidates: [], candidateCursor: '', coverItemIndex: null, dirty: true, preview: null });
+    this.setData({ ...initialCandidates(), ownerIndex, selectedItems: [], unavailableCount: 0, coverItemIndex: null, dirty: true, preview: null });
     return this.loadCandidates(false);
   },
+  setCandidateSearchInput(event) {
+    this.setData({ candidateSearchInput: String(event.detail.value || '') });
+  },
+  submitCandidateSearch() {
+    if (this.data.busy) return;
+    const query = this.data.candidateSearchInput.trim();
+    this.setData({ candidateSearch: query, candidates: [], candidateCursor: '', candidateError: '' });
+    return this.loadCandidates(false);
+  },
+  clearCandidateSearch() {
+    if (this.data.busy) return;
+    this.setData({ candidateSearchInput: '' });
+    return this.submitCandidateSearch();
+  },
   async loadCandidates(more) {
-    if (this.data.busy && more) return;
+    if (more && (this.data.busy || this.data.candidateLoading || !this.data.candidateCursor)) return;
     const cursor = more ? this.data.candidateCursor : '';
-    if (more && !cursor) return;
-    const epoch = this.epoch, editor = this._editorGeneration || 0, owner = this.data.current ? this.data.current.owner_id : (this.data.ownerChoices[this.data.ownerIndex] || {}).owner_id;
+    const epoch = this.epoch, editor = this._editorGeneration || 0;
+    const owner = this.data.current ? this.data.current.owner_id : (this.data.ownerChoices[this.data.ownerIndex] || {}).owner_id;
+    const query = this.data.candidateSearch;
     const request = this._candidateRequest = (this._candidateRequest || 0) + 1;
     const current = () => this.currentRequest(epoch) && editor === (this._editorGeneration || 0) && request === this._candidateRequest;
-    if (more) this.setData({ busy: true });
+    this.setData({ candidateLoading: true, candidateError: '' });
     try {
-      const page = await api.listCandidates({ cursor, limit: 20, owner });
+      const page = await api.listCandidates({ cursor, limit: 20, owner, q: query });
       if (!current()) return;
-      const decorated = this.decorateRows('candidates', page.items);
-      const incoming = decorated.map(item => ({...item, selected: this.data.selectedItems.some(ref => sourceKey(ref) === sourceKey(item))}));
+      const selected = new Set(this.data.selectedItems.map(sourceKey));
       const base = more ? this.data.candidates : [];
       const seen = new Set(base.map(sourceKey));
-      this.setData({ candidates: base.concat(incoming.filter(item => !seen.has(sourceKey(item)))), candidateCursor: page.next_cursor || '', ...(more ? { busy: false } : {}) });
+      const incoming = this.decorateRows('candidates', page.items).filter(item => {
+        const key = sourceKey(item);
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      }).map(item => ({ ...item, selected: selected.has(sourceKey(item)) }));
+      this.setData({ candidates: base.concat(incoming), candidateCursor: page.next_cursor || '', candidateLoading: false });
       this.hydrateListCovers('candidates', epoch);
-    } catch (error) { if (current()) this.setData({ ...(more ? { busy: false } : {}), error: error.message || '可选内容加载失败' }); }
+    } catch (error) {
+      if (current()) this.setData({ candidateLoading: false, candidateError: error.message || '可选内容加载失败' });
+    }
   },
   loadMoreCandidates() { return this.loadCandidates(true); },
+  retryCandidates() { return this.loadCandidates(Boolean(this.data.candidateCursor)); },
+  selectLoadedCandidates() {
+    if (this.data.busy) return;
+    const selected = new Set(this.data.selectedItems.map(sourceKey));
+    const additions = this.data.candidates.filter(item => item.available !== false && !selected.has(sourceKey(item)));
+    if (!additions.length) return;
+    if (this.data.selectedItems.length + additions.length > this.data.maxItems) {
+      this.setData({ error: '每个合集最多 ' + this.data.maxItems + ' 个作品，请缩小搜索范围后重试' });
+      return;
+    }
+    this.setSelectedItems(this.data.selectedItems.concat(additions));
+  },
+  deselectLoadedCandidates() {
+    if (this.data.busy) return;
+    const loaded = new Set(this.data.candidates.filter(item => item.available !== false).map(sourceKey));
+    const remaining = this.data.selectedItems.filter(item => !loaded.has(sourceKey(item)));
+    if (remaining.length !== this.data.selectedItems.length) this.setSelectedItems(remaining);
+  },
   toggleCandidate(event) {
     if (this.data.busy) return;
     const id = String(event.currentTarget.dataset.id || ''), version = Number(event.currentTarget.dataset.version);
@@ -354,7 +400,8 @@ Page({
     this.setData({ error: '', notice: '已移除失效作品，请保存草稿' });
   },
   setSelectedItems(items) {
-    this.setData({ selectedItems: items, unavailableCount: items.filter(item => item.available === false).length, coverItemIndex: this.reindexCover(items), preview: null, dirty: true, error: '', notice: '', candidates: this.data.candidates.map(item => ({...item, selected: items.some(ref => sourceKey(ref) === sourceKey(item))})) });
+    const keys = new Set(items.map(sourceKey));
+    this.setData({ selectedItems: items, unavailableCount: items.filter(item => item.available === false).length, coverItemIndex: this.reindexCover(items), preview: null, dirty: true, error: '', notice: '', candidates: this.data.candidates.map(item => ({ ...item, selected: keys.has(sourceKey(item)) })) });
   },
   moveItem(event) {
     if (this.data.busy) return;

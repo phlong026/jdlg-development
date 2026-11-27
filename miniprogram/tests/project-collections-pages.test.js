@@ -995,3 +995,47 @@ test('published work collection entry adds its fixed version to the draft', asyn
   assert.equal(submitted.items[0].content_version, 3);
   assert.equal(submitted.items[0].content_id, 'work-1');
 });
+
+test('search pages stay within the current owner and batch selection preserves other choices', async () => {
+  const queryCalls = [];
+  const make = (id, version, available = true) => ({content_id: id, content_version: version, title: id, available});
+  const staged = make('already-selected', 1);
+  const { page } = activeEditor({
+    listCandidates: async query => {
+      queryCalls.push(query);
+      if (query.cursor) return { items: [make('new-second-page', 3)] };
+      return { items: [make('roof', 2), make('expired', 2, false)], next_cursor: 'page-2' };
+    },
+  });
+  page.setData({ selectedItems: [staged], maxItems: 3 });
+  page.setCandidateSearchInput({ detail: { value: '  屋顶  ' } });
+  await page.submitCandidateSearch();
+  await page.loadMoreCandidates();
+  assert.deepEqual(queryCalls.map(q => [q.owner, q.q, q.cursor]), [['owner-a', '屋顶', ''], ['owner-a', '屋顶', 'page-2']]);
+  page.selectLoadedCandidates();
+  assert.deepEqual(Array.from(page.data.selectedItems, item => [item.content_id, item.content_version]), [['already-selected', 1], ['roof', 2], ['new-second-page', 3]]);
+  page.deselectLoadedCandidates();
+  assert.deepEqual(Array.from(page.data.selectedItems, item => item.content_id), ['already-selected']);
+  page.setData({ maxItems: 2 });
+  page.selectLoadedCandidates();
+  assert.match(page.data.error, /最多 2/);
+  assert.deepEqual(Array.from(page.data.selectedItems, item => item.content_id), ['already-selected']);
+});
+
+test('a late candidate search cannot replace the next query or its pagination cursor', async () => {
+  let finish;
+  let secondReady;
+  const { page } = activeEditor({
+    listCandidates: query => query.q === '旧' ? new Promise(resolve => { finish = resolve; }) : new Promise(resolve => { secondReady = resolve; }),
+  });
+  page.setCandidateSearchInput({ detail: { value: '旧' } });
+  const first = page.submitCandidateSearch();
+  page.setCandidateSearchInput({ detail: { value: '新' } });
+  const next = page.submitCandidateSearch();
+  secondReady({ items: [{ content_id: 'new-version', content_version: 2 }], next_cursor: 'new-cursor' });
+  await next;
+  finish({ items: [{ content_id: 'old-version', content_version: 1 }], next_cursor: 'old-cursor' });
+  await first;
+  assert.equal(page.data.candidates[0].content_id, 'new-version');
+  assert.equal(page.data.candidateCursor, 'new-cursor');
+});

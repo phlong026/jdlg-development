@@ -240,3 +240,25 @@ test('terminal entry rejection is not retried on every timer tick; content reloa
  assert.equal(calls,1);
  t.sdk.ready('a',false);t.sdk.ready('a',true);await new Promise(r=>setImmediate(r));assert.equal(calls,2);
 });
+
+test('an old numeric template link emits the current template view identity only after consent and render', async () => {
+ const route='pages/templatesquaredetails/templatesquaredetails';
+ const t=setup();
+ const options={id:'832',st:'previously-issued-share'};
+ const binding=routes.binding(route,options);
+ t.sdk.register('template',route,binding,options.st);
+ t.sdk.appShow();
+ t.sdk.show('template');
+ t.sdk.ready('template',routes.ready(route,{template:{id:832}},true));
+ assert.equal(types(t,'page_view').length,0);
+ t.sdk.configure(true,'notice-v1');
+ await new Promise(resolve=>setImmediate(resolve));
+ const [view]=types(t,'page_view');
+ assert.equal(view.route_key,route);
+ assert.equal(view.content_id,routes.binding(route,{id:832}).id);
+ assert.equal(view.content_id,'legacy:82777fbb:832');
+ assert.match(view.page_view_id,/^id_\d+$/);
+ assert.equal(t.requests[0].content_id,view.content_id);
+ t.sdk.ready('template',true);
+ assert.equal(types(t,'page_view').length,1);
+});

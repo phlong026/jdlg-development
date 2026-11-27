@@ -49,7 +49,7 @@
         <button class="template-engagement-like {{explicitLiked ? 'is-active' : ''}}" bindtap="toggleTemplateExplicitLike" loading="{{explicitLikeSaving}}" disabled="{{explicitLikeSaving || explicitLikeCount === null || (token && explicitLiked === null)}}" aria-label="{{explicitLiked ? '取消点赞' : '点赞'}}">{{explicitLiked ? '已点赞' : '点赞'}}{{explicitLikeCount !== null ? ' ' + explicitLikeCount : ''}}</button>
         <text wx:if="{{favoriteCount !== null}}">收藏 {{favoriteCount}}</text>
         <text wx:if="{{shareCountReady}}">转发 {{shareCount}}</text>
-        <text>浏览 暂无统计</text>
+        <text>近30天浏览 {{recentViewsLoading && recentViewCount === null ? '读取中' : (recentViewCount === null ? '暂无统计' : recentViewCount)}}</text>
       </view>
       <button class="comment-retry" wx:if="{{canSaveTemplateNote}}" bindtap="saveTemplateNote" loading="{{savingTemplateNote}}" disabled="{{savingTemplateNote}}">存为图文笔记</button>
       <view class="account-enhancement-notice" wx:if="{{accountEnhancementState === 'retryable'}}">

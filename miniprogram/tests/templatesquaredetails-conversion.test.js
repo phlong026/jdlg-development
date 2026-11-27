@@ -27,7 +27,7 @@ for (const extension of ['ts', 'js']) {
   });
 }
 
-function mountTemplate(importTemplate) {
+function mountTemplate(importTemplate, requestViews) {
   const writes = [], reads = [], toasts = [], navigations = [];
   const storage = { token: "session-a", userInfo: { id: 15 } };
   const favoriteApi = {
@@ -49,7 +49,7 @@ function mountTemplate(importTemplate) {
     exports: {},
     require: name => modules[name] || {},
     Page: options => { page = options; },
-    wx: { getStorageSync: key => storage[key], showToast: opts => toasts.push(opts.title), navigateTo: opts => navigations.push(opts.url) },
+    wx: { getStorageSync: key => storage[key], showToast: opts => toasts.push(opts.title), navigateTo: opts => navigations.push(opts.url), request: requestViews },
   });
   Object.assign(page.data, { templateId: 15, token: 'session-a', likeCount: 2, template: { like_count: 2 } });
   page.setData = patch => Object.assign(page.data, patch);
@@ -124,5 +124,24 @@ test('explicit like updates only the independent count and retains a known zero'
   assert.equal(page.data.isLiked, true);
   assert.equal(page.data.favoriteCount, 3);
   assert.equal(writes.length, 0);
-  assert.match(wxml, /浏览 暂无统计/);
+  assert.match(wxml, /近30天浏览/);
+});
+
+
+test('template browse count loads separately and distinguishes real zero, failure and a late old template', () => {
+  const requests = [];
+  const { page } = mountTemplate(undefined, opts => requests.push(opts));
+  page.loadTemplateRecentViews(15);
+  assert.match(requests[0].url, /\/templates\/15\/views$/);
+  requests[0].success({ statusCode: 200, data: { code: 0, data: { view_count_30d: 0 } } });
+  assert.equal(page.data.recentViewCount, 0);
+  page.loadTemplateRecentViews(15);
+  requests[1].fail();
+  assert.equal(page.data.recentViewCount, null);
+  page.loadTemplateRecentViews(15);
+  page.data.templateId = 16;
+  page.loadTemplateRecentViews(16);
+  requests[2].success({ statusCode: 200, data: { code: 0, data: { view_count_30d: 199 } } });
+  requests[3].success({ statusCode: 200, data: { code: 0, data: { view_count_30d: 2 } } });
+  assert.equal(page.data.recentViewCount, 2);
 });

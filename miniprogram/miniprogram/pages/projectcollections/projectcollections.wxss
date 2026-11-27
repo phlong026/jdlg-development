@@ -52,3 +52,8 @@ button.load-more { width: 100%; }
 .unavailable-notice button { margin: 18rpx 0 0; min-height: 68rpx; color: #8a3e34; background: #fff8f4; }
 .unavailable-label { display: block; margin-top: 10rpx; color: #98564b; font-size: 24rpx; line-height: 1.5; }
 .unavailable-row .work-cover { opacity: .55; }
+
+.candidate-search,.candidate-batch,.candidate-error { display:flex; flex-wrap:wrap; align-items:center; gap:12rpx; margin:12rpx 0; }
+.candidate-search input { flex:1; min-width:220rpx; height:68rpx; padding:0 18rpx; border-radius:14rpx; background:#f8f5f0; font-size:26rpx; }
+.candidate-search button.secondary,.candidate-batch button.secondary,.candidate-error button.secondary { min-height:68rpx; padding:0 16rpx; margin:0; font-size:24rpx; }
+.candidate-error text { color:#8a3e34; font-size:24rpx; }

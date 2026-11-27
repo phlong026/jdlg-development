@@ -42,9 +42,20 @@
       </view>
 
       <view class="section"><view class="section-head"><text>添加作品</text><text class="count">最多 {{maxItems}} 个</text></view>
-        <text wx:if="{{!candidates.length}}" class="section-empty">暂无已发布作品</text>
+        <view class="candidate-search">
+          <input value="{{candidateSearchInput}}" bindinput="setCandidateSearchInput" bindconfirm="submitCandidateSearch" placeholder="搜索已发布作品标题" confirm-type="search" maxlength="30" aria-label="搜索已发布作品标题" />
+          <button class="secondary" bindtap="submitCandidateSearch" disabled="{{busy}}">搜索</button>
+          <button wx:if="{{candidateSearchInput || candidateSearch}}" class="secondary" bindtap="clearCandidateSearch" disabled="{{busy}}">清除</button>
+        </view>
+        <view wx:if="{{candidates.length}}" class="candidate-batch">
+          <button class="secondary" bindtap="selectLoadedCandidates" disabled="{{busy}}">全选已加载</button>
+          <button class="secondary" bindtap="deselectLoadedCandidates" disabled="{{busy}}">取消已加载选择</button>
+        </view>
+        <view wx:if="{{candidateError}}" class="candidate-error"><text>{{candidateError}}</text><button class="secondary" bindtap="retryCandidates" disabled="{{busy}}">重试</button></view>
+        <text wx:elif="{{candidateLoading && !candidates.length}}" class="section-empty">正在查找已发布作品…</text>
+        <text wx:elif="{{!candidates.length && !candidateCursor}}" class="section-empty">{{candidateSearch ? '没有匹配的已发布作品' : '暂无已发布作品'}}</text>
         <view wx:for="{{candidates}}" wx:key="source_key" class="candidate-row" data-id="{{item.content_id}}" data-version="{{item.content_version}}" bindtap="toggleCandidate" role="checkbox" aria-checked="{{item.selected}}"><view class="check {{item.selected ? 'checked' : ''}}">{{item.selected ? '✓' : ''}}</view><image wx:if="{{item.cover_url}}" class="work-cover" src="{{item.cover_url}}" mode="aspectFill" lazy-load="{{true}}" /><view wx:else class="work-cover placeholder">暂无封面</view><view class="candidate-main"><text class="work-title">{{item.title}}</text><text class="meta">{{item.format_label}} · 第{{item.content_version}}版</text></view></view>
-        <button wx:if="{{candidateCursor}}" class="load-more" bindtap="loadMoreCandidates">加载更多</button>
+        <button wx:if="{{candidateCursor && !candidateError}}" class="load-more" bindtap="loadMoreCandidates" loading="{{candidateLoading}}" disabled="{{candidateLoading || busy}}">加载更多</button>
       </view>
 
       <view wx:if="{{current && current.status === 'published' && !dirty}}" class="published-result"><text>已发布</text><button class="primary" bindtap="openPublished">查看并分享</button></view>

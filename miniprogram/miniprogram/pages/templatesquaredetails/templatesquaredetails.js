@@ -79,6 +79,8 @@ Page({
         likeCount: 0,
         shareCount: 0,
         shareCountReady: false,
+        recentViewCount: null,
+        recentViewsLoading: false,
         explicitLikeCount: null,
         favoriteCount: null,
         explicitLiked: null,
@@ -143,6 +145,8 @@ Page({
     enterpriseWechatAutoCheckTimer: null,
     favoriteRequestID: 0,
     explicitLikeRequestID: 0,
+    recentViewsTemplateID: 0,
+    recentViewsRequest: null,
     templateNoteOperation: null,
     detailLoadedToken: '',
     detailNeedsRefreshOnShow: false,
@@ -208,6 +212,7 @@ Page({
         this.stopEnterpriseWechatAutoCheck();
     },
     onUnload() {
+        this.recentViewsRequest = null;
         this.explicitLikeRequestID += 1;
         this.favoriteRequestID += 1;
         this.templateNoteOperation = null;
@@ -395,6 +400,31 @@ Page({
             this.setData({ commentSubmitting: false });
         }
     },
+    loadTemplateRecentViews(templateId) {
+        if (!(templateId > 0) || templateId !== this.data.templateId || this.recentViewsRequest?.templateId === templateId) return;
+        const request = { templateId };
+        this.recentViewsRequest = request;
+        const isNewTemplate = this.recentViewsTemplateID !== templateId;
+        this.recentViewsTemplateID = templateId;
+        this.setData({ recentViewsLoading: true, ...(isNewTemplate ? { recentViewCount: null } : {}) });
+        const finish = count => {
+            if (this.recentViewsRequest !== request || this.data.templateId !== templateId) return;
+            this.recentViewsRequest = null;
+            this.setData({ recentViewsLoading: false, recentViewCount: count });
+        };
+        wx.request({
+            url: API_BASE_URL + '/api/v1/miniprogram/templates/' + encodeURIComponent(templateId) + '/views',
+            method: 'GET',
+            timeout: 2500,
+            success: response => {
+                const body = response.data || {};
+                const count = body.data?.view_count_30d;
+                finish(response.statusCode === 200 && body.code === 0 && Number.isSafeInteger(count) && count >= 0 ? count : null);
+            },
+            fail: () => finish(null),
+        });
+    },
+
     async toggleTemplateExplicitLike() {
         const token = String(wx.getStorageSync('token') || '');
         if (!token) { wx.showToast({ title: '请先登录', icon: 'none' }); return; }
@@ -1175,6 +1205,7 @@ Page({
                 enterpriseWechatVerified: !!res.user_phone_verified,
             });
             this.prepareHeroImageHeights(imageList, Number(res.image_width || 0), Number(res.image_height || 0));
+            if (this.data.contentReady) this.loadTemplateRecentViews(Number(res.id));
             this.detailLoadedToken = String(token || '').trim();
             void (0, perf_1.prefetchImages)([mainImage, ...imageList], 2);
             void this.loadComments();
