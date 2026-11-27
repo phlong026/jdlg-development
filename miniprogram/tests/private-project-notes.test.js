@@ -5331,6 +5331,164 @@ test('project note shows selected image before upload completes without serializ
   assert.equal(page.data.noteBody, '上传时写下的内容');
 });
 
+const selectedImages = (...names) => names.map(name => ({ tempFilePath: `/tmp/${name}.jpg`, fileType: 'image' }));
+
+function noteUploadHarness() {
+  const requests = [];
+  let active = 0, peak = 0;
+  const page = pageHarness('projectnotes', {
+    uploadProjectNoteMedia: (_project, filePath, onTask) => new Promise((resolve, reject) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      const request = {
+        filePath, aborted: false,
+        complete(id) { active -= 1; resolve({ asset: { media_id: id, kind: 'image' } }); },
+        fail(error) { active -= 1; reject(error); },
+      };
+      onTask?.({ abort() { request.aborted = true; } });
+      requests.push(request);
+    }),
+  });
+  page._token = 'session-token'; page._epoch = 1; page._visible = true;
+  page.setData({ selectedProject: { project_id: 'p' }, pageView: 'editor', noteBody: '保留正文' });
+  return { page, requests, paths: () => requests.map(request => request.filePath), peak: () => peak };
+}
+
+test('a photo batch keeps two transfers in flight and saves by selection order', async () => {
+  const { page, requests, paths, peak } = noteUploadHarness();
+  const pending = page.uploadNoteMedia(selectedImages('a', 'b', 'c', 'd'));
+  assert.deepEqual(paths(), ['/tmp/a.jpg', '/tmp/b.jpg']);
+  requests[1].complete('image-b');
+  await new Promise(setImmediate);
+  assert.deepEqual(paths(), ['/tmp/a.jpg', '/tmp/b.jpg', '/tmp/c.jpg']);
+  assert.deepEqual(Array.from(page.data.noteMediaUploading, item => item.status), ['上传中', '已上传', '上传中', '等待上传']);
+  requests[2].complete('image-c');
+  await new Promise(setImmediate);
+  requests[3].complete('image-d');
+  assert.equal(page.data.busy, true);
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), []);
+  requests[0].complete('image-a');
+  await pending;
+  assert.equal(peak(), 2);
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), ['image-a', 'image-b', 'image-c', 'image-d']);
+  assert.equal(page.noteDraft().cover_media_id, 'image-a');
+});
+
+test('single retries only upload the tapped failed photo and restore its selected position', async () => {
+  const { page, requests, paths } = noteUploadHarness();
+  page.setData({ note: { note_id: 'n1', revision: 1 }, noteMedia: [{ media_id: 'existing', kind: 'private' }] });
+  const pending = page.uploadNoteMedia(selectedImages('a', 'b', 'c'));
+  requests[1].fail(new Error('offline'));
+  await new Promise(setImmediate);
+  requests[2].complete('image-c');
+  requests[0].fail(new Error('offline'));
+  await pending;
+  assert.deepEqual(Array.from(page.data.mediaUploadFailures, item => item.name), ['a.jpg', 'b.jpg']);
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), ['existing', 'image-c']);
+
+  const retry = path => page.retryNoteMediaFailure({ currentTarget: { dataset: { path } } });
+  const retryB = retry('/tmp/b.jpg');
+  assert.equal(requests[3].filePath, '/tmp/b.jpg');
+  requests[3].complete('image-b');
+  await retryB;
+  assert.deepEqual(Array.from(page.data.mediaUploadFailures, item => item.name), ['a.jpg']);
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), ['existing', 'image-b', 'image-c']);
+
+  const retryA = retry('/tmp/a.jpg');
+  assert.equal(requests[4].filePath, '/tmp/a.jpg');
+  requests[4].complete('image-a');
+  await retryA;
+  assert.deepEqual(paths(), ['/tmp/a.jpg', '/tmp/b.jpg', '/tmp/c.jpg', '/tmp/b.jpg', '/tmp/a.jpg']);
+  assert.equal(page.data.mediaUploadFailures.length, 0);
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), ['existing', 'image-a', 'image-b', 'image-c']);
+  assert.equal(page.noteDraft().cover_media_id, 'image-a');
+});
+
+test('a revoked parallel batch stops waiting photos and ignores its other transfer', async () => {
+  const { page, requests, paths } = noteUploadHarness();
+  const pending = page.uploadNoteMedia(selectedImages('a', 'b', 'c'));
+  assert.deepEqual(paths(), ['/tmp/a.jpg', '/tmp/b.jpg']);
+  requests[0].fail(Object.assign(new Error('无权访问'), { statusCode: 403 }));
+  await new Promise(setImmediate);
+  assert.equal(requests[1].aborted, true);
+  assert.equal(page.data.projectLoadFailed, true);
+  assert.equal(page.data.noteBody, '');
+  requests[1].complete('image-b');
+  await pending;
+  assert.deepEqual(paths(), ['/tmp/a.jpg', '/tmp/b.jpg']);
+  assert.equal(page.data.noteMedia.length, 0);
+  assert.equal(page.data.mediaUploadFailures.length, 0);
+  assert.equal(page._noteMediaPending, null);
+});
+
+test('a delayed project permission rejection cannot clear a different project', async () => {
+  const { page, requests, paths } = noteUploadHarness();
+  const pending = page.uploadNoteMedia(selectedImages('a', 'b', 'c'));
+  page.setData({ selectedProject: { project_id: 'different-project' }, noteBody: '另一项目的正文' });
+  requests[0].fail(Object.assign(new Error('无权访问'), { statusCode: 403 }));
+  await new Promise(setImmediate);
+  assert.equal(requests[1].aborted, true);
+  requests[1].complete('old-image');
+  await pending;
+  assert.deepEqual(paths(), ['/tmp/a.jpg', '/tmp/b.jpg']);
+  assert.equal(page.data.selectedProject.project_id, 'different-project');
+  assert.equal(page.data.noteBody, '另一项目的正文');
+  assert.equal(page.data.noteMedia.length, 0);
+  assert.equal(page.data.mediaUploadFailures.length, 0);
+});
+
+test('mixed project note uploads keep video and photos serial', async () => {
+  const { page, requests, paths, peak } = noteUploadHarness();
+  const pending = page.uploadNoteMedia([
+    ...selectedImages('a'),
+    { tempFilePath: '/tmp/clip.mp4', fileType: 'video' },
+    ...selectedImages('b'),
+  ]);
+  assert.deepEqual(paths(), ['/tmp/a.jpg']);
+  requests[0].complete('image-a');
+  await new Promise(setImmediate);
+  assert.deepEqual(paths(), ['/tmp/a.jpg', '/tmp/clip.mp4']);
+  requests[1].complete('clip');
+  await new Promise(setImmediate);
+  requests[2].complete('image-b');
+  await pending;
+  assert.equal(peak(), 1);
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), ['image-a', 'clip', 'image-b']);
+});
+
+test('a failed photo restores its position after the note is saved and reopened', async () => {
+  const { page, requests } = noteUploadHarness();
+  const pending = page.uploadNoteMedia(selectedImages('a', 'b'));
+  requests[0].fail(new Error('offline'));
+  requests[1].complete('image-b');
+  await pending;
+  page.adoptMediaFailureQueue('note-1');
+  page._selectedNoteID = 'note-1';
+  page.applyProjectDetail({ project: { project_id: 'p' }, notes: [
+    { note_id: 'note-1', revision: 1, title: '方案', body: '正文', body_format: 'plain', media_ids: ['image-b'], cover_media_id: 'image-b' },
+  ], versions: [] }, '', null, null, 'editor');
+  const retry = page.retryNoteMediaFailure({ currentTarget: { dataset: { path: '/tmp/a.jpg' } } });
+  requests[2].complete('image-a');
+  await retry;
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), ['image-a', 'image-b']);
+  assert.equal(page.noteDraft().cover_media_id, 'image-b', '保留已保存的封面');
+  assert.equal(page.data.mediaUploadFailures.length, 0);
+});
+
+test('both project media API builds make the native task available for cancellation', async () => {
+  for (const extension of ['js', 'ts']) {
+    let aborted = false;
+    const { api } = loadAPI({
+      uploadFile(options) {
+        return { abort() { aborted = true; options.fail({ errMsg: 'uploadFile:fail abort' }); } };
+      },
+    }, extension);
+    const pending = api.uploadProjectNoteMedia('project-one', '/tmp/a.jpg', task => task.abort());
+    await assert.rejects(pending, { networkError: true, errMsg: 'uploadFile:fail abort' });
+    assert.equal(aborted, true);
+  }
+});
+
 test('authorized project note body is available before a slow image and uses a preview variant', async () => {
   let finish;
   const requested = [];

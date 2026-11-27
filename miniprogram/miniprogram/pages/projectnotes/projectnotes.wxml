@@ -70,7 +70,13 @@
             </view>
             <button wx:if="{{!bodyReadOnly}}" class="attachment-add" bindtap="chooseNoteMedia" disabled="{{busy}}">+</button>
           </scroll-view>
-          <view wx:if="{{mediaUploadFailures.length}}" class="material-errors"><text wx:for="{{mediaUploadFailures}}" wx:key="tempFilePath" class="media-failure-line">{{item.name}}：{{item.message}}</text><button class="text-button" bindtap="retryNoteMediaFailures" disabled="{{busy}}">{{mediaRetryLabel}}</button></view>
+          <view wx:if="{{mediaUploadFailures.length}}" class="material-errors">
+            <view wx:for="{{mediaUploadFailures}}" wx:key="tempFilePath" class="media-failure-row">
+              <text class="media-failure-line">{{item.name}}：{{item.message}}</text>
+              <button class="text-button media-failure-retry" size="mini" bindtap="retryNoteMediaFailure" data-path="{{item.tempFilePath}}" disabled="{{busy || bodyReadOnly}}">重试</button>
+            </view>
+            <button wx:if="{{mediaUploadFailures.length > 1}}" class="text-button" bindtap="retryNoteMediaFailures" disabled="{{busy || bodyReadOnly}}">{{mediaRetryLabel}}</button>
+          </view>
           <view wx:if="{{mediaPermissionDenied}}" class="material-errors"><button class="text-button" bindtap="openMediaSettings">去设置开启权限</button></view>
           <view wx:if="{{!bodyReadOnly}}" class="editor-tools"><button class="text-button" bindtap="chooseNoteMedia" disabled="{{busy}}"><mini-icon name="image" size="38rpx" color="#80572f" /><text>+ 图片/视频</text></button><view class="tool-separator"></view><button class="text-button" bindtap="openNoteAIWriting" disabled="{{busy}}"><mini-icon name="edit" size="36rpx" color="#80572f" /><text>AI辅助</text></button></view>
         </view>

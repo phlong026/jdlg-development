@@ -179,6 +179,35 @@ const uploadFileName = (file, position) => {
   const name = String(file && file.name || path.split('/').pop() || '').trim();
   return name || `第 ${position + 1} 个文件`;
 };
+const uploadedNoteMedia = uploads => uploads.map(({ file, asset, placement }) => ({
+  ...asset, local_path: file.tempFilePath, uploadPlacement: placement,
+}));
+const abortNoteUploadTasks = batch => {
+  for (const task of batch && batch.tasks || []) {
+    try { task.abort(); }
+    catch (_) { console.warn('项目笔记上传任务取消失败'); }
+  }
+};
+const mergeUploadedNoteMedia = (existing, uploads) => {
+  const media = existing.slice();
+  for (const { uploadPlacement, ...asset } of uploads) {
+    if (!uploadPlacement) {
+      media.push(asset);
+      continue;
+    }
+    // 只靠服务端素材 ID 定位，保存或重载草稿后依然能补回原来的选图位置。
+    const { selection, index } = uploadPlacement;
+    const following = new Set(selection.ids.slice(index + 1).filter(Boolean));
+    let position = media.findIndex(item => following.has(mediaID(item)));
+    if (position < 0) {
+      const previous = new Set(selection.prefix.concat(selection.ids.slice(0, index)).filter(Boolean));
+      position = media.length;
+      while (position > 0 && !previous.has(mediaID(media[position - 1]))) position--;
+    }
+    media.splice(position, 0, asset);
+  }
+  return media;
+};
 // 草稿实例身份：新草稿没有 note_id、修订恒为 0，不能拿它们当唯一键。
 // 实例 ID 在草稿实例创建时生成，跨 AI 重进保持稳定；新建/切换/丢弃/保存后重新生成。
 const draftAccount = () => {
@@ -473,13 +502,16 @@ Page({
     // 保护性清空递增失效代际：在途上传/回调据此判断自己是否已作废，不得重建已清空的受保护状态。
     this.closeNoteVideoPreview();
     this._protectedGeneration = (this._protectedGeneration || 0) + 1;
+    const upload = this._noteMediaUpload;
+    this._noteMediaUpload = null;
+    abortNoteUploadTasks(upload);
     this._versionMediaContext = null;
     this._noteImageRequest = null; this._noteRowScan = null;
     this._memberRequest = (this._memberRequest || 0) + 1;
     this._versionSharesRequest = (this._versionSharesRequest || 0) + 1;
     this._saveAttempt = null; this._projectCreationInstance = ''; this._saveConflict = false;
     this._mediaSettings = null;
-    this._noteFormBaseline = null; this._projectFormBaseline = null; this._loadedFormState = null; this.resetDraftInstance(); this._noteMediaFailures = null; this._noteMediaPending = null; this._noteMediaUpload = null; this._pendingPickerFeedback = null; this._hydrateResumePending = false; this._projectListGeneration = (this._projectListGeneration || 0) + 1; this._projectListPreviewRequest = (this._projectListPreviewRequest || 0) + 1; this._projectListPreviewContext = null; this._projectListPreviewPromise = null; this._noteRowPreviewRequest = (this._noteRowPreviewRequest || 0) + 1; this._noteRowPreviewContext = null; this._noteRowPreviewPromise = null; this._sendAttempt = null; this._aiPanelRequest = (this._aiPanelRequest || 0) + 1; this._aiPanelLaunch = null; this.abortNoteAI();
+    this._noteFormBaseline = null; this._projectFormBaseline = null; this._loadedFormState = null; this.resetDraftInstance(); this._noteMediaFailures = null; this._noteMediaPending = null; this._pendingPickerFeedback = null; this._hydrateResumePending = false; this._projectListGeneration = (this._projectListGeneration || 0) + 1; this._projectListPreviewRequest = (this._projectListPreviewRequest || 0) + 1; this._projectListPreviewContext = null; this._projectListPreviewPromise = null; this._noteRowPreviewRequest = (this._noteRowPreviewRequest || 0) + 1; this._noteRowPreviewContext = null; this._noteRowPreviewPromise = null; this._sendAttempt = null; this._aiPanelRequest = (this._aiPanelRequest || 0) + 1; this._aiPanelLaunch = null; this.abortNoteAI();
     this.setData(Object.assign(blankProtected(), { loading: false, loginRequired: false, accessRecheckRequired: false, error: '', notice: '', busy: false }));
   },
 
@@ -2370,7 +2402,8 @@ Page({
     }
     const retryCount = Math.min(items.length, 9);
     this.setData({
-      mediaUploadFailures: items.slice(), mediaFailureSummary: items.map(item => item.name).join('、'),
+      mediaUploadFailures: items.map(({ placement: _placement, ...item }) => item),
+      mediaFailureSummary: items.map(item => item.name).join('、'),
       mediaRetryLabel: items.length > 9 ? `重试下一批 ${retryCount} 个（共 ${items.length} 个待处理）` : `重试失败的 ${items.length} 个素材`,
     });
   },
@@ -2378,7 +2411,7 @@ Page({
   stashPendingMedia(ownerKey, uploadedFiles) {
     if (!ownerKey || !uploadedFiles.length) return;
     const store = this._noteMediaPending || (this._noteMediaPending = {});
-    const assets = uploadedFiles.map(item => Object.assign({}, item.asset, { local_path: item.file.tempFilePath }));
+    const assets = uploadedNoteMedia(uploadedFiles);
     store[ownerKey] = (store[ownerKey] || []).concat(assets);
     // 挂起素材同样按归属有界，避免被放弃的草稿长期滞留。
     const keys = Object.keys(store);
@@ -2395,7 +2428,7 @@ Page({
     const assets = store[ownerKey];
     delete store[ownerKey];
     writePendingMediaStore(store);
-    this.setData({ noteMedia: [...this.data.noteMedia, ...assets], notice: '已补回后台完成的上传素材。' });
+    this.setData({ noteMedia: mergeUploadedNoteMedia(this.data.noteMedia, assets), notice: '已补回后台完成的上传素材。' });
   },
   openMediaSettings() {
     const project = this.data.selectedProject;
@@ -2469,11 +2502,11 @@ Page({
       },
     });
   },
-  // 串行逐文件上传：单个失败只进可重试队列，已成功的保留，剩余文件继续尝试。
+  // 纯图片批次最多两路，含视频的批次沿用串行。成功与失败都按选图位置归集。
   async uploadNoteMedia(files, retryPaths) {
     const project = this.data.selectedProject;
     // 不允许并发重入：同一时间只允许一个上传批次持有锁与队列归属。
-    if (!project || !files.length || this._noteMediaUpload || this.data.busy) return;
+    if (!project || !files.length || this._noteMediaUpload || this.data.busy || this.data.historyMode || this.data.bodyReadOnly) return;
     // 客户端预检先于任何请求：大小/类型/累计数量超限直接提示，不发起注定失败的请求。
     const rejection = noteMediaPrecheck(this.data.noteMedia || [], files);
     if (rejection) {
@@ -2486,15 +2519,14 @@ Page({
     const queue = this.mediaFailuresFor(ownerKey);
     // 批次身份：账号/项目/草稿实例三元绑定。换账号后旧批次必须停止，不能用新账号凭证发旧账号的文件。
     const operationID = 'note-media-' + Date.now() + '-' + (this._mediaUploadSequence = (this._mediaUploadSequence || 0) + 1);
-    const batch = { operationID, token: this._token, projectID: project.project_id, instanceID: this.currentDraftInstanceID(), generation: this._protectedGeneration || 0 };
-    const batchValid = () => !this._unloaded && (this._protectedGeneration || 0) === batch.generation;
+    const batch = { operationID, token: this._token, projectID: project.project_id, instanceID: this.currentDraftInstanceID(), generation: this._protectedGeneration || 0, tasks: new Set() };
+    const batchValid = () => !batch.accessDenied && !this._unloaded && (this._protectedGeneration || 0) === batch.generation;
     const ownsUpload = () => !!(this._noteMediaUpload && this._noteMediaUpload.operationID === operationID);
     const sameAccount = () => batch.token === this._token && batch.token === String(wx.getStorageSync('token') || '');
-    const sameBatch = () => batchValid() && sameAccount()
-      && !!this.data.selectedProject && this.data.selectedProject.project_id === batch.projectID
+    const sameProject = () => !!this.data.selectedProject && this.data.selectedProject.project_id === batch.projectID;
+    const sameBatch = () => batchValid() && sameAccount() && sameProject()
       && this.currentDraftInstanceID() === batch.instanceID
       && !this.data.historyMode && !this.data.bodyReadOnly;
-    const releaseBusy = () => { if (!ownsUpload()) return; this._noteMediaUpload = null; this.setData({ busy: false }); };
     this._noteMediaUpload = batch;
     const visibleFiles = files.map(file => ({ path: file.tempFilePath, image: file.fileType === 'image', status: '等待上传' }));
     this.setData({ busy: true, error: '', notice: '', noteMediaUploading: visibleFiles });
@@ -2504,8 +2536,60 @@ Page({
       this.setData({ noteMediaUploading: visibleFiles.slice() });
     };
     this.publishMediaFailures();
-    const uploadedFiles = [], failures = [];
+    const baseSelection = { prefix: this.data.noteMedia.map(mediaID), ids: files.map(() => '') };
+    const retryItems = new Map(retryPaths ? queue.map(item => [item.tempFilePath, item]) : []);
+    const uploadsByPosition = [], failuresByPosition = [];
+    let nextPosition = 0;
+    const uploadNext = async () => {
+      while (nextPosition < files.length && sameBatch() && ownsUpload()) {
+        const position = nextPosition++;
+        const file = files[position];
+        const retry = retryItems.get(file.tempFilePath);
+        const placement = retry && retry.placement || { selection: baseSelection, index: position };
+        let task;
+        showUploadStatus(position, '上传中');
+        try {
+          const asset = assetOf(await api.uploadProjectNoteMedia(batch.projectID, file.tempFilePath, activeTask => {
+            if (activeTask && typeof activeTask.abort === 'function') {
+              task = activeTask;
+              batch.tasks.add(task);
+            }
+          }));
+          // 保存到发起的草稿，切走后的成功项由原草稿接纳。
+          if (batchValid() && sameAccount() && ownsUpload()) {
+            uploadsByPosition[position] = { file, placement, asset: Object.assign({}, asset, file.thumbTempFilePath ? { thumb_path: file.thumbTempFilePath } : {}) };
+            showUploadStatus(position, '已上传');
+          }
+        } catch (error) {
+          const status = Number(error && error.statusCode);
+          if ([401, 403, 404].includes(status)) {
+            // 已结束的任务不需要中止。另一条请求如仍在途，由保护性清空取消。
+            batch.tasks.delete(task);
+            if (sameAccount() && batchValid() && ownsUpload()) {
+              batch.accessDenied = true;
+              if (status === 401 || sameProject()) this.handleNoteMediaAccessFailure(status);
+              else abortNoteUploadTasks(batch);
+            }
+            return;
+          }
+          if (!sameBatch() || !ownsUpload()) return;
+          failuresByPosition[position] = { tempFilePath: file.tempFilePath, fileType: file.fileType || '', thumbTempFilePath: file.thumbTempFilePath || '', name: retry && retry.name || uploadFileName(file, position), message: uploadFailureMessage(error), statusCode: status || 0, networkError: !!(error && error.networkError), errMsg: String(error && error.errMsg || ''), placement };
+          showUploadStatus(position, '上传失败');
+        } finally {
+          batch.tasks.delete(task);
+        }
+      }
+    };
+    if (files.length > 1 && files.every(file => file.fileType === 'image')) {
+      await Promise.all([uploadNext(), uploadNext()]);
+    } else {
+      await uploadNext();
+    }
+
+    const uploadedFiles = uploadsByPosition.filter(Boolean);
+    const failures = failuresByPosition.filter(Boolean);
     const commit = () => {
+      for (const { asset, placement } of uploadedFiles) placement.selection.ids[placement.index] = mediaID(asset);
       // 成功项（含重试成功）从队列移除；失败项合并去重并刷新原因。
       const succeeded = new Set(uploadedFiles.map(item => item.file.tempFilePath));
       let remaining = queue.filter(item => !succeeded.has(item.tempFilePath));
@@ -2525,49 +2609,27 @@ Page({
       return remaining;
     };
 
-    for (let position = 0; position < files.length; position += 1) {
-      if (!sameBatch()) break;
-      const file = files[position];
-      showUploadStatus(position, '上传中');
-      try {
-        const asset = assetOf(await api.uploadProjectNoteMedia(project.project_id, file.tempFilePath));
-        // T2.3：视频用选择器给的缩略图作编辑态封面。
-        uploadedFiles.push({ file, asset: Object.assign({}, asset, file.thumbTempFilePath ? { thumb_path: file.thumbTempFilePath } : {}) });
-        showUploadStatus(position, '已上传');
-      } catch (error) {
-        const status = Number(error && error.statusCode);
-        // 上传接口直接返回权限终态：仅当批次仍是当前有效操作时才作废并清空；迟到响应不得动当前状态。
-        if ([401, 403, 404].includes(status)) {
-          if (sameAccount() && batchValid() && ownsUpload()) this.handleNoteMediaAccessFailure(status);
-          break;
-        }
-        // 身份失效导致的失败不计入失败数；未尝试的文件也不会走到这里。
-        if (!sameBatch()) break;
-        showUploadStatus(position, '上传失败');
-        failures.push({ tempFilePath: file.tempFilePath, fileType: file.fileType || '', thumbTempFilePath: file.thumbTempFilePath || '', name: uploadFileName(file, position), message: uploadFailureMessage(error), statusCode: Number(error && error.statusCode) || 0, networkError: !!(error && error.networkError), errMsg: String(error && error.errMsg || '') });
-      }
-    }
-
     // 换账号/卸载后不得再写入任何存储，避免旧回调重建已清空的状态。
     // 卸载/撤权（clearProtected）后批次已废止：不得再写队列、挂起素材、发布或改 busy。
-    const accountValid = batchValid() && sameAccount();
+    const accountValid = batchValid() && sameAccount() && ownsUpload();
     const remaining = accountValid ? commit() : null;
-    const sameDraft = accountValid && !!this.data.selectedProject && this.data.selectedProject.project_id === batch.projectID
+    const sameDraft = accountValid && sameProject()
       && this.currentDraftInstanceID() === batch.instanceID && !this.data.historyMode && !this.data.bodyReadOnly;
     if (sameDraft && ownsUpload()) {
       this._noteMediaUpload = null;
-      const uploaded = uploadedFiles.map(item => Object.assign({}, item.asset, { local_path: item.file.tempFilePath }));
-      if (!this._noteNewCoverID) {
-        const savedCover = String(this.data.note && this.data.note.cover_media_id || '');
-        const addedImage = uploaded.find(item => item.kind === 'image') || uploadedFiles.find(item => item.file.fileType === 'image');
-        if (addedImage && !savedCover) this._noteNewCoverID = mediaID(addedImage) || mediaID(addedImage.asset || {});
+      const noteMedia = mergeUploadedNoteMedia(this.data.noteMedia, uploadedNoteMedia(uploadedFiles));
+      if (!(this.data.note && this.data.note.cover_media_id)) {
+        const covers = new Set(uploadedFiles.filter(item => item.asset.kind === 'image' || item.file.fileType === 'image').map(item => mediaID(item.asset)));
+        if (this._noteNewCoverID) covers.add(this._noteNewCoverID);
+        const cover = noteMedia.find(item => covers.has(mediaID(item)));
+        if (cover) this._noteNewCoverID = mediaID(cover);
       }
       const historyCount = Math.max(0, remaining.length - failures.length);
-      const baseNotice = `已上传 ${uploaded.length} 个，${failures.length} 个失败${failures.length ? '，可重试' : ''}`;
+      const baseNotice = `已上传 ${uploadedFiles.length} 个，${failures.length} 个失败${failures.length ? '，可重试' : ''}`;
       this.setData({
-        noteMedia: [...this.data.noteMedia, ...uploaded], noteMediaUploading: [], busy: false,
+        noteMedia, noteMediaUploading: [], busy: false,
         notice: historyCount ? `${baseNotice}（另有 ${historyCount} 个历史失败待重试）` : baseNotice,
-        error: remaining.length && !uploaded.length ? remaining[0].message : '',
+        error: remaining.length && !uploadedFiles.length ? remaining[0].message : '',
       });
       this.publishMediaFailures();
       if (failures.length) wx.showToast({ title: `${failures.length} 个素材上传失败`, icon: 'none' });
@@ -2595,6 +2657,12 @@ Page({
     // 单次批量上限 9：历史失败超过 9 项时分轮重试，保证本批 N+M ≤ 9，其余继续作为历史展示。
     const batch = failures.slice(0, 9);
     return this.uploadNoteMedia(batch.map(item => ({ tempFilePath: item.tempFilePath, fileType: item.fileType, thumbTempFilePath: item.thumbTempFilePath || '' })), new Set(batch.map(item => item.tempFilePath)));
+  },
+  retryNoteMediaFailure(event) {
+    const { path } = event.currentTarget.dataset;
+    const item = this.mediaFailuresFor(this.mediaFailureOwnerKey()).find(failure => failure.tempFilePath === path);
+    if (!item) return;
+    return this.uploadNoteMedia([item], new Set([path]));
   },
   removeNoteMedia(event) {
     if (this.data.bodyReadOnly) return;

@@ -71,3 +71,6 @@ button{display:flex;min-height:82rpx;align-items:center;justify-content:center;b
 
 .note-upload-tile { position: relative; }
 .note-upload-status { position: absolute; right: 0; bottom: 0; left: 0; padding: 6rpx 2rpx; background: rgba(42, 32, 23, .7); color: #fff; font-size: 19rpx; text-align: center; }
+.media-failure-row{display:flex;align-items:center;justify-content:space-between;gap:16rpx}
+.media-failure-row .media-failure-line{min-width:0;overflow-wrap:anywhere}
+.media-failure-retry{flex:none;margin:0;min-height:64rpx}
