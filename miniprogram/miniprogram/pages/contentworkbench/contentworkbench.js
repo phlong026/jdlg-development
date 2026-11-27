@@ -823,6 +823,10 @@ Page({
         run: () => this.openPublishedShare(event),
       });
       if (this.data.context?.can_manage && canDuplicateContent(item)) actions.push({ label: '创建副本', run: () => void this.duplicateContent(item, epoch) });
+      if (this.data.context?.can_manage && canShareContent(item)) actions.push({
+        label: '加入合集',
+        run: () => this.navigate('/pages/projectcollections/projectcollections?add_content_id=' + encodeURIComponent(id) + '&add_content_version=' + encodeURIComponent(item.version)),
+      });
     }
     actions.push({ label: '删除内容', run: () => this.confirmContentDelete(id, revision, epoch) });
     wx.showActionSheet({ itemList: actions.map(action => action.label), success: result => {

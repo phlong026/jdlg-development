@@ -1,14 +1,14 @@
 // @ts-nocheck
 'use strict';
 const api = require('../../utils/project-collections-api');
-const { getContent, downloadDocumentPreviewPage } = require('../../utils/phase3-api');
+const { getContent, getManagedContentVersion, downloadDocumentPreviewPage } = require('../../utils/phase3-api');
 const { resolveProtectedMediaURL } = require('../../utils/protected-media');
 
 const initial = () => ({
   loading: false, loadingMore: false, busy: false, loginRequired: false, denied: false,
   error: '', notice: '', collections: [], nextCursor: '', editing: false,
   current: null, title: '', description: '', owners: [], ownerChoices: [], ownerIndex: 0,
-  candidates: [], candidateCursor: '', selectedItems: [], unavailableCount: 0, pendingDocument: null, preview: null, dirty: false, coverItemIndex: null,
+  candidates: [], candidateCursor: '', selectedItems: [], unavailableCount: 0, pendingItem: null, preview: null, dirty: false, coverItemIndex: null,
   maxItems: api.MAX_ITEMS || 500,
 });
 const sourceKey = item => String(item.content_id) + ':' + String(item.content_version);
@@ -25,6 +25,8 @@ Page({
   onLoad(options) {
     this.requestedID = String(options?.id || '');
     this.requestedDocumentID = String(options?.add_document_id || '');
+    this.requestedContentID = String(options?.add_content_id || '');
+    this.requestedContentVersion = Number(options?.add_content_version || 0);
   },
   onShow() {
     wx.hideShareMenu();
@@ -61,6 +63,43 @@ Page({
     };
     await Promise.all(Array.from({ length: Math.min(4, decorated.length) }, worker));
     return decorated;
+  },
+  listCoverKey(field, item) {
+    const identity = field === 'collections' ? item.collection_id + ':' + item.revision : sourceKey(item);
+    return JSON.stringify([identity, item.owner_id, item.cover?.media_id, item.cover?.url]);
+  },
+  decorateRows(field, items) {
+    const previous = new Map(this.data[field].map(item => [this.listCoverKey(field, item), item.cover_url]));
+    return (items || []).map(item => {
+      const row = this.decorate(item);
+      row.cover_url = row.cover_url && previous.get(this.listCoverKey(field, row)) || '';
+      return row;
+    });
+  },
+  hydrateListCovers(field, epoch) {
+    const editor = field === 'candidates' ? this._editorGeneration || 0 : null;
+    const current = () => this.currentRequest(epoch) && (editor === null || editor === (this._editorGeneration || 0));
+    const queues = this._listCoverQueues || (this._listCoverQueues = {});
+    let queue = queues[field];
+    if (!queue || queue.epoch !== epoch || queue.editor !== editor) {
+      queue = queues[field] = { epoch, editor, active: 0, seen: new Set() };
+    }
+    const pump = () => {
+      while (current() && queue.active < 4) {
+        const item = this.data[field].find(row => row.available !== false && row.cover?.url
+          && !row.cover_url && !queue.seen.has(this.listCoverKey(field, row)));
+        if (!item) return;
+        const key = this.listCoverKey(field, item);
+        queue.seen.add(key); queue.active += 1;
+        Promise.resolve().then(() => current() ? resolveProtectedMediaURL(api.mediaURL(item.cover.url)) : '')
+          .catch(() => '').then(url => {
+            if (!url || !current()) return;
+            const index = this.data[field].findIndex(row => row.available !== false && this.listCoverKey(field, row) === key);
+            if (index >= 0) this.setData({ [field + '[' + index + '].cover_url']: url });
+          }).finally(() => { queue.active -= 1; pump(); });
+      }
+    };
+    pump();
   },
   deferredItems(items, includePrivateDocuments = false) {
     return (items || []).map(item => {
@@ -129,9 +168,9 @@ Page({
       const ownerChoices = Array.isArray(context.owner_choices) ? context.owner_choices : [];
       const selectedChoice = this.data.ownerChoices[this.data.ownerIndex];
       const selectedOwner = this.data.current ? this.data.current.owner_id : selectedChoice && selectedChoice.owner_id;
-      const collections = await this.resolveCovers((page.items || []).map(collectionSummary));
-      if (!this.currentRequest(epoch)) return;
-      let pendingDocument = this.data.pendingDocument;
+      const collections = this.decorateRows('collections', (page.items || []).map(collectionSummary));
+      let pendingItem = this.data.pendingItem;
+      if (pendingItem && !owners.includes(pendingItem.owner_id)) pendingItem = null;
       if (this.requestedDocumentID) {
         const id = this.requestedDocumentID;
         const document = await getContent(id);
@@ -140,17 +179,34 @@ Page({
         if (document.content_id !== id || document.type !== 'document' || document.status !== 'draft' || document.read_only || !owners.includes(document.owner_id)) {
           throw new Error('该文档已不可访问');
         }
-        pendingDocument = this.decorate({ content_id: id, title: document.title, owner_id: document.owner_id, type: 'document', available: true });
+        pendingItem = this.decorate({ content_id: id, title: document.title, owner_id: document.owner_id, type: 'document', available: true });
+      } else if (this.requestedContentID) {
+        const id = this.requestedContentID, version = this.requestedContentVersion;
+        if (!Number.isSafeInteger(version) || version <= 0) throw new Error('作品版本无效');
+        const work = await getManagedContentVersion(id, version);
+        if (!this.currentRequest(epoch)) return;
+        this.requestedContentID = '';
+        if (work.content_id !== id || Number(work.version) !== version || work.status !== 'published' || work.read_only
+          || work.type === 'document' || !owners.includes(work.owner_id)) {
+          throw new Error('该作品版本已不可访问');
+        }
+        pendingItem = this.decorate({
+          content_id: id, content_version: version, title: work.title, owner_id: work.owner_id, type: work.type,
+          presentation: work.presentation, cover: work.cover, available: true,
+        });
+        pendingItem.cover_url = '';
       }
-      this.setData({ owners, ownerChoices, maxItems: Number(page.max_items) > 0 ? Number(page.max_items) : this.data.maxItems, ownerIndex: Math.max(0, ownerChoices.findIndex(item => item.owner_id === selectedOwner)), ...(operation === (this._editorOperation || 0) ? { busy: false } : {}), collections, nextCursor: page.next_cursor || '', loading: false, pendingDocument });
+      this.setData({ owners, ownerChoices, maxItems: Number(page.max_items) > 0 ? Number(page.max_items) : this.data.maxItems, ownerIndex: Math.max(0, ownerChoices.findIndex(item => item.owner_id === selectedOwner)), ...(operation === (this._editorOperation || 0) ? { busy: false } : {}), collections, nextCursor: page.next_cursor || '', loading: false, pendingItem });
       this.loaded = true;
+      this.hydrateListCovers('collections', epoch);
       if (this.data.editing) {
         const editor = this._editorGeneration || 0;
         const current = () => this.currentRequest(epoch) && editor === (this._editorGeneration || 0);
         this.hydrateItems('selectedItems', this.data.selectedItems, current);
         const preview = this.data.preview;
         if (preview) this.hydrateItems('preview.collection.items', preview.collection.items, () => current() && this.data.preview === preview);
-        if (!this.data.candidates.length && operation === (this._editorOperation || 0)) this.loadCandidates(false);
+        if (this.data.candidates.length) this.hydrateListCovers('candidates', epoch);
+        else if (operation === (this._editorOperation || 0)) this.loadCandidates(false);
       }
       if (this.requestedID) { const id = this.requestedID; this.requestedID = ''; await this.openEditorByID(id, epoch); }
     } catch (error) {
@@ -177,9 +233,9 @@ Page({
       const page = await api.listCollections({ cursor: this.data.nextCursor, limit: 20 });
       if (!this.currentRequest(epoch)) return;
       const seen = new Set(this.data.collections.map(item => item.collection_id));
-      const incoming = await this.resolveCovers((page.items || []).filter(item => !seen.has(item.collection_id)).map(collectionSummary));
-      if (!this.currentRequest(epoch)) return;
+      const incoming = this.decorateRows('collections', (page.items || []).filter(item => !seen.has(item.collection_id)).map(collectionSummary));
       this.setData({ collections: this.data.collections.concat(incoming), nextCursor: page.next_cursor || '', loadingMore: false });
+      this.hydrateListCovers('collections', epoch);
     } catch (error) { if (this.currentRequest(epoch)) this.setData({ loadingMore: false, error: error.message || '加载失败' }); }
   },
   async startCreate() {
@@ -187,9 +243,9 @@ Page({
     this._editorGeneration = (this._editorGeneration || 0) + 1;
     this.createKey = this.createKey || api.mutationKey('collection-create');
     this.publishKey = '';
-    const pending = this.data.pendingDocument;
+    const pending = this.data.pendingItem;
     const ownerIndex = pending ? this.data.ownerChoices.findIndex(item => item.owner_id === pending.owner_id) : 0;
-    if (ownerIndex < 0) { this.setData({ error: '该文档的内容归属已不可用' }); return; }
+    if (ownerIndex < 0) { this.setData({ error: '该内容的归属已不可用' }); return; }
     this.setData({ editing: true, current: null, title: '', description: '', selectedItems: pending ? [pending] : [], unavailableCount: 0, preview: null, error: '', notice: '', ownerIndex, coverItemIndex: null, dirty: true });
     this.hydrateSelection();
     await this.loadCandidates(false);
@@ -208,19 +264,23 @@ Page({
       this.publishKey = '';
       const selectedItems = this.deferredItems(collection.items, true);
       if (!current()) return;
-      const pending = this.data.pendingDocument;
+      const pending = this.data.pendingItem;
       if (pending && (pending.owner_id !== collection.owner_id || collection.status === 'revoked')) {
         this.setData({ busy: false, error: '请选择同一归属下可编辑的合集' });
         return;
       }
       const added = !!pending && !selectedItems.some(item => sourceKey(item) === sourceKey(pending));
+      if (added && selectedItems.length >= this.data.maxItems) {
+        this.setData({ busy: false, error: '合集已满，请先移除部分内容' });
+        return;
+      }
       if (added) selectedItems.push(pending);
       const coverIndex = selectedItems.findIndex(item => item.available !== false && collection.cover && collection.cover.media_id && item.cover && item.cover.media_id === collection.cover.media_id);
       this.setData({
         editing: true, current: collection, title: collection.title || '', description: collection.description || '',
         selectedItems, unavailableCount: selectedItems.filter(item => item.available === false).length,
         coverItemIndex: coverIndex >= 0 ? coverIndex : null, ownerIndex, busy: false,
-        dirty: added, notice: pending ? (added ? '保存草稿后文档将加入合集' : '此文档已在合集中') : '',
+        dirty: added, notice: pending ? (added ? '保存后将加入合集草稿' : '此内容已在合集中') : '',
       });
       this.hydrateItems('selectedItems', selectedItems, current);
       await this.loadCandidates(false);
@@ -238,7 +298,7 @@ Page({
   setTitle(event) { this.setData({ title: event.detail.value, dirty: true, preview: null }); },
   setDescription(event) { this.setData({ description: event.detail.value, dirty: true, preview: null }); },
   setOwner(event) {
-    if (this.data.current || this.data.pendingDocument || this.data.busy) return;
+    if (this.data.current || this.data.pendingItem || this.data.busy) return;
     const ownerIndex = Number(event.detail.value) || 0;
     if (ownerIndex === this.data.ownerIndex || !this.data.ownerChoices[ownerIndex]) return;
     this._editorGeneration = (this._editorGeneration || 0) + 1;
@@ -256,12 +316,12 @@ Page({
     try {
       const page = await api.listCandidates({ cursor, limit: 20, owner });
       if (!current()) return;
-      const decorated = await this.resolveCovers(page.items);
-      if (!current()) return;
+      const decorated = this.decorateRows('candidates', page.items);
       const incoming = decorated.map(item => ({...item, selected: this.data.selectedItems.some(ref => sourceKey(ref) === sourceKey(item))}));
       const base = more ? this.data.candidates : [];
       const seen = new Set(base.map(sourceKey));
       this.setData({ candidates: base.concat(incoming.filter(item => !seen.has(sourceKey(item)))), candidateCursor: page.next_cursor || '', ...(more ? { busy: false } : {}) });
+      this.hydrateListCovers('candidates', epoch);
     } catch (error) { if (current()) this.setData({ ...(more ? { busy: false } : {}), error: error.message || '可选内容加载失败' }); }
   },
   loadMoreCandidates() { return this.loadCandidates(true); },
@@ -391,7 +451,7 @@ Page({
       if (!current()) return null;
       changedDuringSave = changedDuringSave || JSON.stringify(this.draftInput()) !== JSON.stringify(input);
       this.createKey = '';
-      const pending = this.data.pendingDocument;
+      const pending = this.data.pendingItem;
       const added = pending && input.items.some(item => sourceKey(item) === sourceKey(pending));
       const row = this.decorate(collectionSummary(saved));
       const savedCover = selectedItems.find(item => saved.cover?.media_id && item.cover?.media_id === saved.cover.media_id
@@ -400,7 +460,7 @@ Page({
       const collections = [row].concat(this.data.collections.filter(item => item.collection_id !== saved.collection_id));
       this.setData(Object.assign({
         current: saved, collections, busy: false, preview: null,
-        notice: added ? '文档已加入合集' : '已保存草稿', dirty: changedDuringSave, pendingDocument: added ? null : pending,
+        notice: added ? '已加入合集草稿' : '已保存草稿', dirty: changedDuringSave, pendingItem: added ? null : pending,
       }, changedDuringSave ? {} : { title: saved.title, description: saved.description || '', selectedItems, unavailableCount: selectedItems.filter(item => item.available === false).length }));
       if (row.cover?.url && !row.cover_url) {
         this.resolveCovers([row]).then(([resolved]) => {
@@ -468,8 +528,9 @@ Page({
   async refreshList(epoch) {
     const page = await api.listCollections({ limit: 20 });
     if (!this.currentRequest(epoch)) return;
-    const collections = await this.resolveCovers((page.items || []).map(collectionSummary));
-    if (this.currentRequest(epoch)) this.setData({ collections, nextCursor: page.next_cursor || '' });
+    const collections = this.decorateRows('collections', (page.items || []).map(collectionSummary));
+    this.setData({ collections, nextCursor: page.next_cursor || '' });
+    this.hydrateListCovers('collections', epoch);
   },
   openCollectionMore(event) {
     if (this.data.busy) return;

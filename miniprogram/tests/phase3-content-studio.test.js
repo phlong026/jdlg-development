@@ -801,9 +801,11 @@ test('quick actions open a published share or create one isolated copy from the 
   page.openContentMore(event);
   const options = actionSheet();
   const labels = Array.from(options.itemList);
-  assert.deepEqual(labels, ['编辑内容', '分享', '创建副本', '删除内容']);
+  assert.deepEqual(labels, ['编辑内容', '分享', '创建副本', '加入合集', '删除内容']);
   options.success({ tapIndex: 1 });
   assert.equal(navigations.at(-1), '/pages/contentreader/contentreader?content_id=published-a&content_version=2');
+  options.success({ tapIndex: 3 });
+  assert.equal(navigations.at(-1), '/pages/projectcollections/projectcollections?add_content_id=published-a&add_content_version=2');
   options.success({ tapIndex: 2 });
   options.success({ tapIndex: 2 });
   await tick();

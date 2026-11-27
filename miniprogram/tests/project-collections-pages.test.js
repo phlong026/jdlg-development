@@ -626,8 +626,8 @@ test('document collection entry preselects a private item in an owned collection
   });
   page.onLoad({ add_document_id: item.content_id });
   page.onShow(); await tick();
-  assert.equal(page.data.pendingDocument.title, item.title);
-  assert.equal(page.data.pendingDocument.source_key, 'document-0001:0');
+  assert.equal(page.data.pendingItem.title, item.title);
+  assert.equal(page.data.pendingItem.source_key, 'document-0001:0');
   await page.openEditor({ currentTarget: { dataset: { id: collection.collection_id } } });
   assert.equal(page.data.dirty, true);
   await page.saveDraft();
@@ -947,4 +947,51 @@ test('late candidate and home reads cannot unlock selection controls during a sa
   finishSave({ collection_id: 'collection-a', revision: 8, title: '精选案例', items: [{ content_id: 'source-a', content_version: 1 }] });
   await saving;
   assert.equal(page.data.busy, false);
+});
+
+test('collection titles and candidates are available while cover downloads are pending', async () => {
+  const cover = { media_id: 'cover-1', url: '/cover-1' };
+  const finish = [];
+  const { page } = pageRuntime({
+    workbenchContext: async () => ({ owners: ['owner-a'], owner_choices: [{ owner_id: 'owner-a' }] }),
+    listCollections: async () => ({ items: [{ collection_id: 'col-1', owner_id: 'owner-a', title: '合集名称', cover }] }),
+    listCandidates: async () => ({ items: [{ content_id: 'content-1', content_version: 3, title: '作品名称', cover }] }),
+    mutationKey: name => name,
+    mediaURL: url => url,
+  }, 'designer-session', url => new Promise(resolve => finish.push(() => resolve('wxfile://ready' + url))));
+  page.onShow();
+  await tick();
+  assert.equal(page.data.loading, false);
+  assert.equal(page.data.collections[0].title, '合集名称');
+  assert.equal(page.data.collections[0].cover_url, '');
+  await page.startCreate();
+  assert.equal(page.data.candidates[0].title, '作品名称');
+  assert.equal(page.data.candidates[0].cover_url, '');
+  finish.forEach(resolve => resolve());
+  await tick();
+  assert.equal(page.data.collections[0].cover_url, 'wxfile://ready/cover-1');
+  assert.equal(page.data.candidates[0].cover_url, 'wxfile://ready/cover-1');
+});
+
+test('published work collection entry adds its fixed version to the draft', async () => {
+  const work = { content_id: 'work-1', version: 3, type: 'article', presentation: 'gallery', owner_id: 'owner-a', status: 'published', title: '图文笔记' };
+  const collection = { collection_id: 'col-1', revision: 4, owner_id: 'owner-a', title: '客户案例', items: [] };
+  let submitted;
+  const { page } = pageRuntime({
+    workbenchContext: async () => ({ owners: ['owner-a'], owner_choices: [{ owner_id: 'owner-a' }] }),
+    listCollections: async () => ({ items: [collection] }),
+    getManagedContentVersion: async (id, version) => { assert.equal(id, 'work-1'); assert.equal(version, 3); return work; },
+    getCollection: async () => collection,
+    listCandidates: async () => ({ items: [] }),
+    saveCollection: async input => { submitted = input; return { ...collection, revision: 5, items: input.items }; },
+    mediaURL: url => url,
+  });
+  page.onLoad({ add_content_id: 'work-1', add_content_version: '3' });
+  page.onShow();
+  await tick();
+  await page.openEditorByID('col-1');
+  await page.saveDraft();
+  assert.equal(submitted.expected_revision, 4);
+  assert.equal(submitted.items[0].content_version, 3);
+  assert.equal(submitted.items[0].content_id, 'work-1');
 });
