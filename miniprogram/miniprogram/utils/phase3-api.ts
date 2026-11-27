@@ -149,8 +149,9 @@ function downloadProjectNoteFile(path, timeout, message) {
     fail() { reject(new Error(message)); },
   }));
 }
-function downloadProjectNoteMedia(projectID, mediaID) {
-  return downloadProjectNoteFile(projectNotePath('/projects/' + encodeURIComponent(projectID) + '/media/' + encodeURIComponent(mediaID)), 15000, '固定版本素材加载失败');
+function downloadProjectNoteMedia(projectID, mediaID, variant) {
+  const path = projectNotePath('/projects/' + encodeURIComponent(projectID) + '/media/' + encodeURIComponent(mediaID)) + queryString({ variant });
+  return downloadProjectNoteFile(path, 15000, '固定版本素材加载失败');
 }
 function downloadContentWord(id, version) {
   return downloadProjectNoteFile(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/versions/' + Number(version) + '/export.docx', 30000, 'Word 导出失败，请重试');
@@ -176,8 +177,8 @@ function uploadProjectNoteMedia(projectID, filePath) {
   }));
 }
 
-function downloadSharedProjectNoteMedia(token, id) {
-  const path = projectNotePath('/shared/' + encodeURIComponent(token) + '/media/' + encodeURIComponent(id));
+function downloadSharedProjectNoteMedia(token, id, variant) {
+  const path = projectNotePath('/shared/' + encodeURIComponent(token) + '/media/' + encodeURIComponent(id)) + queryString({ variant });
   return new Promise((resolve, reject) => wx.downloadFile({
     url: ORIGIN + path, header: authHeaders(path, {}), timeout: 15000,
     success(response) {

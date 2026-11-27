@@ -55,13 +55,18 @@
           <input class="title-input" focus="{{!note && !noteTitle}}" value="{{noteTitle}}" bindinput="setNoteTitle" bindkeyboardheightchange="onNoteKeyboardHeight" maxlength="80" placeholder="一层平面方案说明" />
           <text wx:if="{{bodyReadOnly}}" class="readonly-note">此内容保留原排版。可修改标题，并通过“预览”查看正文与素材。</text>
           <textarea wx:else class="note-body-input" value="{{noteBody}}" bindinput="setNoteBody" bindfocus="focusNoteBody" bindblur="onNoteBodyBlur" bindkeyboardheightchange="onNoteKeyboardHeight" cursor-spacing="140" maxlength="8000" auto-height placeholder="记录方案要点、沟通结论和设计说明" />
-          <view class="attachment-head"><text>附件 {{noteMedia.length}}</text><text wx:if="{{noteBodyFocused}}" class="field-hint">{{noteBody.length || 0}} / 8000</text></view>
+          <view class="attachment-head"><text>附件 {{noteMedia.length + noteMediaUploading.length}}</text><text wx:if="{{noteBodyFocused}}" class="field-hint">{{noteBody.length || 0}} / 8000</text></view>
           <scroll-view class="attachment-strip" scroll-x enable-flex show-scrollbar="{{false}}">
             <view wx:for="{{noteMedia}}" wx:key="media_id" class="attachment-tile {{item.kind === 'video' ? 'attachment-video' : ''}}" data-id="{{item.media_id}}" bindlongpress="removeNoteMedia">
               <image wx:if="{{item.kind === 'image' && item.local_path}}" src="{{item.local_path}}" mode="aspectFill" data-id="{{item.media_id}}" bindtap="openImage" binderror="noteMediaLoadError" />
               <video wx:elif="{{item.kind === 'video' && item.local_path}}" binderror="noteMediaLoadError" src="{{item.local_path}}" poster="{{item.thumb_path || ''}}" controls="{{false}}" show-center-play-btn="{{true}}" object-fit="cover" data-id="{{item.media_id}}" bindtap="openNoteVideo" />
               <view wx:elif="{{item.preview_loading}}" class="attachment-placeholder">加载中</view>
               <button wx:else class="attachment-placeholder" bindtap="{{item.preview_error || item.kind !== 'private' ? 'retryNoteMediaPreview' : 'previewNote'}}" data-id="{{item.media_id}}" disabled="{{busy}}">{{item.kind === 'video' ? '视频' : '素材'}}</button>
+            </view>
+            <view wx:for="{{noteMediaUploading}}" wx:key="path" class="attachment-tile note-upload-tile">
+              <image wx:if="{{item.image}}" src="{{item.path}}" mode="aspectFill" />
+              <view wx:else class="attachment-placeholder">视频</view>
+              <text class="note-upload-status">{{item.status}}</text>
             </view>
             <button wx:if="{{!bodyReadOnly}}" class="attachment-add" bindtap="chooseNoteMedia" disabled="{{busy}}">+</button>
           </scroll-view>

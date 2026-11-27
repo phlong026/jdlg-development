@@ -13,7 +13,7 @@ const SHARE_ERROR = {
   media: '部分素材加载失败，可重试（分享本身有效）。',
   network: '加载失败，请重试。',
 };
-const mediaFailureCount = media => (media || []).filter(item => item && (item.preview_error || !item.local_path)).length;
+const mediaFailureCount = media => (media || []).filter(item => item && !item.preview_pending && (item.preview_error || !item.local_path)).length;
 const shareErrorOf = error => {
   const status = Number(error && error.statusCode);
   const message = String(error && (error.message || error.msg) || '');
@@ -42,9 +42,9 @@ const loadSharedMedia = async (token, asset) => {
     const playback = await api.getSharedProjectNoteMediaPlayback(token, asset.media_id);
     const url = String(playback && playback.url || '');
     if (!url) throw new Error('视频播放地址获取失败');
-    return Object.assign({}, asset, { local_path: url, playback_expires_at: playback.expires_at || '', preview_error: '' });
+    return Object.assign({}, asset, { local_path: url, playback_expires_at: playback.expires_at || '', preview_error: '', preview_pending: false });
   }
-  return Object.assign({}, asset, { local_path: await api.downloadSharedProjectNoteMedia(token, asset.media_id), preview_error: '' });
+  return Object.assign({}, asset, { local_path: await api.downloadSharedProjectNoteMedia(token, asset.media_id, asset.kind === 'image' ? 'preview' : undefined), preview_error: '', preview_pending: false });
 };
 
 Page({
@@ -97,11 +97,11 @@ Page({
     this._visible = true;
     if (!token) { wx.hideShareMenu(); this.setData({ loading: false, loginRequired: true, error: '' }); return; }
     if (this._memberProjectID && !this._memberVersionID) return this.loadMemberDirectory();
-    return this.data.view ? this.revalidateShared() : this.loadShared();
+    return this.data.view && !this._mediaHydrationIncomplete ? this.revalidateShared() : this.loadShared();
   },
   onHide() {
     this.pauseRenderedVideos();
-    this._visible = false; this._epoch = (this._epoch || 0) + 1;
+    this._visible = false; this._epoch = (this._epoch || 0) + 1; this._openingImage = null;
     // 切后台后旧操作不会再写回，三个操作锁必须复位，避免返回时永久 loading。
     this.setData({ acknowledgingRead: false, activityLoading: false, busy: false });
     wx.hideShareMenu();
@@ -136,6 +136,7 @@ Page({
   clearProtected() {
     this._accessAttempt = null;
     this._accessVerified = false;
+    this._mediaHydrationIncomplete = false;
     this.setData({ activityType: 'feedbacks', activityIndex: 0, activityItems: [], activityPage: 0, activityCursors: [''], activityNextCursor: '', activityLoaded: false, activityLoading: false, view: null, memberDirectory: null, articleBlocks: [], media: [], mediaGroups: [], galleryPositions: {}, attachments: [], feedbackRows: [], canConfirm: false, confirmed: false, shareReady: false, canReturnToEditor: false, feedbackText: '', satisfaction: '', readAcknowledged: !!this._openSent, acknowledgingRead: false, notice: '', busy: false });
   },
   async loadMemberDirectory(event) {
@@ -170,9 +171,9 @@ Page({
     if (asset.kind === 'video') {
       const playback = await member.playback(this._memberProjectID, this._memberVersionID, asset.media_id);
       if (!playback.url) throw new Error('视频播放地址获取失败');
-      return Object.assign({}, asset, { local_path: playback.url, preview_error: '' });
+      return Object.assign({}, asset, { local_path: playback.url, preview_error: '', preview_pending: false });
     }
-    return Object.assign({}, asset, { local_path: await member.download(this._memberProjectID, this._memberVersionID, asset.media_id), preview_error: '' });
+    return Object.assign({}, asset, { local_path: await member.download(this._memberProjectID, this._memberVersionID, asset.media_id, asset.kind === 'image' ? 'preview' : undefined), preview_error: '', preview_pending: false });
   },
   async loadShared() {
     const accountToken = String(wx.getStorageSync('token') || '');
@@ -187,54 +188,51 @@ Page({
       const assets = [];
       if (view.version && view.version.cover) assets.push(view.version.cover);
       for (const asset of view.version && view.version.media || []) if (!assets.some(item => item.media_id === asset.media_id)) assets.push(asset);
-      // 分享读取与媒体下载分开：素材 404 只做素材级失败隔离，401/403 仍按撤权处理。
-      // 媒体接口会先校验分享，404 也可能代表分享已失效：此时必须重新核验分享。
-      let mediaFailed = false, shareValidity = null;
-      // T3.2：素材下载并发上限 4，避免弱网下同时发起过多请求。
-      let media = new Array(assets.length);
-      let mediaCursor = 0;
+      const media = assets.map(asset => Object.assign({}, asset, { local_path: '', preview_pending: true }));
+      const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
+      const width = windowInfo.windowWidth * 636 / 750;
+      const patchMedia = () => {
+        const fitted = fitNoteMedia(media, windowInfo);
+        const articleBlocks = view.version.body_format === 'article_v2' ? fitNoteBlocks(renderArticleDocument(view.version.body, fitted, width, 'private-note'), fitted, windowInfo) : [];
+        return { media: fitted, articleBlocks, mediaGroups: groupNoteImages(fitted, fitted, windowInfo), attachments: fitted.filter(asset => asset.kind !== 'image' && asset.kind !== 'video'), mediaFailuresCount: mediaFailureCount(fitted) };
+      };
+      this._accessVerified = true;
+      this._mediaHydrationIncomplete = assets.length > 0;
+      this.setData(Object.assign({ view, galleryPositions: {}, feedbackRows: feedbackRows(view), canConfirm: view.can_confirm === true, confirmed: !!view.confirmation, loading: false, notice: '', shareReady: !!view.share && !!this._shareToken, canReturnToEditor: designerPreview(view) }, patchMedia()), () => {
+        if (this.current(epoch) && !this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
+      });
+      // 先补封面及图片，再准备视频和附件。单件失败不阻挡其他图片和正文。
+      const queue = assets.map((asset, index) => ({ asset, index })).sort((left, right) => Number(right.asset.kind === 'image') - Number(left.asset.kind === 'image'));
+      let mediaCursor = 0, shareValidity = null;
       const worker = async () => {
-        while (mediaCursor < assets.length) {
-          const index = mediaCursor++;
-          const asset = assets[index];
-          try { media[index] = await this.loadSharedAsset(asset); continue; }
-          catch (error) {
+        while (this.current(epoch) && this._accessVerified && mediaCursor < queue.length) {
+          const { asset, index } = queue[mediaCursor++];
+          try {
+            const loaded = await this.loadSharedAsset(asset);
+            if (!this.current(epoch) || !this._accessVerified) return;
+            media[index] = loaded;
+          } catch (error) {
+            if (!this.current(epoch) || !this._accessVerified) return;
             const status = Number(error && error.statusCode);
             if ([401, 403].includes(status)) throw error;
             if (status === 404) {
-              shareValidity = shareValidity || (async () => {
-                try {
-                  const fresh = await this.readSharedView();
-                  const same = this._memberProjectID
-                    ? !!(fresh && fresh.project && fresh.version && String(fresh.project.project_id || '') === this._memberProjectID && String(fresh.version.version_id || '') === this._memberVersionID)
-                    : !!(fresh && fresh.share && String(fresh.share.share_id || '') === String(view.share && view.share.share_id || ''));
-                  return same ? { ok: true } : { ok: false, error: Object.assign(new Error('分享内容已更新'), { statusCode: 403 }) };
-                } catch (error) { return { ok: false, error }; }
-              })();
-              // 分享已失效：按真实错误语义清空受保护数据，不能继续展示正文/反馈。
-              const verdict = await shareValidity;
-              if (!verdict.ok) throw verdict.error || Object.assign(new Error('分享不存在或已失效'), { statusCode: 404 });
+              shareValidity = shareValidity || this.readSharedView();
+              const fresh = await shareValidity;
+              const same = this._memberProjectID
+                ? !!(fresh && fresh.project && fresh.version && String(fresh.project.project_id || '') === this._memberProjectID && String(fresh.version.version_id || '') === this._memberVersionID)
+                : !!(fresh && fresh.share && String(fresh.share.share_id || '') === String(view.share && view.share.share_id || ''));
+              if (!same) throw Object.assign(new Error('分享内容已更新'), { statusCode: 403 });
+              if (!this.current(epoch) || !this._accessVerified) return;
             }
-            mediaFailed = true;
-            media[index] = Object.assign({}, asset, { local_path: '', preview_error: '素材加载失败' });
+            media[index] = Object.assign({}, asset, { local_path: '', preview_error: '素材加载失败', preview_pending: false });
           }
+          this.setData(patchMedia());
         }
       };
-      await Promise.all(Array.from({ length: Math.min(4, Math.max(1, assets.length)) }, () => worker()));
-      if (!this.current(epoch)) return;
-      const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
-      media = fitNoteMedia(media, windowInfo);
-      const width = windowInfo.windowWidth * 636 / 750;
-      const articleBlocks = view.version.body_format === 'article_v2' ? fitNoteBlocks(renderArticleDocument(view.version.body, media, width, 'private-note'), media, windowInfo) : [];
-      const attachments = media.filter(asset => asset.kind !== 'image' && asset.kind !== 'video');
-      const canConfirm = view.can_confirm === true;
-      const confirmed = !!view.confirmation;
-      this._accessVerified = true;
-      this.setData({ view, media, mediaGroups: groupNoteImages(media, media, windowInfo), galleryPositions: {}, attachments, articleBlocks, feedbackRows: feedbackRows(view), canConfirm, confirmed, loading: false, notice: mediaFailed ? SHARE_ERROR.media : '', mediaFailuresCount: mediaFailureCount(media), shareReady: !!view.share && !!this._shareToken, canReturnToEditor: designerPreview(view) }, () => {
-        if (!this.current(epoch)) return;
-        if (!this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
-
-      });
+      await Promise.all(Array.from({ length: Math.min(4, queue.length) }, () => worker()));
+      if (!this.current(epoch) || !this._accessVerified) return;
+      this._mediaHydrationIncomplete = false;
+      this.setData({ notice: mediaFailureCount(media) ? SHARE_ERROR.media : this.data.notice });
     } catch (error) {
       if (!this.current(epoch)) return;
       const copy = shareErrorOf(error);
@@ -278,14 +276,14 @@ Page({
       this._accessVerified = true;
       if (unchanged) {
         // 图片/文档复用本地文件；视频签名地址短时有效，每次回到页面单独刷新。
-        const mediaFailures = media.some(item => item && (item.preview_error || !item.local_path));
+        const mediaFailures = media.some(item => item && !item.preview_pending && (item.preview_error || !item.local_path));
         const mediaPatch = hasVideos ? { media, mediaGroups: groupNoteImages(media, media, wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync()), articleBlocks } : {};
         this.setData(Object.assign({ view, feedbackRows: feedbackRows(view), canConfirm: view.can_confirm === true, confirmed: !!view.confirmation, loading: false, acknowledgingRead: false, activityLoading: false, busy: false, notice: mediaFailures || videoRefreshFailed ? SHARE_ERROR.media : '', mediaFailuresCount: mediaFailureCount(media), shareReady: !!view.share && !!this._shareToken, canReturnToEditor: designerPreview(view) }, mediaPatch), () => {
           if (this.current(epoch) && !this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
         });
         return;
       }
-      const pendingMediaFailures = media.some(item => item && (item.preview_error || !item.local_path));
+      const pendingMediaFailures = media.some(item => item && !item.preview_pending && (item.preview_error || !item.local_path));
       const mediaPatch = hasVideos ? { media, mediaGroups: groupNoteImages(media, media, wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync()), articleBlocks } : {};
       this.setData(Object.assign({ view, feedbackRows: feedbackRows(view), canConfirm: view.can_confirm === true, confirmed: !!view.confirmation, loading: false, acknowledgingRead: false, activityLoading: false, busy: false, notice: pendingMediaFailures || videoRefreshFailed ? SHARE_ERROR.media : '', mediaFailuresCount: mediaFailureCount(media), shareReady: !!view.share && !!this._shareToken, canReturnToEditor: designerPreview(view) }, mediaPatch), () => {
         if (this.current(epoch) && !this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
@@ -415,11 +413,25 @@ Page({
       if (this.current(epoch)) this.setData({ busy: false, notice: '原图已保存到相册。' });
     } catch (error) { if (this.current(epoch)) await this.readerFailure(error, '原图保存失败，请确认分享仍有效'); }
   },
-  openImage(event) {
-    if (!this.current(this._epoch) || !this.data.view || this._accessVerified === false) return;
+  async openImage(event) {
+    if (!this.current(this._epoch) || !this.data.view || this._accessVerified === false || this._openingImage) return;
     const mediaID = String(event.currentTarget.dataset.id || '');
-    const asset = this.data.media.find(item => item.media_id === mediaID && item.kind === 'image');
-    if (asset && asset.local_path) wx.previewImage({ current: asset.local_path, urls: [asset.local_path], showmenu: false });
+    if (!(this.data.media || []).some(item => item.media_id === mediaID && item.kind === 'image')) return;
+    const epoch = this._epoch, attempt = {};
+    this._openingImage = attempt;
+    this.setData({ notice: '正在加载高清图片…' });
+    try {
+      const filePath = this._memberProjectID
+        ? await require('../../utils/project-member-api').download(this._memberProjectID, this._memberVersionID, mediaID)
+        : await api.downloadSharedProjectNoteMedia(this._shareToken, mediaID);
+      if (!this.current(epoch) || this._accessVerified === false) return;
+      this.setData({ notice: '' });
+      wx.previewImage({ current: filePath, urls: [filePath], showmenu: false });
+    } catch (error) {
+      if (this.current(epoch)) await this.readerFailure(error, '高清图加载失败，请点击重试');
+    } finally {
+      if (this._openingImage === attempt) this._openingImage = null;
+    }
   },
   openAttachment(event) {
     if (!this.current(this._epoch) || !this.data.view || this._accessVerified === false) return;
@@ -434,7 +446,7 @@ Page({
   // D16：分享有效时定向重试失败素材，只重下失败项（并发上限 4）。
   async retryMediaDownloads() {
     if (!this.current(this._epoch) || !this.data.view || this._accessVerified === false) return;
-    const failures = (this.data.media || []).filter(item => item && (item.preview_error || !item.local_path));
+    const failures = (this.data.media || []).filter(item => item && !item.preview_pending && (item.preview_error || !item.local_path));
     if (!failures.length || this._mediaRetrying) return;
     const epoch = this._epoch;
     this._mediaRetrying = true;

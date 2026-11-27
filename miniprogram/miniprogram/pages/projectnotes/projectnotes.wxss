@@ -68,3 +68,6 @@ button{display:flex;min-height:82rpx;align-items:center;justify-content:center;b
 .project-status-filter{padding:10rpx 4rpx;color:#6f5640;font-size:24rpx}.project-list-footer{padding:24rpx 4rpx;text-align:center}.project-list-footer .secondary{margin:0 auto}.project-list-footer .error{display:block;margin-bottom:10rpx}
 
 .member-share-policy{margin-top:20rpx;padding-top:18rpx;border-top:1rpx solid #eee7de}.member-share-policy .text-button{margin-top:10rpx}.share-management-hint{display:block;margin:0 8rpx 20rpx;color:#817469;font-size:25rpx;line-height:1.6}
+
+.note-upload-tile { position: relative; }
+.note-upload-status { position: absolute; right: 0; bottom: 0; left: 0; padding: 6rpx 2rpx; background: rgba(42, 32, 23, .7); color: #fff; font-size: 19rpx; text-align: center; }

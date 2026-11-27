@@ -5312,3 +5312,79 @@ test('unavailable or synchronously failed settings calls preserve input and allo
   assert.equal(attempts, 2); assert.match(page.data.notice, /暂时无法/);
   assert.equal(page.data.noteBody, '未保存正文'); assert.equal(page.data.mediaPermissionDenied, true);
 });
+
+test('project note shows selected image before upload completes without serializing a local path', async () => {
+  let complete;
+  const page = pageHarness('projectnotes', {
+    uploadProjectNoteMedia: () => new Promise(resolve => { complete = resolve; }),
+  });
+  page._token = 'session-token'; page._epoch = 1; page._visible = true;
+  page.setData({ selectedProject: { project_id: 'project-one' }, pageView: 'editor', noteTitle: '方案', noteBody: '正文' });
+  const pending = page.uploadNoteMedia([{ tempFilePath: '/tmp/selected.jpg', fileType: 'image', size: 1024 }]);
+  assert.equal(page.data.noteMediaUploading[0].path, '/tmp/selected.jpg');
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), []);
+  page.setNoteBody({ detail: { value: '上传时写下的内容' } });
+  complete({ asset: { media_id: 'image-0001', kind: 'image' } });
+  await pending;
+  assert.equal(page.data.noteMediaUploading.length, 0);
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), ['image-0001']);
+  assert.equal(page.data.noteBody, '上传时写下的内容');
+});
+
+test('authorized project note body is available before a slow image and uses a preview variant', async () => {
+  let finish;
+  const requested = [];
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => ({
+      share: { share_id: 'share-one' },
+      version: { version_id: 'version-one', title: '图文', body_format: 'plain', body: '优先显示正文', media: [{ media_id: 'image-one', kind: 'image' }] },
+    }),
+    downloadSharedProjectNoteMedia: (_share, id, variant) => { requested.push([id, variant]); return new Promise(resolve => { finish = resolve; }); },
+  });
+  page.onLoad({ pns: 'private-share-one' });
+  const pending = page.loadShared();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.loading, false);
+  assert.equal(page.data.view.version.body, '优先显示正文');
+  assert.deepEqual(requested, [['image-one', 'preview']]);
+  finish('/tmp/preview.png');
+  await pending;
+  assert.equal(page.data.media[0].local_path, '/tmp/preview.png');
+});
+
+test('private media variants sign the full URL while original media remains compatible', async () => {
+  const { api, calls } = loadAPI();
+  await api.downloadProjectNoteMedia('project-one', 'image-one', 'thumb');
+  await api.downloadSharedProjectNoteMedia('share-one', 'image-one', 'preview');
+  await api.downloadSharedProjectNoteMedia('share-one', 'image-one');
+  assert.match(calls[0].options.header.signedPath, /\/image-one\?variant=thumb$/);
+  assert.match(calls[1].options.header.signedPath, /\/image-one\?variant=preview$/);
+  assert.match(calls[2].options.header.signedPath, /\/image-one$/);
+});
+
+test('scrolling the project detail loads thumbnails for visible notes beyond the first six', async () => {
+  const downloads = [];
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: async (project, id, variant) => { downloads.push([project, id, variant]); return '/tmp/' + id; },
+  }, {
+    createSelectorQuery() { return { selectAll() { return this; }, fields(_fields, callback) { this.callback = callback; return this; }, exec() { this.callback([{ top: 30, bottom: 100, dataset: { id: 'note-7' } }]); } }; },
+  });
+  page._token = 'session-token'; page._epoch = 1; page._visible = true; page._projectRequest = 1;
+  page.setData({ pageView: 'detail', selectedProject: { project_id: 'project-one' }, notes: Array.from({ length: 7 }, (_, index) => ({ note_id: 'note-' + (index + 1), preview_media_id: 'image-' + (index + 1) })) });
+  page.onPageScroll({ scrollTop: 1400 });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(downloads, [['project-one', 'image-7', 'thumb']]);
+  assert.equal(page.data.notes[6].preview_path, '/tmp/image-7');
+});
+
+test('clicking the shared preview requests the original with authorization', async () => {
+  const downloads = [], opened = [];
+  const page = pageHarness('projectnoteview', {
+    downloadSharedProjectNoteMedia: async (token, id, variant) => { downloads.push([token, id, variant]); return '/tmp/original.jpg'; },
+  }, { previewImage: options => opened.push(options.current) });
+  page.onLoad({ pns: 'private-share-one' }); page._accountToken = 'session-token'; page._epoch = 1; page._accessVerified = true;
+  page.setData({ view: { version: { version_id: 'version-one' } }, media: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/preview.jpg' }] });
+  await page.openImage({ currentTarget: { dataset: { id: 'image-one' } } });
+  assert.deepEqual(downloads, [['private-share-one', 'image-one', undefined]]);
+  assert.deepEqual(opened, ['/tmp/original.jpg']);
+});

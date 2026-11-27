@@ -231,11 +231,11 @@ test('M07 old native media events cannot affect a newly opened version with the 
   const oldImage = mediaTap(page, 'image-one', '/tmp/image-one.jpg');
   const oldMetadata = { ...mediaTap(page, 'video-one'), detail: { width: 1920, height: 1080 } };
   page._targetVersionID = second.version_id; await page.openProject(project.project_id, page._epoch); await page._versionMediaPromise;
-  page.fixedVersionMediaError(oldImage); page.openImage(oldImage); page.onNoteVideoMetadata(oldMetadata);
+  page.fixedVersionMediaError(oldImage); await page.openImage(oldImage); page.onNoteVideoMetadata(oldMetadata);
   assert.equal(page.data.versionMedia[0].local_path, '/tmp/image-one.jpg');
   assert.equal(page.data.versionMedia[1].width, 100);
   assert.equal(page.previews.length, 0);
-  page.openImage(mediaTap(page, 'image-one', '/tmp/image-one.jpg'));
+  await page.openImage(mediaTap(page, 'image-one', '/tmp/image-one.jpg'));
   assert.equal(page.previews.length, 1);
 });
 
