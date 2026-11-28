@@ -1,6 +1,7 @@
 // @ts-nocheck
 'use strict';
 const api = require('../../utils/phase3-api');
+const organization = require('../../utils/workbench-organization');
 
 const NATIVE_IMPORT_HINT = '这是微信小程序分享链接，当前暂不能直接提取原生短链。若为本站作品，请先在微信中打开作品，再通过“更多 → 创建副本”保存到内容创作（需管理权限）。';
 function importLinkKind(text) {
@@ -158,7 +159,9 @@ function contentRow(item, previous, canManage) {
 }
 
 Page({
+  ...organization.methods,
   data: {
+    ...organization.data,
     view: 'studio', keyword: '', searchTerm: '', category: 'all', visibleItems: [], contentGroups: [], ownerFilter: '',
     sort: DEFAULT_SORT, sortOptions: SORT_OPTIONS,
     categories: [{ key: 'all', label: '全部' }, { key: 'gallery', label: '图集' }, { key: 'video', label: '视频' }, { key: 'article', label: '文章' }, { key: 'note', label: '项目笔记' }, { key: 'document', label: '文件' }],
@@ -189,6 +192,7 @@ Page({
     }
   },
   resetPrivateState(state = {}) {
+    this.resetOrganization?.();
     this._loaded = false;
     this._loadedPageCount = 0;
     this._pageCursors = new Set();
@@ -214,8 +218,8 @@ Page({
       ...state,
     });
   },
-  onHide() { this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this.cancelImportSwipe(); this.setData({ createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false, importSwipeID: '' }); this.stopImportPoll(); },
-  onUnload() { this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this._importActionActive = null; this.setData({ hasShareVisitAccess: false, importBusy: false }); this.stopImportPoll(); },
+  onHide() { this.closeOrganizationForHide?.(); this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this.cancelImportSwipe(); this.setData({ createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false, importSwipeID: '' }); this.stopImportPoll(); },
+  onUnload() { this.closeOrganizationForHide?.(); this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this._importActionActive = null; this.setData({ hasShareVisitAccess: false, importBusy: false }); this.stopImportPoll(); },
   current(epoch) { return this._visible !== false && epoch === this._epoch && this._token === String(wx.getStorageSync('token') || ''); },
   onPullDownRefresh() {
     this.stopImportPoll();
@@ -240,6 +244,7 @@ Page({
     }
   },
   async load(reset, suppliedEpoch, quiet) {
+    if (reset && this.data.organizing) this.cancelOrganization();
     if (!this._token) this._token = String(wx.getStorageSync('token') || '');
     if (!this._token || !reset && (this._morePending || this.data.loading || this.data.refreshing || !this.data.next_cursor)) return;
     const epoch = suppliedEpoch || (reset ? (this._epoch = (this._epoch || 0) + 1) : this._epoch);
@@ -318,6 +323,7 @@ Page({
       this._loadedPageCount = (reset ? 0 : this._loadedPageCount || 0) + pagesLoaded;
       this._pageCursors = cursors;
       this.filterItems(() => this.watchCovers(epoch));
+      void this.loadOrganizationMetadata?.(epoch);
       if (reset) await this.loadImports(epoch);
     } catch (error) {
       if (!this.current(epoch)) return;
@@ -352,6 +358,7 @@ Page({
   },
   filterItems(callback) {
     let visibleItems = this.data.items.filter(item => this.data.category === 'all' || item.kind === this.data.category);
+    if (this.decorateOrganizationRows) visibleItems = this.decorateOrganizationRows(visibleItems);
     if (this.data.sort === 'collection') {
       visibleItems = visibleItems.map((item, index, rows) => {
         const startsGroup = index === 0 || (item.collection_id || '') !== (rows[index - 1].collection_id || '');
@@ -373,6 +380,7 @@ Page({
     this.setData({ contentGroups: groups }, callback);
   },
   selectSort(event) {
+    if (this.data.organizing) this.cancelOrganization();
     const sort = event.currentTarget.dataset.key;
     if (!SORT_OPTIONS.some(option => option.key === sort)) return;
     if (sort === this.data.sort) { this.closeMoreFilters(); return; }
@@ -381,9 +389,10 @@ Page({
     return this.load(true);
   },
   setKeyword(event) { this.setData({ keyword: String(event.detail.value || '').slice(0, 30) }); },
-  searchContents() { this.stopImportPoll(); this.setData({ searchTerm: this.data.keyword.trim() }); return this.load(true); },
+  searchContents() { if (this.data.organizing) this.cancelOrganization(); this.stopImportPoll(); this.setData({ searchTerm: this.data.keyword.trim() }); return this.load(true); },
   clearSearch() { this.setData({ keyword: '', searchTerm: '' }); return this.load(true); },
   selectCategory(event) {
+    if (this.data.organizing) this.cancelOrganization();
     const category = this.data.categories.find(item => item.key === event.currentTarget.dataset.key);
     if (!category) return;
     if (category.unavailable) { wx.showToast({ title: category.label + '资料尚未开通', icon: 'none' }); return; }
@@ -396,6 +405,7 @@ Page({
   closeMoreFilters() { this.setData({ moreFiltersOpen: false }); },
   // B13 公司/个人空间 Tab：复用服务端 ?owner= 过滤（带权限交集校验），切换即整表重载。
   selectOwnerTab(event) {
+    if (this.data.organizing) this.cancelOrganization();
     const ownerID = String(event.currentTarget.dataset.owner || '');
     if (ownerID === this.data.ownerFilter) return;
     const choices = (this.data.context && this.data.context.owner_choices) || [];
@@ -762,6 +772,7 @@ Page({
   goLogin() { wx.navigateTo({ url: '/pages/login/login' }); },
   createContent() { this.navigate('/pages/contentedit/contentedit'); },
   openContent(event) {
+    if (this.data.organizing) { this.toggleOrganizationNote(event.currentTarget.dataset.id); return; }
     const data = event.currentTarget.dataset || {};
     const id = String(data.id || '');
     const version = Number(data.version || 0);
@@ -815,7 +826,7 @@ Page({
       actions.push(
         { label: '编辑文档', run: () => this.editDocumentTitle(item, epoch) },
         { label: '转发原文件', run: () => void this.forwardDocument(item, epoch) },
-        { label: '加入合集', run: () => this.navigate('/pages/projectcollections/projectcollections?add_document_id=' + encodeURIComponent(id)) },
+        { label: '加入合集', run: () => this.openSingleNoteOrganization(item) },
       );
     } else {
       if (item.status === 'published' || canDuplicateContent(item)) actions.push({ label: '编辑内容', run: () => this.editContent(event) });
@@ -824,9 +835,9 @@ Page({
         run: () => this.openPublishedShare(event),
       });
       if (this.data.context?.can_manage && canDuplicateContent(item)) actions.push({ label: '创建副本', run: () => void this.duplicateContent(item, epoch) });
-      if (this.data.context?.can_manage && canShareContent(item)) actions.push({
+      if (this.data.context?.can_manage && item.status !== 'revoked') actions.push({
         label: '加入合集',
-        run: () => this.navigate('/pages/projectcollections/projectcollections?add_content_id=' + encodeURIComponent(id) + '&add_content_version=' + encodeURIComponent(item.version)),
+        run: () => this.openSingleNoteOrganization(item),
       });
     }
     actions.push({ label: '删除内容', run: () => this.confirmContentDelete(id, revision, epoch) });
@@ -949,6 +960,7 @@ Page({
     }
   },
   deleteContentMenu(event) {
+    if (this.data.organizing) return;
 	const id = String(event.currentTarget.dataset.id || '');
 	const item = this.data.items.find(row => row.content_id === id);
 	if (!item || item.read_only || !this.current(this._epoch)) return;

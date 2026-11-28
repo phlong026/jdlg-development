@@ -36,6 +36,7 @@ function loadPage({ token = 'account-a', shareContext } = {}) {
     Page(value) { definition = value; },
     require(id) {
       if (id === '../../utils/phase3-api') return api;
+      if (id === '../../utils/workbench-organization') return require('./workbench-organization-runtime')({ getStorageSync: key => key === 'token' ? storedToken : '' });
       throw new Error(`unexpected require: ${id}`);
     },
     wx: {

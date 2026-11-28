@@ -21,7 +21,7 @@ function harness(api, options = {}) {
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/contentworkbench/contentworkbench.js'), 'utf8'), {
     Page: value => { definition = value; }, wx,
-    require: id => id === '../../utils/phase3-api' ? api : (() => { throw new Error('unexpected require ' + id); })(),
+    require: id => id === '../../utils/phase3-api' ? api : id === '../../utils/workbench-organization' ? require('./workbench-organization-runtime')(wx) : (() => { throw new Error('unexpected require ' + id); })(),
     setTimeout(callback, delay) { const timer = { callback, delay, cleared: false }; timers.push(timer); return timer; },
     clearTimeout(timer) { if (timer) timer.cleared = true; },
     console, Promise, JSON, Error, Object, String, Number, Date, Map, Set, encodeURIComponent,

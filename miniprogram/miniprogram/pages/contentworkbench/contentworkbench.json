@@ -4,6 +4,7 @@
   "enablePullDownRefresh": true,
   "onReachBottomDistance": 240,
   "usingComponents": {
+    "note-organization": "/components/note-organization/note-organization",
     "login-guard": "/components/login-guard/login-guard",
     "mini-icon": "/components/mini-icon/mini-icon",
     "t-icon": "/components/tdesign-miniprogram/icon/icon",

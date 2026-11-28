@@ -31,7 +31,8 @@ test('current reader WXML compiles note actions without bypassing the access gat
   assert.doesNotMatch(workbench,/管理预览|不计入客户浏览|management-preview-badge/);
  }
  const hidden=JSON.stringify(render({...base,__profileAccessMounted:false}));assert.doesNotMatch(hidden,/完整正文|编辑笔记/);
- const collection=JSON.stringify(render({...base,collectionsOpen:true,noteCollections:[{collection_id:'collection-one',title:'方案合集'}],noteCollectionTitle:'',noteActionBusy:false}));assert.match(collection,/方案合集/);assert.match(collection,/note-collection-sheet/);
+ const template=fs.readFileSync(path.join(root,'pages/contentreader/contentreader.wxml'),'utf8');
+ assert.match(template,/<note-organization[^>]+mode="membership"[^>]+items="{{noteOrganizationItems}}"/);
 });
 
 test('note action CSS defines layers and every static native icon',()=>{

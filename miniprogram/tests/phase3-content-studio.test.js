@@ -26,13 +26,15 @@ function runtime(overrides = {}, wxOverrides = {}, timerOverrides = {}) {
     importCapabilities: async () => ({ enabled: true, platforms: [{ platform: 'wechat_article', available: true }] }),
     listImports: async () => ({ items: [] }),
   }, overrides);
+  const wx = { getStorageSync: key => storage.get(key), setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key), hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => { navigations.push(value.url); value.success?.(); }, showToast() {}, ...wxOverrides, showActionSheet(options) { actionSheet = options; }, getClipboardData: options => options.success({ data: 'https://mp.weixin.qq.com/s/original' }) };
   vm.runInNewContext(fs.readFileSync(source, 'utf8'), {
     Page: value => { definition = value; }, require: name => {
+      if (name === '../../utils/workbench-organization') return require('./workbench-organization-runtime')(wx);
       if (name === '../../utils/tracking/routes') return require('../miniprogram/utils/tracking/routes');
       if (name === '../../utils/asset') return require('../miniprogram/utils/asset');
       return api;
     },
-    wx: { getStorageSync: key => storage.get(key), setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key), hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => { navigations.push(value.url); value.success?.(); }, showToast() {}, ...wxOverrides, showActionSheet(options) { actionSheet = options; }, getClipboardData: options => options.success({ data: 'https://mp.weixin.qq.com/s/original' }) },
+    wx,
     setTimeout, clearTimeout, console, ...timerOverrides,
   });
   const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(JSON.parse(JSON.stringify(values)))) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let object = this.data; for (const part of parts.slice(0, -1)) object = object[part]; object[parts.at(-1)] = value; } if (callback) callback(); } });
@@ -50,6 +52,16 @@ test('content studio searches the authorized catalog and resets cursor snapshots
   assert.equal(query.as_of, undefined);
   assert.equal(page.data.items.length, 3);
   assert.equal(page.data.searchTerm, '庭院');
+});
+
+test('refreshing the note catalog cancels stale batch selections before replacing the list', async () => {
+  const { page } = runtime();
+  page._visible = true; page._token = 'account-a'; page._epoch = 1;
+  page.setData({ organizing: true, selectedNoteIDs: ['removed-note'], selectedNoteCount: 1, context: { enabled: true, can_manage: true, owners: ['owner-a'] } });
+  await page.load(true);
+  assert.equal(page.data.organizing, false);
+  assert.equal(page.data.selectedNoteIDs.length, 0);
+  assert.equal(page.data.selectedNoteCount, 0);
 });
 
 test('sort requests keep the active filters and discard a late response from the previous order', async () => {
@@ -805,7 +817,9 @@ test('quick actions open a published share or create one isolated copy from the 
   options.success({ tapIndex: 1 });
   assert.equal(navigations.at(-1), '/pages/contentreader/contentreader?content_id=published-a&content_version=2');
   options.success({ tapIndex: 3 });
-  assert.equal(navigations.at(-1), '/pages/projectcollections/projectcollections?add_content_id=published-a&add_content_version=2');
+  assert.equal(page.data.organizationVisible, true);
+  assert.equal(page.data.organizationMode, 'membership');
+  assert.deepEqual(Array.from(page.data.organizationItems, item => [item.content_id, item.content_version]), [['published-a', 2]]);
   options.success({ tapIndex: 2 });
   options.success({ tapIndex: 2 });
   await tick();
@@ -952,5 +966,6 @@ test('private document menu edits the catalog title, forwards the original and j
   assert.deepEqual(calls.slice(1), [['download', 'document-asset'], ['forward', 'wxfile://private/original.pdf', '原始方案.pdf']]);
   harness.page.openContentMore(event);
   harness.actionSheet().success({ tapIndex: 2 });
-  assert.equal(harness.navigations.at(-1), '/pages/projectcollections/projectcollections?add_document_id=document-a');
+  assert.equal(harness.page.data.organizationVisible, true);
+  assert.deepEqual(Array.from(harness.page.data.organizationItems, item => [item.content_id, item.content_version]), [['document-a', 0]]);
 });

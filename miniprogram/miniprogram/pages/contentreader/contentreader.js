@@ -100,7 +100,7 @@ Page({
     onShow() { this.pageVisible = true; if (!this.managementPreview)
         tracking.block(this, false); if (this.hasShown)
         this.loadContent(); this.hasShown = true; this.syncPlayerVisibility(); },
-    onHide() { this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; this.pageVisible = false; this.setData({ webLinkBusy: false, noteMenuOpen: false, noteActionBusy: false, collectionsOpen: false }); if (this.invalidateNoteInteractions)
+    onHide() { this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; this.pageVisible = false; this._noteOrganizationProof = null; this.setData({ webLinkBusy: false, noteMenuOpen: false, noteActionBusy: false, noteOrganizationOpen: false, noteOrganizationItems: [] }); if (this.invalidateNoteInteractions)
         this.invalidateNoteInteractions(); this.syncPlayerVisibility(); this.pausePlayers(); },
     onUnload() { if (this.invalidateNoteInteractions)
         this.invalidateNoteInteractions(); if (this.stopObservingTracking)
@@ -110,7 +110,8 @@ Page({
         const sequence = (this.loadSequence || 0) + 1;
         this.loadSequence = sequence;
         const posterCapabilitySequence = this.invalidatePosterAvailability();
-        this.setData({ noteMenuOpen: false, noteActionBusy: false, collectionsOpen: false });
+        this._noteOrganizationProof = null;
+        this.setData({ noteMenuOpen: false, noteActionBusy: false, noteOrganizationOpen: false, noteOrganizationItems: [] });
         if (this.invalidateNoteInteractions)
             this.invalidateNoteInteractions();
         const entryGeneration = this.entryGeneration, entryValid = tracking.captureEntryValidity ? tracking.captureEntryValidity() : () => true;

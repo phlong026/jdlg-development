@@ -31,7 +31,7 @@ async function albumImagePath(source) {
 }
 
 module.exports = {
-  data: { noteMenuOpen: false, noteMenu: [], noteActionBusy: false, collectionsOpen: false, noteCollections: [], noteCollectionCursor: '', noteCollectionTitle: '', noteCollectionError: '', noteCollectionMaxItems: 500 },
+  data: { noteMenuOpen: false, noteMenu: [], noteActionBusy: false, noteOrganizationOpen: false, noteOrganizationItems: [] },
   methods: {
     openNoteMore() {
       if (!this.data.contentReady || this.data.managementPreview || this.data.noteActionBusy) return;
@@ -55,7 +55,7 @@ module.exports = {
     keepNoteMenuOpen() {},
     selectNoteMenu(event) {
       const key = String(event.currentTarget.dataset.key || '');
-      const handlers = { edit: 'editCurrentNote', settings: 'editCurrentNote', copy: 'copyNote', collection: 'openNoteCollections', text: 'copyNoteText', images: 'saveNoteImages', word: 'exportNoteWord', poster: 'generatePoster', link: 'copyWebLink', analytics: 'openTrackingSettings', delete: 'deleteCurrentNote' };
+      const handlers = { edit: 'editCurrentNote', settings: 'editCurrentNote', copy: 'copyNote', collection: 'openNoteOrganization', text: 'copyNoteText', images: 'saveNoteImages', word: 'exportNoteWord', poster: 'generatePoster', link: 'copyWebLink', analytics: 'openTrackingSettings', delete: 'deleteCurrentNote' };
       if (!this.data.noteMenuOpen || !this.data.noteMenu.some(item => item.key === key) || !handlers[key]) return;
       const proof = this._noteMenuProof;
       this.closeNoteMore();
@@ -132,67 +132,21 @@ module.exports = {
       } catch (error) { if (current(this, proof)) toast(error.message || '删除失败，请刷新后重试'); }
       finally { if (proof.token === String(wx.getStorageSync('token') || '') && proof.sequence === this.loadSequence) this.setData({ noteActionBusy: false }); }
     },
-    async openNoteCollections(more = false) {
+    openNoteOrganization() {
       if (!this.data.contentReady || !managed(this) || this.data.noteActionBusy) return;
-      const proof = capture(this);
-      this.setData({ noteActionBusy: true, collectionsOpen: true, noteCollectionError: '' });
-      try {
-        const page = await require('./project-collections-api').listCollections({ cursor: more === true ? this.data.noteCollectionCursor : '', limit: 20 });
-        if (!current(this, proof) || !managed(this)) return;
-        const items = (page.items || []).filter(item => item.owner_id === this.data.content.owner_id && item.status !== 'revoked').map(item => { const summary = Object.assign({}, item, { item_count: (item.items || []).length }); delete summary.items; return summary; });
-        const base = more === true ? this.data.noteCollections : [], seen = new Set(base.map(item => item.collection_id));
-        this.setData({ noteCollections: base.concat(items.filter(item => !seen.has(item.collection_id))), noteCollectionCursor: page.next_cursor || '', noteCollectionMaxItems: Number(page.max_items) > 0 ? Number(page.max_items) : this.data.noteCollectionMaxItems });
-      } catch (error) { if (current(this, proof)) this.setData({ noteCollectionError: error.message || '合集读取失败，请重试' }); }
-      finally { if (current(this, proof)) this.setData({ noteActionBusy: false }); }
+      const proof = capture(this), content = this.data.content || {};
+      if (!proof.id || !Number.isInteger(proof.version) || proof.version < 1 || !content.owner_id) return;
+      this._noteOrganizationProof = proof;
+      this.setData({ noteOrganizationOpen: true, noteOrganizationItems: [{ content_id: proof.id, content_version: proof.version, owner_id: content.owner_id }] });
     },
-    loadMoreNoteCollections() { return this.openNoteCollections(true); },
-    closeNoteCollections() { if (!this.data.noteActionBusy) this.setData({ collectionsOpen: false }); },
-    setNoteCollectionTitle(event) { this.setData({ noteCollectionTitle: event.detail.value }); },
-    async addNoteCollection(event) {
-      if (!this.data.contentReady || !managed(this) || this.data.noteActionBusy) return;
-      const proof = capture(this), id = String(event.currentTarget.dataset.id || '');
-      if (id && !this.data.noteCollections.some(item => item.collection_id === id)) return;
-      const title = this.data.noteCollectionTitle.trim();
-      if (!id && !title) { this.setData({ noteCollectionError: '请填写合集名称' }); return; }
-      this.setData({ noteActionBusy: true, noteCollectionError: '' });
-      try {
-        const api = require('./project-collections-api');
-        const collection = id ? await api.getCollection(id) : null;
-        if (!current(this, proof) || !managed(this)) return;
-        const existing = collection ? collection.items || [] : [];
-        if (existing.some(item => item.available !== false && item.content_id === proof.id && Number(item.content_version) === proof.version)) {
-          this.setData({ collectionsOpen: false });
-          toast('该作品已在合集内');
-          return;
-        }
-        const unavailable = existing.filter(item => item.available === false);
-        if (unavailable.length) {
-          const confirmed = await new Promise(resolve => wx.showModal({ title: '移除失效作品后加入？', content: '此合集有 ' + unavailable.length + ' 个作品已失效。确认后将移除这些引用，并把当前作品加入合集草稿。已发布版本保持原状。', confirmText: '移除并加入', success: result => resolve(result.confirm === true), fail: () => resolve(false) }));
-          if (!confirmed || !current(this, proof) || !managed(this)) return;
-        }
-        const remaining = existing.filter(item => item.available !== false);
-        if (remaining.length >= this.data.noteCollectionMaxItems) {
-          this.setData({ noteCollectionError: '每个合集最多 ' + this.data.noteCollectionMaxItems + ' 个作品，请先在合集编辑页移除部分作品' });
-          return;
-        }
-        const items = remaining.map(item => ({ content_id: item.content_id, content_version: item.content_version }));
-        items.push({ content_id: proof.id, content_version: proof.version });
-        const selectedCover = collection && (collection.cover_item_index != null ? existing[collection.cover_item_index] : existing.find(item => item.cover && collection.cover && item.cover.media_id === collection.cover.media_id));
-        const coverIndex = selectedCover ? remaining.indexOf(selectedCover) : -1;
-        if (!id) {
-          const identity = JSON.stringify([proof.token, proof.id, proof.version, title]);
-          if (!this._noteCollectionAttempt || this._noteCollectionAttempt.identity !== identity) this._noteCollectionAttempt = { identity, key: api.mutationKey('note-collection') };
-        }
-        await api.saveCollection({ title: collection ? collection.title : title, description: collection && collection.description || '', owner_id: this.data.content.owner_id, items, collaborators: collection && collection.collaborators || [], expected_revision: collection ? collection.revision : 0, idempotency_key: id ? '' : this._noteCollectionAttempt.key, ...(coverIndex >= 0 ? { cover_item_index: coverIndex } : {}) }, id);
-        if (!current(this, proof) || !managed(this)) return;
-        this._noteCollectionAttempt = null;
-        this.setData({ collectionsOpen: false, noteCollectionTitle: '' });
-        toast('已加入合集草稿');
-      } catch (error) {
-        if (!current(this, proof)) return;
-        const conflict = Number(error && error.statusCode) === 409;
-        this.setData({ noteCollectionError: conflict ? '合集已在其他端更新，请关闭后重新打开' : error.message || '加入合集失败，请重试' });
-      } finally { if (current(this, proof)) this.setData({ noteActionBusy: false }); }
+    closeNoteOrganization() {
+      this._noteOrganizationProof = null;
+      this.setData({ noteOrganizationOpen: false, noteOrganizationItems: [] });
+    },
+    completeNoteOrganization() {
+      const proof = this._noteOrganizationProof;
+      this.closeNoteOrganization();
+      if (proof && current(this, proof) && managed(this)) toast('合集已更新');
     },
   },
 };

@@ -399,7 +399,8 @@ test('collection editor keeps a single hierarchy and disables preview without wo
   const template = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxml'), 'utf8');
   const style = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxss'), 'utf8');
   assert.doesNotMatch(template, /page-title\">我的合集/);
-  assert.match(template, /{{collections\.length}}个合集/);
+  assert.match(template, /class="collection-tree"/);
+  assert.match(template, /我的合集/);
   assert.match(template, /wx:if="{{selectedItems\.length}}" class="section selected-section"/);
   assert.match(template, /暂无已发布作品/);
   assert.doesNotMatch(template, /class="secondary" bindtap="closeEditor"/);

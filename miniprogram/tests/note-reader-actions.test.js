@@ -64,94 +64,29 @@ test('article copy retains headings and lists as readable text instead of HTML m
  assert.match(clipboard[0],/方案要点/);assert.match(clipboard[0],/客餐厅/);assert.match(clipboard[0],/采光 & 通风/);assert.doesNotMatch(clipboard[0],/<p>/);
 });
 
-test('new collection retry reuses one key and binds the viewed fixed version', async()=>{
- let calls=0,sequence=0;const saved=[];
- const {page}=harness({mutationKey:()=> 'collection-key-'+(++sequence),saveCollection:async input=>{saved.push(input);if(++calls===1)throw new Error('响应丢失');return {collection_id:'collection-new'};}});
- page.data.noteCollectionTitle='方案合集';
- const event={currentTarget:{dataset:{}}};
- await page.addNoteCollection(event);
- await page.addNoteCollection(event);
- assert.equal(saved.length,2);assert.equal(saved[0].idempotency_key,saved[1].idempotency_key);
- assert.equal(JSON.stringify(saved[1].items),JSON.stringify([{content_id:'note-one',content_version:2}]));
- assert.equal(page.data.collectionsOpen,false);
+test('collection membership opens the shared organizer with the viewed fixed version', () => {
+  const { page } = harness();
+  page.openNoteOrganization();
+  assert.equal(page.data.noteOrganizationOpen, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteOrganizationItems)), [{ content_id: 'note-one', content_version: 2, owner_id: 'owner-one' }]);
+  page.closeNoteOrganization();
+  assert.equal(page.data.noteOrganizationOpen, false);
+  assert.equal(page.data.noteOrganizationItems.length, 0);
 });
 
-test('existing collection uses current revision and exposes a 409 refresh conflict', async()=>{
- let saved;
- const conflict=Object.assign(new Error('版本冲突'),{statusCode:409});
- const {page}=harness({getCollection:async()=>({collection_id:'collection-one',title:'已有合集',description:'',revision:7,items:[{content_id:'other-note',content_version:1}]}),saveCollection:async(input,id)=>{saved={input,id};throw conflict;}});
- page.data.collectionsOpen=true;page.data.noteCollections=[{collection_id:'collection-one'}];
- await page.addNoteCollection({currentTarget:{dataset:{id:'collection-one'}}});
- assert.equal(saved.id,'collection-one');assert.equal(saved.input.expected_revision,7);
- assert.equal(JSON.stringify(saved.input.items),JSON.stringify([{content_id:'other-note',content_version:1},{content_id:'note-one',content_version:2}]));
- assert.match(page.data.noteCollectionError,/重新打开/);
- assert.equal(page.data.collectionsOpen,true);
-});
-
-test('late collection response cannot populate a switched account or version', async()=>{
- let resolve;
- const {page,storage}=harness({listCollections:()=>new Promise(done=>{resolve=done;})});
- const pending=page.openNoteCollections();
- storage.token='two';page.options.content_version='3';
- resolve({items:[{collection_id:'old-collection',owner_id:'owner-one',status:'draft'}],next_cursor:'old-cursor'});
- await pending;
- assert.equal(page.data.noteCollections.length,0);
- assert.equal(page.data.noteCollectionCursor,'');
-});
-
-test('adding to a collection preserves every existing reference, chosen cover and collaborators', async () => {
-  let saved;
-  const items = Array.from({ length: 80 }, (_, index) => ({ content_id: 'existing-' + index, content_version: 1, available: true, cover: { media_id: 'cover-' + index } }));
-  const { page } = harness({
-    getCollection: async () => ({ collection_id: 'collection-one', title: '大合集', description: '简介', revision: 9, items, cover_item_index: 72, collaborators: [11, 22] }),
-    saveCollection: async (input, id) => { saved = { input, id }; },
-  });
-  page.data.noteCollections = [{ collection_id: 'collection-one' }];
-  await page.addNoteCollection({ currentTarget: { dataset: { id: 'collection-one' } } });
-  assert.equal(saved.input.items.length, 81);
-  assert.equal(saved.input.items[79].content_id, 'existing-79');
-  assert.equal(saved.input.items[80].content_id, 'note-one');
-  assert.equal(saved.input.cover_item_index, 72);
-  assert.deepEqual(Array.from(saved.input.collaborators), [11, 22]);
-  assert.equal(saved.input.expected_revision, 9);
-});
-
-test('adding to a collection requires consent to remove stale sources and reindexes the surviving cover', async () => {
-  const saved = [], modals = [];
-  const { page, wx } = harness({
-    getCollection: async () => ({ collection_id: 'collection-one', title: '需清理合集', revision: 7, cover_item_index: 1, items: [{ content_id: 'stale-one', content_version: 1, available: false }, { content_id: 'kept-one', content_version: 2, available: true, cover: { media_id: 'chosen-cover' } }] }),
-    saveCollection: async input => { saved.push(input); },
-  });
-  wx.showModal = options => { modals.push(options); options.success({ confirm: false }); };
-  page.data.noteCollections = [{ collection_id: 'collection-one' }];
-  await page.addNoteCollection({ currentTarget: { dataset: { id: 'collection-one' } } });
-  assert.equal(saved.length, 0);
-  assert.equal(page.data.noteActionBusy, false);
-  assert.match(modals[0].content, /已发布版本保持原状/);
-  wx.showModal = options => options.success({ confirm: true });
-  page.data.noteCollections = [{ collection_id: 'collection-one' }];
-  await page.addNoteCollection({ currentTarget: { dataset: { id: 'collection-one' } } });
-  assert.deepEqual(Array.from(saved[0].items, item => item.content_id), ['kept-one', 'note-one']);
-  assert.equal(saved[0].cover_item_index, 0);
-});
-
-test('full collections reject an extra item explicitly while an already present item is a no-op', async () => {
-  let saves = 0;
-  const items = Array.from({ length: 500 }, (_, index) => ({ content_id: 'existing-' + index, content_version: 1, available: true }));
-  const { page } = harness({
-    getCollection: async () => ({ collection_id: 'collection-one', title: '已满', revision: 3, items }),
-    saveCollection: async () => { saves += 1; },
-  });
-  page.data.noteCollections = [{ collection_id: 'collection-one' }];
-  await page.addNoteCollection({ currentTarget: { dataset: { id: 'collection-one' } } });
-  assert.equal(saves, 0);
-  assert.match(page.data.noteCollectionError, /最多 500 个/);
-  items[499] = { content_id: 'note-one', content_version: 2, available: true };
-  page.data.noteCollections = [{ collection_id: 'collection-one' }];
-  await page.addNoteCollection({ currentTarget: { dataset: { id: 'collection-one' } } });
-  assert.equal(saves, 0);
-  assert.equal(page.data.collectionsOpen, false);
-  assert.equal(page.data.noteCollectionError, '');
+test('collection membership requires current management permission and stale completion stays silent', () => {
+  const { page, storage, wx } = harness();
+  const toasts = [];
+  wx.showToast = options => toasts.push(options.title);
+  page.posterAccessCurrent = () => false;
+  page.openNoteOrganization();
+  assert.equal(page.data.noteOrganizationOpen, false);
+  page.posterAccessCurrent = () => true;
+  page.openNoteOrganization();
+  storage.token = 'two';
+  page.completeNoteOrganization();
+  assert.equal(page.data.noteOrganizationOpen, false);
+  assert.deepEqual(toasts, []);
 });
 
 test('note more preserves the existing authorized poster entry', () => {
