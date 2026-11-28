@@ -184,7 +184,7 @@
           </view>
         </view>
 
-        <view class="designer-review-card">
+        <view class="designer-review-card" wx:if="{{currentTopTab === 'service'}}">
           <view class="designer-section-title-row designer-review-header">
             <view class="designer-section-line"></view>
             <text class="designer-section-title">用户评价</text>
@@ -219,15 +219,19 @@
             </view>
           </view>
           </view>
-          <view class="designer-review-empty" wx:else>
+          <view class="designer-review-empty" wx:elif="{{!reviewsLoading && !reviewsHasMore && !reviewsUnavailable}}">
             <view class="designer-review-empty-card">
               <view class="designer-review-empty-icon"></view>
               <view class="designer-review-empty-copy">
                 <text class="designer-review-empty-title">暂无评价数据</text>
-                <text class="designer-review-empty-desc">这位设计师暂时还没有公开评价，后续有真实服务评价后会展示在这里。</text>
+                <text class="designer-review-empty-desc">{{reviewSummary.positiveCount || reviewSummary.negativeCount ? '暂无此类评价。' : '这位设计师暂时还没有公开评价，后续有真实服务评价后会展示在这里。'}}</text>
               </view>
             </view>
           </view>
+          <view class="designer-load-more" wx:if="{{reviewsHasMore}}" bindtap="onLoadMoreReviews">
+            <text class="designer-load-more-text">{{reviewsLoading ? '正在加载评价…' : '查看更多评价'}}</text>
+          </view>
+          <text wx:if="{{reviewsUnavailable}}" class="designer-load-more-text">更多评价暂不可用</text>
         </view>
       </view>
     </view>

@@ -137,3 +137,96 @@ test('在线客服是可直接点击的原生按钮，返回后可继续选备�
   assert.match(style, /\.supplier-option-contact-btn\s*\{[^}]*position:\s*absolute[^}]*width:\s*100%[^}]*height:\s*100%[^}]*opacity:\s*0/);
   assert.match(wxml, /bindtap="onCallSupplier"/);
 });
+
+test('原生模板仅在服务标签展示评价，作品双列仍可见', t => {
+  const vm = require('node:vm');
+  const { execFileSync } = require('node:child_process');
+  const compiler = process.env.WXML_COMPILER ||
+    '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
+  if (!fs.existsSync(compiler)) return t.skip('需要微信 WXML 编译器');
+  const template = 'miniprogram/pages/designerhome/designerhome.wxml';
+  const compiled = execFileSync(compiler, [template], { cwd: path.join(__dirname, '..'), encoding: 'utf8' });
+  const context = { window: {}, console };
+  vm.runInNewContext(compiled, context);
+  const render = currentTopTab => JSON.stringify(context.$gwx(template)({
+    __profileAccessMounted: true, currentTopTab, profile: {}, hasWorks: true,
+    workColumns: [{ side: 'left', works: [{ id: 1, title: '测试作品' }] }, { side: 'right', works: [] }],
+    filteredReviews: [{ id: 2, name: '匿名用户', content: '测试评价' }], reviewSummary: {},
+  }));
+  assert.ok(render('works').includes('测试作品'));
+  assert.ok(!render('works').includes('用户评价'));
+  assert.ok(render('service').includes('测试评价'));
+  assert.ok(!render('service').includes('测试作品'));
+});
+
+test('服务标签分批加载全部评价，切换评价类型保留已加载的记录', async () => {
+  const vm = require('node:vm');
+  const source = fs.readFileSync(stylePath.replace('.scss', '.js'), 'utf8');
+  const review = (id, sentiment = 'positive') => ({ id, sentiment, content: '评价 ' + id });
+  const first = [review(5), review(4), review(3)];
+  const requests = [];
+  let page;
+  const wx = {
+    getStorageSync() { return ''; },
+    stopPullDownRefresh() {},
+    request(options) {
+      requests.push(options.url);
+      const offset = new URL(options.url).searchParams.get('review_offset');
+      const data = offset === null
+        ? { profile: { name: '甲' }, review_summary: { positive_count: 3, negative_count: 2 }, reviews: first }
+        : offset === '0'
+          ? { reviews: [...first, review(2, 'negative')], has_more: true }
+          : { reviews: [review(2, 'negative'), review(1, 'negative')], has_more: false };
+      options.success({ statusCode: 200, data: { code: 0, data } });
+    },
+  };
+  vm.runInNewContext(source, { exports: {}, Page: p => { page = p; }, wx, require: () => ({}) });
+  page.setData = patch => Object.assign(page.data, patch);
+  page.data.userId = 7;
+  await page.loadDesignerHomepage();
+  assert.equal(requests.length, 1);
+  page.onTopTabTap({ currentTarget: { dataset: { tab: 'service' } } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.allReviews.length, 4);
+  await page.onLoadMoreReviews();
+  assert.deepEqual(requests.map(url => new URL(url).searchParams.get('review_offset')), [null, '0', '4']);
+  assert.equal(page.data.reviewsHasMore, false);
+  page.onReviewTabTap({ currentTarget: { dataset: { tab: 'negative' } } });
+  assert.deepEqual(Array.from(page.data.filteredReviews, item => item.id), [2, 1]);
+});
+
+test('旧接口忽略评价分页参数时保留原有评价预览与双列作品', async () => {
+  const vm = require('node:vm');
+  const source = fs.readFileSync(stylePath.replace('.scss', '.js'), 'utf8');
+  const response = {
+    profile: { name: '测试设计师' },
+    works: [{ id: 1, title: '测试作品' }],
+    review_summary: { positive_count: 4 },
+    reviews: [{ id: 3 }, { id: 2 }, { id: 1 }],
+  };
+  const offsets = [];
+  let page;
+  const wx = {
+    getStorageSync() { return ''; },
+    stopPullDownRefresh() {},
+    request(options) {
+      offsets.push(new URL(options.url).searchParams.get('review_offset'));
+      options.success({ statusCode: 200, data: { code: 0, data: response } });
+    },
+  };
+  vm.runInNewContext(source, { exports: {}, Page: config => { page = config; }, wx, require: () => ({}) });
+  page.setData = patch => Object.assign(page.data, patch);
+  page.data.userId = 7;
+  await page.loadDesignerHomepage();
+  page.onViewServiceTab();
+  await new Promise(resolve => setImmediate(resolve));
+  await page.onLoadMoreReviews();
+
+  assert.deepEqual(offsets, [null, '0']);
+  assert.deepEqual(Array.from(page.data.filteredReviews, review => review.id), [3, 2, 1]);
+  assert.equal(page.data.reviewsHasMore, false);
+  assert.equal(page.data.reviewsUnavailable, true);
+  assert.equal(page.data.reviewsLoading, false);
+  page.onViewWorksTab();
+  assert.equal(page.data.workColumns[0].works[0].id, 1);
+});
