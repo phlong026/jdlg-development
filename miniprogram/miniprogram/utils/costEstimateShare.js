@@ -124,7 +124,19 @@ function isRenovationResult(result) {
             return false;
     }
     const subtotal = amounts.reduce((sum, amount) => sum + amount, 0);
-    return sameAmount((0, renovation_final_price_1.renovationPriceForDisplay)(renovation.pricingVersion, subtotal), renovation.totalAmount);
+    const finalTotal = (0, renovation_final_price_1.renovationPriceForDisplay)(renovation.pricingVersion, subtotal);
+    if (!sameAmount(finalTotal, renovation.totalAmount))
+        return false;
+    if (!isFinalPricing)
+        return true;
+    const areaText = result.basicInfo[1].value;
+    if (!/^\d+(?:\.\d+)?㎡$/.test(areaText))
+        return false;
+    const area = Number(areaText.slice(0, -1));
+    if (area <= 0 || !validNumber(area, 100000))
+        return false;
+    const headline = (0, renovation_final_price_1.renovationHeadlineAmounts)(finalTotal, area);
+    return result.estimatedTotalCost === headline.estimatedTotalCost && result.estimatedUnitCost === headline.estimatedUnitCost;
 }
 function isCostEstimateShareResult(value) {
     if (!value || typeof value !== 'object')

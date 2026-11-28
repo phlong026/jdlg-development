@@ -1,6 +1,6 @@
 // @ts-nocheck
 const { isCostEstimateShareResult, sanitizeCostEstimateShareResult } = require('./costEstimateShare');
-const { FINAL_RENOVATION_PRICING, renovationPriceForDisplay } = require('./renovation-final-price');
+const { FINAL_RENOVATION_PRICING, renovationPriceForDisplay, renovationHeadlineAmounts } = require('./renovation-final-price');
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
 
@@ -73,8 +73,7 @@ function estimateToSnapshot(estimate) {
   }));
   return sanitizeCostEstimateShareResult({
     version: 5, quoteType: 'renovation', totalLabel: '装修参考总价', unitLabel: '参考单价',
-    estimatedTotalCost: `${(finalTotal / 10000).toFixed(2)}万元`,
-    estimatedUnitCost: `${(finalTotal / input.area).toFixed(2)}元/㎡`,
+    ...renovationHeadlineAmounts(finalTotal, input.area),
     basicInfo, costBreakdown, dynamicNotes: [],
     renovation: { pricingVersion, quantityBasis, totalAmount: finalTotal, spaces: clone(estimate.spaces) },
   });

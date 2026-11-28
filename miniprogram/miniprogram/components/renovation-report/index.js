@@ -26,12 +26,12 @@ Component({
         groups: (space.groups || []).map((group, groupIndex) => ({
           ...group, amountText: detailMoney(group.amount), expanded: this.data.detailsExpanded && spaceIndex === this.data.activeSpace && groupIndex === 0,
           items: (group.items || []).map((item) => {
-            const materialUnitPrice = visible(item.materialUnitPrice);
-            const unitPrice = visible(Number(item.materialUnitPrice || 0) + Number(item.laborAuxUnitPrice || 0));
-            // Let the two prices shown in the editor add up to the table's unit price.
-            const laborAuxUnitPrice = showCents ? Number((unitPrice - materialUnitPrice).toFixed(2)) : item.laborAuxUnitPrice;
+            // Preserve unit-price precision before multiplying by large quantities.
+            const unitRate = value => price(renovationPriceForDisplay(renovation.pricingVersion, Number(value || 0), false));
+            const materialUnitPrice = unitRate(item.materialUnitPrice);
+            const laborAuxUnitPrice = unitRate(item.laborAuxUnitPrice);
             return { ...item, materialUnitPrice, laborAuxUnitPrice, quantityText: `${item.quantity}${item.unit}`,
-              unitPriceText: price(unitPrice), amountText: detailMoney(item.amount) };
+              unitPriceText: price(materialUnitPrice + laborAuxUnitPrice), amountText: detailMoney(item.amount) };
           }),
         })),
       }));

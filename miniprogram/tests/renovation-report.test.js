@@ -173,6 +173,8 @@ test('新装修报价将全部费用汇总后一次乘 95%，按分存入结果�
     assert.equal(h.api.readRenovationReport().report.renovation.totalAmount, expectedTotal);
     assert.equal(h.validator(historical), true);
     assert.equal(h.validator(record.report), true);
+    assert.equal(h.validator({ ...record.report, estimatedUnitCost: '原价 2,999 元/㎡' }), false);
+    assert.equal(h.validator({ ...record.report, estimatedTotalCost: '0.00万元' }), false);
     record.report.renovation.totalAmount = historical.renovation.totalAmount;
     assert.equal(h.validator(record.report), false);
   }

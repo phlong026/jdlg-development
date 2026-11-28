@@ -1,6 +1,6 @@
 import { getCachedDeviceFingerprint } from './deviceFingerprint';
 import { generateRequestParams, paramsToHeaders } from './parameter';
-import { FINAL_RENOVATION_PRICING, renovationPriceForDisplay } from './renovation-final-price';
+import { FINAL_RENOVATION_PRICING, renovationPriceForDisplay, renovationHeadlineAmounts } from './renovation-final-price';
 
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const CREATE_PATH = '/api/v1/miniprogram/ai/cost/shares';
@@ -158,7 +158,15 @@ function isRenovationResult(result: Partial<CostEstimateShareResult>): boolean {
     if (amounts[index + 3] !== 0 && !sameAmount(amounts[index + 3], Math.round(engineering * rate))) return false;
   }
   const subtotal = amounts.reduce((sum, amount) => sum + amount, 0);
-  return sameAmount(renovationPriceForDisplay(renovation.pricingVersion, subtotal), renovation.totalAmount);
+  const finalTotal = renovationPriceForDisplay(renovation.pricingVersion, subtotal);
+  if (!sameAmount(finalTotal, renovation.totalAmount)) return false;
+  if (!isFinalPricing) return true;
+  const areaText = result.basicInfo[1].value;
+  if (!/^\d+(?:\.\d+)?㎡$/.test(areaText)) return false;
+  const area = Number(areaText.slice(0, -1));
+  if (area <= 0 || !validNumber(area, 100000)) return false;
+  const headline = renovationHeadlineAmounts(finalTotal, area);
+  return result.estimatedTotalCost === headline.estimatedTotalCost && result.estimatedUnitCost === headline.estimatedUnitCost;
 }
 
 export function isCostEstimateShareResult(value: unknown): value is CostEstimateShareResult {

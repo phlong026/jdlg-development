@@ -784,10 +784,21 @@ test('报告只渲染最终价格，空间和附加费用的显示同时按最�
   assert.equal(component.data.totalAmountText, shown(finalTotal));
   assert.equal(component.data.viewSpaces[0].amountText, shown(Math.round(original.renovation.spaces[0].amount * 95) / 100));
   assert.equal(component.data.feeRows[0].amountText, shown(Math.round(original.costBreakdown[3].amount * 95) / 100));
+  const largeArea = pricing.estimateRenovation({ ...pricing.createDefaultRenovationInput(), standard: 'economy' }, {
+    quantities: { 'living.wall.latex': 10000 },
+  });
+  component.data.report = { renovation: { ...largeArea, pricingVersion: 'renovation-final-v3', totalAmount: Math.round(largeArea.totalAmount * 95) / 100 } };
+  component.refresh();
+  const paint = component.data.viewSpaces.find(space => space.id === 'living').groups.find(group => group.id === 'wall')
+    .items.find(item => item.id === 'living.wall.latex');
+  assert.equal(paint.unitPriceText, Number((paint.materialUnitPrice + paint.laborAuxUnitPrice).toFixed(6)));
+  assert.ok(Math.abs(paint.unitPriceText * paint.quantity - Number(paint.amountText.replace(/[¥,]/g, ''))) <= 0.5);
+  component.data.report = { ...original, renovation: { ...original.renovation, pricingVersion: 'renovation-final-v3', totalAmount: finalTotal } };
+  component.refresh();
   const baseItem = original.renovation.spaces[0].groups[0].items[0];
   const viewItem = component.data.viewSpaces[0].groups[0].items[0];
-  assert.equal(viewItem.materialUnitPrice, Math.round(baseItem.materialUnitPrice * 95) / 100);
-  assert.equal(Math.round((viewItem.materialUnitPrice + viewItem.laborAuxUnitPrice) * 100), Math.round(viewItem.unitPriceText * 100));
+  assert.equal(viewItem.materialUnitPrice, Number((baseItem.materialUnitPrice * 0.95).toFixed(6)));
+  assert.equal(Number((viewItem.materialUnitPrice + viewItem.laborAuxUnitPrice).toFixed(6)), viewItem.unitPriceText);
   const { page } = loadPage('result');
   page.onItemEdit({ detail: { item: viewItem } });
   assert.equal(page.data.editingItem.materialUnitPrice, viewItem.materialUnitPrice);
