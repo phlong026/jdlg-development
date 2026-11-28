@@ -167,6 +167,9 @@ func validateAgentRunCheckpoint(cp AgentRunCheckpoint) error {
 	if cp.VisibleText != nil && !validAgentRunText(*cp.VisibleText, agentRunVisibleLimit) {
 		return ErrAgentRunInvalid
 	}
+	if _, err := agentRunIntentJSON(cp.Intent); err != nil {
+		return err
+	}
 	for _, event := range cp.Events {
 		if !validAgentRunEvent(event) {
 			return ErrAgentRunInvalid
@@ -178,6 +181,22 @@ func validateAgentRunCheckpoint(cp AgentRunCheckpoint) error {
 		}
 	}
 	return nil
+}
+
+// Intent is a bounded public business record. Raw planner output must never be
+// accepted as a checkpoint field or copied into this durable projection.
+func agentRunIntentJSON(intent *AgentIntentRecord) (string, error) {
+	if intent == nil {
+		return "", nil
+	}
+	if ValidateAgentIntentRecord(*intent) != nil {
+		return "", ErrAgentRunInvalid
+	}
+	encoded, err := json.Marshal(intent)
+	if err != nil || len(encoded) > AgentIntentMaxBytes {
+		return "", ErrAgentRunInvalid
+	}
+	return string(encoded), nil
 }
 
 // Checkpoint commits the worker snapshot, visible message, step and event log
@@ -222,6 +241,20 @@ func (m *AgentRunModel) Checkpoint(ctx context.Context, id int64, owner string, 
 	}
 	if !agentRunTransition(record.Run.Status, status, record.Run.CancelRequested) {
 		return nil, ErrAgentRunConflict
+	}
+	intentJSON, err := agentRunIntentJSON(cp.Intent)
+	if err != nil {
+		return nil, err
+	}
+	if cp.Intent != nil {
+		// Freeze the first validated plan for this Run. Formatting-only legacy
+		// differences are idempotent; pre-intent design briefs are not plans.
+		if previous, parseErr := ParseAgentIntentRecord(record.Run.DesignBriefJSON); parseErr == nil {
+			previousJSON, encodeErr := json.Marshal(previous)
+			if encodeErr != nil || string(previousJSON) != intentJSON {
+				return nil, ErrAgentRunConflict
+			}
+		}
 	}
 	stage := cp.Stage
 	if stage == "" {
@@ -306,6 +339,10 @@ func (m *AgentRunModel) Checkpoint(ctx context.Context, id int64, owner string, 
 	if cp.RetryAfter > 0 {
 		query = strings.TrimSuffix(query, "next_retry_at=NULL") + "next_retry_at=TIMESTAMPADD(MICROSECOND,?,CURRENT_TIMESTAMP(3))"
 		args = append(args, cp.RetryAfter.Microseconds())
+	}
+	if cp.Intent != nil {
+		query += ",design_brief_json=?"
+		args = append(args, intentJSON)
 	}
 	if terminal || cp.Release {
 		query += ",lease_owner='',lease_until=NULL"

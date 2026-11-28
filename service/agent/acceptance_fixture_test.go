@@ -112,6 +112,7 @@ type acceptanceModelReply struct {
 	name      string
 	arguments json.RawMessage
 	text      string
+	planning  bool
 }
 type acceptanceDrawReply struct {
 	status  int
@@ -147,6 +148,34 @@ type acceptanceFixture struct {
 	modelRequests []map[string]json.RawMessage
 	drawRequests  []acceptanceDrawRequest
 	unexpected    []string
+}
+
+// Fixed planner responses exercise the orchestration contract. They do not
+// measure a live model's ability to recognize the user's intent.
+func acceptanceIntentReply(t *testing.T, action string, attachments []string, source string, count int64) acceptanceModelReply {
+	t.Helper()
+	plan := model.AgentIntentPlan{
+		Action: action, Workflow: "image", Scope: "single", Target: "别墅设计方案",
+		AttachmentIDs: append([]string{}, attachments...), SourceArtifactID: source,
+		PreserveStructure: true, ReuseStyle: source != "", Style: "现代中式",
+		Constraints: []string{"保留建筑结构"}, ExpectedOutput: "image", MissingInputs: []string{},
+	}
+	if action == "analyze" {
+		plan.Workflow, plan.Scope, plan.ExpectedOutput, plan.AnalysisOnly = "general", "unspecified", "text", true
+	} else {
+		plan.ExpectedCount = &count
+		if count > 1 {
+			plan.Scope = "selected"
+		}
+	}
+	if err := model.ValidateAgentIntentPlan(plan); err != nil {
+		t.Fatal("invalid acceptance planner fixture", err)
+	}
+	raw, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return acceptanceModelReply{text: string(raw), planning: true}
 }
 
 func acceptancePNG(t *testing.T, shade uint8) []byte {
@@ -305,8 +334,27 @@ func (f *acceptanceFixture) modelHTTP(req *http.Request) (*http.Response, error)
 	if json.NewDecoder(req.Body).Decode(&body) != nil {
 		return nil, errors.New("invalid fixture request")
 	}
-	f.modelRequests = append(f.modelRequests, body)
 	reply := f.modelReplies[0]
+	var format struct {
+		Format struct {
+			Type   string `json:"type"`
+			Strict bool   `json:"strict"`
+		} `json:"format"`
+	}
+	if raw := body["text"]; len(raw) != 0 && json.Unmarshal(raw, &format) != nil {
+		return nil, errors.New("invalid fixture response format")
+	}
+	var tools []json.RawMessage
+	if raw := body["tools"]; len(raw) != 0 && json.Unmarshal(raw, &tools) != nil {
+		return nil, errors.New("invalid fixture tool definitions")
+	}
+	if reply.planning && (format.Format.Type != "json_schema" || !format.Format.Strict || len(tools) != 0) ||
+		!reply.planning && format.Format.Type == "json_schema" ||
+		strings.Contains(string(body["input"]), "acceptance-private-intent-output") {
+		f.unexpected = append(f.unexpected, "planning_contract")
+		return nil, errors.New("planner tools, format or output replay violated fixture contract")
+	}
+	f.modelRequests = append(f.modelRequests, body)
 	f.modelReplies = f.modelReplies[1:]
 	seq := len(f.modelRequests)
 	var output []any
@@ -315,7 +363,11 @@ func (f *acceptanceFixture) modelHTTP(req *http.Request) (*http.Response, error)
 		output = []any{map[string]any{"id": fmt.Sprintf("rs_%d", seq), "type": "reasoning", "summary": []any{}, "encrypted_content": "acceptance-private-reasoning"},
 			map[string]any{"id": fmt.Sprintf("fc_%d", seq), "type": "function_call", "call_id": fmt.Sprintf("call_%d", seq), "name": reply.name, "arguments": string(reply.arguments), "status": "completed"}}
 	} else {
-		output = []any{map[string]any{"id": fmt.Sprintf("msg_%d", seq), "type": "message", "role": "assistant", "status": "completed", "content": []any{map[string]any{"type": "output_text", "text": reply.text, "annotations": []any{}}}}}
+		messageID := fmt.Sprintf("msg_%d", seq)
+		if reply.planning {
+			messageID = fmt.Sprintf("acceptance-private-intent-output-%d", seq)
+		}
+		output = []any{map[string]any{"id": messageID, "type": "message", "role": "assistant", "status": "completed", "content": []any{map[string]any{"type": "output_text", "text": reply.text, "annotations": []any{}}}}}
 		delta, _ := json.Marshal(map[string]any{"type": "response.output_text.delta", "delta": reply.text})
 		stream += responsesTestEvent(string(delta))
 	}

@@ -137,7 +137,7 @@ func TestAgentRunContextRejectsMalformedAndTamperedEnvelope(t *testing.T) {
 
 func TestAgentRunContextPhaseAndSizeLimits(t *testing.T) {
 	changes := map[string]func(*RunExecutionContext){
-		"unsupported version":       func(s *RunExecutionContext) { s.Version = 2 },
+		"unsupported version":       func(s *RunExecutionContext) { s.Version = 3 },
 		"unknown phase":             func(s *RunExecutionContext) { s.Phase = "finished" },
 		"inflight without request":  func(s *RunExecutionContext) { s.Phase = RunPhaseModelInflight },
 		"usage without result":      func(s *RunExecutionContext) { s.Phase = RunPhaseUsagePending; s.RequestSeq = 1 },

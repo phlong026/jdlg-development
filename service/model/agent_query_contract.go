@@ -16,6 +16,7 @@ type AgentQueryRun struct {
 	ID, UserID, ConversationID               int64
 	TaskNo, ConversationNo, Title, ModelCode string
 	Status, CurrentStage, ErrorCode          string
+	DesignBriefJSON                          string `json:"-"`
 	CancelRequested                          bool
 	InputTokens, OutputTokens                uint64
 	UsageUnknown                             bool
