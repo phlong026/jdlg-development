@@ -68,6 +68,7 @@ test('compiled report displays numeric totals, hides edit controls in public mod
   let definition;
   vm.runInNewContext(fs.readFileSync(path.join(root, 'miniprogram/components/renovation-report/index.js'), 'utf8'), {
     Component(value) { definition = value; },
+    require: () => require('../miniprogram/utils/renovation-final-price'),
   });
   const estimate = pricing.estimateRenovation({ ...pricing.createDefaultRenovationInput(), rooms: { bedroom: 1, living: 0, kitchen: 0, bathroom: 0, balcony: 0 },
     measurement: { version: 1, mode: 'measured', floors: [{ index: 0, height: 3, spaces: [{ id: '0.bedroom.0', type: 'bedroom', name: '卧室1', length: 4, width: 3, height: null,

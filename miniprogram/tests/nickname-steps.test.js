@@ -77,6 +77,7 @@ function loadCostShare(extension, { token = 'tk' } = {}) {
   const dependencies = {
     '../../utils/costEstimateShare': { getCostEstimateShare: async () => snapshot },
     '../../utils/costEstimateShareImage': { prepareCostEstimateShareImage: async () => 'chat', prepareCostEstimateTimelineImage: async () => 'timeline' },
+    '../../utils/renovation-final-price': require('../miniprogram/utils/renovation-final-price'),
     '../../utils/renovationCostShareImage': { prepareRenovationShareImage: async () => 'renovation-chat', prepareRenovationTimelineImage: async () => 'renovation-timeline' },
   };
   const wx = {
@@ -144,6 +145,7 @@ function loadCostShareFailed(extension) {
   const dependencies = {
     '../../utils/costEstimateShare': { getCostEstimateShare: async () => { throw new Error('revoked'); } },
     '../../utils/costEstimateShareImage': { prepareCostEstimateShareImage: async () => 'chat', prepareCostEstimateTimelineImage: async () => 'timeline' },
+    '../../utils/renovation-final-price': require('../miniprogram/utils/renovation-final-price'),
     '../../utils/renovationCostShareImage': { prepareRenovationShareImage: async () => 'renovation-chat', prepareRenovationTimelineImage: async () => 'renovation-timeline' },
   };
   const wx = {

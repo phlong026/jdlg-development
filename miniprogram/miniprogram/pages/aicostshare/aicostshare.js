@@ -3,12 +3,15 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const costEstimateShare_1 = require("../../utils/costEstimateShare");
 const costEstimateShareImage_1 = require("../../utils/costEstimateShareImage");
 const renovationCostShareImage_1 = require("../../utils/renovationCostShareImage");
+const renovation_final_price_1 = require("../../utils/renovation-final-price");
 const REPORT_ID = /^[A-Za-z0-9_-]{32}$/;
 function renovationTotalText(result) {
     return `${(Number(result.renovation?.totalAmount || 0) / 10000).toFixed(2)}万元`;
 }
-function renovationAmountText(value) {
-    return `${Math.round(Number(value || 0)).toLocaleString('zh-CN')}元`;
+function renovationAmountText(value, pricingVersion) {
+    const amount = pricingVersion === renovation_final_price_1.FINAL_RENOVATION_PRICING
+        ? (0, renovation_final_price_1.renovationPriceForDisplay)(pricingVersion, value) : Math.round(value);
+    return `${amount.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}元`;
 }
 Page({
     pageReady: false,
@@ -73,7 +76,7 @@ Page({
         const revision = this.requestRevision, result = this.data.result;
         const value = (label) => result.basicInfo.find(item => item.label === label)?.value || '';
         if (this.data.isRenovation) {
-            const amount = (name) => renovationAmountText(result.costBreakdown.find(item => item.name === name)?.amount || 0);
+            const amount = (name) => renovationAmountText(result.costBreakdown.find(item => item.name === name)?.amount || 0, result.renovation?.pricingVersion);
             const card = { city: value('所在地区').split('/').pop()?.trim() || '装修', area: value('装修面积'), totalCost: renovationTotalText(result),
                 materialCost: amount('主材费'), auxiliaryCost: amount('辅材费'), laborCost: amount('人工费') };
             try {

@@ -5,12 +5,13 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('./report-runtime')('typescript');
 const pricing = require('../miniprogram/utils/renovation-pricing');
+const finalPricing = require('../miniprogram/utils/renovation-final-price');
 const utils = path.join(__dirname, '../miniprogram/utils');
 const plain = value => JSON.parse(JSON.stringify(value));
 const legacyRecord = require('./fixtures/renovation-reference-v1.json');
 
 function load() {
-  const client = { exports: {}, require: () => ({}) };
+  const client = { exports: {}, require: name => name === './renovation-final-price' ? finalPricing : {} };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(utils, 'costEstimateShare.ts'), 'utf8'), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
   }).outputText, client);
@@ -18,6 +19,7 @@ function load() {
   const calls = [];
   const context = { module: { exports: {} }, require(name) {
     if (name === './costEstimateShare') return client.exports;
+    if (name === './renovation-final-price') return finalPricing;
     throw new Error(name);
   }, wx: {
     getStorageSync: key => storage.get(key),
@@ -35,7 +37,7 @@ test('real pricing output produces the strict v5 snapshot and preserves amounts 
     const estimate = pricing.estimateRenovation({ ...pricing.createDefaultRenovationInput(), standard, width: null });
     const report = h.api.estimateToSnapshot(estimate);
     assert.equal(h.validator(report), true);
-    assert.equal(report.renovation.totalAmount, estimate.totalAmount);
+    assert.equal(report.renovation.totalAmount, Math.round(estimate.totalAmount * 95) / 100);
     assert.deepEqual(plain(report.renovation.spaces), estimate.spaces);
     assert.equal(report.costBreakdown.reduce((sum, item) => sum + item.amount, 0), estimate.totalAmount);
     assert.equal(report.basicInfo.find(item => item.label === '面宽').value, '未填写');
@@ -61,7 +63,7 @@ test('private cache is isolated by the current account and never writes the buil
   const selections = { excludedItems: [], quantities: {}, fees: { management: true, design: true, tax: false } };
   const record = h.api.writeRenovationReport(estimate, selections);
   assert.equal(record.userID, 7);
-  assert.equal(h.api.readRenovationReport().report.renovation.totalAmount, estimate.totalAmount);
+  assert.equal(h.api.readRenovationReport().report.renovation.totalAmount, record.report.renovation.totalAmount);
   assert.equal(h.storage.has('aicostEstimateResult:7'), false);
   selections.excludedItems.push('later-edit');
   assert.deepEqual(plain(h.api.readRenovationReport().selections.excludedItems), []);
@@ -85,20 +87,23 @@ test('new dynamic reports keep private measurement provenance while old v1 repor
   const estimate = pricing.estimateRenovation(old.input, old.selections);
   const saved = h.api.writeRenovationReport(estimate, old.selections);
   assert.equal(saved.version, 2);
-  assert.equal(saved.report.renovation.pricingVersion, 'renovation-dynamic-v2');
+  assert.equal(saved.report.renovation.pricingVersion, 'renovation-final-v3');
   assert.deepEqual(plain(saved.quantityBasis), plain(estimate.geometrySummary));
   assert.equal('measurement' in saved.report.renovation, false);
   assert.equal('geometrySummary' in saved.report.renovation, false);
   assert.equal(h.validator(saved.report), true);
 });
 
-test('real dynamic engine and adapter reproduce the snapshots consumed by the Go contract tests', () => {
+test('new snapshots retain the engineering details of existing public fixtures', () => {
   const h = load();
   const cases = require('./fixtures/renovation-dynamic-v2.json');
   for (const fixture of cases) {
     const estimate = pricing.estimateRenovation(fixture.input, fixture.selections);
     const snapshot = h.api.estimateToSnapshot(estimate);
-    assert.deepEqual(plain(snapshot), fixture.report, fixture.name);
+    assert.equal(h.validator(fixture.report), true);
+    assert.deepEqual(plain(snapshot.basicInfo), fixture.report.basicInfo, fixture.name);
+    assert.deepEqual(plain(snapshot.renovation.spaces), fixture.report.renovation.spaces, fixture.name);
+    assert.deepEqual(Array.from(snapshot.costBreakdown, item => item.amount), fixture.report.costBreakdown.map(item => item.amount));
     assert.equal(h.validator(snapshot), true);
     assert.equal(Buffer.byteLength(JSON.stringify(snapshot)) < 64 * 1024, true);
     if (fixture.name === '实测12㎡') {
@@ -151,5 +156,24 @@ test('装修风格选填，与各项工程量及费用无关', () => {
     assert.equal(record.input.style, style);
     assert.equal(record.report.basicInfo.find(item => item.label === '室内风格').value, style || '未填写');
     assert.equal(api.readRenovationReport().input.style, style);
+  }
+});
+
+
+test('新装修报价将全部费用汇总后一次乘 95%，按分存入结果和分享快照', () => {
+  const h = load();
+  for (const { input, selections, report: historical } of require('./fixtures/renovation-dynamic-v2.json')) {
+    const estimate = pricing.estimateRenovation(input, selections);
+    const record = h.api.writeRenovationReport(estimate, selections);
+    const expectedTotal = Math.round(historical.renovation.totalAmount * 95) / 100;
+    assert.equal(record.report.renovation.pricingVersion, 'renovation-final-v3');
+    assert.equal(record.report.renovation.totalAmount, expectedTotal);
+    assert.equal(record.report.estimatedUnitCost, `${(expectedTotal / estimate.input.area).toFixed(2)}元/㎡`);
+    assert.deepEqual(plain(record.report.renovation.spaces), historical.renovation.spaces);
+    assert.equal(h.api.readRenovationReport().report.renovation.totalAmount, expectedTotal);
+    assert.equal(h.validator(historical), true);
+    assert.equal(h.validator(record.report), true);
+    record.report.renovation.totalAmount = historical.renovation.totalAmount;
+    assert.equal(h.validator(record.report), false);
   }
 });

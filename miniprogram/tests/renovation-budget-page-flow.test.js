@@ -352,6 +352,7 @@ test('quote type switch moves only between the two independent quote forms', () 
   const source = fs.readFileSync(path.join(__dirname, '../miniprogram/components/quote-type-switch/index.js'), 'utf8');
   vm.runInNewContext(source, {
     Component(value) { definition = value; },
+    require: () => require('../miniprogram/utils/renovation-final-price'),
     getCurrentPages() { return pages; },
     wx: {
       navigateBack(args) { navigations.push(`back:${args.delta}`); },
@@ -376,6 +377,7 @@ test('quote type switch redirects only when a full page stack rejects a push', (
   const source = fs.readFileSync(path.join(__dirname, '../miniprogram/components/quote-type-switch/index.js'), 'utf8');
   vm.runInNewContext(source, {
     Component(value) { definition = value; },
+    require: () => require('../miniprogram/utils/renovation-final-price'),
     getCurrentPages() { return Array.from({ length: 10 }, (_, index) => ({ route: `pages/other/${index}` })); },
     wx: {
       navigateTo(args) { calls.push('push'); args.fail({ errMsg: 'navigateTo:fail page stack limit exceeded' }); },
@@ -430,7 +432,7 @@ test('report component preserves a legitimate zero total and readonly suppresses
   assert.match(source, /triggerEvent\(['"]feesedit['"]/);
   assert.match(source, /triggerEvent\(['"]parametersedit['"]/);
   let definition;
-  vm.runInNewContext(source, { Component(value) { definition = value; } });
+  vm.runInNewContext(source, { Component(value) { definition = value; }, require: () => require('../miniprogram/utils/renovation-final-price') });
   const events = [];
   const component = {
     ...definition.methods,
@@ -463,6 +465,7 @@ test('report starts with compact groups and the detail button opens the selected
   let definition;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../miniprogram/components/renovation-report/index.js'), 'utf8'), {
     Component(value) { definition = value; },
+    require: () => require('../miniprogram/utils/renovation-final-price'),
   });
   const estimate = pricing.estimateRenovation(pricing.createDefaultRenovationInput());
   const component = { ...definition.methods, data: { ...definition.data, detailsExpanded: false,
@@ -762,4 +765,32 @@ test('failed result saves keep item and measurement drawers open for retry', asy
   await loaded.page.onMeasurementConfirm({ detail: { input } });
   assert.equal(loaded.page.data.measurementDrawerVisible, true);
   assert.equal(loaded.toasts.filter(value => value === '保存失败，请重试').length, 2);
+});
+
+
+test('报告只渲染最终价格，空间和附加费用的显示同时按最终报价', () => {
+  let definition;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../miniprogram/components/renovation-report/index.js'), 'utf8'), {
+    Component(value) { definition = value; },
+    require: () => require('../miniprogram/utils/renovation-final-price'),
+  });
+  const original = require('./fixtures/renovation-dynamic-v2.json')[0].report;
+  const finalTotal = Math.round(original.renovation.totalAmount * 95) / 100;
+  const component = { ...definition.methods, data: { ...definition.data, report: {
+    ...original, renovation: { ...original.renovation, pricingVersion: 'renovation-final-v3', totalAmount: finalTotal },
+  } }, setData(values) { Object.assign(this.data, values); } };
+  component.refresh();
+  const shown = value => `¥${value.toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`;
+  assert.equal(component.data.totalAmountText, shown(finalTotal));
+  assert.equal(component.data.viewSpaces[0].amountText, shown(Math.round(original.renovation.spaces[0].amount * 95) / 100));
+  assert.equal(component.data.feeRows[0].amountText, shown(Math.round(original.costBreakdown[3].amount * 95) / 100));
+  const baseItem = original.renovation.spaces[0].groups[0].items[0];
+  const viewItem = component.data.viewSpaces[0].groups[0].items[0];
+  assert.equal(viewItem.materialUnitPrice, Math.round(baseItem.materialUnitPrice * 95) / 100);
+  assert.equal(Math.round((viewItem.materialUnitPrice + viewItem.laborAuxUnitPrice) * 100), Math.round(viewItem.unitPriceText * 100));
+  const { page } = loadPage('result');
+  page.onItemEdit({ detail: { item: viewItem } });
+  assert.equal(page.data.editingItem.materialUnitPrice, viewItem.materialUnitPrice);
+  assert.equal(page.data.editingItem.laborAuxUnitPrice, viewItem.laborAuxUnitPrice);
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '../miniprogram/components/renovation-report/index.wxml'), 'utf8'), /优惠|原价|折扣/);
 });

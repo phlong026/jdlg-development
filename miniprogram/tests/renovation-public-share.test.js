@@ -29,6 +29,7 @@ function load(extension, result) {
   let source = fs.readFileSync(`${pageBase}.${extension}`, 'utf8');
   if (extension === 'ts') source = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
   const dependencies = {
+    '../../utils/renovation-final-price': require('../miniprogram/utils/renovation-final-price'),
     '../../utils/costEstimateShare': { getCostEstimateShare: async () => ({ report_id: reportId, expires_at: '2026-12-01T00:00:00Z', result }) },
     '../../utils/costEstimateShareImage': {
       prepareCostEstimateShareImage: async card => { calls.building.push(card); return 'wxfile://building-chat.jpg'; },
@@ -89,4 +90,18 @@ test('public page binds v5 to the readonly renovation component while retaining 
   assert.match(wxml, /wx:if="\{\{isRenovation\}\}"/);
   assert.match(wxml, /wx:else/);
   assert.equal(config.usingComponents['renovation-report'], '/components/renovation-report/index');
+});
+
+
+test('公开装修分享使用最终报价，封面不展示原价或营销标记', async () => {
+  const h = load('js', { ...renovation, renovation: { ...renovation.renovation, pricingVersion: 'renovation-final-v3', totalAmount: 85880 } });
+  h.page.onLoad({ report_id: reportId });
+  await settle();
+  h.page.onReady();
+  await settle();
+  assert.match(h.page.data.shareTitle, /装修参考总价8\.59万元/);
+  assert.equal(h.calls.renovation[0].materialCost, '40,090元');
+  assert.equal(h.calls.renovation[0].auxiliaryCost, '10,355元');
+  assert.equal(h.calls.renovation[0].laborCost, '24,985元');
+  assert.doesNotMatch(JSON.stringify(h.calls.renovation), /原价|优惠|折扣/);
 });

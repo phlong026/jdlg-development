@@ -1,4 +1,8 @@
-function money(value) { return `¥${Math.round(Number(value || 0)).toLocaleString('zh-CN')}`; }
+const { FINAL_RENOVATION_PRICING, renovationPriceForDisplay } = require('../../utils/renovation-final-price');
+function money(value, showCents) {
+  const number = Number(value || 0);
+  return `¥${(showCents ? number : Math.round(number)).toLocaleString('zh-CN', { maximumFractionDigits: 2 })}`;
+}
 function wan(value) { return `${(Number(value || 0) / 10000).toFixed(2)}`; }
 function breakdown(items, name) { const found = (items || []).find((item) => item.name === name); return Number(found && (found.amount === undefined ? found.value : found.amount) || 0); }
 function price(value) { const number = Number(value || 0); return Number(number.toFixed(6)); }
@@ -14,14 +18,27 @@ Component({
   methods: {
     refresh() {
       const report = this.data.report || {}; const renovation = report.renovation || {}; const breakdowns = report.costBreakdown || [];
+      const showCents = renovation.pricingVersion === FINAL_RENOVATION_PRICING;
+      const visible = value => renovationPriceForDisplay(renovation.pricingVersion, Number(value || 0));
+      const detailMoney = value => money(visible(value), showCents);
       const spaces = (renovation.spaces || []).map((space, spaceIndex) => ({
-        ...space, amountText: money(space.amount),
+        ...space, amountText: detailMoney(space.amount),
         groups: (space.groups || []).map((group, groupIndex) => ({
-          ...group, amountText: money(group.amount), expanded: this.data.detailsExpanded && spaceIndex === this.data.activeSpace && groupIndex === 0,
-          items: (group.items || []).map((item) => ({ ...item, quantityText: `${item.quantity}${item.unit}`, unitPriceText: price(Number(item.materialUnitPrice || 0) + Number(item.laborAuxUnitPrice || 0)), amountText: money(item.amount) })),
+          ...group, amountText: detailMoney(group.amount), expanded: this.data.detailsExpanded && spaceIndex === this.data.activeSpace && groupIndex === 0,
+          items: (group.items || []).map((item) => {
+            const materialUnitPrice = visible(item.materialUnitPrice);
+            const unitPrice = visible(Number(item.materialUnitPrice || 0) + Number(item.laborAuxUnitPrice || 0));
+            // Let the two prices shown in the editor add up to the table's unit price.
+            const laborAuxUnitPrice = showCents ? Number((unitPrice - materialUnitPrice).toFixed(2)) : item.laborAuxUnitPrice;
+            return { ...item, materialUnitPrice, laborAuxUnitPrice, quantityText: `${item.quantity}${item.unit}`,
+              unitPriceText: price(unitPrice), amountText: detailMoney(item.amount) };
+          }),
         })),
       }));
-      const fees = ['管理费', '设计费', '税费'].map((name) => ({ name, amount: breakdown(breakdowns, name), amountText: breakdown(breakdowns, name) ? money(breakdown(breakdowns, name)) : '未计入' }));
+      const fees = ['管理费', '设计费', '税费'].map((name) => {
+        const amount = breakdown(breakdowns, name);
+        return { name, amount: visible(amount), amountText: amount ? detailMoney(amount) : '未计入' };
+      });
       const materialAmount = breakdown(breakdowns, '主材费'); const auxiliaryAmount = breakdown(breakdowns, '辅材费'); const laborAmount = breakdown(breakdowns, '人工费');
       const engineeringAmount = materialAmount + auxiliaryAmount + laborAmount;
       const materialEnd = engineeringAmount ? (materialAmount / engineeringAmount * 100).toFixed(2) : '0';
@@ -32,11 +49,11 @@ Component({
       this.setData({
         basisText,
         viewSpaces: spaces, basicInfo: Array.isArray(report.basicInfo) ? report.basicInfo : [], activeSpace: Math.min(this.data.activeSpace, Math.max(0, spaces.length - 1)),
-        totalWan: wan(totalAmount), totalAmountText: money(totalAmount),
-        unitText: report.estimatedUnitCost || `${renovation.unitAmount || '--'} 元/㎡`, engineeringText: money(renovation.engineeringAmount || engineeringAmount),
-        materialText: money(renovation.materialAmount || breakdown(breakdowns, '主材费')),
-        auxiliaryText: money(renovation.auxiliaryAmount || breakdown(breakdowns, '辅材费')),
-        laborText: money(renovation.laborAmount || breakdown(breakdowns, '人工费')), ringStyle: `background:conic-gradient(#d7a849 0 ${materialEnd}%,#9ab786 ${materialEnd}% ${auxiliaryEnd}%,#76aee0 ${auxiliaryEnd}% 100%)`, feeRows: fees,
+        totalWan: wan(totalAmount), totalAmountText: money(totalAmount, showCents),
+        unitText: report.estimatedUnitCost || `${renovation.unitAmount || '--'} 元/㎡`, engineeringText: detailMoney(renovation.engineeringAmount || engineeringAmount),
+        materialText: detailMoney(renovation.materialAmount || breakdown(breakdowns, '主材费')),
+        auxiliaryText: detailMoney(renovation.auxiliaryAmount || breakdown(breakdowns, '辅材费')),
+        laborText: detailMoney(renovation.laborAmount || breakdown(breakdowns, '人工费')), ringStyle: `background:conic-gradient(#d7a849 0 ${materialEnd}%,#9ab786 ${materialEnd}% ${auxiliaryEnd}%,#76aee0 ${auxiliaryEnd}% 100%)`, feeRows: fees,
       });
     },
     selectSpace(e) { this.setData({ activeSpace: Number(e.currentTarget.dataset.index) }); },

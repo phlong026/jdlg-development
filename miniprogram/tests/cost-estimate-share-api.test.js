@@ -19,6 +19,7 @@ function loadClient(responses) {
       paramsToHeaders: params => ({ token: params.token, signedPath: params.apiPath }),
     };
     if (request === './deviceFingerprint') return { getCachedDeviceFingerprint: () => 'device-1' };
+    if (request === './renovation-final-price') return require('../miniprogram/utils/renovation-final-price');
     throw new Error(`unexpected require ${request}`);
   };
   context.wx = {

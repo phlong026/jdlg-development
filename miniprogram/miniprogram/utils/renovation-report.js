@@ -1,4 +1,5 @@
 const { isCostEstimateShareResult, sanitizeCostEstimateShareResult } = require('./costEstimateShare');
+const { FINAL_RENOVATION_PRICING, renovationPriceForDisplay } = require('./renovation-final-price');
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
 
@@ -38,6 +39,8 @@ function reportHeight(input) {
 
 function estimateToSnapshot(estimate) {
   const input = estimate.input;
+  const pricingVersion = FINAL_RENOVATION_PRICING;
+  const finalTotal = renovationPriceForDisplay(pricingVersion, estimate.totalAmount);
   const rooms = input.rooms;
   const basicInfo = [
     { label: '所在地区', value: `${input.province} / ${input.city}`, fullWidth: true },
@@ -60,20 +63,19 @@ function estimateToSnapshot(estimate) {
   const geometry = estimate.geometrySummary;
   const quantityBasis = geometry && geometry.mode === 'measured'
     ? (geometry.estimatedFields && geometry.estimatedFields.length ? 'mixed' : 'measured') : 'estimated';
+  // Keep the calculation inputs for share validation. Only final prices are presented.
   const costBreakdown = names.map((name, index) => ({
     name, amount: amounts[index],
-    amountText: index > 2 && !amounts[index] ? '未计入' : `${formatAmount(amounts[index])}元`,
+    amountText: index > 2 && !amounts[index] ? '未计入' : `${formatAmount(renovationPriceForDisplay(pricingVersion, amounts[index]))}元`,
     percent: estimate.totalAmount ? Number((amounts[index] / estimate.totalAmount * 100).toFixed(2)) : 0,
     note: index < 3 ? '工程费' : '附加费', estimable: true,
   }));
   return sanitizeCostEstimateShareResult({
     version: 5, quoteType: 'renovation', totalLabel: '装修参考总价', unitLabel: '参考单价',
-    estimatedTotalCost: `${(estimate.totalAmount / 10000).toFixed(2)}万元`,
-    estimatedUnitCost: `${estimate.unitAmount.toFixed(2)}元/㎡`,
+    estimatedTotalCost: `${(finalTotal / 10000).toFixed(2)}万元`,
+    estimatedUnitCost: `${(finalTotal / input.area).toFixed(2)}元/㎡`,
     basicInfo, costBreakdown, dynamicNotes: [],
-    renovation: { pricingVersion: estimate.pricingVersion,
-      ...(estimate.pricingVersion === 'renovation-dynamic-v2' ? { quantityBasis } : {}),
-      totalAmount: estimate.totalAmount, spaces: clone(estimate.spaces) },
+    renovation: { pricingVersion, quantityBasis, totalAmount: finalTotal, spaces: clone(estimate.spaces) },
   });
 }
 
