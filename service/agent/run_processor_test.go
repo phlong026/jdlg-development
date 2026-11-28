@@ -91,6 +91,13 @@ func (r *processorTestRepo) Checkpoint(ctx context.Context, id int64, owner stri
 	if cp.ContextCiphertext != "" {
 		candidate.Run.ContextCiphertext = cp.ContextCiphertext
 	}
+	if cp.Intent != nil {
+		raw, err := json.Marshal(cp.Intent)
+		if err != nil || model.ValidateAgentIntentRecord(*cp.Intent) != nil {
+			return nil, model.ErrAgentRunInvalid
+		}
+		candidate.Run.DesignBriefJSON = string(raw)
+	}
 	state, _ := r.cipher.Open(candidate)
 	if r.before != nil {
 		if err := r.before(cp, state); err != nil {

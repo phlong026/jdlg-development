@@ -110,6 +110,31 @@ func (f *runMySQLTool) Advance(ctx context.Context, call ToolInvocation) (ToolOu
 
 func runMySQLFixture(t *testing.T, tools ToolRuntime) (*sql.DB, *model.AgentRunModel, *RunContextCipher, *RunProcessor, RunReceipt) {
 	t.Helper()
+	db, repo, cipher, worker, receipt := runMySQLV2Fixture(t, tools)
+	record, err := repo.Find(context.Background(), 1, receipt.TaskNo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := cipher.Open(*record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// These established recovery scenarios represent already persisted V1 runs.
+	// Keep their pre-planning checkpoints explicit; new Create behavior is covered
+	// by the V2 lifecycle and planning-usage recovery cases below.
+	state.Version, state.RequestPurpose, state.Intent = 1, "", nil
+	sealed, err := cipher.Seal(*record, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE agent_runs SET context_ciphertext=? WHERE id=?", sealed, record.Run.ID); err != nil {
+		t.Fatal(err)
+	}
+	return db, repo, cipher, worker, receipt
+}
+
+func runMySQLV2Fixture(t *testing.T, tools ToolRuntime) (*sql.DB, *model.AgentRunModel, *RunContextCipher, *RunProcessor, RunReceipt) {
+	t.Helper()
 	db := runProcessorMySQLDB(t)
 	repo := model.NewAgentRunModel(db)
 	cipher, _, _ := runCipherFixture(t)
@@ -128,6 +153,171 @@ func runMySQLFixture(t *testing.T, tools ToolRuntime) (*sql.DB, *model.AgentRunM
 
 func runMySQLResult(text string) *ResponsesResult {
 	return &ResponsesResult{ResponseID: "resp_fixture", Text: text, Status: "completed", OutputItems: []json.RawMessage{json.RawMessage(`{"id":"msg_fixture","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"方案完成","annotations":[]}]}`)}, Usage: ResponsesUsage{State: "valid", InputTokens: 100, CachedInputTokens: 5, OutputTokens: 20, TotalTokens: 120}}
+}
+
+func runMySQLIntentResult(t *testing.T, text string) *ResponsesResult {
+	t.Helper()
+	result := runMySQLResult(text)
+	result.ResponseID = "resp_mysql_intent"
+	output, err := json.Marshal(map[string]any{"id": "mysql-private-intent-output", "type": "message", "role": "assistant", "status": "completed",
+		"content": []any{map[string]any{"type": "output_text", "text": text, "annotations": []any{}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result.OutputItems = []json.RawMessage{output}
+	return result
+}
+
+func TestAgentRunProcessorMySQLV2PlanningAnalysisLifecycle(t *testing.T) {
+	db, repo, cipher, worker, receipt := runMySQLV2Fixture(t, nil)
+	created, err := repo.Find(context.Background(), 1, receipt.TaskNo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := cipher.Open(*created)
+	if err != nil || state.Version != 2 || state.RequestPurpose != runPurposePlanning || state.Intent != nil {
+		t.Fatal("Create did not persist a new planning run", err)
+	}
+	planning := acceptanceIntentReply(t, "analyze", nil, "", 0).text
+	var calls atomic.Int32
+	worker.ResponderFactory = func(ResponsesConnection) (RunResponder, error) {
+		return runMySQLResponder(func(_ context.Context, request ResponsesRequest, delta func(string) error) (*ResponsesResult, error) {
+			switch calls.Add(1) {
+			case 1:
+				if !request.IntentFormat || len(request.Tools) != 0 {
+					t.Fatal("first request was not a tool-free structured planner")
+				}
+				if delta != nil {
+					if err := delta(planning); err != nil {
+						return nil, err
+					}
+				}
+				return runMySQLIntentResult(t, planning), nil
+			case 2:
+				if request.IntentFormat || len(request.Tools) != 0 {
+					t.Fatal("analysis execution exposed a drawing tool or retained planner format")
+				}
+				input, _ := json.Marshal(request.InputItems)
+				if strings.Contains(string(input), "mysql-private-intent-output") {
+					t.Fatal("planning output entered execution replay")
+				}
+				if err := delta("方案完成"); err != nil {
+					return nil, err
+				}
+				return runMySQLResult("方案完成"), nil
+			default:
+				t.Fatal("unexpected extra planning or execution request")
+				return nil, nil
+			}
+		}), nil
+	}
+	if claimed, err := worker.RunOnce(context.Background()); err != nil || !claimed {
+		t.Fatalf("V2 lifecycle: claimed=%v err=%v", claimed, err)
+	}
+	assertRunMySQLV2AnalysisComplete(t, db, repo, receipt)
+	if calls.Load() != 2 {
+		t.Fatalf("planning/execution request count: %d", calls.Load())
+	}
+	if claimed, err := worker.RunOnce(context.Background()); err != nil || claimed || calls.Load() != 2 {
+		t.Fatal("completed V2 run issued another request", err)
+	}
+}
+
+func TestAgentRunProcessorMySQLV2PlanningUsageCommitRecovery(t *testing.T) {
+	db, repo, cipher, worker, receipt := runMySQLV2Fixture(t, nil)
+	planning := acceptanceIntentReply(t, "analyze", nil, "", 0).text
+	var planningCalls, executionCalls, usageWrites atomic.Int32
+	factory := func(ResponsesConnection) (RunResponder, error) {
+		return runMySQLResponder(func(_ context.Context, request ResponsesRequest, delta func(string) error) (*ResponsesResult, error) {
+			if request.IntentFormat {
+				if planningCalls.Add(1) != 1 || len(request.Tools) != 0 {
+					t.Fatal("planning request repeated or exposed a tool")
+				}
+				if delta != nil {
+					if err := delta(planning); err != nil {
+						return nil, err
+					}
+				}
+				return runMySQLIntentResult(t, planning), nil
+			}
+			if executionCalls.Add(1) != 1 || len(request.Tools) != 0 {
+				t.Fatal("recovered analysis issued extra calls or exposed a tool")
+			}
+			input, _ := json.Marshal(request.InputItems)
+			if strings.Contains(string(input), "mysql-private-intent-output") {
+				t.Fatal("recovered planning output entered execution replay")
+			}
+			if err := delta("方案完成"); err != nil {
+				return nil, err
+			}
+			return runMySQLResult("方案完成"), nil
+		}), nil
+	}
+	worker.ResponderFactory = factory
+	recorder := model.NewAgentUsageModel(db)
+	worker.usage = runMySQLUsage(func(ctx context.Context, usage *model.AgentModelUsage) error {
+		if err := recorder.Record(ctx, usage); err != nil {
+			return err
+		}
+		if usageWrites.Add(1) == 1 {
+			return errors.New("injected lost planner usage commit reply")
+		}
+		return nil
+	})
+	if claimed, err := worker.RunOnce(context.Background()); err != nil || !claimed {
+		t.Fatalf("planning usage checkpoint: claimed=%v err=%v", claimed, err)
+	}
+	parked, err := repo.Find(context.Background(), 1, receipt.TaskNo)
+	if err != nil || parked.Run.Status != model.AgentRunStatusRetryWaiting || planningCalls.Load() != 1 || executionCalls.Load() != 0 {
+		t.Fatal("lost planner usage reply did not park before execution", err)
+	}
+	state, err := cipher.Open(*parked)
+	if err != nil || state.Version != 2 || state.RequestPurpose != runPurposePlanning || state.Phase != RunPhaseUsagePending ||
+		state.Pending == nil || state.Pending.Text != planning || state.VisibleText != "" || len(state.Replay) != 0 {
+		t.Fatal("planner checkpoint lost its private pending response", err)
+	}
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM agent_model_usage WHERE run_id=?", parked.Run.ID).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("planning usage was not committed exactly once: count=%d err=%v", count, err)
+	}
+	if _, err := db.Exec("UPDATE agent_runs SET next_retry_at=NULL WHERE id=?", parked.Run.ID); err != nil {
+		t.Fatal(err)
+	}
+	// A fresh processor resumes the committed response and usage, without a new
+	// planner request. Only the subsequent text-analysis request is sent.
+	restarted := NewRunProcessor(repo, worker.catalog, nil, cipher, recorder, nil)
+	restarted.ResponderFactory = factory
+	if claimed, err := restarted.RunOnce(context.Background()); err != nil || !claimed {
+		t.Fatalf("planning usage recovery: claimed=%v err=%v", claimed, err)
+	}
+	assertRunMySQLV2AnalysisComplete(t, db, repo, receipt)
+	if planningCalls.Load() != 1 || executionCalls.Load() != 1 {
+		t.Fatalf("recovery dispatch counts: planner=%d execution=%d", planningCalls.Load(), executionCalls.Load())
+	}
+}
+
+func assertRunMySQLV2AnalysisComplete(t *testing.T, db *sql.DB, repo *model.AgentRunModel, receipt RunReceipt) {
+	t.Helper()
+	r, err := repo.Find(context.Background(), 1, receipt.TaskNo)
+	if err != nil || r.Run.Status != model.AgentRunStatusCompleted || r.Run.ContextCiphertext != "" || r.Run.LeaseOwner != "" ||
+		r.Run.InputTokens != 200 || r.Run.OutputTokens != 40 || r.Run.EstimatedCostMicroUSD != 352 {
+		t.Fatal("V2 analysis did not finish with both model requests accounted", err)
+	}
+	intent, err := model.ParseAgentIntentRecord(r.Run.DesignBriefJSON)
+	if err != nil || intent.Decision != "answer" || intent.Plan.Action != "analyze" || !intent.Plan.AnalysisOnly {
+		t.Fatal("validated analysis intent was not persisted", err)
+	}
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM agent_model_usage WHERE run_id=? AND request_status='success' AND estimated_cost_microusd=176", r.Run.ID).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("V2 usage duplicated or lost: count=%d err=%v", count, err)
+	}
+	var visible, replay string
+	if err := db.QueryRow("SELECT content_text FROM agent_messages WHERE run_id=? AND role='assistant'", r.Run.ID).Scan(&visible); err != nil || visible != "方案完成" {
+		t.Fatalf("planning JSON leaked into the visible answer: %q err=%v", visible, err)
+	}
+	if err := db.QueryRow(`SELECT COALESCE(GROUP_CONCAT(JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.delta')) ORDER BY event_seq SEPARATOR ''),'') FROM agent_run_events WHERE run_id=? AND event_type='message.delta'`, r.Run.ID).Scan(&replay); err != nil || replay != visible {
+		t.Fatalf("planning JSON leaked into message event replay: %q err=%v", replay, err)
+	}
 }
 
 func TestAgentRunProcessorMySQLTextLifecycle(t *testing.T) {

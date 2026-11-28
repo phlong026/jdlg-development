@@ -21,6 +21,7 @@ var errAgentQueryData = errors.New("invalid persisted agent query data")
 const agentQueryRunColumns = `r.id,r.user_id,r.conversation_id,r.task_no,c.conversation_no,c.title,r.model_code,
 	r.status,r.current_stage,r.error_code,r.cancel_requested,r.input_tokens,r.output_tokens,
 	EXISTS(SELECT 1 FROM agent_model_usage u WHERE u.run_id=r.id AND u.user_id=r.user_id AND u.request_status='usage_unknown'),
+	CASE WHEN OCTET_LENGTH(COALESCE(r.design_brief_json,''))<=8192 THEN COALESCE(r.design_brief_json,'') ELSE '' END,
 	r.created_at,r.updated_at,r.started_at,r.completed_at`
 
 const agentQueryRunJoin = ` FROM agent_runs r JOIN agent_conversations c ON c.id=r.conversation_id AND c.user_id=r.user_id `
@@ -50,6 +51,7 @@ func scanAgentQueryRun(row aiAPIConfigScanner) (AgentQueryRun, error) {
 	var run AgentQueryRun
 	err := row.Scan(&run.ID, &run.UserID, &run.ConversationID, &run.TaskNo, &run.ConversationNo, &run.Title, &run.ModelCode,
 		&run.Status, &run.CurrentStage, &run.ErrorCode, &run.CancelRequested, &run.InputTokens, &run.OutputTokens, &run.UsageUnknown,
+		&run.DesignBriefJSON,
 		&run.CreatedAt, &run.UpdatedAt, &run.StartedAt, &run.CompletedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return run, ErrAgentRunNotFound

@@ -95,6 +95,8 @@ func queryError(code string) (string, string) {
 	switch code {
 	case "user_cancelled", "context_key_unavailable", "context_invalid", "attachment_changed", "files_unavailable", "tool_limit", "model_call_limit", "tool_pending_retry", "tool_runtime_unavailable", "tool_result_invalid", "tool_failed", "tool_cancelled", "insufficient_stones", "image_limit_exceeded", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed", "usage_unavailable", "usage_missing", "model_capability", "tool_definition_invalid", "visible_text_invalid":
 		return code, runProcessorMessage(code)
+	case "intent_invalid", "intent_tool_forbidden", "workflow_unavailable":
+		return code, runProcessorMessage(code)
 	}
 	return "task_unavailable", runProcessorMessage("task_unavailable")
 }
@@ -114,7 +116,11 @@ func queryRun(record model.AgentQueryRun, userID int64) (QueryRunView, error) {
 			retryable = true
 		}
 	}
-	return QueryRunView{ConversationID: record.ConversationNo, TaskNo: record.TaskNo, Title: record.Title, ModelCode: record.ModelCode, Status: record.Status, CurrentStage: record.CurrentStage, CancelRequested: record.CancelRequested, ErrorCode: code, ErrorMessage: message, Retryable: retryable, Usage: QueryUsageView{InputTokens: record.InputTokens, OutputTokens: record.OutputTokens, Unknown: record.UsageUnknown}, CreatedAt: record.CreatedAt, UpdatedAt: record.UpdatedAt, StartedAt: record.StartedAt, CompletedAt: record.CompletedAt}, nil
+	// Legacy rows may have no intent or a pre-contract design brief. Only the
+	// validated projection is public; invalid historical JSON stays private and
+	// must not make an otherwise readable task unavailable.
+	intent, _ := model.ParseAgentIntentRecord(record.DesignBriefJSON)
+	return QueryRunView{ConversationID: record.ConversationNo, TaskNo: record.TaskNo, Title: record.Title, ModelCode: record.ModelCode, Status: record.Status, CurrentStage: record.CurrentStage, CancelRequested: record.CancelRequested, ErrorCode: code, ErrorMessage: message, Retryable: retryable, Intent: intent, Usage: QueryUsageView{InputTokens: record.InputTokens, OutputTokens: record.OutputTokens, Unknown: record.UsageUnknown}, CreatedAt: record.CreatedAt, UpdatedAt: record.UpdatedAt, StartedAt: record.StartedAt, CompletedAt: record.CompletedAt}, nil
 }
 
 func queryMessage(record model.AgentQueryMessage) (QueryMessageView, error) {

@@ -62,6 +62,7 @@ type AgentRunCheckpoint struct {
 	Status            string
 	Stage             string
 	ContextCiphertext string
+	Intent            *AgentIntentRecord
 	ErrorCode         string
 	ErrorMessage      string
 	VisibleText       *string

@@ -173,6 +173,14 @@ func buildResponsesParams(req ResponsesRequest) (responses.ResponseNewParams, ma
 	if req.Instructions != "" {
 		params.Instructions = openai.String(req.Instructions)
 	}
+	if req.IntentFormat {
+		if len(req.Tools) != 0 {
+			return bad("invalid_input")
+		}
+		params.Text = responses.ResponseTextConfigParam{Format: responses.ResponseFormatTextConfigUnionParam{
+			OfJSONSchema: &responses.ResponseFormatTextJSONSchemaConfigParam{Name: "agent_intent_v1", Schema: runIntentSchema(), Strict: openai.Bool(true)},
+		}}
+	}
 	encoded, err := json.Marshal(params)
 	// Leave room for NewStreaming's stream=true field; transport checks exactly.
 	if err != nil || len(encoded) > ResponsesMaxRequestBytes-32 {

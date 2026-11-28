@@ -44,6 +44,7 @@ func runInitialInput(state *RunExecutionContext) ([]json.RawMessage, string, err
 	if state.SourceArtifactID != "" {
 		text += "\n\n用户选定的历史成果编号：" + state.SourceArtifactID + "\n成果说明：" + state.SourceArtifactDescription + "\n这里只提供了成果信息，尚未读取该成果的图片。"
 	}
+	text += runIntentExecutionText(state.Intent)
 	return input, text, nil
 }
 
@@ -56,7 +57,11 @@ func validateRunInitialInputBudget(state *RunExecutionContext) error {
 	if err != nil || len(text) > ResponsesMaxTextBytes {
 		return model.ErrAgentRunInvalid
 	}
-	budget := responsesInputBudget{raw: len(runModelInstructions)}
+	instructions := runModelInstructions
+	if state.planning() {
+		instructions = runIntentInstructions
+	}
+	budget := responsesInputBudget{raw: len(instructions)}
 	for _, raw := range history {
 		if err := validateResponsesInput(raw, &budget, nil, nil); err != nil {
 			return model.ErrAgentRunInvalid
