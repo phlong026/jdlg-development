@@ -119,6 +119,7 @@ func workbenchOwnerChoices(ctx context.Context, scope tracking.Scope, resolve pr
 func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service, profiles projectNoteProfileResolver, quota func(userID int64) (stones, monthGenerations int64)) {
 	registerNativeReferenceHandlers(g, svc)
 	registerProjectCollectionHandlers(g, svc)
+	registerContentTagHandlers(g, svc)
 	scope := func(c *gin.Context) tracking.Scope { return c.MustGet("workbench.scope").(tracking.Scope) }
 	registerContentWordExportHandler(g, svc, scope)
 	registerContentDocumentPreviewHandlers(g, svc, scope)

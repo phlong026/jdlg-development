@@ -57,6 +57,14 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 		out, err := svc.ProjectCollections(c.Request.Context(), scope(c), c.Query("cursor"), limit)
 		trackingResponse(c, out, err)
 	})
+	collections.POST("/organize", func(c *gin.Context) {
+		var input tracking.ProjectCollectionOrganizeRequest
+		if !trackingBindLimit(c, &input, 128<<10) {
+			return
+		}
+		out, err := svc.OrganizeProjectCollections(c.Request.Context(), scope(c), input)
+		projectCollectionResponse(c, out, err)
+	})
 	collections.POST("", func(c *gin.Context) {
 		var input tracking.ProjectCollectionDraft
 		if !projectCollectionBind(c, &input) {

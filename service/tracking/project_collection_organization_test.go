@@ -1,0 +1,399 @@
+package tracking
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+func collectionParent(id string) *string { return &id }
+
+func TestProjectCollectionHierarchyAggregatesTwoLevelsWithoutDuplicatingItems(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	first := publishNativeReferenceContent(t, s, scope, "案例甲", "collection-hierarchy-a")
+	second := publishNativeReferenceContent(t, s, scope, "案例乙", "collection-hierarchy-b")
+	root, err := s.SaveProjectCollection(ctx, scope, "", collectionInput(scope.Owners[0], "collection-hierarchy-root", first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	childInput := collectionInput(scope.Owners[0], "collection-hierarchy-child", first, second)
+	childInput.Title, childInput.ParentID = "两层别墅", collectionParent(root.ID)
+	child, err := s.SaveProjectCollection(ctx, scope, "", childInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	opened, err := s.ProjectCollection(ctx, scope, root.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opened.DirectCount != 1 || opened.ChildCount != 1 || opened.TotalCount != 2 || len(opened.AggregateItems) != 2 {
+		t.Fatalf("aggregate=%#v", opened)
+	}
+	if child.ParentID != root.ID {
+		t.Fatalf("parent=%q want %q", child.ParentID, root.ID)
+	}
+	page, err := s.ProjectCollections(ctx, scope, "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) != 2 {
+		t.Fatalf("page=%#v", page)
+	}
+	for _, item := range page.Items {
+		if item.ID == root.ID && (item.TotalCount != 2 || item.ChildCount != 1) {
+			t.Fatalf("root summary=%#v", item)
+		}
+		if item.ID == child.ID && (item.DirectCount != 2 || item.TotalCount != 2 || item.ChildCount != 0) {
+			t.Fatalf("child summary=%#v", item)
+		}
+	}
+}
+
+func TestProjectCollectionHierarchyRejectsThirdLevelCrossOwnerAndParentWithChildren(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	root, err := s.SaveProjectCollection(ctx, scope, "", collectionInput(scope.Owners[0], "collection-rules-root"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	childInput := collectionInput(scope.Owners[0], "collection-rules-child")
+	childInput.ParentID = collectionParent(root.ID)
+	child, err := s.SaveProjectCollection(ctx, scope, "", childInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third := collectionInput(scope.Owners[0], "collection-rules-third")
+	third.ParentID = collectionParent(child.ID)
+	if _, err = s.SaveProjectCollection(ctx, scope, "", third); err == nil || !strings.Contains(err.Error(), "两级") {
+		t.Fatalf("third level err=%v", err)
+	}
+
+	otherOwner := scope
+	otherOwner.Owners = []string{"owner-b"}
+	foreignRoot, err := s.SaveProjectCollection(ctx, otherOwner, "", collectionInput("owner-b", "collection-rules-foreign-root"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cross := collectionInput(scope.Owners[0], "collection-rules-cross")
+	cross.ParentID = collectionParent(foreignRoot.ID)
+	if _, err = s.SaveProjectCollection(ctx, scope, "", cross); err == nil {
+		t.Fatal("cross-owner parent accepted")
+	}
+	otherActor := scope
+	otherActor.Actor++
+	actorRoot, err := s.SaveProjectCollection(ctx, otherActor, "", collectionInput(scope.Owners[0], "collection-rules-actor-root"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cross.ParentID = collectionParent(actorRoot.ID)
+	if _, err = s.SaveProjectCollection(ctx, scope, "", cross); err == nil {
+		t.Fatal("cross-actor parent accepted")
+	}
+
+	rootUpdate := collectionInput(scope.Owners[0], "")
+	rootUpdate.ExpectedRevision, rootUpdate.ParentID = root.Revision, collectionParent(foreignRoot.ID)
+	if _, err = s.SaveProjectCollection(ctx, scope, root.ID, rootUpdate); err == nil || !strings.Contains(err.Error(), "子合集") {
+		t.Fatalf("parent with children moved err=%v", err)
+	}
+	if _, err = s.DeleteProjectCollectionDraft(ctx, scope, root.ID, root.Revision); err == nil || !strings.Contains(err.Error(), "子合集") {
+		t.Fatalf("parent with children deleted err=%v", err)
+	}
+}
+
+func TestProjectCollectionUpdatePreservesOmittedParentAndCanExplicitlyMoveToRoot(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	root, _ := s.SaveProjectCollection(ctx, scope, "", collectionInput(scope.Owners[0], "collection-parent-root"))
+	childInput := collectionInput(scope.Owners[0], "collection-parent-child")
+	childInput.ParentID = collectionParent(root.ID)
+	child, err := s.SaveProjectCollection(ctx, scope, "", childInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyUpdate := collectionInput(scope.Owners[0], "")
+	legacyUpdate.Title, legacyUpdate.ExpectedRevision = "旧客户端更新", child.Revision
+	child, err = s.SaveProjectCollection(ctx, scope, child.ID, legacyUpdate)
+	if err != nil || child.ParentID != root.ID {
+		t.Fatalf("child=%#v err=%v", child, err)
+	}
+	moveRoot := legacyUpdate
+	moveRoot.ExpectedRevision, moveRoot.ParentID = child.Revision, collectionParent("")
+	child, err = s.SaveProjectCollection(ctx, scope, child.ID, moveRoot)
+	if err != nil || child.ParentID != "" {
+		t.Fatalf("child=%#v err=%v", child, err)
+	}
+}
+
+func TestOrganizeProjectCollectionsIsAtomicSupportsDraftsAndNeverPublishesThem(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	published := publishNativeReferenceContent(t, s, scope, "公开案例", "collection-organize-published")
+	draft, err := s.SaveContent(ctx, scope, "", Draft{Title: "私有完整笔记", Body: "private", BodyFormat: "plain", Rights: "own", Owner: scope.Owners[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _ := s.SaveProjectCollection(ctx, scope, "", collectionInput(scope.Owners[0], "collection-organize-first"))
+	second, _ := s.SaveProjectCollection(ctx, scope, "", collectionInput(scope.Owners[0], "collection-organize-second"))
+	request := ProjectCollectionOrganizeRequest{
+		Items:   []ProjectCollectionItemInput{{ContentID: published.ID, ContentVersion: published.Version}, {ContentID: draft.ID, ContentVersion: 0}},
+		Changes: []ProjectCollectionChange{{CollectionID: first.ID, ExpectedRevision: first.Revision, Operation: "add"}, {CollectionID: second.ID, ExpectedRevision: second.Revision, Operation: "add"}},
+	}
+	organized, err := s.OrganizeProjectCollections(ctx, scope, request)
+	if err != nil || organized.AffectedCount != 2 || len(organized.Collections) != 2 {
+		t.Fatalf("organized=%#v err=%v", organized, err)
+	}
+	first, second = organized.Collections[0], organized.Collections[1]
+	if len(first.Items) != 2 || len(second.Items) != 2 {
+		t.Fatalf("first=%#v second=%#v", first, second)
+	}
+	opened, err := s.ProjectCollection(ctx, scope, first.ID)
+	if err != nil || len(opened.Items) != 2 || !opened.Items[1].Available || opened.Items[1].Title != draft.Title {
+		t.Fatalf("organized draft was not readable: %#v err=%v", opened, err)
+	}
+	update := ProjectCollectionDraft{
+		Title: "重命名后的合集", Owner: first.Owner, ExpectedRevision: first.Revision,
+		Items: []ProjectCollectionItemInput{{ContentID: draft.ID, ContentVersion: 0}, {ContentID: published.ID, ContentVersion: published.Version}},
+	}
+	first, err = s.SaveProjectCollection(ctx, scope, first.ID, update)
+	if err != nil || len(first.Items) != 2 || first.Items[0].ContentID != draft.ID {
+		t.Fatalf("existing organized draft blocked a later save: %#v err=%v", first, err)
+	}
+
+	stale := request
+	stale.Items = []ProjectCollectionItemInput{{ContentID: published.ID, ContentVersion: published.Version}}
+	stale.Changes = []ProjectCollectionChange{{CollectionID: first.ID, ExpectedRevision: first.Revision, Operation: "remove"}, {CollectionID: second.ID, ExpectedRevision: second.Revision - 1, Operation: "remove"}}
+	if _, err = s.OrganizeProjectCollections(ctx, scope, stale); err == nil {
+		t.Fatal("stale batch accepted")
+	}
+	kept, _ := s.ProjectCollection(ctx, scope, first.ID)
+	if len(kept.Items) != 2 {
+		t.Fatalf("partial batch committed: %#v", kept.Items)
+	}
+
+	preview, err := s.PreviewProjectCollection(ctx, scope, first.ID, first.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, err := s.PublishProjectCollection(ctx, scope, first.ID, first.Revision, preview.PreviewToken, "collection-organize-publish")
+	if err != nil || len(public.Items) != 1 || public.Items[0].ContentID != published.ID {
+		t.Fatalf("public=%#v err=%v", public, err)
+	}
+	if _, err = s.ReadContent(ctx, published.ID, published.Version); err != nil {
+		t.Fatalf("source removed: %v", err)
+	}
+}
+
+func TestAddProjectCollectionItemsKeepsOneMembershipPerContent(t *testing.T) {
+	current := []ProjectCollectionItem{{ContentID: "content-versioned", ContentVersion: 1, Title: "第一版"}}
+	items, changed, err := addProjectCollectionItems(current, []ProjectCollectionItem{{ContentID: "content-versioned", ContentVersion: 2, Title: "第二版"}})
+	if err != nil || len(items) != 1 || items[0].ContentVersion != 2 || items[0].Title != "第二版" || !changed["content-versioned"] {
+		t.Fatalf("items=%#v changed=%#v err=%v", items, changed, err)
+	}
+}
+
+func TestSaveProjectCollectionRejectsTwoVersionsOfSameContent(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	v1 := publishNativeReferenceContent(t, s, scope, "第一版", "collection-duplicate-version-source")
+	v2 := v1
+	v2.Version, v2.Revision, v2.Title = 2, v1.Revision+1, "第二版"
+	if err := s.Store.Transaction(ctx, s.Config.Tenant, func(r Repository) error {
+		if err := r.Put(record("content", v2.ID, v2.Owner, s.Now(), v2)); err != nil {
+			return err
+		}
+		return r.Insert(record("version", contentKey(v2.ID, v2.Version), v2.Owner, s.Now(), v2))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	in := collectionInput(scope.Owners[0], "collection-duplicate-version-save")
+	in.Items = []ProjectCollectionItemInput{{ContentID: v1.ID, ContentVersion: 1}, {ContentID: v1.ID, ContentVersion: 2}}
+	if _, err := s.SaveProjectCollection(ctx, scope, "", in); err == nil || !strings.Contains(err.Error(), "重复") {
+		t.Fatalf("two versions of one content were accepted: %v", err)
+	}
+}
+
+func TestProjectCollectionPreservesExistingFixedVersionsAcrossEditingAndPublication(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	v1 := publishNativeReferenceContent(t, s, scope, "历史第一版", "collection-legacy-version-source")
+	v2, v3 := v1, v1
+	v2.Version, v2.Revision, v2.Title = 2, v1.Revision+1, "历史第二版"
+	v3.Version, v3.Revision, v3.Title = 3, v1.Revision+2, "新版本"
+	other := publishNativeReferenceContent(t, s, scope, "新增独立作品", "collection-legacy-other-source")
+	now := s.Now().UTC()
+	coverIndex := 1
+	legacy := ProjectCollection{
+		ID: "legacy-multi-version-collection", Title: "旧合集", Owner: v1.Owner,
+		CreatorActor: scope.Actor, Status: "published", Version: 1, Revision: 2,
+		CreatedAt: now, UpdatedAt: now, PublishedAt: &now, CoverItemIndex: &coverIndex,
+		Items: []ProjectCollectionItem{
+			{ContentID: v1.ID, ContentVersion: v1.Version, RouteKey: publishedReaderRoute, Title: v1.Title, Available: true},
+			{ContentID: v2.ID, ContentVersion: v2.Version, RouteKey: publishedReaderRoute, Title: v2.Title, Available: true},
+		},
+	}
+	if err := s.Store.Transaction(ctx, s.Config.Tenant, func(r Repository) error {
+		if err := r.Put(record("content", v3.ID, v3.Owner, now, v3)); err != nil {
+			return err
+		}
+		for _, version := range []Content{v2, v3} {
+			if err := r.Insert(record("version", contentKey(version.ID, version.Version), version.Owner, now, version)); err != nil {
+				return err
+			}
+		}
+		if err := r.Insert(projectCollectionRecord(projectCollectionKind, legacy, now)); err != nil {
+			return err
+		}
+		oldVersion := PublishedProjectCollection{ID: legacy.ID, Title: legacy.Title, Items: legacy.Items, Status: "published", Version: 1, Revision: legacy.Revision, PublishedAt: now}
+		row := record(projectCollectionVersionKind, projectCollectionVersionKey(legacy.ID, 1), legacy.Owner, now, publishedProjectCollectionStored{PublishedProjectCollection: oldVersion, Owner: legacy.Owner})
+		row.Content = legacy.ID
+		return r.Insert(row)
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	updated := collectionInput(v1.Owner, "", v1, v2)
+	updated.Title, updated.ExpectedRevision, updated.CoverItemIndex = "重命名旧合集", legacy.Revision, &coverIndex
+	saved, err := s.SaveProjectCollection(ctx, scope, legacy.ID, updated)
+	if err != nil || len(saved.Items) != 2 || saved.Items[0].ContentVersion != 1 || saved.Items[1].ContentVersion != 2 {
+		t.Fatalf("saving old versions: %#v err=%v", saved, err)
+	}
+
+	for _, versions := range [][]Content{{v1, v3}, {v3, v1}, {v1, v1}} {
+		bad := collectionInput(v1.Owner, "", versions...)
+		bad.ExpectedRevision = saved.Revision
+		if _, err := s.SaveProjectCollection(ctx, scope, legacy.ID, bad); err == nil || !strings.Contains(err.Error(), "重复") {
+			t.Fatalf("accepted newly introduced or repeated fixed version: %v", err)
+		}
+	}
+
+	organize := ProjectCollectionOrganizeRequest{
+		Items:   []ProjectCollectionItemInput{{ContentID: v1.ID, ContentVersion: 1}},
+		Changes: []ProjectCollectionChange{{CollectionID: legacy.ID, ExpectedRevision: saved.Revision, Operation: "add"}},
+	}
+	alreadyIncluded, err := s.OrganizeProjectCollections(ctx, scope, organize)
+	if err != nil || alreadyIncluded.AffectedCount != 0 || alreadyIncluded.Collections[0].Items[1].ContentVersion != 2 {
+		t.Fatalf("existing member should stay unchanged: %#v err=%v", alreadyIncluded, err)
+	}
+	organize.Items[0].ContentVersion = 3
+	if _, err := s.OrganizeProjectCollections(ctx, scope, organize); err == nil || !strings.Contains(err.Error(), "重复") {
+		t.Fatalf("batch organization introduced another fixed version: %v", err)
+	}
+	organize.Items[0] = ProjectCollectionItemInput{ContentID: other.ID, ContentVersion: other.Version}
+	organized, err := s.OrganizeProjectCollections(ctx, scope, organize)
+	if err != nil || organized.AffectedCount != 1 || organized.Collections[0].CoverItemIndex == nil || *organized.Collections[0].CoverItemIndex != 1 {
+		t.Fatalf("organizing an unrelated note changed the selected cover: %#v err=%v", organized, err)
+	}
+
+	saved = organized.Collections[0]
+	preview, err := s.PreviewProjectCollection(ctx, scope, legacy.ID, saved.Revision)
+	if err != nil || len(preview.Collection.Items) != 3 || preview.Collection.Items[1].ContentVersion != 2 {
+		t.Fatalf("previewing old versions: %#v err=%v", preview, err)
+	}
+	newVersion, err := s.PublishProjectCollection(ctx, scope, legacy.ID, saved.Revision, preview.PreviewToken, "collection-legacy-republish")
+	if err != nil || newVersion.Version != 2 || len(newVersion.Items) != 3 {
+		t.Fatalf("republishing old versions: %#v err=%v", newVersion, err)
+	}
+	for _, version := range []int{1, 2} {
+		for position, want := range []int{1, 2} {
+			item, err := s.OpenPublishedProjectCollectionItem(ctx, legacy.ID, version, position)
+			if err != nil || item["route_key"] != publishedReaderRoute || !strings.Contains(item["path"], fmt.Sprintf("content_id=%s&content_version=%d", v1.ID, want)) {
+				t.Fatalf("collection version %d position %d: %#v err=%v", version, position, item, err)
+			}
+		}
+	}
+}
+
+func TestProjectCollectionRetryUsesLegacyRootCreationFingerprint(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	note := publishNativeReferenceContent(t, s, scope, "案例", "collection-old-idempotency-source")
+	in := collectionInput(note.Owner, "collection-old-idempotency-key", note)
+	coverIndex := 0
+	in.CoverItemIndex = &coverIndex
+	now := s.Now().UTC()
+	legacy := ProjectCollection{ID: "legacy-idempotent-collection", Title: in.Title, Owner: in.Owner, CreatorActor: scope.Actor, Status: "draft", Revision: 1, CreatedAt: now, UpdatedAt: now}
+	// Match the JSON field order and content of the deployed pre-hierarchy request.
+	legacyJSON := fmt.Sprintf(`{"title":%q,"description":%q,"owner_id":%q,"items":[{"content_id":%q,"content_version":%d}],"cover_item_index":0}`, in.Title, in.Description, in.Owner, note.ID, note.Version)
+	requestID := hash(fmt.Sprintf("project-collection:create:%d:%s", scope.Actor, in.IdempotencyKey))
+	if err := s.Store.Transaction(ctx, s.Config.Tenant, func(r Repository) error {
+		if err := r.Insert(projectCollectionRecord(projectCollectionKind, legacy, now)); err != nil {
+			return err
+		}
+		return r.Insert(record("project_collection_create", requestID, in.Owner, now, projectCollectionCreateRequest{CollectionID: legacy.ID, Fingerprint: hash(legacyJSON)}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, parent := range []*string{nil, collectionParent(" ")} {
+		in.ParentID = parent
+		out, err := s.SaveProjectCollection(ctx, scope, "", in)
+		if err != nil || out.ID != legacy.ID || out.Revision != 1 {
+			t.Fatalf("old root create did not replay: %#v err=%v", out, err)
+		}
+	}
+}
+
+func TestProjectCollectionIdempotencyIncludesNormalizedParent(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	root, err := s.SaveProjectCollection(ctx, scope, "", collectionInput(scope.Owners[0], "collection-parent-fingerprint-root"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := collectionInput(scope.Owners[0], "collection-parent-fingerprint-child")
+	created, err := s.SaveProjectCollection(ctx, scope, "", in)
+	if err != nil || created.ParentID != "" {
+		t.Fatalf("created=%#v err=%v", created, err)
+	}
+	in.ParentID = collectionParent("  " + root.ID + "  ")
+	if _, err = s.SaveProjectCollection(ctx, scope, "", in); err == nil || !strings.Contains(err.Error(), "幂等") {
+		t.Fatalf("same idempotency key with a different parent was accepted: %v", err)
+	}
+}
+
+func TestProjectCollectionsPagesLargeCollectionPayloadsWithoutActorWideScan(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	created := s.Now().UTC().Add(-time.Hour)
+	items := make([]ProjectCollectionItem, MaxProjectCollectionItems)
+	for index := range items {
+		items[index] = ProjectCollectionItem{ContentID: fmt.Sprintf("large-list-item-%04d", index), ContentVersion: 1, Title: strings.Repeat("x", 2048), Available: true}
+	}
+	if err := s.Store.Transaction(ctx, s.Config.Tenant, func(r Repository) error {
+		for index := 0; index < 40; index++ {
+			collection := ProjectCollection{
+				ID: fmt.Sprintf("large-list-collection-%03d", index), Title: "大合集", Owner: scope.Owners[0], Items: items,
+				Status: "draft", Revision: 1, CreatorActor: scope.Actor, CreatedAt: created.Add(time.Duration(index) * time.Second), UpdatedAt: created.Add(time.Duration(index) * time.Second),
+			}
+			if err := r.Insert(projectCollectionRecord(projectCollectionKind, collection, collection.CreatedAt)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.ProjectCollections(ctx, scope, "", 20)
+	if err != nil || len(page.Items) != 20 || page.NextCursor == "" {
+		t.Fatalf("large collection page count=%d cursor=%q err=%v", len(page.Items), page.NextCursor, err)
+	}
+}
+
+func TestProjectCollectionHierarchyQueryProjectsOnlyIndexedCountFields(t *testing.T) {
+	query, _ := buildScopedQuery("tenant", projectCollectionKind, RecordQuery{
+		Owners: []string{"owner-a"}, Sessions: []string{"root-collection"},
+		VisitorKeys: []string{projectCollectionActorKey(7)}, ExactVisitors: true,
+		CollectionSourceMetadata: true,
+	}, 20)
+	for _, fragment := range []string{"'__collection_index',1", "'$.parent_id'", "'$.items[*].content_id'", "r.session_id IN (?)", "LIMIT ?"} {
+		if !strings.Contains(query, fragment) {
+			t.Fatalf("hierarchy query lost bounded projection %q: %s", fragment, query)
+		}
+	}
+	if strings.Contains(query, "THEN r.payload") {
+		t.Fatalf("hierarchy query can transfer full collection payloads: %s", query)
+	}
+}

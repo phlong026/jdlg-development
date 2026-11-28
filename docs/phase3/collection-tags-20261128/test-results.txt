@@ -1,0 +1,51 @@
+1..2670
+# tests 2670
+# suites 0
+# pass 2670
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 8868.410375
+
+TypeScript: 0 errors
+
+ok  	service/tracking	14.747s
+ok  	service/route	4.369s
+
+完整service测试：
+ok  	service	0.738s
+ok  	service/agent	1.993s
+ok  	service/aivideostudio	0.364s
+ok  	service/cmd/agent_reconcile	0.316s
+?   	service/cmd/backfill_ai_task_thumbnails	[no test files]
+?   	service/cmd/backfill_image_metadata	[no test files]
+?   	service/cmd/backfill_image_variants	[no test files]
+ok  	service/cmd/content-capture-worker	0.328s
+?   	service/cmd/crm-integration-demo	[no test files]
+ok  	service/cmd/localseed	0.412s
+?   	service/cmd/merge_duplicate_users	[no test files]
+ok  	service/cmd/reconcile_tracking_summaries	0.421s
+?   	service/cmd/render_report	[no test files]
+?   	service/cmd/split_applog	[no test files]
+?   	service/cmd/upload_miniprogram_assets	[no test files]
+ok  	service/component	1.420s
+ok  	service/component/virtualpay	0.363s
+?   	service/component/wechatpay	[no test files]
+ok  	service/config	0.329s
+ok  	service/contentcapture	0.863s
+ok  	service/contentimport	0.926s
+ok  	service/contentstorage	0.483s
+ok  	service/documentpreview	0.335s
+ok  	service/function	1.127s
+ok  	service/model	0.555s
+ok  	service/notedocx	1.516s
+ok  	service/notification	0.340s
+ok  	service/officialaccount	0.477s
+?   	service/processor	[no test files]
+ok  	service/report	1.175s
+ok  	service/reportwecom	0.355s
+ok  	service/route	4.443s
+?   	service/safeerror	[no test files]
+ok  	service/shareweb	0.396s
+ok  	service/tracking	13.237s

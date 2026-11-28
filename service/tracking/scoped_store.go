@@ -234,6 +234,20 @@ func scopedRecords(r Repository, kind string, q RecordQuery) ([]Record, error) {
 	if err != nil {
 		return nil, err
 	}
+	if q.Limit > 0 {
+		sort.Slice(rows, func(i, j int) bool {
+			if rows[i].At.Equal(rows[j].At) {
+				if q.Descending {
+					return rows[i].ID > rows[j].ID
+				}
+				return rows[i].ID < rows[j].ID
+			}
+			if q.Descending {
+				return rows[i].At.After(rows[j].At)
+			}
+			return rows[i].At.Before(rows[j].At)
+		})
+	}
 	out := []Record{}
 	budget := readBudget{}
 	for _, row := range rows {
@@ -254,21 +268,9 @@ func scopedRecords(r Repository, kind string, q RecordQuery) ([]Record, error) {
 			return nil, err
 		}
 		out = append(out, row)
-	}
-	if q.Limit > 0 && len(out) > q.Limit {
-		sort.Slice(out, func(i, j int) bool {
-			if out[i].At.Equal(out[j].At) {
-				if q.Descending {
-					return out[i].ID > out[j].ID
-				}
-				return out[i].ID < out[j].ID
-			}
-			if q.Descending {
-				return out[i].At.After(out[j].At)
-			}
-			return out[i].At.Before(out[j].At)
-		})
-		out = out[:q.Limit]
+		if q.Limit > 0 && len(out) == q.Limit {
+			break
+		}
 	}
 	return out, nil
 }

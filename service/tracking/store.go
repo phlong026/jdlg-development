@@ -408,9 +408,13 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 		order = " ORDER BY r.occurred_at DESC,BINARY r.record_id DESC LIMIT ?"
 	}
 	columns := recordColumns
-	if q.CollectionSourceMetadata && (kind == "content" || kind == "version") {
+	if q.CollectionSourceMetadata && (kind == "content" || kind == "version" || kind == projectCollectionKind) {
 		// Keep the usual per-record guard, but measure the metadata actually read.
-		columns = strings.ReplaceAll(columns, "r.payload", projectCollectionMetadataSQL())
+		projection := projectCollectionMetadataSQL()
+		if kind == projectCollectionKind {
+			projection = projectCollectionIndexSQL()
+		}
+		columns = strings.ReplaceAll(columns, "r.payload", projection)
 	}
 	return "SELECT " + columns + " FROM tracking_records r WHERE " + strings.Join(where, " AND ") + order, args
 }
