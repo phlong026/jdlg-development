@@ -46,6 +46,26 @@ func TestRenovationDynamicJavaScriptSnapshots(t *testing.T) {
 			if !ok {
 				t.Fatalf("valid dynamic snapshot body rejected: %s", recorder.Body.String())
 			}
+
+			var finalAmount float64
+			var finalTotal, finalUnit string
+			switch fixture.Name {
+			case "实测12㎡":
+				finalAmount, finalTotal, finalUnit = 10872.75, "1.09万元", "906.06元/㎡"
+			case "估算200㎡双层":
+				finalAmount, finalTotal, finalUnit = 202528.60, "20.25万元", "1012.64元/㎡"
+			default:
+				t.Fatalf("unrecognized fixture %q", fixture.Name)
+			}
+			net := fixture.Report
+			pricing := *net.Renovation
+			pricing.PricingVersion = "renovation-final-v3"
+			pricing.TotalAmount = renovationFloat(finalAmount)
+			net.Renovation = &pricing
+			net.EstimatedTotalCost, net.EstimatedUnitCost = finalTotal, finalUnit
+			if !validStoredCostEstimateShare(net) {
+				t.Fatalf("v3 net price rejected for the dynamic geometry fixture: %v", finalAmount)
+			}
 		})
 	}
 }

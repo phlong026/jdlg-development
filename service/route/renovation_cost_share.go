@@ -21,6 +21,8 @@ const renovationCostShareMaxBodySize = 64 << 10
 const renovationCostShareMaxItems = 128
 const renovationAuxiliaryReference = 12058
 const renovationLaborReference = 28952
+const renovationFinalPricingVersion = "renovation-final-v3"
+const renovationFinalCentsPerYuan = 95
 
 var renovationCostBasicInfoLabels = []string{
 	"所在地区", "装修面积", "房屋状态", "楼层数", "层高", "面宽", "进深", "户型", "室内风格", "装修标准",
@@ -86,6 +88,15 @@ func renovationDisplayAmount(text, suffix string, allowZero bool) (float64, bool
 	return value, true
 }
 
+// The client uses JavaScript toFixed(2), which rounds exact half-cent ties up.
+// The only binary-exact ties at this precision end in .125, .375, .625 or .875.
+func renovationFinalDisplayAmount(value float64, suffix string) string {
+	if math.Mod(value, 0.25) == 0.125 {
+		value = math.Nextafter(value, math.Inf(1))
+	}
+	return strconv.FormatFloat(value, 'f', 2, 64) + suffix
+}
+
 func validRenovationCostEstimateShare(result model.CostEstimateShareResult) bool {
 	if result.Version != 5 || result.QuoteType != "renovation" || result.TotalLabel != "装修参考总价" || result.UnitLabel != "参考单价" || result.Renovation == nil {
 		return false
@@ -114,15 +125,27 @@ func validRenovationCostEstimateShare(result model.CostEstimateShareResult) bool
 
 	renovation := result.Renovation
 	totalAmount, ok := renovationAmount(renovation.TotalAmount, 1e12)
-	if !ok || (renovation.PricingVersion != "renovation-reference-v1" && renovation.PricingVersion != "renovation-dynamic-v2") || len(renovation.Spaces) != len(renovationCostSpaces) {
+	if !ok || len(renovation.Spaces) != len(renovationCostSpaces) {
 		return false
 	}
-	if renovation.PricingVersion == "renovation-dynamic-v2" {
+	switch renovation.PricingVersion {
+	case "renovation-reference-v1":
+		if renovation.QuantityBasis != "" {
+			return false
+		}
+	case "renovation-dynamic-v2", renovationFinalPricingVersion:
 		if renovation.QuantityBasis != "estimated" && renovation.QuantityBasis != "measured" && renovation.QuantityBasis != "mixed" {
 			return false
 		}
-	} else if renovation.QuantityBasis != "" {
+	default:
 		return false
+	}
+	finalPricing := renovation.PricingVersion == renovationFinalPricingVersion
+	amountsEqual := renovationAmountsEqual
+	if finalPricing {
+		// Every source amount is calculated in whole yuan. Exact validation
+		// keeps fractions in submitted subtotals from changing the final cents.
+		amountsEqual = func(left, right float64) bool { return left == right }
 	}
 	engineeringAmount := 0.0
 	materialAmount := 0.0
@@ -159,19 +182,19 @@ func validRenovationCostEstimateShare(result model.CostEstimateShareResult) bool
 					expectedAmount = math.Round(quantity * (materialPrice + laborPrice))
 					expectedMaterialAmount = math.Round(quantity * materialPrice)
 				}
-				if !renovationAmountsEqual(itemAmount, expectedAmount) {
+				if !amountsEqual(itemAmount, expectedAmount) {
 					return false
 				}
 				itemIDs[item.ID] = true
 				itemTotal += itemAmount
 				materialAmount += expectedMaterialAmount
 			}
-			if !renovationAmountsEqual(itemTotal, groupAmount) {
+			if !amountsEqual(itemTotal, groupAmount) {
 				return false
 			}
 			groupTotal += groupAmount
 		}
-		if !renovationAmountsEqual(groupTotal, spaceAmount) {
+		if !amountsEqual(groupTotal, spaceAmount) {
 			return false
 		}
 		engineeringAmount += spaceAmount
@@ -179,25 +202,34 @@ func validRenovationCostEstimateShare(result model.CostEstimateShareResult) bool
 	nonMaterialAmount := engineeringAmount - materialAmount
 	auxiliaryAmount := math.Round(nonMaterialAmount * renovationAuxiliaryReference / (renovationAuxiliaryReference + renovationLaborReference))
 	laborAmount := nonMaterialAmount - auxiliaryAmount
-	if !renovationAmountsEqual(result.CostBreakdown[0].Amount, materialAmount) || !renovationAmountsEqual(result.CostBreakdown[1].Amount, auxiliaryAmount) || !renovationAmountsEqual(result.CostBreakdown[2].Amount, laborAmount) {
+	if !amountsEqual(result.CostBreakdown[0].Amount, materialAmount) || !amountsEqual(result.CostBreakdown[1].Amount, auxiliaryAmount) || !amountsEqual(result.CostBreakdown[2].Amount, laborAmount) {
 		return false
 	}
 	for index, rate := range []float64{0.10, 0.04, 0.034} {
 		amount := result.CostBreakdown[index+3].Amount
 		expected := math.Round(engineeringAmount * rate)
-		if amount != 0 && !renovationAmountsEqual(amount, expected) {
+		if amount != 0 && !amountsEqual(amount, expected) {
 			return false
 		}
 	}
-	if !renovationAmountsEqual(breakdownTotal, totalAmount) {
+	expectedTotal := breakdownTotal
+	if finalPricing {
+		netCents := int64(breakdownTotal) * renovationFinalCentsPerYuan
+		expectedTotal = float64(netCents) / 100
+	}
+	if !amountsEqual(expectedTotal, totalAmount) {
 		return false
 	}
 	displayTotal, totalDisplayOK := renovationDisplayAmount(result.EstimatedTotalCost, "万元", true)
 	displayUnit, unitDisplayOK := renovationDisplayAmount(result.EstimatedUnitCost, "元/㎡", true)
-	if !totalDisplayOK || !unitDisplayOK || math.Abs(displayTotal*10000-totalAmount) > 50.011 || math.Abs(displayUnit-totalAmount/area) > 0.011 {
+	if !totalDisplayOK || !unitDisplayOK {
 		return false
 	}
-	return true
+	if finalPricing {
+		return result.EstimatedTotalCost == renovationFinalDisplayAmount(expectedTotal/10000, "万元") &&
+			result.EstimatedUnitCost == renovationFinalDisplayAmount(expectedTotal/area, "元/㎡")
+	}
+	return math.Abs(displayTotal*10000-totalAmount) <= 50.011 && math.Abs(displayUnit-totalAmount/area) <= 0.011
 }
 
 func bindRenovationCostEstimateShare(c *gin.Context) (model.CostEstimateShareResult, bool) {

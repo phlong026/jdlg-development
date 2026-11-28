@@ -227,3 +227,126 @@ func TestRenovationCostShareBoundsBeforeAuthenticationAndRejectsUnknownFields(t 
 		}
 	}
 }
+
+func finalRenovationShareResult() model.CostEstimateShareResult {
+	result := validRenovationShareResult()
+	result.Renovation.PricingVersion = "renovation-final-v3"
+	result.Renovation.QuantityBasis = "mixed"
+	result.Renovation.TotalAmount = renovationFloat(2230.60)
+	result.EstimatedTotalCost = "0.22万元"
+	result.EstimatedUnitCost = "22.31元/㎡"
+	return result
+}
+
+func TestRenovationFinalPricingValidatesTrustedGrossAndOneNetAdjustment(t *testing.T) {
+	for _, basis := range []string{"estimated", "measured", "mixed"} {
+		result := finalRenovationShareResult()
+		result.Renovation.QuantityBasis = basis
+		if !validRenovationCostEstimateShare(result) || !validStoredCostEstimateShare(result) {
+			t.Fatalf("v3 with valid %q basis was rejected", basis)
+		}
+	}
+	for name, mutate := range map[string]func(*model.CostEstimateShareResult){
+		"whole gross": func(r *model.CostEstimateShareResult) {
+			r.Renovation.TotalAmount = renovationFloat(2348)
+			r.EstimatedTotalCost, r.EstimatedUnitCost = "0.23万元", "23.48元/㎡"
+		},
+		"net taken twice": func(r *model.CostEstimateShareResult) {
+			r.Renovation.TotalAmount = renovationFloat(2119.07)
+			r.EstimatedTotalCost, r.EstimatedUnitCost = "0.21万元", "21.19元/㎡"
+		},
+		"one cent off": func(r *model.CostEstimateShareResult) { r.Renovation.TotalAmount = renovationFloat(2230.61) },
+		"fractional cent": func(r *model.CostEstimateShareResult) {
+			r.Renovation.TotalAmount = renovationFloat(2230.601)
+		},
+		"gross header":               func(r *model.CostEstimateShareResult) { r.EstimatedTotalCost = "0.23万元" },
+		"gross unit":                 func(r *model.CostEstimateShareResult) { r.EstimatedUnitCost = "23.48元/㎡" },
+		"unit rounded the wrong way": func(r *model.CostEstimateShareResult) { r.EstimatedUnitCost = "22.30元/㎡" },
+		"missing quantity basis":     func(r *model.CostEstimateShareResult) { r.Renovation.QuantityBasis = "" },
+		"untrusted extra cent in gross": func(r *model.CostEstimateShareResult) {
+			r.CostBreakdown[3].Amount += 0.01
+		},
+		"balanced forged work line": func(r *model.CostEstimateShareResult) {
+			space := &r.Renovation.Spaces[0]
+			group := &space.Groups[0]
+			group.Items[0].Amount = renovationFloat(2000.01)
+			group.Amount = renovationFloat(2000.01)
+			space.Amount = renovationFloat(2000.01)
+			r.CostBreakdown[2].Amount += 0.01
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := finalRenovationShareResult()
+			mutate(&result)
+			if validRenovationCostEstimateShare(result) || validStoredCostEstimateShare(result) {
+				t.Fatal("invalid v3 share or stored snapshot accepted")
+			}
+		})
+	}
+	for _, version := range []string{"renovation-reference-v1", "renovation-dynamic-v2"} {
+		net := finalRenovationShareResult()
+		net.Renovation.PricingVersion = version
+		if version == "renovation-reference-v1" {
+			net.Renovation.QuantityBasis = ""
+		}
+		if validRenovationCostEstimateShare(net) {
+			t.Fatalf("legacy version %q accepted the new net-price rule", version)
+		}
+	}
+}
+
+func TestRenovationFinalPricingShareCanBeCreatedAndReadWithoutExtraFields(t *testing.T) {
+	router, _ := newCostEstimateShareRouter(t)
+	body, err := json.Marshal(finalRenovationShareResult())
+	if err != nil {
+		t.Fatal(err)
+	}
+	withExtraField := strings.Replace(string(body), `"totalAmount":2230.6`, `"totalAmount":2230.6,"rate":0.95`, 1)
+	if withExtraField == string(body) {
+		t.Fatal("fixture must add an unknown renovation field")
+	}
+	if rejected := renovationShareRequest(router, withExtraField, "42"); rejected.Code != http.StatusBadRequest {
+		t.Fatalf("unexpected create status %d: %s", rejected.Code, rejected.Body)
+	}
+	created := renovationShareRequest(router, string(body), "42")
+	if created.Code != http.StatusOK {
+		t.Fatalf("create status %d: %s", created.Code, created.Body)
+	}
+	var response struct {
+		Data struct {
+			ReportID string `json:"report_id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &response); err != nil || response.Data.ReportID == "" {
+		t.Fatal("missing identity", err)
+	}
+	read := costShareRequest(router, http.MethodGet, "/"+response.Data.ReportID, "", "")
+	if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), `"pricingVersion":"renovation-final-v3"`) ||
+		!strings.Contains(read.Body.String(), `"totalAmount":2230.6`) || strings.Contains(read.Body.String(), `"rate"`) {
+		t.Fatalf("wrong v3 public share %d: %s", read.Code, read.Body)
+	}
+}
+
+func TestRenovationFinalPricingUnitDisplayMatchesClientHalfCent(t *testing.T) {
+	result := finalRenovationShareResult()
+	result.BasicInfo[1].Value = "7.6㎡"
+	result.Renovation.TotalAmount = renovationFloat(0.95)
+	result.EstimatedTotalCost = "0.00万元"
+	result.EstimatedUnitCost = "0.13元/㎡"
+	space := &result.Renovation.Spaces[0]
+	group := &space.Groups[0]
+	item := &group.Items[0]
+	space.Amount, group.Amount, item.Amount = renovationFloat(1), renovationFloat(1), renovationFloat(1)
+	item.MaterialUnitPrice, item.LaborAuxUnitPrice = renovationFloat(1), renovationFloat(0)
+	for i := range result.CostBreakdown {
+		result.CostBreakdown[i].Amount = 0
+	}
+	result.CostBreakdown[0].Amount = 1
+	if !validRenovationCostEstimateShare(result) {
+		t.Fatal("the exact half-cent display must match the client's round-up")
+	}
+	result.EstimatedUnitCost = "0.12元/㎡"
+	if validRenovationCostEstimateShare(result) {
+		t.Fatal("rounding the same half cent down must not be accepted")
+	}
+}
