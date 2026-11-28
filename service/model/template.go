@@ -501,6 +501,10 @@ func (m *TemplateModel) ListPublishedByCreatorUserID(creatorUserID int64, catego
 }
 
 func (m *TemplateModel) CountPublishedByCreatorUserID(creatorUserID int64, category string) (int64, error) {
+	return m.CountPublishedByCreatorUserIDContext(context.Background(), creatorUserID, category)
+}
+
+func (m *TemplateModel) CountPublishedByCreatorUserIDContext(ctx context.Context, creatorUserID int64, category string) (int64, error) {
 	query := "SELECT COUNT(*) FROM templates WHERE creator_user_id = ? AND status = 'published'"
 	args := []interface{}{creatorUserID}
 	if category != "" {
@@ -508,7 +512,7 @@ func (m *TemplateModel) CountPublishedByCreatorUserID(creatorUserID int64, categ
 		args = append(args, category)
 	}
 	var count int64
-	err := m.DB.QueryRow(query, args...).Scan(&count)
+	err := m.DB.QueryRowContext(ctx, query, args...).Scan(&count)
 	return count, err
 }
 

@@ -27,6 +27,10 @@
 
 `GET /api/v1/miniprogram/profile`、`GET /api/v1/miniprogram/profile/designer`、`GET /api/v1/miniprogram/designers/:id/homepage` 的 profile 中提供所在地。
 
+`GET /api/v1/miniprogram/designers/:id/homepage?review_offset=0` 和 `GET /api/v1/miniprogram/user/designer-center?review_offset=0` 只读取设计师评价。非负整数 `review_offset` 从 0 开始，每次最多返回 20 条，按评价时间和评价 ID 倒序。成功响应的 `data` 包含 `reviews` 和布尔值 `has_more`。继续读取时，偏移量增加本页返回条数。到达最后一页后 `has_more` 为 `false`。省略参数会保持原有主页结构、评价总数和最近 3 条评价。
+
+公开请求沿用设计师主页的公开条件。评价显示为匿名，只包含评价 ID、评分、正文、态度和时间等原有公开字段。私有请求需要登录，仅返回当前登录设计师的评价。
+
 `PUT /api/v1/miniprogram/profile/designer` 增加可选 `designer_region`：最多128个Unicode字符，空白规范为空格；省略/null保留原值，显式空串清空。旧客户端、后台和服务设置的更新不会擦除所在地。
 
 ## 数据库与发布顺序

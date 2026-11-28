@@ -1,14 +1,16 @@
 package model
 
 import (
+	"context"
 	"database/sql"
+	"strings"
 	"time"
 )
 
 type DesignerReview struct {
 	ID             int64     `json:"id" db:"id"`
-	OrderID         int64     `json:"order_id" db:"order_id"`
-	OrderNo         string    `json:"order_no" db:"order_no"`
+	OrderID        int64     `json:"order_id" db:"order_id"`
+	OrderNo        string    `json:"order_no" db:"order_no"`
 	DesignerUserID int64     `json:"designer_user_id" db:"designer_user_id"`
 	ReviewerUserID int64     `json:"reviewer_user_id" db:"reviewer_user_id"`
 	ReviewerName   string    `json:"reviewer_name" db:"reviewer_name"`
@@ -57,16 +59,23 @@ CREATE TABLE IF NOT EXISTS designer_reviews (
 }
 
 func (m *DesignerReviewModel) ListByDesignerUserID(designerUserID int64, limit, offset int) ([]*DesignerReview, int64, error) {
+	return m.ListByDesignerUserIDContext(context.Background(), designerUserID, limit, offset)
+}
+
+func (m *DesignerReviewModel) ListByDesignerUserIDContext(ctx context.Context, designerUserID int64, limit, offset int) ([]*DesignerReview, int64, error) {
 	var total int64
-	if err := m.DB.QueryRow(`SELECT COUNT(*) FROM designer_reviews WHERE designer_user_id = ?`, designerUserID).Scan(&total); err != nil {
+	if err := m.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM designer_reviews WHERE designer_user_id = ?`, designerUserID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
+	if int64(offset) >= total {
+		return []*DesignerReview{}, total, nil
+	}
 
-	rows, err := m.DB.Query(`
+	rows, err := m.DB.QueryContext(ctx, `
 		SELECT id, order_id, order_no, designer_user_id, reviewer_user_id, reviewer_name, reviewer_avatar, rating, content, sentiment, created_at
 		FROM designer_reviews
 		WHERE designer_user_id = ?
-		ORDER BY created_at DESC
+		ORDER BY created_at DESC, id DESC
 		LIMIT ? OFFSET ?
 	`, designerUserID, limit, offset)
 	if err != nil {
@@ -98,6 +107,42 @@ func (m *DesignerReviewModel) ListByDesignerUserID(designerUserID int64, limit, 
 		return nil, 0, err
 	}
 	return list, total, nil
+}
+
+// GetDesignerReviewOrders reads only the order fields used by the owner's review cards.
+func (m *UserOrderModel) GetDesignerReviewOrders(ctx context.Context, designerUserID int64, reviews []*DesignerReview) (map[int64]*UserOrder, error) {
+	orders := make(map[int64]*UserOrder)
+	args := []any{designerUserID}
+	for _, review := range reviews {
+		if review.OrderID > 0 {
+			args = append(args, review.OrderID)
+		}
+	}
+	if len(args) == 1 {
+		return orders, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(args)-1), ",")
+	rows, err := m.DB.QueryContext(ctx, `
+		SELECT orders.id, orders.template_id, orders.order_category, COALESCE(orders.title, ''), COALESCE(orders.description, '')
+		FROM user_orders orders JOIN designer_reviews reviews ON reviews.order_id = orders.id
+		WHERE reviews.designer_user_id = ? AND orders.id IN (`+placeholders+`)
+	`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		order := &UserOrder{}
+		var templateID sql.NullInt64
+		if err := rows.Scan(&order.ID, &templateID, &order.OrderCategory, &order.Title, &order.Description); err != nil {
+			return nil, err
+		}
+		if templateID.Valid {
+			order.TemplateID = &templateID.Int64
+		}
+		orders[order.ID] = order
+	}
+	return orders, rows.Err()
 }
 
 func (m *DesignerReviewModel) SummaryByDesignerUserID(designerUserID int64) (int64, int64, error) {

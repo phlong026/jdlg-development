@@ -1172,31 +1172,13 @@ func buildDesignerCenterPayload(targetUserID int64, userDBModel *model.UserModel
 		})
 	}
 
-	reviewsOut := make([]gin.H, 0, len(reviewList))
-	for _, item := range reviewList {
-		if item == nil {
-			continue
+	reviewsOut := designerReviews(reviewList, func(orderID int64) *model.UserOrder {
+		if userOrderModel == nil || orderID <= 0 {
+			return nil
 		}
-		relatedLabel, relatedTitle := "", ""
-		relatedTemplateID := int64(0)
-		if userOrderModel != nil && item.OrderID > 0 {
-			if order, orderErr := userOrderModel.GetByID(item.OrderID); orderErr == nil {
-				relatedLabel, relatedTitle, relatedTemplateID = buildDesignerReviewRelatedInfo(order)
-			}
-		}
-		reviewsOut = append(reviewsOut, gin.H{
-			"id":                  item.ID,
-			"name":                item.ReviewerName,
-			"avatar":              sanitizePublicImageURL(item.ReviewerAvatar),
-			"score":               item.Rating,
-			"content":             item.Content,
-			"sentiment":           item.Sentiment,
-			"created_at":          item.CreatedAt,
-			"related_label":       relatedLabel,
-			"related_title":       relatedTitle,
-			"related_template_id": relatedTemplateID,
-		})
-	}
+		order, _ := userOrderModel.GetByID(orderID)
+		return order
+	})
 
 	publicVisible := isDesignerPublicVisible(user, profileData, totalWorks)
 	designerVisible := true
@@ -1259,18 +1241,7 @@ func publicDesignerHomepagePayload(payload gin.H) gin.H {
 	stats, _ := payload["stats"].(gin.H)
 	serviceConfig, _ := payload["public_service_config"].(gin.H)
 	reviews, _ := payload["reviews"].([]gin.H)
-	publicReviews := make([]gin.H, 0, len(reviews))
-	for _, review := range reviews {
-		publicReviews = append(publicReviews, gin.H{
-			"id":         review["id"],
-			"name":       "匿名用户",
-			"avatar":     "",
-			"score":      review["score"],
-			"content":    review["content"],
-			"sentiment":  review["sentiment"],
-			"created_at": review["created_at"],
-		})
-	}
+
 	return gin.H{
 		"public_visible": payload["public_visible"],
 		"profile":        payload["public_profile"],
@@ -1285,7 +1256,7 @@ func publicDesignerHomepagePayload(payload gin.H) gin.H {
 		},
 		"review_summary": payload["review_summary"],
 		"works":          payload["works"],
-		"reviews":        publicReviews,
+		"reviews":        publicDesignerReviews(reviews),
 	}
 }
 
@@ -1721,6 +1692,12 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 	})
 
 	r.GET("/designers/:id/homepage", func(c *gin.Context) {
+		if _, requested := c.GetQueryArray("review_offset"); requested {
+			servePublicDesignerReviewPage(c, func(ctx context.Context, userID int64) (bool, error) {
+				return designerHomepageVisibleForReviews(ctx, userID, userDBModel, userProfileModel, templateModel)
+			}, loadDesignerReviewPage(designerReviewModel, nil))
+			return
+		}
 		servePublicDesignerHomepage(c, func(userID int64) (gin.H, error) {
 			return buildDesignerCenterPayload(userID, userDBModel, templateModel, userProfileModel, certificationModel, stoneRecordModel, userOrderModel, designerReviewModel)
 		})
@@ -2258,6 +2235,16 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 	})
 
 	r.GET("/user/designer-center", simpleTokenAuth, func(c *gin.Context) {
+		if _, requested := c.GetQueryArray("review_offset"); requested {
+			serveOwnDesignerReviewPage(c, func(ctx context.Context, userID int64) error {
+				if userDBModel == nil {
+					return errors.New("user model unavailable")
+				}
+				_, err := model.GetUserByID(ctx, userDBModel.DB, userID)
+				return err
+			}, loadDesignerReviewPage(designerReviewModel, userOrderModel))
+			return
+		}
 		codeSession := GetTokenCodeSession(c)
 		if codeSession == nil {
 			c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未通过token验证"})
