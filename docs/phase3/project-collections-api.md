@@ -58,6 +58,8 @@
 
 管理路由实现在 `service/route/project_collections.go`，必须挂到现有已签名的 workbench group，由服务端登录上下文构造 `Scope`，不得接受客户端传入 `actor`、`owner_id` 列表或 `Manage`。公开读取与既有 contentreader 一致：发布内容 GET 不要求管理权，小程序仍复用原登录／昵称门禁。公开路由只接受合集 ID、版本和目录位置，不直接读取版本记录中的原标题来绕过当前来源检查。
 
+打开单个作品的 GET 在合集及发布版本仍可访问、指定位置无可打开作品时，返回 HTTP 404、`code: 404`、`msg: "合集作品不可访问"` 及 `data.reason: "project_collection_item_unavailable"`。错误只标识请求位置不可用，客户端可保留目录并继续浏览其他作品。目录本身不可访问、路径参数格式无效以及正文或媒体请求失败时，沿用各自已有的错误响应。
+
 ## 5. C07 分享归因与统计
 
 - 合集分享沿用现有分享接口：`route_key=pages/collectionreader/collectionreader`，`content_id` 和 `content_version` 分别放合集 ID 与版本。

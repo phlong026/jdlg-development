@@ -957,6 +957,10 @@ func (s *Service) ReadPublishedProjectCollection(ctx context.Context, id string,
 	return out, err
 }
 
+// ErrProjectCollectionItemUnavailable means the published collection was
+// readable, but the requested position cannot be opened.
+var ErrProjectCollectionItemUnavailable = fail(404, "合集作品不可访问")
+
 // OpenPublishedProjectCollectionItem resolves one directory position only
 // after the collection and that fixed source version pass their current checks.
 // It deliberately returns no share token: directory navigation preserves the
@@ -967,11 +971,11 @@ func (s *Service) OpenPublishedProjectCollectionItem(ctx context.Context, id str
 		return nil, err
 	}
 	if position < 0 || position >= len(collection.Items) {
-		return nil, fail(404, "合集作品不可访问")
+		return nil, ErrProjectCollectionItemUnavailable
 	}
 	item := collection.Items[position]
 	if !item.Available || item.RouteKey != publishedReaderRoute || !validID(item.ContentID) || item.ContentVersion < 1 {
-		return nil, fail(404, "合集作品不可访问")
+		return nil, ErrProjectCollectionItemUnavailable
 	}
 	query := url.Values{
 		"content_id": {item.ContentID}, "content_version": {strconv.Itoa(item.ContentVersion)},

@@ -2,6 +2,7 @@ package route
 
 import (
 	"errors"
+	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -160,6 +161,14 @@ func registerPublicProjectCollectionHandlers(group *gin.RouterGroup, svc *tracki
 			return
 		}
 		out, err := svc.OpenPublishedProjectCollectionItem(c.Request.Context(), c.Param("id"), version, position)
+		if errors.Is(err, tracking.ErrProjectCollectionItemUnavailable) {
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
+				"code": http.StatusNotFound,
+				"msg":  tracking.ErrProjectCollectionItemUnavailable.Error(),
+				"data": gin.H{"reason": "project_collection_item_unavailable"},
+			})
+			return
+		}
 		trackingResponse(c, out, err)
 	})
 	collections.GET("/:id/versions/:version/items/:position/content", func(c *gin.Context) {
