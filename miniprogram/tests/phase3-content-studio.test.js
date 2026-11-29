@@ -507,7 +507,7 @@ test('document rows open the private inline preview and label the action truthfu
   assert.match(template, /data-kind="\{\{item\.kind\}\}"/);
 });
 
-test('published content keeps editing in its more menu while the row remains the share entry', () => {
+test('published content keeps its more-menu edit action and scopes the direct action to video', () => {
   const harness = runtime();
   harness.page._visible = true; harness.page._token = 'account-a'; harness.page._epoch = 1;
   harness.page.setData({ items: [{ content_id: 'published-a', status: 'published', revision: 4 }] });
@@ -517,7 +517,7 @@ test('published content keeps editing in its more menu while the row remains the
   assert.deepEqual(harness.navigations, ['/pages/contentedit/contentedit?id=published-a']);
   const template = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/contentworkbench/content-card.wxml'), 'utf8');
   assert.match(template, /catchtap="openContentMore"/);
-  assert.doesNotMatch(template, />编辑<\/button>/);
+  assert.match(template, /wx:if="\{\{item\.can_edit_published_video\}\}"[^>]*catchtap="editPublishedVideo"[^>]*>编辑<\/button>/);
 });
 
 test('legacy snapshots open the allowed source page and never send snapshot IDs into the editor', async () => {

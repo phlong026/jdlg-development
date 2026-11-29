@@ -81,10 +81,14 @@
      <block wx:if="{{presentation === 'video'}}">
       <text wx:if="{{fieldErrors.owner_id}}" class="field-error">{{fieldErrors.owner_id}}</text>
       <view class="editor-copy-group video-copy-group">
+        <text class="video-field-label">视频标题</text>
         <textarea class="video-title-input" value="{{title}}" auto-height maxlength="80" data-field="title" bindinput="setField" confirm-type="done" placeholder="添加视频标题" aria-label="视频标题" bindkeyboardheightchange="onEditorKeyboardHeight" />
         <template is="editor-ai-suggestion" data="{{field: 'title', copyOnly: true, aiWritingTarget, aiInlineError, aiInlineNotice, aiSuggestion}}" />
         <text wx:if="{{fieldErrors.title}}" class="field-error">{{fieldErrors.title}}</text>
-        <view class="intro-field"><textarea class="compact-intro" value="{{postText}}" bindinput="editPostText" cursor-spacing="140" disable-default-padding auto-height maxlength="-1" placeholder="写点介绍（选填）" bindkeyboardheightchange="onEditorKeyboardHeight" /></view>
+        <view class="intro-field">
+          <text class="video-field-label">正文<text class="video-field-optional">选填</text></text>
+          <textarea class="compact-intro" value="{{postText}}" bindinput="editPostText" cursor-spacing="140" disable-default-padding auto-height maxlength="-1" placeholder="介绍视频内容" aria-label="正文" bindkeyboardheightchange="onEditorKeyboardHeight" />
+        </view>
         <button wx:if="{{!serverReadOnly}}" class="text-action ai-action" bindtap="chooseVideoAI" disabled="{{busy || aiInlineStreaming}}">
           <mini-icon name="edit" size="26rpx" color="#806345" />
           <text>{{aiInlineStreaming ? '生成中' : 'AI辅助'}}</text>

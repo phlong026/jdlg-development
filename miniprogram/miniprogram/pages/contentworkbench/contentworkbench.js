@@ -148,6 +148,7 @@ function contentRow(item, previous, canManage) {
     action_label: item.route_key === COST_REPORT_ROUTE ? '查看报告' : item.read_only ? '查看原内容'
       : kind === 'document' ? '预览文档' : isShareable ? '预览' : item.status === 'draft' ? '继续编辑' : '查看内容',
     can_preview: !!canManage && isShareable, can_share: isShareable,
+    can_edit_published_video: !!canManage && isShareable && kind === 'video' && item.body_format === 'article_v2',
     date_label: date && !Number.isNaN(date.getTime()) ? (date.getMonth() + 1) + '月' + date.getDate() + '日' : '',
     // Only public source snapshots can use a URL directly. Native uploads need an authorized thumbnail.
     cover_path: cover?.kind === 'source' ? cover.url : (existingCover ? previous.cover_path : '') || '',
@@ -815,6 +816,11 @@ Page({
     const id = String(event.currentTarget.dataset.id || '');
     if (id) this.navigate('/pages/contentedit/contentedit?id=' + encodeURIComponent(id));
   },
+  editPublishedVideo(event) {
+    if (!this.current(this._epoch) || !this.data.context?.can_manage || this.data.organizing) return;
+    const item = this.data.items.find(row => row.content_id === String(event.currentTarget.dataset.id || ''));
+    if (item?.can_edit_published_video) this.editContent(event);
+  },
   openContentMore(event) {
     const id = String(event.currentTarget.dataset.id || '');
     const item = this.data.items.find(row => row.content_id === id);
@@ -974,7 +980,7 @@ Page({
   confirmContentDelete(id, revision, epoch) {
     const current = this.data.items.find(row => row.content_id === id);
     if (!current || Number(current.revision) !== revision || !this.current(epoch)) return;
-    wx.showModal({ title: '删除内容', content: '删除后已发出的访问入口将失效，素材与历史记录保留。', confirmText: '删除', confirmColor: '#c4543a', success: modal => {
+    wx.showModal({ title: '删除内容', content: '删除后已发出的访问入口将失效。所在合集中的该条内容也会失效，素材与历史记录保留。', confirmText: '删除', confirmColor: '#c4543a', success: modal => {
       if (modal.confirm) this.performContentDelete(id, revision, epoch);
     } });
   },

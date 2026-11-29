@@ -308,11 +308,14 @@ button::after {
   gap: 18rpx;
 }
 
-.content-primary-actions .share-link {
+.content-primary-actions.has-video-editor { flex-wrap: wrap; column-gap: 14rpx; row-gap: 0; }
+.content-primary-actions .share-link,
+.content-primary-actions .video-edit-link {
   min-height: 48rpx;
   color: #91622f;
   font-size: 23rpx;
 }
+.content-primary-actions .video-edit-link { font-weight: 600; }
 
 .content-card .edit-link {
   min-width: 52rpx;
