@@ -947,10 +947,17 @@ Page({
       ? noteWritingPrompt({ title, facts, extra: '只输出可直接放入正文的内容，不要输出标题、字段名、Markdown 或解释。' })
       : socialIntroPrompt({ presentation: this.data.presentation, title, description, captions,
         media_summary: this.data.presentation === 'video' ? `${media.length ? 1 : 0} 段视频` : `${media.length} 张图片` });
-    this.setData({ aiInlineStreaming: true, aiInlineError: '', aiInlineNotice: suggestionField ? `AI 正在生成${suggestionField.label}…` : this.data.presentation === 'article' ? 'AI 正在生成正文…' : 'AI 正在生成介绍…', aiInlineCanRestore: false });
+    this.setData({ aiInlineStreaming: true, aiInlineError: '', aiInlineNotice: '正在核对 AI 写作报价…', aiInlineCanRestore: false });
     try {
       const task = startAIStream({
+        workbenchWriting: true,
         messages: [{ role: 'user', content: prompt }],
+        onStart: () => {
+          if (!current() || launch.expectedSignature !== this.draftSignature()) return false;
+          this.setData({ aiInlineNotice: suggestionField ? `AI 正在生成${suggestionField.label}…` : this.data.presentation === 'article' ? 'AI 正在生成正文…' : 'AI 正在生成介绍…' });
+          return true;
+        },
+        onCancel: abandon,
         onChunk: partial => { if (!suggestionField) accept(String(partial || '')); },
         onDone: full => {
           const text = String(full || '').trim();

@@ -5,6 +5,7 @@ const parameter_1 = require("../../utils/parameter");
 const deviceFingerprint_1 = require("../../utils/deviceFingerprint");
 const aiError_1 = require("../../utils/aiError");
 const promptReview_1 = require("../../utils/promptReview");
+const { startAIStream } = require('../../utils/ai-stream');
 // API基础地址
 const API_BASE_URL = 'https://api.jiadilingguang.com'; // 根据实际情况修改
 const DEFAULT_CHAT_COST = 10;
@@ -91,6 +92,9 @@ Page({
      */
     onShow() {
         if (this.data.source === 'content-writing' && this.writingToken !== String(wx.getStorageSync('token') || '')) {
+            if (this.writingRequest)
+                this.writingRequest.abort();
+            this.writingRequest = null;
             this.setData({ inputText: '', messages: [], writingResultID: '', writingBusy: false });
         }
         // 如果还没有选择模式且有来源，显示弹窗
@@ -320,6 +324,10 @@ Page({
         if ((0, promptReview_1.blockUnsafeText)(text, { scene: 'chat' })) {
             return;
         }
+        if (this.data.source === 'content-writing' && this.data.mode === 'chat') {
+            void this.sendChatMessage(text);
+            return;
+        }
         // 清空输入框
         this.setData({
             inputText: '',
@@ -356,8 +364,6 @@ Page({
             const writing = this.data.source === 'content-writing';
             if (writing && (this.data.writingBusy || this.writingToken !== String(token)))
                 return;
-            if (writing)
-                this.setData({ writingBusy: true, writingResultID: '' });
             // 构建聊天历史
             const history = this.data.messages
                 .filter(msg => msg.role === 'user' || msg.role === 'ai')
@@ -367,6 +373,10 @@ Page({
             }));
             // 发送按钮已把当前消息放入列表；按调用路径保留一次，不按文字删掉真实的历史重复提问。
             const messages = currentMessageAdded ? history.slice(-11) : [...history.slice(-10), { role: 'user', content: text }];
+            if (writing) {
+                this.startWritingResponse(messages, text, currentMessageAdded);
+                return;
+            }
             // 构建请求体
             const requestBody = {
                 messages: messages,
@@ -379,7 +389,7 @@ Page({
             const params = (0, parameter_1.generateRequestParams)(token, JSON.stringify(requestBody), apiPath, deviceID);
             const headers = (0, parameter_1.paramsToHeaders)(params);
             // 先添加一个空的AI消息，用于流式更新
-            const aiMessageId = writing ? `writing-${Date.now()}-${++this.writingSequence}` : Date.now().toString();
+            const aiMessageId = Date.now().toString();
             const aiMessage = {
                 id: aiMessageId,
                 role: 'ai',
@@ -393,14 +403,7 @@ Page({
             });
             // 使用requestTask进行流式请求
             let fullContent = '';
-            let streamDone = false;
-            let streamFailed = false;
             let pendingBytes = new Uint8Array(0);
-            const finishWriting = (successful) => {
-                if (!writing || this.writingClosed || this.writingToken !== String(wx.getStorageSync('token') || ''))
-                    return;
-                this.setData({ writingBusy: false, writingResultID: successful && streamDone && !streamFailed && fullContent.trim() ? aiMessageId : '' });
-            };
             const requestTask = wx.request({
                 url: `${API_BASE_URL}${apiPath}`,
                 method: 'POST',
@@ -412,11 +415,8 @@ Page({
                 data: requestBody,
                 enableChunked: true, // 启用分块传输
                 success: (res) => {
-                    if (writing && (this.writingClosed || this.writingToken !== String(wx.getStorageSync('token') || '')))
-                        return;
                     this.setData({ waitingFirstChunk: false, streamingMessageId: '' });
                     if (res.statusCode === 402 && res.data) {
-                        finishWriting(false);
                         const data = res.data;
                         const required = Number(data?.data?.required || this.data.chatCost || 0);
                         const current = Number(data?.data?.current || 0);
@@ -428,34 +428,23 @@ Page({
                         if (typeof res.data === 'object' && res.data.code !== undefined) {
                             // JSON响应，可能是错误
                             if (res.data.code !== 0) {
-                                streamFailed = true;
                                 this.updateAIMessage(aiMessageId, `抱歉，${res.data.msg || '请求失败'}`);
                             }
                         }
                     }
                     else if (res.statusCode !== 200) {
-                        streamFailed = true;
                         const data = res.data;
                         this.updateAIMessage(aiMessageId, `抱歉，${(data && data.msg) || `请求失败：${res.statusCode}`}`);
                     }
-                    finishWriting(res.statusCode === 200);
                 },
                 fail: (err) => {
-                    if (writing && (this.writingClosed || this.writingToken !== String(wx.getStorageSync('token') || '')))
-                        return;
-                    streamFailed = true;
-                    finishWriting(false);
                     this.setData({ waitingFirstChunk: false, streamingMessageId: '' });
                     console.error('流式请求失败:', err);
                     this.updateAIMessage(aiMessageId, `抱歉，网络错误：${err.errMsg || '请稍后重试'}`);
                 },
             });
-            if (writing)
-                this.writingRequest = requestTask;
             // 监听分块数据
             requestTask.onChunkReceived((res) => {
-                if (writing && (this.writingClosed || this.writingToken !== String(wx.getStorageSync('token') || '')))
-                    return;
                 try {
                     // SSE行和UTF-8字符均可能跨网络块，先按换行字节组成完整行再解码。
                     const bytes = new Uint8Array(res.data);
@@ -485,17 +474,14 @@ Page({
                                         this.updateAIMessage(aiMessageId, fullContent);
                                     }
                                     else if (data.type === 'done') {
-                                        streamDone = true;
                                         this.setData({ waitingFirstChunk: false, streamingMessageId: '' });
                                     }
                                     else if (data.type === 'error') {
-                                        streamFailed = true;
                                         this.setData({ waitingFirstChunk: false, streamingMessageId: '' });
                                         this.updateAIMessage(aiMessageId, `抱歉，${data.error || '发生错误'}`);
                                     }
                                 }
                                 catch (e) {
-                                    streamFailed = true;
                                     console.warn('AI流式响应格式无法解析');
                                 }
                             }
@@ -503,7 +489,6 @@ Page({
                     }
                 }
                 catch (e) {
-                    streamFailed = true;
                     console.error('解析分块数据失败:', e);
                 }
             });
@@ -514,6 +499,51 @@ Page({
             console.error('发送消息失败:', error);
             this.addMessage('ai', `抱歉，发送失败：${error.message || '网络错误'}`);
         }
+    },
+    startWritingResponse(messages, text, currentMessageAdded) {
+        const input = this.data.inputText;
+        const aiMessageId = `writing-${Date.now()}-${++this.writingSequence}`;
+        let started = false;
+        const current = () => !this.writingClosed && this.writingToken === String(wx.getStorageSync('token') || '');
+        const finish = (result = '', error = '') => {
+            if (!current())
+                return;
+            this.writingRequest = null;
+            this.setData({ writingBusy: false, waitingFirstChunk: false, streamingMessageId: '', writingResultID: result.trim() ? aiMessageId : '' });
+            if (started)
+                this.updateAIMessage(aiMessageId, result || error || '生成结果为空，请重试');
+            else if (error)
+                wx.showToast({ title: error, icon: 'none' });
+        };
+        this.setData({ writingBusy: true, writingResultID: '' });
+        const task = startAIStream({
+            workbenchWriting: true,
+            requireDone: true,
+            messages,
+            onStart: () => {
+                if (!current() || this.data.inputText !== input)
+                    return false;
+                started = true;
+                if (!currentMessageAdded)
+                    this.addMessage('user', text);
+                if (input.trim() === text)
+                    this.setData({ inputText: '' });
+                const aiMessage = { id: aiMessageId, role: 'ai', content: '', time: this.formatTime(new Date()) };
+                this.setData({ messages: [...this.data.messages, aiMessage], waitingFirstChunk: true, streamingMessageId: aiMessageId });
+                return true;
+            },
+            onChunk: (partial) => {
+                if (!current())
+                    return;
+                this.setData({ waitingFirstChunk: false, streamingMessageId: '' });
+                this.updateAIMessage(aiMessageId, partial);
+            },
+            onDone: (result) => finish(result),
+            onError: (error) => finish('', error),
+            onCancel: () => finish(),
+        });
+        if (this.data.writingBusy && current())
+            this.writingRequest = task;
     },
     /**
      * ArrayBuffer转字符串

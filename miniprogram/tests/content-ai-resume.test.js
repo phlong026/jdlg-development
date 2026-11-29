@@ -80,6 +80,7 @@ test('a saved article draft sends only existing text facts to inline AI and appe
 
   h.page.openAIWriting();
   assert.equal(h.navigations.length, 0);
+  assert.equal(stream.workbenchWriting, true);
   assert.match(stream.messages[0].content, /入口朝南/);
   assert.match(stream.messages[0].content, /保留现有大树/);
   assert.match(stream.messages[0].content, /不改建围墙/);
@@ -90,6 +91,21 @@ test('a saved article draft sends only existing text facts to inline AI and appe
   assert.equal(h.page.data.blocks.at(-1).text, 'AI 补充的设计说明');
   stream.onDone('AI 补充的设计说明');
   assert.equal(h.page.data.blocks.filter(block => block.text === 'AI 补充的设计说明').length, 1);
+});
+
+test('closing the inline quote preserves the title and existing editor text', () => {
+  const h = loadPage('contentedit');
+  let stream;
+  h.aiStreamStub.startAIStream = options => { stream = options; return { abort() {} }; };
+  h.page.setData({ presentation: 'gallery', title: '原手工标题', postText: '原手工正文' });
+  h.page.openAIWriting({ currentTarget: { dataset: { target: 'title' } } });
+  assert.equal(stream.workbenchWriting, true);
+  assert.equal(h.page.data.aiInlineStreaming, true);
+  stream.onCancel();
+  assert.equal(h.page.data.aiInlineStreaming, false);
+  assert.equal(h.page.data.title, '原手工标题');
+  assert.equal(h.page.data.postText, '原手工正文');
+  assert.equal(h.page.data.aiInlineError, '');
 });
 
 test('inline article AI keeps account, revision, busy and original-layout guards', () => {

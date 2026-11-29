@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const root = path.join(__dirname, '../miniprogram');
 
-function harness(name) {
+function harness(name, { confirmWriting = true } = {}) {
   let definition;
   const calls = [], listeners = {}, channel = { on(name, fn) { listeners[name] = fn; }, off() {}, emit(name, value) { calls.push({ event: name, value }); } };
   let token = 'session-one', stream, chunk;
@@ -14,18 +14,32 @@ function harness(name) {
   const aiStreamStub = { startAIStream: () => ({ abort() {} }) };
   const wx = {
     hideShareMenu() {}, getStorageSync: () => token, pageScrollTo() {}, showToast(value) { calls.push({ toast: value }); },
+    showModal(value) { calls.push({ modal: value }); if (confirmWriting) value.success({ confirm: true }); },
     navigateTo(value) { calls.push({ navigate: value }); }, navigateBack(value) { calls.push({ back: value }); },
     request(options) {
       if (options.url.includes('/ai/pricing')) { options.success({ statusCode: 200, data: { code: 0, data: { prices: { ai_chat_single: 12 } } } }); return {}; }
+      if (options.url.endsWith('/workbench/writing/quote')) {
+        calls.push({ quote: options });
+        options.success({ statusCode: 200, data: { code: 0, data: { stones: 12, included: false } } });
+        return { abort() {} };
+      }
       stream = options; calls.push({ request: options });
       return { onChunkReceived(fn) { chunk = fn; }, abort() {} };
     },
   };
+  const streamDependencies = {
+    './parameter': { generateRequestParams: () => ({}), paramsToHeaders: () => ({}) },
+    './deviceFingerprint': { getCachedDeviceFingerprint: () => '' },
+  };
+  const streamModule = { exports: {} };
+  if (name === 'chat') vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/ai-stream.js'), 'utf8'), {
+    module: streamModule, wx, Uint8Array, require: id => streamDependencies[id],
+  });
   vm.runInNewContext(fs.readFileSync(path.join(root, `pages/${name}/${name}.js`), 'utf8'), {
     Page(value) { definition = value; }, wx, exports: {}, module: { exports: {} }, console,
     require(id) {
       if (id.endsWith('/wechat-voice')) return require(path.join(root, 'utils/wechat-voice.js'));
-      if (id.endsWith('/ai-stream')) return { startAIStream: options => aiStreamStub.startAIStream(options) };
+      if (id.endsWith('/ai-stream')) return name === 'chat' ? streamModule.exports : { startAIStream: options => aiStreamStub.startAIStream(options) };
       if (id.endsWith('/phase3-api')) return apiStub;
       if (id.endsWith('/parameter')) return { generateRequestParams: () => ({}), paramsToHeaders: () => ({}) };
       if (id.endsWith('/deviceFingerprint')) return { getCachedDeviceFingerprint: () => '' };
@@ -288,6 +302,29 @@ test('only a successful completed nonempty AI stream can be adopted, even with s
   assert.ok(h.calls.some(call => call.back));
 });
 
+test('continuing a paid writing chat waits for confirmation and keeps the unsent input when cancelled', () => {
+  const h = harness('chat', { confirmWriting: false });
+  h.page.onLoad({ mode: 'chat', source: 'content-writing' });
+  h.listeners.contentWritingTask({ text: '为南向庭院写说明' });
+  const count = h.page.data.messages.length;
+  h.page.onSendMessage();
+  h.page.onSendMessage();
+  assert.equal(h.calls.filter(call => call.quote).length, 1);
+  const { modal } = h.calls.find(call => call.modal);
+  assert.match(modal.content, /12 灵石/);
+  assert.equal(h.calls.some(call => call.request), false);
+  modal.success({ confirm: false });
+  assert.equal(h.page.data.inputText, '为南向庭院写说明');
+  assert.equal(h.page.data.messages.length, count);
+  assert.equal(h.page.data.writingBusy, false);
+  h.page.onSendMessage();
+  h.calls.filter(call => call.modal).at(-1).modal.success({ confirm: true });
+  const { request } = h.calls.find(call => call.request);
+  assert.match(request.url, /\/workbench\/writing\/stream$/);
+  assert.equal(request.data.expected_stones, 12);
+  assert.equal(h.page.data.inputText, '');
+});
+
 test('partial stream, network failure, balance failure and SSE error cannot be adopted', async () => {
   for (const failure of ['partial', 'network', 'balance', 'sse']) {
     const h = harness('chat'); h.page.onLoad({ mode: 'chat', source: 'content-writing' });
@@ -397,6 +434,21 @@ test('synchronously completed stream leaves no active task and startup errors re
   assert.equal(h.page.data.result, '同步结果'); assert.equal(h.page.data.streaming, false); assert.ok(!h.page._streamTask);
   h.aiStreamStub.startAIStream = () => { throw new Error('request unavailable'); };
   h.page.quickGenerate(); assert.equal(h.page.data.streaming, false); assert.ok(h.page.data.error); assert.equal(aborted, 0);
+});
+
+test('quick writing uses the workbench quote and cancellation preserves the manually edited result', () => {
+  const h = harness('contentwriting');
+  let request;
+  h.aiStreamStub.startAIStream = options => { request = options; return { abort() {} }; };
+  h.page.onLoad({}); h.page.onShow();
+  h.page.setData({ facts: '庭院保留老树', result: '手动编辑结果' });
+  h.page.quickGenerate();
+  assert.equal(request.workbenchWriting, true);
+  assert.match(h.page.data.notice, /报价/);
+  request.onCancel();
+  assert.equal(h.page.data.streaming, false);
+  assert.equal(h.page.data.error, '');
+  assert.equal(h.page.data.result, '手动编辑结果');
 });
 
 test('known writing types keep product names while retaining server instructions and custom types', async () => {

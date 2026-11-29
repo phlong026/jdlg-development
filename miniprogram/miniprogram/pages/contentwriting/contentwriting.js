@@ -336,7 +336,7 @@ Page({
     const action = event && event.currentTarget && event.currentTarget.dataset.action || '';
     const prompt = this.buildPrompt(action);
     if (!prompt) { this.setData({ error: '请先填写已知资料和要求，AI 将以这些事实为依据' }); return; }
-    this.setData({ streaming: true, streamPartial: '', error: '', notice: '正在生成…' });
+    this.setData({ streaming: true, streamPartial: '', error: '', notice: '正在核对 AI 写作报价…' });
     this.nextAIRequestID();
     const request = this._streamRequest = (this._streamRequest || 0) + 1;
     let settled = false;
@@ -348,7 +348,14 @@ Page({
     };
     try {
       const task = startAIStream({
+        workbenchWriting: true,
         messages: [{ role: 'user', content: prompt }],
+        onStart: () => {
+          if (!current() || prompt !== this.buildPrompt(action)) return false;
+          this.setData({ notice: '正在生成…' });
+          return true;
+        },
+        onCancel: () => onError(''),
         onChunk: partial => {
           if (current()) this.setData({ streamPartial: partial, notice: '' });
         },
