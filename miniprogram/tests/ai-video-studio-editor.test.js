@@ -471,6 +471,10 @@ test('editor markup follows the confirmed two-tab workspace with the connected A
   assert.doesNotMatch(style, /linear-gradient|radial-gradient/);
   assert.match(style, /#fbfaf7/i);
   assert.match(style, /#9e6939/i);
-  assert.match(style, /\.frame-slot,\.reference-add\s*\{[^}]*min-height:/);
+  assert.match(style, /\.frame-slot::before\s*\{[^}]*padding-top:\s*177\.7778%/);
+  assert.match(style, /\.reference-add\s*\{[^}]*min-height:\s*112rpx/);
+  const referenceAdd = markup.indexOf('class="reference-add"');
+  assert.ok(referenceAdd >= 0 && referenceAdd < markup.indexOf('class="reference-visual"'));
+  assert.ok(referenceAdd < markup.indexOf('class="audio-reference"'));
   assert.match(style, /\.frame-image,\.frame-empty\s*\{[^}]*position:\s*absolute[^}]*inset:\s*0/);
 });
