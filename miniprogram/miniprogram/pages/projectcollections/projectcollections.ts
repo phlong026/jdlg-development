@@ -602,9 +602,8 @@ Page({
   },
   async previewCurrent() {
     if (this.data.busy || this.blockUnavailableSources()) return;
-    if (!this.data.selectedItems.length) { this.setData({ error: '请添加至少一个作品后预览发布' }); return; }
-    if (this.data.selectedItems.length && !this.data.selectedItems.some(item => Number(item.content_version) > 0)) {
-      this.setData({ error: '请先添加可公开发布的作品' });
+    if (!this.data.selectedItems.some(item => Number(item.content_version) > 0)) {
+      this.setData({ error: '请在本级合集添加至少一个可公开作品后再发布' });
       return;
     }
     let collection = this.data.current;

@@ -183,20 +183,71 @@ function readerRuntime(api, token = '', resolveProtectedMediaURL = async url => 
   const events = [];
   const tracking = {splitPath:require('../miniprogram/utils/tracking/index').splitPath,resolvePageOptions(){}, collectionToken:()=>token, preheatTimelineShare(){},emit:(...args)=>events.push(args)};
   let definition;
-  const navigations = [];
+  const navigations = [], toasts = [];
   const wx = {
     getStorageSync: key => key === 'token' ? token : key === 'userInfo' ? { id: 9, nickname: '设计师', avatar: 'https://cdn.example/avatar.png', token } : '',
     hideShareMenu() {}, showShareMenu() {},
     navigateTo: options => { navigations.push(options.url); if(options.success) options.success(); },
-    navigateBack() {}, switchTab() {},
+    navigateBack() {}, switchTab() {}, showToast: options => toasts.push(options.title),
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/collectionreader/collectionreader.js'), 'utf8'), {
     Page: value => { definition = value; }, require: name => name.includes('tracking/index') ? tracking : name.includes('protected-media') ? { resolveProtectedMediaURL } : api, wx,
     Promise, Object, Array, String, Number, Error, encodeURIComponent,
   });
   const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(values)) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let target = this.data; for (const part of parts.slice(0, -1)) target = target[part]; target[parts.at(-1)] = value; } if (callback) callback(); } });
-  return { page, navigations, events };
+  return { page, navigations, events, toasts };
 }
+
+test('a removed public item leaves the directory and remaining items available', async () => {
+  let directoryReads = 0;
+  const { page, toasts } = readerRuntime({
+    mediaURL: url => url,
+    readPublishedCollection: async () => {
+      directoryReads += 1;
+      return { collection_id: 'collection-0001', version: 3, title: '案例集', cover: { media_id: 'cover-a', url: '/a' }, items: [
+        { title: '案例甲', available: true, cover: { media_id: 'cover-a', url: '/a' } },
+        { title: '案例乙', available: true },
+      ] };
+    },
+    openPublishedItem: async () => {
+      throw Object.assign(new Error('合集作品不可访问'), { statusCode: 404, data: { reason: 'project_collection_item_unavailable' } });
+    },
+  });
+  page.onLoad({ collection_id: 'collection-0001', collection_version: '3' });
+  await tick();
+  await page.openItem({ currentTarget: { dataset: { index: 0 } } });
+  assert.equal(directoryReads, 1);
+  assert.equal(page.data.contentReady, true);
+  assert.equal(page.data.collection.cover, null);
+  assert.equal(page.data.items[0].available, false);
+  assert.equal(page.data.items[0].title, '');
+  assert.equal(page.data.items[1].title, '案例乙');
+  assert.equal(page.data.items[1].available, true);
+  assert.match(toasts[0], /这条作品已失效/);
+});
+
+test('legacy item errors keep the directory on a temporary failure and close genuinely expired shares', async () => {
+  let status = 503, reads = 0;
+  const { page, toasts } = readerRuntime({
+    readPublishedCollection: async () => {
+      if (++reads > 1) throw Object.assign(new Error('request failed'), { statusCode: status });
+      return { collection_id: 'collection-0001', version: 1, items: [{ title: '当前作品', available: true }] };
+    },
+    openPublishedItem: async () => { throw Object.assign(new Error('request failed'), { statusCode: 404 }); },
+  });
+  page.onLoad({ collection_id: 'collection-0001', collection_version: '1' });
+  await tick();
+  const item = { currentTarget: { dataset: { index: 0 } } };
+  await page.openItem(item);
+  assert.equal(page.data.contentReady, true);
+  assert.equal(page.data.items[0].title, '当前作品');
+  assert.match(toasts[0], /稍后重试/);
+  status = 404;
+  await page.openItem(item);
+  assert.equal(page.data.contentReady, false);
+  assert.equal(page.data.collection, null);
+  assert.match(page.data.error, /合集分享已失效/);
+});
 
 test('collection reader opens only the server-validated fixed child target and creates no child share', async () => {
   const calls = [];
@@ -400,6 +451,10 @@ test('collection editor keeps a single hierarchy and disables preview without wo
   const style = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxss'), 'utf8');
   assert.doesNotMatch(template, /page-title\">我的合集/);
   assert.match(template, /class="collection-tree"/);
+  assert.doesNotMatch(template, /▱|folder-mark/);
+  assert.match(template, /bindtap="toggleCollection"/);
+  assert.match(template, /移出合集/);
+  assert.match(template, /本级合集为空，添加可公开作品后再发布/);
   assert.match(template, /我的合集/);
   assert.match(template, /wx:if="{{selectedItems\.length}}" class="section selected-section"/);
   assert.match(template, /暂无已发布作品/);
@@ -824,7 +879,7 @@ test('collection cleanup can save an empty draft and later add a replacement wit
   assert.equal(page.data.current.items.length, 0);
   assert.equal(page.data.collections[0].item_count, 0);
   await page.previewCurrent();
-  assert.match(page.data.error, /至少一个作品/);
+  assert.match(page.data.error, /本级合集添加至少一个可公开作品/);
   page.setData({ candidates: [{ content_id: 'replacement', content_version: 4, available: true }] });
   page.toggleCandidate({ currentTarget: { dataset: { id: 'replacement', version: 4 } } });
   await page.saveDraft();
