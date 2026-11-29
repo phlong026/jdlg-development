@@ -16,7 +16,6 @@
         <view wx:for="{{collectionTree}}" wx:for-item="root" wx:key="collection_id" wx:if="{{!pendingItem || (root.owner_id === pendingItem.owner_id && root.status !== 'revoked')}}" class="tree-group">
           <view class="tree-row root-row" data-id="{{root.collection_id}}" bindlongpress="deleteCollectionMenu">
             <button class="expand-button" data-id="{{root.collection_id}}" bindtap="toggleCollection" aria-label="{{root.expanded ? '收起子合集' : '展开子合集'}}">{{root.expanded ? '⌄' : '›'}}</button>
-            <text class="folder-mark">▱</text>
             <button class="tree-main" data-id="{{root.collection_id}}" bindtap="openCollection"><text class="tree-title">{{root.title}}</text><text class="meta">{{root.total_count}}篇 · {{root.child_count || root.children.length}}个子合集</text></button>
             <button wx:if="{{pendingItem}}" class="tree-join" data-id="{{root.collection_id}}" bindtap="openEditor">加入</button>
             <button wx:else class="more-button" data-id="{{root.collection_id}}" bindtap="openCollectionMore">•••</button>
@@ -104,7 +103,7 @@
   <view wx:if="{{quickCreateOpen}}" class="mask" catchtap="closeQuickCreate"><view class="quick-sheet" catchtap="noop">
     <view class="quick-head"><text>{{quickParentID ? '新建子合集' : '新建合集'}}</text><button bindtap="closeQuickCreate">×</button></view>
     <text class="label">合集名称</text><input value="{{quickTitle}}" bindinput="setQuickTitle" maxlength="80" placeholder="例如：现代两层" focus="{{true}}" />
-    <view wx:if="{{quickParentID}}" class="quick-parent"><text class="label">所属主合集</text><view class="parent-display">▱ <text>{{quickParentTitle}}</text></view></view>
+    <view wx:if="{{quickParentID}}" class="quick-parent"><text class="label">所属主合集</text><view class="parent-display">{{quickParentTitle}}</view></view>
     <view wx:elif="{{ownerChoices.length > 1}}" class="owner-row"><text class="label">内容归属</text><picker range="{{ownerChoices}}" range-key="display_name" value="{{ownerIndex}}" bindchange="setQuickOwner"><view>{{ownerChoices[ownerIndex].display_name}} <text>›</text></view></picker></view>
     <text class="quick-help">创建后可立即添加笔记</text>
     <text wx:if="{{error}}" class="error">{{error}}</text>
