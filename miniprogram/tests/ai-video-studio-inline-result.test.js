@@ -100,7 +100,7 @@ test('manual retry refreshes the same batch after a network error', async () => 
   assert.equal(app.timers.size, 0);
 });
 
-test('uses the playback endpoint and drops late playback after an account change', async () => {
+test('opens full-screen playback and drops late playback after an account change', async () => {
   const late = deferred(), played = [];
   const app = runtime({
     getBatch: async () => ({ status: 'completed', results: [{ result_id: 'result-current', status: 'succeeded', result_url: 'https://supplier.test/direct' }] }),
@@ -109,14 +109,38 @@ test('uses the playback endpoint and drops late playback after an account change
   await app.attach();
   const event = { currentTarget: { dataset: { id: 'result-current' } } };
   await app.instance.play(event);
-  assert.equal(app.instance.data.results[0].playback_url, 'https://example.test/signed-playback');
+  assert.equal(app.instance.data.previewURL, 'https://example.test/signed-playback');
+  assert.equal(app.instance.data.results[0].playback_url, undefined);
+  await app.instance.play(event);
+  assert.equal(played.length, 1);
+  app.instance.closeVideoPreview();
+  assert.equal(app.instance.data.previewURL, '');
+  assert.deepEqual(app.events.map(event => [event.name, event.detail.visible]), [['previewchange', true], ['previewchange', false]]);
   const request = app.instance.play(event);
   app.hide();
   app.switchAccount();
   late.resolve({ url: '/previous-account' });
   await request;
-  assert.ok(!app.instance.data.results.some(item => item.playback_url));
+  assert.equal(app.instance.data.previewURL, '');
   assert.deepEqual(played, ['result-current', 'result-current']);
+});
+
+test('closes preview on player failure and acquires a fresh URL on next play', async () => {
+  let played = 0;
+  const app = runtime({
+    getBatch: async () => ({ status: 'completed', results: [{ result_id: 'result-current', status: 'completed' }] }),
+    playback: async () => ({ url: 'https://example.test/signed-' + ++played }),
+  });
+  await app.attach();
+  const event = { currentTarget: { dataset: { id: 'result-current' } } };
+  await app.instance.play(event);
+  app.instance.onVideoPreviewError();
+  assert.equal(app.instance.data.previewURL, '');
+  assert.match(app.instance.data.actionError, /重新获取/);
+  await app.instance.play(event);
+  assert.equal(app.instance.data.previewURL, 'https://example.test/signed-2');
+  app.hide();
+  assert.equal(app.instance.data.previewURL, '');
 });
 
 test('authorization failure stops polling and clears the former task data', async () => {

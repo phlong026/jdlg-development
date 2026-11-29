@@ -62,7 +62,7 @@
           <view wx:if="{{item.media_type === 'image' || item.media_type === 'video'}}" class="reference-visual">
             <view class="reference-preview">
               <image wx:if="{{item.media_type === 'image' && item.preview_url}}" src="{{item.preview_url}}" mode="aspectFill" data-id="{{item.media_id}}" catchtap="previewReference" />
-              <video wx:elif="{{item.media_type === 'video' && item.media_url && !item.preview_error && !mediaTarget && !libraryTab}}" id="{{item.video_dom_id}}" src="{{item.media_url}}" poster="{{item.preview_url}}" controls="{{true}}" show-center-play-btn="{{true}}" object-fit="cover" data-id="{{item.media_id}}" bindplay="onReferenceVideoPlay" binderror="mediaPreviewError" />
+              <video wx:elif="{{item.media_type === 'video' && item.media_url && !item.preview_error && !mediaTarget && !libraryTab && !inlinePreviewVisible}}" id="{{item.video_dom_id}}" src="{{item.media_url}}" poster="{{item.preview_url}}" controls="{{true}}" show-center-play-btn="{{true}}" object-fit="cover" data-id="{{item.media_id}}" bindplay="onReferenceVideoPlay" binderror="mediaPreviewError" />
               <view wx:else class="preview-fallback">{{item.preview_error ? '视频预览暂不可用' : (item.media_type === 'video' ? '视频暂无可用预览' : '图片预览加载失败')}}</view>
               <text class="reference-tag">{{item.media_type === 'video' ? '视频' : '图片'}} {{item.display_index}}{{item.duration ? ' · ' + item.duration + '秒' : ''}}</text>
               <text class="remove" data-id="{{item.media_id}}" catchtap="removeReference">×</text>
@@ -115,7 +115,7 @@
     <view wx:if="{{error}}" class="message message-error" aria-live="polite">{{error}}</view>
     <view wx:if="{{notice}}" class="message" aria-live="polite">{{notice}}</view>
     <view id="studio-result-anchor" wx:if="{{inlineBatchId && !inlineResultCollapsed}}" class="section-block result-section">
-      <inline-result batch-id="{{inlineBatchId}}" bind:close="collapseInlineResult" />
+      <inline-result batch-id="{{inlineBatchId}}" bind:close="collapseInlineResult" bind:previewchange="onInlinePreviewChange" />
     </view>
 
     <view class="bottom-bar">

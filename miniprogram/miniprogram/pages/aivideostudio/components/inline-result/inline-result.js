@@ -7,7 +7,7 @@ const statuses = {
   partial_success: '部分完成', completed: '已完成', failed: '失败', uncertain: '待核对', cancelled: '已取消',
 };
 const terminal = status => ['completed', 'partial_success', 'failed', 'cancelled'].includes(status);
-const state = () => ({ batch: null, results: [], statusLabel: '', loadError: '', actionError: '', loading: false, playingID: '', cancelling: false });
+const state = () => ({ batch: null, results: [], statusLabel: '', loadError: '', actionError: '', loading: false, playingID: '', cancelling: false, previewURL: '' });
 const token = () => String(wx.getStorageSync('token') || '');
 
 Component({
@@ -34,8 +34,8 @@ Component({
     hide() {
       this._visible = false;
       this.invalidate();
-      // Stop playback and discard signed URLs when leaving the page.
-      this.setData({ results: this.data.results.map(item => ({ ...item, playback_url: '' })), playingID: '', cancelling: false });
+      this.closeVideoPreview();
+      this.setData({ playingID: '', cancelling: false });
     },
   },
   methods: {
@@ -54,6 +54,7 @@ Component({
       const currentToken = token();
       if (batchID !== this._batchID) {
         this.invalidate();
+        this.closeVideoPreview();
         this._batchID = batchID;
         this._ownerToken = currentToken;
         this._failures = 0;
@@ -62,6 +63,7 @@ Component({
       if (!this._attached || !this._visible || !batchID) return;
       if (!currentToken || (this._ownerToken && this._ownerToken !== currentToken)) {
         this.invalidate();
+        this.closeVideoPreview();
         this.setData({ ...state(), loadError: currentToken ? '账号已切换，请重新进入' : '请先登录' });
         return;
       }
@@ -89,13 +91,11 @@ Component({
         const batch = await api.getBatch(this._batchID);
         if (!ownsRequest()) return;
         if (!batch || !batch.status || (batch.batch_id && batch.batch_id !== this._batchID)) throw new Error('任务状态暂不可读，请重试');
-        const previousURLs = new Map(this.data.results.map(item => [item.result_id, item.playback_url]));
         const results = (batch.results || []).map(item => {
           const status = item.status === 'succeeded' ? 'completed' : item.status;
           return {
             result_id: item.result_id, status, statusLabel: statuses[status] || '状态待确认',
             errorMessage: status === 'failed' ? (item.error_message || '此条视频生成失败') : '',
-            playback_url: status === 'completed' ? (previousURLs.get(item.result_id) || '') : '',
           };
         });
         this._failures = 0;
@@ -109,6 +109,7 @@ Component({
         if (!ownsRequest()) return;
         this._failures = Math.min(4, (this._failures || 0) + 1);
         retryable = ![401, 403, 404].includes(Number(error.statusCode));
+        if (!retryable) this.closeVideoPreview();
         this.setData(retryable ? { loading: false, loadError: error.message || '任务状态读取失败' }
           : { ...state(), loadError: error.message || '无法读取该任务' });
       } finally {
@@ -139,7 +140,7 @@ Component({
     },
     async play(event) {
       const id = event.currentTarget.dataset.id;
-      if (!this.current() || this._action || !this.data.results.some(item => item.result_id === id && item.status === 'completed')) return;
+      if (!this.current() || this._action || this.data.previewURL || !this.data.results.some(item => item.result_id === id && item.status === 'completed')) return;
       const action = this._action = {};
       const ownsAction = () => this.current() && this._action === action;
       this.setData({ playingID: id, actionError: '' });
@@ -149,9 +150,9 @@ Component({
         const path = String(response.url || response.playback_url || '');
         const url = /^\/[^/]/.test(path) ? api.ORIGIN + path : path;
         if (!url.startsWith('https://')) throw new Error('播放地址暂不可用，请重试');
-        this.setData({ results: this.data.results.map(item => ({ ...item,
-          playback_url: item.result_id === id && item.status === 'completed' ? url : '',
-        })) });
+        if (!this.data.results.some(item => item.result_id === id && item.status === 'completed')) return;
+        this.setData({ previewURL: url });
+        this.triggerEvent('previewchange', { visible: true });
       } catch (error) {
         if (ownsAction()) this.setData({ actionError: error.message || '播放地址获取失败，请重试' });
       } finally {
@@ -161,17 +162,20 @@ Component({
         }
       }
     },
-    playbackError(event) {
-      if (!this.current()) return;
-      const { id, url } = event.currentTarget.dataset;
-      if (!this.data.results.some(item => item.result_id === id && item.playback_url === url)) return;
-      this.setData({ actionError: '视频暂时无法播放，请重新获取播放地址',
-        results: this.data.results.map(item => item.result_id === id ? { ...item, playback_url: '' } : item),
-      });
+    closeVideoPreview() {
+      if (!this.data.previewURL) return;
+      this.setData({ previewURL: '' });
+      this.triggerEvent('previewchange', { visible: false });
+    },
+    onVideoPreviewError() {
+      if (!this.current() || !this.data.previewURL) return;
+      this.closeVideoPreview();
+      this.setData({ actionError: '视频暂时无法播放，请重新获取播放地址' });
     },
     close() {
       this._visible = false;
       this.invalidate();
+      this.closeVideoPreview();
       this.triggerEvent('close', { batchId: this.data.batchId });
     },
   },

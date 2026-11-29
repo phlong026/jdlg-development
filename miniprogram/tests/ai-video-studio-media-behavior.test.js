@@ -608,3 +608,39 @@ test('old playback response cannot replace the new account result', async () => 
   await playB;
   assert.equal(page.data.results[0].playback_url, 'https://api.example.com/b.mp4');
 });
+
+test('video task preview opens only the latest requested result and closes without losing the download', async () => {
+  const first = deferred(), second = deferred();
+  const wx = { getStorageSync: () => 'token' };
+  const api = {
+    ORIGIN: 'https://api.example.com',
+    playback: id => id === 'result-a' ? first.promise : second.promise,
+  };
+  const page = mount(loadPage('detail', api, wx), {
+    results: [{ result_id: 'result-a' }, { result_id: 'result-b' }],
+  }, wx);
+  const playFirst = page.play({ currentTarget: { dataset: { index: 0 } } });
+  const playSecond = page.play({ currentTarget: { dataset: { index: 1 } } });
+  second.resolve({ url: '/b.mp4' });
+  await playSecond;
+  first.resolve({ url: '/a.mp4' });
+  await playFirst;
+  assert.equal(page.data.previewURL, 'https://api.example.com/b.mp4');
+  page.closeVideoPreview();
+  assert.equal(page.data.previewURL, '');
+  assert.equal(page.data.results[1].playback_url, 'https://api.example.com/b.mp4');
+});
+
+test('video playback requests cannot reopen a hidden task detail', async () => {
+  const pending = deferred();
+  const wx = { getStorageSync: () => 'token' };
+  const page = mount(loadPage('detail', { playback: () => pending.promise }, wx), {
+    results: [{ result_id: 'result-a', playback_url: '' }],
+  }, wx);
+  const playing = page.play({ currentTarget: { dataset: { index: 0 } } });
+  page.onHide();
+  pending.resolve({ url: 'https://api.example.com/a.mp4' });
+  await playing;
+  assert.equal(page.data.previewURL, '');
+  assert.equal(page.data.results[0].playback_url, '');
+});

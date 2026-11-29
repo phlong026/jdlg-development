@@ -35,7 +35,7 @@ Page({
     ratioLabel: '16:9', resolutionLabel: '768P', durationLabel: '5秒', durationPreviewLabel: '', quantityLabel: '1条',
     quote: null, quoteReady: false, quoteStatus: 'incomplete', quoteHint: '完善内容后显示预计费用',
     playingAudioID: '', loadingAudioID: '', audioPreviewError: '',
-    mediaTarget: '', inlineBatchId: '', inlineResultCollapsed: false, polishTask: null,
+    mediaTarget: '', inlineBatchId: '', inlineResultCollapsed: false, inlinePreviewVisible: false, polishTask: null,
     libraryTab: '', libraryItems: [], libraryLoading: false, libraryError: '', libraryMore: false,
   },
 
@@ -54,7 +54,7 @@ Page({
     this.setData({
       saving: false, quoting: false, submitting: false, polishing: false,
       draftLoading: !!this.options.draft_id, draftLoadError: '',
-      mediaTarget: '', inlineBatchId: '', inlineResultCollapsed: false, polishTask: null, libraryTab: '',
+      mediaTarget: '', inlineBatchId: '', inlineResultCollapsed: false, inlinePreviewVisible: false, polishTask: null, libraryTab: '',
     });
     try { if (api.pendingPolish && api.pendingPolish()) this.setData({ polishPending: true }); }
     catch (_) { /* Account profile loading must not prevent draft editing. */ }
@@ -69,14 +69,14 @@ Page({
     this._loadEpoch = (this._loadEpoch || 0) + 1;
     if (this._quoteTimer) clearTimeout(this._quoteTimer);
   },
-  onHide() { this._visible = false; this.setData({ durationPreviewLabel: '' }); if (this._quoteTimer) clearTimeout(this._quoteTimer); this._quoteTimer = null; this._previewEpoch = (this._previewEpoch || 0) + 1; this.stopAudioPreview(true); },
+  onHide() { this._visible = false; this.setData({ durationPreviewLabel: '', inlinePreviewVisible: false }); if (this._quoteTimer) clearTimeout(this._quoteTimer); this._quoteTimer = null; this._previewEpoch = (this._previewEpoch || 0) + 1; this.stopAudioPreview(true); },
   onShow() {
     const returning = this._visible === false;
     this._visible = true;
     if (this._token && this._token !== String(wx.getStorageSync('token') || '')) {
       this._previewEpoch = (this._previewEpoch || 0) + 1;
       this.stopAudioPreview(true);
-      this.setData({ mediaTarget: '', inlineBatchId: '', polishTask: null, libraryTab: '' });
+      this.setData({ mediaTarget: '', inlineBatchId: '', inlinePreviewVisible: false, polishTask: null, libraryTab: '' });
       return;
     }
     if (returning && !this.data.quote && !this.data.polishing) this.scheduleAutoQuote();
@@ -751,7 +751,12 @@ Page({
       if (typeof wx.pageScrollTo === 'function') wx.pageScrollTo({ selector: '#studio-result-anchor', duration: 220 });
     });
   },
-  collapseInlineResult() { this.setData({ inlineResultCollapsed: true }); },
+  onInlinePreviewChange(event) {
+    const visible = !!event.detail.visible;
+    if (visible) this.stopAudioPreview(true);
+    this.setData({ inlinePreviewVisible: visible });
+  },
+  collapseInlineResult() { this.setData({ inlineResultCollapsed: true, inlinePreviewVisible: false }); },
   expandInlineResult() {
     this.setData({ inlineResultCollapsed: false }, () => {
       if (typeof wx.pageScrollTo === 'function') wx.pageScrollTo({ selector: '#studio-result-anchor', duration: 220 });
@@ -767,7 +772,7 @@ Page({
       this._editVersion = (this._editVersion || 0) + 1;
     }
     this.setData(Object.assign({
-      inlineBatchId: '', inlineResultCollapsed: false, quote: null, quoteReady: false, notice: '', error: '',
+      inlineBatchId: '', inlineResultCollapsed: false, inlinePreviewVisible: false, quote: null, quoteReady: false, notice: '', error: '',
     }, newDraft ? { draft_id: '', revision: 0 } : {}));
     this.scheduleAutoQuote();
   },

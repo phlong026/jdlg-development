@@ -17,10 +17,9 @@
     <view wx:for="{{results}}" wx:key="result_id" class="result-item">
       <view class="result-item-row">
         <text class="result-item-title">视频 {{index + 1}}</text>
-        <button wx:if="{{item.status === 'completed'}}" class="result-button result-play" data-id="{{item.result_id}}" bindtap="play" loading="{{playingID === item.result_id}}" disabled="{{!!playingID}}">{{item.playback_url ? '刷新播放地址' : '播放'}}</button>
+        <button wx:if="{{item.status === 'completed'}}" class="result-button" data-id="{{item.result_id}}" bindtap="play" loading="{{playingID === item.result_id}}" disabled="{{!!playingID}}">播放</button>
         <text wx:else class="result-item-state">{{item.statusLabel}}</text>
       </view>
-      <video wx:if="{{item.playback_url}}" class="result-video" src="{{item.playback_url}}" data-id="{{item.result_id}}" data-url="{{item.playback_url}}" binderror="playbackError" controls autoplay enable-progress-gesture />
       <text wx:if="{{item.errorMessage}}" class="result-message result-error">{{item.errorMessage}}</text>
     </view>
     <button wx:if="{{batch.canCancel}}" class="result-button result-cancel" bindtap="cancelQueued" loading="{{cancelling}}" disabled="{{cancelling}}">取消排队任务</button>
@@ -31,3 +30,4 @@
     <button class="result-button" bindtap="retry" loading="{{loading}}" disabled="{{loading}}">重试</button>
   </view>
 </view>
+<fullscreen-video wx:if="{{previewURL}}" src="{{previewURL}}" bind:close="closeVideoPreview" bind:error="onVideoPreviewError" />

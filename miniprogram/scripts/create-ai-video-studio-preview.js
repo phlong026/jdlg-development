@@ -63,7 +63,7 @@ function copyStudioPages() {
     if (!entry.isFile() || !allowedPageExtensions.has(path.extname(entry.name))) continue;
     copyFile(path.join(pageSource, entry.name), path.join(pageOutput, entry.name));
   }
-  for (const component of ['material-sheet', 'inline-result']) {
+  for (const component of ['material-sheet', 'inline-result', 'fullscreen-video']) {
     const relativeDirectory = path.join('components', component);
     for (const extension of allowedPageExtensions) {
       const file = path.join(relativeDirectory, component + extension);
