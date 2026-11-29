@@ -17,7 +17,7 @@ for (const extension of ['ts', 'js']) test(`workbench ${extension} exposes the f
   assert.ok(menu.indexOf("action: 'contentWorkbench'") < menu.indexOf("action: 'aiVideoStudio'"));
   assert.ok(menu.indexOf("action: 'aiVideoStudio'") < menu.indexOf("action: 'customers'"));
   assert.doesNotMatch(menu, /designerHome/);
-  assert.match(source, /pages\/aivideostudio\/index/);
+  assert.match(source, /pages\/aivideostudio\/generate/);
   assert.doesNotMatch(source.match(/if \(action === 'aiVideoStudio'\)[\s\S]{0,300}/)[0], /pages\/aivideo\/aivideo/);
 });
 

@@ -1,0 +1,46 @@
+<view wx:if="{{activeTarget}}" class="sheet-host">
+  <view class="sheet-scrim" catchtap="dismiss" catchtouchmove="swallowTouch" />
+  <view class="sheet-panel" role="dialog" aria-label="{{title}}">
+    <view class="sheet-header">
+      <text class="sheet-title">{{title}}</text>
+      <button class="sheet-close" bindtap="dismiss" aria-label="关闭素材选择">×</button>
+    </view>
+
+    <view wx:if="{{!accessBlocked && (capabilities.image_upload_enabled || (activeTarget === 'reference' && capabilities.media_upload_enabled))}}" class="sheet-upload">
+      <button wx:if="{{capabilities.image_upload_enabled}}" class="sheet-action" data-type="image" bindtap="chooseUpload" disabled="{{choosing || uploading}}">上传图片</button>
+      <button wx:if="{{activeTarget === 'reference' && capabilities.media_upload_enabled}}" class="sheet-action" data-type="video" bindtap="chooseUpload" disabled="{{choosing || uploading}}">上传视频</button>
+      <button wx:if="{{activeTarget === 'reference' && capabilities.media_upload_enabled}}" class="sheet-action" data-type="audio" bindtap="chooseUpload" disabled="{{choosing || uploading}}">上传音频</button>
+    </view>
+    <text wx:elif="{{!accessBlocked && capabilities.image_upload_enabled === false && (activeTarget !== 'reference' || capabilities.media_upload_enabled === false)}}" class="sheet-upload-unavailable">暂无法上传，可选用已有素材</text>
+    <view wx:if="{{uploading}}" class="sheet-feedback">
+      <text aria-live="polite">{{uploadProgress === 100 ? '正在处理素材…' : '正在上传 ' + uploadProgress + '%'}}</text>
+      <button class="sheet-link" bindtap="cancelUpload">取消上传</button>
+    </view>
+    <text wx:if="{{uploadError}}" class="sheet-error" aria-live="polite">{{uploadError}}</text>
+
+    <view wx:if="{{!accessBlocked}}" class="sheet-library">
+      <text class="sheet-subtitle">我的素材</text>
+      <view wx:if="{{activeTarget === 'reference'}}" class="sheet-tabs">
+        <button wx:for="{{tabs}}" wx:key="type" class="sheet-tab {{mediaType === item.type ? 'sheet-tab-active' : ''}}" data-type="{{item.type}}" bindtap="selectType" aria-pressed="{{mediaType === item.type}}" disabled="{{choosing || uploading}}">{{item.label}}</button>
+      </view>
+    </view>
+    <scroll-view scroll-y="{{true}}" class="sheet-scroll sheet-scroll--{{items.length > 3 ? 'long' : items.length}}" style="{{items.length && (loading || listError || hasMore) && items.length < 4 ? 'height: ' + (items.length * 98 + 115) + 'rpx;' : ''}}">
+      <button wx:for="{{items}}" wx:key="media_id" class="sheet-item" data-id="{{item.media_id}}" bindtap="selectItem" disabled="{{choosing || uploading}}">
+        <image wx:if="{{item.sheetPreview}}" class="sheet-thumb" src="{{item.sheetPreview}}" mode="aspectFill" lazy-load="{{true}}" />
+        <view wx:else class="sheet-placeholder"><text>{{item.typeLabel}}</text></view>
+        <view class="sheet-item-info">
+          <text class="sheet-item-title">{{item.name || item.typeLabel}}</text>
+          <text class="sheet-item-meta">{{item.duration_seconds ? item.duration_seconds + ' 秒' : item.typeLabel}}</text>
+        </view>
+        <text class="sheet-item-chevron" aria-hidden="true">›</text>
+      </button>
+      <view wx:if="{{loading}}" class="sheet-state" aria-live="polite">正在加载素材…</view>
+      <view wx:elif="{{listError}}" class="sheet-state">
+        <text class="sheet-error" aria-live="polite">{{listError}}</text>
+        <button wx:if="{{!accessBlocked}}" class="sheet-link" bindtap="retryList">重试</button>
+      </view>
+      <view wx:elif="{{!items.length}}" class="sheet-state">暂无可选素材</view>
+      <button wx:elif="{{hasMore}}" class="sheet-link sheet-more" bindtap="loadMore">加载更多</button>
+    </scroll-view>
+  </view>
+</view>

@@ -67,7 +67,8 @@ test('frame selection stays image-only at navigation and apply boundaries', () =
   const definition = loadPage('generate', {}, wx);
   const page = mount(definition, { first_frame_media_id: '', last_frame_media_id: '', firstFrame: {}, lastFrame: {} }, wx);
   page.chooseMaterial({ currentTarget: { dataset: { target: 'first_frame' } } });
-  assert.match(navigations[0].url, /allowed_type=image/);
+  assert.equal(navigations.length, 0);
+  assert.equal(page.data.mediaTarget, 'first_frame');
   page.applyMaterial('first_frame', { media_id: 'video-1', media_type: 'video', url: 'https://example.com/video.mp4' });
   assert.equal(page.data.first_frame_media_id, '');
   assert.match(toasts.at(-1).title, /图片/);

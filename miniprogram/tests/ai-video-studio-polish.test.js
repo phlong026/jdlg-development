@@ -95,7 +95,8 @@ test('editor only creates a polish task after a visible matching price is confir
   assert.match(page.data.notice, /价格已更新/);
   await page.startPolish();
   assert.equal(calls.filter(item => item[0] === 'create').length, 1);
-  assert.match(calls.find(item => item[0] === 'navigate')[1].url, /task_id=task-1/);
+  assert.equal(calls.some(item => item[0] === 'navigate'), false);
+  assert.equal(page.data.polishTask.task_id, 'task-1');
 });
 
 test('pending polish is checked before any draft write or revision change', async () => {
@@ -142,12 +143,13 @@ test('pending recovery adopts the task snapshot after revision-only autoquote bu
   const navigations = [];
   global.wx = { getStorageSync: () => 'account-a', navigateTo: value => navigations.push(value) };
   const snapshot = { mode: 'text', prompt: '同一内容', reference_prompt: '', first_frame_media_id: '', last_frame_media_id: '', references: [], ratio: '16:9', resolution: '768p', duration: 5, quantity: 1 };
-  const task = { task_id: 'task-1', draft_id: 'draft-1', draft_revision: 2, input_hash: 'hash-1', input_snapshot: snapshot, status: 'completed' };
+  const task = { task_id: 'task-1', draft_id: 'draft-1', draft_revision: 2, input_hash: 'hash-1', input_snapshot: snapshot, status: 'completed', optimized_prompt: '同一内容的结果' };
   const api = { pendingPolish: () => ({ quote_id: 'q', idempotency_key: 'k', task_id: 'task-1' }), getPolishTask: async () => task };
   const page = mount(loadPage(generatePath, api), Object.assign({ draft_id: 'draft-1', revision: 4, polishPending: true }, snapshot));
   page._token = 'account-a'; page._sessionEpoch = 1; page._editVersion = 3;
   await page.checkPolishPending();
-  navigations[0].events.adopted({ prompt: '同一内容的结果', draft_id: 'draft-1', draft_revision: 2, input_fingerprint: 'hash-1' });
+  page.adoptInlinePolish();
+  assert.equal(navigations.length, 0);
   assert.equal(page.data.prompt, '同一内容的结果');
 
   const badNavigations = [];
@@ -155,7 +157,8 @@ test('pending recovery adopts the task snapshot after revision-only autoquote bu
   const bad = mount(loadPage(generatePath, api), Object.assign({ draft_id: 'draft-1', revision: 4, polishPending: true }, snapshot, { prompt: '已经改过' }));
   bad._token = 'account-a'; bad._sessionEpoch = 1; bad._editVersion = 3;
   await bad.checkPolishPending();
-  badNavigations[0].events.adopted({ prompt: '不应采用', draft_id: 'draft-1', draft_revision: 2, input_fingerprint: 'hash-1' });
+  bad.adoptInlinePolish();
+  assert.equal(badNavigations.length, 0);
   assert.equal(bad.data.prompt, '已经改过');
 });
 
@@ -172,13 +175,14 @@ test('editor serializes polishing with save, quote and video submission and paus
   assert.equal(writes, 0);
 });
 
-test('adoption callback changes only the matching prompt and invalidates the video quote', () => {
+test('inline adoption changes only the matching prompt and invalidates the video quote', () => {
   const navigation = [];
   global.wx = { getStorageSync: () => 'account-a', navigateTo: options => navigation.push(options) };
   const page = mount(loadPage(generatePath, { pendingPolish: () => null }), { draft_id: 'draft-1', revision: 3, mode: 'reference', reference_prompt: '原文', references: [{ media_id: 'r1', media_type: 'image', purpose: '风格', position: 1 }], ratio: '16:9', resolution: '768p', duration: 5, quantity: 1, quote: { quote_id: 'video' }, quoteReady: true });
   page._token = 'account-a'; page._sessionEpoch = 1; page._editVersion = 4;
-  page.openPolishTask({ task_id: 'task-1', input_hash: 'hash' }, { editVersion: 4, draftID: 'draft-1', revision: 3, fingerprint: page.polishFingerprint() });
-  navigation[0].events.adopted({ prompt: '润色结果', draft_id: 'draft-1', draft_revision: 3, input_fingerprint: 'hash' });
+  page.openPolishTask({ task_id: 'task-1', input_hash: 'hash', status: 'completed', draft_id: 'draft-1', draft_revision: 3, optimized_prompt: '润色结果' }, { editVersion: 4, draftID: 'draft-1', revision: 3, fingerprint: page.polishFingerprint() });
+  page.adoptInlinePolish();
+  assert.equal(navigation.length, 0);
   assert.equal(page.data.reference_prompt, '润色结果');
   assert.equal(page.data.quote, null);
   assert.equal(page.data.prompt, '');
@@ -191,12 +195,13 @@ test('stale adoption is rejected after local edit, material change or account sw
   const page = mount(loadPage(generatePath, { pendingPolish: () => null }), { draft_id: 'draft-1', revision: 2, mode: 'text', prompt: '原文', references: [], ratio: '16:9', resolution: '768p', duration: 5, quantity: 1 });
   page._token = token; page._sessionEpoch = 1; page._editVersion = 1;
   const frozen = { editVersion: 1, draftID: 'draft-1', revision: 2, fingerprint: page.polishFingerprint() };
-  page.openPolishTask({ task_id: 'task-1' }, frozen);
+  page.openPolishTask({ task_id: 'task-1', status: 'completed', draft_id: 'draft-1', draft_revision: 2, optimized_prompt: '迟到结果' }, frozen);
   page._editVersion = 2;
-  navigation[0].events.adopted({ prompt: '迟到结果', draft_id: 'draft-1', draft_revision: 2, input_fingerprint: frozen.fingerprint });
+  page.adoptInlinePolish();
   assert.equal(page.data.prompt, '原文');
   token = 'account-b';
-  navigation[0].events.adopted({ prompt: '跨账号结果', draft_id: 'draft-1', draft_revision: 2, input_fingerprint: frozen.fingerprint });
+  page.adoptInlinePolish();
+  assert.equal(navigation.length, 0);
   assert.equal(page.data.prompt, '原文');
 });
 

@@ -1,0 +1,33 @@
+<view wx:if="{{batchId}}" class="inline-result">
+  <view class="result-header">
+    <text class="result-heading">生成结果</text>
+    <text wx:if="{{statusLabel}}" class="result-status {{batch.status}}">{{statusLabel}}</text>
+    <button class="result-collapse" bindtap="close">收起</button>
+  </view>
+
+  <text wx:if="{{loading}}" class="result-message">正在读取任务…</text>
+  <block wx:if="{{batch}}">
+    <text wx:if="{{batch.status === 'uncertain'}}" class="result-message">生成状态和费用待核对，请稍候。</text>
+    <text wx:if="{{!results.length && (batch.status === 'queued' || batch.status === 'running')}}" class="result-message">等待视频结果</text>
+    <view class="result-charge">
+      <text>预计 {{batch.estimated}} 灵石</text>
+      <text>已结算 {{batch.settled}} 灵石</text>
+      <text wx:if="{{batch.refunded}}">已退回 {{batch.refunded}} 灵石</text>
+    </view>
+    <view wx:for="{{results}}" wx:key="result_id" class="result-item">
+      <view class="result-item-row">
+        <text class="result-item-title">视频 {{index + 1}}</text>
+        <button wx:if="{{item.status === 'completed'}}" class="result-button result-play" data-id="{{item.result_id}}" bindtap="play" loading="{{playingID === item.result_id}}" disabled="{{!!playingID}}">{{item.playback_url ? '刷新播放地址' : '播放'}}</button>
+        <text wx:else class="result-item-state">{{item.statusLabel}}</text>
+      </view>
+      <video wx:if="{{item.playback_url}}" class="result-video" src="{{item.playback_url}}" data-id="{{item.result_id}}" data-url="{{item.playback_url}}" binderror="playbackError" controls autoplay enable-progress-gesture />
+      <text wx:if="{{item.errorMessage}}" class="result-message result-error">{{item.errorMessage}}</text>
+    </view>
+    <button wx:if="{{batch.canCancel}}" class="result-button result-cancel" bindtap="cancelQueued" loading="{{cancelling}}" disabled="{{cancelling}}">取消排队任务</button>
+  </block>
+  <text wx:if="{{actionError}}" class="result-message result-error">{{actionError}}</text>
+  <view wx:if="{{loadError}}" class="result-error-row">
+    <text class="result-message result-error">{{loadError}}</text>
+    <button class="result-button" bindtap="retry" loading="{{loading}}" disabled="{{loading}}">重试</button>
+  </view>
+</view>

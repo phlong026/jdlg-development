@@ -124,7 +124,7 @@ test('工作台授权先返回时仍保留 AI 视频第四格，认证完成后�
   const approvedAI = harness.page.data.workbenchMenuItems.find(item => item.action === 'aiVideoStudio');
   assert.equal(approvedAI.available, true);
   harness.page.onWorkbenchMenuTap({ currentTarget: { dataset: { action: 'aiVideoStudio' } } });
-  assert.deepEqual(harness.navigations, ['/pages/aivideostudio/index']);
+  assert.deepEqual(harness.navigations, ['/pages/aivideostudio/generate']);
 });
 
 test('账号切换后旧请求不能把前一个账号的工作台重新显示', async () => {

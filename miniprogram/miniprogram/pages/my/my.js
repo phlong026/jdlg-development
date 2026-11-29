@@ -1124,7 +1124,7 @@ Page({
                 return;
             }
             wx.navigateTo({
-                url: '/pages/aivideostudio/index',
+                url: '/pages/aivideostudio/generate',
                 fail: () => {
                     wx.showToast({
                         title: '页面跳转失败',
