@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -113,7 +114,7 @@ func TestWorkbenchWritingIncludedWithoutWalletChargeAndGenericChatStillBills(t *
 			})
 			response := httptest.NewRecorder()
 			// Client flags must never make the ordinary chat endpoint free.
-			req := httptest.NewRequest(http.MethodPost, "/stream", strings.NewReader(`{"messages":[{"role":"user","content":"写一段说明"}],"included":true,"workbench_authorized":true}`))
+			req := httptest.NewRequest(http.MethodPost, "/stream", strings.NewReader(`{"messages":[{"role":"user","content":"写一段说明"}],"included":true,"workbench_authorized":true,"expected_stones":"ignored by generic chat"}`))
 			req.Header.Set("Content-Type", "application/json")
 			router.ServeHTTP(response, req)
 			if response.Code != tc.expectedStatus || wallet.balance != tc.expectedBalance || wallet.writes != tc.expectedWrites {
@@ -141,6 +142,13 @@ func TestWorkbenchWritingRejectsUnsignedPrincipalAndClientFreeFlags(t *testing.T
 		router.ServeHTTP(response, req)
 		if response.Code != http.StatusUnauthorized {
 			t.Fatalf("unsigned request status=%d body=%s", response.Code, response.Body.String())
+		}
+		quote := httptest.NewRequest(http.MethodGet, "/api/v1/miniprogram/workbench/writing/quote", nil)
+		quote.Header.Set("token", token)
+		response = httptest.NewRecorder()
+		router.ServeHTTP(response, quote)
+		if response.Code != http.StatusUnauthorized {
+			t.Fatalf("unsigned quote status=%d body=%s", response.Code, response.Body.String())
 		}
 	}
 }
@@ -212,8 +220,13 @@ func TestWorkbenchWritingSignedSessionRechecksRevocationBeforeProvider(t *testin
 	cfg := &config.Config{}
 	cfg.AI.LaoZhangAPIKey = "unit-test-provider-key"
 	router := gin.New()
-	registerWorkbenchWritingRoute(router.Group("/api/v1"), model.NewCodeSessionRedisModel(db, rdb), model.NewUserModel(db), nil, nil, nil, cfg, "test")
+	wallet := &writingWallet{balance: 20}
+	walletDB := sql.OpenDB(writingWalletConnector{wallet})
+	defer walletDB.Close()
+	pricing := model.NewAIPricingModel(db, rdb)
+	registerWorkbenchWritingRoute(router.Group("/api/v1"), model.NewCodeSessionRedisModel(db, rdb), model.NewUserModel(db), model.NewUserRedisModel(walletDB, nil), pricing, nil, cfg, "test")
 	const path = "/api/v1/miniprogram/workbench/writing/stream"
+	const quotePath = "/api/v1/miniprogram/workbench/writing/quote"
 	body := []byte(`{"messages":[{"role":"user","content":"写一段说明"}],"user_id":999,"organization_id":999,"included":true}`)
 	for _, tc := range []struct {
 		name              string
@@ -231,6 +244,57 @@ func TestWorkbenchWritingSignedSessionRechecksRevocationBeforeProvider(t *testin
 			router.ServeHTTP(response, signedProfileGateJSONRequest(t, path, token, session.DeviceID, body))
 			if response.Code != tc.want || providerCalls != tc.calls {
 				t.Fatalf("status=%d providerCalls=%d body=%s", response.Code, providerCalls, response.Body.String())
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name                string
+		licensed, fails     bool
+		requestPrice, price int64
+		want, walletWrites  int
+		expectProvider      bool
+	}{
+		{"institution quote", true, false, 0, 7, 200, 0, true},
+		{"personal quote", false, false, 7, 7, 200, 1, true},
+		{"forged institution quote", false, false, 0, 7, 409, 0, false},
+		{"changed price", false, false, 7, 9, 409, 0, false},
+		{"institution newly active", true, false, 9, 9, 409, 0, false},
+		{"authority unavailable", true, true, 0, 7, 503, 0, false},
+		{"pricing unavailable", false, false, 0, 0, 503, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state.licensed, state.failure = tc.licensed, tc.fails
+			mr.Set("ai_pricing:scene:ai_chat_single", `{"version":1,"scene":"ai_chat_single","stones":`+strconv.FormatInt(tc.price, 10)+`}`)
+			beforeWrites, beforeBalance, beforeCalls := wallet.writes, wallet.balance, providerCalls
+			quote := httptest.NewRecorder()
+			router.ServeHTTP(quote, signedProfileGateRequest(t, quotePath, token, session.DeviceID))
+			if tc.want == 503 {
+				if quote.Code != 503 {
+					t.Fatalf("quote status=%d body=%s", quote.Code, quote.Body.String())
+				}
+			} else {
+				amount := tc.price
+				if tc.licensed {
+					amount = 0
+				}
+				var response struct {
+					Data struct {
+						Stones   int64 `json:"stones"`
+						Included bool  `json:"included"`
+					} `json:"data"`
+				}
+				if quote.Code != 200 || json.Unmarshal(quote.Body.Bytes(), &response) != nil || response.Data.Stones != amount || response.Data.Included != tc.licensed {
+					t.Fatalf("quote status=%d body=%s", quote.Code, quote.Body.String())
+				}
+			}
+			if wallet.writes != beforeWrites || providerCalls != beforeCalls {
+				t.Fatal("a quote must not spend stones or call the provider")
+			}
+			confirmed := strings.TrimSuffix(string(body), "}") + `,"expected_stones":` + strconv.FormatInt(tc.requestPrice, 10) + `}`
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, signedProfileGateJSONRequest(t, path, token, session.DeviceID, []byte(confirmed)))
+			if response.Code != tc.want || wallet.writes-beforeWrites != tc.walletWrites || (providerCalls > beforeCalls) != tc.expectProvider || beforeBalance-wallet.balance != int64(tc.walletWrites)*tc.price {
+				t.Fatalf("status=%d balance=%d writes=%d providerCalls=%d body=%s", response.Code, wallet.balance, wallet.writes, providerCalls, response.Body.String())
 			}
 		})
 	}

@@ -62,22 +62,27 @@ func handleChatStream(c *gin.Context, codeSessionModel *model.CodeSessionRedisMo
 	handleChatStreamWithEntitlement(c, userModel, pricingModel, apiConfigModel, cfg, false)
 }
 
-// included is supplied only by the workbench route after its server-side grant
-// check. It is never taken from request JSON, headers, or general AI membership.
+func chatStreamSession(c *gin.Context, req ChatStreamRequest) *model.CodeSession {
+	if len(req.Messages) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "消息列表不能为空"})
+		return nil
+	}
+
+	codeSession := GetTokenCodeSession(c)
+	if codeSession == nil {
+		c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未通过token验证"})
+	}
+	return codeSession
+}
+
 func handleChatStreamWithEntitlement(c *gin.Context, userModel *model.UserRedisModel, pricingModel aiPricingReader, apiConfigModel *model.AIAPIConfigModel, cfg *config.Config, included bool) {
 	var req ChatStreamRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": FormatValidationError("参数错误: " + err.Error())})
 		return
 	}
-	if len(req.Messages) == 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "消息列表不能为空"})
-		return
-	}
-
-	codeSession := GetTokenCodeSession(c)
+	codeSession := chatStreamSession(c, req)
 	if codeSession == nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未通过token验证"})
 		return
 	}
 
@@ -90,6 +95,11 @@ func handleChatStreamWithEntitlement(c *gin.Context, userModel *model.UserRedisM
 			pricing = &model.AIPricing{Stones: 0}
 		}
 	}
+	serveChatStream(c, req, codeSession, userModel, pricing, apiConfigModel, cfg)
+}
+
+// pricing is resolved before entering the shared wallet and streaming path.
+func serveChatStream(c *gin.Context, req ChatStreamRequest, codeSession *model.CodeSession, userModel *model.UserRedisModel, pricing *model.AIPricing, apiConfigModel *model.AIAPIConfigModel, cfg *config.Config) {
 	if pricing.Stones > 0 {
 		if err := userModel.DeductStones(codeSession.UserID, pricing.Stones); err != nil {
 			if errors.Is(err, model.ErrInsufficientStones) {
@@ -194,6 +204,7 @@ func handleChatStreamWithEntitlement(c *gin.Context, userModel *model.UserRedisM
 
 	// 请求体与流解析使用接口协议，模型与密钥独立跟随供应商。
 	var requestJSON []byte
+	var err error
 	if provider.completions {
 		// OpenAI 兼容格式：messages 数组，content 为字符串
 		messages := make([]map[string]string, 0, len(req.Messages)+1)

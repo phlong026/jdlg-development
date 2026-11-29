@@ -42,9 +42,9 @@
 
 ## 计费边界
 
-项目管理、内容管理、客户跟踪原有操作不增加个人收费。原工作台 AI 文案使用通用聊天扣费接口，本次改为独立的 `POST /api/v1/miniprogram/workbench/writing/stream`：服务器先验证微信会话及完整工作台权限，再以零个人扣费执行写作。包括内容编辑、项目笔记内的 AI 辅助和文案的继续对话。
+项目管理、内容管理、客户跟踪原有操作不增加个人收费。内容编辑、项目笔记中的 AI 辅助及文案继续对话使用工作台写作接口。服务器验证微信会话和原有数据范围，机构授权有效时免扣个人灵石，其余有权发起写作的账号按后台 `ai_chat_single` 每次生成价扣费。小程序生成前查询报价，个人付费须确认，取消时不发起生成。
 
-免扣费值只由服务器路由传给内部处理函数。客户端传入 `included`、`organization_id` 或 `user_id` 均不能取得资格或修改计费。普通 `/ai/chat/stream` 仍按既有价格扣费及退款；AI 视频、个人 AI 图片等独立业务保持原规则。普通视频笔记仍属于内容管理。
+报价响应中的 `included` 表示当前机构授权可免扣，`stones` 表示该次个人费用。新版生成请求回传 `expected_stones`，服务器重查授权与价格，额度变化时返回 409 并要求重新确认。报价或授权存储不可用时返回 503。旧版生成请求不带 `expected_stones` 时仍要求已有机构授权。普通 `/ai/chat/stream`、AI 视频和个人 AI 图片沿用各自计费规则。
 
 AI 视频自己的上传、生成与计费不受机构许可变化影响；其中引用已有工作台素材、把结果回填到工作台内容或项目等交叉操作，仍须具有有效工作台授权及原内容范围权限。
 
@@ -64,7 +64,8 @@ AI 视频自己的上传、生成与计费不受机构许可变化影响；其�
 | GET | `/api/v1/management/users/:id/workbench-authorization` | 用户详情授权卡 |
 | GET | `/api/v1/management/users` | 增加 `organization_id`、`workbench_status` 筛选与 `workbench_authorization` 字段 |
 | GET | `/api/v1/miniprogram/workbench-authorization` | 当前微信会话自己的授权状态；已登录但未授权仍正常返回状态 |
-| POST | `/api/v1/miniprogram/workbench/writing/stream` | 授权期内 AI 文案，核验签名、账号、授权和原数据范围 |
+| GET | `/api/v1/miniprogram/workbench/writing/quote` | 当前签名账号的 AI 写作报价 `{stones, included}` |
+| POST | `/api/v1/miniprogram/workbench/writing/stream` | 发送 `messages`、`system_prompt`、`expected_stones`，重查数据范围、实时价格与机构资格后进行流式写作 |
 
 响应沿用 `{code,msg,data}`。机构数据的 `purchased_seats` 为加购名额数，`seat_limit` 是 10 加加购名额数。机构详情的 `seat_changes` 返回最近 10 条调整记录，包含前后加购数、操作人 ID 与时间。机构和授权状态响应包含只读字段 `unlimited_seats`，为 `true` 时 `seat_limit` 和 `remaining_seats` 为 0，表示上限不适用，`used_seats` 仍是实际启用数。状态为 `active`、`unauthorized`、`not_started`、`expired`、`organization_disabled`、`member_disabled`、`account_banned`。受保护请求未获授权返回 403，数据库错误失败关闭。
 
