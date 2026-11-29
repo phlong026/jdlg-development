@@ -60,7 +60,7 @@ func (s *Service) organizeItemsForOwner(r Repository, scope Scope, owner string,
 			published = append(published, item)
 		}
 	}
-	publicItems, err := s.projectCollectionItems(r, scope, owner, published, nil)
+	publicItems, err := s.projectCollectionItems(r, scope, owner, published, nil, nil)
 	if err != nil {
 		return nil, err
 	}

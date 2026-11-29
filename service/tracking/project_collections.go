@@ -64,6 +64,7 @@ type ProjectCollectionItem struct {
 	Cover          *Asset     `json:"cover,omitempty"`
 	PublishedAt    *time.Time `json:"published_at,omitempty"`
 	Available      bool       `json:"available"`
+	Copied         bool       `json:"copied,omitempty"`
 }
 
 type ProjectCollection struct {
@@ -80,14 +81,15 @@ type ProjectCollection struct {
 	Version        int                     `json:"version"`
 	CreatorActor   int64                   `json:"-"`
 	// Collaborators 只读共享的协作者列表（B10 方案A）。
-	Collaborators  []int64                 `json:"collaborators,omitempty"`
-	CreatedAt      time.Time               `json:"created_at"`
-	UpdatedAt      time.Time               `json:"updated_at"`
-	PublishedAt    *time.Time              `json:"published_at,omitempty"`
-	AggregateItems []ProjectCollectionItem `json:"aggregate_items,omitempty"`
-	DirectCount    int                     `json:"direct_count"`
-	ChildCount     int                     `json:"child_count"`
-	TotalCount     int                     `json:"total_count"`
+	Collaborators   []int64                 `json:"collaborators,omitempty"`
+	CreatedAt       time.Time               `json:"created_at"`
+	UpdatedAt       time.Time               `json:"updated_at"`
+	PublishedAt     *time.Time              `json:"published_at,omitempty"`
+	AggregateItems  []ProjectCollectionItem `json:"aggregate_items,omitempty"`
+	DirectCount     int                     `json:"direct_count"`
+	ChildCount      int                     `json:"child_count"`
+	TotalCount      int                     `json:"total_count"`
+	referenceOwners map[string]string
 }
 
 type ProjectCollectionPage struct {
@@ -130,7 +132,8 @@ type projectCollectionCreateRequest struct {
 
 type projectCollectionStored struct {
 	ProjectCollection
-	CreatorActor int64 `json:"creator_actor"`
+	CreatorActor    int64             `json:"creator_actor"`
+	ReferenceOwners map[string]string `json:"reference_owners,omitempty"`
 }
 
 // projectCollectionIndex is the bounded projection used for hierarchy counts.
@@ -153,7 +156,8 @@ type projectCollectionPublication struct {
 
 type publishedProjectCollectionStored struct {
 	PublishedProjectCollection
-	Owner string `json:"owner_id"`
+	Owner           string            `json:"owner_id"`
+	ReferenceOwners map[string]string `json:"reference_owners,omitempty"`
 }
 
 type projectCollectionRevocation struct {
@@ -221,6 +225,7 @@ func projectCollectionChildren(r Repository, scope Scope, parent ProjectCollecti
 		}
 		if stored.Status != "deleted" {
 			stored.ProjectCollection.CreatorActor = stored.CreatorActor
+			stored.ProjectCollection.referenceOwners = stored.ReferenceOwners
 			children = append(children, stored.ProjectCollection)
 		}
 	}
@@ -286,7 +291,7 @@ func summarizeProjectCollection(collection ProjectCollection, children []project
 }
 
 func projectCollectionRecord(kind string, collection ProjectCollection, at time.Time) Record {
-	row := record(kind, collection.ID, collection.Owner, at, projectCollectionStored{ProjectCollection: collection, CreatorActor: collection.CreatorActor})
+	row := record(kind, collection.ID, collection.Owner, at, projectCollectionStored{ProjectCollection: collection, CreatorActor: collection.CreatorActor, ReferenceOwners: collection.referenceOwners})
 	row.Visitor = projectCollectionActorKey(collection.CreatorActor)
 	row.Session = collection.ParentID
 	row.Content = collection.ID
@@ -312,7 +317,7 @@ func (s *Service) projectCollectionAccess(scope Scope) error {
 	return s.publishedMaterialAccess(scope)
 }
 
-func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string, input []ProjectCollectionItemInput, original []ProjectCollectionItem) ([]ProjectCollectionItem, error) {
+func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string, input []ProjectCollectionItemInput, original []ProjectCollectionItem, referenceOwners map[string]string) ([]ProjectCollectionItem, error) {
 	if len(input) > MaxProjectCollectionItems {
 		return nil, fail(400, fmt.Sprintf("每个合集最多 %d 个作品，请移除部分作品后重试", MaxProjectCollectionItems))
 	}
@@ -346,7 +351,7 @@ func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string
 			}
 		}
 	}
-	resolved, owners, err := s.projectCollectionSources(r, ownerScope(scope, owner), targets)
+	resolved, owners, err := s.projectCollectionSources(r, collectionReferenceScope(owner, referenceOwners), targets)
 	if err != nil {
 		return nil, err
 	}
@@ -377,14 +382,15 @@ func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string
 		}
 		key := contentKey(target.ContentID, target.ContentVersion)
 		item, ok := resolved[key]
-		if !ok || owners[key] != owner {
+		expectedOwner := collectionReferenceOwner(owner, referenceOwners, key)
+		if !ok || owners[key] != expectedOwner || (expectedOwner != owner && !originalRefs[target]) {
 			unavailable = append(unavailable, ProjectCollectionItemInput{ContentID: target.ContentID, ContentVersion: target.ContentVersion})
 			continue
 		}
 		items = append(items, ProjectCollectionItem{
 			Type: item.Type, Presentation: item.Presentation,
 			RouteKey: item.RouteKey, ContentID: item.ContentID, ContentVersion: item.ContentVersion,
-			Title: item.Title, Cover: item.Cover, PublishedAt: item.PublishedAt, Available: true,
+			Title: item.Title, Cover: item.Cover, PublishedAt: item.PublishedAt, Available: true, Copied: expectedOwner != owner,
 		})
 	}
 	if len(unavailable) > 0 {
@@ -459,7 +465,7 @@ func (s *Service) projectCollectionForPublication(r Repository, scope Scope, col
 	if len(input) == 0 {
 		return ProjectCollection{}, fail(400, "请先添加可公开发布的作品")
 	}
-	items, err := s.projectCollectionItems(r, scope, collection.Owner, input, collection.Items)
+	items, err := s.projectCollectionItems(r, scope, collection.Owner, input, collection.Items, collection.referenceOwners)
 	if err != nil {
 		return ProjectCollection{}, err
 	}
@@ -491,7 +497,7 @@ func (s *Service) projectCollectionAvailability(r Repository, scope Scope, colle
 	if err != nil {
 		return ProjectCollection{}, err
 	}
-	resolved, owners, err := s.projectCollectionSources(r, ownerScope(scope, collection.Owner), targets)
+	resolved, owners, err := s.projectCollectionSources(r, collectionReferenceScope(collection.Owner, collection.referenceOwners), targets)
 	if err != nil {
 		return ProjectCollection{}, err
 	}
@@ -511,12 +517,13 @@ func (s *Service) projectCollectionAvailability(r Repository, scope Scope, colle
 		}
 		key := contentKey(item.ContentID, item.ContentVersion)
 		source, ok := resolved[key]
-		item.Available = ok && owners[key] == collection.Owner
+		expectedOwner := collectionReferenceOwner(collection.Owner, collection.referenceOwners, key)
+		item.Available = ok && owners[key] == expectedOwner
 		if item.Available {
 			item = ProjectCollectionItem{
 				Type: source.Type, Presentation: source.Presentation,
 				RouteKey: source.RouteKey, ContentID: source.ContentID, ContentVersion: source.ContentVersion,
-				Title: source.Title, Cover: source.Cover, PublishedAt: source.PublishedAt, Available: true,
+				Title: source.Title, Cover: source.Cover, PublishedAt: source.PublishedAt, Available: true, Copied: expectedOwner != collection.Owner,
 			}
 		} else {
 			item.Cover = nil
@@ -571,6 +578,7 @@ func projectCollectionOwned(r Repository, scope Scope, id string) (ProjectCollec
 	}
 	collection = stored.ProjectCollection
 	collection.CreatorActor = stored.CreatorActor
+	collection.referenceOwners = stored.ReferenceOwners
 	if collection.ID != id || collection.CreatorActor != scope.Actor || !scope.Allows(collection.Owner) || collection.Status == "deleted" {
 		return ProjectCollection{}, fail(404, "合集不可访问")
 	}
@@ -635,7 +643,7 @@ func (s *Service) SaveProjectCollection(ctx context.Context, scope Scope, id str
 			if !errors.Is(err, ErrNotFound) {
 				return err
 			}
-			items, err := s.projectCollectionItems(r, scope, in.Owner, in.Items, nil)
+			items, err := s.projectCollectionItems(r, scope, in.Owner, in.Items, nil, nil)
 			if err != nil {
 				return err
 			}
@@ -671,12 +679,13 @@ func (s *Service) SaveProjectCollection(ctx context.Context, scope Scope, id str
 		if err = validateProjectCollectionParent(r, scope, existing, existing.Owner, parentID); err != nil {
 			return err
 		}
-		items, err := s.projectCollectionItems(r, scope, in.Owner, in.Items, existing.Items)
+		items, err := s.projectCollectionItems(r, scope, in.Owner, in.Items, existing.Items, existing.referenceOwners)
 		if err != nil {
 			return err
 		}
 		existing.Title, existing.Description, existing.ParentID = in.Title, in.Description, parentID
 		existing.Items, existing.Cover = items, projectCollectionCover(items, in.CoverItemIndex)
+		existing.referenceOwners = retainedReferenceOwners(items, existing.referenceOwners)
 		existing.CoverItemIndex = in.CoverItemIndex
 		existing.Revision++
 		existing.UpdatedAt = now
@@ -893,7 +902,7 @@ func (s *Service) PublishProjectCollection(ctx context.Context, scope Scope, id 
 		collection.Revision++
 		collection.UpdatedAt, collection.PublishedAt = now, &now
 		out = PublishedProjectCollection{ID: collection.ID, Title: collection.Title, Description: collection.Description, Cover: public.Cover, CoverItemIndex: public.CoverItemIndex, Items: public.Items, Status: "published", Revision: collection.Revision, Version: collection.Version, PublishedAt: now, Owner: collection.Owner}
-		versionRow := record(projectCollectionVersionKind, projectCollectionVersionKey(collection.ID, collection.Version), collection.Owner, now, publishedProjectCollectionStored{PublishedProjectCollection: out, Owner: collection.Owner})
+		versionRow := record(projectCollectionVersionKind, projectCollectionVersionKey(collection.ID, collection.Version), collection.Owner, now, publishedProjectCollectionStored{PublishedProjectCollection: out, Owner: collection.Owner, ReferenceOwners: retainedReferenceOwners(public.Items, collection.referenceOwners)})
 		versionRow.Content = collection.ID
 		if err = r.Insert(versionRow); err != nil {
 			return err
@@ -928,15 +937,15 @@ func (s *Service) ReadPublishedProjectCollection(ctx context.Context, id string,
 		for _, item := range out.Items {
 			targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
 		}
-		publicScope := Scope{Owners: []string{out.Owner}}
-		available, _, err := s.projectCollectionSources(r, publicScope, targets)
+		available, owners, err := s.projectCollectionSources(r, collectionReferenceScope(out.Owner, published.ReferenceOwners), targets)
 		if err != nil {
 			return err
 		}
 		items := make([]ProjectCollectionItem, 0, len(targets))
 		for position, target := range targets {
-			item, ok := available[contentKey(target.ContentID, target.ContentVersion)]
-			if !ok {
+			key := contentKey(target.ContentID, target.ContentVersion)
+			item, ok := available[key]
+			if !ok || owners[key] != collectionReferenceOwner(out.Owner, published.ReferenceOwners, key) {
 				items = append(items, ProjectCollectionItem{Available: false})
 				continue
 			}
@@ -1008,7 +1017,8 @@ func (s *Service) projectCollectionItemContent(ctx context.Context, r Repository
 	if err != nil {
 		return Content{}, err
 	}
-	if out.ID != item.ContentID || out.Version != item.ContentVersion || out.Owner != collection.Owner || out.Status != "published" {
+	expectedOwner := collectionReferenceOwner(collection.Owner, collection.ReferenceOwners, contentKey(item.ContentID, item.ContentVersion))
+	if out.ID != item.ContentID || out.Version != item.ContentVersion || out.Owner != expectedOwner || out.Status != "published" {
 		return Content{}, fail(404, "合集作品不可访问")
 	}
 	return out, nil

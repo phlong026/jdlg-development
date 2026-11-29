@@ -53,6 +53,16 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 		out, err := svc.ProjectCollectionCandidates(c.Request.Context(), currentScope, c.Query("cursor"), limit, c.Query("q"))
 		trackingResponse(c, out, err)
 	})
+	collections.GET("/discover", newProjectCollectionDiscoveryHandler(svc))
+	collections.POST("/:id/versions/:version/copy", func(c *gin.Context) {
+		var input tracking.ProjectCollectionCopyInput
+		if !trackingBindLimit(c, &input, 8<<10) {
+			return
+		}
+		version, _ := strconv.Atoi(c.Param("version"))
+		out, err := svc.CopyPublishedProjectCollection(c.Request.Context(), scope(c), c.Param("id"), version, input)
+		trackingResponse(c, out, err)
+	})
 	collections.GET("", func(c *gin.Context) {
 		limit, _ := strconv.Atoi(c.Query("limit"))
 		out, err := svc.ProjectCollections(c.Request.Context(), scope(c), c.Query("cursor"), limit)

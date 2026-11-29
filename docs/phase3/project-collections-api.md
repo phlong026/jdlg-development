@@ -44,6 +44,7 @@
 | --- | --- | --- |
 | `GET` | `/api/v1/miniprogram/workbench/project-collections/candidates` | `ProjectCollectionCandidates` |
 | `GET` | `/api/v1/miniprogram/workbench/project-collections` | `ProjectCollections` |
+| `GET` | `/api/v1/miniprogram/workbench/project-collections/discover` | `DiscoverProjectCollections` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections` | `SaveProjectCollection(..., "", ...)` |
 | `GET` | `/api/v1/miniprogram/workbench/project-collections/{id}` | `ProjectCollection` |
 | `PATCH` | `/api/v1/miniprogram/workbench/project-collections/{id}` | `SaveProjectCollection(..., id, ...)` |
@@ -59,6 +60,8 @@
 管理路由实现在 `service/route/project_collections.go`，必须挂到现有已签名的 workbench group，由服务端登录上下文构造 `Scope`，不得接受客户端传入 `actor`、`owner_id` 列表或 `Manage`。公开读取与既有 contentreader 一致：发布内容 GET 不要求管理权，小程序仍复用原登录／昵称门禁。公开路由只接受合集 ID、版本和目录位置，不直接读取版本记录中的原标题来绕过当前来源检查。
 
 打开单个作品的 GET 在合集及发布版本仍可访问、指定位置无可打开作品时，返回 HTTP 404、`code: 404`、`msg: "合集作品不可访问"` 及 `data.reason: "project_collection_item_unavailable"`。错误只标识请求位置不可用，客户端可保留目录并继续浏览其他作品。目录本身不可访问、路径参数格式无效以及正文或媒体请求失败时，沿用各自已有的错误响应。
+
+「他人」发现列表沿用已登录的工作台授权，仅返回同租户内其他创作者当前公开发布的合集版本。每项包含 `collection_id`、`title`、`description`、`version`、`published_at` 和 `item_count`，有效版本和可见字段取自发布快照。草稿修改的标题、归属、协作者、正文及媒体均不出现在响应中。结果按发布日期降序，用 `cursor` 和 `limit` 翻页，默认 20 项，最多 50 项。响应的 `next_cursor` 为空表示没有下一页。
 
 ## 5. C07 分享归因与统计
 
