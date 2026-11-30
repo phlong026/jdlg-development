@@ -28,7 +28,7 @@ for (const extension of ['ts', 'js']) {
 }
 
 function mountTemplate(importTemplate, requestViews) {
-  const writes = [], reads = [], toasts = [], navigations = [];
+  const writes = [], reads = [], toasts = [], navigations = [], modals = [];
   const storage = { token: "session-a", userInfo: { id: 15 } };
   const favoriteApi = {
     toggleFavorite(...args) {
@@ -49,11 +49,11 @@ function mountTemplate(importTemplate, requestViews) {
     exports: {},
     require: name => modules[name] || {},
     Page: options => { page = options; },
-    wx: { getStorageSync: key => storage[key], showToast: opts => toasts.push(opts.title), navigateTo: opts => navigations.push(opts.url), request: requestViews },
+    wx: { getStorageSync: key => storage[key], showToast: opts => toasts.push(opts.title), showModal: opts => modals.push(opts), navigateTo: opts => navigations.push(opts.url), request: requestViews },
   });
   Object.assign(page.data, { templateId: 15, token: 'session-a', likeCount: 2, template: { like_count: 2 } });
   page.setData = patch => Object.assign(page.data, patch);
-  return { page, writes, reads, toasts, navigations, storage };
+  return { page, writes, reads, toasts, navigations, modals, storage };
 }
 
 test('template favorite flips immediately, suppresses repeated taps and restores state on an unsuccessful write', async () => {
@@ -88,13 +88,46 @@ test('stale template favorite status cannot replace the latest write', async () 
 });
 
 
+test('template note action stays visible to guests and account changes', () => {
+  const button = wxml.match(/<button[^>]*bindtap="saveTemplateNote"[^>]*>/)?.[0];
+  assert.ok(button);
+  assert.doesNotMatch(button, /wx:if|hidden=/);
+});
+
+test('guests can log in from the visible template note action', async () => {
+  const { page, storage, modals, navigations } = mountTemplate(() => assert.fail('guest cannot import'));
+  page.data.contentReady = true;
+  delete storage.token;
+  await page.saveTemplateNote();
+  assert.match(modals[0].title, /登录/);
+  modals[0].success({ confirm: true });
+  assert.deepEqual(navigations, ['/pages/login/login']);
+});
+
+test('the template note action explains unavailable sources and workspace access without opening a draft', async () => {
+  for (const [statusCode, message] of [[404, '该模板不可存为图文笔记'], [403, '没有保存个人图文笔记的权限']]) {
+    let calls = 0;
+    const { page, modals, navigations } = mountTemplate(async () => {
+      calls++;
+      throw Object.assign(new Error(message), { statusCode });
+    });
+    Object.assign(page.data, { contentReady: true, template: { creator_user_id: 77 } });
+    await page.saveTemplateNote();
+    assert.equal(calls, 1);
+    assert.match(modals[0].content, statusCode === 404 ? /自己.*模板广场/ : /权限/);
+    assert.deepEqual(navigations, []);
+    assert.equal(page.data.savingTemplateNote, false);
+  }
+});
+
 test('the template owner opens one editable note and ignores a late account response', async () => {
   let finish, requests = [];
   const { page, navigations, storage } = mountTemplate((...args) => {
     requests.push(args);
     return new Promise(resolve => { finish = resolve; });
   });
-  Object.assign(page.data, { contentReady: true, canSaveTemplateNote: true, template: { creator_user_id: 15 } });
+  delete storage.userInfo; // The authenticated account may have no local profile cache.
+  Object.assign(page.data, { contentReady: true, template: { creator_user_id: 15 } });
   const save = page.saveTemplateNote();
   await page.saveTemplateNote();
   assert.equal(requests.length, 1);
