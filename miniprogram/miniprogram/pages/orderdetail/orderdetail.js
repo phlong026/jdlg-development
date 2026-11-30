@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const parameter_1 = require("../../utils/parameter");
 const virtualpay_1 = require("../../utils/virtualpay");
 const deviceFingerprint_1 = require("../../utils/deviceFingerprint");
+const order_amount_1 = require("../../utils/order-amount");
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const ORDER_DETAIL_SNAPSHOT_STORAGE_KEY = 'order_detail_snapshot';
 const ORDER_SCENE_TITLE_MAP = {
@@ -184,7 +185,7 @@ Page({
         const type = String(detail.type || 'consume');
         const status = String(detail.status || 'success');
         const reviewStatus = String(detail.review_status || detail.reviewStatus || 'not_applicable');
-        const amount = Number(detail.amount || 0);
+        const amount = Number(detail.amount_stones ?? detail.amount) || 0;
         return {
             id: Number(detail.id || 0),
             orderNo: String(detail.order_no || detail.orderNo || this.data.orderNo || ''),
@@ -196,7 +197,7 @@ Page({
             title: this.formatOrderTitle(String(detail.title || detail.name || ''), orderCategory),
             description: this.formatOrderDescription(String(detail.description || detail.desc || ''), orderCategory),
             amount,
-            amountText: Math.abs(amount).toFixed(2),
+            amountText: (0, order_amount_1.formatOrderStones)(amount),
             status,
             statusText: this.getStatusText(status),
             reviewStatus,
