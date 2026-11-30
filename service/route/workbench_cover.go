@@ -53,7 +53,7 @@ func serveAuthorizedListCover(c *gin.Context, svc *tracking.Service, asset track
 	c.Header("Cache-Control", "private, no-cache")
 	c.Header("ETag", etag)
 	c.Header("X-Content-Type-Options", "nosniff")
-	if c.GetHeader("If-None-Match") == etag {
+	if strings.TrimPrefix(c.GetHeader("If-None-Match"), "W/") == etag {
 		c.Status(http.StatusNotModified)
 		return
 	}
