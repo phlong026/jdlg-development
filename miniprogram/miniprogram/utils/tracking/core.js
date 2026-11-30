@@ -144,7 +144,10 @@ function createTracker(io) {
       }
     } finally {
       // A late completion must not release or invalidate a newer content entry.
-      if (request === p.request) p.entering = false;
+      if (request === p.request) {
+        p.entering = false;
+        if (!p.entryReady && p.route === 'pages/collectionreader/collectionreader') notifyObservation(p);
+      }
     }
   }
   function resume(p) {
@@ -152,6 +155,13 @@ function createTracker(io) {
     checkAccount();
     if (!p.entryReady && !p.entryRejected && p.ready && !p.entering) enter(p, p.share, !p.pendingEntry && !!p.share);
     else begin(p);
+  }
+  function visibleDirectory(key, id, version) {
+    checkAccount();
+    const p = pages.get(key);
+    if (!foreground || !p || active !== p || !p.visible || p.blocked) return null;
+    if (p.route !== 'pages/collectionreader/collectionreader' || (id !== undefined && (p.content.id !== id || p.content.version !== version))) return null;
+    return p;
   }
   async function flush() {
     if (!enabled || !consent || suspended || busy || io.wall() < retryAt) return;
@@ -281,9 +291,37 @@ function createTracker(io) {
       }
     },
     shareIntent(ctx, route, content, shareId, channel) { event({context:ctx,route,content:content||{},visible:false}, 'share_intent', {share_id:shareId,source_channel:channel}); },
-    collectionToken(key) {
-      checkAccount(); const p = pages.get(key);
-      return enabled && consent && !suspended && foreground && p && p.visible && p.ready && p.entryReady && p.context ? p.context.collectionShareToken || '' : '';
+    waitForCollectionEntry(key, id, version, awaitingConfig = () => false) {
+      const p = visibleDirectory(key, id, version);
+      if (!p || !p.share || p.entryReady || p.entryRejected) return false;
+      const originalAccount = account;
+      const pending = () => visibleDirectory(key, id, version) === p && account === originalAccount &&
+        !!p.share && !p.entryReady && !p.entryRejected && ((enabled && consent && !suspended) || awaitingConfig());
+      if (!pending()) return false;
+      if (!p.entering) resume(p);
+      return new Promise(resolve => {
+        // Render and consent configuration can finish in either order. Observe
+        // the same inbound visit until entry verification or a bounded read choice.
+        function finish() {
+          clearTimeout(timer);
+          p.observers.delete(changed);
+          resolve(pending());
+        }
+        function changed() {
+          // A lifecycle boundary may clear and restore an unused launch token
+          // within one call. Examine the settled state after it returns.
+          Promise.resolve().then(() => {
+            if (!pending() || (p.pendingEntry && !p.entering && !suspended)) finish();
+          });
+        }
+        const timer = setTimeout(finish, 1800);
+        p.observers.add(changed);
+        changed();
+      });
+    },
+    collectionToken(key, id, version) {
+      const p = visibleDirectory(key, id, version);
+      return enabled && consent && !suspended && p && p.ready && p.entryReady && p.context ? p.context.collectionShareToken || '' : '';
     },
     observation(key) { checkAccount(); return observation(pages.get(key)); },
     observe(key, listener) {

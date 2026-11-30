@@ -298,69 +298,108 @@ function confirmPreparedShare(page, key, channel) {
     return true;
   }, false);
 }
-// A timeline callback must return synchronously. Prepare at page readiness,
-// never by pretending its return value can await a network request.
+// Both native menus need a fully prepared card at the time of the gesture.
+const COLLECTION_READER_ROUTE = 'pages/collectionreader/collectionreader';
 function timelineCacheKey(original) { return JSON.stringify(original); }
-function cachedTimeline(state,key) {
+function collectionFriendKey(original) { return 'collection-friend:' + original.path; }
+function cachedShare(state, key) {
   const value=state&&state.shareCache&&state.shareCache[key],meta=state&&state.shareIds&&state.shareIds[key];
   return value&&meta&&meta.expires>Date.now()&&meta.context===state.context&&meta.view===state.view&&
     meta.account===safely(()=>String(wx.getStorageSync('token')||''),'')&&meta.validity===entryInvalidation ? value:null;
 }
+function matchesCollection(page, state, original) {
+  if (!state || state.route !== COLLECTION_READER_ROUTE || page.__trackingPlainShare || !original?.path) return false;
+  const {route, query} = splitPath(original.path, '');
+  return route === state.route && !plainShareMode(route, query) && !!state.content.id && state.content.version > 0 &&
+    query.collection_id === state.content.id && Number(query.collection_version) === state.content.version;
+}
+function collectionFriendShareReady(page, original) {
+  const s = getSDK(), observation = s && s.observation(page), state = s && s.get(page);
+  if (!observation?.active || !matchesCollection(page, state, original)) return false;
+  const key = collectionFriendKey(original);
+  return !!cachedShare(state, key) && state.shareIds[key].shareRevision === state.shareRevision;
+}
+function preheatCollectionFriendShare(page, original) {
+  return preheatNativeShare(page, original, 'app_message');
+}
 function preheatTimelineShare(page, original) {
+  return preheatNativeShare(page, original, 'timeline');
+}
+function preheatNativeShare(page, original, channel) {
   const s=getSDK();
-  // Observe current identity before reusing a credential, even if login changed
-  // storage between SDK heartbeats. Core boundaries are safe under observers.
+  // Resolve any account change before we inspect the current page's cache.
   if(s)s.observation(page);
   const state=s&&s.get(page);
   if(!s||!s.diagnostics().enabled||!state||trackingPreview(page)||page.__trackingConsentVisible===false||!original||typeof original!=='object'||!Object.keys(original).length)return Promise.resolve(null);
-  const key=timelineCacheKey(original),account=safely(()=>String(wx.getStorageSync('token')||''),''),validity=entryInvalidation;
-  const binding=JSON.stringify(state.content),cached=cachedTimeline(state,key);
-  state.timelineKey=key;
-  if(cached)return Promise.resolve(cached);
+  const account=safely(()=>String(wx.getStorageSync('token')||''),''),validity=entryInvalidation;
+  const friend = channel === 'app_message';
+  if (friend && (!account || !matchesCollection(page, state, original))) return Promise.resolve(null);
+  const key = friend ? collectionFriendKey(original) : timelineCacheKey(original);
+  const keySlot = friend ? 'collectionFriendKey' : 'timelineKey';
+  const binding=JSON.stringify(state.content),revision=state.shareRevision;
+  state[keySlot]=key;
+  const cached = cachedShare(state, key);
+  if(cached && (!friend || collectionFriendShareReady(page, original)))return Promise.resolve(cached);
   state.sharePending=state.sharePending||{};
   const pending=state.sharePending[key];
-  if(pending&&pending.account===account&&pending.validity===validity&&pending.binding===binding)return pending.promise;
-  const work={account,validity,binding,promise:null};
-  state.timelineStatus='pending';
+  if(pending&&pending.account===account&&pending.validity===validity&&pending.binding===binding&&(!friend||pending.revision===revision))return pending.promise;
+  const work={account,validity,binding,revision,promise:null};
+  if(!friend)state.timelineStatus='pending';
   let resolveWork;
   work.promise=new Promise(resolve=>{resolveWork=resolve;});
-  // observe() invokes its listener synchronously; publish the in-flight work
-  // before subscribing so nested lifecycle observations reuse this request.
+  // observe() calls its listener immediately. Set the pending work before subscribing.
   state.sharePending[key]=work;
-  {
-    let finished=false,started=false,stop=()=>{};
-    const finish=(value,reason)=>{
-      if(finished)return;finished=true;clearTimeout(timeout);stop();
-      const current=state.sharePending[key]===work;
-      if(current)delete state.sharePending[key];
-      if(current&&s.get(page)===state&&state.timelineKey===key){
-        state.timelineStatus=value?'ready':'fallback';
-        if(value)state.shareFailure=null;
-        else if(reason)state.shareFailure={stage:'timeline_prepare',statusCode:0,code:reason};
+  let finished=false,started=false,stop=()=>{};
+  const finish=(value,reason)=>{
+    if(finished)return;
+    finished=true;clearTimeout(timeout);stop();
+    const current=state.sharePending[key]===work;
+    if(current)delete state.sharePending[key];
+    if(!friend&&current&&s.get(page)===state&&state[keySlot]===key){
+      state.timelineStatus=value?'ready':'fallback';
+      if(value)state.shareFailure=null;
+      else if(reason)state.shareFailure={stage:'timeline_prepare',statusCode:0,code:reason};
+    }
+    resolveWork(value);
+  };
+  work.cancel=()=>finish(null,'context_changed');
+  // Friend preparation starts before the menu opens, so it can wait for a slow network.
+  const timeout=setTimeout(()=>finish(null,'prepare_timeout'),friend ? 6000 : 1800);
+  const current=()=>!finished && state.sharePending[key]===work && s.get(page)===state && state[keySlot]===key &&
+    validity===entryInvalidation && account===safely(()=>String(wx.getStorageSync('token')||''),'') &&
+    binding===JSON.stringify(state.content) && (!friend || (state.shareRevision===revision && !page.__trackingPlainShare)) &&
+    page.__trackingConsentVisible!==false;
+  const run=()=>{
+    if(!current()){finish(null,'context_changed');return;}
+    if(started||!state.entryReady||!state.context||!state.ready||!state.view||state.start==null)return;
+    started=true;stop();
+    const context=state.context,view=state.view;
+    const sameView=()=>current() && state.context===context && state.view===view;
+    if(state.shareIds)delete state.shareIds[key];
+    prepareShare(page,original,channel,key,false,sameView).then(value=>{
+      if(!sameView()){finish(null,'context_changed');return;}
+      state.shareCache[key]=value;
+      if(cachedShare(state,key)){
+        if(friend)state.shareIds[key].shareRevision=revision;
+        finish(value);return;
       }
-      resolveWork(value);
-    };
-    work.cancel=()=>finish(null,'context_changed');
-    // A failed or slow analytics service must leave ordinary sharing available.
-    const timeout=setTimeout(()=>finish(null,'prepare_timeout'),1800);
-    const run=()=>{
-      if(state.sharePending[key]!==work||s.get(page)!==state||state.timelineKey!==key||validity!==entryInvalidation||account!==safely(()=>String(wx.getStorageSync('token')||''),'')||binding!==JSON.stringify(state.content)||page.__trackingConsentVisible===false){finish(null,'context_changed');return;}
-      if(started||!state.entryReady||!state.context||!state.ready||!state.view||state.start==null)return;
-      started=true;stop();
-      const context=state.context,view=state.view;
-      if(state.shareIds)delete state.shareIds[key];
-      prepareShare(page,original,'timeline',key,false,()=>state.sharePending[key]===work&&state.timelineKey===key&&state.context===context&&state.view===view).then(value=>{
-        if(state.sharePending[key]===work&&s.get(page)===state&&state.timelineKey===key&&state.context===context&&state.view===view){
-          state.shareCache[key]=value;
-          if(cachedTimeline(state,key)){finish(value);return;}
-          delete state.shareCache[key];finish(null,state.shareFailure?null:'context_changed');
-        }else finish(null,state.shareFailure?null:'context_changed');
-      },()=>finish(null,'unavailable'));
-    };
-    stop=s.observe(page,run);
-    if(started||finished)stop();
-  }
+      delete state.shareCache[key];finish(null,state.shareFailure?null:'context_changed');
+    },()=>finish(null,'unavailable'));
+  };
+  stop=s.observe(page,run);
+  if(started||finished)stop();
   return work.promise;
+}
+function collectionFriendCard(page, original) {
+  if (collectionFriendShareReady(page, original)) {
+    const state = sdk.get(page), key = collectionFriendKey(original), meta = state.shareIds[key];
+    sdk.shareIntent(meta.context, meta.route, meta.content, meta.id, 'app_message');
+    return {...original, path: state.shareCache[key].path};
+  }
+  if (plainShareMode(COLLECTION_READER_ROUTE, splitPath(original.path, '').query)) return original;
+  const path = original.path + (original.path.includes('?') ? '&' : '?') + 'untracked_share=1';
+  safely(()=>wx.showToast({title:'本次为普通分享，未开启客户追踪',icon:'none'}));
+  return {...original, path};
 }
 function updateReady(page) {
   const s=getSDK(); if (!s || !s.get(page)) return;
@@ -414,9 +453,12 @@ function showTimelineShareMenu(page, hasCustomTimelineShare) {
   const state=sdk&&sdk.get(page);
   const timelineBlocked=page.data?.timelineShareReady===false
     || Boolean(sdk&&sdk.diagnostics().enabled&&state&&state.timelineStatus==='pending');
-  const menus=timelineBlocked?['shareAppMessage']:['shareAppMessage','shareTimeline'];
-  if(typeof wx.showShareMenu==='function')wx.showShareMenu({menus,fail(error){console.warn('分享菜单开启失败',page.route,error);}});
-  if(timelineBlocked&&typeof wx.hideShareMenu==='function')wx.hideShareMenu({menus:['shareTimeline']});
+  const friendBlocked = route === COLLECTION_READER_ROUTE && page.data?.friendShareState !== undefined &&
+    (page.data.friendShareState !== 'ready' || !collectionFriendShareReady(page, page.shareValue?.()));
+  const menus=['shareAppMessage','shareTimeline'].filter(menu=>menu==='shareAppMessage' ? !friendBlocked : !timelineBlocked);
+  if(menus.length && typeof wx.showShareMenu==='function')wx.showShareMenu({menus,fail(error){console.warn('分享菜单开启失败',page.route,error);}});
+  const hidden=['shareAppMessage','shareTimeline'].filter(menu=>!menus.includes(menu));
+  if(hidden.length&&typeof wx.hideShareMenu==='function')wx.hideShareMenu({menus:hidden});
 }
 const READER_FRIEND_SHARE_WAIT_MS=2600;
 function trackReaderFriendShare(page, original) {
@@ -478,7 +520,7 @@ function wrapPage(definition) {
       if(page.__trackingConsentVisible!==true||s.get(page)!==state||state.timelineKey!==key)return;
       showTimelineShareMenu(page,hasCustomTimelineShare);
       const meta=state.shareIds&&state.shareIds[key];
-      if(!value||!cachedTimeline(state,key)||!meta)return;
+      if(!value||!cachedShare(state,key)||!meta)return;
       // Renew before expiry while the page stays open. A native timeline
       // callback cannot wait for a replacement token after it has expired.
       clearTimelineTimer(page);
@@ -514,7 +556,7 @@ function wrapPage(definition) {
           // Sharing readiness must work even when analytics is unavailable.
           updateReady(this);
           warmTimeline(this);
-          if(this.__trackingConsentVisible===true && ('contentReady' in data || 'timelineShareReady' in data)) {
+          if(this.__trackingConsentVisible===true && ('contentReady' in data || 'timelineShareReady' in data || 'friendShareState' in data)) {
             showTimelineShareMenu(this,hasCustomTimelineShare);
           }
         }); if(callback)callback.call(this); });
@@ -532,6 +574,7 @@ function wrapPage(definition) {
     const original=hasCustomAppShare?invoke('onShareAppMessage',this,arguments):{
       title:DEFAULT_SHARE_TITLE,path:routes.policy(route).collect?'/'+route+(query?'?'+query:''):'/pages/index/index'
     };
+    if (route===COLLECTION_READER_ROUTE && original?.path) return collectionFriendCard(this,original);
     if (!original || typeof original!=='object' || this.__trackingManagementPreview || this.__trackingPlainShare || !sdk || !sdk.diagnostics().enabled) return original;
     // A workbench preview has no page observation. The explicit friend
     // gesture can still create a cold entry for the public destination.
@@ -551,7 +594,7 @@ function wrapPage(definition) {
   result.onShareTimeline=function() {
     const original=hasCustomTimelineShare?timelineShareValue(invoke('onShareTimeline',this,arguments)):defaultTimeline(this);
     if(!original||trackingPreview(this)||this.__trackingPlainShare||!sdk||!sdk.diagnostics().enabled)return original;
-    const state=sdk.get(this),key=timelineCacheKey(original),cached=cachedTimeline(state,key);
+    const state=sdk.get(this),key=timelineCacheKey(original),cached=cachedShare(state,key);
     if(cached){const meta=state.shareIds[key];sdk.shareIntent(meta.context,meta.route,meta.content,meta.id,'timeline');return cached;}
     // Normally the native menu opens after preheating. Programmatic calls,
     // expirations and service failures retain the original safe share payload.
@@ -626,5 +669,20 @@ function shareDiagnostics(page){
   return ['share','unattributed','invalid_share','expired_share','revoked_share','mismatched_share'].includes(status)
     ? {...(state.shareFailure||{}),attribution_status:status} : state.shareFailure||null;
 }
+function waitForCollectionEntry(page, id, version) {
+  const s = getSDK();
+  if (!s || !s.get(page)?.share) return false;
+  // A first-time visitor can wait for the normal config and choice flow.
+  // Waiting neither writes a choice nor starts a tracking entry.
+  const awaitingConfig = () => {
+    if (appliedConfigSequence && !config.configError) return false;
+    const stored = readStoredChoice();
+    if (!stored.ok || safely(() => wx.getStorageSync(CONSENT_CLOSE_PENDING), true)) return false;
+    const choice = consentChoice || stored.value;
+    return !choice || (choice.explicit === true && choice.accepted === true);
+  };
+  if (appliedConfigSequence === configSequence && awaitingConfig()) refreshConfig();
+  return s.waitForCollectionEntry(page, id, version, awaitingConfig);
+}
 function captureEntryValidity(){const revision=entryInvalidation,account=safely(()=>String(wx.getStorageSync('token')||''),'');return()=>revision===entryInvalidation&&account===safely(()=>String(wx.getStorageSync('token')||''),'');}
-module.exports={ensureDefaultConsent,collectionToken:page=>safely(()=>getSDK().collectionToken(page),''),observation:page=>safely(()=>getSDK().observation(page),null),observe:(page,listener)=>safely(()=>getSDK().observe(page,listener),()=>{}),captureEntryValidity,install,wrapPage,resolvePageOptions,getSDK,refreshConfig,setConsent,showConsentChoices:(page)=>showConsentChoices(page,true),prepareShare,confirmPreparedShare,preheatTimelineShare,shareDiagnostics:page=>safely(()=>shareDiagnostics(page),null),appendToken,splitPath,config:()=>config,consentChoice:consentChoiceState,consented:()=>!!enabledConsent(),emit:(page,type,extra)=>safely(()=>sdk&&sdk.emit(page,type,extra)),block:(page,blocked)=>safely(()=>sdk&&sdk.block(page,blocked))};
+module.exports={ensureDefaultConsent,waitForCollectionEntry,collectionToken:(page,id,version)=>safely(()=>getSDK().collectionToken(page,id,version),''),observation:page=>safely(()=>getSDK().observation(page),null),observe:(page,listener)=>safely(()=>getSDK().observe(page,listener),()=>{}),captureEntryValidity,install,wrapPage,resolvePageOptions,getSDK,refreshConfig,setConsent,showConsentChoices:(page)=>showConsentChoices(page,true),prepareShare,confirmPreparedShare,preheatTimelineShare,preheatCollectionFriendShare,collectionFriendShareReady,shareDiagnostics:page=>safely(()=>shareDiagnostics(page),null),appendToken,splitPath,config:()=>config,consentChoice:consentChoiceState,consented:()=>!!enabledConsent(),emit:(page,type,extra)=>safely(()=>sdk&&sdk.emit(page,type,extra)),block:(page,blocked)=>safely(()=>sdk&&sdk.block(page,blocked))};

@@ -181,7 +181,7 @@ test('collection owner picker shows labels but saves the authorized owner ID', a
 
 function readerRuntime(api, token = '', resolveProtectedMediaURL = async url => 'wxfile://tmp/' + url.split('/').at(-1), downloadNativeThumbnail = async () => '') {
   const events = [];
-  const tracking = {splitPath:require('../miniprogram/utils/tracking/index').splitPath,resolvePageOptions(){}, collectionToken:()=>token, preheatTimelineShare(){},emit:(...args)=>events.push(args)};
+  const tracking = {splitPath:require('../miniprogram/utils/tracking/index').splitPath,resolvePageOptions(){}, captureEntryValidity:()=>()=>true, waitForCollectionEntry:async()=>false, collectionToken:()=>token, observe:()=>()=>{}, observation:()=>({generation:'view-1'}), consented:()=>true, collectionFriendShareReady:()=>false, preheatCollectionFriendShare:async()=>null, preheatTimelineShare(){},emit:(...args)=>events.push(args)};
   let definition;
   const navigations = [], toasts = [];
   const wx = {
@@ -195,8 +195,50 @@ function readerRuntime(api, token = '', resolveProtectedMediaURL = async url => 
     Promise, Object, Array, String, Number, Error, encodeURIComponent,
   });
   const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(values)) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let target = this.data; for (const part of parts.slice(0, -1)) target = target[part]; target[parts.at(-1)] = value; } if (callback) callback(); } });
-  return { page, navigations, events, toasts };
+  return { page, navigations, events, toasts, tracking };
 }
+
+test('a published copy offers tracked sharing only after preparation, allows retry and explicit ordinary sharing', async () => {
+  const { page, tracking } = readerRuntime({
+    readPublishedCollection: async () => ({ collection_id: 'collection-copy', version: 1, title: '副本', items: [] })
+  }, 'account-b');
+  const attempts = [];
+  let ready = false;
+  tracking.collectionFriendShareReady = () => ready;
+  tracking.preheatCollectionFriendShare = () => new Promise(resolve => attempts.push(resolve));
+  page.onLoad({ collection_id: 'collection-copy', collection_version: '1' });
+  page.onShow();
+  await tick();
+  assert.equal(page.data.friendShareState, 'pending');
+  assert.equal(attempts.length, 1);
+  attempts.shift()(null);
+  await tick();
+  assert.equal(page.data.friendShareState, 'failed');
+  const ordinaryCard = page.onShareAppMessage({ from: 'button', target: { dataset: { shareMode: 'plain' } } });
+  assert.match(ordinaryCard.path, /collection_id=collection-copy&collection_version=1&untracked_share=1$/);
+  page.retryFriendShare();
+  assert.equal(page.data.friendShareState, 'pending');
+  ready = true;
+  attempts.shift()({ path: '/pages/collectionreader/collectionreader?st=prepared-b' });
+  await tick();
+  assert.equal(page.data.friendShareState, 'ready');
+  const template = fs.readFileSync(path.join(root, 'pages/collectionreader/collectionreader.wxml'), 'utf8');
+  assert.match(template, /wx:if="{{friendShareState === 'ready'}}"[^>]*open-type="share"/);
+  assert.match(template, /data-share-mode="plain"/);
+});
+
+test('an explicitly untracked collection never prepares a customer card', async () => {
+  const { page, tracking } = readerRuntime({
+    readPublishedCollection: async () => ({ collection_id: 'collection-plain', version: 1, items: [] })
+  }, 'account-b');
+  let preparations = 0;
+  tracking.preheatCollectionFriendShare = () => { preparations++; return Promise.resolve(null); };
+  page.onLoad({ collection_id: 'collection-plain', collection_version: '1', untracked_share: '1' });
+  page.onShow();
+  await tick();
+  assert.equal(preparations, 0);
+  assert.equal(page.data.friendShareState, 'plain');
+});
 
 test('a removed public item leaves the directory and remaining items available', async () => {
   let directoryReads = 0;

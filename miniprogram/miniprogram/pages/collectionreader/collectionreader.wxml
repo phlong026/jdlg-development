@@ -24,7 +24,16 @@
       </view>
       <view wx:else class="empty-items">暂无此类作品，试试其他类型</view>
       <button wx:if="{{hasMore}}" class="load-more" bindtap="loadMoreItems">加载更多作品</button><view wx:elif="{{matchingCount}}" class="list-end">已显示全部作品</view>
-      <view class="share-actions"><button class="copy-link" bindtap="copyWebLink" loading="{{webLinkBusy}}" disabled="{{webLinkBusy}}">复制链接</button><button class="share-primary" open-type="share">分享合集</button></view>
+      <view class="share-actions">
+        <button class="copy-link" bindtap="copyWebLink" loading="{{webLinkBusy}}" disabled="{{webLinkBusy}}">复制链接</button>
+        <button wx:if="{{friendShareState === 'ready'}}" class="share-primary" open-type="share">分享给客户</button>
+        <button wx:elif="{{friendShareState === 'pending'}}" class="share-primary" disabled="{{true}}" loading="{{true}}">准备分享中</button>
+        <button wx:elif="{{friendShareState === 'failed'}}" class="share-primary" bindtap="retryFriendShare">重试追踪分享</button>
+        <button wx:else class="share-primary" open-type="share" data-share-mode="plain">普通分享</button>
+      </view>
+      <text wx:if="{{friendShareState === 'failed'}}" class="share-note">追踪链接暂未生成，可重试或普通分享。</text>
+      <text wx:if="{{friendShareState === 'plain'}}" class="share-note">普通分享不记录客户访问。</text>
+      <button wx:else open-type="share" data-share-mode="plain" class="ordinary-share">普通分享（不记录访问）</button>
       <view wx:if="{{error}}" class="error">{{error}}</view>
     </block>
   </view>

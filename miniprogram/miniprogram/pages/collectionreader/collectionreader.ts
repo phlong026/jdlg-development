@@ -19,17 +19,27 @@ function collectionErrorMessage(error) {
 }
 
 Page({
-  data: { webLinkBusy: false, contentReady: false, loading: true, opening: -1, error: '', collection: null, items: [], columns: [[], []], availableCount: 0, typeFilter: 'all', sortIndex: 0, sortLabels: SORT_LABELS, visibleLimit: PAGE_SIZE, matchingCount: 0, hasMore: false },
+  data: { friendShareState: 'pending', webLinkBusy: false, contentReady: false, loading: true, opening: -1, error: '', collection: null, items: [], columns: [[], []], availableCount: 0, typeFilter: 'all', sortIndex: 0, sortLabels: SORT_LABELS, visibleLimit: PAGE_SIZE, matchingCount: 0, hasMore: false },
   onLoad(options) {
     this.options = options || {};
     this.loadSequence = (this.loadSequence || 0) + 1;
     this.hasShown = false;
     tracking.resolvePageOptions(this, this.options);
+    if (this.stopFriendObserver) this.stopFriendObserver();
+    this.stopFriendObserver = tracking.observe(this, () => {
+      // The tracker calls observers during its own identity and consent transitions.
+      if (this.friendRefreshQueued) return;
+      this.friendRefreshQueued = true;
+      Promise.resolve().then(() => {
+        this.friendRefreshQueued = false;
+        this.refreshFriendShare();
+      });
+    });
     this.loadCollection();
   },
-  onShow() { this.visible = true; if (this.hasShown) this.loadCollection(); this.hasShown = true; },
-  onHide() { this.visible = false; this.loadSequence += 1; this.setData({ opening: -1, webLinkBusy: false }); },
-  onUnload() { this.visible = false; this.loadSequence += 1; },
+  onShow() { this.visible = true; if (this.hasShown) this.loadCollection(); this.hasShown = true; this.refreshFriendShare(); },
+  onHide() { this.visible = false; this.loadSequence += 1; this.friendAttempt = null; this.setData({ opening: -1, webLinkBusy: false, friendShareState: 'pending' }); },
+  onUnload() { this.visible = false; this.loadSequence += 1; this.friendAttempt = null; if (this.stopFriendObserver) this.stopFriendObserver(); },
   async loadCollection(refreshPosition) {
     const id = String(this.options.collection_id || ''), version = Number(this.options.collection_version);
     if (!/^[A-Za-z0-9_-]{8,128}$/.test(id) || !Number.isInteger(version) || version < 1) { this.setData({ loading: false, error: '合集入口不完整' }); return; }
@@ -38,7 +48,8 @@ Page({
     if (!verifyingItem) {
       wx.hideShareMenu();
       this.sourceItems = [];
-      this.setData({ contentReady: false, loading: true, error: '', collection: null, items: [], columns: [[], []], availableCount: 0, opening: -1 });
+      this.friendAttempt = null;
+      this.setData({ friendShareState: 'pending', contentReady: false, loading: true, error: '', collection: null, items: [], columns: [[], []], availableCount: 0, opening: -1 });
     }
     try {
       const result = await api.readPublishedCollection(id, version);
@@ -57,15 +68,13 @@ Page({
         const title = items[refreshPosition]?.available ? '作品暂时无法打开，请重试' : '这条作品已失效';
         wx.showToast({ title, icon: 'none' });
       }
-      tracking.preheatTimelineShare(this, this.timelineShareValue());
-      if (wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] });
+      this.refreshFriendShare();
       // An optional hero image must never delay or fail the whole collection.
       if (result.cover && result.cover.url) {
         const url = api.mediaURL(result.cover.url, 'cover');
         if (url) resolveProtectedMediaURL(url).then(resolved => {
           if (sequence !== this.loadSequence || !this.data.collection?.cover) return;
           this.setData({ 'collection.cover.url': resolved });
-          tracking.preheatTimelineShare(this, this.timelineShareValue());
         }).catch(() => {});
       }
     } catch (error) {
@@ -190,7 +199,7 @@ Page({
     const item = this.data.items[position];
     if (!item || !item.available) return;
     const id = this.data.collection.collection_id, version = Number(this.data.collection.version);
-    const sequence = this.loadSequence;
+    const sequence = this.loadSequence, sameIdentity = tracking.captureEntryValidity();
     this.setData({ opening: position, error: '' });
     try {
       const target = await api.openPublishedItem(id, version, position);
@@ -198,8 +207,19 @@ Page({
       const parsed = tracking.splitPath(target.path, ''), query = parsed.query;
       const keys = ['content_id', 'content_version', 'collection_id', 'collection_version', 'item_position'];
       if (target.route_key !== 'pages/contentreader/contentreader' || parsed.route !== target.route_key || Object.keys(query).length !== keys.length || keys.some(key => query[key] === undefined) || !/^[A-Za-z0-9_-]{8,128}$/.test(query.content_id) || !/^[1-9]\d*$/.test(query.content_version) || query.collection_id !== id || Number(query.collection_version) !== version || Number(query.item_position) !== position) throw new Error('作品目标无效');
-      const plain = String(this.options.untracked_share || '') === '1';
-      const token = plain ? '' : tracking.collectionToken(this);
+      let plain = String(this.options.untracked_share || '') === '1';
+      while (!plain && sameIdentity() && await tracking.waitForCollectionEntry(this, id, version)) {
+        if (sequence !== this.loadSequence) return;
+        const choice = await new Promise((resolve, reject) => wx.showModal({
+          title: '暂未确认分享来源', content: '可重试连接，或仅浏览这篇作品。仅浏览不会记录本次作品访问。',
+          confirmText: '重试', cancelText: '仅浏览', success: resolve, fail: reject,
+        }));
+        if (sequence !== this.loadSequence) return;
+        plain = choice.cancel === true;
+        if (!plain && !choice.confirm) { this.setData({ opening: -1 }); return; }
+      }
+      if (sequence !== this.loadSequence) return;
+      const token = plain || !sameIdentity() ? '' : tracking.collectionToken(this, id, version);
       const path = target.path + (plain ? '&untracked_share=1' : token ? '&st=' + encodeURIComponent(token) : '');
       this.setData({ opening: -1 });
       tracking.emit(this, 'content_click', { target_content_id: query.content_id, component_key: 'collection_item', action_key: 'open_content' });
@@ -252,15 +272,48 @@ Page({
     finally { if(current())this.setData({webLinkBusy:false}); }
   },
   goBack() { wx.navigateBack({ delta: 1, fail: () => wx.switchTab({ url: '/pages/index/index' }) }); },
-  onShareAppMessage() { return this.shareValue(); },
-  shareValue() {
+  setFriendShareState(state) {
+    if (this.data.friendShareState !== state) this.setData({ friendShareState: state });
+  },
+  refreshFriendShare() {
+    const collection = this.data.collection;
+    if (!this.visible || !this.data.contentReady || !collection) return;
+    const account = String(wx.getStorageSync('token') || '');
+    if (!account || this.options.untracked_share === '1' || !tracking.consented()) {
+      this.friendAttempt = null;
+      this.setFriendShareState('plain');
+      return;
+    }
+    const payload = this.shareValue();
+    const generation = tracking.observation(this)?.generation || '';
+    if (tracking.collectionFriendShareReady(this, payload)) {
+      this.setFriendShareState('ready');
+      return;
+    }
+    const previous = this.friendAttempt;
+    if (previous && previous.collection === collection && previous.account === account &&
+        previous.generation === generation && this.data.friendShareState !== 'ready') return;
+    const attempt = { collection, account, generation };
+    this.friendAttempt = attempt;
+    this.setFriendShareState('pending');
+    tracking.preheatCollectionFriendShare(this, payload).then(() => {
+      if (this.friendAttempt !== attempt || !this.visible || this.data.collection !== collection) return;
+      this.setFriendShareState(tracking.collectionFriendShareReady(this, this.shareValue()) ? 'ready' : 'failed');
+    });
+  },
+  retryFriendShare() {
+    this.friendAttempt = null;
+    this.refreshFriendShare();
+  },
+  onShareAppMessage(event) { return this.shareValue(event?.target?.dataset?.shareMode === 'plain'); },
+  shareValue(ordinary = false) {
     const collection = this.data.collection;
     if (!collection) return {};
-    const plain = String(this.options.untracked_share || '') === '1' ? '&untracked_share=1' : '';
+    const plain = ordinary || String(this.options.untracked_share || '') === '1' ? '&untracked_share=1' : '';
     return { title: collection.title, path: '/pages/collectionreader/collectionreader?collection_id=' + encodeURIComponent(collection.collection_id) + '&collection_version=' + collection.version + plain, imageUrl: collection.cover ? collection.cover.url : undefined };
   },
-  onShareTimeline() { return this.timelineShareValue(); },
-  timelineShareValue() {
+  onShareTimeline() { return this.getTimelineSharePayload(); },
+  getTimelineSharePayload() {
     const collection = this.data.collection;
     if (!collection) return {};
     const plain = String(this.options.untracked_share || '') === '1' ? '&untracked_share=1' : '';
