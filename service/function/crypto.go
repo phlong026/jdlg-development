@@ -32,7 +32,7 @@ func InitCryptoKeys() {
 // InitCrypto 初始化加密模块（从配置读取密钥）
 // hmacKeyStr 为请求验签 HMAC 密钥，非空时覆盖内置默认值，
 // 使部署密钥由环境变量（HMAC_KEY）注入，不依赖编译期源码状态。
-func InitCrypto(sm2PrivateKeyStr, sm2PublicKeyStr, sm4KeyStr, hmacKeyStr string) error {
+func InitCrypto(sm2PrivateKeyStr, sm2PublicKeyStr, sm4KeyStr string, hmacKeyStr ...string) error {
 	// 设置SM2密钥
 	if sm2PrivateKeyStr != "" {
 		sm2PrivateKey = sm2PrivateKeyStr
@@ -42,8 +42,8 @@ func InitCrypto(sm2PrivateKeyStr, sm2PublicKeyStr, sm4KeyStr, hmacKeyStr string)
 	}
 
 	// 设置HMAC密钥
-	if hmacKeyStr != "" {
-		hmacKey = []byte(hmacKeyStr)
+	if len(hmacKeyStr) > 0 && hmacKeyStr[0] != "" {
+		hmacKey = []byte(hmacKeyStr[0])
 	}
 
 	// 设置SM4密钥
