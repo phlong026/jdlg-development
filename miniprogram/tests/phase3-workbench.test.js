@@ -159,7 +159,7 @@ test('phase3 API production cryptography signs the exact encoded URL path and pr
 test('private draft media is downloaded or uploaded with login signatures', async () => {
   const { api, calls } = loadAPI();
   const local = await api.downloadWorkbenchMedia('asset-0001');
-  const uploaded = await api.uploadWorkbenchMedia('/tmp/source.jpg', 'image', 'owner-a', 'own');
+  const uploaded = await api.uploadWorkbenchMedia('/tmp/source.jpg', 'image', 'owner-a', 'own', '', 'cHJldmlldw==');
   await api.uploadWorkbenchMedia('/tmp/wxfile', 'document', 'owner-a', 'own', '方案.pdf');
   assert.equal(local, '/tmp/private-media');
   assert.equal(uploaded.media_id, 'asset-0001');
@@ -168,8 +168,11 @@ test('private draft media is downloaded or uploaded with login signatures', asyn
   assert.equal(calls[0].options.url, `https://api.jiadilingguang.com${calls[0].options.header.signedPath}`);
   assert.equal(calls[1].kind, 'upload');
   assert.equal(calls[1].options.url, `https://api.jiadilingguang.com${calls[1].options.header.signedPath}`);
+  assert.equal(calls[1].options.filePath, '/tmp/source.jpg', '原图仍是 multipart file，不得被压缩图替换');
   assert.equal(calls[1].options.formData.owner_id, 'owner-a');
+  assert.equal(calls[1].options.formData.cover_base64, 'cHJldmlldw==');
   assert.equal(calls[2].options.formData.original_name, '方案.pdf');
+  assert.equal(calls[2].options.formData.cover_base64, undefined);
   assert.ok(!calls[0].options.url.includes('tracking/media'));
 });
 
