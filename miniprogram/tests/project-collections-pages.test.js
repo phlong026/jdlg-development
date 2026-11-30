@@ -24,7 +24,7 @@ function pageRuntime(api, token = 'designer-session', resolveProtectedMediaURL =
     showModal(options) { modals.push(options); options.success && options.success({ confirm: true }); },
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.js'), 'utf8'), {
-    Page: value => { definition = value; }, require: name => name.includes('protected-media') ? { resolveProtectedMediaURL } : api, wx,
+    Page: value => { definition = value; }, require: name => name.includes('protected-media') ? { resolveProtectedMediaURL, nativeListThumbnail: require('../miniprogram/utils/protected-media').nativeListThumbnail } : api, wx,
     Promise, Date, Math, Object, Array, Set, String, Number, Error, encodeURIComponent,
   });
   const page = Object.assign({}, definition, {
@@ -191,7 +191,7 @@ function readerRuntime(api, token = '', resolveProtectedMediaURL = async url => 
     navigateBack() {}, switchTab() {}, showToast: options => toasts.push(options.title),
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/collectionreader/collectionreader.js'), 'utf8'), {
-    Page: value => { definition = value; }, require: name => name.includes('tracking/index') ? tracking : name.includes('protected-media') ? { resolveProtectedMediaURL } : api, wx,
+    Page: value => { definition = value; }, require: name => name.includes('tracking/index') ? tracking : name.includes('protected-media') ? { resolveProtectedMediaURL, nativeListThumbnail: require('../miniprogram/utils/protected-media').nativeListThumbnail } : api, wx,
     Promise, Object, Array, String, Number, Error, encodeURIComponent,
   });
   const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(values)) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let target = this.data; for (const part of parts.slice(0, -1)) target = target[part]; target[parts.at(-1)] = value; } if (callback) callback(); } });
@@ -619,14 +619,14 @@ test('collection more actions preserve confirmation and ignore a previous-accoun
   assert.equal(modals.length, 0, '旧账号选择不弹出新账号的删除确认');
 });
 
-test('collection long press safely dissolves the current revision through the transactional endpoint', async () => {
+test('collection management safely dissolves the current revision through the transactional endpoint', async () => {
   const calls = [];
   const { page, actionSheets } = pageRuntime({ dissolveCollection: async (...args) => calls.push(args), listCollections: async () => ({ items: [] }) });
   page.visible = true; page.epoch = 1; page.account = 'designer-session';
   page.setData({ collections: [{ collection_id: 'collection-a', version: 2, revision: 5, status: 'revoked' }] });
-  page.deleteCollectionMenu({ currentTarget: { dataset: { id: 'collection-a' } } });
-  assert.deepEqual(Array.from(actionSheets[0].itemList), ['移动到', '重命名', '解散合集']);
-  actionSheets[0].success({ tapIndex: 2 });
+  page.openCollectionMore({ currentTarget: { dataset: { id: 'collection-a' } } });
+  assert.deepEqual(Array.from(actionSheets[0].itemList), ['解散合集']);
+  actionSheets[0].success({ tapIndex: 0 });
   await tick();
   assert.deepEqual(calls[0], ['collection-a', 5]);
   assert.equal(page.data.collections.length, 0);
@@ -1202,4 +1202,23 @@ test('a late candidate search cannot replace the next query or its pagination cu
   await first;
   assert.equal(page.data.candidates[0].content_id, 'new-version');
   assert.equal(page.data.candidateCursor, 'new-cursor');
+});
+
+test('a rejected stale drag refreshes revisions for the next gesture without replaying it', async () => {
+  const row = { collection_id: 'source', owner_id: 'owner', revision: 1 };
+  const revisions = [];
+  const { page } = pageRuntime({
+    reorderCollection: async (_id, revision) => {
+      revisions.push(revision);
+      if (revision === 1) throw Object.assign(new Error('合集已更新'), { statusCode: 409 });
+    },
+    listCollections: async () => ({ items: [{ ...row, revision: 2 }] }),
+  });
+  page.visible = true; page.epoch = 1; page.account = 'designer-session';
+  page.setData({ collections: [row] });
+  await page.reorderCollection(row, -1, 'target');
+  assert.deepEqual(revisions, [1]);
+  assert.equal(page.data.collections[0].revision, 2);
+  await page.reorderCollection(page.data.collections[0], -1, 'target');
+  assert.deepEqual(revisions, [1, 2]);
 });

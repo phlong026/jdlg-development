@@ -76,7 +76,7 @@ function saveCollection(input, id) { return request(collectionPath(id), id ? 'PA
 function deleteCollectionDraft(id, revision) { return request(collectionPath(id), 'DELETE', { expected_revision: Number(revision) }); }
 function deleteCollection(id, revision) { return request(collectionPath(id) + '/delete', 'POST', { expected_revision: Number(revision) }); }
 function dissolveCollection(id, revision) { return request(collectionPath(id) + '/dissolve', 'POST', { expected_revision: Number(revision) }); }
-function reorderCollection(id, revision, direction) { return request(collectionPath(id) + '/reorder', 'POST', { expected_revision: Number(revision), direction: Number(direction) }); }
+function reorderCollection(id, revision, direction, targetID) { return request(collectionPath(id) + '/reorder', 'POST', { expected_revision: Number(revision), direction: Number(direction), ...(targetID ? { target_id: targetID } : {}) }); }
 function previewCollection(id, revision) { return request(collectionPath(id) + '/preview', 'POST', { expected_revision: Number(revision) }); }
 function publishCollection(id, revision, previewToken, key) {
   return request(collectionPath(id) + '/publish', 'POST', { expected_revision: Number(revision), preview_token: previewToken, idempotency_key: key });
