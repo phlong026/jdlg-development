@@ -14,10 +14,12 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"service/function"
 	"service/tracking"
 	"strings"
 )
@@ -38,10 +40,47 @@ func validatePDF(data []byte) bool {
 }
 
 const (
-	documentMaxBytes       = int64(20 << 20)
-	documentExpandedMax    = uint64(100 << 20)
-	documentContentTypeMax = int64(1 << 20)
+	documentMaxBytes        = int64(20 << 20)
+	documentExpandedMax     = uint64(100 << 20)
+	documentContentTypeMax  = int64(1 << 20)
+	workbenchCoverMaxBytes  = 256 << 10
+	workbenchCoverMaxPixels = 1_000_000
 )
+
+func uploadedWorkbenchCover(c *gin.Context, kind string) []byte {
+	raw := strings.TrimSpace(c.PostForm("cover_base64"))
+	if raw == "" {
+		return nil
+	}
+	if kind != "image" {
+		log.Printf("[content-media] warn operation=uploaded_cover_rejected reason=non_image_asset")
+		return nil
+	}
+	if len(raw) > base64.StdEncoding.EncodedLen(workbenchCoverMaxBytes) {
+		log.Printf("[content-media] warn operation=uploaded_cover_rejected reason=encoded_size")
+		return nil
+	}
+	data, err := base64.StdEncoding.Strict().DecodeString(raw)
+	if err != nil || len(data) == 0 {
+		log.Printf("[content-media] warn operation=uploaded_cover_rejected reason=invalid_base64")
+		return nil
+	}
+	if len(data) > workbenchCoverMaxBytes {
+		log.Printf("[content-media] warn operation=uploaded_cover_rejected reason=decoded_size")
+		return nil
+	}
+	info, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || info.Width <= 0 || info.Height <= 0 || info.Width > workbenchCoverMaxPixels/info.Height {
+		log.Printf("[content-media] warn operation=uploaded_cover_rejected reason=dimensions")
+		return nil
+	}
+	cover, err := function.BuildWorkbenchCover(data)
+	if err != nil {
+		log.Printf("[content-media] warn operation=uploaded_cover_rejected reason=decode")
+		return nil
+	}
+	return cover
+}
 
 func validateDOCX(data []byte) bool {
 	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
@@ -264,6 +303,7 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 		trackingResponse(c, nil, &tracking.Error{Status: 413, Message: "媒体体积超过限制"})
 		return
 	}
+	uploadedCover := uploadedWorkbenchCover(c, kind)
 	if _, e = source.Seek(0, io.SeekStart); e != nil {
 		trackingResponse(c, nil, e)
 		return
@@ -318,6 +358,11 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 			return
 		}
 		saved, err := s.FinalizeMediaObject(c.Request.Context(), scope, id, operation)
+		if err == nil && len(uploadedCover) > 0 {
+			if coverStoreErr := storeUploadedWorkbenchCover(c.Request.Context(), s, id, uploadedCover); coverStoreErr != nil {
+				log.Printf("[content-media] warn asset=%s operation=uploaded_cover_store error_type=%T", id, coverStoreErr)
+			}
+		}
 		trackingResponse(c, saved, err)
 		return
 	}
@@ -340,6 +385,10 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 	e = s.AddMedia(c.Request.Context(), scope, asset, owner)
 	if e != nil {
 		_ = os.Remove(filepath.Join(root, id))
+	} else if len(uploadedCover) > 0 {
+		if coverStoreErr := storeUploadedWorkbenchCover(c.Request.Context(), s, id, uploadedCover); coverStoreErr != nil {
+			log.Printf("[content-media] warn asset=%s operation=uploaded_cover_store error_type=%T", id, coverStoreErr)
+		}
 	}
 	trackingResponse(c, asset, e)
 }
