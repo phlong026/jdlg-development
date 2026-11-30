@@ -178,8 +178,9 @@ function downloadProjectNoteFile(path, timeout, message) {
     fail() { reject(new Error(message)); },
   }));
 }
-function downloadProjectNoteMedia(projectID, mediaID) {
-  return downloadProjectNoteFile(projectNotePath('/projects/' + encodeURIComponent(projectID) + '/media/' + encodeURIComponent(mediaID)), 15000, '固定版本素材加载失败');
+function downloadProjectNoteMedia(projectID, mediaID, rendition) {
+  const path = projectNotePath('/projects/' + encodeURIComponent(projectID) + '/media/' + encodeURIComponent(mediaID));
+  return downloadProjectNoteFile(path + (rendition === 'thumb' ? '?variant=thumb' : ''), 15000, '固定版本素材加载失败');
 }
 function downloadContentWord(id, version) {
   return downloadProjectNoteFile(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/versions/' + Number(version) + '/export.docx', 30000, 'Word 导出失败，请重试');
@@ -250,8 +251,8 @@ function downloadWorkbenchCover(id) {
   return downloadProjectNoteFile(path, 30000, '封面缩略图加载失败');
 }
 
-function downloadDocumentPreviewPage(id, page) {
-  const path = WORKBENCH + '/contents/' + encodeURIComponent(id) + '/document-preview/pages/' + Number(page);
+function downloadDocumentPreviewPage(id, page, rendition) {
+  const path = WORKBENCH + '/contents/' + encodeURIComponent(id) + '/document-preview/pages/' + Number(page) + (rendition === 'thumb' ? '?variant=thumb' : '');
   return new Promise((resolve, reject) => wx.downloadFile({
     url: ORIGIN + path, header: authHeaders(path, {}), timeout: 60000,
     success(response) {
@@ -262,19 +263,22 @@ function downloadDocumentPreviewPage(id, page) {
   }));
 }
 
-function uploadWorkbenchMedia(filePath, kind, owner, rights, originalName, coverBase64) {
+function uploadWorkbenchMedia(filePath, kind, owner, rights, originalName, coverBase64, onProgress) {
   const path = WORKBENCH + '/media';
-  return new Promise((resolve, reject) => wx.uploadFile({
-    url: ORIGIN + path, filePath, name: 'file', header: authHeaders(path, {}, false),
-    formData: Object.assign({ owner_id: owner, rights, kind }, originalName ? { original_name: String(originalName) } : {}, coverBase64 ? { cover_base64: String(coverBase64) } : {}), timeout: 60000,
-    success(response) {
-      let data = {};
-      try { data = JSON.parse(response.data || '{}'); } catch (_) { reject(new Error('媒体上传响应无法读取')); return; }
-      if (response.statusCode >= 200 && response.statusCode < 300 && data.code === 0) resolve(data.data || {});
-      else reject(Object.assign(new Error(data.msg || '媒体上传失败'), { statusCode: response.statusCode }));
-    },
-    fail(error) { reject(new Error(error && error.errMsg || '媒体上传失败，请检查网络后重试')); },
-  }));
+  return new Promise((resolve, reject) => {
+    const task = wx.uploadFile({
+      url: ORIGIN + path, filePath, name: 'file', header: authHeaders(path, {}, false),
+      formData: Object.assign({ owner_id: owner, rights, kind }, originalName ? { original_name: String(originalName) } : {}, coverBase64 ? { cover_base64: String(coverBase64) } : {}), timeout: 60000,
+      success(response) {
+        let data = {};
+        try { data = JSON.parse(response.data || '{}'); } catch (_) { reject(new Error('媒体上传响应无法读取')); return; }
+        if (response.statusCode >= 200 && response.statusCode < 300 && data.code === 0) resolve(data.data || {});
+        else reject(Object.assign(new Error(data.msg || '媒体上传失败'), { statusCode: response.statusCode }));
+      },
+      fail(error) { reject(new Error(error && error.errMsg || '媒体上传失败，请检查网络后重试')); },
+    });
+    if (onProgress && task?.onProgressUpdate) task.onProgressUpdate(event => onProgress(event.progress));
+  });
 }
 
 function beginVideoUpload(input) { return request(WORKBENCH + '/media-uploads', 'POST', input); }

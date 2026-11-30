@@ -24,11 +24,16 @@ function loadAPI(responseData = { items: [], next_cursor: 'next-one' }) {
     };
     throw new Error(`unexpected require ${id}`);
   }, Promise, URLSearchParams, JSON, Error, Object, String, Number, encodeURIComponent });
-  return { api: module.exports, calls };
+  return { api: module.exports, calls, wx };
 }
 
 function pageHarness(name, api, wxOverrides = {}) {
-  api = Object.assign({ workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }) }, api);
+  let sequence = 0;
+  api = {
+    mutationKey: prefix => prefix + '-' + (++sequence),
+    workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }),
+    ...api,
+  };
   let definition;
   const source = fs.readFileSync(path.join(root, `pages/${name}/${name}.js`), 'utf8');
   const wx = Object.assign({
@@ -154,6 +159,22 @@ test('phase3 API production cryptography signs the exact encoded URL path and pr
   } finally {
     Date.now = originalNow;
   }
+});
+
+test('image upload reports individual WeChat UploadTask progress before the server confirms the asset', async () => {
+  const { api, wx } = loadAPI();
+  let finish, report;
+  wx.uploadFile = options => {
+    finish = options.success;
+    return { onProgressUpdate(callback) { report = callback; } };
+  };
+  const progress = [];
+  const upload = api.uploadWorkbenchMedia('/tmp/pic.jpg', 'image', 'owner-a', 'own', '', '', value => progress.push(value));
+  report({ progress: 17 });
+  report({ progress: 98 });
+  finish({ statusCode: 200, data: JSON.stringify({ code: 0, data: { media_id: 'saved' } }) });
+  assert.deepEqual(progress, [17, 98]);
+  assert.equal((await upload).media_id, 'saved');
 });
 
 test('private draft media is downloaded or uploaded with login signatures', async () => {

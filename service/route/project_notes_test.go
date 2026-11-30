@@ -426,12 +426,25 @@ func TestProjectNoteSharedMediaUsesOnlyTokenAuthorizedProxy(t *testing.T) {
 	if managerMedia.Code != http.StatusOK || !bytes.Equal(managerMedia.Body.Bytes(), mustReadFile(t, filepath.Join(mediaDir, mediaID))) {
 		t.Fatal(managerMedia.Code, managerMedia.Body.String())
 	}
+	thumbPath := "/api/v1/miniprogram/project-notes/projects/" + project.ID + "/media/" + mediaID + "?variant=thumb"
+	thumbRequest := httptest.NewRequest(http.MethodGet, thumbPath, nil)
+	thumbRequest.Header.Set("Range", "bytes=0-")
+	thumb := httptest.NewRecorder()
+	router.ServeHTTP(thumb, thumbRequest)
+	thumbCfg, format, thumbErr := image.DecodeConfig(bytes.NewReader(thumb.Body.Bytes()))
+	if thumb.Code != http.StatusOK || thumbErr != nil || format != "jpeg" || thumbCfg.Width != 2 || thumbCfg.Height != 2 {
+		t.Fatalf("project thumbnail status=%d format=%s dimensions=%+v err=%v", thumb.Code, format, thumbCfg, thumbErr)
+	}
 	managerHead := projectNoteRequest(t, router, http.MethodHead, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/media/"+mediaID, nil)
 	if managerHead.Code != http.StatusOK || managerHead.Body.Len() != 0 {
 		t.Fatal(managerHead.Code, managerHead.Body.String())
 	}
 	*scope = tracking.Scope{Tenant: "project-notes", Actor: 8, Owners: []string{"owner-a"}, Manage: true}
 	otherDesigner := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/media/"+mediaID, nil)
+	otherThumb := projectNoteRequest(t, router, http.MethodGet, thumbPath, nil)
+	if otherThumb.Code != http.StatusNotFound {
+		t.Fatal("foreign designer got cached project cover", otherThumb.Code)
+	}
 	if otherDesigner.Code != http.StatusNotFound {
 		t.Fatal(otherDesigner.Code, otherDesigner.Body.String())
 	}

@@ -130,6 +130,7 @@ type ProjectCollectionDeletion struct {
 }
 
 type ProjectCollectionReorder struct {
+	TargetID         string `json:"target_id,omitempty"`
 	CollectionID     string `json:"collection_id"`
 	ExpectedRevision int    `json:"expected_revision"`
 	Direction        int    `json:"direction"`
@@ -1057,7 +1058,7 @@ func projectCollectionCoverPath(id string, version, position int, mediaID string
 	return projectCollectionMediaPath(id, version, position, mediaID) + "/cover"
 }
 
-func (s *Service) projectCollectionItemContent(ctx context.Context, r Repository, id string, version, position int) (Content, error) {
+func (s *Service) projectCollectionItemContent(r Repository, id string, version, position int) (Content, error) {
 	var out Content
 	collection, err := s.projectCollectionVersion(r, id, version)
 	if err != nil || position < 0 || position >= len(collection.Items) {
@@ -1070,11 +1071,17 @@ func (s *Service) projectCollectionItemContent(ctx context.Context, r Repository
 	if item.RouteKey != publishedReaderRoute {
 		return out, fail(404, "合集作品不可访问")
 	}
-	if _, err = s.projectCollectionChild(ctx, r, id, version, item.RouteKey, item.ContentID, item.ContentVersion); err != nil {
+	// The position came from the already-validated directory. Reuse the
+	// snapshot returned by the source access check on this same transaction.
+	if err = s.Config.validateRoute(item.RouteKey); err != nil {
 		return out, err
 	}
-	out, err = decode[Content](r, "version", contentKey(item.ContentID, item.ContentVersion))
+	out, err = s.availablePublishedSnapshot(r, item.ContentID, item.ContentVersion)
 	if err != nil {
+		var known *Error
+		if errors.As(err, &known) && (known.Status == 404 || known.Status == 410) {
+			return Content{}, fail(404, "合集作品不可访问")
+		}
 		return Content{}, err
 	}
 	expectedOwner := collectionReferenceOwner(collection.Owner, collection.ReferenceOwners, contentKey(item.ContentID, item.ContentVersion))
@@ -1089,7 +1096,7 @@ func (s *Service) projectCollectionItemContent(ctx context.Context, r Repository
 func (s *Service) ReadPublishedProjectCollectionItemContent(ctx context.Context, id string, version, position int) (Content, error) {
 	var out Content
 	err := s.readQueryTransaction(ctx, func(r Repository) error {
-		content, err := s.projectCollectionItemContent(ctx, r, id, version, position)
+		content, err := s.projectCollectionItemContent(r, id, version, position)
 		if err != nil {
 			return err
 		}
@@ -1121,7 +1128,7 @@ func (s *Service) ReadPublishedProjectCollectionItemMedia(ctx context.Context, i
 		return out, fail(404, "合集媒体不可访问")
 	}
 	err := s.readQueryTransaction(ctx, func(r Repository) error {
-		content, err := s.projectCollectionItemContent(ctx, r, id, version, position)
+		content, err := s.projectCollectionItemContent(r, id, version, position)
 		if err != nil {
 			return err
 		}
@@ -1311,11 +1318,40 @@ func (s *Service) ReorderProjectCollection(ctx context.Context, scope Scope, in 
 				break
 			}
 		}
-		target := position + in.Direction
-		if position < 0 || target < 0 || target >= len(siblings) {
-			return fail(409, "合集已在当前顺序边界")
+		if position < 0 {
+			return fail(409, "合集顺序已变更")
 		}
-		siblings[position], siblings[target] = siblings[target], siblings[position]
+		target := position + in.Direction
+		if in.TargetID != "" {
+			target = -1
+			for i, row := range siblings {
+				if row.ID == in.TargetID && row.ID != collection.ID {
+					target = i
+					if position < i {
+						target--
+					}
+					if in.Direction > 0 {
+						target++
+					}
+					break
+				}
+			}
+		}
+		if target < 0 || target >= len(siblings) {
+			return fail(409, "合集位置已变更，请刷新后重试")
+		}
+		if target == position {
+			out = siblings[position]
+			return nil
+		}
+		moving := siblings[position]
+		if position < target {
+			copy(siblings[position:target], siblings[position+1:target+1])
+		} else {
+			copy(siblings[target+1:position+1], siblings[target:position])
+		}
+		siblings[target] = moving
+		out = moving
 		now := s.Now().UTC()
 		base := now.UnixMilli() * 1000
 		for index := range siblings {

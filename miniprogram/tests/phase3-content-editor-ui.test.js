@@ -1833,3 +1833,138 @@ test('manual cover remains available when no automatic thumbnails could be gener
   assert.equal(page.data.videoCoverPicker.canConfirm, true);
   assert.equal(page.data.pendingVideoCover, null);
 });
+
+test('seven selected photos reserve seven slots, and retry only uploads the failed file in its original slot', async () => {
+  const attempts = [];
+  const requests = [];
+  const { page } = loadEditor({
+    uploadWorkbenchMedia(path, kind, owner, rights, name, cover, onProgress) {
+      attempts.push(path);
+      return new Promise((resolve, reject) => requests.push({ resolve, reject, onProgress }));
+    },
+  });
+  const paths = Array.from({ length: 7 }, (_, i) => '/temp/photo-' + i + '.jpg');
+  page.setData({ presentation: 'gallery', title: '庭院', owner_id: 'owner-a', blocks: [] });
+  const upload = page.uploadMediaBatch(paths.map(tempFilePath => ({ tempFilePath })), 'image');
+  assert.deepEqual(Array.from(page.data.galleryUploadSlots, row => row.path), paths);
+  for (let i = 0; i < 7; i++) {
+    requests[i].onProgress(42);
+    assert.equal(page.data.galleryUploadSlots[i].progress, 42);
+    if (i === 2) requests[i].reject(new Error('网络中断'));
+    else requests[i].resolve({ kind: 'image', media_id: 'image-' + i });
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await upload;
+  const failed = page.data.galleryUploadSlots[2];
+  assert.equal(failed.state, 'failed');
+  assert.match(failed.error, /网络中断/);
+  assert.equal(page.draftInput(), null, '不能静默丢弃失败的图片');
+  const event = { currentTarget: { dataset: { key: failed.key } } };
+  const retry = page.retryGalleryUpload(event);
+  page.retryGalleryUpload(event);
+  assert.deepEqual(attempts, paths.concat(paths[2]));
+  requests[7].resolve({ kind: 'image', media_id: 'image-2' });
+  await retry;
+  assert.equal(page.data.galleryUploadSlots.length, 0);
+  assert.deepEqual(Array.from(page.draftInput().draft.media_ids), paths.map((_, i) => 'image-' + i));
+});
+
+test('gallery tags add and remove individual topics, preserve internal spaces and reject duplicates', () => {
+  const { page, toasts } = loadEditor();
+  page.setData({ presentation: 'gallery', title: '庭院', owner_id: 'owner-a', blocks: [{ kind: 'image', media_id: 'image-one' }] });
+  for (const value of ['现代 简约', '庭院', '庭院']) {
+    page.openGalleryTagInput();
+    page.editGalleryTag({ detail: { value } });
+    page.addGalleryTag();
+  }
+  assert.deepEqual(Array.from(page.draftInput().draft.tags), ['现代 简约', '庭院']);
+  assert.match(toasts.at(-1).title, /已有|已添加|重复|已存在/);
+  page.removeGalleryTag({ currentTarget: { dataset: { index: 0 } } });
+  assert.deepEqual(Array.from(page.draftInput().draft.tags), ['庭院']);
+});
+
+test('removing an unsuccessful upload retains the successful pictures', async () => {
+  const { page } = loadEditor({ uploadWorkbenchMedia: async path => {
+    if (path === '/bad.jpg') throw new Error('格式不支持');
+    return { kind: 'image', media_id: 'good' };
+  } });
+  page.setData({ presentation: 'gallery', title: '庭院', owner_id: 'owner-a', blocks: [] });
+  await page.uploadMediaBatch([{ tempFilePath: '/bad.jpg' }, { tempFilePath: '/ok.jpg' }], 'image');
+  page.removeGalleryUpload({ currentTarget: { dataset: { key: page.data.galleryUploadSlots[0].key } } });
+  assert.deepEqual(Array.from(page.draftInput().draft.media_ids), ['good']);
+});
+
+test('a gallery with an unsuccessful new photo cannot publish an older preview checkpoint', async () => {
+  let published = 0;
+  const { page } = loadEditor({
+    uploadWorkbenchMedia: async () => { throw new Error('网络中断'); },
+    publishContent: async () => { published++; return {}; },
+  });
+  page.setData({ id: 'existing', owner_id: 'owner-a', title: '原稿', presentation: 'gallery', blocks: [{ kind: 'image', media_id: 'existing-image' }] });
+  page._directPublishCheckpoint = { token: page._token, id: page.data.id, revision: page.data.revision, signature: page.draftSignature(), previewToken: 'old' };
+  await page.uploadMediaBatch([{ tempFilePath: '/new.jpg' }], 'image');
+  await page.publish();
+  assert.equal(published, 0);
+  assert.match(page.data.error, /重试或移除/);
+});
+
+test('gallery upload stops the whole queue when workbench access is revoked', async () => {
+  const calls = [];
+  const { page } = loadEditor({ uploadWorkbenchMedia: async path => {
+    calls.push(path);
+    throw Object.assign(new Error('已失去素材权限'), { statusCode: 403 });
+  } });
+  page.setData({ presentation: 'gallery', owner_id: 'owner-a', authorization: { allowed: true }, authorizationLoading: false });
+  await page.uploadMediaBatch([{ tempFilePath: '/one.jpg' }, { tempFilePath: '/two.jpg' }], 'image');
+  assert.deepEqual(calls, ['/one.jpg']);
+  assert.equal(page.data.denied, true);
+  assert.equal(page.data.galleryUploadSlots.length, 0);
+});
+
+test('a lost first gallery draft response can be retried from save, preview or publish without creating another note', async () => {
+  for (const action of ['saveDraft', 'saveAndPreview', 'publish']) {
+    let sequence = 0;
+    const requests = [], records = new Map();
+    const { page } = loadEditor({
+      mutationKey: prefix => prefix + '-' + (++sequence),
+      saveContent: async (draft, id) => {
+        requests.push({ id, key: draft.idempotency_key });
+        const key = draft.idempotency_key || 'unkeyed-' + requests.length;
+        if (!records.has(key)) records.set(key, { content_id: 'note-' + (records.size + 1), revision: 1, version: 0, status: 'draft' });
+        if (requests.length === 1) throw new Error('创建响应丢失');
+        return records.get(key);
+      },
+      publishContent: async id => ({ content: { content_id: id, revision: 2, version: 1, status: 'published' } }),
+    }, {}, { setTimeout() {} });
+    page.setData({ title: '庭院', owner_id: 'owner-a', presentation: 'gallery', blocks: [{ kind: 'image', media_id: 'one' }] });
+    await page.saveDraft();
+    assert.equal(page.data.id, '');
+    await page[action]();
+    assert.equal(records.size, 1, action);
+    assert.ok(requests[0].key);
+    assert.equal(requests[1].key, requests[0].key);
+    assert.equal(page.data.id, 'note-1');
+  }
+});
+
+test('a changed first-save payload, owner or account gets a new create key and a known note is patched without it', async () => {
+  let n = 0;
+  const keys = [];
+  const { page, token } = loadEditor({
+    mutationKey: prefix => prefix + '-' + (++n),
+    saveContent: async (draft, id) => {
+      keys.push(draft.idempotency_key);
+      if (!id) throw new Error('超时');
+      return { content_id: id, revision: 2, version: 0, status: 'draft' };
+    },
+  });
+  page.setData({ title: '庭院', owner_id: 'owner-a', presentation: 'gallery', blocks: [{ kind: 'image', media_id: 'one' }] });
+  await page.saveDraft();
+  page.setData({ title: '新方案' }); await page.saveDraft();
+  page.setData({ owner_id: 'owner-b' }); await page.saveDraft();
+  token('second-token'); page._token = 'second-token'; await page.saveDraft();
+  assert.ok(keys.slice(0, 4).every(Boolean));
+  assert.equal(new Set(keys.slice(0, 4)).size, 4);
+  page.setData({ id: 'known-note', revision: 1 }); await page.saveDraft();
+  assert.equal(keys[4], undefined);
+});

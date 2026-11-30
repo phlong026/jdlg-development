@@ -317,6 +317,10 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 			trackingResponse(c, nil, err)
 			return
 		}
+		if c.Query("variant") == "thumb" && c.Request.Method == http.MethodGet {
+			serveAuthorizedListCover(c, svc, media.Asset)
+			return
+		}
 		serveContentMediaBytes(c, svc, media.Asset)
 	})
 	manage.PATCH("/notes/:id", func(c *gin.Context) {
