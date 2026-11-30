@@ -60,6 +60,7 @@
       </view>
       <view wx:if="{{collections.length && !collectionTree.length}}" class="empty compact"><text>没有匹配的合集</text></view>
       <button wx:if="{{!pendingItem}}" class="tag-manager-entry" bindtap="openTagManager">◇ 标签管理</button>
+      <view wx:if="{{notice}}" class="notice">{{notice}}</view>
       <view wx:if="{{error}}" class="error">{{error}}</view>
       </block>
     </block>
@@ -88,13 +89,13 @@
 
       <view wx:if="{{unavailableCount}}" class="unavailable-notice">
         <text class="unavailable-title">{{unavailableCount}} 个作品已失效</text>
-        <text>请移除或重新选择后保存。清理只修改当前合集，不会删除原作品。保存后生效。</text>
+        <text>保存或共享发布时会自动移出失效作品。</text>
         <button class="secondary" bindtap="removeUnavailableItems" disabled="{{busy}}">移除失效作品</button>
       </view>
 
       <view wx:if="{{selectedItems.length}}" class="section selected-section"><view class="section-head"><text>已选内容</text><text class="count">{{selectedItems.length}} / {{maxItems}}</text></view>
         <view wx:for="{{selectedItems}}" wx:key="source_key" class="selected-row {{item.available === false ? 'unavailable-row' : ''}}">
-          <view class="selected-summary"><text class="order">{{index + 1}}</text><image wx:if="{{item.cover_url}}" class="work-cover" src="{{item.cover_url}}" mode="{{item.type === 'document' ? 'aspectFit' : 'aspectFill'}}" lazy-load="{{true}}" /><view wx:else class="work-cover placeholder">{{item.type === 'document' ? '文档' : '暂无封面'}}</view><view class="selected-main"><text class="work-title">{{item.title}}</text><text class="meta">{{item.type === 'document' ? '私有文档' : item.content_version > 0 ? item.format_label + ' · 第' + item.content_version + '版' : '私有草稿 · 未发布'}}</text><text wx:if="{{item.available === false}}" class="unavailable-label">作品已失效，请移除或重新选择</text></view></view>
+          <view class="selected-summary"><text class="order">{{index + 1}}</text><image wx:if="{{item.cover_url}}" class="work-cover" src="{{item.cover_url}}" mode="{{item.type === 'document' ? 'aspectFit' : 'aspectFill'}}" lazy-load="{{true}}" /><view wx:else class="work-cover placeholder">{{item.type === 'document' ? '文档' : '暂无封面'}}</view><view class="selected-main"><text class="work-title">{{item.title}}</text><text class="meta">{{item.type === 'document' ? '私有文档' : item.content_version > 0 ? item.format_label + ' · 第' + item.content_version + '版' : '私有草稿 · 未发布'}}</text><text wx:if="{{item.available === false}}" class="unavailable-label">作品已失效</text></view></view>
           <view class="sort-actions"><button wx:if="{{item.type === 'document' && item.available}}" data-id="{{item.content_id}}" bindtap="openDocument" disabled="{{busy}}">预览</button><button wx:if="{{index > 0}}" data-index="{{index}}" bindtap="topItem" disabled="{{busy}}">置顶</button><button data-index="{{index}}" data-direction="-1" bindtap="moveItem" disabled="{{busy || index === 0}}">上移</button><button data-index="{{index}}" data-direction="1" bindtap="moveItem" disabled="{{busy || index === selectedItems.length - 1}}">下移</button><button wx:if="{{item.type !== 'document'}}" class="{{coverItemIndex === index ? 'cover-on' : ''}}" data-index="{{index}}" bindtap="setCoverItem" disabled="{{busy || item.available === false}}">{{coverItemIndex === index ? '已设封面' : '设封面'}}</button><button data-index="{{index}}" bindtap="removeItem" disabled="{{busy}}">移出合集</button></view>
         </view>
       </view>
@@ -125,6 +126,7 @@
 
   <view wx:if="{{preview}}" class="mask"><view class="preview-card">
     <view class="preview-header"><text>发布预览</text><text class="meta">{{preview.collection.items.length}}个作品</text></view>
+    <view wx:if="{{preview.cleanup_notice}}" class="notice">{{preview.cleanup_notice}}，请确认更新后的预览。</view>
     <scroll-view scroll-y class="preview-content">
       <view class="preview-hero {{preview.collection.cover_url ? '' : 'no-cover'}}"><image wx:if="{{preview.collection.cover_url}}" class="preview-hero-image" src="{{preview.collection.cover_url}}" mode="aspectFill" lazy-load="{{true}}" /><view class="preview-hero-text"><text class="preview-title">{{preview.collection.title}}</text><text wx:if="{{preview.collection.description}}" class="preview-description">{{preview.collection.description}}</text></view></view>
       <view class="preview-directory"><view wx:for="{{preview.collection.items}}" wx:key="source_key" class="preview-row"><image wx:if="{{item.cover_url}}" class="work-cover" src="{{item.cover_url}}" mode="aspectFill" lazy-load="{{true}}" /><view wx:else class="work-cover placeholder">暂无封面</view><view class="preview-item-main"><text class="work-title">{{item.title}}</text><text class="meta">{{item.format_label}}</text></view></view></view>
@@ -140,6 +142,25 @@
     <text wx:if="{{error}}" class="error">{{error}}</text>
     <button class="primary quick-submit" bindtap="submitQuickCreate" loading="{{quickBusy}}" disabled="{{quickBusy}}">{{quickParentID ? '创建子合集' : '创建合集'}}</button>
   </view></view>
+  <view wx:if="{{movePickerOpen}}" class="mask move-picker-mask" catchtap="closeMoveCollectionPicker">
+    <view class="move-picker-sheet" catchtap="noop" role="dialog" aria-label="移动合集">
+      <view class="move-picker-head">
+        <view><text class="move-picker-title">移动到</text><text class="move-picker-source">{{movePickerSourceTitle}}</text></view>
+        <button bindtap="closeMoveCollectionPicker" aria-label="关闭移动面板">×</button>
+      </view>
+      <text class="move-picker-help">选择一个目标位置，确认后移动。合集最多支持两级。</text>
+      <scroll-view scroll-y class="move-picker-list" enhanced show-scrollbar>
+        <button wx:for="{{movePickerTargets}}" wx:key="key" class="move-target {{movePickerSelectedID === item.id ? 'selected' : ''}}" data-id="{{item.id}}" bindtap="selectMoveCollectionTarget" role="radio" aria-checked="{{movePickerSelectedID === item.id}}">
+          <view class="move-target-copy"><text class="move-target-title">{{item.title}}</text><text class="move-target-description">{{item.description}}</text></view>
+          <text class="move-target-check">{{movePickerSelectedID === item.id ? '✓' : ''}}</text>
+        </button>
+      </scroll-view>
+      <view class="move-picker-actions">
+        <button class="secondary" bindtap="closeMoveCollectionPicker" disabled="{{busy}}">取消</button>
+        <button class="primary" bindtap="confirmMoveCollection" disabled="{{busy || movePickerSelectedID === null}}">确认移动</button>
+      </view>
+    </view>
+  </view>
   <note-organization visible="{{tagManagerOpen}}" mode="tags-manage" items="{{[]}}" bind:close="closeTagManager" bind:complete="completeTagManager" />
 </view>
 </block>

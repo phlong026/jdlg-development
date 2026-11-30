@@ -238,7 +238,9 @@ test('collection unavailable-source repair survives an authorization pause and s
   });
   editDraft(page);
   page.setData({ selectedItems: [selected, survivor], coverItemIndex: 1 });
-  await page.saveDraft();
+  const saving = page.saveDraft();
+  page.setTitle({ detail: { value: '暂停前修改的名称' } });
+  await saving;
   assert.equal(page.data.denied, false);
   assert.equal(page.data.unavailableCount, 1);
   api.listCollections = async () => { throw denied(); };
@@ -249,15 +251,12 @@ test('collection unavailable-source repair survives an authorization pause and s
   api.listCollections = async () => ({ items: [] });
   await page.loadHome(page.epoch);
   assert.equal(page.data.denied, false);
-  assert.equal(page.data.title, '尚未保存的名称');
+  assert.equal(page.data.title, '暂停前修改的名称');
   assert.equal(page.data.selectedItems[0].available, false);
   assert.equal(page.data.coverItemIndex, 1);
   await page.saveDraft();
-  assert.equal(saves, 1, '恢复授权不能绕过失效作品检查');
-  page.removeUnavailableItems();
-  assert.equal(page.data.coverItemIndex, 0);
-  await page.saveDraft();
   assert.equal(saves, 2);
+  assert.equal(page.data.coverItemIndex, 0);
   assert.equal(page.data.current.revision, 2);
   assert.equal(page.data.current.items[0].content_id, survivor.content_id);
 });
