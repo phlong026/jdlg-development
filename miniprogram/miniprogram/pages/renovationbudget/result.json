@@ -3,7 +3,6 @@
     "navigation-bar": "/components/navigation-bar/navigation-bar",
     "login-guard": "/components/login-guard/login-guard",
     "mini-icon": "/components/mini-icon/mini-icon",
-    "quote-type-switch": "/components/quote-type-switch/index",
     "renovation-report": "/components/renovation-report/index",
     "renovation-measurement-editor": "/components/renovation-measurement-editor/index"
   },

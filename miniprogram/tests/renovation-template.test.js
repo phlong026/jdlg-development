@@ -18,7 +18,7 @@ function render(file, data) {
 function text(tree) { return typeof tree === 'string' ? tree : (tree?.children || []).map(text).join('\n'); }
 
 test('native WXML compilation accepts the complete renovation pages and shared components', options, () => {
-  for (const file of ['pages/renovationbudget/index', 'pages/renovationbudget/result', 'pages/aicost/aicost', 'pages/aicostshare/aicostshare', 'components/quote-type-switch/index', 'components/renovation-report/index', 'components/renovation-measurement-editor/index']) {
+  for (const file of ['pages/renovationbudget/index', 'pages/renovationbudget/result', 'pages/aicost/aicost', 'pages/aicostshare/aicostshare', 'components/renovation-report/index', 'components/renovation-measurement-editor/index']) {
     execFileSync(compiler, [`miniprogram/${file}.wxml`], { cwd: root, stdio: 'pipe' });
   }
 });
