@@ -103,22 +103,30 @@ func (s *Service) available(ctx context.Context, r Repository, route, content st
 		}
 		return nil
 	}
-	if !s.Config.ContentEnabled {
-		return fail(404, "内容不可访问")
-	}
-	if _, e := r.Get("content_revoked", content); e == nil {
-		return fail(404, "内容不可访问")
-	}
-	c, e := decode[Content](r, "version", contentKey(content, version))
-	if e != nil || c.Status != "published" {
-		return fail(404, "内容不可访问")
-	}
-	master, e := decode[Content](r, "content", content)
-	if e != nil || master.Status == "revoked" {
-		return fail(404, "内容不可访问")
-	}
-	return nil
+	_, err := s.availablePublishedSnapshot(r, content, version)
+	return err
 }
+
+func (s *Service) availablePublishedSnapshot(r Repository, content string, version int) (Content, error) {
+	if !s.Config.ContentEnabled {
+		return Content{}, fail(404, "内容不可访问")
+	}
+	if _, err := r.Get("content_revoked", content); err == nil {
+		return Content{}, fail(404, "内容不可访问")
+	} else if !errors.Is(err, ErrNotFound) {
+		return Content{}, err
+	}
+	snapshot, err := decode[Content](r, "version", contentKey(content, version))
+	if err != nil || snapshot.Status != "published" {
+		return Content{}, fail(404, "内容不可访问")
+	}
+	master, err := decode[Content](r, "content", content)
+	if err != nil || master.Status == "revoked" {
+		return Content{}, fail(404, "内容不可访问")
+	}
+	return snapshot, nil
+}
+
 func audit(r Repository, owner, action string, actor int64, target string, now time.Time, detail any) error {
 	return r.Insert(record("audit", opaque(), owner, now, map[string]any{"action": action, "actor": actor, "target": target, "detail": detail, "at": now}))
 }

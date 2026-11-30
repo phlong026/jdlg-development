@@ -873,7 +873,7 @@ Page({
         pool.jobs.delete(job.key); job.reject(Object.assign(new Error('封面请求已失效'), { cancelled: true })); continue;
       }
       pool.active++;
-      const request = (async () => api.downloadProjectNoteMedia(job.projectID, job.mediaID))();
+      const request = (async () => api.downloadProjectNoteMedia(job.projectID, job.mediaID, 'thumb'))();
       request.then(job.resolve, job.reject).finally(() => {
         pool.active--; pool.jobs.delete(job.key); this.drainProjectCoverQueue();
       });
@@ -1160,7 +1160,7 @@ Page({
       while (cursor < targets.length && current()) {
         const target = targets[cursor++];
         try {
-          const path = await api.downloadProjectNoteMedia(launch.projectID, target.preview_media_id);
+          const path = await api.downloadProjectNoteMedia(launch.projectID, target.preview_media_id, 'thumb');
           update(target, { preview_path: path, preview_loading: false, preview_error: '' });
         } catch (error) {
           if (!current()) return;

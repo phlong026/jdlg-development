@@ -4618,12 +4618,12 @@ test('project list load maps the optional backend preview DTO and starts protect
   const page = pageHarness('projectnotes', {
     listProjectNoteProjects: async () => ({ items: [{ project_id: 'project-one', name: '林宅', owner_id: 'owner-a', preview_media: { media_id: 'cover-one', kind: 'image', width: 1200, height: 800 } }] }),
     workbenchContext: async () => ({ owners: ['owner-a'], owner_choices: [{ owner_id: 'owner-a', display_name: '当前账号' }] }),
-    downloadProjectNoteMedia: async (projectID, mediaID) => { downloads.push([projectID, mediaID]); return '/tmp/cover-one.jpg'; },
+    downloadProjectNoteMedia: async (projectID, mediaID, rendition) => { downloads.push([projectID, mediaID, rendition]); return '/tmp/cover-one.jpg'; },
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   await page.loadProjects(1);
   await page._projectListPreviewPromise;
-  assert.deepEqual(downloads, [['project-one', 'cover-one']]);
+  assert.deepEqual(downloads, [['project-one', 'cover-one', 'thumb']]);
   assert.equal(page.data.projects[0].preview_media_id, 'cover-one');
   assert.equal(page.data.projects[0].preview_path, '/tmp/cover-one.jpg');
 });
@@ -4670,7 +4670,8 @@ test('project detail downloads only six real image thumbnails with two workers',
   let active = 0, maxActive = 0;
   const downloads = [];
   const page = pageHarness('projectnotes', {
-    downloadProjectNoteMedia: async (_projectID, mediaID) => {
+    downloadProjectNoteMedia: async (_projectID, mediaID, rendition) => {
+      assert.equal(rendition, 'thumb');
       downloads.push(mediaID); active += 1; maxActive = Math.max(maxActive, active);
       await new Promise(resolve => setTimeout(resolve, 4));
       active -= 1; return '/tmp/' + mediaID + '.jpg';

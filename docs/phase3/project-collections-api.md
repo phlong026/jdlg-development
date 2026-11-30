@@ -58,6 +58,9 @@
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}/items/{position}/content` | `ReadPublishedProjectCollectionItemContent` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}/items/{position}/media/{media_id}` | `ReadPublishedProjectCollectionItemMedia` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}/items/{position}/media/{media_id}/cover` | 校验固定作品后返回有界 JPEG 缩略图 |
+| `GET` | `/api/v1/miniprogram/tracking/media/{media_id}/cover` | 为已有公开作品封面返回最大 480 × 480 的 JPEG。服务端确认当前发布的作品仍引用该素材。 |
+
+列表封面返回 `Cache-Control: private, no-cache` 和 `ETag`。客户端携带匹配的 `If-None-Match` 再次访问时，服务端重新核对权限后可返回 304。作品或合集撤回后，相应授权失效。
 
 管理路由实现在 `service/route/project_collections.go`，必须挂到现有已签名的 workbench group，由服务端登录上下文构造 `Scope`，不得接受客户端传入 `actor`、`owner_id` 列表或 `Manage`。公开读取与既有 contentreader 一致：发布内容 GET 不要求管理权，小程序仍复用原登录／昵称门禁。公开路由只接受合集 ID、版本和目录位置，不直接读取版本记录中的原标题来绕过当前来源检查。
 

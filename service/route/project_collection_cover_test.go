@@ -38,6 +38,9 @@ func newPublishedCollectionCoverRouter(t *testing.T, scope tracking.Scope) (*gin
 	router.GET("/public/project-collections/:id/versions/:version/items/:position/media/:media/cover", func(c *gin.Context) {
 		servePublishedProjectCollectionItemCover(c, svc)
 	})
+	router.GET("/public/media/:id/cover", func(c *gin.Context) {
+		serveWorkbenchCover(c, svc, nil)
+	})
 	return router, svc, source
 }
 
@@ -108,17 +111,43 @@ func TestPublishedProjectCollectionCoverReturnsBoundedJPEGAndRechecksRevocation(
 	if response.Code != http.StatusOK || err != nil || config.Width != 480 || config.Height != 480 || response.Body.Len() >= len(fixture.source) {
 		t.Fatalf("cover status=%d config=%+v decode=%v sizes=%d/%d", response.Code, config, err, response.Body.Len(), len(fixture.source))
 	}
-	if response.Header().Get("Cache-Control") != "private, no-store" || response.Header().Get("Content-Type") != "image/jpeg" || response.Header().Get("X-Content-Type-Options") != "nosniff" {
+	if response.Header().Get("Cache-Control") != "private, no-cache" || response.Header().Get("Content-Type") != "image/jpeg" || response.Header().Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("cover headers=%v", response.Header())
 	}
 
+	etag := response.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("expected cover ETag")
+	}
+	req := httptest.NewRequest(http.MethodGet, fixture.mediaPath, nil)
+	req.Header.Set("If-None-Match", etag)
+	cached := httptest.NewRecorder()
+	router.ServeHTTP(cached, req)
+	if cached.Code != 304 || cached.Body.Len() != 0 {
+		t.Fatalf("unmodified cover status=%d bytes=%d", cached.Code, cached.Body.Len())
+	}
+
+	standalonePath := "/public/media/" + strings.Repeat("a", 32) + "/cover"
+	standalone := httptest.NewRecorder()
+	router.ServeHTTP(standalone, httptest.NewRequest(http.MethodGet, standalonePath, nil))
+	if standalone.Code != 200 || !bytes.Equal(standalone.Body.Bytes(), response.Body.Bytes()) {
+		t.Fatalf("public work thumbnail mismatched: %d", standalone.Code)
+	}
 	if _, err = svc.Revoke(context.Background(), scope, fixture.content.ID, fixture.content.Revision, "撤回来源", "cover-source-revoke-a"); err != nil {
 		t.Fatal(err)
 	}
 	revoked := httptest.NewRecorder()
-	router.ServeHTTP(revoked, httptest.NewRequest(http.MethodGet, fixture.mediaPath, nil))
+	router.ServeHTTP(revoked, req)
 	if revoked.Code != http.StatusNotFound || revoked.Header().Get("Content-Type") == "image/jpeg" {
 		t.Fatalf("revoked source leaked cover status=%d body=%q", revoked.Code, revoked.Body.String())
+	}
+
+	standalone = httptest.NewRecorder()
+	standaloneReq := httptest.NewRequest(http.MethodGet, standalonePath, nil)
+	standaloneReq.Header.Set("If-None-Match", etag)
+	router.ServeHTTP(standalone, standaloneReq)
+	if standalone.Code != 404 {
+		t.Fatalf("revoked public cover status=%d", standalone.Code)
 	}
 
 	second := publishCollectionCoverFixture(t, svc, objects, scope, "b", "image", "image/jpeg", encoded.Bytes())

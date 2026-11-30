@@ -28,7 +28,7 @@ function runtime(overrides = {}, wxOverrides = {}, timerOverrides = {}) {
     listImports: async () => ({ items: [] }),
   }, overrides);
   vm.runInNewContext(fs.readFileSync(source, 'utf8'), {
-    Page: value => { definition = value; }, require: () => api,
+    Page: value => { definition = value; }, require: name => name === '../../utils/asset' ? require('../miniprogram/utils/asset') : api,
     wx: { getStorageSync: key => storage.get(key), setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key), hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => { navigations.push(value.url); value.success?.(); }, showToast() {}, ...wxOverrides, showActionSheet(options) { actionSheet = options; }, getClipboardData: options => options.success({ data: 'https://mp.weixin.qq.com/s/original' }) },
     setTimeout, clearTimeout, console, ...timerOverrides,
   });
@@ -857,4 +857,23 @@ test('private document menu renames the catalog title, forwards the original and
 test('new-content sheet groups both document choices and explains supported formats below them', () => {
   const wxml = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/contentworkbench/contentworkbench.wxml'), 'utf8');
   assert.match(wxml, /class="create-document-options"[\s\S]*>上传新文件<[\s\S]*>查看已有文档<[\s\S]*class="muted create-document-hint"/);
+});
+
+test('read-only snapshot cards show trusted CDN thumbnails and never fetch original files', async () => {
+  const calls = [];
+  const snapshot = (id, url) => ({ content_id: id, read_only: true, cover: { kind: 'image', media_id: 'legacy:' + id, url } });
+  const { page } = runtime({
+    listContents: async () => ({ items: [
+      snapshot('trusted', 'https://static.jiadilingguang.com/tool.jpg'),
+      snapshot('unknown', 'https://untrusted.invalid/full.jpg'),
+      { content_id: 'doc', type: 'document', cover: { kind: 'image', media_id: 'document-cover' } },
+    ] }),
+    downloadWorkbenchCover: async id => { calls.push(id); return '/tmp/thumb'; },
+  });
+  await page.load(true);
+  await tick();
+  assert.deepEqual(calls, ['document-cover']);
+  assert.deepEqual(Array.from(page.data.items, item => item.cover_path), [
+    'https://static.jiadilingguang.com/tool.jpg?imageView2/2/w/480/format/jpg/q/74', '', '/tmp/thumb',
+  ]);
 });
