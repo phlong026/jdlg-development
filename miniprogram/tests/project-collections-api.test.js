@@ -40,19 +40,25 @@ test('collection API signs management and published-reader calls', async () => {
   await api.previewCollection('collection-1', 3);
   await api.publishCollection('collection-1', 3, 'preview-token', 'publish-key');
 	await api.deleteCollection('collection-1', 4);
+  await api.dissolveCollection('collection-1', 5);
+  await api.reorderCollection('collection-1', 6, -1);
   await api.readPublishedCollection('collection-1', 2);
   await api.openPublishedItem('collection-1', 2, 0);
 
-	assert.equal(signatures.length, 7);
+	assert.equal(signatures.length, 9);
   assert.equal(signatures[0].route, '/api/v1/miniprogram/workbench/project-collections/candidates?cursor=next%20page&limit=20');
   assert.equal(signatures[0].device, 'known-device');
 	assert.match(requests[4].url, /\/workbench\/project-collections\/collection-1\/delete$/);
 	assert.equal(requests[4].method, 'POST');
 	assert.deepEqual(JSON.parse(JSON.stringify(requests[4].data)), { expected_revision: 4 });
-  assert.equal(requests[5].header.token, 'designer-session');
-  assert.equal(requests[6].header.token, 'designer-session');
-  assert.match(requests[5].url, /\/tracking\/project-collections\/collection-1\/versions\/2$/);
-  assert.match(requests[6].url, /\/items\/0$/);
+  assert.match(requests[5].url, /\/workbench\/project-collections\/collection-1\/dissolve$/);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[5].data)), { expected_revision: 5 });
+  assert.match(requests[6].url, /\/workbench\/project-collections\/collection-1\/reorder$/);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[6].data)), { expected_revision: 6, direction: -1 });
+  assert.equal(requests[7].header.token, 'designer-session');
+  assert.equal(requests[8].header.token, 'designer-session');
+  assert.match(requests[7].url, /\/tracking\/project-collections\/collection-1\/versions\/2$/);
+  assert.match(requests[8].url, /\/items\/0$/);
   assert.deepEqual(JSON.parse(JSON.stringify(requests[3].data)), {
     expected_revision: 3,
     preview_token: 'preview-token',

@@ -688,6 +688,7 @@ button.gallery-add-tile {
   margin: 4rpx 16rpx 12rpx;
 }
 .gallery-note-actions button { flex: none; min-height: 64rpx; margin: 0; padding: 0 14rpx; }
+.gallery-tags-field { margin-top: 18rpx; }
 
 .copy-card { padding: 24rpx; }
 .copy-card textarea { min-height: 240rpx; margin-top: 12rpx; padding: 8rpx 0; border: 0; background: transparent; line-height: 1.75; }

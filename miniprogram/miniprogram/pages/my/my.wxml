@@ -113,10 +113,6 @@
           <text class="menu-list-arrow">›</text>
         </view>
       </view>
-      <view class="admin-entry" bindtap="onAccountMenuTap" data-action="adminLogin">
-        <view><mini-icon class="section-grid-icon" name="user" size="22px" /><text class="admin-entry-title">管理员登录</text></view>
-        <view><text class="admin-entry-meta">进入管理后台</text><text class="menu-list-arrow">›</text></view>
-      </view>
 
       <view class="logout-btn" wx:if="{{hasLoginToken}}" bindtap="onLogoutTap">
         <mini-icon class="logout-icon" name="logout" size="20px" /><text>退出登录</text>

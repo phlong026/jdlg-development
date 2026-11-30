@@ -116,7 +116,7 @@ func (e *templateGenerateBalanceError) Error() string {
 	return "insufficient balance"
 }
 
-func buildTemplateGeneratePayload(template *model.Template, taskModel *model.AITaskModel) (string, map[string]interface{}, error) {
+func buildTemplateGeneratePayload(template *model.Template, taskModel originalTaskLookup) (string, map[string]interface{}, error) {
 	if template == nil {
 		return "", nil, fmt.Errorf("template not found")
 	}
@@ -147,7 +147,10 @@ func buildTemplateGeneratePayload(template *model.Template, taskModel *model.AIT
 		}
 	}
 
-	prompt := strings.TrimSpace(getStringFromPayload(payload, "prompt"))
+	prompt := template.MakeSamePromptValue()
+	if prompt == "" {
+		prompt = strings.TrimSpace(getStringFromPayload(payload, "prompt"))
+	}
 	if prompt == "" {
 		prompt = strings.TrimSpace(template.InternalPrompt)
 	}
@@ -467,31 +470,32 @@ func featuredTemplateResponse(template *model.Template, creatorInfo *gin.H) gin.
 func templateToResponse(template *model.Template, paidLocked bool, creatorInfo *gin.H, taskLookup originalTaskLookup) gin.H {
 	thumbnail, previewURL, images := templateMediaFields(template, paidLocked)
 	resp := gin.H{
-		"id":                template.ID,
-		"name":              template.Name,
-		"category":          template.Category,
-		"main_tab":          template.MainTab,
-		"sub_tab":           template.SubTab,
-		"third_tab":         template.ThirdTab,
-		"description":       template.Description,
-		"thumbnail":         thumbnail,
-		"preview_url":       previewURL,
-		"images":            images,
-		"image_width":       template.ImageWidth,
-		"image_height":      template.ImageHeight,
-		"price":             template.Price,
-		"is_free":           template.IsFree,
-		"download_count":    template.DownloadCount,
-		"like_count":        template.LikeCount,
-		"status":            template.Status,
-		"publish_scope":     template.PublishScope,
-		"reject_reason":     template.RejectReason,
-		"source_type":       template.SourceType,
-		"creator":           template.Creator,
-		"creator_user_id":   template.CreatorUserID,
-		"created_at":        template.CreatedAt,
-		"updated_at":        template.UpdatedAt,
-		"has_original_task": templateHasUsableOriginalTask(template, taskLookup),
+		"id":                   template.ID,
+		"name":                 template.Name,
+		"category":             template.Category,
+		"main_tab":             template.MainTab,
+		"sub_tab":              template.SubTab,
+		"third_tab":            template.ThirdTab,
+		"description":          template.Description,
+		"thumbnail":            thumbnail,
+		"preview_url":          previewURL,
+		"images":               images,
+		"image_width":          template.ImageWidth,
+		"image_height":         template.ImageHeight,
+		"price":                template.Price,
+		"is_free":              template.IsFree,
+		"download_count":       template.DownloadCount,
+		"like_count":           template.LikeCount,
+		"status":               template.Status,
+		"publish_scope":        template.PublishScope,
+		"reject_reason":        template.RejectReason,
+		"source_type":          template.SourceType,
+		"creator":              template.Creator,
+		"creator_user_id":      template.CreatorUserID,
+		"created_at":           template.CreatedAt,
+		"updated_at":           template.UpdatedAt,
+		"has_original_task":    templateHasUsableOriginalTask(template, taskLookup),
+		"has_make_same_prompt": template.MakeSamePromptValue() != "",
 	}
 	resp["unlocked"] = !paidLocked
 	// 添加创建者用户信息
@@ -585,7 +589,6 @@ func appendTemplateDownloadState(resp gin.H, loggedIn bool, phoneVerified bool, 
 
 func fillTemplateStats(resp gin.H, templateID int64, templateCommentModel *model.TemplateCommentModel, templateShareModel *model.TemplateShareModel) {
 	commentCount := int64(0)
-	shareCount := int64(0)
 	if templateCommentModel != nil {
 		if count, err := templateCommentModel.CountByTemplateID(templateID); err == nil {
 			commentCount = count
@@ -593,11 +596,10 @@ func fillTemplateStats(resp gin.H, templateID int64, templateCommentModel *model
 	}
 	if templateShareModel != nil {
 		if count, err := templateShareModel.CountByTemplateID(templateID); err == nil {
-			shareCount = count
+			resp["share_count"] = count
 		}
 	}
 	resp["comment_count"] = commentCount
-	resp["share_count"] = shareCount
 }
 
 // RegisterTemplateRoutes 注册小程序模板路由
@@ -1021,6 +1023,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 
 			data := templateToResponse(template, paidLocked, creatorInfo, taskModel)
 			fillTemplateStats(data, template.ID, templateCommentModel, templateShareModel)
+			fillTemplateEngagement(c, data, templateModel, 0, template.ID)
 			appendTemplateDownloadState(data, false, false, false, nil, false)
 			c.JSON(http.StatusOK, gin.H{
 				"code": 0,
@@ -1114,6 +1117,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 
 		templatesAuth := templates.Group("")
 		templatesAuth.Use(TokenAuthRequired(codeSessionModel))
+		templatesAuth.POST("/:id/explicit-like", newTemplateExplicitLikeHandler(templateModel, templateModel.GetByID, GetTokenUserID))
 
 		// 根据模板ID获取原始任务的提示词和参考图（需要token验证）
 		templatesAuth.GET("/:id/original-task", func(c *gin.Context) {
@@ -1152,6 +1156,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 
 			data := templateToResponse(template, paidLocked, creatorInfo, taskModel)
 			fillTemplateStats(data, template.ID, templateCommentModel, templateShareModel)
+			fillTemplateEngagement(c, data, templateModel, codeSession.UserID, template.ID)
 			phoneVerified, rechargeMember, canDownload, activeMembership, legacyRecharge, accessErr := resolveTemplateDownloadAccess(userOrderModel, userProfileModel, userMembershipModel, codeSession.UserID)
 			if accessErr != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取模板下载资格失败: " + accessErr.Error()})

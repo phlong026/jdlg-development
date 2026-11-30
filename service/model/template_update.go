@@ -6,27 +6,30 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 )
 
 // TemplateUpdate is a partial edit. Omitted fields preserve the current database
 // value; empty strings, false and zero are explicit values. Null is not a value.
 // Creation defaults belong to Create, never to fields omitted from an edit.
 type TemplateUpdate struct {
-	Name         *string `json:"name"`
-	Category     *string `json:"category"`
-	MainTab      *string `json:"main_tab"`
-	SubTab       *string `json:"sub_tab"`
-	ThirdTab     *string `json:"third_tab"`
-	Description  *string `json:"description"`
-	Thumbnail    *string `json:"thumbnail"`
-	PreviewURL   *string `json:"preview_url"`
-	Images       *string `json:"images"`
-	Price        *int64  `json:"price"`
-	IsFree       *bool   `json:"is_free"`
-	Status       *string `json:"status"`
-	PublishScope *string `json:"publish_scope"`
-	RejectReason *string `json:"reject_reason"`
-	SourceType   *string `json:"source_type"`
+	Name                   *string `json:"name"`
+	Category               *string `json:"category"`
+	MainTab                *string `json:"main_tab"`
+	SubTab                 *string `json:"sub_tab"`
+	ThirdTab               *string `json:"third_tab"`
+	Description            *string `json:"description"`
+	MakeSamePrompt         *string `json:"make_same_prompt"`
+	ExpectedMakeSamePrompt *string `json:"expected_make_same_prompt"`
+	Thumbnail              *string `json:"thumbnail"`
+	PreviewURL             *string `json:"preview_url"`
+	Images                 *string `json:"images"`
+	Price                  *int64  `json:"price"`
+	IsFree                 *bool   `json:"is_free"`
+	Status                 *string `json:"status"`
+	PublishScope           *string `json:"publish_scope"`
+	RejectReason           *string `json:"reject_reason"`
+	SourceType             *string `json:"source_type"`
 }
 
 func (u *TemplateUpdate) UnmarshalJSON(data []byte) error {
@@ -44,7 +47,7 @@ func (u *TemplateUpdate) UnmarshalJSON(data []byte) error {
 	}
 	for key, value := range fields {
 		switch key {
-		case "name", "category", "main_tab", "sub_tab", "third_tab", "description", "thumbnail", "preview_url", "images", "price", "is_free", "status", "publish_scope", "reject_reason", "source_type":
+		case "name", "category", "main_tab", "sub_tab", "third_tab", "description", "make_same_prompt", "expected_make_same_prompt", "thumbnail", "preview_url", "images", "price", "is_free", "status", "publish_scope", "reject_reason", "source_type":
 			if bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
 				return fmt.Errorf("%s 不能为 null；保留原值请省略字段", key)
 			}
@@ -55,6 +58,22 @@ func (u *TemplateUpdate) UnmarshalJSON(data []byte) error {
 }
 
 func (u TemplateUpdate) Apply(template *Template) error {
+	if (u.MakeSamePrompt == nil) != (u.ExpectedMakeSamePrompt == nil) {
+		return errors.New("修改做同款提示词需同时提供编辑前的值")
+	}
+	if u.MakeSamePrompt != nil {
+		if *u.ExpectedMakeSamePrompt != template.MakeSamePromptValue() {
+			return ErrTemplateUpdateConflict
+		}
+		value := strings.TrimSpace(*u.MakeSamePrompt)
+		if utf8.RuneCountInString(value) > 8000 {
+			return errors.New("做同款提示词最多 8000 个字符")
+		}
+		template.MakeSamePrompt = nil
+		if value != "" {
+			template.MakeSamePrompt = &value
+		}
+	}
 	if u.Name != nil && strings.TrimSpace(*u.Name) == "" {
 		return errors.New("名称不能为空")
 	}
@@ -154,6 +173,16 @@ func (m *TemplateModel) UpdatePartial(before, after *Template, update TemplateUp
 			}
 		}
 		add(true, "description", oldDescription, nextDescription)
+	}
+	if update.MakeSamePrompt != nil {
+		// Compare the stored value, keeping SQL NULL distinct from an empty string.
+		stored := func(value *string) interface{} {
+			if value == nil {
+				return nil
+			}
+			return *value
+		}
+		add(true, "make_same_prompt", stored(before.MakeSamePrompt), stored(after.MakeSamePrompt))
 	}
 	add(update.Price != nil, "price", before.Price, after.Price)
 	add(update.IsFree != nil, "is_free", before.IsFree, after.IsFree)

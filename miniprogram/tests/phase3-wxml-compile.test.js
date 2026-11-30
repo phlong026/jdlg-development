@@ -130,7 +130,7 @@ for (const kind of ['gallery', 'video', 'article']) {
  });
 }
 
-test('article management stays at the top and gallery management opens in note settings', { skip: !available }, () => {
+test('article management stays at the top and gallery exposes tags without a note settings module', { skip: !available }, () => {
   const result = compile('./pages/contentedit/contentedit.wxml');
   assert.equal(result.status, 0, result.stderr);
   const context = { window: {}, console };
@@ -149,10 +149,10 @@ test('article management stays at the top and gallery management opens in note s
 
   const gallery = { ...data, presentation: 'gallery' };
   const folded = JSON.stringify(render(gallery));
-  assert.doesNotMatch(folded, /editor-more|more-menu|删除草稿/);
-  const settings = JSON.stringify(render({ ...gallery, settingsExpanded: true }));
-  assert.match(settings, /笔记设置[\s\S]*gallery-note-actions[\s\S]*删除草稿/);
-  const published = JSON.stringify(render({ ...gallery, status: 'published', version: 2, settingsExpanded: true }));
+  assert.doesNotMatch(folded, /笔记设置/);
+  assert.match(folded, /gallery-tags-field[\s\S]*空格分隔，最多10个/);
+  assert.match(folded, /gallery-note-actions[\s\S]*删除草稿/);
+  const published = JSON.stringify(render({ ...gallery, status: 'published', version: 2 }));
   assert.match(published, /分享已发布笔记[\s\S]*撤回发布/);
   assert.doesNotMatch(published, /删除草稿/);
 });
@@ -216,10 +216,11 @@ test('video editor renders an in-place title and a single add card in both media
     assert.doesNotMatch(markup, /版权来源|自有素材|已获授权|视频短注释|来源说明|原文链接/);
     assert.match(markup, /标签/);
   }
-  for (const presentation of ['gallery', 'article']) {
-    const tree = render({ __profileAccessMounted: true, presentation, settingsExpanded: true, context: { owner_choices: [] } });
-    assert.match(JSON.stringify(tree), /来源说明[\s\S]*原文链接/);
-  }
+  const gallery = JSON.stringify(render({ __profileAccessMounted: true, presentation: 'gallery', settingsExpanded: true, context: { owner_choices: [] } }));
+  assert.match(gallery, /标签/);
+  assert.doesNotMatch(gallery, /笔记设置|来源说明|原文链接/);
+  const article = JSON.stringify(render({ __profileAccessMounted: true, presentation: 'article', settingsExpanded: true, context: { owner_choices: [] } }));
+  assert.match(article, /来源说明[\s\S]*原文链接/);
 });
 
 test('gallery renders one plus-only add tile after the thumbnails and uses it in the empty state', { skip: !available }, () => {

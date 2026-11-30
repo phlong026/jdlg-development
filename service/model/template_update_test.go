@@ -127,7 +127,12 @@ func editFixture(t *testing.T) (*TemplateModel, *editDatabase) {
 		}
 		key := typ.Field(i).Tag.Get("json")
 		if key == "-" {
-			key = "internal_prompt"
+			switch typ.Field(i).Name {
+			case "InternalPrompt":
+				key = "internal_prompt"
+			case "MakeSamePrompt":
+				key = "make_same_prompt"
+			}
 		}
 		converted, err := driver.DefaultParameterConverter.ConvertValue(value.Field(i).Interface())
 		if err != nil {
@@ -452,5 +457,42 @@ func TestTemplateLegacySuffixStaysPrivateWithSeparateInternalPrompt(t *testing.T
 	}
 	if strings.Contains(string(encoded), "secret") {
 		t.Fatalf("private prompt leaked: %s", encoded)
+	}
+}
+
+func TestTemplateMakeSamePromptUsesNullableCAS(t *testing.T) {
+	m, db := editFixture(t)
+	before, err := m.GetByID(7)
+	if err != nil || before.MakeSamePrompt != nil {
+		t.Fatalf("legacy record did not read absent override: %+v, %v", before, err)
+	}
+	patch := decodeEdit(t, `{"make_same_prompt":" operator override ","expected_make_same_prompt":""}`)
+	after := *before
+	if err := patch.Apply(&after); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.UpdatePartial(before, &after, patch); err != nil {
+		t.Fatal(err)
+	}
+	if db.row["make_same_prompt"] != "operator override" || !reflect.DeepEqual(db.written, []string{"make_same_prompt"}) {
+		t.Fatalf("incorrect writes: %v", db.written)
+	}
+	before, err = m.GetByID(7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch = decodeEdit(t, `{"make_same_prompt":"","expected_make_same_prompt":"operator override"}`)
+	after = *before
+	if err := patch.Apply(&after); err != nil {
+		t.Fatal(err)
+	}
+	db.beforeExec = func() { db.row["make_same_prompt"] = "other operator" }
+	if err := m.UpdatePartial(before, &after, patch); !errors.Is(err, ErrTemplateUpdateConflict) {
+		t.Fatalf("concurrent edit not protected: %v", err)
+	}
+	db.beforeExec = nil
+	db.row["make_same_prompt"] = "operator override"
+	if err := m.UpdatePartial(before, &after, patch); err != nil || db.row["make_same_prompt"] != nil {
+		t.Fatalf("failed to clear override to NULL: %v", err)
 	}
 }

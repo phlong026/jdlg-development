@@ -347,44 +347,12 @@ test('missing fee selections preserve the approved management and design default
   assert.deepEqual(Array.from(page.data.feeRows, fee => [fee.id, fee.included]), [['management', true], ['design', true], ['tax', false]]);
 });
 
-test('quote type switch moves only between the two independent quote forms', () => {
-  let definition; const navigations = []; let pages = [{ route: 'pages/aicost/aicost' }];
-  const source = fs.readFileSync(path.join(__dirname, '../miniprogram/components/quote-type-switch/index.js'), 'utf8');
-  vm.runInNewContext(source, {
-    Component(value) { definition = value; },
-    getCurrentPages() { return pages; },
-    wx: {
-      navigateBack(args) { navigations.push(`back:${args.delta}`); },
-      redirectTo(args) { navigations.push(`redirect:${args.url}`); },
-      navigateTo(args) { navigations.push(`push:${args.url}`); },
-      showToast() {},
-    },
-  });
-  const component = { ...definition.methods, data: { ...definition.data, kind: 'building' }, setData(values) { Object.assign(this.data, values); } };
-  component.select({ currentTarget: { dataset: { kind: 'renovation' } } });
-  assert.deepEqual(navigations, ['push:/pages/renovationbudget/index']);
-  pages = [{ route: 'pages/aicost/aicost' }, { route: 'pages/renovationbudget/index' }];
-  component.data.kind = 'renovation';
-  component.select({ currentTarget: { dataset: { kind: 'building' } } });
-  assert.equal(navigations[1], 'back:1');
-  const buildingMarkup = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/aicost/aicost.wxml'), 'utf8');
-  assert.match(buildingMarkup, /<quote-type-switch kind="building"\s*\/>/);
-});
-
-test('quote type switch redirects only when a full page stack rejects a push', () => {
-  let definition; const calls = [];
-  const source = fs.readFileSync(path.join(__dirname, '../miniprogram/components/quote-type-switch/index.js'), 'utf8');
-  vm.runInNewContext(source, {
-    Component(value) { definition = value; },
-    getCurrentPages() { return Array.from({ length: 10 }, (_, index) => ({ route: `pages/other/${index}` })); },
-    wx: {
-      navigateTo(args) { calls.push('push'); args.fail({ errMsg: 'navigateTo:fail page stack limit exceeded' }); },
-      redirectTo(args) { calls.push(`redirect:${args.url}`); }, navigateBack() {}, showToast() {},
-    },
-  });
-  const component = { ...definition.methods, data: { ...definition.data, kind: 'building' }, setData(values) { Object.assign(this.data, values); } };
-  component.select({ currentTarget: { dataset: { kind: 'renovation' } } });
-  assert.deepEqual(calls, ['push', 'redirect:/pages/renovationbudget/index']);
+test('building form and renovation report stay in their own quote flows', () => {
+  for (const page of ['aicost/aicost', 'renovationbudget/result']) {
+    const source = path.join(__dirname, '../miniprogram/pages', page);
+    assert.doesNotMatch(fs.readFileSync(source + '.wxml', 'utf8'), /quote-type-switch/);
+    assert.doesNotMatch(fs.readFileSync(source + '.json', 'utf8'), /quote-type-switch/);
+  }
 });
 
 test('returning from result synchronizes edited input and preserves selections on regeneration', async () => {

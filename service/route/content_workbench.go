@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"service/contentimport"
 	"service/model"
 	"service/tracking"
 )
@@ -60,6 +61,9 @@ func registerContentWorkbenchRoutes(v1 *gin.RouterGroup, svc *tracking.Service, 
 	})
 	registerWritingPromptsRoute(g, users.DB)
 	registerGenerationImportRoute(g, svc, users)
+	g.POST("/contents/from-template", newTemplateContentImportHandler(svc, model.NewTemplateModel(users.DB).GetByID, contentimport.NewHTTPFetcher().FetchMedia, func(c *gin.Context) tracking.Scope {
+		return c.MustGet("workbench.scope").(tracking.Scope)
+	}))
 	registerSharePosterRoute(g, svc)
 	registerPublishReminderRoutes(g, users.DB)
 }
@@ -115,6 +119,7 @@ func workbenchOwnerChoices(ctx context.Context, scope tracking.Scope, resolve pr
 func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service, profiles projectNoteProfileResolver, quota func(userID int64) (stones, monthGenerations int64)) {
 	registerNativeReferenceHandlers(g, svc)
 	registerProjectCollectionHandlers(g, svc)
+	registerContentTagHandlers(g, svc)
 	scope := func(c *gin.Context) tracking.Scope { return c.MustGet("workbench.scope").(tracking.Scope) }
 	registerContentWordExportHandler(g, svc, scope)
 	g.GET("/context", func(c *gin.Context) {
@@ -300,6 +305,9 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 		}
 		out, err := svc.ListMediaPage(c.Request.Context(), currentScope, c.Query("cursor"), limit, c.Query("q"), kinds)
 		trackingResponse(c, out, err)
+	})
+	g.GET("/media/:id/cover", func(c *gin.Context) {
+		serveWorkbenchCover(c, svc, scope(c))
 	})
 	g.Match([]string{http.MethodGet, http.MethodHead}, "/media/:id", func(c *gin.Context) {
 		current := scope(c)

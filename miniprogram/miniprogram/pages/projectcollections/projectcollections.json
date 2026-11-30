@@ -5,6 +5,7 @@
   "enableShareTimeline": false,
   "usingComponents": {
     "login-guard": "/components/login-guard/login-guard",
-    "navigation-bar": "/components/navigation-bar/navigation-bar"
+    "navigation-bar": "/components/navigation-bar/navigation-bar",
+    "note-organization": "/components/note-organization/note-organization"
   }
 }

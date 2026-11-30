@@ -31,6 +31,9 @@ export interface TemplateItem {
     sub_tab?: string;
     third_tab?: string;
     description: string;
+    make_same_prompt?: string;
+    mobile_make_same_prompt?: string;
+    mobile_make_same_prompt_source?: 'override' | 'internal' | 'none';
     thumbnail?: string;
     preview_url?: string;
     images?: string;
@@ -58,6 +61,16 @@ export interface TemplateListResponse {
     page_size: number;
 }
 
+export interface TemplateCommentItem {
+    id: number;
+    template_id: number;
+    user_id: number;
+    author_name: string;
+    author_avatar?: string;
+    content: string;
+    created_at: string;
+}
+
 // 模板列表参数
 export interface TemplateListParams {
     category?: string;
@@ -71,6 +84,8 @@ export interface TemplateUpdateRequest {
     name?: string;
     category?: string;
     description?: string;
+    make_same_prompt?: string;
+    expected_make_same_prompt?: string;
     // 双重 Tab 字段（可选）
     main_tab?: string;
     sub_tab?: string;
@@ -99,6 +114,15 @@ export const getTemplateList = async (params?: TemplateListParams) => {
 export const getTemplateDetail = async (id: string) => {
     const res = await get<TemplateItem>(API_ENDPOINTS.TEMPLATES.DETAIL(id));
     return res.data!;
+};
+
+export const getTemplateComments = async (id: string) => {
+    const res = await get<{ list: TemplateCommentItem[]; total: number }>(`${API_ENDPOINTS.TEMPLATES.DETAIL(id)}/comments`, { page: 1, page_size: 100 });
+    return res.data ?? { list: [], total: 0 };
+};
+
+export const deleteTemplateComment = async (templateId: string, commentId: number) => {
+    await del(`${API_ENDPOINTS.TEMPLATES.DETAIL(templateId)}/comments/${commentId}`);
 };
 
 // 更新模板：仅提交实际编辑字段；省略保留数据库当前值，空串/false/0 表示显式修改。

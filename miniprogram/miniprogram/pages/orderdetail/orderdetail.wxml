@@ -24,7 +24,7 @@
       <view class="amount-block">
         <text class="amount-label">订单金额</text>
         <text class="amount-value {{order.amount > 0 ? 'plus' : 'minus'}}">
-          {{order.amount > 0 ? '+' : ''}}￥{{order.amountText}}
+          {{order.amount > 0 ? '+' : ''}}{{order.amountText}} 灵石
         </text>
       </view>
       <view class="continue-pay-panel" wx:if="{{order.canContinuePay}}">

@@ -6,6 +6,8 @@ import {
   cacheDeviceFingerprint,
 } from '../../utils/deviceFingerprint';
 
+import { formatOrderStones } from '../../utils/order-amount';
+
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const ORDER_DETAIL_SNAPSHOT_STORAGE_KEY = 'order_detail_snapshot';
 
@@ -221,7 +223,7 @@ Page({
     const type = String(detail.type || 'consume');
     const status = String(detail.status || 'success');
     const reviewStatus = String(detail.review_status || detail.reviewStatus || 'not_applicable');
-    const amount = Number(detail.amount || 0);
+    const amount = Number(detail.amount_stones ?? detail.amount) || 0;
     return {
       id: Number(detail.id || 0),
       orderNo: String(detail.order_no || detail.orderNo || this.data.orderNo || ''),
@@ -233,7 +235,7 @@ Page({
       title: this.formatOrderTitle(String(detail.title || detail.name || ''), orderCategory),
       description: this.formatOrderDescription(String(detail.description || detail.desc || ''), orderCategory),
       amount,
-      amountText: Math.abs(amount).toFixed(2),
+      amountText: formatOrderStones(amount),
       status,
       statusText: this.getStatusText(status),
       reviewStatus,

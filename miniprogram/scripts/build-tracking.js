@@ -55,7 +55,6 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
  'pages/nativereferences/nativereferences.ts',
  'pages/sharevisits/sharevisits.ts',
  'pages/visitdetail/visitdetail.ts',
- 'components/quote-type-switch/index.ts',
  'components/renovation-report/index.ts',
  'components/renovation-measurement-editor/index.ts',
  'pages/renovationbudget/index.ts',

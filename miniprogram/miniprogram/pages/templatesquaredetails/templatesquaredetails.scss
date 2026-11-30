@@ -10,7 +10,7 @@ page {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  padding-bottom: calc(var(--action-height) + 2 * var(--action-padding) + env(safe-area-inset-bottom) + 1px);
+  padding-bottom: calc(2 * var(--action-height) + 3 * var(--action-padding) + env(safe-area-inset-bottom) + 1px);
   position: relative;
   background: #fff8ef;
   color: #5e412f;
@@ -138,11 +138,6 @@ page {
     background: #f1ddcc;
     color: #945d39;
   }
-
-  &.display {
-    background: #ece4db;
-    color: #796c5d;
-  }
 }
 
 .template-desc-block {
@@ -150,13 +145,21 @@ page {
 }
 
 .template-desc {
-  display: block;
+  display: inline;
   color: #6f5945;
   font-size: 28rpx;
   line-height: 1.8;
   white-space: pre-wrap;
   word-break: break-word;
   overflow-wrap: break-word;
+}
+
+.recent-view-count {
+  display: inline;
+  margin-left: 16rpx;
+  color: #9b8876;
+  font-size: 24rpx;
+  line-height: 1.5;
 }
 
 .account-enhancement-notice {
@@ -443,14 +446,23 @@ page {
   box-sizing: border-box;
   padding: var(--action-padding) 28rpx calc(var(--action-padding) + env(safe-area-inset-bottom));
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 12rpx;
   border-top: 1rpx solid #e5d5c3;
   background: #fff8ef;
 }
 
+.action-metrics-row,
+.action-primary-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
 .toolbar-action,
-.primary-action {
+.primary-action,
+.secondary-action {
   margin: 0;
   border: 0;
   box-sizing: border-box;
@@ -466,7 +478,7 @@ page {
 }
 
 .toolbar-action {
-  flex: 0 0 104rpx;
+  flex: 1;
   min-width: 44px;
   padding: 0;
   flex-direction: column;
@@ -482,7 +494,8 @@ page {
   }
 }
 
-.primary-action {
+.primary-action,
+.secondary-action {
   flex: 1;
   min-width: 0;
   padding: 0 16rpx;
@@ -492,6 +505,22 @@ page {
   font-size: 16px;
   font-weight: 600;
   white-space: nowrap;
+}
+
+.secondary-action {
+  margin: 0;
+  height: var(--action-height);
+  border: 1rpx solid #a77848;
+  border-radius: 999rpx;
+  background: transparent;
+  color: #7a5433;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: var(--action-height);
+
+  &::after {
+    border: 0;
+  }
 }
 
 .enterprise-modal {
@@ -747,4 +776,28 @@ page {
   &::after {
     border: none;
   }
+}
+
+
+.template-engagement {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12rpx 24rpx;
+  margin-top: 20rpx;
+  color: #6d5948;
+  font-size: 24rpx;
+}
+
+.template-engagement-like {
+  margin: 0;
+  padding: 0 16rpx;
+  color: inherit;
+  font-size: inherit;
+  line-height: 52rpx;
+  background: #f2e8da;
+}
+
+.template-engagement-like.is-active {
+  color: #8c432b;
 }
