@@ -1823,3 +1823,51 @@ test('a gallery with an unsuccessful new photo cannot publish an older preview c
   assert.equal(published, 0);
   assert.match(page.data.error, /重试或移除/);
 });
+
+test('a lost first gallery draft response can be retried from save, preview or publish without creating another note', async () => {
+  for (const action of ['saveDraft', 'saveAndPreview', 'publish']) {
+    let sequence = 0;
+    const requests = [], records = new Map();
+    const { page } = loadEditor({
+      mutationKey: prefix => prefix + '-' + (++sequence),
+      saveContent: async (draft, id) => {
+        requests.push({ id, key: draft.idempotency_key });
+        const key = draft.idempotency_key || 'unkeyed-' + requests.length;
+        if (!records.has(key)) records.set(key, { content_id: 'note-' + (records.size + 1), revision: 1, version: 0, status: 'draft' });
+        if (requests.length === 1) throw new Error('创建响应丢失');
+        return records.get(key);
+      },
+      publishContent: async id => ({ content: { content_id: id, revision: 2, version: 1, status: 'published' } }),
+    }, {}, { setTimeout() {} });
+    page.setData({ title: '庭院', owner_id: 'owner-a', presentation: 'gallery', blocks: [{ kind: 'image', media_id: 'one' }] });
+    await page.saveDraft();
+    assert.equal(page.data.id, '');
+    await page[action]();
+    assert.equal(records.size, 1, action);
+    assert.ok(requests[0].key);
+    assert.equal(requests[1].key, requests[0].key);
+    assert.equal(page.data.id, 'note-1');
+  }
+});
+
+test('a changed first-save payload, owner or account gets a new create key and a known note is patched without it', async () => {
+  let n = 0;
+  const keys = [];
+  const { page, token } = loadEditor({
+    mutationKey: prefix => prefix + '-' + (++n),
+    saveContent: async (draft, id) => {
+      keys.push(draft.idempotency_key);
+      if (!id) throw new Error('超时');
+      return { content_id: id, revision: 2, version: 0, status: 'draft' };
+    },
+  });
+  page.setData({ title: '庭院', owner_id: 'owner-a', presentation: 'gallery', blocks: [{ kind: 'image', media_id: 'one' }] });
+  await page.saveDraft();
+  page.setData({ title: '新方案' }); await page.saveDraft();
+  page.setData({ owner_id: 'owner-b' }); await page.saveDraft();
+  token('second-token'); page._token = 'second-token'; await page.saveDraft();
+  assert.ok(keys.slice(0, 4).every(Boolean));
+  assert.equal(new Set(keys.slice(0, 4)).size, 4);
+  page.setData({ id: 'known-note', revision: 1 }); await page.saveDraft();
+  assert.equal(keys[4], undefined);
+});

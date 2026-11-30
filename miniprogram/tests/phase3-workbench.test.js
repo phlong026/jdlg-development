@@ -28,6 +28,8 @@ function loadAPI(responseData = { items: [], next_cursor: 'next-one' }) {
 }
 
 function pageHarness(name, api, wxOverrides = {}) {
+  let sequence = 0;
+  api = { mutationKey: prefix => prefix + '-' + (++sequence), ...api };
   let definition;
   const source = fs.readFileSync(path.join(root, `pages/${name}/${name}.js`), 'utf8');
   const wx = Object.assign({
