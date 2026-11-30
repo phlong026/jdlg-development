@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -24,35 +25,52 @@ const workbenchCoverCacheVersion = "workbench-square-480-jpeg74-v1"
 // owners independently of network concurrency for already rendered covers.
 var contentCoverRenderSlots = [...]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)}
 
-func serveWorkbenchCover(c *gin.Context, svc *tracking.Service, scope tracking.Scope) {
+func serveWorkbenchCover(c *gin.Context, svc *tracking.Service, scope *tracking.Scope) {
 	id := c.Param("id")
 	if !validStoredMediaID(id) {
 		c.Status(http.StatusNotFound)
 		return
 	}
-	asset, err := svc.Media(c.Request.Context(), &scope, id)
+	asset, err := svc.Media(c.Request.Context(), scope, id)
 	if err != nil {
 		trackingResponse(c, nil, err)
 		return
 	}
-	if asset.ID != id || asset.Kind != "image" {
+	if asset.ID != id {
 		c.Status(http.StatusNotFound)
+		return
+	}
+	serveAuthorizedListCover(c, svc, asset)
+}
+
+// Every caller checks the current owner or publication grant before allowing a 304.
+func serveAuthorizedListCover(c *gin.Context, svc *tracking.Service, asset tracking.Asset) {
+	if asset.Kind != "image" || !strings.HasPrefix(strings.ToLower(asset.MIME), "image/") {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	etag := `"` + contentCoverCacheKey(workbenchCoverCacheSeed(svc, asset.ID)) + `"`
+	c.Header("Cache-Control", "private, no-cache")
+	c.Header("ETag", etag)
+	c.Header("X-Content-Type-Options", "nosniff")
+	if c.GetHeader("If-None-Match") == etag {
+		c.Status(http.StatusNotModified)
 		return
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
 	defer cancel()
 	data, err := loadWorkbenchCover(ctx, svc, asset)
 	if err != nil {
+		c.Writer.Header().Del("ETag")
+		c.Header("Cache-Control", "no-store")
 		if errors.Is(err, contentstorage.ErrNotFound) {
 			c.Status(http.StatusNotFound)
 			return
 		}
-		log.Printf("[content-media] error operation=workbench_cover asset=%s error_type=%T", id, err)
+		log.Printf("[content-media] error operation=workbench_cover asset=%s error_type=%T", asset.ID, err)
 		c.Status(http.StatusServiceUnavailable)
 		return
 	}
-	c.Header("Cache-Control", "private, no-store")
-	c.Header("X-Content-Type-Options", "nosniff")
 	c.Data(http.StatusOK, "image/jpeg", data)
 }
 

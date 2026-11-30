@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"service/documentpreview"
+	"service/function"
 	"service/tracking"
 )
 
@@ -81,7 +82,20 @@ func registerContentDocumentPreviewHandlers(g *gin.RouterGroup, svc *tracking.Se
 		if !ok {
 			return
 		}
-		image, _, err := svc.DocumentPreview.Page(c.Request.Context(), asset, page)
+		ctx := c.Request.Context()
+		var image []byte
+		if c.Query("variant") == "thumb" {
+			key := "document-page-" + workbenchCoverCacheVersion + "\x00" + svc.Config.Tenant + "\x00" + asset.ID + "\x00" + strconv.Itoa(page)
+			image, err = loadCachedContentCover(ctx, svc, key, func() ([]byte, error) {
+				source, _, readErr := svc.DocumentPreview.Page(ctx, asset, page)
+				if readErr != nil {
+					return nil, readErr
+				}
+				return function.BuildWorkbenchCover(source)
+			})
+		} else {
+			image, _, err = svc.DocumentPreview.Page(ctx, asset, page)
+		}
 		if err != nil {
 			reportError(c, asset, page, err)
 			return

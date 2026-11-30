@@ -86,8 +86,20 @@ function revokeCollection(id, revision, reason, key) {
 function readPublishedCollection(id, version) { return request(publicCollectionPath(id, version)); }
 function openPublishedItem(id, version, position) { return request(publicCollectionPath(id, version) + '/items/' + Number(position)); }
 function mutationKey(prefix) { return prefix + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10); }
-function mediaURL(value) {
+function mediaURL(value, rendition) {
   const url = String(value || '');
+  if (rendition === 'cover' || rendition === 'private-cover') {
+    const path = url.startsWith(ORIGIN + '/') ? url.slice(ORIGIN.length) : url;
+    const stored = /^\/api\/v1\/miniprogram\/(tracking|workbench)\/media\/([A-Za-z0-9_-]{32})(?:\/cover)?$/.exec(path);
+    if (stored) {
+      const prefix = rendition === 'private-cover' || stored[1] === 'workbench' ? WORKBENCH : PUBLIC;
+      return ORIGIN + prefix + '/media/' + stored[2] + '/cover';
+    }
+    if (/^\/api\/v1\/miniprogram\/tracking\/project-collections\/[A-Za-z0-9_-]{8,128}\/versions\/[1-9]\d*\/items\/\d+\/media\/[A-Za-z0-9_-]+(?:\/cover)?$/.test(path)) {
+      return ORIGIN + path.replace(/(?:\/cover)?$/, '/cover');
+    }
+    return require('./asset').publicListThumbnail(url);
+  }
   if (url.startsWith(PUBLIC + '/media/') || /^\/api\/v1\/miniprogram\/tracking\/project-collections\/[A-Za-z0-9_-]{8,128}\/versions\/[1-9]\d*\/items\/\d+\/media\/[A-Za-z0-9_-]+(?:\/cover)?$/.test(url)) return ORIGIN + url;
   return /^https:\/\//.test(url) ? url : '';
 }

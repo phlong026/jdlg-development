@@ -822,6 +822,7 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 	})
 	registerPublicContentReadHandler(pub, svc, contentProfiles)
 	registerTrackingSignedMediaRoute(pub, svc, users, codes)
+	pub.GET("/media/:id/cover", func(c *gin.Context) { serveWorkbenchCover(c, svc, nil) })
 	pub.Match([]string{http.MethodGet, http.MethodHead}, "/media/:id", func(c *gin.Context) {
 		if expiresRaw := c.Query("exp"); expiresRaw != "" {
 			if !trackingMediaSignatureValid(c.Param("id"), expiresRaw, c.Query("sig")) {

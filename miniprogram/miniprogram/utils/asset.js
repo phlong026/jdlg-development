@@ -1,6 +1,7 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.normalizeCosUrl = normalizeCosUrl;
+exports.publicListThumbnail = publicListThumbnail;
 exports.resolveAssetPath = resolveAssetPath;
 // 不可变资源版本与 assets-cloud-manifest.json 保持一致，避免旧缓存覆盖新封面。
 const CLOUD_ASSET_RELEASE = 'https://static.jiadilingguang.com/assets/miniprogram-releases/20261022-292ba168e0ef';
@@ -97,6 +98,16 @@ function normalizeCosUrl(url) {
         return cleanUrl;
     }
     return cleanUrl.replace(`://${COS_RAW_HOST}`, `://${COS_CDN_HOST}`);
+}
+/** List cards may display a stored derivative or a bounded rendition on our COS CDN. */
+function publicListThumbnail(value) {
+    const url = normalizeCosUrl(value);
+    if (!url.startsWith('https://' + COS_CDN_HOST + '/') || /[\s#]/.test(url))
+        return '';
+    const rendition = 'imageView2/2/w/480/format/jpg/q/74';
+    if (url.endsWith('?' + rendition) || /_list_thumb\.jpg$/.test(url))
+        return url;
+    return url.includes('?') ? '' : url + '?' + rendition;
 }
 function resolveAssetPath(path) {
     const cleanPath = String(path || '').trim();

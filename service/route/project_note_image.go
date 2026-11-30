@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"image"
 	"image/color"
+	_ "image/gif"
 	"image/jpeg"
 	"image/png"
 	"log"
@@ -32,10 +33,15 @@ var projectNoteImageCache = struct {
 
 // The caller has already authorized the media ID against the exact project or shared version.
 func serveProjectNoteMedia(c *gin.Context, svc *tracking.Service, asset tracking.Asset) {
-	size := map[string]int{"thumb": 384, "preview": 1280}[c.Query("variant")]
+	variant := c.Query("variant")
+	size := map[string]int{"thumb": 384, "preview": 1280}[variant]
 	canResize := asset.MIME == "image/jpeg" || asset.MIME == "image/png" || asset.MIME == "image/webp"
-	if size == 0 || asset.Kind != "image" || !canResize || c.Request.Method != http.MethodGet ||
-		c.GetHeader("Range") != "" || asset.Width <= size && asset.Height <= size {
+	if variant == "thumb" && (asset.Kind != "image" || !canResize && asset.MIME != "image/gif") {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	if size == 0 || asset.Kind != "image" || variant != "thumb" && !canResize || c.Request.Method != http.MethodGet ||
+		variant != "thumb" && (c.GetHeader("Range") != "" || asset.Width <= size && asset.Height <= size) {
 		serveContentMediaBytes(c, svc, asset)
 		return
 	}
@@ -88,7 +94,16 @@ func serveProjectNoteMedia(c *gin.Context, svc *tracking.Service, asset tracking
 		return
 	}
 	data, mime := renderProjectNoteImage(original, size)
-	if len(data) == 0 || len(data) >= len(original) {
+	if variant == "thumb" && len(data) == 0 {
+		// Small originals can serve as their own thumbnail only after checking
+		// their actual dimensions and byte size, never relying on metadata.
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(original))
+		if err != nil || cfg.Width < 1 || cfg.Height < 1 || max(cfg.Width, cfg.Height) > size || len(original) > 96<<10 {
+			c.Status(http.StatusUnprocessableEntity)
+			return
+		}
+	}
+	if len(data) == 0 || variant != "thumb" && len(data) >= len(original) {
 		c.Data(http.StatusOK, asset.MIME, original)
 		return
 	}
@@ -110,7 +125,7 @@ func renderProjectNoteImage(original []byte, size int) ([]byte, string) {
 	config, format, err := image.DecodeConfig(bytes.NewReader(original))
 	// Check before decoding so a highly compressed oversized image cannot allocate unbounded memory.
 	if err != nil || config.Width < 1 || config.Height < 1 || int64(config.Width)*int64(config.Height) > 24000000 ||
-		(format != "jpeg" && format != "png" && format != "webp") {
+		(format != "jpeg" && format != "png" && format != "webp" && format != "gif") {
 		return nil, ""
 	}
 	src, _, err := image.Decode(bytes.NewReader(original))
@@ -124,13 +139,16 @@ func renderProjectNoteImage(original []byte, size int) ([]byte, string) {
 	}
 	width, height := src.Bounds().Dx(), src.Bounds().Dy()
 	if max(width, height) <= size {
-		return nil, ""
+		if size != 384 || (len(original) <= 96<<10 && format != "gif") {
+			return nil, ""
+		}
+		size = max(width, height)
 	}
 	largest := max(width, height)
 	dst := image.NewRGBA(image.Rect(0, 0, max(1, width*size/largest), max(1, height*size/largest)))
 	draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Src, nil)
 	var out bytes.Buffer
-	if format == "png" || format == "webp" {
+	if (format == "png" || format == "webp") && (size != 384 || !dst.Opaque()) {
 		if err := png.Encode(&out, dst); err != nil {
 			return nil, ""
 		}

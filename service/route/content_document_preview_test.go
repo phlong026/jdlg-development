@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/jpeg"
 	"net/http"
 	"testing"
 
@@ -210,5 +212,32 @@ func TestDocumentPreviewReportsUnavailableWhenRendererIsNotConfigured(t *testing
 	response := workbenchRequest(t, router, http.MethodGet, "/workbench/contents/"+draft.ID+"/document-preview", nil)
 	if response.Code != http.StatusServiceUnavailable || !bytes.Contains(response.Body.Bytes(), []byte("文档预览服务暂不可用")) {
 		t.Fatalf("missing renderer = %d %s", response.Code, response.Body.String())
+	}
+}
+
+func TestDocumentCardThumbReusesRenditionAndRechecksGrant(t *testing.T) {
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	var original bytes.Buffer
+	if err := jpeg.Encode(&original, image.NewRGBA(image.Rect(0, 0, 1400, 2000)), nil); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	router, svc := newDocumentPreviewFixture(t, &scope, func(context.Context, *tracking.Service, tracking.Asset, int) ([]byte, int, error) {
+		calls++
+		return original.Bytes(), 1, nil
+	})
+	svc.CoverObjects = &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
+	doc := saveDocumentPreviewDraft(t, svc, scope, "方案", "application/pdf")
+	path := "/workbench/contents/" + doc.ID + "/document-preview/pages/1?variant=thumb"
+	for i := 0; i < 2; i++ {
+		resp := workbenchRequest(t, router, http.MethodGet, path, nil)
+		cfg, _, err := image.DecodeConfig(bytes.NewReader(resp.Body.Bytes()))
+		if resp.Code != 200 || err != nil || cfg.Width > 480 || cfg.Height > 480 || calls != 1 {
+			t.Fatalf("thumb status=%d dims=%+v calls=%d err=%v", resp.Code, cfg, calls, err)
+		}
+	}
+	scope.Owners = []string{"other"}
+	if resp := workbenchRequest(t, router, http.MethodGet, path, nil); resp.Code != 404 || calls != 1 {
+		t.Fatalf("cross-owner status=%d calls=%d", resp.Code, calls)
 	}
 }

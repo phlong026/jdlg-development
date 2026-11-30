@@ -20,7 +20,8 @@ function loadAPI(autoRespond = true) {
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/project-collections-api.js'), 'utf8'), {
     module, exports: module.exports, wx, Promise, Error, Object, String, Number, JSON, encodeURIComponent,
-    require() {
+    require(name) {
+      if (name === './asset') return require('../miniprogram/utils/asset');
       return {
         generateRequestParams(token, body, route, device) {
           signatures.push({ token, body, route, device });
@@ -79,4 +80,16 @@ test('collection API retains structured unavailable source details for editor re
     assert.match(error.message, /移除失效作品/);
     return true;
   });
+});
+
+test('list cover URLs select bounded variants while detail media keeps original URLs', () => {
+  const { api } = loadAPI();
+  const id = 'a'.repeat(32), stored = '/api/v1/miniprogram/tracking/media/' + id;
+  const fixed = '/api/v1/miniprogram/tracking/project-collections/collection1/versions/2/items/3/media/' + id;
+  assert.equal(api.mediaURL(stored, 'cover'), api.ORIGIN + stored + '/cover');
+  assert.equal(api.mediaURL(stored, 'private-cover'), api.ORIGIN + stored.replace('/tracking/', '/workbench/') + '/cover');
+  assert.equal(api.mediaURL(fixed, 'cover'), api.ORIGIN + fixed + '/cover');
+  assert.equal(api.mediaURL(fixed + '/cover', 'cover'), api.ORIGIN + fixed + '/cover');
+  assert.equal(api.mediaURL(stored), api.ORIGIN + stored);
+  assert.equal(api.mediaURL('https://elsewhere.example/unknown.jpg', 'cover'), '');
 });

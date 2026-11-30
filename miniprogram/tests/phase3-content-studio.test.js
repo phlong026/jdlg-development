@@ -567,7 +567,7 @@ test('native video and gallery covers with stored media URLs still load through 
   ]);
 });
 
-test('legacy covers use original HTTPS images and PDF previews request the first authorized page', async () => {
+test('legacy covers and PDF first pages use only bounded list renditions', async () => {
   const calls = [];
   const cover = url => ({ kind: 'image', media_id: 'legacy:ca57ffbb:2:cover', url });
   const { page } = runtime({
@@ -577,14 +577,14 @@ test('legacy covers use original HTTPS images and PDF previews request the first
       { content_id: 'private-doc', title: 'jiadi_A5_print', type: 'document', media: [{ kind: 'document', media_id: 'original-pdf', mime: 'application/pdf' }] },
       { content_id: 'no-image', title: '旧视频', presentation: 'video' },
     ] }),
-    downloadDocumentPreviewPage: async (id, page) => { calls.push(['document', id, page]); return '/tmp/pdf-first-page'; },
+    downloadDocumentPreviewPage: async (id, page, rendition) => { calls.push(['document', id, page, rendition]); return '/tmp/pdf-first-page'; },
     downloadWorkbenchCover: id => { calls.push(['cover', id]); return '/tmp/image'; },
   });
   await page.load(true);
   await tick();
   const [legacy, invalid, document, video] = page.data.items;
-  assert.deepEqual(calls, [['document', 'private-doc', 1]]);
-  assert.equal(legacy.cover_path, 'https://static.jiadilingguang.com/tool.jpg');
+  assert.deepEqual(calls, [['document', 'private-doc', 1, 'thumb']]);
+  assert.equal(legacy.cover_path, 'https://static.jiadilingguang.com/tool.jpg?imageView2/2/w/480/format/jpg/q/74');
   assert.equal(invalid.cover_path, '');
   assert.equal(document.cover_path, '/tmp/pdf-first-page');
   assert.equal(document.preview_label, 'PDF');

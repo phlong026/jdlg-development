@@ -98,9 +98,8 @@ function firstContentImage(item, kind) {
 function resolveListCover(item, kind) {
   if (item.read_only) {
     if (item.cover?.kind !== 'image' || !item.cover.url) return null;
-    const { normalizeCosUrl } = require('../../utils/asset');
-    const url = normalizeCosUrl(String(item.cover.url).trim());
-    return /^https:\/\/[a-z0-9.-]+(?:[/?#][^\s]*)?$/i.test(url) ? { kind: 'source', url } : null;
+    const url = require('../../utils/asset').publicListThumbnail(item.cover.url);
+    return url ? { kind: 'source', url } : null;
   }
   if (kind === 'document') {
     const asset = (item.media || []).find(media => media.kind === 'document' && media.media_id);
@@ -469,7 +468,7 @@ Page({
         let local = '';
         try {
           local = item.cover.kind === 'document'
-            ? await api.downloadDocumentPreviewPage?.(item.content_id, 1)
+            ? await api.downloadDocumentPreviewPage?.(item.content_id, 1, 'thumb')
             : await api.downloadWorkbenchCover?.(item.cover.media_id);
         } catch (_) { /* The preview still identifies the content if its image is unavailable. */ }
         if (!local && item.cover.fallback_id && this.current(epoch)) {

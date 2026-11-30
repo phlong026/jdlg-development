@@ -313,7 +313,8 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 		trackingResponse(c, out, err)
 	})
 	g.GET("/media/:id/cover", func(c *gin.Context) {
-		serveWorkbenchCover(c, svc, scope(c))
+		current := scope(c)
+		serveWorkbenchCover(c, svc, &current)
 	})
 	g.Match([]string{http.MethodGet, http.MethodHead}, "/media/:id", func(c *gin.Context) {
 		current := scope(c)

@@ -91,3 +91,24 @@ func TestProjectNoteImageVariantReturnsRetryableResponseWhenSlotsAreBusy(t *test
 		t.Fatalf("original during rendition congestion returned %d", original.Code)
 	}
 }
+
+func TestRangedProjectCardStillReceivesBoundedThumbnail(t *testing.T) {
+	router, _, _, _ := newProjectNoteHandlerFixture(t)
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRACKING_MEDIA_DIR", dir)
+	const projects = "/api/v1/miniprogram/project-notes/projects"
+	p := projectNoteData[tracking.ProjectNoteProject](t, projectNoteRequest(t, router, http.MethodPost, projects, map[string]any{"name": "缩略图", "owner_id": "owner-a"}))
+	path := projects + "/" + p.ID + "/media"
+	asset := projectNoteData[tracking.ProjectNoteMedia](t, projectNoteMediaUploadSize(t, router, path, 1600, 800)).Asset
+	req := httptest.NewRequest(http.MethodGet, path+"/"+asset.ID+"?variant=thumb", nil)
+	req.Header.Set("Range", "bytes=0-1000")
+	resp := httptest.NewRecorder()
+	router.ServeHTTP(resp, req)
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(resp.Body.Bytes()))
+	if resp.Code != 200 || err != nil || cfg.Width != 384 || cfg.Height != 192 {
+		t.Fatalf("range thumb status=%d dims=%+v err=%v", resp.Code, cfg, err)
+	}
+}

@@ -1,7 +1,7 @@
 'use strict';
 const api = require('../../utils/project-collections-api');
 const tracking = require('../../utils/tracking/index');
-const { resolveProtectedMediaURL } = require('../../utils/protected-media');
+const { resolveProtectedMediaURL, nativeListThumbnail } = require('../../utils/protected-media');
 const PAGE_SIZE = 24;
 const SORT_LABELS = ['合集顺序', '最新发布', '最早发布'];
 const itemType = item => (item.presentation || item.type) === 'video' ? 'video' : (item.presentation || item.type) === 'document' ? 'document' : 'image';
@@ -45,7 +45,7 @@ Page({
       if (result.collection_id !== id || Number(result.version) !== version) throw new Error('合集版本不匹配');
       // Keep immutable source positions even when the view is sorted or filtered.
       this.sourceItems = result.items || [];
-      const items = this.sourceItems.map((item, index) => ({ index, available: item.available === true, title: item.available ? item.title : '', published_at: item.published_at, format_label: formatLabel(item), date_label: dateLabel(item.published_at), category: itemType(item), cover_height: coverHeight(item.cover), cover_url: '' }));
+      const items = this.sourceItems.map((item, index) => ({ index, available: item.available === true, title: item.available ? item.title : '', published_at: item.published_at, format_label: formatLabel(item), date_label: dateLabel(item.published_at), category: itemType(item), cover_height: coverHeight(item.cover), cover_url: item.available && item.cover?.url ? nativeListThumbnail(api.mediaURL(item.cover.url, 'cover')) : '' }));
       const collection = Object.assign({}, result);
       delete collection.items;
       if (collection.cover) collection.cover = Object.assign({}, collection.cover, { url: '' });
@@ -60,7 +60,7 @@ Page({
       if (wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] });
       // An optional hero image must never delay or fail the whole collection.
       if (result.cover && result.cover.url) {
-        const url = api.mediaURL(result.cover.url);
+        const url = api.mediaURL(result.cover.url, 'cover');
         if (url) resolveProtectedMediaURL(url).then(resolved => {
           if (sequence !== this.loadSequence || !this.data.collection?.cover) return;
           this.setData({ 'collection.cover.url': resolved });
@@ -129,7 +129,7 @@ Page({
     queue.pending = queue.pending.filter(index => { if (requested.has(index)) return true; delete queue.states[index]; return false; });
     items.forEach(item => {
       const source = this.sourceItems[item.index];
-      if (!item.available || !source.cover || !source.cover.url || queue.states[item.index]) return;
+      if (!item.available || item.cover_url || !source.cover || !source.cover.url || queue.states[item.index]) return;
       queue.states[item.index] = 'queued';
       queue.pending.push(item.index);
     });
@@ -141,7 +141,7 @@ Page({
       queue.active += 1;
       queue.states[index] = 'loading';
       Promise.resolve().then(() => {
-        const url = item.cover?.url && api.mediaURL(item.cover.url);
+        const url = item.cover?.url && api.mediaURL(item.cover.url, 'cover');
         return url ? resolveProtectedMediaURL(url) : '';
       }).catch(() => '').then(url => {
         if (queue.sequence !== this.loadSequence || !this.data.items[index]?.available) return;

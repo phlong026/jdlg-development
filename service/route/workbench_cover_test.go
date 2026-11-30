@@ -182,7 +182,7 @@ func TestWorkbenchCoverReturnsPrivateSquareAndReusesRenderedImage(t *testing.T) 
 	}
 	get := func() *bytes.Buffer {
 		res := workbenchRequest(t, router, "GET", "/workbench/media/"+id+"/cover", nil)
-		if res.Code != http.StatusOK || res.Header().Get("Cache-Control") != "private, no-store" || res.Header().Get("Content-Type") != "image/jpeg" {
+		if res.Code != http.StatusOK || res.Header().Get("Cache-Control") != "private, no-cache" || res.Header().Get("Content-Type") != "image/jpeg" {
 			t.Fatalf("cover %d", res.Code)
 		}
 		return res.Body

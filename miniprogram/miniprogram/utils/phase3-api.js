@@ -224,8 +224,8 @@ function downloadWorkbenchCover(id) {
   return downloadProjectNoteFile(path, 30000, '封面缩略图加载失败');
 }
 
-function downloadDocumentPreviewPage(id, page) {
-  const path = WORKBENCH + '/contents/' + encodeURIComponent(id) + '/document-preview/pages/' + Number(page);
+function downloadDocumentPreviewPage(id, page, rendition) {
+  const path = WORKBENCH + '/contents/' + encodeURIComponent(id) + '/document-preview/pages/' + Number(page) + (rendition === 'thumb' ? '?variant=thumb' : '');
   return new Promise((resolve, reject) => wx.downloadFile({
     url: ORIGIN + path, header: authHeaders(path, {}), timeout: 60000,
     success(response) {
