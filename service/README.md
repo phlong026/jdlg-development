@@ -435,6 +435,12 @@ DAJIALA_VERIFYCODE=
 
 当前播放格式仍为标准MP4，MOV会明确提示转换为MP4；此次未新增转码服务。没有业务时长与总大小上限，不代表设备、本地磁盘或存储服务拥有无限物理容量。真实COS大文件及微信iOS/Android录制/相册文件仍需部署后的联调验收。
 
+### 视频笔记选帧封面
+
+`GET /api/v1/miniprogram/workbench/context` 的 `video_cover_frames` 表示选帧可用。默认关闭。私有 COS 存储桶已绑定数据万象且开通媒体处理后，给服务端身份配置所需的 `cos:GetObject` 和 `ci:GenerateSnapshot` 权限，验证现有私有 MP4 能读取元信息并截帧，再设置 `CONTENT_VIDEO_COVER_FRAMES_ENABLED=true`。媒体信息与截帧均由数据万象计费。 [获取媒体信息](https://cloud.tencent.com/document/product/436/115303) · [同步截帧](https://cloud.tencent.com/document/product/436/121040)
+
+`POST /api/v1/miniprogram/workbench/media/:id/video-cover-frames` 验证工作台写权限和同归属的 MP4 素材。请求体包含必填的 `owner_id` 和可选的整型 `time_ms`，时间从 0 开始且须小于视频时长。返回的 `data` 为 `{duration_ms, frames:[{time_ms,jpeg_base64,recommended}]}`。省略时间时从视频内取 3–5 个候选，其中一个带推荐标记。自动候选不足时保留时长并返回空数组，仍可尝试手动指定时间。指定时间成功时返回单张 JPEG。响应不缓存，单张最大 768 KiB，云端读取与截帧共用 15 秒超时，单实例内单账号每分钟最多 20 次请求。用户确认后，小程序使用现有媒体上传与草稿保存接口完成封面更新。
+
 
 ### 固定版本内容海报
 

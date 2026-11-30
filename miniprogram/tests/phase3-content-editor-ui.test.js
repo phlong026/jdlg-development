@@ -1469,3 +1469,162 @@ test('holding a gallery image at the edge scrolls without more touch events', ()
   assert.equal(node.scrollEnabled, true, 'ordinary swiping resumes when the drag ends');
   assert.equal(tick, null);
 });
+
+function videoCoverFixture({ existing = false, respond, upload, save } = {}) {
+  const samples = [1000, 3500, 6500, 9000].map(time_ms => ({
+    time_ms, jpeg_base64: 'AQID', recommended: time_ms === 3500,
+  }));
+  const writes = [];
+  const { page, token } = loadEditor({
+    videoCoverFrames: respond || (async (_id, _owner, time) => ({
+      duration_ms: 10000,
+      frames: time === undefined ? samples : [{ time_ms: time, jpeg_base64: 'AQID', recommended: false }],
+    })),
+    uploadWorkbenchMedia: upload || (async () => ({ media_id: 'frame-image', kind: 'image' })),
+    saveContent: save || (async () => ({ content_id: 'content-one', revision: 2, version: 0, status: 'draft' })),
+  }, {
+    env: { USER_DATA_PATH: 'wxfile://user' },
+    getFileSystemManager: () => ({
+      writeFile: options => { writes.push(options); options.success(); },
+      unlink: () => {},
+    }),
+  });
+  page.setData({
+    context: { video_cover_frames: true, video_editor_fields: true, presentation_formats: ['video'] },
+    presentation: 'video', title: '庭院方案', owner_id: 'owner-a', rights: 'own',
+    id: existing ? 'content-one' : '', revision: existing ? 1 : 0,
+    cover_media_id: existing ? 'old-cover' : '',
+    media: [{ media_id: 'clip', kind: 'video' }, { media_id: 'old-cover', kind: 'image', local_path: 'old.jpg' }],
+    blocks: [{ kind: 'video', media_id: 'clip' }],
+  });
+  return { page, writes, token, samples };
+}
+
+test('video AI writing waits for the automatic cover to settle', () => {
+  const { page, actionSheets } = loadEditor();
+  page.setData({ presentation: 'video', videoCoverAutoLoading: true });
+  page.chooseVideoAI();
+  assert.equal(actionSheets.length, 0);
+
+  page.setData({ videoCoverAutoLoading: false });
+  page.chooseVideoAI();
+  assert.equal(actionSheets.length, 1);
+});
+
+test('video cover recommends one frame on a new note and uploads only the chosen frame when saving', async () => {
+  const uploads = [], drafts = [];
+  const { page, writes } = videoCoverFixture({
+    upload: async (...args) => { uploads.push(args); return { media_id: 'frame-image', kind: 'image' }; },
+    save: async draft => { drafts.push(draft); return { content_id: 'content-one', revision: 2, version: 0, status: 'draft' }; },
+  });
+  await page.loadVideoCoverCandidates(true);
+  assert.equal(writes.length, 4);
+  assert.equal(page.data.pendingVideoCover.time, 3500);
+  assert.equal(uploads.length, 0);
+  await page.openVideoCoverPicker();
+  page.selectVideoCoverFrame({ currentTarget: { dataset: { time: 6500 } } });
+  page.confirmVideoCoverFrame();
+  assert.equal(page.data.pendingVideoCover.time, 6500);
+  await page.saveDraft();
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0][0], writes[2].filePath);
+  assert.equal(drafts[0].cover_media_id, 'frame-image');
+  assert.equal(drafts[0].media_ids.join(','), 'clip');
+  assert.equal(page.data.pendingVideoCover, null);
+  assert.equal(page.draftSignature(), page._savedSignature);
+});
+
+test('existing video cover updates only after confirm and manual seeking matches the returned frame', async () => {
+  const { page } = videoCoverFixture({ existing: true });
+  await page.openVideoCoverPicker();
+  assert.equal(page.data.videoCoverPicker.preview, 'old.jpg');
+  assert.equal(page.data.videoCoverPicker.canConfirm, false);
+  page.showManualVideoCover();
+  await page.seekVideoCoverFrame({ detail: { value: 4200 } });
+  assert.equal(page.data.videoCoverPicker.position, 4200);
+  assert.equal(page.data.cover_media_id, 'old-cover');
+  assert.equal(page.data.pendingVideoCover, null);
+  page.closeVideoCoverPicker();
+  assert.equal(page.data.videoCoverPath, 'old.jpg');
+  await page.openVideoCoverPicker();
+  page.showManualVideoCover();
+  await page.seekVideoCoverFrame({ detail: { value: 5200 } });
+  page.confirmVideoCoverFrame();
+  assert.equal(page.data.pendingVideoCover.time, 5200);
+  assert.equal(page.data.cover_media_id, 'old-cover', '确认后仍需保存才会写入封面编号');
+});
+
+test('late candidate response cannot select a cover for a different video or account', async () => {
+  let finish;
+  const { page, token, samples, writes } = videoCoverFixture({
+    respond: () => new Promise(resolve => { finish = resolve; }),
+  });
+  const load = page.loadVideoCoverCandidates(true);
+  token('another-account');
+  page.setData({ blocks: [{ kind: 'video', media_id: 'another-clip' }] });
+  finish({ duration_ms: 10000, frames: samples });
+  await load;
+  assert.equal(page.data.pendingVideoCover, null);
+  assert.equal(writes.length, 0);
+});
+
+test('cover upload is reused when a note save must be retried', async () => {
+  let uploads = 0, saves = 0;
+  const { page } = videoCoverFixture({
+    upload: async () => { uploads++; return { media_id: 'frame-image', kind: 'image' }; },
+    save: async draft => {
+      assert.equal(draft.cover_media_id, 'frame-image');
+      if (++saves === 1) throw new Error('网络暂时中断');
+      return { content_id: 'content-one', revision: 2, version: 0, status: 'draft' };
+    },
+  });
+  await page.loadVideoCoverCandidates(true);
+  await page.saveDraft();
+  assert.equal(page.data.pendingVideoCover.time, 3500);
+  assert.equal(page.data.error, '网络暂时中断');
+  await page.saveDraft();
+  assert.equal(uploads, 1);
+  assert.equal(page.data.cover_media_id, 'frame-image');
+});
+
+test('adding a video from the material library generates candidates for the current draft', async () => {
+  const calls = [];
+  const { page, samples } = videoCoverFixture({
+    respond: async (id, owner) => { calls.push([id, owner]); return { duration_ms: 10000, frames: samples }; },
+  });
+  page.setData({ blocks: [] });
+  const launch = { token: 'session-token', id: '', signature: page.draftSignature(false), handled: false };
+  await page.receivePickedMedia({ kind: 'media', asset: { kind: 'video', media_id: 'new-clip' } }, launch);
+  await page.loadVideoCoverCandidates();
+  assert.deepEqual(calls, [['new-clip', 'owner-a']]);
+  assert.equal(page.data.pendingVideoCover.video, 'new-clip');
+  assert.equal(page.data.pendingVideoCover.time, 3500);
+});
+
+test('replacing the video of an existing note generates candidates without replacing its saved cover', async () => {
+  const { page } = videoCoverFixture({ existing: true });
+  const launch = { token: 'session-token', id: 'content-one', signature: page.draftSignature(false), replaceVideo: true, handled: false };
+  await page.receivePickedMedia({ kind: 'media', asset: { kind: 'video', media_id: 'new-clip' } }, launch);
+  await page.loadVideoCoverCandidates();
+  assert.equal(page.videoCoverSourceID(), 'new-clip');
+  assert.equal(page.data.cover_media_id, 'old-cover');
+  assert.equal(page.data.videoCoverPath, 'old.jpg');
+  assert.equal(page.data.pendingVideoCover, null);
+});
+
+test('manual cover remains available when no automatic thumbnails could be generated', async () => {
+  const { page } = videoCoverFixture({
+    existing: true,
+    respond: async (_id, _owner, time) => ({
+      duration_ms: 10000,
+      frames: time === undefined ? [] : [{ time_ms: time, jpeg_base64: 'AQID', recommended: false }],
+    }),
+  });
+  await page.openVideoCoverPicker();
+  assert.equal(page.data.videoCoverPicker.frames.length, 0);
+  assert.equal(page.data.videoCoverPicker.preview, 'old.jpg');
+  await page.showManualVideoCover();
+  assert.equal(page.data.videoCoverPicker.position, 5000);
+  assert.equal(page.data.videoCoverPicker.canConfirm, true);
+  assert.equal(page.data.pendingVideoCover, null);
+});
