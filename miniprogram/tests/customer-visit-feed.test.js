@@ -14,7 +14,7 @@ function runtime(feed,stubs={}){
  },stubs);
  const wx={getStorageSync:()=>storageToken,hideShareMenu(){},stopPullDownRefresh(){},navigateTo:o=>navigation.push(o.url),setClipboardData:o=>{clipboard.push(o.data);o.success&&o.success()},showToast(){},showActionSheet(options){actionSheets.push(options.itemList);if(stubs.actionSheetTap!==undefined)options.success({tapIndex:stubs.actionSheetTap})}};
  const protectedMedia=stubs.protectedMedia||{resolveProtectedMediaURL:async url=>'resolved:'+url};
- vm.runInNewContext(source(),{Page:o=>definition=o,wx,require:id=>id.includes('phase3-api')?apiStub:protectedMedia,Promise,Date,Number,String,Math,Set,encodeURIComponent,decodeURIComponent,setTimeout,clearTimeout,console:{log(){},warn(...args){warnings.push(args)},error(){}}});
+ vm.runInNewContext(source(),{Page:o=>definition=o,wx,require:id=>id.includes('phase3-api')?apiStub:protectedMedia,Promise,Date:stubs.Date||Date,Number,String,Math,Set,encodeURIComponent,decodeURIComponent,setTimeout,clearTimeout,console:{log(){},warn(...args){warnings.push(args)},error(){}}});
  const page={...definition,data:structuredClone(definition.data),setData(value){Object.assign(this.data,value)}};
  return{page,navigation,clipboard,queries,warnings,actionSheets,setToken(value){storageToken=value}};
 }
@@ -23,6 +23,142 @@ const feed=[
  {view_id:'v1',occurred_at:'2026-11-13T06:26:00Z',title:'现代简约庭院别墅设计方案',type:'article',route_key:'pages/contentreader/contentreader',content_id:'content-0001',content_version:2,visible_ms:26000,video_watch_ms:24000,progress_available:true,progress_pct:80,content_page_views:3,cover:{media_id:'cover-1',kind:'image'},source:{kind:'share',channel:'app_message'},visitor:{visitor_key:'u:7',nickname:'张先生',avatar_url:'https://avatar.example/7',identity_state:'identified',intent:{level:'high'}}},
  {view_id:'v2',occurred_at:'2026-11-13T05:48:00Z',title:'原木奶油风客厅',type:'video',visible_ms:18000,video_watch_ms:0,progress_available:false,content_page_views:2,cover:{url:'/media/2',kind:'image'},source:{kind:'share',channel:'timeline'},visitor:{visitor_key:'a:anon',nickname:'',identity_state:'anonymous',intent:{level:'unknown'}}},
 ];
+
+function rollingFeed() {
+ const queries = [], visits = [];
+ let now = '2026-11-26T06:00:00.000Z';
+ class TestDate extends Date {
+  constructor(...args) { super(...(args.length ? args : [now])); }
+  static now() { return Date.parse(now); }
+ }
+ const {page} = runtime([], {
+  Date: TestDate,
+  listMyVisits: async query => {
+   queries.push(query);
+   const asOf = query.as_of || now;
+   return {
+    items: visits.filter(visit => visit.occurred_at <= asOf && (!query.end || visit.occurred_at < query.end)),
+    as_of: asOf,
+    share_window: query.share_cursor ? {current_cursor: query.share_cursor} : {next_cursor: 'older-shares'},
+   };
+  },
+ });
+ return {
+  page, queries, setTime(value) { now = value; },
+  record(id, at) { visits.unshift({...feed[0], view_id: id, occurred_at: at}); },
+  visitKeys() { return Array.from(page.data.customerVisits, item => item.visit_key); },
+ };
+}
+
+const switchTab = (page, tab) => page.switchTab({currentTarget: {dataset: {tab}}});
+const settlePage = () => new Promise(resolve => setImmediate(resolve));
+
+test('客户查看返回前台及从分享记录切回时更新日期和快照，显示新访客', async () => {
+ const {page, queries, setTime, record, visitKeys} = rollingFeed();
+ page.onLoad({});
+ record('first', '2026-11-26T05:59:00.000Z');
+ page.onShow();
+ await settlePage();
+ assert.deepEqual(visitKeys(), ['first']);
+
+ page.onHide();
+ record('while-hidden', '2026-11-26T06:01:00.000Z');
+ setTime('2026-11-26T06:02:00.000Z');
+ page.onShow();
+ await settlePage();
+ assert.equal(queries.at(-1).as_of, undefined);
+ assert.equal(queries.at(-1).end, '2026-11-26T06:02:00.000Z');
+ assert.deepEqual(visitKeys(), ['while-hidden', 'first']);
+
+ switchTab(page, 'shares');
+ record('while-on-another-tab', '2026-11-26T06:03:00.000Z');
+ setTime('2026-11-26T06:04:00.000Z');
+ switchTab(page, 'customers');
+ await settlePage();
+ assert.equal(queries.length, 3);
+ assert.equal(queries.at(-1).as_of, undefined);
+ assert.equal(queries.at(-1).end, '2026-11-26T06:04:00.000Z');
+ assert.deepEqual(visitKeys(), ['while-on-another-tab', 'while-hidden', 'first']);
+
+ record('before-retap', '2026-11-26T06:05:00.000Z');
+ setTime('2026-11-26T06:06:00.000Z');
+ switchTab(page, 'customers');
+ await settlePage();
+ assert.equal(queries.at(-1).as_of, undefined);
+ assert.equal(queries.at(-1).end, '2026-11-26T06:06:00.000Z');
+ assert.deepEqual(visitKeys(), ['before-retap', 'while-on-another-tab', 'while-hidden', 'first']);
+});
+
+test('客户查看返回时保留已选历史段，回首段才更新查询时间', async () => {
+ const {page, queries, setTime} = rollingFeed();
+ page.onLoad({});
+ page.onShow();
+ await settlePage();
+ await page.nextShareWindow();
+ const older = queries.at(-1);
+ assert.equal(older.share_cursor, 'older-shares');
+ assert.equal(older.as_of, '2026-11-26T06:00:00.000Z');
+
+ page.onHide();
+ setTime('2026-11-26T06:02:00.000Z');
+ page.onShow();
+ await settlePage();
+ assert.deepEqual(queries.at(-1), older);
+ switchTab(page, 'shares');
+ page.onHide();
+ page.onShow();
+ await settlePage();
+ assert.deepEqual(queries.at(-1), older);
+ switchTab(page, 'customers');
+ await settlePage();
+ assert.deepEqual(queries.at(-1), older);
+ assert.equal(page.data.shareWindowIndex, 1);
+
+ await page.previousShareWindow();
+ assert.equal(page.data.shareWindowIndex, 0);
+ assert.equal(queries.at(-1).share_cursor, undefined);
+ assert.equal(queries.at(-1).as_of, undefined);
+ assert.equal(queries.at(-1).end, '2026-11-26T06:02:00.000Z');
+});
+
+test('自动刷新保留路由截止、素材筛选及自定义日期', async () => {
+ const cutoff = '2026-11-25T12:00:00.000Z';
+ const start = '2026-11-20T12:00:00.000Z';
+ for (const route of [{end: cutoff}, {as_of: cutoff}, {content_id: 'a-material', start, end: cutoff, as_of: cutoff}]) {
+  const {page, queries, setTime} = rollingFeed();
+  page.onLoad(route);
+  page.onShow();
+  await settlePage();
+  const initial = queries.at(-1);
+  assert.equal(initial.as_of, route.as_of);
+  if (route.end) assert.equal(initial.end, route.end);
+  if (route.start) assert.equal(initial.start, route.start);
+  assert.equal(initial.content_id, route.content_id);
+  page.onHide();
+  setTime('2026-11-26T08:00:00.000Z');
+  page.onShow();
+  await settlePage();
+  for (const key of ['start', 'end', 'content_id']) assert.equal(queries.at(-1)[key], initial[key]);
+  assert.equal(queries.at(-1).as_of, route.as_of || '2026-11-26T06:00:00.000Z');
+ }
+
+ const {page, queries, setTime, record, visitKeys} = rollingFeed();
+ page.onLoad({});
+ page.onShow();
+ await settlePage();
+ page.setData({customStartDate: '2026-11-20', customEndDate: '2026-11-26'});
+ await page.applyCustomRange();
+ const custom = queries.at(-1);
+ page.onHide();
+ record('inside-custom-range', '2026-11-26T07:00:00.000Z');
+ setTime('2026-11-26T08:00:00.000Z');
+ page.onShow();
+ await settlePage();
+ assert.equal(queries.at(-1).start, custom.start);
+ assert.equal(queries.at(-1).end, custom.end);
+ assert.equal(queries.at(-1).as_of, undefined);
+ assert.deepEqual(visitKeys(), ['inside-custom-range']);
+});
 
 test('客户查看默认按次加载近30天，并把卡片字段映射为可读文案',async()=>{
  const {page,queries}=runtime(feed);page.onLoad({});page._token='login-token';page._epochCustomers=1;
@@ -46,6 +182,30 @@ test('客户查看默认按次加载近30天，并把卡片字段映射为可读
  assert.equal(article.duration_text,'本次停留18秒');
  assert.equal(article.progress_text,'');
  assert.equal(article.media_kind,'video');assert.equal(article.media_icon,'▶');
+});
+
+test('已撤回素材保留客户访问记录并进入客户详情', async () => {
+ const published={...feed[0], status:'published'};
+ const revoked={...feed[0], view_id:'revoked', status:'revoked', title:'素材已撤回', cover:null};
+ const {page,navigation}=runtime([published,revoked]);page._token='login-token';page._epochCustomers=1;
+ await page.loadCustomerVisits(true,1);
+ const tap=index=>({currentTarget:{dataset:{index}}});
+ assert.equal(page.data.customerVisits[0].can_manage_preview,true);
+ assert.equal(page.data.customerVisits[1].can_manage_preview,false);
+ assert.equal(page.data.customerVisits[1].title,'素材已撤回');
+ page.openVisitContent(tap(1));
+ assert.equal(navigation.length,0);
+ page.openVisitCustomer(tap(1));
+ assert.match(navigation[0],/visitdetail.*visitor=u%3A7/);
+});
+
+test('素材跟踪优先使用公开模板封面 URL 而非快照的 media_id', async () => {
+ const cover='https://cdn.example/template.jpg';
+ const {page}=runtime([]);page._token='login-token';page._epochMaterials=1;
+ const row={content_key:'legacy:abc:1:1',coverAsset:{kind:'image',media_id:'legacy:abc:1:cover',url:cover}};
+ page.setData({materials:[row]});
+ await page.loadListCovers([row],1,'materials');
+ assert.equal(page.data.materials[0].cover,'resolved:'+cover);
 });
 
 test('按次筛选在服务端分页前传递客户、意向、来源，自定义日期包含结束日',async()=>{
@@ -192,6 +352,21 @@ test('封面解析失败只降级单卡，不阻塞访问列表',async()=>{
  assert.equal(page.data.customerVisits.length,2);
  assert.equal(page.data.customerVisits[0].cover_error,true);
  assert.equal(warnings[0][1].view_id,'v1');assert.equal(warnings[0][1].status,403);assert.doesNotMatch(JSON.stringify(warnings),/private url/);
+});
+
+test('a delayed image error cannot clear a refreshed card or another account', () => {
+ const {page,setToken}=runtime([]);page._token='login-token';
+ page.setData({customerVisits:[{visit_key:'key',cover:'wxfile://new',cover_error:false}]});
+ const error=cover=>page.onVisitCoverError({currentTarget:{dataset:{key:'key',cover}}});
+ error('wxfile://old');
+ assert.equal(page.data.customerVisits[0].cover,'wxfile://new');
+ setToken('other-account');
+ error('wxfile://new');
+ assert.equal(page.data.customerVisits[0].cover,'wxfile://new');
+ setToken('login-token');
+ error('wxfile://new');
+ assert.equal(page.data.customerVisits[0].cover,'');
+ assert.equal(page.data.customerVisits[0].cover_error,true);
 });
 
 test('封面同时有 url 和 media_id 时优先读取可发布URL，不要求素材管理权限',async()=>{

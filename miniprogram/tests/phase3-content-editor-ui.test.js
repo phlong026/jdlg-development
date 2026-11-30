@@ -10,7 +10,7 @@ const { spawnSync } = require('node:child_process');
 const root = path.join(__dirname, '../miniprogram/pages');
 const wxmlCompiler = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
 
-function loadEditor(apiOverrides = {}, wxOverrides = {}) {
+function loadEditor(apiOverrides = {}, wxOverrides = {}, timerOverrides = {}) {
   let definition;
   const navigations = [];
   const navigationOptions = [];
@@ -18,7 +18,7 @@ function loadEditor(apiOverrides = {}, wxOverrides = {}) {
   const modals = [], backs = [];
   const actionSheets = [];
   const mediaChoosers = [];
-  const clipboards = [], mediaPreviews = [], scrolls = [];
+  const clipboards = [], imagePreviews = [], mediaPreviews = [], scrolls = [];
   let aiStreamOptions = null;
   let sessionToken = 'session-token';
   const api = {
@@ -38,6 +38,7 @@ function loadEditor(apiOverrides = {}, wxOverrides = {}) {
     showActionSheet: options => actionSheets.push(options),
     chooseMedia: options => mediaChoosers.push(options),
     setClipboardData: options => { clipboards.push(options.data); options.success?.(); },
+    previewImage: options => imagePreviews.push(options),
     previewMedia: options => mediaPreviews.push(options),
     getWindowInfo: () => ({ windowWidth: 375 }),
     createVideoContext: () => ({ pause() {} }),
@@ -47,11 +48,12 @@ function loadEditor(apiOverrides = {}, wxOverrides = {}) {
   vm.runInNewContext(
     fs.readFileSync(path.join(root, 'contentedit/contentedit.js'), 'utf8'),
     {
-      Page: page => { definition = page; }, wx, Promise, JSON, Set, Map, setInterval, clearInterval,
+      Page: page => { definition = page; }, wx, Promise, JSON, Set, Map, setInterval, clearInterval, ...timerOverrides,
       require: id => {
         if (id.includes('phase3-api')) return api;
         if (id.includes('ai-stream')) return { startAIStream: options => { aiStreamOptions = options; return { abort() {} }; } };
         if (id.includes('writing-policy')) return require(path.join(__dirname, '../miniprogram/utils/writing-policy.js'));
+        if (id.includes('content-presentation')) return require(path.join(__dirname, '../miniprogram/utils/content-presentation.js'));
         return { preserveLayoutBody: (_layout, fallback) => fallback, renderArticleDocument: () => [] };
       },
     },
@@ -64,7 +66,7 @@ function loadEditor(apiOverrides = {}, wxOverrides = {}) {
     _visible: true,
     setData(values) { Object.assign(this.data, values); },
   };
-  return { page, navigations, navigationOptions, toasts, modals, backs, actionSheets, mediaChoosers, clipboards, mediaPreviews, scrolls, aiStream: () => aiStreamOptions, token(value) { sessionToken = value; } };
+  return { page, navigations, navigationOptions, toasts, modals, backs, actionSheets, mediaChoosers, clipboards, imagePreviews, mediaPreviews, scrolls, aiStream: () => aiStreamOptions, token(value) { sessionToken = value; } };
 }
 
 test('editor exposes separate draft, preview, publish and published-reader actions', async () => {
@@ -330,6 +332,21 @@ test('new content type opens its chooser once after authorization without trigge
   assert.equal(selections, 1);
 });
 
+test('new video notes wait for the add card before opening a source chooser', () => {
+  const { page, actionSheets, mediaChoosers } = loadEditor();
+  page._loaded = true;
+  page.setData({ owner_id: 'owner-a', context: { enabled: true, can_manage: true, media_upload_configured: true, video_resumable_upload: true } });
+  page.onLoad({ kind: 'video' });
+  page.performCreateAction();
+  assert.equal(page.data.presentation, 'video');
+  assert.equal(mediaChoosers.length, 0);
+  assert.equal(actionSheets.length, 0);
+
+  page.chooseVideoSource();
+  actionSheets[0].success({ tapIndex: 0 });
+  assert.deepEqual(Array.from(mediaChoosers[0].mediaType), ['video']);
+});
+
 test('editor back preserves a preview before considering page exit', () => {
   const { page } = loadEditor();
   page.setData({ preview: { preview_token: 'preview' }, title: '未退出' });
@@ -557,7 +574,7 @@ test('multi-select media uploads serially and batches state updates with failure
   assert.ok(page.data.notice.indexOf('失败') >= 0);
 });
 
-test('video chooser consumes the top-level media type and reports cancel or service upgrade clearly', async () => {
+test('video chooser consumes the top-level media type and explains service upgrade when needed', async () => {
   const { page, mediaChoosers } = loadEditor();
   page._token = 'session-token';
   page._epoch = 3;
@@ -571,7 +588,7 @@ test('video chooser consumes the top-level media type and reports cancel or serv
 
   page.chooseMedia();
   mediaChoosers[1].fail({ errMsg: 'chooseMedia:fail cancel' });
-  assert.match(page.data.notice, /取消.*原内容/);
+  assert.equal(page.data.notice, '', '退出选片不显示消息');
 
   page.setData({ context: { media_upload_configured: true, video_resumable_upload: false } });
   page.chooseMedia();
@@ -628,9 +645,87 @@ test('empty gallery exposes AI assistance and both social editors use one compac
   assert.match(wxml, /presentation === 'gallery'[\s\S]*class="editor-copy-group gallery-copy-group"[\s\S]*bindtap="openAIWriting"[\s\S]*AI写正文/);
   assert.match(wxml, /class="editor-copy-group video-copy-group"/);
   assert.match(wxml, /class="compact-intro"/);
-  assert.match(style, /\.compact-intro\s*\{[^}]*min-height:\s*72rpx[^}]*height:\s*72rpx/);
+  assert.match(style, /\.compact-intro\s*\{[^}]*min-height:\s*72rpx/);
+  assert.doesNotMatch(style.match(/textarea\.compact-intro\s*\{[^}]*\}/)[0], /(?:^|[;{])\s*(?:max-)?height:/, '正文随内容增高，不固定或截断高度');
   assert.doesNotMatch(wxml, /class="panel video-title-card"/);
   assert.doesNotMatch(wxml, /class="copy-card video-copy-card"[^>]*>\s*<text class="field-label">视频介绍/);
+});
+
+test('long imported gallery body can edit its last paragraph, save, reload and preview without losing text', async () => {
+  const paragraphs = Array.from({ length: 10 }, (_, index) => `第${index + 1}段：${'客餐厅、厨房和走廊保持同色系通铺。🙂'.repeat(150)}`);
+  paragraphs.push('原始最后一段');
+  const originalText = paragraphs.join('\n\n');
+  assert.ok(originalText.length > 10000);
+  const media = [{ media_id: 'image-one', kind: 'image', width: 1200, height: 900 }];
+  let stored = {
+    content_id: 'content-one', title: '完整长图文', owner_id: 'owner-a', rights: 'own',
+    revision: 1, version: 0, status: 'draft', body_format: 'article_v2', media,
+    body: JSON.stringify({ schema: 1, presentation: 'gallery', blocks: [{ kind: 'image', media_id: 'image-one' }, ...paragraphs.map(text => ({ kind: 'paragraph', text }))] }),
+  };
+  assert.ok(Buffer.byteLength(stored.body) > 65536 && Buffer.byteLength(stored.body) < 100000, '覆盖原请求大小边界，同时保持在现有导入大小范围内');
+  const { page } = loadEditor({
+    workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a'], presentation_formats: ['gallery', 'video', 'article'] }),
+    getContent: async () => stored,
+    listWorkbenchMedia: async () => ({ items: media }),
+    saveContent: async draft => {
+      stored = { ...stored, ...draft, revision: stored.revision + 1 };
+      return stored;
+    },
+  });
+  page.setData({ id: 'content-one' });
+  await page.load();
+  assert.equal(page.data.postText, originalText);
+
+  const edited = originalText.replace('原始最后一段', '最后一段已修改：没有门槛石，没有拼色。🙂');
+  page.editPostText({ detail: { value: edited } });
+  await page.saveDraft();
+  assert.equal(page.data.notice, '草稿已保存');
+  assert.equal(JSON.parse(stored.body).blocks.at(-1).text, edited, '保留全部文字和原有换行，不强制切段');
+
+  await page.load();
+  assert.equal(page.data.postText, edited, '重新进入编辑器仍能读取已修改的最后一段');
+  const preview = await page.previewView({ content: stored });
+  const published = require('../miniprogram/utils/content-presentation').buildContentPresentation(stored, media, { windowWidth: 390, windowHeight: 844 });
+  assert.equal(preview.presentation.bodyText, edited);
+  assert.equal(published.bodyText, edited);
+  assert.equal(published.bodyExpandable, false, '图文正文完整呈现，不采用视频简介的折叠规则');
+});
+
+test('body size validation counts Unicode characters and leaves oversized edits intact', () => {
+  const { page } = loadEditor();
+  page.setData({ title: '长正文', owner_id: 'owner-a' });
+  const withinLimit = '🙂'.repeat(60000);
+  page.editPostText({ detail: { value: withinLimit } });
+  assert.ok(page.draftInput(), '不能把 UTF-16 代理对误算成两个字符');
+
+  const oversized = '长'.repeat(100000) + '\n最后一段仍保留';
+  page.editPostText({ detail: { value: oversized } });
+  assert.equal(page.draftInput(), null);
+  assert.match(page.data.error, /正文超过可保存长度/);
+  assert.equal(page.data.postText, oversized);
+  assert.equal(page.data.blocks[0].text, oversized);
+});
+
+test('typing keeps the fixed editor dock clear of the keyboard and restores it on return', () => {
+  const { page } = loadEditor();
+  page.onEditorKeyboardHeight({ detail: { height: 320 } });
+  assert.equal(page.data.keyboardHeight, 320);
+  page.onEditorKeyboardHeight({ detail: { height: 0 } });
+  assert.equal(page.data.keyboardHeight, 0);
+  page.onEditorKeyboardHeight({ detail: { height: 280 } });
+  page.onHide();
+  assert.equal(page.data.keyboardHeight, 0);
+
+  const wxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
+  assert.match(wxml, /wx:if="\{\{keyboardHeight === 0\}\}" class="editor-actions(?: [^"]+)?"/);
+  const socialInputs = wxml.match(/<textarea class="compact-intro"[^>]+\/>/g);
+  assert.equal(socialInputs.length, 2);
+  for (const input of socialInputs) {
+    assert.match(input, /auto-height maxlength="-1"/);
+    assert.match(input, /bindkeyboardheightchange="onEditorKeyboardHeight"/);
+    assert.match(input, /cursor-spacing="140" disable-default-padding/);
+  }
+  assert.match(wxml, /bindinput="editBlock"[^>]+item.kind === 'quote' \? 10000 : -1/);
 });
 
 test('social editors omit repeated helper and AI success copy while keeping recovery and business guidance', () => {
@@ -642,7 +737,7 @@ test('social editors omit repeated helper and AI success copy while keeping reco
   assert.match(wxml, />恢复原介绍</);
   assert.match(wxml, />恢复原正文</);
   assert.match(wxml, />此内容需在管理后台编辑</);
-  assert.match(wxml, />版权来源</);
+  assert.doesNotMatch(wxml, /版权来源|自有素材|已获授权/);
   assert.match(wxml, /class="inline-ai-error">\{\{aiInlineError\}\}/);
 });
 
@@ -653,6 +748,25 @@ test('video copy actions copy only the requested generated field and explain emp
   assert.deepEqual(clipboards, ['转发这条视频']);
   page.copyVideoField({ currentTarget: { dataset: { field: 'momentsCopy' } } });
   assert.match(toasts.at(-1).title, /还没有可复制/);
+});
+
+test('long video titles remain editable in place and middle deletions are saved in order', async () => {
+  const wxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
+  assert.match(wxml, /<textarea class="video-title-input" value="\{\{title\}\}"[^>]*auto-height[^>]*maxlength="80"[^>]*bindinput="setField"/);
+  let savedTitle;
+  const { page } = loadEditor({
+    saveContent: async draft => {
+      savedTitle = draft.title;
+      return { content_id: 'video-draft', revision: 2, version: 0, status: 'draft' };
+    },
+  });
+  const title = '双拼乡墅，' + '想回乡建房的朋友可以参考'.repeat(5);
+  const edited = title.replace('朋友可以', '邻居');
+  page.setData({ presentation: 'video', owner_id: 'owner-a', context: { presentation_formats: ['video'] }, title, blocks: [{ kind: 'video', media_id: 'video-one' }] });
+  page.setField({ currentTarget: { dataset: { field: 'title' } }, detail: { value: edited, cursor: 15 } });
+  await page.saveDraft();
+  assert.equal(savedTitle, edited);
+  assert.equal(page.data.title, edited);
 });
 
 test('video title and body suggestions expose one copy action and leave draft fields intact', () => {
@@ -716,11 +830,13 @@ test('editor wxml wires the new block editing affordances', () => {
   assert.match(editorStyle, /\.caption-input/);
 });
 
-test('gallery uses compact thumbnails with one selected-image toolbar and video options stay folded', () => {
+test('gallery exposes direct thumbnail actions and video options stay folded', () => {
   const editorWxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
   const editorStyle = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxss'), 'utf8');
   assert.match(editorWxml, /class="gallery-thumbs"/);
-  assert.match(editorWxml, /class="gallery-selected-tools"/);
+  assert.doesNotMatch(editorWxml, /class="(?:social-editor-toolbar|gallery-selected-tools)"/);
+  assert.match(editorWxml, /bindtap="openGalleryImage" bindlongpress="beginGalleryDrag"/);
+  assert.match(editorWxml, /catchtap="openGalleryImageActions"/);
   assert.doesNotMatch(editorWxml, /class="editor-gallery"/, '有图后不再占用一屏显示大图编辑区');
   assert.doesNotMatch(editorWxml, /wx:for="\{\{imageBlocks\}\}"[^>]*class="gallery-item"/);
   assert.match(editorStyle, /\.gallery-thumbs/);
@@ -728,66 +844,110 @@ test('gallery uses compact thumbnails with one selected-image toolbar and video 
   assert.doesNotMatch(editorWxml, /class="video-layout-card"/);
 });
 
-test('gallery keeps one compact action row and moves optional captions into more settings', () => {
-  const editorWxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
-  const toolbarStart = editorWxml.indexOf('class="gallery-selected-tools"');
-  const toolbarEnd = editorWxml.indexOf('</view>', editorWxml.indexOf('</view>', toolbarStart) + 1) + 7;
-  const toolbar = editorWxml.slice(toolbarStart, toolbarEnd);
-  assert.match(toolbar, /bindtap="setBlockCover"/);
-  assert.match(toolbar, /bindtap="sortSelectedGalleryImage"[^>]*>排序</);
-  assert.match(toolbar, /bindtap="removeBlock"[^>]*>删除</);
-  assert.doesNotMatch(toolbar, /editCaption|前移|后移/);
-  assert.match(editorWxml, /settingsExpanded[\s\S]*presentation === 'gallery' && selectedImageBlock[\s\S]*bindinput="editCaption"/);
-});
-
-test('gallery sorting asks for a direction then reuses the existing block move behavior', () => {
-  const { page, actionSheets } = loadEditor();
-  const blocks = [
-    { kind: 'image', media_id: 'image-a', caption: '' },
-    { kind: 'image', media_id: 'image-b', caption: '' },
+function galleryFixture(page, paths = ['/tmp/a.jpg', '/tmp/b.jpg']) {
+  const images = [
+    { kind: 'image', media_id: 'image-a', caption: '北立面' },
+    { kind: 'image', media_id: 'image-b', caption: '南立面' },
   ];
+  const media = images.map((image, index) => ({ ...image, local_path: paths[index] }));
   page.setData({
-    presentation: 'gallery', blocks, media: [],
-    imageBlocks: blocks.map((block, blockIndex) => ({ ...block, blockIndex })),
-    selectedImageBlock: { ...blocks[1], blockIndex: 1 },
+    id: 'draft-one', title: '原草稿', owner_id: 'owner-a', presentation: 'gallery', cover_media_id: 'image-a',
+    blocks: [...images, { kind: 'paragraph', text: '正文' }], media,
+    imageBlocks: images.map((image, blockIndex) => ({ ...image, blockIndex, asset: media[blockIndex] })),
   });
+  return images.map(image => ({ currentTarget: { dataset: { mediaId: image.media_id } } }));
+}
 
-  page.sortSelectedGalleryImage();
-  assert.deepEqual(Array.from(actionSheets[0].itemList), ['前移', '后移']);
-  actionSheets[0].success({ tapIndex: 0 });
-  assert.equal(page.data.blocks[0].media_id, 'image-b');
-  assert.equal(page.data.selectedImageBlock.media_id, 'image-b');
+test('tapping a thumbnail opens the tapped image and swipes in draft order without saving', async () => {
+  const { page, imagePreviews } = loadEditor({ saveContent: async () => assert.fail('看大图不应保存草稿') });
+  const [, second] = galleryFixture(page);
+
+  await page.openGalleryImage(second);
+
+  assert.equal(imagePreviews[0].current, '/tmp/b.jpg');
+  assert.deepEqual(Array.from(imagePreviews[0].urls), ['/tmp/a.jpg', '/tmp/b.jpg']);
+  assert.equal(page.data.preview, null);
 });
 
-test('a late gallery sort cannot reorder another account, draft or unloaded page', () => {
+test('an unloaded thumbnail downloads on tap and guards a late result across accounts', async () => {
+  for (const switchAccount of [false, true]) {
+    let finishDownload;
+    const { page, token, imagePreviews } = loadEditor({
+      downloadWorkbenchMedia: id => {
+        assert.equal(id, 'image-b');
+        return new Promise(resolve => { finishDownload = resolve; });
+      },
+    });
+    const [, second] = galleryFixture(page, ['', '']);
+    const pending = page.openGalleryImage(second);
+    // Background hydration can resolve the other image while the tap is still downloading.
+    page.setData({ media: page.data.media.map(asset => asset.media_id === 'image-a' ? { ...asset, local_path: '/tmp/a.jpg' } : asset) });
+    if (switchAccount) token('other-account');
+    finishDownload('/tmp/b.jpg');
+    await pending;
+
+    assert.equal(imagePreviews.length, switchAccount ? 0 : 1);
+    if (!switchAccount) {
+      assert.equal(imagePreviews[0].current, '/tmp/b.jpg');
+      assert.deepEqual(Array.from(imagePreviews[0].urls), ['/tmp/a.jpg', '/tmp/b.jpg']);
+    }
+  }
+});
+
+test('thumbnail menu edits the intended caption, changes cover and confirms before removing the image', () => {
+  const { page, actionSheets, modals, imagePreviews } = loadEditor();
+  const [, second] = galleryFixture(page);
+  const choose = label => {
+    page.openGalleryImageActions(second);
+    const action = actionSheets.at(-1);
+    const tapIndex = action.itemList.indexOf(label);
+    assert.ok(tapIndex >= 0);
+    action.success({ tapIndex });
+  };
+  choose('设为封面');
+  assert.equal(page.data.cover_media_id, 'image-b');
+  choose('编辑图片说明');
+  assert.equal(page.data.galleryCaptionID, 'image-b');
+  page.editCaption({ currentTarget: { dataset: { index: 1 } }, detail: { value: '庭院立面' } });
+  assert.equal(page.data.blocks[1].caption, '庭院立面');
+  choose('向前移一张');
+  assert.equal(page.data.blocks[0].caption, '庭院立面');
+  assert.equal(page.data.galleryCaptionID, 'image-b');
+  choose('移除图片');
+  modals.at(-1).success({ confirm: false });
+  assert.equal(page.data.blocks.length, 3);
+  choose('移除图片');
+  modals.at(-1).success({ confirm: true });
+  assert.deepEqual(Array.from(page.data.blocks, block => block.media_id), ['image-a', undefined]);
+  assert.equal(page.data.cover_media_id, 'image-a');
+  assert.equal(page.data.galleryCaptionID, '');
+  assert.equal(page.data.media.length, 2);
+  assert.equal(imagePreviews.length, 0);
+});
+
+test('late photo actions cannot mutate another account, draft or unloaded page', () => {
   for (const invalidate of [
     runtime => runtime.token('account-two'),
-    runtime => runtime.page.setData({ title: '已切换到另一份草稿' }),
+    runtime => runtime.page.setData({ id: 'draft-two' }),
     runtime => runtime.page.onUnload(),
   ]) {
     const runtime = loadEditor();
-    const { page, actionSheets } = runtime;
-    const blocks = [
-      { kind: 'image', media_id: 'image-a', caption: '' },
-      { kind: 'image', media_id: 'image-b', caption: '' },
-    ];
-    page.setData({
-      id: 'draft-one', title: '原草稿', owner_id: 'owner-a', presentation: 'gallery', blocks, media: [],
-      imageBlocks: blocks.map((block, blockIndex) => ({ ...block, blockIndex })),
-      selectedImageBlock: { ...blocks[1], blockIndex: 1 },
-    });
-
-    page.sortSelectedGalleryImage();
+    const { page, actionSheets, modals } = runtime;
+    const [, second] = galleryFixture(page);
+    page.openGalleryImageActions(second);
+    const action = actionSheets[0];
+    action.success({ tapIndex: action.itemList.indexOf('移除图片') });
     invalidate(runtime);
-    actionSheets[0].success({ tapIndex: 0 });
-
-    assert.deepEqual(page.data.blocks.map(block => block.media_id), ['image-a', 'image-b']);
+    modals[0].success({ confirm: true });
+    action.success({ tapIndex: action.itemList.indexOf('设为封面') });
+    assert.equal(page.data.cover_media_id, 'image-a');
+    assert.equal(page.data.blocks.length, 3);
   }
 });
 
 test('adding or replacing a video uses one guarded chooser for phone or media library', () => {
   const editorWxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
-  assert.match(editorWxml, /class="video-compact-empty"[^>]*bindtap="chooseVideoSource"[^>]*aria-label="添加视频"[^>]*>\s*<text class="video-empty-plus">\+<\/text>\s*<\/button>/);
+  assert.match(editorWxml, /class="video-add-card"[^>]*bindtap="chooseVideoSource"[^>]*aria-label="\{\{videoBlocks.length \? '更换视频' : '添加视频'\}\}"[^>]*>\s*<text class="video-add-plus"[^>]*>\+<\/text>\s*<\/button>/);
   assert.doesNotMatch(editorWxml, /class="video-empty-actions"/);
 
   const { page, actionSheets } = loadEditor();
@@ -877,7 +1037,8 @@ test('native article drafts expose a secondary preview without changing the save
   for (const presentation of ['article', 'gallery', 'video']) {
     for (const id of ['', 'saved-content']) {
       const footer = allNodes(render({ presentation, id })).find(node => hasClass(node, 'editor-actions'));
-      assert.deepEqual(Array.from(allNodes(footer).filter(node => node.tag === 'wx-button'), node => node.attr.bindtap), ['saveDraft', 'publish']);
+      const actions = presentation === 'gallery' ? ['saveAndPreview', 'saveDraft', 'publish'] : ['saveDraft', 'publish'];
+      assert.deepEqual(Array.from(allNodes(footer).filter(node => node.tag === 'wx-button'), node => node.attr.bindtap), actions);
     }
   }
   for (const presentation of ['gallery', 'video']) {
@@ -918,18 +1079,16 @@ test('gallery and video editors follow the approved compact note layout', () => 
   assert.match(editorWxml, /'新建图文笔记'/);
   assert.match(editorWxml, /'新建视频笔记'/);
   assert.match(editorJson, /"mini-icon"/);
-  assert.match(editorWxml, /class="social-editor-toolbar"[\s\S]*bindtap="saveAndPreview"[\s\S]*name="more"/);
-  assert.match(editorWxml, /class="gallery-add-tile"/);
+  assert.match(editorWxml, /class="gallery-note-actions"[\s\S]*bindtap="openPublished"[\s\S]*is="editor-management-actions"/);
+  assert.match(editorWxml, /class="gallery-add-tile"[^>]*aria-label="添加图片"/);
   assert.match(editorWxml, /name="edit"[\s\S]*AI辅助/);
   assert.match(editorWxml, /class="video-options-mask"/);
   assert.match(editorWxml, /class="video-options-sheet"/);
   assert.doesNotMatch(editorWxml, /class="preview-link"/);
-  assert.match(editorStyle, /\.gallery-thumb\s*\{[^}]*width:\s*168rpx[^}]*height:\s*168rpx/);
-  assert.match(editorStyle, /\.gallery-stage-empty\s*\{[^}]*width:\s*220rpx[^}]*height:\s*220rpx/);
-  assert.match(editorStyle, /\.gallery-stage-empty\s*\{[^}]*margin-left:\s*0\s*!important[^}]*margin-right:\s*0\s*!important/);
+  assert.match(editorStyle, /\.gallery-thumb,\s*button\.gallery-add-tile\s*\{[^}]*width:\s*158rpx[^}]*height:\s*158rpx/);
   assert.match(editorStyle, /\.gallery-copy-group\s+\.intro-field,\s*\.video-copy-group\s+\.intro-field\s*\{[^}]*border-top:\s*0/);
-  assert.match(editorStyle, /\.editor-copy-group\s*>\s*\.title-input\s*\{[^}]*font-size:\s*40rpx[^}]*font-weight:\s*600/);
-  assert.match(editorStyle, /\.video-compact-empty\s*\{[^}]*border:\s*1rpx dashed/);
+  assert.match(editorStyle, /\.video-title-input\s*\{[^}]*font-size:\s*40rpx[^}]*font-weight:\s*600/);
+  assert.match(editorStyle, /\.video-add-card\s*\{[^}]*border:\s*1rpx dashed/);
   assert.match(editorStyle, /\.editor-copy-group\s*\{[^}]*border:\s*0/);
   assert.match(editorStyle, /\.video-media-card\s*\{[^}]*border:\s*0/);
 });
@@ -968,19 +1127,20 @@ test('the video options menu reveals only the selected settings section', () => 
   assert.match(sheet, />标准视频</);
   assert.match(sheet, />沉浸视频</);
   assert.match(sheet, /仅影响小程序内的阅读效果/);
-  assert.match(sheet, /bindtap="openVideoSettings"[^>]*><text>版权与归属</);
+  assert.match(sheet, /bindtap="openVideoSettings"[^>]*><text>更多设置</);
   assert.doesNotMatch(sheet, /视频短注释/);
-  assert.match(editorWxml, /settingsExpanded[\s\S]*presentation === 'video' && videoBlocks\.length[\s\S]*视频短注释/);
+  assert.doesNotMatch(editorWxml, /视频短注释/);
   const editorStyle = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxss'), 'utf8');
   assert.match(editorStyle, /\.video-sheet-head\s*\{[^}]*justify-content:\s*center[^}]*position:\s*relative/);
   assert.match(editorStyle, /\.video-options-sheet \.video-copy-card textarea\s*\{[^}]*min-height:\s*72rpx/);
   assert.match(editorStyle, /\.video-layout-options button\.selected\s*\{[^}]*background:\s*#a87943[^}]*color:\s*#fff/);
 });
 
-test('video hides copyright and ownership fields until requested', () => {
+test('video settings open from more options and keep tags and ownership', () => {
   const editorWxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
   assert.match(editorWxml, /wx:if="\{\{presentation !== 'video' \|\| settingsExpanded\}\}" class="settings-card"/);
-  assert.match(editorWxml, /settingsExpanded[\s\S]*版权来源[\s\S]*原文链接/);
+  assert.match(editorWxml, /settingsExpanded[\s\S]*内容归属[\s\S]*>标签</);
+  assert.doesNotMatch(editorWxml, /版权来源|版权与归属|自有素材|已获授权|bindchange="setRights"/);
 
   const { page } = loadEditor();
   page.setData({ presentation: 'video', videoOptionsPanel: 'menu', settingsExpanded: false });
@@ -989,10 +1149,10 @@ test('video hides copyright and ownership fields until requested', () => {
   assert.equal(page.data.settingsExpanded, true);
 });
 
-test('social toolbar never labels a dirty draft as saved', () => {
+test('gallery reports a dirty draft beside its thumbnails', () => {
   const editorWxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
   assert.doesNotMatch(editorWxml, /busy \? '保存中' : '已保存'/);
-  assert.match(editorWxml, /notice === '有未保存修改' \? '未保存'/);
+  assert.match(editorWxml, /wx:if="\{\{notice === '有未保存修改'\}\}" class="gallery-dirty" role="status">未保存</);
 
   const { page } = loadEditor();
   page._savedSignature = page.draftSignature();
@@ -1001,38 +1161,16 @@ test('social toolbar never labels a dirty draft as saved', () => {
   assert.equal(page.data.notice, '有未保存修改');
 });
 
-test('the selected gallery image stays selected while its caption and order change', () => {
-  const { page } = loadEditor();
-  const blocks = [
-    { kind: 'image', media_id: 'image-a', caption: '' },
-    { kind: 'image', media_id: 'image-b', caption: '' },
-  ];
-  const media = [
-    { kind: 'image', media_id: 'image-a', local_path: '/tmp/a.jpg' },
-    { kind: 'image', media_id: 'image-b', local_path: '/tmp/b.jpg' },
-  ];
-  page.setData({ presentation: 'gallery', blocks, media, imageBlocks: blocks.map((block, blockIndex) => ({ ...block, blockIndex })) });
-  page.selectGalleryImage({ currentTarget: { dataset: { index: 1 } } });
-  page.editCaption({ currentTarget: { dataset: { index: 1 } }, detail: { value: '南立面' } });
-  assert.equal(page.data.selectedImageBlock.media_id, 'image-b');
-  assert.equal(page.data.selectedImageBlock.caption, '南立面');
-
-  page.moveBlock({ currentTarget: { dataset: { index: 1, step: -1 } } });
-  assert.equal(page.data.blocks[0].media_id, 'image-b');
-  assert.equal(page.data.selectedImageBlock.media_id, 'image-b');
-  assert.equal(page.data.selectedImageBlock.blockIndex, 0);
-});
-
 test('editor footer keeps preview optional and exposes save and direct publish together', () => {
   const editorWxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
-  assert.match(editorWxml, /class="social-editor-toolbar"[\s\S]*bindtap="saveAndPreview"/);
+  assert.match(editorWxml, /class="editor-actions[^"]*"[^>]*>[\s\S]*class="gallery-preview-button"[^>]*bindtap="saveAndPreview"[^>]*>预览笔记</);
   assert.doesNotMatch(editorWxml, /class="preview-link"/);
   assert.match(editorWxml, /bindtap="saveDraft"[^>]*>保存草稿</);
   assert.match(editorWxml, /bindtap="publish"[^>]*>发布</);
   assert.doesNotMatch(editorWxml, />预览发布</);
 });
 
-test('U6 form polish: sticky error banner, rights wording and rejection toast carry the reason', () => {
+test('editor errors stay visible and the import form shows rights wording', () => {
   const { page, toasts } = loadEditor();
   page._loaded = true;
   page.setData({ context: { owners: ['owner-a'] }, owner_id: 'owner-a', title: '标题', blocks: [{ kind: 'paragraph', text: '正文' }] });
@@ -1043,7 +1181,7 @@ test('U6 form polish: sticky error banner, rights wording and rejection toast ca
   assert.ok(toasts.some(toast => /已发生变化/.test(toast.title)));
 
   const editorWxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
-  assert.match(editorWxml, /版权来源/);
+  assert.doesNotMatch(editorWxml, /版权来源/);
   assert.ok(editorWxml.indexOf('素材权属') < 0, '旧措辞不得残留');
   const workbenchWxml = fs.readFileSync(path.join(root, 'contentworkbench/contentworkbench.wxml'), 'utf8');
   assert.match(workbenchWxml, /版权来源/);
@@ -1149,11 +1287,31 @@ test('library videos without a thumbnail use a touchable preview card without an
   page.editorVideoMetadata({ currentTarget: { dataset: { previewId: id } }, detail: { width: 1920, height: 1080 } });
   assert.equal(page.data.editorVideoPreview.fit, 'contain');
   const template = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
-  const thumbnail = template.slice(template.indexOf('class="video-thumbnail"'), template.indexOf('class="video-media-details"'));
+  const thumbnail = template.slice(template.indexOf('class="video-thumbnail"'), template.indexOf('class="video-add-card"'));
   assert.ok(thumbnail.includes('bindtap="openEditorVideo"'));
   assert.doesNotMatch(thumbnail, /<video\b/, 'a controls=false native video would intercept the full-screen preview tap');
 });
 
+
+test('cancelling the gallery picker is silent while denied access still reports an error', () => {
+  const { page, mediaChoosers, toasts } = loadEditor();
+  page.setData({
+    presentation: 'gallery', owner_id: 'owner-a', context: { media_upload_configured: true },
+    blocks: [{ kind: 'image', media_id: 'existing-image' }], notice: '有未保存修改',
+  });
+  const original = page.data.blocks;
+
+  page.chooseMedia();
+  mediaChoosers[0].fail({ errMsg: 'chooseMedia:fail cancel' });
+  assert.equal(page.data.blocks, original);
+  assert.equal(page.data.notice, '有未保存修改');
+  assert.equal(page.data.error, '');
+  assert.equal(toasts.length, 0);
+
+  page.chooseMedia();
+  mediaChoosers[1].fail({ errMsg: 'chooseMedia:fail auth deny' });
+  assert.match(page.data.error, /检查权限/);
+});
 
 test('image upload survives the picker returning after its success callback', async () => {
   let finish;
@@ -1233,7 +1391,7 @@ test('media and cover pickers carry the target content owner', () => {
   assert.ok(navigations.every(url => url.includes('owner=owner-company')));
 });
 
-test('dragging a gallery image moves it directly to the selected slot and preserves its caption and cover', () => {
+test('dragging a gallery image preserves its caption and cover without opening preview on release', async () => {
   const rect = { left: 0, top: 100, width: 540, right: 540, bottom: 175, scrollLeft: 0 };
   const images = Array.from({ length: 6 }, (_, index) => ({
     kind: 'image', media_id: 'image-' + index, caption: '注释' + index,
@@ -1243,9 +1401,10 @@ test('dragging a gallery image moves it directly to the selected slot and preser
     fields() { return this; }, boundingClientRect() { return this; },
     exec(callback) { callback([rect, { width: 540 }, images.map((_, index) => ({ left: index * 90, width: 80 }))]); },
   };
-  const { page, token } = loadEditor({}, { createSelectorQuery: () => query });
+  const { page, token, imagePreviews } = loadEditor({}, { createSelectorQuery: () => query });
   const blocks = [...images, { kind: 'paragraph', text: '正文' }];
-  page.setData({ presentation: 'gallery', blocks, cover_media_id: 'image-5', imageBlocks: images.map((item, index) => ({ ...item, blockIndex: index })) });
+  const media = images.map(image => ({ ...image, local_path: '/tmp/' + image.media_id + '.jpg' }));
+  page.setData({ presentation: 'gallery', blocks, media, cover_media_id: 'image-5', imageBlocks: images.map((item, index) => ({ ...item, blockIndex: index, asset: media[index] })) });
   const start = () => page.beginGalleryDrag({ currentTarget: { dataset: { mediaId: 'image-5' } }, touches: [{ identifier: 1, clientX: 485, clientY: 130 }] });
   const move = () => page.moveGalleryDrag({ touches: [{ identifier: 1, clientX: 133, clientY: 130 }] });
   const finish = () => page.finishGalleryDrag({ changedTouches: [{ identifier: 1, clientX: 133, clientY: 130 }] });
@@ -1256,7 +1415,13 @@ test('dragging a gallery image moves it directly to the selected slot and preser
     changedTouches: [{ identifier: 1, clientX: 485, clientY: 130 }],
   });
   assert.deepEqual(page.data.blocks, blocks, 'a different finger cannot set the drop position');
-  start(); move(); page.cancelGalleryDrag(); finish();
+  start(); move();
+  assert.equal(page.data.galleryDragFrom, 5);
+  assert.deepEqual(Array.from(page.data.galleryShifts), [0, 90, 90, 90, 90, 0], 'the tiles between source and destination make room before touchend');
+  assert.equal(page.data.galleryDragOffset, -352, 'the dragged card tracks the original grab point');
+  assert.deepEqual(page.data.blocks, blocks, 'dragging only changes visual positions');
+  page.cancelGalleryDrag(); finish();
+  assert.equal(page.data.galleryDragFrom, -1);
   assert.deepEqual(page.data.blocks, blocks);
   start(); move(); token('other-account'); finish();
   assert.deepEqual(page.data.blocks, blocks);
@@ -1265,4 +1430,42 @@ test('dragging a gallery image moves it directly to the selected slot and preser
   assert.equal(page.data.blocks[1].caption, '注释5');
   assert.equal(page.data.cover_media_id, 'image-5');
   assert.equal(page.data.blocks.at(-1).text, '正文');
+  const tap = { currentTarget: { dataset: { mediaId: 'image-5' } } };
+  await page.openGalleryImage(tap);
+  assert.equal(imagePreviews.length, 0);
+  page.startGalleryTouch();
+  await page.openGalleryImage(tap);
+  assert.equal(imagePreviews[0].current, '/tmp/image-5.jpg');
+});
+
+test('holding a gallery image at the edge scrolls without more touch events', () => {
+  let tick;
+  const scrollRequests = [];
+  const node = { scrollEnabled: true, scrollTo: options => scrollRequests.push(options.left) };
+  const rect = { left: 0, top: 100, width: 225, right: 225, bottom: 180, scrollLeft: 0, node };
+  const images = Array.from({ length: 5 }, (_, index) => ({ kind: 'image', media_id: 'image-' + index, blockIndex: index }));
+  const query = {
+    select() { return this; }, selectAll() { return this; },
+    fields() { return this; }, boundingClientRect() { return this; },
+    exec(callback) { callback([rect, { width: 530 }, images.map((_, index) => ({ left: index * 90, width: 80 }))]); },
+  };
+  const { page } = loadEditor({}, { createSelectorQuery: () => query }, {
+    setInterval: callback => { tick = callback; return 1; },
+    clearInterval: () => { tick = null; },
+  });
+  page.setData({ presentation: 'gallery', blocks: images, imageBlocks: images });
+  page.beginGalleryDrag({ currentTarget: { dataset: { mediaId: 'image-2' } }, touches: [{ identifier: 1, clientX: 220, clientY: 135 }] });
+  assert.equal(node.scrollEnabled, false, 'the scroll-view cannot take over the active drag');
+  assert.equal(typeof tick, 'function');
+  tick(); tick();
+  page.galleryDragScroll({ detail: { scrollLeft: 20 } });
+  tick();
+  assert.deepEqual(scrollRequests, [20, 40, 60], 'a delayed scroll event does not rewind the requested offset');
+  page.galleryDragScroll({ detail: { scrollLeft: 60 } });
+  assert.equal(page.data.galleryDragOffset, 60, 'the image stays under the finger while the strip scrolls');
+  assert.deepEqual(Array.from(page.data.galleryShifts), [0, 0, 0, -90, 0]);
+  page.finishGalleryDrag({ changedTouches: [{ identifier: 1, clientX: 220, clientY: 240 }] });
+  assert.deepEqual(page.data.blocks, images, 'releasing outside the strip cancels the rearrangement');
+  assert.equal(node.scrollEnabled, true, 'ordinary swiping resumes when the drag ends');
+  assert.equal(tick, null);
 });

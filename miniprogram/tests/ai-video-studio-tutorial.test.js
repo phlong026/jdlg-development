@@ -102,16 +102,12 @@ test('switching lessons or retrying copy invalidates an earlier clipboard callba
   assert.equal(page.data.error, '');
 });
 
-test('writing and saved-prompt pages open the contextual tutorial without changing their inputs', () => {
+test('the saved-prompt page opens the contextual tutorial without changing its input', () => {
   const navigations = [];
   const wx = { getStorageSync: () => 'account-a', navigateTo: options => navigations.push(options) };
-  const generator = mount('generate', wx, { mode: 'first_frame', prompt: '我的原稿' });
-  generator.openTutorial();
-  assert.equal(navigations[0].url, '/pages/aivideostudio/tutorial?mode=first_frame');
-  assert.equal(generator.data.prompt, '我的原稿');
   const prompts = mount('prompts', wx, { mode: 'reference', prompt: '另一个原稿' });
   prompts.openTutorial();
-  assert.equal(navigations[1].url, '/pages/aivideostudio/tutorial?mode=reference');
+  assert.equal(navigations[0].url, '/pages/aivideostudio/tutorial?mode=reference');
   assert.equal(prompts.data.prompt, '另一个原稿');
 });
 

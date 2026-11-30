@@ -318,22 +318,21 @@
 
 .work-cover {
   position: relative;
-  height: 222rpx;
   border-radius: 12rpx;
   overflow: hidden;
   background: #e9dfd2;
 }
 
 .work-cover image {
+  display: block;
   width: 100%;
-  height: 100%;
 }
 
 .cover-empty {
   display: flex;
   justify-content: center;
   align-items: center;
-  height: 100%;
+  height: 222rpx;
   color: #8c7f71;
   font-size: 24rpx;
 }
@@ -381,7 +380,7 @@
   color: #5e412f;
 }
 
-.works-grid-single .work-cover {
+.works-grid-single .cover-empty {
   height: 360rpx;
 }
 

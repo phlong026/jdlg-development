@@ -21,13 +21,13 @@ function harness(api, options = {}) {
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/contentworkbench/contentworkbench.js'), 'utf8'), {
     Page: value => { definition = value; }, wx,
-    require: id => id === '../../utils/phase3-api' ? api : (() => { throw new Error('unexpected require ' + id); })(),
+    require: id => id === '../../utils/phase3-api' ? api : id === '../../utils/workbench-organization' ? require('./workbench-organization-runtime')(wx) : (() => { throw new Error('unexpected require ' + id); })(),
     setTimeout(callback, delay) { const timer = { callback, delay, cleared: false }; timers.push(timer); return timer; },
     clearTimeout(timer) { if (timer) timer.cleared = true; },
     console, Promise, JSON, Error, Object, String, Number, Date, Map, Set, encodeURIComponent,
   });
   const page = Object.assign({ data: JSON.parse(JSON.stringify(definition.data)), setData(values) { Object.assign(this.data, values); } }, definition);
-  return { page, storage, timers, navigations };
+  return { page, storage, timers, navigations, wx };
 }
 
 function baseAPI(overrides = {}) {
@@ -57,11 +57,13 @@ test('import API uses the authenticated workbench import routes', async () => {
   await module.exports.getImport('job one');
   await module.exports.retryImport('job one');
   await module.exports.deleteImport('job one');
-  assert.deepEqual(calls.map(call => call.method), ['GET', 'GET', 'POST', 'GET', 'POST', 'DELETE']);
+  await module.exports.reuseContent({ source_url: 'https://www.jiadilingguang.com/share/s/token-one', owner_id: 'owner-a', rights: 'own', idempotency_key: 'reuse-one' });
+  assert.deepEqual(calls.map(call => call.method), ['GET', 'GET', 'POST', 'GET', 'POST', 'DELETE', 'POST']);
   assert.deepEqual(calls.map(call => call.header.signedPath), [
     '/api/v1/miniprogram/workbench/imports/capabilities', '/api/v1/miniprogram/workbench/imports',
     '/api/v1/miniprogram/workbench/imports', '/api/v1/miniprogram/workbench/imports/job%20one',
     '/api/v1/miniprogram/workbench/imports/job%20one/retry', '/api/v1/miniprogram/workbench/imports/job%20one',
+    '/api/v1/miniprogram/workbench/reuse-content',
   ]);
 });
 
@@ -128,6 +130,99 @@ test('a list refreshed before deletion cannot restore the removed record', async
   await list;
   assert.equal(page.data.imports.length, 0);
   assert.equal(page.data.importPolling, false);
+});
+
+test('native mini-program links are recognized without starting an external import or reporting success', async () => {
+  let submitted = 0;
+  const { page, navigations } = harness(baseAPI({ submitImport: async () => { submitted += 1; }, reuseContent: async () => { submitted += 1; } }));
+  page.onShow(); await tick(); await tick();
+  page.setImportURL({ detail: { value: '#小程序://甲第灵光/upYS35rKSnsY3ct' } });
+  assert.match(page.data.importHint, /微信中打开作品.*创建副本/);
+  page.setImportRights({ detail: { value: 'own' } });
+  await page.submitImport();
+  assert.equal(submitted, 0);
+  assert.equal(page.data.importBusy, false);
+  assert.equal(page.data.importCreatedID, '');
+  assert.deepEqual(navigations, []);
+  page.setImportURL({ detail: { value: 'https://mp.weixin.qq.com/s/article-one' } });
+  assert.equal(page.data.importHint, '');
+});
+
+test('late clipboard results cannot copy the previous session input into another account', async () => {
+  const { page, storage, wx } = harness(baseAPI());
+  let clipboard;
+  wx.getClipboardData = options => { clipboard = options; };
+  page.onShow(); await tick(); await tick();
+  page.pasteImportLink();
+  page.onHide(); storage.token = 'account-b'; page.onShow(); await tick(); await tick();
+  clipboard.success({ data: '#小程序://甲第灵光/old-link' });
+  assert.equal(page.data.importURL, '');
+  assert.equal(page.data.importHint, '');
+});
+
+test('own share reuse works when external importing is disabled and reuses the key after a lost response', async () => {
+  const inputs = [];
+  let external = 0;
+  const { page, navigations } = harness(baseAPI({
+    workbenchContext: async () => ({ enabled: true, can_manage: true, content_reuse_enabled: true, owners: ['owner-a'] }),
+    importCapabilities: async () => ({ enabled: false, reason: '外部平台导入暂未开通', platforms: [] }),
+    submitImport: async () => { external += 1; },
+    reuseContent: async input => { inputs.push(input); if (inputs.length === 1) throw new Error('响应丢失'); return { content_id: 'copied-content-one', status: 'draft' }; },
+  }));
+  page.onShow(); await tick(); await tick();
+  assert.equal(page.data.importEnabled, true);
+  assert.equal(page.data.importServiceEnabled, false);
+  page.setImportURL({ detail: { value: '分享作品 https://www.jiadilingguang.com/share/s/token-one' } });
+  page.setImportRights({ detail: { value: 'authorized' } });
+  await page.submitImport();
+  await page.submitImport();
+  assert.equal(inputs.length, 2);
+  assert.equal(inputs[0].idempotency_key, inputs[1].idempotency_key);
+  assert.equal(inputs[0].owner_id, 'owner-a');
+  assert.equal(page.data.importCreatedID, 'copied-content-one');
+  assert.equal(page.data.importBusy, false);
+  assert.deepEqual(navigations, ['/pages/contentedit/contentedit?id=copied-content-one']);
+  page.setImportURL({ detail: { value: 'https://mp.weixin.qq.com/s/article-one' } });
+  await page.submitImport();
+  assert.equal(external, 0);
+  assert.match(page.data.importError, /外部平台导入暂未开通/);
+});
+
+test('own share reuse stays available when external capability lookup fails', async () => {
+  const { page } = harness(baseAPI({
+    workbenchContext: async () => ({ enabled: true, can_manage: true, content_reuse_enabled: true, owners: ['owner-a'] }),
+    importCapabilities: async () => { throw new Error('external down'); },
+  }));
+  page.onShow(); await tick(); await tick();
+  assert.equal(page.data.importEnabled, true);
+  assert.equal(page.data.contentReuseEnabled, true);
+  assert.equal(page.data.importServiceEnabled, false);
+  assert.match(page.data.importCapabilityReason, /可导入本站作品链接/);
+});
+
+test('own share result cannot navigate another account and a hidden same-account result remains recoverable', async () => {
+  for (const changeAccount of [false, true]) {
+    let finish;
+    const { page, storage, navigations } = harness(baseAPI({
+      workbenchContext: async () => ({ enabled: true, can_manage: true, content_reuse_enabled: true, owners: ['owner-a'] }),
+      reuseContent: () => new Promise(resolve => { finish = resolve; }),
+    }));
+    page.onShow(); await tick(); await tick();
+    page.setImportURL({ detail: { value: 'https://www.jiadilingguang.com/share/s/token-one' } });
+    page.setImportRights({ detail: { value: 'own' } });
+    const pending = page.submitImport();
+    page.onHide();
+    if (changeAccount) { storage.token = 'account-b'; page.onShow(); await tick(); await tick(); }
+    finish({ content_id: 'copied-content-one', status: 'draft' });
+    await pending;
+    assert.deepEqual(navigations, []);
+    assert.equal(page.data.importCreatedID, changeAccount ? '' : 'copied-content-one');
+    if (!changeAccount) {
+      page.onShow(); await tick(); await tick();
+      page.openReusedContent();
+      assert.deepEqual(navigations, ['/pages/contentedit/contentedit?id=copied-content-one']);
+    }
+  }
 });
 
 test('missing article body is explained without presenting a summary as an imported draft', async () => {

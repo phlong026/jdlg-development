@@ -39,7 +39,7 @@ function runtime({accepted=true, declined=false, enabled=true, account='', ext='
     Page:d=>definition=d,App:d=>app=d,Promise,Math,Date,Uint8Array,console,setInterval:()=>1,setTimeout,clearTimeout};
   vm.runInNewContext(fs.readFileSync(path.join(root,'utils/tracking/index.js'),'utf8'),sdkContext);
   const adapter=sdkContext.module.exports;adapter.install();sdkContext.App({});app.onLaunch({});app.onShow({});
-  const costApi=moduleFile('utils/costEstimateShare.js',n=>n==='./parameter'?auth:{getCachedDeviceFingerprint:()=>''});
+  const costApi=moduleFile('utils/costEstimateShare.js',n=>n==='./parameter'?auth:n==='./renovation-final-price'?require('../miniprogram/utils/renovation-final-price'):{getCachedDeviceFingerprint:()=>''});
   let code=fs.readFileSync(path.join(root,'pages/aicostshare/aicostshare.'+ext),'utf8');
   if(ext==='ts')code=ts.transpileModule(code,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
   vm.runInNewContext(code,{exports:{},Page:sdkContext.Page,require:n=>n.endsWith('costEstimateShare')?costApi:{prepareCostEstimateShareImage:async()=> 'local:chat',prepareCostEstimateTimelineImage:async()=> 'local:timeline'},wx,console});

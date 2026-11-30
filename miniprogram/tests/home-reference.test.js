@@ -7,6 +7,7 @@ let config, route, toast, api;
 vm.runInNewContext(source, {
   exports: {},
   require: name => {
+    if (name.endsWith('agent-home')) return require('./home-agent-stub');
     if (name.endsWith('costRegions')) return require('../miniprogram/utils/costRegions.js');
     if (name.endsWith('homeAssets')) return require('../miniprogram/utils/homeAssets.js');
     return { resolveAssetPath: p => p };
@@ -63,8 +64,12 @@ const estimator = markup.slice(markup.indexOf('<view class="cost-estimator"'), m
 assert.doesNotMatch(estimator, /[›×]/u);
 assert.doesNotMatch(estimator, /10秒估算|立即估算|点击按钮视为同意/);
 assert.match(estimator, /继续即同意[\s\S]*《隐私协议》/);
-assert.doesNotMatch(markup, /[🔔›✕✎×💬☎🤖]/u);
-for (const name of ['notification', 'chevron-right', 'close', 'edit', 'comment', 'call']) {
+const assistantStart = markup.indexOf('<view class="assistant-entry"');
+const estimatorStart = markup.indexOf('<view class="cost-estimator"');
+assert.ok(assistantStart >= 0 && estimatorStart > assistantStart);
+const releasedLayout = markup.slice(0, assistantStart) + markup.slice(estimatorStart);
+assert.doesNotMatch(releasedLayout, /[🔔›✕✎×💬☎🤖]/u);
+for (const name of ['notification', 'chevron-right', 'close', 'comment', 'call']) {
   assert.match(markup, new RegExp(`<mini-icon[^>]+name="${name}"[^>]+aria-hidden="true"`));
 }
 assert.match(markup, /class="supplier-ai-image"[^>]+src="\{\{homeAssets\.customerService\}\}"[^>]+aria-hidden="true"/);

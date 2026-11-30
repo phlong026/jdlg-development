@@ -3,6 +3,7 @@
 import { generateDeviceFingerprint, getCachedDeviceFingerprint, cacheDeviceFingerprint } from '../../utils/deviceFingerprint';
 
 import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
+import { confirmWechatLoginAgreement } from '../../utils/wechat-login-agreement';
 import { hasCompleteProfile } from '../nickname-guard/profile-validation';
 // 宿主页是否公开浏览页（决定"暂不登录"的导航行为），require 避免 TS 循环依赖。
 const { isPublicBrowseRoute } = require('../../utils/profile-access');
@@ -39,6 +40,7 @@ Component({
     // 返回上一页（无上一页则回首页），拒绝登录不等于被留在空白页。
     onDismiss() {
       (this as any)._dismissed = true;
+      (this as any)._loginAttempt = ((this as any)._loginAttempt || 0) + 1;
       this.setData({ visible: false, checking: false, loggingIn: false });
       this.triggerEvent('dismissed');
       try {
@@ -164,14 +166,19 @@ Component({
 
     async onWxLogin() {
       if (this.data.loggingIn || (this as any)._detached) return;
-      if (!this.data.agreedPrivacy) {
-        wx.showToast({ title: '请先阅读并同意用户协议和隐私政策', icon: 'none', duration: 2500 });
-        return;
-      }
+      const attempt = ((this as any)._loginAttempt || 0) + 1;
+      (this as any)._loginAttempt = attempt;
       const tokenAtStart = wx.getStorageSync('token');
-      const current = () => !(this as any)._detached && tokenAtStart === wx.getStorageSync('token');
+      const active = () => !(this as any)._detached && (this as any)._loginAttempt === attempt;
+      const current = () => active() && tokenAtStart === wx.getStorageSync('token');
       this.setData({ loggingIn: true, error: '' });
       try {
+        if (!this.data.agreedPrivacy) {
+          const agreed = await confirmWechatLoginAgreement();
+          if (!agreed || !current()) return;
+          this.setData({ agreedPrivacy: true });
+        }
+
         // 与登录页同一登录通道：wx.login 静默换取 code，后端按 openid 建号或登录。
         const loginRes = await new Promise<WechatMiniprogram.LoginSuccessCallbackResult>((resolve, reject) => {
           wx.login({ success: resolve, fail: reject });
@@ -212,7 +219,7 @@ Component({
         console.error('登录门禁登录失败:', error);
         wx.showToast({ title: error.message || '登录失败，请重试', icon: 'none' });
       } finally {
-        if (!(this as any)._detached) this.setData({ loggingIn: false });
+        if (active()) this.setData({ loggingIn: false });
       }
     },
 

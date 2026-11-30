@@ -72,6 +72,31 @@
       <textarea show-confirm-bar="{{false}}" disable-default-padding="{{true}}" cursor-spacing="140" confirm-hold="{{true}}" class="prompt-textarea" value="{{customPrompt}}" bindinput="onCustomPromptInput" placeholder="可以输入自定义的AI提示词，更精确地描述您的改造需求..." placeholder-style="color: rgba(111, 89, 69, 0.5);" maxlength="1000" />
     </view>
 
+    <view class="source-canvas-section">
+      <text class="source-canvas-title">画面方向</text>
+      <view class="source-canvas-options">
+        <view
+          class="source-canvas-option {{(facadeImage || interiorImage) ? (selectedCanvas === 'source' ? 'active' : '') : 'disabled'}}"
+          bindtap="onSelectCanvas"
+          data-value="source"
+          role="button"
+          aria-disabled="{{!(facadeImage || interiorImage)}}"
+          aria-label="{{(facadeImage || interiorImage) ? '跟随原图' : '跟随原图，请先上传主图'}}"
+        >
+          <text>跟随原图</text>
+          <text wx:if="{{!(facadeImage || interiorImage)}}" class="source-canvas-hint">请先上传主图</text>
+        </view>
+        <view
+          wx:for="{{canvasOptions}}"
+          wx:key="*this"
+          class="source-canvas-option {{selectedCanvas === item || (selectedCanvas === 'source' && !(facadeImage || interiorImage) && item === '16:9') ? 'active' : ''}}"
+          bindtap="onSelectCanvas"
+          data-value="{{item}}"
+          role="button"
+        >{{item}}</view>
+      </view>
+    </view>
+
     <!-- 改造前后对比 -->
     <view class="comparison-section" wx:if="{{comparisonImages.length > 0}}">
       <text class="section-title">改造前后对比</text>

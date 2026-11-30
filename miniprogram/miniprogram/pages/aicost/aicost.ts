@@ -86,15 +86,15 @@ function estimateTotalCost(input: EstimateInput) {
     breakdown.push({ name: '地下室工程', amount: Math.round(footprintArea * basementPrices[basementType]),
       note: '不同地下室因方案不同，价格不同。', estimable: true });
   }
-  // 分项与总价统一按九折展示，保留到分，避免明细和总价使用不同口径。
-  const discountedBreakdown = breakdown.map(item => ({ ...item, amount: Math.round(item.amount * 90) / 100 }));
-  const totalCost = Math.round(discountedBreakdown.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
+  // 在现行九折建房报价上统一上调 5%，按分项舍入后再汇总。
+  const adjustedBreakdown = breakdown.map(item => ({ ...item, amount: Math.round(item.amount * 94.5) / 100 }));
+  const totalCost = Math.round(adjustedBreakdown.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
   return {
     totalCost,
     unitCost: (totalCost / buildingArea).toFixed(2),
     totalLabel: estimable ? '参考总造价' : '已测算部分合计',
     unitLabel: estimable ? '参考单价' : '已测算部分单价',
-    breakdown: discountedBreakdown.map(item => ({ ...item,
+    breakdown: adjustedBreakdown.map(item => ({ ...item,
       amountText: item.estimable ? formatWan(item.amount) : '按图纸核算',
       percent: totalCost > 0 ? Math.round(item.amount / totalCost * 100) : 0,
     })),

@@ -12,7 +12,9 @@ const SHARE_ERROR = {
   media: '部分素材加载失败，可重试（分享本身有效）。',
   network: '加载失败，请重试。',
 };
-const mediaFailureCount = media => (media || []).filter(item => item && (item.preview_error || !item.local_path)).length;
+const MEDIA_WORKERS = 4;
+const MEDIA_VIEWPORT_MARGIN = 120;
+const mediaFailureCount = media => (media || []).filter(item => item && !item.preview_pending && (item.preview_error || !item.local_path)).length;
 const shareErrorOf = error => {
   const status = Number(error && error.statusCode);
   const message = String(error && (error.message || error.msg) || '');
@@ -41,23 +43,44 @@ const loadSharedMedia = async (token, asset) => {
     const playback = await api.getSharedProjectNoteMediaPlayback(token, asset.media_id);
     const url = String(playback && playback.url || '');
     if (!url) throw new Error('视频播放地址获取失败');
-    return Object.assign({}, asset, { local_path: url, playback_expires_at: playback.expires_at || '', preview_error: '' });
+    return Object.assign({}, asset, { local_path: url, playback_expires_at: playback.expires_at || '', preview_error: '', preview_pending: false });
   }
-  return Object.assign({}, asset, { local_path: await api.downloadSharedProjectNoteMedia(token, asset.media_id), preview_error: '' });
+  return Object.assign({}, asset, { local_path: await api.downloadSharedProjectNoteMedia(token, asset.media_id, asset.kind === 'image' ? 'preview' : undefined), preview_error: '', preview_pending: false });
 };
 
 Page({
   onNoteGalleryChange(event) {
-    this.setData({ galleryPositions: Object.assign({}, this.data.galleryPositions, { [event.currentTarget.dataset.key]: Number(event.detail.current) || 0 }) });
+    const galleryPositions = { ...this.data.galleryPositions, [event.currentTarget.dataset.key]: Number(event.detail.current) || 0 };
+    return new Promise(resolve => this.setData({ galleryPositions }, () => {
+      if (typeof wx.createSelectorQuery !== 'function' && event.detail.source === 'touch' && this.data.view) {
+        resolve(this.queueReaderMedia(this.mediaForReaderProbe({ gallery: event.currentTarget.dataset.key }), true));
+      } else resolve(this.measureReaderMedia(this._epoch));
+    }));
   },
   onResize(event) {
     const windowInfo = event.size || {}, media = fitNoteMedia(this.data.media, windowInfo);
-    this.setData({ media, mediaGroups: groupNoteImages(media, media, windowInfo), articleBlocks: fitNoteBlocks(this.data.articleBlocks, media, windowInfo) });
+    this.setData({ media, mediaGroups: groupNoteImages(media, media, windowInfo), articleBlocks: fitNoteBlocks(this.data.articleBlocks, media, windowInfo) }, () => this.measureReaderMedia(this._epoch));
+  },
+  onPageScroll() {
+    if (!this.data.view || this._readerScrollTimer) return;
+    const epoch = this._epoch;
+    this._readerScrollTimer = setTimeout(() => {
+      this._readerScrollTimer = null;
+      void this.measureReaderMedia(epoch);
+    }, 80);
   },
   onNoteVideoMetadata(event) {
     const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
     const media = noteVideoMetadata(this.data.media, event, windowInfo);
     this.setData({ media, mediaGroups: groupNoteImages(media, media, windowInfo), articleBlocks: fitNoteBlocks(this.data.articleBlocks, media, windowInfo) });
+  },
+  onSharedNoteImageError(event) {
+    const { id, src } = event.currentTarget.dataset || {};
+    if (!this.data.view || !this.current(this._epoch) || !this._accessVerified || !src) return;
+    const image = this.data.media.find(item => item.kind === 'image' && item.media_id === id && item.local_path === src);
+    if (!image) return;
+    const media = this.data.media.map(item => item === image ? { ...item, local_path: '', preview_pending: false, preview_error: '图片加载失败' } : item);
+    this.setData({ ...this.readerMediaPatch(this.data.view, media), notice: SHARE_ERROR.media });
   },
   onSharedNoteVideoError(event) {
     const mediaID = String(event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.id || '');
@@ -100,7 +123,8 @@ Page({
   },
   onHide() {
     this.pauseRenderedVideos();
-    this._visible = false; this._epoch = (this._epoch || 0) + 1;
+    this.stopReaderMedia();
+    this._visible = false; this._epoch = (this._epoch || 0) + 1; this._openingImage = null;
     // 切后台后旧操作不会再写回，三个操作锁必须复位，避免返回时永久 loading。
     this.setData({ acknowledgingRead: false, activityLoading: false, busy: false });
     wx.hideShareMenu();
@@ -135,6 +159,7 @@ Page({
   clearProtected() {
     this._accessAttempt = null;
     this._accessVerified = false;
+    this.stopReaderMedia();
     this.setData({ activityType: 'feedbacks', activityIndex: 0, activityItems: [], activityPage: 0, activityCursors: [''], activityNextCursor: '', activityLoaded: false, activityLoading: false, view: null, memberDirectory: null, articleBlocks: [], media: [], mediaGroups: [], galleryPositions: {}, attachments: [], feedbackRows: [], canConfirm: false, confirmed: false, shareReady: false, canReturnToEditor: false, feedbackText: '', satisfaction: '', readAcknowledged: !!this._openSent, acknowledgingRead: false, notice: '', busy: false });
   },
   async loadMemberDirectory(event) {
@@ -169,9 +194,153 @@ Page({
     if (asset.kind === 'video') {
       const playback = await member.playback(this._memberProjectID, this._memberVersionID, asset.media_id);
       if (!playback.url) throw new Error('视频播放地址获取失败');
-      return Object.assign({}, asset, { local_path: playback.url, preview_error: '' });
+      return Object.assign({}, asset, { local_path: playback.url, preview_error: '', preview_pending: false });
     }
-    return Object.assign({}, asset, { local_path: await member.download(this._memberProjectID, this._memberVersionID, asset.media_id), preview_error: '' });
+    return Object.assign({}, asset, { local_path: await member.download(this._memberProjectID, this._memberVersionID, asset.media_id, asset.kind === 'image' ? 'preview' : undefined), preview_error: '', preview_pending: false });
+  },
+  stopReaderMedia() {
+    clearTimeout(this._readerScrollTimer); this._readerScrollTimer = null;
+    this._readerViewportRequest = (this._readerViewportRequest || 0) + 1;
+    const context = this._readerMedia;
+    this._readerMedia = null;
+    if (!context) return;
+    for (const item of context.waiting.values()) item.resolve();
+    context.waiting.clear();
+  },
+  readerMediaPatch(view, assets) {
+    const info = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
+    const media = fitNoteMedia(assets, info), width = (info.windowWidth || 375) * 636 / 750;
+    const articleBlocks = view.version.body_format === 'article_v2'
+      ? fitNoteBlocks(renderArticleDocument(view.version.body, media, width, 'private-note'), media, info) : [];
+    return { media, mediaGroups: groupNoteImages(media, media, info), attachments: media.filter(item => item.kind !== 'image' && item.kind !== 'video'),
+      articleBlocks, mediaFailuresCount: mediaFailureCount(media) };
+  },
+  sameReaderView(view, current) {
+    const sameTarget = this._memberProjectID
+      ? String(view && view.project && view.project.project_id || '') === this._memberProjectID
+      : String(view && view.share && view.share.share_id || '') === String(current && current.share && current.share.share_id || '');
+    return !!(sameTarget && view && view.version && current && current.version && view.version.version_id === current.version.version_id);
+  },
+  mediaForReaderProbe(dataset) {
+    const groups = this.data.view.version.body_format === 'article_v2' ? this.data.articleBlocks : this.data.mediaGroups;
+    if (dataset.gallery) {
+      const gallery = groups.find(item => item.kind === 'gallery' && item.key === dataset.gallery);
+      const slide = gallery && gallery.items[this.data.galleryPositions[dataset.gallery] || 0];
+      return slide ? [slide.media_id] : [];
+    }
+    if (dataset.layout) {
+      const block = this.data.articleBlocks.find(item => item.key === dataset.layout);
+      return block && block.readerMediaIDs || [];
+    }
+    return dataset.id ? [dataset.id] : [];
+  },
+  measureReaderMedia(epoch, first = false) {
+    if (!this.current(epoch) || !this._accessVerified || !this.data.view) return;
+    const request = this._readerViewportRequest = (this._readerViewportRequest || 0) + 1;
+    const current = () => this.current(epoch) && this._accessVerified && request === this._readerViewportRequest;
+    const fallback = () => {
+      if (!current()) return;
+      // Some Android clients don't return geometry during the first render.
+      // Every unloaded asset also has a tap action where geometry is unavailable.
+      const blocks = this.data.articleBlocks.length ? this.data.articleBlocks : this.data.mediaGroups;
+      const ids = blocks.flatMap(item => item.kind === 'gallery' ? this.mediaForReaderProbe({ gallery: item.key })
+        : item.readerMediaIDs || (['image', 'video'].includes(item.kind) ? [item.media_id] : []));
+      return this.loadVisibleReaderMedia(ids.slice(0, 2));
+    };
+    if (typeof wx.createSelectorQuery !== 'function') return first ? fallback() : undefined;
+    return new Promise(resolve => {
+      const timer = setTimeout(() => resolve(first ? fallback() : undefined), 220);
+      const info = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
+      wx.createSelectorQuery().selectAll('.reader-media-probe').fields({ rect: true, dataset: true }, rows => {
+        clearTimeout(timer);
+        if (!current()) { resolve(); return; }
+        if (!rows || !rows.length) { resolve(first ? fallback() : undefined); return; }
+        const visible = rows.filter(row => row.bottom >= -MEDIA_VIEWPORT_MARGIN && row.top <= (info.windowHeight || 667) + MEDIA_VIEWPORT_MARGIN);
+        resolve(this.loadVisibleReaderMedia(visible.flatMap(row => {
+          const dataset = row.dataset || {}, ids = this.mediaForReaderProbe(dataset);
+          // Rich-text image boxes are not individually queryable. Load their visible
+          // layout block in small steps, with an explicit action for the remainder.
+          return dataset.layout ? ids.filter(id => this.data.media.some(item => item.media_id === id && !item.preview_error)).slice(0, 2) : ids;
+        })));
+      }).exec();
+    });
+  },
+  loadVisibleReaderMedia(ids) {
+    const waiting = this._readerMedia && this._readerMedia.waiting;
+    const wanted = new Set(ids);
+    for (const [id, job] of waiting || []) {
+      if (!job.explicit && !wanted.has(id)) { waiting.delete(id); job.resolve(); }
+    }
+    return this.queueReaderMedia(ids);
+  },
+  queueReaderMedia(ids, retry = false) {
+    const epoch = this._epoch, view = this.data.view;
+    if (!view || !this.current(epoch) || this._accessVerified === false) return Promise.resolve();
+    if (!this._readerMedia || this._readerMedia.epoch !== epoch) {
+      this._readerMedia = { epoch, view, waiting: new Map(), active: new Map(), validity: null };
+    }
+    const context = this._readerMedia;
+    const requests = [];
+    for (const id of new Set(ids)) {
+      const pending = context.active.get(id) || context.waiting.get(id);
+      if (pending) { pending.explicit = pending.explicit || retry; requests.push(pending.promise); continue; }
+      const asset = this.data.media.find(item => item.media_id === id);
+      if (!asset || asset.local_path || (asset.preview_error && !retry)) continue;
+      const job = { asset, explicit: retry };
+      job.promise = new Promise(resolve => { job.resolve = resolve; });
+      context.waiting.set(id, job);
+      requests.push(job.promise);
+    }
+    this.drainReaderMedia(context);
+    return Promise.all(requests);
+  },
+  drainReaderMedia(context) {
+    const current = () => this.current(context.epoch) && this._readerMedia === context && this._accessVerified !== false;
+    const deny = error => {
+      if (!current()) return;
+      const copy = shareErrorOf(error);
+      this._epoch = (this._epoch || 0) + 1;
+      wx.hideShareMenu(); this.clearProtected();
+      this.setData({ loading: false, loginRequired: copy.loginRequired, error: copy.text });
+    };
+    const run = async (id, job) => {
+      let item;
+      try {
+        const asset = await this.loadSharedAsset(job.asset);
+        item = { ...asset, preview_pending: false };
+      } catch (error) {
+        if (!current()) return;
+        const status = Number(error && error.statusCode);
+        if ([401, 403].includes(status)) { deny(error); return; }
+        if (status === 404) {
+          context.validity = context.validity || this.readSharedView().finally(() => { context.validity = null; });
+          const fresh = await context.validity;
+          if (!this.sameReaderView(fresh, context.view)) { deny(Object.assign(new Error('分享已变更'), { statusCode: 403 })); return; }
+        }
+        item = { ...job.asset, local_path: '', preview_pending: false, preview_error: '素材加载失败' };
+      }
+      if (!current()) return;
+      const patch = this.readerMediaPatch(this.data.view, this.data.media.map(asset => asset.media_id === id ? item : asset));
+      const notice = patch.mediaFailuresCount ? SHARE_ERROR.media : this.data.notice === SHARE_ERROR.media ? '' : this.data.notice;
+      this.setData({ ...patch, notice });
+    };
+    while (current() && (this._readerActiveRequests || 0) < MEDIA_WORKERS && context.waiting.size > 0) {
+      const [id, job] = context.waiting.entries().next().value;
+      context.waiting.delete(id);
+      context.active.set(id, job);
+      this._readerActiveRequests = (this._readerActiveRequests || 0) + 1;
+      run(id, job).catch(deny).finally(() => {
+        context.active.delete(id);
+        this._readerActiveRequests -= 1;
+        job.resolve();
+        if (this._readerMedia) this.drainReaderMedia(this._readerMedia);
+      });
+    }
+  },
+  loadReaderMediaItem(event) {
+    const dataset = event.currentTarget.dataset || {};
+    const ids = dataset.layout ? this.mediaForReaderProbe(dataset) : [String(dataset.id || '')];
+    return this.queueReaderMedia(ids, true);
   },
   async loadShared() {
     const accountToken = String(wx.getStorageSync('token') || '');
@@ -183,57 +352,22 @@ Page({
     try {
       const view = await this.readSharedView();
       if (!this.current(epoch)) return;
-      const assets = [];
-      if (view.version && view.version.cover) assets.push(view.version.cover);
-      for (const asset of view.version && view.version.media || []) if (!assets.some(item => item.media_id === asset.media_id)) assets.push(asset);
-      // 分享读取与媒体下载分开：素材 404 只做素材级失败隔离，401/403 仍按撤权处理。
-      // 媒体接口会先校验分享，404 也可能代表分享已失效：此时必须重新核验分享。
-      let mediaFailed = false, shareValidity = null;
-      // T3.2：素材下载并发上限 4，避免弱网下同时发起过多请求。
-      let media = new Array(assets.length);
-      let mediaCursor = 0;
-      const worker = async () => {
-        while (mediaCursor < assets.length) {
-          const index = mediaCursor++;
-          const asset = assets[index];
-          try { media[index] = await this.loadSharedAsset(asset); continue; }
-          catch (error) {
-            const status = Number(error && error.statusCode);
-            if ([401, 403].includes(status)) throw error;
-            if (status === 404) {
-              shareValidity = shareValidity || (async () => {
-                try {
-                  const fresh = await this.readSharedView();
-                  const same = this._memberProjectID
-                    ? !!(fresh && fresh.project && fresh.version && String(fresh.project.project_id || '') === this._memberProjectID && String(fresh.version.version_id || '') === this._memberVersionID)
-                    : !!(fresh && fresh.share && String(fresh.share.share_id || '') === String(view.share && view.share.share_id || ''));
-                  return same ? { ok: true } : { ok: false, error: Object.assign(new Error('分享内容已更新'), { statusCode: 403 }) };
-                } catch (error) { return { ok: false, error }; }
-              })();
-              // 分享已失效：按真实错误语义清空受保护数据，不能继续展示正文/反馈。
-              const verdict = await shareValidity;
-              if (!verdict.ok) throw verdict.error || Object.assign(new Error('分享不存在或已失效'), { statusCode: 404 });
-            }
-            mediaFailed = true;
-            media[index] = Object.assign({}, asset, { local_path: '', preview_error: '素材加载失败' });
-          }
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(4, Math.max(1, assets.length)) }, () => worker()));
-      if (!this.current(epoch)) return;
-      const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
-      media = fitNoteMedia(media, windowInfo);
-      const width = windowInfo.windowWidth * 636 / 750;
-      const articleBlocks = view.version.body_format === 'article_v2' ? fitNoteBlocks(renderArticleDocument(view.version.body, media, width, 'private-note'), media, windowInfo) : [];
-      const attachments = media.filter(asset => asset.kind !== 'image' && asset.kind !== 'video');
-      const canConfirm = view.can_confirm === true;
-      const confirmed = !!view.confirmation;
+      if (!view || !view.version || (this._memberProjectID && (!view.project || view.project.project_id !== this._memberProjectID || view.version.version_id !== this._memberVersionID))) {
+        throw Object.assign(new Error('分享已变更'), { statusCode: 403 });
+      }
+      const assets = [], seen = new Set();
+      for (const asset of [view.version.cover, ...(view.version.media || [])]) {
+        if (!asset || !asset.media_id || seen.has(asset.media_id)) continue;
+        seen.add(asset.media_id);
+        assets.push({ ...asset, url: '', local_path: '', preview_pending: true });
+      }
       this._accessVerified = true;
-      this.setData({ view, media, mediaGroups: groupNoteImages(media, media, windowInfo), galleryPositions: {}, attachments, articleBlocks, feedbackRows: feedbackRows(view), canConfirm, confirmed, loading: false, notice: mediaFailed ? SHARE_ERROR.media : '', mediaFailuresCount: mediaFailureCount(media), shareReady: !!view.share && !!this._shareToken, canReturnToEditor: designerPreview(view) }, () => {
-        if (!this.current(epoch)) return;
-        if (!this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
-
-      });
+      await new Promise(resolve => this.setData({ view, galleryPositions: {}, feedbackRows: feedbackRows(view), canConfirm: view.can_confirm === true,
+        confirmed: !!view.confirmation, loading: false, notice: '', shareReady: !!view.share && !!this._shareToken,
+        canReturnToEditor: designerPreview(view), ...this.readerMediaPatch(view, assets) }, () => {
+        if (this.current(epoch) && !this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
+        resolve(this.measureReaderMedia(epoch, true));
+      }));
     } catch (error) {
       if (!this.current(epoch)) return;
       const copy = shareErrorOf(error);
@@ -245,50 +379,27 @@ Page({
     const cached = this.data.view;
     if (!cached) return this.loadShared();
     const epoch = this._epoch = (this._epoch || 0) + 1;
-    this._accessVerified = false;
+    this._accessVerified = false; this.stopReaderMedia();
     wx.hideShareMenu(); this.setData({ loading: true, loginRequired: false, error: '', notice: '' });
     try {
       const view = await this.readSharedView();
       if (!this.current(epoch)) return;
-      const sameShare = this._memberProjectID
-        ? String(view.project && view.project.project_id || '') === this._memberProjectID
-        : String(view.share && view.share.share_id || '') === String(cached.share && cached.share.share_id || '');
-      const sameVersion = String(view.version && view.version.version_id || '') === String(cached.version && cached.version.version_id || '');
-      if (!sameShare || !sameVersion) throw Object.assign(new Error('分享已变更'), { statusCode: 403 });
-      const unchanged = String(view.version && view.version.revision || '') === String(cached.version && cached.version.revision || '') && (this.data.media || []).length >= 0;
-      const hasVideos = (this.data.media || []).some(item => item && item.kind === 'video');
-      let media = this.data.media || [], articleBlocks = this.data.articleBlocks || [], videoRefreshFailed = false;
-      if (hasVideos) {
-        media = await Promise.all(media.map(async item => {
-          if (!item || item.kind !== 'video') return item;
-          try { return await this.loadSharedAsset(item); }
-          catch (error) {
-            if ([401, 403].includes(Number(error && error.statusCode))) throw error;
-            videoRefreshFailed = true;
-            return Object.assign({}, item, { local_path: '', preview_error: '视频加载失败' });
-          }
-        }));
-        if (!this.current(epoch)) return;
-        const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
-        media = fitNoteMedia(media, windowInfo);
-        const width = windowInfo.windowWidth * 636 / 750;
-        articleBlocks = view.version.body_format === 'article_v2' ? fitNoteBlocks(renderArticleDocument(view.version.body, media, width, 'private-note'), media, windowInfo) : [];
-      }
+      if (!this.sameReaderView(view, cached)) throw Object.assign(new Error('分享已变更'), { statusCode: 403 });
+      const sameRevision = String(view.version.revision || '') === String(cached.version.revision || '');
+      if (!sameRevision) return this.loadShared();
+      // Expired video credentials are renewed only when that video re-enters view.
+      const media = this.data.media || [];
+      const needsVideoRefresh = media.some(item => item.kind === 'video' && item.local_path);
+      const patch = needsVideoRefresh ? this.readerMediaPatch(view, media.map(item => item.kind === 'video' && item.local_path
+        ? { ...item, local_path: '', preview_pending: true } : item)) : { mediaFailuresCount: mediaFailureCount(media) };
       this._accessVerified = true;
-      if (unchanged) {
-        // 图片/文档复用本地文件；视频签名地址短时有效，每次回到页面单独刷新。
-        const mediaFailures = media.some(item => item && (item.preview_error || !item.local_path));
-        const mediaPatch = hasVideos ? { media, mediaGroups: groupNoteImages(media, media, wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync()), articleBlocks } : {};
-        this.setData(Object.assign({ view, feedbackRows: feedbackRows(view), canConfirm: view.can_confirm === true, confirmed: !!view.confirmation, loading: false, acknowledgingRead: false, activityLoading: false, busy: false, notice: mediaFailures || videoRefreshFailed ? SHARE_ERROR.media : '', mediaFailuresCount: mediaFailureCount(media), shareReady: !!view.share && !!this._shareToken, canReturnToEditor: designerPreview(view) }, mediaPatch), () => {
-          if (this.current(epoch) && !this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
-        });
-        return;
-      }
-      const pendingMediaFailures = media.some(item => item && (item.preview_error || !item.local_path));
-      const mediaPatch = hasVideos ? { media, mediaGroups: groupNoteImages(media, media, wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync()), articleBlocks } : {};
-      this.setData(Object.assign({ view, feedbackRows: feedbackRows(view), canConfirm: view.can_confirm === true, confirmed: !!view.confirmation, loading: false, acknowledgingRead: false, activityLoading: false, busy: false, notice: pendingMediaFailures || videoRefreshFailed ? SHARE_ERROR.media : '', mediaFailuresCount: mediaFailureCount(media), shareReady: !!view.share && !!this._shareToken, canReturnToEditor: designerPreview(view) }, mediaPatch), () => {
+      await new Promise(resolve => this.setData({ view, feedbackRows: feedbackRows(view), canConfirm: view.can_confirm === true,
+        confirmed: !!view.confirmation, loading: false, acknowledgingRead: false, activityLoading: false, busy: false,
+        notice: patch.mediaFailuresCount ? SHARE_ERROR.media : '', shareReady: !!view.share && !!this._shareToken,
+        canReturnToEditor: designerPreview(view), ...patch }, () => {
         if (this.current(epoch) && !this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
-      });
+        resolve(this.measureReaderMedia(epoch, true));
+      }));
     } catch (error) {
       if (!this.current(epoch)) return;
       const status = Number(error.statusCode);
@@ -414,70 +525,51 @@ Page({
       if (this.current(epoch)) this.setData({ busy: false, notice: '原图已保存到相册。' });
     } catch (error) { if (this.current(epoch)) await this.readerFailure(error, '原图保存失败，请确认分享仍有效'); }
   },
-  openImage(event) {
-    if (!this.current(this._epoch) || !this.data.view || this._accessVerified === false) return;
+  async openImage(event) {
+    if (!this.current(this._epoch) || !this.data.view || this._accessVerified === false || this._openingImage) return;
     const mediaID = String(event.currentTarget.dataset.id || '');
-    const asset = this.data.media.find(item => item.media_id === mediaID && item.kind === 'image');
-    if (asset && asset.local_path) wx.previewImage({ current: asset.local_path, urls: [asset.local_path], showmenu: false });
+    if (!(this.data.media || []).some(item => item.media_id === mediaID && item.kind === 'image')) return;
+    const epoch = this._epoch, attempt = {};
+    this._openingImage = attempt;
+    this.setData({ notice: '正在加载高清图片…' });
+    try {
+      const filePath = this._memberProjectID
+        ? await require('../../utils/project-member-api').download(this._memberProjectID, this._memberVersionID, mediaID)
+        : await api.downloadSharedProjectNoteMedia(this._shareToken, mediaID);
+      if (!this.current(epoch) || this._accessVerified === false) return;
+      this.setData({ notice: '' });
+      wx.previewImage({ current: filePath, urls: [filePath], showmenu: false });
+    } catch (error) {
+      if (this.current(epoch)) await this.readerFailure(error, '高清图加载失败，请点击重试');
+    } finally {
+      if (this._openingImage === attempt) this._openingImage = null;
+    }
   },
-  openAttachment(event) {
-    if (!this.current(this._epoch) || !this.data.view || this._accessVerified === false) return;
+  async openAttachment(event) {
+    const epoch = this._epoch;
+    if (!this.current(epoch) || !this.data.view || this._accessVerified === false) return;
     const mediaID = String(event.currentTarget.dataset.id || '');
-    const asset = this.data.media.find(item => item.media_id === mediaID);
-    if (asset && asset.local_path && asset.kind !== 'image' && asset.kind !== 'video') wx.openDocument({ filePath: asset.local_path, showMenu: false, fail: () => wx.showToast({ title: '附件暂无法打开', icon: 'none' }) });
+    let asset = this.data.media.find(item => item.media_id === mediaID);
+    if (!asset || asset.kind === 'image' || asset.kind === 'video') return;
+    if (!asset.local_path) await this.queueReaderMedia([mediaID], true);
+    if (!this.current(epoch) || !this.data.view || this._accessVerified === false) return;
+    asset = this.data.media.find(item => item.media_id === mediaID);
+    if (asset && asset.local_path) wx.openDocument({ filePath: asset.local_path, showMenu: false, fail: () => wx.showToast({ title: '附件暂无法打开', icon: 'none' }) });
   },
   goLogin() { wx.navigateTo({ url: '/pages/login/login?from=share-view' }); },
   // T7.8 / P9：错误区联系客服跳平台客服页，不暴露设计师个人联系方式。
   openCustomerService() { wx.navigateTo({ url: '/pages/customerservice/customerservice' }); },
   retry() { return this._memberProjectID && !this._memberVersionID ? this.loadMemberDirectory() : this.data.view ? this.revalidateShared() : this.loadShared(); },
-  // D16：分享有效时定向重试失败素材，只重下失败项（并发上限 4）。
+  // 失败项重试也进入同一个下载队列，避免与滚动加载占用两套并发。
   async retryMediaDownloads() {
-    if (!this.current(this._epoch) || !this.data.view || this._accessVerified === false) return;
-    const failures = (this.data.media || []).filter(item => item && (item.preview_error || !item.local_path));
-    if (!failures.length || this._mediaRetrying) return;
     const epoch = this._epoch;
-    this._mediaRetrying = true;
+    const failed = (this.data.media || []).filter(item => item && !item.preview_pending && (item.preview_error || !item.local_path));
+    if (!failed.length || !this.data.view || !this.current(epoch) || this._accessVerified === false) return;
     this.setData({ notice: '正在重新加载素材…' });
-    const updated = new Map();
-    let cursor = 0, accessError, validity;
-    const worker = async () => {
-      while (this.current(epoch) && cursor < failures.length && !accessError) {
-        const item = failures[cursor++];
-        try { updated.set(item.media_id, await this.loadSharedAsset(item)); }
-        catch (error) {
-          if (!this.current(epoch)) return;
-          if ([401, 403].includes(Number(error.statusCode))) {
-            accessError = error;
-            await this.readerFailure(error, '素材暂不可访问');
-            return;
-          }
-          if (Number(error.statusCode) === 404) {
-            validity = validity || this.readSharedView();
-            try { await validity; }
-            catch (failure) {
-              if (!this.current(epoch)) return;
-              accessError = failure;
-              if ([401, 403, 404].includes(Number(failure.statusCode))) await this.readerFailure(failure, '素材暂不可访问');
-            }
-          }
-        }
-      }
-    };
-    await Promise.all([worker(), worker(), worker(), worker()]);
-    this._mediaRetrying = false;
-    if (!this.current(epoch)) return;
-    if (accessError) {
-      this._epoch = (this._epoch || 0) + 1;
-      wx.hideShareMenu(); this.clearProtected();
-      this.setData({ loading: false, error: shareErrorOf(accessError).text });
-      return;
+    await this.queueReaderMedia(failed.map(item => item.media_id), true);
+    if (this.current(epoch) && this.data.view && this._accessVerified !== false) {
+      this.setData({ notice: this.data.mediaFailuresCount ? SHARE_ERROR.media : '素材已重新加载。' });
     }
-    const media = (this.data.media || []).map(item => updated.get(item.media_id) || item);
-    const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
-    const failuresLeft = mediaFailureCount(media);
-    const version = this.data.view && this.data.view.version || {};
-    const articleBlocks = version.body_format === 'article_v2' ? fitNoteBlocks(renderArticleDocument(version.body, media, windowInfo.windowWidth * 636 / 750, 'private-note'), media, windowInfo) : [];
-    this.setData({ media, mediaGroups: groupNoteImages(media, media, windowInfo), articleBlocks, mediaFailuresCount: failuresLeft, notice: failuresLeft ? SHARE_ERROR.media : '素材已重新加载。' });
   },
   onShareAppMessage() {
     if (!this.data.shareReady || !this.data.view || !this._shareToken || this._accessVerified === false) return {};

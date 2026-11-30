@@ -1,0 +1,30 @@
+page { background: #eee4d8; color: #513b27; font-family: "PingFang SC", sans-serif; }
+button { margin: 0; padding: 0; border-radius: 0; background: transparent; color: inherit; font-size: inherit; line-height: 1.4; }
+button::after { border: 0; }
+button[disabled] { color: #b1a393; opacity: .7; }
+.history-page { min-height: 100vh; background: linear-gradient(180deg, #eee4d8, #f7f1e9); padding-bottom: calc(40rpx + env(safe-area-inset-bottom)); }
+.history-body { padding: 22rpx 26rpx; }
+.history-heading { display: flex; align-items: center; justify-content: space-between; gap: 20rpx; padding: 8rpx 6rpx 30rpx; }
+.heading-title { display: block; font-size: 40rpx; font-weight: 600; color: #5a3c1e; }
+.heading-description { display: block; margin-top: 12rpx; color: #9c8872; font-size: 25rpx; }
+.text-button { color: #896335; padding: 14rpx 4rpx; font-size: 25rpx; flex-shrink: 0; }
+.conversation-card { display: flex; align-items: center; gap: 24rpx; border: 1rpx solid #fff; border-radius: 24rpx; padding: 20rpx; margin-bottom: 22rpx; background: #fffcf7; box-shadow: 0 5rpx 15rpx rgba(111,85,58,.08); }
+.conversation-cover, .conversation-placeholder { width: 154rpx; height: 154rpx; flex-shrink: 0; border-radius: 17rpx; background: #eee1ce; }
+.conversation-placeholder { display: flex; align-items: center; justify-content: center; flex-direction: column; color: #b79762; font-size: 64rpx; }
+.placeholder-caption { color: #a58b64; font-size: 20rpx; margin-top: 4rpx; }
+.conversation-copy { flex: 1; min-width: 0; }
+.conversation-title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 29rpx; line-height: 1.6; font-weight: 500; color: #5c4027; }
+.status { display: inline-block; margin-top: 12rpx; padding: 5rpx 13rpx; border-radius: 20rpx; background: #f5e8cf; color: #9c773e; font-size: 21rpx; }
+.status--completed { background: #e9efe2; color: #6e8860; }
+.status--failed, .status--cancelled { background: #eee5df; color: #a0826f; }
+.conversation-time { display: block; margin-top: 12rpx; color: #ae9e8c; font-size: 21rpx; }
+.chevron { font-size: 40rpx; color: #b49f84; }
+.state-card { display: flex; flex-direction: column; align-items: center; justify-content: center; border-radius: 26rpx; border: 1rpx solid #fff; padding: 84rpx 25rpx; background: #fffaf3; color: #a28b72; font-size: 27rpx; text-align: center; }
+.loading-dot { width: 26rpx; height: 26rpx; border-radius: 50%; background: #c0a06b; margin-bottom: 24rpx; }
+.empty-mark { color: #ba9a63; font-size: 92rpx; margin-bottom: 20rpx; }
+.empty-title { color: #79593a; font-size: 31rpx; }
+.empty-description { margin-top: 20rpx; line-height: 1.8; color: #ac967f; font-size: 25rpx; }
+.gold-button { border-radius: 40rpx; color: #fff; background: linear-gradient(135deg, #dfc193, #aa814b); padding: 22rpx 44rpx; font-size: 26rpx; margin-top: 36rpx; }
+.error-card { background: #f8e9df; border-radius: 18rpx; padding: 24rpx; color: #a57354; font-size: 25rpx; line-height: 1.7; margin-bottom: 24rpx; }
+.more-button { width: 100%; padding: 26rpx; border-radius: 18rpx; background: #f8f0e4; color: #906e42; box-sizing: border-box; font-size: 25rpx; }
+.end-note, .window-note { display: block; padding: 20rpx; text-align: center; font-size: 22rpx; color: #ac9782; line-height: 1.7; }

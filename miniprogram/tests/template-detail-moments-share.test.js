@@ -6,7 +6,7 @@ const { test } = require('node:test');
 
 const root = path.resolve(__dirname, '../miniprogram');
 
-function loadPage({ detail, accountDetail, accountResponses, prepareShareCardImage, prepareTimelineShareImage, requestError, token = '' } = {}) {
+function loadPage({ detail, accountDetail, accountResponses, prepareShareCardImage, prepareTimelineShareImage, requestError, commentRequest, token = '' } = {}) {
   let definition;
   const toasts = [];
   const requests = [];
@@ -20,6 +20,10 @@ function loadPage({ detail, accountDetail, accountResponses, prepareShareCardIma
     getSystemInfoSync: () => ({ statusBarHeight: 20, windowWidth: 375 }),
     request(options) {
       requests.push(options);
+      if (commentRequest && options.url.includes('/comments')) {
+        commentRequest(options);
+        return;
+      }
       if (requestError) {
         options.fail(requestError);
         return;
@@ -47,11 +51,14 @@ function loadPage({ detail, accountDetail, accountResponses, prepareShareCardIma
   const dependency = new Proxy({}, {
     get: (_, key) => {
       if (key === 'resolveAssetPath' || key === 'normalizeCosUrl') return value => value;
+      if (key === 'contentShareFallbackImage') return timeline => timeline ? 'https://static.example.com/timeline-default.jpg' : 'https://static.example.com/share-default.jpg';
       if (key === 'prepareShareCardImage') return prepareShareCardImage || (async value => `local:${value}`);
       if (key === 'prepareTimelineShareImage') return prepareTimelineShareImage || (async value => `timeline:${value}`);
       if (key === 'getPageCache') return () => null;
       if (key === 'setPageCache' || key === 'prefetchImages') return () => {};
       if (key === 'getCachedDeviceFingerprint') return () => '';
+      if (key === 'generateRequestParams') return (token, body, apiPath) => ({ token, apiPath });
+      if (key === 'paramsToHeaders') return params => params;
       return () => ({});
     },
   });
@@ -94,6 +101,98 @@ const detail = {
   ],
   is_free: true,
 };
+
+test('模板详情在评论列表前提供常驻输入框', () => {
+  const wxml = fs.readFileSync(path.join(root, 'pages/templatesquaredetails/templatesquaredetails.wxml'), 'utf8');
+  const comments = wxml.slice(wxml.indexOf('class="comment-card"'), wxml.indexOf('class="template-action-bar"'));
+  assert.match(comments, /<textarea\b[\s\S]*?bindinput="onCommentInput"[\s\S]*?maxlength="300"/);
+  assert.match(comments, /class="comment-send"\s+wx:if="\{\{commentHasText\}\}"/);
+  assert.match(comments, /bindtap="submitComment"[\s\S]*?class="comment-list"/);
+  assert.match(comments, /item\.userName[\s\S]*?item\.content[\s\S]*?item\.createdAt/);
+  assert.doesNotMatch(wxml, /写评论|comment-modal/);
+});
+
+test('评论输入包含实际内容时才显示发送按钮', () => {
+  const page = createPage(loadPage().definition);
+  assert.equal(page.data.commentHasText, false);
+  page.onCommentInput({ detail: { value: ' \n ' } });
+  assert.equal(page.data.commentHasText, false);
+  page.onCommentInput({ detail: { value: '想了解这个户型' } });
+  assert.equal(page.data.commentHasText, true);
+});
+
+test('发送中的评论只提交一次，成功后显示完整正文和刚刚', async () => {
+  let pending;
+  const { definition, requests } = loadPage({ token: 'test-token', commentRequest: options => { pending = options; } });
+  const page = createPage(definition, { templateId: 21, template: detail });
+  page.onCommentInput({ detail: { value: '  第一行\n第二行  ' } });
+
+  const submission = page.submitComment();
+  void page.submitComment();
+  assert.equal(requests.length, 1);
+  assert.equal(pending.method, 'POST');
+  assert.equal(pending.data.content, '第一行\n第二行');
+  pending.success({ statusCode: 200, data: { code: 0, data: {
+    id: 8,
+    author_name: '业主',
+    content: pending.data.content,
+    created_at: '0001-01-01T00:00:00Z',
+    comment_count: 1,
+  } } });
+  await submission;
+
+  assert.equal(page.data.commentDraft, '');
+  assert.equal(page.data.commentHasText, false);
+  assert.equal(page.data.commentSubmitting, false);
+  assert.equal(page.data.localComments[0].content, '第一行\n第二行');
+  assert.equal(page.data.localComments[0].createdAt, '刚刚');
+  assert.equal(page.data.commentCount, 1);
+});
+
+test('评论发送失败或访客未登录时保留草稿', async () => {
+  const failed = loadPage({ token: 'test-token', commentRequest: options => options.fail(new Error('网络不可用')) });
+  const visitor = loadPage();
+  for (const { definition } of [failed, visitor]) {
+    const page = createPage(definition, { templateId: 21, template: detail });
+    page.onCommentInput({ detail: { value: '保留这条草稿' } });
+    await page.submitComment();
+    assert.equal(page.data.commentDraft, '保留这条草稿');
+    assert.equal(page.data.commentSubmitting, false);
+    assert.equal(page.data.localComments.length, 0);
+  }
+  assert.equal(visitor.requests.length, 0);
+  assert.equal(visitor.toasts[0].title, '请先登录后评论');
+});
+
+test('评论请求失败时可重试，成功返回空列表时清除旧计数', async () => {
+  let attempts = 0;
+  const { definition } = loadPage({ commentRequest: options => {
+    if (attempts++ === 0) options.fail(new Error('网络不可用'));
+    else options.success({ statusCode: 200, data: { code: 0, data: { list: [], total: 0 } } });
+  } });
+  const page = createPage(definition, { templateId: 21, commentCount: 3 });
+  await page.loadComments();
+  assert.equal(page.data.commentsLoadFailed, true);
+  await page.loadComments();
+  assert.equal(page.data.commentsLoadFailed, false);
+  assert.equal(page.data.commentCount, 0);
+});
+
+test('评论列表使用现有会话签名，401 和 428 显示对应入口', async () => {
+  const endpoint = '/api/v1/miniprogram/templates/21/comments?page=1&page_size=20';
+  for (const [statusCode, accessStatus] of [[401, 'login'], [428, 'profile']]) {
+    const { definition, requests } = loadPage({ token: 'test-token', commentRequest: options => {
+      options.success({ statusCode, data: { code: statusCode } });
+    } });
+    const page = createPage(definition, { templateId: 21, template: detail });
+    await page.loadComments();
+    assert.equal(requests[0].url, `https://api.jiadilingguang.com${endpoint}`);
+    assert.equal(requests[0].header.token, 'test-token');
+    assert.equal(requests[0].header.apiPath, endpoint);
+    assert.equal(page.data.commentsAccessStatus, accessStatus);
+    assert.equal(page.data.commentsLoadFailed, false);
+  }
+});
 
 test('logged-in readers load the same public detail projection without profile-gated endpoint', async () => {
   const { definition, requests } = loadPage({ detail, token: 'incomplete-profile-token' });
@@ -185,11 +284,12 @@ test('朋友圈分享把当前第二张图的短标识与封面绑定到同一�
     template: detail,
     templateName: detail.name,
     imageList: detail.images,
+    publicShareImages: detail.images,
     currentImageIndex: 1,
     contentReady: true,
   });
 
-  await page.prepareCurrentShareImages(detail.images[1]);
+  await page.prepareCurrentShareImages();
   const share = page.onShareTimeline();
 
   assert.equal(share.title, `${detail.name}\n建别墅从这里开始`);
@@ -206,6 +306,7 @@ test('从朋友圈打开时按图片短标识恢复同一模板的同一张图',
   const sourcePage = createPage(definition, {
     templateId: 21,
     imageList: detail.images,
+    publicShareImages: detail.images,
     currentImageIndex: 1,
   });
   const imageRef = sourcePage.buildShareImageRef(detail.images[1]);
@@ -266,13 +367,14 @@ test('快速切换图片时较慢的旧封面结果不能覆盖新图', async ()
     template: detail,
     templateName: detail.name,
     imageList: detail.images,
+    publicShareImages: detail.images,
     currentImageIndex: 0,
     contentReady: true,
   });
 
-  const first = page.prepareCurrentShareImages(detail.images[0]);
+  const first = page.prepareCurrentShareImages();
   page.data.currentImageIndex = 1;
-  const second = page.prepareCurrentShareImages(detail.images[1]);
+  const second = page.prepareCurrentShareImages();
   pendingFriend.get(detail.images[1])('local:second');
   pendingTimeline.get(detail.images[1])('timeline:second');
   await second;
@@ -287,31 +389,190 @@ test('快速切换图片时较慢的旧封面结果不能覆盖新图', async ()
   assert.equal(page.onShareTimeline().query, `id=21&image_ref=${page.buildShareImageRef(detail.images[1])}`);
 });
 
-test('朋友圈方图准备失败时保持关闭，重试成功后才开放且不回退远程原图', async () => {
-  let timelineAttempts = 0;
+test('朋友圈方图失败时使用同一张公开实图，好友转发继续使用已生成的封面', async () => {
+  let timelineAvailable = false;
   const { definition } = loadPage({
     prepareShareCardImage: async () => 'local:friend',
-    prepareTimelineShareImage: async () => {
-      timelineAttempts += 1;
-      return timelineAttempts === 1 ? '' : 'local:timeline-square';
-    },
+    prepareTimelineShareImage: async () => timelineAvailable ? 'local:timeline-square' : '',
   });
   const page = createPage(definition, {
     templateId: 21,
     template: detail,
     templateName: detail.name,
     imageList: detail.images,
+    publicShareImages: detail.images,
     currentImageIndex: 0,
+    contentReady: true,
   });
 
-  await page.prepareCurrentShareImages(detail.images[0]);
-  assert.equal(page.data.contentReady, false);
-  assert.equal(page.getPreparedTimelineShareImageUrl(detail.images[0]), '');
-  assert.equal(Object.keys(page.onShareTimeline()).length, 0);
-
-  await page.prepareCurrentShareImages(detail.images[0]);
+  await page.prepareCurrentShareImages();
   assert.equal(page.data.contentReady, true);
+  assert.equal(page.data.timelineShareReady, true);
+  assert.equal(page.onShareAppMessage().imageUrl, 'local:friend');
+  assert.equal(page.onShareTimeline().imageUrl, detail.images[0]);
+
+  timelineAvailable = true;
+  await page.prepareCurrentShareImages();
+  assert.equal(page.data.contentReady, true);
+  assert.equal(page.data.timelineShareReady, true);
   assert.equal(page.onShareTimeline().imageUrl, 'local:timeline-square');
+});
+
+test('朋友圈同步回调在方图准备期间也给出选中的公开实图', async () => {
+  let resolveSquare;
+  const { definition } = loadPage({
+    prepareTimelineShareImage: () => new Promise(resolve => { resolveSquare = resolve; }),
+  });
+  const selected = detail.images[1];
+  const page = createPage(definition, {
+    templateId: 21, contentReady: true, imageList: detail.images, publicShareImages: detail.images, currentImageIndex: 1,
+  });
+
+  const preparing = page.prepareCurrentShareImages();
+  assert.equal(page.data.timelineShareReady, true);
+  const unprepared = page.onShareTimeline();
+  assert.equal(unprepared.imageUrl, selected);
+  assert.equal(unprepared.query, 'id=21&image_ref=' + page.buildShareImageRef(selected));
+  assert.equal(unprepared.promise, undefined);
+  resolveSquare('wxfile://same-square.jpg');
+  await preparing;
+  assert.equal(page.onShareTimeline().imageUrl, 'wxfile://same-square.jpg');
+});
+
+test('模板好友裁切公开图铺满，朋友圈仍展示整张公开图', async () => {
+  const fits = [];
+  const { definition } = loadPage({
+    detail,
+    prepareShareCardImage: async (url, fit) => { fits.push([url, fit]); return 'wxfile://whole-chat.jpg'; },
+    prepareTimelineShareImage: async (url, fit) => { fits.push([url, fit]); return 'wxfile://whole-timeline.jpg'; },
+  });
+  const page = createPage(definition);
+  page.onLoad({ id: '21' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(fits, [[detail.images[0], 'cover'], [detail.images[0], 'contain-soft']]);
+  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://whole-chat.jpg');
+  assert.equal(page.onShareTimeline().imageUrl, 'wxfile://whole-timeline.jpg');
+});
+
+test('好友封面超时也不阻塞模板、账号权益或朋友圈，并使用同一张公开图', async () => {
+  const { definition, requests } = loadPage({
+    detail,
+    token: 'test-token',
+    prepareShareCardImage: () => new Promise(() => {}),
+  });
+  const page = createPage(definition);
+  page.onLoad({ id: '21' });
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(page.data.contentReady, true);
+  assert.equal(page.data.timelineShareReady, true);
+  const share = page.onShareAppMessage();
+  assert.equal(share.imageUrl, detail.images[0]);
+  assert.ok(share.promise instanceof Promise);
+  assert.equal((await share.promise).imageUrl, detail.images[0]);
+  assert.equal(page.onShareTimeline().imageUrl, `timeline:${detail.images[0]}`);
+  assert.ok(requests.some(request => request.url.endsWith('/templates/21/detail')));
+});
+
+test('生成中的微信好友封面使用本次转发选中的模板实图', async () => {
+  const selected = 'https://static.example.com/front.webp';
+  const pending = new Map();
+  const { definition } = loadPage({
+    prepareShareCardImage(url) {
+      if (!pending.has(url)) {
+        let finish;
+        const promise = new Promise(resolve => { finish = resolve; });
+        pending.set(url, { promise, finish });
+      }
+      return pending.get(url).promise;
+    },
+  });
+  const page = createPage(definition, {
+    templateId: 21, contentReady: true, imageList: [selected, detail.images[1]],
+    publicShareImages: [selected, detail.images[1]],
+  });
+  const share = page.onShareAppMessage();
+  assert.equal(share.imageUrl, selected);
+  page.onSwiperChange({ detail: { current: 1 } });
+  pending.get(selected)?.finish('wxfile://share-images/front.jpg');
+  const prepared = await share.promise;
+  assert.equal(prepared?.imageUrl, 'wxfile://share-images/front.jpg');
+  assert.equal(prepared.path, share.path);
+  assert.equal(prepared.title, share.title);
+  assert.match(share.path, new RegExp('image_ref=' + page.buildShareImageRef(selected) + '$'));
+});
+
+test('选中的公开 WebP 转换失败时，使用原始公开图并保留对应的定位', async () => {
+  const selected = 'https://static.example.com/front.webp';
+  const publicCover = 'https://static.example.com/thumbnail.jpg';
+  const { definition } = loadPage({
+    detail: { ...detail, preview_url: selected, images: [selected], thumbnail: publicCover },
+    prepareShareCardImage: async () => { throw new Error('模拟系统转换失败'); },
+  });
+  const page = createPage(definition);
+  page.onLoad({ id: '21' });
+  await new Promise(resolve => setImmediate(resolve));
+  const share = page.onShareAppMessage();
+  assert.equal(share.imageUrl, selected);
+  assert.equal((await share.promise).imageUrl, selected);
+  assert.match(share.path, new RegExp('image_ref=' + page.buildShareImageRef(selected) + '$'));
+});
+
+test('一张图片转换失败时，其他公开图也不能与它的图片定位配对', async () => {
+  const selected = 'https://static.example.com/front.webp';
+  const publicCover = 'https://static.example.com/thumbnail.jpg';
+  const { definition } = loadPage({
+    detail: { ...detail, preview_url: selected, images: [selected], thumbnail: publicCover },
+    prepareShareCardImage: async url => url === publicCover ? 'wxfile://backup-chat.jpg' : '',
+    prepareTimelineShareImage: async url => url === publicCover ? 'wxfile://backup-square.jpg' : '',
+  });
+  const page = createPage(definition);
+  page.onLoad({ id: '21' });
+  await new Promise(resolve => setImmediate(resolve));
+  const chat = page.onShareAppMessage();
+  assert.equal(chat.imageUrl, selected);
+  assert.equal((await chat.promise).imageUrl, selected);
+  assert.equal(page.onShareTimeline().imageUrl, selected);
+  assert.match(chat.path, new RegExp('image_ref=' + page.buildShareImageRef(selected) + '$'));
+  assert.equal(page.onShareTimeline().query, 'id=21&image_ref=' + page.buildShareImageRef(selected));
+});
+
+test('解锁后当前原图仅用于账号展示，转发封面和短标识仍使用公开预览', async () => {
+  const publicDetail = { ...detail, is_free: false, price: 30, images: [] };
+  const privateOriginal = 'https://static.example.com/private-original.jpg';
+  const accountDetail = { ...publicDetail, unlocked: true, images: [privateOriginal] };
+  const prepared = [];
+  const { definition } = loadPage({
+    detail: publicDetail,
+    accountDetail,
+    token: 'test-token',
+    prepareShareCardImage: async url => { prepared.push(url); return ''; },
+  });
+  const page = createPage(definition);
+  page.onLoad({ id: '21' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(Array.from(page.data.imageList), [detail.preview_url, privateOriginal]);
+
+  page.onSwiperChange({ detail: { current: 1 } });
+  const share = page.onShareAppMessage();
+  assert.equal(share.imageUrl, detail.preview_url);
+  assert.equal(share.path, `/pages/templatesquaredetails/templatesquaredetails?id=21&image_ref=${page.buildShareImageRef(detail.preview_url)}`);
+  assert.equal((await share.promise).imageUrl, detail.preview_url);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.onShareTimeline().imageUrl, `timeline:${detail.preview_url}`);
+  assert.ok(prepared.length > 0 && prepared.every(url => url === detail.preview_url));
+});
+
+test('没有公开预览的模板使用通用好友封面和模板 ID', async () => {
+  const { definition } = loadPage({ detail: { ...detail, preview_url: '', images: [] } });
+  const page = createPage(definition);
+  page.onLoad({ id: '21' });
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(page.data.contentReady, true);
+  assert.equal(page.onShareAppMessage().imageUrl, 'https://static.example.com/share-default.jpg');
+  assert.equal(page.onShareAppMessage().path, '/pages/templatesquaredetails/templatesquaredetails?id=21');
+  assert.equal(Object.keys(page.onShareTimeline()).length, 0);
 });
 
 test('TypeScript 与 JavaScript 都保留模板分享图片标识和内容就绪保护', () => {

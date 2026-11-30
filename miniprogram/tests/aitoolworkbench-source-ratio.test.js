@@ -97,6 +97,24 @@ test('图生图默认跟随实际上传的主图，风格参考图不参与比�
   assert.deepEqual(request.payload.images, ['https://cdn.example/main.png', 'https://cdn.example/style.png']);
 });
 
+test('未上传主图的跟随原图须提示，首次上传选择自动比例', async () => {
+  const { page, upload, chooseRatio, calls } = loadPage({ 'first.png': { width: 1200, height: 900 } });
+  chooseRatio('16:9');
+  chooseRatio('source');
+  assert.equal(page.data.selectedCanvas, '16:9');
+  assert.equal(calls.toasts.at(-1), '请先上传主图');
+
+  await upload('first.png');
+  assert.equal(page.data.selectedCanvas, 'source');
+  chooseRatio('9:16');
+  page.onDeleteOriginal();
+  await upload('first.png');
+  assert.equal(page.data.selectedCanvas, 'source');
+  const markup = fs.readFileSync(path.join(pageRoot, 'aitoolworkbench.wxml'), 'utf8');
+  assert.match(markup, /aria-disabled="\{\{item.value === 'source' && !uploadedOriginalImageUrl\}\}"/);
+  assert.match(markup, /请先上传主图/);
+});
+
 test('换图、删除和手动选择保留各自的尺寸语义，旋转照片按显示方向计算', async () => {
   const { page, upload, chooseRatio, calls } = loadPage({
     'old.png': { width: 1300, height: 850, orientation: 'up' },

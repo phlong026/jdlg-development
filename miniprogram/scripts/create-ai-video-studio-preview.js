@@ -63,6 +63,13 @@ function copyStudioPages() {
     if (!entry.isFile() || !allowedPageExtensions.has(path.extname(entry.name))) continue;
     copyFile(path.join(pageSource, entry.name), path.join(pageOutput, entry.name));
   }
+  for (const component of ['material-sheet', 'inline-result', 'fullscreen-video']) {
+    const relativeDirectory = path.join('components', component);
+    for (const extension of allowedPageExtensions) {
+      const file = path.join(relativeDirectory, component + extension);
+      copyFile(path.join(pageSource, file), path.join(pageOutput, file));
+    }
+  }
 }
 
 function copyMiniIcon() {
@@ -127,12 +134,14 @@ const polishTasks = new Map();
 function capabilities() {
   return Promise.resolve({
     enabled: true,
+    image_upload_enabled: true,
+    media_upload_enabled: true,
     disabled_reason: '',
     modes: ['text', 'first_frame', 'first_last_frame', 'reference'].map(code => ({ code, enabled: true })),
     ratios: ['16:9', '9:16', '1:1', 'adaptive'],
     resolutions: ['768p', '2k'],
-    durations_by_resolution: { '768p': [5, 10, 15], '2k': [5, 10, 15] },
-    quantity_max: 3,
+    durations_by_resolution: { '768p': Array.from({ length: 12 }, (_, index) => index + 4), '2k': Array.from({ length: 12 }, (_, index) => index + 4) },
+    quantity_max: 1,
     reference_limits: { image_max: 8, video_max: 3, audio_max: 3, total_max: 12, media_duration_min: 2, media_duration_max: 15, video_total_duration_max: 15, audio_total_duration_max: 15 },
   });
 }
@@ -192,8 +201,9 @@ function getMedia(id) {
 function quote(input) {
   const draft = savedDrafts.get(input && input.draft_id) || frameDraft();
   const inputFingerprint = rules.billableFingerprint(draft);
+  const seconds = Number(draft.duration || 5) * Number(draft.quantity || 1);
   console.warn('[offline-ui-preview] quote fixture only: no charge, no provider request');
-  return Promise.resolve({ quote_id: 'offline-quote-no-charge', input_fingerprint: inputFingerprint, total_stones: 36, billable_units: Number(draft.quantity || 1), expires_at: '2099-11-13T23:59:00+08:00', offline_fixture: true, disclaimer: '离线UI验收示例价，不扣费' });
+  return Promise.resolve({ quote_id: 'offline-quote-no-charge', input_fingerprint: inputFingerprint, total_stones: seconds * 10, billable_units: seconds, expires_at: '2099-11-13T23:59:00+08:00', offline_fixture: true, disclaimer: '离线UI验收示例价，不扣费' });
 }
 function polishCapabilities() { return Promise.resolve({ enabled: true, disabled_reason: '', model: '离线文本夹具', total_stones: 4, config_version: 1, offline_fixture: true }); }
 function polishQuote(input) {
@@ -236,7 +246,7 @@ Page = function offlinePreviewPage(definition) {
   const originalOnLoad = definition.onLoad;
   definition.onLoad = function previewOnLoad(options) {
     this.setData({ __profileAccessMounted: true });
-    return originalOnLoad && originalOnLoad.call(this, options && Object.keys(options).length ? options : { draft_id: 'frame-preview' });
+    return originalOnLoad && originalOnLoad.call(this, options || {});
   };
   return nativePage(definition);
 };
@@ -272,7 +282,7 @@ function writeReadme() {
 - 页面与样式从实际 \`pages/aivideostudio\` 的 JS/WXML/WXSS/JSON 复制；不复制 TS。
 - \`frame-preview\` 展示庭院首帧与普通提示词；\`reference-preview\` 展示图片、5秒本地视频、5秒低音量测试音 MP3 和结构化参考提示词。
 - Page 包装器只在本 fixture 将 \`__profileAccessMounted\` 设为 true，未读取或写入真实登录 token，也未更改生产登录守卫。
-- API 全部为本地 Promise stub。视频报价为 36 灵石、润色报价为 4 灵石，均为离线展示且不扣费；视频 \`createBatch\` 固定拒绝，润色只返回本地示例文字。
+- API 全部为本地 Promise stub。视频报价按离线夹具的 10 灵石/秒计算、润色报价为 4 灵石，均为离线展示且不扣费；视频 \`createBatch\` 固定拒绝，润色只返回本地示例文字。
 - fixture 不包含任何供应商凭据，不访问外部网络，不产生生成费用。可选 loopback 地址仅用于读取本机夹具音视频文件。
 
 重新生成：

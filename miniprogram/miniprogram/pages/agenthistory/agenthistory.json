@@ -1,0 +1,10 @@
+{
+  "navigationBarTitleText": "助手历史",
+  "navigationStyle": "custom",
+  "enablePullDownRefresh": true,
+  "usingComponents": {
+    "login-guard": "/components/login-guard/login-guard",
+    "navigation-bar": "/components/navigation-bar/navigation-bar",
+    "mini-icon": "/components/mini-icon/mini-icon"
+  }
+}

@@ -81,6 +81,7 @@ test('account switch releases only the old save UI lock and its response cannot 
   require:id=>id.includes('generation-content-save')?helper:{request:(_url,_method,input)=>new Promise(resolve=>requests.push({input,resolve}))},
   wx:{getStorageSync:key=>storage[key],showToast(){},navigateTo:options=>navigations.push(options.url)},
  });
+ page.hasLoadedTaskStatus=true;
  page.data={taskData:{task_no:'task-A-001',status:'success',user_prompt:'A结果'},contentSaving:false};page.setData=patch=>Object.assign(page.data,patch);
  const first=page.saveAsContent();assert.equal(requests.length,1);
  storage.token='account-b';page.data.taskData={task_no:'task-B-001',status:'success',user_prompt:'B结果'};page.onShow();

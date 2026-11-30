@@ -110,13 +110,14 @@ test('原生编译树只给合法固定版本绑定管理预览点击', { skip: 
   assert.match(validDetail, /openEntryContent|普通内容 ›/);
 });
 
-test('K05 设置保存期间返回，释放旧操作UI锁且不允许旧响应覆盖新状态', async () => {
+test('K05 设置保存期间返回，释放旧操作UI锁且不允许旧响应覆盖新状态', async (t) => {
   let release;
   const h = runtime('messagecenter', { request: async (url, method) => {
     if (url.endsWith('/preferences') && method === 'PUT') return new Promise(resolve => release = resolve);
     if (url.endsWith('/unread-count')) return { unread_count: 0 };
     return { items: [] };
   } });
+  t.after(() => h.page.onUnload());
   h.page._token = 'account-one'; h.page._epoch = 1;
   const pending = h.page.savePrefs(false, false);
   h.page.onShow(); release({}); await pending;
@@ -167,7 +168,7 @@ test('客户列表进入明细携带同一快照与筛选窗口', () => {
   assert.equal(query.get('start'), '2026-11-01T00:00:00Z');
 });
 
-test('消息中心首屏不要求关联或加载外发设置，显式展开后才读取', async () => {
+test('消息中心首屏不要求关联或加载外发设置，显式展开后才读取', async (t) => {
   const calls = [];
   const { page } = runtime('messagecenter', { request: async url => {
     calls.push(url);
@@ -175,6 +176,7 @@ test('消息中心首屏不要求关联或加载外发设置，显式展开后�
     if (url.endsWith('/preferences')) return { browse_delivery: true, project_delivery: true };
     return { items: [] };
   } });
+  t.after(() => page.onUnload());
   page.onShow(); await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.some(url => url.includes('official-account') || url.endsWith('/preferences')), false);
   await page.toggleSettings();
@@ -235,4 +237,22 @@ test('K01 客户明细只展示项目活动摘要且可打开本人项目，保�
  h.page.onLoad({visitor:'u:101'});h.page._token='account-one';h.page._epoch=1;await h.page.loadCustomerEntries(true,1);
  assert.equal(h.page.data.customerViews,0);assert.equal(h.page.data.projectActivities.length,1);assert.match(h.page.data.projectActivities[0].kindText,/反馈/);
  h.page.openCustomerProject({currentTarget:{dataset:{id:'project-one'}}});assert.match(h.navigation[0],/project_id=project-one/);
+});
+
+test('分享记录原生编译后显示实图和真实访客指标，左滑项提供删除按钮', { skip: !fs.existsSync(wxmlCompiler) }, () => {
+ const tree=compiledWXML('sharevisits',{
+  __profileAccessMounted:true,activeTab:'shares',shareSwipeID:'share',
+  items:[
+   {share_id:'share',cover:'wxfile://actual.jpg',title:'测试方案',visitor_count:2,page_views:3,has_visits:true,last_visit_text:'2026-11-26 14:10',self_visits_text:'本人访问 1 次'},
+   {share_id:'empty',visitor_count:0,page_views:0,has_visits:false},
+  ],
+ });
+ assert.match(tree,/wxfile:\/\/actual.jpg/);
+ assert.match(tree,/2 位访客/);
+ assert.match(tree,/3 次浏览/);
+ assert.match(tree,/最近客户访问 2026-11-26 14:10/);
+ assert.match(tree,/暂无客户访问/);
+ assert.doesNotMatch(tree,/本人访问/);
+ assert.match(tree,/share-card-swiped/);
+ assert.match(tree,/confirmShareDelete/);
 });

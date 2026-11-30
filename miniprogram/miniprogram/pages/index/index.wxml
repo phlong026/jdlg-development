@@ -32,10 +32,91 @@
     </view>
     <image class="service-card all-card" src="{{allRoundDesignImage}}" mode="scaleToFill" bindtap="onOpenPage" data-url="/pages/allrounddesign/allrounddesign" role="button" aria-label="综合设计" />
   </view>
-  <view class="workbench-entry" bindtap="onOpenPage" data-url="/pages/contentworkbench/contentworkbench?source=index_entry" role="button" aria-label="内容创作工作台">
-    <view class="workbench-entry-icon"><mini-icon name="edit" size="30rpx" aria-hidden="true" /></view>
-    <view class="workbench-entry-texts"><text class="workbench-entry-title">内容创作</text><text class="workbench-entry-desc">图文、AI文案与项目分享，一键发给客户</text></view>
-    <view class="workbench-entry-arrow"><mini-icon name="chevron-right" size="32rpx" aria-hidden="true" /></view>
+  <view class="assistant-section">
+    <view class="assistant-entry" role="region" aria-label="甲第AI助手">
+      <view class="assistant-entry-header">
+        <view class="assistant-entry-brand">
+          <image class="assistant-entry-sparkle" src="{{homeAssets.sparkles}}" mode="aspectFit" aria-hidden="true" />
+          <text class="assistant-entry-title">甲第AI助手</text>
+        </view>
+        <view class="assistant-entry-history" bindtap="onAssistantHistoryTap" role="button" aria-label="历史记录">
+          <text>历史记录</text>
+          <view class="assistant-entry-chevron" aria-hidden="true"></view>
+        </view>
+      </view>
+      <view class="assistant-composer">
+        <scroll-view wx:if="{{assistantAttachments.length > 0}}" class="assistant-attachments" scroll-x="true">
+          <view class="assistant-attachment-list">
+            <view class="assistant-attachment" wx:for="{{assistantAttachments}}" wx:key="id">
+              <image wx:if="{{item.kind === 'image' && item.path}}" class="assistant-attachment-thumb" src="{{item.path}}" mode="aspectFill" />
+              <view wx:else class="assistant-attachment-file-icon"><text>{{item.typeLabel}}</text></view>
+              <view class="assistant-attachment-copy">
+                <text class="assistant-attachment-name">{{item.name}}</text>
+                <text class="assistant-attachment-status {{item.retryable ? 'assistant-attachment-error' : ''}}">{{item.statusLabel}}</text>
+                <text wx:if="{{item.error}}" class="assistant-attachment-detail">{{item.error}}</text>
+              </view>
+              <view wx:if="{{item.retryable && !assistantLocked}}" class="assistant-attachment-retry" catchtap="onAssistantRetryAttachment" data-id="{{item.id}}" role="button" aria-label="重试附件操作">重试</view>
+              <view wx:if="{{!assistantLocked}}" class="assistant-attachment-remove" catchtap="onAssistantRemoveAttachment" data-id="{{item.id}}" role="button" aria-label="移除附件">×</view>
+            </view>
+          </view>
+        </scroll-view>
+        <view class="assistant-input-wrap">
+          <view class="assistant-input-placeholder" wx:if="{{!assistantPrompt}}" aria-hidden="true">
+            <text>问问甲第AI助手，</text>
+            <text>描述你的需求或上传资料…</text>
+          </view>
+          <textarea
+            class="assistant-input"
+            value="{{assistantPrompt}}"
+            aria-label="输入需求"
+            auto-height
+            disable-default-padding
+            maxlength="2000"
+            disabled="{{assistantLocked}}"
+            bindinput="onAssistantPromptInput"
+            bindconfirm="onAssistantSubmit"
+            confirm-type="send"
+          ></textarea>
+        </view>
+        <view class="assistant-toolbar">
+          <view class="assistant-add-button {{assistantLocked || assistantVoiceStage !== 'idle' ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantAttach" role="button" aria-label="添加图片或文件" aria-disabled="{{assistantLocked || assistantVoiceStage !== 'idle'}}">
+            <mini-icon name="plus" size="45rpx" aria-hidden="true" />
+          </view>
+          <view class="assistant-toolbar-right">
+            <picker wx:if="{{assistantModels.length && !assistantLocked}}" mode="selector" range="{{assistantModelLabels}}" value="{{assistantModelIndex}}" bindchange="onAssistantModelChange">
+              <view class="assistant-model-button {{assistantLocked ? 'assistant-control-disabled' : ''}}" role="button" aria-label="选择模型">
+                <text>{{assistantModelLabel}}</text>
+                <view class="assistant-model-chevron" aria-hidden="true"></view>
+              </view>
+            </picker>
+            <view wx:else class="assistant-model-button {{assistantLocked ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantModelTap" role="button" aria-label="选择模型" aria-disabled="{{assistantLocked}}">
+              <text>{{assistantModelLabel}}</text><view class="assistant-model-chevron" aria-hidden="true"></view>
+            </view>
+            <view class="assistant-mic-button {{assistantVoiceStage === 'recording' ? 'assistant-mic-recording' : ''}} {{assistantLocked || (assistantVoiceStage !== 'idle' && assistantVoiceStage !== 'recording') ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantVoiceTap" role="button" aria-label="{{assistantVoiceStage === 'recording' ? '结束录音' : '语音输入'}}" aria-pressed="{{assistantVoiceStage === 'recording'}}" aria-disabled="{{assistantLocked || (assistantVoiceStage !== 'idle' && assistantVoiceStage !== 'recording')}}">
+              <view class="assistant-mic-head"></view>
+              <view class="assistant-mic-base"></view>
+            </view>
+            <view class="assistant-send-button {{assistantSubmitting || assistantHasUploadWork || assistantVoiceStage !== 'idle' ? 'assistant-control-disabled' : ''}}" bindtap="onAssistantSubmit" role="button" aria-label="{{assistantSubmitLabel}}" aria-disabled="{{assistantSubmitting || assistantVoiceStage !== 'idle'}}">
+              <view class="assistant-send-icon {{assistantSubmitting ? 'assistant-send-busy' : ''}}" aria-hidden="true"><text wx:if="{{assistantSubmitting}}" class="assistant-send-working">···</text></view>
+            </view>
+          </view>
+        </view>
+        <view wx:if="{{assistantModelError}}" class="assistant-feedback assistant-feedback-error">
+          <text>{{assistantModelError}}</text><text class="assistant-feedback-action" bindtap="onAssistantRetryModels" role="button">重试</text>
+        </view>
+        <view wx:if="{{assistantVoiceStage !== 'idle'}}" class="assistant-feedback" aria-live="polite">
+          <text wx:if="{{assistantVoiceStage === 'authorizing'}}">正在请求麦克风权限…</text>
+          <text wx:elif="{{assistantVoiceStage === 'starting'}}">正在开启麦克风…</text>
+          <text wx:elif="{{assistantVoiceStage === 'recording'}}">正在录音，点击麦克风结束</text>
+          <text wx:else>正在转写…</text>
+          <text class="assistant-feedback-action" bindtap="onAssistantVoiceCancel" role="button">取消</text>
+        </view>
+        <view wx:if="{{assistantError}}" class="assistant-feedback" aria-live="polite">
+          <text>{{assistantError}}</text><text wx:if="{{assistantVoiceNeedsSettings}}" class="assistant-feedback-action" bindtap="onAssistantVoiceSettings" role="button">打开设置</text>
+        </view>
+        <view wx:if="{{assistantPendingState !== 'none'}}" class="assistant-pending-action" bindtap="onAssistantSubmit" role="button" aria-disabled="{{assistantSubmitting}}">{{assistantSubmitting ? '正在确认任务…' : assistantSubmitLabel}}</view>
+      </view>
+    </view>
   </view>
   <view class="cost-estimator" role="region" aria-label="{{quickProjectType === 'renovation' ? '装修造价快速估算' : '建房造价快速估算'}}">
     <view class="cost-panel"></view>

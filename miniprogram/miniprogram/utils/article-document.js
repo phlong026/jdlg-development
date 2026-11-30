@@ -154,6 +154,7 @@ function renderBackgroundRegions(part,assets,key){
 }
 function layoutBlocks(document,assets,width,prefix,windowHeight){
  const layout=String(document.layout_html||'');safeLayout(layout);
+ const privateReader=prefix==='private-note';
  // T5.3：媒体下载失败只降级为占位，不让整篇原排版分享失败。
  const usableUrl=asset=>{const url=asset&&(asset.local_path||asset.url);return url&&(asset.local_path||/^https:\/\//.test(url))?url:'';};
  const missingImage='<span class="article-media-missing">素材加载失败，可重试</span>';
@@ -163,16 +164,27 @@ function layoutBlocks(document,assets,width,prefix,windowHeight){
   if(!asset)return missingImage;
   if(asset.kind!=='image')throw new Error('原排版正文媒体类型无效');
   const url=usableUrl(asset);
-  if(!url)return missingImage;
+  if(!url)return privateReader?'<span class="article-media-missing" data-reader-image-id="'+escapeAttribute(id)+'">'+(asset.preview_error?'图片加载失败':'待加载图片')+'</span>':missingImage;
   return '<img src="'+escapeAttribute(url)+'"'+alt+' style="'+responsiveWidth(style,true)+'">';
  });
  return balancedLayoutParts(withImages).map((part,index)=>{
-  if(part.kind==='layout')return renderBackgroundRegions(part,assets,prefix+'-'+index);
+  if(part.kind==='layout'){
+   const block=renderBackgroundRegions(part,assets,prefix+'-'+index);
+   if(privateReader){
+    const ids=[];
+    for(const match of part.html.matchAll(/data-(?:reader-image-id|background-media-id)="([^"]+)"/g)){
+     const asset=assets.get(match[1]);
+     if(asset&&asset.kind==='image'&&!asset.local_path)ids.push(asset.media_id);
+    }
+    block.readerMediaIDs=Array.from(new Set(ids));
+   }
+   return block;
+  }
   const asset=assets.get(part.media_id);
   if(!asset)return {kind:'layout',html:missingVideo,key:prefix+'-'+index};
   if(asset.kind!=='video')throw new Error('原排版正文媒体类型无效');
   const url=usableUrl(asset);
-  if(!url)return {kind:'layout',html:missingVideo,key:prefix+'-'+index};
+  if(!url&&!privateReader)return {kind:'layout',html:missingVideo,key:prefix+'-'+index};
   return {...asset,...articleMediaSize(asset,width,windowHeight),url,kind:'video',inlineArticle:true,key:prefix+'-'+index,domId:prefix+'-media-'+index,playerKey:prefix+'-player-'+index,errorKey:prefix+'Media'+index,style:part.style,className:part.className};
  });
 }

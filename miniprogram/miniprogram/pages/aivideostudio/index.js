@@ -1,9 +1,9 @@
 'use strict';
 const api = require('../../utils/ai-video-studio-api');
 const modeLabel = mode => ({ text: '文生视频', first_frame: '首帧图生', first_last_frame: '首尾帧', reference: '参考生成' }[mode] || '视频创作');
-const statusLabel = status => ({ queued: '等待处理', processing: '生成中', partial_success: '部分完成', completed: '已完成', failed: '生成失败', uncertain: '待核对', cancelled: '已取消' }[status] || '状态待确认');
+const statusLabel = status => ({ queued: '等待处理', submitting: '提交中', submitted: '已受理', running: '生成中', processing: '生成中', partial_success: '部分完成', completed: '已完成', failed: '生成失败', uncertain: '待核对', cancelled: '已取消' }[status] || '状态待确认');
 Page({
-  data: { __profileAccessMounted: true, loading: true, error: '', draftsError: '', batchesError: '', capabilities: {}, drafts: [], batches: [] },
+  data: { __profileAccessMounted: true, historyTab: 'drafts', loading: true, error: '', capabilityError: '', draftsError: '', batchesError: '', capabilities: {}, drafts: [], batches: [] },
   onLoad() { this._unloaded=false;this._token=String(wx.getStorageSync('token')||'');this._skipNextShow=true;this.load(); },
   onShow(){if(this._skipNextShow){this._skipNextShow=false;return}this._token=String(wx.getStorageSync('token')||'');this.load()},
   onUnload(){this._unloaded=true;this._epoch=(this._epoch||0)+1},
@@ -11,15 +11,20 @@ Page({
   onPullDownRefresh() { this.load().finally(() => wx.stopPullDownRefresh()); },
   async load() {
     const epoch=this._epoch=(this._epoch||0)+1;
-    this.setData({ loading: true, error: '', draftsError: '', batchesError: '' });
+    this.setData({ loading: true, error: '', capabilityError: '', draftsError: '', batchesError: '' });
     const values = await Promise.allSettled([api.capabilities(), api.listDrafts({ page: 1, page_size: 3, status: 'draft' }), api.listBatches({ page: 1, page_size: 3 })]);
     if(!this.current(epoch))return;
     const draftsError=values[1].status==='rejected'?((values[1].reason&&values[1].reason.message)||'草稿加载失败'):'',batchesError=values[2].status==='rejected'?((values[2].reason&&values[2].reason.message)||'创作记录加载失败'):'';
     if (values.every(item => item.status === 'rejected')) { this.setData({ loading: false, error: (values[0].reason&&values[0].reason.message) || '创作空间加载失败', draftsError, batchesError }); return; }
-    const capabilities = values[0].status === 'fulfilled' ? values[0].value : { enabled: false, history_readable: true, disabled_reason: '能力配置暂时无法读取' };
+    const capabilities = values[0].status === 'fulfilled' ? values[0].value || {} : {};
+    const capabilityError = typeof capabilities.enabled === 'boolean' ? '' : '暂时无法读取生成状态，可继续编辑草稿或查看记录';
     const drafts = values[1].status === 'fulfilled' ? (values[1].value.items || []).map(item => Object.assign({}, item, { mode_label: modeLabel(item.mode) })) : [];
     const batches = values[2].status === 'fulfilled' ? (values[2].value.items || []).map(item => Object.assign({}, item, { mode_label: modeLabel(item.mode), status_label: statusLabel(item.status), created_at_label: String(item.created_at || '').replace('T', ' ').slice(0, 16) })) : [];
-    this.setData({ loading: false, capabilities, drafts, batches, error: '', draftsError, batchesError });
+    this.setData({ loading: false, capabilities, capabilityError, drafts, batches, error: '', draftsError, batchesError });
+  },
+  switchHistoryTab(event) {
+    const tab = event.currentTarget.dataset.tab;
+    if (tab === 'drafts' || tab === 'batches') this.setData({ historyTab: tab });
   },
   newCreation(event) { wx.navigateTo({ url: '/pages/aivideostudio/generate?kind=' + encodeURIComponent(event.currentTarget.dataset.kind || 'standard') }); },
   navigate(event) { wx.navigateTo({ url: event.currentTarget.dataset.url }); },

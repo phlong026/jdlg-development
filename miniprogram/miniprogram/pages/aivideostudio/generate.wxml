@@ -1,58 +1,68 @@
 <block wx:if="{{__profileAccessMounted}}">
-  <view class="editor-page {{activeTab === 'reference' ? 'editor-page-reference' : ''}}">
+  <view class="editor-page">
     <navigation-bar class="studio-navigation" title="AI 视频" variant="studio" back="{{true}}" background="#fbfaf7" />
-    <view class="tabs">
-      <view class="tab {{activeTab === 'creation' ? 'tab-active' : ''}}" data-tab="creation" bindtap="switchTab">文 / 图生视频</view>
-      <view class="tab {{activeTab === 'reference' ? 'tab-active' : ''}}" data-tab="reference" bindtap="switchTab">参考生视频</view>
-    </view>
-
-    <view class="draft-row">
-      <input class="draft-name" maxlength="60" value="{{name}}" data-field="name" bindinput="inputField" placeholder="给这次创作起个名字" />
-      <mini-icon class="edit-mark" name="edit" size="16px" />
-      <button class="draft-save" bindtap="saveDraft" loading="{{saving}}" disabled="{{saving || quoting || submitting || polishing}}">存草稿</button>
-    </view>
-
-    <view class="tool-row">
-      <view class="tool" bindtap="openMaterials"><mini-icon name="image" size="18px"/><text>我的素材</text></view>
-      <view class="tool-divider" />
-      <view class="tool" bindtap="openPrompts"><mini-icon name="file" size="18px"/><text>我的提示词</text></view>
-      <view class="tool-divider" />
-      <view class="tool" bindtap="openRecords"><mini-icon name="play-circle" size="18px"/><text>创作记录</text></view>
+    <view class="tabs" aria-label="生成方式">
+      <view class="tab {{activeTab === 'creation' ? 'tab-active' : ''}}" data-tab="creation" bindtap="switchTab" role="button" aria-pressed="{{activeTab === 'creation'}}">文生 / 图生</view>
+      <view class="tab {{activeTab === 'reference' ? 'tab-active' : ''}}" data-tab="reference" bindtap="switchTab" role="button" aria-pressed="{{activeTab === 'reference'}}">参考生视频</view>
     </view>
 
     <view wx:if="{{loading}}" class="inline-state">正在读取生成能力…</view>
-    <view wx:if="{{loadError}}" class="inline-state state-error"><text>加载失败</text><text class="retry" bindtap="load">重试</text></view>
-    <view wx:if="{{!loading && !loadError && !capabilities.enabled}}" class="capability-note">生成暂未开放，可先保存草稿</view>
+    <view wx:if="{{loadError}}" class="inline-state state-error"><text>{{loadError}}</text><text class="retry" bindtap="retryCapabilities">{{checkingCapabilities ? '正在重试…' : '重试'}}</text></view>
+    <view wx:if="{{draftLoading}}" class="inline-state">正在恢复原草稿…</view>
+    <view wx:if="{{draftLoadError}}" class="inline-state state-error"><text>{{draftLoadError}}</text><text class="retry" bindtap="retryDraftLoad">重试</text></view>
+    <view wx:if="{{!loading && !loadError && !capabilities.enabled}}" class="capability-note">{{capabilities.disabled_reason || '生成暂未开放'}}，可先保存草稿</view>
     <view wx:if="{{submissionUncertain}}" class="inline-state"><text>上次提交结果待核对</text><text class="retry" bindtap="checkSubmission">查询</text><text class="retry" bindtap="recoverSubmission">按原请求恢复</text></view>
     <view wx:if="{{polishPending}}" class="inline-state"><text>上次润色任务待核对</text><text class="retry" bindtap="checkPolishPending">查询</text></view>
 
+
+    <view class="section-block prompt-section">
+      <view class="section-heading"><text>提示词</text><view class="prompt-actions">
+        <text class="form-link" bindtap="openPrompts" role="button">我的提示词</text>
+        <text wx:if="{{polishCapability.enabled}}" class="form-link" bindtap="startPolish" role="button">{{polishing ? '润色中…' : 'AI 润色 · ' + polishCapability.total_stones + ' 灵石'}}</text>
+      </view></view>
+      <view class="prompt-box">
+        <textarea wx:if="{{activeTab === 'creation'}}" class="prompt-input" maxlength="7000" value="{{prompt}}" data-field="prompt" bindinput="inputField" placeholder="描述想要的画面、光线与镜头运动…" cursor-spacing="120" />
+        <textarea wx:else class="prompt-input" maxlength="7000" value="{{reference_prompt}}" data-field="reference_prompt" bindinput="inputField" placeholder="描述要生成的镜头，例如参考图片 1 的风格、视频 1 的运镜…" cursor-spacing="120" />
+        <view class="prompt-footer"><text>{{activeTab === 'creation' ? prompt.length : reference_prompt.length}} / 7000</text></view>
+      </view>
+      <view wx:if="{{polishTask}}" class="polish-result">
+        <text>{{polishTask.status === 'completed' ? '润色结果' : '润色任务 · ' + polishTask.statusLabel}}</text>
+        <text wx:if="{{polishTask.optimized_prompt}}" class="polish-text">{{polishTask.optimized_prompt}}</text>
+        <view class="polish-actions">
+          <text wx:if="{{polishTask.canAdopt}}" class="form-link" bindtap="adoptInlinePolish" role="button">采用</text>
+          <text wx:if="{{polishTask.canRefresh}}" class="form-link" bindtap="refreshInlinePolish" role="button">刷新</text>
+          <text class="form-link" bindtap="closeInlinePolish" role="button">关闭</text>
+        </view>
+      </view>
+    </view>
+
     <view wx:if="{{activeTab === 'creation'}}" class="section-block">
-      <view class="section-heading"><text>画面素材</text><text class="optional">选填</text></view>
+      <view class="section-heading"><text>画面素材</text><text class="optional">{{mode === 'text' ? '不加图即文生视频' : mode === 'first_last_frame' ? '图生视频 · 首尾帧' : '图生视频 · 首帧'}}</text></view>
       <view class="frame-layout">
         <view class="frame-slot" data-target="first_frame" bindtap="chooseMaterial">
-          <image wx:if="{{firstFrame.preview_url}}" class="frame-image" src="{{firstFrame.preview_url}}" mode="aspectFill" data-target="first_frame" catchtap="previewFrame" aria-label="预览首帧" />
-          <view wx:else class="frame-empty"><text class="plus">+</text><text>添加首帧</text></view>
+          <image wx:if="{{firstFrame.preview_url}}" class="frame-image" src="{{firstFrame.preview_url}}" mode="aspectFit" data-target="first_frame" catchtap="previewFrame" aria-label="预览首帧" />
+          <view wx:else class="frame-empty"><text class="plus">+</text><text>首帧图片</text></view>
           <view wx:if="{{first_frame_media_id}}" class="frame-tag" data-target="first_frame" catchtap="chooseMaterial" aria-role="button" aria-label="更换首帧"><text>首帧</text><mini-icon name="edit" size="11px" /></view>
           <text wx:if="{{first_frame_media_id}}" class="remove" data-target="first_frame" catchtap="removeFrame">×</text>
         </view>
-        <view class="frame-slot" data-target="last_frame" bindtap="chooseMaterial">
-          <image wx:if="{{lastFrame.preview_url}}" class="frame-image" src="{{lastFrame.preview_url}}" mode="aspectFill" data-target="last_frame" catchtap="previewFrame" aria-label="预览尾帧" />
-          <view wx:else class="frame-empty"><text class="plus">+</text><text>添加尾帧</text></view>
+        <view class="frame-slot {{!first_frame_media_id ? 'frame-slot-muted' : ''}}" data-target="last_frame" bindtap="chooseMaterial">
+          <image wx:if="{{lastFrame.preview_url}}" class="frame-image" src="{{lastFrame.preview_url}}" mode="aspectFit" data-target="last_frame" catchtap="previewFrame" aria-label="预览尾帧" />
+          <view wx:else class="frame-empty"><text class="plus">+</text><text>尾帧图片</text></view>
           <view wx:if="{{last_frame_media_id}}" class="frame-tag" data-target="last_frame" catchtap="chooseMaterial" aria-role="button" aria-label="更换尾帧"><text>尾帧</text><mini-icon name="edit" size="11px" /></view>
           <text wx:if="{{last_frame_media_id}}" class="remove" data-target="last_frame" catchtap="removeFrame">×</text>
         </view>
       </view>
-      <view class="library-link" data-target="first_frame" bindtap="chooseMaterial"><mini-icon name="image" size="16px"/><text>从素材库选择 ›</text></view>
     </view>
 
     <view wx:else class="section-block">
       <view class="section-heading"><text>参考素材</text><text class="reference-count">{{references.length}} / {{limits.total_max}}</text></view>
-      <view class="visual-references {{!references.length ? 'visual-references-empty' : ''}}">
+      <view class="visual-references">
+        <view wx:if="{{references.length < limits.total_max}}" class="reference-add" data-target="reference" bindtap="chooseMaterial" aria-role="button" aria-label="添加图片、视频或音频"><text class="plus">+</text><text>添加图片、视频或音频</text></view>
         <block wx:for="{{references}}" wx:key="media_id">
           <view wx:if="{{item.media_type === 'image' || item.media_type === 'video'}}" class="reference-visual">
             <view class="reference-preview">
               <image wx:if="{{item.media_type === 'image' && item.preview_url}}" src="{{item.preview_url}}" mode="aspectFill" data-id="{{item.media_id}}" catchtap="previewReference" />
-              <video wx:elif="{{item.media_type === 'video' && item.media_url && !item.preview_error}}" id="{{item.video_dom_id}}" src="{{item.media_url}}" poster="{{item.preview_url}}" controls="{{true}}" show-center-play-btn="{{true}}" object-fit="cover" data-id="{{item.media_id}}" bindplay="onReferenceVideoPlay" binderror="mediaPreviewError" />
+              <video wx:elif="{{item.media_type === 'video' && item.media_url && !item.preview_error && !mediaTarget && !libraryTab && !inlinePreviewVisible}}" id="{{item.video_dom_id}}" src="{{item.media_url}}" poster="{{item.preview_url}}" controls="{{true}}" show-center-play-btn="{{true}}" object-fit="cover" data-id="{{item.media_id}}" bindplay="onReferenceVideoPlay" binderror="mediaPreviewError" />
               <view wx:else class="preview-fallback">{{item.preview_error ? '视频预览暂不可用' : (item.media_type === 'video' ? '视频暂无可用预览' : '图片预览加载失败')}}</view>
               <text class="reference-tag">{{item.media_type === 'video' ? '视频' : '图片'}} {{item.display_index}}{{item.duration ? ' · ' + item.duration + '秒' : ''}}</text>
               <text class="remove" data-id="{{item.media_id}}" catchtap="removeReference">×</text>
@@ -60,7 +70,6 @@
             <input class="purpose-input" value="{{item.purpose}}" maxlength="120" data-id="{{item.media_id}}" bindinput="updateReferencePurpose" placeholder="说明用途" />
           </view>
         </block>
-        <view wx:if="{{references.length < limits.total_max}}" class="reference-add" data-target="reference" bindtap="chooseMaterial" aria-role="button" aria-label="添加图片、视频或音频"><text class="plus">+</text></view>
       </view>
       <block wx:for="{{references}}" wx:key="media_id">
         <view wx:if="{{item.media_type === 'audio'}}" class="audio-reference">
@@ -73,32 +82,73 @@
     </view>
 
     <text wx:if="{{audioPreviewError}}" class="media-error">{{audioPreviewError}}</text>
-    <view class="section-block prompt-section">
-      <view class="section-heading"><text>画面描述</text><view class="prompt-actions"><text class="polish-link {{!polishCapability.enabled ? 'polish-link-disabled' : ''}}" bindtap="startPolish" aria-role="button">{{polishing ? '润色中…' : (polishCapability.enabled ? 'AI 润色 · ' + polishCapability.total_stones + ' 灵石' : 'AI 润色')}}</text><text class="tutorial-link" bindtap="openTutorial" aria-role="button">写法教程 ›</text></view></view>
-      <view class="prompt-box">
-        <textarea wx:if="{{activeTab === 'creation'}}" class="prompt-input" maxlength="7000" value="{{prompt}}" data-field="prompt" bindinput="inputField" placeholder="描述主体、环境、镜头运动和光线…" cursor-spacing="150" />
-        <textarea wx:else class="prompt-input" maxlength="7000" value="{{reference_prompt}}" data-field="reference_prompt" bindinput="inputField" placeholder="说明每项参考素材的用途，例如图片1控制风格…" cursor-spacing="150" />
-        <view class="prompt-footer"><text>{{activeTab === 'creation' ? prompt.length : reference_prompt.length}} / 7000</text></view>
-      </view>
-    </view>
 
     <view class="section-block settings-section">
       <view class="section-heading"><text>生成设置</text></view>
-      <view class="setting-grid">
-        <picker mode="selector" range="{{ratioOptions}}" value="{{ratioIndex}}" data-field="ratio" bindchange="changeSetting"><view class="setting-picker"><text>{{ratioLabel}}</text><mini-icon class="picker-chevron" name="chevron-left" size="13px" /></view></picker>
-        <picker mode="selector" range="{{durationOptions}}" value="{{durationIndex}}" data-field="duration" bindchange="changeSetting"><view class="setting-picker"><text>{{durationLabel}}</text><mini-icon class="picker-chevron" name="chevron-left" size="13px" /></view></picker>
-        <picker mode="selector" range="{{resolutionOptions}}" value="{{resolutionIndex}}" data-field="resolution" bindchange="changeSetting"><view class="setting-picker"><text>{{resolutionLabel}}</text><mini-icon class="picker-chevron" name="chevron-left" size="13px" /></view></picker>
-        <picker mode="selector" range="{{quantityOptions}}" value="{{quantityIndex}}" data-field="quantity" bindchange="changeSetting"><view class="setting-picker"><text>{{quantityLabel}}</text><mini-icon class="picker-chevron" name="chevron-left" size="13px" /></view></picker>
+      <view class="duration-control">
+        <view class="duration-head"><text>视频时长</text><text class="duration-current">{{durationPreviewLabel || durationLabel}}</text></view>
+        <block wx:if="{{durationOptions.length}}">
+          <slider class="duration-slider" min="0" max="{{durationOptions.length > 1 ? durationOptions.length - 1 : 1}}" step="1" value="{{durationIndex}}" disabled="{{durationOptions.length < 2 || submitting}}" activeColor="#a87341" backgroundColor="#e6dbcd" block-size="18" block-color="#fffdf9" bindchanging="previewDuration" bindchange="commitDuration" bindtouchend="finishDurationDrag" bindtouchcancel="finishDurationDrag" aria-label="视频时长，{{durationPreviewLabel || durationLabel}}" />
+          <view class="duration-limits"><text>{{durationOptions[0]}}秒</text><text wx:if="{{durationOptions.length > 1}}">{{durationOptions[durationOptions.length - 1]}}秒</text></view>
+        </block>
+        <text wx:else class="optional">当前清晰度暂无可选时长</text>
+      </view>
+      <view class="setting-grid {{quantityOptions.length > 1 ? 'setting-grid-many' : ''}}">
+        <picker mode="selector" range="{{resolutionOptions}}" value="{{resolutionIndex}}" data-field="resolution" bindchange="changeSetting">
+          <view class="setting-picker"><text class="setting-label">清晰度</text><view class="setting-value"><text>{{resolutionLabel}}</text><mini-icon class="picker-chevron" name="chevron-left" size="12px" /></view></view>
+        </picker>
+        <picker mode="selector" range="{{ratioOptions}}" value="{{ratioIndex}}" data-field="ratio" bindchange="changeSetting" disabled="{{ratioOptions.length < 2}}">
+          <view class="setting-picker"><text class="setting-label">画面比例</text><view class="setting-value"><text>{{ratioLabel}}</text><mini-icon wx:if="{{ratioOptions.length > 1}}" class="picker-chevron" name="chevron-left" size="12px" /></view></view>
+        </picker>
+        <picker wx:if="{{quantityOptions.length > 1}}" mode="selector" range="{{quantityOptions}}" value="{{quantityIndex}}" data-field="quantity" bindchange="changeSetting">
+          <view class="setting-picker"><text class="setting-label">数量</text><view class="setting-value"><text>{{quantityLabel}}</text><mini-icon class="picker-chevron" name="chevron-left" size="12px" /></view></view>
+        </picker>
       </view>
     </view>
 
-    <view wx:if="{{error}}" class="message message-error">{{error}}</view>
-    <view wx:if="{{notice}}" class="message">{{notice}}</view>
-    <view class="page-spacer" />
+    <view class="draft-row">
+      <input class="draft-name" maxlength="60" value="{{name}}" data-field="name" bindinput="inputField" placeholder="创作名称（选填）" />
+      <button class="draft-save" bindtap="saveDraft" loading="{{saving}}" disabled="{{inlineBatchId || loading || draftLoading || draftLoadError || saving || quoting || submitting || polishing}}">存草稿</button>
+      <text class="form-link" bindtap="openRecords" role="button">创作记录</text>
+    </view>
+
+    <view wx:if="{{error}}" class="message message-error" aria-live="polite">{{error}}</view>
+    <view wx:if="{{notice}}" class="message" aria-live="polite">{{notice}}</view>
+    <view id="studio-result-anchor" wx:if="{{inlineBatchId && !inlineResultCollapsed}}" class="section-block result-section">
+      <inline-result batch-id="{{inlineBatchId}}" bind:close="collapseInlineResult" bind:previewchange="onInlinePreviewChange" />
+    </view>
 
     <view class="bottom-bar">
-      <text class="bottom-hint {{quoteStatus === 'error' ? 'price-retry' : ''}}" bindtap="retryQuote">{{quoteHint}}</text>
-      <button class="quote-button" bindtap="generateVideo" loading="{{submitting}}" disabled="{{saving || quoting || submitting || polishing || submissionUncertain || !quoteReady || !capabilities.enabled || !selectedModeEnabled}}">生成视频</button>
+      <text wx:if="{{inlineBatchId}}" class="bottom-hint">生成进度在本页更新</text>
+      <text wx:else class="bottom-hint {{quoteReady ? 'price-ready' : ''}} {{quoteStatus === 'error' ? 'price-retry' : ''}}" bindtap="retryQuote" aria-live="polite">{{durationPreviewLabel ? '松手后更新报价' : quoteHint}}</text>
+      <button wx:if="{{inlineBatchId && inlineResultCollapsed}}" class="quote-button" bindtap="expandInlineResult">查看进度</button>
+      <button wx:elif="{{inlineBatchId}}" class="quote-button" bindtap="closeInlineResult">继续创作</button>
+      <button wx:else class="quote-button" bindtap="generateVideo" loading="{{submitting}}" disabled="{{saving || quoting || submitting || polishing || submissionUncertain || durationPreviewLabel || !quoteReady || !capabilities.enabled || !selectedModeEnabled}}">生成视频</button>
+    </view>
+
+    <material-sheet wx:if="{{mediaTarget}}" target="{{mediaTarget}}" capabilities="{{capabilities}}" bind:selected="selectMaterial" bind:close="closeMaterial" />
+
+    <view wx:if="{{libraryTab}}" class="library-mask" bindtap="closeLibrary">
+      <view class="library-sheet" role="dialog" aria-label="{{libraryTab === 'prompts' ? '我的提示词' : '创作记录'}}" catchtap="ignoreLibraryTap">
+        <view class="library-header">
+          <text>{{libraryTab === 'prompts' ? '我的提示词' : '创作记录'}}</text>
+          <button class="library-close" bindtap="closeLibrary" aria-label="关闭">×</button>
+        </view>
+        <view wx:if="{{libraryTab !== 'prompts'}}" class="library-tabs">
+          <text class="library-tab {{libraryTab === 'drafts' ? 'library-tab-active' : ''}}" data-tab="drafts" bindtap="changeLibraryTab" role="button">草稿</text>
+          <text class="library-tab {{libraryTab === 'batches' ? 'library-tab-active' : ''}}" data-tab="batches" bindtap="changeLibraryTab" role="button">任务</text>
+        </view>
+        <scroll-view scroll-y class="library-list">
+          <view wx:for="{{libraryItems}}" wx:key="id" class="library-row" data-index="{{index}}" bindtap="selectLibraryItem" role="button">
+            <view class="library-item"><text class="library-name">{{item.name}}</text><text wx:if="{{item.checkedAt}}" class="optional">{{item.checkedAt}}</text></view>
+            <mini-icon name="chevron-right" size="24rpx" aria-hidden="true" />
+          </view>
+          <text wx:if="{{libraryLoading}}" class="library-empty">正在读取…</text>
+          <view wx:elif="{{libraryError}}" class="library-empty"><text>{{libraryError}}</text><text class="form-link" bindtap="retryLibrary" role="button">重试</text></view>
+          <text wx:elif="{{!libraryItems.length}}" class="library-empty">{{libraryTab === 'drafts' ? '暂无草稿' : libraryTab === 'batches' ? '暂无任务' : '暂无提示词'}}</text>
+          <text wx:elif="{{libraryMore}}" class="library-empty form-link" bindtap="moreLibrary" role="button">加载更多</text>
+        </scroll-view>
+      </view>
     </view>
   </view>
 </block>

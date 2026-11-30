@@ -141,7 +141,7 @@ function setConsent(accepted, source) {
 // lifecycle callbacks never await this promise; declining leaves reading/sharing intact.
 function consentPublicPage(page) {
   const policy=routes.policy(page&&page.route);
-  return policy.collect && !(policy.excludeSelf&&page.data&&page.data.isSelfHomepage);
+  return !trackingPreview(page)&&policy.collect&&!(policy.excludeSelf&&page.data&&page.data.isSelfHomepage);
 }
 // 统一同步页面上的同意状态：所有弹窗出口（确认/取消/异常/失败）都走这里，
 // 避免存储恢复或告知刷新后页面仍停留在旧的 consented / pending / notice。
@@ -161,12 +161,13 @@ function syncConsentPageState(target) {
   });
 }
 function showConsentChoices(page, manual=false) {
+  if(trackingPreview(page))return Promise.resolve(false);
   if(!manual && !consentPublicPage(page)) return Promise.resolve(false);
   if(consentRequest) return consentRequest;
   const request=refreshConfig().then(value=>{
     const target=manual?page:consentPage;
     // manual 由"我的"页主动触发，页面本身不是采集页，跳过采集页可见性校验。
-    if(!target || (!manual&&(target.__trackingConsentVisible!==true||!consentPublicPage(target))))return false;
+    if(!target || trackingPreview(target) || (!manual&&(target.__trackingConsentVisible!==true||!consentPublicPage(target))))return false;
     // 配置失效（停用/缺字段/请求失败）也要把页面同步到最新状态，避免保留旧的询问块。
     syncConsentPageState(target);
     if(value.enabled!==true || !value.consent_version || !value.privacy_notice || typeof wx.showModal!=='function')return false;
@@ -195,7 +196,7 @@ function showConsentChoices(page, manual=false) {
             resolve(closed);
             return;
           }
-          if((!manual&&(target.__trackingConsentVisible!==true||!consentPublicPage(target))) || revision!==consentRevision || version!==config.consent_version || notice!==config.privacy_notice || config.enabled!==true){syncConsentPageState(target);resolve(false);return;}
+          if(trackingPreview(target) || (!manual&&(target.__trackingConsentVisible!==true||!consentPublicPage(target))) || revision!==consentRevision || version!==config.consent_version || notice!==config.privacy_notice || config.enabled!==true){syncConsentPageState(target);resolve(false);return;}
           const ok=setConsent(accepted);
           if(!ok&&accepted===true&&typeof wx.showToast==='function')wx.showToast({title:'开启暂未保存成功，请稍后重试',icon:'none'});
           // 页面状态从真实选择派生：写入失败时不得显示成功（关闭失败已在本会话停止采集）；
@@ -243,18 +244,37 @@ async function prepareShare(page, original, channel, cacheKey, emitIntent = true
   const target=splitPath(channel==='timeline'?'/'+sourceRoute+'?'+(original.query||''):original.path,sourceRoute);
   if (!routes.policy(target.route).collect) return original;
   const content=routes.binding(target.route,target.query);
-  let context=state && state.context;
+  const pageContext=state && state.context;
+  const bindingAtStart=state && state.content;
+  const requestAtStart=state && state.request;
+  const shareRevisionAtStart=state && state.shareRevision;
+  // A cold direct entry can obtain a separate credential for the share target.
+  // A pending inbound share needs its own verified parent before it can be forwarded.
+  const validPage=()=>!state || (s.get(page)===state && (pageContext ? state.context===pageContext :
+    emitIntent && !cacheKey && state.visible && state.ready && state.content===bindingAtStart &&
+    state.request===requestAtStart && state.shareRevision===shareRevisionAtStart && !state.share &&
+    !state.pendingEntry?.previous?.share_id && !state.context?.share_id));
+  const validShare=()=>isCurrent() && validityAtStart===entryInvalidation &&
+    accountAtStart===safely(()=>String(wx.getStorageSync('token')||''),'') && s.diagnostics().enabled && validPage();
+  if(!validShare())return original;
+  let context=pageContext;
   try {
-    if(!context){if(!instance)instance=await anonymousInstance();context=await api.request('/entry','POST',{route_key:target.route,content_id:content.id,content_version:content.version,client_instance:instance,anonymous_id:instance,consent_version:enabledConsent()},undefined,true);}
-    if(!context.entry_token)return original;
-    let version=content.version || (state && state.route===target.route && state.content.id===content.id ? context.content_version : 0);
+    if(!context){
+      if(!instance)instance=await anonymousInstance();
+      if(!validShare())return original;
+      context=await api.request('/entry','POST',{route_key:target.route,content_id:content.id,content_version:content.version,client_instance:instance,anonymous_id:instance,consent_version:enabledConsent()},undefined,true);
+    }
+    if(!context.entry_token || !validShare())return original;
+    let version=content.version || (!pageContext || (state.route===target.route && state.content.id===content.id) ? context.content_version : 0);
     if(content.id && !version){const targetEntry=await api.request('/entry','POST',{route_key:target.route,content_id:content.id,client_instance:instance,anonymous_id:instance,consent_version:enabledConsent()},undefined,true);version=targetEntry.content_version;}
+    if(!validShare())return original;
     const share=await api.request('/shares','POST',{route_key:target.route,content_id:content.id,content_version:version,
       parent_share_id:context.share_id || undefined,channel,prepared:emitIntent===false,idempotency_key:id()},context.entry_token,true);
-    if (!isCurrent() || !share.share_token || validityAtStart!==entryInvalidation || accountAtStart!==safely(()=>String(wx.getStorageSync('token')||''),'') || !s.diagnostics().enabled || (state && (s.get(page)!==state || state.context!==context))) return original;
+    if(!share.share_token || !validShare())return original;
     const cacheState=state || (page.__trackingShareState=page.__trackingShareState||{shareCache:{}});
-    if(cacheKey) { cacheState.shareIds=cacheState.shareIds||{}; cacheState.shareIds[cacheKey]={id:share.share_id,context,route:state?state.route:target.route,content:state?state.content:content,expires:share.expires_at ? Date.parse(share.expires_at):Date.now()+300000,account:accountAtStart,validity:validityAtStart,view:state&&state.view}; }
-    if(emitIntent)s.shareIntent(context,state?state.route:target.route,state?state.content:content,share.share_id,channel);
+    const intentRoute=pageContext?state.route:target.route, intentContent=pageContext?bindingAtStart:content;
+    if(cacheKey) { cacheState.shareIds=cacheState.shareIds||{}; cacheState.shareIds[cacheKey]={id:share.share_id,context,route:intentRoute,content:intentContent,expires:share.expires_at ? Date.parse(share.expires_at):Date.now()+300000,account:accountAtStart,validity:validityAtStart,view:state&&state.view}; }
+    if(emitIntent)s.shareIntent(context,intentRoute,intentContent,share.share_id,channel);
     return channel==='timeline' ? { ...original,query:appendToken('?'+(original.query||''),share.share_token).replace(/^\?/,'') } : {...original,path:appendToken(original.path||'/'+state.route,share.share_token)};
   } catch (error) {
     if(state)state.shareFailure={stage:'share_prepare',statusCode:Number(error&&error.statusCode)||0,code:error&&error.code||'unavailable',networkError:!!(error&&error.networkError)};
@@ -292,7 +312,7 @@ function preheatTimelineShare(page, original) {
   // storage between SDK heartbeats. Core boundaries are safe under observers.
   if(s)s.observation(page);
   const state=s&&s.get(page);
-  if(!s||!s.diagnostics().enabled||!state||page.__trackingConsentVisible===false||!original||typeof original!=='object'||!Object.keys(original).length)return Promise.resolve(null);
+  if(!s||!s.diagnostics().enabled||!state||trackingPreview(page)||page.__trackingConsentVisible===false||!original||typeof original!=='object'||!Object.keys(original).length)return Promise.resolve(null);
   const key=timelineCacheKey(original),account=safely(()=>String(wx.getStorageSync('token')||''),''),validity=entryInvalidation;
   const binding=JSON.stringify(state.content),cached=cachedTimeline(state,key);
   state.timelineKey=key;
@@ -367,6 +387,17 @@ function plainShareMode(route,options) {
 function managementPreviewMode(route,options) {
   return String(route||'').replace(/^\//,'')==='pages/contentreader/contentreader'&&String(options&&options.management_preview||'')==='1';
 }
+function workbenchPreviewMode(route,options) {
+  return String(route||'').replace(/^\//,'')==='pages/contentreader/contentreader'&&String(options&&options.workbench_preview||'')==='1';
+}
+function trackingPreview(page) {
+  return page?.__trackingManagementPreview===true||page?.__trackingWorkbenchPreview===true;
+}
+function updateTrackingMode(page,route,options) {
+  page.__trackingPlainShare=plainShareMode(route,options);
+  page.__trackingManagementPreview=managementPreviewMode(route,options);
+  page.__trackingWorkbenchPreview=workbenchPreviewMode(route,options);
+}
 function showTimelineShareMenu(page, hasCustomTimelineShare) {
   if(page.__trackingManagementPreview===true){
     if(typeof wx.hideShareMenu==='function')wx.hideShareMenu({menus:['shareAppMessage','shareTimeline']});
@@ -381,12 +412,41 @@ function showTimelineShareMenu(page, hasCustomTimelineShare) {
     return;
   }
   const state=sdk&&sdk.get(page);
-  if(sdk&&sdk.diagnostics().enabled&&state&&state.timelineStatus==='pending'){
-    if(typeof wx.showShareMenu==='function')wx.showShareMenu({menus:['shareAppMessage']});
-    if(typeof wx.hideShareMenu==='function')wx.hideShareMenu({menus:['shareTimeline']});
-    return;
-  }
-  if(typeof wx.showShareMenu==='function')wx.showShareMenu({menus:['shareAppMessage','shareTimeline'],fail(error){console.warn('分享菜单开启失败',page.route,error);}});
+  const timelineBlocked=page.data?.timelineShareReady===false
+    || Boolean(sdk&&sdk.diagnostics().enabled&&state&&state.timelineStatus==='pending');
+  const menus=timelineBlocked?['shareAppMessage']:['shareAppMessage','shareTimeline'];
+  if(typeof wx.showShareMenu==='function')wx.showShareMenu({menus,fail(error){console.warn('分享菜单开启失败',page.route,error);}});
+  if(timelineBlocked&&typeof wx.hideShareMenu==='function')wx.hideShareMenu({menus:['shareTimeline']});
+}
+const READER_FRIEND_SHARE_WAIT_MS=2600;
+function trackReaderFriendShare(page, original) {
+  sdk.observation(page);
+  const state=sdk.get(page),content=state?.content,shareRevision=state?.shareRevision;
+  const previewOptions=page.__trackingWorkbenchPreview?page.__trackingOptions:null;
+  const validAtTap=captureEntryValidity();
+  let finished=false,cover=original,trackedPath=original.path;
+  const current=()=>!finished&&validAtTap()&&sdk.diagnostics().enabled&&
+    sdk.get(page)===state&&state?.content===content&&state?.shareRevision===shareRevision&&
+    (!previewOptions||page.__trackingOptions===previewOptions);
+  const promise=new Promise(resolve=>{
+    const finish=()=>{
+      if(finished)return;
+      clearTimeout(timeout);
+      const path=current()?trackedPath:original.path;
+      const unavailable=current()&&path===original.path;
+      finished=true;
+      if(unavailable)safely(()=>wx.showToast({title:'已使用普通分享，下次分享可重试访问记录',icon:'none'}));
+      resolve({...cover,path});
+    };
+    // WeChat's share callback uses one Promise. Run the independently
+    // prepared cover and tracking path within the same deadline.
+    const timeout=setTimeout(finish,READER_FRIEND_SHARE_WAIT_MS);
+    const image=Promise.resolve(original.promise).then(value=>{cover={...original,...value};},()=>{});
+    const attribution=prepareShare(page,original,'app_message',undefined,true,current)
+      .then(value=>{trackedPath=value.path;},()=>{});
+    Promise.all([image,attribution]).then(finish);
+  });
+  return {...original,promise};
 }
 function wrapPage(definition) {
   const result={...definition};
@@ -440,9 +500,8 @@ function wrapPage(definition) {
     safely(() => {
       this.__trackingOptions=options||{};
       const route=String(this.route||'').replace(/^\//,'');
-      this.__trackingPlainShare=plainShareMode(route,options);
-      this.__trackingManagementPreview=managementPreviewMode(route,options);
-      if (routes.policy(route).collect&&!this.__trackingPlainShare&&!this.__trackingManagementPreview) {
+      updateTrackingMode(this,route,options);
+      if (routes.policy(route).collect&&!this.__trackingPlainShare&&!trackingPreview(this)) {
         const s=getSDK(); if (s) {
           s.register(this,route,routes.binding(route,options||{}),(options||{}).st,(options||{}).ht);
           this.__trackingTimelineStop=s.observe(this,()=>{if(this.__trackingConsentVisible===true){safely(()=>warmTimeline(this));showTimelineShareMenu(this,hasCustomTimelineShare);}});
@@ -455,23 +514,34 @@ function wrapPage(definition) {
           // Sharing readiness must work even when analytics is unavailable.
           updateReady(this);
           warmTimeline(this);
-          if(Object.prototype.hasOwnProperty.call(data,'contentReady')&&this.__trackingConsentVisible===true)showTimelineShareMenu(this,hasCustomTimelineShare);
+          if(this.__trackingConsentVisible===true && ('contentReady' in data || 'timelineShareReady' in data)) {
+            showTimelineShareMenu(this,hasCustomTimelineShare);
+          }
         }); if(callback)callback.call(this); });
       };
     });
     return invoke('onLoad',this,arguments);
   };
   result.onReady=function() { const output=invoke('onReady',this,arguments); safely(()=>{this.__trackingRendered=true; updateReady(this);warmTimeline(this);if(this.__trackingConsentVisible===true)showTimelineShareMenu(this,hasCustomTimelineShare);}); return output; };
-  result.onShow=function() { const output=invoke('onShow',this,arguments); safely(()=>{consentPageVisible(this,!this.__trackingManagementPreview);const s=getSDK();if(s&&this.__trackingManagementPreview!==true)s.show(this);updateReady(this);warmTimeline(this);showTimelineShareMenu(this,hasCustomTimelineShare);}); return output; };
-  result.onHide=function() { safely(()=>{consentPageVisible(this,false);cancelTimeline(this);if(sdk)sdk.hide(this,false);}); return invoke('onHide',this,arguments); };
-  result.onUnload=function() { safely(()=>{consentPageVisible(this,false);cancelTimeline(this);if(this.__trackingTimelineStop)this.__trackingTimelineStop();if(sdk)sdk.hide(this,true);}); return invoke('onUnload',this,arguments); };
+  result.onShow=function() { this.__trackingPageVisible=true; const output=invoke('onShow',this,arguments); safely(()=>{consentPageVisible(this,!trackingPreview(this));const s=getSDK();if(s&&!trackingPreview(this))s.show(this);updateReady(this);warmTimeline(this);showTimelineShareMenu(this,hasCustomTimelineShare);}); return output; };
+  result.onHide=function() { this.__trackingPageVisible=false; safely(()=>{consentPageVisible(this,false);cancelTimeline(this);if(sdk)sdk.hide(this,false);}); return invoke('onHide',this,arguments); };
+  result.onUnload=function() { this.__trackingPageVisible=false; safely(()=>{consentPageVisible(this,false);cancelTimeline(this);if(this.__trackingTimelineStop)this.__trackingTimelineStop();if(sdk)sdk.hide(this,true);}); return invoke('onUnload',this,arguments); };
   result.onShareAppMessage=function() {
     const route=String(this.route||'').replace(/^\//,'');
     const query=publicShareQuery(this);
     const original=hasCustomAppShare?invoke('onShareAppMessage',this,arguments):{
       title:DEFAULT_SHARE_TITLE,path:routes.policy(route).collect?'/'+route+(query?'?'+query:''):'/pages/index/index'
     };
-    if (!original || typeof original!=='object' || this.__trackingPlainShare || !sdk || !sdk.diagnostics().enabled) return original;
+    if (!original || typeof original!=='object' || this.__trackingManagementPreview || this.__trackingPlainShare || !sdk || !sdk.diagnostics().enabled) return original;
+    // A workbench preview has no page observation. The explicit friend
+    // gesture can still create a cold entry for the public destination.
+    if(route==='pages/contentreader/contentreader'&&original.path){
+      try{return trackReaderFriendShare(this,original);}
+      catch(_){
+        console.warn('[tracking] 作品分享归因准备失败');
+        return original;
+      }
+    }
     // Original callback executes once. Preserve original synchronous fallback, title/image and original promise semantics.
     return {...original,promise:Promise.resolve(original.promise || {}).then(value=>new Promise(resolve=>{
       const fallback={...original,...value}; const timeout=setTimeout(()=>resolve(fallback),1800);
@@ -480,7 +550,7 @@ function wrapPage(definition) {
   };
   result.onShareTimeline=function() {
     const original=hasCustomTimelineShare?timelineShareValue(invoke('onShareTimeline',this,arguments)):defaultTimeline(this);
-    if(!original||this.__trackingPlainShare||!sdk||!sdk.diagnostics().enabled)return original;
+    if(!original||trackingPreview(this)||this.__trackingPlainShare||!sdk||!sdk.diagnostics().enabled)return original;
     const state=sdk.get(this),key=timelineCacheKey(original),cached=cachedTimeline(state,key);
     if(cached){const meta=state.shareIds[key];sdk.shareIntent(meta.context,meta.route,meta.content,meta.id,'timeline');return cached;}
     // Normally the native menu opens after preheating. Programmatic calls,
@@ -517,9 +587,8 @@ function install() {
           if(options&&options.path&&options.query&&typeof getCurrentPages==='function'){
             const pages=getCurrentPages(),page=pages[pages.length-1];
             if(page&&page.route===options.path){
-              if(plainShareMode(options.path,options.query)){
-                const current=s&&s.get(page);if(current)s.hide(page,true);
-                page.__trackingPlainShare=true;
+              if(plainShareMode(options.path,options.query)||managementPreviewMode(options.path,options.query)||workbenchPreviewMode(options.path,options.query)){
+                resolvePageOptions(page,options.query,false);
               }
               if(typeof page.queueProfileEntry==='function')page.queueProfileEntry(options.query);
               else if(typeof page.acceptExternalEntry==='function')page.acceptExternalEntry(options.query);
@@ -536,12 +605,17 @@ function install() {
 function resolvePageOptions(page, options, applyAttribution = true) {
  page.__trackingOptions=options;
  const route=String(page&&page.route||'').replace(/^\//,'');
- const plain=plainShareMode(route,options),s=getSDK();
+ const wasPreview=trackingPreview(page),s=getSDK();
+ updateTrackingMode(page,route,options);
+ const preview=trackingPreview(page);
+ if(preview||wasPreview)consentPageVisible(page,!preview&&page.__trackingPageVisible===true);
  let p=s&&s.get(page);
- if(plain){if(p)s.hide(page,true);page.__trackingPlainShare=true;p=null;}
- else {
-  page.__trackingPlainShare=false;
-  if(s&&routes.policy(route).collect&&!p){p=s.register(page,route,routes.binding(route,options||{}),(options||{}).st,(options||{}).ht);if(page.__trackingConsentVisible===true)s.show(page);}
+ if(preview||page.__trackingPlainShare){
+  if(p)s.hide(page,true);
+  p=null;
+ }else if(s&&routes.policy(route).collect&&!p){
+  p=s.register(page,route,routes.binding(route,options||{}),(options||{}).st,(options||{}).ht);
+  if(page.__trackingConsentVisible===true)s.show(page);
  }
  if(p&&applyAttribution){p.share=options.st||'';p.handoff=p.share?options.ht||'':'';p.shareRevision=(p.shareRevision||0)+1;}
  updateReady(page);

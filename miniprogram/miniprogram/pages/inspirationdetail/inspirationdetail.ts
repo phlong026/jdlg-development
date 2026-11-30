@@ -1,6 +1,6 @@
 import { getPageCache, prefetchImages, setPageCache } from '../../utils/perf';
 import { normalizeCosUrl } from '../../utils/asset';
-import { prepareShareCardImage } from '../../utils/shareImage';
+import { contentShareFallbackImage, prepareShareCardImage, prepareTimelineShareImage } from '../../utils/shareImage';
 import { fetchFavoriteStatus, toggleFavorite } from '../../utils/favoriteApi';
 
 const API_BASE_URL = 'https://api.jiadilingguang.com';
@@ -8,6 +8,7 @@ const API_BASE_URL = 'https://api.jiadilingguang.com';
 export {};
 
 const INSPIRATION_DETAIL_CACHE_TTL = 2 * 60 * 1000;
+const FRIEND_SHARE_IMAGE_WAIT_MS = 800;
 
 function buildInspirationDetailCacheKey(inspirationId: number) {
   return `inspiration-detail:${Number(inspirationId || 0)}`;
@@ -36,6 +37,7 @@ Page({
     currentImage: '',
     shareImageUrl: '',
     shareImageSourceUrl: '',
+    timelineShareImageUrl: '',
     navTop: 0,
     navBarHeight: 72,
     isFavorited: false,
@@ -189,11 +191,13 @@ Page({
   applyDetail(detail: InspirationDetail) {
     const normalizedImages = (Array.isArray(detail.images) ? detail.images : []).map((img: string) => normalizeCosUrl(img));
     const normalizedCover = normalizeCosUrl(detail.cover_image || '');
-    const shareSourceUrl = normalizedImages[0] || normalizedCover || '';
+    const shareSourceUrl = normalizedImages.find(Boolean) || normalizedCover || '';
+    const sourceChanged = shareSourceUrl !== this.data.shareImageSourceUrl;
     this.setData({
       detail,
       currentImage: shareSourceUrl,
       loading: false,
+      ...(sourceChanged ? { shareImageSourceUrl: shareSourceUrl, shareImageUrl: '', timelineShareImageUrl: '' } : {}),
     });
     void prefetchImages([normalizedCover, ...normalizedImages], 2);
     void this.prepareCurrentShareImage(shareSourceUrl);
@@ -229,41 +233,51 @@ Page({
 
   onShareAppMessage() {
     const title = this.data.detail?.title || '模板详情';
-    return {
+    const sourceUrl = this.data.shareImageSourceUrl;
+    const share = {
       title,
       path: `/pages/inspirationdetail/inspirationdetail?id=${this.data.inspirationId}`,
-      imageUrl: this.data.shareImageUrl || String(this.data.currentImage || this.data.detail?.cover_image || '').trim(),
+      imageUrl: this.data.shareImageUrl || sourceUrl || contentShareFallbackImage(),
+    };
+    if (!sourceUrl || this.data.shareImageUrl) return share;
+
+    const promise = new Promise<typeof share>(resolve => {
+      const timeout = setTimeout(() => resolve(share), FRIEND_SHARE_IMAGE_WAIT_MS);
+      const finish = (imageUrl: string) => {
+        clearTimeout(timeout);
+        resolve(imageUrl ? { ...share, imageUrl } : share);
+      };
+      void prepareShareCardImage(sourceUrl, 'cover').then(finish, () => finish(''));
+    });
+    return { ...share, promise };
+  },
+
+  getTimelineSharePayload() {
+    return {
+      title: this.data.detail?.title || '模板详情',
+      query: `id=${this.data.inspirationId}`,
+      imageUrl: this.data.timelineShareImageUrl || this.data.shareImageSourceUrl || contentShareFallbackImage(true),
     };
   },
 
   onShareTimeline() {
-    const title = this.data.detail?.title || '模板详情';
-    return {
-      title,
-      query: `id=${this.data.inspirationId}`,
-      imageUrl: this.data.shareImageUrl || String(this.data.currentImage || this.data.detail?.cover_image || '').trim(),
-    };
+    return this.getTimelineSharePayload();
   },
 
-  async prepareCurrentShareImage(sourceUrl?: string) {
-    const shareSourceUrl = String(sourceUrl || this.data.currentImage || this.data.detail?.cover_image || '').trim();
-    if (!shareSourceUrl) {
-      this.setData({
-        shareImageUrl: '',
-        shareImageSourceUrl: '',
-      });
-      return;
-    }
-    this.setData({
-      shareImageUrl: '',
-      shareImageSourceUrl: shareSourceUrl,
-    });
-    const shareImageUrl = await prepareShareCardImage(shareSourceUrl);
-    if (this.data.shareImageSourceUrl !== shareSourceUrl) {
-      return;
-    }
-    if (shareImageUrl) {
-      this.setData({ shareImageUrl });
+  async prepareCurrentShareImage(shareSourceUrl: string) {
+    if (!shareSourceUrl) return;
+
+    try {
+      await Promise.all([
+        prepareShareCardImage(shareSourceUrl, 'cover').then(imageUrl => {
+          if (imageUrl && this.data.shareImageSourceUrl === shareSourceUrl) this.setData({ shareImageUrl: imageUrl });
+        }),
+        prepareTimelineShareImage(shareSourceUrl, 'contain-soft').then(imageUrl => {
+          if (imageUrl && this.data.shareImageSourceUrl === shareSourceUrl) this.setData({ timelineShareImageUrl: imageUrl });
+        }),
+      ]);
+    } catch (error) {
+      console.warn('[inspiration] 分享封面生成失败', error instanceof Error ? error.name : typeof error);
     }
   },
 });

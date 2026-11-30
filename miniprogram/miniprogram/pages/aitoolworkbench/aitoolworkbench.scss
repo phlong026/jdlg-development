@@ -468,7 +468,7 @@ page {
 }
 
 .aitoolworkbench-canvas-option {
-  height: 88rpx;
+  min-height: 100rpx;
   flex-direction: column;
   gap: 8rpx;
   background: rgba(255, 255, 255, 0.34);
@@ -505,6 +505,26 @@ page {
   color: #a28e78;
   font-size: 22rpx;
   font-weight: 500;
+}
+
+.aitoolworkbench-canvas-option.canvas-disabled {
+  gap: 4rpx;
+  border-color: #c9c4bc;
+  background: #ebe8e3;
+
+  .aitoolworkbench-canvas-icon {
+    border-color: #8b857f;
+  }
+
+  .aitoolworkbench-canvas-text {
+    color: #6f6b66;
+  }
+}
+
+.aitoolworkbench-canvas-hint {
+  color: #6f6b66;
+  font-size: 18rpx;
+  white-space: nowrap;
 }
 
 .aitoolworkbench-canvas-option.active {

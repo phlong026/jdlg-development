@@ -21,6 +21,7 @@ function loadLoginPage(extension, {
   const storage = {};
   const requests = [];
   const toasts = [];
+  const modals = [];
   const navigation = [];
   const guardOptions = [];
   const serverProfile = { id: loginResult.id, nickname: profileNickname, avatar: profileAvatar };
@@ -58,6 +59,7 @@ function loadLoginPage(extension, {
       throw new Error(`unexpected request: ${options.url}`);
     },
     showToast: options => toasts.push(options.title),
+    showModal: options => modals.push(options),
     switchTab: options => navigation.push({ method: 'switchTab', url: options.url }),
     reLaunch: options => navigation.push({ method: 'reLaunch', url: options.url }),
     navigateBack: options => navigation.push({ method: 'navigateBack', delta: options.delta }),
@@ -65,7 +67,9 @@ function loadLoginPage(extension, {
 
   vm.runInNewContext(code, {
     exports: {},
-    require: name => name.endsWith('profile-validation')
+    require: name => name.endsWith('wechat-login-agreement')
+      ? vm.runInNewContext(fs.readFileSync(path.join(root, 'miniprogram/utils/wechat-login-agreement.js'), 'utf8') + '\nexports;', { exports: {}, wx, Promise })
+      : name.endsWith('profile-validation')
       ? require(path.join(root, 'miniprogram/components/nickname-guard/profile-validation.js'))
       : name.endsWith('deviceFingerprint')
       ? {
@@ -103,7 +107,7 @@ function loadLoginPage(extension, {
     page,
     storage,
     requests,
-    toasts,
+    toasts, modals,
     navigation,
     guardShows: () => guardOptions.length,
     guardOptions,
@@ -112,6 +116,40 @@ function loadLoginPage(extension, {
 }
 
 for (const extension of ['ts', 'js']) {
+  test(`${extension}: 微信登录确认协议后自动勾选并只登录一次`, async () => {
+    const f = loadLoginPage(extension);
+    f.page.setData({ agreedPrivacy: false });
+    const start = f.page.handleWechatLogin();
+    await f.page.handleWechatLogin();
+    assert.equal(f.modals.length, 1);
+    assert.equal(f.modals[0].confirmText, '同意登录');
+    assert.match(f.modals[0].content, /用户协议.*隐私政策/);
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.storage.login_privacy_agreement, undefined);
+    f.modals[0].success({ confirm: true, cancel: false });
+    await start;
+    assert.equal(f.page.data.agreedPrivacy, true);
+    assert.equal(f.storage.login_privacy_agreement, true);
+    assert.equal(f.requests.filter(request => request.url.endsWith('/login')).length, 1);
+  });
+
+  test(`${extension}: 取消或离开微信登录页后不自动勾选或登录`, async () => {
+    const f = loadLoginPage(extension);
+    f.page.setData({ agreedPrivacy: false });
+    const cancelled = f.page.handleWechatLogin();
+    assert.equal(f.modals.length, 1);
+    f.modals[0].success({ confirm: false, cancel: true });
+    await cancelled;
+    assert.equal(f.page.data.loading, false);
+    const abandoned = f.page.handleWechatLogin();
+    f.page.onUnload();
+    f.modals[1].success({ confirm: true, cancel: false });
+    await abandoned;
+    assert.equal(f.page.data.agreedPrivacy, false);
+    assert.equal(f.storage.login_privacy_agreement, undefined);
+    assert.equal(f.requests.length, 0);
+  });
+
   test(`${extension}: 微信 code 登录缓存账号，服务器昵称头像完整后进入首页`, async () => {
     const fixture = loadLoginPage(extension);
     assert.equal(fixture.page.data.username, '');

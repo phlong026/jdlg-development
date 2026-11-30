@@ -66,3 +66,17 @@ test('collection API exposes the server message and status for conflict recovery
   requests[0].success({ statusCode: 409, data: { code: 409, msg: '合集已更新，请重新读取' } });
   await assert.rejects(pending, error => error.statusCode === 409 && /重新读取/.test(error.message));
 });
+
+test('collection API retains structured unavailable source details for editor repair', async () => {
+  const { api, requests } = loadAPI(false);
+  const detail = { reason: 'project_collection_sources_unavailable', unavailable_items: [{ content_id: 'content-0001', content_version: 2 }] };
+  const pending = api.saveCollection({ title: '精选' }, 'collection-1');
+  requests[0].success({ statusCode: 404, data: { code: 404, msg: '请移除失效作品后重试', data: detail } });
+  await assert.rejects(pending, error => {
+    assert.equal(error.statusCode, 404);
+    assert.equal(error.code, 404);
+    assert.equal(error.data, detail);
+    assert.match(error.message, /移除失效作品/);
+    return true;
+  });
+});

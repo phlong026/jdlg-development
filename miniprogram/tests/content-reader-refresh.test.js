@@ -77,7 +77,7 @@ function harness(options = {}) {
   };
   let plays = 0, pauses = 0;
   const wx = {
-    hideShareMenu() {}, showShareMenu() {},
+    hideShareMenu() {}, showShareMenu() {}, nextTick(callback) { callback(); },
     getWindowInfo: () => ({ windowWidth: 400, windowHeight: 800, statusBarHeight: 20 }),
     createVideoContext: () => ({ pause() { pauses += 1; }, play() { plays += 1; } }),
     getStorageSync: key => options.storage?.[key] || null,
@@ -118,6 +118,24 @@ test('authorized management preview reads exact version without initializing tra
   assert.equal(page.data.contentReady, true);
   assert.deepEqual(trackingCalls, { resolve: 0, refresh: 0, preheat: 0 });
   assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
+});
+
+test('workbench preview of a published video loads public interactions without starting a customer visit', async () => {
+  const { page, trackingCalls } = harness({
+    firstContent: { title:'已发布视频', presentation:'video', media:[{ kind:'video', media_id:'video-one', url:'https://example.test/video.mp4' }] },
+    workbenchRequest: async () => { throw Error('published workbench preview must read through the public reader'); },
+  });
+  let interactions = 0;
+  page.loadNoteInteractions = () => { interactions++; };
+  page.options = { workbench_preview:'1', content_id:'content-0001', content_version:'1' };
+  await page.loadContent();
+  assert.equal(page.data.contentReady, true);
+  assert.equal(page.data.workbenchPreview, true);
+  assert.equal(page.data.presentationView.kind, 'video');
+  assert.equal(interactions, 1);
+  assert.equal(trackingCalls.refresh, 0, 'preview must not start analytics configuration');
+  assert.match(page.onShareAppMessage().path, /content_id=content-0001&content_version=1$/);
+  assert.doesNotMatch(page.onShareAppMessage().path, /workbench_preview/);
 });
 
 test('article reader renders downloaded backgrounds and inline images around the native video', async () => {

@@ -3,6 +3,7 @@
 const ORIGIN = 'https://api.jiadilingguang.com';
 const WORKBENCH = '/api/v1/miniprogram/workbench';
 const PUBLIC = '/api/v1/miniprogram/tracking';
+const MAX_ITEMS = 500;
 
 function queryString(query = {}) {
   const parts = [];
@@ -28,7 +29,7 @@ function request(path, method = 'GET', body = {}, authenticated = true) {
     success(response) {
       const result = response.data || {};
       if (response.statusCode >= 200 && response.statusCode < 300 && result.code === 0) resolve(result.data || {});
-      else reject(Object.assign(new Error(result.msg || '项目合集暂不可用'), { statusCode: response.statusCode, code: result.code }));
+      else reject(Object.assign(new Error(result.msg || '项目合集暂不可用'), { statusCode: response.statusCode, code: result.code, data: result.data }));
     },
     fail() { reject(Object.assign(new Error('网络不可用，请检查连接'), { networkError: true })); },
   }));
@@ -45,6 +46,30 @@ function publicCollectionPath(id, version) {
 function workbenchContext() { return request(WORKBENCH + '/context'); }
 function listCandidates(query) { return request(collectionPath() + '/candidates' + queryString(query)); }
 function listCollections(query) { return request(collectionPath() + queryString(query)); }
+function discoverCollections(query) { return request(collectionPath() + '/discover' + queryString(query)); }
+function copyPublishedCollection(id, version, input) {
+  return request(collectionPath(id) + '/versions/' + Number(version) + '/copy', 'POST', input);
+}
+async function listAllCollections() {
+  const items = [], seen = new Set(), cursors = new Set();
+  let cursor = '';
+  for (let page = 0; page < 100; page += 1) {
+    const result = await listCollections({ limit: 100, cursor });
+    for (const item of result.items || []) if (!seen.has(item.collection_id)) { seen.add(item.collection_id); items.push(item); }
+    cursor = result.next_cursor || '';
+    if (!cursor) return { items, max_items: result.max_items || MAX_ITEMS };
+    if (cursors.has(cursor)) throw new Error('合集分页未更新，请重新加载');
+    cursors.add(cursor);
+  }
+  throw new Error('合集数量过多，请联系管理员整理后重试');
+}
+function organizeCollections(input) { return request(collectionPath() + '/organize', 'POST', input); }
+function listContentTags() { return request(WORKBENCH + '/content-tags'); }
+function createContentTag(input) { return request(WORKBENCH + '/content-tags', 'POST', input); }
+function renameContentTag(id, input) { return request(WORKBENCH + '/content-tags/' + encodeURIComponent(id), 'PATCH', input); }
+function deleteContentTag(id, revision) { return request(WORKBENCH + '/content-tags/' + encodeURIComponent(id), 'DELETE', { expected_revision: revision }); }
+function contentTagAssignments(ids) { return request(WORKBENCH + '/content-tags/assignments', 'POST', { content_ids: ids }); }
+function batchContentTags(input) { return request(WORKBENCH + '/content-tags/batch', 'POST', input); }
 function getCollection(id) { return request(collectionPath(id)); }
 function saveCollection(input, id) { return request(collectionPath(id), id ? 'PATCH' : 'POST', input); }
 function deleteCollectionDraft(id, revision) { return request(collectionPath(id), 'DELETE', { expected_revision: Number(revision) }); }
@@ -66,8 +91,10 @@ function mediaURL(value) {
 }
 
 module.exports = {
-  ORIGIN, WORKBENCH, PUBLIC, request, workbenchContext,
-  listCandidates, listCollections, getCollection, saveCollection, deleteCollectionDraft, deleteCollection,
+  ORIGIN, WORKBENCH, PUBLIC, MAX_ITEMS, request, workbenchContext,
+  listCandidates, listCollections, listAllCollections, organizeCollections, getCollection, saveCollection, deleteCollectionDraft, deleteCollection,
+  discoverCollections, copyPublishedCollection,
+  listContentTags, createContentTag, renameContentTag, deleteContentTag, contentTagAssignments, batchContentTags,
   previewCollection, publishCollection, revokeCollection,
   readPublishedCollection, openPublishedItem, mutationKey, mediaURL,
 };

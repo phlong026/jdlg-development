@@ -2,7 +2,10 @@ import { normalizeCosUrl, resolveAssetPath } from './asset';
 
 const SHARE_CARD_WIDTH = 1000;
 const SHARE_CARD_HEIGHT = 800;
-type ShareImageFit = 'cover' | 'contain' | 'content-cover';
+const SHARE_BACKGROUND_SAMPLE_WIDTH = 12;
+const SHARE_BACKGROUND_COLOR = '#b8afa2';
+const SHARE_BACKGROUND_OPACITY = 0.65;
+type ShareImageFit = 'cover' | 'contain' | 'contain-soft';
 
 const shareImagePromiseCache: Record<string, Promise<string>> = {};
 const shareImageResultCache: Record<string, string> = {};
@@ -126,38 +129,25 @@ function computeCoverRect(srcWidth: number, srcHeight: number, dstWidth: number,
   };
 }
 
-// Trim only continuous, nearly black, opaque edge bands. A bounded sample
-// avoids decoding a second full-size canvas and preserves dark compositions.
-function contentImageBounds(ctx: any, image: any, width: number, height: number) {
-  const sample = 80;
-  ctx.clearRect(0, 0, sample, sample);
-  ctx.drawImage(image, 0, 0, sample, sample);
-  const pixels = ctx.getImageData(0, 0, sample, sample).data;
-  const band = (vertical: boolean, reverse: boolean) => {
-    for (let edge = 0; edge <= Math.floor(sample * 0.35); edge++) {
-      const line = reverse ? sample - 1 - edge : edge;
-      let dark = 0;
-      for (let n = 0; n < sample; n++) {
-        const i = (vertical ? n * sample + line : line * sample + n) * 4;
-        if (pixels[i + 3] >= 250 && Math.max(pixels[i], pixels[i + 1], pixels[i + 2]) <= 32) dark++;
-      }
-      // The first few edge rows may include player controls. Only a distinct
-      // transition to brighter content ends a band, so gradients stay intact.
-      const coverage = dark / sample;
-      if (coverage < (edge < 3 ? 0.70 : 0.88)) return edge >= 4 && coverage < 0.6 ? edge : 0;
-    }
-    return 0;
-  };
-  const left = band(true, false), right = band(true, true);
-  const top = band(false, false), bottom = band(false, true);
-  const keptWidth = sample - left - right, keptHeight = sample - top - bottom;
-  if (keptWidth < sample / 2 || keptHeight < sample / 2) return { x: 0, y: 0, width, height };
-  return {
-    x: Math.round(width * left / sample),
-    y: Math.round(height * top / sample),
-    width: Math.round(width * keptWidth / sample),
-    height: Math.round(height * keptHeight / sample),
-  };
+function drawSoftBackground(ctx: any, image: any, sourceWidth: number, sourceHeight: number, height: number) {
+  const width = SHARE_BACKGROUND_SAMPLE_WIDTH;
+  const sampleHeight = Math.round(width * height / SHARE_CARD_WIDTH);
+  try {
+    const sampleCanvas = (wx.createOffscreenCanvas as any)({ type: '2d', width, height: sampleHeight });
+    const sample = sampleCanvas.getContext('2d');
+    if (!sample) return;
+    // Upscaling a tiny sample softens the colors without relying on Canvas filters.
+    const rect = computeCoverRect(sourceWidth, sourceHeight, width, sampleHeight);
+    sample.drawImage(image, rect.x, rect.y, rect.width, rect.height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.globalAlpha = SHARE_BACKGROUND_OPACITY;
+    ctx.drawImage(sampleCanvas, 0, 0, SHARE_CARD_WIDTH, height);
+  } catch (error) {
+    // Keep the complete foreground over the neutral base on restricted runtimes.
+    console.warn('[share-image] 分享图背景生成失败', error instanceof Error ? error.name : typeof error);
+  } finally {
+    ctx.globalAlpha = 1;
+  }
 }
 
 async function createShareCardImage(sourceUrl: string, height: number, fit: ShareImageFit): Promise<string> {
@@ -186,26 +176,19 @@ async function createShareCardImage(sourceUrl: string, height: number, fit: Shar
   const sourceWidth = Number(imageInfo.width || image.width || 0);
   const sourceHeight = Number(imageInfo.height || image.height || 0);
 
-  let source = { x: 0, y: 0, width: sourceWidth, height: sourceHeight };
-  if (fit === 'content-cover' && typeof ctx.getImageData === 'function' && Number.isFinite(sourceWidth) && Number.isFinite(sourceHeight) && sourceWidth > 0 && sourceHeight > 0) {
-    source = contentImageBounds(ctx, image, sourceWidth, sourceHeight);
-  }
-
-  // JPEG has no alpha channel; transparent source pixels must not turn black.
-  ctx.fillStyle = '#ffffff';
+  // JPEG has no alpha channel; supply an opaque base for transparent images.
+  ctx.fillStyle = fit === 'contain-soft' ? SHARE_BACKGROUND_COLOR : '#ffffff';
   ctx.fillRect(0, 0, SHARE_CARD_WIDTH, height);
-  if (fit === 'contain') {
-    // Invitation posters must keep their text and QR code fully visible.
+  if (fit !== 'cover') {
     const size = computeContainSize(sourceWidth, sourceHeight, SHARE_CARD_WIDTH, height);
+    if (fit === 'contain-soft' && (size.width !== SHARE_CARD_WIDTH || size.height !== height)) {
+      drawSoftBackground(ctx, image, sourceWidth, sourceHeight, height);
+    }
     ctx.drawImage(image, Math.round((SHARE_CARD_WIDTH - size.width) / 2), Math.round((height - size.height) / 2), size.width, size.height);
   } else {
     // Native share cards have a fixed ratio; crop the edges instead of adding a frame.
-    const rect = computeCoverRect(source.width, source.height, SHARE_CARD_WIDTH, height);
-    if (fit === 'content-cover') {
-      ctx.drawImage(image, source.x, source.y, source.width, source.height, rect.x, rect.y, rect.width, rect.height);
-    } else {
-      ctx.drawImage(image, rect.x, rect.y, rect.width, rect.height);
-    }
+    const rect = computeCoverRect(sourceWidth, sourceHeight, SHARE_CARD_WIDTH, height);
+    ctx.drawImage(image, rect.x, rect.y, rect.width, rect.height);
   }
 
   const dataUrl = await canvasToDataURL(canvas);
@@ -246,8 +229,8 @@ export function prepareShareCardImage(sourceUrl: string, fit: ShareImageFit = 'c
   return prepareImage(sourceUrl, SHARE_CARD_HEIGHT, fit);
 }
 
-export function prepareTimelineShareImage(sourceUrl: string): Promise<string> {
-  return prepareImage(sourceUrl, SHARE_CARD_WIDTH);
+export function prepareTimelineShareImage(sourceUrl: string, fit: ShareImageFit = 'cover'): Promise<string> {
+  return prepareImage(sourceUrl, SHARE_CARD_WIDTH, fit);
 }
 
 export function prefetchShareCardImage(sourceUrl: string) {
@@ -260,9 +243,45 @@ export function contentShareFallbackImage(timeline = false): string {
 
 export async function prepareContentShareImage(sources: string[], timeline = false): Promise<string> {
   const height = timeline ? SHARE_CARD_WIDTH : SHARE_CARD_HEIGHT;
-  for (const source of new Set(sources.filter(Boolean))) {
-    const image = await prepareImage(source, height, 'content-cover');
+  const candidates = [...new Set(sources.map(normalizeShareSourceUrl).filter(Boolean))];
+  for (const source of candidates) {
+    const image = await prepareImage(source, height, timeline ? 'contain-soft' : 'cover');
     if (image) return image;
   }
-  return contentShareFallbackImage(timeline);
+  return '';
+}
+
+export async function prepareShareTitleImage(title: string, timeline = false): Promise<string> {
+  if (typeof wx.createOffscreenCanvas !== 'function') return '';
+  const text = Array.from(title.trim());
+  if (!text.length) return '';
+  const height = timeline ? SHARE_CARD_WIDTH : SHARE_CARD_HEIGHT;
+  const createOffscreenCanvas = wx.createOffscreenCanvas as any;
+  const canvas = createOffscreenCanvas({ type: '2d', width: SHARE_CARD_WIDTH, height });
+  const context = canvas?.getContext('2d');
+  if (!context) return '';
+  context.fillStyle = '#f7f3eb';
+  context.fillRect(0, 0, SHARE_CARD_WIDTH, height);
+  context.fillStyle = '#947047';
+  context.fillRect(82, height * 0.28, 76, 8);
+  context.fillStyle = '#352a20';
+  context.font = 'bold 54px sans-serif';
+  context.textBaseline = 'top';
+  const maxWidth = SHARE_CARD_WIDTH - 164;
+  const lines: string[] = [''];
+  for (const character of text) {
+    const last = lines.length - 1;
+    const line = lines[last] + character;
+    // Reserve room for the ellipsis on the final line.
+    if (context.measureText(last === 2 ? line + '…' : line).width <= maxWidth) {
+      lines[last] = line;
+    } else if (lines.length === 3) {
+      lines[last] += '…';
+      break;
+    } else {
+      lines.push(character);
+    }
+  }
+  lines.forEach((line, index) => context.fillText(line, 82, height * 0.38 + index * 82));
+  return writeBase64Image(buildShareImageCacheKey(`title-v1:${height}:${title}`), canvasToDataURL(canvas));
 }

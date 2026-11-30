@@ -14,7 +14,7 @@ test('content pages explicitly register their custom navigation component', () =
   }
 });
 
-function runtime(overrides = {}, wxOverrides = {}) {
+function runtime(overrides = {}, wxOverrides = {}, timerOverrides = {}) {
   let definition;
   const queries = [], navigations = [];
   let actionSheet;
@@ -26,12 +26,18 @@ function runtime(overrides = {}, wxOverrides = {}) {
     importCapabilities: async () => ({ enabled: true, platforms: [{ platform: 'wechat_article', available: true }] }),
     listImports: async () => ({ items: [] }),
   }, overrides);
+  const wx = { getStorageSync: key => storage.get(key), setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key), hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => { navigations.push(value.url); value.success?.(); }, showToast() {}, ...wxOverrides, showActionSheet(options) { actionSheet = options; }, getClipboardData: options => options.success({ data: 'https://mp.weixin.qq.com/s/original' }) };
   vm.runInNewContext(fs.readFileSync(source, 'utf8'), {
-    Page: value => { definition = value; }, require: () => api,
-    wx: { getStorageSync: key => storage.get(key), setStorageSync: (key, value) => storage.set(key, value), removeStorageSync: key => storage.delete(key), hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => { navigations.push(value.url); value.success?.(); }, showToast() {}, ...wxOverrides, showActionSheet(options) { actionSheet = options; }, getClipboardData: options => options.success({ data: 'https://mp.weixin.qq.com/s/original' }) },
-    setTimeout, clearTimeout, console,
+    Page: value => { definition = value; }, require: name => {
+      if (name === '../../utils/workbench-organization') return require('./workbench-organization-runtime')(wx);
+      if (name === '../../utils/tracking/routes') return require('../miniprogram/utils/tracking/routes');
+      if (name === '../../utils/asset') return require('../miniprogram/utils/asset');
+      return api;
+    },
+    wx,
+    setTimeout, clearTimeout, console, ...timerOverrides,
   });
-  const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(values)) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let object = this.data; for (const part of parts.slice(0, -1)) object = object[part]; object[parts.at(-1)] = value; } if (callback) callback(); } });
+  const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(JSON.parse(JSON.stringify(values)))) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let object = this.data; for (const part of parts.slice(0, -1)) object = object[part]; object[parts.at(-1)] = value; } if (callback) callback(); } });
   return { page, queries, navigations, actionSheet: () => actionSheet };
 }
 
@@ -46,6 +52,16 @@ test('content studio searches the authorized catalog and resets cursor snapshots
   assert.equal(query.as_of, undefined);
   assert.equal(page.data.items.length, 3);
   assert.equal(page.data.searchTerm, '庭院');
+});
+
+test('refreshing the note catalog cancels stale batch selections before replacing the list', async () => {
+  const { page } = runtime();
+  page._visible = true; page._token = 'account-a'; page._epoch = 1;
+  page.setData({ organizing: true, selectedNoteIDs: ['removed-note'], selectedNoteCount: 1, context: { enabled: true, can_manage: true, owners: ['owner-a'] } });
+  await page.load(true);
+  assert.equal(page.data.organizing, false);
+  assert.equal(page.data.selectedNoteIDs.length, 0);
+  assert.equal(page.data.selectedNoteCount, 0);
 });
 
 test('sort requests keep the active filters and discard a late response from the previous order', async () => {
@@ -72,6 +88,29 @@ test('sort requests keep the active filters and discard a late response from the
   await previousPage;
   assert.deepEqual(page.data.visibleItems.map(item => [item.content_id, item.view_count]), [['most-viewed', 51], ['less-viewed', 10]]);
   assert.equal(page.data.next_cursor, '');
+});
+
+test('filter icon menu closes on selection or dismissal and only changed sort reloads', async () => {
+  const { page, queries } = runtime();
+  await page.load(true);
+  const choose = key => page.selectSort({ currentTarget: { dataset: { key } } });
+
+  page.toggleMoreFilters();
+  await choose('created_at');
+  assert.equal(page.data.moreFiltersOpen, false);
+  assert.equal(queries.length, 1);
+
+  page.toggleMoreFilters();
+  await choose('page_views');
+  assert.equal(page.data.moreFiltersOpen, false);
+  assert.equal(queries.length, 2);
+  assert.equal(queries.at(-1).sort, 'page_views');
+
+  page.toggleMoreFilters();
+  page.closeMoreFilters();
+  assert.equal(page.data.moreFiltersOpen, false);
+  assert.equal(page.data.sort, 'page_views');
+  assert.equal(queries.length, 2);
 });
 
 test('collection grouping shows one heading per collection spanning pages, then ungrouped content', async () => {
@@ -117,11 +156,30 @@ test('expired collection pagination refreshes the current ordering from its firs
   assert.equal(page.data.error, '');
 });
 
-test('studio template exposes sorting and shows square cropped thumbnails', () => {
+test('studio keeps sorting in the search-row filter menu and renders the waterfall cards', () => {
   const template = fs.readFileSync(path.join(path.dirname(source), 'contentworkbench.wxml'), 'utf8');
-  assert.match(template, /class="category-scroll"[\s\S]*class="sort-row"[\s\S]*bindtap="selectSort"[\s\S]*class="content-list"/);
+  const card = fs.readFileSync(path.join(path.dirname(source), 'content-card.wxml'), 'utf8');
+  assert.match(template, /bindtap="toggleMoreFilters" aria-label="筛选与排序"[^>]*aria-expanded/);
+  assert.match(template, /wx:if="\{\{moreFiltersOpen\}\}"[\s\S]*class="filter-menu"[\s\S]*class="filter-sort-options"[\s\S]*bindtap="selectSort"[^>]*aria-pressed/);
+  assert.doesNotMatch(template, /class="sort-row"/);
+  assert.match(template, /^<import src="\.\/content-card\.wxml"\s*\/>/);
+  assert.match(template, /class="content-waterfall"[\s\S]*<template is="content-card" data="\{\{item: visibleItems\[cardIndex\], sort: sort[^}]*\}\}"/);
   assert.match(template, /wx:if="\{\{item.collection_heading\}\}"/);
-  assert.match(template, /src="\{\{item.cover_path\}\}" mode="aspectFill"/);
+  assert.match(card, /style="height: \{\{item.cover_height_rpx\}\}rpx;"/);
+  assert.match(card, /src="\{\{item.cover_path\}\}" mode="aspectFill"/);
+});
+
+test('workbench thumbnails use the square rendition ratio even when source sizes differ', async () => {
+  const { page } = runtime({
+    listContents: async () => ({ items: [
+      { content_id: 'portrait', presentation: 'video', cover: { media_id: 'a', kind: 'image', width: 720, height: 1280 } },
+      { content_id: 'landscape', presentation: 'video', cover: { media_id: 'b', kind: 'image', width: 1280, height: 720 } },
+      { content_id: 'legacy', presentation: 'gallery', cover: { media_id: 'c', kind: 'image' } },
+      { content_id: 'missing', presentation: 'video' },
+    ] }),
+  });
+  await page.load(true);
+  assert.deepEqual(Array.from(page.data.visibleItems, row => row.cover_height_rpx), [337, 337, 337, 220]);
 });
 
 test('confirmed workbench access loss clears all private state and invalidates pending requests', async () => {
@@ -219,10 +277,11 @@ test('pagination reuses a pending cover download and late covers cannot cross ac
   assert.equal(page.data.items[0].cover_path, '');
 });
 
-test('link import is an explicit view and paste reuses the existing submission form', () => {
+test('link import is an explicit view and paste reuses the existing submission form', async () => {
   const { page, navigations } = runtime();
   page.onLoad({ view: 'import' });
   assert.equal(page.data.view, 'import');
+  page.onShow(); await tick(); await tick();
   page.pasteImportLink();
   assert.equal(page.data.importURL, 'https://mp.weixin.qq.com/s/original');
   page.openImportView();
@@ -339,9 +398,10 @@ test('studio fidelity keeps four primary filters and moves article and project n
   assert.match(template, /variant="workbench"/);
   assert.match(template, />我的内容</);
   assert.match(template, /class="category-tabs primary-categories"[\s\S]*data-key="all"[\s\S]*data-key="gallery"[\s\S]*data-key="video"[\s\S]*data-key="document"/);
-  assert.match(template, /wx:if="\{\{moreFiltersOpen\}\}" class="secondary-categories"[\s\S]*data-key="article"[\s\S]*data-key="note"/);
+  assert.match(template, /class="filter-menu"[\s\S]*class="secondary-categories"[\s\S]*data-key="article"[\s\S]*data-key="note"/);
   assert.doesNotMatch(template, /class="content-labels"|class="content-metrics"/);
-  assert.match(style, /\.content-cover\s*\{[^}]*width:\s*148rpx[^}]*height:\s*148rpx/);
+  assert.match(style, /\.content-waterfall\s*\{[^}]*display:\s*flex[^}]*align-items:\s*flex-start/);
+  assert.match(style, /\.content-cover\s*\{[^}]*width:\s*100%/);
   harness.page.toggleMoreFilters();
   assert.equal(harness.page.data.moreFiltersOpen, true);
   await harness.page.selectCategory({ currentTarget: { dataset: { key: 'note' } } });
@@ -358,7 +418,8 @@ test('studio trusts presentation and never turns a mixed article into a video ro
   });
   page.onShow(); await tick(); await tick();
   assert.deepEqual(page.data.items.map(item => item.kind), ['article', 'gallery']);
-  assert.equal(page.data.items[1].action_label, '分享');
+  assert.equal(page.data.items[1].action_label, '预览');
+  assert.equal(page.data.items[1].can_share, true);
   assert.deepEqual(page.data.categories.map(item => item.key), ['all', 'gallery', 'video', 'article', 'note', 'document']);
   await page.selectCategory({ currentTarget: { dataset: { key: 'gallery' } } });
   assert.equal(seen.at(-1).type, 'gallery');
@@ -388,6 +449,53 @@ test('published rows open their immutable reader while drafts continue in the ed
   ]);
 });
 
+test('published articles, galleries and videos preview like the public reader while drafts and links keep their routes', async () => {
+  const { page, navigations, actionSheet } = runtime({
+    listContents: async () => ({ items: [
+      { content_id: 'video-a', presentation: 'video', status: 'published', version: 3 },
+      { content_id: 'video-b', presentation: 'video', status: 'draft' },
+      { content_id: 'video-c', presentation: 'video', status: 'published', version: 2, read_only: true },
+      { content_id: 'gallery-a', presentation: 'gallery', status: 'published', version: 4 },
+      { content_id: 'article-a', type: 'article', status: 'published', version: 5 },
+    ] }),
+  });
+  page.onShow(); await tick();
+  const [published, draft, readOnly, gallery, article] = page.data.items;
+  assert.equal(published.can_preview, true);
+  assert.equal(draft.can_preview, false);
+  assert.equal(readOnly.can_preview, false);
+  assert.equal(gallery.can_preview, true);
+  assert.equal(article.can_preview, true);
+  const template = fs.readFileSync(path.join(path.dirname(source), 'content-card.wxml'), 'utf8');
+  assert.match(template, /catchtap="openPublishedShare"[^>]*>分享<\/button>/);
+  const event = id => ({ currentTarget: { dataset: { id } } });
+  page.openPublishedShare(event('video-b'));
+  page.openPublishedShare(event('video-c'));
+  page.openContent({ currentTarget: { dataset: { id: 'video-a', status: 'published', version: 3 } } });
+  page.openContent({ currentTarget: { dataset: { id: 'gallery-a', status: 'published', version: 4 } } });
+  page.openContent({ currentTarget: { dataset: { id: 'article-a', status: 'published', version: 5 } } });
+  page.openContent({ currentTarget: { dataset: { id: 'video-b', status: 'draft', version: 0 } } });
+  page.openContent({ currentTarget: { dataset: { id: 'video-a', status: 'published', version: 4 } } });
+  page.openContent({ currentTarget: { dataset: { id: 'video-c', status: 'published', version: 2 } } });
+  assert.deepEqual(navigations, [
+    '/pages/contentreader/contentreader?workbench_preview=1&content_id=video-a&content_version=3',
+    '/pages/contentreader/contentreader?workbench_preview=1&content_id=gallery-a&content_version=4',
+    '/pages/contentreader/contentreader?workbench_preview=1&content_id=article-a&content_version=5',
+    '/pages/contentedit/contentedit?id=video-b',
+    '/pages/contentreader/contentreader?content_id=video-a&content_version=4',
+    '/pages/contentreader/contentreader?content_id=video-c&content_version=2',
+  ]);
+  page.openPublishedShare(event('gallery-a'));
+  assert.equal(navigations.at(-1), '/pages/contentreader/contentreader?content_id=gallery-a&content_version=4');
+  page.openContentMore(event('video-a'));
+  const share = actionSheet();
+  share.success({ tapIndex: share.itemList.indexOf('分享') });
+  assert.equal(navigations.at(-1), '/pages/contentreader/contentreader?content_id=video-a&content_version=3');
+  page.setData({ 'context.can_manage': false });
+  page.openContent({ currentTarget: { dataset: { id: 'video-a', status: 'published', version: 3 } } });
+  assert.equal(navigations.at(-1), '/pages/contentreader/contentreader?content_id=video-a&content_version=3');
+});
+
 test('document rows open the private inline preview and label the action truthfully', async () => {
   const harness = runtime();
   harness.page.onShow(); await tick(); await tick();
@@ -399,7 +507,7 @@ test('document rows open the private inline preview and label the action truthfu
   assert.match(template, /data-kind="\{\{item\.kind\}\}"/);
 });
 
-test('published content keeps editing in its more menu while the row remains the share entry', () => {
+test('published content keeps its more-menu edit action and scopes the direct action to video', () => {
   const harness = runtime();
   harness.page._visible = true; harness.page._token = 'account-a'; harness.page._epoch = 1;
   harness.page.setData({ items: [{ content_id: 'published-a', status: 'published', revision: 4 }] });
@@ -407,15 +515,85 @@ test('published content keeps editing in its more menu while the row remains the
   assert.deepEqual(Array.from(harness.actionSheet().itemList), ['编辑内容', '删除内容']);
   harness.actionSheet().success({ tapIndex: 0 });
   assert.deepEqual(harness.navigations, ['/pages/contentedit/contentedit?id=published-a']);
-  const template = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/contentworkbench/contentworkbench.wxml'), 'utf8');
+  const template = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/contentworkbench/content-card.wxml'), 'utf8');
   assert.match(template, /catchtap="openContentMore"/);
-  assert.doesNotMatch(template, />编辑<\/button>/);
+  assert.match(template, /wx:if="\{\{item\.can_edit_published_video\}\}"[^>]*catchtap="editPublishedVideo"[^>]*>编辑<\/button>/);
 });
 
-test('legacy snapshots keep their existing read-only editor instead of calling native published-content APIs', () => {
-  const harness = runtime();
-  harness.page.openContent({ currentTarget: { dataset: { id: 'legacy-a', status: 'published', version: 3, readOnly: true, route: 'pages/work/work' } } });
-  assert.deepEqual(harness.navigations, ['/pages/contentedit/contentedit?id=legacy-a']);
+test('legacy snapshots open the allowed source page and never send snapshot IDs into the editor', async () => {
+  const snapshots = [
+    ['legacy:ca57ffbb:2', 'pages/aitooldetail/aitooldetail', 'id=2'],
+    ['legacy:d7394f5b:2', 'pages/aitoolworkbench/aitoolworkbench', 'id=2'],
+    ['legacy:82777fbb:425', 'pages/templatesquaredetails/templatesquaredetails', 'id=425'],
+  ];
+  const notices = [];
+  const { page, navigations } = runtime({ listContents: async () => ({ items: snapshots.map(([id, route]) => ({
+    content_id: id, route_key: route, status: 'published', version: 1, read_only: true,
+  })) }) }, { showToast: value => notices.push(value.title) });
+  await page.load(true);
+  for (const [id, route] of snapshots) {
+    page.openContent({ currentTarget: { dataset: { id, readOnly: true, route, status: 'published', version: 1 } } });
+  }
+  page.openContent({ currentTarget: { dataset: { id: snapshots[0][0], readOnly: true, route: snapshots[2][1] } } });
+  page.openContent({ currentTarget: { dataset: { id: 'legacy:abcdef:1', readOnly: true, route: 'pages/login/login' } } });
+  assert.deepEqual(navigations, snapshots.map(([, route, query]) => '/' + route + '?' + query));
+  assert.deepEqual(notices, ['原内容已不可用', '原内容已不可用']);
+  assert.equal(page.data.items[0].action_label, '查看原内容');
+});
+
+test('native video and gallery covers with stored media URLs still load through authorized thumbnails', async () => {
+  const image = media_id => ({ kind: 'image', media_id, url: '/api/v1/miniprogram/tracking/media/' + media_id });
+  const downloads = [];
+  const pending = new Map();
+  const { page } = runtime({
+    listContents: async () => ({ items: [
+      { content_id: 'video', presentation: 'video', cover: image('poster') },
+      { content_id: 'gallery', presentation: 'gallery', media: [image('first-photo')] },
+    ] }),
+    downloadWorkbenchCover: id => {
+      downloads.push(id);
+      return new Promise(resolve => pending.set(id, resolve));
+    },
+  });
+  await page.load(true);
+  await tick();
+  assert.deepEqual(downloads, ['poster', 'first-photo']);
+  assert.deepEqual(Array.from(page.data.items, row => row.cover_path), ['', '']);
+  pending.get('poster')('/tmp/video-thumbnail.jpg');
+  pending.get('first-photo')('/tmp/gallery-thumbnail.jpg');
+  await tick();
+  assert.deepEqual(Array.from(page.data.visibleItems, row => row.cover_path), [
+    '/tmp/video-thumbnail.jpg', '/tmp/gallery-thumbnail.jpg',
+  ]);
+});
+
+test('legacy covers use original HTTPS images and PDF previews request the first authorized page', async () => {
+  const calls = [];
+  const cover = url => ({ kind: 'image', media_id: 'legacy:ca57ffbb:2:cover', url });
+  const { page } = runtime({
+    listContents: async () => ({ items: [
+      { content_id: 'legacy:ca57ffbb:2', title: '户型填色', read_only: true, type: 'ai_tool', cover: cover('https://static.jiadilingguang.com/tool.jpg') },
+      { content_id: 'legacy:ca57ffbb:3', title: '另一工具', read_only: true, type: 'ai_tool', cover: cover('//untrusted.invalid/file') },
+      { content_id: 'private-doc', title: 'jiadi_A5_print', type: 'document', media: [{ kind: 'document', media_id: 'original-pdf', mime: 'application/pdf' }] },
+      { content_id: 'no-image', title: '旧视频', presentation: 'video' },
+    ] }),
+    downloadDocumentPreviewPage: async (id, page) => { calls.push(['document', id, page]); return '/tmp/pdf-first-page'; },
+    downloadWorkbenchCover: id => { calls.push(['cover', id]); return '/tmp/image'; },
+  });
+  await page.load(true);
+  await tick();
+  const [legacy, invalid, document, video] = page.data.items;
+  assert.deepEqual(calls, [['document', 'private-doc', 1]]);
+  assert.equal(legacy.cover_path, 'https://static.jiadilingguang.com/tool.jpg');
+  assert.equal(invalid.cover_path, '');
+  assert.equal(document.cover_path, '/tmp/pdf-first-page');
+  assert.equal(document.preview_label, 'PDF');
+  assert.equal(video.preview_label, '视频笔记');
+  page.onCoverError({ currentTarget: { dataset: { id: document.content_id, path: document.cover_path } } });
+  assert.equal(page.data.items[2].cover_path, '');
+  const template = fs.readFileSync(path.join(path.dirname(source), 'content-card.wxml'), 'utf8');
+  assert.match(template, /cover-preview-title[^>]*>\{\{item.title/);
+  assert.doesNotMatch(template, /封面暂不可用/);
 });
 
 test('studio template removes duplicate create and unavailable note controls', () => {
@@ -446,7 +624,7 @@ test('content pages use one clear title and hide unavailable writing actions', (
   assert.match(references, /bindtap="selectLibraryTab"/);
   assert.match(references, /class="media-thumb/);
   assert.match(references, /{{item\.meta_label}}/);
-  assert.match(referenceSource, /downloadWorkbenchMedia/);
+  assert.match(referenceSource, /downloadWorkbenchCover/);
   assert.doesNotMatch(references, /保存已发布的固定版本|仅展示当前授权范围/);
   assert.match(workbench, /wx:if="{{context\.owner_choices\.length > 1}}"/);
   assert.match(workbench, /class="workspace-tabs"/);
@@ -516,6 +694,27 @@ test('historical galleries request a thumbnail of their first displayed image an
   assert.equal(page.data.items[2].cover_path, '');
 });
 
+test('a failed custom cover uses the first picture in the article instead of the title preview', async () => {
+  const inline = ['second', 'first'].map(media_id => ({ kind: 'image', media_id }));
+  const calls = [];
+  const { page } = runtime({
+    listContents: async () => ({ items: [{
+      content_id: 'article', type: 'article', body_format: 'article_v2', media: inline,
+      cover: { kind: 'image', media_id: 'custom' },
+      body: JSON.stringify({ blocks: [{ kind: 'image', media_id: 'first' }] }),
+    }] }),
+    downloadWorkbenchCover: async id => {
+      calls.push(id);
+      if (id === 'custom') throw new Error('unavailable');
+      return '/tmp/' + id;
+    },
+  });
+  await page.load(true);
+  await tick();
+  assert.deepEqual(calls, ['custom', 'first']);
+  assert.equal(page.data.items[0].cover_path, '/tmp/first');
+});
+
 test('reusing an existing document opens authorized documents instead of uploading a duplicate', async () => {
   const harness = runtime();
   harness.page.onShow(); await tick(); await tick();
@@ -530,9 +729,14 @@ test('reusing an existing document opens authorized documents instead of uploadi
 test('native viewport observation prioritizes visible covers and disconnects when hidden', async () => {
   const calls = [];
   let observed, disconnected = false;
+  const template = fs.readFileSync(path.join(path.dirname(source), 'content-card.wxml'), 'utf8');
+  const card = template.match(/<view class="([^"]+)"[^>]*bindtap="openContent"/);
+  assert.ok(card);
   const observer = {
     relativeToViewport() { return observer; },
-    observe(selector, callback) { observed = callback; },
+    observe(selector, callback) {
+      if (card[1].split(' ').includes(selector.slice(1))) observed = callback;
+    },
     disconnect() { disconnected = true; },
   };
   const { page } = runtime({
@@ -543,6 +747,7 @@ test('native viewport observation prioritizes visible covers and disconnects whe
   }, { createIntersectionObserver: () => observer });
   page.onShow(); await tick();
   assert.deepEqual(calls, []);
+  assert.equal(typeof observed, 'function');
   observed({ dataset: { id: 'c3' }, intersectionRatio: 0.3 });
   observed({ dataset: { id: 'c2' }, intersectionRatio: 0 });
   await tick();
@@ -552,6 +757,39 @@ test('native viewport observation prioritizes visible covers and disconnects whe
   await tick();
   assert.equal(disconnected, true);
   assert.deepEqual(calls, ['photo3']);
+});
+
+test('missing viewport callbacks fall back to the first four cards and retain lazy loading', async () => {
+  const calls = [];
+  let observed, fallback;
+  const observer = {
+    relativeToViewport() { return observer; },
+    observe(selector, callback) { observed = callback; },
+    disconnect() {},
+  };
+  const { page } = runtime({
+    listContents: async () => ({ items: [1, 2, 3, 4, 5, 6].map(id => ({
+      content_id: 'c' + id, presentation: 'video', cover: { media_id: 'photo' + id, kind: 'image' },
+    })) }),
+    downloadWorkbenchCover: async id => { calls.push(id); return '/tmp/' + id; },
+  }, { createIntersectionObserver: () => observer }, {
+    setTimeout(callback) { fallback = callback; return 1; },
+    clearTimeout() { fallback = undefined; },
+  });
+  page.onShow(); await tick();
+  assert.deepEqual(calls, []);
+  assert.equal(typeof fallback, 'function');
+  observed({ dataset: { id: 'c1' }, intersectionRatio: 0 });
+  observed({ dataset: { id: 'c2' }, intersectionRatio: 1 });
+  await tick();
+  assert.deepEqual(calls, ['photo2']);
+  fallback();
+  await tick();
+  assert.deepEqual(calls, ['photo2', 'photo1', 'photo3', 'photo4']);
+  observed({ dataset: { id: 'c1' }, intersectionRatio: 1 });
+  observed({ dataset: { id: 'c6' }, intersectionRatio: 1 });
+  await tick();
+  assert.deepEqual(calls, ['photo2', 'photo1', 'photo3', 'photo4', 'photo6']);
 });
 
 test('quick actions open a published share or create one isolated copy from the authorized version', async () => {
@@ -575,9 +813,13 @@ test('quick actions open a published share or create one isolated copy from the 
   page.openContentMore(event);
   const options = actionSheet();
   const labels = Array.from(options.itemList);
-  assert.deepEqual(labels, ['编辑内容', '分享', '创建副本', '删除内容']);
+  assert.deepEqual(labels, ['编辑内容', '分享', '创建副本', '加入合集', '删除内容']);
   options.success({ tapIndex: 1 });
   assert.equal(navigations.at(-1), '/pages/contentreader/contentreader?content_id=published-a&content_version=2');
+  options.success({ tapIndex: 3 });
+  assert.equal(page.data.organizationVisible, true);
+  assert.equal(page.data.organizationMode, 'membership');
+  assert.deepEqual(Array.from(page.data.organizationItems, item => [item.content_id, item.content_version]), [['published-a', 2]]);
   options.success({ tapIndex: 2 });
   options.success({ tapIndex: 2 });
   await tick();
@@ -724,5 +966,6 @@ test('private document menu edits the catalog title, forwards the original and j
   assert.deepEqual(calls.slice(1), [['download', 'document-asset'], ['forward', 'wxfile://private/original.pdf', '原始方案.pdf']]);
   harness.page.openContentMore(event);
   harness.actionSheet().success({ tapIndex: 2 });
-  assert.equal(harness.navigations.at(-1), '/pages/projectcollections/projectcollections?add_document_id=document-a');
+  assert.equal(harness.page.data.organizationVisible, true);
+  assert.deepEqual(Array.from(harness.page.data.organizationItems, item => [item.content_id, item.content_version]), [['document-a', 0]]);
 });

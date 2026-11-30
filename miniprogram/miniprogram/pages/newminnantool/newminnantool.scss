@@ -140,6 +140,20 @@
     background: rgba(255, 240, 225, 0.95);
     box-shadow: 0 10rpx 22rpx rgba(194, 141, 85, 0.14);
   }
+
+  &.disabled {
+    border-color: #ddd8d0;
+    background: #efede9;
+
+    .canvas-icon {
+      border-color: #b6b1a9;
+    }
+
+    .canvas-label,
+    .canvas-size {
+      color: #827b72;
+    }
+  }
 }
 
 .canvas-icon {
@@ -164,11 +178,24 @@
   border-style: dashed;
 }
 
+.canvas-icon-source {
+  width: 42rpx;
+  height: 34rpx;
+}
+
 .canvas-label {
   color: #4a3f35;
   font-size: 28rpx;
   line-height: 1;
   font-weight: 700;
+}
+
+.canvas-option-source .canvas-label {
+  font-size: 24rpx;
+}
+
+.canvas-option-source .canvas-size {
+  font-size: 20rpx;
 }
 
 .canvas-size {
@@ -373,4 +400,10 @@
   font-size: 22rpx;
   line-height: 1;
   text-align: center;
+}
+
+.upload-actions {
+  display: flex;
+  justify-content: center;
+  gap: 24rpx;
 }

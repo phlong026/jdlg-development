@@ -75,14 +75,17 @@
         <view class="aitoolworkbench-parameter-label">画面比例</view>
         <view class="aitoolworkbench-canvas-row">
           <view
-            class="aitoolworkbench-canvas-option {{selectedCanvas === item.value ? 'active' : ''}}"
+            class="aitoolworkbench-canvas-option {{item.value === 'source' && !uploadedOriginalImageUrl ? 'canvas-disabled' : (selectedCanvas === item.value ? 'active' : '')}}"
             wx:for="{{canvasOptions}}"
             wx:key="value"
             bindtap="onSelectCanvas"
             data-value="{{item.value}}"
+            role="button"
+            aria-disabled="{{item.value === 'source' && !uploadedOriginalImageUrl}}"
           >
             <view class="aitoolworkbench-canvas-icon canvas-{{item.icon}}"></view>
             <text class="aitoolworkbench-canvas-text">{{item.size}}</text>
+            <text wx:if="{{item.value === 'source' && !uploadedOriginalImageUrl}}" class="aitoolworkbench-canvas-hint">请先上传主图</text>
           </view>
         </view>
       </view>

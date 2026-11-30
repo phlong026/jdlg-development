@@ -60,7 +60,11 @@
 
   <!-- 主内容区域 -->
   <view class="chat-content">
-    <view class="chat-cost-banner" wx:if="{{mode === 'chat'}}">
+    <view class="chat-cost-banner" wx:if="{{mode === 'chat' && source === 'content-writing'}}">
+      <text class="chat-cost-title">AI 写作按账号权益计费</text>
+      <text class="chat-cost-desc">需使用灵石时，生成前会显示报价</text>
+    </view>
+    <view class="chat-cost-banner" wx:elif="{{mode === 'chat'}}">
       <text class="chat-cost-title">当前对话预计消耗 {{chatCost}} 灵石 / 次</text>
       <text class="chat-cost-desc">按后端 ai_chat_single 口径扣费</text>
     </view>

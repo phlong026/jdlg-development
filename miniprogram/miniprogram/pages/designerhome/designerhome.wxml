@@ -20,17 +20,10 @@
                 <text class="designer-profile-name">{{profile.name}}</text>
                 <text class="designer-profile-cert" wx:if="{{profile.certStatusLabel}}">{{profile.certStatusLabel}}</text>
               </view>
-              <view class="designer-profile-chip-row">
-                <view class="designer-profile-chip">
-                  <text class="designer-profile-chip-text">{{profile.experienceText}}</text>
-                </view>
-                <view class="designer-profile-chip designer-profile-chip-clickable" bindtap="onPreviewText" data-title="专业身份" data-content="{{profile.title}}">
-                  <text class="designer-profile-chip-text">{{profile.title}}</text>
-                </view>
-              </view>
+              <text class="designer-profile-meta" bindtap="onPreviewText" data-title="专业身份" data-content="{{profile.title}}">{{profile.title}}{{profile.experienceText ? ' · ' + profile.experienceText : ''}}</text>
             </view>
           </view>
-          <text class="designer-profile-desc designer-profile-desc-clickable" bindtap="onPreviewText" data-title="设计师简介" data-content="{{profile.bioText}}">{{profile.bioText}}</text>
+          <text class="designer-profile-bio" bindtap="onPreviewText" data-title="设计师简介" data-content="{{profile.bioText}}">{{profile.bioText}}</text>
           <view class="designer-profile-region" wx:if="{{profile.region}}">
             <text class="designer-profile-region-label">所在地</text>
             <text class="designer-profile-region-value">{{profile.region}}</text>
@@ -126,8 +119,11 @@
               <button class="designer-work-filter {{workSort === 'latest' ? 'designer-work-filter-selected' : ''}}" bindtap="onWorkSortChange" data-sort="latest">最新发布</button>
               <button class="designer-work-filter {{workSort === 'popular' ? 'designer-work-filter-selected' : ''}}" bindtap="onWorkSortChange" data-sort="popular">点赞最多</button>
             </view>
-            <picker wx:if="{{workStyles.length > 1}}" mode="selector" range="{{workStyles}}" range-key="label" value="{{workStyleIndex}}" bindchange="onWorkStyleChange">
-              <view class="designer-work-filter designer-work-style">{{workStyles[workStyleIndex].label}} ▾</view>
+            <picker wx:if="{{workStyles.length > 1}}" class="designer-work-style-picker" mode="selector" range="{{workStyles}}" range-key="label" value="{{workStyleIndex}}" bindchange="onWorkStyleChange">
+              <view class="designer-work-filter designer-work-style">
+                <text class="designer-work-style-label">{{workStyles[workStyleIndex].label}}</text>
+                <text class="designer-work-style-arrow">▾</text>
+              </view>
             </picker>
           </view>
           <view class="designer-works-waterfall" wx:if="{{workColumns[0].works.length}}">
@@ -188,7 +184,7 @@
           </view>
         </view>
 
-        <view class="designer-review-card">
+        <view class="designer-review-card" wx:if="{{currentTopTab === 'service'}}">
           <view class="designer-section-title-row designer-review-header">
             <view class="designer-section-line"></view>
             <text class="designer-section-title">用户评价</text>
@@ -223,15 +219,19 @@
             </view>
           </view>
           </view>
-          <view class="designer-review-empty" wx:else>
+          <view class="designer-review-empty" wx:elif="{{!reviewsLoading && !reviewsHasMore && !reviewsUnavailable}}">
             <view class="designer-review-empty-card">
               <view class="designer-review-empty-icon"></view>
               <view class="designer-review-empty-copy">
                 <text class="designer-review-empty-title">暂无评价数据</text>
-                <text class="designer-review-empty-desc">这位设计师暂时还没有公开评价，后续有真实服务评价后会展示在这里。</text>
+                <text class="designer-review-empty-desc">{{reviewSummary.positiveCount || reviewSummary.negativeCount ? '暂无此类评价。' : '这位设计师暂时还没有公开评价，后续有真实服务评价后会展示在这里。'}}</text>
               </view>
             </view>
           </view>
+          <view class="designer-load-more" wx:if="{{reviewsHasMore}}" bindtap="onLoadMoreReviews">
+            <text class="designer-load-more-text">{{reviewsLoading ? '正在加载评价…' : '查看更多评价'}}</text>
+          </view>
+          <text wx:if="{{reviewsUnavailable}}" class="designer-load-more-text">更多评价暂不可用</text>
         </view>
       </view>
     </view>
@@ -247,7 +247,7 @@
         </view>
 
         <!-- 在线客服 -->
-        <button class="supplier-option supplier-option-contact-btn" open-type="contact" aria-label="在线客服，立即咨询">
+        <view class="supplier-option supplier-option-contact">
           <view class="supplier-option-icon supplier-chat-icon">💬</view>
           <view class="supplier-option-content">
             <text class="supplier-option-title">在线客服</text>
@@ -257,7 +257,8 @@
             <text class="supplier-option-badge green">立即咨询</text>
             <text class="supplier-option-arrow">›</text>
           </view>
-        </button>
+          <button class="supplier-option-contact-btn" open-type="contact" aria-label="在线客服，立即咨询"></button>
+        </view>
 
         <!-- 电话咨询 -->
         <view class="supplier-option" bindtap="onCallSupplier">

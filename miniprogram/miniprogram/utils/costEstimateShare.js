@@ -6,6 +6,7 @@ exports.createCostEstimateShare = createCostEstimateShare;
 exports.getCostEstimateShare = getCostEstimateShare;
 const deviceFingerprint_1 = require("./deviceFingerprint");
 const parameter_1 = require("./parameter");
+const renovation_final_price_1 = require("./renovation-final-price");
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const CREATE_PATH = '/api/v1/miniprogram/ai/cost/shares';
 const RENOVATION_CREATE_PATH = '/api/v1/miniprogram/ai/renovation-cost/shares';
@@ -62,15 +63,17 @@ function isRenovationResult(result) {
     if (!result.costBreakdown.every((item, index) => isBreakdown(item) && item.name === RENOVATION_BREAKDOWN_NAMES[index]))
         return false;
     const renovation = result.renovation;
-    if (!['renovation-reference-v1', 'renovation-dynamic-v2'].includes(renovation.pricingVersion) || !validNumber(renovation.totalAmount)
+    if (!['renovation-reference-v1', 'renovation-dynamic-v2', renovation_final_price_1.FINAL_RENOVATION_PRICING].includes(renovation.pricingVersion) || !validNumber(renovation.totalAmount)
         || !Array.isArray(renovation.spaces) || renovation.spaces.length !== RENOVATION_SPACES.length)
         return false;
-    if (renovation.pricingVersion === 'renovation-dynamic-v2') {
+    if (renovation.pricingVersion !== 'renovation-reference-v1') {
         if (!['estimated', 'measured', 'mixed'].includes(String(renovation.quantityBasis)))
             return false;
     }
     else if (renovation.quantityBasis !== undefined)
         return false;
+    const isFinalPricing = renovation.pricingVersion === renovation_final_price_1.FINAL_RENOVATION_PRICING;
+    const sameAmount = isFinalPricing ? (left, right) => left === right : amountsEqual;
     let engineering = 0;
     let materialAmount = 0;
     let itemCount = 0;
@@ -95,18 +98,18 @@ function isRenovationResult(result) {
                     || !validNumber(item.laborAuxUnitPrice, 1e8) || !validNumber(item.amount) || typeof item.included !== 'boolean')
                     return false;
                 const expectedAmount = item.included ? Math.round(item.quantity * (item.materialUnitPrice + item.laborAuxUnitPrice)) : 0;
-                if (!amountsEqual(item.amount, expectedAmount))
+                if (!sameAmount(item.amount, expectedAmount))
                     return false;
                 if (item.included)
                     materialAmount += Math.round(item.quantity * item.materialUnitPrice);
                 itemIds.add(item.id);
                 groupTotal += item.amount;
             }
-            if (!amountsEqual(groupTotal, group.amount))
+            if (!sameAmount(groupTotal, group.amount))
                 return false;
             spaceTotal += group.amount;
         }
-        if (!amountsEqual(spaceTotal, space.amount))
+        if (!sameAmount(spaceTotal, space.amount))
             return false;
         engineering += space.amount;
     }
@@ -114,13 +117,26 @@ function isRenovationResult(result) {
     const nonMaterialAmount = engineering - materialAmount;
     const auxiliaryAmount = Math.round(nonMaterialAmount * RENOVATION_AUXILIARY_REFERENCE / (RENOVATION_AUXILIARY_REFERENCE + RENOVATION_LABOR_REFERENCE));
     const laborAmount = nonMaterialAmount - auxiliaryAmount;
-    if (!amountsEqual(amounts[0], materialAmount) || !amountsEqual(amounts[1], auxiliaryAmount) || !amountsEqual(amounts[2], laborAmount))
+    if (!sameAmount(amounts[0], materialAmount) || !sameAmount(amounts[1], auxiliaryAmount) || !sameAmount(amounts[2], laborAmount))
         return false;
     for (const [index, rate] of [0.1, 0.04, 0.034].entries()) {
-        if (amounts[index + 3] !== 0 && !amountsEqual(amounts[index + 3], Math.round(engineering * rate)))
+        if (amounts[index + 3] !== 0 && !sameAmount(amounts[index + 3], Math.round(engineering * rate)))
             return false;
     }
-    return amountsEqual(amounts.reduce((sum, amount) => sum + amount, 0), renovation.totalAmount);
+    const subtotal = amounts.reduce((sum, amount) => sum + amount, 0);
+    const finalTotal = (0, renovation_final_price_1.renovationPriceForDisplay)(renovation.pricingVersion, subtotal);
+    if (!sameAmount(finalTotal, renovation.totalAmount))
+        return false;
+    if (!isFinalPricing)
+        return true;
+    const areaText = result.basicInfo[1].value;
+    if (!/^\d+(?:\.\d+)?㎡$/.test(areaText))
+        return false;
+    const area = Number(areaText.slice(0, -1));
+    if (area <= 0 || !validNumber(area, 100000))
+        return false;
+    const headline = (0, renovation_final_price_1.renovationHeadlineAmounts)(finalTotal, area);
+    return result.estimatedTotalCost === headline.estimatedTotalCost && result.estimatedUnitCost === headline.estimatedUnitCost;
 }
 function isCostEstimateShareResult(value) {
     if (!value || typeof value !== 'object')

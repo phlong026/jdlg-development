@@ -20,7 +20,10 @@
             <image wx:if="{{originalImageUrl}}" class="upload-preview" src="{{originalImageUrl}}" mode="aspectFill" />
             <text wx:else class="upload-plus">{{uploadingOriginal ? '上传中' : '+'}}</text>
           </view>
-          <view wx:if="{{originalImageUrl}}" class="upload-remove" bindtap="onRemoveUploadImage" data-target="original">移除</view>
+          <view wx:if="{{originalImageUrl}}" class="upload-actions">
+            <view class="upload-remove" bindtap="onUploadImage" data-target="original">换图</view>
+            <view class="upload-remove" bindtap="onRemoveUploadImage" data-target="original">移除</view>
+          </view>
         </view>
         <view class="upload-item">
           <text class="upload-title">参考图</text>
@@ -55,26 +58,31 @@
       </view>
     </view>
 
-    <view class="section-card orientation-card" wx:if="{{activeMode === 'text_to_image'}}">
+    <view class="section-card orientation-card">
       <view class="orientation-card-inner">
-        <text class="orientation-title">画幅</text>
+        <text class="orientation-title">画面方向</text>
         <view class="canvas-row">
-          <view wx:for="{{canvasOptions}}" wx:key="key" class="canvas-option {{selectedCanvasKey === item.key ? 'active' : ''}}" data-key="{{item.key}}" bindtap="onSelectCanvas">
+          <view class="canvas-option canvas-option-source {{activeMode === 'image_to_image' && originalImageUrl ? (imageCanvasKey === 'source' ? 'active' : '') : 'disabled'}}" data-key="source" bindtap="onSelectCanvas" role="button" aria-disabled="{{activeMode !== 'image_to_image' || !originalImageUrl}}">
+            <view class="canvas-icon canvas-icon-source"></view>
+            <text class="canvas-label">跟随原图</text>
+            <text class="canvas-size" wx:if="{{activeMode !== 'image_to_image' || !originalImageUrl}}">请先上传主图</text>
+          </view>
+          <view wx:for="{{canvasOptions}}" wx:key="key" class="canvas-option {{(activeMode === 'image_to_image' ? imageCanvasKey : selectedCanvasKey) === item.key ? 'active' : ''}}" data-key="{{item.key}}" bindtap="onSelectCanvas">
             <view class="canvas-icon canvas-icon-{{item.key}}"></view>
             <text class="canvas-label">{{item.label}}</text>
             <text class="canvas-size">{{item.desc}}</text>
           </view>
         </view>
 
-        <view class="custom-size-row" wx:if="{{selectedCanvasKey === 'custom'}}">
+        <view class="custom-size-row" wx:if="{{(activeMode === 'image_to_image' ? imageCanvasKey : selectedCanvasKey) === 'custom'}}">
           <view class="custom-size-field">
             <text>宽</text>
-            <input type="number" value="{{customWidth}}" placeholder="848" data-field="width" bindinput="onCustomDimensionInput" />
+            <input type="number" value="{{activeMode === 'image_to_image' ? imageCustomWidth : customWidth}}" placeholder="848" data-field="width" bindinput="onCustomDimensionInput" />
           </view>
           <view class="custom-size-split">×</view>
           <view class="custom-size-field">
             <text>高</text>
-            <input type="number" value="{{customHeight}}" placeholder="1280" data-field="height" bindinput="onCustomDimensionInput" />
+            <input type="number" value="{{activeMode === 'image_to_image' ? imageCustomHeight : customHeight}}" placeholder="1280" data-field="height" bindinput="onCustomDimensionInput" />
           </view>
         </view>
       </view>
@@ -95,7 +103,7 @@
 
     <view class="section-card generate-card">
       <view class="generate-actions">
-        <view class="generate-action generate-action-image {{generating || loadingTool || !pricingLoaded || unitCost <= 0 ? 'disabled' : ''}}" bindtap="onStartCreate">
+        <view class="generate-action generate-action-image {{generating || uploadingOriginal || uploadingReference || loadingTool || !pricingLoaded || unitCost <= 0 ? 'disabled' : ''}}" bindtap="onStartCreate">
           <text class="generate-action-title">{{generating ? '生成中' : '开始生成'}}</text>
           <text class="generate-action-price" wx:if="{{pricingLoaded}}">{{currentCost}}灵石</text>
           <text class="generate-action-price" wx:elif="{{pricingLoading}}">获取计费中</text>

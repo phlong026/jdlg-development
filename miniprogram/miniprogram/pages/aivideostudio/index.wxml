@@ -1,35 +1,97 @@
 <block wx:if="{{__profileAccessMounted}}">
-  <navigation-bar class="studio-navigation" title="AI 视频" variant="studio" back="{{true}}" background="#fbfaf7" />
-  <view class="page">
-    <view class="section first-section">
-      <text class="section-title">新建创作</text>
-      <view class="grid">
-        <view class="card action" data-kind="standard" bindtap="newCreation"><text class="title">文 / 图生视频</text><text class="action-arrow">›</text></view>
-        <view class="card action" data-kind="reference" bindtap="newCreation"><text class="title">参考生视频</text><text class="action-arrow">›</text></view>
+  <navigation-bar class="studio-navigation" title="AI 视频" variant="workbench" back="{{true}}" background="#f5ede0" />
+  <view class="studio-home">
+    <view class="studio-create">
+      <text class="studio-heading">新建创作</text>
+      <view class="studio-mode studio-mode--primary" data-kind="standard" bindtap="newCreation" role="button" hover-class="studio-pressed">
+        <view class="studio-mode-icon"><mini-icon name="image" size="40rpx" aria-hidden="true" /></view>
+        <view class="studio-grow">
+          <text class="studio-mode-title">文 / 图生视频</text>
+          <text class="studio-meta">一句描述、一张图，或首尾两帧</text>
+        </view>
+        <view class="studio-mode-arrow"><mini-icon name="chevron-right" size="30rpx" aria-hidden="true" /></view>
       </view>
-      <view class="workspace-tools">
-        <text data-url="/pages/aivideostudio/materials" bindtap="navigate">我的素材</text>
-        <view class="tool-divider" />
-        <text data-url="/pages/aivideostudio/prompts" bindtap="navigate">我的提示词</text>
+      <view class="studio-mode" data-kind="reference" bindtap="newCreation" role="button" hover-class="studio-pressed">
+        <view class="studio-mode-icon"><mini-icon name="video" size="40rpx" aria-hidden="true" /></view>
+        <view class="studio-grow">
+          <text class="studio-mode-title">参考生视频</text>
+          <text class="studio-meta">用图片、视频或音频作为参考</text>
+        </view>
+        <view class="studio-mode-arrow"><mini-icon name="chevron-right" size="30rpx" aria-hidden="true" /></view>
+      </view>
+      <view wx:if="{{capabilityError}}" class="studio-notice studio-notice--error" aria-live="polite">
+        <text class="studio-grow">{{capabilityError}}</text>
+        <text class="studio-link" bindtap="load" role="button">重试</text>
+      </view>
+      <view wx:elif="{{!loading && !error && !capabilities.enabled}}" class="studio-notice" aria-live="polite">
+        <mini-icon name="lock-on" size="28rpx" aria-hidden="true" />
+        <text class="studio-grow">{{capabilities.disabled_reason || '生成暂未开放'}}，可继续编辑草稿</text>
       </view>
     </view>
-    <view wx:if="{{loading}}" class="state">加载中…</view>
-    <view wx:elif="{{error}}" class="state error"><text>{{error}}</text><button class="button-secondary" bindtap="load">重试</button></view>
-    <block wx:else>
-      <text wx:if="{{!capabilities.enabled}}" class="availability-note">生成暂未开放，可继续编辑草稿</text>
-      <view class="section">
-        <view class="row section-heading"><text class="section-title grow">继续草稿</text><text class="text-link" data-url="/pages/aivideostudio/records?tab=drafts" bindtap="navigate">全部 ›</text></view>
-        <view wx:if="{{draftsError}}" class="section-error"><text>{{draftsError}}</text><text class="text-link" bindtap="load">重试</text></view>
-        <view wx:elif="{{!drafts.length}}" class="state">暂无草稿</view>
-        <view wx:for="{{drafts}}" wx:key="draft_id" class="card" data-id="{{item.draft_id}}" bindtap="openDraft"><text class="title">{{item.name || '未命名创作'}}</text><text class="meta">{{item.mode_label}}</text></view>
+
+    <view class="studio-tools">
+      <view class="studio-tool" data-url="/pages/aivideostudio/materials" bindtap="navigate" role="button" hover-class="studio-pressed">
+        <mini-icon name="folder" size="32rpx" aria-hidden="true" /><text>我的素材</text>
       </view>
-      <view class="section">
-        <view class="row section-heading"><text class="section-title grow">最近任务</text><text class="text-link" data-url="/pages/aivideostudio/records" bindtap="navigate">全部 ›</text></view>
-        <view wx:if="{{batchesError}}" class="section-error"><text>{{batchesError}}</text><text class="text-link" bindtap="load">重试</text></view>
-        <view wx:elif="{{!batches.length}}" class="state">暂无任务</view>
-        <view wx:for="{{batches}}" wx:key="batch_id" class="card" data-id="{{item.batch_id}}" bindtap="openBatch"><view class="row"><text class="title grow">{{item.name || 'AI 视频任务'}}</text><text class="badge">{{item.status_label}}</text></view><text class="meta">{{item.mode_label}} · {{item.created_at_label}}</text></view>
+      <view class="studio-tool" data-url="/pages/aivideostudio/prompts" bindtap="navigate" role="button" hover-class="studio-pressed">
+        <mini-icon name="edit" size="32rpx" aria-hidden="true" /><text>我的提示词</text>
       </view>
-    </block>
+    </view>
+
+    <view class="studio-history">
+      <view class="studio-history-heading">
+        <text class="studio-heading studio-grow">创作记录</text>
+        <view wx:if="{{historyTab === 'drafts'}}" class="studio-link" data-url="/pages/aivideostudio/records?tab=drafts" bindtap="navigate" role="button" aria-label="查看全部草稿">
+          <text>全部草稿</text><mini-icon name="chevron-right" size="23rpx" aria-hidden="true" />
+        </view>
+        <view wx:else class="studio-link" data-url="/pages/aivideostudio/records" bindtap="navigate" role="button" aria-label="查看全部任务">
+          <text>全部任务</text><mini-icon name="chevron-right" size="23rpx" aria-hidden="true" />
+        </view>
+      </view>
+      <view class="studio-tabs">
+        <view class="studio-tab {{historyTab === 'drafts' ? 'studio-tab--active' : ''}}" data-tab="drafts" bindtap="switchHistoryTab" role="button" aria-pressed="{{historyTab === 'drafts'}}">草稿</view>
+        <view class="studio-tab {{historyTab === 'batches' ? 'studio-tab--active' : ''}}" data-tab="batches" bindtap="switchHistoryTab" role="button" aria-pressed="{{historyTab === 'batches'}}">任务</view>
+      </view>
+      <view wx:if="{{loading}}" class="studio-state" aria-live="polite">正在读取创作记录…</view>
+      <view wx:elif="{{error}}" class="studio-state studio-state--error" aria-live="polite">
+        <text>{{error}}</text><text class="studio-link" bindtap="load" role="button">重试</text>
+      </view>
+      <block wx:elif="{{historyTab === 'drafts'}}">
+        <view wx:if="{{draftsError}}" class="studio-state studio-state--error" aria-live="polite">
+          <text>{{draftsError}}</text><text class="studio-link" bindtap="load" role="button">重试</text>
+        </view>
+        <view wx:elif="{{!drafts.length}}" class="studio-state">
+          <mini-icon name="file" size="46rpx" aria-hidden="true" />
+          <text>暂无草稿</text>
+        </view>
+        <view wx:else class="studio-list">
+          <view wx:for="{{drafts}}" wx:key="draft_id" class="studio-record" data-id="{{item.draft_id}}" bindtap="openDraft" role="button" hover-class="studio-pressed">
+            <view class="studio-record-icon"><mini-icon name="file" size="33rpx" aria-hidden="true" /></view>
+            <view class="studio-grow"><text class="studio-record-title">{{item.name || '未命名创作'}}</text><text class="studio-meta">{{item.mode_label}}</text></view>
+            <mini-icon name="chevron-right" size="24rpx" aria-hidden="true" />
+          </view>
+        </view>
+      </block>
+      <block wx:else>
+        <view wx:if="{{batchesError}}" class="studio-state studio-state--error" aria-live="polite">
+          <text>{{batchesError}}</text><text class="studio-link" bindtap="load" role="button">重试</text>
+        </view>
+        <view wx:elif="{{!batches.length}}" class="studio-state">
+          <mini-icon name="play-circle" size="46rpx" aria-hidden="true" />
+          <text>暂无任务</text>
+        </view>
+        <view wx:else class="studio-list">
+          <view wx:for="{{batches}}" wx:key="batch_id" class="studio-record" data-id="{{item.batch_id}}" bindtap="openBatch" role="button" hover-class="studio-pressed">
+            <view class="studio-record-icon"><mini-icon name="play-circle" size="33rpx" aria-hidden="true" /></view>
+            <view class="studio-grow">
+              <text class="studio-record-title">{{item.name || 'AI 视频任务'}}</text>
+              <text class="studio-meta">{{item.mode_label}}{{item.created_at_label ? ' · ' + item.created_at_label : ''}}</text>
+            </view>
+            <text class="studio-status studio-status--{{item.status}}">{{item.status_label}}</text>
+          </view>
+        </view>
+      </block>
+    </view>
   </view>
 </block>
 <login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

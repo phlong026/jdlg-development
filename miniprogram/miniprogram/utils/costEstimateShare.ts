@@ -1,5 +1,6 @@
 import { getCachedDeviceFingerprint } from './deviceFingerprint';
 import { generateRequestParams, paramsToHeaders } from './parameter';
+import { FINAL_RENOVATION_PRICING, renovationPriceForDisplay, renovationHeadlineAmounts } from './renovation-final-price';
 
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const CREATE_PATH = '/api/v1/miniprogram/ai/cost/shares';
@@ -48,7 +49,7 @@ export type RenovationCostItem = {
 
 export type RenovationCostGroup = { id: string; name: string; amount: number; items: RenovationCostItem[] };
 export type RenovationCostSpace = { id: 'bedroom' | 'living' | 'kitchen' | 'bathroom' | 'balcony' | 'common'; name: string; count: number; amount: number; groups: RenovationCostGroup[] };
-export type RenovationCostEstimate = { pricingVersion: 'renovation-reference-v1' | 'renovation-dynamic-v2'; quantityBasis?: 'estimated' | 'measured' | 'mixed'; totalAmount: number; spaces: RenovationCostSpace[] };
+export type RenovationCostEstimate = { pricingVersion: 'renovation-reference-v1' | 'renovation-dynamic-v2' | typeof FINAL_RENOVATION_PRICING; quantityBasis?: 'estimated' | 'measured' | 'mixed'; totalAmount: number; spaces: RenovationCostSpace[] };
 
 export type CostEstimateShareSnapshot = {
   report_id: string;
@@ -109,11 +110,13 @@ function isRenovationResult(result: Partial<CostEstimateShareResult>): boolean {
   if (!result.basicInfo.every((item, index) => isBasicInfo(item) && item.label === RENOVATION_INFO_LABELS[index] && (item.fullWidth === true) === (index === 0))) return false;
   if (!result.costBreakdown.every((item, index) => isBreakdown(item) && item.name === RENOVATION_BREAKDOWN_NAMES[index])) return false;
   const renovation = result.renovation;
-  if (!['renovation-reference-v1', 'renovation-dynamic-v2'].includes(renovation.pricingVersion) || !validNumber(renovation.totalAmount)
+  if (!['renovation-reference-v1', 'renovation-dynamic-v2', FINAL_RENOVATION_PRICING].includes(renovation.pricingVersion) || !validNumber(renovation.totalAmount)
     || !Array.isArray(renovation.spaces) || renovation.spaces.length !== RENOVATION_SPACES.length) return false;
-  if (renovation.pricingVersion === 'renovation-dynamic-v2') {
+  if (renovation.pricingVersion !== 'renovation-reference-v1') {
     if (!['estimated', 'measured', 'mixed'].includes(String(renovation.quantityBasis))) return false;
   } else if (renovation.quantityBasis !== undefined) return false;
+  const isFinalPricing = renovation.pricingVersion === FINAL_RENOVATION_PRICING;
+  const sameAmount = isFinalPricing ? (left: number, right: number) => left === right : amountsEqual;
   let engineering = 0;
   let materialAmount = 0;
   let itemCount = 0;
@@ -135,26 +138,35 @@ function isRenovationResult(result: Partial<CostEstimateShareResult>): boolean {
           || itemIds.has(item.id) || !validNumber(item.quantity, 1e6) || !validNumber(item.materialUnitPrice, 1e8)
           || !validNumber(item.laborAuxUnitPrice, 1e8) || !validNumber(item.amount) || typeof item.included !== 'boolean') return false;
         const expectedAmount = item.included ? Math.round(item.quantity * (item.materialUnitPrice + item.laborAuxUnitPrice)) : 0;
-        if (!amountsEqual(item.amount, expectedAmount)) return false;
+        if (!sameAmount(item.amount, expectedAmount)) return false;
         if (item.included) materialAmount += Math.round(item.quantity * item.materialUnitPrice);
         itemIds.add(item.id);
         groupTotal += item.amount;
       }
-      if (!amountsEqual(groupTotal, group.amount)) return false;
+      if (!sameAmount(groupTotal, group.amount)) return false;
       spaceTotal += group.amount;
     }
-    if (!amountsEqual(spaceTotal, space.amount)) return false;
+    if (!sameAmount(spaceTotal, space.amount)) return false;
     engineering += space.amount;
   }
   const amounts = result.costBreakdown.map(item => item.amount);
   const nonMaterialAmount = engineering - materialAmount;
   const auxiliaryAmount = Math.round(nonMaterialAmount * RENOVATION_AUXILIARY_REFERENCE / (RENOVATION_AUXILIARY_REFERENCE + RENOVATION_LABOR_REFERENCE));
   const laborAmount = nonMaterialAmount - auxiliaryAmount;
-  if (!amountsEqual(amounts[0], materialAmount) || !amountsEqual(amounts[1], auxiliaryAmount) || !amountsEqual(amounts[2], laborAmount)) return false;
+  if (!sameAmount(amounts[0], materialAmount) || !sameAmount(amounts[1], auxiliaryAmount) || !sameAmount(amounts[2], laborAmount)) return false;
   for (const [index, rate] of [0.1, 0.04, 0.034].entries()) {
-    if (amounts[index + 3] !== 0 && !amountsEqual(amounts[index + 3], Math.round(engineering * rate))) return false;
+    if (amounts[index + 3] !== 0 && !sameAmount(amounts[index + 3], Math.round(engineering * rate))) return false;
   }
-  return amountsEqual(amounts.reduce((sum, amount) => sum + amount, 0), renovation.totalAmount);
+  const subtotal = amounts.reduce((sum, amount) => sum + amount, 0);
+  const finalTotal = renovationPriceForDisplay(renovation.pricingVersion, subtotal);
+  if (!sameAmount(finalTotal, renovation.totalAmount)) return false;
+  if (!isFinalPricing) return true;
+  const areaText = result.basicInfo[1].value;
+  if (!/^\d+(?:\.\d+)?㎡$/.test(areaText)) return false;
+  const area = Number(areaText.slice(0, -1));
+  if (area <= 0 || !validNumber(area, 100000)) return false;
+  const headline = renovationHeadlineAmounts(finalTotal, area);
+  return result.estimatedTotalCost === headline.estimatedTotalCost && result.estimatedUnitCost === headline.estimatedUnitCost;
 }
 
 export function isCostEstimateShareResult(value: unknown): value is CostEstimateShareResult {

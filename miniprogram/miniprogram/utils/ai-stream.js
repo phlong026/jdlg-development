@@ -1,11 +1,85 @@
 'use strict';
 // AI 流式生成通道（B6 抽取自 chat 页）：复用 /ai/chat/stream SSE 端点与跨块解析，
-// 供聊天页与文案页等就地生成场景共用。计费确认、余额不足提示由调用方处理。
+// 支持通用聊天及采用工作台机构权益和现价的内容写作。
 const { generateRequestParams, paramsToHeaders } = require('./parameter');
 const { getCachedDeviceFingerprint } = require('./deviceFingerprint');
 
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const STREAM_PATH = '/api/v1/miniprogram/ai/chat/stream';
+const WRITING_PATH = '/api/v1/miniprogram/workbench/writing';
+
+function startQuotedWriting(options, token, deviceID) {
+  let phase = 'quote';
+  let requestTask;
+  const finish = (callback, ...args) => {
+    if (phase === 'done') return;
+    phase = 'done';
+    requestTask = null;
+    if (callback) callback(...args);
+  };
+  const begin = stones => {
+    if (phase !== 'confirm') return;
+    if (token !== String(wx.getStorageSync('token') || '') || options.onStart && options.onStart() === false) {
+      finish(options.onCancel);
+      return;
+    }
+    if (phase !== 'confirm') return;
+    phase = 'stream';
+    const task = openAIStream({
+      ...options,
+      onChunk(text) {
+        if (phase === 'stream' && token === String(wx.getStorageSync('token') || '') && options.onChunk) options.onChunk(text);
+      },
+      onDone: text => finish(options.onDone, text),
+      onError: (message, status) => finish(options.onError, message, status),
+    }, token, deviceID, WRITING_PATH + '/stream', stones);
+    if (phase === 'stream') requestTask = task;
+  };
+  const path = WRITING_PATH + '/quote';
+  const headers = paramsToHeaders(generateRequestParams(token, {}, path, deviceID));
+  const task = wx.request({
+    url: API_BASE_URL + path,
+    method: 'GET',
+    header: headers,
+    timeout: 10000,
+    success(response) {
+      if (phase !== 'quote') return;
+      if (token !== String(wx.getStorageSync('token') || '')) { finish(options.onCancel); return; }
+      const payload = response.data || {};
+      const { stones, included } = payload.data || {};
+      const valid = Number.isSafeInteger(stones) && (included === true && stones === 0 || included === false && stones > 0);
+      if (response.statusCode !== 200 || payload.code !== 0 || !valid) {
+        finish(options.onError, payload.msg || '暂时无法获取 AI 写作报价，请稍后重试', response.statusCode);
+        return;
+      }
+      phase = 'confirm';
+      requestTask = null;
+      if (included) { begin(0); return; }
+      wx.showModal({
+        title: '确认 AI 写作',
+        content: `本次生成将消耗 ${stones} 灵石`,
+        confirmText: '确认生成',
+        success: result => {
+          if (phase !== 'confirm') return;
+          if (result.confirm) begin(stones);
+          else finish(options.onCancel);
+        },
+        fail: () => { if (phase === 'confirm') finish(options.onCancel); },
+      });
+    },
+    fail: () => {
+      if (phase === 'quote') finish(options.onError, '暂时无法获取 AI 写作报价，请检查网络后重试');
+    },
+  });
+  if (phase === 'quote') requestTask = task;
+  return {
+    abort() {
+      const active = requestTask;
+      finish();
+      if (active) active.abort();
+    },
+  };
+}
 
 function arrayBufferToString(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -82,15 +156,21 @@ function arrayBufferToString(buffer) {
  * events: { onChunk(text), onDone(fullText), onError(message, statusCode?) }
  */
 function startAIStream(options) {
-  const messages = options.messages || [];
   const token = String(wx.getStorageSync('token') || '');
   const deviceID = getCachedDeviceFingerprint() || '';
-  const params = generateRequestParams(token, JSON.stringify({ messages, system_prompt: '' }), STREAM_PATH, deviceID);
+  return options.workbenchWriting ? startQuotedWriting(options, token, deviceID) : openAIStream(options, token, deviceID, STREAM_PATH);
+}
+
+function openAIStream(options, token, deviceID, path, expectedStones) {
+  const body = { messages: options.messages || [], system_prompt: '' };
+  if (expectedStones !== undefined) body.expected_stones = expectedStones;
+  const params = generateRequestParams(token, JSON.stringify(body), path, deviceID);
   const headers = paramsToHeaders(params);
 
   let fullContent = '';
   let pendingBytes = new Uint8Array(0);
   let settled = false;
+  let completed = false;
 
   const finish = (ok, message, statusCode) => {
     if (settled) return;
@@ -100,17 +180,22 @@ function startAIStream(options) {
   };
 
   const processLine = line => {
-    if (settled || !line.startsWith('data:')) return;
+    if (settled || completed || !line.startsWith('data:')) return;
     const payload = line.substring(5).trim();
     if (!payload) return;
-    if (payload === '[DONE]') { finish(true); return; }
+    if (payload === '[DONE]') {
+      completed = true;
+      if (!options.requireDone) finish(true);
+      return;
+    }
     try {
       const data = JSON.parse(payload);
       if (data.type === 'content' && data.content) {
         fullContent += data.content;
         if (options.onChunk) options.onChunk(fullContent);
       } else if (data.type === 'done') {
-        finish(true);
+        completed = true;
+        if (!options.requireDone) finish(true);
       } else if (data.type === 'error') {
         finish(false, data.error || '生成失败，请重试');
       }
@@ -143,10 +228,10 @@ function startAIStream(options) {
   };
 
   const requestTask = wx.request({
-    url: `${API_BASE_URL}${STREAM_PATH}`,
+    url: API_BASE_URL + path,
     method: 'POST',
     header: { ...headers, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    data: { messages, system_prompt: '' },
+    data: body,
     enableChunked: true,
     success: res => {
       if (res.statusCode === 402 && res.data) {
@@ -161,11 +246,11 @@ function startAIStream(options) {
         return;
       }
       if (res.statusCode !== 200) {
-        finish(false, `生成失败：${res.statusCode}`, res.statusCode);
+        finish(false, res.data?.msg || `生成失败：${res.statusCode}`, res.statusCode);
         return;
       }
       processBytes(new Uint8Array(0), true);
-      if (!settled) finish(true);
+      if (!settled) finish(!options.requireDone || completed, '生成尚未完成，请重试');
     },
     fail: err => finish(false, `网络错误：${(err && err.errMsg) || '请稍后重试'}`),
   });

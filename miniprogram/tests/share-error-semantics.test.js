@@ -8,7 +8,7 @@ const vm = require('node:vm');
 const root = path.join(__dirname, '../miniprogram');
 const pageSource = fs.readFileSync(path.join(root, 'pages/projectnoteview/projectnoteview.js'), 'utf8');
 
-function harness(api) {
+function harness(api, visibleMedia = []) {
   let definition;
   const navigations = [], downloads = [];
   const wx = {
@@ -26,8 +26,15 @@ function harness(api) {
       options.success({ statusCode: 200, tempFilePath: '/tmp/' + id });
     },
   };
+  if (visibleMedia.length) {
+    wx.createSelectorQuery = () => ({
+      selectAll(selector) { assert.equal(selector, '.reader-media-probe'); return this; },
+      fields(options, callback) { assert.equal(options.rect && options.dataset, true); this.callback = callback; return this; },
+      exec() { this.callback(visibleMedia.map((id, index) => ({ top: index * 72, bottom: index * 72 + 65, dataset: { id } }))); },
+    });
+  }
   vm.runInNewContext(pageSource, {
-    Page: value => { definition = value; }, wx, console, Promise, JSON, Object, String, Number, Date, Map, Set, Array, encodeURIComponent, decodeURIComponent,
+    Page: value => { definition = value; }, wx, console, Promise, JSON, Object, String, Number, Date, Map, Set, Array, encodeURIComponent, decodeURIComponent, setTimeout, clearTimeout,
     require: id => {
       if (id.includes('phase3-api')) return api;
       if (id.includes('article-document')) return require(path.join(root, 'utils/article-document.js'));
@@ -44,13 +51,16 @@ function harness(api) {
 }
 const version = { version_id: 'v1', note_id: 'n1', revision: 1, title: '方案', body: '正文', body_format: 'plain', cover: { media_id: 'cover1', kind: 'image' }, media: [{ media_id: 'cover1', kind: 'image' }, { media_id: 'img2', kind: 'image' }] };
 const view = { project: { project_id: 'p', name: '张宅' }, version, share: { share_id: 's1' }, can_confirm: false };
-const openPage = (api, token = 'session-token') => {
-  const h = harness(api);
+const openPage = (api, token = 'session-token', visibleMedia) => {
+  const h = harness(api, visibleMedia);
   h.page.onLoad({ pns: 'opaque-share-token' });
   h.page._accountToken = token;
   h.page._epoch = 1;
   return h;
 };
+const showGallerySlide = (h, index) => h.page.onNoteGalleryChange({
+  currentTarget: { dataset: { key: 'note-gallery-0' } }, detail: { current: index, source: 'touch' },
+});
 
 test('a 403 share error says the account lacks access instead of a generic failure', async () => {
   const h = openPage({ getSharedProjectNote: async () => { throw Object.assign(new Error('仅受邀账号可访问'), { statusCode: 403 }); } });
@@ -79,6 +89,7 @@ test('a media-level 404 keeps the rest of the share visible with a retry notice'
     downloadSharedProjectNoteMedia: async (token, id) => { if (id === 'img2') throw Object.assign(new Error('媒体不可访问'), { statusCode: 404 }); return '/tmp/' + id; },
   });
   await h.page.loadShared();
+  await showGallerySlide(h, 1);
   assert.equal(h.page.data.error, '');
   assert.ok(h.page.data.view, '分享本身仍展示');
   assert.match(h.page.data.notice, /部分素材加载失败/);
@@ -103,21 +114,24 @@ test('shared videos use a short-lived playback URL while images still download',
   assert.equal(h.page.data.media.find(item => item.media_id === 'video1').local_path, 'https://stream.example/video1?sig=short');
 });
 
-test('a late video playback response cannot restore media after backgrounding', async () => {
-  let finishPlayback;
+test('a late video playback response cannot populate media after backgrounding', async () => {
+  let finishPlayback, startPlayback;
   const pendingPlayback = new Promise(resolve => { finishPlayback = resolve; });
+  const started = new Promise(resolve => { startPlayback = resolve; });
   const videoView = {
     project: { project_id: 'p' }, share: { share_id: 's-video' }, can_confirm: false,
     version: { version_id: 'v-video', revision: 1, title: '视频方案', body: '', body_format: 'plain', media: [{ media_id: 'video1', kind: 'video' }] },
   };
-  const h = openPage({ getSharedProjectNote: async () => videoView, getSharedProjectNoteMediaPlayback: async () => pendingPlayback });
+  const h = openPage({ getSharedProjectNote: async () => videoView, getSharedProjectNoteMediaPlayback: () => { startPlayback(); return pendingPlayback; } });
   const loading = h.page.loadShared();
-  await Promise.resolve();
+  await started;
+  assert.equal(h.page.data.view.version.version_id, 'v-video');
+  const before = h.page.data.media;
   h.page.onHide();
   finishPlayback({ url: 'https://stream.example/stale-video', expires_at: '2026-11-11T09:00:00Z' });
   await loading;
-  assert.equal(h.page.data.media.length, 0);
-  assert.equal(h.page.data.view, null);
+  assert.equal(h.page.data.media, before);
+  assert.equal(h.page.data.media[0].local_path, '');
 });
 
 test('revalidation refreshes video playback URLs without redownloading images', async () => {
@@ -177,6 +191,7 @@ test('authorization loss during media download is not shown as a partial media f
     downloadSharedProjectNoteMedia: async (token, id) => { if (id === 'img2') throw Object.assign(new Error('仅受邀账号可访问'), { statusCode: 403 }); return '/tmp/' + id; },
   });
   await h.page.loadShared();
+  await showGallerySlide(h, 1);
   assert.equal(h.page.data.view, null, '按撤权处理而不是部分展示');
   assert.equal(h.page.data.error, '当前账号没有该项目的访问权限，请联系设计师。');
 });
@@ -252,6 +267,7 @@ test('a media 404 that actually means the share died clears protected content', 
     },
   });
   await h.page.loadShared();
+  await showGallerySlide(h, 1);
   assert.equal(h.page.data.view, null, '分享失效必须清空受保护内容');
   assert.equal(h.page.data.feedbackRows ? h.page.data.feedbackRows.length : 0, 0);
   assert.match(h.page.data.error, /分享不存在或已失效/);
@@ -266,6 +282,7 @@ test('a media 404 with a still-valid share only degrades that media', async () =
     },
   });
   await h.page.loadShared();
+  await showGallerySlide(h, 1);
   assert.ok(h.page.data.view, '分享仍有效时保留正文');
   assert.match(h.page.data.notice, /部分素材加载失败/);
 });
@@ -305,6 +322,7 @@ test('a media 404 whose recheck fails keeps the real login/permission semantics'
     },
   });
   await h.page.loadShared();
+  await showGallerySlide(h, 1);
   assert.equal(h.page.data.loginRequired, true, '核验失败是 401 时必须进入登录态，而不是分享失效');
   assert.equal(h.page.data.view, null);
   assert.equal(h.page.data.error, '');
@@ -324,13 +342,16 @@ test('several media 404s verify the share once and end in a safe state', async (
     },
   });
   await gone.page.loadShared();
+  await showGallerySlide(gone, 1);
   assert.equal(goneCalls, 2, '媒体 404 只额外核验一次分享');
   assert.equal(gone.page.data.view, null);
   assert.equal(gone.page._accessVerified, false);
   assert.equal(gone.page.data.shareReady, false);
   assert.match(gone.page.data.error, /分享不存在或已失效/);
 
-  const twoMedia = Object.assign({}, view, { version: Object.assign({}, version, { media: [{ media_id: 'cover1', kind: 'image' }, { media_id: 'img2', kind: 'image' }, { media_id: 'img3', kind: 'image' }] }) });
+  const ids = ['cover1', 'img2', 'img3'];
+  const body = JSON.stringify({ schema: 1, blocks: ids.flatMap(media_id => [{ kind: 'paragraph', text: media_id }, { kind: 'image', media_id }]) });
+  const twoMedia = { ...view, version: { ...version, body_format: 'article_v2', body, media: ids.map(media_id => ({ media_id, kind: 'image' })) } };
   let validCalls = 0;
   const valid = openPage({
     getSharedProjectNote: async () => { validCalls += 1; return twoMedia; },
@@ -338,7 +359,7 @@ test('several media 404s verify the share once and end in a safe state', async (
       if (id === 'img2' || id === 'img3') throw Object.assign(new Error('媒体不可访问'), { statusCode: 404 });
       return '/tmp/' + id;
     },
-  });
+  }, 'session-token', ids);
   await valid.page.loadShared();
   assert.equal(validCalls, 2, '两个媒体 404 共用一次核验');
   assert.equal(valid.page.data.view && valid.page.data.view.share.share_id, 's1', '分享仍有效时保留正文');
@@ -363,6 +384,7 @@ test('a successful revalidation keeps the partial media failure notice', async (
     },
   });
   await h.page.loadShared();
+  await showGallerySlide(h, 1);
   assert.match(h.page.data.notice, /部分素材加载失败/);
   await h.page.revalidateShared();
   assert.match(h.page.data.notice, /部分素材加载失败/, '重验成功后失败素材提示必须保留');
@@ -372,7 +394,8 @@ test('a successful revalidation keeps the partial media failure notice', async (
 test('share media downloads are capped at four concurrent requests', async () => {
   let active = 0, peak = 0;
   const ids = Array.from({ length: 8 }, (_, index) => 'img3000' + index);
-  const mediaView = Object.assign({}, view, { version: Object.assign({}, version, { media: ids.map(id => ({ media_id: id, kind: 'image' })) }) });
+  const body = JSON.stringify({ schema: 1, blocks: ids.flatMap(media_id => [{ kind: 'paragraph', text: media_id }, { kind: 'image', media_id }]) });
+  const mediaView = { ...view, version: { ...version, cover: null, body_format: 'article_v2', body, media: ids.map(media_id => ({ media_id, kind: 'image' })) } };
   const h = openPage({
     getSharedProjectNote: async () => mediaView,
     downloadSharedProjectNoteMedia: async (token, id) => {
@@ -381,10 +404,10 @@ test('share media downloads are capped at four concurrent requests', async () =>
       active -= 1;
       return '/tmp/' + id;
     },
-  });
+  }, 'session-token', ids);
   await h.page.loadShared();
-  assert.ok(peak <= 4, `并发峰值必须 ≤4，实际 ${peak}`);
-  assert.ok(peak >= 2, '应实际并发下载');
+  assert.equal(peak, 4, '并发实际达到 4 且不会超过限制');
+  assert.equal(h.page.data.media.filter(item => item.local_path).length, ids.length);
 });
 
 // T3.5：分享与版本未变化时重验不重建媒体数组。
@@ -412,7 +435,8 @@ test('retrying failed share media only re-downloads the failures', async () => {
     },
   });
   await h.page.loadShared();
-  assert.equal(downloads.filter(id => id === 'img2').length, 1, '初始加载下载一次失败素材');
+  await showGallerySlide(h, 1);
+  assert.equal(downloads.filter(id => id === 'img2').length, 1, '失败图片进入视口后尝试下载一次');
   downloads.length = 0;
   fail = false;
   await h.page.retryMediaDownloads();

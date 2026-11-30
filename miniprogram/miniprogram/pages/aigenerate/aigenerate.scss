@@ -676,6 +676,7 @@
     }
 
     .canvas-row {
+      gap: 12rpx;
       margin-bottom: 18rpx;
     }
 
@@ -735,6 +736,28 @@
       line-height: 1;
       color: #9f978c;
       font-weight: 500;
+    }
+
+    .canvas-option.disabled {
+      gap: 5rpx;
+      background: #eeeae5;
+      border-color: #d2ccc5;
+
+      .canvas-icon-source {
+        height: 22rpx;
+        border-color: #aaa39b;
+      }
+
+      .canvas-label {
+        color: #817971;
+      }
+    }
+
+    .canvas-option-hint {
+      color: #766f68;
+      font-size: 16rpx;
+      line-height: 1;
+      white-space: nowrap;
     }
 
     .canvas-option.active {

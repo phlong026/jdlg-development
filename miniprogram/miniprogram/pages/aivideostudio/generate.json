@@ -1,1 +1,11 @@
-{"navigationBarTitleText":"AI 视频","navigationStyle":"custom","usingComponents":{"login-guard":"/components/login-guard/login-guard","mini-icon":"/components/mini-icon/mini-icon","navigation-bar":"/components/navigation-bar/navigation-bar"}}
+{
+  "navigationBarTitleText": "AI 视频",
+  "navigationStyle": "custom",
+  "usingComponents": {
+    "login-guard": "/components/login-guard/login-guard",
+    "mini-icon": "/components/mini-icon/mini-icon",
+    "navigation-bar": "/components/navigation-bar/navigation-bar",
+    "material-sheet": "/pages/aivideostudio/components/material-sheet/material-sheet",
+    "inline-result": "/pages/aivideostudio/components/inline-result/inline-result"
+  }
+}

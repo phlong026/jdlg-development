@@ -3,6 +3,7 @@
 
 const api = require('../../utils/ai-video-studio-api');
 const rules = require('../../utils/ai-video-studio');
+const DEFAULT_DURATIONS = Array.from({ length: 12 }, (_, index) => index + 4);
 
 function mediaPreview(item, type) {
   if (type === 'video') return item.poster_url || item.thumbnail_url || item.cover_url || '';
@@ -22,17 +23,20 @@ function normalizedMedia(item, type, mediaID) {
 
 Page({
   data: {
-    loading: true, loadError: '', error: '', notice: '', saving: false, quoting: false, submitting: false, polishing: false, submissionUncertain: false,
+    loading: true, loadError: '', checkingCapabilities: false, draftLoading: false, draftLoadError: '',
+    error: '', notice: '', saving: false, quoting: false, submitting: false, polishing: false, submissionUncertain: false,
     polishCapability: { enabled: false, disabled_reason: '', total_stones: 0, config_version: 0 }, polishPending: false,
     capabilities: {}, limits: rules.DEFAULT_LIMITS, modeOptions: [], activeTab: 'creation', mode: 'text', selectedModeEnabled: false,
     name: '', prompt: '', reference_prompt: '', draft_id: '', revision: 0,
     first_frame_media_id: '', last_frame_media_id: '', firstFrame: {}, lastFrame: {}, references: [],
     ratio: '16:9', resolution: '768p', duration: 5, quantity: 1,
-    ratioOptions: ['16:9', '9:16'], resolutionOptions: ['768p'], durationOptions: [5], quantityOptions: [1],
-    ratioIndex: 0, resolutionIndex: 0, durationIndex: 0, quantityIndex: 0,
-    ratioLabel: '16:9', resolutionLabel: '768P', durationLabel: '5秒', quantityLabel: '1条',
+    ratioOptions: ['16:9', '9:16'], resolutionOptions: ['768p'], durationOptions: DEFAULT_DURATIONS, quantityOptions: [1],
+    ratioIndex: 0, resolutionIndex: 0, durationIndex: 1, quantityIndex: 0,
+    ratioLabel: '16:9', resolutionLabel: '768P', durationLabel: '5秒', durationPreviewLabel: '', quantityLabel: '1条',
     quote: null, quoteReady: false, quoteStatus: 'incomplete', quoteHint: '完善内容后显示预计费用',
     playingAudioID: '', loadingAudioID: '', audioPreviewError: '',
+    mediaTarget: '', inlineBatchId: '', inlineResultCollapsed: false, inlinePreviewVisible: false, polishTask: null,
+    libraryTab: '', libraryItems: [], libraryLoading: false, libraryError: '', libraryMore: false,
   },
 
   onLoad(options) {
@@ -42,8 +46,16 @@ Page({
     this.options = options || {};
     this._token = String(wx.getStorageSync('token') || '');
     this._editVersion = 0;
+    this._savedEditVersion = 0;
     this._tabStates = {};
-    this.setData({ saving: false, quoting: false, submitting: false, polishing: false });
+    this._submittedBatchId = '';
+    this._submittedDraftId = '';
+    this._inlinePolish = null;
+    this.setData({
+      saving: false, quoting: false, submitting: false, polishing: false,
+      draftLoading: !!this.options.draft_id, draftLoadError: '',
+      mediaTarget: '', inlineBatchId: '', inlineResultCollapsed: false, inlinePreviewVisible: false, polishTask: null, libraryTab: '',
+    });
     try { if (api.pendingPolish && api.pendingPolish()) this.setData({ polishPending: true }); }
     catch (_) { /* Account profile loading must not prevent draft editing. */ }
     try { if (api.pendingSubmission && api.pendingSubmission()) this.setData({ submissionUncertain: true }); }
@@ -57,11 +69,16 @@ Page({
     this._loadEpoch = (this._loadEpoch || 0) + 1;
     if (this._quoteTimer) clearTimeout(this._quoteTimer);
   },
-  onHide() { this._visible = false; if (this._quoteTimer) clearTimeout(this._quoteTimer); this._quoteTimer = null; this._previewEpoch = (this._previewEpoch || 0) + 1; this.stopAudioPreview(true); },
+  onHide() { this._visible = false; this.setData({ durationPreviewLabel: '', inlinePreviewVisible: false }); if (this._quoteTimer) clearTimeout(this._quoteTimer); this._quoteTimer = null; this._previewEpoch = (this._previewEpoch || 0) + 1; this.stopAudioPreview(true); },
   onShow() {
     const returning = this._visible === false;
     this._visible = true;
-    if (this._token && this._token !== String(wx.getStorageSync('token') || '')) { this._previewEpoch = (this._previewEpoch || 0) + 1; this.stopAudioPreview(true); return; }
+    if (this._token && this._token !== String(wx.getStorageSync('token') || '')) {
+      this._previewEpoch = (this._previewEpoch || 0) + 1;
+      this.stopAudioPreview(true);
+      this.setData({ mediaTarget: '', inlineBatchId: '', inlinePreviewVisible: false, polishTask: null, libraryTab: '' });
+      return;
+    }
     if (returning && !this.data.quote && !this.data.polishing) this.scheduleAutoQuote();
   },
   current(epoch) { return !this._unloaded && this._token === String(wx.getStorageSync('token') || '') && (epoch === undefined || epoch === this._loadEpoch); },
@@ -70,34 +87,54 @@ Page({
 
   async load() {
     const epoch = this._loadEpoch = (this._loadEpoch || 0) + 1;
-    this.setData({ loading: true, loadError: '' });
+    this.setData({ loading: true, draftLoading: !!this.options.draft_id, loadError: '' });
+    const capabilities = await this.readCapabilities();
+    if (!this.current(epoch)) return;
+    const initialMode = this.options.kind === 'reference' ? 'reference' : 'text';
+    this.setData({ loading: false, activeTab: initialMode === 'reference' ? 'reference' : 'creation', mode: initialMode });
+    this.applyCapabilities(capabilities, false);
+    this.seedTabStates();
+    const polish = this.loadPolishCapability(epoch);
+    if (this.options.draft_id) await this.restoreDraft(this.options.draft_id, epoch);
+    else this.scheduleAutoQuote();
+    await polish;
+    if (!this.current(epoch)) return;
+    if (this.data.submissionUncertain) await this.checkSubmission();
+    if (this.data.polishPending) await this.checkPolishPending();
+  },
+
+  async readCapabilities() {
     try {
       const capabilities = await api.capabilities();
-      if (!this.current(epoch)) return;
-      const modeOptions = ['text', 'first_frame', 'first_last_frame', 'reference'].map(code => {
-        const server = (capabilities.modes || []).find(item => item.code === code) || {};
-        return { code, enabled: !!server.enabled, disabled_reason: server.disabled_reason || '' };
-      });
-      const initialMode = this.options.kind === 'reference' ? 'reference' : 'text';
-      const base = this.parameterState(capabilities, initialMode, (capabilities.resolutions || [])[0]);
-      this.setData(Object.assign({
-        loading: false, capabilities, limits: Object.assign({}, rules.DEFAULT_LIMITS, capabilities.reference_limits || {}),
-        modeOptions, activeTab: initialMode === 'reference' ? 'reference' : 'creation', mode: initialMode,
-        selectedModeEnabled: this.modeEnabled(initialMode, modeOptions),
-      }, base));
-      this.seedTabStates();
-      await this.loadPolishCapability(epoch);
-      if (this.options.draft_id) await this.restoreDraft(this.options.draft_id, epoch);
-      else this.scheduleAutoQuote();
-      if (!this.current(epoch)) return;
-      if (this.data.submissionUncertain) await this.checkSubmission();
-      if (this.data.polishPending) await this.checkPolishPending();
-    } catch (error) {
-      if (!this.current(epoch)) return;
-      const base = this.parameterState({}, 'text', '768p');
-      this.setData(Object.assign({ loading: false, loadError: error.message || '生成能力加载失败，仍可编辑并保存草稿' }, base));
-      this.seedTabStates();
-    }
+      return capabilities && typeof capabilities.enabled === 'boolean' ? capabilities : null;
+    } catch (_) { return null; }
+  },
+  applyCapabilities(value, preserveDraft) {
+    const capabilities = value || {};
+    const modeOptions = ['text', 'first_frame', 'first_last_frame', 'reference'].map(code => {
+      const server = (capabilities.modes || []).find(item => item.code === code) || {};
+      return { code, enabled: !!server.enabled, disabled_reason: server.disabled_reason || '' };
+    });
+    const mode = this.data.mode;
+    const parameters = this.parameterState(capabilities, mode, this.data.resolution, this.data, preserveDraft);
+    this.setData(Object.assign({
+      capabilities, limits: Object.assign({}, rules.DEFAULT_LIMITS, capabilities.reference_limits || {}),
+      loadError: value ? '' : '暂时无法读取生成状态，可继续编辑草稿',
+      modeOptions, selectedModeEnabled: this.modeEnabled(mode, modeOptions), quote: null, quoteReady: false,
+    }, parameters));
+  },
+  async retryCapabilities() {
+    if (this.data.checkingCapabilities || this.data.saving || this.data.quoting || this.data.submitting || this.data.polishing) return;
+    const epoch = this._loadEpoch;
+    this.setData({ checkingCapabilities: true });
+    const capabilities = await this.readCapabilities();
+    if (!this.current(epoch)) return;
+    this.setData({ checkingCapabilities: false });
+    this.applyCapabilities(capabilities, true);
+    this.scheduleAutoQuote();
+  },
+  retryDraftLoad() {
+    if (this.options.draft_id && !this.data.draftLoading) return this.restoreDraft(this.options.draft_id, this._loadEpoch);
   },
 
   modeEnabled(mode, options) { return !!((options || this.data.modeOptions).find(item => item.code === mode) || {}).enabled; },
@@ -110,25 +147,31 @@ Page({
       if (this.current(epoch)) this.setData({ polishCapability: { enabled: false, disabled_reason: error.message || 'AI 润色暂不可用', total_stones: 0, config_version: 0 } });
     }
   },
-  parameterState(capabilities, mode, resolution, previous) {
-    const resolutions = capabilities.resolutions || ['768p'];
+  parameterState(capabilities, mode, resolution, previous, preserveDraft = false) {
+    const resolutions = capabilities.resolutions?.length ? capabilities.resolutions.slice() : ['768p', '2k'];
+    if (preserveDraft && ['768p', '2k'].includes(resolution) && !resolutions.includes(resolution)) resolutions.push(resolution);
     const nextResolution = resolutions.includes(resolution) ? resolution : resolutions[0];
-    const ratios = rules.ratioOptionsForMode(mode, capabilities.ratios || ['16:9', '9:16']);
-    const durations = (capabilities.durations_by_resolution || {})[nextResolution] || [5];
+    const ratios = rules.ratioOptionsForMode(mode, capabilities.ratios || ['16:9', '9:16', '1:1', 'adaptive']);
+    const availableDurations = (capabilities.durations_by_resolution || {})[nextResolution];
+    const durations = availableDurations ? DEFAULT_DURATIONS.filter(value => availableDurations.includes(value)) : DEFAULT_DURATIONS;
+    const savedDuration = Number(previous && previous.duration);
+    const keepSavedDuration = preserveDraft && Number.isInteger(savedDuration) && savedDuration >= 4 && savedDuration <= 30;
     const quantities = Array.from({ length: Number(capabilities.quantity_max || 1) }, (_, index) => index + 1);
     const ratio = ratios.includes(previous && previous.ratio) ? previous.ratio : ratios[0] || '';
-    const duration = durations.includes(Number(previous && previous.duration)) ? Number(previous.duration) : durations[0];
+    const duration = keepSavedDuration || durations.includes(savedDuration) ? savedDuration
+      : durations.includes(5) ? 5 : durations[0] || 5;
+    const durationIndex = durations.findIndex(value => value >= duration);
     const quantity = quantities.includes(Number(previous && previous.quantity)) ? Number(previous.quantity) : quantities[0];
     return {
       ratioOptions: ratios, resolutionOptions: resolutions, durationOptions: durations, quantityOptions: quantities,
       ratio, resolution: nextResolution, duration, quantity,
       ratioIndex: Math.max(0, ratios.indexOf(ratio)), resolutionIndex: Math.max(0, resolutions.indexOf(nextResolution)),
-      durationIndex: Math.max(0, durations.indexOf(duration)), quantityIndex: Math.max(0, quantities.indexOf(quantity)),
+      durationIndex: durationIndex < 0 ? Math.max(0, durations.length - 1) : durationIndex, quantityIndex: Math.max(0, quantities.indexOf(quantity)),
       ratioLabel: ratio === 'adaptive' ? '原图比例' : ratio, resolutionLabel: String(nextResolution || '').toUpperCase(),
-      durationLabel: `${duration}秒`, quantityLabel: `${quantity}条`,
+      durationLabel: `${duration}秒`, durationPreviewLabel: '', quantityLabel: `${quantity}条`,
     };
   },
-  parameterPatch(mode, resolution) { return this.parameterState(this.data.capabilities, mode, resolution || this.data.resolution, this.data); },
+  parameterPatch(mode, resolution) { return this.parameterState(this.data.capabilities, mode, resolution || this.data.resolution, this.data, !resolution || resolution === this.data.resolution); },
   decorateReferences(references) {
     const counts = { image: 0, video: 0, audio: 0 };
     return (references || []).map((item, index) => {
@@ -166,22 +209,27 @@ Page({
     this._tabStates[this.data.activeTab] = this.captureTab(this.data.activeTab);
     const saved = this._tabStates[tab] || this.defaultTab(tab);
     const mode = tab === 'reference' ? 'reference' : (saved.mode || 'text');
-    const parameters = this.parameterState(this.data.capabilities, mode, saved.resolution, saved);
+    const parameters = this.parameterState(this.data.capabilities, mode, saved.resolution, saved, true);
     this._editVersion += 1;
     this.setData(Object.assign({}, saved, parameters, { activeTab: tab, mode, selectedModeEnabled: this.modeEnabled(mode), quote: null, error: '', notice: '' }));
     this.scheduleAutoQuote();
   },
 
   async restoreDraft(id, epoch) {
+    this.setData({ draftLoading: true, draftLoadError: '' });
     const editVersion = this._editVersion || 0;
     try {
       const draft = await api.getDraft(id);
-      if (!this.current(epoch) || editVersion !== (this._editVersion || 0)) return;
+      if (!this.current(epoch)) return;
+      if (editVersion !== (this._editVersion || 0)) {
+        this.setData({ draftLoadError: '草稿尚未恢复，请重试读取' });
+        return;
+      }
       const activeTab = draft.mode === 'reference' ? 'reference' : 'creation';
       const references = this.decorateReferences((draft.references || []).map((item, index) => Object.assign(normalizedMedia(item, item.media_type, item.media_id), {
         position: Number(item.position || index + 1), label: item.name || `参考素材 ${item.position || index + 1}`,
       })));
-      const parameters = this.parameterState(this.data.capabilities, draft.mode, draft.resolution, draft);
+      const parameters = this.parameterState(this.data.capabilities, draft.mode, draft.resolution, draft, true);
       this.setData(Object.assign({}, draft, parameters, {
         loading: false, activeTab, references,
         firstFrame: normalizedMedia(draft.first_frame, 'image', draft.first_frame_media_id),
@@ -192,8 +240,14 @@ Page({
       await this.hydrateDraftMedia(epoch, editVersion);
       if (!this.current(epoch) || editVersion !== (this._editVersion || 0)) return;
       this.seedTabStates();
+      this._savedEditVersion = editVersion;
+      this.setData({ draftLoading: false });
       this.scheduleAutoQuote();
-    } catch (error) { if (this.current(epoch)) this.setData({ error: error.message || '草稿恢复失败，可重试' }); }
+    } catch (_) {
+      if (this.current(epoch)) this.setData({ draftLoadError: '草稿暂时无法恢复' });
+    } finally {
+      if (this.current(epoch)) this.setData({ draftLoading: false });
+    }
   },
   async hydrateDraftMedia(epoch, editVersion) {
     const requests = [];
@@ -246,11 +300,22 @@ Page({
   },
 
   chooseMaterial(event) {
-    const session = this.session();
     const target = event.currentTarget.dataset.target;
-    if (target === 'last_frame' && !this.data.first_frame_media_id) { wx.showToast({ title: '请先选择首帧图片', icon: 'none' }); return; }
-    const frame = target === 'first_frame' || target === 'last_frame';
-    wx.navigateTo({ url: '/pages/aivideostudio/materials?select=1&target=' + target + '&media_type=' + (frame ? 'image' : '') + '&allowed_type=' + (frame ? 'image' : ''), events: { selected: item => { if (this.ownsSession(session)) this.applyMaterial(target, item); } } });
+    if (!this.current() || !['first_frame', 'last_frame', 'reference'].includes(target)) return;
+    if (target === 'last_frame' && !this.data.first_frame_media_id) {
+      wx.showToast({ title: '请先添加首帧图片', icon: 'none' });
+      return;
+    }
+    this.stopAudioPreview(true);
+    this.setData({ mediaTarget: target });
+  },
+  closeMaterial() { this.setData({ mediaTarget: '' }); },
+  selectMaterial(event) {
+    const { target, item } = event.detail || {};
+    if (!this.current() || !target || target !== this.data.mediaTarget) return;
+    if ((this.data.activeTab === 'reference') !== (target === 'reference')) return;
+    this.closeMaterial();
+    this.applyMaterial(target, item);
   },
   applyMaterial(target, source) {
     if (!this.current() || !source || !source.media_id) return;
@@ -363,13 +428,37 @@ Page({
     const field = event.currentTarget.dataset.field;
     const options = this.data[field + 'Options'];
     const index = Number(event.detail.value);
-    const value = options[index];
+    const value = options?.[index];
+    if (value === undefined) return;
     const patch = { [field]: value, [field + 'Index']: index };
     if (field === 'ratio') patch.ratioLabel = value === 'adaptive' ? '原图比例' : value;
     if (field === 'resolution') Object.assign(patch, this.parameterState(this.data.capabilities, this.data.mode, value, this.data));
-    if (field === 'duration') patch.durationLabel = `${value}秒`;
     if (field === 'quantity') patch.quantityLabel = `${value}条`;
     this.markEdited(patch);
+  },
+
+  previewDuration(event) {
+    const durationIndex = Number(event.detail.value);
+    const duration = this.data.durationOptions[durationIndex];
+    if (duration === undefined) return;
+    if (this._quoteTimer) clearTimeout(this._quoteTimer);
+    this._quoteTimer = null;
+    this._durationDragIndex = durationIndex;
+    this.setData({ durationPreviewLabel: `${duration}秒` });
+  },
+  finishDurationDrag() {
+    if (this.data.durationPreviewLabel) this.commitDuration({ detail: { value: this._durationDragIndex } });
+  },
+  commitDuration(event) {
+    this._durationDragIndex = undefined;
+    const durationIndex = Number(event.detail.value);
+    const duration = this.data.durationOptions[durationIndex];
+    if (duration === undefined || duration === this.data.duration) {
+      this.setData({ durationPreviewLabel: '' });
+      if (!this.data.quoteReady) this.scheduleAutoQuote();
+      return;
+    }
+    this.markEdited({ durationIndex, duration, durationLabel: `${duration}秒`, durationPreviewLabel: '' });
   },
 
   draftInput() {
@@ -392,12 +481,13 @@ Page({
   },
   validate() { const checked = rules.validateCreation(this.validationInput(), this.data.capabilities); if (!checked.ok) this.setData({ error: checked.message }); return checked.ok; },
   async persistDraft() {
+    if (this.options?.draft_id && !this.data.draft_id) throw new Error('请先恢复原草稿');
     const input = this.draftInput();
     if (this.data.draft_id) return api.updateDraft(this.data.draft_id, Object.assign({}, input, { expected_revision: Number(this.data.revision) }));
     return api.createDraft(input);
   },
   async saveDraft() {
-    if (this.data.saving || this.data.quoting || this.data.submitting || this.data.polishing) return null;
+    if (this.data.inlineBatchId || this.data.draftLoading || this.data.draftLoadError || this.data.saving || this.data.quoting || this.data.submitting || this.data.polishing) return null;
     const session = this.session();
     const version = this._editVersion || 0;
     this.setData({ saving: true, error: '', notice: '' });
@@ -405,6 +495,7 @@ Page({
       const saved = await this.persistDraft();
       if (!this.ownsSession(session)) return null;
       const changed = version !== (this._editVersion || 0);
+      this._savedEditVersion = version;
       this.setData({ saving: false, draft_id: saved.draft_id, revision: saved.revision, quote: null, quoteReady: false, notice: changed ? '已保存上一版，当前修改尚未保存' : '草稿已保存' });
       this.scheduleAutoQuote();
       return saved;
@@ -414,19 +505,34 @@ Page({
     }
   },
 
+  pricedParametersAvailable() {
+    const { capabilities, resolution, duration } = this.data;
+    const durations = capabilities.durations_by_resolution?.[resolution];
+    return DEFAULT_DURATIONS.includes(duration)
+      && (!capabilities.resolutions || capabilities.resolutions.includes(resolution))
+      && (!capabilities.durations_by_resolution || !!durations?.includes(duration));
+  },
   generationReady() {
-    return !!this.data.capabilities.enabled && !!this.data.selectedModeEnabled && rules.validateCreation(this.validationInput(), this.data.capabilities).ok;
+    return !this.data.inlineBatchId && !this.data.durationPreviewLabel && !!this.data.capabilities.enabled && !!this.data.selectedModeEnabled && this.pricedParametersAvailable()
+      && rules.validateCreation(this.validationInput(), this.data.capabilities).ok;
   },
   scheduleAutoQuote() {
     if (this._quoteTimer) clearTimeout(this._quoteTimer);
     this._quoteTimer = null;
-    if (this._visible === false || this.data.polishing) return;
+    if (this._visible === false || this.data.polishing || this.data.inlineBatchId || this.data.durationPreviewLabel || this.data.draftLoading || this.data.draftLoadError) return;
     if (this.data.submissionUncertain) {
       this.setData({ quote: null, quoteReady: false, quoteStatus: 'disabled', quoteHint: '提交结果待确认，请先查看创作记录' });
       return;
     }
     if (!this.data.capabilities.enabled || !this.data.selectedModeEnabled) {
-      this.setData({ quote: null, quoteReady: false, quoteStatus: 'disabled', quoteHint: this.data.capabilities.disabled_reason || '生成能力尚未开放' });
+      const reason = this.data.capabilities.enabled
+        ? this.data.modeOptions.find(item => item.code === this.data.mode)?.disabled_reason
+        : this.data.capabilities.disabled_reason;
+      this.setData({ quote: null, quoteReady: false, quoteStatus: 'disabled', quoteHint: reason || '生成能力尚未开放' });
+      return;
+    }
+    if (!this.pricedParametersAvailable()) {
+      this.setData({ quote: null, quoteReady: false, quoteStatus: 'disabled', quoteHint: '当前清晰度或时长暂未开放，可保存草稿' });
       return;
     }
     if (!this.generationReady()) {
@@ -451,6 +557,7 @@ Page({
     try {
       const saved = await this.persistDraft();
       if (!this.ownsSession(session)) return;
+      this._savedEditVersion = version;
       this.setData({ draft_id: saved.draft_id, revision: saved.revision });
       if (version !== (this._editVersion || 0)) {
         this.setData({ quoting: false, quote: null, quoteReady: false });
@@ -477,33 +584,65 @@ Page({
   polishFingerprint() { return rules.billableFingerprint(this.draftInput()); },
   polishPrompt() { return String(this.data.mode === 'reference' ? this.data.reference_prompt : this.data.prompt).trim(); },
   openPolishTask(task, frozen) {
-    const taskID = task && (task.task_id || task.id);
-    if (!taskID) return;
-    const owner = this.session(), serverInputHash = String(task.input_fingerprint || task.input_hash || '');
-    wx.navigateTo({
-      url: '/pages/aivideostudio/polish?task_id=' + encodeURIComponent(taskID),
-      events: { adopted: value => {
-        if (!this.ownsSession(owner) || !value || frozen.adoptable === false || frozen.editVersion !== (this._editVersion || 0)) return;
-        if (String(value.draft_id) !== String(frozen.taskDraftID || frozen.draftID) || Number(value.draft_revision) !== Number(frozen.taskRevision || frozen.revision)) return;
-        if (frozen.currentDraftID && String(this.data.draft_id) !== String(frozen.currentDraftID)) return;
-        if (serverInputHash && value.input_fingerprint !== serverInputHash) return;
-        if (this.polishFingerprint() !== frozen.fingerprint) return;
-        const prompt = String(value.prompt || '').trim();
-        if (!prompt || Array.from(prompt).length > 7000) return;
-        if (this.data.mode === 'reference' && Array.from(rules.providerVisibleReferencePrompt(prompt, this.data.references)).length > 7000) {
-          this.setData({ error: '润色结果与素材用途合计超过7000字，请在结果页缩短后再采用' }); return;
-        }
-        this.markEdited({ [this.data.mode === 'reference' ? 'reference_prompt' : 'prompt']: prompt });
-        this.setData({ notice: '已采用润色结果，请核对后再生成视频' });
-      } },
-    });
+    const taskId = task && (task.task_id || task.id);
+    if (!taskId) return;
+    const terminal = ['completed', 'failed', 'cancelled'].includes(task.status);
+    const { status } = task;
+    const statusLabel = ({
+      queued: '排队中', submitting: '提交中', running: '润色中', processing: '润色中',
+      uncertain: '待核对', failed: '失败', cancelled: '已取消',
+    })[status] || '处理中';
+    this._inlinePolish = { taskId, frozen, owner: this.session(), serverInputHash: String(task.input_fingerprint || task.input_hash || '') };
+    this.setData({ polishTask: {
+      ...task, statusLabel, canRefresh: !terminal,
+      canAdopt: status === 'completed' && !!task.optimized_prompt && frozen.adoptable !== false,
+    } });
+  },
+  closeInlinePolish() {
+    this._inlinePolish = null;
+    this.setData({ polishTask: null });
+  },
+  async refreshInlinePolish() {
+    const pending = this._inlinePolish;
+    if (!pending || !this.ownsSession(pending.owner)) return;
+    try {
+      const task = await api.getPolishTask(pending.taskId);
+      if (pending !== this._inlinePolish || !this.ownsSession(pending.owner)) return;
+      this.openPolishTask(task, pending.frozen);
+      this.setData({ polishPending: !['completed', 'failed', 'cancelled'].includes(task.status) });
+    } catch (error) {
+      if (pending === this._inlinePolish && this.ownsSession(pending.owner)) this.setData({ error: error.message || '润色任务暂不可查询' });
+    }
+  },
+  adoptInlinePolish() {
+    const pending = this._inlinePolish;
+    const task = this.data.polishTask;
+    if (!pending || !task?.canAdopt || !this.ownsSession(pending.owner)) return;
+    const { frozen, serverInputHash } = pending;
+    const matchingDraft = String(task.draft_id) === String(frozen.taskDraftID || frozen.draftID)
+      && Number(task.draft_revision) === Number(frozen.taskRevision || frozen.revision)
+      && (!frozen.currentDraftID || String(this.data.draft_id) === String(frozen.currentDraftID));
+    if (!matchingDraft || frozen.editVersion !== (this._editVersion || 0) || this.polishFingerprint() !== frozen.fingerprint
+      || (serverInputHash && String(task.input_fingerprint || task.input_hash || '') !== serverInputHash)) {
+      this.setData({ error: '当前输入已更新，请核对后重新润色' });
+      return;
+    }
+    const prompt = String(task.optimized_prompt || '').trim();
+    if (!prompt || Array.from(prompt).length > 7000) return;
+    if (this.data.mode === 'reference' && Array.from(rules.providerVisibleReferencePrompt(prompt, this.data.references)).length > 7000) {
+      this.setData({ error: '润色结果与素材用途合计超过7000字，请缩短素材用途后再采用' });
+      return;
+    }
+    this.closeInlinePolish();
+    this.markEdited({ [this.data.mode === 'reference' ? 'reference_prompt' : 'prompt']: prompt });
+    this.setData({ notice: '已采用润色结果，请核对后再生成视频' });
   },
   async startPolish() {
     if (this.data.polishing || this.data.saving || this.data.quoting || this.data.submitting) return;
     let pending = false;
     try { pending = !!(api.pendingPolish && api.pendingPolish()); } catch (_) { pending = !!this.data.polishPending; }
     if (this.data.polishPending || pending) { await this.checkPolishPending(); return; }
-    if (!this.polishPrompt()) { this.setData({ error: '请先输入一句画面描述，也可以打开写法教程参考案例' }); return; }
+    if (!this.polishPrompt()) { this.setData({ error: '请先输入一句画面描述' }); return; }
     const capability = this.data.polishCapability || {};
     if (!capability.enabled || Number(capability.total_stones) < 1) { this.setData({ error: capability.disabled_reason || 'AI 润色尚未开放' }); return; }
     if (this._quoteTimer) clearTimeout(this._quoteTimer);
@@ -514,6 +653,7 @@ Page({
     try {
       const saved = await this.persistDraft();
       if (!this.ownsSession(session)) return;
+      this._savedEditVersion = editVersion;
       this.setData({ draft_id: saved.draft_id, revision: saved.revision });
       if (editVersion !== (this._editVersion || 0) || fingerprint !== this.polishFingerprint()) throw Object.assign(new Error('内容已变化，请重新润色'), { stale: true });
       stage = 'quote';
@@ -559,6 +699,7 @@ Page({
     } catch (error) { if (this.ownsSession(session)) this.setData({ polishing: false, error: error.message || '润色任务暂不可查询', notice: '' }); }
   },
   async generateVideo() {
+    if (this.data.inlineBatchId) return;
     if (this.data.submissionUncertain) {
       this.setData({ error: '提交结果待确认，请先到创作记录核对，避免重复扣费。' });
       return;
@@ -572,26 +713,68 @@ Page({
     await this.submit();
   },
   async submit() {
-    if (this.data.submitting || !rules.isQuoteUsable(this.data.quote, this.draftInput())) { this.setData({ quote: null, error: '输入或报价已变化，请重新获取报价' }); return; }
+    if (this.data.inlineBatchId || this.data.submitting || !rules.isQuoteUsable(this.data.quote, this.draftInput())) { this.setData({ quote: null, error: '输入或报价已变化，请重新获取报价' }); return; }
     const built = rules.buildBatchRequest({ draft_id: this.data.draft_id, revision: this.data.revision }, this.data.quote, api.idempotencyKey);
     if (!built.ok) { this.setData({ error: built.message }); return; }
     const session = this.session();
+    const draftId = this.data.draft_id;
     this.setData({ submitting: true, error: '', notice: '正在安全提交，请勿重复操作…' });
     try {
       const batch = await api.createBatch(built.value);
       if (!this.ownsSession(session)) return;
-      this.openSubmittedBatch(batch, session);
+      this.openSubmittedBatch(batch, session, draftId);
     } catch (error) {
       if (!this.ownsSession(session)) return;
       const uncertain = !!error.networkError || !!error.pendingSubmission || Number(error.statusCode) >= 500;
       this.setData({ submitting: false, submissionUncertain: uncertain, quote: uncertain ? this.data.quote : null, quoteReady: uncertain, error: uncertain ? '提交结果待确认，请先到创作记录核对，避免重复扣费。' : (error.message || '提交失败') });
     }
   },
-  openSubmittedBatch(batch, session) {
+  openSubmittedBatch(batch, session, submittedDraftId) {
     const owner = session || this.session();
     if (!this.ownsSession(owner)) return;
-    this.setData({ submitting: false, submissionUncertain: true, quoteReady: false, notice: '任务已创建，正在打开创作记录…' });
-    wx.redirectTo({ url: '/pages/aivideostudio/detail?batch_id=' + encodeURIComponent(batch.batch_id || batch.id), fail: () => { if (this.ownsSession(owner)) this.setData({ error: '任务已创建，请到创作记录查看进度。' }); } });
+    const id = String(batch && (batch.batch_id || batch.id) || '');
+    if (!id) {
+      this.setData({ submitting: false, submissionUncertain: true, quoteReady: false, error: '暂未取得任务编号，请查询本次提交' });
+      return;
+    }
+    this._submittedBatchId = id;
+    this._submittedDraftId = String(batch.draft_id || submittedDraftId || '');
+    this.showInlineBatch(id);
+  },
+  showInlineBatch(id) {
+    this.stopAudioPreview(true);
+    this.setData({
+      submitting: false, inlineBatchId: id, inlineResultCollapsed: false, quote: null, quoteReady: false,
+      submissionUncertain: this._submittedBatchId !== id && this.data.submissionUncertain,
+      error: '', notice: '',
+    }, () => {
+      if (typeof wx.pageScrollTo === 'function') wx.pageScrollTo({ selector: '#studio-result-anchor', duration: 220 });
+    });
+  },
+  onInlinePreviewChange(event) {
+    const visible = !!event.detail.visible;
+    if (visible) this.stopAudioPreview(true);
+    this.setData({ inlinePreviewVisible: visible });
+  },
+  collapseInlineResult() { this.setData({ inlineResultCollapsed: true, inlinePreviewVisible: false }); },
+  expandInlineResult() {
+    this.setData({ inlineResultCollapsed: false }, () => {
+      if (typeof wx.pageScrollTo === 'function') wx.pageScrollTo({ selector: '#studio-result-anchor', duration: 220 });
+    });
+  },
+  closeInlineResult() {
+    const newDraft = this._submittedBatchId && this._submittedBatchId === this.data.inlineBatchId
+      && this._submittedDraftId && this._submittedDraftId === String(this.data.draft_id || '');
+    this._submittedBatchId = '';
+    this._submittedDraftId = '';
+    if (newDraft) {
+      this.options = {};
+      this._editVersion = (this._editVersion || 0) + 1;
+    }
+    this.setData(Object.assign({
+      inlineBatchId: '', inlineResultCollapsed: false, inlinePreviewVisible: false, quote: null, quoteReady: false, notice: '', error: '',
+    }, newDraft ? { draft_id: '', revision: 0 } : {}));
+    this.scheduleAutoQuote();
   },
   async checkSubmission() {
     if (this.data.submitting) return;
@@ -632,11 +815,93 @@ Page({
     }
   },
 
-  openMaterials() { wx.navigateTo({ url: '/pages/aivideostudio/materials' }); },
-  openPrompts() {
-    const session = this.session();
-    wx.navigateTo({ url: '/pages/aivideostudio/prompts?select=1&mode=' + encodeURIComponent(this.data.mode), events: { selected: item => { if (this.ownsSession(session)) this.markEdited({ [this.data.activeTab === 'reference' ? 'reference_prompt' : 'prompt']: item.prompt }); } } });
+  ignoreLibraryTap() {},
+  openRecords() { this.stopAudioPreview(true); this.openLibrary('drafts'); },
+  openPrompts() { this.openLibrary('prompts'); },
+  openLibrary(tab) {
+    this.setData({ libraryTab: tab, libraryItems: [], libraryError: '', libraryMore: false });
+    this.loadLibrary(false);
   },
-  openRecords() { wx.navigateTo({ url: '/pages/aivideostudio/records' }); },
-  openTutorial() { wx.navigateTo({ url: '/pages/aivideostudio/tutorial?mode=' + encodeURIComponent(this.data.mode || 'text') }); },
+  changeLibraryTab(event) {
+    const tab = event.currentTarget.dataset.tab;
+    if (['drafts', 'batches'].includes(tab) && tab !== this.data.libraryTab) this.openLibrary(tab);
+  },
+  closeLibrary() {
+    this._libraryEpoch = (this._libraryEpoch || 0) + 1;
+    this.setData({ libraryTab: '', libraryLoading: false });
+  },
+  async loadLibrary(append) {
+    const tab = this.data.libraryTab;
+    if (!tab || (append === true && (!this.data.libraryMore || this.data.libraryLoading))) return;
+    const session = this.session();
+    const epoch = this._libraryEpoch = (this._libraryEpoch || 0) + 1;
+    const page = append === true ? this._libraryPage + 1 : 1;
+    const query = { page, page_size: 20 };
+    const isCurrent = () => this.ownsSession(session) && this.data.libraryTab === tab && this._libraryEpoch === epoch;
+    this.setData({ libraryLoading: true, libraryError: '' });
+    try {
+      const response = tab === 'drafts' ? await api.listDrafts({ ...query, status: 'draft' })
+        : tab === 'batches' ? await api.listBatches(query)
+        : await api.listPrompts({ ...query, mode: this.data.mode });
+      if (!isCurrent()) return;
+      const items = append === true ? this.data.libraryItems.slice() : [];
+      const seen = new Set(items.map(item => item.id));
+      for (const item of response.items || []) {
+        const id = item.draft_id || item.batch_id || item.prompt_id;
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        items.push({
+          id, prompt: item.prompt || '',
+          name: item.name || item.title || item.prompt || '未命名创作',
+          checkedAt: String(item.updated_at || item.created_at || '').replace('T', ' ').slice(0, 16),
+        });
+      }
+      this._libraryPage = page;
+      this.setData({ libraryItems: items, libraryMore: response.has_more ?? page * 20 < Number(response.total || 0) });
+    } catch (error) {
+      if (isCurrent()) this.setData({ libraryError: error.message || '读取失败，请重试' });
+    } finally {
+      if (isCurrent()) this.setData({ libraryLoading: false });
+    }
+  },
+  retryLibrary() { this.loadLibrary(false); },
+  moreLibrary() { this.loadLibrary(true); },
+  async selectLibraryItem(event) {
+    const item = this.data.libraryItems[Number(event.currentTarget.dataset.index)];
+    if (!item || !this.current() || this.data.draftLoading || this.data.saving || this.data.quoting || this.data.submitting || this.data.polishing) return;
+    const tab = this.data.libraryTab;
+    if (tab === 'drafts' && String(item.id) === String(this.data.draft_id || '')) {
+      this.closeLibrary();
+      return;
+    }
+    if (tab === 'drafts' && (this._editVersion || 0) !== (this._savedEditVersion || 0)) {
+      const owner = this.session();
+      const epoch = this._libraryEpoch;
+      const discard = await new Promise(resolve => wx.showModal({
+        title: '切换草稿',
+        content: '当前修改尚未保存。切换后将丢失这些修改。',
+        cancelText: '留在本页', confirmText: '切换草稿',
+        success: result => resolve(result.confirm), fail: () => resolve(false),
+      }));
+      if (!discard || !this.ownsSession(owner) || this._libraryEpoch !== epoch ||
+        this.data.draftLoading || this.data.saving || this.data.quoting || this.data.submitting || this.data.polishing) return;
+    }
+    this.closeLibrary();
+    if (tab === 'prompts') {
+      this.markEdited({ [this.data.activeTab === 'reference' ? 'reference_prompt' : 'prompt']: item.prompt });
+      return;
+    }
+    if (this.data.inlineBatchId) this.closeInlineResult();
+    if (tab === 'batches') {
+      this.showInlineBatch(String(item.id));
+      return;
+    }
+    if (tab === 'drafts') {
+      this.options = { draft_id: item.id };
+      this._editVersion = (this._editVersion || 0) + 1;
+      const epoch = this._loadEpoch = (this._loadEpoch || 0) + 1;
+      this.setData({ draft_id: '', revision: 0, quote: null, quoteReady: false });
+      await this.restoreDraft(item.id, epoch);
+    }
+  },
 });

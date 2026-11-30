@@ -8,7 +8,7 @@ const vm = require('node:vm');
 const root = path.join(__dirname, '../miniprogram');
 const completeProfile = { nickname: '已登记用户', avatar: 'https://static.jiadilingguang.com/avatar.jpg' };
 
-function loadPage(relativePath, { token = '', userInfo } = {}) {
+function loadPage(relativePath, { token = '', userInfo, shareImages } = {}) {
   let page;
   const requests = [];
   const prefetchedImages = [];
@@ -16,7 +16,9 @@ function loadPage(relativePath, { token = '', userInfo } = {}) {
   const sourcePath = path.join(root, relativePath);
   const sourceDir = path.dirname(sourcePath);
   const requireStub = name => {
+    if (name.endsWith('/agent-home')) return require('./home-agent-stub');
     if (name.includes('profile-validation')) return require(path.join(root, 'components/nickname-guard/profile-validation.js'));
+    if (shareImages && name.endsWith('/shareImage')) return shareImages;
     if (name.endsWith('/asset')) return { resolveAssetPath: value => value, normalizeCosUrl: value => value };
     if (name.endsWith('/cloudImage')) return { prepareCloudImage: value => Promise.resolve(value) };
     if (name.endsWith('/homeAssets')) return { HOME_ASSETS: {} };
@@ -91,4 +93,72 @@ test('warming detail data does not download unseen preview or original galleries
     square.requests[0].success({ statusCode: 200, data: { code: 0, data: payload } });
     assert.deepEqual(square.prefetchedImages, ['https://img/list.jpg']);
   }
+});
+
+test('the template square shares a fixed-format cover for its list in both channels', () => {
+  const { page } = loadPage('pages/template/template.js');
+  const chat = page.onShareAppMessage();
+  assert.equal(chat.path, '/pages/template/template');
+  assert.match(chat.imageUrl, /\/assets\/share\/home-chat\.jpg$/);
+  const timeline = page.onShareTimeline();
+  assert.equal(timeline.title, chat.title);
+  assert.match(timeline.imageUrl, /\/assets\/share\/home-timeline-v2\.jpg$/);
+});
+
+test('an inspiration detail fills the friend cover and retains the whole image in Moments', async () => {
+  const calls = [];
+  const photo = 'https://img/inspiration.png';
+  const { page } = loadPage('pages/inspirationdetail/inspirationdetail.js', {
+    shareImages: {
+      contentShareFallbackImage: timeline => timeline ? 'square-default' : 'chat-default',
+      prepareShareCardImage: async (url, fit) => { calls.push([url, fit]); return 'chat-fitted'; },
+      prepareTimelineShareImage: async (url, fit) => { calls.push([url, fit]); return 'square-fitted'; },
+    },
+  });
+  page.data.inspirationId = 23;
+  page.applyDetail({ title: '乡墅灵感', images: [photo] });
+  const share = page.onShareAppMessage();
+  assert.equal(share.imageUrl, photo);
+  assert.equal(page.onShareTimeline().imageUrl, photo);
+  assert.equal((await share.promise).imageUrl, 'chat-fitted');
+  assert.equal(page.onShareTimeline().imageUrl, 'square-fitted');
+  assert.equal(share.path, '/pages/inspirationdetail/inspirationdetail?id=23');
+  assert.deepEqual(calls.map(([url, fit]) => [url, fit]), [[photo, 'cover'], [photo, 'contain-soft'], [photo, 'cover']]);
+});
+
+test('inspiration share uses the public cover even when no local share image can be created', async () => {
+  const photo = 'https://img/inspiration-cover.jpg';
+  const { page } = loadPage('pages/inspirationdetail/inspirationdetail.js', {
+    shareImages: {
+      contentShareFallbackImage: timeline => timeline ? 'square-default' : 'chat-default',
+      prepareShareCardImage: async () => '',
+      prepareTimelineShareImage: async () => '',
+    },
+  });
+  page.data.inspirationId = 23;
+  page.applyDetail({ title: '乡墅灵感', images: ['', photo] });
+  const chat = page.onShareAppMessage();
+  assert.equal(chat.imageUrl, photo);
+  assert.equal(page.onShareTimeline().imageUrl, photo);
+  assert.equal((await chat.promise).imageUrl, photo);
+  page.applyDetail({ title: '无图灵感', images: [] });
+  assert.equal(page.onShareAppMessage().imageUrl, 'chat-default');
+  assert.equal(page.onShareTimeline().imageUrl, 'square-default');
+});
+
+test('inspiration friend share retains the public image when preparing it times out', async () => {
+  const photo = 'https://img/inspiration-timeout.jpg';
+  const { page } = loadPage('pages/inspirationdetail/inspirationdetail.js', {
+    shareImages: {
+      contentShareFallbackImage: () => 'default',
+      prepareShareCardImage: () => new Promise(() => {}),
+      prepareTimelineShareImage: async () => '',
+    },
+  });
+  page.data.inspirationId = 23;
+  page.applyDetail({ title: '乡墅灵感', cover_image: photo });
+  const chat = page.onShareAppMessage();
+  assert.equal(chat.imageUrl, photo);
+  assert.equal((await chat.promise).imageUrl, photo);
+  assert.equal(page.onShareTimeline().imageUrl, photo);
 });

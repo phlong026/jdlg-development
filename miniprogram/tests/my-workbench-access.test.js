@@ -124,7 +124,7 @@ test('工作台授权先返回时仍保留 AI 视频第四格，认证完成后�
   const approvedAI = harness.page.data.workbenchMenuItems.find(item => item.action === 'aiVideoStudio');
   assert.equal(approvedAI.available, true);
   harness.page.onWorkbenchMenuTap({ currentTarget: { dataset: { action: 'aiVideoStudio' } } });
-  assert.deepEqual(harness.navigations, ['/pages/aivideostudio/index']);
+  assert.deepEqual(harness.navigations, ['/pages/aivideostudio/generate']);
 });
 
 test('账号切换后旧请求不能把前一个账号的工作台重新显示', async () => {
@@ -260,4 +260,59 @@ test('认证设计师工作台使用确认的2×2主项顺序，收起能力仍�
   owner.page.onWorkbenchMenuTap({ currentTarget: { dataset: { action: 'contentWorkbench' } } });
   assert.deepEqual(owner.navigations, []);
   assert.equal(owner.toasts.length, 1);
+});
+
+test('客户意向在本人分享权限加载期间提示核对中，获准后同一入口可以进入', async () => {
+  const permission = deferred();
+  const { page, navigations, toasts } = loadPage({ shareContext: () => permission.promise });
+  const loading = page.loadShareVisitAccess();
+  await page.loadWorkbenchAccess();
+  const tap = { currentTarget: { dataset: { action: 'customers' } } };
+
+  assert.ok(page.data.workbenchMenuItems.some(item => item.action === 'customers'));
+  page.onWorkbenchMenuTap(tap);
+  assert.equal(toasts.at(-1), '正在核对分享访问权限');
+  assert.deepEqual(navigations, []);
+
+  permission.resolve({ can_view: true, owners: ['designer-7'] });
+  await loading;
+  page.onWorkbenchMenuTap(tap);
+  assert.deepEqual(navigations, ['/pages/sharevisits/sharevisits']);
+});
+
+test('本人分享权限在响应明确拒绝后才提示无权限', async () => {
+  const permission = deferred();
+  const { page, navigations, toasts } = loadPage({ shareContext: () => permission.promise });
+  const loading = page.loadShareVisitAccess();
+  await page.loadWorkbenchAccess();
+  const tap = { currentTarget: { dataset: { action: 'customers' } } };
+
+  page.onWorkbenchMenuTap(tap);
+  assert.equal(toasts.at(-1), '正在核对分享访问权限');
+  permission.resolve({ can_view: false, owners: [] });
+  await loading;
+
+  page.onWorkbenchMenuTap(tap);
+  assert.equal(toasts.at(-1), '当前账号无分享访问权限');
+  assert.deepEqual(navigations, []);
+});
+
+test('首次权限核对超时可以重新核对，服务恢复后能打开客户意向', async () => {
+  let calls = 0;
+  const { page, navigations, toasts } = loadPage({
+    shareContext: async () => {
+      if (++calls === 1) throw Object.assign(new Error('unavailable'), { statusCode: 503 });
+      return { can_view: true, owners: ['designer-4'] };
+    },
+  });
+  await page.loadShareVisitAccess();
+  const tap = { currentTarget: { dataset: { action: 'customers' } } };
+
+  await page.onWorkbenchMenuTap(tap);
+  assert.equal(toasts.at(-1), '分享访问权限核对失败，正在重试');
+  assert.equal(calls, 2);
+  assert.deepEqual(navigations, []);
+
+  page.onWorkbenchMenuTap(tap);
+  assert.deepEqual(navigations, ['/pages/sharevisits/sharevisits']);
 });

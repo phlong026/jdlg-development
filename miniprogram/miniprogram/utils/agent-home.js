@@ -1,0 +1,563 @@
+'use strict';
+const api = require('./agent-api');
+const { getSpeechRecorder, speechRecorderInUse, holdSpeechRecorder, releaseSpeechRecorder } = require('./wechat-voice');
+
+// A new homepage conversation leaves room for the prompt and file directory in
+// the 40 MiB Responses input budget. The backend's file-only limit stays 40 MiB.
+const AGENT_HOME_LIMITS = Object.freeze({ attachments: 5, fileBytes: 40 * 1024 * 1024 - 16 * 1024, promptCharacters: 2000, promptBytes: 8192 });
+const FILE_LIMITS = Object.freeze({ pdf: 20 << 20, jpg: 10 << 20, jpeg: 10 << 20, png: 10 << 20, webp: 10 << 20, txt: 2 << 20, md: 2 << 20 });
+const ATTACHMENT = /^att_[0-9a-f]{32}$/, RUN = /^run_[0-9a-f]{32}$/, CONVERSATION = /^conv_[0-9a-f]{32}$/;
+const MODEL = /^[a-z][a-z0-9_-]{0,63}$/;
+const VOICE_CALLBACK_TIMEOUT_MS = 8000;
+let localSequence = 0;
+const copy = value => JSON.parse(JSON.stringify(value));
+const bytes = value => { try { return encodeURIComponent(value).replace(/%[A-F\d]{2}/g, 'x').length; } catch (_) { return Infinity; } };
+const message = (error, fallback) => String(error && error.message || fallback).slice(0, 240);
+function token() { try { return String(wx.getStorageSync('token') || ''); } catch (_) { return ''; } }
+function voiceToken() { try { return String(wx.getStorageSync('token') || ''); } catch (_) { return null; } }
+function session() {
+  try {
+    const current = token(), profile = wx.getStorageSync('userInfo') || {}, userID = Number(profile.id);
+    return current && profile.token === current && Number.isSafeInteger(userID) && userID > 0 ? { token: current, userID } : null;
+  } catch (_) { return null; }
+}
+function sameSession(account) { const now = session(); return !!account && !!now && account.token === now.token && account.userID === now.userID; }
+function verifiedPageSession(page) {
+  const value = session();
+  return value && page.__accessOptimistic === false && page.__accessActiveToken === value.token && Number(page.__accessUserID) === value.userID ? value : null;
+}
+function fileExtension(name) { const match = /\.([a-z0-9]+)$/i.exec(name); return match && match.index > 0 ? match[1].toLowerCase() : ''; }
+function fileKind(extension) { return ['png', 'jpg', 'jpeg', 'webp'].includes(extension) ? 'image' : extension === 'pdf' ? 'pdf' : 'text'; }
+function validName(name) { return !!name && bytes(name) <= 200 && !/[\\/\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/.test(name) && !!FILE_LIMITS[fileExtension(name)]; }
+function validPrompt(prompt) { return !!prompt && Array.from(prompt).length <= AGENT_HOME_LIMITS.promptCharacters && bytes(prompt) <= AGENT_HOME_LIMITS.promptBytes && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(prompt); }
+function nativeCall(method, options, fallback = '操作未完成，请重试') {
+  return new Promise((resolve, reject) => {
+    const fail = failure => reject({ message: fallback, cancelled: /cancel/i.test(String(failure && failure.errMsg || '')) });
+    try { method({ ...options, success: resolve, fail }); } catch (failure) { fail(failure); }
+  });
+}
+function pendingKey(account) { return 'jdlg_agent_pending_home_v1:' + account.userID; }
+function validPending(value, account) {
+  const body = value && value.body;
+  return value && value.version === 1 && value.userID === account.userID && body && body.conversation_id === '' && body.source_artifact_id === ''
+    && /^[A-Za-z0-9_-]{8,64}$/.test(body.client_request_id || '') && MODEL.test(body.model_code || '') && typeof body.prompt === 'string' && validPrompt(body.prompt)
+    && Array.isArray(body.attachment_ids) && body.attachment_ids.length <= AGENT_HOME_LIMITS.attachments
+    && body.attachment_ids.every(id => typeof id === 'string' && ATTACHMENT.test(id)) && new Set(body.attachment_ids).size === body.attachment_ids.length
+    && (!value.receipt || RUN.test(value.receipt.task_no || '') && CONVERSATION.test(value.receipt.conversation_id || ''));
+}
+
+function initialAgentHomeData() {
+  return { assistantPrompt: '', assistantAttachments: [], assistantModelLabel: '选择模型', assistantModels: [], assistantModelLabels: [], assistantModelIndex: 0,
+    assistantModelCode: '', assistantModelsLoading: false, assistantModelError: '', assistantError: '', assistantSubmitting: false,
+    assistantLocked: false, assistantPendingState: 'none', assistantSubmitLabel: '发送', assistantHasUploadWork: false,
+    assistantVoiceStage: 'idle', assistantVoiceNeedsSettings: false };
+}
+
+function createAgentHomeController(page) {
+  const state = initialAgentHomeData();
+  let visible = false, destroyed = false, seenToken = token(), account = null, origin = seenToken ? 'unverified' : 'anonymous';
+  let entries = new Map(), catalog = [], defaultModel = '', chosenModel = '', pending = null, blocked = false;
+  let voiceAttempt = null;
+  let modelGeneration = 0, selectionGeneration = 0, navigationGeneration = 0, choosing = false, submitting = false, navigating = false, activating = null;
+  const alive = () => !destroyed;
+  const owns = owner => alive() && !!owner && !!account && owner.token === account.token && owner.userID === account.userID && sameSession(owner);
+  const owned = () => owns(account);
+  const current = () => visible && owned();
+  const activeOwner = owner => visible && owns(owner);
+  const update = patch => { Object.assign(state, patch); if (alive() && visible) page.setData(patch); };
+  const error = value => update({ assistantError: value });
+  const locked = () => blocked || !!pending || submitting || navigating;
+  const refreshLock = () => update({ assistantLocked: locked(), assistantSubmitting: submitting || navigating,
+    assistantPendingState: pending ? pending.receipt ? 'created' : 'unknown' : 'none',
+    assistantSubmitLabel: pending ? pending.receipt ? '查看任务' : '确认原请求' : '发送' });
+  const clearStored = (value, owner) => {
+    try {
+      const key = pendingKey(owner), saved = wx.getStorageSync(key);
+      if (saved && (!saved.body || saved.body.client_request_id !== value.body.client_request_id)) return false;
+      if (saved) wx.removeStorageSync(key);
+      return true;
+    } catch (_) { return false; }
+  };
+  function setPrompt(value) {
+    update({ assistantPrompt: value, assistantError: '', assistantVoiceNeedsSettings: false });
+    if (origin === 'anonymous' && page._agentHomeAnonymousHandoff) page._agentHomeAnonymousHandoff.prompt = value;
+  }
+  function currentVoice(attempt) {
+    return voiceAttempt === attempt && alive() && visible && !locked()
+      && voiceToken() === attempt.token && (!attempt.account || sameSession(attempt.account));
+  }
+  function clearVoiceTimer(attempt) {
+    if (attempt.timer !== undefined) clearTimeout(attempt.timer);
+    attempt.timer = undefined;
+  }
+  function watchVoiceCallback(attempt, failure) {
+    clearVoiceTimer(attempt);
+    attempt.timer = setTimeout(() => {
+      attempt.timer = undefined;
+      if (currentVoice(attempt)) {
+        // The UI can recover while the native session still owns its callbacks.
+        voiceAttempt = null;
+        update({ assistantVoiceStage: 'idle' });
+        error(failure);
+      }
+    }, VOICE_CALLBACK_TIMEOUT_MS);
+    if (attempt.timer?.unref) attempt.timer.unref();
+  }
+  function finishVoice(attempt) {
+    clearVoiceTimer(attempt);
+    attempt.ended = true;
+    if (releaseSpeechRecorder(attempt.manager, attempt)) {
+      for (const [name, previous] of Object.entries(attempt.previous)) {
+        if (attempt.manager[name] === attempt.handlers[name]) attempt.manager[name] = previous;
+      }
+    }
+    if (voiceAttempt !== attempt) return false;
+    const apply = currentVoice(attempt);
+    voiceAttempt = null;
+    update({ assistantVoiceStage: 'idle' });
+    return apply;
+  }
+  function stopVoice(attempt) {
+    if (!attempt.started || attempt.stopping) return;
+    attempt.stopping = true;
+    if (currentVoice(attempt)) watchVoiceCallback(attempt, '语音识别未响应，可继续使用键盘输入');
+    try { attempt.manager.stop(); } catch (_) {
+      clearVoiceTimer(attempt);
+      // Wait for the recorder's own terminal event before handing it to a
+      // new homepage. A failed stop can leave native recording in progress.
+      if (currentVoice(attempt)) {
+        voiceAttempt = null;
+        update({ assistantVoiceStage: 'idle' });
+        error('语音未能结束，可直接使用键盘输入');
+      }
+    }
+  }
+  function cancelVoice() {
+    const attempt = voiceAttempt;
+    if (!attempt) return;
+    clearVoiceTimer(attempt);
+    voiceAttempt = null;
+    update({ assistantVoiceStage: 'idle' });
+    stopVoice(attempt);
+  }
+  function requireMicrophoneSettings() {
+    update({ assistantVoiceNeedsSettings: typeof wx.openSetting === 'function',
+      assistantError: '麦克风未授权，可开启权限后重试或使用键盘输入' });
+  }
+  function appendVoiceText(result) {
+    const transcript = typeof result === 'string' ? result.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim() : '';
+    if (!transcript) { error('没有识别到文字，请重试或使用键盘输入'); return; }
+    const original = state.assistantPrompt.trimEnd();
+    const prefix = original ? original + '\n' : '';
+    const characters = Array.from(transcript);
+    const room = AGENT_HOME_LIMITS.promptCharacters - Array.from(prefix).length;
+    const next = prefix + characters.slice(0, Math.max(0, room)).join('');
+    if (room > 0 && validPrompt(next)) {
+      setPrompt(next);
+      if (characters.length <= room) return;
+    }
+    error('需求最多2000字，请删减后再补充');
+  }
+  async function voice() {
+    if (!alive() || !visible || reconcile() || locked() || choosing) return;
+    if (voiceAttempt) {
+      if (state.assistantVoiceStage === 'recording' && currentVoice(voiceAttempt)) {
+        update({ assistantVoiceStage: 'transcribing' });
+        stopVoice(voiceAttempt);
+      }
+      return;
+    }
+    const currentToken = voiceToken();
+    if (currentToken === null) { error('语音暂不可用，请重试或使用键盘输入'); return; }
+    const manager = getSpeechRecorder();
+    if (!manager || typeof wx.getSetting !== 'function' || typeof wx.authorize !== 'function') {
+      error('当前微信环境的语音输入不可用，可使用键盘输入'); return;
+    }
+    if (speechRecorderInUse(manager)) { error('麦克风正在使用，请稍后重试'); return; }
+
+    const attempt = voiceAttempt = { token: currentToken, account: session(), manager, started: false, stopping: false, previous: {} };
+    update({ assistantVoiceStage: 'authorizing', assistantVoiceNeedsSettings: false, assistantError: '' });
+    try {
+      const settings = await nativeCall(wx.getSetting.bind(wx), {}, '无法读取麦克风权限，请重试');
+      if (!currentVoice(attempt)) { finishVoice(attempt); return; }
+      const permission = settings?.authSetting?.['scope.record'];
+      if (permission === false) {
+        if (finishVoice(attempt)) requireMicrophoneSettings();
+        return;
+      }
+      if (permission !== true) {
+        try { await nativeCall(wx.authorize.bind(wx), { scope: 'scope.record' }); }
+        catch (_) { if (finishVoice(attempt)) requireMicrophoneSettings(); return; }
+      }
+      if (!currentVoice(attempt)) { finishVoice(attempt); return; }
+      attempt.handlers = {
+        onStart() {
+          if (attempt.ended || attempt.started) return;
+          clearVoiceTimer(attempt);
+          attempt.started = true;
+          if (currentVoice(attempt)) update({ assistantVoiceStage: 'recording' });
+          else stopVoice(attempt);
+        },
+        // Prevent interim results from reaching the previous page's handlers.
+        onRecognize() {},
+        onStop(result) { if (finishVoice(attempt) && attempt.started) appendVoiceText(result?.result); },
+        onError(failure) {
+          if (!finishVoice(attempt)) return;
+          if (failure?.retcode === -30011) error('麦克风正在使用，请稍后重试');
+          else error('语音识别失败，请重试或使用键盘输入');
+        },
+      };
+      // Permission can resolve after another page has acquired the recorder.
+      if (!holdSpeechRecorder(manager, attempt)) { if (finishVoice(attempt)) error('麦克风正在使用，请稍后重试'); return; }
+      for (const [name, handler] of Object.entries(attempt.handlers)) {
+        attempt.previous[name] = manager[name];
+        manager[name] = handler;
+      }
+      update({ assistantVoiceStage: 'starting' });
+      watchVoiceCallback(attempt, '语音启动未响应，可继续使用键盘输入');
+      manager.start({ lang: 'zh_CN', duration: 60000 });
+    } catch (_) {
+      if (finishVoice(attempt)) error('无法开始语音输入，请重试或使用键盘输入');
+    }
+  }
+  function openVoiceSettings() {
+    if (!alive() || !visible || reconcile() || locked() || !state.assistantVoiceNeedsSettings) return;
+    const settingsToken = voiceToken();
+    const fail = () => { if (alive() && visible && settingsToken === voiceToken()) error('设置未能打开，可在微信设置中开启麦克风权限'); };
+    try { wx.openSetting({ fail }); } catch (_) { fail(); }
+  }
+  function requirements() { return [...entries.values()].filter(item => !item.removed).map(item => item.fileKind); }
+  function renderModels() {
+    const required = requirements();
+    const usable = catalog.filter(model => model.capabilities.includes('text') && (!required.includes('image') || model.capabilities.includes('image_input'))
+      && (!required.includes('pdf') || model.capabilities.includes('pdf_input') && model.capabilities.includes('image_input')));
+    if (!pending && !usable.some(model => model.model_code === chosenModel)) {
+      chosenModel = (usable.find(model => model.model_code === defaultModel) || usable[0] || {}).model_code || '';
+    }
+    const code = pending ? pending.body.model_code : chosenModel, index = usable.findIndex(model => model.model_code === code);
+    const selected = catalog.find(model => model.model_code === code);
+    update({ assistantModels: usable, assistantModelLabels: usable.map(model => model.display_name), assistantModelIndex: Math.max(0, index),
+      assistantModelCode: code, assistantModelLabel: selected ? selected.display_name : code || (state.assistantModelsLoading ? '加载模型中' : '选择模型') });
+    if (catalog.length && !usable.length && !pending) update({ assistantModelError: '暂无支持所选资料的模型，请调整附件或稍后重试' });
+    else if (catalog.length) update({ assistantModelError: '' });
+  }
+  function renderEntries() {
+    const labels = { checking: '检查文件中', uploading: '上传中', ready: '已上传', upload_error: '上传失败', deleting: '移除中', delete_error: '移除失败' };
+    update({ assistantAttachments: [...entries.values()].filter(item => !item.removed).map(item => ({ id: item.id, attachmentId: item.attachmentId || '', name: item.name, path: item.path || '',
+      kind: item.fileKind === 'image' ? 'image' : 'file', typeLabel: item.typeLabel || '文件', size: item.size || 0, status: item.status, progress: item.progress || 0,
+      error: item.error || '', statusLabel: item.status === 'uploading' ? '上传中 ' + (item.progress || 0) + '%' : labels[item.status] || '', retryable: item.status === 'upload_error' || item.status === 'delete_error' })),
+      assistantHasUploadWork: [...entries.values()].some(item => item.status !== 'ready') });
+    renderModels();
+  }
+  function cleanupKnown(id, owner) {
+    if (!ATTACHMENT.test(id || '') || !sameSession(owner)) return;
+    // Only unsubmitted local selections reach this path; a bound/pending input
+    // is never removed here. A02 also rejects deletion of referenced objects.
+    void api.deleteAttachment(id).catch(() => {});
+  }
+  function discardLocal(cleanup) {
+    for (const item of entries.values()) {
+      item.removed = true;
+      if (item.upload) item.upload.abort();
+      if (cleanup && !pending && item.attachmentId) cleanupKnown(item.attachmentId, account);
+    }
+    entries = new Map();
+  }
+  function reconcile() {
+    const latest = token();
+    if (latest === seenToken) return false;
+    cancelVoice();
+    seenToken = latest; selectionGeneration++; modelGeneration++; navigationGeneration++; choosing = false;
+    discardLocal(false); account = null; catalog = []; chosenModel = ''; defaultModel = ''; pending = null; blocked = false; submitting = false; navigating = false;
+    origin = latest ? 'unverified' : 'anonymous';
+    // An authenticated account's draft must never become an anonymous draft.
+    delete page._agentHomeAnonymousHandoff;
+    update(initialAgentHomeData());
+    return true;
+  }
+  function restorePending() {
+    if (!owned()) return false;
+    let saved;
+    try { saved = wx.getStorageSync(pendingKey(account)); } catch (_) { cancelVoice(); blocked = true; error('暂时无法读取上次提交，请稍后重新进入'); refreshLock(); return false; }
+    if (!saved) return false;
+    if (!validPending(saved, account)) { cancelVoice(); blocked = true; error('上次提交记录暂时无法确认，请稍后重试'); refreshLock(); return false; }
+    const changed = !pending || pending.body.client_request_id !== saved.body.client_request_id;
+    if (changed) {
+      discardLocal(false);
+      const metadata = Array.isArray(saved.attachments) ? saved.attachments : [];
+      for (const id of saved.body.attachment_ids) {
+        const item = metadata.find(value => value && value.attachment_id === id) || {};
+        entries.set(id, { id, attachmentId: id, name: typeof item.file_name === 'string' ? item.file_name.slice(0, 200) : '已提交资料',
+          fileKind: ['image', 'pdf', 'text'].includes(item.file_kind) ? item.file_kind : 'text', typeLabel: item.file_kind === 'pdf' ? 'PDF' : '资料', size: Number(item.file_size) || 0, status: 'ready' });
+      }
+    }
+    cancelVoice();
+    pending = copy(saved); blocked = false;
+    update({ assistantPrompt: pending.body.prompt, assistantError: pending.receipt ? '任务已提交，可继续查看任务' : '上次提交结果待确认，请确认原请求' });
+    renderEntries(); refreshLock();
+    return changed;
+  }
+  function adopt(value) {
+    if (!value || !sameSession(value)) return false;
+    const changed = !account || account.userID !== value.userID || account.token !== value.token;
+    account = value; seenToken = value.token; origin = 'account';
+    const bridge = page._agentHomeAnonymousHandoff;
+    if (bridge && bridge.origin === 'anonymous' && bridge.expires > Date.now() && typeof bridge.prompt === 'string') {
+      delete page._agentHomeAnonymousHandoff;
+      update({ assistantPrompt: bridge.prompt });
+    }
+    if (changed) restorePending();
+    return changed;
+  }
+  async function loadModels() {
+    if (!owned()) return;
+    const owner = account, generation = ++modelGeneration;
+    update({ assistantModelsLoading: true, assistantModelError: '' }); renderModels();
+    try {
+      const result = await api.listModels();
+      if (!alive() || !sameSession(owner) || generation !== modelGeneration) return;
+      catalog = result.models.filter(model => MODEL.test(model.model_code) && typeof model.display_name === 'string' && Array.isArray(model.capabilities))
+        .map(model => ({ model_code: model.model_code, display_name: model.display_name.slice(0, 100), capabilities: model.capabilities.filter(value => typeof value === 'string') }));
+      defaultModel = result.default_model_code;
+      if (!catalog.length) update({ assistantModelError: '暂无可用模型，请稍后重试；历史记录仍可查看' });
+    } catch (_) { if (alive() && sameSession(owner) && generation === modelGeneration) { catalog = []; update({ assistantModelError: '模型列表暂不可用，请重试' }); } }
+    finally { if (alive() && sameSession(owner) && generation === modelGeneration) { update({ assistantModelsLoading: false }); renderModels(); } }
+  }
+  async function activate() {
+    if (!alive() || !visible) return null;
+    reconcile();
+    if (owned()) return { account, restored: false };
+    if (activating) return activating;
+    if (origin === 'anonymous' && !token()) page._agentHomeAnonymousHandoff = { origin: 'anonymous', nonce: ++localSequence, prompt: state.assistantPrompt, expires: Date.now() + 10 * 60 * 1000 };
+    const guard = typeof page.selectComponent === 'function' && page.selectComponent('#profileAccessGuard');
+    if (!guard || typeof guard.check !== 'function') { error('登录暂不可用，请稍后重试'); return null; }
+    // authenticated may synchronously call this controller's show() and restore
+    // a durable request before guard.check resolves. Capture the visible intent
+    // before that event so a first click only reveals the recovered request.
+    const before = pending && pending.body.client_request_id, checkedToken = token();
+    activating = (async () => {
+      const granted = await guard.check({ accountOnly: true, soft: true });
+      if (!granted || !alive() || !visible) return null;
+      // The authenticated event precedes this Promise continuation. A later
+      // cached login must not replace the identity that this action verified.
+      if (!checkedToken || token() !== checkedToken) { reconcile(); return null; }
+      const value = verifiedPageSession(page);
+      if (!value) return null;
+      adopt(value);
+      await loadModels();
+      return activeOwner(value) ? { account: value, restored: !!pending && pending.body.client_request_id !== before } : null;
+    })().catch(() => { if (alive()) error('登录未能确认，请稍后重试'); return null; }).finally(() => { activating = null; });
+    return activating;
+  }
+  const selectionCurrent = (owner, generation) => owns(owner) && generation === selectionGeneration;
+  async function prepareAndUpload(item) {
+    const owner = account, generation = item.generation = (item.generation || 0) + 1;
+    const valid = () => alive() && sameSession(owner) && entries.get(item.id) === item && !item.removed && item.generation === generation;
+    item.status = 'checking'; item.error = ''; item.progress = 0; renderEntries();
+    try {
+      if (item.imageSelection) {
+        if (typeof wx.getImageInfo !== 'function') throw new Error('当前微信版本无法识别图片，请更新后重试');
+        const info = await nativeCall(wx.getImageInfo.bind(wx), { src: item.path }, '图片读取失败，请重新选择');
+        if (!valid()) return;
+        const extension = String(info.type || '').toLowerCase().replace(/^jpeg$/, 'jpg');
+        if (!['jpg', 'png', 'webp'].includes(extension)) throw new Error('支持 JPG、PNG、WebP 图片，请转换后选择');
+        if (!item.originalName) item.name = '参考图-' + item.id + '.' + extension;
+      }
+      const extension = fileExtension(item.name);
+      if (!validName(item.name)) throw new Error('支持 PDF、JPG/PNG/WebP、TXT/MD，请检查文件名和格式');
+      const fs = typeof wx.getFileSystemManager === 'function' && wx.getFileSystemManager();
+      if (!fs || typeof fs.getFileInfo !== 'function') throw new Error('当前环境无法读取文件，请更新微信后重试');
+      const info = await nativeCall(fs.getFileInfo.bind(fs), { filePath: item.path }, '文件读取失败，请重新选择');
+      if (!valid()) return;
+      if (!Number.isSafeInteger(info.size) || info.size < 1 || info.size > FILE_LIMITS[extension]) throw new Error('文件为空或超过单文件大小限制');
+      item.size = info.size; item.fileKind = fileKind(extension); item.typeLabel = extension.toUpperCase();
+      const total = [...entries.values()].filter(value => !value.removed && value !== item).reduce((sum, value) => sum + (value.size || 0), item.size);
+      if (total > AGENT_HOME_LIMITS.fileBytes) { item.size = 0; throw new Error('文件与描述合计最多40MiB，请减少附件大小'); }
+      item.status = 'uploading'; renderEntries();
+      const upload = item.upload = api.uploadAttachment({ filePath: item.path, fileName: item.name });
+      upload.onProgress(value => { if (valid()) { item.progress = value.progress; renderEntries(); } });
+      const result = await upload.promise;
+      if (!valid()) { cleanupKnown(result && result.attachment_id, owner); return; }
+      if (!result || !ATTACHMENT.test(result.attachment_id) || result.status !== 'ready' || result.file_size !== item.size || result.file_kind !== item.fileKind) {
+        cleanupKnown(result && result.attachment_id, owner); throw new Error('上传结果暂时无法确认，请重试');
+      }
+      item.attachmentId = result.attachment_id; item.name = result.file_name; item.status = 'ready'; item.progress = 100; item.error = ''; item.upload = null;
+      renderEntries();
+    } catch (failure) {
+      if (!valid()) return;
+      item.upload = null; item.status = 'upload_error'; item.error = message(failure, '上传失败，请重试'); renderEntries();
+    }
+  }
+  async function appendFiles(files, kind = 'file', selectedOwner, selectedGeneration) {
+    const activated = selectedOwner ? { account: selectedOwner } : await activate();
+    if (!activated || !owns(activated.account) || !selectedOwner && !visible || locked()) return;
+    const owner = activated.account, generation = selectedGeneration === undefined ? selectionGeneration : selectedGeneration;
+    if (!selectionCurrent(owner, generation)) return;
+    const list = Array.isArray(files) ? files : [], remaining = Math.max(0, AGENT_HOME_LIMITS.attachments - entries.size);
+    if (list.length > remaining) error('最多添加5份资料，请移除不需要的附件后再选择');
+    const work = [];
+    for (const selected of list.slice(0, remaining)) {
+      const path = String(selected && (selected.tempFilePath || selected.path) || '');
+      if (!path || path.length > 2048 || path.includes('\0')) { error('未能读取所选文件，请重新选择'); continue; }
+      const id = 'local_' + (++localSequence), originalName = typeof selected.name === 'string' ? selected.name.trim() : '';
+      const extension = fileExtension(originalName);
+      const item = { id, path, originalName, name: originalName || '参考图片', size: 0, fileKind: kind === 'image' ? 'image' : fileKind(extension),
+        typeLabel: extension.toUpperCase() || '图片', imageSelection: kind === 'image', status: 'checking', progress: 0, removed: false };
+      entries.set(id, item); work.push(item);
+    }
+    renderEntries();
+    await Promise.all(work.map(prepareAndUpload));
+  }
+  async function removeAttachment(id) {
+    if (reconcile() || !current() || locked()) return;
+    const item = entries.get(id); if (!item || item.status === 'deleting') return;
+    if (!item.attachmentId) {
+      item.removed = true; if (item.upload) item.upload.abort(); entries.delete(id); renderEntries(); return;
+    }
+    const owner = account;
+    item.status = 'deleting'; item.error = ''; renderEntries();
+    try {
+      await api.deleteAttachment(item.attachmentId);
+      if (!alive() || !sameSession(owner) || entries.get(id) !== item) return;
+      item.removed = true; entries.delete(id); renderEntries();
+    } catch (failure) {
+      if (!alive() || !sameSession(owner) || entries.get(id) !== item) return;
+      if (failure.statusCode === 404) { item.removed = true; entries.delete(id); }
+      else { item.status = 'delete_error'; item.error = message(failure, '移除未完成，请重试'); }
+      renderEntries();
+    }
+  }
+  function navigateReceipt() {
+    if (!current() || !pending || !pending.receipt || navigating) return;
+    const frozen = copy(pending), owner = account, generation = ++navigationGeneration;
+    const receipt = frozen.receipt;
+    navigating = true; refreshLock();
+    const failed = () => { if (generation === navigationGeneration) { navigating = false; refreshLock(); if (current()) error('任务已提交，页面打开失败，请点击查看任务重试'); } };
+    try { wx.navigateTo({ url: '/pages/agentdetail/agentdetail?task_no=' + receipt.task_no + '&conversation_id=' + receipt.conversation_id,
+      success() {
+        if (generation === navigationGeneration) { navigating = false; refreshLock(); }
+        if (!sameSession(owner) || !clearStored(frozen, owner)) return;
+        if (pending && pending.body.client_request_id === frozen.body.client_request_id) {
+          pending = null; blocked = false; submitting = false; discardLocal(false);
+          update({ assistantPrompt: '', assistantError: '' }); renderEntries(); refreshLock();
+        }
+      },
+      fail: failed,
+    }); } catch (_) { failed(); }
+  }
+  async function submit() {
+    if (!alive() || !visible || submitting || navigating || voiceAttempt) return;
+    const activated = await activate();
+    if (!activated || !activeOwner(activated.account) || submitting || navigating || blocked || voiceAttempt) return;
+    if (activated.restored) return;
+    if (pending && pending.receipt) { navigateReceipt(); return; }
+    if (!pending) {
+      const prompt = state.assistantPrompt.trim();
+      if (!validPrompt(prompt)) { error('请填写需求，最多2000字且不超过8KiB'); return; }
+      if ([...entries.values()].some(item => item.status !== 'ready' || !ATTACHMENT.test(item.attachmentId || ''))) { error('请等待所有附件上传完成，或移除上传失败的附件'); return; }
+      if (!state.assistantModels.some(model => model.model_code === chosenModel)) { error('请先选择支持所选资料的可用模型'); return; }
+      const value = { version: 1, userID: account.userID, body: { client_request_id: api.newClientRequestID(), conversation_id: '', prompt,
+        attachment_ids: [...entries.values()].map(item => item.attachmentId), model_code: chosenModel, source_artifact_id: '' },
+        attachments: [...entries.values()].map(item => ({ attachment_id: item.attachmentId, file_name: item.name, file_size: item.size, file_kind: item.fileKind })) };
+      try {
+        if (wx.getStorageSync(pendingKey(account))) { restorePending(); return; }
+        wx.setStorageSync(pendingKey(account), copy(value));
+      } catch (_) { error('无法保存提交信息，请稍后重试'); return; }
+      pending = value;
+    }
+    const frozen = copy(pending), owner = activated.account;
+    submitting = true; error(''); refreshLock();
+    try {
+      const receipt = await api.createRun(copy(frozen.body));
+      if (!RUN.test(receipt && receipt.task_no || '') || !CONVERSATION.test(receipt && receipt.conversation_id || '')) throw Object.assign(new Error('提交结果待确认'), { outcome: 'unknown' });
+      if (!sameSession(owner)) return;
+      const saved = wx.getStorageSync(pendingKey(owner));
+      // The old page may finish after a different page has already cleared P1
+      // and frozen P2. Never recreate or overwrite that later request.
+      if (!saved || !saved.body || saved.body.client_request_id !== frozen.body.client_request_id) { if (current()) restorePending(); return; }
+      frozen.receipt = { task_no: receipt.task_no, conversation_id: receipt.conversation_id };
+      try { wx.setStorageSync(pendingKey(owner), copy(frozen)); } catch (_) { /* Replaying the original durable body is still safe. */ }
+      if (alive() && sameSession(owner)) {
+        pending = frozen; refreshLock();
+        if (visible) navigateReceipt();
+      }
+    } catch (failure) {
+      if (!alive() || !sameSession(owner)) return;
+      if (!api.isUncertainCreateError(failure) && failure.outcome === 'rejected') {
+        const removed = clearStored(frozen, owner);
+        if (removed) pending = null; else blocked = true;
+        error(removed ? message(failure, '任务未能提交，请检查后重试') : '未能更新提交记录，请稍后重新进入');
+      } else error('提交结果待确认，请点击确认原请求，避免重复提交');
+    } finally { if (alive() && sameSession(owner)) { submitting = false; refreshLock(); } }
+  }
+  return {
+    show() {
+      if (!alive()) return;
+      visible = true; navigating = false; reconcile();
+      const verified = verifiedPageSession(page);
+      if (verified) adopt(verified);
+      refreshLock(); page.setData(copy(state));
+      if (owned()) { restorePending(); if (!catalog.length && !state.assistantModelsLoading) void loadModels(); }
+    },
+    hide() { visible = false; cancelVoice(); navigationGeneration++; },
+    destroy() {
+      visible = false; destroyed = true; cancelVoice(); selectionGeneration++; modelGeneration++; navigationGeneration++;
+      discardLocal(false);
+      if (page.__accessDestroyed === true) delete page._agentHomeAnonymousHandoff;
+    },
+    input(value) {
+      if (!alive() || reconcile() || locked()) return;
+      setPrompt(String(value || ''));
+    },
+    async chooseAttachments() {
+      if (choosing || locked() || voiceAttempt) return;
+      const activated = await activate(); if (!activated || !activeOwner(activated.account) || locked() || choosing || voiceAttempt) return;
+      if (entries.size >= AGENT_HOME_LIMITS.attachments) { error('最多添加5份资料，请先移除不需要的附件'); return; }
+      choosing = true; const owner = activated.account, generation = ++selectionGeneration;
+      try {
+        const choice = await nativeCall(wx.showActionSheet.bind(wx), { itemList: ['选择图片', '选择文件（PDF / TXT / MD）'] });
+        if (!selectionCurrent(owner, generation)) return;
+        const count = Math.max(0, AGENT_HOME_LIMITS.attachments - entries.size); if (!count) return;
+        let selected;
+        if (choice.tapIndex === 0) {
+          if (typeof wx.chooseMedia !== 'function') throw new Error('当前微信版本暂不支持选择图片');
+          selected = await nativeCall(wx.chooseMedia.bind(wx), { count, mediaType: ['image'], sourceType: ['album', 'camera'] });
+        } else {
+          if (typeof wx.chooseMessageFile !== 'function') throw new Error('当前微信版本暂不支持选择文件');
+          selected = await nativeCall(wx.chooseMessageFile.bind(wx), { count, type: 'file', extension: ['pdf', 'txt', 'md', 'jpg', 'jpeg', 'png', 'webp'] });
+        }
+        if (selectionCurrent(owner, generation)) await appendFiles(selected.tempFiles || [], choice.tapIndex === 0 ? 'image' : 'file', owner, generation);
+      } catch (failure) { if (selectionCurrent(owner, generation) && !failure.cancelled) error(message(failure, '文件选择未完成，请重试')); }
+      finally { if (generation === selectionGeneration) choosing = false; }
+    },
+    appendFiles, removeAttachment,
+    async retryAttachment(id) {
+      if (reconcile() || !current() || locked()) return;
+      const item = entries.get(id); if (!item) return;
+      if (item.status === 'delete_error') return removeAttachment(id);
+      if (item.status === 'upload_error') return prepareAndUpload(item);
+    },
+    async modelTap() { const activated = await activate(); if (activated && activeOwner(activated.account) && !locked() && !catalog.length) await loadModels(); },
+    selectModel(index) {
+      if (reconcile() || !current() || locked()) return;
+      const value = Number(index); if (Number.isInteger(value) && state.assistantModels[value]) { chosenModel = state.assistantModels[value].model_code; renderModels(); error(''); }
+    },
+    async retryModels() { const activated = await activate(); if (activated && activeOwner(activated.account)) await loadModels(); },
+    async history() {
+      if (navigating) return;
+      const activated = await activate(); if (!activated || !activeOwner(activated.account) || navigating) return;
+      cancelVoice();
+      const owner = activated.account;
+      const generation = ++navigationGeneration;
+      navigating = true; refreshLock();
+      const failed = () => { if (generation === navigationGeneration) { navigating = false; refreshLock(); if (activeOwner(owner)) error('历史记录打开失败，请重试'); } };
+      try { wx.navigateTo({ url: '/pages/agenthistory/agenthistory',
+        success() { if (generation === navigationGeneration) { navigating = false; refreshLock(); } }, fail: failed,
+      }); } catch (_) { failed(); }
+    },
+    submit,
+    voice, cancelVoice, openVoiceSettings,
+  };
+}
+
+module.exports = { initialAgentHomeData, createAgentHomeController, AGENT_HOME_LIMITS };

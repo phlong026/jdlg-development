@@ -2,6 +2,7 @@
 'use strict';
 const api = require('../../utils/phase3-api');
 const { startAIStream } = require('../../utils/ai-stream');
+const { getSpeechRecorder, holdSpeechRecorder, releaseSpeechRecorder } = require('../../utils/wechat-voice');
 
 // 本地兜底仅保留中性短指令：完整业务提示词（含示例与措辞）由服务端注册表下发，
 // 可运营调整而无需发版；防臆造条款刻意留在本地常量，任何服务端配置都无法移除它。
@@ -82,6 +83,7 @@ Page({
     wx.hideShareMenu();
     const token = String(wx.getStorageSync('token') || '');
     if (token !== this._token) {
+      this.cancelVoiceInput();
       this.cancelStream();
       // 换账号时旧回执不再有效，必须先清掉等待态，避免旧 ack 关掉新账号的页面。
       this.clearReturnAck();
@@ -94,10 +96,11 @@ Page({
     this.setData({ navigating: !!this._pendingReturn, loginRequired: !token });
     if (token) this.loadWritingTypes();
   },
+  onHide() { this.cancelVoiceInput(); },
   onUnload() {
     // 采纳成功已清理缓存，这里只补存「生成完没点采纳就返回」的结果。
     if (!this._returnSettled) this.persistAIResult(this.data.videoBundle && this.data.videoCopy ? JSON.stringify(this.data.videoCopy) : String(this.data.result || ''));
-    this._unloaded = true; this.cancelStream(); this.clearReturnAck();
+    this._unloaded = true; this.cancelVoiceInput(); this.cancelStream(); this.clearReturnAck();
   },
   receiveWritingContext(payload) {
     if ((this._source !== 'editor' && this._source !== 'project_note') || this._contextLoaded || this._token !== String(wx.getStorageSync('token') || '')) return;
@@ -231,42 +234,71 @@ Page({
   },
   editTitle(event) { this.setData({ title: String(event.detail.value || ''), error: '' }); },
   editFacts(event) { this.setData({ facts: String(event.detail.value || ''), error: '' }); },
-  // 语音输入：微信同声传译插件（WechatSI）。插件在小程序后台未添加或低版本基础库不可用时
-  // 必须优雅降级为键盘输入，不能阻塞创作流程；识别结果按行追加进已知资料。
-  voiceManager() {
-    if (this._voiceManager !== undefined) return this._voiceManager;
-    this._voiceManager = null;
-    try {
-      const plugin = requirePlugin('WechatSI');
-      const manager = plugin && plugin.getRecordRecognitionManager && plugin.getRecordRecognitionManager();
-      if (manager) this._voiceManager = this.attachVoiceHandlers(manager);
-    } catch (_) { this._voiceManager = null; }
-    return this._voiceManager;
-  },
-  attachVoiceHandlers(manager) {
-    manager.onStart = () => { if (!this._unloaded) this.setData({ voiceActive: true, voicePartial: '', error: '' }); };
-    manager.onRecognize = res => { if (!this._unloaded && res && res.result) this.setData({ voicePartial: String(res.result) }); };
-    manager.onStop = res => {
-      if (this._unloaded) return;
-      const text = String(res && res.result || '').trim();
+  attachVoiceHandlers(attempt) {
+    const { manager } = attempt;
+    const finish = () => {
+      if (!releaseSpeechRecorder(manager, attempt) || this._voiceAttempt !== attempt) return false;
+      this._voiceAttempt = null;
+      if (this._unloaded || attempt.cancelled) return false;
       this.setData({ voiceActive: false, voicePartial: '' });
+      return true;
+    };
+    manager.onStart = () => {
+      if (this._voiceAttempt !== attempt || attempt.started) return;
+      attempt.started = true;
+      if (attempt.stopRequested) this.stopVoiceRecorder(attempt);
+      else this.setData({ voiceActive: true, voicePartial: '', error: '' });
+    };
+    manager.onRecognize = res => {
+      if (this._voiceAttempt === attempt && !attempt.cancelled && res && res.result) this.setData({ voicePartial: String(res.result) });
+    };
+    manager.onStop = res => {
+      if (!finish()) return;
+      const text = String(res && res.result || '').trim();
       if (text) this.appendFacts(text);
     };
     manager.onError = res => {
-      if (this._unloaded) return;
+      if (!finish()) return;
       const message = String(res && res.msg || '');
-      this.setData({ voiceActive: false, voicePartial: '', error: /permission|auth|denied/i.test(message) ? '未授权麦克风，无法语音输入，可直接打字填写' : '语音识别失败，请重试或改用键盘输入' });
+      this.setData({ error: /permission|auth|denied/i.test(message) ? '未授权麦克风，无法语音输入，可直接打字填写' : '语音识别失败，请重试或改用键盘输入' });
     };
-    return manager;
   },
   startVoiceInput() {
     if (this.data.loginRequired) return;
-    const manager = this.voiceManager();
+    const manager = this._voiceManager = this._voiceManager || getSpeechRecorder();
     if (!manager) { this.setData({ error: '语音输入组件不可用，可直接打字填写' }); return; }
-    manager.start({ duration: 60000, lang: 'zh_CN' });
+    const attempt = { manager };
+    if (!holdSpeechRecorder(manager, attempt)) { this.setData({ error: '麦克风正在使用，请稍后重试' }); return; }
+    this._voiceAttempt = attempt;
+    try {
+      this.attachVoiceHandlers(attempt);
+      manager.start({ duration: 60000, lang: 'zh_CN' });
+    } catch (_) {
+      releaseSpeechRecorder(manager, attempt);
+      this._voiceAttempt = null;
+      this.setData({ error: '无法开始语音输入，请重试或使用键盘输入' });
+    }
+  },
+  stopVoiceRecorder(attempt) {
+    try { attempt.manager.stop(); }
+    catch (_) {
+      // Keep the recorder until its terminal callback, while allowing typing.
+      attempt.cancelled = true;
+      if (!this._unloaded) this.setData({ voiceActive: false, voicePartial: '', error: '语音未能结束，可直接使用键盘输入' });
+    }
   },
   stopVoiceInput() {
-    if (this._voiceManager && this.data.voiceActive) this._voiceManager.stop();
+    const attempt = this._voiceAttempt;
+    if (!attempt || attempt.stopRequested) return;
+    attempt.stopRequested = true;
+    if (attempt.started) this.stopVoiceRecorder(attempt);
+  },
+  cancelVoiceInput() {
+    const attempt = this._voiceAttempt;
+    if (!attempt) return;
+    attempt.cancelled = true;
+    this.stopVoiceInput();
+    if (!this._unloaded) this.setData({ voiceActive: false, voicePartial: '' });
   },
   appendFacts(text) {
     const current = String(this.data.facts || '').replace(/\s+$/, '');
@@ -305,7 +337,7 @@ Page({
     const action = event && event.currentTarget && event.currentTarget.dataset.action || '';
     const prompt = this.buildPrompt(action);
     if (!prompt) { this.setData({ error: '请先填写已知资料和要求，AI 将以这些事实为依据' }); return; }
-    this.setData({ streaming: true, streamPartial: '', error: '', notice: '正在生成…' });
+    this.setData({ streaming: true, streamPartial: '', error: '', notice: '正在核对 AI 写作报价…' });
     this.nextAIRequestID();
     const request = this._streamRequest = (this._streamRequest || 0) + 1;
     let settled = false;
@@ -317,7 +349,14 @@ Page({
     };
     try {
       const task = startAIStream({
+        workbenchWriting: true,
         messages: [{ role: 'user', content: prompt }],
+        onStart: () => {
+          if (!current() || prompt !== this.buildPrompt(action)) return false;
+          this.setData({ notice: '正在生成…' });
+          return true;
+        },
+        onCancel: () => onError(''),
         onChunk: partial => {
           if (current()) this.setData({ streamPartial: partial, notice: '' });
         },

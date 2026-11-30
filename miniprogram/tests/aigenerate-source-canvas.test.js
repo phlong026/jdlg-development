@@ -100,10 +100,31 @@ test('template and style prefills are not primary images, and rendering without 
   assert.deepEqual(requests[1].payload.images, [mainURL, styleURL]);
 });
 
+test('tapping the disabled choice prompts the user without changing the manual ratio', () => {
+  const { page, toasts } = harness();
+  page.onSelectCanvas(select('9:16'));
+  page.onSelectCanvas(select('source'));
+  assert.equal(page.data.selectedCanvas, '9:16');
+  assert.ok(toasts.includes('请先上传主图'));
+});
+
+test('first upload defaults to following the main image after a text-only manual pick', async () => {
+  const { page, requests } = harness();
+  page.onSelectCanvas(select('9:16'));
+  await page.onGenerate();
+  assert.equal(requests[0].payload.canvas, '9:16');
+  page.onUploadImage();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.selectedCanvas, 'source');
+  await page.onGenerate();
+  assert.equal(requests[1].payload.canvas, 'source');
+});
+
 test('manual choice survives image changes and skips image information reads', async () => {
   const { page, requests, imageReads } = harness();
-  page.onSelectCanvas(select('9:16'));
   page.applyImageCollectionState({ uploadedImages: [mainURL] });
+  page.onSelectCanvas(select('9:16'));
+  page.applyImageCollectionState({ uploadedImages: [secondURL] });
   await page.onGenerate();
   const { payload } = requests[0];
   assert.equal(payload.canvas, '9:16');
@@ -154,6 +175,17 @@ test('draft restore preserves main-image provenance and reads the restored cloud
   assert.deepEqual([requests[0].payload.source_width, requests[0].payload.source_height], [1300, 850]);
 });
 
+test('draft restore keeps a manual ratio selected with a main image', async () => {
+  const { page, requests, imageReads } = harness({
+    storage: { 'jdlg_ai_generate_local_draft_v1:7': { selectedCanvas: '1:1', uploadedImages: [mainURL] } },
+  });
+  assert.equal(page.restoreGenerateDraft(), true);
+  assert.equal(page.data.mainImageUrl, mainURL);
+  await page.onGenerate();
+  assert.equal(requests[0].payload.canvas, '1:1');
+  assert.deepEqual(imageReads, []);
+});
+
 test('old task images restored for editing use the first user image when no explicit original was stored', async () => {
   const { page, requests, imageReads } = harness();
   page.applyPrefillData({ image_urls: [mainURL, secondURL] }, true);
@@ -188,7 +220,10 @@ test('failed image information read allows retry with a manual ratio', async () 
   assert.equal(requests[0].payload.canvas, '1:1');
 });
 
-test('home drawing page presents the original-ratio choice only with a main image', () => {
+test('home drawing page always renders the disabled original-ratio choice and hint without a main image', () => {
   const template = fs.readFileSync(pagePath.replace(/\.js$/, '.wxml'), 'utf8');
-  assert.match(template, /wx:if="{{mainImageUrl}}"[\s\S]+?data-value="source"[\s\S]+?跟随原图/);
+  const option = template.match(/<view([^>]*\bdata-value="source"[^>]*)>/)?.[1] || '';
+  assert.doesNotMatch(option, /wx:if/);
+  assert.match(option, /mainImageUrl[\s\S]*disabled/);
+  assert.match(template, /data-value="source"[\s\S]+?跟随原图[\s\S]+?wx:if="{{!mainImageUrl}}"[^>]*>请先上传主图/);
 });

@@ -535,6 +535,7 @@ Page({
       : normalizeReferenceImageUrls(nextValues.uploadedImages ?? nextReferenceImages);
     const referenceOnlyImages = (nextValues.referenceOnlyImages ?? this.data.referenceOnlyImages)
       .filter(url => nextUploadedImages.includes(url));
+    const mainImageUrl = resolveMainImageUrl(nextUseFixedSlots, nextOriginalImages, nextUploadedImages, referenceOnlyImages);
     this.localUploads?.forEach((_, url, localUploads) => {
       if (!nextUploadedImages.includes(url)) localUploads.delete(url);
     });
@@ -545,7 +546,8 @@ Page({
       referenceImages: nextReferenceImages,
       uploadedImages: nextUploadedImages,
       referenceOnlyImages,
-      mainImageUrl: resolveMainImageUrl(nextUseFixedSlots, nextOriginalImages, nextUploadedImages, referenceOnlyImages),
+      mainImageUrl,
+      ...(!this.data.mainImageUrl && mainImageUrl ? { selectedCanvas: FOLLOW_SOURCE_CANVAS } : {}),
     }, () => {
       this.syncCurrentCost();
       this.saveGenerateDraft();
@@ -751,7 +753,12 @@ Page({
 
   onSelectCanvas(e: any) {
     const value = String(e.currentTarget.dataset.value || '');
-    if (value === FOLLOW_SOURCE_CANVAS ? !this.data.mainImageUrl : !this.data.canvasOptions.some(item => item.value === value)) {
+    if (value === FOLLOW_SOURCE_CANVAS) {
+      if (!this.data.mainImageUrl) {
+        wx.showToast({ title: '请先上传主图', icon: 'none' });
+        return;
+      }
+    } else if (!this.data.canvasOptions.some(item => item.value === value)) {
       return;
     }
     this.setData({

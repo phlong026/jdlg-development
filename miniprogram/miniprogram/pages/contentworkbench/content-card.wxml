@@ -1,0 +1,29 @@
+<template name="content-card">
+  <view class="content-card {{item.kind}} {{organizing ? 'organization-card' : ''}} {{organizing && item.organization_selected ? 'organization-card-selected' : ''}} {{organizing && !item.can_organize ? 'organization-card-disabled' : ''}}" data-id="{{item.content_id}}" data-kind="{{item.kind}}" data-status="{{item.status}}" data-version="{{item.version}}" data-read-only="{{item.read_only}}" data-route="{{item.route_key}}" bindtap="openContent" bindlongpress="deleteContentMenu" role="button" aria-label="{{item.title || '未命名内容'}}">
+    <view wx:if="{{organizing && item.can_organize}}" class="organization-check {{item.organization_selected ? 'checked' : ''}}">{{item.organization_selected ? '✓' : ''}}</view>
+    <view class="content-cover {{item.kind}}" style="height: {{item.cover_height_rpx}}rpx;">
+      <image wx:if="{{item.cover_path}}" src="{{item.cover_path}}" mode="aspectFill" lazy-load="{{true}}" data-id="{{item.content_id}}" data-path="{{item.cover_path}}" binderror="onCoverError" />
+      <view wx:else class="cover-preview" aria-hidden="true">
+        <mini-icon name="{{item.kind === 'video' ? 'video' : item.kind === 'gallery' ? 'image' : 'file'}}" size="40rpx" color="#8d6238" />
+        <text class="cover-preview-label">{{item.preview_label}}</text>
+        <text class="cover-preview-title">{{item.title || '未命名内容'}}</text>
+        <text wx:if="{{item.preview_summary}}" class="cover-preview-summary">{{item.preview_summary}}</text>
+      </view>
+      <view wx:if="{{item.kind === 'video' && item.cover_path}}" class="play-mark">▶</view>
+    </view>
+    <view class="content-info">
+      <text class="content-title">{{item.title || '未命名内容'}}</text>
+      <view wx:if="{{item.note_tags.length}}" class="note-labels"><text wx:for="{{item.note_tags}}" wx:for-item="tag" wx:key="tag_id">{{tag.name}}</text></view>
+      <text class="content-meta">{{item.status_label}}{{item.date_label ? ' · ' + item.date_label : ''}}</text>
+      <text wx:if="{{sort === 'page_views'}}" class="content-meta">查看 {{item.view_count}} 次</text>
+      <view wx:if="{{!organizing}}" class="content-row-actions">
+        <view class="content-primary-actions {{item.can_edit_published_video ? 'has-video-editor' : ''}}">
+          <text class="content-action">{{item.action_label}}</text>
+          <button wx:if="{{item.can_edit_published_video}}" class="video-edit-link" catchtap="editPublishedVideo" data-id="{{item.content_id}}" aria-label="编辑视频笔记">编辑</button>
+          <button wx:if="{{item.can_share}}" class="share-link" catchtap="openPublishedShare" data-id="{{item.content_id}}">分享</button>
+        </view>
+        <button wx:if="{{!item.read_only}}" class="edit-link" catchtap="openContentMore" data-id="{{item.content_id}}" aria-label="更多操作"><mini-icon name="more" size="34rpx" color="#8d6238" /></button>
+      </view>
+    </view>
+  </view>
+</template>

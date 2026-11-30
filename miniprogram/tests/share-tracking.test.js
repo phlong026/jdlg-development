@@ -32,7 +32,7 @@ test('revoking consent clears persisted pending analytics',async()=>{const t=set
 test('server rejected records do not retry indefinitely',async()=>{const t=setup({send:async body=>({results:body.events.map(e=>({event_id:e.event_id,status:'rejected',reason:'deleted'}))})});await mount(t);await t.sdk.flush();assert.equal(t.events().length,0);assert.ok(t.sdk.diagnostics().dropped.rejected>0);});
 test('segment sequence is ordered and idempotency identifiers unique',async()=>{const t=setup();await mount(t);for(let i=0;i<3;i++){t.advance(10000);t.sdk.tick();}const e=types(t,'visible_segment');assert.deepEqual(e.map(x=>x.seq),[1,2,3]);assert.equal(new Set(e.map(x=>x.segment_id)).size,1);assert.equal(new Set(t.events().map(x=>x.event_id)).size,t.events().length);});
 test('public readiness rejects error/default/loading-only states',()=>{assert.equal(routes.ready('pages/inspirationdetail/inspirationdetail',{loading:false,detail:null},true),false);assert.equal(routes.ready('pages/utilitytools/utilitytools',{loading:false,tools:[]},true),false);assert.equal(routes.ready('pages/inspirationdetail/inspirationdetail',{loading:false,detail:{id:1}},true),true);assert.equal(routes.ready('pages/login/login',{},true),false);assert.equal(routes.ready('pages/contentreader/contentreader',{contentReady:true,error:'revoked'},true),false);});
-test('all reviewed routes including public snapshots have explicit route policy',()=>{const app=require('../miniprogram/app.json');const all=app.pages.concat(...app.subPackages.map(p=>p.pages.map(x=>p.root+'/'+x)));assert.equal(all.length,83);all.forEach(route=>assert.ok(routes.ROUTES[route],route));});
+test('all reviewed routes including public snapshots have explicit route policy',()=>{const app=require('../miniprogram/app.json');const all=app.pages.concat(...app.subPackages.map(p=>p.pages.map(x=>p.root+'/'+x)));assert.equal(all.length,85);all.forEach(route=>assert.ok(routes.ROUTES[route],route));});
 test('original share query and image/title remain untouched by token utility',()=>{assert.equal(appendToken('/pages/x?prompt=a%26b&x=1','opaque'),'/pages/x?prompt=a%26b&x=1&st=opaque');assert.equal(appendToken('/pages/x?st=old&x=1','new'),'/pages/x?x=1&st=new');assert.deepEqual(splitPath('/pages/x?id=12&prompt=secret',''),{route:'pages/x',query:{id:'12',prompt:'secret'}});assert.equal(routes.binding('pages/aitooldetail/aitooldetail',{id:'12',prompt:'secret'}).id.startsWith('legacy:'),true);});
 test('share callback is invoked once and unchanged when SDK disabled',()=>{let called=0;const value={title:'original',path:'/pages/index/index?business=1',imageUrl:'cover'};const page=wrapPage({onShareAppMessage(){called++;return value;}});assert.equal(page.onShareAppMessage(),value);assert.equal(called,1);});
 function video(){let time=0,events=[];const v=createVideoTracker({mono:()=>time,emit:(type,event)=>events.push({type,...event})},'media','player');return{v,events,advance:n=>time+=n};}
@@ -239,4 +239,26 @@ test('terminal entry rejection is not retried on every timer tick; content reloa
  await mount(t);for(let i=0;i<3;i++){t.advance(1000);t.sdk.tick();await new Promise(r=>setImmediate(r));}
  assert.equal(calls,1);
  t.sdk.ready('a',false);t.sdk.ready('a',true);await new Promise(r=>setImmediate(r));assert.equal(calls,2);
+});
+
+test('an old numeric template link emits the current template view identity only after consent and render', async () => {
+ const route='pages/templatesquaredetails/templatesquaredetails';
+ const t=setup();
+ const options={id:'832',st:'previously-issued-share'};
+ const binding=routes.binding(route,options);
+ t.sdk.register('template',route,binding,options.st);
+ t.sdk.appShow();
+ t.sdk.show('template');
+ t.sdk.ready('template',routes.ready(route,{template:{id:832}},true));
+ assert.equal(types(t,'page_view').length,0);
+ t.sdk.configure(true,'notice-v1');
+ await new Promise(resolve=>setImmediate(resolve));
+ const [view]=types(t,'page_view');
+ assert.equal(view.route_key,route);
+ assert.equal(view.content_id,routes.binding(route,{id:832}).id);
+ assert.equal(view.content_id,'legacy:82777fbb:832');
+ assert.match(view.page_view_id,/^id_\d+$/);
+ assert.equal(t.requests[0].content_id,view.content_id);
+ t.sdk.ready('template',true);
+ assert.equal(types(t,'page_view').length,1);
 });

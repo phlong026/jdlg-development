@@ -140,6 +140,7 @@ Page({
         workbenchAccessLoading: false,
         hasShareVisitAccess: false,
         shareVisitAccessLoading: false,
+        shareVisitAccessError: false,
         workbenchSectionTitle: '内容创作工作台',
         isApprovedDesigner: false,
         showShareMaterialsPanel: false,
@@ -194,7 +195,10 @@ Page({
         });
     },
     onHide() { this.hideShareMaterials(); },
-    onUnload() { this.hideShareMaterials(); },
+    onUnload() {
+        this.__userProfileRequestId = Number(this.__userProfileRequestId || 0) + 1;
+        this.hideShareMaterials();
+    },
     onShow() {
         this.syncWindowBackground();
         this.syncTabBar();
@@ -305,7 +309,7 @@ Page({
         const token = String(this.data.token || wx.getStorageSync('token') || '');
         const requestId = Number(this.__shareVisitAccessRequestId || 0) + 1;
         this.__shareVisitAccessRequestId = requestId;
-        this.setData({ shareVisitAccessLoading: !!token });
+        this.setData({ shareVisitAccessLoading: !!token, shareVisitAccessError: false });
         if (!token || token !== String(wx.getStorageSync('token') || '')) {
             this.setData({ hasShareVisitAccess: false, shareVisitAccessLoading: false });
             this.refreshWorkbenchMenuItems({ hasShareVisitAccess: false });
@@ -331,7 +335,7 @@ Page({
             console.warn('获取分享访问权限失败:', error);
             const revoked = error?.statusCode === 401 || error?.statusCode === 403;
             const hasShareVisitAccess = revoked ? false : this.data.hasShareVisitAccess;
-            this.setData({ hasShareVisitAccess, shareVisitAccessLoading: false });
+            this.setData({ hasShareVisitAccess, shareVisitAccessLoading: false, shareVisitAccessError: !revoked });
             this.refreshWorkbenchMenuItems({ hasShareVisitAccess });
         }
     },
@@ -342,12 +346,12 @@ Page({
         const token = wx.getStorageSync('token');
         if (this.__materialsAccount !== String(token || ''))
             this.resetShareMaterials();
-        const userInfo = wx.getStorageSync('userInfo') || null;
-        const currentUserInfo = this.data.userInfo || null;
-        const displayUserInfo = userInfo || currentUserInfo;
+        const cachedUserInfo = wx.getStorageSync('userInfo') || null;
+        const userInfo = token && cachedUserInfo?.token === token ? cachedUserInfo : null;
+        const accountChanged = String(this.data.token || '') !== String(token || '');
+        const displayUserInfo = userInfo || (accountChanged ? null : this.data.userInfo);
         const vipDisplays = resolveVipDisplays(!!token, displayUserInfo);
         if (token) {
-            const accountChanged = String(this.data.token || '') !== String(token);
             const certStatus = accountChanged ? '' : this.data.certStatus;
             const certType = accountChanged ? '' : this.data.certType;
             const certIdentityType = accountChanged ? '' : this.data.certIdentityType;
@@ -434,6 +438,7 @@ Page({
                 workbenchAccessLoading: false,
                 hasShareVisitAccess: false,
                 shareVisitAccessLoading: false,
+                shareVisitAccessError: false,
                 isApprovedDesigner: false,
             });
             this.__workbenchAccessRequestId = Number(this.__workbenchAccessRequestId || 0) + 1;
@@ -535,9 +540,12 @@ Page({
      */
     async loadUserProfile() {
         const token = this.data.token;
-        if (!token) {
+        if (!token || token !== wx.getStorageSync('token'))
             return;
-        }
+        const requestId = Number(this.__userProfileRequestId || 0) + 1;
+        this.__userProfileRequestId = requestId;
+        const sameRequest = () => requestId === this.__userProfileRequestId;
+        const current = () => sameRequest() && token === this.data.token && token === wx.getStorageSync('token');
         try {
             const apiPath = '/api/v1/miniprogram/profile';
             const headers = this.getAuthHeaders(apiPath);
@@ -550,6 +558,8 @@ Page({
                     method: 'GET',
                     header: headers,
                     success: (res) => {
+                        if (!current())
+                            return resolve(null);
                         const data = (res.data || {});
                         if (res.statusCode === 200 && data.code === 0) {
                             resolve(data.data);
@@ -561,7 +571,8 @@ Page({
                             wx.removeStorageSync('userInfo');
                             wx.showToast({ title: '登录已失效，请重新登录', icon: 'none', duration: 2000 });
                             setTimeout(() => {
-                                wx.reLaunch({ url: '/pages/login/login' });
+                                if (sameRequest() && !wx.getStorageSync('token'))
+                                    wx.reLaunch({ url: '/pages/login/login' });
                             }, 500);
                             reject(new Error(data.msg || '登录已失效，请重新登录'));
                             return;
@@ -569,15 +580,22 @@ Page({
                         reject(new Error(data.msg || `请求失败: ${res.statusCode}`));
                     },
                     fail: (err) => {
-                        reject(err);
+                        if (current())
+                            reject(err);
+                        else
+                            resolve(null);
                     },
                 });
             });
+            if (!res || !current())
+                return;
             const cachedUserInfo = (wx.getStorageSync('userInfo') || {});
+            const sameAccount = (profile) => profile?.token === token && Number(profile.id) === Number(res.id);
             const mergedUserInfo = {
-                ...cachedUserInfo,
-                ...(this.data.userInfo || {}),
+                ...(sameAccount(cachedUserInfo) ? cachedUserInfo : {}),
+                ...(sameAccount(this.data.userInfo) ? this.data.userInfo : {}),
                 ...res,
+                token,
             };
             if (!mergedUserInfo.username && res.nickname) {
                 mergedUserInfo.username = res.nickname;
@@ -602,7 +620,8 @@ Page({
             this.maybePromptNickname(res);
         }
         catch (error) {
-            console.error('获取用户资料失败:', error);
+            if (current())
+                console.error('获取用户资料失败:', error);
         }
     },
     /**
@@ -1065,11 +1084,20 @@ Page({
             return;
         }
         const storedToken = String(wx.getStorageSync('token') || '');
-        if ((action === 'shareVisits' || action === 'customers')
-            && (!this.data.hasShareVisitAccess || !storedToken || storedToken !== String(this.data.token || ''))) {
-            // customers 与 shareVisits 同页同权限：无追踪授权的账号进入只会收到 403，提前拦截
-            wx.showToast({ title: '当前账号无分享访问权限', icon: 'none' });
-            return;
+        if (action === 'shareVisits' || action === 'customers') {
+            const sameAccount = storedToken && storedToken === String(this.data.token || '');
+            if (sameAccount && this.data.shareVisitAccessLoading) {
+                wx.showToast({ title: '正在核对分享访问权限', icon: 'none' });
+                return;
+            }
+            if (sameAccount && this.data.shareVisitAccessError && !this.data.hasShareVisitAccess) {
+                wx.showToast({ title: '分享访问权限核对失败，正在重试', icon: 'none' });
+                return this.loadShareVisitAccess();
+            }
+            if (!sameAccount || !this.data.hasShareVisitAccess) {
+                wx.showToast({ title: '当前账号无分享访问权限', icon: 'none' });
+                return;
+            }
         }
         const contentActions = ['myProjects', 'projectNotes', 'contentWorkbench', 'aiWriting', 'assetLibrary', 'shareMaterials', 'publish', 'aiVideoStudio'];
         if (contentActions.includes(action)
@@ -1096,7 +1124,7 @@ Page({
                 return;
             }
             wx.navigateTo({
-                url: '/pages/aivideostudio/index',
+                url: '/pages/aivideostudio/generate',
                 fail: () => {
                     wx.showToast({
                         title: '页面跳转失败',

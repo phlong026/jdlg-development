@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
+const vm = require('node:vm');
 
 const root = path.resolve(__dirname, '..');
 const wxml = fs.readFileSync(path.join(root, 'miniprogram/pages/templatesquaredetails/templatesquaredetails.wxml'), 'utf8');
@@ -25,3 +26,122 @@ for (const extension of ['ts', 'js']) {
     assert.match(source, /\/user\/ai\/wecom\/verify-phone/);
   });
 }
+
+function mountTemplate(importTemplate, requestViews) {
+  const writes = [], reads = [], toasts = [], navigations = [];
+  const storage = { token: "session-a", userInfo: { id: 15 } };
+  const favoriteApi = {
+    toggleFavorite(...args) {
+      return new Promise((resolve, reject) => writes.push({ args, resolve, reject }));
+    },
+    fetchFavoriteStatus(...args) {
+      return new Promise((resolve, reject) => reads.push({ args, resolve, reject }));
+    },
+  };
+  const modules = {
+    '../../utils/asset': { resolveAssetPath: value => value },
+    '../../utils/favoriteApi': favoriteApi,
+    '../../utils/phase3-api': { request: importTemplate },
+  };
+  let page;
+  const source = fs.readFileSync(path.join(root, 'miniprogram/pages/templatesquaredetails/templatesquaredetails.js'), 'utf8');
+  vm.runInNewContext(source, {
+    exports: {},
+    require: name => modules[name] || {},
+    Page: options => { page = options; },
+    wx: { getStorageSync: key => storage[key], showToast: opts => toasts.push(opts.title), navigateTo: opts => navigations.push(opts.url), request: requestViews },
+  });
+  Object.assign(page.data, { templateId: 15, token: 'session-a', likeCount: 2, template: { like_count: 2 } });
+  page.setData = patch => Object.assign(page.data, patch);
+  return { page, writes, reads, toasts, navigations, storage };
+}
+
+test('template favorite flips immediately, suppresses repeated taps and restores state on an unsuccessful write', async () => {
+  const { page, writes, reads, toasts } = mountTemplate();
+  const pending = page.onLike();
+  assert.equal(page.data.isLiked, true);
+  assert.equal(page.data.likeCount, 3);
+  assert.equal(page.data.favoriteLoading, true);
+  await page.onLike();
+  assert.equal(writes.length, 1);
+  writes[0].reject(new Error('写入超时'));
+  await new Promise(setImmediate);
+  assert.equal(page.data.isLiked, false);
+  reads[0].resolve({ favorited: false });
+  await pending;
+  assert.equal(page.data.likeCount, 2);
+  assert.equal(page.data.favoriteLoading, false);
+  assert.deepEqual(toasts, ['写入超时']);
+});
+
+test('stale template favorite status cannot replace the latest write', async () => {
+  const { page, writes, reads } = mountTemplate();
+  const reading = page.loadLikedState();
+  assert.deepEqual(reads[0].args, ['template', 15]);
+  const writing = page.onLike();
+  writes[0].resolve({ favorited: true });
+  await writing;
+  reads[0].resolve({ favorited: false });
+  await reading;
+  assert.equal(page.data.isLiked, true);
+  assert.equal(page.data.likeCount, 3);
+});
+
+
+test('the template owner opens one editable note and ignores a late account response', async () => {
+  let finish, requests = [];
+  const { page, navigations, storage } = mountTemplate((...args) => {
+    requests.push(args);
+    return new Promise(resolve => { finish = resolve; });
+  });
+  Object.assign(page.data, { contentReady: true, canSaveTemplateNote: true, template: { creator_user_id: 15 } });
+  const save = page.saveTemplateNote();
+  await page.saveTemplateNote();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0][0], '/api/v1/miniprogram/workbench/contents/from-template');
+  assert.equal(requests[0][2].template_id, 15);
+  finish({ content_id: 'draft-one' });
+  await save;
+  assert.equal(navigations[0], '/pages/contentedit/contentedit?id=draft-one');
+  const pending = page.saveTemplateNote();
+  storage.token = 'session-b';
+  finish({ content_id: 'previous-account-draft' });
+  await pending;
+  assert.equal(navigations.length, 1);
+});
+
+test('explicit like updates only the independent count and retains a known zero', async () => {
+  const { page, writes } = mountTemplate(async (path, method, body) => {
+    assert.match(path, /\/templates\/15\/explicit-like$/);
+    assert.equal(method, 'POST');
+    assert.equal(body.liked, false);
+    return { explicit_liked: false, explicit_like_count: 0 };
+  });
+  Object.assign(page.data, { contentReady: true, explicitLiked: true, explicitLikeCount: 1, isLiked: true, favoriteCount: 3 });
+  await page.toggleTemplateExplicitLike();
+  assert.equal(page.data.explicitLiked, false);
+  assert.equal(page.data.explicitLikeCount, 0);
+  assert.equal(page.data.isLiked, true);
+  assert.equal(page.data.favoriteCount, 3);
+  assert.equal(writes.length, 0);
+  assert.match(wxml, /近30天浏览/);
+});
+
+
+test('template browse count loads separately and distinguishes real zero, failure and a late old template', () => {
+  const requests = [];
+  const { page } = mountTemplate(undefined, opts => requests.push(opts));
+  page.loadTemplateRecentViews(15);
+  assert.match(requests[0].url, /\/templates\/15\/views$/);
+  requests[0].success({ statusCode: 200, data: { code: 0, data: { view_count_30d: 0 } } });
+  assert.equal(page.data.recentViewCount, 0);
+  page.loadTemplateRecentViews(15);
+  requests[1].fail();
+  assert.equal(page.data.recentViewCount, null);
+  page.loadTemplateRecentViews(15);
+  page.data.templateId = 16;
+  page.loadTemplateRecentViews(16);
+  requests[2].success({ statusCode: 200, data: { code: 0, data: { view_count_30d: 199 } } });
+  requests[3].success({ statusCode: 200, data: { code: 0, data: { view_count_30d: 2 } } });
+  assert.equal(page.data.recentViewCount, 2);
+});

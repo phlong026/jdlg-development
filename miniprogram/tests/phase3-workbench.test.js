@@ -38,6 +38,7 @@ function pageHarness(name, api, wxOverrides = {}) {
   }, wxOverrides);
   vm.runInNewContext(source, { Page(value) { definition = value; }, wx, require(id) {
     if (id === '../../utils/phase3-api') return api;
+    if (id === '../../utils/workbench-organization') return require('./workbench-organization-runtime')(wx);
     if (id === '../../utils/protected-media') return { resolveProtectedMediaURL: async url => url };
     if (id === '../../utils/article-document') return require(path.join(root, 'utils/article-document.js'));
     if (id === '../../utils/content-presentation') return require(path.join(root, 'utils/content-presentation.js'));
@@ -50,6 +51,17 @@ function pageHarness(name, api, wxOverrides = {}) {
   return page;
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('delete share record sends the signed, encoded DELETE request', async () => {
+  const { api, calls } = loadAPI({});
+  await api.deleteMyShare('share/one');
+  const request = calls[0].options;
+  const signedPath = '/api/v1/miniprogram/tracking/my-shares/share%2Fone';
+  assert.equal(request.method, 'DELETE');
+  assert.equal(request.url, api.ORIGIN + signedPath);
+  assert.equal(request.header.signedPath, signedPath);
+  assert.equal(request.header.token, 'session-token');
+});
 
 test('workbench ownership labels follow authorized ID order without exposing internal identifiers', async () => {
   const original = { owners: ['designer-40', 'team-a'], owner_choices: [
@@ -566,16 +578,16 @@ test('unsupported video capabilities explain the next user action without backen
   assert.equal(page.data.error, '当前版本暂不能保存视频文案，内容已保留，请联系管理员更新');
 });
 
-test('video editor puts text first and keeps media and optional actions compact', () => {
+test('video editor puts editable text above an enlarged preview and add card', () => {
   const wxml = fs.readFileSync(path.join(root, 'pages/contentedit/contentedit.wxml'), 'utf8');
   const style = fs.readFileSync(path.join(root, 'pages/contentedit/contentedit.wxss'), 'utf8');
   assert.ok(wxml.indexOf('class="editor-copy-group video-copy-group"') < wxml.indexOf('class="video-media-card"'));
-  assert.match(style, /\.video-thumbnail\s*\{[^}]*width:\s*148rpx[^}]*height:\s*148rpx/);
-  assert.match(wxml, /bindtap="chooseVideoSource"[^>]*>更换视频</);
-  const thumbnail = wxml.slice(wxml.indexOf('class="video-thumbnail-frame"'), wxml.indexOf('class="video-media-details"'));
+  assert.match(style, /button\.video-thumbnail,\s*button\.video-add-card\s*\{[^}]*width:\s*224rpx[^}]*height:\s*224rpx/);
+  assert.match(wxml, /class="video-add-card"[^>]*bindtap="chooseVideoSource"/);
+  assert.doesNotMatch(wxml, />更换视频<\/button>/);
+  const thumbnail = wxml.slice(wxml.indexOf('class="video-thumbnail-frame"'), wxml.indexOf('class="video-add-card"'));
   assert.match(thumbnail, /bindtap="openEditorVideo"[\s\S]*<\/button>\s*<button class="video-cover-action"[^>]*bindtap="openCoverPicker"[^>]*>封面<\/button>/);
-  const videoDetails = wxml.slice(wxml.indexOf('class="video-media-details"'), wxml.indexOf('class="video-compact-empty"'));
-  assert.doesNotMatch(videoDetails, /bindtap="openCoverPicker"/);
+  assert.equal((wxml.match(/bindtap="openCoverPicker"/g) || []).length, 1);
   assert.match(wxml, /class="video-options-row"[\s\S]*wx:if="\{\{presentation === 'video' && videoOptionsPanel\}\}"/);
   assert.match(wxml, /class="video-thumbnail"[\s\S]*item.media_id === cover_media_id/);
   assert.doesNotMatch(wxml, /class="video-cover-button"/);
@@ -1200,19 +1212,41 @@ for (const field of ['tagsText', 'pinned']) {
   });
 }
 
-test('manual import keeps the authorized source and owner when the user supplies the missing body', async () => {
+test('manual import confirms its explicit rights outside settings before saving the same owner and source', async () => {
   const source = 'https://mp.weixin.qq.com/s/example';
-  const page = pageHarness('contentedit', {
-    workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['first','owner-a'] }),
-    getImport: async id => { assert.equal(id, 'job-a'); return { status: 'blocked', source_url: source, owner_id: 'owner-a' }; },
-    listWorkbenchMedia: async input => { assert.equal(input.owner, 'owner-a'); return { items: [] }; },
-  });
-  page.onLoad({ kind: 'article', import_id: 'job-a' });
-  page._token = 'session-token'; page._epoch = 1;
-  await page.load(1);
-  assert.equal(page.data.source_url, source);
-  assert.equal(page.data.owner_id, 'owner-a');
-  assert.equal(page.data.rights, '');
-  assert.equal(page.data.settingsExpanded, true);
-  assert.equal(page.data.blocks[0].text, '');
+  for (const [tapIndex, rights] of [[0, 'own'], [1, 'authorized']]) {
+    let prompt;
+    let token = 'session-token';
+    const page = pageHarness('contentedit', {
+      workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['first','owner-a'] }),
+      getImport: async id => { assert.equal(id, 'job-a'); return { status: 'blocked', source_url: source, owner_id: 'owner-a' }; },
+      listWorkbenchMedia: async input => { assert.equal(input.owner, 'owner-a'); return { items: [] }; },
+    }, {
+      getStorageSync: key => key === 'token' ? token : '',
+      showActionSheet: options => { prompt = options; },
+    });
+    page.onLoad({ kind: 'article', import_id: 'job-a' });
+    page._token = 'session-token'; page._epoch = 1;
+    await page.load(1);
+    assert.equal(page.data.source_url, source);
+    assert.equal(page.data.owner_id, 'owner-a');
+    assert.equal(page.data.rights, '');
+    assert.equal(page.data.settingsExpanded, false);
+    assert.equal(page.data.blocks[0].text, '');
+
+    page.setData({ title: '补充作品', blocks: [{ kind: 'paragraph', text: '补充正文' }] });
+    assert.equal(page.draftInput(), null);
+    page.confirmManualImportRights();
+    assert.deepEqual(Array.from(prompt.itemList), ['自有素材', '已获授权']);
+    token = 'other-account';
+    prompt.success({ tapIndex });
+    assert.equal(page.data.rights, '', '切换账号后不得采纳旧确认');
+    token = 'session-token';
+    page.confirmManualImportRights();
+    prompt.success({ tapIndex });
+    const { draft } = page.draftInput();
+    assert.equal(draft.rights, rights);
+    assert.equal(draft.owner_id, 'owner-a');
+    assert.equal(draft.source_url, source);
+  }
 });

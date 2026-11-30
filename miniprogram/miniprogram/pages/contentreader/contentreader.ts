@@ -8,6 +8,10 @@ const {resolveProtectedMediaURL:resolveReaderMediaURL}=require('../../utils/prot
 const noteActions=require('../../utils/note-reader-actions');
 const noteInteractions=require('../../utils/note-interactions');
 const ROUTE='pages/contentreader/contentreader';
+// 留出时间让跟踪层生成分享归因令牌。
+const FRIEND_SHARE_IMAGE_WAIT_MS=800;
+const SHARE_COVER_DOWNLOAD_TIMEOUT_MS=5000;
+const SHARE_COVER_LOCAL_START_MS=250;
 const INVALID_ENTRY_ERRORS=new Set(['扫码入口无效','扫码内容不可访问','内容入口不完整','合集入口不完整','合集作品已改变']);
 const SUPPORTED_BODY_FORMATS=new Set(['','plain','plain_text','rich_text','article_v2']);
 type ReaderErrorFields = { code?: unknown; message?: unknown; networkError?: unknown; statusCode?: unknown };
@@ -24,6 +28,7 @@ type ReaderContent = { body_format?: string; cover?: { url?: string }; media?: R
 type ReaderPresentation = { author?: { designerID?: string }; blocks?: unknown[]; bodyText?: string; descriptionExpanded?: boolean; galleryIndex?: number; kind: string; media: ReaderRenderedMedia[]; momentsCopy?: string; shareCopy?: string; title?: string };
 type ReaderWindow = { safeArea?: { bottom: number }; screenHeight?: number; statusBarHeight?: number; windowHeight?: number };
 type ReaderObserver = { disconnect(): void };
+type ReaderShareImages = { key: string; chatPending: Promise<string>; chat?: string; timeline?: string };
 function readerErrorFields(error: unknown): ReaderErrorFields {return error!==null&&(typeof error==='object'||typeof error==='function')?error as ReaderErrorFields:{};}
 function readerErrorMessage(error: unknown,fallback: string){const message=readerErrorFields(error).message;return typeof message==='string'&&message.length>0?message:fallback;}
 function clearsVerifiedContent(error: unknown){const details=readerErrorFields(error),status=Number(details.statusCode);return [401,403,404,410].includes(status)||[401,403,404,410].includes(Number(details.code))||details.code==='MEDIA_IDENTITY_CHANGED'||INVALID_ENTRY_ERRORS.has(String(details.message||''));}
@@ -51,19 +56,48 @@ function readerMonotonicNow(): number | null {
 }
 function presentationOptions(window: ReaderWindow | null | undefined,galleryIndex: number | undefined,descriptionExpanded: boolean | undefined){const safeBottom=window&&window.safeArea&&window.screenHeight?Math.max(0,window.screenHeight-window.safeArea.bottom):0;return{prefix:'reader',galleryIndex,descriptionExpanded,fullWidthGallery:true,fullWidthVideo:true,immersiveVideo:true,videoChromeHeight:(Number(window&&window.statusBarHeight)||20)+44+76+safeBottom};}
 function nativeShareTitle(value: unknown,fallback: unknown){return String(value||fallback||'自有内容').replace(/\s+/g,' ').trim().slice(0,80);}
+function noteShareSources(content: ReaderContent,media: ReaderRenderedMedia[]){
+ const firstImage=media.find(asset=>asset.kind==='image'&&asset.url);
+ return [content.cover?.url||'',firstImage?.url||''].filter(Boolean);
+}
+function noteShareImageKey(options: Record<string,string|undefined>,content: ReaderContent,media: ReaderRenderedMedia[]){
+ return JSON.stringify([options.content_id,options.content_version,options.collection_id,options.collection_version,options.item_position,content.title,noteShareSources(content,media)]);
+}
+function downloadNoteShareCover(id: string,version: number,timeline: boolean): Promise<string>{
+ if(!trackingApi.ORIGIN||!trackingApi.ROOT||typeof wx.downloadFile!=='function'||!/^[A-Za-z0-9_-]{8,128}$/.test(id)||!Number.isSafeInteger(version)||version<1)return Promise.resolve('');
+ const url=trackingApi.ORIGIN+trackingApi.ROOT+'/contents/'+id+'/versions/'+version+'/share-cover?format='+(timeline?'timeline-soft':'chat-cover');
+ return new Promise(resolve=>wx.downloadFile({
+  url,timeout:SHARE_COVER_DOWNLOAD_TIMEOUT_MS,
+  success:result=>resolve(result.statusCode===200?result.tempFilePath||'':''),
+  fail:()=>resolve(''),
+ }));
+}
+function prepareNoteShareCover(server: Promise<string>, render: ()=>Promise<string>): Promise<string>{
+ if(typeof wx.createOffscreenCanvas!=='function')return server.then(image=>image||render());
+ return new Promise(resolve=>{
+  let local: Promise<string>|undefined;
+  const fit=()=>local??=Promise.resolve().then(render);
+  // Give the cached derivative a head start, then allow the local render to win.
+  const timer=setTimeout(()=>{
+   void fit().then(image=>{if(image)resolve(image);},()=>{});
+  },SHARE_COVER_LOCAL_START_MS);
+  const finish=(image: string)=>{clearTimeout(timer);resolve(image||fit());};
+  void server.then(finish,()=>finish(''));
+ });
+}
 Page({
  ...noteActions.methods,
  ...noteInteractions.methods,
  data:{...noteActions.data,...noteInteractions.data,loading:true,error:'',content:null,contentReady:false,media:[],articleBlocks:[],presentationView:null,videoStarted:{},videoNativeFullscreen:false,videoCanFollow:false,videoFollowed:false,videoFollowBusy:false,consentNotice:'',consentAvailable:false,consentChoicePending:false,consented:false,mediaErrors:{},sourceOpen:false,guideVisible:false,webLinkBusy:false,posterBusy:false,posterAvailable:false,managementPreview:false},
  onLoad(options: Record<string, string | undefined>){this.entryGeneration=(this.entryGeneration||0)+1;this.hasShown=false;this.managementPreview=String(options&&options.management_preview||'')==='1';this.entryAttributionAllowed=!this.managementPreview;this.options=options||{};this.galleryLoaded=new Set<string>();this.players={};this.playerVisible={};this.observers=[];this.setData({managementPreview:this.managementPreview});if(!this.managementPreview)this.evaluateGuide();this.loadContent();},
  onShow(){this.pageVisible=true;if(!this.managementPreview)tracking.block(this,false);if(this.hasShown)this.loadContent();this.hasShown=true;this.syncPlayerVisibility();},
- onHide(){this.entryGeneration=(this.entryGeneration||0)+1;this.entryAttributionAllowed=false;this.pageVisible=false;this.setData({webLinkBusy:false,noteMenuOpen:false,noteActionBusy:false,collectionsOpen:false});if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();this.syncPlayerVisibility();this.pausePlayers();},
+ onHide(){this.entryGeneration=(this.entryGeneration||0)+1;this.entryAttributionAllowed=false;this.pageVisible=false;this._noteOrganizationProof=null;this.setData({webLinkBusy:false,noteMenuOpen:false,noteActionBusy:false,noteOrganizationOpen:false,noteOrganizationItems:[]});if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();this.syncPlayerVisibility();this.pausePlayers();},
  onUnload(){if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();if(this.stopObservingTracking)this.stopObservingTracking();this.loadSequence=(this.loadSequence||0)+1;this.posterCapabilitySequence=(this.posterCapabilitySequence||0)+1;this.posterOperation=(this.posterOperation||0)+1;this.posterCapability=null;this.pageVisible=false;this.pausePlayers();this.observers.forEach((observer: ReaderObserver)=>observer.disconnect());this.observers=[];},
  acceptExternalEntry(options: Record<string, string | undefined>){this.entryGeneration=(this.entryGeneration||0)+1;this.entryAttributionAllowed=true;this.options=options||{};this.galleryLoaded=new Set<string>();this.galleryVisible=false;this.invalidatePosterAvailability();this.setData({content:null,contentReady:false,loading:true,presentationView:null,videoStarted:{}});this.loadContent();},
  async loadContent(){
   const sequence=(this.loadSequence||0)+1;this.loadSequence=sequence;
   const posterCapabilitySequence=this.invalidatePosterAvailability();
-  this.setData({noteMenuOpen:false,noteActionBusy:false,collectionsOpen:false});if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();
+  this._noteOrganizationProof=null;this.setData({noteMenuOpen:false,noteActionBusy:false,noteOrganizationOpen:false,noteOrganizationItems:[]});if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();
   const entryGeneration=this.entryGeneration,entryValid=tracking.captureEntryValidity?tracking.captureEntryValidity():()=>true;
   const quiet=this.data.contentReady===true&&!!this.data.content;
   this.pausePlayers();
@@ -72,10 +106,12 @@ Page({
   const playback={videoStarted:{},videoNativeFullscreen:false,videoCanFollow:false,videoFollowed:false,videoFollowBusy:false};
   this.setData(quiet?{error:'',...playback}:{loading:true,error:'',content:null,media:[],articleBlocks:[],presentationView:null,...playback,contentReady:false});
   try{
-   const resolvedOptions=this.managementPreview?this.options:await trackingApi.resolveReaderOptions(this.options);
+   const workbenchPreview=String(this.options.workbench_preview||'')==='1';
+   const preview=this.managementPreview||workbenchPreview;
+   const resolvedOptions=preview?this.options:await trackingApi.resolveReaderOptions(this.options);
    if(sequence!==this.loadSequence)return;
    this.options={...resolvedOptions};
-   if(entryGeneration!==this.entryGeneration||this.entryAttributionAllowed===false||!entryValid()){delete this.options.st;delete this.options.ht;}
+   if(preview||entryGeneration!==this.entryGeneration||this.entryAttributionAllowed===false||!entryValid()){delete this.options.st;delete this.options.ht;}
    if(!this.managementPreview)tracking.resolvePageOptions(this,this.options,this.boundEntryGeneration!==entryGeneration);
    this.boundEntryGeneration=entryGeneration;
    // Only a newly observed external entry may supply attribution. Ordinary
@@ -83,7 +119,7 @@ Page({
    this.options={...this.options};delete this.options.st;delete this.options.ht;delete this.options.scene;
    const id=String(this.options.content_id||''),version=Number(this.options.content_version);
    if(!/^[A-Za-z0-9_-]{8,128}$/.test(id)||!Number.isInteger(version)||version<1)throw new Error('内容入口不完整');
-   const configurationPromise=this.managementPreview?Promise.resolve({enabled:false}):tracking.refreshConfig();
+   const configurationPromise=preview?Promise.resolve({enabled:false}):tracking.refreshConfig();
    // Public published content is independently readable, even when analytics is disabled or declined.
    let readPath='/contents/'+encodeURIComponent(id)+'/versions/'+version;
    const collectionID=this.options.collection_id, collectionVersion=Number(this.options.collection_version), position=Number(this.options.item_position);
@@ -132,16 +168,17 @@ Page({
    assertUsableContent(content,presentationView);
    const articleBlocks=presentationView.blocks;
    const mediaErrors: Record<string, string>={};presentationView.media.filter((item: ReaderRenderedMedia)=>item.preview_error||!item.url).forEach((item: ReaderRenderedMedia)=>{mediaErrors[item.errorKey]=item.preview_error||'素材暂不可用，请重试。';});
-   this.noteShareImages=null;
+   const cachedShareImages=this.noteShareImages as ReaderShareImages | null | undefined;
+   if(cachedShareImages?.key!==noteShareImageKey(this.options,content,presentationView.media))this.noteShareImages=null;
    const primaryVideo: ReaderRenderedMedia | undefined=presentationView.kind==='video'?presentationView.media[0]:undefined;
-   const autoStart=!this.managementPreview&&!quiet&&this.pageVisible!==false&&primaryVideo?.url&&primaryVideo.playerKey;
+   const autoStart=!preview&&!quiet&&this.pageVisible!==false&&primaryVideo?.url&&primaryVideo.playerKey;
    const videoStarted=autoStart?{[autoStart]:true}:{};
-   this.setData({content,media,articleBlocks,presentationView,mediaErrors,videoStarted,loading:false,contentReady:true},()=>{
+   this.setData({content,media,articleBlocks,presentationView,mediaErrors,videoStarted,workbenchPreview,loading:false,contentReady:true},()=>{
     if(this.managementPreview)return;
     this.observePlayers();
+    if(typeof wx.downloadFile==='function'||typeof wx.createOffscreenCanvas==='function')void this.prepareNoteShareImages(content,presentationView.media,sequence,inCollection);
     if(this.pageVisible&&wx.showShareMenu)wx.showShareMenu({menus:['shareAppMessage','shareTimeline']});
-    tracking.preheatTimelineShare(this,this.timelineShareValue());
-    if(typeof wx.createOffscreenCanvas==='function')void this.prepareNoteShareImages(content,presentationView.media,sequence);
+    if(!workbenchPreview)tracking.preheatTimelineShare(this,this.timelineShareValue());
     this.refreshPosterAvailability(content,sequence,posterCapabilitySequence);
     if(presentationView.kind==='video')this.refreshVideoAuthorFollow(sequence);
     if(wx.nextTick)wx.nextTick(()=>{if(sequence===this.loadSequence&&this.pageVisible!==false&&this.loadNoteInteractions)this.loadNoteInteractions();});
@@ -165,7 +202,7 @@ Page({
  declineTracking(){this.entryGeneration=(this.entryGeneration||0)+1;this.entryAttributionAllowed=false;const saved=tracking.setConsent(false);this.setData({consented:false,consentChoicePending:false,consentNotice:saved?this.data.consentNotice:this.data.consentNotice+'（关闭暂未保存成功，本次会话已停止记录）'});},
  async openTrackingSettings(){await tracking.showConsentChoices(this);const choice=consentState();this.setData({consented:choice.accepted,consentChoicePending:this.data.consentAvailable&&!choice.resolved});},
  recordGalleryView(state?: {active?:boolean; generation?:string} | null){
-  if(this.managementPreview||!this.pageVisible||!this.galleryVisible||this.data.sourceOpen||this.data.loading||this.data.noteMenuOpen)return;
+  if(this.managementPreview||this.data.workbenchPreview||!this.pageVisible||!this.galleryVisible||this.data.sourceOpen||this.data.loading||this.data.noteMenuOpen)return;
   const view=this.data.presentationView;
   if(!view||view.kind!=='gallery')return;
   const photo=view.media[view.galleryIndex||0];
@@ -339,7 +376,7 @@ Page({
   }catch(error){if(current())wx.showToast({title:readerErrorMessage(error,'分享链接暂不可用'),icon:'none'});}
   finally{if(current())this.setData({webLinkBusy:false});}
  },
- onPageScroll(event: WechatMiniprogram.Page.IPageScrollOption){if(this.managementPreview)return;const now=Date.now();if(now-(this.lastScroll||0)<2000)return;this.lastScroll=now;
+ onPageScroll(event: WechatMiniprogram.Page.IPageScrollOption){if(this.managementPreview||this.data?.workbenchPreview)return;const now=Date.now();if(now-(this.lastScroll||0)<2000)return;this.lastScroll=now;
   wx.createSelectorQuery().in(this).select('.reader').boundingClientRect(rect=>{if(!rect)return;const window=wx.getWindowInfo?wx.getWindowInfo():wx.getSystemInfoSync();tracking.emit(this,'scroll_depth',{scroll_depth:Math.min(100,Math.max(0,100*(event.scrollTop+window.windowHeight)/Math.max(1,rect.height)))});}).exec();
  },
  goBack(){wx.navigateBack({delta:1,fail:()=>wx.switchTab({url:'/pages/index/index'})});},
@@ -368,26 +405,73 @@ Page({
   this.setData({guideVisible:false});
   try{const saved=wx.getStorageSync('share_reader_guide_v1');const record=saved&&typeof saved==='object'?saved:{};record.dismissedUntil=Date.now()+7*86400000;wx.setStorageSync('share_reader_guide_v1',record);}catch(e){}
  },
- async prepareNoteShareImages(content: ReaderContent,media: ReaderRenderedMedia[],sequence: number){
+ async prepareNoteShareImages(content: ReaderContent,media: ReaderRenderedMedia[],sequence: number,inCollection=false){
+  if(sequence!==this.loadSequence||!this.data.contentReady||this.managementPreview)return;
+  const key=noteShareImageKey(this.options,content,media);
+  const previous: ReaderShareImages | null | undefined=this.noteShareImages;
+  const cached=previous?.key===key?previous:null;
+  if(cached?.chat&&cached.timeline)return;
   const shareImages=require('../../utils/shareImage');
-  const firstImage=media.find(asset=>asset.kind==='image'&&asset.url);
-  const sources=[content.cover?.url||'',firstImage?.url||''].filter(Boolean);
-  if(!sources.length)return;
-  const [chat,timeline]=await Promise.all([
-   shareImages.prepareContentShareImage(sources,false),
-   shareImages.prepareContentShareImage(sources,true),
+  const sources=noteShareSources(content,media);
+  const id=String(this.options.content_id||''),version=Number(this.options.content_version);
+  const title=nativeShareTitle(content.title,'');
+  const prepare=async (timeline: boolean): Promise<string>=>{
+   if(!sources.length)return shareImages.prepareShareTitleImage(title,timeline);
+   const render=()=>shareImages.prepareContentShareImage(sources,timeline);
+   const image=inCollection||!trackingApi.ORIGIN
+    ? await render()
+    : await prepareNoteShareCover(downloadNoteShareCover(id,version,timeline),render);
+   return image||await shareImages.prepareShareTitleImage(title,timeline);
+  };
+  const safePrepare=(timeline: boolean)=>prepare(timeline).catch((error: unknown)=>{
+   console.warn('[contentreader] 分享封面生成失败',readerErrorFields(error).code||'unknown');
+   return '';
+  });
+  const images: ReaderShareImages={
+   key,chat:cached?.chat,timeline:cached?.timeline,
+   chatPending:cached?.chat?Promise.resolve(cached.chat):safePrepare(false)
+  };
+  this.noteShareImages=images;
+  await Promise.all([
+   images.chatPending.then(imageUrl=>{images.chat=imageUrl;}),
+   (images.timeline?Promise.resolve(images.timeline):safePrepare(true)).then(imageUrl=>{
+    if(this.noteShareImages!==images||sequence!==this.loadSequence||!this.data.contentReady||!imageUrl)return;
+    images.timeline=imageUrl;
+    if(this.pageVisible!==false&&!this.data.workbenchPreview)tracking.preheatTimelineShare(this,this.timelineShareValue());
+   }),
   ]);
-  if(sequence!==this.loadSequence||!this.data.contentReady)return;
-  this.noteShareImages={chat,timeline};
-  if(this.pageVisible!==false)tracking.preheatTimelineShare(this,this.timelineShareValue());
  },
  noteShareImage(timeline: boolean){
-  return (timeline?this.noteShareImages?.timeline:this.noteShareImages?.chat)||require('../../utils/shareImage').contentShareFallbackImage(timeline);
+  const ready=timeline?this.noteShareImages?.timeline:this.noteShareImages?.chat;
+  const source=noteShareSources(this.data.content||{},this.data.media||[])[0];
+  // WeChat can use this synchronous payload while the fitted image is still rendering.
+  return ready||source||require('../../utils/shareImage').contentShareFallbackImage(timeline);
  },
- onShareAppMessage(){if(this.managementPreview)return {};const content=this.data.content,view=this.data.presentationView;if(!this.data.contentReady||!content)return {};const plain=String(this.options.untracked_share||'')==='1'?'&untracked_share=1':'';return {title:nativeShareTitle(view&&view.shareCopy,content.title),path:'/'+ROUTE+'?content_id='+encodeURIComponent(this.options.content_id||'')+'&content_version='+encodeURIComponent(this.options.content_version||'')+plain,imageUrl:this.noteShareImage(false)};},
+ onShareAppMessage(){
+  if(this.managementPreview)return {};
+  const content=this.data.content,view=this.data.presentationView;
+  if(!this.data.contentReady||!content)return {};
+  const plain=String(this.options.untracked_share||'')==='1'?'&untracked_share=1':'';
+  const share={title:nativeShareTitle(view&&view.shareCopy,content.title),path:'/'+ROUTE+'?content_id='+encodeURIComponent(this.options.content_id||'')+'&content_version='+encodeURIComponent(this.options.content_version||'')+plain,imageUrl:this.noteShareImage(false)};
+  const images: ReaderShareImages | null | undefined=this.noteShareImages;
+  if(!images||images.chat)return share;
+  const promise=new Promise<typeof share>(resolve=>{
+   const timeout=setTimeout(()=>resolve(share),FRIEND_SHARE_IMAGE_WAIT_MS);
+   void images.chatPending.then(imageUrl=>{
+    clearTimeout(timeout);
+    resolve(imageUrl?{...share,imageUrl}:share);
+   });
+  });
+  return {...share,promise};
+ },
  onShareTimeline(){return this.managementPreview?{}:this.timelineShareValue();},
- // 与 onShareTimeline 同源取值：预热（preheatTimelineShare）以此对象为缓存键，首次分享即带 st 归因令牌
- timelineShareValue(){const content=this.data.content,view=this.data.presentationView;if(!this.data.contentReady||!content)return {};const plain=String(this.options.untracked_share||'')==='1'?'&untracked_share=1':'';return {title:nativeShareTitle(view&&view.momentsCopy,content.title),query:'content_id='+encodeURIComponent(this.options.content_id||'')+'&content_version='+encodeURIComponent(this.options.content_version||'')+plain,imageUrl:this.noteShareImage(true)};},
+ // 与 onShareTimeline 同源取值：预热使用同一份分享参数。
+ timelineShareValue(){
+  const content=this.data.content,view=this.data.presentationView;
+  if(!this.data.contentReady||!content)return {};
+  const plain=String(this.options.untracked_share||'')==='1'?'&untracked_share=1':'';
+  return {title:nativeShareTitle(view&&view.momentsCopy,content.title),query:'content_id='+encodeURIComponent(this.options.content_id||'')+'&content_version='+encodeURIComponent(this.options.content_version||'')+plain,imageUrl:this.noteShareImage(true)};
+ },
  // B14: 生成分享海报——封面+标题+小程序码 canvas 合成保存相册
  async generatePoster(){
   if(this.data.posterBusy||!this.posterAccessCurrent())return;

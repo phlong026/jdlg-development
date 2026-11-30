@@ -6,6 +6,7 @@ import {
 } from '../../utils/deviceFingerprint';
 import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
 import { resolveAssetPath } from '../../utils/asset';
+import { confirmWechatLoginAgreement } from '../../utils/wechat-login-agreement';
 import { hasCompleteProfile } from '../../components/nickname-guard/profile-validation';
 
 // API基础地址
@@ -516,11 +517,12 @@ Page({
   onRetryProfile() { return this.enterAppAfterLogin(); },
 
   toggleAgreement() {
-    const nextValue = !this.data.agreedPrivacy;
-    this.setData({
-      agreedPrivacy: nextValue,
-    });
-    wx.setStorageSync(LOGIN_PRIVACY_AGREEMENT_STORAGE_KEY, nextValue);
+    this.setAgreement(!this.data.agreedPrivacy);
+  },
+
+  setAgreement(agreedPrivacy: boolean) {
+    wx.setStorageSync(LOGIN_PRIVACY_AGREEMENT_STORAGE_KEY, agreedPrivacy);
+    this.setData({ agreedPrivacy });
   },
 
   openPrivacyPolicy() {
@@ -581,15 +583,17 @@ Page({
     if (this.data.loading) {
       return;
     }
-    if (!this.ensureAgreementAccepted()) {
-      return;
-    }
-
     const context = this.captureLoginContext();
     if (!this.isLoginContextCurrent(context)) return;
     this.setData({ loading: true });
 
     try {
+      if (!this.data.agreedPrivacy) {
+        const agreed = await confirmWechatLoginAgreement();
+        if (!agreed || !this.isLoginContextCurrent(context)) return;
+        this.setAgreement(true);
+      }
+
       // 1. 获取设备指纹（优先使用缓存的）
       let deviceID = await this.ensureDeviceId();
       if (!this.isLoginContextCurrent(context)) return;

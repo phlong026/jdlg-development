@@ -104,6 +104,16 @@ function mapCertStatusLabel(status: string): string {
   return '';
 }
 
+function formatDesignerExperience(value: string): string {
+  const prefix = '设计经验：';
+  const duration = (value.startsWith(prefix) ? value.slice(prefix.length) : value).trim();
+  if (duration === '待完善') return '';
+  const years = Number(duration.slice(0, -1));
+  return duration.endsWith('年') && Number.isInteger(years) && years > 0
+    ? `从业 ${years} 年`
+    : duration;
+}
+
 function buildSpecialtyTags(value: string, fallbackTitle: string): string[] {
   const cleanValue = String(value || '').replace(/^专业领域[:：]?/, '').trim();
   const source = cleanValue || fallbackTitle;
@@ -152,6 +162,56 @@ function buildCompactServiceType(value: string): string {
   return normalized.length > 6 ? `${normalized.slice(0, 6)}…` : normalized;
 }
 
+function mapDesignerReviews(reviews: any[], works: DesignerWorkItem[]): DesignerReviewItem[] {
+  const workTitleIdMap = works.reduce((map, item) => {
+    const title = String(item?.title || '').trim();
+    if (title && !map[title]) {
+      map[title] = Number(item.id) || 0;
+    }
+    return map;
+  }, {} as Record<string, number>);
+
+  return reviews.map((item: any) => {
+    const score = Math.max(0, Math.min(5, Number(item?.score) || 0));
+    const relatedTitle = String(item?.related_title || '').trim();
+    const relatedTemplateId = Number(item?.related_template_id) || 0;
+    return {
+      id: Number(item?.id) || 0,
+      name: String(item?.name || '匿名用户'),
+      avatar: normalizeImageUrl(String(item?.avatar || '')),
+      avatarText: getAvatarText(String(item?.name || '')),
+      content: String(item?.content || ''),
+      dateText: formatDateText(String(item?.created_at || '')),
+      sentiment: String(item?.sentiment || 'positive') === 'negative' ? 'negative' : 'positive',
+      stars: [1, 2, 3, 4, 5].map((star) => star <= score),
+      relatedLabel: String(item?.related_label || ''),
+      relatedTitle,
+      relatedWorkId: relatedTemplateId || workTitleIdMap[relatedTitle] || 0,
+    };
+  });
+}
+
+function requestDesignerData(path: string, token = ''): Promise<any> {
+  return new Promise((resolve, reject) => {
+    wx.request({
+      url: `${API_BASE_URL}${path}`,
+      method: 'GET',
+      header: token ? { token } : {},
+      success: (res) => {
+        const body = (res.data || {}) as any;
+        if (res.statusCode === 200 && body.code === 0) {
+          resolve(body.data || {});
+          return;
+        }
+        reject(Object.assign(new Error(body.msg || `请求失败: ${res.statusCode}`), {
+          statusCode: Number(res.statusCode) || Number(body.code) || 0,
+        }));
+      },
+      fail: reject,
+    });
+  });
+}
+
 function buildAvatarManageHint(isSelfHomepage: boolean, expanded: boolean): string {
   if (!isSelfHomepage) {
     return '';
@@ -162,6 +222,7 @@ function buildAvatarManageHint(isSelfHomepage: boolean, expanded: boolean): stri
 Page({
   allWorks: [] as DesignerWorkItem[],
   matchingWorks: [] as DesignerWorkItem[],
+  reviewPage: null as { path: string; token: string; offset: number } | null,
   data: {
     contentReady: false,
     userId: 0,
@@ -191,8 +252,8 @@ Page({
       avatar: '',
       avatarText: '设',
       title: '室内设计师',
-      experienceText: '一年经验',
-      bioText: '个人信息：室内设计师',
+      experienceText: '',
+      bioText: '室内设计师',
       specialtiesText: '专业领域：室内设计，室外设计，庭院设计',
       region: '',
       certStatusLabel: '',
@@ -230,6 +291,9 @@ Page({
     workStyleIndex: 0,
     allReviews: [] as DesignerReviewItem[],
     filteredReviews: [] as DesignerReviewItem[],
+    reviewsHasMore: false,
+    reviewsLoading: false,
+    reviewsUnavailable: false,
   },
 
   onLoad(options: any) {
@@ -260,6 +324,10 @@ Page({
     });
     this.loadFollowState();
     this.loadFavoriteState();
+  },
+
+  onUnload() {
+    this.reviewPage = null;
   },
 
   onPullDownRefresh() {
@@ -426,52 +494,39 @@ Page({
       return;
     }
 
-    this.setData({ loading: true, contentReady: false });
+    this.reviewPage = null;
+    this.setData({ loading: true, contentReady: false, reviewsLoading: false, reviewsHasMore: false, reviewsUnavailable: false });
 
     try {
-      const requestHomepage = (path: string, token = '') => new Promise<any>((resolve, reject) => {
-        wx.request({
-          url: `${API_BASE_URL}${path}`,
-          method: 'GET',
-          header: token ? { token } : {},
-          success: (res) => {
-            const body = (res.data || {}) as any;
-            if (res.statusCode === 200 && body.code === 0) {
-              resolve(body.data || {});
-              return;
-            }
-            reject(Object.assign(new Error(body.msg || `请求失败: ${res.statusCode}`), {
-              statusCode: Number(res.statusCode) || Number(body.code) || 0,
-            }));
-          },
-          fail: reject,
-        });
-      });
       const publicPath = `/api/v1/miniprogram/designers/${userId}/homepage`;
       let data: any;
+      let reviewPath = publicPath;
+      let reviewToken = '';
       const privateToken = this.getAuthToken();
       if (this.data.isSelfHomepage && privateToken) {
         try {
-          data = await requestHomepage('/api/v1/miniprogram/user/designer-center', privateToken);
+          data = await requestDesignerData('/api/v1/miniprogram/user/designer-center', privateToken);
           const sameRoute = this.data.isSelfHomepage && Number(this.data.userId || 0) === userId;
           const sameAccount = this.getAuthToken() === privateToken;
           const responseUserId = Number(data?.profile?.user_id || 0);
           if (!sameRoute || !sameAccount || responseUserId !== userId) {
             throw Object.assign(new Error('账号或设计师主页已变更，请重新进入'), { statusCode: 409 });
           }
+          reviewPath = '/api/v1/miniprogram/user/designer-center';
+          reviewToken = privateToken;
         } catch (error: any) {
           const statusCode = Number(error?.statusCode || 0);
           const currentToken = this.getAuthToken();
           const sessionExpired = statusCode === 401 && currentToken === '';
           const sameAccount = currentToken === privateToken;
           if ((sessionExpired || sameAccount) && [401, 403, 428].includes(statusCode)) {
-            data = await requestHomepage(publicPath);
+            data = await requestDesignerData(publicPath);
           } else {
             throw error;
           }
         }
       } else {
-        data = await requestHomepage(publicPath);
+        data = await requestDesignerData(publicPath);
       }
 
       const works = Array.isArray(data.works) ? data.works : [];
@@ -491,34 +546,13 @@ Page({
         style: WORK_STYLES.find(({ value }) =>
           [item?.sub_tab, item?.third_tab, item?.category, item?.main_tab].includes(value))?.value || '',
       }));
-      const workTitleIdMap = mappedWorks.reduce((map, item) => {
-        const title = String(item?.title || '').trim();
-        if (title && !map[title]) {
-          map[title] = Number(item.id) || 0;
-        }
-        return map;
-      }, {} as Record<string, number>);
+      const mappedReviews = mapDesignerReviews(Array.isArray(data.reviews) ? data.reviews : [], mappedWorks);
+      const positiveCount = Number(data?.review_summary?.positive_count) || 0;
+      const negativeCount = Number(data?.review_summary?.negative_count) || 0;
+      this.reviewPage = { path: reviewPath, token: reviewToken, offset: 0 };
 
-      const reviews = Array.isArray(data.reviews) ? data.reviews : [];
-      const mappedReviews: DesignerReviewItem[] = reviews.map((item: any) => {
-        const score = Math.max(0, Math.min(5, Number(item?.score) || 0));
-        const relatedTitle = String(item?.related_title || '').trim();
-        const relatedTemplateId = Number(item?.related_template_id) || 0;
-        return {
-          id: Number(item?.id) || 0,
-          name: String(item?.name || '匿名用户'),
-          avatar: normalizeImageUrl(String(item?.avatar || '')),
-          avatarText: getAvatarText(String(item?.name || '')),
-          content: String(item?.content || ''),
-          dateText: formatDateText(String(item?.created_at || '')),
-          sentiment: String(item?.sentiment || 'positive') === 'negative' ? 'negative' : 'positive',
-          stars: [1, 2, 3, 4, 5].map((star) => star <= score),
-          relatedLabel: String(item?.related_label || ''),
-          relatedTitle,
-          relatedWorkId: relatedTemplateId || workTitleIdMap[relatedTitle] || 0,
-        };
-      });
-
+      const biography = String(data?.profile?.bio_text || '室内设计师').trim();
+      const bioPrefix = '个人信息：';
       this.setData({
         loading: false,
         contentReady: !!data.profile && typeof data.profile.name === 'string' && !!data.profile.name.trim(),
@@ -527,8 +561,8 @@ Page({
           avatar: normalizeImageUrl(String(data?.profile?.avatar || '')),
           avatarText: getAvatarText(String(data?.profile?.name || '设计师主页')),
           title: String(data?.profile?.title || '室内设计师'),
-          experienceText: String(data?.profile?.experience_text || '一年经验'),
-          bioText: String(data?.profile?.bio_text || '个人信息：室内设计师'),
+          experienceText: formatDesignerExperience(String(data?.profile?.experience_text || '')),
+          bioText: biography.startsWith(bioPrefix) ? biography.slice(bioPrefix.length).trim() : biography,
           specialtiesText: String(data?.profile?.specialties_text || '专业领域：室内设计，室外设计，庭院设计'),
           region: String(data?.profile?.designer_region || '').trim(),
           certStatusLabel: mapCertStatusLabel(String(data?.profile?.cert_status || '')),
@@ -551,10 +585,8 @@ Page({
           serviceIntroBrief: buildServiceIntroBrief(String(data?.service_config?.service_intro || '')),
           serviceEnabled: data?.service_config?.service_enabled === true,
         },
-        reviewSummary: {
-          positiveCount: Number(data?.review_summary?.positive_count) || 0,
-          negativeCount: Number(data?.review_summary?.negative_count) || 0,
-        },
+        reviewSummary: { positiveCount, negativeCount },
+        reviewsHasMore: positiveCount + negativeCount > mappedReviews.length,
         specialtyTags: buildSpecialtyTags(
           String(data?.profile?.specialties_text || ''),
           String(data?.profile?.title || '设计师')
@@ -572,6 +604,7 @@ Page({
       });
       this.showNextWorks(true);
       this.applyReviewFilter(this.data.currentReviewTab);
+      if (this.data.currentTopTab === 'service') void this.onLoadMoreReviews();
     } catch (error: any) {
       this.setData({
         loading: false,
@@ -596,6 +629,7 @@ Page({
       return;
     }
     this.setData({ currentTopTab: tab });
+    if (tab === 'service' && this.reviewPage?.offset === 0) void this.onLoadMoreReviews();
   },
 
   onViewWorksTab() {
@@ -605,13 +639,46 @@ Page({
   },
 
   onViewServiceTab() {
-    if (this.data.currentTopTab !== 'service') {
-      this.setData({ currentTopTab: 'service' });
-    }
+    this.onTopTabTap({ currentTarget: { dataset: { tab: 'service' } } });
   },
 
   onLoadMoreWorks() {
     if (this.data.worksRemaining > 0) this.showNextWorks();
+  },
+
+  async onLoadMoreReviews() {
+    const page = this.reviewPage;
+    if (!page || !this.data.reviewsHasMore || this.data.reviewsLoading || this.data.currentTopTab !== 'service') return;
+    if (page.token && page.token !== this.getAuthToken()) return;
+
+    this.setData({ reviewsLoading: true });
+    try {
+      const data = await requestDesignerData(`${page.path}?review_offset=${page.offset}`, page.token);
+      if (this.reviewPage !== page || (page.token && page.token !== this.getAuthToken())) return;
+      if (!Array.isArray(data.reviews) || typeof data.has_more !== 'boolean') {
+        // Older servers ignore the query parameter and return the original preview.
+        this.setData({ reviewsHasMore: false, reviewsUnavailable: true });
+        return;
+      }
+
+      const reviews = mapDesignerReviews(data.reviews, this.allWorks);
+      const previous = page.offset === 0 ? [] : this.data.allReviews;
+      const seen = new Set(previous.map(review => review.id));
+      const allReviews = previous.concat(reviews.filter(review => {
+        if (seen.has(review.id)) return false;
+        seen.add(review.id);
+        return true;
+      }));
+      page.offset += data.reviews.length;
+      this.setData({ allReviews, reviewsHasMore: data.has_more && data.reviews.length > 0 });
+      this.applyReviewFilter();
+    } catch (error) {
+      if (this.reviewPage !== page) return;
+      console.warn('加载设计师评价失败', error);
+      wx.showToast({ title: '评价加载失败，请重试', icon: 'none' });
+    } finally {
+      if (this.reviewPage === page) this.setData({ reviewsLoading: false });
+    }
   },
 
   onGoToOrderReview() {

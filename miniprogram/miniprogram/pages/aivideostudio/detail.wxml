@@ -1,33 +1,160 @@
 <block wx:if="{{__profileAccessMounted}}">
-<navigation-bar class="studio-navigation" title="任务详情" variant="studio" back="{{true}}" background="#fbfaf7" /><view class="page"><view wx:if="{{loading}}" class="state">正在读取任务…</view><view wx:elif="{{error && !batch}}" class="card state error"><text>{{error}}</text><button class="button-secondary" bindtap="load">重试</button></view><block wx:else><view class="row task-heading"><text class="task-title grow">{{snapshot.name || 'AI 视频任务'}}</text><text class="badge">{{statusLabel}}</text></view>
-<view class="card section"><text class="title">创作设置</text><text class="meta">{{snapshot.mode_label}} · {{snapshot.resolution}} · {{snapshot.duration}} 秒 · {{snapshot.quantity}} 条</text><text class="meta">{{snapshot.prompt || snapshot.reference_prompt}}</text></view>
-<view class="card"><text class="title">费用</text><text class="meta">预计 {{batch.charge.quoted_stones || batch.charge.total_stones || 0}} 灵石 · 已结算 {{batch.charge.settled_stones || 0}} · 已退回 {{batch.charge.released_stones || 0}}</text><text wx:if="{{batch.status==='uncertain'}}" class="meta">部分提交结果仍待核对，费用保留中，请勿重复生成。</text><button wx:if="{{batch.can_cancel}}" class="button-secondary" bindtap="cancelQueued" loading="{{cancelling}}" disabled="{{cancelling}}">取消排队任务</button></view>
-<view class="section"><text class="section-title">生成结果</text><view wx:if="{{!results.length}}" class="card state">等待生成结果</view><view wx:for="{{results}}" wx:key="result_id" class="card result-card"><view class="row"><text class="title grow">结果 {{index+1}}</text><text class="badge">{{item.status_label}}</text></view><video wx:if="{{item.playback_url}}" class="video" src="{{item.playback_url}}" controls enable-progress-gesture></video><text wx:if="{{item.error_message}}" class="meta error">{{item.error_message}}</text><view class="row"><button wx:if="{{item.status==='completed'}}" class="button-secondary grow" data-index="{{index}}" bindtap="play">{{item.playback_url?'刷新播放地址':'播放'}}</button><button wx:if="{{item.playback_url}}" class="button-secondary grow" data-index="{{index}}" bindtap="download">保存相册</button></view><button wx:if="{{item.status==='completed' && !item.retained}}" class="button" data-index="{{index}}" bindtap="retain">保存到创作素材</button><block wx:if="{{item.retained}}"><text class="meta">已保存到素材</text><button class="button" data-index="{{index}}" bindtap="adoptContent" loading="{{adoptingResultID===item.result_id}}" disabled="{{!!adoptingResultID}}">用于内容创作</button><button class="button-secondary" data-index="{{index}}" bindtap="startNoteAdoption" disabled="{{!!adoptingResultID}}">插入项目笔记</button></block></view></view><view wx:if="{{error}}" class="card error">{{error}}</view>
+  <navigation-bar class="detail-navigation" title="任务详情" variant="workbench" back="{{true}}" background="#e6daca" />
 
-<view wx:if="{{noteAdoptionOpen}}" class="card section">
-  <view class="row"><text class="title grow">插入项目笔记</text><button class="button-secondary" bindtap="closeNoteAdoption" disabled="{{adoptionLoading}}">取消</button></view>
-  <text wx:if="{{adoptionLoading}}" class="meta">正在处理…</text>
-  <block wx:if="{{adoptionStep==='project'}}">
-    <text class="meta">选择项目</text>
-    <button wx:for="{{adoptionProjects}}" wx:key="project_id" class="button-secondary" data-id="{{item.project_id}}" bindtap="selectAdoptionProject" disabled="{{adoptionLoading}}">{{item.name}}</button>
-    <text wx:if="{{!adoptionLoading && !adoptionProjects.length}}" class="meta">暂无可用项目</text>
-    <button wx:if="{{adoptionCursor}}" class="button-secondary" bindtap="loadAdoptionProjects" data-more="true" disabled="{{adoptionLoading}}">加载更多项目</button>
-    <button wx:if="{{adoptionError}}" class="button-secondary" bindtap="loadAdoptionProjects">重新加载项目</button>
-  </block>
-  <block wx:elif="{{adoptionStep==='note'}}">
-    <text class="meta">{{adoptionProject.name}} · 选择已保存笔记</text>
-    <button wx:for="{{adoptionNotes}}" wx:key="note_id" class="button-secondary" data-id="{{item.note_id}}" bindtap="selectAdoptionNote" disabled="{{adoptionLoading}}">{{item.title}}</button>
-    <text wx:if="{{!adoptionLoading && !adoptionNotes.length}}" class="meta">暂无已保存笔记</text>
-    <button wx:if="{{adoptionCursor}}" class="button-secondary" bindtap="loadAdoptionNotes" data-more="true" disabled="{{adoptionLoading}}">加载更多笔记</button>
-    <button wx:if="{{adoptionError}}" class="button-secondary" bindtap="loadAdoptionNotes">重新加载笔记</button>
-  </block>
-  <block wx:else>
-    <text class="title">{{adoptionTarget.title}}</text>
-    <text wx:if="{{adoptionPending}}" class="meta">上次插入结果待核对，将安全重试同一笔记和位置。</text>
-    <text wx:else class="meta">选择插入位置</text>
-    <picker wx:if="{{!adoptionPending}}" range="{{adoptionPositions}}" range-key="label" value="{{adoptionPosition}}" bindchange="setAdoptionPosition" disabled="{{adoptionLoading}}"><view class="button-secondary">{{adoptionPositions[adoptionPosition].label}}</view></picker>
-    <button class="button" bindtap="confirmNoteAdoption" loading="{{adoptionLoading}}" disabled="{{adoptionLoading}}">{{adoptionPending ? '核对并重试上次插入' : '确认插入'}}</button>
-  </block>
-  <text wx:if="{{adoptionError}}" class="meta error">{{adoptionError}}</text>
-</view>
-</block></view></block><login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />
+  <view class="detail-page">
+    <view class="detail-result-frame">
+      <view class="detail-result-inner">
+        <view class="detail-result-heading">
+          <view class="detail-result-copy">
+            <text class="detail-heading">生成结果</text>
+            <text wx:if="{{batch}}" class="detail-task-name">{{snapshot.name || 'AI 视频任务'}}</text>
+          </view>
+          <text wx:if="{{batch}}" class="detail-badge detail-badge--{{batch.status}}">{{statusLabel}}</text>
+        </view>
+
+        <view wx:if="{{loading}}" class="detail-canvas detail-state" aria-live="polite">
+          <view class="detail-status-symbol detail-status-symbol--running" aria-hidden="true"></view>
+          <text class="detail-state-title">正在读取任务…</text>
+        </view>
+        <view wx:elif="{{!batch}}" class="detail-canvas detail-state" aria-live="polite">
+          <view class="detail-status-symbol detail-status-symbol--failed" aria-hidden="true">!</view>
+          <text class="detail-state-title">{{error || '暂未读取到任务'}}</text>
+          <button class="detail-action detail-action--secondary" bindtap="load">重试</button>
+        </view>
+        <block wx:else>
+          <view wx:if="{{!results.length}}" class="detail-canvas detail-state" aria-live="polite">
+            <view class="detail-status-symbol detail-status-symbol--{{batch.status}}" aria-hidden="true">
+              <text wx:if="{{batch.status === 'failed' || batch.status === 'uncertain'}}">!</text>
+            </view>
+            <text class="detail-state-title">{{statusLabel || '状态待确认'}}</text>
+            <text wx:if="{{batch.error_message}}" class="detail-state-description">{{batch.error_message}}</text>
+            <text wx:elif="{{batch.status === 'queued' || batch.status === 'submitting' || batch.status === 'submitted' || batch.status === 'running' || batch.status === 'processing'}}" class="detail-state-description">成片生成后会显示在这里</text>
+            <text wx:elif="{{batch.status === 'failed' || batch.status === 'completed' || batch.status === 'partial_success'}}" class="detail-state-description">暂无可播放成片</text>
+          </view>
+
+          <view wx:for="{{results}}" wx:key="result_id" class="detail-output">
+            <view wx:if="{{results.length > 1}}" class="detail-output-heading">
+              <text class="detail-output-title">第 {{index + 1}} 条视频</text>
+              <text class="detail-badge detail-badge--{{item.status}}">{{item.status_label}}</text>
+            </view>
+            <button wx:if="{{item.status === 'completed'}}" class="detail-canvas detail-play" data-index="{{index}}" bindtap="play" aria-label="全屏播放第 {{index + 1}} 条视频">
+              <image wx:if="{{item.poster_url}}" class="detail-poster" src="{{item.poster_url}}" mode="aspectFill" aria-hidden="true" />
+              <view class="detail-play-content {{item.poster_url ? 'detail-play-content--poster' : ''}}">
+                <view class="detail-play-icon" aria-hidden="true"></view>
+                <text class="detail-state-title">播放视频</text>
+                <text class="detail-state-description">全屏预览</text>
+              </view>
+            </button>
+            <view wx:else class="detail-canvas detail-state" aria-live="polite">
+              <view class="detail-status-symbol detail-status-symbol--{{item.status}}" aria-hidden="true">
+                <text wx:if="{{item.status === 'failed' || item.status === 'uncertain'}}">!</text>
+              </view>
+              <text class="detail-state-title">{{item.status_label || statusLabel || '状态待确认'}}</text>
+              <text wx:if="{{item.error_message}}" class="detail-state-description">{{item.error_message}}</text>
+              <text wx:elif="{{item.status === 'queued' || item.status === 'submitting' || item.status === 'submitted' || item.status === 'running' || item.status === 'processing'}}" class="detail-state-description">成片生成后会显示在这里</text>
+            </view>
+            <text wx:if="{{item.status === 'completed' && item.error_message}}" class="detail-message" aria-live="polite">{{item.error_message}}</text>
+
+            <view wx:if="{{item.playback_url || (item.status === 'completed' && !item.retained)}}" class="detail-output-actions">
+              <button wx:if="{{item.playback_url}}" class="detail-action detail-action--primary" data-index="{{index}}" bindtap="download">保存相册</button>
+              <button wx:if="{{item.status === 'completed' && !item.retained}}" class="detail-action detail-action--secondary" data-index="{{index}}" bindtap="retain">保存到创作素材</button>
+            </view>
+            <block wx:if="{{item.retained}}">
+              <text class="detail-retained">已保存到素材</text>
+              <view class="detail-output-actions">
+                <button class="detail-action detail-action--secondary" data-index="{{index}}" bindtap="adoptContent" loading="{{adoptingResultID === item.result_id}}" disabled="{{!!adoptingResultID}}">用于内容创作</button>
+                <button class="detail-action detail-action--secondary" data-index="{{index}}" bindtap="startNoteAdoption" disabled="{{!!adoptingResultID}}">插入项目笔记</button>
+              </view>
+            </block>
+          </view>
+
+          <text wx:if="{{batch.status === 'uncertain'}}" class="detail-message" aria-live="polite">部分提交结果仍待核对，费用保留中，请勿重复生成。</text>
+          <text wx:if="{{error}}" class="detail-message detail-message--error" aria-live="polite">{{error}}</text>
+          <button wx:if="{{batch.can_cancel}}" class="detail-action detail-action--secondary detail-cancel" bindtap="cancelQueued" loading="{{cancelling}}" disabled="{{cancelling}}">取消排队任务</button>
+        </block>
+      </view>
+    </view>
+
+    <block wx:if="{{!loading && batch}}">
+      <view wx:if="{{noteAdoptionOpen}}" class="detail-info detail-adoption">
+        <view class="detail-adoption-heading">
+          <text class="detail-info-title">插入项目笔记</text>
+          <button class="detail-action detail-action--secondary" bindtap="closeNoteAdoption" disabled="{{adoptionLoading}}">取消</button>
+        </view>
+        <text wx:if="{{adoptionLoading}}" class="detail-adoption-help" aria-live="polite">正在处理…</text>
+        <block wx:if="{{adoptionStep === 'project'}}">
+          <text class="detail-adoption-help">选择项目</text>
+          <button wx:for="{{adoptionProjects}}" wx:key="project_id" class="detail-action detail-action--secondary detail-adoption-option" data-id="{{item.project_id}}" bindtap="selectAdoptionProject" disabled="{{adoptionLoading}}">{{item.name}}</button>
+          <text wx:if="{{!adoptionLoading && !adoptionProjects.length}}" class="detail-adoption-help">暂无可用项目</text>
+          <button wx:if="{{adoptionCursor}}" class="detail-action detail-action--secondary detail-adoption-option" bindtap="loadAdoptionProjects" data-more="true" disabled="{{adoptionLoading}}">加载更多项目</button>
+          <button wx:if="{{adoptionError}}" class="detail-action detail-action--secondary detail-adoption-option" bindtap="loadAdoptionProjects">重新加载项目</button>
+        </block>
+        <block wx:elif="{{adoptionStep === 'note'}}">
+          <text class="detail-adoption-help">{{adoptionProject.name}} · 选择已保存笔记</text>
+          <button wx:for="{{adoptionNotes}}" wx:key="note_id" class="detail-action detail-action--secondary detail-adoption-option" data-id="{{item.note_id}}" bindtap="selectAdoptionNote" disabled="{{adoptionLoading}}">{{item.title}}</button>
+          <text wx:if="{{!adoptionLoading && !adoptionNotes.length}}" class="detail-adoption-help">暂无已保存笔记</text>
+          <button wx:if="{{adoptionCursor}}" class="detail-action detail-action--secondary detail-adoption-option" bindtap="loadAdoptionNotes" data-more="true" disabled="{{adoptionLoading}}">加载更多笔记</button>
+          <button wx:if="{{adoptionError}}" class="detail-action detail-action--secondary detail-adoption-option" bindtap="loadAdoptionNotes">重新加载笔记</button>
+        </block>
+        <block wx:else>
+          <text class="detail-output-title">{{adoptionTarget.title}}</text>
+          <text wx:if="{{adoptionPending}}" class="detail-adoption-help">上次插入结果待核对，将安全重试同一笔记和位置。</text>
+          <text wx:else class="detail-adoption-help">选择插入位置</text>
+          <picker wx:if="{{!adoptionPending}}" range="{{adoptionPositions}}" range-key="label" value="{{adoptionPosition}}" bindchange="setAdoptionPosition" disabled="{{adoptionLoading}}">
+            <view class="detail-action detail-action--secondary detail-adoption-option">{{adoptionPositions[adoptionPosition].label}}</view>
+          </picker>
+          <button class="detail-action detail-action--primary detail-adoption-option" bindtap="confirmNoteAdoption" loading="{{adoptionLoading}}" disabled="{{adoptionLoading}}">{{adoptionPending ? '核对并重试上次插入' : '确认插入'}}</button>
+        </block>
+        <text wx:if="{{adoptionError}}" class="detail-message detail-message--error" aria-live="polite">{{adoptionError}}</text>
+      </view>
+
+      <view class="detail-info">
+        <text class="detail-info-title">任务信息</text>
+        <view wx:if="{{batch.batch_id}}" class="detail-info-row">
+          <text class="detail-info-label">任务编号</text>
+          <text class="detail-info-value" selectable="{{true}}">{{batch.batch_id}}</text>
+        </view>
+        <view wx:if="{{snapshot.mode_label}}" class="detail-info-row">
+          <text class="detail-info-label">生成方式</text>
+          <text class="detail-info-value">{{snapshot.mode_label}}</text>
+        </view>
+        <view wx:if="{{snapshot.resolution || snapshot.duration}}" class="detail-info-row">
+          <text class="detail-info-label">生成设置</text>
+          <text class="detail-info-value">{{snapshot.resolution}}{{snapshot.resolution && snapshot.duration ? ' · ' : ''}}{{snapshot.duration ? snapshot.duration + ' 秒' : ''}}</text>
+        </view>
+        <view wx:if="{{snapshot.quantity}}" class="detail-info-row">
+          <text class="detail-info-label">计划生成</text>
+          <text class="detail-info-value">{{snapshot.quantity}} 条</text>
+        </view>
+        <view wx:if="{{batch.charge.quoted_stones >= 0 || batch.charge.total_stones >= 0}}" class="detail-info-row">
+          <text class="detail-info-label">预计费用</text>
+          <text class="detail-info-value detail-cost">{{batch.charge.quoted_stones >= 0 ? batch.charge.quoted_stones : batch.charge.total_stones}} 灵石</text>
+        </view>
+        <view wx:if="{{batch.charge.reserved_stones > 0}}" class="detail-info-row">
+          <text class="detail-info-label">预留中</text>
+          <text class="detail-info-value detail-cost">{{batch.charge.reserved_stones}} 灵石</text>
+        </view>
+        <view wx:if="{{batch.charge.settled_stones >= 0}}" class="detail-info-row">
+          <text class="detail-info-label">已结算</text>
+          <text class="detail-info-value detail-cost">{{batch.charge.settled_stones}} 灵石</text>
+        </view>
+        <view wx:if="{{batch.charge.released_stones >= 0}}" class="detail-info-row">
+          <text class="detail-info-label">已退回</text>
+          <text class="detail-info-value detail-refund">{{batch.charge.released_stones}} 灵石</text>
+        </view>
+        <view wx:if="{{batch.created_at}}" class="detail-info-row">
+          <text class="detail-info-label">创建时间</text>
+          <text class="detail-info-value">{{batch.created_at}}</text>
+        </view>
+
+        <view wx:if="{{snapshot.prompt || snapshot.reference_prompt}}" class="detail-prompt">
+          <text class="detail-info-label">画面描述</text>
+          <text class="detail-prompt-text" selectable="{{true}}">{{snapshot.prompt || snapshot.reference_prompt}}</text>
+        </view>
+      </view>
+    </block>
+  </view>
+
+  <fullscreen-video wx:if="{{previewURL}}" src="{{previewURL}}" bind:close="closeVideoPreview" bind:error="onVideoPreviewError" />
+</block>
+<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

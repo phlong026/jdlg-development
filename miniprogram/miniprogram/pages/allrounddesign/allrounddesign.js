@@ -11,6 +11,11 @@ const DEFAULT_ALLROUND_COST = 20;
 const DEFAULT_PARENT_COST = 20;
 const MAX_REFERENCE_IMAGE_COUNT = 6;
 const SOURCE_CANVAS = 'source';
+const REFERENCE_FIELDS = {
+    poster: 'posterReferenceImages',
+    cultural: 'culturalReferenceImages',
+    parentWorkshop: 'parentReferenceImages',
+};
 function normalizeImages(values = [], maxCount = MAX_REFERENCE_IMAGE_COUNT) {
     return values
         .map((item) => (typeof item === 'string' ? item.trim() : ''))
@@ -99,6 +104,9 @@ Page({
         selectedQuality: 'uhd',
         selectedCanvas: '1:1',
         selectedStyleCanvas: SOURCE_CANVAS,
+        selectedReferenceCanvases: {},
+        activeMainImage: '',
+        activeCanvas: '1:1',
         selectedGenerateCount: 1,
         qualityOptions: [
             { label: '高清', value: 'hd' },
@@ -125,7 +133,26 @@ Page({
     },
     onTabSwitch(e) {
         const value = String(e.currentTarget.dataset.value || 'style');
-        this.setData({ activeTab: value }, () => this.syncCurrentCost());
+        if (value === 'style' || value === 'poster' || value === 'cultural' || value === 'parentWorkshop') {
+            this.setData({ activeTab: value }, () => {
+                this.syncCurrentCost();
+                this.syncCanvasDisplay();
+            });
+        }
+    },
+    getCanvasContext() {
+        const tab = this.data.activeTab;
+        const referenceField = tab === 'style' ? null : REFERENCE_FIELDS[tab];
+        const images = referenceField ? normalizeImages(this.data[referenceField]) : normalizeImages([this.data.styleOriginalImage]);
+        const selection = referenceField
+            ? (images.length ? (this.data.selectedReferenceCanvases[referenceField] || SOURCE_CANVAS) : this.data.selectedCanvas)
+            : this.data.selectedStyleCanvas;
+        const canvas = selection === SOURCE_CANVAS && !images.length ? '1:1' : selection;
+        return { tab, images, canvas, referenceField };
+    },
+    syncCanvasDisplay() {
+        const { images, canvas } = this.getCanvasContext();
+        this.setData({ activeMainImage: images[0] || '', activeCanvas: canvas });
     },
     getCurrentGenerateCount() {
         const value = Number(this.data.selectedGenerateCount || 1);
@@ -242,12 +269,24 @@ Page({
         this.setData({ selectedQuality: String(e.currentTarget.dataset.value || 'uhd') });
     },
     onSelectCanvas(e) {
-        const value = String(e.currentTarget.dataset.value || '1:1');
-        if (this.data.activeTab === 'style') {
-            this.setData({ selectedStyleCanvas: value });
+        const value = String(e.currentTarget.dataset.value || '');
+        const { images, referenceField } = this.getCanvasContext();
+        if (value === SOURCE_CANVAS && !images.length) {
+            wx.showToast({ title: '请先上传主图', icon: 'none' });
+            return;
         }
-        else if (value !== SOURCE_CANVAS) {
-            this.setData({ selectedCanvas: value });
+        if (!value) {
+            return;
+        }
+        if (!referenceField) {
+            this.setData({ selectedStyleCanvas: value }, () => this.syncCanvasDisplay());
+        }
+        else if (images.length) {
+            const selectedReferenceCanvases = { ...this.data.selectedReferenceCanvases, [referenceField]: value };
+            this.setData({ selectedReferenceCanvases }, () => this.syncCanvasDisplay());
+        }
+        else {
+            this.setData({ selectedCanvas: value }, () => this.syncCanvasDisplay());
         }
     },
     onSelectGenerateCount(e) {
@@ -345,7 +384,10 @@ Page({
         try {
             const images = await this.chooseImages(1);
             if (images[0]) {
-                this.setData({ styleOriginalImage: images[0] });
+                this.setData({
+                    styleOriginalImage: images[0],
+                    selectedStyleCanvas: this.data.styleOriginalImage ? this.data.selectedStyleCanvas : SOURCE_CANVAS,
+                }, () => this.syncCanvasDisplay());
             }
         }
         catch (_error) {
@@ -353,7 +395,7 @@ Page({
         }
     },
     onDeleteStyleOriginal() {
-        this.setData({ styleOriginalImage: '' });
+        this.setData({ styleOriginalImage: '' }, () => this.syncCanvasDisplay());
     },
     async onUploadPosterReference() {
         await this.appendReferenceImages('posterReferenceImages');
@@ -373,7 +415,11 @@ Page({
             }
             const images = await this.chooseImages(MAX_REFERENCE_IMAGE_COUNT - current.length);
             if (images.length > 0) {
-                this.setData({ [field]: normalizeImages([...current, ...images]) });
+                const latest = normalizeImages(this.data[field]);
+                const selectedReferenceCanvases = latest.length
+                    ? this.data.selectedReferenceCanvases
+                    : { ...this.data.selectedReferenceCanvases, [field]: SOURCE_CANVAS };
+                this.setData({ [field]: normalizeImages([...latest, ...images]), selectedReferenceCanvases }, () => this.syncCanvasDisplay());
             }
         }
         catch (_error) {
@@ -395,7 +441,7 @@ Page({
             return;
         }
         images.splice(index, 1);
-        this.setData({ [field]: images });
+        this.setData({ [field]: images }, () => this.syncCanvasDisplay());
     },
     onPreviewImage(e) {
         const url = String(e.currentTarget.dataset.url || '');
@@ -506,23 +552,29 @@ Page({
         }
         return (this.data.parentTheme || this.data.parentRequirements) ? '' : '请填写创作主题或设计要求';
     },
+    buildCanvasRequest(originalImageUrl, sourceDimensions) {
+        const { canvas } = this.getCanvasContext();
+        return {
+            canvas,
+            ...(canvas === SOURCE_CANVAS && sourceDimensions ? {
+                original_image: originalImageUrl,
+                original_image_urls: [originalImageUrl],
+                source_width: sourceDimensions.width,
+                source_height: sourceDimensions.height,
+            } : {}),
+        };
+    },
     buildAllroundRequest(originalImageUrl, referenceImages, sourceDimensions = null) {
         const generateCount = this.getCurrentGenerateCount();
         const basePayload = {
             quality: this.data.selectedQuality,
-            canvas: this.data.selectedCanvas,
+            ...this.buildCanvasRequest(originalImageUrl, sourceDimensions),
             generate_count: generateCount,
             user_prompt: String(this.data.promptText || '').trim(),
         };
         if (this.data.activeTab === 'style') {
-            const canvas = this.data.selectedStyleCanvas;
             return {
                 ...basePayload,
-                canvas,
-                ...(canvas === SOURCE_CANVAS && sourceDimensions ? {
-                    source_width: sourceDimensions.width,
-                    source_height: sourceDimensions.height,
-                } : {}),
                 design_type: 'style_transform',
                 original_image: originalImageUrl,
                 target_style: this.data.targetStyle,
@@ -554,14 +606,14 @@ Page({
             ordered_image_urls: referenceImages,
         };
     },
-    buildParentRequest(referenceImages) {
+    buildParentRequest(referenceImages, sourceDimensions = null) {
         const generateCount = this.getCurrentGenerateCount();
         const requestData = {
             design_type: this.data.parentDesignType,
             prototype: this.data.parentPrototype,
             style: this.data.parentStyle,
             quality: this.data.selectedQuality,
-            canvas: this.data.selectedCanvas,
+            ...this.buildCanvasRequest(referenceImages[0] || '', sourceDimensions),
             generate_count: generateCount,
             user_prompt: String(this.data.promptText || '').trim(),
             reference_images: referenceImages,
@@ -598,18 +650,20 @@ Page({
         if (!token) {
             return;
         }
-        const activeTab = this.data.activeTab;
-        const styleOriginalImage = this.data.styleOriginalImage;
-        const styleCanvas = this.data.selectedStyleCanvas;
-        const selectionChanged = () => this.data.activeTab !== activeTab || (activeTab === 'style'
-            && (this.data.styleOriginalImage !== styleOriginalImage || this.data.selectedStyleCanvas !== styleCanvas));
+        const { tab: activeTab, images, canvas } = this.getCanvasContext();
+        const selectionChanged = () => {
+            const current = this.getCanvasContext();
+            return current.tab !== activeTab || current.canvas !== canvas
+                || current.images.length !== images.length || current.images.some((image, index) => image !== images[index]);
+        };
+        const reportSelectionChange = () => wx.showToast({ title: '设计设置已变更，请重新开始', icon: 'none' });
         try {
             const stones = await this.requestStoneBalance(token);
             if (this.data.generating) {
                 return;
             }
             if (selectionChanged()) {
-                wx.showToast({ title: '设计设置已变更，请重新开始', icon: 'none' });
+                reportSelectionChange();
                 return;
             }
             if (stones < this.data.currentCost) {
@@ -636,34 +690,30 @@ Page({
             let apiPath = '/api/v1/miniprogram/ai/allround-design';
             let scene = 'allround_design';
             let requestData;
-            let referenceImages = [];
-            let originalImageUrl = '';
-            if (activeTab === 'style') {
-                const sourceDimensions = styleCanvas === SOURCE_CANVAS ? await (0, aiImageDimensions_1.readImageDimensions)(styleOriginalImage) : null;
-                if (styleCanvas === SOURCE_CANVAS && !sourceDimensions) {
-                    wx.showToast({ title: '无法读取原图尺寸，请手动选择比例', icon: 'none' });
-                    return;
-                }
-                originalImageUrl = await this.uploadImageToOSS(styleOriginalImage, token);
-                if (selectionChanged()) {
-                    wx.showToast({ title: '设计设置已变更，请重新开始', icon: 'none' });
-                    return;
-                }
-                requestData = this.buildAllroundRequest(originalImageUrl, [], sourceDimensions);
+            const sourceDimensions = canvas === SOURCE_CANVAS ? await (0, aiImageDimensions_1.readImageDimensions)(images[0]) : null;
+            if (selectionChanged()) {
+                reportSelectionChange();
+                return;
             }
-            else if (activeTab === 'poster') {
-                referenceImages = await this.uploadImageList(this.data.posterReferenceImages, token);
-                requestData = this.buildAllroundRequest('', referenceImages);
+            if (canvas === SOURCE_CANVAS && !sourceDimensions) {
+                wx.showToast({ title: '无法读取原图尺寸，请手动选择比例', icon: 'none' });
+                return;
             }
-            else if (activeTab === 'cultural') {
-                referenceImages = await this.uploadImageList(this.data.culturalReferenceImages, token);
-                requestData = this.buildAllroundRequest('', referenceImages);
+            const uploadedImages = await this.uploadImageList(images, token);
+            if (selectionChanged()) {
+                reportSelectionChange();
+                return;
             }
-            else {
+            const followsSource = canvas === SOURCE_CANVAS;
+            const originalImageUrl = activeTab === 'style' || followsSource ? (uploadedImages[0] || '') : '';
+            const referenceImages = activeTab === 'style' ? [] : uploadedImages;
+            if (activeTab === 'parentWorkshop') {
                 apiPath = '/api/v1/miniprogram/ai/parent-child-design';
                 scene = 'parent_child_design';
-                referenceImages = await this.uploadImageList(this.data.parentReferenceImages, token);
-                requestData = this.buildParentRequest(referenceImages);
+                requestData = this.buildParentRequest(referenceImages, sourceDimensions);
+            }
+            else {
+                requestData = this.buildAllroundRequest(originalImageUrl, referenceImages, sourceDimensions);
             }
             const deviceID = (0, deviceFingerprint_1.getCachedDeviceFingerprint)() || '';
             const params = (0, parameter_1.generateRequestParams)(token, requestData, apiPath, deviceID);

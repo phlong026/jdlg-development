@@ -1,10 +1,51 @@
 // @ts-nocheck
 'use strict';
 const api = require('../../utils/phase3-api');
+const organization = require('../../utils/workbench-organization');
+
+const NATIVE_IMPORT_HINT = '这是微信小程序分享链接，当前暂不能直接提取原生短链。若为本站作品，请先在微信中打开作品，再通过“更多 → 创建副本”保存到内容创作（需管理权限）。';
+function importLinkKind(text) {
+  if (/#小程序:\/\/|weixin:\/\/|https?:\/\/(?:wxaurl\.cn|wxmpurl\.cn)\//i.test(text)) return 'native';
+  return /https?:\/\/[^\s/?#]+\/share\/s\//i.test(text) ? 'own' : 'external';
+}
 
 const DEFAULT_SORT = 'created_at';
 const DEFAULT_IMPORT_RIGHTS = 'authorized';
 const COST_REPORT_ROUTE = 'pages/aicostshare/aicostshare';
+const READER_ROUTE = 'pages/contentreader/contentreader';
+const SOURCE_ROUTES = new Map([
+  ['pages/aitooldetail/aitooldetail', 'id'],
+  ['pages/aitoolworkbench/aitoolworkbench', 'id'],
+  ['pages/inspirationdetail/inspirationdetail', 'id'],
+  ['pages/utilitytooldetail/utilitytooldetail', 'id'],
+  ['pages/templatesquaredetails/templatesquaredetails', 'id'],
+  ['pages/designerhome/designerhome', 'userId'],
+]);
+const CONTENT_LABELS = { note: '项目笔记', document: '文件', gallery: '图集笔记', video: '视频笔记', article: '文章' };
+const SOURCE_LABELS = { ai_tool: 'AI 工具', template: '模板', inspiration: '灵感', utility_tool: '实用工具', designer: '设计师主页', cost_snapshot: '造价报告' };
+const DOCUMENT_LABELS = {
+  'application/pdf': 'PDF',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'Word',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'PPT',
+};
+
+function sourceContentURL(route, contentID) {
+  const key = SOURCE_ROUTES.get(route);
+  const sourceID = /^legacy:[a-f0-9]{1,8}:([1-9]\d{0,15})$/.exec(contentID)?.[1];
+  if (!key || !sourceID || !Number.isSafeInteger(Number(sourceID))) return '';
+  const { binding } = require('../../utils/tracking/routes');
+  if (binding(route, { [key]: sourceID }).id !== contentID) return '';
+  return '/' + route + '?' + key + '=' + sourceID;
+}
+
+function readerURL(id, version, previewMode = '') {
+  return '/' + READER_ROUTE + '?' + (previewMode ? previewMode + '=1&' : '')
+    + 'content_id=' + encodeURIComponent(id) + '&content_version=' + encodeURIComponent(String(version));
+}
+// Square server thumbnails fill one column: (750rpx - 64rpx page padding - 12rpx gap) / 2.
+const WORKBENCH_COVER_EDGE_RPX = 337;
+const FIRST_SCREEN_COVER_COUNT = 4;
+const COVER_OBSERVER_FALLBACK_MS = 400;
 const SORT_OPTIONS = [
   { key: DEFAULT_SORT, label: '创建时间' },
   { key: 'page_views', label: '查看次数' },
@@ -31,7 +72,7 @@ function contentKind(item) {
   return 'article';
 }
 function canShareContent(item) {
-  return item.status === 'published' && Number(item.version) > 0 && (!item.route_key || item.route_key === 'pages/contentreader/contentreader');
+  return !item.read_only && item.status === 'published' && Number(item.version) > 0 && (!item.route_key || item.route_key === READER_ROUTE);
 }
 function canDuplicateContent(item) {
   return !item.read_only && ['gallery', 'video'].includes(item.kind || contentKind(item))
@@ -42,12 +83,10 @@ function copyOperationStorageKey(account, item) {
   for (let index = 0; index < account.length; index += 1) hash = Math.imul(hash ^ account.charCodeAt(index), 16777619);
   return ['workbench-copy', (hash >>> 0).toString(16), item.owner_id, item.content_id, item.revision, item.version].join(':');
 }
-function listCover(item, kind) {
-  if (kind === 'document') return null;
-  if (item.cover?.kind === 'image' && item.cover.media_id) return item.cover;
+function firstContentImage(item, kind) {
   const images = (item.media || []).filter(asset => asset.kind === 'image' && asset.media_id);
   if (!images.length) return null;
-  if (kind === 'gallery' && item.body) {
+  if ((kind === 'gallery' || item.body_format === 'article_v2') && item.body) {
     try {
       const blocks = JSON.parse(item.body).blocks;
       const first = Array.isArray(blocks) && blocks.find(block => block.kind === 'image' && block.media_id);
@@ -57,33 +96,80 @@ function listCover(item, kind) {
   return images[0];
 }
 
-function contentRow(item, previous) {
+function resolveListCover(item, kind) {
+  if (item.read_only) {
+    if (item.cover?.kind !== 'image' || !item.cover.url) return null;
+    const { normalizeCosUrl } = require('../../utils/asset');
+    const url = normalizeCosUrl(String(item.cover.url).trim());
+    return /^https:\/\/[a-z0-9.-]+(?:[/?#][^\s]*)?$/i.test(url) ? { kind: 'source', url } : null;
+  }
+  if (kind === 'document') {
+    const asset = (item.media || []).find(media => media.kind === 'document' && media.media_id);
+    return asset ? { kind: 'document', media_id: asset.media_id } : null;
+  }
+  const first = firstContentImage(item, kind);
+  if (item.cover?.kind !== 'image' || !item.cover.media_id) return first || null;
+  return {
+    ...item.cover,
+    fallback_id: first && first.media_id !== item.cover.media_id ? first.media_id : '',
+  };
+}
+
+function previewSummary(item, kind) {
+  if (kind !== 'article' || item.read_only) return '';
+  const body = String(item.body || '');
+  if (item.body_format !== 'article_v2') return body.trim().slice(0, 70);
+  try {
+    const first = JSON.parse(body).blocks?.find(block => block.kind === 'paragraph' && typeof block.text === 'string' && block.text.trim());
+    return first ? first.text.trim().slice(0, 70) : '';
+  } catch (_) { return ''; }
+}
+
+function contentRow(item, previous, canManage) {
   const kind = contentKind(item);
-  const cover = listCover(item, kind);
+  const cover = resolveListCover(item, kind);
+  const isShareable = canShareContent(item);
+  const document = kind === 'document' ? (item.media || []).find(asset => asset.kind === 'document') : null;
+  const label = item.read_only ? SOURCE_LABELS[item.type] || '原内容' : DOCUMENT_LABELS[document?.mime] || CONTENT_LABELS[kind];
+  const existingCover = previous && previous.owner_id === (item.owner_id || '')
+    && previous.revision === Number(item.revision || 0) && previous.version === Number(item.version || 0)
+    && previous.cover?.kind === cover?.kind && previous.cover?.media_id === cover?.media_id
+    && previous.cover?.fallback_id === cover?.fallback_id;
   const date = item.created_at ? new Date(item.created_at) : null;
   const source = item.source_platform || item.platform || item.source?.platform || '';
-  return Object.assign({}, item, {
-    cover, kind, kind_label: { note: '项目笔记', document: '文件', gallery: '图集笔记', video: '视频笔记', article: '文章' }[kind],
+  return {
+    content_id: item.content_id, title: item.title || '', type: item.type || '', presentation: item.presentation || '', body_format: item.body_format || '',
+    status: item.status || 'draft', version: Number(item.version || 0), revision: Number(item.revision || 0),
+    read_only: !!item.read_only, route_key: item.route_key || '', owner_id: item.owner_id || '',
+    collection_id: item.collection_id || '', collection_title: item.collection_title || '', cover,
+    cover_height_rpx: cover ? WORKBENCH_COVER_EDGE_RPX : kind === 'video' ? 220 : kind === 'document' || kind === 'note' ? 240 : 320,
+    kind, preview_label: label, preview_summary: previewSummary(item, kind),
     source_label: source ? platformText(source) : '',
     status_label: { published: '已发布', revoked: '已撤回', draft: '草稿' }[item.status] || '草稿',
-    action_label: item.route_key === COST_REPORT_ROUTE ? '查看报告' : kind === 'document' ? '预览文档' : item.status === 'published' && Number(item.version) > 0 ? '分享' : item.status === 'draft' ? '继续编辑' : '查看内容',
+    action_label: item.route_key === COST_REPORT_ROUTE ? '查看报告' : item.read_only ? '查看原内容'
+      : kind === 'document' ? '预览文档' : isShareable ? '预览' : item.status === 'draft' ? '继续编辑' : '查看内容',
+    can_preview: !!canManage && isShareable, can_share: isShareable,
+    can_edit_published_video: !!canManage && isShareable && kind === 'video' && item.body_format === 'article_v2',
     date_label: date && !Number.isNaN(date.getTime()) ? (date.getMonth() + 1) + '月' + date.getDate() + '日' : '',
-    cover_path: previous && previous.cover_path && previous.owner_id === item.owner_id && previous.revision === item.revision && previous.version === item.version && previous.cover?.media_id === cover?.media_id ? previous.cover_path : '', cover_error: false,
+    // Only public source snapshots can use a URL directly. Native uploads need an authorized thumbnail.
+    cover_path: cover?.kind === 'source' ? cover.url : (existingCover ? previous.cover_path : '') || '',
     view_count: Number(item.page_views || 0),
     share_count: Number(item.share_count || 0),
     visitor_count: Number(item.identified_count || 0) + Number(item.anonymous_count || 0),
-  });
+  };
 }
 
 Page({
+  ...organization.methods,
   data: {
-    view: 'studio', keyword: '', searchTerm: '', category: 'all', visibleItems: [], ownerFilter: '',
+    ...organization.data,
+    view: 'studio', keyword: '', searchTerm: '', category: 'all', visibleItems: [], contentGroups: [], ownerFilter: '',
     sort: DEFAULT_SORT, sortOptions: SORT_OPTIONS,
     categories: [{ key: 'all', label: '全部' }, { key: 'gallery', label: '图集' }, { key: 'video', label: '视频' }, { key: 'article', label: '文章' }, { key: 'note', label: '项目笔记' }, { key: 'document', label: '文件' }],
-    loading: true, loadingMore: false, error: '', denied: false, disabled: false, loginRequired: false, hasShareVisitAccess: false,
+    loading: true, loadingMore: false, refreshing: false, error: '', denied: false, disabled: false, loginRequired: false, hasShareVisitAccess: false,
     context: null, items: [], next_cursor: '', snapshot: null,
     importServiceEnabled: false, importEnabled: false, importCapabilityLoading: true, importCapabilityReason: '', importPlatforms: [], importURL: '', importOwner: '', importOwnerIndex: 0,
-    importRights: DEFAULT_IMPORT_RIGHTS, importBusy: false, importError: '', imports: [], importPolling: false, importSwipeID: '', createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false,
+    importRights: DEFAULT_IMPORT_RIGHTS, importBusy: false, importError: '', importHint: '', importCreatedID: '', contentReuseEnabled: false, importExternalAvailable: false, imports: [], importPolling: false, importSwipeID: '', createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false,
   },
   onLoad(options) { this.setData({ view: options && options.view === 'import' ? 'import' : 'studio' }); },
   onShow() {
@@ -107,9 +193,14 @@ Page({
     }
   },
   resetPrivateState(state = {}) {
+    this.resetOrganization?.();
     this._loaded = false;
+    this._loadedPageCount = 0;
+    this._pageCursors = new Set();
+    this._deletedContentIDs = new Set();
     this._morePending = false;
     this.stopCoverObserver();
+    this._refreshFailed = false;
     this._coverState = null;
     this._importActionActive = null;
     this._importTouch = null;
@@ -120,16 +211,16 @@ Page({
     this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1;
     this.stopImportPoll();
     this.setData({
-      context: null, items: [], visibleItems: [], next_cursor: '', snapshot: null, error: '', denied: false, disabled: false, hasShareVisitAccess: false,
+      context: null, items: [], visibleItems: [], contentGroups: [], next_cursor: '', snapshot: null, error: '', denied: false, disabled: false, hasShareVisitAccess: false,
       keyword: '', searchTerm: '', ownerFilter: '', category: 'all', sort: DEFAULT_SORT,
-      loginRequired: false, loading: false, loadingMore: false, importServiceEnabled: false, importEnabled: false, importCapabilityLoading: true, importCapabilityReason: '',
+      loginRequired: false, loading: false, loadingMore: false, refreshing: false, importServiceEnabled: false, importEnabled: false, importCapabilityLoading: true, importCapabilityReason: '',
       importPlatforms: [], importURL: '', importOwner: '', importOwnerIndex: 0, importRights: DEFAULT_IMPORT_RIGHTS, importBusy: false,
-      importError: '', imports: [], importPolling: false, importSwipeID: '', createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false,
+      importError: '', importHint: '', importCreatedID: '', contentReuseEnabled: false, importExternalAvailable: false, imports: [], importPolling: false, importSwipeID: '', createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false,
       ...state,
     });
   },
-  onHide() { this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this.cancelImportSwipe(); this.setData({ createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false, importSwipeID: '' }); this.stopImportPoll(); },
-  onUnload() { this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this._importActionActive = null; this.setData({ hasShareVisitAccess: false, importBusy: false }); this.stopImportPoll(); },
+  onHide() { this.closeOrganizationForHide?.(); this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this.cancelImportSwipe(); this.setData({ createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false, importSwipeID: '' }); this.stopImportPoll(); },
+  onUnload() { this.closeOrganizationForHide?.(); this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this._importActionActive = null; this.setData({ hasShareVisitAccess: false, importBusy: false }); this.stopImportPoll(); },
   current(epoch) { return this._visible !== false && epoch === this._epoch && this._token === String(wx.getStorageSync('token') || ''); },
   onPullDownRefresh() {
     this.stopImportPoll();
@@ -154,15 +245,20 @@ Page({
     }
   },
   async load(reset, suppliedEpoch, quiet) {
+    if (reset && this.data.organizing) this.cancelOrganization();
     if (!this._token) this._token = String(wx.getStorageSync('token') || '');
-    if (!this._token || !reset && (this._morePending || !this.data.next_cursor)) return;
+    if (!this._token || !reset && (this._morePending || this.data.loading || this.data.refreshing || !this.data.next_cursor)) return;
     const epoch = suppliedEpoch || (reset ? (this._epoch = (this._epoch || 0) + 1) : this._epoch);
+    const requestID = this._listRequestID = (this._listRequestID || 0) + 1;
+    const targetPages = reset && quiet ? Math.max(1, this._loadedPageCount || 1) : 1;
+    this._refreshFailed = false;
     if (!reset) this._morePending = true;
     if (reset) {
       this._morePending = false;
       this.setData(quiet
-        ? { error: '', denied: false, disabled: false }
-        : { loading: true, loadingMore: false, error: '', denied: false, disabled: false, items: [], visibleItems: [], next_cursor: '', snapshot: null });
+        ? { refreshing: true, loadingMore: false, error: '', denied: false, disabled: false }
+        : { loading: true, loadingMore: false, refreshing: false, error: '', denied: false, disabled: false, items: [], visibleItems: [], contentGroups: [], next_cursor: '', snapshot: null });
+      if (!quiet) this._loadedPageCount = 0;
     } else this.setData({ loadingMore: true, error: '' });
     try {
       let context = this.data.context;
@@ -189,47 +285,115 @@ Page({
         if (reset) await this.loadImports(epoch);
         return;
       }
-      const page = await api.listContents(query);
-      if (!this.current(epoch)) return;
-      const snapshot = page.as_of ? { as_of: page.as_of, metric_version: page.metric_version } : this.data.snapshot;
       const previousRows = new Map(this.data.items.map(item => [item.content_id, item]));
-      const incoming = (page.items || []).map(item => contentRow(item, previousRows.get(item.content_id)));
+      const rows = reset ? [] : this.data.items.slice();
+      const positions = new Map(rows.map((item, index) => [item.content_id, index]));
+      const cursors = reset ? new Set() : new Set(this._pageCursors || []);
+      const coverRows = [];
+      let snapshot = reset ? null : this.data.snapshot;
+      let nextCursor = '', pagesLoaded = 0;
+      // On return, refresh the complete browsed window while old cards stay visible.
+      // Each subsequent request uses the new first page's snapshot, never the old cursor.
+      for (let pageIndex = 0; pageIndex < targetPages; pageIndex += 1) {
+        const cursor = query.cursor || '';
+        const page = await api.listContents({ ...query });
+        if (!this.current(epoch)) return;
+        cursors.add(cursor);
+        nextCursor = page.next_cursor || '';
+        if (nextCursor && cursors.has(nextCursor)) throw new Error('分页位置未更新，请重试加载');
+        if (page.as_of) snapshot = { as_of: page.as_of, metric_version: page.metric_version };
+        (page.items || []).forEach(item => {
+          const row = contentRow(item, previousRows.get(item.content_id), context.can_manage === true);
+          if (positions.has(row.content_id)) rows[positions.get(row.content_id)] = row;
+          else { positions.set(row.content_id, rows.length); rows.push(row); }
+          coverRows.push(row);
+        });
+        pagesLoaded += 1;
+        if (!nextCursor) break;
+        query.cursor = nextCursor;
+        if (snapshot) { query.as_of = snapshot.as_of; query.metric_version = snapshot.metric_version; }
+      }
+      // A delete may finish while this page (or a quiet refresh) is in flight.
+      // Never reintroduce a successfully removed card from that older response.
+      this.updateListRows('items', rows.filter(item => !this._deletedContentIDs?.has(item.content_id)));
       this.setData({
-        context, items: reset ? incoming : this.data.items.concat(incoming), next_cursor: page.next_cursor || '', snapshot,
-        importOwner: selectedOwner, importOwnerIndex: Math.max(0, owners.indexOf(selectedOwner)), loading: false, loadingMore: false,
+        context, next_cursor: nextCursor, snapshot,
+        importOwner: selectedOwner, importOwnerIndex: Math.max(0, owners.indexOf(selectedOwner)), loading: false, loadingMore: false, refreshing: false,
       });
       this._loaded = true;
+      this._loadedPageCount = (reset ? 0 : this._loadedPageCount || 0) + pagesLoaded;
+      this._pageCursors = cursors;
       this.filterItems(() => this.watchCovers(epoch));
+      void this.loadOrganizationMetadata?.(epoch);
       if (reset) await this.loadImports(epoch);
     } catch (error) {
       if (!this.current(epoch)) return;
-      if (!reset && this.data.sort === 'collection' && error.statusCode === 409) return this.load(true);
+      if (!reset && (error.statusCode === 409 || error.statusCode === 400 && /游标/.test(error.message || ''))) return this.load(true, undefined, true);
       if (error.statusCode === 401 || error.statusCode === 403) {
         this.resetPrivateState({ denied: error.statusCode === 403, loginRequired: error.statusCode === 401 });
-      } else this.setData({ error: error.message || '内容工作台加载失败', loading: false, loadingMore: false });
-    } finally { if (this.current(epoch)) { this._morePending = false; this.setData({ loading: false, loadingMore: false }); } }
+      } else {
+        this._refreshFailed = !!reset && !!quiet;
+        this.setData({ error: error.message || '内容工作台加载失败', loading: false, loadingMore: false, refreshing: false });
+      }
+    } finally {
+      // Import capability checks can finish after the next content page starts.
+      if (this.current(epoch) && requestID === this._listRequestID) {
+        this._morePending = false;
+        this.setData({ loading: false, loadingMore: false, refreshing: false });
+      }
+    }
+  },
+  updateListRows(field, rows) {
+    const existing = this.data[field];
+    // A shorter refreshed catalog must discard stale tail entries. Normal appends
+    // and same-size refreshes only send changed card indices, not the entire feed.
+    if (rows.length < existing.length) this.setData({ [field]: [] });
+    for (let offset = 0; offset < rows.length; offset += 40) {
+      const patch = {};
+      rows.slice(offset, offset + 40).forEach((row, index) => {
+        const previous = this.data[field][offset + index];
+        if (previous !== row && JSON.stringify(previous) !== JSON.stringify(row)) patch[field + '[' + (offset + index) + ']'] = row;
+      });
+      if (Object.keys(patch).length) this.setData(patch);
+    }
   },
   filterItems(callback) {
     let visibleItems = this.data.items.filter(item => this.data.category === 'all' || item.kind === this.data.category);
+    if (this.decorateOrganizationRows) visibleItems = this.decorateOrganizationRows(visibleItems);
     if (this.data.sort === 'collection') {
       visibleItems = visibleItems.map((item, index, rows) => {
         const startsGroup = index === 0 || (item.collection_id || '') !== (rows[index - 1].collection_id || '');
         return { ...item, collection_heading: startsGroup ? item.collection_title || '未归入合集' : '' };
       });
     }
-    this.setData({ visibleItems }, callback);
+    this.updateListRows('visibleItems', visibleItems);
+    const groups = [];
+    let group, heights;
+    visibleItems.forEach((item, index) => {
+      if (!group || item.collection_heading) {
+        group = { key: this.data.sort === 'collection' ? item.content_id : 'all', collection_heading: item.collection_heading || '', columns: [{ key: 'left', indexes: [] }, { key: 'right', indexes: [] }] };
+        groups.push(group); heights = [0, 0];
+      }
+      const column = heights[0] <= heights[1] ? 0 : 1;
+      group.columns[column].indexes.push(index);
+      heights[column] += (item.cover_height_rpx || 320) + 210;
+    });
+    this.setData({ contentGroups: groups }, callback);
   },
   selectSort(event) {
+    if (this.data.organizing) this.cancelOrganization();
     const sort = event.currentTarget.dataset.key;
-    if (sort === this.data.sort || !SORT_OPTIONS.some(option => option.key === sort)) return;
+    if (!SORT_OPTIONS.some(option => option.key === sort)) return;
+    if (sort === this.data.sort) { this.closeMoreFilters(); return; }
     this.stopImportPoll();
-    this.setData({ sort });
+    this.setData({ sort, moreFiltersOpen: false });
     return this.load(true);
   },
   setKeyword(event) { this.setData({ keyword: String(event.detail.value || '').slice(0, 30) }); },
-  searchContents() { this.stopImportPoll(); this.setData({ searchTerm: this.data.keyword.trim() }); return this.load(true); },
+  searchContents() { if (this.data.organizing) this.cancelOrganization(); this.stopImportPoll(); this.setData({ searchTerm: this.data.keyword.trim() }); return this.load(true); },
   clearSearch() { this.setData({ keyword: '', searchTerm: '' }); return this.load(true); },
   selectCategory(event) {
+    if (this.data.organizing) this.cancelOrganization();
     const category = this.data.categories.find(item => item.key === event.currentTarget.dataset.key);
     if (!category) return;
     if (category.unavailable) { wx.showToast({ title: category.label + '资料尚未开通', icon: 'none' }); return; }
@@ -239,8 +403,10 @@ Page({
     return this.load(true);
   },
   toggleMoreFilters() { this.setData({ moreFiltersOpen: !this.data.moreFiltersOpen }); },
+  closeMoreFilters() { this.setData({ moreFiltersOpen: false }); },
   // B13 公司/个人空间 Tab：复用服务端 ?owner= 过滤（带权限交集校验），切换即整表重载。
   selectOwnerTab(event) {
+    if (this.data.organizing) this.cancelOrganization();
     const ownerID = String(event.currentTarget.dataset.owner || '');
     if (ownerID === this.data.ownerFilter) return;
     const choices = (this.data.context && this.data.context.owner_choices) || [];
@@ -249,13 +415,15 @@ Page({
     return this.load(true);
   },
   stopCoverObserver() {
+    if (this._coverFallbackTimer != null) clearTimeout(this._coverFallbackTimer);
+    this._coverFallbackTimer = null;
     if (this._coverObserver) this._coverObserver.disconnect();
     this._coverObserver = null;
   },
   watchCovers(epoch) {
     if (!this.current(epoch)) return;
     this.stopCoverObserver();
-    const rows = this.data.visibleItems.filter(row => row.cover && !row.cover_path);
+    const rows = this.data.visibleItems.filter(row => row.cover && row.cover.kind !== 'source' && !row.cover_path);
     if (!rows.length) return;
     if (!wx.createIntersectionObserver) {
       void this.loadCovers(epoch, rows);
@@ -263,8 +431,14 @@ Page({
     }
     const byID = new Map(rows.map(row => [row.content_id, row]));
     const observer = wx.createIntersectionObserver(this, { observeAll: true });
+    const firstScreen = this.data.visibleItems.slice(0, FIRST_SCREEN_COVER_COUNT).filter(row => byID.has(row.content_id));
     this._coverObserver = observer;
-    observer.relativeToViewport({ bottom: 180 }).observe('.content-row', entry => {
+    // Backfill first-screen covers if the native observer skips any card.
+    this._coverFallbackTimer = setTimeout(() => {
+      this._coverFallbackTimer = null;
+      if (this._coverObserver === observer && this.current(epoch)) void this.loadCovers(epoch, firstScreen);
+    }, COVER_OBSERVER_FALLBACK_MS);
+    observer.relativeToViewport({ bottom: 180 }).observe('.content-card', entry => {
       if (entry.intersectionRatio <= 0 || this._coverObserver !== observer || !this.current(epoch)) return;
       // Some runtimes omit the dataset on multi-target observation callbacks.
       // Queue the visible catalog in order there, retaining the same download limit.
@@ -278,32 +452,56 @@ Page({
     });
   },
   async loadCovers(epoch, rows) {
-    if (!api.downloadWorkbenchCover) return;
     if (!this._coverState || this._coverState.epoch !== epoch) this._coverState = { epoch, queue: [], seen: new Set(), running: false };
     const state = this._coverState;
-    rows.filter(item => item.cover && item.cover.kind === 'image').forEach(item => {
-      if (item.cover_path) return;
-      if (!state.seen.has(item.content_id)) { state.seen.add(item.content_id); state.queue.push(item); }
+    rows.filter(item => item.cover && item.cover.kind !== 'source').forEach(item => {
+      const existing = this.data.items.find(row => row.content_id === item.content_id);
+      if (!existing || existing.revision !== item.revision || existing.version !== item.version
+        || existing.cover?.media_id !== item.cover.media_id || existing.cover_path) return;
+      const key = [item.content_id, item.version, item.revision, item.cover.media_id].join(':');
+      if (!state.seen.has(key)) { state.seen.add(key); state.queue.push(item); }
     });
-    if (state.running) return;
+    if (state.running || !state.queue.length) return;
     state.running = true;
     // Two workers share the queue across pages; full video files are never fetched as covers.
     const consume = async () => {
       while (state.queue.length && this.current(epoch)) {
         const item = state.queue.shift();
         let local = '';
-        try { local = await api.downloadWorkbenchCover(item.cover.media_id); } catch (_) { /* A failed cover keeps the content row usable. */ }
+        try {
+          local = item.cover.kind === 'document'
+            ? await api.downloadDocumentPreviewPage?.(item.content_id, 1)
+            : await api.downloadWorkbenchCover?.(item.cover.media_id);
+        } catch (_) { /* The preview still identifies the content if its image is unavailable. */ }
+        if (!local && item.cover.fallback_id && this.current(epoch)) {
+          try { local = await api.downloadWorkbenchCover?.(item.cover.fallback_id); } catch (_) { /* Keep the title preview. */ }
+        }
         if (!this.current(epoch)) return;
         const index = this.data.items.findIndex(row => row.content_id === item.content_id);
+        if (index < 0 || this.data.items[index].revision !== item.revision || this.data.items[index].version !== item.version
+          || this.data.items[index].cover?.media_id !== item.cover.media_id) continue;
         const visible = this.data.visibleItems.findIndex(row => row.content_id === item.content_id);
         const patch = {};
-        if (index >= 0) { patch['items[' + index + '].cover_path'] = local; patch['items[' + index + '].cover_error'] = !local; }
-        if (visible >= 0) { patch['visibleItems[' + visible + '].cover_path'] = local; patch['visibleItems[' + visible + '].cover_error'] = !local; }
+        patch['items[' + index + '].cover_path'] = local || '';
+        if (visible >= 0) patch['visibleItems[' + visible + '].cover_path'] = local || '';
         this.setData(patch);
       }
     };
-    await Promise.all([consume(), consume()]);
+    while (state.queue.length && this.current(epoch)) {
+      await Promise.all([consume(), consume()]);
+    }
     state.running = false;
+  },
+  onCoverError(event) {
+    const { id, path } = event.currentTarget.dataset;
+    const patch = {};
+    for (const field of ['items', 'visibleItems']) {
+      const index = this.data[field].findIndex(item => item.content_id === id && item.cover_path === path);
+      if (index >= 0) {
+        patch[field + '[' + index + '].cover_path'] = '';
+      }
+    }
+    if (Object.keys(patch).length) this.setData(patch);
   },
   navigate(url) { wx.navigateTo({ url, fail: () => wx.showToast({ title: '页面打开失败，请重试', icon: 'none' }) }); },
   backToContent() { wx.redirectTo({ url: '/pages/contentworkbench/contentworkbench', fail: () => wx.showToast({ title: '页面打开失败，请重试', icon: 'none' }) }); },
@@ -332,10 +530,15 @@ Page({
     this.closeCreateMenu();
     this.navigate(route);
   },
-  pasteImportLink() { wx.getClipboardData({ success: result => this.setImportURL({ detail: { value: result.data } }), fail: () => wx.showToast({ title: '未能读取剪贴板，请手动粘贴', icon: 'none' }) }); },
+  pasteImportLink() {
+    const epoch = this._epoch;
+    if (!this.current(epoch)) return;
+    wx.getClipboardData({ success: result => { if (this.current(epoch)) this.setImportURL({ detail: { value: result.data } }); }, fail: () => { if (this.current(epoch)) wx.showToast({ title: '未能读取剪贴板，请手动粘贴', icon: 'none' }); } });
+  },
   refreshImportList() { return this.loadImports(this._epoch); },
   async loadImports(epoch) {
     this.setData({ importCapabilityLoading: true, importCapabilityReason: '' });
+    const reuseEnabled = !!(this.data.context && this.data.context.content_reuse_enabled);
     try {
       const capability = await api.importCapabilities();
       if (!this.current(epoch)) return;
@@ -345,7 +548,7 @@ Page({
       const platformReasons = [...new Set(platforms.map(item => String(item.reason || '').trim()).filter(Boolean))];
       const reason = capability.reason || (!available ? platformReasons.join('；') : '');
       this.setData({
-        importServiceEnabled: serviceEnabled, importEnabled: available, importCapabilityLoading: false,
+        importServiceEnabled: serviceEnabled, importEnabled: available || reuseEnabled, contentReuseEnabled: reuseEnabled, importExternalAvailable: available, importCapabilityLoading: false,
         importCapabilityReason: reason || (!serviceEnabled ? '链接导入功能当前未开启' : ''),
         importPlatforms: platforms, importError: '', importPolling: false,
         ...(!serviceEnabled ? { imports: [] } : {}),
@@ -355,7 +558,7 @@ Page({
     } catch (error) {
       if (this.current(epoch)) {
         this.stopImportPoll();
-        this.setData({ importServiceEnabled: false, importEnabled: false, importCapabilityLoading: false, importCapabilityReason: '链接导入能力暂不可用', importError: '', importPolling: false });
+        this.setData({ importServiceEnabled: false, importEnabled: reuseEnabled, contentReuseEnabled: reuseEnabled, importExternalAvailable: false, importCapabilityLoading: false, importCapabilityReason: reuseEnabled ? '外部平台导入暂不可用，可导入本站作品链接' : '链接导入能力暂不可用', importError: '', importPolling: false });
       }
     }
   },
@@ -390,13 +593,13 @@ Page({
   },
   stopImportPoll() { if (this._importTimer) clearTimeout(this._importTimer); this._importTimer = null; },
   resetImportKey() { this._importSignature = ''; this._importKey = ''; },
-  setImportURL(event) { const value = String(event.detail.value || ''); if (value !== this.data.importURL) this.resetImportKey(); this.setData({ importURL: value, importError: '' }); },
+  setImportURL(event) { const value = String(event.detail.value || ''); if (value !== this.data.importURL) this.resetImportKey(); this.setData({ importURL: value, importError: '', importCreatedID: '', importHint: importLinkKind(value) === 'native' ? NATIVE_IMPORT_HINT : '' }); },
   setImportOwner(event) {
     const index = Number(event.detail.value || 0); const choices = this.data.context && this.data.context.owner_choices || [];
     const owner = choices[index] && choices[index].owner_id || ''; if (owner !== this.data.importOwner) this.resetImportKey();
-    this.setData({ importOwnerIndex: index, importOwner: owner, importError: '' });
+    this.setData({ importOwnerIndex: index, importOwner: owner, importError: '', importCreatedID: '' });
   },
-  setImportRights(event) { const value = event.detail.value; if (value !== this.data.importRights) this.resetImportKey(); this.setData({ importRights: value, importError: '' }); },
+  setImportRights(event) { const value = event.detail.value; if (value !== this.data.importRights) this.resetImportKey(); this.setData({ importRights: value, importError: '', importCreatedID: '' }); },
   importKey(signature) {
     if (signature !== this._importSignature) { this._importSignature = signature; this._importKey = api.mutationKey('content-import'); }
     return this._importKey;
@@ -423,20 +626,38 @@ Page({
     const sourceURL = String(this.data.importURL || '').trim();
     const owner = String(this.data.importOwner || '');
     const rights = String(this.data.importRights || '');
+    const kind = importLinkKind(sourceURL);
+    if (kind === 'native') { this.setData({ importHint: NATIVE_IMPORT_HINT, importError: '' }); return; }
     if (!this.data.importEnabled || !sourceURL || !owner || (rights !== 'own' && rights !== 'authorized') || this.data.importBusy) {
       this.setData({ importError: '请填写分享链接、内容归属并确认素材权属' }); return;
     }
+    if (kind === 'own' && !this.data.contentReuseEnabled) { this.setData({ importError: '本站作品导入暂未开通，请打开作品后创建副本' }); return; }
+    if (kind === 'external' && this.data.contentReuseEnabled && !this.data.importExternalAvailable) { this.setData({ importError: this.data.importCapabilityReason || '外部平台导入暂不可用，请使用本站作品分享链接' }); return; }
     const signature = [sourceURL, owner, rights].join('\n');
     const action = this.beginImportAction();
     try {
-      const job = await api.submitImport({ source_url: sourceURL, owner_id: owner, rights, idempotency_key: this.importKey(signature) });
+      const input = { source_url: sourceURL, owner_id: owner, rights, idempotency_key: this.importKey(signature) };
+      const job = await (kind === 'own' ? api.reuseContent(input) : api.submitImport(input));
       if (!this.importActionCurrent(action)) return;
       if (signature !== [String(this.data.importURL || '').trim(), this.data.importOwner, this.data.importRights].join('\n')) { this.finishImportAction(action); return; }
+      if (kind === 'own') {
+        if (!job.content_id || job.status !== 'draft') throw new Error('未取得导入草稿，请重试');
+        this.finishImportAction(action, { importCreatedID: job.content_id });
+        if (this.current(this._epoch)) this.openReusedContent();
+        return;
+      }
       this._importWriteVersion = (this._importWriteVersion || 0) + 1;
       const decorated = decorateImport(job);
       this.finishImportAction(action, { imports: [decorated].concat(this.data.imports.filter(item => item.import_id !== job.import_id)) });
       if (pendingImport(job.status)) this.scheduleImportPoll(this._epoch);
     } catch (error) { if (this.importActionCurrent(action)) this.finishImportAction(action, { importError: error.message || '链接提交失败，请重试' }); }
+  },
+  openReusedContent() {
+    if (!this.current(this._epoch) || !this.data.importCreatedID) return;
+    const id = this.data.importCreatedID, token = this._token;
+    wx.navigateTo({ url: '/pages/contentedit/contentedit?id=' + encodeURIComponent(id), fail: () => {
+      if (this.current(this._epoch) && token === this._token && this.data.importCreatedID === id) this.setData({ importError: '草稿已保存，页面打开失败，可点击“打开已导入草稿”重试' });
+    } });
   },
   async retryImport(event) {
     if (!this.current(this._epoch)) return;
@@ -544,11 +765,15 @@ Page({
     const item = this.data.imports.find(job => job.import_id === id);
     if (item && item.status === 'ready' && item.content_id) wx.navigateTo({ url: '/pages/contentedit/contentedit?id=' + encodeURIComponent(item.content_id) });
   },
-  retry() { this.load(true); },
-  loadMore() { this.load(false, this._epoch); },
+  retry() { return this.load(true); },
+  loadMore() { return this._refreshFailed ? this.load(true, undefined, true) : this.load(false, this._epoch); },
+  onReachBottom() {
+    if (this.data.view === 'studio' && !this.data.error) return this.loadMore();
+  },
   goLogin() { wx.navigateTo({ url: '/pages/login/login' }); },
   createContent() { this.navigate('/pages/contentedit/contentedit'); },
   openContent(event) {
+    if (this.data.organizing) { this.toggleOrganizationNote(event.currentTarget.dataset.id); return; }
     const data = event.currentTarget.dataset || {};
     const id = String(data.id || '');
     const version = Number(data.version || 0);
@@ -561,19 +786,41 @@ Page({
       else wx.showToast({ title: '造价报告链接无效', icon: 'none' });
       return;
     }
+    if (data.readOnly || id.startsWith('legacy:')) {
+      const url = sourceContentURL(data.route, id);
+      if (url) this.navigate(url);
+      else wx.showToast({ title: '原内容已不可用', icon: 'none' });
+      return;
+    }
     if (data.kind === 'document') {
       this.navigate('/pages/documentpreview/documentpreview?id=' + encodeURIComponent(id));
       return;
     }
-    if (data.status === 'published' && version > 0 && !data.readOnly && (!data.route || data.route === 'pages/contentreader/contentreader')) {
-      this.navigate('/pages/contentreader/contentreader?content_id=' + encodeURIComponent(id) + '&content_version=' + encodeURIComponent(String(version)));
+    if (data.status === 'published' && version > 0 && (!data.route || data.route === READER_ROUTE)) {
+      const item = this.data.items.find(row => row.content_id === id && row.version === version);
+      let previewMode = '';
+      if (item?.can_preview === true && item.status === 'published' && this.data.context?.can_manage === true && this.current(this._epoch)) {
+        previewMode = ['article', 'gallery', 'video'].includes(item.kind) ? 'workbench_preview' : 'management_preview';
+      }
+      this.navigate(readerURL(id, version, previewMode));
       return;
     }
     this.navigate('/pages/contentedit/contentedit?id=' + encodeURIComponent(id));
   },
+  openPublishedShare(event) {
+    const id = String(event.currentTarget.dataset.id || '');
+    const item = this.data.items.find(row => row.content_id === id);
+    if (!item || !canShareContent(item) || !this.current(this._epoch)) return;
+    this.navigate(readerURL(id, item.version));
+  },
   editContent(event) {
     const id = String(event.currentTarget.dataset.id || '');
     if (id) this.navigate('/pages/contentedit/contentedit?id=' + encodeURIComponent(id));
+  },
+  editPublishedVideo(event) {
+    if (!this.current(this._epoch) || !this.data.context?.can_manage || this.data.organizing) return;
+    const item = this.data.items.find(row => row.content_id === String(event.currentTarget.dataset.id || ''));
+    if (item?.can_edit_published_video) this.editContent(event);
   },
   openContentMore(event) {
     const id = String(event.currentTarget.dataset.id || '');
@@ -585,15 +832,19 @@ Page({
       actions.push(
         { label: '编辑文档', run: () => this.editDocumentTitle(item, epoch) },
         { label: '转发原文件', run: () => void this.forwardDocument(item, epoch) },
-        { label: '加入合集', run: () => this.navigate('/pages/projectcollections/projectcollections?add_document_id=' + encodeURIComponent(id)) },
+        { label: '加入合集', run: () => this.openSingleNoteOrganization(item) },
       );
     } else {
       if (item.status === 'published' || canDuplicateContent(item)) actions.push({ label: '编辑内容', run: () => this.editContent(event) });
       if (canShareContent(item)) actions.push({
         label: '分享',
-        run: () => this.openContent({ currentTarget: { dataset: { id, kind: item.kind, status: item.status, version: item.version, route: item.route_key } } }),
+        run: () => this.openPublishedShare(event),
       });
       if (this.data.context?.can_manage && canDuplicateContent(item)) actions.push({ label: '创建副本', run: () => void this.duplicateContent(item, epoch) });
+      if (this.data.context?.can_manage && item.status !== 'revoked') actions.push({
+        label: '加入合集',
+        run: () => this.openSingleNoteOrganization(item),
+      });
     }
     actions.push({ label: '删除内容', run: () => this.confirmContentDelete(id, revision, epoch) });
     wx.showActionSheet({ itemList: actions.map(action => action.label), success: result => {
@@ -715,6 +966,7 @@ Page({
     }
   },
   deleteContentMenu(event) {
+    if (this.data.organizing) return;
 	const id = String(event.currentTarget.dataset.id || '');
 	const item = this.data.items.find(row => row.content_id === id);
 	if (!item || item.read_only || !this.current(this._epoch)) return;
@@ -729,7 +981,7 @@ Page({
   confirmContentDelete(id, revision, epoch) {
     const current = this.data.items.find(row => row.content_id === id);
     if (!current || Number(current.revision) !== revision || !this.current(epoch)) return;
-    wx.showModal({ title: '删除内容', content: '删除后已发出的访问入口将失效，素材与历史记录保留。', confirmText: '删除', confirmColor: '#c4543a', success: modal => {
+    wx.showModal({ title: '删除内容', content: '删除后已发出的访问入口将失效。所在合集中的该条内容也会失效，素材与历史记录保留。', confirmText: '删除', confirmColor: '#c4543a', success: modal => {
       if (modal.confirm) this.performContentDelete(id, revision, epoch);
     } });
   },
@@ -740,7 +992,9 @@ Page({
 	try {
 		await api.deleteCreatedContent(id, revision);
 		if (!this.current(epoch)) return;
-		this.setData({ items: this.data.items.filter(row => row.content_id !== id) });
+		if (!this._deletedContentIDs) this._deletedContentIDs = new Set();
+		this._deletedContentIDs.add(id);
+		this.updateListRows('items', this.data.items.filter(row => row.content_id !== id));
 		this.filterItems();
 		wx.showToast({ title: '已删除', icon: 'success' });
 	} catch (error) {

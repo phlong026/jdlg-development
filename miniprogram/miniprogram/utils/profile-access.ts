@@ -32,6 +32,8 @@ const PUBLIC_BROWSE_ROUTES = new Set([
 
 // AI 任务的个人结果与历史不允许匿名，但也不依赖对外展示用的头像昵称。
 const ACCOUNT_ONLY_ROUTES = new Set([
+  'pages/agentdetail/agentdetail',
+  'pages/agenthistory/agenthistory',
   'pages/generatedetails/generatedetails',
   'pages/generatehistory/generatehistory',
   'pages/generateprogress/generateprogress',

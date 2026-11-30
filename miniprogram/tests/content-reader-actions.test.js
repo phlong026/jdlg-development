@@ -88,8 +88,9 @@ test('video uses the shared more menu and scopes edit and collections to current
 
   page.openNoteMore();
   await select('collection');
-  assert.equal(page.data.collectionsOpen, true);
-  page.closeNoteCollections();
+  assert.equal(page.data.noteOrganizationOpen, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteOrganizationItems)), [{ content_id: 'content-one', content_version: 3, owner_id: 'owner-a' }]);
+  page.closeNoteOrganization();
   page.openNoteMore();
   account.token = 'account-two';
   select('edit');
@@ -105,6 +106,22 @@ test('more menu opens only in an available public reader', () => {
   page.data.managementPreview = true;
   page.openNoteMore();
   assert.equal(page.data.noteMenuOpen, false);
+});
+
+test('a delayed video more menu cannot act on another account, content, load or hidden page', () => {
+  for (const change of ['account', 'content', 'version', 'load', 'hide']) {
+    const { page, calls, account } = reader({ account: { token: 'account-one' } });
+    page.options = { content_id: 'content-one', content_version: '3' };
+    page.loadSequence = 1;
+    page.openNoteMore();
+    if (change === 'account') account.token = 'account-two';
+    if (change === 'content') page.options.content_id = 'content-two';
+    if (change === 'version') page.options.content_version = '4';
+    if (change === 'load') page.loadSequence += 1;
+    if (change === 'hide') page.pageVisible = false;
+    page.selectNoteMenu({ currentTarget: { dataset: { key: 'link' } } });
+    assert.deepEqual(calls, [], change);
+  }
 });
 
 test('poster capability requires server can_manage and the current content owner', async () => {
@@ -196,16 +213,16 @@ test('copying a web link leaves an in-flight note interaction intact', async () 
   assert.equal(invalidations, 0);
 });
 
-test('reader closes fixed-version collection dialogs on background and revalidation', async () => {
+test('reader closes fixed-version collection organizer on background and revalidation', async () => {
   const { page } = reader();
   page.players = {};
   page.options = {};
   page.data.media = [];
-  page.setData({ collectionsOpen: true });
+  page.setData({ noteOrganizationOpen: true });
   page.onHide();
-  assert.equal(page.data.collectionsOpen, false);
-  page.setData({ collectionsOpen: true });
+  assert.equal(page.data.noteOrganizationOpen, false);
+  page.setData({ noteOrganizationOpen: true });
   const pending = page.loadContent();
-  assert.equal(page.data.collectionsOpen, false);
+  assert.equal(page.data.noteOrganizationOpen, false);
   await pending;
 });

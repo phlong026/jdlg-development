@@ -6,12 +6,12 @@ const statusText = status => ({ queued: '等待处理', submitting: '提交中',
 const modeText = mode => ({ text: '文生视频', first_frame: '首帧图生', first_last_frame: '首尾帧', reference: '参考生成' }[mode] || '视频创作');
 
 Page({
-  data: { loading: true, error: '', batch: null, snapshot: {}, results: [], statusLabel: '', adoptingResultID: '', cancelling: false, noteAdoptionOpen: false, adoptionStep: 'project', adoptionProjects: [], adoptionNotes: [], adoptionPositions: [], adoptionPosition: 0, adoptionCursor: '', adoptionLoading: false, adoptionError: '', adoptionProject: null, adoptionTarget: null, adoptionPending: false },
-  onLoad(options) { this._sessionEpoch = (this._sessionEpoch || 0) + 1; this._unloaded = false; this.id = options.batch_id; this._token = String(wx.getStorageSync('token') || ''); this._visible = true; this.setData({ cancelling: false, adoptingResultID: '' }); this.load(); },
+  data: { loading: true, error: '', batch: null, snapshot: {}, results: [], statusLabel: '', previewURL: '', adoptingResultID: '', cancelling: false, noteAdoptionOpen: false, adoptionStep: 'project', adoptionProjects: [], adoptionNotes: [], adoptionPositions: [], adoptionPosition: 0, adoptionCursor: '', adoptionLoading: false, adoptionError: '', adoptionProject: null, adoptionTarget: null, adoptionPending: false },
+  onLoad(options) { this._sessionEpoch = (this._sessionEpoch || 0) + 1; this._unloaded = false; this.id = options.batch_id; this._token = String(wx.getStorageSync('token') || ''); this._visible = true; this.setData({ cancelling: false, adoptingResultID: '', previewURL: '' }); this.load(); },
   onShow() {
     const token = String(wx.getStorageSync('token') || '');
     if (token !== this._token) {
-      this.stopPolling(); this.abortDownload(); this.closeNoteAdoption(); this._contentAdoptionAttempt = null;
+      this.stopPolling(); this.abortDownload(); this.closeNoteAdoption(); this.closeVideoPreview(); this._contentAdoptionAttempt = null;
       this._token = token; this._epoch = (this._epoch || 0) + 1; this._visible = true;
       this.setData({ batch: null, snapshot: {}, results: [], loading: !!token, error: token ? '' : '请先登录', adoptingResultID: '', cancelling: false });
       if (token) return this.load();
@@ -19,7 +19,7 @@ Page({
     }
     if (this._visible === false) { this._visible = true; return this.load(true); }
   },
-  onHide() { this.closeNoteAdoption(); this._contentAdoptionAttempt = null; this.setData({ adoptingResultID: '' }); this._visible = false; this._epoch = (this._epoch || 0) + 1; this.stopPolling(); this.abortDownload(); },
+  onHide() { this.closeNoteAdoption(); this.closeVideoPreview(); this._contentAdoptionAttempt = null; this.setData({ adoptingResultID: '' }); this._visible = false; this._epoch = (this._epoch || 0) + 1; this.stopPolling(); this.abortDownload(); },
   onUnload() { this._unloaded = true; this.onHide(); },
   current(epoch) { return !this._unloaded && this._token === String(wx.getStorageSync('token') || '') && (epoch === undefined || epoch === this._epoch); },
   session() { return { epoch: this._sessionEpoch, token: this._token }; },
@@ -65,15 +65,30 @@ Page({
   async play(event) {
     const session = this.session();
     const item = this.data.results[Number(event.currentTarget.dataset.index)], resultID = item && item.result_id;
-    if (!resultID) return;
+    if (!resultID || this._visible === false || !this.current()) return;
+    const attempt = this._playbackAttempt = {};
     try {
       const value = await api.playback(resultID);
-      if (!this.ownsSession(session)) return;
-      const results = this.data.results.slice(), index = results.findIndex(row => row.result_id === resultID), url = String(value.url || value.playback_url || '');
+      if (!this.ownsSession(session) || this._playbackAttempt !== attempt) return;
+      const results = this.data.results.slice(), index = results.findIndex(row => row.result_id === resultID);
       if (index < 0) return;
-      results[index] = Object.assign({}, results[index], { playback_url: url.startsWith('/') ? api.ORIGIN + url : url });
-      this.setData({ results, error: '' });
-    } catch (error) { if (this.ownsSession(session)) this.setData({ error: error.message || '播放地址获取失败' }); }
+      const url = String(value.url || value.playback_url || '');
+      if (!url) throw new Error('暂未取得播放地址，请重试');
+      const previewURL = url.startsWith('/') ? api.ORIGIN + url : url;
+      results[index] = Object.assign({}, results[index], { playback_url: previewURL });
+      this.setData({ results, previewURL, error: '' });
+    } catch (error) {
+      if (this.ownsSession(session) && this._playbackAttempt === attempt) this.setData({ error: error.message || '播放地址获取失败' });
+    }
+  },
+  closeVideoPreview() {
+    this._playbackAttempt = null;
+    if (this.data.previewURL) this.setData({ previewURL: '' });
+  },
+  onVideoPreviewError() {
+    if (!this.data.previewURL || !this.current() || this._visible === false) return;
+    this.closeVideoPreview();
+    this.setData({ error: '视频播放失败，请重新打开预览' });
   },
   download(event) {
     const session = this.session(), index = Number(event.currentTarget.dataset.index), item = this.data.results[index];

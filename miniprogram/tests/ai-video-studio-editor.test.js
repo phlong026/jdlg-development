@@ -165,6 +165,66 @@ test('saving a draft does not require generation-ready inputs', async () => {
   assert.equal(page.data.draft_id, 'draft-empty');
 });
 
+test('an unpriced workspace still saves a valid new reference draft', async () => {
+  let savedInput;
+  const page = instance(loadPage({
+    capabilities: async () => ({ enabled: false, resolutions: [], durations_by_resolution: {}, modes: [] }),
+    createDraft: async input => { savedInput = input; return { draft_id: 'offline-new', revision: 1 }; },
+  }), { options: { kind: 'reference' }, _tabStates: {} });
+  await page.load();
+  await page.saveDraft();
+  assert.equal(savedInput.mode, 'reference');
+  assert.equal(savedInput.resolution, '768p');
+  assert.ok(savedInput.duration >= 4 && savedInput.duration <= 15);
+  assert.equal(page.data.quoteReady, false);
+});
+
+test('capability failure still restores the existing draft and retries without resetting edits', async () => {
+  let capsReads = 0, savedInput, creates = 0, quotes = 0;
+  const page = instance(loadPage({
+    capabilities: async () => {
+      if (++capsReads === 1) throw new Error('network');
+      return { enabled: true, resolutions: ['768p'], durations_by_resolution: { '768p': [5] }, modes: [{ code: 'reference', enabled: true }] };
+    },
+    getDraft: async () => ({ draft_id: 'draft-2k', revision: 3, mode: 'reference', reference_prompt: '旧描述', resolution: '2k', duration: 8, ratio: '1:1', quantity: 1 }),
+    createDraft: async () => { creates++; },
+    updateDraft: async (id, input) => { savedInput = { id, ...input }; return { draft_id: id, revision: 4 }; },
+    quote: async () => { quotes++; },
+  }), { options: { draft_id: 'draft-2k' }, _tabStates: {} });
+  await page.load();
+  assert.match(page.data.loadError, /无法读取生成状态/);
+  assert.equal(page.data.draft_id, 'draft-2k');
+  assert.equal(page.data.resolution, '2k');
+  assert.equal(page.data.duration, 8);
+  assert.equal(page.data.ratio, '1:1');
+  page.inputField({ currentTarget: { dataset: { field: 'reference_prompt' } }, detail: { value: '正在编辑的新描述' } });
+  await page.retryCapabilities();
+  assert.equal(page.data.loadError, '');
+  assert.equal(page.data.reference_prompt, '正在编辑的新描述');
+  assert.equal(page.data.quoteReady, false);
+  await page.saveDraft();
+  assert.equal(savedInput.id, 'draft-2k');
+  assert.equal(savedInput.expected_revision, 3);
+  assert.equal(savedInput.reference_prompt, '正在编辑的新描述');
+  assert.equal(savedInput.resolution, '2k');
+  assert.equal(savedInput.duration, 8);
+  assert.equal(creates, 0);
+  assert.equal(quotes, 0);
+});
+
+test('a missing existing draft cannot be accidentally saved as a new draft', async () => {
+  let creates = 0;
+  const page = instance(loadPage({
+    capabilities: async () => ({ enabled: false }),
+    getDraft: async () => { throw new Error('draft unavailable'); },
+    createDraft: async () => { creates++; return { draft_id: 'unexpected' }; },
+  }), { options: { draft_id: 'missing-draft' }, _tabStates: {} });
+  await page.load();
+  assert.equal(await page.saveDraft(), null);
+  assert.equal(creates, 0);
+  assert.equal(page.data.draftLoadError, '草稿暂时无法恢复');
+});
+
 test('manual save is serialized behind an automatic quote write', async () => {
   let creates = 0;
   const page = instance(loadPage({ createDraft: async () => { creates += 1; return { draft_id: 'unexpected', revision: 1 }; } }), {
@@ -188,6 +248,21 @@ test('an automatic quote response is discarded when the editor changes while it 
   await pending;
   assert.equal(page.data.quote, null);
   assert.equal(page.data.quoting, false);
+});
+
+test('a disabled generation mode shows its reason and can still save a draft', async () => {
+  const page = instance(loadPage(), { data: {
+    capabilities: { enabled: true },
+    mode: 'reference',
+    modeOptions: [{ code: 'reference', enabled: false, disabled_reason: '参考素材暂不可用' }],
+    selectedModeEnabled: false,
+    reference_prompt: '原描述',
+  } });
+  const saved = await page.saveDraft();
+  assert.equal(saved.draft_id, 'draft-1');
+  assert.equal(page.data.reference_prompt, '原描述');
+  assert.equal(page.data.quoteReady, false);
+  assert.equal(page.data.quoteHint, '参考素材暂不可用');
 });
 
 test('generation-ready edits debounce automatic server quotes', async () => {
@@ -231,10 +306,38 @@ test('quote failure retains the saved draft identity so retry updates instead of
   assert.equal(page.data.quoteReady, true);
 });
 
-test('one generate click submits the current unexpired quote without another quote request', async () => {
+test('dragging the duration slider previews 4–15 seconds and commits the price change on release', () => {
+  let quotesScheduled = 0;
+  const page = instance(loadPage(), { scheduleAutoQuote() { quotesScheduled += 1; } });
+  const parameters = page.parameterState({}, 'text', '768p', { duration: 5 });
+  Object.assign(page.data, parameters, { quote: { quote_id: 'q' }, quoteReady: true });
+  assert.deepEqual(page.data.durationOptions, Array.from({ length: 12 }, (_, index) => index + 4));
+  page.previewDuration({ detail: { value: 11 } });
+  assert.equal(page.data.durationPreviewLabel, '15秒');
+  assert.equal(page.data.duration, 5);
+  assert.equal(quotesScheduled, 0);
+  page.finishDurationDrag();
+  assert.equal(page.data.duration, 15);
+  assert.equal(page.data.durationPreviewLabel, '');
+  assert.equal(page.data.quote, null);
+  assert.equal(quotesScheduled, 1);
+  page.commitDuration({ detail: { value: 0 } });
+  assert.equal(page.data.duration, 4);
+  assert.equal(quotesScheduled, 2);
+});
+
+test('the duration slider uses only available tiers and preserves a legacy duration until edited', () => {
+  const page = instance(loadPage());
+  const parameters = page.parameterState({ durations_by_resolution: { '768p': [15, 7, 4, 20, 7] } }, 'text', '768p', { duration: 20 }, true);
+  assert.deepEqual(parameters.durationOptions, [4, 7, 15]);
+  assert.equal(parameters.duration, 20);
+  assert.equal(parameters.durationIndex, 2);
+  assert.equal(parameters.durationLabel, '20秒');
+});
+
+test('one generate click shows the submitted batch in place without another quote request', async () => {
   let quoteCalls = 0;
   let batchCalls = 0;
-  let redirected = '';
   const page = instance(loadPage({
     quote: async () => { quoteCalls += 1; },
     createBatch: async () => { batchCalls += 1; return { batch_id: 'batch-direct' }; },
@@ -242,11 +345,15 @@ test('one generate click submits the current unexpired quote without another quo
   const rules = require(rulesPath);
   page.data.quote = { quote_id: 'quote-current', client_fingerprint: rules.billableFingerprint(page.draftInput()), expires_at: '2999-01-01T00:00:00Z' };
   page.data.quoteReady = true;
-  global.wx = { redirectTo({ url }) { redirected = url; } };
+  global.wx = { redirectTo() { assert.fail('submission should stay in the editor'); } };
   try { await page.generateVideo(); } finally { delete global.wx; }
   assert.equal(quoteCalls, 0);
   assert.equal(batchCalls, 1);
-  assert.match(redirected, /batch-direct/);
+  assert.equal(page.data.inlineBatchId, 'batch-direct');
+  assert.equal(page.data.quoteReady, false);
+  assert.equal(page.data.submissionUncertain, false);
+  await page.generateVideo();
+  assert.equal(batchCalls, 1);
 });
 
 test('unknown submission state survives edits and tab switches and blocks another paid batch', async () => {
@@ -267,15 +374,48 @@ test('unknown submission state survives edits and tab switches and blocks anothe
 
 test('recovery uses the durable submission without another quote or a new key', async () => {
   const requests = [];
-  let redirected = '';
   const page = instance(loadPage({
     pendingSubmission: () => ({ quote_id: 'original-quote', idempotency_key: 'original-key' }),
     createBatch: async input => { requests.push(input); return { batch_id: 'recovered-batch' }; },
   }), { data: { submissionUncertain: true } });
-  global.wx = { redirectTo({ url }) { redirected = url; } };
+  global.wx = { redirectTo() { assert.fail('submission should stay in the editor'); } };
   try { await page.recoverSubmission(); } finally { delete global.wx; }
   assert.deepEqual(requests, [{ quote_id: 'original-quote', idempotency_key: 'original-key' }]);
-  assert.match(redirected, /recovered-batch/);
+  assert.equal(page.data.inlineBatchId, 'recovered-batch');
+  assert.equal(page.data.submissionUncertain, false);
+});
+
+test('recovering a different batch never detaches the draft currently being edited', async () => {
+  const page = instance(loadPage({
+    pendingSubmission: () => ({ quote_id: 'original-quote', idempotency_key: 'original-key' }),
+    getSubmission: async () => ({ batch_id: 'batch-old', draft_id: 'draft-old' }),
+  }), { data: { draft_id: 'draft-current', revision: 3, submissionUncertain: true }, scheduleAutoQuote() {} });
+  page.options = { draft_id: 'draft-current' };
+  await page.checkSubmission();
+  assert.equal(page.data.inlineBatchId, 'batch-old');
+  page.closeInlineResult();
+  assert.equal(page.data.draft_id, 'draft-current');
+  assert.equal(page.data.revision, 3);
+  assert.equal(page.options.draft_id, 'draft-current');
+});
+
+test('opening another draft leaves unsaved edits in place when the designer cancels', async () => {
+  let restored = false;
+  const page = instance(loadPage(), {
+    data: { libraryTab: 'drafts', libraryItems: [{ id: 'draft-new' }], draft_id: 'draft-current', prompt: '尚未保存' },
+    restoreDraft() { restored = true; },
+  });
+  page._editVersion = 2;
+  page._savedEditVersion = 1;
+  global.wx = { showModal({ success }) { success({ confirm: false }); } };
+  try {
+    await page.selectLibraryItem({ currentTarget: { dataset: { index: 0 } } });
+  } finally {
+    delete global.wx;
+  }
+  assert.equal(restored, false);
+  assert.equal(page.data.draft_id, 'draft-current');
+  assert.equal(page.data.prompt, '尚未保存');
 });
 
 test('definite recovery rejection unlocks editing without discarding the prompt', async () => {
@@ -311,10 +451,13 @@ test('editor markup follows the confirmed two-tab workspace with the connected A
   const style = fs.readFileSync(path.join(root, 'generate.wxss'), 'utf8');
   const config = JSON.parse(fs.readFileSync(path.join(root, 'generate.json'), 'utf8'));
   assert.equal(config.navigationBarTitleText, 'AI 视频');
-  assert.match(markup, />文 \/ 图生视频</);
+  assert.match(markup, />文生 \/ 图生</);
   assert.match(markup, />参考生视频</);
-  assert.match(markup, /我的素材/);
+  assert.match(markup, /material-sheet/);
   assert.match(markup, /我的提示词/);
+  assert.match(markup, /inline-result/);
+  assert.ok(markup.indexOf('prompt-box') < markup.indexOf('画面素材'));
+  assert.doesNotMatch(markup, /MiniMax|新建创作|<navigator/);
   assert.match(markup, /创作记录/);
   assert.match(markup, /AI 润色/);
   assert.match(markup, /bindtap="startPolish"/);
@@ -324,10 +467,14 @@ test('editor markup follows the confirmed two-tab workspace with the connected A
   assert.match(markup, /<video/);
   assert.match(markup, /display_index/);
   assert.match(markup, /mini-icon[^>]+chevron-left/);
-  assert.match(markup, /<picker[\s\S]*<picker[\s\S]*<picker[\s\S]*<picker/);
+  assert.match(markup, /<slider[^\n]+bindchanging="previewDuration"[^\n]+bindchange="commitDuration"/);
   assert.doesNotMatch(style, /linear-gradient|radial-gradient/);
   assert.match(style, /#fbfaf7/i);
-  assert.match(style, /#b98245/i);
-  assert.match(style, /\.frame-slot::before\s*\{[^}]*padding-top:177\.7778%/);
-  assert.match(style, /\.frame-image,\.frame-empty\s*\{[^}]*position:absolute[^}]*inset:0/);
+  assert.match(style, /#9e6939/i);
+  assert.match(style, /\.frame-slot::before\s*\{[^}]*padding-top:\s*177\.7778%/);
+  assert.match(style, /\.reference-add\s*\{[^}]*min-height:\s*112rpx/);
+  const referenceAdd = markup.indexOf('class="reference-add"');
+  assert.ok(referenceAdd >= 0 && referenceAdd < markup.indexOf('class="reference-visual"'));
+  assert.ok(referenceAdd < markup.indexOf('class="audio-reference"'));
+  assert.match(style, /\.frame-image,\.frame-empty\s*\{[^}]*position:\s*absolute[^}]*inset:\s*0/);
 });

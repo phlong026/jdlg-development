@@ -1,6 +1,7 @@
 // @ts-nocheck
 'use strict';
 const api = require('../../utils/phase3-api');
+const { resolveProtectedMediaURL } = require('../../utils/protected-media');
 function routeValue(value) { try { return decodeURIComponent(String(value || '')); } catch (_) { return String(value || ''); } }
 
 function displayTime(value) {
@@ -55,6 +56,7 @@ Page({
     });
   },
   onShow() {
+    this._contextAlive = true;
     wx.hideShareMenu();
     const token = String(wx.getStorageSync('token') || '');
     if (this._token && this._token !== token) this._entryCoverContext = null;
@@ -64,8 +66,10 @@ Page({
     if (this._mode === 'share' && !this.data.id) { this.setData({ loading: false, error: '缺少分享记录标识' }); return; }
     if (token) this.load(true, this._epoch);
   },
-  onUnload() { this._contextAlive = false; this._entryCoverContext = null; this._epoch = (this._epoch || 0) + 1; },
+  onHide() { this._contextAlive = false; this._epoch = (this._epoch || 0) + 1; },
+  onUnload() { this.onHide(); this._entryCoverContext = null; },
   withEntryCover(entry) {
+    if (entry.cover || entry.status !== 'published') return entry;
     const context = this._entryCoverContext;
     return context && context.cover && context.content_id === entry.content_id && Number(context.content_version) === entry.content_version && context.route_key === entry.route_key ? { ...entry, cover: context.cover } : entry;
   },
@@ -119,8 +123,11 @@ Page({
         route_key: entry.route_key || '',
         content_id: entry.content_id || '',
         content_version: Number(entry.content_version || 0),
-        can_manage_preview: entry.route_key === 'pages/contentreader/contentreader' && !!entry.content_id && Number(entry.content_version || 0) > 0,
-        occurred_at: entry.occurred_at, occurred_text: displayTime(entry.occurred_at), occurred_short_text: compactTime(entry.occurred_at), cover: entry.cover && entry.cover.url || '', is_video: entry.type === 'video' || Number(entry.video_watch_ms || 0) > 0,
+        status: entry.status,
+        can_manage_preview: entry.status === 'published' && entry.route_key === 'pages/contentreader/contentreader' && !!entry.content_id && Number(entry.content_version || 0) > 0,
+        occurred_at: entry.occurred_at, occurred_text: displayTime(entry.occurred_at), occurred_short_text: compactTime(entry.occurred_at),
+        coverAsset: entry.status === 'published' && entry.cover?.kind === 'image' ? entry.cover : null, cover: '',
+        is_video: entry.type === 'video' || Number(entry.video_watch_ms || 0) > 0,
         title: entry.title && !String(entry.title).startsWith('pages/') ? entry.title : '分享内容',
         visible_text: duration(entry.visible_ms),
         watch_text: duration(entry.video_watch_ms),
@@ -152,9 +159,32 @@ Page({
         intent_level: info.intent && info.intent.level ? info.intent.level : this.data.intent_level,
         loading: false, loadingMore: false,
       });
+      void this.loadEntryCovers(rows, epoch);
     } catch (error) {
       if (this.current(epoch)) this.setData({ error: error.message || '客户浏览明细加载失败', loading: false, loadingMore: false });
     } finally { if (this.current(epoch)) this.setData({ loading: false, loadingMore: false }); }
+  },
+  async loadEntryCovers(rows, epoch) {
+    const queue = rows.filter(entry => entry.coverAsset?.url && !entry.cover);
+    const isCurrent = () => this._contextAlive && this.current(epoch);
+    const worker = async () => {
+      while (queue.length && isCurrent()) {
+        const item = queue.shift();
+        const url = String(item.coverAsset.url);
+        try {
+          const source = url.startsWith('/') && !url.startsWith('//') ? api.ORIGIN + url : url;
+          const cover = await resolveProtectedMediaURL(source);
+          if (!isCurrent()) return;
+          if (!cover) continue;
+          const entries = this.data.entries.map(entry => entry.view_id === item.view_id && !entry.cover
+            && entry.coverAsset?.url === url ? { ...entry, cover } : entry);
+          this.setData({ entries, visibleEntries: this.data.entriesExpanded ? entries : entries.slice(0, 2) });
+        } catch (error) {
+          console.warn('[visitdetail] entry cover resolve failed', { view_id: item.view_id, status: error && (error.statusCode || error.code) || 'unknown' });
+        }
+      }
+    };
+    await Promise.all([worker(), worker()]);
   },
   customerAvatarLoadError(event) {
     if (this._token === String(wx.getStorageSync('token') || '') && event.currentTarget.dataset.avatar === this.data.customerAvatar) this.setData({ customerAvatar: '' });

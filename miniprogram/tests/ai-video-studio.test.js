@@ -17,7 +17,7 @@ for (const extension of ['ts', 'js']) test(`workbench ${extension} exposes the f
   assert.ok(menu.indexOf("action: 'contentWorkbench'") < menu.indexOf("action: 'aiVideoStudio'"));
   assert.ok(menu.indexOf("action: 'aiVideoStudio'") < menu.indexOf("action: 'customers'"));
   assert.doesNotMatch(menu, /designerHome/);
-  assert.match(source, /pages\/aivideostudio\/index/);
+  assert.match(source, /pages\/aivideostudio\/generate/);
   assert.doesNotMatch(source.match(/if \(action === 'aiVideoStudio'\)[\s\S]{0,300}/)[0], /pages\/aivideo\/aivideo/);
 });
 
@@ -149,4 +149,54 @@ test('studio list pages reject late same-account responses and keep primary acti
     const source = fs.readFileSync(path.join(root, name + '.ts'), 'utf8');
     assert.match(source, /epoch\s*===\s*this\._epoch|epoch\s*===\s*this\._loadEpoch/, name);
   }
+});
+
+
+for (const extension of ['ts', 'js']) {
+  test(`studio ${extension} distinguishes unavailable capability data from disabled generation`, async () => {
+    let capability;
+    let page;
+    const source = fs.readFileSync(path.resolve(__dirname, '../miniprogram/pages/aivideostudio/index.' + extension), 'utf8');
+    vm.runInNewContext(source, {
+      wx: { getStorageSync: () => 'session' },
+      require: () => ({
+        capabilities: async () => { if (!capability) throw new Error('network'); return capability; },
+        listDrafts: async () => ({ items: [{ draft_id: 'draft-1', mode: 'text' }] }),
+        listBatches: async () => ({ items: [{ batch_id: 'batch-1', status: 'running' }] }),
+      }),
+      Page(value) {
+        page = { ...value, _token: 'session', setData(patch) { Object.assign(this.data, patch); } };
+      },
+    });
+    await page.load();
+    assert.match(page.data.capabilityError, /无法读取生成状态/);
+    assert.equal(page.data.drafts[0].draft_id, 'draft-1');
+    assert.equal(page.data.batches[0].status_label, '生成中');
+    capability = { enabled: false, disabled_reason: '运营暂未开放' };
+    await page.load();
+    assert.equal(page.data.capabilityError, '');
+    assert.equal(page.data.capabilities.disabled_reason, '运营暂未开放');
+  });
+}
+
+
+test('studio creation is the first actionable section and both record lists use the same history selector', () => {
+  const root = path.resolve(__dirname, '../miniprogram/pages/aivideostudio');
+  const markup = fs.readFileSync(path.join(root, 'index.wxml'), 'utf8');
+  const source = fs.readFileSync(path.join(root, 'index.js'), 'utf8');
+  assert.doesNotMatch(markup, /studio-hero|<image\s/);
+  assert.ok(markup.indexOf('data-kind="standard"') < markup.indexOf('创作记录'));
+  assert.match(markup, /data-tab="drafts" bindtap="switchHistoryTab"/);
+  assert.match(markup, /data-tab="batches" bindtap="switchHistoryTab"/);
+  let page;
+  vm.runInNewContext(source, { require: () => ({}), Page(value) {
+    page = { ...value, setData(patch) { Object.assign(this.data, patch); } };
+  } });
+  assert.equal(page.data.historyTab, 'drafts');
+  page.switchHistoryTab({ currentTarget: { dataset: { tab: 'batches' } } });
+  assert.equal(page.data.historyTab, 'batches');
+  page.switchHistoryTab({ currentTarget: { dataset: { tab: 'unrecognized' } } });
+  assert.equal(page.data.historyTab, 'batches');
+  page.switchHistoryTab({ currentTarget: { dataset: { tab: 'drafts' } } });
+  assert.equal(page.data.historyTab, 'drafts');
 });

@@ -104,6 +104,38 @@ test('content readiness refreshes the menu only on the visible page, independent
   assert.equal(shown.length, 1, '离开首页后异步完成不能改变其他页面菜单');
 });
 
+test('模板详情先打开好友菜单，等自己的方图就绪才打开朋友圈菜单', () => {
+  const shown = [], hidden = [];
+  const { wrapPage } = loadTracking({
+    showShareMenu: options => shown.push(Array.from(options.menus)),
+    hideShareMenu: options => hidden.push(Array.from(options.menus)),
+  });
+  const wrapped = wrapPage({ onShareTimeline() { return { title: '模板' }; } });
+  const page = {
+    route: 'pages/templatesquaredetails/templatesquaredetails',
+    data: { contentReady: false, timelineShareReady: false },
+    setData(value, callback) { Object.assign(this.data, value); if (callback) callback(); },
+  };
+  wrapped.onLoad.call(page, {});
+  wrapped.onShow.call(page);
+
+  assert.deepEqual(hidden.at(-1), ['shareAppMessage', 'shareTimeline']);
+  page.setData({ contentReady: true });
+  assert.deepEqual(shown.at(-1), ['shareAppMessage']);
+  assert.deepEqual(hidden.at(-1), ['shareTimeline']);
+
+  page.setData({ timelineShareReady: true });
+  assert.deepEqual(shown.at(-1), ['shareAppMessage', 'shareTimeline']);
+  page.setData({ timelineShareReady: false });
+  assert.deepEqual(shown.at(-1), ['shareAppMessage']);
+  assert.deepEqual(hidden.at(-1), ['shareTimeline']);
+
+  wrapped.onHide.call(page);
+  const showCount = shown.length;
+  page.setData({ timelineShareReady: true });
+  assert.equal(shown.length, showCount);
+});
+
 test('share menu errors are logged and do not interrupt the page lifecycle', () => {
   const warnings = [];
   const originalWarn = console.warn;

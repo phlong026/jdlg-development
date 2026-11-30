@@ -101,6 +101,99 @@ test('风格变换的手动选项不影响其他三个 tab 的共有比例', asy
   }
 });
 
+test('综合设计各页签一直显示跟随原图，缺少主图时提示并保留手选比例', () => {
+  const { page, calls, chooseRatio, selectTab } = loadPage();
+  page.onDeleteStyleOriginal();
+  for (const tab of ['style', 'poster', 'cultural', 'parentWorkshop']) {
+    selectTab(tab);
+    chooseRatio('9:16');
+    chooseRatio('source');
+    assert.equal(calls.toasts.at(-1), '请先上传主图');
+    assert.equal(page.data.activeCanvas, '9:16');
+    assert.equal(page.data.activeMainImage, '');
+  }
+  const markup = fs.readFileSync(path.join(miniRoot, 'pages/allrounddesign/allrounddesign.wxml'), 'utf8');
+  assert.match(markup, /aria-disabled="\{\{!activeMainImage\}\}"/);
+  assert.match(markup, /请先上传主图/);
+  assert.doesNotMatch(markup, /wx:if="\{\{activeTab === 'style'\}\}"[^>]*data-value="source"/);
+});
+
+test('海报、文创、亲子首次上传自动按有序首图取宽高，分离各页签手动状态', async () => {
+  const { page, calls, chooseRatio, selectTab } = loadPage({
+    'first.jpg': { width: 931, height: 1377, orientation: 'right' },
+  });
+  page.setData({ posterTheme: '海报', productType: '杯子', parentTheme: '贴纸' });
+  const fields = { poster: 'posterReferenceImages', cultural: 'culturalReferenceImages', parentWorkshop: 'parentReferenceImages' };
+  for (const [tab, field] of Object.entries(fields)) {
+    selectTab(tab);
+    chooseRatio('16:9');
+    page.chooseImages = async () => ['first.jpg', 'second.png'];
+    await page.appendReferenceImages(field);
+    assert.equal(page.data.activeCanvas, 'source');
+    assert.equal(page.data.activeMainImage, 'first.jpg');
+    await page.onGenerateDesign();
+    const { data, url } = calls.requests.at(-1);
+    assert.match(url, tab === 'parentWorkshop' ? /\/ai\/parent-child-design$/ : /\/ai\/allround-design$/);
+    assert.equal(data.canvas, 'source');
+    assert.equal(data.original_image, 'https://cdn.example/first.jpg');
+    assert.deepEqual(data.original_image_urls, ['https://cdn.example/first.jpg']);
+    assert.deepEqual(data.reference_images, ['https://cdn.example/first.jpg', 'https://cdn.example/second.png']);
+    assert.deepEqual(data.ordered_image_urls, data.reference_images);
+    assert.equal(data.source_width, 1377);
+    assert.equal(data.source_height, 931);
+    chooseRatio('9:16');
+    page.deleteReferenceImage(field, 0);
+    assert.equal(page.data.activeCanvas, '9:16');
+    assert.equal(page.data.activeMainImage, 'second.png');
+    await page.onGenerateDesign();
+    assert.equal(calls.requests.at(-1).data.canvas, '9:16');
+    assert.equal(Object.hasOwn(calls.requests.at(-1).data, 'source_width'), false);
+  }
+  assert.deepEqual(calls.reads, ['first.jpg', 'first.jpg', 'first.jpg']);
+});
+
+test('风格变换首次上传自动选中，有主图的换图保留手选比例', async () => {
+  const { page, chooseRatio, selectTab } = loadPage();
+  chooseRatio('9:16');
+  page.chooseImages = async () => ['replace.png'];
+  await page.onUploadStyleOriginal();
+  assert.equal(page.data.activeCanvas, '9:16');
+
+  page.onDeleteStyleOriginal();
+  assert.equal(page.data.activeMainImage, '');
+  await page.onUploadStyleOriginal();
+  assert.equal(page.data.activeCanvas, 'source');
+  assert.equal(page.data.activeMainImage, 'replace.png');
+
+  selectTab('poster');
+  await page.appendReferenceImages('posterReferenceImages');
+  chooseRatio('1:1');
+  selectTab('style');
+  assert.equal(page.data.activeCanvas, 'source');
+});
+
+test('文创删完参考图后按原文生图手动比例提交', async () => {
+  const { page, calls, chooseRatio, selectTab } = loadPage();
+  selectTab('cultural');
+  page.setData({ productType: '杯子' });
+  chooseRatio('16:9');
+  page.chooseImages = async () => ['main.png'];
+  await page.appendReferenceImages('culturalReferenceImages');
+  chooseRatio('9:16');
+  page.deleteReferenceImage('culturalReferenceImages', 0);
+  assert.equal(page.data.activeMainImage, '');
+  assert.equal(page.data.activeCanvas, '16:9');
+
+  await page.onGenerateDesign();
+  const { data } = calls.requests[0];
+  assert.equal(data.canvas, '16:9');
+  assert.equal(Object.hasOwn(data, 'original_image'), false);
+  assert.equal(Object.hasOwn(data, 'source_width'), false);
+  assert.deepEqual(data.reference_images, []);
+  assert.deepEqual(calls.reads, []);
+  assert.deepEqual(calls.uploads, []);
+});
+
 test('尺寸读取失败和等待期间更换原图时自动模式不提交', async () => {
   const { page, calls } = loadPage();
   await page.onGenerateDesign();

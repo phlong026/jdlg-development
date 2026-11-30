@@ -1,0 +1,7 @@
+<view wx:for="{{players}}" wx:for-item="player" wx:key="key" class="preview">
+  <video class="preview-player" src="{{player.src}}" data-player-key="{{player.key}}"
+    controls autoplay object-fit="cover" show-fullscreen-btn="{{false}}" enable-progress-gesture
+    binderror="handleError" bindrendererror="handleError">
+    <cover-view class="preview-close" style="top:{{closeTop}}px;left:{{closeLeft}}px;" aria-role="button" aria-label="关闭视频预览" catchtap="close">关闭</cover-view>
+  </video>
+</view>
