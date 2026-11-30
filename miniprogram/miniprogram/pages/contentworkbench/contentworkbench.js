@@ -759,7 +759,7 @@ Page({
     const actions = [];
     if (item.kind === 'document') {
       actions.push(
-        { label: '编辑文档', run: () => this.editDocumentTitle(item, epoch) },
+        { label: '重命名', run: () => this.editDocumentTitle(item, epoch) },
         { label: '转发原文件', run: () => void this.forwardDocument(item, epoch) },
         { label: '加入合集', run: () => this.navigate('/pages/projectcollections/projectcollections?add_document_id=' + encodeURIComponent(id)) },
       );
@@ -780,7 +780,7 @@ Page({
   },
   editDocumentTitle(item, epoch) {
     wx.showModal({
-      title: '编辑文档名称', editable: true, content: item.title, placeholderText: '请输入文档名称', confirmText: '保存',
+      title: '重命名文档', editable: true, content: item.title, placeholderText: '请输入文档名称', confirmText: '保存',
       success: result => {
         if (!result.confirm || !this.current(epoch)) return;
         const title = String(result.content || '').trim();
