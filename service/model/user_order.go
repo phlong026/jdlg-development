@@ -35,6 +35,18 @@ type UserOrder struct {
 	CreatedAt             time.Time  `json:"created_at" db:"created_at"`
 }
 
+// AmountInStones normalizes the order for display. Certification is a cash
+// payment and gets an equivalent at the platform's configured conversion rate.
+func (o UserOrder) AmountInStones(coinRatio int64) float64 {
+	if o.Type == "certification" || o.OrderCategory == "certification" {
+		if o.AmountFen > 0 {
+			return float64(o.AmountFen) * float64(coinRatio) / 100
+		}
+		return float64(o.Amount) * float64(coinRatio)
+	}
+	return float64(o.Amount)
+}
+
 type OrderManagementItem struct {
 	ID                    int64  `json:"id"`
 	UserID                int64  `json:"user_id"`
@@ -58,14 +70,14 @@ type OrderManagementItem struct {
 	DeliverReportAttempts int    `json:"deliver_report_attempts"`
 	// WechatCoinMirror 该订单用户的"微信侧代币在账"本地镜像（见 WechatCoinMirrorByUsers）。
 	// 仅列表接口按页批量填充；道具模式/消费类订单该值属于用户维度而非订单维度，前端需按列语义展示。
-	WechatCoinMirror int64      `json:"wechat_coin_mirror"`
+	WechatCoinMirror int64 `json:"wechat_coin_mirror"`
 	// 微信侧实付证据（两方账拉通 R3）：列表 LEFT JOIN wechat_order_evidence 填充，
 	// 无证据（旧通道/未核对）为 nil/"unknown"。
-	WechatPaidFen    *int64     `json:"wechat_paid_fen"`
-	WechatPayMatch   string     `json:"wechat_pay_match"`
-	WxpayOrderID     string     `json:"wxpay_order_id"`
-	CompletedAt      *time.Time `json:"completed_at,omitempty"`
-	CreatedAt        time.Time  `json:"created_at"`
+	WechatPaidFen  *int64     `json:"wechat_paid_fen"`
+	WechatPayMatch string     `json:"wechat_pay_match"`
+	WxpayOrderID   string     `json:"wxpay_order_id"`
+	CompletedAt    *time.Time `json:"completed_at,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
 }
 
 type OrderManagementSummary struct {
@@ -558,7 +570,7 @@ func (m *UserOrderModel) List(userID int64, typ string, limit, offset int) ([]*U
 	}
 
 	args = append(args, limit, offset)
-	query := `SELECT id, user_id, designer_user_id, template_id, order_no, type, order_category, amount, status, review_status, title, description, completed_at, created_at
+	query := `SELECT id, user_id, designer_user_id, template_id, order_no, type, order_category, amount, status, review_status, title, description, COALESCE(amount_fen, 0), completed_at, created_at
 	          FROM user_orders WHERE ` + where + `
 	          ORDER BY created_at DESC LIMIT ? OFFSET ?`
 	rows, err := m.DB.Query(query, args...)
@@ -572,7 +584,7 @@ func (m *UserOrderModel) List(userID int64, typ string, limit, offset int) ([]*U
 		o := &UserOrder{}
 		var templateID sql.NullInt64
 		var completedAt sql.NullTime
-		if err := rows.Scan(&o.ID, &o.UserID, &o.DesignerUserID, &templateID, &o.OrderNo, &o.Type, &o.OrderCategory, &o.Amount, &o.Status, &o.ReviewStatus, &o.Title, &o.Description, &completedAt, &o.CreatedAt); err != nil {
+		if err := rows.Scan(&o.ID, &o.UserID, &o.DesignerUserID, &templateID, &o.OrderNo, &o.Type, &o.OrderCategory, &o.Amount, &o.Status, &o.ReviewStatus, &o.Title, &o.Description, &o.AmountFen, &completedAt, &o.CreatedAt); err != nil {
 			return nil, 0, err
 		}
 		if templateID.Valid {
@@ -618,24 +630,34 @@ func (m *UserOrderModel) ListVirtualPayGoodsDeliverReportPending(limit int) ([]*
 	return list, rows.Err()
 }
 
-// Summary 统计：总订单数、总金额(ABS)、本月订单数、本月金额(ABS)
-func (m *UserOrderModel) Summary(userID int64) (totalOrders int64, totalAmount int64, monthOrders int64, monthAmount int64, err error) {
-	err = m.DB.QueryRow(`
-		SELECT COUNT(*), COALESCE(SUM(ABS(amount)), 0)
-		FROM user_orders WHERE user_id = ? AND COALESCE(user_deleted, 0) = 0
-	`, userID).Scan(&totalOrders, &totalAmount)
-	if err != nil {
-		return 0, 0, 0, 0, err
-	}
-	err = m.DB.QueryRow(`
-		SELECT COUNT(*), COALESCE(SUM(ABS(amount)), 0)
-		FROM user_orders
-		WHERE user_id = ? AND COALESCE(user_deleted, 0) = 0 AND created_at >= DATE_FORMAT(NOW(), '%Y-%m-01 00:00:00')
-	`, userID).Scan(&monthOrders, &monthAmount)
-	if err != nil {
-		return 0, 0, 0, 0, err
-	}
-	return totalOrders, totalAmount, monthOrders, monthAmount, nil
+type UserOrderSummary struct {
+	TotalOrders int64
+	TotalAmount int64
+	MonthOrders int64
+	MonthAmount int64
+	TotalStones float64
+	MonthStones float64
+}
+
+// Summary keeps the legacy totals and also returns comparable stone totals.
+func (m *UserOrderModel) Summary(userID, coinRatio int64) (UserOrderSummary, error) {
+	var summary UserOrderSummary
+	err := m.DB.QueryRow(`
+		SELECT COUNT(*), COALESCE(SUM(ABS(amount)), 0),
+		       COALESCE(SUM(current_month), 0), COALESCE(SUM(IF(current_month, ABS(amount), 0)), 0),
+		       COALESCE(SUM(ABS(amount_stones)), 0), COALESCE(SUM(IF(current_month, ABS(amount_stones), 0)), 0)
+		FROM (
+		    SELECT amount, created_at >= DATE_FORMAT(NOW(), '%Y-%m-01 00:00:00') AS current_month,
+		           CASE WHEN type = 'certification' OR order_category = 'certification'
+		                THEN IF(amount_fen > 0, amount_fen * ? / 100, amount * ?)
+		                ELSE amount END AS amount_stones
+		    FROM user_orders WHERE user_id = ? AND COALESCE(user_deleted, 0) = 0
+		) AS visible_orders
+	`, coinRatio, coinRatio, userID).Scan(
+		&summary.TotalOrders, &summary.TotalAmount, &summary.MonthOrders, &summary.MonthAmount,
+		&summary.TotalStones, &summary.MonthStones,
+	)
+	return summary, err
 }
 
 // SummaryByDesignerUserID 统计某设计师被下单的真实订单数

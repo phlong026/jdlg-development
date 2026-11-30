@@ -2660,6 +2660,11 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 		})
 	})
 
+	orderStoneRatio := int64(10)
+	if cfg != nil && cfg.VirtualPay.CoinRatio > 0 {
+		orderStoneRatio = cfg.VirtualPay.CoinRatio
+	}
+
 	// 订单管理：汇总（总订单数、总金额、本月订单数、本月金额）
 	r.GET("/user/orders/summary", simpleTokenAuth, func(c *gin.Context) {
 		codeSession := GetTokenCodeSession(c)
@@ -2670,10 +2675,10 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			})
 			return
 		}
-		totalOrders, totalAmount, monthOrders, monthAmount := int64(0), int64(0), int64(0), int64(0)
+		var summary model.UserOrderSummary
 		if userOrderModel != nil {
 			var err error
-			totalOrders, totalAmount, monthOrders, monthAmount, err = userOrderModel.Summary(codeSession.UserID)
+			summary, err = userOrderModel.Summary(codeSession.UserID, orderStoneRatio)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{
 					"code": 500,
@@ -2686,10 +2691,12 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			"code": 0,
 			"msg":  "success",
 			"data": gin.H{
-				"total_orders": totalOrders,
-				"total_amount": totalAmount,
-				"month_orders": monthOrders,
-				"month_amount": monthAmount,
+				"total_orders": summary.TotalOrders,
+				"total_amount": summary.TotalAmount,
+				"month_orders": summary.MonthOrders,
+				"month_amount": summary.MonthAmount,
+				"total_stones": summary.TotalStones,
+				"month_stones": summary.MonthStones,
 			},
 		})
 	})
@@ -2768,6 +2775,7 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 				"title":            o.Title,
 				"description":      o.Description,
 				"amount":           o.Amount,
+				"amount_stones":    o.AmountInStones(orderStoneRatio),
 				"status":           o.Status,
 				"review_status":    o.ReviewStatus,
 				"can_cancel":       canCancel,
@@ -2834,6 +2842,7 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 				"title":            order.Title,
 				"description":      order.Description,
 				"amount":           order.Amount,
+				"amount_stones":    order.AmountInStones(orderStoneRatio),
 				"status":           order.Status,
 				"review_status":    order.ReviewStatus,
 				"can_cancel":       order.Status == "pending" && order.Type == "recharge",
