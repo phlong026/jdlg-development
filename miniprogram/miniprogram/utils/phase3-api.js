@@ -239,6 +239,12 @@ async function workbenchVideoPlayback(id) {
   return { url: ORIGIN + url, expires_at: expiresAt };
 }
 
+function videoCoverFrames(id, owner, time) {
+  const body = { owner_id: owner };
+  if (time !== undefined) body.time_ms = time;
+  return request(WORKBENCH + '/media/' + encodeURIComponent(id) + '/video-cover-frames', 'POST', body, {}, 30000);
+}
+
 function downloadWorkbenchCover(id) {
   const path = WORKBENCH + '/media/' + encodeURIComponent(id) + '/cover';
   return downloadProjectNoteFile(path, 30000, '封面缩略图加载失败');
@@ -306,7 +312,7 @@ module.exports = {
   downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, getManagedContentVersion, getDocumentPreview, listWorkbenchMedia,
   saveContent, deleteCreatedContent, deleteContentDraft, previewContent, publishContent, revokeContent, mySharesContext, listMyShares, listMyVisitors, listMyVisits, listMyVisitorEntries, convertMyVisitorToLead, listMyContentStats, listMyShareVisits,
   importCapabilities, listImports, submitImport, reuseContent, getImport, retryImport, deleteImport,
-  downloadWorkbenchMedia, workbenchVideoPlayback, downloadWorkbenchCover, downloadDocumentPreviewPage, uploadWorkbenchMedia, mutationKey,
+  downloadWorkbenchMedia, workbenchVideoPlayback, videoCoverFrames, downloadWorkbenchCover, downloadDocumentPreviewPage, uploadWorkbenchMedia, mutationKey,
   getProjectNoteHistory, getSharedProjectNoteHistory, getProjectNoteFeedback, getProjectNote, listProjectNoteProjects, createProjectNoteProject, updateProjectNoteProject, getProjectNoteProject,
   createProjectInvitation, listProjectInvitations, revokeProjectInvitation, revokeAllProjectInvitations, getProjectInvitation, applyProjectInvitation, listProjectJoinRequests, approveProjectJoinRequest,
   listProjectNoteMembers, listProjectNoteVersionShares, revokeProjectNoteMember,

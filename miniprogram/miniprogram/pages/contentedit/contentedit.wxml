@@ -85,7 +85,7 @@
         <template is="editor-ai-suggestion" data="{{field: 'title', copyOnly: true, aiWritingTarget, aiInlineError, aiInlineNotice, aiSuggestion}}" />
         <text wx:if="{{fieldErrors.title}}" class="field-error">{{fieldErrors.title}}</text>
         <view class="intro-field"><textarea class="compact-intro" value="{{postText}}" bindinput="editPostText" cursor-spacing="140" disable-default-padding auto-height maxlength="-1" placeholder="写点介绍（选填）" bindkeyboardheightchange="onEditorKeyboardHeight" /></view>
-        <button wx:if="{{!serverReadOnly}}" class="text-action ai-action" bindtap="chooseVideoAI" disabled="{{busy || aiInlineStreaming}}">
+        <button wx:if="{{!serverReadOnly}}" class="text-action ai-action" bindtap="chooseVideoAI" disabled="{{busy || aiInlineStreaming || videoCoverAutoLoading}}">
           <mini-icon name="edit" size="26rpx" color="#806345" />
           <text>{{aiInlineStreaming ? '生成中' : 'AI辅助'}}</text>
         </button>
@@ -96,17 +96,18 @@
        <view class="video-media-summary">
         <view wx:if="{{videoBlocks.length}}" class="video-thumbnail-frame">
          <button class="video-thumbnail" data-media-id="{{videoBlocks[0].media_id}}" bindtap="openEditorVideo" aria-label="播放视频">
-          <image wx:if="{{videoBlocks[0].asset.poster_path}}" src="{{videoBlocks[0].asset.poster_path}}" mode="aspectFill" />
-          <block wx:for="{{media}}" wx:key="media_id"><image wx:if="{{item.media_id === cover_media_id && item.local_path}}" src="{{item.local_path}}" mode="aspectFill" /></block>
+          <image wx:if="{{videoCoverPath}}" src="{{videoCoverPath}}" mode="aspectFill" />
+          <image wx:elif="{{videoBlocks[0].asset.poster_path}}" src="{{videoBlocks[0].asset.poster_path}}" mode="aspectFill" />
           <view class="video-play-icon"><mini-icon name="play-circle" size="56rpx" color="#ffffff" /></view>
          </button>
-         <button class="video-cover-action" bindtap="openCoverPicker" disabled="{{busy}}" aria-label="{{cover_media_id ? '更换封面' : '设置封面'}}">封面</button>
+         <button class="video-cover-action" bindtap="openVideoCoverPicker" disabled="{{busy}}" aria-label="{{videoCoverPath ? '更换封面' : '设置封面'}}">封面</button>
         </view>
         <button class="video-add-card" bindtap="chooseVideoSource" disabled="{{busy}}"
          aria-label="{{videoBlocks.length ? '更换视频' : '添加视频'}}">
          <text class="video-add-plus" aria-hidden="{{true}}">+</text>
         </button>
        </view>
+       <view wx:if="{{videoCoverAutoLoading}}" class="video-cover-loading" role="status"><text>正在生成候选封面</text></view>
        <view wx:if="{{videoBlocks.length && !videoBlocks[0].asset.local_path}}" class="video-preview-status">
         <text wx:if="{{!videoBlocks[0].asset.preview_error}}" class="video-loading" role="status">正在加载视频…</text>
         <button class="text-action" data-media-id="{{videoBlocks[0].media_id}}" bindtap="previewMedia" disabled="{{busy}}">重新加载</button>
@@ -175,7 +176,7 @@
      <block wx:if="{{mediaExpanded}}"><view class="section-heading"><text class="section-title">素材管理</text><button class="plain-action" bindtap="chooseDocument">上传文档</button></view><text class="muted">可选择 PDF、无宏 DOCX 或 PPTX，单份不超过 20MB。旧版 DOC、PPT 请先另存为新版格式。</text><view wx:for="{{media}}" wx:key="media_id" class="panel media-row"><image wx:if="{{item.kind === 'image' && item.local_path}}" src="{{item.local_path}}" mode="aspectFit" /><video wx:elif="{{item.kind === 'video' && item.local_path}}" src="{{item.local_path}}" controls /><view class="media-info"><text>{{item.title || (item.kind === 'image' ? '图片' : '视频')}}</text></view><view class="actions"><button wx:if="{{!item.local_path}}" data-index="{{index}}" bindtap="previewMedia">预览</button><button data-index="{{index}}" bindtap="addMediaBlock">加入正文</button><button wx:if="{{item.kind === 'image'}}" data-index="{{index}}" bindtap="setCover">设为封面</button></view></view><view wx:for="{{documentCandidates}}" wx:key="media_id" class="panel media-info"><text>{{item.title || '待归档文档'}}</text><button class="text-action" data-index="{{index}}" bindtap="archiveDocument">保存文档</button></view></block>
     </block>
     <view wx:if="{{preview}}" class="preview studio-preview"><template is="content-presentation" data="{{view: presentationView, tracking: false, mediaErrors: presentationMediaErrors, videoStarted: videoStarted}}"/></view>
-    <view wx:if="{{keyboardHeight === 0}}" class="editor-actions {{presentation === 'gallery' && !preview ? 'gallery-footer' : ''}}"><block wx:if="{{preview}}"><button class="secondary" bindtap="returnToEdit" disabled="{{busy || aiInlineStreaming}}">返回编辑</button><button class="primary publish-button" bindtap="publish" loading="{{busy}}" disabled="{{busy || aiInlineStreaming || aiInlineConflict}}">发布</button></block><block wx:else><button wx:if="{{presentation === 'gallery'}}" class="gallery-preview-button" bindtap="saveAndPreview" disabled="{{busy || aiInlineStreaming || aiInlineConflict}}">预览笔记</button><button class="secondary" bindtap="saveDraft" loading="{{busy}}" disabled="{{busy || aiInlineStreaming || aiInlineConflict}}">保存草稿</button><button class="primary publish-button" bindtap="publish" loading="{{busy}}" disabled="{{busy || aiInlineStreaming || aiInlineConflict}}">发布</button></block></view>
+    <view wx:if="{{keyboardHeight === 0}}" class="editor-actions {{presentation === 'gallery' && !preview ? 'gallery-footer' : ''}}"><block wx:if="{{preview}}"><button class="secondary" bindtap="returnToEdit" disabled="{{busy || aiInlineStreaming}}">返回编辑</button><button class="primary publish-button" bindtap="publish" loading="{{busy}}" disabled="{{busy || aiInlineStreaming || aiInlineConflict || (presentation === 'video' && videoCoverAutoLoading)}}">发布</button></block><block wx:else><button wx:if="{{presentation === 'gallery'}}" class="gallery-preview-button" bindtap="saveAndPreview" disabled="{{busy || aiInlineStreaming || aiInlineConflict}}">预览笔记</button><button class="secondary" bindtap="saveDraft" loading="{{busy}}" disabled="{{busy || aiInlineStreaming || aiInlineConflict || (presentation === 'video' && videoCoverAutoLoading)}}">保存草稿</button><button class="primary publish-button" bindtap="publish" loading="{{busy}}" disabled="{{busy || aiInlineStreaming || aiInlineConflict || (presentation === 'video' && videoCoverAutoLoading)}}">发布</button></block></view>
    </block>
   </block>
  </view>
@@ -186,6 +187,47 @@
  <video id="{{editorVideoPreview.id}}" class="editor-video-player" src="{{editorVideoPreview.src}}" poster="{{editorVideoPreview.poster}}"
    data-preview-id="{{editorVideoPreview.id}}" controls autoplay object-fit="{{editorVideoPreview.fit}}"
    bindloadedmetadata="editorVideoMetadata" bindfullscreenchange="editorVideoFullscreen" binderror="editorVideoFailure" />
+</view>
+
+<view wx:if="{{videoCoverPicker && __profileAccessReady}}" class="video-cover-picker" role="dialog" aria-modal="true" aria-label="选择视频封面">
+ <view class="video-cover-picker-head">
+  <button class="video-cover-picker-close" bindtap="closeVideoCoverPicker" aria-label="关闭选择视频封面">‹</button>
+  <text class="video-cover-picker-title">选择视频封面</text>
+  <view class="video-cover-picker-head-spacer" aria-hidden="true" />
+ </view>
+ <view class="video-cover-picker-body">
+  <view class="video-cover-picker-preview">
+   <image wx:if="{{videoCoverPicker.preview}}" src="{{videoCoverPicker.preview}}" mode="aspectFit" />
+   <view wx:else class="video-cover-picker-placeholder"><mini-icon name="video" size="52rpx" color="#9f9284" /><text>{{videoCoverPicker.seeking ? '正在获取画面…' : '请选择一个画面'}}</text></view>
+   <view wx:if="{{videoCoverPicker.seeking}}" class="video-cover-picker-preview-loading"><text>正在获取画面…</text></view>
+  </view>
+  <view class="video-cover-picker-tabs" role="tablist">
+   <button class="{{videoCoverPicker.mode === 'candidates' ? 'selected' : ''}}" bindtap="showVideoCoverCandidates" role="tab" aria-selected="{{videoCoverPicker.mode === 'candidates'}}">推荐画面</button>
+   <button class="{{videoCoverPicker.mode === 'manual' ? 'selected' : ''}}" bindtap="showManualVideoCover" role="tab" aria-selected="{{videoCoverPicker.mode === 'manual'}}">手动选帧</button>
+  </view>
+  <block wx:if="{{videoCoverPicker.mode === 'candidates'}}">
+   <view wx:if="{{videoCoverPicker.loading}}" class="video-cover-picker-status" role="status"><text>正在生成候选画面…</text></view>
+   <view wx:elif="{{videoCoverPicker.error}}" class="video-cover-picker-error" role="alert"><text>{{videoCoverPicker.error}}</text><button class="text-action" bindtap="retryVideoCoverFrames">重新生成</button></view>
+   <view wx:elif="{{videoCoverPicker.frames.length}}" class="video-cover-candidate-grid" role="list">
+    <button wx:for="{{videoCoverPicker.frames}}" wx:key="time" class="video-cover-candidate {{videoCoverPicker.selected && videoCoverPicker.selected.path === item.path ? 'selected' : ''}}" data-time="{{item.time}}" bindtap="selectVideoCoverFrame" role="listitem" aria-label="选择 {{item.label}} 的画面">
+     <image src="{{item.path}}" mode="aspectFill" />
+     <text class="video-cover-candidate-time">{{item.label}}</text>
+     <text wx:if="{{item.recommended}}" class="video-cover-candidate-mark">推荐</text>
+    </button>
+   </view>
+   <view wx:else class="video-cover-picker-status"><text>暂时没有可用画面</text><button class="text-action" bindtap="retryVideoCoverFrames">重新生成</button></view>
+  </block>
+  <block wx:else>
+   <view class="video-cover-manual-copy"><text>拖动时间轴，选择视频中的任意画面</text><text>{{videoCoverPicker.positionLabel}}</text></view>
+   <slider class="video-cover-picker-slider" min="0" max="{{videoCoverPicker.duration > 1 ? videoCoverPicker.duration - 1 : videoCoverPicker.duration}}" value="{{videoCoverPicker.position}}" step="{{videoCoverPicker.duration < 100 ? 1 : 100}}" bindchange="seekVideoCoverFrame" disabled="{{videoCoverPicker.seeking || !videoCoverPicker.duration}}" activeColor="#a87943" backgroundColor="#e8e1d8" aria-label="视频封面时间轴" />
+   <view class="video-cover-picker-time"><text>0:00</text><text>结束</text></view>
+  </block>
+  <view wx:if="{{videoCoverPicker.error && videoCoverPicker.mode === 'manual'}}" class="video-cover-picker-error" role="alert"><text>{{videoCoverPicker.error}}</text><button class="text-action" bindtap="retryVideoCoverFrames">重试</button></view>
+ </view>
+ <view class="video-cover-picker-actions">
+  <button class="video-cover-picker-library" bindtap="chooseVideoCoverImage" disabled="{{videoCoverPicker.seeking}}">从素材库选图</button>
+  <button class="primary video-cover-picker-confirm" bindtap="confirmVideoCoverFrame" loading="{{videoCoverPicker.seeking}}" disabled="{{!videoCoverPicker.canConfirm || videoCoverPicker.seeking}}">使用此帧</button>
+ </view>
 </view>
 
 <template name="editor-management-actions">

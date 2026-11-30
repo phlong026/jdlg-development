@@ -138,6 +138,7 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 			"media_upload_configured":     media,
 			"video_editor_fields":         true,
 			"video_resumable_upload":      media && videoUploadConfigured(),
+			"video_cover_frames":          workbenchEnabled() && currentScope.Manage && workbenchVideoFrameStore(svc) != nil,
 			"video_upload_chunk_size":     videoUploadChunkSize,
 			"url_link_configured":         media && trackingURLLinkEnabled() && miniprogramCredentials().AppID != "" && miniprogramCredentials().Secret != "",
 			"official_account_configured": os.Getenv("OFFICIAL_ACCOUNT_APP_ID") != "" && os.Getenv("OFFICIAL_ACCOUNT_APP_SECRET") != "",
@@ -311,5 +312,6 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 		}
 		uploadTrackingMedia(c, svc, scope(c))
 	})
+	registerWorkbenchVideoCoverFrames(writes, svc, scope)
 	registerVideoUploadHandlers(writes, svc, scope)
 }

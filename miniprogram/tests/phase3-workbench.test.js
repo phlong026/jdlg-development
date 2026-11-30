@@ -575,10 +575,11 @@ test('video editor puts editable text above an enlarged preview and add card', (
   assert.match(wxml, /class="video-add-card"[^>]*bindtap="chooseVideoSource"/);
   assert.doesNotMatch(wxml, />更换视频<\/button>/);
   const thumbnail = wxml.slice(wxml.indexOf('class="video-thumbnail-frame"'), wxml.indexOf('class="video-add-card"'));
-  assert.match(thumbnail, /bindtap="openEditorVideo"[\s\S]*<\/button>\s*<button class="video-cover-action"[^>]*bindtap="openCoverPicker"[^>]*>封面<\/button>/);
-  assert.equal((wxml.match(/bindtap="openCoverPicker"/g) || []).length, 1);
+  assert.match(thumbnail, /bindtap="openEditorVideo"[\s\S]*<\/button>\s*<button class="video-cover-action"[^>]*bindtap="openVideoCoverPicker"[^>]*>封面<\/button>/);
+  assert.equal((wxml.match(/bindtap="openVideoCoverPicker"/g) || []).length, 1);
   assert.match(wxml, /class="video-options-row"[\s\S]*wx:if="\{\{presentation === 'video' && videoOptionsPanel\}\}"/);
-  assert.match(wxml, /class="video-thumbnail"[\s\S]*item.media_id === cover_media_id/);
+  assert.match(thumbnail, /src="\{\{videoCoverPath\}\}"[\s\S]*wx:elif="\{\{videoBlocks\[0\]\.asset\.poster_path\}\}"/);
+  assert.match(wxml, /bindtap="chooseVideoCoverImage"[^>]*>从素材库选图<\/button>/);
   assert.doesNotMatch(wxml, /class="video-cover-button"/);
   assert.match(wxml, /data-field="shareCopy" bindtap="copyVideoField"/);
   assert.match(wxml, /data-field="momentsCopy" bindtap="copyVideoField"/);
