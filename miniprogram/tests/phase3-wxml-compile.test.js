@@ -150,7 +150,7 @@ test('article management stays at the top and gallery exposes tags without a not
   const gallery = { ...data, presentation: 'gallery' };
   const folded = JSON.stringify(render(gallery));
   assert.doesNotMatch(folded, /笔记设置/);
-  assert.match(folded, /gallery-tags-field[\s\S]*空格分隔，最多10个/);
+  assert.match(folded, /gallery-tags-field[\s\S]*添加标签/);
   assert.match(folded, /gallery-note-actions[\s\S]*删除草稿/);
   const published = JSON.stringify(render({ ...gallery, status: 'published', version: 2 }));
   assert.match(published, /分享已发布笔记[\s\S]*撤回发布/);

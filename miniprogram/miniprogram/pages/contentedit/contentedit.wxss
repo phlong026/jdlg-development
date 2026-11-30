@@ -203,9 +203,19 @@ button.settings-toggle {
   color: #6d6258;
 }
 
-.gallery-tags-field {
-  margin: 22rpx 0 0;
+.editor-copy-group.gallery-copy-group { border-bottom: 0; margin-bottom: 0; }
+.field.gallery-tags-field { display: flex; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 10rpx; margin: 0 0 18rpx; }
+.gallery-tag, .gallery-tag-editor, button.gallery-tag-add {
+  display: inline-flex; align-items: center; min-height: 54rpx; max-width: 100%; box-sizing: border-box;
+  margin: 0; padding: 0 16rpx; border-radius: 28rpx; background: #f3eee6; color: #765536; font-size: 25rpx;
 }
+.gallery-tag > text { min-width: 0; overflow-wrap: anywhere; }
+button.gallery-tag-remove, button.gallery-tag-confirm {
+  flex: none; min-width: 48rpx; min-height: 54rpx; margin: 0; padding: 0 7rpx; background: transparent; color: #765536; font-size: 25rpx;
+}
+button.gallery-tag-add { border: 1rpx dashed #c8b69d; background: transparent; }
+.gallery-tag-editor input { width: 202rpx; height: 54rpx; margin: 0; padding: 0; border: 0; background: transparent; font-size: 25rpx; }
+
 
 .gallery-note-actions {
   display: flex;
@@ -626,6 +636,25 @@ button.gallery-add-tile {
   background: #f0ede8;
 }
 
+/* Upload placeholders wrap so a batch remains visible while each transfer runs. */
+.gallery-thumb-row.gallery-upload-grid { display: flex; flex-wrap: wrap; width: 100%; box-sizing: border-box; }
+.gallery-upload-grid .gallery-thumb, .gallery-upload-grid button.gallery-add-tile {
+  width: calc((100% - 30rpx) / 4); flex: 0 0 calc((100% - 30rpx) / 4);
+}
+.gallery-upload-tile { overflow: hidden; }
+.gallery-upload-state, button.gallery-upload-retry {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  margin: 0; padding: 6rpx; box-sizing: border-box; background: rgba(44,34,25,.68); color: white; font-size: 21rpx; line-height: 1.35;
+}
+.gallery-upload-track { width: 70%; height: 5rpx; margin-top: 9rpx; overflow: hidden; border-radius: 4rpx; background: rgba(255,255,255,.4); }
+.gallery-upload-track > view { height: 100%; background: white; }
+button.gallery-upload-retry { width: 100%; height: 100%; white-space: normal; }
+.gallery-upload-failure { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; max-width: 100%; margin: 8rpx 0; font-size: 19rpx; }
+button.gallery-upload-remove {
+  position: absolute; top: 0; right: 0; min-height: 42rpx; width: 42rpx; height: 42rpx;
+  margin: 0; padding: 0; border-radius: 0 0 0 12rpx; background: rgba(36,28,20,.84); color: white; font-size: 26rpx; line-height: 1;
+}
+.gallery-upload-done { position: absolute; right: 4rpx; bottom: 4rpx; padding: 3rpx 7rpx; border-radius: 6rpx; background: rgba(40,48,31,.8); color: white; font-size: 19rpx; }
 .gallery-thumb.is-cover { border-color: #a87943; }
 .gallery-thumb.gallery-dragging { z-index: 1; box-shadow: 0 3rpx 12rpx rgba(57, 37, 19, .32); }
 .gallery-thumb.gallery-reordering { transition: transform 150ms ease-out; }

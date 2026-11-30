@@ -43,7 +43,7 @@
      <block wx:if="{{presentation === 'gallery'}}">
       <scroll-view wx:if="{{imageBlocks.length || !serverReadOnly}}" scroll-x enhanced show-scrollbar="{{false}}" scroll-left="{{galleryScrollLeft}}"
        bindscroll="galleryDragScroll" bindtouchmove="moveGalleryDrag" bindtouchend="finishGalleryDrag" bindtouchcancel="cancelGalleryDrag" class="gallery-thumbs">
-       <view class="gallery-thumb-row">
+       <view class="{{galleryUploadSlots.length ? 'gallery-thumb-row gallery-upload-grid' : 'gallery-thumb-row'}}">
         <view wx:for="{{imageBlocks}}" wx:key="media_id"
          class="gallery-thumb {{cover_media_id === item.media_id ? 'is-cover' : ''}} {{index === galleryDragFrom ? 'gallery-dragging' : galleryDragFrom >= 0 ? 'gallery-reordering' : ''}}"
          style="{{galleryDragFrom >= 0 ? 'transform: translateX(' + (index === galleryDragFrom ? galleryDragOffset : galleryShifts[index] || 0) + 'px);' : ''}}">
@@ -56,12 +56,26 @@
          <button wx:if="{{!serverReadOnly && galleryDragFrom < 0}}" class="gallery-image-actions" data-media-id="{{item.media_id}}"
           catchtap="openGalleryImageActions" disabled="{{busy || aiInlineStreaming || aiInlineConflict}}" aria-label="第{{index + 1}}张图片的更多操作"><text>⋯</text></button>
         </view>
+        <view wx:for="{{galleryUploadSlots}}" wx:key="key" class="gallery-thumb gallery-upload-tile">
+         <image src="{{item.path}}" mode="aspectFill" />
+         <block wx:if="{{item.state === 'failed'}}">
+          <button class="gallery-upload-retry" data-key="{{item.key}}" catchtap="retryGalleryUpload" aria-label="第{{imageBlocks.length + index + 1}}张上传失败，{{item.error}}，点击重试">
+           <text class="gallery-upload-failure">{{item.error}}</text><text>点击重试</text>
+          </button>
+          <button class="gallery-upload-remove" data-key="{{item.key}}" catchtap="removeGalleryUpload" aria-label="移除第{{imageBlocks.length + index + 1}}张失败的图片">×</button>
+         </block>
+         <text wx:elif="{{item.state === 'done'}}" class="gallery-upload-done">已上传</text>
+         <view wx:else class="gallery-upload-state">
+          <text>{{item.state === 'queued' ? '等待上传' : '上传中'}} {{item.progress}}%</text>
+          <view class="gallery-upload-track"><view style="width:{{item.progress}}%"></view></view>
+         </view>
+        </view>
         <button wx:if="{{!serverReadOnly}}" class="gallery-add-tile" bindtap="chooseMedia" aria-label="添加图片"
          disabled="{{busy || galleryDragFrom >= 0}}"><text class="gallery-add-plus" aria-hidden="{{true}}">+</text></button>
        </view>
       </scroll-view>
-      <view wx:if="{{(imageBlocks.length > 1 && !serverReadOnly) || notice === '有未保存修改'}}" class="gallery-meta">
-       <text wx:if="{{imageBlocks.length > 1 && !serverReadOnly}}">长按图片拖动排序</text>
+      <view wx:if="{{(imageBlocks.length > 1 && !galleryUploadSlots.length && !serverReadOnly) || notice === '有未保存修改'}}" class="gallery-meta">
+       <text wx:if="{{imageBlocks.length > 1 && !galleryUploadSlots.length && !serverReadOnly}}">长按图片拖动排序</text>
        <text wx:if="{{notice === '有未保存修改'}}" class="gallery-dirty" role="status">未保存</text>
       </view>
       <block wx:if="{{galleryCaptionID && !serverReadOnly}}">
@@ -76,7 +90,16 @@
       </block>
       <view wx:if="{{mediaUploadMessage}}" class="gallery-upload-status" role="status">{{mediaUploadMessage}}</view>
       <view class="editor-copy-group gallery-copy-group"><view class="editor-title-row"><input class="title-input" value="{{title}}" maxlength="80" data-field="title" bindinput="setField" placeholder="添加标题" aria-label="图文标题" bindkeyboardheightchange="onEditorKeyboardHeight" /><button wx:if="{{!layoutReadOnly && !serverReadOnly}}" class="text-action ai-action" bindtap="openAIWriting" data-target="title" disabled="{{busy || aiInlineStreaming}}">AI写标题</button></view><template is="editor-ai-suggestion" data="{{field: 'title', aiWritingTarget, aiInlineError, aiInlineNotice, aiSuggestion}}" /><view class="intro-field"><textarea class="compact-intro" value="{{postText}}" bindinput="editPostText" cursor-spacing="140" disable-default-padding auto-height maxlength="-1" placeholder="写点介绍（选填）" bindkeyboardheightchange="onEditorKeyboardHeight" /></view><button class="text-action ai-action" bindtap="openAIWriting" data-target="body" disabled="{{busy || aiInlineStreaming}}" loading="{{aiInlineStreaming && aiWritingTarget === 'body'}}"><mini-icon name="edit" size="28rpx" color="#806345" /><text>{{aiInlineStreaming && aiWritingTarget === 'body' ? '生成中' : 'AI写正文'}}</text></button><template is="editor-ai-suggestion" data="{{field: 'body', aiWritingTarget, aiInlineError, aiInlineNotice, aiSuggestion}}" /><view wx:if="{{!aiWritingTarget && (aiInlineError || aiInlineCanRestore || (aiInlineNotice && aiInlineNotice !== 'AI 正在生成介绍…'))}}" class="inline-ai-feedback" role="status"><text wx:if="{{aiInlineError}}" class="inline-ai-error">{{aiInlineError}}</text><text wx:elif="{{aiInlineNotice && aiInlineNotice !== 'AI 正在生成介绍…' && !(aiInlineNotice === '已生成' && aiInlineCanRestore)}}">{{aiInlineNotice}}</text><button wx:if="{{aiInlineCanRestore}}" class="text-action" bindtap="restoreInlineAIOriginal">恢复原介绍</button></view></view>
-      <label class="field gallery-tags-field"><text class="field-label">标签</text><input value="{{tagsText}}" bindinput="setTags" maxlength="200" placeholder="空格分隔，最多10个" bindkeyboardheightchange="onEditorKeyboardHeight" /></label>
+      <view class="field gallery-tags-field">
+       <view wx:for="{{galleryTags}}" wx:key="*this" class="gallery-tag">
+        <text># {{item}}</text><button wx:if="{{!serverReadOnly}}" class="gallery-tag-remove" data-index="{{index}}" bindtap="removeGalleryTag" aria-label="删除标签{{item}}">×</button>
+       </view>
+       <view wx:if="{{galleryTagInputOpen && !serverReadOnly}}" class="gallery-tag-editor">
+        <input value="{{galleryTagDraft}}" focus="{{true}}" bindinput="editGalleryTag" bindconfirm="addGalleryTag" maxlength="64" confirm-type="done" placeholder="输入一个标签" aria-label="标签名称" bindkeyboardheightchange="onEditorKeyboardHeight" />
+        <button class="gallery-tag-confirm" bindtap="addGalleryTag">完成</button>
+       </view>
+       <button wx:elif="{{!serverReadOnly && (!galleryTags || galleryTags.length < 10)}}" class="gallery-tag-add" bindtap="openGalleryTagInput" aria-label="添加标签">＋ 添加标签</button>
+      </view>
       <view wx:if="{{id}}" class="gallery-note-actions">
        <button wx:if="{{status === 'published' && version > 0}}" class="text-action" bindtap="openPublished" disabled="{{busy || aiInlineStreaming}}">分享已发布笔记</button>
        <template is="editor-management-actions" data="{{id, version, status, pinned, serverReadOnly, busy, aiInlineStreaming, aiInlineConflict}}" />
