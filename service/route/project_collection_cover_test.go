@@ -127,6 +127,14 @@ func TestPublishedProjectCollectionCoverReturnsBoundedJPEGAndRechecksRevocation(
 		t.Fatalf("unmodified cover status=%d bytes=%d", cached.Code, cached.Body.Len())
 	}
 
+	// Compression at the public proxy weakens an otherwise identical ETag.
+	req.Header.Set("If-None-Match", "W/"+etag)
+	cached = httptest.NewRecorder()
+	router.ServeHTTP(cached, req)
+	if cached.Code != http.StatusNotModified || cached.Body.Len() != 0 {
+		t.Fatalf("proxy-revalidated thumbnail status=%d bytes=%d", cached.Code, cached.Body.Len())
+	}
+
 	standalonePath := "/public/media/" + strings.Repeat("a", 32) + "/cover"
 	standalone := httptest.NewRecorder()
 	router.ServeHTTP(standalone, httptest.NewRequest(http.MethodGet, standalonePath, nil))
