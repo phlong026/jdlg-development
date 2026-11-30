@@ -282,6 +282,8 @@ type ServerConfig struct {
 	SM2PublicKey  string
 	// SM4密钥（16字节，128位，Base64编码）
 	SM4Key string
+	// HMAC请求验签密钥（与小程序端共享）
+	HMACKey string
 	// 环境标识：development 或 production
 	Env string
 }
@@ -358,6 +360,7 @@ func Init() *Config {
 			SM2PrivateKey: getEnv("SM2_PRIVATE_KEY", ""),
 			SM2PublicKey:  getEnv("SM2_PUBLIC_KEY", ""),
 			SM4Key:        getEnv("SM4_KEY", ""),
+			HMACKey:       getEnv("HMAC_KEY", ""),
 			Env:           getEnv("ENV", "development"),
 		},
 		COS: COSConfig{
