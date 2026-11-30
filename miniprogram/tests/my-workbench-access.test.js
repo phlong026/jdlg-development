@@ -316,3 +316,11 @@ test('首次权限核对超时可以重新核对，服务恢复后能打开客�
   page.onWorkbenchMenuTap(tap);
   assert.deepEqual(navigations, ['/pages/sharevisits/sharevisits']);
 });
+
+test('管理员登录在账号与服务网格的设置右侧并打开原登录入口', () => {
+  const { page, navigations } = loadPage();
+  assert.deepEqual(Array.from(page.data.serviceMenuItems.slice(-2), item => item.action), ['settings', 'adminLogin']);
+  page.onAccountMenuTap({ currentTarget: { dataset: { action: 'adminLogin' } } });
+  assert.match(navigations[0], /\/pages\/adminlogin\//);
+  assert.doesNotMatch(fs.readFileSync(path.join(pageRoot, 'my.wxml'), 'utf8'), /class="admin-entry"/);
+});
