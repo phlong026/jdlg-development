@@ -29,7 +29,7 @@ function protectedPath(url) {
 
 function publicReadPath(path) {
   return /^\/api\/v1\/miniprogram\/tracking\/media\/[A-Za-z0-9_-]{32}(?:\?.*)?$/.test(path)
-    || /^\/api\/v1\/miniprogram\/tracking\/project-collections\/[A-Za-z0-9_-]{8,128}\/versions\/[1-9]\d*\/items\/\d+\/media\/[A-Za-z0-9_-]{8,128}(?:\?.*)?$/.test(path);
+    || /^\/api\/v1\/miniprogram\/tracking\/project-collections\/[A-Za-z0-9_-]{8,128}\/versions\/[1-9]\d*\/items\/\d+\/media\/[A-Za-z0-9_-]{8,128}(?:\/cover)?(?:\?.*)?$/.test(path);
 }
 
 function currentIdentity(expected) {

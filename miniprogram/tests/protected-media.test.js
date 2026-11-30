@@ -66,8 +66,10 @@ test('published content and collection media remain remote without an account', 
   storage.userInfo = {};
   const published = `https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/${publicMediaID}`;
   const collection = `https://api.jiadilingguang.com/api/v1/miniprogram/tracking/project-collections/collection-0001/versions/2/items/0/media/${publicMediaID}`;
+  const collectionCover = `${collection}/cover`;
   assert.equal(await media.resolveProtectedMediaURL(published), published);
   assert.equal(await media.resolveProtectedMediaURL(collection), collection);
+  assert.equal(await media.resolveProtectedMediaURL(collectionCover), collectionCover);
   assert.equal(downloads.length, 0);
 });
 

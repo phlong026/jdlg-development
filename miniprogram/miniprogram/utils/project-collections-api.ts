@@ -47,10 +47,36 @@ function publicCollectionPath(id, version) {
 function workbenchContext() { return request(WORKBENCH + '/context'); }
 function listCandidates(query) { return request(collectionPath() + '/candidates' + queryString(query)); }
 function listCollections(query) { return request(collectionPath() + queryString(query)); }
+function discoverCollections(query) { return request(collectionPath() + '/discover' + queryString(query)); }
+function copyPublishedCollection(id, version, input) {
+  return request(collectionPath(id) + '/versions/' + Number(version) + '/copy', 'POST', input);
+}
+async function listAllCollections() {
+  const items = [], seen = new Set(), cursors = new Set();
+  let cursor = '';
+  for (let page = 0; page < 100; page += 1) {
+    const result = await listCollections({ limit: 100, cursor });
+    for (const item of result.items || []) if (!seen.has(item.collection_id)) { seen.add(item.collection_id); items.push(item); }
+    cursor = result.next_cursor || '';
+    if (!cursor) return { items, max_items: result.max_items || MAX_ITEMS };
+    if (cursors.has(cursor)) throw new Error('合集分页未更新，请重新加载');
+    cursors.add(cursor);
+  }
+  throw new Error('合集数量过多，请联系管理员整理后重试');
+}
+function organizeCollections(input) { return request(collectionPath() + '/organize', 'POST', input); }
+function listContentTags() { return request(WORKBENCH + '/content-tags'); }
+function createContentTag(input) { return request(WORKBENCH + '/content-tags', 'POST', input); }
+function renameContentTag(id, input) { return request(WORKBENCH + '/content-tags/' + encodeURIComponent(id), 'PATCH', input); }
+function deleteContentTag(id, revision) { return request(WORKBENCH + '/content-tags/' + encodeURIComponent(id), 'DELETE', { expected_revision: revision }); }
+function contentTagAssignments(ids) { return request(WORKBENCH + '/content-tags/assignments', 'POST', { content_ids: ids }); }
+function batchContentTags(input) { return request(WORKBENCH + '/content-tags/batch', 'POST', input); }
 function getCollection(id) { return request(collectionPath(id)); }
 function saveCollection(input, id) { return request(collectionPath(id), id ? 'PATCH' : 'POST', input); }
 function deleteCollectionDraft(id, revision) { return request(collectionPath(id), 'DELETE', { expected_revision: Number(revision) }); }
 function deleteCollection(id, revision) { return request(collectionPath(id) + '/delete', 'POST', { expected_revision: Number(revision) }); }
+function dissolveCollection(id, revision) { return request(collectionPath(id) + '/dissolve', 'POST', { expected_revision: Number(revision) }); }
+function reorderCollection(id, revision, direction) { return request(collectionPath(id) + '/reorder', 'POST', { expected_revision: Number(revision), direction: Number(direction) }); }
 function previewCollection(id, revision) { return request(collectionPath(id) + '/preview', 'POST', { expected_revision: Number(revision) }); }
 function publishCollection(id, revision, previewToken, key) {
   return request(collectionPath(id) + '/publish', 'POST', { expected_revision: Number(revision), preview_token: previewToken, idempotency_key: key });
@@ -63,13 +89,15 @@ function openPublishedItem(id, version, position) { return request(publicCollect
 function mutationKey(prefix) { return prefix + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10); }
 function mediaURL(value) {
   const url = String(value || '');
-  if (url.startsWith(PUBLIC + '/media/') || /^\/api\/v1\/miniprogram\/tracking\/project-collections\/[A-Za-z0-9_-]{8,128}\/versions\/[1-9]\d*\/items\/\d+\/media\/[A-Za-z0-9_-]+$/.test(url)) return ORIGIN + url;
+  if (url.startsWith(PUBLIC + '/media/') || /^\/api\/v1\/miniprogram\/tracking\/project-collections\/[A-Za-z0-9_-]{8,128}\/versions\/[1-9]\d*\/items\/\d+\/media\/[A-Za-z0-9_-]+(?:\/cover)?$/.test(url)) return ORIGIN + url;
   return /^https:\/\//.test(url) ? url : '';
 }
 
 module.exports = {
   ORIGIN, WORKBENCH, PUBLIC, MAX_ITEMS, request, workbenchContext,
-  listCandidates, listCollections, getCollection, saveCollection, deleteCollectionDraft, deleteCollection,
+  listCandidates, listCollections, listAllCollections, organizeCollections, getCollection, saveCollection, deleteCollectionDraft, deleteCollection, dissolveCollection, reorderCollection,
+  discoverCollections, copyPublishedCollection,
+  listContentTags, createContentTag, renameContentTag, deleteContentTag, contentTagAssignments, batchContentTags,
   previewCollection, publishCollection, revokeCollection,
   readPublishedCollection, openPublishedItem, mutationKey, mediaURL,
 };

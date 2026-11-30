@@ -1,0 +1,24 @@
+<view wx:if="{{visible}}" class="organization-mask" catchtap="close" catchtouchmove="noop">
+  <view class="organization-sheet" catchtap="noop">
+    <view class="sheet-head"><button wx:if="{{creating}}" class="text-action" bindtap="cancelCreate" disabled="{{busy}}">返回</button><text>{{creating ? (isTags ? '新建标签' : '新建合集') : title}}</text><button class="close" bindtap="close" disabled="{{busy}}" aria-label="关闭">×</button></view>
+    <view wx:if="{{creating}}" class="create-form">
+      <text class="label">{{isTags ? '标签名称' : '合集名称'}}</text><input value="{{createName}}" bindinput="setCreateName" maxlength="{{isTags ? 20 : 80}}" placeholder="请输入名称" disabled="{{busy}}" />
+      <block wx:if="{{!isTags}}"><text class="label">创建位置</text><picker range="{{parentChoices}}" range-key="title" value="{{parentIndex}}" bindchange="setParent" disabled="{{busy}}"><view class="parent-choice"><text>{{parentChoices[parentIndex].title}}</text><t-icon name="chevron-right" size="20px" /></view></picker><text class="hint">{{parentIndex ? '将创建为子合集' : '将创建为主合集'}}</text><text class="hint">原有 {{selectedCount}} 个勾选将保留</text></block>
+    </view>
+    <block wx:else>
+      <text wx:if="{{!managing}}" class="summary">{{isRemoval ? '只解除选定的关联，笔记仍然保留' : isTags ? '为选中的 ' + items.length + ' 篇笔记添加标签' : '可选择主合集或子合集，支持多选'}}</text>
+      <view class="search-row"><t-icon name="search" size="19px" /><input value="{{keyword}}" bindinput="setKeyword" placeholder="{{isTags ? '搜索标签' : '搜索合集'}}" disabled="{{busy}}" /></view>
+      <view wx:if="{{!isRemoval}}" class="new-row"><button class="text-action" bindtap="startCreate" disabled="{{busy || loading}}">＋ {{isTags ? '新建标签' : '新建合集'}}</button></view>
+      <view wx:if="{{recentRows.length}}" class="recent"><text class="hint">最近使用</text><button wx:for="{{recentRows}}" wx:key="collection_id" data-id="{{item.collection_id}}" bindtap="selectRecent" class="recent-chip">{{item.path_title}}</button></view>
+      <view wx:if="{{loading}}" class="empty">正在加载…</view>
+      <scroll-view wx:else scroll-y class="organization-list">
+        <view wx:if="{{!rows.length}}" class="empty">{{keyword ? '未找到匹配项' : isRemoval ? '选中的笔记暂无可移出的关联' : isTags ? '暂无标签，可直接新建' : '暂无合集，可直接新建'}}</view>
+        <block wx:if="{{isTags}}"><view wx:for="{{rows}}" wx:key="tag_id" class="option-row {{item.disabled ? 'disabled' : ''}}" data-id="{{item.tag_id}}" bindtap="onTagRow"><view wx:if="{{!managing}}" class="check {{item.checked ? 'checked' : ''}}" aria-role="checkbox" aria-checked="{{item.checked}}">{{item.checked ? '✓' : ''}}</view><text class="option-name">{{item.name}}</text><text wx:if="{{!managing}}" class="hint">{{item.existing_count}}/{{items.length}} 篇已有</text><t-icon wx:else name="more" size="22px" /></view></block>
+        <block wx:else><view wx:for="{{rows}}" wx:key="collection_id" class="collection-option {{item.depth ? 'child' : ''}}"><button class="expand" wx:if="{{!item.depth}}" data-id="{{item.collection_id}}" bindtap="expand" aria-label="展开或收起子合集" aria-expanded="{{item.expanded}}"><t-icon name="{{item.expanded ? 'chevron-down' : 'chevron-right'}}" size="21px" /></button><button class="option-main {{item.disabled ? 'disabled' : ''}}" data-id="{{item.collection_id}}" bindtap="toggleCollection" disabled="{{item.disabled || busy}}"><t-icon wx:if="{{!item.depth}}" name="folder" size="24px" color="#a87943" /><view class="option-name"><text>{{item.title}}{{item.status === 'revoked' ? '（已撤回）' : ''}}</text><text wx:if="{{isRemoval}}" class="hint block">{{item.existing_count}} 篇已加入</text></view><view class="check {{item.checked ? 'checked' : ''}}" aria-role="checkbox" aria-checked="{{item.checked}}">{{item.checked ? '✓' : ''}}</view></button><button wx:if="{{!item.depth && !isRemoval && item.can_create}}" class="new-child" data-parent="{{item.collection_id}}" bindtap="startCreate" disabled="{{busy}}" aria-label="在此主合集中新建子合集">＋子合集</button></view></block>
+      </scroll-view>
+      <text wx:if="{{!isTags}}" class="hint rule">仅加入所勾选的位置；浏览主合集时汇总子合集笔记。</text><text wx:elif="{{!managing}}" class="hint rule">{{isRemoval ? '只移除勾选的标签，保留笔记和其他标签。' : '只增加所选标签，保留每篇笔记原有的其他标签。'}}</text>
+    </block>
+    <view wx:if="{{error}}" class="error" role="alert">{{error}}<button wx:if="{{!busy && !creating}}" class="text-action" bindtap="open">重新加载</button></view>
+    <view class="sheet-footer"><button wx:if="{{creating}}" class="primary" bindtap="saveCreated" loading="{{busy}}" disabled="{{busy || !createName}}">{{managing ? '创建标签' : '创建并选中'}}</button><button wx:elif="{{managing}}" class="primary" bindtap="close">完成</button><button wx:else class="primary" bindtap="apply" loading="{{busy}}" disabled="{{busy || loading || (!selectedCount && mode !== 'membership')}}">{{actionText}}</button></view>
+  </view>
+</view>

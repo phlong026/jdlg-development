@@ -1,0 +1,145 @@
+package route
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"image"
+	"image/jpeg"
+	"math/rand"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"service/tracking"
+)
+
+type publishedCollectionCoverFixture struct {
+	collection tracking.PublishedProjectCollection
+	content    tracking.Content
+	mediaPath  string
+	source     []byte
+}
+
+func newPublishedCollectionCoverRouter(t *testing.T, scope tracking.Scope) (*gin.Engine, *tracking.Service, *testPrivateObjects) {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	svc := tracking.New(&governanceTestStore{records: map[string]tracking.Record{}}, tracking.Config{
+		Tenant: scope.Tenant, ContentEnabled: true,
+		Routes: map[string]tracking.Route{"pages/contentreader/contentreader": {Public: true}},
+	})
+	source := &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
+	svc.MediaObjects = source
+	svc.CoverObjects = &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
+	router := gin.New()
+	router.GET("/public/project-collections/:id/versions/:version/items/:position/media/:media/cover", func(c *gin.Context) {
+		servePublishedProjectCollectionItemCover(c, svc)
+	})
+	return router, svc, source
+}
+
+func publishCollectionCoverFixture(t *testing.T, svc *tracking.Service, objects *testPrivateObjects, scope tracking.Scope, suffix string, kind string, mime string, data []byte) publishedCollectionCoverFixture {
+	t.Helper()
+	mediaID := strings.Repeat(suffix, 32)
+	asset := tracking.Asset{ID: mediaID, Kind: kind, MIME: mime, URL: "/api/v1/miniprogram/tracking/media/" + mediaID}
+	if kind == "image" {
+		asset.Width, asset.Height = 1400, 1000
+	}
+	if err := svc.AddMedia(context.Background(), scope, asset, scope.Owners[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := objects.Put(context.Background(), scope.Tenant, mediaID, data, mime); err != nil {
+		t.Fatal(err)
+	}
+	body := "正文"
+	bodyFormat := "plain"
+	coverID := ""
+	if kind == "image" {
+		bodyFormat = "article_v2"
+		bodyBytes, _ := json.Marshal(map[string]any{"schema": 1, "presentation": "gallery", "blocks": []map[string]string{{"kind": "image", "media_id": mediaID}}})
+		body, coverID = string(bodyBytes), mediaID
+	}
+	draft, err := svc.SaveContent(context.Background(), scope, "", tracking.Draft{Title: "合集封面" + suffix, Body: body, BodyFormat: bodyFormat, Rights: "own", Owner: scope.Owners[0], CoverID: coverID, MediaIDs: []string{mediaID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := svc.Preview(context.Background(), scope, draft.ID, draft.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := svc.Publish(context.Background(), scope, draft.ID, draft.Revision, preview["preview_token"].(string), "cover-source-"+suffix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := published["content"].(tracking.Content)
+	collection, err := svc.SaveProjectCollection(context.Background(), scope, "", tracking.ProjectCollectionDraft{Title: "封面合集" + suffix, Owner: scope.Owners[0], IdempotencyKey: "cover-collection-create-" + suffix, Items: []tracking.ProjectCollectionItemInput{{ContentID: content.ID, ContentVersion: content.Version}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collectionPreview, err := svc.PreviewProjectCollection(context.Background(), scope, collection.ID, collection.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishedCollection, err := svc.PublishProjectCollection(context.Background(), scope, collection.ID, collection.Revision, collectionPreview.PreviewToken, "cover-collection-publish-"+suffix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/public/project-collections/" + collection.ID + "/versions/" + strconv.Itoa(publishedCollection.Version) + "/items/0/media/" + mediaID + "/cover"
+	return publishedCollectionCoverFixture{collection: publishedCollection, content: content, mediaPath: path, source: data}
+}
+
+func TestPublishedProjectCollectionCoverReturnsBoundedJPEGAndRechecksRevocation(t *testing.T) {
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	router, svc, objects := newPublishedCollectionCoverRouter(t, scope)
+	picture := image.NewGray(image.Rect(0, 0, 1400, 1000))
+	rand.New(rand.NewSource(47)).Read(picture.Pix)
+	var encoded bytes.Buffer
+	if err := jpeg.Encode(&encoded, picture, &jpeg.Options{Quality: 95}); err != nil {
+		t.Fatal(err)
+	}
+	fixture := publishCollectionCoverFixture(t, svc, objects, scope, "a", "image", "image/jpeg", encoded.Bytes())
+
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, fixture.mediaPath, nil))
+	config, err := jpeg.DecodeConfig(bytes.NewReader(response.Body.Bytes()))
+	if response.Code != http.StatusOK || err != nil || config.Width != 480 || config.Height != 480 || response.Body.Len() >= len(fixture.source) {
+		t.Fatalf("cover status=%d config=%+v decode=%v sizes=%d/%d", response.Code, config, err, response.Body.Len(), len(fixture.source))
+	}
+	if response.Header().Get("Cache-Control") != "private, no-store" || response.Header().Get("Content-Type") != "image/jpeg" || response.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("cover headers=%v", response.Header())
+	}
+
+	if _, err = svc.Revoke(context.Background(), scope, fixture.content.ID, fixture.content.Revision, "撤回来源", "cover-source-revoke-a"); err != nil {
+		t.Fatal(err)
+	}
+	revoked := httptest.NewRecorder()
+	router.ServeHTTP(revoked, httptest.NewRequest(http.MethodGet, fixture.mediaPath, nil))
+	if revoked.Code != http.StatusNotFound || revoked.Header().Get("Content-Type") == "image/jpeg" {
+		t.Fatalf("revoked source leaked cover status=%d body=%q", revoked.Code, revoked.Body.String())
+	}
+
+	second := publishCollectionCoverFixture(t, svc, objects, scope, "b", "image", "image/jpeg", encoded.Bytes())
+	if _, err = svc.RevokeProjectCollection(context.Background(), scope, second.collection.ID, second.collection.Revision, "撤回合集", "cover-collection-revoke-b"); err != nil {
+		t.Fatal(err)
+	}
+	collectionRevoked := httptest.NewRecorder()
+	router.ServeHTTP(collectionRevoked, httptest.NewRequest(http.MethodGet, second.mediaPath, nil))
+	if collectionRevoked.Code != http.StatusNotFound || collectionRevoked.Header().Get("Content-Type") == "image/jpeg" {
+		t.Fatalf("revoked collection leaked cover status=%d body=%q", collectionRevoked.Code, collectionRevoked.Body.String())
+	}
+}
+
+func TestPublishedProjectCollectionCoverRejectsDeclaredNonImageWithoutOriginalFallback(t *testing.T) {
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	router, svc, objects := newPublishedCollectionCoverRouter(t, scope)
+	fixture := publishCollectionCoverFixture(t, svc, objects, scope, "c", "video", "video/mp4", []byte("original-video-bytes"))
+	reads := objects.gets
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, fixture.mediaPath, nil))
+	if response.Code != http.StatusNotFound || response.Body.Len() != 0 || objects.gets != reads {
+		t.Fatalf("non-image fallback status=%d body=%q source_reads=%d", response.Code, response.Body.String(), objects.gets-reads)
+	}
+}

@@ -36,6 +36,9 @@ type RecordQuery struct {
 	// them into the query so media/content pagination never scans a whole tenant.
 	TitleSearch string
 	AssetKinds  []string
+	// SearchPublishedTitle resolves the latest fixed version of a content row
+	// before matching its title. Only applies to a nonempty TitleSearch.
+	SearchPublishedTitle bool
 	// ProjectNoteActiveMembers excludes revoked memberships before paging.
 	ProjectNoteActiveMembers bool
 	// Private project search/status predicates apply before keyset pagination.
@@ -229,6 +232,20 @@ func scopedRecords(r Repository, kind string, q RecordQuery) ([]Record, error) {
 	if err != nil {
 		return nil, err
 	}
+	if q.Limit > 0 {
+		sort.Slice(rows, func(i, j int) bool {
+			if rows[i].At.Equal(rows[j].At) {
+				if q.Descending {
+					return rows[i].ID > rows[j].ID
+				}
+				return rows[i].ID < rows[j].ID
+			}
+			if q.Descending {
+				return rows[i].At.After(rows[j].At)
+			}
+			return rows[i].At.Before(rows[j].At)
+		})
+	}
 	out := []Record{}
 	budget := readBudget{}
 	for _, row := range rows {
@@ -249,21 +266,9 @@ func scopedRecords(r Repository, kind string, q RecordQuery) ([]Record, error) {
 			return nil, err
 		}
 		out = append(out, row)
-	}
-	if q.Limit > 0 && len(out) > q.Limit {
-		sort.Slice(out, func(i, j int) bool {
-			if out[i].At.Equal(out[j].At) {
-				if q.Descending {
-					return out[i].ID > out[j].ID
-				}
-				return out[i].ID < out[j].ID
-			}
-			if q.Descending {
-				return out[i].At.After(out[j].At)
-			}
-			return out[i].At.Before(out[j].At)
-		})
-		out = out[:q.Limit]
+		if q.Limit > 0 && len(out) == q.Limit {
+			break
+		}
 	}
 	return out, nil
 }
@@ -371,7 +376,25 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 			if json.Unmarshal(row.Payload, &content) != nil {
 				return false, ErrUnavailable
 			}
-			if (q.TitleSearch != "" && !strings.Contains(strings.ToLower(content.Title), strings.ToLower(q.TitleSearch))) || q.AssetKinds != nil {
+			title := content.Title
+			if q.TitleSearch != "" && q.SearchPublishedTitle {
+				if content.Version < 1 {
+					return false, nil
+				}
+				version, err := r.Get("version", contentKey(row.ID, content.Version))
+				if errors.Is(err, ErrNotFound) {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
+				var published Content
+				if version.Owner != row.Owner || json.Unmarshal(version.Payload, &published) != nil {
+					return false, ErrUnavailable
+				}
+				title = published.Title
+			}
+			if (q.TitleSearch != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(q.TitleSearch))) || q.AssetKinds != nil {
 				return false, nil
 			}
 		default:

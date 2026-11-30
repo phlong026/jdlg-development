@@ -38,12 +38,22 @@ func configureContentMedia(svc *tracking.Service, cfg *config.Config) {
 	if region == "" {
 		region = cfg.COS.Region
 	}
-	store, err := contentstorage.NewCOSStore(&contentstorage.Config{Enabled: true, Bucket: bucket, Region: region, PrivatePrefix: os.Getenv("CONTENT_MEDIA_COS_PREFIX"), SecretID: cfg.COS.SecretID, SecretKey: cfg.COS.SecretKey})
+	mediaPrefix := os.Getenv("CONTENT_MEDIA_COS_PREFIX")
+	if mediaPrefix == "" {
+		mediaPrefix = contentstorage.DefaultPrivatePrefix
+	}
+	store, err := contentstorage.NewCOSStore(&contentstorage.Config{Enabled: true, Bucket: bucket, Region: region, PrivatePrefix: mediaPrefix, SecretID: cfg.COS.SecretID, SecretKey: cfg.COS.SecretKey})
 	if err != nil {
 		log.Printf("[content-media] error disabled reason=private_cos_configuration error_type=%T", err)
 		return
 	}
 	svc.MediaObjects = store
+	coverStore, err := contentstorage.NewCOSStore(&contentstorage.Config{Enabled: true, Bucket: bucket, Region: region, PrivatePrefix: strings.TrimRight(mediaPrefix, "/") + "/workbench-covers", SecretID: cfg.COS.SecretID, SecretKey: cfg.COS.SecretKey})
+	if err != nil {
+		log.Printf("[content-media] error operation=cover_store_configuration error_type=%T", err)
+		return
+	}
+	svc.CoverObjects = coverStore
 }
 func contentMediaConfigured(svc *tracking.Service) bool {
 	switch os.Getenv("CONTENT_MEDIA_STORAGE") {

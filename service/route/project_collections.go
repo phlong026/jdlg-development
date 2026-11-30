@@ -2,6 +2,7 @@ package route
 
 import (
 	"errors"
+	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -49,13 +50,31 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 			trackingResponse(c, nil, err)
 			return
 		}
-		out, err := svc.ProjectCollectionCandidates(c.Request.Context(), currentScope, c.Query("cursor"), limit)
+		out, err := svc.ProjectCollectionCandidates(c.Request.Context(), currentScope, c.Query("cursor"), limit, c.Query("q"))
+		trackingResponse(c, out, err)
+	})
+	collections.GET("/discover", newProjectCollectionDiscoveryHandler(svc))
+	collections.POST("/:id/versions/:version/copy", func(c *gin.Context) {
+		var input tracking.ProjectCollectionCopyInput
+		if !trackingBindLimit(c, &input, 8<<10) {
+			return
+		}
+		version, _ := strconv.Atoi(c.Param("version"))
+		out, err := svc.CopyPublishedProjectCollection(c.Request.Context(), scope(c), c.Param("id"), version, input)
 		trackingResponse(c, out, err)
 	})
 	collections.GET("", func(c *gin.Context) {
 		limit, _ := strconv.Atoi(c.Query("limit"))
 		out, err := svc.ProjectCollections(c.Request.Context(), scope(c), c.Query("cursor"), limit)
 		trackingResponse(c, out, err)
+	})
+	collections.POST("/organize", func(c *gin.Context) {
+		var input tracking.ProjectCollectionOrganizeRequest
+		if !trackingBindLimit(c, &input, 128<<10) {
+			return
+		}
+		out, err := svc.OrganizeProjectCollections(c.Request.Context(), scope(c), input)
+		projectCollectionResponse(c, out, err)
 	})
 	collections.POST("", func(c *gin.Context) {
 		var input tracking.ProjectCollectionDraft
@@ -95,6 +114,25 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 			return
 		}
 		out, err := svc.DeleteProjectCollection(c.Request.Context(), scope(c), c.Param("id"), input.Revision)
+		trackingResponse(c, out, err)
+	})
+	collections.POST("/:id/dissolve", func(c *gin.Context) {
+		var input struct {
+			Revision int `json:"expected_revision"`
+		}
+		if !trackingBind(c, &input) {
+			return
+		}
+		out, err := svc.DissolveProjectCollection(c.Request.Context(), scope(c), c.Param("id"), input.Revision)
+		trackingResponse(c, out, err)
+	})
+	collections.POST("/:id/reorder", func(c *gin.Context) {
+		var input tracking.ProjectCollectionReorder
+		if !trackingBind(c, &input) {
+			return
+		}
+		input.CollectionID = c.Param("id")
+		out, err := svc.ReorderProjectCollection(c.Request.Context(), scope(c), input)
 		trackingResponse(c, out, err)
 	})
 	collections.POST("/:id/preview", func(c *gin.Context) {
@@ -152,6 +190,14 @@ func registerPublicProjectCollectionHandlers(group *gin.RouterGroup, svc *tracki
 			return
 		}
 		out, err := svc.OpenPublishedProjectCollectionItem(c.Request.Context(), c.Param("id"), version, position)
+		if errors.Is(err, tracking.ErrProjectCollectionItemUnavailable) {
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
+				"code": http.StatusNotFound,
+				"msg":  tracking.ErrProjectCollectionItemUnavailable.Error(),
+				"data": gin.H{"reason": "project_collection_item_unavailable"},
+			})
+			return
+		}
 		trackingResponse(c, out, err)
 	})
 	collections.GET("/:id/versions/:version/items/:position/content", func(c *gin.Context) {
@@ -179,6 +225,9 @@ func registerPublicProjectCollectionHandlers(group *gin.RouterGroup, svc *tracki
 	}
 	collections.GET("/:id/versions/:version/items/:position/media/:media", serveItemMedia)
 	collections.HEAD("/:id/versions/:version/items/:position/media/:media", serveItemMedia)
+	collections.GET("/:id/versions/:version/items/:position/media/:media/cover", func(c *gin.Context) {
+		servePublishedProjectCollectionItemCover(c, svc)
+	})
 }
 
 func projectCollectionPosition(c *gin.Context) (int, int, bool) {

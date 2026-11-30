@@ -1,0 +1,122 @@
+package route
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"service/contentstorage"
+	"service/function"
+	"service/tracking"
+)
+
+const maxContentCoverBytes = 1 << 20
+
+// A cold miss decodes a full source bitmap. Bound concurrent decodes across all
+// owners independently of network concurrency for already rendered covers.
+var contentCoverRenderSlots = [...]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)}
+
+func serveWorkbenchCover(c *gin.Context, svc *tracking.Service, scope tracking.Scope) {
+	id := c.Param("id")
+	if !validStoredMediaID(id) {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	asset, err := svc.Media(c.Request.Context(), &scope, id)
+	if err != nil {
+		trackingResponse(c, nil, err)
+		return
+	}
+	if asset.ID != id || asset.Kind != "image" {
+		c.Status(http.StatusNotFound)
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	defer cancel()
+	data, err := loadWorkbenchCover(ctx, svc, asset)
+	if err != nil {
+		if errors.Is(err, contentstorage.ErrNotFound) {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		log.Printf("[content-media] error operation=workbench_cover asset=%s error_type=%T", id, err)
+		c.Status(http.StatusServiceUnavailable)
+		return
+	}
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Data(http.StatusOK, "image/jpeg", data)
+}
+
+func loadWorkbenchCover(ctx context.Context, svc *tracking.Service, asset tracking.Asset) ([]byte, error) {
+	// Keep the list rendition key stable across deployments and callers.
+	return loadCachedContentCover(ctx, svc, "workbench-square-480-jpeg74-v1\x00"+svc.Config.Tenant+"\x00"+asset.ID, func() ([]byte, error) {
+		source, err := readContentCoverSource(ctx, svc, asset)
+		if err != nil {
+			return nil, err
+		}
+		return function.BuildWorkbenchCover(source)
+	})
+}
+
+func readContentCoverSource(ctx context.Context, svc *tracking.Service, asset tracking.Asset) ([]byte, error) {
+	source, found, err := readContentMedia(ctx, svc, asset.ID, contentMediaLimit(asset))
+	if err == nil && !found {
+		return nil, contentstorage.ErrNotFound
+	}
+	return source, err
+}
+
+func loadCachedContentCover(ctx context.Context, svc *tracking.Service, cacheSeed string, render func() ([]byte, error)) ([]byte, error) {
+	if svc.CoverObjects == nil && os.Getenv("CONTENT_MEDIA_STORAGE") == "cos" {
+		return nil, contentstorage.ErrUnavailable
+	}
+	sum := sha256.Sum256([]byte(cacheSeed))
+	key := hex.EncodeToString(sum[:16])
+	data, err := readCachedContentCover(ctx, svc, key)
+	if !errors.Is(err, contentstorage.ErrNotFound) {
+		return data, err
+	}
+	slot := contentCoverRenderSlots[int(sum[0])%len(contentCoverRenderSlots)]
+	select {
+	case slot <- struct{}{}:
+		defer func() { <-slot }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	data, err = readCachedContentCover(ctx, svc, key)
+	if !errors.Is(err, contentstorage.ErrNotFound) {
+		return data, err
+	}
+	data, err = render()
+	if err != nil {
+		return nil, err
+	}
+	if svc.CoverObjects != nil {
+		err = svc.CoverObjects.Put(ctx, svc.Config.Tenant, key, data, "image/jpeg")
+	} else {
+		err = storeContentMedia(ctx, svc, key, data, "image/jpeg")
+	}
+	return data, err
+}
+
+func readCachedContentCover(ctx context.Context, svc *tracking.Service, key string) ([]byte, error) {
+	if svc.CoverObjects != nil {
+		data, mime, err := svc.CoverObjects.Get(ctx, svc.Config.Tenant, key, maxContentCoverBytes)
+		if err == nil && mime != "image/jpeg" {
+			return nil, contentstorage.ErrIntegrity
+		}
+		return data, err
+	}
+	data, found, err := readContentMedia(ctx, svc, key, maxContentCoverBytes)
+	if err == nil && !found {
+		return nil, contentstorage.ErrNotFound
+	}
+	return data, err
+}
