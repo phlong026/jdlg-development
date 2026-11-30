@@ -116,6 +116,25 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 		out, err := svc.DeleteProjectCollection(c.Request.Context(), scope(c), c.Param("id"), input.Revision)
 		trackingResponse(c, out, err)
 	})
+	collections.POST("/:id/dissolve", func(c *gin.Context) {
+		var input struct {
+			Revision int `json:"expected_revision"`
+		}
+		if !trackingBind(c, &input) {
+			return
+		}
+		out, err := svc.DissolveProjectCollection(c.Request.Context(), scope(c), c.Param("id"), input.Revision)
+		trackingResponse(c, out, err)
+	})
+	collections.POST("/:id/reorder", func(c *gin.Context) {
+		var input tracking.ProjectCollectionReorder
+		if !trackingBind(c, &input) {
+			return
+		}
+		input.CollectionID = c.Param("id")
+		out, err := svc.ReorderProjectCollection(c.Request.Context(), scope(c), input)
+		trackingResponse(c, out, err)
+	})
 	collections.POST("/:id/preview", func(c *gin.Context) {
 		var input struct {
 			Revision int `json:"expected_revision"`
@@ -206,6 +225,9 @@ func registerPublicProjectCollectionHandlers(group *gin.RouterGroup, svc *tracki
 	}
 	collections.GET("/:id/versions/:version/items/:position/media/:media", serveItemMedia)
 	collections.HEAD("/:id/versions/:version/items/:position/media/:media", serveItemMedia)
+	collections.GET("/:id/versions/:version/items/:position/media/:media/cover", func(c *gin.Context) {
+		servePublishedProjectCollectionItemCover(c, svc)
+	})
 }
 
 func projectCollectionPosition(c *gin.Context) (int, int, bool) {

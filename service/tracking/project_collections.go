@@ -43,8 +43,11 @@ type ProjectCollectionDraft struct {
 	Description string `json:"description,omitempty"`
 	Owner       string `json:"owner_id"`
 	// nil keeps the current parent on update; a pointer to "" moves to root.
-	ParentID *string                      `json:"parent_id,omitempty"`
-	Items    []ProjectCollectionItemInput `json:"items"`
+	ParentID *string `json:"parent_id,omitempty"`
+	// nil keeps the current position on update. New collections default to
+	// creation time so older records still sort consistently without migration.
+	SortOrder *int64                       `json:"sort_order,omitempty"`
+	Items     []ProjectCollectionItemInput `json:"items"`
 	// CoverItemIndex 指定用第几个条目的封面作为合集封面；nil/越界/该条无封面
 	// 一律回退"第一个有封面的条目"（历史行为）。(B12 合集封面自选)
 	CoverItemIndex *int `json:"cover_item_index,omitempty"`
@@ -70,6 +73,7 @@ type ProjectCollectionItem struct {
 type ProjectCollection struct {
 	ID             string                  `json:"collection_id"`
 	ParentID       string                  `json:"parent_id,omitempty"`
+	SortOrder      int64                   `json:"sort_order,omitempty"`
 	Title          string                  `json:"title"`
 	Description    string                  `json:"description,omitempty"`
 	Owner          string                  `json:"owner_id"`
@@ -123,6 +127,12 @@ type ProjectCollectionDeletion struct {
 	Revision     int       `json:"revision"`
 	Status       string    `json:"status"`
 	DeletedAt    time.Time `json:"deleted_at"`
+}
+
+type ProjectCollectionReorder struct {
+	CollectionID     string `json:"collection_id"`
+	ExpectedRevision int    `json:"expected_revision"`
+	Direction        int    `json:"direction"`
 }
 
 type projectCollectionCreateRequest struct {
@@ -238,6 +248,40 @@ func projectCollectionChildren(r Repository, scope Scope, parent ProjectCollecti
 	return children, indexes, nil
 }
 
+func projectCollectionSiblings(r Repository, scope Scope, collection ProjectCollection) ([]ProjectCollection, error) {
+	rows, err := scopedRecords(r, projectCollectionKind, RecordQuery{Owners: scope.Owners, VisitorKeys: []string{projectCollectionActorKey(scope.Actor)}, ExactVisitors: true})
+	if err != nil {
+		return nil, err
+	}
+	siblings := make([]ProjectCollection, 0, len(rows))
+	for _, row := range rows {
+		var stored projectCollectionStored
+		if json.Unmarshal(row.Payload, &stored) != nil || stored.ID != row.ID || stored.Owner != row.Owner || stored.CreatorActor != scope.Actor {
+			return nil, ErrUnavailable
+		}
+		if stored.Status == "deleted" || stored.ParentID != collection.ParentID || stored.Owner != collection.Owner {
+			continue
+		}
+		stored.ProjectCollection.CreatorActor = stored.CreatorActor
+		stored.ProjectCollection.referenceOwners = stored.ReferenceOwners
+		siblings = append(siblings, stored.ProjectCollection)
+	}
+	sort.Slice(siblings, func(i, j int) bool {
+		left, right := siblings[i].SortOrder, siblings[j].SortOrder
+		if left == 0 {
+			left = siblings[i].CreatedAt.UnixMilli() * 1000
+		}
+		if right == 0 {
+			right = siblings[j].CreatedAt.UnixMilli() * 1000
+		}
+		if left == right {
+			return siblings[i].ID < siblings[j].ID
+		}
+		return left > right
+	})
+	return siblings, nil
+}
+
 func validateProjectCollectionParent(r Repository, scope Scope, current ProjectCollection, owner, parentID string) error {
 	if parentID == "" {
 		return nil
@@ -308,9 +352,10 @@ func projectCollectionFingerprint(in ProjectCollectionDraft) string {
 		Description    string                       `json:"description"`
 		Owner          string                       `json:"owner_id"`
 		ParentID       string                       `json:"parent_id,omitempty"`
+		SortOrder      *int64                       `json:"sort_order,omitempty"`
 		Items          []ProjectCollectionItemInput `json:"items"`
 		CoverItemIndex *int                         `json:"cover_item_index,omitempty"`
-	}{strings.TrimSpace(in.Title), strings.TrimSpace(in.Description), in.Owner, parentID, in.Items, in.CoverItemIndex})))
+	}{strings.TrimSpace(in.Title), strings.TrimSpace(in.Description), in.Owner, parentID, in.SortOrder, in.Items, in.CoverItemIndex})))
 }
 
 func (s *Service) projectCollectionAccess(scope Scope) error {
@@ -647,7 +692,11 @@ func (s *Service) SaveProjectCollection(ctx context.Context, scope Scope, id str
 			if err != nil {
 				return err
 			}
-			out = ProjectCollection{ID: opaque(), ParentID: parentID, Title: in.Title, Description: in.Description, Owner: in.Owner, Cover: projectCollectionCover(items, in.CoverItemIndex), CoverItemIndex: in.CoverItemIndex, Items: items, Status: "draft", Revision: 1, CreatorActor: scope.Actor, Collaborators: in.Collaborators, CreatedAt: now, UpdatedAt: now}
+			sortOrder := now.UnixMilli() * 1000
+			if in.SortOrder != nil {
+				sortOrder = *in.SortOrder
+			}
+			out = ProjectCollection{ID: opaque(), ParentID: parentID, SortOrder: sortOrder, Title: in.Title, Description: in.Description, Owner: in.Owner, Cover: projectCollectionCover(items, in.CoverItemIndex), CoverItemIndex: in.CoverItemIndex, Items: items, Status: "draft", Revision: 1, CreatorActor: scope.Actor, Collaborators: in.Collaborators, CreatedAt: now, UpdatedAt: now}
 			if err = r.Insert(projectCollectionRecord(projectCollectionKind, out, now)); err != nil {
 				return err
 			}
@@ -684,6 +733,9 @@ func (s *Service) SaveProjectCollection(ctx context.Context, scope Scope, id str
 			return err
 		}
 		existing.Title, existing.Description, existing.ParentID = in.Title, in.Description, parentID
+		if in.SortOrder != nil {
+			existing.SortOrder = *in.SortOrder
+		}
 		existing.Items, existing.Cover = items, projectCollectionCover(items, in.CoverItemIndex)
 		existing.referenceOwners = retainedReferenceOwners(items, existing.referenceOwners)
 		existing.CoverItemIndex = in.CoverItemIndex
@@ -698,8 +750,12 @@ func (s *Service) SaveProjectCollection(ctx context.Context, scope Scope, id str
 	return out, err
 }
 
-func (s *Service) ProjectCollectionCandidates(ctx context.Context, scope Scope, cursor string, limit int, search string) (NativeReferenceCandidatePage, error) {
-	return s.searchNativeReferenceCandidates(ctx, scope, cursor, limit, search, true)
+func (s *Service) ProjectCollectionCandidates(ctx context.Context, scope Scope, cursor string, limit int, search ...string) (NativeReferenceCandidatePage, error) {
+	query := ""
+	if len(search) > 0 {
+		query = search[0]
+	}
+	return s.searchNativeReferenceCandidates(ctx, scope, cursor, limit, query, true)
 }
 
 func (s *Service) ProjectCollection(ctx context.Context, scope Scope, id string) (ProjectCollection, error) {
@@ -953,7 +1009,7 @@ func (s *Service) ReadPublishedProjectCollection(ctx context.Context, id string,
 			if cover != nil {
 				copy := *cover
 				if copy.URL == "/api/v1/miniprogram/tracking/media/"+copy.ID {
-					copy.URL = projectCollectionMediaPath(id, version, position, copy.ID)
+					copy.URL = projectCollectionCoverPath(id, version, position, copy.ID)
 				}
 				cover = &copy
 			}
@@ -995,6 +1051,10 @@ func (s *Service) OpenPublishedProjectCollectionItem(ctx context.Context, id str
 
 func projectCollectionMediaPath(id string, version, position int, mediaID string) string {
 	return fmt.Sprintf("/api/v1/miniprogram/tracking/project-collections/%s/versions/%d/items/%d/media/%s", id, version, position, mediaID)
+}
+
+func projectCollectionCoverPath(id string, version, position int, mediaID string) string {
+	return projectCollectionMediaPath(id, version, position, mediaID) + "/cover"
 }
 
 func (s *Service) projectCollectionItemContent(ctx context.Context, r Repository, id string, version, position int) (Content, error) {
@@ -1218,6 +1278,107 @@ func (s *Service) DeleteProjectCollection(ctx context.Context, scope Scope, id s
 		}
 		out = ProjectCollectionDeletion{CollectionID: id, Revision: collection.Revision, Status: collection.Status, DeletedAt: now}
 		return audit(r, collection.Owner, "delete_project_collection", scope.Actor, id, now, map[string]any{"revision": collection.Revision, "last_version": collection.Version})
+	})
+	return out, err
+}
+
+// ReorderProjectCollection normalizes all siblings in one transaction. This
+// avoids sort-order collisions after repeated up/down moves.
+func (s *Service) ReorderProjectCollection(ctx context.Context, scope Scope, in ProjectCollectionReorder) (ProjectCollection, error) {
+	var out ProjectCollection
+	if err := s.projectCollectionAccess(scope); err != nil {
+		return out, err
+	}
+	if !validID(in.CollectionID) || in.ExpectedRevision < 1 || (in.Direction != -1 && in.Direction != 1) {
+		return out, fail(400, "合集排序参数无效")
+	}
+	err := s.transaction(ctx, func(r Repository) error {
+		collection, err := projectCollectionOwned(r, scope, in.CollectionID)
+		if err != nil {
+			return err
+		}
+		if collection.Revision != in.ExpectedRevision {
+			return fail(409, "合集已更新，请重新读取")
+		}
+		siblings, err := projectCollectionSiblings(r, scope, collection)
+		if err != nil {
+			return err
+		}
+		position := -1
+		for index := range siblings {
+			if siblings[index].ID == collection.ID {
+				position = index
+				break
+			}
+		}
+		target := position + in.Direction
+		if position < 0 || target < 0 || target >= len(siblings) {
+			return fail(409, "合集已在当前顺序边界")
+		}
+		siblings[position], siblings[target] = siblings[target], siblings[position]
+		now := s.Now().UTC()
+		base := now.UnixMilli() * 1000
+		for index := range siblings {
+			sortOrder := base - int64(index)
+			if siblings[index].SortOrder == sortOrder {
+				continue
+			}
+			siblings[index].SortOrder = sortOrder
+			siblings[index].Revision++
+			siblings[index].UpdatedAt = now
+			if err = r.Put(projectCollectionRecord(projectCollectionKind, siblings[index], now)); err != nil {
+				return err
+			}
+			if siblings[index].ID == collection.ID {
+				out = siblings[index]
+			}
+		}
+		return audit(r, collection.Owner, "reorder_project_collection", scope.Actor, collection.ID, now, map[string]any{"direction": in.Direction, "revision": out.Revision})
+	})
+	return out, err
+}
+
+// DissolveProjectCollection promotes direct children and deletes the shell in
+// one transaction. Source notes and immutable published manifests are kept.
+func (s *Service) DissolveProjectCollection(ctx context.Context, scope Scope, id string, revision int) (ProjectCollectionDeletion, error) {
+	var out ProjectCollectionDeletion
+	if err := s.projectCollectionAccess(scope); err != nil {
+		return out, err
+	}
+	err := s.transaction(ctx, func(r Repository) error {
+		collection, err := projectCollectionOwned(r, scope, id)
+		if err != nil {
+			return err
+		}
+		if collection.Revision != revision {
+			return fail(409, "合集已更新，请重新读取")
+		}
+		children, _, err := projectCollectionChildren(r, scope, collection)
+		if err != nil {
+			return err
+		}
+		now := s.Now().UTC()
+		for index := range children {
+			children[index].ParentID = ""
+			children[index].Revision++
+			children[index].UpdatedAt = now
+			if err = r.Put(projectCollectionRecord(projectCollectionKind, children[index], now)); err != nil {
+				return err
+			}
+		}
+		collection.Status = "deleted"
+		collection.Revision++
+		collection.UpdatedAt = now
+		if err = r.Put(projectCollectionRecord(projectCollectionKind, collection, now)); err != nil {
+			return err
+		}
+		if s.OnCollectionRevoke != nil {
+			if err = s.OnCollectionRevoke(sourceReadContext(ctx, r), id); err != nil {
+				return err
+			}
+		}
+		out = ProjectCollectionDeletion{CollectionID: id, Revision: collection.Revision, Status: collection.Status, DeletedAt: now}
+		return audit(r, collection.Owner, "dissolve_project_collection", scope.Actor, id, now, map[string]any{"revision": collection.Revision, "promoted_children": len(children)})
 	})
 	return out, err
 }

@@ -37,7 +37,8 @@ const collectionSummary = item => {
   return summary;
 };
 const formatLabel = item => ({ gallery: '图集笔记', video: '视频笔记', article: '文章', note: '项目笔记', document: '文件' }[item.presentation || item.type] || '内容');
-const newestCreated = (a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0);
+const collectionOrder = item => Number(item.sort_order) || (Date.parse(item.created_at) || 0) * 1000;
+const newestCreated = (a, b) => collectionOrder(b) - collectionOrder(a) || String(a.collection_id).localeCompare(String(b.collection_id));
 
 Page({
   data: initial(),
@@ -749,14 +750,20 @@ Page({
     const id = String(event.currentTarget.dataset.id || '');
     const collection = this.data.collections.find(item => item.collection_id === id);
     if (!collection || !(collection.version === 0 || collection.status === 'published')) return;
-    const epoch = this.epoch, draft = collection.version === 0;
+    const epoch = this.epoch;
+    const actions = ['重命名', '移动到', '解散合集'];
+    if (collection.status === 'published') actions.push('撤回发布');
     wx.showActionSheet({
-      itemList: [draft ? '删除草稿' : '撤回发布'],
+      itemList: actions,
       success: result => {
-        if (result.tapIndex !== 0 || !this.currentRequest(epoch) || this.data.busy) return;
+        if (!this.currentRequest(epoch) || this.data.busy) return;
         const current = this.data.collections.find(item => item.collection_id === id);
         if (!current || current.revision !== collection.revision || current.status !== collection.status) return;
-        if (draft) this.deleteDraft(event); else this.revokePublished(event);
+        const action = actions[result.tapIndex];
+        if (action === '重命名') this.renameCollection(current);
+        else if (action === '移动到') this.moveCollection(current);
+        else if (action === '解散合集') this.confirmDissolve(current);
+        else if (action === '撤回发布') this.revokePublished(event);
       },
     });
   },
@@ -766,12 +773,108 @@ Page({
 	const collection = this.data.collections.find(item => item.collection_id === id);
 	if (!collection) return;
 	const epoch = this.epoch, revision = Number(collection.revision);
-	wx.showActionSheet({ itemList: ['删除合集'], success: result => {
-		if (result.tapIndex !== 0 || !this.currentRequest(epoch)) return;
+	const siblings = this.data.collections.filter(item => String(item.parent_id || '') === String(collection.parent_id || '')).sort(newestCreated);
+	const position = siblings.findIndex(item => item.collection_id === id);
+	const actions = [];
+	if (position > 0) actions.push('上移');
+	if (position >= 0 && position < siblings.length - 1) actions.push('下移');
+	actions.push('移动到', '重命名', '解散合集');
+	wx.showActionSheet({ itemList: actions, success: result => {
+		if (!this.currentRequest(epoch)) return;
 		const current = this.data.collections.find(item => item.collection_id === id);
 		if (!current || Number(current.revision) !== revision) return;
-		wx.showModal({ title: '删除合集', content: '删除后已发出的合集将不可访问，原作品保留。', confirmText: '删除', confirmColor: '#c4543a', success: modal => { if (modal.confirm) this.performDelete(current); } });
+		const action = actions[result.tapIndex];
+		if (action === '上移') this.reorderCollection(current, -1);
+		else if (action === '下移') this.reorderCollection(current, 1);
+		else if (action === '移动到') this.moveCollection(current);
+		else if (action === '重命名') this.renameCollection(current);
+		else if (action === '解散合集') this.confirmDissolve(current);
 	} });
+  },
+  collectionDraft(collection, changes = {}) {
+    return {
+      title: changes.title ?? collection.title,
+      description: collection.description || '', owner_id: collection.owner_id,
+      parent_id: changes.parent_id ?? String(collection.parent_id || ''),
+      ...(changes.sort_order === undefined ? {} : { sort_order: changes.sort_order }),
+      items: (collection.items || []).map(item => ({ content_id: item.content_id, content_version: Number(item.content_version) })),
+      cover_item_index: collection.cover_item_index, expected_revision: Number(collection.revision),
+    };
+  },
+  async changeCollection(summary, changes, successText) {
+    if (this.data.busy) return;
+    const epoch = this.epoch;
+    this.setData({ busy: true, error: '' });
+    try {
+      const collection = await api.getCollection(summary.collection_id);
+      if (!this.currentRequest(epoch)) return;
+      await api.saveCollection(this.collectionDraft(collection, changes), collection.collection_id);
+      if (!this.currentRequest(epoch)) return;
+      await this.refreshList(epoch);
+      if (this.currentRequest(epoch)) this.setData({ notice: successText || '合集已更新' });
+    } catch (error) {
+      if (this.currentRequest(epoch)) this.setData({ error: error.message || '合集更新失败，请重试' });
+    } finally {
+      if (this.currentRequest(epoch)) this.setData({ busy: false });
+    }
+  },
+  renameCollection(collection) {
+    wx.showModal({ title: '重命名合集', editable: true, placeholderText: collection.title, content: collection.title, confirmText: '保存', success: result => {
+      const title = String(result.content || '').trim();
+      if (result.confirm && title && title !== collection.title) this.changeCollection(collection, { title }, '合集已重命名');
+    } });
+  },
+  moveCollection(collection) {
+    const roots = this.data.collections.filter(item => !item.parent_id && item.collection_id !== collection.collection_id && item.owner_id === collection.owner_id && item.status !== 'deleted' && item.status !== 'revoked').sort(newestCreated);
+    const choices = [{ id: '', label: '移到根级' }, ...roots.map(item => ({ id: item.collection_id, label: '作为“' + item.title + '”的子合集' }))]
+      .filter(item => item.id !== String(collection.parent_id || ''));
+    if (!choices.length) { wx.showToast({ title: '暂无其他可移动位置', icon: 'none' }); return; }
+    this.moveCollectionPage(collection, choices, 0);
+  },
+  moveCollectionPage(collection, choices, offset) {
+    const page = choices.slice(offset, offset + 5), hasMore = offset + page.length < choices.length;
+    const labels = page.map(item => item.label).concat(hasMore ? ['更多位置…'] : []);
+    wx.showActionSheet({ itemList: labels, success: result => {
+      if (hasMore && result.tapIndex === page.length) { this.moveCollectionPage(collection, choices, offset + page.length); return; }
+      const target = page[result.tapIndex];
+      if (target) this.changeCollection(collection, { parent_id: target.id }, target.id ? '已移动为子合集' : '已移动到根级');
+    } });
+  },
+  async reorderCollection(collection, direction) {
+    if (this.data.busy) return;
+    const epoch = this.epoch;
+    this.setData({ busy: true, error: '' });
+    try {
+      await api.reorderCollection(collection.collection_id, collection.revision, direction);
+      if (!this.currentRequest(epoch)) return;
+      await this.refreshList(epoch);
+      if (this.currentRequest(epoch)) this.setData({ notice: '合集顺序已调整' });
+    } catch (error) {
+      if (this.currentRequest(epoch)) this.setData({ error: error.message || '合集排序失败，请重试' });
+    } finally {
+      if (this.currentRequest(epoch)) this.setData({ busy: false });
+    }
+  },
+  confirmDissolve(collection) {
+    const childCount = this.data.collections.filter(item => item.parent_id === collection.collection_id).length;
+    const content = childCount ? '解散后，' + childCount + ' 个子合集将移到根级；合集中的笔记不会被删除。' : '解散后已发出的合集将不可访问；合集中的笔记不会被删除。';
+    wx.showModal({ title: '解散合集', content, confirmText: '解散', confirmColor: '#c4543a', success: result => { if (result.confirm) this.performDissolve(collection); } });
+  },
+  async performDissolve(collection) {
+    if (this.data.busy) return;
+    const epoch = this.epoch;
+    this.setData({ busy: true, error: '' });
+    try {
+      await api.dissolveCollection(collection.collection_id, collection.revision);
+      if (!this.currentRequest(epoch)) return;
+      await this.refreshList(epoch);
+      if (this.data.managementCollection?.collection_id === collection.collection_id) this.setData({ managing: false, managementCollection: null, managementChildren: [], managementSourceItems: [], managementItems: [], managementFilter: 'all', managementSearch: '' });
+      this.setData({ notice: '合集已解散，笔记仍保留' });
+    } catch (error) {
+      if (this.currentRequest(epoch)) { this.setData({ error: error.message || '解散失败，请重试' }); await this.refreshList(epoch).catch(() => {}); }
+    } finally {
+      if (this.currentRequest(epoch)) this.setData({ busy: false });
+    }
   },
   deleteDraft(event) {
     const collection = this.data.collections.find(item => item.collection_id === String(event.currentTarget.dataset.id || ''));

@@ -612,23 +612,36 @@ test('collection more actions preserve confirmation and ignore a previous-accoun
   page.setData({ collections: [{ collection_id: 'collection-a', version: 0, revision: 1, status: 'draft' }] });
   const event = { currentTarget: { dataset: { id: 'collection-a' } } };
   page.openCollectionMore(event);
-  assert.deepEqual(Array.from(actionSheets[0].itemList), ['删除草稿']);
+  assert.deepEqual(Array.from(actionSheets[0].itemList), ['重命名', '移动到', '解散合集']);
   assert.equal(modals.length, 0);
   storage.token = 'other-account';
   actionSheets[0].success({ tapIndex: 0 });
   assert.equal(modals.length, 0, '旧账号选择不弹出新账号的删除确认');
 });
 
-test('collection long press deletes the current revision through the general endpoint', async () => {
+test('collection long press safely dissolves the current revision through the transactional endpoint', async () => {
   const calls = [];
-  const { page, actionSheets } = pageRuntime({ deleteCollection: async (...args) => calls.push(args) });
+  const { page, actionSheets } = pageRuntime({ dissolveCollection: async (...args) => calls.push(args), listCollections: async () => ({ items: [] }) });
   page.visible = true; page.epoch = 1; page.account = 'designer-session';
   page.setData({ collections: [{ collection_id: 'collection-a', version: 2, revision: 5, status: 'revoked' }] });
   page.deleteCollectionMenu({ currentTarget: { dataset: { id: 'collection-a' } } });
-  actionSheets[0].success({ tapIndex: 0 });
+  assert.deepEqual(Array.from(actionSheets[0].itemList), ['移动到', '重命名', '解散合集']);
+  actionSheets[0].success({ tapIndex: 2 });
   await tick();
   assert.deepEqual(calls[0], ['collection-a', 5]);
   assert.equal(page.data.collections.length, 0);
+});
+
+test('collection move chooser pages through every loaded root instead of truncating targets', () => {
+  const { page, actionSheets } = pageRuntime({});
+  page.visible = true; page.epoch = 1; page.account = 'designer-session';
+  const current = { collection_id: 'child-a', parent_id: 'root-0', owner_id: 'owner-a', revision: 1, status: 'draft', created_at: '2026-01-01' };
+  const roots = Array.from({ length: 7 }, (_, index) => ({ collection_id: 'root-' + index, parent_id: '', owner_id: 'owner-a', revision: 1, status: 'draft', title: '根合集' + index, created_at: '2026-01-0' + (index + 1) }));
+  page.setData({ collections: [current, ...roots] });
+  page.moveCollection(current);
+  assert.equal(actionSheets[0].itemList.at(-1), '更多位置…');
+  actionSheets[0].success({ tapIndex: actionSheets[0].itemList.length - 1 });
+  assert.ok(actionSheets[1].itemList.some(label => label.includes('根合集1')), '第二页仍可选择剩余目标');
 });
 
 test('editing during a pending collection preview rejects its stale token', async () => {

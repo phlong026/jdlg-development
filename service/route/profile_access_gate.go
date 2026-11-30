@@ -225,7 +225,7 @@ func publicTrackingReadPath(method, path string) bool {
 	if len(parts) == 6 || len(parts) == 7 && (parts[6] == "content") {
 		return true
 	}
-	return len(parts) == 8 && parts[6] == "media" && validID(parts[7], 8, 128)
+	return (len(parts) == 8 || len(parts) == 9 && parts[8] == "cover") && parts[6] == "media" && validID(parts[7], 8, 128)
 }
 
 func isMiniprogramProfilePublicTransport(method, path string) bool {

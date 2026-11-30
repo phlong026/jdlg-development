@@ -2,13 +2,108 @@ package tracking
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 )
 
-func collectionParent(id string) *string { return &id }
+func collectionParent(id string) *string     { return &id }
+func collectionSortOrder(value int64) *int64 { return &value }
+
+func TestProjectCollectionSortOrderCanChangeWithoutMovingMembership(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	draft := collectionInput(scope.Owners[0], "collection-sort-order")
+	draft.SortOrder = collectionSortOrder(100)
+	collection, err := s.SaveProjectCollection(ctx, scope, "", draft)
+	if err != nil || collection.SortOrder != 100 {
+		t.Fatalf("create sort order=%d err=%v", collection.SortOrder, err)
+	}
+	update := collectionInput(scope.Owners[0], "")
+	update.ExpectedRevision, update.SortOrder = collection.Revision, collectionSortOrder(250)
+	updated, err := s.SaveProjectCollection(ctx, scope, collection.ID, update)
+	if err != nil || updated.SortOrder != 250 || updated.ParentID != collection.ParentID || len(updated.Items) != len(collection.Items) {
+		t.Fatalf("updated=%#v err=%v", updated, err)
+	}
+}
+
+func TestProjectCollectionReorderNormalizesRepeatedMovesWithoutCollisions(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	firstInput := collectionInput(scope.Owners[0], "collection-reorder-first")
+	firstInput.SortOrder = collectionSortOrder(300)
+	first, _ := s.SaveProjectCollection(ctx, scope, "", firstInput)
+	middleInput := collectionInput(scope.Owners[0], "collection-reorder-middle")
+	middleInput.SortOrder = collectionSortOrder(200)
+	middle, _ := s.SaveProjectCollection(ctx, scope, "", middleInput)
+	thirdInput := collectionInput(scope.Owners[0], "collection-reorder-third")
+	thirdInput.SortOrder = collectionSortOrder(100)
+	third, _ := s.SaveProjectCollection(ctx, scope, "", thirdInput)
+	for index := 0; index < 12; index++ {
+		current, err := s.ProjectCollection(ctx, scope, middle.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		direction := -1
+		if index%2 == 1 {
+			direction = 1
+		}
+		if _, err = s.ReorderProjectCollection(ctx, scope, ProjectCollectionReorder{CollectionID: middle.ID, ExpectedRevision: current.Revision, Direction: direction}); err != nil {
+			t.Fatalf("move %d: %v", index, err)
+		}
+	}
+	seen := map[int64]bool{}
+	var highest int64
+	for _, id := range []string{first.ID, middle.ID, third.ID} {
+		collection, err := s.ProjectCollection(ctx, scope, id)
+		if err != nil || collection.SortOrder == 0 || seen[collection.SortOrder] {
+			t.Fatalf("id=%s order=%d duplicate=%v err=%v", id, collection.SortOrder, seen[collection.SortOrder], err)
+		}
+		seen[collection.SortOrder] = true
+		if collection.SortOrder > highest {
+			highest = collection.SortOrder
+		}
+	}
+	s.Now = func() time.Time { return time.Date(2026, 10, 11, 10, 0, 0, int(time.Millisecond), time.UTC) }
+	newest, err := s.SaveProjectCollection(ctx, scope, "", collectionInput(scope.Owners[0], "collection-reorder-newest"))
+	if err != nil || newest.SortOrder <= highest {
+		t.Fatalf("new collection order=%d highest=%d err=%v", newest.SortOrder, highest, err)
+	}
+}
+
+func TestProjectCollectionDissolvePromotesChildrenAtomically(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	root, _ := s.SaveProjectCollection(ctx, scope, "", collectionInput(scope.Owners[0], "collection-dissolve-root"))
+	childInput := collectionInput(scope.Owners[0], "collection-dissolve-child")
+	childInput.ParentID = collectionParent(root.ID)
+	child, _ := s.SaveProjectCollection(ctx, scope, "", childInput)
+	s.OnCollectionRevoke = func(context.Context, string) error { return errors.New("injected revoke failure") }
+	if _, err := s.DissolveProjectCollection(ctx, scope, root.ID, root.Revision); err == nil {
+		t.Fatal("dissolve unexpectedly succeeded")
+	}
+	stillRoot, err := s.ProjectCollection(ctx, scope, root.ID)
+	if err != nil {
+		t.Fatalf("root was deleted on rollback: %v", err)
+	}
+	stillChild, err := s.ProjectCollection(ctx, scope, child.ID)
+	if err != nil || stillChild.ParentID != stillRoot.ID {
+		t.Fatalf("child moved outside rollback: %#v err=%v", stillChild, err)
+	}
+	s.OnCollectionRevoke = nil
+	if _, err = s.DissolveProjectCollection(ctx, scope, root.ID, stillRoot.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectCollection(ctx, scope, root.ID); err == nil {
+		t.Fatal("dissolved root remains accessible")
+	}
+	promoted, err := s.ProjectCollection(ctx, scope, child.ID)
+	if err != nil || promoted.ParentID != "" {
+		t.Fatalf("promoted=%#v err=%v", promoted, err)
+	}
+}
 
 func TestProjectCollectionHierarchyAggregatesTwoLevelsWithoutDuplicatingItems(t *testing.T) {
 	s, scope := fixture(t)

@@ -6,7 +6,7 @@ const { resolveProtectedMediaURL } = require('../../utils/protected-media');
 const PAGE_SIZE = 24;
 const SORT_LABELS = ['合集顺序', '最新发布', '最早发布'];
 const itemType = item => (item.presentation || item.type) === 'video' ? 'video' : (item.presentation || item.type) === 'document' ? 'document' : 'image';
-const coverHeight = cover => cover && Number(cover.width) > 0 && Number(cover.height) > 0 ? Math.max(200, Math.min(460, Math.round(336 * cover.height / cover.width))) : 280;
+const coverHeight = cover => cover && Number(cover.width) > 0 && Number(cover.height) > 0 ? Math.max(180, Math.min(360, Math.round(300 * cover.height / cover.width))) : 240;
 const dateLabel = value => { const date = new Date(value || ''); return Number.isFinite(date.getTime()) ? date.getFullYear() + '.' + String(date.getMonth() + 1).padStart(2, '0') + '.' + String(date.getDate()).padStart(2, '0') : ''; };
 const formatLabel = item => ({ gallery: '图集笔记', video: '视频笔记', article: '文章', note: '项目笔记', document: '文件' }[item.presentation || item.type] || '内容');
 const accessError = error => [401, 403, 404, 410].includes(Number(error.statusCode));
@@ -19,7 +19,7 @@ function collectionErrorMessage(error) {
 }
 
 Page({
-  data: { webLinkBusy: false, contentReady: false, loading: true, opening: -1, error: '', collection: null, items: [], columns: [[], []], typeFilter: 'all', sortIndex: 0, sortLabels: SORT_LABELS, visibleLimit: PAGE_SIZE, matchingCount: 0, hasMore: false },
+  data: { webLinkBusy: false, contentReady: false, loading: true, opening: -1, error: '', collection: null, items: [], columns: [[], []], availableCount: 0, typeFilter: 'all', sortIndex: 0, sortLabels: SORT_LABELS, visibleLimit: PAGE_SIZE, matchingCount: 0, hasMore: false },
   onLoad(options) {
     this.options = options || {};
     this.loadSequence = (this.loadSequence || 0) + 1;
@@ -38,7 +38,7 @@ Page({
     if (!verifyingItem) {
       wx.hideShareMenu();
       this.sourceItems = [];
-      this.setData({ contentReady: false, loading: true, error: '', collection: null, items: [], columns: [[], []], opening: -1 });
+      this.setData({ contentReady: false, loading: true, error: '', collection: null, items: [], columns: [[], []], availableCount: 0, opening: -1 });
     }
     try {
       const result = await api.readPublishedCollection(id, version);
@@ -51,7 +51,7 @@ Page({
       delete collection.items;
       if (collection.cover) collection.cover = Object.assign({}, collection.cover, { url: '' });
       this.coverQueue = { sequence, pending: [], active: 0, states: {} };
-      this.setData({ collection, items, contentReady: true, loading: false, opening: -1, error: '' });
+      this.setData({ collection, items, availableCount: items.filter(item => item.available).length, contentReady: true, loading: false, opening: -1, error: '' });
       this.applyView();
       if (verifyingItem) {
         const title = items[refreshPosition]?.available ? '作品暂时无法打开，请重试' : '这条作品已失效';
@@ -79,7 +79,7 @@ Page({
       }
       wx.hideShareMenu();
       this.sourceItems = [];
-      this.setData({ contentReady: false, loading: false, collection: null, items: [], columns: [[], []], opening: -1, error: collectionErrorMessage(error) });
+      this.setData({ contentReady: false, loading: false, collection: null, items: [], columns: [[], []], availableCount: 0, opening: -1, error: collectionErrorMessage(error) });
     }
   },
   setTypeFilter(event) {
@@ -101,7 +101,7 @@ Page({
   },
   onReachBottom() { this.loadMoreItems(); },
   applyView() {
-    const filtered = this.data.items.filter(item => this.data.typeFilter === 'all' || item.available && item.category === this.data.typeFilter);
+    const filtered = this.data.items.filter(item => item.available && (this.data.typeFilter === 'all' || item.category === this.data.typeFilter));
     if (this.data.sortIndex) {
       const direction = this.data.sortIndex === 1 ? -1 : 1;
       filtered.sort((a, b) => {
@@ -189,6 +189,7 @@ Page({
         this.sourceItems[position] = { available: false };
         const patch = { opening: -1, ['items[' + position + ']']: { index: position, available: false, title: '', cover_url: '', cover_height: item.cover_height } };
         if (coverID && this.data.collection?.cover?.media_id === coverID) patch['collection.cover'] = null;
+        patch.availableCount = this.data.items.filter((candidate, index) => index !== position && candidate.available).length;
         this.setData(patch);
         this.applyView();
         wx.showToast({ title: '这条作品已失效', icon: 'none' });

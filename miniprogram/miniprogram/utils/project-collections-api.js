@@ -74,6 +74,8 @@ function getCollection(id) { return request(collectionPath(id)); }
 function saveCollection(input, id) { return request(collectionPath(id), id ? 'PATCH' : 'POST', input); }
 function deleteCollectionDraft(id, revision) { return request(collectionPath(id), 'DELETE', { expected_revision: Number(revision) }); }
 function deleteCollection(id, revision) { return request(collectionPath(id) + '/delete', 'POST', { expected_revision: Number(revision) }); }
+function dissolveCollection(id, revision) { return request(collectionPath(id) + '/dissolve', 'POST', { expected_revision: Number(revision) }); }
+function reorderCollection(id, revision, direction) { return request(collectionPath(id) + '/reorder', 'POST', { expected_revision: Number(revision), direction: Number(direction) }); }
 function previewCollection(id, revision) { return request(collectionPath(id) + '/preview', 'POST', { expected_revision: Number(revision) }); }
 function publishCollection(id, revision, previewToken, key) {
   return request(collectionPath(id) + '/publish', 'POST', { expected_revision: Number(revision), preview_token: previewToken, idempotency_key: key });
@@ -86,13 +88,13 @@ function openPublishedItem(id, version, position) { return request(publicCollect
 function mutationKey(prefix) { return prefix + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10); }
 function mediaURL(value) {
   const url = String(value || '');
-  if (url.startsWith(PUBLIC + '/media/') || /^\/api\/v1\/miniprogram\/tracking\/project-collections\/[A-Za-z0-9_-]{8,128}\/versions\/[1-9]\d*\/items\/\d+\/media\/[A-Za-z0-9_-]+$/.test(url)) return ORIGIN + url;
+  if (url.startsWith(PUBLIC + '/media/') || /^\/api\/v1\/miniprogram\/tracking\/project-collections\/[A-Za-z0-9_-]{8,128}\/versions\/[1-9]\d*\/items\/\d+\/media\/[A-Za-z0-9_-]+(?:\/cover)?$/.test(url)) return ORIGIN + url;
   return /^https:\/\//.test(url) ? url : '';
 }
 
 module.exports = {
   ORIGIN, WORKBENCH, PUBLIC, MAX_ITEMS, request, workbenchContext,
-  listCandidates, listCollections, listAllCollections, organizeCollections, getCollection, saveCollection, deleteCollectionDraft, deleteCollection,
+  listCandidates, listCollections, listAllCollections, organizeCollections, getCollection, saveCollection, deleteCollectionDraft, deleteCollection, dissolveCollection, reorderCollection,
   discoverCollections, copyPublishedCollection,
   listContentTags, createContentTag, renameContentTag, deleteContentTag, contentTagAssignments, batchContentTags,
   previewCollection, publishCollection, revokeCollection,

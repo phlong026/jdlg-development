@@ -121,7 +121,7 @@ test('a root with children is blocked from local deletion and publication copy s
   assert.equal(deletes, 0);
   assert.match(page.data.error, /先处理子合集/);
   const template = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxml'), 'utf8');
-  assert.match(template, /预览发布本级/);
+  assert.match(template, /共享发布/);
   assert.match(template, /标签管理/);
   assert.match(template, /新建子合集/);
 });

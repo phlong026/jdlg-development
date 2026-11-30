@@ -11,7 +11,7 @@
 - 普通作品引用已发布版本。普通私密草稿可通过新增整理接口以版本0内部归类，后续完整保存可保留已存在的这些引用；旧保存入口不能新加普通草稿。其他归属、撤回作品、只读快照和重复笔记不可加入。
 - 发布预览和公开清单只包含已发布作品。文档仍保留在管理端，只有文档的合集可以保存为草稿。混合合集发布时，封面的位置按公开清单重新计算。
 - 从合集移除项目、删除未发布合集草稿或撤回合集，都不删除原作品及原媒体。
-- 已发布源失效时，公开清单保留对应顺序的“不可用”占位，但不返回旧标题、封面、内容标识或版本，也不自动替换成新版本。
+- 已发布源失效时，服务端仍保留不可变清单中的脱敏占位，客户端隐藏失效项并保持其余内容可浏览；不返回旧标题、封面、内容标识或版本，也不自动替换成新版本。
 
 ## 2. 服务层方法
 
@@ -29,6 +29,8 @@
 | `ReadPublishedProjectCollectionItemMedia` | 读取固定子作品媒体 | 每次重验合集、清单位置、源作品及媒体归属 |
 | `RevokeProjectCollection` | 撤回已发布合集 | 不删除原作品；撤回后所有历史合集版本均不可公开读取 |
 | `DeleteProjectCollectionDraft` | 删除从未发布的草稿 | 仅 `version=0` 可执行；保留审计记录且不删除原作品 |
+| `ReorderProjectCollection` | 同级合集上移或下移 | 事务内重排全部同级 `sort_order`，避免重复移动产生冲突 |
+| `DissolveProjectCollection` | 解散合集外壳 | 事务内将直属子合集提升为根合集后删除外壳；不删除原作品、子合集或固定版本 |
 
 ## 3. 版本与冲突规则
 
@@ -51,13 +53,18 @@
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/preview` | `PreviewProjectCollection` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/publish` | `PublishProjectCollection` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/revoke` | `RevokeProjectCollection` |
+| `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/reorder` | `ReorderProjectCollection` |
+| `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/dissolve` | `DissolveProjectCollection` |
 | `DELETE` | `/api/v1/miniprogram/workbench/project-collections/{id}` | `DeleteProjectCollectionDraft` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}` | `ReadPublishedProjectCollection` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}/items/{position}` | `OpenPublishedProjectCollectionItem` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}/items/{position}/content` | `ReadPublishedProjectCollectionItemContent` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}/items/{position}/media/{media_id}` | `ReadPublishedProjectCollectionItemMedia` |
+| `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}/items/{position}/media/{media_id}/cover` | 校验固定作品后返回有界 JPEG 缩略图 |
 
 管理路由实现在 `service/route/project_collections.go`，必须挂到现有已签名的 workbench group，由服务端登录上下文构造 `Scope`，不得接受客户端传入 `actor`、`owner_id` 列表或 `Manage`。公开读取与既有 contentreader 一致：发布内容 GET 不要求管理权，小程序仍复用原登录／昵称门禁。公开路由只接受合集 ID、版本和目录位置，不直接读取版本记录中的原标题来绕过当前来源检查。
+
+`reorder` 与 `dissolve` 都要求当前 `expected_revision`，过期请求返回 409，不做部分写入。`reorder` 的 `direction` 仅支持 `up` / `down`；`dissolve` 会同步撤销该外壳的公开访问，但子合集与原作品的权限、内容版本及发布状态保持不变。新端点只是增量能力，旧客户端不调用时仍按原有列表、保存、撤回和删除接口工作，响应中新增的 `sort_order` 对旧客户端为可忽略字段。
 
 打开单个作品的 GET 在合集及发布版本仍可访问、指定位置无可打开作品时，返回 HTTP 404、`code: 404`、`msg: "合集作品不可访问"` 及 `data.reason: "project_collection_item_unavailable"`。错误只标识请求位置不可用，客户端可保留目录并继续浏览其他作品。目录本身不可访问、路径参数格式无效以及正文或媒体请求失败时，沿用各自已有的错误响应。
 

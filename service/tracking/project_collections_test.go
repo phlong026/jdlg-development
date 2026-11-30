@@ -423,7 +423,7 @@ func TestProjectCollectionDirectoryCoverUsesScopedMediaAndDisappearsWithSource(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	expected := projectCollectionMediaPath(draft.ID, published.Version, 0, source.Cover.ID)
+	expected := projectCollectionCoverPath(draft.ID, published.Version, 0, source.Cover.ID)
 	if view.Cover == nil || view.Cover.URL != expected || view.Items[0].Cover.URL != expected {
 		t.Fatalf("unscoped cover: %#v", view.Cover)
 	}
