@@ -58,6 +58,8 @@ python3 "$RUNNER" start-current --backup "$BACKUP"
 
 ## Web 与 Nginx
 
+作品列表封面使用同目录的 `list-cover.conf`。将它安装到 API 站点的 server include 目录，运行 `nginx -t` 后 reload。发布后对同一封面携带首次响应的 ETag 复验，应收到 304；未获授权的私有封面仍应被拒绝。回滚新增配置时移除该 include，再测试配置并 reload。
+
 - 已确认 Nginx 命令为 `/usr/bin/nginx`。
 - 已确认管理端发布根目录为 `/www/wwwroot/jiadilingguang/admin`。
 - Nginx 配置和管理端文件由 `web_release.py` 分阶段发布；Nginx 必须先通过 `nginx -t` 才能 reload。
