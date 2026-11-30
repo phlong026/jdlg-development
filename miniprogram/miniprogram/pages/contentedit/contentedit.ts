@@ -244,7 +244,7 @@ Page({
     id: '', loading: true, busy: false, mediaUploadMessage: '', error: '', denied: false, disabled: false, loginRequired: false, context: null,
     title: '', owner_id: '', ownerDisplayName: '', ownerIndex: 0, rights: 'own', source_note: '', source_url: '', cover_media_id: '', revision: 0, version: 0, status: 'draft', body_format: 'article_v2',
     presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoOptionsPanel: '', videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {},
-    galleryDragFrom: -1, galleryDragOffset: 0, galleryShifts: [], galleryScrollLeft: 0, editorVideoPreview: null,
+    galleryDragFrom: -1, galleryDragOffset: 0, galleryShifts: [], galleryScrollLeft: 0, galleryImagePreview: null, editorVideoPreview: null,
     galleryUploadSlots: [], galleryTags: [], galleryTagInputOpen: false, galleryTagDraft: '',
     videoCoverPicker: null, pendingVideoCover: null, videoCoverPath: '', videoCoverAutoLoading: false,
     blocks: [textBlock('')], renderedBlocks: [], imageBlocks: [], galleryCaptionID: '', videoBlocks: [], media: [], preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false,
@@ -281,6 +281,7 @@ Page({
       this._previewLayoutMedia = null;
       this.resetVideoCoverFrames(true);
       this.cancelGalleryDrag();
+      this.closeGalleryImagePreview();
       this.closeEditorVideo();
       this._galleryBatch = null;
       this.setData({ galleryScrollLeft: 0, galleryUploadSlots: [], galleryTags: [], galleryTagDraft: '', galleryTagInputOpen: false, tagsText: '' });
@@ -300,8 +301,8 @@ Page({
     if (token && !this._loaded) this.load(this._epoch);
     else if (token && this._loaded) void this.resumeMediaPreviews(this._epoch);
   },
-  onHide() { this.setData({ keyboardHeight: 0 }); this.cancelGalleryDrag(); this.closeEditorVideo(); this.invalidateInlineSocialAI({ restore: true, clearOriginal: !!this._inlineAIActive, notice: '' }); this.pauseLayoutVideos(); },
-  onUnload() { this._unloaded = true; this.resetVideoCoverFrames(true); this.cancelGalleryDrag(); this.closeEditorVideo(); this.invalidateInlineSocialAI({ write: false, clearOriginal: true }); this._contentPublishActive = null; this._epoch = (this._epoch || 0) + 1; this.pauseLayoutVideos(); },
+  onHide() { this.setData({ keyboardHeight: 0 }); this.cancelGalleryDrag(); this.closeGalleryImagePreview(); this.closeEditorVideo(); this.invalidateInlineSocialAI({ restore: true, clearOriginal: !!this._inlineAIActive, notice: '' }); this.pauseLayoutVideos(); },
+  onUnload() { this._unloaded = true; this.resetVideoCoverFrames(true); this.cancelGalleryDrag(); this.closeGalleryImagePreview(); this.closeEditorVideo(); this.invalidateInlineSocialAI({ write: false, clearOriginal: true }); this._contentPublishActive = null; this._epoch = (this._epoch || 0) + 1; this.pauseLayoutVideos(); },
   current(epoch) { return epoch === this._epoch && this._token === String(wx.getStorageSync('token') || ''); },
   goLogin() { wx.navigateTo({ url: '/pages/login/login' }); },
   retry() { this._loaded = false; const epoch = (this._epoch || 0) + 1; this._epoch = epoch; this.load(epoch); },
@@ -416,29 +417,94 @@ Page({
   },
   selectBlock(event) { this.setData({ activeBlockIndex: Number(event.currentTarget.dataset.index) }); },
   startGalleryTouch() { this._galleryLongPressed = false; },
-  async openGalleryImage(event) {
+  openGalleryImage(event) {
     if (this._galleryLongPressed) { this._galleryLongPressed = false; return; }
     const token = this._token;
-    const epoch = this._epoch;
+    if (this.data.busy || this.data.denied || this.data.loginRequired || this.data.context?.can_manage === false || !this.sameSaveAccount(token)
+      || this.data.preview || this.data.presentation !== 'gallery' || this.data.galleryImagePreview) return;
     const mediaID = String(event.currentTarget.dataset.mediaId || '');
-    if (this.data.busy || !this.sameSaveAccount(token)) return;
-    const image = this.data.imageBlocks.find(block => block.media_id === mediaID);
-    if (!image?.asset) {
-      wx.showToast({ title: '图片暂不可用', icon: 'none' });
-      return;
-    }
-    if (!image.asset.local_path) await this.previewMedia(event);
-    if (!this.current(epoch) || !this.sameSaveAccount(token) || this.data.preview || this.data.presentation !== 'gallery') return;
-    const images = this.data.imageBlocks;
-    const current = images.find(block => block.media_id === mediaID)?.asset?.local_path;
-    if (!current) return;
-    const urls = images.map(block => block.asset?.local_path).filter(Boolean);
-    wx.previewImage({
-      current, urls,
-      fail: () => {
-        if (this.current(epoch)) wx.showToast({ title: '无法打开图片，请重试', icon: 'none' });
-      },
+    const index = this.data.imageBlocks.findIndex(block => block.media_id === mediaID);
+    if (index < 0) return;
+
+    const images = this.data.imageBlocks.map(block => {
+      const path = block.asset?.local_path || '';
+      return { mediaID: block.media_id, path, status: path ? 'ready' : 'idle' };
     });
+    this._galleryImageSession = { token, epoch: this._epoch, id: this.data.id, owner: this.data.owner_id, pending: 0 };
+    this.setData({ galleryImagePreview: { index, images }, keyboardHeight: 0 });
+    return this.loadGalleryPreviewImage(index);
+  },
+  galleryImagePreviewCurrent(session) {
+    return this._galleryImageSession === session && this.current(session.epoch) && this.sameSaveAccount(session.token)
+      && session.id === this.data.id && session.owner === this.data.owner_id
+      && !this.data.denied && !this.data.loginRequired && this.data.context?.can_manage !== false && !!this.data.galleryImagePreview;
+  },
+  onGalleryPreviewChange(event) {
+    const preview = this.data.galleryImagePreview;
+    const index = event.detail.current;
+    if (!preview || !preview.images[index] || preview.index === index) return;
+    this.setData({ galleryImagePreview: { ...preview, index } });
+    if (preview.images[index].status === 'idle') return this.loadGalleryPreviewImage(index);
+  },
+  updateGalleryPreviewImage(index, path, status) {
+    const preview = this.data.galleryImagePreview;
+    const images = preview.images.slice();
+    images[index] = { ...images[index], path, status };
+    this.setData({ galleryImagePreview: { ...preview, images } });
+  },
+  async loadGalleryPreviewImage(index) {
+    const session = this._galleryImageSession;
+    const photo = this.data.galleryImagePreview?.images[index];
+    if (!session || !photo || photo.status !== 'idle' || session.pending >= 2
+      || !this.galleryImagePreviewCurrent(session)) return;
+    session.pending++;
+    this.updateGalleryPreviewImage(index, '', 'loading');
+    try {
+      const path = await api.downloadWorkbenchMedia(photo.mediaID);
+      if (!this.galleryImagePreviewCurrent(session)) return;
+      this.updateGalleryPreviewImage(index, path, path ? 'ready' : 'error');
+      if (path) {
+        const media = this.data.media.map(asset => asset.media_id === photo.mediaID
+          ? { ...asset, local_path: path, preview_error: '' } : asset);
+        this.setData({ media, ...blockViews(this.data.blocks, media) });
+      }
+    } catch (error) {
+      if (this.galleryImagePreviewCurrent(session)) {
+        if ([401, 403].includes(Number(error?.statusCode))) {
+          this.closeGalleryImagePreview();
+          wx.showToast({ title: error.message || '图片不可访问', icon: 'none' });
+        } else {
+          this.updateGalleryPreviewImage(index, '', 'error');
+        }
+      }
+    } finally {
+      session.pending--;
+      if (this.galleryImagePreviewCurrent(session)) {
+        // Fast swipes can fill the download slots. Resume the visible slide first.
+        const preview = this.data.galleryImagePreview;
+        if (preview.images[preview.index].status === 'idle') void this.loadGalleryPreviewImage(preview.index);
+      }
+    }
+  },
+  galleryPreviewImageError(event) {
+    const session = this._galleryImageSession;
+    const { index, path } = event.currentTarget.dataset;
+    const photo = this.data.galleryImagePreview?.images[index];
+    if (!session || !photo || !path || path !== photo.path || !this.galleryImagePreviewCurrent(session)) return;
+    this.updateGalleryPreviewImage(index, '', 'error');
+    const media = this.data.media.map(asset => asset.media_id === photo.mediaID && asset.local_path === path
+      ? { ...asset, local_path: '' } : asset);
+    this.setData({ media, ...blockViews(this.data.blocks, media) });
+  },
+  retryGalleryPreviewImage() {
+    const preview = this.data.galleryImagePreview;
+    if (preview?.images[preview.index].status !== 'error') return;
+    this.updateGalleryPreviewImage(preview.index, '', 'idle');
+    return this.loadGalleryPreviewImage(preview.index);
+  },
+  closeGalleryImagePreview() {
+    this._galleryImageSession = null;
+    if (this.data.galleryImagePreview && !this._unloaded) this.setData({ galleryImagePreview: null });
   },
   beginGalleryDrag(event) {
     const mediaID = String(event.currentTarget.dataset.mediaId || '');
@@ -874,6 +940,7 @@ Page({
   },
   handleBack() {
     if (this.data.videoCoverPicker) { this.closeVideoCoverPicker(); return; }
+    if (this.data.galleryImagePreview) { this.closeGalleryImagePreview(); return; }
     if (this.data.editorVideoPreview) { this.closeEditorVideo(); return; }
     if (this.data.videoOptionsPanel) { this.backFromVideoOptions(); return; }
     if (this.data.busy) { wx.showToast({ title: '正在处理，请稍候', icon: 'none' }); return; }

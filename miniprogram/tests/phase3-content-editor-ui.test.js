@@ -977,11 +977,10 @@ test('gallery exposes direct thumbnail actions and video options stay folded', (
 });
 
 function galleryFixture(page, paths = ['/tmp/a.jpg', '/tmp/b.jpg']) {
-  const images = [
-    { kind: 'image', media_id: 'image-a', caption: '北立面' },
-    { kind: 'image', media_id: 'image-b', caption: '南立面' },
-  ];
-  const media = images.map((image, index) => ({ ...image, local_path: paths[index] }));
+  const images = paths.map((_, index) => ({
+    kind: 'image', media_id: 'image-' + 'abcdef'[index], caption: ['北立面', '南立面'][index] || '',
+  }));
+  const media = images.map((image, index) => ({ ...image, local_path: paths[index], thumbnail_path: `/tmp/${image.media_id}-thumb.jpg` }));
   page.setData({
     id: 'draft-one', title: '原草稿', owner_id: 'owner-a', presentation: 'gallery', cover_media_id: 'image-a',
     blocks: [...images, { kind: 'paragraph', text: '正文' }], media,
@@ -990,21 +989,117 @@ function galleryFixture(page, paths = ['/tmp/a.jpg', '/tmp/b.jpg']) {
   return images.map(image => ({ currentTarget: { dataset: { mediaId: image.media_id } } }));
 }
 
-test('tapping a thumbnail opens the tapped image and swipes in draft order without saving', async () => {
-  const { page, imagePreviews } = loadEditor({ saveContent: async () => assert.fail('看大图不应保存草稿') });
-  const [, second] = galleryFixture(page);
+test('the full-screen gallery keeps all six photos in draft order and retries only the failed photo', async () => {
+  const downloads = [];
+  const { page, backs, imagePreviews } = loadEditor({
+    saveContent: async () => assert.fail('看大图不应保存草稿'),
+    downloadWorkbenchMedia: async id => {
+      const firstAttempt = !downloads.includes(id);
+      downloads.push(id);
+      if (id === 'image-f' && firstAttempt) throw new Error('暂时无法下载');
+      return `/tmp/${id}.jpg`;
+    },
+  });
+  const [, second, , , , sixth] = galleryFixture(page, ['/tmp/a.jpg', '/tmp/b.jpg', '/tmp/c.jpg', '/tmp/d.jpg', '', '']);
 
   await page.openGalleryImage(second);
 
-  assert.equal(imagePreviews[0].current, '/tmp/b.jpg');
-  assert.deepEqual(Array.from(imagePreviews[0].urls), ['/tmp/a.jpg', '/tmp/b.jpg']);
+  let viewer = page.data.galleryImagePreview;
+  const openedCount = viewer?.images.length ?? imagePreviews[0]?.urls.length;
+  assert.equal(openedCount, 6, '四张原图就绪时，仍应能滑到另两张');
+  assert.equal(viewer.index, 1);
+  assert.equal(viewer.images[1].path, '/tmp/b.jpg');
+  assert.deepEqual(Array.from(viewer.images, image => image.mediaID), ['image-a', 'image-b', 'image-c', 'image-d', 'image-e', 'image-f']);
+  assert.deepEqual(downloads, []);
+
+  await page.onGalleryPreviewChange({ detail: { current: 4 } });
+  viewer = page.data.galleryImagePreview;
+  assert.equal(viewer.index, 4);
+  assert.equal(viewer.images[4].path, '/tmp/image-e.jpg');
+
+  await page.onGalleryPreviewChange({ detail: { current: 5 } });
+  viewer = page.data.galleryImagePreview;
+  assert.equal(viewer.index, 5);
+  assert.equal(viewer.images.length, 6);
+  assert.equal(viewer.images[5].status, 'error');
+
+  await page.retryGalleryPreviewImage();
+  viewer = page.data.galleryImagePreview;
+  assert.equal(viewer.images[5].path, '/tmp/image-f.jpg');
+  assert.deepEqual(downloads, ['image-e', 'image-f', 'image-f']);
+
+  page.handleBack();
+  assert.equal(page.data.galleryImagePreview, null);
+  assert.deepEqual(backs, [], '退出全屏应保留当前编辑页');
+
+  await page.openGalleryImage(sixth);
+  assert.equal(page.data.galleryImagePreview.index, 5);
+  assert.equal(page.data.galleryImagePreview.images.length, 6);
   assert.equal(page.data.preview, null);
 });
 
-test('an unloaded thumbnail downloads on tap and guards a late result across accounts', async () => {
-  for (const switchAccount of [false, true]) {
+test('fast swipes prioritize the visible photo when a download slot becomes available', async () => {
+  const pending = new Map();
+  const { page } = loadEditor({
+    downloadWorkbenchMedia: id => new Promise(resolve => pending.set(id, resolve)),
+  });
+  const [first] = galleryFixture(page, ['', '', '', '']);
+  const swipe = current => page.onGalleryPreviewChange({ detail: { current } });
+
+  const firstDownload = page.openGalleryImage(first);
+  const secondDownload = swipe(1);
+  swipe(2);
+  swipe(3);
+  assert.deepEqual([...pending.keys()], ['image-a', 'image-b']);
+
+  pending.get('image-a')('/tmp/a.jpg');
+  await firstDownload;
+  assert.equal(page.data.galleryImagePreview.index, 3);
+  assert.deepEqual([...pending.keys()], ['image-a', 'image-b', 'image-d']);
+  assert.equal(page.data.galleryImagePreview.images[2].status, 'idle');
+
+  pending.get('image-d')('/tmp/d.jpg');
+  pending.get('image-b')('/tmp/b.jpg');
+  await secondDownload;
+  assert.equal(page.data.galleryImagePreview.images[3].path, '/tmp/d.jpg');
+});
+
+test('retry waits for an available download slot when both slots are occupied', async () => {
+  const pending = new Map();
+  let failFirst = true;
+  const { page } = loadEditor({
+    downloadWorkbenchMedia: id => {
+      if (id === 'image-a' && failFirst) {
+        failFirst = false;
+        return Promise.reject(new Error('暂时无法下载'));
+      }
+      return new Promise(resolve => pending.set(id, resolve));
+    },
+  });
+  const [first] = galleryFixture(page, ['', '', '']);
+  const swipe = current => page.onGalleryPreviewChange({ detail: { current } });
+  await page.openGalleryImage(first);
+  assert.equal(page.data.galleryImagePreview.images[0].status, 'error');
+
+  const secondDownload = swipe(1);
+  const thirdDownload = swipe(2);
+  swipe(0);
+  page.retryGalleryPreviewImage();
+  assert.deepEqual([...pending.keys()], ['image-b', 'image-c']);
+
+  pending.get('image-b')('/tmp/b.jpg');
+  await secondDownload;
+  assert.equal(pending.has('image-a'), true, '第一个空闲槽应执行之前点击的重试');
+  pending.get('image-a')('/tmp/a.jpg');
+  pending.get('image-c')('/tmp/c.jpg');
+  await thirdDownload;
+  assert.equal(page.data.galleryImagePreview.images[0].path, '/tmp/a.jpg');
+});
+
+test('a pending original download cannot update a different account or a closed viewer', async () => {
+  for (const interrupt of ['account', 'close']) {
     let finishDownload;
-    const { page, token, imagePreviews } = loadEditor({
+    const { page, token } = loadEditor({
       downloadWorkbenchMedia: id => {
         assert.equal(id, 'image-b');
         return new Promise(resolve => { finishDownload = resolve; });
@@ -1012,17 +1107,15 @@ test('an unloaded thumbnail downloads on tap and guards a late result across acc
     });
     const [, second] = galleryFixture(page, ['', '']);
     const pending = page.openGalleryImage(second);
-    // Background hydration can resolve the other image while the tap is still downloading.
-    page.setData({ media: page.data.media.map(asset => asset.media_id === 'image-a' ? { ...asset, local_path: '/tmp/a.jpg' } : asset) });
-    if (switchAccount) token('other-account');
+    assert.equal(page.data.galleryImagePreview?.images[1].status, 'loading');
+    if (interrupt === 'account') token('other-account');
+    else page.closeGalleryImagePreview();
     finishDownload('/tmp/b.jpg');
     await pending;
 
-    assert.equal(imagePreviews.length, switchAccount ? 0 : 1);
-    if (!switchAccount) {
-      assert.equal(imagePreviews[0].current, '/tmp/b.jpg');
-      assert.deepEqual(Array.from(imagePreviews[0].urls), ['/tmp/a.jpg', '/tmp/b.jpg']);
-    }
+    assert.notEqual(page.data.galleryImagePreview?.images[1].path, '/tmp/b.jpg');
+    assert.equal(page.data.media[1].local_path, '');
+    if (interrupt === 'close') assert.equal(page.data.galleryImagePreview, null);
   }
 });
 
@@ -1054,6 +1147,7 @@ test('thumbnail menu edits the intended caption, changes cover and confirms befo
   assert.equal(page.data.cover_media_id, 'image-a');
   assert.equal(page.data.galleryCaptionID, '');
   assert.equal(page.data.media.length, 2);
+  assert.equal(page.data.galleryImagePreview, null);
   assert.equal(imagePreviews.length, 0);
 });
 
@@ -1461,7 +1555,7 @@ test('image upload survives the picker returning after its success callback', as
 
 test('gallery hydration uses optimized thumbnails and only downloads originals when opened', async () => {
   const coverDownloads = [], originalDownloads = [];
-  const { page, imagePreviews } = loadEditor({
+  const { page } = loadEditor({
     downloadWorkbenchCover: async id => { coverDownloads.push(id); return `/tmp/${id}-thumb.jpg`; },
     downloadWorkbenchMedia: async id => { originalDownloads.push(id); return `/tmp/${id}-original.jpg`; },
   });
@@ -1480,8 +1574,8 @@ test('gallery hydration uses optimized thumbnails and only downloads originals w
 
   await page.openGalleryImage({ currentTarget: { dataset: { mediaId: 'image-b' } } });
   assert.deepEqual(originalDownloads, ['image-b']);
-  assert.equal(imagePreviews[0].current, '/tmp/image-b-original.jpg');
-  assert.deepEqual(Array.from(imagePreviews[0].urls), ['/tmp/image-b-original.jpg']);
+  assert.equal(page.data.galleryImagePreview.index, 1);
+  assert.deepEqual(Array.from(page.data.galleryImagePreview.images, image => image.path), ['', '/tmp/image-b-original.jpg']);
 });
 
 test('image upload ignores results after changing owner or unloading', async () => {
@@ -1559,7 +1653,7 @@ test('dragging a gallery image preserves its caption and cover without opening p
     fields() { return this; }, boundingClientRect() { return this; },
     exec(callback) { callback([rect, { width: 540 }, images.map((_, index) => ({ left: index * 90, width: 80 }))]); },
   };
-  const { page, token, imagePreviews } = loadEditor({}, { createSelectorQuery: () => query });
+  const { page, token } = loadEditor({}, { createSelectorQuery: () => query });
   const blocks = [...images, { kind: 'paragraph', text: '正文' }];
   const media = images.map(image => ({ ...image, local_path: '/tmp/' + image.media_id + '.jpg' }));
   page.setData({ presentation: 'gallery', blocks, media, cover_media_id: 'image-5', imageBlocks: images.map((item, index) => ({ ...item, blockIndex: index, asset: media[index] })) });
@@ -1590,10 +1684,11 @@ test('dragging a gallery image preserves its caption and cover without opening p
   assert.equal(page.data.blocks.at(-1).text, '正文');
   const tap = { currentTarget: { dataset: { mediaId: 'image-5' } } };
   await page.openGalleryImage(tap);
-  assert.equal(imagePreviews.length, 0);
+  assert.equal(page.data.galleryImagePreview, null);
   page.startGalleryTouch();
   await page.openGalleryImage(tap);
-  assert.equal(imagePreviews[0].current, '/tmp/image-5.jpg');
+  const viewer = page.data.galleryImagePreview;
+  assert.equal(viewer.images[viewer.index].path, '/tmp/image-5.jpg');
 });
 
 test('holding a gallery image at the edge scrolls without more touch events', () => {

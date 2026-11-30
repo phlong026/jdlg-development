@@ -214,6 +214,30 @@
  </view>
 </view>
 
+<page-container wx:if="{{galleryImagePreview && __profileAccessReady}}" show="{{true}}" position="bottom" overlay="{{false}}"
+ duration="{{0}}" close-on-slide-down="{{false}}" custom-style="width: 100%; height: 100%;" bindbeforeleave="closeGalleryImagePreview">
+ <view class="gallery-image-preview" role="dialog" aria-modal="true" aria-label="图片预览">
+  <view class="gallery-image-preview-head">
+   <navigation-bar title="{{(galleryImagePreview.index + 1) + ' / ' + galleryImagePreview.images.length}}"
+    back="{{true}}" custom-back="{{true}}" bind:back="closeGalleryImagePreview" color="#fff" background="#000" />
+  </view>
+  <swiper current="{{galleryImagePreview.index}}" bindchange="onGalleryPreviewChange">
+   <swiper-item wx:for="{{galleryImagePreview.images}}" wx:key="mediaID">
+    <image wx:if="{{item.status === 'ready' && index >= galleryImagePreview.index - 1 && index <= galleryImagePreview.index + 1}}"
+     src="{{item.path}}" mode="aspectFit" data-index="{{index}}" data-path="{{item.path}}" binderror="galleryPreviewImageError"
+     aria-label="第{{index + 1}}张图片" />
+    <view wx:elif="{{index === galleryImagePreview.index}}" class="gallery-image-preview-status" role="status">
+     <block wx:if="{{item.status === 'error'}}">
+      <text>图片加载失败</text>
+      <button bindtap="retryGalleryPreviewImage">重新加载</button>
+     </block>
+     <text wx:else>正在加载图片…</text>
+    </view>
+   </swiper-item>
+  </swiper>
+ </view>
+</page-container>
+
 <view wx:if="{{editorVideoPreview && __profileAccessReady}}" class="editor-video-overlay">
  <view class="editor-video-overlay-head"><button bindtap="closeEditorVideo" aria-label="返回编辑">‹ 返回编辑</button></view>
  <video id="{{editorVideoPreview.id}}" class="editor-video-player" src="{{editorVideoPreview.src}}" poster="{{editorVideoPreview.poster}}"
