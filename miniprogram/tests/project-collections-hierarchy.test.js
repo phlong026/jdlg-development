@@ -21,7 +21,7 @@ function runtime(api) {
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.js'), 'utf8'), {
     Page: value => { definition = value; },
-    require: name => name.includes('protected-media') ? { resolveProtectedMediaURL: async value => value } : api,
+    require: name => name.includes('protected-media') ? { resolveProtectedMediaURL: async value => value, nativeListThumbnail: require('../miniprogram/utils/protected-media').nativeListThumbnail } : api,
     wx, Promise, Date, Math, Object, Array, Set, String, Number, Error, JSON, encodeURIComponent,
   });
   const page = Object.assign({}, definition, {
@@ -206,7 +206,8 @@ test('a revoked root keeps active children browsable but cannot create another c
   assert.match(page.data.error, /主合集已不可用/);
   const template = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxml'), 'utf8');
   assert.match(template, /root\.status !== 'revoked'/);
-  assert.match(template, /managementCollection\.status !== 'revoked'/);
+  const pageSource = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.js'), 'utf8');
+  assert.match(pageSource, /this.data.managing && !childCreationBlocked\(collection\)/);
 });
 
 test('旧合集的两个固定版本分开编辑和原样保存，全部视图只汇总一篇笔记', async () => {

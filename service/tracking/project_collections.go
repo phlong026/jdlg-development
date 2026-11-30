@@ -130,6 +130,7 @@ type ProjectCollectionDeletion struct {
 }
 
 type ProjectCollectionReorder struct {
+	TargetID         string `json:"target_id,omitempty"`
 	CollectionID     string `json:"collection_id"`
 	ExpectedRevision int    `json:"expected_revision"`
 	Direction        int    `json:"direction"`
@@ -1317,11 +1318,40 @@ func (s *Service) ReorderProjectCollection(ctx context.Context, scope Scope, in 
 				break
 			}
 		}
-		target := position + in.Direction
-		if position < 0 || target < 0 || target >= len(siblings) {
-			return fail(409, "合集已在当前顺序边界")
+		if position < 0 {
+			return fail(409, "合集顺序已变更")
 		}
-		siblings[position], siblings[target] = siblings[target], siblings[position]
+		target := position + in.Direction
+		if in.TargetID != "" {
+			target = -1
+			for i, row := range siblings {
+				if row.ID == in.TargetID && row.ID != collection.ID {
+					target = i
+					if position < i {
+						target--
+					}
+					if in.Direction > 0 {
+						target++
+					}
+					break
+				}
+			}
+		}
+		if target < 0 || target >= len(siblings) {
+			return fail(409, "合集位置已变更，请刷新后重试")
+		}
+		if target == position {
+			out = siblings[position]
+			return nil
+		}
+		moving := siblings[position]
+		if position < target {
+			copy(siblings[position:target], siblings[position+1:target+1])
+		} else {
+			copy(siblings[target+1:position+1], siblings[target:position])
+		}
+		siblings[target] = moving
+		out = moving
 		now := s.Now().UTC()
 		base := now.UnixMilli() * 1000
 		for index := range siblings {

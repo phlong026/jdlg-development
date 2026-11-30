@@ -492,3 +492,26 @@ func TestProjectCollectionHierarchyQueryProjectsOnlyIndexedCountFields(t *testin
 		t.Fatalf("hierarchy query can transfer full collection payloads: %s", query)
 	}
 }
+
+func TestProjectCollectionDragAcrossSiblings(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	var rows []ProjectCollection
+	for i := 0; i < 4; i++ {
+		in := collectionInput(scope.Owners[0], fmt.Sprintf("drag-collection-%d", i))
+		in.SortOrder = collectionSortOrder(int64(400 - i))
+		row, err := s.SaveProjectCollection(ctx, scope, "", in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows = append(rows, row)
+	}
+	moved, err := s.ReorderProjectCollection(ctx, scope, ProjectCollectionReorder{CollectionID: rows[0].ID, ExpectedRevision: rows[0].Revision, TargetID: rows[3].ID, Direction: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prior, _ := s.ProjectCollection(ctx, scope, rows[3].ID)
+	if moved.ID != rows[0].ID || moved.SortOrder >= prior.SortOrder {
+		t.Fatalf("unexpected moved collection %#v", moved)
+	}
+}

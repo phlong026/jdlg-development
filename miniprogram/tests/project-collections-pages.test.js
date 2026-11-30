@@ -619,14 +619,14 @@ test('collection more actions preserve confirmation and ignore a previous-accoun
   assert.equal(modals.length, 0, '旧账号选择不弹出新账号的删除确认');
 });
 
-test('collection long press safely dissolves the current revision through the transactional endpoint', async () => {
+test('collection management safely dissolves the current revision through the transactional endpoint', async () => {
   const calls = [];
   const { page, actionSheets } = pageRuntime({ dissolveCollection: async (...args) => calls.push(args), listCollections: async () => ({ items: [] }) });
   page.visible = true; page.epoch = 1; page.account = 'designer-session';
   page.setData({ collections: [{ collection_id: 'collection-a', version: 2, revision: 5, status: 'revoked' }] });
-  page.deleteCollectionMenu({ currentTarget: { dataset: { id: 'collection-a' } } });
-  assert.deepEqual(Array.from(actionSheets[0].itemList), ['移动到', '重命名', '解散合集']);
-  actionSheets[0].success({ tapIndex: 2 });
+  page.openCollectionMore({ currentTarget: { dataset: { id: 'collection-a' } } });
+  assert.deepEqual(Array.from(actionSheets[0].itemList), ['解散合集']);
+  actionSheets[0].success({ tapIndex: 0 });
   await tick();
   assert.deepEqual(calls[0], ['collection-a', 5]);
   assert.equal(page.data.collections.length, 0);
@@ -1202,4 +1202,53 @@ test('a late candidate search cannot replace the next query or its pagination cu
   await first;
   assert.equal(page.data.candidates[0].content_id, 'new-version');
   assert.equal(page.data.candidateCursor, 'new-cursor');
+});
+
+test('a rejected stale drag refreshes revisions for the next gesture without replaying it', async () => {
+  const row = { collection_id: 'source', owner_id: 'owner', revision: 1 };
+  const revisions = [];
+  const { page } = pageRuntime({
+    reorderCollection: async (_id, revision) => {
+      revisions.push(revision);
+      if (revision === 1) throw Object.assign(new Error('合集已更新'), { statusCode: 409 });
+    },
+    listCollections: async () => ({ items: [{ ...row, revision: 2 }] }),
+  });
+  page.visible = true; page.epoch = 1; page.account = 'designer-session';
+  page.setData({ collections: [row] });
+  await page.reorderCollection(row, -1, 'target');
+  assert.deepEqual(revisions, [1]);
+  assert.equal(page.data.collections[0].revision, 2);
+  await page.reorderCollection(page.data.collections[0], -1, 'target');
+  assert.deepEqual(revisions, [1, 2]);
+});
+
+test('a revoked manager cannot retry a dragged collection with cached permissions', async () => {
+  const row = { collection_id: 'source', owner_id: 'owner', revision: 1 };
+  let requests = 0;
+  const { page } = pageRuntime({
+    reorderCollection: async () => { requests++; throw Object.assign(new Error('管理授权已失效'), { statusCode: 403 }); },
+  });
+  page.visible = true; page.epoch = 1; page.account = 'designer-session';
+  page.setData({ collections: [row] });
+  await page.reorderCollection(row, 1, 'target');
+  assert.equal(page.data.denied, true);
+  assert.equal(page.data.collections.length, 0);
+  await page.reorderCollection(row, 1, 'target');
+  assert.equal(requests, 1);
+});
+
+test('a document with a stored image uses its authorized small cover only in the private collection', async () => {
+  const document = { content_id: 'doc', content_version: 0, available: true, type: 'document', cover: { kind: 'image', media_id: 'image', url: '/private-cover' } };
+  const requests = [];
+  const { page } = pageRuntime({
+    mediaURL: (url, rendition) => { assert.equal(rendition, 'private-cover'); return 'https://api.jiadilingguang.com' + url; },
+    downloadDocumentPreviewPage() { assert.fail('已有缩略封面时不请求分页渲染'); },
+  }, 'designer-session', async url => { requests.push(url); return '/tmp/document-small'; });
+  page.visible = true; page.epoch = 1; page.account = 'designer-session';
+  page.setData({ editing: true, selectedItems: page.deferredItems([document], true) });
+  page.hydrateSelection(); await tick(); await tick();
+  assert.deepEqual(requests, ['https://api.jiadilingguang.com/private-cover']);
+  assert.equal(page.data.selectedItems[0].cover_url, '/tmp/document-small');
+  assert.equal(page.deferredItems([document])[0].cover_url, '');
 });
