@@ -558,6 +558,7 @@ test('multi-select media uploads serially and batches state updates with failure
   page.chooseMedia();
   assert.equal(mediaChoosers.length, 1, 'chooseMedia 应仍由按钮触发');
   assert.equal(mediaChoosers[0].count, 9, '相册应放开多选（对齐黑谷 9 张）');
+  assert.deepEqual(Array.from(mediaChoosers[0].sizeType), ['original'], '选图必须保留原件供上传与点击查看');
   mediaChoosers[0].success({ type: 'image', tempFiles: [
     { tempFilePath: 'tmp://one.jpg', fileType: 'image' },
     { tempFilePath: 'tmp://two.jpg', fileType: 'image' },
@@ -574,6 +575,97 @@ test('multi-select media uploads serially and batches state updates with failure
   assert.ok(page.data.notice.indexOf('失败') >= 0);
 });
 
+test('image upload keeps the original while using a compressed local thumbnail for display', async () => {
+  const uploads = [];
+  const compressions = [];
+  const { page, imagePreviews } = loadEditor({
+    uploadWorkbenchMedia: async (filePath, _kind, _owner, _rights, _originalName, coverBase64) => {
+      uploads.push({ filePath, coverBase64 });
+      return { media_id: 'image-one', kind: 'image' };
+    },
+  }, {
+    compressImage(options) {
+      compressions.push({ src: options.src, quality: options.quality, compressedWidth: options.compressedWidth, compressedHeight: options.compressedHeight });
+      options.success({ tempFilePath: 'tmp://one-compressed.jpg' });
+    },
+    getImageInfo(options) { options.success({ width: 1920, height: 1200 }); },
+    getFileInfo(options) { options.success({ size: 16 }); },
+    getFileSystemManager() {
+      return { readFile(options) { assert.equal(options.filePath, 'tmp://one-compressed.jpg'); assert.equal(options.encoding, 'base64'); options.success({ data: 'Y29tcHJlc3NlZA==' }); } };
+    },
+  });
+  page.setData({ authorization: { allowed: true }, authorizationLoading: false, presentation: 'gallery', context: { media_upload_configured: true }, owner_id: 'owner-a', rights: 'own', blocks: [], media: [] });
+
+  await page.uploadMediaBatch([{ tempFilePath: 'tmp://one-original.jpg' }], 'image');
+
+  assert.deepEqual(compressions, [{ src: 'tmp://one-original.jpg', quality: 72, compressedWidth: 480, compressedHeight: undefined }]);
+  assert.deepEqual(uploads, [{ filePath: 'tmp://one-original.jpg', coverBase64: 'Y29tcHJlc3NlZA==' }], '一次请求应保存原图并附带压缩预览');
+  assert.equal(page.data.media[0].thumbnail_path, 'tmp://one-compressed.jpg');
+  assert.equal(page.data.media[0].local_path, 'tmp://one-original.jpg');
+  await page.openGalleryImage({ currentTarget: { dataset: { mediaId: 'image-one' } } });
+  assert.equal(imagePreviews[0].current, 'tmp://one-original.jpg', '点击缩略图应查看原图');
+});
+
+test('image upload falls back to the original preview when local compression fails', async () => {
+  let uploads = 0;
+  const { page } = loadEditor({
+    uploadWorkbenchMedia: async (_path, _kind, _owner, _rights, _name, coverBase64) => {
+      uploads += 1;
+      assert.equal(coverBase64, '');
+      return { media_id: 'image-one', kind: 'image' };
+    },
+  }, {
+    compressImage(options) { options.fail({ errMsg: 'compressImage:fail unsupported' }); },
+  });
+  page.setData({ presentation: 'gallery', context: { media_upload_configured: true }, owner_id: 'owner-a', rights: 'own', blocks: [], media: [] });
+
+  await page.uploadMediaBatch([{ tempFilePath: 'tmp://one-original.jpg' }], 'image');
+
+  assert.ok(!page.data.media[0].thumbnail_path);
+  assert.equal(page.data.media[0].local_path, 'tmp://one-original.jpg');
+  assert.equal(page.data.blocks[0].media_id, 'image-one');
+  assert.equal(page.data.error, '');
+  assert.equal(uploads, 1, '压缩失败不得重复上传原图');
+});
+
+test('oversized compressed previews stay local and are omitted from the upload request', async () => {
+  let uploadedCover = 'not-called';
+  const { page } = loadEditor({
+    uploadWorkbenchMedia: async (_path, _kind, _owner, _rights, _name, coverBase64) => {
+      uploadedCover = coverBase64;
+      return { media_id: 'image-large', kind: 'image' };
+    },
+  }, {
+    compressImage(options) { options.success({ tempFilePath: 'tmp://large-compressed.jpg' }); },
+    getFileInfo(options) { options.success({ size: 256 * 1024 + 1 }); },
+    getFileSystemManager() { return { readFile() { throw new Error('超限压缩图不应读入 base64'); } }; },
+  });
+  page.setData({ presentation: 'gallery', context: { media_upload_configured: true }, owner_id: 'owner-a', rights: 'own', blocks: [], media: [] });
+
+  await page.uploadMediaBatch([{ tempFilePath: 'tmp://large-original.jpg' }], 'image');
+
+  assert.equal(uploadedCover, '');
+  assert.equal(page.data.media[0].thumbnail_path, 'tmp://large-compressed.jpg');
+});
+
+test('small images are compressed for transport without being enlarged', async () => {
+  let compression;
+  const { page } = loadEditor({
+    uploadWorkbenchMedia: async () => ({ media_id: 'image-small', kind: 'image' }),
+  }, {
+    getImageInfo(options) { options.success({ width: 320, height: 200 }); },
+    compressImage(options) { compression = options; options.success({ tempFilePath: 'tmp://small-compressed.jpg' }); },
+    getFileInfo(options) { options.success({ size: 10 }); },
+    getFileSystemManager() { return { readFile(options) { options.success({ data: 'c21hbGw=' }); } }; },
+  });
+  page.setData({ presentation: 'gallery', context: { media_upload_configured: true }, owner_id: 'owner-a', rights: 'own', blocks: [], media: [] });
+
+  await page.uploadMediaBatch([{ tempFilePath: 'tmp://small-original.jpg' }], 'image');
+
+  assert.equal(compression.compressedWidth, undefined);
+  assert.equal(compression.compressedHeight, undefined);
+});
+
 test('video chooser consumes the top-level media type and explains service upgrade when needed', async () => {
   const { page, mediaChoosers } = loadEditor();
   page._token = 'session-token';
@@ -582,6 +674,7 @@ test('video chooser consumes the top-level media type and explains service upgra
   let upload;
   page.uploadMediaBatch = (files, type) => { upload = { files, type }; };
   page.chooseMedia();
+  assert.equal(mediaChoosers[0].sizeType, undefined, '纯视频选择不应改变原有参数');
   mediaChoosers[0].success({ type: 'video', tempFiles: [{ tempFilePath: 'tmp://video.mp4', size: 99 }] });
   assert.equal(upload.type, 'video');
   assert.equal(upload.files[0].fileType, undefined, '不得依赖 MediaFile 上不存在的 fileType');

@@ -237,11 +237,11 @@ function downloadDocumentPreviewPage(id, page) {
   }));
 }
 
-function uploadWorkbenchMedia(filePath, kind, owner, rights, originalName) {
+function uploadWorkbenchMedia(filePath, kind, owner, rights, originalName, coverBase64) {
   const path = WORKBENCH + '/media';
   return new Promise((resolve, reject) => wx.uploadFile({
     url: ORIGIN + path, filePath, name: 'file', header: authHeaders(path, {}, false),
-    formData: Object.assign({ owner_id: owner, rights, kind }, originalName ? { original_name: String(originalName) } : {}), timeout: 60000,
+    formData: Object.assign({ owner_id: owner, rights, kind }, originalName ? { original_name: String(originalName) } : {}, coverBase64 ? { cover_base64: String(coverBase64) } : {}), timeout: 60000,
     success(response) {
       let data = {};
       try { data = JSON.parse(response.data || '{}'); } catch (_) { reject(new Error('媒体上传响应无法读取')); return; }

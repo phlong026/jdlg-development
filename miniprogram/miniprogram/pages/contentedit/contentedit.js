@@ -119,6 +119,51 @@ function sessionAccountKey(value) {
   for (let index = 0; index < text.length; index += 1) hash = Math.imul(hash ^ text.charCodeAt(index), 16777619);
   return `account-${(hash >>> 0).toString(16)}`;
 }
+function readEditorCover(filePath) {
+  if (!filePath || typeof wx.getFileInfo !== 'function' || typeof wx.getFileSystemManager !== 'function') return Promise.resolve('');
+  const maxBase64Length = 4 * Math.ceil(256 * 1024 / 3);
+  return new Promise(resolve => wx.getFileInfo({
+    filePath,
+    success: info => {
+      if (Number(info && info.size) > 256 * 1024) { resolve(''); return; }
+      wx.getFileSystemManager().readFile({
+        filePath, encoding: 'base64',
+        success: result => {
+          const value = typeof result.data === 'string' ? result.data : '';
+          resolve(value.length <= maxBase64Length ? value : '');
+        },
+        fail: () => resolve(''),
+      });
+    },
+    fail: () => resolve(''),
+  }));
+}
+function editorImageCompressionBounds(filePath) {
+  if (!filePath || typeof wx.getImageInfo !== 'function') return Promise.resolve({});
+  return new Promise(resolve => wx.getImageInfo({
+    src: filePath,
+    success: info => {
+      const width = Number(info && info.width), height = Number(info && info.height);
+      if (!(width > 480 || height > 480)) { resolve({}); return; }
+      resolve(width >= height ? { compressedWidth: 480 } : { compressedHeight: 480 });
+    },
+    fail: () => resolve({}),
+  }));
+}
+async function prepareEditorImage(filePath) {
+  if (!filePath || typeof wx.compressImage !== 'function') return null;
+  const bounds = await editorImageCompressionBounds(filePath);
+  return new Promise(resolve => wx.compressImage({
+    src: filePath,
+    quality: 72,
+    ...bounds,
+    success: async result => {
+      const thumbnailPath = String(result && result.tempFilePath || '');
+      resolve({ thumbnailPath, coverBase64: await readEditorCover(thumbnailPath) });
+    },
+    fail: () => resolve({ thumbnailPath: '', coverBase64: '' }),
+  }));
+}
 function editorActor() {
   try {
     const profile = wx.getStorageSync('userInfo') || {};
@@ -1548,7 +1593,7 @@ Page({
     const chooserToken = String(wx.getStorageSync('token') || ''), chooserID = String(this.data.id || ''), chooserOwner = String(this.data.owner_id || ''), chooserRights = String(this.data.rights || '');
     const chooserCurrent = () => chooserToken === String(wx.getStorageSync('token') || '') && chooserID === String(this.data.id || '') && chooserOwner === String(this.data.owner_id || '') && chooserRights === String(this.data.rights || '');
     const mediaType = this.data.presentation === 'gallery' ? ['image'] : this.data.presentation === 'video' ? ['video'] : ['image', 'video'];
-    wx.chooseMedia({ count: this.data.presentation === 'video' ? 1 : 9, mediaType, sourceType: ['album', 'camera'], success: result => {
+    wx.chooseMedia({ count: this.data.presentation === 'video' ? 1 : 9, mediaType, ...(mediaType.includes('image') ? { sizeType: ['original'] } : {}), sourceType: ['album', 'camera'], success: result => {
       if (!chooserCurrent()) return;
       const epoch = this._epoch;
       if (!this.current(epoch)) return;
@@ -1680,6 +1725,10 @@ Page({
       this.setData({ mediaUploadMessage: `正在上传 ${position + 1}/${files.length}` });
       try {
         const kind = String(pickedType || file.fileType || (this.data.presentation === 'video' ? 'video' : 'image'));
+        // 单次请求保存受权原图并可选携带小尺寸预览；压缩失败由服务端按原图生成。
+        const prepared = kind === 'image' && typeof wx.compressImage === 'function' ? prepareEditorImage(file.tempFilePath) : null;
+        const imagePreview = prepared ? await prepared : { thumbnailPath: '', coverBase64: '' };
+        if (!sameMediaDraft()) { releaseBusy(); return; }
         const asset = kind === 'video' ? await resumableVideoUpload().uploadResumableVideo({
           api,
           wx,
@@ -1690,11 +1739,11 @@ Page({
           isCurrent: sameMediaDraft,
           onProgress: progress => { if (sameMediaDraft()) this.setData({ videoUploadProgress: progress, videoUploadMessage: `正在上传 ${progress}%` }); },
           onPhase: message => { if (sameMediaDraft()) this.setData({ videoUploadMessage: message }); },
-        }) : await api.uploadWorkbenchMedia(file.tempFilePath, kind, this.data.owner_id, this.data.rights);
+        }) : await api.uploadWorkbenchMedia(file.tempFilePath, kind, this.data.owner_id, this.data.rights, '', imagePreview.coverBase64);
         if (!sameMediaDraft()) { releaseBusy(); return; }
         const assetKind = asset.kind || kind;
         const filePoster = assetKind === 'video' ? file.thumbTempFilePath : '';
-        media.push({ ...asset, local_path: file.tempFilePath, ...(filePoster ? { poster_path: filePoster } : {}) });
+        media.push({ ...asset, local_path: file.tempFilePath, ...(imagePreview.thumbnailPath ? { thumbnail_path: imagePreview.thumbnailPath } : {}), ...(filePoster ? { poster_path: filePoster } : {}) });
         if (this.data.presentation === 'gallery' && assetKind !== 'image' || this.data.presentation === 'video' && assetKind !== 'video') { failures += 1; continue; }
         if (this.data.presentation === 'video') {
           for (let index = blocks.length - 1; index >= 0; index -= 1) if (blocks[index].kind === 'video') blocks.splice(index, 1);
