@@ -49,7 +49,7 @@
         <view class="works-grid {{item.works.length === 1 ? 'works-grid-single' : ''}}" wx:if="{{item.works.length}}">
           <view class="work-card" wx:for="{{item.works}}" wx:for-item="work" wx:key="id" bindtap="onWorkTap" data-id="{{work.id}}" data-user-id="{{item.designerUserId}}" data-publish-scope="{{work.publishScope}}">
             <view class="work-cover">
-              <image wx:if="{{work.image}}" src="{{work.image}}" mode="widthFix" lazy-load />
+              <image wx:if="{{work.image}}" src="{{work.image}}" mode="widthFix" lazy-load catchtap="onWorkImageTap" data-image="{{work.image}}" />
               <view wx:else class="cover-empty">暂无封面</view>
               <text class="work-likes">♡ {{work.likesText}}</text>
             </view>
