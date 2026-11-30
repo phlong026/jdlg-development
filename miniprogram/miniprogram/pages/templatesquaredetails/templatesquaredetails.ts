@@ -100,7 +100,6 @@ Page({
     explicitLikeSaving: false,
     isLiked: false,
     favoriteLoading: false,
-    canSaveTemplateNote: false,
     savingTemplateNote: false,
     usageCount: 0, // 使用人数
     // 是否有原始 AI 任务（管理员创建的展示模板一般没有）
@@ -210,7 +209,7 @@ Page({
     if (token !== this.data.token) {
       this.favoriteRequestID += 1;
       this.explicitLikeRequestID += 1;
-      this.setData({ token, isLiked: false, favoriteLoading: false, canSaveTemplateNote: false, savingTemplateNote: false, explicitLiked: null, explicitLikeSaving: false });
+      this.setData({ token, isLiked: false, favoriteLoading: false, savingTemplateNote: false, explicitLiked: null, explicitLikeSaving: false });
     }
     if (this.data.showEnterpriseWechatModal && Number(this.data.pendingDownloadImageIndex) >= 0) {
       this.startEnterpriseWechatAutoCheck();
@@ -490,12 +489,25 @@ Page({
     }
   },
 
+  promptTemplateNoteLogin() {
+    wx.showModal({
+      title: '登录后另存图文笔记',
+      content: '登录后可将自己发布到模板广场的作品存为图文草稿。',
+      confirmText: '去登录',
+      success: (result) => {
+        if (result.confirm) wx.navigateTo({ url: '/pages/login/login' });
+      },
+    });
+  },
+
   async saveTemplateNote() {
     const token = String(wx.getStorageSync('token') || '');
     const templateId = Number(this.data.templateId);
-    const accountID = Number(wx.getStorageSync('userInfo')?.id);
-    if (!token || this.data.savingTemplateNote || !this.data.contentReady || !this.data.canSaveTemplateNote
-      || !accountID || accountID !== Number(this.data.template?.creator_user_id)) return;
+    if (this.data.savingTemplateNote || !this.data.contentReady || !(templateId > 0)) return;
+    if (!token) {
+      this.promptTemplateNoteLogin();
+      return;
+    }
     const operation = {};
     this.templateNoteOperation = operation;
     const current = () => this.templateNoteOperation === operation
@@ -508,7 +520,16 @@ Page({
       if (!result.content_id) throw new Error('未取得图文笔记，请重试');
       wx.navigateTo({ url: '/pages/contentedit/contentedit?id=' + encodeURIComponent(result.content_id) });
     } catch (error: any) {
-      if (current()) wx.showToast({ title: error?.message || '保存图文笔记失败', icon: 'none' });
+      if (!current()) return;
+      if (error?.statusCode === 401) {
+        this.promptTemplateNoteLogin();
+      } else if (error?.statusCode === 403 || error?.statusCode === 404) {
+        const content = error.message === '该模板不可存为图文笔记'
+          ? '仅支持另存自己发布到模板广场的作品。' : error.message;
+        wx.showModal({ title: '暂时无法另存', content, showCancel: false });
+      } else {
+        wx.showToast({ title: error?.message || '保存图文笔记失败', icon: 'none' });
+      }
     } finally {
       if (current()) this.setData({ savingTemplateNote: false });
       if (this.templateNoteOperation === operation) this.templateNoteOperation = null;
@@ -1249,8 +1270,6 @@ Page({
       this.setData({
         template: { ...res, like_count: likeCount },
         contentReady: Number(res.id) === this.data.templateId && this.data.templateId > 0,
-        canSaveTemplateNote: Boolean(wx.getStorageSync('token')) && Number(res.creator_user_id) > 0
-          && Number(res.creator_user_id) === Number(wx.getStorageSync('userInfo')?.id),
         publicShareImages: Array.from(new Set([...imageList.map(normalizeCosUrl), publicThumbnail].filter(Boolean))),
         unlocked: !!res.unlocked,
         loading: false,

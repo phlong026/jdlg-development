@@ -138,7 +138,7 @@
       </button>
     </view>
     <view class="action-primary-row">
-      <button class="secondary-action" wx:if="{{canSaveTemplateNote}}" bindtap="saveTemplateNote" loading="{{savingTemplateNote}}" disabled="{{savingTemplateNote}}">另存为图文笔记</button>
+      <button class="secondary-action" bindtap="saveTemplateNote" loading="{{savingTemplateNote}}" disabled="{{savingTemplateNote || !contentReady}}">另存为图文笔记</button>
       <button class="primary-action" bindtap="onMakeSame"><text>{{primaryActionText}}</text></button>
     </view>
   </view>
