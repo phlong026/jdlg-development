@@ -275,6 +275,7 @@ Page({
     const token = String(wx.getStorageSync('token') || ''), actor = editorActor();
     const changed = token !== this._token || this._actor !== undefined && actor !== this._actor;
     if (changed) {
+      this._pendingDraftCreate = null;
       this._previewLayoutMedia = null;
       this.resetVideoCoverFrames(true);
       this.cancelGalleryDrag();
@@ -2042,9 +2043,20 @@ Page({
         this._uploadedVideoCover = { path: pending.path, rights: input.draft.rights, asset: cover };
       }
       const draft = cover ? { ...input.draft, cover_media_id: cover.media_id } : input.draft;
-      const saved = await api.saveContent(draft, operation.id);
+      let payload = draft;
+      if (!operation.id) {
+        // 原创建可能已写入。保存、预览和直接发布必须使用同一份请求的原键。
+        const fingerprint = JSON.stringify(draft);
+        const pendingCreate = this._pendingDraftCreate;
+        if (!pendingCreate || pendingCreate.token !== operation.token || pendingCreate.fingerprint !== fingerprint) {
+          this._pendingDraftCreate = { token: operation.token, fingerprint, key: api.mutationKey('draft') };
+        }
+        payload = { ...draft, idempotency_key: this._pendingDraftCreate.key };
+      }
+      const saved = await api.saveContent(payload, operation.id);
       // 页面前后台切换只改变读请求代次；同账号同草稿的保存必须收尾。
       if (!current()) return null;
+      this._pendingDraftCreate = null;
       const draftChanged = signature !== this.draftSignature();
       const blocks = draftChanged ? this.data.blocks : input.blocks;
       const applied = cover && this.data.pendingVideoCover?.path === pending.path && this.videoCoverSourceID() === pending.video;
