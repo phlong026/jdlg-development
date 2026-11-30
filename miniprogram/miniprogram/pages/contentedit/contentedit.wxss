@@ -203,6 +203,17 @@ button.settings-toggle {
   color: #6d6258;
 }
 
+.gallery-tags-field {
+  margin: 22rpx 0 0;
+}
+
+.gallery-note-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12rpx;
+  margin-top: 18rpx;
+}
+
 input, textarea, .picker {
   box-sizing: border-box;
   width: 100%;

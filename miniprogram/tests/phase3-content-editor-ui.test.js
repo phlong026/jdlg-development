@@ -840,6 +840,8 @@ test('gallery exposes direct thumbnail actions and video options stay folded', (
   assert.doesNotMatch(editorWxml, /class="editor-gallery"/, '有图后不再占用一屏显示大图编辑区');
   assert.doesNotMatch(editorWxml, /wx:for="\{\{imageBlocks\}\}"[^>]*class="gallery-item"/);
   assert.match(editorStyle, /\.gallery-thumbs/);
+  assert.match(editorWxml, /class="field gallery-tags-field"/);
+  assert.doesNotMatch(editorWxml, />笔记设置</);
   assert.match(editorWxml, /bindtap="openVideoOptions"[^>]*><text>更多选项<\/text>/);
   assert.doesNotMatch(editorWxml, /class="video-layout-card"/);
 });
@@ -1138,7 +1140,7 @@ test('the video options menu reveals only the selected settings section', () => 
 
 test('video settings open from more options and keep tags and ownership', () => {
   const editorWxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
-  assert.match(editorWxml, /wx:if="\{\{presentation !== 'video' \|\| settingsExpanded\}\}" class="settings-card"/);
+  assert.match(editorWxml, /wx:if="\{\{presentation !== 'gallery' && \(presentation !== 'video' \|\| settingsExpanded\)\}\}" class="settings-card"/);
   assert.match(editorWxml, /settingsExpanded[\s\S]*内容归属[\s\S]*>标签</);
   assert.doesNotMatch(editorWxml, /版权来源|版权与归属|自有素材|已获授权|bindchange="setRights"/);
 
@@ -1324,6 +1326,32 @@ test('image upload survives the picker returning after its success callback', as
   assert.equal(page.data.imageBlocks.length, 1);
   assert.equal(page.data.imageBlocks[0].asset.local_path, 'tmp://one.jpg');
   assert.equal(page.data.busy, false);
+  assert.equal(page.data.notice, '', '上传成功不应留下持久成功横幅');
+});
+
+test('gallery hydration uses optimized thumbnails and only downloads originals when opened', async () => {
+  const coverDownloads = [], originalDownloads = [];
+  const { page, imagePreviews } = loadEditor({
+    downloadWorkbenchCover: async id => { coverDownloads.push(id); return `/tmp/${id}-thumb.jpg`; },
+    downloadWorkbenchMedia: async id => { originalDownloads.push(id); return `/tmp/${id}-original.jpg`; },
+  });
+  const images = [
+    { kind: 'image', media_id: 'image-a', caption: '' },
+    { kind: 'image', media_id: 'image-b', caption: '' },
+  ];
+  const media = images.map(image => ({ ...image, local_path: '' }));
+  page._loaded = true;
+  page.setData({ presentation: 'gallery', blocks: images, media, imageBlocks: images.map((image, blockIndex) => ({ ...image, blockIndex, asset: media[blockIndex] })) });
+
+  await page.hydrateGalleryThumbnails(1, media, new Set(images.map(image => image.media_id)));
+  assert.deepEqual(coverDownloads, ['image-a', 'image-b']);
+  assert.deepEqual(originalDownloads, []);
+  assert.equal(page.data.imageBlocks[0].asset.thumbnail_path, '/tmp/image-a-thumb.jpg');
+
+  await page.openGalleryImage({ currentTarget: { dataset: { mediaId: 'image-b' } } });
+  assert.deepEqual(originalDownloads, ['image-b']);
+  assert.equal(imagePreviews[0].current, '/tmp/image-b-original.jpg');
+  assert.deepEqual(Array.from(imagePreviews[0].urls), ['/tmp/image-b-original.jpg']);
 });
 
 test('image upload ignores results after changing owner or unloading', async () => {

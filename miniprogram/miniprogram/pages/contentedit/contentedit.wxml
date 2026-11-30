@@ -49,7 +49,7 @@
          style="{{galleryDragFrom >= 0 ? 'transform: translateX(' + (index === galleryDragFrom ? galleryDragOffset : galleryShifts[index] || 0) + 'px);' : ''}}">
          <button class="gallery-image-button" data-media-id="{{item.media_id}}" bindtouchstart="startGalleryTouch"
           bindtap="openGalleryImage" bindlongpress="beginGalleryDrag" aria-label="查看第{{index + 1}}张图片">
-          <image wx:if="{{item.asset && item.asset.local_path}}" src="{{item.asset.local_path}}" mode="aspectFill" />
+          <image wx:if="{{item.asset && (item.asset.thumbnail_path || item.asset.local_path)}}" src="{{item.asset.thumbnail_path || item.asset.local_path}}" mode="aspectFill" />
           <view wx:else class="gallery-thumb-placeholder"><mini-icon name="image" size="34rpx" color="#918477" /></view>
           <text wx:if="{{cover_media_id === item.media_id}}" class="cover-mark">封面</text>
          </button>
@@ -76,6 +76,11 @@
       </block>
       <view wx:if="{{mediaUploadMessage}}" class="gallery-upload-status" role="status">{{mediaUploadMessage}}</view>
       <view class="editor-copy-group gallery-copy-group"><view class="editor-title-row"><input class="title-input" value="{{title}}" maxlength="80" data-field="title" bindinput="setField" placeholder="添加标题" aria-label="图文标题" bindkeyboardheightchange="onEditorKeyboardHeight" /><button wx:if="{{!layoutReadOnly && !serverReadOnly}}" class="text-action ai-action" bindtap="openAIWriting" data-target="title" disabled="{{busy || aiInlineStreaming}}">AI写标题</button></view><template is="editor-ai-suggestion" data="{{field: 'title', aiWritingTarget, aiInlineError, aiInlineNotice, aiSuggestion}}" /><view class="intro-field"><textarea class="compact-intro" value="{{postText}}" bindinput="editPostText" cursor-spacing="140" disable-default-padding auto-height maxlength="-1" placeholder="写点介绍（选填）" bindkeyboardheightchange="onEditorKeyboardHeight" /></view><button class="text-action ai-action" bindtap="openAIWriting" data-target="body" disabled="{{busy || aiInlineStreaming}}" loading="{{aiInlineStreaming && aiWritingTarget === 'body'}}"><mini-icon name="edit" size="28rpx" color="#806345" /><text>{{aiInlineStreaming && aiWritingTarget === 'body' ? '生成中' : 'AI写正文'}}</text></button><template is="editor-ai-suggestion" data="{{field: 'body', aiWritingTarget, aiInlineError, aiInlineNotice, aiSuggestion}}" /><view wx:if="{{!aiWritingTarget && (aiInlineError || aiInlineCanRestore || (aiInlineNotice && aiInlineNotice !== 'AI 正在生成介绍…'))}}" class="inline-ai-feedback" role="status"><text wx:if="{{aiInlineError}}" class="inline-ai-error">{{aiInlineError}}</text><text wx:elif="{{aiInlineNotice && aiInlineNotice !== 'AI 正在生成介绍…' && !(aiInlineNotice === '已生成' && aiInlineCanRestore)}}">{{aiInlineNotice}}</text><button wx:if="{{aiInlineCanRestore}}" class="text-action" bindtap="restoreInlineAIOriginal">恢复原介绍</button></view></view>
+      <label class="field gallery-tags-field"><text class="field-label">标签</text><input value="{{tagsText}}" bindinput="setTags" maxlength="200" placeholder="空格分隔，最多10个" bindkeyboardheightchange="onEditorKeyboardHeight" /></label>
+      <view wx:if="{{id}}" class="gallery-note-actions">
+       <button wx:if="{{status === 'published' && version > 0}}" class="text-action" bindtap="openPublished" disabled="{{busy || aiInlineStreaming}}">分享已发布笔记</button>
+       <template is="editor-management-actions" data="{{id, version, status, pinned, serverReadOnly, busy, aiInlineStreaming, aiInlineConflict}}" />
+      </view>
      </block>
 
      <block wx:if="{{presentation === 'video'}}">
@@ -136,13 +141,9 @@
      </block>
      </block>
 
-     <view wx:if="{{presentation !== 'video' || settingsExpanded}}" class="settings-card">
-      <button class="settings-toggle" bindtap="toggleSettings" aria-expanded="{{settingsExpanded}}"><text>{{presentation === 'gallery' ? '笔记设置' : presentation === 'video' ? '更多设置' : '内容设置'}}</text><text class="muted">{{settingsExpanded ? '⌃' : '›'}}</text></button>
+     <view wx:if="{{presentation !== 'gallery' && (presentation !== 'video' || settingsExpanded)}}" class="settings-card">
+      <button class="settings-toggle" bindtap="toggleSettings" aria-expanded="{{settingsExpanded}}"><text>{{presentation === 'video' ? '更多设置' : '内容设置'}}</text><text class="muted">{{settingsExpanded ? '⌃' : '›'}}</text></button>
       <block wx:if="{{settingsExpanded}}">
-       <view wx:if="{{presentation === 'gallery' && id}}" class="gallery-note-actions">
-        <button wx:if="{{status === 'published' && version > 0}}" class="text-action" bindtap="openPublished" disabled="{{busy || aiInlineStreaming}}">分享已发布笔记</button>
-        <template is="editor-management-actions" data="{{id, version, status, pinned, serverReadOnly, busy, aiInlineStreaming, aiInlineConflict}}" />
-       </view>
        <label wx:if="{{context.owner_choices.length > 1}}" class="field"><text class="field-label">内容归属</text><picker range="{{context.owner_choices}}" range-key="display_name" value="{{ownerIndex}}" bindchange="setOwner" disabled="{{busy || (presentation === 'video' && !!id)}}"><view class="picker">{{ownerDisplayName || '请选择'}}</view></picker></label>
        <block wx:if="{{presentation !== 'video'}}">
         <label class="field"><text class="field-label">来源说明</text><input value="{{source_note}}" data-field="source_note" bindinput="setField" bindkeyboardheightchange="onEditorKeyboardHeight" /></label>

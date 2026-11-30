@@ -614,12 +614,12 @@ test('video preview builder receives the resolved private cover path on initial 
 });
 
 test('editor reveals fetched text before private media previews finish', async () => {
-  let finishPreview;
+  let finishThumbnail;
   const page = pageHarness('contentedit', {
     workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a'], owner_choices: [{ owner_id: 'owner-a', display_name: '我的内容' }] }),
     listWorkbenchMedia: async () => ({ items: [] }),
     getContent: async () => ({ content_id: 'content-one', title: '庭院说明', owner_id: 'owner-a', rights: 'own', revision: 1, version: 0, status: 'draft', body_format: 'article_v2', body: JSON.stringify({ blocks: [{ kind: 'paragraph', text: '先显示这段正文' }, { kind: 'image', media_id: 'image-one' }] }), media: [{ media_id: 'image-one', kind: 'image' }] }),
-    downloadWorkbenchMedia: () => new Promise(resolve => { finishPreview = resolve; }),
+    downloadWorkbenchCover: () => new Promise(resolve => { finishThumbnail = resolve; }),
   }, { hideShareMenu() {} });
   page.onLoad({ id: 'content-one' });
   page.onShow();
@@ -633,7 +633,7 @@ test('editor reveals fetched text before private media previews finish', async (
     media: [{ ...page.data.media[0], title: '用户刚更新的素材标题', local_path: '/tmp/image-one-newer', preview_error: '' }]
       .concat({ media_id: 'image-new', kind: 'image', local_path: '/tmp/image-new' }),
   });
-  finishPreview('/tmp/image-one');
+  finishThumbnail('/tmp/image-one-thumbnail');
   await tick(); await tick();
   assert.equal(page.data.media[0].local_path, '/tmp/image-one-newer', '迟到预览不得覆盖更新的本地路径');
   assert.equal(page.data.media[0].title, '用户刚更新的素材标题', '迟到预览不得覆盖当前素材元数据');
@@ -806,8 +806,8 @@ test('reopened document metadata stays read-only and downloads only after explic
   assert.equal(opened, '/tmp/reopened.pdf');
 });
 
-test('editor eagerly downloads only referenced private media and leaves the library on demand', async () => {
-  const downloads = [];
+test('gallery editor eagerly downloads only referenced optimized thumbnails and leaves originals on demand', async () => {
+  const coverDownloads = [], originalDownloads = [];
   const page = pageHarness('contentedit', {
     workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a'] }),
     listWorkbenchMedia: async () => ({ items: [
@@ -816,11 +816,15 @@ test('editor eagerly downloads only referenced private media and leaves the libr
       { media_id: 'asset-unused', kind: 'video' },
     ] }),
     getContent: async () => ({ title: '已有文章', owner_id: 'owner-a', rights: 'own', revision: 1, version: 0, status: 'draft', body_format: 'article_v2', body: JSON.stringify({ schema: 1, blocks: [{ kind: 'image', media_id: 'asset-body' }] }), cover: { media_id: 'asset-cover' } }),
-    downloadWorkbenchMedia: async id => { downloads.push(id); return '/tmp/' + id; },
+    downloadWorkbenchCover: async id => { coverDownloads.push(id); return '/tmp/' + id + '-thumbnail'; },
+    downloadWorkbenchMedia: async id => { originalDownloads.push(id); return '/tmp/' + id + '-original'; },
   });
   page.setData({ id: 'content-one' });
   await page.load();
-  assert.deepEqual(downloads.sort(), ['asset-body', 'asset-cover']);
+  await tick();
+  assert.deepEqual(coverDownloads.sort(), ['asset-body', 'asset-cover']);
+  assert.deepEqual(originalDownloads, []);
+  assert.equal(page.data.media.find(item => item.media_id === 'asset-body').thumbnail_path, '/tmp/asset-body-thumbnail');
   assert.equal(page.data.media.find(item => item.media_id === 'asset-unused').local_path, '');
 });
 

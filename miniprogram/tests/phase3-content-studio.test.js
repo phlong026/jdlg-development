@@ -934,7 +934,7 @@ test('copy survives a page refresh in flight or a failed editor navigation', asy
   assert.deepEqual(keys, ['key-1', 'key-1', 'key-1', 'key-2']);
 });
 
-test('private document menu edits the catalog title, forwards the original and joins collections', async () => {
+test('private document menu renames the catalog title, forwards the original and joins collections', async () => {
   const document = { content_id: 'document-a', title: '庭院方案', owner_id: 'owner-a', type: 'document', status: 'draft', revision: 4, body: '{"schema":1,"media_id":"document-asset"}', body_format: 'document_v1', rights: 'own', media: [{ kind: 'document', media_id: 'document-asset', title: '原始方案.pdf', mime: 'application/pdf' }] };
   const calls = [];
   const harness = runtime({
@@ -943,13 +943,13 @@ test('private document menu edits the catalog title, forwards the original and j
     saveContent: async (draft, id) => { calls.push(['save', id, draft]); return { ...document, title: draft.title, revision: 5 }; },
     downloadWorkbenchMedia: async id => { calls.push(['download', id]); return 'wxfile://private/original.pdf'; },
   }, {
-    showModal(options) { assert.equal(options.editable, true); assert.equal(options.content, document.title); options.success({ confirm: true, content: '  庭院方案修订  ' }); },
+    showModal(options) { assert.equal(options.title, '重命名文档'); assert.equal(options.editable, true); assert.equal(options.content, document.title); options.success({ confirm: true, content: '  庭院方案修订  ' }); },
     shareFileMessage(options) { calls.push(['forward', options.filePath, options.fileName]); options.success(); },
   });
   await harness.page.load(true);
   const event = { currentTarget: { dataset: { id: document.content_id } } };
   harness.page.openContentMore(event);
-  assert.deepEqual(Array.from(harness.actionSheet().itemList), ['编辑文档', '转发原文件', '加入合集', '删除内容']);
+  assert.deepEqual(Array.from(harness.actionSheet().itemList), ['重命名', '转发原文件', '加入合集', '删除内容']);
   harness.actionSheet().success({ tapIndex: 0 });
   await tick();
   assert.equal(calls[0][0], 'save');
@@ -968,4 +968,9 @@ test('private document menu edits the catalog title, forwards the original and j
   harness.actionSheet().success({ tapIndex: 2 });
   assert.equal(harness.page.data.organizationVisible, true);
   assert.deepEqual(Array.from(harness.page.data.organizationItems, item => [item.content_id, item.content_version]), [['document-a', 0]]);
+});
+
+test('new-content sheet groups both document choices and explains supported formats below them', () => {
+  const wxml = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/contentworkbench/contentworkbench.wxml'), 'utf8');
+  assert.match(wxml, /class="create-document-options"[\s\S]*>上传新文件<[\s\S]*>查看已有文档<[\s\S]*class="muted create-document-hint"/);
 });

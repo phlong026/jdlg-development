@@ -34,6 +34,7 @@ test('document upload survives picker success before onShow and archives exactly
   assert.equal(h.page.data.id, saved.content_id);
   assert.equal(h.page.data.documentReadOnly, true);
   assert.equal(h.page.data.busy, false);
+  assert.equal(h.page.data.notice, '', '文档保存成功不应留下持久横幅');
 });
 
 test('document archive response survives hide and show without replacing newly typed copy', async () => {
