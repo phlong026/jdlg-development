@@ -418,6 +418,8 @@ DAJIALA_VERIFYCODE=
 `type=gallery` 可筛选图集，`type=article` 筛选文章，旧中文 `type=图文` 仍包含两者。无数据库迁移。
 导入网关作品的整条文案存入独立正文段落，媒体 `caption` 只承载单个媒体的短说明。
 
+图文图片继续通过 `POST /api/v1/miniprogram/workbench/media` 的 multipart `file` 上传原文件；图片请求可在同一 multipart 表单附带可选 `cover_base64`，值为客户端压缩图片的纯 base64（不带 data URL，解码后最多 256 KiB、最多 100 万像素）。服务端验证其确为图片并统一生成 480×480 JPEG74 缩略图；缺少或不合格的可选缩略图会被忽略，原图仍正常保存并在首次读取缩略图时生成缓存，兼容旧客户端。响应中的 `media_id` 同时用于两条鉴权读取路径：`GET /api/v1/miniprogram/workbench/media/:id` 返回保存时的原图，`GET /api/v1/miniprogram/workbench/media/:id/cover` 返回压缩缩略图。编辑器和列表默认显示缩略图，用户明确查看时再读取原图；客户端压缩失败不得用压缩结果覆盖原图上传。两条读取路径都沿用当前工作台账号和归属权限，不暴露对象存储地址。
+
 ### 视频工作区与可恢复上传
 
 视频编辑沿用 article_v2，新增可选 `video_layout`（`channels`/`douyin`）、`share_copy`、`moments_copy`（分别最多2000字）和 `draft_only`。`draft_only:true` 仅允许私有视频草稿，可以暂缺标题/主视频；授权归属与素材校验不放宽，预览和发布均拒绝未完成草稿。历史版本默认视频号式阅读且不原地改写。客户端必须读取 workbench context 的 `video_editor_fields` / `video_resumable_upload` 能力；不支持时明确提示升级，避免静默丢失新字段或回退到旧50MiB上传路径。

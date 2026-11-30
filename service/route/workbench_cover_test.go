@@ -3,16 +3,161 @@ package route
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"image"
 	"image/jpeg"
+	"image/png"
 	"math/rand"
+	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 
+	"service/function"
 	"service/tracking"
 )
+
+func workbenchImageUpload(t *testing.T, path, field, filename string, data []byte, fields map[string]string) (*httptest.ResponseRecorder, *http.Request) {
+	t.Helper()
+	var upload bytes.Buffer
+	writer := multipart.NewWriter(&upload)
+	for key, value := range fields {
+		if err := writer.WriteField(key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	part, err := writer.CreateFormFile(field, filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = part.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err = writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, path, &upload)
+	request.Header.Set("Content-Type", writer.FormDataContentType())
+	return httptest.NewRecorder(), request
+}
+
+func TestWorkbenchImageUploadPreservesOriginalAndServesCompressedCover(t *testing.T) {
+	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
+	t.Setenv("CONTENT_MEDIA_STORAGE", "cos")
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	router, svc := newWorkbenchHandlerFixture(t, &scope)
+	svc.MediaObjects = &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
+	svc.CoverObjects = &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
+
+	picture := image.NewGray(image.Rect(0, 0, 1600, 1200))
+	for y := 0; y < picture.Rect.Dy(); y++ {
+		for x := 0; x < picture.Rect.Dx(); x++ {
+			picture.Pix[y*picture.Stride+x] = byte((x + y) % 256)
+		}
+	}
+	var original bytes.Buffer
+	if err := jpeg.Encode(&original, picture, &jpeg.Options{Quality: 94}); err != nil {
+		t.Fatal(err)
+	}
+	compressed, err := function.BuildWorkbenchCover(original.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(compressed) >= original.Len() {
+		t.Fatalf("client compression did not reduce transfer: %d/%d", len(compressed), original.Len())
+	}
+	response, request := workbenchImageUpload(t, "/workbench/media", "file", "original.jpg", original.Bytes(), map[string]string{
+		"owner_id":     "owner-a",
+		"rights":       "own",
+		"cover_base64": base64.StdEncoding.EncodeToString(compressed),
+	})
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("upload status=%d body=%s", response.Code, response.Body.String())
+	}
+	var payload struct {
+		Data tracking.Asset `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload.Data.Kind != "image" {
+		t.Fatalf("asset=%+v error=%v", payload.Data, err)
+	}
+
+	originalResponse := newMediaDeadlineRecorder()
+	router.ServeHTTP(originalResponse, httptest.NewRequest(http.MethodGet, "/workbench/media/"+payload.Data.ID, nil))
+	if originalResponse.Code != http.StatusOK || !bytes.Equal(originalResponse.Body.Bytes(), original.Bytes()) {
+		t.Fatalf("original status=%d bytes=%d/%d", originalResponse.Code, originalResponse.Body.Len(), original.Len())
+	}
+	coverResponse := workbenchRequest(t, router, http.MethodGet, "/workbench/media/"+payload.Data.ID+"/cover", nil)
+	coverConfig, decodeErr := jpeg.DecodeConfig(bytes.NewReader(coverResponse.Body.Bytes()))
+	if coverResponse.Code != http.StatusOK || decodeErr != nil || coverConfig.Width != 480 || coverConfig.Height != 480 || coverResponse.Body.Len() >= original.Len() {
+		t.Fatalf("cover status=%d config=%+v error=%v bytes=%d/%d", coverResponse.Code, coverConfig, decodeErr, coverResponse.Body.Len(), original.Len())
+	}
+	expectedCover, err := function.BuildWorkbenchCover(compressed)
+	if err != nil || !bytes.Equal(coverResponse.Body.Bytes(), expectedCover) {
+		t.Fatalf("server did not normalize and retain the transferred compressed cover: error=%v", err)
+	}
+	originalResponse = newMediaDeadlineRecorder()
+	router.ServeHTTP(originalResponse, httptest.NewRequest(http.MethodGet, "/workbench/media/"+payload.Data.ID, nil))
+	if originalResponse.Code != http.StatusOK || !bytes.Equal(originalResponse.Body.Bytes(), original.Bytes()) {
+		t.Fatalf("cover upload replaced original status=%d bytes=%d/%d", originalResponse.Code, originalResponse.Body.Len(), original.Len())
+	}
+}
+
+func TestWorkbenchImageUploadIgnoresInvalidOptionalCover(t *testing.T) {
+	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
+	t.Setenv("CONTENT_MEDIA_STORAGE", "cos")
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	router, svc := newWorkbenchHandlerFixture(t, &scope)
+	svc.MediaObjects = &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
+	svc.CoverObjects = &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
+
+	var original bytes.Buffer
+	if err := jpeg.Encode(&original, image.NewGray(image.Rect(0, 0, 640, 480)), &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	var tooManyPixels bytes.Buffer
+	if err := png.Encode(&tooManyPixels, image.NewGray(image.Rect(0, 0, 1100, 1000))); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name  string
+		cover string
+	}{
+		{name: "invalid base64", cover: "%%%"},
+		{name: "decoded size", cover: base64.StdEncoding.EncodeToString(make([]byte, workbenchCoverMaxBytes+1))},
+		{name: "pixel bound", cover: base64.StdEncoding.EncodeToString(tooManyPixels.Bytes())},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			response, request := workbenchImageUpload(t, "/workbench/media", "file", "original.jpg", original.Bytes(), map[string]string{
+				"owner_id": "owner-a", "rights": "own", "cover_base64": test.cover,
+			})
+			router.ServeHTTP(response, request)
+			if response.Code != http.StatusOK {
+				t.Fatalf("upload status=%d body=%s", response.Code, response.Body.String())
+			}
+			var payload struct {
+				Data tracking.Asset `json:"data"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+			originalResponse := newMediaDeadlineRecorder()
+			router.ServeHTTP(originalResponse, httptest.NewRequest(http.MethodGet, "/workbench/media/"+payload.Data.ID, nil))
+			if originalResponse.Code != http.StatusOK || !bytes.Equal(originalResponse.Body.Bytes(), original.Bytes()) {
+				t.Fatalf("invalid optional cover blocked or replaced original: status=%d", originalResponse.Code)
+			}
+			coverResponse := workbenchRequest(t, router, http.MethodGet, "/workbench/media/"+payload.Data.ID+"/cover", nil)
+			expected, err := function.BuildWorkbenchCover(original.Bytes())
+			if err != nil || coverResponse.Code != http.StatusOK || !bytes.Equal(coverResponse.Body.Bytes(), expected) {
+				t.Fatalf("fallback cover status=%d error=%v", coverResponse.Code, err)
+			}
+		})
+	}
+}
 
 func TestWorkbenchCoverReturnsPrivateSquareAndReusesRenderedImage(t *testing.T) {
 	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}

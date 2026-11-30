@@ -18,6 +18,8 @@ import (
 
 const maxContentCoverBytes = 1 << 20
 
+const workbenchCoverCacheVersion = "workbench-square-480-jpeg74-v1"
+
 // A cold miss decodes a full source bitmap. Bound concurrent decodes across all
 // owners independently of network concurrency for already rendered covers.
 var contentCoverRenderSlots = [...]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)}
@@ -55,14 +57,34 @@ func serveWorkbenchCover(c *gin.Context, svc *tracking.Service, scope tracking.S
 }
 
 func loadWorkbenchCover(ctx context.Context, svc *tracking.Service, asset tracking.Asset) ([]byte, error) {
-	// Keep the existing list rendition key stable across upgrades.
-	return loadCachedContentCover(ctx, svc, "workbench-square-480-jpeg74-v1\x00"+svc.Config.Tenant+"\x00"+asset.ID, func() ([]byte, error) {
+	// Keep the list rendition key stable across deployments and callers.
+	return loadCachedContentCover(ctx, svc, workbenchCoverCacheSeed(svc, asset.ID), func() ([]byte, error) {
 		source, err := readContentCoverSource(ctx, svc, asset)
 		if err != nil {
 			return nil, err
 		}
 		return function.BuildWorkbenchCover(source)
 	})
+}
+
+func workbenchCoverCacheSeed(svc *tracking.Service, assetID string) string {
+	return workbenchCoverCacheVersion + "\x00" + svc.Config.Tenant + "\x00" + assetID
+}
+
+func contentCoverCacheKey(cacheSeed string) string {
+	sum := sha256.Sum256([]byte(cacheSeed))
+	return hex.EncodeToString(sum[:16])
+}
+
+func storeUploadedWorkbenchCover(ctx context.Context, svc *tracking.Service, assetID string, data []byte) error {
+	key := contentCoverCacheKey(workbenchCoverCacheSeed(svc, assetID))
+	if svc.CoverObjects != nil {
+		return svc.CoverObjects.Put(ctx, svc.Config.Tenant, key, data, "image/jpeg")
+	}
+	if os.Getenv("CONTENT_MEDIA_STORAGE") == "cos" || os.Getenv("CONTENT_DOCUMENT_PREVIEW_STAGE_LOCAL") == "true" {
+		return contentstorage.ErrUnavailable
+	}
+	return storeContentMedia(ctx, svc, key, data, "image/jpeg")
 }
 
 func readContentCoverSource(ctx context.Context, svc *tracking.Service, asset tracking.Asset) ([]byte, error) {
@@ -78,7 +100,7 @@ func loadCachedContentCover(ctx context.Context, svc *tracking.Service, cacheSee
 		return nil, contentstorage.ErrUnavailable
 	}
 	sum := sha256.Sum256([]byte(cacheSeed))
-	key := hex.EncodeToString(sum[:16])
+	key := contentCoverCacheKey(cacheSeed)
 	data, err := readCachedContentCover(ctx, svc, key)
 	if !errors.Is(err, contentstorage.ErrNotFound) {
 		return data, err
