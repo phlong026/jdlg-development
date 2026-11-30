@@ -3,8 +3,12 @@ package model
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 // Template 模板结构
@@ -17,6 +21,7 @@ type Template struct {
 	ThirdTab       string    `json:"third_tab"` // 三级tab value，可为空（如果设置了sub_tab但third_tab为空，表示属于二级tab）
 	Description    string    `json:"description"`
 	InternalPrompt string    `json:"-"`
+	MakeSamePrompt *string   `json:"-"`
 	ImageWidth     int       `json:"image_width"`
 	ImageHeight    int       `json:"image_height"`
 	Thumbnail      string    `json:"thumbnail"`      // 缩略图URL
@@ -39,6 +44,24 @@ type Template struct {
 
 	// Raw storage is retained for edit CAS; Description may be normalized for display.
 	storedDescription *string
+}
+
+func (t *Template) MakeSamePromptValue() string {
+	if t.MakeSamePrompt == nil {
+		return ""
+	}
+	return strings.TrimSpace(*t.MakeSamePrompt)
+}
+
+// MobileMakeSamePrompt returns the template segment used by /ai/draw.
+func (t *Template) MobileMakeSamePrompt() (prompt, source string) {
+	if prompt := t.MakeSamePromptValue(); prompt != "" {
+		return prompt, "override"
+	}
+	if prompt := strings.TrimSpace(t.InternalPrompt); prompt != "" {
+		return prompt, "internal"
+	}
+	return "", "none"
 }
 
 const LegacyTemplatePromptPrefix = "\n\n提示词: "
@@ -90,6 +113,7 @@ CREATE TABLE IF NOT EXISTS templates (
 	third_tab VARCHAR(64) DEFAULT '' COMMENT '三级tab value，可为空（如果设置了sub_tab但third_tab为空，表示属于二级tab）',
 	description TEXT COMMENT '模板描述',
 	internal_prompt LONGTEXT COMMENT '模板内部提示词（不对前端公开）',
+	make_same_prompt LONGTEXT NULL COMMENT '做同款运营覆盖提示词（不对前端公开）',
 	thumbnail VARCHAR(512) COMMENT '缩略图URL',
 	preview_url VARCHAR(512) COMMENT '预览图URL',
 	images TEXT COMMENT '多张图片，JSON数组格式',
@@ -129,6 +153,12 @@ CREATE TABLE IF NOT EXISTS templates (
 	_, _ = m.DB.Exec(`ALTER TABLE templates ADD COLUMN sub_tab VARCHAR(64) DEFAULT '' COMMENT '二级tab value，可为空'`)
 	_, _ = m.DB.Exec(`ALTER TABLE templates ADD COLUMN third_tab VARCHAR(64) DEFAULT '' COMMENT '三级tab value，可为空'`)
 	_, _ = m.DB.Exec(`ALTER TABLE templates ADD COLUMN internal_prompt LONGTEXT COMMENT '模板内部提示词（不对前端公开）'`)
+	if _, err := m.DB.Exec(`ALTER TABLE templates ADD COLUMN make_same_prompt LONGTEXT NULL COMMENT '做同款运营覆盖提示词（不对前端公开）'`); err != nil {
+		var mysqlErr *mysql.MySQLError
+		if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1060 {
+			return fmt.Errorf("初始化做同款提示词覆盖列: %w", err)
+		}
+	}
 	_, _ = m.DB.Exec(`ALTER TABLE templates ADD COLUMN image_width INT NOT NULL DEFAULT 0 COMMENT 'image width'`)
 	_, _ = m.DB.Exec(`ALTER TABLE templates ADD COLUMN image_height INT NOT NULL DEFAULT 0 COMMENT 'image height'`)
 	_, _ = m.DB.Exec(`ALTER TABLE templates ADD INDEX idx_main_tab (main_tab)`)
@@ -203,15 +233,15 @@ func (m *TemplateModel) GetByID(id int64) (*Template, error) {
 // GetTemplateByID preserves the model's read and normalization semantics while
 // allowing callers to reuse an existing transaction without another pool borrow.
 func GetTemplateByID(ctx context.Context, q SQLRowQueryer, id int64) (*Template, error) {
-	query := `SELECT id, name, category, main_tab, sub_tab, third_tab, description, internal_prompt, thumbnail, preview_url, images, image_width, image_height, price, is_free, is_featured,
+	query := `SELECT id, name, category, main_tab, sub_tab, third_tab, description, internal_prompt, make_same_prompt, thumbnail, preview_url, images, image_width, image_height, price, is_free, is_featured,
 	          download_count, like_count, status, publish_scope, reject_reason, source_type, creator, creator_user_id, original_task_id, created_at, updated_at
 	          FROM templates WHERE id = ?`
 	template := &Template{}
 	var isFreeInt, isFeaturedInt int
 	var creatorUserID, originalTaskID sql.NullInt64
-	var internalPrompt sql.NullString
+	var internalPrompt, makeSamePrompt sql.NullString
 	err := q.QueryRowContext(ctx, query, id).Scan(
-		&template.ID, &template.Name, &template.Category, &template.MainTab, &template.SubTab, &template.ThirdTab, &template.Description, &internalPrompt,
+		&template.ID, &template.Name, &template.Category, &template.MainTab, &template.SubTab, &template.ThirdTab, &template.Description, &internalPrompt, &makeSamePrompt,
 		&template.Thumbnail, &template.PreviewURL, &template.Images, &template.ImageWidth, &template.ImageHeight,
 		&template.Price, &isFreeInt, &isFeaturedInt, &template.DownloadCount, &template.LikeCount,
 		&template.Status, &template.PublishScope, &template.RejectReason, &template.SourceType, &template.Creator, &creatorUserID, &originalTaskID, &template.CreatedAt, &template.UpdatedAt)
@@ -220,6 +250,9 @@ func GetTemplateByID(ctx context.Context, q SQLRowQueryer, id int64) (*Template,
 	}
 	if internalPrompt.Valid {
 		template.InternalPrompt = internalPrompt.String
+	}
+	if makeSamePrompt.Valid {
+		template.MakeSamePrompt = &makeSamePrompt.String
 	}
 	if creatorUserID.Valid {
 		template.CreatorUserID = creatorUserID.Int64

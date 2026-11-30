@@ -28,10 +28,25 @@ type TemplateRequest struct {
 	SourceType   string `json:"source_type"`
 }
 
+func templateManagementDetail(c *gin.Context, template *model.Template) interface{} {
+	if !canManageMakeSamePrompt(c) {
+		return template
+	}
+	c.Header("Cache-Control", "no-store")
+	prompt, source := template.MobileMakeSamePrompt()
+	return struct {
+		*model.Template
+		MakeSamePrompt             string `json:"make_same_prompt"`
+		MobileMakeSamePrompt       string `json:"mobile_make_same_prompt"`
+		MobileMakeSamePromptSource string `json:"mobile_make_same_prompt_source"`
+	}{template, template.MakeSamePromptValue(), prompt, source}
+}
+
 // RegisterTemplateManagementRoutes 注册模板管理路由（管理后台）
-func RegisterTemplateManagementRoutes(r *gin.RouterGroup, templateModel *model.TemplateModel, templateCategoryModel *model.TemplateCategoryModel, templateSquareConfigModel *model.TemplateSquareConfigModel, featuredCaseGroupModel *model.FeaturedCaseGroupModel) {
+func RegisterTemplateManagementRoutes(r *gin.RouterGroup, templateModel *model.TemplateModel, templateCategoryModel *model.TemplateCategoryModel, templateSquareConfigModel *model.TemplateSquareConfigModel, featuredCaseGroupModel *model.FeaturedCaseGroupModel, templateCommentModel *model.TemplateCommentModel) {
 	templates := r.Group("/templates")
 	{
+		registerTemplateCommentManagementRoutes(templates, templateCommentModel)
 		// ---------- 双重 Tab 配置（需在 /:id 之前注册）----------
 		templates.GET("/tab-config", func(c *gin.Context) {
 			if templateSquareConfigModel == nil {
@@ -301,7 +316,7 @@ func RegisterTemplateManagementRoutes(r *gin.RouterGroup, templateModel *model.T
 			c.JSON(http.StatusOK, gin.H{
 				"code": 0,
 				"msg":  "success",
-				"data": template,
+				"data": templateManagementDetail(c, template),
 			})
 		})
 
