@@ -43,9 +43,10 @@ func templateManagementDetail(c *gin.Context, template *model.Template) interfac
 }
 
 // RegisterTemplateManagementRoutes 注册模板管理路由（管理后台）
-func RegisterTemplateManagementRoutes(r *gin.RouterGroup, templateModel *model.TemplateModel, templateCategoryModel *model.TemplateCategoryModel, templateSquareConfigModel *model.TemplateSquareConfigModel, featuredCaseGroupModel *model.FeaturedCaseGroupModel) {
+func RegisterTemplateManagementRoutes(r *gin.RouterGroup, templateModel *model.TemplateModel, templateCategoryModel *model.TemplateCategoryModel, templateSquareConfigModel *model.TemplateSquareConfigModel, featuredCaseGroupModel *model.FeaturedCaseGroupModel, templateCommentModel *model.TemplateCommentModel) {
 	templates := r.Group("/templates")
 	{
+		registerTemplateCommentManagementRoutes(templates, templateCommentModel)
 		// ---------- 双重 Tab 配置（需在 /:id 之前注册）----------
 		templates.GET("/tab-config", func(c *gin.Context) {
 			if templateSquareConfigModel == nil {

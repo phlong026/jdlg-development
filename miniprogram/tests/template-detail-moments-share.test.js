@@ -112,6 +112,23 @@ test('模板详情在评论列表前提供常驻输入框', () => {
   assert.doesNotMatch(wxml, /写评论|comment-modal/);
 });
 
+test('模板详情按确认稿布置互动与主操作', () => {
+  const wxml = fs.readFileSync(path.join(root, 'pages/templatesquaredetails/templatesquaredetails.wxml'), 'utf8');
+  assert.match(wxml, /class="status-badge[\s\S]*?wx:if="\{\{!isExhibitionTemplate\}\}"/);
+  assert.doesNotMatch(wxml, /仅展示/);
+  const headline = wxml.slice(wxml.indexOf('class="headline-card"'), wxml.indexOf('class="designer-card"'));
+  assert.match(headline, /class="template-desc"[\s\S]*?class="recent-view-count"/);
+  assert.doesNotMatch(headline, /template-desc-block"\s+wx:if=/);
+  assert.doesNotMatch(headline, /点赞|收藏|转发/);
+  const footer = wxml.slice(wxml.indexOf('class="template-action-bar"'), wxml.indexOf('class="enterprise-modal"'));
+  assert.match(footer, /class="action-metrics-row"[\s\S]*?点赞[\s\S]*?收藏[\s\S]*?分享[\s\S]*?下载/);
+  assert.match(footer, /<mini-icon name="\{\{explicitLiked \? 'thumb-up-filled' : 'thumb-up'\}\}"/);
+  const iconStyles = fs.readFileSync(path.join(root, 'components/mini-icon/mini-icon.wxss'), 'utf8');
+  assert.match(iconStyles, /\.mi-thumb-up\s*\{[^}]*mask-image:/);
+  assert.match(iconStyles, /\.mi-thumb-up-filled\s*\{[^}]*mask-image:/);
+  assert.match(footer, /class="action-primary-row"[\s\S]*?另存为图文笔记[\s\S]*?primaryActionText/);
+});
+
 test('评论输入包含实际内容时才显示发送按钮', () => {
   const page = createPage(loadPage().definition);
   assert.equal(page.data.commentHasText, false);

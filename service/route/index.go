@@ -268,7 +268,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		registerContentPropagationManagement(managementAuth.Group("/content-analytics"), userDBModel.DB)
 		RegisterRiskControlManagementRoutes(managementAuth, userDBModel)
 		RegisterReportCenterManagementRoutes(managementAuth, userDBModel)
-		RegisterTemplateManagementRoutes(managementAuth, templateModel, templateCategoryModel, templateSquareConfigModel, featuredCaseGroupModel)
+		RegisterTemplateManagementRoutes(managementAuth, templateModel, templateCategoryModel, templateSquareConfigModel, featuredCaseGroupModel, templateCommentModel)
 		RegisterInspirationManagementRoutes(managementAuth, inspirationModel)
 		RegisterUtilityToolManagementRoutes(managementAuth, utilityToolModel)
 		RegisterAIToolManagementRoutes(managementAuth, aiToolModel, taskModel)

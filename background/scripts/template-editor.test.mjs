@@ -127,6 +127,29 @@ test('prompt edit shows a managed value and saves the expected previous value wi
   assert.deepEqual(h.saves[0].patch, { make_same_prompt: '', expected_make_same_prompt: 'Existing phrase' });
 });
 
+test('empty prompt override displays the actual mobile default in the editable field', async () => {
+  const h = await page({ template: { make_same_prompt: '', mobile_make_same_prompt: 'Actual default phrase', mobile_make_same_prompt_source: 'internal' } });
+  await h.edit();
+  assert.equal(h.field('做同款提示词').props.value, 'Actual default phrase');
+  await h.button('保存').props.onClick();
+  assert.equal(h.saves.length, 0);
+});
+
+test('administrator can locate and delete a template comment from the edit modal', async () => {
+  const deleted = [];
+  const h = await page({ api: {
+    getTemplateComments: async () => ({ list: [{ id: 8, template_id: 1, user_id: 2, author_name: 'Reviewer', content: 'Bad comment', created_at: '2026-11-30' }], total: 1 }),
+    deleteTemplateComment: async (templateId, commentId) => { deleted.push([templateId, commentId]); },
+  } });
+  await h.edit(); await h.flush();
+  const row = nodes(h.modal()).find(node => node.props?.className === 'template-comment-admin-row');
+  assert.match(textOf(row), /Reviewer.*Bad comment/);
+  await nodes(row).find(node => node.type === 'button').props.onClick();
+  h.render();
+  assert.deepEqual(deleted, [['1', 8]]);
+  assert.doesNotMatch(textOf(h.modal()), /Bad comment/);
+});
+
 test('template detail without authorized prompt projection has no prompt field', async () => {
   const h = await page();
   await h.edit();

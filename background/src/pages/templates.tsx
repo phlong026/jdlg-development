@@ -20,11 +20,14 @@ import {
     createFeaturedCaseGroup,
     updateFeaturedCaseGroup,
     deleteFeaturedCaseGroup,
+    getTemplateComments,
+    deleteTemplateComment,
     type TemplateItem as ApiTemplate,
     type TemplateUpdateRequest,
     type TemplateCategoryItem,
     type TabConfigItem,
     type FeaturedCaseGroup,
+    type TemplateCommentItem,
 } from '../api/templates';
 import { useLocation } from 'react-router-dom';
 import './templates.scss';
@@ -72,6 +75,7 @@ const defaultForm = {
     category: '',
     description: '',
     makeSamePrompt: undefined as string | undefined,
+    makeSamePromptOverride: undefined as string | undefined,
     mobileMakeSamePrompt: undefined as ApiTemplate['mobile_make_same_prompt'],
     mobileMakeSamePromptSource: undefined as ApiTemplate['mobile_make_same_prompt_source'],
     mainTab: '',
@@ -161,6 +165,10 @@ const Templates: React.FC = () => {
     const [showEditModal, setShowEditModal] = useState(false);
     const [showCategoryModal, setShowCategoryModal] = useState(false);
     const [showMoveCategoryModal, setShowMoveCategoryModal] = useState(false);
+    const [templateComments, setTemplateComments] = useState<TemplateCommentItem[]>([]);
+    const [templateCommentsLoading, setTemplateCommentsLoading] = useState(false);
+    const [templateCommentsError, setTemplateCommentsError] = useState('');
+    const [deletingCommentId, setDeletingCommentId] = useState<number | null>(null);
     const [selectedTemplate, setSelectedTemplate] = useState<Template | null>(null);
     const [moveTargetTemplate, setMoveTargetTemplate] = useState<Template | null>(null);
     const moveSessionRef = useRef(0);
@@ -208,6 +216,10 @@ const Templates: React.FC = () => {
         editInitialFormRef.current = null;
         uploadPendingRef.current = false;
         setUploading(false);
+        setTemplateComments([]);
+        setTemplateCommentsError('');
+        setTemplateCommentsLoading(false);
+        setDeletingCommentId(null);
     };
 
     const isCurrentEditor = (mode: 'add' | 'edit') => renderedEditorSession === editorSessionRef.current &&
@@ -851,7 +863,8 @@ const Templates: React.FC = () => {
                 subTab: detail.sub_tab || '',
                 thirdTab: (detail as any).third_tab || '',
                 description: detail.description || '',
-                makeSamePrompt: detail.make_same_prompt,
+                makeSamePrompt: typeof detail.make_same_prompt === 'string' ? (detail.make_same_prompt || detail.mobile_make_same_prompt || '') : undefined,
+                makeSamePromptOverride: detail.make_same_prompt,
                 mobileMakeSamePrompt: detail.mobile_make_same_prompt,
                 mobileMakeSamePromptSource: detail.mobile_make_same_prompt_source,
                 imageUrls: existedImageUrls,
@@ -863,10 +876,36 @@ const Templates: React.FC = () => {
             setEditFormData(initialForm);
             setSelectedTemplate(detailTemplate);
             setShowEditModal(true);
+            setTemplateCommentsLoading(true);
+            void getTemplateComments(template.id).then(result => {
+                if (session !== editorSessionRef.current) return;
+                setTemplateComments(result.list || []);
+                setTemplateCommentsError('');
+            }).catch(error => {
+                if (session !== editorSessionRef.current) return;
+                setTemplateCommentsError(error?.message || '评论读取失败');
+            }).finally(() => {
+                if (session === editorSessionRef.current) setTemplateCommentsLoading(false);
+            });
         } catch (e) {
             if (session !== editorSessionRef.current || (linkedTargetId && !isCurrentLinkedTarget(linkedTargetId))) return;
             console.error(e);
             reportPageLoadError(e, '获取模板详情失败');
+        }
+    };
+
+    const handleDeleteTemplateComment = async (comment: TemplateCommentItem) => {
+        if (!selectedTemplate || deletingCommentId !== null || !window.confirm('确定删除这条不当评论吗？删除后小程序评论列表和计数会立即更新。')) return;
+        const templateId = selectedTemplate.id;
+        const session = editorSessionRef.current;
+        setDeletingCommentId(comment.id);
+        try {
+            await deleteTemplateComment(templateId, comment.id);
+            if (session === editorSessionRef.current) setTemplateComments(items => items.filter(item => item.id !== comment.id));
+        } catch (error: any) {
+            if (session === editorSessionRef.current) setTemplateCommentsError(error?.message || '删除评论失败');
+        } finally {
+            if (session === editorSessionRef.current) setDeletingCommentId(null);
         }
     };
 
@@ -889,10 +928,10 @@ const Templates: React.FC = () => {
         const patch: TemplateUpdateRequest = {};
         if (editFormData.name !== initial.name) patch.name = editFormData.name;
         if (editFormData.description !== initial.description) patch.description = editFormData.description;
-        if (typeof initial.makeSamePrompt === 'string' && typeof editFormData.makeSamePrompt === 'string'
+        if (typeof initial.makeSamePrompt === 'string' && typeof initial.makeSamePromptOverride === 'string' && typeof editFormData.makeSamePrompt === 'string'
             && editFormData.makeSamePrompt.trim() !== initial.makeSamePrompt) {
             patch.make_same_prompt = editFormData.makeSamePrompt.trim();
-            patch.expected_make_same_prompt = initial.makeSamePrompt;
+            patch.expected_make_same_prompt = initial.makeSamePromptOverride;
         }
         if (editFormData.mainTab !== initial.mainTab) patch.main_tab = editFormData.mainTab;
         if (editFormData.subTab !== initial.subTab) patch.sub_tab = editFormData.subTab;
@@ -1919,17 +1958,29 @@ const Templates: React.FC = () => {
                                     <div className="form-group">
                                         <label htmlFor="template-make-same-prompt">做同款提示词</label>
                                         <textarea id="template-make-same-prompt" className="form-input" rows={4} maxLength={8000} value={editFormData.makeSamePrompt} onChange={(e) => updateEditForm(f => ({ ...f, makeSamePrompt: e.target.value }))} />
-                                        <small>覆盖该模板的生成提示词。留空恢复默认规则。</small>
+                                        <small>{editFormData.makeSamePromptOverride ? '当前显示运营覆盖词；留空保存后恢复模板默认词。' : '当前直接显示模板实际默认词；修改后将作为运营覆盖词保存。'}</small>
                                         {editFormData.mobileMakeSamePromptSource === 'override' && <small>当前已保存的手机端模板词来源为运营覆盖。</small>}
-                                        {editFormData.mobileMakeSamePromptSource === 'internal' && (
-                                            <>
-                                                <label htmlFor="template-mobile-effective-prompt">当前手机端模板词（模板内置）</label>
-                                                <textarea id="template-mobile-effective-prompt" className="form-input" rows={3} value={editFormData.mobileMakeSamePrompt || ''} readOnly />
-                                            </>
-                                        )}
                                         {editFormData.mobileMakeSamePromptSource === 'none' && <small>当前手机端未配置模板提示词。</small>}
                                     </div>
                                 )}
+                                <div className="form-group template-comment-management">
+                                    <label>评论管理</label>
+                                    {templateCommentsLoading && <small>评论读取中…</small>}
+                                    {templateCommentsError && <small className="template-comment-error">{templateCommentsError}</small>}
+                                    {!templateCommentsLoading && !templateComments.length && !templateCommentsError && <small>暂无评论</small>}
+                                    {templateComments.map(comment => (
+                                        <div className="template-comment-admin-row" key={comment.id}>
+                                            <div>
+                                                <strong>{comment.author_name || '匿名用户'}</strong>
+                                                <p>{comment.content}</p>
+                                                <small>{comment.created_at}</small>
+                                            </div>
+                                            <button type="button" className="btn-danger" disabled={deletingCommentId !== null} onClick={() => handleDeleteTemplateComment(comment)}>
+                                                {deletingCommentId === comment.id ? '删除中…' : '删除'}
+                                            </button>
+                                        </div>
+                                    ))}
+                                </div>
                                 <div className="readonly-info-panel">
                                     <div className="readonly-info-title">运营信息</div>
                                     <div className="readonly-info-grid">
