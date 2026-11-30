@@ -632,16 +632,17 @@ test('collection long press safely dissolves the current revision through the tr
   assert.equal(page.data.collections.length, 0);
 });
 
-test('collection move chooser pages through every loaded root instead of truncating targets', () => {
+test('collection move chooser presents every loaded root in one in-page target list', () => {
   const { page, actionSheets } = pageRuntime({});
   page.visible = true; page.epoch = 1; page.account = 'designer-session';
   const current = { collection_id: 'child-a', parent_id: 'root-0', owner_id: 'owner-a', revision: 1, status: 'draft', created_at: '2026-01-01' };
   const roots = Array.from({ length: 7 }, (_, index) => ({ collection_id: 'root-' + index, parent_id: '', owner_id: 'owner-a', revision: 1, status: 'draft', title: '根合集' + index, created_at: '2026-01-0' + (index + 1) }));
   page.setData({ collections: [current, ...roots] });
   page.moveCollection(current);
-  assert.equal(actionSheets[0].itemList.at(-1), '更多位置…');
-  actionSheets[0].success({ tapIndex: actionSheets[0].itemList.length - 1 });
-  assert.ok(actionSheets[1].itemList.some(label => label.includes('根合集1')), '第二页仍可选择剩余目标');
+  assert.equal(actionSheets.length, 0, '目标选择不再链式打开原生 action sheet');
+  assert.equal(page.data.movePickerOpen, true);
+  assert.equal(page.data.movePickerTargets.length, 7, '根级入口与除当前父级外的 6 个根合集一次显示');
+  assert.ok(page.data.movePickerTargets.some(target => target.title === '根合集1'));
 });
 
 test('editing during a pending collection preview rejects its stale token', async () => {
@@ -815,9 +816,9 @@ test('cleaning unavailable works keeps private documents in the draft and out of
     previewCollection: async () => ({ preview_token: 'public-preview', collection: { items: [work] } }),
   }, [document, stale, work]);
 
-  page.removeUnavailableItems();
   await page.previewCurrent();
 
+  assert.match(page.data.notice, /已自动移除 1 个失效作品/);
   assert.deepEqual(Array.from(saved[0].items, item => [item.content_id, item.content_version]), [['document-a', 0], ['source-a', 2]]);
   assert.deepEqual(Array.from(page.data.selectedItems, item => item.source_key), ['document-a:0', 'source-a:2']);
   assert.deepEqual(Array.from(page.data.preview.collection.items, item => item.source_key), ['source-a:2']);
@@ -900,20 +901,90 @@ test('collection cleanup can save an empty draft and later add a replacement wit
   assert.equal(page.data.current.items[0].content_id, 'replacement');
 });
 
-test('collection known-unavailable sources block saving, preview and publishing before any request', async () => {
-  let requests = 0;
+test('preview saves an empty draft after cleaning its last unavailable work', async () => {
+  let saved, previews = 0;
   const { page } = activeEditor({
-    saveCollection: async () => { requests += 1; },
-    previewCollection: async () => { requests += 1; },
-    publishCollection: async () => { requests += 1; },
+    saveCollection: async input => {
+      saved = input;
+      return { ...page.data.current, revision: 8, items: input.items };
+    },
+    previewCollection: async () => { previews += 1; },
   }, [{ content_id: 'source-a', content_version: 1, available: false }]);
-  for (const method of ['saveDraft', 'previewCurrent', 'publishCurrent']) {
-    page.setData({ preview: { preview_token: 'old-token' } });
-    await page[method]();
-    assert.equal(page.data.preview, null);
-    assert.match(page.data.error, /移除或重新选择/);
-  }
-  assert.equal(requests, 0);
+  await page.previewCurrent();
+  assert.equal(saved.items.length, 0);
+  assert.equal(previews, 0);
+  assert.equal(page.data.current.revision, 8);
+  assert.equal(page.data.preview, null);
+  assert.match(page.data.error, /本级合集添加至少一个可公开作品/);
+  assert.match(page.data.notice, /已自动移除 1 个失效作品/);
+});
+
+test('saving cleans a newly unavailable exact version and retries only once', async () => {
+  const stale = { content_id: 'source-a', content_version: 1 };
+  const nextVersion = { content_id: 'source-a', content_version: 2 };
+  const disappearedDuringRetry = { content_id: 'source-b', content_version: 3 };
+  const attempts = [];
+  const { page } = activeEditor({
+    saveCollection: async input => {
+      attempts.push(input);
+      throw sourceUnavailable([attempts.length === 1 ? stale : disappearedDuringRetry]);
+    },
+  }, [stale, nextVersion, disappearedDuringRetry]);
+  page.setData({ coverItemIndex: 1 });
+  await page.saveDraft();
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(Array.from(attempts[1].items, item => item.content_version), [2, 3]);
+  assert.equal(attempts[1].cover_item_index, 0);
+  assert.equal(attempts[1].expected_revision, 7);
+  assert.equal(page.data.selectedItems[0].available, undefined);
+  assert.equal(page.data.selectedItems[1].available, false);
+  assert.equal(page.data.busy, false);
+});
+
+test('moving retains private documents, the chosen cover and collaborators after removing unavailable works', async () => {
+  const knownStale = { content_id: 'source-a', content_version: 1, available: false };
+  const newlyStale = { content_id: 'source-a', content_version: 2 };
+  const document = { content_id: 'document-a', content_version: 0, type: 'document', available: true };
+  const live = { content_id: 'source-b', content_version: 1, available: true };
+  const collection = { collection_id: 'collection-a', revision: 7, owner_id: 'owner-a',
+    title: '原合集', description: '原简介', items: [knownStale, newlyStale, document, live], cover_item_index: 3, collaborators: [18] };
+  const attempts = [];
+  const { page, storage } = pageRuntime({
+    getCollection: async () => collection,
+    listCollections: async () => ({ items: [] }),
+    saveCollection: async (input, id) => {
+      attempts.push(input);
+      assert.equal(id, 'collection-a');
+      if (attempts.length === 1) throw sourceUnavailable([newlyStale]);
+    },
+  });
+  Object.assign(page, { visible: true, epoch: 1, account: storage.token });
+  await page.changeCollection(collection, { parent_id: 'destination-a' }, '已移动为子合集');
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0].cover_item_index, 2);
+  assert.deepEqual(Array.from(attempts[1].items, item => item.content_id), ['document-a', 'source-b']);
+  assert.equal(attempts[1].cover_item_index, 1);
+  assert.equal(attempts[1].parent_id, 'destination-a');
+  assert.equal(attempts[1].expected_revision, 7);
+  assert.deepEqual(attempts[1].collaborators, [18]);
+  assert.match(page.data.notice, /已移动为子合集.*已自动移除 2 个失效作品/);
+  assert.deepEqual(Array.from(page.data.expandedCollectionIDs), ['destination-a']);
+});
+
+test('a concurrent move is not overwritten when confirming an older location', async () => {
+  const summary = { collection_id: 'collection-a', parent_id: '' };
+  const latest = { ...summary, revision: 8, parent_id: 'other-root' };
+  let saves = 0;
+  const { page, storage } = pageRuntime({
+    getCollection: async () => latest,
+    listCollections: async () => ({ items: [latest] }),
+    saveCollection: async () => { saves += 1; },
+  });
+  Object.assign(page, { visible: true, epoch: 1, account: storage.token });
+  await page.changeCollection(summary, { parent_id: 'destination-a' }, '已移动为子合集');
+  assert.equal(saves, 0);
+  assert.match(page.data.error, /位置已变更/);
+  assert.equal(page.data.collections[0].parent_id, 'other-root');
 });
 
 test('collection source errors mark the exact requested version without overwriting newer edits', async () => {
@@ -943,26 +1014,50 @@ test('collection source errors mark the exact requested version without overwrit
   assert.equal(page.data.unavailableCount, 1);
   assert.equal(page.data.coverItemIndex, null);
   assert.equal(page.data.busy, false);
-  assert.match(page.data.error, /移除或重新选择/);
+  assert.match(page.data.error, /下次操作时自动移除/);
 });
 
 for (const method of ['previewCurrent', 'publishCurrent']) {
-  test(`collection ${method} reports a newly unavailable source and discards the obsolete preview`, async () => {
-    const item = { content_id: 'source-a', content_version: 1 };
+  test(`collection ${method} recovers from an unavailable source with an updated preview`, async () => {
+    const stale = { content_id: 'source-a', content_version: 1 };
+    const valid = { content_id: 'source-b', content_version: 2 };
+    let previews = 0, publications = 0;
     const { page } = activeEditor({
       mutationKey: () => 'publish-key',
-      previewCollection: async () => { throw sourceUnavailable([item]); },
-      publishCollection: async () => { throw sourceUnavailable([item]); },
-    }, [item]);
-    page.setData({ preview: { preview_token: 'old-preview' }, dirty: false });
-    page._previewSignature = JSON.stringify(page.draftInput());
+      saveCollection: async input => {
+        assert.deepEqual(Array.from(input.items, item => item.content_id), ['source-b']);
+        return { ...page.data.current, revision: 8, items: input.items };
+      },
+      previewCollection: async (_id, revision) => {
+        previews += 1;
+        if (revision === 7) throw sourceUnavailable([stale]);
+        assert.equal(revision, 8);
+        return { preview_token: 'new-preview', collection: { items: [valid] } };
+      },
+      publishCollection: async (_id, revision, token) => {
+        publications += 1;
+        if (revision === 7) throw sourceUnavailable([stale]);
+        assert.equal(token, 'new-preview');
+        return { version: 1 };
+      },
+      listCollections: async () => ({ items: [] }),
+    }, [stale, valid]);
+    if (method === 'publishCurrent') {
+      page.setData({ preview: { preview_token: 'old-preview' }, dirty: false });
+      page._previewSignature = JSON.stringify(page.draftInput());
+    }
     await page[method]();
-    assert.equal(page.data.unavailableCount, 1);
-    assert.equal(page.data.preview, null);
-    assert.equal(page._previewSignature, '');
+    assert.equal(page.data.unavailableCount, 0);
+    assert.equal(page.data.preview.preview_token, 'new-preview');
     assert.equal(page.publishKey, '');
-    assert.equal(page.data.current.revision, 7);
+    assert.equal(page.data.current.revision, 8);
     assert.equal(page.data.busy, false);
+    assert.match(page.data.notice, /已自动移除 1 个失效作品/);
+    assert.equal(previews, method === 'publishCurrent' ? 1 : 2);
+    assert.equal(publications, method === 'publishCurrent' ? 1 : 0);
+    await page.publishCurrent();
+    assert.equal(publications, method === 'publishCurrent' ? 2 : 1);
+    assert.equal(page.data.preview, null);
   });
 }
 

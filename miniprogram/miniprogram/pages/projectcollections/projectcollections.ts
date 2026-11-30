@@ -8,9 +8,15 @@ const initialCandidates = () => ({
   candidates: [], candidateCursor: '', candidateSearchInput: '', candidateSearch: '',
   candidateLoading: false, candidateError: '',
 });
+const initialMovePicker = () => ({
+  movePickerOpen: false, movePickerSourceID: '', movePickerSourceRevision: 0,
+  movePickerSourceParentID: '', movePickerSourceTitle: '', movePickerTargets: [],
+  movePickerSelectedID: null,
+});
 
 const initial = () => ({
   ...initialCandidates(),
+  ...initialMovePicker(),
   loading: false, loadingMore: false, busy: false, loginRequired: false, denied: false,
   error: '', notice: '', collections: [], collectionTree: [], nextCursor: '', editing: false, managing: false,
   collectionSearch: '', expandedCollectionIDs: [], managementCollection: null, managementChildren: [], managementSourceItems: [], managementItems: [], managementFilter: 'all', managementSearch: '',
@@ -23,6 +29,18 @@ const initial = () => ({
   maxItems: api.MAX_ITEMS || 500,
 });
 const sourceKey = item => String(item.content_id) + ':' + String(item.content_version);
+const cleanupNotice = count => '已自动移除 ' + count + ' 个失效作品';
+function unavailableSourceKeys(error, requestedItems) {
+  const detail = error.data || {};
+  if (error.statusCode !== 404 || detail.reason !== 'project_collection_sources_unavailable' || !Array.isArray(detail.unavailable_items)) return new Set();
+  const requested = new Set(requestedItems.map(sourceKey));
+  return new Set(detail.unavailable_items.filter(item => item && requested.has(sourceKey(item))).map(sourceKey));
+}
+function retainedCoverIndex(cover, items) {
+  if (!cover) return null;
+  const index = items.findIndex(item => sourceKey(item) === sourceKey(cover));
+  return index >= 0 ? index : null;
+}
 const childCreationBlocked = parent => !parent || !!parent.parent_id || parent.status === 'revoked' || parent.status === 'deleted';
 function selectionCoverKey(item) {
   if (item.type === 'document') return item.available === true && item.content_id ? sourceKey(item) + ':document-preview' : '';
@@ -66,9 +84,9 @@ Page({
   onHide() {
     this.visible = false; this.epoch = (this.epoch || 0) + 1;
     this._discoverRequest = null; this._copyRequest = null;
-    this.setData({ loadingMore: false, busy: false, candidateLoading: false, quickBusy: false, discoverLoading: false, copyingCollectionID: '' });
+    this.setData({ loadingMore: false, busy: false, candidateLoading: false, quickBusy: false, discoverLoading: false, copyingCollectionID: '', ...initialMovePicker() });
   },
-  onUnload() { this.visible = false; this.epoch = (this.epoch || 0) + 1; this.setData({ quickBusy: false }); },
+  onUnload() { this.visible = false; this.epoch = (this.epoch || 0) + 1; this.setData({ quickBusy: false, ...initialMovePicker() }); },
   currentRequest(epoch) { return this.visible && epoch === this.epoch && this.account === String(wx.getStorageSync('token') || ''); },
   editorRequest() {
     const epoch = this.epoch, editor = this._editorGeneration || 0;
@@ -560,10 +578,26 @@ Page({
   },
   removeUnavailableItems() {
     if (this.data.busy) return;
-    const items = this.data.selectedItems.filter(item => item.available !== false);
-    if (items.length === this.data.selectedItems.length) return;
+    if (this.pruneSelectedSources()) this.setData({ notice: '已移除失效作品，请保存草稿' });
+  },
+  pruneSelectedSources(unavailable = new Set()) {
+    const before = this.data.selectedItems;
+    const staleKeys = new Set(unavailable);
+    for (const item of before) {
+      if (item.available === false) staleKeys.add(sourceKey(item));
+    }
+    const items = before.filter(item => !staleKeys.has(sourceKey(item)));
+    const removed = before.length - items.length;
+    if (!removed) return 0;
+    this._previewSignature = '';
+    this.publishKey = '';
     this.setSelectedItems(items);
-    this.setData({ error: '', notice: '已移除失效作品，请保存草稿' });
+    const pending = this.data.pendingItem;
+    this.setData({
+      candidates: this.data.candidates.map(item => staleKeys.has(sourceKey(item)) ? { ...item, available: false, cover_url: '' } : item),
+      pendingItem: pending && staleKeys.has(sourceKey(pending)) ? null : pending,
+    });
+    return removed;
   },
   setSelectedItems(items) {
     const keys = new Set(items.map(sourceKey));
@@ -596,29 +630,9 @@ Page({
     this.setData({ coverItemIndex: this.data.coverItemIndex === index ? null : index, preview: null, dirty: true });
   },
   reindexCover(items) {
-    if (this.data.coverItemIndex === null || this.data.coverItemIndex === undefined) return null;
-    const current = this.data.selectedItems[this.data.coverItemIndex];
-    if (!current) return null;
-    const next = items.findIndex(item => sourceKey(item) === sourceKey(current));
-    return next >= 0 ? next : null;
+    return retainedCoverIndex(this.data.selectedItems[this.data.coverItemIndex], items);
   },
-  blockUnavailableSources() {
-    const count = this.data.selectedItems.filter(item => item.available === false).length;
-    if (!count) return false;
-    this._previewSignature = '';
-    this.publishKey = '';
-    this.setData({ unavailableCount: count, preview: null, error: '有 ' + count + ' 个作品已失效，请移除或重新选择后重试' });
-    return true;
-  },
-  mutationError(error, requestedItems, fallback) {
-    const detail = error.data || {};
-    if (detail.reason !== 'project_collection_sources_unavailable' || !Array.isArray(detail.unavailable_items)) {
-      this.setData({ busy: false, error: error.message || fallback });
-      return;
-    }
-    // Only annotate sources from this request; user edits and fixed versions stay intact.
-    const requested = new Set((requestedItems || []).map(sourceKey));
-    const unavailable = new Set(detail.unavailable_items.filter(item => item && requested.has(sourceKey(item))).map(sourceKey));
+  mutationError(error, unavailable, fallback) {
     if (!unavailable.size) { this.setData({ busy: false, error: error.message || fallback }); return; }
     const annotate = item => unavailable.has(sourceKey(item)) ? { ...item, available: false, cover_url: '' } : item;
     const selectedItems = this.data.selectedItems.map(annotate);
@@ -629,7 +643,7 @@ Page({
     this.setData({
       busy: false, selectedItems, unavailableCount: count, candidates: this.data.candidates.map(annotate), preview: null,
       coverItemIndex: coverIndex !== null && selectedItems[coverIndex] && selectedItems[coverIndex].available === false ? null : coverIndex,
-      error: count ? '有 ' + count + ' 个作品已失效，请移除或重新选择后重试' : '失效作品已移除，请重新保存并预览',
+      error: count ? '有 ' + count + ' 个作品已失效，下次操作时自动移除' : '请重新保存并预览',
     });
   },
   draftInput() {
@@ -648,8 +662,12 @@ Page({
     return input;
   },
   async saveDraft() {
-    if (this.data.busy) return null;
-    if (this.blockUnavailableSources()) return null;
+    const result = await this.persistDraft();
+    return result ? result.saved : null;
+  },
+  async persistDraft(removed = 0, retry = true) {
+    if (this.data.busy || this.data.denied || this.data.loginRequired) return null;
+    removed += this.pruneSelectedSources();
     const input = this.draftInput();
     if (!input.title) { this.setData({ error: '请填写合集名称' }); return null; }
     if (!input.owner_id) { this.setData({ error: '请选择内容归属' }); return null; }
@@ -673,7 +691,8 @@ Page({
       const collections = [row].concat(this.data.collections.filter(item => item.collection_id !== saved.collection_id));
       this.setData(Object.assign({
         current: saved, collections, busy: false, preview: null,
-        notice: added ? '已加入合集草稿' : '已保存草稿', dirty: changedDuringSave, pendingItem: added ? null : pending,
+        notice: (added ? '已加入合集草稿' : '已保存草稿') + (removed ? '，' + cleanupNotice(removed) : ''),
+        dirty: changedDuringSave, pendingItem: added ? null : pending,
       }, changedDuringSave ? {} : { title: saved.title, description: saved.description || '', selectedItems, unavailableCount: selectedItems.filter(item => item.available === false).length }));
       this.rebuildCollectionTree();
       if (row.cover?.url && !row.cover_url) {
@@ -685,8 +704,18 @@ Page({
         });
       }
       if (!changedDuringSave) this.hydrateItems('selectedItems', selectedItems, current);
-      return saved;
-    } catch (error) { if (current()) this.mutationError(error, input.items, '保存失败'); return null; }
+      return { saved, removed };
+    } catch (error) {
+      if (!current()) return null;
+      const unavailable = unavailableSourceKeys(error, input.items);
+      if (retry && unavailable.size && JSON.stringify(this.draftInput()) === JSON.stringify(input)) {
+        removed += this.pruneSelectedSources(unavailable);
+        this.setData({ busy: false });
+        return this.persistDraft(removed, false);
+      }
+      this.mutationError(error, unavailable, '保存失败');
+      return null;
+    }
   },
   openDocument(event) {
     const id = String(event.currentTarget.dataset.id || '');
@@ -694,15 +723,22 @@ Page({
       wx.navigateTo({ url: '/pages/documentpreview/documentpreview?id=' + encodeURIComponent(id) });
     }
   },
-  async previewCurrent() {
-    if (this.data.busy || this.blockUnavailableSources()) return;
-    if (!this.data.selectedItems.some(item => Number(item.content_version) > 0)) {
-      this.setData({ error: '请在本级合集添加至少一个可公开作品后再发布' });
-      return;
-    }
+  previewCurrent() { return this.previewDraft(); },
+  async previewDraft(removed = 0, retry = true) {
+    if (this.data.busy || this.data.denied || this.data.loginRequired) return;
+    removed += this.pruneSelectedSources();
+    const hasPublicWorks = () => this.data.selectedItems.some(item => Number(item.content_version) > 0);
+    const needsPublicWork = '请在本级合集添加至少一个可公开作品后再发布';
+    if (!removed && !hasPublicWorks()) { this.setData({ error: needsPublicWork }); return; }
     let collection = this.data.current;
-    if (!collection || this.data.dirty) collection = await this.saveDraft();
-    if (!collection || this.data.busy || this.data.dirty) return;
+    if (!collection || this.data.dirty) {
+      const result = await this.persistDraft(removed);
+      if (!result) return;
+      collection = result.saved;
+      removed = result.removed;
+    }
+    if (this.data.busy || this.data.dirty) return;
+    if (!hasPublicWorks()) { this.setData({ error: needsPublicWork }); return; }
     const current = this.editorRequest(), input = this.draftInput(), signature = JSON.stringify(input);
     this.setData({ busy: true, error: '' });
     try {
@@ -716,18 +752,32 @@ Page({
         return;
       }
       this._previewSignature = signature;
-      this.setData({ preview: { ...preview, collection: { ...collections[0], items } }, busy: false, notice: '' });
+      const notice = removed ? cleanupNotice(removed) : '';
+      this.setData({ preview: { ...preview, collection: { ...collections[0], items }, cleanup_notice: notice }, busy: false, notice });
       const shownPreview = this.data.preview;
       this.hydrateItems('preview.collection.items', items, () => current() && this.data.preview === shownPreview);
-    } catch (error) { if (current()) this.mutationError(error, input.items, '预览失败'); }
+    } catch (error) {
+      if (!current()) return;
+      const unavailable = unavailableSourceKeys(error, input.items);
+      if (retry && unavailable.size && signature === JSON.stringify(this.draftInput())) {
+        removed += this.pruneSelectedSources(unavailable);
+        this.setData({ busy: false });
+        return this.previewDraft(removed, false);
+      }
+      this.mutationError(error, unavailable, '预览失败');
+    }
   },
   closePreview() { if (!this.data.busy) this.setData({ preview: null }); },
   async publishCurrent() {
-    if (this.data.busy || this.blockUnavailableSources()) return;
+    if (this.data.denied || this.data.loginRequired) return;
+    if (this.data.busy) return;
     const collection = this.data.current, preview = this.data.preview;
-    if (!collection || !preview || this.data.busy || this.data.dirty || this._previewSignature !== JSON.stringify(this.draftInput())) return;
+    if (!collection || !preview) return;
+    if (this.data.selectedItems.some(item => item.available === false)) return this.previewDraft();
+    const input = this.draftInput(), signature = JSON.stringify(input);
+    if (this.data.dirty || this._previewSignature !== signature) return;
     this.publishKey = this.publishKey || api.mutationKey('collection-publish');
-    const epoch = this.epoch, active = this.editorRequest(), items = this.draftInput().items;
+    const epoch = this.epoch, active = this.editorRequest();
     this.setData({ busy: true, error: '' });
     try {
       const published = await api.publishCollection(collection.collection_id, collection.revision, preview.preview_token, this.publishKey);
@@ -736,7 +786,17 @@ Page({
       const current = Object.assign({}, collection, published, { items: collection.items, cover_item_index: collection.cover_item_index });
       this.setData({ current, preview: null, busy: false, notice: '已发布 V' + published.version });
       await this.refreshList(epoch);
-    } catch (error) { if (active()) this.mutationError(error, items, '发布失败'); }
+    } catch (error) {
+      if (!active()) return;
+      const unavailable = unavailableSourceKeys(error, input.items);
+      if (unavailable.size && signature === JSON.stringify(this.draftInput())) {
+        const removed = this.pruneSelectedSources(unavailable);
+        this.setData({ busy: false });
+        // Publish requires confirmation of the revised set of works.
+        return this.previewDraft(removed);
+      }
+      this.mutationError(error, unavailable, '发布失败');
+    }
   },
   async refreshList(epoch) {
     const page = await this.listAllCollections();
@@ -792,27 +852,49 @@ Page({
 		else if (action === '解散合集') this.confirmDissolve(current);
 	} });
   },
-  collectionDraft(collection, changes = {}) {
+  collectionDraft(collection, changes, items) {
     return {
       title: changes.title ?? collection.title,
       description: collection.description || '', owner_id: collection.owner_id,
       parent_id: changes.parent_id ?? String(collection.parent_id || ''),
       ...(changes.sort_order === undefined ? {} : { sort_order: changes.sort_order }),
-      items: (collection.items || []).map(item => ({ content_id: item.content_id, content_version: Number(item.content_version) })),
-      cover_item_index: collection.cover_item_index, expected_revision: Number(collection.revision),
+      items: items.map(item => ({ content_id: item.content_id, content_version: Number(item.content_version) })),
+      cover_item_index: retainedCoverIndex((collection.items || [])[collection.cover_item_index], items),
+      collaborators: collection.collaborators || [], expected_revision: Number(collection.revision),
     };
   },
   async changeCollection(summary, changes, successText) {
     if (this.data.busy) return;
     const epoch = this.epoch;
-    this.setData({ busy: true, error: '' });
+    this.setData({ busy: true, error: '', notice: '' });
     try {
       const collection = await api.getCollection(summary.collection_id);
       if (!this.currentRequest(epoch)) return;
-      await api.saveCollection(this.collectionDraft(collection, changes), collection.collection_id);
+      if (changes.parent_id !== undefined && String(collection.parent_id || '') !== String(summary.parent_id || '')) {
+        await this.refreshList(epoch);
+        if (this.currentRequest(epoch)) this.setData({ error: '合集位置已变更，请重新选择移动位置' });
+        return;
+      }
+      const original = collection.items || [];
+      let items = original.filter(item => item.available !== false);
+      const input = this.collectionDraft(collection, changes, items);
+      try {
+        await api.saveCollection(input, collection.collection_id);
+      } catch (error) {
+        if (!this.currentRequest(epoch)) return;
+        const unavailable = unavailableSourceKeys(error, input.items);
+        if (!unavailable.size) throw error;
+        items = items.filter(item => !unavailable.has(sourceKey(item)));
+        await api.saveCollection(this.collectionDraft(collection, changes, items), collection.collection_id);
+      }
       if (!this.currentRequest(epoch)) return;
+      const parentID = changes.parent_id;
+      if (parentID && !this.data.expandedCollectionIDs.includes(parentID)) {
+        this.setData({ expandedCollectionIDs: this.data.expandedCollectionIDs.concat(parentID) });
+      }
       await this.refreshList(epoch);
-      if (this.currentRequest(epoch)) this.setData({ notice: successText || '合集已更新' });
+      const removed = original.length - items.length;
+      if (this.currentRequest(epoch)) this.setData({ notice: (successText || '合集已更新') + (removed ? '，' + cleanupNotice(removed) : '') });
     } catch (error) {
       if (this.currentRequest(epoch)) this.setData({ error: error.message || '合集更新失败，请重试' });
     } finally {
@@ -826,20 +908,71 @@ Page({
     } });
   },
   moveCollection(collection) {
-    const roots = this.data.collections.filter(item => !item.parent_id && item.collection_id !== collection.collection_id && item.owner_id === collection.owner_id && item.status !== 'deleted' && item.status !== 'revoked').sort(newestCreated);
-    const choices = [{ id: '', label: '移到根级' }, ...roots.map(item => ({ id: item.collection_id, label: '作为“' + item.title + '”的子合集' }))]
-      .filter(item => item.id !== String(collection.parent_id || ''));
-    if (!choices.length) { wx.showToast({ title: '暂无其他可移动位置', icon: 'none' }); return; }
-    this.moveCollectionPage(collection, choices, 0);
+    if (this.data.busy) return;
+    const current = this.data.collections.find(item => item.collection_id === collection.collection_id);
+    if (!current || Number(current.revision) !== Number(collection.revision)) {
+      wx.showToast({ title: '合集已更新，请重试', icon: 'none' });
+      return;
+    }
+    const children = this.data.collections.filter(item => String(item.parent_id || '') === current.collection_id && item.status !== 'deleted');
+    if (!current.parent_id && children.length) {
+      wx.showModal({
+        title: '暂不能移动',
+        content: '该主合集包含 ' + children.length + ' 个子合集。请先将子合集移出或解散，再把它移到其他主合集。',
+        showCancel: false, confirmText: '知道了',
+      });
+      return;
+    }
+    const currentParentID = String(current.parent_id || '');
+    const roots = this.data.collections
+      .filter(item => !item.parent_id && item.collection_id !== current.collection_id && item.owner_id === current.owner_id && item.status !== 'deleted' && item.status !== 'revoked')
+      .sort(newestCreated);
+    const targets = [
+      ...(currentParentID ? [{ key: 'root-level', id: '', title: '根级', description: '不作为任何合集的子合集' }] : []),
+      ...roots.filter(item => item.collection_id !== currentParentID).map(item => ({
+        key: item.collection_id, id: item.collection_id, title: item.title, description: '作为该主合集的子合集',
+      })),
+    ];
+    if (!targets.length) { wx.showToast({ title: '暂无其他可移动位置', icon: 'none' }); return; }
+    this.setData({
+      movePickerOpen: true, movePickerSourceID: current.collection_id,
+      movePickerSourceRevision: Number(current.revision), movePickerSourceParentID: currentParentID,
+      movePickerSourceTitle: current.title, movePickerTargets: targets, movePickerSelectedID: null,
+    });
   },
-  moveCollectionPage(collection, choices, offset) {
-    const page = choices.slice(offset, offset + 5), hasMore = offset + page.length < choices.length;
-    const labels = page.map(item => item.label).concat(hasMore ? ['更多位置…'] : []);
-    wx.showActionSheet({ itemList: labels, success: result => {
-      if (hasMore && result.tapIndex === page.length) { this.moveCollectionPage(collection, choices, offset + page.length); return; }
-      const target = page[result.tapIndex];
-      if (target) this.changeCollection(collection, { parent_id: target.id }, target.id ? '已移动为子合集' : '已移动到根级');
-    } });
+  closeMoveCollectionPicker() {
+    this.setData(initialMovePicker());
+  },
+  selectMoveCollectionTarget(event) {
+    if (this.data.busy) return;
+    const id = String(event.currentTarget.dataset.id || '');
+    if (!this.data.movePickerTargets.some(item => item.id === id)) return;
+    this.setData({ movePickerSelectedID: id });
+  },
+  confirmMoveCollection() {
+    if (this.data.busy || this.data.movePickerSelectedID === null) return;
+    const source = this.data.collections.find(item => item.collection_id === this.data.movePickerSourceID);
+    const unchanged = source
+      && Number(source.revision) === Number(this.data.movePickerSourceRevision)
+      && String(source.parent_id || '') === this.data.movePickerSourceParentID;
+    if (!unchanged) {
+      this.closeMoveCollectionPicker();
+      wx.showToast({ title: '合集已更新，请重新选择', icon: 'none' });
+      return;
+    }
+    const targetID = String(this.data.movePickerSelectedID || '');
+    const children = this.data.collections.filter(item => String(item.parent_id || '') === source.collection_id && item.status !== 'deleted');
+    const target = targetID && this.data.collections.find(item => item.collection_id === targetID);
+    const targetAllowed = targetID
+      ? target && !target.parent_id && target.owner_id === source.owner_id && target.status !== 'deleted' && target.status !== 'revoked'
+      : !!source.parent_id;
+    if (children.length || !targetAllowed) {
+      this.closeMoveCollectionPicker();
+      wx.showToast({ title: '目标位置已变更，请重新选择', icon: 'none' });
+      return;
+    }
+    this.closeMoveCollectionPicker();
+    this.changeCollection(source, { parent_id: targetID }, targetID ? '已移动为子合集' : '已移动到根级');
   },
   async reorderCollection(collection, direction) {
     if (this.data.busy) return;
