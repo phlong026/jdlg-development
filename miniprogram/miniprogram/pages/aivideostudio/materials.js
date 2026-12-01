@@ -1,5 +1,6 @@
 'use strict';
 const api = require('../../utils/ai-video-studio-api');
+const { pickStudioUpload, extensions } = require('../../utils/ai-video-studio-upload-picker');
 const typeLabel = value => ({ image: '图片', video: '视频', audio: '音频' }[value] || '素材');
 const absoluteURL = value => { const url=String(value||'');return url.startsWith('/')?api.ORIGIN+url:url };
 const normalizedItem = item => {
@@ -8,15 +9,16 @@ const normalizedItem = item => {
 };
 const mergeMedia = (current, rows) => { const seen=new Set();return (current||[]).concat(rows||[]).filter(item=>{const id=String(item.media_id||'');if(!id||seen.has(id))return false;seen.add(id);return true}) };
 Page({
-  data: { types: [{value:'',label:'全部'},{value:'image',label:'图片'},{value:'video',label:'视频'},{value:'audio',label:'音频'}], allowedType:'', mediaType:'', keyword:'', items:[], page:1, hasMore:false, loading:true, loadingMore:false, uploading:false, uploadProgress:0, imageUploadEnabled:false, mediaUploadEnabled:false, mediaDisabledReason:'', capabilitiesError:'', error:'', previewError:'', playingAudioID:'', loadingAudioID:'', selectMode:false },
+  data: { types: [{value:'',label:'全部'},{value:'image',label:'图片'},{value:'video',label:'视频'},{value:'audio',label:'音频'}], allowedType:'', mediaType:'', keyword:'', items:[], page:1, hasMore:false, loading:true, loadingMore:false, choosing:false, uploading:false, uploadProgress:0, imageUploadEnabled:false, mediaUploadEnabled:false, mediaDisabledReason:'', capabilitiesError:'', uploadError:'', error:'', previewError:'', playingAudioID:'', loadingAudioID:'', selectMode:false },
   onLoad(options) {
     this._sessionEpoch=(this._sessionEpoch||0)+1;
     this._unloaded=false;
     this._uploadOperation=null;
+    this._picker=null;
     this._token=String(wx.getStorageSync('token')||'');
     this.options=options||{};
     const allowedType=['image','video','audio'].includes(options.allowed_type)?options.allowed_type:'';
-    this.setData({selectMode:options.select==='1',allowedType,mediaType:allowedType||options.media_type||'',types:allowedType?[{value:allowedType,label:typeLabel(allowedType)}]:this.data.types});
+    this.setData({choosing:false,uploading:false,uploadProgress:0,uploadError:'',selectMode:options.select==='1',allowedType,mediaType:allowedType||options.media_type||'',types:allowedType?[{value:allowedType,label:typeLabel(allowedType)}]:this.data.types});
     this.loadCapabilities();
     this.load();
   },
@@ -41,9 +43,50 @@ Page({
   },
   loadMore(){if(!this.data.loadingMore)this.load(true)},
   choose(e){if(!this.data.selectMode)return;const item=this.data.items[Number(e.currentTarget.dataset.index)];if(!item)return;if(this.data.allowedType&&item.media_type!==this.data.allowedType){wx.showToast({title:`请选择${typeLabel(this.data.allowedType)}`,icon:'none'});return}const channel=this.getOpenerEventChannel&&this.getOpenerEventChannel();if(channel&&channel.emit)channel.emit('selected',item);wx.navigateBack();},
-  chooseUpload(e){const session=this.session(),kind=e.currentTarget.dataset.type;if((this.data.allowedType&&kind!==this.data.allowedType)||this.data.uploading||(kind==='image'?!this.data.imageUploadEnabled:!this.data.mediaUploadEnabled))return;wx.chooseMedia({count:1,mediaType:[kind],sourceType:['album','camera'],success:result=>{if(!this.ownsSession(session))return;const file=result.tempFiles&&result.tempFiles[0];if(file)this.upload(file,kind)},fail:error=>{if(this.ownsSession(session)&&!/cancel/i.test(String(error&&error.errMsg||'')))this.setData({error:'无法打开相册，请检查权限后重试'})}})},
-  chooseAudio(){const session=this.session();if((this.data.allowedType&&this.data.allowedType!=='audio')||this.data.uploading||!this.data.mediaUploadEnabled)return;wx.chooseMessageFile({count:1,type:'file',extension:['mp3','wav','ogg','flac'],success:result=>{if(!this.ownsSession(session))return;const file=result.tempFiles&&result.tempFiles[0];if(file)this.upload(file,'audio')},fail:error=>{if(this.ownsSession(session)&&!/cancel/i.test(String(error&&error.errMsg||'')))this.setData({error:'无法读取音频文件，请检查权限后重试'})}})},
-  async upload(file,kind){const session=this.session(),path=file.tempFilePath||file.path;if(!path)return;this.setData({uploading:true,uploadProgress:0,error:''});let operation;operation=api.uploadMedia(path,progress=>{if(this.ownsSession(session)&&this._uploadOperation===operation)this.setData({uploadProgress:Number(progress.progress||0)})});this._uploadOperation=operation;try{await operation.promise;if(!this.ownsSession(session)||this._uploadOperation!==operation)return;this._uploadOperation=null;this.setData({uploading:false,uploadProgress:100,mediaType:kind});wx.showToast({title:'素材已上传',icon:'success'});await this.load();}catch(error){if(this.ownsSession(session)&&this._uploadOperation===operation){this._uploadOperation=null;this.setData({uploading:false,error:error.message||'素材上传失败'})}}},
+  chooseUpload(event) {
+    const type = event.currentTarget.dataset.type;
+    const session = this.session();
+    if (!this.ownsSession(session) || !Object.prototype.hasOwnProperty.call(extensions, type)
+      || (this.data.allowedType && type !== this.data.allowedType) || this._picker || this.data.uploading
+      || !(type === 'image' ? this.data.imageUploadEnabled : this.data.mediaUploadEnabled)) return;
+    const picker = {};
+    this._picker = picker;
+    this.setData({ choosing: true, uploadError: '' });
+    const current = () => this.ownsSession(session) && this._picker === picker;
+    pickStudioUpload(wx, type, current,
+      file => this.upload(file, type),
+      error => {
+        if (!current()) return;
+        this._picker = null;
+        this.setData({ choosing: false, uploadError: error || '' });
+      },
+    );
+  },
+  async upload(file, kind) {
+    const session = this.session(), path = file.tempFilePath || file.path;
+    if (!path || this.data.uploading || !this.ownsSession(session)) return;
+    this.setData({ uploading: true, uploadProgress: 0, uploadError: '' });
+    let operation;
+    operation = api.uploadMedia(path, progress => {
+      if (this.ownsSession(session) && this._uploadOperation === operation) {
+        this.setData({ uploadProgress: Math.max(0, Math.min(100, Number(progress.progress) || 0)) });
+      }
+    }, { type: kind, name: file.name });
+    this._uploadOperation = operation;
+    try {
+      const item = await operation.promise;
+      if (!this.ownsSession(session) || this._uploadOperation !== operation) return;
+      if (!item?.media_id || (item.media_type || item.kind) !== kind) throw new Error('上传结果无法确认，请重试');
+      this._uploadOperation = null;
+      this.setData({ uploading: false, uploadProgress: 100, mediaType: kind, keyword: '' });
+      wx.showToast({ title: '素材已上传', icon: 'success' });
+      await this.load();
+    } catch (error) {
+      if (!this.ownsSession(session) || this._uploadOperation !== operation) return;
+      this._uploadOperation = null;
+      this.setData({ uploading: false, uploadProgress: 0, uploadError: error.message || '素材上传失败，请重试' });
+    }
+  },
   cancelUpload(){if(this._uploadOperation)this._uploadOperation.cancel()},
   preview(e){
     const session=this.session();

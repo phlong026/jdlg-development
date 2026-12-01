@@ -39,6 +39,19 @@ function nativeListThumbnail(url) {
   return url.startsWith('https://static.jiadilingguang.com/') || url.endsWith('/cover') && publicReadPath(protectedPath(url)) ? url : '';
 }
 
+// A failed native image gets one request for its existing small rendition.
+function downloadNativeThumbnail(url) {
+  if (!nativeListThumbnail(url) || typeof wx.downloadFile !== 'function') return Promise.resolve('');
+  return new Promise(resolve => wx.downloadFile({
+    url,
+    timeout: 15000,
+    success(response) {
+      resolve(response.statusCode === 200 ? response.tempFilePath || '' : '');
+    },
+    fail() { resolve(''); },
+  }));
+}
+
 function currentIdentity(expected) {
   try { return identity() === expected; } catch (_) { return false; }
 }
@@ -101,5 +114,5 @@ function resolveProtectedMediaURL(value) {
   return pending;
 }
 
-module.exports = { resolveProtectedMediaURL, nativeListThumbnail };
+module.exports = { resolveProtectedMediaURL, nativeListThumbnail, downloadNativeThumbnail };
 export {};

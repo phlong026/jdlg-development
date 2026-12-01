@@ -61,9 +61,10 @@ func registerContentWorkbenchRoutes(v1 *gin.RouterGroup, svc *tracking.Service, 
 	})
 	registerWritingPromptsRoute(g, users.DB)
 	registerGenerationImportRoute(g, svc, users)
-	g.POST("/contents/from-template", newTemplateContentImportHandler(svc, model.NewTemplateModel(users.DB).GetByID, contentimport.NewHTTPFetcher().FetchMedia, func(c *gin.Context) tracking.Scope {
-		return c.MustGet("workbench.scope").(tracking.Scope)
-	}))
+	g.POST("/contents/from-template", newTemplateContentImportHandler(svc, model.NewTemplateModel(users.DB).GetByID,
+		model.NewTemplateUnlockModel(users.DB).HasUnlocked, contentimport.NewHTTPFetcher().FetchMedia, func(c *gin.Context) tracking.Scope {
+			return c.MustGet("workbench.scope").(tracking.Scope)
+		}))
 	registerSharePosterRoute(g, svc)
 	registerPublishReminderRoutes(g, users.DB)
 }

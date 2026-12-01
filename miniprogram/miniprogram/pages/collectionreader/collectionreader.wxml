@@ -5,7 +5,7 @@
     <view wx:if="{{loading}}" class="state">正在加载合集…</view>
     <view wx:elif="{{error && !collection}}" class="state"><text>{{error}}</text><button bindtap="loadCollection">重试</button></view>
     <block wx:else>
-      <view class="hero {{collection.cover.url ? '' : 'no-cover'}}"><image wx:if="{{collection.cover.url}}" src="{{collection.cover.url}}" mode="aspectFill" binderror="heroFailed" /><view class="hero-overlay"><text class="hero-title">{{collection.title}}</text><text wx:if="{{collection.description}}" class="hero-description">{{collection.description}}</text><text class="hero-meta">{{availableCount}}个作品</text></view></view>
+      <view class="hero {{collection.cover.url ? '' : 'no-cover'}}"><image wx:if="{{collection.cover.url}}" src="{{collection.cover.url}}" mode="aspectFill" data-src="{{collection.cover.url}}" binderror="heroFailed" /><view class="hero-overlay"><text class="hero-title">{{collection.title}}</text><text wx:if="{{collection.description}}" class="hero-description">{{collection.description}}</text><text class="hero-meta">{{availableCount}}个作品</text></view></view>
       <view class="browse-controls">
         <view class="type-filters"><text class="type-filter {{typeFilter === 'all' ? 'active' : ''}}" data-type="all" bindtap="setTypeFilter">全部</text><text class="type-filter {{typeFilter === 'image' ? 'active' : ''}}" data-type="image" bindtap="setTypeFilter">图文</text><text class="type-filter {{typeFilter === 'video' ? 'active' : ''}}" data-type="video" bindtap="setTypeFilter">视频</text><text class="type-filter {{typeFilter === 'document' ? 'active' : ''}}" data-type="document" bindtap="setTypeFilter">文档</text></view>
         <view class="sort-row"><text>共{{matchingCount}}个作品</text><picker range="{{sortLabels}}" value="{{sortIndex}}" bindchange="setSort"><view class="sort-choice">{{sortLabels[sortIndex]}}<text>⌄</text></view></picker></view>
@@ -14,7 +14,7 @@
         <view wx:for="{{columns}}" wx:for-item="column" wx:key="index" class="waterfall-column">
           <view wx:for="{{column}}" wx:for-item="item" wx:key="index" class="item-card {{item.available ? '' : 'unavailable'}}" data-index="{{item.index}}" bindtap="openItem">
             <view class="item-media" style="height: {{item.cover_height}}rpx">
-              <image wx:if="{{item.available && item.cover_url}}" class="item-cover" src="{{item.cover_url}}" mode="aspectFill" lazy-load="{{true}}" data-index="{{item.index}}" binderror="coverFailed" />
+              <image wx:if="{{item.available && item.cover_url}}" class="item-cover" src="{{item.cover_url}}" mode="aspectFill" lazy-load="{{true}}" data-index="{{item.index}}" data-src="{{item.cover_url}}" binderror="coverFailed" />
               <view wx:else class="placeholder">{{item.available ? item.format_label : '暂不可访问'}}</view>
               <text wx:if="{{item.available}}" class="format-badge">{{opening === item.index ? '正在打开…' : item.format_label}}</text>
             </view>

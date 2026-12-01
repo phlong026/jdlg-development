@@ -100,6 +100,8 @@ test('guests can log in from the visible template note action', async () => {
   delete storage.token;
   await page.saveTemplateNote();
   assert.match(modals[0].title, /登录/);
+  assert.match(modals[0].content, /模板广场/);
+  assert.doesNotMatch(modals[0].content, /自己发布/);
   modals[0].success({ confirm: true });
   assert.deepEqual(navigations, ['/pages/login/login']);
 });
@@ -114,20 +116,20 @@ test('the template note action explains unavailable sources and workspace access
     Object.assign(page.data, { contentReady: true, template: { creator_user_id: 77 } });
     await page.saveTemplateNote();
     assert.equal(calls, 1);
-    assert.match(modals[0].content, statusCode === 404 ? /自己.*模板广场/ : /权限/);
+    assert.match(modals[0].content, statusCode === 404 ? /下架|不可用/ : /权限/);
     assert.deepEqual(navigations, []);
     assert.equal(page.data.savingTemplateNote, false);
   }
 });
 
-test('the template owner opens one editable note and ignores a late account response', async () => {
+test('another author’s public template opens one editable note and ignores a late account response', async () => {
   let finish, requests = [];
   const { page, navigations, storage } = mountTemplate((...args) => {
     requests.push(args);
     return new Promise(resolve => { finish = resolve; });
   });
   delete storage.userInfo; // The authenticated account may have no local profile cache.
-  Object.assign(page.data, { contentReady: true, template: { creator_user_id: 15 } });
+  Object.assign(page.data, { contentReady: true, template: { creator_user_id: 77 } });
   const save = page.saveTemplateNote();
   await page.saveTemplateNote();
   assert.equal(requests.length, 1);

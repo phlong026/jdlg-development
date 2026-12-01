@@ -800,6 +800,37 @@ test('body size validation counts Unicode characters and leaves oversized edits 
   assert.equal(page.data.blocks[0].text, oversized);
 });
 
+test('typing a long gallery body leaves the media cards and repeated keyboard height alone', () => {
+  const { page } = loadEditor();
+  const first = { kind: 'image', media_id: 'image-first', caption: '图注' };
+  const second = { kind: 'image', media_id: 'image-second' };
+  page.setData({ presentation: 'gallery', blocks: [first, second], cover_media_id: first.media_id });
+  const updates = [];
+  const setData = page.setData;
+  page.setData = function (patch) { updates.push(patch); setData.call(this, patch); };
+
+  const text = '长正文\n'.repeat(800) + '尾段原样保留';
+  page.editPostText({ detail: { value: text } });
+  assert.equal(page.data.postText, text);
+  assert.equal(page.data.blocks[0].caption, '图注');
+  assert.equal(page.data.blocks[2].text, text);
+  assert.equal(page.data.cover_media_id, first.media_id);
+  for (const key of ['renderedBlocks', 'imageBlocks', 'videoBlocks']) {
+    assert.equal(Object.hasOwn(updates[0], key), false);
+  }
+
+  page.onEditorKeyboardHeight({ detail: { height: 300 } });
+  page.onEditorKeyboardHeight({ detail: { height: 300 } });
+  assert.equal(updates.filter(patch => patch.keyboardHeight === 300).length, 1);
+  page.onEditorKeyboardHeight({ detail: { height: 0 } });
+  assert.equal(page.data.keyboardHeight, 0);
+
+  // A legacy draft may interleave text and images. Moving the text to the end must refresh media indices.
+  setData.call(page, { blocks: [first, { kind: 'paragraph', text }, second] });
+  page.editPostText({ detail: { value: text+'。' } });
+  assert.equal(page.data.imageBlocks[1].blockIndex, 1);
+});
+
 test('typing keeps the fixed editor dock clear of the keyboard and restores it on return', () => {
   const { page } = loadEditor();
   page.onEditorKeyboardHeight({ detail: { height: 320 } });
@@ -812,13 +843,19 @@ test('typing keeps the fixed editor dock clear of the keyboard and restores it o
 
   const wxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
   assert.match(wxml, /wx:if="\{\{keyboardHeight === 0\}\}" class="editor-actions(?: [^"]+)?"/);
-  const socialInputs = wxml.match(/<textarea class="compact-intro"[^>]+\/>/g);
+  const socialInputs = wxml.match(/<textarea class="compact-intro(?: [^"]+)?"[^>]+\/>/g);
   assert.equal(socialInputs.length, 2);
+  const [galleryBody, videoBody] = socialInputs;
+  assert.match(galleryBody, /class="compact-intro gallery-body-input"/);
+  assert.doesNotMatch(galleryBody, /auto-height/);
+  assert.match(galleryBody, /cursor-spacing="24"/);
+  assert.match(videoBody, /cursor-spacing="140" disable-default-padding auto-height/);
   for (const input of socialInputs) {
-    assert.match(input, /auto-height maxlength="-1"/);
+    assert.match(input, /maxlength="-1"/);
     assert.match(input, /bindkeyboardheightchange="onEditorKeyboardHeight"/);
-    assert.match(input, /cursor-spacing="140" disable-default-padding/);
   }
+  const style = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxss'), 'utf8');
+  assert.match(style, /textarea\.gallery-body-input\s*\{[^}]*\bheight:\s*240rpx/);
   assert.match(wxml, /bindinput="editBlock"[^>]+item.kind === 'quote' \? 10000 : -1/);
 });
 

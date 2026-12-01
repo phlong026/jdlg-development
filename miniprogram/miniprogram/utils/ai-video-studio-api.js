@@ -162,14 +162,23 @@ function normalizeBatch(value) {
   }));
   return Object.assign({}, batch, { snapshot: batch.snapshot || batch.input_snapshot || {}, results });
 }
-function uploadMedia(filePath, onProgress) {
+function uploadMedia(filePath, onProgress, options = {}) {
   const path = ROOT + '/media/uploads', token = currentToken();
+  const formData = { rights: 'own' };
+  if (options.type) formData.media_type = options.type;
+  if (options.name) formData.original_name = options.name;
   let task;
   const promise = new Promise((resolve, reject) => {
-    task = wx.uploadFile({ url: ORIGIN + path, filePath, name: 'file', formData: { rights: 'own' }, header: headers(path, {}, false), timeout: 900000,
+    task = wx.uploadFile({ url: ORIGIN + path, filePath, name: 'file', formData, header: headers(path, {}, false), timeout: 900000,
       success(response) {
         if (token !== currentToken()) { reject(Object.assign(new Error('账号已切换，请重新进入'), { staleAccount: true })); return; }
-        let data; try { data = JSON.parse(response.data || '{}'); } catch (_) { reject(new Error('素材上传响应无法读取')); return; }
+        let data;
+        try { data = typeof response.data === 'string' ? JSON.parse(response.data || '{}') : response.data || {}; }
+        catch (_) {
+          const message = response.statusCode === 413 ? '素材请求超过上传上限，请选择 50 MB 以内的文件' : '素材上传响应无法读取，请稍后重试';
+          reject(Object.assign(new Error(message), { statusCode: response.statusCode }));
+          return;
+        }
         if (response.statusCode >= 200 && response.statusCode < 300 && data.code === 0) resolve(data.data || {});
         else reject(Object.assign(new Error(data.msg || '素材上传失败'), { statusCode: response.statusCode, code: data.code }));
       },
