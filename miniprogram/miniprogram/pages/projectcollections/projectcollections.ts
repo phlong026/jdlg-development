@@ -3,7 +3,7 @@
 const { dropAt } = require('../../utils/collection-touch-drag');
 const api = require('../../utils/project-collections-api');
 const { getContent, getManagedContentVersion, downloadDocumentPreviewPage } = require('../../utils/phase3-api');
-const { resolveProtectedMediaURL, nativeListThumbnail } = require('../../utils/protected-media');
+const { resolveProtectedMediaURL, nativeListThumbnail, downloadNativeThumbnail } = require('../../utils/protected-media');
 
 const initialCandidates = () => ({
   candidates: [], candidateCursor: '', candidateSearchInput: '', candidateSearch: '',
@@ -119,6 +119,26 @@ Page({
     };
     await Promise.all(Array.from({ length: Math.min(4, decorated.length) }, worker));
     return decorated;
+  },
+  async collectionCoverFailed(event) {
+    const { field, key, src } = event.currentTarget.dataset;
+    const rows = () => field === 'preview' ? this.data.preview?.collection.items : this.data[field];
+    const dataPath = field === 'preview' ? 'preview.collection.items' : field;
+    const indexOfCover = () => (rows() || []).findIndex(item => item.source_key === key && item.cover_url === src && item.available !== false);
+    const epoch = this.epoch;
+    if (!src || indexOfCover() < 0) return;
+    const retries = this._nativeCoverRetries?.epoch === epoch ? this._nativeCoverRetries
+      : (this._nativeCoverRetries = { epoch, urls: new Set() });
+    let url = '';
+    if (nativeListThumbnail(src)) {
+      const retryKey = JSON.stringify([field, key, src]);
+      if (retries.urls.has(retryKey)) return;
+      retries.urls.add(retryKey);
+      url = await downloadNativeThumbnail(src);
+    }
+    if (!this.currentRequest(epoch)) return;
+    const index = indexOfCover();
+    if (index >= 0) this.setData({ [dataPath + '[' + index + '].cover_url']: url });
   },
   listCoverKey(field, item) {
     const identity = field === 'collections' ? item.collection_id + ':' + item.revision : sourceKey(item);

@@ -1,7 +1,7 @@
 'use strict';
 const api = require('../../utils/project-collections-api');
 const tracking = require('../../utils/tracking/index');
-const { resolveProtectedMediaURL, nativeListThumbnail } = require('../../utils/protected-media');
+const { resolveProtectedMediaURL, nativeListThumbnail, downloadNativeThumbnail } = require('../../utils/protected-media');
 const PAGE_SIZE = 24;
 const SORT_LABELS = ['合集顺序', '最新发布', '最早发布'];
 const itemType = item => (item.presentation || item.type) === 'video' ? 'video' : (item.presentation || item.type) === 'document' ? 'document' : 'image';
@@ -49,7 +49,7 @@ Page({
       const collection = Object.assign({}, result);
       delete collection.items;
       if (collection.cover) collection.cover = Object.assign({}, collection.cover, { url: '' });
-      this.coverQueue = { sequence, pending: [], active: 0, states: {} };
+      this.coverQueue = { sequence, pending: [], active: 0, states: {}, retries: new Map(), heroRetry: false };
       this.setData({ collection, items, availableCount: items.filter(item => item.available).length, contentReady: true, loading: false, opening: -1, error: '' });
       this.applyView();
       if (verifyingItem) {
@@ -126,7 +126,7 @@ Page({
     if (!queue || queue.sequence !== this.loadSequence) return;
     // Reprioritize the currently visible view when filters change.
     const requested = new Set(items.map(item => item.index));
-    queue.pending = queue.pending.filter(index => { if (requested.has(index)) return true; delete queue.states[index]; return false; });
+    queue.pending = queue.pending.filter(index => { if (requested.has(index) || queue.retries.has(index)) return true; delete queue.states[index]; return false; });
     items.forEach(item => {
       const source = this.sourceItems[item.index];
       if (!item.available || item.cover_url || !source.cover || !source.cover.url || queue.states[item.index]) return;
@@ -141,6 +141,8 @@ Page({
       queue.active += 1;
       queue.states[index] = 'loading';
       Promise.resolve().then(() => {
+        const retry = queue.retries.get(index);
+        if (retry) return downloadNativeThumbnail(retry);
         const url = item.cover?.url && api.mediaURL(item.cover.url, 'cover');
         return url ? resolveProtectedMediaURL(url) : '';
       }).catch(() => '').then(url => {
@@ -153,13 +155,33 @@ Page({
     }
   },
   coverFailed(event) {
-    const index = Number(event.currentTarget.dataset.index), slot = this.visiblePositions[index];
-    if (!this.data.items[index]) return;
+    const { index: itemIndex, src } = event.currentTarget.dataset;
+    const index = Number(itemIndex), slot = this.visiblePositions[index], queue = this.coverQueue;
+    if (!queue || queue.sequence !== this.loadSequence || this.data.items[index]?.cover_url !== src || !src) return;
+    if (nativeListThumbnail(src) && !queue.retries.has(index)) {
+      queue.retries.set(index, src);
+      queue.pending.push(index);
+      this.pumpCovers(queue);
+      return;
+    }
+    if (queue.retries.get(index) === src) return; // The same remote error can arrive twice.
     const patch = { ['items[' + index + '].cover_url']: '' };
     if (slot) patch['columns[' + slot[0] + '][' + slot[1] + '].cover_url'] = '';
     this.setData(patch);
   },
-  heroFailed() { if (this.data.collection && this.data.collection.cover) this.setData({ 'collection.cover.url': '' }); },
+  async heroFailed(event) {
+    const src = event.currentTarget.dataset.src, queue = this.coverQueue;
+    const current = () => queue && queue.sequence === this.loadSequence && this.data.collection?.cover?.url === src;
+    if (!src || !current()) return;
+    if (nativeListThumbnail(src)) {
+      if (queue.heroRetry) return;
+      queue.heroRetry = true;
+      const url = await downloadNativeThumbnail(src);
+      if (current()) this.setData({ 'collection.cover.url': url });
+      return;
+    }
+    this.setData({ 'collection.cover.url': '' });
+  },
   async openItem(event) {
     if (this.data.opening >= 0 || !this.data.collection) return;
     const position = Number(event.currentTarget.dataset.index);

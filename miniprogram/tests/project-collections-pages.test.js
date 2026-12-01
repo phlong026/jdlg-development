@@ -8,7 +8,7 @@ const vm = require('node:vm');
 const root = path.join(__dirname, '../miniprogram');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-function pageRuntime(api, token = 'designer-session', resolveProtectedMediaURL = async url => 'wxfile://tmp/' + url.split('/').at(-1)) {
+function pageRuntime(api, token = 'designer-session', resolveProtectedMediaURL = async url => 'wxfile://tmp/' + url.split('/').at(-1), downloadNativeThumbnail = async () => '') {
   let definition;
   const storage = { token, userInfo: { id: 9, nickname: '设计师', avatar: 'https://cdn.example/avatar.png', token } };
   const navigations = [];
@@ -24,7 +24,7 @@ function pageRuntime(api, token = 'designer-session', resolveProtectedMediaURL =
     showModal(options) { modals.push(options); options.success && options.success({ confirm: true }); },
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.js'), 'utf8'), {
-    Page: value => { definition = value; }, require: name => name.includes('protected-media') ? { resolveProtectedMediaURL, nativeListThumbnail: require('../miniprogram/utils/protected-media').nativeListThumbnail } : api, wx,
+    Page: value => { definition = value; }, require: name => name.includes('protected-media') ? { resolveProtectedMediaURL, downloadNativeThumbnail, nativeListThumbnail: require('../miniprogram/utils/protected-media').nativeListThumbnail } : api, wx,
     Promise, Date, Math, Object, Array, Set, String, Number, Error, encodeURIComponent,
   });
   const page = Object.assign({}, definition, {
@@ -179,7 +179,7 @@ test('collection owner picker shows labels but saves the authorized owner ID', a
   assert.doesNotMatch(template, /{{owners\[ownerIndex\]}}/);
 });
 
-function readerRuntime(api, token = '', resolveProtectedMediaURL = async url => 'wxfile://tmp/' + url.split('/').at(-1)) {
+function readerRuntime(api, token = '', resolveProtectedMediaURL = async url => 'wxfile://tmp/' + url.split('/').at(-1), downloadNativeThumbnail = async () => '') {
   const events = [];
   const tracking = {splitPath:require('../miniprogram/utils/tracking/index').splitPath,resolvePageOptions(){}, collectionToken:()=>token, preheatTimelineShare(){},emit:(...args)=>events.push(args)};
   let definition;
@@ -191,7 +191,7 @@ function readerRuntime(api, token = '', resolveProtectedMediaURL = async url => 
     navigateBack() {}, switchTab() {}, showToast: options => toasts.push(options.title),
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/collectionreader/collectionreader.js'), 'utf8'), {
-    Page: value => { definition = value; }, require: name => name.includes('tracking/index') ? tracking : name.includes('protected-media') ? { resolveProtectedMediaURL, nativeListThumbnail: require('../miniprogram/utils/protected-media').nativeListThumbnail } : api, wx,
+    Page: value => { definition = value; }, require: name => name.includes('tracking/index') ? tracking : name.includes('protected-media') ? { resolveProtectedMediaURL, downloadNativeThumbnail, nativeListThumbnail: require('../miniprogram/utils/protected-media').nativeListThumbnail } : api, wx,
     Promise, Object, Array, String, Number, Error, encodeURIComponent,
   });
   const page = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { for (const [key, value] of Object.entries(values)) { const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.'); let target = this.data; for (const part of parts.slice(0, -1)) target = target[part]; target[parts.at(-1)] = value; } if (callback) callback(); } });
@@ -1221,4 +1221,55 @@ test('a rejected stale drag refreshes revisions for the next gesture without rep
   assert.equal(page.data.collections[0].revision, 2);
   await page.reorderCollection(page.data.collections[0], -1, 'target');
   assert.deepEqual(revisions, [1, 2]);
+});
+
+test('the shared collection retries a broken native image once with its thumbnail URL', async () => {
+  const downloaded = [];
+  const url = 'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/' + 'b'.repeat(32) + '/cover';
+  const { page } = readerRuntime({
+    readPublishedCollection: async () => ({
+      collection_id: 'collection-thumb', version: 1,
+      items: [{ title: '作品', available: true, cover: { url } }],
+    }),
+    mediaURL: value => value,
+  }, '', async value => value, async value => {
+    downloaded.push(value);
+    return 'wxfile://recovered-cover';
+  });
+  page.onLoad({ collection_id: 'collection-thumb', collection_version: '1' });
+  await tick();
+  assert.equal(page.data.items[0].cover_url, url);
+  const fail = src => page.coverFailed({ currentTarget: { dataset: { index: 0, src } } });
+  fail(url);
+  fail(url);
+  await tick();
+  assert.deepEqual(downloaded, [url]);
+  assert.equal(page.data.columns.flat()[0].cover_url, 'wxfile://recovered-cover');
+  fail(url);
+  assert.equal(page.data.items[0].cover_url, 'wxfile://recovered-cover');
+  fail('wxfile://recovered-cover');
+  await tick();
+  assert.equal(page.data.items[0].cover_url, '');
+  assert.deepEqual(downloaded, [url]);
+});
+
+test('a broken thumbnail in collection management follows its note after a reorder', async () => {
+  const url = 'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/' + 'c'.repeat(32) + '/cover';
+  let finishRecovery;
+  const { page } = pageRuntime({}, 'designer-session', async value => value, value => {
+    assert.equal(value, url);
+    return new Promise(resolve => { finishRecovery = resolve; });
+  });
+  page.visible = true;
+  page.epoch = 1;
+  page.account = 'designer-session';
+  const item = { source_key: 'a:1', cover_url: url, available: true };
+  const other = { source_key: 'b:1', cover_url: '/other' };
+  page.setData({ managementItems: [item, other] });
+  const recovery = page.collectionCoverFailed({ currentTarget: { dataset: { field: 'managementItems', key: 'a:1', src: url } } });
+  page.setData({ managementItems: [other, item] });
+  finishRecovery('wxfile://safe-thumb');
+  await recovery;
+  assert.equal(page.data.managementItems[0].cover_url, '/other');
+  assert.equal(page.data.managementItems[1].cover_url, 'wxfile://safe-thumb');
 });
