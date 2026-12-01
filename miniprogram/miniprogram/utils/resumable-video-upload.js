@@ -50,12 +50,41 @@ function ensureCurrent(isCurrent, phase) {
   if (isCurrent && !isCurrent()) throw new Error(`账号已变化，已停止当前视频${phase}`);
 }
 
-async function retryPart(api, uploadID, index, partPath, onProgress, isCurrent) {
+async function readVideoPart(fs, filePath, position, length, index) {
+  try {
+    const result = await wxCall(callback => fs.readFile({ filePath, position, length, ...callback }));
+    if (isCompletePart(result.data, length)) return result.data;
+  } catch (_) {
+    // Some native file handles can be read through a descriptor when range read fails.
+  }
+  if (fs.open && fs.read && fs.close) {
+    let fd;
+    try {
+      ({ fd } = await wxCall(callback => fs.open({ filePath, flag: 'r', ...callback })));
+      const arrayBuffer = new ArrayBuffer(length);
+      const result = await wxCall(callback => fs.read({ fd, arrayBuffer, position, length, ...callback }));
+      if (result.bytesRead === length && isCompletePart(result.arrayBuffer, length)) return result.arrayBuffer;
+    } catch (_) {
+      // Both readers failed. Let the editor tell the user which stage to retry.
+    } finally {
+      if (fd !== undefined) {
+        try { await wxCall(callback => fs.close({ fd, ...callback })); } catch (_) {}
+      }
+    }
+  }
+  throw new Error(`读取视频第 ${index + 1} 段失败，请重新选择相册中的视频后重试`);
+}
+
+function isCompletePart(data, length) {
+  return Object.prototype.toString.call(data) === '[object ArrayBuffer]' && data.byteLength === length;
+}
+
+async function retryPart(api, uploadID, index, bytes, isCurrent) {
   let lastError;
   for (let attempt = 1; attempt <= MAX_PART_ATTEMPTS; attempt += 1) {
     ensureCurrent(isCurrent, '上传');
     try {
-      const result = await api.uploadVideoPart(uploadID, index, partPath, { onProgress: progress => { if (!isCurrent || isCurrent()) onProgress(progress); } });
+      const result = await api.uploadVideoPart(uploadID, index, bytes);
       ensureCurrent(isCurrent, '上传');
       if (result && result.reset_required) throw Object.assign(new Error(result.error || '视频分片需要重置'), { resetRequired: true });
       return;
@@ -111,8 +140,9 @@ async function uploadResumableVideo(options) {
     throw new Error('视频可续传服务尚未完成升级');
   }
 
-  const info = await wxCall(callback => wxAPI.getFileInfo({ filePath, digestAlgorithm: 'sha1', ...callback }));
-  const size = Number(file.size || info.size || 0);
+  const info = await wxCall(callback => wxAPI.getFileInfo({ filePath, digestAlgorithm: 'sha1', ...callback }))
+    .catch(() => { throw new Error('无法读取视频文件信息，请重新选择视频后重试'); });
+  const size = Number(info.size || file.size || 0);
   const fingerprint = String(info.digest || '');
   if (!Number.isSafeInteger(size) || size <= 0 || !fingerprint) throw new Error('无法读取视频文件信息');
 
@@ -186,28 +216,19 @@ async function uploadResumableVideo(options) {
   session = nextSession;
 
   const fs = wxAPI.getFileSystemManager();
-  const basePath = String(wxAPI.env && wxAPI.env.USER_DATA_PATH || '');
+  if (options.onProgress) options.onProgress(Math.min(99, Math.round(uploaded.size / totalParts * 100)));
   for (let index = 0; index < totalParts; index += 1) {
-    if (options.isCurrent && !options.isCurrent()) throw new Error('账号已变化，已停止当前视频上传');
+    ensureCurrent(options.isCurrent, '上传');
     if (uploaded.has(index)) continue;
     const position = index * chunkSize;
     const length = Math.min(chunkSize, size - position);
-    const partPath = `${basePath}/video-upload-${uploadID}-${index}.part`;
+    const bytes = await readVideoPart(fs, filePath, position, length, index);
     let resetPart = false;
     try {
-      const result = await wxCall(callback => fs.readFile({ filePath, position, length, ...callback }));
-      await wxCall(callback => fs.writeFile({ filePath: partPath, data: result.data, ...callback }));
-      await retryPart(api, uploadID, index, partPath, partProgress => {
-        if (!options.onProgress) return;
-        const progress = Math.max(0, Math.min(100, Number(partProgress && partProgress.progress !== undefined ? partProgress.progress : partProgress) || 0));
-        options.onProgress(Math.min(99, Math.round((index + progress / 100) / totalParts * 100)));
-      }, options.isCurrent);
-      ensureCurrent(options.isCurrent, '上传');
+      await retryPart(api, uploadID, index, bytes, options.isCurrent);
     } catch (error) {
       if (error && error.resetRequired) resetPart = true;
       else throw error;
-    } finally {
-      try { await wxCall(callback => fs.unlink({ filePath: partPath, ...callback })); } catch (_) {}
     }
     ensureCurrent(options.isCurrent, '上传');
     if (resetPart) {

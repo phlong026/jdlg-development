@@ -5,26 +5,13 @@ const assert = require('node:assert/strict');
 
 const { uploadResumableVideo } = require('../miniprogram/utils/resumable-video-upload');
 
-test('video upload resumes server parts and only keeps one chunk in memory', async () => {
+test('video upload reads and sends only the missing server part', async () => {
   const calls = [];
   const storage = new Map();
-  const temp = new Map();
-  let activeBuffers = 0;
-  let peakBuffers = 0;
   const fs = {
     readFile({ position, length, success }) {
       calls.push(['read', position, length]);
-      activeBuffers += 1;
-      peakBuffers = Math.max(peakBuffers, activeBuffers);
       success({ data: new ArrayBuffer(length) });
-    },
-    writeFile({ filePath, data, success }) {
-      temp.set(filePath, data.byteLength);
-      success();
-    },
-    unlink({ filePath, success }) {
-      if (temp.delete(filePath)) activeBuffers -= 1;
-      success();
     },
   };
   const wx = {
@@ -43,9 +30,8 @@ test('video upload resumes server parts and only keeps one chunk in memory', asy
   const api = {
     beginVideoUpload: async () => { throw new Error('已有会话不应重建'); },
     videoUploadStatus: async id => { calls.push(['status', id]); return { upload_id: id, chunk_size: 4, uploaded_parts: [0, 1] }; },
-    uploadVideoPart: async (id, index, filePath, options) => {
-      calls.push(['part', id, index, filePath]);
-      options.onProgress(50);
+    uploadVideoPart: async (id, index, bytes) => {
+      calls.push(['part', id, index, bytes.byteLength]);
     },
     completeVideoUpload: async id => ({ media_id: 'video-1', kind: 'video', upload_id: id }),
   };
@@ -58,8 +44,8 @@ test('video upload resumes server parts and only keeps one chunk in memory', asy
   assert.equal(asset.media_id, 'video-1');
   assert.deepEqual(calls.filter(call => call[0] === 'part').map(call => call[2]), [2]);
   assert.deepEqual(calls.filter(call => call[0] === 'read').map(call => call.slice(1)), [[8, 2]]);
-  assert.equal(peakBuffers, 1);
-  assert.equal(temp.size, 0, '临时分片必须清理');
+  assert.deepEqual(calls.filter(call => call[0] === 'part'), [['part', 'upload-1', 2, 2]]);
+  assert.deepEqual(progress, [67, 99, 100]);
   assert.equal(storage.has('phase3_video_upload_session_v1'), false, '完成后不得留下过期会话');
   assert.equal(progress.at(-1), 100);
 });
@@ -163,7 +149,7 @@ test('account change aborts after an in-flight part and never completes the old 
   const api = {
     beginVideoUpload: async () => ({ upload_id: 'account-switch', chunk_size: 3, uploaded_parts: [] }),
     videoUploadStatus: async () => ({}),
-    uploadVideoPart: async (_id, _index, _path, options) => { current = false; options.onProgress({ progress: 80 }); },
+    uploadVideoPart: async () => { current = false; },
     completeVideoUpload: async () => { completed = true; return { media_id: 'wrong-video' }; },
   };
   await assert.rejects(uploadResumableVideo({ api, wx: onePartWX(storage, 'sha1-switch'), file: { tempFilePath: '/tmp/switch.mp4', size: 3 }, accountKey: 'account-f', ownerID: 'owner-a', rights: 'own', isCurrent: () => current }), /账号已变化/);
@@ -221,25 +207,106 @@ test('a 404 returned after account switch cannot delete the new account session'
   assert.equal(storage.get('phase3_video_upload_session_v1').upload_id, 'new-upload');
 });
 
-test('account switch while unlinking a chunk cannot overwrite the new account session', async () => {
+test('account switch while reading a chunk cannot send it or overwrite the new account session', async () => {
   const storage = new Map();
   const newSession = { account_key: 'new-account', owner_id: 'owner-b', rights: 'own', fingerprint: 'sha1-new', size: 5, upload_id: 'new-upload', chunk_size: 3, uploaded_parts: [] };
   let current = true;
-  const wx = onePartWX(storage, 'sha1-unlink-race');
+  const wx = onePartWX(storage, 'sha1-read-race');
   wx.getFileSystemManager = () => ({
-    readFile({ length, success }) { success({ data: new ArrayBuffer(length) }); },
-    writeFile({ success }) { success(); },
-    unlink({ success }) {
+    readFile({ length, success }) {
       current = false;
       storage.set('phase3_video_upload_session_v1', newSession);
-      success();
+      success({ data: new ArrayBuffer(length) });
     },
   });
   const api = {
-    beginVideoUpload: async () => ({ upload_id: 'old-unlink-upload', chunk_size: 3, uploaded_parts: [] }),
-    videoUploadStatus: async () => ({}), uploadVideoPart: async () => ({}), completeVideoUpload: async () => ({}),
+    beginVideoUpload: async () => ({ upload_id: 'old-read-upload', chunk_size: 3, uploaded_parts: [] }),
+    videoUploadStatus: async () => ({}), uploadVideoPart: async () => assert.fail('old part must not be sent'), completeVideoUpload: async () => ({}),
   };
-  await assert.rejects(uploadResumableVideo({ api, wx, file: { tempFilePath: '/tmp/unlink-race.mp4', size: 3 }, accountKey: 'old-account', ownerID: 'owner-a', rights: 'own', isCurrent: () => current }), /账号已变化/);
+  await assert.rejects(uploadResumableVideo({ api, wx, file: { tempFilePath: '/tmp/read-race.mp4', size: 3 }, accountKey: 'old-account', ownerID: 'owner-a', rights: 'own', isCurrent: () => current }), /账号已变化/);
   assert.equal(storage.get('phase3_video_upload_session_v1').upload_id, 'new-upload');
   assert.deepEqual(storage.get('phase3_video_upload_session_v1').uploaded_parts, []);
+});
+
+test('video uploads the first four MiB directly when the local temporary directory cannot be written', async () => {
+  const selectedSize = 4 * 1024 * 1024 + 17;
+  const chunkSize = 4 * 1024 * 1024;
+  const wx = onePartWX(new Map(), 'sha1-direct-part');
+  const calls = [];
+  wx.getFileInfo = ({ success }) => success({ size: selectedSize, digest: 'sha1-direct-part' });
+  wx.getFileSystemManager = () => ({
+    readFile({ position, length, success }) {
+      calls.push(['read', position, length]);
+      const bytes = new Uint8Array(length);
+      bytes[0] = position ? 0xfe : 0xff;
+      success({ data: bytes.buffer });
+    },
+    writeFile({ fail }) { fail({ errMsg: 'writeFile:fail the maximum size of the file storage limit is exceeded' }); },
+    unlink({ success }) { success(); },
+  });
+  const api = {
+    beginVideoUpload: async input => {
+      assert.equal(input.size, selectedSize);
+      return { upload_id: 'direct-upload', chunk_size: chunkSize, uploaded_parts: [] };
+    },
+    videoUploadStatus: async () => ({}),
+    uploadVideoPart: async (_id, index, bytes) => {
+      calls.push(['part', index, bytes.byteLength, new Uint8Array(bytes)[0]]);
+    },
+    completeVideoUpload: async () => ({ media_id: 'direct-video' }),
+  };
+  const asset = await uploadResumableVideo({ api, wx, file: { tempFilePath: 'wxfile://tmp_test.mp4', size: selectedSize } });
+  assert.equal(asset.media_id, 'direct-video');
+  assert.deepEqual(calls, [
+    ['read', 0, chunkSize], ['part', 0, chunkSize, 0xff],
+    ['read', chunkSize, 17], ['part', 1, 17, 0xfe],
+  ]);
+});
+
+test('uses measured file size and recovers when native range read cannot read the selected video', async () => {
+  const wx = onePartWX(new Map(), 'sha1-descriptor');
+  const calls = [];
+  wx.getFileSystemManager = () => ({
+    readFile({ fail }) { fail({ errMsg: 'readFile:fail invalid file path' }); },
+    open({ filePath, success }) { calls.push(['open', filePath]); success({ fd: '42' }); },
+    read({ fd, arrayBuffer, position, length, success }) {
+      calls.push(['read', fd, position, length]);
+      new Uint8Array(arrayBuffer).set([0xab, 0xcd, 0xef]);
+      success({ arrayBuffer, bytesRead: length });
+    },
+    close({ fd, success }) { calls.push(['close', fd]); success(); },
+  });
+  const api = {
+    beginVideoUpload: async input => {
+      assert.equal(input.size, 3, 'size must match the file used to compute SHA-1');
+      return { upload_id: 'descriptor-upload', chunk_size: 4, uploaded_parts: [] };
+    },
+    videoUploadStatus: async () => ({}),
+    uploadVideoPart: async (_id, index, bytes) => calls.push(['part', index, ...new Uint8Array(bytes)]),
+    completeVideoUpload: async () => ({ media_id: 'descriptor-video' }),
+  };
+  const asset = await uploadResumableVideo({ api, wx, file: { tempFilePath: 'wxfile://tmp_video.mp4', size: 9 } });
+  assert.equal(asset.media_id, 'descriptor-video');
+  assert.deepEqual(calls, [
+    ['open', 'wxfile://tmp_video.mp4'], ['read', '42', 0, 3], ['close', '42'], ['part', 0, 0xab, 0xcd, 0xef],
+  ]);
+});
+
+test('native read failures show a stage-specific message without exposing local paths', async () => {
+  const wx = onePartWX(new Map(), 'sha1-file-missing');
+  wx.getFileSystemManager = () => ({
+    readFile({ fail }) { fail({ errMsg: 'readFile:fail no such file or directory, open wxfile://tmp_private.mp4' }); },
+    unlink({ success }) { success(); },
+  });
+  const api = {
+    beginVideoUpload: async () => ({ upload_id: 'file-missing', chunk_size: 4, uploaded_parts: [] }),
+    videoUploadStatus: async () => ({}),
+    uploadVideoPart: async () => assert.fail('a missing file must not be sent'),
+    completeVideoUpload: async () => assert.fail('a missing file cannot be completed'),
+  };
+  await assert.rejects(uploadResumableVideo({ api, wx, file: { tempFilePath: 'wxfile://tmp_video.mp4' } }), error => {
+    assert.match(error.message, /读取视频第 1 段失败.*重新选择/);
+    assert.doesNotMatch(error.message, /wxfile:/);
+    return true;
+  });
 });

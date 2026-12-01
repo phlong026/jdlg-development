@@ -428,7 +428,7 @@ DAJIALA_VERIFYCODE=
 
 - `POST /media-uploads`：`{owner_id,rights,filename,size,fingerprint,reset?}`，fingerprint为原文件SHA-1；按租户/操作者/归属/权属/指纹/大小恢复同一会话。只有状态明确返回 `reset_required:true` 时才发送 `reset:true`，已完成素材永不重置。
 - `GET /media-uploads/:id`：查询状态并可恢复后台完成任务。
-- `POST /media-uploads/:id/parts/:part`：multipart `file`，分片编号从0开始，4MiB传输单元；只约束单次请求，不限制作品总大小或时长。
+- `POST /media-uploads/:id/parts/:part`：multipart `file`，分片编号从0开始，4MiB传输单元；只约束单次请求，不限制作品总大小或时长。 小程序使用 `wx.request` 直接发送内存中的 multipart 二进制分片，服务端签名和分片协议兼容已有客户端。
 - `POST /media-uploads/:id/complete`：分片齐全后返回 `processing:true`，后台流式合并、校验、存储与入库；轮询状态直到 `asset` 或可重试 `error`。重复完成返回同一素材。
 
 状态为 `{upload_id,chunk_size,uploaded_parts,processing,error?,retryable,reset_required,asset?}`。`retryable:true` 只重试 complete，不重传已成功分片；`reset_required:true` 清除客户端会话并用同一原文件发起 `reset:true` 的 begin。客户端保存不含登录令牌的会话标识，重新选择同一原文件后可续传；切换账号/草稿停止回填与后续传输。分片用SHA-256校验，整文件核对声明的SHA-1，入库日志继续使用SHA-256。

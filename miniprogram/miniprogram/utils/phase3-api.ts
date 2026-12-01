@@ -264,21 +264,33 @@ function uploadWorkbenchMedia(filePath, kind, owner, rights, originalName, cover
 function beginVideoUpload(input) { return request(WORKBENCH + '/media-uploads', 'POST', input); }
 function videoUploadStatus(id) { return request(WORKBENCH + '/media-uploads/' + encodeURIComponent(id)); }
 function completeVideoUpload(id) { return request(WORKBENCH + '/media-uploads/' + encodeURIComponent(id) + '/complete', 'POST', {}); }
-function uploadVideoPart(id, part, filePath, options = {}) {
+function uploadVideoPart(id, part, bytes) {
   const path = WORKBENCH + '/media-uploads/' + encodeURIComponent(id) + '/parts/' + encodeURIComponent(part);
-  return new Promise((resolve, reject) => {
-    const task = wx.uploadFile({
-      url: ORIGIN + path, filePath, name: 'file', header: authHeaders(path, {}, false), timeout: 120000,
-      success(response) {
-        let data;
-        try { data = JSON.parse(response.data || '{}'); } catch (_) { reject(new Error('分片上传响应无法读取，请重试')); return; }
-        if (response.statusCode >= 200 && response.statusCode < 300 && data.code === 0) resolve(data.data || {});
-        else reject(Object.assign(new Error(data.msg || '分片上传失败，请重试'), { statusCode: response.statusCode }));
-      },
-      fail(error) { reject(Object.assign(new Error(error && error.errMsg || '分片网络传输失败，请重试'), { networkError: true })); },
-    });
-    if (task && task.onProgressUpdate && options.onProgress) task.onProgressUpdate(options.onProgress);
-  });
+  // Keep the existing signed multipart contract without creating a local .part file.
+  const boundary = 'jdlg-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+  const prefix = '--' + boundary + '\r\n' +
+    'Content-Disposition: form-data; name="file"; filename="chunk.part"\r\n' +
+    'Content-Type: application/octet-stream\r\n\r\n';
+  const suffix = '\r\n--' + boundary + '--\r\n';
+  const body = new Uint8Array(prefix.length + bytes.byteLength + suffix.length);
+  for (let i = 0; i < prefix.length; i += 1) body[i] = prefix.charCodeAt(i);
+  body.set(new Uint8Array(bytes), prefix.length);
+  const suffixStart = prefix.length + bytes.byteLength;
+  for (let i = 0; i < suffix.length; i += 1) body[suffixStart + i] = suffix.charCodeAt(i);
+
+  return new Promise((resolve, reject) => wx.request({
+    url: ORIGIN + path, method: 'POST', data: body.buffer, timeout: 120000,
+    header: { ...authHeaders(path, {}, false), 'Content-Type': 'multipart/form-data; boundary=' + boundary },
+    success(response) {
+      const data = response.data || {};
+      if (response.statusCode >= 200 && response.statusCode < 300 && data.code === 0) resolve(data.data || {});
+      else reject(responseError(response, '视频分片上传失败，请重试'));
+    },
+    fail(error) {
+      const timedOut = String(error && error.errMsg || '').toLowerCase().includes('timeout');
+      reject(Object.assign(new Error(timedOut ? '视频分片传输超时，请重试' : '视频分片传输失败，请检查网络后重试'), { networkError: true }));
+    },
+  }));
 }
 
 function mutationKey(prefix) {
