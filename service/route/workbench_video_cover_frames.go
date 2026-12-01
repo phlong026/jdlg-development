@@ -22,7 +22,10 @@ import (
 	"service/tracking"
 )
 
-const videoCoverMinCandidates = 3
+const (
+	videoCoverMinCandidates = 3
+	videoCoverCIBudget      = 5 * time.Second
+)
 
 type workbenchVideoCoverFrame struct {
 	TimeMS      int64  `json:"time_ms"`
@@ -91,17 +94,11 @@ func registerWorkbenchVideoCoverFrames(writes *gin.RouterGroup, svc *tracking.Se
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 		defer cancel()
-		source, err := store.VideoFrameSource(ctx, current.Tenant, id)
+		source, frames, err := resolveWorkbenchVideoCoverFrames(ctx, store, current.Tenant, id, input.TimeMS)
 		if err != nil {
-			log.Printf("[content-workbench] error operation=video_cover_metadata asset=%s error=%v", id, err)
-			trackingResponse(c, nil, &tracking.Error{Status: http.StatusServiceUnavailable, Message: "无法读取视频信息，请重试或选择图片封面"})
+			trackingResponse(c, nil, err)
 			return
 		}
-		if input.TimeMS != nil && *input.TimeMS >= source.DurationMS {
-			trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "截帧时间超出视频范围"})
-			return
-		}
-		frames := captureWorkbenchVideoCoverFrames(ctx, store, current.Tenant, id, source, input.TimeMS)
 		if len(frames) == 0 && input.TimeMS != nil {
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusServiceUnavailable, Message: "视频选帧暂不可用，请重试或选择图片封面"})
 			return
@@ -110,7 +107,42 @@ func registerWorkbenchVideoCoverFrames(writes *gin.RouterGroup, svc *tracking.Se
 	})
 }
 
-func captureWorkbenchVideoCoverFrames(ctx context.Context, store *contentstorage.COSStore, tenant, id string, source contentstorage.VideoFrameSource, selected *int64) []workbenchVideoCoverFrame {
+func resolveWorkbenchVideoCoverFrames(ctx context.Context, store *contentstorage.COSStore, tenant, id string, selected *int64) (contentstorage.VideoFrameSource, []workbenchVideoCoverFrame, error) {
+	// Keep cloud metadata and snapshots preferred, while reserving time for
+	// the local decoder if either CI operation fails or times out.
+	ciCtx, cancelCI := context.WithTimeout(ctx, videoCoverCIBudget)
+	source, ciErr := store.VideoFrameSource(ciCtx, tenant, id)
+	frames := []workbenchVideoCoverFrame{}
+	if ciErr == nil {
+		if selected != nil && *selected >= source.DurationMS {
+			cancelCI()
+			return source, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "截帧时间超出视频范围"}
+		}
+		frames = captureWorkbenchVideoCoverFrames(ciCtx, id, source, selected, true, func(ctx context.Context, timeMS int64) ([]byte, error) {
+			return store.VideoFrameJPEG(ctx, tenant, id, timeMS, source.Portrait)
+		})
+	}
+	cancelCI()
+	if len(frames) != 0 {
+		return source, frames, nil
+	}
+	local, err := openLocalWorkbenchVideoCover(ctx, store, tenant, id)
+	if err != nil {
+		log.Printf("[content-workbench] warn operation=video_cover_local_fallback asset=%s error=%v", id, err)
+		if ciErr != nil {
+			return source, nil, &tracking.Error{Status: http.StatusServiceUnavailable, Message: "无法读取视频信息，请重试或选择图片封面"}
+		}
+		// CI already confirmed the duration, so the user can still try a manual frame.
+		return source, frames, nil
+	}
+	defer local.close()
+	if selected != nil && *selected >= local.source.DurationMS {
+		return local.source, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "截帧时间超出视频范围"}
+	}
+	return local.source, captureWorkbenchVideoCoverFrames(ctx, id, local.source, selected, false, local.frame), nil
+}
+
+func captureWorkbenchVideoCoverFrames(ctx context.Context, id string, source contentstorage.VideoFrameSource, selected *int64, parallel bool, capture func(context.Context, int64) ([]byte, error)) []workbenchVideoCoverFrame {
 	times := make([]int64, 0, 5)
 	minimum := videoCoverMinCandidates
 	if selected != nil {
@@ -132,14 +164,19 @@ func captureWorkbenchVideoCoverFrames(ctx context.Context, store *contentstorage
 	results := make([]result, len(times))
 	var group sync.WaitGroup
 	for index, timestamp := range times {
-		group.Go(func() {
-			data, err := store.VideoFrameJPEG(ctx, tenant, id, timestamp, source.Portrait)
+		take := func() {
+			data, err := capture(ctx, timestamp)
 			var score float64
 			if err == nil {
 				score, err = videoCoverFrameScore(data)
 			}
 			results[index] = result{frame: workbenchVideoCoverFrame{TimeMS: timestamp, JPEG: data}, score: score, err: err}
-		})
+		}
+		if parallel {
+			group.Go(take)
+		} else {
+			take()
+		}
 	}
 	group.Wait()
 

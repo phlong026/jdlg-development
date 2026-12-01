@@ -439,9 +439,9 @@ DAJIALA_VERIFYCODE=
 
 ### 视频笔记选帧封面
 
-`GET /api/v1/miniprogram/workbench/context` 的 `video_cover_frames` 表示选帧可用。默认关闭。私有 COS 存储桶已绑定数据万象且开通媒体处理后，给服务端身份配置所需的 `cos:GetObject` 和 `ci:GenerateSnapshot` 权限，验证现有私有 MP4 能读取元信息并截帧，再设置 `CONTENT_VIDEO_COVER_FRAMES_ENABLED=true`。媒体信息与截帧均由数据万象计费。 [获取媒体信息](https://cloud.tencent.com/document/product/436/115303) · [同步截帧](https://cloud.tencent.com/document/product/436/121040)
+`GET /api/v1/miniprogram/workbench/context` 的 `video_cover_frames` 表示选帧可用。默认关闭。设置 `CONTENT_VIDEO_COVER_FRAMES_ENABLED=true` 后，服务端优先使用私有 COS 数据万象读取元信息和截帧。使用数据万象须绑定存储桶并为服务端授予 `cos:GetObject`、`ci:GenerateSnapshot`，相关操作由数据万象计费。数据万象无法提供可用画面时，服务端可用 `ffprobe` 和 `ffmpeg` 从经授权的私有 COS 对象生成 JPEG。 [获取媒体信息](https://cloud.tencent.com/document/product/436/115303) · [同步截帧](https://cloud.tencent.com/document/product/436/121040)
 
-`POST /api/v1/miniprogram/workbench/media/:id/video-cover-frames` 验证工作台写权限和同归属的 MP4 素材。请求体包含必填的 `owner_id` 和可选的整型 `time_ms`，时间从 0 开始且须小于视频时长。返回的 `data` 为 `{duration_ms, frames:[{time_ms,jpeg_base64,recommended}]}`。省略时间时从视频内取 3–5 个候选，其中一个带推荐标记。自动候选不足时保留时长并返回空数组，仍可尝试手动指定时间。指定时间成功时返回单张 JPEG。响应不缓存，单张最大 768 KiB，云端读取与截帧共用 15 秒超时，单实例内单账号每分钟最多 20 次请求。用户确认后，小程序使用现有媒体上传与草稿保存接口完成封面更新。
+`POST /api/v1/miniprogram/workbench/media/:id/video-cover-frames` 验证工作台写权限和同归属的 MP4 素材。请求体包含必填的 `owner_id` 和可选的整型 `time_ms`，时间从 0 开始且须小于视频时长。返回的 `data` 为 `{duration_ms, frames:[{time_ms,jpeg_base64,recommended}]}`。省略时间时从视频内取 3–5 个候选，其中一个带推荐标记。自动候选不足时保留时长并返回空数组，仍可尝试手动指定时间。指定时间成功时返回单张 JPEG。响应不缓存，单张最大 768 KiB，云端操作与本地回退共用 15 秒超时，数据万象最多占用其中 5 秒。单实例同时处理最多 2 批，单账号每分钟最多 20 次请求。本地只处理最大 500 MiB、宽和高各不超过 4096 像素的 MP4，在私有临时文件中逐帧处理并在结束后清理。用户确认后，小程序使用现有媒体上传与草稿保存接口完成封面更新。
 
 
 ### 固定版本内容海报
