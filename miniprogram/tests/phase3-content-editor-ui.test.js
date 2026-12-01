@@ -1810,37 +1810,53 @@ test('late candidate response cannot select a cover for a different video or acc
   assert.equal(writes.length, 0);
 });
 
-test('cover upload is reused when a note save must be retried', async () => {
-  let uploads = 0, saves = 0;
+test('a manually selected cover survives a failed save and its upload is reused on retry', async () => {
+  const uploads = [], saves = [];
   const { page } = videoCoverFixture({
-    upload: async () => { uploads++; return { media_id: 'frame-image', kind: 'image' }; },
+    upload: async path => { uploads.push(path); return { media_id: 'frame-image', kind: 'image' }; },
     save: async draft => {
-      assert.equal(draft.cover_media_id, 'frame-image');
-      if (++saves === 1) throw new Error('网络暂时中断');
+      saves.push(draft);
+      if (saves.length === 1) throw new Error('网络暂时中断');
       return { content_id: 'content-one', revision: 2, version: 0, status: 'draft' };
     },
   });
   await page.loadVideoCoverCandidates(true);
+  await page.openVideoCoverPicker();
+  page.showManualVideoCover();
+  await page.seekVideoCoverFrame({ detail: { value: 4200 } });
+  page.confirmVideoCoverFrame();
+  const selected = page.data.pendingVideoCover;
+  assert.equal(selected.time, 4200);
   await page.saveDraft();
-  assert.equal(page.data.pendingVideoCover.time, 3500);
+  assert.equal(page.data.pendingVideoCover, selected);
   assert.equal(page.data.error, '网络暂时中断');
   await page.saveDraft();
-  assert.equal(uploads, 1);
+  assert.deepEqual(uploads, [selected.path]);
+  assert.equal(saves.length, 2);
+  assert.equal(saves[0].cover_media_id, 'frame-image');
+  assert.deepEqual(saves[1], saves[0]);
   assert.equal(page.data.cover_media_id, 'frame-image');
+  assert.equal(page.data.pendingVideoCover, null);
 });
 
 test('adding a video from the material library generates candidates for the current draft', async () => {
   const calls = [];
   const { page, samples } = videoCoverFixture({
-    respond: async (id, owner) => { calls.push([id, owner]); return { duration_ms: 10000, frames: samples }; },
+    respond: async (id, owner, time) => {
+      calls.push([id, owner, time]);
+      return { duration_ms: 10000, frames: time === undefined ? samples : [{ time_ms: time, jpeg_base64: 'AQID' }] };
+    },
   });
   page.setData({ blocks: [] });
   const launch = { token: 'session-token', id: '', signature: page.draftSignature(false), handled: false };
   await page.receivePickedMedia({ kind: 'media', asset: { kind: 'video', media_id: 'new-clip' } }, launch);
   await page.loadVideoCoverCandidates();
-  assert.deepEqual(calls, [['new-clip', 'owner-a']]);
   assert.equal(page.data.pendingVideoCover.video, 'new-clip');
-  assert.equal(page.data.pendingVideoCover.time, 3500);
+  assert.equal(page.data.pendingVideoCover.time, 0);
+  await page.openVideoCoverPicker();
+  assert.deepEqual(calls, [['new-clip', 'owner-a', undefined], ['new-clip', 'owner-a', 0]]);
+  assert.deepEqual(Array.from(page.data.videoCoverPicker.frames, frame => frame.time), samples.map(frame => frame.time_ms));
+  assert.equal(page.data.videoCoverPicker.frames.find(frame => frame.recommended).time, 3500);
 });
 
 test('replacing the video of an existing note generates candidates without replacing its saved cover', async () => {

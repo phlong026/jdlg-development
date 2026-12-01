@@ -105,7 +105,7 @@ test('an obsolete poster request cannot unlock the next account request', async 
   assert.equal(page.data.posterBusy, false);
 });
 
-test('reader warms cropped channel covers and uses branded fallback before they are ready', async () => {
+test('reader warms cropped channel covers and uses the note cover before they are ready', async () => {
   const jobs = [];
   const { page } = posterReader({
     shareImages: { prepareContentShareImage(sources, timeline) {
@@ -116,8 +116,8 @@ test('reader warms cropped channel covers and uses branded fallback before they 
   const photo = { kind: 'image', url: 'wxfile://next.jpg' };
   page.loadSequence = 1;
   const work = page.prepareNoteShareImages(page.data.content, [photo], 1);
-  assert.match(page.onShareAppMessage().imageUrl, /home-chat\.jpg$/);
-  assert.match(page.timelineShareValue().imageUrl, /home-timeline-v2\.jpg$/);
+  assert.equal(page.onShareAppMessage().imageUrl, cover);
+  assert.equal(page.timelineShareValue().imageUrl, cover);
   assert.deepEqual(Array.from(jobs[0].sources), [cover, photo.url]);
   assert.deepEqual(jobs.map(job => job.timeline), [false, true]);
   jobs[0].resolve('wxfile://friend-crop.jpg');
@@ -126,6 +126,13 @@ test('reader warms cropped channel covers and uses branded fallback before they 
   assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://friend-crop.jpg');
   assert.equal(page.timelineShareValue().imageUrl, 'wxfile://timeline-crop.jpg');
   assert.match(page.onShareAppMessage().path, /content_version=3/);
+});
+
+test('reader uses separate branded fallbacks when a note has no share image', () => {
+  const { page } = posterReader();
+  delete page.data.content.cover;
+  assert.match(page.onShareAppMessage().imageUrl, /home-chat\.jpg$/);
+  assert.match(page.timelineShareValue().imageUrl, /home-timeline-v2\.jpg$/);
 });
 
 test('note cover crops only detected opaque black bands before applying the native card ratio', async () => {
