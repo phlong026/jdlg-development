@@ -205,9 +205,19 @@ func publicTrackingReadPath(method, path string) bool {
 	if method != http.MethodGet {
 		return false
 	}
-	if (len(parts) == 4 || len(parts) == 5 && parts[4] == "share-cover") && parts[0] == "contents" && validID(parts[1], 8, 128) && parts[2] == "versions" {
+	if len(parts) >= 4 && parts[0] == "contents" && validID(parts[1], 8, 128) && parts[2] == "versions" {
 		version, err := strconv.Atoi(parts[3])
-		return err == nil && version > 0
+		if err != nil || version < 1 {
+			return false
+		}
+		if len(parts) == 4 || len(parts) == 5 && (parts[4] == "share-cover" || parts[4] == "document-preview") {
+			return true
+		}
+		if len(parts) != 7 || parts[4] != "document-preview" || parts[5] != "pages" {
+			return false
+		}
+		page, err := strconv.Atoi(parts[6])
+		return err == nil && page > 0
 	}
 	if len(parts) < 4 || parts[0] != "project-collections" || !validID(parts[1], 8, 128) || parts[2] != "versions" {
 		return false

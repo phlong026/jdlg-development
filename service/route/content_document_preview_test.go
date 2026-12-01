@@ -94,6 +94,69 @@ func TestPublishedDocumentPreviewIsPublicWithoutExposingOriginal(t *testing.T) {
 	}
 }
 
+func TestPublishedDocumentPreviewPassesGlobalProfileGateOnlyForExactPublicRoutes(t *testing.T) {
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	jpeg := []byte{0xff, 0xd8, 0xff, 0xd9}
+	_, svc := newDocumentPreviewFixture(t, &scope, func(_ context.Context, _ *tracking.Service, _ tracking.Asset, _ int) ([]byte, int, error) {
+		return jpeg, 2, nil
+	})
+	draft := saveDocumentPreviewDraft(t, svc, scope, "全局门禁", "application/pdf")
+	preview, err := svc.Preview(context.Background(), scope, draft.ID, draft.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := svc.Publish(context.Background(), scope, draft.ID, draft.Revision, preview["preview_token"].(string), "profile-gate-document-preview")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := published["content"].(tracking.Content)
+	base := "/api/v1/miniprogram/tracking/contents/" + content.ID + "/versions/" + strconv.Itoa(content.Version)
+
+	profileReads := 0
+	router := gin.New()
+	v1 := router.Group("/api/v1")
+	v1.Use(miniprogramProfileGateMiddlewares(func(c *gin.Context) {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未登录"})
+	}, func(context.Context, int64) (miniprogramProfile, error) {
+		profileReads++
+		return miniprogramProfile{}, nil
+	})...)
+	public := v1.Group("/miniprogram/tracking")
+	registerPublicContentReadHandler(public, svc, nil)
+	public.GET("/contents/:id/versions/:version/document-preview/internal", func(c *gin.Context) {
+		c.Status(http.StatusNoContent)
+	})
+
+	for _, path := range []string{base + "/document-preview", base + "/document-preview/pages/1"} {
+		response := workbenchRequest(t, router, http.MethodGet, path, nil)
+		if response.Code != http.StatusOK {
+			t.Fatalf("published public document %s = %d %s", path, response.Code, response.Body.String())
+		}
+	}
+	if profileReads != 0 {
+		t.Fatalf("public document preview queried profile %d times", profileReads)
+	}
+
+	if response := workbenchRequest(t, router, http.MethodGet, base+"/document-preview/internal", nil); response.Code != http.StatusUnauthorized {
+		t.Fatalf("non-public document path = %d %s", response.Code, response.Body.String())
+	}
+	if response := workbenchRequest(t, router, http.MethodGet, base+"/document-preview/pages/1/extra", nil); response.Code != http.StatusNotFound {
+		t.Fatalf("unregistered document path = %d %s", response.Code, response.Body.String())
+	}
+	if response := workbenchRequest(t, router, http.MethodGet, "/api/v1/miniprogram/tracking/contents/missing-0001/versions/1/document-preview", nil); response.Code != http.StatusNotFound {
+		t.Fatalf("unknown public-shaped document = %d %s", response.Code, response.Body.String())
+	}
+	if _, err = svc.Revoke(context.Background(), scope, content.ID, content.Revision, "撤回公开文档", "profile-gate-document-revoke"); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{base + "/document-preview", base + "/document-preview/pages/1"} {
+		response := workbenchRequest(t, router, http.MethodGet, path, nil)
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("revoked public document %s = %d %s", path, response.Code, response.Body.String())
+		}
+	}
+}
+
 func TestPublicDocumentPreviewLimitsRateConcurrencyAndDuration(t *testing.T) {
 	originalLimiter, originalSlots, originalTimeout := publicDocumentPreviewLimiter, publicDocumentPreviewSlots, publicDocumentPreviewTimeout
 	defer func() {
