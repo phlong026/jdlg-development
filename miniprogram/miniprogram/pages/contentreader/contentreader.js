@@ -182,7 +182,7 @@ Page({
             presentationView.media.filter((item) => item.preview_error || !item.url).forEach((item) => { mediaErrors[item.errorKey] = item.preview_error || '素材暂不可用，请重试。'; });
             this.noteShareImages = null;
             const primaryVideo = presentationView.kind === 'video' ? presentationView.media[0] : undefined;
-            const frameKey = primaryVideo?.url && !content.cover?.url
+            const frameKey = typeof wx.createVideoDecoder === 'function' && typeof wx.createOffscreenCanvas === 'function' && primaryVideo?.url && !content.cover?.url
                 ? JSON.stringify([content.content_id || id, version, primaryVideo.media_id]) : '';
             const videoSharePreparing = Boolean(!this.managementPreview && frameKey && this.videoShareFrame?.key !== frameKey);
             const autoStart = !this.managementPreview && !quiet && this.pageVisible !== false && primaryVideo?.url && primaryVideo.playerKey;
