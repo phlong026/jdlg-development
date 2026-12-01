@@ -160,7 +160,7 @@ function contentRow(item, previous, canManage) {
 Page({
   ...organization.methods,
   data: {
-    ...organization.data,
+    ...organization.data, forwardStatus: '',
     view: 'studio', keyword: '', searchTerm: '', category: 'all', visibleItems: [], contentGroups: [], ownerFilter: '',
     sort: DEFAULT_SORT, sortOptions: SORT_OPTIONS,
     categories: [{ key: 'all', label: '全部' }, { key: 'gallery', label: '图集' }, { key: 'video', label: '视频' }, { key: 'article', label: '文章' }, { key: 'note', label: '项目笔记' }, { key: 'document', label: '文件' }],
@@ -209,7 +209,7 @@ Page({
     this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1;
     this.stopImportPoll();
     this.setData({
-      context: null, items: [], visibleItems: [], contentGroups: [], next_cursor: '', snapshot: null, error: '', denied: false, disabled: false, hasShareVisitAccess: false,
+      forwardStatus: '', context: null, items: [], visibleItems: [], contentGroups: [], next_cursor: '', snapshot: null, error: '', denied: false, disabled: false, hasShareVisitAccess: false,
       keyword: '', searchTerm: '', ownerFilter: '', category: 'all', sort: DEFAULT_SORT,
       loginRequired: false, loading: false, loadingMore: false, refreshing: false, importServiceEnabled: false, importEnabled: false, importCapabilityLoading: true, importCapabilityReason: '',
       importPlatforms: [], importURL: '', importOwner: '', importOwnerIndex: 0, importRights: DEFAULT_IMPORT_RIGHTS, importBusy: false,
@@ -217,8 +217,8 @@ Page({
       ...state,
     });
   },
-  onHide() { this.closeOrganizationForHide?.(); this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this.cancelImportSwipe(); this.setData({ createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false, importSwipeID: '' }); this.stopImportPoll(); },
-  onUnload() { this.closeOrganizationForHide?.(); this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this._importActionActive = null; this.setData({ hasShareVisitAccess: false, importBusy: false }); this.stopImportPoll(); },
+  onHide() { this.closeOrganizationForHide?.(); this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this.cancelImportSwipe(); this.setData({ forwardStatus: '', createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false, importSwipeID: '' }); this.stopImportPoll(); },
+  onUnload() { this.closeOrganizationForHide?.(); this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this._importActionActive = null; this.setData({ forwardStatus: '', hasShareVisitAccess: false, importBusy: false }); this.stopImportPoll(); },
   current(epoch) { return this._visible !== false && epoch === this._epoch && this._token === String(wx.getStorageSync('token') || ''); },
   onPullDownRefresh() {
     this.stopImportPoll();
@@ -832,6 +832,8 @@ Page({
         { label: '转发原文件', run: () => void this.forwardDocument(item, epoch) },
         { label: '加入合集', run: () => this.openSingleNoteOrganization(item) },
       );
+      if (item.status !== 'revoked') actions.splice(1, 0, { label: '分享给客户', run: () => void this.shareDocumentWithCustomer(item, epoch) });
+      if (item.status !== 'revoked' && item.version > 0) actions.push({ label: '撤回客户访问', run: () => this.confirmDocumentRevoke(item, epoch) });
     } else {
       if (item.status === 'published' || canDuplicateContent(item)) actions.push({ label: '编辑内容', run: () => this.editContent(event) });
       if (canShareContent(item)) actions.push({
@@ -878,7 +880,13 @@ Page({
         media_ids: (document.media || []).map(asset => asset.media_id), expected_revision: document.revision,
       }, document.content_id);
       if (!this.current(epoch)) return;
-      this.setData({ items: this.data.items.map(row => row.content_id === saved.content_id ? { ...row, title: saved.title, revision: saved.revision } : row) });
+      this.setData({ items: this.data.items.map(row => row.content_id === saved.content_id ? {
+        ...row, title: saved.title, revision: Number(saved.revision), version: Number(saved.version), status: saved.status,
+        status_label: saved.status === 'published' ? '已发布' : saved.status === 'revoked' ? '已撤回' : '草稿',
+        can_preview: saved.status === 'published' && Number(saved.version) > 0 && !!this.data.context?.can_manage,
+        can_share: saved.status === 'published' && Number(saved.version) > 0,
+        action_label: '预览文档',
+      } : row) });
       this.filterItems();
       if (this.data.searchTerm) void this.load(true, undefined, true);
       wx.showToast({ title: '文档名称已保存', icon: 'success' });
@@ -889,27 +897,60 @@ Page({
     }
   },
   async forwardDocument(item, epoch) {
-    if (this._forwardingDocument) return;
-    if (!wx.shareFileMessage) {
-      this.navigate('/pages/documentpreview/documentpreview?id=' + encodeURIComponent(item.content_id));
-      wx.showToast({ title: '可在原文件右上角菜单转发', icon: 'none' });
-      return;
-    }
+    if (this._forwardingDocument || !this.current(epoch)) return;
     this._forwardingDocument = true;
     try {
-      const document = await api.getContent(item.content_id);
-      if (!this.current(epoch)) return;
-      const asset = document.content_id === item.content_id && document.owner_id === item.owner_id && document.type === 'document' && !document.read_only
-        && (document.media || []).find(media => media.kind === 'document');
-      if (!asset?.media_id) throw new Error('原文件暂不可用');
-      const filePath = await api.downloadWorkbenchMedia(asset.media_id);
-      if (!this.current(epoch)) return;
-      await new Promise((resolve, reject) => wx.shareFileMessage({
-        filePath, fileName: asset.title || undefined, success: resolve, fail: reject,
-      }));
+      await require('../../utils/document-forward').forwardOriginalDocument({
+        api, platform: wx, item, isCurrent: () => this.current(epoch),
+        onStatus: forwardStatus => this.setData({ forwardStatus }),
+      });
+    } finally {
+      this._forwardingDocument = false;
+      if (this.data.forwardStatus) this.setData({ forwardStatus: '' });
+    }
+  },
+  async shareDocumentWithCustomer(item, epoch) {
+    if (this._sharingDocument || !this.current(epoch) || item.read_only) return;
+    this._sharingDocument = true;
+    const sharing = require('../../utils/document-customer-share');
+    if (item.status !== 'published') {
+      const confirmed = await sharing.confirmDocumentCustomerShare(wx);
+      if (!confirmed || !this.current(epoch)) { this._sharingDocument = false; return; }
+    }
+    try {
+      const published = await sharing.ensureDocumentPublished(api, item, () => this.current(epoch));
+      if (!published || !this.current(epoch)) return;
+      this.setData({ items: this.data.items.map(row => row.content_id === published.content_id ? {
+        ...row, status: published.status, status_label: '已发布', version: Number(published.version), revision: Number(published.revision),
+        can_preview: !!this.data.context?.can_manage, can_share: true, action_label: '预览文档',
+      } : row) });
+      this.filterItems();
+      this.navigate(sharing.documentReaderURL(published));
     } catch (error) {
-      if (this.current(epoch) && !String(error?.errMsg || '').includes('cancel')) wx.showToast({ title: error?.message || '转发原文件失败，请重试', icon: 'none' });
-    } finally { this._forwardingDocument = false; }
+      if (this.current(epoch)) wx.showToast({ title: error.message || '文档分享准备失败，请重试', icon: 'none' });
+    } finally { this._sharingDocument = false; }
+  },
+  async confirmDocumentRevoke(item, epoch) {
+    if (this._documentRevokePrompt || this._revokingDocument || !this.current(epoch)) return;
+    this._documentRevokePrompt = true;
+    const reason = await require('../../utils/document-customer-share').requestDocumentRevokeReason(wx);
+    this._documentRevokePrompt = false;
+    if (reason && this.current(epoch)) void this.revokeDocument(item, reason, epoch);
+  },
+  async revokeDocument(item, reason, epoch) {
+    if (this._revokingDocument || !this.current(epoch)) return;
+    this._revokingDocument = true;
+    try {
+      const revoked = await api.revokeContent(item.content_id, item.revision, reason, api.mutationKey('revoke-document-share'));
+      if (!this.current(epoch)) return;
+      this.setData({ items: this.data.items.map(row => row.content_id === revoked.content_id ? {
+        ...row, status: revoked.status, status_label: '已撤回', revision: Number(revoked.revision), can_preview: false, can_share: false, action_label: '预览文档',
+      } : row) });
+      this.filterItems();
+      wx.showToast({ title: '已撤回客户访问', icon: 'success' });
+    } catch (error) {
+      if (this.current(epoch)) wx.showToast({ title: error.message || '撤回失败，请重试', icon: 'none' });
+    } finally { this._revokingDocument = false; }
   },
   async duplicateContent(item, epoch) {
     if (this._contentCopyActive || !this.current(epoch) || !this.data.context?.can_manage || !canDuplicateContent(item)) return;

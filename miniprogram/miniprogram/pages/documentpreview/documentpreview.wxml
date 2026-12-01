@@ -2,10 +2,20 @@
 <navigation-bar title="文档预览" back="{{true}}" background="#fbfaf7" variant="workbench" />
 <block wx:if="{{!loginRequired}}">
   <view class="preview-page">
+    <view wx:if="{{!loading && totalPages}}" class="document-heading"><text class="document-title">{{title}}</text><text class="page-count">共 {{totalPages}} 页</text></view>
+    <view wx:if="{{!loading && status === 'draft' && version > 0}}" class="inline-error">当前修改尚未发布，已经发出的卡片仍显示上一版</view>
+    <view wx:if="{{!loading && !accessDenied}}" class="original-actions">
+      <button wx:if="{{ownerID && status !== 'revoked'}}" class="primary" bindtap="shareDocumentWithCustomer" loading="{{customerAction === 'share'}}" disabled="{{!!customerAction || !!originalAction}}">{{status === 'published' && version > 0 ? '打开客户分享页' : '分享给客户'}}</button>
+      <button class="secondary" bindtap="openOriginal" loading="{{originalAction === 'open'}}" disabled="{{!!originalAction || !!customerAction}}">查看原文件</button>
+      <button wx:if="{{ownerID}}" class="secondary" bindtap="forwardOriginal" loading="{{originalAction === 'forward'}}" disabled="{{!!originalAction || !!customerAction}}">转发原文件</button>
+      <button wx:if="{{status !== 'revoked' && version > 0}}" class="secondary" bindtap="revokeCustomerAccess" loading="{{customerAction === 'revoke'}}" disabled="{{!!customerAction || !!originalAction}}">撤回客户访问</button>
+    </view>
+    <view wx:if="{{!loading && status === 'revoked'}}" class="inline-error">客户访问已撤回，重新分享请重新上传文件</view>
+    <view wx:if="{{forwardStatus}}" role="status" class="load-state">{{forwardStatus}}</view>
+    <view wx:if="{{originalError}}" class="inline-error">{{originalError}}</view>
     <view wx:if="{{loading}}" class="state"><view class="spinner"></view><text>正在生成文档预览…</text></view>
-    <view wx:elif="{{error && !pages.length}}" class="state error-state"><text class="state-title">文档暂时无法预览</text><text>{{error}}</text><button class="primary" bindtap="retry">重试预览</button><button class="secondary" bindtap="openOriginal" loading="{{openingOriginal}}" disabled="{{openingOriginal}}">查看原文件</button><text wx:if="{{originalError}}" class="inline-error">{{originalError}}</text></view>
+    <view wx:elif="{{error && !pages.length}}" class="state error-state"><text class="state-title">文档暂时无法预览</text><text>{{error}}</text><button class="secondary" bindtap="retry">重试预览</button></view>
     <block wx:else>
-      <view class="document-heading"><text class="document-title">{{title}}</text><text class="page-count">共 {{totalPages}} 页</text></view>
       <view class="document-pages">
         <view wx:for="{{pages}}" wx:key="page" class="document-page">
           <image wx:if="{{!item.error}}" src="{{item.local_path}}" mode="widthFix" lazy-load="{{true}}" data-page="{{item.page}}" data-src="{{item.local_path}}" bindtap="previewPage" bindload="pageImageLoaded" binderror="pageImageError" />
@@ -17,8 +27,6 @@
       <view wx:if="{{pageError}}" class="page-load-error"><text>{{pageError}}</text><button class="secondary compact" bindtap="retryNextPage">重试</button></view>
       <button wx:if="{{hasMore && !loadingPage && !pageError}}" class="load-more" bindtap="loadNextPage">继续加载</button>
       <view wx:if="{{!hasMore && pages.length}}" class="end-mark">已显示全部内容</view>
-      <button class="original-link" bindtap="openOriginal" loading="{{openingOriginal}}" disabled="{{openingOriginal}}">查看原文件</button>
-      <view wx:if="{{originalError}}" class="inline-error">{{originalError}}</view>
       <view wx:if="{{error}}" class="inline-error">{{error}}</view>
     </block>
   </view>

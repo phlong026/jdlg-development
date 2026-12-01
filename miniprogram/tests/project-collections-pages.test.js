@@ -711,6 +711,18 @@ test('document collection entry preselects a private item in an owned collection
   assert.deepEqual(navigations, ['/pages/documentpreview/documentpreview?id=document-0001']);
 });
 
+test('sharing a document by card keeps its collection entry private', async () => {
+  const document = { content_id: 'doc-shared', type: 'document', owner_id: 'owner-a', status: 'published', version: 1 };
+  const { page } = pageRuntime({
+    workbenchContext: async () => ({ owners: ['owner-a'], owner_choices: [{ owner_id: 'owner-a' }] }),
+    listCollections: async () => ({ items: [] }),
+    getContent: async () => document,
+  });
+  page.onLoad({ add_document_id: document.content_id });
+  await page.onShow();
+  assert.equal(page.data.pendingItem?.source_key, 'doc-shared:0');
+});
+
 test('private selected documents hydrate page one without exposing it in publication preview', async () => {
   const document = { content_id: 'document-private', type: 'document', owner_id: 'owner-a', status: 'draft', title: '私有 PDF' };
   const work = { content_id: 'work-public', content_version: 2, title: '公开作品' };

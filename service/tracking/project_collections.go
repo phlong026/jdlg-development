@@ -445,8 +445,9 @@ func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string
 	return items, nil
 }
 
-// Draft-only documents use version zero in the owner's collection. Only the
-// private preview endpoint resolves the original file.
+// Owner documents use version zero in a management collection even after a
+// share-card version is published. Publication continues to filter them from
+// the collection manifest, while the document's own card remains public.
 func projectCollectionDocuments(r Repository, owner string, ids []string) (map[string]ProjectCollectionItem, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -461,7 +462,7 @@ func projectCollectionDocuments(r Repository, owner string, ids []string) (map[s
 		if json.Unmarshal(row.Payload, &doc) != nil || doc.ID != row.ID || doc.Owner != row.Owner {
 			return nil, ErrUnavailable
 		}
-		if doc.Owner == owner && doc.Type == "document" && doc.BodyFormat == "document_v1" && doc.Status == "draft" && !doc.ReadOnly {
+		if doc.Owner == owner && doc.Type == "document" && doc.BodyFormat == "document_v1" && (doc.Status == "draft" || doc.Status == "published") && !doc.ReadOnly {
 			items[doc.ID] = ProjectCollectionItem{ContentID: doc.ID, Type: "document", Title: doc.Title, Available: true}
 		}
 	}
@@ -499,7 +500,7 @@ func (s *Service) projectCollectionForPublication(r Repository, scope Scope, col
 	input := make([]ProjectCollectionItemInput, 0, len(collection.Items))
 	var preferred *int
 	for index, item := range collection.Items {
-		if item.ContentVersion == 0 {
+		if item.ContentVersion == 0 || item.Type == "document" {
 			continue
 		}
 		if collection.CoverItemIndex != nil && *collection.CoverItemIndex == index {

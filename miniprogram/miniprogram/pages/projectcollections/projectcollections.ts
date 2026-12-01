@@ -288,7 +288,7 @@ Page({
         const document = await getContent(id);
         if (!this.currentRequest(epoch)) return;
         this.requestedDocumentID = '';
-        if (document.content_id !== id || document.type !== 'document' || document.status !== 'draft' || document.read_only || !owners.includes(document.owner_id)) {
+        if (document.content_id !== id || document.type !== 'document' || !['draft', 'published'].includes(document.status) || document.read_only || !owners.includes(document.owner_id)) {
           throw new Error('该文档已不可访问');
         }
         pendingItem = this.decorate({ content_id: id, title: document.title, owner_id: document.owner_id, type: 'document', available: true });

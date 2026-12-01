@@ -32,6 +32,8 @@ function runtime(overrides = {}, wxOverrides = {}, timerOverrides = {}) {
       if (name === '../../utils/workbench-organization') return require('./workbench-organization-runtime')(wx);
       if (name === '../../utils/tracking/routes') return require('../miniprogram/utils/tracking/routes');
       if (name === '../../utils/asset') return require('../miniprogram/utils/asset');
+      if (name === '../../utils/document-forward') return require('../miniprogram/utils/document-forward');
+      if (name === '../../utils/document-customer-share') return require('../miniprogram/utils/document-customer-share');
       return api;
     },
     wx,
@@ -949,7 +951,7 @@ test('private document menu renames the catalog title, forwards the original and
   await harness.page.load(true);
   const event = { currentTarget: { dataset: { id: document.content_id } } };
   harness.page.openContentMore(event);
-  assert.deepEqual(Array.from(harness.actionSheet().itemList), ['重命名', '转发原文件', '加入合集', '删除内容']);
+  assert.deepEqual(Array.from(harness.actionSheet().itemList), ['重命名', '分享给客户', '转发原文件', '加入合集', '删除内容']);
   harness.actionSheet().success({ tapIndex: 0 });
   await tick();
   assert.equal(calls[0][0], 'save');
@@ -961,13 +963,92 @@ test('private document menu renames the catalog title, forwards the original and
   assert.equal(harness.page.data.items[0].title, '庭院方案修订');
   document.title = '庭院方案修订'; document.revision = 5;
   harness.page.openContentMore(event);
-  harness.actionSheet().success({ tapIndex: 1 });
+  harness.actionSheet().success({ tapIndex: 2 });
   await tick();
   assert.deepEqual(calls.slice(1), [['download', 'document-asset'], ['forward', 'wxfile://private/original.pdf', '原始方案.pdf']]);
   harness.page.openContentMore(event);
-  harness.actionSheet().success({ tapIndex: 2 });
+  harness.actionSheet().success({ tapIndex: 3 });
   assert.equal(harness.page.data.organizationVisible, true);
   assert.deepEqual(Array.from(harness.page.data.organizationItems, item => [item.content_id, item.content_version]), [['document-a', 0]]);
+});
+
+test('document customer sharing requires explicit publication, then reuses the published reader card and can be revoked', async () => {
+  let current = { content_id: 'document-a', title: '预算书', owner_id: 'owner-a', type: 'document', body_format: 'document_v1',
+    body: '{"schema":1,"media_id":"document-asset"}', rights: 'own', status: 'draft', revision: 4, version: 0,
+    media: [{ kind: 'document', media_id: 'document-asset' }] };
+  const calls = [], dialogs = [];
+  const harness = runtime({
+    listContents: async () => ({ items: [current] }),
+    getContent: async () => { calls.push('get'); return current; },
+    previewContent: async (_id, revision) => { calls.push(['preview', revision]); return { preview_token: 'preview-document' }; },
+    mutationKey: prefix => prefix + '-key',
+    publishContent: async (_id, revision, token) => {
+      calls.push(['publish', revision, token]);
+      current = { ...current, status: 'published', revision: 5, version: 1 };
+      return { content: current };
+    },
+    revokeContent: async (_id, revision, reason) => {
+      calls.push(['revoke', revision, reason]);
+      current = { ...current, status: 'revoked', revision: 6 };
+      return current;
+    },
+  }, {
+    showModal(options) { dialogs.push(options); },
+  });
+  harness.page._visible = true; harness.page._token = 'account-a'; harness.page._epoch = 1;
+  harness.page.setData({ context: { can_manage: true } });
+  await harness.page.load(true, 1);
+  const draft = harness.page.data.items[0];
+  const pending = harness.page.shareDocumentWithCustomer(draft, 1);
+  assert.match(dialogs[0].content, /小程序卡片.*分页阅读/);
+  assert.deepEqual(calls, [], '取消或确认之前不得公开文档');
+  dialogs[0].success({ confirm: true });
+  await pending;
+  assert.deepEqual(calls, ['get', ['preview', 4], ['publish', 4, 'preview-document']]);
+  assert.equal(harness.navigations.at(-1), '/pages/contentreader/contentreader?content_id=document-a&content_version=1');
+  assert.equal(harness.page.data.items[0].status, 'published');
+
+  await harness.page.shareDocumentWithCustomer(harness.page.data.items[0], 1);
+  assert.deepEqual(calls.slice(3), ['get']);
+  assert.equal(dialogs.length, 1, '已发布文档直接复用稳定版本');
+
+  harness.page.confirmDocumentRevoke(harness.page.data.items[0], 1);
+  assert.match(dialogs[1].content, /已经发出的文档卡片/);
+  dialogs[1].success({ confirm: true, content: '资料更新' });
+  await tick();
+  assert.deepEqual(calls.at(-1), ['revoke', 5, '资料更新']);
+  assert.equal(harness.page.data.items[0].status, 'revoked');
+  assert.equal(harness.page.data.items[0].can_share, false);
+});
+
+test('renaming a published document returns it to a confirmed draft while preserving old-card revocation', async () => {
+  let current = { content_id: 'document-a', title: '预算书', owner_id: 'owner-a', type: 'document', body_format: 'document_v1',
+    body: '{"schema":1,"media_id":"document-asset"}', rights: 'own', status: 'published', revision: 4, version: 2,
+    media: [{ kind: 'document', media_id: 'document-asset' }] };
+  const dialogs = [];
+  const h = runtime({
+    listContents: async () => ({ items: [current] }),
+    getContent: async () => current,
+    saveContent: async input => {
+      current = { ...current, title: input.title, status: 'draft', revision: 5 };
+      return current;
+    },
+  }, { showModal(options) { dialogs.push(options); } });
+  h.page._visible = true; h.page._token = 'account-a'; h.page._epoch = 1;
+  h.page.setData({ context: { can_manage: true } });
+  await h.page.load(true, 1);
+  const event = { currentTarget: { dataset: { id: 'document-a' } } };
+  h.page.openContentMore(event);
+  h.actionSheet().success({ tapIndex: 0 });
+  dialogs[0].success({ confirm: true, content: '预算书修订' });
+  await tick();
+  assert.equal(h.page.data.items[0].status, 'draft');
+  assert.equal(h.page.data.items[0].version, 2);
+  assert.equal(h.page.data.items[0].can_share, false);
+  h.page.openContentMore(event);
+  assert.deepEqual(Array.from(h.actionSheet().itemList), ['重命名', '分享给客户', '转发原文件', '加入合集', '撤回客户访问', '删除内容']);
+  h.actionSheet().success({ tapIndex: 1 });
+  assert.match(dialogs[1].content, /发布后.*小程序卡片/);
 });
 
 test('new-content sheet groups both document choices and explains supported formats below them', () => {

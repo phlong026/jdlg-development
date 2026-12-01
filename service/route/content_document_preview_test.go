@@ -8,7 +8,10 @@ import (
 	"image"
 	"image/jpeg"
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"service/documentpreview"
@@ -18,6 +21,128 @@ import (
 type documentPreviewCall struct {
 	asset tracking.Asset
 	page  int
+}
+
+func TestPublishedDocumentPreviewIsPublicWithoutExposingOriginal(t *testing.T) {
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	jpeg := []byte{0xff, 0xd8, 0xff, 0xd9}
+	router, svc := newDocumentPreviewFixture(t, &scope, func(_ context.Context, _ *tracking.Service, asset tracking.Asset, page int) ([]byte, int, error) {
+		if asset.ID != "document-asset-00000000000000001" || page < 1 {
+			t.Fatalf("unexpected render input: %+v page=%d", asset, page)
+		}
+		return jpeg, 3, nil
+	})
+	registerPublicContentReadHandler(router.Group("/public"), svc, nil)
+	draft := saveDocumentPreviewDraft(t, svc, scope, "庭院预算", "application/pdf")
+	preview, err := svc.Preview(context.Background(), scope, draft.ID, draft.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := svc.Publish(context.Background(), scope, draft.ID, draft.Revision, preview["preview_token"].(string), "public-document-preview")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := published["content"].(tracking.Content)
+	base := "/public/contents/" + content.ID + "/versions/" + strconv.Itoa(content.Version)
+
+	reader := workbenchRequest(t, router, http.MethodGet, base, nil)
+	if reader.Code != http.StatusOK || strings.Contains(reader.Body.String(), "document-asset-00000000000000001") || strings.Contains(reader.Body.String(), "owner-a") {
+		t.Fatalf("public reader leaked private document metadata: %d %s", reader.Code, reader.Body.String())
+	}
+	var readerResponse struct {
+		Data struct {
+			Type       string `json:"type"`
+			BodyFormat string `json:"body_format"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(reader.Body.Bytes(), &readerResponse); err != nil || readerResponse.Data.Type != "document" || readerResponse.Data.BodyFormat != "document_v1" {
+		t.Fatalf("public document contract = %s err=%v", reader.Body.String(), err)
+	}
+	metadata := workbenchRequest(t, router, http.MethodGet, base+"/document-preview", nil)
+	if metadata.Code != http.StatusOK || !strings.Contains(metadata.Body.String(), `"title":"庭院预算"`) || !strings.Contains(metadata.Body.String(), `"total_pages":3`) || strings.Contains(metadata.Body.String(), "document-asset") {
+		t.Fatalf("public metadata = %d %s", metadata.Code, metadata.Body.String())
+	}
+	page := workbenchRequest(t, router, http.MethodGet, base+"/document-preview/pages/2", nil)
+	if page.Code != http.StatusOK || page.Header().Get("Content-Type") != "image/jpeg" || page.Header().Get("Cache-Control") != "no-store" || !bytes.Equal(page.Body.Bytes(), jpeg) {
+		t.Fatalf("public page = %d headers=%v body=%x", page.Code, page.Header(), page.Body.Bytes())
+	}
+	if original, err := svc.Media(context.Background(), nil, "document-asset-00000000000000001"); err == nil {
+		t.Fatalf("document original became public: %+v", original)
+	}
+	svc.Config.Routes = map[string]tracking.Route{}
+	if disabled := workbenchRequest(t, router, http.MethodGet, base+"/document-preview", nil); disabled.Code != http.StatusNotFound {
+		t.Fatalf("document preview bypassed route availability: %d %s", disabled.Code, disabled.Body.String())
+	}
+	svc.Config.Routes = map[string]tracking.Route{"pages/contentreader/contentreader": {Public: true}}
+	renamed, err := svc.SaveContent(context.Background(), scope, content.ID, tracking.Draft{Title: "庭院预算新名称", Body: content.Body, BodyFormat: content.BodyFormat, Rights: content.Rights, Owner: content.Owner, MediaIDs: []string{"document-asset-00000000000000001"}, Revision: content.Revision})
+	if err != nil || renamed.Status != "draft" || renamed.Version != content.Version {
+		t.Fatalf("rename published document = %+v %v", renamed, err)
+	}
+	oldCard := workbenchRequest(t, router, http.MethodGet, base, nil)
+	oldMetadata := workbenchRequest(t, router, http.MethodGet, base+"/document-preview", nil)
+	if oldCard.Code != http.StatusOK || !strings.Contains(oldCard.Body.String(), `"title":"庭院预算"`) || oldMetadata.Code != http.StatusOK || !strings.Contains(oldMetadata.Body.String(), `"title":"庭院预算"`) {
+		t.Fatalf("renamed draft changed old card: card=%d %s metadata=%d %s", oldCard.Code, oldCard.Body.String(), oldMetadata.Code, oldMetadata.Body.String())
+	}
+	if _, err = svc.Revoke(context.Background(), scope, content.ID, renamed.Revision, "撤回分享", "revoke-public-document"); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{base, base + "/document-preview", base + "/document-preview/pages/1"} {
+		response := workbenchRequest(t, router, http.MethodGet, path, nil)
+		if response.Code != http.StatusNotFound {
+			t.Fatalf("revoked %s = %d %s", path, response.Code, response.Body.String())
+		}
+	}
+}
+
+func TestPublicDocumentPreviewLimitsRateConcurrencyAndDuration(t *testing.T) {
+	originalLimiter, originalSlots, originalTimeout := publicDocumentPreviewLimiter, publicDocumentPreviewSlots, publicDocumentPreviewTimeout
+	defer func() {
+		publicDocumentPreviewLimiter, publicDocumentPreviewSlots, publicDocumentPreviewTimeout = originalLimiter, originalSlots, originalTimeout
+	}()
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	jpegs := []byte{0xff, 0xd8, 0xff, 0xd9}
+	router, svc := newDocumentPreviewFixture(t, &scope, func(_ context.Context, _ *tracking.Service, _ tracking.Asset, _ int) ([]byte, int, error) {
+		return jpegs, 300, nil
+	})
+	registerPublicContentReadHandler(router.Group("/public"), svc, nil)
+	draft := saveDocumentPreviewDraft(t, svc, scope, "长文档", "application/pdf")
+	preview, err := svc.Preview(context.Background(), scope, draft.ID, draft.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := svc.Publish(context.Background(), scope, draft.ID, draft.Revision, preview["preview_token"].(string), "public-document-limits")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := published["content"].(tracking.Content)
+	base := "/public/contents/" + content.ID + "/versions/" + strconv.Itoa(content.Version) + "/document-preview"
+	publicDocumentPreviewLimiter = newTrackingPeerLimiter(100, 2, time.Now)
+	publicDocumentPreviewSlots = make(chan struct{}, 2)
+	for _, path := range []string{base, base + "/pages/1"} {
+		if response := workbenchRequest(t, router, http.MethodGet, path, nil); response.Code != http.StatusOK {
+			t.Fatalf("allowed document request %s = %d %s", path, response.Code, response.Body.String())
+		}
+	}
+	if limited := workbenchRequest(t, router, http.MethodGet, base+"/pages/2", nil); limited.Code != http.StatusTooManyRequests || limited.Header().Get("Retry-After") != "1" {
+		t.Fatalf("rate limit = %d headers=%v", limited.Code, limited.Header())
+	}
+	publicDocumentPreviewLimiter = newTrackingPeerLimiter(100, 100, time.Now)
+	publicDocumentPreviewSlots = make(chan struct{}, 1)
+	publicDocumentPreviewSlots <- struct{}{}
+	busy := workbenchRequest(t, router, http.MethodGet, base+"/pages/3", nil)
+	<-publicDocumentPreviewSlots
+	if busy.Code != http.StatusTooManyRequests {
+		t.Fatalf("concurrency limit = %d %s", busy.Code, busy.Body.String())
+	}
+	publicDocumentPreviewSlots = make(chan struct{}, 1)
+	publicDocumentPreviewTimeout = 5 * time.Millisecond
+	svc.DocumentPreview = testDocumentReader{svc: svc, render: func(ctx context.Context, _ *tracking.Service, _ tracking.Asset, _ int) ([]byte, int, error) {
+		<-ctx.Done()
+		return nil, 0, ctx.Err()
+	}}
+	if timedOut := workbenchRequest(t, router, http.MethodGet, base+"/pages/4", nil); timedOut.Code != http.StatusServiceUnavailable {
+		t.Fatalf("timeout = %d %s", timedOut.Code, timedOut.Body.String())
+	}
 }
 
 type documentPageLoader func(context.Context, *tracking.Service, tracking.Asset, int) ([]byte, int, error)
@@ -40,6 +165,7 @@ func newDocumentPreviewFixture(t *testing.T, currentScope *tracking.Scope, load 
 	gin.SetMode(gin.TestMode)
 	svc := tracking.New(&governanceTestStore{records: map[string]tracking.Record{}}, tracking.Config{
 		Tenant: "workbench", Enabled: true, ContentEnabled: true, DefaultOwner: "owner-a",
+		Routes: map[string]tracking.Route{"pages/contentreader/contentreader": {Public: true}},
 	})
 	if load != nil {
 		svc.DocumentPreview = testDocumentReader{svc, load}

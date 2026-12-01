@@ -340,29 +340,64 @@ func (s *Service) Preview(ctx context.Context, scope Scope, id string, revision 
 	if !scope.Manage {
 		return out, fail(403, "无预览权限")
 	}
-	e := s.transaction(ctx, func(r Repository) error {
+	var document Content
+	validate := func(r Repository) (Content, error) {
 		c, e := decode[Content](r, "content", id)
 		if e != nil || !scope.Allows(c.Owner) {
-			return fail(404, "素材不可访问")
+			return c, fail(404, "素材不可访问")
 		}
 		if c.Revision != revision {
-			return fail(409, "草稿已更新")
+			return c, fail(409, "草稿已更新")
 		}
 		if c.Status != "draft" {
-			return fail(409, "当前内容不是可预览草稿")
+			return c, fail(409, "当前内容不是可预览草稿")
 		}
 		if incompleteVideoDraft(c.Body, c.BodyFormat) {
-			return fail(400, "请补齐视频标题和主视频后再预览发布")
+			return c, fail(400, "请补齐视频标题和主视频后再预览发布")
 		}
-		if c.Type == "document" {
-			return fail(400, "文档资料仅供私有下载，不支持发布预览")
+		if c.Type == "document" && c.DocumentOriginalID() == "" {
+			return c, fail(400, "文档资料格式无效")
 		}
-		token := opaque()
-		if e = r.Insert(record("preview", hash(token), c.Owner, s.Now(), map[string]any{"content": id, "revision": revision, "actor": scope.Actor, "expires": s.Now().Add(15 * time.Minute)})); e != nil {
-			return e
+		return c, nil
+	}
+	token := opaque()
+	insertPreview := func(r Repository, c Content) error {
+		if err := r.Insert(record("preview", hash(token), c.Owner, s.Now(), map[string]any{"content": id, "revision": revision, "actor": scope.Actor, "expires": s.Now().Add(15 * time.Minute)})); err != nil {
+			return err
 		}
 		out = map[string]any{"content": c, "preview_token": token}
 		return nil
+	}
+	e := s.transaction(ctx, func(r Repository) error {
+		c, err := validate(r)
+		if err != nil {
+			return err
+		}
+		if c.Type == "document" {
+			document = c
+			return nil
+		}
+		return insertPreview(r, c)
+	})
+	if e != nil || document.ID == "" {
+		return out, e
+	}
+	if s.DocumentPreview == nil {
+		return out, fail(503, "文档预览服务暂不可用")
+	}
+	pages, renderErr := s.DocumentPreview.Count(ctx, document.Media[0])
+	if renderErr != nil || pages < 1 {
+		return out, fail(422, "文档暂时无法生成预览，请稍后重试")
+	}
+	e = s.transaction(ctx, func(r Repository) error {
+		current, err := validate(r)
+		if err != nil {
+			return err
+		}
+		if current.DocumentOriginalID() != document.DocumentOriginalID() {
+			return fail(409, "草稿已更新")
+		}
+		return insertPreview(r, current)
 	})
 	return out, e
 }
@@ -397,8 +432,8 @@ func (s *Service) Publish(ctx context.Context, scope Scope, id string, revision 
 		if incompleteVideoDraft(c.Body, c.BodyFormat) {
 			return fail(400, "请补齐视频标题和主视频后再预览发布")
 		}
-		if c.Type == "document" {
-			return fail(400, "文档资料仅供私有下载，不支持发布")
+		if c.Type == "document" && c.DocumentOriginalID() == "" {
+			return fail(400, "文档资料格式无效")
 		}
 		pv, e := decode[struct {
 			Content  string    `json:"content"`
@@ -414,7 +449,16 @@ func (s *Service) Publish(ctx context.Context, scope Scope, id string, revision 
 		c.Version++
 		c.Revision++
 		c.PublishedAt = &now
-		if e = r.Insert(record("version", contentKey(id, c.Version), c.Owner, now, persistedContent(c))); e != nil {
+		snapshot := c
+		if c.Type == "document" {
+			// The immutable public version carries only the validated document
+			// identity in its body. Keeping the original out of version.media
+			// also preserves privacy if a deployment rolls back to a server that
+			// treats every published media reference as publicly downloadable.
+			snapshot.Media = nil
+			snapshot.Cover = nil
+		}
+		if e = r.Insert(record("version", contentKey(id, c.Version), c.Owner, now, persistedContent(snapshot))); e != nil {
 			return e
 		}
 		if e = r.Put(record("content", id, c.Owner, now, persistedContent(c))); e != nil {

@@ -1,12 +1,25 @@
 <block wx:if="{{__profileAccessMounted}}">
 <view class="reader {{presentationView.kind === 'gallery' ? 'reader-gallery' : (presentationView.kind === 'video' ? 'reader-video' : '')}}">
- <navigation-bar class="reader-navigation" title="笔记" back="{{true}}" background="#f7f5f1" />
+ <navigation-bar class="reader-navigation" title="{{isDocument ? '文档' : '笔记'}}" back="{{true}}" background="#f7f5f1" />
  <view wx:if="{{loading}}" class="state" role="status">正在加载内容…</view>
  <view wx:elif="{{error && !contentReady}}" class="state"><text>{{error}}</text><button class="secondary" bindtap="loadContent">重试</button></view>
  <block wx:elif="{{contentReady}}">
   <view wx:if="{{error}}" class="error"><text>{{error}}</text><button class="secondary" bindtap="loadContent">重试</button></view>
-  <view class="article-paper article-paper-{{presentationView.kind}}"><template is="content-presentation" data="{{view: presentationView, tracking: !managementPreview && !workbenchPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, videoNativeFullscreen: videoNativeFullscreen, hideAuthor: !managementPreview || presentationView.kind !== 'video'}}"/></view>
-  <view wx:if="{{presentationView.kind !== 'video' && (presentationView.author || !managementPreview)}}" class="note-toolbar">
+  <view wx:if="{{isDocument}}" class="document-reader">
+   <view class="document-reader-heading"><text class="document-reader-title">{{documentTitle}}</text><text class="document-reader-count">共 {{documentTotalPages}} 页</text></view>
+   <view class="document-reader-pages">
+    <view wx:for="{{documentPages}}" wx:key="page" class="document-reader-page">
+     <image src="{{item.local_path}}" mode="widthFix" lazy-load="{{true}}" data-page="{{item.page}}" bindtap="enlargeDocumentPage" aria-label="放大第 {{item.page}} 页" />
+     <text>{{item.page}} / {{documentTotalPages}}</text>
+    </view>
+   </view>
+   <view wx:if="{{documentLoadingPage}}" class="document-reader-status">正在加载下一页…</view>
+   <view wx:if="{{documentPageError}}" class="document-reader-error"><text>{{documentPageError}}</text><button class="secondary" bindtap="retryDocumentPage">重试</button></view>
+   <button wx:if="{{documentHasMore && !documentLoadingPage && !documentPageError}}" class="document-reader-more" bindtap="loadNextDocumentPage">继续加载</button>
+   <view wx:if="{{!documentHasMore && documentPages.length}}" class="document-reader-status">已显示全部内容</view>
+  </view>
+  <view wx:else class="article-paper article-paper-{{presentationView.kind}}"><template is="content-presentation" data="{{view: presentationView, tracking: !managementPreview && !workbenchPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, videoNativeFullscreen: videoNativeFullscreen, hideAuthor: !managementPreview || presentationView.kind !== 'video'}}"/></view>
+  <view wx:if="{{!isDocument && presentationView.kind !== 'video' && (presentationView.author || !managementPreview)}}" class="note-toolbar">
    <view wx:if="{{presentationView.author}}" class="note-author"><view class="note-avatar note-avatar-placeholder"><text>{{presentationView.author.displayName[0]}}</text><image wx:if="{{presentationView.author.avatar}}" src="{{presentationView.author.avatar}}" mode="aspectFill" data-avatar="{{presentationView.author.avatar}}" binderror="presentationAuthorAvatarError" /></view><text class="note-author-name">{{presentationView.author.displayName}}</text></view>
    <button wx:if="{{!managementPreview}}" class="note-toolbar-action {{noteMenuOpen ? 'is-active' : ''}}" bindtap="openNoteMore" loading="{{noteActionBusy}}" disabled="{{noteActionBusy}}" aria-label="更多操作">更多</button>
    <template wx:if="{{noteMenuOpen && !managementPreview}}" is="reader-note-menu" data="{{noteMenu: noteMenu}}"/>
@@ -17,7 +30,7 @@
    <button class="{{noteMenuOpen ? 'is-active' : ''}}" bindtap="openNoteMore" loading="{{noteActionBusy}}" disabled="{{noteActionBusy}}" aria-label="更多操作">更多</button>
    <template wx:if="{{noteMenuOpen}}" is="reader-note-menu" data="{{noteMenu: noteMenu}}"/>
   </view>
-  <view wx:if="{{!managementPreview}}" class="note-comments" id="note-comments"><view class="note-comments-head"><text>评论{{commentCount !== null ? ' ' + commentCount : ''}}</text><view class="note-comments-actions"><button wx:if="{{!interactionLoading}}" bindtap="loadNoteInteractions" class="note-text-button">刷新</button></view></view>
+  <view wx:if="{{!managementPreview && !isDocument}}" class="note-comments" id="note-comments"><view class="note-comments-head"><text>评论{{commentCount !== null ? ' ' + commentCount : ''}}</text><view class="note-comments-actions"><button wx:if="{{!interactionLoading}}" bindtap="loadNoteInteractions" class="note-text-button">刷新</button></view></view>
    <view wx:if="{{presentationView.kind === 'video' && interactionAvailable}}" class="note-comment-inline">
     <textarea value="{{commentText}}" bindinput="setCommentText" maxlength="500" auto-height="{{true}}" adjust-position="{{true}}" cursor-spacing="100" disabled="{{commentSubmitting}}" placeholder="说点什么…" aria-label="评论内容"/>
     <button class="note-text-button" bindtap="submitNoteComment" loading="{{commentSubmitting}}" disabled="{{commentSubmitting || interactionBusy || !commentText}}">发送</button>
@@ -45,9 +58,10 @@
     <button class="note-dock-action" bindtap="scrollToNoteComments" aria-label="查看评论"><mini-icon name="comment" size="23px" /><text>{{commentCount > 0 ? commentCount : '评论'}}</text></button>
    </view>
   </view>
-  <view wx:elif="{{!managementPreview}}" class="note-interaction-dock"><button class="note-comment-entry" bindtap="openCommentComposer" disabled="{{!interactionAvailable}}"><mini-icon name="edit" size="18px" /><text>说点什么…</text></button><button class="note-dock-action {{liked ? 'is-active' : ''}} {{interactionAvailable ? '' : 'is-unavailable'}}" bindtap="toggleNoteLike" disabled="{{likePending || !interactionAvailable}}" aria-label="{{liked ? '取消点赞' : '点赞'}}"><mini-icon name="{{liked ? 'heart-filled' : 'heart'}}" size="25px" /><text>{{likeCount > 0 ? likeCount : '赞'}}</text></button><button class="note-dock-action {{favorited ? 'is-active' : ''}} {{interactionAvailable ? '' : 'is-unavailable'}}" bindtap="toggleNoteFavorite" disabled="{{favoritePending || !interactionAvailable}}" aria-label="{{favorited ? '取消收藏' : '收藏'}}"><mini-icon name="{{favorited ? 'star-filled' : 'star'}}" size="25px" /><text>{{favoriteCount > 0 ? favoriteCount : '收藏'}}</text></button><button class="note-dock-action" bindtap="scrollToNoteComments" aria-label="查看评论"><mini-icon name="comment" size="25px" /><text>{{commentCount > 0 ? commentCount : '评论'}}</text></button></view>
-  <view wx:if="{{commentComposerOpen}}" class="note-modal-mask" bindtap="closeCommentComposer"><view class="note-composer" catchtap="keepNoteMenuOpen"><view class="note-sheet-head"><text>写评论</text><button class="note-text-button" bindtap="closeCommentComposer">关闭</button></view><textarea value="{{commentText}}" bindinput="setCommentText" maxlength="500" auto-focus="{{true}}" adjust-position="{{true}}" cursor-spacing="100" placeholder="说说你的想法，最多500字"/><text wx:if="{{interactionError}}" class="note-interaction-error">{{interactionError}}</text><text class="note-muted">评论将随当前笔记版本公开展示</text><button class="primary" bindtap="submitNoteComment" loading="{{commentSubmitting}}" disabled="{{commentSubmitting || interactionBusy || !commentText}}">发送评论</button></view></view>
-  <note-organization visible="{{noteOrganizationOpen}}" mode="membership" items="{{noteOrganizationItems}}" scope-owner="{{content.owner_id}}" bind:close="closeNoteOrganization" bind:complete="completeNoteOrganization" />
+  <view wx:elif="{{!managementPreview && !isDocument}}" class="note-interaction-dock"><button class="note-comment-entry" bindtap="openCommentComposer" disabled="{{!interactionAvailable}}"><mini-icon name="edit" size="18px" /><text>说点什么…</text></button><button class="note-dock-action {{liked ? 'is-active' : ''}} {{interactionAvailable ? '' : 'is-unavailable'}}" bindtap="toggleNoteLike" disabled="{{likePending || !interactionAvailable}}" aria-label="{{liked ? '取消点赞' : '点赞'}}"><mini-icon name="{{liked ? 'heart-filled' : 'heart'}}" size="25px" /><text>{{likeCount > 0 ? likeCount : '赞'}}</text></button><button class="note-dock-action {{favorited ? 'is-active' : ''}} {{interactionAvailable ? '' : 'is-unavailable'}}" bindtap="toggleNoteFavorite" disabled="{{favoritePending || !interactionAvailable}}" aria-label="{{favorited ? '取消收藏' : '收藏'}}"><mini-icon name="{{favorited ? 'star-filled' : 'star'}}" size="25px" /><text>{{favoriteCount > 0 ? favoriteCount : '收藏'}}</text></button><button class="note-dock-action" bindtap="scrollToNoteComments" aria-label="查看评论"><mini-icon name="comment" size="25px" /><text>{{commentCount > 0 ? commentCount : '评论'}}</text></button></view>
+  <view wx:if="{{!managementPreview && isDocument}}" class="document-share-dock"><button open-type="share"><mini-icon name="share-up" size="23px" /><text>分享给好友</text></button></view>
+  <view wx:if="{{!isDocument && commentComposerOpen}}" class="note-modal-mask" bindtap="closeCommentComposer"><view class="note-composer" catchtap="keepNoteMenuOpen"><view class="note-sheet-head"><text>写评论</text><button class="note-text-button" bindtap="closeCommentComposer">关闭</button></view><textarea value="{{commentText}}" bindinput="setCommentText" maxlength="500" auto-focus="{{true}}" adjust-position="{{true}}" cursor-spacing="100" placeholder="说说你的想法，最多500字"/><text wx:if="{{interactionError}}" class="note-interaction-error">{{interactionError}}</text><text class="note-muted">评论将随当前笔记版本公开展示</text><button class="primary" bindtap="submitNoteComment" loading="{{commentSubmitting}}" disabled="{{commentSubmitting || interactionBusy || !commentText}}">发送评论</button></view></view>
+  <note-organization wx:if="{{!isDocument}}" visible="{{noteOrganizationOpen}}" mode="membership" items="{{noteOrganizationItems}}" scope-owner="{{content.owner_id}}" bind:close="closeNoteOrganization" bind:complete="completeNoteOrganization" />
   <canvas type="2d" id="posterCanvas" class="poster-canvas" style="position:fixed;left:-9999px;top:-9999px;width:750px;height:1000px;"></canvas>
  </block>
 

@@ -47,6 +47,7 @@ function pageHarness(name, api, wxOverrides = {}) {
     if (id === '../../utils/resumable-video-upload') return require(path.join(root, 'utils/resumable-video-upload.js'));
     if (id === '../../utils/ai-stream') return { startAIStream: () => ({ abort() {} }) };
     if (id === '../../utils/writing-policy') return require(path.join(root, 'utils/writing-policy.js'));
+    if (id === '../../utils/document-customer-share') return require(path.join(root, 'utils/document-customer-share.js'));
     throw new Error(`unexpected require ${id}`);
   }, console, Promise, JSON, Error, Object, String, Number, Date, Map, Set, encodeURIComponent });
   const page = Object.assign({ data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { Object.assign(this.data, values); if (callback) callback.call(this); } }, definition);
@@ -664,6 +665,7 @@ test('editor reveals fetched text before private media previews finish', async (
 
 test('editor uploads a PDF or DOCX as a private document draft and reopens the original file on demand', async () => {
   const calls = [];
+  let currentDocument;
   const api = {
     uploadWorkbenchMedia: async (path, kind, owner, rights, originalName) => {
       calls.push({ action: 'upload', path, kind, owner, rights, originalName });
@@ -671,14 +673,26 @@ test('editor uploads a PDF or DOCX as a private document draft and reopens the o
     },
     saveContent: async draft => {
       calls.push({ action: 'save', draft });
-      return { content_id: 'document-content-0001', revision: 1, version: 0, status: 'draft' };
+      currentDocument = { ...draft, content_id: 'document-content-0001', type: 'document', revision: 1, version: 0, status: 'draft',
+        media: [{ media_id: 'document-asset-0001', kind: 'document', mime: 'application/pdf', title: '庭院方案.pdf' }] };
+      return currentDocument;
     },
     downloadWorkbenchMedia: async id => { calls.push({ action: 'download', id }); return '/tmp/private-document.pdf'; },
+    getContent: async () => currentDocument,
+    previewContent: async (_id, revision) => { calls.push({ action: 'preview', revision }); return { preview_token: 'preview-document' }; },
+    mutationKey: () => 'document-publish-key',
+    publishContent: async (_id, revision, token) => {
+      calls.push({ action: 'publish', revision, token });
+      currentDocument = { ...currentDocument, revision: 2, version: 1, status: 'published' };
+      return { content: currentDocument };
+    },
   };
-  let opened = '';
+  let opened = '', dialog, navigation = '';
   const page = pageHarness('contentedit', api, {
     chooseMessageFile(options) { options.success({ tempFiles: [{ path: '/tmp/source.pdf', name: '庭院方案.pdf', size: 1024 }] }); },
     openDocument(options) { opened = options.filePath; options.success(); },
+    showModal(options) { dialog = options; },
+    navigateTo(options) { navigation = options.url; },
   });
   page._token = 'session-token'; page._epoch = 1;
   page.setData({ context: { media_upload_configured: true }, owner_id: 'owner-a', rights: 'own', title: '' });
@@ -694,9 +708,21 @@ test('editor uploads a PDF or DOCX as a private document draft and reopens the o
   assert.equal(calls[2].id, 'document-asset-0001');
   assert.equal(opened, '/tmp/private-document.pdf');
 
+  const sharing = page.shareDocumentWithCustomer();
+  assert.match(dialog.content, /小程序卡片.*分页阅读/);
+  assert.equal(calls.filter(call => call.action === 'publish').length, 0);
+  dialog.success({ confirm: true });
+  await sharing;
+  assert.equal(calls.at(-2).action, 'preview');
+  assert.equal(calls.at(-1).action, 'publish');
+  assert.equal(page.data.status, 'published');
+  assert.equal(navigation, '/pages/contentreader/contentreader?content_id=document-content-0001&content_version=1');
+
   const wxml = fs.readFileSync(path.join(root, 'pages/contentedit/contentedit.wxml'), 'utf8');
   assert.match(wxml, /bindtap="chooseDocument"/);
   assert.match(wxml, /bindtap="openDocument"/);
+  assert.match(wxml, /bindtap="shareDocumentWithCustomer"/);
+  assert.match(wxml, /撤回客户访问/);
 });
 
 test('archiving a document preserves the existing or unsaved article and its next save target', async () => {

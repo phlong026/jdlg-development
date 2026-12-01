@@ -30,7 +30,7 @@ func publicMediaReferenced(r Repository, id, owner string) (bool, error) {
 		if json.Unmarshal(row.Payload, &c) != nil {
 			return false, ErrUnavailable
 		}
-		if c.Owner != owner || c.Status != "published" {
+		if c.Owner != owner || c.Status != "published" || c.Type == "document" {
 			continue
 		}
 		references := c.Cover != nil && c.Cover.ID == id
@@ -80,6 +80,7 @@ const publicMediaReferenceSQL = `SELECT EXISTS (
   AND JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.owner_id'))=m.owner_id
   AND JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.content_id'))=m.record_id
   AND JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.status'))='published'
+  AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.type')),'')<>'document'
   AND JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.status'))<>'revoked'
   AND (JSON_CONTAINS(JSON_EXTRACT(v.payload,'$.media'), ?, '$')
    OR JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.cover.media_id'))=?)

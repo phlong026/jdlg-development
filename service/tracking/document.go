@@ -2,6 +2,7 @@ package tracking
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 )
@@ -70,4 +71,33 @@ func (c Content) DocumentOriginalID() string {
 		return ""
 	}
 	return id
+}
+
+// PublishedDocument resolves one immutable, non-revoked document version for
+// page rendering. The original asset is returned only to the server-side
+// renderer and must not be serialized in the public response.
+func (s *Service) PublishedDocument(ctx context.Context, id string, version int) (Content, Asset, error) {
+	var content Content
+	var asset Asset
+	err := s.readTransaction(ctx, func(r Repository) error {
+		if err := s.available(ctx, r, publishedReaderRoute, id, version); err != nil {
+			return err
+		}
+		snapshot, err := decode[Content](r, "version", contentKey(id, version))
+		if err != nil {
+			return fail(404, "文档不可访问")
+		}
+		_, assetID, normalizeErr := normalizeDocumentBody(snapshot.Body)
+		if normalizeErr != nil || snapshot.Type != "document" || snapshot.BodyFormat != "document_v1" {
+			return fail(404, "文档不可访问")
+		}
+		record, err := r.Get("media", assetID)
+		if err != nil || record.Owner != snapshot.Owner || json.Unmarshal(record.Payload, &asset) != nil ||
+			asset.ID != assetID || !supportedDocumentAsset(asset) || asset.URL != "/api/v1/miniprogram/tracking/media/"+assetID {
+			return fail(404, "文档不可访问")
+		}
+		content = snapshot
+		return nil
+	})
+	return content, asset, err
 }

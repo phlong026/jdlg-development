@@ -194,3 +194,6 @@ page {
 .original-link::after {
   border: 0;
 }
+
+.original-actions { display: flex; flex-wrap: wrap; gap: 12rpx; margin: 12rpx 0 20rpx; }
+.original-actions button { flex: 1 1 40%; margin: 0; }

@@ -68,6 +68,14 @@ function harness(options = {}) {
   const api = {
     resolveReaderOptions: async options => options,
     mediaURL: value => value,
+    downloadDocumentPreviewPage: async (_id, _version, page) => {
+      const response = options.documentDownloads?.[page];
+      if (response instanceof Error) throw response;
+      if (response && response.statusCode !== 200) throw Object.assign(new Error('文档页面加载失败'), { statusCode: response.statusCode });
+      return response?.tempFilePath || `wxfile://document-page-${page}.jpg`;
+    },
+    getDocumentPreview: async () => options.documentPreview || { title: '公开文档', total_pages: 2 },
+
     request: async path => {
       assert.match(path, /^\/contents\//);
       reads += 1;
@@ -76,15 +84,24 @@ function harness(options = {}) {
     },
   };
   let plays = 0, pauses = 0;
+  const shareMenus = [];
   const wx = {
-    hideShareMenu() {}, showShareMenu() {}, nextTick(callback) { callback(); },
+    previewImage: options.previewImage,
+    hideShareMenu() { shareMenus.push([]); }, showShareMenu({ menus }) { shareMenus.push(Array.from(menus)); }, nextTick(callback) { callback(); },
     getWindowInfo: () => ({ windowWidth: 400, windowHeight: 800, statusBarHeight: 20 }),
     createVideoContext: () => ({ pause() { pauses += 1; }, play() { plays += 1; } }),
     getStorageSync: key => options.storage?.[key] || null,
     navigateTo: options.navigateTo || (() => {}),
+    downloadFile(request) {
+      const page = Number(String(request.url).match(/\/pages\/(\d+)$/)?.[1]);
+      const response = options.documentDownloads?.[page];
+      if (response instanceof Error) { request.fail(response); return; }
+      request.success(response || { statusCode: 200, tempFilePath: `wxfile://document-page-${page}.jpg` });
+    },
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/contentreader/contentreader.js'), 'utf8'), {
     Page: value => { definition = value; }, wx, Promise, Object, Array, String, Number, Math, Error, encodeURIComponent,
+    setTimeout, clearTimeout,
     require: name => name.includes('tracking/index') ? tracking
       : name.includes('tracking/api') ? api
       : name.includes('protected-media') ? { resolveProtectedMediaURL: async value => { if (options.mediaError) throw options.mediaError; if (options.failMedia || options.failVideoMedia && /video/.test(value)) throw new Error('cdn unavailable'); return options.mediaPaths?.[value] || value; } }
@@ -96,7 +113,14 @@ function harness(options = {}) {
   });
   const page = Object.assign({}, definition, {
     data: JSON.parse(JSON.stringify(definition.data)),
-    setData(values, callback) { Object.assign(this.data, values); if (callback) callback.call(this); },
+    setData(values, callback) {
+      for (const [key, value] of Object.entries(values)) {
+        const match = key.match(/^documentPages\[(\d+)\]$/);
+        if (match) this.data.documentPages[Number(match[1])] = value;
+        else this.data[key] = value;
+      }
+      if (callback) callback.call(this);
+    },
     options: { content_id: 'content-0001', content_version: '1' },
     pausePlayers() {}, observePlayers() {},
   });
@@ -105,7 +129,7 @@ function harness(options = {}) {
     finish: (value, index = 0) => pendingReads[index].resolve(value),
     fail: (error, index = 0) => pendingReads[index].reject(error),
     plays: () => plays, pauses: () => pauses,
-    trackingCalls,
+    trackingCalls, shareMenus,
   };
 }
 
@@ -136,6 +160,78 @@ test('workbench preview of a published video loads public interactions without s
   assert.equal(trackingCalls.refresh, 0, 'preview must not start analytics configuration');
   assert.match(page.onShareAppMessage().path, /content_id=content-0001&content_version=1$/);
   assert.doesNotMatch(page.onShareAppMessage().path, /workbench_preview/);
+});
+
+test('published document loads its first page, appends pages on demand and remains shareable', async () => {
+  const { page, shareMenus } = harness({
+    firstContent: { content_id: 'content-0001', version: 1, type: 'document', title: '施工预算', body_format: 'document_v1', body: JSON.stringify({ schema: 1, media_id: 'private-original' }), media: [] },
+    documentPreview: { title: '施工预算', total_pages: 2 },
+  });
+  page.pageVisible = true;
+  await page.loadContent();
+  assert.equal(page.data.contentReady, true);
+  assert.equal(page.data.isDocument, true);
+  assert.equal(page.data.documentPages.length, 1);
+  assert.equal(page.data.documentPages[0].page, 1);
+  assert.equal(page.data.documentPages[0].local_path, 'wxfile://document-page-1.jpg');
+  assert.equal(page.data.documentHasMore, true);
+  assert.deepEqual(shareMenus.at(-1), ['shareAppMessage']);
+  assert.match(page.onShareAppMessage().path, /content_id=content-0001&content_version=1$/);
+  await page.loadNextDocumentPage();
+  assert.equal(page.data.documentPages[1].local_path, 'wxfile://document-page-2.jpg');
+  assert.equal(page.data.documentHasMore, false);
+});
+
+test('a reader can enlarge loaded pages after rotating the screen', async () => {
+  const previews = [];
+  const { page } = harness({
+    firstContent: { content_id: 'content-0001', version: 1, type: 'document', title: '图纸', body_format: 'document_v1' },
+    previewImage: options => previews.push(options),
+  });
+  page.pageVisible = true;
+  await page.loadContent();
+  page.onResize();
+  assert.equal(page.data.presentationView.kind, 'document');
+  const tap = { currentTarget: { dataset: { page: 1 } } };
+  page.enlargeDocumentPage(tap);
+  assert.equal(previews[0].current, 'wxfile://document-page-1.jpg');
+  assert.deepEqual(Array.from(previews[0].urls), ['wxfile://document-page-1.jpg']);
+  assert.equal(previews[0].showmenu, false);
+  page.setData({ contentReady: false });
+  page.enlargeDocumentPage(tap);
+  assert.equal(previews.length, 1);
+});
+
+test('returning from fullscreen keeps the pages of the same verified version', async () => {
+  const content = { content_id: 'content-0001', version: 1, type: 'document', title: '图纸', body_format: 'document_v1' };
+  const { page, finish } = harness({ firstContent: content });
+  await page.loadContent();
+  await page.loadNextDocumentPage();
+  const refresh = page.loadContent();
+  await tick();
+  finish(content);
+  await refresh;
+  assert.equal(page.data.documentPages.length, 2);
+  assert.equal(page.data.documentHasMore, false);
+});
+
+test('switching cards clears old document pages and a revoked page download clears the reader', async () => {
+  const forbidden = Object.assign(new Error('revoked'), { statusCode: 404 });
+  const { page, shareMenus } = harness({
+    firstContent: { content_id: 'content-0001', version: 1, type: 'document', title: '施工预算', body_format: 'document_v1', body: '{}', media: [] },
+    documentDownloads: { 2: forbidden },
+  });
+  page.pageVisible = true;
+  await page.loadContent();
+  await page.loadNextDocumentPage();
+  assert.equal(page.data.contentReady, false);
+  assert.equal(page.data.content, null);
+  assert.deepEqual(Array.from(page.data.documentPages), []);
+  assert.deepEqual(shareMenus.at(-1), []);
+  page.setData({ isDocument: true, documentPages: [{ page: 8, local_path: 'old' }] });
+  page.acceptExternalEntry({ content_id: 'content-0002', content_version: '2' });
+  assert.equal(page.data.isDocument, false);
+  assert.deepEqual(Array.from(page.data.documentPages), []);
 });
 
 test('article reader renders downloaded backgrounds and inline images around the native video', async () => {

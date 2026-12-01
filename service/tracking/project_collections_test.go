@@ -621,7 +621,30 @@ func TestProjectCollectionKeepsDocumentPrivateAcrossSaveAndPublish(t *testing.T)
 		t.Fatalf("management collection lost private membership: %#v, %v", current, err)
 	}
 
-	if _, err = s.DeleteContentDraft(ctx, scope, document.ID, document.Revision); err != nil {
+	s.DocumentPreview = documentPreviewStub{count: func(context.Context, Asset) (int, error) { return 1, nil }}
+	documentPreview, err := s.Preview(ctx, scope, document.ID, document.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	documentPublication, err := s.Publish(ctx, scope, document.ID, document.Revision, documentPreview["preview_token"].(string), "collection-document-share-card")
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishedDocument := documentPublication["content"].(Content)
+	current, err = s.ProjectCollection(ctx, scope, saved.ID)
+	if err != nil || len(current.Items) != 2 || !current.Items[0].Available || current.Items[0].ContentVersion != 0 || current.Items[0].Title != "私有预算" {
+		t.Fatalf("management collection lost document after its card was published: %#v, %v", current, err)
+	}
+	sharedInput := collectionInput(owner, "collection-published-document", publishedDocument, work)
+	shared, err := s.SaveProjectCollection(ctx, scope, "", sharedInput)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sharedPreview, err := s.PreviewProjectCollection(ctx, scope, shared.ID, shared.Revision)
+	if err != nil || len(sharedPreview.Collection.Items) != 1 || sharedPreview.Collection.Items[0].ContentID != work.ID {
+		t.Fatalf("public collection exposed a published document original: %#v, %v", sharedPreview, err)
+	}
+	if _, err = s.Revoke(ctx, scope, publishedDocument.ID, publishedDocument.Revision, "撤回文档卡片", "collection-document-revoke"); err != nil {
 		t.Fatal(err)
 	}
 	current, err = s.ProjectCollection(ctx, scope, saved.ID)

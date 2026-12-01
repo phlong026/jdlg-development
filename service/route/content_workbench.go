@@ -259,7 +259,7 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 		if !trackingBind(c, &in) {
 			return
 		}
-		out, err := svc.Preview(c.Request.Context(), scope(c), c.Param("id"), in.Revision)
+		out, err := previewContentForPublish(c, svc, scope(c), c.Param("id"), in.Revision)
 		miniprogramArticleLayoutResponse(c, out, err)
 	})
 	writes.POST("/contents/:id/publish", func(c *gin.Context) {

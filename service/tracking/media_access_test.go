@@ -154,7 +154,7 @@ func TestPublicMediaSQLPredicateScope(t *testing.T) {
 	if _, err := s.Media(context.Background(), nil, id); err != nil {
 		t.Fatal(err)
 	}
-	for _, part := range []string{"v.tenant_id=?", "v.owner_id=?", "m.tenant_id=v.tenant_id", "m.owner_id=v.owner_id", "revoked.tenant_id=v.tenant_id", "revoked.kind='content_revoked'", "JSON_CONTAINS", "$.media", "$.cover.media_id", "$.status", "$.owner_id"} {
+	for _, part := range []string{"v.tenant_id=?", "v.owner_id=?", "m.tenant_id=v.tenant_id", "m.owner_id=v.owner_id", "revoked.tenant_id=v.tenant_id", "revoked.kind='content_revoked'", "JSON_CONTAINS", "$.media", "$.cover.media_id", "$.status", "$.owner_id", "$.type"} {
 		if !strings.Contains(state.query, part) {
 			t.Errorf("missing authorization predicate %s", part)
 		}
@@ -185,6 +185,7 @@ func TestPublicMediaCurrentAuthorizationAndHistoricalReferences(t *testing.T) {
 		{name: "different master owner", change: func(_ *Content, m *Content, _ *Record) { m.Owner = "owner-b" }},
 		{name: "different asset owner", change: func(_ *Content, _ *Content, a *Record) { a.Owner = "owner-b" }},
 		{name: "unpublished reference", change: func(v *Content, _ *Content, _ *Record) { v.Status = "draft" }},
+		{name: "document original remains private", change: func(v *Content, _ *Content, _ *Record) { v.Type = "document" }},
 		{name: "no asset reference", change: func(v *Content, _ *Content, _ *Record) { v.Media = nil }},
 		{name: "cover reference", change: func(v *Content, _ *Content, _ *Record) {
 			a := Asset{ID: "0123456789abcdefghijklmnopqrstuv"}

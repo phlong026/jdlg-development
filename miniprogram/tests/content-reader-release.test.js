@@ -44,3 +44,22 @@ test('native shared reader displays title and body before analytics and never ex
   const invalid = JSON.stringify(render({ ...data, contentReady: false, error: '内容数据不完整，请重试。' }));
   assert.doesNotMatch(invalid, /房屋方案完整正文|reader-guide|reader-actions/);
 });
+
+test('published document template renders page images and a native share action without original-file controls', { skip: !fs.existsSync(compiler) }, () => {
+  const file = './pages/contentreader/contentreader.wxml';
+  const source = execFileSync(compiler, [file], { cwd: root, encoding: 'utf8', timeout: 10000 });
+  const runtime = { window: {}, console }; vm.createContext(runtime); vm.runInContext(source, runtime);
+  const render = runtime.$gwx(file);
+  const output = JSON.stringify(render({
+    __profileAccessMounted: true, loading: false, contentReady: true, isDocument: true,
+    content: { title: '庭院施工预算' }, presentationView: { kind: 'document', media: [] },
+    documentTitle: '庭院施工预算', documentTotalPages: 2,
+    documentPages: [{ page: 1, local_path: 'wxfile://document-page-1.jpg', error: '' }],
+    documentHasMore: true, documentLoadingPage: false, documentPageError: '', managementPreview: false,
+  }));
+  assert.match(output, /庭院施工预算/);
+  assert.match(output, /wxfile:\/\/document-page-1\.jpg/);
+  assert.match(output, /继续加载/);
+  assert.match(output, /"openType":"share"/);
+  assert.doesNotMatch(output, /查看原文件|转发原文件|下载原文件/);
+});

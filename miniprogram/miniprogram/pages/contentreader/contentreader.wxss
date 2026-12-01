@@ -735,3 +735,20 @@ button:not([size='mini']) { width: auto; min-width: 0; box-sizing: border-box; }
 .note-modal-mask { position: fixed; z-index: 40; inset: 0; display: flex; align-items: flex-end; background: rgba(35,27,20,.26); }
 .note-composer { box-sizing: border-box; width: 100%; max-height: 78vh; padding: 20px 20px calc(20px + env(safe-area-inset-bottom)); border-radius: 18px 18px 0 0; background: #fff; }
 .note-composer textarea { box-sizing: border-box; width: 100%; min-height: 140px; max-height: 240px; padding: 16px 0; font-size: 16px; line-height: 1.7; }
+
+.reader-document { padding-bottom: calc(82px + env(safe-area-inset-bottom)); }
+.document-reader { padding: 8px 14px 28px; }
+.document-reader-heading { display: flex; padding: 6px 2px 16px; align-items: flex-end; justify-content: space-between; gap: 12px; }
+.document-reader-title { color: #2f251e; font-size: 20px; font-weight: 650; line-height: 1.35; }
+.document-reader-count { flex: none; color: #8d8175; font-size: 12px; }
+.document-reader-pages { display: flex; flex-direction: column; gap: 16px; }
+.document-reader-page { overflow: hidden; border: 1px solid #e8e0d7; border-radius: 8px; background: #fff; box-shadow: 0 4px 16px rgba(58,42,28,.08); }
+.document-reader-page image { display: block; width: 100%; }
+.document-reader-page text { display: block; padding: 8px 12px; color: #94877a; font-size: 11px; text-align: right; }
+.document-reader-status { padding: 18px 0; color: #94877a; font-size: 13px; text-align: center; }
+.document-reader-error { display: flex; padding: 16px 0; align-items: center; justify-content: center; gap: 10px; color: #a3463c; font-size: 13px; }
+.document-reader-error button, .document-reader-more { width: auto; min-height: 38px; }
+.document-reader-more { margin-top: 18px; background: #f0e2cf; color: #6f4c27; }
+.document-share-dock { position: fixed; z-index: 25; right: 0; bottom: 0; left: 0; padding: 10px 18px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid #eee6dc; background: rgba(255,255,255,.98); }
+.document-share-dock button { display: flex; min-height: 44px; margin: 0; align-items: center; justify-content: center; gap: 8px; border: 0; border-radius: 22px; background: #9b7141; color: #fff; font-size: 15px; }
+.document-share-dock button::after { border: 0; }

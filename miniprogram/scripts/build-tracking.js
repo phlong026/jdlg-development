@@ -7,7 +7,11 @@ require('./build-agent-parser');
 const fs=require('node:fs'),path=require('node:path');
 const root=path.join(__dirname,'../miniprogram');
 const {compileReader}=require('./compile-content-reader');
-const typedSources = new Set(['pages/index/index.ts', 'pages/contentreader/contentreader.ts', 'utils/costEstimateShare.ts', 'utils/renovationCostShareImage.ts', 'pages/aicostshare/aicostshare.ts']);
+const typedSources = new Set([
+  'pages/index/index.ts', 'pages/contentreader/contentreader.ts', 'pages/documentpreview/documentpreview.ts',
+  'utils/document-customer-share.ts', 'utils/document-forward.ts', 'utils/costEstimateShare.ts',
+  'utils/renovationCostShareImage.ts', 'pages/aicostshare/aicostshare.ts',
+]);
 const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsWith('.ts')).map(x=>'utils/tracking/'+x).concat([
  'utils/profile-access.ts',
  'utils/renovation-pricing.ts',
@@ -19,6 +23,9 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
  'utils/protected-media.ts',
  'utils/profile-request-guard.ts',
  'utils/phase3-api.ts',
+ 'utils/document-customer-share.ts',
+ 'utils/document-forward.ts',
+ 'pages/documentpreview/documentpreview.ts',
  'utils/agent-api.ts',
  'utils/agent-stream.ts',
  'utils/agent-download.ts',
@@ -59,7 +66,22 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
  'pages/renovationbudget/result.ts'
 ]);
 let failed=false;
-for(const source of sources){const file=path.join(root,source),js=file.replace(/\.ts$/,'.js');const sourceText=fs.readFileSync(file,'utf8');const output=typedSources.has(source)?compileReader(sourceText,file):sourceText.replace(/^\/\/ @ts-nocheck\n/, '').replace(/\nexport \{\};\n?$/, '\n');if(process.argv.includes('--check')){if(fs.readFileSync(js,'utf8')!==output){console.error('Source/build mismatch: '+source);failed=true;}}else fs.writeFileSync(js,output);}
+for (const source of sources) {
+  const file = path.join(root, source);
+  const js = file.replace(/\.ts$/, '.js');
+  const sourceText = fs.readFileSync(file, 'utf8');
+  // Native document preview is loaded as a page script without module exports.
+  const pageScript = sourceText.replace(/\nexport \{\};\n?$/, '\n');
+  const output = typedSources.has(source)
+    ? compileReader(source === 'pages/documentpreview/documentpreview.ts' ? pageScript : sourceText, file)
+    : pageScript.replace(/^\/\/ @ts-nocheck\n/, '');
+  if (!process.argv.includes('--check')) {
+    fs.writeFileSync(js, output);
+  } else if (fs.readFileSync(js, 'utf8') !== output) {
+    console.error('Source/build mismatch: ' + source);
+    failed = true;
+  }
+}
 // These native Agent styles intentionally use standard CSS in editable SCSS.
 // Keep checked-in WXSS deterministic without depending on an IDE compiler.
 for (const page of ['agentdetail', 'agenthistory']) {

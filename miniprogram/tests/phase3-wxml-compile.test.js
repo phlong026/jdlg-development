@@ -258,3 +258,18 @@ test('gallery renders one plus-only add tile after the thumbnails and uses it in
   assert.ok(nodes(dragged).some(node => node.attr?.bindlongpress === 'beginGalleryDrag'));
   assert.equal(add.attr.disabled, true);
 });
+
+test('original-file progress stays in the viewport while scrolling a long document list', { skip: !available }, () => {
+  const file = './pages/contentworkbench/contentworkbench.wxml';
+  const result = compile(file);
+  assert.equal(result.status, 0, result.stderr);
+  const context = { window: {}, console };
+  vm.createContext(context);
+  vm.runInContext(result.stdout, context);
+  const render = context.$gwx(file);
+  const data = { __profileAccessMounted: true, view: 'studio', loading: false };
+  assert.match(JSON.stringify(render({ ...data, forwardStatus: '正在下载原文件 47%' })), /document-forward-progress.*正在下载原文件 47%/);
+  assert.doesNotMatch(JSON.stringify(render({ ...data, forwardStatus: '' })), /document-forward-progress/);
+  const css = fs.readFileSync(path.join(root, 'pages/contentworkbench/contentworkbench.wxss'), 'utf8');
+  assert.match(css, /\.document-forward-progress\s*\{[^}]*position:\s*fixed/);
+});

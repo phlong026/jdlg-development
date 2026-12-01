@@ -123,6 +123,7 @@ func readFollowableContentAuthors(ctx context.Context, query model.SQLProfileQue
 }
 
 func registerPublicContentReadHandler(group *gin.RouterGroup, svc *tracking.Service, profiles projectNoteProfileResolver) {
+	registerPublicDocumentPreviewHandlers(group, svc)
 	group.GET("/contents/:id/versions/:version/share-cover", func(c *gin.Context) { servePublicContentShareCover(c, svc) })
 	group.GET("/contents/:id/versions/:version", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
@@ -134,9 +135,26 @@ func registerPublicContentReadHandler(group *gin.RouterGroup, svc *tracking.Serv
 		content, err := svc.ReadContent(c.Request.Context(), c.Param("id"), version)
 		if err == nil {
 			content, err = presentContentAuthor(c.Request.Context(), content, profiles)
+			if err == nil && content.Type == "document" {
+				trackingResponse(c, publicDocumentContent{
+					ContentID: content.ID, ContentVersion: content.Version, Title: content.Title,
+					Type: content.Type, Status: content.Status, BodyFormat: content.BodyFormat, Author: content.Author,
+				}, nil)
+				return
+			}
 		}
 		miniprogramArticleLayoutResponse(c, content, err)
 	})
+}
+
+type publicDocumentContent struct {
+	ContentID      string                  `json:"content_id"`
+	ContentVersion int                     `json:"version"`
+	Title          string                  `json:"title"`
+	Type           string                  `json:"type"`
+	Status         string                  `json:"status"`
+	BodyFormat     string                  `json:"body_format"`
+	Author         *tracking.ContentAuthor `json:"author,omitempty"`
 }
 
 func presentContentAuthor(ctx context.Context, content tracking.Content, resolve projectNoteProfileResolver) (tracking.Content, error) {

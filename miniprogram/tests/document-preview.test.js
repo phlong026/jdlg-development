@@ -30,12 +30,15 @@ test('document preview API signs metadata and individual private page downloads'
   const { api, calls } = apiHarness();
   const metadata = await api.getDocumentPreview('document one');
   const page = await api.downloadDocumentPreviewPage('document one', 2);
+  await api.previewContent('document one', 7, 60000);
   assert.equal(metadata.total_pages, 3);
   assert.equal(page, '/tmp/page-1.jpg');
   assert.equal(calls[0].options.header.signedPath, '/api/v1/miniprogram/workbench/contents/document%20one/document-preview');
   assert.equal(calls[0].options.timeout, 60000);
   assert.equal(calls[1].options.header.signedPath, '/api/v1/miniprogram/workbench/contents/document%20one/document-preview/pages/2');
   assert.equal(calls[1].options.timeout, 60000);
+  assert.equal(calls[2].options.timeout, 60000);
+  assert.equal(calls[2].options.method, 'POST');
 });
 
 function pageHarness(apiOverrides = {}, wxOverrides = {}) {
@@ -44,12 +47,12 @@ function pageHarness(apiOverrides = {}, wxOverrides = {}) {
   const api = Object.assign({
     getDocumentPreview: async () => ({ title: '验收手册', total_pages: 3 }),
     downloadDocumentPreviewPage: async (_id, page) => { downloads.push(page); return '/tmp/page-' + page + '.jpg'; },
-    getContent: async () => ({ media: [{ media_id: 'source-one', kind: 'document', title: '验收手册.pdf', mime: 'application/pdf' }] }),
+    getContent: async id => ({ content_id: id, owner_id: 'owner-a', type: 'document', body_format: 'document_v1', status: 'draft', revision: 2, version: 0, media: [{ media_id: 'source-one', kind: 'document', title: '验收手册.pdf', mime: 'application/pdf' }] }),
     downloadWorkbenchMedia: async () => '/tmp/source.pdf',
   }, apiOverrides);
   const storage = { token: 'account-one' };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/documentpreview/documentpreview.js'), 'utf8'), {
-    Page: value => { definition = value; }, require: () => api, Promise, JSON, Error, Object, String, Number, Array, Date, Math, encodeURIComponent,
+    exports: {}, Page: value => { definition = value; }, require: name => name.endsWith('/document-customer-share') || name.endsWith('/document-forward') ? require('../miniprogram/utils/' + name.split('/').pop()) : api, Promise, JSON, Error, Object, String, Number, Array, Date, Math, encodeURIComponent,
     wx: {
       getStorageSync: key => storage[key] || '', hideShareMenu() {}, navigateBack() {},
       openDocument(options) { opened.push(options); options.success(); }, showToast() {},
@@ -156,13 +159,18 @@ test('permission loss clears downloaded page paths immediately', async () => {
 
 test('permission loss invalidates a private page download already in flight', async () => {
   let finishPage;
+  let contentReads = 0;
   const denied = Object.assign(new Error('没有权限'), { statusCode: 403 });
   const h = pageHarness({
     downloadDocumentPreviewPage: async (_id, page) => {
       if (page === 1) return '/tmp/page-1.jpg';
       return new Promise(resolve => { finishPage = resolve; });
     },
-    getContent: async () => { throw denied; },
+    getContent: async id => {
+      if (++contentReads > 1) throw denied;
+      return { content_id: id, owner_id: 'owner-a', type: 'document', body_format: 'document_v1', status: 'draft', revision: 2, version: 0,
+        media: [{ media_id: 'source-one', kind: 'document', title: '验收手册.pdf', mime: 'application/pdf' }] };
+    },
   });
   h.page.onLoad({ id: 'document-one' });
   await h.page.onShow();
@@ -197,4 +205,69 @@ test('document preview page is registered and renders private lazy page images',
   assert.match(template, /bindload="pageImageLoaded"/);
   const typedSource = fs.readFileSync(path.join(root, 'pages/documentpreview/documentpreview.ts'), 'utf8');
   assert.doesNotMatch(typedSource, /@ts-nocheck/);
+});
+test('the private preview explicitly publishes one customer card, blocks double taps and can revoke it', async () => {
+  let current = { content_id: 'document-one', owner_id: 'owner-a', type: 'document', body_format: 'document_v1', status: 'draft', revision: 2, version: 0,
+    media: [{ media_id: 'source-one', kind: 'document' }] };
+  const calls = [], dialogs = [], navigations = [];
+  const h = pageHarness({
+    getContent: async () => current,
+    previewContent: async (_id, revision, timeout) => { calls.push(['preview', revision, timeout]); return { preview_token: 'preview-one' }; },
+    mutationKey: prefix => prefix + '-key',
+    publishContent: async () => {
+      calls.push(['publish']);
+      current = { ...current, status: 'published', revision: 3, version: 1 };
+      return { content: current };
+    },
+    revokeContent: async (_id, revision, reason) => {
+      calls.push(['revoke', revision, reason]);
+      current = { ...current, status: 'revoked', revision: 4 };
+      return current;
+    },
+  }, {
+    showModal(options) { dialogs.push(options); },
+    navigateTo(options) { navigations.push(options.url); },
+  });
+  h.page.onLoad({ id: 'document-one' });
+  await h.page.onShow();
+  const first = h.page.shareDocumentWithCustomer();
+  await h.page.shareDocumentWithCustomer();
+  assert.equal(dialogs.length, 1);
+  assert.deepEqual(calls, []);
+  dialogs[0].success({ confirm: true });
+  await first;
+  assert.deepEqual(calls, [['preview', 2, 60000], ['publish']]);
+  assert.equal(navigations[0], '/pages/contentreader/contentreader?content_id=document-one&content_version=1');
+
+  h.page.revokeCustomerAccess();
+  assert.match(dialogs[1].content, /已经发出的文档卡片/);
+  dialogs[1].success({ confirm: true, content: '资料失效' });
+  await tick();
+  assert.deepEqual(calls.at(-1), ['revoke', 3, '资料失效']);
+  assert.equal(h.page.data.status, 'revoked');
+});
+
+
+test('a failed conversion keeps the authorized original available to forward', async () => {
+  const sent = [];
+  const h = pageHarness({
+    getDocumentPreview: async () => { throw new Error('文档转换暂时失败'); },
+  }, { shareFileMessage(options) { sent.push([options.fileName, options.filePath]); options.success(); } });
+  h.page.onLoad({ id: 'document-one' });
+  await h.page.onShow();
+  assert.equal(h.page.data.error, '文档转换暂时失败');
+  await h.page.forwardOriginal();
+  assert.deepEqual(sent, [['验收手册.pdf', '/tmp/source.pdf']]);
+  assert.equal(h.page.data.forwardStatus, '');
+});
+
+test('read-only access still previews the document without exposing publishing or forwarding', async () => {
+  const h = pageHarness({
+    getContent: async id => ({ content_id: id, owner_id: 'owner-a', type: 'document', body_format: 'document_v1', read_only: true }),
+  });
+  h.page.onLoad({ id: 'document-one' });
+  await h.page.onShow();
+  assert.equal(h.page.data.pages.length, 1);
+  assert.equal(h.page.data.ownerID, '');
+  assert.equal(h.page.data.status, '');
 });

@@ -701,7 +701,7 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 		if !trackingBind(c, &in) {
 			return
 		}
-		v, e := svc.Preview(c.Request.Context(), sc(c), c.Param("id"), in.Revision)
+		v, e := previewContentForPublish(c, svc, sc(c), c.Param("id"), in.Revision)
 		trackingResponse(c, v, e)
 	})
 	mg.POST("/contents/:id/publish", func(c *gin.Context) {

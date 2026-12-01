@@ -1733,6 +1733,37 @@ Page({
       wx.openDocument({ filePath, showMenu: true, success: () => this.setData({ busy: false }), fail: () => this.setData({ busy: false, error: '原文件无法打开，请稍后重试' }) });
     } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '原文件下载失败' }); }
   },
+  async shareDocumentWithCustomer() {
+    if (!this.data.documentReadOnly || this.data.serverReadOnly || !this.data.id || this.data.busy || this._documentCustomerShareActive) return;
+    const epoch = this._epoch;
+    this._documentCustomerShareActive = true;
+    const sharing = require('../../utils/document-customer-share');
+    if (this.data.status !== 'published') {
+      const confirmed = await sharing.confirmDocumentCustomerShare(wx);
+      if (!confirmed || !this.current(epoch)) { this._documentCustomerShareActive = false; return; }
+    }
+    this.setData({ busy: true, error: '', notice: '' });
+    try {
+      const expected = {
+        content_id: this.data.id, owner_id: this.data.owner_id, type: 'document', body_format: 'document_v1',
+        status: this.data.status, version: this.data.version, revision: this.data.revision,
+      };
+      const published = await sharing.ensureDocumentPublished(api, expected, () => this.current(epoch));
+      if (!published || !this.current(epoch)) return;
+      this.setData({ status: published.status, version: published.version, revision: published.revision, busy: false, notice: '客户阅读卡片已开启' });
+      wx.navigateTo({ url: sharing.documentReaderURL(published) });
+    } catch (error) {
+      if (this.current(epoch)) this.setData({ busy: false, error: error.message || '文档分享准备失败，请重试' });
+    } finally { this._documentCustomerShareActive = false; }
+  },
+  async revokeDocumentCustomerAccess() {
+    if (this._documentRevokePrompt || this.data.busy || this.data.status === 'revoked' || this.data.version < 1) return;
+    const epoch = this._epoch;
+    this._documentRevokePrompt = true;
+    const reason = await require('../../utils/document-customer-share').requestDocumentRevokeReason(wx);
+    this._documentRevokePrompt = false;
+    if (reason && this.current(epoch)) await this.revokeContent(reason);
+  },
   previewDocument() {
     if (!this.data.documentReadOnly || !this.data.id) return;
     wx.navigateTo({ url: '/pages/documentpreview/documentpreview?id=' + encodeURIComponent(this.data.id) });

@@ -2,7 +2,7 @@
 'use strict';
 const ROOT = '/api/v1/miniprogram/tracking';
 const ORIGIN = 'https://api.jiadilingguang.com';
-function request(suffix, method = 'GET', body = {}, credential, authenticated = false) {
+function request(suffix, method = 'GET', body = {}, credential, authenticated = false, timeout = 8000) {
   const operation = suffix.split('?')[0];
   const path = ROOT + suffix;
   let header = { 'Content-Type': 'application/json' };
@@ -22,7 +22,7 @@ function request(suffix, method = 'GET', body = {}, credential, authenticated = 
     }
   }
   return new Promise((resolve, reject) => wx.request({
-    url: ORIGIN + ROOT + suffix, method, data: body, header, timeout: 8000,
+    url: ORIGIN + ROOT + suffix, method, data: body, header, timeout,
     success(response) {
       const result = response.data || {};
       if (response.statusCode >= 200 && response.statusCode < 300 && result.code === 0) resolve(result.data || {});
@@ -54,5 +54,30 @@ async function signedMediaURL(assetID) {
   return value.startsWith('/') ? ORIGIN + value : value;
 }
 
-module.exports = { request, ROOT, ORIGIN, mediaURL, resolveReaderOptions, signedMediaURL };
+function downloadDocumentPreviewPage(contentID, version, page) {
+  const id=String(contentID||''),number=Number(version),pageNumber=Number(page);
+  if(!/^[A-Za-z0-9_-]{8,128}$/.test(id)||!Number.isSafeInteger(number)||number<1||!Number.isSafeInteger(pageNumber)||pageNumber<1){
+    return Promise.reject(Object.assign(new Error('文档页码无效'),{statusCode:400}));
+  }
+  const suffix='/contents/'+encodeURIComponent(id)+'/versions/'+number+'/document-preview/pages/'+pageNumber;
+  return new Promise((resolve,reject)=>wx.downloadFile({
+    url:ORIGIN+ROOT+suffix,timeout:60000,
+    success(result){
+      if(result.statusCode===200&&result.tempFilePath)resolve(result.tempFilePath);
+      else reject(Object.assign(new Error('文档页面加载失败'),{statusCode:result.statusCode}));
+    },
+    fail:()=>reject(Object.assign(new Error('文档页面加载失败'),{networkError:true})),
+  }));
+}
+
+function getDocumentPreview(contentID, version) {
+  const id=String(contentID||''),number=Number(version);
+  if(!/^[A-Za-z0-9_-]{8,128}$/.test(id)||!Number.isSafeInteger(number)||number<1){
+    return Promise.reject(Object.assign(new Error('文档入口无效'),{statusCode:400}));
+  }
+  const suffix='/contents/'+encodeURIComponent(id)+'/versions/'+number+'/document-preview';
+  return request(suffix, 'GET', {}, undefined, false, 60000);
+}
+
+module.exports = { request, ROOT, ORIGIN, mediaURL, resolveReaderOptions, signedMediaURL, getDocumentPreview, downloadDocumentPreviewPage };
 export {};

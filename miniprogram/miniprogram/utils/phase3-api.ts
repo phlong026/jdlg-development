@@ -72,7 +72,7 @@ function listWorkbenchMedia(query) { return request(WORKBENCH + '/media', 'GET',
 function saveContent(draft, id) { return request(WORKBENCH + '/contents' + (id ? '/' + encodeURIComponent(id) : ''), id ? 'PATCH' : 'POST', draft); }
 function deleteCreatedContent(id, revision) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/delete', 'POST', { expected_revision: Number(revision) }); }
 function deleteContentDraft(id, revision) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id), 'DELETE', { expected_revision: Number(revision) }); }
-function previewContent(id, revision) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/preview', 'POST', { expected_revision: revision }); }
+function previewContent(id, revision, timeout) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/preview', 'POST', { expected_revision: revision }, {}, timeout); }
 function publishContent(id, revision, previewToken, key) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/publish', 'POST', { expected_revision: revision, preview_token: previewToken, idempotency_key: key }); }
 function revokeContent(id, revision, reason, key) { return request(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/revoke', 'POST', { expected_revision: revision, reason, idempotency_key: key }); }
 function mySharesContext() { return request(MY_SHARES + '/context'); }
@@ -192,16 +192,22 @@ function downloadSharedProjectNoteMedia(token, id, variant) {
   }));
 }
 
-function downloadWorkbenchMedia(id) {
+function downloadWorkbenchMedia(id, options = {}) {
   const path = WORKBENCH + '/media/' + encodeURIComponent(id);
-  return new Promise((resolve, reject) => wx.downloadFile({
-    url: ORIGIN + path, header: authHeaders(path, {}), timeout: 15000,
-    success(response) {
-      if (response.statusCode >= 200 && response.statusCode < 300 && response.tempFilePath) resolve(response.tempFilePath);
-      else reject(responseError(response, '私有媒体预览加载失败'));
-    },
-    fail() { reject(new Error('私有媒体预览加载失败')); },
-  }));
+  return new Promise((resolve, reject) => {
+    const task = wx.downloadFile({
+      url: ORIGIN + path, header: authHeaders(path, {}), timeout: options.timeout || 15000,
+      success(response) {
+        if (response.statusCode >= 200 && response.statusCode < 300 && response.tempFilePath) resolve(response.tempFilePath);
+        else reject(responseError(response, '私有媒体下载失败'));
+      },
+      fail(error) {
+        const timeout = String(error?.errMsg || '').toLowerCase().includes('timeout');
+        reject(Object.assign(new Error(timeout ? '文件下载超时，请检查网络后重试' : '文件下载失败，请检查网络后重试'), { networkError: true }));
+      },
+    });
+    if (options.onProgress && task?.onProgressUpdate) task.onProgressUpdate(event => options.onProgress(event.progress));
+  });
 }
 
 async function workbenchVideoPlayback(id) {
