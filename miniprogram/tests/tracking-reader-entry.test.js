@@ -50,7 +50,7 @@ function runtime({ accepted = false, deferScene = false, deferConfig = false, pr
         entries.push({ ...request.data });
         return ok(request, {
           entry_token: 'credential_' + entries.length, session_id: 'session_' + entries.length,
-          content_accessible: true, content_version: request.data.content_version || 1,
+          content_accessible: true, content_version: request.data.content_version || 1, account: request.header.token ? 42 : 0,
           share_id: request.data.share_token ? 'share:' + request.data.share_token : undefined
         });
       }
@@ -72,7 +72,7 @@ function runtime({ accepted = false, deferScene = false, deferConfig = false, pr
     }
   };
   const apiSandbox = { module: { exports: {} }, wx, Promise,
-    require: () => ({ generateRequestParams: () => ({}), paramsToHeaders: () => ({}) }) };
+    require: () => ({ generateRequestParams: token => ({ token }), paramsToHeaders: params => params }) };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/tracking/api.js'), 'utf8'), apiSandbox);
   const api = apiSandbox.module.exports;
   const sandbox = {

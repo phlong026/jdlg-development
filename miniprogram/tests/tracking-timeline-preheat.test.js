@@ -18,7 +18,7 @@ function runtime({accepted=true,declined=false,enabled=true,account='',deferFirs
     if(suffix==='/config')return config;
     if(suffix==='/entry'){
       entries.push(body);entrySequence++;
-      const value={entry_token:'entry_'+entrySequence,session_id:'session_'+entrySequence,content_version:body.content_version||1,content_accessible:true,attribution_status:attributionStatus,share_id:body.share_token?'incoming-share-id':undefined};
+      const value={entry_token:'entry_'+entrySequence,session_id:'session_'+entrySequence,content_version:body.content_version||1,content_accessible:true,account:storage.token?42:0,attribution_status:attributionStatus,share_id:body.share_token?'incoming-share-id':undefined};
       if(deferFirstEntry&&entrySequence===1)return new Promise(resolve=>{completeFirstEntry=()=>resolve(value);});
       return value;
     }

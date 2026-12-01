@@ -76,7 +76,7 @@ function journey({ extension = 'js', token = '', profile = completeProfile, cach
       if (requestPath.includes('/tracking/contents/')) return reply(options, { title: '公开正文', body: '公开正文内容', media: [] });
       if (requestPath.endsWith('/tracking/entry')) return reply(options, {
         entry_token: `entry_${++sequence}`, session_id: `session_${sequence}`, content_version: 5123,
-        content_accessible: true, visitor_key: options.header.token === 'session-A' ? 'u:41' : 'anonymous',
+        content_accessible: true, account: options.header.token === 'session-A' ? 41 : 0, visitor_key: options.header.token === 'session-A' ? 'u:41' : 'anonymous',
         share_id: options.data.share_token === 'incoming-token' ? 'upstream-share' : options.data.share_token ? `share:${options.data.share_token}` : undefined,
       });
       if (requestPath.endsWith('/tracking/shares')) return reply(options, { share_token: `prepared_${++sequence}`, share_id: `share_${sequence}`, expires_at: new Date(Date.now() + 60000).toISOString() });

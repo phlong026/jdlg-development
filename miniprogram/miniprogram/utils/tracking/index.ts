@@ -11,6 +11,7 @@ const CONSENT_CLOSE_PENDING = 'share_tracking_consent_close_pending_v1';
 let sdk, config = { enabled: false }, installed = false, instance = '', timer;
 let consentPage = null, consentRequest = null, consentChoice = null, consentRevision = 0, entryInvalidation = 0;
 const safely = (fn, fallback) => { try { return fn(); } catch (_) { return fallback; } };
+const sessionToken = () => safely(() => String(wx.getStorageSync('token') || ''), '');
 function id() { return 'e_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2); }
 function mono() { const performance = wx.getPerformance && wx.getPerformance(); return performance && typeof performance.now === 'function' ? performance.now() : null; }
 function anonymousInstance() {
@@ -27,11 +28,18 @@ function getSDK() {
   if (sdk) return sdk;
   if (mono() == null) return null; // Never substitute user-adjustable wall time for duration.
   sdk = createTracker({ wall: Date.now, mono, id, random: Math.random,
-    account: () => safely(() => String(wx.getStorageSync('token') || ''), ''),
-    queueAccount: () => safely(() => String((wx.getStorageSync('userInfo') || {}).id || ''), ''),
+    account: sessionToken,
+    queueAccount: session => safely(() => {
+      const profile = wx.getStorageSync('userInfo') || {};
+      return profile.token === session ? String(profile.id || '') : '';
+    }, ''),
     loadDiagnostics:()=>wx.getStorageSync(STORAGE+'_diagnostics'),saveDiagnostics:value=>wx.setStorageSync(STORAGE+'_diagnostics',value),
     load: () => wx.getStorageSync(STORAGE), save: queue => wx.setStorageSync(STORAGE, queue),
-    async entry(body) { if (!instance) instance = await anonymousInstance(); return api.request('/entry','POST', { ...body, client_instance: instance, anonymous_id: instance }, undefined, true); },
+    async entry(body, session, isCurrent) {
+      if (!instance) instance = await anonymousInstance();
+      if (session !== sessionToken() || !isCurrent()) return null;
+      return api.request('/entry', 'POST', { ...body, client_instance: instance, anonymous_id: instance }, undefined, true);
+    },
     send: (body, credential) => api.request('/events/batch','POST',body,credential,true)
   });
   return sdk;
@@ -261,13 +269,12 @@ async function prepareShare(page, original, channel, cacheKey, emitIntent = true
   let context=pageContext;
   try {
     if(!context){
-      if(!instance)instance=await anonymousInstance();
       if(!validShare())return original;
-      context=await api.request('/entry','POST',{route_key:target.route,content_id:content.id,content_version:content.version,client_instance:instance,anonymous_id:instance,consent_version:enabledConsent()},undefined,true);
+      context=await s.requestEntry({route_key:target.route,content_id:content.id,content_version:content.version,consent_version:enabledConsent()},validShare);
     }
-    if(!context.entry_token || !validShare())return original;
+    if(!context?.entry_token || !validShare())return original;
     let version=content.version || (!pageContext || (state.route===target.route && state.content.id===content.id) ? context.content_version : 0);
-    if(content.id && !version){const targetEntry=await api.request('/entry','POST',{route_key:target.route,content_id:content.id,client_instance:instance,anonymous_id:instance,consent_version:enabledConsent()},undefined,true);version=targetEntry.content_version;}
+    if(content.id && !version){const targetEntry=await s.requestEntry({route_key:target.route,content_id:content.id,consent_version:enabledConsent()},validShare);if(!targetEntry)return original;version=targetEntry.content_version;}
     if(!validShare())return original;
     const share=await api.request('/shares','POST',{route_key:target.route,content_id:content.id,content_version:version,
       parent_share_id:context.share_id || undefined,channel,prepared:emitIntent===false,idempotency_key:id()},context.entry_token,true);

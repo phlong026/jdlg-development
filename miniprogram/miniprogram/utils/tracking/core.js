@@ -13,6 +13,8 @@ function createTracker(io) {
   let queue = [], dropped = { expired: 0, capacity: 0, rejected: 0, storage: 0 };
   try { queue = io.load() || []; if (!Array.isArray(queue)) queue = []; } catch (_) { dropped.storage++; }
   const pages = new Map();
+  const entryOwners = new WeakMap();
+  let verifiedSession = null, verifiedOwner = null;
   try { if (io.loadDiagnostics) dropped = Object.assign(dropped,io.loadDiagnostics()||{}); } catch (_) {}
   function persist() { try { io.save(queue); if (io.saveDiagnostics) io.saveDiagnostics(dropped); } catch (_) { dropped.storage++; } }
   function prune() {
@@ -24,9 +26,33 @@ function createTracker(io) {
       queue.splice(index < 0 ? 0 : index, 1); dropped.capacity++;
     }
   }
+  function queueOwner(session = io.account()) {
+    if (!session) return '';
+    if (session === verifiedSession) return verifiedOwner;
+    return io.queueAccount ? io.queueAccount(session) || null : session;
+  }
+  async function requestEntry(body, isCurrent = () => true) {
+    const session = io.account();
+    const entry = await io.entry(body, session, isCurrent);
+    if (session !== io.account() || !isCurrent()) return null;
+    if (!entry?.entry_token) return entry;
+    // The entry response identifies the account even before the profile cache is ready.
+    let owner = queueOwner(session);
+    if (Number.isSafeInteger(entry.account) && entry.account >= 0) {
+      if (Boolean(session) !== (entry.account > 0)) return null;
+      owner = entry.account === 0 ? '' : String(entry.account);
+      verifiedSession = session;
+      verifiedOwner = owner;
+    }
+    if (owner !== null) entryOwners.set(entry, owner);
+    return entry;
+  }
   function enqueue(event, ctx) {
     if (!enabled || !consent || suspended || !ctx || !ctx.entry_token) return;
-    queue.push({ account: io.queueAccount ? io.queueAccount() : io.account(), event, credential: ctx.entry_token, queued_at: io.wall() }); prune(); persist();
+    // Closing an old view can run after login storage has changed.
+    const owner = entryOwners.get(ctx);
+    if (owner === undefined) return;
+    queue.push({ account: owner, event, credential: ctx.entry_token, queued_at: io.wall() }); prune(); persist();
   }
   function event(p, type, extra = {}) {
     if (!p || !p.context) return;
@@ -118,13 +144,14 @@ function createTracker(io) {
     if (!p.pendingEntry || p.pendingEntry.epoch !== epoch) p.pendingEntry = { epoch, share: p.share || '', handoff: p.handoff || '', shareRevision: p.shareRevision, previous: context || anonymousLink };
     const pending = p.pendingEntry, old = pending.previous;
     const request = (p.request || 0) + 1; p.request = request; p.entering = true;
+    const isCurrent = () => request === p.request && version === epoch && account === io.account() && enabled && consent && !suspended;
     try {
-      const response = await io.entry({ route_key: p.route, content_id: p.content.id || undefined,
+      const response = await requestEntry({ route_key: p.route, content_id: p.content.id || undefined,
         content_version: p.content.version || undefined, share_token: pending.share || undefined,
         collection_id: p.content.collection_id || undefined, collection_version: p.content.collection_version || undefined,
         handoff_token: pending.share && pending.handoff || undefined,
-        previous_entry_token: old ? old.entry_token : undefined, consent_version: consent });
-      if (request !== p.request || version !== epoch || account !== io.account() || !enabled || !consent || suspended) return;
+        previous_entry_token: old ? old.entry_token : undefined, consent_version: consent }, isCurrent);
+      if (!isCurrent()) return;
       if (!response || !response.entry_token || !response.session_id || response.content_accessible === false) { p.entryReady = false; return; }
       // The server can split a session (owner change, idle credential, etc.)
       // even with recent local activity. Invalidate retained contexts and never
@@ -166,12 +193,12 @@ function createTracker(io) {
   async function flush() {
     if (!enabled || !consent || suspended || busy || io.wall() < retryAt) return;
     prune();
-    const currentAccount = io.queueAccount ? io.queueAccount() : io.account();
-    if (currentAccount) {
-      const before = queue.length;
-      queue = queue.filter(row => row.account === currentAccount);
-      dropped.rejected += before - queue.length;
-    }
+    const session = io.account();
+    const owner = queueOwner(session);
+    if (owner === null) { persist(); return; }
+    const before = queue.length;
+    queue = queue.filter(row => row.account === owner);
+    dropped.rejected += before - queue.length;
     persist(); if (!queue.length) return;
     const credential = queue[0].credential;
     const batch = [];
@@ -183,9 +210,11 @@ function createTracker(io) {
       batch.push(row.event);
     }
     if (!batch.length) { queue.shift(); dropped.rejected++; persist(); return; }
+    const payload = { batch_id: io.id(), events: batch };
+    if (session !== io.account() || owner !== queueOwner(session)) return;
     busy = true; let acknowledged = 0;
     try {
-      const result = await io.send({ batch_id: io.id(), events: batch }, credential);
+      const result = await io.send(payload, credential);
       const results = result.results || [];
       const gone = new Set(results.filter(x => ['accepted', 'duplicate', 'rejected'].includes(x.status)).map(x => x.event_id));
       acknowledged = gone.size;
@@ -330,6 +359,7 @@ function createTracker(io) {
       return () => p.observers.delete(listener);
     },
     context() { return context; },
+    requestEntry,
     get(key) { return pages.get(key); },
     flush,
     diagnostics() { return { queued: queue.length, dropped: { ...dropped }, enabled: enabled && !!consent && !suspended }; },

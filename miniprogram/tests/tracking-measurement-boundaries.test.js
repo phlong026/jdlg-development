@@ -29,7 +29,7 @@ function readerRuntime({ accepted = false, deferConfig = false } = {}) {
       if (suffix === '/entry') {
         entries.push(body);
         const old = credentials.get(body.previous_entry_token);
-        const response = { entry_token: 'credential_' + entries.length, session_id: old && old.account === storage.token ? old.session_id : 'session_' + entries.length, content_version: 1, content_accessible: true };
+        const response = { entry_token: 'credential_' + entries.length, session_id: old && old.account === storage.token ? old.session_id : 'session_' + entries.length, content_version: 1, content_accessible: true, account: storage.token ? 42 : 0 };
         credentials.set(response.entry_token, { ...response, account: storage.token }); return response;
       }
       if (suffix === '/events/batch') {

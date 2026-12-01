@@ -15,7 +15,7 @@ function runtime({ delay = false, failure = false, actualPage = false } = {}) {
   let now = Date.now(), nextTimer = 0;
   const api = { async request(endpoint, method, body) {
     if (endpoint === '/config') return { enabled: true, consent_version: 'v1', privacy_notice: '公开访问信息' };
-    if (endpoint === '/entry') return { entry_token: 'entry', session_id: 'session', share_id: body.share_token ? 'prior-share' : undefined };
+    if (endpoint === '/entry') return { entry_token: 'entry', session_id: 'session', account: account.token ? 42 : 0, share_id: body.share_token ? 'prior-share' : undefined };
     if (endpoint === '/events/batch') {
       events.push(...body.events);
       return { results: body.events.map(event => ({ event_id: event.event_id, status: 'accepted' })) };

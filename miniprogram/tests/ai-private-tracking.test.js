@@ -77,7 +77,7 @@ test('public homepage visits never include the private Agent composer or pending
       async request(endpoint, method, body) {
         calls.push({ endpoint, method, body });
         if (endpoint === '/config') return { enabled: true, consent_version: 'v1', privacy_notice: 'optional visits' };
-        if (endpoint === '/entry') return { entry_token: 'fixture-entry-token', session_id: 'fixture-session-id', content_accessible: true };
+        if (endpoint === '/entry') return { entry_token: 'fixture-entry-token', session_id: 'fixture-session-id', content_accessible: true, account: 42 };
         if (endpoint === '/events/batch') {
           events.push(...body.events);
           return { results: body.events.map(event => ({ event_id: event.event_id, status: 'accepted' })) };
