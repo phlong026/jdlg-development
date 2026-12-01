@@ -271,6 +271,16 @@ Page({
                 this.setData({ originalAction: '', forwardStatus: '' });
         }
     },
+    onShareAppMessage() {
+        const first = this.data.pages[0];
+        if (!this.current(this._epoch) || !this.data.ownerID || this.data.status === 'revoked' || first?.page !== 1 || !first.local_path || first.error)
+            return {};
+        return {
+            title: this.data.title,
+            imageUrl: first.local_path,
+            path: '/pages/documentpreview/documentpreview?id=' + encodeURIComponent(this._contentID),
+        };
+    },
     async openOriginal() {
         if (this.data.originalAction || this.data.customerAction || this.data.accessDenied || !this._contentID)
             return;

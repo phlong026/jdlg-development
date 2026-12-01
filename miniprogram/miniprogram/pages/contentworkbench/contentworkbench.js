@@ -833,6 +833,7 @@ Page({
         { label: '加入合集', run: () => this.openSingleNoteOrganization(item) },
       );
       if (item.status !== 'revoked') actions.splice(1, 0, { label: '分享给客户', run: () => void this.shareDocumentWithCustomer(item, epoch) });
+      if (item.status !== 'revoked' && item.version === 0) actions.splice(2, 0, { label: '分享预览', run: () => this.navigate('/pages/documentpreview/documentpreview?id=' + encodeURIComponent(id)) });
       if (item.status !== 'revoked' && item.version > 0) actions.push({ label: '撤回客户访问', run: () => this.confirmDocumentRevoke(item, epoch) });
     } else {
       if (item.status === 'published' || canDuplicateContent(item)) actions.push({ label: '编辑内容', run: () => this.editContent(event) });

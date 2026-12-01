@@ -16,6 +16,10 @@
     <view wx:if="{{loading}}" class="state"><view class="spinner"></view><text>正在生成文档预览…</text></view>
     <view wx:elif="{{error && !pages.length}}" class="state error-state"><text class="state-title">文档暂时无法预览</text><text>{{error}}</text><button class="secondary" bindtap="retry">重试预览</button></view>
     <block wx:else>
+      <view wx:if="{{ownerID && status !== 'revoked' && pages[0].page === 1 && pages[0].local_path && !pages[0].error}}" class="original-actions">
+        <button class="secondary compact" open-type="share">分享预览</button>
+        <text class="page-count">已有文档访问权限的好友可打开</text>
+      </view>
       <view class="document-pages">
         <view wx:for="{{pages}}" wx:key="page" class="document-page">
           <image wx:if="{{!item.error}}" src="{{item.local_path}}" mode="widthFix" lazy-load="{{true}}" data-page="{{item.page}}" data-src="{{item.local_path}}" bindtap="previewPage" bindload="pageImageLoaded" binderror="pageImageError" />

@@ -96,7 +96,7 @@ function prepareNoteShareCover(server, render) {
 Page({
     ...noteActions.methods,
     ...noteInteractions.methods,
-    data: { ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoStarted: {}, videoNativeFullscreen: false, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, guideVisible: false, webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false },
+    data: { ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoStarted: {}, videoNativeFullscreen: false, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, guideVisible: false, webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false },
     onLoad(options) { this.entryGeneration = (this.entryGeneration || 0) + 1; this.hasShown = false; this.managementPreview = String(options && options.management_preview || '') === '1'; this.entryAttributionAllowed = !this.managementPreview; this.options = options || {}; this.galleryLoaded = new Set(); this.players = {}; this.playerVisible = {}; this.observers = []; this.setData({ managementPreview: this.managementPreview }); if (!this.managementPreview)
         this.evaluateGuide(); this.loadContent(); },
     onShow() { this.pageVisible = true; if (!this.managementPreview)
@@ -107,7 +107,7 @@ Page({
     onUnload() { if (this.invalidateNoteInteractions)
         this.invalidateNoteInteractions(); if (this.stopObservingTracking)
         this.stopObservingTracking(); this.loadSequence = (this.loadSequence || 0) + 1; this.posterCapabilitySequence = (this.posterCapabilitySequence || 0) + 1; this.posterOperation = (this.posterOperation || 0) + 1; this.posterCapability = null; this.pageVisible = false; this.pausePlayers(); this.observers.forEach((observer) => observer.disconnect()); this.observers = []; },
-    acceptExternalEntry(options) { this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = true; this.options = options || {}; this.galleryLoaded = new Set(); this.galleryVisible = false; this.invalidatePosterAvailability(); this.setData({ content: null, contentReady: false, loading: true, presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoStarted: {} }); this.loadContent(); },
+    acceptExternalEntry(options) { this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = true; this.options = options || {}; this.galleryLoaded = new Set(); this.galleryVisible = false; this.invalidatePosterAvailability(); this.setData({ content: null, contentReady: false, loading: true, presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoStarted: {} }); this.loadContent(); },
     async loadContent() {
         const sequence = (this.loadSequence || 0) + 1;
         this.loadSequence = sequence;
@@ -123,7 +123,7 @@ Page({
         if (wx.hideShareMenu)
             wx.hideShareMenu();
         const playback = { videoStarted: {}, videoNativeFullscreen: false, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false };
-        this.setData(quiet ? { error: '', ...playback } : { loading: true, error: '', content: null, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', ...playback, contentReady: false });
+        this.setData(quiet ? { error: '', ...playback } : { loading: true, error: '', content: null, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, ...playback, contentReady: false });
         try {
             const workbenchPreview = String(this.options.workbench_preview || '') === '1';
             const preview = this.managementPreview || workbenchPreview;
@@ -245,18 +245,25 @@ Page({
             if (cachedShareImages?.key !== noteShareImageKey(this.options, content, presentationView.media))
                 this.noteShareImages = null;
             const primaryVideo = presentationView.kind === 'video' ? presentationView.media[0] : undefined;
+            const frameKey = !preview && typeof wx.createVideoDecoder === 'function' && typeof wx.createOffscreenCanvas === 'function' && primaryVideo?.url && !content.cover?.url
+                ? JSON.stringify([id, version, primaryVideo.media_id]) : '';
+            const videoSharePreparing = Boolean(frameKey && this.videoShareFrame?.key !== frameKey);
             const autoStart = !preview && !quiet && this.pageVisible !== false && primaryVideo?.url && primaryVideo.playerKey;
             const videoStarted = autoStart ? { [autoStart]: true } : {};
-            this.setData({ content, media, articleBlocks, presentationView, isDocument, documentTitle, documentTotalPages, documentPages, documentHasMore: isDocument && documentPages.length < documentTotalPages, documentLoadingPage: false, documentPageError: '', mediaErrors, videoStarted, workbenchPreview, loading: false, contentReady: true }, () => {
+            this.setData({ content, media, articleBlocks, presentationView, isDocument, documentTitle, documentTotalPages, documentPages, documentHasMore: isDocument && documentPages.length < documentTotalPages, documentLoadingPage: false, documentPageError: '', mediaErrors, videoStarted, videoSharePreparing, workbenchPreview, loading: false, contentReady: true }, () => {
                 if (this.managementPreview)
                     return;
                 this.observePlayers();
-                if (typeof wx.downloadFile === 'function' || typeof wx.createOffscreenCanvas === 'function')
-                    void this.prepareNoteShareImages(content, presentationView.media, sequence, inCollection);
-                if (this.pageVisible && wx.showShareMenu)
-                    wx.showShareMenu({ menus: isDocument ? ['shareAppMessage'] : ['shareAppMessage', 'shareTimeline'] });
-                if (!isDocument && !workbenchPreview)
-                    tracking.preheatTimelineShare(this, this.timelineShareValue());
+                if (frameKey && primaryVideo)
+                    void this.prepareVideoShareFrame(frameKey, primaryVideo, sequence, inCollection);
+                else {
+                    if (typeof wx.downloadFile === 'function' || typeof wx.createOffscreenCanvas === 'function')
+                        void this.prepareNoteShareImages(content, presentationView.media, sequence, inCollection);
+                    if (this.pageVisible && wx.showShareMenu)
+                        wx.showShareMenu({ menus: isDocument ? ['shareAppMessage'] : ['shareAppMessage', 'shareTimeline'] });
+                    if (!isDocument && !workbenchPreview)
+                        tracking.preheatTimelineShare(this, this.timelineShareValue());
+                }
                 if (!isDocument)
                     this.refreshPosterAvailability(content, sequence, posterCapabilitySequence);
                 if (presentationView.kind === 'video')
@@ -270,13 +277,13 @@ Page({
             if (sequence !== this.loadSequence)
                 return;
             if (quiet && !clearsVerifiedContent(error)) {
-                this.setData({ loading: false, error: refreshErrorMessage(error) });
+                this.setData({ loading: false, videoSharePreparing: false, error: refreshErrorMessage(error) });
                 if (!this.managementPreview && this.pageVisible && wx.showShareMenu)
                     wx.showShareMenu({ menus: this.data.isDocument ? ['shareAppMessage'] : ['shareAppMessage', 'shareTimeline'] });
                 return;
             }
             const details = readerErrorFields(error);
-            this.setData({ loading: false, content: null, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', contentReady: false, error: details.code === 'CONTENT_INVALID' && typeof details.message === 'string' ? details.message : '内容暂不可访问，可能已撤回或无权限。请重试。' });
+            this.setData({ loading: false, content: null, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, contentReady: false, error: details.code === 'CONTENT_INVALID' && typeof details.message === 'string' ? details.message : '内容暂不可访问，可能已撤回或无权限。请重试。' });
         }
     },
     async loadNextDocumentPage() {
@@ -663,6 +670,29 @@ Page({
             wx.setStorageSync('share_reader_guide_v1', record);
         }
         catch (e) { }
+    },
+    async prepareVideoShareFrame(frameKey, video, sequence, inCollection) {
+        const current = () => sequence === this.loadSequence && this.data.contentReady && !this.managementPreview && !this.data.workbenchPreview;
+        if (!current())
+            return;
+        const cached = this.videoShareFrame?.key === frameKey ? this.videoShareFrame.path : '';
+        const path = cached || await require('../../utils/video-share-frame').captureVideoFirstFrame(video, current);
+        if (!current())
+            return;
+        const content = this.data.content;
+        const media = this.data.presentationView?.media || [];
+        if (path) {
+            this.videoShareFrame = { key: frameKey, path };
+            this.noteShareImages = { key: noteShareImageKey(this.options, content, media), chat: path, timeline: path, chatPending: Promise.resolve(path) };
+        }
+        else
+            void this.prepareNoteShareImages(content, media, sequence, inCollection);
+        this.setData({ videoSharePreparing: false });
+        if (this.pageVisible !== false) {
+            if (wx.showShareMenu)
+                wx.showShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] });
+            tracking.preheatTimelineShare(this, this.timelineShareValue());
+        }
     },
     async prepareNoteShareImages(content, media, sequence, inCollection = false) {
         if (sequence !== this.loadSequence || !this.data.contentReady || this.managementPreview)

@@ -203,6 +203,7 @@ test('document preview page is registered and renders private lazy page images',
   assert.match(template, /lazy-load="\{\{true\}\}"/);
   assert.match(template, /bindtap="openOriginal"/);
   assert.match(template, /bindload="pageImageLoaded"/);
+  assert.match(template, /open-type="share">分享预览/);
   const typedSource = fs.readFileSync(path.join(root, 'pages/documentpreview/documentpreview.ts'), 'utf8');
   assert.doesNotMatch(typedSource, /@ts-nocheck/);
 });
@@ -245,6 +246,7 @@ test('the private preview explicitly publishes one customer card, blocks double 
   await tick();
   assert.deepEqual(calls.at(-1), ['revoke', 3, '资料失效']);
   assert.equal(h.page.data.status, 'revoked');
+  assert.equal(Object.keys(h.page.onShareAppMessage()).length, 0);
 });
 
 
@@ -270,4 +272,27 @@ test('read-only access still previews the document without exposing publishing o
   assert.equal(h.page.data.pages.length, 1);
   assert.equal(h.page.data.ownerID, '');
   assert.equal(h.page.data.status, '');
+  assert.equal(Object.keys(h.page.onShareAppMessage()).length, 0);
+});
+
+test('a preview card uses page one and opens under the recipient’s own permissions', async () => {
+  const { page, storage } = pageHarness();
+  page.onLoad({ id: 'doc/one' });
+  assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
+  await page.onShow();
+  await page.onReachBottom();
+  const card = page.onShareAppMessage();
+  assert.equal(card.imageUrl, '/tmp/page-1.jpg');
+  assert.equal(card.title, '验收手册');
+  assert.equal(card.path, '/pages/documentpreview/documentpreview?id=doc%2Fone');
+  storage.token = 'another-account';
+  assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
+
+  const denied = Object.assign(new Error('文档不可访问'), { statusCode: 403 });
+  const recipient = pageHarness({ getDocumentPreview: async () => { throw denied; } });
+  recipient.page.onLoad({ id: 'doc/one' });
+  await recipient.page.onShow();
+  assert.equal(recipient.page.data.accessDenied, true);
+  assert.deepEqual(recipient.downloads, []);
+  assert.equal(Object.keys(recipient.page.onShareAppMessage()).length, 0);
 });

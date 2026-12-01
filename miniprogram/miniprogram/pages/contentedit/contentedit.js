@@ -760,9 +760,15 @@ Page({
         const { duration, frames } = result;
         const recommended = frames.find(frame => frame.recommended) || frames[0];
         Object.assign(source, { state: frames.length ? 'ready' : 'failed', duration, frames });
-        if (recommended && preselect && !this.data.id && !this.data.pendingVideoCover && this.data.cover_media_id === source.originalCover) {
-          this.setData({ pendingVideoCover: { ...recommended, video: id }, preview: null });
-          this.updateVideoCoverPath();
+        const canSetDefault = () => current() && preselect && !this.data.id && !this.data.pendingVideoCover
+          && !this.data.videoCoverPicker && this.data.cover_media_id === source.originalCover;
+        if (canSetDefault()) {
+          const first = frames.find(frame => frame.time === 0)
+            || (await this.readVideoCoverFrames(source, 0, canSetDefault))?.frames[0];
+          if (first && canSetDefault()) {
+            this.setData({ pendingVideoCover: { ...first, video: id }, preview: null });
+            this.updateVideoCoverPath();
+          }
         }
         if (this.data.videoCoverPicker) this.showVideoCoverSamples(source);
         else if (preselect && !recommended) this.setData({ notice: '未生成候选封面，可点「封面」手动选帧' });

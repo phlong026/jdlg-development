@@ -30,6 +30,7 @@ function posterReader(options = {}) {
     getStorageSync(key) { return key === 'token' ? account.token : null; },
     downloadFile(request) { downloads.push(request); },
     createOffscreenCanvas: options.localCanvas,
+    showShareMenu: options.showShareMenu,
     createSelectorQuery() { return { in() { return this; }, select() { return this; }, fields(_fields, callback) { callback({ node: options.canvas }); return this; }, exec() {} }; },
     canvasToTempFilePath(request) { exports += 1; request.success({ tempFilePath: '/tmp/poster.png' }); },
     saveImageToPhotosAlbum(request) { saves += 1; request.success(); },
@@ -41,7 +42,8 @@ function posterReader(options = {}) {
     require(id) {
       if (['../../utils/note-reader-actions', '../../utils/note-interactions'].includes(id)) return { data: {}, methods: {} };
       if (id === '../../utils/phase3-api') return { request: options.request || (async () => ({ poster_url: 'https://example.test/qr.png' })) };
-      if (id === '../../utils/tracking/index') return { preheatTimelineShare() {} };
+      if (id === '../../utils/tracking/index') return { preheatTimelineShare: options.preheatTimelineShare || (() => {}) };
+      if (id === '../../utils/video-share-frame') return { captureVideoFirstFrame: options.captureVideoFirstFrame };
       if (id === '../../utils/shareImage') return { contentShareFallbackImage(timeline) { return timeline ? '/assets/share/home-timeline-v2.jpg' : '/assets/share/home-chat.jpg'; }, prepareShareTitleImage: async () => '', ...options.shareImages };
       if (id === '../../utils/tracking/api') return options.trackingApi || {};
       if (id === '../../utils/tracking/video') return { createVideoTracker: () => ({}) };
@@ -117,6 +119,49 @@ test('the first share uses the first content image before cover preparation star
 
   assert.equal(page.onShareAppMessage().imageUrl, 'https://example.test/first.jpg');
   assert.equal(page.timelineShareValue().imageUrl, 'https://example.test/first.jpg');
+});
+
+test('legacy video shares the decoded frame and ignores an obsolete capture', async () => {
+  const captures = [];
+  const menus = [];
+  const preheated = [];
+  const { page } = posterReader({
+    captureVideoFirstFrame(video, current) {
+      return new Promise(resolve => captures.push({ video, current, resolve }));
+    },
+    showShareMenu: value => menus.push(value),
+    preheatTimelineShare: (_reader, share) => preheated.push(share),
+  });
+  const video = { kind: 'video', media_id: 'video-1', url: 'wxfile://video.mp4' };
+  page.data.content = { title: '旧视频' };
+  page.data.presentationView = { kind: 'video', media: [video] };
+  page.data.videoSharePreparing = true;
+  page.loadSequence = 1;
+  const old = page.prepareVideoShareFrame('old', video, 1, false);
+  page.loadSequence = 2;
+  const current = page.prepareVideoShareFrame('current', video, 2, false);
+  assert.equal(captures[0].current(), false);
+  captures[0].resolve('wxfile://old.jpg');
+  await old;
+  assert.equal(page.data.videoSharePreparing, true);
+  assert.equal(menus.length, 0);
+
+  captures[1].resolve('wxfile://current.jpg');
+  await current;
+  assert.equal(page.data.videoSharePreparing, false);
+  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://current.jpg');
+  assert.equal(page.timelineShareValue().imageUrl, 'wxfile://current.jpg');
+  assert.equal(preheated[0].imageUrl, 'wxfile://current.jpg');
+  assert.equal(menus.length, 1);
+  await page.prepareVideoShareFrame('current', video, 2, false);
+  assert.equal(captures.length, 2);
+});
+
+test('reader uses separate branded fallbacks when a note has no share image', () => {
+  const { page } = posterReader();
+  delete page.data.content.cover;
+  assert.match(page.onShareAppMessage().imageUrl, /home-chat\.jpg$/);
+  assert.match(page.timelineShareValue().imageUrl, /home-timeline-v2\.jpg$/);
 });
 
 test('reader reuses the in-flight friend cover without waiting for Moments', async () => {
