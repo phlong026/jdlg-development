@@ -26,6 +26,7 @@ function runtime({ target = 'first_frame', capabilities = {}, token = 'owner', a
     wx,
     Component(value) { definition = value; },
     require(specifier) {
+      if (specifier.endsWith('/ai-video-studio-upload-picker')) return require('../miniprogram/utils/ai-video-studio-upload-picker');
       assert.equal(specifier, '../../../../utils/ai-video-studio-api');
       return { ORIGIN: 'https://fixtures.example', listMedia: async () => ({ items: [] }), ...api };
     },
@@ -203,4 +204,52 @@ test('native material sheet renders image-only uploads for frames and all three 
   assert.match(render('reference', capable), /上传图片.*上传视频.*上传音频/);
   assert.match(render('reference', { image_upload_enabled: false, media_upload_enabled: false }), /暂无法上传/);
   assert.doesNotMatch(render('', capable), /上传图片|我的素材/);
+});
+
+test('local reference upload can select an image, video or recording from WeChat files', async () => {
+  for (const type of ['image', 'video', 'audio']) {
+    let picker;
+    let menu;
+    let uploaded;
+    const h = runtime({
+      target: 'reference',
+      capabilities: { image_upload_enabled: true, media_upload_enabled: true },
+      native: {
+        showActionSheet(options) { menu = options; },
+        chooseMedia() { assert.fail('wrong source'); },
+        chooseMessageFile(options) { picker = options; },
+      },
+      api: {
+        uploadMedia(filePath, _progress, options) {
+          uploaded = { filePath, ...options };
+          return { promise: Promise.resolve(media('new-' + type, type)), cancel() {} };
+        },
+      },
+    });
+    h.instance.chooseUpload(event({ type }));
+    if (type !== 'audio') {
+      assert.ok(menu.itemList.includes('从微信聊天文件选择'));
+      menu.success({ tapIndex: 1 });
+    } else {
+      assert.ok(picker.extension.includes('m4a'));
+    }
+    picker.success({ tempFiles: [{ path: '/chat/file', name: '素材', size: 8000 }] });
+    await tick();
+    assert.deepEqual(uploaded, { filePath: '/chat/file', type, name: '素材' });
+    assert.equal(h.events[0].detail.item.media_type, type);
+  }
+});
+
+test('oversize image shows a readable limit before the upload starts', () => {
+  let picker;
+  const h = runtime({
+    capabilities: { image_upload_enabled: true },
+    native: { chooseMedia(options) { picker = options; } },
+    api: { uploadMedia() { assert.fail('oversize input sent'); } },
+  });
+  h.instance.chooseUpload(event({ type: 'image' }));
+  assert.deepEqual(plain(picker.sizeType), ['compressed']);
+  picker.success({ tempFiles: [{ tempFilePath: '/large/image', size: (10 << 20) + 1 }] });
+  assert.match(h.instance.data.uploadError, /10 MB/);
+  assert.equal(h.instance.data.choosing, false);
 });

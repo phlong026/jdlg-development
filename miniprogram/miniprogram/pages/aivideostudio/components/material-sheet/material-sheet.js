@@ -1,6 +1,7 @@
 'use strict';
 
 const api = require('../../../../utils/ai-video-studio-api');
+const { pickStudioUpload } = require('../../../../utils/ai-video-studio-upload-picker');
 const pageSize = 20;
 const types = { image: '图片', video: '视频', audio: '音频' };
 const titles = { first_frame: '添加首帧', last_frame: '添加尾帧', reference: '添加参考素材' };
@@ -145,38 +146,27 @@ Component({
       const picker = {};
       this._picker = picker;
       this.setData({ choosing: true, uploadError: '' });
-      const finish = () => {
-        if (!this.owns(session) || this._picker !== picker) return false;
-        this._picker = null;
-        this.setData({ choosing: false });
-        return true;
-      };
-      const success = result => {
-        if (!finish()) return;
-        const file = result.tempFiles && result.tempFiles[0];
-        const filePath = file && (file.tempFilePath || file.path);
-        if (filePath) this.upload(session, type, filePath);
-      };
-      const fail = error => {
-        if (!finish() || /cancel/i.test(String(error?.errMsg || ''))) return;
-        this.setData({ uploadError: type === 'audio' ? '无法读取音频文件，请检查权限后重试' : '无法打开相册，请检查权限后重试' });
-      };
-      try {
-        if (type === 'audio') wx.chooseMessageFile({ count: 1, type: 'file', extension: ['mp3', 'wav', 'ogg', 'flac'], success, fail });
-        else wx.chooseMedia({ count: 1, mediaType: [type], sourceType: ['album', 'camera'], success, fail });
-      } catch (error) { fail(error); }
+      const current = () => this.owns(session) && this._picker === picker;
+      pickStudioUpload(wx, type, current,
+        file => this.upload(session, type, file),
+        error => {
+          if (!current()) return;
+          this._picker = null;
+          this.setData({ choosing: false, uploadError: error || '' });
+        },
+      );
     },
 
-    async upload(session, type, filePath) {
+    async upload(session, type, file) {
       if (!this.owns(session)) return;
       const upload = { operation: null };
       this._upload = upload;
       const current = () => this.owns(session) && this._upload === upload;
       this.setData({ uploading: true, uploadProgress: 0, uploadError: '' });
       try {
-        upload.operation = api.uploadMedia(filePath, progress => {
+        upload.operation = api.uploadMedia(file.tempFilePath || file.path, progress => {
           if (current()) this.setData({ uploadProgress: Math.max(0, Math.min(100, Number(progress.progress) || 0)) });
-        });
+        }, { type, name: file.name });
         const result = await upload.operation.promise;
         if (!current()) return;
         const item = matchingMedia(result, type);

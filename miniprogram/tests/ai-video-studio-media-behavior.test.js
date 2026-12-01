@@ -502,7 +502,7 @@ test('old upload progress and failure cannot release the new account upload', as
   await uploadA;
   assert.equal(page.data.uploading, true);
   assert.equal(page._uploadOperation, uploads[1]);
-  uploads[1].call.resolve({ media_id: 'm-b' });
+  uploads[1].call.resolve({ media_id: 'm-b', media_type: 'image' });
   await uploadB;
   assert.equal(page.data.uploading, false);
 });

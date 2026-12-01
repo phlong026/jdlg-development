@@ -46,6 +46,10 @@
 | 业务采用 | `POST /media/:id/adopt/content`、`POST /media/:id/adopt/project-note` |
 | 后台 | `GET/PUT /config`、`GET /tasks`、`GET /tasks/:id`、`GET /ledger`、`POST /results/:id/reconcile` |
 
+本地上传沿用 `POST /media/uploads` 的 multipart `file` 和 `rights` 字段，可附 `media_type` 和 `original_name`。首尾帧选择图片。参考素材可选相册或相机的图片和视频，也可从微信聊天文件选择图片、视频及音频。图片不超过 10 MiB，音视频不超过 50 MiB，单条时长 2–15 秒。MOV 转为 MP4，M4A、OGG 和 FLAC 音频转为 WAV，其他允许格式按原样保存。服务端按文件实际内容验证类型、时长及大小。
+
+生产将 [AI 视频上传配置](../../../ops/phase3-release/ai-video-upload.conf) 安装到 API 站点的 Nginx server include 目录并进行 `nginx -t`，再 reload。主机需提供 `ffprobe` 和 `ffmpeg`。仅上传路由允许 51 MiB 请求体，以容纳 50 MiB 文件加 multipart 开销。
+
 素材访问地址为 `/api/v1/ai-video-studio-media/:id?exp=…&sig=…`，使用 `studio:` 签名域，不能使用未配置密钥时的可预测回退值。
 
 | 配置依赖 | 说明 |
