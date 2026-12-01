@@ -45,6 +45,7 @@ module.exports = {
       if (canManage && !isVideo) menu.push({ key: 'word', label: '导出 Word', icon: 'file' });
       if (canManage && this.data.posterAvailable) menu.push({ key: 'poster', label: '生成海报', icon: 'image' });
       menu.push({ key: 'link', label: '复制链接', icon: 'link' });
+      if (!this.data.isDocument && !this.data.workbenchPreview) menu.push({ key: 'moments', label: '如何发朋友圈', icon: 'share-up' });
       if (this.data.consentAvailable) menu.push({ key: 'analytics', label: '访问分析设置', icon: 'setting', divider: true });
       if (canManage) menu.push({ key: 'settings', label: '笔记设置', icon: 'setting' }, { key: 'delete', label: '删除笔记', icon: 'delete', danger: true });
       const noteMenuOpen = !this.data.noteMenuOpen;
@@ -55,12 +56,15 @@ module.exports = {
     keepNoteMenuOpen() {},
     selectNoteMenu(event) {
       const key = String(event.currentTarget.dataset.key || '');
-      const handlers = { edit: 'editCurrentNote', settings: 'editCurrentNote', copy: 'copyNote', collection: 'openNoteOrganization', text: 'copyNoteText', images: 'saveNoteImages', word: 'exportNoteWord', poster: 'generatePoster', link: 'copyWebLink', analytics: 'openTrackingSettings', delete: 'deleteCurrentNote' };
+      const handlers = { edit: 'editCurrentNote', settings: 'editCurrentNote', copy: 'copyNote', collection: 'openNoteOrganization', text: 'copyNoteText', images: 'saveNoteImages', word: 'exportNoteWord', poster: 'generatePoster', link: 'copyWebLink', moments: 'showNoteMomentsGuide', analytics: 'openTrackingSettings', delete: 'deleteCurrentNote' };
       if (!this.data.noteMenuOpen || !this.data.noteMenu.some(item => item.key === key) || !handlers[key]) return;
       const proof = this._noteMenuProof;
       this.closeNoteMore();
       if (!proof || !current(this, proof)) return;
       return this[handlers[key]]();
+    },
+    showNoteMomentsGuide() {
+      wx.showModal({ title: '分享到朋友圈', content: '点击小程序右上角「···」，选择「分享到朋友圈」。', showCancel: false });
     },
     editCurrentNote() {
       if (!this.data.contentReady || !managed(this)) return;

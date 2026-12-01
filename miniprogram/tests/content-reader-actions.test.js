@@ -13,6 +13,7 @@ function reader(options = {}) {
   const account = options.account || { token: '' };
   const wx = {
     navigateTo(request) { navigation.push(request.url); },
+    showModal(request) { if (options.onModal) options.onModal(request); },
     getStorageSync(key) { return key === 'token' ? account.token : null; },
     setClipboardData(value) { value.success(); },
   };
@@ -59,6 +60,23 @@ test('video footer offers reactions and keeps copy and more in secondary actions
   assert.match(wxml, /class="note-menu-item" open-type="share"/);
   assert.doesNotMatch(wxml, /class="poster-action"/);
 
+});
+
+test('published article and video menus explain the native Moments action', () => {
+  const prompts = [];
+  const { page } = reader({ onModal: request => prompts.push(request) });
+  page.options = { content_id: 'content-one', content_version: '1' };
+  page.data.content = { title: '分享笔记' };
+  page.noteShareImages = { timeline: 'wxfile://cover.jpg' };
+  for (const kind of ['article', 'video']) {
+    page.data.presentationView.kind = kind;
+    page.openNoteMore();
+    page.selectNoteMenu({ currentTarget: { dataset: { key: 'moments' } } });
+    assert.equal(page.data.noteMenuOpen, false);
+    assert.equal(page.onShareTimeline().query, 'content_id=content-one&content_version=1');
+  }
+  assert.equal(prompts.length, 2);
+  for (const prompt of prompts) assert.match(prompt.content, /右上角.*分享到朋友圈/);
 });
 
 test('video uses the shared more menu and scopes edit and collections to current management permissions', async () => {

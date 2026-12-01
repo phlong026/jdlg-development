@@ -78,6 +78,10 @@ Page({
     }
   },
 
+  onShow() {
+    if (wx.hideShareMenu) wx.hideShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] });
+  },
+
   getPreviewContainerWidthPx(): number {
     try {
       const systemInfo = (wx.getWindowInfo ? Object.assign({}, wx.getDeviceInfo && wx.getDeviceInfo(), wx.getWindowInfo(), wx.getAppBaseInfo && wx.getAppBaseInfo()) : wx.getSystemInfoSync());
@@ -144,10 +148,7 @@ Page({
   },
 
   onShareAppMessage() {
-    return {
-      title: this.data.title || '甲第灵光 · 模板预览',
-      path: '/pages/template/template',
-    };
+    return {};
   },
 });
 

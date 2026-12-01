@@ -11,6 +11,7 @@ Page({
   onShow() {
     const token = String(wx.getStorageSync('token') || '');
     if (token !== this._token) {
+      this._videoShareSheet = null;
       this.stopPolling(); this.abortDownload(); this.closeNoteAdoption(); this.closeVideoPreview(); this._contentAdoptionAttempt = null;
       this._token = token; this._epoch = (this._epoch || 0) + 1; this._visible = true;
       this.setData({ batch: null, snapshot: {}, results: [], loading: !!token, error: token ? '' : '请先登录', adoptingResultID: '', cancelling: false });
@@ -19,12 +20,17 @@ Page({
     }
     if (this._visible === false) { this._visible = true; return this.load(true); }
   },
-  onHide() { this.closeNoteAdoption(); this.closeVideoPreview(); this._contentAdoptionAttempt = null; this.setData({ adoptingResultID: '' }); this._visible = false; this._epoch = (this._epoch || 0) + 1; this.stopPolling(); this.abortDownload(); },
+  onHide() { this._videoShareSheet = null; this.closeNoteAdoption(); this.closeVideoPreview(); this._contentAdoptionAttempt = null; this.setData({ adoptingResultID: '' }); this._visible = false; this._epoch = (this._epoch || 0) + 1; this.stopPolling(); this.abortDownload(); },
   onUnload() { this._unloaded = true; this.onHide(); },
   current(epoch) { return !this._unloaded && this._token === String(wx.getStorageSync('token') || '') && (epoch === undefined || epoch === this._epoch); },
   session() { return { epoch: this._sessionEpoch, token: this._token }; },
   ownsSession(session) { return !!session && session.epoch === this._sessionEpoch && session.token === this._token && this.current(); },
-  abortDownload() { if (this._downloadTask) { if (this._downloadTask.abort) this._downloadTask.abort(); if (typeof wx.hideLoading === 'function') wx.hideLoading(); } this._downloadTask = null; this._downloadAttempt = null; },
+  abortDownload() {
+    const task = this._downloadTask, loading = this._downloadAttempt?.loading;
+    this._downloadTask = null; this._downloadAttempt = null;
+    if (task?.abort) task.abort();
+    if ((task || loading) && typeof wx.hideLoading === 'function') wx.hideLoading();
+  },
   stopPolling() { if (this._pollTimer) clearTimeout(this._pollTimer); this._pollTimer = null; },
   schedulePoll() {
     this.stopPolling();
@@ -91,25 +97,75 @@ Page({
     this.setData({ error: '视频播放失败，请重新打开预览' });
   },
   download(event) {
-    const session = this.session(), index = Number(event.currentTarget.dataset.index), item = this.data.results[index];
-    if (!item.playback_url) return;
-    this.abortDownload(); wx.showLoading({ title: '正在下载' });
-    const attempt = {}; this._downloadAttempt = attempt;
-    const task = wx.downloadFile({
-      url: item.playback_url,
-      success: response => {
-        if (!this.ownsSession(session) || this._downloadAttempt !== attempt) return;
-        this._downloadTask = null; wx.hideLoading();
-        if (response.statusCode !== 200) { this._downloadAttempt = null; this.setData({ error: '视频下载失败，请刷新播放地址后重试' }); return; }
-        wx.saveVideoToPhotosAlbum({
-          filePath: response.tempFilePath,
-          success: () => { if (this.ownsSession(session) && this._downloadAttempt === attempt) { this._downloadAttempt = null; wx.showToast({ title: '已保存到相册', icon: 'success' }); } },
-          fail: error => { if (this.ownsSession(session) && this._downloadAttempt === attempt) { this._downloadAttempt = null; this.setData({ error: /auth deny|authorize/i.test(String(error && error.errMsg || '')) ? '未获得相册权限，请在设置中允许后重试' : '保存相册失败，请重试' }); } },
-        });
+    const item = this.data.results[Number(event.currentTarget.dataset.index)];
+    if (item?.result_id) return this.exportVideo(item.result_id, 'album');
+  },
+  openVideoShare(event) {
+    const item = this.data.results[Number(event.currentTarget.dataset.index)];
+    if (item?.status !== 'completed' || !this._token || !this.current() || this._visible === false || this._downloadAttempt || this._videoShareSheet) return;
+    const session = this.session();
+    const sheet = this._videoShareSheet = {};
+    const actions = typeof wx.shareFileMessage === 'function'
+      ? [{ label: '转发视频给好友或群聊', mode: 'chat' }, { label: '保存视频发朋友圈', mode: 'moments' }]
+      : [{ label: '保存到相册后分享', mode: 'moments' }];
+    wx.showActionSheet({
+      itemList: actions.map(action => action.label),
+      success: result => {
+        if (this._videoShareSheet !== sheet) return;
+        this._videoShareSheet = null;
+        const action = actions[result.tapIndex];
+        if (action && this.ownsSession(session) && this._visible !== false) void this.exportVideo(item.result_id, action.mode);
       },
-      fail: error => { if (!this.ownsSession(session) || this._downloadAttempt !== attempt) return; this._downloadTask = null; this._downloadAttempt = null; wx.hideLoading(); if (!/abort/i.test(String(error && error.errMsg || ''))) this.setData({ error: '网络下载失败，请重试' }); },
+      fail: () => { if (this._videoShareSheet === sheet) this._videoShareSheet = null; },
     });
-    attempt.task = task; this._downloadTask = task;
+  },
+  async exportVideo(resultID, mode) {
+    if (!this._token || !this.current() || this._visible === false || this._downloadAttempt ||
+      !this.data.results.some(item => item.result_id === resultID && (item.status === 'completed' || mode === 'album' && item.playback_url))) return;
+    const session = this.session();
+    const attempt = this._downloadAttempt = { loading: true };
+    const current = () => this._downloadAttempt === attempt && this.ownsSession(session) && this._visible !== false;
+    this.setData({ error: '' });
+    wx.showLoading({ title: '正在下载' });
+    try {
+      const value = await api.playback(resultID);
+      if (!current()) return;
+      const url = String(value?.url || value?.playback_url || '');
+      if (!url || !this.data.results.some(item => item.result_id === resultID)) throw new Error('视频暂不可用，请刷新后重试');
+      const filePath = await new Promise((resolve, reject) => {
+        this._downloadTask = wx.downloadFile({
+          url: url.startsWith('/') ? api.ORIGIN + url : url,
+          timeout: 60000,
+          success: response => {
+            if (response.statusCode === 200 && response.tempFilePath) resolve(response.tempFilePath);
+            else reject(new Error('视频下载失败，请重试'));
+          },
+          fail: error => {
+            const blocked = value?.delivery_type === 'direct' && /domain.*list/i.test(String(error?.errMsg || ''));
+            reject(new Error(blocked ? '请先保存到创作素材，再分享这条视频' : '网络下载失败，请重试'));
+          },
+        });
+      });
+      if (!current()) return;
+      this._downloadTask = null; attempt.loading = false; wx.hideLoading();
+      // Only the local MP4 reaches WeChat; the playback URL is scoped to this account.
+      await new Promise((resolve, reject) => {
+        if (mode === 'chat') wx.shareFileMessage({ filePath, fileName: 'AI 视频.mp4', success: resolve, fail: reject });
+        else wx.saveVideoToPhotosAlbum({ filePath, success: resolve, fail: reject });
+      });
+      if (!current() || mode === 'chat') return;
+      if (mode === 'moments') wx.showModal({ title: '视频已保存', content: '可在微信聊天中选择相册视频，或到朋友圈从相册选取该视频发布。', showCancel: false });
+      else wx.showToast({ title: '已保存到相册', icon: 'success' });
+    } catch (error) {
+      if (!current() || String(error?.errMsg || '').includes('cancel')) return;
+      const fallback = mode === 'chat' ? '转发失败，请重试' : '保存相册失败，请重试';
+      this.setData({ error: /auth deny|authorize/i.test(String(error?.errMsg || '')) ? '未获得相册权限，请在设置中允许后重试' : error?.message || fallback });
+    } finally {
+      if (this._downloadAttempt === attempt) {
+        this._downloadTask = null; this._downloadAttempt = null;
+        if (attempt.loading) wx.hideLoading();
+      }
+    }
   },
   async retain(event) {
     const session = this.session();

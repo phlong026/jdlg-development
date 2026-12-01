@@ -39,6 +39,7 @@ test('原生详情先渲染生成画布，再渲染任务设置与真实费用',
     assert.ok(page.includes(text), text);
   }
   assert.doesNotMatch(page, /保存相册|用于内容创作|fullscreen-video/);
+  assert.match(page, /"bindtap":"openVideoShare"/);
 });
 
 test('原生详情区分排队和失败，不把缺失成片写成成功', t => {
@@ -48,7 +49,7 @@ test('原生详情区分排队和失败，不把缺失成片写成成功', t => 
   assert.match(queued, /等待处理/);
   assert.match(queued, /取消排队任务/);
   assert.match(queued, /0 灵石/);
-  assert.doesNotMatch(queued, /播放视频|保存相册/);
+  assert.doesNotMatch(queued, /播放视频|保存相册|分享视频/);
   const failed = render({ statusLabel: '失败', batch: { status: 'failed', charge: {}, error_message: '素材处理失败' } });
   assert.match(failed, /素材处理失败/);
   assert.doesNotMatch(failed, /等待生成结果|取消排队任务|播放视频|undefined 灵石/);

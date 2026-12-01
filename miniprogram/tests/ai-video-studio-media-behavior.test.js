@@ -644,3 +644,99 @@ test('video playback requests cannot reopen a hidden task detail', async () => {
   assert.equal(page.data.previewURL, '');
   assert.equal(page.data.results[0].playback_url, '');
 });
+
+test('a completed result shares the downloaded MP4 to a chat or saves it for Moments', async () => {
+  const calls = [];
+  let choose;
+  let response;
+  const wx = {
+    getStorageSync: () => 'token',
+    showActionSheet: options => { choose = options.success; },
+    showLoading() {},
+    hideLoading() {},
+    downloadFile(options) { calls.push(['download', options.url]); response = options.success; return {}; },
+    shareFileMessage(options) { calls.push(['file', options.filePath, options.fileName]); options.success(); },
+    saveVideoToPhotosAlbum(options) { calls.push(['album', options.filePath]); options.success(); },
+    showModal(options) { calls.push(['guide', options.content]); },
+  };
+  const api = { ORIGIN: 'https://api.example.com', playback: async id => {
+    calls.push(['playback', id]);
+    return { url: '/fresh.mp4' };
+  } };
+  const page = mount(loadPage('detail', api, wx), {
+    results: [{ result_id: 'result-a', status: 'completed' }, { result_id: 'result-b', status: 'completed' }],
+  }, wx);
+  const press = index => page.openVideoShare({ currentTarget: { dataset: { index } } });
+
+  press(0);
+  page.data.results.reverse(); // Polling may reorder rows while the native sheet is open.
+  choose({ tapIndex: 0 });
+  await tick();
+  response({ statusCode: 200, tempFilePath: 'wxfile://original' });
+  await tick();
+  assert.deepEqual(calls, [
+    ['playback', 'result-a'],
+    ['download', 'https://api.example.com/fresh.mp4'],
+    ['file', 'wxfile://original', 'AI 视频.mp4'],
+  ]);
+
+  press(0);
+  choose({ tapIndex: 1 });
+  await tick();
+  response({ statusCode: 200, tempFilePath: 'wxfile://other' });
+  await tick();
+  assert.deepEqual(calls.slice(3, 6), [
+    ['playback', 'result-b'],
+    ['download', 'https://api.example.com/fresh.mp4'],
+    ['album', 'wxfile://other'],
+  ]);
+  assert.match(calls[6][1], /朋友圈/);
+});
+
+test('changing accounts during a private video download cannot open the file share sheet', async () => {
+  let account = 'token';
+  let choose;
+  let downloaded;
+  let shares = 0;
+  const wx = {
+    getStorageSync: () => account,
+    showActionSheet: options => { choose = options.success; },
+    showLoading() {},
+    hideLoading() {},
+    downloadFile(options) { downloaded = options.success; return { abort() {} }; },
+    shareFileMessage() { shares += 1; },
+  };
+  const api = { playback: async () => ({ url: 'https://example.test/video.mp4' }) };
+  const page = mount(loadPage('detail', api, wx), {
+    results: [{ result_id: 'result-a', status: 'completed' }],
+  }, wx);
+  page.openVideoShare({ currentTarget: { dataset: { index: 0 } } });
+  choose({ tapIndex: 0 });
+  await tick();
+  account = 'another-account';
+  downloaded({ statusCode: 200, tempFilePath: 'wxfile://old-account' });
+  await tick();
+  assert.equal(shares, 0);
+});
+
+test('a dismissed video share sheet cannot start a download after the page returns', async () => {
+  let choose;
+  let playbacks = 0;
+  const wx = {
+    getStorageSync: () => 'token',
+    showActionSheet: options => { choose = options.success; },
+    showLoading() {},
+    hideLoading() {},
+    shareFileMessage() {},
+  };
+  const page = mount(loadPage('detail', { playback: async () => { playbacks += 1; return {}; } }, wx), {
+    results: [{ result_id: 'result-a', status: 'completed' }],
+  }, wx);
+  page.load = () => {};
+  page.openVideoShare({ currentTarget: { dataset: { index: 0 } } });
+  page.onHide();
+  page.onShow();
+  choose({ tapIndex: 0 });
+  await tick();
+  assert.equal(playbacks, 0);
+});

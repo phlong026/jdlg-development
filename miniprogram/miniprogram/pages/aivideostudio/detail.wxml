@@ -59,6 +59,7 @@
               <button wx:if="{{item.playback_url}}" class="detail-action detail-action--primary" data-index="{{index}}" bindtap="download">保存相册</button>
               <button wx:if="{{item.status === 'completed' && !item.retained}}" class="detail-action detail-action--secondary" data-index="{{index}}" bindtap="retain">保存到创作素材</button>
             </view>
+            <view wx:if="{{item.status === 'completed'}}" class="detail-output-actions"><button class="detail-action detail-action--secondary" data-index="{{index}}" bindtap="openVideoShare">分享视频</button></view>
             <block wx:if="{{item.retained}}">
               <text class="detail-retained">已保存到素材</text>
               <view class="detail-output-actions">

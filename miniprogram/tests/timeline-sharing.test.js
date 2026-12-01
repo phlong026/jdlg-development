@@ -20,7 +20,7 @@ function loadPage(name, wx = {}) {
   const dependency = new Proxy({}, {
     get: (_, key) => {
       if (key === 'resolveAssetPath' || key === 'normalizeCosUrl') return value => value;
-      if (key === 'prepareShareCardImage') return async value => value;
+      if (key === 'prepareShareCardImage' || key === 'prepareTimelineShareImage') return async value => value;
       if (key === 'prefetchShareCardImage') return () => {};
       return () => {};
     },
@@ -134,6 +134,66 @@ test('模板详情先打开好友菜单，等自己的方图就绪才打开朋�
   const showCount = shown.length;
   page.setData({ timelineShareReady: true });
   assert.equal(shown.length, showCount);
+});
+
+test('灵感案例只有在详情可打开时显示转发，好友和朋友圈都保留原案例 ID', async () => {
+  const menus = new Set();
+  let request;
+  const wx = {
+    showShareMenu: options => options.menus.forEach(menu => menus.add(menu)),
+    hideShareMenu: options => options.menus.forEach(menu => menus.delete(menu)),
+    showToast() {},
+    request: options => { request = options; },
+  };
+  const { wrapPage } = loadTracking(wx);
+  const definition = loadPage('inspirationdetail', wx);
+  const page = {
+    ...wrapPage(definition),
+    route: 'pages/inspirationdetail/inspirationdetail',
+    data: { ...definition.data },
+    setData(value, callback) { Object.assign(this.data, value); if (callback) callback(); },
+  };
+  page.onLoad({ id: '17' });
+  page.onShow();
+  assert.equal(request.url, 'https://api.jiadilingguang.com/api/v1/miniprogram/inspirations/17');
+  assert.equal(menus.size, 0);
+  assert.equal(page.onShareAppMessage().path, undefined);
+  assert.equal(page.onShareTimeline().query, undefined);
+
+  const image = 'https://static.example.com/inspiration.jpg';
+  request.success({ statusCode: 200, data: { code: 0, data: { id: 17, title: '灵感案例', cover_image: image } } });
+  assert.deepEqual([...menus], ['shareAppMessage', 'shareTimeline']);
+  const friendShare = page.onShareAppMessage();
+  assert.equal(friendShare.path, '/pages/inspirationdetail/inspirationdetail?id=17');
+  assert.equal((await friendShare.promise).imageUrl, image);
+  assert.equal(page.onShareTimeline().query, 'id=17');
+  assert.equal(page.onShareTimeline().imageUrl, image);
+
+  await page.loadDetail(true);
+  request.success({ statusCode: 404, data: { code: 404, msg: '灵感内容不存在' } });
+  assert.equal(menus.size, 0);
+  assert.equal(page.onShareAppMessage().path, undefined);
+  assert.equal(page.onShareTimeline().query, undefined);
+});
+
+test('编辑和发布前的模板预览不提供好友或朋友圈转发，也不返回未发布的标题', () => {
+  const menus = new Set(['shareAppMessage', 'shareTimeline']);
+  const wx = {
+    showShareMenu: options => options.menus.forEach(menu => menus.add(menu)),
+    hideShareMenu: options => options.menus.forEach(menu => menus.delete(menu)),
+  };
+  const { wrapPage } = loadTracking(wx);
+  const definition = loadPage('templatepreview', wx);
+  const page = {
+    ...wrapPage(definition),
+    route: 'pages/templatepreview/templatepreview',
+    data: { ...definition.data, title: '未发布模板' },
+  };
+  page.onShow();
+  assert.equal(menus.size, 0);
+  assert.equal(page.onShareAppMessage().path, undefined);
+  assert.equal(page.onShareAppMessage().title, undefined);
+  assert.equal(page.onShareTimeline().query, undefined);
 });
 
 test('share menu errors are logged and do not interrupt the page lifecycle', () => {

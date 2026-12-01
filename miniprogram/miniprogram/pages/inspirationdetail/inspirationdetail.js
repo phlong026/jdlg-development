@@ -14,6 +14,7 @@ Page({
     data: {
         inspirationId: 0,
         loading: true,
+        contentReady: false,
         detail: null,
         currentImage: '',
         shareImageUrl: '',
@@ -27,15 +28,15 @@ Page({
     onLoad(options) {
         this.initLayoutMetrics();
         const inspirationId = Number(options?.id || 0);
-        this.setData({ inspirationId });
-        if (!inspirationId) {
+        this.setData({ inspirationId, contentReady: false });
+        if (!Number.isSafeInteger(inspirationId) || inspirationId <= 0) {
             wx.showToast({ title: '参数错误', icon: 'none' });
             setTimeout(() => this.onBack(), 300);
             return;
         }
         const cachedDetail = (0, perf_1.getPageCache)(buildInspirationDetailCacheKey(inspirationId));
         this.loadFavoriteState();
-        if (cachedDetail) {
+        if (cachedDetail && Number(cachedDetail.id) === inspirationId) {
             this.applyDetail(cachedDetail);
             void this.loadDetail(true);
             return;
@@ -173,6 +174,7 @@ Page({
             detail,
             currentImage: shareSourceUrl,
             loading: false,
+            contentReady: true,
             ...(sourceChanged ? { shareImageSourceUrl: shareSourceUrl, shareImageUrl: '', timelineShareImageUrl: '' } : {}),
         });
         void (0, perf_1.prefetchImages)([normalizedCover, ...normalizedImages], 2);
@@ -187,7 +189,7 @@ Page({
             method: 'GET',
             success: (res) => {
                 const response = (res.data || {});
-                if (res.statusCode === 200 && response.code === 0 && response.data) {
+                if (res.statusCode === 200 && response.code === 0 && response.data && Number(response.data.id) === this.data.inspirationId) {
                     const detail = {
                         ...response.data,
                         created_at: this.formatDate(String(response.data.created_at || '')),
@@ -196,7 +198,8 @@ Page({
                     this.applyDetail(detail);
                     return;
                 }
-                this.setData({ loading: false });
+                const unavailable = res.statusCode === 403 || res.statusCode === 404;
+                this.setData({ loading: false, ...(unavailable ? { contentReady: false } : {}) });
                 wx.showToast({ title: response.msg || '加载失败', icon: 'none' });
             },
             fail: () => {
@@ -206,6 +209,8 @@ Page({
         });
     },
     onShareAppMessage() {
+        if (!this.data.contentReady)
+            return {};
         const title = this.data.detail?.title || '模板详情';
         const sourceUrl = this.data.shareImageSourceUrl;
         const share = {
@@ -226,6 +231,8 @@ Page({
         return { ...share, promise };
     },
     getTimelineSharePayload() {
+        if (!this.data.contentReady)
+            return {};
         return {
             title: this.data.detail?.title || '模板详情',
             query: `id=${this.data.inspirationId}`,
