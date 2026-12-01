@@ -578,7 +578,7 @@ test('multi-select media uploads serially and batches state updates with failure
 test('image upload keeps the original while using a compressed local thumbnail for display', async () => {
   const uploads = [];
   const compressions = [];
-  const { page, imagePreviews } = loadEditor({
+  const { page } = loadEditor({
     uploadWorkbenchMedia: async (filePath, _kind, _owner, _rights, _originalName, coverBase64) => {
       uploads.push({ filePath, coverBase64 });
       return { media_id: 'image-one', kind: 'image' };
@@ -603,7 +603,8 @@ test('image upload keeps the original while using a compressed local thumbnail f
   assert.equal(page.data.media[0].thumbnail_path, 'tmp://one-compressed.jpg');
   assert.equal(page.data.media[0].local_path, 'tmp://one-original.jpg');
   await page.openGalleryImage({ currentTarget: { dataset: { mediaId: 'image-one' } } });
-  assert.equal(imagePreviews[0].current, 'tmp://one-original.jpg', '点击缩略图应查看原图');
+  const preview = page.data.galleryImagePreview;
+  assert.equal(preview.images[preview.index].path, 'tmp://one-original.jpg', '点击缩略图应查看原图');
 });
 
 test('image upload falls back to the original preview when local compression fails', async () => {

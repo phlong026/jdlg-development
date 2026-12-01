@@ -8,6 +8,7 @@ const compiler = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.a
 const options = { skip: !fs.existsSync(compiler) && 'Set WXML_COMPILER to the installed WeChat compiler' };
 const root = path.resolve(__dirname, '..');
 const pricing = require('../miniprogram/utils/renovation-pricing');
+const finalPricing = require('../miniprogram/utils/renovation-final-price');
 const { createV3Input } = require('../miniprogram/utils/renovation-v3');
 
 function render(file, data) {
@@ -29,7 +30,7 @@ test('装修表单和报告不重复显示估算声明，未计价项目保留�
   assert.ok(!summary.includes('楼梯墙贴砖'));
   let definition, dialog;
   vm.runInNewContext(fs.readFileSync(path.join(root, 'miniprogram/components/renovation-report/index.js'), 'utf8'), {
-    Component(value) { definition = value; }, wx: { showModal(options) { dialog = options; } },
+    require: () => finalPricing, Component(value) { definition = value; }, wx: { showModal(options) { dialog = options; } },
   });
   definition.methods.showPendingScopes.call({ data: { pendingScopes: ['楼梯墙贴砖', '全屋配套外窗'] } });
   assert.equal(dialog.content, '楼梯墙贴砖、全屋配套外窗');
@@ -38,7 +39,7 @@ test('装修表单和报告不重复显示估算声明，未计价项目保留�
 test('新版工程量只在展示时保留三位小数', () => {
   let definition;
   vm.runInNewContext(fs.readFileSync(path.join(root, 'miniprogram/components/renovation-report/index.js'), 'utf8'),
-    { Component(value) { definition = value; } });
+    { require: () => finalPricing, Component(value) { definition = value; } });
   const estimate = pricing.estimateRenovation({ ...pricing.createDefaultRenovationInput(), villaScope: { ceiling: 'shaped' } });
   const component = { ...definition.methods, data: { ...definition.data, report: { renovation: estimate } },
     setData(next) { Object.assign(this.data, next); } };

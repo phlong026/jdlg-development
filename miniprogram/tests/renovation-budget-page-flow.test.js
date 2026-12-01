@@ -770,6 +770,7 @@ test('报告只渲染最终价格，空间和附加费用的显示同时按最�
   assert.equal(viewItem.materialUnitPrice, Number((baseItem.materialUnitPrice * 0.95).toFixed(6)));
   assert.equal(Number((viewItem.materialUnitPrice + viewItem.laborAuxUnitPrice).toFixed(6)), viewItem.unitPriceText);
   const { page } = loadPage('result');
+  page.setData({ record: { input: pricing.createDefaultRenovationInput(), selections: {} } });
   page.onItemEdit({ detail: { item: viewItem } });
   assert.equal(page.data.editingItem.materialUnitPrice, viewItem.materialUnitPrice);
   assert.equal(page.data.editingItem.laborAuxUnitPrice, viewItem.laborAuxUnitPrice);
