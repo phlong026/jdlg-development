@@ -492,7 +492,7 @@ Page({
   promptTemplateNoteLogin() {
     wx.showModal({
       title: '登录后另存图文笔记',
-      content: '登录后可将自己发布到模板广场的作品存为图文草稿。',
+      content: '登录后可将模板广场的作品存入自己的图文草稿。',
       confirmText: '去登录',
       success: (result) => {
         if (result.confirm) wx.navigateTo({ url: '/pages/login/login' });
@@ -525,7 +525,7 @@ Page({
         this.promptTemplateNoteLogin();
       } else if (error?.statusCode === 403 || error?.statusCode === 404) {
         const content = error.message === '该模板不可存为图文笔记'
-          ? '仅支持另存自己发布到模板广场的作品。' : error.message;
+          ? '该模板可能已下架或暂时不可用。' : error.message;
         wx.showModal({ title: '暂时无法另存', content, showCancel: false });
       } else {
         wx.showToast({ title: error?.message || '保存图文笔记失败', icon: 'none' });

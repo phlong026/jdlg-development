@@ -17,10 +17,20 @@ import (
 	"service/tracking"
 )
 
-func templateImportImageURLs(template *model.Template) []string {
-	images := model.ParseImageURLList(template.Images)
+func templateImportImageURLs(template *model.Template, paidLocked bool) []string {
+	preview, thumbnail := template.PreviewURL, template.Thumbnail
+	var images []string
+	if paidLocked {
+		thumbnail, preview, _ = publicTemplateMediaFields(template)
+	} else {
+		images = model.ParseImageURLList(template.Images)
+	}
 	if len(images) == 0 {
-		images = []string{template.PreviewURL}
+		if strings.TrimSpace(preview) != "" {
+			images = []string{preview}
+		} else {
+			images = []string{thumbnail}
+		}
 	}
 	seen := make(map[string]bool, len(images))
 	unique := make([]string, 0, len(images))
@@ -34,7 +44,7 @@ func templateImportImageURLs(template *model.Template) []string {
 	return unique
 }
 
-func newTemplateContentImportHandler(svc *tracking.Service, lookup func(int64) (*model.Template, error), fetch importMediaFetch, scopeFor func(*gin.Context) tracking.Scope) gin.HandlerFunc {
+func newTemplateContentImportHandler(svc *tracking.Service, lookup func(int64) (*model.Template, error), hasUnlocked func(int64, int64) (bool, error), fetch importMediaFetch, scopeFor func(*gin.Context) tracking.Scope) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var input struct {
 			TemplateID int64 `json:"template_id"`
@@ -53,7 +63,7 @@ func newTemplateContentImportHandler(svc *tracking.Service, lookup func(int64) (
 			return
 		}
 		template, err := lookup(input.TemplateID)
-		if err != nil || !isPublicSquareTemplate(template) || template.ID != input.TemplateID || template.CreatorUserID != scope.Actor {
+		if err != nil || !isPublicSquareTemplate(template) || template.ID != input.TemplateID {
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusNotFound, Message: "该模板不可存为图文笔记"})
 			return
 		}
@@ -61,7 +71,18 @@ func newTemplateContentImportHandler(svc *tracking.Service, lookup func(int64) (
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusServiceUnavailable, Message: "内容创作暂不可用，请稍后重试"})
 			return
 		}
-		images := templateImportImageURLs(template)
+		own := template.CreatorUserID == scope.Actor
+		paidLocked := !own && !template.IsFree && template.Price > 0
+		if paidLocked {
+			unlocked, unlockErr := hasUnlocked(scope.Actor, template.ID)
+			if unlockErr != nil {
+				log.Printf("[template-import] error operation=check_unlock template_id=%d error_type=%T", template.ID, unlockErr)
+				trackingResponse(c, nil, tracking.ErrUnavailable)
+				return
+			}
+			paidLocked = !unlocked
+		}
+		images := templateImportImageURLs(template, paidLocked)
 		title := clipImportText(template.Name, 80)
 		if len(images) == 0 || len(images) > 50 || title == "" {
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusUnprocessableEntity, Message: "模板标题或图片不完整，暂无法导入"})
@@ -101,9 +122,13 @@ func newTemplateContentImportHandler(svc *tracking.Service, lookup func(int64) (
 		// response was lost or the designer reopened the template detail.
 		identity, _ := json.Marshal([]any{owner, template.ID, title, string(body)})
 		hash := sha256.Sum256(identity)
+		rights := "authorized"
+		if own {
+			rights = "own"
+		}
 		content, err := svc.SaveContent(ctx, scope, "", tracking.Draft{
 			Title: title, Body: string(body), BodyFormat: "article_v2", MediaIDs: mediaIDs, CoverID: mediaIDs[0],
-			Rights: "own", Owner: owner, SourceNote: fmt.Sprintf("来自模板广场作品 #%d", template.ID),
+			Rights: rights, Owner: owner, SourceNote: fmt.Sprintf("来自模板广场作品 #%d", template.ID),
 			IdempotencyKey: "import-template-" + base64.RawURLEncoding.EncodeToString(hash[:24]),
 		})
 		trackingResponse(c, gin.H{"content_id": content.ID, "status": content.Status}, err)
