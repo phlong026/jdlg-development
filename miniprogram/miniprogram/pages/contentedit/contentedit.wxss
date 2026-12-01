@@ -744,6 +744,8 @@ button.gallery-add-tile {
 .gallery-copy-group .intro-field,
 .video-copy-group .intro-field { border-top: 0; }
 textarea.compact-intro { box-sizing: border-box; width: 100%; min-height: 72rpx; margin-top: 4rpx; padding: 8rpx 0; border: 0; background: transparent; line-height: 1.75; }
+/* 长正文在输入框内滚动，换行时不重新撑高外层页面。 */
+textarea.gallery-body-input { height: 240rpx; }
 .video-cover-row { display: flex; align-items: center; justify-content: space-between; padding: 18rpx 22rpx; color: #6d6258; font-size: 24rpx; }
 .video-cover-row image { width: 104rpx; height: 78rpx; border-radius: 10rpx; }
 .video-field-head { display: flex; align-items: center; justify-content: space-between; gap: 16rpx; }
