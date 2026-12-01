@@ -396,14 +396,19 @@ Page({
     if (this.data.layoutReadOnly) return;
     if (!this.prepareInlineEditorMutation({ preserveGenerated: true })) return;
     const text = String(event.detail.value || '');
-    const media = this.data.blocks.filter(block => block.kind === 'image' || block.kind === 'video');
+    const previous = this.data.blocks;
+    const media = previous.filter(block => block.kind === 'image' || block.kind === 'video');
     const blocks = text.trim() ? media.concat(textBlock(text)) : media;
     const next = blocks.length ? blocks : [textBlock('')];
-    this.setData({ postText: text, blocks: next, ...blockViews(next, this.data.media), preview: null, notice: '有未保存修改' });
+    const mediaMoved = media.some((block, index) => block !== previous[index]);
+    // Ordinary social-note typing does not change the media cards or their indices.
+    const views = mediaMoved || this.data.presentation === 'article' ? blockViews(next, this.data.media) : {};
+    this.setData({ postText: text, blocks: next, ...views, preview: null, notice: '有未保存修改' });
   },
   onEditorKeyboardHeight(event) {
-    const height = Number(event.detail && event.detail.height);
-    this.setData({ keyboardHeight: Number.isFinite(height) ? Math.max(0, height) : 0 });
+    const value = Number(event.detail && event.detail.height);
+    const height = Number.isFinite(value) ? Math.max(0, value) : 0;
+    if (height !== this.data.keyboardHeight) this.setData({ keyboardHeight: height });
   },
   selectBlock(event) { this.setData({ activeBlockIndex: Number(event.currentTarget.dataset.index) }); },
   startGalleryTouch() { this._galleryLongPressed = false; },
