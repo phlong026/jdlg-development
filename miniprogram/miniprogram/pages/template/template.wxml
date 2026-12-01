@@ -137,8 +137,9 @@
         </view>
 
         <view class="load-more" wx:if="{{loading && displayCards.length > 0}}">加载中...</view>
+        <button class="template-list-retry" wx:elif="{{listRetryMode}}" bindtap="retryTemplateList">{{listRetryMode === 'more' ? '重试加载更多' : '重新加载模板'}}</button>
         <view class="load-more" wx:elif="{{!hasMore && displayCards.length > 0}}">没有更多了</view>
-        <view class="empty-tip" wx:if="{{!loading && displayCards.length === 0}}">{{emptyTipText}}</view>
+        <view class="empty-tip" wx:if="{{!loading && !listRetryMode && displayCards.length === 0}}">{{emptyTipText}}</view>
       </view>
     </view>
   </view>

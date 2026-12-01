@@ -44,6 +44,7 @@ function loadPage(relativePath, { token = '', userInfo, shareImages } = {}) {
     wx: {
       getStorageSync: key => storage[key],
       request: options => { requests.push(options); return { abort() {} }; },
+      getImageInfo() {},
       getSystemInfoSync: () => ({}),
       getWindowInfo: () => ({}), getDeviceInfo: () => ({}), getAppBaseInfo: () => ({}),
       getMenuButtonBoundingClientRect: () => ({ bottom: 0 }),
@@ -65,6 +66,79 @@ test('anonymous home and template square prefetch list images without protected 
   square.page.warmLeadingCards([{ id: 12, image: 'https://img/12.jpg', targetType: 'template', cardKey: 'template:12' }]);
   assert.deepEqual(square.requests, []);
   assert.deepEqual(square.prefetchedImages, ['https://img/12.jpg']);
+});
+
+function respondWithTemplates(request, ids, total) {
+  request.success({ statusCode: 200, data: { code: 0, data: {
+    total,
+    list: ids.map(id => ({ id, main_tab: 'scene', thumbnail: `https://img/${id}.jpg` })),
+  } } });
+}
+
+test('the template square loads the default scene in server pages and stops at the reported total', async () => {
+  const { page, requests } = loadPage('pages/template/template.js');
+  const first = page.loadTemplates(true);
+  assert.deepEqual({ ...requests[0].data }, { main_tab: 'scene', page: 1, page_size: 12 });
+  respondWithTemplates(requests[0], Array.from({ length: 12 }, (_, index) => index + 1), 13);
+  await first;
+  assert.equal(page.data.displayCards.length, 12);
+  assert.equal(page.data.hasMore, true);
+
+  const next = page.onReachBottom();
+  assert.deepEqual({ ...requests[1].data }, { main_tab: 'scene', page: 2, page_size: 12 });
+  respondWithTemplates(requests[1], [13], 13);
+  await next;
+  assert.deepEqual(Array.from(page.data.displayCards, card => card.id), Array.from({ length: 13 }, (_, index) => index + 1));
+  assert.equal(page.data.hasMore, false);
+  await page.onReachBottom();
+  assert.equal(requests.length, 2);
+});
+
+test('the template square can retry its first page and preserves cards when retrying the next page', async () => {
+  const { page, requests } = loadPage('pages/template/template.js');
+  const first = page.loadTemplates(true);
+  requests[0].fail({ errMsg: 'request:fail timeout' });
+  await first;
+  assert.equal(page.data.listRetryMode, 'first');
+
+  const retryFirst = page.retryTemplateList();
+  assert.equal(requests[1].data.page, 1);
+  respondWithTemplates(requests[1], Array.from({ length: 12 }, (_, index) => index + 1), 13);
+  await retryFirst;
+  assert.equal(page.data.listRetryMode, '');
+
+  const next = page.onReachBottom();
+  requests[2].success({ statusCode: 503, data: {} });
+  await next;
+  assert.equal(page.data.listRetryMode, 'more');
+  assert.equal(page.data.displayCards.length, 12);
+  await page.onReachBottom();
+  assert.equal(requests.length, 3);
+
+  const retryNext = page.retryTemplateList();
+  assert.equal(requests[3].data.page, 2);
+  respondWithTemplates(requests[3], [13], 13);
+  await retryNext;
+  assert.equal(page.data.listRetryMode, '');
+  assert.equal(page.data.displayCards.length, 13);
+});
+
+test('template keyword and subcategory browsing retain exact category filtering', async () => {
+  for (const keyword of ['', '外观']) {
+    const { page, requests } = loadPage('pages/template/template.js');
+    page.data.subTabs = [{ value: 'villa_exterior', label: '乡墅外观' }];
+    page.data.searchKeyword = keyword;
+    const pending = page.loadTemplates(true);
+    assert.match(requests[0].url, keyword ? /\/templates\/search$/ : /\/templates$/);
+    assert.equal(requests[0].data.page_size, 500);
+    requests[0].success({ statusCode: 200, data: { code: 0, data: { total: 3, list: [
+      { id: 1, main_tab: 'scene', sub_tab: '' },
+      { id: 2, main_tab: 'scene', sub_tab: 'villa_exterior' },
+      { id: 3, main_tab: 'style', sub_tab: 'villa_exterior' },
+    ] } } });
+    await pending;
+    assert.deepEqual(Array.from(page.data.displayCards, card => card.id), [2]);
+  }
 });
 
 test('registered users retain home and template protected-detail warming', () => {

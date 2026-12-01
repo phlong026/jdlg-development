@@ -505,15 +505,23 @@ async function requestTemplateListByMainTab(mainTab: MainTabItem, subTab: SubTab
     };
   }
 
+  // Search and category filters still need local matching for untagged records.
+  const serverPaged = !isInspirationMainTab(mainTab) && !subTab?.value && !thirdTab?.value;
   const result = await requestListApi<TemplateApiListItem>('/api/v1/miniprogram/templates', {
     main_tab: mainTab.value,
-    page: 1,
-    page_size: TEMPLATE_FETCH_BATCH_SIZE,
+    page: serverPaged ? page : 1,
+    page_size: serverPaged ? pageSize : TEMPLATE_FETCH_BATCH_SIZE,
   });
   if (!result) {
     return null;
   }
-  const filteredList = (Array.isArray(result.list) ? result.list : []).filter((item: TemplateApiListItem) => matchesTemplateSelection(item, mainTab, subTab, thirdTab));
+  const filteredList = (result.list || []).filter((item) => matchesTemplateSelection(item, mainTab, subTab, thirdTab));
+  if (serverPaged) {
+    return {
+      list: filteredList,
+      hasMore: result.total === undefined ? (result.list || []).length === pageSize : result.total > page * pageSize,
+    };
+  }
   return {
     list: paginateTemplateItems(filteredList, page, pageSize),
     hasMore: filteredList.length > page * pageSize,
@@ -631,6 +639,7 @@ Page({
     page: 1,
     pageSize: 12,
     hasMore: true,
+    listRetryMode: '' as '' | 'first' | 'more',
     emptyTipText: buildEmptyTip('场景', '乡墅外观'),
   },
 
@@ -674,10 +683,28 @@ Page({
     return true;
   },
 
-  onReachBottom() {
-    if (this.data.hasMore && !this.data.loading) {
-      this.loadTemplates(false);
+  async onReachBottom(): Promise<void> {
+    if (this.data.hasMore && !this.data.loading && !this.data.listRetryMode) {
+      await this.loadTemplates(false);
     }
+  },
+
+  async retryTemplateList(): Promise<void> {
+    if (this.data.listRetryMode && !this.data.loading) {
+      await this.loadTemplates(this.data.listRetryMode === 'first');
+    }
+  },
+
+  showTemplateListFailure(reset: boolean, message: string) {
+    if (reset) {
+      this.syncWaterfallCards([]);
+    }
+    this.setData({
+      loading: false,
+      contentReady: !reset,
+      listRetryMode: reset ? 'first' : 'more',
+      resultSummaryText: message,
+    });
   },
 
   onShareAppMessage() {
@@ -1008,7 +1035,7 @@ Page({
     this.loadTemplates(true);
   },
 
-  async loadTemplates(reset: boolean) {
+  async loadTemplates(reset: boolean): Promise<void> {
     if (this.data.loading && !this.data.initialLoadPending) {
       return;
     }
@@ -1032,6 +1059,7 @@ Page({
         this.setData({
           loading: false,
           contentReady: true,
+          listRetryMode: '',
           page: cachedEntry.nextPage,
           hasMore: cachedEntry.hasMore,
           resultSummaryText: buildSummaryText(currentMainLabel, currentThirdLabel || currentSubLabel, keyword),
@@ -1044,7 +1072,8 @@ Page({
     this.setData({
       loading: true,
       initialLoadPending: false,
-      contentReady: false,
+      contentReady: !reset,
+      listRetryMode: '',
       resultSummaryText: buildSummaryText(currentMainLabel, currentThirdLabel || currentSubLabel, keyword),
       emptyTipText: keyword ? buildSearchEmptyTip(currentMainLabel, keyword) : buildEmptyTip(currentMainLabel, currentSubLabel),
     });
@@ -1054,23 +1083,20 @@ Page({
 
     if (isInspirationMainTab(currentMainTab)) {
       const templateResult = await requestTemplateListByMainTab(currentMainTab, currentSubTab, currentThirdTab, keyword, requestPage, this.data.pageSize);
+      if (requestSerial !== this.requestSerial) {
+        return;
+      }
 
       if (templateResult && templateResult.list.length > 0) {
         mappedList = templateResult.list.map((item: TemplateApiListItem, index: number) => buildTemplateCard(item, currentMainLabel, currentSubLabel, index));
         nextHasMore = templateResult.hasMore;
       } else {
         const inspirationResult = await requestInspirationListBySubTab(keyword, requestPage, this.data.pageSize, currentSubTab);
+        if (requestSerial !== this.requestSerial) {
+          return;
+        }
         if (!templateResult && !inspirationResult) {
-          if (reset) {
-            this.syncWaterfallCards([]);
-          }
-          this.setData({
-            loading: false,
-            contentReady: false,
-            hasMore: false,
-            resultSummaryText: '模板或灵感接口暂时不可用',
-            emptyTipText: '加载失败，请稍后重试',
-          });
+          this.showTemplateListFailure(reset, '内容加载失败');
           return;
         }
 
@@ -1084,26 +1110,16 @@ Page({
       }
     } else {
       const result = await requestTemplateListByMainTab(currentMainTab, currentSubTab, currentThirdTab, keyword, requestPage, this.data.pageSize);
+      if (requestSerial !== this.requestSerial) {
+        return;
+      }
       if (!result) {
-        if (reset) {
-          this.syncWaterfallCards([]);
-        }
-        this.setData({
-          loading: false,
-          contentReady: false,
-          hasMore: false,
-          resultSummaryText: '模板接口暂时不可用',
-          emptyTipText: '加载失败，请稍后重试',
-        });
+        this.showTemplateListFailure(reset, '模板加载失败');
         return;
       }
 
       mappedList = result.list.map((item: TemplateApiListItem, index: number) => buildTemplateCard(item, currentMainLabel, currentSubLabel, index));
       nextHasMore = result.hasMore;
-    }
-
-    if (requestSerial !== this.requestSerial) {
-      return;
     }
 
     const nextCards = reset ? mappedList : [...this.data.displayCards, ...mappedList];
