@@ -350,3 +350,34 @@ func TestRenovationFinalPricingUnitDisplayMatchesClientHalfCent(t *testing.T) {
 		t.Fatal("rounding the same half cent down must not be accepted")
 	}
 }
+
+func TestItemizedRenovationKeepsExistingAccountingAndVersionedScope(t *testing.T) {
+	result := validRenovationShareResult()
+	result.Renovation.PricingVersion = "renovation-itemized-v3"
+	result.Renovation.QuantityBasis = "estimated"
+	result.DynamicNotes = []string{"待确认：全屋配套外窗", "水电仅计工辅（不含可辨认主材）"}
+	for _, row := range []struct {
+		space    int
+		id, name string
+	}{{4, "door", "门窗"}, {5, "stair", "楼梯工程"}, {5, "base", "基层工程"}, {5, "openings", "外窗工程"}} {
+		space := &result.Renovation.Spaces[row.space]
+		space.Groups = append(space.Groups, model.RenovationCostGroup{ID: row.id, Name: row.name, Amount: renovationFloat(0), Items: []model.RenovationCostItem{}})
+	}
+	if !validRenovationCostEstimateShare(result) {
+		t.Fatal("valid six-space itemized quotation rejected")
+	}
+	result.DynamicNotes = []string{"私人备注"}
+	if validRenovationCostEstimateShare(result) {
+		t.Fatal("unrecognized public note accepted")
+	}
+	result.DynamicNotes = []string{}
+	result.CostBreakdown[0].Amount++
+	if validRenovationCostEstimateShare(result) {
+		t.Fatal("forged material amount accepted")
+	}
+	result.CostBreakdown[0].Amount--
+	result.Renovation.PricingVersion = "renovation-dynamic-v2"
+	if validRenovationCostEstimateShare(result) {
+		t.Fatal("new groups accepted for a historical snapshot")
+	}
+}

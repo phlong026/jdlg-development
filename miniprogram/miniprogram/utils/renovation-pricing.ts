@@ -1,6 +1,8 @@
 // @ts-nocheck
 const { resolveRenovationGeometry } = require('./renovation-geometry');
 
+const { buildItemizedSpaces } = require('./renovation-itemized');
+
 const PRICING_VERSION = 'renovation-dynamic-v2';
 const STANDARD_MULTIPLIERS = { economy: 0.7, standard: 1, quality: 1.2 };
 const HOUSE_MULTIPLIERS = { new: 1, old: 1.1087 };
@@ -94,6 +96,10 @@ function normalizeInput(input) {
     style: input.style,
     rooms: normalizedRooms,
   };
+  if (input.villaScope !== undefined) {
+    if (!input.villaScope || typeof input.villaScope !== 'object' || Array.isArray(input.villaScope)) invalid('施工范围');
+    normalized.villaScope = cloneValue(input.villaScope);
+  }
   if (input.floors !== undefined) normalized.floors = cloneFloorValue(input.floors);
   if (input.measurement !== undefined) normalized.measurement = cloneFloorValue(input.measurement);
   return normalized;
@@ -283,27 +289,52 @@ function normalizeSelections(selections, knownIds) {
   };
 }
 
-function estimateRenovation(input, selections) {
+function calculationBasis(input) {
   const geometry = resolveRenovationGeometry(input);
   const normalizedInput = normalizeInput(geometry.input);
+  const definitions = normalizedInput.villaScope
+    ? buildItemizedSpaces(SPACE_DEFINITIONS, normalizedInput, geometry.metrics) : SPACE_DEFINITIONS;
+  return { geometry, normalizedInput, definitions };
+}
+
+// Derive edit permission from the same scope switches as the estimate. An excluded
+// row can be re-enabled, whereas a row outside the chosen construction scope cannot.
+function renovationItemEditOptions(input, id) {
+  if (!input || !input.villaScope) return { quantityLocked: false };
+  const { normalizedInput, definitions } = calculationBasis(input);
+  for (const space of definitions) {
+    for (const group of space.groups) {
+      const row = group.items.find(item => item.id === id);
+      if (!row) continue;
+      if (!space.count(normalizedInput)) return { issue: '请先在表单设置' + space.name + '数量' };
+      if (row.available === false) return { issue: '请先在表单调整此项施工范围' };
+      return { quantityLocked: row.quoted === true };
+    }
+  }
+  return { issue: '当前报价中没有此项目' };
+}
+
+function estimateRenovation(input, selections) {
+  const { geometry, normalizedInput, definitions } = calculationBasis(input);
   const knownIds = new Set();
-  for (const space of SPACE_DEFINITIONS) for (const group of space.groups) for (const definition of group.items) knownIds.add(definition.id);
+  for (const space of definitions) for (const group of space.groups) for (const definition of group.items) knownIds.add(definition.id);
   const normalizedSelections = normalizeSelections(selections, knownIds);
   const multiplier = STANDARD_MULTIPLIERS[normalizedInput.standard] * HOUSE_MULTIPLIERS[normalizedInput.houseType];
 
   const calculated = [];
-  for (const spaceDefinition of SPACE_DEFINITIONS) {
+  for (const spaceDefinition of definitions) {
     const active = spaceDefinition.count(normalizedInput) > 0;
     for (const groupDefinition of spaceDefinition.groups) {
       for (const definition of groupDefinition.items) {
         const defaultQuantity = definition.quantity(normalizedInput, geometry.metrics);
-        const quantity = Object.prototype.hasOwnProperty.call(normalizedSelections.quantities, definition.id)
+        const quantity = !definition.quoted && Object.prototype.hasOwnProperty.call(normalizedSelections.quantities, definition.id)
           ? normalizedSelections.quantities[definition.id]
           : defaultQuantity;
         finiteNumber(quantity, `工程量.${definition.id}`, 0, MAX_QUANTITY);
-        const included = active && !normalizedSelections.excludedItems.has(definition.id);
-        const materialUnitPrice = effectiveUnitPrice(definition.materialUnitPrice, multiplier);
-        const laborAuxUnitPrice = effectiveUnitPrice(definition.laborAuxUnitPrice, multiplier);
+        const included = active && definition.available !== false && !normalizedSelections.excludedItems.has(definition.id);
+        const priceMultiplier = definition.quoted ? 1 : multiplier;
+        const materialUnitPrice = effectiveUnitPrice(definition.materialUnitPrice, priceMultiplier);
+        const laborAuxUnitPrice = effectiveUnitPrice(definition.laborAuxUnitPrice, priceMultiplier);
         const amount = active && included ? Math.round(quantity * (materialUnitPrice + laborAuxUnitPrice)) : 0;
         const materialAmount = active && included ? Math.round(quantity * materialUnitPrice) : 0;
         calculated.push({
@@ -316,7 +347,7 @@ function estimateRenovation(input, selections) {
 
   const spaces = [];
   let cursor = 0;
-  for (const spaceDefinition of SPACE_DEFINITIONS) {
+  for (const spaceDefinition of definitions) {
     const groups = [];
     for (const groupDefinition of spaceDefinition.groups) {
       const items = groupDefinition.items.map(definition => {
@@ -361,7 +392,7 @@ function estimateRenovation(input, selections) {
   });
   const totalAmount = engineeringAmount + fees.reduce((sum, fee) => sum + fee.amount, 0);
   return {
-    pricingVersion: PRICING_VERSION,
+    pricingVersion: normalizedInput.villaScope ? 'renovation-itemized-v3' : PRICING_VERSION,
     input: cloneValue(normalizedInput),
     geometrySummary: cloneValue(geometry.summary),
     spaces,
@@ -375,4 +406,4 @@ function estimateRenovation(input, selections) {
   };
 }
 
-module.exports = { createDefaultRenovationInput, estimateRenovation };
+module.exports = { createDefaultRenovationInput, estimateRenovation, renovationItemEditOptions };

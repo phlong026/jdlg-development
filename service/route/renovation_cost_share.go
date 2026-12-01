@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"strconv"
@@ -46,6 +47,16 @@ var renovationCostSpaces = []renovationCostSpaceDefinition{
 }
 
 var renovationCostUnits = map[string]bool{"㎡": true, "m": true, "项": true, "套": true, "个": true, "位": true, "块": true, "根": true}
+
+var villaExtraGroups = map[string]map[string]string{
+	"balcony": {"door": "门窗"},
+	"common":  {"stair": "楼梯工程", "base": "基层工程", "openings": "外窗工程"},
+}
+var villaPublicNotes = map[string]bool{
+	"待确认：楼梯墙贴砖": true, "待确认：栏杆及基座": true, "待确认：墙顶砂浆批荡": true,
+	"待确认：首层混凝土垫层": true, "待确认：首层土方回填": true, "待确认：艺术漆升级": true,
+	"待确认：全屋配套外窗": true, "待确认：阳台推拉门": true, "待确认：水电承包范围": true, "水电仅计工辅（不含可辨认主材）": true,
+}
 
 func renovationCostShareBodyLimit() gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -101,8 +112,16 @@ func validRenovationCostEstimateShare(result model.CostEstimateShareResult) bool
 	if result.Version != 5 || result.QuoteType != "renovation" || result.TotalLabel != "装修参考总价" || result.UnitLabel != "参考单价" || result.Renovation == nil {
 		return false
 	}
-	if len(result.BasicInfo) != len(renovationCostBasicInfoLabels) || len(result.CostBreakdown) != len(renovationCostBreakdownNames) || result.DynamicNotes == nil || len(result.DynamicNotes) != 0 {
+	itemized := result.Renovation.PricingVersion == "renovation-itemized-v3"
+	if len(result.BasicInfo) != len(renovationCostBasicInfoLabels) || len(result.CostBreakdown) != len(renovationCostBreakdownNames) || result.DynamicNotes == nil || len(result.DynamicNotes) > len(villaPublicNotes) {
 		return false
+	}
+	seenNotes := make(map[string]bool, len(result.DynamicNotes))
+	for _, note := range result.DynamicNotes {
+		if !itemized || !villaPublicNotes[note] || seenNotes[note] {
+			return false
+		}
+		seenNotes[note] = true
 	}
 	for index, item := range result.BasicInfo {
 		if item.Label != renovationCostBasicInfoLabels[index] || !validCostShareText(item.Value, 100) || item.FullWidth != (index == 0) {
@@ -133,7 +152,7 @@ func validRenovationCostEstimateShare(result model.CostEstimateShareResult) bool
 		if renovation.QuantityBasis != "" {
 			return false
 		}
-	case "renovation-dynamic-v2", renovationFinalPricingVersion:
+	case "renovation-dynamic-v2", "renovation-itemized-v3", renovationFinalPricingVersion:
 		if renovation.QuantityBasis != "estimated" && renovation.QuantityBasis != "measured" && renovation.QuantityBasis != "mixed" {
 			return false
 		}
@@ -153,6 +172,10 @@ func validRenovationCostEstimateShare(result model.CostEstimateShareResult) bool
 	itemIDs := make(map[string]bool)
 	for spaceIndex, space := range renovation.Spaces {
 		definition := renovationCostSpaces[spaceIndex]
+		if extra := villaExtraGroups[space.ID]; itemized && len(extra) > 0 {
+			definition.Groups = maps.Clone(definition.Groups)
+			maps.Copy(definition.Groups, extra)
+		}
 		spaceAmount, valid := renovationAmount(space.Amount, 1e12)
 		if !valid || space.Count == nil || *space.Count < 0 || *space.Count > 50 || space.ID != definition.ID || space.Name != definition.Name || space.Groups == nil || len(space.Groups) != len(definition.Groups) {
 			return false
@@ -173,7 +196,8 @@ func validRenovationCostEstimateShare(result model.CostEstimateShareResult) bool
 				materialPrice, materialOK := renovationAmount(item.MaterialUnitPrice, 1e8)
 				laborPrice, laborOK := renovationAmount(item.LaborAuxUnitPrice, 1e8)
 				itemAmount, itemAmountOK := renovationAmount(item.Amount, 1e12)
-				if itemCount > renovationCostShareMaxItems || !validCostShareText(item.ID, 100) || !validCostShareText(item.Name, 100) || !renovationCostUnits[item.Unit] || itemIDs[item.ID] || !quantityOK || !materialOK || !laborOK || !itemAmountOK || item.Included == nil {
+				unitOK := renovationCostUnits[item.Unit] || (itemized && (item.Unit == "步" || item.Unit == "扇"))
+				if itemCount > renovationCostShareMaxItems || !validCostShareText(item.ID, 100) || !validCostShareText(item.Name, 100) || !unitOK || itemIDs[item.ID] || !quantityOK || !materialOK || !laborOK || !itemAmountOK || item.Included == nil {
 					return false
 				}
 				expectedAmount := 0.0

@@ -10,8 +10,6 @@
       <renovation-report report="{{report}}" readonly="{{false}}" details-expanded="{{showCostDetails}}" bind:itemedit="onItemEdit" bind:feesedit="onFeesEdit" bind:parametersedit="onParametersEdit" />
       <view class="bottom-actions"><button class="secondary" bindtap="toggleCostDetails">{{showCostDetails ? '收起费用明细' : '查看费用明细'}}</button><button class="primary" bindtap="onContactDesigner">联系设计师</button></view>
       <button class="share-button" loading="{{sharing}}" disabled="{{sharing}}" bindtap="onShareReport"><mini-icon name="share-up" size="28rpx" color="#553927" aria-hidden="true" /><text>公开分享报告</text></button>
-      <view class="share-notice">公开快照有效 30 天，查看者需登录并完成资料核验。</view>
-      <view class="hint">参考估算，以实际方案为准</view>
     </block>
     <view class="bottom-space"></view>
   </scroll-view>
@@ -19,7 +17,8 @@
   <view class="mask" wx:if="{{itemDrawerVisible}}" bindtap="closeDrawers"><view class="drawer" catchtap="stopPropagation">
     <view class="drawer-head"><view><text class="drawer-title">{{editingItem.name}}</text></view><button class="icon-button" bindtap="closeDrawers" aria-label="关闭工程量编辑"><mini-icon name="close" size="38rpx" color="#7f6d5e" aria-hidden="true" /></button></view>
     <checkbox-group bindchange="onItemIncludedChange"><label class="include-row"><checkbox value="included" checked="{{editingIncluded}}" color="#b98f5c"/><text>计入报价</text></label></checkbox-group>
-    <text class="field-label">工程量</text><view class="input-field"><input type="digit" value="{{editingQuantity}}" bindinput="onItemQuantityInput"/><text>{{editingItem.unit}}</text></view>
+    <text class="field-label">工程量</text><view class="input-field"><input type="digit" disabled="{{editingQuantityLocked}}" value="{{editingQuantity}}" bindinput="onItemQuantityInput"/><text>{{editingItem.unit}}</text></view>
+    <view class="readonly-row" wx:if="{{editingQuantityLocked}}">整包价可在施工范围中修改。</view>
     <button class="auto-button" wx:if="{{editingHasOverride}}" loading="{{saving}}" bindtap="onRestoreAutoQuantity">恢复自动计算</button>
     <view class="readonly-row"><text>主材单价</text><text>{{editingItem.materialUnitPrice}} 元/{{editingItem.unit}}</text></view><view class="readonly-row"><text>人工/辅材单价</text><text>{{editingItem.laborAuxUnitPrice}} 元/{{editingItem.unit}}</text></view>
     <view class="drawer-actions"><button class="secondary" bindtap="closeDrawers">取消</button><button class="primary" loading="{{saving}}" bindtap="confirmItemEdit">确认</button></view>

@@ -5,6 +5,43 @@ const { createMeasurementDraft, resolveRenovationGeometry } = require('../../uti
 const { getBudgetAccountId, requestBudgetLogin, writeRenovationReport, readRenovationReport } = require('../../utils/renovation-report');
 const { renovationInviteChatShare, renovationInviteTimelineShare } = require('./invite-share');
 
+const { createV3Input, estimateRange } = require('../../utils/renovation-v3');
+const scopeOptions = [
+  { value: 'pending', name: '待确认' }, { value: 'yes', name: '计入' }, { value: 'no', name: '不计' },
+];
+const scopeRows = [
+  { id: 'ceiling', name: '干区顶面', options: [{ value: 'shaped', name: '局部吊顶' }, { value: 'flat', name: '平顶' }] },
+  { id: 'water', name: '水电承包', options: [
+    { value: 'full', name: '含主材和工辅' }, { value: 'labor', name: '仅计工辅' },
+    { value: 'off', name: '不计' }, { value: 'pending', name: '待确认' },
+  ] },
+  ...[['stairwall', '楼梯墙贴砖'], ['rail', '栏杆及基座'], ['plaster', '墙顶砂浆批荡'],
+    ['slab', '首层混凝土垫层'], ['fill', '首层土方回填'], ['art', '艺术漆升级'],
+    ['window', '全屋配套外窗'], ['baldoor', '阳台推拉门']].map(([id, name]) => ({ id, name, options: scopeOptions })),
+];
+const quantityFields = [
+  ['plasterArea', '批荡单面面积', '㎡', 'plaster'], ['slabArea', '首层垫层面积', '㎡', 'slab'],
+  ['fillArea', '回填施工面积', '㎡', 'fill'], ['artArea', '艺术漆墙面面积', '㎡', 'art'],
+  ['windowArea', '窗总面积', '㎡', 'window'], ['sashes', '开启扇数', '扇', 'window'],
+  ['windowQuote', '供应商外窗整包价', '元', 'window'], ['baldoorArea', '阳台推拉门面积', '㎡', 'baldoor'],
+].map(([id, name, unit, scope]) => ({ id, name, unit, scope }));
+
+function createVillaScope(overrides = {}) {
+  const defaults = createV3Input();
+  const fields = ['spans', ...scopeRows.map(row => row.id), ...quantityFields.map(field => field.id)];
+  return Object.fromEntries(fields.map(key => [key, overrides[key] ?? defaults[key]]));
+}
+function countPending(scope) {
+  return scope ? scopeRows.filter(row => scope[row.id] === 'pending').length : 0;
+}
+function areaRange(value) {
+  const area = Number(value);
+  if (!Number.isFinite(area) || area < 1 || area > 100000) return null;
+  const { low, central, high } = estimateRange(area);
+  const money = amount => amount.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return { low: money(low), high: money(high), central: money(central) };
+}
+
 const provinceOptions = Object.keys(cityOptionsMap);
 const roomFields = ['bedroom', 'living', 'kitchen', 'bathroom', 'balcony'];
 const roomLabels = { bedroom: '卧室', living: '客餐厅', kitchen: '厨房', bathroom: '卫生间', balcony: '阳台' };
@@ -159,6 +196,8 @@ function rawFloorsFromResolved(input) {
 Page({
   data: {
     __profileAccessMounted: true,
+    villaScope: createVillaScope(), villaScopeOpen: false, villaPending: countPending(createVillaScope()), villaRange: null,
+    scopeRows, quantityFields,
     province: '福建', city: '泉州', provinceOptions,
     cityOptions: cities('福建'), regionOptions: [provinceOptions, cities('福建')], regionIndex: [provinceOptions.indexOf('福建'), cities('福建').indexOf('泉州')],
     houseType: 'new', area: '', width: '', depth: '', floorCount: '1', height: '3.0',
@@ -196,9 +235,21 @@ Page({
 
   applyReportRecord(record) {
     const data = restoredData(record);
-    this.setData({ ...data, ...floorSummary(data) });
+    const villaScope = record.input.villaScope ? createVillaScope(record.input.villaScope) : null;
+    this.setData({ ...data, ...floorSummary(data), villaScope, villaScopeOpen: false,
+      villaPending: countPending(villaScope), villaRange: villaScope ? areaRange(data.area) : null });
   },
 
+  toggleVillaScope() { this.setData({ villaScopeOpen: !this.data.villaScopeOpen }); },
+  onVillaChoice(e) {
+    const { field, value } = e.currentTarget.dataset;
+    const villaScope = { ...this.data.villaScope, [field]: value };
+    this.setData({ villaScope, villaPending: countPending(villaScope) });
+  },
+  onVillaQuantity(e) {
+    const { field } = e.currentTarget.dataset;
+    this.setData({ villaScope: { ...this.data.villaScope, [field]: e.detail.value } });
+  },
   onProfileAccessGranted() { this.setData({ __profileAccessMounted: true }); },
   onProfileAccessBlocked() { this.setData({ __profileAccessMounted: true }); },
   onRegionColumnChange(e) {
@@ -230,7 +281,7 @@ Page({
   onAreaInput(e) {
     if (this.data.measurement?.mode === 'measured') return;
     const area = e.detail.value; const count = positiveInteger(this.data.floorCount);
-    this.applyStructureUpdate({ area, ...(count && !this.data.manualFloors ? { floors: resizeFloorAreas(this.data.floors, count, area, this.data.rooms) } : {}) });
+    this.applyStructureUpdate({ area, villaRange: this.data.villaScope ? areaRange(area) : null, ...(count && !this.data.manualFloors ? { floors: resizeFloorAreas(this.data.floors, count, area, this.data.rooms) } : {}) });
   },
   onRoomChange(e) {
     if (this.data.manualFloors) return;
@@ -326,7 +377,8 @@ Page({
   buildInput() {
     const base = rawInput(this.data);
     const measurement = createMeasurementDraft(base, this.data.measurement || null);
-    return resolveRenovationGeometry({ ...base, measurement }).input;
+    const input = resolveRenovationGeometry({ ...base, measurement }).input;
+    return this.data.villaScope ? { ...input, villaScope: clone(this.data.villaScope) } : input;
   },
   async onGenerateReport() {
     if (this.data.generating) return;
@@ -345,7 +397,7 @@ Page({
     } catch (error) {
       console.error('生成装修报价失败:', error);
       const message = String(error && error.message || '');
-      wx.showToast({ title: message.startsWith('装修测量参数不正确：') ? message : '报价生成失败，请重试', icon: 'none' });
+      wx.showToast({ title: (message.startsWith('装修测量参数不正确：') || error instanceof RangeError) ? message : '报价生成失败，请重试', icon: 'none' });
     } finally { this.setData({ generating: false }); }
   },
 });

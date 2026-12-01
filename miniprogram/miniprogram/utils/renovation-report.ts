@@ -1,5 +1,5 @@
 // @ts-nocheck
-const { isCostEstimateShareResult, sanitizeCostEstimateShareResult } = require('./costEstimateShare');
+const { isCostEstimateShareResult, sanitizeCostEstimateShareResult, renovationScopeNotes } = require('./costEstimateShare');
 const { FINAL_RENOVATION_PRICING, renovationPriceForDisplay, renovationHeadlineAmounts } = require('./renovation-final-price');
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
@@ -40,7 +40,7 @@ function reportHeight(input) {
 
 function estimateToSnapshot(estimate) {
   const input = estimate.input;
-  const pricingVersion = FINAL_RENOVATION_PRICING;
+  const pricingVersion = estimate.pricingVersion === 'renovation-itemized-v3' ? estimate.pricingVersion : FINAL_RENOVATION_PRICING;
   const finalTotal = renovationPriceForDisplay(pricingVersion, estimate.totalAmount);
   const rooms = input.rooms;
   const basicInfo = [
@@ -74,7 +74,7 @@ function estimateToSnapshot(estimate) {
   return sanitizeCostEstimateShareResult({
     version: 5, quoteType: 'renovation', totalLabel: '装修参考总价', unitLabel: '参考单价',
     ...renovationHeadlineAmounts(finalTotal, input.area),
-    basicInfo, costBreakdown, dynamicNotes: [],
+    basicInfo, costBreakdown, dynamicNotes: pricingVersion === 'renovation-itemized-v3' ? renovationScopeNotes(input.villaScope) : [],
     renovation: { pricingVersion, quantityBasis, totalAmount: finalTotal, spaces: clone(estimate.spaces) },
   });
 }
@@ -83,7 +83,7 @@ function writeRenovationReport(estimate, selections) {
   const userID = getBudgetAccountId();
   if (!userID) throw new Error('请先登录后再保存报价');
   const record = {
-    version: estimate.pricingVersion === 'renovation-dynamic-v2' ? 2 : 1,
+    version: estimate.pricingVersion === 'renovation-itemized-v3' ? 3 : estimate.pricingVersion === 'renovation-dynamic-v2' ? 2 : 1,
     userID, input: clone(estimate.input), selections: clone(selections || {}),
     report: estimateToSnapshot(estimate),
     ...(estimate.geometrySummary ? { quantityBasis: clone(estimate.geometrySummary) } : {}),
@@ -101,8 +101,10 @@ function readRenovationReport() {
   const userID = getBudgetAccountId();
   if (!userID) throw new Error('请登录后重新测算');
   const record = wx.getStorageSync(`renovationBudgetResult:${userID}`);
-  if (!record || ![1, 2].includes(record.version) || record.userID !== userID || !record.input || !record.selections
-    || !isCostEstimateShareResult(record.report) || record.report.version !== 5) {
+  if (!record || ![1, 2, 3].includes(record.version) || record.userID !== userID || !record.input || !record.selections
+    || !isCostEstimateShareResult(record.report) || record.report.version !== 5
+    || (record.version === 3) !== (record.report.renovation.pricingVersion === 'renovation-itemized-v3')
+    || (record.version === 3 && !record.input.villaScope)) {
     throw new Error('报价已过期，请重新测算');
   }
   return clone(record);

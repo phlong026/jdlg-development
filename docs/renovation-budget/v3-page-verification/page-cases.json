@@ -1,0 +1,184 @@
+{
+  "roomOrder": [
+    "卧室",
+    "客餐厅",
+    "厨房",
+    "卫生间",
+    "阳台"
+  ],
+  "source": "原装修案例逐层房型汇总；分层铺装面积按比例分配总装修计费面积，到 0.01 ㎡，尾差归末层。工作簿数字为上轮合并估算基准。",
+  "cases": [
+    {
+      "sample": "A",
+      "area": 399,
+      "floors": [
+        {
+          "area": 137.11,
+          "rooms": [1, 1, 1, 2, 0]
+        },
+        {
+          "area": 130.08,
+          "rooms": [3, 1, 0, 2, 1]
+        },
+        {
+          "area": 131.81,
+          "rooms": [3, 0, 0, 2, 2]
+        }
+      ],
+      "scope": {
+        "ceiling": "shaped",
+        "water": "full",
+        "stairwall": "yes",
+        "rail": "yes",
+        "plaster": "yes",
+        "slab": "yes",
+        "fill": "no",
+        "art": "yes",
+        "window": "no",
+        "baldoor": "no"
+      },
+      "spans": 3,
+      "range": {
+        "low": 594946.66,
+        "central": 657326.7,
+        "high": 770054.04
+      },
+      "workbook": 766530.12,
+      "quotation": 770054.04
+    },
+    {
+      "sample": "B",
+      "area": 438,
+      "floors": [
+        {
+          "area": 166.95,
+          "rooms": [1, 1, 1, 1, 0]
+        },
+        {
+          "area": 106.75,
+          "rooms": [1, 2, 0, 1, 1]
+        },
+        {
+          "area": 122.49,
+          "rooms": [3, 1, 0, 2, 1]
+        },
+        {
+          "area": 41.81,
+          "rooms": [0, 1, 0, 0, 0]
+        }
+      ],
+      "scope": {
+        "ceiling": "shaped",
+        "water": "full",
+        "stairwall": "no",
+        "rail": "yes",
+        "plaster": "yes",
+        "slab": "yes",
+        "fill": "yes",
+        "art": "no",
+        "window": "no",
+        "baldoor": "no"
+      },
+      "spans": 3,
+      "range": {
+        "low": 653099.34,
+        "central": 721576.68,
+        "high": 845322.48
+      },
+      "workbook": 723230.44,
+      "quotation": 756400.0425
+    },
+    {
+      "sample": "C",
+      "area": 850,
+      "floors": [
+        {
+          "area": 162.42,
+          "rooms": [2, 1, 1, 3, 0]
+        },
+        {
+          "area": 153.49,
+          "rooms": [4, 1, 0, 2, 1]
+        },
+        {
+          "area": 153.49,
+          "rooms": [4, 1, 0, 2, 1]
+        },
+        {
+          "area": 153.49,
+          "rooms": [4, 1, 0, 2, 1]
+        },
+        {
+          "area": 150.79,
+          "rooms": [0, 1, 0, 0, 1]
+        },
+        {
+          "area": 76.32,
+          "rooms": [1, 0, 0, 0, 0]
+        }
+      ],
+      "scope": {
+        "ceiling": "shaped",
+        "water": "labor",
+        "stairwall": "yes",
+        "rail": "no",
+        "plaster": "no",
+        "slab": "no",
+        "fill": "no",
+        "art": "no",
+        "window": "yes",
+        "baldoor": "yes"
+      },
+      "spans": 5,
+      "range": {
+        "low": 1267430.22,
+        "central": 1400320.04,
+        "high": 1640466
+      },
+      "workbook": 1334598.87,
+      "quotation": 1267430.22
+    },
+    {
+      "sample": "D",
+      "area": 530,
+      "floors": [
+        {
+          "area": 133.53,
+          "rooms": [1, 1, 1, 2, 0]
+        },
+        {
+          "area": 158.51,
+          "rooms": [3, 1, 0, 2, 1]
+        },
+        {
+          "area": 151.48,
+          "rooms": [2, 1, 0, 2, 1]
+        },
+        {
+          "area": 86.48,
+          "rooms": [2, 1, 0, 1, 1]
+        }
+      ],
+      "scope": {
+        "ceiling": "shaped",
+        "water": "labor",
+        "stairwall": "yes",
+        "rail": "no",
+        "plaster": "yes",
+        "slab": "yes",
+        "fill": "no",
+        "art": "no",
+        "window": "no",
+        "baldoor": "yes"
+      },
+      "spans": 3,
+      "range": {
+        "low": 790280.02,
+        "central": 873140.73,
+        "high": 1022878.8
+      },
+      "workbook": 842857.15,
+      "quotation": 858479.853
+    }
+  ]
+}

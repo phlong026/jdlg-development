@@ -39,7 +39,7 @@ export type CostEstimateShareResult = {
 export type RenovationCostItem = {
   id: string;
   name: string;
-  unit: '㎡' | 'm' | '项' | '套' | '个' | '位' | '块' | '根';
+  unit: '㎡' | 'm' | '项' | '套' | '个' | '位' | '块' | '根' | '步' | '扇';
   quantity: number;
   materialUnitPrice: number;
   laborAuxUnitPrice: number;
@@ -49,7 +49,7 @@ export type RenovationCostItem = {
 
 export type RenovationCostGroup = { id: string; name: string; amount: number; items: RenovationCostItem[] };
 export type RenovationCostSpace = { id: 'bedroom' | 'living' | 'kitchen' | 'bathroom' | 'balcony' | 'common'; name: string; count: number; amount: number; groups: RenovationCostGroup[] };
-export type RenovationCostEstimate = { pricingVersion: 'renovation-reference-v1' | 'renovation-dynamic-v2' | typeof FINAL_RENOVATION_PRICING; quantityBasis?: 'estimated' | 'measured' | 'mixed'; totalAmount: number; spaces: RenovationCostSpace[] };
+export type RenovationCostEstimate = { pricingVersion: 'renovation-reference-v1' | 'renovation-dynamic-v2' | 'renovation-itemized-v3' | typeof FINAL_RENOVATION_PRICING; quantityBasis?: 'estimated' | 'measured' | 'mixed'; totalAmount: number; spaces: RenovationCostSpace[] };
 
 export type CostEstimateShareSnapshot = {
   report_id: string;
@@ -101,16 +101,33 @@ function amountsEqual(left: number, right: number): boolean {
   return Math.abs(left - right) <= 0.011;
 }
 
+const VILLA_SCOPES: Record<string, string> = {
+  stairwall: '楼梯墙贴砖', rail: '栏杆及基座', plaster: '墙顶砂浆批荡', slab: '首层混凝土垫层', fill: '首层土方回填',
+  art: '艺术漆升级', window: '全屋配套外窗', baldoor: '阳台推拉门', water: '水电承包范围',
+};
+const VILLA_NOTES = new Set([...Object.values(VILLA_SCOPES).map(name => '待确认：' + name), '水电仅计工辅（不含可辨认主材）']);
+const VILLA_GROUPS: Record<string, Record<string, string>> = {
+  balcony: { door: '门窗' }, common: { stair: '楼梯工程', base: '基层工程', openings: '外窗工程' },
+};
+export function renovationScopeNotes(scope: Record<string, unknown>): string[] {
+  const notes = Object.entries(VILLA_SCOPES).filter(([key]) => scope[key] === 'pending').map(([, name]) => '待确认：' + name);
+  if (scope.water === 'labor') notes.push('水电仅计工辅（不含可辨认主材）');
+  return notes;
+}
+
 function isRenovationResult(result: Partial<CostEstimateShareResult>): boolean {
+  const itemized = result.renovation?.pricingVersion === 'renovation-itemized-v3';
   if (result.version !== 5 || result.quoteType !== 'renovation' || result.totalLabel !== '装修参考总价' || result.unitLabel !== '参考单价'
     || !validText(result.estimatedTotalCost) || !validText(result.estimatedUnitCost)
     || !Array.isArray(result.basicInfo) || result.basicInfo.length !== RENOVATION_INFO_LABELS.length
     || !Array.isArray(result.costBreakdown) || result.costBreakdown.length !== RENOVATION_BREAKDOWN_NAMES.length
-    || !Array.isArray(result.dynamicNotes) || result.dynamicNotes.length !== 0 || !result.renovation) return false;
+    || !Array.isArray(result.dynamicNotes) || !result.renovation) return false;
+  if (result.dynamicNotes.some(note => !itemized || !VILLA_NOTES.has(note))
+      || new Set(result.dynamicNotes).size !== result.dynamicNotes.length) return false;
   if (!result.basicInfo.every((item, index) => isBasicInfo(item) && item.label === RENOVATION_INFO_LABELS[index] && (item.fullWidth === true) === (index === 0))) return false;
   if (!result.costBreakdown.every((item, index) => isBreakdown(item) && item.name === RENOVATION_BREAKDOWN_NAMES[index])) return false;
   const renovation = result.renovation;
-  if (!['renovation-reference-v1', 'renovation-dynamic-v2', FINAL_RENOVATION_PRICING].includes(renovation.pricingVersion) || !validNumber(renovation.totalAmount)
+  if (!['renovation-reference-v1', 'renovation-dynamic-v2', 'renovation-itemized-v3', FINAL_RENOVATION_PRICING].includes(renovation.pricingVersion) || !validNumber(renovation.totalAmount)
     || !Array.isArray(renovation.spaces) || renovation.spaces.length !== RENOVATION_SPACES.length) return false;
   if (renovation.pricingVersion !== 'renovation-reference-v1') {
     if (!['estimated', 'measured', 'mixed'].includes(String(renovation.quantityBasis))) return false;
@@ -124,17 +141,19 @@ function isRenovationResult(result: Partial<CostEstimateShareResult>): boolean {
   for (let spaceIndex = 0; spaceIndex < renovation.spaces.length; spaceIndex += 1) {
     const space = renovation.spaces[spaceIndex];
     const definition = RENOVATION_SPACES[spaceIndex];
+    const groups = itemized ? { ...definition.groups, ...VILLA_GROUPS[definition.id] } : definition.groups;
     if (!space || space.id !== definition.id || space.name !== definition.name || !Number.isInteger(space.count) || space.count < 0 || space.count > 50
-      || !validNumber(space.amount) || !Array.isArray(space.groups) || space.groups.length !== Object.keys(definition.groups).length) return false;
+      || !validNumber(space.amount) || !Array.isArray(space.groups) || space.groups.length !== Object.keys(groups).length) return false;
     const groupIds = new Set<string>();
     let spaceTotal = 0;
     for (const group of space.groups) {
-      if (!group || definition.groups[group.id] !== group.name || groupIds.has(group.id) || !validNumber(group.amount) || !Array.isArray(group.items)) return false;
+      if (!group || groups[group.id] !== group.name || groupIds.has(group.id) || !validNumber(group.amount) || !Array.isArray(group.items)) return false;
       groupIds.add(group.id);
       let groupTotal = 0;
       for (const item of group.items) {
         itemCount += 1;
-        if (!item || itemCount > 128 || !validText(item.id) || !validText(item.name) || !RENOVATION_UNITS.has(item.unit)
+        if (!item || itemCount > 128 || !validText(item.id) || !validText(item.name)
+          || !(RENOVATION_UNITS.has(item.unit) || (itemized && (item.unit === '步' || item.unit === '扇')))
           || itemIds.has(item.id) || !validNumber(item.quantity, 1e6) || !validNumber(item.materialUnitPrice, 1e8)
           || !validNumber(item.laborAuxUnitPrice, 1e8) || !validNumber(item.amount) || typeof item.included !== 'boolean') return false;
         const expectedAmount = item.included ? Math.round(item.quantity * (item.materialUnitPrice + item.laborAuxUnitPrice)) : 0;

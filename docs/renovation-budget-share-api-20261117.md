@@ -35,13 +35,15 @@
 
 `basicInfo` 顺序固定为：所在地区、装修面积、房屋状态、楼层数、层高、面宽、进深、户型、室内风格、装修标准。只有所在地区携带 `fullWidth: true`。
 
-`pricingVersion` 接受 `renovation-reference-v1`（历史参考量）、`renovation-dynamic-v2`（历史动态算量）及 `renovation-final-v3`（当前报价）。创建时保留实际版本，读取旧快照时沿用当时的金额。v2 和 v3 都必须携带 `quantityBasis`，可选值为 `estimated`（按参数估算）、`measured`（按空间尺寸计算）和 `mixed`（空间尺寸中仍含柜体等估算项）。v1 省略该字段。逐间尺寸和门窗扣减原始数据只保存在账户报告中。
+`pricingVersion` 接受 `renovation-reference-v1`（历史参考量）、`renovation-dynamic-v2`（历史动态算量）及 `renovation-final-v3`（整单结算）和 `renovation-itemized-v3`（别墅分项定额）。创建时保留实际版本，读取旧快照时沿用当时的金额。除 v1 外的版本 都必须携带 `quantityBasis`，可选值为 `estimated`（按参数估算）、`measured`（按空间尺寸计算）和 `mixed`（空间尺寸中仍含柜体等估算项）。v1 省略该字段。逐间尺寸和门窗扣减原始数据只保存在账户报告中。
 
 存在楼层/空间层高覆盖时，基础信息“层高”显示实际统一高度；高度不一致时显示“分层/空间设置”，不把全屋默认高度误作所有房间实测高度。
 
 `costBreakdown` 顺序固定为：主材费、辅材费、人工费、管理费、设计费、税费。前三项合计等于空间工程基准；后三项分别只能为零或工程基准的 10%、4%、3.4% 四舍五入金额。v1 和 v2 的六项合计等于 `renovation.totalAmount`。v3 保留空间工程分项和费用的整元计价基数，服务端逐项核验后将六项计价基数合计一次乘以 0.95，结果精确到分。`renovation.totalAmount` 接受该结果，`estimatedTotalCost` 与 `estimatedUnitCost` 按该结果校验。
 
 空间固定为 `bedroom`、`living`、`kitchen`、`bathroom`、`balcony`、`common`，依次展示卧室、客餐厅、厨房、卫生间、阳台、全屋公共。分组 ID/名称也使用服务端固定白名单。项目单位仅允许 `㎡`、`m`、`项`、`套`、`个`、`位`、`块`、`根`。最多 128 个项目；所有 ID 在同层级不可重复。排除项目保留工程量和单价，但必须为 `included: false` 且 `amount: 0`。
+
+V3 继续使用同样的六个部位、六类费用及逐项取整规则。全屋公共增加 `stair`（楼梯工程）、`base`（基层工程）、`openings`（外窗工程），阳台增加 `door`（门窗）。新单位「步」「扇」仅在 V3 开放。`dynamicNotes` 可携带界面内置的待确认项目和水电承包方式提示，不能传递自由文本。供货商整包总价如果计入报价，会体现在外窗分项金额。
 
 ## 读取与撤销
 

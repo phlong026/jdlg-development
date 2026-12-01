@@ -1,4 +1,4 @@
-const { estimateRenovation } = require('../../utils/renovation-pricing');
+const { estimateRenovation, renovationItemEditOptions } = require('../../utils/renovation-pricing');
 const { createMeasurementDraft, resolveRenovationGeometry } = require('../../utils/renovation-geometry');
 const { readRenovationReport, writeRenovationReport } = require('../../utils/renovation-report');
 const { createCostEstimateShare } = require('../../utils/costEstimateShare');
@@ -47,7 +47,7 @@ Page({
     __profileAccessMounted: true, loading: true, error: '', record: null, report: null, showCostDetails: false,
     standardOptions: [{ id: 'economy', name: '经济型' }, { id: 'standard', name: '标准型' }, { id: 'quality', name: '品质型' }],
     itemDrawerVisible: false, feeDrawerVisible: false, parameterDrawerVisible: false, measurementDrawerVisible: false, measurementEditorInput: null,
-    editingItem: null, editingQuantity: '', editingIncluded: true, editingHasOverride: false, feeRows: [], parameterDraft: null, measurementBasisText: '',
+    editingItem: null, editingQuantity: '', editingQuantityLocked: false, editingIncluded: true, editingHasOverride: false, feeRows: [], parameterDraft: null, measurementBasisText: '',
     parameterFields: [{ field: 'area', label: '装修面积', unit: '㎡' }, { field: 'width', label: '面宽', unit: 'm' }, { field: 'depth', label: '进深', unit: 'm' }, { field: 'floorCount', label: '楼层数', unit: '层' }, { field: 'height', label: '层高', unit: 'm' }],
     saving: false, sharing: false,
     enterpriseWechatCustomerServiceCorpId: DEFAULT_CUSTOMER_SERVICE_CORP_ID,
@@ -91,12 +91,17 @@ Page({
   },
   onItemEdit(e) {
     const item = e.detail.item;
-    const quantities = this.data.record && this.data.record.selections.quantities || {};
-    this.setData({ itemDrawerVisible: true, editingItem: item, editingQuantity: String(item.quantity), editingIncluded: item.included !== false, editingHasOverride: Object.prototype.hasOwnProperty.call(quantities, item.id) });
+    if (!this.data.record) return;
+    const options = renovationItemEditOptions(this.data.record.input, item.id);
+    if (options.issue) { wx.showToast({ title: options.issue, icon: 'none' }); return; }
+    const quantities = this.data.record.selections.quantities || {};
+    this.setData({ itemDrawerVisible: true, editingItem: item, editingQuantity: options.quantityLocked ? '1' : String(item.quantity),
+      editingQuantityLocked: options.quantityLocked, editingIncluded: item.included !== false,
+      editingHasOverride: !options.quantityLocked && Object.prototype.hasOwnProperty.call(quantities, item.id) });
   },
   closeDrawers() { this.setData({ itemDrawerVisible: false, feeDrawerVisible: false, parameterDrawerVisible: false, editingItem: null, editingHasOverride: false }); },
   stopPropagation() {},
-  onItemQuantityInput(e) { this.setData({ editingQuantity: e.detail.value }); },
+  onItemQuantityInput(e) { if (!this.data.editingQuantityLocked) this.setData({ editingQuantity: e.detail.value }); },
   onItemIncludedChange(e) { this.setData({ editingIncluded: e.detail.value.includes('included') }); },
   async confirmItemEdit() {
     const quantity = Number(this.data.editingQuantity); if (!Number.isFinite(quantity) || quantity < 0) { wx.showToast({ title: '请填写有效工程量', icon: 'none' }); return; }
@@ -105,9 +110,12 @@ Page({
   },
   async applyItemEdit(item) {
     if (!this.data.record || this.data.saving) return;
+    const options = renovationItemEditOptions(this.data.record.input, item.id);
+    if (options.issue) { wx.showToast({ title: options.issue, icon: 'none' }); return; }
     const selections = clone(this.data.record.selections);
     selections.quantities = selections.quantities || {}; selections.excludedItems = selections.excludedItems || [];
-    selections.quantities[item.id] = Number(item.quantity);
+    if (options.quantityLocked) delete selections.quantities[item.id];
+    else selections.quantities[item.id] = Number(item.quantity);
     const excluded = new Set(selections.excludedItems); if (item.included === false) excluded.add(item.id); else excluded.delete(item.id);
     selections.excludedItems = Array.from(excluded);
     return this.recalculate(this.data.record.input, selections);
@@ -174,7 +182,7 @@ Page({
   },
   async onShareReport() {
     if (this.data.sharing || !this.data.record) return;
-    const answer = await modal({ title: '公开分享报告', content: '公开后，链接持有人可查看地区、房屋参数和完整报价，有效期30天。', confirmText: '确认公开', cancelText: '取消' });
+    const answer = await modal({ title: '公开分享报告', content: '链接有效 30 天。查看者登录并完成资料核验后，可查看地区、房屋参数和完整报价。', confirmText: '确认公开', cancelText: '取消' });
     if (!answer.confirm) return;
     this.setData({ sharing: true });
     try {

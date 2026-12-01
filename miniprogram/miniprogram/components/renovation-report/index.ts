@@ -17,11 +17,16 @@ Component({
   data: { activeSpace: 0, viewSpaces: [], basicInfo: [], basisText: '', totalWan: '0.00', totalAmountText: '¥0', unitText: '--', engineeringText: '¥0', materialText: '¥0', auxiliaryText: '¥0', laborText: '¥0', ringStyle: '', feeRows: [] },
   lifetimes: { attached() { this.refresh(); } },
   methods: {
+    showPendingScopes() {
+      const scopes = this.data.pendingScopes || [];
+      if (scopes.length) wx.showModal({ title: '待确认项目', content: scopes.join('、'), showCancel: false });
+    },
     refresh() {
       const report = this.data.report || {}; const renovation = report.renovation || {}; const breakdowns = report.costBreakdown || [];
       const showCents = renovation.pricingVersion === FINAL_RENOVATION_PRICING;
       const visible = value => renovationPriceForDisplay(renovation.pricingVersion, Number(value || 0));
       const detailMoney = value => money(visible(value), showCents);
+      const displayQuantity = quantity => renovation.pricingVersion === 'renovation-itemized-v3' ? Number(quantity.toFixed(3)) : quantity;
       const spaces = (renovation.spaces || []).map((space, spaceIndex) => ({
         ...space, amountText: detailMoney(space.amount),
         groups: (space.groups || []).map((group, groupIndex) => ({
@@ -31,7 +36,7 @@ Component({
             const unitRate = value => price(renovationPriceForDisplay(renovation.pricingVersion, Number(value || 0), false));
             const materialUnitPrice = unitRate(item.materialUnitPrice);
             const laborAuxUnitPrice = unitRate(item.laborAuxUnitPrice);
-            return { ...item, materialUnitPrice, laborAuxUnitPrice, quantityText: `${item.quantity}${item.unit}`,
+            return { ...item, materialUnitPrice, laborAuxUnitPrice, quantityText: `${displayQuantity(item.quantity)}${item.unit}`,
               unitPriceText: price(materialUnitPrice + laborAuxUnitPrice), amountText: detailMoney(item.amount) };
           }),
         })),
@@ -47,8 +52,11 @@ Component({
       const totalAmount = Number.isFinite(renovation.totalAmount) ? renovation.totalAmount : 0;
       const basisText = { estimated: '按房屋参数估算', measured: '按空间尺寸计算', mixed: '按空间尺寸计算 · 含估算项' }[renovation.quantityBasis]
         || (renovation.pricingVersion === 'renovation-reference-v1' ? '历史参考工程量' : '');
+      const notes = report.dynamicNotes || [];
+      const pending = notes.filter(note => note.startsWith('待确认：')).map(note => note.slice(4));
+      const waterText = notes.includes('水电仅计工辅（不含可辨认主材）') ? '水电仅计工辅' : '';
       this.setData({
-        basisText,
+        basisText: [basisText, waterText].filter(Boolean).join(' · '), pendingScopes: pending,
         viewSpaces: spaces, basicInfo: Array.isArray(report.basicInfo) ? report.basicInfo : [], activeSpace: Math.min(this.data.activeSpace, Math.max(0, spaces.length - 1)),
         totalWan: wan(totalAmount), totalAmountText: money(totalAmount, showCents),
         unitText: report.estimatedUnitCost || `${renovation.unitAmount || '--'} 元/㎡`, engineeringText: detailMoney(renovation.engineeringAmount || engineeringAmount),

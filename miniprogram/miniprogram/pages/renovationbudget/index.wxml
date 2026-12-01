@@ -13,35 +13,55 @@
         <view class="select-field"><text>{{province}} / {{city}}</text><mini-icon name="chevron-right" size="30rpx" color="#9b6a24" aria-hidden="true" /></view>
       </picker>
       <text class="field-label">装修面积</text>
-      <view class="input-field {{measurement && measurement.mode === 'measured' ? 'readonly' : ''}}"><input type="digit" value="{{area}}" disabled="{{measurement && measurement.mode === 'measured'}}" placeholder="请输入" bindinput="onAreaInput" /><text>㎡</text></view>
+      <view class="input-field {{measurement && measurement.mode === 'measured' ? 'readonly' : ''}}"><input id="v3-area" type="digit" value="{{area}}" disabled="{{measurement && measurement.mode === 'measured'}}" placeholder="请输入" bindinput="onAreaInput" /><text>㎡</text></view>
+      <view id="v3-range" class="floor-summary" wx:if="{{villaRange}}">
+        <text>预算范围 <text id="v3-low">{{villaRange.low}}</text> 至 <text id="v3-high">{{villaRange.high}}</text> 元</text>
+        <text>加权参考 <text id="v3-central">{{villaRange.central}}</text> 元</text>
+      </view>
       <view class="floor-controls">
-        <picker class="floor-count" range="{{floorCountOptions}}" value="{{floorCount - 1}}" disabled="{{measurement && measurement.mode === 'measured'}}" bindchange="onChooseFloorCount">
+        <picker id="v3-floors" class="floor-count" range="{{floorCountOptions}}" value="{{floorCount - 1}}" disabled="{{measurement && measurement.mode === 'measured'}}" bindchange="onChooseFloorCount">
           <view class="select-field"><text>{{floorCount}}层</text><mini-icon name="chevron-down" size="26rpx" color="#9b6a24" aria-hidden="true" /></view>
         </picker>
         <view class="floor-link" bindtap="openFloorDrawer" role="button" aria-label="打开分层设置"><text>分层设置</text><mini-icon name="chevron-right" size="30rpx" color="#a66e1f" aria-hidden="true" /></view>
       </view>
-      <view wx:if="{{area}}" class="floor-summary">
+      <view wx:if="{{area && (floors.length > 1 || floorAreaDifference)}}" class="floor-summary">
         <text>分层合计 {{floorAreaSum}}㎡</text>
         <text wx:if="{{floorAreaDifference}}" class="floor-difference">{{floorAreaDifference > 0 ? '还差' : '多出'}} {{floorAreaDifference > 0 ? floorAreaDifference : -floorAreaDifference}}㎡</text>
       </view>
-      <text wx:if="{{measurement && measurement.mode === 'measured'}}" class="measured-note">实测的面积和户型请在报价结果中调整</text>
+      <text wx:if="{{measurement && measurement.mode === 'measured'}}" class="measured-note">实测面积和户型可在报告中修改</text>
       <view class="divider"></view>
       <view class="section-title">{{manualFloors ? '户型汇总' : '户型'}}</view>
       <view class="grid two-col counters">
         <view wx:for="{{roomFields}}" wx:key="*this">
           <text class="field-label">{{roomLabels[item]}}</text>
-          <view class="counter {{manualFloors ? 'summary-counter' : ''}}"><button wx:if="{{!manualFloors}}" data-field="{{item}}" data-delta="-1" bindtap="onRoomChange" aria-label="减少{{roomLabels[item]}}"><mini-icon name="minus" size="30rpx" aria-hidden="true" /></button><text>{{rooms[item]}}</text><button wx:if="{{!manualFloors}}" data-field="{{item}}" data-delta="1" bindtap="onRoomChange" aria-label="增加{{roomLabels[item]}}"><mini-icon name="plus" size="30rpx" aria-hidden="true" /></button></view>
+          <view class="counter {{manualFloors ? 'summary-counter' : ''}}"><button wx:if="{{!manualFloors}}" id="v3-{{item}}-minus" data-field="{{item}}" data-delta="-1" bindtap="onRoomChange" aria-label="减少{{roomLabels[item]}}"><mini-icon name="minus" size="30rpx" aria-hidden="true" /></button><text>{{rooms[item]}}</text><button wx:if="{{!manualFloors}}" id="v3-{{item}}-plus" data-field="{{item}}" data-delta="1" bindtap="onRoomChange" aria-label="增加{{roomLabels[item]}}"><mini-icon name="plus" size="30rpx" aria-hidden="true" /></button></view>
         </view>
       </view>
       <view class="divider"></view>
       <view class="section-title">室内风格 <text class="optional-label">选填</text></view>
       <view class="chips"><view wx:for="{{styleOptions}}" wx:key="*this" class="chip {{style === item ? 'selected' : ''}}" data-value="{{item}}" bindtap="onStyleTap" role="button" aria-label="选择{{item}}" aria-pressed="{{style === item}}"><text>{{item}}</text><mini-icon wx:if="{{style === item}}" class="selection-icon" name="check" size="24rpx" aria-hidden="true" /></view></view>
-      <view wx:if="{{style === '其他'}}" class="input-field custom-style"><input value="{{customStyle}}" maxlength="30" placeholder="补充喜欢的风格（选填）" bindinput="onCustomStyleInput" /></view>
+      <view wx:if="{{style === '其他'}}" class="input-field custom-style"><input value="{{customStyle}}" maxlength="30" placeholder="填写风格名称" bindinput="onCustomStyleInput" /></view>
       <view class="divider"></view>
       <view class="section-title">装修标准</view>
       <view class="segmented three"><view wx:for="{{standardOptions}}" wx:key="id" class="segment {{standard === item.id ? 'selected' : ''}}" data-value="{{item.id}}" bindtap="onStandardTap" role="button" aria-label="选择{{item.name}}" aria-pressed="{{standard === item.id}}"><text>{{item.name}}</text><mini-icon wx:if="{{standard === item.id}}" class="selection-icon" name="check" size="24rpx" aria-hidden="true" /></view></view>
-      <button class="primary" loading="{{generating}}" disabled="{{generating}}" bindtap="onGenerateReport">生成报价</button>
-      <view class="hint">参考估算，以实际方案为准</view>
+      <view wx:if="{{villaScope}}">
+        <view id="v3-scope" class="floor-link" role="button" aria-expanded="{{villaScopeOpen}}" bindtap="toggleVillaScope"><text>大额施工项目</text><mini-icon name="{{villaScopeOpen ? 'chevron-down' : 'chevron-right'}}" size="30rpx" color="#a66e1f" aria-hidden="true" /></view>
+        <view class="floor-summary" wx:if="{{villaPending}}">{{villaPending}} 项待确认，暂未计价</view>
+        <block wx:if="{{villaScopeOpen}}">
+          <text class="field-label">楼梯施工跨数</text>
+          <view class="input-field"><input id="v3-spans" type="number" data-field="spans" value="{{villaScope.spans}}" placeholder="默认层数减 1" bindinput="onVillaQuantity" /><text>跨</text></view>
+          <view wx:for="{{scopeRows}}" wx:key="id" wx:for-item="row">
+            <text class="field-label">{{row.name}}</text>
+            <view class="chips"><view wx:for="{{row.options}}" wx:for-item="option" wx:key="value" id="v3-{{row.id}}-{{option.value}}" class="chip {{villaScope[row.id] === option.value ? 'selected' : ''}}" data-field="{{row.id}}" data-value="{{option.value}}" bindtap="onVillaChoice" role="button" aria-pressed="{{villaScope[row.id] === option.value}}"><text>{{option.name}}</text><mini-icon wx:if="{{villaScope[row.id] === option.value}}" class="selection-icon" name="check" size="24rpx" aria-hidden="true" /></view></view>
+          </view>
+          <block wx:for="{{quantityFields}}" wx:key="id"><view wx:if="{{villaScope[item.scope] === 'yes'}}">
+            <text class="field-label">{{item.name}}</text>
+            <view class="input-field"><input id="v3-{{item.id}}" data-field="{{item.id}}" type="{{item.id === 'sashes' ? 'number' : 'digit'}}" value="{{villaScope[item.id]}}" placeholder="{{item.id === 'windowQuote' ? '优先于面积和扇数' : '自动估算'}}" bindinput="onVillaQuantity" /><text>{{item.unit}}</text></view>
+          </view></block>
+          <view class="floor-summary" wx:if="{{villaScope.baldoor === 'yes' && rooms.balcony === 0}}">请填写阳台数量以计入推拉门。</view>
+        </block>
+      </view>
+      <button id="v3-generate" class="primary" loading="{{generating}}" disabled="{{generating}}" bindtap="onGenerateReport">生成报价</button>
     </view>
     <view class="bottom-space"></view>
   </scroll-view>

@@ -5,8 +5,7 @@
       <view class="segment {{draft.mode === 'estimated' ? 'selected' : ''}}" data-mode="estimated" bindtap="onModeTap" role="button" aria-pressed="{{draft.mode === 'estimated'}}">按房屋参数估算</view>
       <view class="segment {{draft.mode === 'measured' ? 'selected' : ''}}" data-mode="measured" bindtap="onModeTap" role="button" aria-pressed="{{draft.mode === 'measured'}}">逐间填写</view>
     </view>
-    <view class="estimated-copy" wx:if="{{draft.mode === 'estimated'}}">根据装修面积、户型和层高自动计算工程量。</view>
-    <block wx:else>
+    <block wx:if="{{draft.mode === 'measured'}}">
       <scroll-view class="tabs" scroll-x role="tablist"><view wx:for="{{draft.floors}}" wx:key="index" class="tab {{activeFloor === index ? 'selected' : ''}}" data-index="{{index}}" bindtap="selectFloor" role="tab" aria-selected="{{activeFloor === index}}">{{index + 1}}层</view></scroll-view>
       <view class="floor-height"><text>本层层高</text><view class="input-field"><input type="digit" value="{{draft.floors[activeFloor].height}}" placeholder="继承全屋" bindinput="onFloorHeightInput"/><text>m</text></view></view>
       <scroll-view class="tabs spaces" scroll-x role="tablist"><view wx:for="{{draft.floors[activeFloor].spaces}}" wx:key="id" class="tab {{activeSpace === index ? 'selected' : ''}}" data-index="{{index}}" bindtap="selectSpace" role="tab" aria-selected="{{activeSpace === index}}">{{item.name}}</view></scroll-view>

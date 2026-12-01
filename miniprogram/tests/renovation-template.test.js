@@ -17,6 +17,36 @@ function render(file, data) {
 }
 function text(tree) { return typeof tree === 'string' ? tree : (tree?.children || []).map(text).join('\n'); }
 
+test('装修表单和报告不重复显示估算声明，未计价项目保留可查看入口', options, () => {
+  const form = fs.readFileSync(path.join(root, 'miniprogram/pages/renovationbudget/index.wxml'), 'utf8');
+  const report = fs.readFileSync(path.join(root, 'miniprogram/pages/renovationbudget/result.wxml'), 'utf8');
+  assert.ok(!form.includes('参考估算，以实际方案为准') && !report.includes('参考估算，以实际方案为准'));
+  const summary = text(render('miniprogram/components/renovation-report/index.wxml', {
+    report: {}, basisText: '按房屋参数估算', pendingScopes: ['楼梯墙贴砖', '全屋配套外窗'],
+  }));
+  assert.ok(summary.includes('待确认') && summary.includes('未计价'));
+  assert.ok(!summary.includes('楼梯墙贴砖'));
+  let definition, dialog;
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'miniprogram/components/renovation-report/index.js'), 'utf8'), {
+    Component(value) { definition = value; }, wx: { showModal(options) { dialog = options; } },
+  });
+  definition.methods.showPendingScopes.call({ data: { pendingScopes: ['楼梯墙贴砖', '全屋配套外窗'] } });
+  assert.equal(dialog.content, '楼梯墙贴砖、全屋配套外窗');
+});
+
+test('新版工程量只在展示时保留三位小数', () => {
+  let definition;
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'miniprogram/components/renovation-report/index.js'), 'utf8'),
+    { Component(value) { definition = value; } });
+  const estimate = pricing.estimateRenovation({ ...pricing.createDefaultRenovationInput(), villaScope: { ceiling: 'shaped' } });
+  const component = { ...definition.methods, data: { ...definition.data, report: { renovation: estimate } },
+    setData(next) { Object.assign(this.data, next); } };
+  component.refresh();
+  const row = component.data.viewSpaces[0].groups[0].items.find(row => row.id === 'bedroom.ceiling.putty');
+  assert.equal(row.quantityText, Number(row.quantity.toFixed(3)) + '㎡');
+  assert.equal(row.quantity, estimate.spaces[0].groups[0].items.find(item => item.id === row.id).quantity);
+});
+
 test('native WXML compilation accepts the complete renovation pages and shared components', options, () => {
   for (const file of ['pages/renovationbudget/index', 'pages/renovationbudget/result', 'pages/aicost/aicost', 'pages/aicostshare/aicostshare', 'components/renovation-report/index', 'components/renovation-measurement-editor/index']) {
     execFileSync(compiler, [`miniprogram/${file}.wxml`], { cwd: root, stdio: 'pipe' });

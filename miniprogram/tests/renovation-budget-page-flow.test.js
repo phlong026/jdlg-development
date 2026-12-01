@@ -34,6 +34,7 @@ function loadPage(name, overrides = {}) {
     exports: {},
     Page(value) { definition = value; },
     require(request) {
+      if (request === '../../utils/renovation-v3') return require('../miniprogram/utils/renovation-v3');
       if (request === '../../utils/renovation-pricing') return pricing;
       if (request === '../../utils/renovation-geometry') return geometry;
       if (request === '../../utils/renovation-report') return reportHelpers;
@@ -770,4 +771,58 @@ test('报告只渲染最终价格，空间和附加费用的显示同时按最�
   assert.equal(page.data.editingItem.materialUnitPrice, viewItem.materialUnitPrice);
   assert.equal(page.data.editingItem.laborAuxUnitPrice, viewItem.laborAuxUnitPrice);
   assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '../miniprogram/components/renovation-report/index.wxml'), 'utf8'), /优惠|原价|折扣/);
+});
+
+test('面积参考和大额项目复用原表单，房屋风格、标准、计数器和地区都带入预算', () => {
+  const { page } = loadPage('index');
+  page.onLoad({ source: 'home_quick_estimate', area: '399', province: '浙江', city: '杭州' });
+  assert.ok(page.data.villaRange);
+  assert.equal(page.data.villaScopeOpen, false);
+  page.onStyleTap({ currentTarget: { dataset: { value: '新中式' } } });
+  page.onStandardTap({ currentTarget: { dataset: { value: 'quality' } } });
+  page.onHouseTypeTap({ currentTarget: { dataset: { value: 'old' } } });
+  page.onChooseFloorCount({ detail: { value: '2' } });
+  page.onRoomChange({ currentTarget: { dataset: { field: 'bathroom', delta: '1' } } });
+  page.onVillaChoice({ currentTarget: { dataset: { field: 'plaster', value: 'yes' } } });
+  page.onVillaQuantity({ currentTarget: { dataset: { field: 'plasterArea' } }, detail: { value: '0' } });
+  const input = page.buildInput();
+  assert.equal(input.style, '新中式'); assert.equal(input.standard, 'quality'); assert.equal(input.houseType, 'old');
+  assert.equal(input.city, '杭州'); assert.equal(input.floorCount, 3); assert.equal(input.rooms.bathroom, 3);
+  assert.equal(input.villaScope.plaster, 'yes'); assert.equal(Number(input.villaScope.plasterArea), 0);
+  for (const field of ['area', 'floors', 'bathrooms', 'designRate', 'managementRate', 'extra']) assert.ok(!(field in input.villaScope));
+  const record = { version: 3, input, selections: page.data.selections };
+  const restored = loadPage('index').page;
+  restored.applyReportRecord(record);
+  assert.equal(restored.buildInput().villaScope.plaster, 'yes');
+  assert.equal(restored.data.style, '新中式');
+  delete input.villaScope;
+  restored.applyReportRecord({ version: 2, input, selections: page.data.selections });
+  assert.equal(restored.data.villaScope, null);
+  assert.equal(restored.data.villaRange, null);
+  assert.ok(!('villaScope' in restored.buildInput()));
+  assert.equal(pricing.estimateRenovation(restored.buildInput()).pricingVersion, 'renovation-dynamic-v2');
+});
+
+test('原生表单保留装修风格、样式与生成报价按钮，仅新增折叠施工范围和面积参考', () => {
+  const form = fs.readFileSync(path.join(root, 'index.wxml'), 'utf8');
+  for (const handler of ['onHouseTypeTap','onRegionChange','onAreaInput','onChooseFloorCount','openFloorDrawer','onRoomChange','onStyleTap','onStandardTap','onGenerateReport']) assert.ok(form.includes(handler));
+  assert.match(form, /生成报价/);
+  assert.match(form, /大额施工项目/);
+  assert.match(form, /id="v3-central"/);
+  assert.doesNotMatch(form, /saveV3|toggleV3Detail|管理及主材服务费率|操作台/);
+});
+
+test('生成报价沿用原登录入口并把施工范围、房屋参数和风格一起交给计价', async () => {
+  const { page, writes, navigations } = loadPage('index');
+  page.onAreaInput({ detail: { value: '120' } });
+  page.onStyleTap({ currentTarget: { dataset: { value: '原木风' } } });
+  page.onVillaChoice({ currentTarget: { dataset: { field: 'art', value: 'yes' } } });
+  page.onVillaQuantity({ currentTarget: { dataset: { field: 'artArea' } }, detail: { value: '24' } });
+  await page.onGenerateReport();
+  assert.deepEqual(navigations, ['/pages/renovationbudget/result']);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].estimate.pricingVersion, 'renovation-itemized-v3');
+  assert.equal(writes[0].estimate.input.style, '原木风');
+  assert.equal(writes[0].estimate.input.villaScope.art, 'yes');
+  assert.equal(Number(writes[0].estimate.input.villaScope.artArea), 24);
 });
