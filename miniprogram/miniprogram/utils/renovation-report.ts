@@ -1,6 +1,7 @@
 // @ts-nocheck
 const { isCostEstimateShareResult, sanitizeCostEstimateShareResult, renovationScopeNotes } = require('./costEstimateShare');
 const { FINAL_RENOVATION_PRICING, renovationPriceForDisplay, renovationHeadlineAmounts } = require('./renovation-final-price');
+const { quotaReferenceCaption } = require('./renovation-v3');
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
 
@@ -71,10 +72,12 @@ function estimateToSnapshot(estimate) {
     percent: estimate.totalAmount ? Number((amounts[index] / estimate.totalAmount * 100).toFixed(2)) : 0,
     note: index < 3 ? '工程费' : '附加费', estimable: true,
   }));
+  const dynamicNotes = estimate.pricingVersion === 'renovation-itemized-v3' ? renovationScopeNotes(input.villaScope) : [];
+  if (input.quotaId) dynamicNotes.push('定额：' + quotaReferenceCaption(input.province, input.city, input.quotaId));
   return sanitizeCostEstimateShareResult({
     version: 5, quoteType: 'renovation', totalLabel: '装修参考总价', unitLabel: '参考单价',
     ...renovationHeadlineAmounts(finalTotal, input.area),
-    basicInfo, costBreakdown, dynamicNotes: pricingVersion === 'renovation-itemized-v3' ? renovationScopeNotes(input.villaScope) : [],
+    basicInfo, costBreakdown, dynamicNotes,
     renovation: { pricingVersion, quantityBasis, totalAmount: finalTotal, spaces: clone(estimate.spaces) },
   });
 }

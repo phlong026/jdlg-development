@@ -1,17 +1,35 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.buildBaseSpaces = buildBaseSpaces;
 exports.buildItemizedSpaces = buildItemizedSpaces;
 exports.firstFloorFinishQuantities = firstFloorFinishQuantities;
+function buildBaseSpaces(quota) {
+    function quantity(rule) {
+        switch (rule.source) {
+            case 'area': return input => input.area * rule.factor;
+            case 'room': return input => input.rooms[rule.room];
+            case 'whole': return (_input, metrics) => metrics.wholeHouse[rule.field];
+            case 'metric': return (_input, metrics) => metrics.byType[rule.room][rule.field];
+        }
+    }
+    return quota.baseSpaces.map(space => ({
+        id: space.id, name: space.name,
+        count: input => space.id === 'common' ? 1 : input.rooms[space.id],
+        groups: space.groups.map(group => ({
+            id: group.id, name: group.name,
+            items: group.items.map(row => ({
+                id: row.id, name: row.name, unit: row.unit, quantity: quantity(row.rule),
+                materialUnitPrice: row.materialUnitPrice, laborAuxUnitPrice: row.laborAuxUnitPrice,
+            })),
+        })),
+    }));
+}
 function byId(items, id) {
     const match = items.find(item => item.id === id);
     if (!match)
         throw new Error('装修基准清单缺少项目：' + id);
     return match;
 }
-const dryFinishes = {
-    bedroom: { floor: 762.85, paint: 1112.1, puttyCost: 54090.8, suspended: 286.3, suspendedCost: 41261.5 },
-    living: { floor: 883.7, paint: 1299, puttyCost: 62352, suspended: 627, suspendedCost: 90105 },
-};
 function measured(value, fallback, label, integer = false, maximum = 1000000) {
     if (value == null || (typeof value === 'string' && !value.trim()))
         return fallback;
@@ -20,13 +38,16 @@ function measured(value, fallback, label, integer = false, maximum = 1000000) {
         throw new RangeError(label + '无效');
     return n;
 }
-function buildItemizedSpaces(base, input, metrics) {
+function buildItemizedSpaces(base, input, metrics, quota) {
     const scope = input.villaScope;
+    const rates = quota.itemized;
     const choices = [
         ['ceiling', 'shaped', ['shaped', 'flat']], ['water', 'full', ['full', 'labor', 'off', 'pending']],
         ...['stairwall', 'rail', 'plaster', 'slab', 'fill', 'art', 'window', 'baldoor'].map((key) => [key, 'pending', ['yes', 'no', 'pending']]),
     ];
     const revised = scope.calibrationVersion === 2;
+    if (input.quotaId !== undefined)
+        choices.push(['entranceDoor', quota.defaults.scope.entranceDoor, ['yes', 'no', 'pending']]);
     if (revised)
         choices.push(['firstFloorWallTile', 'pending', ['yes', 'no', 'pending']]);
     for (const [key, fallback, options] of choices) {
@@ -54,44 +75,45 @@ function buildItemizedSpaces(base, input, metrics) {
         const ceiling = section(id, 'ceiling');
         const wall = section(id, 'wall');
         const geometry = metrics.byType[id];
-        const samples = dryFinishes[id];
+        const samples = rates.dryFinishes[id];
         // 展开只作用于腻子、面漆。墙固保留原工程量，原明细中的窗帘盒也保留。
         for (const suffix of ['putty', 'latex']) {
             const row = byId(ceiling.items, id + '.ceiling.' + suffix);
             row.quantity = () => geometry.ceilingArea * (shaped ? samples.paint / samples.floor : 1);
-            row.laborAuxUnitPrice = suffix === 'putty' ? samples.puttyCost / samples.paint : 25;
+            row.laborAuxUnitPrice = suffix === 'putty' ? samples.puttyCost / samples.paint : rates.latex;
         }
         add(ceiling, id + '.ceiling.suspended', '局部平吊（龙骨及石膏板）', '㎡', geometry.ceilingArea * samples.suspended / samples.floor, 0, samples.suspendedCost / samples.suspended, shaped);
         if (revised) {
             // 四单750×1500主材共1861片，供货面积每片1.125㎡。干区铺贴工辅另计。
             const floorTile = byId(section(id, 'floor').items, id + '.floor.tile');
-            floorTile.materialUnitPrice = 147130 / (1861 * 1.125);
-            floorTile.laborAuxUnitPrice = 115;
+            floorTile.materialUnitPrice = rates.dryFloorTile.material;
+            floorTile.laborAuxUnitPrice = rates.dryFloorTile.laborAux;
         }
         if (id === 'living') {
             // 首层公共区木作灯槽四单 39+50+39+30 米，分项不含石膏线或窗帘盒。
-            add(ceiling, 'living.ceiling.light_trough', '木作灯槽', 'm', geometry.floorArea * 158 / samples.floor, 0, 100, shaped);
-            byId(wall.items, 'living.wall.latex').laborAuxUnitPrice = 25;
+            add(ceiling, 'living.ceiling.light_trough', '木作灯槽', 'm', geometry.floorArea * rates.lightTroughLength / samples.floor, 0, rates.lightTroughRate, shaped);
+            byId(wall.items, 'living.wall.latex').laborAuxUnitPrice = rates.latex;
         }
         else {
-            add(wall, 'bedroom.wall.latex', '墙面乳胶漆', '㎡', geometry.wallArea, 0, 25);
+            add(wall, 'bedroom.wall.latex', '墙面乳胶漆', '㎡', geometry.wallArea, 0, rates.latex);
         }
         // 面积覆盖是全屋选中的升级面积；按各部位可涂墙面分摊，只收 103−25 的差价。
-        add(wall, id + '.wall.art_upgrade', '墙面艺术漆升级差价', '㎡', wallTotal ? artArea * geometry.wallArea / wallTotal : 0, 0, 78, scope.art === 'yes');
+        add(wall, id + '.wall.art_upgrade', '墙面艺术漆升级差价', '㎡', wallTotal ? artArea * geometry.wallArea / wallTotal : 0, 0, rates.artUpgrade, scope.art === 'yes');
     }
     const water = scope.water ?? 'full';
     const utilities = section('common', 'utilities');
     if (revised) {
-        add(section('living', 'wall'), WALL_TILE, '首层客餐厅墙砖铺贴（工辅）', '㎡', 0, 0, 124, scope.firstFloorWallTile === 'yes' && metrics.firstFloorLiving.count > 0);
+        add(section('living', 'wall'), WALL_TILE, '首层客餐厅墙砖铺贴（工辅）', '㎡', 0, 0, rates.firstFloorTile.laborAux, scope.firstFloorWallTile === 'yes' && metrics.firstFloorLiving.count > 0);
         // 两份包工料合同分别计399、438㎡；另两份仅计工费，均为强弱电60、给水30。
         const full = water === 'full';
         const included = full || water === 'labor';
+        const waterRate = full ? rates.water.full : rates.water.labor;
         utilities.items = [];
-        add(utilities, 'common.utilities.circuits', '综合强弱电路', '㎡', area, full ? (399 * 60 + 438 * 65) / 837 : 0, full ? (399 * 50 + 438 * 30) / 837 : 60, included);
-        add(utilities, 'common.utilities.supply', '综合水管', '㎡', area, full ? (399 * 45 + 438 * 50) / 837 : 0, full ? 25 : 30, included);
-        add(utilities, 'common.utilities.electric_box', '电箱', '个', 2 * input.floorCount, full ? 200 : 0, full ? (6 * 100 + 2 * 300) / 8 : 100, included);
+        add(utilities, 'common.utilities.circuits', '综合强弱电路', '㎡', area, waterRate.circuitMaterial, waterRate.circuitLabor, included);
+        add(utilities, 'common.utilities.supply', '综合水管', '㎡', area, waterRate.supplyMaterial, waterRate.supplyLabor, included);
+        add(utilities, 'common.utilities.electric_box', '电箱', '个', quota.geometry.boxesPerFloor * input.floorCount, waterRate.boxMaterial, waterRate.boxLabor, included);
         // 四份原单均将线管线槽及零星修补独列公共项目，水电分项中未再计此工序。
-        add(section('common', 'demolition'), 'common.protection.channel_repair', '线管线槽及零星修补', '㎡', area, 0, 18);
+        add(section('common', 'demolition'), 'common.protection.channel_repair', '线管线槽及零星修补', '㎡', area, 0, rates.water.channelRepair);
     }
     else {
         for (const row of utilities.items) {
@@ -102,46 +124,51 @@ function buildItemizedSpaces(base, input, metrics) {
     }
     const stair = group('common', 'stair', '楼梯工程');
     const spans = measured(scope.spans, input.floorCount - 1, '楼梯跨数', true);
-    const steps = spans * 316 / 14;
-    add(stair, 'common.stair.tread', '楼梯踏步铺贴（工辅）', '步', steps, 0, 51950 / 316, spans > 0);
-    add(stair, 'common.stair.tread_tile', '瓷砖踏步板及平台主材', '步', steps, 180, 0, spans > 0);
-    add(stair, 'common.stair.soffit_putty', '踏步底及楼梯顶面腻子', '㎡', spans * 645 / 14, 0, 26440 / 645, spans > 0);
-    add(stair, 'common.stair.soffit_latex', '踏步底及楼梯顶面乳胶漆', '㎡', spans * 645 / 14, 0, 25, spans > 0);
+    const stairRate = rates.stair;
+    const steps = spans * stairRate.steps / stairRate.spans;
+    add(stair, 'common.stair.tread', '楼梯踏步铺贴（工辅）', '步', steps, 0, stairRate.treadWork, spans > 0);
+    add(stair, 'common.stair.tread_tile', '瓷砖踏步板及平台主材', '步', steps, stairRate.treadMaterial, 0, spans > 0);
+    add(stair, 'common.stair.soffit_putty', '踏步底及楼梯顶面腻子', '㎡', spans * stairRate.soffit / stairRate.spans, 0, stairRate.soffitPutty, spans > 0);
+    add(stair, 'common.stair.soffit_latex', '踏步底及楼梯顶面乳胶漆', '㎡', spans * stairRate.soffit / stairRate.spans, 0, rates.latex, spans > 0);
     // 墙砖供货按 600×1200、65元/片；贴砖另收115元/㎡工辅。栏杆长度含走道。
-    add(stair, 'common.stair.wall_tile', '楼梯间墙砖供货及铺贴', '㎡', spans * 648 / 11, 65 / 0.72, 115, spans > 0 && scope.stairwall === 'yes');
-    add(stair, 'common.stair.railing', '楼梯玻璃栏杆及扶手', 'm', spans * 64 / 6, 31250 / 64, 9550 / 64, spans > 0 && scope.rail === 'yes');
-    add(stair, 'common.stair.rail_base', '栏杆石材基座', 'm', spans * 20 / 6, 350, 180, spans > 0 && scope.rail === 'yes');
+    add(stair, 'common.stair.wall_tile', '楼梯间墙砖供货及铺贴', '㎡', spans * stairRate.wall / stairRate.wallSpans, stairRate.tileMaterial, stairRate.tileWork, spans > 0 && scope.stairwall === 'yes');
+    add(stair, 'common.stair.railing', '楼梯玻璃栏杆及扶手', 'm', spans * stairRate.rail / stairRate.railSpans, stairRate.railMaterial, stairRate.railWork, spans > 0 && scope.rail === 'yes');
+    add(stair, 'common.stair.rail_base', '栏杆石材基座', 'm', spans * stairRate.baseLength / stairRate.railSpans, stairRate.baseMaterial, stairRate.baseWork, spans > 0 && scope.rail === 'yes');
     const baseWork = group('common', 'base', '基层工程');
     const footprint = input.floors[0].area;
-    for (const [key, name, fallback, price] of [
-        ['plaster', '墙顶砂浆批荡', area * 3741 / 1367, 179518 / 3741],
-        ['slab', '首层混凝土垫层', footprint * 368 / 375, 27445 / 368],
-        ['fill', '首层土方回填', footprint * 115 / 109.5, 35],
+    for (const [key, name, referenceArea] of [
+        ['plaster', '墙顶砂浆批荡', area],
+        ['slab', '首层混凝土垫层', footprint],
+        ['fill', '首层土方回填', footprint],
     ]) {
         const included = scope[key] === 'yes';
-        add(baseWork, 'common.base.' + key, name, '㎡', included ? measured(scope[key + 'Area'], fallback, name + '面积') : 0, 0, price, included);
+        const { treated, reference, rate } = rates.base[key];
+        const fallback = referenceArea * treated / reference;
+        add(baseWork, 'common.base.' + key, name, '㎡', included ? measured(scope[key + 'Area'], fallback, name + '面积') : 0, 0, rate, included);
     }
     const openings = group('common', 'openings', '外窗工程');
+    const openingRate = rates.openings;
     if (revised) {
-        add(openings, 'common.openings.entrance_door', '入户门', '樘', 1, (16000 + 12000 + 15000 + 12000) / 4, 0);
+        const doorIncluded = input.quotaId === undefined || scope.entranceDoor === 'yes';
+        add(openings, 'common.openings.entrance_door', '入户门', '樘', openingRate.entranceDoorCount, openingRate.entranceDoor, 0, doorIncluded);
     }
     const windowIncluded = scope.window === 'yes';
     const windowQuote = windowIncluded ? measured(scope.windowQuote, null, '供应商外窗整包价', false, 10000000) : null;
     const measureWindow = windowIncluded && windowQuote === null;
-    const windowArea = measureWindow ? measured(scope.windowArea, area * 150 / 850, '窗面积') : 0;
-    const sashes = measureWindow ? measured(scope.sashes, windowArea * 43 / 150, '开启扇数', true) : 0;
-    add(openings, 'common.openings.window_area', '铝合金外窗', '㎡', windowArea, 700, 0, measureWindow);
-    add(openings, 'common.openings.window_sash', '平开窗扇', '扇', sashes, 750, 0, measureWindow);
+    const windowArea = measureWindow ? measured(scope.windowArea, area * openingRate.windowArea / openingRate.windowReference, '窗面积') : 0;
+    const sashes = measureWindow ? measured(scope.sashes, windowArea * openingRate.sashes / openingRate.windowArea, '开启扇数', true) : 0;
+    add(openings, 'common.openings.window_area', '铝合金外窗', '㎡', windowArea, openingRate.windowMaterial, 0, measureWindow);
+    add(openings, 'common.openings.window_sash', '平开窗扇', '扇', sashes, openingRate.sashMaterial, 0, measureWindow);
     add(openings, 'common.openings.window_quote', '供应商外窗整包价（含开启扇）', '项', 1, windowQuote ?? 0, 0, windowIncluded && !measureWindow, true);
     const balconyDoor = group('balcony', 'door', '门窗');
     const doorIncluded = scope.baldoor === 'yes';
-    add(balconyDoor, 'balcony.door.sliding', '阳台推拉门', '㎡', doorIncluded ? measured(scope.baldoorArea, area * 60 / 1380, '推拉门面积') : 0, 850, 0, doorIncluded);
+    add(balconyDoor, 'balcony.door.sliding', '阳台推拉门', '㎡', doorIncluded ? measured(scope.baldoorArea, area * openingRate.balconyDoorArea / openingRate.balconyDoorReference, '推拉门面积') : 0, openingRate.balconyDoorMaterial, 0, doorIncluded);
     return spaces;
 }
 const WALL_TILE = 'living.wall.first_floor_tile';
 const TV = 'living.wall.tv_background';
 // 有空间尺寸时，施工与涂装共用扣洞口的净墙面积。估算模式可单独录入合同工程量。
-function firstFloorFinishQuantities(input, metrics, selections) {
+function firstFloorFinishQuantities(input, metrics, selections, quota) {
     if (input.villaScope?.calibrationVersion !== 2 || !metrics.firstFloorLiving.count)
         return {};
     const first = metrics.firstFloorLiving;
@@ -155,7 +182,9 @@ function firstFloorFinishQuantities(input, metrics, selections) {
     const net = Math.max(0, first.wallArea - firstTv);
     const measuredRooms = input.measurement.mode === 'measured';
     // 四单实报挂贴749㎡、对应厅地面342㎡。无空间尺寸时用同批合同按铺装占比分摊的首层600.01㎡。
-    const auto = measuredRooms ? first.floorArea * 749 / 342 : input.floors[0].area * 749 / 600.01;
+    const sample = quota.itemized.firstFloorTile;
+    const auto = measuredRooms ? first.floorArea * sample.sampleWall / sample.sampleLivingFloor
+        : input.floors[0].area * sample.sampleWall / sample.sampleFootprint;
     const tileEnabled = input.villaScope.firstFloorWallTile === 'yes';
     const entered = tileEnabled
         ? quantities[WALL_TILE] ?? measured(input.villaScope.firstFloorWallTileArea, null, '首层客餐厅墙砖面积')

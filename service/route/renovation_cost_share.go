@@ -57,6 +57,7 @@ var villaPublicNotes = map[string]bool{
 	"待确认：首层混凝土垫层": true, "待确认：首层土方回填": true, "待确认：艺术漆升级": true,
 	"待确认：全屋配套外窗": true, "待确认：阳台推拉门": true, "待确认：水电承包范围": true, "水电仅计工辅（不含可辨认主材）": true,
 	"待确认：首层客餐厅墙面贴砖": true,
+	"待确认：入户门":       true, "定额：泉州自建别墅": true, "定额：参照泉州自建别墅": true,
 }
 
 func renovationCostShareBodyLimit() gin.HandlerFunc {

@@ -30,6 +30,12 @@ function money(text) {
   assert.ok(n, '无法识别金额 ' + text);
   return Number(n[0]);
 }
+async function rangeAmount(page, key) {
+  const raw = await (await get(page,'#v3-'+key)).text();
+  const half = raw.length / 2;
+  const text = Number.isInteger(half) && raw.slice(0,half) === raw.slice(half) ? raw.slice(0,half) : raw;
+  return money(text);
+}
 async function waitRoute(mini, route) {
   for (let i = 0; i < 70; i++) {
     const page = await mini.currentPage();
@@ -111,16 +117,14 @@ async function fillForm(mini, sample, scenario) {
   }
   const range = {};
   for (const key of ['low','central','high']) {
-    const raw = await (await get(page,'#v3-'+key)).text();
-    const half = raw.length / 2;
-    const text = Number.isInteger(half) && raw.slice(0,half) === raw.slice(half) ? raw.slice(0,half) : raw;
-    range[key]=money(text);
+    range[key]=await rangeAmount(page,key);
     assert.equal(range[key],sample.range[key]);
   }
   if (sample.sample==='A') {
     await showInScroll(page,input);
     await shot(mini,'area-range');
   }
+  if (scenario.afterRange) await scenario.afterRange({mini,page,sample,range,get,money,rangeAmount,waitRoute,resultRoute});
   await (await get(page,'.segmented.two .segment')).tap();
   await fillFloors(page,sample);
   const style=await get(page,'.chips .chip');

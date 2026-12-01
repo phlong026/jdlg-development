@@ -1,7 +1,6 @@
+const { resolveRenovationQuota } = require('./renovation-quota');
 const SPACE_TYPES = ['bedroom', 'living', 'kitchen', 'bathroom', 'balcony'];
 const TYPE_NAMES = { bedroom: '卧室', living: '客餐厅', kitchen: '厨房', bathroom: '卫生间', balcony: '阳台' };
-const AREA_WEIGHTS = { bedroom: 12, living: 20, kitchen: 8, bathroom: 5, balcony: 6 };
-const TYPE_RATIOS = { bedroom: 1.25, living: 1.5, kitchen: 1.4, bathroom: 1.2, balcony: 2 };
 const NULLABLE_FIELDS = ['length', 'width', 'height', 'doorWidth', 'doorArea', 'windowWidth', 'windowArea', 'curtainBoxLength', 'tvBackgroundArea', 'cabinetLength'];
 
 function fail(name) { throw new RangeError(`装修测量参数不正确：${name}`); }
@@ -116,11 +115,11 @@ function emptyMetric() {
 function addMetric(target, values) {
   for (const key of Object.keys(target)) target[key] = round6(target[key] + (values[key] || 0));
 }
-function openingDefaults(type, width, height) {
-  const doorWidth = type === 'balcony' ? 1.6 : 0.9;
+function openingDefaults(type, width, height, rules) {
+  const doorWidth = type === 'balcony' ? rules.balconyDoorWidth : rules.doorWidth;
   const hasWindow = ['bedroom', 'living', 'kitchen', 'bathroom', 'balcony'].includes(type);
-  const windowWidth = hasWindow ? Math.min(Math.max(width * 0.4, 0.6), type === 'balcony' ? 2.4 : 1.8) : 0;
-  return { doorWidth, doorArea: Math.min(doorWidth * 2.1, 2 * (width + width) * height * 0.2), windowWidth, windowArea: Math.min(windowWidth * 1.5, 2 * (width + width) * height * 0.25) };
+  const windowWidth = hasWindow ? Math.min(Math.max(width * rules.windowWidthFraction, rules.minWindowWidth), type === 'balcony' ? rules.maxBalconyWindowWidth : rules.maxWindowWidth) : 0;
+  return { doorWidth, doorArea: Math.min(doorWidth * rules.doorHeight, 2 * (width + width) * height * rules.doorWallFraction), windowWidth, windowArea: Math.min(windowWidth * rules.windowHeight, 2 * (width + width) * height * rules.windowWallFraction) };
 }
 function validatedNullable(space, field) {
   return nonNegative(space[field], `${space.name || space.id}.${field}`, true);
@@ -129,9 +128,10 @@ function resolveRenovationGeometry(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) fail('输入数据');
   if (input.floorCount !== undefined && (!Number.isInteger(input.floorCount) || input.floorCount < 1 || input.floorCount > 20)) fail('层数');
   if (input.floors !== undefined && !Array.isArray(input.floors)) fail('楼层信息');
+  const rules = resolveRenovationQuota(input.quotaId).geometry;
   const mode = input.measurement && input.measurement.mode === 'measured' ? 'measured' : 'estimated';
   if (input.measurement && input.measurement.mode !== 'measured' && input.measurement.mode !== 'estimated') fail('测量模式');
-  const baseHeight = input.height === null || input.height === undefined || input.height === '' ? 3 : positive(input.height, '层高', false);
+  const baseHeight = input.height === null || input.height === undefined || input.height === '' ? rules.defaultHeight : positive(input.height, '层高', false);
   if (baseHeight < 0.1 || baseHeight > 100) fail('全屋层高需在0.1至100m之间');
   const measuredFloorCount = mode === 'measured' && Array.isArray(input.measurement.floors) ? input.measurement.floors.length : null;
   const geometryInput = measuredFloorCount
@@ -159,7 +159,7 @@ function resolveRenovationGeometry(input) {
     if (floorHeight < 0.1 || floorHeight > 100) fail(`第${floorOffset + 1}层层高需在0.1至100m之间`);
     let floorArea = 0;
     const rooms = emptyRooms();
-    const weightTotal = mode === 'estimated' ? floor.spaces.reduce((sum, space) => sum + (AREA_WEIGHTS[space.type] || 0), 0) : 0;
+    const weightTotal = mode === 'estimated' ? floor.spaces.reduce((sum, space) => sum + (rules.areaWeights[space.type] || 0), 0) : 0;
     const targetFloorArea = blueprintFloors[floorOffset].area;
     if (mode === 'estimated' && targetFloorArea > 0 && floor.spaces.length > 0 && weightTotal === 0) fail(`第${floorOffset + 1}层房间类型`);
     let allocatedArea = 0;
@@ -192,14 +192,14 @@ function resolveRenovationGeometry(input) {
       } else {
         let area;
         if (spaceOffset === floor.spaces.length - 1) area = round6(targetFloorArea - allocatedArea);
-        else area = round6(targetFloorArea * AREA_WEIGHTS[space.type] / weightTotal);
+        else area = round6(targetFloorArea * rules.areaWeights[space.type] / weightTotal);
         allocatedArea += area;
         const recordedRatio = input.width && input.depth ? positive(input.width, '面宽', false) / positive(input.depth, '进深', false) : null;
-        const ratio = Math.max(0.4, Math.min(2.5, recordedRatio || TYPE_RATIOS[space.type]));
+        const ratio = Math.max(rules.minPlanRatio, Math.min(rules.maxPlanRatio, recordedRatio || rules.roomRatios[space.type]));
         length = Math.sqrt(area * ratio);
         width = area / length;
         height = floorHeight;
-        ({ doorWidth, doorArea, windowWidth, windowArea } = openingDefaults(space.type, width, height));
+        ({ doorWidth, doorArea, windowWidth, windowArea } = openingDefaults(space.type, width, height, rules));
         estimatedFields.add('空间长宽'); estimatedFields.add('门窗洞口');
       }
       if (height < 0.1 || height > 100) fail(`${space.name || space.id}层高需在0.1至100m之间`);
@@ -232,7 +232,7 @@ function resolveRenovationGeometry(input) {
       addMetric(byType[space.type], {
         floorArea: area, ceilingArea: area, perimeter, wallArea: grossWall - doorArea - windowArea,
         skirtingLength: Math.max(0, perimeter - doorWidth), curtainBoxLength: curtain || 0,
-        tvBackgroundArea: tv || 0, cabinetLength: cabinet || 0, count: 1, pipeEquivalent: height / 3,
+        tvBackgroundArea: tv || 0, cabinetLength: cabinet || 0, count: 1, pipeEquivalent: height / rules.pipeReferenceHeight,
       });
       if (floorOffset === 0 && space.type === 'living') {
         addMetric(firstFloorLiving, {
@@ -269,7 +269,7 @@ function resolveRenovationGeometry(input) {
   const wholeHouse = {
     floorCount,
     networkTvPoints: rooms.bedroom + rooms.living,
-    electricBoxCount: 2 * floorCount,
+    electricBoxCount: rules.boxesPerFloor * floorCount,
     channelRepairCount: floorCount,
   };
   return {

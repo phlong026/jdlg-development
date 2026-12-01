@@ -35,6 +35,7 @@ function loadPage(name, overrides = {}) {
     Page(value) { definition = value; },
     require(request) {
       if (request === '../../utils/renovation-v3') return require('../miniprogram/utils/renovation-v3');
+      if (request === '../../utils/renovation-quota') return require('../miniprogram/utils/renovation-quota');
       if (request === '../../utils/renovation-pricing') return pricing;
       if (request === '../../utils/renovation-geometry') return geometry;
       if (request === '../../utils/renovation-report') return reportHelpers;
@@ -119,7 +120,9 @@ test('首页 URL 中编码的省市名和装修面积一同带入', () => {
   assert.equal(page.data.city, '深圳');
   assert.equal(page.data.regionOptions[1][page.data.regionIndex[1]], '深圳');
   assert.equal(page.data.area, '500');
-  assert.equal(page.data.floors[0].area, 500);
+  assert.equal(page.data.floorCount, '4');
+  assert.equal(page.data.floors[0].area, 125);
+  assert.equal(page.data.villaRange.basis, '参照泉州自建别墅');
 });
 
 test('邀请和普通装修入口不会从建房历史带入参数', () => {
@@ -187,7 +190,7 @@ test('blank optional width and depth are recorded as null and do not block gener
 
 test('three floor areas keep the exact entered total by assigning the rounding remainder to the last floor', () => {
   const { page } = loadPage('index');
-  page.data.floorCount = '3';
+  page.onChooseFloorCount({ detail: { value: '2' } });
   page.onAreaInput({ detail: { value: '100' } });
   assert.equal(page.data.floors.reduce((sum, floor) => sum + Number(floor.area), 0), 100);
   assert.deepEqual(Array.from(page.data.floors, floor => floor.area), [33.33, 33.33, 33.34]);
@@ -787,7 +790,7 @@ test('面积参考和大额项目复用原表单，房屋风格、标准、计�
   page.onVillaQuantity({ currentTarget: { dataset: { field: 'plasterArea' } }, detail: { value: '0' } });
   const input = page.buildInput();
   assert.equal(input.style, '新中式'); assert.equal(input.standard, 'quality'); assert.equal(input.houseType, 'old');
-  assert.equal(input.city, '杭州'); assert.equal(input.floorCount, 3); assert.equal(input.rooms.bathroom, 3);
+  assert.equal(input.city, '杭州'); assert.equal(input.floorCount, 3); assert.equal(input.rooms.bathroom, 4);
   assert.equal(input.villaScope.plaster, 'yes'); assert.equal(Number(input.villaScope.plasterArea), 0);
   for (const field of ['area', 'floors', 'bathrooms', 'designRate', 'managementRate', 'extra']) assert.ok(!(field in input.villaScope));
   const record = { version: 3, input, selections: page.data.selections };
@@ -796,11 +799,28 @@ test('面积参考和大额项目复用原表单，房屋风格、标准、计�
   assert.equal(restored.buildInput().villaScope.plaster, 'yes');
   assert.equal(restored.data.style, '新中式');
   delete input.villaScope;
+  delete input.quotaId;
   restored.applyReportRecord({ version: 2, input, selections: page.data.selections });
   assert.equal(restored.data.villaScope, null);
   assert.equal(restored.data.villaRange, null);
   assert.ok(!('villaScope' in restored.buildInput()));
   assert.equal(pricing.estimateRenovation(restored.buildInput()).pricingVersion, 'renovation-dynamic-v2');
+});
+
+test('只填面积的标准快估等于同定额默认输入生成的逐项报价，手动户型保持优先', async () => {
+  const { page, writes } = loadPage('index');
+  page.onLoad({ source: 'home_quick_estimate', area: '399', province: '福建', city: '泉州' });
+  const displayed = Number(page.data.villaRange.central.replace(/,/g, ''));
+  assert.equal(page.data.floorCount, '3');
+  assert.equal(page.data.villaScope.entranceDoor, 'pending');
+  assert.match(page.data.villaRange.basis, /泉州自建别墅/);
+  await page.onGenerateReport();
+  assert.equal(writes[0].estimate.input.quotaId, 'quanzhou-selfbuilt-villa-2026-12-v1');
+  assert.equal(writes[0].estimate.totalAmount, displayed);
+  assert.equal(writes[0].estimate.spaces.length, 6);
+  page.onFloorCountInput({ detail: { value: '2' } });
+  page.onAreaInput({ detail: { value: '530' } });
+  assert.equal(page.data.floorCount, '2');
 });
 
 test('新报价带入首层客餐厅墙砖范围和实量，恢复此前报价时保留原定额', () => {
@@ -823,6 +843,7 @@ test('新报价带入首层客餐厅墙砖范围和实量，恢复此前报价�
   delete input.villaScope.calibrationVersion;
   delete input.villaScope.firstFloorWallTile;
   delete input.villaScope.firstFloorWallTileArea;
+  delete input.quotaId;
   restored.applyReportRecord({ input, selections: {} });
   assert.equal(restored.buildInput().villaScope.calibrationVersion, undefined);
   assert.equal(restored.buildInput().villaScope.firstFloorWallTile, undefined);

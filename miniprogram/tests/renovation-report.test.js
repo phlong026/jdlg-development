@@ -32,6 +32,20 @@ test('新版仍按六个部位与原六项费用保存，区分待确认范围�
   assert.equal(h.validator({ ...report, dynamicNotes: [], renovation: { ...report.renovation, pricingVersion: 'renovation-dynamic-v2' } }), false);
 });
 
+test('报价存档固定价目版本并披露异地参照，入户门默认为待确认', () => {
+  const h = load();
+  const quotaId = 'quanzhou-selfbuilt-villa-2026-12-v1';
+  const input = { ...pricing.createDefaultRenovationInput(), province: '福建', city: '漳州', quotaId };
+  h.api.writeRenovationReport(pricing.estimateRenovation(input), {});
+  const record = h.api.readRenovationReport();
+  assert.equal(record.input.quotaId, quotaId);
+  assert.ok(record.report.dynamicNotes.includes('定额：参照泉州自建别墅'));
+  assert.ok(record.report.dynamicNotes.includes('待确认：入户门'));
+  const again = pricing.estimateRenovation(record.input, record.selections);
+  assert.equal(again.totalAmount, record.report.renovation.totalAmount);
+  assert.equal(h.validator(record.report), true);
+});
+
 function load() {
   const client = { exports: {}, require: name => name === './renovation-final-price' ? finalPricing : {} };
   vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(utils, 'costEstimateShare.ts'), 'utf8'), {
@@ -42,6 +56,7 @@ function load() {
   const context = { module: { exports: {} }, require(name) {
     if (name === './costEstimateShare') return client.exports;
     if (name === './renovation-final-price') return finalPricing;
+    if (name === './renovation-v3') return require('../miniprogram/utils/renovation-v3');
     throw new Error(name);
   }, wx: {
     getStorageSync: key => storage.get(key),

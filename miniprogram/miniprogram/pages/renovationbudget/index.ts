@@ -5,7 +5,9 @@ const { createMeasurementDraft, resolveRenovationGeometry } = require('../../uti
 const { getBudgetAccountId, requestBudgetLogin, writeRenovationReport, readRenovationReport } = require('../../utils/renovation-report');
 const { renovationInviteChatShare, renovationInviteTimelineShare } = require('./invite-share');
 
-const { createV3Input, estimateRange } = require('../../utils/renovation-v3');
+const { createV3Input, estimateRange, quickRenovationLayout, quotaReferenceCaption } = require('../../utils/renovation-v3');
+const { DEFAULT_RENOVATION_QUOTA_ID, resolveRenovationQuota } = require('../../utils/renovation-quota');
+const initialQuota = resolveRenovationQuota(DEFAULT_RENOVATION_QUOTA_ID);
 const scopeOptions = [
   { value: 'pending', name: '待确认' }, { value: 'yes', name: '计入' }, { value: 'no', name: '不计' },
 ];
@@ -16,6 +18,7 @@ const scopeRows = [
     { value: 'off', name: '不计' }, { value: 'pending', name: '待确认' },
   ] },
   { id: 'firstFloorWallTile', name: '首层客餐厅墙面贴砖', options: scopeOptions, calibrated: true },
+  { id: 'entranceDoor', name: '入户门', options: scopeOptions, requiresQuota: true },
   ...[['stairwall', '楼梯墙贴砖'], ['rail', '栏杆及基座'], ['plaster', '墙顶砂浆批荡'],
     ['slab', '首层混凝土垫层'], ['fill', '首层土方回填'], ['art', '艺术漆升级'],
     ['window', '全屋配套外窗'], ['baldoor', '阳台推拉门']].map(([id, name]) => ({ id, name, options: scopeOptions })),
@@ -27,23 +30,23 @@ const quantityFields = [
   ['windowQuote', '供应商外窗整包价', '元', 'window'], ['baldoorArea', '阳台推拉门面积', '㎡', 'baldoor'],
 ].map(([id, name, unit, scope]) => ({ id, name, unit, scope }));
 
-function createVillaScope(overrides) {
-  const defaults = createV3Input();
+function createVillaScope(overrides, quotaId) {
+  const defaults = { ...createV3Input(), ...(quotaId ? resolveRenovationQuota(quotaId).defaults.scope : {}) };
   if (!overrides || overrides.calibrationVersion === defaults.calibrationVersion) {
     return Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key, overrides?.[key] ?? value]));
   }
-  const legacyFields = ['spans', ...scopeRows.filter(row => !row.calibrated).map(row => row.id), ...quantityFields.map(field => field.id)];
+  const legacyFields = ['spans', ...scopeRows.filter(row => !row.calibrated && !row.requiresQuota).map(row => row.id), ...quantityFields.map(field => field.id)];
   return Object.fromEntries(legacyFields.map(key => [key, overrides[key] ?? defaults[key]]));
 }
 function countPending(scope) {
   return scope ? scopeRows.filter(row => scope[row.id] === 'pending').length : 0;
 }
-function areaRange(value) {
+function areaRange({ area: value, province, city, houseType, quotaId }) {
   const area = Number(value);
-  if (!Number.isFinite(area) || area < 1 || area > 100000) return null;
-  const { low, central, high } = estimateRange(area);
-  const money = amount => amount.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  return { low: money(low), high: money(high), central: money(central) };
+  if (!quotaId || !province || !city || !Number.isFinite(area) || area < 1 || area > 100000) return null;
+  const { low, central, high } = estimateRange({ area, province, city, houseType, quotaId });
+  const money = amount => amount.toLocaleString('zh-CN');
+  return { low: money(low), high: money(high), central: money(central), basis: quotaReferenceCaption(province, city, quotaId) };
 }
 
 const provinceOptions = Object.keys(cityOptionsMap);
@@ -85,7 +88,10 @@ function storeStyle(style, customStyle) {
   const brief = Array.from(description).slice(0, 30).join('').trim();
   return brief ? customStylePrefix + brief : '其他';
 }
-function defaultSelections() { return { excludedItems: [], quantities: {}, fees: { management: true, design: true, tax: false } }; }
+function defaultSelections(quotaId) {
+  const fees = quotaId ? resolveRenovationQuota(quotaId).defaults.fees : { management: true, design: true, tax: false };
+  return { excludedItems: [], quantities: {}, fees: { ...fees } };
+}
 function makeFloors(count, area, rooms) {
   const floorCount = Math.max(1, count || 1);
   const totalArea = numeric(area);
@@ -182,6 +188,7 @@ function rawInput(data, measurement = data.measurement) {
   const floors = data.floors.map(floor => ({ ...floor, area: numeric(floor.area), height: optionalNumeric(floor.height) }));
   return {
     province: data.province, city: data.city, area: numeric(data.area),
+    ...(data.quotaId ? { quotaId: data.quotaId } : {}),
     width: optionalNumeric(data.width), depth: optionalNumeric(data.depth), floorCount,
     height: numeric(data.height), houseType: data.houseType, standard: data.standard,
     style: storeStyle(data.style, data.customStyle), rooms: clone(data.rooms), floors: clone(floors), measurement: measurement ? clone(measurement) : null,
@@ -200,15 +207,17 @@ function rawFloorsFromResolved(input) {
 Page({
   data: {
     __profileAccessMounted: true,
-    villaScope: createVillaScope(), villaScopeOpen: false, villaPending: countPending(createVillaScope()), villaRange: null,
+    quotaId: DEFAULT_RENOVATION_QUOTA_ID, useDefaultLayout: true,
+    villaScope: createVillaScope(undefined, DEFAULT_RENOVATION_QUOTA_ID), villaScopeOpen: false,
+    villaPending: countPending(createVillaScope(undefined, DEFAULT_RENOVATION_QUOTA_ID)), villaRange: null,
     scopeRows, quantityFields,
     province: '福建', city: '泉州', provinceOptions,
     cityOptions: cities('福建'), regionOptions: [provinceOptions, cities('福建')], regionIndex: [provinceOptions.indexOf('福建'), cities('福建').indexOf('泉州')],
-    houseType: 'new', area: '', width: '', depth: '', floorCount: '1', height: '3.0',
+    houseType: initialQuota.quick.houseType, area: '', width: '', depth: '', floorCount: '1', height: String(initialQuota.quick.height),
     rooms: { bedroom: 3, living: 2, kitchen: 1, bathroom: 2, balcony: 1 },
     roomFields, roomLabels, floorCountOptions, style: '', customStyle: '', styleOptions,
-    standard: 'standard', standardOptions,
-    selections: defaultSelections(),
+    standard: initialQuota.quick.standards.central, standardOptions,
+    selections: defaultSelections(DEFAULT_RENOVATION_QUOTA_ID),
     floors: makeFloors(1, '', { bedroom: 3, living: 2, kitchen: 1, bathroom: 2, balcony: 1 }),
     floorDrawerVisible: false, floorIssue: '', manualFloors: false, floorAreaSum: 0, floorAreaDifference: 0,
     measurement: null, activeFloor: 0, generating: false,
@@ -239,9 +248,10 @@ Page({
 
   applyReportRecord(record) {
     const data = restoredData(record);
-    const villaScope = record.input.villaScope ? createVillaScope(record.input.villaScope) : null;
-    this.setData({ ...data, ...floorSummary(data), villaScope, villaScopeOpen: false,
-      villaPending: countPending(villaScope), villaRange: villaScope ? areaRange(data.area) : null });
+    const quotaId = record.input.quotaId || '';
+    const villaScope = record.input.villaScope ? createVillaScope(record.input.villaScope, quotaId) : null;
+    this.setData({ ...data, ...floorSummary(data), quotaId, useDefaultLayout: false, villaScope, villaScopeOpen: false,
+      villaPending: countPending(villaScope), villaRange: areaRange({ ...data, quotaId }) });
   },
 
   toggleVillaScope() { this.setData({ villaScopeOpen: !this.data.villaScopeOpen }); },
@@ -249,9 +259,11 @@ Page({
     const { field, value } = e.currentTarget.dataset;
     const villaScope = { ...this.data.villaScope, [field]: value };
     const updates = { villaScope, villaPending: countPending(villaScope) };
-    if (field === 'firstFloorWallTile' && value === 'yes') {
+    const rowId = field === 'firstFloorWallTile' ? 'living.wall.first_floor_tile'
+      : field === 'entranceDoor' ? 'common.openings.entrance_door' : null;
+    if (rowId && value === 'yes') {
       const selections = this.data.selections;
-      updates.selections = { ...selections, excludedItems: (selections.excludedItems || []).filter(id => id !== 'living.wall.first_floor_tile') };
+      updates.selections = { ...selections, excludedItems: (selections.excludedItems || []).filter(id => id !== rowId) };
     }
     this.setData(updates);
   },
@@ -279,9 +291,14 @@ Page({
   onRegionChange(e) {
     const index = e.detail.value || [0, 0];
     const province = provinceOptions[index[0]] || '福建'; const cityOptions = cities(province);
-    this.setData({ province, city: cityOptions[index[1]] || cityOptions[0], cityOptions, regionOptions: [provinceOptions, cityOptions], regionIndex: index });
+    const city = cityOptions[index[1]] || cityOptions[0];
+    this.setData({ province, city, cityOptions, regionOptions: [provinceOptions, cityOptions], regionIndex: index,
+      villaRange: areaRange({ ...this.data, province, city }) });
   },
-  onHouseTypeTap(e) { this.setData({ houseType: e.currentTarget.dataset.value }); },
+  onHouseTypeTap(e) {
+    const houseType = e.currentTarget.dataset.value;
+    this.setData({ houseType, villaRange: areaRange({ ...this.data, houseType }) });
+  },
   onChooseFloorCount(e) {
     this.onFloorCountInput({ detail: { value: String(Number(e.detail.value) + 1) } });
   },
@@ -292,12 +309,19 @@ Page({
     const floors = this.data.manualFloors
       ? makeFloors(count, '', {}).map((floor, index) => this.data.floors[index] || floor)
       : makeFloors(count, this.data.area, this.data.rooms);
-    this.applyStructureUpdate({ floorCount, floors, rooms: collectRooms(floors) });
+    this.applyStructureUpdate({ useDefaultLayout: false, floorCount, floors, rooms: collectRooms(floors) });
   },
   onAreaInput(e) {
     if (this.data.measurement?.mode === 'measured') return;
     const area = e.detail.value; const count = positiveInteger(this.data.floorCount);
-    this.applyStructureUpdate({ area, villaRange: this.data.villaScope ? areaRange(area) : null, ...(count && !this.data.manualFloors ? { floors: resizeFloorAreas(this.data.floors, count, area, this.data.rooms) } : {}) });
+    const villaRange = areaRange({ ...this.data, area });
+    if (villaRange && this.data.useDefaultLayout && !this.data.manualFloors && !this.data.measurement) {
+      const layout = quickRenovationLayout(Number(area), this.data.quotaId);
+      this.applyStructureUpdate({ area, villaRange, floorCount: String(layout.floorCount), height: String(layout.height),
+        floors: layout.floors, rooms: collectRooms(layout.floors) });
+      return;
+    }
+    this.applyStructureUpdate({ area, villaRange, ...(count && !this.data.manualFloors ? { floors: resizeFloorAreas(this.data.floors, count, area, this.data.rooms) } : {}) });
   },
   onRoomChange(e) {
     if (this.data.manualFloors) return;
@@ -306,7 +330,7 @@ Page({
     const rooms = { ...this.data.rooms, [field]: current + delta };
     const distributed = makeFloors(this.data.floors.length, this.data.area, rooms);
     const floors = this.data.floors.map((floor, index) => ({ ...floor, rooms: distributed[index].rooms }));
-    this.applyStructureUpdate({ rooms, floors });
+    this.applyStructureUpdate({ useDefaultLayout: false, rooms, floors });
   },
   onStyleTap(e) {
     const next = e.currentTarget.dataset.value;
@@ -404,7 +428,7 @@ Page({
     if (!getBudgetAccountId()) { requestBudgetLogin(); return; }
     this.setData({ generating: true });
     try {
-      const selections = clone(this.data.selections || defaultSelections());
+      const selections = clone(this.data.selections || defaultSelections(this.data.quotaId));
       const input = this.buildInput();
       const estimate = estimateRenovation(input, selections);
       await writeRenovationReport(estimate, selections);

@@ -8,7 +8,7 @@ const fs=require('node:fs'),path=require('node:path');
 const root=path.join(__dirname,'../miniprogram');
 const {compileReader}=require('./compile-content-reader');
 const typedSources = new Set([
- 'utils/renovation-itemized.ts', 'utils/renovation-v3.ts',
+ 'utils/renovation-quota.ts', 'utils/renovation-itemized.ts', 'utils/renovation-v3.ts',
   'pages/index/index.ts', 'pages/contentreader/contentreader.ts', 'pages/documentpreview/documentpreview.ts',
   'utils/document-customer-share.ts', 'utils/document-forward.ts', 'utils/costEstimateShare.ts',
   'utils/renovationCostShareImage.ts', 'pages/aicostshare/aicostshare.ts',
@@ -17,6 +17,7 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
  'utils/profile-access.ts',
  'utils/renovation-pricing.ts',
  'utils/renovation-itemized.ts',
+ 'utils/renovation-quota.ts',
  'utils/renovation-geometry.ts',
  'utils/renovation-report.ts',
  'utils/renovation-v3.ts',

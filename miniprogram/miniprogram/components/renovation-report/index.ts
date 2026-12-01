@@ -54,9 +54,10 @@ Component({
         || (renovation.pricingVersion === 'renovation-reference-v1' ? '历史参考工程量' : '');
       const notes = report.dynamicNotes || [];
       const pending = notes.filter(note => note.startsWith('待确认：')).map(note => note.slice(4));
+      const quotaText = notes.find(note => note.startsWith('定额：'))?.slice(3);
       const waterText = notes.includes('水电仅计工辅（不含可辨认主材）') ? '水电仅计工辅' : '';
       this.setData({
-        basisText: [basisText, waterText].filter(Boolean).join(' · '), pendingScopes: pending,
+        basisText: [basisText, quotaText, waterText].filter(Boolean).join(' · '), pendingScopes: pending,
         viewSpaces: spaces, basicInfo: Array.isArray(report.basicInfo) ? report.basicInfo : [], activeSpace: Math.min(this.data.activeSpace, Math.max(0, spaces.length - 1)),
         totalWan: wan(totalAmount), totalAmountText: money(totalAmount, showCents),
         unitText: report.estimatedUnitCost || `${renovation.unitAmount || '--'} 元/㎡`, engineeringText: detailMoney(renovation.engineeringAmount || engineeringAmount),

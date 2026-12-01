@@ -355,7 +355,10 @@ func TestItemizedRenovationKeepsExistingAccountingAndVersionedScope(t *testing.T
 	result := validRenovationShareResult()
 	result.Renovation.PricingVersion = "renovation-itemized-v3"
 	result.Renovation.QuantityBasis = "estimated"
-	result.DynamicNotes = []string{"待确认：全屋配套外窗", "待确认：首层客餐厅墙面贴砖", "水电仅计工辅（不含可辨认主材）"}
+	result.DynamicNotes = []string{
+		"待确认：全屋配套外窗", "待确认：首层客餐厅墙面贴砖", "待确认：入户门",
+		"水电仅计工辅（不含可辨认主材）", "定额：参照泉州自建别墅",
+	}
 	for _, row := range []struct {
 		space    int
 		id, name string

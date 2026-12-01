@@ -15,8 +15,9 @@
       <text class="field-label">装修面积</text>
       <view class="input-field {{measurement && measurement.mode === 'measured' ? 'readonly' : ''}}"><input id="v3-area" type="digit" value="{{area}}" disabled="{{measurement && measurement.mode === 'measured'}}" placeholder="请输入" bindinput="onAreaInput" /><text>㎡</text></view>
       <view id="v3-range" class="floor-summary" wx:if="{{villaRange}}">
-        <text>预算范围 <text id="v3-low">{{villaRange.low}}</text> 至 <text id="v3-high">{{villaRange.high}}</text> 元</text>
-        <text>加权参考 <text id="v3-central">{{villaRange.central}}</text> 元</text>
+        <text>已计预算 <text id="v3-low">{{villaRange.low}}</text> 至 <text id="v3-high">{{villaRange.high}}</text> 元</text>
+        <text>标准档 <text id="v3-central">{{villaRange.central}}</text> 元</text>
+        <text id="quota-reference">{{villaRange.basis}} · 待确认项暂未计价</text>
       </view>
       <view class="floor-controls">
         <picker id="v3-floors" class="floor-count" range="{{floorCountOptions}}" value="{{floorCount - 1}}" disabled="{{measurement && measurement.mode === 'measured'}}" bindchange="onChooseFloorCount">
@@ -50,7 +51,7 @@
         <block wx:if="{{villaScopeOpen}}">
           <text class="field-label">楼梯施工跨数</text>
           <view class="input-field"><input id="v3-spans" type="number" data-field="spans" value="{{villaScope.spans}}" placeholder="默认层数减 1" bindinput="onVillaQuantity" /><text>跨</text></view>
-          <block wx:for="{{scopeRows}}" wx:key="id" wx:for-item="row"><view wx:if="{{!row.calibrated || villaScope.calibrationVersion === 2}}">
+          <block wx:for="{{scopeRows}}" wx:key="id" wx:for-item="row"><view wx:if="{{(!row.calibrated || villaScope.calibrationVersion === 2) && (!row.requiresQuota || quotaId)}}">
             <text class="field-label">{{row.name}}</text>
             <view class="chips"><view wx:for="{{row.options}}" wx:for-item="option" wx:key="value" id="v3-{{row.id}}-{{option.value}}" class="chip {{villaScope[row.id] === option.value ? 'selected' : ''}}" data-field="{{row.id}}" data-value="{{option.value}}" bindtap="onVillaChoice" role="button" aria-pressed="{{villaScope[row.id] === option.value}}"><text>{{option.name}}</text><mini-icon wx:if="{{villaScope[row.id] === option.value}}" class="selection-icon" name="check" size="24rpx" aria-hidden="true" /></view></view>
             <block wx:if="{{row.calibrated && villaScope.firstFloorWallTile === 'yes'}}">

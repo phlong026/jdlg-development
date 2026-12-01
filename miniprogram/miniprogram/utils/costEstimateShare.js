@@ -56,8 +56,12 @@ const VILLA_SCOPES = {
     stairwall: '楼梯墙贴砖', rail: '栏杆及基座', plaster: '墙顶砂浆批荡', slab: '首层混凝土垫层', fill: '首层土方回填',
     art: '艺术漆升级', window: '全屋配套外窗', baldoor: '阳台推拉门', water: '水电承包范围',
     firstFloorWallTile: '首层客餐厅墙面贴砖',
+    entranceDoor: '入户门',
 };
-const VILLA_NOTES = new Set([...Object.values(VILLA_SCOPES).map(name => '待确认：' + name), '水电仅计工辅（不含可辨认主材）']);
+const VILLA_NOTES = new Set([
+    ...Object.values(VILLA_SCOPES).map(name => '待确认：' + name),
+    '水电仅计工辅（不含可辨认主材）', '定额：泉州自建别墅', '定额：参照泉州自建别墅',
+]);
 const VILLA_GROUPS = {
     balcony: { door: '门窗' }, common: { stair: '楼梯工程', base: '基层工程', openings: '外窗工程' },
 };
