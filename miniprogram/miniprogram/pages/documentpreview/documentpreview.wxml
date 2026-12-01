@@ -6,6 +6,10 @@
     <view wx:elif="{{error && !pages.length}}" class="state error-state"><text class="state-title">文档暂时无法预览</text><text>{{error}}</text><button class="primary" bindtap="retry">重试预览</button><button class="secondary" bindtap="openOriginal" loading="{{openingOriginal}}" disabled="{{openingOriginal}}">查看原文件</button><text wx:if="{{originalError}}" class="inline-error">{{originalError}}</text></view>
     <block wx:else>
       <view class="document-heading"><text class="document-title">{{title}}</text><text class="page-count">共 {{totalPages}} 页</text></view>
+      <view wx:if="{{pages[0].local_path && !pages[0].error}}">
+        <button class="secondary compact" open-type="share">分享预览</button>
+        <text class="page-count">已有文档访问权限的好友可打开</text>
+      </view>
       <view class="document-pages">
         <view wx:for="{{pages}}" wx:key="page" class="document-page">
           <image wx:if="{{!item.error}}" src="{{item.local_path}}" mode="widthFix" lazy-load="{{true}}" data-page="{{item.page}}" data-src="{{item.local_path}}" bindtap="previewPage" bindload="pageImageLoaded" binderror="pageImageError" />

@@ -1669,15 +1669,15 @@ test('video AI writing waits for the automatic cover to settle', () => {
   assert.equal(actionSheets.length, 1);
 });
 
-test('video cover recommends one frame on a new note and uploads only the chosen frame when saving', async () => {
+test('video cover uses the first frame on a new note and uploads only the chosen frame when saving', async () => {
   const uploads = [], drafts = [];
   const { page, writes } = videoCoverFixture({
     upload: async (...args) => { uploads.push(args); return { media_id: 'frame-image', kind: 'image' }; },
     save: async draft => { drafts.push(draft); return { content_id: 'content-one', revision: 2, version: 0, status: 'draft' }; },
   });
   await page.loadVideoCoverCandidates(true);
-  assert.equal(writes.length, 4);
-  assert.equal(page.data.pendingVideoCover.time, 3500);
+  assert.equal(writes.length, 5);
+  assert.equal(page.data.pendingVideoCover.time, 0);
   assert.equal(uploads.length, 0);
   await page.openVideoCoverPicker();
   page.selectVideoCoverFrame({ currentTarget: { dataset: { time: 6500 } } });

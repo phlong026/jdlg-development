@@ -830,6 +830,7 @@ Page({
     if (item.kind === 'document') {
       actions.push(
         { label: '重命名', run: () => this.editDocumentTitle(item, epoch) },
+        { label: '分享预览', run: () => this.navigate('/pages/documentpreview/documentpreview?id=' + encodeURIComponent(id)) },
         { label: '转发原文件', run: () => void this.forwardDocument(item, epoch) },
         { label: '加入合集', run: () => this.openSingleNoteOrganization(item) },
       );

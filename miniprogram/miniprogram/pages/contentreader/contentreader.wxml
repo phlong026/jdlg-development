@@ -40,7 +40,7 @@
    </view>
    <view class="video-dock-actions">
     <button class="note-dock-action {{liked ? 'is-active' : ''}} {{interactionAvailable ? '' : 'is-unavailable'}}" bindtap="toggleNoteLike" disabled="{{likePending || !interactionAvailable}}" aria-label="{{liked ? '取消点赞' : '点赞'}}"><mini-icon name="{{liked ? 'heart-filled' : 'heart'}}" size="23px" /><text>{{likeCount > 0 ? likeCount : '赞'}}</text></button>
-    <button class="note-dock-action" open-type="share" aria-label="分享"><mini-icon name="share-up" size="23px" /><text>分享</text></button>
+    <button class="note-dock-action" open-type="share" loading="{{videoSharePreparing}}" disabled="{{videoSharePreparing}}" aria-label="分享"><mini-icon name="share-up" size="23px" /><text>分享</text></button>
     <button class="note-dock-action {{favorited ? 'is-active' : ''}} {{interactionAvailable ? '' : 'is-unavailable'}}" bindtap="toggleNoteFavorite" disabled="{{favoritePending || !interactionAvailable}}" aria-label="{{favorited ? '取消收藏' : '收藏'}}"><mini-icon name="{{favorited ? 'star-filled' : 'star'}}" size="23px" /><text>{{favoriteCount > 0 ? favoriteCount : '收藏'}}</text></button>
     <button class="note-dock-action" bindtap="scrollToNoteComments" aria-label="查看评论"><mini-icon name="comment" size="23px" /><text>{{commentCount > 0 ? commentCount : '评论'}}</text></button>
    </view>
@@ -56,7 +56,7 @@
 <template name="reader-note-menu">
  <view class="note-menu-dismiss" bindtap="closeNoteMore"></view>
  <view class="note-menu" catchtap="keepNoteMenuOpen">
-  <button class="note-menu-item" open-type="share" bindtap="closeNoteMore"><mini-icon class="note-menu-icon" name="share-up" size="19px" /><text>分享给好友</text></button>
+  <button class="note-menu-item" open-type="share" loading="{{videoSharePreparing}}" disabled="{{videoSharePreparing}}" bindtap="closeNoteMore"><mini-icon class="note-menu-icon" name="share-up" size="19px" /><text>分享给好友</text></button>
   <button wx:for="{{noteMenu}}" wx:key="key" class="note-menu-item {{item.divider ? 'has-divider' : ''}} {{item.danger ? 'is-danger' : ''}}" data-key="{{item.key}}" bindtap="selectNoteMenu"><mini-icon class="note-menu-icon" name="{{item.icon}}" size="19px" /><text>{{item.label}}</text></button>
  </view>
 </template>

@@ -94,7 +94,7 @@ function prepareNoteShareCover(server, render) {
 Page({
     ...noteActions.methods,
     ...noteInteractions.methods,
-    data: { ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, videoStarted: {}, videoNativeFullscreen: false, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, guideVisible: false, webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false },
+    data: { videoSharePreparing: false, ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, videoStarted: {}, videoNativeFullscreen: false, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, guideVisible: false, webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false },
     onLoad(options) { this.entryGeneration = (this.entryGeneration || 0) + 1; this.hasShown = false; this.managementPreview = String(options && options.management_preview || '') === '1'; this.entryAttributionAllowed = !this.managementPreview; this.options = options || {}; this.galleryLoaded = new Set(); this.players = {}; this.playerVisible = {}; this.observers = []; this.setData({ managementPreview: this.managementPreview }); if (!this.managementPreview)
         this.evaluateGuide(); this.loadContent(); },
     onShow() { this.pageVisible = true; if (!this.managementPreview)
@@ -223,15 +223,20 @@ Page({
             if (cachedShareImages?.key !== noteShareImageKey(this.options, content, presentationView.media))
                 this.noteShareImages = null;
             const primaryVideo = presentationView.kind === 'video' ? presentationView.media[0] : undefined;
+            const frameKey = primaryVideo?.url && !content.cover?.url
+                ? JSON.stringify([content.content_id || id, version, primaryVideo.media_id]) : '';
+            const videoSharePreparing = Boolean(!this.managementPreview && frameKey && this.videoShareFrame?.key !== frameKey);
             const autoStart = !preview && !quiet && this.pageVisible !== false && primaryVideo?.url && primaryVideo.playerKey;
             const videoStarted = autoStart ? { [autoStart]: true } : {};
-            this.setData({ content, media, articleBlocks, presentationView, mediaErrors, videoStarted, workbenchPreview, loading: false, contentReady: true }, () => {
+            this.setData({ content, media, articleBlocks, presentationView, mediaErrors, videoStarted, videoSharePreparing, workbenchPreview, loading: false, contentReady: true }, () => {
                 if (this.managementPreview)
                     return;
                 this.observePlayers();
-                if (typeof wx.downloadFile === 'function' || typeof wx.createOffscreenCanvas === 'function')
+                if (frameKey && primaryVideo)
+                    void this.prepareVideoShareFrame(frameKey, primaryVideo, sequence);
+                else if (typeof wx.downloadFile === 'function' || typeof wx.createOffscreenCanvas === 'function')
                     void this.prepareNoteShareImages(content, presentationView.media, sequence, inCollection);
-                if (this.pageVisible && wx.showShareMenu)
+                if (!videoSharePreparing && this.pageVisible && wx.showShareMenu)
                     wx.showShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] });
                 if (!workbenchPreview)
                     tracking.preheatTimelineShare(this, this.timelineShareValue());
@@ -602,6 +607,23 @@ Page({
             wx.setStorageSync('share_reader_guide_v1', record);
         }
         catch (e) { }
+    },
+    async prepareVideoShareFrame(key, video, sequence) {
+        const current = () => sequence === this.loadSequence && this.data.contentReady && !this.managementPreview;
+        const cached = this.videoShareFrame?.key === key ? this.videoShareFrame.path : '';
+        const path = cached || await require('../../utils/video-share-frame').captureVideoFirstFrame(video, current);
+        if (!current())
+            return;
+        if (path) {
+            this.videoShareFrame = { key, path };
+            this.noteShareImages = { chat: path, timeline: path };
+        }
+        this.setData({ videoSharePreparing: false });
+        if (this.pageVisible !== false) {
+            if (wx.showShareMenu)
+                wx.showShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] });
+            tracking.preheatTimelineShare(this, this.timelineShareValue());
+        }
     },
     async prepareNoteShareImages(content, media, sequence, inCollection = false) {
         if (sequence !== this.loadSequence || !this.data.contentReady || this.managementPreview)

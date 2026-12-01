@@ -399,7 +399,7 @@ function updateTrackingMode(page,route,options) {
   page.__trackingWorkbenchPreview=workbenchPreviewMode(route,options);
 }
 function showTimelineShareMenu(page, hasCustomTimelineShare) {
-  if(page.__trackingManagementPreview===true){
+  if(page.__trackingManagementPreview===true || page.data?.videoSharePreparing===true){
     if(typeof wx.hideShareMenu==='function')wx.hideShareMenu({menus:['shareAppMessage','shareTimeline']});
     return;
   }
