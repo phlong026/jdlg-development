@@ -4,13 +4,13 @@
  <view wx:if="{{loading}}" class="state" role="status">正在加载内容…</view>
  <view wx:elif="{{error && !contentReady}}" class="state"><text>{{error}}</text><button class="secondary" bindtap="loadContent">重试</button></view>
  <block wx:elif="{{contentReady}}">
-  <view wx:if="{{presentationView.kind !== 'video'}}" class="note-toolbar">
+  <view wx:if="{{error}}" class="error"><text>{{error}}</text><button class="secondary" bindtap="loadContent">重试</button></view>
+  <view class="article-paper article-paper-{{presentationView.kind}}"><template is="content-presentation" data="{{view: presentationView, tracking: !managementPreview && !workbenchPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, videoNativeFullscreen: videoNativeFullscreen, hideAuthor: !managementPreview || presentationView.kind !== 'video'}}"/></view>
+  <view wx:if="{{presentationView.kind !== 'video' && (presentationView.author || !managementPreview)}}" class="note-toolbar">
    <view wx:if="{{presentationView.author}}" class="note-author"><view class="note-avatar note-avatar-placeholder"><text>{{presentationView.author.displayName[0]}}</text><image wx:if="{{presentationView.author.avatar}}" src="{{presentationView.author.avatar}}" mode="aspectFill" data-avatar="{{presentationView.author.avatar}}" binderror="presentationAuthorAvatarError" /></view><text class="note-author-name">{{presentationView.author.displayName}}</text></view>
    <button wx:if="{{!managementPreview}}" class="note-toolbar-action {{noteMenuOpen ? 'is-active' : ''}}" bindtap="openNoteMore" loading="{{noteActionBusy}}" disabled="{{noteActionBusy}}" aria-label="更多操作">更多</button>
    <template wx:if="{{noteMenuOpen && !managementPreview}}" is="reader-note-menu" data="{{noteMenu: noteMenu}}"/>
   </view>
-  <view wx:if="{{error}}" class="error"><text>{{error}}</text><button class="secondary" bindtap="loadContent">重试</button></view>
-  <view class="article-paper article-paper-{{presentationView.kind}}"><template is="content-presentation" data="{{view: presentationView, tracking: !managementPreview && !workbenchPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, videoNativeFullscreen: videoNativeFullscreen, hideAuthor: !managementPreview || presentationView.kind !== 'video'}}"/></view>
 
   <view wx:if="{{!managementPreview && presentationView.kind === 'video'}}" class="video-secondary-actions">
    <button bindtap="copyVideoCopy">复制文案</button>

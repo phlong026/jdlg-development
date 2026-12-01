@@ -11,7 +11,9 @@ test('current reader WXML compiles note actions without bypassing the access gat
  const output=JSON.stringify(render(base));
  assert.match(output,/note-toolbar/);assert.match(output,/完整正文/);assert.match(output,/note-interaction-dock/);assert.match(output,/note-comments/);
  assert.equal((output.match(/设计师小林/g)||[]).length,1);
- assert.ok(output.indexOf('设计师小林')<output.indexOf('presentation-gallery'));
+ assert.ok(output.indexOf('presentation-gallery') < output.indexOf('完整正文'));
+ assert.ok(output.indexOf('完整正文') < output.indexOf('设计师小林'));
+ assert.ok(output.indexOf('完整正文') < output.indexOf('openNoteMore'));
  assert.match(output,/2026-11-09 13:25/);
  assert.doesNotMatch(output,/分享笔记|还没有评论，来说说你的想法/);
  const menu=JSON.stringify(render({...base,noteMenuOpen:true,noteMenu:[{key:'edit',label:'编辑笔记'},{key:'delete',label:'删除笔记'}]}));
@@ -22,13 +24,15 @@ test('current reader WXML compiles note actions without bypassing the access gat
   assert.ok(preview.includes('article-paper-'+kind));
   assert.doesNotMatch(preview,/管理预览|不计入客户浏览|management-preview-badge|note-comments|video-reader-actions/);
   const workbench=JSON.stringify(render({
-   ...base,workbenchPreview:true,presentationView:{...base.presentationView,kind},
-   noteMenuOpen:kind!=='video',commentComposerOpen:kind!=='video'
+   ...base,workbenchPreview:true,presentationView:{...base.presentationView,kind,blocks:kind==='article' ? [{kind:'paragraph',text:'完整正文'}] : []},
+   noteMenuOpen:true,commentComposerOpen:kind!=='video'
   }));
   for(const control of ['设计师小林','openType":"share','toggleNoteLike','toggleNoteFavorite','setCommentText','submitNoteComment','note-comments']) {
    assert.ok(workbench.includes(control),kind+' '+control);
   }
   assert.doesNotMatch(workbench,/管理预览|不计入客户浏览|management-preview-badge/);
+  assert.ok(workbench.indexOf('完整正文') < workbench.indexOf('设计师小林'), kind+' author appears below body');
+  assert.ok(workbench.indexOf('完整正文') < workbench.indexOf('openNoteMore'), kind+' more appears below body');
  }
  const hidden=JSON.stringify(render({...base,__profileAccessMounted:false}));assert.doesNotMatch(hidden,/完整正文|编辑笔记/);
  const template=fs.readFileSync(path.join(root,'pages/contentreader/contentreader.wxml'),'utf8');
@@ -38,6 +42,7 @@ test('current reader WXML compiles note actions without bypassing the access gat
 test('note action CSS defines layers and every static native icon',()=>{
  const css=fs.readFileSync(path.join(root,'pages/contentreader/contentreader.wxss'),'utf8');
  assert.match(css,/\.note-interaction-dock\s*\{[^}]*position:\s*fixed[^}]*z-index:\s*25/s);
+ assert.match(css,/\.note-menu\s*\{[^}]*position:\s*fixed[^}]*bottom:/s);
  assert.match(css,/\.note-modal-mask\s*\{[^}]*position:\s*fixed[^}]*z-index:\s*40/s);
  const iconCSS=fs.readFileSync(path.join(root,'components/mini-icon/mini-icon.wxss'),'utf8');
  const actions=fs.readFileSync(path.join(root,'utils/note-reader-actions.js'),'utf8');
