@@ -369,7 +369,7 @@ function managementPreviewMode(route,options) {
   return String(route||'').replace(/^\//,'')==='pages/contentreader/contentreader'&&String(options&&options.management_preview||'')==='1';
 }
 function showTimelineShareMenu(page, hasCustomTimelineShare) {
-  if(page.__trackingManagementPreview===true){
+  if(page.__trackingManagementPreview===true || page.data?.videoSharePreparing===true){
     if(typeof wx.hideShareMenu==='function')wx.hideShareMenu({menus:['shareAppMessage','shareTimeline']});
     return;
   }

@@ -198,3 +198,17 @@ test('document preview page is registered and renders private lazy page images',
   const typedSource = fs.readFileSync(path.join(root, 'pages/documentpreview/documentpreview.ts'), 'utf8');
   assert.doesNotMatch(typedSource, /@ts-nocheck/);
 });
+
+test('a preview card uses page one and opens under the recipient’s own permissions', async () => {
+  const { page, storage } = pageHarness();
+  page.onLoad({ id: 'doc/one' });
+  assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
+  await page.onShow();
+  await page.onReachBottom();
+  const card = page.onShareAppMessage();
+  assert.equal(card.imageUrl, '/tmp/page-1.jpg');
+  assert.equal(card.title, '验收手册');
+  assert.equal(card.path, '/pages/documentpreview/documentpreview?id=doc%2Fone');
+  storage.token = 'another-account';
+  assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
+});
