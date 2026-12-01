@@ -223,7 +223,7 @@ Page({
             if (cachedShareImages?.key !== noteShareImageKey(this.options, content, presentationView.media))
                 this.noteShareImages = null;
             const primaryVideo = presentationView.kind === 'video' ? presentationView.media[0] : undefined;
-            const frameKey = primaryVideo?.url && !content.cover?.url
+            const frameKey = typeof wx.createVideoDecoder === 'function' && typeof wx.createOffscreenCanvas === 'function' && primaryVideo?.url && !content.cover?.url
                 ? JSON.stringify([content.content_id || id, version, primaryVideo.media_id]) : '';
             const videoSharePreparing = Boolean(!this.managementPreview && frameKey && this.videoShareFrame?.key !== frameKey);
             const autoStart = !preview && !quiet && this.pageVisible !== false && primaryVideo?.url && primaryVideo.playerKey;
