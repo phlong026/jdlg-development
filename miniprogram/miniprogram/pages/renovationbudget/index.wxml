@@ -50,10 +50,14 @@
         <block wx:if="{{villaScopeOpen}}">
           <text class="field-label">楼梯施工跨数</text>
           <view class="input-field"><input id="v3-spans" type="number" data-field="spans" value="{{villaScope.spans}}" placeholder="默认层数减 1" bindinput="onVillaQuantity" /><text>跨</text></view>
-          <view wx:for="{{scopeRows}}" wx:key="id" wx:for-item="row">
+          <block wx:for="{{scopeRows}}" wx:key="id" wx:for-item="row"><view wx:if="{{!row.calibrated || villaScope.calibrationVersion === 2}}">
             <text class="field-label">{{row.name}}</text>
             <view class="chips"><view wx:for="{{row.options}}" wx:for-item="option" wx:key="value" id="v3-{{row.id}}-{{option.value}}" class="chip {{villaScope[row.id] === option.value ? 'selected' : ''}}" data-field="{{row.id}}" data-value="{{option.value}}" bindtap="onVillaChoice" role="button" aria-pressed="{{villaScope[row.id] === option.value}}"><text>{{option.name}}</text><mini-icon wx:if="{{villaScope[row.id] === option.value}}" class="selection-icon" name="check" size="24rpx" aria-hidden="true" /></view></view>
-          </view>
+            <block wx:if="{{row.calibrated && villaScope.firstFloorWallTile === 'yes'}}">
+              <text class="field-label">贴砖面积</text>
+              <view class="input-field"><input id="v3-firstFloorWallTileArea" type="digit" data-field="firstFloorWallTileArea" value="{{villaScope.firstFloorWallTileArea}}" placeholder="自动估算" bindinput="onVillaQuantity" /><text>㎡</text></view>
+            </block>
+          </view></block>
           <block wx:for="{{quantityFields}}" wx:key="id"><view wx:if="{{villaScope[item.scope] === 'yes'}}">
             <text class="field-label">{{item.name}}</text>
             <view class="input-field"><input id="v3-{{item.id}}" data-field="{{item.id}}" type="{{item.id === 'sashes' ? 'number' : 'digit'}}" value="{{villaScope[item.id]}}" placeholder="{{item.id === 'windowQuote' ? '优先于面积和扇数' : '自动估算'}}" bindinput="onVillaQuantity" /><text>{{item.unit}}</text></view>

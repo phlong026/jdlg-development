@@ -142,6 +142,7 @@ function resolveRenovationGeometry(input) {
   if (!measurement || measurement.version !== 1 || !Array.isArray(measurement.floors) || measurement.floors.length !== blueprintFloors.length) fail('测量楼层');
   const byType = {};
   for (const type of SPACE_TYPES) byType[type] = emptyMetric();
+  const firstFloorLiving = { floorArea: 0, grossWallArea: 0, wallArea: 0, tvBackgroundArea: 0, count: 0 };
   const estimatedFields = new Set();
   const normalizedFloors = [];
   let totalArea = 0;
@@ -233,6 +234,12 @@ function resolveRenovationGeometry(input) {
         skirtingLength: Math.max(0, perimeter - doorWidth), curtainBoxLength: curtain || 0,
         tvBackgroundArea: tv || 0, cabinetLength: cabinet || 0, count: 1, pipeEquivalent: height / 3,
       });
+      if (floorOffset === 0 && space.type === 'living') {
+        addMetric(firstFloorLiving, {
+          floorArea: area, grossWallArea: grossWall, wallArea: grossWall - doorArea - windowArea,
+          tvBackgroundArea: tv || 0, count: 1,
+        });
+      }
       floorArea += area;
     }
     if (mode === 'estimated' && floor.spaces.length === 0) floorArea = targetFloorArea;
@@ -267,7 +274,7 @@ function resolveRenovationGeometry(input) {
   };
   return {
     input: normalizedInput,
-    metrics: { byType, wholeHouse },
+    metrics: { byType, wholeHouse, firstFloorLiving },
     summary: {
       mode,
       basisText: mode === 'measured' ? '按空间实测长宽与层高计算' : '按总面积、房间数量与房型权重估算',

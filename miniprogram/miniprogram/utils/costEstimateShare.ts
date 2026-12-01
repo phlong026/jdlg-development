@@ -39,7 +39,7 @@ export type CostEstimateShareResult = {
 export type RenovationCostItem = {
   id: string;
   name: string;
-  unit: '㎡' | 'm' | '项' | '套' | '个' | '位' | '块' | '根' | '步' | '扇';
+  unit: '㎡' | 'm' | '项' | '套' | '个' | '位' | '块' | '根' | '步' | '扇' | '樘';
   quantity: number;
   materialUnitPrice: number;
   laborAuxUnitPrice: number;
@@ -104,6 +104,7 @@ function amountsEqual(left: number, right: number): boolean {
 const VILLA_SCOPES: Record<string, string> = {
   stairwall: '楼梯墙贴砖', rail: '栏杆及基座', plaster: '墙顶砂浆批荡', slab: '首层混凝土垫层', fill: '首层土方回填',
   art: '艺术漆升级', window: '全屋配套外窗', baldoor: '阳台推拉门', water: '水电承包范围',
+  firstFloorWallTile: '首层客餐厅墙面贴砖',
 };
 const VILLA_NOTES = new Set([...Object.values(VILLA_SCOPES).map(name => '待确认：' + name), '水电仅计工辅（不含可辨认主材）']);
 const VILLA_GROUPS: Record<string, Record<string, string>> = {
@@ -153,7 +154,7 @@ function isRenovationResult(result: Partial<CostEstimateShareResult>): boolean {
       for (const item of group.items) {
         itemCount += 1;
         if (!item || itemCount > 128 || !validText(item.id) || !validText(item.name)
-          || !(RENOVATION_UNITS.has(item.unit) || (itemized && (item.unit === '步' || item.unit === '扇')))
+          || !(RENOVATION_UNITS.has(item.unit) || (itemized && (item.unit === '步' || item.unit === '扇' || item.unit === '樘')))
           || itemIds.has(item.id) || !validNumber(item.quantity, 1e6) || !validNumber(item.materialUnitPrice, 1e8)
           || !validNumber(item.laborAuxUnitPrice, 1e8) || !validNumber(item.amount) || typeof item.included !== 'boolean') return false;
         const expectedAmount = item.included ? Math.round(item.quantity * (item.materialUnitPrice + item.laborAuxUnitPrice)) : 0;

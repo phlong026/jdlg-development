@@ -12,22 +12,22 @@ const legacyRecord = require('./fixtures/renovation-reference-v1.json');
 
 test('新版仍按六个部位与原六项费用保存，区分待确认范围，历史版本拒绝新分组', () => {
   const h = load();
-  const estimate = pricing.estimateRenovation(pricing.createDefaultRenovationInput());
-  estimate.pricingVersion = 'renovation-itemized-v3';
-  estimate.input.villaScope = { window: 'pending', water: 'labor' };
-  for (const [space, id, name] of [['balcony', 'door', '门窗'], ['common', 'stair', '楼梯工程'],
-    ['common', 'base', '基层工程'], ['common', 'openings', '外窗工程']]) {
-    estimate.spaces.find(entry => entry.id === space).groups.push({ id, name, amount: 0, items: [] });
-  }
+  const estimate = pricing.estimateRenovation({
+    ...pricing.createDefaultRenovationInput(),
+    villaScope: { window: 'pending', water: 'labor', calibrationVersion: 2, firstFloorWallTile: 'pending' },
+  });
   const record = h.api.writeRenovationReport(estimate, {});
   const report = record.report;
   assert.equal(record.version, 3);
   assert.equal(h.api.readRenovationReport().input.villaScope.water, 'labor');
-  assert.deepEqual(plain(report.dynamicNotes), ['待确认：全屋配套外窗', '水电仅计工辅（不含可辨认主材）']);
+  assert.deepEqual(plain(report.dynamicNotes), ['待确认：全屋配套外窗', '待确认：首层客餐厅墙面贴砖', '水电仅计工辅（不含可辨认主材）']);
   assert.equal(report.renovation.quantityBasis, 'estimated');
   assert.equal(report.costBreakdown.length, 6);
   assert.equal(report.renovation.spaces.length, 6);
   assert.equal(report.renovation.totalAmount, estimate.totalAmount);
+  const entrance = report.renovation.spaces.at(-1).groups.flatMap(group => group.items).find(row => row.id === 'common.openings.entrance_door');
+  assert.equal(entrance.unit, '樘');
+  assert.equal(entrance.amount, 13750);
   assert.equal(h.validator({ ...report, dynamicNotes: ['私人备注'] }), false);
   assert.equal(h.validator({ ...report, dynamicNotes: [], renovation: { ...report.renovation, pricingVersion: 'renovation-dynamic-v2' } }), false);
 });

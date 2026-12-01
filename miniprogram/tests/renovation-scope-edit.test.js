@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createDefaultRenovationInput, estimateRenovation } = require('../miniprogram/utils/renovation-pricing');
+const { createMeasurementDraft } = require('../miniprogram/utils/renovation-geometry');
 const { writeRenovationReport, readRenovationReport } = require('../miniprogram/utils/renovation-report');
 
 function item(quote, id) {
@@ -65,4 +66,22 @@ test('a supplier window quote stays one package across previous overrides, tap e
   page.onItemIncludedChange({ detail: { value: ['included'] } });
   await page.confirmItemEdit();
   assert.equal(item(readRenovationReport().report.renovation, id).amount, 20000);
+});
+
+test('贴砖实测面积超过净墙时，原结果页提示上限并保留报价', async t => {
+  const expectedId = 'living.wall.first_floor_tile';
+  const { page, messages, open } = resultPage(t, { calibrationVersion: 2, firstFloorWallTile: 'yes', firstFloorWallTileArea: 15 });
+  const input = { ...page.data.record.input, rooms: { bedroom: 0, living: 1, kitchen: 0, bathroom: 0, balcony: 0 }, floors: undefined };
+  input.measurement = createMeasurementDraft(input);
+  input.measurement.mode = 'measured';
+  Object.assign(input.measurement.floors[0].spaces[0], {
+    length: 6, width: 5, height: 3, doorArea: 2, windowArea: 4, tvBackgroundArea: 10,
+  });
+  await page.recalculate(input, {});
+  open(expectedId);
+  page.onItemQuantityInput({ detail: { value: '51' } });
+  await page.confirmItemEdit();
+  assert.match(messages.at(-1), /最多50㎡/);
+  assert.equal(page.data.itemDrawerVisible, true);
+  assert.equal(item(readRenovationReport().report.renovation, expectedId).quantity, 15);
 });

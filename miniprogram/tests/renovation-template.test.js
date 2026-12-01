@@ -8,6 +8,7 @@ const compiler = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.a
 const options = { skip: !fs.existsSync(compiler) && 'Set WXML_COMPILER to the installed WeChat compiler' };
 const root = path.resolve(__dirname, '..');
 const pricing = require('../miniprogram/utils/renovation-pricing');
+const { createV3Input } = require('../miniprogram/utils/renovation-v3');
 
 function render(file, data) {
   const source = execFileSync(compiler, [file], { cwd: root, encoding: 'utf8' });
@@ -51,6 +52,22 @@ test('native WXML compilation accepts the complete renovation pages and shared c
   for (const file of ['pages/renovationbudget/index', 'pages/renovationbudget/result', 'pages/aicost/aicost', 'pages/aicostshare/aicostshare', 'components/renovation-report/index', 'components/renovation-measurement-editor/index']) {
     execFileSync(compiler, [`miniprogram/${file}.wxml`], { cwd: root, stdio: 'pipe' });
   }
+});
+
+test('首层贴砖的实量输入只在原施工范围内选中计入时出现', options, () => {
+  const file = 'miniprogram/pages/renovationbudget/index.wxml';
+  const scope = createV3Input();
+  const data = {
+    __profileAccessMounted: true,
+    villaScopeOpen: true,
+    scopeRows: [{ id: 'firstFloorWallTile', name: '首层客餐厅墙面贴砖', calibrated: true, options: [] }],
+  };
+  const pending = text(render(file, { ...data, villaScope: scope }));
+  assert.ok(pending.includes('首层客餐厅墙面贴砖'));
+  assert.ok(!pending.includes('贴砖面积'));
+  const selected = text(render(file, { ...data, villaScope: { ...scope, firstFloorWallTile: 'yes' } }));
+  assert.ok(selected.includes('贴砖面积'));
+  assert.ok(!text(render(file, { ...data, villaScope: { firstFloorWallTile: 'yes' } })).includes('首层客餐厅墙面贴砖'));
 });
 
 test('装修报价表单直接从新旧房状态开始', () => {

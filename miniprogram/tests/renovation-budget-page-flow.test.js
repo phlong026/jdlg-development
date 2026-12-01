@@ -803,6 +803,31 @@ test('面积参考和大额项目复用原表单，房屋风格、标准、计�
   assert.equal(pricing.estimateRenovation(restored.buildInput()).pricingVersion, 'renovation-dynamic-v2');
 });
 
+test('新报价带入首层客餐厅墙砖范围和实量，恢复此前报价时保留原定额', () => {
+  const { page } = loadPage('index');
+  page.onAreaInput({ detail: { value: '399' } });
+  assert.equal(page.data.villaScope.calibrationVersion, 2);
+  assert.equal(page.data.villaScope.firstFloorWallTile, 'pending');
+  page.toggleVillaScope();
+  page.onVillaChoice({ currentTarget: { dataset: { field: 'firstFloorWallTile', value: 'yes' } } });
+  page.onVillaQuantity({ currentTarget: { dataset: { field: 'firstFloorWallTileArea' } }, detail: { value: '36.5' } });
+  const input = page.buildInput();
+  assert.equal(input.villaScope.firstFloorWallTileArea, '36.5');
+  const { page: restored } = loadPage('index');
+  restored.applyReportRecord({ input, selections: { quantities: { 'living.wall.first_floor_tile': 42, 'living.wall.putty': 10 } } });
+  assert.equal(restored.buildInput().villaScope.firstFloorWallTile, 'yes');
+  assert.equal(restored.buildInput().villaScope.firstFloorWallTileArea, '36.5');
+  restored.onVillaQuantity({ currentTarget: { dataset: { field: 'firstFloorWallTileArea' } }, detail: { value: '27' } });
+  assert.equal(restored.data.selections.quantities['living.wall.first_floor_tile'], undefined);
+  assert.equal(restored.data.selections.quantities['living.wall.putty'], 10);
+  delete input.villaScope.calibrationVersion;
+  delete input.villaScope.firstFloorWallTile;
+  delete input.villaScope.firstFloorWallTileArea;
+  restored.applyReportRecord({ input, selections: {} });
+  assert.equal(restored.buildInput().villaScope.calibrationVersion, undefined);
+  assert.equal(restored.buildInput().villaScope.firstFloorWallTile, undefined);
+});
+
 test('原生表单保留装修风格、样式与生成报价按钮，仅新增折叠施工范围和面积参考', () => {
   const form = fs.readFileSync(path.join(root, 'index.wxml'), 'utf8');
   for (const handler of ['onHouseTypeTap','onRegionChange','onAreaInput','onChooseFloorCount','openFloorDrawer','onRoomChange','onStyleTap','onStandardTap','onGenerateReport']) assert.ok(form.includes(handler));

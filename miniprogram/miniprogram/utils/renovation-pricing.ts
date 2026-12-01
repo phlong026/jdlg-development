@@ -1,7 +1,7 @@
 // @ts-nocheck
 const { resolveRenovationGeometry } = require('./renovation-geometry');
 
-const { buildItemizedSpaces } = require('./renovation-itemized');
+const { buildItemizedSpaces, firstFloorFinishQuantities } = require('./renovation-itemized');
 
 const PRICING_VERSION = 'renovation-dynamic-v2';
 const STANDARD_MULTIPLIERS = { economy: 0.7, standard: 1, quality: 1.2 };
@@ -319,6 +319,7 @@ function estimateRenovation(input, selections) {
   const knownIds = new Set();
   for (const space of definitions) for (const group of space.groups) for (const definition of group.items) knownIds.add(definition.id);
   const normalizedSelections = normalizeSelections(selections, knownIds);
+  const finishes = firstFloorFinishQuantities(normalizedInput, geometry.metrics, normalizedSelections);
   const multiplier = STANDARD_MULTIPLIERS[normalizedInput.standard] * HOUSE_MULTIPLIERS[normalizedInput.houseType];
 
   const calculated = [];
@@ -327,9 +328,10 @@ function estimateRenovation(input, selections) {
     for (const groupDefinition of spaceDefinition.groups) {
       for (const definition of groupDefinition.items) {
         const defaultQuantity = definition.quantity(normalizedInput, geometry.metrics);
-        const quantity = !definition.quoted && Object.prototype.hasOwnProperty.call(normalizedSelections.quantities, definition.id)
+        const selectedQuantity = !definition.quoted && Object.prototype.hasOwnProperty.call(normalizedSelections.quantities, definition.id)
           ? normalizedSelections.quantities[definition.id]
           : defaultQuantity;
+        const quantity = finishes[definition.id] ?? selectedQuantity;
         finiteNumber(quantity, `工程量.${definition.id}`, 0, MAX_QUANTITY);
         const included = active && definition.available !== false && !normalizedSelections.excludedItems.has(definition.id);
         const priceMultiplier = definition.quoted ? 1 : multiplier;

@@ -15,6 +15,7 @@ const scopeRows = [
     { value: 'full', name: '含主材和工辅' }, { value: 'labor', name: '仅计工辅' },
     { value: 'off', name: '不计' }, { value: 'pending', name: '待确认' },
   ] },
+  { id: 'firstFloorWallTile', name: '首层客餐厅墙面贴砖', options: scopeOptions, calibrated: true },
   ...[['stairwall', '楼梯墙贴砖'], ['rail', '栏杆及基座'], ['plaster', '墙顶砂浆批荡'],
     ['slab', '首层混凝土垫层'], ['fill', '首层土方回填'], ['art', '艺术漆升级'],
     ['window', '全屋配套外窗'], ['baldoor', '阳台推拉门']].map(([id, name]) => ({ id, name, options: scopeOptions })),
@@ -26,10 +27,13 @@ const quantityFields = [
   ['windowQuote', '供应商外窗整包价', '元', 'window'], ['baldoorArea', '阳台推拉门面积', '㎡', 'baldoor'],
 ].map(([id, name, unit, scope]) => ({ id, name, unit, scope }));
 
-function createVillaScope(overrides = {}) {
+function createVillaScope(overrides) {
   const defaults = createV3Input();
-  const fields = ['spans', ...scopeRows.map(row => row.id), ...quantityFields.map(field => field.id)];
-  return Object.fromEntries(fields.map(key => [key, overrides[key] ?? defaults[key]]));
+  if (!overrides || overrides.calibrationVersion === defaults.calibrationVersion) {
+    return Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key, overrides?.[key] ?? value]));
+  }
+  const legacyFields = ['spans', ...scopeRows.filter(row => !row.calibrated).map(row => row.id), ...quantityFields.map(field => field.id)];
+  return Object.fromEntries(legacyFields.map(key => [key, overrides[key] ?? defaults[key]]));
 }
 function countPending(scope) {
   return scope ? scopeRows.filter(row => scope[row.id] === 'pending').length : 0;
@@ -244,11 +248,23 @@ Page({
   onVillaChoice(e) {
     const { field, value } = e.currentTarget.dataset;
     const villaScope = { ...this.data.villaScope, [field]: value };
-    this.setData({ villaScope, villaPending: countPending(villaScope) });
+    const updates = { villaScope, villaPending: countPending(villaScope) };
+    if (field === 'firstFloorWallTile' && value === 'yes') {
+      const selections = this.data.selections;
+      updates.selections = { ...selections, excludedItems: (selections.excludedItems || []).filter(id => id !== 'living.wall.first_floor_tile') };
+    }
+    this.setData(updates);
   },
   onVillaQuantity(e) {
     const { field } = e.currentTarget.dataset;
-    this.setData({ villaScope: { ...this.data.villaScope, [field]: e.detail.value } });
+    const updates = { villaScope: { ...this.data.villaScope, [field]: e.detail.value } };
+    if (field === 'firstFloorWallTileArea') {
+      const selections = this.data.selections;
+      const quantities = { ...selections.quantities };
+      delete quantities['living.wall.first_floor_tile'];
+      updates.selections = { ...selections, quantities };
+    }
+    this.setData(updates);
   },
   onProfileAccessGranted() { this.setData({ __profileAccessMounted: true }); },
   onProfileAccessBlocked() { this.setData({ __profileAccessMounted: true }); },

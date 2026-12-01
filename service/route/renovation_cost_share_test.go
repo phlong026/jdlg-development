@@ -355,7 +355,7 @@ func TestItemizedRenovationKeepsExistingAccountingAndVersionedScope(t *testing.T
 	result := validRenovationShareResult()
 	result.Renovation.PricingVersion = "renovation-itemized-v3"
 	result.Renovation.QuantityBasis = "estimated"
-	result.DynamicNotes = []string{"待确认：全屋配套外窗", "水电仅计工辅（不含可辨认主材）"}
+	result.DynamicNotes = []string{"待确认：全屋配套外窗", "待确认：首层客餐厅墙面贴砖", "水电仅计工辅（不含可辨认主材）"}
 	for _, row := range []struct {
 		space    int
 		id, name string
@@ -363,6 +363,12 @@ func TestItemizedRenovationKeepsExistingAccountingAndVersionedScope(t *testing.T
 		space := &result.Renovation.Spaces[row.space]
 		space.Groups = append(space.Groups, model.RenovationCostGroup{ID: row.id, Name: row.name, Amount: renovationFloat(0), Items: []model.RenovationCostItem{}})
 	}
+	openings := &result.Renovation.Spaces[5].Groups[len(result.Renovation.Spaces[5].Groups)-1]
+	openings.Items = append(openings.Items, model.RenovationCostItem{
+		ID: "common.openings.entrance_door", Name: "入户门", Unit: "樘",
+		Quantity: renovationFloat(1), MaterialUnitPrice: renovationFloat(13750), LaborAuxUnitPrice: renovationFloat(0),
+		Amount: renovationFloat(0), Included: renovationBool(false),
+	})
 	if !validRenovationCostEstimateShare(result) {
 		t.Fatal("valid six-space itemized quotation rejected")
 	}

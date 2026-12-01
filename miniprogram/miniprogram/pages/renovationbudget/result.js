@@ -172,7 +172,8 @@ Page({
       this.setData({ record, report: record.report, feeRows: feeRows(record.selections.fees || {}), measurementBasisText: measurementBasisText(record) });
       return record;
     } catch (error) {
-      console.error('更新装修报价失败:', error); wx.showToast({ title: '保存失败，请重试', icon: 'none' });
+      console.error('更新装修报价失败:', error);
+      wx.showToast({ title: error instanceof RangeError ? error.message : '保存失败，请重试', icon: 'none' });
     } finally { this.setData({ saving: false }); }
   },
   requestFullProfileForShare() {

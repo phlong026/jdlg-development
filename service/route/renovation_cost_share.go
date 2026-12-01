@@ -56,6 +56,7 @@ var villaPublicNotes = map[string]bool{
 	"待确认：楼梯墙贴砖": true, "待确认：栏杆及基座": true, "待确认：墙顶砂浆批荡": true,
 	"待确认：首层混凝土垫层": true, "待确认：首层土方回填": true, "待确认：艺术漆升级": true,
 	"待确认：全屋配套外窗": true, "待确认：阳台推拉门": true, "待确认：水电承包范围": true, "水电仅计工辅（不含可辨认主材）": true,
+	"待确认：首层客餐厅墙面贴砖": true,
 }
 
 func renovationCostShareBodyLimit() gin.HandlerFunc {
@@ -196,7 +197,7 @@ func validRenovationCostEstimateShare(result model.CostEstimateShareResult) bool
 				materialPrice, materialOK := renovationAmount(item.MaterialUnitPrice, 1e8)
 				laborPrice, laborOK := renovationAmount(item.LaborAuxUnitPrice, 1e8)
 				itemAmount, itemAmountOK := renovationAmount(item.Amount, 1e12)
-				unitOK := renovationCostUnits[item.Unit] || (itemized && (item.Unit == "步" || item.Unit == "扇"))
+				unitOK := renovationCostUnits[item.Unit] || (itemized && (item.Unit == "步" || item.Unit == "扇" || item.Unit == "樘"))
 				if itemCount > renovationCostShareMaxItems || !validCostShareText(item.ID, 100) || !validCostShareText(item.Name, 100) || !unitOK || itemIDs[item.ID] || !quantityOK || !materialOK || !laborOK || !itemAmountOK || item.Included == nil {
 					return false
 				}

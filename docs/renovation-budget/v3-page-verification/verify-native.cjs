@@ -98,7 +98,7 @@ async function fillFloors(page, source) {
   await page.waitFor(150);
   assert.equal(await page.$('.floor-drawer'),null,'分层设置未确认');
 }
-async function fillForm(mini, sample) {
+async function fillForm(mini, sample, scenario) {
   const page = sample.sample === 'A' ? await homeEntry(mini,sample.area) : await mini.reLaunch(formRoute);
   const input = await get(page,'#v3-area');
   if (sample.sample === 'A') assert.equal(Number(await input.value()),sample.area);
@@ -139,7 +139,7 @@ async function fillForm(mini, sample) {
   await (await get(page,'#v3-scope')).tap();
   if (sample.sample === 'A') {
     const notes = await Promise.all((await page.$$('.floor-summary')).map(node=>node.text()));
-    assert.ok(notes.includes('8 项待确认，暂未计价'));
+    assert.ok(notes.includes((scenario.pendingCount ?? 8) + ' 项待确认，暂未计价'));
     await showInScroll(page,await get(page,'#v3-scope'));
     await shot(mini,'scope-pending');
   }
@@ -149,10 +149,11 @@ async function fillForm(mini, sample) {
     await choice.tap();
     assert.match(await choice.attribute('class'),/selected/,key);
   }
+  if (scenario.beforeGenerate) await scenario.beforeGenerate({mini,page,sample,get,setInput,showInScroll,shot});
   await generate.tap();
   return {range, reportPage:await waitRoute(mini,resultRoute)};
 }
-async function readReport(mini,page,sample,range) {
+async function readReport(mini,page,sample,range,scenario) {
   const report=await get(page,'renovation-report');
   const total=money(await (await report.$('.total-meta')).text());
   const engineering=money(await (await report.$('.ring-hole')).text());
@@ -166,11 +167,19 @@ async function readReport(mini,page,sample,range) {
   const spaces=[];
   const tabs=await report.$$('.space-tab');
   assert.equal(tabs.length,6);
-  for (const tab of tabs) {
+  for (let index = 0; index < tabs.length; index++) {
+    const tab = (await report.$$('.space-tab'))[index];
+    const name = await tab.text();
     await tab.tap();
-    const name=await tab.text();
-    const head=await report.$('.space-head');
-    const [count,subtotal]=await Promise.all((await head.$$('text')).map(t=>t.text()));
+    let count, subtotal;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const head = await report.$('.space-head');
+      [count,subtotal] = await Promise.all((await head.$$('text')).map(t=>t.text()));
+      if (count.startsWith(name+' · ')) break;
+      if (attempt === 8) await (await report.$$('.space-tab'))[index].tap();
+      await page.waitFor(100);
+    }
+    assert.ok(count.startsWith(name+' · '),'实际打开空间应为'+name+'，读取到'+count);
     const groups=[];
     for (const group of await report.$$('.group')) {
       const button=await group.$('.group-head');
@@ -183,7 +192,7 @@ async function readReport(mini,page,sample,range) {
         items.push(fields);
       }
       groups.push({name,amount:money(price),items});
-      if (sample.sample === 'A' && name === '楼梯工程') {
+      if (!scenario.afterReport && sample.sample === 'A' && name === '楼梯工程') {
         await showInScroll(page,button);
         await shot(mini,'common-items-A');
       }
@@ -193,6 +202,7 @@ async function readReport(mini,page,sample,range) {
     spaces.push({name,count,amount,groups});
   }
   assert.equal(engineering,spaces.reduce((sum,s)=>sum+s.amount,0),'六空间工程费');
+  if (scenario.afterReport) await scenario.afterReport({mini,page,sample,report,showInScroll,shot});
   return {sample:sample.sample,range,total,engineering,fees,workbook:sample.workbook,quotation:sample.quotation,
     differenceFromWorkbook:round(total-sample.workbook),differenceFromQuotation:round(total-sample.quotation),spaces};
 }
@@ -223,7 +233,7 @@ function verifySavedItems(result,record) {
   }
   assert.equal(verified,88);
 }
-(async()=>{
+async function run(scenario = {}) {
   await fs.mkdir(output,{recursive:true});
   const mini=await automator.connect({wsEndpoint:endpoint});
   const profile={id:977335,nickname:'模拟器验收',avatar:'https://example.org/simulator-avatar.png'};
@@ -237,12 +247,13 @@ function verifySavedItems(result,record) {
     isolated = true;
     await mini.callWxMethod('setStorageSync','token',localSession);
     await mini.callWxMethod('setStorageSync','userInfo',profile);
-    for(const sample of cases) {
+    for(const sample of scenario.cases ?? cases) {
       console.log('开始样本 '+sample.sample);
-      const {range,reportPage}=await fillForm(mini,sample);
-      const result=await readReport(mini,reportPage,sample,range);
+      const {range,reportPage}=await fillForm(mini,sample,scenario);
+      const result=await readReport(mini,reportPage,sample,range,scenario);
       const record=await mini.callWxMethod('getStorageSync','renovationBudgetResult:'+profile.id);
       verifySavedItems(result,record);
+      if (scenario.verifyRecord) result.checks = await scenario.verifyRecord(sample,record,result);
       if (process.env.RENOVATION_PRIVATE_EXPORT) await fs.writeFile(path.join(process.env.RENOVATION_PRIVATE_EXPORT,sample.sample+'.json'),JSON.stringify({input:record.input,report:record.report},null,2)+'\n');
       results.push(result);
       console.log(sample.sample+' 工程费 '+result.engineering+'，总价 '+result.total);
@@ -255,4 +266,6 @@ function verifySavedItems(result,record) {
     }
     await mini.disconnect();
   }
-})().catch(error=>{console.error(error);process.exitCode=1});
+}
+module.exports = {run};
+if (require.main === module) run().catch(error=>{console.error(error);process.exitCode=1});

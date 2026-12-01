@@ -15,6 +15,7 @@ function estimateRange(value) {
 }
 function createV3Input() {
     return {
+        calibrationVersion: 2, firstFloorWallTile: 'pending', firstFloorWallTileArea: '',
         spans: '', ceiling: 'shaped', water: 'full',
         stairwall: 'pending', rail: 'pending', plaster: 'pending', slab: 'pending',
         fill: 'pending', art: 'pending', window: 'pending', baldoor: 'pending',
