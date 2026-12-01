@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -46,8 +47,8 @@ type studioMediaInspection struct {
 	DurationSeconds float64
 }
 
-func inspectStudioMedia(ctx context.Context, data []byte, name string) (studioMediaInspection, error) {
-	info := studioMediaInspection{MIME: http.DetectContentType(data)}
+func inspectStudioMedia(ctx context.Context, data []byte, _ string) (studioMediaInspection, error) {
+	info := studioMediaInspection{MIME: studioInputMIME(data)}
 	if len(data) == 0 || int64(len(data)) > studioMediaMaxBytes {
 		return info, errors.New("素材为空或超过50MB")
 	}
@@ -69,9 +70,9 @@ func inspectStudioMedia(ctx context.Context, data []byte, name string) (studioMe
 	}
 	// Reject playlists/documents before ffprobe can interpret a nested input.
 	switch info.MIME {
-	case "video/mp4", "audio/mpeg", "audio/wave", "audio/wav", "audio/x-wav", "application/ogg", "audio/ogg", "audio/flac":
+	case "video/mp4", "video/quicktime", "audio/mp4", "audio/mpeg", "audio/wave", "audio/wav", "audio/x-wav", "application/ogg", "audio/ogg", "audio/flac":
 	default:
-		return info, errors.New("支持图片、MP4、MP3、WAV、OGG和FLAC素材")
+		return info, errors.New("支持常见图片、MP4、MOV、MP3、WAV、M4A、OGG 和 FLAC 素材")
 	}
 	probe, err := exec.LookPath("ffprobe")
 	if err != nil {
@@ -92,7 +93,12 @@ func inspectStudioMedia(ctx context.Context, data []byte, name string) (studioMe
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	command := exec.CommandContext(probeCtx, probe, "-v", "error", "-protocol_whitelist", "file,pipe", "-show_entries", "format=duration:stream=codec_type,width,height", "-of", "json", tmp)
+	args := []string{"-v", "error", "-protocol_whitelist", "file,pipe"}
+	if info.MIME == "video/mp4" || info.MIME == "video/quicktime" || info.MIME == "audio/mp4" {
+		args = append(args, "-f", "mov")
+	}
+	args = append(args, "-show_entries", "format=duration:stream=codec_type,width,height", "-of", "json", tmp)
+	command := exec.CommandContext(probeCtx, probe, args...)
 	output, err := command.Output()
 	if err != nil {
 		return info, errors.New("媒体不完整或无法探测时长")
@@ -127,8 +133,120 @@ func inspectStudioMedia(ctx context.Context, data []byte, name string) (studioMe
 	if info.Kind == "" {
 		return info, errors.New("素材没有可用音视频轨道")
 	}
-	_ = name // Client filename is presentation only; actual bytes establish kind.
 	return info, nil
+}
+
+func studioInputMIME(data []byte) string {
+	detected := http.DetectContentType(data)
+	if len(data) >= 16 && string(data[4:8]) == "ftyp" {
+		size := uint64(binary.BigEndian.Uint32(data[:4]))
+		if size >= 16 && size <= uint64(len(data)) {
+			switch string(data[8:12]) {
+			case "qt  ":
+				return "video/quicktime"
+			case "M4A ", "M4B ":
+				return "audio/mp4"
+			}
+		}
+	}
+	if detected != "application/octet-stream" {
+		return detected
+	}
+	if bytes.HasPrefix(data, []byte("fLaC")) {
+		return "audio/flac"
+	}
+	if len(data) >= 4 && data[0] == 0xff && data[1]&0xe0 == 0xe0 && data[1]&0x06 != 0 && data[1]&0x18 != 0x08 {
+		return "audio/mpeg"
+	}
+	return detected
+}
+
+func prepareStudioUpload(ctx context.Context, data []byte) ([]byte, studioMediaInspection, error) {
+	info, err := inspectStudioMedia(ctx, data, "")
+	if err != nil {
+		return nil, info, err
+	}
+	if info.Kind != "image" && (info.DurationSeconds < 2 || info.DurationSeconds > 15) {
+		return nil, info, errors.New("参考视频和音频单条须为 2–15 秒")
+	}
+
+	var inputFormat, outputFormat string
+	switch info.MIME {
+	case "video/quicktime", "video/mp4", "audio/mp4":
+		if info.Kind == "audio" || info.MIME != "video/mp4" {
+			inputFormat = "mov"
+		}
+	case "application/ogg", "audio/ogg":
+		inputFormat = "ogg"
+	case "audio/flac":
+		inputFormat = "flac"
+	}
+	if inputFormat == "" {
+		return data, info, nil
+	}
+	if info.Kind == "audio" {
+		outputFormat = "wav"
+	} else {
+		outputFormat = "mp4"
+	}
+	converted, err := transcodeStudioUpload(ctx, data, inputFormat, outputFormat)
+	if err != nil {
+		return nil, info, err
+	}
+	convertedInfo, err := inspectStudioMedia(ctx, converted, "")
+	if err != nil || convertedInfo.Kind != info.Kind || math.Abs(convertedInfo.DurationSeconds-info.DurationSeconds) > 0.25 {
+		return nil, info, errors.New("素材转换结果无效，请换一个文件重试")
+	}
+	// Keep the validated source duration when codec padding shifts the container duration slightly.
+	convertedInfo.DurationSeconds = info.DurationSeconds
+	return converted, convertedInfo, nil
+}
+
+func transcodeStudioUpload(ctx context.Context, data []byte, inputFormat, outputFormat string) ([]byte, error) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return nil, errors.New("暂时无法转换此格式，请使用 MP4、MP3 或 WAV")
+	}
+	input, err := os.CreateTemp("", "studio-upload-input-*")
+	if err != nil {
+		return nil, errors.New("素材转换暂时不可用")
+	}
+	defer os.Remove(input.Name())
+	_, writeErr := input.Write(data)
+	if closeErr := input.Close(); writeErr != nil || closeErr != nil {
+		return nil, errors.New("素材转换暂时不可用")
+	}
+	output, err := os.CreateTemp("", "studio-upload-output-*")
+	if err != nil {
+		return nil, errors.New("素材转换暂时不可用")
+	}
+	defer os.Remove(output.Name())
+	if err := output.Close(); err != nil {
+		return nil, errors.New("素材转换暂时不可用")
+	}
+	convertCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	args := []string{"-v", "error", "-nostdin", "-protocol_whitelist", "file,pipe",
+		"-f", inputFormat, "-i", input.Name(), "-map_metadata", "-1", "-map_chapters", "-1"}
+	if outputFormat == "wav" {
+		args = append(args, "-map", "0:a:0", "-c:a", "pcm_s16le", "-ar", "44100", "-ac", "2")
+	} else {
+		args = append(args, "-map", "0:v:0", "-map", "0:a:0?", "-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart")
+	}
+	args = append(args, "-fs", strconv.FormatInt(studioMediaMaxBytes, 10), "-f", outputFormat, "-y", output.Name())
+	if err := exec.CommandContext(convertCtx, ffmpeg, args...).Run(); err != nil {
+		return nil, errors.New("素材转换失败，请使用 MP4、MP3 或 WAV")
+	}
+	file, err := os.Open(output.Name())
+	if err != nil {
+		return nil, errors.New("素材转换结果无法读取")
+	}
+	defer file.Close()
+	converted, err := io.ReadAll(io.LimitReader(file, studioMediaMaxBytes+1))
+	if err != nil || len(converted) == 0 || int64(len(converted)) > studioMediaMaxBytes {
+		return nil, errors.New("素材转换结果无效或超过 50 MB")
+	}
+	return converted, nil
 }
 
 func studioMediaSignedURL(id string, expires time.Time) (string, error) {
@@ -231,16 +349,20 @@ func registerAIVideoStudioMediaRoutes(g *gin.RouterGroup, store *model.AIVideoSt
 			studioError(c, 413, "素材读取失败或超过50MB")
 			return
 		}
-		info, err := inspectStudioMedia(c.Request.Context(), data, header.Filename)
+		data, info, err := prepareStudioUpload(c.Request.Context(), data)
 		if err != nil {
 			studioError(c, 422, err.Error())
 			return
 		}
-		if info.Kind != "image" && (info.DurationSeconds < 2 || info.DurationSeconds > 15) {
-			studioError(c, 422, "参考视频和音频单条须为2–15秒")
+		if expected := c.PostForm("media_type"); expected != "" && expected != info.Kind {
+			studioError(c, 422, "文件类型与所选素材类型不一致，请重新选择")
 			return
 		}
-		item, err := persistStudioMedia(c.Request.Context(), media, svc, GetTokenUserID(c), strings.ReplaceAll(uuid.NewString(), "-", ""), header.Filename, "", data, info)
+		name := strings.TrimSpace(c.PostForm("original_name"))
+		if name == "" {
+			name = header.Filename
+		}
+		item, err := persistStudioMedia(c.Request.Context(), media, svc, GetTokenUserID(c), strings.ReplaceAll(uuid.NewString(), "-", ""), name, "", data, info)
 		if err != nil {
 			studioMediaFailure(c, "upload", err)
 			return

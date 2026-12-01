@@ -12,11 +12,17 @@ import (
 	"image"
 	"image/png"
 	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"service/aivideostudio"
 	"service/model"
 )
@@ -206,5 +212,159 @@ func TestStudioRetentionRefusesUnsafeURLsBeforeDialing(t *testing.T) {
 		if _, err := downloadStudioResult(context.Background(), raw); err == nil {
 			t.Fatalf("unsafe source accepted: %s", raw)
 		}
+	}
+}
+
+func TestStudioUploadNormalizesPhoneRecordingAndQuickTimeVideo(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	if _, err = exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	for _, test := range []struct {
+		name, source, codec, wantKind, wantMIME string
+	}{
+		{"recording.m4a", "sine=frequency=440:sample_rate=44100:duration=3", "aac", "audio", "audio/wave"},
+		{"phone.mov", "color=black:size=640x480:rate=24:duration=3", "libx264", "video", "video/mp4"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), test.name)
+			codecOption := "-c:a"
+			if test.wantKind == "video" {
+				codecOption = "-c:v"
+			}
+			if output, err := exec.Command(ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", test.source, codecOption, test.codec, path).CombinedOutput(); err != nil {
+				t.Fatalf("create media fixture: %v %s", err, output)
+			}
+			input, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, info, err := prepareStudioUpload(context.Background(), input)
+			if err != nil || info.Kind != test.wantKind || info.MIME != test.wantMIME || info.DurationSeconds < 2.9 || info.DurationSeconds > 3.1 {
+				t.Fatalf("prepared upload: %+v, %v", info, err)
+			}
+			if detected := http.DetectContentType(data); detected != info.MIME {
+				t.Fatalf("stored bytes = %q, MIME = %q", detected, info.MIME)
+			}
+		})
+	}
+}
+
+type studioUploadFixtureDriver struct{ inserts *int }
+type studioUploadFixtureConn struct{ studioUploadFixtureDriver }
+
+func (d studioUploadFixtureDriver) Open(string) (driver.Conn, error) {
+	return studioUploadFixtureConn{d}, nil
+}
+func (studioUploadFixtureConn) Prepare(string) (driver.Stmt, error) { return nil, driver.ErrSkip }
+func (studioUploadFixtureConn) Close() error                        { return nil }
+func (studioUploadFixtureConn) Begin() (driver.Tx, error)           { return nil, driver.ErrSkip }
+func (c studioUploadFixtureConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	if !strings.HasPrefix(query, "INSERT INTO ai_video_studio_media ") || len(args) != 14 || args[1].Value != int64(73) {
+		return nil, errors.New("expected an owned studio media insert")
+	}
+	*c.inserts++
+	return driver.RowsAffected(1), nil
+}
+
+func TestStudioMultipartUploadStoresActualImageVideoAndAudio(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	if _, err = exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	inserts := 0
+	driverName := fmt.Sprintf("studio-upload-%d", time.Now().UnixNano())
+	sql.Register(driverName, studioUploadFixtureDriver{&inserts})
+	db, err := sql.Open(driverName, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	mediaDir := t.TempDir()
+	if err := os.Chmod(mediaDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONTENT_MEDIA_STORAGE", "filesystem")
+	t.Setenv("TRACKING_MEDIA_DIR", mediaDir)
+	t.Setenv("TRACKING_MEDIA_SIGN_KEY", strings.Repeat("test-signer-", 4))
+	engine := gin.New()
+	group := engine.Group("/studio", func(c *gin.Context) { c.Set("user_id", int64(73)); c.Next() })
+	registerAIVideoStudioMediaRoutes(group, nil, model.NewAIVideoStudioMediaStore(db), nil, nil)
+
+	send := func(t *testing.T, data []byte, kind, name string) *httptest.ResponseRecorder {
+		t.Helper()
+		var body bytes.Buffer
+		form := multipart.NewWriter(&body)
+		for field, value := range map[string]string{"rights": "own", "media_type": kind, "original_name": name} {
+			if err := form.WriteField(field, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+		w, err := form.CreateFormFile("file", "wx-temp-file")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if err = form.Close(); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/studio/media/uploads", &body)
+		req.Header.Set("Content-Type", form.FormDataContentType())
+		res := httptest.NewRecorder()
+		engine.ServeHTTP(res, req)
+		return res
+	}
+
+	var pngData bytes.Buffer
+	if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 32, 32))); err != nil {
+		t.Fatal(err)
+	}
+	if mismatch := send(t, pngData.Bytes(), "audio", "wrong.wav"); mismatch.Code != 422 || inserts != 0 {
+		t.Fatalf("wrong type should fail before persistence, HTTP %d (%d inserts)", mismatch.Code, inserts)
+	}
+	for _, test := range []struct{ kind, name, mime, source string }{
+		{"image", "相册.png", "image/png", ""},
+		{"video", "相机.mov", "video/mp4", "color=black:size=320x240:rate=24:duration=3"},
+		{"audio", "录音.m4a", "audio/wave", "sine=frequency=440:sample_rate=44100:duration=3"},
+	} {
+		t.Run(test.kind, func(t *testing.T) {
+			data := pngData.Bytes()
+			if test.source != "" {
+				file := filepath.Join(t.TempDir(), test.name)
+				if output, err := exec.Command(ffmpeg, "-v", "error", "-nostdin", "-f", "lavfi", "-i", test.source, file).CombinedOutput(); err != nil {
+					t.Fatalf("create synthetic media: %v %s", err, output)
+				}
+				var err error
+				data, err = os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			res := send(t, data, test.kind, test.name)
+			var body struct {
+				Code int                      `json:"code"`
+				Data model.AIVideoStudioMedia `json:"data"`
+			}
+			err := json.Unmarshal(res.Body.Bytes(), &body)
+			item := body.Data
+			if res.Code != 200 || err != nil || body.Code != 0 || item.Kind != test.kind || item.Name != test.name || item.MIME != test.mime || item.URL == "" {
+				t.Fatalf("local upload failed: HTTP %d %s (%v)", res.Code, res.Body, err)
+			}
+			stored, err := os.ReadFile(filepath.Join(mediaDir, item.ID))
+			if err != nil || len(stored) != int(item.SizeBytes) || http.DetectContentType(stored) != test.mime {
+				t.Fatalf("stored upload does not match response: %v", err)
+			}
+		})
+	}
+	if inserts != 3 {
+		t.Fatalf("expected three owned inserts, got %d", inserts)
 	}
 }
