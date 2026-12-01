@@ -166,7 +166,11 @@ async function prepareEditorImage(filePath) {
 }
 function galleryUploadError(error) {
   const message = String(error?.message || '');
-  if (error?.statusCode === 413) return '单张原图最大 10 MB，请换一张较小的图片';
+  if (error?.statusCode === 413) {
+    return message.startsWith('转换后的 JPG') ? message : '单张原图最大 10 MB，请换一张较小的图片';
+  }
+  if (/图片格式不支持|仅支持经过类型校验的PNG/.test(message)) return '图片格式不支持，请转为 JPG 或 PNG';
+  if (message === '图片尺寸无效') return '图片损坏或尺寸过大，请重新选择';
   if (/uploadFile:fail.*timeout/i.test(message)) return '上传超时，请重试';
   if (/no such file|file not found/i.test(message)) return '本地图片已失效，请移除后重新选择';
   if (/uploadFile:fail/i.test(message)) return '网络连接中断，请检查网络后重试';
@@ -1814,7 +1818,7 @@ Page({
       uploading.state = 'uploading';
       this.showGalleryUploadSlots(batch);
       try {
-        if (!uploading.path) throw new Error('无法读取图片，请移除后重新选择');
+        if (!uploading.path || uploading.size === 0) throw new Error('无法读取图片，请移除后重新选择');
         if (uploading.size > 10 * 1024 * 1024) throw new Error('单张原图最大 10 MB，请换一张较小的图片');
         const preview = typeof wx.compressImage === 'function' ? await prepareEditorImage(uploading.path) : {};
         if (!this.galleryBatchCurrent(batch)) break;
@@ -1827,7 +1831,13 @@ Page({
         });
         if (!this.galleryBatchCurrent(batch)) break;
         if (!asset?.media_id || (asset.kind && asset.kind !== 'image')) throw new Error('服务端未确认图片，请重试');
-        uploading.asset = { ...asset, local_path: uploading.path, ...(preview.thumbnailPath ? { thumbnail_path: preview.thumbnailPath } : {}) };
+        if (asset.converted_from_heif) {
+          const [compatible] = await this.loadGalleryThumbnailPaths([{ ...asset, kind: 'image' }], new Set([asset.media_id]));
+          if (!this.galleryBatchCurrent(batch)) break;
+          uploading.asset = compatible;
+        } else {
+          uploading.asset = { ...asset, local_path: uploading.path, ...(preview.thumbnailPath ? { thumbnail_path: preview.thumbnailPath } : {}) };
+        }
         uploading.state = 'done';
         uploading.progress = 100;
       } catch (error) {
@@ -1853,6 +1863,7 @@ Page({
     const cover = this.data.cover_media_id || blocks.find(block => block.kind === 'image')?.media_id || '';
     this._galleryBatch = null;
     this.setData({ media, blocks, ...blockViews(blocks, media), cover_media_id: cover, galleryUploadSlots: [], busy: false, error: '', preview: null });
+    if (assets.some(asset => asset.converted_from_heif)) wx.showToast({ title: 'HEIC/HEIF 图片已转为 JPG', icon: 'none' });
   },
   async uploadMediaBatch(files, pickedType) {
     if (!files || !files.length || this.data.busy) return;
@@ -1905,7 +1916,7 @@ Page({
         if (!sameMediaDraft()) { releaseBusy(); return; }
         const assetKind = asset.kind || kind;
         const filePoster = assetKind === 'video' ? file.thumbTempFilePath : '';
-        media.push({ ...asset, local_path: file.tempFilePath, ...(imagePreview.thumbnailPath ? { thumbnail_path: imagePreview.thumbnailPath } : {}), ...(filePoster ? { poster_path: filePoster } : {}) });
+        media.push({ ...asset, ...(asset.converted_from_heif ? {} : { local_path: file.tempFilePath, ...(imagePreview.thumbnailPath ? { thumbnail_path: imagePreview.thumbnailPath } : {}) }), ...(filePoster ? { poster_path: filePoster } : {}) });
         if (this.data.presentation === 'gallery' && assetKind !== 'image' || this.data.presentation === 'video' && assetKind !== 'video') { failures += 1; continue; }
         if (this.data.presentation === 'video') {
           for (let index = blocks.length - 1; index >= 0; index -= 1) if (blocks[index].kind === 'video') blocks.splice(index, 1);

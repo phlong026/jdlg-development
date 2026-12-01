@@ -1822,6 +1822,33 @@ test('seven selected photos reserve seven slots, and retry only uploads the fail
   assert.deepEqual(Array.from(page.draftInput().draft.media_ids), paths.map((_, i) => 'image-' + i));
 });
 
+test('gallery directs format failures to the failed image and previews a converted HEIF as JPEG', async () => {
+  const attempts = [];
+  const { page, toasts } = loadEditor({
+    async uploadWorkbenchMedia(path) {
+      attempts.push(path);
+      if (path === '/bad.tiff') throw Object.assign(new Error('图片格式不支持，请使用 JPG、PNG、GIF、WebP 或 HEIC/HEIF'), { statusCode: 400 });
+      return { kind: 'image', media_id: 'heif-as-jpeg', converted_from_heif: true };
+    },
+    async downloadWorkbenchCover() { return '/converted-cover.jpg'; },
+  });
+  page.setData({ presentation: 'gallery', title: '庭院', owner_id: 'owner-a', blocks: [] });
+  await page.uploadMediaBatch([
+    { tempFilePath: '/bad.tiff' },
+    { tempFilePath: '/large.heic', size: 10 * 1024 * 1024 + 1 },
+    { tempFilePath: '/new.heic' },
+  ], 'image');
+  assert.deepEqual(attempts, ['/bad.tiff', '/new.heic']);
+  assert.equal(page.data.galleryUploadSlots[0].error, '图片格式不支持，请转为 JPG 或 PNG');
+  assert.equal(page.data.galleryUploadSlots[1].error, '单张原图最大 10 MB，请换一张较小的图片');
+  for (const row of page.data.galleryUploadSlots.filter(item => item.state === 'failed')) {
+    page.removeGalleryUpload({ currentTarget: { dataset: { key: row.key } } });
+  }
+  assert.equal(page.data.media[0].thumbnail_path, '/converted-cover.jpg');
+  assert.equal(page.data.media[0].local_path, undefined, 'the converted asset must not read the original HEIF path');
+  assert.match(toasts.at(-1).title, /已转为 JPG/);
+});
+
 test('gallery tags add and remove individual topics, preserve internal spaces and reject duplicates', () => {
   const { page, toasts } = loadEditor();
   page.setData({ presentation: 'gallery', title: '庭院', owner_id: 'owner-a', blocks: [{ kind: 'image', media_id: 'image-one' }] });

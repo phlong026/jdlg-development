@@ -17,3 +17,9 @@
 `GET /api/v1/miniprogram/workbench/media/:id/cover` 接受和工作台原图相同的登录签名与素材归属校验。成功时直接返回私有 JPEG，等比居中裁切为方形，边长最多 480 像素，小图保持原有清晰度。非图片、素材不存在或账号无权读取时返回 404，存储或生成失败时返回 503。响应使用 `Cache-Control: private, no-store`。
 
 客户端优先选择现有封面，其次选择图集正文中首张有效图片或已有图片素材。下载并发受限，列表只请求缩略图。文档在列表中显示文件占位，点开进入分页预览。使用生产 COS 配置时，派生图存放于原私有前缀下独立的 `workbench-covers` 目录，复用源素材身份校验和服务端缓存。原文件继续用于已有阅读、预览和播放路径。
+
+## 工作台图片上传
+
+`POST /api/v1/miniprogram/workbench/media` 接收带 `kind=image`、`owner_id`、`rights` 和 `file` 的 multipart 请求，沿用工作台签名及归属校验。服务按文件内容确认格式，单张原图最多 10 MiB。JPEG、PNG、GIF、WebP 保留上传字节。配置开放转换后，可解码的 HEIC/HEIF 转为单张 JPG，响应额外返回 `converted_from_heif: true`，后续全屏和下载均使用转换的 JPG。原始 HEIC/HEIF 无服务端副本。
+
+`GET /api/v1/miniprogram/workbench/context` 的 `image_heif_conversion` 表示上传入口已开启 HEIC/HEIF 转换。原图或转换结果超限返回 413。格式或解码不合格返回 400，转换未开启、繁忙或工具不可用返回 503。

@@ -24,6 +24,7 @@
 | 变量 | 启用条件/用途 |
 | --- | --- |
 | CONTENT_WORKBENCH_ENABLED=true | 手机编辑操作；还需当前小程序账号明确can_manage授权 |
+| CONTENT_WORKBENCH_HEIF_ENABLED=true | 启用工作台 HEIC/HEIF 图片转 JPG，默认关闭。先安装或核对已更新安全补丁的系统解码器。 |
 | PROJECT_NOTES_ENABLED=true | 私人项目、受邀成员、固定版本及反馈确认；当前设计师仍需明确can_manage，受邀业主无需管理权限 |
 | CONTENT_MEDIA_STORAGE=cos | 使用受控私有COS；复用服务器现有凭据，桶/地域默认取原配置，可显式覆盖；客户端只访问授权代理 |
 | CONTENT_MEDIA_COS_PREFIX | 默认jd-content-private；与历史公共资源分离，写入前后验证匿名HEAD和GET均被拒绝 |
@@ -38,6 +39,8 @@
 | OFFICIAL_ACCOUNT_MINIPROGRAM_VERIFIED=true | 后台确认服务号与当前小程序关联/跳转后设置；跳转固定消息中心，不接受客户端自定路径 |
 | OFFICIAL_ACCOUNT_BROWSE_TEMPLATE_ID | 账号后台核验适用的浏览提醒模板，当前未确认 |
 | OFFICIAL_ACCOUNT_BROWSE_FIELDS | JSON：真实模板字段名映射至title/body/time；不提供猜测模板字段默认值 |
+
+工作台 HEIC/HEIF 图片转换使用现有 ImageMagick `convert` 和 HEIF/HEVC 解码器。Linux 上还需 `/usr/bin/prlimit`。Ubuntu 24.04 解码库至少应落实 [USN-8846-2](https://ubuntu.com/security/notices/USN-8846-2) 修复（`libheif1` 与对应 `libheif-plugin-libde265` 均为 `1.17.6-1ubuntu4.10` 或更高安全更新版），并使用 [libde265 安全更新](https://packages.ubuntu.com/source/noble/libde265)（`libde265-0` 为 `1.0.15-1ubuntu0.2` 或更高安全更新版）。单张上传和转换结果各限 10 MiB，服务同时最多处理两张，单张解码限时 12 秒。普通图片上传无需这些工具。
 
 凭据变量为 OFFICIAL_ACCOUNT_APP_ID、OFFICIAL_ACCOUNT_APP_SECRET、OFFICIAL_ACCOUNT_CALLBACK_TOKEN、OFFICIAL_ACCOUNT_ENCODING_AES_KEY。只写服务器私有配置，不进Git。账号名称已确认为“华匠邦建科”；AppID、模板及真实可发送条件尚未核验。
 

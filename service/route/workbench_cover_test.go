@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -12,6 +13,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -103,6 +106,142 @@ func TestWorkbenchImageUploadPreservesOriginalAndServesCompressedCover(t *testin
 	router.ServeHTTP(originalResponse, httptest.NewRequest(http.MethodGet, "/workbench/media/"+payload.Data.ID, nil))
 	if originalResponse.Code != http.StatusOK || !bytes.Equal(originalResponse.Body.Bytes(), original.Bytes()) {
 		t.Fatalf("cover upload replaced original status=%d bytes=%d/%d", originalResponse.Code, originalResponse.Body.Len(), original.Len())
+	}
+}
+
+func TestWorkbenchImageUploadConvertsHEIFBytesToJPEG(t *testing.T) {
+	t.Setenv("CONTENT_WORKBENCH_HEIF_ENABLED", "true")
+	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
+	t.Setenv("CONTENT_MEDIA_STORAGE", "cos")
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	router, svc := newWorkbenchHandlerFixture(t, &scope)
+	svc.MediaObjects = &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
+
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	var converted bytes.Buffer
+	if err := jpeg.Encode(&converted, image.NewGray(image.Rect(0, 80, 64, 96)), nil); err != nil {
+		t.Fatal(err)
+	}
+	jpegPath := filepath.Join(dir, "converted.jpg")
+	if err := os.WriteFile(jpegPath, converted.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "convert"), []byte("#!/bin/sh\nfor output; do :; done\n/bin/cp '"+jpegPath+"' \"${output#JPEG:}\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// The photo's bytes, including the compatible brand, determine its format.
+	heif := []byte("\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1heic")
+	fields := map[string]string{"owner_id": "owner-a", "rights": "own", "kind": "image"}
+	response, request := workbenchImageUpload(t, "/workbench/media", "file", "photo.tmp", heif, fields)
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("upload status=%d body=%s", response.Code, response.Body.String())
+	}
+	var payload struct {
+		Data struct {
+			tracking.Asset
+			ConvertedFromHEIF bool `json:"converted_from_heif"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &payload); err != nil || payload.Data.MIME != "image/jpeg" ||
+		payload.Data.Title != "photo.jpg" || payload.Data.Width != 64 || payload.Data.Height != 16 || !payload.Data.ConvertedFromHEIF {
+		t.Fatalf("asset=%+v error=%v", payload.Data, err)
+	}
+	view := newMediaDeadlineRecorder()
+	router.ServeHTTP(view, httptest.NewRequest(http.MethodGet, "/workbench/media/"+payload.Data.ID, nil))
+	if view.Code != http.StatusOK || !bytes.Equal(view.Body.Bytes(), converted.Bytes()) {
+		t.Fatalf("converted JPEG status=%d bytes=%d", view.Code, view.Body.Len())
+	}
+
+	response, request = workbenchImageUpload(t, "/workbench/media", "file", "photo.heic", bytes.Repeat([]byte("x"), 32), fields)
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), "图片格式不支持") {
+		t.Fatalf("renamed unknown bytes status=%d body=%s", response.Code, response.Body.String())
+	}
+
+	oversized := append(append([]byte{}, heif...), make([]byte, 10<<20)...)
+	response, request = workbenchImageUpload(t, "/workbench/media", "file", "large.heic", oversized, fields)
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized HEIF status=%d body=%s", response.Code, response.Body.String())
+	}
+
+	t.Setenv("CONTENT_WORKBENCH_HEIF_ENABLED", "false")
+	response, request = workbenchImageUpload(t, "/workbench/media", "file", "photo.heic", heif, fields)
+	router.ServeHTTP(response, request)
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), "转换尚未开启") {
+		t.Fatalf("disabled HEIF status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+func TestWorkbenchHEIFFailuresReportActionableReasons(t *testing.T) {
+	t.Setenv("CONTENT_WORKBENCH_HEIF_ENABLED", "true")
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+
+	check := func(wantStatus int, wantMessage string) {
+		t.Helper()
+		_, err := convertWorkbenchHEIF(context.Background(), strings.NewReader("fixture"))
+		var failure *tracking.Error
+		if !errors.As(err, &failure) || failure.Status != wantStatus || !strings.Contains(failure.Message, wantMessage) {
+			t.Fatalf("convert error=%v, want %d %q", err, wantStatus, wantMessage)
+		}
+	}
+	check(http.StatusServiceUnavailable, "转换暂不可用")
+	t.Run("busy", func(t *testing.T) {
+		for i := 0; i < cap(workbenchHEIFWorkers); i++ {
+			workbenchHEIFWorkers <- struct{}{}
+			defer func() { <-workbenchHEIFWorkers }()
+		}
+		check(http.StatusServiceUnavailable, "转换繁忙")
+	})
+
+	for _, tc := range []struct {
+		name, script, message string
+		status                int
+	}{
+		{"missing codec", "echo 'No decoding plugin installed for this compression format' >&2; exit 1", "转换暂不可用", http.StatusServiceUnavailable},
+		{"cache exhausted", "echo 'cache resources exhausted' >&2; exit 1", "解码超限", http.StatusBadRequest},
+		{"converted size", "for output; do :; done; /bin/dd if=/dev/zero of=\"${output#JPEG:}\" bs=1048576 count=11 2>/dev/null", "转换后的 JPG 超过 10 MB", http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(dir, "convert"), []byte("#!/bin/sh\n"+tc.script+"\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			check(tc.status, tc.message)
+		})
+	}
+}
+
+func TestWorkbenchImageUploadDistinguishesBrokenAndOversizeDimensions(t *testing.T) {
+	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
+	t.Setenv("CONTENT_MEDIA_STORAGE", "cos")
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	router, svc := newWorkbenchHandlerFixture(t, &scope)
+	svc.MediaObjects = &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
+
+	var widePNG bytes.Buffer
+	if err := png.Encode(&widePNG, image.NewGray(image.Rect(0, 0, 20001, 1))); err != nil {
+		t.Fatal(err)
+	}
+	fields := map[string]string{"owner_id": "owner-a", "rights": "own", "kind": "image"}
+	for _, tc := range []struct {
+		filename string
+		data     []byte
+		reason   string
+	}{
+		{"broken.jpg", []byte{0xff, 0xd8, 0xff}, "图片文件已损坏或不完整"},
+		{"wide.png", widePNG.Bytes(), "图片宽高各不能超过 20,000 像素"},
+	} {
+		t.Run(tc.filename, func(t *testing.T) {
+			response, request := workbenchImageUpload(t, "/workbench/media", "file", tc.filename, tc.data, fields)
+			router.ServeHTTP(response, request)
+			if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), tc.reason) {
+				t.Fatalf("invalid image status=%d body=%s", response.Code, response.Body.String())
+			}
+		})
 	}
 }
 

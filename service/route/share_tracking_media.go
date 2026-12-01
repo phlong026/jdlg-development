@@ -225,7 +225,7 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 	sniff = sniff[:n]
 	mime := http.DetectContentType(sniff)
 	kind := "image"
-	max := int64(10 << 20)
+	max := int64(workbenchImageMaxBytes)
 	filename := filepath.Base(header.Filename)
 	if original := strings.TrimSpace(c.PostForm("original_name")); original != "" {
 		normalized := strings.ReplaceAll(original, "\\", "/")
@@ -237,6 +237,13 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 		filename = declared
 	}
 	extension := strings.ToLower(filepath.Ext(filename))
+	imageUpload := c.PostForm("kind") == "image"
+	convertHEIF := imageUpload && isWorkbenchHEIF(sniff)
+	standardImage := mime == "image/png" || mime == "image/jpeg" || mime == "image/gif" || mime == "image/webp"
+	if imageUpload && !standardImage && !convertHEIF {
+		trackingResponse(c, nil, &tracking.Error{Status: 400, Message: "图片格式不支持，请使用 JPG、PNG、GIF、WebP 或 HEIC/HEIF"})
+		return
+	}
 	switch {
 	case extension == ".pdf" && mime == "application/pdf":
 		if _, err := source.Seek(0, io.SeekStart); err != nil {
@@ -291,7 +298,7 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 		mime = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 		max = documentMaxBytes
 		_, _ = source.Seek(0, io.SeekStart)
-	case mime == "image/png" || mime == "image/jpeg" || mime == "image/gif" || mime == "image/webp":
+	case standardImage || convertHEIF:
 	case mime == "video/mp4":
 		kind = "video"
 		max = 50 << 20
@@ -303,23 +310,40 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 		trackingResponse(c, nil, &tracking.Error{Status: 413, Message: "媒体体积超过限制"})
 		return
 	}
-	uploadedCover := uploadedWorkbenchCover(c, kind)
 	if _, e = source.Seek(0, io.SeekStart); e != nil {
 		trackingResponse(c, nil, e)
 		return
 	}
+	var mediaSource io.ReadSeeker = source
+	var uploadedCover []byte
+	if convertHEIF {
+		jpeg, err := convertWorkbenchHEIF(c.Request.Context(), source)
+		if err != nil {
+			trackingResponse(c, nil, err)
+			return
+		}
+		mediaSource = bytes.NewReader(jpeg)
+		mime = "image/jpeg"
+		filename = strings.TrimSuffix(filename, filepath.Ext(filename)) + ".jpg"
+	} else {
+		uploadedCover = uploadedWorkbenchCover(c, kind)
+	}
 	width, height := 0, 0
 	if kind == "image" {
-		config, _, err := image.DecodeConfig(source)
-		if err != nil || config.Width < 1 || config.Height < 1 || config.Width > 20000 || config.Height > 20000 {
-			trackingResponse(c, nil, &tracking.Error{Status: 400, Message: "图片尺寸无效"})
+		config, _, err := image.DecodeConfig(mediaSource)
+		if err != nil {
+			trackingResponse(c, nil, &tracking.Error{Status: 400, Message: "图片文件已损坏或不完整，请重新选择"})
+			return
+		}
+		if config.Width < 1 || config.Height < 1 || config.Width > 20000 || config.Height > 20000 {
+			trackingResponse(c, nil, &tracking.Error{Status: 400, Message: "图片宽高各不能超过 20,000 像素，且至少为 1 像素"})
 			return
 		}
 		width, height = config.Width, config.Height
-		_, _ = source.Seek(0, io.SeekStart)
+		_, _ = mediaSource.Seek(0, io.SeekStart)
 	}
 	if kind == "video" {
-		data, err := io.ReadAll(io.LimitReader(source, (50<<20)+1))
+		data, err := io.ReadAll(io.LimitReader(mediaSource, (50<<20)+1))
 		if err != nil || len(data) > 50<<20 {
 			trackingResponse(c, nil, &tracking.Error{Status: 413, Message: "视频超过限制"})
 			return
@@ -329,7 +353,7 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 			trackingResponse(c, nil, &tracking.Error{Status: 400, Message: "无法识别MP4尺寸，请选择标准MP4原文件"})
 			return
 		}
-		_, _ = source.Seek(0, io.SeekStart)
+		_, _ = mediaSource.Seek(0, io.SeekStart)
 	}
 	bytes := make([]byte, 24)
 	if _, e = rand.Read(bytes); e != nil {
@@ -338,7 +362,7 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 	}
 	id := base64.RawURLEncoding.EncodeToString(bytes)
 	if s.MediaObjects != nil {
-		data, err := io.ReadAll(io.LimitReader(source, max+1))
+		data, err := io.ReadAll(io.LimitReader(mediaSource, max+1))
 		if err != nil || int64(len(data)) > max {
 			trackingResponse(c, nil, &tracking.Error{Status: 413, Message: "上传失败或超出限制"})
 			return
@@ -363,7 +387,7 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 				log.Printf("[content-media] warn asset=%s operation=uploaded_cover_store error_type=%T", id, coverStoreErr)
 			}
 		}
-		trackingResponse(c, saved, err)
+		trackingResponse(c, workbenchMediaUploadResponse{Asset: saved, ConvertedFromHEIF: convertHEIF}, err)
 		return
 	}
 	file, e := os.OpenFile(filepath.Join(root, id), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
@@ -371,7 +395,7 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 		trackingResponse(c, nil, e)
 		return
 	}
-	size, copyErr := io.Copy(file, io.LimitReader(source, max+1))
+	size, copyErr := io.Copy(file, io.LimitReader(mediaSource, max+1))
 	closeErr := file.Close()
 	if copyErr != nil || closeErr != nil || size > max {
 		_ = os.Remove(filepath.Join(root, id))
@@ -390,7 +414,7 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 			log.Printf("[content-media] warn asset=%s operation=uploaded_cover_store error_type=%T", id, coverStoreErr)
 		}
 	}
-	trackingResponse(c, asset, e)
+	trackingResponse(c, workbenchMediaUploadResponse{Asset: asset, ConvertedFromHEIF: convertHEIF}, e)
 }
 func serveTrackingMedia(c *gin.Context, s *tracking.Service, scope *tracking.Scope) {
 	id := c.Param("id")
