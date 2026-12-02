@@ -29,7 +29,8 @@ function posterReader(options = {}) {
   const wx = {
     getStorageSync(key) { return key === 'token' ? account.token : null; },
     downloadFile(request) { downloads.push(request); },
-    createOffscreenCanvas: options.localCanvas,
+    createVideoDecoder: options.captureVideoFirstFrame ? () => ({}) : undefined,
+    createOffscreenCanvas: options.localCanvas || (options.captureVideoFirstFrame ? () => ({}) : undefined),
     showShareMenu: options.showShareMenu,
     createSelectorQuery() { return { in() { return this; }, select() { return this; }, fields(_fields, callback) { callback({ node: options.canvas }); return this; }, exec() {} }; },
     canvasToTempFilePath(request) { exports += 1; request.success({ tempFilePath: '/tmp/poster.png' }); },
@@ -57,7 +58,7 @@ function posterReader(options = {}) {
     options: { content_id: 'content-one', content_version: '3' },
     posterCapabilitySequence: 1,
     posterCapability: { token: 'account-one', contentID: 'content-one', version: '3', owner: 'owner-a', sequence: 1 },
-    setData(values) { Object.assign(this.data, values); },
+    setData(values, callback) { Object.assign(this.data, values); if (callback) callback.call(this); },
   });
   return { page, account, downloads, exports: () => exports, saves: () => saves };
 }

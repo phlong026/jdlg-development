@@ -66,6 +66,8 @@ function harness(options = {}) {
     preheatTimelineShare() { trackingCalls.preheat += 1; },
   };
   const api = {
+    ORIGIN: options.shareCover ? 'https://example.test' : '',
+    ROOT: '/api/v1/miniprogram/tracking',
     resolveReaderOptions: async options => options,
     mediaURL: value => value,
     downloadDocumentPreviewPage: async (_id, _version, page) => {
@@ -93,6 +95,10 @@ function harness(options = {}) {
     getStorageSync: key => options.storage?.[key] || null,
     navigateTo: options.navigateTo || (() => {}),
     downloadFile(request) {
+      if (request.url.includes('/share-cover?')) {
+        options.shareCover(request);
+        return;
+      }
       const page = Number(String(request.url).match(/\/pages\/(\d+)$/)?.[1]);
       const response = options.documentDownloads?.[page];
       if (response instanceof Error) { request.fail(response); return; }
@@ -106,6 +112,7 @@ function harness(options = {}) {
       : name.includes('tracking/api') ? api
       : name.includes('protected-media') ? { resolveProtectedMediaURL: async value => { if (options.mediaError) throw options.mediaError; if (options.failMedia || options.failVideoMedia && /video/.test(value)) throw new Error('cdn unavailable'); return options.mediaPaths?.[value] || value; } }
       : name.endsWith('/shareImage') ? require(path.join(root, 'utils/shareImage'))
+      : name.endsWith('/video-share-frame') ? { captureVideoFirstFrame: options.captureVideoFirstFrame || (async () => '') }
       : name.includes('content-presentation') ? require(path.join(root, 'utils/content-presentation'))
       : name.includes('article-document') ? { renderArticleDocument: () => [] }
       : name.includes('phase3-api') ? { WORKBENCH: '/api/v1/miniprogram/workbench', request: options.workbenchRequest || (async path => { assert.equal(path, '/api/v1/miniprogram/workbench/contents/content-0001/versions/1'); return options.managedContent; }) }
@@ -146,7 +153,7 @@ test('authorized management preview reads exact version without initializing tra
 
 test('workbench preview of a published video loads public interactions without starting a customer visit', async () => {
   const { page, trackingCalls } = harness({
-    firstContent: { title:'已发布视频', presentation:'video', media:[{ kind:'video', media_id:'video-one', url:'https://example.test/video.mp4' }] },
+    firstContent: { title:'已发布视频', presentation:'video', cover: { url:'https://example.test/video-cover.jpg' }, media:[{ kind:'video', media_id:'video-one', url:'https://example.test/video.mp4' }] },
     workbenchRequest: async () => { throw Error('published workbench preview must read through the public reader'); },
   });
   let interactions = 0;
@@ -177,9 +184,57 @@ test('published document loads its first page, appends pages on demand and remai
   assert.equal(page.data.documentHasMore, true);
   assert.deepEqual(shareMenus.at(-1), ['shareAppMessage']);
   assert.match(page.onShareAppMessage().path, /content_id=content-0001&content_version=1$/);
+  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://document-page-1.jpg');
   await page.loadNextDocumentPage();
   assert.equal(page.data.documentPages[1].local_path, 'wxfile://document-page-2.jpg');
   assert.equal(page.data.documentHasMore, false);
+});
+
+test('the old video prepares its exact published frame before enabling sharing on a client without a decoder', async () => {
+  const downloads = [];
+  const { page, shareMenus } = harness({
+    firstContent: { title:'历史视频', presentation:'video', media:[{ kind:'video', media_id:'video-one', url:'https://example.test/video.mp4' }] },
+    shareCover: request => downloads.push(request),
+    captureVideoFirstFrame: async () => { throw Error('the downloaded server frame takes precedence'); },
+  });
+  page.pageVisible = true;
+  await page.loadContent();
+  assert.equal(page.data.videoSharePreparing, true);
+  assert.deepEqual(shareMenus.at(-1), []);
+  assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
+  assert.match(downloads[0].url, /\/contents\/content-0001\/versions\/1\/share-cover\?format=chat-soft$/);
+  downloads[0].success({ statusCode: 200, tempFilePath: 'wxfile://video-chat.jpg' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.videoSharePreparing, false);
+  assert.deepEqual(shareMenus.at(-1), ['shareAppMessage','shareTimeline']);
+  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://video-chat.jpg');
+  assert.match(downloads[1].url, /format=timeline-soft$/);
+  downloads[1].success({ statusCode: 200, tempFilePath: 'wxfile://video-moments.jpg' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.onShareTimeline().imageUrl, 'wxfile://video-moments.jpg');
+});
+
+test('a failed video frame remains retryable instead of enabling a branded card', async () => {
+  const downloads = [];
+  const { page, shareMenus } = harness({
+    firstContent: { title:'历史视频', presentation:'video', media:[{ kind:'video', media_id:'video-one', url:'https://example.test/video.mp4' }] },
+    shareCover: request => downloads.push(request),
+  });
+  page.pageVisible = true;
+  await page.loadContent();
+  downloads[0].fail({ errMsg: 'downloadFile:fail timeout' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.videoSharePreparing, false);
+  assert.equal(page.data.videoShareUnavailable, true);
+  assert.deepEqual(shareMenus.at(-1), []);
+  assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
+  const retry = page.retryVideoShareCover();
+  assert.equal(page.data.videoSharePreparing, true);
+  downloads[1].success({ statusCode: 200, tempFilePath: 'wxfile://video-retry.jpg' });
+  await retry;
+  assert.equal(page.data.videoShareUnavailable, false);
+  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://video-retry.jpg');
+  downloads[2].fail({ errMsg: 'downloadFile:fail timeout' });
 });
 
 test('a reader can enlarge loaded pages after rotating the screen', async () => {

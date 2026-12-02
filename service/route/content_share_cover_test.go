@@ -3,13 +3,21 @@ package route
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"image"
 	"image/jpeg"
+	"io"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"service/contentstorage"
 	"service/tracking"
 )
 
@@ -141,7 +149,7 @@ func TestPublicContentShareCoverUsesVersionAndRechecksRevocation(t *testing.T) {
 	}
 }
 
-func TestPublicContentShareCoverDoesNotDownloadVideoWithoutPoster(t *testing.T) {
+func TestPublicContentShareCoverReturnsNotFoundWithoutVideoFrameStore(t *testing.T) {
 	ctx := context.Background()
 	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
 	router, svc := newWorkbenchHandlerFixture(t, &scope)
@@ -173,5 +181,203 @@ func TestPublicContentShareCoverDoesNotDownloadVideoWithoutPoster(t *testing.T) 
 	result := workbenchRequest(t, router, http.MethodGet, path, nil)
 	if result.Code != http.StatusNotFound || src.gets != 0 || cache.gets != 0 {
 		t.Fatalf("missing poster should avoid media lookups, got %d (source=%d cache=%d)", result.Code, src.gets, cache.gets)
+	}
+}
+
+func TestPublicContentShareCoverRendersLegacyVideoAndRechecksRevocation(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	if _, err := exec.LookPath("ffprobe"); err != nil {
+		t.Skip("ffprobe not installed")
+	}
+	movie := filepath.Join(t.TempDir(), "fixture.mp4")
+	if output, err := exec.CommandContext(t.Context(), ffmpeg,
+		"-v", "error", "-nostdin", "-f", "lavfi",
+		"-i", `color=black:s=180x320:r=15:d=2,drawbox=c=red:t=fill:enable='gte(t,0.5)'`,
+		"-c:v", "mpeg4", "-threads", "1", movie).CombinedOutput(); err != nil {
+		t.Fatalf("build MP4 fixture: %v: %s", err, output)
+	}
+	clip, err := os.ReadFile(movie)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("CONTENT_MEDIA_STORAGE", "cos")
+	t.Setenv("CONTENT_VIDEO_COVER_FRAMES_ENABLED", "true")
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	router, svc := newWorkbenchHandlerFixture(t, &scope)
+	registerPublicContentReadHandler(router.Group("/tracking"), svc, nil)
+	cache := &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
+	svc.CoverObjects = cache
+	id := strings.Repeat("v", 32)
+	var key string
+	var metadataReads, videoDownloads int
+	transport := workbenchFrameTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path != "/"+key || req.Header.Get("Authorization") == "" {
+			return nil, fmt.Errorf("unexpected COS key or authorization")
+		}
+		if req.URL.Query().Get("ci-process") == "videoinfo" {
+			for _, slot := range contentCoverRenderSlots {
+				select {
+				case slot <- struct{}{}:
+					<-slot
+				default:
+					t.Error("cold video decoding occupies an image render slot")
+				}
+			}
+			metadataReads++
+			return &http.Response{StatusCode: http.StatusForbidden, Header: http.Header{"Content-Type": {"application/xml"}},
+				Body: io.NopCloser(strings.NewReader("<Error><Code>FunctionNotEnabled</Code></Error>")), Request: req}, nil
+		}
+		if req.URL.RawQuery != "" || (req.Method != http.MethodHead && req.Method != http.MethodGet) {
+			return nil, fmt.Errorf("unexpected COS operation")
+		}
+		var data []byte
+		if req.Method == http.MethodGet {
+			videoDownloads++
+			data = clip
+		}
+		headers := http.Header{"Content-Type": {"video/mp4"}, "Content-Length": {strconv.Itoa(len(clip))}}
+		headers.Set("X-Cos-Meta-Sha256", fmt.Sprintf("%x", sha256.Sum256(clip)))
+		return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(bytes.NewReader(data)),
+			ContentLength: int64(len(data)), Request: req}, nil
+	})
+	store, err := contentstorage.NewCOSStore(&contentstorage.Config{
+		Enabled: true, Bucket: "test-bucket-1234567890", Region: "ap-chongqing",
+		SecretID: "fixture-id", SecretKey: "fixture-secret", Transport: transport,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err = store.ObjectKey(scope.Tenant, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.MediaObjects = store
+	if err := svc.AddMedia(t.Context(), scope, tracking.Asset{
+		ID: id, Kind: "video", MIME: "video/mp4", URL: "/api/v1/miniprogram/tracking/media/" + id,
+	}, "owner-a"); err != nil {
+		t.Fatal(err)
+	}
+	draft, err := svc.SaveContent(t.Context(), scope, "", tracking.Draft{
+		Title: "旧视频", Body: "正文", BodyFormat: "plain", Rights: "own", Owner: "owner-a", MediaIDs: []string{id},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/tracking/contents/" + draft.ID + "/versions/1/share-cover?format="
+	get := func(format string, want int) []byte {
+		t.Helper()
+		result := workbenchRequest(t, router, http.MethodGet, path+format, nil)
+		if result.Code != want {
+			t.Fatalf("share cover returned %d, want %d: %.120s", result.Code, want, result.Body.String())
+		}
+		if want == http.StatusOK && result.Header().Get("Content-Type") != "image/jpeg" {
+			t.Fatal("expected JPEG")
+		}
+		if want == http.StatusTooManyRequests && result.Header().Get("Retry-After") != "1" {
+			t.Fatal("busy response lacks Retry-After")
+		}
+		return result.Body.Bytes()
+	}
+	withBusyFrameSlot := func(check func()) {
+		t.Helper()
+		select {
+		case videoShareFrameSlot <- struct{}{}:
+			defer func() { <-videoShareFrameSlot }()
+		default:
+			t.Fatal("test expected an available video frame slot")
+		}
+		check()
+	}
+	get("chat-cover", http.StatusNotFound)
+	if metadataReads != 0 || videoDownloads != 0 || cache.gets != 0 {
+		t.Fatal("draft accessed video or cache")
+	}
+	preview, err := svc.Preview(t.Context(), scope, draft.ID, draft.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := svc.Publish(t.Context(), scope, draft.ID, draft.Revision, preview["preview_token"].(string), "published-video-share")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := published["content"].(tracking.Content)
+	withBusyFrameSlot(func() {
+		get("chat-cover", http.StatusTooManyRequests)
+	})
+	if metadataReads != 0 || videoDownloads != 0 {
+		t.Fatal("busy cold request accessed the source video")
+	}
+	first := get("chat-cover", http.StatusOK)
+	img, err := jpeg.Decode(bytes.NewReader(first))
+	if err != nil || img.Bounds().Size() != image.Pt(600, 480) {
+		t.Fatalf("expected a 5:4 JPEG: %v", err)
+	}
+	r, g, b, _ := img.At(300, 240).RGBA()
+	if r < 0xa000 || g > 0x3000 || b > 0x3000 {
+		t.Fatal("cover should show the red scene after the black first frames")
+	}
+	var timeline []byte
+	withBusyFrameSlot(func() {
+		if again := get("chat-cover", http.StatusOK); !bytes.Equal(first, again) {
+			t.Fatal("warm cover differs from the initial response")
+		}
+		timeline = get("timeline-soft", http.StatusOK)
+	})
+	img, err = jpeg.Decode(bytes.NewReader(timeline))
+	if err != nil || img.Bounds().Size() != image.Pt(600, 600) {
+		t.Fatalf("expected a square JPEG: %v", err)
+	}
+	if metadataReads != 1 || videoDownloads != 1 || cache.puts != 3 {
+		t.Fatalf("warm cover should avoid re-decoding: CI=%d video=%d cache PUT=%d", metadataReads, videoDownloads, cache.puts)
+	}
+	if _, err := svc.Revoke(t.Context(), scope, content.ID, content.Revision, "test revocation", "video-share-revoke"); err != nil {
+		t.Fatal(err)
+	}
+	reads := cache.gets
+	get("chat-cover", http.StatusNotFound)
+	if metadataReads != 1 || videoDownloads != 1 || cache.gets != reads {
+		t.Fatal("revoked content touched the cache or video")
+	}
+}
+
+func TestCaptureLegacyVideoShareFrameSamplesShortClipsAndSkipsFades(t *testing.T) {
+	jpg := func(brightness byte) []byte {
+		t.Helper()
+		frame := image.NewGray(image.Rect(0, 0, 32, 32))
+		for i := range frame.Pix {
+			frame.Pix[i] = brightness
+		}
+		var buf bytes.Buffer
+		if err := jpeg.Encode(&buf, frame, nil); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	black, visible := jpg(0), jpg(128)
+	for _, tc := range []struct {
+		name     string
+		duration int64
+		times    []int64
+	}{{"short clip", 400, []int64{200}}, {"slow fade", 4000, []int64{1000, 3000}}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []int64
+			got, err := captureLegacyVideoShareFrame(tc.duration, func(ms int64) ([]byte, error) {
+				calls = append(calls, ms)
+				if len(tc.times) > 1 && ms == tc.times[0] {
+					return black, nil
+				}
+				return visible, nil
+			})
+			if err != nil || !bytes.Equal(got, visible) {
+				t.Fatalf("expected a visible frame: %v", err)
+			}
+			if !slices.Equal(calls, tc.times) {
+				t.Fatalf("unexpected timestamps: %v", calls)
+			}
+		})
 	}
 }

@@ -34,6 +34,11 @@ function runtime({ accepted = false, deferScene = false, deferConfig = false, pr
     showModal: options => modals.push(options),
     showShareMenu: options => shownMenus.push(options),
     hideShareMenu() {},
+    ...(presentation === 'video' ? { downloadFile(request) {
+      assert.match(request.url, /\/contents\/content_one\/versions\/1\/share-cover\?format=(chat-soft|timeline-soft)$/);
+      const format = request.url.split('format=')[1];
+      request.success({ statusCode: 200, tempFilePath: 'wxfile://' + format + '.jpg' });
+    } } : {}),
     request(request) {
       const suffix = request.url.split('/api/v1/miniprogram/tracking')[1];
       if (suffix === '/config') {
@@ -315,11 +320,13 @@ for (const presentation of ['article', 'gallery', 'video']) test(`workbench ${pr
   assert.ok(t.shownMenus.some(menu => menu.menus.includes('shareAppMessage')));
   const timeline = t.page.onShareTimeline();
   assert.doesNotMatch(timeline.query, /(?:^|&)workbench_preview=1(?:&|$)/);
+  if (presentation === 'video') assert.equal(timeline.imageUrl, 'wxfile://timeline-soft.jpg');
   assert.equal(t.shares.length, 0, 'Moments may use its normal public link without a prepared token');
 
   const original = t.page.onShareAppMessage();
   const result = await original.promise;
   assert.match(result.path, /[?&]st=outgoing_token$/);
+  if (presentation === 'video') assert.equal(result.imageUrl, 'wxfile://chat-soft.jpg');
   assert.doesNotMatch(result.path, /[?&]workbench_preview=1(?:&|$)/);
   assert.equal(t.entries.length, 1, 'only the gesture creates an entry to bind the share');
   assert.equal(t.entries[0].share_token, undefined, 'preview launch parameters are never inherited by a new share');

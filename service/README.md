@@ -441,6 +441,8 @@ DAJIALA_VERIFYCODE=
 
 `GET /api/v1/miniprogram/workbench/context` 的 `video_cover_frames` 表示选帧可用。默认关闭。设置 `CONTENT_VIDEO_COVER_FRAMES_ENABLED=true` 后，服务端优先使用私有 COS 数据万象读取元信息和截帧。使用数据万象须绑定存储桶并为服务端授予 `cos:GetObject`、`ci:GenerateSnapshot`，相关操作由数据万象计费。数据万象无法提供可用画面时，服务端可用 `ffprobe` 和 `ffmpeg` 从经授权的私有 COS 对象生成 JPEG。 [获取媒体信息](https://cloud.tencent.com/document/product/436/115303) · [同步截帧](https://cloud.tencent.com/document/product/436/121040)
 
+启用同一配置后，只有一个 MP4 且尚无独立封面图的已发布内容也能使用服务端分享封面。好友与朋友圈的衍生图按发布版本共用一张视频帧，保存在现有私有封面缓存中。每个后端进程同时只为一个冷缓存版本取帧，繁忙时立即返回 429。 [分享封面接口](../docs/api/public-reading-access.md)
+
 `POST /api/v1/miniprogram/workbench/media/:id/video-cover-frames` 验证工作台写权限和同归属的 MP4 素材。请求体包含必填的 `owner_id` 和可选的整型 `time_ms`，时间从 0 开始且须小于视频时长。返回的 `data` 为 `{duration_ms, frames:[{time_ms,jpeg_base64,recommended}]}`。省略时间时从视频内取 3–5 个候选，其中一个带推荐标记。自动候选不足时保留时长并返回空数组，仍可尝试手动指定时间。指定时间成功时返回单张 JPEG。响应不缓存，单张最大 768 KiB，云端操作与本地回退共用 15 秒超时，数据万象最多占用其中 5 秒。单实例同时处理最多 2 批，单账号每分钟最多 20 次请求。本地只处理最大 500 MiB、宽和高各不超过 4096 像素的 MP4，在私有临时文件中逐帧处理并在结束后清理。用户确认后，小程序使用现有媒体上传与草稿保存接口完成封面更新。
 
 

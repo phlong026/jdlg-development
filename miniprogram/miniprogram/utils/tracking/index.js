@@ -445,7 +445,7 @@ function updateTrackingMode(page,route,options) {
   page.__trackingWorkbenchPreview=workbenchPreviewMode(route,options);
 }
 function showTimelineShareMenu(page, hasCustomTimelineShare) {
-  if(page.__trackingManagementPreview===true || page.data?.videoSharePreparing===true){
+  if(page.__trackingManagementPreview===true || page.data?.videoSharePreparing===true || page.data?.videoShareUnavailable===true){
     if(typeof wx.hideShareMenu==='function')wx.hideShareMenu({menus:['shareAppMessage','shareTimeline']});
     return;
   }
@@ -458,7 +458,7 @@ function showTimelineShareMenu(page, hasCustomTimelineShare) {
     return;
   }
   const state=sdk&&sdk.get(page);
-  const timelineBlocked=page.data?.timelineShareReady===false
+  const timelineBlocked=(route==='pages/contentreader/contentreader'&&page.data?.isDocument===true)||page.data?.timelineShareReady===false
     || Boolean(sdk&&sdk.diagnostics().enabled&&state&&state.timelineStatus==='pending');
   const friendBlocked = route === COLLECTION_READER_ROUTE && page.data?.friendShareState !== undefined &&
     (page.data.friendShareState !== 'ready' || !collectionFriendShareReady(page, page.shareValue?.()));
@@ -585,7 +585,8 @@ function wrapPage(definition) {
     if (!original || typeof original!=='object' || this.__trackingManagementPreview || this.__trackingPlainShare || !sdk || !sdk.diagnostics().enabled) return original;
     // A workbench preview has no page observation. The explicit friend
     // gesture can still create a cold entry for the public destination.
-    if(route==='pages/contentreader/contentreader'&&original.path){
+    if(route==='pages/contentreader/contentreader'){
+      if(!original.path)return original;
       try{return trackReaderFriendShare(this,original);}
       catch(_){
         console.warn('[tracking] 作品分享归因准备失败');

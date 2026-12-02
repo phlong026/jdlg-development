@@ -22,13 +22,13 @@
   <view wx:if="{{!isDocument && presentationView.kind !== 'video' && (presentationView.author || !managementPreview)}}" class="note-toolbar">
    <view wx:if="{{presentationView.author}}" class="note-author"><view class="note-avatar note-avatar-placeholder"><text>{{presentationView.author.displayName[0]}}</text><image wx:if="{{presentationView.author.avatar}}" src="{{presentationView.author.avatar}}" mode="aspectFill" data-avatar="{{presentationView.author.avatar}}" binderror="presentationAuthorAvatarError" /></view><text class="note-author-name">{{presentationView.author.displayName}}</text></view>
    <button wx:if="{{!managementPreview}}" class="note-toolbar-action {{noteMenuOpen ? 'is-active' : ''}}" bindtap="openNoteMore" loading="{{noteActionBusy}}" disabled="{{noteActionBusy}}" aria-label="更多操作">更多</button>
-   <template wx:if="{{noteMenuOpen && !managementPreview}}" is="reader-note-menu" data="{{noteMenu: noteMenu, videoSharePreparing: videoSharePreparing}}"/>
+   <template wx:if="{{noteMenuOpen && !managementPreview}}" is="reader-note-menu" data="{{noteMenu: noteMenu, videoSharePreparing: videoSharePreparing, videoShareUnavailable: videoShareUnavailable}}"/>
   </view>
 
   <view wx:if="{{!managementPreview && presentationView.kind === 'video'}}" class="video-secondary-actions">
    <button bindtap="copyVideoCopy">复制文案</button>
    <button class="{{noteMenuOpen ? 'is-active' : ''}}" bindtap="openNoteMore" loading="{{noteActionBusy}}" disabled="{{noteActionBusy}}" aria-label="更多操作">更多</button>
-   <template wx:if="{{noteMenuOpen}}" is="reader-note-menu" data="{{noteMenu: noteMenu, videoSharePreparing: videoSharePreparing}}"/>
+   <template wx:if="{{noteMenuOpen}}" is="reader-note-menu" data="{{noteMenu: noteMenu, videoSharePreparing: videoSharePreparing, videoShareUnavailable: videoShareUnavailable}}"/>
   </view>
   <view wx:if="{{!managementPreview && !isDocument}}" class="note-comments" id="note-comments"><view class="note-comments-head"><text>评论{{commentCount !== null ? ' ' + commentCount : ''}}</text><view class="note-comments-actions"><button wx:if="{{!interactionLoading}}" bindtap="loadNoteInteractions" class="note-text-button">刷新</button></view></view>
    <view wx:if="{{presentationView.kind === 'video' && interactionAvailable}}" class="note-comment-inline">
@@ -53,7 +53,8 @@
    </view>
    <view class="video-dock-actions">
     <button class="note-dock-action {{liked ? 'is-active' : ''}} {{interactionAvailable ? '' : 'is-unavailable'}}" bindtap="toggleNoteLike" disabled="{{likePending || !interactionAvailable}}" aria-label="{{liked ? '取消点赞' : '点赞'}}"><mini-icon name="{{liked ? 'heart-filled' : 'heart'}}" size="23px" /><text>{{likeCount > 0 ? likeCount : '赞'}}</text></button>
-    <button class="note-dock-action" open-type="share" loading="{{videoSharePreparing}}" disabled="{{videoSharePreparing}}" aria-label="分享"><mini-icon name="share-up" size="23px" /><text>分享</text></button>
+    <button wx:if="{{videoShareUnavailable}}" class="note-dock-action" bindtap="retryVideoShareCover" aria-label="重试生成分享封面"><mini-icon name="share-up" size="23px" /><text>重试</text></button>
+    <button wx:else class="note-dock-action" open-type="share" loading="{{videoSharePreparing}}" disabled="{{videoSharePreparing}}" aria-label="分享"><mini-icon name="share-up" size="23px" /><text>分享</text></button>
     <button class="note-dock-action {{favorited ? 'is-active' : ''}} {{interactionAvailable ? '' : 'is-unavailable'}}" bindtap="toggleNoteFavorite" disabled="{{favoritePending || !interactionAvailable}}" aria-label="{{favorited ? '取消收藏' : '收藏'}}"><mini-icon name="{{favorited ? 'star-filled' : 'star'}}" size="23px" /><text>{{favoriteCount > 0 ? favoriteCount : '收藏'}}</text></button>
     <button class="note-dock-action" bindtap="scrollToNoteComments" aria-label="查看评论"><mini-icon name="comment" size="23px" /><text>{{commentCount > 0 ? commentCount : '评论'}}</text></button>
    </view>
@@ -76,7 +77,8 @@
 <template name="reader-note-menu">
  <view class="note-menu-dismiss" bindtap="closeNoteMore"></view>
  <view class="note-menu" catchtap="keepNoteMenuOpen">
-  <button class="note-menu-item" open-type="share" loading="{{videoSharePreparing}}" disabled="{{videoSharePreparing}}" bindtap="closeNoteMore"><mini-icon class="note-menu-icon" name="share-up" size="19px" /><text>分享给好友</text></button>
+  <button wx:if="{{videoShareUnavailable}}" class="note-menu-item" bindtap="retryVideoShareCover"><mini-icon class="note-menu-icon" name="share-up" size="19px" /><text>重试生成分享封面</text></button>
+  <button wx:else class="note-menu-item" open-type="share" loading="{{videoSharePreparing}}" disabled="{{videoSharePreparing}}" bindtap="closeNoteMore"><mini-icon class="note-menu-icon" name="share-up" size="19px" /><text>分享给好友</text></button>
   <button wx:for="{{noteMenu}}" wx:key="key" class="note-menu-item {{item.divider ? 'has-divider' : ''}} {{item.danger ? 'is-danger' : ''}}" data-key="{{item.key}}" bindtap="selectNoteMenu"><mini-icon class="note-menu-icon" name="{{item.icon}}" size="19px" /><text>{{item.label}}</text></button>
  </view>
 </template>

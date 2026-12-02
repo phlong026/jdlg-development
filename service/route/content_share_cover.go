@@ -77,6 +77,9 @@ func servePublicContentShareCover(c *gin.Context, svc *tracking.Service) {
 		c.Status(http.StatusNotFound)
 	case errors.Is(err, errContentShareCoverDecode):
 		c.Status(http.StatusUnprocessableEntity)
+	case errors.Is(err, errVideoShareFrameBusy):
+		c.Header("Retry-After", "1")
+		c.Status(http.StatusTooManyRequests)
 	default:
 		log.Printf("[content-media] error operation=share_cover content=%s version=%d error_type=%T", id, version, err)
 		c.Status(http.StatusServiceUnavailable)
@@ -84,11 +87,14 @@ func servePublicContentShareCover(c *gin.Context, svc *tracking.Service) {
 }
 
 // A version only references immutable uploads validated at draft save.
-// External URLs and videos are never fetched by this public endpoint.
+func storedShareCoverAsset(asset tracking.Asset) bool {
+	return validStoredMediaID(asset.ID) && asset.URL == "/api/v1/miniprogram/tracking/media/"+asset.ID
+}
+
 func shareCoverSources(content tracking.Content) []tracking.Asset {
 	sources := make([]tracking.Asset, 0, 2)
 	valid := func(asset tracking.Asset) bool {
-		return asset.Kind == "image" && validStoredMediaID(asset.ID) && asset.URL == "/api/v1/miniprogram/tracking/media/"+asset.ID
+		return asset.Kind == "image" && storedShareCoverAsset(asset)
 	}
 	if content.Cover != nil && valid(*content.Cover) {
 		sources = append(sources, *content.Cover)
@@ -104,9 +110,6 @@ func shareCoverSources(content tracking.Content) []tracking.Asset {
 
 func loadContentShareCover(ctx context.Context, svc *tracking.Service, content tracking.Content, format string) ([]byte, error) {
 	sources := shareCoverSources(content)
-	if len(sources) == 0 {
-		return nil, contentstorage.ErrNotFound
-	}
 	cacheVersion := "content-share-600-jpeg82-soft-v3"
 	render := func(source []byte) ([]byte, error) {
 		return function.BuildContentShareCover(source, format == "timeline")
@@ -116,6 +119,9 @@ func loadContentShareCover(ctx context.Context, svc *tracking.Service, content t
 		render = function.BuildChatShareCover
 	}
 	key := cacheVersion + "\x00" + svc.Config.Tenant + "\x00" + content.ID + "\x00" + strconv.Itoa(content.Version) + "\x00" + format
+	if len(sources) == 0 {
+		return loadLegacyVideoShareCover(ctx, svc, content, key, render)
+	}
 	return loadCachedContentCover(ctx, svc, key, func() ([]byte, error) {
 		var lastErr error
 		for _, asset := range sources {
@@ -141,8 +147,16 @@ func loadContentShareCover(ctx context.Context, svc *tracking.Service, content t
 // delay the response or grow an unbounded background queue.
 func prewarmContentShareCovers(svc *tracking.Service, publication map[string]any) {
 	content, ok := publication["content"].(tracking.Content)
-	if !ok || len(shareCoverSources(content)) == 0 {
+	if !ok {
 		return
+	}
+	chatFormat := chatCoverFormat
+	if len(shareCoverSources(content)) == 0 {
+		if _, hasVideo := legacyShareCoverVideo(content); !hasVideo || workbenchVideoFrameStore(svc) == nil {
+			return
+		}
+		// The reader uses the full image for portrait video posters.
+		chatFormat = "chat"
 	}
 	select {
 	case contentShareCoverPrewarmSlot <- struct{}{}:
@@ -153,7 +167,7 @@ func prewarmContentShareCovers(svc *tracking.Service, publication map[string]any
 		defer func() { <-contentShareCoverPrewarmSlot }()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		for _, format := range []string{chatCoverFormat, "timeline"} {
+		for _, format := range []string{chatFormat, "timeline"} {
 			if _, err := loadContentShareCover(ctx, svc, content, format); err != nil && !errors.Is(err, contentstorage.ErrNotFound) {
 				log.Printf("[content-media] error operation=warm_share_cover content=%s version=%d format=%s error_type=%T", content.ID, content.Version, format, err)
 			}
