@@ -28,20 +28,6 @@ type TemplateRequest struct {
 	SourceType   string `json:"source_type"`
 }
 
-func templateManagementDetail(c *gin.Context, template *model.Template) interface{} {
-	if !canManageMakeSamePrompt(c) {
-		return template
-	}
-	c.Header("Cache-Control", "no-store")
-	prompt, source := template.MobileMakeSamePrompt()
-	return struct {
-		*model.Template
-		MakeSamePrompt             string `json:"make_same_prompt"`
-		MobileMakeSamePrompt       string `json:"mobile_make_same_prompt"`
-		MobileMakeSamePromptSource string `json:"mobile_make_same_prompt_source"`
-	}{template, template.MakeSamePromptValue(), prompt, source}
-}
-
 // RegisterTemplateManagementRoutes 注册模板管理路由（管理后台）
 func RegisterTemplateManagementRoutes(r *gin.RouterGroup, templateModel *model.TemplateModel, templateCategoryModel *model.TemplateCategoryModel, templateSquareConfigModel *model.TemplateSquareConfigModel, featuredCaseGroupModel *model.FeaturedCaseGroupModel, templateCommentModel *model.TemplateCommentModel) {
 	templates := r.Group("/templates")

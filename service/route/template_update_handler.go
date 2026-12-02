@@ -18,10 +18,30 @@ type templateUpdateStore interface {
 	UpdatePartial(*model.Template, *model.Template, model.TemplateUpdate) error
 }
 
+type managementAccess struct {
+	Scope   string `json:"scope"`
+	Enabled bool   `json:"enabled"`
+	Version int64  `json:"version"`
+}
+
 func canManageMakeSamePrompt(c *gin.Context) bool {
 	value, _ := c.Get("management.access")
 	access, ok := value.(managementAccess)
 	return ok && access.Enabled && access.Scope == "platform_admin"
+}
+
+func templateManagementDetail(c *gin.Context, template *model.Template) interface{} {
+	if !canManageMakeSamePrompt(c) {
+		return template
+	}
+	c.Header("Cache-Control", "no-store")
+	prompt, source := template.MobileMakeSamePrompt()
+	return struct {
+		*model.Template
+		MakeSamePrompt             string `json:"make_same_prompt"`
+		MobileMakeSamePrompt       string `json:"mobile_make_same_prompt"`
+		MobileMakeSamePromptSource string `json:"mobile_make_same_prompt_source"`
+	}{template, template.MakeSamePromptValue(), prompt, source}
 }
 
 // The validators keep the existing tab assignment and image publication rules;

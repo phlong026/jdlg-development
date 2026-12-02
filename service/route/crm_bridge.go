@@ -27,12 +27,6 @@ import (
 	"service/model"
 )
 
-type managementAccess struct {
-	Scope   string `json:"scope"`
-	Enabled bool   `json:"enabled"`
-	Version int64  `json:"version"`
-}
-
 func crmEnabled() bool { return os.Getenv("CRM_BRIDGE_URL") != "" }
 func readManagementAccess(ctx context.Context, db *sql.DB, id int64) (managementAccess, error) {
 	var a managementAccess
