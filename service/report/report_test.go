@@ -170,11 +170,11 @@ func TestPaymentRequiresReadyPreviewReviewedPackAndReservedOrder(t *testing.T) {
 	}
 	order, err := service.ReservePaymentOrder(context.Background(), 11, view.ID, "ORDER-1")
 	if err != nil || order.OrderNo != "ORDER-1" || order.PriceFen != 9900 || order.PackID != pack.ID {
-		t.Fatalf("reserve = %q, %v", order, err)
+		t.Fatalf("reserve = %#v, %v", order, err)
 	}
 	order, err = service.ReservePaymentOrder(context.Background(), 11, view.ID, "ORDER-2")
 	if err != nil || order.OrderNo != "ORDER-1" {
-		t.Fatalf("duplicate reserve = %q, %v", order, err)
+		t.Fatalf("duplicate reserve = %#v, %v", order, err)
 	}
 	if _, err := service.AuthorizeVerifiedPayment(context.Background(), 11, view.ID, "ORDER-2"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("unreserved payment error = %v, want conflict", err)
