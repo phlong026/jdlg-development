@@ -202,13 +202,13 @@ test('the old video prepares its exact published frame before enabling sharing o
   assert.equal(page.data.videoSharePreparing, true);
   assert.deepEqual(shareMenus.at(-1), []);
   assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
-  assert.match(downloads[0].url, /\/contents\/content-0001\/versions\/1\/share-cover\?format=chat-soft$/);
+  assert.match(downloads[0].url, /\/contents\/content-0001\/versions\/1\/share-cover\?format=chat-cover$/);
   downloads[0].success({ statusCode: 200, tempFilePath: 'wxfile://video-chat.jpg' });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(page.data.videoSharePreparing, false);
   assert.deepEqual(shareMenus.at(-1), ['shareAppMessage','shareTimeline']);
   assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://video-chat.jpg');
-  assert.match(downloads[1].url, /format=timeline-soft$/);
+  assert.match(downloads[1].url, /format=timeline-cover$/);
   downloads[1].success({ statusCode: 200, tempFilePath: 'wxfile://video-moments.jpg' });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(page.onShareTimeline().imageUrl, 'wxfile://video-moments.jpg');

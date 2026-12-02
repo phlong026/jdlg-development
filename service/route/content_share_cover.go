@@ -15,7 +15,10 @@ import (
 	"service/tracking"
 )
 
-const chatCoverFormat = "chat-cover"
+const (
+	chatCoverFormat     = "chat-cover"
+	timelineCoverFormat = "timeline-cover"
+)
 
 var (
 	contentShareCoverReadLimiter = newTrackingPeerLimiter(10000, 120, time.Now)
@@ -28,6 +31,10 @@ func servePublicContentShareCover(c *gin.Context, svc *tracking.Service) {
 	c.Header("Cache-Control", "no-store")
 	id := c.Param("id")
 	version, err := strconv.Atoi(c.Param("version"))
+	if err != nil || version < 1 {
+		c.Status(http.StatusBadRequest)
+		return
+	}
 	format := c.Query("format")
 	// Explicit styles make older backends reject the request
 	// so the client can render the requested style locally.
@@ -36,8 +43,8 @@ func servePublicContentShareCover(c *gin.Context, svc *tracking.Service) {
 		format = "chat"
 	case "timeline-full", "timeline-soft":
 		format = "timeline"
-	}
-	if err != nil || version < 1 || (format != "chat" && format != "timeline" && format != chatCoverFormat) {
+	case "chat", "timeline", chatCoverFormat, timelineCoverFormat:
+	default:
 		c.Status(http.StatusBadRequest)
 		return
 	}
@@ -114,9 +121,13 @@ func loadContentShareCover(ctx context.Context, svc *tracking.Service, content t
 	render := func(source []byte) ([]byte, error) {
 		return function.BuildContentShareCover(source, format == "timeline")
 	}
-	if format == chatCoverFormat {
+	switch format {
+	case chatCoverFormat:
 		cacheVersion = "content-share-600-jpeg82-cover-v1"
 		render = function.BuildChatShareCover
+	case timelineCoverFormat:
+		cacheVersion = "content-share-600-jpeg82-cover-v1"
+		render = function.BuildTimelineShareCover
 	}
 	key := cacheVersion + "\x00" + svc.Config.Tenant + "\x00" + content.ID + "\x00" + strconv.Itoa(content.Version) + "\x00" + format
 	if len(sources) == 0 {
@@ -150,13 +161,10 @@ func prewarmContentShareCovers(svc *tracking.Service, publication map[string]any
 	if !ok {
 		return
 	}
-	chatFormat := chatCoverFormat
 	if len(shareCoverSources(content)) == 0 {
 		if _, hasVideo := legacyShareCoverVideo(content); !hasVideo || workbenchVideoFrameStore(svc) == nil {
 			return
 		}
-		// The reader uses the full image for portrait video posters.
-		chatFormat = "chat"
 	}
 	select {
 	case contentShareCoverPrewarmSlot <- struct{}{}:
@@ -167,7 +175,7 @@ func prewarmContentShareCovers(svc *tracking.Service, publication map[string]any
 		defer func() { <-contentShareCoverPrewarmSlot }()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		for _, format := range []string{chatFormat, "timeline"} {
+		for _, format := range []string{chatCoverFormat, timelineCoverFormat} {
 			if _, err := loadContentShareCover(ctx, svc, content, format); err != nil && !errors.Is(err, contentstorage.ErrNotFound) {
 				log.Printf("[content-media] error operation=warm_share_cover content=%s version=%d format=%s error_type=%T", content.ID, content.Version, format, err)
 			}

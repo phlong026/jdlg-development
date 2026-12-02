@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"service/contentstorage"
 	"service/tracking"
@@ -88,6 +89,16 @@ func TestPublicContentShareCoverUsesVersionAndRechecksRevocation(t *testing.T) {
 	content := result["content"].(tracking.Content)
 	get(content.Version+1, "chat", http.StatusNotFound)
 	get(content.Version, "bad-format", http.StatusBadRequest)
+	prewarmContentShareCovers(svc, result)
+	select {
+	case contentShareCoverPrewarmSlot <- struct{}{}:
+		<-contentShareCoverPrewarmSlot
+	case <-time.After(5 * time.Second):
+		t.Fatal("published cover prewarming did not finish")
+	}
+	if cache.puts != 2 {
+		t.Fatalf("expected two prewarmed cover renditions, got %d", cache.puts)
+	}
 	// Simulate a white-padded cover cached by the previous deployment.
 	oldCacheSeed := "content-share-600-jpeg82-contain-v2\x00" + svc.Config.Tenant + "\x00" + content.ID + "\x00" + strconv.Itoa(content.Version) + "\x00chat"
 	if _, err := loadCachedContentCover(ctx, svc, oldCacheSeed, func() ([]byte, error) {
@@ -123,20 +134,29 @@ func TestPublicContentShareCoverUsesVersionAndRechecksRevocation(t *testing.T) {
 			t.Fatal("previous full format did not receive the same softened cover")
 		}
 	}
-	filled := get(content.Version, "chat-cover", http.StatusOK)
-	cover, err := jpeg.Decode(bytes.NewReader(filled))
-	if err != nil || cover.Bounds().Size() != image.Pt(600, 480) {
-		t.Fatalf("expected a 5:4 JPEG: %v", err)
-	}
-	for _, point := range []image.Point{{2, 2}, {597, 2}, {2, 477}, {597, 477}} {
-		if r, _, _, _ := cover.At(point.X, point.Y).RGBA(); r > 0x1000 {
-			t.Fatalf("cover edge %v contains padding", point)
+	beforeFilledReads := cache.puts
+	for _, tc := range []struct {
+		format string
+		height int
+	}{{"chat-cover", 480}, {"timeline-cover", 600}} {
+		filled := get(content.Version, tc.format, http.StatusOK)
+		cover, err := jpeg.Decode(bytes.NewReader(filled))
+		if err != nil || cover.Bounds().Size() != image.Pt(600, tc.height) {
+			t.Fatalf("expected a 600x%d JPEG for %s: %v", tc.height, tc.format, err)
+		}
+		for _, point := range []image.Point{{2, 2}, {597, 2}, {2, tc.height - 3}, {597, tc.height - 3}} {
+			if r, _, _, _ := cover.At(point.X, point.Y).RGBA(); r > 0x1000 {
+				t.Fatalf("%s edge %v contains padding", tc.format, point)
+			}
+		}
+		if again := get(content.Version, tc.format, http.StatusOK); !bytes.Equal(again, filled) {
+			t.Fatalf("cached crop differs for %s", tc.format)
 		}
 	}
-	if again := get(content.Version, "chat-cover", http.StatusOK); !bytes.Equal(again, filled) {
-		t.Fatal("cached crop differs")
+	if cache.puts != beforeFilledReads {
+		t.Fatal("reading center-crop formats should reuse the prewarmed renditions")
 	}
-	if cache.puts != 4 || src.gets != 6 {
+	if cache.puts != 5 || src.gets != 8 {
 		t.Fatalf("expected one old cache entry and one render per format, got %d cache writes and %d source reads", cache.puts, src.gets)
 	}
 	if _, err = svc.Revoke(ctx, scope, content.ID, content.Revision, "test revocation", "cover-revoke-test"); err != nil {
@@ -320,18 +340,28 @@ func TestPublicContentShareCoverRendersLegacyVideoAndRechecksRevocation(t *testi
 	if r < 0xa000 || g > 0x3000 || b > 0x3000 {
 		t.Fatal("cover should show the red scene after the black first frames")
 	}
-	var timeline []byte
+	var timeline, legacyTimeline []byte
 	withBusyFrameSlot(func() {
 		if again := get("chat-cover", http.StatusOK); !bytes.Equal(first, again) {
 			t.Fatal("warm cover differs from the initial response")
 		}
-		timeline = get("timeline-soft", http.StatusOK)
+		timeline = get("timeline-cover", http.StatusOK)
+		legacyTimeline = get("timeline-soft", http.StatusOK)
 	})
 	img, err = jpeg.Decode(bytes.NewReader(timeline))
 	if err != nil || img.Bounds().Size() != image.Pt(600, 600) {
 		t.Fatalf("expected a square JPEG: %v", err)
 	}
-	if metadataReads != 1 || videoDownloads != 1 || cache.puts != 3 {
+	for _, point := range []image.Point{{2, 2}, {597, 2}, {2, 597}, {597, 597}} {
+		r, g, b, _ := img.At(point.X, point.Y).RGBA()
+		if r < 0xa000 || g > 0x3000 || b > 0x3000 {
+			t.Fatalf("portrait video did not fill the timeline cover at %v", point)
+		}
+	}
+	if bytes.Equal(timeline, legacyTimeline) {
+		t.Fatal("legacy timeline soft format should use a separate rendition")
+	}
+	if metadataReads != 1 || videoDownloads != 1 || cache.puts != 4 {
 		t.Fatalf("warm cover should avoid re-decoding: CI=%d video=%d cache PUT=%d", metadataReads, videoDownloads, cache.puts)
 	}
 	if _, err := svc.Revoke(t.Context(), scope, content.ID, content.Revision, "test revocation", "video-share-revoke"); err != nil {

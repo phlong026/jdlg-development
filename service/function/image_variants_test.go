@@ -24,19 +24,22 @@ import (
 	"service/config"
 )
 
-func TestCenterCropFillsChatCover(t *testing.T) {
+func TestCenterCropFillsShareCoverFormats(t *testing.T) {
 	tests := []struct {
-		name string
-		src  image.Rectangle
-		want image.Rectangle
+		name   string
+		height int
+		src    image.Rectangle
+		want   image.Rectangle
 	}{
-		{"landscape", image.Rect(0, 0, 1600, 900), image.Rect(237, 0, 1362, 900)},
-		{"portrait", image.Rect(0, 0, 900, 1600), image.Rect(0, 440, 900, 1160)},
-		{"matching", image.Rect(5, 8, 1005, 808), image.Rect(5, 8, 1005, 808)},
+		{"chat landscape", 480, image.Rect(0, 0, 1600, 900), image.Rect(237, 0, 1362, 900)},
+		{"chat portrait", 480, image.Rect(0, 0, 900, 1600), image.Rect(0, 440, 900, 1160)},
+		{"chat matching", 480, image.Rect(5, 8, 1005, 808), image.Rect(5, 8, 1005, 808)},
+		{"timeline landscape", 600, image.Rect(0, 0, 1600, 900), image.Rect(350, 0, 1250, 900)},
+		{"timeline portrait", 600, image.Rect(0, 0, 900, 1600), image.Rect(0, 350, 900, 1250)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := centerCrop(tt.src, 600, 480); got != tt.want {
+			if got := centerCrop(tt.src, 600, tt.height); got != tt.want {
 				t.Fatalf("crop = %v, want %v", got, tt.want)
 			}
 		})

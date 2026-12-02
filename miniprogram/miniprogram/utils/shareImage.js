@@ -233,7 +233,7 @@ async function prepareContentShareImage(sources, timeline = false) {
     const height = timeline ? SHARE_CARD_WIDTH : SHARE_CARD_HEIGHT;
     const candidates = [...new Set(sources.map(normalizeShareSourceUrl).filter(Boolean))];
     for (const source of candidates) {
-        const image = await prepareImage(source, height, timeline ? 'contain-soft' : 'cover');
+        const image = await prepareImage(source, height);
         if (image)
             return image;
     }

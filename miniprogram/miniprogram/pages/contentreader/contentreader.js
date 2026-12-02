@@ -76,8 +76,7 @@ function noteShareImageKey(options, content, media, documentPages) {
 function downloadNoteShareCover(id, version, timeline, video = false) {
     if (!trackingApi.ORIGIN || !trackingApi.ROOT || typeof wx.downloadFile !== 'function' || !/^[A-Za-z0-9_-]{8,128}$/.test(id) || !Number.isSafeInteger(version) || version < 1)
         return Promise.resolve('');
-    // Keep the whole frame visible, including captions above and below a portrait video.
-    const format = timeline ? 'timeline-soft' : video ? 'chat-soft' : 'chat-cover';
+    const format = timeline ? 'timeline-cover' : 'chat-cover';
     const url = trackingApi.ORIGIN + trackingApi.ROOT + '/contents/' + id + '/versions/' + version + '/share-cover?format=' + format;
     return new Promise(resolve => wx.downloadFile({
         url, timeout: video ? VIDEO_SHARE_COVER_DOWNLOAD_TIMEOUT_MS : SHARE_COVER_DOWNLOAD_TIMEOUT_MS,
@@ -702,10 +701,16 @@ Page({
         const serverFrame = cached || inCollection || !trackingApi.ORIGIN ? '' : await downloadNoteShareCover(id, version, false, true);
         if (!current())
             return;
+        const shareImages = require('../../utils/shareImage');
         let chat = cached?.chat || serverFrame;
+        let localFrame = '';
         if (!chat && video.url && typeof wx.createVideoDecoder === 'function' && typeof wx.createOffscreenCanvas === 'function') {
             try {
-                chat = await require('../../utils/video-share-frame').captureVideoFirstFrame(video, current);
+                localFrame = await require('../../utils/video-share-frame').captureVideoFirstFrame(video, current);
+                if (!current())
+                    return;
+                if (localFrame)
+                    chat = await shareImages.prepareContentShareImage([localFrame]) || localFrame;
             }
             catch (error) {
                 console.warn('[contentreader] 视频分享封面生成失败', readerErrorFields(error).code || 'unknown');
@@ -713,6 +718,7 @@ Page({
         }
         if (!current())
             return;
+        chat = chat || localFrame;
         if (!chat) {
             this.setData({ videoSharePreparing: false, videoShareUnavailable: true });
             return;
@@ -730,8 +736,10 @@ Page({
             if (!this.data.workbenchPreview)
                 tracking.preheatTimelineShare(this, this.timelineShareValue());
         });
-        if (serverFrame)
-            void downloadNoteShareCover(id, version, true, true).then(timeline => {
+        const timelineCover = serverFrame ? downloadNoteShareCover(id, version, true, true)
+            : localFrame ? shareImages.prepareContentShareImage([localFrame], true) : null;
+        if (timelineCover)
+            void timelineCover.then(timeline => {
                 if (!timeline || !current() || this.noteShareImages !== images)
                     return;
                 frame.timeline = images.timeline = timeline;
@@ -755,7 +763,7 @@ Page({
         const prepare = async (timeline) => {
             if (documentPages) {
                 const firstPage = sources[0];
-                return firstPage ? await shareImages.prepareShareCardImage(firstPage, 'contain') || firstPage : '';
+                return firstPage ? await shareImages.prepareShareCardImage(firstPage, 'cover') || firstPage : '';
             }
             if (!sources.length)
                 return shareImages.prepareShareTitleImage(title, timeline);

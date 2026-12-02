@@ -295,11 +295,19 @@ func BuildWorkbenchCover(data []byte) ([]byte, error) {
 
 // BuildChatShareCover fills a 5:4 card with a centered crop of the image.
 func BuildChatShareCover(data []byte) ([]byte, error) {
+	return buildFilledShareCover(data, 600, 480)
+}
+
+// BuildTimelineShareCover fills a square card with a centered crop of the image.
+func BuildTimelineShareCover(data []byte) ([]byte, error) {
+	return buildFilledShareCover(data, 600, 600)
+}
+
+func buildFilledShareCover(data []byte, width, height int) ([]byte, error) {
 	img, _, _, err := decodeVariantSource(data)
 	if err != nil {
 		return nil, err
 	}
-	const width, height = 600, 480
 	return encodeJPEGRegion(img, centerCrop(img.Bounds(), width, height), width, height, 82)
 }
 

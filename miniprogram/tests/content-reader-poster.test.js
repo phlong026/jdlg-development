@@ -132,6 +132,12 @@ test('legacy video shares the decoded frame and ignores an obsolete capture', as
     },
     showShareMenu: value => menus.push(value),
     preheatTimelineShare: (_reader, share) => preheated.push(share),
+    shareImages: {
+      async prepareContentShareImage(sources, timeline) {
+        assert.deepEqual(Array.from(sources), ['wxfile://current.jpg']);
+        return timeline ? 'wxfile://current-timeline.jpg' : 'wxfile://current-chat.jpg';
+      },
+    },
   });
   const video = { kind: 'video', media_id: 'video-1', url: 'wxfile://video.mp4' };
   page.data.content = { title: '旧视频' };
@@ -150,9 +156,9 @@ test('legacy video shares the decoded frame and ignores an obsolete capture', as
   captures[1].resolve('wxfile://current.jpg');
   await current;
   assert.equal(page.data.videoSharePreparing, false);
-  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://current.jpg');
-  assert.equal(page.timelineShareValue().imageUrl, 'wxfile://current.jpg');
-  assert.equal(preheated[0].imageUrl, 'wxfile://current.jpg');
+  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://current-chat.jpg');
+  assert.equal(page.timelineShareValue().imageUrl, 'wxfile://current-timeline.jpg');
+  assert.equal(preheated.at(-1).imageUrl, 'wxfile://current-timeline.jpg');
   assert.equal(menus.length, 1);
   await page.prepareVideoShareFrame('current', video, 2, false);
   assert.equal(captures.length, 2);
@@ -163,6 +169,23 @@ test('reader uses separate branded fallbacks when a note has no share image', ()
   delete page.data.content.cover;
   assert.match(page.onShareAppMessage().imageUrl, /home-chat\.jpg$/);
   assert.match(page.timelineShareValue().imageUrl, /home-timeline-v2\.jpg$/);
+});
+
+test('a document renders the first page as a centered filled friend cover', async () => {
+  const { page } = posterReader({
+    shareImages: {
+      async prepareShareCardImage(source, fit) {
+        assert.equal(source, 'wxfile://page-one.jpg');
+        assert.equal(fit, 'cover');
+        return 'wxfile://document-card.jpg';
+      },
+    },
+  });
+  page.loadSequence = 1;
+  page.data.isDocument = true;
+  page.data.documentPages = [{ page: 1, local_path: 'wxfile://page-one.jpg', error: '' }];
+  await page.prepareNoteShareImages(page.data.content, [], 1);
+  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://document-card.jpg');
 });
 
 test('reader reuses the in-flight friend cover without waiting for Moments', async () => {
@@ -252,7 +275,7 @@ test('public note sharing preloads two images scoped to the exact published vers
   const work = page.prepareNoteShareImages(page.data.content, [], 1);
   const share = page.onShareAppMessage();
   assert.equal(share.imageUrl, page.data.content.cover.url);
-  assert.deepEqual(downloads.map(job => job.url), ['chat-cover', 'timeline-soft'].map(format =>
+  assert.deepEqual(downloads.map(job => job.url), ['chat-cover', 'timeline-cover'].map(format =>
     'https://example.test/api/v1/miniprogram/tracking/contents/content-one/versions/3/share-cover?format=' + format));
   assert.ok(downloads.every(job => !job.header), 'a reusable public derivative sends no login headers');
   downloads[0].success({ statusCode: 200, tempFilePath: 'wxfile://share-chat.jpg' });
@@ -332,7 +355,7 @@ test('an imageless note prepares title covers immediately without calling the im
   assert.equal(page.timelineShareValue().imageUrl, 'wxfile://title-timeline.jpg');
 });
 
-test('note friends crop to fill 5:4 and Moments retain the full image', async () => {
+test('note shares fill the 5:4 friend frame and square Moments frame with a single centered crop', async () => {
   const calls = [], sizes = [];
   let rejectSample = false;
   const wx = {
@@ -369,16 +392,18 @@ test('note friends crop to fill 5:4 and Moments retain the full image', async ()
   await module.exports.prepareContentShareImage(['wxfile://panorama.jpg']);
   await module.exports.prepareContentShareImage(['wxfile://exact.jpg']);
   await module.exports.prepareContentShareImage(['wxfile://panorama.jpg'], true);
-  assert.deepEqual(sizes, [[1000, 800], [1000, 800], [1000, 800], [1000, 1000], [12, 12]]);
+  await module.exports.prepareContentShareImage(['wxfile://portrait.jpg'], true);
+  assert.deepEqual(sizes, [[1000, 800], [1000, 800], [1000, 800], [1000, 1000], [1000, 1000]]);
   assert.deepEqual(calls.filter(call => call[0] === 1000 && call[1] === 'image'), [
     [1000, 'image', 1, 0, -489, 1000, 1778],
     [1000, 'image', 1, -211, 0, 1422, 800],
     [1000, 'image', 1, 0, 0, 1000, 800],
-    [1000, 'image', 1, 0, 219, 1000, 563],
+    [1000, 'image', 1, -389, 0, 1778, 1000],
+    [1000, 'image', 1, 0, -389, 1000, 1778],
   ]);
 
   rejectSample = true;
-  assert.ok(await module.exports.prepareContentShareImage(['wxfile://another-portrait.jpg'], true));
+  assert.ok(await module.exports.prepareTimelineShareImage('wxfile://another-portrait.jpg', 'contain-soft'));
   assert.deepEqual(calls.filter(call => call[0] === 1000).slice(-2), [
     [1000, 'fill', '#b8afa2'], [1000, 'image', 1, 219, 0, 563, 1000],
   ]);
