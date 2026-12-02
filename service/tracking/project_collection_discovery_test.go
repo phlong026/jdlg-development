@@ -63,11 +63,33 @@ func checkProjectCollectionDiscoveryPublicSnapshots(t *testing.T, svc *Service, 
 	foreignOwner.Owners = []string{"owner-b"}
 	localSource := publishNativeReferenceContent(t, svc, viewer, "作品甲", "discover-local-source")
 	foreignSource := publishNativeReferenceContent(t, svc, foreignOwner, "作品乙", "discover-foreign-source")
+	attachCover := func(source Content, mediaID string) Content {
+		t.Helper()
+		source.Cover = &Asset{ID: mediaID, Kind: "image", MIME: "image/jpeg"}
+		if err := svc.Store.Transaction(ctx, svc.Config.Tenant, func(r Repository) error {
+			for _, row := range []Record{
+				record("content", source.ID, source.Owner, base, source),
+				record("version", contentKey(source.ID, source.Version), source.Owner, base, source),
+			} {
+				if err := r.Put(row); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return source
+	}
+	localSource = attachCover(localSource, "discover-local-cover-00000000001")
+	foreignSource = attachCover(foreignSource, "discover-foreign-cover-0000001")
 
 	draft := func(who Scope, source Content, key, title string) ProjectCollection {
 		t.Helper()
 		in := collectionInput(who.Owners[0], key, source)
 		in.Title = title
+		coverIndex := 0
+		in.CoverItemIndex = &coverIndex
 		result, err := svc.SaveProjectCollection(ctx, who, "", in)
 		if err != nil {
 			t.Fatal(err)
@@ -96,6 +118,8 @@ func checkProjectCollectionDiscoveryPublicSnapshots(t *testing.T, svc *Service, 
 
 	now = base.Add(2 * time.Minute)
 	edit := collectionInput(peer.Owners[0], "", localSource)
+	coverIndex := 0
+	edit.CoverItemIndex = &coverIndex
 	edit.Title, edit.ExpectedRevision = "公开合集新版", old.Revision
 	newDraft, err := svc.SaveProjectCollection(ctx, peer, old.ID, edit)
 	if err != nil {
@@ -121,6 +145,11 @@ func checkProjectCollectionDiscoveryPublicSnapshots(t *testing.T, svc *Service, 
 		t.Fatal(err)
 	}
 
+	wantCoverSources := map[string]Content{
+		latest.ID: localSource,
+		first.ID:  foreignSource,
+		second.ID: localSource,
+	}
 	wantIDs := map[string]bool{latest.ID: true, first.ID: true, second.ID: true}
 	cursor := ""
 	for index := 0; index < 3; index++ {
@@ -134,11 +163,16 @@ func checkProjectCollectionDiscoveryPublicSnapshots(t *testing.T, svc *Service, 
 		if item.ItemCount != 1 || item.PublishedAt.IsZero() {
 			t.Fatalf("non-public or missing count/date: %+v", item)
 		}
+		coverSource := wantCoverSources[item.ID]
+		if item.Cover == nil || coverSource.Cover == nil ||
+			item.Cover.URL != projectCollectionCoverPath(item.ID, item.Version, 0, coverSource.Cover.ID) {
+			t.Fatalf("missing bounded discovery cover: %+v", item)
+		}
 		if index == 0 && (item.ID != latest.ID || item.Version != latest.Version || item.Title != latest.Title || item.Description != latest.Description) {
 			t.Fatalf("snapshot was replaced with unsaved or outdated fields: %+v", item)
 		}
 		encoded := string(marshal(page))
-		for _, forbidden := range []string{"owner_id", "creator_actor", "collaborators", "content_id", "cover", "media", "未公开", localSource.ID, foreignSource.ID} {
+		for _, forbidden := range []string{"owner_id", "creator_actor", "collaborators", "content_id", "未公开", localSource.ID, foreignSource.ID} {
 			if strings.Contains(encoded, forbidden) {
 				t.Fatalf("discovery response exposes %q: %s", forbidden, encoded)
 			}

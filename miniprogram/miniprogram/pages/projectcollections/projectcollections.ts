@@ -120,6 +120,20 @@ Page({
     await Promise.all(Array.from({ length: Math.min(4, decorated.length) }, worker));
     return decorated;
   },
+  collectionListCoverFailed(event) {
+    const id = String(event.currentTarget.dataset.id || '');
+    const src = String(event.currentTarget.dataset.src || '');
+    const index = this.data.collections.findIndex(item => item.collection_id === id && item.cover_url === src);
+    if (!src || index < 0) return;
+    this.setData({ ['collections[' + index + '].cover_url']: '' }, () => this.rebuildCollectionTree());
+  },
+  discoverCoverFailed(event) {
+    const index = Number(event.currentTarget.dataset.index);
+    const src = String(event.currentTarget.dataset.src || '');
+    const item = this.data.discoverItems[index];
+    if (!Number.isInteger(index) || !src || !item || item.cover_url !== src) return;
+    this.setData({ ['discoverItems[' + index + '].cover_url']: '' });
+  },
   async collectionCoverFailed(event) {
     const { field, key, src } = event.currentTarget.dataset;
     const rows = () => field === 'preview' ? this.data.preview?.collection.items : this.data[field];
@@ -141,7 +155,9 @@ Page({
     if (index >= 0) this.setData({ [dataPath + '[' + index + '].cover_url']: url });
   },
   listCoverKey(field, item) {
-    const identity = field === 'collections' ? item.collection_id + ':' + item.revision : sourceKey(item);
+    const identity = field === 'collections'
+      ? item.collection_id + ':' + item.revision
+      : field === 'discoverItems' ? item.collection_id + ':' + item.version : sourceKey(item);
     return JSON.stringify([identity, item.owner_id, item.cover?.media_id, item.cover?.url]);
   },
   decorateRows(field, items) {
@@ -374,16 +390,18 @@ Page({
     try {
       const page = await api.discoverCollections({ cursor, limit: 20 });
       if (!current()) return;
-      const items = more ? this.data.discoverItems.slice() : [];
-      const seen = new Set(items.map(item => item.collection_id));
+      const seen = new Set((more ? this.data.discoverItems : []).map(item => item.collection_id));
+      const incoming = [];
       for (const item of page.items || []) {
         if (!item.collection_id || seen.has(item.collection_id)) continue;
         seen.add(item.collection_id);
-        items.push({ ...item, dateLabel: String(item.published_at || '').slice(0, 10) });
+        incoming.push({ ...item, dateLabel: String(item.published_at || '').slice(0, 10) });
       }
+      const items = more ? this.data.discoverItems.concat(this.decorateRows('discoverItems', incoming)) : this.decorateRows('discoverItems', incoming);
       const next = String(page.next_cursor || '');
       if (next && next === cursor) throw new Error('分页暂不可用，请重试');
       this.setData({ discoverItems: items, discoverCursor: next, discoverLoaded: true });
+      this.hydrateListCovers('discoverItems', epoch);
     } catch (error) {
       if (current()) this.setData({ discoverError: error.message || '公开合集加载失败' });
     } finally {

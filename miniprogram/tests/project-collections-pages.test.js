@@ -155,6 +155,40 @@ test('collection workbench renders protected covers from authenticated temporary
   assert.equal(page.data.collections[0].cover_url, 'wxfile://tmp/cover-workbench');
 });
 
+test('collection and discovery templates render covers with failure placeholders', () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxml'), 'utf8');
+  assert.match(template, /<image wx:if="\{\{root\.cover_url\}\}"[^>]*class="tree-cover"/);
+  assert.match(template, /<image wx:if="\{\{child\.cover_url\}\}"[^>]*class="tree-cover"/);
+  assert.match(template, /<image wx:if="\{\{item\.cover_url\}\}"[^>]*class="discover-cover"/);
+  assert.match(template, /binderror="collectionListCoverFailed"/);
+  assert.match(template, /binderror="discoverCoverFailed"/);
+});
+
+test('collection cover failures clear only the matching list row', () => {
+  const api = {
+    workbenchContext: async () => ({ owners: ['owner-a'], owner_choices: [] }),
+    listCollections: async () => ({ items: [] }),
+    mediaURL: () => '',
+  };
+  const { page } = pageRuntime(api);
+  page.setData({
+    collections: [
+      { collection_id: 'broken', title: '失败封面', cover_url: 'wont-render' },
+      { collection_id: 'working', title: '正常封面', cover_url: 'still-renders' },
+    ],
+    discoverItems: [
+      { collection_id: 'public-broken', cover_url: 'broken-cover' },
+      { collection_id: 'public-working', cover_url: 'working-cover' },
+    ],
+  });
+  page.collectionListCoverFailed({ currentTarget: { dataset: { id: 'broken', src: 'wont-render' } } });
+  page.discoverCoverFailed({ currentTarget: { dataset: { index: 0, src: 'broken-cover' } } });
+  assert.equal(page.data.collections[0].cover_url, '');
+  assert.equal(page.data.collections[1].cover_url, 'still-renders');
+  assert.equal(page.data.discoverItems[0].cover_url, '');
+  assert.equal(page.data.discoverItems[1].cover_url, 'working-cover');
+});
+
 test('collection owner picker shows labels but saves the authorized owner ID', async () => {
   const saved = [];
   const api = {

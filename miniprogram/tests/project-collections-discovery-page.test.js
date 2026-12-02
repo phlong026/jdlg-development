@@ -10,7 +10,7 @@ const { spawnSync } = require('node:child_process');
 const root = path.join(__dirname, '../miniprogram');
 const pagePath = './pages/projectcollections/projectcollections';
 const compiler = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
-const published = { collection_id: 'public-source', version: 4, title: '作品精选', description: '公开简介', item_count: 5, published_at: '2026-11-28T08:00:00Z' };
+const published = { collection_id: 'public-source', version: 4, title: '作品精选', description: '公开简介', item_count: 5, published_at: '2026-11-28T08:00:00Z', cover: { url: '/api/v1/miniprogram/tracking/project-collections/public-source/versions/4/items/0/media/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cover' } };
 const copied = { collection_id: 'my-copy', owner_id: 'designer-12', parent_id: '', status: 'draft', version: 0, revision: 1, title: '作品精选', items: [] };
 const rowEvent = (id, version) => ({ currentTarget: { dataset: { id, version } } });
 const tabEvent = tab => ({ currentTarget: { dataset: { tab } } });
@@ -22,12 +22,15 @@ function runtime(overrides = {}) {
   const api = {
     workbenchContext: async () => ({ owners: ['team-1', 'designer-12'], owner_choices: [{ owner_id: 'team-1', display_name: '团队空间' }, { owner_id: 'designer-12', display_name: '个人空间' }] }),
     listAllCollections: async () => ({ items: [] }), discoverCollections: async () => ({ items: [published] }),
-    listCandidates: async () => ({ items: [] }), mediaURL: () => '', mutationKey: () => 'attempt-' + ++key,
+    listCandidates: async () => ({ items: [] }),
+    mediaURL: value => /^https:\/\//.test(value) ? value : 'https://api.jiadilingguang.com' + value,
+    mutationKey: () => 'attempt-' + ++key,
     getCollection: async () => copied,
     ...overrides,
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, pagePath + '.js'), 'utf8'), {
-    Page: value => { definition = value; }, require: () => api,
+    Page: value => { definition = value; },
+    require: name => name.includes('protected-media') ? require('../miniprogram/utils/protected-media') : api,
     wx: { getStorageSync: name => name === 'token' ? token : { id: 12 }, hideShareMenu() {},
       navigateTo(options) { navigations.push(options.url); }, showToast() {},
     },
@@ -71,6 +74,16 @@ test('public pagination keeps server order and discards responses after tab or a
   await previous;
   assert.equal(page.data.collectionTab, 'mine');
   assert.equal(page.data.discoverItems.length, 0);
+});
+
+test('public collection discovery makes its bounded cover available to the list', async () => {
+  const { page } = runtime();
+  await page.onShow();
+  await page.switchCollectionTab(tabEvent('others'));
+  assert.equal(
+    page.data.discoverItems[0].cover_url,
+    'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/project-collections/public-source/versions/4/items/0/media/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cover',
+  );
 });
 
 test('copy chooses a permitted destination, reuses the retry key, and edits the new draft ID', async () => {
@@ -144,12 +157,40 @@ test('native collection page keeps the two tabs and the public preview and copy 
   vm.createContext(context);
   vm.runInContext(result.stdout, context);
   const render = context.$gwx(wxml);
-  const data = { __profileAccessMounted: true, collectionTab: 'others', discoverItems: [published], ownerChoices: [{}], collections: [], collectionTree: [] };
+  const data = { __profileAccessMounted: true, collectionTab: 'others', discoverItems: [{ ...published, cover_url: 'https://api.jiadilingguang.com/cover/public-source' }], ownerChoices: [{}], collections: [], collectionTree: [] };
   const tree = JSON.stringify(render(data));
   assert.match(tree, /"children":\["我的"\]/);
   assert.match(tree, /"children":\["他人"\]/);
   assert.match(tree, /查看公开合集/);
   assert.match(tree, /复制到我的合集/);
+  assert.match(tree, /discover-cover/);
+  assert.match(tree, /cover\/public-source/);
   assert.doesNotMatch(tree, /标签管理|新建合集/);
   assert.doesNotMatch(JSON.stringify(render({ ...data, collectionTab: 'mine', pendingItem: { title: '原有笔记' } })), /"children":\["他人"\]/);
+});
+
+test('native collection tree renders root, child and empty cover states', { skip: !fs.existsSync(compiler) }, () => {
+  const wxml = pagePath + '.wxml';
+  const result = spawnSync(compiler, [wxml], { cwd: root, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const context = { window: {}, console };
+  vm.createContext(context);
+  vm.runInContext(result.stdout, context);
+  const render = context.$gwx(wxml);
+  const tree = JSON.stringify(render({
+    __profileAccessMounted: true,
+    collectionTab: 'mine',
+    collections: [{ collection_id: 'root-with-cover' }],
+    collectionTree: [{
+      collection_id: 'root-with-cover',
+      title: '有封面的合集',
+      total_count: 2,
+      child_count: 1,
+      cover_url: 'wxfile://root-cover',
+      expanded: true,
+      children: [{ collection_id: 'child-without-cover', title: '无封面的子合集', direct_count: 1 }],
+    }],
+  }));
+  assert.match(tree, /root-cover/);
+  assert.match(tree, /合集/);
 });

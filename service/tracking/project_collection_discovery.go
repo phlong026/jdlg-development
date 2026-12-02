@@ -2,6 +2,7 @@ package tracking
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"log"
 	"sort"
@@ -9,13 +10,18 @@ import (
 )
 
 // DiscoveredProjectCollection contains only fields from the public snapshot.
+type DiscoveredProjectCollectionCover struct {
+	URL string `json:"url"`
+}
+
 type DiscoveredProjectCollection struct {
-	ID          string    `json:"collection_id"`
-	Title       string    `json:"title"`
-	Description string    `json:"description"`
-	Version     int       `json:"version"`
-	PublishedAt time.Time `json:"published_at"`
-	ItemCount   int       `json:"item_count"`
+	ID          string                            `json:"collection_id"`
+	Title       string                            `json:"title"`
+	Description string                            `json:"description"`
+	Version     int                               `json:"version"`
+	PublishedAt time.Time                         `json:"published_at"`
+	ItemCount   int                               `json:"item_count"`
+	Cover       *DiscoveredProjectCollectionCover `json:"cover,omitempty"`
 }
 
 type ProjectCollectionDiscoveryPage struct {
@@ -76,7 +82,9 @@ const projectCollectionDiscoverySQL = `SELECT v.record_id,DATE_FORMAT(v.occurred
  COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.description')),''),
  JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.version')),
  JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.published_at')),
- JSON_LENGTH(JSON_EXTRACT(v.payload,'$.items'))
+ JSON_LENGTH(JSON_EXTRACT(v.payload,'$.items')),
+ COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.cover.media_id')),''),
+ JSON_EXTRACT(v.payload,'$.cover_item_index')
  FROM tracking_records v
  JOIN tracking_records m ON m.tenant_id=v.tenant_id AND m.kind=? AND m.record_id=v.content_id AND m.owner_id=v.owner_id
  WHERE v.tenant_id=? AND v.kind=? AND v.session_id=''
@@ -109,9 +117,10 @@ func (r *sqlRepo) discoverProjectCollections(actor int64, query RecordQuery) ([]
 	out := make([]projectCollectionDiscoveryRow, 0, query.Limit)
 	for rows.Next() {
 		var row projectCollectionDiscoveryRow
-		var cursorAt, publishedAt string
+		var cursorAt, publishedAt, coverMediaID string
+		var coverItemIndex sql.NullInt64
 		item := &row.item
-		if err = rows.Scan(&row.cursor.ID, &cursorAt, &item.ID, &item.Title, &item.Description, &item.Version, &publishedAt, &item.ItemCount); err != nil {
+		if err = rows.Scan(&row.cursor.ID, &cursorAt, &item.ID, &item.Title, &item.Description, &item.Version, &publishedAt, &item.ItemCount, &coverMediaID, &coverItemIndex); err != nil {
 			return nil, err
 		}
 		row.cursor.At, err = time.ParseInLocation("2006-01-02 15:04:05.999999", cursorAt, time.UTC)
@@ -121,6 +130,10 @@ func (r *sqlRepo) discoverProjectCollections(actor int64, query RecordQuery) ([]
 		item.PublishedAt, err = time.Parse(time.RFC3339Nano, publishedAt)
 		if err != nil {
 			return nil, err
+		}
+		if coverItemIndex.Valid && coverItemIndex.Int64 >= 0 && coverItemIndex.Int64 < int64(item.ItemCount) {
+			position := int(coverItemIndex.Int64)
+			item.Cover = discoveryProjectCollectionCover(item.ID, item.Version, item.ItemCount, coverMediaID, position)
 		}
 		out = append(out, row)
 	}
@@ -168,10 +181,14 @@ func discoverProjectCollectionsInMemory(r Repository, actor int64, query RecordQ
 		if version.ID != master.ID || version.Owner != master.Owner || version.Version != master.Version || version.Status != "published" {
 			continue
 		}
+		var cover *DiscoveredProjectCollectionCover
+		if version.Cover != nil && version.CoverItemIndex != nil {
+			cover = discoveryProjectCollectionCover(version.ID, version.Version, len(version.Items), version.Cover.ID, *version.CoverItemIndex)
+		}
 		out = append(out, projectCollectionDiscoveryRow{
 			item: DiscoveredProjectCollection{
 				ID: version.ID, Title: version.Title, Description: version.Description,
-				Version: version.Version, PublishedAt: version.PublishedAt, ItemCount: len(version.Items),
+				Version: version.Version, PublishedAt: version.PublishedAt, ItemCount: len(version.Items), Cover: cover,
 			},
 			cursor: Record{At: row.At, ID: row.ID},
 		})
@@ -180,4 +197,13 @@ func discoverProjectCollectionsInMemory(r Repository, actor int64, query RecordQ
 		}
 	}
 	return out, nil
+}
+
+func discoveryProjectCollectionCover(id string, version, itemCount int, mediaID string, position int) *DiscoveredProjectCollectionCover {
+	if position < 0 || position >= itemCount || !validID(mediaID) {
+		return nil
+	}
+	return &DiscoveredProjectCollectionCover{
+		URL: projectCollectionCoverPath(id, version, position, mediaID),
+	}
 }

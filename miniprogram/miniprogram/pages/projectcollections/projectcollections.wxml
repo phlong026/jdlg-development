@@ -26,9 +26,17 @@
         <view wx:elif="{{discoverLoaded && !discoverItems.length && !discoverError}}" class="empty"><text class="empty-title">暂无公开合集</text></view>
         <view wx:if="{{discoverCopyError}}" class="error" role="status">{{discoverCopyError}}</view>
         <view wx:for="{{discoverItems}}" wx:key="collection_id" class="discover-card">
-          <text class="discover-title">{{item.title}}</text>
-          <text wx:if="{{item.description}}" class="discover-description">{{item.description}}</text>
-          <view class="discover-meta"><text wx:if="{{item.author_name}}">{{item.author_name}}</text><text>{{item.item_count}} 项</text><text wx:if="{{item.dateLabel}}">{{item.dateLabel}} 发布</text></view>
+          <view class="discover-card-main">
+            <view class="discover-cover-frame">
+              <image wx:if="{{item.cover_url}}" class="discover-cover" src="{{item.cover_url}}" data-index="{{index}}" data-src="{{item.cover_url}}" binderror="discoverCoverFailed" mode="aspectFill" lazy-load="{{true}}" />
+              <view wx:else class="discover-cover discover-cover-placeholder">暂无封面</view>
+            </view>
+            <view class="discover-copy">
+              <text class="discover-title">{{item.title}}</text>
+              <text wx:if="{{item.description}}" class="discover-description">{{item.description}}</text>
+              <view class="discover-meta"><text wx:if="{{item.author_name}}">{{item.author_name}}</text><text>{{item.item_count}} 项</text><text wx:if="{{item.dateLabel}}">{{item.dateLabel}} 发布</text></view>
+            </view>
+          </view>
           <view class="discover-actions">
             <button class="secondary" data-id="{{item.collection_id}}" data-version="{{item.version}}" bindtap="openReader">查看公开合集</button>
             <button class="primary" data-id="{{item.collection_id}}" data-version="{{item.version}}" bindtap="copyDiscoveredCollection" disabled="{{!!copyingCollectionID || !ownerChoices.length}}" loading="{{copyingCollectionID === item.collection_id}}">复制到我的合集</button>
@@ -46,13 +54,21 @@
         <view wx:for="{{collectionTree}}" wx:for-item="root" wx:key="collection_id" wx:if="{{!pendingItem || (root.owner_id === pendingItem.owner_id && root.status !== 'revoked')}}" class="tree-group">
           <view class="tree-row root-row {{dragID === root.collection_id ? 'drag-source' : ''}} {{dragTarget === root.collection_id ? 'drop-' + dragMode : ''}}" data-id="{{root.collection_id}}" bindtouchmove="moveCollectionDrag" bindtouchend="endCollectionDrag" bindtouchcancel="cancelCollectionDrag">
             <button class="expand-button" data-id="{{root.collection_id}}" bindtap="toggleCollection" aria-label="{{root.expanded ? '收起子合集' : '展开子合集'}}">{{root.expanded ? '⌄' : '›'}}</button>
-            <button class="tree-main" bindlongpress="startCollectionDrag" data-id="{{root.collection_id}}" bindtap="openCollection"><view wx:if="{{dragID}}" class="drag-icons"><view class="grip"></view><view class="drag-folder"></view></view><text class="tree-title">{{root.title}}</text><text class="meta">{{root.total_count}}篇 · {{root.child_count || root.children.length}}个子合集</text></button>
+            <button class="tree-main" bindlongpress="startCollectionDrag" data-id="{{root.collection_id}}" bindtap="openCollection">
+              <view wx:if="{{dragID}}" class="drag-icons"><view class="grip"></view><view class="drag-folder"></view></view>
+              <view wx:else class="tree-cover-frame root-cover-frame"><image wx:if="{{root.cover_url}}" class="tree-cover" src="{{root.cover_url}}" data-id="{{root.collection_id}}" data-src="{{root.cover_url}}" binderror="collectionListCoverFailed" mode="aspectFill" lazy-load="{{true}}" /><view wx:else class="tree-cover tree-cover-placeholder">合集</view></view>
+              <view class="tree-copy"><text class="tree-title">{{root.title}}</text><text class="meta">{{root.total_count}}篇 · {{root.child_count || root.children.length}}个子合集</text></view>
+            </button>
             <text wx:if="{{dragMode === 'inside' && dragTarget === root.collection_id}}" class="drop-hint">松手移入</text><button wx:if="{{pendingItem}}" class="tree-join" data-id="{{root.collection_id}}" bindtap="openEditor">加入</button>
             <button wx:else class="more-button" data-id="{{root.collection_id}}" bindtap="openCollectionMore">•••</button>
           </view>
           <view wx:if="{{root.expanded}}" class="child-list">
             <view wx:for="{{root.children}}" wx:for-item="child" wx:key="collection_id" wx:if="{{!pendingItem || (child.owner_id === pendingItem.owner_id && child.status !== 'revoked')}}" class="tree-row child-row {{dragID === child.collection_id ? 'drag-source' : ''}} {{dragTarget === child.collection_id ? 'drop-' + dragMode : ''}}" data-id="{{child.collection_id}}" bindtouchmove="moveCollectionDrag" bindtouchend="endCollectionDrag" bindtouchcancel="cancelCollectionDrag">
-              <button class="tree-main" bindlongpress="startCollectionDrag" data-id="{{child.collection_id}}" bindtap="openCollection"><view wx:if="{{dragID}}" class="drag-icons"><view class="grip"></view><view class="drag-folder"></view></view><text class="tree-title">{{child.title}}</text><text class="child-count">{{child.direct_count}}篇</text><text class="row-chevron">›</text></button>
+              <button class="tree-main" bindlongpress="startCollectionDrag" data-id="{{child.collection_id}}" bindtap="openCollection">
+                <view wx:if="{{dragID}}" class="drag-icons"><view class="grip"></view><view class="drag-folder"></view></view>
+                <view wx:else class="tree-cover-frame child-cover-frame"><image wx:if="{{child.cover_url}}" class="tree-cover" src="{{child.cover_url}}" data-id="{{child.collection_id}}" data-src="{{child.cover_url}}" binderror="collectionListCoverFailed" mode="aspectFill" lazy-load="{{true}}" /><view wx:else class="tree-cover tree-cover-placeholder">合集</view></view>
+                <text class="tree-title">{{child.title}}</text><text class="child-count">{{child.direct_count}}篇</text><text class="row-chevron">›</text>
+              </button>
               <text wx:if="{{dragMode === 'inside' && dragTarget === child.collection_id}}" class="drop-hint">松手移入</text><button wx:if="{{pendingItem}}" class="tree-join" data-id="{{child.collection_id}}" bindtap="openEditor">加入</button>
               <button wx:else class="more-button child-more" data-id="{{child.collection_id}}" bindtap="openCollectionMore">•••</button>
             </view>
