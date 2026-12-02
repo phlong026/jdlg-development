@@ -28,7 +28,7 @@
         <view wx:for="{{discoverItems}}" wx:key="collection_id" class="discover-card">
           <view class="discover-card-main">
             <view class="discover-cover-frame">
-              <image wx:if="{{item.cover_url}}" class="discover-cover" src="{{item.cover_url}}" data-index="{{index}}" data-src="{{item.cover_url}}" binderror="discoverCoverFailed" mode="aspectFill" lazy-load="{{true}}" />
+              <image wx:if="{{item.cover_url}}" class="discover-cover" src="{{item.cover_url}}" data-id="{{item.collection_id}}" data-src="{{item.cover_url}}" binderror="discoverCoverFailed" mode="aspectFill" lazy-load="{{true}}" />
               <view wx:else class="discover-cover discover-cover-placeholder">暂无封面</view>
             </view>
             <view class="discover-copy">

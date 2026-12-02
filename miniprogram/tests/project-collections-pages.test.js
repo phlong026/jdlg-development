@@ -153,6 +153,7 @@ test('collection workbench renders protected covers from authenticated temporary
   page.onShow();
   await tick(); await tick();
   assert.equal(page.data.collections[0].cover_url, 'wxfile://tmp/cover-workbench');
+  assert.equal(page.data.collectionTree[0].cover_url, 'wxfile://tmp/cover-workbench');
 });
 
 test('collection and discovery templates render covers with failure placeholders', () => {
@@ -162,6 +163,28 @@ test('collection and discovery templates render covers with failure placeholders
   assert.match(template, /<image wx:if="\{\{item\.cover_url\}\}"[^>]*class="discover-cover"/);
   assert.match(template, /binderror="collectionListCoverFailed"/);
   assert.match(template, /binderror="discoverCoverFailed"/);
+});
+
+test('my collections and discovery recover a failed native cover once', async () => {
+  const native = 'https://static.jiadilingguang.com/list-cover.jpg';
+  const downloads = [];
+  const api = {
+    workbenchContext: async () => ({ owners: ['owner-a'], owner_choices: [] }),
+    listCollections: async () => ({ items: [{ collection_id: 'mine', revision: 1, cover: { url: native } }] }),
+    mediaURL: value => value,
+  };
+  const { page } = pageRuntime(api, undefined, undefined, async url => {
+    downloads.push(url);
+    return 'wxfile://tmp/list-cover.jpg';
+  });
+  await page.onShow();
+  page.setData({ discoverItems: [{ collection_id: 'public', version: 1, cover: { url: native }, cover_url: native }] });
+  const mine = { currentTarget: { dataset: { id: 'mine', src: native } } };
+  const discovery = { currentTarget: { dataset: { id: 'public', src: native } } };
+  await Promise.all([page.collectionListCoverFailed(mine), page.collectionListCoverFailed(mine), page.discoverCoverFailed(discovery)]);
+  assert.deepEqual(downloads, [native, native]);
+  assert.equal(page.data.collectionTree[0].cover_url, 'wxfile://tmp/list-cover.jpg');
+  assert.equal(page.data.discoverItems[0].cover_url, 'wxfile://tmp/list-cover.jpg');
 });
 
 test('collection cover failures clear only the matching list row', () => {
@@ -182,7 +205,7 @@ test('collection cover failures clear only the matching list row', () => {
     ],
   });
   page.collectionListCoverFailed({ currentTarget: { dataset: { id: 'broken', src: 'wont-render' } } });
-  page.discoverCoverFailed({ currentTarget: { dataset: { index: 0, src: 'broken-cover' } } });
+  page.discoverCoverFailed({ currentTarget: { dataset: { id: 'public-broken', src: 'broken-cover' } } });
   assert.equal(page.data.collections[0].cover_url, '');
   assert.equal(page.data.collections[1].cover_url, 'still-renders');
   assert.equal(page.data.discoverItems[0].cover_url, '');

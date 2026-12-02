@@ -120,19 +120,31 @@ Page({
     await Promise.all(Array.from({ length: Math.min(4, decorated.length) }, worker));
     return decorated;
   },
-  collectionListCoverFailed(event) {
-    const id = String(event.currentTarget.dataset.id || '');
-    const src = String(event.currentTarget.dataset.src || '');
-    const index = this.data.collections.findIndex(item => item.collection_id === id && item.cover_url === src);
+  collectionListCoverFailed(event) { return this.recoverListCover('collections', event); },
+  discoverCoverFailed(event) { return this.recoverListCover('discoverItems', event); },
+  async recoverListCover(field, event) {
+    const { id, src } = event.currentTarget.dataset;
+    const index = this.data[field].findIndex(item => item.collection_id === id && item.cover_url === src);
     if (!src || index < 0) return;
-    this.setData({ ['collections[' + index + '].cover_url']: '' }, () => this.rebuildCollectionTree());
+    if (!nativeListThumbnail(src)) {
+      this.setListCover(field, index, '');
+      return;
+    }
+    const epoch = this.epoch;
+    const key = this.listCoverKey(field, this.data[field][index]);
+    if (!this.currentRequest(epoch) || !this.claimNativeCoverRetry(epoch, field, key, src)) return;
+    const url = await downloadNativeThumbnail(src);
+    if (!this.currentRequest(epoch)) return;
+    const currentIndex = this.data[field].findIndex(item => item.cover_url === src && this.listCoverKey(field, item) === key);
+    if (currentIndex >= 0) this.setListCover(field, currentIndex, url);
   },
-  discoverCoverFailed(event) {
-    const index = Number(event.currentTarget.dataset.index);
-    const src = String(event.currentTarget.dataset.src || '');
-    const item = this.data.discoverItems[index];
-    if (!Number.isInteger(index) || !src || !item || item.cover_url !== src) return;
-    this.setData({ ['discoverItems[' + index + '].cover_url']: '' });
+  claimNativeCoverRetry(epoch, field, key, src) {
+    const retries = this._nativeCoverRetries?.epoch === epoch ? this._nativeCoverRetries
+      : (this._nativeCoverRetries = { epoch, urls: new Set() });
+    const retryKey = JSON.stringify([field, key, src]);
+    if (retries.urls.has(retryKey)) return false;
+    retries.urls.add(retryKey);
+    return true;
   },
   async collectionCoverFailed(event) {
     const { field, key, src } = event.currentTarget.dataset;
@@ -141,13 +153,9 @@ Page({
     const indexOfCover = () => (rows() || []).findIndex(item => item.source_key === key && item.cover_url === src && item.available !== false);
     const epoch = this.epoch;
     if (!src || indexOfCover() < 0) return;
-    const retries = this._nativeCoverRetries?.epoch === epoch ? this._nativeCoverRetries
-      : (this._nativeCoverRetries = { epoch, urls: new Set() });
     let url = '';
     if (nativeListThumbnail(src)) {
-      const retryKey = JSON.stringify([field, key, src]);
-      if (retries.urls.has(retryKey)) return;
-      retries.urls.add(retryKey);
+      if (!this.claimNativeCoverRetry(epoch, field, key, src)) return;
       url = await downloadNativeThumbnail(src);
     }
     if (!this.currentRequest(epoch)) return;
@@ -159,6 +167,20 @@ Page({
       ? item.collection_id + ':' + item.revision
       : field === 'discoverItems' ? item.collection_id + ':' + item.version : sourceKey(item);
     return JSON.stringify([identity, item.owner_id, item.cover?.media_id, item.cover?.url]);
+  },
+  setListCover(field, index, url) {
+    const patch = { [field + '[' + index + '].cover_url']: url };
+    if (field === 'collections') {
+      const row = this.data.collections[index];
+      const rootIndex = this.data.collectionTree.findIndex(root => root.collection_id === (row.parent_id || row.collection_id));
+      const rootPath = 'collectionTree[' + rootIndex + ']';
+      if (rootIndex >= 0 && !row.parent_id) patch[rootPath + '.cover_url'] = url;
+      if (rootIndex >= 0 && row.parent_id) {
+        const childIndex = this.data.collectionTree[rootIndex].children.findIndex(child => child.collection_id === row.collection_id);
+        if (childIndex >= 0) patch[rootPath + '.children[' + childIndex + '].cover_url'] = url;
+      }
+    }
+    this.setData(patch);
   },
   decorateRows(field, items) {
     const previous = new Map(this.data[field].map(item => [this.listCoverKey(field, item), item.cover_url]));
@@ -187,7 +209,7 @@ Page({
           .catch(() => '').then(url => {
             if (!url || !current()) return;
             const index = this.data[field].findIndex(row => row.available !== false && this.listCoverKey(field, row) === key);
-            if (index >= 0) this.setData({ [field + '[' + index + '].cover_url']: url });
+            if (index >= 0) this.setListCover(field, index, url);
           }).finally(() => { queue.active -= 1; pump(); });
       }
     };
@@ -778,7 +800,7 @@ Page({
           if (!this.currentRequest(epoch) || !resolved.cover_url) return;
           const index = this.data.collections.findIndex(item => item.collection_id === row.collection_id
             && item.revision === row.revision && item.cover?.url === row.cover.url && !item.cover_url);
-          if (index >= 0) this.setData({ ['collections[' + index + '].cover_url']: resolved.cover_url });
+          if (index >= 0) this.setListCover('collections', index, resolved.cover_url);
         });
       }
       if (!changedDuringSave) this.hydrateItems('selectedItems', selectedItems, current);

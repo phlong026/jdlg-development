@@ -84,7 +84,14 @@ const projectCollectionDiscoverySQL = `SELECT v.record_id,DATE_FORMAT(v.occurred
  JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.published_at')),
  JSON_LENGTH(JSON_EXTRACT(v.payload,'$.items')),
  COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.cover.media_id')),''),
- JSON_EXTRACT(v.payload,'$.cover_item_index')
+ (SELECT item.position_number - 1
+  FROM JSON_TABLE(v.payload, '$.items[*]' COLUMNS (
+    position_number FOR ORDINALITY,
+    media_id VARCHAR(128) PATH '$.cover.media_id'
+  )) AS item
+  WHERE BINARY item.media_id=BINARY JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.cover.media_id'))
+  ORDER BY ((item.position_number - 1)=JSON_EXTRACT(v.payload,'$.cover_item_index')) DESC, item.position_number
+  LIMIT 1)
  FROM tracking_records v
  JOIN tracking_records m ON m.tenant_id=v.tenant_id AND m.kind=? AND m.record_id=v.content_id AND m.owner_id=v.owner_id
  WHERE v.tenant_id=? AND v.kind=? AND v.session_id=''
@@ -181,14 +188,10 @@ func discoverProjectCollectionsInMemory(r Repository, actor int64, query RecordQ
 		if version.ID != master.ID || version.Owner != master.Owner || version.Version != master.Version || version.Status != "published" {
 			continue
 		}
-		var cover *DiscoveredProjectCollectionCover
-		if version.Cover != nil && version.CoverItemIndex != nil {
-			cover = discoveryProjectCollectionCover(version.ID, version.Version, len(version.Items), version.Cover.ID, *version.CoverItemIndex)
-		}
 		out = append(out, projectCollectionDiscoveryRow{
 			item: DiscoveredProjectCollection{
 				ID: version.ID, Title: version.Title, Description: version.Description,
-				Version: version.Version, PublishedAt: version.PublishedAt, ItemCount: len(version.Items), Cover: cover,
+				Version: version.Version, PublishedAt: version.PublishedAt, ItemCount: len(version.Items), Cover: discoverySnapshotCover(version.PublishedProjectCollection),
 			},
 			cursor: Record{At: row.At, ID: row.ID},
 		})
@@ -197,6 +200,27 @@ func discoverProjectCollectionsInMemory(r Repository, actor int64, query RecordQ
 		}
 	}
 	return out, nil
+}
+
+func discoverySnapshotCover(version PublishedProjectCollection) *DiscoveredProjectCollectionCover {
+	if version.Cover == nil {
+		return nil
+	}
+	mediaID := version.Cover.ID
+	match := func(item ProjectCollectionItem) bool {
+		return item.Cover != nil && item.Cover.ID == mediaID
+	}
+	if version.CoverItemIndex != nil {
+		if i := *version.CoverItemIndex; i >= 0 && i < len(version.Items) && match(version.Items[i]) {
+			return discoveryProjectCollectionCover(version.ID, version.Version, len(version.Items), mediaID, i)
+		}
+	}
+	for i, item := range version.Items {
+		if match(item) {
+			return discoveryProjectCollectionCover(version.ID, version.Version, len(version.Items), mediaID, i)
+		}
+	}
+	return nil
 }
 
 func discoveryProjectCollectionCover(id string, version, itemCount int, mediaID string, position int) *DiscoveredProjectCollectionCover {

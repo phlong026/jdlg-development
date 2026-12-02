@@ -63,6 +63,7 @@ func checkProjectCollectionDiscoveryPublicSnapshots(t *testing.T, svc *Service, 
 	foreignOwner.Owners = []string{"owner-b"}
 	localSource := publishNativeReferenceContent(t, svc, viewer, "作品甲", "discover-local-source")
 	foreignSource := publishNativeReferenceContent(t, svc, foreignOwner, "作品乙", "discover-foreign-source")
+	withoutCover := publishNativeReferenceContent(t, svc, viewer, "无图作品", "discover-no-cover")
 	attachCover := func(source Content, mediaID string) Content {
 		t.Helper()
 		source.Cover = &Asset{ID: mediaID, Kind: "image", MIME: "image/jpeg"}
@@ -84,12 +85,14 @@ func checkProjectCollectionDiscoveryPublicSnapshots(t *testing.T, svc *Service, 
 	localSource = attachCover(localSource, "discover-local-cover-00000000001")
 	foreignSource = attachCover(foreignSource, "discover-foreign-cover-0000001")
 
-	draft := func(who Scope, source Content, key, title string) ProjectCollection {
+	draft := func(who Scope, source Content, key, title string, manualCover bool) ProjectCollection {
 		t.Helper()
 		in := collectionInput(who.Owners[0], key, source)
 		in.Title = title
-		coverIndex := 0
-		in.CoverItemIndex = &coverIndex
+		if manualCover {
+			coverIndex := 0
+			in.CoverItemIndex = &coverIndex
+		}
 		result, err := svc.SaveProjectCollection(ctx, who, "", in)
 		if err != nil {
 			t.Fatal(err)
@@ -108,16 +111,17 @@ func checkProjectCollectionDiscoveryPublicSnapshots(t *testing.T, svc *Service, 
 		}
 		return result
 	}
-	oldDraft := draft(peer, localSource, "discover-create-old", "公开合集旧版")
+	oldDraft := draft(peer, localSource, "discover-create-old", "公开合集旧版", true)
 	old := publish(peer, oldDraft.ID, "discover-publish-old", oldDraft.Revision)
 	now = base.Add(time.Minute)
-	firstDraft := draft(foreignOwner, foreignSource, "discover-create-first", "公开合集乙")
+	firstDraft := draft(foreignOwner, foreignSource, "discover-create-first", "公开合集乙", true)
 	first := publish(foreignOwner, firstDraft.ID, "discover-publish-first", firstDraft.Revision)
-	secondDraft := draft(peer, localSource, "discover-create-second", "公开合集甲")
+	secondDraft := draft(peer, localSource, "discover-create-second", "公开合集甲", false)
 	second := publish(peer, secondDraft.ID, "discover-publish-second", secondDraft.Revision)
 
 	now = base.Add(2 * time.Minute)
 	edit := collectionInput(peer.Owners[0], "", localSource)
+	edit.Items = append([]ProjectCollectionItemInput{{ContentID: withoutCover.ID, ContentVersion: withoutCover.Version}}, edit.Items...)
 	coverIndex := 0
 	edit.CoverItemIndex = &coverIndex
 	edit.Title, edit.ExpectedRevision = "公开合集新版", old.Revision
@@ -131,15 +135,15 @@ func checkProjectCollectionDiscoveryPublicSnapshots(t *testing.T, svc *Service, 
 	if _, err = svc.SaveProjectCollection(ctx, peer, latest.ID, edit); err != nil {
 		t.Fatal(err)
 	}
-	draft(peer, localSource, "discover-draft-only", "尚未发布")
-	ownDraft := draft(viewer, localSource, "discover-create-own", "自己的合集")
+	draft(peer, localSource, "discover-draft-only", "尚未发布", true)
+	ownDraft := draft(viewer, localSource, "discover-create-own", "自己的合集", true)
 	publish(viewer, ownDraft.ID, "discover-publish-own", ownDraft.Revision)
-	withdrawDraft := draft(peer, localSource, "discover-create-revoked", "已经撤回")
+	withdrawDraft := draft(peer, localSource, "discover-create-revoked", "已经撤回", true)
 	withdraw := publish(peer, withdrawDraft.ID, "discover-publish-revoked", withdrawDraft.Revision)
 	if _, err = svc.RevokeProjectCollection(ctx, peer, withdraw.ID, withdraw.Revision, "验收", "discover-revoke-test"); err != nil {
 		t.Fatal(err)
 	}
-	deletedDraft := draft(peer, localSource, "discover-create-deleted", "已经删除")
+	deletedDraft := draft(peer, localSource, "discover-create-deleted", "已经删除", true)
 	deleted := publish(peer, deletedDraft.ID, "discover-publish-deleted", deletedDraft.Revision)
 	if _, err = svc.DeleteProjectCollection(ctx, peer, deleted.ID, deleted.Revision); err != nil {
 		t.Fatal(err)
@@ -160,12 +164,16 @@ func checkProjectCollectionDiscoveryPublicSnapshots(t *testing.T, svc *Service, 
 		}
 		item := page.Items[0]
 		delete(wantIDs, item.ID)
-		if item.ItemCount != 1 || item.PublishedAt.IsZero() {
+		coverPosition := 0
+		if item.ID == latest.ID {
+			coverPosition = 1
+		}
+		if item.ItemCount != coverPosition+1 || item.PublishedAt.IsZero() {
 			t.Fatalf("non-public or missing count/date: %+v", item)
 		}
 		coverSource := wantCoverSources[item.ID]
 		if item.Cover == nil || coverSource.Cover == nil ||
-			item.Cover.URL != projectCollectionCoverPath(item.ID, item.Version, 0, coverSource.Cover.ID) {
+			item.Cover.URL != projectCollectionCoverPath(item.ID, item.Version, coverPosition, coverSource.Cover.ID) {
 			t.Fatalf("missing bounded discovery cover: %+v", item)
 		}
 		if index == 0 && (item.ID != latest.ID || item.Version != latest.Version || item.Title != latest.Title || item.Description != latest.Description) {
