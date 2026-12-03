@@ -41,3 +41,4 @@ button{margin:0;color:inherit}button::after{border:0}
 .share-delete{position:absolute;right:0;top:50%;transform:translateY(-50%);width:114rpx;height:72rpx;line-height:72rpx;padding:0;border:0;border-radius:12rpx;background:#a7362f;color:#fff;font-size:26rpx}
 .share-delete::after{border:0}
 .share-delete[disabled]{background:#9f746d;color:#fff}
+.account-label{flex:none;color:#776b60;font-size:23rpx}

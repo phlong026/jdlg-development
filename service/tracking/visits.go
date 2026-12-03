@@ -69,12 +69,13 @@ type VisitContent struct {
 // VisitSource says how the reader arrived. Kind is share (opened a share made
 // inside the mini program), code_link (a backend-minted code or URL Link, which
 // has no mini-program session) or direct. Channel is the sharer's reported
-// WeChat channel and stays empty when WeChat did not report one. Forwarder is
-// the direct upstream sharer unless that sharer operates the material.
+// WeChat channel and stays empty when WeChat did not report one. Sharer is the
+// issuer recorded for this entry card. Forwarder omits material operators.
 type VisitSource struct {
 	Kind      string          `json:"kind"`
 	Reason    string          `json:"reason,omitempty"`
 	Channel   string          `json:"channel,omitempty"`
+	Sharer    *VisitForwarder `json:"sharer,omitempty"`
 	Forwarder *VisitForwarder `json:"forwarder,omitempty"`
 }
 
@@ -291,7 +292,14 @@ func (s *Service) groupVisits(facts []factView, visitors map[string]*Visitor, f 
 		id := fact.Session + ":" + material + ":" + day
 		g := by[id]
 		if g == nil {
-			g = &visitGroup{Visit: Visit{ID: id, Started: fact.Started, Visitor: *visitor, Content: VisitContent{ID: fact.Content, Version: fact.Version, Route: fact.Route}}, session: fact.Session, owner: fact.Owner, attribution: fact.Attribution, end: fact.Started}
+			g = &visitGroup{
+				Visit: Visit{
+					ID: id, Started: fact.Started, Visitor: *visitor,
+					Content: VisitContent{ID: fact.Content, Version: fact.Version, Route: fact.Route},
+				},
+				session: fact.Session, owner: fact.Owner, end: fact.Started,
+				share: fact.Share, attribution: fact.Attribution,
+			}
 			by[id] = g
 			groups = append(groups, g)
 		}
@@ -300,9 +308,6 @@ func (s *Service) groupVisits(facts []factView, visitors map[string]*Visitor, f 
 		}
 		if fact.Ended != nil && fact.Ended.After(g.end) {
 			g.end = *fact.Ended
-		}
-		if g.share == "" {
-			g.share = fact.Share
 		}
 		g.Visible += fact.Visible
 		g.views = append(g.views, fact.ID)
@@ -556,86 +561,101 @@ func (s *Service) entryShares(r Repository, scope Scope, f Filter, groups []*vis
 	return out, nil
 }
 
-// attachSources sets each served card's source and names the direct upstream
-// sharer, resolved through same-session login like the reader list. Operators
-// of the material (the salesperson's own send) and deleted visitors, including
-// sessions mid staged deletion, are never shown as forwarders.
+// attachSources resolves only the served page. A source may have a known
+// channel even when its issuer can no longer be shown.
 func (s *Service) attachSources(ctx context.Context, r Repository, f Filter, page []*visitGroup, shares map[string]entryShare) error {
-	operator := map[string]bool{}
-	dead := map[string]bool{}
-	deleted := func(kind, key string) (bool, error) {
-		cacheKey := kind + "\x00" + key
-		if v, ok := dead[cacheKey]; ok {
-			return v, nil
-		}
-		v, err := tombstoned(r, kind, key)
-		dead[cacheKey] = v
-		return v, err
-	}
-	forwarders := map[string]*VisitForwarder{}
-	sharers := []factView{}
+	cardsByShare := map[string][]*visitGroup{}
+	var sessions []string
 	for _, g := range page {
 		g.Source = sourceOf(g.share, shares, g.attribution)
 		es, ok := shares[g.share]
-		if g.Source.Kind != "share" || !ok || es.share.Sharer == "" {
+		if !ok || g.Source.Kind != "share" || es.share.Sharer == "" || es.share.Owner != g.owner {
 			continue
 		}
-		if fw, done := forwarders[g.share]; done {
-			g.Source.Forwarder = fw
+		// Older verified visits have no attribution flag and older shares have no origin.
+		if (g.attribution != "" && g.attribution != "share") || (es.share.Origin != "" && es.share.Origin != "miniprogram") {
 			continue
 		}
-		sh := es.share
-		forwarders[g.share] = nil
-		key := resolvedVisitorAt(r, Record{Visitor: sh.Sharer, Session: sh.Session}, f.AsOf)
-		if account, ok := visitorAccount(key); ok && s.IsContentOperator != nil {
-			opKey := key + "\x00" + sh.Owner
-			isOperator, checked := operator[opKey]
-			if !checked {
-				var err error
-				if isOperator, err = s.IsContentOperator(sourceReadContext(ctx, r), account, sh.Owner); err != nil {
-					return err
-				}
-				operator[opKey] = isOperator
-			}
-			if isOperator {
-				continue
-			}
-		}
-		for _, check := range [][2]string{{"deletion", key}, {"deletion", sh.Sharer}, {"deletion_session", sh.Session}} {
-			if check[1] == "" {
-				continue
-			}
-			gone, err := deleted(check[0], check[1])
-			if err != nil {
-				return err
-			}
-			if gone {
-				key = ""
-				break
-			}
-		}
-		if key == "" {
-			continue
-		}
-		fw := &VisitForwarder{Key: key}
-		forwarders[g.share] = fw
-		g.Source.Forwarder = fw
-		sharers = append(sharers, factView{PageView: PageView{ID: "forwarder-" + g.share}, Visitor: key})
+		cardsByShare[g.share] = append(cardsByShare[g.share], g)
+		sessions = append(sessions, es.share.Session)
 	}
-	if len(sharers) == 0 {
-		return nil
-	}
-	// Forwarder names are presentation only; they never filter or order the
-	// list, so they stay outside the cursor's profile revision.
-	profiles, _, err := s.queryProfiles(ctx, r, sharers)
+	meta, err := loadSessionMeta(r, sessions, true, true, false)
 	if err != nil {
 		return err
 	}
-	for _, fw := range forwarders {
-		if fw != nil {
-			profile := profiles[fw.Key]
-			fw.Nickname, fw.State = profile.Nickname, profile.State
+	type issuer struct {
+		key, currentKey string
+		share           Share
+	}
+	var issuers []issuer
+	var visitorKeys []string
+	for id := range cardsByShare {
+		sh := shares[id].share
+		if meta.deleted[sh.Session] {
+			continue
 		}
+		key, currentKey := sh.Sharer, sh.Sharer
+		if link, ok := meta.identity[sh.Session]; ok && link.Owner == sh.Owner && strings.HasPrefix(key, "a:") {
+			// A pinned snapshot can predate login, but a later privacy deletion still applies.
+			currentKey = resolvedMyShareVisitor(meta, Record{Visitor: sh.Sharer, Session: sh.Session}, link.At)
+			if !link.At.After(f.AsOf) {
+				key = currentKey
+			}
+		}
+		if _, identified := visitorAccount(key); !identified && (!strings.HasPrefix(key, "a:") || len(key) <= 2) {
+			continue
+		}
+		issuers = append(issuers, issuer{key: key, currentKey: currentKey, share: sh})
+		visitorKeys = append(visitorKeys, sh.Sharer, currentKey)
+	}
+	if len(issuers) == 0 {
+		return nil
+	}
+	tombstones, err := scopedRecords(r, "deletion", RecordQuery{IDs: uniqueSorted(visitorKeys)})
+	if err != nil {
+		return err
+	}
+	dead := map[string]bool{}
+	for _, row := range tombstones {
+		dead[row.ID] = true
+	}
+	operators := map[string]bool{}
+	people := map[string]*VisitForwarder{}
+	var profileFacts []factView
+	for _, issuer := range issuers {
+		sh, key := issuer.share, issuer.key
+		if dead[sh.Sharer] || dead[issuer.currentKey] {
+			continue
+		}
+		operatorKey := key + "\x00" + sh.Owner
+		isOperator, checked := operators[operatorKey]
+		if account, ok := visitorAccount(key); ok && !checked && s.IsContentOperator != nil {
+			isOperator, err = s.IsContentOperator(sourceReadContext(ctx, r), account, sh.Owner)
+			if err != nil {
+				return err
+			}
+			operators[operatorKey] = isOperator
+		}
+		person := people[key]
+		if person == nil {
+			person = &VisitForwarder{Key: key}
+			people[key] = person
+			profileFacts = append(profileFacts, factView{Visitor: key})
+		}
+		for _, card := range cardsByShare[sh.ID] {
+			card.Source.Sharer = person
+			if !isOperator {
+				card.Source.Forwarder = person
+			}
+		}
+	}
+	// Issuer names do not filter or order visits; the cursor revision is based on readers.
+	profiles, _, err := s.queryProfiles(ctx, r, profileFacts)
+	if err != nil {
+		return err
+	}
+	for key, person := range people {
+		person.Nickname, person.State = profiles[key].Nickname, profiles[key].State
 	}
 	return nil
 }

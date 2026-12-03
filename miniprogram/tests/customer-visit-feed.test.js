@@ -14,7 +14,7 @@ function runtime(feed,stubs={}){
  },stubs);
  const wx={getStorageSync:()=>storageToken,hideShareMenu(){},stopPullDownRefresh(){},navigateTo:o=>navigation.push(o.url),setClipboardData:o=>{clipboard.push(o.data);o.success&&o.success()},showToast(){},showActionSheet(options){actionSheets.push(options.itemList);if(stubs.actionSheetTap!==undefined)options.success({tapIndex:stubs.actionSheetTap})}};
  const protectedMedia=stubs.protectedMedia||{resolveProtectedMediaURL:async url=>'resolved:'+url};
- vm.runInNewContext(source(),{Page:o=>definition=o,wx,require:id=>id.includes('phase3-api')?apiStub:protectedMedia,Promise,Date:stubs.Date||Date,Number,String,Math,Set,encodeURIComponent,decodeURIComponent,setTimeout,clearTimeout,console:{log(){},warn(...args){warnings.push(args)},error(){}}});
+ vm.runInNewContext(source(),{Page:o=>definition=o,wx,require:id=>id.endsWith('/visitor-presentation')?require(path.join(root,'visitor-presentation')):id.includes('phase3-api')?apiStub:protectedMedia,Promise,Date:stubs.Date||Date,Number,String,Math,Set,encodeURIComponent,decodeURIComponent,setTimeout,clearTimeout,console:{log(){},warn(...args){warnings.push(args)},error(){}}});
  const page={...definition,data:structuredClone(definition.data),setData(value){Object.assign(this.data,value)}};
  return{page,navigation,clipboard,queries,warnings,actionSheets,setToken(value){storageToken=value}};
 }
@@ -52,6 +52,45 @@ function rollingFeed() {
 
 const switchTab = (page, tab) => page.switchTab({currentTarget: {dataset: {tab}}});
 const settlePage = () => new Promise(resolve => setImmediate(resolve));
+
+test('按次和按人用账号区分未设昵称，匿名编号仅取随机访问标识', async () => {
+ const profiles = [
+  {visitor_key:'u:47', identity_state:'identified', nickname:' '},
+  {visitor_key:'a:' + 'ab'.repeat(24), identity_state:'anonymous', nickname:'访客资料中的名字', avatar_url:'https://example.test/private-avatar'},
+  {visitor_key:'a:13000000000', identity_state:'anonymous', nickname:'13000000000'},
+  {visitor_key:'u:8', identity_state:'deleted', nickname:'旧昵称', avatar_url:'https://example.test/private-avatar'},
+  {visitor_key:'a:fixture', identity_state:'identified', nickname:'不匹配的资料', avatar_url:'https://example.test/private-avatar'}
+ ];
+ const {page} = runtime(profiles.map((visitor,i)=>({...feed[0], view_id:String(i), visitor})), {listMyVisitors:async()=>({items:profiles})});
+ page._token='login-token';
+ await page.loadCustomerVisits(true);
+ await page.loadCustomers(true);
+ for (const rows of [page.data.customerVisits, page.data.customers]) {
+  assert.deepEqual(Array.from(rows,row=>row.nickname),['用户 #47 · 未设置昵称','匿名访客 · 访问编号 …ababab','匿名访客','已删除账号','匿名访客']);
+  assert.equal(rows[1].avatar,'');
+  assert.equal(rows[3].avatar,'');
+  assert.equal(rows[4].avatar,'');
+ }
+ assert.equal(page.data.customerVisits[0].can_copy_name,false);
+});
+
+test('查看记录只显示已核实的分享人，直接和未确认访问不会套用微信渠道', async () => {
+ const sharer = {visitor_key:'u:9', identity_state:'identified', nickname:'发起分享的设计师'};
+ const forwarder = {visitor_key:'u:8',identity_state:'identified',nickname:'转发账号'};
+ const sources = [
+  {kind:'share',channel:'timeline',sharer,forwarder}, {kind:'direct',channel:'app_message',sharer},
+  {kind:'unknown',reason:'invalid_share',channel:'timeline',sharer,forwarder}, undefined, {kind:'share',channel:'app_message',forwarder}
+ ];
+ const {page,queries}=runtime(sources.map((source,i)=>({...feed[0],view_id:String(i),share_id:i===0?'owner-share':'',source})));
+ page._token='login-token'; await page.loadCustomerVisits(true);
+ const labels=Array.from(page.data.customerVisits, row=>row.source_text);
+ assert.match(labels[0], /朋友圈/); assert.match(labels[0], /来自我的分享/);
+ assert.equal(labels[1],'直接访问'); assert.match(labels[2],/来源未确认|分享链接无效/); assert.equal(labels[3],'来源未确认');
+ assert.doesNotMatch([labels[1],labels[2],labels[4]].join(' '), /发起分享的设计师|转发账号|我的分享/);
+ assert.match(labels[4],/分享人未确认/);
+ assert.equal(queries.length,1);
+});
+
 
 test('客户查看返回前台及从分享记录切回时更新日期和快照，显示新访客', async () => {
  const {page, queries, setTime, record, visitKeys} = rollingFeed();
@@ -172,13 +211,13 @@ test('客户查看默认按次加载近30天，并把卡片字段映射为可读
  const video=page.data.customerVisits[0],article=page.data.customerVisits[1];
  assert.equal(video.nickname,'张先生');
  assert.equal(video.occurred_text,'11-13 14:26');
- assert.equal(video.source_text,'微信分享');
+ assert.equal(video.source_text,'微信分享 · 分享人未确认');
  assert.equal(video.duration_text,'本次观看24秒');
  assert.equal(video.progress_text,'进度80%');
  assert.equal(video.views_text,'累计浏览3次');
  assert.equal(article.nickname,'匿名访客');
  assert.equal(article.can_copy_name,false);
- assert.equal(article.source_text,'朋友圈');
+ assert.equal(article.source_text,'朋友圈 · 分享人未确认');
  assert.equal(article.duration_text,'本次停留18秒');
  assert.equal(article.progress_text,'');
  assert.equal(article.media_kind,'video');assert.equal(article.media_icon,'▶');

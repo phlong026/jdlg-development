@@ -47,25 +47,38 @@ export function channelLabel(channel?: string): string { return channel ? channe
 // 访问来源：小程序内分享按渠道；后台生成的码/链接与直接进入单独标出；渠道未回传显示“未记录”。
 export const sourceOptions: [string, string][] = [['app_message', '私发'], ['timeline', '朋友圈'], ['code_link', '扫码·链接'], ['direct', '直接访问'], ['unknown', '来源未确认']];
 export function sourceLabel(source?: VisitSource): string {
-    if (!source || source.kind === 'direct') return '直接访问';
+    if (!source) return '来源未确认';
+    if (source.kind === 'direct') return '直接访问';
     if (source.kind === 'code_link') return '扫码·链接';
     if (source.kind === 'unknown') {
         const reasons: Record<string, string> = { invalid_share: '分享链接无效', expired_share: '分享链接已过期', revoked_share: '分享链接已停用', mismatched_share: '分享链接与页面不符' };
         return reasons[source.reason || ''] || '来源未确认';
     }
-    return source.channel ? channelLabels[source.channel] || source.channel : '未记录';
+    if (source.kind !== 'share') return '来源未确认';
+    return channelLabels[source.channel || ''] || (source.sharer ? '分享渠道未记录' : '来源未确认');
 }
 export function visitorName(visitor: { visitor_key: string; nickname?: string; identity_state?: string }): string {
     if (visitor.identity_state === 'deleted') return '已删除账号';
-    if (visitor.identity_state === 'anonymous' || (!visitor.identity_state && !/^u:[1-9]\d*$/.test(visitor.visitor_key))) return `匿名访客 · 尾号${visitor.visitor_key.slice(-6)}`;
+    const id = /^u:([1-9]\d*)$/.exec(visitor.visitor_key)?.[1];
+    if (!id || (visitor.identity_state && visitor.identity_state !== 'identified')) {
+        // 小程序、网页和服务端备用随机访问标识分别是 48 位 hex、32 位 hex 和 32 位 base64url。
+        const randomKey = /^a:(?:[a-f\d]{48}|[\w-]{32})$/i.test(visitor.visitor_key);
+        return randomKey ? `匿名访客 · 访问编号 …${visitor.visitor_key.slice(-6)}` : '匿名访客';
+    }
     const name = visitor.nickname?.trim();
     if (name) return name;
-    const id = /^u:([1-9]\d*)$/.exec(visitor.visitor_key)?.[1];
-    return id ? `用户 #${id} · 未设置昵称` : '已登录用户 · 未设置昵称';
+    return `用户 #${id} · 未设置昵称`;
+}
+export function sharerText(source?: VisitSource): string {
+    if (source?.kind !== 'share') return '';
+    const sharer = source.sharer;
+    if (!sharer?.visitor_key) return source.channel && channelLabels[source.channel] ? '分享人未确认' : '';
+    const forwarded = sharer.visitor_key === source.forwarder?.visitor_key;
+    return '分享人 ' + visitorName(sharer) + (forwarded ? '（转发）' : '');
 }
 export function forwarderText(source?: VisitSource): string {
     const forwarder = source?.forwarder;
-    if (!forwarder) return '';
+    if (source?.kind !== 'share' || !forwarder?.visitor_key || forwarder.visitor_key === source.sharer?.visitor_key) return '';
     return `（${forwarder.identity_state === 'anonymous' ? '匿名访客' : visitorName(forwarder)}转发）`;
 }
 export function progressText(progress?: VisitProgress): string {

@@ -32,5 +32,6 @@
 - `progress_pct`：由服务端验收后的 `played_ranges` 去重覆盖率计算，封顶 100。
 - `progress_available`：是否存在可解释的视频覆盖数据；为 false 时客户端不显示视频进度。
 - `content_page_views`：当前筛选时间及来源范围内，该访客查看同一素材版本的有效次数。
-- `source.kind/channel`：入口来源和微信分享渠道；客户端应将缺失来源显示为“来源未记录”。
+- `source.kind/channel` 区分入场来源和微信渠道。已核实属于本账号的逐次分享阅读可标作“来自我的分享”。按客户汇总中单独纳入的项目客户没有该标记。匿名访客标识、已登录但未设置昵称，以及业务联系授权分开显示。
+- 访客详情沿用 `my-visitors/entries` 的 `customer_handoff.contact_ready` 提示账号手机号的当前联系资格。客户在当前待跟进线索选择仅在线时，该字段为假。缺少字段时显示未核实。是否可转线索继续以 `can_convert_lead` 和服务端复核为准。
 - `share_window`：当前最多 400 条本人分享的统计分段；使用 `share_cursor` 查看更早分段。

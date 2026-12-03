@@ -2,7 +2,7 @@ import { visitorName } from './model';
 import React, { useEffect, useState } from 'react';
 import type { Visit, VisitMaterial } from '../../api/shareTracking';
 import { ConvertLeadButton } from './convertLead';
-import { duration, forwarderText, identityBadge, intentShortLabels, progressText, safeMediaURL, sourceLabel, visitRange, pageLabel } from './model';
+import { duration, forwarderText, identityBadge, intentShortLabels, progressText, safeMediaURL, sharerText, sourceLabel, visitRange, pageLabel } from './model';
 
 const typeLabels: Record<string, string> = { image: '图片', video: '视频', rich_text: '图文', article: '图文', page: '页面' };
 
@@ -20,9 +20,10 @@ function MaterialThumb({ material }: { material: VisitMaterial }) {
 // 按天视图是同一访客一个自然日的汇总。点头像名字或素材区打开客户访问详情。
 export function VisitCard({ visit, onOpen, canCRM = false, now }: { visit: Visit; onOpen: () => void; canCRM?: boolean; now?: Date }) {
     const { visitor, content, source } = visit;
-    const anonymous = visitor.identity_state !== 'identified';
-    const name = anonymous ? '匿名访客' : visitorName(visitor);
-    const avatar = anonymous ? undefined : safeMediaURL(visitor.avatar_url);
+    const name = visitorName(visitor);
+    const identified = visitor.identity_state === 'identified' && /^u:[1-9]\d*$/.test(visitor.visitor_key);
+    const canCopy = identified && Boolean(visitor.nickname?.trim());
+    const avatar = identified ? safeMediaURL(visitor.avatar_url) : undefined;
     const materials: VisitMaterial[] = visit.materials?.length ? visit.materials : [{
         content,
         started_at: visit.started_at,
@@ -40,9 +41,12 @@ export function VisitCard({ visit, onOpen, canCRM = false, now }: { visit: Visit
     const [copy, setCopy] = useState<'' | 'done' | 'failed'>('');
     useEffect(() => { setAvatarFailed(false); }, [avatar]);
     useEffect(() => { setCoverFailed(false); }, [cover]);
-    const identity = identityBadge(visitor.identity_state, visitor.identity_type);
+    const identity = identified ? identityBadge(visitor.identity_state, visitor.identity_type) : null;
     const level = visitor.intent?.level || 'unknown';
     const forwarder = forwarderText(source);
+    const sharer = sharerText(source);
+    const sourceCaption = visit.group ? '首次进入来源' : '来源';
+    const entrySource = <span>{sourceCaption}:{sourceLabel(source)}{sharer && ' · ' + sharer}{forwarder && <span className="st-visit-forward">{forwarder}</span>}</span>;
     const progress = progressText(visit.progress);
     const range = visitRange(visit.started_at, visit.ended_at, now);
     useEffect(() => {
@@ -61,9 +65,9 @@ export function VisitCard({ visit, onOpen, canCRM = false, now }: { visit: Visit
                 <span className="st-avatar">{avatar && !avatarFailed ? <img src={avatar} alt="" onError={() => setAvatarFailed(true)} /> : '访'}</span>
                 <strong>{name}</strong>
             </button>
-            {!anonymous && <button className="st-visit-copy" aria-label="复制昵称" title={copy === 'done' ? '已复制' : copy === 'failed' ? '复制失败，请手动选择' : '复制昵称'} onClick={copyName}>{copy === 'done' ? '已复制' : '⧉'}</button>}
-            {!anonymous && <span className="st-sr-only" role="status" aria-live="polite">{copy === 'done' ? '昵称已复制' : copy === 'failed' ? '复制失败，请手动选择' : ''}</span>}
-            {forwarder && <span className="st-visit-forward">{forwarder}</span>}
+            {canCopy && <button className="st-visit-copy" aria-label="复制昵称" title={copy === 'done' ? '已复制' : copy === 'failed' ? '复制失败，请手动选择' : '复制昵称'} onClick={copyName}>{copy === 'done' ? '已复制' : '⧉'}</button>}
+            {canCopy && <span className="st-sr-only" role="status" aria-live="polite">{copy === 'done' ? '昵称已复制' : copy === 'failed' ? '复制失败，请手动选择' : ''}</span>}
+            {canCopy && <small className="st-muted">已登录</small>}
             {identity && <span className={`st-identity st-identity-${identity.tone}`}>{identity.label}</span>}
             {visitor.risk_tags?.map(tag => <em key={tag} className="st-visit-risk" title="来自风控台的风险标签">{tag}</em>)}
             {visit.group === 'day' && <span className="st-visit-group" title="按北京时间自然日汇总">按天汇总</span>}
@@ -72,7 +76,7 @@ export function VisitCard({ visit, onOpen, canCRM = false, now }: { visit: Visit
         {multi ? (
             <button className="st-visit-body st-visit-body-multi" onClick={onOpen} aria-label={`查看${name}本次访问的 ${materials.length} ${materialLabel}`}>
                 <span className="st-visit-batch-head">
-                    <span>来源:{sourceLabel(source)}</span>
+                    {entrySource}
                     <span>{materials.length} {materialLabel}</span>
                     {visit.visit_count && visit.visit_count > 1 && <span>{visit.visit_count} 次访问</span>}
                     {visit.engaged && <em className="st-visit-engaged" title="本次观看≥60秒，或本素材累计浏览≥3次，或视频看到80%以上；只反映浏览行为，不是意向等级">看得认真</em>}
@@ -94,7 +98,7 @@ export function VisitCard({ visit, onOpen, canCRM = false, now }: { visit: Visit
                 <span className="st-visit-thumb">{cover && !coverFailed ? <img src={cover} alt="" loading="lazy" onError={() => setCoverFailed(true)} /> : <span>{typeLabels[content.type] || '素材'}</span>}</span>
                 <span className="st-visit-title">{contentTitle(content)}</span>
                 <span className="st-visit-source">
-                    <span>来源:{sourceLabel(source)}</span>
+                    {entrySource}
                     {visit.engaged && <em className="st-visit-engaged" title="本次观看≥60秒，或本素材累计浏览≥3次，或视频看到80%以上；只反映浏览行为，不是意向等级">看得认真</em>}
                 </span>
             </button>
@@ -107,6 +111,6 @@ export function VisitCard({ visit, onOpen, canCRM = false, now }: { visit: Visit
             {visit.progress_omitted && <span>进度因数据量过大未加载</span>}
             <span>累计浏览{visit.content_page_views}次</span>
         </p>
-        <ConvertLeadButton visitor={visitor} canCRM={canCRM} />
+        <ConvertLeadButton visitor={visitor} canCRM={canCRM && identified} />
     </article>;
 }

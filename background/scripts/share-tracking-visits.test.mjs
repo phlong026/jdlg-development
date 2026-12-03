@@ -18,6 +18,65 @@ function load(file, overrides = {}) {
 const model = load('src/pages/shareTracking/model.ts');
 const normalized = value => JSON.parse(JSON.stringify(value));
 
+test('source distinguishes missing evidence, the verified link sharer and the upstream forwarder', () => {
+ const sender={visitor_key:'u:91',identity_state:'identified',nickname:'签发分享的用户'};
+ const upstream={visitor_key:'u:12',identity_state:'identified',nickname:'上一级账号'};
+ const htmlFor=(source,extra={})=>renderCard({...baseVisit,source,...extra});
+ assert.equal(model.sourceLabel(undefined),'来源未确认');
+ const confirmed=htmlFor({kind:'share',channel:'timeline',sharer:sender,forwarder:upstream},{group:'day'});
+ assert.match(confirmed,/首次进入来源/);assert.match(confirmed,/分享人[ ·]*签发分享的用户/);assert.match(confirmed,/上一级账号转发/);
+ const same=htmlFor({kind:'share',channel:'timeline',sharer:sender,forwarder:sender});
+ assert.equal(same.split('签发分享的用户').length-1,1);
+ assert.match(same,/签发分享的用户（转发）/);
+ for (const kind of ['unknown','direct','code_link']) assert.doesNotMatch(htmlFor({kind,sharer:sender,forwarder:upstream}),/签发分享的用户|上一级账号/);
+ assert.match(htmlFor({kind:'share', channel:'app_message',forwarder:upstream}),/分享人未确认/);
+ assert.doesNotMatch(htmlFor({kind:'share',channel:'app_message',forwarder:upstream}),/分享人[ ·]*上一级账号/);
+});
+
+test('timeline and detail use a random visit number for anonymous; placeholders never become copyable nicknames', () => {
+ const anon={...baseVisit.visitor,visitor_key:'a:'+'ab'.repeat(24),identity_state:'anonymous',nickname:'不公开的昵称'};
+ assert.equal(model.visitorName(anon),'匿名访客 · 访问编号 …ababab');
+ assert.match(renderCard({...baseVisit,visitor:anon}),/访问编号 …ababab/);
+ assert.equal(model.visitorName({...anon,visitor_key:'a:13000000000'}),'匿名访客');
+ const inconsistent = renderCard({...baseVisit, visitor:{...anon, identity_state:'identified'}});
+ assert.doesNotMatch(inconsistent,/不公开的昵称|复制昵称|https:\/\/example.test\/a.png/);
+ const blank={...baseVisit.visitor,visitor_key:'u:47',nickname:' '};
+ const html=renderCard({...baseVisit,visitor:blank});
+ assert.match(html,/用户 #47 · 未设置昵称/);assert.doesNotMatch(html,/复制昵称/);
+ assert.match(renderCard({...baseVisit,visitor:{...blank,identity_state:'deleted'}}),/已删除账号/);
+});
+
+test('only identified visitor details with CRM permission display the returned contact qualification', () => {
+ const real=load('src/pages/shareTracking/components.tsx',{react:React,'./model':model,'./evidence':{IntentEvidenceDetails:()=>null}});
+ let reply;
+ const details=load('src/pages/shareTracking/details.tsx',{
+  react:React,'./model':model,'../../api/shareTracking':{tracking:{}},
+  './components':{...real,useResource:()=>reply,Feedback:()=>null,Pager:()=>null},
+  './crmTarget':{CRMTargetButton:({visitor,canCRM})=>canCRM && visitor.crm_label ? React.createElement('button',null,'查看已有 CRM 档案') : null},
+  './convertLead':{ConvertLeadButton:({canCRM})=>canCRM ? React.createElement('button',null,'转为销售线索') : null},
+  './governance':{VisitorGovernance:()=>null},
+  './visitorShares':{VisitorSharesPanel:()=>null},'./visitorContents':{VisitorContentPanel:()=>null}
+ });
+ function render(result,canCRM=true,visitor={...baseVisit.visitor,crm_label:'已关联'}){
+  reply=result;return renderToStaticMarkup(React.createElement(details.VisitorDetails,{visitor,query:{owner:'one'},context:{can_crm:canCRM},changed(){}}));
+ }
+ const answer=status=>({data:{items:[],contact_status:status},loading:false,error:''});
+ assert.match(render(answer('ready')),/已授权使用账号手机号联系/);
+ assert.match(render(answer('not_ready')),/尚不能用账号手机号联系/);
+ assert.match(render(answer(undefined)),/联系资格未核实/);
+ assert.match(render(answer('ready')),/转为销售线索/);
+ assert.doesNotMatch(render(answer('not_ready')),/转为销售线索/);
+ assert.match(render(answer('not_ready')),/查看已有 CRM 档案/);
+ assert.match(render(answer(undefined)),/转为销售线索/);
+ assert.doesNotMatch(render({loading:true}),/已授权使用账号手机号联系|转为销售线索/);
+ assert.doesNotMatch(render({loading:false,error:'当前访问已失效',status:403}),/已授权使用账号手机号联系|转为销售线索|查看已有 CRM 档案/);
+ assert.doesNotMatch(render(answer('ready'),false),/转为销售线索|查看已有 CRM 档案/);
+ for(const result of [{loading:true},{error:'权限已变更',loading:false}]) assert.doesNotMatch(render(result),/已授权使用账号手机号联系/);
+ for(const kind of ['anonymous','deleted']) assert.doesNotMatch(render(answer('ready'),true,{...baseVisit.visitor,identity_state:kind}),/已授权使用账号手机号联系|联系资格未核实/);
+ assert.doesNotMatch(render(answer('ready'),false),/账号手机号联系|联系资格未核实/);
+});
+
+
 test('identified accounts without nicknames have a stable account label, anonymous visitors stay anonymous', () => {
   assert.equal(model.visitorName({ visitor_key: 'u:293', identity_state: 'identified', nickname: '' }), '用户 #293 · 未设置昵称');
   assert.equal(model.visitorName({ visitor_key: 'u:293', identity_state: 'identified', nickname: ' 林间访客 ' }), '林间访客');
@@ -52,7 +111,7 @@ test('query range feedback renders the recovery action instead of a blind retry'
 test('source labels follow the timeline rules', () => {
   assert.equal(model.sourceLabel({ kind: 'share', channel: 'app_message' }), '私发');
   assert.equal(model.sourceLabel({ kind: 'share', channel: 'timeline' }), '朋友圈');
-  assert.equal(model.sourceLabel({ kind: 'share' }), '未记录');
+  assert.equal(model.sourceLabel({ kind: 'share' }), '来源未确认');
   assert.equal(model.sourceLabel({ kind: 'code_link' }), '扫码·链接');
   assert.equal(model.sourceLabel({ kind: 'direct' }), '直接访问');
   assert.equal(model.sourceLabel({ kind: 'unknown', reason: 'unattributed' }), '来源未确认');

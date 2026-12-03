@@ -21,7 +21,7 @@ function runtime(name, api) {
   let definition;
   const storage = { token: 'account-one' }, navigation = [], toasts = [];
   const source = fs.readFileSync(path.join(__dirname, '../miniprogram/pages', name, name + '.ts'), 'utf8').replace(/\nexport \{\};?\s*$/, '');
-  vm.runInNewContext(source, { Page: value => definition = value, require: () => api,
+  vm.runInNewContext(source, { Page: value => definition = value, require: id => id.endsWith('/visitor-presentation') ? require('../miniprogram/pages/sharevisits/visitor-presentation') : api,
     wx: { getStorageSync: key => storage[key], hideShareMenu() {}, stopPullDownRefresh() {}, navigateTo: value => navigation.push(value.url), showToast: value => toasts.push(value.title), showModal() {} },
     Date, Promise, Number, String, Set, encodeURIComponent, setTimeout, clearTimeout, console });
   const page = { ...definition, data: structuredClone(definition.data), setData(value) { Object.assign(this.data, value); } };
@@ -199,9 +199,10 @@ test('原生跳转传入编码参数时只解码一次，访客和快照不会�
   let captured;
   const {page}=runtime('visitdetail',{listMyVisitorEntries:async(visitor,query)=>{captured={visitor,query};return {items:[],page_views:1}}});
   page.onLoad({visitor:'u%3A4',name:'%E9%99%88%E5%85%88%E7%94%9F',as_of:'2026-11-04T20%3A26%3A41.717493839Z'});
+  assert.equal(page.data.visitor_name,'陈先生');
   page._token='account-one';page._epoch=1;await page.loadCustomerEntries(true,1);
   assert.equal(captured.visitor,'u:4');assert.equal(captured.query.as_of,'2026-11-04T20:26:41.717493839Z');
-  assert.equal(page.data.visitor_name,'陈先生');
+  assert.equal(page.data.visitor_name,'用户 #4 · 未设置昵称');
   const {page:shares}=runtime('sharevisits',{});shares.onLoad({tab:'shares',title:'%E5%BA%AD%E9%99%A2',content_id:'c1'});assert.equal(shares.data.contentTitle,'庭院');
 });
 

@@ -2,6 +2,8 @@ package tracking
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 )
@@ -72,6 +74,26 @@ func findVisit(t *testing.T, items []Visit, visitor, content string) Visit {
 	return Visit{}
 }
 
+// Check the API response so a withheld sharer stays absent for older clients.
+func requireVisitSharer(t *testing.T, source VisitSource, want *VisitForwarder) {
+	t.Helper()
+	var wire map[string]json.RawMessage
+	if err := json.Unmarshal(marshal(source), &wire); err != nil {
+		t.Fatal(err)
+	}
+	raw, present := wire["sharer"]
+	if want == nil {
+		if present {
+			t.Fatalf("unexpected source.sharer = %s", raw)
+		}
+		return
+	}
+	var got VisitForwarder
+	if !present || json.Unmarshal(raw, &got) != nil || got != *want {
+		t.Fatalf("source.sharer = %s, want %+v", raw, *want)
+	}
+}
+
 func TestVisitsOneCardPerSessionAndContent(t *testing.T) {
 	s, m, scope, now := visitsFixture(t)
 	// Session 1: two views of content1 (a refresh) merge into one card.
@@ -110,6 +132,7 @@ func TestVisitsOneCardPerSessionAndContent(t *testing.T) {
 	if older.Source.Kind != "direct" {
 		t.Fatalf("source = %q, want direct", older.Source.Kind)
 	}
+	requireVisitSharer(t, older.Source, nil)
 	if list.Identified != 2 || list.Anonymous != 0 {
 		t.Fatalf("counts = %d/%d, want 2 identified visitors", list.Identified, list.Anonymous)
 	}
@@ -117,6 +140,17 @@ func TestVisitsOneCardPerSessionAndContent(t *testing.T) {
 
 func TestVisitsSourceChannelAndForwarder(t *testing.T) {
 	s, m, scope, now := visitsFixture(t)
+	resolveProfiles := s.ResolveVisitorProfiles
+	issuerBatches := 0
+	s.ResolveVisitorProfiles = func(ctx context.Context, ids []int64) (map[int64]VisitorProfile, error) {
+		if slices.Contains(ids, int64(100)) {
+			issuerBatches++
+			if !slices.Equal(ids, []int64{3, 100}) {
+				t.Errorf("issuer profile batch = %v, want both verified accounts", ids)
+			}
+		}
+		return resolveProfiles(ctx, ids)
+	}
 	at := now.Add(-6 * time.Hour)
 	// The salesperson sends privately: no forwarder shown.
 	seedShareMetric(m, "sales", "one", "u:100", "session-sales", "content1", 1, at)
@@ -140,21 +174,28 @@ func TestVisitsSourceChannelAndForwarder(t *testing.T) {
 	}
 	items := visitItems(t, list)
 	private := findVisit(t, items, "u:3", "content1")
+	if issuerBatches != 1 {
+		t.Fatalf("issuer profile batches = %d, want 1", issuerBatches)
+	}
 	if private.Source.Kind != "share" || private.Source.Channel != "app_message" || private.Source.Forwarder != nil {
 		t.Fatalf("salesperson share = %+v, want share/app_message without forwarder", private.Source)
 	}
+	requireVisitSharer(t, private.Source, &VisitForwarder{Key: "u:100", Nickname: "销售小王", State: "identified"})
 	forwarded := findVisit(t, items, "u:2", "content1")
 	if forwarded.Source.Channel != "timeline" || forwarded.Source.Forwarder == nil || forwarded.Source.Forwarder.Nickname != "心随我动" {
 		t.Fatalf("forwarded = %+v, want timeline via 心随我动", forwarded.Source)
 	}
+	requireVisitSharer(t, forwarded.Source, forwarded.Source.Forwarder)
 	anon := findVisit(t, items, "u:1", "content2")
 	if anon.Source.Kind != "share" || anon.Source.Channel != "" || anon.Source.Forwarder == nil || anon.Source.Forwarder.State != "anonymous" {
 		t.Fatalf("anonymous forward = %+v, want unreported channel and anonymous forwarder", anon.Source)
 	}
+	requireVisitSharer(t, anon.Source, anon.Source.Forwarder)
 	code := findVisit(t, items, "u:2", "content2")
 	if code.Source.Kind != "code_link" || code.Source.Forwarder != nil {
 		t.Fatalf("code visit = %+v, want code_link", code.Source)
 	}
+	requireVisitSharer(t, code.Source, nil)
 
 	only, e := s.Visits(context.Background(), scope, Filter{Owner: "one", Channel: "timeline"})
 	if e != nil {
@@ -476,6 +517,10 @@ func TestVisitsForwarderIdentityAndDeletion(t *testing.T) {
 	if got := findVisit(t, items, "u:3", "content2").Source.Forwarder; got != nil {
 		t.Fatalf("staged-deletion forwarder = %+v, want none", got)
 	}
+	requireVisitSharer(t, findVisit(t, items, "u:2", "content1").Source, &VisitForwarder{Key: "u:3", Nickname: "心随我动", State: "identified"})
+	requireVisitSharer(t, findVisit(t, items, "u:2", "content2").Source, &VisitForwarder{Key: "u:100", Nickname: "销售小王", State: "identified"})
+	requireVisitSharer(t, findVisit(t, items, "u:3", "content1").Source, nil)
+	requireVisitSharer(t, findVisit(t, items, "u:3", "content2").Source, nil)
 }
 
 func TestVisitsNeverReadAnotherOwnersShare(t *testing.T) {
@@ -496,6 +541,64 @@ func TestVisitsNeverReadAnotherOwnersShare(t *testing.T) {
 	if src := items[0].Source; src.Kind != "share" || src.Channel != "" || src.Forwarder != nil {
 		t.Fatalf("source = %+v, want no channel or forwarder from another owner", src)
 	}
+	requireVisitSharer(t, items[0].Source, nil)
+}
+
+func TestVisitsGroupedSharerUsesFirstEntry(t *testing.T) {
+	s, m, scope, now := visitsFixture(t)
+	at := now.Add(-2 * time.Hour)
+	seedShareMetric(m, "first", "one", "u:100", "designer-session", "content1", 1, at)
+	seedShareMetric(m, "next", "one", "u:3", "second-sender", "content2", 1, at)
+	visitPV(m, "first-read", "one", "u:1", "first-session", "content1", "sid-first", at.Add(time.Minute), 1000)
+	visitPV(m, "second-read", "one", "u:1", "second-session", "content2", "sid-next", at.Add(2*time.Minute), 5000)
+	visitPV(m, "direct-read", "one", "u:2", "direct-session", "content1", "", at.Add(time.Minute), 1000)
+	visitPV(m, "same-session-later", "one", "u:2", "direct-session", "content1", "sid-first", at.Add(90*time.Second), 1000)
+	visitPV(m, "later-read", "one", "u:2", "later-session", "content2", "sid-next", at.Add(2*time.Minute), 5000)
+	for _, group := range []string{"batch", "day"} {
+		t.Run(group, func(t *testing.T) {
+			list, err := s.Visits(context.Background(), scope, Filter{Group: group})
+			if err != nil {
+				t.Fatal(err)
+			}
+			items := visitItems(t, list)
+			if len(items) != 2 {
+				t.Fatalf("got %d groups, want 2", len(items))
+			}
+			requireVisitSharer(t, findVisit(t, items, "u:1", "content2").Source, &VisitForwarder{Key: "u:100", Nickname: "销售小王", State: "identified"})
+			requireVisitSharer(t, findVisit(t, items, "u:2", "content2").Source, nil)
+		})
+	}
+}
+
+func TestVisitsSharerRespectsOwnerSessionAndCurrentDeletion(t *testing.T) {
+	s, m, scope, now := visitsFixture(t)
+	scope.Owners = append(scope.Owners, "two")
+	at := now.Add(-4 * time.Hour)
+	cutoff := at.Add(30 * time.Minute)
+	// A shared device links only the issuing session to an account in that scope.
+	seedShareMetric(m, "old-device", "one", "a:shared-device", "old-session", "content1", 1, at)
+	seedShareMetric(m, "new-device", "one", "a:shared-device", "new-session", "content2", 1, at)
+	visitPV(m, "old-device-read", "one", "u:1", "reader-a", "content1", "sid-old-device", at.Add(time.Minute), 1000)
+	visitPV(m, "new-device-read", "one", "u:1", "reader-b", "content2", "sid-new-device", at.Add(time.Minute), 1000)
+	_ = m.Put(record("identity", "new-session", "one", at.Add(2*time.Minute), map[string]string{"original_visitor_key": "a:shared-device", "visitor_key": "u:3"}))
+	_ = m.Put(record("identity", "old-session", "two", at.Add(2*time.Minute), map[string]string{"original_visitor_key": "a:shared-device", "visitor_key": "u:100"}))
+	// A legacy visit cannot borrow a share from another accessible owner.
+	visitPV(m, "cross-owner-read", "two", "u:2", "reader-c", "content1", "sid-new-device", at.Add(time.Minute), 1000)
+	// Privacy deletion is current even when the requested snapshot predates login.
+	seedShareMetric(m, "later-login", "one", "a:linked-later", "late-session", "content2", 1, at)
+	visitPV(m, "later-login-read", "one", "u:2", "reader-d", "content2", "sid-later-login", at.Add(time.Minute), 1000)
+	_ = m.Put(record("identity", "late-session", "one", cutoff.Add(time.Minute), map[string]string{"original_visitor_key": "a:linked-later", "visitor_key": "u:77"}))
+	_ = m.Put(record("deletion", "u:77", "", cutoff.Add(2*time.Minute), map[string]bool{"in_progress": true}))
+	list, err := s.Visits(context.Background(), scope, Filter{AsOf: cutoff})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := visitItems(t, list)
+	anonymous := visitorPresentation("a:shared-device")
+	requireVisitSharer(t, findVisit(t, items, "u:1", "content1").Source, &VisitForwarder{Key: anonymous.Key, State: "anonymous", Nickname: anonymous.Nickname})
+	requireVisitSharer(t, findVisit(t, items, "u:1", "content2").Source, &VisitForwarder{Key: "u:3", State: "identified", Nickname: "心随我动"})
+	requireVisitSharer(t, findVisit(t, items, "u:2", "content1").Source, nil)
+	requireVisitSharer(t, findVisit(t, items, "u:2", "content2").Source, nil)
 }
 
 func TestVisitsContentViewsMatchVisitorMaterialCard(t *testing.T) {

@@ -22,6 +22,8 @@ for (const extension of ['js', 'json', 'wxml', 'wxss']) {
     ? value.replaceAll("wx.getStorageSync('token')", "'offline-customer-ui-fixture'")
     : value);
 }
+const presentation = 'pages/sharevisits/visitor-presentation.js';
+write('miniprogram/' + presentation, fs.readFileSync(path.join(source, presentation)));
 for (const extension of ['js', 'json', 'wxml']) {
   const file = `components/navigation-bar/navigation-bar.${extension}`;
   write('miniprogram/' + file, fs.readFileSync(path.join(source, file)));

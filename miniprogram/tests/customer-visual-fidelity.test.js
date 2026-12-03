@@ -10,7 +10,7 @@ function runtime(name, api = {}, channel) {
   let token = 'account-one';
   const navigations = [];
   vm.runInNewContext(fs.readFileSync(path.join(root, name, name + '.js'), 'utf8'), {
-    Page: value => { definition = value; }, require: () => api,
+    Page: value => { definition = value; }, require: id => id.endsWith('/visitor-presentation') ? require(path.join(root,'sharevisits/visitor-presentation')) : api,
     wx: { getStorageSync: () => token, hideShareMenu() {}, navigateTo: value => navigations.push(value) },
     console, setTimeout, clearTimeout, Date, Promise, Number, String, encodeURIComponent,
   });
@@ -110,7 +110,7 @@ test('customer detail uses returned identity and keeps recent entries separate f
   h.page.onLoad({ visitor: 'u:77' }); h.page._token = 'account-one'; h.page._epoch = 1;
   await h.page.loadCustomerEntries(true, 1);
   assert.equal(h.page.data.customerAvatar, 'https://avatar.example/77');
-  assert.equal(h.page.data.customerIdentityLabel, '已识别');
+  assert.equal(h.page.data.customerIdentityLabel, '已登录账号');
   assert.equal(h.page.data.visibleEntries.length, 2);
   assert.equal(h.page.data.entries.length, 4);
   h.page.toggleEntries();

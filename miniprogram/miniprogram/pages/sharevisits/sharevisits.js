@@ -1,5 +1,6 @@
 'use strict';
 const api = require('../../utils/phase3-api');
+const { visitorPresentation } = require('./visitor-presentation');
 function routeValue(value) { try { return decodeURIComponent(String(value || '')); } catch (_) { return String(value || ''); } }
 const { resolveProtectedMediaURL } = require('../../utils/protected-media');
 
@@ -38,12 +39,15 @@ function displayChannel(value) {
   if (value === 'timeline') return '朋友圈';
   return '分享方式未记录';
 }
-function visitSourceText(source) {
-  source = source || {};
-  if (source.channel === 'app_message') return '微信分享';
-  if (source.channel === 'timeline') return '朋友圈';
+function visitSourceText(source, shareID) {
+  if (!source || source.kind === 'unknown') return '来源未确认';
+  if (source.kind === 'direct') return '直接访问';
   if (['code_link', 'link', 'qrcode', 'qr_code'].includes(source.kind)) return '链接或扫码';
-  return '未知';
+  if (source.kind !== 'share') return '来源未确认';
+  const channel = { app_message: '微信分享', timeline: '朋友圈' }[source.channel];
+  // /my-visits 仅回传当前设计师分享范围内的访问，按人汇总和项目动态不使用此判断。
+  if (typeof shareID === 'string' && shareID.trim()) return channel ? '来自我的分享 · ' + channel : '来自我的分享';
+  return channel ? channel + ' · 分享人未确认' : '来源未确认';
 }
 function visitIntentText(level) { return { high: '高意向', medium: '中意向', low: '低意向', unknown: '待判断' }[level] || ''; }
 function visitMedia(type, watch) {
@@ -110,7 +114,7 @@ Page({
     rangeOptions: ['全部', '近3天', '近7天', '近30天', '自定义'], rangeIndex: 3, filterStart: '', filterEnd: '',
     customRangeOpen: false, customStartDate: '', customEndDate: '',
     intentOptions: ['全部意向', '高意向', '中意向', '低意向', '待判断'], intentIndex: 0,
-    sourceOptions: ['全部来源', '微信分享', '朋友圈', '来源未知'], sourceIndex: 0, customerChannel: '',
+    sourceOptions: ['全部来源', '微信分享', '朋友圈', '来源未确认'], sourceIndex: 0, customerChannel: '',
     sortOptions: ['最近访问', '浏览次数', '停留时长'], sortIndex: 0,
     customerViewMode: 'visits', customerVisits: [], customerVisitsCursor: '', customerVisitsAsOf: '', customerVisitLoading: true, customerVisitLoadingMore: false, customerVisitError: '',
     customers: [], customers_cursor: '', customers_as_of: '', customerQuery: '', customerIntent: '', customerLoading: true, customerLoadingMore: false, customerError: '',
@@ -386,7 +390,7 @@ Page({
       this.acceptShareWindow(page);
       const rows = (page.items || []).map(item => ({
         visitor_key: item.visitor_key,
-        nickname: item.nickname || (item.identity_state === 'identified' ? '已识别访客' : '匿名访客'), avatar: item.avatar_url || '',
+        ...visitorPresentation(item),
         project_activity_count: Number(item.project_activity_count || 0), views: Number(item.page_views || 0),
         intent_level: item.intent && item.intent.level ? item.intent.level : '',
         last_visit_text: displayTime(item.last_visit), last_visit_short_text: compactTime(item.last_visit),
@@ -434,9 +438,9 @@ Page({
         const media = visitMedia(item.type, watch);
         return {
           visit_key: item.view_id || [visitor.visitor_key, item.occurred_at, item.content_id].join(':'), visitor_key: visitor.visitor_key || '',
-          nickname: visitor.nickname || (visitor.identity_state === 'identified' ? '已识别访客' : '匿名访客'), avatar: visitor.avatar_url || '', can_copy_name: visitor.identity_state === 'identified' && !!String(visitor.nickname || '').trim(),
+          ...visitorPresentation(visitor),
           intent_level: intentLevel, intent_text: visitIntentText(intentLevel), title: displayTitle(item), occurred_at: item.occurred_at, occurred_text: displayVisitTime(item.occurred_at), occurred_short_text: compactTime(item.occurred_at),
-          source_text: visitSourceText(item.source), duration_short_text: (watch > 0 ? '观看' : '停留') + formatDuration(watch > 0 ? watch : visible), views_short_text: '累计' + Number(item.content_page_views || 1) + '次', duration_text: watch > 0 ? '本次观看' + formatDuration(watch) : '本次停留' + formatDuration(visible),
+          source_text: visitSourceText(item.source, item.share_id), duration_short_text: (watch > 0 ? '观看' : '停留') + formatDuration(watch > 0 ? watch : visible), views_short_text: '累计' + Number(item.content_page_views || 1) + '次', duration_text: watch > 0 ? '本次观看' + formatDuration(watch) : '本次停留' + formatDuration(visible),
           progress_text: progressAvailable ? '进度' + Math.min(100, Math.max(0, Number(item.progress_pct || 0))) + '%' : '', views_text: '累计浏览' + Number(item.content_page_views || 1) + '次',
           coverAsset: item.cover || null, cover: '', cover_error: false, content_type: item.type || '', media_kind: media.kind, media_icon: media.icon,
           content_id: item.content_id || '', content_version: Number(item.content_version || 0), route_key: item.route_key || '',

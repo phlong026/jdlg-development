@@ -40,6 +40,7 @@ function pageHarness(name, api, wxOverrides = {}) {
   }, wxOverrides);
   vm.runInNewContext(source, { Page(value) { definition = value; }, wx, require(id) {
     if (id === '../../utils/phase3-api') return api;
+    if (id.endsWith('/visitor-presentation')) return require(path.join(root, 'pages/sharevisits/visitor-presentation'));
     if (id === '../../utils/workbench-organization') return require('./workbench-organization-runtime')(wx);
     if (id === '../../utils/protected-media') return { resolveProtectedMediaURL: async url => url };
     if (id === '../../utils/article-document') return require(path.join(root, 'utils/article-document.js'));

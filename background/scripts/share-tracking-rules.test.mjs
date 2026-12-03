@@ -194,7 +194,8 @@ test('visitor session detail preserves unknown attribution and share-count seman
   {source:'unknown',entry_share_id:'inconsistent-old-share',expected:'来源未确认'},
   {source:'share',entry_share_id:'valid-share',expected:'通过分享进入'},
   {source:'direct',expected:'直接访问'},
-  {expected:'直接访问'},
+  {expected:'来源未确认'},
+  {entry_share_id:'unverified-legacy-share',expected:'来源未确认'},
  ]){
   let index=0;const slots=[];
   const react={...React,useRef(init){const i=index++;if(!(i in slots))slots[i]={current:init};return slots[i]},useState(init){const i=index++;if(!(i in slots))slots[i]=typeof init==='function'?init():init;return[slots[i],value=>{slots[i]=typeof value==='function'?value(slots[i]):value}]}};

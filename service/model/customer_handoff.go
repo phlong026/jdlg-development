@@ -18,6 +18,26 @@ type MyCustomerHandoff struct {
 	ContactReady   bool       `json:"contact_ready"`
 }
 
+// Match accountPhoneOn and the open lead selected by ConvertTrackingLead,
+// without returning a phone or the customer's consultation details.
+const contactReadinessColumns = `COALESCE(b.accepted,0),COALESCE(b.revision,0),COALESCE(b.purpose,''),COALESCE(b.consent_version,''),
+ (COALESCE((SELECT TRIM(p.identity_key)<>'' FROM user_identities p WHERE p.user_id=u.id AND p.identity_type='phone' ORDER BY p.id DESC LIMIT 1),0)
+ AND COALESCE((SELECT cur.phone_source FROM customer_leads cur WHERE cur.user_id=u.id AND cur.status IN ('new','contacted')
+ ORDER BY cur.updated_at DESC,cur.id DESC LIMIT 1),'')<>'` + CustomerLeadPhoneSourceOnlineOnly + `')`
+
+func (m *CustomerServiceModel) AccountPhoneContactReady(ctx context.Context, customer int64) (bool, error) {
+	if m == nil || m.DB == nil || customer <= 0 {
+		return false, errors.New("customer contact status unavailable")
+	}
+	var consent businessContactConsentState
+	var phoneAvailable bool
+	err := m.DB.QueryRowContext(ctx, `SELECT `+contactReadinessColumns+`
+ FROM users u LEFT JOIN business_contact_consents b ON b.user_id=u.id
+ WHERE u.id=? AND u.user_type='miniprogram' AND COALESCE(u.status,'active')='active'`, customer).
+		Scan(&consent.Accepted, &consent.Revision, &consent.Purpose, &consent.Version, &phoneAvailable)
+	return phoneAvailable && validBusinessContactConsent(consent), err
+}
+
 func (m *CustomerServiceModel) MyCustomerHandoff(ctx context.Context, actor, customer int64) (MyCustomerHandoff, error) {
 	all, err := m.MyCustomerHandoffs(ctx, actor, []int64{customer})
 	if err != nil {
@@ -52,8 +72,7 @@ func (m *CustomerServiceModel) MyCustomerHandoffs(ctx context.Context, actor int
 	if len(slots) == 0 {
 		return out, nil
 	}
-	rows, err := m.DB.QueryContext(ctx, `SELECT u.id,COALESCE(b.accepted,0),COALESCE(b.revision,0),COALESCE(b.purpose,''),COALESCE(b.consent_version,''),
- EXISTS(SELECT 1 FROM user_identities p WHERE p.user_id=u.id AND p.identity_type='phone' AND TRIM(p.identity_key)<>''),
+	rows, err := m.DB.QueryContext(ctx, `SELECT u.id,`+contactReadinessColumns+`,
  COALESCE(l.status,''),COALESCE(l.assigned_to,''),l.next_followup_at
  FROM users u LEFT JOIN business_contact_consents b ON b.user_id=u.id
  LEFT JOIN customer_leads l ON l.id=(SELECT e.lead_id FROM customer_service_events e JOIN customer_leads c ON c.id=e.lead_id AND c.user_id=e.user_id
@@ -67,14 +86,14 @@ func (m *CustomerServiceModel) MyCustomerHandoffs(ctx context.Context, actor int
 	for rows.Next() {
 		var customer int64
 		var state businessContactConsentState
-		var phoneExists bool
+		var phoneAvailable bool
 		var assigned string
 		var next sql.NullTime
 		var value MyCustomerHandoff
-		if err = rows.Scan(&customer, &state.Accepted, &state.Revision, &state.Purpose, &state.Version, &phoneExists, &value.Status, &assigned, &next); err != nil {
+		if err = rows.Scan(&customer, &state.Accepted, &state.Revision, &state.Purpose, &state.Version, &phoneAvailable, &value.Status, &assigned, &next); err != nil {
 			return nil, err
 		}
-		value.ContactReady = validBusinessContactConsent(state) && phoneExists
+		value.ContactReady = validBusinessContactConsent(state) && phoneAvailable
 		value.Converted = value.Status != ""
 		value.Assigned = value.Converted && assigned != ""
 		if value.Converted && next.Valid {

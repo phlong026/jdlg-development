@@ -277,8 +277,10 @@ func TestEntryAttributionStatesAndNavigationAreNotDirect(t *testing.T) {
 				t.Fatal(rs)
 			}
 			wantKind, channel := "unknown", "unknown"
+			var wantSharer *VisitForwarder
 			if tc.status == "share" {
 				wantKind, channel = "share", "timeline"
+				wantSharer = &VisitForwarder{Key: "u:1", State: "identified"}
 			}
 			for _, raw := range []bool{false, true} {
 				if raw {
@@ -294,6 +296,7 @@ func TestEntryAttributionStatesAndNavigationAreNotDirect(t *testing.T) {
 				if len(items) != 1 || items[0].Source.Kind != wantKind || wantKind == "unknown" && items[0].Source.Reason != tc.status {
 					t.Fatalf("raw=%v visits = %+v", raw, items)
 				}
+				requireVisitSharer(t, items[0].Source, wantSharer)
 				direct, err := s.Visits(ctx, scope, Filter{Channel: "direct"})
 				if err != nil || len(visitItems(t, direct)) != 0 {
 					t.Fatalf("raw=%v unknown/share mislabeled direct: %+v %v", raw, direct, err)

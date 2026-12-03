@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"os"
@@ -8,6 +9,68 @@ import (
 
 	_ "github.com/go-sql-driver/mysql"
 )
+
+func TestMySQLContactReadinessUsesActiveAccountCurrentGrantAndLatestBinding(t *testing.T) {
+	dsn := os.Getenv("JDLG_TEST_MYSQL_DSN")
+	if dsn == "" {
+		t.Skip("requires disposable JDLG_TEST_MYSQL_DSN")
+	}
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for _, q := range []string{
+		"CREATE TEMPORARY TABLE users (id BIGINT PRIMARY KEY, user_type VARCHAR(24), status VARCHAR(16))",
+		"CREATE TEMPORARY TABLE business_contact_consents (user_id BIGINT PRIMARY KEY, accepted TINYINT, revision BIGINT, purpose VARCHAR(96), consent_version VARCHAR(40))",
+		"CREATE TEMPORARY TABLE user_identities (id BIGINT PRIMARY KEY AUTO_INCREMENT, user_id BIGINT, identity_type VARCHAR(24), identity_key VARCHAR(40))",
+		"CREATE TEMPORARY TABLE customer_leads (id BIGINT PRIMARY KEY, user_id BIGINT, status VARCHAR(32), updated_at DATETIME, phone_source VARCHAR(32))",
+		"INSERT INTO users VALUES (41,'miniprogram','active'),(42,'miniprogram','banned')",
+		"INSERT INTO user_identities (user_id,identity_type,identity_key) VALUES (41,'phone','13800000000')",
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := NewCustomerServiceModel(db)
+	assertReady := func(want bool) {
+		t.Helper()
+		got, err := m.AccountPhoneContactReady(context.Background(), 41)
+		if err != nil || got != want {
+			t.Fatalf("contact readiness %v, want %v, err %v", got, want, err)
+		}
+	}
+	assertReady(false)
+	if _, err := db.Exec("INSERT INTO business_contact_consents VALUES (41,1,1,?,?)", BusinessContactConsentPurpose, BusinessContactConsentVersion); err != nil {
+		t.Fatal(err)
+	}
+	assertReady(true)
+	// The current consultation's online-only choice survives an older account grant.
+	// A closed lead does not prevent a future, independently authorized contact.
+	if _, err := db.Exec("INSERT INTO customer_leads VALUES (1,41,'new',NOW(),'online_only')"); err != nil {
+		t.Fatal(err)
+	}
+	assertReady(false)
+	if _, err := db.Exec("UPDATE customer_leads SET status='converted' WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	assertReady(true)
+	if _, err := db.Exec("UPDATE business_contact_consents SET accepted=0 WHERE user_id=41"); err != nil {
+		t.Fatal(err)
+	}
+	assertReady(false)
+	if _, err := db.Exec("UPDATE business_contact_consents SET accepted=1,revision=2 WHERE user_id=41"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO user_identities (user_id,identity_type,identity_key) VALUES (41,'phone','')"); err != nil {
+		t.Fatal(err)
+	}
+	assertReady(false)
+	if _, err := m.AccountPhoneContactReady(context.Background(), 42); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("inactive account returned contact state: %v", err)
+	}
+}
 
 // This integration test uses connection-local temporary tables that shadow the
 // real schema, so it can exercise MySQL row/update semantics without mutating
@@ -30,6 +93,7 @@ func TestMySQLConsentUpgradesLegacyLeadOnlyInsideAuthorizedTransaction(t *testin
 	for name, ddl := range map[string]string{
 		"customer_leads": `CREATE TEMPORARY TABLE customer_leads (
 			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+			identity_type VARCHAR(64) NOT NULL DEFAULT '',
 			name VARCHAR(64) NOT NULL DEFAULT '', phone VARCHAR(32) NOT NULL DEFAULT '', phone_source VARCHAR(32) NOT NULL DEFAULT 'legacy_unknown',
 			phone_consent_revision BIGINT UNSIGNED NOT NULL DEFAULT 0, wechat VARCHAR(128) NOT NULL DEFAULT '', enterprise_wechat_contact VARCHAR(128) NOT NULL DEFAULT '',
 			demand_summary TEXT, house_floors VARCHAR(64) NOT NULL DEFAULT '', house_style VARCHAR(64) NOT NULL DEFAULT '', land_width VARCHAR(64) NOT NULL DEFAULT '',

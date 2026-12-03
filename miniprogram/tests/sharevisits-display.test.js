@@ -6,7 +6,7 @@ function runtime(items,stubs){
  stubs=stubs||{};
  let definition;const navigation=[], dialogs=[], toasts=[];
  const apiStub=Object.assign({listMyShares:async()=>({items}),listMyVisitors:async(query)=>({items:(stubs.__visitors||[]).filter(v=>!query.q||(v.nickname||'').includes(query.q))}),listMyContentStats:async()=>({items:[]}),listMyVisitorEntries:async()=>({items:[]})},stubs);
- vm.runInNewContext(source(),{Page:o=>definition=o,wx:{getStorageSync:()=> 'login-token',hideShareMenu(){},navigateTo:o=>navigation.push(o.url),showModal:o=>dialogs.push(o),showToast:o=>toasts.push(o)},require:()=>apiStub,Promise,Date,Number,String,encodeURIComponent,setTimeout,clearTimeout,console});
+ vm.runInNewContext(source(),{Page:o=>definition=o,wx:{getStorageSync:()=> 'login-token',hideShareMenu(){},navigateTo:o=>navigation.push(o.url),showModal:o=>dialogs.push(o),showToast:o=>toasts.push(o)},require:id=>id.endsWith('/visitor-presentation')?require(path.join(root,'visitor-presentation')):apiStub,Promise,Date,Number,String,encodeURIComponent,setTimeout,clearTimeout,console});
  const page={...definition,data:structuredClone(definition.data),setData(value){Object.assign(this.data,value)}};
  return {page,navigation,dialogs,toasts};
 }

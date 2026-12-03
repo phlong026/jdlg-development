@@ -18,7 +18,16 @@ export interface CRMTarget { target_kind: 'customer'; customer_id: string; busin
 export interface LatestVisit { page_view_id: string; started_at: string; visible_ms: number; content_id?: string; content_version?: number; }
 export interface Visitor { latest_visit?: LatestVisit; visitor_key: string; nickname?: string; avatar_url?: string; identity_state: 'identified' | 'anonymous' | 'deleted'; /** 账号自选身份（乡墅业主/设计师/施工队/建材商/机构用户），空=尚未确认；用于精准客户门控展示 */ identity_type?: string; crm_label?: string; last_visit: string; page_views: number; /** 当前筛选范围内主动发起转发的次数（不含后台生成的码/链接；微信不回传是否送达） */ share_count: number; /** 近7天浏览/转发小计；缺失表示筛选范围未覆盖近7天，显示“—”而非 0 */ recent_page_views?: number; recent_share_count?: number; visible_ms: number; session_count: number; intent: IntentEvidence; /** 风控联动：已识别访客的风险标签（同设备多账号/近期换绑/任务失败异常/支付异常） */ risk_tags?: string[]; }
 /** 客户查看时间线的一张卡：同一会话内对同一素材的浏览合并为一次访问 */
-export interface VisitSource { kind: 'share' | 'code_link' | 'direct' | 'unknown'; /** app_message=私发，timeline=朋友圈；为创建分享时的目标渠道，非送达凭证 */ channel?: string; /** 令牌或来源无法确认时的安全状态，不含令牌详情 */ reason?: string; /** 直接上一级转发人；销售本人发出的不返回 */ forwarder?: { visitor_key: string; nickname: string; identity_state: 'identified' | 'anonymous' | 'deleted' }; }
+type SourceVisitor = Pick<Visitor, 'visitor_key' | 'nickname' | 'identity_state'>;
+export interface VisitSource {
+    kind: 'share' | 'code_link' | 'direct' | 'unknown';
+    channel?: string;
+    reason?: string;
+    /** 当前权限内已核实的入口分享人。 */
+    sharer?: SourceVisitor;
+    /** 仅在能够识别为转发时返回。 */
+    forwarder?: SourceVisitor;
+}
 /** 视频：去重完成度（封顶100%）与完整重播遍数；文章：最深滚动位置；无数据时整体省略 */
 export interface VisitProgress { kind: 'video' | 'article'; percent: number; plays?: number; }
 export interface VisitMaterial { content: { content_id: string; content_version: number; title: string; type: string; status: string; cover?: Asset; route_key?: string; content_accessible: boolean }; started_at: string; ended_at: string; visible_ms: number; page_views: number; progress?: VisitProgress; engaged: boolean; }
@@ -33,6 +42,7 @@ export interface VisitorShare { share_id: string; occurred_at: string; route_key
 export interface Content { identified_count?: number; anonymous_count?: number;  read_only?: boolean; route_key?: string; version_mode?: string; content_id: string; version: number; revision: number; title: string; type: string; presentation?: 'article' | 'gallery' | 'video'; status: 'draft' | 'published' | 'revoked'; cover?: Asset; media: Asset[]; body: string; body_format?: 'plain' | 'rich_text' | 'article_v2'; source_url?: string; source_note?: string; rights: 'own' | 'authorized'; owner_id?: string; page_views: number; /** 筛选范围内被客户主动转发的次数（不含后台生成的码/链接） */ share_count?: number; visible_ms: number; last_visit?: string; published_at?: string; }
 export interface PageView { page_view_id: string; route_key: string; title?: string; content_id?: string; content_version?: number; previous_page_view_id?: string; share_id?: string; started_at: string; ended_at?: string; visible_ms: number; quality_flags: string[]; }
 export interface Session { session_id: string; started_at: string; last_active_at: string; entry_share_id?: string; source: string; page_views: PageView[]; }
+export interface VisitorSessions extends Page<Session> { contact_status?: 'ready' | 'not_ready'; }
 /** 渠道视角：历史线索数只表示下游账号曾产生过线索，不表示本渠道新增或成交。 */
 export interface ChannelSummary { visitor_key: string; nickname?: string; identity_type?: string; share_count: number; brought_visitors: number; brought_identified: number; brought_high: number; converted_leads: number | null; lead_history_available?: boolean; }
 export interface TrackingEvent { event_id: string; event_type: string; occurred_at: string; received_at: string; content_version?: number; target_content_id?: string; visible_delta_ms?: number; scroll_depth?: number; current_time_ms?: number; video_watch_ms?: number; unique_played_ms?: number; video_duration_ms?: number; quality_flags: string[]; }
@@ -82,7 +92,7 @@ export const tracking = {
     content: (id: string, params: Record<string, unknown>, signal?: AbortSignal) => trackingRequest<Content & Snapshot>(`/contents/${encodeURIComponent(id)}`, { params, signal }),
     contentVisitors: (id: string, params: Record<string, unknown>, signal?: AbortSignal) => trackingRequest<Page<Visitor>>(`/contents/${encodeURIComponent(id)}/visitors`, { params, signal }),
     visitorContents: (id: string, params: Record<string, unknown>, signal?: AbortSignal) => trackingRequest<Page<VisitorContent>>(`/visitors/${encodeURIComponent(id)}/contents`, { params, signal }),
-    sessions: (id: string, params: Record<string, unknown>, signal?: AbortSignal) => trackingRequest<Page<Session>>(`/visitors/${encodeURIComponent(id)}/sessions`, { params, signal }),
+    sessions: (id: string, params: Record<string, unknown>, signal?: AbortSignal) => trackingRequest<VisitorSessions>(`/visitors/${encodeURIComponent(id)}/sessions`, { params, signal }),
     visitorShares: (id: string, params: Record<string, unknown>, signal?: AbortSignal) => trackingRequest<Page<VisitorShare>>(`/visitors/${encodeURIComponent(id)}/shares`, { params, signal }),
     channels: (params: Record<string, unknown>, signal?: AbortSignal) => trackingRequest<Page<ChannelSummary>>('/channels', { params, signal }),
     events: (id: string, params: Record<string, unknown>, signal?: AbortSignal) => trackingRequest<Page<TrackingEvent>>(`/page-views/${encodeURIComponent(id)}/events`, { params, signal }),

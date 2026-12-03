@@ -606,8 +606,31 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 			trackingResponse(c, nil, e)
 			return
 		}
-		v, e := svc.Sessions(c.Request.Context(), sc(c), c.Param("id"), f)
-		trackingResponse(c, v, e)
+		scope, key := sc(c), c.Param("id")
+		v, e := svc.Sessions(c.Request.Context(), scope, key, f)
+		if e != nil {
+			trackingResponse(c, nil, e)
+			return
+		}
+		// Only a successful, scoped session read establishes access to this visitor.
+		out := struct {
+			tracking.List
+			ContactStatus string `json:"contact_status,omitempty"`
+		}{List: v}
+		if account, identified := trackingVisitorAccount(key); identified && scope.CRM && customerServiceModel != nil {
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
+			defer cancel()
+			ready, err := customerServiceModel.AccountPhoneContactReady(ctx, account)
+			switch {
+			case err == nil && ready:
+				out.ContactStatus = "ready"
+			case err == nil:
+				out.ContactStatus = "not_ready"
+			case !errors.Is(err, sql.ErrNoRows):
+				log.Printf("[Tracking] read visitor contact readiness failed: %v", err)
+			}
+		}
+		trackingResponse(c, out, nil)
 	})
 	mg.GET("/visitors/:id/shares", func(c *gin.Context) {
 		if !view(c) {
