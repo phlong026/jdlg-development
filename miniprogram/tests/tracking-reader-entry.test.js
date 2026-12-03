@@ -15,7 +15,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const untilReady = async (page, tries = 20) => { for (let i = 0; i < tries && !page.data.contentReady; i++) await settle(); };
 const direct = { content_id: 'content_one', content_version: '1', st: 'original_share' };
 
-function runtime({ accepted = false, deferScene = false, deferConfig = false, profileGate = false, presentation = 'article' } = {}) {
+function runtime({ failShares = false, accepted = false, deferScene = false, deferConfig = false, profileGate = false, presentation = 'article' } = {}) {
   let pageDefinition, appDefinition, currentPage, mono = 1000;
   const storage = accepted ? { share_tracking_consent_v1: { version: 'v1' } } : {};
   const reads = [];
@@ -61,6 +61,7 @@ function runtime({ accepted = false, deferScene = false, deferConfig = false, pr
       }
       if (suffix === '/shares') {
         shares.push({ ...request.data });
+        if (failShares) return request.success({statusCode: 503, data: {code: 503}});
         return ok(request, { share_id: 'new-share', share_token: 'outgoing_token' });
       }
       if (suffix === '/events/batch') {
@@ -320,6 +321,7 @@ for (const presentation of ['article', 'gallery', 'video']) test(`workbench ${pr
   assert.ok(t.shownMenus.some(menu => menu.menus.includes('shareAppMessage')));
   const timeline = t.page.onShareTimeline();
   assert.doesNotMatch(timeline.query, /(?:^|&)workbench_preview=1(?:&|$)/);
+  assert.match(timeline.query, /(?:^|&)untracked_share=1(?:&|$)/);
   if (presentation === 'video') assert.equal(timeline.imageUrl, 'wxfile://timeline-cover.jpg');
   assert.equal(t.shares.length, 0, 'Moments may use its normal public link without a prepared token');
 
@@ -332,6 +334,21 @@ for (const presentation of ['article', 'gallery', 'video']) test(`workbench ${pr
   assert.equal(t.entries[0].share_token, undefined, 'preview launch parameters are never inherited by a new share');
   assert.equal(t.shares.length, 1);
   assert.equal(t.views().length, 0);
+});
+
+test('the recipient of a failed friend share reads the published work with zero visits', async () => {
+  const sender = runtime({ accepted: true, failShares: true });
+  await sender.mount(direct);
+  await untilReady(sender.page);
+  const share = await sender.page.onShareAppMessage().promise;
+  const query = Object.fromEntries(new URL(share.path, 'https://example.test').searchParams);
+  const recipient = runtime({ accepted: true });
+  await recipient.mount(query);
+  await untilReady(recipient.page);
+  await settle();
+  assert.equal(recipient.page.data.contentReady, true);
+  assert.equal(recipient.entries.length, 0);
+  assert.equal(recipient.views().length, 0);
 });
 
 test('external public share on a previously previewed page starts a real attributed view', async () => {

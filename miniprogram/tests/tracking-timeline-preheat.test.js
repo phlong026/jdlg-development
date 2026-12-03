@@ -316,12 +316,14 @@ test('作品好友归因失败提示普通卡片，允许下次手势重试；�
   const t=runtime({account:'designer-one',failShares:true}),page=t.friendReader();
   await t.mount(page,{content_id:'content_one',content_version:1});
   const failed=await page.onShareAppMessage().promise;
+  assert.match(failed.path, /[?&]untracked_share=1(?:&|$)/);
   assert.doesNotMatch(failed.path,/[?&]st=/);
   assert.match(t.toasts.at(-1),/普通分享.*重试/);
   await page.onShareAppMessage().promise;
   assert.equal(t.shares.length,2);
   t.adapter.setConsent(false);
   const plain=await page.onShareAppMessage().promise;
+  assert.match(plain.path, /[?&]untracked_share=1(?:&|$)/);
   assert.doesNotMatch(plain.path,/[?&]st=/);
   assert.equal(t.shares.length,2);
   t.close(page);
@@ -335,6 +337,8 @@ test('作品好友归因超时后保留已经生成的封面，迟到结果不�
   t.advance(2601);
   await t.runTimers();
   const ordinary=await shared.promise;
+  assert.match(shared.path, /[?&]untracked_share=1(?:&|$)/);
+  assert.match(ordinary.path, /[?&]untracked_share=1(?:&|$)/);
   assert.equal(ordinary.imageUrl,'friend:cover');
   assert.doesNotMatch(ordinary.path,/[?&]st=/);
   t.resolve();
@@ -356,7 +360,7 @@ test('a reader tracking failure still returns the original share cover',async()=
   try{
     const card=await page.onShareAppMessage().promise;
     assert.equal(card.imageUrl,'friend:cover');
-    assert.match(card.path,/content_id=content_one&content_version=1$/);
+    assert.match(card.path,/content_id=content_one&content_version=1&untracked_share=1$/);
     assert.equal(t.shares.length,0);
   }finally{
     tracker.observation=observe;
