@@ -5691,3 +5691,76 @@ test('adopted video note can change a paragraph, discard changes or save and reo
   assert.equal(draft.expected_revision, 4);
   assert.equal(fixed.body, body);
 });
+
+test('a historical project version reads its own collaboration facts outside the project summary', async () => {
+  const project = { project_id: 'project-one' };
+  const fixed = { ...project, version_id: 'v1', note_id: 'n', body_format: 'plain', body: 'V1' };
+  const types = [];
+  const page = memberManagementPage({
+    getProjectNoteProject: async () => ({ project, feedbacks: [], confirmations: [],
+      truncated: { feedbacks: true, resolutions: true, confirmations: true } }),
+    getProjectNoteVersion: async () => fixed,
+    getProjectNoteHistory: async (_, type, query) => {
+      assert.equal(query.version_id, 'v1');
+      types.push(type);
+      const row = { ...fixed, feedback_id: 'f', confirmation_id: 'c', text: '灯位', reply: '已调整' };
+      return { items: [row] };
+    },
+  });
+  page._selectedVersionID = fixed.version_id;
+  await page.openProject(project.project_id, 1);
+  assert.deepEqual(types.sort(), ['confirmations', 'feedbacks', 'resolutions']);
+  assert.equal(page.data.confirmations[0].confirmation_id, 'c');
+  assert.equal(page.data.feedbacks[0].resolution_reply, '已调整');
+});
+
+test('a failed version history lookup offers retry without reporting an empty result', async () => {
+  let fail = true;
+  const project = { project_id: 'project-one' };
+  const fixed = { ...project, version_id: 'v1', note_id: 'n', body_format: 'plain', body: 'V1' };
+  const page = memberManagementPage({
+    getProjectNoteProject: async () => ({ project, truncated: { confirmations: true } }),
+    getProjectNoteVersion: async () => fixed,
+    getProjectNoteHistory: async () => {
+      if (fail) throw new Error('断网');
+      return { items: [{ version_id: 'v1', confirmation_id: 'c' }] };
+    },
+  });
+  page._selectedVersionID = fixed.version_id;
+  await page.openProject(project.project_id, 1);
+  assert.equal(page.data.versionView.version_id, 'v1');
+  assert.ok(page.data.versionActivityError);
+  fail = false;
+  await page.retryVersionActivity();
+  assert.equal(page.data.versionActivityError, '');
+  assert.equal(page.data.confirmations[0].confirmation_id, 'c');
+});
+
+test('fixed-version history keeps pagination and record identities within the same version', async () => {
+  const project = { project_id: 'project-one' };
+  const version = { project_id: project.project_id, note_id: 'n', version_id: 'v1', body_format: 'plain', body: 'V1' };
+  const calls = [];
+  const page = memberManagementPage({
+    getProjectNoteProject: async () => ({ project, truncated: { feedbacks: true } }),
+    getProjectNoteVersion: async () => version,
+    getProjectNoteHistory: async (_, type, query) => {
+      calls.push([type, query.version_id, query.cursor || '']);
+      const firstPage = !query.cursor;
+      const ids = firstPage ? ['one', 'two'] : ['three'];
+      const items = ids.map(id => ({ version_id: 'v1', [type === 'confirmations' ? 'confirmation_id' : 'feedback_id']: id }));
+      return { items, next_cursor: firstPage ? 'more' : '' };
+    },
+  });
+  page._selectedVersionID = 'v1';
+  await page.openProject(project.project_id, 1);
+  assert.equal(page.data.versionActivityMore, true);
+  await page.openVersionActivityHistory();
+  assert.deepEqual(Array.from(page.data.historyItems, item => item.key), ['one', 'two']);
+  await page.loadHistory({ currentTarget: { dataset: { direction: 'next' } } });
+  assert.deepEqual(calls.at(-1), ['feedbacks', 'v1', 'more']);
+  await page.setHistoryType({ detail: { value: 2 } });
+  assert.deepEqual(calls.at(-1), ['confirmations', 'v1', '']);
+  await page.handleBack();
+  assert.equal(page.data.pageView, 'version');
+  assert.equal(page.data.versionView.version_id, 'v1');
+});

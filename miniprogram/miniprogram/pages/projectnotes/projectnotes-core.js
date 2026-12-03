@@ -7,6 +7,8 @@ const { buildContentPresentation } = require('../../utils/content-presentation')
 const { startAIStream } = require('../../utils/ai-stream');
 const { ANTI_FABRICATION_CLAUSE, noteWritingPrompt } = require('../../utils/writing-policy');
 
+const versionHistoryTypes = ['feedbacks', 'resolutions', 'confirmations'];
+
 const blankProtected = () => ({
   pageView: 'list', noteOpenID: '', navigationTitle: '我的项目', projectSettingsOpen: false, projectManagementOpen: false, projectLoadFailed: false,
   projectKeyword: '', projectVisibleCount: 0, projectCursor: '', projectTotal: null, projectListLoading: false, projectListError: '', projectStatus: '', projectStatusIndex: 0,
@@ -20,7 +22,7 @@ const blankProtected = () => ({
   memberRows: [], memberKeyword: '', memberCursor: '', memberLoaded: false, memberLoading: false, memberError: '',
   memberInvitation: null, memberInvitationPath: '',
   note: null, noteTitle: '', noteBody: '', noteDirty: false, noteBodyFocused: false, bodyReadOnly: false, editableNoteTexts: [], noteMedia: [], noteMediaUploading: [], noteVideoPreview: null, frozenVersion: null, activeShare: null,
-  feedbacks: [], confirmations: [], feedbackID: '', feedbackReply: '', truncationNotice: '', historyNotice: '',
+  feedbacks: [], confirmations: [], versionActivityError: '', versionActivityMore: false, historyVersionID: '', feedbackID: '', feedbackReply: '', truncationNotice: '', historyNotice: '',
   historyMode: false, versionView: null, versionBlocks: [], versionMedia: [], versionMediaContext: '', versionMediaActions: [],
   editorMode: 'edit', previewLoading: false, previewError: '', previewBodyFormat: 'plain', previewBody: '', previewBlocks: [], previewMedia: [], keyboardHeight: 0,
   previewPresentation: null, previewMediaErrors: {}, previewVideoStarted: {},
@@ -571,6 +573,10 @@ Page({
       this.setData({ shareManagementMode: false, historyLoading: false, error: '', notice: '' });
       return this.openMembers();
     }
+    if (this.data.pageView === 'history' && this.data.historyVersionID && this.data.selectedProject) {
+      this._selectedVersionID = this.data.historyVersionID;
+      return this.openProject(this.data.selectedProject.project_id, this._epoch);
+    }
     if (this.data.pageView === 'list') { wx.navigateBack({ fail: () => wx.switchTab({ url: '/pages/my/my' }) }); return; }
     if (this.data.pageView === 'create') {
       const epoch = this._epoch, view = this.data.pageView;
@@ -655,12 +661,28 @@ Page({
     return Promise.all([this.loadMembers(), this.loadJoinRequests()]);
   },
   openHistory() { this.setData({ pageView: 'history', navigationTitle: '项目记录', shareManagementMode: false, projectSettingsOpen: false, projectManagementOpen: false }, () => this.scrollPage('history')); if (!this.data.historyLoaded) return this.loadHistory(); },
-  openHistorySection(type, shareManagementMode = false) {
-    const index = this.data.historyTypes.findIndex(item => item.key === type);
+  openHistorySection(type, shareManagementMode = false, versionID = '') {
+    const choices = versionID ? this.data.historyTypes.filter(item => versionHistoryTypes.includes(item.key)) : this.data.historyTypes;
+    const index = choices.findIndex(item => item.key === type);
     if (index < 0 || this.data.busy) return;
     this._historyRequest = (this._historyRequest || 0) + 1;
-    this.setData({ pageView: 'history', navigationTitle: shareManagementMode ? '管理已发分享' : type === 'feedbacks' ? '客户反馈' : '历史版本', shareManagementMode, projectSettingsOpen: false, projectManagementOpen: false, historyType: type, historyIndex: index, historyItems: [], historyPage: 0, historyCursors: [''], historyNextCursor: '', historyLoaded: false, historyLoading: false }, () => this.scrollPage('history'));
+    const navigationTitle = versionID ? '此版本协作记录' : shareManagementMode ? '管理已发分享' : type === 'feedbacks' ? '客户反馈' : '历史版本';
+    this.setData({
+      pageView: 'history', navigationTitle, historyVersionID: versionID, shareManagementMode,
+      projectSettingsOpen: false, projectManagementOpen: false, historyType: type, historyChoices: choices,
+      historyIndex: index, historyItems: [], historyPage: 0, historyCursors: [''],
+      historyNextCursor: '', historyLoaded: false, historyLoading: false,
+    }, () => this.scrollPage('history'));
     return this.loadHistory();
+  },
+  retryVersionActivity() {
+    const project = this.data.selectedProject;
+    if (!project || this.data.busy || this.data.pageView !== 'version') return;
+    return this.openProject(project.project_id, this._epoch);
+  },
+  openVersionActivityHistory() {
+    const version = this.data.versionView;
+    if (this.data.pageView === 'version' && version) return this.openHistorySection('feedbacks', false, version.version_id);
   },
   openVersionHistory() { return this.openHistorySection('versions'); },
   openProjectShareManagement() {
@@ -1525,16 +1547,34 @@ Page({
         if (note.project_id !== projectID || note.note_id !== this._selectedNoteID) throw new Error('笔记不匹配');
         result.notes = [...(result.notes || []), note];
       }
-      if (this._targetFeedbackID && !(result.feedbacks || []).some(item => item.feedback_id === this._targetFeedbackID)) {
+      let versionActivityError = '', versionActivityMore = false;
+      const versionSections = {};
+      if (fixed && requestedView === 'version') {
+        // A project summary can omit an entire older version. Only query sections that were truncated.
+        const missing = versionHistoryTypes.filter(type => result.truncated?.[type]);
+        try {
+          const pages = await Promise.all(missing.map(type => api.getProjectNoteHistory(projectID, type, { version_id: requested, limit: 50 })));
+          if (!this.current(epoch) || request !== this._projectRequest) return;
+          missing.forEach((type, index) => {
+            versionSections[type] = pages[index].items;
+            if (pages[index].next_cursor) versionActivityMore = true;
+          });
+        } catch (error) {
+          if (!this.current(epoch) || request !== this._projectRequest) return;
+          if ([401, 403, 404].includes(Number(error.statusCode))) throw error;
+          versionActivityError = '此版本的反馈与确认暂未加载';
+        }
+      }
+      if (!versionActivityError && this._targetFeedbackID && !(versionSections.feedbacks || result.feedbacks || []).some(item => item.feedback_id === this._targetFeedbackID)) {
         const feedback = await api.getProjectNoteFeedback(projectID, this._targetFeedbackID);
         if (!this.current(epoch) || request !== this._projectRequest) return;
         if (feedback.project_id !== projectID || requested && feedback.version_id !== requested) throw new Error('反馈不匹配');
-        result.feedbacks = [...(result.feedbacks || []), feedback];
+        versionSections.feedbacks = [...(versionSections.feedbacks || result.feedbacks || []), feedback];
       }
       // 固定正文先展示；图片独立补齐，视频仅在用户点击时加载。
       const presentation = fixed ? this.renderFixedVersion(fixed, this.fixedVersionMediaItems(fixed)) : null;
       if (this.current(epoch) && request === this._projectRequest) {
-        this.applyProjectDetail(result, notice, fixed, presentation, requestedView);
+        this.applyProjectDetail(result, notice, fixed, presentation, requestedView, { versionActivityError, versionActivityMore, sections: versionSections });
         if (fixed) this.resumeFixedVersionMedia();
         if (requestedView === 'members') await Promise.all([this.loadMembers(), this.loadJoinRequests()]);
       }
@@ -1689,7 +1729,7 @@ Page({
     const blocks = fixed.body_format === 'article_v2' ? fitNoteBlocks(renderArticleDocument(fixed.body, fittedMedia, windowInfo.windowWidth * 636 / 750, 'fixed-note'), fittedMedia, windowInfo) : [];
     return { media: fittedMedia, blocks, groups: groupNoteImages(fittedMedia, fittedMedia, windowInfo) };
   },
-  applyProjectDetail(result, notice, fixed, presentation, requestedView) {
+  applyProjectDetail(result, notice, fixed, presentation, requestedView, activity = {}) {
     this._saveConflict = false;
     const project = result.project || result, notes = result.notes || [], versions = result.versions || [], shares = result.shares || [];
     this._projectDetailSnapshot = { ...result, project };
@@ -1704,8 +1744,9 @@ Page({
     const versionChoices = this._newNote ? [] : versions.filter(item => item.note_id === noteID).map(item => Object.assign({}, item, { label: 'V' + item.revision + ' · ' + (item.title || '方案') }));
     const version = fixed || (requested || this._newNote ? null : versionChoices[0] || (!noteID ? defaultVersion : null));
     const targetID = version && version.version_id || requested;
-    const replies = new Map((result.resolutions || []).map(item => [item.feedback_id, item.reply || '']));
-    const feedbacks = targetID ? (result.feedbacks || []).filter(item => item.version_id === targetID).map(item => Object.assign({}, item, { satisfaction_label: satisfactionLabels[item.satisfaction] || '', resolution_reply: item.reply || replies.get(item.feedback_id) || '', created_at: localTime(item.created_at) })) : [];
+    const sections = { ...result, ...activity.sections };
+    const replies = new Map((sections.resolutions || []).map(item => [item.feedback_id, item.reply || '']));
+    const feedbacks = targetID ? (sections.feedbacks || []).filter(item => item.version_id === targetID).map(item => Object.assign({}, item, { satisfaction_label: satisfactionLabels[item.satisfaction] || '', resolution_reply: item.reply || replies.get(item.feedback_id) || '', created_at: localTime(item.created_at) })) : [];
     const selectedFeedback = feedbacks.find(item => item.feedback_id === this._targetFeedbackID) || null;
     let share = targetID && result.active_share && result.active_share.version_id === targetID ? result.active_share : targetID ? shares.find(item => !item.revoked && item.version_id === targetID) || null : null;
     if (share && this._issuedShare && this._issuedShare.share_token && share.share_id === this._issuedShare.share_id) share = Object.assign({}, share, { share_token: this._issuedShare.share_token });
@@ -1737,8 +1778,9 @@ Page({
       historyMode: !!requested, versionView: fixed || null, versionMedia: presentation && presentation.media || [], versionBlocks: presentation && presentation.blocks || [],
       versionMediaActions: presentation && presentation.actions || [], versionMediaContext: '',
       versionMediaGroups: presentation && presentation.groups || [], galleryPositions: {},
+      versionActivityError: activity.versionActivityError || '', versionActivityMore: !!activity.versionActivityMore,
       feedbacks, selectedFeedback, feedbackID: selectedFeedback && selectedFeedback.feedback_id || '', feedbackReply: '',
-      confirmations: targetID ? (result.confirmations || []).filter(item => item.version_id === targetID).map(item => Object.assign({}, item, { confirmed_at: localTime(item.confirmed_at) })) : [],
+      confirmations: targetID ? (sections.confirmations || []).filter(item => item.version_id === targetID).map(item => Object.assign({}, item, { confirmed_at: localTime(item.confirmed_at) })) : [],
       truncationNotice: truncationText(result.truncated), historyNotice: shareError ? '' : historyNotice, busy: false, notice: notice || this.data.notice,
       error: shareError,
     }, () => {
@@ -1760,7 +1802,8 @@ Page({
   },
   async setHistoryType(event) {
     if (this.data.busy) return;
-    const index = Number(event.detail.value), type = this.data.historyTypes[index]; if (!type) return;
+    const choices = this.data.historyVersionID ? this.data.historyChoices : this.data.historyTypes;
+    const index = Number(event.detail.value), type = choices[index]; if (!type) return;
     this._historyRequest = (this._historyRequest || 0) + 1;
     this.setData({ historyType: type.key, historyIndex: index, historyItems: [], historyPage: 0, historyCursors: [''], historyNextCursor: '', historyLoaded: false, historyLoading: false });
     await this.loadHistory();
@@ -1779,10 +1822,10 @@ Page({
       && account === draftAccount() && generation === (this._protectedGeneration || 0)
       && this.data.selectedProject && this.data.selectedProject.project_id === project.project_id;
     try {
-      const result = await api.getProjectNoteHistory(project.project_id, type, { limit: 30, cursor: cursors[page] || '' });
+      const result = await api.getProjectNoteHistory(project.project_id, type, { limit: 30, cursor: cursors[page] || '', ...(this.data.historyVersionID ? { version_id: this.data.historyVersionID } : {}) });
       if (!current()) return;
       const items = (result.items || []).map((item, index) => Object.assign({}, item, {
-        key: item.version_id || item.note_id || item.feedback_id || item.resolution_id || item.confirmation_id || String(index),
+        key: item.resolution_id || item.confirmation_id || item.feedback_id || item.version_id || item.note_id || String(index),
         displayTitle: item.title || (type === 'feedbacks' ? satisfactionLabels[item.satisfaction] || '业主意见' : type === 'resolutions' ? '设计师处理' : '业主确认'),
         displayText: item.text || item.reply || (item.revision ? 'V' + item.revision : '已确认此方案版本'),
         displayTime: localTime(item.frozen_at || item.resolved_at || item.confirmed_at || item.updated_at || item.created_at),
