@@ -2,17 +2,19 @@ package model
 
 import (
 	"database/sql"
+	"errors"
+	"math"
 	"time"
 )
 
 // CheckinRecord 签到记录
 type CheckinRecord struct {
-	ID                int64     `json:"id" db:"id"`
-	UserID            int64     `json:"user_id" db:"user_id"`
-	CheckinDate       time.Time `json:"checkin_date" db:"checkin_date"` // 签到日期（只包含日期部分）
-	ConsecutiveDays   int       `json:"consecutive_days" db:"consecutive_days"` // 连续签到天数
-	Reward            int64     `json:"reward" db:"reward"` // 本次签到获得的灵石
-	CreatedAt         time.Time `json:"created_at" db:"created_at"`
+	ID              int64     `json:"id" db:"id"`
+	UserID          int64     `json:"user_id" db:"user_id"`
+	CheckinDate     time.Time `json:"checkin_date" db:"checkin_date"`         // 签到日期（只包含日期部分）
+	ConsecutiveDays int       `json:"consecutive_days" db:"consecutive_days"` // 连续签到天数
+	Reward          int64     `json:"reward" db:"reward"`                     // 本次签到获得的灵石
+	CreatedAt       time.Time `json:"created_at" db:"created_at"`
 }
 
 // CheckinModel 签到数据访问层
@@ -99,6 +101,100 @@ func (m *CheckinModel) CreateCheckin(userID int64, consecutiveDays int, reward i
 	          VALUES (?, CURDATE(), ?, ?, NOW())`
 	_, err := m.DB.Exec(query, userID, consecutiveDays, reward)
 	return err
+}
+
+// CheckinWithReward settles the daily record, wallet and ledger together.
+// The user row is the serialization point for concurrent requests.
+func (m *CheckinModel) CheckinWithReward(userID int64) (*CheckinRecord, bool, error) {
+	if m == nil || m.DB == nil {
+		return nil, false, errors.New("checkin database unavailable")
+	}
+	if userID <= 0 {
+		return nil, false, errors.New("invalid checkin user")
+	}
+	tx, err := m.DB.Begin()
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	var lockedID int64
+	if err = tx.QueryRow("SELECT id FROM users WHERE id=? FOR UPDATE", userID).Scan(&lockedID); err != nil {
+		return nil, false, err
+	}
+	record := &CheckinRecord{}
+	err = tx.QueryRow(`SELECT id,user_id,checkin_date,consecutive_days,reward,created_at
+		FROM checkin_records WHERE user_id=? AND checkin_date=CURDATE() FOR UPDATE`, userID).Scan(
+		&record.ID, &record.UserID, &record.CheckinDate, &record.ConsecutiveDays, &record.Reward, &record.CreatedAt,
+	)
+	if err == nil {
+		return record, false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, false, err
+	}
+
+	consecutiveDays := 1
+	var previousDays, dateGap int
+	err = tx.QueryRow(`SELECT consecutive_days,DATEDIFF(CURDATE(),checkin_date)
+		FROM checkin_records WHERE user_id=? ORDER BY checkin_date DESC LIMIT 1 FOR UPDATE`, userID).Scan(&previousDays, &dateGap)
+	if err == nil && dateGap == 1 {
+		consecutiveDays = previousDays + 1
+	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, false, err
+	}
+	reward := checkinReward(consecutiveDays)
+	result, err := tx.Exec(`INSERT INTO checkin_records
+		(user_id,checkin_date,consecutive_days,reward,created_at)
+		VALUES (?,CURDATE(),?,?,NOW())`, userID, consecutiveDays, reward)
+	if err != nil {
+		return nil, false, err
+	}
+	record.ID, err = result.LastInsertId()
+	if err != nil {
+		return nil, false, err
+	}
+	updated, err := tx.Exec("UPDATE users SET stones=stones+? WHERE id=? AND stones<=?", reward, userID, int64(math.MaxInt64)-reward)
+	if err != nil {
+		return nil, false, err
+	}
+	rows, err := updated.RowsAffected()
+	if err != nil {
+		return nil, false, err
+	}
+	if rows != 1 {
+		return nil, false, errors.New("wallet missing or balance overflow")
+	}
+	if err = NewStoneRecordModel(m.DB).CreateWithTx(tx, userID, "checkin", reward, "每日签到", ""); err != nil {
+		return nil, false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	record.UserID = userID
+	record.CheckinDate = time.Now()
+	record.ConsecutiveDays = consecutiveDays
+	record.Reward = reward
+	record.CreatedAt = time.Now()
+	return record, true, nil
+}
+
+func checkinReward(consecutiveDays int) int64 {
+	switch consecutiveDays {
+	case 1:
+		return 5
+	case 2:
+		return 10
+	case 3:
+		return 20
+	case 4:
+		return 25
+	case 5:
+		return 30
+	case 6:
+		return 35
+	default:
+		return 40
+	}
 }
 
 // InitTable 初始化签到记录表
