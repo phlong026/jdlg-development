@@ -144,17 +144,7 @@ func RegisterUserWorkbenchManagementRoutes(r *gin.RouterGroup, userDBModel *mode
         if userMembershipModel != nil {
             membership, membershipErr := userMembershipModel.GetByUserID(id)
             if membershipErr == nil && membership != nil {
-                membershipPayload = gin.H{
-                    "plan_code": membership.PlanCode,
-                    "plan_title": membership.PlanTitle,
-                    "status": membership.Status,
-                    "template_download_enabled": membership.TemplateDownloadEnabled,
-                    "started_at": membership.StartedAt,
-                    "granted_at": membership.GrantedAt,
-                    "expired_at": membership.ExpiredAt,
-                    "source_order_no": membership.SourceOrderNo,
-                    "is_lifetime": model.IsLifetimeMembership(membership),
-                }
+                membershipPayload = buildUserWorkbenchMembershipPayload(membership, time.Now())
             }
         }
 

@@ -4,7 +4,8 @@
 CREATE TABLE IF NOT EXISTS legacy_download_entitlement_snapshots (
   snapshot_key VARCHAR(64) NOT NULL PRIMARY KEY,
   eligible_order_count BIGINT UNSIGNED NOT NULL DEFAULT 0,
-  completed_at DATETIME NOT NULL,
+  max_order_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  completed_at DATETIME NULL DEFAULT NULL,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
