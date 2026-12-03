@@ -11,10 +11,11 @@ import (
 )
 
 const (
-	agentSchemaUpFile   = "agent_assistant_v1_up.sql"
-	agentSchemaDownFile = "agent_assistant_v1_down.sql"
-	agentDrawUpFile     = "agent_draw_v1_up.sql"
-	agentDrawDownFile   = "agent_draw_v1_down.sql"
+	agentSchemaUpFile                      = "agent_assistant_v1_up.sql"
+	agentSchemaDownFile                    = "agent_assistant_v1_down.sql"
+	agentDrawUpFile                        = "agent_draw_v1_up.sql"
+	agentDrawDownFile                      = "agent_draw_v1_down.sql"
+	legacyDownloadEntitlementsSchemaUpFile = "legacy_download_entitlements_schema_up.sql"
 )
 
 func agentSchemaLockName(database string) string {
@@ -36,6 +37,8 @@ func runAgentSchemaMigration(ctx context.Context, db *sql.DB, name string, state
 		opposite = agentDrawDownFile
 	case agentDrawDownFile:
 		opposite = agentDrawUpFile
+	case legacyDownloadEntitlementsSchemaUpFile:
+		opposite = ""
 	default:
 		return false, fmt.Errorf("unsupported Agent schema migration: %s", name)
 	}
@@ -86,8 +89,10 @@ func runAgentSchemaMigration(ctx context.Context, db *sql.DB, name string, state
 
 	// Invalidate the opposite state BEFORE DDL. If down stops after dropping
 	// one table, both a down retry and an up repair must be allowed to run.
-	if _, err := conn.ExecContext(ctx, "DELETE FROM app_data_migrations WHERE name = ?", opposite); err != nil {
-		return false, fmt.Errorf("reset opposite Agent migration completion: %w", err)
+	if opposite != "" {
+		if _, err := conn.ExecContext(ctx, "DELETE FROM app_data_migrations WHERE name = ?", opposite); err != nil {
+			return false, fmt.Errorf("reset opposite Agent migration completion: %w", err)
+		}
 	}
 	for i, statement := range statements {
 		if _, err := conn.ExecContext(ctx, statement); err != nil {

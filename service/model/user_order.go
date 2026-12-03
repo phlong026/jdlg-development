@@ -2,10 +2,13 @@ package model
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
+
+	mysqlDriver "github.com/go-sql-driver/mysql"
 )
 
 // UserOrder 用户订单（充值/消费/文创/提现）
@@ -695,6 +698,72 @@ func (m *UserOrderModel) HasSuccessfulRecharge(userID int64) (bool, error) {
 		return false, err
 	}
 	return count > 0, nil
+}
+
+const LegacyDownloadEntitlementSnapshotKey = "pre_managed_membership_v1"
+
+// LegacyDownloadEntitlement resolves the finite, order-backed compatibility
+// grant for customers who predate managed memberships. Until the explicit
+// snapshot migration has completed, it retains the old strict recharge check
+// so a code-first deployment cannot accidentally deny existing customers.
+// Once complete, later orders can never enter through this read path.
+func (m *UserOrderModel) LegacyDownloadEntitlement(userID int64) (eligible bool, snapshotReady bool, err error) {
+	if m == nil || m.DB == nil || userID <= 0 {
+		return false, false, nil
+	}
+	var ready int
+	err = m.DB.QueryRow(`
+		SELECT EXISTS(
+			SELECT 1 FROM legacy_download_entitlement_snapshots WHERE snapshot_key = ?
+		)
+	`, LegacyDownloadEntitlementSnapshotKey).Scan(&ready)
+	if err != nil {
+		var mysqlErr *mysqlDriver.MySQLError
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1146 {
+			eligible, err = m.HasSuccessfulRecharge(userID)
+			return eligible, false, err
+		}
+		return false, false, err
+	}
+	if ready == 0 {
+		eligible, err = m.HasSuccessfulRecharge(userID)
+		return eligible, false, err
+	}
+
+	var count int64
+	err = m.DB.QueryRow(`
+		SELECT COUNT(*)
+		FROM legacy_download_entitlements entitlement
+		JOIN user_orders source_order ON source_order.id = entitlement.order_id
+		WHERE entitlement.user_id = ?
+		  AND entitlement.snapshot_key = ?
+		  AND source_order.user_id = entitlement.user_id
+		  AND source_order.order_no = entitlement.order_no
+		  AND source_order.type = 'recharge'
+		  AND source_order.status = 'success'
+		  AND source_order.amount > 0
+		  AND COALESCE(source_order.order_category, '') IN ('', 'recharge')
+	`, userID, LegacyDownloadEntitlementSnapshotKey).Scan(&count)
+	if err != nil {
+		return false, true, err
+	}
+	return count > 0, true, nil
+}
+
+func (m *UserOrderModel) LegacyDownloadEntitlementSnapshotReady() (bool, error) {
+	if m == nil || m.DB == nil {
+		return false, nil
+	}
+	var ready int
+	err := m.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM legacy_download_entitlement_snapshots WHERE snapshot_key = ?)`, LegacyDownloadEntitlementSnapshotKey).Scan(&ready)
+	if err != nil {
+		var mysqlErr *mysqlDriver.MySQLError
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1146 {
+			return false, nil
+		}
+		return false, err
+	}
+	return ready == 1, nil
 }
 
 // WechatCoinMirrorByUsers 批量计算用户"微信侧代币在账"本地镜像。
