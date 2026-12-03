@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -13,9 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"service/component/virtualpay"
 	"service/config"
-	"service/function"
 	"service/model"
 )
 
@@ -157,13 +156,14 @@ func RegisterVirtualPayManagementRoutes(r *gin.RouterGroup, cfg *config.Config, 
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "无效的订单ID"})
 			return
 		}
-		var req struct {
-			Reason   string `json:"reason"`
-			Platform string `json:"platform"`
+		var req adminRefundInput
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "退款参数格式错误"})
+			return
 		}
-		_ = c.ShouldBindJSON(&req)
-
-		result, err := refundVirtualPayRechargeOrder(c.Request.Context(), cfg, deps, orderID, req.Reason, req.Platform)
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
+		defer cancel()
+		result, err := refundVirtualPayRechargeOrder(ctx, cfg, deps, orderID, req)
 		if err != nil {
 			status := http.StatusInternalServerError
 			if isVirtualPayRefundBadRequest(err) {
@@ -184,7 +184,9 @@ func RegisterVirtualPayManagementRoutes(r *gin.RouterGroup, cfg *config.Config, 
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "无效的订单ID"})
 			return
 		}
-		preview, err := buildVirtualPayRefundPreview(deps, orderID)
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+		defer cancel()
+		preview, err := buildVirtualPayRefundPreview(ctx, cfg, deps, orderID)
 		if err != nil {
 			status := http.StatusInternalServerError
 			if isVirtualPayRefundBadRequest(err) {
@@ -196,35 +198,25 @@ func RegisterVirtualPayManagementRoutes(r *gin.RouterGroup, cfg *config.Config, 
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": preview})
 	})
 
-	// 核对微信侧（T6）：卡在 refunding 的订单立即查微信真实状态。
-	// REFUND → 落终态 refunded（含会员回收）；其它状态原样返回供人工判断。
+	// 查询原支付状态及可执行的后续操作，退款终态取自已匹配的退款回执。
 	group.POST("/orders/:id/verify-refund", func(c *gin.Context) {
 		orderID, err := strconv.ParseInt(c.Param("id"), 10, 64)
 		if err != nil || orderID <= 0 {
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "无效的订单ID"})
 			return
 		}
-		order, err := deps.UserOrderModel.GetByID(orderID)
-		if err != nil || order == nil {
-			c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "订单不存在"})
-			return
-		}
-		if order.Status != "refunding" {
-			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "仅退款中(refunding)状态的订单需要核对，当前状态=" + order.Status})
-			return
-		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 		defer cancel()
-		state, verifyErr := verifyRefundingOrderAgainstWechat(ctx, cfg, deps, order.OrderNo)
-		if verifyErr != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "核对失败: " + verifyErr.Error()})
+		result, err := inspectAdminRefund(ctx, cfg, deps, orderID)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if isVirtualPayRefundBadRequest(err) {
+				status = http.StatusBadRequest
+			}
+			c.JSON(status, gin.H{"code": status, "msg": err.Error()})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{
-			"order_no":     order.OrderNo,
-			"wechat_state": state,
-			"settled":      state == "REFUND",
-		}})
+		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": result})
 	})
 
 	// 立即推进（T6）：卡在 pending/delivering 的订单手动触发一次 confirm 链路。
@@ -297,11 +289,15 @@ func RegisterVirtualPayManagementRoutes(r *gin.RouterGroup, cfg *config.Config, 
 			return
 		}
 		if item.Event == "xpay_refund_notify" {
+			if receipt.RefundReleased {
+				c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "退款失败回执已核对，预扣已返还", "data": gin.H{"id": item.ID, "event": item.Event, "order_no": item.OutTradeNo, "replayed": true, "refund_outcome": "released"}})
+				return
+			}
 			if !receipt.RefundProcessed {
 				c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "退款回执证据不足或结果失败，已保留待核对"})
 				return
 			}
-			if err := xpayLogModel.MarkProcessed(item.OutTradeNo, item.Event); err != nil {
+			if err := xpayLogModel.MarkVerifiedRefundProcessed(item.OutTradeNo, receipt.OpenID, item.RawPayload); err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "退款已收尾但日志状态更新失败: " + err.Error()})
 				return
 			}
@@ -409,7 +405,7 @@ func RegisterVirtualPayManagementRoutes(r *gin.RouterGroup, cfg *config.Config, 
 }
 
 // buildVirtualPayRefundPreview 组装退款影响预览（T8）。
-func buildVirtualPayRefundPreview(deps VirtualPayDeps, orderID int64) (gin.H, error) {
+func buildVirtualPayRefundPreview(ctx context.Context, cfg *config.Config, deps VirtualPayDeps, orderID int64) (gin.H, error) {
 	if deps.UserOrderModel == nil || deps.UserModel == nil {
 		return nil, errors.New("虚拟支付退款服务未初始化")
 	}
@@ -422,7 +418,11 @@ func buildVirtualPayRefundPreview(deps VirtualPayDeps, orderID int64) (gin.H, er
 		return nil, fmt.Errorf("查询用户灵石余额失败: %w", err)
 	}
 	// 复用退款校验（不含"执行"语义）：通道/类型/模式/状态/openid 合法性
-	if err := validateVirtualPayRechargeRefund(order, currentStones); err != nil {
+	if err := validateVirtualPayRechargeSource(order); err != nil {
+		return nil, err
+	}
+	quote, err := quoteVirtualPayRefund(ctx, cfg, deps, order)
+	if err != nil {
 		return nil, err
 	}
 
@@ -433,11 +433,22 @@ func buildVirtualPayRefundPreview(deps VirtualPayDeps, orderID int64) (gin.H, er
 		"stones_to_deduct":        order.Amount,
 		"current_stones":          currentStones,
 		"sufficient":              currentStones >= order.Amount,
-		"amount_fen":              order.AmountFen,
+		"amount_fen":              quote.paidFen,
 		"membership_recover_plan": "none",
 	}
+	a, err := deps.UserOrderModel.GetVirtualPayRefundAttempt(ctx, orderID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if a != nil && a.Status == model.VirtualPayRefundStatusReleased {
+		preview["previous_refund_id"] = a.RefundID
+	}
 	if deps.UserMembershipModel != nil {
-		if membership, mErr := deps.UserMembershipModel.GetActiveByUserID(order.UserID); mErr == nil && membership != nil {
+		membership, mErr := deps.UserMembershipModel.GetActiveByUserID(order.UserID)
+		if mErr != nil && !errors.Is(mErr, sql.ErrNoRows) {
+			return nil, fmt.Errorf("查询本单会员权益失败: %w", mErr)
+		}
+		if mErr == nil && membership != nil {
 			plan := gin.H{
 				"plan_title":      membership.PlanTitle,
 				"expired_at":      membership.ExpiredAt,
@@ -462,12 +473,15 @@ func buildVirtualPayRefundPreview(deps VirtualPayDeps, orderID int64) (gin.H, er
 }
 
 type virtualPayRefundResult struct {
-	OrderNo      string `json:"order_no"`
-	OutRefundNo  string `json:"out_refund_no"`
-	RefundAmount int64  `json:"refund_amount"`
-	OldStones    int64  `json:"old_stones"`
-	NewStones    int64  `json:"new_stones"`
-	Status       string `json:"status"`
+	OrderNo       string `json:"order_no"`
+	OutRefundNo   string `json:"out_refund_no"`
+	RefundAmount  int64  `json:"refund_amount"`
+	OldStones     int64  `json:"old_stones"`
+	NewStones     int64  `json:"new_stones"`
+	Status        string `json:"status"`
+	RefundFeeFen  int64  `json:"refund_fee_fen"`
+	RequestStatus string `json:"request_status"`
+	Message       string `json:"message"`
 }
 
 type virtualPayRefundBadRequestError struct {
@@ -483,21 +497,21 @@ func errVirtualPayRefundBadRequest(msg string) error {
 }
 
 func isVirtualPayRefundBadRequest(err error) bool {
-	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, model.ErrInsufficientStones) {
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, model.ErrInsufficientStones) || errors.Is(err, model.ErrVirtualPayRefundUnavailable) || errors.Is(err, model.ErrVirtualPayRefundStaleAttempt) || errors.Is(err, model.ErrRechargeSettlementRequiresReview) {
 		return true
 	}
 	var badRequestErr *virtualPayRefundBadRequestError
 	return errors.As(err, &badRequestErr)
 }
 
-func validateVirtualPayRechargeRefund(order *model.UserOrder, currentStones int64) error {
+func validateVirtualPayRechargeSource(order *model.UserOrder) error {
 	if order == nil {
 		return sql.ErrNoRows
 	}
 	if order.PayChannel != "virtualpay" {
 		return errVirtualPayRefundBadRequest("仅支持虚拟支付订单退款")
 	}
-	if order.Type != "recharge" {
+	if order.Type != "recharge" || order.OrderCategory != "recharge" {
 		return errVirtualPayRefundBadRequest("仅支持充值订单退款")
 	}
 	if order.PayMode != "short_series_coin" {
@@ -512,104 +526,21 @@ func validateVirtualPayRechargeRefund(order *model.UserOrder, currentStones int6
 	if strings.TrimSpace(order.OpenID) == "" {
 		return errVirtualPayRefundBadRequest("订单缺少 openid，无法发起微信虚拟支付退款")
 	}
-	if currentStones < order.Amount {
-		return errVirtualPayRefundBadRequest(fmt.Sprintf("用户余额不足，当前余额 %d，退款需扣回 %d", currentStones, order.Amount))
+	if order.SettlementVersion != model.RechargeSettlementVersionAtomic && order.SettlementVersion != model.RechargeSettlementVersionLegacyVerified {
+		return errVirtualPayRefundBadRequest("这笔充值尚未核实到账流水，请先核对资金记录")
+	}
+	if order.AmountFen <= 0 {
+		return errVirtualPayRefundBadRequest("原订单缺少人民币金额，请核对支付记录")
 	}
 	return nil
 }
 
-func refundVirtualPayRechargeOrder(ctx context.Context, cfg *config.Config, deps VirtualPayDeps, orderID int64, reason, platform string) (*virtualPayRefundResult, error) {
-	if deps.UserOrderModel == nil || deps.UserModel == nil {
-		return nil, errors.New("虚拟支付退款服务未初始化")
+func validateVirtualPayRechargeRefund(order *model.UserOrder, currentStones int64) error {
+	if err := validateVirtualPayRechargeSource(order); err != nil {
+		return err
 	}
-	order, err := deps.UserOrderModel.GetByID(orderID)
-	if err != nil {
-		return nil, err
+	if currentStones < order.Amount {
+		return errVirtualPayRefundBadRequest(fmt.Sprintf("用户余额不足，当前余额 %d，退款需扣回 %d", currentStones, order.Amount))
 	}
-	oldStones, err := deps.UserModel.GetStones(order.UserID)
-	if err != nil {
-		return nil, fmt.Errorf("查询用户灵石余额失败: %w", err)
-	}
-	if err := validateVirtualPayRechargeRefund(order, oldStones); err != nil {
-		return nil, err
-	}
-
-	// Persist the merchant refund ID before the remote call. A callback may
-	// arrive even when the HTTP response is lost, so status alone is not enough
-	// evidence to reclaim entitlements.
-	outRefundNo := "RF" + order.OrderNo
-	claimed, err := deps.UserOrderModel.ClaimVirtualPayRefunding(order.ID, outRefundNo)
-	if err != nil {
-		return nil, fmt.Errorf("锁定退款订单失败: %w", err)
-	}
-	if !claimed {
-		return nil, errVirtualPayRefundBadRequest("订单状态已变化，请刷新后重试")
-	}
-
-	if err := deps.UserModel.DeductStones(order.UserID, order.Amount); err != nil {
-		if rbErr := deps.UserOrderModel.RestoreVirtualPayRefunding(order.ID, outRefundNo); rbErr != nil {
-			log.Printf("[VirtualPay][资金] 扣回灵石失败且回滚状态失败，订单卡在 refunding 待补偿核对: orderID=%d err=%v", order.ID, rbErr)
-		}
-		return nil, fmt.Errorf("扣回灵石失败: %w", err)
-	}
-
-	accessToken, err := function.GetAccessToken(cfg.Wechat.AppID, cfg.Wechat.AppSecret)
-	if err != nil {
-		logRollbackRefundFailure(deps, order, "get_access_token", err)
-		return nil, fmt.Errorf("获取微信 access_token 失败: %w", err)
-	}
-
-	if strings.TrimSpace(reason) == "" {
-		reason = "运营后台退款"
-	}
-	_, err = virtualpay.RefundOrder(ctx, accessToken, virtualpay.RefundOrderRequest{
-		OpenID:       order.OpenID,
-		OutTradeNo:   order.OrderNo,
-		OutRefundNo:  outRefundNo,
-		RefundAmount: order.Amount,
-		Reason:       reason,
-		Env:          pickXPayEnv(cfg, platform),
-	})
-	if err != nil {
-		// 微信退款是"超时不代表失败"的场景：请求可能已被受理、退款推送稍后到达。
-		// 若此时回滚（退还灵石+状态回 success），推送到达后用户将"真钱已退、灵石也已
-		// 退回"双重得利，且 refund_deduct 流水缺失无法对账。因此保持 refunding 状态
-		// 与已扣灵石不动，由补偿任务 10 分钟后按微信侧真实状态核对：
-		// REFUND → 落终态 refunded（灵石已扣，账实相符）；其它状态 → [资金] 告警人工处理。
-		log.Printf("[VirtualPay][资金] 微信退款请求失败，保持 refunding 待补偿核对（请勿手工改余额）: orderNo=%s err=%v", order.OrderNo, err)
-		return nil, fmt.Errorf("微信虚拟支付退款请求失败（订单进入补偿核对，最终结果以微信侧为准）: %w", err)
-	}
-
-	if deps.StoneRecordModel != nil {
-		_ = deps.StoneRecordModel.Create(order.UserID, "refund_deduct", order.Amount, "虚拟支付退款扣回", order.OrderNo)
-	}
-	return &virtualPayRefundResult{
-		OrderNo:      order.OrderNo,
-		OutRefundNo:  outRefundNo,
-		RefundAmount: order.Amount,
-		OldStones:    oldStones,
-		NewStones:    oldStones - order.Amount,
-		Status:       "refunding",
-	}, nil
-}
-
-// logRollbackRefundFailure 退款链路失败后的回滚（退还灵石 + 状态回 success）。
-// 回滚自身失败时订单会卡在 refunding 且用户灵石少记，必须留痕供补偿任务/人工核对，
-// 不能再像以前那样用 _ = 吞掉。
-func logRollbackRefundFailure(deps VirtualPayDeps, order *model.UserOrder, stage string, cause error) {
-	failed := false
-	if err := deps.UserModel.AddStones(order.UserID, order.Amount); err != nil {
-		failed = true
-		log.Printf("[VirtualPay][资金][严重] 退款失败(%s)且退还灵石失败，需人工核对: orderNo=%s user=%d amount=%d err=%v",
-			stage, order.OrderNo, order.UserID, order.Amount, err)
-	}
-	if err := deps.UserOrderModel.RestoreVirtualPayRefunding(order.ID, "RF"+order.OrderNo); err != nil {
-		failed = true
-		log.Printf("[VirtualPay][资金][严重] 退款失败(%s)且回滚订单状态失败，订单卡在 refunding 待补偿核对: orderNo=%s err=%v",
-			stage, order.OrderNo, err)
-	}
-	// 两步都成功才说"已回滚"，否则上面已有 [严重] 日志，这里再说"已回滚"会误导值班排障
-	if !failed {
-		log.Printf("[VirtualPay][资金] 退款失败(%s)已回滚（退还灵石+状态回 success）: orderNo=%s cause=%v", stage, order.OrderNo, cause)
-	}
+	return nil
 }

@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log"
 	"sync"
@@ -154,8 +155,24 @@ func verifyRefundingOrderAgainstWechat(ctx context.Context, cfg *config.Config, 
 	if meta.OpenID == "" {
 		return "", errors.New("订单缺少 openid，无法核对微信侧状态")
 	}
+	env := orderXPayEnv(cfg, meta, "")
 	if meta.Type == "recharge" && meta.PayMode == "short_series_coin" {
-		return "", errors.New("代币订单退款请核对微信退款推送或原始渠道凭证")
+		order, err := deps.UserOrderModel.GetByOrderNo(orderNo)
+		if err != nil {
+			return "", err
+		}
+		attempt, err := deps.UserOrderModel.GetVirtualPayRefundAttempt(ctx, order.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", errors.New("历史代币订单退款请核对微信退款推送或原始渠道凭证")
+		}
+		if err != nil {
+			return "", err
+		}
+		req, err := storedRefundRequest(attempt)
+		if err != nil || req.OpenID != meta.OpenID {
+			return "", errors.New("退款凭据与原单不一致，请人工核对")
+		}
+		env = req.Env
 	}
 	getAccessToken := deps.GetAccessToken
 	if getAccessToken == nil {
@@ -172,7 +189,7 @@ func verifyRefundingOrderAgainstWechat(ctx context.Context, cfg *config.Config, 
 	resp, err := queryOrder(ctx, accessToken, virtualpay.QueryOrderRequest{
 		OpenID:     meta.OpenID,
 		OutTradeNo: orderNo,
-		Env:        orderXPayEnv(cfg, meta, ""),
+		Env:        env,
 	})
 	if err != nil {
 		return "", err

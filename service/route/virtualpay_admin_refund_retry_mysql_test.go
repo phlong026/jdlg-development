@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"reflect"
@@ -77,7 +78,7 @@ func TestAdminRefundProcessingRetryReusesExactRequestOnce(t *testing.T) {
 		}
 		return &virtualpay.RefundOrderResponse{
 			RefundOrderID: req.RefundOrderID, RefundWxOrderID: "wx-refund-retry",
-			PayOrderID: req.OrderID, PayWxOrderID: "wx-pay-retry",
+			PayOrderID: req.OrderID, PayWxOrderID: "wx-payment",
 		}, nil
 	}
 
@@ -188,12 +189,20 @@ func TestAdminRefundSuccessReceiptMayArriveBeforeSubmitResponse(t *testing.T) {
 			MchRefundID: req.RefundOrderID, WxRefundID: "wx-refund-early",
 			RetCode: &retCode, RefundFee: refundNumber(req.RefundFee), Env: refundNumber(req.Env),
 		}
+		plain, err := json.Marshal(map[string]any{"Event": receipt.Event, "MchOrderId": req.OrderID, "OpenId": req.OpenID, "MchRefundId": req.RefundOrderID, "WxOrderId": "wx-payment", "WxRefundId": receipt.WxRefundID, "RetCode": retCode, "RefundFee": req.RefundFee})
+		if err != nil {
+			return nil, err
+		}
+		receipt, err = extractInnerFields(plain)
+		if err != nil {
+			return nil, err
+		}
 		if err := dispatchXPayEvent(ctx, receipt, &config.Config{}, deps); err != nil {
 			return nil, err
 		}
 		return &virtualpay.RefundOrderResponse{
 			RefundOrderID: req.RefundOrderID, RefundWxOrderID: "wx-refund-early",
-			PayOrderID: req.OrderID, PayWxOrderID: "wx-pay-early",
+			PayOrderID: req.OrderID, PayWxOrderID: "wx-payment",
 		}, nil
 	}
 
@@ -209,7 +218,7 @@ func TestAdminRefundSuccessReceiptMayArriveBeforeSubmitResponse(t *testing.T) {
 }
 
 func TestAdminRefundMismatchedReceiptDoesNotChangeReservedFunds(t *testing.T) {
-	for _, mismatch := range []string{"payer", "environment", "amount"} {
+	for _, mismatch := range []string{"payer", "missing payer", "environment", "amount", "missing payment id", "different payment id"} {
 		t.Run(mismatch, func(t *testing.T) {
 			deps, order, _ := adminRefundFixture(t)
 			var request virtualpay.RefundOrderRequest
@@ -221,13 +230,19 @@ func TestAdminRefundMismatchedReceiptDoesNotChangeReservedFunds(t *testing.T) {
 
 			retCode := 0
 			receipt := &xpayInnerFields{
-				Event: "xpay_refund_notify", OutTradeNo: order.OrderNo, OpenID: request.OpenID,
+				Event: "xpay_refund_notify", OutTradeNo: order.OrderNo, OpenID: request.OpenID, WxOrderID: "wx-payment",
 				MchRefundID: request.RefundOrderID, RetCode: &retCode,
 				RefundFee: &request.RefundFee, Env: &request.Env,
 			}
 			switch mismatch {
 			case "payer":
 				receipt.OpenID = "other-payer"
+			case "missing payment id":
+				receipt.WxOrderID = ""
+			case "different payment id":
+				receipt.WxOrderID = "different"
+			case "missing payer":
+				receipt.OpenID = ""
 			case "environment":
 				receipt.Env = refundNumber(0)
 			case "amount":
