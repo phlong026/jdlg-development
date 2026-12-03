@@ -283,7 +283,7 @@ func RegisterVirtualPayManagementRoutes(r *gin.RouterGroup, cfg *config.Config, 
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "该日志无商户订单号，无法重放"})
 			return
 		}
-		dispatchErr := dispatchXPayEvent(item.Event, item.OutTradeNo, item.OpenID, cfg, deps)
+		dispatchErr := dispatchXPayEvent(c.Request.Context(), item.Event, item.OutTradeNo, item.OpenID, cfg, deps)
 		if dispatchErr != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "重放失败: " + dispatchErr.Error()})
 			return

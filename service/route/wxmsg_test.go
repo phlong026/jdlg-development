@@ -1,6 +1,7 @@
 package route
 
 import (
+	"context"
 	"net/url"
 	"strings"
 	"testing"
@@ -70,7 +71,7 @@ func TestExtractInnerFields_PicksKnownKeys(t *testing.T) {
 // issuing goods during rollback.
 func TestHandleXPayPush_DisabledRejects(t *testing.T) {
 	cfg := &config.Config{VirtualPay: config.VirtualPayConfig{Enabled: false}}
-	_, _, _, err := handleXPayPush([]byte(`{}`), nil, cfg, VirtualPayDeps{})
+	_, _, _, err := handleXPayPush(context.Background(), []byte(`{}`), nil, cfg, VirtualPayDeps{})
 	if err == nil || !strings.Contains(err.Error(), "not enabled") {
 		t.Fatalf("expected not enabled error, got: %v", err)
 	}
@@ -83,7 +84,7 @@ func TestHandleXPayPush_BadSignatureRejects(t *testing.T) {
 		VirtualPay: config.VirtualPayConfig{Enabled: true, MessageToken: "tok", MessageEncodingAESKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"},
 	}
 	body := []byte(`{"encrypt":"AAAA","MsgSignature":"WRONG","timestamp":"1","Nonce":"n"}`)
-	_, _, _, err := handleXPayPush(body, nil, cfg, VirtualPayDeps{})
+	_, _, _, err := handleXPayPush(context.Background(), body, nil, cfg, VirtualPayDeps{})
 	if err == nil || !strings.Contains(err.Error(), "signature") {
 		t.Fatalf("expected signature error, got: %v", err)
 	}

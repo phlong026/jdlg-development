@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
 	"sort"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -118,8 +120,7 @@ func extractOuterFieldsWithQuery(b []byte, query url.Values) (*xpayOuterFields, 
 //
 // 不需要 token 验证（来源是微信，验签靠 signature + AES 解密）。
 //
-// 响应：始终返回 {"errcode":0,"errmsg":"ok"}（HTTP 200），微信侧据此判断是否需要重试。
-// 任何业务处理错误都只写日志，不外泄给微信，避免触发 15 次重试。
+// 已完成的业务返回成功回执。读取、认证或处理失败时返回错误，允许微信重试。
 func RegisterWXMsgRoutes(v1 *gin.RouterGroup, cfg *config.Config, deps VirtualPayDeps) {
 	// GET /wxmsg/push —— 微信消息推送 URL 验证（仅在 mp 后台「提交」配置时触发一次）。
 	//
@@ -153,13 +154,20 @@ func RegisterWXMsgRoutes(v1 *gin.RouterGroup, cfg *config.Config, deps VirtualPa
 		body, err := io.ReadAll(c.Request.Body)
 		if err != nil {
 			log.Printf("[WXMsg] read body err: %v", err)
-			c.JSON(http.StatusOK, gin.H{"errcode": 0, "errmsg": "ok"})
+			c.JSON(http.StatusBadRequest, gin.H{"errcode": 1, "errmsg": "invalid request"})
 			return
 		}
-		event, outTradeNo, openID, processErr := handleXPayPush(body, c.Request.URL.Query(), cfg, deps)
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+		defer cancel()
+		event, outTradeNo, _, processErr := handleXPayPush(ctx, body, c.Request.URL.Query(), cfg, deps)
 		if processErr != nil {
-			log.Printf("[WXMsg] handle err: event=%s outTradeNo=%s openid=%s err=%v",
-				event, outTradeNo, openID, processErr)
+			log.Printf("[WXMsg] handle err: event=%s orderNo=%s err=%v", event, outTradeNo, processErr)
+			status := http.StatusServiceUnavailable
+			if event == "" {
+				status = http.StatusBadRequest
+			}
+			c.JSON(status, gin.H{"errcode": 1, "errmsg": "notification not processed"})
+			return
 		}
 		c.JSON(http.StatusOK, gin.H{"errcode": 0, "errmsg": "ok"})
 	})
@@ -172,7 +180,7 @@ func RegisterWXMsgRoutes(v1 *gin.RouterGroup, cfg *config.Config, deps VirtualPa
 // 返回 (event, outTradeNo, openID, err)：
 //   - 任意校验失败时 err 非空，但 event/outTradeNo/openID 仍尽力填，便于日志定位
 //   - 幂等命中（重复推送）返回 nil 错误，调用方按"已 ack"对待
-func handleXPayPush(rawBody []byte, query url.Values, cfg *config.Config, deps VirtualPayDeps) (event, outTradeNo, openID string, err error) {
+func handleXPayPush(ctx context.Context, rawBody []byte, query url.Values, cfg *config.Config, deps VirtualPayDeps) (event, outTradeNo, openID string, err error) {
 	if !cfg.VirtualPay.Enabled {
 		return "", "", "", errors.New("virtualpay not enabled")
 	}
@@ -210,7 +218,7 @@ func handleXPayPush(rawBody []byte, query url.Values, cfg *config.Config, deps V
 	}
 
 	// 4. 业务分发（先 dispatch 再写日志，保证 dispatch 失败时下次推送能再次触发）
-	if dispatchErr := dispatchXPayEvent(event, outTradeNo, openID, cfg, deps); dispatchErr != nil {
+	if dispatchErr := dispatchXPayEvent(ctx, event, outTradeNo, openID, cfg, deps); dispatchErr != nil {
 		return event, outTradeNo, openID, dispatchErr
 	}
 
@@ -233,40 +241,48 @@ func handleXPayPush(rawBody []byte, query url.Values, cfg *config.Config, deps V
 	return event, outTradeNo, openID, nil
 }
 
-// dispatchXPayEvent 按事件类型分发。
-//
-// 当前实现：
-//   - xpay_goods_deliver_notify：道具支付完成 → applyVirtualPayOrderSuccess（认证费工单推进）
-//   - xpay_refund_notify：退款 → markVirtualPayOrderRefunded（详细回滚等业务确认后补，见历史遗留 3.3）
-//   - 其它事件（coin_pay_notify / complaint_notify）：仅记录，不做业务动作
-func dispatchXPayEvent(event, outTradeNo, openID string, cfg *config.Config, deps VirtualPayDeps) error {
+// 已认证的充值推送和主动确认使用相同的金额、归属和幂等校验。
+func dispatchXPayEvent(ctx context.Context, event, outTradeNo, openID string, cfg *config.Config, deps VirtualPayDeps) error {
 	switch event {
-	case "xpay_goods_deliver_notify":
-		if outTradeNo == "" {
-			return errors.New("goods_deliver_notify missing OutTradeNo")
-		}
-		if err := applyVirtualPayOrderSuccess(deps, outTradeNo); err != nil {
-			return err
+	case "xpay_coin_pay_notify", "xpay_goods_deliver_notify":
+		if outTradeNo == "" || deps.UserOrderModel == nil {
+			return errors.New("payment notification missing order or order store")
 		}
 		meta, err := deps.UserOrderModel.GetVirtualPayOrderMeta(outTradeNo)
 		if err != nil {
 			return err
 		}
+		if meta.OpenID != "" && openID != "" && meta.OpenID != openID {
+			return errors.New("notification payer differs from order payer")
+		}
 		if meta.OpenID == "" {
 			meta.OpenID = openID
 		}
-		return reportVirtualPayGoodsDelivered(context.Background(), cfg, deps, meta, "")
+		if meta.Type == "recharge" {
+			if meta.OpenID == "" {
+				return errors.New("missing recharge payer")
+			}
+			state, err := advanceVirtualPayOrder(ctx, cfg, deps, meta, "")
+			if err != nil {
+				return err
+			}
+			if state != string(virtualpay.OrderStatePaid) {
+				return fmt.Errorf("recharge not confirmed: %s", state)
+			}
+			return nil
+		}
+		if err := applyVirtualPayOrderSuccess(deps, outTradeNo); err != nil {
+			return err
+		}
+		if event == "xpay_goods_deliver_notify" {
+			return reportVirtualPayGoodsDelivered(ctx, cfg, deps, meta, "")
+		}
+		return nil
 	case "xpay_refund_notify":
 		if outTradeNo == "" {
 			return errors.New("refund_notify missing OutTradeNo")
 		}
 		return markVirtualPayOrderRefunded(deps, outTradeNo)
-	case "xpay_coin_pay_notify":
-		// 代币模式（充值）：微信支付成功后推送此事件，触发发货与 goods_deliver_notify 对齐。
-		if outTradeNo == "" {
-			return errors.New("coin_pay_notify missing OutTradeNo")
-		}
-		return applyVirtualPayOrderSuccess(deps, outTradeNo)
 	case "xpay_complaint_notify":
 		// 投诉：当前无运营对接，仅落日志由后台告警关注
 		log.Printf("[WXMsg] complaint received: outTradeNo=%s", outTradeNo)
