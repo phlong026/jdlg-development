@@ -43,7 +43,7 @@ Go/mini 的主要证据文件另通过 GitHub 仓库读取接口 重新读取，
 4. 记录独立不可变 success proof（或者明确保守按 lead ID 去重），包含 source kind、business record ID、action、occurred_at、user 和可信 tracking binding。
 5. 后续规则必须回查源记录仍存在有效；删除、撤回、解除身份关联需失效并重算。统计窗口看实际提交成功时间，不看读取或重放时间。
 
-明确禁止：把 /customer-service/events 中客户端可填写的 event_type=lead_submit、human_handoff_triggered、intent_level=high 或 lead_id 当可信服务器确认。该路由 L47-L86 接收这些值，没有验证 lead_id 属于当前 user。
+普通客户端事件只用于记录交互。留资、业务联系授权和分享线索转化由对应的服务端流程记录。显式线索须归属当前登录客户，否则接口返回 404。携带新会话或任务的事件等对应线索建立后再关联。后台时间线同时匹配线索和客户，以免展示存量错挂记录。
 
 ## 2. Go → phase1 CRM ingestion：可靠来源桥，但不是新的意向行为
 - [service/route/crm_sources.go L15-L71](https://github.com/phlong026/jdlg-development/blob/c4e761d7a54cead8b1f43bec9fe391d7bcf3db89/service/route/crm_sources.go#L15-L71)

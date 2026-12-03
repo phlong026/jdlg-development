@@ -690,6 +690,21 @@ func (m *CustomerServiceModel) findExistingLeadID(userID int64, sessionNo, sourc
 }
 
 func (m *CustomerServiceModel) findExistingLeadIDOn(db customerLeadDB, userID int64, sessionNo, sourceTaskNo string) (int64, error) {
+	if userID <= 0 {
+		return 0, nil
+	}
+	if strings.TrimSpace(sessionNo) != "" || strings.TrimSpace(sourceTaskNo) != "" {
+		id, err := m.findEventLeadIDOn(db, userID, sessionNo, sourceTaskNo)
+		if err != nil || id != 0 {
+			return id, err
+		}
+	}
+	return m.findLatestOpenLeadIDOn(db, userID)
+}
+
+// A new conversation may be recorded before its lead is created. Leave its
+// events unassigned so CreateLead can backfill the matching session or task.
+func (m *CustomerServiceModel) findEventLeadIDOn(db customerLeadDB, userID int64, sessionNo, sourceTaskNo string) (int64, error) {
 	trimmedSessionNo := strings.TrimSpace(sessionNo)
 	trimmedTaskNo := strings.TrimSpace(sourceTaskNo)
 	if userID <= 0 {
@@ -714,13 +729,10 @@ func (m *CustomerServiceModel) findExistingLeadIDOn(db customerLeadDB, userID in
 		ORDER BY id DESC
 		LIMIT 1
 	`, args...).Scan(&id)
-	if err == nil {
-		return id, nil
+	if err == sql.ErrNoRows {
+		return 0, nil
 	}
-	if err != sql.ErrNoRows {
-		return 0, err
-	}
-	return m.findLatestOpenLeadIDOn(db, userID)
+	return id, err
 }
 
 func (m *CustomerServiceModel) findLatestOpenLeadID(userID int64) (int64, error) {
@@ -868,14 +880,42 @@ func updateLeadPhoneOn(db customerLeadDB, id int64, input *CustomerLeadCreateInp
 	return err
 }
 
+var ErrCustomerEventLeadUnavailable = errors.New("customer event lead is unavailable")
+
 func (m *CustomerServiceModel) CreateEvent(input *CustomerServiceEventCreateInput) (int64, error) {
-	return m.createEventOn(m.DB, input)
+	if input == nil {
+		return 0, errors.New("customer service event input is nil")
+	}
+	if input.LeadID < 0 {
+		return 0, ErrCustomerEventLeadUnavailable
+	}
+	if input.UserID <= 0 || input.LeadID > 0 {
+		return m.createEventOn(m.DB, input)
+	}
+	// CreateLead uses the same per-customer lock: either it backfills this
+	// event or this transaction sees the lead it just created.
+	tx, err := m.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	if err := ensureBusinessContactConsentRow(tx, input.UserID); err != nil {
+		return 0, err
+	}
+	id, err := m.createEventOn(tx, input)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 func (m *CustomerServiceModel) createEventOn(db customerLeadDB, input *CustomerServiceEventCreateInput) (int64, error) {
 	leadID := input.LeadID
 	if leadID <= 0 {
-		if existingID, err := m.findExistingLeadIDOn(db, input.UserID, input.SessionNo, input.SourceTaskNo); err != nil {
+		if existingID, err := m.findEventLeadIDOn(db, input.UserID, input.SessionNo, input.SourceTaskNo); err != nil {
 			return 0, err
 		} else if existingID > 0 {
 			leadID = existingID
@@ -889,7 +929,8 @@ func (m *CustomerServiceModel) createEventOn(db customerLeadDB, input *CustomerS
 		INSERT INTO customer_service_events (
 			user_id, lead_id, session_no, event_type, source, source_task_no,
 			intent_level, demand_summary, payload, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())
+		) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW() FROM DUAL
+		  WHERE ? = 0 OR EXISTS (SELECT 1 FROM customer_leads WHERE id = ? AND user_id = ? AND user_id > 0)
 		`,
 		input.UserID,
 		leadID,
@@ -899,10 +940,17 @@ func (m *CustomerServiceModel) createEventOn(db customerLeadDB, input *CustomerS
 		strings.TrimSpace(input.SourceTaskNo),
 		NormalizeCustomerIntentLevel(input.IntentLevel),
 		strings.TrimSpace(input.DemandSummary),
-		payload,
+		payload, leadID, leadID, input.UserID,
 	)
 	if err != nil {
+		return 0, fmt.Errorf("insert customer service event: %w", err)
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
 		return 0, err
+	}
+	if n == 0 {
+		return 0, ErrCustomerEventLeadUnavailable
 	}
 	return result.LastInsertId()
 }
@@ -1309,10 +1357,10 @@ func (m *CustomerServiceModel) ListEventsForLead(lead *CustomerLead, limit int) 
 		SELECT id, user_id, lead_id, session_no, event_type, source, source_task_no,
 		       intent_level, COALESCE(demand_summary, ''), COALESCE(CAST(payload AS CHAR), ''), created_at
 		FROM customer_service_events
-		WHERE lead_id = ?
+		WHERE lead_id = ? AND user_id = ?
 		ORDER BY created_at ASC, id ASC
 		LIMIT ?`
-	args := []interface{}{lead.ID, limit}
+	args := []interface{}{lead.ID, lead.UserID, limit}
 	rows, err := m.DB.Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -1620,7 +1668,7 @@ func (m *CustomerServiceModel) FunnelMetrics(start, end time.Time) ([]CustomerFu
 
 	var submitCount int64
 	submitTimeCond := strings.ReplaceAll(timeCond, "created_at", "e.created_at")
-	if err := m.DB.QueryRow(`SELECT COUNT(DISTINCT e.user_id) FROM customer_service_events e JOIN customer_leads l ON l.id = e.lead_id WHERE e.event_type = 'lead_submit' AND e.user_id > 0 AND l.`+leadSalesCond+submitTimeCond, timeArgs...).Scan(&submitCount); err != nil {
+	if err := m.DB.QueryRow(`SELECT COUNT(DISTINCT e.user_id) FROM customer_service_events e JOIN customer_leads l ON l.id = e.lead_id AND l.user_id = e.user_id WHERE e.event_type = 'lead_submit' AND e.user_id > 0 AND l.`+leadSalesCond+submitTimeCond, timeArgs...).Scan(&submitCount); err != nil {
 		return nil, fmt.Errorf("count funnel submissions: %w", err)
 	}
 	counts.Steps["lead_submit"] = submitCount
