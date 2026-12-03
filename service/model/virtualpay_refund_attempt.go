@@ -56,6 +56,7 @@ type virtualPayRefundOrder struct {
 	PayMode           string
 	SettlementVersion int
 	RefundID          string
+	ProviderRefundID  string
 }
 
 // InitVirtualPayRefundAttemptTable installs the durable refund hand-off log.
@@ -107,6 +108,25 @@ func validateVirtualPayRefundInput(refundID string, requestJSON []byte) error {
 	return nil
 }
 
+func validateVirtualPayRefundRequestEvidence(orderNo, refundID string, requestJSON []byte) error {
+	request := struct {
+		OrderID       string `json:"order_id"`
+		RefundOrderID string `json:"refund_order_id"`
+		LeftFee       int64  `json:"left_fee"`
+		RefundFee     int64  `json:"refund_fee"`
+	}{}
+	if err := json.Unmarshal(requestJSON, &request); err != nil {
+		return fmt.Errorf("decode virtualpay refund request evidence: %w", err)
+	}
+	if request.OrderID != orderNo || request.RefundOrderID != refundID {
+		return errors.New("virtualpay refund request identifiers do not match locked order")
+	}
+	if request.LeftFee <= 0 || request.RefundFee <= 0 || request.LeftFee != request.RefundFee {
+		return errors.New("virtualpay refund request fees must be equal positive integers")
+	}
+	return nil
+}
+
 // ReserveVirtualPayRefund atomically persists the provider request, debits the
 // wallet, writes the ledger and claims the order. Concurrent/repeated calls for
 // an in-flight order only return the already persisted attempt.
@@ -116,9 +136,6 @@ func (m *UserOrderModel) ReserveVirtualPayRefund(ctx context.Context, orderID in
 	}
 	if orderID <= 0 {
 		return nil, errors.New("virtualpay refund order id is invalid")
-	}
-	if err := validateVirtualPayRefundInput(refundID, requestJSON); err != nil {
-		return nil, err
 	}
 	if len(previousRefundID) > 1 {
 		return nil, errors.New("virtualpay refund previous id accepts at most one value")
@@ -182,6 +199,12 @@ func (m *UserOrderModel) ReserveVirtualPayRefund(ctx context.Context, orderID in
 	}
 	if order.SettlementVersion != RechargeSettlementVersionAtomic && order.SettlementVersion != RechargeSettlementVersionLegacyVerified {
 		return nil, fmt.Errorf("%w: refund requires proven settlement version, got %d", ErrRechargeSettlementRequiresReview, order.SettlementVersion)
+	}
+	if err := validateVirtualPayRefundInput(refundID, requestJSON); err != nil {
+		return nil, err
+	}
+	if err := validateVirtualPayRefundRequestEvidence(order.OrderNo, refundID, requestJSON); err != nil {
+		return nil, err
 	}
 
 	var previous int64
@@ -336,6 +359,9 @@ func (m *UserOrderModel) MarkVirtualPayRefundAccepted(ctx context.Context, order
 	if (order.Status != "refunding" && order.Status != "refunded") || order.RefundID != refundID {
 		return ErrVirtualPayRefundStaleAttempt
 	}
+	if order.ProviderRefundID != "" && order.ProviderRefundID != providerRefundID {
+		return ErrVirtualPayRefundConflict
+	}
 	attempt, err := getVirtualPayRefundAttemptTx(ctx, tx, orderID, refundID, true)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -347,10 +373,18 @@ func (m *UserOrderModel) MarkVirtualPayRefundAccepted(ctx context.Context, order
 		return ErrVirtualPayRefundStaleAttempt
 	}
 	if attempt.Status == VirtualPayRefundStatusCompleted {
-		if attempt.ProviderRefundID != providerRefundID || (attempt.ProviderOrderID != "" && attempt.ProviderOrderID != providerOrderID) {
+		if (attempt.ProviderRefundID != "" && attempt.ProviderRefundID != providerRefundID) || (attempt.ProviderOrderID != "" && attempt.ProviderOrderID != providerOrderID) {
 			return ErrVirtualPayRefundConflict
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE virtualpay_refund_attempts SET provider_order_id=? WHERE id=? AND provider_order_id=''`, providerOrderID, attempt.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE virtualpay_refund_attempts
+			SET provider_refund_id=CASE WHEN provider_refund_id='' THEN ? ELSE provider_refund_id END,
+			    provider_order_id=CASE WHEN provider_order_id='' THEN ? ELSE provider_order_id END
+			WHERE id=?`, providerRefundID, providerOrderID, attempt.ID); err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE user_orders SET xpay_refund_wx_id=?
+			WHERE id=? AND status='refunded' AND xpay_refund_id=?
+			  AND (COALESCE(xpay_refund_wx_id,'')='' OR xpay_refund_wx_id=?)`, providerRefundID, orderID, refundID, providerRefundID); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -393,9 +427,6 @@ func (m *UserOrderModel) ReleaseVirtualPayRefund(ctx context.Context, orderID in
 // identity for this order.
 func (m *UserOrderModel) FailVirtualPayRefund(ctx context.Context, orderID int64, refundID, providerID, reason string) error {
 	providerID = strings.TrimSpace(providerID)
-	if providerID == "" {
-		return errors.New("virtualpay failed refund provider id is required")
-	}
 	return m.releaseVirtualPayRefund(ctx, orderID, refundID, providerID, reason, true)
 }
 
@@ -430,11 +461,14 @@ func (m *UserOrderModel) releaseVirtualPayRefund(ctx context.Context, orderID in
 	if order.Status != "refunding" || order.RefundID != refundID {
 		return ErrVirtualPayRefundStaleAttempt
 	}
+	if providerID != "" && order.ProviderRefundID != "" && order.ProviderRefundID != providerID {
+		return ErrVirtualPayRefundStaleAttempt
+	}
 	if finalFailure {
 		if attempt.Status != VirtualPayRefundStatusReserved && attempt.Status != VirtualPayRefundStatusRetryable && attempt.Status != VirtualPayRefundStatusAccepted {
 			return ErrVirtualPayRefundConflict
 		}
-		if attempt.ProviderRefundID != "" && attempt.ProviderRefundID != providerID {
+		if providerID != "" && attempt.ProviderRefundID != "" && attempt.ProviderRefundID != providerID {
 			return ErrVirtualPayRefundStaleAttempt
 		}
 	} else if attempt.Status != VirtualPayRefundStatusReserved {
@@ -506,8 +540,8 @@ func statusAt(statuses []string, index int) string {
 func (m *UserOrderModel) CompleteVirtualPayRefund(ctx context.Context, orderID int64, refundID, providerID string) error {
 	refundID = strings.TrimSpace(refundID)
 	providerID = strings.TrimSpace(providerID)
-	if refundID == "" || providerID == "" {
-		return errors.New("virtualpay completed refund identifiers are required")
+	if refundID == "" {
+		return errors.New("virtualpay completed refund id is required")
 	}
 	tx, err := m.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -521,6 +555,9 @@ func (m *UserOrderModel) CompleteVirtualPayRefund(ctx context.Context, orderID i
 	if order.RefundID != refundID || (order.Status != "refunding" && order.Status != "refunded") {
 		return ErrVirtualPayRefundStaleAttempt
 	}
+	if providerID != "" && order.ProviderRefundID != "" && order.ProviderRefundID != providerID {
+		return ErrVirtualPayRefundConflict
+	}
 	attempt, err := getVirtualPayRefundAttemptTx(ctx, tx, orderID, refundID, true)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -531,7 +568,7 @@ func (m *UserOrderModel) CompleteVirtualPayRefund(ctx context.Context, orderID i
 	if attempt.Status == VirtualPayRefundStatusReleased {
 		return ErrVirtualPayRefundStaleAttempt
 	}
-	if attempt.ProviderRefundID != "" && attempt.ProviderRefundID != providerID {
+	if providerID != "" && attempt.ProviderRefundID != "" && attempt.ProviderRefundID != providerID {
 		return ErrVirtualPayRefundConflict
 	}
 	if attempt.Status == VirtualPayRefundStatusCompleted {
@@ -547,8 +584,8 @@ func (m *UserOrderModel) CompleteVirtualPayRefund(ctx context.Context, orderID i
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `
-		UPDATE virtualpay_refund_attempts SET status=?,provider_refund_id=CASE WHEN provider_refund_id='' THEN ? ELSE provider_refund_id END
-		WHERE id=? AND status IN (?,?,?)`, VirtualPayRefundStatusCompleted, providerID, attempt.ID,
+		UPDATE virtualpay_refund_attempts SET status=?,provider_refund_id=CASE WHEN provider_refund_id='' AND ?<>'' THEN ? ELSE provider_refund_id END
+		WHERE id=? AND status IN (?,?,?)`, VirtualPayRefundStatusCompleted, providerID, providerID, attempt.ID,
 		VirtualPayRefundStatusReserved, VirtualPayRefundStatusRetryable, VirtualPayRefundStatusAccepted)
 	if err != nil {
 		return err
@@ -557,9 +594,9 @@ func (m *UserOrderModel) CompleteVirtualPayRefund(ctx context.Context, orderID i
 		return ErrVirtualPayRefundConflict
 	}
 	result, err = tx.ExecContext(ctx, `
-		UPDATE user_orders SET status='refunded',xpay_refund_wx_id=CASE WHEN COALESCE(xpay_refund_wx_id,'')='' THEN ? ELSE xpay_refund_wx_id END
+		UPDATE user_orders SET status='refunded',xpay_refund_wx_id=CASE WHEN COALESCE(xpay_refund_wx_id,'')='' AND ?<>'' THEN ? ELSE xpay_refund_wx_id END
 		WHERE id=? AND status IN ('refunding','refunded') AND xpay_refund_id=?
-		  AND (COALESCE(xpay_refund_wx_id,'')='' OR xpay_refund_wx_id=?)`, providerID, orderID, refundID, providerID)
+		  AND (?='' OR COALESCE(xpay_refund_wx_id,'')='' OR xpay_refund_wx_id=?)`, providerID, providerID, orderID, refundID, providerID, providerID)
 	if err != nil {
 		return err
 	}
@@ -604,10 +641,10 @@ func lockVirtualPayRefundOrder(ctx context.Context, tx *sql.Tx, orderID int64) (
 	order := &virtualPayRefundOrder{}
 	err := tx.QueryRowContext(ctx, `
 		SELECT id,user_id,order_no,type,order_category,amount,status,
-		       COALESCE(pay_channel,''),COALESCE(pay_mode,''),COALESCE(settlement_version,0),COALESCE(xpay_refund_id,'')
+		       COALESCE(pay_channel,''),COALESCE(pay_mode,''),COALESCE(settlement_version,0),COALESCE(xpay_refund_id,''),COALESCE(xpay_refund_wx_id,'')
 		FROM user_orders WHERE id=? FOR UPDATE`, orderID).Scan(
 		&order.ID, &order.UserID, &order.OrderNo, &order.Type, &order.OrderCategory, &order.Amount,
-		&order.Status, &order.PayChannel, &order.PayMode, &order.SettlementVersion, &order.RefundID)
+		&order.Status, &order.PayChannel, &order.PayMode, &order.SettlementVersion, &order.RefundID, &order.ProviderRefundID)
 	return order, err
 }
 
