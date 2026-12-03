@@ -41,6 +41,7 @@ type VirtualPayRefundAttempt struct {
 	Status           string
 	ProviderRefundID string
 	ProviderOrderID  string
+	FailureReceipt   []byte
 	Created          bool
 	debitRecordID    int64
 }
@@ -87,6 +88,7 @@ func (m *UserOrderModel) InitVirtualPayRefundAttemptTable() error {
 			status VARCHAR(16) NOT NULL,
 			provider_refund_id VARCHAR(128) NOT NULL DEFAULT '',
 			provider_order_id VARCHAR(128) NOT NULL DEFAULT '',
+			failure_receipt MEDIUMBLOB NULL,
 			release_reason VARCHAR(255) NOT NULL DEFAULT '',
 			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -100,6 +102,9 @@ func (m *UserOrderModel) InitVirtualPayRefundAttemptTable() error {
 	}
 	if _, alterErr := m.DB.Exec(`ALTER TABLE virtualpay_refund_attempts ADD COLUMN provider_order_id VARCHAR(128) NOT NULL DEFAULT '' AFTER provider_refund_id`); alterErr != nil && !isMySQLDuplicateColumn(alterErr) {
 		return fmt.Errorf("add virtualpay_refund_attempts.provider_order_id: %w", alterErr)
+	}
+	if _, alterErr := m.DB.Exec(`ALTER TABLE virtualpay_refund_attempts ADD COLUMN failure_receipt MEDIUMBLOB NULL AFTER release_reason`); alterErr != nil && !isMySQLDuplicateColumn(alterErr) {
+		return fmt.Errorf("add virtualpay_refund_attempts.failure_receipt: %w", alterErr)
 	}
 	return nil
 }
@@ -196,6 +201,13 @@ func (m *UserOrderModel) ReserveVirtualPayRefund(ctx context.Context, orderID in
 			latest.Created = false
 			return latest, nil
 		}
+		if len(latest.FailureReceipt) == 0 {
+			if err = tx.Commit(); err != nil {
+				return nil, err
+			}
+			latest.Created = false
+			return latest, nil
+		}
 	} else if previousID != "" {
 		return nil, ErrVirtualPayRefundStaleAttempt
 	}
@@ -216,6 +228,11 @@ func (m *UserOrderModel) ReserveVirtualPayRefund(ctx context.Context, orderID in
 	}
 	if providerOrderID == "" {
 		return nil, errors.New("virtualpay refund provider payment order id is required")
+	}
+	if latestErr == nil && latest.Status == VirtualPayRefundStatusReleased {
+		if err = resetVerifiedRefundLogForNextAttempt(tx, order.OrderNo); err != nil {
+			return nil, err
+		}
 	}
 
 	var previous int64
@@ -497,12 +514,19 @@ func (m *UserOrderModel) ReleaseVirtualPayRefund(ctx context.Context, orderID in
 // notification. Unlike a synchronous rejection, it may close an accepted or
 // retryable attempt, but only when its provider refund ID is the latest bound
 // identity for this order.
-func (m *UserOrderModel) FailVirtualPayRefund(ctx context.Context, orderID int64, refundID, providerID, reason string) error {
+func (m *UserOrderModel) FailVirtualPayRefund(ctx context.Context, orderID int64, refundID, providerID, reason string, raw ...string) error {
+	if len(raw) > 1 {
+		return errors.New("virtualpay failed refund accepts at most one raw receipt")
+	}
 	providerID = strings.TrimSpace(providerID)
-	return m.releaseVirtualPayRefund(ctx, orderID, refundID, providerID, reason, true)
+	failureRaw := ""
+	if len(raw) == 1 {
+		failureRaw = raw[0]
+	}
+	return m.releaseVirtualPayRefund(ctx, orderID, refundID, providerID, reason, true, failureRaw)
 }
 
-func (m *UserOrderModel) releaseVirtualPayRefund(ctx context.Context, orderID int64, refundID, providerID, reason string, finalFailure bool) error {
+func (m *UserOrderModel) releaseVirtualPayRefund(ctx context.Context, orderID int64, refundID, providerID, reason string, finalFailure bool, failureRaw ...string) error {
 	refundID = strings.TrimSpace(refundID)
 	reason = strings.TrimSpace(reason)
 	if refundID == "" || reason == "" {
@@ -575,16 +599,26 @@ func (m *UserOrderModel) releaseVirtualPayRefund(ctx context.Context, orderID in
 	if finalFailure {
 		allowedStatuses = []string{VirtualPayRefundStatusReserved, VirtualPayRefundStatusRetryable, VirtualPayRefundStatusAccepted}
 	}
+	rawReceipt := ""
+	if len(failureRaw) > 0 {
+		rawReceipt = failureRaw[0]
+	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE virtualpay_refund_attempts SET status=?,release_reason=?,
-		       provider_refund_id=CASE WHEN provider_refund_id='' THEN ? ELSE provider_refund_id END
-		WHERE id=? AND status IN (?,?,?)`, VirtualPayRefundStatusReleased, reason, providerID, attempt.ID,
-		allowedStatuses[0], statusAt(allowedStatuses, 1), statusAt(allowedStatuses, 2))
+		       provider_refund_id=CASE WHEN provider_refund_id='' THEN ? ELSE provider_refund_id END,
+		       failure_receipt=CASE WHEN ?<>'' AND failure_receipt IS NULL THEN ? ELSE failure_receipt END
+		WHERE id=? AND status IN (?,?,?)`, VirtualPayRefundStatusReleased, reason, providerID,
+		rawReceipt, rawReceipt, attempt.ID, allowedStatuses[0], statusAt(allowedStatuses, 1), statusAt(allowedStatuses, 2))
 	if err != nil {
 		return err
 	}
 	if rows, rowsErr := result.RowsAffected(); rowsErr != nil || rows != 1 {
 		return ErrVirtualPayRefundConflict
+	}
+	if finalFailure && rawReceipt != "" {
+		if err = archiveVerifiedRefundFailure(tx, order.OrderNo, rawReceipt); err != nil {
+			return err
+		}
 	}
 	result, err = tx.ExecContext(ctx, `
 		UPDATE user_orders SET status='success',xpay_refund_id=NULL,xpay_refund_wx_id=NULL
@@ -722,7 +756,7 @@ func lockVirtualPayRefundOrder(ctx context.Context, tx *sql.Tx, orderID int64) (
 
 const virtualPayRefundAttemptSelect = `
 	SELECT id,order_id,order_no,user_id,refund_id,request_json,amount,previous_stones,
-	       remaining_stones,status,provider_refund_id,provider_order_id,debit_record_id
+	       remaining_stones,status,provider_refund_id,provider_order_id,failure_receipt,debit_record_id
 	FROM virtualpay_refund_attempts`
 
 type virtualPayRefundRow interface {
@@ -733,7 +767,7 @@ func scanVirtualPayRefundAttempt(row virtualPayRefundRow) (*VirtualPayRefundAtte
 	attempt := &VirtualPayRefundAttempt{}
 	err := row.Scan(&attempt.ID, &attempt.OrderID, &attempt.OrderNo, &attempt.UserID, &attempt.RefundID,
 		&attempt.RequestJSON, &attempt.Amount, &attempt.PreviousStones, &attempt.RemainingStones,
-		&attempt.Status, &attempt.ProviderRefundID, &attempt.ProviderOrderID, &attempt.debitRecordID)
+		&attempt.Status, &attempt.ProviderRefundID, &attempt.ProviderOrderID, &attempt.FailureReceipt, &attempt.debitRecordID)
 	if err != nil {
 		return nil, err
 	}

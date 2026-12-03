@@ -29,6 +29,7 @@ func resetVirtualPayRefundAttemptTables(t *testing.T) *UserOrderModel {
 	for _, statement := range []string{
 		`DROP TRIGGER IF EXISTS reject_refund_attempt_ledger`,
 		`DROP TABLE IF EXISTS virtualpay_refund_attempts`,
+		`DROP TABLE IF EXISTS xpay_message_logs`,
 		`DROP TABLE IF EXISTS stone_records`,
 		`DROP TABLE IF EXISTS user_orders`,
 		`DROP TABLE IF EXISTS users`,
@@ -65,6 +66,9 @@ func resetVirtualPayRefundAttemptTables(t *testing.T) *UserOrderModel {
 	}
 	m := NewUserOrderModel(db)
 	if err := m.InitVirtualPayRefundAttemptTable(); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewXPayMessageLogModel(db).InitTable(); err != nil {
 		t.Fatal(err)
 	}
 	return m
@@ -182,10 +186,11 @@ func TestReleaseVirtualPayRefundRestoresOnceAndRejectsStaleReceipt(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = m.ReleaseVirtualPayRefund(context.Background(), orderID, first.RefundID, "provider explicitly rejected"); err != nil {
+	failureRaw := `{"ret_code":268490013,"mch_refund_id":"RF-first"}`
+	if err = m.FailVirtualPayRefund(context.Background(), orderID, first.RefundID, "", "provider explicitly rejected", failureRaw); err != nil {
 		t.Fatal(err)
 	}
-	if err = m.ReleaseVirtualPayRefund(context.Background(), orderID, first.RefundID, "duplicate rejection"); err != nil {
+	if err = m.FailVirtualPayRefund(context.Background(), orderID, first.RefundID, "", "duplicate rejection", failureRaw); err != nil {
 		t.Fatal(err)
 	}
 	blocked, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-second", []byte(`{"attempt":2}`))
@@ -482,6 +487,66 @@ func TestPinnedVirtualPayRefundSuccessSurvivesBusinessFailureAndLateFailure(t *t
 	}
 	if raw != successRaw || !processed || !pinned {
 		t.Fatalf("success evidence was not stable: raw=%q processed=%v pinned=%v", raw, processed, pinned)
+	}
+}
+
+func TestArchivedFailureHandoffReopensLogForNextSuccessfulAttempt(t *testing.T) {
+	m := resetVirtualPayRefundAttemptTables(t)
+	logs := NewXPayMessageLogModel(m.DB)
+	if _, err := m.DB.Exec(`CREATE TABLE user_memberships (
+		id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL UNIQUE,
+		source_order_no VARCHAR(64) NOT NULL DEFAULT '',status VARCHAR(32) NOT NULL DEFAULT 'inactive',
+		expired_at DATETIME NOT NULL,prev_expired_at DATETIME NULL,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+	) ENGINE=InnoDB`); err != nil {
+		t.Fatal(err)
+	}
+	orderID := insertRefundableVirtualPayOrder(t, m, "refund-handoff", 54, 250, 100)
+	first, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-handoff-1", virtualPayRefundRequest("refund-handoff", "RF-handoff-1", 1000), virtualPayRefundReserveOptions("WX-pay-handoff"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	failureRaw := `{"ret_code":-1,"mch_refund_id":"RF-handoff-1"}`
+	if err = m.FailVirtualPayRefund(context.Background(), orderID, first.RefundID, "", "verified final failure", failureRaw); err != nil {
+		t.Fatal(err)
+	}
+	archived, err := m.GetVirtualPayRefundAttemptByID(context.Background(), orderID, first.RefundID)
+	if err != nil || string(archived.FailureReceipt) != failureRaw || archived.Status != VirtualPayRefundStatusReleased {
+		t.Fatalf("final failure was not archived: attempt=%+v err=%v", archived, err)
+	}
+	repeated, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-handoff-2", virtualPayRefundRequest("refund-handoff", "RF-handoff-2", 1000), virtualPayRefundReserveOptions("WX-pay-handoff"))
+	if err != nil || repeated.Created || repeated.ID != first.ID {
+		t.Fatalf("ordinary repeat bypassed explicit handoff: attempt=%+v err=%v", repeated, err)
+	}
+	second, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-handoff-2", virtualPayRefundRequest("refund-handoff", "RF-handoff-2", 1000), virtualPayRefundReserveOptions("WX-pay-handoff", first.RefundID))
+	if err != nil || !second.Created {
+		t.Fatalf("archived failure did not hand off: attempt=%+v err=%v", second, err)
+	}
+	var raw string
+	var processed, pinned bool
+	if err = m.DB.QueryRow(`SELECT COALESCE(raw_payload,''),processed,pinned_success FROM xpay_message_logs WHERE event='xpay_refund_notify' AND out_trade_no='refund-handoff'`).Scan(&raw, &processed, &pinned); err != nil {
+		t.Fatal(err)
+	}
+	if raw != "" || processed || pinned {
+		t.Fatalf("new attempt log slot was not reopened: raw=%q processed=%v pinned=%v", raw, processed, pinned)
+	}
+	if err = m.FailVirtualPayRefund(context.Background(), orderID, first.RefundID, "", "late old failure", `{"ret_code":-2}`); !errors.Is(err, ErrVirtualPayRefundStaleAttempt) {
+		t.Fatalf("old failure closed new attempt: %v", err)
+	}
+	successRaw := `{"ret_code":0,"mch_refund_id":"RF-handoff-2"}`
+	if err = m.PinVirtualPayRefundSuccess(context.Background(), orderID, second.RefundID, "WX-refund-handoff-2", "openid-54", successRaw); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.CompleteVirtualPayRefund(context.Background(), orderID, second.RefundID, "WX-refund-handoff-2"); err != nil {
+		t.Fatal(err)
+	}
+	if err = logs.MarkVerifiedRefundProcessed("refund-handoff", "openid-54", successRaw); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.DB.QueryRow(`SELECT raw_payload,processed,pinned_success FROM xpay_message_logs WHERE event='xpay_refund_notify' AND out_trade_no='refund-handoff'`).Scan(&raw, &processed, &pinned); err != nil {
+		t.Fatal(err)
+	}
+	if raw != successRaw || !processed || !pinned {
+		t.Fatalf("new success was blocked by old failure log: raw=%q processed=%v pinned=%v", raw, processed, pinned)
 	}
 }
 
