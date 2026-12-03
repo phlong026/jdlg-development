@@ -749,7 +749,8 @@ func (m *UserOrderModel) LegacyDownloadEntitlement(userID int64) (eligible bool,
 	var ready int
 	err = m.DB.QueryRow(`
 		SELECT EXISTS(
-			SELECT 1 FROM legacy_download_entitlement_snapshots WHERE snapshot_key = ?
+			SELECT 1 FROM legacy_download_entitlement_snapshots
+			WHERE snapshot_key = ? AND completed_at IS NOT NULL
 		)
 	`, LegacyDownloadEntitlementSnapshotKey).Scan(&ready)
 	if err != nil {
@@ -790,7 +791,10 @@ func (m *UserOrderModel) LegacyDownloadEntitlementSnapshotReady() (bool, error) 
 		return false, nil
 	}
 	var ready int
-	err := m.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM legacy_download_entitlement_snapshots WHERE snapshot_key = ?)`, LegacyDownloadEntitlementSnapshotKey).Scan(&ready)
+	err := m.DB.QueryRow(`SELECT EXISTS(
+		SELECT 1 FROM legacy_download_entitlement_snapshots
+		WHERE snapshot_key = ? AND completed_at IS NOT NULL
+	)`, LegacyDownloadEntitlementSnapshotKey).Scan(&ready)
 	if err != nil {
 		var mysqlErr *mysql.MySQLError
 		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1146 {

@@ -217,17 +217,7 @@ func RegisterOrderManagementRoutes(r *gin.RouterGroup, userOrderModel *model.Use
 		if userMembershipModel != nil {
 			membership, membershipErr := userMembershipModel.GetByUserID(order.UserID)
 			if membershipErr == nil && membership != nil {
-				membershipPayload = gin.H{
-					"plan_code":                 membership.PlanCode,
-					"plan_title":                membership.PlanTitle,
-					"status":                    membership.Status,
-					"template_download_enabled": membership.TemplateDownloadEnabled,
-					"started_at":                membership.StartedAt,
-					"granted_at":                membership.GrantedAt,
-					"expired_at":                membership.ExpiredAt,
-					"source_order_no":           membership.SourceOrderNo,
-					"is_lifetime":               model.IsLifetimeMembership(membership),
-				}
+				membershipPayload = buildOrderDetailMembershipPayload(membership, time.Now())
 			}
 		}
 		// 资金视图（T3）：虚拟支付用户的"微信侧在账 / 本地可用 / 已消费"三数。
