@@ -30,7 +30,7 @@ function runtime(overrides = {}) {
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, pagePath + '.js'), 'utf8'), {
     Page: value => { definition = value; },
-    require: name => name.includes('protected-media') ? require('../miniprogram/utils/protected-media') : api,
+    require: name => name.includes('collection-work-preview') ? require('../miniprogram/utils/collection-work-preview') : name.includes('collection-touch-drag') ? require('../miniprogram/utils/collection-touch-drag') : name.includes('protected-media') ? require('../miniprogram/utils/protected-media') : api,
     wx: { getStorageSync: name => name === 'token' ? token : { id: 12 }, hideShareMenu() {},
       navigateTo(options) { navigations.push(options.url); }, showToast() {},
     },
@@ -44,8 +44,9 @@ test('mine sorts root folders and their children by original creation time', () 
   const row = (collection_id, ordinal, parent_id = '') => ({ collection_id, parent_id, created_at: `2026-11-0${ordinal}T00:00:00Z` });
   page.setData({ collections: [row('old-root', 1), row('old-child', 3, 'new-root'), row('new-root', 2), row('new-child', 4, 'new-root')] });
   page.rebuildCollectionTree();
-  assert.deepEqual(Array.from(page.data.collectionTree, item => item.collection_id), ['new-root', 'old-root']);
-  assert.deepEqual(Array.from(page.data.collectionTree[0].children, item => item.collection_id), ['new-child', 'old-child']);
+  assert.deepEqual(Array.from(page.data.directoryRows, item => item.collection_id), ['new-root', 'old-root']);
+  page.toggleCollection({ currentTarget: { dataset: { id: 'new-root' } } });
+  assert.deepEqual(Array.from(page.data.directoryRows, item => item.collection_id), ['new-root', 'new-child', 'old-child', 'old-root']);
 });
 
 test('public pagination keeps server order and discards responses after tab or account changes', async () => {
@@ -76,14 +77,12 @@ test('public pagination keeps server order and discards responses after tab or a
   assert.equal(page.data.discoverItems.length, 0);
 });
 
-test('public collection discovery makes its bounded cover available to the list', async () => {
+test('discovery uses the folder icon without preparing media downloads', async () => {
   const { page } = runtime();
   await page.onShow();
   await page.switchCollectionTab(tabEvent('others'));
-  assert.equal(
-    page.data.discoverItems[0].cover_url,
-    'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/project-collections/public-source/versions/4/items/0/media/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cover',
-  );
+  assert.equal(page.data.discoverItems[0].title, published.title);
+  assert.equal(page.data.discoverItems[0].cover_url, undefined);
 });
 
 test('copy chooses a permitted destination, reuses the retry key, and edits the new draft ID', async () => {
@@ -163,13 +162,13 @@ test('native collection page keeps the two tabs and the public preview and copy 
   assert.match(tree, /"children":\["他人"\]/);
   assert.match(tree, /查看公开合集/);
   assert.match(tree, /复制到我的合集/);
-  assert.match(tree, /discover-cover/);
-  assert.match(tree, /cover\/public-source/);
+  assert.match(tree, /folder-icon/);
+  assert.doesNotMatch(tree, /cover\/public-source/);
   assert.doesNotMatch(tree, /标签管理|新建合集/);
   assert.doesNotMatch(JSON.stringify(render({ ...data, collectionTab: 'mine', pendingItem: { title: '原有笔记' } })), /"children":\["他人"\]/);
 });
 
-test('native collection tree renders root, child and empty cover states', { skip: !fs.existsSync(compiler) }, () => {
+test('native collection tree renders folders and retained withdrawn status across three levels', { skip: !fs.existsSync(compiler) }, () => {
   const wxml = pagePath + '.wxml';
   const result = spawnSync(compiler, [wxml], { cwd: root, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr);
@@ -181,16 +180,13 @@ test('native collection tree renders root, child and empty cover states', { skip
     __profileAccessMounted: true,
     collectionTab: 'mine',
     collections: [{ collection_id: 'root-with-cover' }],
-    collectionTree: [{
-      collection_id: 'root-with-cover',
-      title: '有封面的合集',
-      total_count: 2,
-      child_count: 1,
-      cover_url: 'wxfile://root-cover',
-      expanded: true,
-      children: [{ collection_id: 'child-without-cover', title: '无封面的子合集', direct_count: 1 }],
-    }],
+    directoryRows: [
+      { collection_id: 'root-with-cover', depth: 1, title: '建筑', total_count: 2, child_count: 1, cover_url: 'wxfile://root-cover' },
+      { collection_id: 'child', depth: 2, title: '风格目录', child_count: 1 },
+      { collection_id: 'grand', depth: 3, title: '法式案例', status: 'revoked' },
+    ],
   }));
-  assert.match(tree, /root-cover/);
-  assert.match(tree, /合集/);
+  assert.doesNotMatch(tree, /wxfile:\/\/root-cover/);
+  assert.match(tree, /法式案例/);
+  assert.match(tree, /已撤回/);
 });

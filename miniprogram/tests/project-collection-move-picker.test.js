@@ -19,7 +19,7 @@ function runtime() {
   };
   vm.runInNewContext(javascript, {
     Page: value => { definition = value; },
-    require: name => name.includes('protected-media') ? { resolveProtectedMediaURL: async value => value } : {},
+    require: name => name.includes('collection-work-preview') ? require('../miniprogram/utils/collection-work-preview') : name.includes('collection-touch-drag') ? require('../miniprogram/utils/collection-touch-drag') : name.includes('protected-media') ? { resolveProtectedMediaURL: async value => value } : {},
     wx, Promise, Date, Math, Object, Array, Set, String, Number, Error, JSON, encodeURIComponent,
   });
   const page = Object.assign({}, definition, {
@@ -53,22 +53,18 @@ test('child move uses one visible target list, supports root, and confirms the s
   assert.deepEqual(JSON.parse(JSON.stringify(changes[0][1])), { parent_id: 'root-b' });
 });
 
-test('moving a child to root is allowed while a root with children gets a clear blocking explanation', () => {
-  const { page, modals } = runtime();
-  const changes = [];
-  page.changeCollection = (...args) => changes.push(args);
+test('a subtree moves when all descendants still fit within three levels and avoids its own descendants', () => {
+  const { page } = runtime();
   page.setData({ collections: [child, rootA, rootB] });
-  page.moveCollection(child);
-  page.selectMoveCollectionTarget({ currentTarget: { dataset: { id: '' } } });
-  page.confirmMoveCollection();
-  assert.deepEqual(JSON.parse(JSON.stringify(changes[0][1])), { parent_id: '' });
-
-  page.setData({ collections: [rootA, child, rootB] });
+  page.moveCollection(rootA);
+  assert.deepEqual(Array.from(page.data.movePickerTargets, item => item.id), ['root-b']);
+  const grand = { ...child, collection_id: 'grand', parent_id: 'child-a' };
+  page.closeMoveCollectionPicker();
+  page.setData({ collections: [child, rootA, rootB, grand] });
   page.moveCollection(rootA);
   assert.equal(page.data.movePickerOpen, false);
-  assert.equal(modals.length, 1);
-  assert.match(modals[0].content, /包含 1 个子合集/);
-  assert.match(modals[0].content, /先将子合集移出或解散/);
+  page.moveCollection(grand);
+  assert.deepEqual(Array.from(page.data.movePickerTargets, item => item.id).sort(), ['', 'root-a', 'root-b']);
 });
 
 test('stale revision, page hide, and account change cancel the picker without issuing a move', () => {

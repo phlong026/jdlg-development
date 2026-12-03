@@ -83,6 +83,35 @@ function publishCollection(id, revision, previewToken, key) {
 function revokeCollection(id, revision, reason, key) {
   return request(collectionPath(id) + '/revoke', 'POST', { expected_revision: Number(revision), reason, idempotency_key: key });
 }
+function restoreCollection(id, revision, key) {
+  return request(collectionPath(id) + '/restore', 'POST', { expected_revision: revision, idempotency_key: key });
+}
+function moveCollectionItem(sourceID, move) {
+  return request(collectionPath(sourceID) + '/move-item', 'POST', move);
+}
+async function downloadItemPreview(item, onTask) {
+  if (!item.content_id || item.available === false || typeof wx.downloadFile !== 'function') return Promise.resolve('');
+  const version = Number(item.content_version || 0);
+  const id = encodeURIComponent(item.content_id);
+  const path = version > 0 ? PUBLIC + '/contents/' + id + '/versions/' + version + '/share-cover?format=timeline-cover'
+    : WORKBENCH + '/contents/' + id + '/preview-cover';
+  const header = version > 0 ? {} : require('./phase3-api').authHeaders(path, {});
+  return new Promise((resolve, reject) => {
+    const task = wx.downloadFile({
+      url: ORIGIN + path, header, timeout: 25000,
+      success(response) {
+        if (response.statusCode === 429) {
+          const seconds = Number(response.header?.['Retry-After'] ?? response.header?.['retry-after'] ?? 1);
+          reject(Object.assign(new Error('预览生成繁忙'), { statusCode: 429, retryAfterMs: Number.isFinite(seconds) ? seconds * 1000 : 1000 }));
+        } else {
+          resolve(response.statusCode === 200 && response.tempFilePath || '');
+        }
+      },
+      fail() { resolve(''); },
+    });
+    if (onTask) onTask(task);
+  });
+}
 function readPublishedCollection(id, version) { return request(publicCollectionPath(id, version)); }
 function openPublishedItem(id, version, position) { return request(publicCollectionPath(id, version) + '/items/' + Number(position)); }
 function mutationKey(prefix) { return prefix + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10); }
@@ -109,6 +138,6 @@ module.exports = {
   listCandidates, listCollections, listAllCollections, organizeCollections, getCollection, saveCollection, deleteCollectionDraft, deleteCollection, dissolveCollection, reorderCollection,
   discoverCollections, copyPublishedCollection,
   listContentTags, createContentTag, renameContentTag, deleteContentTag, contentTagAssignments, batchContentTags,
-  previewCollection, publishCollection, revokeCollection,
+  previewCollection, publishCollection, revokeCollection, restoreCollection, moveCollectionItem, downloadItemPreview,
   readPublishedCollection, openPublishedItem, mutationKey, mediaURL,
 };

@@ -10,9 +10,11 @@ const root = path.join(__dirname, '../miniprogram');
 function loadAPI(autoRespond = true) {
   const requests = [];
   const signatures = [];
+  const downloads = [];
   const module = { exports: {} };
   const wx = {
     getStorageSync: key => ({ token: 'designer-session', device_fingerprint: 'known-device' })[key] || '',
+    downloadFile(options) { downloads.push(options); options.success({ statusCode: 200, tempFilePath: 'wxfile://thumb' }); },
     request(options) {
       requests.push(options);
       if (autoRespond) options.success({ statusCode: 200, data: { code: 0, data: {} } });
@@ -21,6 +23,7 @@ function loadAPI(autoRespond = true) {
   vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/project-collections-api.js'), 'utf8'), {
     module, exports: module.exports, wx, Promise, Error, Object, String, Number, JSON, encodeURIComponent,
     require(name) {
+      if (name === './phase3-api') return { authHeaders: path => ({ signedPath: path }) };
       if (name === './asset') return require('../miniprogram/utils/asset');
       return {
         generateRequestParams(token, body, route, device) {
@@ -31,7 +34,7 @@ function loadAPI(autoRespond = true) {
       };
     },
   });
-  return { api: module.exports, requests, signatures };
+  return { api: module.exports, requests, signatures, downloads };
 }
 
 test('collection API signs management and published-reader calls', async () => {
@@ -68,6 +71,14 @@ test('collection API exposes the server message and status for conflict recovery
   await assert.rejects(pending, error => error.statusCode === 409 && /重新读取/.test(error.message));
 });
 
+test('restoring an existing collection submits the revision and a stable retry key', async () => {
+  const { api, requests } = loadAPI();
+  await api.restoreCollection('collection-1', 7, 'retry-key');
+  assert.match(requests[0].url, /\/workbench\/project-collections\/collection-1\/restore$/);
+  assert.equal(requests[0].method, 'POST');
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0].data)), { expected_revision: 7, idempotency_key: 'retry-key' });
+});
+
 test('collection API retains structured unavailable source details for editor repair', async () => {
   const { api, requests } = loadAPI(false);
   const detail = { reason: 'project_collection_sources_unavailable', unavailable_items: [{ content_id: 'content-0001', content_version: 2 }] };
@@ -92,4 +103,17 @@ test('list cover URLs select bounded variants while detail media keeps original 
   assert.equal(api.mediaURL(fixed + '/cover', 'cover'), api.ORIGIN + fixed + '/cover');
   assert.equal(api.mediaURL(stored), api.ORIGIN + stored);
   assert.equal(api.mediaURL('https://elsewhere.example/unknown.jpg', 'cover'), '');
+});
+
+
+test('work thumbnails read an immutable public version or the signed private draft without requesting a full video', async () => {
+  const { api, downloads } = loadAPI();
+  assert.equal(await api.downloadItemPreview({ content_id: 'video-123', content_version: 2 }), 'wxfile://thumb');
+  assert.match(downloads[0].url, /tracking\/contents\/video-123\/versions\/2\/share-cover\?format=timeline-cover$/);
+  assert.deepEqual(Object.keys(downloads[0].header), []);
+  await api.downloadItemPreview({ content_id: 'draft-123', content_version: 0 });
+  assert.match(downloads[1].url, /workbench\/contents\/draft-123\/preview-cover$/);
+  assert.ok(downloads[1].header.signedPath);
+  assert.equal(await api.downloadItemPreview({ content_id: 'deleted-123', available: false }), '');
+  assert.equal(downloads.length, 2);
 });

@@ -14,7 +14,8 @@ test('row edges order siblings, a folder center accepts a child and invalid targ
   assert.deepEqual(hit(rows[1], 'a', 157), {id:'a', mode:'after'});
   assert.deepEqual(hit(rows[1], 'a', 130), {id:'a', mode:'inside'});
   assert.deepEqual(hit(rows[2], 'b', 130), {id:'b', mode:'inside'});
-  assert.equal(hit(rows[0], 'b', 130), null);
+  assert.deepEqual(hit(rows[0], 'b', 130), {id:'b', mode:'inside'});
+  assert.equal(hit(rows[0], 'a1', 130), null);
   assert.equal(hit(rows[2], 'a', 130), null);
   assert.equal(hit(rows[1], 'c', 130), null);
   assert.equal(hit(rows[1], 'b', 130), null);
