@@ -63,7 +63,11 @@ func (s *Service) WorkbenchContents(ctx context.Context, scope Scope, f Filter) 
 	f.Sort = order
 	out.Snapshot = Snapshot{f.AsOf, MetricVersion}
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
-		catalog, err := queryCatalog(r, scope, f, f.Content)
+		var sources map[workbenchContentKey]catalogRecordKey
+		if classified && f.Content == "" {
+			sources = make(map[workbenchContentKey]catalogRecordKey)
+		}
+		catalog, err := readCatalog(r, scope, f, f.Content, sources)
 		if err != nil {
 			return err
 		}
@@ -108,6 +112,11 @@ func (s *Service) WorkbenchContents(ctx context.Context, scope Scope, f Filter) 
 		if err != nil {
 			return err
 		}
+		if sources != nil {
+			if err = hydrateWorkbenchPage(r, permittedOwners(scope, f.Owner), page, sources); err != nil {
+				return err
+			}
+		}
 		out.Items, out.Cursor = page, withProfileRevision(cursor, revision)
 		out.ProfileRevision = revision
 		out.FirstCursor = withProfileRevision(firstContentCursor(f), revision)
@@ -117,6 +126,48 @@ func (s *Service) WorkbenchContents(ctx context.Context, scope Scope, f Filter) 
 }
 
 type workbenchContentKey struct{ owner, id string }
+
+// Hydrate only the records selected by the sorted page, under the same
+// transaction and owner predicate as the candidate scan. Legacy catalog
+// record IDs may differ from the content ID returned to callers.
+func hydrateWorkbenchPage(r Repository, owners []string, page []Content, sources map[workbenchContentKey]catalogRecordKey) error {
+	positions := make(map[catalogRecordKey]int, len(page))
+	idsByKind := make(map[string][]string)
+	for i, item := range page {
+		key, ok := sources[workbenchContentKey{item.Owner, item.ID}]
+		if !ok {
+			return ErrUnavailable
+		}
+		positions[key] = i
+		idsByKind[key.kind] = append(idsByKind[key.kind], key.id)
+	}
+	for kind, ids := range idsByKind {
+		rows, err := scopedRecords(r, kind, RecordQuery{Owners: owners, IDs: ids})
+		if err != nil {
+			return err
+		}
+		if len(rows) != len(ids) {
+			return ErrUnavailable
+		}
+		for _, row := range rows {
+			i, ok := positions[catalogRecordKey{kind, row.ID}]
+			if !ok {
+				return ErrUnavailable
+			}
+			summary := page[i]
+			var full Content
+			if json.Unmarshal(row.Payload, &full) != nil || full.ID != summary.ID || full.Owner != summary.Owner || row.Owner != summary.Owner {
+				return ErrUnavailable
+			}
+			full.CreatedAt, full.Presentation = summary.CreatedAt, ContentPresentation(full)
+			full.CollectionID, full.CollectionTitle = summary.CollectionID, summary.CollectionTitle
+			full.PageViews, full.VisibleMS, full.LastVisit = summary.PageViews, summary.VisibleMS, summary.LastVisit
+			full.Identified, full.Anonymous, full.Shares = summary.Identified, summary.Anonymous, summary.Shares
+			page[i] = full
+		}
+	}
+	return nil
+}
 
 func (s *Service) addWorkbenchPageViews(r Repository, scope Scope, f Filter, items []Content) error {
 	if len(items) == 0 {

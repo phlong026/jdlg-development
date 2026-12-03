@@ -408,12 +408,17 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 		order = " ORDER BY r.occurred_at DESC,BINARY r.record_id DESC LIMIT ?"
 	}
 	columns := recordColumns
-	if q.CollectionSourceMetadata && (kind == "content" || kind == "version" || kind == projectCollectionKind) {
+	var projection string
+	switch {
+	case q.CatalogMetadata != fullCatalog && (kind == "content" || kind == "legacy_catalog"):
+		projection = contentMetadataSQL(q.CatalogMetadata)
+	case q.CollectionSourceMetadata && kind == projectCollectionKind:
+		projection = projectCollectionIndexSQL()
+	case q.CollectionSourceMetadata && (kind == "content" || kind == "version"):
+		projection = contentMetadataSQL(fullCatalog)
+	}
+	if projection != "" {
 		// Keep the usual per-record guard, but measure the metadata actually read.
-		projection := projectCollectionMetadataSQL()
-		if kind == projectCollectionKind {
-			projection = projectCollectionIndexSQL()
-		}
 		columns = strings.ReplaceAll(columns, "r.payload", projection)
 	}
 	return "SELECT " + columns + " FROM tracking_records r WHERE " + strings.Join(where, " AND ") + order, args
@@ -449,11 +454,9 @@ func (r *sqlRepo) ListScoped(kind string, q RecordQuery) ([]Record, error) {
 			return nil, err
 		}
 		row.Tenant = r.tenant
-		if q.CollectionSourceMetadata {
-			row, err = projectCollectionMetadataRecord(row)
-			if err != nil {
-				return nil, err
-			}
+		row, err = q.projectMetadata(row)
+		if err != nil {
+			return nil, err
 		}
 		if err = r.budget.consume(row); err != nil {
 			return nil, err

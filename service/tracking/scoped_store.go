@@ -27,6 +27,7 @@ type RecordQuery struct {
 	// CollectionSourceMetadata returns only fields needed by fixed collection
 	// references. SQL excludes body/media before charging the shared read budget.
 	CollectionSourceMetadata                   bool
+	CatalogMetadata                            catalogProjection
 	ProjectDesigner                            int64     // Server-selected actor; filters project fact ownership before LIMIT.
 	ProjectNoteActiveInvitationsAt             time.Time // Server time; excludes revoked/expired invitations before LIMIT.
 	Owners, IDs, Sessions, VisitorKeys, Shares []string
@@ -192,13 +193,11 @@ func (r *queryRepository) ListScoped(kind string, q RecordQuery) ([]Record, erro
 		return nil, err
 	}
 	for index, row := range rows {
-		if q.CollectionSourceMetadata {
-			row, err = projectCollectionMetadataRecord(row)
-			if err != nil {
-				return nil, err
-			}
-			rows[index] = row
+		row, err = q.projectMetadata(row)
+		if err != nil {
+			return nil, err
 		}
+		rows[index] = row
 		if err = r.budget.consume(row); err != nil {
 			return nil, err
 		}
@@ -258,11 +257,9 @@ func scopedRecords(r Repository, kind string, q RecordQuery) ([]Record, error) {
 		if !match {
 			continue
 		}
-		if q.CollectionSourceMetadata {
-			row, err = projectCollectionMetadataRecord(row)
-			if err != nil {
-				return nil, err
-			}
+		row, err = q.projectMetadata(row)
+		if err != nil {
+			return nil, err
 		}
 		if err = budget.consume(row); err != nil {
 			return nil, err
@@ -273,6 +270,16 @@ func scopedRecords(r Repository, kind string, q RecordQuery) ([]Record, error) {
 		}
 	}
 	return out, nil
+}
+
+func (q RecordQuery) projectMetadata(row Record) (Record, error) {
+	if q.CatalogMetadata != fullCatalog && (row.Kind == "content" || row.Kind == "legacy_catalog") {
+		return projectCatalogRecord(row, q.CatalogMetadata)
+	}
+	if q.CollectionSourceMetadata {
+		return projectCollectionMetadataRecord(row)
+	}
+	return row, nil
 }
 func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 	if !includes(q.Owners, row.Owner) || !includes(q.IDs, row.ID) {
@@ -404,11 +411,13 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 		}
 	}
 	if !q.CatalogAsOf.IsZero() && (row.Kind == "content" || row.Kind == "legacy_catalog") {
-		var c Content
+		var c struct {
+			CreatedAt *time.Time `json:"created_at"`
+		}
 		if json.Unmarshal(row.Payload, &c) != nil {
 			return false, ErrUnavailable
 		}
-		if catalogCreatedAt(c, row.At).After(q.CatalogAsOf) {
+		if catalogCreatedAt(Content{CreatedAt: c.CreatedAt}, row.At).After(q.CatalogAsOf) {
 			return false, nil
 		}
 	}

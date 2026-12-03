@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Catalog metadata is read inside the same bounded transaction as the facts.
@@ -18,6 +19,9 @@ func contentWorkbenchCategory(c Content) string {
 		return "document"
 	case "video":
 		return "video"
+	}
+	if c.Presentation != "" {
+		return c.Presentation
 	}
 	return ContentPresentation(c)
 }
@@ -41,11 +45,34 @@ func mapTypeFilter(label string) string {
 }
 
 func queryCatalog(r Repository, scope Scope, f Filter, id string) ([]Content, error) {
-	rows, err := scopedRecords(r, "content", RecordQuery{Owners: permittedOwners(scope, f.Owner), Content: id, CatalogAsOf: f.AsOf})
+	return readCatalog(r, scope, f, id, nil)
+}
+
+type catalogProjection uint8
+
+const (
+	fullCatalog catalogProjection = iota
+	catalogIndex
+	catalogIndexWithPresentation
+)
+
+type catalogRecordKey struct{ kind, id string }
+
+// A non-nil source lookup requests just the candidate metadata. Keep the
+// actual record keys selected by legacy deduplication for page hydration.
+func readCatalog(r Repository, scope Scope, f Filter, id string, sources map[workbenchContentKey]catalogRecordKey) ([]Content, error) {
+	q := RecordQuery{Owners: permittedOwners(scope, f.Owner), Content: id, CatalogAsOf: f.AsOf}
+	if sources != nil {
+		q.CatalogMetadata = catalogIndex
+		if category := mapTypeFilter(f.TypeFilter); category == "article" || category == "gallery" || category == "video" {
+			q.CatalogMetadata = catalogIndexWithPresentation
+		}
+	}
+	rows, err := scopedRecords(r, "content", q)
 	if err != nil {
 		return nil, err
 	}
-	legacy, err := scopedRecords(r, "legacy_catalog", RecordQuery{Owners: permittedOwners(scope, f.Owner), Content: id, CatalogAsOf: f.AsOf})
+	legacy, err := scopedRecords(r, "legacy_catalog", q)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +116,9 @@ func queryCatalog(r Repository, scope Scope, f Filter, id string) ([]Content, er
 			continue
 		}
 		c.CreatedAt = &created
-		c.Presentation = ContentPresentation(c)
+		if q.CatalogMetadata == fullCatalog {
+			c.Presentation = ContentPresentation(c)
+		}
 		// 服务端过滤：类型与项目关联（仿真稿⑦分类Tab真筛选）。
 		// 前端 Tab 传中文标签，映射到后端类型枚举（note/article/video/document）。
 		if f.TypeFilter != "" {
@@ -104,10 +133,58 @@ func queryCatalog(r Repository, scope Scope, f Filter, id string) ([]Content, er
 			continue
 		}
 		c.PageViews, c.VisibleMS, c.LastVisit, c.Identified, c.Anonymous, c.Shares = 0, 0, nil, 0, 0, 0
+		if sources != nil && !c.ReadOnly {
+			sources[workbenchContentKey{c.Owner, c.ID}] = catalogRecordKey{row.Kind, row.ID}
+		}
 		out = append(out, c)
 	}
 	return out, nil
 }
+
+// Remember when a repository has already compacted the payload. The SQL and
+// in-memory read-budget wrappers can both see the same projected record.
+func projectCatalogRecord(row Record, mode catalogProjection) (Record, error) {
+	var summary struct {
+		Projected    bool       `json:"__catalog_index"`
+		ID           string     `json:"content_id"`
+		Owner        string     `json:"owner_id"`
+		Status       string     `json:"status"`
+		ReadOnly     bool       `json:"read_only,omitempty"`
+		Title        string     `json:"title"`
+		Type         string     `json:"type"`
+		ProjectID    string     `json:"project_id,omitempty"`
+		CreatedAt    *time.Time `json:"created_at,omitempty"`
+		BodyFormat   string     `json:"body_format,omitempty"`
+		Presentation string     `json:"presentation,omitempty"`
+	}
+	if json.Unmarshal(row.Payload, &summary) != nil {
+		return row, ErrUnavailable
+	}
+	if summary.Projected {
+		row.Payload = marshal(summary)
+		return row, nil
+	}
+	summary.Projected = true
+	summary.Presentation = ""
+	if mode == catalogIndexWithPresentation {
+		// Historical article_v2 records can lack a current cached presentation.
+		// Preserve the workbench's classification of the actual block structure.
+		var input struct {
+			Body string `json:"body"`
+		}
+		if summary.BodyFormat == "article_v2" && json.Unmarshal(row.Payload, &input) != nil {
+			return row, ErrUnavailable
+		}
+		var err error
+		summary.Presentation, err = metadataPresentation(Content{Type: summary.Type, BodyFormat: summary.BodyFormat, Body: input.Body}, row.Payload)
+		if err != nil {
+			return row, err
+		}
+	}
+	row.Payload = marshal(summary)
+	return row, nil
+}
+
 func matchingCatalog(items []Content, search string) (map[string]bool, string) {
 	selected := map[string]bool{}
 	signature := []string{}
