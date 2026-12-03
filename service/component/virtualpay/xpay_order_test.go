@@ -19,7 +19,7 @@ func TestQueryOrderUsesOriginalEnvironmentKeyAndExposesRefundEvidence(t *testing
 		if got, want := r.URL.Query().Get("pay_sig"), CalcPaySig("/xpay/query_order", string(body), "prod-key"); got != want {
 			t.Fatalf("query_order must use env=0 key: got %q want %q", got, want)
 		}
-		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok","order":{"status":2,"order_type":0,"paid_time":1747000000,"paid_fee":900,"left_fee":700}}`))
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok","order":{"status":2,"order_type":0,"paid_time":1747000000,"paid_fee":900,"left_fee":700,"env_type":1,"order_id":"P2025","wx_order_id":"wx-payment"}}`))
 	}, func() {
 		got, err := QueryOrder(context.Background(), "token", QueryOrderRequest{OpenID: "payer", OutTradeNo: "P2025", Env: 0})
 		if err != nil {
@@ -91,7 +91,7 @@ func TestSubmitRefundOrderUsesOfficialFieldsAndOriginalEnvironmentKey(t *testing
 		want := map[string]any{
 			"openid": "payer", "order_id": "P2025", "refund_order_id": "R20250001",
 			"left_fee": float64(900), "refund_fee": float64(900), "biz_meta": "admin-refund",
-			"refund_reason": float64(2), "req_from": float64(1), "env": float64(1),
+			"refund_reason": "2", "req_from": "1", "env": float64(1),
 		}
 		if len(got) != len(want) {
 			t.Fatalf("unexpected refund fields: %#v", got)
@@ -254,5 +254,31 @@ func TestQueryOrderReadsCashOrderEnvelope(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func TestSubmitRefundOrderRequiresOriginalProviderPaymentID(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, AppKeyProd: "prod-key"})
+	withTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"errcode":0,"refund_order_id":"R12345678","refund_wx_order_id":"WR1","pay_order_id":"P"}`))
+	}, func() {
+		_, err := SubmitRefundOrder(context.Background(), "token", RefundOrderRequest{OpenID: "payer", OrderID: "P", RefundOrderID: "R12345678", LeftFee: 100, RefundFee: 100, ReqFrom: 1})
+		if err == nil {
+			t.Fatal("accepted response omitted original WeChat payment ID")
+		}
+	})
+}
+
+func TestEmptyRefundBizMetaStillAppearsOnWire(t *testing.T) {
+	body, err := json.Marshal(RefundOrderRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if fields["biz_meta"] != "" {
+		t.Fatal("empty biz_meta is a required signed field")
 	}
 }

@@ -58,6 +58,7 @@ type QueryOrderRequest struct {
 type QueryOrderResponse struct {
 	ProviderStatus *int       `json:"-"`
 	OrderType      *int       `json:"-"`
+	EnvType        *int       `json:"-"`
 	PaidFee        *int64     `json:"-"`
 	LeftFee        *int64     `json:"-"`
 	OrderFee       *int64     `json:"-"`
@@ -90,6 +91,7 @@ func QueryOrder(ctx context.Context, accessToken string, req QueryOrderRequest) 
 	var wire struct {
 		QueryOrderResponse
 		Order *struct {
+			EnvType   *int   `json:"env_type"`
 			Status    *int   `json:"status"`
 			OrderType *int   `json:"order_type"`
 			PaidTime  int64  `json:"paid_time"`
@@ -111,7 +113,7 @@ func QueryOrder(ctx context.Context, accessToken string, req QueryOrderRequest) 
 		if !ok {
 			return nil, fmt.Errorf("virtualpay: unsupported order.status %d", *wire.Order.Status)
 		}
-		resp.ProviderStatus, resp.OrderType = wire.Order.Status, wire.Order.OrderType
+		resp.ProviderStatus, resp.OrderType, resp.EnvType = wire.Order.Status, wire.Order.OrderType, wire.Order.EnvType
 		resp.PaidFee, resp.LeftFee = wire.Order.PaidFee, wire.Order.LeftFee
 		resp.OrderFee, resp.CouponFee = wire.Order.OrderFee, wire.Order.CouponFee
 		resp.OrderID, resp.WxOrderID, resp.OpenID = wire.Order.OrderID, wire.Order.WxOrderID, wire.Order.OpenID
@@ -140,9 +142,9 @@ type RefundOrderRequest struct {
 	RefundOrderID string `json:"refund_order_id"`
 	LeftFee       int64  `json:"left_fee"`
 	RefundFee     int64  `json:"refund_fee"`
-	BizMeta       string `json:"biz_meta,omitempty"`
-	RefundReason  int    `json:"refund_reason"`
-	ReqFrom       int    `json:"req_from"`
+	BizMeta       string `json:"biz_meta"`
+	RefundReason  int    `json:"refund_reason,string"`
+	ReqFrom       int    `json:"req_from,string"`
 	Env           int    `json:"env"`
 }
 
@@ -186,7 +188,7 @@ func SubmitRefundOrder(ctx context.Context, accessToken string, req RefundOrderR
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, fmt.Errorf("virtualpay: parse refund_order: %w", err)
 	}
-	if resp.RefundOrderID != req.RefundOrderID || resp.PayOrderID != req.OrderID || resp.RefundWxOrderID == "" {
+	if resp.RefundOrderID != req.RefundOrderID || resp.PayOrderID != req.OrderID || resp.RefundWxOrderID == "" || resp.PayWxOrderID == "" {
 		return nil, fmt.Errorf("virtualpay: refund response identity mismatch")
 	}
 	return &resp, nil
