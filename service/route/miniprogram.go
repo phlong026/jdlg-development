@@ -3250,46 +3250,9 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 		})
 	})
 
-	// 充值（灵石）
+	// Older clients use this path. Only an independently confirmed payment may credit a wallet.
 	r.POST("/user/recharge", simpleTokenAuth, func(c *gin.Context) {
-		codeSession := GetTokenCodeSession(c)
-		if codeSession == nil {
-			c.JSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未通过token验证"})
-			return
-		}
-		var req struct {
-			Amount int64 `json:"amount" binding:"required,min=1"` // 充值灵石数量
-		}
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "参数错误"})
-			return
-		}
-		userID := codeSession.UserID
-		amount := req.Amount
-		if amount <= 0 || amount%10 != 0 {
-			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "充值金额需为整数元，按 1 元 = 10 灵石换算"})
-			return
-		}
-		if userModel == nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "服务不可用"})
-			return
-		}
-		if err := userModel.AddStones(userID, amount); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "充值失败: " + err.Error()})
-			return
-		}
-		if stoneRecordModel != nil {
-			_ = stoneRecordModel.Create(userID, "recharge", amount, "充值", "")
-		}
-		if userOrderModel != nil {
-			orderNo := model.GenerateOrderNo("ORD")
-			_ = userOrderModel.Create(userID, orderNo, "recharge", amount, "success", "充值", "")
-		}
-		c.JSON(http.StatusOK, gin.H{
-			"code": 0,
-			"msg":  "充值成功",
-			"data": gin.H{"amount": amount},
-		})
+		c.JSON(http.StatusGone, gin.H{"code": http.StatusGone, "msg": "请前往充值中心通过微信支付完成充值"})
 	})
 
 	// 获取用户任务历史（含 AI 绘画与 AI 生成视频，按创建时间倒序合并分页）
