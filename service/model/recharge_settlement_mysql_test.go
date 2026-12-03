@@ -36,7 +36,13 @@ func resetRechargeSettlementTables(t *testing.T, db *sql.DB) {
 			title VARCHAR(255) NOT NULL DEFAULT '',
 			description VARCHAR(512) NOT NULL DEFAULT '',
 			pay_channel VARCHAR(16) NOT NULL DEFAULT 'wechatpay',
+			pay_mode VARCHAR(32) NULL,
+			product_id VARCHAR(64) NULL,
+			xpay_attach VARCHAR(128) NULL,
+			openid VARCHAR(64) NULL,
 			amount_fen BIGINT NULL,
+			deliver_reported TINYINT(1) NOT NULL DEFAULT 0,
+			deliver_report_attempts INT NOT NULL DEFAULT 0,
 			settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0,
 			user_deleted TINYINT(1) NOT NULL DEFAULT 0,
 			completed_at DATETIME NULL,
@@ -100,7 +106,7 @@ func insertRechargeSettlementOrder(t *testing.T, db *sql.DB, orderNo, status, ca
 	if _, err := db.Exec(`INSERT INTO users(id, stones) VALUES(41, 10)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO user_orders(user_id, order_no, type, order_category, amount, status, pay_channel) VALUES(41, ?, 'recharge', ?, 100, ?, ?)`, orderNo, category, status, channel); err != nil {
+	if _, err := db.Exec(`INSERT INTO user_orders(user_id, order_no, type, order_category, amount, status, pay_channel, settlement_version) VALUES(41, ?, 'recharge', ?, 100, ?, ?, ?)`, orderNo, category, status, channel, RechargeSettlementVersionAtomicEligible); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -280,6 +286,7 @@ func TestSettleRechargeOrderSeparatesEnterpriseAndAmbiguousHistory(t *testing.T)
 
 	resetRechargeSettlementTables(t, db)
 	insertRechargeSettlementOrder(t, db, "ambiguous", "delivering", "recharge", "virtualpay")
+	_, _ = db.Exec(`UPDATE user_orders SET settlement_version=0 WHERE order_no='ambiguous'`)
 	_, err = SettleRechargeOrder(db, RechargeSettlementInput{OrderNo: "ambiguous", PayChannel: "virtualpay", AmountFen: 1000}, time.Now())
 	if !errors.Is(err, ErrRechargeSettlementRequiresReview) {
 		t.Fatalf("ambiguous delivering order should require review, got %v", err)
@@ -287,6 +294,7 @@ func TestSettleRechargeOrderSeparatesEnterpriseAndAmbiguousHistory(t *testing.T)
 
 	resetRechargeSettlementTables(t, db)
 	insertRechargeSettlementOrder(t, db, "legacy-success", "success", "recharge", "wechatpay")
+	_, _ = db.Exec(`UPDATE user_orders SET settlement_version=0 WHERE order_no='legacy-success'`)
 	_, err = SettleRechargeOrder(db, RechargeSettlementInput{OrderNo: "legacy-success", PayChannel: "wechatpay", AmountFen: 1000, AllowFailed: true}, time.Now())
 	if !errors.Is(err, ErrRechargeSettlementRequiresReview) {
 		t.Fatalf("legacy success without atomic marker should require review, got %v", err)
@@ -321,6 +329,7 @@ func TestSettleRechargeOrderAcknowledgesOnlyCompleteLegacyEvidence(t *testing.T)
 	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	resetRechargeSettlementTables(t, db)
 	insertRechargeSettlementOrder(t, db, "legacy-complete", "delivering", "recharge", "virtualpay")
+	_, _ = db.Exec(`UPDATE user_orders SET settlement_version=0 WHERE order_no='legacy-complete'`)
 	if _, err := db.Exec(`UPDATE users SET stones=110 WHERE id=41`); err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +349,7 @@ func TestSettleRechargeOrderAcknowledgesOnlyCompleteLegacyEvidence(t *testing.T)
 	_ = db.QueryRow(`SELECT stones FROM users WHERE id=41`).Scan(&stones)
 	_ = db.QueryRow(`SELECT COUNT(*) FROM stone_records WHERE remark='legacy-complete'`).Scan(&ledgers)
 	_ = db.QueryRow(`SELECT status,settlement_version FROM user_orders WHERE order_no='legacy-complete'`).Scan(&status, &version)
-	if stones != 110 || ledgers != 1 || status != "success" || version != rechargeSettlementLegacyVerified {
+	if stones != 110 || ledgers != 1 || status != "success" || version != RechargeSettlementVersionLegacyVerified {
 		t.Fatalf("legacy acknowledgement changed entitlements: stones=%d ledgers=%d status=%q version=%d", stones, ledgers, status, version)
 	}
 }
@@ -372,6 +381,7 @@ func TestSettleRechargeOrderPersistsManualReviewForPartialLegacyEvidence(t *test
 	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	resetRechargeSettlementTables(t, db)
 	insertRechargeSettlementOrder(t, db, "legacy-partial", "pending", "recharge", "virtualpay")
+	_, _ = db.Exec(`UPDATE user_orders SET settlement_version=0 WHERE order_no='legacy-partial'`)
 	if _, err := db.Exec(`INSERT INTO stone_records(user_id,type,amount,remark) VALUES(41,'recharge',100,'legacy-partial')`); err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +394,7 @@ func TestSettleRechargeOrderPersistsManualReviewForPartialLegacyEvidence(t *test
 	if err := db.QueryRow(`SELECT settlement_version FROM user_orders WHERE order_no='legacy-partial'`).Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != rechargeSettlementManualReview {
+	if version != RechargeSettlementVersionManualReview {
 		t.Fatalf("manual review marker not persisted: %d", version)
 	}
 }
@@ -409,6 +419,27 @@ func TestCreateDetailedLeavesAbsentAmountFenNullWithoutChangingSummaries(t *test
 	}
 	if summary.TotalOrders != 1 || summary.TotalAmount != 9 || summary.TotalStones != 9 {
 		t.Fatalf("unexpected money summary after NULL amount_fen: %+v", summary)
+	}
+}
+
+func TestRechargeOrderCreationMarksAtomicEligibleSource(t *testing.T) {
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+	resetRechargeSettlementTables(t, db)
+	model := NewUserOrderModel(db)
+	if err := model.CreateDetailed(&UserOrder{UserID: 41, OrderNo: "legacy-new", Type: "recharge", OrderCategory: "recharge", Amount: 100, AmountFen: 1000, Status: "pending"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := model.CreateVirtualPayOrder(&VirtualPayOrderInput{UserID: 41, OrderNo: "virtual-new", Type: "recharge", OrderCategory: "recharge", Amount: 100, AmountFen: 1000, PayMode: "short_series_coin"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, orderNo := range []string{"legacy-new", "virtual-new"} {
+		var version int
+		if err := db.QueryRow(`SELECT settlement_version FROM user_orders WHERE order_no=?`, orderNo).Scan(&version); err != nil {
+			t.Fatal(err)
+		}
+		if version != RechargeSettlementVersionAtomicEligible {
+			t.Fatalf("order %s missing atomic source marker: %d", orderNo, version)
+		}
 	}
 }
 
@@ -457,7 +488,7 @@ func TestCompensationSelectionPreservesNonRechargeAndSkipsAuditedRecharge(t *tes
 	for _, orderNo := range orders {
 		got[orderNo] = true
 	}
-	if len(orders) != 2 || !got["cert-delivering"] || !got["recharge-failed-unknown"] {
+	if len(orders) != 3 || !got["cert-delivering"] || !got["recharge-failed-unknown"] || !got["recharge-delivering"] {
 		t.Fatalf("unexpected compensation candidates: %v", orders)
 	}
 }
@@ -489,5 +520,80 @@ func TestSettleRechargeOrderRejectsPaidAmountMismatchBeforeWriting(t *testing.T)
 	}, time.Now())
 	if err == nil {
 		t.Fatal("duplicate notification must still validate paid amount")
+	}
+}
+
+func TestSettleRechargeOrderNeverRevivesRefundTerminalEvenWithCompleteEvidence(t *testing.T) {
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+	resetRechargeSettlementTables(t, db)
+	insertRechargeSettlementOrder(t, db, "refunded-terminal", "refunded", "recharge", "virtualpay")
+	if _, err := db.Exec(`UPDATE user_orders SET settlement_version=0 WHERE order_no='refunded-terminal'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO stone_records(user_id,type,amount,remark) VALUES(41,'recharge',100,'refunded-terminal')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO user_memberships(user_id,source_order_no,status,started_at,granted_at,expired_at) VALUES(41,'refunded-terminal','active',NOW(),NOW(),DATE_ADD(NOW(),INTERVAL 30 DAY))`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := SettleRechargeOrder(db, RechargeSettlementInput{OrderNo: "refunded-terminal", PayChannel: "virtualpay", AmountFen: 1000, AllowFailed: true}, time.Now())
+	if err == nil {
+		t.Fatal("refunded order must never be revived")
+	}
+	var status string
+	if err := db.QueryRow(`SELECT status FROM user_orders WHERE order_no='refunded-terminal'`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "refunded" {
+		t.Fatalf("terminal order changed: %q", status)
+	}
+	if _, err := db.Exec(`UPDATE user_orders SET status='refunding' WHERE order_no='refunded-terminal'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SettleRechargeOrder(db, RechargeSettlementInput{OrderNo: "refunded-terminal", PayChannel: "virtualpay", AmountFen: 1000, AllowFailed: true}, time.Now()); err == nil {
+		t.Fatal("refunding order must never be revived")
+	}
+}
+
+func TestSettleRechargeOrderRequiresSourceMarkerForEmptyHistoricalRows(t *testing.T) {
+	for _, status := range []string{"pending", "failed", "delivering"} {
+		t.Run(status, func(t *testing.T) {
+			db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+			resetRechargeSettlementTables(t, db)
+			insertRechargeSettlementOrder(t, db, "historical-empty-"+status, status, "recharge", "virtualpay")
+			if _, err := db.Exec(`UPDATE user_orders SET settlement_version=0 WHERE order_no=?`, "historical-empty-"+status); err != nil {
+				t.Fatal(err)
+			}
+			_, err := SettleRechargeOrder(db, RechargeSettlementInput{OrderNo: "historical-empty-" + status, PayChannel: "virtualpay", AmountFen: 1000, AllowFailed: true}, time.Now())
+			if !errors.Is(err, ErrRechargeSettlementRequiresReview) {
+				t.Fatalf("historical %s without evidence should require review, got %v", status, err)
+			}
+			var version int
+			_ = db.QueryRow(`SELECT settlement_version FROM user_orders WHERE order_no=?`, "historical-empty-"+status).Scan(&version)
+			if version != 4 {
+				t.Fatalf("review marker not persisted: %d", version)
+			}
+		})
+	}
+}
+
+func TestSettleRechargeOrderTreatsWrongLedgerAsAmbiguousEvidence(t *testing.T) {
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+	resetRechargeSettlementTables(t, db)
+	insertRechargeSettlementOrder(t, db, "wrong-ledger", "failed", "recharge", "virtualpay")
+	if _, err := db.Exec(`UPDATE user_orders SET settlement_version=0 WHERE order_no='wrong-ledger'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO stone_records(user_id,type,amount,remark) VALUES(41,'recharge',99,'wrong-ledger'),(99,'recharge',100,'wrong-ledger')`); err != nil {
+		t.Fatal(err)
+	}
+	_, err := SettleRechargeOrder(db, RechargeSettlementInput{OrderNo: "wrong-ledger", PayChannel: "virtualpay", AmountFen: 1000, AllowFailed: true}, time.Now())
+	if !errors.Is(err, ErrRechargeSettlementRequiresReview) {
+		t.Fatalf("wrong ledger must not be treated as no evidence: %v", err)
+	}
+	var stones int64
+	_ = db.QueryRow(`SELECT stones FROM users WHERE id=41`).Scan(&stones)
+	if stones != 10 {
+		t.Fatalf("ambiguous wrong ledger caused credit: %d", stones)
 	}
 }

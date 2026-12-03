@@ -61,8 +61,8 @@ func setupPaymentRouteTables(t *testing.T, db *sql.DB) {
 func insertVirtualRecharge(t *testing.T, db *sql.DB, orderNo string, createdAt time.Time) {
 	t.Helper()
 	_, err := db.Exec(`INSERT INTO user_orders
-		(user_id,order_no,type,order_category,amount,status,pay_channel,pay_mode,amount_fen,openid,created_at)
-		VALUES(41,?,'recharge','recharge',100,'pending','virtualpay','short_series_coin',1000,'openid-41',?)`, orderNo, createdAt)
+		(user_id,order_no,type,order_category,amount,status,pay_channel,pay_mode,amount_fen,openid,settlement_version,created_at)
+		VALUES(41,?,'recharge','recharge',100,'pending','virtualpay','short_series_coin',1000,'openid-41',5,?)`, orderNo, createdAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,6 +142,26 @@ func TestCompensatorQueriesPaidOrderBeforeAgeBasedExpiry(t *testing.T) {
 	}
 }
 
+func TestCompensatorPersistsHistoricalDeliveringForManualReview(t *testing.T) {
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+	setupPaymentRouteTables(t, db)
+	insertVirtualRecharge(t, db, "vp-old-delivering", time.Now())
+	if _, err := db.Exec(`UPDATE user_orders SET status='delivering', settlement_version=0, created_at=DATE_SUB(NOW(),INTERVAL 45 MINUTE) WHERE order_no='vp-old-delivering'`); err != nil {
+		t.Fatal(err)
+	}
+	orderModel := model.NewUserOrderModel(db)
+	vc := NewVirtualPayCompensator(&config.Config{VirtualPay: config.VirtualPayConfig{Enabled: true}}, paidVirtualPayDeps(orderModel))
+	vc.tick()
+	var status string
+	var version int
+	if err := db.QueryRow(`SELECT status,settlement_version FROM user_orders WHERE order_no='vp-old-delivering'`).Scan(&status, &version); err != nil {
+		t.Fatal(err)
+	}
+	if status != "delivering" || version != model.RechargeSettlementVersionManualReview {
+		t.Fatalf("historical delivering not held for review: status=%q version=%d", status, version)
+	}
+}
+
 func TestProviderClosedCannotOverwriteConcurrentSuccessfulSettlement(t *testing.T) {
 	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	setupPaymentRouteTables(t, db)
@@ -173,7 +193,7 @@ func TestProviderClosedCannotOverwriteConcurrentSuccessfulSettlement(t *testing.
 	}
 }
 
-func TestNotPayAuditsPreviouslyAgeFailedOrderWithoutLosingLatePaidPush(t *testing.T) {
+func TestNotPayPreservesHistoricalSourceAndLatePaidPushRequiresReview(t *testing.T) {
 	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	setupPaymentRouteTables(t, db)
 	if _, err := db.Exec(`INSERT INTO user_orders(user_id,order_no,type,order_category,amount,status,pay_channel,pay_mode,amount_fen,openid,created_at) VALUES(41,'vp-old-failed','recharge','recharge',100,'failed','virtualpay','short_series_coin',1000,'openid-41',DATE_SUB(NOW(),INTERVAL 45 MINUTE))`); err != nil {
@@ -201,22 +221,61 @@ func TestNotPayAuditsPreviouslyAgeFailedOrderWithoutLosingLatePaidPush(t *testin
 	if version != 3 {
 		t.Fatalf("provider-confirmed NOTPAY was not audited: version=%d", version)
 	}
-	if err := dispatchXPayEvent("xpay_coin_pay_notify", "vp-old-failed", "openid-41", &config.Config{}, deps); err != nil {
-		t.Fatal(err)
+	if err := dispatchXPayEvent("xpay_coin_pay_notify", "vp-old-failed", "openid-41", &config.Config{}, deps); err == nil {
+		t.Fatal("historical late paid push must require review")
 	}
 	var stones int64
 	var status string
 	_ = db.QueryRow(`SELECT stones FROM users WHERE id=41`).Scan(&stones)
 	_ = db.QueryRow(`SELECT status FROM user_orders WHERE order_no='vp-old-failed'`).Scan(&status)
-	if stones != 110 || status != "success" {
-		t.Fatalf("late paid push did not recover provider-terminal order: stones=%d status=%q", stones, status)
+	if stones != 10 || status != "failed" {
+		t.Fatalf("historical late paid push changed money or status: stones=%d status=%q", stones, status)
+	}
+}
+
+func TestNotPayPreservesAtomicSourceForLateSignedPush(t *testing.T) {
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+	setupPaymentRouteTables(t, db)
+	insertVirtualRecharge(t, db, "vp-new-notpay", time.Now())
+	if _, err := db.Exec(`UPDATE user_orders SET created_at=DATE_SUB(NOW(),INTERVAL 45 MINUTE) WHERE order_no='vp-new-notpay'`); err != nil {
+		t.Fatal(err)
+	}
+	orderModel := model.NewUserOrderModel(db)
+	meta, err := orderModel.GetVirtualPayOrderMeta("vp-new-notpay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := VirtualPayDeps{
+		UserOrderModel: orderModel,
+		GetAccessToken: func(string, string) (string, error) { return "test-token", nil },
+		QueryVirtualPayOrder: func(context.Context, string, virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error) {
+			return &virtualpay.QueryOrderResponse{State: virtualpay.OrderStateNotPay}, nil
+		},
+	}
+	if _, err := advanceVirtualPayOrder(context.Background(), &config.Config{}, deps, meta, ""); err != nil {
+		t.Fatal(err)
+	}
+	var version int
+	if err := db.QueryRow(`SELECT settlement_version FROM user_orders WHERE order_no='vp-new-notpay'`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != model.RechargeSettlementVersionAtomicTerminal {
+		t.Fatalf("atomic source marker lost after NOTPAY: %d", version)
+	}
+	if err := dispatchXPayEvent("xpay_coin_pay_notify", "vp-new-notpay", "openid-41", &config.Config{}, deps); err != nil {
+		t.Fatal(err)
+	}
+	var stones int64
+	_ = db.QueryRow(`SELECT stones FROM users WHERE id=41`).Scan(&stones)
+	if stones != 110 {
+		t.Fatalf("late signed push did not recover source-marked order: %d", stones)
 	}
 }
 
 func TestSignedLegacyAdapterSettlesFailedOrderExactlyOnce(t *testing.T) {
 	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	setupPaymentRouteTables(t, db)
-	if _, err := db.Exec(`INSERT INTO user_orders(user_id,order_no,type,order_category,amount,status,pay_channel,amount_fen) VALUES(41,'legacy-adapter','recharge','recharge',100,'failed','wechatpay',1000)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO user_orders(user_id,order_no,type,order_category,amount,status,pay_channel,amount_fen,settlement_version) VALUES(41,'legacy-adapter','recharge','recharge',100,'failed','wechatpay',1000,5)`); err != nil {
 		t.Fatal(err)
 	}
 	orderModel := model.NewUserOrderModel(db)
@@ -236,7 +295,7 @@ func TestSignedLegacyAdapterSettlesFailedOrderExactlyOnce(t *testing.T) {
 func TestCoinPayPushRecoversCleanFailedRecharge(t *testing.T) {
 	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	setupPaymentRouteTables(t, db)
-	if _, err := db.Exec(`INSERT INTO user_orders(user_id,order_no,type,order_category,amount,status,pay_channel,pay_mode,amount_fen,openid,settlement_version) VALUES(41,'push-retry','recharge','recharge',100,'failed','virtualpay','short_series_coin',1000,'openid-41',3)`); err != nil {
+	if _, err := db.Exec(`INSERT INTO user_orders(user_id,order_no,type,order_category,amount,status,pay_channel,pay_mode,amount_fen,openid,settlement_version) VALUES(41,'push-retry','recharge','recharge',100,'failed','virtualpay','short_series_coin',1000,'openid-41',6)`); err != nil {
 		t.Fatal(err)
 	}
 	deps := VirtualPayDeps{UserOrderModel: model.NewUserOrderModel(db)}
@@ -251,5 +310,85 @@ func TestCoinPayPushRecoversCleanFailedRecharge(t *testing.T) {
 	_ = db.QueryRow(`SELECT COUNT(*) FROM stone_records WHERE remark='push-retry'`).Scan(&ledgers)
 	if stones != 110 || ledgers != 1 {
 		t.Fatalf("coin push retry was not idempotent: stones=%d ledgers=%d", stones, ledgers)
+	}
+}
+
+func TestAdvanceVirtualPayRejectsExplicitAmountMismatchAndPushCannotBypass(t *testing.T) {
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+	setupPaymentRouteTables(t, db)
+	insertVirtualRecharge(t, db, "vp-amount-mismatch", time.Now())
+	if _, err := db.Exec(`UPDATE user_orders SET settlement_version=5 WHERE order_no='vp-amount-mismatch'`); err != nil {
+		t.Fatal(err)
+	}
+	orderModel := model.NewUserOrderModel(db)
+	meta, err := orderModel.GetVirtualPayOrderMeta("vp-amount-mismatch")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := VirtualPayDeps{
+		UserOrderModel: orderModel,
+		GetAccessToken: func(string, string) (string, error) { return "test-token", nil },
+		QueryVirtualPayOrder: func(context.Context, string, virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error) {
+			return &virtualpay.QueryOrderResponse{State: virtualpay.OrderStatePaid, Raw: []byte(`{"state":"PAID","order_fee":900,"paid_fee":900}`)}, nil
+		},
+	}
+	if _, err := advanceVirtualPayOrder(context.Background(), &config.Config{}, deps, meta, ""); err == nil {
+		t.Fatal("explicit amount mismatch must block fulfillment")
+	}
+	if err := dispatchXPayEvent("xpay_coin_pay_notify", "vp-amount-mismatch", "openid-41", &config.Config{}, deps); err == nil {
+		t.Fatal("signed push must not bypass persisted amount anomaly")
+	}
+	var stones int64
+	var version int
+	_ = db.QueryRow(`SELECT stones FROM users WHERE id=41`).Scan(&stones)
+	_ = db.QueryRow(`SELECT settlement_version FROM user_orders WHERE order_no='vp-amount-mismatch'`).Scan(&version)
+	if stones != 10 || version != 4 {
+		t.Fatalf("amount mismatch was not held for review: stones=%d version=%d", stones, version)
+	}
+}
+
+func TestAdvanceVirtualPayAcceptsDocumentedCouponArithmetic(t *testing.T) {
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+	setupPaymentRouteTables(t, db)
+	insertVirtualRecharge(t, db, "vp-coupon", time.Now())
+	if _, err := db.Exec(`UPDATE user_orders SET settlement_version=5 WHERE order_no='vp-coupon'`); err != nil {
+		t.Fatal(err)
+	}
+	orderModel := model.NewUserOrderModel(db)
+	meta, err := orderModel.GetVirtualPayOrderMeta("vp-coupon")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := VirtualPayDeps{
+		UserOrderModel: orderModel,
+		GetAccessToken: func(string, string) (string, error) { return "test-token", nil },
+		QueryVirtualPayOrder: func(context.Context, string, virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error) {
+			return &virtualpay.QueryOrderResponse{State: virtualpay.OrderStatePaid, Raw: []byte(`{"state":"PAID","order":{"order_type":0,"order_fee":1000,"coupon_fee":100,"paid_fee":900}}`)}, nil
+		},
+	}
+	if _, err := advanceVirtualPayOrder(context.Background(), &config.Config{}, deps, meta, ""); err != nil {
+		t.Fatal(err)
+	}
+	var stones int64
+	_ = db.QueryRow(`SELECT stones FROM users WHERE id=41`).Scan(&stones)
+	if stones != 110 {
+		t.Fatalf("valid discounted payment not fulfilled: %d", stones)
+	}
+}
+
+func TestAdvanceVirtualPaySuccessWithReviewMarkerDoesNotReturnPaid(t *testing.T) {
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+	setupPaymentRouteTables(t, db)
+	insertVirtualRecharge(t, db, "vp-review-success", time.Now())
+	if _, err := db.Exec(`UPDATE user_orders SET status='success', settlement_version=4 WHERE order_no='vp-review-success'`); err != nil {
+		t.Fatal(err)
+	}
+	orderModel := model.NewUserOrderModel(db)
+	meta, err := orderModel.GetVirtualPayOrderMeta("vp-review-success")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state, err := advanceVirtualPayOrder(context.Background(), &config.Config{}, VirtualPayDeps{UserOrderModel: orderModel}, meta, ""); err == nil || state == string(virtualpay.OrderStatePaid) {
+		t.Fatalf("review-marked success reported as paid: state=%q err=%v", state, err)
 	}
 }

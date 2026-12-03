@@ -228,10 +228,16 @@ func confirmVirtualPayOrder(ctx context.Context, cfg *config.Config, deps Virtua
 //   - 补偿任务直接调用（补偿在服务端发起，无 userID 概念）
 func advanceVirtualPayOrder(ctx context.Context, cfg *config.Config, deps VirtualPayDeps, meta *model.VirtualPayOrderMeta, platform string) (string, error) {
 	if meta.Status == "success" {
-		if meta.Type == "recharge" && meta.SettlementVersion == 0 {
+		if meta.Type == "recharge" && meta.SettlementVersion != model.RechargeSettlementVersionAtomic && meta.SettlementVersion != model.RechargeSettlementVersionLegacyVerified {
 			if err := applyVirtualPayOrderSuccess(deps, meta.OrderNo); err != nil {
-				return string(virtualpay.OrderStatePaid), fmt.Errorf("verify legacy order success: %w", err)
+				return "REVIEW", fmt.Errorf("verify recharge order success: %w", err)
 			}
+		}
+		return string(virtualpay.OrderStatePaid), nil
+	}
+	if meta.Status == "delivering" && meta.Type == "recharge" {
+		if err := applyVirtualPayOrderSuccess(deps, meta.OrderNo); err != nil {
+			return "REVIEW", fmt.Errorf("verify delivering recharge: %w", err)
 		}
 		return string(virtualpay.OrderStatePaid), nil
 	}
@@ -270,6 +276,9 @@ func advanceVirtualPayOrder(ctx context.Context, cfg *config.Config, deps Virtua
 
 	switch resp.State {
 	case virtualpay.OrderStatePaid:
+		if amountErr := validateVirtualPayPaidAmount(deps, meta, resp); amountErr != nil {
+			return "REVIEW", amountErr
+		}
 		if applyErr := applyVirtualPayOrderSuccess(deps, meta.OrderNo); applyErr != nil {
 			return string(resp.State), fmt.Errorf("apply order success: %w", applyErr)
 		}
