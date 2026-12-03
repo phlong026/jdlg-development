@@ -10,7 +10,7 @@
 | POST `/favorite` | `{active:boolean}` | `{active,count}`，显式状态幂等 |
 | DELETE `/comments/:comment_id` | 空对象 | `{deleted:true}`，仅本人可软删除 |
 
-GET匿名可用；提供token时正常校验身份并返回本人状态，错误token不会降级冒充匿名。写操作必须登录且未被封禁。响应使用 `Cache-Control: private, no-store`，8秒请求上下文超时；服务端错误记录路由与状态，不记录评论正文或令牌。评论作者仅投影昵称、头像。撤回、非法版本及不可访问内容拒绝读取或写入。
+微信分享阅读页允许访客通过 GET 读取已发布版本的评论。请求携带 token 时校验身份并返回本人状态，错误 token 返回 401。评论、点赞、收藏和删除均沿用已有登录、资料和封禁检查。响应使用 `Cache-Control: private, no-store`，请求超时为 8 秒。服务端错误日志记录路由与状态。评论作者仅展示昵称、头像。撤回、非法版本及不可访问内容拒绝读取或写入。
 
 管理端固定版本导出：`GET|HEAD /api/v1/miniprogram/workbench/contents/:id/versions/:version/export.docx`。复用现有工作台身份、内容归属权限、DOCX导出限流、超时和安全响应头。导出所选发布版本的文字/图片；视频保留现有导出说明。图片缺失返回错误，不输出缺图文件。
 

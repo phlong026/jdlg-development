@@ -101,7 +101,10 @@ Page({
  onShow(){this.pageVisible=true;if(!this.managementPreview)tracking.block(this,false);if(this.hasShown)this.loadContent();this.hasShown=true;this.syncPlayerVisibility();},
  onHide(){this.entryGeneration=(this.entryGeneration||0)+1;this.entryAttributionAllowed=false;this.pageVisible=false;this._noteOrganizationProof=null;this.setData({webLinkBusy:false,noteMenuOpen:false,noteActionBusy:false,noteOrganizationOpen:false,noteOrganizationItems:[]});if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();this.syncPlayerVisibility();this.pausePlayers();},
  onUnload(){if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();if(this.stopObservingTracking)this.stopObservingTracking();this.loadSequence=(this.loadSequence||0)+1;this.posterCapabilitySequence=(this.posterCapabilitySequence||0)+1;this.posterOperation=(this.posterOperation||0)+1;this.posterCapability=null;this.pageVisible=false;this.pausePlayers();this.observers.forEach((observer: ReaderObserver)=>observer.disconnect());this.observers=[];},
- acceptExternalEntry(options: Record<string, string | undefined>){this.entryGeneration=(this.entryGeneration||0)+1;this.entryAttributionAllowed=true;this.options=options||{};this.galleryLoaded=new Set<string>();this.galleryVisible=false;this.invalidatePosterAvailability();this.setData({content:null,contentReady:false,loading:true,presentationView:null,isDocument:false,documentTitle:'',documentTotalPages:0,documentPages:[],documentHasMore:false,documentLoadingPage:false,documentPageError:'',videoSharePreparing:false,videoShareUnavailable:false,videoStarted:{}});this.loadContent();},
+ acceptExternalEntry(options: Record<string, string | undefined>){
+  this.pausePlayers();
+  this.entryGeneration=(this.entryGeneration||0)+1;this.entryAttributionAllowed=true;this.options=options||{};this.galleryLoaded=new Set<string>();this.galleryVisible=false;this.invalidatePosterAvailability();this.setData({content:null,contentReady:false,loading:true,presentationView:null,isDocument:false,documentTitle:'',documentTotalPages:0,documentPages:[],documentHasMore:false,documentLoadingPage:false,documentPageError:'',videoSharePreparing:false,videoShareUnavailable:false,videoStarted:{}});this.loadContent();
+ },
  async loadContent(){
   const sequence=(this.loadSequence||0)+1;this.loadSequence=sequence;
   const posterCapabilitySequence=this.invalidatePosterAvailability();
@@ -307,7 +310,8 @@ Page({
    // If intersection observation is unsupported, playback remains usable but no claimed watch time.
    if(this.createIntersectionObserver){const observer=this.createIntersectionObserver({thresholds:[0,.5,1]});observer.relativeToViewport().observe('#'+media.domId,(rect: WechatMiniprogram.IntersectionObserverObserveCallbackResult)=>{
     this.playerVisible[playerKey]=rect.intersectionRatio>=.5;this.syncPlayerVisibility();
-    if(!this.playerVisible[playerKey]&&this.fullscreenMedia!==playerKey)this.pauseRenderedVideo(media);
+    // A video note keeps playing while its reader scrolls through the description and comments.
+    if(this.data.presentationView?.kind!=='video'&&!this.playerVisible[playerKey]&&this.fullscreenMedia!==playerKey)this.pauseRenderedVideo(media);
    });this.observers.push(observer);}
   });
   // Subscribe at the SDK boundary so the global consent modal, withdrawal,

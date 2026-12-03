@@ -160,12 +160,30 @@ func TestContentInteractionProductionRoutesRequireAuthenticationForWrites(t *tes
 func TestContentInteractionRegistrationDoesNotCachePersonalStateAndRequiresLogin(t *testing.T) {
 	_, svc, content := contentInteractionRouteFixture(t)
 	router := gin.New()
-	registerContentInteractionRoutes(router.Group("/api/v1/miniprogram/tracking"), svc, nil, nil, nil)
+	t.Setenv("MINIPROGRAM_PROFILE_GATE", "")
+	v1 := router.Group("/api/v1")
+	v1.Use(miniprogramProfileGateMiddlewares(TokenAuthRequired(nil), func(context.Context, int64) (miniprogramProfile, error) {
+		t.Fatal("reading published comments must not require a profile")
+		return miniprogramProfile{}, nil
+	})...)
+	registerContentInteractionRoutes(v1.Group("/miniprogram/tracking"), svc, nil, nil, nil)
 	path := "/api/v1/miniprogram/tracking/contents/" + content.ID + "/versions/1/interactions"
-	get := httptest.NewRecorder()
-	router.ServeHTTP(get, httptest.NewRequest(http.MethodGet, path, nil))
+	if _, err := svc.AddContentComment(t.Context(), content.ID, content.Version, 11, "公开评论"); err != nil {
+		t.Fatal(err)
+	}
+	get := profileGateRequest(router, http.MethodGet, path+"?limit=20", "")
 	if get.Code != http.StatusOK || get.Header().Get("Cache-Control") != "private, no-store" {
 		t.Fatalf("personal interaction response must not be cached: %d %v", get.Code, get.Header())
+	}
+	if !strings.Contains(get.Body.String(), "公开评论") || !strings.Contains(get.Body.String(), `"mine":false`) {
+		t.Fatalf("anonymous reader did not receive the published comment: %s", get.Body.String())
+	}
+	if got := profileGateRequest(router, http.MethodGet, path, "invalid"); got.Code != http.StatusUnauthorized {
+		t.Fatalf("invalid session read = %d", got.Code)
+	}
+	stale := strings.Replace(path, "/versions/1/", "/versions/2/", 1)
+	if got := profileGateRequest(router, http.MethodGet, stale, ""); got.Code != http.StatusNotFound {
+		t.Fatalf("unpublished version read = %d", got.Code)
 	}
 	for _, endpoint := range []string{"/comments", "/like", "/favorite"} {
 		write := httptest.NewRecorder()
@@ -173,5 +191,8 @@ func TestContentInteractionRegistrationDoesNotCachePersonalStateAndRequiresLogin
 		if write.Code != http.StatusUnauthorized {
 			t.Fatalf("anonymous %s = %d", endpoint, write.Code)
 		}
+	}
+	if got := profileGateRequest(router, http.MethodDelete, path+"/comments/comment-001", ""); got.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous deletion = %d", got.Code)
 	}
 }

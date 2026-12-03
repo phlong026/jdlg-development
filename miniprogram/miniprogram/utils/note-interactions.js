@@ -88,7 +88,15 @@ const methods={
     commentCursor:nextCursor,commentHasMore:!!nextCursor
    });
   }catch(error){
-   if(requestID!==this._noteInteractionLoadID||!isCurrent(this,proof))return;
+   if(requestID!==this._noteInteractionLoadID)return;
+   if(!isCurrent(this,proof)){
+    // A public page may lose an expired session before wx delivers its 401.
+    // Load the guest's snapshot only if the same note and page are still active.
+    if(errorStatus(error)===401&&proof.token&&isCurrent(this,{...proof,token:''})&&!this.managementPreview&&!this.data.workbenchPreview){
+     return this.loadNoteInteractions();
+    }
+    return;
+   }
    if(errorStatus(error)===404){
     this.setData({interactionAvailable:false,interactionError:'互动功能暂不可用',comments:[],commentCount:null,likeCount:null,favoriteCount:null,liked:false,favorited:false,commentCursor:'',commentHasMore:false});
    }else this.setData({interactionError:'互动加载失败，请重试'});

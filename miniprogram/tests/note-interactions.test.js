@@ -51,6 +51,45 @@ test('a missing interaction service hides the capability without changing conten
  assert.equal(t.page.data.contentReady,true);assert.equal(t.page.data.interactionAvailable,false);assert.match(t.page.data.interactionError,/暂不可用/);
 });
 
+test('a public reader reloads comments once after the expired login is cleared', async () => {
+ const t=runtime();
+ let reading=t.page.loadNoteInteractions();
+ t.ok(0,{like_count:1,favorite_count:0,comment_count:1,liked:true,comments:[{...first,mine:true}]});
+ await reading;
+ reading=t.page.loadNoteInteractions();
+ delete t.storage.token; // The installed profile-request guard clears this before delivering the 401.
+ t.fail(1,401);
+ await new Promise(setImmediate);
+ assert.equal(t.requests.length,3);
+ assert.equal(t.requests[2].suffix,t.requests[1].suffix);
+ assert.equal(t.requests[2].method,'GET');
+ assert.equal(t.page.data.liked,false);
+ assert.equal(t.page.data.comments.length,0);
+ t.ok(2,{like_count:1,favorite_count:0,comment_count:1,liked:false,comments:[first]});
+ await reading;
+ assert.equal(t.page.data.comments[0].mine,false);
+ assert.equal(t.page.data.interactionAvailable,true);
+ assert.equal(t.navigations.length,0);
+});
+
+test('anonymous read failures and late failures after a note switch do not trigger a guest retry', async () => {
+ for(const mode of ['anonymous','different-version','different-account','hidden','forbidden']){
+  const t=runtime(mode==='anonymous'?'':'expired');
+  const reading=t.page.loadNoteInteractions();
+  delete t.storage.token;
+  if(mode==='different-version')t.page.options.content_version++;
+  if(mode==='different-account')t.storage.token='account-b';
+  if(mode==='hidden')t.page.pageVisible=false;
+  t.fail(0,mode==='forbidden'?403:401);
+  await reading;
+  assert.equal(t.requests.length,1,mode);
+  if(mode==='anonymous'){
+   assert.equal(t.page.data.interactionAvailable,false);
+   assert.match(t.page.data.interactionError,/重试/);
+  }
+ }
+});
+
 test('a new account request clears prior personal state and wins over the older response',async()=>{
  const t=runtime();let loading=t.page.loadNoteInteractions();t.ok(0,{like_count:8,favorite_count:4,comment_count:1,liked:true,favorited:true,comments:[first]});await loading;
  t.storage.token='account-b';const old=t.page.loadNoteInteractions();assert.equal(t.page.data.liked,false);assert.equal(t.page.data.likeCount,null);assert.equal(t.page.data.comments.length,0);

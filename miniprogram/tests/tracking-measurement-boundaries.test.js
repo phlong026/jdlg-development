@@ -13,6 +13,7 @@ const readerRoute = 'pages/contentreader/contentreader';
 // the production reader callbacks, adapter/modal, core, and video tracker.
 function readerRuntime({ accepted = false, deferConfig = false } = {}) {
   let pageDefinition, appDefinition, mono = 1000, paused = 0;
+  let videoVisibility;
   const storage = accepted ? { share_tracking_consent_v1: { version: 'v1' } } : {};
   const entries = [], sent = [], modals = [], credentials = new Map();
   let pendingConfig = null;
@@ -61,7 +62,10 @@ function readerRuntime({ accepted = false, deferConfig = false } = {}) {
   });
   const page = { ...pageDefinition, route: readerRoute, data: JSON.parse(JSON.stringify(pageDefinition.data)),
     setData(value, callback) { Object.assign(this.data, value); if (callback) callback.call(this); },
-    createIntersectionObserver() { return { relativeToViewport() { return this; }, observe(selector, callback) { callback({ intersectionRatio: 1 }); }, disconnect() {} }; }
+    createIntersectionObserver() { return { relativeToViewport() { return this; }, observe(selector, callback) {
+      if (selector.startsWith('#')) videoVisibility = callback;
+      callback({ intersectionRatio: 1 });
+    }, disconnect() {} }; }
   };
   const event = (type, detail = {}) => ({ type, detail, currentTarget: { dataset: { mediaId: 'video_asset', playerKey: page.data.presentationView.media.find(item => item.media_id === 'video_asset').playerKey } } });
   return {
@@ -69,10 +73,36 @@ function readerRuntime({ accepted = false, deferConfig = false } = {}) {
     async mount() { page.onLoad({ content_id: 'material_id', content_version: 1 }); page.onShow(); page.onReady(); await settle(); },
     progress(position, elapsed = 1000) { mono += elapsed; page.videoProgress(event('timeupdate', { currentTime: position, duration: 100 })); },
     play() { page.videoState(event('play')); },
+    visible(ratio) { videoVisibility({ intersectionRatio: ratio }); },
     videos() { return [...sent, ...adapter.getSDK().queueForTest().map(row => row.event)].filter(event => event.event_type.startsWith('video_')); },
     player() { return page.players[page.data.presentationView.media.find(item => item.media_id === 'video_asset').playerKey]; }, paused: () => paused
   };
 }
+
+test('reading a video note while it scrolls away keeps playback, but only visible time counts', async () => {
+  const t = readerRuntime({ accepted: true }); await t.mount();
+  t.play(); t.progress(0, 0); t.progress(1);
+  const pauses = t.paused();
+  t.visible(0.49); t.progress(2); t.visible(0); t.progress(3);
+  assert.equal(t.paused(), pauses, 'scrolling to the description or comments keeps the note playing');
+  assert.equal(t.player().snapshot().unique_played_ms, 1000);
+  t.visible(0.51); t.progress(4); t.progress(5);
+  assert.equal(t.player().snapshot().unique_played_ms, 2000);
+  t.page.onHide();
+  assert.equal(t.paused(), pauses + 1, 'navigating away still pauses the video');
+  t.page.onUnload();
+  assert.equal(t.paused(), pauses + 2, 'exiting the reader releases playback');
+});
+
+test('opening another shared note in the mounted reader stops the previous player', async () => {
+  const t = readerRuntime(); await t.mount();
+  t.play();
+  const pauses = t.paused();
+  t.page.acceptExternalEntry({ content_id: 'another_note', content_version: 1 });
+  assert.equal(t.paused(), pauses + 1);
+  await settle();
+  assert.equal(t.page.data.contentReady, true);
+});
 
 test('real reader excludes denied video coverage until consent is granted via the reader button', async () => {
   {

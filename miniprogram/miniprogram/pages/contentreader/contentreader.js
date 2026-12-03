@@ -113,7 +113,17 @@ Page({
     onUnload() { if (this.invalidateNoteInteractions)
         this.invalidateNoteInteractions(); if (this.stopObservingTracking)
         this.stopObservingTracking(); this.loadSequence = (this.loadSequence || 0) + 1; this.posterCapabilitySequence = (this.posterCapabilitySequence || 0) + 1; this.posterOperation = (this.posterOperation || 0) + 1; this.posterCapability = null; this.pageVisible = false; this.pausePlayers(); this.observers.forEach((observer) => observer.disconnect()); this.observers = []; },
-    acceptExternalEntry(options) { this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = true; this.options = options || {}; this.galleryLoaded = new Set(); this.galleryVisible = false; this.invalidatePosterAvailability(); this.setData({ content: null, contentReady: false, loading: true, presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoShareUnavailable: false, videoStarted: {} }); this.loadContent(); },
+    acceptExternalEntry(options) {
+        this.pausePlayers();
+        this.entryGeneration = (this.entryGeneration || 0) + 1;
+        this.entryAttributionAllowed = true;
+        this.options = options || {};
+        this.galleryLoaded = new Set();
+        this.galleryVisible = false;
+        this.invalidatePosterAvailability();
+        this.setData({ content: null, contentReady: false, loading: true, presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoShareUnavailable: false, videoStarted: {} });
+        this.loadContent();
+    },
     async loadContent() {
         const sequence = (this.loadSequence || 0) + 1;
         this.loadSequence = sequence;
@@ -411,7 +421,8 @@ Page({
                 observer.relativeToViewport().observe('#' + media.domId, (rect) => {
                     this.playerVisible[playerKey] = rect.intersectionRatio >= .5;
                     this.syncPlayerVisibility();
-                    if (!this.playerVisible[playerKey] && this.fullscreenMedia !== playerKey)
+                    // A video note keeps playing while its reader scrolls through the description and comments.
+                    if (this.data.presentationView?.kind !== 'video' && !this.playerVisible[playerKey] && this.fullscreenMedia !== playerKey)
                         this.pauseRenderedVideo(media);
                 });
                 this.observers.push(observer);
