@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS user_orders (
   user_deleted TINYINT(1) NOT NULL DEFAULT 0,
   user_deleted_at DATETIME NULL DEFAULT NULL,
 	settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '充值结算证据版本',
+	xpay_env TINYINT UNSIGNED NULL DEFAULT NULL COMMENT '虚拟支付环境: 0正式/1沙箱，NULL为历史未知',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uk_order_no (order_no),
   KEY idx_user_created (user_id, created_at),
@@ -157,12 +158,16 @@ CREATE TABLE IF NOT EXISTS user_orders (
 	// pay_channel：支付通道，wechatpay（旧 JSAPI）/ virtualpay（新虚拟支付）
 	// pay_mode：虚拟支付下单模式，short_series_goods（道具）/ short_series_coin（代币）
 	// xpay_attach：透传业务参数，便于追溯
+	// xpay_env：下单时冻结的微信虚拟支付环境，0=正式、1=沙箱；历史订单为 NULL
 	// amount_fen：原始充值/支付金额（分）。代币单 amount 存的是灵石数，会员匹配/对账需要原始分数
 	// deliver_reported / deliver_report_attempts：道具模式 notify_provide_goods 上报状态与重试次数（D5）
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN product_id VARCHAR(64) NULL DEFAULT NULL COMMENT '虚拟支付道具ID'`)
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN pay_channel VARCHAR(16) NOT NULL DEFAULT 'wechatpay' COMMENT '支付通道: wechatpay/virtualpay'`)
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN pay_mode VARCHAR(32) NULL DEFAULT NULL COMMENT '虚拟支付下单模式: short_series_goods/short_series_coin'`)
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN xpay_attach VARCHAR(128) NULL DEFAULT NULL COMMENT '虚拟支付业务透传'`)
+	if _, alterErr := m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN xpay_env TINYINT UNSIGNED NULL DEFAULT NULL COMMENT '虚拟支付环境: 0正式/1沙箱，NULL为历史未知'`); alterErr != nil && !isMySQLDuplicateColumn(alterErr) {
+		return fmt.Errorf("add user_orders.xpay_env: %w", alterErr)
+	}
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN amount_fen BIGINT NULL DEFAULT NULL COMMENT '原始支付金额(分)，代币单会员匹配与对账使用'`)
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN deliver_reported TINYINT(1) NOT NULL DEFAULT 0 COMMENT '道具模式是否已成功上报 notify_provide_goods'`)
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN deliver_report_attempts INT NOT NULL DEFAULT 0 COMMENT 'notify_provide_goods 上报重试次数'`)
@@ -257,6 +262,7 @@ type VirtualPayOrderInput struct {
 	PayMode       string // short_series_coin / short_series_goods
 	ProductID     string // 道具单填 productId；代币单为空
 	XPayAttach    string
+	XPayEnv       *int // 0=正式，1=沙箱；nil 仅用于历史兼容
 }
 
 // CreateVirtualPayOrder 写入一条 pay_channel='virtualpay' 的待支付订单。
@@ -266,14 +272,17 @@ type VirtualPayOrderInput struct {
 func (m *UserOrderModel) CreateVirtualPayOrder(in *VirtualPayOrderInput) error {
 	query := `INSERT INTO user_orders
 		(user_id, order_no, type, order_category, amount, status, review_status, title, description,
-		 pay_channel, pay_mode, product_id, amount_fen, xpay_attach, openid, settlement_version, created_at)
-		VALUES (?, ?, ?, ?, ?, 'pending', 'not_applicable', ?, ?, 'virtualpay', ?, ?, ?, ?, ?, ?, NOW())`
-	var productID, attach, openid interface{}
+		 pay_channel, pay_mode, product_id, amount_fen, xpay_attach, xpay_env, openid, settlement_version, created_at)
+		VALUES (?, ?, ?, ?, ?, 'pending', 'not_applicable', ?, ?, 'virtualpay', ?, ?, ?, ?, ?, ?, ?, NOW())`
+	var productID, attach, xpayEnv, openid interface{}
 	if in.ProductID != "" {
 		productID = in.ProductID
 	}
 	if in.XPayAttach != "" {
 		attach = in.XPayAttach
+	}
+	if in.XPayEnv != nil {
+		xpayEnv = *in.XPayEnv
 	}
 	if in.OpenID != "" {
 		openid = in.OpenID
@@ -284,7 +293,7 @@ func (m *UserOrderModel) CreateVirtualPayOrder(in *VirtualPayOrderInput) error {
 	}
 	_, err := m.DB.Exec(query,
 		in.UserID, in.OrderNo, in.Type, in.OrderCategory, in.Amount, in.Title, in.Description,
-		in.PayMode, productID, in.AmountFen, attach, openid, settlementVersion,
+		in.PayMode, productID, in.AmountFen, attach, xpayEnv, openid, settlementVersion,
 	)
 	return err
 }
@@ -298,9 +307,11 @@ type VirtualPayOrderMeta struct {
 	OpenID            string
 	Status            string
 	Type              string
+	Amount            int64
 	PayMode           string
 	ProductID         string
 	AmountFen         int64
+	XPayEnv           *int
 	SettlementVersion int
 }
 
@@ -310,11 +321,16 @@ type VirtualPayOrderMeta struct {
 // 这条专属 SELECT 比走 GetByOrderNo + 单独查 amount_fen/openid 更直接。
 func (m *UserOrderModel) GetVirtualPayOrderMeta(orderNo string) (*VirtualPayOrderMeta, error) {
 	row := m.DB.QueryRow(
-		`SELECT user_id, COALESCE(openid, ''), status, type, COALESCE(pay_mode, ''), COALESCE(product_id, ''), COALESCE(amount_fen, 0), COALESCE(settlement_version, 0)
+		`SELECT user_id, COALESCE(openid, ''), status, type, amount, COALESCE(pay_mode, ''), COALESCE(product_id, ''), COALESCE(amount_fen, 0), xpay_env, COALESCE(settlement_version, 0)
 		 FROM user_orders WHERE order_no = ? AND pay_channel = 'virtualpay'`, orderNo)
 	meta := &VirtualPayOrderMeta{OrderNo: orderNo}
-	if err := row.Scan(&meta.UserID, &meta.OpenID, &meta.Status, &meta.Type, &meta.PayMode, &meta.ProductID, &meta.AmountFen, &meta.SettlementVersion); err != nil {
+	var xpayEnv sql.NullInt64
+	if err := row.Scan(&meta.UserID, &meta.OpenID, &meta.Status, &meta.Type, &meta.Amount, &meta.PayMode, &meta.ProductID, &meta.AmountFen, &xpayEnv, &meta.SettlementVersion); err != nil {
 		return nil, err
+	}
+	if xpayEnv.Valid {
+		env := int(xpayEnv.Int64)
+		meta.XPayEnv = &env
 	}
 	return meta, nil
 }
@@ -414,8 +430,18 @@ func (m *UserOrderModel) ListVirtualPayPendingForCompensation(staleMinutes, limi
 		 WHERE pay_channel = 'virtualpay'
 		   AND ((status = 'pending' AND (type <> 'recharge' OR COALESCE(settlement_version, 0) IN (0, 5)))
 		        OR (type = 'recharge' AND status = 'failed' AND COALESCE(settlement_version, 0) IN (0, 5))
+		        OR (type = 'recharge' AND COALESCE(pay_mode, '') = 'short_series_coin'
+		            AND status IN ('pending', 'failed') AND COALESCE(settlement_version, 0) IN (3, 6))
 		        OR (type = 'recharge' AND status = 'delivering' AND COALESCE(settlement_version, 0) = 0)
 		        OR (type <> 'recharge' AND status = 'delivering'))
+		   AND (status = 'delivering'
+		        OR COALESCE(pay_mode, '') <> 'short_series_coin'
+		        OR EXISTS (
+		          SELECT 1 FROM xpay_message_logs l
+		          WHERE l.out_trade_no = user_orders.order_no
+		            AND l.event = 'xpay_coin_pay_notify'
+		            AND l.processed = 0
+		        ))
 		   AND created_at < (NOW() - INTERVAL ? MINUTE)
 		 ORDER BY created_at ASC LIMIT ?`,
 		staleMinutes, limit,
