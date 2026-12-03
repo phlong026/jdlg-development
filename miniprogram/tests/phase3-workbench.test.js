@@ -440,9 +440,13 @@ test('editor gallery swipe keeps the original frame height', () => {
   assert.equal(page.data.presentationView.galleryHeight, firstHeight);
 });
 
-test('editor preview creates the native video after tapping the cover and restores it after an error', () => {
+test('editor preview starts the video after tapping the cover and restores it after an error', () => {
   let plays = 0;
-  const page = pageHarness('contentedit', {}, { createVideoContext: () => ({ pause() {}, play() { plays += 1; } }) });
+  const page = pageHarness('contentedit');
+  page.selectComponent = selector => {
+    assert.equal(selector, '#contentedit-preview-media-0');
+    return { play() { plays += 1; } };
+  };
   page.setData({ videoStarted: {} });
   const target = { dataset: { domId: 'contentedit-preview-media-0', playerKey: 'contentedit-preview-player-0' } };
   page.playContentVideo({ currentTarget: target });

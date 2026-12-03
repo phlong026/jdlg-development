@@ -958,11 +958,12 @@ Page({
     wx.showModal({ title: '离开编辑？', content: '还有未保存的修改', confirmText: '离开', cancelText: '继续编辑', success: result => { if (result.confirm && this.current(epoch)) leave(); } });
   },
   pauseLayoutVideos() {
-    const presentationVideos = this.data.presentationView ? (this.data.presentationView.media || []).concat(this.data.presentationView.blocks || []).filter(block => block.kind === 'video') : [];
+    const view = this.data.presentationView;
+    const presentationVideos = view ? (view.media || []).concat(view.blocks || []).filter(block => block.kind === 'video') : [];
     const videos = [...(this.data.layoutBlocks || []), ...(this.data.previewLayoutBlocks || []), ...presentationVideos];
     const players = new Map(videos.filter(block => block.kind === 'video' && block.domId).map(block => [block.domId, block]));
     players.forEach((block, domId) => {
-      if (block.inlineArticle) this.selectComponent?.('#' + domId)?.pause?.();
+      if (block.inlineArticle || (view?.kind === 'video' && view.media?.[0]?.domId === domId)) this.selectComponent?.('#' + domId)?.pause();
       else wx.createVideoContext(domId, this).pause();
     });
   },
@@ -2343,7 +2344,11 @@ Page({
     const updatedMedia = sourceMedia.map(asset => asset.media_id === mediaID ? { ...asset, width, height } : asset);
     this.rebuildPreviewPresentation(updatedMedia, this.data.presentationView.galleryIndex || 0);
   },
-  playContentVideo(event) { const data = event && event.currentTarget && event.currentTarget.dataset || {}, id = String(data.domId || ''), key = String(data.playerKey || ''); if (!id || !key) return; this.setData({ videoStarted: { ...this.data.videoStarted, [key]: true } }, () => wx.createVideoContext(id, this).play()); },
+  playContentVideo(event) {
+    const { domId, playerKey } = event?.currentTarget?.dataset || {};
+    if (!domId || !playerKey) return;
+    this.setData({ videoStarted: { ...this.data.videoStarted, [playerKey]: true } }, () => this.selectComponent('#' + domId)?.play());
+  },
   videoState(event) { const key = String(event && event.currentTarget && (event.currentTarget.dataset.playerKey || event.currentTarget.dataset.mediaId) || ''); if (event && event.type === 'play' && key && !this.data.videoStarted[key]) this.setData({ videoStarted: { ...this.data.videoStarted, [key]: true } }); if (event && event.type === 'error') { const videoStarted = { ...this.data.videoStarted }; delete videoStarted[key]; this.setData({ videoStarted }); this.mediaError(event); } },
   videoProgress() {},
   videoRate() {},

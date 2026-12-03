@@ -1,23 +1,29 @@
 <view
   wx:for="{{sources}}" wx:for-item="source" wx:key="key"
-  class="article-player" style="width:{{frameWidth ? frameWidth + 'px' : '100%'}};height:{{frameHeight}}px"
+  class="article-player {{tapToToggle ? 'article-player--note' : ''}}" style="width:{{frameWidth ? frameWidth + 'px' : '100%'}};height:{{frameHeight}}px"
 >
   <video
     id="article-video" class="article-player__video" src="{{source.address}}" data-source-key="{{source.key}}"
+    autoplay="{{autoplay}}" poster="{{poster}}" muted="{{muted}}"
     controls="{{nativeControls || fullscreen}}"
     show-center-play-btn="{{nativeControls || fullscreen}}"
     show-play-btn="{{nativeControls || fullscreen}}"
     show-fullscreen-btn="{{nativeControls || fullscreen}}"
     show-progress="{{nativeControls || fullscreen}}"
+    show-mute-btn="{{(nativeControls || fullscreen) && showMuteButton}}"
     enable-progress-gesture="{{nativeControls || fullscreen}}"
-    object-fit="contain"
+    object-fit="{{fullscreen ? 'contain' : objectFit}}"
     bindplay="handleVideoEvent" bindpause="handleVideoEvent" bindended="handleVideoEvent"
     bindwaiting="handleVideoEvent" binderror="handleVideoEvent" bindloadedmetadata="handleVideoEvent"
     bindtimeupdate="handleVideoEvent" bindratechange="handleVideoEvent"
     bindfullscreenchange="handleVideoEvent" bindrendererror="handleVideoEvent"
   />
   <block wx:if="{{!nativeControls && !fullscreen}}">
-    <view class="article-player__center">
+    <view
+      wx:if="{{tapToToggle}}" class="article-player__picture" aria-role="button" aria-label="{{playing ? '暂停视频' : '播放视频'}}"
+      data-source-key="{{source.key}}" catchtap="togglePicturePlayback"
+    />
+    <view wx:if="{{!tapToToggle || !playing}}" class="article-player__center">
       <button
         class="article-player__action article-player__toggle {{playing ? 'article-player__toggle--playing' : ''}}"
         size="mini" aria-label="{{playing ? '暂停' : '播放'}}" catchtap="togglePlayback"
@@ -27,6 +33,13 @@
       </button>
     </view>
     <view class="article-player__toolbar">
+      <button
+        wx:if="{{tapToToggle}}" class="article-player__action article-player__bar-button"
+        size="mini" aria-label="{{playing ? '暂停' : '播放'}}" catchtap="togglePlayback"
+      >
+        <view wx:if="{{playing}}" class="article-player__pause-icon"></view>
+        <view wx:else class="article-player__play-icon"></view>
+      </button>
       <slider
         class="article-player__progress" aria-label="视频进度"
         value="{{progress}}" min="0" max="1000" step="1"
@@ -34,7 +47,15 @@
         disabled="{{!duration}}" data-source-key="{{source.key}}" bindchanging="seekChanging" bindchange="seekChanged"
       />
       <text class="article-player__time">{{timeLabel}} / {{durationLabel}}</text>
-      <button class="article-player__action article-player__fullscreen" size="mini" aria-label="全屏" catchtap="enterFullscreen">
+      <button
+        wx:if="{{showMuteButton}}" class="article-player__action article-player__bar-button"
+        size="mini" aria-label="{{muted ? '取消静音' : '静音'}}" catchtap="toggleMute"
+      >
+        <view class="article-player__speaker">
+          <text aria-hidden="{{true}}">{{muted ? '×' : ')'}}</text>
+        </view>
+      </button>
+      <button class="article-player__action article-player__bar-button" size="mini" aria-label="全屏" catchtap="enterFullscreen">
         <view class="article-player__fullscreen-icon">
           <view class="article-player__corner article-player__corner--tl"></view>
           <view class="article-player__corner article-player__corner--tr"></view>

@@ -61,6 +61,7 @@ function readerRuntime({ accepted = false, deferConfig = false } = {}) {
     require: name => name.endsWith('/index') ? adapter : name.endsWith('/api') ? api : name.endsWith('/shareImage') ? require(path.join(root, 'utils/shareImage')) : name.endsWith('/content-presentation') ? require(path.join(root, 'utils/content-presentation')) : name.endsWith('/protected-media') ? { resolveProtectedMediaURL: async value => value } : require(path.join(root, 'utils/tracking/video'))
   });
   const page = { ...pageDefinition, route: readerRoute, data: JSON.parse(JSON.stringify(pageDefinition.data)),
+    selectComponent: selector => selector.startsWith('#reader-media-') ? { pause() { paused++; } } : null,
     setData(value, callback) { Object.assign(this.data, value); if (callback) callback.call(this); },
     createIntersectionObserver() { return { relativeToViewport() { return this; }, observe(selector, callback) {
       if (selector.startsWith('#')) videoVisibility = callback;

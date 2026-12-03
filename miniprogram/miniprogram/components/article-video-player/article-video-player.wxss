@@ -12,6 +12,14 @@
   height: 100%;
 }
 
+.article-player__picture {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+}
+
 .article-player__center {
   position: absolute;
   z-index: 1;
@@ -34,6 +42,11 @@
 
 .article-player__action::after {
   border: 0;
+}
+
+.article-player--note button.article-player__action {
+  display: flex;
+  padding: 0;
 }
 
 .article-player__toggle {
@@ -91,10 +104,26 @@
   white-space: nowrap;
 }
 
-.article-player__fullscreen {
+.article-player__bar-button {
   width: 40px;
   height: 40px;
   flex-shrink: 0;
+}
+
+.article-player__speaker {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  color: #fff;
+  font-size: 13px;
+}
+
+.article-player__speaker::before {
+  width: 10px;
+  height: 13px;
+  background: #fff;
+  clip-path: polygon(0 30%, 40% 30%, 100% 0, 100% 100%, 40% 70%, 0 70%);
+  content: '';
 }
 
 .article-player__fullscreen-icon {

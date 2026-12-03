@@ -25,7 +25,7 @@ for (const kind of ['video', 'gallery', 'article']) {
     const output = JSON.stringify(runtime.$gwx(file)({ __profileAccessMounted: true, contentReady: true, loading: false, content, presentationView: buildContentPresentation(content, media, {}), mediaErrors: {}, videoStarted: {}, guideVisible: true }));
     assert.match(output, /分包内容标题/);
     assert.match(output, /分包中的完整正文/);
-    if (kind === 'video') assert.match(output, /"tag":"wx-video"/);
+    if (kind === 'video') assert.match(output, /"tag":"wx-article-video-player"/);
     if (kind === 'gallery') assert.match(output, /"tag":"wx-swiper"/);
     assert.deepEqual(warnings, [], 'missing template warnings must fail the release');
   });

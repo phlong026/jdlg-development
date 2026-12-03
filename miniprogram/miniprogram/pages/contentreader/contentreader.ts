@@ -40,6 +40,7 @@ type ReaderContent = { body_format?: string; cover?: { url?: string }; media?: R
 type ReaderPresentation = { author?: { designerID?: string }; blocks?: unknown[]; bodyText?: string; descriptionExpanded?: boolean; galleryIndex?: number; kind: string; media: ReaderRenderedMedia[]; momentsCopy?: string; shareCopy?: string; title?: string };
 type ReaderWindow = { safeArea?: { bottom: number }; screenHeight?: number; statusBarHeight?: number; windowHeight?: number };
 type ReaderObserver = { disconnect(): void };
+type ReaderVideoPlayer = { play: () => void; pause: () => void };
 type ReaderShareImages = { key: string; chatPending: Promise<string>; chat?: string; timeline?: string };
 type ReaderDocumentPage = { page: number; local_path: string; error: string };
 function readerErrorFields(error: unknown): ReaderErrorFields {return error!==null&&(typeof error==='object'||typeof error==='function')?error as ReaderErrorFields:{};}
@@ -107,7 +108,7 @@ function prepareNoteShareCover(server: Promise<string>, render: ()=>Promise<stri
 Page({
  ...noteActions.methods,
  ...noteInteractions.methods,
- data:{...noteActions.data,...noteInteractions.data,loading:true,error:'',content:null,contentReady:false,media:[],articleBlocks:[],presentationView:null,isDocument:false,documentTitle:'',documentTotalPages:0,documentPages:[] as ReaderDocumentPage[],documentHasMore:false,documentLoadingPage:false,documentPageError:'',videoSharePreparing:false,videoShareUnavailable:false,videoStarted:{},videoNativeFullscreen:false,videoCanFollow:false,videoFollowed:false,videoFollowBusy:false,consentNotice:'',consentAvailable:false,consentChoicePending:false,consented:false,mediaErrors:{},sourceOpen:false,readerShareControls:false,readerTrackingAllowed:false,readerShareStatus:'',webLinkBusy:false,posterBusy:false,posterAvailable:false,managementPreview:false},
+ data:{...noteActions.data,...noteInteractions.data,loading:true,error:'',content:null,contentReady:false,media:[],articleBlocks:[],presentationView:null,isDocument:false,documentTitle:'',documentTotalPages:0,documentPages:[] as ReaderDocumentPage[],documentHasMore:false,documentLoadingPage:false,documentPageError:'',videoSharePreparing:false,videoShareUnavailable:false,videoStarted:{},videoCanFollow:false,videoFollowed:false,videoFollowBusy:false,consentNotice:'',consentAvailable:false,consentChoicePending:false,consented:false,mediaErrors:{},sourceOpen:false,readerShareControls:false,readerTrackingAllowed:false,readerShareStatus:'',webLinkBusy:false,posterBusy:false,posterAvailable:false,managementPreview:false},
  onLoad(options: Record<string, string | undefined>){this.entryGeneration=(this.entryGeneration||0)+1;this.hasShown=false;this.managementPreview=String(options&&options.management_preview||'')==='1';this.entryAttributionAllowed=!this.managementPreview;this.options=options||{};this.galleryLoaded=new Set<string>();this.players={};this.playerVisible={};this.observers=[];this.setData({managementPreview:this.managementPreview});this.loadContent();},
  onShow(){
   this.closeReaderConsultation?.();
@@ -139,7 +140,7 @@ Page({
   this.pausePlayers();
   this.fullscreenMedia='';
   if(wx.hideShareMenu)wx.hideShareMenu();
-  const playback={videoStarted:{},videoNativeFullscreen:false,videoCanFollow:false,videoFollowed:false,videoFollowBusy:false};
+  const playback={videoStarted:{},videoCanFollow:false,videoFollowed:false,videoFollowBusy:false};
   this.setData(quiet?{error:'',...playback}:{loading:true,error:'',content:null,media:[],articleBlocks:[],presentationView:null,isDocument:false,documentTitle:'',documentTotalPages:0,documentPages:[],documentHasMore:false,documentLoadingPage:false,documentPageError:'',videoSharePreparing:false,videoShareUnavailable:false,...playback,contentReady:false});
   try{
    const workbenchPreview=String(this.options.workbench_preview||'')==='1';
@@ -351,11 +352,20 @@ Page({
  },
  syncPlayerVisibility(){Object.keys(this.players||{}).forEach(id=>this.players[id].visible(!!this.pageVisible&&(!!this.playerVisible[id]||this.fullscreenMedia===id)&&!this.data.sourceOpen));},
  pauseRenderedVideo(media: ReaderRenderedMedia){
-  if(media.inlineArticle){const component=this.selectComponent?.('#'+media.domId) as {pause?:()=>void} | null;component?.pause?.();}
-  else wx.createVideoContext(media.domId,this).pause();
+  if(media.inlineArticle || this.mainVideo()?.domId === media.domId){
+   const player=this.selectComponent?.('#'+media.domId) as ReaderVideoPlayer | null | undefined;
+   player?.pause();
+  }else wx.createVideoContext(media.domId,this).pause();
  },
  pausePlayers(){(this.renderedMedia?this.renderedMedia():(this.data.media||[])).filter((media: ReaderRenderedMedia)=>media.kind==='video').forEach((media: ReaderRenderedMedia)=>{this.pauseRenderedVideo(media);const p=this.players[media.playerKey||media.media_id];if(p)p.state('paused');});},
- playContentVideo(event: Pick<ReaderEvent,'currentTarget'>){const data=event&&event.currentTarget&&event.currentTarget.dataset||{},id=String(data.domId||''),key=String(data.playerKey||'');if(!id||!key)return;this.setData({videoStarted:{...this.data.videoStarted,[key]:true}},()=>wx.createVideoContext(id,this).play());},
+ playContentVideo(event: Pick<ReaderEvent,'currentTarget'>){
+  const {domId,playerKey}=event?.currentTarget?.dataset||{};
+  if(!domId||!playerKey)return;
+  this.setData({videoStarted:{...this.data.videoStarted,[String(playerKey)]:true}},()=>{
+   const player=this.selectComponent('#'+domId) as ReaderVideoPlayer | null;
+   player?.play();
+  });
+ },
  mainVideo(): ReaderRenderedMedia | undefined {
   return this.data.presentationView?.kind==='video'?this.data.presentationView.media?.[0]:undefined;
  },
@@ -397,12 +407,12 @@ Page({
   const primary=this.mainVideo();
   if(primary&&primary.playerKey===key){
    if(data.source&&primary.url!==data.source)return;
-   if(event.type==='play'&&this.pageVisible===false)wx.createVideoContext(primary.domId,this).pause();
+   if(event.type==='play'&&this.pageVisible===false)this.pauseRenderedVideo(primary);
   }
   if(event.type==='play'&&key&&!this.data.videoStarted[key])this.setData({videoStarted:{...this.data.videoStarted,[key]:true}});
   if(event.type==='error'){
    const videoStarted={...this.data.videoStarted};delete videoStarted[key];
-   this.setData({videoStarted,videoNativeFullscreen:false,['mediaErrors.'+data.errorKey]:'视频源不可播放，请稍后重试。'});
+   this.setData({videoStarted,['mediaErrors.'+data.errorKey]:'视频源不可播放，请稍后重试。'});
   }
   if(!eventTracks(event))return;
   const player=this.players?.[key];if(!player)return;
@@ -411,7 +421,6 @@ Page({
  },
  videoFullscreen(event: ReaderEvent){
   const key=event.currentTarget.dataset.playerKey||event.currentTarget.dataset.mediaId;
-  if(this.mainVideo()?.playerKey===key)this.setData({videoNativeFullscreen:!!event.detail.fullScreen});
   if(!eventTracks(event))return;
   this.fullscreenMedia=event.detail.fullScreen?key:'';
   this.syncPlayerVisibility();

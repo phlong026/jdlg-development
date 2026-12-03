@@ -26,10 +26,10 @@ test('native reader keeps the article beside a transient error but hides it afte
   const videoData = { ...data, error: '', content: { title: '视频' }, presentationView: videoView, videoStarted: {} };
   const covered = JSON.stringify(render(videoData));
   assert.match(covered, /wxfile:\/\/cover\.jpg/);
-  assert.doesNotMatch(covered, /wxfile:\/\/video\.mp4/, '封面初态不得创建原生 video');
+  assert.doesNotMatch(covered, /"tag":"wx-article-video-player"/, '封面初态不创建播放器');
   const requested = JSON.stringify(render({ ...videoData, videoStarted: { 'reader-player-0': true } }));
   assert.doesNotMatch(requested, /wxfile:\/\/cover\.jpg/);
-  assert.match(requested, /wxfile:\/\/video\.mp4/, '点击请求后才创建原生 video');
+  assert.match(requested, /"tag":"wx-article-video-player"/, '点击后创建播放器');
   const immersive = JSON.stringify(render({
     ...videoData,
     presentationView: { ...videoView, immersiveVideo: true, media: [{ ...videoView.media[0], fitMode: 'cover' }] },
@@ -38,11 +38,8 @@ test('native reader keeps the article beside a transient error but hides it afte
   assert.match(immersive, /"class":"reader reader-video"/);
   assert.match(immersive, /"objectFit":"cover"/);
   assert.match(immersive, /"autoplay":true/);
-  assert.match(immersive, /"muted":false/);
-  assert.match(immersive, /"controls":true/);
-  assert.match(immersive, /"showMuteBtn":true/);
-  assert.match(immersive, /"showProgress":true/);
-  assert.match(immersive, /"showFullscreenBtn":true/);
+  assert.match(immersive, /"tapToToggle":true/);
+  assert.match(immersive, /"showMuteButton":true/);
   assert.doesNotMatch(immersive, /开启声音|原比例全屏|写评论/);
   assert.match(immersive, /"bindinput":"setCommentText"/);
   assert.match(immersive, /"bindtap":"submitNoteComment"/);
@@ -86,12 +83,13 @@ function harness(options = {}) {
     },
   };
   let plays = 0, pauses = 0;
+  const video = { pause() { pauses += 1; }, play() { plays += 1; } };
   const shareMenus = [];
   const wx = {
     previewImage: options.previewImage,
     hideShareMenu() { shareMenus.push([]); }, showShareMenu({ menus }) { shareMenus.push(Array.from(menus)); }, nextTick(callback) { callback(); },
     getWindowInfo: () => ({ windowWidth: 400, windowHeight: 800, statusBarHeight: 20 }),
-    createVideoContext: () => ({ pause() { pauses += 1; }, play() { plays += 1; } }),
+    createVideoContext: () => video,
     getStorageSync: key => options.storage?.[key] || null,
     navigateTo: options.navigateTo || (() => {}),
     downloadFile(request) {
@@ -120,6 +118,7 @@ function harness(options = {}) {
   });
   const page = Object.assign({}, definition, {
     data: JSON.parse(JSON.stringify(definition.data)),
+    selectComponent: selector => selector.startsWith('#reader-media-') ? video : null,
     setData(values, callback) {
       for (const [key, value] of Object.entries(values)) {
         const match = key.match(/^documentPages\[(\d+)\]$/);
@@ -372,7 +371,7 @@ test('reader creates a covered video after one tap, preserves it through pause o
   const target = { dataset: { domId: 'reader-media-0', playerKey: 'reader-player-0', tracking: false } };
   page.playContentVideo({ currentTarget: target });
   assert.equal(plays(), 1);
-  assert.equal(page.data.videoStarted['reader-player-0'], true, '点击封面后先创建原生播放器');
+  assert.equal(page.data.videoStarted['reader-player-0'], true, '点击封面后先创建播放器');
   page.videoState({ type: 'play', currentTarget: target });
   assert.equal(page.data.videoStarted['reader-player-0'], true);
   page.videoState({ type: 'pause', currentTarget: target });
@@ -458,7 +457,7 @@ test('media account boundary failure clears content instead of becoming a retry 
 });
 
 
-test('video reader starts on first visit and switches original-fit mode with native fullscreen events', async () => {
+test('video reader starts on first visit and tracks when the player enters or exits fullscreen', async () => {
   const { page, pauses } = harness({
     firstContent: { title: '竖屏视频', body_format: 'article_v2',
       body: JSON.stringify({ schema: 1, presentation: 'video', blocks: [{ kind: 'video', media_id: 'video-one' }] }),
@@ -475,9 +474,9 @@ test('video reader starts on first visit and switches original-fit mode with nat
   page.videoState({ type: 'play', currentTarget });
   assert.equal(pauses(), 1, 'a native autoplay event cannot play audio on a hidden page');
   page.videoFullscreen({ currentTarget, detail: { fullScreen: true } });
-  assert.equal(page.data.videoNativeFullscreen, true);
+  assert.equal(page.fullscreenMedia, video.playerKey);
   page.videoFullscreen({ currentTarget, detail: { fullScreen: false } });
-  assert.equal(page.data.videoNativeFullscreen, false);
+  assert.equal(page.fullscreenMedia, '');
 });
 
 

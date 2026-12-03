@@ -111,7 +111,7 @@ function prepareNoteShareCover(server, render) {
 Page({
     ...noteActions.methods,
     ...noteInteractions.methods,
-    data: { ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoShareUnavailable: false, videoStarted: {}, videoNativeFullscreen: false, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, readerShareControls: false, readerTrackingAllowed: false, readerShareStatus: '', webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false },
+    data: { ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoShareUnavailable: false, videoStarted: {}, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, readerShareControls: false, readerTrackingAllowed: false, readerShareStatus: '', webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false },
     onLoad(options) { this.entryGeneration = (this.entryGeneration || 0) + 1; this.hasShown = false; this.managementPreview = String(options && options.management_preview || '') === '1'; this.entryAttributionAllowed = !this.managementPreview; this.options = options || {}; this.galleryLoaded = new Set(); this.players = {}; this.playerVisible = {}; this.observers = []; this.setData({ managementPreview: this.managementPreview }); this.loadContent(); },
     onShow() {
         this.closeReaderConsultation?.();
@@ -165,7 +165,7 @@ Page({
         this.fullscreenMedia = '';
         if (wx.hideShareMenu)
             wx.hideShareMenu();
-        const playback = { videoStarted: {}, videoNativeFullscreen: false, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false };
+        const playback = { videoStarted: {}, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false };
         this.setData(quiet ? { error: '', ...playback } : { loading: true, error: '', content: null, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoShareUnavailable: false, ...playback, contentReady: false });
         try {
             const workbenchPreview = String(this.options.workbench_preview || '') === '1';
@@ -471,17 +471,24 @@ Page({
     },
     syncPlayerVisibility() { Object.keys(this.players || {}).forEach(id => this.players[id].visible(!!this.pageVisible && (!!this.playerVisible[id] || this.fullscreenMedia === id) && !this.data.sourceOpen)); },
     pauseRenderedVideo(media) {
-        if (media.inlineArticle) {
-            const component = this.selectComponent?.('#' + media.domId);
-            component?.pause?.();
+        if (media.inlineArticle || this.mainVideo()?.domId === media.domId) {
+            const player = this.selectComponent?.('#' + media.domId);
+            player?.pause();
         }
         else
             wx.createVideoContext(media.domId, this).pause();
     },
     pausePlayers() { (this.renderedMedia ? this.renderedMedia() : (this.data.media || [])).filter((media) => media.kind === 'video').forEach((media) => { this.pauseRenderedVideo(media); const p = this.players[media.playerKey || media.media_id]; if (p)
         p.state('paused'); }); },
-    playContentVideo(event) { const data = event && event.currentTarget && event.currentTarget.dataset || {}, id = String(data.domId || ''), key = String(data.playerKey || ''); if (!id || !key)
-        return; this.setData({ videoStarted: { ...this.data.videoStarted, [key]: true } }, () => wx.createVideoContext(id, this).play()); },
+    playContentVideo(event) {
+        const { domId, playerKey } = event?.currentTarget?.dataset || {};
+        if (!domId || !playerKey)
+            return;
+        this.setData({ videoStarted: { ...this.data.videoStarted, [String(playerKey)]: true } }, () => {
+            const player = this.selectComponent('#' + domId);
+            player?.play();
+        });
+    },
     mainVideo() {
         return this.data.presentationView?.kind === 'video' ? this.data.presentationView.media?.[0] : undefined;
     },
@@ -537,14 +544,14 @@ Page({
             if (data.source && primary.url !== data.source)
                 return;
             if (event.type === 'play' && this.pageVisible === false)
-                wx.createVideoContext(primary.domId, this).pause();
+                this.pauseRenderedVideo(primary);
         }
         if (event.type === 'play' && key && !this.data.videoStarted[key])
             this.setData({ videoStarted: { ...this.data.videoStarted, [key]: true } });
         if (event.type === 'error') {
             const videoStarted = { ...this.data.videoStarted };
             delete videoStarted[key];
-            this.setData({ videoStarted, videoNativeFullscreen: false, ['mediaErrors.' + data.errorKey]: '视频源不可播放，请稍后重试。' });
+            this.setData({ videoStarted, ['mediaErrors.' + data.errorKey]: '视频源不可播放，请稍后重试。' });
         }
         if (!eventTracks(event))
             return;
@@ -556,8 +563,6 @@ Page({
     },
     videoFullscreen(event) {
         const key = event.currentTarget.dataset.playerKey || event.currentTarget.dataset.mediaId;
-        if (this.mainVideo()?.playerKey === key)
-            this.setData({ videoNativeFullscreen: !!event.detail.fullScreen });
         if (!eventTracks(event))
             return;
         this.fullscreenMedia = event.detail.fullScreen ? key : '';

@@ -34,7 +34,12 @@ Component({
     asset: {
       type: Object,
       observer(asset) { this.updateAsset(asset); }
-    }
+    },
+    autoplay: Boolean,
+    poster: String,
+    objectFit: { type: String, value: 'contain' },
+    tapToToggle: Boolean,
+    showMuteButton: Boolean
   },
   data: {
     sources: [],
@@ -45,6 +50,7 @@ Component({
     timeLabel: '00:00',
     progress: 0,
     playing: false,
+    muted: false,
     fullscreen: false,
     nativeControls: false
   },
@@ -85,6 +91,7 @@ Component({
         timeLabel: '00:00',
         progress: 0,
         playing: false,
+        muted: false,
         fullscreen: false
       });
     },
@@ -121,6 +128,12 @@ Component({
     },
     pause() {
       this.videoAction('pause');
+    },
+    togglePicturePlayback(event) {
+      if (!this.data.fullscreen && this.isCurrentSource(event)) this.togglePlayback();
+    },
+    toggleMute() {
+      this.setData({ muted: !this.data.muted });
     },
     enterFullscreen() {
       this.videoAction('requestFullScreen', {});

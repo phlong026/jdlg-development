@@ -160,16 +160,16 @@ test('presentation shows only the server author projection without mutating cont
   assert.deepEqual(buildContentPresentation({ ...content, author: { display_name: '真实作者', avatar: 'file:///private/avatar.png' } }, [image('image-a')], { windowWidth: 390, windowHeight: 844 }).author, { displayName: '真实作者', avatar: '' });
 });
 
-test('shared presentation template keeps swiper, native video controls, tracking hooks and profile gate placement', () => {
+test('shared presentation template keeps swiper, video tracking hooks and profile gate placement', () => {
   const template = fs.readFileSync(path.join(root, 'components/content-presentation/content-presentation.wxml'), 'utf8');
   assert.match(template, /<template name="content-presentation">/);
   assert.match(template, /<swiper[^>]*bindchange="onContentGalleryChange"/);
   assert.match(template, /presentation-gallery-dots[^>]*>[\s\S]*view\.galleryDots/);
   assert.match(template, /presentation-gallery-image[^>]*mode="aspectFill"/);
   assert.match(template, /\{\{view\.galleryIndex \+ 1\}\}\/\{\{view\.media\.length\}\}/);
-  assert.match(template, /<video wx:else[^>]*autoplay="\{\{videoStarted\[view\.media\[0\]\.playerKey\]\}\}"[^>]*controls[^>]*bindplay="videoState"[^>]*bindfullscreenchange="videoFullscreen"/s);
+  assert.match(template, /<article-video-player wx:else[^>]*autoplay="\{\{videoStarted\[view\.media\[0\]\.playerKey\]\}\}"[^>]*bindplay="videoState"[^>]*bindfullscreenchange="videoFullscreen"/s);
   assert.match(template, /poster="\{\{view\.nativePoster\}\}"/);
-  assert.match(template, /wx:if="\{\{view\.poster && !videoStarted\[view\.media\[0\]\.playerKey\]\}\}"[^>]*bindtap="playContentVideo"[\s\S]*<video wx:else/);
+  assert.match(template, /wx:if="\{\{view\.poster && !videoStarted\[view\.media\[0\]\.playerKey\]\}\}"[^>]*bindtap="playContentVideo"[\s\S]*<article-video-player wx:else/);
   assert.match(template, /presentation-video-shell" style="width:\{\{view\.media\[0\]\.width\}\}px;height:\{\{view\.media\[0\]\.height\}\}px"/);
   assert.match(template, /<image[^>]*src="\{\{view\.poster\}\}"[^>]*mode="aspectFill"/s);
   assert.match(template, /presentation-article-image[^>]*style="width:\{\{item\.width\}\}px;height:\{\{item\.height\}\}px"/s);
@@ -187,7 +187,7 @@ test('shared presentation template keeps swiper, native video controls, tracking
   assert.match(reader.split(/\r?\n/)[0], /^<block wx:if=/);
   assert.match(reader, /<block wx:if="{{__profileAccessMounted}}">/);
   assert.ok(reader.includes(template.trim()), 'reader ships the canonical template definition');
-  assert.match(reader, /<template is="content-presentation" data="\{\{view: presentationView, tracking: !managementPreview && !workbenchPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, videoNativeFullscreen: videoNativeFullscreen, hideAuthor: !managementPreview \|\| presentationView.kind !== 'video'\}\}"\/>/);
+  assert.match(reader, /<template is="content-presentation" data="\{\{view: presentationView, tracking: !managementPreview && !workbenchPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, hideAuthor: !managementPreview \|\| presentationView.kind !== 'video'\}\}"\/>/);
   for (const page of ['contentreader', 'contentedit']) {
     const source = fs.readFileSync(path.join(root, `pages/${page}/${page}.ts`), 'utf8');
     assert.match(source, /presentationAuthorAvatarError\(event(?::\s*WechatMiniprogram\.CustomEvent)?\)/);

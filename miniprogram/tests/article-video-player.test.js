@@ -184,3 +184,30 @@ test('uses native controls when same-layer rendering fails', t => {
   assert.match(markup, /bindrendererror="handleVideoEvent"/);
   assert.match(markup, /bindchanging="seekChanging" bindchange="seekChanged"/);
 });
+
+test('picture taps pause and resume the current note without moving its playback position', t => {
+  const { instance, emit, key, calls, slide } = createPlayer(t);
+  instance.data.tapToToggle = true;
+  const tap = () => instance.togglePicturePlayback({ currentTarget: { dataset: { sourceKey: key() } } });
+
+  emit('play');
+  emit('timeupdate', { currentTime: 18.25 });
+  instance.togglePicturePlayback({ currentTarget: { dataset: { sourceKey: 'old' } } });
+  assert.deepEqual(calls, []);
+  tap();
+  assert.deepEqual(calls, ['pause']);
+  assert.equal(instance.data.timeLabel, '00:18');
+
+  emit('pause');
+  tap();
+  assert.deepEqual(calls, ['pause', 'play']);
+  assert.equal(instance.data.timeLabel, '00:18');
+
+  emit('play');
+  slide(500, true);
+  instance.toggleMute();
+  assert.equal(instance.data.muted, true);
+  instance.enterFullscreen();
+  assert.equal(instance.data.playing, true);
+  assert.deepEqual(calls, ['pause', 'play', ['seek', 42], ['fullscreen', {}]]);
+});
