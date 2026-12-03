@@ -59,9 +59,9 @@ func TestUnverifiedPhonePlaceholderRequiresExplicitBinding(t *testing.T) {
 	}
 }
 
-func TestMergedSourcePhoneLoginMovesIdentityAndReleasesOldNumber(t *testing.T) {
+func TestMergedSourcePhoneLoginCannotReplaceEffectiveAccountPhone(t *testing.T) {
 	db := phoneIdentityTestDB(t)
-	oldActivePhone := "13800000111"
+	activePhone := "13800000111"
 	mergedSourcePhone := "13900000111"
 	if _, err := db.Exec(`
 		INSERT INTO users(id,username,password,merge_status,merged_to_user_id) VALUES
@@ -69,13 +69,13 @@ func TestMergedSourcePhoneLoginMovesIdentityAndReleasesOldNumber(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (41,?),(42,''),(43,?)", oldActivePhone, mergedSourcePhone); err != nil {
+	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (41,?),(42,''),(43,?)", activePhone, mergedSourcePhone); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`
 		INSERT INTO user_identities(user_id,identity_type,identity_key,verified_at) VALUES
 		(41,'phone',?,NOW()),(43,'phone',?,NOW())
-	`, oldActivePhone, mergedSourcePhone); err != nil {
+	`, activePhone, mergedSourcePhone); err != nil {
 		t.Fatal(err)
 	}
 
@@ -84,24 +84,77 @@ func TestMergedSourcePhoneLoginMovesIdentityAndReleasesOldNumber(t *testing.T) {
 	if err != nil || lookupOwner != 43 {
 		t.Fatalf("lookupOwner=%d err=%v", lookupOwner, err)
 	}
-	user, err := identities.ConfirmPhoneLogin(context.Background(), lookupOwner, mergedSourcePhone, "merged-device")
+	if _, err := identities.ConfirmPhoneLogin(context.Background(), lookupOwner, mergedSourcePhone, "merged-device"); !errors.Is(err, ErrPhoneIdentityConflict) {
+		t.Fatalf("merged source replaced effective phone: %v", err)
+	}
+	if _, _, err := identities.RegisterPhoneUser(context.Background(), mergedSourcePhone, "merged-device", "设计师"); !errors.Is(err, ErrPhoneIdentityConflict) {
+		t.Fatalf("registration path replaced effective phone: %v", err)
+	}
+	assertPhoneIdentityState(t, db, 41, activePhone)
+	ownerID, err := identities.GetUserIDByPhone(mergedSourcePhone)
+	if err != nil || ownerID != 43 {
+		t.Fatalf("source owner=%d err=%v", ownerID, err)
+	}
+}
+
+func TestMergedSourcePhoneCanFillMissingEffectiveIdentity(t *testing.T) {
+	db := phoneIdentityTestDB(t)
+	phone := "13900000112"
+	if _, err := db.Exec(`
+		INSERT INTO users(id,username,password,merge_status,merged_to_user_id) VALUES
+		(41,'active','','normal',NULL),(42,'middle','','merged_source',41),(43,'source','','merged_source',42)
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (41,'13800000112'),(42,''),(43,?)", phone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO user_identities(user_id,identity_type,identity_key,verified_at) VALUES (43,'phone',?,NOW())", phone); err != nil {
+		t.Fatal(err)
+	}
+
+	user, err := NewUserIdentityModel(db).ConfirmPhoneLogin(context.Background(), 43, phone, "merged-device")
 	if err != nil || user == nil || user.ID != 41 {
 		t.Fatalf("user=%+v err=%v", user, err)
 	}
-	assertPhoneIdentityState(t, db, 41, mergedSourcePhone)
-	if _, err := identities.GetUserIDByPhone(oldActivePhone); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("old active phone still logs into former account: %v", err)
+	assertPhoneIdentityState(t, db, 41, phone)
+}
+
+func TestExplicitBindRetiresVerifiedPhonesAcrossMergedSources(t *testing.T) {
+	db := phoneIdentityTestDB(t)
+	if _, err := db.Exec(`
+		INSERT INTO users(id,username,password,merge_status,merged_to_user_id) VALUES
+		(41,'active','','normal',NULL),(42,'middle','','merged_source',41),(43,'source','','merged_source',42)
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (41,'13800000113'),(42,'13700000113'),(43,'13900000113')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO user_identities(user_id,identity_type,identity_key,verified_at) VALUES
+		(41,'phone','13800000113',NOW()),(42,'phone','13700000113',NOW()),(43,'phone','13900000113',NOW())
+	`); err != nil {
+		t.Fatal(err)
 	}
 
-	// Once the old number belongs to a genuinely independent person, it follows
-	// normal first-registration semantics and never returns to user 41.
-	newUser, isNew, err := identities.RegisterPhoneUser(context.Background(), oldActivePhone, "new-owner-device", "乡墅业主")
-	if err != nil || !isNew || newUser == nil || newUser.ID == 41 {
-		t.Fatalf("newUser=%+v isNew=%v err=%v", newUser, isNew, err)
+	identities := NewUserIdentityModel(db)
+	if err := identities.BindPhone(41, "13600000113"); err != nil {
+		t.Fatal(err)
 	}
-	oldPhoneOwner, err := identities.GetUserIDByPhone(oldActivePhone)
-	if err != nil || oldPhoneOwner != newUser.ID {
-		t.Fatalf("old phone owner=%d newUser=%+v err=%v", oldPhoneOwner, newUser, err)
+	assertOnlyVerifiedPhone(t, db, 41, "13600000113")
+	for _, retired := range []string{"13800000113", "13700000113", "13900000113"} {
+		if _, err := identities.GetUserIDByPhone(retired); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("retired phone %s still authoritative: %v", retired, err)
+		}
+	}
+	newOwner, isNew, err := identities.RegisterPhoneUser(context.Background(), "13900000113", "new-owner", "乡墅业主")
+	if err != nil || !isNew || newOwner == nil || newOwner.ID == 41 {
+		t.Fatalf("retired phone did not follow independent registration: user=%+v isNew=%v err=%v", newOwner, isNew, err)
+	}
+	var sourceProfile string
+	if err := db.QueryRow("SELECT phone FROM user_profiles WHERE user_id=43").Scan(&sourceProfile); err != nil || sourceProfile != "13900000113" {
+		t.Fatalf("source profile changed=%q err=%v", sourceProfile, err)
 	}
 }
 
@@ -137,53 +190,86 @@ func TestMergedPhoneLoginRejectsCycleAndExcessiveDepth(t *testing.T) {
 	})
 }
 
-func TestMergedSourceLoginSerializesAgainstOldPhoneLogin(t *testing.T) {
+func TestExplicitBindWinsAgainstConcurrentMergedSourceOTP(t *testing.T) {
 	db := phoneIdentityTestDB(t)
-	oldActivePhone := "13800000131"
+	newPhone := "13800000131"
 	mergedSourcePhone := "13900000131"
 	if _, err := db.Exec(`
 		INSERT INTO users(id,username,password,merge_status,merged_to_user_id) VALUES
-		(41,'active','','normal',NULL),(42,'source','','merged_source',41)
+		(41,'active','','normal',NULL),(42,'middle','','merged_source',41),(43,'source','','merged_source',42)
 	`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (41,?),(42,?)", oldActivePhone, mergedSourcePhone); err != nil {
+	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (41,''),(42,''),(43,?)", mergedSourcePhone); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`
-		INSERT INTO user_identities(user_id,identity_type,identity_key,verified_at) VALUES
-		(41,'phone',?,NOW()),(42,'phone',?,NOW())
-	`, oldActivePhone, mergedSourcePhone); err != nil {
+	if _, err := db.Exec("INSERT INTO user_identities(user_id,identity_type,identity_key,verified_at) VALUES (43,'phone',?,NOW())", mergedSourcePhone); err != nil {
 		t.Fatal(err)
 	}
 
 	identities := NewUserIdentityModel(db)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
-	var sourceUser *User
-	var sourceErr, oldErr error
+	var sourceErr, bindErr error
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		<-start
-		sourceUser, sourceErr = identities.ConfirmPhoneLogin(context.Background(), 42, mergedSourcePhone, "source-device")
+		_, sourceErr = identities.ConfirmPhoneLogin(context.Background(), 43, mergedSourcePhone, "source-device")
 	}()
 	go func() {
 		defer wg.Done()
 		<-start
-		_, oldErr = identities.ConfirmPhoneLogin(context.Background(), 41, oldActivePhone, "old-device")
+		bindErr = identities.BindPhone(41, newPhone)
 	}()
 	close(start)
 	wg.Wait()
 
-	if sourceErr != nil || sourceUser == nil || sourceUser.ID != 41 {
-		t.Fatalf("sourceUser=%+v sourceErr=%v oldErr=%v", sourceUser, sourceErr, oldErr)
+	if bindErr != nil {
+		t.Fatalf("explicit bind failed: %v (sourceErr=%v)", bindErr, sourceErr)
 	}
-	if oldErr != nil && !errors.Is(oldErr, ErrPhoneIdentityChanged) {
-		t.Fatalf("unexpected old login error: %v", oldErr)
+	if sourceErr != nil && !errors.Is(sourceErr, ErrPhoneIdentityChanged) && !errors.Is(sourceErr, ErrPhoneIdentityConflict) {
+		t.Fatalf("unexpected source login error: %v", sourceErr)
 	}
-	assertPhoneIdentityState(t, db, 41, mergedSourcePhone)
-	if _, err := identities.GetUserIDByPhone(oldActivePhone); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("concurrent old login restored identity: %v", err)
+	assertOnlyVerifiedPhone(t, db, 41, newPhone)
+	if _, err := identities.GetUserIDByPhone(mergedSourcePhone); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("concurrent source OTP survived explicit bind: %v", err)
+	}
+}
+
+func TestEffectiveAccountCanExplicitlyChooseMergedSourcePhone(t *testing.T) {
+	db := phoneIdentityTestDB(t)
+	if _, err := db.Exec(`
+		INSERT INTO users(id,username,password,merge_status,merged_to_user_id) VALUES
+		(41,'active','','normal',NULL),(42,'middle','','merged_source',41),(43,'source','','merged_source',42)
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (41,'13800000141'),(42,'13700000141'),(43,'13900000141')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		INSERT INTO user_identities(user_id,identity_type,identity_key,verified_at) VALUES
+		(41,'phone','13800000141',NOW()),(42,'phone','13700000141',NOW()),(43,'phone','13900000141',NOW())
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	identities := NewUserIdentityModel(db)
+	if err := identities.BindPhone(41, "13900000141"); err != nil {
+		t.Fatal(err)
+	}
+	assertOnlyVerifiedPhone(t, db, 41, "13900000141")
+}
+
+func assertOnlyVerifiedPhone(t *testing.T, db *sql.DB, userID int64, phone string) {
+	t.Helper()
+	assertPhoneIdentityState(t, db, userID, phone)
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM user_identities WHERE identity_type='phone' AND verified_at IS NOT NULL").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("verified phone count=%d, want 1", count)
 	}
 }

@@ -98,6 +98,10 @@ func (m *UserIdentityModel) BindPhone(userID int64, phone string) error {
 			return ErrPhoneIdentityConflict
 		}
 	}
+	accountUserIDs, err := mergedAccountUserIDsOn(ctx, tx, effectiveUserID)
+	if err != nil {
+		return fmt.Errorf("读取合并账号范围失败: %w", err)
+	}
 
 	profilePhone, err := lockPhoneProfileOn(ctx, tx, effectiveUserID, "")
 	if err != nil {
@@ -109,11 +113,16 @@ func (m *UserIdentityModel) BindPhone(userID int64, phone string) error {
 		}
 	}
 
-	// 用户身份和资料在同一个事务内同步，避免下载资格与登录身份分叉。
-	_, err = tx.Exec(
-		"DELETE FROM user_identities WHERE user_id = ? AND identity_type = 'phone' AND identity_key != ?",
-		effectiveUserID, phone,
-	)
+	// Explicit binding is the only operation allowed to replace an effective
+	// account's verified phone. Retire verified credentials on every merged
+	// source as well, otherwise an old source OTP could reopen the account.
+	deleteQuery := "DELETE FROM user_identities WHERE identity_type='phone' AND verified_at IS NOT NULL AND user_id IN (" + sqlPlaceholders(len(accountUserIDs)) + ")"
+	deleteArgs := int64SQLArgs(accountUserIDs)
+	if existingIdentityID > 0 {
+		deleteQuery += " AND id<>?"
+		deleteArgs = append(deleteArgs, existingIdentityID)
+	}
+	_, err = tx.ExecContext(ctx, deleteQuery, deleteArgs...)
 	if err != nil {
 		return fmt.Errorf("清理旧手机号绑定失败: %w", err)
 	}
@@ -253,6 +262,78 @@ func resolveMergedUserIDOn(ctx context.Context, tx *sql.Tx, userID int64) (int64
 	return 0, ErrMergedIdentityDepth
 }
 
+func mergedAccountUserIDsOn(ctx context.Context, tx *sql.Tx, effectiveUserID int64) ([]int64, error) {
+	accountUserIDs := []int64{effectiveUserID}
+	frontier := []int64{effectiveUserID}
+	seen := map[int64]struct{}{effectiveUserID: {}}
+	for depth := 1; depth < 5; depth++ {
+		children, err := mergedChildrenOn(ctx, tx, frontier)
+		if err != nil {
+			return nil, err
+		}
+		if len(children) == 0 {
+			return accountUserIDs, nil
+		}
+		frontier = frontier[:0]
+		for _, childID := range children {
+			if _, exists := seen[childID]; exists {
+				return nil, ErrMergedIdentityCycle
+			}
+			seen[childID] = struct{}{}
+			accountUserIDs = append(accountUserIDs, childID)
+			frontier = append(frontier, childID)
+		}
+	}
+	children, err := mergedChildrenOn(ctx, tx, frontier)
+	if err != nil {
+		return nil, err
+	}
+	if len(children) > 0 {
+		return nil, ErrMergedIdentityDepth
+	}
+	return accountUserIDs, nil
+}
+
+func mergedChildrenOn(ctx context.Context, tx *sql.Tx, parentIDs []int64) ([]int64, error) {
+	if len(parentIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id,user_type
+		FROM users
+		WHERE merge_status='merged_source' AND merged_to_user_id IN (`+sqlPlaceholders(len(parentIDs))+`)
+	`, int64SQLArgs(parentIDs)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var children []int64
+	for rows.Next() {
+		var childID int64
+		var userType string
+		if err := rows.Scan(&childID, &userType); err != nil {
+			return nil, err
+		}
+		if userType != "miniprogram" {
+			return nil, ErrMergedIdentityInvalid
+		}
+		children = append(children, childID)
+	}
+	return children, rows.Err()
+}
+
+func sqlPlaceholders(count int) string {
+	return strings.TrimSuffix(strings.Repeat("?,", count), ",")
+}
+
+func int64SQLArgs(values []int64) []interface{} {
+	args := make([]interface{}, len(values))
+	for i, value := range values {
+		args[i] = value
+	}
+	return args
+}
+
 func confirmPhoneIdentityOn(ctx context.Context, tx *sql.Tx, expectedOwnerID int64, phone, deviceID string) (int64, error) {
 	// Lock the merge chain first. Every login converging on the same effective
 	// account then serializes on that account row before touching phone rows.
@@ -282,23 +363,25 @@ func confirmPhoneIdentityOn(ctx context.Context, tx *sql.Tx, expectedOwnerID int
 	}
 
 	if currentOwnerID != effectiveUserID {
-		// Lock existing effective-account phone identities before deleting them.
-		// This prevents a concurrent login on the old active number from restoring
-		// it after this merged-source identity becomes authoritative.
+		// A source credential may recover an account only while the effective
+		// account has no verified phone of its own. Replacing that phone requires
+		// an authenticated explicit BindPhone operation.
 		rows, err := tx.QueryContext(ctx, `
 			SELECT id FROM user_identities
-			WHERE identity_type='phone' AND user_id=?
+			WHERE identity_type='phone' AND user_id=? AND verified_at IS NOT NULL
 			FOR UPDATE
 		`, effectiveUserID)
 		if err != nil {
 			return 0, err
 		}
+		hasEffectivePhone := false
 		for rows.Next() {
 			var lockedID int64
 			if err := rows.Scan(&lockedID); err != nil {
 				_ = rows.Close()
 				return 0, err
 			}
+			hasEffectivePhone = true
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
@@ -307,8 +390,8 @@ func confirmPhoneIdentityOn(ctx context.Context, tx *sql.Tx, expectedOwnerID int
 		if err := rows.Close(); err != nil {
 			return 0, err
 		}
-		if _, err := tx.ExecContext(ctx, "DELETE FROM user_identities WHERE identity_type='phone' AND user_id=? AND id<>?", effectiveUserID, identityID); err != nil {
-			return 0, err
+		if hasEffectivePhone {
+			return 0, ErrPhoneIdentityConflict
 		}
 		result, err := tx.ExecContext(ctx, "UPDATE user_identities SET user_id=?,updated_at=NOW() WHERE id=? AND user_id=?", effectiveUserID, identityID, currentOwnerID)
 		if err != nil {
