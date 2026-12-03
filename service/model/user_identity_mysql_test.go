@@ -1,12 +1,15 @@
 package model
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"strings"
 	"testing"
 
 	mysql "github.com/go-sql-driver/mysql"
+	"github.com/google/uuid"
 )
 
 func phoneIdentityTestDB(t *testing.T) *sql.DB {
@@ -16,22 +19,39 @@ func phoneIdentityTestDB(t *testing.T) *sql.DB {
 		t.Skip("requires disposable PHONE_IDENTITY_MYSQL_TEST_DSN")
 	}
 	cfg, err := mysql.ParseDSN(dsn)
-	if err != nil || cfg.Net != "tcp" || !strings.HasPrefix(cfg.Addr, "127.0.0.1:") || !strings.HasPrefix(cfg.DBName, "p1_phone") {
+	if err != nil || cfg.Net != "tcp" || !strings.HasPrefix(cfg.Addr, "127.0.0.1:") || cfg.DBName != "p1_phone" {
 		t.Fatal("unsafe phone identity fixture DSN")
 	}
-	db, err := sql.Open("mysql", cfg.FormatDSN())
+	adminConfig := cfg.Clone()
+	adminConfig.DBName = ""
+	admin, err := sql.Open("mysql", adminConfig.FormatDSN())
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
+	schema := "p1_phone_t_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	if _, err := admin.Exec("CREATE DATABASE `" + schema + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"); err != nil {
+		_ = admin.Close()
+		t.Fatal(err)
+	}
+	testConfig := cfg.Clone()
+	testConfig.DBName = schema
+	db, err := sql.Open("mysql", testConfig.FormatDSN())
+	if err != nil {
+		_, _ = admin.Exec("DROP DATABASE `" + schema + "`")
+		_ = admin.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = db.Close()
+		_, _ = admin.Exec("DROP DATABASE `" + schema + "`")
+		_ = admin.Close()
+	})
 	for _, query := range []string{
-		"DROP TRIGGER IF EXISTS phone_profile_update_failure",
-		"DROP TABLE IF EXISTS user_identities",
-		"DROP TABLE IF EXISTS user_profiles",
-		"DROP TABLE IF EXISTS users",
-		"CREATE TABLE users (id BIGINT UNSIGNED NOT NULL PRIMARY KEY, merge_status VARCHAR(32) NOT NULL DEFAULT 'normal', merged_to_user_id BIGINT UNSIGNED NULL) ENGINE=InnoDB",
-		"CREATE TABLE user_profiles (user_id BIGINT UNSIGNED NOT NULL PRIMARY KEY, phone VARCHAR(32) NOT NULL DEFAULT '', updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB",
+		"CREATE TABLE users (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, username VARCHAR(64) NOT NULL, password VARCHAR(255) NULL, openid VARCHAR(128) NULL, unionid VARCHAR(128) NULL, user_type VARCHAR(32) NOT NULL DEFAULT 'miniprogram', can_withdraw TINYINT(1) NOT NULL DEFAULT 0, status VARCHAR(16) NOT NULL DEFAULT 'active', merge_status VARCHAR(32) NOT NULL DEFAULT 'normal', merged_to_user_id BIGINT UNSIGNED NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, UNIQUE KEY uk_username_type(username,user_type), UNIQUE KEY uk_openid(openid)) ENGINE=InnoDB",
+		"CREATE TABLE user_profiles (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, user_id BIGINT UNSIGNED NOT NULL UNIQUE, device_id VARCHAR(128) NOT NULL DEFAULT '', device_bind_time TIMESTAMP NULL, phone VARCHAR(32) NOT NULL DEFAULT '', identity_type VARCHAR(32) NOT NULL DEFAULT '', updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB",
 		"CREATE TABLE user_identities (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, user_id BIGINT UNSIGNED NOT NULL, identity_type VARCHAR(32) NOT NULL, identity_key VARCHAR(191) NOT NULL, verified_at TIMESTAMP NULL DEFAULT NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, UNIQUE KEY uk_identity_type_key (identity_type, identity_key), KEY idx_identity_type_user (identity_type, user_id)) ENGINE=InnoDB",
+		"CREATE TABLE business_contact_consents (user_id BIGINT UNSIGNED NOT NULL PRIMARY KEY, accepted TINYINT(1) NOT NULL DEFAULT 0, revision BIGINT UNSIGNED NOT NULL DEFAULT 0, purpose VARCHAR(64) NOT NULL DEFAULT 'use_bound_phone_for_business_contact', consent_version VARCHAR(32) NOT NULL DEFAULT 'phone_contact_v1', updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB",
+		"CREATE TABLE customer_leads (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, user_id BIGINT UNSIGNED NOT NULL, phone VARCHAR(32) NOT NULL DEFAULT '', phone_source VARCHAR(32) NOT NULL DEFAULT 'none', phone_consent_revision BIGINT UNSIGNED NOT NULL DEFAULT 0) ENGINE=InnoDB",
 	} {
 		if _, err := db.Exec(query); err != nil {
 			t.Fatal(err)
@@ -42,6 +62,9 @@ func phoneIdentityTestDB(t *testing.T) *sql.DB {
 
 func TestBindPhoneKeepsIdentityAndProfileAtomic(t *testing.T) {
 	db := phoneIdentityTestDB(t)
+	if _, err := db.Exec("INSERT INTO users(id,username,password) VALUES (41,'u41','')"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (41,'13800000001')"); err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +92,7 @@ func TestBindPhoneKeepsIdentityAndProfileAtomic(t *testing.T) {
 
 func TestBindPhoneRejectsIdentityOwnedByAnotherUser(t *testing.T) {
 	db := phoneIdentityTestDB(t)
-	if _, err := db.Exec("INSERT INTO users(id) VALUES (41),(42)"); err != nil {
+	if _, err := db.Exec("INSERT INTO users(id,username) VALUES (41,'u41'),(42,'u42')"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (41,'13800000001'),(42,'13900000001')"); err != nil {
@@ -89,13 +112,13 @@ func TestBindPhoneRejectsIdentityOwnedByAnotherUser(t *testing.T) {
 
 func TestBindPhoneAllowsAnExplicitlyMergedAccountIdentity(t *testing.T) {
 	db := phoneIdentityTestDB(t)
-	if _, err := db.Exec("INSERT INTO users(id,merge_status,merged_to_user_id) VALUES (41,'normal',NULL),(42,'merged',41)"); err != nil {
+	if _, err := db.Exec("INSERT INTO users(id,username,merge_status,merged_to_user_id) VALUES (41,'u41','normal',NULL),(42,'u42','merged_source',41),(43,'u43','merged_source',42)"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (41,''),(42,'13900000001')"); err != nil {
+	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (41,''),(42,''),(43,'13900000001')"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("INSERT INTO user_identities(user_id,identity_type,identity_key,verified_at) VALUES (42,'phone','13900000001',NOW())"); err != nil {
+	if _, err := db.Exec("INSERT INTO user_identities(user_id,identity_type,identity_key,verified_at) VALUES (43,'phone','13900000001',NOW())"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -103,6 +126,142 @@ func TestBindPhoneAllowsAnExplicitlyMergedAccountIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPhoneIdentityState(t, db, 41, "13900000001")
+}
+
+func TestRegisterPhoneUserRollsBackAndRetriesWithoutClaimingAmbiguousLegacyRows(t *testing.T) {
+	db := phoneIdentityTestDB(t)
+	phone := "13800000004"
+	if _, err := db.Exec("INSERT INTO users(id,username) VALUES (9,?)", "phone_"+phone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (9,?)", phone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE TRIGGER phone_profile_insert_failure BEFORE INSERT ON user_profiles FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture registration failure'"); err != nil {
+		t.Fatal(err)
+	}
+
+	identities := NewUserIdentityModel(db)
+	if _, _, err := identities.RegisterPhoneUser(context.Background(), phone, "device-1", "设计师"); err == nil {
+		t.Fatal("profile failure reported phone signup success")
+	}
+	var created int
+	if err := db.QueryRow("SELECT COUNT(*) FROM users WHERE id<>9").Scan(&created); err != nil || created != 0 {
+		t.Fatalf("failed signup left %d users: %v", created, err)
+	}
+	if _, err := db.Exec("DROP TRIGGER phone_profile_insert_failure"); err != nil {
+		t.Fatal(err)
+	}
+	user, isNew, err := identities.RegisterPhoneUser(context.Background(), phone, "device-1", "设计师")
+	if err != nil || !isNew || user == nil || user.ID == 9 {
+		t.Fatalf("user=%+v isNew=%v err=%v", user, isNew, err)
+	}
+	assertPhoneIdentityState(t, db, user.ID, phone)
+	var legacyIdentityCount int
+	if err := db.QueryRow("SELECT COUNT(*) FROM user_identities WHERE user_id=9").Scan(&legacyIdentityCount); err != nil || legacyIdentityCount != 0 {
+		t.Fatalf("legacy identity count=%d err=%v", legacyIdentityCount, err)
+	}
+	var legacyPhone string
+	if err := db.QueryRow("SELECT phone FROM user_profiles WHERE user_id=9").Scan(&legacyPhone); err != nil || legacyPhone != phone {
+		t.Fatalf("legacy phone=%q err=%v", legacyPhone, err)
+	}
+}
+
+func TestRegisterPhoneUserResolvesAnIdentityCreatedAfterTheInitialLookup(t *testing.T) {
+	db := phoneIdentityTestDB(t)
+	phone := "13800000005"
+	if _, err := db.Exec("INSERT INTO users(id,username,password) VALUES (41,'u41','')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (41,?)", phone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO user_identities(user_id,identity_type,identity_key,verified_at) VALUES (41,'phone',?,NOW())", phone); err != nil {
+		t.Fatal(err)
+	}
+
+	user, isNew, err := NewUserIdentityModel(db).RegisterPhoneUser(context.Background(), phone, "device-1", "设计师")
+	if err != nil || isNew || user == nil || user.ID != 41 {
+		t.Fatalf("user=%+v isNew=%v err=%v", user, isNew, err)
+	}
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM users").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("users=%d err=%v", count, err)
+	}
+}
+
+func TestConfirmPhoneLoginRejectsAnIdentityChangedAfterLookup(t *testing.T) {
+	db := phoneIdentityTestDB(t)
+	if _, err := db.Exec("INSERT INTO users(id,username) VALUES (41,'u41')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (41,'13800000001')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO user_identities(user_id,identity_type,identity_key,verified_at) VALUES (41,'phone','13800000001',NOW())"); err != nil {
+		t.Fatal(err)
+	}
+	identities := NewUserIdentityModel(db)
+	if err := identities.BindPhone(41, "13800000002"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := identities.ConfirmPhoneLogin(context.Background(), 41, "13800000001", "device-1"); !errors.Is(err, ErrPhoneIdentityChanged) {
+		t.Fatalf("err=%v, want ErrPhoneIdentityChanged", err)
+	}
+	assertPhoneIdentityState(t, db, 41, "13800000002")
+}
+
+func TestBindPhoneWithdrawsOldAccountContactWithoutHidingUserProvidedPhone(t *testing.T) {
+	db := phoneIdentityTestDB(t)
+	if _, err := db.Exec("INSERT INTO users(id,username) VALUES (41,'u41')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO user_profiles(user_id,phone) VALUES (41,'13800000001')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO user_identities(user_id,identity_type,identity_key,verified_at) VALUES (41,'phone','13800000001',NOW())"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO business_contact_consents(user_id,accepted,revision) VALUES (41,1,5)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO customer_leads(user_id,phone,phone_source,phone_consent_revision) VALUES (41,'13800000001','account_bound',5),(41,'13900000009','user_provided',0),(41,'','online_only',0)"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := NewUserIdentityModel(db).BindPhone(41, "13800000002"); err != nil {
+		t.Fatal(err)
+	}
+	var accepted bool
+	var revision int64
+	if err := db.QueryRow("SELECT accepted,revision FROM business_contact_consents WHERE user_id=41").Scan(&accepted, &revision); err != nil {
+		t.Fatal(err)
+	}
+	if accepted || revision != 6 {
+		t.Fatalf("accepted=%v revision=%d", accepted, revision)
+	}
+	rows, err := db.Query("SELECT " + CustomerLeadVisiblePhoneSQL("l") + " FROM customer_leads l ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	want := []string{"", "13900000009", ""}
+	i := 0
+	for ; rows.Next(); i++ {
+		var visible string
+		if err := rows.Scan(&visible); err != nil {
+			t.Fatal(err)
+		}
+		if i >= len(want) || visible != want[i] {
+			t.Fatalf("visible[%d]=%q want=%v", i, visible, want)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if i != len(want) {
+		t.Fatalf("visible row count=%d want=%d", i, len(want))
+	}
 }
 
 func assertPhoneIdentityState(t *testing.T, db *sql.DB, userID int64, want string) {

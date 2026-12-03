@@ -71,7 +71,7 @@ func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.Auth
 			return
 		}
 
-		result, err := strategy.Login(context.Background(), &req)
+		result, err := strategy.Login(c.Request.Context(), &req)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"code": 400,
@@ -247,7 +247,7 @@ func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.Auth
 				c.JSON(http.StatusTooManyRequests, gin.H{"code": 429, "msg": err.Error()})
 				return
 			}
-			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "验证码发送服务暂不可用"})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "验证码已发送"})
@@ -270,6 +270,8 @@ func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.Auth
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "请输入验证码"})
 			return
 		}
+		req.Phone = phone
+		req.Code = code
 		rdb := component.GetRedis()
 		if rdb == nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "服务暂不可用"})
@@ -277,7 +279,7 @@ func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.Auth
 		}
 		matched, err := component.VerifyCode(phone, code, rdb)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "验证码服务暂不可用"})
 			return
 		}
 		if !matched {
@@ -291,7 +293,7 @@ func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.Auth
 		}
 		result, err := strategy.Login(context.Background(), &req)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "登录失败: " + err.Error()})
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "登录服务暂不可用"})
 			return
 		}
 
@@ -1461,7 +1463,7 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 		}
 		matched, err := component.VerifyCode(phone, code, rdb)
 		if err != nil {
-			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "验证码服务暂不可用"})
 			return
 		}
 		if !matched {
@@ -1469,28 +1471,7 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			return
 		}
 		userID := codeSession.UserID
-		// 解析有效用户（处理已合并账号）
-		effectiveUser, resolveErr := userDBModel.GetEffectiveUserByID(userID)
-		if resolveErr == nil && effectiveUser != nil {
-			userID = effectiveUser.ID
-		}
 		userIdentityModel := model.NewUserIdentityModel(component.GetDB())
-		// 检查手机号是否已被其他用户绑定（user_identities 表）
-		existingUserID, err := userIdentityModel.GetUserIDByPhone(phone)
-		if err == nil && existingUserID > 0 && existingUserID != userID {
-			// 解析对方的有效用户（可能是已合并到当前用户的账号）
-			existingEffective, resolveErr2 := userDBModel.GetEffectiveUserByID(existingUserID)
-			if resolveErr2 == nil && existingEffective != nil && existingEffective.ID == userID {
-				// 对方已合并到当前用户，可放行更新绑定
-			} else {
-				c.JSON(http.StatusConflict, gin.H{
-					"code": 40901,
-					"msg":  "该手机号已绑定其他账号，如需合并请联系客服",
-					"data": gin.H{"conflict": true},
-				})
-				return
-			}
-		}
 		// 绑定手机号
 		if err := userIdentityModel.BindPhone(userID, phone); err != nil {
 			if errors.Is(err, model.ErrPhoneIdentityConflict) {
@@ -1501,7 +1482,7 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 				})
 				return
 			}
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "绑定手机号失败: " + err.Error()})
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "手机号绑定服务暂不可用"})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "绑定成功"})
