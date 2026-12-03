@@ -15,6 +15,12 @@ const LOGIN_PRIVACY_AGREEMENT_STORAGE_KEY = 'login_privacy_agreement';
 const USER_IDENTITY_OPTIONS = ['乡墅业主', '设计师', '施工队', '建材商', '机构用户'];
 type LoginContext = { token: string; userID: number; epoch: number };
 
+function clearPendingInvite(inviteCode: string) {
+  if (inviteCode && wx.getStorageSync('pending_invite_code') === inviteCode) {
+    wx.removeStorageSync('pending_invite_code');
+  }
+}
+
 Page({
   /**
    * 页面的初始数据
@@ -340,9 +346,7 @@ Page({
       if (!this.isLoginContextCurrent(context)) return;
       const token = loginResult.token;
       if (!token) throw new Error('登录结果缺少 token');
-      if (inviteCode && wx.getStorageSync('pending_invite_code') === inviteCode) {
-        wx.removeStorageSync('pending_invite_code');
-      }
+      clearPendingInvite(inviteCode);
       wx.setStorageSync('token', token);
       wx.setStorageSync('userInfo', {
         id: loginResult.id,
@@ -657,9 +661,7 @@ Page({
       if (!token) {
         throw new Error('登录结果缺少 token');
       }
-      if (inviteCode && wx.getStorageSync('pending_invite_code') === inviteCode) {
-        wx.removeStorageSync('pending_invite_code');
-      }
+      clearPendingInvite(inviteCode);
       wx.setStorageSync('token', token);
       wx.setStorageSync('userInfo', {
         id: loginResult.id,
@@ -705,6 +707,7 @@ Page({
       return;
     }
 
+    const inviteCode = this.data.inviteCode;
     const context = this.captureLoginContext();
     if (!this.isLoginContextCurrent(context)) return;
     this.setData({ loading: true });
@@ -752,6 +755,7 @@ Page({
       if (!this.isLoginContextCurrent(context)) return;
       const token = loginResult.token;
       if (!token) throw new Error('登录结果缺少 token');
+      clearPendingInvite(inviteCode);
       wx.setStorageSync('token', token);
       wx.setStorageSync('userInfo', loginResult);
       context.token = token;

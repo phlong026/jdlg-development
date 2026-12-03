@@ -350,3 +350,17 @@ for (const extension of ['ts', 'js']) {
     });
   }
 }
+
+for (const extension of ['ts', 'js']) {
+  test(`${extension}: 密码登录成功只清本次邀请，避免换号时误领`, async () => {
+    for (const cachedCode of ['AB23CD', 'NEW123']) {
+      const f = loadLoginPage(extension);
+      f.page.onLoad({ type: 'password', invite_code: 'AB23CD' });
+      f.storage.pending_invite_code = cachedCode;
+      f.page.setData({ agreedPrivacy: true, username: 'registered-user', password: 'test-input' });
+      await f.page.handlePasswordLogin();
+      assert.equal(f.storage.token, 'login-token');
+      assert.equal(f.storage.pending_invite_code, cachedCode === 'AB23CD' ? undefined : 'NEW123');
+    }
+  });
+}
