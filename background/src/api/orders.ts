@@ -20,6 +20,8 @@ export interface OrderListItem {
     amount_fen: number;
     deliver_reported: boolean;
     deliver_report_attempts: number;
+    /** 4 表示历史充值结算证据不完整，必须人工资金核对；不是可自动发放状态。 */
+    settlement_version: number;
     title: string;
     description: string;
     completed_at?: string | null;
@@ -82,6 +84,7 @@ export interface OrderDetail {
         amount_fen: number;
         deliver_reported: boolean;
         deliver_report_attempts: number;
+        settlement_version: number;
         title: string;
         description: string;
         completed_at?: string | null;

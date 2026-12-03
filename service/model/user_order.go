@@ -33,6 +33,7 @@ type UserOrder struct {
 	AmountFen             int64      `json:"amount_fen" db:"amount_fen"`
 	DeliverReported       bool       `json:"deliver_reported" db:"deliver_reported"`
 	DeliverReportAttempts int        `json:"deliver_report_attempts" db:"deliver_report_attempts"`
+	SettlementVersion     int        `json:"settlement_version" db:"settlement_version"`
 	OpenID                string     `json:"openid,omitempty" db:"openid"`
 	CompletedAt           *time.Time `json:"completed_at,omitempty" db:"completed_at"`
 	CreatedAt             time.Time  `json:"created_at" db:"created_at"`
@@ -71,6 +72,7 @@ type OrderManagementItem struct {
 	AmountFen             int64  `json:"amount_fen"`
 	DeliverReported       bool   `json:"deliver_reported"`
 	DeliverReportAttempts int    `json:"deliver_report_attempts"`
+	SettlementVersion     int    `json:"settlement_version"`
 	// WechatCoinMirror 该订单用户的"微信侧代币在账"本地镜像（见 WechatCoinMirrorByUsers）。
 	// 仅列表接口按页批量填充；道具模式/消费类订单该值属于用户维度而非订单维度，前端需按列语义展示。
 	WechatCoinMirror int64 `json:"wechat_coin_mirror"`
@@ -518,13 +520,13 @@ func (m *UserOrderModel) GetByOrderNo(orderNo string) (*UserOrder, error) {
 func (m *UserOrderModel) GetByID(id int64) (*UserOrder, error) {
 	query := `SELECT id, user_id, designer_user_id, template_id, order_no, type, order_category, amount, status, review_status, title, description,
 	                 COALESCE(pay_channel, 'wechatpay'), COALESCE(pay_mode, ''), COALESCE(product_id, ''), COALESCE(amount_fen, 0),
-	                 COALESCE(deliver_reported, 0), COALESCE(deliver_report_attempts, 0), COALESCE(openid, ''), completed_at, created_at
+	                 COALESCE(deliver_reported, 0), COALESCE(deliver_report_attempts, 0), COALESCE(settlement_version, 0), COALESCE(openid, ''), completed_at, created_at
 	          FROM user_orders WHERE id = ?`
 	o := &UserOrder{}
 	var templateID sql.NullInt64
 	var completedAt sql.NullTime
 	err := m.DB.QueryRow(query, id).Scan(&o.ID, &o.UserID, &o.DesignerUserID, &templateID, &o.OrderNo, &o.Type, &o.OrderCategory, &o.Amount, &o.Status, &o.ReviewStatus, &o.Title, &o.Description,
-		&o.PayChannel, &o.PayMode, &o.ProductID, &o.AmountFen, &o.DeliverReported, &o.DeliverReportAttempts, &o.OpenID, &completedAt, &o.CreatedAt)
+		&o.PayChannel, &o.PayMode, &o.ProductID, &o.AmountFen, &o.DeliverReported, &o.DeliverReportAttempts, &o.SettlementVersion, &o.OpenID, &completedAt, &o.CreatedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -892,7 +894,7 @@ type OrderFundStats struct {
 	WechatMirrorTotal int64 `json:"wechat_mirror_total"`
 	// 全站本地灵石余额合计（小程序用户）
 	LocalStonesTotal int64 `json:"local_stones_total"`
-	// 待处理异常（口径同"仅看异常单"：失败+待处理+卡发货+卡退款）
+	// 待处理异常（口径同"仅看异常单"：待资金核对+失败+待处理+卡发货+卡退款）
 	ExceptionCount int64 `json:"exception_count"`
 }
 
@@ -980,7 +982,7 @@ func (m *UserOrderModel) ListRecentVirtualpayCoinUserIDs(limit int) ([]int64, er
 
 // orderStatusFilterException 是管理端订单列表 status 参数的特殊取值。
 const (
-	// orderStatusFilterException "仅看异常单"：失败 + 待处理 + 卡单（见下两个阈值）。
+	// orderStatusFilterException "仅看异常单"：待资金核对 + 失败 + 待处理 + 卡单（见下两个阈值）。
 	orderStatusFilterException = "exception"
 	// orderStuckDeliveringMinutes 发货中(delivering)超过该时长视为卡单。
 	// 补偿任务 2 分钟即开始推进（virtualpayCompensateStaleMinutes），5 分钟仍未完成
@@ -1012,7 +1014,8 @@ func (m *UserOrderModel) buildManagementWhere(keyword, orderType, orderCategory,
 		// "仅看异常单"：必须在服务端对全量数据筛选，前端只过滤当前页会漏掉其他页的异常单。
 		// 字面量展开，不产生绑定参数。delivering/refunding 是正常流转的中间态，
 		// 只有限时超过阈值（卡单）才计入异常，避免把正在支付/退款的单全部标红。
-		where = append(where, "(o.status IN ('failed', 'pending')"+
+		where = append(where, "((o.type = 'recharge' AND COALESCE(o.settlement_version, 0) = 4)"+
+			" OR o.status IN ('failed', 'pending')"+
 			" OR (o.status = 'delivering' AND o.created_at < (NOW() - INTERVAL "+strconv.Itoa(orderStuckDeliveringMinutes)+" MINUTE))"+
 			" OR (o.status = 'refunding' AND o.updated_at < (NOW() - INTERVAL "+strconv.Itoa(orderStuckRefundingMinutes)+" MINUTE)))")
 	case status != "" && status != "all":
@@ -1046,7 +1049,7 @@ func (m *UserOrderModel) ListForManagement(keyword, orderType, orderCategory, st
 		SELECT o.id, o.user_id, COALESCE(u.username, ''), COALESCE(p.nickname, ''), o.designer_user_id, o.template_id, o.order_no, o.type, o.order_category,
 		       o.amount, o.status, o.review_status, o.title, o.description,
 		       COALESCE(o.pay_channel, 'wechatpay'), COALESCE(o.pay_mode, ''), COALESCE(o.product_id, ''), COALESCE(o.amount_fen, 0),
-		       COALESCE(o.deliver_reported, 0), COALESCE(o.deliver_report_attempts, 0), o.completed_at, o.created_at,
+		       COALESCE(o.deliver_reported, 0), COALESCE(o.deliver_report_attempts, 0), COALESCE(o.settlement_version, 0), o.completed_at, o.created_at,
 		       w.paid_fee_fen, COALESCE(w.amount_match, 'unknown'), COALESCE(w.wxpay_order_id, '')
 		FROM user_orders o
 		LEFT JOIN users u ON u.id = o.user_id
@@ -1066,7 +1069,7 @@ func (m *UserOrderModel) ListForManagement(keyword, orderType, orderCategory, st
 		var completedAt sql.NullTime
 		var wechatPaidFen sql.NullInt64
 		if err := rows.Scan(&item.ID, &item.UserID, &item.Username, &item.Nickname, &item.DesignerUserID, &templateID, &item.OrderNo, &item.Type, &item.OrderCategory, &item.Amount, &item.Status, &item.ReviewStatus, &item.Title, &item.Description,
-			&item.PayChannel, &item.PayMode, &item.ProductID, &item.AmountFen, &item.DeliverReported, &item.DeliverReportAttempts, &completedAt, &item.CreatedAt,
+			&item.PayChannel, &item.PayMode, &item.ProductID, &item.AmountFen, &item.DeliverReported, &item.DeliverReportAttempts, &item.SettlementVersion, &completedAt, &item.CreatedAt,
 			&wechatPaidFen, &item.WechatPayMatch, &item.WxpayOrderID); err != nil {
 			return nil, 0, err
 		}
