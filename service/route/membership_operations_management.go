@@ -25,7 +25,7 @@ LEFT JOIN user_memberships um ON um.user_id = u.id
 
 const membershipOperationsRechargeFallbackExists = `EXISTS (
 	SELECT 1 FROM user_orders uo
-	WHERE uo.user_id = u.id AND uo.type = 'recharge' AND uo.status = 'success'
+	WHERE uo.user_id = u.id AND uo.type = 'recharge' AND uo.status = 'success' AND uo.settlement_version <> 4
 	  AND uo.amount > 0 AND COALESCE(uo.order_category, '') IN ('', 'recharge')
 )`
 
@@ -36,7 +36,7 @@ const membershipOperationsFrozenLegacyExists = `EXISTS (
 	WHERE entitlement.user_id = u.id
 	  AND entitlement.snapshot_key = 'pre_managed_membership_v1'
 	  AND uo.user_id = entitlement.user_id AND uo.order_no = entitlement.order_no
-	  AND uo.type = 'recharge' AND uo.status = 'success' AND uo.amount > 0
+	  AND uo.type = 'recharge' AND uo.status = 'success' AND uo.settlement_version <> 4 AND uo.amount > 0
 	  AND COALESCE(uo.order_category, '') IN ('', 'recharge')
 )`
 

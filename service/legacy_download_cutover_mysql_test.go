@@ -3,31 +3,11 @@ package main
 import (
 	"context"
 	"database/sql"
-	"os"
-	"strings"
 	"testing"
 
-	_ "github.com/go-sql-driver/mysql"
-
+	"service/internal/testmysql"
 	"service/model"
 )
-
-func openLegacyCutoverTestDB(t *testing.T) *sql.DB {
-	t.Helper()
-	dsn := strings.TrimSpace(os.Getenv("MEMBERSHIP_MYSQL_TEST_DSN"))
-	if dsn == "" {
-		t.Skip("requires disposable MEMBERSHIP_MYSQL_TEST_DSN")
-	}
-	db, err := sql.Open("mysql", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Ping(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	return db
-}
 
 func execLegacyCutoverSQL(t *testing.T, db *sql.DB, statements ...string) {
 	t.Helper()
@@ -39,13 +19,8 @@ func execLegacyCutoverSQL(t *testing.T, db *sql.DB, statements ...string) {
 }
 
 func TestLegacyDownloadCutoverRollsBackFailureAndKeepsWatermark(t *testing.T) {
-	db := openLegacyCutoverTestDB(t)
+	db := testmysql.Open(t, "MEMBERSHIP_MYSQL_TEST_DSN")
 	execLegacyCutoverSQL(t, db,
-		`DROP TRIGGER IF EXISTS fail_legacy_entitlement_insert`,
-		`DROP TABLE IF EXISTS legacy_download_entitlements`,
-		`DROP TABLE IF EXISTS legacy_download_entitlement_snapshots`,
-		`DROP TABLE IF EXISTS user_memberships`,
-		`DROP TABLE IF EXISTS user_orders`,
 		`CREATE TABLE user_memberships(user_id BIGINT UNSIGNED NOT NULL PRIMARY KEY) ENGINE=InnoDB`,
 		`CREATE TABLE user_orders(
 			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -53,11 +28,10 @@ func TestLegacyDownloadCutoverRollsBackFailureAndKeepsWatermark(t *testing.T) {
 			user_id BIGINT UNSIGNED NOT NULL,
 			type VARCHAR(32) NOT NULL,
 			status VARCHAR(32) NOT NULL,
-			amount BIGINT NOT NULL,
+			amount BIGINT NOT NULL, settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0,
 			order_category VARCHAR(32) NOT NULL DEFAULT ''
 		) ENGINE=InnoDB`,
 		`CREATE TABLE IF NOT EXISTS app_data_migrations(name VARCHAR(255) NOT NULL PRIMARY KEY, executed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB`,
-		`DELETE FROM app_data_migrations WHERE name IN ('legacy_download_entitlements_schema_up.sql','legacy_download_entitlements_watermark_up.sql','legacy_download_entitlements_snapshot.sql')`,
 		`INSERT INTO user_orders(order_no,user_id,type,status,amount,order_category) VALUES
 			('before-legacy',601,'recharge','success',100,'recharge'),
 			('before-managed',602,'recharge','success',100,'recharge')`,
@@ -168,5 +142,40 @@ func TestLegacyDownloadCutoverRollsBackFailureAndKeepsWatermark(t *testing.T) {
 	}
 	if postCutoverGap != 1 {
 		t.Fatalf("post-cutover audit must expose the unmanaged writer, gaps=%d", postCutoverGap)
+	}
+}
+
+func TestEarlierCompletedFreezeKeepsOriginalRowsAndUnknownWatermark(t *testing.T) {
+	db := testmysql.Open(t, "MEMBERSHIP_MYSQL_TEST_DSN")
+	ctx := context.Background()
+	execLegacyCutoverSQL(t, db,
+		"CREATE TABLE app_data_migrations(name VARCHAR(255) PRIMARY KEY, executed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)",
+		"CREATE TABLE user_orders(id BIGINT PRIMARY KEY,user_id BIGINT,order_no VARCHAR(64),type VARCHAR(32),status VARCHAR(32),amount BIGINT,order_category VARCHAR(32),settlement_version TINYINT NOT NULL DEFAULT 0)",
+		"CREATE TABLE user_memberships(user_id BIGINT PRIMARY KEY)",
+		"INSERT INTO user_orders VALUES(8,31,'old','recharge','success',100,'recharge',0),(99,32,'later','recharge','success',100,'recharge',0)")
+	if _, err := runEmbeddedDataMigration(ctx, db, legacyDownloadEntitlementsSchemaUpFile); err != nil {
+		t.Fatal(err)
+	}
+	execLegacyCutoverSQL(t, db,
+		"ALTER TABLE legacy_download_entitlement_snapshots DROP COLUMN max_order_id",
+		"INSERT INTO legacy_download_entitlement_snapshots(snapshot_key,eligible_order_count,completed_at) VALUES('pre_managed_membership_v1',1,NOW())",
+		"INSERT INTO legacy_download_entitlements(order_id,order_no,user_id,snapshot_key,captured_at) VALUES(8,'old',31,'pre_managed_membership_v1',NOW())",
+		"INSERT INTO app_data_migrations(name) VALUES('legacy_download_entitlements_snapshot.sql')")
+	if _, err := runEmbeddedDataMigration(ctx, db, legacyDownloadEntitlementsWatermarkUpFile); err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := runEmbeddedDataMigration(ctx, db, "legacy_download_entitlements_snapshot.sql"); err != nil || applied {
+		t.Fatalf("prior completed snapshot was replayed: %v %v", applied, err)
+	}
+	var watermark sql.NullInt64
+	if err := db.QueryRow("SELECT max_order_id FROM legacy_download_entitlement_snapshots WHERE snapshot_key='pre_managed_membership_v1'").Scan(&watermark); err != nil || watermark.Valid {
+		t.Fatalf("unrecorded historical boundary must remain unknown: %+v %v", watermark, err)
+	}
+	orders := model.NewUserOrderModel(db)
+	for user, want := range map[int64]bool{31: true, 32: false} {
+		eligible, ready, err := orders.LegacyDownloadEntitlement(user)
+		if err != nil || !ready || eligible != want {
+			t.Fatalf("user=%d frozen=%v ready=%v err=%v", user, eligible, ready, err)
+		}
 	}
 }

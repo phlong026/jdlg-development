@@ -1,100 +1,55 @@
-# 历史模板下载权益冻结
+# 历史模板下载权益切换
 
-本变更把旧版“任意成功充值即可下载”收敛为一次性、按原始订单保存的兼容权益。受管会员（`user_memberships` 中存在记录）始终以会员状态、到期时间和下载开关为准，过期、停用或撤销后不会再回退到旧充值记录。
+当前会员的状态、到期时间和下载开关决定其下载权益。没有会员记录的老客户，按首次冻结时符合条件的原始充值订单保留权益。企业充值、零金额、退款和待资金核对的订单不产生兼容资格。任一冻结订单后来进入退款或待核对状态，读取时立即重新判断。每笔订单独立核对。
 
-## 切换顺序
+## 发布顺序
 
-不能在旧支付仍可落单时直接冻结。`max_order_id` 只能隔离水位后的新订单，不能阻止一个水位内的 `pending` 订单稍后被旧进程改成 `success`。按以下顺序执行：
+1. 备份订单、会员、流水和权限快照。用本版本二进制运行前两项迁移，准备空表和水位字段。此时小程序可以继续使用。
 
-1. 备份数据库，准备已通过测试的新版本。该版本的微信支付与虚拟支付正常充值必须在同一事务内写成功订单、灵石/流水和明确的受管会员；企业充值、认证和消费订单不属于旧下载权益。
-2. 进入支付维护窗口：停止旧服务实例、虚拟支付 confirm/推送/补偿任务以及所有管理脚本，不再接收支付通知。旧的 `/api/v1/miniprogram/user/recharge` 会直接写成功充值但不写受管会员，正式切换后必须保持不可达，直到支付实现将其移除或纳入同一受管会员事务。
-3. 排空旧写入，以下结果必须为 `0`；非零时继续处理或将明确失败的订单置为终态，不能带着中间态冻结。
+   ```sh
+   ./service migrate legacy_download_entitlements_schema_up.sql legacy_download_entitlements_watermark_up.sql
+   ```
 
-```sql
-SELECT COUNT(*) AS in_flight_standard_recharges
-FROM user_orders
-WHERE type = 'recharge'
-  AND status IN ('pending', 'delivering')
-  AND amount > 0
-  AND COALESCE(order_category, '') IN ('', 'recharge');
-```
+2. 让新服务接管充值下单、微信通知、虚拟支付确认和定时补偿。确认旧进程已停止领取新请求、旧任务和数据库写事务已结束，管理脚本也已切到同一写入路径。新服务在冻结完成前兼容老客户的下载。当前小程序使用支付确认流程。早期直充入口在此版本提示用户回充值中心，账务数据保持原值。
 
-4. 记录切换前最后一笔真实成功标准充值，确认它尚无受管会员时将由历史快照承接；如已有受管会员，则由受管状态承接。随后依次执行：
+3. 记录旧写入者全部退出时的 `SELECT COALESCE(MAX(id), 0) FROM user_orders`。用这个数作下方的 `?`，列出当时尚在途的标准充值。由新服务继续接收通知、查单和补偿。有争议的交易由订单中心创建核对工单，保留订单号、渠道证据和处理人。付款中的用户可等渠道结果；新服务成功结算时会同时写入会员。记录一笔旧客户的原订单和应有资格，供切换前后比对。
 
-```bash
-./service migrate legacy_download_entitlements_schema_up.sql legacy_download_entitlements_watermark_up.sql legacy_download_entitlements_snapshot.sql
-```
+   ```sql
+   SELECT id, order_no, status, settlement_version FROM user_orders
+   WHERE id <= ? AND type = 'recharge' AND amount > 0
+     AND COALESCE(order_category, '') IN ('', 'recharge')
+     AND status IN ('pending', 'delivering', 'failed');
+   ```
 
-三个脚本都不在 `autoStartupMigrations` 中。第一个脚本建表，第二个脚本幂等补齐早期表结构的水位字段；第三个脚本先在同一个 DML 事务内记录当时的 `MAX(user_orders.id)`，再冻结水位内满足以下条件的原始订单 ID：标准充值、成功、正金额、无任何受管会员记录。完成标记写入后，重跑脚本既不会移动水位，也不会吸收后续新订单。
+4. 在所有成功入账都已经由新服务处理后执行一次冻结。业务事务同时固定订单最大 ID、合格订单集合和完成标记。冻结新老会员期间，正常支付继续由新的原子事务办理。
 
-服务代码对“表未创建或冻结未完成”保留严格的旧充值查询降级，因此误先启动代码不会立刻丢失老客户权益；但在冻结完成前，新充值仍会暂时沿用旧逻辑，不能把该降级状态作为正式发布终态。
+   ```sh
+   ./service migrate legacy_download_entitlements_snapshot.sql
+   ```
 
-5. 核对冻结水位和水位内覆盖，两个查询都符合预期后才能启动新版本：
+5. 核对冻结计数、遗漏订单和待核对工单，再验收上一步记录的老客户，以及当前启用支付渠道下的一笔新充值。新充值用订单号核对灵石、流水和对应会员。原已获永久资格的客户应保留原资格。
 
-```sql
-SELECT snapshot_key, max_order_id, eligible_order_count, completed_at
-FROM legacy_download_entitlement_snapshots
-WHERE snapshot_key = 'pre_managed_membership_v1';
+   ```sql
+   SELECT s.max_order_id, s.completed_at, s.eligible_order_count,
+          (SELECT COUNT(*) FROM legacy_download_entitlements e WHERE e.snapshot_key=s.snapshot_key) AS actual_rows
+   FROM legacy_download_entitlement_snapshots s WHERE s.snapshot_key='pre_managed_membership_v1';
 
-SELECT COUNT(*) AS uncovered_pre_cutover_orders
-FROM user_orders uo
-JOIN legacy_download_entitlement_snapshots snapshot
-  ON snapshot.snapshot_key = 'pre_managed_membership_v1'
-LEFT JOIN user_memberships um ON um.user_id = uo.user_id
-LEFT JOIN legacy_download_entitlements entitlement ON entitlement.order_id = uo.id
-WHERE uo.id <= snapshot.max_order_id
-  AND uo.type = 'recharge' AND uo.status = 'success' AND uo.amount > 0
-  AND COALESCE(uo.order_category, '') IN ('', 'recharge')
-  AND um.user_id IS NULL AND entitlement.order_id IS NULL;
-```
+   SELECT uo.id, uo.order_no, uo.user_id, uo.pay_channel
+   FROM user_orders uo
+   LEFT JOIN user_memberships um ON um.user_id=uo.user_id
+   LEFT JOIN legacy_download_entitlements e ON e.order_id=uo.id
+     AND e.order_no=uo.order_no AND e.user_id=uo.user_id AND e.snapshot_key='pre_managed_membership_v1'
+   WHERE uo.type='recharge' AND uo.status='success' AND uo.amount>0
+     AND uo.settlement_version<>4 AND COALESCE(uo.order_category,'') IN ('','recharge')
+     AND um.user_id IS NULL AND e.order_id IS NULL;
 
-`uncovered_pre_cutover_orders` 必须为 `0`。启动新版本、恢复真实支付入口后，立即完成微信支付和虚拟支付各一笔小额真实交易；在下一次充值覆盖 `source_order_no` 前，逐笔核对订单与会员由同一笔订单关联：
+   SELECT id, order_no, status FROM user_orders WHERE type='recharge' AND settlement_version=4;
+   ```
 
-```sql
-SELECT uo.id, uo.order_no, uo.status, uo.pay_channel,
-       um.status AS membership_status,
-       um.source_order_no,
-       um.template_download_enabled,
-       um.expired_at
-FROM user_orders uo
-LEFT JOIN user_memberships um
-  ON um.user_id = uo.user_id AND um.source_order_no = uo.order_no
-WHERE uo.order_no IN ('替换为微信支付订单号', '替换为虚拟支付订单号');
-```
+完成时间须有值，两处行数应一致。第二个查询返回的订单需要逐笔对账，第三个查询用于跟踪已隔离的资金疑点。此前已完成过旧版冻结的环境原样保留原订单集合和完成时间，其中 `max_order_id IS NULL` 表示当时没有记录水位。使用全表遗漏查询核对该环境，不凭今天的最大 ID 补写旧水位。
 
-两笔订单都应为 `success`，且各自能关联到 `active` 的受管会员。持续观察水位后的缺口；正常支付、管理脚本或其他写入者都不能产生新的无受管会员标准成功充值：
+## 重试与回退
 
-```sql
-SELECT uo.id, uo.order_no, uo.user_id, uo.pay_channel, uo.created_at
-FROM user_orders uo
-JOIN legacy_download_entitlement_snapshots snapshot
-  ON snapshot.snapshot_key = 'pre_managed_membership_v1'
-LEFT JOIN user_memberships um ON um.user_id = uo.user_id
-WHERE uo.id > snapshot.max_order_id
-  AND uo.type = 'recharge' AND uo.status = 'success' AND uo.amount > 0
-  AND COALESCE(uo.order_category, '') IN ('', 'recharge')
-  AND um.user_id IS NULL
-ORDER BY uo.id;
-```
+冻结失败时，原订单行、完成标记和迁移登记会一并回滚。排除错误后可以重跑同一迁移。重跑已完成的迁移会保留原冻结集合，包括后来退款的原始订单。
 
-结果必须为空。出现记录时立即再次停写：不得把它追加到历史快照；应按该订单真实支付档位补齐受管会员并核对灵石和流水，确认写入者已经迁移后再恢复。
-
-## 验证与回滚
-
-冻结后核对：
-
-```sql
-SELECT snapshot_key, max_order_id, eligible_order_count, completed_at
-FROM legacy_download_entitlement_snapshots
-WHERE snapshot_key = 'pre_managed_membership_v1';
-
-SELECT COUNT(*) AS actual_rows
-FROM legacy_download_entitlements
-WHERE snapshot_key = 'pre_managed_membership_v1';
-```
-
-两处数量应一致。退款或撤销不删除冻结行；权限查询会实时联结原订单并要求其仍为合格成功订单，因此退款立即失效，恢复订单状态时也可恢复对应老权益。
-
-若冻结 SQL 失败，事务会同时回滚权益行、快照完成标记和 `app_data_migrations` 登记。保持支付停写，修复原因后原样重跑三个迁移；只有 `completed_at` 非空且上述覆盖检查为零才算冻结完成。不要手工伪造完成标记。
-
-应用回滚只回滚代码，保留这两张快照表和原始订单行。它们是不可重新推断的历史事实，不提供破坏性 down 脚本；如需再次上线，新代码会继续读取同一批冻结订单，不会丢失老客户权益。
+回退小程序或后台显示时保留原子支付服务、已升级的数据库结构及快照。若必须回退服务端结算逻辑，暂停新下单，把渠道通知和在途交易保留给可正确记账的处理器，恢复原子结算并完成逐单核对后再开放充值。资金和客户授权记录按业务证据核对，代码回退不会撤销已经发生的交易。

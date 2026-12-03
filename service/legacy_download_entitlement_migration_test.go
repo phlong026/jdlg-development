@@ -11,7 +11,7 @@ func TestLegacyDownloadEntitlementMigrationsFreezeOnce(t *testing.T) {
 	db := testmysql.Open(t, "MEMBERSHIP_MYSQL_TEST_DSN")
 	for _, statement := range []string{
 		`CREATE TABLE user_memberships(user_id BIGINT UNSIGNED NOT NULL PRIMARY KEY) ENGINE=InnoDB`,
-		`CREATE TABLE user_orders(id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, order_no VARCHAR(64) NOT NULL UNIQUE, user_id BIGINT UNSIGNED NOT NULL, type VARCHAR(32) NOT NULL, status VARCHAR(32) NOT NULL, amount BIGINT NOT NULL, order_category VARCHAR(32) NOT NULL DEFAULT '') ENGINE=InnoDB`,
+		`CREATE TABLE user_orders(id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, order_no VARCHAR(64) NOT NULL UNIQUE, user_id BIGINT UNSIGNED NOT NULL, type VARCHAR(32) NOT NULL, status VARCHAR(32) NOT NULL, amount BIGINT NOT NULL, settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0, order_category VARCHAR(32) NOT NULL DEFAULT '') ENGINE=InnoDB`,
 		`CREATE TABLE IF NOT EXISTS app_data_migrations(name VARCHAR(255) NOT NULL PRIMARY KEY, executed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB`,
 		`INSERT INTO user_orders(order_no,user_id,type,status,amount,order_category) VALUES('eligible-before',501,'recharge','success',100,'recharge'),('zero-before',502,'recharge','success',0,'recharge'),('enterprise-before',503,'recharge','success',100,'enterprise')`,
 	} {
