@@ -818,6 +818,7 @@ Page({
   openRecords() { this.stopAudioPreview(true); this.openLibrary('drafts'); },
   openPrompts() { this.openLibrary('prompts'); },
   openLibrary(tab) {
+    this._libraryPage = 0;
     this.setData({ libraryTab: tab, libraryItems: [], libraryError: '', libraryMore: false });
     this.loadLibrary(false);
   },
@@ -863,7 +864,7 @@ Page({
       if (isCurrent()) this.setData({ libraryLoading: false });
     }
   },
-  retryLibrary() { this.loadLibrary(false); },
+  retryLibrary() { return this.loadLibrary(this._libraryPage > 0); },
   moreLibrary() { this.loadLibrary(true); },
   async selectLibraryItem(event) {
     const item = this.data.libraryItems[Number(event.currentTarget.dataset.index)];

@@ -740,3 +740,21 @@ test('a dismissed video share sheet cannot start a download after the page retur
   await tick();
   assert.equal(playbacks, 0);
 });
+
+test('studio library retries only the failed page for drafts, batches and prompts', async () => {
+  for (const [tab, method] of [['drafts', 'listDrafts'], ['batches', 'listBatches'], ['prompts', 'listPrompts']]) {
+    const calls = [];
+    const wx = { getStorageSync: () => 'token' };
+    const page = mount(loadPage('generate', { [method]: async query => {
+      calls.push(query.page);
+      if (calls.length === 3) throw new Error('offline');
+      return { items: [{ draft_id: 'item-' + query.page }], has_more: query.page < 3 };
+    } }, wx), { libraryTab: tab }, wx);
+    await page.loadLibrary(false);
+    await page.loadLibrary(true);
+    await page.loadLibrary(true);
+    await page.retryLibrary();
+    assert.deepEqual(calls, [1, 2, 3, 3]);
+    assert.equal(page.data.libraryItems.length, 3);
+  }
+});
