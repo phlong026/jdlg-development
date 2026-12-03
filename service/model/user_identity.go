@@ -12,8 +12,12 @@ import (
 )
 
 var (
-	ErrPhoneIdentityConflict = errors.New("phone identity belongs to another user")
-	ErrPhoneIdentityChanged  = errors.New("phone identity changed during login")
+	ErrPhoneIdentityConflict             = errors.New("phone identity belongs to another user")
+	ErrPhoneIdentityChanged              = errors.New("phone identity changed during login")
+	ErrPhoneIdentityVerificationRequired = errors.New("phone identity requires explicit verification")
+	ErrMergedIdentityCycle               = errors.New("merged identity cycle detected")
+	ErrMergedIdentityDepth               = errors.New("merged identity chain exceeds limit")
+	ErrMergedIdentityInvalid             = errors.New("merged identity target is invalid")
 )
 
 type UserIdentity struct {
@@ -55,7 +59,7 @@ CREATE TABLE IF NOT EXISTS user_identities (
 func (m *UserIdentityModel) GetUserIDByPhone(phone string) (int64, error) {
 	var userID int64
 	err := m.DB.QueryRow(
-		"SELECT user_id FROM user_identities WHERE identity_type = 'phone' AND identity_key = ?",
+		"SELECT user_id FROM user_identities WHERE identity_type = 'phone' AND identity_key = ? AND verified_at IS NOT NULL",
 		phone,
 	).Scan(&userID)
 	if err != nil {
@@ -149,31 +153,29 @@ func (m *UserIdentityModel) RegisterPhoneUser(ctx context.Context, phone, device
 	defer tx.Rollback()
 
 	var existingUserID int64
-	err = tx.QueryRowContext(ctx, "SELECT user_id FROM user_identities WHERE identity_type='phone' AND identity_key=? FOR UPDATE", phone).Scan(&existingUserID)
+	err = tx.QueryRowContext(ctx, "SELECT user_id FROM user_identities WHERE identity_type='phone' AND identity_key=?", phone).Scan(&existingUserID)
 	if err == nil {
 		// A concurrent verified signup may have committed after the caller's lookup.
 		// Only the verified identity is authoritative; legacy username/profile matches are never claimed.
-		effectiveUserID, err := resolveMergedUserIDOn(ctx, tx, existingUserID)
+		effectiveUserID, err := confirmPhoneIdentityOn(ctx, tx, existingUserID, phone, deviceID)
 		if err != nil {
 			return nil, false, err
-		}
-		profilePhone, err := lockPhoneProfileOn(ctx, tx, effectiveUserID, deviceID)
-		if err != nil {
-			return nil, false, err
-		}
-		if profilePhone != phone {
-			if err := withdrawBusinessContactConsentOnPhoneChange(tx, effectiveUserID); err != nil {
-				return nil, false, err
-			}
-			if _, err := tx.ExecContext(ctx, "UPDATE user_profiles SET phone=?,updated_at=NOW() WHERE user_id=?", phone, effectiveUserID); err != nil {
-				return nil, false, err
-			}
 		}
 		if err := tx.Commit(); err != nil {
 			return nil, false, err
 		}
 		user, err := NewUserModel(m.DB).GetByID(effectiveUserID)
 		return user, false, err
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, false, err
+	}
+	// Lock the missing key range before creating the account. If another
+	// transaction inserted the identity after the non-locking lookup, fail
+	// explicitly and let the caller retry rather than creating a second user.
+	err = tx.QueryRowContext(ctx, "SELECT user_id FROM user_identities WHERE identity_type='phone' AND identity_key=? FOR UPDATE", phone).Scan(&existingUserID)
+	if err == nil {
+		return nil, false, ErrPhoneIdentityChanged
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, false, err
@@ -211,33 +213,9 @@ func (m *UserIdentityModel) ConfirmPhoneLogin(ctx context.Context, expectedOwner
 	}
 	defer tx.Rollback()
 
-	var currentOwnerID int64
-	if err := tx.QueryRowContext(ctx, "SELECT user_id FROM user_identities WHERE identity_type='phone' AND identity_key=? FOR UPDATE", phone).Scan(&currentOwnerID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrPhoneIdentityChanged
-		}
-		return nil, err
-	}
-	if currentOwnerID != expectedOwnerID {
-		// Login must not behave like explicit binding: a stale pre-transaction lookup
-		// cannot move or recreate an identity that was concurrently changed.
-		return nil, ErrPhoneIdentityChanged
-	}
-	effectiveUserID, err := resolveMergedUserIDOn(ctx, tx, currentOwnerID)
+	effectiveUserID, err := confirmPhoneIdentityOn(ctx, tx, expectedOwnerID, phone, deviceID)
 	if err != nil {
 		return nil, err
-	}
-	profilePhone, err := lockPhoneProfileOn(ctx, tx, effectiveUserID, deviceID)
-	if err != nil {
-		return nil, err
-	}
-	if profilePhone != phone {
-		if err := withdrawBusinessContactConsentOnPhoneChange(tx, effectiveUserID); err != nil {
-			return nil, err
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE user_profiles SET phone=?,updated_at=NOW() WHERE user_id=?", phone, effectiveUserID); err != nil {
-			return nil, err
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -247,18 +225,116 @@ func (m *UserIdentityModel) ConfirmPhoneLogin(ctx context.Context, expectedOwner
 
 func resolveMergedUserIDOn(ctx context.Context, tx *sql.Tx, userID int64) (int64, error) {
 	currentUserID := userID
+	seen := make(map[int64]struct{}, 5)
 	for i := 0; i < 5; i++ {
+		if _, exists := seen[currentUserID]; exists {
+			return 0, ErrMergedIdentityCycle
+		}
+		seen[currentUserID] = struct{}{}
 		var userType, mergeStatus string
 		var mergedTo sql.NullInt64
 		if err := tx.QueryRowContext(ctx, "SELECT user_type,COALESCE(merge_status,'normal'),merged_to_user_id FROM users WHERE id=? FOR UPDATE", currentUserID).Scan(&userType, &mergeStatus, &mergedTo); err != nil {
 			return 0, err
 		}
-		if userType != "miniprogram" || mergeStatus != "merged_source" || !mergedTo.Valid || mergedTo.Int64 <= 0 || mergedTo.Int64 == currentUserID {
+		if userType != "miniprogram" {
+			return 0, ErrMergedIdentityInvalid
+		}
+		if mergeStatus != "merged_source" {
 			return currentUserID, nil
+		}
+		if !mergedTo.Valid || mergedTo.Int64 <= 0 {
+			return 0, ErrMergedIdentityInvalid
+		}
+		if _, exists := seen[mergedTo.Int64]; exists {
+			return 0, ErrMergedIdentityCycle
 		}
 		currentUserID = mergedTo.Int64
 	}
-	return currentUserID, nil
+	return 0, ErrMergedIdentityDepth
+}
+
+func confirmPhoneIdentityOn(ctx context.Context, tx *sql.Tx, expectedOwnerID int64, phone, deviceID string) (int64, error) {
+	// Lock the merge chain first. Every login converging on the same effective
+	// account then serializes on that account row before touching phone rows.
+	effectiveUserID, err := resolveMergedUserIDOn(ctx, tx, expectedOwnerID)
+	if err != nil {
+		return 0, err
+	}
+
+	var identityID, currentOwnerID int64
+	var verifiedAt sql.NullTime
+	if err := tx.QueryRowContext(ctx, `
+		SELECT id,user_id,verified_at
+		FROM user_identities
+		WHERE identity_type='phone' AND identity_key=?
+		FOR UPDATE
+	`, phone).Scan(&identityID, &currentOwnerID, &verifiedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, ErrPhoneIdentityChanged
+		}
+		return 0, err
+	}
+	if currentOwnerID != expectedOwnerID {
+		return 0, ErrPhoneIdentityChanged
+	}
+	if !verifiedAt.Valid {
+		return 0, ErrPhoneIdentityVerificationRequired
+	}
+
+	if currentOwnerID != effectiveUserID {
+		// Lock existing effective-account phone identities before deleting them.
+		// This prevents a concurrent login on the old active number from restoring
+		// it after this merged-source identity becomes authoritative.
+		rows, err := tx.QueryContext(ctx, `
+			SELECT id FROM user_identities
+			WHERE identity_type='phone' AND user_id=?
+			FOR UPDATE
+		`, effectiveUserID)
+		if err != nil {
+			return 0, err
+		}
+		for rows.Next() {
+			var lockedID int64
+			if err := rows.Scan(&lockedID); err != nil {
+				_ = rows.Close()
+				return 0, err
+			}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		if err := rows.Close(); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM user_identities WHERE identity_type='phone' AND user_id=? AND id<>?", effectiveUserID, identityID); err != nil {
+			return 0, err
+		}
+		result, err := tx.ExecContext(ctx, "UPDATE user_identities SET user_id=?,updated_at=NOW() WHERE id=? AND user_id=?", effectiveUserID, identityID, currentOwnerID)
+		if err != nil {
+			return 0, err
+		}
+		if affected, err := result.RowsAffected(); err != nil || affected != 1 {
+			if err != nil {
+				return 0, err
+			}
+			return 0, ErrPhoneIdentityChanged
+		}
+	}
+
+	profilePhone, err := lockPhoneProfileOn(ctx, tx, effectiveUserID, deviceID)
+	if err != nil {
+		return 0, err
+	}
+	if profilePhone != phone {
+		if err := withdrawBusinessContactConsentOnPhoneChange(tx, effectiveUserID); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE user_profiles SET phone=?,updated_at=NOW() WHERE user_id=?", phone, effectiveUserID); err != nil {
+			return 0, err
+		}
+	}
+	return effectiveUserID, nil
 }
 
 func lockPhoneProfileOn(ctx context.Context, tx *sql.Tx, userID int64, deviceID string) (string, error) {
