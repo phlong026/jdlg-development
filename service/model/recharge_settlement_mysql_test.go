@@ -3,51 +3,14 @@ package model
 import (
 	"database/sql"
 	"errors"
-	"fmt"
-	"os"
 	"sync"
 	"testing"
 	"time"
 
+	"service/internal/testmysql"
+
 	"github.com/go-sql-driver/mysql"
 )
-
-func openRechargeSettlementTestDB(t *testing.T) *sql.DB {
-	t.Helper()
-	dsn := os.Getenv("JDLG_PAYMENT_TEST_MYSQL_DSN")
-	if dsn == "" {
-		t.Skip("requires disposable JDLG_PAYMENT_TEST_MYSQL_DSN")
-	}
-	cfg, err := mysql.ParseDSN(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	adminCfg := cfg.Clone()
-	adminCfg.DBName = ""
-	adminDB, err := sql.Open("mysql", adminCfg.FormatDSN())
-	if err != nil {
-		t.Fatal(err)
-	}
-	schema := fmt.Sprintf("jdlg_pay_%d", time.Now().UnixNano())
-	if _, err := adminDB.Exec("CREATE DATABASE `" + schema + "` CHARACTER SET utf8mb4"); err != nil {
-		adminDB.Close()
-		t.Fatal(err)
-	}
-	testCfg := cfg.Clone()
-	testCfg.DBName = schema
-	db, err := sql.Open("mysql", testCfg.FormatDSN())
-	if err != nil {
-		_, _ = adminDB.Exec("DROP DATABASE `" + schema + "`")
-		adminDB.Close()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		db.Close()
-		_, _ = adminDB.Exec("DROP DATABASE `" + schema + "`")
-		adminDB.Close()
-	})
-	return db
-}
 
 func resetRechargeSettlementTables(t *testing.T, db *sql.DB) {
 	t.Helper()
@@ -143,7 +106,7 @@ func insertRechargeSettlementOrder(t *testing.T, db *sql.DB, orderNo, status, ca
 }
 
 func TestSettleRechargeOrderCommitsWalletLedgerMembershipAndStatusOnce(t *testing.T) {
-	db := openRechargeSettlementTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	resetRechargeSettlementTables(t, db)
 	insertRechargeSettlementOrder(t, db, "pay-once", "pending", "recharge", "virtualpay")
 	if _, err := db.Exec(`INSERT INTO membership_plans(plan_code,title,recharge_amount_fen,duration_days) VALUES('month','月卡',1000,30)`); err != nil {
@@ -180,7 +143,7 @@ func TestSettleRechargeOrderCommitsWalletLedgerMembershipAndStatusOnce(t *testin
 }
 
 func TestSettleRechargeOrderSerializesConcurrentDuplicates(t *testing.T) {
-	db := openRechargeSettlementTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	resetRechargeSettlementTables(t, db)
 	insertRechargeSettlementOrder(t, db, "pay-race", "pending", "recharge", "virtualpay")
 
@@ -211,7 +174,7 @@ func TestSettleRechargeOrderSerializesConcurrentDuplicates(t *testing.T) {
 }
 
 func TestSettleRechargeOrderRollsBackEveryWriteOnIntermediateFailure(t *testing.T) {
-	db := openRechargeSettlementTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	resetRechargeSettlementTables(t, db)
 	insertRechargeSettlementOrder(t, db, "pay-rollback", "pending", "recharge", "virtualpay")
 	if _, err := db.Exec(`DROP TABLE membership_plans`); err != nil {
@@ -233,7 +196,7 @@ func TestSettleRechargeOrderRollsBackEveryWriteOnIntermediateFailure(t *testing.
 }
 
 func TestSettleRechargeOrderRollsBackWhenFinalStatusWriteFails(t *testing.T) {
-	db := openRechargeSettlementTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	resetRechargeSettlementTables(t, db)
 	insertRechargeSettlementOrder(t, db, "pay-final-fail", "pending", "recharge", "virtualpay")
 	if _, err := db.Exec(`CREATE TRIGGER reject_success BEFORE UPDATE ON user_orders FOR EACH ROW BEGIN IF NEW.status='success' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='reject success'; END IF; END`); err != nil {
@@ -256,7 +219,7 @@ func TestSettleRechargeOrderRollsBackWhenFinalStatusWriteFails(t *testing.T) {
 }
 
 func TestSettleRechargeOrderRollsBackWhenMembershipWriteFails(t *testing.T) {
-	db := openRechargeSettlementTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	resetRechargeSettlementTables(t, db)
 	insertRechargeSettlementOrder(t, db, "pay-membership-fail", "pending", "recharge", "virtualpay")
 	if _, err := db.Exec(`CREATE TRIGGER reject_membership BEFORE INSERT ON user_memberships FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='reject membership'`); err != nil {
@@ -278,7 +241,7 @@ func TestSettleRechargeOrderRollsBackWhenMembershipWriteFails(t *testing.T) {
 }
 
 func TestSettleRechargeOrderRollsBackWhenLedgerWriteFails(t *testing.T) {
-	db := openRechargeSettlementTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	resetRechargeSettlementTables(t, db)
 	insertRechargeSettlementOrder(t, db, "pay-ledger-fail", "pending", "recharge", "virtualpay")
 	if _, err := db.Exec(`CREATE TRIGGER reject_ledger BEFORE INSERT ON stone_records FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='reject ledger'`); err != nil {
@@ -300,7 +263,7 @@ func TestSettleRechargeOrderRollsBackWhenLedgerWriteFails(t *testing.T) {
 }
 
 func TestSettleRechargeOrderSeparatesEnterpriseAndAmbiguousHistory(t *testing.T) {
-	db := openRechargeSettlementTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	resetRechargeSettlementTables(t, db)
 	insertRechargeSettlementOrder(t, db, "enterprise", "pending", "enterprise_recharge", "wechatpay")
 	result, err := SettleRechargeOrder(db, RechargeSettlementInput{OrderNo: "enterprise", PayChannel: "wechatpay", AmountFen: 60000, AllowFailed: true}, time.Now())
@@ -331,7 +294,7 @@ func TestSettleRechargeOrderSeparatesEnterpriseAndAmbiguousHistory(t *testing.T)
 }
 
 func TestSettleRechargeOrderLetsSignedLegacySuccessRecoverFailedOrder(t *testing.T) {
-	db := openRechargeSettlementTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	resetRechargeSettlementTables(t, db)
 	insertRechargeSettlementOrder(t, db, "legacy-retry", "failed", "recharge", "wechatpay")
 
@@ -355,7 +318,7 @@ func TestSettleRechargeOrderLetsSignedLegacySuccessRecoverFailedOrder(t *testing
 }
 
 func TestSettleRechargeOrderAcknowledgesOnlyCompleteLegacyEvidence(t *testing.T) {
-	db := openRechargeSettlementTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	resetRechargeSettlementTables(t, db)
 	insertRechargeSettlementOrder(t, db, "legacy-complete", "delivering", "recharge", "virtualpay")
 	if _, err := db.Exec(`UPDATE users SET stones=110 WHERE id=41`); err != nil {
@@ -383,7 +346,7 @@ func TestSettleRechargeOrderAcknowledgesOnlyCompleteLegacyEvidence(t *testing.T)
 }
 
 func TestSettleRechargeOrderPreservesExistingLifetimeMembership(t *testing.T) {
-	db := openRechargeSettlementTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	resetRechargeSettlementTables(t, db)
 	insertRechargeSettlementOrder(t, db, "lifetime-renewal", "pending", "recharge", "virtualpay")
 	if _, err := db.Exec(`INSERT INTO membership_plans(plan_code,title,recharge_amount_fen,duration_days) VALUES('month','月卡',1000,30)`); err != nil {
@@ -406,7 +369,7 @@ func TestSettleRechargeOrderPreservesExistingLifetimeMembership(t *testing.T) {
 }
 
 func TestSettleRechargeOrderPersistsManualReviewForPartialLegacyEvidence(t *testing.T) {
-	db := openRechargeSettlementTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	resetRechargeSettlementTables(t, db)
 	insertRechargeSettlementOrder(t, db, "legacy-partial", "pending", "recharge", "virtualpay")
 	if _, err := db.Exec(`INSERT INTO stone_records(user_id,type,amount,remark) VALUES(41,'recharge',100,'legacy-partial')`); err != nil {
@@ -427,7 +390,7 @@ func TestSettleRechargeOrderPersistsManualReviewForPartialLegacyEvidence(t *test
 }
 
 func TestCreateDetailedLeavesAbsentAmountFenNullWithoutChangingSummaries(t *testing.T) {
-	db := openRechargeSettlementTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	resetRechargeSettlementTables(t, db)
 	model := NewUserOrderModel(db)
 	if err := model.CreateDetailed(&UserOrder{UserID: 41, OrderNo: "ordinary", Type: "consume", OrderCategory: "template", Amount: -9, Status: "success"}); err != nil {
@@ -459,7 +422,7 @@ func TestDuplicateColumnDetectionIsNarrow(t *testing.T) {
 }
 
 func TestUserOrderInitTableCreatesSettlementVersionOnFreshSchema(t *testing.T) {
-	db := openRechargeSettlementTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	if err := NewUserOrderModel(db).InitTable(); err != nil {
 		t.Fatal(err)
 	}
@@ -473,7 +436,7 @@ func TestUserOrderInitTableCreatesSettlementVersionOnFreshSchema(t *testing.T) {
 }
 
 func TestCompensationSelectionPreservesNonRechargeAndSkipsAuditedRecharge(t *testing.T) {
-	db := openRechargeSettlementTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	resetRechargeSettlementTables(t, db)
 	if _, err := db.Exec(`INSERT INTO users(id,stones) VALUES(41,10)`); err != nil {
 		t.Fatal(err)
@@ -500,7 +463,7 @@ func TestCompensationSelectionPreservesNonRechargeAndSkipsAuditedRecharge(t *tes
 }
 
 func TestSettleRechargeOrderRejectsPaidAmountMismatchBeforeWriting(t *testing.T) {
-	db := openRechargeSettlementTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	resetRechargeSettlementTables(t, db)
 	insertRechargeSettlementOrder(t, db, "amount-mismatch", "pending", "recharge", "wechatpay")
 	if _, err := db.Exec(`UPDATE user_orders SET amount_fen=1000 WHERE order_no='amount-mismatch'`); err != nil {
