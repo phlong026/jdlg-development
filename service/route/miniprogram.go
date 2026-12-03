@@ -1491,12 +1491,16 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 		}
 		// 绑定手机号
 		if err := userIdentityModel.BindPhone(userID, phone); err != nil {
+			if errors.Is(err, model.ErrPhoneIdentityConflict) {
+				c.JSON(http.StatusConflict, gin.H{
+					"code": 40901,
+					"msg":  "该手机号已绑定其他账号，如需合并请联系客服",
+					"data": gin.H{"conflict": true},
+				})
+				return
+			}
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "绑定手机号失败: " + err.Error()})
 			return
-		}
-		// 更新 profile 中的手机号
-		if userProfileModel != nil {
-			_ = userProfileModel.UpdatePhone(userID, phone)
 		}
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "绑定成功"})
 	})
