@@ -107,6 +107,57 @@ func TestProjectCollectionDiscoveryWithMySQL(t *testing.T) {
 		cleanupExec(query, scope.Tenant)
 	}
 	checkProjectCollectionDiscoveryPublicSnapshots(t, svc, scope, peerID, outsiderID, organizationID)
+	checkProjectCollectionDiscoveryTiedCursor(t, svc, scope, peerID)
+}
+
+func checkProjectCollectionDiscoveryTiedCursor(t *testing.T, svc *Service, viewer Scope, peerID int64) {
+	t.Helper()
+	ctx := context.Background()
+	owner := "owner-b"
+	at := svc.Now().UTC().Truncate(time.Second).Add(789123 * time.Microsecond)
+	ids := []string{"Z-case-id", "a-case-id"}
+	if err := svc.Store.Transaction(ctx, svc.Config.Tenant, func(r Repository) error {
+		for _, id := range ids {
+			master := map[string]any{
+				"collection_id": id, "owner_id": owner, "version": 1,
+				"status": "published", "creator_actor": peerID,
+			}
+			version := map[string]any{
+				"collection_id": id, "owner_id": owner, "version": 1,
+				"status": "published", "title": id, "description": "",
+				"published_at": at.Format(time.RFC3339Nano), "items": []any{},
+			}
+			if err := r.Put(record(projectCollectionKind, id, owner, at, master)); err != nil {
+				return err
+			}
+			if err := r.Put(Record{
+				Kind: projectCollectionVersionKind, ID: projectCollectionVersionKey(id, 1),
+				Owner: owner, Content: id, At: at, Payload: marshal(version),
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	cursor := ""
+	for index, want := range []string{"a-case-id", "Z-case-id"} {
+		page, err := svc.DiscoverProjectCollections(ctx, viewer, cursor, 1, peerID)
+		if err != nil || len(page.Items) != 1 || page.Items[0].ID != want || page.NextCursor == "" {
+			t.Fatalf("tied page %d: got %#v, %v, want %s", index, page, err, want)
+		}
+		query, decodeErr := nativeReferenceQuery(Scope{}, page.NextCursor, 1)
+		if decodeErr != nil || !query.BeforeAt.Equal(at) || query.BeforeID != projectCollectionVersionKey(want, 1) {
+			t.Fatalf("tied page %d cursor: %+v, %v", index, query, decodeErr)
+		}
+		cursor = page.NextCursor
+	}
+	page, err := svc.DiscoverProjectCollections(ctx, viewer, cursor, 1, peerID)
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID == ids[0] || page.Items[0].ID == ids[1] {
+		t.Fatalf("tied cursor did not advance into older page: %#v, %v", page, err)
+	}
 }
 
 func checkProjectCollectionDiscoveryPublicSnapshots(t *testing.T, svc *Service, viewer Scope, peerActors ...int64) {
