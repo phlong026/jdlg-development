@@ -186,11 +186,10 @@ func TestReleaseVirtualPayRefundRestoresOnceAndRejectsStaleReceipt(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	failureRaw := `{"ret_code":268490013,"mch_refund_id":"RF-first"}`
-	if err = m.FailVirtualPayRefund(context.Background(), orderID, first.RefundID, "", "provider explicitly rejected", failureRaw); err != nil {
+	if err = m.ReleaseVirtualPayRefund(context.Background(), orderID, first.RefundID, "provider explicitly rejected"); err != nil {
 		t.Fatal(err)
 	}
-	if err = m.FailVirtualPayRefund(context.Background(), orderID, first.RefundID, "", "duplicate rejection", failureRaw); err != nil {
+	if err = m.ReleaseVirtualPayRefund(context.Background(), orderID, first.RefundID, "duplicate rejection"); err != nil {
 		t.Fatal(err)
 	}
 	blocked, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-second", []byte(`{"attempt":2}`))

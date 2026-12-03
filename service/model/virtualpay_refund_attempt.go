@@ -201,13 +201,6 @@ func (m *UserOrderModel) ReserveVirtualPayRefund(ctx context.Context, orderID in
 			latest.Created = false
 			return latest, nil
 		}
-		if len(latest.FailureReceipt) == 0 {
-			if err = tx.Commit(); err != nil {
-				return nil, err
-			}
-			latest.Created = false
-			return latest, nil
-		}
 	} else if previousID != "" {
 		return nil, ErrVirtualPayRefundStaleAttempt
 	}
@@ -229,7 +222,7 @@ func (m *UserOrderModel) ReserveVirtualPayRefund(ctx context.Context, orderID in
 	if providerOrderID == "" {
 		return nil, errors.New("virtualpay refund provider payment order id is required")
 	}
-	if latestErr == nil && latest.Status == VirtualPayRefundStatusReleased {
+	if latestErr == nil && latest.Status == VirtualPayRefundStatusReleased && len(latest.FailureReceipt) > 0 {
 		if err = resetVerifiedRefundLogForNextAttempt(tx, order.OrderNo); err != nil {
 			return nil, err
 		}
