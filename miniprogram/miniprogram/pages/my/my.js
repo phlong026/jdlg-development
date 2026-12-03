@@ -138,6 +138,7 @@ Page({
         serviceMenuItems: buildServiceMenuItems(),
         hasContentWorkbenchAccess: false,
         showWorkbenchSection: false,
+        workbenchAccessError: false,
         workbenchAccessLoading: false,
         hasShareVisitAccess: false,
         shareVisitAccessLoading: false,
@@ -273,6 +274,7 @@ Page({
         this.setData({
             showShareMaterialsPanel: false,
             workbenchAccessLoading: !!token,
+            workbenchAccessError: false,
         });
         if (!token || token !== String(wx.getStorageSync('token') || '')) {
             this.setData({ hasContentWorkbenchAccess: false, showWorkbenchSection: false, workbenchAccessLoading: false });
@@ -293,6 +295,8 @@ Page({
             this.refreshWorkbenchMenuItems({ hasContentWorkbenchAccess });
             if (hasContentWorkbenchAccess)
                 this.refreshShareMaterials();
+            else
+                this.resetShareMaterials();
         }
         catch (error) {
             if (requestId !== this.__workbenchAccessRequestId
@@ -302,7 +306,8 @@ Page({
             console.warn('获取内容创作权限失败:', error);
             const revoked = error?.statusCode === 401 || error?.statusCode === 403;
             const hasContentWorkbenchAccess = revoked ? false : this.data.hasContentWorkbenchAccess;
-            this.setData({ hasContentWorkbenchAccess, workbenchAccessLoading: false });
+            if (revoked) this.resetShareMaterials();
+            this.setData({ hasContentWorkbenchAccess, workbenchAccessLoading: false, workbenchAccessError: !revoked });
             this.refreshWorkbenchMenuItems({ hasContentWorkbenchAccess });
         }
     },
@@ -436,6 +441,7 @@ Page({
                 lastCertificationRefreshToken: '',
                 hasContentWorkbenchAccess: false,
                 showWorkbenchSection: false,
+                workbenchAccessError: false,
                 workbenchAccessLoading: false,
                 hasShareVisitAccess: false,
                 shareVisitAccessLoading: false,

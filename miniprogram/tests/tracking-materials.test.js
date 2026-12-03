@@ -102,3 +102,39 @@ test('reader WXML uses evaluated conditions for loading error consent media and 
  conditions.forEach(value=>assert.match(value,/^\{\{.+\}\}$/,'unbound WXML condition would be a truthy literal: '+value));
  assert.ok(s.includes('wx:if="{{loading}}"'));assert.ok(s.includes('wx:elif="{{error && !contentReady}}"'));
 });
+
+test('a pending cover never blocks opening a different authorized material', async () => {
+  let resolveCover;
+  const t = runtime('account-a', true, () => new Promise(resolve => { resolveCover = resolve; }));
+  await t.show();
+  t.ok(0, { items: [material, { ...material, content_id: 'material_two', cover: null }] });
+  await settle();
+  assert.equal(t.page.data.shareMaterials.length, 2);
+  const opening = t.page.openShareMaterial({ currentTarget: { dataset: { id: 'material_two' } } });
+  t.ok(1, { ...material, content_id: 'material_two' });
+  await opening;
+  assert.equal(t.navigations.length, 1);
+  t.page.hideShareMaterials();
+  resolveCover('wxfile://late');
+  await settle();
+  assert.equal(t.page.data.shareMaterials.length, 0);
+});
+
+test('pagination failure retains authorized materials and retries the same cursor', async () => {
+  const t = runtime();
+  await t.show();
+  t.ok(0, { items: [material], next_cursor: 'next-sample' });
+  await settle();
+  const more = { currentTarget: { dataset: { more: true } } };
+  t.page.refreshShareMaterials(more);
+  t.fail(1);
+  await settle();
+  assert.equal(t.page.data.shareMaterials.length, 1);
+  assert.equal(t.page.data.shareMaterialsCursor, 'next-sample');
+  t.page.refreshShareMaterials(more);
+  assert.equal(t.matching()[1].url, t.matching()[2].url);
+  t.fail(2, 403);
+  await settle();
+  assert.equal(t.page.data.shareMaterialsState, 'hidden');
+  assert.equal(t.page.data.shareMaterials.length, 0);
+});

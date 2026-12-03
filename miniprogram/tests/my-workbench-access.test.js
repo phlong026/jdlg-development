@@ -324,3 +324,21 @@ test('管理员登录在账号与服务网格的设置右侧并打开原登录�
   assert.match(navigations[0], /\/pages\/adminlogin\//);
   assert.doesNotMatch(fs.readFileSync(path.join(pageRoot, 'my.wxml'), 'utf8'), /class="admin-entry"/);
 });
+
+test('failed cold workbench access can be retried and a denied session shows no error or private entry', async () => {
+  let result = 'timeout';
+  const { page } = loadPage({ context: async () => {
+    if (result === 'timeout') throw new Error('timeout');
+    return { can_manage: result === 'allowed', owners: ['demo'] };
+  } });
+  await page.loadWorkbenchAccess();
+  assert.equal(page.data.workbenchAccessError, true);
+  assert.equal(page.data.showWorkbenchSection, false);
+  result = 'allowed';
+  await page.loadWorkbenchAccess();
+  assert.equal(page.data.showWorkbenchSection, true);
+  result = 'denied';
+  await page.loadWorkbenchAccess();
+  assert.equal(page.data.workbenchAccessError, false);
+  assert.equal(page.data.showWorkbenchSection, false);
+});
