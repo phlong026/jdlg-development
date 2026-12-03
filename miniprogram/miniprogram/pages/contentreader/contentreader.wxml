@@ -8,14 +8,18 @@
   <view wx:if="{{readerShareControls && !managementPreview}}" class="sender-share">
    <text class="reader-guide-title">分享给客户</text>
    <text wx:if="{{!readerTrackingAllowed}}" class="reader-guide-sub">当前仅可普通分享，不记录客户访问。</text>
-   <text wx:elif="{{readerShareStatus === 'failed'}}" class="reader-guide-sub">上次未生成追踪卡片，已使用普通卡片。</text>
-   <text wx:elif="{{readerShareStatus === 'tracked'}}" class="reader-guide-sub">已生成追踪卡片，客户打开后可记录访问。</text>
+   <text wx:elif="{{readerShareStatus === 'ready'}}" class="reader-guide-sub">已生成可追踪卡片，客户打开后可记录访问。</text>
+   <text wx:elif="{{readerShareStatus === 'failed'}}" class="reader-guide-sub">追踪卡片暂不可用，可重新准备或普通分享。</text>
+   <text wx:elif="{{readerShareStatus === 'expired'}}" class="reader-guide-sub">追踪卡片已过期，请重新准备。</text>
+   <text wx:elif="{{readerShareStatus === 'tracked'}}" class="reader-guide-sub">本次使用追踪卡片。客户打开后可记录访问。</text>
    <text wx:elif="{{readerShareStatus === 'plain'}}" class="reader-guide-sub">上次为普通卡片，不记录客户访问。</text>
-   <text wx:elif="{{readerShareStatus === 'pending'}}" class="reader-guide-sub">正在准备追踪卡片…</text>
-   <text wx:else class="reader-guide-sub">追踪分享可记录客户访问。</text>
+   <text wx:elif="{{readerShareStatus === 'preparing' || readerShareStatus === 'pending'}}" class="reader-guide-sub">正在准备追踪卡片…</text>
+   <text wx:else class="reader-guide-sub">先准备追踪卡片，生成后可发送给客户。</text>
    <button wx:if="{{videoShareUnavailable}}" class="note-text-button" bindtap="retryVideoShareCover">重试生成分享封面</button>
    <view wx:else class="sender-share-actions">
-    <button wx:if="{{readerTrackingAllowed}}" class="primary" open-type="share" data-share-mode="tracked" disabled="{{videoSharePreparing || readerShareStatus === 'pending'}}">{{readerShareStatus === 'failed' ? '重试追踪分享' : '追踪分享'}}</button>
+    <button wx:if="{{readerTrackingAllowed && readerShareStatus === 'ready'}}" class="primary" open-type="share" data-share-mode="prepared" disabled="{{videoSharePreparing}}">发送追踪卡片</button>
+    <button wx:elif="{{readerTrackingAllowed}}" class="primary" bindtap="prepareReaderFriendCard" loading="{{readerShareStatus === 'preparing'}}" disabled="{{videoSharePreparing || readerShareStatus === 'preparing' || readerShareStatus === 'pending'}}">{{readerShareStatus === 'failed' || readerShareStatus === 'expired' ? '重新准备追踪卡片' : '准备追踪卡片'}}</button>
+    <button wx:if="{{readerShareStatus === 'preparing' || readerShareStatus === 'ready'}}" class="secondary" bindtap="cancelReaderFriendPreparation">取消准备</button>
     <button class="secondary" open-type="share" data-share-mode="plain" disabled="{{videoSharePreparing}}">普通分享（不记录访问）</button>
    </view>
   </view>

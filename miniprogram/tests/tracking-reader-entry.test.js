@@ -119,7 +119,7 @@ function runtime({ failShares = false, accepted = false, deferScene = false, def
   const adapter = sandbox.module.exports;
   adapter.install(); sandbox.App({}); appDefinition.onShow({});
   vm.runInNewContext(fs.readFileSync(path.join(root, route + '.js'), 'utf8'), {
-    Page: sandbox.Page, exports: {}, wx, Date, Math, Promise,
+    Page: sandbox.Page, exports: {}, wx, Date, Math, Promise, setTimeout, clearTimeout,
     require: name => name.endsWith('/tracking/index') ? adapter
       : name.endsWith('/tracking/api') ? api
       : name.endsWith('/note-interactions') ? interactions.exports
@@ -402,22 +402,26 @@ test('declining visit analytics still submits the consultation and stable work w
   assert.deepEqual({...posted.data.payload.consultation_plan.contentRef},{contentId:'content_one',version:1});
 });
 
-test('a verified sender can retry a failed friend card or deliberately send a normal card with the same cover', async () => {
+test('a verified sender can prepare again before opening the friend picker, or send the same cover as an ordinary card', async () => {
   let failing = true;
   const t = runtime({accepted:true,manager:true,presentation:'video',failShares:()=>failing});
   t.storage.token = 'sender-account';
   await t.mount(direct); await untilReady(t.page); await settle();
   assert.equal(t.page.data.posterAvailable, true);
   const friend = mode => t.page.onShareAppMessage({target:{dataset:{shareMode:mode}}});
-  const fallback = await friend('tracked').promise;
-  assert.match(fallback.path, /untracked_share=1/);
+  await t.page.prepareReaderFriendCard();
   assert.equal(t.page.data.readerShareStatus, 'failed');
+  const ordinary = friend('plain'), fallback = await (ordinary.promise || ordinary);
+  assert.match(fallback.path, /untracked_share=1/);
+  assert.equal(t.page.data.readerShareStatus, 'plain');
   failing = false;
-  const tracked = await friend('tracked').promise;
+  await t.page.prepareReaderFriendCard();
+  assert.equal(t.page.data.readerShareStatus, 'ready');
+  const prepared=friend('prepared'), tracked=await (prepared.promise||prepared);
   assert.match(tracked.path, /[?&]st=outgoing_token/);
   assert.equal(t.page.data.readerShareStatus, 'tracked');
   const before = t.shares.length;
-  const ordinary = friend('plain'), plain = await (ordinary.promise || ordinary);
+  const normal = friend('plain'), plain = await (normal.promise || normal);
   assert.match(plain.path, /untracked_share=1/); assert.doesNotMatch(plain.path, /[?&]st=/);
   assert.equal(plain.imageUrl, tracked.imageUrl); assert.equal(plain.title, tracked.title);
   assert.equal(t.shares.length, before); assert.equal(t.page.data.readerShareStatus, 'plain');
@@ -456,8 +460,9 @@ test('a stale sender button and an explicitly plain entry cannot turn into a tra
     await t.mount(mode==='plain-entry'?{...direct,st:undefined,untracked_share:'1'}:direct);
     await untilReady(t.page); await settle();
     assert.equal(t.page.data.readerShareControls,true);
-    if(mode==='changed-account')t.storage.token='other-account';
-    const before=t.shares.length, card=t.page.onShareAppMessage({target:{dataset:{shareMode:'tracked'}}});
+    await t.page.prepareReaderFriendCard();
+    if(mode==='changed-account'){assert.equal(t.page.data.readerShareStatus,'ready');t.storage.token='other-account';}
+    const before=t.shares.length, card=t.page.onShareAppMessage({target:{dataset:{shareMode:'prepared'}}});
     const resolved=await (card.promise||card);
     assert.match(resolved.path,/untracked_share=1/);
     assert.equal(t.shares.length,before,mode);
@@ -468,8 +473,10 @@ test('a stale sender button and an explicitly plain entry cannot turn into a tra
 test('a sender still receives the original card when the analytics status is unavailable',async()=>{
   const t=runtime({accepted:true,manager:true,presentation:'video'});t.storage.token='sender';
   await t.mount(direct);await untilReady(t.page);await settle();
+  await t.page.prepareReaderFriendCard();
+  assert.equal(t.page.data.readerShareStatus,'ready');
   t.adapter.getSDK().diagnostics=()=>{throw Error('analytics fixture unavailable');};
-  const card=t.page.onShareAppMessage({target:{dataset:{shareMode:'tracked'}}});
+  const card=t.page.onShareAppMessage({target:{dataset:{shareMode:'prepared'}}});
   const result=await (card.promise||card);
   assert.match(result.path,/untracked_share=1/);
   assert.equal(result.imageUrl,'wxfile://chat-cover.jpg');

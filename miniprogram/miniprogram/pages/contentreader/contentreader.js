@@ -21,6 +21,9 @@ function readerActionKey(options = {}) {
         return '';
     return JSON.stringify([id, version, options.collection_id, options.collection_version, options.item_position, options.untracked_share]);
 }
+function readerFriendPath(options) {
+    return '/' + ROUTE + '?content_id=' + encodeURIComponent(options.content_id || '') + '&content_version=' + encodeURIComponent(options.content_version || '');
+}
 function readerErrorFields(error) { return error !== null && (typeof error === 'object' || typeof error === 'function') ? error : {}; }
 function readerErrorMessage(error, fallback) { const message = readerErrorFields(error).message; return typeof message === 'string' && message.length > 0 ? message : fallback; }
 function clearsVerifiedContent(error) { const details = readerErrorFields(error), status = Number(details.statusCode); return [401, 403, 404, 410].includes(status) || [401, 403, 404, 410].includes(Number(details.code)) || details.code === 'MEDIA_IDENTITY_CHANGED' || INVALID_ENTRY_ERRORS.has(String(details.message || '')); }
@@ -128,10 +131,10 @@ Page({
         this.hasShown = true;
         this.syncPlayerVisibility();
     },
-    onHide() { if (this.pendingReaderAction?.account)
+    onHide() { this.cancelReaderFriendPreparation?.(); if (this.pendingReaderAction?.account)
         this.pendingReaderAction = null; this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; this.pageVisible = false; this._noteOrganizationProof = null; this.setData({ webLinkBusy: false, noteMenuOpen: false, noteActionBusy: false, noteOrganizationOpen: false, noteOrganizationItems: [] }); if (this.invalidateNoteInteractions)
         this.invalidateNoteInteractions(); this.syncPlayerVisibility(); this.pausePlayers(); },
-    onUnload() { this.closeReaderConsultation?.(); this.pendingReaderAction = null; this.readerShareAttempt = null; if (this.invalidateNoteInteractions)
+    onUnload() { this.cancelReaderFriendPreparation?.(); this.closeReaderConsultation?.(); this.pendingReaderAction = null; this.readerShareAttempt = null; if (this.invalidateNoteInteractions)
         this.invalidateNoteInteractions(); if (this.stopObservingTracking)
         this.stopObservingTracking(); this.loadSequence = (this.loadSequence || 0) + 1; this.posterCapabilitySequence = (this.posterCapabilitySequence || 0) + 1; this.posterOperation = (this.posterOperation || 0) + 1; this.posterCapability = null; this.pageVisible = false; this.pausePlayers(); this.observers.forEach((observer) => observer.disconnect()); this.observers = []; },
     acceptExternalEntry(options) {
@@ -400,8 +403,9 @@ Page({
     acceptTracking() { if (tracking.setConsent(true)) {
         this.setData({ consented: true, consentChoicePending: false, readerTrackingAllowed: this.options.untracked_share !== '1' });
     } },
-    declineTracking() { this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; const saved = tracking.setConsent(false); this.setData({ consented: false, consentChoicePending: false, readerTrackingAllowed: false, consentNotice: saved ? this.data.consentNotice : this.data.consentNotice + '（关闭暂未保存成功，本次会话已停止记录）' }); },
-    async openTrackingSettings() { await tracking.showConsentChoices(this); const choice = consentState(); this.setData({ consented: choice.accepted, consentChoicePending: this.data.consentAvailable && !choice.resolved, readerTrackingAllowed: choice.accepted && this.options.untracked_share !== '1' }); },
+    declineTracking() { this.cancelReaderFriendPreparation?.(); this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; const saved = tracking.setConsent(false); this.setData({ consented: false, consentChoicePending: false, readerTrackingAllowed: false, consentNotice: saved ? this.data.consentNotice : this.data.consentNotice + '（关闭暂未保存成功，本次会话已停止记录）' }); },
+    async openTrackingSettings() { await tracking.showConsentChoices(this); const choice = consentState(); if (!choice.accepted)
+        this.cancelReaderFriendPreparation?.(); this.setData({ consented: choice.accepted, consentChoicePending: this.data.consentAvailable && !choice.resolved, readerTrackingAllowed: choice.accepted && this.options.untracked_share !== '1' }); },
     recordGalleryView(state) {
         if (this.managementPreview || this.data.workbenchPreview || !this.pageVisible || !this.galleryVisible || this.data.sourceOpen || this.data.loading || this.data.noteMenuOpen)
             return;
@@ -592,7 +596,7 @@ Page({
     copyVideoCopy() { const view = this.data.presentationView; if (!this.data.contentReady || !view || view.kind !== 'video')
         return; const text = String(view.shareCopy || view.bodyText || view.title || '').trim(); if (!text)
         return; wx.setClipboardData({ data: text, success: () => wx.showToast({ title: '视频文案已复制', icon: 'success' }) }); },
-    invalidatePosterAvailability() { this.posterCapabilitySequence = (this.posterCapabilitySequence || 0) + 1; this.posterOperation = (this.posterOperation || 0) + 1; this.posterCapability = null; this.readerShareAccount = ''; if (this.data.posterAvailable || this.data.posterBusy || this.data.readerShareControls)
+    invalidatePosterAvailability() { this.cancelReaderFriendPreparation?.(); this.posterCapabilitySequence = (this.posterCapabilitySequence || 0) + 1; this.posterOperation = (this.posterOperation || 0) + 1; this.posterCapability = null; this.readerShareAccount = ''; if (this.data.posterAvailable || this.data.posterBusy || this.data.readerShareControls)
         this.setData({ posterAvailable: false, posterBusy: false, readerShareControls: false, readerShareStatus: '' }); return this.posterCapabilitySequence; },
     posterAccessCurrent() {
         const proof = this.posterCapability, content = this.data.content || {};
@@ -625,6 +629,60 @@ Page({
             }
             return false;
         }
+    },
+    cancelReaderFriendPreparation() {
+        this.readerFriendPreparation = null;
+        if (this.readerFriendExpiryTimer != null) {
+            clearTimeout(this.readerFriendExpiryTimer);
+            this.readerFriendExpiryTimer = null;
+        }
+        tracking.cancelReaderFriendPreparation?.(this);
+        if (this.data.readerShareStatus === 'ready' || this.data.readerShareStatus === 'preparing')
+            this.setData({ readerShareStatus: '' });
+    },
+    async prepareReaderFriendCard() {
+        if (this.data.readerShareStatus === 'preparing' || this.data.readerShareStatus === 'ready')
+            return;
+        this.cancelReaderFriendPreparation();
+        const account = String(wx.getStorageSync('token') || ''), key = readerActionKey(this.options);
+        const allowed = () => !!account && !!key && this.pageVisible === true && this.data.contentReady && !this.data.videoSharePreparing && !this.data.videoShareUnavailable && this.data.readerShareControls &&
+            this.readerShareAccount === account && account === String(wx.getStorageSync('token') || '') && key === readerActionKey(this.options) &&
+            this.options.untracked_share !== '1' && !this.managementPreview && this.data.readerTrackingAllowed && tracking.consented?.() === true;
+        if (!allowed())
+            return;
+        const proof = { account, key };
+        this.readerFriendPreparation = proof;
+        this.readerShareAttempt = null;
+        this.setData({ readerShareStatus: 'preparing' });
+        const current = () => this.readerFriendPreparation === proof && allowed();
+        let expires = 0;
+        try {
+            expires = await tracking.preheatReaderFriendShare(this, readerFriendPath(this.options), current);
+        }
+        catch (_) { /* A preparation failure leaves the ordinary share available. */ }
+        if (this.readerFriendPreparation !== proof)
+            return;
+        if (!current() || !(expires > Date.now())) {
+            this.cancelReaderFriendPreparation();
+            if (allowed())
+                this.setData({ readerShareStatus: 'failed' });
+            return;
+        }
+        this.setData({ readerShareStatus: 'ready' });
+        const checkExpiry = () => {
+            if (this.readerFriendPreparation !== proof)
+                return;
+            const remaining = expires - Date.now();
+            if (remaining <= 0 || !current()) {
+                this.cancelReaderFriendPreparation();
+                if (allowed())
+                    this.setData({ readerShareStatus: 'expired' });
+                return;
+            }
+            this.readerFriendExpiryTimer = setTimeout(checkExpiry, Math.min(remaining, 24 * 60 * 60 * 1000));
+            this.readerFriendExpiryTimer?.unref?.();
+        };
+        checkExpiry();
     },
     beginReaderShareFeedback() {
         const account = String(wx.getStorageSync('token') || ''), key = readerActionKey(this.options);
@@ -948,7 +1006,7 @@ Page({
             return {};
         const mode = event?.target?.dataset?.shareMode;
         let ordinary = mode === 'plain' || this.options.untracked_share === '1';
-        if (mode === 'tracked') {
+        if (mode === 'tracked' || mode === 'prepared') {
             if (!this.readerShareAccount || this.readerShareAccount !== String(wx.getStorageSync('token') || '')) {
                 this.invalidatePosterAvailability();
                 ordinary = true;
@@ -957,7 +1015,7 @@ Page({
                 ordinary = true;
         }
         const plain = ordinary ? '&untracked_share=1' : '';
-        const share = { title: nativeShareTitle(view && view.shareCopy, content.title), path: '/' + ROUTE + '?content_id=' + encodeURIComponent(this.options.content_id || '') + '&content_version=' + encodeURIComponent(this.options.content_version || '') + plain, imageUrl };
+        const share = { title: nativeShareTitle(view && view.shareCopy, content.title), path: readerFriendPath(this.options) + plain, imageUrl };
         const images = this.noteShareImages;
         if (!images || images.chat)
             return share;

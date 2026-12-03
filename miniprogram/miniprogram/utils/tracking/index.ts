@@ -469,12 +469,80 @@ function showTimelineShareMenu(page, hasCustomTimelineShare) {
   if(hidden.length&&typeof wx.hideShareMenu==='function')wx.hideShareMenu({menus:hidden});
 }
 const READER_FRIEND_SHARE_WAIT_MS=2600;
-function ordinaryReaderCard(original) {
-  const path = sharePath(original.path);
+const READER_FRIEND_PREPARED_KEY='reader-friend';
+function readerCardWithPath(original, path) {
   const { promise, ...fields } = original;
   const card = { ...fields, path };
   if (!promise) return card;
   return { ...card, promise: Promise.resolve(promise).then(cover => ({ ...card, ...cover, path }), () => card) };
+}
+function ordinaryReaderCard(original) {
+  return readerCardWithPath(original,sharePath(original.path));
+}
+function cancelReaderFriendPreparation(page) {
+  const draft=page.__trackingReaderFriend;
+  if(!draft)return;
+  page.__trackingReaderFriend=null;
+  draft.cancel();
+  const cache=draft.state||page.__trackingShareState;
+  if(cache?.shareIds)delete cache.shareIds[READER_FRIEND_PREPARED_KEY];
+  if(cache?.shareCache)delete cache.shareCache[READER_FRIEND_PREPARED_KEY];
+}
+function preheatReaderFriendShare(page, path, permitted) {
+  cancelReaderFriendPreparation(page);
+  const s=getSDK();
+  if(!s||!permitted()||!s.diagnostics().enabled)return Promise.resolve(0);
+  s.observation(page);
+  const state=s.get(page),options=page.__trackingOptions;
+  const target=splitPath(path,''),binding=routes.binding(target.route,target.query);
+  const source=state?.content||routes.binding(page.route,options);
+  if(target.route!=='pages/contentreader/contentreader'||!binding.id||!binding.version||
+     binding.id!==source.id||binding.version!==source.version||(!state&&!page.__trackingWorkbenchPreview))return Promise.resolve(0);
+  const revision=state?.shareRevision,validAtStart=captureEntryValidity();
+  const draft={state,path,current:()=>page.__trackingReaderFriend===draft&&permitted()&&validAtStart()&&
+    s.diagnostics().enabled&&page.__trackingPageVisible===true&&!page.__trackingManagementPreview&&!page.__trackingPlainShare&&
+    s.get(page)===state&&page.__trackingOptions===options&&(!state||(state.content===source&&state.shareRevision===revision))};
+  page.__trackingReaderFriend=draft;
+  return new Promise(resolve=>{
+    let started=false,finished=false,stop=()=>{};
+    const finish=expires=>{
+      if(finished)return;
+      finished=true;clearTimeout(timeout);stop();resolve(expires);
+    };
+    const timeout=setTimeout(()=>finish(0),6000);
+    draft.cancel=()=>finish(0);
+    const start=observation=>{
+      if(!draft.current()){finish(0);return;}
+      // An inbound card can be forwarded only after its own entry is verified.
+      // The workbench has no reading observation, so prepareShare uses a distinct public credential.
+      if(started||(state&&(!observation?.active||!state.entryReady||!state.context||!state.view)))return;
+      const context=state?.context,view=state?.view;
+      started=true;stop();
+      const current=()=>!finished&&draft.current()&&(!state||(state.context===context&&state.view===view));
+      prepareShare(page,{path},'app_message',READER_FRIEND_PREPARED_KEY,false,current).then(card=>{
+        const cache=state||page.__trackingShareState,meta=cache?.shareIds?.[READER_FRIEND_PREPARED_KEY];
+        const expires=meta?.context.expires_at?Math.min(meta.expires,Date.parse(meta.context.expires_at)):meta?.expires;
+        if(!current()||!meta?.id||!(expires>Date.now())||meta.context.content_accessible===false||
+           (meta.context.route_key&&meta.context.route_key!==target.route)||(meta.context.content_id&&meta.context.content_id!==binding.id)||
+           (meta.context.content_version&&Number(meta.context.content_version)!==binding.version)||!splitPath(card.path,'').query.st){finish(0);return;}
+        cache.shareCache[READER_FRIEND_PREPARED_KEY]=card;
+        draft.meta=meta;draft.expires=expires;
+        finish(expires);
+      },()=>finish(0));
+    };
+    if(state){stop=s.observe(page,start);if(started||finished)stop();}
+    else start();
+  });
+}
+function preparedReaderFriendCard(page, original) {
+  const draft=page.__trackingReaderFriend;
+  if(!draft?.meta||draft.path!==original.path||!draft.current())return null;
+  const observation=sdk.observation(page),state=draft.state,cache=state||page.__trackingShareState;
+  const meta=cache?.shareIds?.[READER_FRIEND_PREPARED_KEY],card=cache?.shareCache?.[READER_FRIEND_PREPARED_KEY];
+  if(!draft.current()||!card||meta!==draft.meta||!(draft.expires>Date.now())||
+     (state&&(!observation.active||meta.context!==state.context||meta.view!==state.view)))return null;
+  sdk.shareIntent(meta.context,meta.route,meta.content,meta.id,'app_message');
+  return readerCardWithPath(original,card.path);
 }
 function trackReaderFriendShare(page, original, report) {
   sdk.observation(page);
@@ -600,13 +668,22 @@ function wrapPage(definition) {
       if(!original.path)return original;
       const report=safely(()=>this.beginReaderShareFeedback?.());
       try{
+        const mode=arguments[0]?.target?.dataset?.shareMode;
+        if(mode==='prepared'||mode==='tracked'||!mode&&this.__trackingReaderFriend){
+          const card=preparedReaderFriendCard(this,original);
+          safely(()=>this.cancelReaderFriendPreparation?.());
+          safely(()=>report?.(card?'tracked':'failed'));
+          return card||ordinaryReaderCard(original);
+        }
         if(this.__trackingPlainShare||plainShareMode(route,splitPath(original.path,route).query)||!sdk||!sdk.diagnostics().enabled){
+          safely(()=>this.cancelReaderFriendPreparation?.());
           safely(()=>report?.('plain'));
           return ordinaryReaderCard(original);
         }
         return trackReaderFriendShare(this,original,report);
       }catch(_){
         console.warn('[tracking] 作品分享归因准备失败');
+        safely(()=>this.cancelReaderFriendPreparation?.());
         safely(()=>report?.('failed'));
         return ordinaryReaderCard(original);
       }
@@ -716,4 +793,6 @@ function waitForCollectionEntry(page, id, version) {
 }
 function captureEntryValidity(){const revision=entryInvalidation,account=safely(()=>String(wx.getStorageSync('token')||''),'');return()=>revision===entryInvalidation&&account===safely(()=>String(wx.getStorageSync('token')||''),'');}
 module.exports={ensureDefaultConsent,waitForCollectionEntry,collectionToken:(page,id,version)=>safely(()=>getSDK().collectionToken(page,id,version),''),observation:page=>safely(()=>getSDK().observation(page),null),observe:(page,listener)=>safely(()=>getSDK().observe(page,listener),()=>{}),captureEntryValidity,install,wrapPage,resolvePageOptions,getSDK,refreshConfig,setConsent,showConsentChoices:(page)=>showConsentChoices(page,true),prepareShare,confirmPreparedShare,preheatTimelineShare,preheatCollectionFriendShare,collectionFriendShareReady,shareDiagnostics:page=>safely(()=>shareDiagnostics(page),null),appendToken:sharePath,splitPath,config:()=>config,consentChoice:consentChoiceState,consented:()=>!!enabledConsent(),emit:(page,type,extra)=>safely(()=>sdk&&sdk.emit(page,type,extra)),block:(page,blocked)=>safely(()=>sdk&&sdk.block(page,blocked))};
+module.exports.preheatReaderFriendShare=preheatReaderFriendShare;
+module.exports.cancelReaderFriendPreparation=cancelReaderFriendPreparation;
 export {};
