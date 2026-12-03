@@ -536,6 +536,9 @@ func TestGenericEventsRejectServerOnlyTypes(t *testing.T) {
 	}{
 		{"lead_submit", http.StatusBadRequest, false},
 		{"consultation_request_submitted", http.StatusBadRequest, false},
+		{trackingLeadEventType, http.StatusBadRequest, false},
+		{trackingUpgradeEventType, http.StatusBadRequest, false},
+		{" ", http.StatusBadRequest, false},
 		{model.BusinessContactConsentGranted, http.StatusBadRequest, false},
 		{model.BusinessContactConsentWithdrawn, http.StatusBadRequest, false},
 		{"welcome_shown", http.StatusOK, true},

@@ -261,4 +261,89 @@ func TestMySQLConcurrentOnlineConsultationAndAutosaveShareOneOpenLead(t *testing
 		t.Fatalf("stored leads=%d, expected one, err=%v", count, err)
 	}
 	assertLeadContact(t, db, first, "online_only", "", "", 0)
+
+	// An event can reach the service on either side of its first lead save.
+	// Both orders must produce the same customer timeline.
+	const customerID = 52
+	ready := make(chan struct{})
+	writes := make(chan error, n)
+	for i := 0; i < n; i++ {
+		go func() {
+			<-ready
+			_, err := m.CreateEvent(&CustomerServiceEventCreateInput{UserID: customerID, SessionNo: "new-session", EventType: "welcome_shown"})
+			writes <- err
+		}()
+	}
+	close(ready)
+	leadID, err := m.CreateLead(&CustomerLeadCreateInput{UserID: customerID, SessionNo: "new-session", DemandSummary: "并发咨询"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < n; i++ {
+		if err := <-writes; err != nil {
+			t.Fatal(err)
+		}
+	}
+	events, err := m.ListEventsForLead(&CustomerLead{ID: leadID, UserID: customerID}, n)
+	if err != nil || len(events) != n {
+		t.Fatalf("new consultation timeline events=%d, want %d, err=%v", len(events), n, err)
+	}
+}
+
+func TestMySQLCustomerEventOwnership(t *testing.T) {
+	m := newContactMethodFixture(t)
+	_, err := m.DB.Exec("INSERT INTO customer_leads (id,user_id,session_no,status,updated_at) VALUES (1,41,'a','new',NOW()),(2,42,'b','new',NOW())")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("own explicit and inferred events", func(t *testing.T) {
+		for _, input := range []CustomerServiceEventCreateInput{
+			{UserID: 41, LeadID: 1, EventType: "welcome_shown"},
+			{UserID: 41, SessionNo: "a", EventType: "action_clicked"},
+		} {
+			if _, err := m.CreateEvent(&input); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	t.Run("a lead reference belongs to its customer", func(t *testing.T) {
+		for _, id := range []int64{2, 999} {
+			if _, err := m.CreateEvent(&CustomerServiceEventCreateInput{UserID: 41, LeadID: id, EventType: "welcome_shown"}); err == nil {
+				t.Errorf("accepted unavailable lead %d", id)
+			}
+		}
+	})
+	t.Run("pre-lead and anonymous visits stay separate", func(t *testing.T) {
+		for _, input := range []CustomerServiceEventCreateInput{
+			{UserID: 41, SessionNo: "new-case", EventType: "welcome_shown"},
+			{SessionNo: "a", EventType: "welcome_shown"},
+		} {
+			id, err := m.CreateEvent(&input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var assigned int64
+			if err := m.DB.QueryRow("SELECT lead_id FROM customer_service_events WHERE id=?", id).Scan(&assigned); err != nil || assigned != 0 {
+				t.Errorf("pre-lead event has lead %d, err=%v", assigned, err)
+			}
+		}
+	})
+	t.Run("timeline excludes inconsistent historical rows", func(t *testing.T) {
+		_, err := m.DB.Exec("INSERT INTO customer_service_events (user_id,lead_id,session_no,event_type,source,source_task_no,intent_level,created_at) VALUES (42,1,'b','welcome_shown','','','low',NOW())")
+		if err != nil {
+			t.Fatal(err)
+		}
+		events, err := m.ListEventsForLead(&CustomerLead{ID: 1, UserID: 41}, 20)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != 2 {
+			t.Errorf("got %d events for this customer, want 2", len(events))
+		}
+		for _, event := range events {
+			if event.UserID != 41 {
+				t.Errorf("timeline included a different customer")
+			}
+		}
+	})
 }

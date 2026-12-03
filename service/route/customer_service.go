@@ -219,9 +219,17 @@ func registerCustomerLeadRoutes(r *gin.RouterGroup, customerServiceModel custome
 		}
 		// 这些事件只由对应的服务端接口写入。客户端自报不仅会污染线索排序，
 		// 还可以绕过用户必须亲自选择的业务联系授权。
-		eventType := strings.TrimSpace(req.EventType)
+		eventType := strings.ToLower(strings.TrimSpace(req.EventType))
+		// Store canonical event identifiers; database collation must not turn a
+		// distinct client identifier into a server-recorded action.
+		if eventType == "" || len(eventType) > 64 || strings.Trim(eventType, "abcdefghijklmnopqrstuvwxyz0123456789_.:-") != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "无效的客服事件类型"})
+			return
+		}
 		if eventType == "lead_submit" ||
 			eventType == "consultation_request_submitted" ||
+			eventType == trackingLeadEventType ||
+			eventType == trackingUpgradeEventType ||
 			eventType == model.BusinessContactConsentGranted ||
 			eventType == model.BusinessContactConsentWithdrawn {
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "该事件类型只能由服务端记录"})
@@ -231,15 +239,20 @@ func registerCustomerLeadRoutes(r *gin.RouterGroup, customerServiceModel custome
 			UserID:        codeSession.UserID,
 			LeadID:        req.LeadID,
 			SessionNo:     req.SessionNo,
-			EventType:     req.EventType,
+			EventType:     eventType,
 			Source:        req.Source,
 			SourceTaskNo:  req.SourceTaskNo,
 			IntentLevel:   req.IntentLevel,
 			DemandSummary: req.DemandSummary,
 			Payload:       req.Payload,
 		})
+		if errors.Is(err, model.ErrCustomerEventLeadUnavailable) {
+			c.JSON(http.StatusNotFound, gin.H{"code": 404, "msg": "未找到当前客户的线索"})
+			return
+		}
 		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "记录智能客服事件失败: " + err.Error()})
+			log.Printf("[CustomerService] record customer event: %v", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "记录智能客服事件失败"})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"id": id}})
