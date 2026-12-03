@@ -372,6 +372,46 @@ func TestPublicContentShareCoverRendersLegacyVideoAndRechecksRevocation(t *testi
 	if metadataReads != 1 || videoDownloads != 1 || cache.gets != reads {
 		t.Fatal("revoked content touched the cache or video")
 	}
+
+	t.Run("author sees a real frame for an unpublished draft without saving a cover", func(t *testing.T) {
+		t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
+		draft, err := svc.SaveContent(t.Context(), scope, "", tracking.Draft{
+			Title: "未发布的视频", Body: "正文", Rights: "own", Owner: "owner-a", MediaIDs: []string{id},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := "/workbench/contents/" + draft.ID + "/preview-cover"
+		withBusyFrameSlot(func() {
+			if got := workbenchRequest(t, router, http.MethodGet, path, nil); got.Code != http.StatusTooManyRequests || got.Header().Get("Retry-After") != "1" {
+				t.Fatalf("busy draft frame = %d", got.Code)
+			}
+		})
+		for range 2 {
+			got := workbenchRequest(t, router, http.MethodGet, path, nil)
+			if got.Code != http.StatusOK {
+				t.Fatalf("draft video preview = %d", got.Code)
+			}
+			preview, err := jpeg.Decode(got.Body)
+			if err != nil || preview.Bounds().Dx() != preview.Bounds().Dy() || preview.Bounds().Dx() > 480 {
+				t.Fatalf("draft preview is not a bounded square JPEG: %v", err)
+			}
+			r, g, b, _ := preview.At(45, 45).RGBA()
+			if r < 0xa000 || g > 0x3000 || b > 0x3000 {
+				t.Fatal("draft preview did not use the red scene")
+			}
+		}
+		if metadataReads != 2 || videoDownloads != 2 {
+			t.Fatal("the second draft request repeated frame extraction")
+		}
+		list, err := svc.WorkbenchContents(t.Context(), scope, tracking.Filter{Content: draft.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if latest := list.Items.([]tracking.Content)[0]; latest.Revision != draft.Revision || latest.Cover != nil || len(latest.Media) != 1 || latest.Status != "draft" {
+			t.Fatal("preview changed the draft")
+		}
+	})
 }
 
 func TestCaptureLegacyVideoShareFrameSamplesShortClipsAndSkipsFades(t *testing.T) {

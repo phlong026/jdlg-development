@@ -133,6 +133,10 @@ func loadContentShareCover(ctx context.Context, svc *tracking.Service, content t
 	if len(sources) == 0 {
 		return loadLegacyVideoShareCover(ctx, svc, content, key, render)
 	}
+	return loadContentImageCover(ctx, svc, sources, key, render)
+}
+
+func loadContentImageCover(ctx context.Context, svc *tracking.Service, sources []tracking.Asset, key string, render func([]byte) ([]byte, error)) ([]byte, error) {
 	return loadCachedContentCover(ctx, svc, key, func() ([]byte, error) {
 		var lastErr error
 		for _, asset := range sources {

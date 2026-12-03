@@ -124,6 +124,7 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 	scope := func(c *gin.Context) tracking.Scope { return c.MustGet("workbench.scope").(tracking.Scope) }
 	registerContentWordExportHandler(g, svc, scope)
 	registerContentDocumentPreviewHandlers(g, svc, scope)
+	g.GET("/contents/:id/preview-cover", func(c *gin.Context) { serveWorkbenchDraftCover(c, svc, scope(c)) })
 	g.GET("/context", func(c *gin.Context) {
 		media := contentMediaConfigured(svc)
 		currentScope := scope(c)
