@@ -3,54 +3,14 @@ package route
 import (
 	"context"
 	"database/sql"
-	"fmt"
-	"os"
 	"testing"
 	"time"
 
-	"github.com/go-sql-driver/mysql"
-
 	"service/component/virtualpay"
 	"service/config"
+	"service/internal/testmysql"
 	"service/model"
 )
-
-func openPaymentRouteTestDB(t *testing.T) *sql.DB {
-	t.Helper()
-	dsn := os.Getenv("JDLG_PAYMENT_TEST_MYSQL_DSN")
-	if dsn == "" {
-		t.Skip("requires disposable JDLG_PAYMENT_TEST_MYSQL_DSN")
-	}
-	cfg, err := mysql.ParseDSN(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	adminCfg := cfg.Clone()
-	adminCfg.DBName = ""
-	adminDB, err := sql.Open("mysql", adminCfg.FormatDSN())
-	if err != nil {
-		t.Fatal(err)
-	}
-	schema := fmt.Sprintf("jdlg_route_pay_%d", time.Now().UnixNano())
-	if _, err := adminDB.Exec("CREATE DATABASE `" + schema + "` CHARACTER SET utf8mb4"); err != nil {
-		adminDB.Close()
-		t.Fatal(err)
-	}
-	testCfg := cfg.Clone()
-	testCfg.DBName = schema
-	db, err := sql.Open("mysql", testCfg.FormatDSN())
-	if err != nil {
-		_, _ = adminDB.Exec("DROP DATABASE `" + schema + "`")
-		adminDB.Close()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		db.Close()
-		_, _ = adminDB.Exec("DROP DATABASE `" + schema + "`")
-		adminDB.Close()
-	})
-	return db
-}
 
 func setupPaymentRouteTables(t *testing.T, db *sql.DB) {
 	t.Helper()
@@ -119,7 +79,7 @@ func paidVirtualPayDeps(orderModel *model.UserOrderModel) VirtualPayDeps {
 }
 
 func TestAdvanceVirtualPayPaidRetriesAfterMembershipFailure(t *testing.T) {
-	db := openPaymentRouteTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	setupPaymentRouteTables(t, db)
 	insertVirtualRecharge(t, db, "vp-retry", time.Now())
 	if _, err := db.Exec(`CREATE TRIGGER reject_membership BEFORE INSERT ON user_memberships FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='reject membership'`); err != nil {
@@ -159,7 +119,7 @@ func TestAdvanceVirtualPayPaidRetriesAfterMembershipFailure(t *testing.T) {
 }
 
 func TestCompensatorQueriesPaidOrderBeforeAgeBasedExpiry(t *testing.T) {
-	db := openPaymentRouteTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	setupPaymentRouteTables(t, db)
 	insertVirtualRecharge(t, db, "vp-stale-paid", time.Now().Add(-45*time.Minute))
 	if _, err := db.Exec(`UPDATE user_orders SET created_at=DATE_SUB(NOW(), INTERVAL 45 MINUTE) WHERE order_no='vp-stale-paid'`); err != nil {
@@ -183,7 +143,7 @@ func TestCompensatorQueriesPaidOrderBeforeAgeBasedExpiry(t *testing.T) {
 }
 
 func TestProviderClosedCannotOverwriteConcurrentSuccessfulSettlement(t *testing.T) {
-	db := openPaymentRouteTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	setupPaymentRouteTables(t, db)
 	insertVirtualRecharge(t, db, "vp-close-race", time.Now())
 	orderModel := model.NewUserOrderModel(db)
@@ -214,7 +174,7 @@ func TestProviderClosedCannotOverwriteConcurrentSuccessfulSettlement(t *testing.
 }
 
 func TestNotPayAuditsPreviouslyAgeFailedOrderWithoutLosingLatePaidPush(t *testing.T) {
-	db := openPaymentRouteTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	setupPaymentRouteTables(t, db)
 	if _, err := db.Exec(`INSERT INTO user_orders(user_id,order_no,type,order_category,amount,status,pay_channel,pay_mode,amount_fen,openid,created_at) VALUES(41,'vp-old-failed','recharge','recharge',100,'failed','virtualpay','short_series_coin',1000,'openid-41',DATE_SUB(NOW(),INTERVAL 45 MINUTE))`); err != nil {
 		t.Fatal(err)
@@ -254,7 +214,7 @@ func TestNotPayAuditsPreviouslyAgeFailedOrderWithoutLosingLatePaidPush(t *testin
 }
 
 func TestSignedLegacyAdapterSettlesFailedOrderExactlyOnce(t *testing.T) {
-	db := openPaymentRouteTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	setupPaymentRouteTables(t, db)
 	if _, err := db.Exec(`INSERT INTO user_orders(user_id,order_no,type,order_category,amount,status,pay_channel,amount_fen) VALUES(41,'legacy-adapter','recharge','recharge',100,'failed','wechatpay',1000)`); err != nil {
 		t.Fatal(err)
@@ -274,7 +234,7 @@ func TestSignedLegacyAdapterSettlesFailedOrderExactlyOnce(t *testing.T) {
 }
 
 func TestCoinPayPushRecoversCleanFailedRecharge(t *testing.T) {
-	db := openPaymentRouteTestDB(t)
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	setupPaymentRouteTables(t, db)
 	if _, err := db.Exec(`INSERT INTO user_orders(user_id,order_no,type,order_category,amount,status,pay_channel,pay_mode,amount_fen,openid,settlement_version) VALUES(41,'push-retry','recharge','recharge',100,'failed','virtualpay','short_series_coin',1000,'openid-41',3)`); err != nil {
 		t.Fatal(err)

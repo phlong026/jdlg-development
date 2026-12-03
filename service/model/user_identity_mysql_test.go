@@ -4,49 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"os"
-	"strings"
 	"sync"
 	"testing"
 
-	mysql "github.com/go-sql-driver/mysql"
-	"github.com/google/uuid"
+	"service/internal/testmysql"
 )
 
 func phoneIdentityTestDB(t *testing.T) *sql.DB {
 	t.Helper()
-	dsn := os.Getenv("PHONE_IDENTITY_MYSQL_TEST_DSN")
-	if dsn == "" {
-		t.Skip("requires disposable PHONE_IDENTITY_MYSQL_TEST_DSN")
-	}
-	cfg, err := mysql.ParseDSN(dsn)
-	if err != nil || cfg.Net != "tcp" || !strings.HasPrefix(cfg.Addr, "127.0.0.1:") || cfg.DBName != "p1_phone" {
-		t.Fatal("unsafe phone identity fixture DSN")
-	}
-	adminConfig := cfg.Clone()
-	adminConfig.DBName = ""
-	admin, err := sql.Open("mysql", adminConfig.FormatDSN())
-	if err != nil {
-		t.Fatal(err)
-	}
-	schema := "p1_phone_t_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
-	if _, err := admin.Exec("CREATE DATABASE `" + schema + "` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"); err != nil {
-		_ = admin.Close()
-		t.Fatal(err)
-	}
-	testConfig := cfg.Clone()
-	testConfig.DBName = schema
-	db, err := sql.Open("mysql", testConfig.FormatDSN())
-	if err != nil {
-		_, _ = admin.Exec("DROP DATABASE `" + schema + "`")
-		_ = admin.Close()
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = db.Close()
-		_, _ = admin.Exec("DROP DATABASE `" + schema + "`")
-		_ = admin.Close()
-	})
+	db := testmysql.Open(t, "PHONE_IDENTITY_MYSQL_TEST_DSN")
 	for _, query := range []string{
 		"CREATE TABLE users (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, username VARCHAR(64) NOT NULL, password VARCHAR(255) NULL, openid VARCHAR(128) NULL, unionid VARCHAR(128) NULL, user_type VARCHAR(32) NOT NULL DEFAULT 'miniprogram', can_withdraw TINYINT(1) NOT NULL DEFAULT 0, status VARCHAR(16) NOT NULL DEFAULT 'active', merge_status VARCHAR(32) NOT NULL DEFAULT 'normal', merged_to_user_id BIGINT UNSIGNED NULL, created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP, UNIQUE KEY uk_username_type(username,user_type), UNIQUE KEY uk_openid(openid)) ENGINE=InnoDB",
 		"CREATE TABLE user_profiles (id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, user_id BIGINT UNSIGNED NOT NULL UNIQUE, device_id VARCHAR(128) NOT NULL DEFAULT '', device_bind_time TIMESTAMP NULL, phone VARCHAR(32) NOT NULL DEFAULT '', identity_type VARCHAR(32) NOT NULL DEFAULT '', updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP) ENGINE=InnoDB",
