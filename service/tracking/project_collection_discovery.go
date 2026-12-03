@@ -269,11 +269,13 @@ func (r *sqlRepo) discoverProjectCollections(actor, organizationID, memberID int
 		args = append(args, memberID)
 	}
 	if query.hasBeforeCursor() {
-		statement += " AND (v.occurred_at<? OR (v.occurred_at=? AND v.record_id<?))"
-		before := query.BeforeAt.UTC()
+		statement += " AND (v.occurred_at<? OR (v.occurred_at=? AND BINARY v.record_id<BINARY ?))"
+		// DATETIME has no timezone. Bind its canonical UTC wall-clock string so
+		// go-sql-driver cannot shift the cursor through the connection location.
+		before := query.BeforeAt.UTC().Format("2006-01-02 15:04:05.999999")
 		args = append(args, before, before, query.BeforeID)
 	}
-	statement += " ORDER BY v.occurred_at DESC,v.record_id DESC LIMIT ?"
+	statement += " ORDER BY v.occurred_at DESC,BINARY v.record_id DESC LIMIT ?"
 	rows, err := r.tx.QueryContext(r.ctx, statement, append(args, query.Limit)...)
 	if err != nil {
 		return nil, err
