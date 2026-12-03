@@ -580,3 +580,44 @@ func TestCoinRechargeUsesSignedQuantityAndFrozenEnvironment(t *testing.T) {
 		})
 	}
 }
+
+func TestCashRechargeOnlyPendingDeliveryMayCreditWallet(t *testing.T) {
+	for _, tc := range []struct {
+		status virtualpay.OrderState
+		credit bool
+	}{
+		{virtualpay.OrderStatePaid, true}, {"DELIVERING", false}, {"DELIVERED", false},
+		{"REFUND_RECORDED", false}, {virtualpay.OrderStateClosed, false}, {"REFUND_FAILED", false},
+		{"USER_REFUNDED", false}, {"AD_RECOVERED", false}, {"SHARE_REVERSED", false},
+	} {
+		t.Run(string(tc.status), func(t *testing.T) {
+			db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+			setupPaymentRouteTables(t, db)
+			insertVirtualRecharge(t, db, "cash-status", time.Now())
+			orders := model.NewUserOrderModel(db)
+			meta, err := orders.GetVirtualPayOrderMeta("cash-status")
+			if err != nil {
+				t.Fatal(err)
+			}
+			deps := paidVirtualPayDeps(orders)
+			deps.QueryVirtualPayOrder = func(context.Context, string, virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error) {
+				return &virtualpay.QueryOrderResponse{State: tc.status, Raw: []byte(`{"order":{"paid_fee":1000,"order_type":0}}`)}, nil
+			}
+			state, err := advanceVirtualPayOrder(context.Background(), &config.Config{}, deps, meta, "")
+			var stones, ledger, version int
+			if qerr := db.QueryRow("SELECT stones,(SELECT COUNT(*) FROM stone_records),(SELECT settlement_version FROM user_orders WHERE order_no='cash-status') FROM users WHERE id=41").Scan(&stones, &ledger, &version); qerr != nil {
+				t.Fatal(qerr)
+			}
+			if tc.credit {
+				if err != nil || state != "PAID" || stones != 110 || ledger != 1 {
+					t.Fatalf("state=%s err=%v wallet=%d ledger=%d", state, err, stones, ledger)
+				}
+			} else if state == "PAID" || stones != 10 || ledger != 0 {
+				t.Fatalf("state=%s err=%v wallet=%d ledger=%d", state, err, stones, ledger)
+			}
+			if tc.status == "DELIVERED" && (version != model.RechargeSettlementVersionManualReview || err == nil) {
+				t.Fatalf("provider recorded delivery while local still pending, require review: version=%d err=%v", version, err)
+			}
+		})
+	}
+}
