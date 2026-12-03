@@ -110,7 +110,12 @@ func TestWorkbenchContentsGroupsByOwnedCollectionAcrossPages(t *testing.T) {
 	group := seed("collection-a", "A", scope.Actor, "draft", at.Add(-20*time.Minute), "first-old", "first-new")
 	seed("collection-foreign", "Hidden", scope.Actor+1, "published", at.Add(-10*time.Minute), "ungrouped")
 	seed("collection-deleted", "Deleted", scope.Actor, "deleted", at.Add(-5*time.Minute), "deleted-group")
+	seed("collection-revoked", "已撤回", scope.Actor, "revoked", at.Add(-time.Minute), "first-old", "ungrouped")
+	seed("collection-c", "C", scope.Actor, "draft", group.CreatedAt, "first-new")
+	seed("collection-future", "Future", scope.Actor, "draft", at.Add(time.Minute), "item-latest")
 
+	indexed := &indexedTestStore{rows: rows, t: t}
+	s.Store = indexed
 	filter := Filter{Sort: "collection", AsOf: at, Limit: 1}
 	wantIDs := []string{"first-old", "first-new", "item-latest", "ungrouped", "deleted-group"}
 	wantTitles := []string{"A", "A", "B", "", ""}
@@ -137,4 +142,162 @@ func TestWorkbenchContentsGroupsByOwnedCollectionAcrossPages(t *testing.T) {
 	filter.Cursor = firstCursor
 	_, err := s.WorkbenchContents(context.Background(), scope, filter)
 	requireQueryError(t, err, 409)
+	var folderReads int
+	for _, call := range indexed.calls {
+		if call.kind == projectCollectionKind {
+			folderReads++
+			if !call.query.CollectionSourceMetadata {
+				t.Fatal("grouping read full collection bodies")
+			}
+		}
+	}
+	if folderReads != len(wantIDs)+1 {
+		t.Fatalf("grouping read folders %d times for %d requests", folderReads, len(wantIDs)+1)
+	}
+}
+
+func TestWorkbenchCollectionMembershipUsesAuthorizedCrossOwnerCopies(t *testing.T) {
+	s, author, work, other, source, published := publishedCollectionFixture(t)
+	ctx := context.Background()
+	copyOwner := author
+	copyOwner.Actor++
+	copyOwner.Owners = []string{work.Owner, "design-team"}
+	draft, err := s.CopyPublishedProjectCollection(ctx, copyOwner, source.ID, published.Version, ProjectCollectionCopyInput{
+		Owner: "design-team", IdempotencyKey: "catalog-cross-owner-copy",
+	})
+	if err != nil || len(draft.Items) != 1 || !draft.Items[0].Copied {
+		t.Fatalf("could not create a cross-owner copy: %+v, %v", draft, err)
+	}
+	lostFolderAccess := copyOwner
+	lostFolderAccess.Owners = []string{work.Owner}
+	otherActor := copyOwner
+	otherActor.Actor++
+	for _, tt := range []struct {
+		name      string
+		scope     Scope
+		wantGroup string
+	}{
+		{"own-copy", copyOwner, draft.ID},
+		{"folder-outside-scope", lostFolderAccess, ""},
+		{"different-actor", otherActor, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			filter := Filter{Owner: work.Owner, Content: work.ID, ContentSearch: work.Title, Sort: "collection"}
+			page, err := s.WorkbenchContents(ctx, tt.scope, filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			items := page.Items.([]Content)
+			if len(items) != 1 || items[0].ID != work.ID {
+				t.Fatalf("expected the original work, got %+v", items)
+			}
+			if item := items[0]; item.CollectionID != tt.wantGroup || (item.CollectionTitle == "") != (tt.wantGroup == "") {
+				t.Errorf("group = %q (%q), want %q", item.CollectionID, item.CollectionTitle, tt.wantGroup)
+			}
+			filter.UnassignedOnly = true
+			page, err = s.WorkbenchContents(ctx, tt.scope, filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if matches := page.Items.([]Content); (len(matches) == 1) != (tt.wantGroup == "") {
+				t.Errorf("unassigned matches = %d, assigned group = %q", len(matches), tt.wantGroup)
+			}
+		})
+	}
+	for _, filter := range []Filter{
+		{Owner: draft.Owner, Content: work.ID, Sort: "collection"},
+		{Owner: work.Owner, Content: work.ID, ContentSearch: "无关院落风格", Sort: "collection"},
+	} {
+		page, err := s.WorkbenchContents(ctx, copyOwner, filter)
+		if err != nil || len(page.Items.([]Content)) != 0 {
+			t.Fatalf("folder membership broadened catalog candidates: %+v, %v", page, err)
+		}
+	}
+	t.Run("combined-tag-membership-and-cursor", func(t *testing.T) {
+		tag, err := s.SaveContentTag(ctx, copyOwner, "", "风格", "catalog-tag-create", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.BatchContentTags(ctx, copyOwner, []string{work.ID, other.ID}, []string{tag.ID}, "add"); err != nil {
+			t.Fatal(err)
+		}
+		filter := Filter{Owner: work.Owner, Sort: "collection", TagID: tag.ID, Limit: 1}
+		page, err := s.WorkbenchContents(ctx, copyOwner, filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := page.Items.([]Content)
+		if len(items) != 1 || items[0].ID != work.ID || items[0].CollectionID != draft.ID || page.Cursor == "" {
+			t.Fatalf("missing grouped tagged work or cursor: %+v", page)
+		}
+		filter.UnassignedOnly = true
+		unassigned, err := s.WorkbenchContents(ctx, copyOwner, filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items = unassigned.Items.([]Content)
+		if len(items) != 1 || items[0].ID != other.ID || items[0].CollectionID != "" || unassigned.Cursor != "" {
+			t.Fatalf("unexpected intersection of tag and unassigned: %+v", unassigned)
+		}
+		if _, err = s.BatchContentTags(ctx, copyOwner, []string{other.ID}, []string{tag.ID}, "remove"); err != nil {
+			t.Fatal(err)
+		}
+		filter.UnassignedOnly, filter.Cursor = false, page.Cursor
+		_, err = s.WorkbenchContents(ctx, copyOwner, filter)
+		requireQueryError(t, err, 409)
+	})
+}
+
+func TestWorkbenchUnassignedPagesActualMatchesAcrossAllFolders(t *testing.T) {
+	s, rows, scope, at := reviewFixture()
+	ctx := context.Background()
+	var members []ProjectCollectionItem
+	for i, id := range []string{"in-folder-a", "in-folder-b", "only-withdrawn", "unassigned-draft", "only-other-actor", "revoked-note", "legacy:material"} {
+		c := catalogSeed(rows, id, "案例", "one", 1, at.Add(-time.Duration(i+1)*time.Hour))
+		switch id {
+		case "in-folder-a", "in-folder-b":
+			members = append(members, ProjectCollectionItem{ContentID: id, ContentVersion: 1})
+		case "unassigned-draft":
+			c.Status = "draft"
+		case "revoked-note":
+			c.Status = "revoked"
+		case "legacy:material":
+			c.ReadOnly = true
+		}
+		rows.Put(record("content", id, "one", at.Add(-time.Duration(i+1)*time.Hour), c))
+	}
+	put := func(id, status string, actor int64, items []ProjectCollectionItem) {
+		c := ProjectCollection{ID: id, Owner: "one", CreatorActor: actor, Status: status, Items: items, CreatedAt: at.Add(-time.Hour)}
+		rows.Put(projectCollectionRecord(projectCollectionKind, c, at))
+	}
+	put("grandchild", "draft", scope.Actor, members)
+	put("withdrawn-folder", "revoked", scope.Actor, []ProjectCollectionItem{{ContentID: "only-withdrawn"}})
+	put("someone-elses", "published", scope.Actor+1, []ProjectCollectionItem{{ContentID: "only-other-actor"}})
+	for _, order := range []string{"created_at", "collection", "page_views"} {
+		f := Filter{AsOf: at, Owner: "one", Sort: order, ContentSearch: "案例", Limit: 2, UnassignedOnly: true}
+		page, err := s.WorkbenchContents(ctx, scope, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := page.Items.([]Content)
+		if len(first) != 2 || first[0].ID != "only-withdrawn" || first[1].ID != "unassigned-draft" || page.Cursor == "" {
+			t.Fatalf("wrong first filtered page for %s: %#v", order, page)
+		}
+		f.Cursor = page.Cursor
+		next, err := s.WorkbenchContents(ctx, scope, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tail := next.Items.([]Content)
+		if len(tail) != 1 || tail[0].ID != "only-other-actor" || next.Cursor != "" {
+			t.Fatalf("wrong filtered tail: %#v", next)
+		}
+		created := at.Add(time.Minute)
+		s.Now = func() time.Time { return created }
+		changed := ProjectCollection{ID: "changed-membership", Owner: "one", CreatorActor: scope.Actor, Status: "draft", CreatedAt: created, Items: []ProjectCollectionItem{{ContentID: "only-other-actor"}}}
+		rows.Put(projectCollectionRecord(projectCollectionKind, changed, created))
+		_, err = s.WorkbenchContents(ctx, scope, f)
+		requireQueryError(t, err, 409)
+		rows.Remove(projectCollectionKind, "changed-membership")
+	}
 }

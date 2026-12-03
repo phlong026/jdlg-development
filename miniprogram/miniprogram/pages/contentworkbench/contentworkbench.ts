@@ -268,6 +268,8 @@ Page({
         return;
       }
       const query = { limit: 20, sort: this.data.sort };
+      if (this.data.unassignedOnly) query.unassigned_only = true;
+      if (this.data.tagFilter) query.tag_id = this.data.tagFilter;
       if (this.data.category !== 'all') query.type = this.data.category;
       if (this.data.searchTerm) query.content_q = this.data.searchTerm;
       if (this.data.ownerFilter) query.owner = this.data.ownerFilter;
@@ -297,6 +299,9 @@ Page({
         const cursor = query.cursor || '';
         const page = await api.listContents({ ...query });
         if (!this.current(epoch)) return;
+        if ((query.unassigned_only && page.unassigned_only !== true) || (query.tag_id && page.tag_id !== query.tag_id)) {
+          throw new Error('当前服务未返回所选分类，请刷新后重试');
+        }
         cursors.add(cursor);
         nextCursor = page.next_cursor || '';
         if (nextCursor && cursors.has(nextCursor)) throw new Error('分页位置未更新，请重试加载');
@@ -314,6 +319,8 @@ Page({
       }
       // A delete may finish while this page (or a quiet refresh) is in flight.
       // Never reintroduce a successfully removed card from that older response.
+      this._listUnassignedResult = !!query.unassigned_only;
+      this._listTagResult = query.tag_id || '';
       this.updateListRows('items', rows.filter(item => !this._deletedContentIDs?.has(item.content_id)));
       this.setData({
         context, next_cursor: nextCursor, snapshot,
@@ -323,7 +330,7 @@ Page({
       this._loadedPageCount = (reset ? 0 : this._loadedPageCount || 0) + pagesLoaded;
       this._pageCursors = cursors;
       this.filterItems(() => this.watchCovers(epoch));
-      void this.loadOrganizationMetadata?.(epoch);
+      void this.loadOrganizationMetadata?.(epoch, reset);
       if (reset) await this.loadImports(epoch);
     } catch (error) {
       if (!this.current(epoch)) return;

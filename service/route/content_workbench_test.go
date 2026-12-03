@@ -530,3 +530,61 @@ func TestWorkbenchContentListDefaultsToCreationTimeAndPages(t *testing.T) {
 		t.Fatalf("disabled collections status=%d response=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestWorkbenchCollectionAndTagFiltersPageResultsWithMatchingFlags(t *testing.T) {
+	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	router, svc := newWorkbenchHandlerFixture(t, &scope)
+	ctx := context.Background()
+	create := func(title string) tracking.Content {
+		t.Helper()
+		c, err := svc.SaveContent(ctx, scope, "", tracking.Draft{Title: title, Body: title, Rights: "own", Owner: "owner-a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	free := create("待整理")
+	grouped := create("已整理")
+	_ = create("无标签")
+	col, err := svc.SaveProjectCollection(ctx, scope, "", tracking.ProjectCollectionDraft{Title: "案例", Owner: "owner-a", IdempotencyKey: "filtered-folder-create"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.OrganizeProjectCollections(ctx, scope, tracking.ProjectCollectionOrganizeRequest{
+		Items:   []tracking.ProjectCollectionItemInput{{ContentID: grouped.ID}},
+		Changes: []tracking.ProjectCollectionChange{{CollectionID: col.ID, ExpectedRevision: col.Revision, Operation: "add"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag, err := svc.SaveContentTag(ctx, scope, "", "建筑", "filtered-tag-create", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.BatchContentTags(ctx, scope, []string{grouped.ID, free.ID}, []string{tag.ID}, "add")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/workbench/contents?limit=1&unassigned_only=true&tag_id=" + tag.ID
+	res := workbenchRequest(t, router, http.MethodGet, path, nil)
+	var decoded struct {
+		Data struct {
+			Items          []tracking.Content `json:"items"`
+			UnassignedOnly bool               `json:"unassigned_only"`
+			TagID          string             `json:"tag_id"`
+			NextCursor     string             `json:"next_cursor"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	got := decoded.Data
+	if res.Code != http.StatusOK || !got.UnassignedOnly || got.TagID != tag.ID || got.NextCursor != "" || len(got.Items) != 1 || got.Items[0].ID != free.ID {
+		t.Fatalf("incorrect filtered page: %d %s", res.Code, res.Body.String())
+	}
+	t.Setenv("CONTENT_WORKBENCH_ENABLED", "false")
+	if disabled := workbenchRequest(t, router, http.MethodGet, path, nil); disabled.Code != http.StatusForbidden {
+		t.Fatalf("disabled filter status %d", disabled.Code)
+	}
+}

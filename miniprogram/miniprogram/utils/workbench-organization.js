@@ -7,54 +7,67 @@ module.exports = {
   methods: {
     resetOrganization() {
       this._organizationRequest = (this._organizationRequest || 0) + 1;
-      this._organizationMembership = null; this._organizationTagsByNote = null;
+      this._organizationTagCatalog = null;
+      this._organizationTagsByNote = null;
+      this._listUnassignedResult = false;
+      this._listTagResult = '';
       this.setData(defaults());
     },
     closeOrganizationForHide() {
       this._organizationRequest = (this._organizationRequest || 0) + 1;
       this.setData({ organizing: false, selectedNoteIDs: [], selectedNoteCount: 0, organizationVisible: false, organizationItems: [] });
     },
-    async loadOrganizationMetadata(epoch) {
-      if (typeof api.listAllCollections !== 'function' || typeof api.listContentTags !== 'function') return;
+    async loadOrganizationMetadata(epoch, refresh = false) {
+      if (typeof api.listContentTags !== 'function') return;
       const request = this._organizationRequest = (this._organizationRequest || 0) + 1;
       const current = () => this.current(epoch) && request === this._organizationRequest;
-      const notes = this.data.items.filter(model.canOrganize);
-      const batches = [];
-      for (let offset = 0; offset < notes.length; offset += 100) batches.push(notes.slice(offset, offset + 100).map(item => item.content_id));
+      if (refresh) {
+        this._organizationTagCatalog = null;
+        this._organizationTagsByNote = null;
+      }
       this.setData({ organizationMetadataError: '', organizationMetadataLoading: true });
       try {
-        const [collections, tags, assignments] = await Promise.all([api.listAllCollections(), api.listContentTags(), Promise.all(batches.map(ids => api.contentTagAssignments(ids)))]);
+        const tags = this._organizationTagCatalog || (await api.listContentTags()).items || [];
         if (!current()) return;
-        const membership = new Map();
-        for (const collection of collections.items || []) {
-          if (collection.status === 'deleted' || collection.status === 'revoked') continue;
-          for (const note of collection.items || []) {
-            if (!membership.has(note.content_id)) membership.set(note.content_id, []);
-            membership.get(note.content_id).push(collection.collection_id);
+        this._organizationTagCatalog = tags;
+        const organizationTags = [{ tag_id: '', name: '全部标签' }, ...tags];
+        const index = organizationTags.findIndex(item => item.tag_id === this.data.tagFilter);
+        this.setData({ organizationCatalogReady: true, organizationTags, tagFilterIndex: Math.max(index, 0) });
+        if (this.data.tagFilter && index < 0) {
+          this.setData({ tagFilter: '', organizationMetadataLoading: false });
+          return this.load(true);
+        }
+        const labels = new Map(this._organizationTagsByNote || []);
+        const names = new Map(tags.map(tag => [tag.tag_id, tag.name]));
+        const missing = this.data.items.filter(item => model.canOrganize(item) && !labels.has(item.content_id));
+        if (tags.length) {
+          for (let offset = 0; offset < missing.length; offset += 100) {
+            const ids = missing.slice(offset, offset + 100).map(item => item.content_id);
+            const batch = await api.contentTagAssignments(ids);
+            if (!current()) return;
+            for (const item of batch.items || []) {
+              labels.set(item.content_id, (item.tag_ids || []).filter(id => names.has(id)).map(id => ({ tag_id: id, name: names.get(id) })));
+            }
           }
         }
-        const names = new Map((tags.items || []).map(tag => [tag.tag_id, tag.name])), labels = new Map();
-        assignments.forEach(batch => (batch.items || []).forEach(item => labels.set(item.content_id, (item.tag_ids || []).filter(id => names.has(id)).map(id => ({ tag_id: id, name: names.get(id) })))));
-        this._organizationMembership = membership; this._organizationTagsByNote = labels;
-        const organizationTags = [{ tag_id: '', name: '全部标签' }].concat(tags.items || []);
-        const tagFilterIndex = Math.max(0, organizationTags.findIndex(tag => tag.tag_id === this.data.tagFilter));
-        this.setData({ organizationCatalogReady: true, organizationMetadataLoading: false, organizationTags, tagFilterIndex, tagFilter: organizationTags[tagFilterIndex].tag_id });
+        this._organizationTagsByNote = labels;
+        this.setData({ organizationMetadataLoading: false });
         this.filterItems();
       } catch (error) {
         if (!current()) return;
-        // Do not present an unknown membership as an empty collection or tag list.
-        this.setData({ organizationCatalogReady: false, organizationMetadataLoading: false, organizationMetadataError: error.message || '分类信息加载失败，请重试' });
+        this.setData({ organizationMetadataLoading: false, organizationMetadataError: error.message || '标签加载失败，请重试' });
         this.filterItems();
       }
     },
     decorateOrganizationRows(rows) {
+      // A failed catalog request must not make a previous, unfiltered page look unassigned.
+      const matchesQuery = (!this.data.unassignedOnly || this._listUnassignedResult)
+        && (!this.data.tagFilter || this._listTagResult === this.data.tagFilter);
       const selected = new Set(this.data.selectedNoteIDs);
-      const visible = rows.filter(item => {
-        if (!this.data.organizationCatalogReady) return !this.data.unassignedOnly && !this.data.tagFilter;
-        if (this.data.unassignedOnly && !model.canOrganize(item)) return false;
-        if (this.data.unassignedOnly && this._organizationMembership?.get(item.content_id)?.length) return false;
-        return !this.data.tagFilter || (this._organizationTagsByNote?.get(item.content_id) || []).some(tag => tag.tag_id === this.data.tagFilter);
-      }).map(item => ({ ...item, organization_selected: selected.has(item.content_id), can_organize: model.canOrganize(item), note_tags: this.data.organizationCatalogReady ? this._organizationTagsByNote?.get(item.content_id) || [] : [] }));
+      const visible = (matchesQuery ? rows : []).map(item => ({ ...item,
+        organization_selected: selected.has(item.content_id), can_organize: model.canOrganize(item),
+        note_tags: this._organizationTagsByNote?.get(item.content_id) || [],
+      }));
       this.setData({ organizationEligibleCount: visible.filter(model.canOrganize).length });
       return visible;
     },
@@ -111,21 +124,20 @@ module.exports = {
       const epoch = this._epoch;
       this.cancelOrganization();
       wx.showToast({ title: '分类已保存', icon: 'success' });
-      if (this.data.sort === 'collection') return this.load(true, undefined, true);
-      await this.loadOrganizationMetadata(epoch);
+      if (this.data.sort === 'collection' || this.data.unassignedOnly || this.data.tagFilter) return this.load(true, undefined, true);
+      await this.loadOrganizationMetadata(epoch, true);
     },
     retryOrganizationMetadata() { return this.loadOrganizationMetadata(this._epoch); },
     toggleUnassignedFilter() {
       if (this.data.organizing) this.cancelOrganization();
       this.setData({ unassignedOnly: !this.data.unassignedOnly });
-      if (!this.data.organizationCatalogReady) return this.loadOrganizationMetadata(this._epoch);
-      this.filterItems();
+      return this.load(true);
     },
     setTagFilter(event) {
       const index = Number(event.detail.value), tag = this.data.organizationTags[index];
-      if (!tag) return;
+      if (!tag || tag.tag_id === this.data.tagFilter) return;
       if (this.data.organizing) this.cancelOrganization();
-      this.setData({ tagFilter: tag.tag_id, tagFilterIndex: index }); this.filterItems();
+      this.setData({ tagFilter: tag.tag_id, tagFilterIndex: index }); return this.load(true);
     },
   },
 };

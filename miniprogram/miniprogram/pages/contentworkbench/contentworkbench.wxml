@@ -42,13 +42,11 @@
         <view class="category-scroll"><view class="category-tabs primary-categories" role="tablist"><button class="category-tab {{category === 'all' ? 'active' : ''}}" data-key="all" bindtap="selectCategory" role="tab" aria-selected="{{category === 'all'}}">全部</button><button class="category-tab {{category === 'gallery' ? 'active' : ''}}" data-key="gallery" bindtap="selectCategory" role="tab" aria-selected="{{category === 'gallery'}}">图文</button><button class="category-tab {{category === 'video' ? 'active' : ''}}" data-key="video" bindtap="selectCategory" role="tab" aria-selected="{{category === 'video'}}">视频</button><button class="category-tab {{category === 'document' ? 'active' : ''}}" data-key="document" bindtap="selectCategory" role="tab" aria-selected="{{category === 'document'}}">文档</button></view></view>
         <view class="organization-tools"><button class="organization-chip {{unassignedOnly ? 'active' : ''}}" bindtap="toggleUnassignedFilter">未入合集</button><picker range="{{organizationTags}}" range-key="name" value="{{tagFilterIndex}}" bindchange="setTagFilter" disabled="{{!organizationCatalogReady}}"><view class="organization-chip {{tagFilter ? 'active' : ''}}">{{tagFilter ? organizationTags[tagFilterIndex].name : '标签筛选'}}<t-icon name="chevron-down" size="14px" /></view></picker><button wx:if="{{!organizing}}" class="organization-manage" data-mode="manage" bindtap="startOrganization">管理</button></view>
         <view wx:if="{{organizationMetadataError}}" class="classification-error"><text>{{organizationMetadataError}}</text><button bindtap="retryOrganizationMetadata">重试分类信息</button></view>
-        <view wx:if="{{organizationMetadataLoading && (unassignedOnly || tagFilter)}}" class="refresh-note">正在加载分类信息…</view>
         <view wx:if="{{organizing}}" class="organization-selection"><text>已选 {{selectedNoteCount}} 篇</text><button bindtap="selectAllOrganizationNotes">全选当前{{organizationEligibleCount}}篇</button><button bindtap="cancelOrganization">取消</button></view>
         <view wx:if="{{searchTerm}}" class="filter-note">“{{searchTerm}}”<button class="text-button" bindtap="clearSearch">清空</button></view>
         <view wx:if="{{refreshing}}" class="refresh-note" role="status">正在更新内容…</view>
         <view class="content-list">
-          <view wx:if="{{(unassignedOnly || tagFilter) && !organizationCatalogReady}}" class="state-card" role="status"><text>{{organizationMetadataError ? '分类信息暂不可用，请重试后筛选' : '正在加载分类信息…'}}</text></view>
-          <view wx:elif="{{loading}}" class="state-card content-list-loading" role="status"><view class="loading-mark"></view><text>正在加载内容…</text></view>
+          <view wx:if="{{loading}}" class="state-card content-list-loading" role="status"><view class="loading-mark"></view><text>正在加载内容…</text></view>
           <view wx:elif="{{error && !visibleItems.length}}" class="state-card"><text class="state-title">内容加载失败</text><text class="muted">{{error}}</text><button class="outline-button" bindtap="retry">重试</button></view>
           <block wx:elif="{{visibleItems.length > 0}}">
             <block wx:for="{{contentGroups}}" wx:key="key">
@@ -61,7 +59,8 @@
             </block>
           </block>
           <view wx:else class="empty-state">
-            <block wx:if="{{category === 'all' && !searchTerm && !next_cursor}}">
+            <text wx:if="{{unassignedOnly || tagFilter}}" class="state-title">{{unassignedOnly && !tagFilter ? '当前范围内的作品都已归入合集' : '没有符合筛选条件的作品'}}</text>
+            <block wx:elif="{{category === 'all' && !searchTerm && !next_cursor}}">
               <mini-icon name="file" size="84rpx" color="#c9b597" /><text class="state-title">暂无内容</text>
 
             </block>

@@ -219,3 +219,30 @@ for (const mode of ['load more', 'quiet refresh']) {
     assert.deepEqual(page.data.visibleItems.map(item => item.content_id), ['next']);
   });
 }
+
+test('unassigned uses its own server cursor, keeps matching cards when tag labels fail and resets on leaving the filter', async () => {
+  let collectionReads = 0;
+  const {page, calls} = runtime({ listContents: async q => {
+    const filtered = q.unassigned_only === true;
+    const id = filtered ? (q.cursor ? 'remaining-second' : 'remaining-first') : 'normal-first';
+    return { items: [{ content_id:id, owner_id:'owner-a', status:'draft', type:'article', title:id }],
+      unassigned_only: filtered, next_cursor: q.cursor ? '' : filtered ? 'filtered-cursor' : 'normal-cursor' };
+  } });
+  const mixin = require('./workbench-organization-runtime')({}, {
+    listAllCollections: async () => { collectionReads++; return {items:[]}; },
+    listContentTags: async () => { throw new Error('标签加载失败'); },
+    contentTagAssignments: async () => ({items:[]}),
+  });
+  Object.assign(page, mixin.methods); Object.assign(page.data, plain(mixin.data));
+  await page.load(true);
+  await page.toggleUnassignedFilter();
+  assert.equal(calls.at(-1).unassigned_only, true);
+  assert.equal(calls.at(-1).cursor, undefined);
+  await page.loadMore(); await tick();
+  assert.equal(calls.at(-1).cursor, 'filtered-cursor');
+  assert.deepEqual(plain(page.data.visibleItems.map(r => r.content_id)), ['remaining-first','remaining-second']);
+  await page.toggleUnassignedFilter();
+  assert.equal(calls.at(-1).unassigned_only, undefined);
+  assert.equal(calls.at(-1).cursor, undefined);
+  assert.equal(collectionReads, 0);
+});

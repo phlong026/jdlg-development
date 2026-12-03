@@ -35,9 +35,9 @@ test('selection and private organization metadata are reset when the page is hid
 });
 test('a late metadata result cannot change the next account list', async () => {
   let finish;
-  const page = runtime({ listAllCollections: () => new Promise(resolve => { finish = resolve; }), listContentTags: async () => ({ items: [] }), contentTagAssignments: async () => ({ items: [] }) });
+  const page = runtime({ listContentTags: () => new Promise(resolve => { finish = resolve; }), contentTagAssignments: async () => ({ items: [] }) });
   const pending = page.loadOrganizationMetadata(1); page._epoch = 2;
-  finish({ items: [{ collection_id: 'collection-old', items: [{ content_id: 'note-1' }] }] }); await pending;
+  finish({ items: [{ tag_id: 'old-tag', name: '旧账号' }] }); await pending;
   assert.equal(page.data.organizationCatalogReady, false);
 });
 
@@ -47,4 +47,23 @@ test('unknown classification never presents all notes as unassigned during a fai
   assert.equal(page.data.visibleItems.length, 0);
   page.setData({ unassignedOnly: false }); page.filterItems();
   assert.equal(page.data.visibleItems.length, 2);
+});
+
+test('a failed tag assignment request leaves the catalog usable to clear an active tag', async () => {
+  const page = runtime({
+    listContentTags: async () => ({ items: [{ tag_id: 'villa', name: '别墅' }] }),
+    contentTagAssignments: async () => { throw new Error('标签关联读取失败'); },
+  });
+  page.data.tagFilter = 'villa';
+  page._listTagResult = 'villa';
+  let reloads = 0;
+  page.load = () => { reloads++; };
+  await page.loadOrganizationMetadata(1, true);
+  assert.equal(page.data.organizationMetadataError, '标签关联读取失败');
+  assert.equal(page.data.organizationCatalogReady, true);
+  assert.equal(page.data.organizationTags[page.data.tagFilterIndex].name, '别墅');
+  assert.equal(page.data.visibleItems.length, 2);
+  page.setTagFilter({ detail: { value: 0 } });
+  assert.equal(page.data.tagFilter, '');
+  assert.equal(reloads, 1);
 });

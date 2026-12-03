@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -19,12 +20,21 @@ const (
 // view totals for the authorized catalog. Tracking analytics retain their
 // separate visitor permission.
 func (s *Service) WorkbenchContents(ctx context.Context, scope Scope, f Filter) (List, error) {
-	out := List{Items: []Content{}}
+	out := List{Items: []Content{}, UnassignedOnly: f.UnassignedOnly, TagID: f.TagID}
 	if err := s.authorized(scope); err != nil {
 		return out, err
 	}
 	if !scope.Manage || hasVisitorFilter(f) || f.Visitor != "" {
 		return out, fail(403, "无内容工作台查询权限")
+	}
+	classified := f.UnassignedOnly || f.TagID != ""
+	if classified {
+		if err := s.projectCollectionAccess(scope); err != nil {
+			return out, err
+		}
+		if f.TagID != "" && !validID(f.TagID) {
+			return out, fail(400, "标签标识无效")
+		}
 	}
 	order := f.Sort
 	switch order {
@@ -39,7 +49,9 @@ func (s *Service) WorkbenchContents(ctx context.Context, scope Scope, f Filter) 
 		}
 	case "last_visit", "shares", "visible_ms":
 		scope.View = false
-		return s.Contents(ctx, scope, f, "")
+		if !classified {
+			return s.Contents(ctx, scope, f, "")
+		}
 	default:
 		return out, fail(400, "排序无效")
 	}
@@ -62,13 +74,26 @@ func (s *Service) WorkbenchContents(ctx context.Context, scope Scope, f Filter) 
 				items = append(items, item)
 			}
 		}
+		if f.UnassignedOnly || order == workbenchCollection {
+			if err = addWorkbenchCollectionGroups(r, scope, f, items); err != nil {
+				return err
+			}
+		}
+		if classified {
+			var membershipRevision string
+			items, membershipRevision, err = filterWorkbenchClassification(r, scope, f, items)
+			if err != nil {
+				return err
+			}
+			revision = joinedQueryRevision(revision, membershipRevision)
+		}
 		switch order {
 		case workbenchPageViews:
 			err = s.addWorkbenchPageViews(r, scope, f, items)
 		case workbenchCollection:
-			var collectionRevision string
-			collectionRevision, err = groupWorkbenchContents(r, scope, f, items)
-			revision = joinedQueryRevision(revision, collectionRevision)
+			if !f.UnassignedOnly {
+				revision = joinedQueryRevision(revision, workbenchCollectionRevision(items))
+			}
 		}
 		if err != nil {
 			return err
@@ -130,45 +155,100 @@ func (s *Service) addWorkbenchPageViews(r Repository, scope Scope, f Filter, ite
 	return nil
 }
 
-func groupWorkbenchContents(r Repository, scope Scope, f Filter, items []Content) (string, error) {
-	byContent := make(map[workbenchContentKey]ProjectCollection, len(items))
+func filterWorkbenchClassification(r Repository, scope Scope, f Filter, items []Content) ([]Content, string, error) {
+	filtered := items[:0]
+	ids := make([]string, 0, len(items))
 	for _, item := range items {
-		byContent[workbenchContentKey{item.Owner, item.ID}] = ProjectCollection{}
+		if item.ReadOnly || item.Status == "revoked" || strings.HasPrefix(item.ID, "legacy:") || (f.UnassignedOnly && item.CollectionID != "") {
+			continue
+		}
+		ids = append(ids, item.ID)
+		filtered = append(filtered, item)
 	}
-	if len(items) > 0 {
-		rows, err := scopedRecords(r, projectCollectionKind, RecordQuery{
-			Owners: permittedOwners(scope, f.Owner), VisitorKeys: []string{projectCollectionActorKey(scope.Actor)}, ExactVisitors: true,
-		})
+	if len(ids) > 0 && f.TagID != "" {
+		active, err := activeContentTagSet(r, scope)
 		if err != nil {
-			return "", err
+			return nil, "", err
 		}
-		for _, row := range rows {
-			var stored projectCollectionStored
-			if json.Unmarshal(row.Payload, &stored) != nil || stored.CreatorActor != scope.Actor || stored.Owner != row.Owner || stored.ID != row.ID {
-				return "", ErrUnavailable
+		if !active[f.TagID] {
+			return []Content{}, hash("inactive-tag"), nil
+		}
+		assignments, err := contentTagAssignmentsIn(r, scope, ids, map[string]bool{f.TagID: true})
+		if err != nil {
+			return nil, "", err
+		}
+		count := 0
+		for i, assignment := range assignments.Items {
+			if len(assignment.TagIDs) > 0 {
+				filtered[count] = filtered[i]
+				ids[count] = ids[i]
+				count++
 			}
-			if stored.Status == "deleted" || !scope.Allows(row.Owner) || f.Owner != "" && f.Owner != row.Owner || stored.CreatedAt.After(f.AsOf) {
-				continue
-			}
-			for _, member := range stored.Items {
-				key := workbenchContentKey{row.Owner, member.ContentID}
-				current, present := byContent[key]
-				if present && (current.ID == "" || stored.CreatedAt.After(current.CreatedAt) || stored.CreatedAt.Equal(current.CreatedAt) && stored.ID < current.ID) {
-					byContent[key] = stored.ProjectCollection
-				}
+		}
+		filtered, ids = filtered[:count], ids[:count]
+	}
+	// Mutable memberships can change between requests with the same creation snapshot.
+	sort.Strings(ids)
+	return filtered, hash(string(marshal(ids))), nil
+}
+
+// A copied folder can reference another owner's work. Match catalog candidates
+// by their global content ID across the folders the actor can currently manage.
+func addWorkbenchCollectionGroups(r Repository, scope Scope, f Filter, items []Content) error {
+	if len(items) == 0 {
+		return nil
+	}
+	type group struct {
+		id, title string
+		createdAt time.Time
+	}
+	byContent := make(map[string]group, len(items))
+	for _, item := range items {
+		byContent[item.ID] = group{}
+	}
+	rows, err := scopedRecords(r, projectCollectionKind, RecordQuery{
+		Owners: scope.Owners, VisitorKeys: []string{projectCollectionActorKey(scope.Actor)},
+		ExactVisitors: true, CollectionSourceMetadata: true,
+	})
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		var index projectCollectionIndex
+		if json.Unmarshal(row.Payload, &index) != nil || index.Marker != 1 || index.Owner != row.Owner || index.ID != row.ID || index.CreatorActor != scope.Actor || !scope.Allows(row.Owner) {
+			return ErrUnavailable
+		}
+		if index.Status != "draft" && index.Status != "published" {
+			continue
+		}
+		// New folders stay outside an existing grouped snapshot. The unassigned
+		// list tracks current filing, so newly filed works invalidate its cursor.
+		if !f.UnassignedOnly && index.CreatedAt.After(f.AsOf) {
+			continue
+		}
+		for _, id := range index.ContentIDs {
+			current, present := byContent[id]
+			if present && (current.id == "" || index.CreatedAt.After(current.createdAt) || index.CreatedAt.Equal(current.createdAt) && index.ID < current.id) {
+				byContent[id] = group{index.ID, index.Title, index.CreatedAt}
 			}
 		}
 	}
+	for i, item := range items {
+		chosen := byContent[item.ID]
+		items[i].CollectionID, items[i].CollectionTitle = chosen.id, chosen.title
+	}
+	return nil
+}
+
+func workbenchCollectionRevision(items []Content) string {
 	// The mutable collection membership cannot be reconstructed at an old
 	// snapshot. Reject a continued cursor when its visible grouping changed.
 	groups := make([]string, 0, len(items))
-	for i, item := range items {
-		collection := byContent[workbenchContentKey{item.Owner, item.ID}]
-		items[i].CollectionID, items[i].CollectionTitle = collection.ID, collection.Title
-		if collection.ID != "" {
-			groups = append(groups, item.Owner+"\x00"+item.ID+"\x00"+collection.ID+"\x00"+collection.Title)
+	for _, item := range items {
+		if item.CollectionID != "" {
+			groups = append(groups, item.Owner+"\x00"+item.ID+"\x00"+item.CollectionID+"\x00"+item.CollectionTitle)
 		}
 	}
 	sort.Strings(groups)
-	return hash(string(marshal(groups))), nil
+	return hash(string(marshal(groups)))
 }
