@@ -61,9 +61,45 @@ func QueryOrder(ctx context.Context, accessToken string, req QueryOrderRequest) 
 	if err != nil {
 		return nil, err
 	}
-	var resp QueryOrderResponse
-	if err := json.Unmarshal(raw, &resp); err != nil {
+	var wire struct {
+		QueryOrderResponse
+		Order *struct {
+			Status   *int  `json:"status"`
+			PaidTime int64 `json:"paid_time"`
+		} `json:"order"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil {
 		return nil, fmt.Errorf("virtualpay: parse query_order: %w", err)
+	}
+	resp := wire.QueryOrderResponse
+	if wire.Order != nil && wire.Order.Status != nil {
+		var nested OrderState
+		switch *wire.Order.Status {
+		case 0:
+			nested = OrderStateNotPay
+		case 1:
+			nested = OrderStatePaying
+		case 2, 3, 4:
+			nested = OrderStatePaid
+		case 5:
+			nested = OrderStateRefund
+		case 6:
+			nested = OrderStateClosed
+		default:
+			return nil, fmt.Errorf("virtualpay: unsupported order.status %d", *wire.Order.Status)
+		}
+		if resp.State != "" && resp.State != nested {
+			return nil, fmt.Errorf("virtualpay: conflicting payment states %q and %d", resp.State, *wire.Order.Status)
+		}
+		resp.State = nested
+		if wire.Order.PaidTime > 0 {
+			resp.PayTime = wire.Order.PaidTime
+		}
+	}
+	switch resp.State {
+	case OrderStateNotPay, OrderStatePaying, OrderStatePaid, OrderStateRefund, OrderStateClosed, OrderStateRevoked:
+	default:
+		return nil, fmt.Errorf("virtualpay: unsupported query_order state %q", resp.State)
 	}
 	resp.Raw = raw
 	return &resp, nil

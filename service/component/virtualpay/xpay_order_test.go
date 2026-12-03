@@ -3,6 +3,7 @@ package virtualpay
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -80,4 +81,32 @@ func TestNotifyProvideGoods_PathAndBody(t *testing.T) {
 			t.Fatalf("unexpected error: %v", err)
 		}
 	})
+}
+
+func TestQueryOrderReadsCashOrderEnvelope(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, OfferID: "offer", AppKeyProd: "test-key"})
+	for _, tc := range []struct {
+		status int
+		state  OrderState
+	}{
+		{0, OrderStateNotPay}, {1, OrderStatePaying}, {2, OrderStatePaid}, {3, OrderStatePaid}, {4, OrderStatePaid},
+		{5, OrderStateRefund}, {6, OrderStateClosed}, {99, ""},
+	} {
+		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
+			withTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				fmt.Fprintf(w, `{"errcode":0,"order":{"status":%d,"paid_time":1747000000,"paid_fee":1000}}`, tc.status)
+			}, func() {
+				got, err := QueryOrder(context.Background(), "test", QueryOrderRequest{OpenID: "openid", OutTradeNo: "vp"})
+				if tc.state == "" {
+					if err == nil {
+						t.Fatal("unknown provider status must remain retryable")
+					}
+					return
+				}
+				if err != nil || got.State != tc.state || got.PayTime != 1747000000 || len(got.Raw) == 0 {
+					t.Fatalf("want %s; response=%+v err=%v", tc.state, got, err)
+				}
+			})
+		})
+	}
 }
