@@ -124,7 +124,7 @@ func (vc *VirtualPayCompensator) tick() {
 			log.Printf("[VirtualPay] compensate get meta err: orderNo=%s err=%v", orderNo, err)
 			continue
 		}
-		// platform 留空：补偿在服务端发起，按 SandboxMode 决定 env，不感知客户端平台。
+		// 补偿使用下单时记录的环境，可恢复的代币充值使用已验签的通知。
 		state, err := advanceVirtualPayOrder(ctx, vc.cfg, vc.deps, meta, "")
 		if err != nil {
 			log.Printf("[VirtualPay] compensate err: orderNo=%s state=%s err=%v", orderNo, state, err)
@@ -155,6 +155,9 @@ func verifyRefundingOrderAgainstWechat(ctx context.Context, cfg *config.Config, 
 	if meta.OpenID == "" {
 		return "", errors.New("订单缺少 openid，无法核对微信侧状态")
 	}
+	if meta.Type == "recharge" && meta.PayMode == "short_series_coin" {
+		return "", errors.New("代币订单退款请核对微信退款推送或原始渠道凭证")
+	}
 	accessToken, err := function.GetAccessToken(cfg.Wechat.AppID, cfg.Wechat.AppSecret)
 	if err != nil {
 		return "", err
@@ -162,7 +165,7 @@ func verifyRefundingOrderAgainstWechat(ctx context.Context, cfg *config.Config, 
 	resp, err := virtualpay.QueryOrder(ctx, accessToken, virtualpay.QueryOrderRequest{
 		OpenID:     meta.OpenID,
 		OutTradeNo: orderNo,
-		Env:        pickXPayEnv(cfg, ""),
+		Env:        orderXPayEnv(cfg, meta, ""),
 	})
 	if err != nil {
 		return "", err

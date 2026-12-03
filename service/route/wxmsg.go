@@ -3,6 +3,7 @@ package route
 import (
 	"context"
 	"crypto/sha1"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -21,11 +22,15 @@ import (
 	"service/model"
 )
 
-// xpayInnerFields 解密后的明文 JSON 中我们关心的字段子集。
-//
-// 完整字段在联调阶段补齐（见历史遗留问题阶段 3.1）。
-// 当前只提取分发所必需的字段。
+type xpayCoinInfo struct {
+	Quantity    int64
+	OrigPrice   *int64
+	ActualPrice *int64
+}
+
 type xpayInnerFields struct {
+	Env        *int
+	CoinInfo   *xpayCoinInfo
 	Event      string
 	OutTradeNo string
 	OpenID     string
@@ -48,11 +53,21 @@ func extractInnerFields(b []byte) (*xpayInnerFields, error) {
 		}
 		return ""
 	}
-	return &xpayInnerFields{
-		Event:      pick("Event", "event"),
-		OutTradeNo: pick("OutTradeNo", "out_trade_no", "outTradeNo"),
-		OpenID:     pick("OpenId", "openid", "OpenID"),
-	}, nil
+	fields := &xpayInnerFields{
+		Event: pick("Event", "event"), OutTradeNo: pick("OutTradeNo", "out_trade_no", "outTradeNo"),
+		OpenID: pick("OpenId", "openid", "OpenID"),
+	}
+	if fields.Event == "xpay_coin_pay_notify" {
+		var coin struct {
+			Env      *int
+			CoinInfo *xpayCoinInfo
+		}
+		if err := json.Unmarshal(b, &coin); err != nil {
+			return nil, fmt.Errorf("invalid coin receipt: %w", err)
+		}
+		fields.Env, fields.CoinInfo = coin.Env, coin.CoinInfo
+	}
+	return fields, nil
 }
 
 // extractOuterFields 解析推送外层 JSON。
@@ -154,7 +169,7 @@ func RegisterWXMsgRoutes(v1 *gin.RouterGroup, cfg *config.Config, deps VirtualPa
 		body, err := io.ReadAll(c.Request.Body)
 		if err != nil {
 			log.Printf("[WXMsg] read body err: %v", err)
-			c.JSON(http.StatusBadRequest, gin.H{"errcode": 1, "errmsg": "invalid request"})
+			c.JSON(http.StatusBadRequest, gin.H{"ErrCode": 1, "ErrMsg": "invalid request"})
 			return
 		}
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
@@ -166,10 +181,10 @@ func RegisterWXMsgRoutes(v1 *gin.RouterGroup, cfg *config.Config, deps VirtualPa
 			if event == "" {
 				status = http.StatusBadRequest
 			}
-			c.JSON(status, gin.H{"errcode": 1, "errmsg": "notification not processed"})
+			c.JSON(status, gin.H{"ErrCode": 1, "ErrMsg": "notification not processed"})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"errcode": 0, "errmsg": "ok"})
+		c.JSON(http.StatusOK, gin.H{"ErrCode": 0, "ErrMsg": "ok"})
 	})
 }
 
@@ -217,15 +232,23 @@ func handleXPayPush(ctx context.Context, rawBody []byte, query url.Values, cfg *
 		return "", outTradeNo, openID, errors.New("push missing Event")
 	}
 
-	// 4. 业务分发（先 dispatch 再写日志，保证 dispatch 失败时下次推送能再次触发）
-	if dispatchErr := dispatchXPayEvent(ctx, event, outTradeNo, openID, cfg, deps); dispatchErr != nil {
+	// 持久保留已验签的代币通知，到账失败时客户端确认、定时任务均可重试。
+	if event == "xpay_coin_pay_notify" && deps.XPayMessageLogModel != nil {
+		if outTradeNo == "" {
+			return event, outTradeNo, openID, errors.New("missing coin order number")
+		}
+		if err := deps.XPayMessageLogModel.SaveVerifiedCoinReceipt(outTradeNo, openID, string(plain)); err != nil {
+			return event, outTradeNo, openID, fmt.Errorf("save verified coin payment: %w", err)
+		}
+	}
+	if dispatchErr := dispatchXPayEvent(ctx, inner, cfg, deps); dispatchErr != nil {
 		return event, outTradeNo, openID, dispatchErr
 	}
 
 	// 5. 写日志做审计与重复推送追踪。
 	//    幂等保护本身依赖 applyVirtualPayOrderSuccess 内的状态机锁，
 	//    本表的唯一索引仅作"重复推送计数"参考。
-	if deps.XPayMessageLogModel != nil {
+	if deps.XPayMessageLogModel != nil && event != "xpay_coin_pay_notify" {
 		insErr := deps.XPayMessageLogModel.Insert(&model.XPayMessageLog{
 			Event:      event,
 			OpenID:     openID,
@@ -242,7 +265,8 @@ func handleXPayPush(ctx context.Context, rawBody []byte, query url.Values, cfg *
 }
 
 // 已认证的充值推送和主动确认使用相同的金额、归属和幂等校验。
-func dispatchXPayEvent(ctx context.Context, event, outTradeNo, openID string, cfg *config.Config, deps VirtualPayDeps) error {
+func dispatchXPayEvent(ctx context.Context, receipt *xpayInnerFields, cfg *config.Config, deps VirtualPayDeps) error {
+	event, outTradeNo, openID := receipt.Event, receipt.OutTradeNo, receipt.OpenID
 	switch event {
 	case "xpay_coin_pay_notify", "xpay_goods_deliver_notify":
 		if outTradeNo == "" || deps.UserOrderModel == nil {
@@ -251,6 +275,12 @@ func dispatchXPayEvent(ctx context.Context, event, outTradeNo, openID string, cf
 		meta, err := deps.UserOrderModel.GetVirtualPayOrderMeta(outTradeNo)
 		if err != nil {
 			return err
+		}
+		if meta.Type == "recharge" && meta.PayMode == "short_series_coin" {
+			return settleVerifiedCoinReceipt(deps, cfg, meta, receipt)
+		}
+		if event == "xpay_coin_pay_notify" {
+			return errors.New("coin receipt does not match the order payment mode")
 		}
 		if meta.OpenID != "" && openID != "" && meta.OpenID != openID {
 			return errors.New("notification payer differs from order payer")
@@ -291,6 +321,63 @@ func dispatchXPayEvent(ctx context.Context, event, outTradeNo, openID string, cf
 		log.Printf("[WXMsg] unknown event: %s outTradeNo=%s", event, outTradeNo)
 		return nil
 	}
+}
+
+// The coin notification attests the purchased quantity. Its price fields do
+// not establish an order total. Never use a user's aggregate balance to
+// decide whether this individual recharge has been paid.
+func settleVerifiedCoinReceipt(deps VirtualPayDeps, cfg *config.Config, meta *model.VirtualPayOrderMeta, receipt *xpayInnerFields) error {
+	if receipt.Event != "xpay_coin_pay_notify" || receipt.OutTradeNo != meta.OrderNo {
+		return errors.New("coin receipt does not match order")
+	}
+	if receipt.OpenID == "" || receipt.Env == nil || receipt.CoinInfo == nil {
+		return errors.New("coin receipt missing payer, environment or quantity")
+	}
+	// Old orders did not persist the signed environment. In a mixed sandbox
+	// deployment a missing environment cannot establish which wallet it used.
+	validEnv := *receipt.Env == 0 && !cfg.VirtualPay.SandboxMode
+	if meta.XPayEnv != nil {
+		validEnv = (*meta.XPayEnv == 0 || *meta.XPayEnv == 1) && *receipt.Env == *meta.XPayEnv
+	}
+	info := receipt.CoinInfo
+	invalidPrices := (info.OrigPrice != nil && *info.OrigPrice <= 0) || (info.ActualPrice != nil && *info.ActualPrice <= 0) ||
+		(info.OrigPrice != nil && info.ActualPrice != nil && *info.ActualPrice > *info.OrigPrice)
+	if !validEnv || meta.OpenID != receipt.OpenID || info.Quantity <= 0 || info.Quantity != meta.Amount || invalidPrices {
+		if _, err := deps.UserOrderModel.MarkRechargeSettlementReview(meta.OrderNo); err != nil {
+			return fmt.Errorf("mark inconsistent coin receipt for review: %w", err)
+		}
+		return fmt.Errorf("%w: coin receipt differs from the frozen recharge", model.ErrRechargeSettlementRequiresReview)
+	}
+	if err := applyVirtualPayOrderSuccess(deps, meta.OrderNo); err != nil {
+		return err
+	}
+	if deps.XPayMessageLogModel != nil {
+		if err := deps.XPayMessageLogModel.MarkProcessed(meta.OrderNo, receipt.Event); err != nil {
+			return fmt.Errorf("acknowledge verified coin receipt: %w", err)
+		}
+	}
+	return nil
+}
+
+func advanceCoinRecharge(cfg *config.Config, deps VirtualPayDeps, meta *model.VirtualPayOrderMeta) (string, error) {
+	if deps.XPayMessageLogModel == nil {
+		return string(virtualpay.OrderStatePaying), nil
+	}
+	payload, err := deps.XPayMessageLogModel.VerifiedCoinReceipt(meta.OrderNo)
+	if errors.Is(err, sql.ErrNoRows) {
+		return string(virtualpay.OrderStatePaying), nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read verified coin receipt: %w", err)
+	}
+	receipt, err := extractInnerFields([]byte(payload))
+	if err != nil {
+		return "", err
+	}
+	if err = settleVerifiedCoinReceipt(deps, cfg, meta, receipt); err != nil {
+		return "", err
+	}
+	return string(virtualpay.OrderStatePaid), nil
 }
 
 // markVirtualPayOrderRefunded 退款收尾：订单落 refunded 终态 + 会员整单回收。
