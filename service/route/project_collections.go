@@ -54,6 +54,7 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 		trackingResponse(c, out, err)
 	})
 	collections.GET("/discover", newProjectCollectionDiscoveryHandler(svc, profiles))
+	collections.GET("/discover/members", newProjectCollectionDiscoveryMembersHandler(svc))
 	collections.POST("/:id/versions/:version/copy", func(c *gin.Context) {
 		var input tracking.ProjectCollectionCopyInput
 		if !trackingBindLimit(c, &input, 8<<10) {

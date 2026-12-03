@@ -36,22 +36,80 @@ func TestProjectCollectionDiscoveryWithMySQL(t *testing.T) {
 	if err != nil {
 		t.Fatal("could not open MySQL fixture")
 	}
-	defer db.Close()
+	t.Cleanup(func() {
+		if closeErr := db.Close(); closeErr != nil {
+			t.Errorf("close discovery fixture: %v", closeErr)
+		}
+	})
 	svc, scope := fixture(t)
 	scope.Tenant = fmt.Sprintf("collection-discovery-test-%d", time.Now().UnixNano())
 	svc.Config.Tenant = scope.Tenant
 	svc.Store = NewSQLStore(db, 1, 1)
-	for _, query := range []string{"DELETE FROM tracking_tenant_lock WHERE tenant_id=?", "DELETE FROM tracking_records WHERE tenant_id=?"} {
-		defer func(query string) {
-			if _, err := db.Exec(query, scope.Tenant); err != nil {
-				t.Errorf("remove discovery fixture: %v", err)
+	fixtureID := time.Now().UnixNano()
+	cleanupExec := func(query string, args ...any) {
+		t.Helper()
+		t.Cleanup(func() {
+			if _, cleanupErr := db.Exec(query, args...); cleanupErr != nil {
+				t.Errorf("cleanup discovery fixture: %v", cleanupErr)
 			}
-		}(query)
+		})
 	}
-	checkProjectCollectionDiscoveryPublicSnapshots(t, svc, scope)
+	insertUser := func(role string) int64 {
+		t.Helper()
+		result, insertErr := db.Exec(`INSERT INTO users(username,user_type,status,merge_status) VALUES(?,?,?,?)`,
+			fmt.Sprintf("discovery-%s-%d", role, fixtureID), "miniprogram", "active", "normal")
+		if insertErr != nil {
+			t.Fatal(insertErr)
+		}
+		id, insertErr := result.LastInsertId()
+		if insertErr != nil {
+			t.Fatal(insertErr)
+		}
+		cleanupExec(`DELETE FROM users WHERE id=?`, id)
+		return id
+	}
+	viewerID, peerID, outsiderID := insertUser("viewer"), insertUser("peer"), insertUser("outsider")
+	scope.Actor = viewerID
+	if _, err := db.Exec(`INSERT INTO user_profiles(user_id,nickname) VALUES(?,?),(?,?),(?,?)`, viewerID, "查看者", peerID, "组织同事", outsiderID, "外部成员"); err != nil {
+		t.Fatal(err)
+	}
+	cleanupExec(`DELETE FROM user_profiles WHERE user_id IN (?,?,?)`, viewerID, peerID, outsiderID)
+	result, err := db.Exec(`INSERT INTO workbench_organizations(name,enabled,starts_at_ms,expires_at_ms) VALUES(?,TRUE,?,?)`,
+		fmt.Sprintf("discovery-org-%d", fixtureID), svc.Now().Add(-time.Hour).UnixMilli(), svc.Now().Add(time.Hour).UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	organizationID, err := result.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanupExec(`DELETE FROM workbench_organizations WHERE id=?`, organizationID)
+	if _, err = db.Exec(`INSERT INTO workbench_organization_members(organization_id,user_id,enabled) VALUES(?,?,TRUE),(?,?,TRUE)`,
+		organizationID, viewerID, organizationID, peerID); err != nil {
+		t.Fatal(err)
+	}
+	cleanupExec(`DELETE FROM workbench_organization_members WHERE organization_id=?`, organizationID)
+	result, err = db.Exec(`INSERT INTO workbench_organizations(name,enabled,starts_at_ms,expires_at_ms) VALUES(?,TRUE,?,?)`,
+		fmt.Sprintf("discovery-outsider-org-%d", fixtureID), svc.Now().Add(-time.Hour).UnixMilli(), svc.Now().Add(time.Hour).UnixMilli())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsiderOrganizationID, err := result.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanupExec(`DELETE FROM workbench_organizations WHERE id=?`, outsiderOrganizationID)
+	if _, err = db.Exec(`INSERT INTO workbench_organization_members(organization_id,user_id,enabled) VALUES(?,?,TRUE)`, outsiderOrganizationID, outsiderID); err != nil {
+		t.Fatal(err)
+	}
+	cleanupExec(`DELETE FROM workbench_organization_members WHERE organization_id=?`, outsiderOrganizationID)
+	for _, query := range []string{"DELETE FROM tracking_tenant_lock WHERE tenant_id=?", "DELETE FROM tracking_records WHERE tenant_id=?"} {
+		cleanupExec(query, scope.Tenant)
+	}
+	checkProjectCollectionDiscoveryPublicSnapshots(t, svc, scope, peerID, outsiderID, organizationID)
 }
 
-func checkProjectCollectionDiscoveryPublicSnapshots(t *testing.T, svc *Service, viewer Scope) {
+func checkProjectCollectionDiscoveryPublicSnapshots(t *testing.T, svc *Service, viewer Scope, peerActors ...int64) {
 	t.Helper()
 	ctx := context.Background()
 	base := svc.Now()
@@ -59,10 +117,45 @@ func checkProjectCollectionDiscoveryPublicSnapshots(t *testing.T, svc *Service, 
 	svc.Now = func() time.Time { return now }
 	peer := viewer
 	peer.Actor++
+	if len(peerActors) > 0 {
+		peer.Actor = peerActors[0]
+	}
+	outsider := viewer
+	outsider.Actor += 2
+	if len(peerActors) > 1 {
+		outsider.Actor = peerActors[1]
+	}
+	organizationID := int64(9)
+	if len(peerActors) > 2 {
+		organizationID = peerActors[2]
+	}
+	svc.ResolveCollectionDiscoveryOrganization = func(_ context.Context, actor int64) (int64, error) {
+		if actor == viewer.Actor {
+			return organizationID, nil
+		}
+		return 0, nil
+	}
+	svc.ResolveCollectionDiscoveryMembers = func(_ context.Context, actor, memberID, afterID int64, limit int) ([]ProjectCollectionDiscoveryMember, error) {
+		if actor != viewer.Actor || limit <= 0 {
+			return []ProjectCollectionDiscoveryMember{}, nil
+		}
+		member := ProjectCollectionDiscoveryMember{MemberID: fmt.Sprint(peer.Actor), DisplayName: "组织同事"}
+		if memberID > 0 {
+			if memberID == peer.Actor {
+				return []ProjectCollectionDiscoveryMember{member}, nil
+			}
+			return []ProjectCollectionDiscoveryMember{}, nil
+		}
+		if afterID < peer.Actor {
+			return []ProjectCollectionDiscoveryMember{member}, nil
+		}
+		return []ProjectCollectionDiscoveryMember{}, nil
+	}
 	foreignOwner := peer
 	foreignOwner.Owners = []string{"owner-b"}
 	localSource := publishNativeReferenceContent(t, svc, viewer, "作品甲", "discover-local-source")
 	foreignSource := publishNativeReferenceContent(t, svc, foreignOwner, "作品乙", "discover-foreign-source")
+	outsiderSource := publishNativeReferenceContent(t, svc, outsider, "外部组织作品", "discover-outsider-source")
 	withoutCover := publishNativeReferenceContent(t, svc, viewer, "无图作品", "discover-no-cover")
 	attachCover := func(source Content, mediaID string) Content {
 		t.Helper()
@@ -118,6 +211,8 @@ func checkProjectCollectionDiscoveryPublicSnapshots(t *testing.T, svc *Service, 
 	first := publish(foreignOwner, firstDraft.ID, "discover-publish-first", firstDraft.Revision)
 	secondDraft := draft(peer, localSource, "discover-create-second", "公开合集甲", false)
 	second := publish(peer, secondDraft.ID, "discover-publish-second", secondDraft.Revision)
+	outsiderDraft := draft(outsider, outsiderSource, "discover-create-outsider", "其他组织合集", false)
+	publish(outsider, outsiderDraft.ID, "discover-publish-outsider", outsiderDraft.Revision)
 
 	now = base.Add(2 * time.Minute)
 	edit := collectionInput(peer.Owners[0], "", localSource)
@@ -168,7 +263,7 @@ func checkProjectCollectionDiscoveryPublicSnapshots(t *testing.T, svc *Service, 
 		if item.ID == latest.ID {
 			coverPosition = 1
 		}
-		if item.ItemCount != coverPosition+1 || item.PublishedAt.IsZero() {
+		if item.ItemCount != coverPosition+1 || item.PublishedAt.IsZero() || item.CuratorID != peer.Actor || item.AuthorID != fmt.Sprint(peer.Actor) || item.AuthorName != "组织同事" || page.Scope != "organization" || page.OrganizationID != fmt.Sprint(organizationID) {
 			t.Fatalf("non-public or missing count/date: %+v", item)
 		}
 		coverSource := wantCoverSources[item.ID]
@@ -186,6 +281,80 @@ func checkProjectCollectionDiscoveryPublicSnapshots(t *testing.T, svc *Service, 
 			}
 		}
 		cursor = page.NextCursor
+	}
+	filtered, err := svc.DiscoverProjectCollections(ctx, viewer, "", 10, peer.Actor)
+	if err != nil || len(filtered.Items) != 3 || filtered.SelectedMember == nil || filtered.SelectedMember.MemberID != fmt.Sprint(peer.Actor) {
+		t.Fatalf("member filter: %#v, %v", filtered, err)
+	}
+	filtered, err = svc.DiscoverProjectCollections(ctx, viewer, "", 10, peer.Actor+99)
+	if err != nil || len(filtered.Items) != 0 || filtered.SelectedMember != nil || filtered.OrganizationID != fmt.Sprint(organizationID) {
+		t.Fatalf("foreign member filter: %#v, %v", filtered, err)
+	}
+	members, err := svc.ProjectCollectionDiscoveryMembers(ctx, viewer, "", 20)
+	if err != nil || len(members.Items) != 1 || members.Items[0].MemberID != fmt.Sprint(peer.Actor) || members.Items[0].DisplayName != "组织同事" || members.OrganizationID != fmt.Sprint(organizationID) {
+		t.Fatalf("members: %#v, %v", members, err)
+	}
+	emptyMembers, err := svc.ProjectCollectionDiscoveryMembers(ctx, viewer, fmt.Sprint(peer.Actor), 20)
+	if err != nil || len(emptyMembers.Items) != 0 || emptyMembers.OrganizationID != fmt.Sprint(organizationID) {
+		t.Fatalf("empty members page: %#v, %v", emptyMembers, err)
+	}
+}
+
+func TestProjectCollectionDiscoveryMemoryRequiresOrganizationResolver(t *testing.T) {
+	svc, scope := fixture(t)
+	page, err := svc.DiscoverProjectCollections(context.Background(), scope, "", 10)
+	var response *Error
+	if !errors.As(err, &response) || response.Status != 403 || len(page.Items) != 0 || page.Scope != "organization" || page.OrganizationID != "" {
+		t.Fatalf("page=%#v err=%v", page, err)
+	}
+}
+
+func TestProjectCollectionDiscoveryLabelsEmptyPagesWithCurrentOrganization(t *testing.T) {
+	svc, scope := fixture(t)
+	organizationID := int64(9)
+	svc.ResolveCollectionDiscoveryOrganization = func(context.Context, int64) (int64, error) { return organizationID, nil }
+	svc.ResolveCollectionDiscoveryMembers = func(context.Context, int64, int64, int64, int) ([]ProjectCollectionDiscoveryMember, error) {
+		return []ProjectCollectionDiscoveryMember{}, nil
+	}
+	check := func(want string) {
+		t.Helper()
+		collections, err := svc.DiscoverProjectCollections(context.Background(), scope, "", 10)
+		if err != nil || len(collections.Items) != 0 || collections.OrganizationID != want {
+			t.Fatalf("collections=%#v err=%v", collections, err)
+		}
+		members, err := svc.ProjectCollectionDiscoveryMembers(context.Background(), scope, "", 10)
+		if err != nil || len(members.Items) != 0 || members.OrganizationID != want {
+			t.Fatalf("members=%#v err=%v", members, err)
+		}
+	}
+	check("9")
+	organizationID = 10
+	check("10")
+}
+
+func TestProjectCollectionDiscoveryKeepsValidMemberFilterWithoutCollections(t *testing.T) {
+	svc, scope := fixture(t)
+	svc.ResolveCollectionDiscoveryOrganization = func(context.Context, int64) (int64, error) { return 9, nil }
+	svc.ResolveCollectionDiscoveryMembers = func(_ context.Context, _ int64, memberID, _ int64, _ int) ([]ProjectCollectionDiscoveryMember, error) {
+		if memberID == 42 {
+			return []ProjectCollectionDiscoveryMember{{MemberID: "42", DisplayName: "新同事"}}, nil
+		}
+		return []ProjectCollectionDiscoveryMember{}, nil
+	}
+	page, err := svc.DiscoverProjectCollections(context.Background(), scope, "", 10, 42)
+	if err != nil || len(page.Items) != 0 || page.SelectedMember == nil || page.SelectedMember.MemberID != "42" || page.OrganizationID != "9" {
+		t.Fatalf("page=%#v err=%v", page, err)
+	}
+}
+
+func TestProjectCollectionDiscoveryMemberNameIsSafe(t *testing.T) {
+	if got := safeDiscoveryMemberName("  花园设计  ", 8); got != "花园设计" {
+		t.Fatal(got)
+	}
+	for _, unsafe := range []string{"", "13800138000", strings.Repeat("长", 41)} {
+		if got := safeDiscoveryMemberName(unsafe, 8); got != "成员 #8" {
+			t.Fatalf("name %q became %q", unsafe, got)
+		}
 	}
 }
 

@@ -3,6 +3,7 @@ package route
 import (
 	"context"
 	"log"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -29,8 +30,17 @@ func collectionCuratorNames(ctx context.Context, ids []int64, resolve projectNot
 func newProjectCollectionDiscoveryHandler(svc *tracking.Service, profiles projectNoteProfileResolver) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		scope := c.MustGet("workbench.scope").(tracking.Scope)
+		var memberID int64
+		if values := c.QueryArray("member_id"); len(values) > 0 {
+			id, err := strconv.ParseUint(values[0], 10, 63)
+			if len(values) != 1 || err != nil || id == 0 {
+				trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "成员标识无效"})
+				return
+			}
+			memberID = int64(id)
+		}
 		limit, _ := strconv.Atoi(c.Query("limit"))
-		out, err := svc.DiscoverProjectCollections(c.Request.Context(), scope, c.Query("cursor"), limit)
+		out, err := svc.DiscoverProjectCollections(c.Request.Context(), scope, c.Query("cursor"), limit, memberID)
 		if err == nil {
 			ids := make([]int64, 0, len(out.Items))
 			seen := map[int64]bool{}
@@ -45,6 +55,15 @@ func newProjectCollectionDiscoveryHandler(svc *tracking.Service, profiles projec
 				out.Items[i].CuratorName = names[out.Items[i].CuratorID]
 			}
 		}
+		trackingResponse(c, out, err)
+	}
+}
+
+func newProjectCollectionDiscoveryMembersHandler(svc *tracking.Service) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		scope := c.MustGet("workbench.scope").(tracking.Scope)
+		limit, _ := strconv.Atoi(c.Query("limit"))
+		out, err := svc.ProjectCollectionDiscoveryMembers(c.Request.Context(), scope, c.Query("cursor"), limit)
 		trackingResponse(c, out, err)
 	}
 }

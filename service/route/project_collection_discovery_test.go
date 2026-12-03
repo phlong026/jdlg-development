@@ -12,7 +12,19 @@ import (
 	"service/tracking"
 )
 
-func TestProjectCollectionDiscoveryRouteListsPublicCollectionsOutsideLocalOwner(t *testing.T) {
+func TestProjectCollectionDiscoveryRejectsInvalidMemberFilters(t *testing.T) {
+	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
+	viewer := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	router, _ := newProjectCollectionRouteFixture(t, &viewer)
+	for _, query := range []string{"member_id=", "member_id=0", "member_id=-1", "member_id=x", "member_id=9223372036854775808", "member_id=12&member_id=13"} {
+		r := workbenchRequest(t, router, http.MethodGet, "/workbench/project-collections/discover?"+query, nil)
+		if r.Code != http.StatusBadRequest {
+			t.Errorf("filter %q: status=%d, want 400", query, r.Code)
+		}
+	}
+}
+
+func TestProjectCollectionDiscoveryRouteListsOrganizationPeersAcrossContentOwners(t *testing.T) {
 	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
 	viewer := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
 	router, svc := newProjectCollectionRouteFixtureWithProfiles(t, &viewer, func(_ context.Context, ids []int64) (map[int64]model.UserProfilePresentation, error) {
@@ -22,6 +34,18 @@ func TestProjectCollectionDiscoveryRouteListsPublicCollectionsOutsideLocalOwner(
 		return map[int64]model.UserProfilePresentation{12: {Nickname: "庭院设计师"}, 11: {Nickname: "施工整理人"}}, nil
 	})
 	author := tracking.Scope{Tenant: viewer.Tenant, Actor: 12, Owners: []string{"owner-b"}, Manage: true}
+	svc.ResolveCollectionDiscoveryOrganization = func(_ context.Context, actor int64) (int64, error) {
+		if actor == viewer.Actor {
+			return 7, nil
+		}
+		return 0, nil
+	}
+	svc.ResolveCollectionDiscoveryMembers = func(_ context.Context, actor, memberID, afterID int64, _ int) ([]tracking.ProjectCollectionDiscoveryMember, error) {
+		if actor == viewer.Actor && afterID < author.Actor && (memberID == 0 || memberID == author.Actor) {
+			return []tracking.ProjectCollectionDiscoveryMember{{MemberID: "12", DisplayName: "林设计师"}}, nil
+		}
+		return nil, nil
+	}
 	source := publishCollectionRouteContent(t, svc, author, "公开作品", "discovery-route-publish-source")
 	ctx := context.Background()
 	source.Cover = &tracking.Asset{ID: "discovery-route-cover-000000001", Kind: "image", MIME: "image/jpeg"}
@@ -76,12 +100,36 @@ func TestProjectCollectionDiscoveryRouteListsPublicCollectionsOutsideLocalOwner(
 		}
 	}
 	page := projectCollectionRouteData[tracking.ProjectCollectionDiscoveryPage](t, r.Body.Bytes())
-	if len(page.Items) != 1 || page.Items[0].ID != draft.ID || page.Items[0].ItemCount != 1 || page.NextCursor != "" {
+	if page.Scope != "organization" || page.OrganizationID != "7" || len(page.Items) != 1 || page.Items[0].ID != draft.ID || page.Items[0].ItemCount != 1 || page.NextCursor != "" {
 		t.Fatalf("wrong visible collections: %#v", page)
+	}
+	if page.Items[0].AuthorID != "12" || page.Items[0].AuthorName != "林设计师" {
+		t.Fatalf("wrong publisher: %#v", page.Items[0])
 	}
 	if page.Items[0].Cover == nil ||
 		page.Items[0].Cover.URL != "/api/v1/miniprogram/tracking/project-collections/"+draft.ID+"/versions/"+strconv.Itoa(published.Version)+"/items/0/media/"+source.Cover.ID+"/cover" {
 		t.Fatalf("missing bounded discovery cover: %#v", page.Items[0].Cover)
+	}
+	for _, tc := range []struct {
+		member string
+		want   int
+	}{{"12", 1}, {"11", 0}, {"99", 0}} {
+		r = workbenchRequest(t, router, http.MethodGet, endpoint+"?organization_id=9&member_id="+tc.member, nil)
+		if r.Code != http.StatusOK {
+			t.Fatalf("member %s: %d %s", tc.member, r.Code, r.Body.String())
+		}
+		p := projectCollectionRouteData[tracking.ProjectCollectionDiscoveryPage](t, r.Body.Bytes())
+		if p.OrganizationID != "7" || len(p.Items) != tc.want || (p.SelectedMember != nil) != (tc.member == "12") {
+			t.Fatalf("member %s: %d %s", tc.member, r.Code, r.Body.String())
+		}
+	}
+	r = workbenchRequest(t, router, http.MethodGet, endpoint+"/members?organization_id=9", nil)
+	if r.Code != http.StatusOK {
+		t.Fatalf("member choices: %d %s", r.Code, r.Body.String())
+	}
+	members := projectCollectionRouteData[tracking.ProjectCollectionDiscoveryMembersPage](t, r.Body.Bytes())
+	if members.OrganizationID != "7" || len(members.Items) != 1 || members.Items[0].MemberID != "12" || members.Items[0].DisplayName != "林设计师" || members.NextCursor != "" {
+		t.Fatalf("wrong member choices: %#v", members)
 	}
 	r = workbenchRequest(t, router, http.MethodGet, "/workbench/project-collections/"+draft.ID, nil)
 	if r.Code != http.StatusNotFound {
@@ -112,8 +160,10 @@ func TestProjectCollectionDiscoveryRouteListsPublicCollectionsOutsideLocalOwner(
 		t.Fatalf("copy changed original work author: %s", article.Body.String())
 	}
 	viewer.Manage = false
-	r = workbenchRequest(t, router, http.MethodGet, endpoint, nil)
-	if r.Code != http.StatusForbidden {
-		t.Fatalf("discovery bypassed workspace permission: %d %s", r.Code, r.Body.String())
+	for _, path := range []string{endpoint, endpoint + "/members"} {
+		r = workbenchRequest(t, router, http.MethodGet, path, nil)
+		if r.Code != http.StatusForbidden {
+			t.Fatalf("workspace permission for %s: %d %s", path, r.Code, r.Body.String())
+		}
 	}
 }

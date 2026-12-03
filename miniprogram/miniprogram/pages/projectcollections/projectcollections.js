@@ -28,6 +28,8 @@ const initial = () => ({
   error: '', notice: '', collections: [], directoryRows: [], workTargets: [], workDragTargets: [], workPicker: null, filingWork: false, workDragKey: '', workTargetID: '', workDragTitle: '', nextCursor: '', editing: false, managing: false,
   collectionSearch: '', withdrawnOnly: false, revokedCount: 0, expandedCollectionIDs: [], managementCollection: null, managementChildren: [], managementFolderRows: [], managementSourceItems: [], managementItems: [], managementFilter: 'all', managementSearch: '',
   collectionTab: 'mine', discoverItems: [], discoverCursor: '', discoverLoaded: false, discoverLoading: false,
+  discoverOrganizationID: '', discoverMembers: [], discoverMemberChoices: allDiscoverMembers(), discoverMemberID: '', discoverMemberName: '全部成员', discoverMemberSelectorName: '全部成员',
+  discoverMemberCursor: '', discoverMemberPickerOpen: false, discoverMembersLoading: false, discoverMembersError: '',
   discoverError: '', discoverCopyError: '', copyingCollectionID: '', copyOwnerIndex: 0,
   quickCreateOpen: false, quickTitle: '', quickParentID: '', quickParentTitle: '', quickBusy: false,
   tagManagerOpen: false, dragID: '', dragTarget: '', dragMode: '', dragTitle: '', dragY: 0, dragCanRoot: false,
@@ -71,6 +73,16 @@ const collectionSummary = item => {
 const formatLabel = item => ({ gallery: '图集笔记', video: '视频笔记', article: '文章', note: '项目笔记', document: '文件' }[item.presentation || item.type] || '内容');
 const collectionOrder = item => Number(item.sort_order) || (Date.parse(item.created_at) || 0) * 1000;
 const newestCreated = (a, b) => collectionOrder(b) - collectionOrder(a) || String(a.collection_id).localeCompare(String(b.collection_id));
+function allDiscoverMembers() { return [{ member_id: '', display_name: '全部成员', selector_name: '全部成员' }]; }
+function discoveryOrganizationID(page) {
+  const id = String(page?.organization_id || '');
+  if (!/^[1-9]\d*$/.test(id)) throw Object.assign(new Error('合集组织范围未确认，请更新服务后重试'), { unsafeDiscovery: true });
+  return id;
+}
+function discoverySelectedMember(page, expectedID) {
+  const id = String(page?.selected_member?.member_id || ''), name = String(page?.selected_member?.display_name || '').trim();
+  return id === expectedID && /^[1-9]\d*$/.test(id) && name ? { member_id: id, display_name: name } : null;
+}
 
 Page({
   data: initial(),
@@ -87,12 +99,12 @@ Page({
     if (this.account !== token) {
       this.account = token; this.loaded = false; this.createKey = ''; this.publishKey = '';
       this.stopWorkPreviews();
-      this._discoverRequest = null; this._copyRequest = null; this._copyAttempts = null; this._restoreAttempt = null; this._memberships = null; this._detailTrail = []; this._filing = null;
+      this._discoverRequest = null; this._discoverMemberRequest = null; this._copyRequest = null; this._copyAttempts = null; this._restoreAttempt = null; this._memberships = null; this._detailTrail = []; this._filing = null;
       this.setData(initial());
     }
     this.epoch = (this.epoch || 0) + 1;
     if (!token) { this.setData({ loginRequired: true, loading: false }); return; }
-    if (this.data.collectionTab === 'others') return this.loadDiscover();
+    if (this.data.collectionTab === 'others') return this.refreshDiscover();
     return this.loadHome(this.epoch);
   },
   onHide() {
@@ -101,8 +113,8 @@ Page({
     this.cancelWorkDrag();
     this.cancelCollectionDrag();
     this.visible = false; this.epoch = (this.epoch || 0) + 1;
-    this._discoverRequest = null; this._copyRequest = null;
-    this.setData({ workPicker: null, filingWork: false, loadingMore: false, busy: false, candidateLoading: false, quickBusy: false, discoverLoading: false, copyingCollectionID: '', ...initialMovePicker() });
+    this._discoverRequest = null; this._discoverMemberRequest = null; this._copyRequest = null;
+    this.setData({ workPicker: null, filingWork: false, loadingMore: false, busy: false, candidateLoading: false, quickBusy: false, discoverLoading: false, discoverMembersLoading: false, discoverMemberPickerOpen: false, copyingCollectionID: '', ...initialMovePicker() });
   },
   onUnload() { this.stopWorkPreviews(); this.cancelWorkDrag(); this.cancelCollectionDrag(); this.visible = false; this.epoch = (this.epoch || 0) + 1; this.setData({ workPicker: null, filingWork: false, quickBusy: false, ...initialMovePicker() }); },
   currentRequest(epoch) { return this.visible && epoch === this.epoch && this.account === String(wx.getStorageSync('token') || ''); },
@@ -406,33 +418,154 @@ Page({
     const tab = event.currentTarget.dataset.tab;
     if (!['mine', 'others'].includes(tab) || tab === this.data.collectionTab || !this.currentRequest(this.epoch)
       || this.data.pendingItem || this.data.editing || this.data.managing || this.data.quickCreateOpen || this.data.tagManagerOpen) return;
-    this._discoverRequest = null; this._copyRequest = null;
+    this._discoverRequest = null; this._discoverMemberRequest = null; this._copyRequest = null;
     this.setData({ collectionTab: tab, discoverLoading: false, copyingCollectionID: '', discoverCopyError: '' });
-    if (tab === 'others' && !this.data.discoverLoaded) return this.loadDiscover();
+    if (tab === 'others') return this.refreshDiscover();
+  },
+  discoveryReset(organizationID = '', preserveSelection = false, pickerOpen = false) {
+    this._discoverRequest = null; this._discoverMemberRequest = null;
+    this._retryDiscoverMore = false; this._retryDiscoverMembersMore = false;
+    const memberID = preserveSelection ? this.data.discoverMemberID : '';
+    const memberSelectorName = preserveSelection ? this.data.discoverMemberSelectorName : '全部成员';
+    this.setData({ discoverOrganizationID: organizationID, discoverItems: [], discoverCursor: '', discoverLoaded: false, discoverLoading: false,
+      discoverError: '', discoverMembers: [], discoverMemberChoices: allDiscoverMembers(), discoverMemberCursor: '', discoverMemberPickerOpen: pickerOpen,
+      discoverMembersLoading: false, discoverMembersError: '', discoverMemberID: memberID, discoverMemberSelectorName: memberSelectorName,
+      discoverMemberName: memberID ? '正在确认…' : '全部成员', discoverCopyError: '', copyingCollectionID: '' });
+  },
+  refreshDiscover() {
+    this.discoveryReset(this.data.discoverOrganizationID, true, false);
+    return this.loadDiscover();
+  },
+  openDiscoverMemberPicker() {
+    if (!this.currentRequest(this.epoch) || this.data.collectionTab !== 'others' || this._copyRequest) return;
+    this.discoveryReset(this.data.discoverOrganizationID, true, true);
+    return this.loadDiscoverMembers();
+  },
+  closeDiscoverMemberPicker() {
+    this._discoverMemberRequest = null;
+    const shouldRestore = !this.data.discoverItems.length && !this.data.discoverLoading;
+    this.setData({ discoverMemberPickerOpen: false, discoverMembersLoading: false, discoverMembersError: '',
+      discoverMemberName: this.data.discoverMemberID ? this.data.discoverMemberSelectorName : '全部成员' });
+    if (shouldRestore) return this.loadDiscover();
+  },
+  async loadDiscoverMembers(more = false) {
+    const epoch = this.epoch, cursor = more ? this.data.discoverMemberCursor : '';
+    if (!this.currentRequest(epoch) || this.data.collectionTab !== 'others' || !this.data.discoverMemberPickerOpen
+      || this._discoverMemberRequest || (more && !cursor)) return;
+    const request = this._discoverMemberRequest = {};
+    const expectedOrganizationID = this.data.discoverOrganizationID;
+    const current = () => this.currentRequest(epoch) && this.data.collectionTab === 'others' && this._discoverMemberRequest === request;
+    this._retryDiscoverMembersMore = more;
+    this.setData({ discoverMembersLoading: true, discoverMembersError: '' });
+    try {
+      const page = await api.discoverCollectionMembers({ cursor, limit: 50 });
+      if (!current()) return;
+      const organizationID = discoveryOrganizationID(page);
+      const organizationChanged = !!expectedOrganizationID && organizationID !== expectedOrganizationID;
+      if (organizationChanged) {
+        this._discoverMemberRequest = null;
+        this.discoveryReset(organizationID, false, true);
+        if (more) return Promise.all([this.loadDiscoverMembers(), this.loadDiscover()]);
+      }
+      const append = more && !organizationChanged;
+      const members = append ? this.data.discoverMembers.slice() : [], ids = new Set(members.map(item => item.member_id));
+      for (const item of page.items || []) {
+        const id = String(item?.member_id || ''), name = String(item?.display_name || '').trim();
+        if (!/^[1-9]\d*$/.test(id) || !name || ids.has(id)) continue;
+        ids.add(id); members.push({ member_id: id, display_name: name });
+      }
+      const next = String(page.next_cursor || '');
+      if (next && next === cursor) throw new Error('成员列表分页异常，请重试');
+      const nameCounts = members.reduce((counts, item) => counts.set(item.display_name, (counts.get(item.display_name) || 0) + 1), new Map());
+      const choices = [{ member_id: '', display_name: '全部成员', selector_name: '全部成员' }, ...members.map(item => ({ ...item,
+        selector_name: nameCounts.get(item.display_name) > 1 ? item.display_name + '（成员 #' + item.member_id + '）' : item.display_name }))];
+      const selected = choices.find(item => item.member_id === this.data.discoverMemberID);
+      const resetRemovedMember = !!this.data.discoverMemberID && !next && !selected;
+      this.setData({ discoverOrganizationID: organizationID, discoverMembers: members, discoverMemberChoices: choices, discoverMemberCursor: next,
+        discoverMemberID: resetRemovedMember ? '' : this.data.discoverMemberID,
+        discoverMemberSelectorName: selected ? selected.selector_name : resetRemovedMember ? '全部成员' : this.data.discoverMemberSelectorName,
+        discoverMemberName: selected ? selected.selector_name : resetRemovedMember ? '全部成员' : this.data.discoverMemberName,
+        ...(resetRemovedMember ? { discoverItems: [], discoverCursor: '', discoverLoaded: false, discoverError: '' } : {}) });
+      if (!append || resetRemovedMember) {
+        this._discoverRequest = null;
+        await this.loadDiscover();
+      }
+    } catch (error) {
+      if (current()) {
+        if (error.statusCode === 401 || error.statusCode === 403 || error.unsafeDiscovery) this.discoveryReset('', false, true);
+        else this._retryDiscoverMembersMore = more && !!this.data.discoverMemberCursor;
+        this.setData({ discoverMembersError: error.message || '组织成员加载失败' });
+      }
+    } finally {
+      if (current()) {
+        this._discoverMemberRequest = null;
+        this.setData({ discoverMembersLoading: false });
+      }
+    }
+  },
+  loadMoreDiscoverMembers() { return this.loadDiscoverMembers(true); },
+  retryDiscoverMembers() { return this.loadDiscoverMembers(this._retryDiscoverMembersMore === true); },
+  setDiscoverMember(event) {
+    const id = String(event.currentTarget.dataset.id || '');
+    const choice = this.data.discoverMemberChoices.find(item => item.member_id === id);
+    if (!choice || !this.currentRequest(this.epoch)) return;
+    if (choice.member_id === this.data.discoverMemberID) { this.closeDiscoverMemberPicker(); return; }
+    this._discoverRequest = null;
+    this.setData({ discoverMemberPickerOpen: false, discoverMemberID: choice.member_id, discoverMemberName: choice.selector_name || choice.display_name,
+      discoverMemberSelectorName: choice.selector_name || choice.display_name,
+      discoverItems: [], discoverCursor: '', discoverLoaded: false, discoverLoading: false, discoverError: '', discoverCopyError: '' });
+    return this.loadDiscover();
   },
   async loadDiscover(more = false) {
     const epoch = this.epoch, cursor = more ? this.data.discoverCursor : '';
     if (!this.currentRequest(epoch) || this.data.collectionTab !== 'others' || this._discoverRequest || (more && !cursor)) return;
     const request = this._discoverRequest = {};
+    const memberID = this.data.discoverMemberID, expectedOrganizationID = this.data.discoverOrganizationID;
     const current = () => this.currentRequest(epoch) && this.data.collectionTab === 'others' && this._discoverRequest === request;
     this._retryDiscoverMore = more;
     this.setData({ discoverLoading: true, discoverError: '' });
     try {
-      const page = await api.discoverCollections({ cursor, limit: 20 });
+      const query = { cursor, limit: 20 };
+      if (memberID) query.member_id = memberID;
+      const page = await api.discoverCollections(query);
       if (!current()) return;
+      if (page.scope !== 'organization') throw Object.assign(new Error('合集组织范围未确认，请更新服务后重试'), { unsafeDiscovery: true });
+      const organizationID = discoveryOrganizationID(page);
+      if (expectedOrganizationID && organizationID !== expectedOrganizationID) {
+        this._discoverRequest = null;
+        this.discoveryReset(organizationID, false, this.data.discoverMemberPickerOpen);
+        return this.loadDiscover();
+      }
+      const selectedMember = memberID ? discoverySelectedMember(page, memberID) : null;
+      if (memberID && !selectedMember) {
+        this._discoverRequest = null;
+        this.discoveryReset(organizationID, false, this.data.discoverMemberPickerOpen);
+        return this.loadDiscover();
+      }
       const seen = new Set((more ? this.data.discoverItems : []).map(item => item.collection_id));
       const incoming = [];
       for (const item of page.items || []) {
-        if (!item.collection_id || seen.has(item.collection_id)) continue;
+        const authorID = String(item?.author_id || ''), authorName = String(item?.author_name || '').trim();
+        if (!item.collection_id || !/^[1-9]\d*$/.test(authorID) || !authorName || seen.has(item.collection_id)) continue;
+        if (memberID && authorID !== memberID) throw Object.assign(new Error('发布人筛选结果异常，请重试'), { unsafeDiscovery: true });
         seen.add(item.collection_id);
-        incoming.push({ ...item, dateLabel: String(item.published_at || '').slice(0, 10) });
+        incoming.push({ ...item, author_id: authorID, author_name: authorName, dateLabel: String(item.published_at || '').slice(0, 10) });
       }
       const items = more ? this.data.discoverItems.concat(incoming) : incoming;
       const next = String(page.next_cursor || '');
       if (next && next === cursor) throw new Error('分页暂不可用，请重试');
-      this.setData({ discoverItems: items, discoverCursor: next, discoverLoaded: true });
+      const verifiedSelectorName = selectedMember && this.data.discoverMemberSelectorName.startsWith(selectedMember.display_name + '（')
+        ? this.data.discoverMemberSelectorName : selectedMember?.display_name;
+      this.setData({ discoverOrganizationID: organizationID,
+        ...(selectedMember ? { discoverMemberName: verifiedSelectorName, discoverMemberSelectorName: verifiedSelectorName } : {}),
+        discoverItems: items, discoverCursor: next, discoverLoaded: true });
     } catch (error) {
-      if (current()) this.setData({ discoverError: error.message || '公开合集加载失败' });
+      if (current()) {
+        if (error.statusCode === 401 || error.statusCode === 403 || error.unsafeDiscovery) this.discoveryReset('', false, false);
+        else if (!more) this.discoveryReset(expectedOrganizationID, true, false);
+        else this._retryDiscoverMore = !!this.data.discoverCursor;
+        this.setData({ discoverLoaded: false, discoverError: error.message || '公开合集加载失败' });
+      }
     } finally {
       if (current()) {
         this._discoverRequest = null;

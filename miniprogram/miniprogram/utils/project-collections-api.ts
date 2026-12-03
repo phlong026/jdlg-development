@@ -48,6 +48,7 @@ function workbenchContext() { return request(WORKBENCH + '/context'); }
 function listCandidates(query) { return request(collectionPath() + '/candidates' + queryString(query)); }
 function listCollections(query) { return request(collectionPath() + queryString(query)); }
 function discoverCollections(query) { return request(collectionPath() + '/discover' + queryString(query)); }
+function discoverCollectionMembers(query) { return request(collectionPath() + '/discover/members' + queryString(query)); }
 function copyPublishedCollection(id, version, input) {
   return request(collectionPath(id) + '/versions/' + Number(version) + '/copy', 'POST', input);
 }
@@ -137,7 +138,7 @@ function mediaURL(value, rendition) {
 module.exports = {
   ORIGIN, WORKBENCH, PUBLIC, MAX_ITEMS, request, workbenchContext,
   listCandidates, listCollections, listAllCollections, organizeCollections, getCollection, saveCollection, deleteCollectionDraft, deleteCollection, dissolveCollection, reorderCollection,
-  discoverCollections, copyPublishedCollection,
+  discoverCollections, discoverCollectionMembers, copyPublishedCollection,
   listContentTags, createContentTag, renameContentTag, deleteContentTag, contentTagAssignments, batchContentTags,
   previewCollection, publishCollection, revokeCollection, restoreCollection, moveCollectionItem, downloadItemPreview,
   readPublishedCollection, openPublishedItem, mutationKey, mediaURL,

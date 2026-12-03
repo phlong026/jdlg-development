@@ -41,6 +41,9 @@ type Service struct {
 	Now                       func() time.Time
 	// Tests only: take the staged deletion path even when the atomic plan fits.
 	forceStagedDeletion bool
+
+	ResolveCollectionDiscoveryMembers      ProjectCollectionDiscoveryMemberResolver
+	ResolveCollectionDiscoveryOrganization func(context.Context, int64) (int64, error)
 }
 
 func New(store Store, cfg Config) *Service {

@@ -64,6 +64,15 @@ test('collection API signs management and published-reader calls', async () => {
   });
 });
 
+test('collection discovery signs organization member filters and member pagination', async () => {
+  const { api, requests, signatures } = loadAPI();
+  await api.discoverCollections({ cursor: 'next', limit: 20, member_id: '43' });
+  await api.discoverCollectionMembers({ cursor: '43', limit: 50 });
+  assert.equal(signatures[0].route, '/api/v1/miniprogram/workbench/project-collections/discover?cursor=next&limit=20&member_id=43');
+  assert.equal(signatures[1].route, '/api/v1/miniprogram/workbench/project-collections/discover/members?cursor=43&limit=50');
+  assert.match(requests[1].url, /\/discover\/members\?cursor=43&limit=50$/);
+});
+
 test('collection API exposes the server message and status for conflict recovery', async () => {
   const { api, requests } = loadAPI(false);
   const pending = api.getCollection('collection-1');

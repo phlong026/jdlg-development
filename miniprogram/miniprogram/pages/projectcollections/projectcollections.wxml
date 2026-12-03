@@ -1,5 +1,5 @@
 <block wx:if="{{__profileAccessMounted}}">
-<page-meta page-style="{{dragID || workDragKey ? 'overflow: hidden;' : ''}}" />
+<page-meta page-style="{{dragID || workDragKey || discoverMemberPickerOpen ? 'overflow: hidden;' : ''}}" />
 <view class="page {{dragID ? 'dragging' : ''}}">
   <navigation-bar title="{{editing ? (current ? '编辑合集' : '新建合集') : managing ? '合集详情' : dragID ? '我的合集' : (pendingItem ? '加入合集' : '内容创作')}}" back="{{true}}" custom-back="{{true}}" bind:back="goBack" background="#fbfaf7" />
   <view class="body">
@@ -15,6 +15,10 @@
         <button class="collection-tab {{collectionTab === 'others' ? 'active' : ''}}" data-tab="others" bindtap="switchCollectionTab" role="tab" aria-selected="{{collectionTab === 'others'}}">他人</button>
       </view>
       <block wx:if="{{collectionTab === 'others' && !pendingItem}}">
+        <view class="discover-filter">
+          <text>发布人</text>
+          <button class="discover-filter-button" bindtap="openDiscoverMemberPicker" disabled="{{discoverLoading || !!copyingCollectionID}}">{{discoverMemberName}} ›</button>
+        </view>
         <view wx:if="{{discoverItems.length && ownerChoices.length}}" class="discover-owner">
           <text>复制到</text>
           <picker wx:if="{{ownerChoices.length > 1}}" range="{{ownerChoices}}" range-key="display_name" value="{{copyOwnerIndex}}" bindchange="setCopyOwner" disabled="{{!!copyingCollectionID}}" aria-label="选择复制目标">
@@ -23,7 +27,7 @@
           <text wx:else>{{ownerChoices[copyOwnerIndex].display_name}}</text>
         </view>
         <view wx:if="{{discoverLoading && !discoverItems.length}}" class="state" role="status">正在加载公开合集…</view>
-        <view wx:elif="{{discoverLoaded && !discoverItems.length && !discoverError}}" class="empty"><text class="empty-title">暂无公开合集</text></view>
+        <view wx:elif="{{discoverLoaded && !discoverItems.length && !discoverError}}" class="empty"><text class="empty-title">{{discoverMemberID ? '该成员暂无公开合集' : '本组织暂无其他成员的公开合集'}}</text></view>
         <view wx:if="{{discoverCopyError}}" class="error" role="status">{{discoverCopyError}}</view>
         <view wx:for="{{discoverItems}}" wx:key="collection_id" class="discover-card">
           <view class="discover-card-main">
@@ -31,7 +35,7 @@
             <view class="discover-copy">
               <text class="discover-title">{{item.title}}</text>
               <text wx:if="{{item.description}}" class="discover-description">{{item.description}}</text>
-              <view class="discover-meta"><text wx:if="{{item.curator_name}}">整理人 · {{item.curator_name}}</text><text>{{item.item_count}} 项</text><text wx:if="{{item.dateLabel}}">{{item.dateLabel}} 发布</text></view>
+              <view class="discover-meta"><text class="discover-author">发布人：{{item.author_name}}</text><text>{{item.item_count}} 项</text><text wx:if="{{item.dateLabel}}">{{item.dateLabel}} 发布</text></view>
             </view>
           </view>
           <view class="discover-actions">
@@ -196,6 +200,19 @@
         <button class="secondary" bindtap="closeMoveCollectionPicker" disabled="{{busy}}">取消</button>
         <button class="primary" bindtap="confirmMoveCollection" disabled="{{busy || movePickerSelectedID === null}}">确认移动</button>
       </view>
+    </view>
+  </view>
+  <view wx:if="{{discoverMemberPickerOpen}}" class="mask discover-member-mask" catchtap="closeDiscoverMemberPicker">
+    <view class="discover-member-sheet" catchtap="noop" role="dialog" aria-label="选择合集发布人">
+      <view class="discover-member-head"><text>选择发布人</text><button bindtap="closeDiscoverMemberPicker" aria-label="关闭发布人筛选">×</button></view>
+      <scroll-view scroll-y class="discover-member-list" enhanced show-scrollbar>
+        <button wx:for="{{discoverMemberChoices}}" wx:key="member_id" class="discover-member-option {{discoverMemberID === item.member_id ? 'selected' : ''}}" data-id="{{item.member_id}}" bindtap="setDiscoverMember">
+          <text>{{item.selector_name || item.display_name}}</text><text>{{discoverMemberID === item.member_id ? '✓' : ''}}</text>
+        </button>
+        <view wx:if="{{discoverMembersLoading && !discoverMembers.length}}" class="section-empty">正在加载组织成员…</view>
+        <view wx:if="{{discoverMembersError}}" class="error"><text>{{discoverMembersError}}</text><button class="secondary" bindtap="retryDiscoverMembers">重试</button></view>
+        <button wx:if="{{discoverMemberCursor && !discoverMembersError}}" class="load-more" bindtap="loadMoreDiscoverMembers" loading="{{discoverMembersLoading}}" disabled="{{discoverMembersLoading}}">加载更多成员</button>
+      </scroll-view>
     </view>
   </view>
   <note-organization visible="{{tagManagerOpen}}" mode="tags-manage" items="{{[]}}" bind:close="closeTagManager" bind:complete="completeTagManager" />

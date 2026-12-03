@@ -1,6 +1,6 @@
 # 公开项目合集服务边界与接口
 
-更新日期：2026-12-03。本文记录公开合集、原目录恢复和单篇归类的后端契约。[合集、批量整理与标签扩展](collection-tags-20261128/README.md)
+更新日期：2026-12-03。本文记录组织内公开合集与成员筛选、原目录恢复和单篇归类的后端契约。[合集、批量整理与标签扩展](collection-tags-20261128/README.md)
 
 ## 1. 数据和权限边界
 
@@ -56,6 +56,7 @@
 | `GET` | `/api/v1/miniprogram/workbench/project-collections/candidates` | `ProjectCollectionCandidates` |
 | `GET` | `/api/v1/miniprogram/workbench/project-collections` | `ProjectCollections` |
 | `GET` | `/api/v1/miniprogram/workbench/project-collections/discover` | `DiscoverProjectCollections` |
+| `GET` | `/api/v1/miniprogram/workbench/project-collections/discover/members` | `ProjectCollectionDiscoveryMembers` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections` | `SaveProjectCollection(..., "", ...)` |
 | `GET` | `/api/v1/miniprogram/workbench/project-collections/{id}` | `ProjectCollection` |
 | `PATCH` | `/api/v1/miniprogram/workbench/project-collections/{id}` | `SaveProjectCollection(..., id, ...)` |
@@ -82,7 +83,14 @@
 
 打开单个作品的 GET 在合集及发布版本仍可访问、指定位置无可打开作品时，返回 HTTP 404、`code: 404`、`msg: "合集作品不可访问"` 及 `data.reason: "project_collection_item_unavailable"`。错误只标识请求位置不可用，客户端可保留目录并继续浏览其他作品。目录本身不可访问、路径参数格式无效以及正文或媒体请求失败时，沿用各自已有的错误响应。
 
-「他人」发现列表沿用已登录的工作台授权，仅返回同租户内其他创作者当前公开发布的合集版本。每项包含 `collection_id`、`title`、`description`、`version`、`published_at`、`item_count` 和可选的 `cover.url`，有效版本和可见字段取自发布快照。`cover.url` 只指向合集范围内的有界 JPEG 端点，读取时继续校验合集状态和固定来源，不返回原始媒体地址、源内容标识、草稿标题、归属或协作者。自动选定的封面和旧版本封面按快照中实际引用该图片的条目位置生成 URL。结果按发布日期降序，用 `cursor` 和 `limit` 翻页，默认 20 项，最多 50 项。响应的 `next_cursor` 为空表示没有下一页。
+### 本组织的公开合集与发布人
+
+「内容创作 → 合集 → 他人」按登录账号当前生效的工作台组织列出其他已启用成员的公开合集。合集由创建者发布，每个合集显示最新的公开版本。服务端在每次查询时核对组织和成员资格，然后按发布日期降序分页。已登录账号失去工作台权限或有效组织资格时，两个接口均返回 403。客户收到的公开分享卡片仍通过合集阅读接口打开。
+
+- `GET …/discover` 省略 `member_id` 时显示全部符合条件的合集。传入一个正整数成员 ID 时仅显示此人的合集。选中本人、组织外成员或已停用成员时返回空列表。无效或重复的 `member_id` 返回 400。
+- 合集响应包含 `scope: "organization"`、`items` 和 `next_cursor`。按有效成员筛选时，即使该成员没有公开合集，仍返回 `selected_member` 的 `member_id` 和 `display_name`。每张卡片的 `author_id` 为字符串，`author_name` 为当前成员昵称，缺少可展示的昵称时使用「成员 #编号」。合集的 `collection_id`、`title`、`description`、`version`、`published_at`、`item_count` 和可选的 `cover.url` 来自有效发布快照。封面读取时会复核合集和作品状态。
+- `GET …/discover/members` 返回可选成员，包括尚未公开过合集的人。每项含字符串 `member_id` 和 `display_name`，按成员 ID 升序排列。界面按 `member_id` 筛选，同名成员可分别选择。
+- 两个接口均返回字符串 `organization_id`，并支持 `limit` 和 `cursor`，默认每页 20 项，最多 50 项。下一页传回相应接口返回的 `next_cursor`。更换发布人时从第一页开始。小程序核对响应中的组织标识，账号转组织后重新加载该组织的第一页。
 
 ## 5. C07 分享归因与统计
 
