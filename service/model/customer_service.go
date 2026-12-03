@@ -28,6 +28,7 @@ const (
 	CustomerLeadTypeIdentityPending = "identity_pending"
 
 	CustomerLeadPhoneSourceNone          = "none"
+	CustomerLeadPhoneSourceOnlineOnly    = "online_only"
 	CustomerLeadPhoneSourceUserProvided  = "user_provided"
 	CustomerLeadPhoneSourceAccountBound  = "account_bound"
 	CustomerLeadPhoneSourceLegacyUnknown = "legacy_unknown"
@@ -113,6 +114,7 @@ type CustomerLeadCreateInput struct {
 	Name                    string
 	Phone                   string
 	PhoneSource             string
+	ContactMethod           string `json:"-"`
 	PhoneConsentRevision    int64
 	Wechat                  string
 	EnterpriseWechatContact string
@@ -463,11 +465,41 @@ CREATE TABLE IF NOT EXISTS business_contact_consents (
 }
 
 func (m *CustomerServiceModel) CreateLead(input *CustomerLeadCreateInput) (int64, error) {
-	return m.createLeadOn(m.DB, input, false)
+	if input == nil || input.UserID <= 0 {
+		return m.createLeadOn(m.DB, input, false)
+	}
+	tx, err := m.DB.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	// Serialize first-time inserts and updates with consent changes and intent
+	// conversion, including online requests that never read an account phone.
+	if err := ensureBusinessContactConsentRow(tx, input.UserID); err != nil {
+		return 0, err
+	}
+	id, err := m.createLeadOn(tx, input, false)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 func normalizeCustomerLeadPhoneMetadata(input *CustomerLeadCreateInput, allowAccountBound bool) {
 	if input == nil {
+		return
+	}
+	// Only the consent-locked path can supply the account number. An
+	// unavailable account callback becomes the same durable online preference.
+	verifiedAccountPhone := allowAccountBound && input.PhoneSource == CustomerLeadPhoneSourceAccountBound &&
+		input.PhoneConsentRevision > 0 && strings.TrimSpace(input.Phone) != ""
+	if input.ContactMethod == "online" || (input.ContactMethod == "account_phone" && !verifiedAccountPhone) {
+		input.Phone = ""
+		input.PhoneSource = CustomerLeadPhoneSourceOnlineOnly
+		input.PhoneConsentRevision = 0
 		return
 	}
 	if strings.TrimSpace(input.Phone) == "" {
@@ -497,19 +529,28 @@ func (m *CustomerServiceModel) createLeadOn(db customerLeadDB, input *CustomerLe
 	if input == nil {
 		return 0, errors.New("customer lead input is nil")
 	}
+	id, err := m.findExistingLeadIDOn(db, input.UserID, input.SessionNo, input.SourceTaskNo)
+	if err != nil {
+		return 0, err
+	}
+	return m.saveLeadOn(db, input, allowAccountBound, id)
+}
+
+func (m *CustomerServiceModel) saveLeadOn(db customerLeadDB, input *CustomerLeadCreateInput, allowAccountBound bool, existingID int64) (int64, error) {
+	if input.ContactMethod == "provided_phone" && strings.TrimSpace(input.Phone) == "" {
+		return 0, errors.New("customer callback number is missing")
+	}
 	normalizeCustomerLeadPhoneMetadata(input, allowAccountBound)
 	input.IntentLevel = m.AnalyzeLeadIntentFromInput(input).Level
 	identityType, err := m.lookupIdentityTypeOn(db, input.UserID)
 	if err != nil {
 		return 0, err
 	}
-	if id, err := m.findExistingLeadIDOn(db, input.UserID, input.SessionNo, input.SourceTaskNo); err != nil {
-		return 0, err
-	} else if id > 0 {
-		if err := m.updateExistingLeadOn(db, id, input, identityType); err != nil {
+	if existingID > 0 {
+		if err := m.updateExistingLeadOn(db, existingID, input, identityType); err != nil {
 			return 0, err
 		}
-		return id, m.backfillLeadIDForEventsOn(db, id, input.UserID, input.SessionNo, input.SourceTaskNo)
+		return existingID, m.backfillLeadIDForEventsOn(db, existingID, input.UserID, input.SessionNo, input.SourceTaskNo)
 	}
 	result, err := db.Exec(`
 		INSERT INTO customer_leads (
@@ -757,12 +798,12 @@ func (m *CustomerServiceModel) updateExistingLead(id int64, input *CustomerLeadC
 }
 
 func (m *CustomerServiceModel) updateExistingLeadOn(db customerLeadDB, id int64, input *CustomerLeadCreateInput, identityType string) error {
+	if err := updateLeadPhoneOn(db, id, input); err != nil {
+		return err
+	}
 	_, err := db.Exec(`
 		UPDATE customer_leads
 		SET name = IF(? = '', name, ?),
-		    phone_source = CASE WHEN ? = '' THEN phone_source WHEN ? = 'user_provided' OR phone = '' OR phone_source IN ('none', 'account_bound', 'legacy_unknown') THEN ? ELSE phone_source END,
-		    phone_consent_revision = CASE WHEN ? = '' THEN phone_consent_revision WHEN ? = 'user_provided' OR phone = '' OR phone_source IN ('none', 'account_bound', 'legacy_unknown') THEN ? ELSE phone_consent_revision END,
-		    phone = CASE WHEN ? = '' THEN phone WHEN ? = 'user_provided' OR phone = '' OR phone_source IN ('none', 'account_bound', 'legacy_unknown') THEN ? ELSE phone END,
 		    wechat = IF(? = '', wechat, ?),
 		    enterprise_wechat_contact = IF(? = '', enterprise_wechat_contact, ?),
 		    demand_summary = IF(? = '', demand_summary, ?),
@@ -782,9 +823,6 @@ func (m *CustomerServiceModel) updateExistingLeadOn(db customerLeadDB, id int64,
 		WHERE id = ?
 	`,
 		strings.TrimSpace(input.Name), strings.TrimSpace(input.Name),
-		strings.TrimSpace(input.Phone), strings.TrimSpace(input.PhoneSource), strings.TrimSpace(input.PhoneSource),
-		strings.TrimSpace(input.Phone), strings.TrimSpace(input.PhoneSource), input.PhoneConsentRevision,
-		strings.TrimSpace(input.Phone), strings.TrimSpace(input.PhoneSource), strings.TrimSpace(input.Phone),
 		strings.TrimSpace(input.Wechat), strings.TrimSpace(input.Wechat),
 		strings.TrimSpace(input.EnterpriseWechatContact), strings.TrimSpace(input.EnterpriseWechatContact),
 		strings.TrimSpace(input.DemandSummary), strings.TrimSpace(input.DemandSummary),
@@ -802,6 +840,31 @@ func (m *CustomerServiceModel) updateExistingLeadOn(db customerLeadDB, id int64,
 		identityType, identityType,
 		id,
 	)
+	return err
+}
+
+const mayEnrichAccountPhoneSQL = `phone_source <> 'online_only' AND (phone = '' OR phone_source IN ('none', 'account_bound', 'legacy_unknown'))`
+
+func updateLeadPhoneOn(db customerLeadDB, id int64, input *CustomerLeadCreateInput) error {
+	phone := strings.TrimSpace(input.Phone)
+	explicit := input.ContactMethod == "online" || input.ContactMethod == "provided_phone" || input.ContactMethod == "account_phone"
+	if !explicit && phone == "" {
+		return nil
+	}
+	query := `UPDATE customer_leads SET phone = ?, phone_source = ?, phone_consent_revision = ? WHERE id = ?`
+	if !explicit {
+		// Ordinary drafts and sales conversion may enrich an older open lead.
+		// Only another deliberate consultation can reopen phone follow-up.
+		if input.PhoneSource == CustomerLeadPhoneSourceUserProvided {
+			// An autosave can repeat a previously typed number after the customer
+			// selected a different callback. Preserve the selected number and its
+			// export restrictions until the next explicit request.
+			query += ` AND phone_source <> 'online_only' AND (phone = '' OR phone_source IN ('none', 'legacy_unknown'))`
+		} else {
+			query += ` AND ` + mayEnrichAccountPhoneSQL
+		}
+	}
+	_, err := db.Exec(query, phone, input.PhoneSource, input.PhoneConsentRevision, id)
 	return err
 }
 

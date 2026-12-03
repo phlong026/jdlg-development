@@ -388,7 +388,7 @@ func TestLeadPhoneAutofillContract(t *testing.T) {
 	content := string(source)
 	for _, want := range []string{
 		"CreateLeadWithBusinessContact",
-		`strings.TrimSpace(req.Phone) == ""`,
+		`req.Phone = strings.TrimSpace(req.Phone)`,
 	} {
 		if !strings.Contains(content, want) {
 			t.Fatalf("phone autofill contract missing %q", want)

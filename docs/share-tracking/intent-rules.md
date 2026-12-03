@@ -80,7 +80,7 @@
 ## 真实业务接入边界
 
 - 收藏只在现有收藏业务提交成功后调用 ConfirmFavorite；客户端不能提交“成功”事件。
-- 独立 `POST /customer-service/consultation-requests` 表示明确主动请求人工咨询。父路由在 CreateLead 和服务端 consultation_request_submitted 业务事件均成功后，调用 ConfirmConsultation(ctx, entryToken, authenticatedAccount, leadID)。普通 lead 自动保存、生成图和通用 /events 不调用这个 hook。
+- 用户主动提交人工咨询时，`POST /customer-service/consultation-requests/with-contact-method` 保存线索和 `consultation_request_submitted` 业务事件。服务端兼容旧客户端的 `/consultation-requests`。线索和证明均保存成功后，服务端用登录账号、阅读凭据和线索 ID 核验归属。作品阅读入口还须匹配该次阅读的公开作品 ID 和版本。缺凭据或归属无法核实时，已提交的咨询仍可跟进，该次咨询不计入访客意向。自动暂存需求、生成图和普通客户端事件沿用各自的统计口径。
 - ConfirmConsultation 验证 entry token、有效期、可信账号一致、删除墓碑以及非预览/自访；归属和会话来自服务端 entry，不相信客户端 session_no、owner 或 tenant。仅保存 lead ID 与会话，不传入电话号码、需求或备注正文。
 - 每次查询及重算会复核真实源：收藏必须仍存在于同账号/目标的 user_favorites（取消是硬删除）；咨询 lead 必须仍属同账号且为 new/contacted/converted 状态。已取消、已删除或 invalid 的源即时排除。源库查询失败时整个查询返回 503，不能继续显示旧高/中标签；复核使用原请求取消信号、总计 2 秒预算及现有 tracking SQL 事务连接，不额外占用第二个连接。
 - 同一 lead 只贡献首次成功记录；现有 CreateLead 会复用 lead，所以后续同 lead 请求保守少计，不声称逐次提交计数。按业务 ID 幂等防止重试刷新成功时间。采集失败不阻断原业务。

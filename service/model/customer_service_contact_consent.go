@@ -47,9 +47,10 @@ func sameBusinessContactConsentChoice(state businessContactConsentState, accepte
 
 func ensureBusinessContactConsentRow(tx *sql.Tx, userID int64) error {
 	_, err := tx.Exec(`
-		INSERT IGNORE INTO business_contact_consents
+		INSERT INTO business_contact_consents
 			(user_id, accepted, revision, purpose, consent_version, updated_at)
 		VALUES (?, 0, 0, ?, ?, NOW())
+		ON DUPLICATE KEY UPDATE user_id = business_contact_consents.user_id
 	`, userID, BusinessContactConsentPurpose, BusinessContactConsentVersion)
 	return err
 }
@@ -161,13 +162,9 @@ func refreshExistingLeadAccountPhoneOn(tx *sql.Tx, leadID int64, phone string, r
 	if leadID <= 0 || phone == "" || revision <= 0 {
 		return nil
 	}
-	_, err := tx.Exec(`
-		UPDATE customer_leads
-		SET phone = ?, phone_source = ?, phone_consent_revision = ?, updated_at = NOW()
-		WHERE id = ?
-		  AND (phone = '' OR phone_source IN ('none', 'account_bound', 'legacy_unknown'))
-	`, phone, CustomerLeadPhoneSourceAccountBound, revision, leadID)
-	return err
+	return updateLeadPhoneOn(tx, leadID, &CustomerLeadCreateInput{
+		Phone: phone, PhoneSource: CustomerLeadPhoneSourceAccountBound, PhoneConsentRevision: revision,
+	})
 }
 
 // CreateLeadWithBusinessContact keeps the authorization decision, account
@@ -176,6 +173,10 @@ func (m *CustomerServiceModel) CreateLeadWithBusinessContact(input *CustomerLead
 	if m == nil || m.DB == nil || input == nil || input.UserID <= 0 {
 		return 0, false, errors.New("business contact lead store unavailable")
 	}
+	if input.ContactMethod == "online" || input.ContactMethod == "provided_phone" {
+		id, err := m.CreateLead(input)
+		return id, false, err
+	}
 	tx, err := m.DB.Begin()
 	if err != nil {
 		return 0, false, err
@@ -183,6 +184,8 @@ func (m *CustomerServiceModel) CreateLeadWithBusinessContact(input *CustomerLead
 	defer tx.Rollback()
 	// This operation owns only account-bound phone reuse. User-provided phone
 	// values must go through ordinary CreateLead with explicit provenance.
+	owned := *input
+	input = &owned
 	input.Phone = ""
 	input.PhoneSource = CustomerLeadPhoneSourceNone
 	input.PhoneConsentRevision = 0
@@ -190,8 +193,21 @@ func (m *CustomerServiceModel) CreateLeadWithBusinessContact(input *CustomerLead
 	if err != nil {
 		return 0, false, err
 	}
+	existingID, err := m.findExistingLeadIDOn(tx, input.UserID, input.SessionNo, input.SourceTaskNo)
+	if err != nil {
+		return 0, false, err
+	}
+	mayUseBoundPhone := validBusinessContactConsent(state)
+	if mayUseBoundPhone && existingID > 0 && input.ContactMethod == "" {
+		// Do not even read the bound number if this ordinary submission
+		// must retain an online-only or user-provided contact preference.
+		err := tx.QueryRow(`SELECT `+mayEnrichAccountPhoneSQL+` FROM customer_leads WHERE id=?`, existingID).Scan(&mayUseBoundPhone)
+		if err != nil {
+			return 0, false, err
+		}
+	}
 	usedBoundPhone := false
-	if validBusinessContactConsent(state) {
+	if mayUseBoundPhone {
 		phone, phoneErr := accountPhoneOn(tx, input.UserID)
 		if phoneErr != nil {
 			return 0, false, phoneErr
@@ -203,7 +219,7 @@ func (m *CustomerServiceModel) CreateLeadWithBusinessContact(input *CustomerLead
 			usedBoundPhone = true
 		}
 	}
-	leadID, err := m.createLeadOn(tx, input, true)
+	leadID, err := m.saveLeadOn(tx, input, true, existingID)
 	if err != nil {
 		return 0, false, err
 	}

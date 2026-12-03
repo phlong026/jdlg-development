@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"service/model"
+	"service/tracking"
 )
 
 type linearizedConsentStore struct {
@@ -168,6 +169,77 @@ func TestBoundPhoneRequiresExplicitBusinessContactConsent(t *testing.T) {
 	}
 }
 
+func TestConsultationHonorsContactMethodForThisRequest(t *testing.T) {
+	for _, tc := range []struct {
+		method, extra string
+		consent       bool
+		status        int
+		wantPhone     string
+	}{
+		{"online", "", true, 200, ""},
+		{"account_phone", "", false, 200, ""},
+		{"account_phone", "", true, 200, "13800000000"},
+		{"online", `,"phone":"13900000000"`, true, 400, ""},
+		{"provided_phone", `,"phone":"13900000001"`, false, 200, "13900000001"},
+		{"provided_phone", "", true, 400, ""},
+		{"provided_phone", `,"phone":"invalid"`, true, 400, ""},
+		{"unknown", "", true, 400, ""},
+		{"", "", true, 400, ""},
+	} {
+		t.Run(tc.method+tc.extra, func(t *testing.T) {
+			store := &consultationStoreFixture{contactConsent: tc.consent}
+			router := gin.New()
+			router.Use(func(c *gin.Context) { c.Set("code_session", &model.CodeSession{UserID: 41}); c.Next() })
+			registerCustomerLeadRoutes(router.Group("/api"), store, nil, nil)
+			body := `{"demand_summary":"咨询作品","contact_method":"` + tc.method + `"` + tc.extra + `}`
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/customer-service/consultation-requests/with-contact-method", strings.NewReader(body)))
+			if w.Code != tc.status {
+				t.Fatalf("HTTP %d, want %d: %s", w.Code, tc.status, w.Body.String())
+			}
+			if tc.status != 200 {
+				if store.leadCalls != 0 || store.eventCalls != 0 {
+					t.Fatal("invalid method created a request")
+				}
+				return
+			}
+			if store.lastLead == nil || store.lastLead.Phone != tc.wantPhone || len(store.consentWrites) != 0 {
+				t.Fatal("request choice did not govern phone use independently of stored consent")
+			}
+			effective := tc.method
+			if tc.method == "account_phone" && tc.wantPhone == "" {
+				effective = "online"
+			}
+			if len(store.submitAttempts) != 1 || store.submitAttempts[0].Payload["contact_method"] != effective ||
+				!strings.Contains(w.Body.String(), `"contact_method":"`+effective+`"`) {
+				t.Fatalf("effective callback method must match the saved receipt: %s", w.Body.String())
+			}
+		})
+	}
+}
+
+func TestLegacyContactPhoneChangesOnlyOnExplicitConsultation(t *testing.T) {
+	for _, tc := range []struct{ path, extra, want string }{
+		{"/consultation-requests", "", "provided_phone"},
+		{"/leads", `,"contact_method":"provided_phone"`, ""},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			store := &consultationStoreFixture{}
+			router := gin.New()
+			router.Use(func(c *gin.Context) { c.Set("code_session", &model.CodeSession{UserID: 41}); c.Next() })
+			registerCustomerLeadRoutes(router.Group("/api"), store, nil, nil)
+			req := httptest.NewRequest(http.MethodPost, "/api/customer-service"+tc.path,
+				strings.NewReader(`{"demand_summary":"请回电","phone":" 13900000001 "`+tc.extra+"}"))
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusOK || store.lastLead == nil || store.lastLead.ContactMethod != tc.want ||
+				store.lastLead.Phone != "13900000001" || strings.Contains(w.Body.String(), "contact_method") {
+				t.Fatal("the legacy receipt must remain compatible and only a consultation may override an explicit contact choice")
+			}
+		})
+	}
+}
+
 func TestBusinessContactConsentCanBeReadAndWithdrawn(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	store := &consultationStoreFixture{contactConsent: true}
@@ -289,6 +361,7 @@ func TestConsultationHookOnlyAfterExplicitCommittedRequest(t *testing.T) {
 		status                  int
 	}{
 		{"confirmed", "consultation-requests", `{"demand_summary":"test demand","user_id":999}`, "opaque", 41, false, true, 200},
+		{"reader without a content reference still saves", "consultation-requests", `{"source":"content_reader","demand_summary":"test"}`, "opaque", 41, false, false, 200},
 		{"automatic lead never high", "leads", `{"demand_summary":"test","payload":{"reason":"handoff_human"}}`, "opaque", 41, false, false, 200},
 		{"generic client event never high", "events", `{"event_type":"lead_submit","lead_id":73}`, "opaque", 41, false, false, 400},
 		{"commit failed", "consultation-requests", `{"demand_summary":"test"}`, "opaque", 41, true, false, 500},
@@ -307,7 +380,10 @@ func TestConsultationHookOnlyAfterExplicitCommittedRequest(t *testing.T) {
 				}
 				c.Next()
 			})
-			registerCustomerLeadRoutes(router.Group("/api"), store, func(ctx context.Context, token string, account, lead int64) error {
+			registerCustomerLeadRoutes(router.Group("/api"), store, func(ctx context.Context, token string, account, lead int64, content ...tracking.ConsultationContent) error {
+				if len(content) != 0 {
+					t.Errorf("ordinary consultation passed a content reference: %+v", content)
+				}
 				if token != "opaque" {
 					t.Errorf("unexpected token")
 				}
@@ -327,6 +403,9 @@ func TestConsultationHookOnlyAfterExplicitCommittedRequest(t *testing.T) {
 			}
 			if tc.path == "consultation-requests" && store.eventCalls > 1 && store.lastEvent != "consultation_request_submitted" {
 				t.Fatal("proof not fixed by server")
+			}
+			if tc.name == "reader without a content reference still saves" && (store.leadCalls != 1 || store.lastEvent != "consultation_request_submitted") {
+				t.Fatal("missing content reference prevented the consultation from being saved")
 			}
 			if store.leadCalls > 0 && store.eventCalls > 0 && store.events[0] != "lead_submit" {
 				t.Fatal("existing lead funnel event lost")
@@ -357,7 +436,11 @@ func TestConsultationAnalyticsNeverBlocksBusinessResponse(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	defer close(release)
-	registerCustomerLeadRoutes(router.Group("/api"), &consultationStoreFixture{}, func(context.Context, string, int64, int64) error { close(entered); <-release; return nil }, nil)
+	registerCustomerLeadRoutes(router.Group("/api"), &consultationStoreFixture{}, func(context.Context, string, int64, int64, ...tracking.ConsultationContent) error {
+		close(entered)
+		<-release
+		return nil
+	}, nil)
 	req := httptest.NewRequest(http.MethodPost, "/api/customer-service/consultation-requests", strings.NewReader(`{"demand_summary":"test"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Tracking-Token", "opaque")
@@ -394,9 +477,14 @@ func TestContentConsultationRequiresPublishedVersionAndStoresOnlySafeReference(t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := &consultationStoreFixture{}
+			targets := make(chan []tracking.ConsultationContent, 1)
 			router := gin.New()
 			router.Use(func(c *gin.Context) { c.Set("code_session", &model.CodeSession{UserID: 41}); c.Next() })
-			registerCustomerLeadRoutes(router.Group("/api"), store, nil, nil, func(_ context.Context, id string, version int) error {
+			confirmed := func(_ context.Context, _ string, _, _ int64, ref ...tracking.ConsultationContent) error {
+				targets <- ref
+				return nil
+			}
+			registerCustomerLeadRoutes(router.Group("/api"), store, confirmed, nil, func(_ context.Context, id string, version int) error {
 				if tc.valid && id == "content-0001" && version == 7 {
 					return nil
 				}
@@ -404,6 +492,7 @@ func TestContentConsultationRequiresPublishedVersionAndStoresOnlySafeReference(t
 			})
 			req := httptest.NewRequest(http.MethodPost, "/api/customer-service/consultation-requests", strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Tracking-Token", "entry-fixture")
 			rec := httptest.NewRecorder()
 			router.ServeHTTP(rec, req)
 			if rec.Code != tc.status {
@@ -422,6 +511,15 @@ func TestContentConsultationRequiresPublishedVersionAndStoresOnlySafeReference(t
 			ref := plan["contentRef"].(map[string]interface{})
 			if ref["contentId"] != "content-0001" || ref["version"] != 7 {
 				t.Fatalf("wrong safe reference: %#v", ref)
+			}
+			select {
+			case got := <-targets:
+				want := tracking.ConsultationContent{ID: "content-0001", Version: 7}
+				if len(got) != 1 || got[0] != want {
+					t.Fatalf("tracking received %v, want the validated version", got)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("tracking did not receive the published version")
 			}
 		})
 	}

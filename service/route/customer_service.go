@@ -55,28 +55,41 @@ type businessContactLeadStore interface {
 	CreateLeadWithBusinessContact(input *model.CustomerLeadCreateInput) (leadID int64, usedBoundPhone bool, err error)
 }
 
+func validConsultationMethod(method, suppliedPhone string) bool {
+	switch method {
+	case "":
+		return true // older clients submit typed numbers without a method
+	case "online", "account_phone":
+		return suppliedPhone == ""
+	case "provided_phone":
+		return isValidPhone(suppliedPhone)
+	default:
+		return false
+	}
+}
+
 var errInvalidConsultationContent = errors.New("咨询内容已不可访问")
 
-func sanitizeContentConsultation(ctx context.Context, source string, payload map[string]interface{}, validate publishedContentValidator) error {
+func sanitizeContentConsultation(ctx context.Context, source string, payload map[string]interface{}, validate publishedContentValidator) (*tracking.ConsultationContent, error) {
 	if len(payload) == 0 {
-		return nil
+		return nil, nil
 	}
 	plan, ok := payload["consultation_plan"].(map[string]interface{})
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	ref, ok := plan["contentRef"].(map[string]interface{})
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	contentID, _ := ref["contentId"].(string)
 	versionValue, _ := ref["version"].(float64)
 	version := int(versionValue)
 	if strings.TrimSpace(source) != "content_reader" || !validConsultationContentID(contentID) || versionValue != float64(version) || version < 1 || validate == nil {
-		return errInvalidConsultationContent
+		return nil, errInvalidConsultationContent
 	}
 	if err := validate(ctx, contentID, version); err != nil {
-		return errInvalidConsultationContent
+		return nil, errInvalidConsultationContent
 	}
 	// Content consultation stores a stable public snapshot reference only. Client
 	// titles, body text, share credentials and visitor identity are not trusted.
@@ -88,7 +101,7 @@ func sanitizeContentConsultation(ctx context.Context, source string, payload map
 			"version":   version,
 		},
 	}
-	return nil
+	return &tracking.ConsultationContent{ID: contentID, Version: version}, nil
 }
 
 func validConsultationContentID(value string) bool {
@@ -232,8 +245,11 @@ func registerCustomerLeadRoutes(r *gin.RouterGroup, customerServiceModel custome
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"id": id}})
 	})
 
-	createLead := func(isConsultation bool) gin.HandlerFunc {
-		return func(c *gin.Context) {
+	const draftPath = "/leads"
+	const contactChoicePath = "/consultation-requests/with-contact-method"
+	registerLead := func(path string) {
+		isConsultation := path != draftPath
+		group.POST(path, func(c *gin.Context) {
 			if customerServiceModel == nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "智能客服服务不可用"})
 				return
@@ -246,6 +262,7 @@ func registerCustomerLeadRoutes(r *gin.RouterGroup, customerServiceModel custome
 			var req struct {
 				Name                    string                 `json:"name"`
 				Phone                   string                 `json:"phone"`
+				ContactMethod           string                 `json:"contact_method"`
 				Wechat                  string                 `json:"wechat"`
 				EnterpriseWechatContact string                 `json:"enterprise_wechat_contact"`
 				DemandSummary           string                 `json:"demand_summary" binding:"required"`
@@ -270,8 +287,16 @@ func registerCustomerLeadRoutes(r *gin.RouterGroup, customerServiceModel custome
 			if source == "" {
 				source = "customer_service"
 			}
-			if err := sanitizeContentConsultation(c.Request.Context(), source, req.Payload, validateContent); err != nil {
-				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
+			content, contentErr := sanitizeContentConsultation(c.Request.Context(), source, req.Payload, validateContent)
+			if contentErr != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": contentErr.Error()})
+				return
+			}
+			// A choice for this consultation can restrict phone use but cannot grant it.
+			req.Phone = strings.TrimSpace(req.Phone)
+			if (path == contactChoicePath && req.ContactMethod == "") ||
+				(isConsultation && !validConsultationMethod(req.ContactMethod, req.Phone)) {
+				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "请选择有效的咨询联系方式"})
 				return
 			}
 			leadInput := &model.CustomerLeadCreateInput{
@@ -294,10 +319,18 @@ func registerCustomerLeadRoutes(r *gin.RouterGroup, customerServiceModel custome
 				Status:                  req.Status,
 				Remark:                  req.Remark,
 			}
+			if isConsultation {
+				leadInput.ContactMethod = req.ContactMethod
+				if req.ContactMethod == "" && req.Phone != "" {
+					// Older consultation forms supply a one-time phone without a method.
+					leadInput.ContactMethod = "provided_phone"
+				}
+			}
 			var id int64
 			var err error
-			if strings.TrimSpace(req.Phone) == "" && contactLeadStore != nil {
-				id, _, err = contactLeadStore.CreateLeadWithBusinessContact(leadInput)
+			usedAccountPhone := false
+			if !(isConsultation && req.ContactMethod == "online") && req.Phone == "" && contactLeadStore != nil {
+				id, usedAccountPhone, err = contactLeadStore.CreateLeadWithBusinessContact(leadInput)
 			} else {
 				id, err = customerServiceModel.CreateLead(leadInput)
 			}
@@ -316,6 +349,16 @@ func registerCustomerLeadRoutes(r *gin.RouterGroup, customerServiceModel custome
 				DemandSummary: req.DemandSummary,
 				Payload:       req.Payload,
 			}
+			effectiveMethod := req.ContactMethod
+			if effectiveMethod == "account_phone" && !usedAccountPhone {
+				effectiveMethod = "online"
+			}
+			if isConsultation && req.ContactMethod != "" {
+				if submit.Payload == nil {
+					submit.Payload = make(map[string]interface{})
+				}
+				submit.Payload["contact_method"] = effectiveMethod
+			}
 			_, eventErr := customerServiceModel.CreateEvent(&submit)
 			if eventErr != nil {
 				// lead_submit 是"提交线索"统计和列表排序的依据，不能静默丢失。
@@ -324,6 +367,9 @@ func registerCustomerLeadRoutes(r *gin.RouterGroup, customerServiceModel custome
 				minimal := submit
 				minimal.DemandSummary = ""
 				minimal.Payload = nil
+				if isConsultation && req.ContactMethod != "" {
+					minimal.Payload = map[string]interface{}{"contact_method": effectiveMethod}
+				}
 				_, eventErr = customerServiceModel.CreateEvent(&minimal)
 			}
 			if eventErr != nil {
@@ -339,17 +385,21 @@ func registerCustomerLeadRoutes(r *gin.RouterGroup, customerServiceModel custome
 					UserID: codeSession.UserID, LeadID: id, SessionNo: req.SessionNo,
 					EventType: "consultation_request_submitted", Source: source,
 				})
-				if proofErr == nil && confirmed != nil {
-					confirmConsultationAfterCommit(confirmed, c.GetHeader("X-Tracking-Token"), codeSession.UserID, id)
+				if proofErr == nil && (source != "content_reader" || content != nil) {
+					confirmConsultationAfterCommit(confirmed, c.GetHeader("X-Tracking-Token"), codeSession.UserID, id, content)
 				}
 			}
-			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{"id": id}})
-		}
+			receipt := gin.H{"id": id}
+			if isConsultation && req.ContactMethod != "" {
+				receipt["contact_method"] = effectiveMethod
+			}
+			c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": receipt})
+		})
 	}
-	group.POST("/leads", createLead(false))
-	// A dedicated business command distinguishes an explicit request for human
-	// consultation from automatic requirement drafts and image-generation leads.
-	group.POST("/consultation-requests", createLead(true))
+	registerLead(draftPath)
+	registerLead("/consultation-requests")
+	// Older servers must reject new contact choices before a lead can be saved.
+	registerLead(contactChoicePath)
 }
 
 func RegisterPublicCustomerServiceRoutes(r *gin.RouterGroup, customerServiceModel *model.CustomerServiceModel) {

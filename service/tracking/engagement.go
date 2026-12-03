@@ -70,11 +70,17 @@ func (s *Service) ConfirmFavorite(ctx context.Context, token string, account int
 	})
 }
 
+// ConsultationContent identifies the published version validated when the consultation was saved.
+type ConsultationContent struct {
+	ID      string
+	Version int
+}
+
 // ConfirmConsultation is called only after an explicit consultation request has
 // committed. Generic lead autosaves, generated plans and client event labels are
 // not consultation success. The caller supplies the authenticated account and
 // committed lead ID; personal lead fields never enter tracking payloads.
-func (s *Service) ConfirmConsultation(ctx context.Context, token string, account, leadID int64) error {
+func (s *Service) ConfirmConsultation(ctx context.Context, token string, account, leadID int64, content ...ConsultationContent) error {
 	if !s.Config.Enabled || account <= 0 || leadID <= 0 {
 		return fail(403, "业务采集不可用")
 	}
@@ -85,6 +91,12 @@ func (s *Service) ConfirmConsultation(ctx context.Context, token string, account
 		}
 		if en.Account != account || en.Visitor != "u:"+strconv.FormatInt(account, 10) {
 			return fail(403, "咨询账号与访问上下文不一致")
+		}
+		if en.Route == publishedReaderRoute || len(content) > 0 {
+			if en.Route != publishedReaderRoute || len(content) != 1 || content[0].ID == "" || content[0].Version <= 0 ||
+				en.Content != content[0].ID || en.Version != content[0].Version {
+				return fail(409, "咨询作品版本与阅读上下文不一致")
+			}
 		}
 		if en.Preview || en.Self {
 			return fail(403, "预览或自访不计业务结果")
