@@ -137,11 +137,16 @@ const formatDateTime = (value?: string | null) => {
     return date.toLocaleString('zh-CN');
 };
 
-const canRefundVirtualPayOrder = (order: Pick<OrderListItem, 'pay_channel' | 'pay_mode' | 'type' | 'status'>) => (
+const needsFundReview = (order: Pick<OrderListItem, 'type' | 'settlement_version'>) => (
+    order.type === 'recharge' && Number(order.settlement_version || 0) === 4
+);
+
+const canRefundVirtualPayOrder = (order: Pick<OrderListItem, 'pay_channel' | 'pay_mode' | 'type' | 'status' | 'settlement_version'>) => (
     order.pay_channel === 'virtualpay'
     && order.pay_mode === 'short_series_coin'
     && order.type === 'recharge'
     && order.status === 'success'
+    && !needsFundReview(order)
 );
 
 const emptySummary: OrderSummary = {
@@ -170,7 +175,7 @@ const getFilterSummary = (params: {
     if (params.status !== 'all') parts.push(`状态：${formatStatus(params.status).label}`);
     if (params.payChannel !== 'all') parts.push(`支付通道：${formatPayChannel(params.payChannel)}`);
     if (params.start || params.end) parts.push(`日期：${params.start || '不限'} ~ ${params.end || '不限'}`);
-    if (params.onlyExceptions) parts.push('仅看异常单（含卡发货/卡退款）');
+    if (params.onlyExceptions) parts.push('仅看异常单（含待资金核对/卡发货/卡退款）');
     return parts.length > 0 ? parts.join(' ｜ ') : '当前正在查看全部订单数据。';
 };
 
@@ -819,7 +824,7 @@ const OrderCenter: React.FC = () => {
                     <button type="button" className="stat-item stat-item-action" onClick={() => { if (!onlyExceptions) handleToggleExceptions(); }} title="点击查看全部异常单">
                         <span className="stat-label">待处理异常</span>
                         <span className="stat-value is-danger">{fundStats?.exception_count ?? '-'}</span>
-                        <span className="stat-sub">失败 + 待处理 + 卡发货/卡退款</span>
+                        <span className="stat-sub">待资金核对 + 失败 + 待处理 + 卡发货/卡退款</span>
                     </button>
                     </div>
 
@@ -878,16 +883,18 @@ const OrderCenter: React.FC = () => {
                             <div className="empty-state">暂无订单记录</div>
                         ) : records.map((record) => {
                             const cardStatusMeta = formatStatus(record.status);
+                            const cardNeedsFundReview = needsFundReview(record);
                             const cardStuckRefunding = record.status === 'refunding';
-                            const cardAdvancable = record.pay_channel === 'virtualpay' && (record.status === 'pending' || record.status === 'delivering');
+                            const cardAdvancable = !cardNeedsFundReview && record.pay_channel === 'virtualpay' && (record.status === 'pending' || record.status === 'delivering');
                             return (
                                 <article
                                     key={record.id}
-                                    className={`order-card ${record.status === 'failed' ? 'row-alert-failed' : record.status === 'pending' || record.status === 'delivering' || record.status === 'refunding' ? 'row-alert-pending' : ''}`}
+                                    className={`order-card ${cardNeedsFundReview || record.status === 'failed' ? 'row-alert-failed' : record.status === 'pending' || record.status === 'delivering' || record.status === 'refunding' ? 'row-alert-pending' : ''}`}
                                 >
                                     <div className="order-card-head">
                                         <span className="order-card-type">{formatOrderTypeLine(record.type, record.order_category)}</span>
                                         <span className={`status-badge ${cardStatusMeta.className}`}>{cardStatusMeta.label}</span>
+                                        {cardNeedsFundReview && <span className="status-badge status-failed">待资金核对</span>}
                                     </div>
                                     <div className="order-card-amount">
                                         <strong>{formatAmountYuan(record.amount_fen)}</strong>
@@ -930,9 +937,9 @@ const OrderCenter: React.FC = () => {
                                                 <span>{actingOrderId === record.id ? '推进中...' : '立即推进'}</span>
                                             </button>
                                         )}
-                                        <button className="btn-action btn-ticket" onClick={() => void handleCreateSupportTicket(record)} disabled={creatingTicketOrderId === record.id} title="转异常工单">
+                                        <button className="btn-action btn-ticket" onClick={() => void handleCreateSupportTicket(record)} disabled={creatingTicketOrderId === record.id} title={cardNeedsFundReview ? '转资金核对工单；关闭工单不会自动发放或退款' : '转异常工单'}>
                                             <FiAlertCircle size={14} />
-                                            <span>{creatingTicketOrderId === record.id ? '转单中...' : '转工单'}</span>
+                                            <span>{creatingTicketOrderId === record.id ? '转单中...' : cardNeedsFundReview ? '转资金核对工单' : '转工单'}</span>
                                         </button>
                                         {canRefundVirtualPayOrder(record) && (
                                             <button className="btn-action btn-ticket" onClick={() => void openRefundPreview(record)} disabled={refundingOrderId === record.id} title="虚拟支付退款（先展示影响清单）">
@@ -982,10 +989,11 @@ const OrderCenter: React.FC = () => {
                             ) : (
                                 records.map((record) => {
                                     const statusMeta = formatStatus(record.status);
+                                    const requiresReview = needsFundReview(record);
                                     const isStuckRefunding = record.status === 'refunding';
-                                    const isAdvancable = record.pay_channel === 'virtualpay' && (record.status === 'pending' || record.status === 'delivering');
+                                    const isAdvancable = !requiresReview && record.pay_channel === 'virtualpay' && (record.status === 'pending' || record.status === 'delivering');
                                     return (
-                                        <tr key={record.id} className={record.status === 'failed' ? 'row-alert-failed' : record.status === 'pending' || record.status === 'delivering' || record.status === 'refunding' ? 'row-alert-pending' : ''}>
+                                        <tr key={record.id} className={requiresReview || record.status === 'failed' ? 'row-alert-failed' : record.status === 'pending' || record.status === 'delivering' || record.status === 'refunding' ? 'row-alert-pending' : ''}>
                                             <td>
                                                 {record.pay_channel === 'virtualpay' ? (
                                                     <button
@@ -1045,6 +1053,7 @@ const OrderCenter: React.FC = () => {
                                             </td>
                                             <td>
                                                 <span className={`status-badge ${statusMeta.className}`}>{statusMeta.label}</span>
+                                                {requiresReview && <span className="status-badge status-failed">待资金核对</span>}
                                             </td>
                                             <td>
                                                 <div className="order-title-cell">
@@ -1086,10 +1095,10 @@ const OrderCenter: React.FC = () => {
                                                         className="btn-action btn-ticket"
                                                         onClick={() => void handleCreateSupportTicket(record)}
                                                         disabled={creatingTicketOrderId === record.id}
-                                                        title="转异常工单"
+                                                        title={requiresReview ? '转资金核对工单；关闭工单不会自动发放或退款' : '转异常工单'}
                                                     >
                                                         <FiAlertCircle size={14} />
-                                                        <span>{creatingTicketOrderId === record.id ? '转单中...' : '转工单'}</span>
+                                                        <span>{creatingTicketOrderId === record.id ? '转单中...' : requiresReview ? '转资金核对工单' : '转工单'}</span>
                                                     </button>
                                                     {canRefundVirtualPayOrder(record) && (
                                                         <button
@@ -1131,6 +1140,7 @@ const OrderCenter: React.FC = () => {
                                     <h3>
                                         订单详情
                                         {detailOrder && <span className={`status-badge ${formatStatus(detailOrder.status).className}`}>{formatStatus(detailOrder.status).label}</span>}
+                                        {detailOrder && needsFundReview(detailOrder) && <span className="status-badge status-failed">待资金核对</span>}
                                     </h3>
                                     <div className="drawer-subtitle">{detailOrder ? `${detailOrder.order_no} · 创建于 ${formatDateTime(detailOrder.created_at)}` : `订单 ID ${detailTargetId.current || '-'}`}</div>
                                 </div>
@@ -1146,6 +1156,12 @@ const OrderCenter: React.FC = () => {
                                     </div>
                                 ) : selectedDetail && detailOrder ? (
                                 <>
+                                {needsFundReview(detailOrder) && (
+                                    <div className="detail-section wechat-evidence-section">
+                                        <h4><span className="status-badge status-failed">待资金核对</span> 历史充值结算证据不完整</h4>
+                                        <p>请转资金核对工单，在处理备注中记录核对依据与结论。关闭工单只结束跟进，不会自动发放灵石、会员或退款；如需资金动作，必须另走现有受控流程。</p>
+                                    </div>
+                                )}
                                 {selectedDetail.fund_view && (
                                     <div className="fund-view-card">
                                         <div className="fund-view-title">
@@ -1281,7 +1297,7 @@ const OrderCenter: React.FC = () => {
                                     onClick={() => void handleCreateSupportTicket(detailOrder)}
                                     disabled={creatingTicketOrderId === detailOrder.id}
                                 >
-                                    {creatingTicketOrderId === detailOrder.id ? '转单中...' : '转异常工单'}
+                                    {creatingTicketOrderId === detailOrder.id ? '转单中...' : needsFundReview(detailOrder) ? '转资金核对工单' : '转异常工单'}
                                 </button>
                                 {canRefundVirtualPayOrder(detailOrder) && (
                                     <button
