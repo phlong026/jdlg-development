@@ -95,17 +95,9 @@ func (vc *VirtualPayCompensator) loop() {
 
 // tick 一轮补偿处理。
 //
-// 流程：
-//  1. 先把超 30 分钟仍 pending 的订单批量标 failed（数量通常很少；历史
-//     delivering 保留给人工核对，避免对可能已经到账的订单自动补发）
-//  2. 再列出超 2 分钟仍 pending 的订单，逐条调 confirmVirtualPayOrder 推进
+// 流程：列出卡住的订单，逐条先查微信状态再推进。绝不能仅按本地年龄批量
+// 标 failed，否则微信已支付而本地结算失败的订单会丢失重试机会。
 func (vc *VirtualPayCompensator) tick() {
-	if expired, err := vc.deps.UserOrderModel.MarkVirtualPayPendingExpired(virtualpayCompensateExpireMinutes); err != nil {
-		log.Printf("[VirtualPay] mark expired err: %v", err)
-	} else if expired > 0 {
-		log.Printf("[VirtualPay] marked %d orders expired (>%dmin pending)", expired, virtualpayCompensateExpireMinutes)
-	}
-
 	orderNos, err := vc.deps.UserOrderModel.ListVirtualPayPendingForCompensation(
 		virtualpayCompensateStaleMinutes, virtualpayCompensateBatchLimit,
 	)

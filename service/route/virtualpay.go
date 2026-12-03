@@ -228,23 +228,35 @@ func confirmVirtualPayOrder(ctx context.Context, cfg *config.Config, deps Virtua
 //   - 补偿任务直接调用（补偿在服务端发起，无 userID 概念）
 func advanceVirtualPayOrder(ctx context.Context, cfg *config.Config, deps VirtualPayDeps, meta *model.VirtualPayOrderMeta, platform string) (string, error) {
 	if meta.Status == "success" {
-		// 幂等：已发货过，直接返回 PAID
+		if meta.Type == "recharge" && meta.SettlementVersion == 0 {
+			if err := applyVirtualPayOrderSuccess(deps, meta.OrderNo); err != nil {
+				return string(virtualpay.OrderStatePaid), fmt.Errorf("verify legacy order success: %w", err)
+			}
+		}
 		return string(virtualpay.OrderStatePaid), nil
 	}
-	if meta.Status == "delivering" {
+	if meta.Status == "delivering" && meta.Type != "recharge" {
 		// 另一路调用方正在执行发货，让前端继续轮询而不是误判失败
 		return string(virtualpay.OrderStatePaying), nil
 	}
-	if meta.Status != "pending" {
+	if meta.Status != "pending" && !(meta.Type == "recharge" && (meta.Status == "failed" || meta.Status == "delivering")) {
 		return strings.ToUpper(meta.Status), errBadParam("订单已结束: " + meta.Status)
 	}
 
-	accessToken, err := function.GetAccessToken(cfg.Wechat.AppID, cfg.Wechat.AppSecret)
+	getAccessToken := deps.GetAccessToken
+	if getAccessToken == nil {
+		getAccessToken = function.GetAccessToken
+	}
+	accessToken, err := getAccessToken(cfg.Wechat.AppID, cfg.Wechat.AppSecret)
 	if err != nil {
 		return "", fmt.Errorf("get access_token: %w", err)
 	}
 
-	resp, err := virtualpay.QueryOrder(ctx, accessToken, virtualpay.QueryOrderRequest{
+	queryOrder := deps.QueryVirtualPayOrder
+	if queryOrder == nil {
+		queryOrder = virtualpay.QueryOrder
+	}
+	resp, err := queryOrder(ctx, accessToken, virtualpay.QueryOrderRequest{
 		OpenID:     meta.OpenID,
 		OutTradeNo: meta.OrderNo,
 		Env:        pickXPayEnv(cfg, platform),
@@ -267,9 +279,16 @@ func advanceVirtualPayOrder(ctx context.Context, cfg *config.Config, deps Virtua
 		}
 		return string(resp.State), nil
 	case virtualpay.OrderStateClosed, virtualpay.OrderStateRevoked:
-		_ = deps.UserOrderModel.UpdateStatus(meta.OrderNo, "failed")
+		if _, markErr := deps.UserOrderModel.MarkVirtualPayProviderTerminal(meta.OrderNo); markErr != nil {
+			return string(resp.State), fmt.Errorf("mark provider terminal: %w", markErr)
+		}
 		return string(resp.State), nil
-	case virtualpay.OrderStatePaying, virtualpay.OrderStateNotPay:
+	case virtualpay.OrderStateNotPay:
+		if _, markErr := deps.UserOrderModel.MarkVirtualPayUnpaidExpired(meta.OrderNo, virtualpayCompensateExpireMinutes); markErr != nil {
+			return string(resp.State), fmt.Errorf("mark unpaid expired: %w", markErr)
+		}
+		return string(resp.State), nil
+	case virtualpay.OrderStatePaying:
 		// 仍在支付中，前端轮询
 		return string(resp.State), nil
 	default:

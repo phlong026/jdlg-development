@@ -1,6 +1,7 @@
 package route
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"service/component/virtualpay"
 	"service/model"
 	"service/report"
 )
@@ -36,6 +38,10 @@ type VirtualPayDeps struct {
 	PricingConfigModel *model.PricingConfigModel
 	// WechatOrderEvidenceModel 微信实付证据（两方账逐单对平 R1）
 	WechatOrderEvidenceModel *model.WechatOrderEvidenceModel
+	// Query adapters default to the production WeChat implementations. Tests
+	// inject deterministic fakes without replacing package globals.
+	GetAccessToken       func(appID, appSecret string) (string, error)
+	QueryVirtualPayOrder func(context.Context, string, virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error)
 }
 
 // ErrOrderNotFound 订单不存在。
@@ -75,10 +81,11 @@ func applyVirtualPayOrderSuccess(deps VirtualPayDeps, orderNo string) error {
 	}
 	if order.Type == "recharge" {
 		_, err := model.SettleRechargeOrder(deps.UserOrderModel.DB, model.RechargeSettlementInput{
-			OrderNo:    order.OrderNo,
-			PayChannel: "virtualpay",
-			AmountFen:  order.AmountFen,
-			SceneDesc:  "虚拟支付充值",
+			OrderNo:     order.OrderNo,
+			PayChannel:  "virtualpay",
+			AmountFen:   order.AmountFen,
+			SceneDesc:   "虚拟支付充值",
+			AllowFailed: true,
 		}, time.Now())
 		return err
 	}

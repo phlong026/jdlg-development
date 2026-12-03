@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	mysqlDriver "github.com/go-sql-driver/mysql"
+	"github.com/go-sql-driver/mysql"
 )
 
 // UserOrder 用户订单（充值/消费/文创/提现）
@@ -123,6 +123,7 @@ CREATE TABLE IF NOT EXISTS user_orders (
   completed_at DATETIME NULL DEFAULT NULL COMMENT '订单完成时间',
   user_deleted TINYINT(1) NOT NULL DEFAULT 0,
   user_deleted_at DATETIME NULL DEFAULT NULL,
+	settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '充值结算证据版本',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uk_order_no (order_no),
   KEY idx_user_created (user_id, created_at),
@@ -164,7 +165,9 @@ CREATE TABLE IF NOT EXISTS user_orders (
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN deliver_reported TINYINT(1) NOT NULL DEFAULT 0 COMMENT '道具模式是否已成功上报 notify_provide_goods'`)
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN deliver_report_attempts INT NOT NULL DEFAULT 0 COMMENT 'notify_provide_goods 上报重试次数'`)
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN openid VARCHAR(64) NULL DEFAULT NULL COMMENT '虚拟支付用户 openid，confirm/补偿/推送分发使用'`)
-	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '充值发货事务版本，0=历史未知，1=原子结算'`)
+	if _, alterErr := m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '充值结算证据版本'`); alterErr != nil && !isMySQLDuplicateColumn(alterErr) {
+		return fmt.Errorf("add user_orders.settlement_version: %w", alterErr)
+	}
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD INDEX idx_pay_channel_status (pay_channel, status)`)
 	return nil
 }
@@ -215,6 +218,7 @@ func (m *UserOrderModel) createDetailedWithExecutor(executor userOrderExecutor, 
 	          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`
 	var completedAt interface{}
 	var templateID interface{}
+	var amountFen interface{}
 	if order.CompletedAt != nil {
 		completedAt = *order.CompletedAt
 	} else if order.Status == "success" {
@@ -223,7 +227,10 @@ func (m *UserOrderModel) createDetailedWithExecutor(executor userOrderExecutor, 
 	if order.TemplateID != nil && *order.TemplateID > 0 {
 		templateID = *order.TemplateID
 	}
-	_, err := executor.Exec(query, order.UserID, order.DesignerUserID, templateID, order.OrderNo, order.Type, order.OrderCategory, order.Amount, order.Status, order.ReviewStatus, order.Title, order.Description, order.AmountFen, completedAt)
+	if order.AmountFen > 0 {
+		amountFen = order.AmountFen
+	}
+	_, err := executor.Exec(query, order.UserID, order.DesignerUserID, templateID, order.OrderNo, order.Type, order.OrderCategory, order.Amount, order.Status, order.ReviewStatus, order.Title, order.Description, amountFen, completedAt)
 	return err
 }
 
@@ -276,14 +283,15 @@ func (m *UserOrderModel) CreateVirtualPayOrder(in *VirtualPayOrderInput) error {
 //
 // 不直接复用 UserOrder：UserOrder 不含 openid/pay_mode/amount_fen 等虚拟支付特有字段。
 type VirtualPayOrderMeta struct {
-	OrderNo   string
-	UserID    int64
-	OpenID    string
-	Status    string
-	Type      string
-	PayMode   string
-	ProductID string
-	AmountFen int64
+	OrderNo           string
+	UserID            int64
+	OpenID            string
+	Status            string
+	Type              string
+	PayMode           string
+	ProductID         string
+	AmountFen         int64
+	SettlementVersion int
 }
 
 // GetVirtualPayOrderMeta 读取虚拟支付订单元信息。
@@ -292,10 +300,10 @@ type VirtualPayOrderMeta struct {
 // 这条专属 SELECT 比走 GetByOrderNo + 单独查 amount_fen/openid 更直接。
 func (m *UserOrderModel) GetVirtualPayOrderMeta(orderNo string) (*VirtualPayOrderMeta, error) {
 	row := m.DB.QueryRow(
-		`SELECT user_id, COALESCE(openid, ''), status, type, COALESCE(pay_mode, ''), COALESCE(product_id, ''), COALESCE(amount_fen, 0)
+		`SELECT user_id, COALESCE(openid, ''), status, type, COALESCE(pay_mode, ''), COALESCE(product_id, ''), COALESCE(amount_fen, 0), COALESCE(settlement_version, 0)
 		 FROM user_orders WHERE order_no = ? AND pay_channel = 'virtualpay'`, orderNo)
 	meta := &VirtualPayOrderMeta{OrderNo: orderNo}
-	if err := row.Scan(&meta.UserID, &meta.OpenID, &meta.Status, &meta.Type, &meta.PayMode, &meta.ProductID, &meta.AmountFen); err != nil {
+	if err := row.Scan(&meta.UserID, &meta.OpenID, &meta.Status, &meta.Type, &meta.PayMode, &meta.ProductID, &meta.AmountFen, &meta.SettlementVersion); err != nil {
 		return nil, err
 	}
 	return meta, nil
@@ -393,7 +401,10 @@ func (m *UserOrderModel) ListVirtualPayRefundingStale(staleMinutes, limit int) (
 func (m *UserOrderModel) ListVirtualPayPendingForCompensation(staleMinutes, limit int) ([]string, error) {
 	rows, err := m.DB.Query(
 		`SELECT order_no FROM user_orders
-		 WHERE pay_channel = 'virtualpay' AND status = 'pending'
+		 WHERE pay_channel = 'virtualpay'
+		   AND ((status = 'pending' AND (type <> 'recharge' OR COALESCE(settlement_version, 0) = 0))
+		        OR (type = 'recharge' AND status = 'failed' AND COALESCE(settlement_version, 0) = 0)
+		        OR (type <> 'recharge' AND status = 'delivering'))
 		   AND created_at < (NOW() - INTERVAL ? MINUTE)
 		 ORDER BY created_at ASC LIMIT ?`,
 		staleMinutes, limit,
@@ -413,19 +424,43 @@ func (m *UserOrderModel) ListVirtualPayPendingForCompensation(staleMinutes, limi
 	return orderNos, rows.Err()
 }
 
-// MarkVirtualPayPendingExpired 把超过 expireMinutes 仍 pending 的订单批量置为 failed。
-// delivering 是旧版本可能留下的半发货状态，无法判断余额是否已加，必须留给人工核对。
-func (m *UserOrderModel) MarkVirtualPayPendingExpired(expireMinutes int) (int64, error) {
+// MarkVirtualPayUnpaidExpired 仅在微信明确返回 NOTPAY 后，把一笔超时 pending 单
+// 原子标记为未支付终态。补偿任务不得在查询渠道之前按年龄批量失败订单。
+func (m *UserOrderModel) MarkVirtualPayUnpaidExpired(orderNo string, expireMinutes int) (bool, error) {
 	result, err := m.DB.Exec(
-		`UPDATE user_orders SET status = 'failed'
-		 WHERE pay_channel = 'virtualpay' AND status = 'pending'
+		`UPDATE user_orders SET status = 'failed', settlement_version = 3
+		 WHERE order_no = ? AND pay_channel = 'virtualpay' AND status IN ('pending', 'failed')
+		   AND COALESCE(settlement_version, 0) = 0
 		   AND created_at < (NOW() - INTERVAL ? MINUTE)`,
-		expireMinutes,
+		orderNo, expireMinutes,
 	)
 	if err != nil {
-		return 0, err
+		return false, err
 	}
-	return result.RowsAffected()
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+// MarkVirtualPayProviderTerminal applies a provider-confirmed CLOSED/REVOKED
+// state without ever overwriting a concurrent successful settlement.
+func (m *UserOrderModel) MarkVirtualPayProviderTerminal(orderNo string) (bool, error) {
+	result, err := m.DB.Exec(
+		`UPDATE user_orders SET status = 'failed', settlement_version = 3
+		 WHERE order_no = ? AND pay_channel = 'virtualpay'
+		   AND status IN ('pending', 'failed')
+		   AND COALESCE(settlement_version, 0) IN (0, 3)`,
+		orderNo,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+func isMySQLDuplicateColumn(err error) bool {
+	var mysqlErr *mysql.MySQLError
+	return errors.As(err, &mysqlErr) && mysqlErr.Number == 1060
 }
 
 // GetByOrderNo 根据订单号查询订单
@@ -718,7 +753,7 @@ func (m *UserOrderModel) LegacyDownloadEntitlement(userID int64) (eligible bool,
 		)
 	`, LegacyDownloadEntitlementSnapshotKey).Scan(&ready)
 	if err != nil {
-		var mysqlErr *mysqlDriver.MySQLError
+		var mysqlErr *mysql.MySQLError
 		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1146 {
 			eligible, err = m.HasSuccessfulRecharge(userID)
 			return eligible, false, err
@@ -757,7 +792,7 @@ func (m *UserOrderModel) LegacyDownloadEntitlementSnapshotReady() (bool, error) 
 	var ready int
 	err := m.DB.QueryRow(`SELECT EXISTS(SELECT 1 FROM legacy_download_entitlement_snapshots WHERE snapshot_key = ?)`, LegacyDownloadEntitlementSnapshotKey).Scan(&ready)
 	if err != nil {
-		var mysqlErr *mysqlDriver.MySQLError
+		var mysqlErr *mysql.MySQLError
 		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1146 {
 			return false, nil
 		}
