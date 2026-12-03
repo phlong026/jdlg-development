@@ -3,6 +3,7 @@ package model
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ func resetRechargeSettlementTables(t *testing.T, db *sql.DB) {
 	statements := []string{
 		`DROP TRIGGER IF EXISTS reject_success`,
 		`DROP TABLE IF EXISTS user_memberships`,
+		`DROP TABLE IF EXISTS xpay_message_logs`,
 		`DROP TABLE IF EXISTS membership_plans`,
 		`DROP TABLE IF EXISTS stone_records`,
 		`DROP TABLE IF EXISTS user_orders`,
@@ -39,6 +41,7 @@ func resetRechargeSettlementTables(t *testing.T, db *sql.DB) {
 			pay_mode VARCHAR(32) NULL,
 			product_id VARCHAR(64) NULL,
 			xpay_attach VARCHAR(128) NULL,
+			xpay_env TINYINT NULL,
 			openid VARCHAR(64) NULL,
 			amount_fen BIGINT NULL,
 			deliver_reported TINYINT(1) NOT NULL DEFAULT 0,
@@ -48,6 +51,13 @@ func resetRechargeSettlementTables(t *testing.T, db *sql.DB) {
 			completed_at DATETIME NULL,
 			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+		) ENGINE=InnoDB`,
+		`CREATE TABLE xpay_message_logs (
+			id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+			event VARCHAR(64) NOT NULL,
+			out_trade_no VARCHAR(64) NOT NULL,
+			processed TINYINT(1) NOT NULL DEFAULT 0,
+			UNIQUE KEY uk_trade_event (out_trade_no,event)
 		) ENGINE=InnoDB`,
 		`CREATE TABLE stone_records (
 			id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -443,6 +453,46 @@ func TestRechargeOrderCreationMarksAtomicEligibleSource(t *testing.T) {
 	}
 }
 
+func TestVirtualPayOrderPersistsAndReadsFrozenEnvironmentAndAmount(t *testing.T) {
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+	resetRechargeSettlementTables(t, db)
+	orders := NewUserOrderModel(db)
+	prodEnv, sandboxEnv := 0, 1
+	for _, input := range []*VirtualPayOrderInput{
+		{UserID: 41, OrderNo: "virtual-prod", Type: "recharge", OrderCategory: "recharge", Amount: 100, AmountFen: 1000, PayMode: "short_series_coin", XPayEnv: &prodEnv},
+		{UserID: 41, OrderNo: "virtual-sandbox", Type: "recharge", OrderCategory: "recharge", Amount: 200, AmountFen: 2000, PayMode: "short_series_coin", XPayEnv: &sandboxEnv},
+		{UserID: 41, OrderNo: "virtual-legacy", Type: "recharge", OrderCategory: "recharge", Amount: 300, AmountFen: 3000, PayMode: "short_series_coin"},
+	} {
+		if err := orders.CreateVirtualPayOrder(input); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, want := range []struct {
+		orderNo string
+		amount  int64
+		env     *int
+	}{
+		{orderNo: "virtual-prod", amount: 100, env: &prodEnv},
+		{orderNo: "virtual-sandbox", amount: 200, env: &sandboxEnv},
+		{orderNo: "virtual-legacy", amount: 300, env: nil},
+	} {
+		meta, err := orders.GetVirtualPayOrderMeta(want.orderNo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if meta.Amount != want.amount {
+			t.Fatalf("order %s amount=%d want=%d", want.orderNo, meta.Amount, want.amount)
+		}
+		if (meta.XPayEnv == nil) != (want.env == nil) {
+			t.Fatalf("order %s xpay_env=%v want=%v", want.orderNo, meta.XPayEnv, want.env)
+		}
+		if want.env != nil && *meta.XPayEnv != *want.env {
+			t.Fatalf("order %s xpay_env=%d want=%d", want.orderNo, *meta.XPayEnv, *want.env)
+		}
+	}
+}
+
 func TestDuplicateColumnDetectionIsNarrow(t *testing.T) {
 	if !isMySQLDuplicateColumn(&mysql.MySQLError{Number: 1060}) {
 		t.Fatal("duplicate column must be ignored")
@@ -452,7 +502,7 @@ func TestDuplicateColumnDetectionIsNarrow(t *testing.T) {
 	}
 }
 
-func TestUserOrderInitTableCreatesSettlementVersionOnFreshSchema(t *testing.T) {
+func TestUserOrderInitTableCreatesSettlementVersionAndNullableXPayEnvOnFreshSchema(t *testing.T) {
 	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	if err := NewUserOrderModel(db).InitTable(); err != nil {
 		t.Fatal(err)
@@ -463,6 +513,14 @@ func TestUserOrderInitTableCreatesSettlementVersionOnFreshSchema(t *testing.T) {
 	}
 	if columnType != "tinyint unsigned" || nullable != "NO" || defaultValue != "0" {
 		t.Fatalf("unexpected settlement_version schema: type=%q nullable=%q default=%q", columnType, nullable, defaultValue)
+	}
+	var envColumnType, envNullable string
+	var envDefault sql.NullString
+	if err := db.QueryRow(`SELECT COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='user_orders' AND COLUMN_NAME='xpay_env'`).Scan(&envColumnType, &envNullable, &envDefault); err != nil {
+		t.Fatal(err)
+	}
+	if envColumnType != "tinyint unsigned" || envNullable != "YES" || envDefault.Valid {
+		t.Fatalf("unexpected xpay_env schema: type=%q nullable=%q default=%v", envColumnType, envNullable, envDefault)
 	}
 }
 
@@ -490,6 +548,55 @@ func TestCompensationSelectionPreservesNonRechargeAndSkipsAuditedRecharge(t *tes
 	}
 	if len(orders) != 3 || !got["cert-delivering"] || !got["recharge-failed-unknown"] || !got["recharge-delivering"] {
 		t.Fatalf("unexpected compensation candidates: %v", orders)
+	}
+}
+
+func TestCompensationRequiresVerifiedCoinPushForPendingAndFailed(t *testing.T) {
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+	resetRechargeSettlementTables(t, db)
+	if _, err := db.Exec(`INSERT INTO user_orders(user_id,order_no,type,order_category,amount,status,pay_channel,pay_mode,settlement_version,created_at) VALUES
+		(41,'coin-pending-no-push','recharge','recharge',100,'pending','virtualpay','short_series_coin',5,DATE_SUB(NOW(),INTERVAL 10 MINUTE)),
+		(41,'coin-pending-pushed','recharge','recharge',100,'pending','virtualpay','short_series_coin',5,DATE_SUB(NOW(),INTERVAL 10 MINUTE)),
+		(41,'coin-failed-no-push','recharge','recharge',100,'failed','virtualpay','short_series_coin',5,DATE_SUB(NOW(),INTERVAL 10 MINUTE)),
+		(41,'coin-failed-pushed','recharge','recharge',100,'failed','virtualpay','short_series_coin',5,DATE_SUB(NOW(),INTERVAL 10 MINUTE)),
+		(41,'coin-failed-v3-pushed','recharge','recharge',100,'failed','virtualpay','short_series_coin',3,DATE_SUB(NOW(),INTERVAL 10 MINUTE)),
+		(41,'coin-failed-v6-pushed','recharge','recharge',100,'failed','virtualpay','short_series_coin',6,DATE_SUB(NOW(),INTERVAL 10 MINUTE)),
+		(41,'coin-failed-processed','recharge','recharge',100,'failed','virtualpay','short_series_coin',5,DATE_SUB(NOW(),INTERVAL 10 MINUTE)),
+		(41,'coin-delivering-no-push','recharge','recharge',100,'delivering','virtualpay','short_series_coin',0,DATE_SUB(NOW(),INTERVAL 10 MINUTE)),
+		(41,'goods-pending-no-push','certification','certification',0,'pending','virtualpay','short_series_goods',0,DATE_SUB(NOW(),INTERVAL 10 MINUTE))`); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 60; i++ {
+		if _, err := db.Exec(`INSERT INTO user_orders(user_id,order_no,type,order_category,amount,status,pay_channel,pay_mode,settlement_version,created_at) VALUES(41,?,'recharge','recharge',100,'pending','virtualpay','short_series_coin',5,DATE_SUB(NOW(),INTERVAL 20 MINUTE))`, fmt.Sprintf("coin-unpaid-old-%02d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO xpay_message_logs(event,out_trade_no,processed) VALUES
+		('xpay_coin_pay_notify','coin-pending-pushed',0),
+		('xpay_coin_pay_notify','coin-failed-pushed',0),
+		('xpay_coin_pay_notify','coin-failed-v3-pushed',0),
+		('xpay_coin_pay_notify','coin-failed-v6-pushed',0),
+		('xpay_coin_pay_notify','coin-failed-processed',1),
+		('xpay_refund_notify','coin-pending-no-push',0)`); err != nil {
+		t.Fatal(err)
+	}
+	orders, err := NewUserOrderModel(db).ListVirtualPayPendingForCompensation(2, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]bool, len(orders))
+	for _, orderNo := range orders {
+		got[orderNo] = true
+	}
+	for _, included := range []string{"coin-pending-pushed", "coin-failed-pushed", "coin-failed-v3-pushed", "coin-failed-v6-pushed", "coin-delivering-no-push", "goods-pending-no-push"} {
+		if !got[included] {
+			t.Fatalf("expected %s in compensation candidates: %v", included, orders)
+		}
+	}
+	for _, excluded := range []string{"coin-pending-no-push", "coin-failed-no-push", "coin-failed-processed", "coin-unpaid-old-00"} {
+		if got[excluded] {
+			t.Fatalf("unexpected unpaid coin order %s in compensation candidates: %v", excluded, orders)
+		}
 	}
 }
 
