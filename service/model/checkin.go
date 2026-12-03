@@ -48,51 +48,14 @@ func (m *CheckinModel) GetTodayCheckin(userID int64) (*CheckinRecord, error) {
 
 // GetConsecutiveDays 获取用户当前连续签到天数
 func (m *CheckinModel) GetConsecutiveDays(userID int64) (int, error) {
-	// 获取最近一次签到记录
-	var consecutiveDays int
-	query := `SELECT consecutive_days 
-	          FROM checkin_records 
-	          WHERE user_id = ? 
-	          ORDER BY checkin_date DESC 
-	          LIMIT 1`
-	err := m.DB.QueryRow(query, userID).Scan(&consecutiveDays)
-	if err == sql.ErrNoRows {
-		return 0, nil // 从未签到过
-	}
-	if err != nil {
-		return 0, err
-	}
-
-	// 检查最后一次签到是否是昨天（连续）还是更早（断签）
-	var lastCheckinDate time.Time
-	query2 := `SELECT checkin_date 
-	           FROM checkin_records 
-	           WHERE user_id = ? 
-	           ORDER BY checkin_date DESC 
-	           LIMIT 1`
-	err = m.DB.QueryRow(query2, userID).Scan(&lastCheckinDate)
-	if err != nil {
-		return 0, err
-	}
-
-	// 计算距离今天的天数
-	now := time.Now()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	lastDate := time.Date(lastCheckinDate.Year(), lastCheckinDate.Month(), lastCheckinDate.Day(), 0, 0, 0, 0, lastCheckinDate.Location())
-	daysDiff := int(today.Sub(lastDate).Hours() / 24)
-
-	if daysDiff == 1 {
-		// 昨天签到了，连续
-		return consecutiveDays, nil
-	} else if daysDiff > 1 {
-		// 断签了
+	var days int
+	err := m.DB.QueryRow(`SELECT consecutive_days FROM checkin_records
+		WHERE user_id=? AND checkin_date BETWEEN DATE_SUB(CURDATE(), INTERVAL 1 DAY) AND CURDATE()
+		ORDER BY checkin_date DESC LIMIT 1`, userID).Scan(&days)
+	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
-	} else if daysDiff == 0 {
-		// 今天已签到
-		return consecutiveDays, nil
 	}
-
-	return 0, nil
+	return days, err
 }
 
 // CreateCheckin 创建签到记录
@@ -122,8 +85,12 @@ func (m *CheckinModel) CheckinWithReward(userID int64) (*CheckinRecord, bool, er
 		return nil, false, err
 	}
 	record := &CheckinRecord{}
+	var businessDate, businessTime time.Time
+	if err := tx.QueryRow("SELECT CURDATE(), NOW()").Scan(&businessDate, &businessTime); err != nil {
+		return nil, false, err
+	}
 	err = tx.QueryRow(`SELECT id,user_id,checkin_date,consecutive_days,reward,created_at
-		FROM checkin_records WHERE user_id=? AND checkin_date=CURDATE() FOR UPDATE`, userID).Scan(
+		FROM checkin_records WHERE user_id=? AND checkin_date=? FOR UPDATE`, userID, businessDate).Scan(
 		&record.ID, &record.UserID, &record.CheckinDate, &record.ConsecutiveDays, &record.Reward, &record.CreatedAt,
 	)
 	if err == nil {
@@ -135,8 +102,8 @@ func (m *CheckinModel) CheckinWithReward(userID int64) (*CheckinRecord, bool, er
 
 	consecutiveDays := 1
 	var previousDays, dateGap int
-	err = tx.QueryRow(`SELECT consecutive_days,DATEDIFF(CURDATE(),checkin_date)
-		FROM checkin_records WHERE user_id=? ORDER BY checkin_date DESC LIMIT 1 FOR UPDATE`, userID).Scan(&previousDays, &dateGap)
+	err = tx.QueryRow(`SELECT consecutive_days,DATEDIFF(?,checkin_date)
+		FROM checkin_records WHERE user_id=? ORDER BY checkin_date DESC LIMIT 1 FOR UPDATE`, businessDate, userID).Scan(&previousDays, &dateGap)
 	if err == nil && dateGap == 1 {
 		consecutiveDays = previousDays + 1
 	} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -145,7 +112,7 @@ func (m *CheckinModel) CheckinWithReward(userID int64) (*CheckinRecord, bool, er
 	reward := checkinReward(consecutiveDays)
 	result, err := tx.Exec(`INSERT INTO checkin_records
 		(user_id,checkin_date,consecutive_days,reward,created_at)
-		VALUES (?,CURDATE(),?,?,NOW())`, userID, consecutiveDays, reward)
+		VALUES (?,?,?,?,?)`, userID, businessDate, consecutiveDays, reward, businessTime)
 	if err != nil {
 		return nil, false, err
 	}
@@ -171,10 +138,10 @@ func (m *CheckinModel) CheckinWithReward(userID int64) (*CheckinRecord, bool, er
 		return nil, false, err
 	}
 	record.UserID = userID
-	record.CheckinDate = time.Now()
+	record.CheckinDate = businessDate
 	record.ConsecutiveDays = consecutiveDays
 	record.Reward = reward
-	record.CreatedAt = time.Now()
+	record.CreatedAt = businessTime
 	return record, true, nil
 }
 

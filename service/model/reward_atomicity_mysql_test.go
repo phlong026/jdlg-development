@@ -2,27 +2,19 @@ package model
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 
-	_ "github.com/go-sql-driver/mysql"
+	"service/internal/testmysql"
 )
 
 func rewardTestDB(t *testing.T) *sql.DB {
 	t.Helper()
-	dsn := os.Getenv("JDLG_REWARD_TEST_MYSQL_DSN")
-	if dsn == "" {
-		t.Skip("requires disposable JDLG_REWARD_TEST_MYSQL_DSN")
-	}
-	db, err := sql.Open("mysql", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	if _, err = db.Exec(`CREATE TABLE IF NOT EXISTS users (
+	db := testmysql.Open(t, "JDLG_REWARD_TEST_MYSQL_DSN")
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS users (
 		id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
 		stones BIGINT UNSIGNED NOT NULL DEFAULT 0
 	) ENGINE=InnoDB`); err != nil {
@@ -33,24 +25,10 @@ func rewardTestDB(t *testing.T) *sql.DB {
 		NewCheckinModel(db).InitTable,
 		NewStoneRecordModel(db).InitTable,
 	} {
-		if err = initTable(); err != nil {
+		if err := initTable(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err = db.Exec("DROP TRIGGER IF EXISTS reward_test_reject_ledger"); err != nil {
-		t.Fatal(err)
-	}
-	for _, table := range []string{"stone_records", "checkin_records", "invite_relations", "users"} {
-		if _, err = db.Exec("DELETE FROM " + table); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Cleanup(func() {
-		_, _ = db.Exec("DROP TRIGGER IF EXISTS reward_test_reject_ledger")
-		for _, table := range []string{"stone_records", "checkin_records", "invite_relations", "users"} {
-			_, _ = db.Exec("DELETE FROM " + table)
-		}
-	})
 	return db
 }
 
@@ -246,5 +224,66 @@ func TestCheckinWithRewardDerivesStreakAndSerializesConcurrentRequests(t *testin
 	}
 	if days != 3 || reward != 20 || stones != 20 || records != 1 {
 		t.Fatalf("wrong streak settlement: days=%d reward=%d stones=%d records=%d", days, reward, stones, records)
+	}
+}
+
+func TestOnePairOfAccountsReceivesOnlyOneRegistrationReward(t *testing.T) {
+	db := rewardTestDB(t)
+	seedRewardUsers(t, db, 601, 602)
+	invites := NewInviteRelationModel(db)
+	start := make(chan struct{})
+	type result struct {
+		created bool
+		err     error
+	}
+	out := make(chan result, 2)
+	for _, pair := range [][2]int64{{601, 602}, {602, 601}} {
+		go func(pair [2]int64) {
+			<-start
+			created, err := invites.BindWithRewards(pair[0], pair[1], 50)
+			out <- result{created, err}
+		}(pair)
+	}
+	close(start)
+	var granted, alreadyInvited int
+	for i := 0; i < 2; i++ {
+		res := <-out
+		switch {
+		case res.created && res.err == nil:
+			granted++
+		case !res.created && errors.Is(res.err, ErrReciprocalInvitation):
+			alreadyInvited++
+		default:
+			t.Fatalf("unexpected bind result: %+v", res)
+		}
+	}
+	balances, relations, records := rewardSnapshot(t, db, 601, 602)
+	if granted != 1 || alreadyInvited != 1 || relations != 1 || records != 2 || fmt.Sprint(balances) != "[50 50]" {
+		t.Fatalf("one registration should award two people once: relations=%d records=%d balances=%v", relations, records, balances)
+	}
+}
+
+func TestCheckinReturnsTheStoredBusinessDateAndTime(t *testing.T) {
+	db := rewardTestDB(t)
+	db.SetMaxOpenConns(1)
+	seedRewardUsers(t, db, 701)
+	if _, err := db.Exec(`SET timestamp=UNIX_TIMESTAMP('2024-02-29 12:34:56')`); err != nil {
+		t.Fatal(err)
+	}
+	m := NewCheckinModel(db)
+	first, granted, err := m.CheckinWithReward(701)
+	if err != nil || !granted {
+		t.Fatalf("first checkin: granted=%v err=%v", granted, err)
+	}
+	replay, granted, err := m.CheckinWithReward(701)
+	if err != nil || granted {
+		t.Fatalf("replay: granted=%v err=%v", granted, err)
+	}
+	days, err := m.GetConsecutiveDays(701)
+	if err != nil || days != 1 {
+		t.Fatalf("streak on stored business date: days=%d err=%v", days, err)
+	}
+	if first.CheckinDate.Format("2006-01-02") != "2024-02-29" || !first.CheckinDate.Equal(replay.CheckinDate) || !first.CreatedAt.Equal(replay.CreatedAt) {
+		t.Fatalf("first response and stored checkin must use the same business time: first=%+v replay=%+v", first, replay)
 	}
 }
