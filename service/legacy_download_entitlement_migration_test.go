@@ -2,34 +2,17 @@ package main
 
 import (
 	"context"
-	"database/sql"
-	"os"
-	"strings"
 	"testing"
 
-	_ "github.com/go-sql-driver/mysql"
+	"service/internal/testmysql"
 )
 
 func TestLegacyDownloadEntitlementMigrationsFreezeOnce(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("MEMBERSHIP_MYSQL_TEST_DSN"))
-	if dsn == "" {
-		t.Skip("requires disposable MEMBERSHIP_MYSQL_TEST_DSN")
-	}
-	db, err := sql.Open("mysql", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-
+	db := testmysql.Open(t, "MEMBERSHIP_MYSQL_TEST_DSN")
 	for _, statement := range []string{
-		`DROP TABLE IF EXISTS legacy_download_entitlements`,
-		`DROP TABLE IF EXISTS legacy_download_entitlement_snapshots`,
-		`DROP TABLE IF EXISTS user_memberships`,
-		`DROP TABLE IF EXISTS user_orders`,
 		`CREATE TABLE user_memberships(user_id BIGINT UNSIGNED NOT NULL PRIMARY KEY) ENGINE=InnoDB`,
 		`CREATE TABLE user_orders(id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, order_no VARCHAR(64) NOT NULL UNIQUE, user_id BIGINT UNSIGNED NOT NULL, type VARCHAR(32) NOT NULL, status VARCHAR(32) NOT NULL, amount BIGINT NOT NULL, order_category VARCHAR(32) NOT NULL DEFAULT '') ENGINE=InnoDB`,
 		`CREATE TABLE IF NOT EXISTS app_data_migrations(name VARCHAR(255) NOT NULL PRIMARY KEY, executed_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP) ENGINE=InnoDB`,
-		`DELETE FROM app_data_migrations WHERE name IN ('legacy_download_entitlements_schema_up.sql','legacy_download_entitlements_snapshot.sql')`,
 		`INSERT INTO user_orders(order_no,user_id,type,status,amount,order_category) VALUES('eligible-before',501,'recharge','success',100,'recharge'),('zero-before',502,'recharge','success',0,'recharge'),('enterprise-before',503,'recharge','success',100,'enterprise')`,
 	} {
 		if _, err := db.Exec(statement); err != nil {

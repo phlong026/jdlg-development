@@ -9,32 +9,14 @@ import (
 	"testing"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
-
+	"service/internal/testmysql"
 	"service/model"
 )
 
 func membershipAccessTestDB(t *testing.T) *sql.DB {
 	t.Helper()
-	dsn := strings.TrimSpace(os.Getenv("MEMBERSHIP_MYSQL_TEST_DSN"))
-	if dsn == "" {
-		t.Skip("requires disposable MEMBERSHIP_MYSQL_TEST_DSN")
-	}
-	db, err := sql.Open("mysql", dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Ping(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
+	db := testmysql.Open(t, "MEMBERSHIP_MYSQL_TEST_DSN")
 	for _, statement := range []string{
-		`DROP TABLE IF EXISTS legacy_download_entitlements`,
-		`DROP TABLE IF EXISTS legacy_download_entitlement_snapshots`,
-		`DROP TABLE IF EXISTS user_profiles`,
-		`DROP TABLE IF EXISTS user_memberships`,
-		`DROP TABLE IF EXISTS user_orders`,
-		`DROP TABLE IF EXISTS users`,
 		`CREATE TABLE users (
 			id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
 			username VARCHAR(128) NOT NULL,
