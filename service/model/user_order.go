@@ -184,7 +184,7 @@ CREATE TABLE IF NOT EXISTS user_orders (
 		return fmt.Errorf("add user_orders.xpay_refund_wx_id: %w", alterErr)
 	}
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD INDEX idx_pay_channel_status (pay_channel, status)`)
-	return nil
+	return m.InitVirtualPayRefundAttemptTable()
 }
 
 // Create 插入一条订单
