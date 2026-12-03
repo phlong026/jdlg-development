@@ -598,8 +598,8 @@ func appendTemplateDownloadState(resp gin.H, loggedIn bool, phoneVerified bool, 
 		return
 	}
 	if !rechargeMember {
-		resp["download_action_text"] = "充值后下载"
-		resp["download_action_hint"] = "当前模板图片下载仅对已完成标准充值的用户开放，标准充值成功后即可下载；若后续配置了具体会员时长，则按对应档位为准"
+		resp["download_action_text"] = "查看下载权益"
+		resp["download_action_hint"] = "下载模板图片需要有效的下载权益，请到充值中心查看当前权限和有效期"
 		return
 	}
 	resp["download_action_text"] = "下载当前图片"
@@ -1426,7 +1426,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				return
 			}
 			if !rechargeMember {
-				c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "请先完成任意充值后再下载模板图片"})
+				c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "当前账号没有可用的模板下载权益，请到充值中心查看"})
 				return
 			}
 			if !canDownload {
@@ -1496,7 +1496,7 @@ func RegisterTemplateRoutes(r *gin.RouterGroup, templateModel *model.TemplateMod
 				return
 			}
 			if !rechargeMember {
-				c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "请先完成任意充值后再下载模板图片"})
+				c.JSON(http.StatusForbidden, gin.H{"code": 403, "msg": "当前账号没有可用的模板下载权益，请到充值中心查看"})
 				return
 			}
 			if !canDownload {

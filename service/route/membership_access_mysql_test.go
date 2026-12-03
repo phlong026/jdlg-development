@@ -20,11 +20,9 @@ func membershipAccessTestDB(t *testing.T) *sql.DB {
 		`CREATE TABLE users (
 			id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
 			username VARCHAR(128) NOT NULL,
-			user_type VARCHAR(32) NOT NULL DEFAULT 'miniprogram'
-		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
-		`CREATE TABLE user_profiles (
-			user_id BIGINT UNSIGNED NOT NULL PRIMARY KEY,
-			nickname VARCHAR(128) NOT NULL DEFAULT ''
+			user_type VARCHAR(32) NOT NULL DEFAULT 'miniprogram',
+			merge_status VARCHAR(32) NOT NULL DEFAULT 'normal',
+			merged_to_user_id BIGINT UNSIGNED NULL
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 		`CREATE TABLE user_orders (
 			id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
@@ -40,6 +38,9 @@ func membershipAccessTestDB(t *testing.T) *sql.DB {
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := model.NewUserProfileModel(db).InitTable(); err != nil {
+		t.Fatal(err)
 	}
 	if err := model.NewUserMembershipModel(db).InitTable(); err != nil {
 		t.Fatal(err)

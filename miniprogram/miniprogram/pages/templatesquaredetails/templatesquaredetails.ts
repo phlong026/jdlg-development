@@ -1000,9 +1000,9 @@ Page({
 
   promptRechargeAndGo() {
     wx.showModal({
-      title: '充值后下载',
-      content: '当前模板图片下载仅对已完成标准充值的用户开放。现在标准充值成功后默认即可下载；如果后续某个金额配置了具体会员时长，则按对应档位规则生效。',
-      confirmText: '去充值',
+      title: '查看下载权益',
+      content: '下载模板图片需要有效的下载权益。你可以到充值中心查看当前状态、有效期和可选档位。',
+      confirmText: '查看权益',
       success: (res) => {
         if (res.confirm) {
           this.detailNeedsRefreshOnShow = true;
