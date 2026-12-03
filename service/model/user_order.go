@@ -130,6 +130,7 @@ CREATE TABLE IF NOT EXISTS user_orders (
 	xpay_refund_id VARCHAR(64) NULL DEFAULT NULL COMMENT '商户发起虚拟支付退款号',
 	xpay_refund_wx_id VARCHAR(128) NULL DEFAULT NULL COMMENT '微信虚拟支付退款号',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   UNIQUE KEY uk_order_no (order_no),
   KEY idx_user_created (user_id, created_at),
   KEY idx_user_type (user_id, type),
@@ -142,6 +143,10 @@ CREATE TABLE IF NOT EXISTS user_orders (
 	_, err := m.DB.Exec(schema)
 	if err != nil {
 		return err
+	}
+	// 历史订单缺少最后变更时间，从迁移时开始等待完整的退款核对窗口。
+	if _, alterErr := m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP`); alterErr != nil && !isMySQLDuplicateColumn(alterErr) {
+		return fmt.Errorf("add user_orders.updated_at: %w", alterErr)
 	}
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN designer_user_id BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '设计师用户ID'`)
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN template_id BIGINT UNSIGNED NULL DEFAULT NULL COMMENT '关联模板ID'`)
