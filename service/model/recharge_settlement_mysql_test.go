@@ -3,12 +3,13 @@ package model
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"sync"
 	"testing"
 	"time"
 
-	_ "github.com/go-sql-driver/mysql"
+	"github.com/go-sql-driver/mysql"
 )
 
 func openRechargeSettlementTestDB(t *testing.T) *sql.DB {
@@ -17,11 +18,34 @@ func openRechargeSettlementTestDB(t *testing.T) *sql.DB {
 	if dsn == "" {
 		t.Skip("requires disposable JDLG_PAYMENT_TEST_MYSQL_DSN")
 	}
-	db, err := sql.Open("mysql", dsn)
+	cfg, err := mysql.ParseDSN(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { db.Close() })
+	adminCfg := cfg.Clone()
+	adminCfg.DBName = ""
+	adminDB, err := sql.Open("mysql", adminCfg.FormatDSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := fmt.Sprintf("jdlg_pay_%d", time.Now().UnixNano())
+	if _, err := adminDB.Exec("CREATE DATABASE `" + schema + "` CHARACTER SET utf8mb4"); err != nil {
+		adminDB.Close()
+		t.Fatal(err)
+	}
+	testCfg := cfg.Clone()
+	testCfg.DBName = schema
+	db, err := sql.Open("mysql", testCfg.FormatDSN())
+	if err != nil {
+		_, _ = adminDB.Exec("DROP DATABASE `" + schema + "`")
+		adminDB.Close()
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db.Close()
+		_, _ = adminDB.Exec("DROP DATABASE `" + schema + "`")
+		adminDB.Close()
+	})
 	return db
 }
 
@@ -38,14 +62,20 @@ func resetRechargeSettlementTables(t *testing.T, db *sql.DB) {
 		`CREATE TABLE user_orders (
 			id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
 			user_id BIGINT UNSIGNED NOT NULL,
+			designer_user_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+			template_id BIGINT UNSIGNED NULL,
 			order_no VARCHAR(64) NOT NULL UNIQUE,
 			type VARCHAR(32) NOT NULL,
 			order_category VARCHAR(32) NOT NULL DEFAULT '',
 			amount BIGINT NOT NULL,
 			status VARCHAR(32) NOT NULL,
-			pay_channel VARCHAR(16) NOT NULL,
+			review_status VARCHAR(32) NOT NULL DEFAULT 'not_applicable',
+			title VARCHAR(255) NOT NULL DEFAULT '',
+			description VARCHAR(512) NOT NULL DEFAULT '',
+			pay_channel VARCHAR(16) NOT NULL DEFAULT 'wechatpay',
 			amount_fen BIGINT NULL,
 			settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0,
+			user_deleted TINYINT(1) NOT NULL DEFAULT 0,
 			completed_at DATETIME NULL,
 			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
@@ -225,6 +255,50 @@ func TestSettleRechargeOrderRollsBackWhenFinalStatusWriteFails(t *testing.T) {
 	}
 }
 
+func TestSettleRechargeOrderRollsBackWhenMembershipWriteFails(t *testing.T) {
+	db := openRechargeSettlementTestDB(t)
+	resetRechargeSettlementTables(t, db)
+	insertRechargeSettlementOrder(t, db, "pay-membership-fail", "pending", "recharge", "virtualpay")
+	if _, err := db.Exec(`CREATE TRIGGER reject_membership BEFORE INSERT ON user_memberships FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='reject membership'`); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := SettleRechargeOrder(db, RechargeSettlementInput{OrderNo: "pay-membership-fail", PayChannel: "virtualpay", AmountFen: 1000}, time.Now())
+	if err == nil {
+		t.Fatal("expected membership write failure")
+	}
+	var stones, ledgers int64
+	var status string
+	_ = db.QueryRow(`SELECT stones FROM users WHERE id=41`).Scan(&stones)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM stone_records`).Scan(&ledgers)
+	_ = db.QueryRow(`SELECT status FROM user_orders WHERE order_no='pay-membership-fail'`).Scan(&status)
+	if stones != 10 || ledgers != 0 || status != "pending" {
+		t.Fatalf("membership failure left partial data: stones=%d ledgers=%d status=%q", stones, ledgers, status)
+	}
+}
+
+func TestSettleRechargeOrderRollsBackWhenLedgerWriteFails(t *testing.T) {
+	db := openRechargeSettlementTestDB(t)
+	resetRechargeSettlementTables(t, db)
+	insertRechargeSettlementOrder(t, db, "pay-ledger-fail", "pending", "recharge", "virtualpay")
+	if _, err := db.Exec(`CREATE TRIGGER reject_ledger BEFORE INSERT ON stone_records FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='reject ledger'`); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := SettleRechargeOrder(db, RechargeSettlementInput{OrderNo: "pay-ledger-fail", PayChannel: "virtualpay", AmountFen: 1000}, time.Now())
+	if err == nil {
+		t.Fatal("expected ledger write failure")
+	}
+	var stones, ledgers int64
+	var status string
+	_ = db.QueryRow(`SELECT stones FROM users WHERE id=41`).Scan(&stones)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM stone_records`).Scan(&ledgers)
+	_ = db.QueryRow(`SELECT status FROM user_orders WHERE order_no='pay-ledger-fail'`).Scan(&status)
+	if stones != 10 || ledgers != 0 || status != "pending" {
+		t.Fatalf("ledger failure left partial data: stones=%d ledgers=%d status=%q", stones, ledgers, status)
+	}
+}
+
 func TestSettleRechargeOrderSeparatesEnterpriseAndAmbiguousHistory(t *testing.T) {
 	db := openRechargeSettlementTestDB(t)
 	resetRechargeSettlementTables(t, db)
@@ -277,6 +351,151 @@ func TestSettleRechargeOrderLetsSignedLegacySuccessRecoverFailedOrder(t *testing
 	_ = db.QueryRow(`SELECT status FROM user_orders WHERE order_no='legacy-retry'`).Scan(&status)
 	if stones != 110 || status != "success" {
 		t.Fatalf("legacy retry inconsistent: stones=%d status=%q", stones, status)
+	}
+}
+
+func TestSettleRechargeOrderAcknowledgesOnlyCompleteLegacyEvidence(t *testing.T) {
+	db := openRechargeSettlementTestDB(t)
+	resetRechargeSettlementTables(t, db)
+	insertRechargeSettlementOrder(t, db, "legacy-complete", "delivering", "recharge", "virtualpay")
+	if _, err := db.Exec(`UPDATE users SET stones=110 WHERE id=41`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO stone_records(user_id,type,amount,remark) VALUES(41,'recharge',100,'legacy-complete')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO user_memberships(user_id,source_order_no,status,started_at,granted_at,expired_at) VALUES(41,'legacy-complete','active',NOW(),NOW(),DATE_ADD(NOW(), INTERVAL 30 DAY))`); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := SettleRechargeOrder(db, RechargeSettlementInput{OrderNo: "legacy-complete", PayChannel: "virtualpay", AmountFen: 1000}, time.Now())
+	if err != nil || !result.AlreadySettled {
+		t.Fatalf("complete legacy evidence not acknowledged: result=%+v err=%v", result, err)
+	}
+	var stones, ledgers, version int64
+	var status string
+	_ = db.QueryRow(`SELECT stones FROM users WHERE id=41`).Scan(&stones)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM stone_records WHERE remark='legacy-complete'`).Scan(&ledgers)
+	_ = db.QueryRow(`SELECT status,settlement_version FROM user_orders WHERE order_no='legacy-complete'`).Scan(&status, &version)
+	if stones != 110 || ledgers != 1 || status != "success" || version != rechargeSettlementLegacyVerified {
+		t.Fatalf("legacy acknowledgement changed entitlements: stones=%d ledgers=%d status=%q version=%d", stones, ledgers, status, version)
+	}
+}
+
+func TestSettleRechargeOrderPreservesExistingLifetimeMembership(t *testing.T) {
+	db := openRechargeSettlementTestDB(t)
+	resetRechargeSettlementTables(t, db)
+	insertRechargeSettlementOrder(t, db, "lifetime-renewal", "pending", "recharge", "virtualpay")
+	if _, err := db.Exec(`INSERT INTO membership_plans(plan_code,title,recharge_amount_fen,duration_days) VALUES('month','月卡',1000,30)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO user_memberships(user_id,plan_code,plan_title,source_order_no,status,started_at,granted_at,expired_at) VALUES(41,?,?,'old-lifetime','active',DATE_SUB(NOW(),INTERVAL 1 YEAR),DATE_SUB(NOW(),INTERVAL 1 YEAR),?)`, DefaultRechargePermanentPlanCode, DefaultRechargePermanentPlanTitle, LifetimeMembershipExpiredAt()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SettleRechargeOrder(db, RechargeSettlementInput{OrderNo: "lifetime-renewal", PayChannel: "virtualpay", AmountFen: 1000}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var planCode, source string
+	var expiredAt time.Time
+	if err := db.QueryRow(`SELECT plan_code,source_order_no,expired_at FROM user_memberships WHERE user_id=41`).Scan(&planCode, &source, &expiredAt); err != nil {
+		t.Fatal(err)
+	}
+	if planCode != DefaultRechargePermanentPlanCode || source != "old-lifetime" || !IsLifetimeMembership(&UserMembership{PlanCode: planCode, ExpiredAt: expiredAt}) {
+		t.Fatalf("lifetime entitlement was downgraded: plan=%q source=%q expired=%v", planCode, source, expiredAt)
+	}
+}
+
+func TestSettleRechargeOrderPersistsManualReviewForPartialLegacyEvidence(t *testing.T) {
+	db := openRechargeSettlementTestDB(t)
+	resetRechargeSettlementTables(t, db)
+	insertRechargeSettlementOrder(t, db, "legacy-partial", "pending", "recharge", "virtualpay")
+	if _, err := db.Exec(`INSERT INTO stone_records(user_id,type,amount,remark) VALUES(41,'recharge',100,'legacy-partial')`); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := SettleRechargeOrder(db, RechargeSettlementInput{OrderNo: "legacy-partial", PayChannel: "virtualpay", AmountFen: 1000}, time.Now())
+	if !errors.Is(err, ErrRechargeSettlementRequiresReview) {
+		t.Fatalf("partial legacy evidence should require review, got %v", err)
+	}
+	var version int
+	if err := db.QueryRow(`SELECT settlement_version FROM user_orders WHERE order_no='legacy-partial'`).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	if version != rechargeSettlementManualReview {
+		t.Fatalf("manual review marker not persisted: %d", version)
+	}
+}
+
+func TestCreateDetailedLeavesAbsentAmountFenNullWithoutChangingSummaries(t *testing.T) {
+	db := openRechargeSettlementTestDB(t)
+	resetRechargeSettlementTables(t, db)
+	model := NewUserOrderModel(db)
+	if err := model.CreateDetailed(&UserOrder{UserID: 41, OrderNo: "ordinary", Type: "consume", OrderCategory: "template", Amount: -9, Status: "success"}); err != nil {
+		t.Fatal(err)
+	}
+	var isNull bool
+	if err := db.QueryRow(`SELECT amount_fen IS NULL FROM user_orders WHERE order_no='ordinary'`).Scan(&isNull); err != nil {
+		t.Fatal(err)
+	}
+	if !isNull {
+		t.Fatal("ordinary non-payment order persisted a synthetic amount_fen")
+	}
+	summary, err := model.Summary(41, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.TotalOrders != 1 || summary.TotalAmount != 9 || summary.TotalStones != 9 {
+		t.Fatalf("unexpected money summary after NULL amount_fen: %+v", summary)
+	}
+}
+
+func TestDuplicateColumnDetectionIsNarrow(t *testing.T) {
+	if !isMySQLDuplicateColumn(&mysql.MySQLError{Number: 1060}) {
+		t.Fatal("duplicate column must be ignored")
+	}
+	if isMySQLDuplicateColumn(&mysql.MySQLError{Number: 1142}) || isMySQLDuplicateColumn(errors.New("duplicate column")) {
+		t.Fatal("non-1060 startup errors must not be ignored")
+	}
+}
+
+func TestUserOrderInitTableCreatesSettlementVersionOnFreshSchema(t *testing.T) {
+	db := openRechargeSettlementTestDB(t)
+	if err := NewUserOrderModel(db).InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	var columnType, nullable, defaultValue string
+	if err := db.QueryRow(`SELECT COLUMN_TYPE,IS_NULLABLE,COLUMN_DEFAULT FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='user_orders' AND COLUMN_NAME='settlement_version'`).Scan(&columnType, &nullable, &defaultValue); err != nil {
+		t.Fatal(err)
+	}
+	if columnType != "tinyint unsigned" || nullable != "NO" || defaultValue != "0" {
+		t.Fatalf("unexpected settlement_version schema: type=%q nullable=%q default=%q", columnType, nullable, defaultValue)
+	}
+}
+
+func TestCompensationSelectionPreservesNonRechargeAndSkipsAuditedRecharge(t *testing.T) {
+	db := openRechargeSettlementTestDB(t)
+	resetRechargeSettlementTables(t, db)
+	if _, err := db.Exec(`INSERT INTO users(id,stones) VALUES(41,10)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO user_orders(user_id,order_no,type,order_category,amount,status,pay_channel,settlement_version,created_at) VALUES
+		(41,'cert-delivering','certification','certification',0,'delivering','virtualpay',0,DATE_SUB(NOW(),INTERVAL 10 MINUTE)),
+		(41,'recharge-failed-unknown','recharge','recharge',100,'failed','virtualpay',0,DATE_SUB(NOW(),INTERVAL 10 MINUTE)),
+		(41,'recharge-delivering','recharge','recharge',100,'delivering','virtualpay',0,DATE_SUB(NOW(),INTERVAL 10 MINUTE)),
+		(41,'recharge-review','recharge','recharge',100,'pending','virtualpay',4,DATE_SUB(NOW(),INTERVAL 10 MINUTE)),
+		(41,'recharge-provider-closed','recharge','recharge',100,'failed','virtualpay',3,DATE_SUB(NOW(),INTERVAL 10 MINUTE))`); err != nil {
+		t.Fatal(err)
+	}
+	orders, err := NewUserOrderModel(db).ListVirtualPayPendingForCompensation(2, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]bool, len(orders))
+	for _, orderNo := range orders {
+		got[orderNo] = true
+	}
+	if len(orders) != 2 || !got["cert-delivering"] || !got["recharge-failed-unknown"] {
+		t.Fatalf("unexpected compensation candidates: %v", orders)
 	}
 }
 

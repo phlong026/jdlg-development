@@ -24,6 +24,13 @@ type RechargeSettlementResult struct {
 	AlreadySettled bool
 }
 
+const (
+	rechargeSettlementAtomic         = 1
+	rechargeSettlementLegacyVerified = 2
+	rechargeSettlementProviderClosed = 3
+	rechargeSettlementManualReview   = 4
+)
+
 type rechargeSettlementOrder struct {
 	UserID            int64
 	Type              string
@@ -71,14 +78,43 @@ func SettleRechargeOrder(db *sql.DB, input RechargeSettlementInput, now time.Tim
 	if order.AmountFen > 0 && input.AmountFen != order.AmountFen {
 		return RechargeSettlementResult{}, fmt.Errorf("recharge settlement paid amount mismatch: order=%d notify=%d", order.AmountFen, input.AmountFen)
 	}
-	if order.Status == "success" {
-		if order.OrderCategory == "enterprise_recharge" || order.SettlementVersion >= 1 {
+	if order.OrderCategory == "enterprise_recharge" && order.Status == "success" {
+		return RechargeSettlementResult{AlreadySettled: true}, nil
+	}
+	if order.SettlementVersion == rechargeSettlementManualReview {
+		return RechargeSettlementResult{}, fmt.Errorf("%w: order %s is marked for review", ErrRechargeSettlementRequiresReview, input.OrderNo)
+	}
+	if order.SettlementVersion == rechargeSettlementAtomic || order.SettlementVersion == rechargeSettlementLegacyVerified {
+		if order.Status == "success" {
 			return RechargeSettlementResult{AlreadySettled: true}, nil
 		}
-		return RechargeSettlementResult{}, fmt.Errorf("%w: legacy success order %s", ErrRechargeSettlementRequiresReview, input.OrderNo)
+		return RechargeSettlementResult{}, fmt.Errorf("recharge settlement marker/status mismatch: version=%d status=%q", order.SettlementVersion, order.Status)
 	}
-	if order.Status == "delivering" {
-		return RechargeSettlementResult{}, fmt.Errorf("%w: delivering order %s", ErrRechargeSettlementRequiresReview, input.OrderNo)
+	if order.OrderCategory != "enterprise_recharge" && order.SettlementVersion == 0 {
+		evidence, evidenceErr := inspectLegacyRechargeEvidence(ctx, tx, order.UserID, input.OrderNo, order.Amount)
+		if evidenceErr != nil {
+			return RechargeSettlementResult{}, evidenceErr
+		}
+		if evidence == legacyRechargeEvidenceComplete {
+			if _, err = tx.ExecContext(ctx, `
+				UPDATE user_orders SET status='success', settlement_version=?, completed_at=COALESCE(completed_at, NOW())
+				WHERE order_no=? AND settlement_version=0`, rechargeSettlementLegacyVerified, input.OrderNo); err != nil {
+				return RechargeSettlementResult{}, err
+			}
+			if err = tx.Commit(); err != nil {
+				return RechargeSettlementResult{}, err
+			}
+			return RechargeSettlementResult{AlreadySettled: true}, nil
+		}
+		if evidence == legacyRechargeEvidencePartial || order.Status == "success" || order.Status == "delivering" {
+			if _, err = tx.ExecContext(ctx, `UPDATE user_orders SET settlement_version=? WHERE order_no=? AND settlement_version=0`, rechargeSettlementManualReview, input.OrderNo); err != nil {
+				return RechargeSettlementResult{}, err
+			}
+			if err = tx.Commit(); err != nil {
+				return RechargeSettlementResult{}, err
+			}
+			return RechargeSettlementResult{}, fmt.Errorf("%w: ambiguous legacy evidence for order %s", ErrRechargeSettlementRequiresReview, input.OrderNo)
+		}
 	}
 	if order.Status != "pending" && !(input.AllowFailed && order.Status == "failed") {
 		return RechargeSettlementResult{}, fmt.Errorf("recharge settlement invalid status %q", order.Status)
@@ -118,11 +154,11 @@ func SettleRechargeOrder(db *sql.DB, input RechargeSettlementInput, now time.Tim
 
 	result, err := tx.ExecContext(ctx, `
 		UPDATE user_orders
-		SET status='success', settlement_version=1,
+		SET status='success', settlement_version=?,
 		    amount_fen=CASE WHEN ? > 0 THEN ? ELSE amount_fen END,
 		    completed_at=NOW()
 		WHERE order_no=? AND status=?`,
-		input.AmountFen, input.AmountFen, input.OrderNo, order.Status,
+		rechargeSettlementAtomic, input.AmountFen, input.AmountFen, input.OrderNo, order.Status,
 	)
 	if err != nil {
 		return RechargeSettlementResult{}, err
@@ -138,6 +174,35 @@ func SettleRechargeOrder(db *sql.DB, input RechargeSettlementInput, now time.Tim
 		return RechargeSettlementResult{}, err
 	}
 	return RechargeSettlementResult{Settled: true}, nil
+}
+
+type legacyRechargeEvidence int
+
+const (
+	legacyRechargeEvidenceNone legacyRechargeEvidence = iota
+	legacyRechargeEvidencePartial
+	legacyRechargeEvidenceComplete
+)
+
+func inspectLegacyRechargeEvidence(ctx context.Context, tx *sql.Tx, userID int64, orderNo string, amount int64) (legacyRechargeEvidence, error) {
+	var ledgerCount, membershipCount int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM stone_records
+		WHERE user_id=? AND type='recharge' AND remark=? AND amount=?`, userID, orderNo, amount).Scan(&ledgerCount); err != nil {
+		return legacyRechargeEvidenceNone, fmt.Errorf("inspect legacy recharge ledger: %w", err)
+	}
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM user_memberships
+		WHERE user_id=? AND source_order_no=?`, userID, orderNo).Scan(&membershipCount); err != nil {
+		return legacyRechargeEvidenceNone, fmt.Errorf("inspect legacy recharge membership: %w", err)
+	}
+	if ledgerCount == 1 && membershipCount == 1 {
+		return legacyRechargeEvidenceComplete, nil
+	}
+	if ledgerCount != 0 || membershipCount != 0 {
+		return legacyRechargeEvidencePartial, nil
+	}
+	return legacyRechargeEvidenceNone, nil
 }
 
 type rechargeMembershipState struct {
