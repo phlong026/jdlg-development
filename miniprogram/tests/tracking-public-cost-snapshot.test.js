@@ -57,11 +57,16 @@ for(const ext of ['ts','js'])for(const account of ['', 'existing-account'])test(
   assert.equal(h.entries()[0].body.share_token,'incoming-token');
   const first=h.page.onShareTimeline();assert.equal(typeof first.then,'undefined');
   assert.match(first.query,new RegExp('^report_id='+id+'&st=prepared_'));
-  assert.equal(h.shares()[0].body.content_id,'costsnapshot:'+id);
-  assert.equal(h.shares()[0].body.content_version,5123);
-  assert.equal(h.shares()[0].body.parent_share_id,'upstream-share');
-  assert.equal(h.shares()[0].body.prepared,true);
-  const direct=h.page.onShareAppMessage();assert.ok(direct.promise);const shared=await direct.promise;
+  for (const channel of ['timeline','app_message']) {
+    const request=h.shares().find(candidate=>candidate.body.channel===channel);
+    assert.equal(request.body.content_id,'costsnapshot:'+id);
+    assert.equal(request.body.content_version,5123);
+    assert.equal(request.body.parent_share_id,'upstream-share');
+    assert.equal(request.body.prepared,true);
+    assert.equal(request.header.token,account||undefined);
+  }
+  const shared=h.page.onShareAppMessage();
+  assert.equal(shared.promise,undefined);
   assert.match(shared.path,new RegExp('^/'+route+'\\?report_id='+id+'&st=prepared_'));
   assert.doesNotMatch(JSON.stringify(h.entries().map(r=>r.body)),/basicInfo|estimatedTotalCost|福建|58\.36/);
   h.page.onHide();h.advance();h.page.onShow();await h.settle();
@@ -71,15 +76,16 @@ for(const ext of ['ts','js'])for(const account of ['', 'existing-account'])test(
   assert.equal(h.page.data.contentReady,false);assert.equal(h.page.data.result,null);
   assert.equal(h.adapter.getSDK().get(h.page).ready,false);
   assert.deepEqual(Object.keys(h.page.getTimelineSharePayload()),[]);
-  assert.doesNotMatch(h.page.onShareTimeline().query||'',/st=/);
+  assert.deepEqual(Object.keys(h.page.onShareTimeline()),[]);
+  assert.deepEqual(Object.keys(h.page.onShareAppMessage()),[]);
   h.close();
 });
-test('disabled or declined analytics leaves explicit public report reading and ordinary forwarding available',async()=>{
+test('disabled or declined analytics leaves the public report readable without a share card',async()=>{
   for(const options of [{enabled:false},{declined:true}]){
     const h=runtime(options);await h.mount();assert.equal(h.page.data.contentReady,true);
     assert.equal(h.entries().length,0);assert.equal(h.shares().length,0);
-    assert.equal(h.page.onShareTimeline().query,'report_id='+id);
-    assert.equal(h.page.onShareAppMessage().path,'/'+route+'?report_id='+id);h.close();
+    assert.deepEqual(Object.keys(h.page.onShareTimeline()),[]);
+    assert.deepEqual(Object.keys(h.page.onShareAppMessage()),[]);h.close();
   }
 });
 test('invalid, foreign and expired links never use local private data or acquire tracking identity',async()=>{

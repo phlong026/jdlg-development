@@ -33,7 +33,7 @@ test('native shared reader displays title and body before analytics and never ex
   const runtime = { window: {}, console }; vm.createContext(runtime); vm.runInContext(source, runtime);
   const render = runtime.$gwx(file);
   const content = { title: '乡墅方案标题', body_format: 'plain', body: '房屋方案完整正文', source_note: editorHint, source_url: 'https://example.test/original' };
-  const data = { __profileAccessMounted: true, loading: false, contentReady: true, content, presentationView: buildContentPresentation(content, [], {}), consentAvailable: true, consentChoicePending: true, consentNotice: '访问分析说明', guideVisible: true };
+  const data = { __profileAccessMounted: true, loading: false, contentReady: true, content, presentationView: buildContentPresentation(content, [], {}), consentAvailable: true, consentChoicePending: true, consentNotice: '访问分析说明', guideVisible: true, trackedFriendReady: true };
   const output = JSON.stringify(render(data));
   assert.match(output, /乡墅方案标题/); assert.match(output, /房屋方案完整正文/);
   assert.ok(output.indexOf('房屋方案完整正文') < output.indexOf('访问分析说明'));
@@ -43,18 +43,14 @@ test('native shared reader displays title and body before analytics and never ex
   const firstVisit = JSON.stringify(render({ ...data, guideVisible: false }));
   assert.match(firstVisit, /咨询平台顾问/);
   assert.doesNotMatch(firstVisit, /准备追踪卡片|发送追踪卡片|普通分享（不记录访问）/);
-  const sender = JSON.stringify(render({ ...data, readerShareControls: true, readerTrackingAllowed: true, readerShareStatus: 'failed' }));
-  assert.match(sender, /重新准备追踪卡片/);
-  assert.doesNotMatch(sender, /发送追踪卡片/);
-  assert.match(sender, /普通分享（不记录访问）/);
-  const designer = { ...data, readerShareControls: true, readerTrackingAllowed: true };
-  const beforePreparing = JSON.stringify(render({ ...designer, readerShareStatus: '' }));
-  assert.match(beforePreparing, /准备追踪卡片/);
-  assert.doesNotMatch(beforePreparing, /发送追踪卡片/);
-  const ready = JSON.stringify(render({ ...designer, readerShareStatus: 'ready' }));
-  assert.match(ready, /已生成可追踪卡片/);
-  assert.match(ready, /发送追踪卡片/);
-  assert.match(ready, /普通分享（不记录访问）/);
+  const sender = { ...data, readerShareControls: true, readerTrackingAllowed: true };
+  const unavailable = JSON.stringify(render({ ...sender, trackedFriendReady: false, readerShareStatus: 'failed', noteMenuOpen: true }));
+  assert.match(unavailable, /分享给好友/);
+  assert.match(unavailable, /retryTrackedSharing/);
+  assert.doesNotMatch(unavailable, /"openType":"share"|准备追踪卡片|普通分享/);
+  const ready = JSON.stringify(render({ ...sender, readerShareStatus: 'ready' }));
+  assert.equal(ready.match(/"openType":"share"/g)?.length, 1);
+  assert.doesNotMatch(ready, /准备追踪卡片|普通分享/);
   assert.doesNotMatch(JSON.stringify(render({ ...data, managementPreview: true })), /咨询平台顾问/);
   assert.doesNotMatch(JSON.stringify(render({ ...data, managementPreview: true })), /"openType":"share"/);
   const gated = JSON.stringify(render({ ...data, __profileAccessMounted: false }));
@@ -73,7 +69,7 @@ test('published document template renders page images and a native share action 
     content: { title: '庭院施工预算' }, presentationView: { kind: 'document', media: [] },
     documentTitle: '庭院施工预算', documentTotalPages: 2,
     documentPages: [{ page: 1, local_path: 'wxfile://document-page-1.jpg', error: '' }],
-    documentHasMore: true, documentLoadingPage: false, documentPageError: '', managementPreview: false,
+    documentHasMore: true, documentLoadingPage: false, documentPageError: '', managementPreview: false, trackedFriendReady: true,
   }));
   assert.match(output, /庭院施工预算/);
   assert.match(output, /wxfile:\/\/document-page-1\.jpg/);

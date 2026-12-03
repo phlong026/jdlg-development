@@ -1870,10 +1870,6 @@ Page({
     return !!this.data.enterpriseWechatVerified && !!String(this.data.enterpriseWechatContact || '').trim();
   },
 
-  getCurrentShareImageUrl(): string {
-    return this.data.shareImageUrl || this.getCurrentShareSourceUrl();
-  },
-
   getCurrentShareSourceUrl(index?: number): string {
     const { taskData } = this.data;
     const currentResultImageIndex = typeof index === 'number' ? Math.max(0, Number(index)) : Math.max(0, Number(this.data.currentResultImageIndex || 0));
@@ -1934,21 +1930,21 @@ Page({
     return `/pages/aigenerate/aigenerate?prompt=${encodeURIComponent(prompt)}`;
   },
 
-  onShareAppMessage() {
+  getFriendSharePayload() {
+    const { taskKind, status } = this.data.taskData;
+    if (taskKind !== 'image' || status !== 'success') return null;
+    const sourceUrl = this.getCurrentShareSourceUrl();
+    if (!sourceUrl) return null;
+    const preparedCover = this.data.shareImageSourceUrl === sourceUrl ? this.data.shareImageUrl : '';
     return {
       title: this.buildShareTitle(),
-      imageUrl: this.getCurrentShareImageUrl(),
+      imageUrl: preparedCover || sourceUrl,
       path: this.buildSharePath(),
     };
   },
 
-  onShareTimeline() {
-    const taskNo = String(this.data.taskData.task_no || '').trim();
-    return {
-      title: this.buildShareTitle(),
-      imageUrl: this.getCurrentShareImageUrl(),
-      query: taskNo ? `task_no=${encodeURIComponent(taskNo)}` : '',
-    };
+  onShareAppMessage() {
+    return this.getFriendSharePayload() || {};
   },
 
   /** 视频类：下载视频到相册 */

@@ -51,13 +51,16 @@ function rejectedActionReader(rejection) {
   let definition;
   const toasts = [];
   const wx = {
-    getStorageSync: () => '',
+    getStorageSync: key => key === 'token' ? 'account-one' : '',
     showToast: value => { toasts.push(value); },
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/contentreader/contentreader.js'), 'utf8'), {
     Page: value => { definition = value; },
     wx, Promise, Object, Array, String, Number, Math, Error, Set, Date, encodeURIComponent,
-    require: name => name.includes('tracking/index') ? { consented: () => false, consentChoice: () => ({ resolved: true, accepted: false }) }
+    require: name => name.includes('tracking/index') ? {
+      consented: () => true, prepareShare: async () => ({ path: '/pages/contentreader/contentreader?st=share-one' }),
+      splitPath: () => ({ query: { st: 'share-one' } }),
+    }
       : name.includes('tracking/video') ? { createVideoTracker: () => ({}) }
       : name.includes('note-reader-actions') || name.includes('note-interactions') ? { data: {}, methods: {} }
       : name.includes('protected-media') ? { resolveProtectedMediaURL: async value => value }
@@ -69,7 +72,7 @@ function rejectedActionReader(rejection) {
     data: { ...definition.data, contentReady: true, content: { owner_id: 'owner-one', title: '内容' }, posterAvailable: true },
     options: { content_id: 'content-one', content_version: '1', untracked_share: '1' },
     posterCapabilitySequence: 1,
-    posterCapability: { token: '', contentID: 'content-one', version: '1', owner: 'owner-one', sequence: 1 },
+    posterCapability: { token: 'account-one', contentID: 'content-one', version: '1', owner: 'owner-one', sequence: 1 },
     setData(values) { Object.assign(this.data, values); },
   });
   return { page, toasts };

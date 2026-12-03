@@ -13,7 +13,7 @@ const PAGE_BACKGROUND_TOP = '#e6daca';
 const PAGE_BACKGROUND_BOTTOM = '#fff8ef';
 const TEMPLATE_DETAIL_CACHE_TTL = 3 * 60 * 1000;
 const DEFAULT_HERO_HEIGHT_PX = 351;
-// Leave time for the tracking wrapper to attach the share token.
+// Bound the cover wait for callers that use the share callback directly.
 const FRIEND_SHARE_IMAGE_WAIT_MS = 800;
 
 function buildPublicTemplateDetailCacheKey(templateId: number) {
@@ -312,16 +312,11 @@ Page({
     this.updatePrimaryActionState();
   },
 
-  /**
-   * 生命周期函数--监听页面显示
-   */
-  onShareAppMessage() {
-    if (!this.data.contentReady) {
-      return {};
-    }
+  getFriendSharePayload() {
+    if (!this.data.contentReady) return null;
     const shareSourceUrl = this.getPublicShareSourceUrl();
     const query = this.buildTemplateShareQuery(shareSourceUrl);
-    const share = {
+    return {
       title: this.data.templateName || '甲第灵光 · 模板详情',
       path: `/pages/templatesquaredetails/templatesquaredetails?${query}`,
       imageUrl: this.getPreparedShareImageUrl(shareSourceUrl),
@@ -329,6 +324,12 @@ Page({
         this.handleShareSuccess();
       },
     };
+  },
+
+  onShareAppMessage() {
+    const share = this.getFriendSharePayload();
+    if (!share) return {};
+    const shareSourceUrl = this.getPublicShareSourceUrl();
     if (!shareSourceUrl || (this.data.shareImageSourceUrl === shareSourceUrl && this.data.shareImageUrl)) {
       return share;
     }
@@ -548,6 +549,11 @@ Page({
 
   clearActionSelection() {
     this.setData({ selectedAction: '' });
+  },
+
+  onTapShareTemplate(this: WechatMiniprogram.Page.TrivialInstance) {
+    this.clearActionSelection();
+    this.retryTrackedSharing?.();
   },
 
   getSimpleToken(): string {

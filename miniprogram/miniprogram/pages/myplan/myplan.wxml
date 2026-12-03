@@ -119,7 +119,7 @@
                 <view class="action-btn" bindtap="onEditPlan" data-id="{{plan.id}}">
                   <text>编辑</text>
                 </view>
-                <view class="action-btn" bindtap="onSharePlan" data-id="{{plan.id}}">
+                <view wx:if="{{plan.publicShareId}}" class="action-btn" catchtap="onSharePlan" data-id="{{plan.publicShareId}}">
                   <text>分享</text>
                 </view>
                 <view class="action-btn" bindtap="onExportPlan" data-id="{{plan.id}}">

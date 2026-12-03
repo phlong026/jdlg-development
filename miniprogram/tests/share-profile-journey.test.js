@@ -181,6 +181,7 @@ function assertBlocked(h) {
   assert.equal(h.page.data.contentReady, false);
   assert.equal(h.reports().length, 0, 'no report fetch before verified profile');
   assert.equal(h.entries().length, 0, 'no anonymous entry while profile is required');
+  assert.equal(h.shares().length, 0, 'no card is signed while the profile is blocked');
   assert.equal(h.events.length, 0);
   assert.equal(Object.keys(h.page.onShareAppMessage()).length, 0);
 }
@@ -195,10 +196,12 @@ async function assertAccessibleAndAttributed(h) {
   assert.equal(h.entries()[0].body.content_id, `costsnapshot:${reportID}`);
   assert.equal(h.tracking.getSDK().context().visitor_key, 'u:41');
   assert.equal(h.events.filter(event => event.event_type === 'page_view').length, 1);
-  const shared = await h.page.onShareAppMessage().promise;
+  const shared = h.page.onShareAppMessage();
+  assert.equal(shared.promise, undefined);
   assert.match(shared.path, /[?&]st=prepared_/);
   assert.ok(h.shares().length > 0);
   assert.ok(h.shares().every(request => request.body.parent_share_id === 'upstream-share'));
+  assert.ok(h.shares().every(request => request.header.token === 'session-A'));
 }
 
 for (const extension of ['ts', 'js']) {
@@ -308,7 +311,7 @@ for (const extension of ['ts', 'js']) {
     await h.chooseAvatar(); await h.saveNickname();
     assert.equal(h.page.data.__profileAccessReady, true); assert.equal(h.page.data.contentReady, true);
     assert.equal(h.reports().length, 1); assert.equal(h.entries().length, 0); assert.equal(h.shares().length, 0); assert.equal(h.events.length, 0);
-    assert.equal(h.page.onShareAppMessage().path, `/${reportRoute}?report_id=${reportID}`);
+    assert.equal(Object.keys(h.page.onShareAppMessage()).length, 0);
   });
 
   test(`${extension}: public page without a custom app-message handler still gets a tracked share`, async t => {
@@ -316,9 +319,8 @@ for (const extension of ['ts', 'js']) {
     await h.mount();
     assert.equal(h.page.data.__profileAccessReady, true);
     const share = h.page.onShareAppMessage();
-    assert.ok(share.promise, 'default share must use prepareShare');
-    const value = await share.promise;
-    assert.match(value.path, /^\/pages\/aicost\/aicost\?st=prepared_/);
+    assert.equal(share.promise, undefined);
+    assert.match(share.path, /^\/pages\/aicost\/aicost\?st=prepared_/);
     assert.equal(h.shares().at(-1).body.parent_share_id, 'upstream-share');
   });
 
@@ -352,7 +354,7 @@ for (const extension of ['ts', 'js']) {
     assert.equal(h.entries()[1].body.content_id, `costsnapshot:${nextReportID}`);
     assert.equal(h.entries()[1].body.share_token, 'next-share');
     assert.equal(h.entries()[1].body.previous_entry_token, undefined);
-    const share = await h.page.onShareAppMessage().promise;
+    const share = h.page.onShareAppMessage();
     assert.ok(share.path.includes(`report_id=${nextReportID}&st=`));
     assert.equal(h.shares().at(-1).body.parent_share_id, 'share:next-share');
   });
@@ -391,7 +393,7 @@ for (const extension of ['ts', 'js']) {
     assert.ok(h.page.boundEntryGeneration > firstGeneration, 'warm navigation must not reuse the previous bound generation');
     assert.equal(h.entries()[1].body.previous_entry_token, undefined);
     assert.equal(h.events.filter(event => event.event_type === 'page_view').at(-1).share_id, 'share:next-share');
-    const share = await h.page.onShareAppMessage().promise;
+    const share = h.page.onShareAppMessage();
     assert.ok(share.path.includes('content_id=content_two&content_version=2&st='));
     assert.equal(h.shares().at(-1).body.parent_share_id, 'share:next-share');
   });
@@ -411,7 +413,7 @@ for (const extension of ['ts', 'js']) {
     assert.equal(h.page.data.reportId, nextReportID);
     assert.equal(h.reports().length, 2);
     assert.equal(h.reports()[1].path, `/api/v1/miniprogram/ai/cost/shares/${nextReportID}`);
-    assert.equal(h.page.onShareAppMessage().path, `/${reportRoute}?report_id=${nextReportID}`);
+    assert.equal(Object.keys(h.page.onShareAppMessage()).length, 0);
     assert.equal(h.entries().length, 0); assert.equal(h.shares().length, 0); assert.equal(h.events.length, 0);
   });
 }

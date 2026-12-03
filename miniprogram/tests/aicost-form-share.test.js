@@ -24,7 +24,7 @@ function formShare(overrides = {}, cover = 'wxfile://form-share.jpg') {
     wx: { getStorageSync() { throw new Error('must not reuse an earlier estimate'); } },
   });
   const page = { ...definition, data: { ...definition.data, ...overrides } };
-  return { share: page.onShareAppMessage(), cards };
+  return { page, share: page.onShareAppMessage(), cards };
 }
 
 test('blank form shares the same poster without calculating or claiming a price', async () => {
@@ -50,11 +50,23 @@ test('form invitation does not present unfinished or default selections as repor
   assert.equal(cards[0].totalCost, undefined);
 });
 
-test('unavailable cover retains the invitation title and form route', async () => {
-  const { share, cards } = formShare({ buildingArea: '440' }, '');
+test('the invite uses a public static image before the custom cover is available', async () => {
+  const { page, share, cards } = formShare({ buildingArea: '440' }, '');
+  const fallback = 'https://cdn.test/assets/share/budget-timeline-v2.jpg';
+  assert.equal(page.getFriendSharePayload().imageUrl, fallback);
   const result = await share.promise;
   assert.equal(cards[0].buildingArea, '');
   assert.equal(result.title, share.title);
   assert.equal(result.path, '/pages/aicost/aicost');
-  assert.equal(result.imageUrl, undefined);
+  assert.equal(result.imageUrl, fallback);
+});
+
+test('the budget form exposes its prepared cover without rerunning poster generation', () => {
+  const { page, cards } = formShare({ budgetFriendCover: 'wxfile://ready.jpg' });
+  const before = cards.length;
+  const payload = page.getFriendSharePayload();
+  assert.equal(payload.title, '10秒估算建房报价\n建别墅从这里开始');
+  assert.equal(payload.path, '/pages/aicost/aicost');
+  assert.equal(payload.imageUrl, 'wxfile://ready.jpg');
+  assert.equal(cards.length, before);
 });

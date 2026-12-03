@@ -130,7 +130,7 @@
       <button class="toolbar-action {{isLiked ? 'is-active' : ''}}" bindtap="onLike" disabled="{{favoriteLoading}}" aria-label="{{isLiked ? '取消收藏' : '收藏模板'}}">
         <mini-icon name="{{isLiked ? 'heart-filled' : 'heart'}}" size="22px" /><text>收藏 {{favoriteCount === null ? '--' : favoriteCount}}</text>
       </button>
-      <button class="toolbar-action" open-type="share" bindtap="clearActionSelection" disabled="{{!contentReady}}" aria-label="分享模板">
+      <button class="toolbar-action" open-type="{{trackedFriendReady ? 'share' : ''}}" bindtap="onTapShareTemplate" disabled="{{!contentReady || trackedFriendPending}}" aria-label="分享模板">
         <mini-icon name="forward" size="22px" /><text>分享 {{shareCountReady ? shareCount : '--'}}</text>
       </button>
       <button class="toolbar-action" bindtap="onDownloadTemplateImage" aria-label="下载当前图片">

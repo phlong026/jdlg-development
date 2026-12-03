@@ -236,3 +236,58 @@ test('inspiration friend share retains the public image when preparing it times 
   assert.equal((await chat.promise).imageUrl, photo);
   assert.equal(page.onShareTimeline().imageUrl, photo);
 });
+
+test('an inspiration card can be prepared synchronously and only the ready button shares', async () => {
+  const photo = 'https://img/inspiration.jpg';
+  let imageBuilds = 0;
+  const { page } = loadPage('pages/inspirationdetail/inspirationdetail.js', {
+    shareImages: {
+      contentShareFallbackImage: () => 'default',
+      prepareShareCardImage: async () => { imageBuilds++; return 'local:chat'; },
+      prepareTimelineShareImage: async () => 'local:timeline',
+    },
+  });
+  assert.equal(page.getFriendSharePayload(), null);
+  page.data.inspirationId = 23;
+  page.applyDetail({ title: '乡墅灵感', cover_image: photo });
+  assert.equal(page.getFriendSharePayload().imageUrl, photo);
+  assert.equal(page.getFriendSharePayload().path, '/pages/inspirationdetail/inspirationdetail?id=23');
+  assert.equal(page.getFriendSharePayload().promise, undefined);
+  assert.equal(imageBuilds, 1);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.getFriendSharePayload().imageUrl, 'local:chat');
+  assert.equal(imageBuilds, 1);
+  const wxml = fs.readFileSync(path.join(root, 'pages/inspirationdetail/inspirationdetail.wxml'), 'utf8');
+  assert.match(wxml, /open-type="{{trackedFriendReady \? 'share' : ''}}" bindtap="retryTrackedSharing" disabled="{{!contentReady \|\| trackedFriendPending}}"/);
+});
+
+test('我的方案保留原列表 ID，仅分享后端有有效公开模板 ID 的项', async () => {
+  const source = fs.readFileSync(path.join(root, 'pages/myplan/myplan.js'), 'utf8');
+  const navigations = [];
+  const list = [
+    { id: '21', status: 'published' },
+    { status: 'published' },
+    { id: 22, status: 'draft' },
+    { id: 0, status: 'published' },
+  ];
+  let page;
+  vm.runInNewContext(source, {
+    exports: {}, require: () => ({ resolveAssetPath: value => value, normalizeCosUrl: value => value }),
+    Page: definition => { page = definition; },
+    wx: {
+      request: options => options.success({ statusCode: 200, data: { code: 0, data: { list, total: list.length } } }),
+      navigateTo: options => { navigations.push(options.url); },
+      stopPullDownRefresh() {},
+    },
+  });
+  page.data.token = 'session';
+  page.getAuthHeaders = () => ({});
+  page.setData = patch => Object.assign(page.data, patch);
+  await page.loadPlans(true);
+  assert.deepEqual(Array.from(page.getAllPlans(), plan => plan.id), ['21', 1, 22, 3]);
+  for (const id of [21, 1, 22, 3, 0, 'bad']) page.onSharePlan({ currentTarget: { dataset: { id } } });
+  assert.deepEqual(navigations, ['/pages/templatesquaredetails/templatesquaredetails?id=21']);
+  assert.equal(page.onShareTimeline, undefined);
+  const wxml = fs.readFileSync(path.join(root, 'pages/myplan/myplan.wxml'), 'utf8');
+  assert.match(wxml, /wx:if="{{plan.publicShareId}}"[^>]*catchtap="onSharePlan" data-id="{{plan.publicShareId}}"/);
+});

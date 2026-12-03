@@ -340,7 +340,7 @@
       <view class="action-btn primary" bindtap="publishToSquare">
         <text>发布到模板广场</text>
       </view>
-      <button class="action-btn secondary action-btn-share" open-type="share">
+      <button class="action-btn secondary action-btn-share" open-type="{{trackedFriendReady ? 'share' : ''}}" bindtap="retryTrackedSharing" disabled="{{trackedFriendPending}}">
         <text>分享作品</text>
       </button>
     </view>

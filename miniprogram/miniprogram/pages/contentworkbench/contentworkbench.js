@@ -160,7 +160,7 @@ function contentRow(item, previous, canManage) {
 Page({
   ...organization.methods,
   data: {
-    ...organization.data, forwardStatus: '',
+    ...organization.data,
     view: 'studio', keyword: '', searchTerm: '', category: 'all', visibleItems: [], contentGroups: [], ownerFilter: '',
     sort: DEFAULT_SORT, sortOptions: SORT_OPTIONS,
     categories: [{ key: 'all', label: '全部' }, { key: 'gallery', label: '图集' }, { key: 'video', label: '视频' }, { key: 'article', label: '文章' }, { key: 'note', label: '项目笔记' }, { key: 'document', label: '文件' }],
@@ -209,7 +209,7 @@ Page({
     this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1;
     this.stopImportPoll();
     this.setData({
-      forwardStatus: '', context: null, items: [], visibleItems: [], contentGroups: [], next_cursor: '', snapshot: null, error: '', denied: false, disabled: false, hasShareVisitAccess: false,
+      context: null, items: [], visibleItems: [], contentGroups: [], next_cursor: '', snapshot: null, error: '', denied: false, disabled: false, hasShareVisitAccess: false,
       keyword: '', searchTerm: '', ownerFilter: '', category: 'all', sort: DEFAULT_SORT,
       loginRequired: false, loading: false, loadingMore: false, refreshing: false, importServiceEnabled: false, importEnabled: false, importCapabilityLoading: true, importCapabilityReason: '',
       importPlatforms: [], importURL: '', importOwner: '', importOwnerIndex: 0, importRights: DEFAULT_IMPORT_RIGHTS, importBusy: false,
@@ -217,8 +217,8 @@ Page({
       ...state,
     });
   },
-  onHide() { this.closeOrganizationForHide?.(); this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this.cancelImportSwipe(); this.setData({ forwardStatus: '', createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false, importSwipeID: '' }); this.stopImportPoll(); },
-  onUnload() { this.closeOrganizationForHide?.(); this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this._importActionActive = null; this.setData({ forwardStatus: '', hasShareVisitAccess: false, importBusy: false }); this.stopImportPoll(); },
+  onHide() { this.closeOrganizationForHide?.(); this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this.cancelImportSwipe(); this.setData({ createMenuOpen: false, createMoreOpen: false, moreFiltersOpen: false, importSwipeID: '' }); this.stopImportPoll(); },
+  onUnload() { this.closeOrganizationForHide?.(); this.stopCoverObserver(); this._shareAccessRequestId = (this._shareAccessRequestId || 0) + 1; this._visible = false; this._epoch = (this._epoch || 0) + 1; this._importActionActive = null; this.setData({ hasShareVisitAccess: false, importBusy: false }); this.stopImportPoll(); },
   current(epoch) { return this._visible !== false && epoch === this._epoch && this._token === String(wx.getStorageSync('token') || ''); },
   onPullDownRefresh() {
     this.stopImportPoll();
@@ -836,11 +836,9 @@ Page({
     if (item.kind === 'document') {
       actions.push(
         { label: '重命名', run: () => this.editDocumentTitle(item, epoch) },
-        { label: '转发原文件', run: () => void this.forwardDocument(item, epoch) },
         { label: '加入合集', run: () => this.openSingleNoteOrganization(item) },
       );
       if (item.status !== 'revoked') actions.splice(1, 0, { label: '分享给客户', run: () => void this.shareDocumentWithCustomer(item, epoch) });
-      if (item.status !== 'revoked' && item.version === 0) actions.splice(2, 0, { label: '分享预览', run: () => this.navigate('/pages/documentpreview/documentpreview?id=' + encodeURIComponent(id)) });
       if (item.status !== 'revoked' && item.version > 0) actions.push({ label: '撤回客户访问', run: () => this.confirmDocumentRevoke(item, epoch) });
     } else {
       if (item.status === 'published' || canDuplicateContent(item)) actions.push({ label: '编辑内容', run: () => this.editContent(event) });
@@ -902,19 +900,6 @@ Page({
       if (!this.current(epoch)) return;
       wx.showToast({ title: error.statusCode === 409 ? '文档已更新，请重新编辑' : (error.message || '保存文档名称失败'), icon: 'none' });
       if (error.statusCode === 409) void this.load(true, undefined, true);
-    }
-  },
-  async forwardDocument(item, epoch) {
-    if (this._forwardingDocument || !this.current(epoch)) return;
-    this._forwardingDocument = true;
-    try {
-      await require('../../utils/document-forward').forwardOriginalDocument({
-        api, platform: wx, item, isCurrent: () => this.current(epoch),
-        onStatus: forwardStatus => this.setData({ forwardStatus }),
-      });
-    } finally {
-      this._forwardingDocument = false;
-      if (this.data.forwardStatus) this.setData({ forwardStatus: '' });
     }
   },
   async shareDocumentWithCustomer(item, epoch) {

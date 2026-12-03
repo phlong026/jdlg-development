@@ -24,7 +24,7 @@
       <text class="description">{{detail.description || '这组案例适合直接拿来做同款参考，快速生成相似风格与构图。'}}</text>
       <view class="action-stack">
         <view class="action-row">
-          <button class="action-btn share" open-type="share" disabled="{{!contentReady}}">
+          <button class="action-btn share" open-type="{{trackedFriendReady ? 'share' : ''}}" bindtap="retryTrackedSharing" disabled="{{!contentReady || trackedFriendPending}}">
             <text>分享模板</text>
           </button>
           <button class="action-btn favorite {{isFavorited ? 'active' : ''}}" bindtap="toggleFavorite">

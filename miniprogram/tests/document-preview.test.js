@@ -52,7 +52,7 @@ function pageHarness(apiOverrides = {}, wxOverrides = {}) {
   }, apiOverrides);
   const storage = { token: 'account-one' };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/documentpreview/documentpreview.js'), 'utf8'), {
-    exports: {}, Page: value => { definition = value; }, require: name => name.endsWith('/document-customer-share') || name.endsWith('/document-forward') ? require('../miniprogram/utils/' + name.split('/').pop()) : api, Promise, JSON, Error, Object, String, Number, Array, Date, Math, encodeURIComponent,
+    exports: {}, Page: value => { definition = value; }, require: name => name.endsWith('/document-customer-share') ? require('../miniprogram/utils/document-customer-share') : api, Promise, JSON, Error, Object, String, Number, Array, Date, Math, encodeURIComponent,
     wx: {
       getStorageSync: key => storage[key] || '', hideShareMenu() {}, navigateBack() {},
       openDocument(options) { opened.push(options); options.success(); }, showToast() {},
@@ -139,6 +139,7 @@ test('original document remains available as an explicit fallback', async () => 
   assert.equal(h.opened.length, 1);
   assert.equal(h.opened[0].filePath, '/tmp/source.pdf');
   assert.equal(h.opened[0].fileType, 'pdf');
+  assert.equal(h.opened[0].showMenu, false);
 });
 
 test('permission loss clears downloaded page paths immediately', async () => {
@@ -203,7 +204,7 @@ test('document preview page is registered and renders private lazy page images',
   assert.match(template, /lazy-load="\{\{true\}\}"/);
   assert.match(template, /bindtap="openOriginal"/);
   assert.match(template, /bindload="pageImageLoaded"/);
-  assert.match(template, /open-type="share">分享预览/);
+  assert.doesNotMatch(template, /open-type="share"|分享预览|转发原文件/);
   const typedSource = fs.readFileSync(path.join(root, 'pages/documentpreview/documentpreview.ts'), 'utf8');
   assert.doesNotMatch(typedSource, /@ts-nocheck/);
 });
@@ -246,21 +247,21 @@ test('the private preview explicitly publishes one customer card, blocks double 
   await tick();
   assert.deepEqual(calls.at(-1), ['revoke', 3, '资料失效']);
   assert.equal(h.page.data.status, 'revoked');
-  assert.equal(Object.keys(h.page.onShareAppMessage()).length, 0);
+  assert.equal(h.page.onShareAppMessage, undefined);
 });
 
 
-test('a failed conversion keeps the authorized original available to forward', async () => {
-  const sent = [];
+test('a failed conversion keeps the authorized original available for local viewing', async () => {
   const h = pageHarness({
     getDocumentPreview: async () => { throw new Error('文档转换暂时失败'); },
-  }, { shareFileMessage(options) { sent.push([options.fileName, options.filePath]); options.success(); } });
+  });
   h.page.onLoad({ id: 'document-one' });
   await h.page.onShow();
   assert.equal(h.page.data.error, '文档转换暂时失败');
-  await h.page.forwardOriginal();
-  assert.deepEqual(sent, [['验收手册.pdf', '/tmp/source.pdf']]);
-  assert.equal(h.page.data.forwardStatus, '');
+  await h.page.openOriginal();
+  assert.equal(h.opened[0].filePath, '/tmp/source.pdf');
+  assert.equal(h.opened[0].showMenu, false);
+  assert.equal(h.page.forwardOriginal, undefined);
 });
 
 test('read-only access still previews the document without exposing publishing or forwarding', async () => {
@@ -272,21 +273,21 @@ test('read-only access still previews the document without exposing publishing o
   assert.equal(h.page.data.pages.length, 1);
   assert.equal(h.page.data.ownerID, '');
   assert.equal(h.page.data.status, '');
-  assert.equal(Object.keys(h.page.onShareAppMessage()).length, 0);
+  assert.equal(h.page.onShareAppMessage, undefined);
 });
 
-test('a preview card uses page one and opens under the recipient’s own permissions', async () => {
-  const { page, storage } = pageHarness();
+test('private document preview hides sharing and still checks access to old preview links', async () => {
+  let menusHidden = 0;
+  const { page } = pageHarness({}, { hideShareMenu() { menusHidden++; } });
   page.onLoad({ id: 'doc/one' });
-  assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
   await page.onShow();
   await page.onReachBottom();
-  const card = page.onShareAppMessage();
-  assert.equal(card.imageUrl, '/tmp/page-1.jpg');
-  assert.equal(card.title, '验收手册');
-  assert.equal(card.path, '/pages/documentpreview/documentpreview?id=doc%2Fone');
-  storage.token = 'another-account';
-  assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
+  assert.ok(menusHidden > 0);
+  assert.equal(page.data.pages[0].local_path, '/tmp/page-1.jpg');
+  assert.equal(page.onShareAppMessage, undefined);
+  const template = fs.readFileSync(path.join(root, 'pages/documentpreview/documentpreview.wxml'), 'utf8');
+  assert.doesNotMatch(template, /open-type="share"|分享预览/);
+  assert.match(template, /bindtap="shareDocumentWithCustomer"/);
 
   const denied = Object.assign(new Error('文档不可访问'), { statusCode: 403 });
   const recipient = pageHarness({ getDocumentPreview: async () => { throw denied; } });
@@ -294,5 +295,5 @@ test('a preview card uses page one and opens under the recipient’s own permiss
   await recipient.page.onShow();
   assert.equal(recipient.page.data.accessDenied, true);
   assert.deepEqual(recipient.downloads, []);
-  assert.equal(Object.keys(recipient.page.onShareAppMessage()).length, 0);
+  assert.equal(recipient.page.onShareAppMessage, undefined);
 });

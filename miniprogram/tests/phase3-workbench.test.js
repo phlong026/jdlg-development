@@ -695,7 +695,7 @@ test('editor uploads a PDF or DOCX as a private document draft and reopens the o
   let opened = '', dialog, navigation = '';
   const page = pageHarness('contentedit', api, {
     chooseMessageFile(options) { options.success({ tempFiles: [{ path: '/tmp/source.pdf', name: '庭院方案.pdf', size: 1024 }] }); },
-    openDocument(options) { opened = options.filePath; options.success(); },
+    openDocument(options) { assert.equal(options.showMenu, false); opened = options.filePath; options.success(); },
     showModal(options) { dialog = options; },
     navigateTo(options) { navigation = options.url; },
   });

@@ -219,3 +219,17 @@ for (const extension of ['js', 'ts']) {
     });
   }
 }
+
+test('only an image result can share the public drawing tool and the private task never opens in Moments', context => {
+  const { page } = harness('js', context);
+  assert.equal(page.getFriendSharePayload(), null);
+  page.data.taskData = { taskKind: 'cost_doc', status: 'success', task_no: taskNo, imageUrl: images[0] };
+  assert.equal(page.getFriendSharePayload(), null);
+  page.data.taskData = { taskKind: 'image', status: 'success', task_no: taskNo, resultImages: images, user_prompt: '简洁别墅' };
+  const share = page.getFriendSharePayload();
+  assert.equal(share.path, '/pages/aigenerate/aigenerate?prompt=' + encodeURIComponent('简洁别墅'));
+  assert.equal(share.imageUrl, images[0]);
+  assert.equal(page.onShareTimeline, undefined);
+  const wxml = fs.readFileSync(path.join(__dirname, '../miniprogram/pages/generatedetails/generatedetails.wxml'), 'utf8');
+  assert.match(wxml, /open-type="{{trackedFriendReady \? 'share' : ''}}" bindtap="retryTrackedSharing" disabled="{{trackedFriendPending}}"/);
+});

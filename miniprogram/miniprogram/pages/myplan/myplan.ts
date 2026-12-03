@@ -6,13 +6,13 @@ import {
   cacheDeviceFingerprint,
 } from '../../utils/deviceFingerprint';
 import { normalizeCosUrl, resolveAssetPath } from '../../utils/asset';
-import { prepareShareCardImage } from '../../utils/shareImage';
 
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const DEFAULT_PLAN_IMAGE = resolveAssetPath('/assets/images/home.jpg');
 
 interface PlanItem {
   id: number;
+  publicShareId: number;
   name: string;
   category: string;
   categoryName: string;
@@ -26,6 +26,12 @@ interface PlanItem {
   created_at: string;
   is_free?: number | boolean;
   price?: number;
+}
+
+function publicPlanShareId(id: unknown, status: unknown): number {
+  if (status !== 'published' || (typeof id !== 'number' && typeof id !== 'string')) return 0;
+  const templateId = Number(id);
+  return Number.isSafeInteger(templateId) && templateId > 0 ? templateId : 0;
 }
 
 function base64Encode(input: string): string {
@@ -93,8 +99,6 @@ Page({
 
     // 数据（分组后的）
     groupedPlans: [] as CategoryGroup[],
-    pendingSharePlanId: 0,
-    pendingShareImageUrl: '',
 
     // 编辑弹窗
     showEditModal: false,
@@ -108,6 +112,7 @@ Page({
   },
 
   async onLoad() {
+    wx.hideShareMenu();
     await this.initDeviceId();
     this.initToken();
     await this.loadSummary();
@@ -257,6 +262,7 @@ Page({
       const list = (resp.list || []) as any[];
       const mapped: PlanItem[] = list.map((item, index) => ({
         id: item.id || index,
+        publicShareId: publicPlanShareId(item.id, item.status),
         name: item.name || '未命名方案',
         category: item.category || 'other',
         categoryName: this.getCategoryName(item.category),
@@ -384,29 +390,10 @@ Page({
     });
   },
 
-  async onSharePlan(e: any) {
-    const id = e.currentTarget.dataset.id;
-    const plan = this.findPlanById(id);
-    if (!plan) return;
-
-    wx.showLoading({ title: '准备分享图...' });
-    const shareSourceUrl = String(plan.preview_url || plan.thumbnail || DEFAULT_PLAN_IMAGE).trim();
-    const shareImageUrl = await prepareShareCardImage(shareSourceUrl);
-    wx.hideLoading();
-    this.setData({
-      pendingSharePlanId: Number(id || 0),
-      pendingShareImageUrl: shareImageUrl || shareSourceUrl,
-    });
-
-    wx.showShareMenu({
-      withShareTicket: true,
-      menus: ['shareAppMessage', 'shareTimeline'],
-    });
-
-    wx.showToast({
-      title: '请点击右上角分享',
-      icon: 'none',
-    });
+  onSharePlan(e: any) {
+    const id = Number(e.currentTarget.dataset.id);
+    if (!id || !this.getAllPlans().some(plan => plan.publicShareId === id)) return;
+    this.onViewPlan({ currentTarget: { dataset: { id } } });
   },
 
   onExportPlan(e: any) {
@@ -695,40 +682,5 @@ Page({
       if (plan) return plan;
     }
     return null;
-  },
-
-  onShareAppMessage(options: any) {
-    const planId = Number(options?.target?.dataset?.id || this.data.pendingSharePlanId || 0);
-    if (planId) {
-      const plan = this.findPlanById(planId);
-      if (plan) {
-        return {
-          title: plan.name,
-          path: `/pages/templatesquaredetails/templatesquaredetails?id=${planId}`,
-          imageUrl: this.data.pendingShareImageUrl || plan.preview_url || plan.thumbnail || DEFAULT_PLAN_IMAGE,
-        };
-      }
-    }
-    return {
-      title: '我的方案',
-      path: '/pages/myplan/myplan',
-    };
-  },
-
-  onShareTimeline() {
-    const planId = Number(this.data.pendingSharePlanId || 0);
-    if (planId) {
-      const plan = this.findPlanById(planId);
-      if (plan) {
-        return {
-          title: plan.name,
-          query: `id=${planId}`,
-          imageUrl: this.data.pendingShareImageUrl || plan.preview_url || plan.thumbnail || DEFAULT_PLAN_IMAGE,
-        };
-      }
-    }
-    return {
-      title: '我的方案',
-    };
   },
 });

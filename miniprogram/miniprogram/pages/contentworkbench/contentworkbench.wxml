@@ -96,7 +96,6 @@
       </block>
     </block>
   </view>
-  <view wx:if="{{forwardStatus}}" class="document-forward-progress" aria-role="status" aria-live="polite">{{forwardStatus}}</view>
   <view wx:if="{{view === 'studio' && !loading && !loginRequired && !denied && !disabled && !organizing && !organizationVisible && items.length}}" class="organization-floating"><button class="floating-action add" data-mode="add" bindtap="startOrganization" aria-label="加入合集"><view class="floating-circle"><t-icon name="folder-add" size="27px" /></view><text>加入合集</text></button><button class="floating-action remove" data-mode="remove" bindtap="startOrganization" aria-label="移出合集"><view class="floating-circle"><t-icon name="folder-minus" size="27px" /></view><text>移出合集</text></button></view>
   <view wx:if="{{view === 'studio' && !loading && !loginRequired && !denied && !disabled && !organizing}}" class="studio-footer"><button class="gold-button" bindtap="openCreateMenu">＋ 新建内容</button></view>
   <view wx:if="{{organizing}}" class="organization-footer"><block wx:if="{{organizeMode === 'manage'}}"><button data-mode="add" bindtap="continueOrganization" disabled="{{!selectedNoteCount}}">加入合集</button><button data-mode="tags-add" bindtap="continueOrganization" disabled="{{!selectedNoteCount}}">添加标签</button><button data-mode="tags-remove" bindtap="continueOrganization" disabled="{{!selectedNoteCount}}">移除标签</button></block><button wx:else class="gold-button" bindtap="continueOrganization" disabled="{{!selectedNoteCount}}">下一步：{{organizeMode === 'remove' ? '选择移出位置' : '选择合集'}}</button></view>

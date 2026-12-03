@@ -279,14 +279,14 @@ test('privacy copy and the settings modal no longer claim opt-in or a disabled d
   for (const file of ['pages/privacy/privacy.ts', 'pages/privacy/privacy.js']) {
     const code = fs.readFileSync(path.join(root, file), 'utf8');
     assert.match(code, /默认记录/, file);
-    assert.match(code, /关闭后不再记录/, file);
+    assert.match(code, /关闭后(?:停止记录|不再记录)/, file);
     assert.doesNotMatch(code, /在你开启“访问分析”后/, file);
   }
   const tracking = fs.readFileSync(path.join(root, 'utils/tracking/index.ts'), 'utf8');
   assert.doesNotMatch(tracking, /分析为自愿选择/, '设置弹窗不得再称自愿选择');
   assert.doesNotMatch(tracking, /当前状态：未开启。开启后我们记录/, '设置弹窗不得再声称默认未开启');
   assert.match(tracking, /默认记录/);
-  assert.match(tracking, /当前状态：已关闭（你已选择关闭）/, '已关闭状态与默认开启区分');
+  assert.match(tracking, /当前状态：已关闭。/, '已关闭状态与默认开启区分');
   const ops = fs.readFileSync(path.join(root, '../../docs/phase3/tracking-privacy-notice-ops-20261110.md'), 'utf8');
   assert.match(ops, /TRACKING_PRIVACY_NOTICE/);
   assert.match(ops, /不要.*修改\s*`?TRACKING_CONSENT_VERSION`?/);
@@ -308,7 +308,8 @@ test('anonymous privacy page exposes the same analytics switch and explains acco
   assert.match(privacyWxml,/wx:if="\{\{policyType === 'privacy'\}\}"/,'control only appears on the privacy policy');
   assert.match(privacyWxml,/bindchange="onToggleTracking"/);
   assert.match(privacyWxml,/checked="\{\{trackingEnabled\}\}"/);
-  assert.match(privacyWxml,/关闭不影响公开浏览、播放和普通分享/);
+  assert.match(privacyWxml,/关闭后.*(?:停止记录|不再记录).*公开浏览.*播放/);
+  assert.doesNotMatch(privacyWxml,/普通分享/);
 });
 
 test('settings copy states the default-on policy instead of calling it opt-in',()=>{

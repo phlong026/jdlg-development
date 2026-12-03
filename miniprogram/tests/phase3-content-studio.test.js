@@ -32,7 +32,6 @@ function runtime(overrides = {}, wxOverrides = {}, timerOverrides = {}) {
       if (name === '../../utils/workbench-organization') return require('./workbench-organization-runtime')(wx);
       if (name === '../../utils/tracking/routes') return require('../miniprogram/utils/tracking/routes');
       if (name === '../../utils/asset') return require('../miniprogram/utils/asset');
-      if (name === '../../utils/document-forward') return require('../miniprogram/utils/document-forward');
       if (name === '../../utils/document-customer-share') return require('../miniprogram/utils/document-customer-share');
       return api;
     },
@@ -936,22 +935,20 @@ test('copy survives a page refresh in flight or a failed editor navigation', asy
   assert.deepEqual(keys, ['key-1', 'key-1', 'key-1', 'key-2']);
 });
 
-test('private document menu renames, opens the share preview, forwards the original and joins collections', async () => {
+test('private documents preview from the card and share via a customer card only', async () => {
   const document = { content_id: 'document-a', title: '庭院方案', owner_id: 'owner-a', type: 'document', status: 'draft', revision: 4, version: 0, body: '{"schema":1,"media_id":"document-asset"}', body_format: 'document_v1', rights: 'own', media: [{ kind: 'document', media_id: 'document-asset', title: '原始方案.pdf', mime: 'application/pdf' }] };
   const calls = [];
   const harness = runtime({
     listContents: async () => ({ items: [document] }),
     getContent: async () => document,
     saveContent: async (draft, id) => { calls.push(['save', id, draft]); return { ...document, title: draft.title, revision: 5 }; },
-    downloadWorkbenchMedia: async id => { calls.push(['download', id]); return 'wxfile://private/original.pdf'; },
   }, {
     showModal(options) { assert.equal(options.title, '重命名文档'); assert.equal(options.editable, true); assert.equal(options.content, document.title); options.success({ confirm: true, content: '  庭院方案修订  ' }); },
-    shareFileMessage(options) { calls.push(['forward', options.filePath, options.fileName]); options.success(); },
   });
   await harness.page.load(true);
   const event = { currentTarget: { dataset: { id: document.content_id } } };
   harness.page.openContentMore(event);
-  assert.deepEqual(Array.from(harness.actionSheet().itemList), ['重命名', '分享给客户', '分享预览', '转发原文件', '加入合集', '删除内容']);
+  assert.deepEqual(Array.from(harness.actionSheet().itemList), ['重命名', '分享给客户', '加入合集', '删除内容']);
   const choose = label => {
     const sheet = harness.actionSheet();
     const tapIndex = sheet.itemList.indexOf(label);
@@ -968,24 +965,18 @@ test('private document menu renames, opens the share preview, forwards the origi
   assert.deepEqual(Array.from(calls[0][2].media_ids), ['document-asset']);
   assert.equal(harness.page.data.items[0].title, '庭院方案修订');
   document.title = '庭院方案修订'; document.revision = 5;
-  harness.page.openContentMore(event);
-  choose('分享预览');
+  harness.page.openContent({ currentTarget: { dataset: { id: document.content_id, kind: 'document' } } });
   assert.equal(harness.navigations.at(-1), '/pages/documentpreview/documentpreview?id=document-a');
   assert.equal(calls.length, 1, 'opening the preview must not download or forward the original');
-  harness.page.openContentMore(event);
-  choose('转发原文件');
-  await tick();
-  assert.deepEqual(calls.slice(1), [['download', 'document-asset'], ['forward', 'wxfile://private/original.pdf', '原始方案.pdf']]);
   harness.page.openContentMore(event);
   choose('加入合集');
   assert.equal(harness.page.data.organizationVisible, true);
   assert.deepEqual(Array.from(harness.page.data.organizationItems, item => [item.content_id, item.content_version]), [['document-a', 0]]);
 
   harness.page.openContentMore(event);
-  harness.page.setData({ 'items[0].read_only': true });
-  const previousNavigations = harness.navigations.length;
-  choose('分享预览');
-  assert.equal(harness.navigations.length, previousNavigations);
+  harness.page.setData({ 'items[0].read_only': true, organizationVisible: false });
+  choose('加入合集');
+  assert.equal(harness.page.data.organizationVisible, false);
 });
 
 test('document customer sharing requires explicit publication, then reuses the published reader card and can be revoked', async () => {
@@ -1024,7 +1015,7 @@ test('document customer sharing requires explicit publication, then reuses the p
   assert.equal(harness.navigations.at(-1), '/pages/contentreader/contentreader?content_id=document-a&content_version=1');
   assert.equal(harness.page.data.items[0].status, 'published');
   harness.page.openContentMore({ currentTarget: { dataset: { id: 'document-a' } } });
-  assert.deepEqual(Array.from(harness.actionSheet().itemList), ['重命名', '分享给客户', '转发原文件', '加入合集', '撤回客户访问', '删除内容']);
+  assert.deepEqual(Array.from(harness.actionSheet().itemList), ['重命名', '分享给客户', '加入合集', '撤回客户访问', '删除内容']);
 
   await harness.page.shareDocumentWithCustomer(harness.page.data.items[0], 1);
   assert.deepEqual(calls.slice(3), ['get']);
@@ -1064,7 +1055,7 @@ test('renaming a published document returns it to a confirmed draft while preser
   assert.equal(h.page.data.items[0].version, 2);
   assert.equal(h.page.data.items[0].can_share, false);
   h.page.openContentMore(event);
-  assert.deepEqual(Array.from(h.actionSheet().itemList), ['重命名', '分享给客户', '转发原文件', '加入合集', '撤回客户访问', '删除内容']);
+  assert.deepEqual(Array.from(h.actionSheet().itemList), ['重命名', '分享给客户', '加入合集', '撤回客户访问', '删除内容']);
   h.actionSheet().success({ tapIndex: 1 });
   assert.match(dialogs[1].content, /发布后.*小程序卡片/);
 });

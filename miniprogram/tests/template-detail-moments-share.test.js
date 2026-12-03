@@ -629,3 +629,29 @@ test('a paid display template with an override still needs unlock before navigat
   assert.equal(page.data.primaryActionText, '解锁后做同款');
   assert.equal(h.toasts[0]?.title, '请先登录后解锁模板');
 });
+
+test('模板好友卡片预热读取当前封面且保留分享回调', () => {
+  const { definition } = loadPage({
+    prepareShareCardImage() { throw new Error('预热读取不生成封面'); },
+  });
+  const page = createPage(definition, { templateId: 21, template: detail, templateName: detail.name });
+  assert.equal(page.getFriendSharePayload(), null);
+  page.setData({ contentReady: true, selectedAction: 'make_same' });
+  page.getPublicShareSourceUrl = () => detail.preview_url;
+  const card = page.getFriendSharePayload();
+  assert.equal(card.title, detail.name);
+  assert.equal(card.imageUrl, detail.preview_url);
+  assert.match(card.path, /^\/pages\/templatesquaredetails\/templatesquaredetails\?id=21&image_ref=/);
+  assert.equal(card.promise, undefined);
+  let successes = 0;
+  let retries = 0;
+  page.handleShareSuccess = () => { successes++; };
+  page.retryTrackedSharing = () => { retries++; };
+  card.success();
+  page.onTapShareTemplate();
+  assert.equal(successes, 1);
+  assert.equal(retries, 1);
+  assert.equal(page.data.selectedAction, '');
+  const wxml = fs.readFileSync(path.join(root, 'pages/templatesquaredetails/templatesquaredetails.wxml'), 'utf8');
+  assert.match(wxml, /open-type="{{trackedFriendReady \? 'share' : ''}}" bindtap="onTapShareTemplate" disabled="{{!contentReady \|\| trackedFriendPending}}"/);
+});

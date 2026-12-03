@@ -4,9 +4,14 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const parameter_1 = require("../../utils/parameter");
 const deviceFingerprint_1 = require("../../utils/deviceFingerprint");
 const asset_1 = require("../../utils/asset");
-const shareImage_1 = require("../../utils/shareImage");
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const DEFAULT_PLAN_IMAGE = (0, asset_1.resolveAssetPath)('/assets/images/home.jpg');
+function publicPlanShareId(id, status) {
+    if (status !== 'published' || (typeof id !== 'number' && typeof id !== 'string'))
+        return 0;
+    const templateId = Number(id);
+    return Number.isSafeInteger(templateId) && templateId > 0 ? templateId : 0;
+}
 function base64Encode(input) {
     const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=';
     const str = encodeURIComponent(input).replace(/%([0-9A-F]{2})/g, (_, p1) => String.fromCharCode(parseInt(p1, 16)));
@@ -57,8 +62,6 @@ Page({
         hasMore: true,
         // 数据（分组后的）
         groupedPlans: [],
-        pendingSharePlanId: 0,
-        pendingShareImageUrl: '',
         // 编辑弹窗
         showEditModal: false,
         editingPlanId: null,
@@ -70,6 +73,7 @@ Page({
         },
     },
     async onLoad() {
+        wx.hideShareMenu();
         await this.initDeviceId();
         this.initToken();
         await this.loadSummary();
@@ -215,6 +219,7 @@ Page({
             const list = (resp.list || []);
             const mapped = list.map((item, index) => ({
                 id: item.id || index,
+                publicShareId: publicPlanShareId(item.id, item.status),
                 name: item.name || '未命名方案',
                 category: item.category || 'other',
                 categoryName: this.getCategoryName(item.category),
@@ -332,27 +337,11 @@ Page({
             },
         });
     },
-    async onSharePlan(e) {
-        const id = e.currentTarget.dataset.id;
-        const plan = this.findPlanById(id);
-        if (!plan)
+    onSharePlan(e) {
+        const id = Number(e.currentTarget.dataset.id);
+        if (!id || !this.getAllPlans().some(plan => plan.publicShareId === id))
             return;
-        wx.showLoading({ title: '准备分享图...' });
-        const shareSourceUrl = String(plan.preview_url || plan.thumbnail || DEFAULT_PLAN_IMAGE).trim();
-        const shareImageUrl = await (0, shareImage_1.prepareShareCardImage)(shareSourceUrl);
-        wx.hideLoading();
-        this.setData({
-            pendingSharePlanId: Number(id || 0),
-            pendingShareImageUrl: shareImageUrl || shareSourceUrl,
-        });
-        wx.showShareMenu({
-            withShareTicket: true,
-            menus: ['shareAppMessage', 'shareTimeline'],
-        });
-        wx.showToast({
-            title: '请点击右上角分享',
-            icon: 'none',
-        });
+        this.onViewPlan({ currentTarget: { dataset: { id } } });
     },
     onExportPlan(e) {
         const id = e.currentTarget.dataset.id;
@@ -631,38 +620,5 @@ Page({
                 return plan;
         }
         return null;
-    },
-    onShareAppMessage(options) {
-        const planId = Number(options?.target?.dataset?.id || this.data.pendingSharePlanId || 0);
-        if (planId) {
-            const plan = this.findPlanById(planId);
-            if (plan) {
-                return {
-                    title: plan.name,
-                    path: `/pages/templatesquaredetails/templatesquaredetails?id=${planId}`,
-                    imageUrl: this.data.pendingShareImageUrl || plan.preview_url || plan.thumbnail || DEFAULT_PLAN_IMAGE,
-                };
-            }
-        }
-        return {
-            title: '我的方案',
-            path: '/pages/myplan/myplan',
-        };
-    },
-    onShareTimeline() {
-        const planId = Number(this.data.pendingSharePlanId || 0);
-        if (planId) {
-            const plan = this.findPlanById(planId);
-            if (plan) {
-                return {
-                    title: plan.name,
-                    query: `id=${planId}`,
-                    imageUrl: this.data.pendingShareImageUrl || plan.preview_url || plan.thumbnail || DEFAULT_PLAN_IMAGE,
-                };
-            }
-        }
-        return {
-            title: '我的方案',
-        };
     },
 });

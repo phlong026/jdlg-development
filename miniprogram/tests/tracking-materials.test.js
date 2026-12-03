@@ -56,26 +56,22 @@ test('new account list wins over an older account response',async()=>{const t=ru
 test('unexpected target cannot redirect outside the registered reader',async()=>{const t=runtime();await t.show();t.ok(0,{items:[material]});await settle();t.page.openShareMaterial({currentTarget:{dataset:{id:material.content_id}}});t.ok(1,{...material,route_key:'pages/my/my'});await settle();assert.equal(t.navigations.length,0);});
 test('My template provides visible title cover status empty/error/retry without creating a page',()=>{const s=fs.readFileSync(path.join(root,'pages/my/my.wxml'),'utf8');for(const value of ['可分享素材','item.title','item.coverURL','已发布','refreshShareMaterials','openShareMaterial','shareMaterialsState'])assert.ok(s.includes(value));const app=JSON.parse(fs.readFileSync(path.join(root,'app.json')));const pages=app.pages.concat(...app.subPackages.map(p=>p.pages.map(page=>p.root+'/'+page)));assert.equal(pages.filter(p=>p===route).length,1);});
 
-test('reader native share uses the published target, title and cover, with menus blocked on initial load and read failure',async()=>{
- let definition,resolveRead,rejectRead;const hidden=[],shown=[];
- const wx={getStorageSync:()=>'',hideShareMenu:()=>hidden.push(true),showShareMenu:x=>shown.push(x),createOffscreenCanvas(){},getWindowInfo:()=>({windowWidth:375})};
+test('reader provides the published target, title and cover only while the content is readable',async()=>{
+ let definition,resolveRead,rejectRead;
+ const wx={getStorageSync:()=>'',createOffscreenCanvas(){},getWindowInfo:()=>({windowWidth:375})};
  const api={resolveReaderOptions:async x=>x,mediaURL:x=>'https://api.jiadilingguang.com'+x,request:()=>new Promise((resolve,reject)=>{resolveRead=resolve;rejectRead=reject;})};
  const protectedMedia={resolveProtectedMediaURL:async url=>'wxfile://tmp/'+url.split('/').at(-1)};
  const articleDocument=require('../miniprogram/utils/article-document');
  const contentPresentation=require('../miniprogram/utils/content-presentation');
- const preheats=[];const tracking={captureEntryValidity:()=>()=>true,resolvePageOptions(){},refreshConfig:async()=>({enabled:false}),consented:()=>false,block(){},preheatTimelineShare(page,value){preheats.push(value);}};
+ const tracking={captureEntryValidity:()=>()=>true,resolvePageOptions(){},refreshConfig:async()=>({enabled:false}),consented:()=>false,block(){}};
  vm.runInNewContext(fs.readFileSync(path.join(root,route+'.js'),'utf8'),{Page:x=>definition=x,wx,exports:{},require:name=>name.endsWith('/tracking/index')?tracking:name.endsWith('/tracking/api')?api:name.endsWith('/protected-media')?protectedMedia:name.endsWith('/shareImage')?{prepareContentShareImage:async (_,timeline)=>timeline?'wxfile://square.jpg':'wxfile://chat.jpg',contentShareFallbackImage:()=>'/assets/share/fit.jpg'}:name.endsWith('/content-presentation')?contentPresentation:name.endsWith('/article-document')?articleDocument:{},Promise,Date});
  const page={...definition,data:JSON.parse(JSON.stringify(definition.data)),setData(v,callback){Object.assign(this.data,v);if(callback)callback();}};
- page.onLoad({content_id:material.content_id,content_version:2});page.onShow();await settle();assert.equal(Object.keys(page.onShareAppMessage()).length,0);assert.equal(hidden.length,1);
+ page.onLoad({content_id:material.content_id,content_version:2});page.onShow();await settle();assert.equal(Object.keys(page.getFriendSharePayload()).length,0);
  resolveRead({content_id:material.content_id,version:2,title:material.title,body_format:'article_v2',body:JSON.stringify({schema:1,blocks:[{kind:'image',media_id:'image_one'}]}),cover:material.cover,media:[{media_id:'image_one',kind:'image',url:material.cover.url}]});await settle();
- const share=page.onShareAppMessage();assert.equal(share.title,material.title);assert.equal(share.path,'/'+route+'?content_id=material_one&content_version=2');assert.equal(share.imageUrl,'wxfile://chat.jpg');assert.equal(page.data.media[0].url,'wxfile://tmp/image_one');assert.equal(page.data.presentationView.media[0].url,'wxfile://tmp/image_one');assert.equal(shown.length,1);
+ const share=page.getFriendSharePayload();assert.equal(share.title,material.title);assert.equal(share.path,'/'+route+'?content_id=material_one&content_version=2');assert.equal(share.imageUrl,'wxfile://chat.jpg');assert.equal(page.data.media[0].url,'wxfile://tmp/image_one');assert.equal(page.data.presentationView.media[0].url,'wxfile://tmp/image_one');
  assert.equal(page.onShareTimeline().query,'content_id=material_one&content_version=2');
- assert.equal(preheats.length,2);
- assert.equal(preheats[0].imageUrl,'wxfile://tmp/image_one','the first native payload already contains the work image');
- const successShare=page.onShareTimeline();assert.deepEqual(preheats[1],successShare);
- page.loadContent();await settle();rejectRead(Object.assign(new Error('revoked'),{statusCode:410}));await settle();assert.equal(page.data.contentReady,false);assert.equal(page.data.content,null);assert.equal(Object.keys(page.onShareAppMessage()).length,0);assert.equal(Object.keys(page.onShareTimeline()).length,0);assert.equal(hidden.length,2);assert.equal(preheats.length,2,'failed reload must not preheat');
- // 预热缓存键一致性：预热收到的对象必须与 onShareTimeline 返回值完全一致，否则首次分享拿不到缓存令牌
- assert.deepEqual(preheats[1],successShare);
+ assert.equal(page.onShareTimeline().imageUrl,'wxfile://square.jpg');
+ page.loadContent();await settle();rejectRead(Object.assign(new Error('revoked'),{statusCode:410}));await settle();assert.equal(page.data.contentReady,false);assert.equal(page.data.content,null);assert.equal(Object.keys(page.getFriendSharePayload()).length,0);assert.equal(Object.keys(page.onShareTimeline()).length,0);
 });
 
 test('reader share metadata stays inside native share boundaries and video copy has a separate clipboard action',()=>{

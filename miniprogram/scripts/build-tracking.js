@@ -15,7 +15,7 @@ const typedSources = new Set([
  ...consultationSources,
  'utils/renovation-quota.ts', 'utils/renovation-itemized.ts', 'utils/renovation-v3.ts',
   'pages/index/index.ts', 'pages/contentreader/contentreader.ts', 'pages/documentpreview/documentpreview.ts',
-  'utils/document-customer-share.ts', 'utils/document-forward.ts', 'utils/costEstimateShare.ts',
+  'utils/document-customer-share.ts', 'utils/costEstimateShare.ts',
   'utils/renovationCostShareImage.ts', 'pages/aicostshare/aicostshare.ts',
 ]);
 const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsWith('.ts')).map(x=>'utils/tracking/'+x).concat([
@@ -34,7 +34,6 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
  'utils/profile-request-guard.ts',
  'utils/phase3-api.ts',
  'utils/document-customer-share.ts',
- 'utils/document-forward.ts',
  'pages/documentpreview/documentpreview.ts',
  'utils/agent-api.ts',
  'utils/agent-stream.ts',

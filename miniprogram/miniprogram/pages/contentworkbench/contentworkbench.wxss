@@ -684,20 +684,3 @@ button.retry-button { flex: none; min-height: 72rpx; margin: 0; padding: 0 20rpx
 button.load-more, button.import-submit { width: 100%; }
 
 .import-hint { margin: 20rpx 0; color: #756b61; font-size: 25rpx; line-height: 1.6; overflow-wrap: anywhere; }
-
-.document-forward-progress {
-  position: fixed;
-  top: 50%;
-  left: 50%;
-  z-index: 41;
-  transform: translate(-50%, -50%);
-  max-width: 84%;
-  padding: 20rpx 30rpx;
-  border-radius: 16rpx;
-  background: #3d3024;
-  color: #fff;
-  font-size: 27rpx;
-  line-height: 1.5;
-  text-align: center;
-  pointer-events: none;
-}

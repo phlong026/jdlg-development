@@ -20,7 +20,7 @@ const fileType = (asset: PreviewAsset | undefined): '' | 'pdf' | 'docx' | 'pptx'
 
 Page({
   data: {
-    loading: true, loadingPage: false, originalAction: '', customerAction: '', forwardStatus: '', loginRequired: false, accessDenied: false,
+    loading: true, loadingPage: false, originalAction: '', customerAction: '', loginRequired: false, accessDenied: false,
     title: '文档预览', ownerID: '', status: '', revision: 0, version: 0, totalPages: 0, pages: [] as PreviewPage[], hasMore: false, error: '', pageError: '', originalError: '',
   },
   onLoad(options) {
@@ -30,6 +30,7 @@ Page({
     this._visible = true;
   },
   onShow() {
+    wx.hideShareMenu();
     const token = String(wx.getStorageSync('token') || '');
     if (!token) {
       this.clearProtected();
@@ -60,7 +61,7 @@ Page({
   },
   clearProtected() {
     this._loadingPreview = false;
-    this.setData({ loading: true, loadingPage: false, originalAction: '', customerAction: '', forwardStatus: '', loginRequired: false, accessDenied: false, title: '文档预览', ownerID: '', status: '', revision: 0, version: 0, totalPages: 0, pages: [], hasMore: false, error: '', pageError: '', originalError: '' });
+    this.setData({ loading: true, loadingPage: false, originalAction: '', customerAction: '', loginRequired: false, accessDenied: false, title: '文档预览', ownerID: '', status: '', revision: 0, version: 0, totalPages: 0, pages: [], hasMore: false, error: '', pageError: '', originalError: '' });
   },
   accessFailure(error: unknown) {
     return [401, 403, 404].includes(Number(previewError(error).statusCode || 0));
@@ -76,7 +77,7 @@ Page({
     if (this._loadingPreview) return;
     this._loadingPreview = true;
     const epoch = this._epoch = (this._epoch || 0) + 1;
-    this.setData({ loading: true, accessDenied: false, ownerID: '', status: '', revision: 0, version: 0, originalAction: '', forwardStatus: '', error: '', pageError: '', originalError: '', pages: [], totalPages: 0, hasMore: false });
+    this.setData({ loading: true, accessDenied: false, ownerID: '', status: '', revision: 0, version: 0, originalAction: '', error: '', pageError: '', originalError: '', pages: [], totalPages: 0, hasMore: false });
     try {
       const [metadata, details] = await Promise.allSettled([
         api.getDocumentPreview(this._contentID), api.getContent(this._contentID),
@@ -94,7 +95,7 @@ Page({
             revision: Number(content.revision || 0), version: Number(content.version || 0) });
         }
       }
-      // 转换失败时，已有管理权限的用户仍可在本页发送原文件。
+      // 转换失败时，有文档访问权限的用户仍可查看原文件。
       if (metadata.status === 'rejected') throw metadata.reason;
       const preview = metadata.value;
       const totalPages = Math.max(0, Number(preview && preview.total_pages || 0));
@@ -209,32 +210,6 @@ Page({
       if (this.current(epoch)) this.setData({ customerAction: '', originalError: previewError(error).message || '撤回失败，请重试' });
     }
   },
-  async forwardOriginal() {
-    const epoch = this._epoch;
-    if (!this.current(epoch) || this.data.accessDenied || this.data.originalAction || this.data.customerAction || !this.data.ownerID) return;
-    this.setData({ originalAction: 'forward', originalError: '' });
-    try {
-      await require('../../utils/document-forward').forwardOriginalDocument({
-        api, platform: wx, item: { content_id: this._contentID, owner_id: this.data.ownerID },
-        isCurrent: () => this.current(epoch),
-        onStatus: (forwardStatus: string) => this.setData({ forwardStatus }),
-        onAccessError: (error: unknown) => {
-          if (!this.accessFailure(error)) return false;
-          this.clearAfterAccessFailure(error, '文档已失效或无权查看');
-          return true;
-        },
-      });
-    } finally { if (this.current(epoch)) this.setData({ originalAction: '', forwardStatus: '' }); }
-  },
-  onShareAppMessage() {
-    const first = this.data.pages[0];
-    if (!this.current(this._epoch) || !this.data.ownerID || this.data.status === 'revoked' || first?.page !== 1 || !first.local_path || first.error) return {};
-    return {
-      title: this.data.title,
-      imageUrl: first.local_path,
-      path: '/pages/documentpreview/documentpreview?id=' + encodeURIComponent(this._contentID),
-    };
-  },
   async openOriginal() {
     if (this.data.originalAction || this.data.customerAction || this.data.accessDenied || !this._contentID) return;
     const epoch = this._epoch;
@@ -248,7 +223,7 @@ Page({
       if (!this.current(epoch)) return;
       this.setData({ originalAction: '' });
       const type = fileType(asset);
-      wx.openDocument({ filePath: localPath, showMenu: true, ...(type ? { fileType: type } : {}), fail: () => {
+      wx.openDocument({ filePath: localPath, showMenu: false, ...(type ? { fileType: type } : {}), fail: () => {
         if (!this._unloaded && this._token === String(wx.getStorageSync('token') || '')) this.setData({ originalError: '原文件无法打开，请稍后重试' });
       } });
     } catch (error) {

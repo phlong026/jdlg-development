@@ -176,16 +176,19 @@ for (const options of [direct, { scene: sceneA }]) {
   });
 }
 
-test('real adapter keeps an explicitly plain URL Link readable without entry or events', async () => {
-  const t = runtime({ accepted: true });
-  await t.mount({ content_id: 'content_one', content_version: '1', untracked_share: '1' });
-  await untilReady(t.page); await settle();
-  assert.equal(t.page.data.contentReady, true);
-  assert.equal(t.entries.length, 0, 'plain URL Link must not create an entry even when analytics is enabled');
-  assert.equal(t.events.length, 0, 'plain URL Link must not submit events');
-  assert.equal(t.adapter.getSDK().get(t.page), undefined, 'plain page must not remain registered in the adapter');
-  assert.match(t.page.onShareAppMessage().path, /[?&]untracked_share=1(?:&|$)/);
-  assert.match(t.page.onShareTimeline().query, /[?&]untracked_share=1(?:&|$)/);
+test('an existing ordinary link opens without recording a visit and can renew sharing explicitly', async () => {
+  const t=runtime({accepted:true});
+  await t.mount({content_id:'content_one',content_version:'1',untracked_share:'1'});
+  await untilReady(t.page);await settle();
+  assert.equal(t.page.data.contentReady,true);
+  assert.equal(t.entries.length,0);
+  assert.equal(t.views().length,0);
+  assert.equal(t.page.onShareAppMessage().path,undefined);
+  assert.equal(t.page.onShareTimeline().query,undefined);
+  await t.page.retryTrackedSharing();
+  assert.match(t.page.onShareAppMessage().path,/[?&]st=outgoing_token$/);
+  assert.doesNotMatch(t.page.onShareTimeline().query,/untracked_share/);
+  assert.equal(t.views().length,0);
 });
 
 test('a guest favorite returns to its published version and preserves the original visit through login', async () => {
@@ -402,29 +405,20 @@ test('declining visit analytics still submits the consultation and stable work w
   assert.deepEqual({...posted.data.payload.consultation_plan.contentRef},{contentId:'content_one',version:1});
 });
 
-test('a verified sender can prepare again before opening the friend picker, or send the same cover as an ordinary card', async () => {
-  let failing = true;
-  const t = runtime({accepted:true,manager:true,presentation:'video',failShares:()=>failing});
-  t.storage.token = 'sender-account';
-  await t.mount(direct); await untilReady(t.page); await settle();
-  assert.equal(t.page.data.posterAvailable, true);
-  const friend = mode => t.page.onShareAppMessage({target:{dataset:{shareMode:mode}}});
-  await t.page.prepareReaderFriendCard();
-  assert.equal(t.page.data.readerShareStatus, 'failed');
-  const ordinary = friend('plain'), fallback = await (ordinary.promise || ordinary);
-  assert.match(fallback.path, /untracked_share=1/);
-  assert.equal(t.page.data.readerShareStatus, 'plain');
-  failing = false;
-  await t.page.prepareReaderFriendCard();
-  assert.equal(t.page.data.readerShareStatus, 'ready');
-  const prepared=friend('prepared'), tracked=await (prepared.promise||prepared);
-  assert.match(tracked.path, /[?&]st=outgoing_token/);
-  assert.equal(t.page.data.readerShareStatus, 'tracked');
-  const before = t.shares.length;
-  const normal = friend('plain'), plain = await (normal.promise || normal);
-  assert.match(plain.path, /untracked_share=1/); assert.doesNotMatch(plain.path, /[?&]st=/);
-  assert.equal(plain.imageUrl, tracked.imageUrl); assert.equal(plain.title, tracked.title);
-  assert.equal(t.shares.length, before); assert.equal(t.page.data.readerShareStatus, 'plain');
+test('the same sender retries a failed card and sends the original cover with a tracking token', async () => {
+  let failing=true;
+  const t=runtime({accepted:true,manager:true,presentation:'video',failShares:()=>failing});
+  t.storage.token='sender-account';
+  await t.mount(direct);await untilReady(t.page);await settle();
+  assert.equal(t.page.data.posterAvailable,true);
+  assert.equal(t.page.data.trackedFriendReady,false);
+  assert.equal(t.page.onShareAppMessage().path,undefined);
+  failing=false;
+  await t.page.retryTrackedSharing();
+  assert.equal(t.page.data.trackedFriendReady,true);
+  const card=t.page.onShareAppMessage();
+  assert.match(card.path,/[?&]st=outgoing_token$/);
+  assert.equal(card.imageUrl,'wxfile://chat-cover.jpg');
 });
 
 test('a consultation receives only the visible matching reader credential on its private page channel', async () => {
@@ -453,34 +447,24 @@ test('a consultation receives only the visible matching reader credential on its
   }
 });
 
-test('a stale sender button and an explicitly plain entry cannot turn into a tracked friend card', async () => {
-  for(const mode of ['changed-account','plain-entry']){
-    const t=runtime({accepted:true,manager:true});
-    t.storage.token='verified-sender';
-    await t.mount(mode==='plain-entry'?{...direct,st:undefined,untracked_share:'1'}:direct);
-    await untilReady(t.page); await settle();
-    assert.equal(t.page.data.readerShareControls,true);
-    await t.page.prepareReaderFriendCard();
-    if(mode==='changed-account'){assert.equal(t.page.data.readerShareStatus,'ready');t.storage.token='other-account';}
-    const before=t.shares.length, card=t.page.onShareAppMessage({target:{dataset:{shareMode:'prepared'}}});
-    const resolved=await (card.promise||card);
-    assert.match(resolved.path,/untracked_share=1/);
-    assert.equal(t.shares.length,before,mode);
-    if(mode==='changed-account')assert.equal(t.page.data.readerShareControls,false);
-  }
+test('switching accounts invalidates the prepared card before sharing', async () => {
+  const t=runtime({accepted:true,manager:true});
+  t.storage.token='verified-sender';
+  await t.mount(direct);await untilReady(t.page);await settle();
+  assert.equal(t.page.data.trackedFriendReady,true);
+  t.storage.token='other-account';
+  const before=t.shares.length;
+  assert.equal(t.page.onShareAppMessage().path,undefined);
+  assert.equal(t.shares.length,before);
 });
 
-test('a sender still receives the original card when the analytics status is unavailable',async()=>{
-  const t=runtime({accepted:true,manager:true,presentation:'video'});t.storage.token='sender';
+test('the reader does not expose a share fallback when the analytics SDK throws',async()=>{
+  const t=runtime({accepted:true,manager:true,presentation:'video'});
+  t.storage.token='sender';
   await t.mount(direct);await untilReady(t.page);await settle();
-  await t.page.prepareReaderFriendCard();
-  assert.equal(t.page.data.readerShareStatus,'ready');
+  assert.equal(t.page.data.trackedFriendReady,true);
   t.adapter.getSDK().diagnostics=()=>{throw Error('analytics fixture unavailable');};
-  const card=t.page.onShareAppMessage({target:{dataset:{shareMode:'prepared'}}});
-  const result=await (card.promise||card);
-  assert.match(result.path,/untracked_share=1/);
-  assert.equal(result.imageUrl,'wxfile://chat-cover.jpg');
-  assert.equal(t.page.data.readerShareStatus,'failed');
+  assert.equal(t.page.onShareAppMessage().path,undefined);
 });
 
 test('real adapter still tracks an ordinary direct reader entry without a share token', async () => {
@@ -619,59 +603,44 @@ test('malformed collection context never falls back to ordinary public content',
  assert.equal(t.page.data.contentReady,false);assert.ok(t.page.data.error);assert.equal(t.entries.length,0);
 });
 
-for (const presentation of ['article', 'gallery', 'video']) test(`workbench ${presentation} preview browsing registers no visit but an explicit friend share can be attributed`, async () => {
-  const t = runtime({ accepted: true, presentation });
+for (const presentation of ['article','gallery','video']) test(`workbench ${presentation} preview issues final cards without creating a page view`,async()=>{
+  const t=runtime({accepted:true,presentation});
   await t.adapter.refreshConfig();
-  await t.mount({ ...direct, workbench_preview: '1' });
-  await untilReady(t.page);
-  await settle();
-
-  assert.equal(t.page.data.contentReady, true);
-  assert.equal(t.page.data.presentationView.kind, presentation);
-  assert.equal(t.adapter.getSDK().get(t.page), undefined);
-  assert.equal(t.entries.length, 0);
-  assert.equal(t.shares.length, 0, 'viewing the preview does not preheat a share record');
-  assert.equal(t.views().length, 0);
-  assert.equal(await t.adapter.showConsentChoices(t.page), false);
-  assert.equal(t.modals.length, 0);
-  assert.ok(t.shownMenus.some(menu => menu.menus.includes('shareAppMessage')));
-  const timeline = t.page.onShareTimeline();
-  assert.doesNotMatch(timeline.query, /(?:^|&)workbench_preview=1(?:&|$)/);
-  assert.match(timeline.query, /(?:^|&)untracked_share=1(?:&|$)/);
-  if (presentation === 'video') assert.equal(timeline.imageUrl, 'wxfile://timeline-cover.jpg');
-  assert.equal(t.shares.length, 0, 'Moments may use its normal public link without a prepared token');
-
-  const original = t.page.onShareAppMessage();
-  const result = await original.promise;
-  assert.match(result.path, /[?&]st=outgoing_token$/);
-  if (presentation === 'video') assert.equal(result.imageUrl, 'wxfile://chat-cover.jpg');
-  assert.doesNotMatch(result.path, /[?&]workbench_preview=1(?:&|$)/);
-  assert.equal(t.entries.length, 1, 'only the gesture creates an entry to bind the share');
-  assert.equal(t.entries[0].share_token, undefined, 'preview launch parameters are never inherited by a new share');
-  assert.equal(t.shares.length, 1);
-  assert.equal(t.views().length, 0);
+  await t.mount({...direct,workbench_preview:'1'});
+  await untilReady(t.page);await settle();
+  assert.equal(t.page.data.presentationView.kind,presentation);
+  assert.equal(t.adapter.getSDK().get(t.page),undefined);
+  assert.equal(t.views().length,0);
+  assert.equal(await t.adapter.showConsentChoices(t.page),false);
+  assert.equal(t.modals.length,0);
+  assert.ok(t.shownMenus.some(menu=>menu.menus.includes('shareAppMessage')));
+  assert.equal(t.entries.length,2);
+  assert.ok(t.entries.every(entry=>!entry.share_token));
+  assert.equal(t.shares.length,2);assert.ok(t.shares.every(share=>share.prepared));
+  const timeline=t.page.onShareTimeline();
+  assert.match(timeline.query,/[?&]st=outgoing_token$/);
+  assert.doesNotMatch(timeline.query,/workbench_preview|untracked_share/);
+  if(presentation==='video')assert.equal(timeline.imageUrl,'wxfile://timeline-cover.jpg');
+  const card=t.page.onShareAppMessage();
+  assert.match(card.path,/[?&]st=outgoing_token$/);
+  assert.doesNotMatch(card.path,/workbench_preview|untracked_share/);
+  if(presentation==='video')assert.equal(card.imageUrl,'wxfile://chat-cover.jpg');
+  assert.equal(t.views().length,0);
 });
 
-test('the recipient of a failed friend share reads the published work with zero visits', async () => {
-  const sender = runtime({ accepted: true, failShares: true });
-  await sender.mount(direct);
-  await untilReady(sender.page);
-  const share = await sender.page.onShareAppMessage().promise;
-  const query = Object.fromEntries(new URL(share.path, 'https://example.test').searchParams);
-  const recipient = runtime({ accepted: true });
-  await recipient.mount(query);
-  await untilReady(recipient.page);
-  await settle();
-  assert.equal(recipient.page.data.contentReady, true);
-  assert.equal(recipient.entries.length, 0);
-  assert.equal(recipient.views().length, 0);
+test('a failed share never creates a customer card',async()=>{
+  const sender=runtime({accepted:true,failShares:true});
+  await sender.mount(direct);await untilReady(sender.page);await settle();
+  assert.equal(sender.page.onShareAppMessage().path,undefined);
+  assert.equal(sender.page.onShareTimeline().query,undefined);
+  assert.equal(sender.shownMenus.length,0);
 });
 
 test('external public share on a previously previewed page starts a real attributed view', async () => {
   const t = runtime({ accepted: true });
   await t.adapter.refreshConfig();
   await t.mount({ ...direct, workbench_preview: '1' });
-  assert.equal(t.entries.length, 0);
+  assert.equal(t.views().length, 0);
   await t.external({ content_id: 'content_two', content_version: '2', st: 'real_recipient_share' });
   await untilReady(t.page);
   await settle();

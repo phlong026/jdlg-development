@@ -36,37 +36,25 @@ function readableChapters(ranges, items) {
 }
 
 Page({
-  data: { friendShareState: 'pending', webLinkBusy: false, contentReady: false, loading: true, opening: -1, error: '', collection: null, items: [], chapters: [], chapterStart: -1, columns: [[], []], availableCount: 0, typeFilter: 'all', sortIndex: 0, sortLabels: SORT_LABELS, visibleLimit: PAGE_SIZE, matchingCount: 0, hasMore: false },
+  data: { webLinkBusy: false, contentReady: false, loading: true, opening: -1, error: '', collection: null, items: [], chapters: [], chapterStart: -1, columns: [[], []], availableCount: 0, typeFilter: 'all', sortIndex: 0, sortLabels: SORT_LABELS, visibleLimit: PAGE_SIZE, matchingCount: 0, hasMore: false },
   onLoad(options) {
     this.options = options || {};
     this.loadSequence = (this.loadSequence || 0) + 1;
     this.hasShown = false;
     tracking.resolvePageOptions(this, this.options);
-    if (this.stopFriendObserver) this.stopFriendObserver();
-    this.stopFriendObserver = tracking.observe(this, () => {
-      // The tracker calls observers during its own identity and consent transitions.
-      if (this.friendRefreshQueued) return;
-      this.friendRefreshQueued = true;
-      Promise.resolve().then(() => {
-        this.friendRefreshQueued = false;
-        this.refreshFriendShare();
-      });
-    });
     this.loadCollection();
   },
-  onShow() { this.visible = true; if (this.hasShown) this.loadCollection(); this.hasShown = true; this.refreshFriendShare(); },
-  onHide() { this.visible = false; this.loadSequence += 1; this.friendAttempt = null; this.setData({ opening: -1, webLinkBusy: false, friendShareState: 'pending' }); },
-  onUnload() { this.visible = false; this.loadSequence += 1; this.friendAttempt = null; if (this.stopFriendObserver) this.stopFriendObserver(); },
+  onShow() { if (this.hasShown) this.loadCollection(); this.hasShown = true; },
+  onHide() { this.loadSequence += 1; this.setData({ opening: -1, webLinkBusy: false }); },
+  onUnload() { this.loadSequence += 1; },
   async loadCollection(refreshPosition) {
     const id = String(this.options.collection_id || ''), version = Number(this.options.collection_version);
     if (!/^[A-Za-z0-9_-]{8,128}$/.test(id) || !Number.isInteger(version) || version < 1) { this.setData({ loading: false, error: '合集入口不完整' }); return; }
     const sequence = ++this.loadSequence;
     const verifyingItem = Number.isInteger(refreshPosition) && this.data.contentReady;
     if (!verifyingItem) {
-      wx.hideShareMenu();
       this.sourceItems = [];
-      this.friendAttempt = null;
-      this.setData({ friendShareState: 'pending', contentReady: false, loading: true, error: '', collection: null, items: [], chapters: [], columns: [[], []], availableCount: 0, opening: -1 });
+      this.setData({ contentReady: false, loading: true, error: '', collection: null, items: [], chapters: [], columns: [[], []], availableCount: 0, opening: -1 });
     }
     try {
       const result = await api.readPublishedCollection(id, version);
@@ -93,7 +81,6 @@ Page({
         const title = items[refreshPosition]?.available ? '作品暂时无法打开，请重试' : '这条作品已失效';
         wx.showToast({ title, icon: 'none' });
       }
-      this.refreshFriendShare();
       // An optional hero image must never delay or fail the whole collection.
       if (result.cover && result.cover.url) {
         const url = api.mediaURL(result.cover.url, 'cover');
@@ -111,7 +98,6 @@ Page({
         wx.showToast({ title: '暂时无法确认这条作品，请稍后重试', icon: 'none' });
         return;
       }
-      wx.hideShareMenu();
       this.sourceItems = [];
       this.setData({ contentReady: false, loading: false, collection: null, items: [], chapters: [], chapterStart: -1, columns: [[], []], availableCount: 0, opening: -1, error: collectionErrorMessage(error) });
     }
@@ -300,22 +286,16 @@ Page({
   async copyWebLink() {
     const collection = this.shareableCollection();
     if (this.data.webLinkBusy || !this.data.contentReady || !collection) return;
+    if (!tracking.consented()) { wx.showToast({ title: '访问分析未开启，暂无法生成分享链接', icon: 'none' }); return; }
     const account = String(wx.getStorageSync('token') || '');
+    if (!account) { wx.navigateTo({ url: '/pages/login/login' }); return; }
     const sequence = this.loadSequence;
-    const tracked = tracking.consented() && String(this.options.untracked_share || '') !== '1';
-    if (tracked && !account) { wx.navigateTo({url:'/pages/login/login'}); return; }
-    const current = () => sequence === this.loadSequence && (!tracked || account === String(wx.getStorageSync('token') || '')) && this.data.collection === collection;
+    const currentCollection = () => sequence === this.loadSequence && this.data.collection === collection;
+    const current = () => currentCollection() && account === String(wx.getStorageSync('token') || '') && tracking.consented();
     const key = 'web:collection:' + collection.collection_id + ':' + collection.version;
     this.setData({webLinkBusy:true});
     try {
-      if (!tracked) {
-        const result = await require('../../utils/phase3-api').request('/api/v1/miniprogram/public-share-links', 'POST', {kind:'collection',id:collection.collection_id,version:Number(collection.version)});
-        if (!current()) return;
-        if (!result.web_url || !String(result.web_url).startsWith('https://')) throw new Error('普通分享链接暂未开通');
-        await new Promise((resolve,reject) => wx.setClipboardData({data:result.web_url,success:resolve,fail:()=>reject(new Error('链接未能复制，请重试'))}));
-        return;
-      }
-      const prepared = await tracking.prepareShare(this, this.shareValue(), 'app_message', key, false, current);
+      const prepared = await tracking.prepareShare(this, this.getFriendSharePayload(), 'app_message', key, false, current);
       if (!current()) return;
       const token = prepared && prepared.path && tracking.splitPath(prepared.path, 'pages/collectionreader/collectionreader').query.st;
       if (!token) throw new Error('分享链接暂时无法生成，请重试');
@@ -324,55 +304,19 @@ Page({
       if (!result.web_url || !String(result.web_url).startsWith('https://')) throw new Error('分享网页暂未开通');
       await new Promise((resolve,reject) => wx.setClipboardData({data:result.web_url,success:()=>{if(current())tracking.confirmPreparedShare(this,key,'app_message');resolve();},fail:()=>reject(new Error('链接未能复制，请重试'))}));
     } catch (error) { if(current())wx.showToast({title:error.message || '分享链接暂不可用',icon:'none'}); }
-    finally { if(current())this.setData({webLinkBusy:false}); }
+    finally { if(currentCollection())this.setData({webLinkBusy:false}); }
   },
   goBack() { wx.navigateBack({ delta: 1, fail: () => wx.switchTab({ url: '/pages/index/index' }) }); },
-  setFriendShareState(state) {
-    if (this.data.friendShareState !== state) this.setData({ friendShareState: state });
-  },
-  refreshFriendShare() {
+  getFriendSharePayload() {
     const collection = this.shareableCollection();
-    if (!this.visible || !this.data.contentReady || !collection) return;
-    const account = String(wx.getStorageSync('token') || '');
-    if (!account || this.options.untracked_share === '1' || !tracking.consented()) {
-      this.friendAttempt = null;
-      this.setFriendShareState('plain');
-      return;
-    }
-    const payload = this.shareValue();
-    const generation = tracking.observation(this)?.generation || '';
-    if (tracking.collectionFriendShareReady(this, payload)) {
-      this.setFriendShareState('ready');
-      return;
-    }
-    const previous = this.friendAttempt;
-    if (previous && previous.collection === collection && previous.account === account &&
-        previous.generation === generation && this.data.friendShareState !== 'ready') return;
-    const attempt = { collection, account, generation };
-    this.friendAttempt = attempt;
-    this.setFriendShareState('pending');
-    tracking.preheatCollectionFriendShare(this, payload).then(() => {
-      if (this.friendAttempt !== attempt || !this.visible || this.data.collection !== collection) return;
-      this.setFriendShareState(tracking.collectionFriendShareReady(this, this.shareValue()) ? 'ready' : 'failed');
-    });
-  },
-  retryFriendShare() {
-    this.friendAttempt = null;
-    this.refreshFriendShare();
-  },
-  onShareAppMessage(event) { return this.shareValue(event?.target?.dataset?.shareMode === 'plain'); },
-  shareValue(ordinary = false) {
-    const collection = this.shareableCollection();
-    if (!collection) return {};
-    const plain = ordinary || String(this.options.untracked_share || '') === '1' ? '&untracked_share=1' : '';
-    return { title: collection.title, path: '/pages/collectionreader/collectionreader?collection_id=' + encodeURIComponent(collection.collection_id) + '&collection_version=' + collection.version + plain, imageUrl: collection.cover ? collection.cover.url : undefined };
+    if (!this.data.contentReady || !collection) return {};
+    return { title: collection.title, path: '/pages/collectionreader/collectionreader?collection_id=' + encodeURIComponent(collection.collection_id) + '&collection_version=' + collection.version, imageUrl: collection.cover ? collection.cover.url : undefined };
   },
   onShareTimeline() { return this.getTimelineSharePayload(); },
   getTimelineSharePayload() {
     const collection = this.shareableCollection();
-    if (!collection) return {};
-    const plain = String(this.options.untracked_share || '') === '1' ? '&untracked_share=1' : '';
-    return { title: collection.title, query: 'collection_id=' + encodeURIComponent(collection.collection_id) + '&collection_version=' + collection.version + plain, imageUrl: collection.cover ? collection.cover.url : undefined };
+    if (!this.data.contentReady || !collection) return {};
+    return { title: collection.title, query: 'collection_id=' + encodeURIComponent(collection.collection_id) + '&collection_version=' + collection.version, imageUrl: collection.cover ? collection.cover.url : undefined };
   },
 });
 export {};

@@ -224,7 +224,7 @@ test('collection owner picker shows labels but saves the authorized owner ID', a
 
 function readerRuntime(api, token = '', resolveProtectedMediaURL = async url => 'wxfile://tmp/' + url.split('/').at(-1), downloadNativeThumbnail = async () => '') {
   const events = [];
-  const tracking = {splitPath:require('../miniprogram/utils/tracking/index').splitPath,resolvePageOptions(){}, captureEntryValidity:()=>()=>true, waitForCollectionEntry:async()=>false, collectionToken:()=>token, observe:()=>()=>{}, observation:()=>({generation:'view-1'}), consented:()=>true, collectionFriendShareReady:()=>false, preheatCollectionFriendShare:async()=>null, preheatTimelineShare(){},emit:(...args)=>events.push(args)};
+  const tracking = {splitPath:require('../miniprogram/utils/tracking/index').splitPath,resolvePageOptions(){}, captureEntryValidity:()=>()=>true, waitForCollectionEntry:async()=>false, collectionToken:()=>token,emit:(...args)=>events.push(args)};
   let definition;
   const navigations = [], toasts = [];
   const wx = {
@@ -241,46 +241,16 @@ function readerRuntime(api, token = '', resolveProtectedMediaURL = async url => 
   return { page, navigations, events, toasts, tracking };
 }
 
-test('a published copy offers tracked sharing only after preparation, allows retry and explicit ordinary sharing', async () => {
-  const { page, tracking } = readerRuntime({
+test('a published copy supplies the fixed-version share destination only once the collection has loaded', async () => {
+  const { page } = readerRuntime({
     readPublishedCollection: async () => ({ collection_id: 'collection-copy', version: 1, title: '副本', items: [] })
   }, 'account-b');
-  const attempts = [];
-  let ready = false;
-  tracking.collectionFriendShareReady = () => ready;
-  tracking.preheatCollectionFriendShare = () => new Promise(resolve => attempts.push(resolve));
   page.onLoad({ collection_id: 'collection-copy', collection_version: '1' });
   page.onShow();
+  assert.equal(page.getFriendSharePayload().path, undefined);
   await tick();
-  assert.equal(page.data.friendShareState, 'pending');
-  assert.equal(attempts.length, 1);
-  attempts.shift()(null);
-  await tick();
-  assert.equal(page.data.friendShareState, 'failed');
-  const ordinaryCard = page.onShareAppMessage({ from: 'button', target: { dataset: { shareMode: 'plain' } } });
-  assert.match(ordinaryCard.path, /collection_id=collection-copy&collection_version=1&untracked_share=1$/);
-  page.retryFriendShare();
-  assert.equal(page.data.friendShareState, 'pending');
-  ready = true;
-  attempts.shift()({ path: '/pages/collectionreader/collectionreader?st=prepared-b' });
-  await tick();
-  assert.equal(page.data.friendShareState, 'ready');
-  const template = fs.readFileSync(path.join(root, 'pages/collectionreader/collectionreader.wxml'), 'utf8');
-  assert.match(template, /wx:if="{{friendShareState === 'ready'}}"[^>]*open-type="share"/);
-  assert.match(template, /data-share-mode="plain"/);
-});
-
-test('an explicitly untracked collection never prepares a customer card', async () => {
-  const { page, tracking } = readerRuntime({
-    readPublishedCollection: async () => ({ collection_id: 'collection-plain', version: 1, items: [] })
-  }, 'account-b');
-  let preparations = 0;
-  tracking.preheatCollectionFriendShare = () => { preparations++; return Promise.resolve(null); };
-  page.onLoad({ collection_id: 'collection-plain', collection_version: '1', untracked_share: '1' });
-  page.onShow();
-  await tick();
-  assert.equal(preparations, 0);
-  assert.equal(page.data.friendShareState, 'plain');
+  assert.equal(page.getFriendSharePayload().title, '副本');
+  assert.match(page.getFriendSharePayload().path, /collection_id=collection-copy&collection_version=1$/);
 });
 
 test('a removed public item leaves the directory and remaining items available', async () => {
@@ -351,15 +321,15 @@ test('collection reader opens only the server-validated fixed child target and c
   assert.equal(page.data.collection.cover.url,'wxfile://tmp/cover-main');
   assert.equal(page.data.items[0].cover_url,'wxfile://tmp/cover-item');
   assert.equal(events[0][1],'content_click');
-  assert.equal(page.onShareAppMessage().path, '/pages/collectionreader/collectionreader?collection_id=collection-0001&collection_version=3');
+  assert.equal(page.getFriendSharePayload().path, '/pages/collectionreader/collectionreader?collection_id=collection-0001&collection_version=3');
 
   const plain = readerRuntime(api, 'must-not-be-used');
   plain.page.onLoad({ collection_id: 'collection-0001', collection_version: '3', untracked_share: '1' });
   await tick();
   await plain.page.openItem({ currentTarget: { dataset: { index: 0 } } });
   assert.equal(plain.navigations[0], '/pages/contentreader/contentreader?collection_id=collection-0001&collection_version=3&content_id=content-0001&content_version=2&item_position=0&untracked_share=1');
-  assert.match(plain.page.onShareAppMessage().path, /[?&]untracked_share=1(?:&|$)/);
-  assert.match(plain.page.onShareTimeline().query, /[?&]untracked_share=1(?:&|$)/);
+  assert.match(plain.page.getFriendSharePayload().path, /collection_id=collection-0001&collection_version=3$/);
+  assert.equal(plain.page.getTimelineSharePayload().query, 'collection_id=collection-0001&collection_version=3');
 });
 
 test('collection reader filters and sorts the full manifest while opening its original source position', async () => {
@@ -427,7 +397,7 @@ test('collection chapters keep global item positions across filters, sort and re
   await page.openItem({ currentTarget: { dataset: { index: 2 } } });
   assert.deepEqual(opened, [2], 'another chapter and its duplicate never replace the visible card');
   assert.match(navigations[0], /collection_version=7&content_id=content-shared&content_version=4&item_position=2&st=verified-token-b$/);
-  assert.match(page.onShareAppMessage().path, /collection_id=collection-book&collection_version=7$/);
+  assert.match(page.getFriendSharePayload().path, /collection_id=collection-book&collection_version=7$/);
   page.onHide();
   page.onShow();
   await tick();
@@ -489,7 +459,7 @@ test('a book with no readable chapters keeps the cover and has no work or share 
   assert.equal(page.data.availableCount, 0);
   assert.equal(page.data.matchingCount, 0);
   assert.equal(page.data.chapters.length, 0);
-  assert.equal(page.onShareAppMessage().path, undefined);
+  assert.equal(page.getFriendSharePayload().path, undefined);
 });
 
 test('native collection reader renders the selected chapter and an empty book state', t => {
@@ -514,7 +484,12 @@ test('native collection reader renders the selected chapter and an empty book st
   assert.match(tree, /空间风格/);
   assert.match(tree, /外廊照片/);
   assert.match(tree, /整理人甲/);
-  const emptyTree = JSON.stringify(render({ ...data, chapters: [], matchingCount: 0, availableCount: 0, friendShareState: 'plain' }));
+  assert.match(tree, /复制链接|retryTrackedSharing/);
+  assert.doesNotMatch(tree, /"openType":"share"|普通分享|准备分享/);
+  const readyTree = JSON.stringify(render({ ...data, trackedFriendReady: true }));
+  assert.equal(readyTree.match(/"openType":"share"/g)?.length, 1);
+  assert.doesNotMatch(readyTree, /普通分享|准备分享|retryTrackedSharing/);
+  const emptyTree = JSON.stringify(render({ ...data, chapters: [], matchingCount: 0, availableCount: 0 }));
   assert.match(emptyTree, /此合集暂无可浏览的章节/);
   assert.doesNotMatch(emptyTree, /章节目录|外廊照片|普通分享/);
 });

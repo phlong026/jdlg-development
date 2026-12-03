@@ -147,7 +147,7 @@ test('authorized management preview reads exact version without initializing tra
   assert.equal(page.data.content.title, '历史固定版');
   assert.equal(page.data.contentReady, true);
   assert.deepEqual(trackingCalls, { resolve: 0, refresh: 0, preheat: 0 });
-  assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
+  assert.equal(Object.keys(page.getFriendSharePayload()).length, 0);
 });
 
 test('workbench preview of a published video loads public interactions without starting a customer visit', async () => {
@@ -164,8 +164,8 @@ test('workbench preview of a published video loads public interactions without s
   assert.equal(page.data.presentationView.kind, 'video');
   assert.equal(interactions, 1);
   assert.equal(trackingCalls.refresh, 0, 'preview must not start analytics configuration');
-  assert.match(page.onShareAppMessage().path, /content_id=content-0001&content_version=1$/);
-  assert.doesNotMatch(page.onShareAppMessage().path, /workbench_preview/);
+  assert.match(page.getFriendSharePayload().path, /content_id=content-0001&content_version=1$/);
+  assert.doesNotMatch(page.getFriendSharePayload().path, /workbench_preview/);
 });
 
 test('published document loads its first page, appends pages on demand and remains shareable', async () => {
@@ -181,9 +181,10 @@ test('published document loads its first page, appends pages on demand and remai
   assert.equal(page.data.documentPages[0].page, 1);
   assert.equal(page.data.documentPages[0].local_path, 'wxfile://document-page-1.jpg');
   assert.equal(page.data.documentHasMore, true);
-  assert.deepEqual(shareMenus.at(-1), ['shareAppMessage']);
-  assert.match(page.onShareAppMessage().path, /content_id=content-0001&content_version=1$/);
-  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://document-page-1.jpg');
+  assert.deepEqual(shareMenus, [], 'the tracking wrapper owns the native menu');
+  assert.equal(page.getTimelineSharePayload().query, undefined);
+  assert.match(page.getFriendSharePayload().path, /content_id=content-0001&content_version=1$/);
+  assert.equal(page.getFriendSharePayload().imageUrl, 'wxfile://document-page-1.jpg');
   await page.loadNextDocumentPage();
   assert.equal(page.data.documentPages[1].local_path, 'wxfile://document-page-2.jpg');
   assert.equal(page.data.documentHasMore, false);
@@ -199,14 +200,14 @@ test('the old video prepares its exact published frame before enabling sharing o
   page.pageVisible = true;
   await page.loadContent();
   assert.equal(page.data.videoSharePreparing, true);
-  assert.deepEqual(shareMenus.at(-1), []);
-  assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
+  assert.deepEqual(shareMenus, []);
+  assert.equal(Object.keys(page.getFriendSharePayload()).length, 0);
   assert.match(downloads[0].url, /\/contents\/content-0001\/versions\/1\/share-cover\?format=chat-cover$/);
   downloads[0].success({ statusCode: 200, tempFilePath: 'wxfile://video-chat.jpg' });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(page.data.videoSharePreparing, false);
-  assert.deepEqual(shareMenus.at(-1), ['shareAppMessage','shareTimeline']);
-  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://video-chat.jpg');
+  assert.deepEqual(shareMenus, [], 'a finished cover must not reveal an untracked menu');
+  assert.equal(page.getFriendSharePayload().imageUrl, 'wxfile://video-chat.jpg');
   assert.match(downloads[1].url, /format=timeline-cover$/);
   downloads[1].success({ statusCode: 200, tempFilePath: 'wxfile://video-moments.jpg' });
   await new Promise(resolve => setImmediate(resolve));
@@ -225,14 +226,14 @@ test('a failed video frame remains retryable instead of enabling a branded card'
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(page.data.videoSharePreparing, false);
   assert.equal(page.data.videoShareUnavailable, true);
-  assert.deepEqual(shareMenus.at(-1), []);
-  assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
+  assert.deepEqual(shareMenus, []);
+  assert.equal(Object.keys(page.getFriendSharePayload()).length, 0);
   const retry = page.retryVideoShareCover();
   assert.equal(page.data.videoSharePreparing, true);
   downloads[1].success({ statusCode: 200, tempFilePath: 'wxfile://video-retry.jpg' });
   await retry;
   assert.equal(page.data.videoShareUnavailable, false);
-  assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://video-retry.jpg');
+  assert.equal(page.getFriendSharePayload().imageUrl, 'wxfile://video-retry.jpg');
   downloads[2].fail({ errMsg: 'downloadFile:fail timeout' });
 });
 
@@ -281,7 +282,7 @@ test('switching cards clears old document pages and a revoked page download clea
   assert.equal(page.data.contentReady, false);
   assert.equal(page.data.content, null);
   assert.deepEqual(Array.from(page.data.documentPages), []);
-  assert.deepEqual(shareMenus.at(-1), []);
+  assert.deepEqual(shareMenus, []);
   page.setData({ isDocument: true, documentPages: [{ page: 8, local_path: 'old' }] });
   page.acceptExternalEntry({ content_id: 'content-0002', content_version: '2' });
   assert.equal(page.data.isDocument, false);

@@ -259,7 +259,7 @@ test('gallery renders one plus-only add tile after the thumbnails and uses it in
   assert.equal(add.attr.disabled, true);
 });
 
-test('original-file progress stays in the viewport while scrolling a long document list', { skip: !available }, () => {
+test('an outdated forwarding status does not expose original-file sharing in the workbench', { skip: !available }, () => {
   const file = './pages/contentworkbench/contentworkbench.wxml';
   const result = compile(file);
   assert.equal(result.status, 0, result.stderr);
@@ -268,10 +268,7 @@ test('original-file progress stays in the viewport while scrolling a long docume
   vm.runInContext(result.stdout, context);
   const render = context.$gwx(file);
   const data = { __profileAccessMounted: true, view: 'studio', loading: false };
-  assert.match(JSON.stringify(render({ ...data, forwardStatus: '正在下载原文件 47%' })), /document-forward-progress.*正在下载原文件 47%/);
-  assert.doesNotMatch(JSON.stringify(render({ ...data, forwardStatus: '' })), /document-forward-progress/);
-  const css = fs.readFileSync(path.join(root, 'pages/contentworkbench/contentworkbench.wxss'), 'utf8');
-  assert.match(css, /\.document-forward-progress\s*\{[^}]*position:\s*fixed/);
+  assert.doesNotMatch(JSON.stringify(render({ ...data, forwardStatus: '正在下载原文件 47%' })), /document-forward-progress|正在下载原文件|转发原文件/);
 });
 
 test('public collection renders distinct withdrawn and filtered states with curator credit', { skip: !available }, () => {

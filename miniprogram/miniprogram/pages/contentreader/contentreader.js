@@ -9,7 +9,6 @@ const noteActions = require('../../utils/note-reader-actions');
 const noteInteractions = require('../../utils/note-interactions');
 const ROUTE = 'pages/contentreader/contentreader';
 // 留出时间让跟踪层生成分享归因令牌。
-const FRIEND_SHARE_IMAGE_WAIT_MS = 800;
 const SHARE_COVER_DOWNLOAD_TIMEOUT_MS = 5000;
 const VIDEO_SHARE_COVER_DOWNLOAD_TIMEOUT_MS = 17000;
 const SHARE_COVER_LOCAL_START_MS = 250;
@@ -111,7 +110,7 @@ function prepareNoteShareCover(server, render) {
 Page({
     ...noteActions.methods,
     ...noteInteractions.methods,
-    data: { ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoShareUnavailable: false, videoStarted: {}, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, readerShareControls: false, readerTrackingAllowed: false, readerShareStatus: '', webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false },
+    data: { ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoShareUnavailable: false, videoStarted: {}, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false },
     onLoad(options) { this.entryGeneration = (this.entryGeneration || 0) + 1; this.hasShown = false; this.managementPreview = String(options && options.management_preview || '') === '1'; this.entryAttributionAllowed = !this.managementPreview; this.options = options || {}; this.galleryLoaded = new Set(); this.players = {}; this.playerVisible = {}; this.observers = []; this.setData({ managementPreview: this.managementPreview }); this.loadContent(); },
     onShow() {
         this.closeReaderConsultation?.();
@@ -131,16 +130,15 @@ Page({
         this.hasShown = true;
         this.syncPlayerVisibility();
     },
-    onHide() { this.cancelReaderFriendPreparation?.(); if (this.pendingReaderAction?.account)
+    onHide() { if (this.pendingReaderAction?.account)
         this.pendingReaderAction = null; this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; this.pageVisible = false; this._noteOrganizationProof = null; this.setData({ webLinkBusy: false, noteMenuOpen: false, noteActionBusy: false, noteOrganizationOpen: false, noteOrganizationItems: [] }); if (this.invalidateNoteInteractions)
         this.invalidateNoteInteractions(); this.syncPlayerVisibility(); this.pausePlayers(); },
-    onUnload() { this.cancelReaderFriendPreparation?.(); this.closeReaderConsultation?.(); this.pendingReaderAction = null; this.readerShareAttempt = null; if (this.invalidateNoteInteractions)
+    onUnload() { this.closeReaderConsultation?.(); this.pendingReaderAction = null; if (this.invalidateNoteInteractions)
         this.invalidateNoteInteractions(); if (this.stopObservingTracking)
         this.stopObservingTracking(); this.loadSequence = (this.loadSequence || 0) + 1; this.posterCapabilitySequence = (this.posterCapabilitySequence || 0) + 1; this.posterOperation = (this.posterOperation || 0) + 1; this.posterCapability = null; this.pageVisible = false; this.pausePlayers(); this.observers.forEach((observer) => observer.disconnect()); this.observers = []; },
     acceptExternalEntry(options) {
         this.closeReaderConsultation?.();
         this.pendingReaderAction = null;
-        this.readerShareAttempt = null;
         this.pausePlayers();
         this.entryGeneration = (this.entryGeneration || 0) + 1;
         this.entryAttributionAllowed = true;
@@ -163,8 +161,6 @@ Page({
         const quiet = this.data.contentReady === true && !!this.data.content;
         this.pausePlayers();
         this.fullscreenMedia = '';
-        if (wx.hideShareMenu)
-            wx.hideShareMenu();
         const playback = { videoStarted: {}, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false };
         this.setData(quiet ? { error: '', ...playback } : { loading: true, error: '', content: null, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoShareUnavailable: false, ...playback, contentReady: false });
         try {
@@ -299,14 +295,8 @@ Page({
                 this.observePlayers();
                 if (frameKey && primaryVideo)
                     void this.prepareVideoShareFrame(frameKey, primaryVideo, sequence, inCollection);
-                else {
-                    if (typeof wx.downloadFile === 'function' || typeof wx.createOffscreenCanvas === 'function')
-                        void this.prepareNoteShareImages(content, presentationView.media, sequence, inCollection);
-                    if (this.pageVisible && wx.showShareMenu)
-                        wx.showShareMenu({ menus: isDocument ? ['shareAppMessage'] : ['shareAppMessage', 'shareTimeline'] });
-                    if (!isDocument && !workbenchPreview)
-                        tracking.preheatTimelineShare(this, this.timelineShareValue());
-                }
+                else if (typeof wx.downloadFile === 'function' || typeof wx.createOffscreenCanvas === 'function')
+                    void this.prepareNoteShareImages(content, presentationView.media, sequence, inCollection);
                 this.refreshPosterAvailability(content, sequence, posterCapabilitySequence);
                 if (presentationView.kind === 'video')
                     this.refreshVideoAuthorFollow(sequence);
@@ -330,8 +320,6 @@ Page({
             if (quiet && !clearsVerifiedContent(error)) {
                 const videoShareUnavailable = this.data.videoSharePreparing || this.data.videoShareUnavailable;
                 this.setData({ loading: false, videoSharePreparing: false, videoShareUnavailable, error: refreshErrorMessage(error) });
-                if (!this.managementPreview && !videoShareUnavailable && this.pageVisible && wx.showShareMenu)
-                    wx.showShareMenu({ menus: this.data.isDocument ? ['shareAppMessage'] : ['shareAppMessage', 'shareTimeline'] });
                 return;
             }
             const details = readerErrorFields(error);
@@ -354,8 +342,6 @@ Page({
             if (sequence !== this.loadSequence || !this.data.isDocument)
                 return;
             if (clearsVerifiedContent(error)) {
-                if (wx.hideShareMenu)
-                    wx.hideShareMenu();
                 this.setData({ loading: false, content: null, contentReady: false, presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', error: '内容暂不可访问，可能已撤回或无权限。请重试。' });
                 return;
             }
@@ -401,11 +387,10 @@ Page({
     },
     onResize() { this.rebuildPresentation(this.data.presentationView && this.data.presentationView.galleryIndex); },
     acceptTracking() { if (tracking.setConsent(true)) {
-        this.setData({ consented: true, consentChoicePending: false, readerTrackingAllowed: this.options.untracked_share !== '1' });
+        this.setData({ consented: true, consentChoicePending: false });
     } },
-    declineTracking() { this.cancelReaderFriendPreparation?.(); this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; const saved = tracking.setConsent(false); this.setData({ consented: false, consentChoicePending: false, readerTrackingAllowed: false, consentNotice: saved ? this.data.consentNotice : this.data.consentNotice + '（关闭暂未保存成功，本次会话已停止记录）' }); },
-    async openTrackingSettings() { await tracking.showConsentChoices(this); const choice = consentState(); if (!choice.accepted)
-        this.cancelReaderFriendPreparation?.(); this.setData({ consented: choice.accepted, consentChoicePending: this.data.consentAvailable && !choice.resolved, readerTrackingAllowed: choice.accepted && this.options.untracked_share !== '1' }); },
+    declineTracking() { this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; const saved = tracking.setConsent(false); this.setData({ consented: false, consentChoicePending: false, webLinkBusy: false, consentNotice: saved ? this.data.consentNotice : this.data.consentNotice + '（关闭暂未保存成功，本次会话已停止记录）' }); },
+    async openTrackingSettings() { await tracking.showConsentChoices(this); const choice = consentState(); this.setData({ consented: choice.accepted, consentChoicePending: this.data.consentAvailable && !choice.resolved }); },
     recordGalleryView(state) {
         if (this.managementPreview || this.data.workbenchPreview || !this.pageVisible || !this.galleryVisible || this.data.sourceOpen || this.data.loading || this.data.noteMenuOpen)
             return;
@@ -601,8 +586,8 @@ Page({
     copyVideoCopy() { const view = this.data.presentationView; if (!this.data.contentReady || !view || view.kind !== 'video')
         return; const text = String(view.shareCopy || view.bodyText || view.title || '').trim(); if (!text)
         return; wx.setClipboardData({ data: text, success: () => wx.showToast({ title: '视频文案已复制', icon: 'success' }) }); },
-    invalidatePosterAvailability() { this.cancelReaderFriendPreparation?.(); this.posterCapabilitySequence = (this.posterCapabilitySequence || 0) + 1; this.posterOperation = (this.posterOperation || 0) + 1; this.posterCapability = null; this.readerShareAccount = ''; if (this.data.posterAvailable || this.data.posterBusy || this.data.readerShareControls)
-        this.setData({ posterAvailable: false, posterBusy: false, readerShareControls: false, readerShareStatus: '' }); return this.posterCapabilitySequence; },
+    invalidatePosterAvailability() { this.posterCapabilitySequence = (this.posterCapabilitySequence || 0) + 1; this.posterOperation = (this.posterOperation || 0) + 1; this.posterCapability = null; if (this.data.posterAvailable || this.data.posterBusy)
+        this.setData({ posterAvailable: false, posterBusy: false }); return this.posterCapabilitySequence; },
     posterAccessCurrent() {
         const proof = this.posterCapability, content = this.data.content || {};
         return this.data.posterAvailable === true && !!proof && proof.sequence === this.posterCapabilitySequence && proof.token === String(wx.getStorageSync('token') || '') && proof.contentID === String(this.options && this.options.content_id || '') && proof.version === String(this.options && this.options.content_version || '') && proof.owner === String(content.owner_id || content.owner || '');
@@ -620,115 +605,36 @@ Page({
             const sender = context?.enabled === true && context.can_manage === true && owners.length > 0;
             const available = !!(sender && !this.data.isDocument && owner && owners.includes(owner));
             this.posterCapability = available ? { token, contentID, version, owner, sequence: capabilitySequence } : null;
-            this.readerShareAccount = sender ? token : '';
-            const attempt = this.readerShareAttempt;
-            const status = sender && attempt?.account === token && attempt.key === readerActionKey(this.options) ? attempt.status : '';
-            this.setData({ posterAvailable: available, readerShareControls: sender, readerShareStatus: status, readerTrackingAllowed: this.options.untracked_share !== '1' && tracking.consented?.() === true });
+            this.setData({ posterAvailable: available });
             return available;
         }
         catch (_) {
             if (current()) {
                 this.posterCapability = null;
-                this.readerShareAccount = '';
-                this.setData({ posterAvailable: false, readerShareControls: false, readerShareStatus: '' });
+                this.setData({ posterAvailable: false });
             }
             return false;
         }
     },
-    cancelReaderFriendPreparation() {
-        this.readerFriendPreparation = null;
-        if (this.readerFriendExpiryTimer != null) {
-            clearTimeout(this.readerFriendExpiryTimer);
-            this.readerFriendExpiryTimer = null;
-        }
-        tracking.cancelReaderFriendPreparation?.(this);
-        if (this.data.readerShareStatus === 'ready' || this.data.readerShareStatus === 'preparing')
-            this.setData({ readerShareStatus: '' });
-    },
-    async prepareReaderFriendCard() {
-        if (this.data.readerShareStatus === 'preparing' || this.data.readerShareStatus === 'ready')
-            return;
-        this.cancelReaderFriendPreparation();
-        const account = String(wx.getStorageSync('token') || ''), key = readerActionKey(this.options);
-        const allowed = () => !!account && !!key && this.pageVisible === true && this.data.contentReady && !this.data.videoSharePreparing && !this.data.videoShareUnavailable && this.data.readerShareControls &&
-            this.readerShareAccount === account && account === String(wx.getStorageSync('token') || '') && key === readerActionKey(this.options) &&
-            this.options.untracked_share !== '1' && !this.managementPreview && this.data.readerTrackingAllowed && tracking.consented?.() === true;
-        if (!allowed())
-            return;
-        const proof = { account, key };
-        this.readerFriendPreparation = proof;
-        this.readerShareAttempt = null;
-        this.setData({ readerShareStatus: 'preparing' });
-        const current = () => this.readerFriendPreparation === proof && allowed();
-        let expires = 0;
-        try {
-            expires = await tracking.preheatReaderFriendShare(this, readerFriendPath(this.options), current);
-        }
-        catch (_) { /* A preparation failure leaves the ordinary share available. */ }
-        if (this.readerFriendPreparation !== proof)
-            return;
-        if (!current() || !(expires > Date.now())) {
-            this.cancelReaderFriendPreparation();
-            if (allowed())
-                this.setData({ readerShareStatus: 'failed' });
-            return;
-        }
-        this.setData({ readerShareStatus: 'ready' });
-        const checkExpiry = () => {
-            if (this.readerFriendPreparation !== proof)
-                return;
-            const remaining = expires - Date.now();
-            if (remaining <= 0 || !current()) {
-                this.cancelReaderFriendPreparation();
-                if (allowed())
-                    this.setData({ readerShareStatus: 'expired' });
-                return;
-            }
-            this.readerFriendExpiryTimer = setTimeout(checkExpiry, Math.min(remaining, 24 * 60 * 60 * 1000));
-            this.readerFriendExpiryTimer?.unref?.();
-        };
-        checkExpiry();
-    },
-    beginReaderShareFeedback() {
-        const account = String(wx.getStorageSync('token') || ''), key = readerActionKey(this.options);
-        if (!this.data.readerShareControls || this.readerShareAccount !== account || !account || !key)
-            return;
-        const attempt = { account, key, status: 'pending' };
-        this.readerShareAttempt = attempt;
-        this.setData({ readerShareStatus: attempt.status });
-        return (status) => {
-            if (this.readerShareAttempt !== attempt || attempt.key !== readerActionKey(this.options) || account !== String(wx.getStorageSync('token') || ''))
-                return;
-            attempt.status = status;
-            if (this.data.readerShareControls)
-                this.setData({ readerShareStatus: status });
-        };
-    },
     async copyWebLink() {
-        if (this.data.webLinkBusy || !this.data.contentReady || !this.data.content)
+        if (this.data.webLinkBusy || !this.data.contentReady || !this.data.content || this.managementPreview)
             return;
+        if (!tracking.consented()) {
+            wx.showToast({ title: '访问分析未开启，暂无法生成分享链接', icon: 'none' });
+            return;
+        }
         const token = String(wx.getStorageSync('token') || '');
         const generation = this.entryGeneration;
         const contentID = String(this.options.content_id || ''), version = String(this.options.content_version || '');
         const currentContent = () => generation === this.entryGeneration && contentID === String(this.options.content_id || '') && version === String(this.options.content_version || '');
-        const tracked = tracking.consented() && String(this.options.untracked_share || '') !== '1';
-        if (tracked && !token) {
+        if (!token) {
             wx.navigateTo({ url: '/pages/login/login' });
             return;
         }
-        const current = () => currentContent() && (!tracked || token === String(wx.getStorageSync('token') || ''));
+        const current = () => currentContent() && token === String(wx.getStorageSync('token') || '') && tracking.consented();
         this.setData({ webLinkBusy: true });
         try {
-            if (!tracked) {
-                const result = await require('../../utils/phase3-api').request('/api/v1/miniprogram/public-share-links', 'POST', { kind: 'content', id: contentID, version: Number(version) });
-                if (!current())
-                    return;
-                if (!result.web_url || !String(result.web_url).startsWith('https://'))
-                    throw new Error('普通分享链接暂未开通');
-                await new Promise((resolve, reject) => wx.setClipboardData({ data: result.web_url, success: resolve, fail: () => reject(new Error('链接未能复制，请重试')) }));
-                return;
-            }
-            const original = { title: this.data.content.title, path: '/' + ROUTE + '?content_id=' + encodeURIComponent(contentID) + '&content_version=' + encodeURIComponent(version) };
+            const original = { title: this.data.content.title, path: readerFriendPath(this.options) };
             const prepared = await tracking.prepareShare(this, original, 'app_message', 'web:' + contentID + ':' + version, false, current);
             if (!current())
                 return;
@@ -748,7 +654,7 @@ Page({
                 wx.showToast({ title: readerErrorMessage(error, '分享链接暂不可用'), icon: 'none' });
         }
         finally {
-            if (current())
+            if (currentContent())
                 this.setData({ webLinkBusy: false });
         }
     },
@@ -924,14 +830,7 @@ Page({
             key: noteShareImageKey(this.options, this.data.content, this.data.presentationView?.media || []),
             chat, timeline: frame.timeline, chatPending: Promise.resolve(chat),
         };
-        this.setData({ videoSharePreparing: false, videoShareUnavailable: false }, () => {
-            if (!current() || this.pageVisible === false)
-                return;
-            if (wx.showShareMenu)
-                wx.showShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] });
-            if (!this.data.workbenchPreview)
-                tracking.preheatTimelineShare(this, this.timelineShareValue());
-        });
+        this.setData({ videoSharePreparing: false, videoShareUnavailable: false });
         const timelineCover = serverFrame ? downloadNoteShareCover(id, version, true, true)
             : localFrame ? shareImages.prepareContentShareImage([localFrame], true) : null;
         if (timelineCover)
@@ -939,8 +838,6 @@ Page({
                 if (!timeline || !current() || this.noteShareImages !== images)
                     return;
                 frame.timeline = images.timeline = timeline;
-                if (this.pageVisible !== false && !this.data.workbenchPreview)
-                    tracking.preheatTimelineShare(this, this.timelineShareValue());
             });
     },
     async prepareNoteShareImages(content, media, sequence, inCollection = false) {
@@ -988,8 +885,6 @@ Page({
                 if (this.noteShareImages !== images || sequence !== this.loadSequence || !this.data.contentReady || !imageUrl)
                     return;
                 images.timeline = imageUrl;
-                if (!this.data.isDocument && this.pageVisible !== false && !this.data.workbenchPreview)
-                    tracking.preheatTimelineShare(this, this.timelineShareValue());
             }),
         ]);
     },
@@ -1000,7 +895,7 @@ Page({
         // WeChat can use this synchronous payload while the fitted image is still rendering.
         return ready || source || (documentPages ? '' : require('../../utils/shareImage').contentShareFallbackImage(timeline));
     },
-    onShareAppMessage(event) {
+    getFriendSharePayload() {
         if (this.managementPreview)
             return {};
         const content = this.data.content, view = this.data.presentationView;
@@ -1009,38 +904,14 @@ Page({
         const imageUrl = this.noteShareImage(false);
         if (!imageUrl)
             return {};
-        const mode = event?.target?.dataset?.shareMode;
-        let ordinary = mode === 'plain' || this.options.untracked_share === '1';
-        if (mode === 'tracked' || mode === 'prepared') {
-            if (!this.readerShareAccount || this.readerShareAccount !== String(wx.getStorageSync('token') || '')) {
-                this.invalidatePosterAvailability();
-                ordinary = true;
-            }
-            else if (!tracking.consented?.())
-                ordinary = true;
-        }
-        const plain = ordinary ? '&untracked_share=1' : '';
-        const share = { title: nativeShareTitle(view && view.shareCopy, content.title), path: readerFriendPath(this.options) + plain, imageUrl };
-        const images = this.noteShareImages;
-        if (!images || images.chat)
-            return share;
-        const promise = new Promise(resolve => {
-            const timeout = setTimeout(() => resolve(share), FRIEND_SHARE_IMAGE_WAIT_MS);
-            void images.chatPending.then(imageUrl => {
-                clearTimeout(timeout);
-                resolve(imageUrl ? { ...share, imageUrl } : share);
-            });
-        });
-        return { ...share, promise };
+        return { title: nativeShareTitle(view && view.shareCopy, content.title), path: readerFriendPath(this.options), imageUrl };
     },
-    onShareTimeline() { return this.managementPreview ? {} : this.timelineShareValue(); },
-    // 与 onShareTimeline 同源取值：预热使用同一份分享参数。
-    timelineShareValue() {
+    onShareTimeline() { return this.getTimelineSharePayload(); },
+    getTimelineSharePayload() {
         const content = this.data.content, view = this.data.presentationView;
-        if (!this.data.contentReady || !content || this.data.isDocument || this.data.videoSharePreparing || this.data.videoShareUnavailable)
+        if (this.managementPreview || !this.data.contentReady || !content || this.data.isDocument || this.data.videoSharePreparing || this.data.videoShareUnavailable)
             return {};
-        const plain = String(this.options.untracked_share || '') === '1' ? '&untracked_share=1' : '';
-        return { title: nativeShareTitle(view && view.momentsCopy, content.title), query: 'content_id=' + encodeURIComponent(this.options.content_id || '') + '&content_version=' + encodeURIComponent(this.options.content_version || '') + plain, imageUrl: this.noteShareImage(true) };
+        return { title: nativeShareTitle(view && view.momentsCopy, content.title), query: 'content_id=' + encodeURIComponent(this.options.content_id || '') + '&content_version=' + encodeURIComponent(this.options.content_version || ''), imageUrl: this.noteShareImage(true) };
     },
     // B14: 生成分享海报——封面+标题+小程序码 canvas 合成保存相册
     async generatePoster() {

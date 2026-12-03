@@ -208,16 +208,22 @@ Page({
             },
         });
     },
-    onShareAppMessage() {
+    getFriendSharePayload() {
         if (!this.data.contentReady)
-            return {};
+            return null;
         const title = this.data.detail?.title || '模板详情';
         const sourceUrl = this.data.shareImageSourceUrl;
-        const share = {
+        return {
             title,
             path: `/pages/inspirationdetail/inspirationdetail?id=${this.data.inspirationId}`,
             imageUrl: this.data.shareImageUrl || sourceUrl || (0, shareImage_1.contentShareFallbackImage)(),
         };
+    },
+    onShareAppMessage() {
+        const share = this.getFriendSharePayload();
+        if (!share)
+            return {};
+        const sourceUrl = this.data.shareImageSourceUrl;
         if (!sourceUrl || this.data.shareImageUrl)
             return share;
         const promise = new Promise(resolve => {

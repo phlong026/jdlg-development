@@ -76,8 +76,12 @@ function estimateTotalCost(input) {
         dynamicNotes: ['不同地基因方案不同，价格不同。', '不同屋顶因做法不同，价格不同。'],
     };
 }
+function prepareBudgetFriendCover() {
+    // The form has no estimate yet. Use an invitation without a report amount.
+    return (0, costEstimateShareImage_1.prepareCostEstimateShareImage)({ city: '', buildingArea: '', structureType: '', windowStandard: '' });
+}
 function getTimelineSharePayload() {
-    if (!this.data.contentReady)
+    if (!this.data.budgetTimelineCover)
         return {};
     return {
         title: BUDGET_TIMELINE_TITLE,
@@ -128,11 +132,16 @@ Page({
         facadeOptions: ['涂料外墙', '真石漆', '陶瓷砖外墙', '石材外墙', '铝板/金属外立面'],
         foundationOptions: ['独立基础', '条形基础', '筏板基础', '桩基础'],
         budgetTimelineCover: '',
-        contentReady: false,
+        budgetFriendCover: '',
+        contentReady: true,
     },
     onLoad(options = {}) {
         this.shareCoverDestroyed = false;
         void this.prepareBudgetTimelineCover();
+        void prepareBudgetFriendCover().then(budgetFriendCover => {
+            if (!this.shareCoverDestroyed && budgetFriendCover)
+                this.setData({ budgetFriendCover });
+        });
         const updates = {};
         const provinceIndex = provinceOptions.indexOf(options.province || '');
         const cityOptions = provinceIndex >= 0 ? getCityOptions(provinceOptions[provinceIndex]) : [];
@@ -160,23 +169,24 @@ Page({
     },
     async prepareBudgetTimelineCover() {
         const budgetTimelineCover = await (0, cloudImage_1.prepareCloudImage)(BUDGET_TIMELINE_COVER, 'budget-timeline-v2.jpg');
-        if (!this.shareCoverDestroyed) {
-            this.setData({ budgetTimelineCover, contentReady: !!budgetTimelineCover });
+        if (!this.shareCoverDestroyed && budgetTimelineCover) {
+            this.setData({ budgetTimelineCover });
         }
     },
-    onShareAppMessage() {
-        const title = BUDGET_TIMELINE_TITLE;
-        const path = '/pages/aicost/aicost';
+    getFriendSharePayload() {
         return {
-            title,
-            path,
-            // The form has no estimate yet; never reuse a previous report's price.
-            promise: (0, costEstimateShareImage_1.prepareCostEstimateShareImage)({
-                city: '',
-                buildingArea: '',
-                structureType: '',
-                windowStandard: '',
-            }).then((imageUrl) => imageUrl ? { title, path, imageUrl } : { title, path }),
+            title: BUDGET_TIMELINE_TITLE,
+            path: '/pages/aicost/aicost',
+            imageUrl: this.data.budgetFriendCover || this.data.budgetTimelineCover || BUDGET_TIMELINE_COVER,
+        };
+    },
+    onShareAppMessage() {
+        const share = this.getFriendSharePayload();
+        const prepared = this.data.budgetFriendCover;
+        const cover = prepared ? Promise.resolve(prepared) : prepareBudgetFriendCover();
+        return {
+            ...share,
+            promise: cover.then(imageUrl => imageUrl ? { ...share, imageUrl } : share),
         };
     },
     getTimelineSharePayload,

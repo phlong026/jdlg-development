@@ -24,7 +24,7 @@ test('current reader WXML compiles note actions without bypassing the access gat
   assert.ok(preview.includes('article-paper-'+kind));
   assert.doesNotMatch(preview,/管理预览|不计入客户浏览|management-preview-badge|note-comments|video-reader-actions/);
   const workbench=JSON.stringify(render({
-   ...base,workbenchPreview:true,presentationView:{...base.presentationView,kind,blocks:kind==='article' ? [{kind:'paragraph',text:'完整正文'}] : []},
+   ...base,workbenchPreview:true,trackedFriendReady:true,presentationView:{...base.presentationView,kind,blocks:kind==='article' ? [{kind:'paragraph',text:'完整正文'}] : []},
    noteMenuOpen:true,commentComposerOpen:kind!=='video'
   }));
   for(const control of ['设计师小林','openType":"share','toggleNoteLike','toggleNoteFavorite','setCommentText','submitNoteComment','note-comments']) {
@@ -34,6 +34,9 @@ test('current reader WXML compiles note actions without bypassing the access gat
   assert.ok(workbench.indexOf('完整正文') < workbench.indexOf('设计师小林'), kind+' author appears below body');
   assert.ok(workbench.indexOf('完整正文') < workbench.indexOf('openNoteMore'), kind+' more appears below body');
  }
+ const pending=JSON.stringify(render({...base,trackedFriendReady:false,trackedFriendPending:true,noteMenuOpen:true}));
+ assert.match(pending,/retryTrackedSharing/);
+ assert.doesNotMatch(pending,/openType":"share|准备追踪卡片|普通分享/);
  const hidden=JSON.stringify(render({...base,__profileAccessMounted:false}));assert.doesNotMatch(hidden,/完整正文|编辑笔记/);
  const template=fs.readFileSync(path.join(root,'pages/contentreader/contentreader.wxml'),'utf8');
  assert.match(template,/<note-organization[^>]+mode="membership"[^>]+items="{{noteOrganizationItems}}"/);

@@ -1807,7 +1807,7 @@ Page({
     try {
       const filePath = await api.downloadWorkbenchMedia(asset.media_id);
       if (!this.current(epoch)) return;
-      wx.openDocument({ filePath, showMenu: true, success: () => this.setData({ busy: false }), fail: () => this.setData({ busy: false, error: '原文件无法打开，请稍后重试' }) });
+      wx.openDocument({ filePath, showMenu: false, success: () => this.setData({ busy: false }), fail: () => this.setData({ busy: false, error: '原文件无法打开，请稍后重试' }) });
     } catch (error) { if (this.current(epoch)) this.setData({ busy: false, error: error.message || '原文件下载失败' }); }
   },
   async shareDocumentWithCustomer() {
