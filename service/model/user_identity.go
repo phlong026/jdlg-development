@@ -2,9 +2,12 @@ package model
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 )
+
+var ErrPhoneIdentityConflict = errors.New("phone identity belongs to another user")
 
 type UserIdentity struct {
 	ID             int64      `json:"id" db:"id"`
@@ -61,7 +64,30 @@ func (m *UserIdentityModel) BindPhone(userID int64, phone string) error {
 	}
 	defer tx.Rollback()
 
-	// 1. 删除该用户之前绑定的其他手机号（确保一用户一手机号）
+	var existingIdentityID, existingUserID int64
+	err = tx.QueryRow(
+		"SELECT id, user_id FROM user_identities WHERE identity_type = 'phone' AND identity_key = ? FOR UPDATE",
+		phone,
+	).Scan(&existingIdentityID, &existingUserID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("检查手机号归属失败: %w", err)
+	}
+	if err == nil && existingUserID != userID {
+		var mergedToUserID int64
+		if mergeErr := tx.QueryRow(
+			"SELECT COALESCE(merged_to_user_id, 0) FROM users WHERE id = ? AND merge_status = 'merged' FOR UPDATE",
+			existingUserID,
+		).Scan(&mergedToUserID); mergeErr != nil || mergedToUserID != userID {
+			return ErrPhoneIdentityConflict
+		}
+	}
+
+	var profileUserID int64
+	if err := tx.QueryRow("SELECT user_id FROM user_profiles WHERE user_id = ? FOR UPDATE", userID).Scan(&profileUserID); err != nil {
+		return fmt.Errorf("读取手机号资料失败: %w", err)
+	}
+
+	// 用户身份和资料在同一个事务内同步，避免下载资格与登录身份分叉。
 	_, err = tx.Exec(
 		"DELETE FROM user_identities WHERE user_id = ? AND identity_type = 'phone' AND identity_key != ?",
 		userID, phone,
@@ -70,18 +96,31 @@ func (m *UserIdentityModel) BindPhone(userID int64, phone string) error {
 		return fmt.Errorf("清理旧手机号绑定失败: %w", err)
 	}
 
-	// 2. 插入或更新绑定（ON DUPLICATE KEY UPDATE 确保幂等）
-	_, err = tx.Exec(
-		`INSERT INTO user_identities (user_id, identity_type, identity_key, verified_at)
-		 VALUES (?, 'phone', ?, NOW())
-		 ON DUPLICATE KEY UPDATE user_id = VALUES(user_id), verified_at = NOW()`,
-		userID, phone,
-	)
+	if existingIdentityID > 0 {
+		_, err = tx.Exec(
+			"UPDATE user_identities SET user_id = ?, verified_at = NOW() WHERE id = ?",
+			userID, existingIdentityID,
+		)
+	} else {
+		_, err = tx.Exec(
+			"INSERT INTO user_identities (user_id, identity_type, identity_key, verified_at) VALUES (?, 'phone', ?, NOW())",
+			userID, phone,
+		)
+	}
 	if err != nil {
 		return fmt.Errorf("绑定手机号失败: %w", err)
 	}
 
-	return tx.Commit()
+	if _, err = tx.Exec(
+		"UPDATE user_profiles SET phone = ?, updated_at = NOW() WHERE user_id = ?",
+		phone, userID,
+	); err != nil {
+		return fmt.Errorf("同步用户资料手机号失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交手机号绑定失败: %w", err)
+	}
+	return nil
 }
 
 func (m *UserIdentityModel) GetUserPhones(userID int64) ([]string, error) {

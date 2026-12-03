@@ -72,30 +72,6 @@ func (s *PhoneAuthStrategy) Login(ctx context.Context, req interface{}) (*AuthRe
 			return nil, fmt.Errorf("创建用户失败: %w", err)
 		}
 
-		// 创建 profile
-		if s.userProfileModel != nil {
-			if _, profileErr := s.userProfileModel.GetOrCreate(user.ID, loginReq.DeviceID); profileErr != nil {
-				return nil, fmt.Errorf("创建用户资料失败: %w", profileErr)
-			}
-			// 设置身份类型
-			if loginReq.IdentityType != "" {
-				if identityErr := s.userProfileModel.UpdateIdentityType(user.ID, loginReq.IdentityType); identityErr != nil {
-					return nil, fmt.Errorf("设置身份类型失败: %w", identityErr)
-				}
-			}
-			// 更新手机号到 profile
-			if phoneErr := s.userProfileModel.UpdatePhone(user.ID, phone); phoneErr != nil {
-				return nil, fmt.Errorf("更新手机号失败: %w", phoneErr)
-			}
-		}
-
-		// 绑定手机号到 user_identities
-		if s.userIdentityModel != nil {
-			if bindErr := s.userIdentityModel.BindPhone(user.ID, phone); bindErr != nil {
-				return nil, fmt.Errorf("绑定手机号失败: %w", bindErr)
-			}
-		}
-
 		isNewUser = true
 	} else {
 		// 已有用户，直接登录
@@ -110,6 +86,22 @@ func (s *PhoneAuthStrategy) Login(ctx context.Context, req interface{}) (*AuthRe
 		user, err = s.userModel.GetEffectiveUserByID(user.ID)
 		if err != nil {
 			return nil, fmt.Errorf("解析有效用户失败: %w", err)
+		}
+	}
+
+	if s.userProfileModel != nil {
+		if _, profileErr := s.userProfileModel.GetOrCreate(user.ID, loginReq.DeviceID); profileErr != nil {
+			return nil, fmt.Errorf("创建用户资料失败: %w", profileErr)
+		}
+		if isNewUser && loginReq.IdentityType != "" {
+			if identityErr := s.userProfileModel.UpdateIdentityType(user.ID, loginReq.IdentityType); identityErr != nil {
+				return nil, fmt.Errorf("设置身份类型失败: %w", identityErr)
+			}
+		}
+	}
+	if s.userIdentityModel != nil {
+		if bindErr := s.userIdentityModel.BindPhone(user.ID, phone); bindErr != nil {
+			return nil, fmt.Errorf("同步手机号身份失败: %w", bindErr)
 		}
 	}
 
