@@ -161,6 +161,7 @@ CREATE TABLE IF NOT EXISTS user_orders (
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN deliver_reported TINYINT(1) NOT NULL DEFAULT 0 COMMENT '道具模式是否已成功上报 notify_provide_goods'`)
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN deliver_report_attempts INT NOT NULL DEFAULT 0 COMMENT 'notify_provide_goods 上报重试次数'`)
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN openid VARCHAR(64) NULL DEFAULT NULL COMMENT '虚拟支付用户 openid，confirm/补偿/推送分发使用'`)
+	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '充值发货事务版本，0=历史未知，1=原子结算'`)
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD INDEX idx_pay_channel_status (pay_channel, status)`)
 	return nil
 }
@@ -207,8 +208,8 @@ func (m *UserOrderModel) CreateDetailedWithTx(tx *sql.Tx, order *UserOrder) erro
 }
 
 func (m *UserOrderModel) createDetailedWithExecutor(executor userOrderExecutor, order *UserOrder) error {
-	query := `INSERT INTO user_orders (user_id, designer_user_id, template_id, order_no, type, order_category, amount, status, review_status, title, description, completed_at, created_at)
-	          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`
+	query := `INSERT INTO user_orders (user_id, designer_user_id, template_id, order_no, type, order_category, amount, status, review_status, title, description, amount_fen, completed_at, created_at)
+	          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`
 	var completedAt interface{}
 	var templateID interface{}
 	if order.CompletedAt != nil {
@@ -219,7 +220,7 @@ func (m *UserOrderModel) createDetailedWithExecutor(executor userOrderExecutor, 
 	if order.TemplateID != nil && *order.TemplateID > 0 {
 		templateID = *order.TemplateID
 	}
-	_, err := executor.Exec(query, order.UserID, order.DesignerUserID, templateID, order.OrderNo, order.Type, order.OrderCategory, order.Amount, order.Status, order.ReviewStatus, order.Title, order.Description, completedAt)
+	_, err := executor.Exec(query, order.UserID, order.DesignerUserID, templateID, order.OrderNo, order.Type, order.OrderCategory, order.Amount, order.Status, order.ReviewStatus, order.Title, order.Description, order.AmountFen, completedAt)
 	return err
 }
 
@@ -354,8 +355,8 @@ func (m *UserOrderModel) ReleasePendingOrder(orderNo string) error {
 
 // ListVirtualPayPendingForCompensation 列出需要补偿任务关注的虚拟支付订单。
 //
-// 选择标准：pay_channel='virtualpay' AND status IN ('pending','delivering') 且创建超过 staleMinutes 分钟。
-// 把 'delivering' 也纳入：避免某次 claim 后业务进程崩溃留下的"半成品"订单永久卡住。
+// 选择标准：pay_channel='virtualpay' AND status='pending' 且创建超过 staleMinutes 分钟。
+// 历史 delivering 可能已经加过余额，自动补发有重复到账风险，必须转人工核对。
 //
 // staleMinutes 用于避免和 confirm 接口竞争（用户刚下单的订单还在前端 success 路径上）。
 //
@@ -389,7 +390,7 @@ func (m *UserOrderModel) ListVirtualPayRefundingStale(staleMinutes, limit int) (
 func (m *UserOrderModel) ListVirtualPayPendingForCompensation(staleMinutes, limit int) ([]string, error) {
 	rows, err := m.DB.Query(
 		`SELECT order_no FROM user_orders
-		 WHERE pay_channel = 'virtualpay' AND status IN ('pending','delivering')
+		 WHERE pay_channel = 'virtualpay' AND status = 'pending'
 		   AND created_at < (NOW() - INTERVAL ? MINUTE)
 		 ORDER BY created_at ASC LIMIT ?`,
 		staleMinutes, limit,
@@ -409,11 +410,12 @@ func (m *UserOrderModel) ListVirtualPayPendingForCompensation(staleMinutes, limi
 	return orderNos, rows.Err()
 }
 
-// MarkVirtualPayPendingExpired 把超过 expireMinutes 仍 pending/delivering 的订单批量置为 failed。
+// MarkVirtualPayPendingExpired 把超过 expireMinutes 仍 pending 的订单批量置为 failed。
+// delivering 是旧版本可能留下的半发货状态，无法判断余额是否已加，必须留给人工核对。
 func (m *UserOrderModel) MarkVirtualPayPendingExpired(expireMinutes int) (int64, error) {
 	result, err := m.DB.Exec(
 		`UPDATE user_orders SET status = 'failed'
-		 WHERE pay_channel = 'virtualpay' AND status IN ('pending','delivering')
+		 WHERE pay_channel = 'virtualpay' AND status = 'pending'
 		   AND created_at < (NOW() - INTERVAL ? MINUTE)`,
 		expireMinutes,
 	)
