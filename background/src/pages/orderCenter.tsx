@@ -552,6 +552,8 @@ const OrderCenter: React.FC = () => {
                 ? '微信退款已确认完成'
                 : result.request_status === 'released'
                     ? '微信已明确拒绝，本次预扣已返还。重新申请前请重新打开退款预览'
+                : result.request_status === 'confirmed'
+                    ? '微信成功退款回执已匹配，本地订单与会员正在结算。请勿再次申请退款'
                 : result.request_status === 'accepted'
                     ? '微信已受理，等待退款结果回执'
                     : result.request_status === 'retryable'

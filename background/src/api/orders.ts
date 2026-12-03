@@ -140,7 +140,7 @@ export interface VirtualPayRefundResult {
     old_stones: number;
     new_stones: number;
     status: 'success' | 'refunding' | 'refunded';
-    request_status: 'reserved' | 'retryable' | 'accepted' | 'completed' | 'released';
+    request_status: 'reserved' | 'retryable' | 'accepted' | 'confirmed' | 'completed' | 'released';
     message: string;
 }
 

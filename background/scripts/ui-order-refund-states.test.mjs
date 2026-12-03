@@ -618,6 +618,22 @@ test('a released attempt is identity-bound to the fresh preview and explains tha
   assert.equal(modal(page), undefined);
 });
 
+test('a matched success receipt is shown as confirmed and never as completed or retryable', async () => {
+  const page = await boot();
+  open(page, 101);
+  await settle(page, page.requests[0], preview(101));
+  page.setPrompt('confirmed fixture');
+  click(page, button(modal(page), '确认发起退款'));
+  await settle(page, page.refundResult, refundResponse(101, {
+    request_status: 'confirmed', message: '',
+  }));
+  assert.match(page.alerts.at(-1), /微信成功退款回执已匹配，本地订单与会员正在结算。请勿再次申请退款/);
+  assert.doesNotMatch(page.alerts.at(-1), /已确认完成|可在核对后重试/);
+  assert.equal(page.refunds.length, 1);
+  assert.equal(page.retries.length, 0);
+  assert.equal(modal(page), undefined);
+});
+
 test('verification retries only the same explicitly retryable refund after operator confirmation', async () => {
   orders[0].status = 'refunding';
   try {
