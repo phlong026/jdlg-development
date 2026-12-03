@@ -1,12 +1,15 @@
 package route
 
 import (
+	"errors"
 	"fmt"
 	"log"
 
 	"service/component/virtualpay"
 	"service/model"
 )
+
+var errVirtualPayAmountMismatch = errors.New("virtualpay paid amount evidence mismatch")
 
 // 微信订单实付证据（两方账拉通 R2）。
 //
@@ -41,6 +44,38 @@ func captureWechatOrderEvidence(deps VirtualPayDeps, meta *model.VirtualPayOrder
 	}
 }
 
+// validateVirtualPayPaidAmount gates recharge fulfillment on the provider's
+// monetary evidence. Missing money fields are "unknown" and remain usable only
+// for newly source-marked orders; any explicit contradiction is persisted as
+// manual review so a later push cannot bypass it.
+func validateVirtualPayPaidAmount(deps VirtualPayDeps, meta *model.VirtualPayOrderMeta, resp *virtualpay.QueryOrderResponse) error {
+	if meta == nil || meta.Type != "recharge" || resp == nil || resp.State != virtualpay.OrderStatePaid {
+		return nil
+	}
+	if len(resp.Raw) == 0 {
+		if meta.SettlementVersion == model.RechargeSettlementVersionAtomicEligible || meta.SettlementVersion == model.RechargeSettlementVersionAtomicTerminal {
+			return nil
+		}
+		return nil // legacy source ambiguity is rejected by SettleRechargeOrder
+	}
+	ev, err := model.ParseWechatOrderEvidence(resp.Raw)
+	if err != nil {
+		_, markErr := deps.UserOrderModel.MarkRechargeSettlementReview(meta.OrderNo)
+		if markErr != nil {
+			return fmt.Errorf("parse paid amount evidence: %v; mark review: %w", err, markErr)
+		}
+		return fmt.Errorf("parse paid amount evidence: %w", err)
+	}
+	if model.ComparePaidAmount(meta.AmountFen, ev) != model.AmountMatchMismatch {
+		return nil
+	}
+	if _, markErr := deps.UserOrderModel.MarkRechargeSettlementReview(meta.OrderNo); markErr != nil {
+		return fmt.Errorf("%w; mark review: %v", errVirtualPayAmountMismatch, markErr)
+	}
+	return fmt.Errorf("%w: expected_fen=%d order_fee=%v paid_fee=%v coupon_fee=%v order_type=%v",
+		errVirtualPayAmountMismatch, meta.AmountFen, ev.OrderFeeFen, ev.PaidFeeFen, ev.CouponFeeFen, ev.OrderType)
+}
+
 // createPayDiffTicket 实付与应付不一致的核对工单（每单一张未关闭）。
 func createPayDiffTicket(deps VirtualPayDeps, meta *model.VirtualPayOrderMeta, ev *model.WechatOrderEvidence) {
 	if deps.SupportTicketModel == nil || deps.SupportTicketModel.DB == nil {
@@ -65,8 +100,8 @@ func createPayDiffTicket(deps VirtualPayDeps, meta *model.VirtualPayOrderMeta, e
 			*ev.PaidFeeFen, meta.AmountFen, diff,
 			map[string]string{"short_series_coin": "代币模式", "short_series_goods": "道具模式"}[meta.PayMode],
 			ev.WechatState, ev.WxpayOrderID),
-		Priority:   "high",
-		CreatedBy:  "system:pay_evidence",
+		Priority:  "high",
+		CreatedBy: "system:pay_evidence",
 		SourcePayload: map[string]interface{}{
 			"order_no":       ev.OrderNo,
 			"user_id":        meta.UserID,

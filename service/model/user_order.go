@@ -214,11 +214,12 @@ func (m *UserOrderModel) CreateDetailedWithTx(tx *sql.Tx, order *UserOrder) erro
 }
 
 func (m *UserOrderModel) createDetailedWithExecutor(executor userOrderExecutor, order *UserOrder) error {
-	query := `INSERT INTO user_orders (user_id, designer_user_id, template_id, order_no, type, order_category, amount, status, review_status, title, description, amount_fen, completed_at, created_at)
-	          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`
+	query := `INSERT INTO user_orders (user_id, designer_user_id, template_id, order_no, type, order_category, amount, status, review_status, title, description, amount_fen, settlement_version, completed_at, created_at)
+	          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`
 	var completedAt interface{}
 	var templateID interface{}
 	var amountFen interface{}
+	settlementVersion := RechargeSettlementVersionUnknown
 	if order.CompletedAt != nil {
 		completedAt = *order.CompletedAt
 	} else if order.Status == "success" {
@@ -230,7 +231,10 @@ func (m *UserOrderModel) createDetailedWithExecutor(executor userOrderExecutor, 
 	if order.AmountFen > 0 {
 		amountFen = order.AmountFen
 	}
-	_, err := executor.Exec(query, order.UserID, order.DesignerUserID, templateID, order.OrderNo, order.Type, order.OrderCategory, order.Amount, order.Status, order.ReviewStatus, order.Title, order.Description, amountFen, completedAt)
+	if order.Type == "recharge" && order.Status == "pending" && order.AmountFen > 0 {
+		settlementVersion = RechargeSettlementVersionAtomicEligible
+	}
+	_, err := executor.Exec(query, order.UserID, order.DesignerUserID, templateID, order.OrderNo, order.Type, order.OrderCategory, order.Amount, order.Status, order.ReviewStatus, order.Title, order.Description, amountFen, settlementVersion, completedAt)
 	return err
 }
 
@@ -260,8 +264,8 @@ type VirtualPayOrderInput struct {
 func (m *UserOrderModel) CreateVirtualPayOrder(in *VirtualPayOrderInput) error {
 	query := `INSERT INTO user_orders
 		(user_id, order_no, type, order_category, amount, status, review_status, title, description,
-		 pay_channel, pay_mode, product_id, amount_fen, xpay_attach, openid, created_at)
-		VALUES (?, ?, ?, ?, ?, 'pending', 'not_applicable', ?, ?, 'virtualpay', ?, ?, ?, ?, ?, NOW())`
+		 pay_channel, pay_mode, product_id, amount_fen, xpay_attach, openid, settlement_version, created_at)
+		VALUES (?, ?, ?, ?, ?, 'pending', 'not_applicable', ?, ?, 'virtualpay', ?, ?, ?, ?, ?, ?, NOW())`
 	var productID, attach, openid interface{}
 	if in.ProductID != "" {
 		productID = in.ProductID
@@ -272,9 +276,13 @@ func (m *UserOrderModel) CreateVirtualPayOrder(in *VirtualPayOrderInput) error {
 	if in.OpenID != "" {
 		openid = in.OpenID
 	}
+	settlementVersion := RechargeSettlementVersionUnknown
+	if in.Type == "recharge" && in.AmountFen > 0 {
+		settlementVersion = RechargeSettlementVersionAtomicEligible
+	}
 	_, err := m.DB.Exec(query,
 		in.UserID, in.OrderNo, in.Type, in.OrderCategory, in.Amount, in.Title, in.Description,
-		in.PayMode, productID, in.AmountFen, attach, openid,
+		in.PayMode, productID, in.AmountFen, attach, openid, settlementVersion,
 	)
 	return err
 }
@@ -402,8 +410,9 @@ func (m *UserOrderModel) ListVirtualPayPendingForCompensation(staleMinutes, limi
 	rows, err := m.DB.Query(
 		`SELECT order_no FROM user_orders
 		 WHERE pay_channel = 'virtualpay'
-		   AND ((status = 'pending' AND (type <> 'recharge' OR COALESCE(settlement_version, 0) = 0))
-		        OR (type = 'recharge' AND status = 'failed' AND COALESCE(settlement_version, 0) = 0)
+		   AND ((status = 'pending' AND (type <> 'recharge' OR COALESCE(settlement_version, 0) IN (0, 5)))
+		        OR (type = 'recharge' AND status = 'failed' AND COALESCE(settlement_version, 0) IN (0, 5))
+		        OR (type = 'recharge' AND status = 'delivering' AND COALESCE(settlement_version, 0) = 0)
 		        OR (type <> 'recharge' AND status = 'delivering'))
 		   AND created_at < (NOW() - INTERVAL ? MINUTE)
 		 ORDER BY created_at ASC LIMIT ?`,
@@ -428,9 +437,9 @@ func (m *UserOrderModel) ListVirtualPayPendingForCompensation(staleMinutes, limi
 // 原子标记为未支付终态。补偿任务不得在查询渠道之前按年龄批量失败订单。
 func (m *UserOrderModel) MarkVirtualPayUnpaidExpired(orderNo string, expireMinutes int) (bool, error) {
 	result, err := m.DB.Exec(
-		`UPDATE user_orders SET status = 'failed', settlement_version = 3
+		`UPDATE user_orders SET status = 'failed', settlement_version = CASE settlement_version WHEN 5 THEN 6 ELSE 3 END
 		 WHERE order_no = ? AND pay_channel = 'virtualpay' AND status IN ('pending', 'failed')
-		   AND COALESCE(settlement_version, 0) = 0
+		   AND COALESCE(settlement_version, 0) IN (0, 5)
 		   AND created_at < (NOW() - INTERVAL ? MINUTE)`,
 		orderNo, expireMinutes,
 	)
@@ -445,11 +454,29 @@ func (m *UserOrderModel) MarkVirtualPayUnpaidExpired(orderNo string, expireMinut
 // state without ever overwriting a concurrent successful settlement.
 func (m *UserOrderModel) MarkVirtualPayProviderTerminal(orderNo string) (bool, error) {
 	result, err := m.DB.Exec(
-		`UPDATE user_orders SET status = 'failed', settlement_version = 3
+		`UPDATE user_orders SET status = 'failed', settlement_version = CASE settlement_version WHEN 5 THEN 6 ELSE 3 END
 		 WHERE order_no = ? AND pay_channel = 'virtualpay'
 		   AND status IN ('pending', 'failed')
-		   AND COALESCE(settlement_version, 0) IN (0, 3)`,
+		   AND COALESCE(settlement_version, 0) IN (0, 5)`,
 		orderNo,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+// MarkRechargeSettlementReview durably blocks every automatic fulfillment
+// path after contradictory provider evidence or an ambiguous historical state.
+func (m *UserOrderModel) MarkRechargeSettlementReview(orderNo string) (bool, error) {
+	result, err := m.DB.Exec(
+		`UPDATE user_orders SET settlement_version = ?
+		 WHERE order_no = ? AND type = 'recharge'
+		   AND status IN ('pending', 'failed', 'delivering', 'success')
+		   AND COALESCE(settlement_version, 0) NOT IN (?, ?, ?)`,
+		RechargeSettlementVersionManualReview, orderNo,
+		RechargeSettlementVersionAtomic, RechargeSettlementVersionLegacyVerified, RechargeSettlementVersionManualReview,
 	)
 	if err != nil {
 		return false, err
