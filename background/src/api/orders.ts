@@ -136,9 +136,12 @@ export interface VirtualPayRefundResult {
     order_no: string;
     out_refund_no: string;
     refund_amount: number;
+    refund_fee_fen: number;
     old_stones: number;
     new_stones: number;
-    status: string;
+    status: 'success' | 'refunding' | 'refunded';
+    request_status: 'reserved' | 'retryable' | 'accepted' | 'completed' | 'released';
+    message: string;
 }
 
 export const getOrderList = async (params?: OrderListParams) => {
@@ -168,8 +171,25 @@ export const createOrderSupportTicket = async (id: string) => {
     return res.data!;
 };
 
-export const refundVirtualPayOrder = async (id: string, reason?: string) => {
-    const res = await post<VirtualPayRefundResult>(API_ENDPOINTS.ORDERS.VIRTUAL_PAY_REFUND(id), { reason: reason || '' });
+export const refundVirtualPayOrder = async (
+    id: string,
+    reason: string | undefined,
+    expectedRefundFeeFen: number,
+    expectedRefundId?: string,
+) => {
+    const res = await post<VirtualPayRefundResult>(API_ENDPOINTS.ORDERS.VIRTUAL_PAY_REFUND(id), {
+        reason: reason || '',
+        expected_refund_fee_fen: expectedRefundFeeFen,
+        ...(expectedRefundId ? { expected_refund_id: expectedRefundId } : {}),
+    });
+    return res.data!;
+};
+
+export const retryVirtualPayRefund = async (id: string, expectedRefundId: string) => {
+    const res = await post<VirtualPayRefundResult>(API_ENDPOINTS.ORDERS.VIRTUAL_PAY_REFUND(id), {
+        retry_original: true,
+        expected_refund_id: expectedRefundId,
+    });
     return res.data!;
 };
 
@@ -192,6 +212,7 @@ export interface RefundPreview {
     current_stones: number;
     sufficient: boolean;
     amount_fen: number;
+    previous_refund_id?: string;
     membership_recover_plan: string;
     membership?: {
         plan_title: string;
@@ -208,9 +229,18 @@ export const getRefundPreview = async (id: string) => {
     return res.data!;
 };
 
-/** 卡退款核对微信侧（T6）：微信侧已 REFUND 时服务端自动落终态 refunded（含会员回收） */
+export interface VirtualPayRefundVerification {
+    order_no: string;
+    wechat_state: string;
+    settled: boolean;
+    message: string;
+    can_retry: boolean;
+    out_refund_no?: string;
+}
+
+/** 核对退款状态。仅匹配退款回执可落终态，原支付单查单结果只作审计。 */
 export const verifyRefundAgainstWechat = async (id: string) => {
-    const res = await post<{ order_no: string; wechat_state: string; settled: boolean }>(API_ENDPOINTS.ORDERS.VIRTUAL_PAY_VERIFY_REFUND(id), {});
+    const res = await post<VirtualPayRefundVerification>(API_ENDPOINTS.ORDERS.VIRTUAL_PAY_VERIFY_REFUND(id), {});
     return res.data!;
 };
 
