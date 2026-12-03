@@ -18,13 +18,27 @@ import (
 type OrderState string
 
 const (
-	OrderStatePaying  OrderState = "PAYING"
-	OrderStateNotPay  OrderState = "NOTPAY"
-	OrderStatePaid    OrderState = "PAID"
-	OrderStateClosed  OrderState = "CLOSED"
-	OrderStateRevoked OrderState = "REVOKED"
-	OrderStateRefund  OrderState = "REFUND"
+	OrderStatePaying         OrderState = "PAYING"
+	OrderStateNotPay         OrderState = "NOTPAY"
+	OrderStatePaid           OrderState = "PAID"
+	OrderStateClosed         OrderState = "CLOSED"
+	OrderStateRevoked        OrderState = "REVOKED"
+	OrderStateRefund         OrderState = "REFUND" // historical string response
+	OrderStateDelivering     OrderState = "DELIVERING"
+	OrderStateDelivered      OrderState = "DELIVERED"
+	OrderStateRefundRecorded OrderState = "REFUND_RECORDED"
+	OrderStateRefundFailed   OrderState = "REFUND_FAILED"
+	OrderStateUserRefunded   OrderState = "USER_REFUNDED"
+	OrderStateAdRecovered    OrderState = "AD_RECOVERED"
+	OrderStateShareReversed  OrderState = "SHARE_REVERSED"
 )
+
+// Only numeric status 2 authorizes fallback delivery.
+var cashOrderStates = map[int]OrderState{
+	0: OrderStateNotPay, 1: OrderStatePaying, 2: OrderStatePaid, 3: OrderStateDelivering,
+	4: OrderStateDelivered, 5: OrderStateRefundRecorded, 6: OrderStateClosed,
+	7: OrderStateRefundFailed, 8: OrderStateUserRefunded, 9: OrderStateAdRecovered, 10: OrderStateShareReversed,
+}
 
 // QueryOrderRequest /xpay/query_order 请求参数。
 type QueryOrderRequest struct {
@@ -39,9 +53,11 @@ type QueryOrderRequest struct {
 // Raw 保留回包原文：微信订单证据（两方账拉通 R1）依赖原文做实付金额取证，
 // 字段解析在 model.ParseWechatOrderEvidence 中容错兼容两种回包结构。
 type QueryOrderResponse struct {
-	ErrCode int        `json:"errcode"`
-	ErrMsg  string     `json:"errmsg"`
-	State   OrderState `json:"state"`
+	ProviderStatus *int       `json:"-"`
+	OrderType      *int       `json:"-"`
+	ErrCode        int        `json:"errcode"`
+	ErrMsg         string     `json:"errmsg"`
+	State          OrderState `json:"state"`
 	// PayTime 订单支付完成时间（10 位 unix 秒）。仅 State=PAID 时有值。
 	PayTime int64 `json:"pay_time,omitempty"`
 	// Raw 回包原文。字段随 API 版本漂移，取证与排查以原文为准。
@@ -64,8 +80,9 @@ func QueryOrder(ctx context.Context, accessToken string, req QueryOrderRequest) 
 	var wire struct {
 		QueryOrderResponse
 		Order *struct {
-			Status   *int  `json:"status"`
-			PaidTime int64 `json:"paid_time"`
+			Status    *int  `json:"status"`
+			OrderType *int  `json:"order_type"`
+			PaidTime  int64 `json:"paid_time"`
 		} `json:"order"`
 	}
 	if err := json.Unmarshal(raw, &wire); err != nil {
@@ -73,21 +90,11 @@ func QueryOrder(ctx context.Context, accessToken string, req QueryOrderRequest) 
 	}
 	resp := wire.QueryOrderResponse
 	if wire.Order != nil && wire.Order.Status != nil {
-		var nested OrderState
-		switch *wire.Order.Status {
-		case 0:
-			nested = OrderStateNotPay
-		case 1:
-			nested = OrderStatePaying
-		case 2, 3, 4:
-			nested = OrderStatePaid
-		case 5:
-			nested = OrderStateRefund
-		case 6:
-			nested = OrderStateClosed
-		default:
+		nested, ok := cashOrderStates[*wire.Order.Status]
+		if !ok {
 			return nil, fmt.Errorf("virtualpay: unsupported order.status %d", *wire.Order.Status)
 		}
+		resp.ProviderStatus, resp.OrderType = wire.Order.Status, wire.Order.OrderType
 		if resp.State != "" && resp.State != nested {
 			return nil, fmt.Errorf("virtualpay: conflicting payment states %q and %d", resp.State, *wire.Order.Status)
 		}
@@ -95,11 +102,12 @@ func QueryOrder(ctx context.Context, accessToken string, req QueryOrderRequest) 
 		if wire.Order.PaidTime > 0 {
 			resp.PayTime = wire.Order.PaidTime
 		}
-	}
-	switch resp.State {
-	case OrderStateNotPay, OrderStatePaying, OrderStatePaid, OrderStateRefund, OrderStateClosed, OrderStateRevoked:
-	default:
-		return nil, fmt.Errorf("virtualpay: unsupported query_order state %q", resp.State)
+	} else {
+		switch resp.State {
+		case OrderStateNotPay, OrderStatePaying, OrderStatePaid, OrderStateRefund, OrderStateClosed, OrderStateRevoked:
+		default:
+			return nil, fmt.Errorf("virtualpay: unsupported query_order state %q", resp.State)
+		}
 	}
 	resp.Raw = raw
 	return &resp, nil

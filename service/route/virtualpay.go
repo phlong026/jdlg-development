@@ -283,6 +283,9 @@ func advanceVirtualPayOrder(ctx context.Context, cfg *config.Config, deps Virtua
 
 	switch resp.State {
 	case virtualpay.OrderStatePaid:
+		if meta.Type != "recharge" && resp.OrderType != nil && *resp.OrderType != 0 && *resp.OrderType != 7 {
+			return "", errors.New("cash order type does not represent payment")
+		}
 		if amountErr := validateVirtualPayPaidAmount(deps, meta, resp); amountErr != nil {
 			return "REVIEW", amountErr
 		}
@@ -292,6 +295,25 @@ func advanceVirtualPayOrder(ctx context.Context, cfg *config.Config, deps Virtua
 		if reportErr := reportVirtualPayGoodsDelivered(ctx, cfg, deps, meta, platform); reportErr != nil {
 			// 发货回执失败不回滚本地发货；补偿任务会继续重试未上报订单。
 			return string(resp.State), nil
+		}
+		return string(resp.State), nil
+	case virtualpay.OrderStateDelivered:
+		if meta.Type == "recharge" {
+			// A concurrent worker may have just committed this same order.
+			changed, err := deps.UserOrderModel.MarkRechargeSettlementReview(meta.OrderNo)
+			if err != nil {
+				return "", fmt.Errorf("flag provider-only delivery: %w", err)
+			}
+			if !changed {
+				current, err := deps.UserOrderModel.GetVirtualPayOrderMeta(meta.OrderNo)
+				if err != nil {
+					return "", err
+				}
+				if current.Status == "success" && (current.SettlementVersion == model.RechargeSettlementVersionAtomic || current.SettlementVersion == model.RechargeSettlementVersionLegacyVerified) {
+					return string(virtualpay.OrderStatePaid), nil
+				}
+			}
+			return "REVIEW", model.ErrRechargeSettlementRequiresReview
 		}
 		return string(resp.State), nil
 	case virtualpay.OrderStateClosed, virtualpay.OrderStateRevoked:

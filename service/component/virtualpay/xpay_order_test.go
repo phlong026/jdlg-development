@@ -89,12 +89,12 @@ func TestQueryOrderReadsCashOrderEnvelope(t *testing.T) {
 		status int
 		state  OrderState
 	}{
-		{0, OrderStateNotPay}, {1, OrderStatePaying}, {2, OrderStatePaid}, {3, OrderStatePaid}, {4, OrderStatePaid},
-		{5, OrderStateRefund}, {6, OrderStateClosed}, {99, ""},
+		{0, OrderStateNotPay}, {1, OrderStatePaying}, {2, OrderStatePaid}, {3, "DELIVERING"}, {4, "DELIVERED"},
+		{5, "REFUND_RECORDED"}, {6, OrderStateClosed}, {7, "REFUND_FAILED"}, {8, "USER_REFUNDED"}, {9, "AD_RECOVERED"}, {10, "SHARE_REVERSED"}, {99, ""},
 	} {
 		t.Run(fmt.Sprint(tc.status), func(t *testing.T) {
 			withTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-				fmt.Fprintf(w, `{"errcode":0,"order":{"status":%d,"paid_time":1747000000,"paid_fee":1000}}`, tc.status)
+				fmt.Fprintf(w, `{"errcode":0,"order":{"status":%d,"order_type":0,"paid_time":1747000000,"paid_fee":1000}}`, tc.status)
 			}, func() {
 				got, err := QueryOrder(context.Background(), "test", QueryOrderRequest{OpenID: "openid", OutTradeNo: "vp"})
 				if tc.state == "" {
@@ -103,7 +103,7 @@ func TestQueryOrderReadsCashOrderEnvelope(t *testing.T) {
 					}
 					return
 				}
-				if err != nil || got.State != tc.state || got.PayTime != 1747000000 || len(got.Raw) == 0 {
+				if err != nil || got.State != tc.state || got.PayTime != 1747000000 || got.ProviderStatus == nil || *got.ProviderStatus != tc.status || got.OrderType == nil || *got.OrderType != 0 || len(got.Raw) == 0 {
 					t.Fatalf("want %s; response=%+v err=%v", tc.state, got, err)
 				}
 			})
