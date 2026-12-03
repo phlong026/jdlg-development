@@ -559,7 +559,7 @@ const OrderCenter: React.FC = () => {
                     : result.request_status === 'retryable'
                         ? '微信返回处理中，可在核对后重试原退款单'
                         : '灵石已预扣，退款请求正在处理';
-            alert(`${result.message || stage}\n订单：${result.order_no}\n预扣灵石：${result.refund_amount}\n现金退款：${formatAmountYuan(result.refund_fee_fen)}\n余额：${result.old_stones} → ${result.new_stones}`);
+            alert(`${result.message || stage}\n订单：${result.order_no}\n预扣灵石：${result.refund_amount}\n申请退款金额：${formatAmountYuan(result.refund_fee_fen)}\n预扣时余额：${result.old_stones} → ${result.new_stones}`);
             resetRefundPreview();
             await loadOrders(buildOrderQueryParams());
             if (detailTargetId.current === String(orderId)) await loadOrderDetail(String(orderId));

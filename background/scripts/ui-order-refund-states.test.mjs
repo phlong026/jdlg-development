@@ -364,7 +364,7 @@ test('existing balance eligibility, reason prompt, membership impact, and submis
   assert.ok(modal(page));
   await settle(page, page.refundResult, refundResponse(202));
   assert.match(page.alerts.at(-1), /微信已受理，等待退款结果回执/);
-  assert.match(page.alerts.at(-1), /现金退款：¥5.00/);
+  assert.match(page.alerts.at(-1), /申请退款金额：¥5.00/);
   assert.equal(modal(page), undefined);
   assert.equal(page.refunds.length, 1);
 });
