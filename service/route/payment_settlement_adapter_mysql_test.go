@@ -7,16 +7,16 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-
-	"github.com/gin-gonic/gin"
-	"service/officialaccount"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"service/component/virtualpay"
 	"service/config"
 	"service/internal/testmysql"
 	"service/model"
+	"service/officialaccount"
 )
 
 func setupPaymentRouteTables(t *testing.T, db *sql.DB) {
@@ -32,7 +32,7 @@ func setupPaymentRouteTables(t *testing.T, db *sql.DB) {
 			description VARCHAR(512) NOT NULL DEFAULT '', pay_channel VARCHAR(16) NOT NULL,
 			pay_mode VARCHAR(32) NULL, product_id VARCHAR(64) NULL, amount_fen BIGINT NULL,
 			deliver_reported TINYINT(1) NOT NULL DEFAULT 0, deliver_report_attempts INT NOT NULL DEFAULT 0,
-			openid VARCHAR(64) NULL, settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0,
+			openid VARCHAR(64) NULL, xpay_env TINYINT UNSIGNED NULL, settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0,
 			completed_at DATETIME NULL, created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 			updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 		) ENGINE=InnoDB`,
@@ -58,6 +58,9 @@ func setupPaymentRouteTables(t *testing.T, db *sql.DB) {
 		) ENGINE=InnoDB`,
 		`INSERT INTO users(id,stones) VALUES(41,10)`,
 	}
+	if err := model.NewXPayMessageLogModel(db).InitTable(); err != nil {
+		t.Fatal(err)
+	}
 	for _, statement := range statements {
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatalf("fixture statement failed: %v", err)
@@ -69,7 +72,7 @@ func insertVirtualRecharge(t *testing.T, db *sql.DB, orderNo string, createdAt t
 	t.Helper()
 	_, err := db.Exec(`INSERT INTO user_orders
 		(user_id,order_no,type,order_category,amount,status,pay_channel,pay_mode,amount_fen,openid,settlement_version,created_at)
-		VALUES(41,?,'recharge','recharge',100,'pending','virtualpay','short_series_coin',1000,'openid-41',5,?)`, orderNo, createdAt)
+		VALUES(41,?,'recharge','recharge',100,'pending','virtualpay','short_series_goods',1000,'openid-41',5,?)`, orderNo, createdAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +206,7 @@ func TestProviderClosedCannotOverwriteConcurrentSuccessfulSettlement(t *testing.
 func TestNotPayPreservesHistoricalSourceAndLatePaidPushRequiresReview(t *testing.T) {
 	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	setupPaymentRouteTables(t, db)
-	if _, err := db.Exec(`INSERT INTO user_orders(user_id,order_no,type,order_category,amount,status,pay_channel,pay_mode,amount_fen,openid,created_at) VALUES(41,'vp-old-failed','recharge','recharge',100,'failed','virtualpay','short_series_coin',1000,'openid-41',DATE_SUB(NOW(),INTERVAL 45 MINUTE))`); err != nil {
+	if _, err := db.Exec(`INSERT INTO user_orders(user_id,order_no,type,order_category,amount,status,pay_channel,pay_mode,amount_fen,openid,created_at) VALUES(41,'vp-old-failed','recharge','recharge',100,'failed','virtualpay','short_series_goods',1000,'openid-41',DATE_SUB(NOW(),INTERVAL 45 MINUTE))`); err != nil {
 		t.Fatal(err)
 	}
 	orderModel := model.NewUserOrderModel(db)
@@ -229,7 +232,7 @@ func TestNotPayPreservesHistoricalSourceAndLatePaidPushRequiresReview(t *testing
 		t.Fatalf("provider-confirmed NOTPAY was not audited: version=%d", version)
 	}
 	deps.QueryVirtualPayOrder = paidVirtualPayDeps(orderModel).QueryVirtualPayOrder
-	if err := dispatchXPayEvent(context.Background(), "xpay_coin_pay_notify", "vp-old-failed", "openid-41", &config.Config{}, deps); err == nil {
+	if err := dispatchXPayEvent(context.Background(), &xpayInnerFields{Event: "xpay_goods_deliver_notify", OutTradeNo: "vp-old-failed", OpenID: "openid-41"}, &config.Config{}, deps); err == nil {
 		t.Fatal("historical late paid push must require review")
 	}
 	var stones int64
@@ -271,7 +274,7 @@ func TestNotPayPreservesAtomicSourceForLateSignedPush(t *testing.T) {
 		t.Fatalf("atomic source marker lost after NOTPAY: %d", version)
 	}
 	deps.QueryVirtualPayOrder = paidVirtualPayDeps(orderModel).QueryVirtualPayOrder
-	if err := dispatchXPayEvent(context.Background(), "xpay_coin_pay_notify", "vp-new-notpay", "openid-41", &config.Config{}, deps); err != nil {
+	if err := dispatchXPayEvent(context.Background(), &xpayInnerFields{Event: "xpay_goods_deliver_notify", OutTradeNo: "vp-new-notpay", OpenID: "openid-41"}, &config.Config{}, deps); err != nil {
 		t.Fatal(err)
 	}
 	var stones int64
@@ -308,10 +311,10 @@ func TestCoinPayPushRecoversCleanFailedRecharge(t *testing.T) {
 		t.Fatal(err)
 	}
 	deps := paidVirtualPayDeps(model.NewUserOrderModel(db))
-	if err := dispatchXPayEvent(context.Background(), "xpay_coin_pay_notify", "push-retry", "openid-41", &config.Config{}, deps); err != nil {
+	if err := dispatchXPayEvent(context.Background(), testCoinReceipt("push-retry", 100, 0), &config.Config{}, deps); err != nil {
 		t.Fatal(err)
 	}
-	if err := dispatchXPayEvent(context.Background(), "xpay_coin_pay_notify", "push-retry", "openid-41", &config.Config{}, deps); err != nil {
+	if err := dispatchXPayEvent(context.Background(), testCoinReceipt("push-retry", 100, 0), &config.Config{}, deps); err != nil {
 		t.Fatal(err)
 	}
 	var stones, ledgers int64
@@ -344,7 +347,7 @@ func TestAdvanceVirtualPayRejectsExplicitAmountMismatchAndPushCannotBypass(t *te
 	if _, err := advanceVirtualPayOrder(context.Background(), &config.Config{}, deps, meta, ""); err == nil {
 		t.Fatal("explicit amount mismatch must block fulfillment")
 	}
-	if err := dispatchXPayEvent(context.Background(), "xpay_coin_pay_notify", "vp-amount-mismatch", "openid-41", &config.Config{}, deps); err == nil {
+	if err := dispatchXPayEvent(context.Background(), &xpayInnerFields{Event: "xpay_goods_deliver_notify", OutTradeNo: "vp-amount-mismatch", OpenID: "openid-41"}, &config.Config{}, deps); err == nil {
 		t.Fatal("signed push must not bypass persisted amount anomaly")
 	}
 	var stones int64
@@ -436,34 +439,31 @@ func TestIncompleteMismatchRemainsVisibleWithoutCreditingWallet(t *testing.T) {
 }
 
 func TestPaymentPushFirstChecksProviderBeforeDelivery(t *testing.T) {
-	for _, event := range []string{"xpay_coin_pay_notify", "xpay_goods_deliver_notify"} {
-		t.Run(event, func(t *testing.T) {
-			db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
-			setupPaymentRouteTables(t, db)
-			insertVirtualRecharge(t, db, "first-push", time.Now())
-			orders := model.NewUserOrderModel(db)
-			deps := paidVirtualPayDeps(orders)
-			probes := 0
-			deps.QueryVirtualPayOrder = func(context.Context, string, virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error) {
-				probes++
-				if probes == 1 {
-					return nil, context.DeadlineExceeded
-				}
-				return &virtualpay.QueryOrderResponse{State: virtualpay.OrderStatePaid, Raw: []byte(`{"state":"PAID","order_fee":1000,"paid_fee":700}`)}, nil
-			}
-			for i := 0; i < 2; i++ {
-				if err := dispatchXPayEvent(context.Background(), event, "first-push", "openid-41", &config.Config{}, deps); err == nil {
-					t.Errorf("attempt %d must wait for reliable payment evidence", i+1)
-				}
-			}
-			var balance, ledger, member, version int
-			if err := db.QueryRow("SELECT stones,(SELECT COUNT(*) FROM stone_records),(SELECT COUNT(*) FROM user_memberships),(SELECT settlement_version FROM user_orders WHERE order_no='first-push') FROM users WHERE id=41").Scan(&balance, &ledger, &member, &version); err != nil {
-				t.Fatal(err)
-			}
-			if probes != 2 || balance != 10 || ledger != 0 || member != 0 || version != model.RechargeSettlementVersionManualReview {
-				t.Fatalf("probes=%d wallet=%d ledger=%d membership=%d review=%d", probes, balance, ledger, member, version)
-			}
-		})
+	const event = "xpay_goods_deliver_notify"
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+	setupPaymentRouteTables(t, db)
+	insertVirtualRecharge(t, db, "first-push", time.Now())
+	orders := model.NewUserOrderModel(db)
+	deps := paidVirtualPayDeps(orders)
+	probes := 0
+	deps.QueryVirtualPayOrder = func(context.Context, string, virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error) {
+		probes++
+		if probes == 1 {
+			return nil, context.DeadlineExceeded
+		}
+		return &virtualpay.QueryOrderResponse{State: virtualpay.OrderStatePaid, Raw: []byte(`{"state":"PAID","order_fee":1000,"paid_fee":700}`)}, nil
+	}
+	for i := 0; i < 2; i++ {
+		if err := dispatchXPayEvent(context.Background(), &xpayInnerFields{Event: event, OutTradeNo: "first-push", OpenID: "openid-41"}, &config.Config{}, deps); err == nil {
+			t.Errorf("attempt %d must wait for reliable payment evidence", i+1)
+		}
+	}
+	var balance, ledger, member, version int
+	if err := db.QueryRow("SELECT stones,(SELECT COUNT(*) FROM stone_records),(SELECT COUNT(*) FROM user_memberships),(SELECT settlement_version FROM user_orders WHERE order_no='first-push') FROM users WHERE id=41").Scan(&balance, &ledger, &member, &version); err != nil {
+		t.Fatal(err)
+	}
+	if probes != 2 || balance != 10 || ledger != 0 || member != 0 || version != model.RechargeSettlementVersionManualReview {
+		t.Fatalf("probes=%d wallet=%d ledger=%d membership=%d review=%d", probes, balance, ledger, member, version)
 	}
 }
 
@@ -472,14 +472,16 @@ func TestEncryptedRechargePushAcknowledgesOnlyCommittedDelivery(t *testing.T) {
 	setupPaymentRouteTables(t, db)
 	insertVirtualRecharge(t, db, "notify-retry", time.Now())
 	deps := paidVirtualPayDeps(model.NewUserOrderModel(db))
-	query := deps.QueryVirtualPayOrder
-	attempts := 0
-	deps.QueryVirtualPayOrder = func(ctx context.Context, token string, request virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error) {
-		attempts++
-		if attempts == 1 {
-			return nil, context.DeadlineExceeded
-		}
-		return query(ctx, token, request)
+	if _, err := db.Exec("UPDATE user_orders SET pay_mode='short_series_coin', xpay_env=0 WHERE order_no='notify-retry'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE TRIGGER reject_incoming BEFORE INSERT ON stone_records FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='unavailable'"); err != nil {
+		t.Fatal(err)
+	}
+	deps.XPayMessageLogModel = model.NewXPayMessageLogModel(db)
+	deps.QueryVirtualPayOrder = func(context.Context, string, virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error) {
+		t.Fatal("coin recharge cannot use cash-order lookup")
+		return nil, nil
 	}
 	keys := enabledOfficialConfig(t)
 	cfg := &config.Config{
@@ -488,7 +490,7 @@ func TestEncryptedRechargePushAcknowledgesOnlyCommittedDelivery(t *testing.T) {
 	}
 	router := gin.New()
 	RegisterWXMsgRoutes(router.Group("/api/v1"), cfg, deps)
-	plain := []byte(`{"Event":"xpay_coin_pay_notify","OutTradeNo":"notify-retry","OpenId":"openid-41"}`)
+	plain := []byte(`{"Event":"xpay_coin_pay_notify","OutTradeNo":"notify-retry","OpenId":"openid-41","Env":0,"CoinInfo":{"Quantity":100,"OrigPrice":10,"ActualPrice":10}}`)
 	encrypted := encryptOfficialRouteEvent(t, keys, plain)
 	body, err := json.Marshal(map[string]string{"Encrypt": encrypted})
 	if err != nil {
@@ -513,11 +515,68 @@ func TestEncryptedRechargePushAcknowledgesOnlyCommittedDelivery(t *testing.T) {
 			if w.Code < 400 || ack.Code == 0 || balance != 10 || entries != 0 {
 				t.Fatalf("premature ACK: http=%d ack=%d wallet=%d entries=%d", w.Code, ack.Code, balance, entries)
 			}
+			if _, err := db.Exec("DROP TRIGGER reject_incoming"); err != nil {
+				t.Fatal(err)
+			}
 		} else if w.Code != http.StatusOK || ack.Code != 0 || balance != 110 || entries != 1 {
 			t.Fatalf("delivery %d: http=%d ack=%d wallet=%d entries=%d", i, w.Code, ack.Code, balance, entries)
 		}
 	}
-	if attempts != 2 {
-		t.Fatalf("provider queries=%d; duplicate should use committed result", attempts)
+	var processed int
+	if err := db.QueryRow("SELECT processed FROM xpay_message_logs WHERE out_trade_no='notify-retry'").Scan(&processed); err != nil || processed != 1 {
+		t.Fatalf("processed=%d err=%v", processed, err)
+	}
+}
+func testCoinReceipt(no string, qty int64, env int) *xpayInnerFields {
+	return &xpayInnerFields{Event: "xpay_coin_pay_notify", OutTradeNo: no, OpenID: "openid-41", Env: &env, CoinInfo: &xpayCoinInfo{Quantity: qty}}
+}
+
+func TestCoinRechargeUsesSignedQuantityAndFrozenEnvironment(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		qty                 int64
+		env, expectedWallet int
+	}{
+		{"valid", 100, 0, 110}, {"wrong-quantity", 90, 0, 10}, {"sandbox-for-production", 100, 1, 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+			setupPaymentRouteTables(t, db)
+			insertVirtualRecharge(t, db, tc.name, time.Now())
+			if _, err := db.Exec("UPDATE user_orders SET pay_mode='short_series_coin', xpay_env=0 WHERE order_no=?", tc.name); err != nil {
+				t.Fatal(err)
+			}
+			orders := model.NewUserOrderModel(db)
+			deps := VirtualPayDeps{UserOrderModel: orders, XPayMessageLogModel: model.NewXPayMessageLogModel(db), GetAccessToken: func(string, string) (string, error) { t.Fatal("coin must not use cash-order lookup"); return "", nil }}
+			meta, err := orders.GetVirtualPayOrderMeta(tc.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if state, err := advanceVirtualPayOrder(context.Background(), &config.Config{}, deps, meta, ""); err != nil || state != string(virtualpay.OrderStatePaying) {
+				t.Fatalf("before push state=%s err=%v", state, err)
+			}
+			receipt := testCoinReceipt(tc.name, tc.qty, tc.env)
+			// Emulate a verified message saved before the worker restarted.
+			raw, err := json.Marshal(receipt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := deps.XPayMessageLogModel.Insert(&model.XPayMessageLog{Event: receipt.Event, OutTradeNo: receipt.OutTradeNo, OpenID: receipt.OpenID, RawPayload: string(raw)}); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				_, err = advanceVirtualPayOrder(context.Background(), &config.Config{}, deps, meta, "")
+				if (err == nil) != (tc.expectedWallet == 110) {
+					t.Fatalf("replay err=%v", err)
+				}
+			}
+			var balance, version int
+			if err := db.QueryRow("SELECT stones,(SELECT settlement_version FROM user_orders WHERE order_no=?) FROM users WHERE id=41", tc.name).Scan(&balance, &version); err != nil {
+				t.Fatal(err)
+			}
+			if balance != tc.expectedWallet || (tc.expectedWallet == 10 && version != model.RechargeSettlementVersionManualReview) {
+				t.Fatalf("wallet=%d version=%d", balance, version)
+			}
+		})
 	}
 }

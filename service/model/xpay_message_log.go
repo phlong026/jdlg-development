@@ -88,6 +88,23 @@ func (m *XPayMessageLogModel) Insert(log *XPayMessageLog) error {
 	return err
 }
 
+// SaveVerifiedCoinReceipt keeps the authenticated notification available for a
+// later confirmation or retry when settlement cannot complete on this request.
+func (m *XPayMessageLogModel) SaveVerifiedCoinReceipt(orderNo, openID, payload string) error {
+	_, err := m.DB.Exec(`INSERT INTO xpay_message_logs (event,openid,out_trade_no,raw_payload,processed)
+        VALUES ('xpay_coin_pay_notify',?,?,?,0)
+        ON DUPLICATE KEY UPDATE raw_payload=IF(processed=0,VALUES(raw_payload),raw_payload),
+                                openid=IF(processed=0,VALUES(openid),openid)`, openID, orderNo, payload)
+	return err
+}
+
+func (m *XPayMessageLogModel) VerifiedCoinReceipt(orderNo string) (string, error) {
+	var payload string
+	err := m.DB.QueryRow(`SELECT COALESCE(raw_payload,'') FROM xpay_message_logs
+        WHERE out_trade_no=? AND event='xpay_coin_pay_notify'`, orderNo).Scan(&payload)
+	return payload, err
+}
+
 // MarkProcessed 将一条日志标记为已处理。
 //
 // 用于业务发货成功后回写状态；推送幂等本身依赖唯一索引，processed 字段用于审计与异步重试判断。
