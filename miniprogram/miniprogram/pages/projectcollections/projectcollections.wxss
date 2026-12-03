@@ -80,6 +80,19 @@ button.load-more { width: 100%; }
 .discover-description { display:block; margin-top:10rpx; color:#66584a; font-size:26rpx; line-height:1.55; overflow-wrap:anywhere; }
 .discover-meta { display:flex; flex-wrap:wrap; gap:10rpx 18rpx; margin-top:12rpx; color:#776859; font-size:23rpx; }
 .discover-author { color:#6f4d28; font-weight:600; }
+.list-cover-frame { display:flex; align-items:center; justify-content:center; flex:none; overflow:hidden; background:#f1e8da; }
+.list-cover-frame .folder-icon { margin:5rpx 0 0; }
+.list-cover-image { display:block; width:100%; height:100%; }
+.discover-cover { width:116rpx; height:100rpx; border-radius:12rpx; }
+.tree-cover { width:82rpx; height:72rpx; border-radius:10rpx; }
+.tree-main .tree-meta { display:flex; flex-wrap:wrap; align-items:center; gap:4rpx 10rpx; margin-top:4rpx; line-height:1.4; font-size:22rpx; }
+.tree-main .tree-updated { margin-top:4rpx; line-height:1.4; font-size:21rpx; }
+.tree-status { padding:1rpx 9rpx; border-radius:8rpx; background:#f2ece4; color:#735c44; }
+.tree-status.published { background:#edf2e6; color:#495d36; }
+.tree-status.revoked { background:#f5e9e4; color:#8a4d43; }
+.collection-list-controls { display:flex; flex-wrap:wrap; align-items:center; gap:12rpx; margin-bottom:16rpx; }
+.collection-list-controls .withdrawn-filter { margin:0; }
+.collection-sort-label { padding:10rpx 14rpx; border-radius:10rpx; color:#705439; background:#f2ece3; font-size:25rpx; line-height:1.4; }
 .discover-actions { display:flex; flex-wrap:wrap; gap:12rpx; margin-top:22rpx; }
 .discover-actions button { flex:1; min-width:220rpx; min-height:72rpx; margin:0; padding:6rpx 14rpx; }
 .discover-member-mask { z-index:26; }
@@ -239,11 +252,60 @@ button.load-more { width: 100%; }
 .drag-root, .drag-tray button { flex: 1; padding: 16rpx; margin: 0; text-align: center; font-size: 26rpx; color: #765a3c; }
 
 .management-head .manage-button { width: auto !important; margin: 0 0 0 auto !important; border: 1rpx solid #b58c61; background: transparent; line-height: 1.2; }
+.management-path {
+  display: block;
+  margin-top: 8rpx;
+  color: #76685a;
+  font-size: 24rpx;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.management-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12rpx;
+  margin-bottom: 16rpx;
+}
+.management-actions button {
+  width: auto !important;
+  min-height: 70rpx;
+  margin: 0;
+  padding: 0 22rpx;
+}
+.add-target {
+  margin-bottom: 22rpx;
+  padding: 18rpx 22rpx;
+  border-radius: 14rpx;
+  background: #f3ede5;
+}
+.add-target-label { display: block; margin-bottom: 8rpx; color: #76685a; font-size: 24rpx; }
+.add-target-path { font-size: 28rpx; line-height: 1.5; overflow-wrap: anywhere; }
+.candidate-batch .candidate-filter-active { background: #eadcca; color: #634423; }
+.managed-add-actions { z-index: 10; border-top: 1rpx solid #eee7dd; }
+.managed-add-actions .count { min-width: 148rpx; font-size: 26rpx; }
+.preview-scope-note { padding: 0 28rpx 12rpx; color: #76685a; font-size: 24rpx; }
+.publish-range { padding-bottom: calc(20rpx + env(safe-area-inset-bottom)); }
+.publish-range-summary { margin: 6rpx 0 18rpx; }
+.publish-chapter-list { max-height: 44vh; }
+.publish-chapter-option {
+  display: flex;
+  align-items: center;
+  gap: 14rpx;
+  min-height: 76rpx;
+  padding: 10rpx 4rpx;
+  border-bottom: 1rpx solid #eee7dd;
+}
+.publish-chapter-option .meta { flex: none; margin: 0; }
+.publish-chapter-name { flex: 1; min-width: 0; font-size: 28rpx; overflow-wrap: anywhere; }
+.publish-range-actions { display: flex; gap: 14rpx; margin-top: 22rpx; }
+.publish-range-actions button { flex: 1; width: 0; min-width: 0; margin: 0; }
+.preview-chapter { margin: 22rpx 0 4rpx; font-size: 29rpx; font-weight: 600; color: #60472e; }
 .management-row .work-cover { flex: none; width: 172rpx; height: 100rpx; border-radius: 12rpx; }
 .management-footer .secondary { border: 1rpx solid #b58c61; background: #fffdfa; }
 .dragging .workspace-tabs, .dragging .collection-tabs, .dragging .collection-search,
-.dragging .toolbar, .dragging .tag-manager-entry, .dragging .new-child, .dragging .tree-row .more-button,
-.dragging .tree-row .expand-button, .dragging .tree-row .meta, .dragging .tree-row .child-count { display: none; }
+.dragging .toolbar, .dragging .collection-list-controls, .dragging .tag-manager-entry, .dragging .new-child, .dragging .tree-row .more-button,
+.dragging .tree-row .expand-button, .dragging .tree-row .expand-spacer,
+.dragging .tree-row .meta, .dragging .tree-row .child-count { display: none; }
 .drag-instruction { padding: 18rpx 0 30rpx; color: #776956; font-size: 26rpx; text-align: center; }
 .dragging .tree-row .tree-main, .drag-ghost, .drag-icons { display: flex; align-items: center; gap: 18rpx; }
 .dragging .tree-row { min-height: 108rpx; }
@@ -256,7 +318,7 @@ button.load-more { width: 100%; }
 
 .folder-icon { position: relative; flex: none; width: 45rpx; height: 32rpx; margin: 4rpx 12rpx 0 0; box-sizing: border-box; border: 2rpx solid #b38550; border-radius: 5rpx; background: #e4c391; }
 .folder-icon::before { content: ''; position: absolute; left: -2rpx; top: -8rpx; width: 19rpx; height: 7rpx; border: 2rpx solid #b38550; border-bottom: 0; border-radius: 5rpx 7rpx 0 0; background: #e4c391; }
-.expand-spacer { flex: none; width: 52rpx; }
+.tree-row .expand-button, .tree-row .expand-spacer { flex: 0 0 52rpx; }
 .tree-copy .tree-title { display: block; }
 .work-folders { margin: 14rpx 0 22rpx; }
 .work-folder { display: flex; align-items: center; width: 100%; text-align: left; box-sizing: border-box; margin: 0; padding: 18rpx 12rpx; gap: 12rpx; font-size: 27rpx; color: #493b30; background: #fbfaf7; border-bottom: 1rpx solid #eee7dd; }

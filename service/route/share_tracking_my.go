@@ -133,6 +133,7 @@ func registerTrackingMyRoutes(pub *gin.RouterGroup, svc *tracking.Service, users
 				trackingResponse(c, nil, err)
 				return
 			}
+			filter.MaterialKind = c.Query("material_kind")
 			current := c.MustGet("tracking.my.scope").(tracking.Scope)
 			out, err := svc.MyContentStats(c.Request.Context(), current, current.Actor, filter)
 			trackingResponse(c, out, err)

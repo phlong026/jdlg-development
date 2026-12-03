@@ -11,14 +11,31 @@ const formatLabel = item => ({ gallery: '图集笔记', video: '视频笔记', a
 const accessError = error => [401, 403, 404, 410].includes(Number(error.statusCode));
 function collectionErrorMessage(error) {
   const status = Number(error.statusCode);
+  if ((status === 404 || status === 410) && (error.data?.reason === 'project_collection_withdrawn' || error.message === '合集已撤回')) {
+    return '合集已撤回，请联系分享者获取新链接。';
+  }
   if (status === 404 || status === 410) return '合集分享已失效，请联系分享者获取可用链接。';
   if (status === 401 || status === 403) return '当前无法访问此合集，请确认访问权限。';
   if (error.networkError) return '网络连接不稳定，请检查连接后重试。';
   return '合集加载失败，请稍后重试。';
 }
 
+function readableChapters(ranges, items) {
+  const chapters = [];
+  let nextStart = 0;
+  for (const chapter of Array.isArray(ranges) ? ranges : []) {
+    if (!chapter || typeof chapter.title !== 'string' || !chapter.title.trim()) continue;
+    const { start, count, title } = chapter;
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(count) || start < nextStart || count < 1 || count > items.length - start) continue;
+    nextStart = start + count;
+    const availableCount = items.slice(start, nextStart).filter(item => item.available).length;
+    if (availableCount) chapters.push({ title, start, count, availableCount });
+  }
+  return chapters;
+}
+
 Page({
-  data: { friendShareState: 'pending', webLinkBusy: false, contentReady: false, loading: true, opening: -1, error: '', collection: null, items: [], columns: [[], []], availableCount: 0, typeFilter: 'all', sortIndex: 0, sortLabels: SORT_LABELS, visibleLimit: PAGE_SIZE, matchingCount: 0, hasMore: false },
+  data: { friendShareState: 'pending', webLinkBusy: false, contentReady: false, loading: true, opening: -1, error: '', collection: null, items: [], chapters: [], chapterStart: -1, columns: [[], []], availableCount: 0, typeFilter: 'all', sortIndex: 0, sortLabels: SORT_LABELS, visibleLimit: PAGE_SIZE, matchingCount: 0, hasMore: false },
   onLoad(options) {
     this.options = options || {};
     this.loadSequence = (this.loadSequence || 0) + 1;
@@ -48,7 +65,7 @@ Page({
       wx.hideShareMenu();
       this.sourceItems = [];
       this.friendAttempt = null;
-      this.setData({ friendShareState: 'pending', contentReady: false, loading: true, error: '', collection: null, items: [], columns: [[], []], availableCount: 0, opening: -1 });
+      this.setData({ friendShareState: 'pending', contentReady: false, loading: true, error: '', collection: null, items: [], chapters: [], columns: [[], []], availableCount: 0, opening: -1 });
     }
     try {
       const result = await api.readPublishedCollection(id, version);
@@ -57,11 +74,19 @@ Page({
       // Keep immutable source positions even when the view is sorted or filtered.
       this.sourceItems = result.items || [];
       const items = this.sourceItems.map((item, index) => ({ index, available: item.available === true, title: item.available ? item.title : '', published_at: item.published_at, format_label: formatLabel(item), date_label: dateLabel(item.published_at), category: itemType(item), cover_height: coverHeight(item.cover), cover_url: item.available && item.cover?.url ? nativeListThumbnail(api.mediaURL(item.cover.url, 'cover')) : '' }));
+      const chapterLayout = result.layout === 'chapters';
+      const chapters = chapterLayout ? readableChapters(result.chapters, items) : [];
+      const active = chapters.find(chapter => chapter.start === this.data.chapterStart) || chapters[0];
+      const chapterStart = active?.start ?? -1;
+      const availableCount = chapterLayout
+        ? chapters.reduce((total, chapter) => total + chapter.availableCount, 0)
+        : items.filter(item => item.available).length;
       const collection = Object.assign({}, result);
       delete collection.items;
+      delete collection.chapters;
       if (collection.cover) collection.cover = Object.assign({}, collection.cover, { url: '' });
       this.coverQueue = { sequence, pending: [], active: 0, states: {}, retries: new Map(), heroRetry: false };
-      this.setData({ collection, items, availableCount: items.filter(item => item.available).length, contentReady: true, loading: false, opening: -1, error: '' });
+      this.setData({ collection, items, chapters, chapterStart, availableCount, contentReady: true, loading: false, opening: -1, error: '' });
       this.applyView();
       if (verifyingItem) {
         const title = items[refreshPosition]?.available ? '作品暂时无法打开，请重试' : '这条作品已失效';
@@ -87,8 +112,18 @@ Page({
       }
       wx.hideShareMenu();
       this.sourceItems = [];
-      this.setData({ contentReady: false, loading: false, collection: null, items: [], columns: [[], []], availableCount: 0, opening: -1, error: collectionErrorMessage(error) });
+      this.setData({ contentReady: false, loading: false, collection: null, items: [], chapters: [], chapterStart: -1, columns: [[], []], availableCount: 0, opening: -1, error: collectionErrorMessage(error) });
     }
+  },
+  selectedChapter() {
+    return this.data.chapters.find(chapter => chapter.start === this.data.chapterStart);
+  },
+  selectChapter(event) {
+    if (!this.data.contentReady || this.data.opening >= 0) return;
+    const chapterStart = Number(event.currentTarget.dataset.start);
+    if (chapterStart === this.data.chapterStart || !this.data.chapters.some(chapter => chapter.start === chapterStart)) return;
+    this.setData({ chapterStart, visibleLimit: PAGE_SIZE });
+    this.applyView();
   },
   setTypeFilter(event) {
     const typeFilter = String(event.currentTarget.dataset.type || 'all');
@@ -109,7 +144,12 @@ Page({
   },
   onReachBottom() { this.loadMoreItems(); },
   applyView() {
-    const filtered = this.data.items.filter(item => item.available && (this.data.typeFilter === 'all' || item.category === this.data.typeFilter));
+    let items = this.data.items;
+    if (this.data.collection?.layout === 'chapters') {
+      const chapter = this.selectedChapter();
+      items = chapter ? items.slice(chapter.start, chapter.start + chapter.count) : [];
+    }
+    const filtered = items.filter(item => item.available && (this.data.typeFilter === 'all' || item.category === this.data.typeFilter));
     if (this.data.sortIndex) {
       const direction = this.data.sortIndex === 1 ? -1 : 1;
       filtered.sort((a, b) => {
@@ -195,6 +235,11 @@ Page({
     if (this.data.opening >= 0 || !this.data.collection) return;
     const position = Number(event.currentTarget.dataset.index);
     if (!Number.isInteger(position) || position < 0) return;
+    const chapterLayout = this.data.collection.layout === 'chapters';
+    if (chapterLayout) {
+      const chapter = this.selectedChapter();
+      if (!chapter || position < chapter.start || position >= chapter.start + chapter.count) return;
+    }
     const item = this.data.items[position];
     if (!item || !item.available) return;
     const id = this.data.collection.collection_id, version = Number(this.data.collection.version);
@@ -226,6 +271,10 @@ Page({
     } catch (error) {
       if (sequence !== this.loadSequence) return;
       if (error.data?.reason === 'project_collection_item_unavailable') {
+        if (chapterLayout) {
+          await this.loadCollection(position);
+          return;
+        }
         const coverID = this.sourceItems[position]?.cover?.media_id;
         this.sourceItems[position] = { available: false };
         const patch = { opening: -1, ['items[' + position + ']']: { index: position, available: false, title: '', cover_url: '', cover_height: item.cover_height } };
@@ -242,10 +291,16 @@ Page({
       }
     }
   },
+  shareableCollection() {
+    const collection = this.data.collection;
+    if (collection?.layout === 'chapters' && !this.data.chapters.length) return null;
+    return collection;
+  },
   async copyWebLink() {
-    if (this.data.webLinkBusy || !this.data.contentReady || !this.data.collection) return;
+    const collection = this.shareableCollection();
+    if (this.data.webLinkBusy || !this.data.contentReady || !collection) return;
     const account = String(wx.getStorageSync('token') || '');
-    const collection = this.data.collection, sequence = this.loadSequence;
+    const sequence = this.loadSequence;
     const tracked = tracking.consented() && String(this.options.untracked_share || '') !== '1';
     if (tracked && !account) { wx.navigateTo({url:'/pages/login/login'}); return; }
     const current = () => sequence === this.loadSequence && (!tracked || account === String(wx.getStorageSync('token') || '')) && this.data.collection === collection;
@@ -275,7 +330,7 @@ Page({
     if (this.data.friendShareState !== state) this.setData({ friendShareState: state });
   },
   refreshFriendShare() {
-    const collection = this.data.collection;
+    const collection = this.shareableCollection();
     if (!this.visible || !this.data.contentReady || !collection) return;
     const account = String(wx.getStorageSync('token') || '');
     if (!account || this.options.untracked_share === '1' || !tracking.consented()) {
@@ -306,14 +361,14 @@ Page({
   },
   onShareAppMessage(event) { return this.shareValue(event?.target?.dataset?.shareMode === 'plain'); },
   shareValue(ordinary = false) {
-    const collection = this.data.collection;
+    const collection = this.shareableCollection();
     if (!collection) return {};
     const plain = ordinary || String(this.options.untracked_share || '') === '1' ? '&untracked_share=1' : '';
     return { title: collection.title, path: '/pages/collectionreader/collectionreader?collection_id=' + encodeURIComponent(collection.collection_id) + '&collection_version=' + collection.version + plain, imageUrl: collection.cover ? collection.cover.url : undefined };
   },
   onShareTimeline() { return this.getTimelineSharePayload(); },
   getTimelineSharePayload() {
-    const collection = this.data.collection;
+    const collection = this.shareableCollection();
     if (!collection) return {};
     const plain = String(this.options.untracked_share || '') === '1' ? '&untracked_share=1' : '';
     return { title: collection.title, query: 'collection_id=' + encodeURIComponent(collection.collection_id) + '&collection_version=' + collection.version + plain, imageUrl: collection.cover ? collection.cover.url : undefined };

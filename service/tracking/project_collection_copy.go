@@ -78,7 +78,9 @@ func (s *Service) CopyPublishedProjectCollection(ctx context.Context, scope Scop
 		}
 		targets := make([]NativeReferenceTarget, 0, len(source.Items))
 		for _, item := range source.Items {
-			targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
+			if item.ContentID != "" {
+				targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
+			}
 		}
 		available, owners, err := s.projectCollectionSources(r, collectionReferenceScope(source.Owner, source.ReferenceOwners), targets)
 		if err != nil {
@@ -90,13 +92,21 @@ func (s *Service) CopyPublishedProjectCollection(ctx context.Context, scope Scop
 			Description: source.Description, Status: "draft", Revision: 1, CreatedAt: now, UpdatedAt: now,
 			Items: make([]ProjectCollectionItem, 0, len(targets)), referenceOwners: make(map[string]string),
 		}
-		for position, target := range targets {
+		seen := make(map[string]int, len(source.Items))
+		for position, target := range source.Items {
 			key := contentKey(target.ContentID, target.ContentVersion)
 			item, ok := available[key]
 			sourceOwner := collectionReferenceOwner(source.Owner, source.ReferenceOwners, key)
 			if !ok || owners[key] != sourceOwner {
 				continue
 			}
+			if index, duplicate := seen[key]; duplicate {
+				if source.CoverItemIndex != nil && *source.CoverItemIndex == position {
+					out.CoverItemIndex = &index
+				}
+				continue
+			}
+			seen[key] = len(out.Items)
 			copied := sourceOwner != input.Owner
 			if copied {
 				out.referenceOwners[key] = sourceOwner

@@ -501,7 +501,7 @@ func (s *Service) myShareMaterials(ctx context.Context, r Repository, scope Scop
 		mediaOwners[row.ID] = row.Owner
 	}
 	for key, material := range out {
-		if material.Cover != nil && mediaOwners[material.Cover.ID] != masterByID[material.ID].owner {
+		if material.Route != projectCollectionReaderRoute && material.Cover != nil && mediaOwners[material.Cover.ID] != masterByID[material.ID].owner {
 			material.Cover = nil
 			out[key] = material
 		}

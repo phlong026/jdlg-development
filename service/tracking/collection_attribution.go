@@ -9,6 +9,8 @@ import (
 
 const projectCollectionReaderRoute = "pages/collectionreader/collectionreader"
 
+var ErrProjectCollectionWithdrawn = fail(404, "合集不可访问")
+
 func (c ProjectCollection) versionWithdrawn(version int) bool {
 	return c.Status == "revoked" || c.Status == "deleted" || version <= c.RevokedThroughVersion
 }
@@ -27,8 +29,11 @@ func (s *Service) projectCollectionVersion(r Repository, id string, version int)
 	if err != nil {
 		return out, err
 	}
-	if master.ID != id || master.versionWithdrawn(version) || master.Version < version {
+	if master.ID != id || master.Status == "deleted" || master.Version < version {
 		return out, fail(404, "合集不可访问")
+	}
+	if master.versionWithdrawn(version) {
+		return out, ErrProjectCollectionWithdrawn
 	}
 	out, err = decode[publishedProjectCollectionStored](r, projectCollectionVersionKind, projectCollectionVersionKey(id, version))
 	if errors.Is(err, ErrNotFound) {
@@ -37,10 +42,18 @@ func (s *Service) projectCollectionVersion(r Repository, id string, version int)
 	if err != nil {
 		return publishedProjectCollectionStored{}, err
 	}
-	if out.ID != id || out.Version != version || out.Owner != master.Owner || out.Status != "published" {
+	expectedStatus := "published"
+	if out.Layout == projectCollectionChapterLayout {
+		expectedStatus = projectCollectionChapterVersionStatus
+	}
+	if out.ID != id || out.Version != version || out.Owner != master.Owner || out.Status != expectedStatus {
 		return publishedProjectCollectionStored{}, fail(404, "合集不可访问")
 	}
+	out.Status = "published"
 	out.CuratorID = master.CreatorActor
+	if err := hideWithdrawnProjectCollectionChapters(r, &out, master.CreatorActor); err != nil {
+		return publishedProjectCollectionStored{}, err
+	}
 	return out, nil
 }
 
@@ -142,6 +155,20 @@ func (s *Service) projectCollectionShareMaterial(r Repository, share Share) (Vis
 	}
 	fallback.Status = "已发布"
 	fallback.Accessible = true
+	if published.Layout == projectCollectionChapterLayout {
+		if err := hideWithdrawnProjectCollectionChapters(r, &published, master.CreatorActor); err != nil {
+			return VisitorContent{}, err
+		}
+		published.Cover = projectCollectionSavedCover(published.Items, published.CoverItemIndex, published.Cover)
+		if published.Cover != nil && published.Cover.Kind == "image" {
+			if thumbnail := discoverySnapshotCover(published.PublishedProjectCollection); thumbnail != nil {
+				cover := *published.Cover
+				cover.URL = thumbnail.URL
+				fallback.Cover = &cover
+			}
+		}
+		return fallback, nil
+	}
 	if published.Cover != nil && published.Cover.Kind == "image" && safeURL(published.Cover.URL) {
 		cover := *published.Cover
 		fallback.Cover = &cover

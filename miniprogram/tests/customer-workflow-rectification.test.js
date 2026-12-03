@@ -17,6 +17,25 @@ function compiledWXML(page, data) {
   return JSON.stringify(context.$gwx(file)(data));
 }
 
+test('合集统计原生页面显示版本选项、撤回状态和分组计数', { skip: !fs.existsSync(wxmlCompiler) }, () => {
+  const stats = {
+    __profileAccessMounted: true, activeTab: 'materials', materialKind: 'collection', collectionTitle: '乡墅案例',
+    collectionVersionIndex: 1, collectionVersionLabels: ['全部版本', 'V3', 'V2'],
+    materials: [{ title: '乡墅案例', content_version: 3, status_text: '已撤回', visitor_count: 1, directory_views: 1, content_views: 2,
+      last_visit_text: '2026-12-03 10:45' }],
+  };
+  const scoped = compiledWXML('sharevisits', { ...stats, collectionID: 'collection-key' });
+  assert.match(scoped, /selectCollectionVersion/);
+  assert.match(scoped, /"children":\["V3"\]/);
+  assert.match(scoped, /已撤回/);
+  assert.match(scoped, /去重访客 1 人.*目录 1 次.*作品 2 次/);
+  assert.match(scoped, /最近访问 2026-12-03 10:45/);
+  assert.doesNotMatch(scoped, /switchMaterialKind/);
+  const unscoped = compiledWXML('sharevisits', { ...stats, collectionID: '' });
+  assert.match(unscoped, /switchMaterialKind/);
+  assert.match(unscoped, /搜索合集标题/);
+});
+
 function runtime(name, api) {
   let definition;
   const storage = { token: 'account-one' }, navigation = [], toasts = [];

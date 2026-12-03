@@ -317,6 +317,7 @@ type Filter struct {
 	Start, End, AsOf                                 time.Time
 	Content, Identity, Intent, Search, ContentSearch string
 	Route                                            string `json:",omitempty"`
+	MaterialKind                                     string `json:",omitempty"` // Projection for the personal material stats endpoint.
 	VisitorSearch, Owner, Sort, Direction, Cursor    string
 	// Visitor 精确过滤（风控台「查看访问记录」跳转用）：只看该 visitor_key 的记录。
 	// 仅匹配解析后的已识别键（u:<id>）或原始匿名键，不做模糊搜索。
@@ -345,6 +346,7 @@ type Snapshot struct {
 	Metric string    `json:"metric_version"`
 }
 type List struct {
+	CollectionVersions         []int          `json:"collection_versions,omitempty"`
 	UnassignedOnly             bool           `json:"unassigned_only,omitempty"`
 	TagID                      string         `json:"tag_id,omitempty"`
 	ProjectActivitiesTruncated bool           `json:"project_activities_truncated,omitempty"`

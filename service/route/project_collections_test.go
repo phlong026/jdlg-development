@@ -172,6 +172,61 @@ func TestProjectCollectionRoutesManagePublishAndPublicFixedItem(t *testing.T) {
 	}
 }
 
+func TestProjectCollectionChapterRoutesKeepScopeAndReportWithdrawal(t *testing.T) {
+	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	router, svc := newProjectCollectionRouteFixture(t, &scope)
+	ctx := context.Background()
+	work := publishCollectionRouteContent(t, svc, scope, "案例", "book-route-source")
+	root, err := svc.SaveProjectCollection(ctx, scope, "", tracking.ProjectCollectionDraft{
+		Title: "整册", Owner: scope.Owners[0], IdempotencyKey: "book-route-root",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := svc.SaveProjectCollection(ctx, scope, "", tracking.ProjectCollectionDraft{
+		Title: "第一章", Owner: scope.Owners[0], IdempotencyKey: "book-route-chapter", ParentID: &root.ID,
+		Items: []tracking.ProjectCollectionItemInput{{ContentID: work.ID, ContentVersion: work.Version}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := "/workbench/project-collections/" + root.ID
+	input := map[string]any{"expected_revision": root.Revision, "chapter_ids": []string{child.ID}}
+	scope.Actor++
+	foreign := workbenchRequest(t, router, http.MethodPost, edit+"/chapters/preview", input)
+	if foreign.Code != http.StatusNotFound || strings.Contains(foreign.Body.String(), "第一章") {
+		t.Fatalf("other actor preview: %d %s", foreign.Code, foreign.Body.String())
+	}
+	scope.Actor--
+	previewReply := workbenchRequest(t, router, http.MethodPost, edit+"/chapters/preview", input)
+	if previewReply.Code != http.StatusOK {
+		t.Fatalf("preview: %d %s", previewReply.Code, previewReply.Body.String())
+	}
+	preview := projectCollectionRouteData[tracking.ProjectCollectionPreview](t, previewReply.Body.Bytes())
+	confirm := map[string]any{"expected_revision": root.Revision, "preview_token": preview.PreviewToken, "idempotency_key": "book-route-confirm"}
+	if wrong := workbenchRequest(t, router, http.MethodPost, edit+"/publish", confirm); wrong.Code < 400 {
+		t.Fatalf("flat entry accepted chapter token: %s", wrong.Body.String())
+	}
+	published := workbenchRequest(t, router, http.MethodPost, edit+"/chapters/publish", confirm)
+	if published.Code != http.StatusOK {
+		t.Fatalf("publication: %d %s", published.Code, published.Body.String())
+	}
+	book := projectCollectionRouteData[tracking.PublishedProjectCollection](t, published.Body.Bytes())
+	public := "/public/project-collections/" + root.ID + "/versions/" + strconv.Itoa(book.Version)
+	read := workbenchRequest(t, router, http.MethodGet, public, nil)
+	if read.Code != http.StatusOK || !strings.Contains(read.Body.String(), "第一章") || strings.Contains(read.Body.String(), "chapter_sources") {
+		t.Fatalf("public book: %d %s", read.Code, read.Body.String())
+	}
+	if _, err := svc.RevokeProjectCollection(ctx, scope, root.ID, book.Revision, "确认撤回", "book-route-revoke"); err != nil {
+		t.Fatal(err)
+	}
+	retracted := workbenchRequest(t, router, http.MethodGet, public, nil)
+	if retracted.Code != http.StatusNotFound || !strings.Contains(retracted.Body.String(), "project_collection_withdrawn") {
+		t.Fatalf("withdrawn book: %d %s", retracted.Code, retracted.Body.String())
+	}
+}
+
 func TestPublishedProjectCollectionMediaSupportsHeadRangeAndRevocation(t *testing.T) {
 	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
 	t.Setenv("CONTENT_MEDIA_STORAGE", "filesystem")

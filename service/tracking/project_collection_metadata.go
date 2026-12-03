@@ -47,6 +47,7 @@ func projectCollectionIndexSQL() string {
 		"'title',JSON_EXTRACT(r.payload,'$.title')",
 		"'created_at',JSON_EXTRACT(r.payload,'$.created_at')",
 		"'creator_actor',JSON_EXTRACT(r.payload,'$.creator_actor')",
+		"'revoked_through_version',JSON_EXTRACT(r.payload,'$.revoked_through_version')",
 		"'content_ids',JSON_EXTRACT(r.payload,'$.items[*].content_id')",
 	}, ",") + ")"
 }
@@ -76,6 +77,7 @@ func projectCollectionMetadataRecord(row Record) (Record, error) {
 			Marker: 1, ID: stored.ID, ParentID: stored.ParentID, Owner: stored.Owner,
 			Title: stored.Title, CreatedAt: stored.CreatedAt,
 			Status: stored.Status, CreatorActor: stored.CreatorActor, ContentIDs: contentIDs,
+			RevokedThroughVersion: stored.RevokedThroughVersion,
 		})
 		return row, nil
 	}

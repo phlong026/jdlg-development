@@ -73,6 +73,18 @@ test('collection discovery signs organization member filters and member paginati
   assert.match(requests[1].url, /\/discover\/members\?cursor=43&limit=50$/);
 });
 
+test('chapter preview and confirmation use separate signed publication endpoints', async () => {
+  const { api, signatures, requests } = loadAPI();
+  await api.previewCollectionChapters('collection-1', 3, ['chapter-1', 'chapter-2']);
+  await api.publishCollectionChapters('collection-1', 3, 'book-preview', 'book-publish-key');
+  assert.deepEqual(signatures.map(row => row.route), [
+    '/api/v1/miniprogram/workbench/project-collections/collection-1/chapters/preview',
+    '/api/v1/miniprogram/workbench/project-collections/collection-1/chapters/publish',
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[0].data)), { expected_revision: 3, chapter_ids: ['chapter-1', 'chapter-2'] });
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[1].data)), { expected_revision: 3, preview_token: 'book-preview', idempotency_key: 'book-publish-key' });
+});
+
 test('collection API exposes the server message and status for conflict recovery', async () => {
   const { api, requests } = loadAPI(false);
   const pending = api.getCollection('collection-1');

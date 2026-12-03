@@ -81,6 +81,12 @@ function previewCollection(id, revision) { return request(collectionPath(id) + '
 function publishCollection(id, revision, previewToken, key) {
   return request(collectionPath(id) + '/publish', 'POST', { expected_revision: Number(revision), preview_token: previewToken, idempotency_key: key });
 }
+function previewCollectionChapters(id, revision, chapterIDs) {
+  return request(collectionPath(id) + '/chapters/preview', 'POST', { expected_revision: Number(revision), chapter_ids: chapterIDs });
+}
+function publishCollectionChapters(id, revision, previewToken, key) {
+  return request(collectionPath(id) + '/chapters/publish', 'POST', { expected_revision: Number(revision), preview_token: previewToken, idempotency_key: key });
+}
 function revokeCollection(id, revision, reason, key) {
   return request(collectionPath(id) + '/revoke', 'POST', { expected_revision: Number(revision), reason, idempotency_key: key });
 }
@@ -140,5 +146,6 @@ module.exports = {
   discoverCollections, discoverCollectionMembers, copyPublishedCollection,
   listContentTags, createContentTag, renameContentTag, deleteContentTag, contentTagAssignments, batchContentTags,
   previewCollection, publishCollection, revokeCollection, restoreCollection, moveCollectionItem, downloadItemPreview,
+  previewCollectionChapters, publishCollectionChapters,
   readPublishedCollection, openPublishedItem, mutationKey, mediaURL,
 };

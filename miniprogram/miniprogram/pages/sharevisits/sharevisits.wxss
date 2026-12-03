@@ -42,3 +42,12 @@ button{margin:0;color:inherit}button::after{border:0}
 .share-delete::after{border:0}
 .share-delete[disabled]{background:#9f746d;color:#fff}
 .account-label{flex:none;color:#776b60;font-size:23rpx}
+
+.material-kind-tabs{display:flex;gap:14rpx;margin:0 0 22rpx}
+.material-kind-tabs button{width:auto;margin:0;padding:0 26rpx;line-height:66rpx;border-radius:16rpx;background:#eee6dc;color:#806245;font-size:27rpx}
+.material-kind-tabs .active{background:#e8d8c4;color:#583b22;font-weight:600}
+.collection-stats-title{display:block;margin:14rpx 0 22rpx;color:#302216;font-size:36rpx;font-weight:600;overflow-wrap:anywhere}
+.collection-stat-card .material-cover{width:128rpx;height:112rpx}
+.collection-stat-card .card-copy{gap:6rpx}
+.collection-stat-card .metrics{gap:6rpx 14rpx}
+.collection-stat-card .visit-time{font-size:24rpx}

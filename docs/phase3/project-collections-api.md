@@ -62,6 +62,8 @@
 | `PATCH` | `/api/v1/miniprogram/workbench/project-collections/{id}` | `SaveProjectCollection(..., id, ...)` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/preview` | `PreviewProjectCollection` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/publish` | `PublishProjectCollection` |
+| `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/chapters/preview` | `PreviewProjectCollectionChapters` |
+| `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/chapters/publish` | `PublishProjectCollectionChapters` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/revoke` | `RevokeProjectCollection` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/restore` | `RestoreProjectCollection` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/move-item` | `MoveProjectCollectionItem` |
@@ -83,9 +85,18 @@
 
 打开单个作品的 GET 在合集及发布版本仍可访问、指定位置无可打开作品时，返回 HTTP 404、`code: 404`、`msg: "合集作品不可访问"` 及 `data.reason: "project_collection_item_unavailable"`。错误只标识请求位置不可用，客户端可保留目录并继续浏览其他作品。目录本身不可访问、路径参数格式无效以及正文或媒体请求失败时，沿用各自已有的错误响应。
 
+### 整册预览、发布与撤回
+
+- 章节预览接收 `expected_revision` 和有序的 `chapter_ids`。每个章节须属于目标合集的下级目录、同一归属及当前管理者，且至少含一项可公开作品。整册最多 500 个作品位置。同一固定作品可出现在多个章节。
+- 整册预览返回 `layout: "chapters"`、`chapters` 和 `preview_token`。每个章节的 `start`、`count` 指向扁平作品数组的连续区间，从 0 开始。私有文档和草稿留在管理视图，预览的 `excluded_count` 表示这部分条目数。
+- 整册发布接收 `expected_revision`、`preview_token` 和 `idempotency_key`。后端在同一事务内复核管理权、章节修订与公开来源，按预览顺序生成目标合集的固定发布版本。章节变更时需要重新预览。重试使用同一个预览令牌和幂等键。本级与整册预览令牌分别由对应的发布入口接受。
+- 整册继续使用原公开目录及作品位置接口。修改章节草稿或排序后，已发版本按发布时的清单读取。章节目录被删除，或单独发布过的章节目录被撤回后，旧整册隐藏该章节和作品，其他章节的位置仍可正确打开。恢复章节为草稿后旧卡片继续执行该次撤回。仅在整册中发布的章节随整册撤回。
+- 撤回整册后，公开目录返回 404 和 `data.reason: "project_collection_withdrawn"`，客户端显示「合集已撤回」。客户阅读与追踪继续以同一合集 ID、发布版本和作品位置识别。
+- 整册快照使用专门的存储状态。后端回退到本功能之前的版本时，整册卡暂不可读；此前的本级卡沿用原读取路径。部署回支持整册的版本后，仍有效的整册卡恢复读取。
+
 ### 本组织的公开合集与发布人
 
-「内容创作 → 合集 → 他人」按登录账号当前生效的工作台组织列出其他已启用成员的公开合集。合集由创建者发布，每个合集显示最新的公开版本。服务端在每次查询时核对组织和成员资格，然后按发布日期降序分页。已登录账号失去工作台权限或有效组织资格时，两个接口均返回 403。客户收到的公开分享卡片仍通过合集阅读接口打开。
+「内容创作 → 合集 → 同事合集」按登录账号当前生效的工作台组织列出其他已启用成员的公开合集。合集由创建者发布，每个合集显示最新的公开版本。服务端在每次查询时核对组织和成员资格，然后按发布日期降序分页。已登录账号失去工作台权限或有效组织资格时，两个接口均返回 403。客户收到的公开分享卡片仍通过合集阅读接口打开。
 
 - `GET …/discover` 省略 `member_id` 时显示全部符合条件的合集。传入一个正整数成员 ID 时仅显示此人的合集。选中本人、组织外成员或已停用成员时返回空列表。无效或重复的 `member_id` 返回 400。
 - 合集响应包含 `scope: "organization"`、`items` 和 `next_cursor`。按有效成员筛选时，即使该成员没有公开合集，仍返回 `selected_member` 的 `member_id` 和 `display_name`。每张卡片的 `author_id` 为字符串，`author_name` 为当前成员昵称，缺少可展示的昵称时使用「成员 #编号」。合集的 `collection_id`、`title`、`description`、`version`、`published_at`、`item_count` 和可选的 `cover.url` 来自有效发布快照。封面读取时会复核合集和作品状态。

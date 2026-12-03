@@ -1,8 +1,8 @@
 <block wx:if="{{__profileAccessMounted}}">
 <view class="private-page">
- <navigation-bar title="{{activeTab === 'customers' && contentFilter ? '素材访客' : navigationTitle}}" variant="workbench" back="{{false}}" background="#faf7f5"><view slot="left" class="page-back" bindtap="goBack" role="button" aria-label="返回"><view></view></view></navigation-bar>
+ <navigation-bar title="{{activeTab === 'customers' && contentFilter ? (contentRoute === 'pages/collectionreader/collectionreader' ? '合集访客' : '素材访客') : navigationTitle}}" variant="workbench" back="{{false}}" background="#faf7f5"><view slot="left" class="page-back" bindtap="goBack" role="button" aria-label="返回"><view></view></view></navigation-bar>
  <view class="page-body {{activeTab === 'customers' && contentFilter ? 'material-viewer-page' : ''}}">
-  <view wx:if="{{!(activeTab === 'customers' && contentFilter)}}" class="top-tabs" role="tablist">
+  <view wx:if="{{!collectionID && !(activeTab === 'customers' && contentFilter)}}" class="top-tabs" role="tablist">
    <view class="top-tab {{activeTab === 'customers' ? 'active' : ''}}" data-tab="customers" bindtap="switchTab" role="tab" aria-selected="{{activeTab === 'customers'}}">客户查看<view class="customer-view-menu" catchtap="chooseCustomerView" role="button" aria-label="切换客户查看方式"><view class="down-icon"><mini-icon name="chevron-left" size="26rpx" color="#a87943" /></view></view></view>
    <view class="top-tab {{activeTab === 'materials' ? 'active' : ''}}" data-tab="materials" bindtap="switchTab" role="tab" aria-selected="{{activeTab === 'materials'}}">素材跟踪</view>
    <view class="top-tab {{activeTab === 'shares' ? 'active' : ''}}" data-tab="shares" bindtap="switchTab" role="tab" aria-selected="{{activeTab === 'shares'}}">分享记录</view>
@@ -37,12 +37,39 @@
   </block>
 
   <block wx:elif="{{activeTab === 'materials'}}">
-   <view class="filter-row"><picker range="{{rangeOptions}}" value="{{rangeIndex}}" bindchange="selectRange"><view class="range-select"><text>{{rangeOptions[rangeIndex]}}</text><view class="down-icon"><mini-icon name="chevron-left" size="24rpx" color="#8d8175" /></view></view></picker><view class="search-box"><mini-icon name="search" size="30rpx" color="#91877d" /><input value="{{materialQuery}}" bindinput="setMaterialQuery" bindconfirm="reloadMaterials" confirm-type="search" placeholder="搜索素材标题" aria-label="搜索素材标题" /></view></view><text class="list-caption">按查看人数排序</text>
-   <view class="state" wx:if="{{materialLoading}}" role="status">正在加载素材热度…</view><view class="state" wx:elif="{{materialError}}"><text>{{materialError}}</text><button class="primary" bindtap="reloadMaterials">重试</button></view><view class="state" wx:elif="{{!materials.length}}">还没有素材访问记录</view>
+   <view wx:if="{{!collectionID}}" class="material-kind-tabs" role="tablist">
+    <button class="{{materialKind === 'content' ? 'active' : ''}}" data-kind="content" bindtap="switchMaterialKind" role="tab" aria-selected="{{materialKind === 'content'}}">素材</button>
+    <button class="{{materialKind === 'collection' ? 'active' : ''}}" data-kind="collection" bindtap="switchMaterialKind" role="tab" aria-selected="{{materialKind === 'collection'}}">合集</button>
+   </view>
+   <text wx:elif="{{collectionTitle}}" class="collection-stats-title">{{collectionTitle}}</text>
+   <view class="filter-row">
+    <picker range="{{rangeOptions}}" value="{{rangeIndex}}" bindchange="selectRange"><view class="range-select"><text>{{rangeOptions[rangeIndex]}}</text><view class="down-icon"><mini-icon name="chevron-left" size="24rpx" color="#8d8175" /></view></view></picker>
+    <picker wx:if="{{collectionID}}" range="{{collectionVersionLabels}}" value="{{collectionVersionIndex}}" bindchange="selectCollectionVersion" aria-label="筛选发布版本"><view class="range-select"><text>{{collectionVersionLabels[collectionVersionIndex]}}</text><view class="down-icon"><mini-icon name="chevron-left" size="24rpx" color="#8d8175" /></view></view></picker>
+    <view wx:else class="search-box"><mini-icon name="search" size="30rpx" color="#91877d" /><input value="{{materialQuery}}" bindinput="setMaterialQuery" bindconfirm="reloadMaterials" confirm-type="search" placeholder="{{materialKind === 'collection' ? '搜索合集标题' : '搜索素材标题'}}" aria-label="{{materialKind === 'collection' ? '搜索合集标题' : '搜索素材标题'}}" /></view>
+   </view>
+   <view wx:if="{{customRangeOpen}}" class="custom-range"><picker mode="date" value="{{customStartDate}}" bindchange="setCustomStart"><view>{{customStartDate || '开始日期'}}</view></picker><text>至</text><picker mode="date" value="{{customEndDate}}" bindchange="setCustomEnd"><view>{{customEndDate || '结束日期'}}</view></picker><button bindtap="applyCustomRange">应用</button></view>
+   <text class="list-caption">按查看人数排序</text>
+   <view class="state" wx:if="{{materialLoading}}" role="status">正在加载访问数据…</view>
+   <view class="state" wx:elif="{{loginRequired}}"><text>登录后查看访问数据</text><button class="primary" bindtap="goLogin">登录</button></view>
+   <view class="state" wx:elif="{{materialError}}"><text>{{materialError}}</text><button class="primary" bindtap="reloadMaterials">重试</button></view>
+   <view class="state" wx:elif="{{!materials.length}}">{{materialKind === 'collection' ? '所选范围内暂无本人分享的合集访问记录' : '还没有素材访问记录'}}</view>
    <block wx:else>
-    <view wx:for="{{materials}}" wx:key="content_key" class="list-card material-card" data-index="{{index}}" bindtap="openMaterial" role="button" aria-label="{{'查看素材访客 ' + item.title}}"><view class="material-cover"><image wx:if="{{item.cover}}" src="{{item.cover}}" mode="aspectFill" data-key="{{item.content_key}}" data-cover="{{item.cover}}" binderror="materialCoverLoadError" /><text wx:else>素材</text></view><view class="card-copy"><text class="title">{{item.title || '未命名素材'}}</text><text class="meta" aria-label="{{'去重查看' + item.visitor_count + '人，浏览' + item.views + '次'}}">查看 {{item.visitor_count}}人 · 浏览 {{item.views}}次</text></view><text class="chevron">›</text></view>
+    <view wx:for="{{materials}}" wx:key="content_key" class="list-card material-card {{materialKind === 'collection' ? 'collection-stat-card' : ''}}" data-index="{{index}}" bindtap="openMaterial" role="button" aria-label="{{(materialKind === 'collection' ? '查看合集访问 ' : '查看素材访客 ') + item.title}}">
+     <view class="material-cover"><image wx:if="{{item.cover}}" src="{{item.cover}}" mode="aspectFill" data-key="{{item.content_key}}" data-cover="{{item.cover}}" binderror="materialCoverLoadError" /><text wx:else>{{materialKind === 'collection' ? '合集' : '素材'}}</text></view>
+     <view class="card-copy">
+      <text class="title">{{item.title || '未命名素材'}}</text>
+      <block wx:if="{{materialKind === 'collection'}}">
+       <view class="metrics"><text>V{{item.content_version}}</text><text wx:if="{{item.status_text && item.status_text !== '已发布'}}">{{item.status_text}}</text></view>
+       <view class="metrics"><text>去重访客 {{item.visitor_count}} 人</text><text>目录 {{item.directory_views}} 次</text><text>作品 {{item.content_views}} 次</text></view>
+       <text class="visit-time">{{item.last_visit_text ? '最近访问 ' + item.last_visit_text : '暂无访问'}}</text>
+      </block>
+      <text wx:else class="meta" aria-label="{{'去重查看' + item.visitor_count + '人，浏览' + item.views + '次'}}">查看 {{item.visitor_count}}人 · 浏览 {{item.views}}次</text>
+     </view>
+     <text class="chevron">›</text>
+    </view>
     <button wx:if="{{materials_cursor}}" class="load-more" bindtap="loadMoreMaterials" loading="{{materialLoadingMore}}" disabled="{{materialLoadingMore}}">加载更多</button>
    </block>
+   <view wx:if="{{!materialLoading && (shareWindowIndex > 0 || shareWindowNext)}}" class="feed-window-note"><view><button wx:if="{{shareWindowIndex > 0}}" bindtap="previousShareWindow">较新的分享</button><button wx:if="{{shareWindowNext}}" bindtap="nextShareWindow">更早的分享</button></view></view>
   </block>
 
   <block wx:else>

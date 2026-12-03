@@ -65,17 +65,19 @@ type MyVisitor struct {
 // MyContentStat is one material aggregated across the actor's shares:
 // 仿真稿的素材热度榜（按访客去重）。
 type MyContentStat struct {
-	ContentID string     `json:"content_id"`
-	Version   int        `json:"content_version"`
-	Route     string     `json:"route_key"`
-	Title     string     `json:"title"`
-	Type      string     `json:"type,omitempty"`
-	Status    string     `json:"status,omitempty"`
-	Cover     *Asset     `json:"cover,omitempty"`
-	Visitors  int        `json:"visitor_count"`
-	Views     int        `json:"page_views"`
-	Forwards  int        `json:"forward_count"`
-	Last      *time.Time `json:"last_visit,omitempty"`
+	ContentID      string     `json:"content_id"`
+	Version        int        `json:"content_version"`
+	Route          string     `json:"route_key"`
+	Title          string     `json:"title"`
+	Type           string     `json:"type,omitempty"`
+	Status         string     `json:"status,omitempty"`
+	Cover          *Asset     `json:"cover,omitempty"`
+	Visitors       int        `json:"visitor_count"`
+	Views          int        `json:"page_views"`
+	DirectoryViews int        `json:"directory_views,omitempty"`
+	ContentViews   int        `json:"content_views,omitempty"`
+	Forwards       int        `json:"forward_count"`
+	Last           *time.Time `json:"last_visit,omitempty"`
 }
 
 // MyVisitorDetail is the drill-down payload of one visitor: 页头（身份+意向+累计）
@@ -212,16 +214,35 @@ func (s *Service) myShareEventScanForWindow(ctx context.Context, r Repository, s
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	if f.MaterialKind == "collection" {
+		kept := shares[:0]
+		for _, share := range shares {
+			if share.Route == projectCollectionReaderRoute && (f.Content == "" || share.Content == f.Content) {
+				kept = append(kept, share)
+			}
+		}
+		shares = kept
+	}
 	if len(shares) == 0 {
 		return nil, shares, window, nil
 	}
 	shareIDs := make([]string, 0, len(shares))
 	byID := make(map[string]Share, len(shares))
 	for _, share := range shares {
+		if f.MaterialKind == "collection" && f.ContentVersion > 0 && share.Version != f.ContentVersion {
+			continue
+		}
 		shareIDs = append(shareIDs, share.ID)
 		byID[share.ID] = share
 	}
-	rows, err := scopedRecords(r, "event", RecordQuery{Owners: permittedOwners(scope, f.Owner), Shares: shareIDs, AtFrom: f.Start, AtBefore: f.End.Add(15 * time.Second), AtThrough: f.AsOf})
+	if len(shareIDs) == 0 {
+		return nil, shares, window, nil
+	}
+	eventQuery := RecordQuery{Owners: permittedOwners(scope, f.Owner), Shares: shareIDs, AtFrom: f.Start, AtBefore: f.End.Add(15 * time.Second), AtThrough: f.AsOf}
+	if f.MaterialKind != "" {
+		eventQuery.Types = []string{"page_view", "share_intent"}
+	}
+	rows, err := scopedRecords(r, "event", eventQuery)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -279,8 +300,8 @@ func (s *Service) myShareEventScanForWindow(ctx context.Context, r Repository, s
 	return kept, shares, window, nil
 }
 
-// myEventContentKey 归组键：合集路由的所有事件（目录与作品）都记到合集名下，
-// 合集追踪以合集为热度单位；其余按素材版本归组。
+// myEventContentKey preserves the material projection: reader events count
+// toward the work being read, independently of its distribution channel.
 func myEventContentKey(ev Event, sharesByID map[string]Share) (string, bool) {
 	if ev.Route == projectCollectionReaderRoute {
 		share, ok := sharesByID[ev.Share]
@@ -295,6 +316,23 @@ func myEventContentKey(ev Event, sharesByID map[string]Share) (string, bool) {
 	return ev.Route + "\x00" + contentKey(ev.Content, ev.Version), true
 }
 
+// Entry validation stamps the share after checking the collection version and
+// child membership; the event itself carries the work's version.
+func myCollectionEventKey(ev Event, sharesByID map[string]Share) (string, bool) {
+	share, ok := sharesByID[ev.Share]
+	if !ok || share.Route != projectCollectionReaderRoute || share.Content == "" || share.Version < 1 {
+		return "", false
+	}
+	if ev.Route == projectCollectionReaderRoute {
+		if ev.Content != "" && ev.Content != share.Content || ev.Version > 0 && ev.Version != share.Version {
+			return "", false
+		}
+	} else if ev.Route != publishedReaderRoute || ev.Content == "" || ev.Version < 1 {
+		return "", false
+	}
+	return projectCollectionReaderRoute + "\x00" + contentKey(share.Content, share.Version), true
+}
+
 // myEventMatchesMaterial applies the same collection-aware identity used by
 // MyContentStats. That keeps a material drill-down aligned with the number the
 // user tapped, including collection directory and child-item page views.
@@ -302,10 +340,17 @@ func myEventMatchesMaterial(ev Event, sharesByID map[string]Share, f Filter) boo
 	if f.Route == "" && f.Content == "" && f.ContentVersion == 0 {
 		return true
 	}
-	key, ok := myEventContentKey(ev, sharesByID)
-	if !ok {
-		return false
+	var key string
+	var ok bool
+	if f.Route == projectCollectionReaderRoute {
+		key, ok = myCollectionEventKey(ev, sharesByID)
+	} else {
+		key, ok = myEventContentKey(ev, sharesByID)
 	}
+	return ok && myMaterialKeyMatches(key, f)
+}
+
+func myMaterialKeyMatches(key string, f Filter) bool {
 	route, material := key, ""
 	if index := strings.Index(key, "\x00"); index >= 0 {
 		route, material = key[:index], key[index+1:]
@@ -316,11 +361,13 @@ func myEventMatchesMaterial(ev Event, sharesByID map[string]Share, f Filter) boo
 	if f.Content == "" {
 		return true
 	}
-	want := contentKey(f.Content, f.ContentVersion)
 	if f.ContentVersion == 0 {
-		return material == f.Content || strings.HasPrefix(material, f.Content+":")
+		if index := strings.LastIndex(material, ":"); index >= 0 {
+			return material[:index] == f.Content
+		}
+		return material == f.Content
 	}
-	return material == want
+	return material == contentKey(f.Content, f.ContentVersion)
 }
 
 func videoProgressPct(ev Event) int {
@@ -970,6 +1017,15 @@ func (s *Service) MyContentStats(ctx context.Context, scope Scope, actor int64, 
 	if err := s.authorizeMyShares(scope, actor); err != nil {
 		return out, err
 	}
+	if f.MaterialKind == "" && f.Route == projectCollectionReaderRoute {
+		f.MaterialKind = "collection"
+	}
+	if f.MaterialKind != "" && f.MaterialKind != "content" && f.MaterialKind != "collection" {
+		return out, fail(400, "素材统计分类无效")
+	}
+	if f.MaterialKind == "collection" && f.Content != "" && !validID(f.Content) {
+		return out, fail(400, "合集标识无效")
+	}
 	contentSort := f.Sort
 	if contentSort == "visitor_count" {
 		// visitor_count is specific to this projection; keep global Filter
@@ -983,25 +1039,51 @@ func (s *Service) MyContentStats(ctx context.Context, scope Scope, actor int64, 
 	}
 	out.Snapshot = Snapshot{f.AsOf, MetricVersion}
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
-		events, shares, window, err := s.myShareEventScan(ctx, r, scope, actor, f)
+		shareFilter := f
+		if f.MaterialKind != "" {
+			// Only the event projection changes between the new dimensions;
+			// both use the same authorized share window and bounded cursor.
+			shareFilter.Route, shareFilter.Content, shareFilter.ContentVersion = "", "", 0
+		}
+		events, shares, window, err := s.myShareEventScanForWindow(ctx, r, scope, actor, f, shareFilter)
 		if err != nil {
 			return err
 		}
 		out.ShareWindow = window
-		if len(events) == 0 {
-			return nil
-		}
 		byID := sharesByID(shares)
 		type contentAcc struct {
-			visitors map[string]bool
-			views    int
-			forwards int
-			last     *time.Time
+			visitors       map[string]bool
+			views          int
+			directoryViews int
+			contentViews   int
+			forwards       int
+			last           *time.Time
 		}
 		acc := map[string]*contentAcc{}
+		keyForEvent := myEventContentKey
+		if f.MaterialKind == "collection" {
+			keyForEvent = myCollectionEventKey
+			if f.Content != "" {
+				versions := map[int]bool{}
+				for _, share := range shares {
+					if share.Version < 1 {
+						continue
+					}
+					if !versions[share.Version] {
+						versions[share.Version] = true
+						out.CollectionVersions = append(out.CollectionVersions, share.Version)
+					}
+					if f.ContentVersion == 0 || f.ContentVersion == share.Version {
+						key := projectCollectionReaderRoute + "\x00" + contentKey(share.Content, share.Version)
+						acc[key] = &contentAcc{visitors: map[string]bool{}}
+					}
+				}
+				sort.Sort(sort.Reverse(sort.IntSlice(out.CollectionVersions)))
+			}
+		}
 		for _, item := range events {
-			key, ok := myEventContentKey(item.ev, byID)
-			if !ok {
+			key, ok := keyForEvent(item.ev, byID)
+			if !ok || !myMaterialKeyMatches(key, f) || (f.MaterialKind == "content" && item.ev.Route == projectCollectionReaderRoute) {
 				continue
 			}
 			// 先校验事件类型与窗口，再创建/更新统计（窗口外转发不计入）。
@@ -1019,7 +1101,7 @@ func (s *Service) MyContentStats(ctx context.Context, scope Scope, actor int64, 
 				acc[key] = stat
 			}
 			at := item.ev.Occurred
-			if stat.last == nil || at.After(*stat.last) {
+			if (isView || f.MaterialKind != "collection") && (stat.last == nil || at.After(*stat.last)) {
 				stat.last = &at
 			}
 			if isForward {
@@ -1028,17 +1110,35 @@ func (s *Service) MyContentStats(ctx context.Context, scope Scope, actor int64, 
 			}
 			stat.visitors[item.visitor] = true
 			stat.views++
+			if f.MaterialKind == "collection" {
+				if item.ev.Route == projectCollectionReaderRoute {
+					stat.directoryViews++
+				} else {
+					stat.contentViews++
+				}
+			}
 		}
 		if len(acc) == 0 {
 			return nil
 		}
-		materials, err := s.myShareMaterials(ctx, r, ownerScope(scope, f.Owner), myVisitMaterialRows(shares, events, f))
+		materialRows := myVisitMaterialRows(shares, events, f)
+		filteredRows := materialRows[:0]
+		for _, row := range materialRows {
+			share := row.share
+			if _, selected := acc[share.Route+"\x00"+contentKey(share.Content, share.Version)]; selected {
+				filteredRows = append(filteredRows, row)
+			}
+		}
+		materials, err := s.myShareMaterials(ctx, r, ownerScope(scope, f.Owner), filteredRows)
 		if err != nil {
 			return err
 		}
 		items := make([]MyContentStat, 0, len(acc))
 		for key, stat := range acc {
-			item := MyContentStat{Visitors: len(stat.visitors), Views: stat.views, Forwards: stat.forwards, Last: stat.last}
+			item := MyContentStat{
+				Visitors: len(stat.visitors), Views: stat.views, Forwards: stat.forwards, Last: stat.last,
+				DirectoryViews: stat.directoryViews, ContentViews: stat.contentViews,
+			}
 			item.Route = key
 			if idx := strings.Index(key, "\x00"); idx >= 0 {
 				item.Route = key[:idx]

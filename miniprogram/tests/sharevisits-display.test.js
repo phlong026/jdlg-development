@@ -53,6 +53,68 @@ test('素材Tab热度榜带去重人数与转发数',async()=>{
  assert.equal(page.data.materials[0].forwards,1);
 });
 
+test('合集访问深链按版本筛选并保留目录和作品的独立计数', async () => {
+ const requests = [];
+ const { page, navigation } = runtime([], { listMyContentStats: async query => {
+  requests.push(query);
+  return { items: [{ route_key: 'pages/collectionreader/collectionreader', title: '乡墅方案', content_id: 'collection-key',
+   content_version: query.content_version, visitor_count: 1, page_views: 3, directory_views: 1, content_views: 2,
+   status: query.content_version === 2 ? '已撤回' : '已发布', last_visit: '2026-12-03T01:00:00Z' }], collection_versions: [4, 2] };
+ } });
+ page.onLoad({ tab: 'materials', collection_id: 'collection-key', collection_version: '4', title: encodeURIComponent('乡墅方案') });
+ page._token = 'login-token';
+ await page.loadMaterials(true);
+ assert.equal(requests[0].material_kind, 'collection');
+ assert.equal(requests[0].content_id, 'collection-key');
+ assert.equal(requests[0].content_version, 4);
+ assert.deepEqual(Array.from(page.data.collectionVersionLabels), ['全部版本', 'V4', 'V2']);
+ assert.equal(page.data.materials[0].directory_views, 1);
+ assert.equal(page.data.materials[0].content_views, 2);
+ await page.selectCollectionVersion({ detail: { value: '2' } });
+ assert.equal(requests.at(-1).content_version, 2);
+ assert.equal(page.data.materials[0].status_text, '已撤回');
+ page.openMaterial({ currentTarget: { dataset: { index: 0 } } });
+ assert.match(navigation.at(-1), /content_id=collection-key&content_version=2&route_key=pages%2Fcollectionreader/);
+});
+
+test('从素材切到合集时忽略仍在途的素材结果', async () => {
+ let resolveMaterials;
+ const requests = [];
+ const old = new Promise(resolve => { resolveMaterials = resolve; });
+ const { page, navigation } = runtime([], { listMyContentStats: async query => {
+  requests.push(query);
+  if (requests.length === 1) return old;
+  return { items: [{ route_key: 'pages/collectionreader/collectionreader', title: '乡墅方案', content_id: 'collection-key',
+   content_version: 2, visitor_count: 1, page_views: 1, directory_views: 1 }] };
+ } });
+ page.onLoad({ tab: 'materials' });
+ page._token = 'login-token';
+ const pending = page.loadMaterials(true);
+ await page.switchMaterialKind({ currentTarget: { dataset: { kind: 'collection' } } });
+ resolveMaterials({ items: [{ content_id: 'stale-content' }] });
+ await pending;
+ assert.equal(requests[0].material_kind, 'content');
+ assert.equal(requests[1].material_kind, 'collection');
+ assert.deepEqual(Array.from(page.data.materials, item => item.content_id), ['collection-key']);
+ page.openMaterial({ currentTarget: { dataset: { index: 0 } } });
+ assert.match(navigation.at(-1), /tab=materials&collection_id=collection-key&collection_version=2/);
+});
+
+test('从指定素材的分享记录打开素材跟踪时用独立的统计范围', () => {
+ const requests = [];
+ const { page } = runtime([], { listMyContentStats: async query => { requests.push(query); return { items: [] }; } });
+ page.onLoad({ tab: 'shares', content_id: 'shared-work', content_version: '2',
+  route_key: 'pages/contentreader/contentreader', share_cursor: 'material-scoped-cursor' });
+ page._token = 'login-token';
+ page.switchTab({ currentTarget: { dataset: { tab: 'materials' } } });
+ assert.equal(requests[0].material_kind, 'content');
+ assert.equal(requests[0].content_id, undefined);
+ assert.equal(requests[0].content_version, undefined);
+ assert.equal(requests[0].route_key, undefined);
+ assert.equal(requests[0].share_cursor, undefined);
+ assert.equal(page.data.contentFilter, 'shared-work');
+});
+
 test('素材榜快速翻页不会作废上一页延迟封面',async()=>{
  let releaseFirst,calls=0;
  const firstCover=new Promise(resolve=>{releaseFirst=resolve});

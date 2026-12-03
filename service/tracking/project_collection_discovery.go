@@ -240,7 +240,7 @@ const projectCollectionDiscoverySQL = `SELECT v.record_id,DATE_FORMAT(v.occurred
   ON author_scope.id=CAST(JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.creator_actor')) AS SIGNED)
  WHERE v.tenant_id=? AND v.kind=? AND v.session_id=''
   AND JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.status'))='published'
-  AND JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.status'))='published'
+  AND JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.status')) IN ('published','published_chapters')
   AND JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.collection_id'))=m.record_id
   AND JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.collection_id'))=v.content_id
   AND JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.owner_id'))=m.owner_id
@@ -405,7 +405,8 @@ func (s *Service) discoverProjectCollectionsInMemory(ctx context.Context, r Repo
 		if json.Unmarshal(row.Payload, &version) != nil {
 			return nil, ErrUnavailable
 		}
-		if version.ID != master.ID || version.Owner != master.Owner || version.Version != master.Version || version.Status != "published" {
+		if version.ID != master.ID || version.Owner != master.Owner || version.Version != master.Version ||
+			(version.Status != "published" && version.Status != projectCollectionChapterVersionStatus) {
 			continue
 		}
 		out = append(out, projectCollectionDiscoveryRow{

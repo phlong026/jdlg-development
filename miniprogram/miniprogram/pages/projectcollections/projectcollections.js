@@ -5,15 +5,34 @@ const { CollectionWorkPreviews } = require('../../utils/collection-work-preview'
 const { getContent, getManagedContentVersion, downloadDocumentPreviewPage } = require('../../utils/phase3-api');
 const { resolveProtectedMediaURL, nativeListThumbnail, downloadNativeThumbnail } = require('../../utils/protected-media');
 
-function publishTarget(folder) {
-  const count = folder.status === 'revoked' ? 0 : (folder.items || []).filter(item =>
-    item.available !== false && item.type !== 'document' && Number(item.content_version) > 0).length;
-  return { id: folder.collection_id, title: folder.title, count, status: folder.status || 'draft' };
+const canPublishItem = item => item.available !== false && item.type !== 'document' && Number(item.content_version) > 0;
+function managementTarget(folder, hierarchy) {
+  const count = folder.status === 'revoked' ? 0 : (folder.items || []).filter(canPublishItem).length;
+  const version = Number(folder.version);
+  const publishedVersion = folder.status === 'published' && Number.isInteger(version) &&
+    version > Math.max(0, Number(folder.revoked_through_version) || 0) ? version : 0;
+  const path = (hierarchy.paths.get(folder.collection_id) || [folder]).map(row => row.title).join(' / ');
+  const chapterOptions = [];
+  for (const trail of hierarchy.paths.values()) {
+    const at = trail.findIndex(row => row.collection_id === folder.collection_id);
+    if (at < 0 || at === trail.length - 1) continue;
+    const chapter = trail[trail.length - 1];
+    const directCount = Number(chapter.direct_count) || (chapter.items || []).length;
+    if (chapter.owner_id !== folder.owner_id || chapter.status === 'revoked' || !directCount) continue;
+    chapterOptions.push({ id: chapter.collection_id, title: trail.slice(at + 1).map(row => row.title).join(' / '), directCount });
+  }
+  return {
+    id: folder.collection_id, title: folder.title, path, count, directCount: (folder.items || []).length,
+    status: folder.status || 'draft', publishedVersion, lastVersion: Number.isSafeInteger(version) && version > 0 ? version : 0,
+    chapterOptions,
+  };
 }
 
+const CANDIDATE_TYPES = ['全部类型', '图集笔记', '视频笔记', '文章', '项目笔记'];
 const initialCandidates = () => ({
   candidates: [], candidateCursor: '', candidateSearchInput: '', candidateSearch: '',
-  candidateLoading: false, candidateError: '',
+  candidateLoading: false, candidateError: '', candidateTypeIndex: 0, candidateUnaddedOnly: false,
+  candidateHasMatches: false, addedCount: 0,
 });
 const initialMovePicker = () => ({
   movePickerOpen: false, movePickerSourceID: '', movePickerSourceRevision: 0,
@@ -26,7 +45,7 @@ const initial = () => ({
   ...initialMovePicker(),
   loading: false, loadingMore: false, busy: false, loginRequired: false, denied: false,
   error: '', notice: '', collections: [], directoryRows: [], workTargets: [], workDragTargets: [], workPicker: null, filingWork: false, workDragKey: '', workTargetID: '', workDragTitle: '', nextCursor: '', editing: false, managing: false,
-  collectionSearch: '', withdrawnOnly: false, revokedCount: 0, expandedCollectionIDs: [], managementCollection: null, managementChildren: [], managementFolderRows: [], managementSourceItems: [], managementItems: [], managementFilter: 'all', managementSearch: '',
+  collectionSearch: '', collectionSortLabels: ['手动顺序', '最近更新'], collectionSortIndex: 0, withdrawnOnly: false, revokedCount: 0, expandedCollectionIDs: [], managementCollection: null, managementChildren: [], managementFolderRows: [], managementSourceItems: [], managementItems: [], managementFilter: 'all', managementSearch: '',
   collectionTab: 'mine', discoverItems: [], discoverCursor: '', discoverLoaded: false, discoverLoading: false,
   discoverOrganizationID: '', discoverMembers: [], discoverMemberChoices: allDiscoverMembers(), discoverMemberID: '', discoverMemberName: '全部成员', discoverMemberSelectorName: '全部成员',
   discoverMemberCursor: '', discoverMemberPickerOpen: false, discoverMembersLoading: false, discoverMembersError: '',
@@ -34,7 +53,9 @@ const initial = () => ({
   quickCreateOpen: false, quickTitle: '', quickParentID: '', quickParentTitle: '', quickBusy: false,
   tagManagerOpen: false, dragID: '', dragTarget: '', dragMode: '', dragTitle: '', dragY: 0, dragCanRoot: false,
   managementScopes: [], managementScopeIndex: 0, managementPublishTarget: null,
+  publishRangeOpen: false, selectedChapterIDs: [],
   current: null, title: '', description: '', owners: [], ownerChoices: [], ownerIndex: 0,
+  editorMode: '', candidateTypes: CANDIDATE_TYPES,
   selectedItems: [], unavailableCount: 0, pendingItem: null, preview: null, dirty: false, coverItemIndex: null, parentID: '',
   maxItems: api.MAX_ITEMS || 500,
 });
@@ -66,13 +87,21 @@ const collectionSummary = item => {
   const summary = Object.assign({}, item, { parent_id: String(item.parent_id || ''), item_count: direct, direct_count: direct, total_count: total, child_count: Number(item.child_count || 0) });
   delete summary.items;
   delete summary.aggregate_items;
-  delete summary.cover;
   delete summary.cover_url;
   return summary;
 };
 const formatLabel = item => ({ gallery: '图集笔记', video: '视频笔记', article: '文章', note: '项目笔记', document: '文件' }[item.presentation || item.type] || '内容');
 const collectionOrder = item => Number(item.sort_order) || (Date.parse(item.created_at) || 0) * 1000;
 const newestCreated = (a, b) => collectionOrder(b) - collectionOrder(a) || String(a.collection_id).localeCompare(String(b.collection_id));
+const newestUpdated = (a, b) => (Date.parse(b.updated_at) || 0) - (Date.parse(a.updated_at) || 0) || newestCreated(a, b);
+const collectionStatusLabel = status => ({ draft: '草稿', published: '已发布', revoked: '已撤回' }[status || 'draft'] || '');
+function collectionUpdatedLabel(value) {
+  const date = new Date(value || '');
+  if (!Number.isFinite(date.getTime())) return '';
+  const pad = number => String(number).padStart(2, '0');
+  return [date.getFullYear(), pad(date.getMonth() + 1), pad(date.getDate())].join('-') +
+    ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+}
 function allDiscoverMembers() { return [{ member_id: '', display_name: '全部成员', selector_name: '全部成员' }]; }
 function discoveryOrganizationID(page) {
   const id = String(page?.organization_id || '');
@@ -104,6 +133,7 @@ Page({
     }
     this.epoch = (this.epoch || 0) + 1;
     if (!token) { this.setData({ loginRequired: true, loading: false }); return; }
+    if (this.data.editorMode === 'preview' && !this.data.preview) this.leaveEditor();
     if (this.data.collectionTab === 'others') return this.refreshDiscover();
     return this.loadHome(this.epoch);
   },
@@ -114,7 +144,7 @@ Page({
     this.cancelCollectionDrag();
     this.visible = false; this.epoch = (this.epoch || 0) + 1;
     this._discoverRequest = null; this._discoverMemberRequest = null; this._copyRequest = null;
-    this.setData({ workPicker: null, filingWork: false, loadingMore: false, busy: false, candidateLoading: false, quickBusy: false, discoverLoading: false, discoverMembersLoading: false, discoverMemberPickerOpen: false, copyingCollectionID: '', ...initialMovePicker() });
+    this.setData({ workPicker: null, filingWork: false, loadingMore: false, busy: false, candidateLoading: false, quickBusy: false, discoverLoading: false, discoverMembersLoading: false, discoverMemberPickerOpen: false, copyingCollectionID: '', publishRangeOpen: false, selectedChapterIDs: [], ...initialMovePicker() });
   },
   onUnload() { this.stopWorkPreviews(); this.cancelWorkDrag(); this.cancelCollectionDrag(); this.visible = false; this.epoch = (this.epoch || 0) + 1; this.setData({ workPicker: null, filingWork: false, quickBusy: false, ...initialMovePicker() }); },
   currentRequest(epoch) { return this.visible && epoch === this.epoch && this.account === String(wx.getStorageSync('token') || ''); },
@@ -217,20 +247,26 @@ Page({
     views.set(path, view);
     const live = () => views.get(path) === view && current();
     const preview = path === 'preview.collection.items';
+    const directory = path === 'directoryRows';
     const rows = () => (preview ? this.data.preview?.collection.items : this.data[path]) || [];
-    const eligible = item => !item.cover_url && selectionCoverKey(item) && !(preview && item.type === 'document');
+    const keyOf = directory ? item => item.collection_id : preview ? item => item.source_key : sourceKey;
+    const eligible = directory ? item => item.cover_source && !item.cover_url && !item.cover_failed
+      : item => !item.cover_url && selectionCoverKey(item) && !(preview && item.type === 'document');
     if (!items.some(eligible)) return;
     const missing = new Map();
     const visible = new Set(), scheduled = new Set(), waiting = [];
     let active = 0;
     const load = async (key, item) => {
       const needed = () => live() && visible.has(key);
-      const url = await this.resolveItemPreview(item, needed).catch(() => '');
+      const resolved = await (directory ? resolveProtectedMediaURL(item.cover_source) : this.resolveItemPreview(item, needed)).catch(() => '');
+      // A private workbench URL must resolve to a downloaded file before it reaches an image component.
+      const url = directory && resolved === item.cover_source ? '' : resolved;
       if (!live()) return;
       if (!url && !visible.has(key)) { scheduled.delete(key); return; }
-      const index = rows().findIndex(row => sourceKey(row) === key && row.available !== false && !row.cover_url);
+      const index = rows().findIndex(row => keyOf(row) === key && (directory ? eligible(row) : row.available !== false && !row.cover_url));
       if (index < 0) return;
-      const patch = { [path + '[' + index + '].' + (url ? 'cover_url' : 'preview_failed')]: url || true };
+      const failure = directory ? 'cover_failed' : 'preview_failed';
+      const patch = { [path + '[' + index + '].' + (url ? 'cover_url' : failure)]: url || true };
       if (path === 'managementItems') {
         const source = this.data.managementSourceItems.findIndex(row => sourceKey(row) === key);
         if (source >= 0) patch['managementSourceItems[' + source + '].' + (url ? 'cover_url' : 'preview_failed')] = url || true;
@@ -249,9 +285,9 @@ Page({
       if (!missing.has(key) || scheduled.has(key)) return;
       scheduled.add(key); waiting.push(key); pump();
     };
-    for (const item of items) if (eligible(item)) missing.set(sourceKey(item), item);
+    for (const item of items) if (eligible(item)) missing.set(keyOf(item), item);
     if (wx.createIntersectionObserver) {
-      const selectors = { managementItems: '.management-row', selectedItems: '.selected-row', candidates: '.candidate-row', 'preview.collection.items': '.preview-row' };
+      const selectors = { directoryRows: '.tree-row', managementItems: '.management-row', selectedItems: '.selected-row', candidates: '.candidate-row', 'preview.collection.items': '.preview-row' };
       view.observer = wx.createIntersectionObserver(this, { observeAll: true });
       view.observer.relativeToViewport({ bottom: 160 }).observe(selectors[path], entry => {
         const key = entry.dataset?.key;
@@ -263,12 +299,27 @@ Page({
     // Small, already-backed image renditions in those clients keep their existing eager fallback.
     view.sync = incoming => incoming.forEach((item, index) => {
       if (!eligible(item)) return;
-      missing.set(sourceKey(item), item);
-      if ((index < 4 && path !== 'candidates' || !view.observer && (item.cover?.url || index < 4)) && missing.has(sourceKey(item))) {
-        const key = sourceKey(item); visible.add(key); enqueue(key);
+      const key = keyOf(item);
+      missing.set(key, item);
+      if (!directory && (index < 4 && path !== 'candidates' || !view.observer && (item.cover?.url || index < 4))) {
+        visible.add(key); enqueue(key);
       }
     });
     view.sync(items);
+  },
+  hydrateDirectoryCovers() {
+    const epoch = this.epoch;
+    this.hydrateItems('directoryRows', this.data.directoryRows, () => this.currentRequest(epoch) &&
+      this.data.collectionTab === 'mine' && !this.data.editing && !this.data.managing);
+  },
+  onCollectionListCoverError(event) {
+    const { list, id, src } = event.currentTarget.dataset;
+    if (!src || list !== this.data.collectionTab || !this.currentRequest(this.epoch)) return;
+    const field = list === 'mine' ? 'directoryRows' : 'discoverItems';
+    const index = this.data[field].findIndex(row => row.collection_id === id && row.cover_url === src);
+    if (index < 0) return;
+    const key = field + '[' + index + ']';
+    this.setData({ [key + '.cover_url']: '', [key + '.cover_failed']: true });
   },
   async retryWorkPreview(event) {
     const { field, key } = event.currentTarget.dataset;
@@ -276,7 +327,7 @@ Page({
     if (!['managementItems', 'selectedItems', 'candidates', 'preview.collection.items'].includes(field)) return;
     const epoch = this.epoch, editor = this._editorGeneration || 0;
     const rows = () => (preview ? this.data.preview?.collection.items : this.data[field]) || [];
-    const index = () => rows().findIndex(row => sourceKey(row) === key && row.available !== false && !row.cover_url);
+    const index = () => rows().findIndex(row => (preview ? row.source_key : sourceKey(row)) === key && row.available !== false && !row.cover_url);
     const current = () => this.currentRequest(epoch) && editor === (this._editorGeneration || 0) &&
       (field === 'managementItems' ? this.data.managing : this.data.editing) && index() >= 0;
     if (!current()) return;
@@ -371,11 +422,11 @@ Page({
       if (this.data.editing) {
         const editor = this._editorGeneration || 0;
         const current = () => this.currentRequest(epoch) && editor === (this._editorGeneration || 0);
-        this.hydrateItems('selectedItems', this.data.selectedItems, current);
+        if (!['add', 'preview'].includes(this.data.editorMode)) this.hydrateItems('selectedItems', this.data.selectedItems, current);
         const preview = this.data.preview;
         if (preview) this.hydrateItems('preview.collection.items', preview.collection.items, () => current() && this.data.preview === preview);
         if (this.data.candidates.length) this.hydrateCandidateCovers(epoch);
-        else if (operation === (this._editorOperation || 0)) this.loadCandidates(false);
+        else if (this.data.editorMode !== 'preview' && operation === (this._editorOperation || 0)) this.loadCandidates(false);
       } else if (this.data.managing) {
         this.refreshManagementCovers();
       }
@@ -419,7 +470,9 @@ Page({
     if (!['mine', 'others'].includes(tab) || tab === this.data.collectionTab || !this.currentRequest(this.epoch)
       || this.data.pendingItem || this.data.editing || this.data.managing || this.data.quickCreateOpen || this.data.tagManagerOpen) return;
     this._discoverRequest = null; this._discoverMemberRequest = null; this._copyRequest = null;
-    this.setData({ collectionTab: tab, discoverLoading: false, copyingCollectionID: '', discoverCopyError: '' });
+    this.stopWorkPreviews();
+    this.setData({ collectionTab: tab, discoverLoading: false, copyingCollectionID: '', discoverCopyError: '' },
+      tab === 'mine' ? () => this.hydrateDirectoryCovers() : undefined);
     if (tab === 'others') return this.refreshDiscover();
   },
   discoveryReset(organizationID = '', preserveSelection = false, pickerOpen = false) {
@@ -549,7 +602,8 @@ Page({
         if (!item.collection_id || !/^[1-9]\d*$/.test(authorID) || !authorName || seen.has(item.collection_id)) continue;
         if (memberID && authorID !== memberID) throw Object.assign(new Error('发布人筛选结果异常，请重试'), { unsafeDiscovery: true });
         seen.add(item.collection_id);
-        incoming.push({ ...item, author_id: authorID, author_name: authorName, dateLabel: String(item.published_at || '').slice(0, 10) });
+        const cover = item.cover?.url ? nativeListThumbnail(api.mediaURL(item.cover.url, 'cover')) : '';
+        incoming.push({ ...item, author_id: authorID, author_name: authorName, dateLabel: String(item.published_at || '').slice(0, 10), cover_url: cover });
       }
       const items = more ? this.data.discoverItems.concat(incoming) : incoming;
       const next = String(page.next_cursor || '');
@@ -626,9 +680,25 @@ Page({
     this._memberships = memberships;
     return rows.map(collectionSummary);
   },
+  updateMemberships(previous, saved) {
+    const memberships = this._memberships || (this._memberships = new Map());
+    for (const item of previous?.items || []) {
+      const key = sourceKey(item);
+      const remaining = (memberships.get(key) || []).filter(id => id !== saved.collection_id);
+      if (remaining.length) memberships.set(key, remaining);
+      else memberships.delete(key);
+    }
+    for (const item of saved.items || []) {
+      const key = sourceKey(item);
+      const ids = memberships.get(key) || [];
+      if (!ids.includes(saved.collection_id)) memberships.set(key, ids.concat(saved.collection_id));
+    }
+  },
   rebuildCollectionTree() {
     const query = String(this.data.collectionSearch || '').trim().toLowerCase();
-    const hierarchy = collectionHierarchy(this.data.collections.slice().sort(newestCreated));
+    const order = this.data.collectionSortIndex === 1 ? newestUpdated : newestCreated;
+    const hierarchy = collectionHierarchy(this.data.collections.slice().sort(order));
+    const oldRows = new Map(this.data.directoryRows.map(row => [row.collection_id, row]));
     const expanded = new Set(this.data.expandedCollectionIDs);
     const rows = [];
     const revokedCount = this.data.collections.filter(row => row.status === 'revoked').length;
@@ -649,11 +719,24 @@ Page({
       const children = hierarchy.children.get(folder.collection_id) || [];
       const canCreate = hierarchy.canCreate(folder);
       const open = filtering ? children.some(item => matches.has(item.collection_id)) : expanded.has(folder.collection_id);
-      rows.push({ ...folder, depth, expanded: open, can_create: canCreate, can_expand: canCreate || children.length > 0, child_count: children.length });
+      const source = folder.cover?.url ? api.mediaURL(folder.cover.url, 'private-cover') : '';
+      const previous = oldRows.get(folder.collection_id);
+      const sameCover = previous?.cover_source === source;
+      rows.push({
+        ...folder, depth, expanded: open, can_create: canCreate, can_expand: canCreate || children.length > 0, child_count: children.length,
+        statusLabel: collectionStatusLabel(folder.status), updatedLabel: collectionUpdatedLabel(folder.updated_at),
+        cover_source: source, cover_url: sameCover ? previous.cover_url : nativeListThumbnail(source), cover_failed: sameCover && previous.cover_failed,
+      });
       if (open) children.forEach(child => visit(child, depth + 1));
     };
     (hierarchy.children.get('') || []).forEach(folder => visit(folder, 1));
-    this.setData({ directoryRows: rows, withdrawnOnly, revokedCount });
+    this.setData({ directoryRows: rows, withdrawnOnly, revokedCount }, () => this.hydrateDirectoryCovers());
+  },
+  changeCollectionSort(event) {
+    const index = Number(event.detail.value);
+    if (![0, 1].includes(index) || this.data.collectionSortIndex === index || this.drag) return;
+    this.setData({ collectionSortIndex: index });
+    this.rebuildCollectionTree();
   },
   toggleWithdrawnFolders() {
     this.setData({ withdrawnOnly: !this.data.withdrawnOnly });
@@ -693,12 +776,12 @@ Page({
     const ownerIndex = pending ? this.data.ownerChoices.findIndex(item => item.owner_id === pending.owner_id) : 0;
     if (ownerIndex < 0) { this.setData({ error: '该内容的归属已不可用' }); return; }
     this.stopWorkPreviews();
-    this.setData({ ...initialCandidates(), editing: true, managing: false, workTargets: [], canCreateChild: false, current: null, title: '', description: '', selectedItems: pending ? [pending] : [], unavailableCount: 0, preview: null, error: '', notice: '', ownerIndex, coverItemIndex: null, parentID: '', dirty: true });
+    this.setData({ ...initialCandidates(), editing: true, managing: false, editorMode: '', workTargets: [], canCreateChild: false, current: null, title: '', description: '', selectedItems: pending ? [pending] : [], unavailableCount: 0, preview: null, error: '', notice: '', ownerIndex, coverItemIndex: null, parentID: '', dirty: true });
     this.hydrateSelection();
     await this.loadCandidates(false);
   },
   openEditor(event) { return this.openEditorByID(String(event.currentTarget.dataset.id || ''), this.epoch); },
-  async openEditorByID(id, epoch = this.epoch) {
+  async openEditorByID(id, epoch = this.epoch, mode = '') {
     if (!id || this.data.busy || !this.currentRequest(epoch)) return;
     this._editorGeneration = (this._editorGeneration || 0) + 1;
     const current = this.editorRequest();
@@ -718,7 +801,11 @@ Page({
         return;
       }
       if (collection.status === 'revoked') {
-        this.setData({ busy: false, editing: false });
+        this.setData({ busy: false, editing: false, editorMode: '' });
+        if (mode && this.data.managing) {
+          await this.reloadManagement();
+          return;
+        }
         return this.openManagement({ currentTarget: { dataset: { id } } });
       }
       const added = !!pending && !selectedItems.some(item => sourceKey(item) === sourceKey(pending));
@@ -733,14 +820,14 @@ Page({
       const coverIndex = Number.isInteger(preferredCoverIndex) && matchesCover(selectedItems[preferredCoverIndex])
         ? preferredCoverIndex : selectedItems.findIndex(matchesCover);
       this.setData({
-        ...initialCandidates(), editing: true, managing: false, current: collection, title: collection.title || '', description: collection.description || '', parentID: String(collection.parent_id || ''),
+        ...initialCandidates(), editing: true, managing: false, editorMode: mode, current: collection, title: collection.title || '', description: collection.description || '', parentID: String(collection.parent_id || ''),
         selectedItems, unavailableCount: selectedItems.filter(item => item.available === false).length,
         coverItemIndex: coverIndex >= 0 ? coverIndex : null, ownerIndex, busy: false, workTargets: this.fileTargets(collection),
         canCreateChild: collectionHierarchy(this.data.collections).canCreate(collection),
         dirty: added, notice: pending ? (added ? '保存后将加入合集草稿' : '此内容已在合集中') : '',
-      });
-      this.hydrateItems('selectedItems', selectedItems, current);
-      await this.loadCandidates(false);
+      }, mode === 'add' ? () => wx.pageScrollTo?.({ scrollTop: 0, duration: 0 }) : undefined);
+      if (mode !== 'add' && mode !== 'preview') this.hydrateItems('selectedItems', selectedItems, current);
+      if (mode !== 'preview') await this.loadCandidates(false);
       return collection;
     } catch (error) { if (current()) this.setData({ busy: false, error: error.message || '合集不可访问' }); }
   },
@@ -748,22 +835,47 @@ Page({
     if (this.data.busy || this.data.filingWork) return;
     const epoch = this.epoch;
     const editor = this._editorGeneration || 0;
-    const close = () => { if (!this.currentRequest(epoch) || editor !== (this._editorGeneration || 0) || this.data.busy || this.data.filingWork) return; this.stopWorkPreviews(); this._editorGeneration = editor + 1; this.createKey = ''; this.setData({ ...initialCandidates(), editing: false, current: null, preview: null, selectedItems: [], unavailableCount: 0, error: '', notice: '', dirty: false }); };
-    if (!this.data.dirty) { close(); return; }
+    const close = () => {
+      if (!this.currentRequest(epoch) || editor !== (this._editorGeneration || 0) || this.data.busy || this.data.filingWork) return;
+      return this.leaveEditor({ refresh: this.data.editorMode === 'edit' });
+    };
+    if (!this.data.dirty) return close();
     wx.showModal({ title: '放弃未保存的修改？', confirmText: '放弃修改', cancelText: '继续编辑', success: result => { if (result.confirm) close(); } });
   },
+  async leaveEditor({ refresh = false, notice = '', error = '' } = {}) {
+    const managing = Boolean(this.data.editorMode && this.data.managementCollection);
+    this.stopWorkPreviews();
+    this._editorGeneration = (this._editorGeneration || 0) + 1;
+    this.createKey = '';
+    this.setData({ ...initialCandidates(), editing: false, editorMode: '', managing, current: null, preview: null,
+      selectedItems: [], unavailableCount: 0, error, notice, dirty: false }, !managing ? () => this.hydrateDirectoryCovers() : undefined);
+    if (managing && refresh) {
+      const epoch = this.epoch;
+      await this.reloadManagement();
+      if (error && this.currentRequest(epoch) && !this.data.error) this.setData({ error });
+      return;
+    }
+    if (managing) this.refreshManagementCovers();
+  },
   goBack() {
+    if (this.data.publishRangeOpen) return this.closePublishScope();
     if (this.data.workPicker) { this.closeWorkPicker(); return; }
     if (this.data.filingWork) return;
     if (this._workDrag) { this.cancelWorkDrag(); return; }
     if (this.drag) { this.cancelCollectionDrag(); return; }
     if (this.data.quickCreateOpen) { this.closeQuickCreate(); return; }
-    if (this.data.editing) { this.closeEditor(); return; }
+    if (this.data.preview) return this.closePreview();
+    if (this.data.editing) return this.closeEditor();
     if (this.data.managing && this._detailTrail?.length && !this.data.busy) {
       return this.openManagement({ currentTarget: { dataset: { id: this._detailTrail.pop() } } });
     }
     if (this.data.managing && this.data.busy) return;
-    if (this.data.managing) { this.stopWorkPreviews(); this.setData({ managing: false, managementCollection: null, managementChildren: [], managementSourceItems: [], managementItems: [], managementFilter: 'all', managementSearch: '', error: '' }); return; }
+    if (this.data.managing) {
+      this.stopWorkPreviews();
+      this.setData({ managing: false, managementCollection: null, managementChildren: [], managementSourceItems: [], managementItems: [],
+        managementFilter: 'all', managementSearch: '', error: '' }, () => this.hydrateDirectoryCovers());
+      return;
+    }
     wx.navigateBack({delta:1});
   },
   setTitle(event) { if (!this.data.filingWork) this.setData({ title: event.detail.value, dirty: true, preview: null }); },
@@ -782,13 +894,32 @@ Page({
   submitCandidateSearch() {
     if (this.data.busy) return;
     const query = this.data.candidateSearchInput.trim();
-    this.setData({ candidateSearch: query, candidates: [], candidateCursor: '', candidateError: '' });
+    this.setData({ candidateSearch: query, candidates: [], candidateCursor: '', candidateError: '', candidateHasMatches: false });
     return this.loadCandidates(false);
   },
   clearCandidateSearch() {
     if (this.data.busy) return;
     this.setData({ candidateSearchInput: '' });
     return this.submitCandidateSearch();
+  },
+  pickCandidateType(event) {
+    const index = Number(event.detail.value);
+    if (this.data.busy || !CANDIDATE_TYPES[index]) return;
+    this.setData({ candidateTypeIndex: index });
+    this.displayCandidates(this.data.candidates);
+  },
+  toggleUnaddedCandidates() {
+    if (this.data.busy) return;
+    this.setData({ candidateUnaddedOnly: !this.data.candidateUnaddedOnly });
+    this.displayCandidates(this.data.candidates);
+  },
+  displayCandidates(candidates, changes = {}) {
+    const { candidateTypeIndex, candidateUnaddedOnly } = this.data;
+    const rows = candidates.map(item => ({ ...item, hidden:
+      (candidateTypeIndex > 0 && item.format_label !== CANDIDATE_TYPES[candidateTypeIndex]) ||
+      (candidateUnaddedOnly && item.alreadyAdded) }));
+    this.setData({ ...changes, candidates: rows, candidateHasMatches: rows.some(item => !item.hidden) });
+    this.hydrateCandidateCovers(this.epoch);
   },
   async loadCandidates(more) {
     if (more && (this.data.busy || this.data.candidateLoading || !this.data.candidateCursor)) return;
@@ -803,6 +934,7 @@ Page({
       const page = await api.listCandidates({ cursor, limit: 20, owner, q: query });
       if (!current()) return;
       const selected = new Set(this.data.selectedItems.map(sourceKey));
+      const existing = new Set(this.data.editorMode === 'add' ? (this.data.current.items || []).map(sourceKey) : []);
       const base = more ? this.data.candidates : [];
       const seen = new Set(base.map(sourceKey));
       const incoming = this.decorateCandidates(page.items).filter(item => {
@@ -810,9 +942,8 @@ Page({
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
-      }).map(item => ({ ...item, selected: selected.has(sourceKey(item)) }));
-      this.setData({ candidates: base.concat(incoming), candidateCursor: page.next_cursor || '', candidateLoading: false });
-      this.hydrateCandidateCovers(epoch);
+      }).map(item => ({ ...item, selected: selected.has(sourceKey(item)), alreadyAdded: existing.has(sourceKey(item)) }));
+      this.displayCandidates(base.concat(incoming), { candidateCursor: page.next_cursor || '', candidateLoading: false });
     } catch (error) {
       if (current()) this.setData({ candidateLoading: false, candidateError: error.message || '可选内容加载失败' });
     }
@@ -822,7 +953,7 @@ Page({
   selectLoadedCandidates() {
     if (this.data.busy || this.data.filingWork) return;
     const selected = new Set(this.data.selectedItems.map(sourceKey));
-    const additions = this.data.candidates.filter(item => item.available !== false && !selected.has(sourceKey(item)));
+    const additions = this.data.candidates.filter(item => !item.hidden && item.available !== false && !selected.has(sourceKey(item)));
     if (!additions.length) return;
     if (this.data.selectedItems.length + additions.length > this.data.maxItems) {
       this.setData({ error: '每个合集最多 ' + this.data.maxItems + ' 个作品，请缩小搜索范围后重试' });
@@ -832,7 +963,7 @@ Page({
   },
   deselectLoadedCandidates() {
     if (this.data.busy || this.data.filingWork) return;
-    const loaded = new Set(this.data.candidates.filter(item => item.available !== false).map(sourceKey));
+    const loaded = new Set(this.data.candidates.filter(item => !item.hidden && !item.alreadyAdded && item.available !== false).map(sourceKey));
     const remaining = this.data.selectedItems.filter(item => !loaded.has(sourceKey(item)));
     if (remaining.length !== this.data.selectedItems.length) this.setSelectedItems(remaining);
   },
@@ -842,9 +973,11 @@ Page({
     const key = id + ':' + version;
     const selected = this.data.selectedItems.slice();
     const index = selected.findIndex(item => sourceKey(item) === key);
+    const source = this.data.candidates.find(item => sourceKey(item) === key);
+    if (source?.alreadyAdded) { wx.showToast({ title: '该版本已在当前合集', icon: 'none' }); return; }
+    if (source?.hidden) return;
     if (index >= 0) selected.splice(index, 1);
     else {
-      const source = this.data.candidates.find(item => sourceKey(item) === key);
       if (source && source.available === false) { this.setData({ error: '该作品已失效，请选择其他已发布作品' }); return; }
       if (source && selected.length >= this.data.maxItems) { this.setData({ error: '每个合集最多 ' + this.data.maxItems + ' 个作品，请先移除部分作品' }); return; }
       if (source) selected.push(source);
@@ -884,8 +1017,13 @@ Page({
   setSelectedItems(items) {
     const previous = new Set(this.data.selectedItems.map(sourceKey));
     const keys = new Set(items.map(sourceKey));
-    this.setData({ selectedItems: items, unavailableCount: items.filter(item => item.available === false).length, coverItemIndex: this.reindexCover(items), preview: null, dirty: true, error: '', notice: '', candidates: this.data.candidates.map(item => ({ ...item, selected: keys.has(sourceKey(item)) })) });
-    if (items.some(item => !previous.has(sourceKey(item)))) this.hydrateSelection();
+    const addedCount = this.data.editorMode === 'add' ? this.countAdditions(items) : 0;
+    this.setData({ selectedItems: items, addedCount, unavailableCount: items.filter(item => item.available === false).length, coverItemIndex: this.reindexCover(items), preview: null, dirty: this.data.editorMode !== 'add' || addedCount > 0, error: '', notice: '', candidates: this.data.candidates.map(item => ({ ...item, selected: keys.has(sourceKey(item)) })) });
+    if (this.data.editorMode !== 'add' && items.some(item => !previous.has(sourceKey(item)))) this.hydrateSelection();
+  },
+  countAdditions(items, original = this.data.current) {
+    const keys = new Set((original.items || []).map(sourceKey));
+    return items.filter(item => !keys.has(sourceKey(item))).length;
   },
   moveItem(event) {
     if (this.data.busy || this.data.filingWork) return;
@@ -950,6 +1088,19 @@ Page({
     const result = await this.persistDraft();
     return result ? result.saved : null;
   },
+  async saveManagedAdditions() {
+    if (this.data.editorMode !== 'add' || !this.data.addedCount || this.data.filingWork) return;
+    const epoch = this.epoch, original = this.data.current;
+    const result = await this.persistDraft();
+    if (!result) {
+      if (this.currentRequest(epoch) && this.data.error) wx.showToast({ title: this.data.error, icon: 'none' });
+      return;
+    }
+    const count = this.countAdditions(result.saved.items || [], original);
+    const notice = (count ? '已添加 ' + count + ' 个作品' : '所选作品已不可用') +
+      (result.removed ? '，' + cleanupNotice(result.removed) : '');
+    return this.leaveEditor({ refresh: true, notice });
+  },
   async persistDraft(removed = 0, retry = true) {
     if (this.data.busy || this.data.denied || this.data.loginRequired) return null;
     removed += this.pruneSelectedSources();
@@ -957,7 +1108,8 @@ Page({
     if (!input.title) { this.setData({ error: '请填写合集名称' }); return null; }
     if (!input.owner_id) { this.setData({ error: '请选择内容归属' }); return null; }
     if (input.items.length > this.data.maxItems) { this.setData({ error: '每个合集最多 ' + this.data.maxItems + ' 个作品，请移除部分作品' }); return null; }
-    const epoch = this.epoch, current = this.editorRequest(), id = this.data.current && this.data.current.collection_id;
+    const epoch = this.epoch, current = this.editorRequest(), original = this.data.current;
+    const id = original?.collection_id;
     this.setData({ busy: true, error: '', notice: '' });
     try {
       const saved = await api.saveCollection(input, id || '');
@@ -971,13 +1123,14 @@ Page({
       const added = pending && input.items.some(item => sourceKey(item) === sourceKey(pending));
       const row = collectionSummary(saved);
       const collections = [row].concat(this.data.collections.filter(item => item.collection_id !== saved.collection_id));
+      this.updateMemberships(original, saved);
       this.setData(Object.assign({
         current: saved, collections, busy: false, preview: null,
         notice: (added ? '已加入合集草稿' : '已保存草稿') + (removed ? '，' + cleanupNotice(removed) : ''),
         dirty: changedDuringSave, pendingItem: added ? null : pending,
       }, changedDuringSave ? {} : { title: saved.title, description: saved.description || '', selectedItems, unavailableCount: selectedItems.filter(item => item.available === false).length }));
       this.rebuildCollectionTree();
-      if (!changedDuringSave) this.hydrateItems('selectedItems', selectedItems, current);
+      if (!changedDuringSave && this.data.editorMode !== 'add') this.hydrateItems('selectedItems', selectedItems, current);
       return { saved, removed };
     } catch (error) {
       if (!current()) return null;
@@ -1001,7 +1154,7 @@ Page({
   async previewDraft(removed = 0, retry = true) {
     if (this.data.busy || this.data.denied || this.data.loginRequired) return;
     removed += this.pruneSelectedSources();
-    const hasPublicWorks = () => this.data.selectedItems.some(item => Number(item.content_version) > 0);
+    const hasPublicWorks = () => this.data.selectedItems.some(canPublishItem);
     const needsPublicWork = '请在本级合集添加至少一个可公开作品后再发布';
     if (!removed && !hasPublicWorks()) { this.setData({ error: needsPublicWork }); return; }
     let collection = this.data.current;
@@ -1043,6 +1196,7 @@ Page({
   },
   closePreview() {
     if (this.data.busy) return;
+    if (this.data.editorMode === 'preview') return this.leaveEditor({ refresh: Boolean(this.data.preview?.cleanup_notice) });
     this.setData({ preview: null });
     this._thumbnailViews?.get('preview.collection.items')?.observer?.disconnect();
     this._thumbnailViews?.delete('preview.collection.items');
@@ -1053,27 +1207,45 @@ Page({
     if (this.data.busy) return;
     const collection = this.data.current, preview = this.data.preview;
     if (!collection || !preview) return;
-    if (this.data.selectedItems.some(item => item.available === false)) return this.previewDraft();
+    const chapters = preview.layout === 'chapters';
+    if (!chapters && this.data.selectedItems.some(item => item.available === false)) return this.refreshPublishPreview();
     const input = this.draftInput(), signature = JSON.stringify(input);
     if (this.data.dirty || this._previewSignature !== signature) return;
     this.publishKey = this.publishKey || api.mutationKey('collection-publish');
     const epoch = this.epoch, active = this.editorRequest();
     this.setData({ busy: true, error: '' });
     try {
-      const published = await api.publishCollection(collection.collection_id, collection.revision, preview.preview_token, this.publishKey);
+      const publish = chapters ? api.publishCollectionChapters : api.publishCollection;
+      const published = await publish(collection.collection_id, collection.revision, preview.preview_token, this.publishKey);
       if (!active()) return;
+      if (chapters && (published.layout !== 'chapters' || published.collection_id !== collection.collection_id)) {
+        throw new Error('整册发布结果暂未确认，请重试');
+      }
       this.publishKey = '';
-      const current = Object.assign({}, collection, published, { items: collection.items, cover_item_index: collection.cover_item_index });
-      this.setData({ current, preview: null, busy: false, notice: '已发布 V' + published.version });
+      const current = Object.assign({}, collection, published, { items: collection.items, cover_item_index: collection.cover_item_index },
+        chapters ? { cover: collection.cover } : {});
+      const notice = '已发布 V' + published.version;
+      this.setData({ current, preview: null, busy: false, notice });
+      if (this.data.editorMode === 'preview') {
+        const collections = this.data.collections.map(item => item.collection_id === current.collection_id ? collectionSummary(current) : item);
+        this.setData({ collections });
+        this.rebuildCollectionTree();
+        return this.leaveEditor({ refresh: true, notice });
+      }
       await this.refreshList(epoch);
     } catch (error) {
       if (!active()) return;
+      if (chapters && [400, 404, 409].includes(error.statusCode)) {
+        this.publishKey = '';
+        this.setData({ busy: false });
+        return this.leaveEditor({ refresh: true, error: error.message || '章节已变更，请重新预览' });
+      }
       const unavailable = unavailableSourceKeys(error, input.items);
       if (unavailable.size && signature === JSON.stringify(this.draftInput())) {
         const removed = this.pruneSelectedSources(unavailable);
         this.setData({ busy: false });
         // Publish requires confirmation of the revised set of works.
-        return this.previewDraft(removed);
+        return this.refreshPublishPreview(removed);
       }
       this.mutationError(error, unavailable, '发布失败');
     }
@@ -1115,6 +1287,10 @@ Page({
     const point = event.touches?.[0] || event.changedTouches?.[0];
     const source = this.data.collections.find(row => row.collection_id === id);
     if (!point || !source || source.status === 'revoked' || this.data.busy || this.data.pendingItem || this.drag) return;
+    if (this.data.collectionSortIndex === 1) {
+      wx.showToast({ title: '切回手动顺序可拖动', icon: 'none' });
+      return;
+    }
     const height = wx.getWindowInfo ? wx.getWindowInfo().windowHeight : wx.getSystemInfoSync().windowHeight;
     this.drag = { source, epoch: this.epoch, point, height, rects: [], scroll: 0, hierarchy: collectionHierarchy(this.data.collections) };
     const drag = this.drag;
@@ -1229,8 +1405,8 @@ Page({
       }
       await this.refreshList(epoch);
       if (this.currentRequest(epoch) && this.data.managing && this.data.managementCollection?.collection_id === summary.collection_id) {
-        const updated = this.data.collections.find(row => row.collection_id === summary.collection_id);
-        if (updated) this.setData({ managementCollection: { ...this.data.managementCollection, ...updated } });
+        this.setData({ busy: false });
+        await this.reloadManagement();
       }
       const removed = original.length - items.length;
       if (this.currentRequest(epoch)) this.setData({ notice: (successText || '合集已更新') + (removed ? '，' + cleanupNotice(removed) : '') });
@@ -1370,7 +1546,8 @@ Page({
       if (restored.collection_id !== id || restored.status !== 'draft') throw new Error('恢复结果暂未确认，请重试');
       this._restoreAttempt = null;
       const collections = this.data.collections.map(row => row.collection_id === id ? collectionSummary(restored) : row);
-      this.setData({ collections, busy: false, ...(this.data.managementCollection?.collection_id === id ? { managementCollection: restored, managementPublishTarget: publishTarget(restored) } : {}) });
+      const target = managementTarget(restored, collectionHierarchy(collections));
+      this.setData({ collections, busy: false, ...(this.data.managementCollection?.collection_id === id ? { managementCollection: restored, managementPublishTarget: target } : {}) });
       this.rebuildCollectionTree();
       await this.openEditorByID(id, epoch);
       if (this.currentRequest(epoch) && this.data.current?.collection_id === id) {
@@ -1442,24 +1619,29 @@ Page({
     }
     this.setData({ quickBusy: true, error: '' });
     try {
-      await api.saveCollection({ title, owner_id: owner, parent_id: parentID, items: [], idempotency_key: this.quickCreateAttempt.key }, '');
+      const saved = await api.saveCollection({ title, owner_id: owner, parent_id: parentID, items: [], idempotency_key: this.quickCreateAttempt.key }, '');
       if (!this.currentRequest(epoch)) return;
       this.quickCreateAttempt = null;
       if (parentID && !this.data.expandedCollectionIDs.includes(parentID)) this.setData({ expandedCollectionIDs: this.data.expandedCollectionIDs.concat(parentID) });
       this.setData({ quickCreateOpen: false, quickTitle: '', quickParentID: '', quickParentTitle: '', quickBusy: false, notice: parentID ? '子合集已创建' : '合集已创建' });
+      if (saved?.collection_id && !this.data.pendingItem && !this.data.editing && !this.data.managing) {
+        const collections = [collectionSummary(saved)].concat(this.data.collections.filter(row => row.collection_id !== saved.collection_id));
+        this.setData({ collections });
+        this.rebuildCollectionTree();
+        this._detailTrail = (collectionHierarchy(collections).paths.get(parentID) || []).map(row => row.collection_id);
+        return this.openManagement({ currentTarget: { dataset: { id: saved.collection_id } } }, saved);
+      }
       await this.refreshList(epoch);
       if (parentID && this.currentRequest(epoch) && this.data.editing && this.data.current?.collection_id === parentID) {
         this.setData({ workTargets: this.fileTargets(this.data.current) });
       }
       if (parentID && this.currentRequest(epoch) && this.data.managing && this.data.managementPublishTarget?.id === parentID) {
-        const rootID = this.data.managementCollection.collection_id, filter = this.data.managementFilter;
-        await this.openManagement({ currentTarget: { dataset: { id: rootID } } });
-        if (this.currentRequest(epoch) && filter !== 'all') await this.selectManagementFilter({ currentTarget: { dataset: { id: filter } } });
+        await this.reloadManagement();
       }
     } catch (error) { if (this.currentRequest(epoch)) this.setData({ quickBusy: false, error: error.message || '创建失败' }); }
   },
   async openChildFolder(event) {
-    if (this.data.busy || this._workDrag) return;
+    if (!this.data.managing || this.data.busy || this._workDrag) return;
     const parent = this.data.managementCollection;
     if (!parent) return;
     const id = String(event.currentTarget.dataset.id || '');
@@ -1468,14 +1650,15 @@ Page({
     await this.openManagement(event);
     if (this.data.managementCollection?.collection_id === id) this._detailTrail = trail.concat(parent.collection_id);
   },
-  async openManagement(event) {
+  async openManagement(event, created) {
     const id = String(event.currentTarget.dataset.id || '');
     if (!id || this.data.busy) return;
     const epoch = this.epoch;
     this.setData({ busy: true, error: '' });
     try {
-      const collection = await api.getCollection(id);
+      const collection = created || await api.getCollection(id);
       if (!this.currentRequest(epoch)) return;
+      if (collection.collection_id !== id) throw new Error('合集读取结果已变更，请重试');
       // Older APIs return only the exact version references. Deduplicate the overview without modifying them.
       const seen = new Set();
       const aggregateItems = collection.aggregate_items || (collection.items || []).filter(item => {
@@ -1497,11 +1680,19 @@ Page({
           managementScopes.push({ id: folder.collection_id, label: path.slice(at + 1).map(row => row.title).join(' / ') });
         }
       }
-      this.setData({ managing: true, editing: false, workPicker: null, managementCollection, managementChildren, managementFolderRows: managementChildren, managementScopes, managementPublishTarget: publishTarget(collection), managementScopeIndex: 0, managementFilter: 'all', managementSearch: '', managementSourceItems: items, managementItems: items, busy: false,
-        workTargets: this.fileTargets(collection), canCreateChild: collectionHierarchy(this.data.collections).canCreate(collection) });
+      this.setData({ managing: true, editing: false, workPicker: null, managementCollection, managementChildren, managementFolderRows: managementChildren, managementScopes, managementPublishTarget: managementTarget(collection, hierarchy), managementScopeIndex: 0, managementFilter: 'all', managementSearch: '', managementSourceItems: items, managementItems: items, busy: false,
+        workTargets: this.fileTargets(collection), canCreateChild: hierarchy.canCreate(collection) });
       this._scopeCollection = null;
       this.hydrateItems('managementItems', items, () => this.currentRequest(epoch) && this.data.managing && this.data.managementCollection?.collection_id === id);
     } catch (error) { if (this.currentRequest(epoch)) this.setData({ busy: false, error: error.message || '合集不可访问' }); }
+  },
+  async reloadManagement() {
+    const { managementCollection, managementFilter } = this.data;
+    const epoch = this.epoch;
+    await this.openManagement({ currentTarget: { dataset: { id: managementCollection.collection_id } } });
+    if (this.currentRequest(epoch) && this.data.managing && !this.data.error && managementFilter !== 'all') {
+      await this.selectManagementFilter({ currentTarget: { dataset: { id: managementFilter } } });
+    }
   },
   openCollection(event) {
     if (this.drag || (this.lastDrop?.id === event.currentTarget.dataset.id && Date.now() - this.lastDrop.time < 400)) return;
@@ -1554,7 +1745,7 @@ Page({
       return null;
     }
     if (locations.length > 1) {
-      const hierarchy = collectionHierarchy(this.data.collections);
+      const hierarchy = collectionHierarchy(this.data.collections.slice().sort(newestCreated));
       const rows = locations.map(folder => ({ collection_id: folder.collection_id,
         title: (hierarchy.paths.get(folder.collection_id) || [folder]).map(row => row.title).join(' / ') }));
       this.setData({ workPicker: { stage: 'source', key: sourceKey(item), title: item.title, rows } });
@@ -1675,7 +1866,7 @@ Page({
       }
       if (!active()) return;
       this.setData({ busy: false });
-      if (editing) await this.openEditorByID(current.collection_id, epoch);
+      if (editing) await this.openEditorByID(current.collection_id, epoch, this.data.editorMode);
       else {
         await this.openManagement({ currentTarget: { dataset: { id: current.collection_id } } });
         if (active() && filter !== 'all') await this.selectManagementFilter({ currentTarget: { dataset: { id: filter } } });
@@ -1688,7 +1879,7 @@ Page({
         try {
           await this.refreshList(epoch);
           if (!active()) return;
-          if (editing) await this.openEditorByID(current.collection_id, epoch);
+          if (editing) await this.openEditorByID(current.collection_id, epoch, this.data.editorMode);
           else await this.openManagement({ currentTarget: { dataset: { id: current.collection_id } } });
           if (active()) this.setData({ error: '合集已更新，请核对后重新移动' });
         } catch (refreshError) {
@@ -1722,12 +1913,13 @@ Page({
   async selectManagementFilter(event) {
     const id = String(event.currentTarget.dataset.id || 'all');
     const current = this.data.managementCollection;
-    if (!current || this.data.busy) return;
+    if (!this.data.managing || !current || this.data.busy) return;
     this.cancelWorkDrag();
     if (id === 'all' || id === 'direct') {
       this._scopeCollection = null;
       const items = this.deferredItems(id === 'all' ? (current.aggregate_items || current.items) : current.items, true);
-      this.setData({ workPicker: null, managementFolderRows: this.data.managementChildren, workTargets: this.fileTargets(current), canCreateChild: collectionHierarchy(this.data.collections).canCreate(current), managementFilter: id, managementPublishTarget: publishTarget(current), managementScopeIndex: Math.max(0, this.data.managementScopes.findIndex(scope => scope.id === id)) });
+      const hierarchy = collectionHierarchy(this.data.collections.slice().sort(newestCreated));
+      this.setData({ workPicker: null, managementFolderRows: this.data.managementChildren, workTargets: this.fileTargets(current), canCreateChild: hierarchy.canCreate(current), managementFilter: id, managementPublishTarget: managementTarget(current, hierarchy), managementScopeIndex: Math.max(0, this.data.managementScopes.findIndex(scope => scope.id === id)) });
       this.setManagementItems(items);
       this.hydrateItems('managementItems', items, () => this.data.managing && this.data.managementCollection?.collection_id === current.collection_id);
       return;
@@ -1746,22 +1938,93 @@ Page({
       this._scopeCollection = collection;
       const items = this.deferredItems(collection.items, true);
       const hierarchy = collectionHierarchy(this.data.collections.slice().sort(newestCreated));
-      this.setData({ managementPublishTarget: publishTarget(collection), managementFolderRows: hierarchy.children.get(id) || [],
+      this.setData({ managementPublishTarget: managementTarget(collection, hierarchy), managementFolderRows: hierarchy.children.get(id) || [],
         workTargets: this.fileTargets(collection), canCreateChild: hierarchy.canCreate(collection), busy: false });
       this.setManagementItems(items);
       this.hydrateItems('managementItems', items, () => this.currentRequest(epoch) && this.data.managing && this.data.managementCollection?.collection_id === current.collection_id);
     } catch (error) { if (this.currentRequest(epoch)) this.setData({ busy: false, error: error.message || '子合集不可访问' }); }
   },
-  editManagedCollection() {
-    const folder = this.data.managementCollection;
-    if (!this.data.managing || this.data.busy || !folder) return;
-    return this.openEditorByID(folder.collection_id, this.epoch);
+  openManagedEditor(mode) {
+    const target = this.data.managementPublishTarget;
+    if (!this.data.managing || this.data.busy || this.data.filingWork || this.data.workPicker || this._workDrag ||
+        !target?.status || target.status === 'revoked') return;
+    return this.openEditorByID(target.id, this.epoch, mode);
+  },
+  editManagedCollection() { return this.openManagedEditor('edit'); },
+  addManagedContent() { return this.openManagedEditor('add'); },
+  shareManagedPublished() {
+    const target = this.data.managementPublishTarget;
+    if (!this.data.managing || this.data.busy || this.data.filingWork || !target?.publishedVersion) return;
+    this.openReader({ currentTarget: { dataset: { id: target.id, version: target.publishedVersion } } });
+  },
+  openCollectionVisits() {
+    const target = this.data.managementPublishTarget;
+    if (!this.data.managing || this.data.busy || !target?.lastVersion) return;
+    const version = target.publishedVersion ? '&collection_version=' + target.publishedVersion : '';
+    wx.navigateTo({ url: '/pages/sharevisits/sharevisits?tab=materials&collection_id=' +
+      encodeURIComponent(target.id) + version + '&title=' + encodeURIComponent(target.title) });
+  },
+  choosePublishScope() {
+    const target = this.data.managementPublishTarget;
+    if (!this.data.managing || this.data.busy || !target?.status || target.status === 'revoked') return;
+    if (!target.chapterOptions.length) return this.previewManagedCollection();
+    this.setData({ publishRangeOpen: true, selectedChapterIDs: [], error: '' });
+  },
+  closePublishScope() {
+    this.setData({ publishRangeOpen: false, selectedChapterIDs: [] });
+  },
+  selectPublishChapters(event) {
+    if (!this.data.publishRangeOpen) return;
+    const checked = new Set(event.detail.value || []);
+    const selectedChapterIDs = this.data.managementPublishTarget.chapterOptions.filter(row => checked.has(row.id)).map(row => row.id);
+    this.setData({ selectedChapterIDs });
   },
   async previewManagedCollection() {
-    const target = this.data.managementPublishTarget;
-    if (!target?.count || target.status === 'revoked' || this.data.busy || !this.data.managing) return;
-    const opened = await this.openEditorByID(target.id, this.epoch);
-    if (opened?.collection_id === target.id && publishTarget(opened).count && this.data.editing && this.data.current?.collection_id === target.id && !this.data.busy) return this.previewCurrent();
+    if (!this.data.managementPublishTarget?.count) return;
+    this.closePublishScope();
+    const epoch = this.epoch;
+    const opened = await this.openManagedEditor('preview');
+    if (!opened || !this.currentRequest(epoch) || this.data.editorMode !== 'preview' || this.data.current?.collection_id !== opened.collection_id) return;
+    return this.refreshPublishPreview();
+  },
+  async previewSelectedChapters() {
+    if (!this.data.publishRangeOpen || !this.data.selectedChapterIDs.length) return;
+    const ids = this.data.selectedChapterIDs.slice(), epoch = this.epoch;
+    this.closePublishScope();
+    const folder = await this.openManagedEditor('preview');
+    if (!folder || !this.currentRequest(epoch) || this.data.editorMode !== 'preview') return;
+    const active = this.editorRequest();
+    this.setData({ busy: true, error: '' });
+    try {
+      const preview = await api.previewCollectionChapters(folder.collection_id, folder.revision, ids);
+      if (!active()) return;
+      const grouped = preview.chapters;
+      if (preview.layout !== 'chapters' || preview.collection?.collection_id !== folder.collection_id ||
+          !preview.preview_token || !Array.isArray(grouped) || grouped.length !== ids.length) {
+        throw new Error('未取得当前整册的发布预览，请重试');
+      }
+      const [collection] = await this.resolveCovers([preview.collection]);
+      if (!active()) return;
+      const titles = new Map(grouped.map(chapter => [chapter.start, chapter.title]));
+      const items = this.deferredItems(preview.collection.items).map((item, index) => ({
+        ...item, source_key: item.source_key + ':' + index, chapterTitle: titles.get(index) || '',
+      }));
+      this._previewSignature = JSON.stringify(this.draftInput());
+      const shown = { ...preview, collection: { ...collection, items } };
+      this.setData({ preview: shown, busy: false, notice: '' });
+      this.hydrateItems('preview.collection.items', items, () => active() && this.data.preview === shown);
+    } catch (error) {
+      if (!active()) return;
+      this.setData({ busy: false });
+      return this.leaveEditor({ refresh: true, error: error.message || '整册预览失败，请重试' });
+    }
+  },
+  async refreshPublishPreview(removed = 0) {
+    const epoch = this.epoch;
+    await this.previewDraft(removed);
+    if (this.currentRequest(epoch) && this.data.editorMode === 'preview' && !this.data.preview && !this.data.busy) {
+      return this.leaveEditor({ refresh: true, error: this.data.error, notice: this.data.notice });
+    }
   },
   openTagManager() { this.setData({ tagManagerOpen: true }); },
   closeTagManager() { this.setData({ tagManagerOpen: false }); },

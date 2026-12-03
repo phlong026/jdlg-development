@@ -106,25 +106,30 @@ type ProjectCollectionPage struct {
 }
 
 type ProjectCollectionPreview struct {
-	Collection   ProjectCollection `json:"collection"`
-	PreviewToken string            `json:"preview_token"`
-	ExpiresAt    time.Time         `json:"expires_at"`
+	Collection    ProjectCollection          `json:"collection"`
+	PreviewToken  string                     `json:"preview_token"`
+	ExpiresAt     time.Time                  `json:"expires_at"`
+	Layout        string                     `json:"layout,omitempty"`
+	Chapters      []ProjectCollectionChapter `json:"chapters,omitempty"`
+	ExcludedCount int                        `json:"excluded_count,omitempty"`
 }
 
 type PublishedProjectCollection struct {
-	CuratorID      int64                   `json:"-"`
-	CuratorName    string                  `json:"curator_name,omitempty"`
-	ID             string                  `json:"collection_id"`
-	Title          string                  `json:"title"`
-	Description    string                  `json:"description,omitempty"`
-	Cover          *Asset                  `json:"cover,omitempty"`
-	CoverItemIndex *int                    `json:"cover_item_index,omitempty"`
-	Items          []ProjectCollectionItem `json:"items"`
-	Status         string                  `json:"status"`
-	Revision       int                     `json:"revision"`
-	Version        int                     `json:"version"`
-	PublishedAt    time.Time               `json:"published_at"`
-	Owner          string                  `json:"-"`
+	CuratorID      int64                      `json:"-"`
+	CuratorName    string                     `json:"curator_name,omitempty"`
+	ID             string                     `json:"collection_id"`
+	Title          string                     `json:"title"`
+	Description    string                     `json:"description,omitempty"`
+	Cover          *Asset                     `json:"cover,omitempty"`
+	CoverItemIndex *int                       `json:"cover_item_index,omitempty"`
+	Items          []ProjectCollectionItem    `json:"items"`
+	Layout         string                     `json:"layout,omitempty"`
+	Chapters       []ProjectCollectionChapter `json:"chapters,omitempty"`
+	Status         string                     `json:"status"`
+	Revision       int                        `json:"revision"`
+	Version        int                        `json:"version"`
+	PublishedAt    time.Time                  `json:"published_at"`
+	Owner          string                     `json:"-"`
 }
 
 type ProjectCollectionDeletion struct {
@@ -155,27 +160,39 @@ type projectCollectionStored struct {
 // Folder counts and workbench grouping share this projection. Detail reads
 // load the full folder only when they need the saved item metadata.
 type projectCollectionIndex struct {
-	Marker       int64     `json:"__collection_index,omitempty"`
-	ID           string    `json:"collection_id"`
-	ParentID     string    `json:"parent_id,omitempty"`
-	Owner        string    `json:"owner_id"`
-	Status       string    `json:"status"`
-	Title        string    `json:"title"`
-	CreatedAt    time.Time `json:"created_at"`
-	CreatorActor int64     `json:"creator_actor"`
-	ContentIDs   []string  `json:"content_ids"`
+	Marker                int64     `json:"__collection_index,omitempty"`
+	ID                    string    `json:"collection_id"`
+	ParentID              string    `json:"parent_id,omitempty"`
+	Owner                 string    `json:"owner_id"`
+	Status                string    `json:"status"`
+	Title                 string    `json:"title"`
+	CreatedAt             time.Time `json:"created_at"`
+	CreatorActor          int64     `json:"creator_actor"`
+	RevokedThroughVersion int       `json:"revoked_through_version,omitempty"`
+	ContentIDs            []string  `json:"content_ids"`
 }
 
 type projectCollectionPublication struct {
-	CollectionID string `json:"collection_id"`
-	Revision     int    `json:"revision"`
-	Version      int    `json:"version"`
+	CollectionID     string `json:"collection_id"`
+	Revision         int    `json:"revision"`
+	Version          int    `json:"version"`
+	PreviewTokenHash string `json:"preview_token_hash,omitempty"`
+}
+
+type projectCollectionPreviewRecord struct {
+	CollectionID   string    `json:"collection_id"`
+	Revision       int       `json:"revision"`
+	Actor          int64     `json:"actor"`
+	Expires        time.Time `json:"expires_at"`
+	ChapterIDs     []string  `json:"chapter_ids,omitempty"`
+	ChapterPreview string    `json:"chapter_preview,omitempty"`
 }
 
 type publishedProjectCollectionStored struct {
 	PublishedProjectCollection
-	Owner           string            `json:"owner_id"`
-	ReferenceOwners map[string]string `json:"reference_owners,omitempty"`
+	Owner           string                           `json:"owner_id"`
+	ReferenceOwners map[string]string                `json:"reference_owners,omitempty"`
+	ChapterSources  []projectCollectionChapterSource `json:"chapter_sources,omitempty"`
 }
 
 type projectCollectionRevocation struct {
@@ -920,6 +937,17 @@ func (s *Service) ProjectCollections(ctx context.Context, scope Scope, cursor st
 }
 
 func (s *Service) PreviewProjectCollection(ctx context.Context, scope Scope, id string, revision int) (ProjectCollectionPreview, error) {
+	return s.previewProjectCollection(ctx, scope, id, revision, nil)
+}
+
+func (s *Service) PreviewProjectCollectionChapters(ctx context.Context, scope Scope, id string, revision int, chapterIDs []string) (ProjectCollectionPreview, error) {
+	if len(chapterIDs) == 0 {
+		return ProjectCollectionPreview{}, fail(400, "请选择要发布的子合集")
+	}
+	return s.previewProjectCollection(ctx, scope, id, revision, chapterIDs)
+}
+
+func (s *Service) previewProjectCollection(ctx context.Context, scope Scope, id string, revision int, chapterIDs []string) (ProjectCollectionPreview, error) {
 	var out ProjectCollectionPreview
 	if err := s.projectCollectionAccess(scope); err != nil {
 		return out, err
@@ -932,32 +960,45 @@ func (s *Service) PreviewProjectCollection(ctx context.Context, scope Scope, id 
 		if collection.Status == "revoked" || collection.Revision != revision {
 			return fail(409, "合集已更新或不可发布")
 		}
-		if len(collection.Items) == 0 {
-			return fail(400, "请添加至少一个作品后预览发布")
-		}
-		collection, err = s.projectCollectionForPublication(r, scope, collection)
-		if err != nil {
-			return err
-		}
 		now := s.Now().UTC()
 		expires := now.Add(15 * time.Minute)
 		token := opaque()
-		preview := struct {
-			CollectionID string    `json:"collection_id"`
-			Revision     int       `json:"revision"`
-			Actor        int64     `json:"actor"`
-			Expires      time.Time `json:"expires_at"`
-		}{collection.ID, collection.Revision, scope.Actor, expires}
+		preview := projectCollectionPreviewRecord{CollectionID: id, Revision: revision, Actor: scope.Actor, Expires: expires}
+		if len(chapterIDs) > 0 {
+			book, err := s.projectCollectionChapterBook(r, scope, collection, chapterIDs)
+			if err != nil {
+				return err
+			}
+			preview.ChapterIDs, preview.ChapterPreview = chapterIDs, book.fingerprint()
+			out.Layout, out.Chapters, out.ExcludedCount = projectCollectionChapterLayout, book.Chapters, book.Excluded
+			collection = book.Collection
+		} else {
+			if len(collection.Items) == 0 {
+				return fail(400, "请添加至少一个作品后预览发布")
+			}
+			collection, err = s.projectCollectionForPublication(r, scope, collection)
+			if err != nil {
+				return err
+			}
+		}
 		if err = r.Insert(record("project_collection_preview", hash(token), collection.Owner, now, preview)); err != nil {
 			return err
 		}
-		out = ProjectCollectionPreview{Collection: collection, PreviewToken: token, ExpiresAt: expires}
+		out.Collection, out.PreviewToken, out.ExpiresAt = collection, token, expires
 		return nil
 	})
 	return out, err
 }
 
 func (s *Service) PublishProjectCollection(ctx context.Context, scope Scope, id string, revision int, previewToken, idempotencyKey string) (PublishedProjectCollection, error) {
+	return s.publishProjectCollection(ctx, scope, id, revision, previewToken, idempotencyKey, false)
+}
+
+func (s *Service) PublishProjectCollectionChapters(ctx context.Context, scope Scope, id string, revision int, previewToken, idempotencyKey string) (PublishedProjectCollection, error) {
+	return s.publishProjectCollection(ctx, scope, id, revision, previewToken, idempotencyKey, true)
+}
+
+func (s *Service) publishProjectCollection(ctx context.Context, scope Scope, id string, revision int, previewToken, idempotencyKey string, chapters bool) (PublishedProjectCollection, error) {
 	var out PublishedProjectCollection
 	if err := s.projectCollectionAccess(scope); err != nil {
 		return out, err
@@ -967,24 +1008,35 @@ func (s *Service) PublishProjectCollection(ctx context.Context, scope Scope, id 
 	}
 	err := s.transaction(ctx, func(r Repository) error {
 		requestID := hash(fmt.Sprintf("project-collection:publish:%d:%s:%s", scope.Actor, id, idempotencyKey))
+		tokenHash := hash(previewToken)
 		if requestRow, err := r.Get("project_collection_publication", requestID); err == nil {
 			var request projectCollectionPublication
 			if json.Unmarshal(requestRow.Payload, &request) != nil {
 				return ErrUnavailable
 			}
-			if request.CollectionID != id || request.Revision != revision {
+			if request.CollectionID != id || request.Revision != revision ||
+				(request.PreviewTokenHash != "" && request.PreviewTokenHash != tokenHash) {
 				return fail(409, "发布幂等参数冲突")
 			}
 			if !scope.Allows(requestRow.Owner) {
 				return fail(404, "合集不可访问")
 			}
 			stored, err := decode[publishedProjectCollectionStored](r, projectCollectionVersionKind, projectCollectionVersionKey(id, request.Version))
-			if err == nil && stored.Owner != requestRow.Owner {
+			if err != nil {
+				return err
+			}
+			if stored.Owner != requestRow.Owner {
 				return ErrUnavailable
+			}
+			if (stored.Layout == projectCollectionChapterLayout) != chapters {
+				return fail(409, "发布幂等参数冲突")
 			}
 			out = stored.PublishedProjectCollection
 			out.Owner = stored.Owner
-			return err
+			if chapters {
+				out.Status = "published"
+			}
+			return nil
 		} else if !errors.Is(err, ErrNotFound) {
 			return err
 		}
@@ -995,43 +1047,64 @@ func (s *Service) PublishProjectCollection(ctx context.Context, scope Scope, id 
 		if collection.Status == "revoked" || collection.Revision != revision {
 			return fail(409, "合集草稿已更新")
 		}
-		if len(collection.Items) == 0 {
+		if !chapters && len(collection.Items) == 0 {
 			return fail(400, "请添加至少一个作品后发布")
 		}
-		preview, err := decode[struct {
-			CollectionID string    `json:"collection_id"`
-			Revision     int       `json:"revision"`
-			Actor        int64     `json:"actor"`
-			Expires      time.Time `json:"expires_at"`
-		}](r, "project_collection_preview", hash(previewToken))
+		preview, err := decode[projectCollectionPreviewRecord](r, "project_collection_preview", tokenHash)
 		if errors.Is(err, ErrNotFound) {
 			return fail(409, "请先预览当前合集")
 		}
 		if err != nil {
 			return err
 		}
-		if preview.CollectionID != id || preview.Revision != revision || preview.Actor != scope.Actor || !s.Now().Before(preview.Expires) {
+		if preview.CollectionID != id || preview.Revision != revision || preview.Actor != scope.Actor ||
+			!s.Now().Before(preview.Expires) || (len(preview.ChapterIDs) > 0) != chapters {
 			return fail(409, "请先预览当前合集")
 		}
-		public, err := s.projectCollectionForPublication(r, scope, collection)
-		if err != nil {
-			return err
+		var public ProjectCollection
+		var book projectCollectionBook
+		if chapters {
+			book, err = s.projectCollectionChapterBook(r, scope, collection, preview.ChapterIDs)
+			if err != nil {
+				return err
+			}
+			if book.fingerprint() != preview.ChapterPreview {
+				return fail(409, "章节内容已更新，请重新预览整册")
+			}
+			public = book.Collection
+		} else {
+			public, err = s.projectCollectionForPublication(r, scope, collection)
+			if err != nil {
+				return err
+			}
+			position := 0
+			for i, item := range collection.Items {
+				if item.ContentVersion > 0 && item.Type != "document" {
+					collection.Items[i] = public.Items[position]
+					position++
+				}
+			}
+			collection.Cover = public.Cover
 		}
 		now := s.Now().UTC()
-		position := 0
-		for i, item := range collection.Items {
-			if item.ContentVersion > 0 {
-				collection.Items[i] = public.Items[position]
-				position++
-			}
-		}
-		collection.Cover = public.Cover
 		collection.Status = "published"
 		collection.Version++
 		collection.Revision++
 		collection.UpdatedAt, collection.PublishedAt = now, &now
 		out = PublishedProjectCollection{ID: collection.ID, Title: collection.Title, Description: collection.Description, Cover: public.Cover, CoverItemIndex: public.CoverItemIndex, Items: public.Items, Status: "published", Revision: collection.Revision, Version: collection.Version, PublishedAt: now, Owner: collection.Owner}
-		versionRow := record(projectCollectionVersionKind, projectCollectionVersionKey(collection.ID, collection.Version), collection.Owner, now, publishedProjectCollectionStored{PublishedProjectCollection: out, Owner: collection.Owner, ReferenceOwners: retainedReferenceOwners(public.Items, collection.referenceOwners)})
+		request := projectCollectionPublication{CollectionID: id, Revision: revision, Version: collection.Version}
+		if chapters {
+			out.Layout, out.Chapters = projectCollectionChapterLayout, book.Chapters
+			request.PreviewTokenHash = tokenHash
+		}
+		snapshot := publishedProjectCollectionStored{
+			PublishedProjectCollection: out, Owner: collection.Owner, ReferenceOwners: retainedReferenceOwners(public.Items, public.referenceOwners),
+			ChapterSources: book.Sources,
+		}
+		if chapters {
+			snapshot.Status = projectCollectionChapterVersionStatus
+		}
+		versionRow := record(projectCollectionVersionKind, projectCollectionVersionKey(collection.ID, collection.Version), collection.Owner, now, snapshot)
 		versionRow.Content = collection.ID
 		if err = r.Insert(versionRow); err != nil {
 			return err
@@ -1039,7 +1112,7 @@ func (s *Service) PublishProjectCollection(ctx context.Context, scope Scope, id 
 		if err = r.Put(projectCollectionRecord(projectCollectionKind, collection, now)); err != nil {
 			return err
 		}
-		requestRow := record("project_collection_publication", requestID, collection.Owner, now, projectCollectionPublication{CollectionID: id, Revision: revision, Version: collection.Version})
+		requestRow := record("project_collection_publication", requestID, collection.Owner, now, request)
 		requestRow.Content = collection.ID
 		requestRow.Visitor = projectCollectionActorKey(scope.Actor)
 		if err = r.Insert(requestRow); err != nil {
@@ -1064,14 +1137,16 @@ func (s *Service) ReadPublishedProjectCollection(ctx context.Context, id string,
 		out.Owner = published.Owner
 		targets := make([]NativeReferenceTarget, 0, len(out.Items))
 		for _, item := range out.Items {
-			targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
+			if item.ContentID != "" {
+				targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
+			}
 		}
 		available, owners, err := s.projectCollectionSources(r, collectionReferenceScope(out.Owner, published.ReferenceOwners), targets)
 		if err != nil {
 			return err
 		}
-		items := make([]ProjectCollectionItem, 0, len(targets))
-		for position, target := range targets {
+		items := make([]ProjectCollectionItem, 0, len(out.Items))
+		for position, target := range out.Items {
 			key := contentKey(target.ContentID, target.ContentVersion)
 			item, ok := available[key]
 			if !ok || owners[key] != collectionReferenceOwner(out.Owner, published.ReferenceOwners, key) {

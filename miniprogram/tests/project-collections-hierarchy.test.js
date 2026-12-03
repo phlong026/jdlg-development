@@ -98,9 +98,11 @@ test('quick child creation sends only a name, owner and parent then expands the 
   });
   assert.equal(page.data.quickCreateOpen, false);
   assert.ok(page.data.expandedCollectionIDs.includes('root-a'));
+  assert.equal(page.data.managing, true);
+  assert.equal(page.data.managementPublishTarget.id, 'child-new');
 });
 
-test('management detail uses aggregate items but editing and publication still use direct items', async () => {
+test('editing the selected directory opens its direct items and parent', async () => {
   const detail = {
     ...collections[0],
     items: [{ content_id: 'direct', content_version: 1, title: '本级作品' }],
@@ -121,8 +123,84 @@ test('management detail uses aggregate items but editing and publication still u
   await page.selectManagementFilter({ currentTarget: { dataset: { id: 'child-a' } } });
   assert.deepEqual(Array.from(page.data.managementItems, item => item.content_id), ['child-work']);
   await page.editManagedCollection();
-  assert.deepEqual(Array.from(page.data.selectedItems, item => item.content_id), ['direct'], 'editor keeps the direct membership only');
-  assert.equal(page.draftInput().parent_id, '');
+  assert.equal(page.data.current.collection_id, 'child-a');
+  assert.deepEqual(Array.from(page.data.selectedItems, item => item.content_id), ['child-work']);
+  assert.equal(page.draftInput().parent_id, 'root-a');
+});
+
+test('adding from a scoped third level appends fixed versions and returns to the same target', async () => {
+  const base = { content_id: 'shared-case', content_version: 1, title: '已入合集作品', presentation: 'gallery' };
+  const next = { ...base, content_version: 2, title: '同一作品的新版本' };
+  const extra = { ...base, content_id: 'video-case', title: '第二个作品', presentation: 'video' };
+  const root = { ...collections[0], items: [extra], aggregate_items: [extra] };
+  const child = { ...collections[1], items: [] };
+  let third = { ...child, collection_id: 'third-a', parent_id: child.collection_id, title: '意大利轻奢', items: [base] };
+  const writes = [];
+  const { page, toasts } = runtime({
+    getCollection: async id => [root, child, third].find(folder => folder.collection_id === id),
+    listCandidates: async query => {
+      assert.equal(query.owner, third.owner_id);
+      return { items: [base, next, extra] };
+    },
+    saveCollection: async (input, id) => {
+      writes.push({ input, id });
+      third = { ...third, revision: 2, items: input.items.map(ref => [base, next, extra].find(work =>
+        work.content_id === ref.content_id && work.content_version === ref.content_version)) };
+      return third;
+    },
+    mediaURL: () => '',
+  });
+  page.visible = true; page.account = 'designer-session'; page.epoch = 1;
+  page.setData({ collections: page.folderSummaries([root, child, third]), ownerChoices: context.owner_choices });
+  const event = id => ({ currentTarget: { dataset: { id } } });
+  await page.openManagement(event(root.collection_id));
+  await page.selectManagementFilter(event(third.collection_id));
+  assert.equal(page.data.managementPublishTarget.path, '自建房案例 / 两层别墅 / 意大利轻奢');
+  await page.addManagedContent();
+  assert.equal(page.data.current.collection_id, third.collection_id);
+  page.toggleCandidate({ currentTarget: { dataset: { id: base.content_id, version: base.content_version } } });
+  assert.deepEqual(toasts, ['该版本已在当前合集']);
+  page.toggleUnaddedCandidates();
+  page.pickCandidateType({ detail: { value: 1 } });
+  assert.deepEqual(Array.from(page.data.candidates.filter(item => !item.hidden), item => item.source_key), ['shared-case:2']);
+  page.selectLoadedCandidates();
+  assert.equal(page.data.addedCount, 1);
+  page.pickCandidateType({ detail: { value: 0 } });
+  page.selectLoadedCandidates();
+  assert.equal(page.data.addedCount, 2);
+  await page.saveManagedAdditions();
+  assert.equal(writes[0].id, third.collection_id);
+  assert.equal(writes[0].input.parent_id, child.collection_id);
+  assert.deepEqual(Array.from(writes[0].input.items, item => [item.content_id, item.content_version]), [
+    [base.content_id, 1], [next.content_id, 2], [extra.content_id, 1],
+  ]);
+  assert.equal(page.data.managing, true);
+  assert.equal(page.data.managementPublishTarget.id, third.collection_id);
+  assert.equal(page.data.managementSourceItems.length, 3);
+  assert.match(page.data.notice, /已添加 2 个作品/);
+  await page.selectManagementFilter(event('all'));
+  assert.deepEqual(Array.from(page.fileLocations(extra), folder => folder.collection_id).sort(), [root.collection_id, third.collection_id]);
+});
+
+test('the detail shares the selected fixed version even after draft edits and hides revoked versions', async () => {
+  const root = { ...collections[0], status: 'published', version: 8, items: [] };
+  const child = { ...collections[1], status: 'published', version: 4, items: [] };
+  const third = { ...child, collection_id: 'third-a', parent_id: child.collection_id, version: 3, revision: 12 };
+  const { page, navigations } = runtime({
+    getCollection: async id => [root, child, third].find(folder => folder.collection_id === id),
+    mediaURL: () => '',
+  });
+  page.visible = true; page.account = 'designer-session'; page.epoch = 1;
+  page.setData({ collections: [root, child, third] });
+  const event = id => ({ currentTarget: { dataset: { id } } });
+  await page.openManagement(event(root.collection_id));
+  await page.selectManagementFilter(event(third.collection_id));
+  page.shareManagedPublished();
+  third.status = 'draft';
+  third.revoked_through_version = 3;
+  await page.selectManagementFilter(event(third.collection_id));
+  page.shareManagedPublished();
+  assert.deepEqual(navigations, ['/pages/collectionreader/collectionreader?collection_id=third-a&collection_version=3']);
 });
 
 test('a root with children is blocked from local deletion and publication copy says it publishes the current level', () => {
@@ -137,6 +215,102 @@ test('a root with children is blocked from local deletion and publication copy s
   assert.match(template, /共享发布/);
   assert.match(template, /标签管理/);
   assert.match(template, /新建子合集/);
+});
+
+test('renaming the active collection updates the visible target and breadcrumb', async () => {
+  const root = { ...collections[0], items: [] };
+  const child = { ...collections[1], items: [] };
+  let third = { ...child, collection_id: 'third-a', parent_id: child.collection_id, title: '旧名称' };
+  const { page } = runtime({
+    getCollection: async id => [root, child, third].find(folder => folder.collection_id === id),
+    listCollections: async () => ({ items: [root, child, third] }),
+    saveCollection: async input => { third = { ...third, title: input.title }; return third; },
+    mediaURL: () => '',
+  });
+  page.visible = true; page.account = 'designer-session'; page.epoch = 1;
+  page.setData({ collections: [root, child, third] });
+  await page.openManagement({ currentTarget: { dataset: { id: third.collection_id } } });
+  await page.changeCollection(third, { title: '新名称' }, '合集已重命名');
+  assert.equal(page.data.managementPublishTarget.title, '新名称');
+  assert.equal(page.data.managementPublishTarget.path, '自建房案例 / 两层别墅 / 新名称');
+});
+
+test('confirmation returns to the same third level when its final public item expires', async () => {
+  const work = { content_id: 'old-example', content_version: 2, available: true };
+  const root = { ...collections[0], items: [] };
+  const child = { ...collections[1], items: [] };
+  let third = { ...child, collection_id: 'third-a', parent_id: child.collection_id, title: '即将失效', items: [work] };
+  const savedIDs = [];
+  const { page } = runtime({
+    getCollection: async id => [root, child, third].find(folder => folder.collection_id === id),
+    listCollections: async () => ({ items: [root, child, third] }),
+    previewCollection: async () => ({ collection: third, preview_token: 'pending' }),
+    publishCollection: async () => {
+      throw Object.assign(new Error('作品已失效'), { statusCode: 404, data: {
+        reason: 'project_collection_sources_unavailable', unavailable_items: [work],
+      } });
+    },
+    saveCollection: async (input, id) => { savedIDs.push(id); third = { ...third, revision: 2, items: input.items }; return third; },
+    mutationKey: () => 'publish-key', mediaURL: () => '',
+  });
+  page.visible = true; page.account = 'designer-session'; page.epoch = 1;
+  page.setData({ collections: [root, child, third], ownerChoices: context.owner_choices });
+  const event = id => ({ currentTarget: { dataset: { id } } });
+  await page.openManagement(event(root.collection_id));
+  await page.selectManagementFilter(event(third.collection_id));
+  await page.previewManagedCollection();
+  assert.ok(page.data.preview);
+  await page.publishCurrent();
+  assert.deepEqual(savedIDs, [third.collection_id]);
+  assert.equal(page.data.managing, true);
+  assert.equal(page.data.preview, null);
+  assert.equal(page.data.managementPublishTarget.id, third.collection_id);
+  assert.equal(page.data.managementPublishTarget.count, 0);
+  assert.match(page.data.error, /可公开作品/);
+});
+
+test('an empty root can preview and publish selected chapters while keeping its own draft empty', async () => {
+  const work = { content_id: 'published-example', content_version: 2, available: true };
+  let root = { ...collections[0], items: [], direct_count: 0, status: 'draft' };
+  const section = { ...collections[1], sort_order: 300, items: [work] };
+  const third = { ...section, collection_id: 'third-a', parent_id: section.collection_id, title: '客厅风格', items: [work] };
+  const skipped = { ...collections[2], sort_order: 200, items: [work] };
+  const pending = [], confirmed = [];
+  const preview = {
+    layout: 'chapters', preview_token: 'book-preview-token',
+    chapters: [{ title: section.title, start: 0, count: 1 }, { title: third.title, start: 1, count: 1 }],
+    collection: { ...root, items: [work, work] },
+  };
+  const folders = () => [root, section, third, skipped, collections[3]];
+  const { page, navigations } = runtime({
+    getCollection: async id => folders().find(folder => folder.collection_id === id),
+    listCollections: async () => ({ items: folders() }),
+    previewCollectionChapters: async (...args) => { pending.push(args); return preview; },
+    publishCollectionChapters: async (id, revision, token, key) => {
+      confirmed.push([id, revision, token, key]);
+      root = { ...root, version: 1, revision: 2, status: 'published' };
+      return { ...root, layout: 'chapters', chapters: preview.chapters, items: [work, work] };
+    },
+    mutationKey: () => 'book-publish-key', mediaURL: () => '',
+  });
+  page.visible = true; page.account = 'designer-session'; page.epoch = 1;
+  page.setData({ collections: folders(), ownerChoices: context.owner_choices });
+  await page.openManagement({ currentTarget: { dataset: { id: root.collection_id } } });
+  page.choosePublishScope();
+  assert.equal(page.data.publishRangeOpen, true);
+  assert.equal(page.data.managementPublishTarget.count, 0);
+  page.selectPublishChapters({ detail: { value: [third.collection_id, section.collection_id, 'out-of-tree'] } });
+  await page.previewSelectedChapters();
+  assert.deepEqual(Array.from(pending[0][2]), [section.collection_id, third.collection_id]);
+  assert.deepEqual(Array.from(page.data.preview.collection.items, row => row.chapterTitle), [section.title, third.title]);
+  assert.equal(new Set(page.data.preview.collection.items.map(row => row.source_key)).size, 2);
+  await page.publishCurrent();
+  assert.deepEqual(confirmed, [[root.collection_id, 1, 'book-preview-token', 'book-publish-key']]);
+  assert.equal(page.data.managing, true);
+  assert.equal(page.data.managementCollection.items.length, 0);
+  assert.equal(page.data.managementPublishTarget.publishedVersion, 1);
+  page.openCollectionVisits();
+  assert.match(navigations[0], /sharevisits\?tab=materials&collection_id=root-a&collection_version=1/);
 });
 
 test('management detail searches titles and opens each note through its correct private or fixed-version route', async () => {

@@ -158,6 +158,29 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 		out, err := svc.PublishProjectCollection(c.Request.Context(), scope(c), c.Param("id"), input.Revision, input.PreviewToken, input.Key)
 		projectCollectionResponse(c, out, err)
 	})
+	collections.POST("/:id/chapters/preview", func(c *gin.Context) {
+		var input struct {
+			Revision int      `json:"expected_revision"`
+			Chapters []string `json:"chapter_ids"`
+		}
+		if !trackingBindLimit(c, &input, 128<<10) {
+			return
+		}
+		out, err := svc.PreviewProjectCollectionChapters(c.Request.Context(), scope(c), c.Param("id"), input.Revision, input.Chapters)
+		projectCollectionResponse(c, out, err)
+	})
+	collections.POST("/:id/chapters/publish", func(c *gin.Context) {
+		var input struct {
+			Revision     int    `json:"expected_revision"`
+			PreviewToken string `json:"preview_token"`
+			Key          string `json:"idempotency_key"`
+		}
+		if !trackingBind(c, &input) {
+			return
+		}
+		out, err := svc.PublishProjectCollectionChapters(c.Request.Context(), scope(c), c.Param("id"), input.Revision, input.PreviewToken, input.Key)
+		projectCollectionResponse(c, out, err)
+	})
 	collections.POST("/:id/revoke", func(c *gin.Context) {
 		var input struct {
 			Revision int    `json:"expected_revision"`
@@ -202,6 +225,14 @@ func registerPublicProjectCollectionHandlers(group *gin.RouterGroup, svc *tracki
 	collections.GET("/:id/versions/:version", func(c *gin.Context) {
 		version, _ := strconv.Atoi(c.Param("version"))
 		out, err := svc.ReadPublishedProjectCollection(c.Request.Context(), c.Param("id"), version)
+		if errors.Is(err, tracking.ErrProjectCollectionWithdrawn) {
+			c.AbortWithStatusJSON(http.StatusNotFound, gin.H{
+				"code": http.StatusNotFound,
+				"msg":  "合集已撤回",
+				"data": gin.H{"reason": "project_collection_withdrawn"},
+			})
+			return
+		}
 		if err == nil && out.CuratorID > 0 {
 			out.CuratorName = collectionCuratorNames(c.Request.Context(), []int64{out.CuratorID}, profiles)[out.CuratorID]
 		}

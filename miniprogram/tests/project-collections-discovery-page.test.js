@@ -38,7 +38,18 @@ function runtime(overrides = {}) {
       navigateTo(options) { navigations.push(options.url); }, showToast() {},
     },
   });
-  const page = { ...definition, data: { ...definition.data, __profileAccessMounted: true }, setData(patch, callback) { Object.assign(this.data, patch); callback?.(); } };
+  const page = {
+    ...definition,
+    data: { ...definition.data, __profileAccessMounted: true },
+    setData(patch, callback) {
+      for (const [key, value] of Object.entries(patch)) {
+        const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.');
+        const target = parts.slice(0, -1).reduce((row, part) => row[part], this.data);
+        target[parts.at(-1)] = value;
+      }
+      callback?.();
+    },
+  };
   return { page, navigations, switchAccount() { token = 'account-b'; } };
 }
 
@@ -50,6 +61,49 @@ test('mine sorts root folders and their children by original creation time', () 
   assert.deepEqual(Array.from(page.data.directoryRows, item => item.collection_id), ['new-root', 'old-root']);
   page.toggleCollection({ currentTarget: { dataset: { id: 'new-root' } } });
   assert.deepEqual(Array.from(page.data.directoryRows, item => item.collection_id), ['new-root', 'new-child', 'old-child', 'old-root']);
+});
+
+test('recent updates sort only siblings and manual order remains the default', () => {
+  const { page } = runtime();
+  const roots = [
+    { collection_id: 'a', title: '已发主册', status: 'published', version: 3, sort_order: 20, updated_at: '2026-12-01T09:20:00' },
+    { collection_id: 'b', title: '草稿主册', status: 'draft', sort_order: 10, updated_at: '2026-12-03T13:45:00' },
+    { collection_id: 'c', title: '撤回子册', status: 'revoked', parent_id: 'a', sort_order: 30, updated_at: '2026-12-02T08:05:00' },
+    { collection_id: 'd', title: '子册', status: 'draft', parent_id: 'a', sort_order: 10, updated_at: '2026-12-03T17:00:00' },
+    { collection_id: 'e', title: '旧数据', parent_id: 'd', sort_order: 10, updated_at: 'bad-date' },
+  ];
+  page.setData({ collections: roots, expandedCollectionIDs: ['a', 'd'] });
+  page.rebuildCollectionTree();
+  const ids = () => Array.from(page.data.directoryRows, row => row.collection_id);
+  assert.deepEqual(ids(), ['a', 'c', 'd', 'e', 'b']);
+  assert.deepEqual(Array.from(page.data.directoryRows, row => row.statusLabel), ['已发布', '已撤回', '草稿', '草稿', '草稿']);
+  assert.equal(page.data.directoryRows[0].updatedLabel, '2026-12-01 09:20');
+  assert.equal(page.data.directoryRows[3].updatedLabel, '');
+  page.changeCollectionSort({ detail: { value: '1' } });
+  assert.deepEqual(ids(), ['b', 'a', 'd', 'e', 'c']);
+  assert.deepEqual(Array.from(page.data.directoryRows, row => row.depth), [1, 1, 2, 3, 2]);
+  assert.deepEqual(Array.from(page.data.collections, row => row.sort_order), [20, 10, 30, 10, 10]);
+  page.changeCollectionSort({ detail: { value: '0' } });
+  assert.deepEqual(ids(), ['a', 'c', 'd', 'e', 'b']);
+});
+
+test('colleague covers accept native public paths and use a folder on image failure', async () => {
+  const { page } = runtime({
+    discoverCollections: async () => discoveryPage([published, {
+      ...published,
+      collection_id: 'should-not-display-private-cover',
+      cover: { url: '/api/v1/miniprogram/workbench/media/' + 'a'.repeat(32) + '/cover' },
+    }]),
+  });
+  await page.onShow();
+  await page.switchCollectionTab(tabEvent('others'));
+  const cover = page.data.discoverItems[0].cover_url;
+  assert.match(cover, /tracking\/project-collections\/public-source/);
+  assert.equal(page.data.discoverItems[1].cover_url, '');
+  page.onCollectionListCoverError({ currentTarget: { dataset: { list: 'others', id: published.collection_id, src: 'old-image' } } });
+  assert.equal(page.data.discoverItems[0].cover_url, cover);
+  page.onCollectionListCoverError({ currentTarget: { dataset: { list: 'others', id: published.collection_id, src: cover } } });
+  assert.equal(page.data.discoverItems[0].cover_url, '');
 });
 
 test('public pagination keeps server order and discards responses after tab or account changes', async () => {
@@ -78,14 +132,6 @@ test('public pagination keeps server order and discards responses after tab or a
   await previous;
   assert.equal(page.data.collectionTab, 'mine');
   assert.equal(page.data.discoverItems.length, 0);
-});
-
-test('discovery uses the folder icon without preparing media downloads', async () => {
-  const { page } = runtime();
-  await page.onShow();
-  await page.switchCollectionTab(tabEvent('others'));
-  assert.equal(page.data.discoverItems[0].title, published.title);
-  assert.equal(page.data.discoverItems[0].cover_url, undefined);
 });
 
 test('organization discovery loads member pages on demand and filters by the selected publisher', async () => {
@@ -444,14 +490,15 @@ test('native collection page keeps the two tabs and the public preview and copy 
   const data = { __profileAccessMounted: true, collectionTab: 'others', discoverItems: [{ ...published, cover_url: 'https://api.jiadilingguang.com/cover/public-source' }], discoverMemberChoices: [{ member_id: '', display_name: '全部成员' }, { member_id: '43', display_name: '好先森' }], ownerChoices: [{}], collections: [], collectionTree: [] };
   const tree = JSON.stringify(render(data));
   assert.match(tree, /"children":\["我的"\]/);
-  assert.match(tree, /"children":\["他人"\]/);
+  assert.match(tree, /"children":\["同事合集"\]/);
   assert.match(tree, /查看公开合集/);
   assert.match(tree, /复制到我的合集/);
-  assert.match(tree, /folder-icon/);
-  assert.doesNotMatch(tree, /cover\/public-source/);
+  assert.match(tree, /cover\/public-source/);
+  const fallback = JSON.stringify(render({ ...data, discoverItems: [{ ...published, cover_url: '' }] }));
+  assert.match(fallback, /folder-icon/);
   assert.match(tree, /发布人：好先森/);
   assert.doesNotMatch(tree, /标签管理|新建合集/);
-  assert.doesNotMatch(JSON.stringify(render({ ...data, collectionTab: 'mine', pendingItem: { title: '原有笔记' } })), /"children":\["他人"\]/);
+  assert.doesNotMatch(JSON.stringify(render({ ...data, collectionTab: 'mine', pendingItem: { title: '原有笔记' } })), /"children":\["同事合集"\]/);
 });
 
 test('native collection tree renders folders and retained withdrawn status across three levels', { skip: !fs.existsSync(compiler) }, () => {
@@ -465,14 +512,19 @@ test('native collection tree renders folders and retained withdrawn status acros
   const tree = JSON.stringify(render({
     __profileAccessMounted: true,
     collectionTab: 'mine',
+    collectionSortLabels: ['手动顺序', '最近更新'],
+    collectionSortIndex: 0,
     collections: [{ collection_id: 'root-with-cover' }],
     directoryRows: [
-      { collection_id: 'root-with-cover', depth: 1, title: '建筑', total_count: 2, child_count: 1, cover_url: 'wxfile://root-cover' },
+      { collection_id: 'root-with-cover', depth: 1, title: '建筑', total_count: 2, child_count: 1, cover_url: 'wxfile://root-cover', statusLabel: '已发布', updatedLabel: '2026-12-03 09:00' },
       { collection_id: 'child', depth: 2, title: '风格目录', child_count: 1 },
-      { collection_id: 'grand', depth: 3, title: '法式案例', status: 'revoked' },
+      { collection_id: 'grand', depth: 3, title: '法式案例', status: 'revoked', statusLabel: '已撤回' },
     ],
   }));
-  assert.doesNotMatch(tree, /wxfile:\/\/root-cover/);
+  assert.match(tree, /wxfile:\/\/root-cover/);
+  assert.match(tree, /2026-12-03 09:00/);
+  assert.match(tree, /手动顺序/);
+  assert.match(tree, /folder-icon/);
   assert.match(tree, /法式案例/);
   assert.match(tree, /已撤回/);
 });

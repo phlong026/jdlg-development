@@ -143,23 +143,59 @@ test('collection page keeps the rendered list during same-account foreground ref
   assert.equal(page.data.collections[0].title, '刷新合集');
 });
 
-test('collection directories show folders without requesting a cover per folder', async () => {
-  const downloads = [];
+test('mine signs only near-viewport covers, limits requests and falls back to a folder', async () => {
+  const downloads = [], observers = [];
+  const mediaPrefix = 'https://api.jiadilingguang.com/api/v1/miniprogram/workbench/media/';
+  const rows = Array.from({ length: 8 }, (_, index) => ({
+    collection_id: 'collection-' + index,
+    title: '案例 ' + index,
+    cover: { url: mediaPrefix + String(index).repeat(32) + '/cover' },
+    created_at: '2026-12-03T09:30:00',
+  }));
   const api = {
     workbenchContext: async () => ({ owners: ['owner-a'], owner_choices: [] }),
-    listCollections: async () => ({ items: [{ collection_id: 'collection-0001', version: 1, cover: { url: '/cover-workbench' } }] }),
-    mediaURL: value => value,
+    listCollections: async () => ({ items: rows }),
+    mediaURL: (url, rendition) => { assert.equal(rendition, 'private-cover'); return url; },
   };
-  const { page } = pageRuntime(api, undefined, url => { downloads.push(url); return Promise.resolve('wxfile://unused'); });
+  const { page, storage, wx } = pageRuntime(api, undefined, url => new Promise((resolve, reject) => {
+    downloads.push({ url, resolve, reject });
+  }));
+  wx.createIntersectionObserver = () => {
+    const observer = {
+      relativeToViewport() { return this; },
+      observe(selector, callback) { this.selector = selector; this.callback = callback; },
+      disconnect() { this.disconnected = true; },
+    };
+    observers.push(observer);
+    return observer;
+  };
   await page.onShow();
-  assert.equal(page.data.directoryRows[0].collection_id, 'collection-0001');
-  assert.deepEqual(downloads, []);
-  const template = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxml'), 'utf8');
-  const folders = template.slice(0, template.indexOf('<block wx:elif="{{managing}}">'));
-  assert.match(folders, /folder-icon/);
-  assert.doesNotMatch(folders, /<image|暂无封面/);
-  assert.match(template, /data-field="managementItems"/);
-  assert.match(template, /data-field="selectedItems"/);
+  assert.equal(downloads.length, 0, 'private covers must not prefetch');
+  assert.equal(observers[0].selector, '.tree-row');
+  assert.ok(page.data.directoryRows.every(row => !row.cover_url));
+  const observe = (index, ratio) => observers[0].callback({ dataset: { key: 'collection-' + index }, intersectionRatio: ratio });
+  for (let index = 0; index < 6; index++) observe(index, 1);
+  assert.equal(downloads.length, 4);
+  observe(5, 0);
+  downloads[0].resolve('wxfile://signed-preview');
+  downloads[1].reject(new Error('封面不可用'));
+  await tick();
+  const image = id => page.data.directoryRows.find(row => row.collection_id === id);
+  assert.equal(downloads.length, 5, 'offscreen queued work does not start');
+  assert.equal(downloads[4].url, rows[4].cover.url);
+  assert.equal(image('collection-0').cover_url, 'wxfile://signed-preview');
+  assert.equal(image('collection-1').cover_url, '');
+  downloads[3].resolve(rows[3].cover.url);
+  await tick();
+  assert.equal(image('collection-3').cover_url, '', 'a raw workbench URL must never reach an image component');
+  page.onCollectionListCoverError({ currentTarget: { dataset: { list: 'mine', id: 'collection-0', src: 'wxfile://signed-preview' } } });
+  assert.equal(image('collection-0').cover_url, '', 'image rendering failure uses fallback');
+  storage.token = 'different-account';
+  await page.onShow();
+  downloads[2].resolve('wxfile://old-account');
+  await tick();
+  assert.equal(observers[0].disconnected, true);
+  assert.ok(page.data.directoryRows.every(row => row.cover_url !== 'wxfile://old-account'));
 });
 
 test('collection owner picker shows labels but saves the authorized owner ID', async () => {
@@ -337,6 +373,7 @@ test('collection reader filters and sorts the full manifest while opening its or
   page.onLoad({ collection_id: 'collection-large', collection_version: '2' });
   await tick();
   assert.equal(page.data.columns.flat().length, 24);
+  assert.deepEqual(Array.from(page.data.chapters), []);
   assert.equal(page.data.hasMore, true);
   page.setTypeFilter({ currentTarget: { dataset: { type: 'video' } } });
   page.setSort({ detail: { value: 1 } });
@@ -356,6 +393,130 @@ test('collection reader filters and sorts the full manifest while opening its or
   assert.equal(page.data.columns.flat().length, 0);
   const template = fs.readFileSync(path.join(root, 'pages/collectionreader/collectionreader.wxml'), 'utf8');
   assert.match(template, /data-index="{{item.index}}"/);
+});
+
+test('collection chapters keep global item positions across filters, sort and returning to the reader', async () => {
+  const first = { title: '山居廊下', available: true, presentation: 'video', published_at: '2026-01-01T00:00:00Z' };
+  const second = { title: '夜景图', available: true, presentation: 'gallery', published_at: '2026-01-02T00:00:00Z' };
+  const opened = [];
+  const { page, navigations } = readerRuntime({
+    readPublishedCollection: async () => ({
+      collection_id: 'collection-book', version: 7, layout: 'chapters', title: '两套设计案例',
+      chapters: [{ title: '建筑外观', start: 0, count: 1 }, { title: '庭院风格', start: 2, count: 2 }],
+      items: [first, { available: false }, first, second],
+    }),
+    openPublishedItem: async (id, version, position) => {
+      opened.push(position);
+      return { route_key: 'pages/contentreader/contentreader', path: '/pages/contentreader/contentreader?collection_id=' + id + '&collection_version=' + version + '&content_id=content-shared&content_version=4&item_position=' + position };
+    },
+  }, 'verified-token-b');
+  const positions = () => Array.from(page.data.columns.flat(), item => item.index);
+  page.onLoad({ collection_id: 'collection-book', collection_version: '7' });
+  page.onShow();
+  await tick();
+  assert.deepEqual(positions(), [0]);
+  assert.equal(page.data.chapterStart, 0);
+  page.selectChapter({ currentTarget: { dataset: { start: 2 } } });
+  assert.equal(page.data.chapterStart, 2);
+  assert.deepEqual(positions(), [2, 3]);
+  page.setSort({ detail: { value: 1 } });
+  assert.deepEqual(positions(), [3, 2]);
+  page.setTypeFilter({ currentTarget: { dataset: { type: 'video' } } });
+  assert.deepEqual(positions(), [2]);
+  await page.openItem({ currentTarget: { dataset: { index: 0 } } });
+  await page.openItem({ currentTarget: { dataset: { index: 2 } } });
+  assert.deepEqual(opened, [2], 'another chapter and its duplicate never replace the visible card');
+  assert.match(navigations[0], /collection_version=7&content_id=content-shared&content_version=4&item_position=2&st=verified-token-b$/);
+  assert.match(page.onShareAppMessage().path, /collection_id=collection-book&collection_version=7$/);
+  page.onHide();
+  page.onShow();
+  await tick();
+  assert.equal(page.data.chapterStart, 2);
+  assert.deepEqual(positions(), [2]);
+});
+
+test('a withdrawn chapter is removed on item recheck and whole collection withdrawal clears the reader', async () => {
+  const { page, toasts, navigations } = readerRuntime({
+    readPublishedCollection: async () => {
+      if (revocation) throw revocation;
+      return {
+        collection_id: 'collection-book', version: 2, layout: 'chapters',
+        chapters: hidden ? [{ title: '仍可查看', start: 1, count: 1 }] : [{ title: '即将撤回', start: 0, count: 1 }, { title: '仍可查看', start: 1, count: 1 }],
+        items: [{ title: '私密材料', available: !hidden }, { title: '公开资料', available: true }],
+      };
+    },
+    openPublishedItem: async () => {
+      hidden = true;
+      throw Object.assign(new Error('合集作品不可访问'), { statusCode: 404, data: { reason: 'project_collection_item_unavailable' } });
+    },
+  });
+  let hidden = false;
+  let revocation;
+  page.onLoad({ collection_id: 'collection-book', collection_version: '2' });
+  await tick();
+  assert.equal(page.data.chapterStart, 0);
+  await page.openItem({ currentTarget: { dataset: { index: 0 } } });
+  assert.deepEqual(Array.from(page.data.chapters, chapter => chapter.title), ['仍可查看']);
+  assert.equal(page.data.chapterStart, 1);
+  assert.equal(page.data.matchingCount, 1);
+  assert.equal(page.data.items[0].title, '');
+  assert.match(toasts[0], /作品已失效/);
+  assert.equal(navigations.length, 0);
+
+  for (const error of [
+    Object.assign(new Error('request failed'), { statusCode: 404, data: { reason: 'project_collection_withdrawn' } }),
+    Object.assign(new Error('合集已撤回'), { statusCode: 404 }),
+  ]) {
+    revocation = error;
+    await page.loadCollection();
+    assert.equal(page.data.contentReady, false);
+    assert.equal(page.data.chapters.length, 0);
+    assert.equal(page.data.collection, null);
+    assert.match(page.data.error, /合集已撤回/);
+  }
+});
+
+test('a book with no readable chapters keeps the cover and has no work or share action', async () => {
+  const { page } = readerRuntime({
+    readPublishedCollection: async () => ({
+      collection_id: 'collection-book', version: 2, title: '案例册', layout: 'chapters',
+      chapters: [], items: [{ title: '孤立项', available: true }],
+    }),
+  });
+  page.onLoad({ collection_id: 'collection-book', collection_version: '2' });
+  await tick();
+  assert.equal(page.data.collection.title, '案例册');
+  assert.equal(page.data.availableCount, 0);
+  assert.equal(page.data.matchingCount, 0);
+  assert.equal(page.data.chapters.length, 0);
+  assert.equal(page.onShareAppMessage().path, undefined);
+});
+
+test('native collection reader renders the selected chapter and an empty book state', t => {
+  const compiler = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
+  if (!fs.existsSync(compiler)) return t.skip('WXML compiler unavailable');
+  const file = './pages/collectionreader/collectionreader.wxml';
+  const { execFileSync } = require('node:child_process');
+  const source = execFileSync(compiler, [file], { cwd: root, encoding: 'utf8', timeout: 10000 });
+  const context = { window: {}, console };
+  vm.runInNewContext(source, context);
+  const render = context.$gwx(file);
+  const data = {
+    __profileAccessMounted: true, collection: { layout: 'chapters', title: '案例册', curator_name: '整理人甲' },
+    chapters: [{ start: 0, count: 1, title: '建筑外观', availableCount: 1 }, { start: 2, count: 1, title: '空间风格', availableCount: 1 }],
+    chapterStart: 2, availableCount: 2, matchingCount: 1, sortLabels: ['合集顺序'],
+    columns: [[{ index: 2, available: true, title: '外廊照片' }], []],
+  };
+  const tree = JSON.stringify(render(data));
+  assert.match(tree, /章节目录/);
+  assert.match(tree, /chapter-2.*chapter-tab active/);
+  assert.match(tree, /建筑外观/);
+  assert.match(tree, /空间风格/);
+  assert.match(tree, /外廊照片/);
+  assert.match(tree, /整理人甲/);
+  const emptyTree = JSON.stringify(render({ ...data, chapters: [], matchingCount: 0, availableCount: 0, friendShareState: 'plain' }));
+  assert.match(emptyTree, /此合集暂无可浏览的章节/);
+  assert.doesNotMatch(emptyTree, /章节目录|外廊照片|普通分享/);
 });
 
 test('collection reader renders before optional covers, bounds downloads and isolates a failed image', async () => {
@@ -840,11 +1001,11 @@ test('saving a selected work updates the directory without fetching its folder c
     [work], url => new Promise(resolve => pending.push(resolve)));
   await page.saveDraft();
   assert.equal(page.data.directoryRows[0].collection_id, 'collection-late-cover');
-  assert.equal(page.data.directoryRows[0].cover_url, undefined);
+  assert.equal(page.data.directoryRows[0].cover_url, '');
   page.closeEditor();
   pending.forEach(resolve => resolve('wxfile://tmp/stored-cover'));
   await tick();
-  assert.equal(page.data.directoryRows[0].cover_url, undefined);
+  assert.equal(page.data.directoryRows[0].cover_url, '');
 });
 
 function sourceUnavailable(items) {

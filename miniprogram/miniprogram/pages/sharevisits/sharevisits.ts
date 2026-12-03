@@ -4,6 +4,11 @@ const api = require('../../utils/phase3-api');
 const { visitorPresentation } = require('./visitor-presentation');
 function routeValue(value) { try { return decodeURIComponent(String(value || '')); } catch (_) { return String(value || ''); } }
 const { resolveProtectedMediaURL } = require('../../utils/protected-media');
+const COLLECTION_READER = 'pages/collectionreader/collectionreader';
+function publishedVersion(value) {
+  const version = Number(value || 0);
+  return Number.isSafeInteger(version) && version > 0 ? version : 0;
+}
 
 function resolveTrackingCover(asset) {
   if (!asset.url) return asset.media_id ? api.downloadWorkbenchMedia(asset.media_id) : '';
@@ -120,6 +125,8 @@ Page({
     customerViewMode: 'visits', customerVisits: [], customerVisitsCursor: '', customerVisitsAsOf: '', customerVisitLoading: true, customerVisitLoadingMore: false, customerVisitError: '',
     customers: [], customers_cursor: '', customers_as_of: '', customerQuery: '', customerIntent: '', customerLoading: true, customerLoadingMore: false, customerError: '',
     materials: [], materials_cursor: '', materials_as_of: '', materialQuery: '', materialLoading: false, materialLoadingMore: false, materialError: '', materialsLoaded: false,
+    materialKind: 'content', collectionID: '', collectionTitle: '', collectionVersion: 0,
+    collectionVersionValues: [0], collectionVersionLabels: ['全部版本'], collectionVersionIndex: 0,
     shareQuery: '', loading: false, loadingMore: false, error: '', denied: false, loginRequired: false,
     items: [], next_cursor: '', as_of: '', metric_version: '', sharesLoaded: false, shareSwipeID: '', deletingShareID: '',
   },
@@ -127,6 +134,8 @@ Page({
     this._tokenInitialized = false;
     const tab = ['customers', 'materials', 'shares'].includes(options && options.tab) ? options.tab : 'customers';
     const version = Number(options && options.content_version || 0);
+    const collectionParam = routeValue(options && options.collection_id);
+    const collectionID = tab === 'materials' && /^[a-zA-Z0-9_:-]{8,128}$/.test(collectionParam) ? collectionParam : '';
     const validDate = value => value && !Number.isNaN(new Date(routeValue(value)).getTime()) ? routeValue(value) : '';
     const hasRange = options && options.range_index !== undefined;
     const rangeIndex = hasRange ? Number(options.range_index) : this.data.rangeIndex;
@@ -141,6 +150,10 @@ Page({
     this.setData({ rangeIndex: normalizedIndex, filterStart: routedStart || rollingRange.start, filterEnd: routedEnd || rollingRange.end, customStartDate: localDate(routedStart || rollingRange.start), customEndDate: localDate(routedEnd || rollingRange.end) });
     const routedMode = options && options.view_mode === 'people' ? 'people' : 'visits';
     this.setData({ activeTab: tab, navigationTitle: '客户意向', customerViewMode: routedMode, contentFilter: routeValue(options && options.content_id), contentVersion: Number.isInteger(version) && version > 0 ? version : 0, contentRoute: routeValue(options && options.route_key), contentTitle: routeValue(options && options.title), shareWindowCursor: routedShareCursor, shareWindowIndex: 0 });
+    if (collectionID) {
+      this.setData({ collectionID, collectionTitle: routeValue(options.title), materialKind: 'collection', navigationTitle: '合集访问', contentFilter: '', contentVersion: 0, contentRoute: '', contentTitle: '' });
+      this.setCollectionVersions([], publishedVersion(options.collection_version));
+    }
     const contextAccount = String(wx.getStorageSync('token') || '');
     const channel = this.getOpenerEventChannel && this.getOpenerEventChannel();
     if (channel && channel.on) channel.on('materialContext', summary => {
@@ -192,16 +205,16 @@ Page({
     if (this._loadedTabs) this._loadedTabs.materials = false;
     return true;
   },
-  filterQuery() {
+  filterQuery(includeContent = true) {
     const query = {};
     if (this.data.shareWindowCursor && this.data.activeTab !== 'shares') query.share_cursor = this.data.shareWindowCursor;
     if (this.data.filterStart) query.start = this.data.filterStart;
     if (this.data.filterEnd) query.end = this.data.filterEnd;
-    if (this.data.contentFilter) {
+    if (includeContent && this.data.contentFilter) {
       query.content_id = this.data.contentFilter;
       if (this.data.contentVersion) query.content_version = this.data.contentVersion;
     }
-    if (this.data.contentRoute) query.route_key = this.data.contentRoute;
+    if (includeContent && this.data.contentRoute) query.route_key = this.data.contentRoute;
     return query;
   },
   selectRange(event) {
@@ -236,12 +249,37 @@ Page({
   selectSource(event) { const index = Number(event.detail.value), channel = ['', 'app_message', 'timeline', 'unknown'][index]; if (channel === undefined) return; this.setData({ sourceIndex: index, customerChannel: channel }); return this.loadCustomerVisits(true); },
   selectSort(event) { const index = Number(event.detail.value); if (index < 0 || index > 2) return; this.setData({ sortIndex: index }); return this.loadCustomers(true); },
   setMaterialQuery(event) { this.setData({ materialQuery: event.detail.value }); },
+  switchMaterialKind(event) {
+    const kind = event.currentTarget.dataset.kind;
+    if (this.data.collectionID || !['content', 'collection'].includes(kind) || kind === this.data.materialKind) return;
+    this.setData({ materialKind: kind, materialQuery: '', materials: [] });
+    return this.loadMaterials(true);
+  },
+  setCollectionVersions(versions, selected = this.data.collectionVersion) {
+    const known = new Set(versions.map(publishedVersion).filter(Boolean));
+    if (selected) known.add(selected);
+    const values = [0, ...Array.from(known).sort((a, b) => b - a)];
+    this.setData({ collectionVersion: selected, collectionVersionValues: values,
+      collectionVersionLabels: values.map(version => version ? 'V' + version : '全部版本'),
+      collectionVersionIndex: values.indexOf(selected) });
+  },
+  selectCollectionVersion(event) {
+    const index = Number(event.detail.value);
+    const version = this.data.collectionVersionValues[index];
+    if (!this.data.collectionID || version === undefined || version === this.data.collectionVersion) return;
+    this.setData({ collectionVersion: version, collectionVersionIndex: index, materials: [] });
+    return this.loadMaterials(true);
+  },
   goContents() { wx.navigateTo({ url: '/pages/contentworkbench/contentworkbench' }); },
   clearContentFilter() { this.clearShareWindow(); this.setData({ contentFilter: '', contentVersion: 0, contentRoute: '', contentTitle: '' }); return this.reloadActive(); },
   invalidateMaterialSummary() { if (this.data.materialSummary) this.setData({ materialSummary: { ...this.data.materialSummary, countsCurrent: false } }); },
   openMaterial(event) {
     const item = this.data.materials[Number(event.currentTarget.dataset.index)];
     if (!item || !item.content_id) return;
+    if (item.route_key === COLLECTION_READER && !this.data.collectionID) {
+      wx.navigateTo({ url: '/pages/sharevisits/sharevisits?tab=materials&collection_id=' + encodeURIComponent(item.content_id) + '&collection_version=' + item.content_version + '&title=' + encodeURIComponent(item.title) + this.materialWindowQuery() });
+      return;
+    }
     const account = String(wx.getStorageSync('token') || '');
     const summary = { ...item, content_version: Number(item.content_version || 1), route_key: String(item.route_key || ''), summary_as_of: this.data.materials_as_of || this._windowAsOf || '', summary_start: this.data.filterStart, summary_end: this.data.filterEnd };
     wx.navigateTo({ url: this.materialDrillURL(item, 'customers'), success: result => { if (account === String(wx.getStorageSync('token') || '') && result.eventChannel && result.eventChannel.emit) result.eventChannel.emit('materialContext', summary); } });
@@ -250,7 +288,8 @@ Page({
     wx.navigateTo({ url: this.materialDrillURL({ content_id: this.data.contentFilter, content_version: this.data.contentVersion, route_key: this.data.contentRoute, title: this.data.contentTitle }, 'shares') });
   },
   openMaterialShares(event) { const item = this.data.materials[Number(event.currentTarget.dataset.index)]; if (item && item.content_id) wx.navigateTo({ url: this.materialDrillURL(item, 'shares') }); },
-  materialDrillURL(item, tab) { return '/pages/sharevisits/sharevisits?tab=' + tab + '&view_mode=people&content_id=' + encodeURIComponent(item.content_id) + '&content_version=' + encodeURIComponent(String(item.content_version || 1)) + '&route_key=' + encodeURIComponent(item.route_key || '') + '&title=' + encodeURIComponent(item.title) + '&range_index=' + this.data.rangeIndex + '&start=' + encodeURIComponent(this.data.filterStart || '') + '&end=' + encodeURIComponent(this.data.filterEnd || '') + '&as_of=' + encodeURIComponent(this.data.materials_as_of || this._windowAsOf || '') + '&share_cursor=' + encodeURIComponent(this.data.shareWindowCursor || ''); },
+  materialDrillURL(item, tab) { return '/pages/sharevisits/sharevisits?tab=' + tab + '&view_mode=people&content_id=' + encodeURIComponent(item.content_id) + '&content_version=' + encodeURIComponent(String(item.content_version || 1)) + '&route_key=' + encodeURIComponent(item.route_key || '') + '&title=' + encodeURIComponent(item.title) + this.materialWindowQuery(); },
+  materialWindowQuery() { return '&range_index=' + this.data.rangeIndex + '&start=' + encodeURIComponent(this.data.filterStart || '') + '&end=' + encodeURIComponent(this.data.filterEnd || '') + '&as_of=' + encodeURIComponent(this.data.materials_as_of || this._windowAsOf || '') + '&share_cursor=' + encodeURIComponent(this.data.shareWindowCursor || ''); },
   // 每个 Tab 独立 epoch：慢响应不会覆盖其它 Tab 的新响应，Tab 间互不作废。
   bumpEpoch(which) {
     const key = { customers: '_epochCustomers', materials: '_epochMaterials', shares: '_epochShares' }[which];
@@ -262,7 +301,12 @@ Page({
     this._visible = true;
     const token = String(wx.getStorageSync('token') || '');
     const tokenChanged = this._tokenInitialized === true && this._token !== token;
-    if (tokenChanged) { this.setData({ materialSummary: null }); this._drillAsOf = ''; this.clearShareWindow(); }
+    if (tokenChanged) {
+      this.setData({ materialSummary: null, collectionTitle: '' });
+      this.setCollectionVersions([], 0);
+      this._drillAsOf = '';
+      this.clearShareWindow();
+    }
     if (tokenChanged) this.setData({ customerVisits: [], customers: [], materials: [], items: [], customerVisitsCursor: '', customerVisitsAsOf: '', customers_cursor: '', customers_as_of: '', materials_cursor: '', materials_as_of: '', next_cursor: '', as_of: '', customerVisitError: '', customerError: '', materialError: '', error: '' });
     this._token = token;
     this._tokenInitialized = true;
@@ -312,6 +356,10 @@ Page({
     if (!['customers', 'materials', 'shares'].includes(tab)) return;
     this._loadedTabs = this._loadedTabs || {};
     this.cancelShareSwipe();
+    if (tab === 'materials' && this.data.contentFilter) {
+      this.clearShareWindow();
+      this._loadedTabs.materials = false;
+    }
     this.setData({ activeTab: tab, navigationTitle: this.tabTitle(tab), shareSwipeID: '' });
     if (!this._token) return;
     if (tab === 'customers' && (this.refreshCurrentCustomerWindow() || (!this.data.customerVisits.length && !this.data.customers.length && !this.data.customerVisitError && !this.data.customerError))) this.reloadCustomerView();
@@ -523,21 +571,33 @@ Page({
     if (reset) this.setData({ materialLoading: true, materialError: '', materials_cursor: '', materials_as_of: '' });
     else { this._materialMorePending = epoch; this.setData({ materialLoadingMore: true }); }
     try {
-      const query = { limit: 20, ...this.filterQuery(), sort: 'visitor_count', as_of: this.data.materials_as_of || this._windowAsOf || undefined };
+      const { materialKind, collectionID, collectionVersion } = this.data;
+      const query = { limit: 20, ...this.filterQuery(false), sort: 'visitor_count', material_kind: materialKind, as_of: this.data.materials_as_of || this._windowAsOf || undefined };
+      if (collectionID) {
+        query.content_id = collectionID;
+        if (collectionVersion) query.content_version = collectionVersion;
+      }
       if (this.data.materialQuery) query.q = this.data.materialQuery;
       if (!reset) query.cursor = this.data.materials_cursor;
       const page = await api.listMyContentStats(query);
       if (!this.tokenAlive(epoch, 'materials')) return;
       this.acceptShareWindow(page);
-      const rows = (page.items || []).map(item => ({
+      const rows = (page.items || []).filter(item => {
+        if ((item.route_key === COLLECTION_READER) !== (materialKind === 'collection')) return false;
+        return !collectionID || item.content_id === collectionID && (!collectionVersion || publishedVersion(item.content_version) === collectionVersion);
+      }).map(item => ({
         content_key: item.route_key + '\x00' + (item.content_id || '') + ':' + (item.content_version || 0),
         content_id: item.content_id, content_version: item.content_version, route_key: item.route_key, coverAsset: item.cover || null, cover: '', coverError: false,
         title: displayTitle(item),
         visitor_count: Number(item.visitor_count || 0),
         views: Number(item.page_views || 0),
+        directory_views: Number(item.directory_views || 0),
+        content_views: Number(item.content_views || 0),
+        status_text: item.route_key === COLLECTION_READER && ['已发布', '已撤回', '已失效'].includes(item.status) ? item.status : '',
         forwards: Number(item.forward_count || 0),
         last_visit_text: displayTime(item.last_visit) || '',
       }));
+      if (collectionID) this.setCollectionVersions(Array.isArray(page.collection_versions) ? page.collection_versions : rows.map(item => item.content_version));
       this.setData({
         materials: reset ? rows : this.data.materials.concat(rows),
         materials_cursor: page.next_cursor || '',
