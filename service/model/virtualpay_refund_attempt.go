@@ -110,7 +110,7 @@ func validateVirtualPayRefundInput(refundID string, requestJSON []byte) error {
 // ReserveVirtualPayRefund atomically persists the provider request, debits the
 // wallet, writes the ledger and claims the order. Concurrent/repeated calls for
 // an in-flight order only return the already persisted attempt.
-func (m *UserOrderModel) ReserveVirtualPayRefund(ctx context.Context, orderID int64, refundID string, requestJSON []byte) (*VirtualPayRefundAttempt, error) {
+func (m *UserOrderModel) ReserveVirtualPayRefund(ctx context.Context, orderID int64, refundID string, requestJSON []byte, previousRefundID ...string) (*VirtualPayRefundAttempt, error) {
 	if m == nil || m.DB == nil {
 		return nil, errors.New("virtualpay refund database is nil")
 	}
@@ -120,7 +120,14 @@ func (m *UserOrderModel) ReserveVirtualPayRefund(ctx context.Context, orderID in
 	if err := validateVirtualPayRefundInput(refundID, requestJSON); err != nil {
 		return nil, err
 	}
+	if len(previousRefundID) > 1 {
+		return nil, errors.New("virtualpay refund previous id accepts at most one value")
+	}
 	refundID = strings.TrimSpace(refundID)
+	previousID := ""
+	if len(previousRefundID) == 1 {
+		previousID = strings.TrimSpace(previousRefundID[0])
+	}
 
 	tx, err := m.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
@@ -155,6 +162,17 @@ func (m *UserOrderModel) ReserveVirtualPayRefund(ctx context.Context, orderID in
 	}
 	if order.Status != "success" {
 		return nil, fmt.Errorf("%w: order status %q", ErrVirtualPayRefundUnavailable, order.Status)
+	}
+	if latestErr == nil && latest.Status == VirtualPayRefundStatusReleased {
+		if previousID == "" || previousID != latest.RefundID {
+			if err = tx.Commit(); err != nil {
+				return nil, err
+			}
+			latest.Created = false
+			return latest, nil
+		}
+	} else if previousID != "" {
+		return nil, ErrVirtualPayRefundStaleAttempt
 	}
 	if latestErr == nil && (latest.Status == VirtualPayRefundStatusReserved || latest.Status == VirtualPayRefundStatusRetryable || latest.Status == VirtualPayRefundStatusAccepted) {
 		return nil, fmt.Errorf("%w: active attempt exists while order is successful", ErrVirtualPayRefundConflict)
@@ -231,6 +249,20 @@ func (m *UserOrderModel) GetVirtualPayRefundAttempt(ctx context.Context, orderID
 		return nil, errors.New("virtualpay refund database is nil")
 	}
 	return scanVirtualPayRefundAttempt(m.DB.QueryRowContext(ctx, virtualPayRefundAttemptSelect+` WHERE order_id=? ORDER BY id DESC LIMIT 1`, orderID))
+}
+
+// GetVirtualPayRefundAttemptByID binds an HTTP response to the exact request
+// that produced it. Callers handling delayed responses must not substitute the
+// newest attempt for the refund ID captured before the provider call.
+func (m *UserOrderModel) GetVirtualPayRefundAttemptByID(ctx context.Context, orderID int64, refundID string) (*VirtualPayRefundAttempt, error) {
+	if m == nil || m.DB == nil {
+		return nil, errors.New("virtualpay refund database is nil")
+	}
+	refundID = strings.TrimSpace(refundID)
+	if orderID <= 0 || refundID == "" {
+		return nil, errors.New("virtualpay refund order and refund id are required")
+	}
+	return scanVirtualPayRefundAttempt(m.DB.QueryRowContext(ctx, virtualPayRefundAttemptSelect+` WHERE order_id=? AND refund_id=? LIMIT 1`, orderID, refundID))
 }
 
 // SetVirtualPayRefundRetryable is called only after the provider explicitly

@@ -174,9 +174,20 @@ func TestReleaseVirtualPayRefundRestoresOnceAndRejectsStaleReceipt(t *testing.T)
 	if err = m.ReleaseVirtualPayRefund(context.Background(), orderID, first.RefundID, "duplicate rejection"); err != nil {
 		t.Fatal(err)
 	}
-	second, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-second", []byte(`{"attempt":2}`))
+	blocked, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-second", []byte(`{"attempt":2}`))
+	if err != nil || blocked.Created || blocked.ID != first.ID || blocked.Status != VirtualPayRefundStatusReleased {
+		t.Fatalf("released attempt was replaced without explicit handoff: attempt=%+v err=%v", blocked, err)
+	}
+	blocked, err = m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-second", []byte(`{"attempt":2}`), "RF-stale")
+	if err != nil || blocked.Created || blocked.ID != first.ID {
+		t.Fatalf("mismatched handoff replaced released attempt: attempt=%+v err=%v", blocked, err)
+	}
+	second, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-second", []byte(`{"attempt":2}`), first.RefundID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if exact, exactErr := m.GetVirtualPayRefundAttemptByID(context.Background(), orderID, first.RefundID); exactErr != nil || exact.ID != first.ID || exact.Status != VirtualPayRefundStatusReleased {
+		t.Fatalf("exact delayed-response lookup selected wrong attempt: attempt=%+v err=%v", exact, exactErr)
 	}
 	if err = m.MarkVirtualPayRefundAccepted(context.Background(), orderID, first.RefundID, "WX-old", "WX-pay-old"); !errors.Is(err, ErrVirtualPayRefundStaleAttempt) {
 		t.Fatalf("stale acceptance should be rejected, got %v", err)
