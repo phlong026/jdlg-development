@@ -727,7 +727,7 @@ func (m *UserOrderModel) HasSuccessfulRecharge(userID int64) (bool, error) {
 	err := m.DB.QueryRow(`
 		SELECT COUNT(*)
 		FROM user_orders
-		WHERE user_id = ? AND type = 'recharge' AND status = 'success' AND amount > 0 AND (order_category = '' OR order_category = 'recharge')
+		WHERE user_id = ? AND type = 'recharge' AND status = 'success' AND settlement_version <> 4 AND amount > 0 AND COALESCE(order_category, '') IN ('', 'recharge')
 	`, userID).Scan(&count)
 	if err != nil {
 		return false, err
@@ -776,7 +776,7 @@ func (m *UserOrderModel) LegacyDownloadEntitlement(userID int64) (eligible bool,
 		  AND source_order.user_id = entitlement.user_id
 		  AND source_order.order_no = entitlement.order_no
 		  AND source_order.type = 'recharge'
-		  AND source_order.status = 'success'
+		  AND source_order.status = 'success' AND source_order.settlement_version <> 4
 		  AND source_order.amount > 0
 		  AND COALESCE(source_order.order_category, '') IN ('', 'recharge')
 	`, userID, LegacyDownloadEntitlementSnapshotKey).Scan(&count)

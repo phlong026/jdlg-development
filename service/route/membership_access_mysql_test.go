@@ -30,7 +30,7 @@ func membershipAccessTestDB(t *testing.T) *sql.DB {
 			user_id BIGINT UNSIGNED NOT NULL,
 			type VARCHAR(32) NOT NULL,
 			status VARCHAR(32) NOT NULL,
-			amount BIGINT NOT NULL DEFAULT 0,
+			amount BIGINT NOT NULL DEFAULT 0, settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0,
 			order_category VARCHAR(32) NOT NULL DEFAULT '',
 			created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -203,5 +203,34 @@ func TestLegacyFallbackBeforeSnapshotDoesNotDenyExistingCustomer(t *testing.T) {
 	}
 	if !access.HasEntitlement || !access.LegacyRecharge {
 		t.Fatalf("pre-snapshot fallback denied existing customer: %+v", access)
+	}
+}
+
+func TestLegacyOrderInSettlementReviewDoesNotGrantDownload(t *testing.T) {
+	db := membershipAccessTestDB(t)
+	insertMembershipUser(t, db, 211)
+	insertMembershipOrder(t, db, 211, "needs-reconciliation", "success", 100, "recharge")
+	if _, err := db.Exec("UPDATE user_orders SET settlement_version=4 WHERE user_id=211"); err != nil {
+		t.Fatal(err)
+	}
+	orders := model.NewUserOrderModel(db)
+	check := func() {
+		t.Helper()
+		ok, _, err := orders.LegacyDownloadEntitlement(211)
+		if err != nil || ok {
+			t.Errorf("manual review granted access: granted=%v err=%v", ok, err)
+		}
+		count, err := queryMembershipOperationsCount(db, membershipOperationsFilters{Status: "legacy"})
+		if err != nil || count != 0 {
+			t.Errorf("manual review included in admin legacy members: count=%d err=%v", count, err)
+		}
+	}
+	check()
+	applyMembershipSQLFile(t, db, "legacy_download_entitlements_schema_up.sql")
+	applyMembershipSQLFile(t, db, "legacy_download_entitlements_snapshot.sql")
+	check()
+	var rows int
+	if err := db.QueryRow("SELECT COUNT(*) FROM legacy_download_entitlements WHERE user_id=211").Scan(&rows); err != nil || rows != 0 {
+		t.Errorf("manual review included in snapshot: rows=%d err=%v", rows, err)
 	}
 }
