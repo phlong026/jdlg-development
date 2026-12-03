@@ -2,6 +2,8 @@ package model
 
 import (
 	"database/sql"
+	"errors"
+	"math"
 	"strconv"
 	"time"
 )
@@ -48,6 +50,75 @@ func (m *InviteRelationModel) Create(inviterUserID, inviteeUserID int64) error {
 	          VALUES (?, ?, NOW(), 0)`
 	_, err := m.DB.Exec(query, inviterUserID, inviteeUserID)
 	return err
+}
+
+// BindWithRewards creates the relationship and both wallet entries as one
+// transaction. An existing relationship is an idempotent replay and is never
+// paid again, including relationships created by older releases.
+func (m *InviteRelationModel) BindWithRewards(inviterUserID, inviteeUserID, reward int64) (bool, error) {
+	if m == nil || m.DB == nil {
+		return false, errors.New("invite database unavailable")
+	}
+	if inviterUserID <= 0 || inviteeUserID <= 0 || inviterUserID == inviteeUserID {
+		return false, errors.New("invalid invitation relationship")
+	}
+	if reward <= 0 {
+		return false, errors.New("invite reward must be positive")
+	}
+	tx, err := m.DB.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+
+	// A stable lock order avoids cycles when two accounts submit at once.
+	firstUserID, secondUserID := inviterUserID, inviteeUserID
+	if firstUserID > secondUserID {
+		firstUserID, secondUserID = secondUserID, firstUserID
+	}
+	for _, userID := range []int64{firstUserID, secondUserID} {
+		var lockedID int64
+		if err = tx.QueryRow("SELECT id FROM users WHERE id=? FOR UPDATE", userID).Scan(&lockedID); err != nil {
+			return false, err
+		}
+	}
+	var existingInviter int64
+	err = tx.QueryRow("SELECT inviter_user_id FROM invite_relations WHERE invitee_user_id=? FOR UPDATE", inviteeUserID).Scan(&existingInviter)
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if _, err = tx.Exec(`INSERT INTO invite_relations
+		(inviter_user_id,invitee_user_id,invited_at,first_recharge_done)
+		VALUES (?,?,NOW(),0)`, inviterUserID, inviteeUserID); err != nil {
+		return false, err
+	}
+	for _, userID := range []int64{inviterUserID, inviteeUserID} {
+		result, updateErr := tx.Exec("UPDATE users SET stones=stones+? WHERE id=? AND stones<=?", reward, userID, int64(math.MaxInt64)-reward)
+		if updateErr != nil {
+			return false, updateErr
+		}
+		updated, updateErr := result.RowsAffected()
+		if updateErr != nil {
+			return false, updateErr
+		}
+		if updated != 1 {
+			return false, errors.New("wallet missing or balance overflow")
+		}
+	}
+	records := NewStoneRecordModel(m.DB)
+	if err = records.CreateWithTx(tx, inviterUserID, "invite", reward, "邀请好友奖励", ""); err != nil {
+		return false, err
+	}
+	if err = records.CreateWithTx(tx, inviteeUserID, "invite", reward, "被邀请注册奖励", ""); err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // GetInviterID 获取邀请人ID（被邀请人 -> 邀请人）
