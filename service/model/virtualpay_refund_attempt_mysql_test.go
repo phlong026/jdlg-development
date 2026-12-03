@@ -15,6 +15,14 @@ func virtualPayRefundRequest(orderNo, refundID string, fee int64) []byte {
 	return []byte(fmt.Sprintf(`{"order_id":%q,"refund_order_id":%q,"left_fee":%d,"refund_fee":%d}`, orderNo, refundID, fee, fee))
 }
 
+func virtualPayRefundReserveOptions(providerOrderID string, previousRefundID ...string) VirtualPayRefundReserveOptions {
+	options := VirtualPayRefundReserveOptions{ProviderOrderID: providerOrderID}
+	if len(previousRefundID) > 0 {
+		options.PreviousRefundID = previousRefundID[0]
+	}
+	return options
+}
+
 func resetVirtualPayRefundAttemptTables(t *testing.T) *UserOrderModel {
 	t.Helper()
 	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
@@ -85,11 +93,11 @@ func TestReserveVirtualPayRefundCommitsEvidenceWalletLedgerAndOrderOnce(t *testi
 	orderID := insertRefundableVirtualPayOrder(t, m, "refund-once", 41, 250, 100)
 	requestJSON := virtualPayRefundRequest("refund-once", "RF-once", 1000)
 
-	created, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-once", requestJSON)
+	created, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-once", requestJSON, virtualPayRefundReserveOptions("WX-pay-once"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !created.Created || created.Status != VirtualPayRefundStatusReserved || created.PreviousStones != 250 || created.RemainingStones != 150 || !bytes.Equal(created.RequestJSON, requestJSON) {
+	if !created.Created || created.Status != VirtualPayRefundStatusReserved || created.ProviderOrderID != "WX-pay-once" || created.PreviousStones != 250 || created.RemainingStones != 150 || !bytes.Equal(created.RequestJSON, requestJSON) {
 		t.Fatalf("unexpected created attempt: %+v", created)
 	}
 
@@ -132,7 +140,7 @@ func TestReserveVirtualPayRefundSerializesConcurrentRequests(t *testing.T) {
 		go func(n int) {
 			defer wg.Done()
 			refundID := "RF-race-" + string(rune('a'+n))
-			attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, refundID, virtualPayRefundRequest("refund-race", refundID, 1000))
+			attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, refundID, virtualPayRefundRequest("refund-race", refundID, 1000), virtualPayRefundReserveOptions("WX-pay-race"))
 			if err != nil {
 				errs <- err
 				return
@@ -170,7 +178,7 @@ func TestReserveVirtualPayRefundSerializesConcurrentRequests(t *testing.T) {
 func TestReleaseVirtualPayRefundRestoresOnceAndRejectsStaleReceipt(t *testing.T) {
 	m := resetVirtualPayRefundAttemptTables(t)
 	orderID := insertRefundableVirtualPayOrder(t, m, "refund-release", 43, 250, 100)
-	first, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-first", virtualPayRefundRequest("refund-release", "RF-first", 1000))
+	first, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-first", virtualPayRefundRequest("refund-release", "RF-first", 1000), virtualPayRefundReserveOptions("WX-pay-release"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,11 +192,11 @@ func TestReleaseVirtualPayRefundRestoresOnceAndRejectsStaleReceipt(t *testing.T)
 	if err != nil || blocked.Created || blocked.ID != first.ID || blocked.Status != VirtualPayRefundStatusReleased {
 		t.Fatalf("released attempt was replaced without explicit handoff: attempt=%+v err=%v", blocked, err)
 	}
-	blocked, err = m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-second", []byte(`{"attempt":2}`), "RF-stale")
+	blocked, err = m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-second", []byte(`{"attempt":2}`), virtualPayRefundReserveOptions("WX-pay-release", "RF-stale"))
 	if err != nil || blocked.Created || blocked.ID != first.ID {
 		t.Fatalf("mismatched handoff replaced released attempt: attempt=%+v err=%v", blocked, err)
 	}
-	second, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-second", virtualPayRefundRequest("refund-release", "RF-second", 1000), first.RefundID)
+	second, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-second", virtualPayRefundRequest("refund-release", "RF-second", 1000), virtualPayRefundReserveOptions("WX-pay-release", first.RefundID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +209,7 @@ func TestReleaseVirtualPayRefundRestoresOnceAndRejectsStaleReceipt(t *testing.T)
 	if err = m.ReleaseVirtualPayRefund(context.Background(), orderID, first.RefundID, "late rejection"); !errors.Is(err, ErrVirtualPayRefundStaleAttempt) {
 		t.Fatalf("stale release should be rejected, got %v", err)
 	}
-	if err = m.MarkVirtualPayRefundAccepted(context.Background(), orderID, second.RefundID, "WX-second", "WX-pay-second"); err != nil {
+	if err = m.MarkVirtualPayRefundAccepted(context.Background(), orderID, second.RefundID, "WX-second", "WX-pay-release"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -219,7 +227,7 @@ func TestReleaseVirtualPayRefundRestoresOnceAndRejectsStaleReceipt(t *testing.T)
 func TestVirtualPayRefundRetryRequiresExplicitClaimAndSerializesWorkers(t *testing.T) {
 	m := resetVirtualPayRefundAttemptTables(t)
 	orderID := insertRefundableVirtualPayOrder(t, m, "refund-retry", 45, 250, 100)
-	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-retry", virtualPayRefundRequest("refund-retry", "RF-retry", 1000))
+	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-retry", virtualPayRefundRequest("refund-retry", "RF-retry", 1000), virtualPayRefundReserveOptions("WX-pay-retry"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -269,14 +277,14 @@ func TestVirtualPayRefundRetryRequiresExplicitClaimAndSerializesWorkers(t *testi
 func TestAcceptedVirtualPayRefundPersistsProviderPairAndCannotBeReleased(t *testing.T) {
 	m := resetVirtualPayRefundAttemptTables(t)
 	orderID := insertRefundableVirtualPayOrder(t, m, "refund-accepted", 46, 250, 100)
-	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-accepted", virtualPayRefundRequest("refund-accepted", "RF-accepted", 1000))
+	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-accepted", virtualPayRefundRequest("refund-accepted", "RF-accepted", 1000), virtualPayRefundReserveOptions("WX-pay-accepted"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = m.MarkVirtualPayRefundAccepted(context.Background(), orderID, attempt.RefundID, "WX-refund", "WX-payment"); err != nil {
+	if err = m.MarkVirtualPayRefundAccepted(context.Background(), orderID, attempt.RefundID, "WX-refund", "WX-pay-accepted"); err != nil {
 		t.Fatal(err)
 	}
-	if err = m.MarkVirtualPayRefundAccepted(context.Background(), orderID, attempt.RefundID, "WX-refund", "WX-payment"); err != nil {
+	if err = m.MarkVirtualPayRefundAccepted(context.Background(), orderID, attempt.RefundID, "WX-refund", "WX-pay-accepted"); err != nil {
 		t.Fatalf("duplicate acceptance must be idempotent: %v", err)
 	}
 	if err = m.ReleaseVirtualPayRefund(context.Background(), orderID, attempt.RefundID, "late rejected response"); !errors.Is(err, ErrVirtualPayRefundConflict) {
@@ -289,7 +297,7 @@ func TestAcceptedVirtualPayRefundPersistsProviderPairAndCannotBeReleased(t *test
 	var stones, restores int64
 	_ = m.DB.QueryRow(`SELECT stones FROM users WHERE id=46`).Scan(&stones)
 	_ = m.DB.QueryRow(`SELECT COUNT(*) FROM stone_records WHERE user_id=46 AND type='refund_restore'`).Scan(&restores)
-	if got.Status != VirtualPayRefundStatusAccepted || got.ProviderRefundID != "WX-refund" || got.ProviderOrderID != "WX-payment" || stones != 150 || restores != 0 {
+	if got.Status != VirtualPayRefundStatusAccepted || got.ProviderRefundID != "WX-refund" || got.ProviderOrderID != "WX-pay-accepted" || stones != 150 || restores != 0 {
 		t.Fatalf("acceptance evidence changed: attempt=%+v stones=%d restores=%d", got, stones, restores)
 	}
 }
@@ -297,18 +305,18 @@ func TestAcceptedVirtualPayRefundPersistsProviderPairAndCannotBeReleased(t *test
 func TestMarkVirtualPayRefundAcceptedAfterSuccessCallback(t *testing.T) {
 	m := resetVirtualPayRefundAttemptTables(t)
 	orderID := insertRefundableVirtualPayOrder(t, m, "refund-callback-first", 47, 250, 100)
-	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-callback", virtualPayRefundRequest("refund-callback-first", "RF-callback", 1000))
+	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-callback", virtualPayRefundRequest("refund-callback-first", "RF-callback", 1000), virtualPayRefundReserveOptions("WX-pay-callback"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = m.DB.Exec(`UPDATE user_orders SET status='refunded',xpay_refund_wx_id='WX-callback' WHERE id=?`, orderID); err != nil {
 		t.Fatal(err)
 	}
-	if err = m.MarkVirtualPayRefundAccepted(context.Background(), orderID, attempt.RefundID, "WX-callback", "WX-payment-callback"); err != nil {
+	if err = m.MarkVirtualPayRefundAccepted(context.Background(), orderID, attempt.RefundID, "WX-callback", "WX-pay-callback"); err != nil {
 		t.Fatalf("callback-first acceptance was lost: %v", err)
 	}
 	got, err := m.GetVirtualPayRefundAttempt(context.Background(), orderID)
-	if err != nil || got.Status != VirtualPayRefundStatusAccepted || got.ProviderOrderID != "WX-payment-callback" {
+	if err != nil || got.Status != VirtualPayRefundStatusAccepted || got.ProviderOrderID != "WX-pay-callback" {
 		t.Fatalf("callback-first evidence not persisted: attempt=%+v err=%v", got, err)
 	}
 }
@@ -326,7 +334,7 @@ func TestCompleteVirtualPayRefundCommitsMembershipOrderAndAttemptTogether(t *tes
 	if _, err := m.DB.Exec(`INSERT INTO user_memberships(user_id,source_order_no,status,expired_at) VALUES(48,'refund-complete','active',DATE_ADD(NOW(),INTERVAL 30 DAY))`); err != nil {
 		t.Fatal(err)
 	}
-	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-complete", virtualPayRefundRequest("refund-complete", "RF-complete", 1000))
+	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-complete", virtualPayRefundRequest("refund-complete", "RF-complete", 1000), virtualPayRefundReserveOptions("WX-payment-complete"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,14 +373,14 @@ func TestMerchantOnlyCompletionCanBeEnrichedByAcceptedResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	orderID := insertRefundableVirtualPayOrder(t, m, "refund-merchant-only", 51, 250, 100)
-	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-merchant-only", virtualPayRefundRequest("refund-merchant-only", "RF-merchant-only", 1000))
+	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-merchant-only", virtualPayRefundRequest("refund-merchant-only", "RF-merchant-only", 1000), virtualPayRefundReserveOptions("WX-pay-merchant-only"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = m.CompleteVirtualPayRefund(context.Background(), orderID, attempt.RefundID, ""); err != nil {
 		t.Fatalf("merchant-only success receipt should complete: %v", err)
 	}
-	if err = m.MarkVirtualPayRefundAccepted(context.Background(), orderID, attempt.RefundID, "WX-late-refund", "WX-late-payment"); err != nil {
+	if err = m.MarkVirtualPayRefundAccepted(context.Background(), orderID, attempt.RefundID, "WX-late-refund", "WX-pay-merchant-only"); err != nil {
 		t.Fatalf("late accepted response should enrich completed evidence: %v", err)
 	}
 	got, err := m.GetVirtualPayRefundAttemptByID(context.Background(), orderID, attempt.RefundID)
@@ -381,7 +389,7 @@ func TestMerchantOnlyCompletionCanBeEnrichedByAcceptedResponse(t *testing.T) {
 	}
 	var orderProviderID string
 	_ = m.DB.QueryRow(`SELECT COALESCE(xpay_refund_wx_id,'') FROM user_orders WHERE id=?`, orderID).Scan(&orderProviderID)
-	if got.Status != VirtualPayRefundStatusCompleted || got.ProviderRefundID != "WX-late-refund" || got.ProviderOrderID != "WX-late-payment" || orderProviderID != "WX-late-refund" {
+	if got.Status != VirtualPayRefundStatusCompleted || got.ProviderRefundID != "WX-late-refund" || got.ProviderOrderID != "WX-pay-merchant-only" || orderProviderID != "WX-late-refund" {
 		t.Fatalf("late provider evidence not persisted: attempt=%+v orderProviderID=%q", got, orderProviderID)
 	}
 }
@@ -389,7 +397,7 @@ func TestMerchantOnlyCompletionCanBeEnrichedByAcceptedResponse(t *testing.T) {
 func TestMerchantOnlyFinalFailureReleasesMatchingAttempt(t *testing.T) {
 	m := resetVirtualPayRefundAttemptTables(t)
 	orderID := insertRefundableVirtualPayOrder(t, m, "refund-merchant-fail", 52, 250, 100)
-	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-merchant-fail", virtualPayRefundRequest("refund-merchant-fail", "RF-merchant-fail", 1000))
+	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-merchant-fail", virtualPayRefundRequest("refund-merchant-fail", "RF-merchant-fail", 1000), virtualPayRefundReserveOptions("WX-pay-merchant-fail"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,6 +409,79 @@ func TestMerchantOnlyFinalFailureReleasesMatchingAttempt(t *testing.T) {
 	got, err := m.GetVirtualPayRefundAttemptByID(context.Background(), orderID, attempt.RefundID)
 	if err != nil || stones != 250 || got.Status != VirtualPayRefundStatusReleased || got.ProviderRefundID != "" {
 		t.Fatalf("merchant-only failure evidence changed unexpectedly: stones=%d attempt=%+v err=%v", stones, got, err)
+	}
+}
+
+func TestPinnedVirtualPayRefundSuccessSurvivesBusinessFailureAndLateFailure(t *testing.T) {
+	m := resetVirtualPayRefundAttemptTables(t)
+	logs := NewXPayMessageLogModel(m.DB)
+	if err := logs.InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.DB.Exec(`CREATE TABLE user_memberships (
+		id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,user_id BIGINT UNSIGNED NOT NULL UNIQUE,
+		source_order_no VARCHAR(64) NOT NULL DEFAULT '',status VARCHAR(32) NOT NULL DEFAULT 'inactive',
+		expired_at DATETIME NOT NULL,prev_expired_at DATETIME NULL,updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+	) ENGINE=InnoDB`); err != nil {
+		t.Fatal(err)
+	}
+	orderID := insertRefundableVirtualPayOrder(t, m, "refund-pinned", 53, 250, 100)
+	if _, err := m.DB.Exec(`INSERT INTO user_memberships(user_id,source_order_no,status,expired_at) VALUES(53,'refund-pinned','active',DATE_ADD(NOW(),INTERVAL 30 DAY))`); err != nil {
+		t.Fatal(err)
+	}
+	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-pinned", virtualPayRefundRequest("refund-pinned", "RF-pinned", 1000), virtualPayRefundReserveOptions("WX-pay-pinned"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	successRaw := `{"ret_code":0,"mch_refund_id":"RF-pinned"}`
+	if err = m.PinVirtualPayRefundSuccess(context.Background(), orderID, attempt.RefundID, "", "openid-53", successRaw); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.MarkVirtualPayRefundAccepted(context.Background(), orderID, attempt.RefundID, "WX-refund-pinned", "WX-pay-pinned"); err != nil {
+		t.Fatalf("late acceptance should enrich confirmed attempt: %v", err)
+	}
+	confirmed, err := m.GetVirtualPayRefundAttemptByID(context.Background(), orderID, attempt.RefundID)
+	if err != nil || confirmed.Status != VirtualPayRefundStatusConfirmed || confirmed.ProviderRefundID != "WX-refund-pinned" || confirmed.ProviderOrderID != "WX-pay-pinned" {
+		t.Fatalf("confirmed attempt was downgraded or not enriched: attempt=%+v err=%v", confirmed, err)
+	}
+	if _, err = m.DB.Exec(`CREATE TRIGGER reject_pinned_membership BEFORE UPDATE ON user_memberships FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture rejects pinned membership'`); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.CompleteVirtualPayRefund(context.Background(), orderID, attempt.RefundID, ""); err == nil {
+		t.Fatal("expected temporary membership failure")
+	}
+	if err = logs.SaveVerifiedRefundReceipt("refund-pinned", "openid-late-failure", `{"ret_code":-1}`); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.FailVirtualPayRefund(context.Background(), orderID, attempt.RefundID, "", "late failure"); !errors.Is(err, ErrVirtualPayRefundConflict) {
+		t.Fatalf("confirmed success was released: %v", err)
+	}
+	if err = m.SetVirtualPayRefundRetryable(context.Background(), orderID, attempt.RefundID); !errors.Is(err, ErrVirtualPayRefundConflict) {
+		t.Fatalf("confirmed success became retryable: %v", err)
+	}
+	if _, err = m.DB.Exec(`DROP TRIGGER reject_pinned_membership`); err != nil {
+		t.Fatal(err)
+	}
+	if err = m.PinVirtualPayRefundSuccess(context.Background(), orderID, attempt.RefundID, "", "openid-53", successRaw); err != nil {
+		t.Fatalf("success replay pin must be idempotent: %v", err)
+	}
+	if err = m.CompleteVirtualPayRefund(context.Background(), orderID, attempt.RefundID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err = logs.MarkVerifiedRefundProcessed("refund-pinned", "openid-53", successRaw); err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.GetVirtualPayRefundAttemptByID(context.Background(), orderID, attempt.RefundID)
+	if err != nil || got.Status != VirtualPayRefundStatusCompleted {
+		t.Fatalf("pinned success did not complete: attempt=%+v err=%v", got, err)
+	}
+	var raw string
+	var processed, pinned bool
+	if err = m.DB.QueryRow(`SELECT raw_payload,processed,pinned_success FROM xpay_message_logs WHERE event='xpay_refund_notify' AND out_trade_no='refund-pinned'`).Scan(&raw, &processed, &pinned); err != nil {
+		t.Fatal(err)
+	}
+	if raw != successRaw || !processed || !pinned {
+		t.Fatalf("success evidence was not stable: raw=%q processed=%v pinned=%v", raw, processed, pinned)
 	}
 }
 
@@ -417,7 +498,7 @@ func TestCompleteVirtualPayRefundRollsBackWhenMembershipUpdateFails(t *testing.T
 	if _, err := m.DB.Exec(`INSERT INTO user_memberships(user_id,source_order_no,status,expired_at) VALUES(49,'refund-membership-fail','active',DATE_ADD(NOW(),INTERVAL 30 DAY))`); err != nil {
 		t.Fatal(err)
 	}
-	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-membership-fail", virtualPayRefundRequest("refund-membership-fail", "RF-membership-fail", 1000))
+	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-membership-fail", virtualPayRefundRequest("refund-membership-fail", "RF-membership-fail", 1000), virtualPayRefundReserveOptions("WX-pay-membership-fail"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -439,7 +520,7 @@ func TestCompleteVirtualPayRefundRollsBackWhenMembershipUpdateFails(t *testing.T
 func TestFailVirtualPayRefundRequiresLatestProviderBinding(t *testing.T) {
 	m := resetVirtualPayRefundAttemptTables(t)
 	orderID := insertRefundableVirtualPayOrder(t, m, "refund-final-fail", 50, 250, 100)
-	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-final-fail", virtualPayRefundRequest("refund-final-fail", "RF-final-fail", 1000))
+	attempt, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-final-fail", virtualPayRefundRequest("refund-final-fail", "RF-final-fail", 1000), virtualPayRefundReserveOptions("WX-payment"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,7 +562,7 @@ func TestReserveVirtualPayRefundRejectsUnprovenAndNonOrdinaryOrders(t *testing.T
 			if _, err := m.DB.Exec(`UPDATE user_orders SET settlement_version=?,order_category=?,pay_channel=? WHERE id=?`, tt.version, tt.category, tt.channel, orderID); err != nil {
 				t.Fatal(err)
 			}
-			_, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-reject", virtualPayRefundRequest("reject-"+tt.name, "RF-reject", 1000))
+			_, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-reject", virtualPayRefundRequest("reject-"+tt.name, "RF-reject", 1000), virtualPayRefundReserveOptions("WX-pay-reject"))
 			if err == nil {
 				t.Fatal("unsafe order was accepted")
 			}
@@ -502,7 +583,7 @@ func TestReserveVirtualPayRefundRollsBackWhenLedgerFails(t *testing.T) {
 	if _, err := m.DB.Exec(`CREATE TRIGGER reject_refund_attempt_ledger BEFORE INSERT ON stone_records FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='fixture rejects ledger'`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-rollback", virtualPayRefundRequest("refund-rollback", "RF-rollback", 1000)); err == nil {
+	if _, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-rollback", virtualPayRefundRequest("refund-rollback", "RF-rollback", 1000), virtualPayRefundReserveOptions("WX-pay-rollback")); err == nil {
 		t.Fatal("expected ledger failure")
 	}
 	var stones, attempts int64
@@ -530,7 +611,7 @@ func TestReserveVirtualPayRefundRejectsMismatchedRequestEvidenceBeforeDebit(t *t
 			m := resetVirtualPayRefundAttemptTables(t)
 			userID := int64(70 + i)
 			orderID := insertRefundableVirtualPayOrder(t, m, "refund-evidence", userID, 250, 100)
-			if _, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-evidence", tt.body); err == nil {
+			if _, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-evidence", tt.body, virtualPayRefundReserveOptions("WX-pay-evidence")); err == nil {
 				t.Fatal("mismatched request evidence was accepted")
 			}
 			var stones, attempts, ledgers int64
@@ -543,5 +624,20 @@ func TestReserveVirtualPayRefundRejectsMismatchedRequestEvidenceBeforeDebit(t *t
 				t.Fatalf("invalid request changed funds: stones=%d attempts=%d ledgers=%d status=%q", stones, attempts, ledgers, status)
 			}
 		})
+	}
+}
+
+func TestReserveVirtualPayRefundRequiresProviderPaymentEvidenceBeforeDebit(t *testing.T) {
+	m := resetVirtualPayRefundAttemptTables(t)
+	orderID := insertRefundableVirtualPayOrder(t, m, "refund-provider-order", 80, 250, 100)
+	if _, err := m.ReserveVirtualPayRefund(context.Background(), orderID, "RF-provider-order", virtualPayRefundRequest("refund-provider-order", "RF-provider-order", 1000)); err == nil {
+		t.Fatal("missing provider payment order id was accepted")
+	}
+	var stones, attempts, ledgers int64
+	_ = m.DB.QueryRow(`SELECT stones FROM users WHERE id=80`).Scan(&stones)
+	_ = m.DB.QueryRow(`SELECT COUNT(*) FROM virtualpay_refund_attempts`).Scan(&attempts)
+	_ = m.DB.QueryRow(`SELECT COUNT(*) FROM stone_records`).Scan(&ledgers)
+	if stones != 250 || attempts != 0 || ledgers != 0 {
+		t.Fatalf("missing payment evidence changed funds: stones=%d attempts=%d ledgers=%d", stones, attempts, ledgers)
 	}
 }
