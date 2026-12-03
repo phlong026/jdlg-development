@@ -32,11 +32,17 @@ Component({
         } else {
           const page = await api.listAllCollections();
           if (!this.current(generation)) return;
-          const collections = (page.items || []).filter(item => item.owner_id === this.owner && item.status !== 'deleted');
+          let collections = (page.items || []).filter(item => item.status !== 'deleted' && (mode === 'remove' || item.owner_id === this.owner));
           const ids = new Set(this.notes.map(item => item.content_id));
-          const selectedIDs = mode === 'membership' ? collections.filter(item => item.status !== 'revoked' && (item.items || []).some(note => ids.has(note.content_id))).map(item => item.collection_id) : [];
-          const expanded = {};
-          collections.filter(item => item.parent_id && selectedIDs.includes(item.collection_id)).forEach(item => { expanded[item.parent_id] = true; });
+          const existing = new Set();
+          if (mode === 'remove' || mode === 'membership') {
+            for (const folder of collections) {
+              if (folder.status !== 'revoked' && (folder.items || []).some(note => ids.has(note.content_id))) existing.add(folder.collection_id);
+            }
+          }
+          const expanded = model.expandedParents(collections, existing);
+          if (mode === 'remove') collections = collections.filter(folder => existing.has(folder.collection_id) || expanded[folder.collection_id]);
+          const selectedIDs = mode === 'membership' ? Array.from(existing) : [];
           this.setData({ collections, selectedIDs, expanded, loading: false });
         }
         this.renderRows();
@@ -48,30 +54,23 @@ Component({
     },
     renderRows() {
       const selected = new Set(this.data.selectedIDs), mode = this.properties.mode;
-      const notes = this.notes || [], ids = new Set(notes.map(item => item.content_id));
+      const notes = this.notes || [];
       let rows;
       if (this.data.isTags) {
         rows = model.tagRows(this.data.tags, this.data.assignments, notes).filter(tag => tag.name.toLocaleLowerCase().includes(this.data.keyword.trim().toLocaleLowerCase()));
         if (mode === 'tags-remove') rows = rows.filter(tag => tag.existing_count > 0);
         rows = rows.map(row => ({ ...row, checked: selected.has(row.tag_id) || mode === 'tags-add' && row.existing_count === notes.length, disabled: mode === 'tags-add' && row.existing_count === notes.length }));
       } else {
-        let collections = this.data.collections;
-        if (mode === 'remove') {
-          const eligible = collections.filter(item => (item.items || []).some(note => ids.has(note.content_id)));
-          const parents = new Set(eligible.map(item => item.parent_id));
-          collections = collections.filter(item => eligible.includes(item) || parents.has(item.collection_id));
-        }
-        rows = model.collectionRows(collections, this.data.expanded, this.data.keyword, this.owner).map(row => ({ ...row, checked: selected.has(row.collection_id), existing_count: notes.filter(note => (row.items || []).some(item => item.content_id === note.content_id)).length }));
+        rows = model.collectionRows(this.data.collections, this.data.expanded, this.data.keyword).map(row => ({ ...row, checked: selected.has(row.collection_id), existing_count: notes.filter(note => (row.items || []).some(item => item.content_id === note.content_id)).length }));
         rows = rows.map(row => ({ ...row, disabled: row.disabled || mode === 'remove' && !row.existing_count }));
       }
       const count = this.data.selectedIDs.length;
       let actionText = mode === 'remove' ? '从所选合集移出笔记' : '保存到' + count + '个合集';
       if (mode === 'tags-add') actionText = '为' + notes.length + '篇添加' + count + '个标签';
       if (mode === 'tags-remove') actionText = '从' + notes.length + '篇移除' + count + '个标签';
-      const parentChoices = [{ collection_id: '', title: '无（创建主合集）' }].concat(this.data.collections.filter(item => !item.parent_id && item.status !== 'revoked'));
-      const allExpanded = {};
-      this.data.collections.forEach(item => { if (!item.parent_id) allExpanded[item.collection_id] = true; });
+      const allExpanded = model.expandedParents(this.data.collections, this.data.collections.map(item => item.collection_id));
       const recentOptions = model.collectionRows(this.data.collections, allExpanded, '', this.owner);
+      const parentChoices = [{ collection_id: '', path_title: '无（创建主合集）' }].concat(recentOptions.filter(item => item.can_create));
       const recentRows = !this.data.isTags && !this.data.isRemoval && recent.account === this.account ? recent.ids.map(id => recentOptions.find(row => row.collection_id === id && !row.disabled)).filter(Boolean).slice(0, 2) : [];
       this.setData({ rows, selectedCount: count, actionText, parentChoices, recentRows });
     },
@@ -84,7 +83,7 @@ Component({
       if (this.data.busy) return;
       const item = this.data.collections.find(collection => collection.collection_id === event.currentTarget.dataset.id);
       if (!item || item.status === 'revoked') return;
-      this.setData({ keyword: '', expanded: { ...this.data.expanded, ...(item.parent_id ? { [item.parent_id]: true } : {}) } });
+      this.setData({ keyword: '', expanded: { ...this.data.expanded, ...model.expandedParents(this.data.collections, [item.collection_id]) } });
       this.renderRows(); this.toggleCollection(event);
     },
     toggleCollection(event) {
@@ -146,7 +145,7 @@ Component({
           const parent = this.data.parentChoices[this.data.parentIndex];
           const collection = await api.saveCollection({ title: name, owner_id: this.owner, parent_id: parent?.collection_id || '', items: [], idempotency_key: key });
           if (!this.current(generation)) return;
-          this.setData({ collections: this.data.collections.filter(item => item.collection_id !== collection.collection_id).concat(collection), selectedIDs: Array.from(new Set(this.data.selectedIDs.concat(collection.collection_id))), expanded: { ...this.data.expanded, ...(collection.parent_id ? { [collection.parent_id]: true } : {}) }, creating: false, keyword: '', busy: false });
+          this.setData({ collections: this.data.collections.filter(item => item.collection_id !== collection.collection_id).concat(collection), selectedIDs: Array.from(new Set(this.data.selectedIDs.concat(collection.collection_id))), expanded: { ...this.data.expanded, ...model.expandedParents(this.data.collections.concat(collection), [collection.collection_id]) }, creating: false, keyword: '', busy: false });
         }
         this.createIntent = null; this.renderRows();
       } catch (error) { if (this.current(generation)) this.fail(error); }

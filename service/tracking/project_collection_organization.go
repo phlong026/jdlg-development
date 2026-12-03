@@ -217,6 +217,7 @@ func (s *Service) OrganizeProjectCollections(ctx context.Context, scope Scope, i
 			}
 			if len(changed) > 0 {
 				collection.Items = items
+				collection.referenceOwners = retainedReferenceOwners(items, collection.referenceOwners)
 				collection.CoverItemIndex, collection.Cover = keepProjectCollectionCover(collections[index], items)
 				collection.Revision++
 				collection.UpdatedAt = now

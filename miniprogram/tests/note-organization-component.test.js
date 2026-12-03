@@ -68,3 +68,55 @@ test('auto-select creation rejects a twenty-first collection change before persi
   instance.startCreate({ currentTarget: { dataset: {} } }); instance.setCreateName({ detail: { value: '庭院' } }); await instance.saveCreated();
   assert.equal(creates, 0); assert.match(instance.data.error, /20/); assert.equal(instance.data.selectedIDs.length, 20);
 });
+
+test('a third-level membership exposes its full path, can be removed, and cannot create a fourth level', async () => {
+  const nested = { ...root, collection_id: 'style', title: '轻奢', parent_id: root.collection_id };
+  const leaf = { ...root, collection_id: 'french', title: '法式', parent_id: nested.collection_id, items: [{ content_id: 'note-first', content_version: 1 }] };
+  const api = { listAllCollections: async () => ({ items: [root, nested, leaf] }) };
+  const { instance } = runtime(api, 'membership');
+  await instance.open();
+  const row = instance.data.rows.find(r => r.collection_id === 'french');
+  assert.ok(row?.checked);
+  assert.equal(row.depth, 2);
+  assert.equal(row.path_title, [root.title, nested.title, leaf.title].join(' / '));
+  assert.equal(instance.data.parentChoices.some(r => r.collection_id === nested.collection_id), true);
+  assert.equal(instance.data.parentChoices.some(r => r.collection_id === leaf.collection_id), false);
+  const removal = runtime(api, 'remove').instance;
+  await removal.open();
+  removal.setKeyword({ detail: { value: '法式' } });
+  assert.deepEqual(Array.from(removal.data.rows, r => r.collection_id), [root.collection_id, 'style', 'french']);
+});
+
+test('only removal can target an existing copy in another authorized owner, with its full path', async () => {
+  const otherRoot = { ...root, collection_id: 'other-root', owner_id: 'owner-b', title: '项目案例' };
+  const middle = { ...otherRoot, collection_id: 'other-middle', parent_id: otherRoot.collection_id, title: '风格' };
+  const copy = { ...otherRoot, collection_id: 'other-copy', parent_id: middle.collection_id, title: '法式',
+    items: [{ content_id: 'note-first', content_version: 1, copied: true }] };
+  const unrelated = { ...otherRoot, collection_id: 'unrelated-copy', title: '未使用目录' };
+  const withdrawn = { ...copy, collection_id: 'withdrawn-copy', status: 'revoked' };
+  const calls = [];
+  const api = {
+    listAllCollections: async () => ({ items: [root, otherRoot, middle, copy, unrelated, withdrawn] }),
+    organizeCollections: async input => { calls.push(input); return { affected_count: 1 }; },
+  };
+  for (const mode of ['add', 'membership']) {
+    const { instance } = runtime(api, mode);
+    await instance.open();
+    assert.deepEqual(Array.from(instance.data.rows, row => row.collection_id), [root.collection_id]);
+    assert.ok(instance.data.parentChoices.every(option => !option.owner_id || option.owner_id === 'owner-a'));
+  }
+  const { instance } = runtime(api, 'remove');
+  await instance.open();
+  assert.deepEqual(Array.from(instance.data.rows, row => row.collection_id), [otherRoot.collection_id, middle.collection_id, copy.collection_id]);
+  const row = instance.data.rows.find(row => row.collection_id === copy.collection_id);
+  assert.equal(row.path_title, '项目案例 / 风格 / 法式');
+  assert.equal(row.existing_count, 1);
+  assert.equal(row.disabled, false);
+  assert.equal(instance.data.rows[0].disabled, true);
+  instance.toggleCollection({ currentTarget: { dataset: { id: copy.collection_id } } });
+  await instance.apply();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{
+    items: [{ content_id: 'note-first', content_version: 1 }],
+    changes: [{ collection_id: copy.collection_id, expected_revision: copy.revision, operation: 'remove' }],
+  }]);
+});

@@ -10,26 +10,39 @@ function noteReference(item) {
   return { content_id: item.content_id, content_version: Number(item.content_version ?? (item.status === 'draft' ? 0 : item.version)) || 0 };
 }
 
+function expandedParents(collections, ids) {
+  const parents = new Map(collections.map(item => [item.collection_id, item.parent_id]));
+  const expanded = {};
+  for (const id of ids) {
+    let parent = parents.get(id);
+    while (parent && !expanded[parent]) {
+      expanded[parent] = true;
+      parent = parents.get(parent);
+    }
+  }
+  return expanded;
+}
+
 function collectionRows(collections, expanded = {}, search = '', owner = '') {
-  const available = collections.filter(item => item.status !== 'deleted' && (!owner || item.owner_id === owner));
-  const childrenByParent = new Map();
-  for (const item of available) {
-    if (!item.parent_id || item.status === 'revoked') continue;
-    if (!childrenByParent.has(item.parent_id)) childrenByParent.set(item.parent_id, []);
-    childrenByParent.get(item.parent_id).push(item);
+  const children = new Map();
+  for (const item of collections) {
+    if (item.status === 'deleted' || (owner && item.owner_id !== owner)) continue;
+    const parent = item.parent_id || '';
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(item);
   }
   const query = String(search).trim().toLocaleLowerCase();
-  const rows = [];
-  for (const parent of available.filter(item => !item.parent_id)) {
-    const children = childrenByParent.get(parent.collection_id) || [];
-    const matches = item => !query || (parent.title + ' / ' + item.title).toLocaleLowerCase().includes(query);
-    const visibleChildren = children.filter(matches);
-    if (query && !parent.title.toLocaleLowerCase().includes(query) && !visibleChildren.length) continue;
-    const open = !!query || !!expanded[parent.collection_id];
-    rows.push({ ...parent, depth: 0, path_title: parent.title, has_children: children.length > 0, expanded: open, disabled: parent.status === 'revoked', can_create: parent.status !== 'revoked' });
-    if (open) visibleChildren.forEach(child => rows.push({ ...child, depth: 1, path_title: parent.title + ' / ' + child.title, has_children: false }));
+  function branch(item, path, depth) {
+    const pathTitle = path ? path + ' / ' + item.title : item.title;
+    const childRows = depth < 2 ? children.get(item.collection_id) || [] : [];
+    const open = !!query || !!expanded[item.collection_id];
+    const visibleChildren = open ? childRows.flatMap(child => branch(child, pathTitle, depth + 1)) : [];
+    if (query && !pathTitle.toLocaleLowerCase().includes(query) && !visibleChildren.length) return [];
+    const disabled = item.status === 'revoked';
+    return [{ ...item, depth, path_title: pathTitle, has_children: !!childRows.length,
+      expanded: open, disabled, can_create: depth < 2 && !disabled }, ...visibleChildren];
   }
-  return rows;
+  return (children.get('') || []).flatMap(root => branch(root, '', 0));
 }
 
 function collectionMutation(collections, notes, selectedIDs, mode) {
@@ -78,4 +91,4 @@ function tagRows(tags, assignments, notes) {
   return tags.map(tag => ({ ...tag, existing_count: assignments.filter(item => selected.has(item.content_id) && (item.tag_ids || []).includes(tag.tag_id)).length }));
 }
 
-module.exports = { canOrganize, noteReference, collectionRows, collectionMutation, tagRows, validateCollectionMutation, validateTagAddition };
+module.exports = { canOrganize, noteReference, expandedParents, collectionRows, collectionMutation, tagRows, validateCollectionMutation, validateTagAddition };

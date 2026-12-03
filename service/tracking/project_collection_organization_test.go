@@ -358,6 +358,61 @@ func TestAddProjectCollectionItemsKeepsOneMembershipPerContent(t *testing.T) {
 	}
 }
 
+func TestOrganizeProjectCollectionsRemovesOnlySelectedCopyGrants(t *testing.T) {
+	s, author, first, second, _, _ := publishedCollectionFixture(t)
+	ctx := context.Background()
+	source, err := s.SaveProjectCollection(ctx, author, "", collectionInput(first.Owner, "remove-copy-pair-source", first, second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.PreviewProjectCollection(ctx, author, source.ID, source.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := s.PublishProjectCollection(ctx, author, source.ID, source.Revision, preview.PreviewToken, "remove-copy-pair-publish")
+	if err != nil {
+		t.Fatal(err)
+	}
+	editor := author
+	editor.Actor++
+	editor.Owners = []string{first.Owner, "copy-owner"}
+	copied, err := s.CopyPublishedProjectCollection(ctx, editor, source.ID, published.Version, ProjectCollectionCopyInput{Owner: "copy-owner", IdempotencyKey: "remove-copy-pair"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := ProjectCollectionOrganizeRequest{
+		Items:   []ProjectCollectionItemInput{{ContentID: first.ID, ContentVersion: first.Version}},
+		Changes: []ProjectCollectionChange{{CollectionID: copied.ID, ExpectedRevision: copied.Revision, Operation: "remove"}},
+	}
+	otherActor := editor
+	otherActor.Actor++
+	lostAccess := editor
+	lostAccess.Owners = []string{first.Owner}
+	for _, denied := range []Scope{otherActor, lostAccess} {
+		_, err := s.OrganizeProjectCollections(ctx, denied, input)
+		requireQueryError(t, err, 404)
+	}
+	removed, err := s.OrganizeProjectCollections(ctx, editor, input)
+	if err != nil || removed.AffectedCount != 1 {
+		t.Fatalf("remove result=%+v err=%v", removed, err)
+	}
+	copied, err = s.ProjectCollection(ctx, editor, copied.ID)
+	if err != nil || len(copied.Items) != 1 || copied.Items[0].ContentID != second.ID || !copied.Items[0].Available {
+		t.Fatalf("surviving copied work=%+v err=%v", copied, err)
+	}
+	if len(copied.referenceOwners) != 1 || copied.referenceOwners[contentKey(second.ID, second.Version)] != second.Owner {
+		t.Errorf("wrong remaining copy grants: %+v", copied.referenceOwners)
+	}
+	input.Changes[0].ExpectedRevision, input.Changes[0].Operation = copied.Revision, "add"
+	if _, err := s.OrganizeProjectCollections(ctx, editor, input); err == nil {
+		t.Fatal("ordinary addition reintroduced a removed cross-owner reference")
+	}
+	original, err := s.ReadPublishedProjectCollection(ctx, source.ID, published.Version)
+	if err != nil || len(original.Items) != 2 {
+		t.Fatalf("original publication lost a work: %+v, %v", original, err)
+	}
+}
+
 func TestSaveProjectCollectionRejectsTwoVersionsOfSameContent(t *testing.T) {
 	s, scope := fixture(t)
 	ctx := context.Background()
