@@ -128,6 +128,33 @@ func pinVerifiedRefundReceipt(executor xpayMessageLogExecutor, orderNo, openID, 
 	return err
 }
 
+func archiveVerifiedRefundFailure(executor xpayMessageLogExecutor, orderNo, raw string) error {
+	_, err := executor.Exec(`INSERT INTO xpay_message_logs (event,out_trade_no,raw_payload,processed,pinned_success)
+		VALUES ('xpay_refund_notify',?,?,1,0)
+		ON DUPLICATE KEY UPDATE raw_payload=IF(pinned_success=0,VALUES(raw_payload),raw_payload),
+		                        processed=IF(pinned_success=0,1,processed)`, orderNo, raw)
+	return err
+}
+
+func resetVerifiedRefundLogForNextAttempt(tx *sql.Tx, orderNo string) error {
+	var pinned bool
+	err := tx.QueryRow(`SELECT pinned_success FROM xpay_message_logs
+		WHERE event='xpay_refund_notify' AND out_trade_no=? FOR UPDATE`, orderNo).Scan(&pinned)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if pinned {
+		return ErrVirtualPayRefundConflict
+	}
+	_, err = tx.Exec(`UPDATE xpay_message_logs
+		SET raw_payload=NULL,openid='',processed=0,pinned_success=0
+		WHERE event='xpay_refund_notify' AND out_trade_no=? AND pinned_success=0`, orderNo)
+	return err
+}
+
 // PinVerifiedRefundReceipt protects a verified, business-matched success
 // candidate while downstream entitlement settlement is still retryable.
 func (m *XPayMessageLogModel) PinVerifiedRefundReceipt(orderNo, openID, raw string) error {
