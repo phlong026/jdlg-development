@@ -52,6 +52,8 @@ func (m *InviteRelationModel) Create(inviterUserID, inviteeUserID int64) error {
 	return err
 }
 
+var ErrReciprocalInvitation = errors.New("accounts already share a registration invitation")
+
 // BindWithRewards creates the relationship and both wallet entries as one
 // transaction. An existing relationship is an idempotent replay and is never
 // paid again, including relationships created by older releases.
@@ -89,6 +91,15 @@ func (m *InviteRelationModel) BindWithRewards(inviterUserID, inviteeUserID, rewa
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return false, err
+	}
+	// Both user rows are locked: simultaneous requests in opposite directions
+	// cannot each earn a registration reward for the same two people.
+	var reverse bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM invite_relations WHERE invitee_user_id=? AND inviter_user_id=?)", inviterUserID, inviteeUserID).Scan(&reverse); err != nil {
+		return false, err
+	}
+	if reverse {
+		return false, ErrReciprocalInvitation
 	}
 	if _, err = tx.Exec(`INSERT INTO invite_relations
 		(inviter_user_id,invitee_user_id,invited_at,first_recharge_done)

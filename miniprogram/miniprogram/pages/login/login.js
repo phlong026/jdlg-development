@@ -62,8 +62,8 @@ Page({
         }
         // 邀请码：优先从本页参数，否则从全局缓存（分享进入首页后跳转登录时带过来）
         const inviteCode = options.invite_code || wx.getStorageSync('pending_invite_code') || '';
-        if (inviteCode) {
-            wx.removeStorageSync('pending_invite_code');
+        if (options.invite_code) {
+            wx.setStorageSync('pending_invite_code', inviteCode);
         }
         if (options.type === 'password') {
             this.setData({
@@ -331,6 +331,9 @@ Page({
             const token = loginResult.token;
             if (!token)
                 throw new Error('登录结果缺少 token');
+            if (inviteCode && wx.getStorageSync('pending_invite_code') === inviteCode) {
+                wx.removeStorageSync('pending_invite_code');
+            }
             wx.setStorageSync('token', token);
             wx.setStorageSync('userInfo', {
                 id: loginResult.id,
@@ -673,6 +676,9 @@ Page({
             const token = loginResult.token;
             if (!token) {
                 throw new Error('登录结果缺少 token');
+            }
+            if (inviteCode && wx.getStorageSync('pending_invite_code') === inviteCode) {
+                wx.removeStorageSync('pending_invite_code');
             }
             wx.setStorageSync('token', token);
             wx.setStorageSync('userInfo', {

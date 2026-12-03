@@ -418,6 +418,23 @@ for (const extension of ['ts', 'js']) {
 }
 
 for (const extension of ['ts', 'js']) {
+  for (const method of ['handleWechatLogin', 'handlePhoneLogin']) {
+    test(`${extension}: ${method} 登录失败后保留邀请码，成功后再清理`, async () => {
+      const failed = loadLoginPage(extension, { loginError: '邀请奖励发放暂不可用' });
+      failed.storage.pending_invite_code = 'AB23CD';
+      failed.page.onLoad({});
+      failed.page.setData({ agreedPrivacy: true, phone: '13800000000', smsCode: '111111' });
+      await failed.page[method]();
+      assert.equal(failed.storage.pending_invite_code, 'AB23CD');
+      const retry = loadLoginPage(extension);
+      retry.storage.pending_invite_code = failed.storage.pending_invite_code;
+      retry.page.onLoad({});
+      retry.page.setData({ agreedPrivacy: true, phone: '13800000000', smsCode: '222222' });
+      await retry.page[method]();
+      assert.equal(retry.requests.find(r => r.url.includes('/login')).data.invite_code, 'AB23CD');
+      assert.equal(retry.storage.pending_invite_code, undefined);
+    });
+  }
   test(`${extension}: 密码登录成功只清本次邀请，避免换号时误领`, async () => {
     for (const cachedCode of ['AB23CD', 'NEW123']) {
       const f = loadLoginPage(extension);
