@@ -211,3 +211,33 @@ test('picture taps pause and resume the current note without moving its playback
   assert.equal(instance.data.playing, true);
   assert.deepEqual(calls, ['pause', 'play', ['seek', 42], ['fullscreen', {}]]);
 });
+
+test('a video note offers replay only at the end and replays from zero', t => {
+  const { instance, emit, key, calls, setAsset, slide } = createPlayer(t);
+  instance.data.tapToToggle = true;
+  emit('play');
+  emit('timeupdate', { currentTime: 26 });
+  emit('pause');
+  assert.equal(instance.data.ended, false);
+  instance.togglePlayback();
+  assert.deepEqual(calls, ['play']);
+  assert.equal(instance.data.timeLabel, '00:26');
+
+  emit('play');
+  emit('ended');
+  assert.equal(instance.data.ended, true);
+  instance.togglePicturePlayback({ currentTarget: { dataset: { sourceKey: key() } } });
+  assert.deepEqual(calls, ['play', ['seek', 0], 'play']);
+  assert.equal(instance.data.timeLabel, '00:00');
+  assert.equal(instance.data.ended, false);
+
+  emit('ended');
+  slide(500, true);
+  assert.equal(instance.data.ended, false);
+  instance.togglePlayback();
+  assert.deepEqual(calls.slice(-2), [['seek', 42], 'play']);
+
+  emit('ended');
+  setAsset({ ...sample, media_id: 'portrait-b' });
+  assert.equal(instance.data.ended, false);
+});

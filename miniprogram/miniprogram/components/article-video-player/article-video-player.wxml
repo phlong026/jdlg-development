@@ -20,24 +20,26 @@
   />
   <block wx:if="{{!nativeControls && !fullscreen}}">
     <view
-      wx:if="{{tapToToggle}}" class="article-player__picture" aria-role="button" aria-label="{{playing ? '暂停视频' : '播放视频'}}"
+      wx:if="{{tapToToggle}}" class="article-player__picture" aria-role="button" aria-label="{{playing ? '暂停视频' : ended ? '重新播放视频' : '播放视频'}}"
       data-source-key="{{source.key}}" catchtap="togglePicturePlayback"
     />
     <view wx:if="{{!tapToToggle || !playing}}" class="article-player__center">
       <button
         class="article-player__action article-player__toggle {{playing ? 'article-player__toggle--playing' : ''}}"
-        size="mini" aria-label="{{playing ? '暂停' : '播放'}}" catchtap="togglePlayback"
+        size="mini" aria-label="{{playing ? '暂停' : tapToToggle && ended ? '重新播放' : '播放'}}" catchtap="togglePlayback"
       >
         <view wx:if="{{playing}}" class="article-player__pause-icon"></view>
+        <view wx:elif="{{tapToToggle && ended}}" class="article-player__replay-icon"></view>
         <view wx:else class="article-player__play-icon"></view>
       </button>
     </view>
     <view class="article-player__toolbar">
       <button
         wx:if="{{tapToToggle}}" class="article-player__action article-player__bar-button"
-        size="mini" aria-label="{{playing ? '暂停' : '播放'}}" catchtap="togglePlayback"
+        size="mini" aria-label="{{playing ? '暂停' : ended ? '重新播放' : '播放'}}" catchtap="togglePlayback"
       >
         <view wx:if="{{playing}}" class="article-player__pause-icon"></view>
+        <view wx:elif="{{ended}}" class="article-player__replay-icon"></view>
         <view wx:else class="article-player__play-icon"></view>
       </button>
       <slider

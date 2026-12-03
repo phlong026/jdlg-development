@@ -62,11 +62,51 @@
   background: rgba(21, 22, 23, 0.42);
 }
 
+.article-player--note .article-player__toggle {
+  width: 58px;
+  height: 58px;
+  border: 0;
+  background: rgba(14, 13, 12, 0.38);
+}
+
 .article-player__play-icon {
   margin-left: 3px;
   border-top: 8px solid transparent;
   border-bottom: 8px solid transparent;
   border-left: 13px solid #fff;
+}
+
+.article-player--note .article-player__toggle .article-player__play-icon {
+  margin-left: 5px;
+  border-top-width: 13px;
+  border-bottom-width: 13px;
+  border-left-width: 21px;
+}
+
+.article-player__replay-icon {
+  position: relative;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 2px solid #fff;
+  border-right-color: transparent;
+  border-radius: 50%;
+  transform: rotate(-38deg);
+}
+
+.article-player__replay-icon::after {
+  position: absolute;
+  top: -3px;
+  right: -2px;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 5px solid #fff;
+  transform: rotate(35deg);
+  content: '';
+}
+
+.article-player--note .article-player__toggle .article-player__replay-icon {
+  transform: rotate(-38deg) scale(1.65);
 }
 
 .article-player__pause-icon {

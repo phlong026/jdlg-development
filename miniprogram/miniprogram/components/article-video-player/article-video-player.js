@@ -50,6 +50,7 @@ Component({
     timeLabel: '00:00',
     progress: 0,
     playing: false,
+    ended: false,
     muted: false,
     fullscreen: false,
     nativeControls: false
@@ -81,7 +82,6 @@ Component({
       // the old source key, including when the user switches back to it.
       this.sourceGeneration = (this.sourceGeneration || 0) + 1;
       this.scrubbing = false;
-      this.ended = false;
       this.setData({
         sources: address ? [{ key: String(this.sourceGeneration), mediaID, address }] : [],
         frameWidth,
@@ -91,6 +91,7 @@ Component({
         timeLabel: '00:00',
         progress: 0,
         playing: false,
+        ended: false,
         muted: false,
         fullscreen: false
       });
@@ -116,10 +117,9 @@ Component({
         this.pause();
         return;
       }
-      if (this.ended) {
-        this.ended = false;
+      if (this.data.ended) {
         this.videoAction('seek', 0);
-        this.setData(makeProgress(0, this.data.duration));
+        this.setData({ ended: false, ...makeProgress(0, this.data.duration) });
       }
       this.play();
     },
@@ -157,10 +157,11 @@ Component({
       const fraction = Math.max(0, Math.min(PROGRESS_MAX, value)) / PROGRESS_MAX;
       const seconds = duration * fraction;
       this.scrubbing = !commit;
-      this.setData(makeProgress(seconds, duration));
       if (commit) {
-        this.ended = false;
+        this.setData({ ended: false, ...makeProgress(seconds, duration) });
         this.videoAction('seek', seconds);
+      } else {
+        this.setData(makeProgress(seconds, duration));
       }
     },
     handleVideoEvent(event) {
@@ -180,7 +181,7 @@ Component({
       }
       switch (type) {
         case 'play':
-          this.ended = false;
+          updates.ended = false;
           updates.playing = true;
           break;
         case 'pause':
@@ -188,9 +189,8 @@ Component({
           updates.playing = false;
           break;
         case 'ended':
-          this.ended = true;
           this.scrubbing = false;
-          Object.assign(updates, { playing: false }, makeProgress(duration, duration));
+          Object.assign(updates, { playing: false, ended: true }, makeProgress(duration, duration));
           break;
         case 'fullscreenchange':
           updates.fullscreen = Boolean(payload.fullScreen);
