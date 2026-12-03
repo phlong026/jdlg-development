@@ -15,6 +15,12 @@ const VIDEO_SHARE_COVER_DOWNLOAD_TIMEOUT_MS = 17000;
 const SHARE_COVER_LOCAL_START_MS = 250;
 const INVALID_ENTRY_ERRORS = new Set(['扫码入口无效', '扫码内容不可访问', '内容入口不完整', '合集入口不完整', '合集作品已改变']);
 const SUPPORTED_BODY_FORMATS = new Set(['', 'plain', 'plain_text', 'rich_text', 'article_v2', 'document_v1']);
+function readerActionKey(options = {}) {
+    const id = String(options.content_id || ''), version = Number(options.content_version);
+    if (!/^[A-Za-z0-9_-]{8,128}$/.test(id) || !Number.isSafeInteger(version) || version < 1)
+        return '';
+    return JSON.stringify([id, version, options.collection_id, options.collection_version, options.item_position, options.untracked_share]);
+}
 function readerErrorFields(error) { return error !== null && (typeof error === 'object' || typeof error === 'function') ? error : {}; }
 function readerErrorMessage(error, fallback) { const message = readerErrorFields(error).message; return typeof message === 'string' && message.length > 0 ? message : fallback; }
 function clearsVerifiedContent(error) { const details = readerErrorFields(error), status = Number(details.statusCode); return [401, 403, 404, 410].includes(status) || [401, 403, 404, 410].includes(Number(details.code)) || details.code === 'MEDIA_IDENTITY_CHANGED' || INVALID_ENTRY_ERRORS.has(String(details.message || '')); }
@@ -102,18 +108,36 @@ function prepareNoteShareCover(server, render) {
 Page({
     ...noteActions.methods,
     ...noteInteractions.methods,
-    data: { ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoShareUnavailable: false, videoStarted: {}, videoNativeFullscreen: false, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, guideVisible: false, webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false },
-    onLoad(options) { this.entryGeneration = (this.entryGeneration || 0) + 1; this.hasShown = false; this.managementPreview = String(options && options.management_preview || '') === '1'; this.entryAttributionAllowed = !this.managementPreview; this.options = options || {}; this.galleryLoaded = new Set(); this.players = {}; this.playerVisible = {}; this.observers = []; this.setData({ managementPreview: this.managementPreview }); if (!this.managementPreview)
-        this.evaluateGuide(); this.loadContent(); },
-    onShow() { this.pageVisible = true; if (!this.managementPreview)
-        tracking.block(this, false); if (this.hasShown)
-        this.loadContent(); this.hasShown = true; this.syncPlayerVisibility(); },
-    onHide() { this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; this.pageVisible = false; this._noteOrganizationProof = null; this.setData({ webLinkBusy: false, noteMenuOpen: false, noteActionBusy: false, noteOrganizationOpen: false, noteOrganizationItems: [] }); if (this.invalidateNoteInteractions)
+    data: { ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoShareUnavailable: false, videoStarted: {}, videoNativeFullscreen: false, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, readerShareControls: false, readerTrackingAllowed: false, readerShareStatus: '', webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false },
+    onLoad(options) { this.entryGeneration = (this.entryGeneration || 0) + 1; this.hasShown = false; this.managementPreview = String(options && options.management_preview || '') === '1'; this.entryAttributionAllowed = !this.managementPreview; this.options = options || {}; this.galleryLoaded = new Set(); this.players = {}; this.playerVisible = {}; this.observers = []; this.setData({ managementPreview: this.managementPreview }); this.loadContent(); },
+    onShow() {
+        this.closeReaderConsultation?.();
+        this.pageVisible = true;
+        const action = this.pendingReaderAction;
+        if (action) {
+            const account = String(wx.getStorageSync('token') || '');
+            if (!account || (action.account && action.account !== account) || action.key !== readerActionKey(this.options))
+                this.pendingReaderAction = null;
+            else
+                action.account = account;
+        }
+        if (!this.managementPreview)
+            tracking.block(this, false);
+        if (this.hasShown)
+            this.loadContent();
+        this.hasShown = true;
+        this.syncPlayerVisibility();
+    },
+    onHide() { if (this.pendingReaderAction?.account)
+        this.pendingReaderAction = null; this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; this.pageVisible = false; this._noteOrganizationProof = null; this.setData({ webLinkBusy: false, noteMenuOpen: false, noteActionBusy: false, noteOrganizationOpen: false, noteOrganizationItems: [] }); if (this.invalidateNoteInteractions)
         this.invalidateNoteInteractions(); this.syncPlayerVisibility(); this.pausePlayers(); },
-    onUnload() { if (this.invalidateNoteInteractions)
+    onUnload() { this.closeReaderConsultation?.(); this.pendingReaderAction = null; this.readerShareAttempt = null; if (this.invalidateNoteInteractions)
         this.invalidateNoteInteractions(); if (this.stopObservingTracking)
         this.stopObservingTracking(); this.loadSequence = (this.loadSequence || 0) + 1; this.posterCapabilitySequence = (this.posterCapabilitySequence || 0) + 1; this.posterOperation = (this.posterOperation || 0) + 1; this.posterCapability = null; this.pageVisible = false; this.pausePlayers(); this.observers.forEach((observer) => observer.disconnect()); this.observers = []; },
     acceptExternalEntry(options) {
+        this.closeReaderConsultation?.();
+        this.pendingReaderAction = null;
+        this.readerShareAttempt = null;
         this.pausePlayers();
         this.entryGeneration = (this.entryGeneration || 0) + 1;
         this.entryAttributionAllowed = true;
@@ -280,18 +304,26 @@ Page({
                     if (!isDocument && !workbenchPreview)
                         tracking.preheatTimelineShare(this, this.timelineShareValue());
                 }
-                if (!isDocument)
-                    this.refreshPosterAvailability(content, sequence, posterCapabilitySequence);
+                this.refreshPosterAvailability(content, sequence, posterCapabilitySequence);
                 if (presentationView.kind === 'video')
                     this.refreshVideoAuthorFollow(sequence);
+                if (this.pendingReaderAction?.kind === 'consult')
+                    this.resumeReaderAction();
                 if (!isDocument && wx.nextTick)
-                    wx.nextTick(() => { if (sequence === this.loadSequence && this.pageVisible !== false && this.loadNoteInteractions)
-                        this.loadNoteInteractions(); });
+                    wx.nextTick(async () => {
+                        if (sequence !== this.loadSequence || this.pageVisible === false || !this.loadNoteInteractions)
+                            return;
+                        await this.loadNoteInteractions();
+                        if (sequence === this.loadSequence && this.pendingReaderAction?.kind === 'favorite')
+                            this.resumeReaderAction();
+                    });
             });
         }
         catch (error) {
             if (sequence !== this.loadSequence)
                 return;
+            if (this.pendingReaderAction?.account)
+                this.pendingReaderAction = null;
             if (quiet && !clearsVerifiedContent(error)) {
                 const videoShareUnavailable = this.data.videoSharePreparing || this.data.videoShareUnavailable;
                 this.setData({ loading: false, videoSharePreparing: false, videoShareUnavailable, error: refreshErrorMessage(error) });
@@ -366,10 +398,10 @@ Page({
     },
     onResize() { this.rebuildPresentation(this.data.presentationView && this.data.presentationView.galleryIndex); },
     acceptTracking() { if (tracking.setConsent(true)) {
-        this.setData({ consented: true, consentChoicePending: false });
+        this.setData({ consented: true, consentChoicePending: false, readerTrackingAllowed: this.options.untracked_share !== '1' });
     } },
-    declineTracking() { this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; const saved = tracking.setConsent(false); this.setData({ consented: false, consentChoicePending: false, consentNotice: saved ? this.data.consentNotice : this.data.consentNotice + '（关闭暂未保存成功，本次会话已停止记录）' }); },
-    async openTrackingSettings() { await tracking.showConsentChoices(this); const choice = consentState(); this.setData({ consented: choice.accepted, consentChoicePending: this.data.consentAvailable && !choice.resolved }); },
+    declineTracking() { this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; const saved = tracking.setConsent(false); this.setData({ consented: false, consentChoicePending: false, readerTrackingAllowed: false, consentNotice: saved ? this.data.consentNotice : this.data.consentNotice + '（关闭暂未保存成功，本次会话已停止记录）' }); },
+    async openTrackingSettings() { await tracking.showConsentChoices(this); const choice = consentState(); this.setData({ consented: choice.accepted, consentChoicePending: this.data.consentAvailable && !choice.resolved, readerTrackingAllowed: choice.accepted && this.options.untracked_share !== '1' }); },
     recordGalleryView(state) {
         if (this.managementPreview || this.data.workbenchPreview || !this.pageVisible || !this.galleryVisible || this.data.sourceOpen || this.data.loading || this.data.noteMenuOpen)
             return;
@@ -560,15 +592,15 @@ Page({
     copyVideoCopy() { const view = this.data.presentationView; if (!this.data.contentReady || !view || view.kind !== 'video')
         return; const text = String(view.shareCopy || view.bodyText || view.title || '').trim(); if (!text)
         return; wx.setClipboardData({ data: text, success: () => wx.showToast({ title: '视频文案已复制', icon: 'success' }) }); },
-    invalidatePosterAvailability() { this.posterCapabilitySequence = (this.posterCapabilitySequence || 0) + 1; this.posterOperation = (this.posterOperation || 0) + 1; this.posterCapability = null; if (this.data.posterAvailable || this.data.posterBusy)
-        this.setData({ posterAvailable: false, posterBusy: false }); return this.posterCapabilitySequence; },
+    invalidatePosterAvailability() { this.posterCapabilitySequence = (this.posterCapabilitySequence || 0) + 1; this.posterOperation = (this.posterOperation || 0) + 1; this.posterCapability = null; this.readerShareAccount = ''; if (this.data.posterAvailable || this.data.posterBusy || this.data.readerShareControls)
+        this.setData({ posterAvailable: false, posterBusy: false, readerShareControls: false, readerShareStatus: '' }); return this.posterCapabilitySequence; },
     posterAccessCurrent() {
         const proof = this.posterCapability, content = this.data.content || {};
         return this.data.posterAvailable === true && !!proof && proof.sequence === this.posterCapabilitySequence && proof.token === String(wx.getStorageSync('token') || '') && proof.contentID === String(this.options && this.options.content_id || '') && proof.version === String(this.options && this.options.content_version || '') && proof.owner === String(content.owner_id || content.owner || '');
     },
     async refreshPosterAvailability(content, loadSequence, capabilitySequence) {
         const token = String(wx.getStorageSync('token') || ''), contentID = String(this.options && this.options.content_id || ''), version = String(this.options && this.options.content_version || ''), owner = String(content && (content.owner_id || content.owner) || '');
-        if (!token || !contentID || !version || !owner)
+        if (!token || !contentID || !version)
             return false;
         const current = () => loadSequence === this.loadSequence && capabilitySequence === this.posterCapabilitySequence && token === String(wx.getStorageSync('token') || '') && contentID === String(this.options && this.options.content_id || '') && version === String(this.options && this.options.content_version || '') && owner === String(this.data.content && (this.data.content.owner_id || this.data.content.owner) || '');
         try {
@@ -576,18 +608,38 @@ Page({
             if (!current())
                 return false;
             const owners = Array.isArray(context && context.owners) ? context.owners.map(String) : [];
-            const available = !!(context && context.enabled === true && context.can_manage === true && owners.includes(owner));
+            const sender = context?.enabled === true && context.can_manage === true && owners.length > 0;
+            const available = !!(sender && !this.data.isDocument && owner && owners.includes(owner));
             this.posterCapability = available ? { token, contentID, version, owner, sequence: capabilitySequence } : null;
-            this.setData({ posterAvailable: available });
+            this.readerShareAccount = sender ? token : '';
+            const attempt = this.readerShareAttempt;
+            const status = sender && attempt?.account === token && attempt.key === readerActionKey(this.options) ? attempt.status : '';
+            this.setData({ posterAvailable: available, readerShareControls: sender, readerShareStatus: status, readerTrackingAllowed: this.options.untracked_share !== '1' && tracking.consented?.() === true });
             return available;
         }
         catch (_) {
             if (current()) {
                 this.posterCapability = null;
-                this.setData({ posterAvailable: false });
+                this.readerShareAccount = '';
+                this.setData({ posterAvailable: false, readerShareControls: false, readerShareStatus: '' });
             }
             return false;
         }
+    },
+    beginReaderShareFeedback() {
+        const account = String(wx.getStorageSync('token') || ''), key = readerActionKey(this.options);
+        if (!this.data.readerShareControls || this.readerShareAccount !== account || !account || !key)
+            return;
+        const attempt = { account, key, status: 'pending' };
+        this.readerShareAttempt = attempt;
+        this.setData({ readerShareStatus: attempt.status });
+        return (status) => {
+            if (this.readerShareAttempt !== attempt || attempt.key !== readerActionKey(this.options) || account !== String(wx.getStorageSync('token') || ''))
+                return;
+            attempt.status = status;
+            if (this.data.readerShareControls)
+                this.setData({ readerShareStatus: status });
+        };
     },
     async copyWebLink() {
         if (this.data.webLinkBusy || !this.data.contentReady || !this.data.content)
@@ -648,46 +700,116 @@ Page({
             return; const window = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync(); tracking.emit(this, 'scroll_depth', { scroll_depth: Math.min(100, Math.max(0, 100 * (event.scrollTop + window.windowHeight) / Math.max(1, rect.height))) }); }).exec();
     },
     goBack() { wx.navigateBack({ delta: 1, fail: () => wx.switchTab({ url: '/pages/index/index' }) }); },
-    // 软引导：回访的阅读者引导去 AI 建房顾问留资（跳客服页带 source=content_reader 归因）。
-    // 阈值只依赖本地存储，独立于访问分析 SDK——关闭"访问分析"的用户同样可见。
-    evaluateGuide() {
-        const KEY = 'share_reader_guide_v1';
-        let record = { visits: 0, dismissedUntil: 0 };
-        try {
-            const saved = wx.getStorageSync(KEY);
-            if (saved && typeof saved === 'object')
-                record = { visits: Number(saved.visits) || 0, dismissedUntil: Number(saved.dismissedUntil) || 0 };
+    loginForReaderAction(kind) {
+        const key = readerActionKey(this.options);
+        if (!key || this.pageVisible === false || !this.data.contentReady || this.pendingReaderAction)
+            return;
+        const action = { kind, key, account: '' };
+        this.pendingReaderAction = action;
+        wx.navigateTo({ url: '/pages/login/login', fail: () => {
+                if (this.pendingReaderAction !== action)
+                    return;
+                this.pendingReaderAction = null;
+                wx.showToast({ title: '登录页未能打开，请重试', icon: 'none' });
+            } });
+    },
+    toggleNoteFavorite() {
+        if (this.pageVisible === false || !this.data.contentReady || !this.data.interactionAvailable)
+            return;
+        if (!wx.getStorageSync('token'))
+            return this.loginForReaderAction('favorite');
+        return noteInteractions.methods.toggleNoteFavorite.call(this);
+    },
+    requestReaderConsultation() {
+        const key = readerActionKey(this.options), generation = this.entryGeneration, account = String(wx.getStorageSync('token') || '');
+        if (!key || this.pageVisible === false || !this.data.contentReady || this.managementPreview || this.data.workbenchPreview)
+            return;
+        wx.showModal({ title: '咨询平台顾问', content: '平台建房顾问受理咨询。进入后可选择是否提交需求，以及是否允许使用账号手机号联系你。', confirmText: '进入咨询', cancelText: '继续阅读', success: result => {
+                if (!result.confirm || this.pageVisible === false || generation !== this.entryGeneration || key !== readerActionKey(this.options) || account !== String(wx.getStorageSync('token') || ''))
+                    return;
+                if (!account)
+                    this.loginForReaderAction('consult');
+                else
+                    this.openGuide();
+            } });
+    },
+    resumeReaderAction() {
+        const action = this.pendingReaderAction;
+        if (!action?.account)
+            return;
+        this.pendingReaderAction = null;
+        if (this.pageVisible === false || !this.data.contentReady || this.managementPreview || action.key !== readerActionKey(this.options) || action.account !== String(wx.getStorageSync('token') || ''))
+            return;
+        if (action.kind === 'consult') {
+            this.openGuide();
+            return;
         }
-        catch (e) { }
-        record.visits += 1;
-        try {
-            wx.setStorageSync(KEY, record);
+        // A guest's tap means save. Never remove an item the new account has already saved.
+        if (!this.data.interactionAvailable || this.data.interactionError) {
+            wx.showToast({ title: '未能确认收藏状态，请重试', icon: 'none' });
+            return;
         }
-        catch (e) { }
-        if (record.visits >= 2 && Date.now() >= record.dismissedUntil) {
-            this.setData({ guideVisible: true });
-            tracking.emit(this, 'content_click', { target_content_id: 'guide', component_key: 'reader_guide', action_key: 'guide_impression' });
-        }
+        if (!this.data.favorited)
+            return noteInteractions.methods.toggleNoteFavorite.call(this);
     },
     openGuide() {
         if (!this.data.contentReady || !this.data.content)
             return;
-        tracking.emit(this, 'content_click', { target_content_id: 'guide', component_key: 'reader_guide', action_key: 'guide_consult' });
         const id = String(this.options.content_id || ''), version = Number(this.options.content_version);
-        const contentRef = /^[A-Za-z0-9_-]{8,128}$/.test(id) && Number.isInteger(version) && version > 0
-            ? '&content_id=' + encodeURIComponent(id) + '&content_version=' + version
-            : '';
-        wx.navigateTo({ url: '/pages/customerservice/customerservice?source=content_reader' + contentRef });
-    },
-    dismissGuide() {
-        this.setData({ guideVisible: false });
+        if (!/^[A-Za-z0-9_-]{8,128}$/.test(id) || !Number.isSafeInteger(version) || version < 1)
+            return;
+        tracking.emit(this, 'content_click', { target_content_id: 'guide', component_key: 'reader_guide', action_key: 'guide_consult' });
+        this.closeReaderConsultation?.();
+        const reference = { contentId: id, version }, key = readerActionKey(this.options);
+        // A replacement link can be queued by the profile gate before this hidden
+        // reader receives its new onLoad options.
+        const profileEntry = this.__accessEntrySignature;
+        const sameReader = () => readerActionKey(this.options) === key && this.__accessEntrySignature === profileEntry;
+        let entry = null, channel;
+        const allowed = () => tracking.consented?.() && tracking.getSDK?.()?.diagnostics().enabled;
         try {
-            const saved = wx.getStorageSync('share_reader_guide_v1');
-            const record = saved && typeof saved === 'object' ? saved : {};
-            record.dismissedUntil = Date.now() + 7 * 86400000;
-            wx.setStorageSync('share_reader_guide_v1', record);
+            if (this.options.untracked_share !== '1' && tracking.observation?.(this) && allowed()) {
+                entry = tracking.getSDK().beginReaderConsultation(this, { id, version, collection_id: this.options.collection_id, collection_version: this.options.collection_version }, sameReader);
+            }
         }
-        catch (e) { }
+        catch { /* Consultation remains available while analytics is unavailable. */ }
+        const close = () => {
+            entry?.close();
+            channel?.off?.('readerConsultationClosed', close);
+            if (this.closeReaderConsultation === close)
+                this.closeReaderConsultation = null;
+        };
+        if (entry)
+            this.closeReaderConsultation = close;
+        const token = () => {
+            try {
+                return this.closeReaderConsultation === close && allowed() ? entry?.token() || '' : '';
+            }
+            catch {
+                return '';
+            }
+        };
+        wx.navigateTo({
+            url: '/pages/customerservice/customerservice?source=content_reader&content_id=' + encodeURIComponent(id) + '&content_version=' + version,
+            success: ({ eventChannel }) => {
+                if (!eventChannel) {
+                    close();
+                    return;
+                }
+                channel = eventChannel;
+                if (this.closeReaderConsultation === close)
+                    channel.on?.('readerConsultationClosed', close);
+                const entryToken = token();
+                channel.emit('readerConsultationEntry', entryToken ? { ...reference, entryToken } : reference);
+                if (!entryToken && entry?.pending)
+                    void entry.pending.then(() => {
+                        const received = token();
+                        if (received)
+                            eventChannel.emit('readerConsultationEntry', { ...reference, entryToken: received });
+                    });
+            },
+            fail: () => { close(); wx.showToast({ title: '咨询页未能打开，请重试', icon: 'none' }); }
+        });
     },
     videoShareFrameKey(video) {
         const options = this.options || {};
@@ -815,7 +937,7 @@ Page({
         // WeChat can use this synchronous payload while the fitted image is still rendering.
         return ready || source || (documentPages ? '' : require('../../utils/shareImage').contentShareFallbackImage(timeline));
     },
-    onShareAppMessage() {
+    onShareAppMessage(event) {
         if (this.managementPreview)
             return {};
         const content = this.data.content, view = this.data.presentationView;
@@ -824,7 +946,17 @@ Page({
         const imageUrl = this.noteShareImage(false);
         if (!imageUrl)
             return {};
-        const plain = String(this.options.untracked_share || '') === '1' ? '&untracked_share=1' : '';
+        const mode = event?.target?.dataset?.shareMode;
+        let ordinary = mode === 'plain' || this.options.untracked_share === '1';
+        if (mode === 'tracked') {
+            if (!this.readerShareAccount || this.readerShareAccount !== String(wx.getStorageSync('token') || '')) {
+                this.invalidatePosterAvailability();
+                ordinary = true;
+            }
+            else if (!tracking.consented?.())
+                ordinary = true;
+        }
+        const plain = ordinary ? '&untracked_share=1' : '';
         const share = { title: nativeShareTitle(view && view.shareCopy, content.title), path: '/' + ROUTE + '?content_id=' + encodeURIComponent(this.options.content_id || '') + '&content_version=' + encodeURIComponent(this.options.content_version || '') + plain, imageUrl };
         const images = this.noteShareImages;
         if (!images || images.chat)

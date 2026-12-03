@@ -344,16 +344,30 @@ button::after {
   line-height: 32px;
 }
 
-.reader-guide .reader-guide-close {
-  width: 32px;
-  flex: none;
-  min-height: 32px;
+.sender-share {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 16px;
+  padding: 14px;
+  border: 1px solid #e5ded4;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.sender-share-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.sender-share-actions button {
+  width: auto;
   margin: 0;
-  padding: 0 8px;
-  background: transparent;
-  color: #b0a494;
-  font-size: 15px;
-  line-height: 32px;
+  padding: 0 14px;
+  font-size: 13px;
+  line-height: 34px;
 }
 
 .article-block {

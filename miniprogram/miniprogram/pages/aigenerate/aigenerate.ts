@@ -299,6 +299,8 @@ Page({
   },
 
   pollingTimer: null as any,
+  consultationAccount: null as ReturnType<typeof import('../../utils/consultation-navigation').captureConsultationAccount> | null,
+  cancelConsultationPrefill: null as (() => void) | null,
   pollingAttempt: 0,
   progressTimer: null as any,
   lastPreviewTapAt: 0,
@@ -311,6 +313,8 @@ Page({
   imageItemRect: null as WechatMiniprogram.BoundingClientRectCallbackResult | null,
 
   async onLoad(options: any) {
+    this.cancelConsultationPrefill?.();
+    this.consultationAccount = null;
     this.initNavLayout();
     this.loadAIPricing();
     const source = String(options.source || '');
@@ -334,7 +338,17 @@ Page({
       mainImageUrl: '',
     }, () => this.syncStyleOptions());
 
-    const eventChannel = this.getOpenerEventChannel();
+    const eventChannel = this.getOpenerEventChannel?.();
+    if (options.from_consultation === '1') {
+      const { captureConsultationAccount, requestConsultationData } = require('../../utils/consultation-navigation');
+      const account = captureConsultationAccount();
+      this.consultationAccount = account;
+      this.cancelConsultationPrefill = requestConsultationData(eventChannel, 'requestConsultationPrefill', 'prefillGenerateData', (prefill: Record<string, any> | null) => {
+        if (prefill && account.current()) this.applyPrefillData(prefill);
+        else account.leave();
+      });
+      return;
+    }
     eventChannel.on('prefillGenerateData', (prefill: Record<string, any>) => {
       this.applyPrefillData(prefill);
     });
@@ -378,6 +392,17 @@ Page({
     }
   },
 
+  onShow() {
+    if (this.consultationAccount && !this.consultationAccount.current()) {
+      this.setData({ promptText: '', originalImages: [], referenceImages: [], uploadedImages: [], referenceOnlyImages: [], mainImageUrl: '' });
+      this.consultationAccount.leave();
+    }
+  },
+
+  onUnload() {
+    this.cancelConsultationPrefill?.();
+  },
+
   buildGenerateDraftData(): GenerateDraftData {
     return {
       updated_at: new Date().toISOString(),
@@ -417,7 +442,7 @@ Page({
   },
 
   saveGenerateDraft() {
-    if (this.data.generating) {
+    if (this.data.generating || this.consultationAccount?.current() === false) {
       return;
     }
     const storageKey = this.getGenerateDraftStorageKey();
@@ -431,6 +456,7 @@ Page({
   },
 
   clearGenerateDraft() {
+    if (this.consultationAccount?.current() === false) return;
     const storageKey = this.getGenerateDraftStorageKey();
     if (storageKey) wx.removeStorageSync(storageKey);
   },
@@ -487,6 +513,10 @@ Page({
   },
 
   ensureAIAccount(message: string = '登录后可继续使用 AI 生成功能'): string {
+    if (this.consultationAccount?.current() === false) {
+      this.onShow();
+      return '';
+    }
     const token = String(wx.getStorageSync('token') || '');
     if (token) return token;
     wx.showModal({
@@ -1180,6 +1210,7 @@ Page({
     const { optimizePrompt } = require('../../utils/promptOptimize');
     const scene = this.data.selectedSceneTab === 'interior' ? 'interior' : 'architecture';
     const result = await optimizePrompt(rawPrompt, scene);
+    if (this.consultationAccount?.current() === false) return;
     this.setData({ optimizingPrompt: false });
     if (result.success && result.optimizedPrompt) {
       this.setData({ promptText: result.optimizedPrompt, promptDirty: true }, () => this.saveGenerateDraft());
@@ -1400,6 +1431,10 @@ Page({
         });
       });
 
+      if (this.consultationAccount?.current() === false) {
+        wx.hideLoading();
+        return;
+      }
       if (res.task_no) {
         wx.hideLoading();
         this.clearGenerateDraft();

@@ -323,6 +323,8 @@ Page({
   },
 
   taskStatusPoll: null as TaskStatusPoll | null,
+  consultationAccount: null as ReturnType<typeof import('../../utils/consultation-navigation').captureConsultationAccount> | null,
+  cancelConsultationPlan: null as (() => void) | null,
   hasLoadedTaskStatus: false,
   progressTimer: null as any,
 
@@ -333,6 +335,8 @@ Page({
   enterpriseWechatAutoResumeInProgress: false,
 
   onLoad(options) {
+    this.cancelConsultationPlan?.();
+    this.consultationAccount = null;
     this.hasLoadedTaskStatus = false;
     this.contentSaveUnloaded = false;
     this.contentSaveOperation = null;
@@ -354,13 +358,13 @@ Page({
       activeTab,
     });
 
-    const eventChannel = this.getOpenerEventChannel();
+    const eventChannel = this.getOpenerEventChannel?.();
     const incomingReferenceImages = parseIncomingReferenceImageUrls(options || {});
 
-    if (options.task_no) {
+    const openTask = (taskNo: string) => {
       this.setTaskData({
         id: 0,
-        task_no: decodedTaskNo,
+        task_no: taskNo,
         scene: options.task_type === 'ai_video'
           ? 'ai_video'
           : (options.task_type === 'ai_cost_doc' ? 'ai_cost_doc' : 'ai_draw_single'),
@@ -378,7 +382,24 @@ Page({
         reference_image_url: incomingReferenceImages[0] || '',
         reference_image_urls: incomingReferenceImages,
       });
+    };
+
+    if (options.from_consultation === '1') {
+      const { captureConsultationAccount, requestConsultationData } = require('../../utils/consultation-navigation');
+      const account = captureConsultationAccount();
+      this.consultationAccount = account;
+      this.cancelConsultationPlan = requestConsultationData(eventChannel, 'requestConsultationPlan', 'consultationPlan', (taskNo: string | null) => {
+        if (this.contentSaveUnloaded) return;
+        if (!taskNo || !account.current()) {
+          account.leave();
+          return;
+        }
+        openTask(taskNo);
+        this.startPolling(taskNo);
+      });
+      return;
     }
+    if (options.task_no) openTask(decodedTaskNo);
 
     // 跳转时传来的快照可能晚于状态接口，避免用等待状态覆盖已出图的任务。
     eventChannel.on('taskData', (data: TaskData) => {
@@ -650,6 +671,13 @@ Page({
   },
 
   onShow() {
+    if (this.consultationAccount && !this.consultationAccount.current()) {
+      this.stopPolling();
+      this.stopVisualProgress();
+      this.setData({ taskData: {} as TaskData, resultImageInfos: [], loading: true });
+      this.consultationAccount.leave();
+      return;
+    }
     this.syncContentSaveAccount();
     const taskNo = String(this.data.taskData?.task_no || '').trim();
     const taskStatus = String(this.data.taskData?.status || '');
@@ -804,6 +832,10 @@ Page({
   },
 
   async loadTaskDetail(poll: TaskStatusPoll) {
+    if (this.consultationAccount?.current() === false) {
+      this.stopPolling();
+      return;
+    }
     const { taskNo } = poll;
     const taskData = this.data.taskData;
     let taskType = 'ai_draw';
@@ -818,7 +850,7 @@ Page({
         task_type: taskType
       });
       const headers = await this.getAuthHeaders(body, '/api/v1/miniprogram/ai/task/status');
-      if (this.taskStatusPoll !== poll) return;
+      if (this.taskStatusPoll !== poll || this.consultationAccount?.current() === false) return;
 
       const response = await new Promise<WechatMiniprogram.RequestSuccessCallbackResult<{ code: number; data: TaskData }> | null>(resolve => {
         wx.request<{ code: number; data: TaskData }>({
@@ -831,7 +863,7 @@ Page({
           fail: () => resolve(null),
         });
       });
-      if (this.taskStatusPoll !== poll || response?.statusCode !== 200 || response.data?.code !== 0) return;
+      if (this.taskStatusPoll !== poll || this.consultationAccount?.current() === false || response?.statusCode !== 200 || response.data?.code !== 0) return;
 
       const data = response.data.data;
       if (!data || data.task_no !== taskNo) return;
@@ -873,12 +905,12 @@ Page({
       this.hasLoadedTaskStatus = true;
       if (status === 'success' || status === 'failed') this.stopPolling();
     } catch (error) {
-      if (this.taskStatusPoll === poll) {
+      if (this.taskStatusPoll === poll && this.consultationAccount?.current() !== false) {
         console.warn('更新生成任务状态失败', error instanceof Error ? error.name : 'unknown');
       }
     } finally {
       // 隐藏前发出的请求可能在重新进入后才返回，旧轮询不能再写入或安排查询。
-      if (this.taskStatusPoll === poll) {
+      if (this.taskStatusPoll === poll && this.consultationAccount?.current() !== false) {
         const delay = getTaskStatusPollDelay(poll.attempt);
         poll.attempt += 1;
         poll.timer = setTimeout(() => {
@@ -927,6 +959,7 @@ Page({
   },
 
   onUnload() {
+    this.cancelConsultationPlan?.();
     this.contentSaveUnloaded = true;
     this.contentSaveOperation = null;
     this.persistCurrentProgressState();

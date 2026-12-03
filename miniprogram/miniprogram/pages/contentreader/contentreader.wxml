@@ -5,6 +5,20 @@
  <view wx:elif="{{error && !contentReady}}" class="state"><text>{{error}}</text><button class="secondary" bindtap="loadContent">重试</button></view>
  <block wx:elif="{{contentReady}}">
   <view wx:if="{{error}}" class="error"><text>{{error}}</text><button class="secondary" bindtap="loadContent">重试</button></view>
+  <view wx:if="{{readerShareControls && !managementPreview}}" class="sender-share">
+   <text class="reader-guide-title">分享给客户</text>
+   <text wx:if="{{!readerTrackingAllowed}}" class="reader-guide-sub">当前仅可普通分享，不记录客户访问。</text>
+   <text wx:elif="{{readerShareStatus === 'failed'}}" class="reader-guide-sub">上次未生成追踪卡片，已使用普通卡片。</text>
+   <text wx:elif="{{readerShareStatus === 'tracked'}}" class="reader-guide-sub">已生成追踪卡片，客户打开后可记录访问。</text>
+   <text wx:elif="{{readerShareStatus === 'plain'}}" class="reader-guide-sub">上次为普通卡片，不记录客户访问。</text>
+   <text wx:elif="{{readerShareStatus === 'pending'}}" class="reader-guide-sub">正在准备追踪卡片…</text>
+   <text wx:else class="reader-guide-sub">追踪分享可记录客户访问。</text>
+   <button wx:if="{{videoShareUnavailable}}" class="note-text-button" bindtap="retryVideoShareCover">重试生成分享封面</button>
+   <view wx:else class="sender-share-actions">
+    <button wx:if="{{readerTrackingAllowed}}" class="primary" open-type="share" data-share-mode="tracked" disabled="{{videoSharePreparing || readerShareStatus === 'pending'}}">{{readerShareStatus === 'failed' ? '重试追踪分享' : '追踪分享'}}</button>
+    <button class="secondary" open-type="share" data-share-mode="plain" disabled="{{videoSharePreparing}}">普通分享（不记录访问）</button>
+   </view>
+  </view>
   <view wx:if="{{isDocument}}" class="document-reader">
    <view class="document-reader-heading"><text class="document-reader-title">{{documentTitle}}</text><text class="document-reader-count">共 {{documentTotalPages}} 页</text></view>
    <view class="document-reader-pages">
@@ -29,6 +43,10 @@
    <button bindtap="copyVideoCopy">复制文案</button>
    <button class="{{noteMenuOpen ? 'is-active' : ''}}" bindtap="openNoteMore" loading="{{noteActionBusy}}" disabled="{{noteActionBusy}}" aria-label="更多操作">更多</button>
    <template wx:if="{{noteMenuOpen}}" is="reader-note-menu" data="{{noteMenu: noteMenu, videoSharePreparing: videoSharePreparing, videoShareUnavailable: videoShareUnavailable}}"/>
+  </view>
+  <view wx:if="{{!managementPreview && !workbenchPreview}}" class="reader-guide">
+   <view class="reader-guide-text"><text class="reader-guide-sub">可在咨询页选择在线沟通或电话联系。</text></view>
+   <button class="reader-guide-cta" bindtap="requestReaderConsultation">咨询平台顾问</button>
   </view>
   <view wx:if="{{!managementPreview && !isDocument}}" class="note-comments" id="note-comments"><view class="note-comments-head"><text>评论{{commentCount !== null ? ' ' + commentCount : ''}}</text><view class="note-comments-actions"><button wx:if="{{!interactionLoading}}" bindtap="loadNoteInteractions" class="note-text-button">刷新</button></view></view>
    <view wx:if="{{presentationView.kind === 'video' && interactionAvailable}}" class="note-comment-inline">

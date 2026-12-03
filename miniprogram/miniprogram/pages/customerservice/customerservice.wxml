@@ -1,5 +1,10 @@
 <block wx:if="{{__profileAccessMounted}}">
-<view class="page">
+<view wx:if="{{consultationAccountChanged}}" class="page">
+  <navigation-bar title="AI建房顾问" background="#dcc7ad" />
+  <text>账号已切换，请重新进入咨询。</text>
+  <button bindtap="reopenConsultation">重新进入咨询</button>
+</view>
+<view wx:else class="page">
   <navigation-bar title="AI建房顾问" background="#dcc7ad" />
 
   <scroll-view

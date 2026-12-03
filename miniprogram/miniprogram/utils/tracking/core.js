@@ -4,12 +4,14 @@ const TTL = 72 * 60 * 60 * 1000;
 const MAX_QUEUE = 500;
 const HEARTBEAT = 10000;
 const SESSION_IDLE = 30 * 60 * 1000;
+const CONSULTATION_ENTRY_WAIT = 1800;
 function createTracker(io) {
   let enabled = false, consent = '', suspended = false, foreground = false, active = null;
   let anonymousLink = null;
   let context = null, account = '', epoch = 0, observationEpoch = 0, previous = '', previousSession = '', lastActivity = null;
   let lastEntrySignature = '';
   let opening = null, busy = false, retryAt = 0, attempts = 0;
+  let readerConsultation = null;
   let queue = [], dropped = { expired: 0, capacity: 0, rejected: 0, storage: 0 };
   try { queue = io.load() || []; if (!Array.isArray(queue)) queue = []; } catch (_) { dropped.storage++; }
   const pages = new Map();
@@ -31,10 +33,13 @@ function createTracker(io) {
     if (session === verifiedSession) return verifiedOwner;
     return io.queueAccount ? io.queueAccount(session) || null : session;
   }
-  async function requestEntry(body, isCurrent = () => true) {
+  async function requestEntry(body, isCurrent = () => true, mayReadReceipt = () => false) {
     const session = io.account();
     const entry = await io.entry(body, session, isCurrent);
-    if (session !== io.account() || !isCurrent()) return null;
+    // The page must still be visible when the transport starts. Only the exact
+    // open consultation may read an already-sent request after page hide.
+    if (session !== io.account()) return null;
+    if (!isCurrent()) return mayReadReceipt() ? entry : null;
     if (!entry?.entry_token) return entry;
     // The entry response identifies the account even before the profile cache is ready.
     let owner = queueOwner(session);
@@ -104,7 +109,8 @@ function createTracker(io) {
     if (p.start == null) { p.segment = io.id(); p.seq = 0; p.start = io.mono(); }
     lastActivity = io.mono(); notifyObservation(p);
   }
-  function boundary(reason, pendingLoginPage = null) {
+  function boundary(reason, pendingLoginPage = null, keepConsultation = null) {
+    if (readerConsultation !== keepConsultation) readerConsultation = null;
     const pendingShare = pendingLoginPage ? pendingLoginPage.share : '';
     stop(active, true); epoch++; anonymousLink = null; context = null; previous = ''; previousSession = ''; opening = null; lastActivity = null;
     for (const p of pages.values()) { p.view = ''; p.start = null; p.entryReady = false; p.entryRejected = false; p.context = null; discardPending(p); if (p === pendingLoginPage) p.share = pendingShare; p.shareCache = {}; p.shareIds = {}; p.sharePending = {}; p.timelineStatus = ''; notifyObservation(p); }
@@ -146,17 +152,22 @@ function createTracker(io) {
     const request = (p.request || 0) + 1; p.request = request; p.entering = true;
     const isCurrent = () => request === p.request && version === epoch && account === io.account() && enabled && consent && !suspended;
     try {
-      const response = await requestEntry({ route_key: p.route, content_id: p.content.id || undefined,
+      const result = requestEntry({ route_key: p.route, content_id: p.content.id || undefined,
         content_version: p.content.version || undefined, share_token: pending.share || undefined,
         collection_id: p.content.collection_id || undefined, collection_version: p.content.collection_version || undefined,
         handoff_token: pending.share && pending.handoff || undefined,
-        previous_entry_token: old ? old.entry_token : undefined, consent_version: consent }, isCurrent);
+        previous_entry_token: old ? old.entry_token : undefined, consent_version: consent }, isCurrent,
+        () => readerConsultation?.result === result && currentConsultation(readerConsultation, CONSULTATION_ENTRY_WAIT));
+      pending.result = result;
+      const response = await result;
       if (!isCurrent()) return;
       if (!response || !response.entry_token || !response.session_id || response.content_accessible === false) { p.entryReady = false; return; }
       // The server can split a session (owner change, idle credential, etc.)
       // even with recent local activity. Invalidate retained contexts and never
       // attach another session's predecessor to this new observation.
-      if (old && old.session_id !== response.session_id) boundary('server_session');
+      if (old && old.session_id !== response.session_id) {
+        boundary('server_session', null, readerConsultation?.result === result ? readerConsultation : null);
+      }
       // Keep the original token only inside a verified collection visit. All
       // identity, consent and idle boundaries already clear these contexts.
       if (response.share_id && (p.route === 'pages/collectionreader/collectionreader' || p.content.collection_id)) {
@@ -182,6 +193,42 @@ function createTracker(io) {
     checkAccount();
     if (!p.entryReady && !p.entryRejected && p.ready && !p.entering) enter(p, p.share, !p.pendingEntry && !!p.share);
     else begin(p);
+  }
+  function currentConsultation(handoff, maxAge = SESSION_IDLE) {
+    if (!handoff || handoff !== readerConsultation) return false;
+    const p = handoff.page, age = io.mono() - handoff.started;
+    return age >= 0 && age < maxAge && foreground && enabled && consent && !suspended &&
+      handoff.account === io.account() && handoff.account === account && pages.get(p.key) === p &&
+      active === p && !p.blocked && p.content === handoff.content && p.shareRevision === handoff.shareRevision && handoff.sameReader();
+  }
+  function beginReaderConsultation(key, expected, sameReader) {
+    checkAccount();
+    readerConsultation = null;
+    const p = pages.get(key);
+    if (!p || !account || !foreground || !enabled || !consent || suspended || p !== active || !p.visible ||
+        !p.ready || p.blocked || p.route !== 'pages/contentreader/contentreader' ||
+        p.content.id !== expected.id || p.content.version !== expected.version ||
+        (p.content.collection_id || '') !== (expected.collection_id || '') ||
+        Number(p.content.collection_version || 0) !== Number(expected.collection_version || 0)) return null;
+    const result = p.entering && p.pendingEntry ? p.pendingEntry.result : null;
+    if (!observation(p).active && !result) return null;
+    const handoff = {page:p, content:p.content, account, shareRevision:p.shareRevision, started:io.mono(), sameReader, result, token:''};
+    readerConsultation = handoff;
+    function accept(entry) {
+      handoff.result = null;
+      if (!currentConsultation(handoff, CONSULTATION_ENTRY_WAIT) || !entry?.entry_token || !entry.session_id ||
+          !Number.isSafeInteger(entry.account) || entry.account <= 0 || entry.content_accessible !== true ||
+          entry.is_preview === true || entry.is_self_visit === true) return;
+      if (entry.route_key === p.route && entry.content_id === expected.id && entry.content_version === expected.version &&
+          (entry.collection_id || '') === (expected.collection_id || '') &&
+          Number(entry.collection_version || 0) === Number(expected.collection_version || 0)) handoff.token = entry.entry_token;
+    }
+    if (p.entryReady) accept(p.context);
+    return {
+      token: () => currentConsultation(handoff) ? handoff.token : '',
+      pending: result ? result.then(accept, () => {}) : null,
+      close() { if (readerConsultation === handoff) readerConsultation = null; }
+    };
   }
   function visibleDirectory(key, id, version) {
     checkAccount();
@@ -251,7 +298,7 @@ function createTracker(io) {
     },
     // A failed config fetch is not a server kill switch or withdrawn consent.
     // Pause collection/retries, retaining the bounded, expiring offline queue.
-    suspend() { if (!suspended) { stop(active, false); suspended = true; observationEpoch++; for (const p of pages.values()) notifyObservation(p); } },
+    suspend() { if (!suspended) { readerConsultation = null; stop(active, false); suspended = true; observationEpoch++; for (const p of pages.values()) notifyObservation(p); } },
     register(key, route, content, share, handoff) {
       // Profile verification may complete before this page is registered.
       checkAccount();
@@ -260,6 +307,7 @@ function createTracker(io) {
     },
     ready(key, available, content) {
       const p = pages.get(key); if (!p) return;
+      if (readerConsultation?.page === p && available !== true) readerConsultation = null;
       if (content && (p.content.id !== content.id || p.content.version !== content.version || p.content.collection_id !== content.collection_id || p.content.collection_version !== content.collection_version)) {
         stop(p, true);
         // Resolved reader options may carry a newly observed external share.
@@ -276,6 +324,7 @@ function createTracker(io) {
     },
     show(key) {
       const p = pages.get(key); if (!p) return;
+      if (readerConsultation && (p !== readerConsultation.page || !p.visible)) readerConsultation = null;
       checkAccount(p);
       if (active && active !== p) { discardPending(active); active.visible = false; stop(active, true); }
       active = p; p.visible = true;
@@ -359,6 +408,10 @@ function createTracker(io) {
       return () => p.observers.delete(listener);
     },
     context() { return context; },
+    beginReaderConsultation,
+    validReaderConsultationToken(token) {
+      return !!token && currentConsultation(readerConsultation) && readerConsultation.token === token;
+    },
     requestEntry,
     get(key) { return pages.get(key); },
     flush,

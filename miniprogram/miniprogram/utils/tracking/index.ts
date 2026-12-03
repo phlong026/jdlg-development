@@ -476,15 +476,15 @@ function ordinaryReaderCard(original) {
   if (!promise) return card;
   return { ...card, promise: Promise.resolve(promise).then(cover => ({ ...card, ...cover, path }), () => card) };
 }
-function trackReaderFriendShare(page, original) {
+function trackReaderFriendShare(page, original, report) {
   sdk.observation(page);
   const state=sdk.get(page),content=state?.content,shareRevision=state?.shareRevision;
   const previewOptions=page.__trackingWorkbenchPreview?page.__trackingOptions:null;
   const validAtTap=captureEntryValidity();
   let finished=false,cover=original,trackedPath=original.path;
-  const current=()=>!finished&&validAtTap()&&sdk.diagnostics().enabled&&
+  const current=()=>safely(()=>!finished&&validAtTap()&&sdk.diagnostics().enabled&&
     sdk.get(page)===state&&state?.content===content&&state?.shareRevision===shareRevision&&
-    (!previewOptions||page.__trackingOptions===previewOptions);
+    (!previewOptions||page.__trackingOptions===previewOptions),false);
   const promise=new Promise(resolve=>{
     const finish=()=>{
       if(finished)return;
@@ -495,6 +495,7 @@ function trackReaderFriendShare(page, original) {
       const unavailable = valid && !attributed;
       finished=true;
       if(unavailable)safely(()=>wx.showToast({title:'已使用普通分享，下次分享可重试访问记录',icon:'none'}));
+      safely(()=>report?.(attributed?'tracked':unavailable?'failed':'plain'));
       resolve({...cover,path});
     };
     // WeChat's share callback uses one Promise. Run the independently
@@ -593,19 +594,24 @@ function wrapPage(definition) {
     };
     if (route===COLLECTION_READER_ROUTE && original?.path) return collectionFriendCard(this,original);
     if (!original || typeof original!=='object' || this.__trackingManagementPreview) return original;
-    if (this.__trackingPlainShare || !sdk || !sdk.diagnostics().enabled) {
-      return route==='pages/contentreader/contentreader' && original.path ? ordinaryReaderCard(original) : original;
-    }
     // A workbench preview has no page observation. The explicit friend
     // gesture can still create a cold entry for the public destination.
     if(route==='pages/contentreader/contentreader'){
       if(!original.path)return original;
-      try{return trackReaderFriendShare(this,original);}
-      catch(_){
+      const report=safely(()=>this.beginReaderShareFeedback?.());
+      try{
+        if(this.__trackingPlainShare||plainShareMode(route,splitPath(original.path,route).query)||!sdk||!sdk.diagnostics().enabled){
+          safely(()=>report?.('plain'));
+          return ordinaryReaderCard(original);
+        }
+        return trackReaderFriendShare(this,original,report);
+      }catch(_){
         console.warn('[tracking] 作品分享归因准备失败');
+        safely(()=>report?.('failed'));
         return ordinaryReaderCard(original);
       }
     }
+    if(this.__trackingPlainShare||!sdk||!sdk.diagnostics().enabled)return original;
     // Original callback executes once. Preserve original synchronous fallback, title/image and original promise semantics.
     return {...original,promise:Promise.resolve(original.promise || {}).then(value=>new Promise(resolve=>{
       const fallback={...original,...value}; const timeout=setTimeout(()=>resolve(fallback),1800);

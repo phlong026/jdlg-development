@@ -55,6 +55,32 @@ type ConsultationPlan = {
     version: number
   }
 }
+type ConsultationMethod = 'online' | 'account_phone' | 'provided_phone'
+
+function chooseConsultationMethod(): Promise<ConsultationMethod | undefined> {
+  const methods: ConsultationMethod[] = ['online', 'account_phone', 'provided_phone']
+  return new Promise(resolve => wx.showActionSheet({
+    itemList: ['提交需求，仅在线咨询', '使用账号手机号，请平台顾问回电', '填写本次回电号码'],
+    success: result => resolve(methods[result.tapIndex]),
+    fail: () => resolve(undefined),
+  }))
+}
+
+function requestCallbackPhone(): Promise<string> {
+  return new Promise(resolve => wx.showModal({
+    title: '留给平台顾问的回电号码',
+    editable: true,
+    placeholderText: '输入手机号，供顾问就这次需求回电',
+    confirmText: '提交',
+    success: result => {
+      const phone = String(result.content || '').trim()
+      if (result.confirm && /^1\d{10}$/.test(phone)) return resolve(phone)
+      if (result.confirm) wx.showToast({ title: '请输入有效的11位手机号', icon: 'none' })
+      resolve('')
+    },
+    fail: () => resolve(''),
+  }))
+}
 type StyleReferenceItem = {
   id: string
   title: string
@@ -280,8 +306,21 @@ function getErrorStatusCode(error: any) {
   return Number(error?.statusCode || 0)
 }
 
+function currentConsultationAccount() {
+  const token = String(wx.getStorageSync('token') || '')
+  const profile = wx.getStorageSync('userInfo')
+  const id = Number(profile?.id)
+  return { token, id: token && profile?.token === token && Number.isSafeInteger(id) && id > 0 ? id : 0 }
+}
+
 Page({
+  readerEntryToken: '',
+  closeReaderEntry: null as (() => void) | null,
+  consultationAccount: null as ReturnType<typeof currentConsultationAccount> | null,
+  handoffPending: false,
+  consultationClosed: false,
   data: {
+    consultationAccountChanged: false,
     sendIcon: resolveAssetPath('/assets/icons/send-plane.svg'),
     sessionNo: '',
     source: 'home',
@@ -329,9 +368,34 @@ Page({
   },
 
   onLoad(options: Record<string, any>) {
+    if (!this.ownsConsultation()) {
+      this.resetChangedConsultation()
+      return
+    }
+    this.consultationAccount = currentConsultationAccount()
     const source = String(options?.source || 'home')
     const sourceTaskNo = String(options?.task_no || '')
     const consultationPlan = buildConsultationPlan(options || {})
+    this.closeReaderEntry?.()
+    this.closeReaderEntry = null
+    this.readerEntryToken = ''
+    const content = consultationPlan.contentRef
+    if (source === 'content_reader' && content) {
+      const opener = this.getOpenerEventChannel?.()
+      let listening = true
+      const receive = (entry: {contentId?: string; version?: number; entryToken?: string}) => {
+        if (listening && this.ownsConsultation() && entry?.contentId === content.contentId && entry.version === content.version &&
+            typeof entry.entryToken === 'string') this.readerEntryToken = entry.entryToken
+      }
+      if (opener?.on) {
+        opener.on('readerConsultationEntry', receive)
+        this.closeReaderEntry = () => {
+          listening = false
+          opener.off?.('readerConsultationEntry', receive)
+          opener.emit?.('readerConsultationClosed')
+        }
+      }
+    }
     const prompt = consultationPlan.prompt
     const actionText = consultationPlan.actionText
     const sessionNo = buildSessionNo()
@@ -363,6 +427,10 @@ Page({
   },
 
   onUnload() {
+    this.consultationClosed = true
+    this.closeReaderEntry?.()
+    this.closeReaderEntry = null
+    this.readerEntryToken = ''
     this.clearSilenceTimers()
     const page = this as any
     if (page._csScrollTimer) {
@@ -375,10 +443,42 @@ Page({
   },
 
   onShow() {
+    if (!this.ownsConsultation()) {
+      this.resetChangedConsultation()
+      return
+    }
     if (this.data.sessionNo) {
       this.resetSilenceTimers()
     }
     void this.loadBusinessContactConsent()
+  },
+
+  ownsConsultation() {
+    if (this.consultationClosed) return false
+    const previous = this.consultationAccount
+    if (!previous) return true
+    const current = currentConsultationAccount()
+    if (previous.id && current.id) return previous.id === current.id
+    return previous.token === current.token
+  },
+
+  resetChangedConsultation() {
+    if (this.consultationClosed) return
+    this.consultationClosed = true
+    this.closeReaderEntry?.()
+    this.closeReaderEntry = null
+    this.readerEntryToken = ''
+    this.clearSilenceTimers()
+    this.setData({
+      consultationAccountChanged: true, sessionNo: '', source: 'home', sourceTaskNo: '',
+      messages: [], inputText: '', demandText: '', demandForm: { ...emptyDemandForm }, demandSummary: '',
+      consultationPlan: buildConsultationPlan({}), contactPhoneConsent: false, selectedStyleReference: null,
+    })
+    this.reopenConsultation()
+  },
+
+  reopenConsultation() {
+    wx.redirectTo({ url: '/pages/customerservice/customerservice' })
   },
 
   clearSilenceTimers() {
@@ -397,10 +497,12 @@ Page({
     this.clearSilenceTimers()
     const page = this as any
     page._csSilence30Timer = setTimeout(() => {
+      if (!this.ownsConsultation()) return
       this.pushAIMessage('如果你近期准备建房，可以点“近期准备建房”，我会分几步帮你整理需求。')
       this.recordEvent('silence_remind_30', { action: 'collect_requirement' })
     }, 30000)
     page._csSilence60Timer = setTimeout(() => {
+      if (!this.ownsConsultation()) return
       this.pushAIMessage('如果暂时不确定，也可以先点击一键生成，先看第一版方案再调整。')
       this.setData({ quickActions: collectActions })
       this.recordEvent('silence_remind_60', { action: 'guide_generate' })
@@ -408,7 +510,12 @@ Page({
   },
 
   touchFlow() {
+    if (!this.ownsConsultation()) {
+      this.resetChangedConsultation()
+      return false
+    }
     this.resetSilenceTimers()
+    return true
   },
 
   showDemandCollector(step = 1) {
@@ -421,12 +528,12 @@ Page({
   },
 
   closeDemandCollector() {
-    this.touchFlow()
+    if (this.touchFlow() === false) return
     this.setData({ demandFormVisible: false })
   },
 
   onDemandStepNext() {
-    this.touchFlow()
+    if (this.touchFlow() === false) return
     const nextStep = Number(this.data.demandStep || 1) + 1
     if (nextStep > 4) {
       this.onSubmitDemandForm()
@@ -436,7 +543,7 @@ Page({
   },
 
   onDemandStepPrev() {
-    this.touchFlow()
+    if (this.touchFlow() === false) return
     const prevStep = Number(this.data.demandStep || 1) - 1
     if (prevStep < 1) {
       this.setData({ demandFormVisible: false })
@@ -446,25 +553,30 @@ Page({
   },
 
   onContinueDemandSupplement() {
-    this.touchFlow()
+    if (this.touchFlow() === false) return
     this.showDemandCollector(1)
   },
 
   onPlanCardTap() {
-    this.touchFlow()
+    if (this.touchFlow() === false) return
     const taskNo = String(this.data.consultationPlan?.taskNo || this.data.sourceTaskNo || '')
     if (!taskNo) {
       wx.showToast({ title: '暂无可查看的方案详情', icon: 'none' })
       return
     }
     wx.navigateTo({
-      url: `/pages/generatedetails/generatedetails?task_no=${encodeURIComponent(taskNo)}`,
+      url: '/pages/generatedetails/generatedetails?from_consultation=1',
+      success: ({ eventChannel }) => {
+        eventChannel?.once?.('requestConsultationPlan', () => {
+          eventChannel.emit('consultationPlan', this.ownsConsultation() ? taskNo : '')
+        })
+      },
       fail: () => wx.showToast({ title: '方案详情打开失败', icon: 'none' }),
     })
   },
 
   onDemandInput(e: any) {
-    this.touchFlow()
+    if (this.touchFlow() === false) return
     const field = String(e.currentTarget.dataset.field || '')
     const value = String(e.detail.value || '')
     if (!field) {
@@ -474,7 +586,7 @@ Page({
   },
 
   onDemandOptionTap(e: any) {
-    this.touchFlow()
+    if (this.touchFlow() === false) return
     const field = String(e.currentTarget.dataset.field || '')
     const value = String(e.currentTarget.dataset.value || '')
     if (!field) {
@@ -487,7 +599,7 @@ Page({
   },
 
   onSubmitDemandForm() {
-    this.touchFlow()
+    if (this.touchFlow() === false) return
     const form = this.data.demandForm as DemandForm
     const summary = buildDemandFormSummary(form)
     if (!summary) {
@@ -517,7 +629,7 @@ Page({
   },
 
   onInput(e: any) {
-    this.touchFlow()
+    if (this.touchFlow() === false) return
     const inputText = String(e.detail.value || '')
     const intent = detectLiveIntent(inputText)
     this.setData({
@@ -529,7 +641,7 @@ Page({
   },
 
   onComposerFocus() {
-    this.touchFlow()
+    if (this.touchFlow() === false) return
   },
 
   onComposerBlur() {
@@ -549,12 +661,12 @@ Page({
   },
 
   onComposerAdd() {
-    this.touchFlow()
+    if (this.touchFlow() === false) return
     wx.showToast({ title: '资料补充功能规划中', icon: 'none' })
   },
 
   onQuickAction(e: any) {
-    this.touchFlow()
+    if (this.touchFlow() === false) return
     const key = String(e.currentTarget.dataset.key || '')
     if (key === 'build') {
       this.pushUserChoice('近期准备建房')
@@ -601,7 +713,7 @@ Page({
   },
 
   onSend() {
-    this.touchFlow()
+    if (this.touchFlow() === false) return
     const text = String(this.data.inputText || '').trim()
     if (!text) {
       return
@@ -679,7 +791,7 @@ Page({
         page_size: 8,
       },
       success: (res: any) => {
-        if (String(this.data.matchedStyleValue || '') !== requestStyleValue) {
+        if (!this.ownsConsultation() || String(this.data.matchedStyleValue || '') !== requestStyleValue) {
           return
         }
         const response = res.data || {}
@@ -713,7 +825,7 @@ Page({
         })
       },
       fail: () => {
-        if (String(this.data.matchedStyleValue || '') !== requestStyleValue) {
+        if (!this.ownsConsultation() || String(this.data.matchedStyleValue || '') !== requestStyleValue) {
           return
         }
         this.setData({
@@ -727,7 +839,7 @@ Page({
   },
 
   onStyleReferenceTabTap(e: any) {
-    this.touchFlow()
+    if (this.touchFlow() === false) return
     const value = String(e.currentTarget.dataset.value || '')
     const selectedTab = styleReferenceTabs.find((item) => item.value === value)
     if (!selectedTab) {
@@ -738,7 +850,7 @@ Page({
   },
 
   onStyleReferenceTap(e: any) {
-    this.touchFlow()
+    if (this.touchFlow() === false) return
     const id = String(e.currentTarget.dataset.id || '')
     const selected = (this.data.styleReferenceList as StyleReferenceItem[]).find((item) => item.id === id)
     if (!selected) {
@@ -756,7 +868,7 @@ Page({
   },
 
   goGenerate() {
-    this.touchFlow()
+    if (this.touchFlow() === false) return
     const prompt = buildPromptFromText(this.buildCompleteDemandText() || this.data.inputText)
     const selectedReference = this.data.selectedStyleReference as StyleReferenceItem | null
     const referenceImageUrl = String(selectedReference?.imageUrl || '').trim()
@@ -776,23 +888,23 @@ Page({
         console.warn('创建生成点击线索失败', error)
       }
     })
-    const referenceQuery = referenceImageUrl ? `&reference_image_url=${encodeURIComponent(referenceImageUrl)}` : ''
-    const styleQuery = selectedReference?.styleValue ? `&style_code=${encodeURIComponent(selectedReference.styleValue)}&style_label=${encodeURIComponent(selectedReference.styleLabel)}` : ''
     wx.navigateTo({
-      url: `/pages/aigenerate/aigenerate?source=customer_style_reference&showSceneTabs=1&tab=exterior&prompt=${encodeURIComponent(prompt)}${referenceQuery}${styleQuery}`,
-      success: (navRes: any) => {
-        if (!referenceImageUrl || !navRes?.eventChannel) {
-          return
-        }
-        navRes.eventChannel.emit('prefillGenerateData', {
-          prompt,
-          reference_image_url: referenceImageUrl,
-          reference_image_urls: [referenceImageUrl],
-          style_reference_mode: true,
-          style_reference_priority: 'high',
-          style_code: selectedReference?.styleValue || '',
-          style_label: selectedReference?.styleLabel || '',
-          reference_template_id: selectedReference?.id || '',
+      url: '/pages/aigenerate/aigenerate?source=customer_style_reference&showSceneTabs=1&tab=exterior&from_consultation=1',
+      success: ({ eventChannel }) => {
+        // The destination may mount after an account change. It requests the
+        // consultation only after its own listener and account guard are ready.
+        eventChannel?.once?.('requestConsultationPrefill', () => {
+          eventChannel.emit('prefillGenerateData', this.ownsConsultation() ? {
+            prompt,
+            ...(referenceImageUrl ? {
+              reference_image_url: referenceImageUrl,
+              style_reference_mode: true,
+              style_reference_priority: 'high',
+              style_code: selectedReference?.styleValue || '',
+              style_label: selectedReference?.styleLabel || '',
+              reference_template_id: selectedReference?.id || '',
+            } : {}),
+          } : null)
         })
       },
       fail: () => wx.showToast({ title: '页面跳转失败', icon: 'none' }),
@@ -800,34 +912,83 @@ Page({
   },
 
   async handoffHuman() {
-    this.touchFlow()
-    await this.ensureBusinessContactConsent()
-    let leadSaved = false
-    try {
-      const saved = await this.createLead('handoff_human') as { id?: number } | undefined
-      leadSaved = !!(saved && saved.id)
-    } catch (error) {
-      if (getErrorStatusCode(error) !== 404) {
-        console.warn('创建客服线索失败', error)
-      }
+    if (this.handoffPending || !this.ownsConsultation()) return
+    const account = wx.getStorageSync('token')
+    if (!account) {
+      wx.showToast({ title: '请先登录后咨询', icon: 'none' })
+      return
     }
-    this.recordEvent('human_handoff_triggered', {
-      source_task_no: this.data.sourceTaskNo,
-      demand_form: this.data.demandForm,
-    })
-    const result = await openEnterpriseCustomerServiceChat({
-      customerServiceCorpId: DEFAULT_CUSTOMER_SERVICE_CORP_ID,
-      customerServiceUrl: DEFAULT_CUSTOMER_SERVICE_URL,
-    })
-    if (!result.opened) {
-      wx.showToast({ title: leadSaved ? '已为你记录需求，可在首页联系服务商继续沟通' : '请求暂未保存，请重试或在首页联系服务商', icon: 'none' })
+    const current = () => this.ownsConsultation() && account === wx.getStorageSync('token')
+    this.handoffPending = true
+    try {
+      const method = await chooseConsultationMethod()
+      if (!method || !current()) return
+      if (method === 'account_phone' && (!await this.ensureBusinessContactConsent(current) || !current())) return
+      const phone = method === 'provided_phone' ? await requestCallbackPhone() : undefined
+      if (!current() || (method === 'provided_phone' && !phone)) return
+      if (this.touchFlow() === false) return
+      let leadSaved = false
+      let onlineFallback = false
+      let rejected = false
+      try {
+        const saved = await this.createLead('handoff_human', {contactMethod: method, phone}) as { id?: number; contact_method?: ConsultationMethod } | undefined
+        leadSaved = !!saved?.id
+        onlineFallback = method === 'account_phone' && saved?.contact_method === 'online'
+      } catch (error) {
+        const status = getErrorStatusCode(error)
+        rejected = [400, 401, 403, 404, 409, 422].includes(status)
+        if (status !== 404) console.warn('创建客服线索失败', status)
+      }
+      if (!current()) return
+      if (!leadSaved) {
+        const title = rejected ? (method === 'online' ? '请求暂未保存' : '回电请求未保存') : '暂未收到提交确认'
+        if (typeof wx.showModal !== 'function') {
+          wx.showToast({ title: title + '，请重试', icon: 'none' })
+          return
+        }
+        const continueChat = await new Promise<boolean>(resolve => wx.showModal({
+          title, content: '可返回重试，也可以先通过企业微信在线沟通。',
+          confirmText: '在线沟通', cancelText: '返回重试',
+          success: result => resolve(result.confirm), fail: () => resolve(false),
+        }))
+        if (!continueChat || !current()) return
+      }
+      if (leadSaved) {
+        this.recordEvent('human_handoff_triggered', {
+          source_task_no: this.data.sourceTaskNo,
+          demand_form: this.data.demandForm,
+        })
+      }
+      if (onlineFallback) {
+        const continueOnline = await new Promise<boolean>(resolve => wx.showModal({
+          title: '已提交在线咨询',
+          content: '当前没有可用于回电的账号手机号。你可以在线沟通，也可返回后选择填写本次回电号码。',
+          confirmText: '在线沟通',
+          cancelText: '返回',
+          success: result => resolve(result.confirm),
+          fail: () => resolve(false),
+        }))
+        if (!continueOnline || !current()) return
+      }
+      const result = await openEnterpriseCustomerServiceChat({
+        customerServiceCorpId: DEFAULT_CUSTOMER_SERVICE_CORP_ID,
+        customerServiceUrl: DEFAULT_CUSTOMER_SERVICE_URL,
+      })
+      if (!result.opened && current()) {
+        wx.showToast({ title: leadSaved ? '已为你记录需求，可在首页联系服务商继续沟通' : '会话打开失败，可返回重试', icon: 'none' })
+      }
+    } finally {
+      this.handoffPending = false
     }
   },
 
-  async createLead(reason: string, options: { silent?: boolean } = {}) {
+  async createLead(reason: string, options: { silent?: boolean; contactMethod?: ConsultationMethod; phone?: string } = {}) {
+    if (!this.ownsConsultation()) return
     const demandForm = this.data.demandForm as DemandForm
     const completeDemand = this.buildCompleteDemandText()
-    const demandSummary = buildPromptFromText(completeDemand || this.data.inputText)
+    const demandSummary = reason === 'handoff_human'
+      ? (completeDemand || this.data.inputText || (this.data.source === 'content_reader' ? '咨询当前作品' : '请求平台顾问协助'))
+      : buildPromptFromText(completeDemand || this.data.inputText)
     const consultationPlan = this.data.consultationPlan || {}
     const selectedStyleReference = this.data.selectedStyleReference
     const token = wx.getStorageSync('token')
@@ -837,8 +998,10 @@ Page({
       }
       return
     }
-    const apiPath = reason === 'handoff_human' ? '/api/v1/miniprogram/customer-service/consultation-requests' : '/api/v1/miniprogram/customer-service/leads'
+    const apiPath = reason === 'handoff_human' ? require('../../utils/tracking/consultation').REQUEST_PATH : '/api/v1/miniprogram/customer-service/leads'
     const body = {
+      ...(reason === 'handoff_human' ? {contact_method: options.contactMethod || 'online'} : {}),
+      ...(reason === 'handoff_human' && options.contactMethod === 'provided_phone' ? {phone: options.phone} : {}),
       session_no: this.data.sessionNo,
       source: this.data.source,
       source_task_no: this.data.sourceTaskNo,
@@ -860,57 +1023,62 @@ Page({
     }
     const result = await this.postCustomerService(apiPath, body)
     // 留资与转人工都汇聚到 createLead：提交成功即以强制模式引导补昵称（登录即完善，未登录自动跳过）。
-    this.promptNicknameIfMissing()
+    if (!this.consultationClosed && token === wx.getStorageSync('token')) this.promptNicknameIfMissing()
     return result
   },
 
   async loadBusinessContactConsent() {
-    if (!wx.getStorageSync('token')) {
+    const account = wx.getStorageSync('token')
+    if (!account) {
       this.setData({ contactPhoneConsent: false })
       return false
     }
     try {
       const result = await this.postCustomerService('/api/v1/miniprogram/customer-service/contact-consent', {}, 'GET') as { accepted?: boolean; purpose?: string; version?: string }
+      if (this.consultationClosed || account !== wx.getStorageSync('token')) return false
       const accepted = result?.accepted === true && result?.purpose === BUSINESS_CONTACT_CONSENT_PURPOSE && result?.version === BUSINESS_CONTACT_CONSENT_VERSION
       this.setData({ contactPhoneConsent: accepted })
       return accepted
     } catch (_error) {
-      this.setData({ contactPhoneConsent: false })
+      if (!this.consultationClosed && account === wx.getStorageSync('token')) this.setData({ contactPhoneConsent: false })
       return false
     }
   },
 
-  async ensureBusinessContactConsent() {
+  async ensureBusinessContactConsent(current: () => boolean) {
     if (this.data.contactPhoneConsent) return true
     if (typeof wx.showModal !== 'function') return false
     const accepted = await new Promise<boolean>((resolve) => {
       wx.showModal({
-        title: '允许设计老师联系你',
-        content: '同意后，我们会使用你账号已绑定的手机号联系你。选择“仅在线”不会使用该号码，但本次需求仍会保存给客服，便于在线跟进。',
-		confirmText: '同意使用',
-		cancelText: '仅在线',
+        title: '开启账号手机号联系授权',
+        content: '开启后，平台顾问可使用账号绑定的手机号跟进本次及后续需求，直到你在个人设置撤回。只需本次回电，可返回后选择“填写本次回电号码”。',
+        confirmText: '开启授权',
+        cancelText: '取消',
         success: result => resolve(result.confirm === true),
         fail: () => resolve(false),
       })
     })
-    if (!accepted) return false
+    if (!accepted || !current()) return false
     try {
       await this.postCustomerService('/api/v1/miniprogram/customer-service/contact-consent', { accepted: true, purpose: BUSINESS_CONTACT_CONSENT_PURPOSE, version: BUSINESS_CONTACT_CONSENT_VERSION }, 'PUT')
+      if (!current()) return false
       this.setData({ contactPhoneConsent: true })
       return true
     } catch (_error) {
-      wx.showToast({ title: '联系授权保存失败，本次不使用账号手机号', icon: 'none' })
+      if (current()) wx.showToast({ title: '授权未保存，请重试或选择仅在线咨询', icon: 'none' })
       return false
     }
   },
 
   async withdrawBusinessContactConsent() {
+    if (!this.ownsConsultation()) return
     try {
       await this.postCustomerService('/api/v1/miniprogram/customer-service/contact-consent', { accepted: false, purpose: BUSINESS_CONTACT_CONSENT_PURPOSE, version: BUSINESS_CONTACT_CONSENT_VERSION }, 'PUT')
+      if (!this.ownsConsultation()) return
       this.setData({ contactPhoneConsent: false })
       wx.showToast({ title: '已撤回手机号业务联系授权', icon: 'none' })
     } catch (_error) {
-      wx.showToast({ title: '撤回失败，请稍后重试', icon: 'none' })
+      if (this.ownsConsultation()) wx.showToast({ title: '撤回失败，请稍后重试', icon: 'none' })
     }
   },
 
@@ -923,6 +1091,7 @@ Page({
   },
 
   async recordEvent(eventType: string, payload: Record<string, any> = {}) {
+    if (!this.ownsConsultation()) return
     const token = wx.getStorageSync('token')
     const anonymous = !token && eventType === 'welcome_shown'
     if (!token && !anonymous) {
@@ -977,6 +1146,7 @@ Page({
   },
 
   postCustomerService(apiPath: string, body: Record<string, any>, method: 'GET' | 'POST' | 'PUT' = 'POST') {
+    if (!this.ownsConsultation()) return Promise.reject(new Error('咨询账号已变更'))
     return new Promise((resolve, reject) => {
       const token = wx.getStorageSync('token')
       const deviceID = getCachedDeviceFingerprint() || ''
@@ -987,7 +1157,7 @@ Page({
         header: require('../../utils/tracking/consultation').optionalConsultationHeaders(apiPath, {
           ...paramsToHeaders(params),
           'Content-Type': 'application/json',
-        }),
+        }, this.data.source === 'content_reader' ? this.readerEntryToken || '' : undefined),
         data: body,
         success: (res: any) => {
           const data = res.data || {}
@@ -1030,6 +1200,7 @@ Page({
    * 调用后端意图识别流式接口，根据返回的意图类型执行对应路由
    */
   async sendIntentStream(text: string) {
+    if (!this.ownsConsultation()) return
     if (blockUnsafeText(text, { scene: 'chat' })) {
       return
     }
@@ -1082,12 +1253,14 @@ Page({
       data: requestBody,
       enableChunked: true,
       success: (res: any) => {
+        if (!that.ownsConsultation()) return
         that.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' })
         if (res.statusCode !== 200 && !intentHandled) {
           that.updateStreamingMessage(aiMessageId, '抱歉，暂时无法回复。你可以点击"找设计老师"获取人工帮助。')
         }
       },
       fail: (_err: any) => {
+        if (!that.ownsConsultation()) return
         that.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' })
         if (!intentHandled) {
           // 接口失败，兜底走 AI 大模型
@@ -1098,6 +1271,7 @@ Page({
     } as any) as any
 
     requestTask.onChunkReceived((res: any) => {
+      if (!that.ownsConsultation()) return
       try {
         const chunkText = that.arrayBufferToString(res.data)
         const lines = chunkText.split('\n')
@@ -1213,6 +1387,7 @@ Page({
    * 调用 AI 聊天接口获取流式回复（作为知识库未命中时的兜底）
    */
   async sendAIChatMessage(text: string) {
+    if (!this.ownsConsultation()) return
     const token = wx.getStorageSync('token')
     if (!token) {
       this.pushAIMessage('请先登录后再继续咨询，登录后我可以更好地为你服务。')
@@ -1273,6 +1448,7 @@ Page({
       data: requestBody,
       enableChunked: true,
       success: (res: any) => {
+        if (!this.ownsConsultation()) return
         this.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' })
         if (res.statusCode === 402) {
           this.updateStreamingMessage(aiMessageId, '当前咨询服务暂时不可用，你可以直接点击下方"找设计老师"按钮联系人工客服。')
@@ -1288,6 +1464,7 @@ Page({
         }
       },
       fail: (err: any) => {
+        if (!this.ownsConsultation()) return
         this.setData({ waitingFirstChunk: false, aiStreaming: false, aiStreamingMessageId: '' })
         console.error('[智能客服] AI 流式请求失败:', err)
         this.updateStreamingMessage(aiMessageId, '网络不太稳定，暂时无法回复。你可以稍后再试，或直接点击"找设计老师"联系人工客服。')
@@ -1296,6 +1473,7 @@ Page({
 
     // 监听分块数据（SSE 格式）
     requestTask.onChunkReceived((res: any) => {
+      if (!this.ownsConsultation()) return
       try {
         const chunkText = this.arrayBufferToString(res.data)
         const lines = chunkText.split('\n')

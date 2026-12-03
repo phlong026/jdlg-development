@@ -15,11 +15,12 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const untilReady = async (page, tries = 20) => { for (let i = 0; i < tries && !page.data.contentReady; i++) await settle(); };
 const direct = { content_id: 'content_one', content_version: '1', st: 'original_share' };
 
-function runtime({ failShares = false, accepted = false, deferScene = false, deferConfig = false, profileGate = false, presentation = 'article' } = {}) {
+function runtime({ failShares = false, accepted = false, deferScene = false, deferConfig = false, deferAccountEntry = false, profileGate = false, presentation = 'article', customerActions = false, manager = false, alreadyFavorite = false, contentStatus = () => 200 } = {}) {
   let pageDefinition, appDefinition, currentPage, mono = 1000;
   const storage = accepted ? { share_tracking_consent_v1: { version: 'v1' } } : {};
   const reads = [];
-  const entries = [], events = [], shares = [], pendingScenes = [], pendingConfigs = [], modals = [], shownMenus = [];
+  const navigations = [], navigationRequests = [], favorites = [];
+  const entries = [], events = [], shares = [], pendingScenes = [], pendingConfigs = [], pendingAccountEntries = [], modals = [], shownMenus = [];
   const configuration = { enabled: true, consent_version: 'v1', privacy_notice: notice };
   if(accepted) storage.share_tracking_consent_choice_v1={accepted:true,explicit:true,version:'v1',notice};
   const ok = (request, data) => request.success({ statusCode: 200, data: { code: 0, data } });
@@ -32,6 +33,9 @@ function runtime({ failShares = false, accepted = false, deferScene = false, def
     getRandomValues: ({ success }) => success({ randomValues: new Uint8Array(24).fill(7).buffer }),
     getWindowInfo: () => ({ windowWidth: 400, windowHeight: 800 }),
     showModal: options => modals.push(options),
+    navigateTo: options => { navigations.push(options.url); navigationRequests.push(options); },
+    showToast() {},
+    ...(customerActions ? { nextTick: callback => queueMicrotask(callback) } : {}),
     showShareMenu: options => shownMenus.push(options),
     hideShareMenu() {},
     ...(presentation === 'video' ? { downloadFile(request) {
@@ -53,15 +57,19 @@ function runtime({ failShares = false, accepted = false, deferScene = false, def
       }
       if (suffix === '/entry') {
         entries.push({ ...request.data });
-        return ok(request, {
+        const receipt = {
           entry_token: 'credential_' + entries.length, session_id: 'session_' + entries.length,
+          route_key: request.data.route_key, content_id: request.data.content_id,
+          collection_id: request.data.collection_id, collection_version: request.data.collection_version,
           content_accessible: true, content_version: request.data.content_version || 1, account: request.header.token ? 42 : 0,
           share_id: request.data.share_token ? 'share:' + request.data.share_token : undefined
-        });
+        };
+        if (deferAccountEntry && request.header.token) { pendingAccountEntries.push(overrides => ok(request, {...receipt, ...overrides})); return; }
+        return ok(request, receipt);
       }
       if (suffix === '/shares') {
         shares.push({ ...request.data });
-        if (failShares) return request.success({statusCode: 503, data: {code: 503}});
+        if (typeof failShares === 'function' ? failShares() : failShares) return request.success({statusCode: 503, data: {code: 503}});
         return ok(request, { share_id: 'new-share', share_token: 'outgoing_token' });
       }
       if (suffix === '/events/batch') {
@@ -69,10 +77,17 @@ function runtime({ failShares = false, accepted = false, deferScene = false, def
         return ok(request, { results: request.data.events.map(event => ({ event_id: event.event_id, status: 'accepted' })) });
       }
       if (suffix.startsWith('/project-collections/')) { reads.push(suffix); return ok(request, { content_id: 'content_one', version: 1, title: '合集作品', body: '合集正文', media: [] }); }
+      if (suffix.endsWith('/interactions/favorite')) {
+        favorites.push({suffix, account: request.header.token, active: request.data.active});
+        return ok(request, {active: request.data.active, count: 1});
+      }
+      if (suffix.includes('/interactions?')) return ok(request, {favorited: !!request.header.token && alreadyFavorite, favorite_count: alreadyFavorite ? 1 : 0, comments: []});
       if (suffix.startsWith('/contents/')) {
+        const status=contentStatus();
+        if(status!==200)return request.success({statusCode:status,data:{code:status}});
         const kind = presentation === 'gallery' ? 'image' : 'video';
         const media = presentation === 'article' ? [] : [{ kind, media_id: 'source_asset', url: 'https://media.example.test/work.' + (kind === 'image' ? 'jpg' : 'mp4') }];
-        return ok(request, { title: request.data.title || '可读内容', body: '可读正文', presentation, media });
+        return ok(request, { owner_id: 'owner-fixture', title: request.data.title || '可读内容', body: '可读正文', presentation, media });
       }
       throw new Error('Unexpected request ' + suffix);
     }
@@ -81,6 +96,8 @@ function runtime({ failShares = false, accepted = false, deferScene = false, def
     require: () => ({ generateRequestParams: token => ({ token }), paramsToHeaders: params => params }) };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/tracking/api.js'), 'utf8'), apiSandbox);
   const api = apiSandbox.module.exports;
+  const interactions = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/note-interactions.js'), 'utf8'), { module: interactions, wx, require: () => api });
   const sandbox = {
     module: { exports: {} }, wx, Date, Math, Promise, Uint8Array, setTimeout, clearTimeout, setInterval: () => 1,
     require: name => name === './api' ? api : require(path.join(root, 'utils/tracking', name.slice(2))),
@@ -105,8 +122,10 @@ function runtime({ failShares = false, accepted = false, deferScene = false, def
     Page: sandbox.Page, exports: {}, wx, Date, Math, Promise,
     require: name => name.endsWith('/tracking/index') ? adapter
       : name.endsWith('/tracking/api') ? api
+      : name.endsWith('/note-interactions') ? interactions.exports
       : name.endsWith('/phase3-api') ? {
         WORKBENCH: '/api/v1/miniprogram/workbench',
+        workbenchContext: async () => ({enabled: manager, can_manage: manager, owners: manager ? ['owner-fixture'] : []}),
         request: async requestPath => {
           reads.push(requestPath);
           return { title: '管理固定版', body: '只读正文', media: [] };
@@ -122,7 +141,9 @@ function runtime({ failShares = false, accepted = false, deferScene = false, def
   };
   currentPage = page;
   return {
-    adapter, page, entries, events, shares, reads, storage, modals, pendingScenes, pendingConfigs, shownMenus,
+    adapter, page, entries, events, shares, reads, storage, modals, pendingScenes, pendingConfigs, shownMenus, navigations, navigationRequests, favorites,
+    advance(ms) { mono += ms; },
+    releaseAccountEntry(overrides) { assert.ok(pendingAccountEntries.length, 'the original signed /entry is in flight'); pendingAccountEntries.shift()(overrides); },
     // 阅读器就绪流程会重发 /config，解析全部待定请求
     resolveConfig() { while (pendingConfigs.length) ok(pendingConfigs.shift(), configuration); },
     async mount(options = direct) { page.onLoad({ ...options }); page.onShow(); page.onReady(); await settle(); },
@@ -165,6 +186,294 @@ test('real adapter keeps an explicitly plain URL Link readable without entry or 
   assert.equal(t.adapter.getSDK().get(t.page), undefined, 'plain page must not remain registered in the adapter');
   assert.match(t.page.onShareAppMessage().path, /[?&]untracked_share=1(?:&|$)/);
   assert.match(t.page.onShareTimeline().query, /[?&]untracked_share=1(?:&|$)/);
+});
+
+test('a guest favorite returns to its published version and preserves the original visit through login', async () => {
+  const t = runtime({ accepted: true, customerActions: true, profileGate: true });
+  await t.mount(direct); await untilReady(t.page); await settle();
+  assert.deepEqual(t.navigations, []);
+  assert.equal(t.entries[0].share_token, 'original_share');
+  await t.page.toggleNoteFavorite();
+  assert.match(t.navigations[0], /^\/pages\/login\/login(?:\?|$)/);
+  assert.deepEqual(t.favorites, []);
+  t.hide(); t.storage.token = 'reader-account'; await t.show(); await settle();
+  assert.deepEqual(t.favorites, [{suffix:'/contents/content_one/versions/1/interactions/favorite',account:'reader-account',active:true}]);
+  assert.equal(t.entries.at(-1).previous_entry_token, 'credential_1');
+  assert.equal(t.navigations.length, 1, 'the login destination returns via the existing reader on the stack');
+});
+
+test('cancelled login, an already saved favorite and a new inbound work never toggle the wrong favorite', async () => {
+  for (const outcome of ['cancelled','already-saved','other-work']) {
+    const t = runtime({accepted:true,customerActions:true,profileGate:true,alreadyFavorite:outcome==='already-saved'});
+    await t.mount(direct); await untilReady(t.page); await settle();
+    await t.page.toggleNoteFavorite(); t.hide();
+    if (outcome === 'other-work') {
+      t.storage.token = 'reader-account';
+      await t.external({content_id:'content_two',content_version:'2',st:'next-share'});
+    } else {
+      if (outcome === 'already-saved') t.storage.token = 'reader-account';
+      await t.show();
+      if (outcome === 'cancelled') { t.hide(); t.storage.token = 'later-account'; await t.show(); }
+    }
+    await settle();
+    assert.deepEqual(t.favorites, [], outcome);
+  }
+});
+
+test('only a confirmed consultation enters the platform adviser for the original work after login', async () => {
+  const t = runtime({accepted:true,customerActions:true,profileGate:true});
+  await t.mount(direct); await untilReady(t.page); await settle();
+  t.page.requestReaderConsultation();
+  const first = t.modals.at(-1); assert.match(first.content, /平台/);
+  first.success({cancel:true}); assert.deepEqual(t.navigations, []);
+  t.page.requestReaderConsultation(); t.modals.at(-1).success({confirm:true});
+  assert.match(t.navigations[0], /^\/pages\/login\/login(?:\?|$)/);
+  t.hide(); t.storage.token = 'reader-account'; await t.show(); await settle();
+  assert.equal(t.navigations[1], '/pages/customerservice/customerservice?source=content_reader&content_id=content_one&content_version=1');
+  assert.equal(t.entries.at(-1).previous_entry_token, 'credential_1');
+  assert.deepEqual(t.favorites, []);
+  const authenticated=t.adapter.getSDK().get(t.page).context;
+  t.hide();
+  let received;
+  t.navigationRequests[1].success({eventChannel:{emit:(_name,payload)=>{received=payload;}}});
+  assert.equal(received.entryToken,authenticated.entry_token,'the form receives the visitor upgrade, never the guest credential');
+  await t.show(); assert.equal(t.navigations.length, 2, 'returning from the form does not reopen it');
+});
+
+test('a withdrawn work cancels the pending action before a later manual content refresh', async () => {
+  let status=200;
+  const t=runtime({accepted:true,customerActions:true,contentStatus:()=>status});
+  await t.mount(direct);await untilReady(t.page);await settle();
+  t.page.requestReaderConsultation();t.modals.at(-1).success({confirm:true});
+  t.hide();t.storage.token='reader-account';status=404;await t.show();await settle();
+  assert.equal(t.page.data.contentReady,false);
+  status=200;await t.page.loadContent();await settle();
+  assert.equal(t.page.data.contentReady,true);
+  assert.equal(t.navigations.length,1,'restoring the work cannot automatically open the old consultation');
+});
+
+// Use the actual consultation form and header bridge all the way to the signed
+// business POST. Only the platform transport and native channel are simulated.
+function openConsultationForm(t, navigation) {
+  const sent = [], requests = [], listeners = new Map(), module = {exports:{}};
+  const channel = {
+    on(name, fn) {
+      if (!listeners.has(name)) listeners.set(name,new Set());
+      listeners.get(name).add(fn);
+    },
+    off(name, fn) { listeners.get(name)?.delete(fn); },
+    emit(name, payload) {
+      if (name === 'readerConsultationEntry') sent.push({...payload});
+      for (const fn of listeners.get(name) || []) fn(payload);
+    }
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/tracking/consultation.js'), 'utf8'), {module, require:() => t.adapter});
+  const headers = module.exports;
+  let definition;
+  const deps = new Proxy({generateRequestParams:() => ({}),paramsToHeaders:() => ({signed:'fixture'}),getCachedDeviceFingerprint:() => ''}, {
+    get: (target, name) => target[name] || (() => {})
+  });
+  const wx = {
+    getStorageSync: key => t.storage[key], request(request) {
+      requests.push(request); request.success({statusCode:200,data:{code:0,data:{id:7}}});
+    }
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/customerservice/customerservice.js'), 'utf8'), {
+    Page: value => {definition = value;}, exports:{}, wx, Date, Math, Set, Promise, setTimeout, clearTimeout,
+    require: name => name.endsWith('tracking/consultation') ? headers : deps
+  });
+  const form = {...definition, data:{...definition.data}, recordEvent() {}, resetSilenceTimers() {},
+    getOpenerEventChannel:() => channel, setData(value) { Object.assign(this.data,value); }};
+  const query = Object.fromEntries(new URLSearchParams(navigation.url.split('?')[1]));
+  form.onLoad(query);
+  navigation.success({eventChannel:channel});
+  return {sent, form, requests, header: (token,apiPath = headers.REQUEST_PATH) => headers.optionalConsultationHeaders(apiPath,{},token)['X-Tracking-Token'],
+    async submit() {
+      await form.createLead('handoff_human',{silent:true,contactMethod:'online'});
+      const request = requests.at(-1);
+      assert.equal(request.method, 'POST');
+      assert.ok(request.url.endsWith('/customer-service/consultation-requests/with-contact-method'));
+      return request;
+    }};
+}
+
+async function openBeforeAccountEntry({beforeHide = false} = {}) {
+  const t = runtime({accepted:true,customerActions:true,profileGate:true,deferAccountEntry:true});
+  await t.mount(direct); await untilReady(t.page); await settle();
+  t.page.requestReaderConsultation(); t.modals.at(-1).success({confirm:true});
+  t.hide(); t.storage.token = 'reader-account'; await t.show(); await settle();
+  assert.equal(t.navigationRequests.length, 2, 'the form opens before the original /entry returns');
+  const sdk = t.adapter.getSDK();
+  assert.equal(sdk.get(t.page).entering, true);
+  assert.equal(t.entries.length, 2);
+  if (beforeHide) { t.releaseAccountEntry(); await settle(); }
+  t.hide();
+  const consultation = openConsultationForm(t, t.navigationRequests[1]);
+  const expected = beforeHide ? {contentId:'content_one',version:1,entryToken:'credential_2'} : {contentId:'content_one',version:1};
+  assert.deepEqual(consultation.sent,[expected]);
+  return {t, sdk, consultation};
+}
+
+test('delayed signed reader receipt reaches the same consultation POST once without reviving a hidden view', async () => {
+  const {t,sdk,consultation} = await openBeforeAccountEntry();
+  const context = sdk.context(), views = t.views().length;
+  assert.equal(consultation.header('credential_1'),undefined,'the earlier anonymous entry cannot authorize this form');
+  t.advance(50); t.releaseAccountEntry(); await settle();
+  assert.deepEqual(consultation.sent,[{contentId:'content_one',version:1},{contentId:'content_one',version:1,entryToken:'credential_2'}]);
+  assert.equal(sdk.context(),context);
+  assert.equal(sdk.get(t.page).entryReady,false);
+  assert.equal(t.views().length,views);
+  assert.equal(t.entries.length,2,'the handoff observes the original request without producing another entry');
+  t.advance(5000);
+  const posted = await consultation.submit();
+  assert.equal(posted.header['X-Tracking-Token'],'credential_2');
+  assert.equal(consultation.header('credential_2','/api/v1/miniprogram/customer-service/consultation-requests'),undefined);
+  assert.equal(JSON.stringify(posted.data).includes('credential_'),false);
+  consultation.form.onUnload();
+  assert.equal(consultation.header('credential_2'),undefined,'a closed form cannot reuse its token');
+});
+
+for(const boundary of ['new-account','new-work','new-version','another-reader','work-unavailable','withdrawn','form-closed','reader-unloaded','expired']) {
+  test('delayed signed reader receipt is discarded on '+boundary,async()=>{
+    const {t,sdk,consultation} = await openBeforeAccountEntry();
+    if(boundary==='new-account') await t.switchAccount();
+    if(boundary==='new-work'||boundary==='new-version') t.page.acceptExternalEntry({...direct,
+      content_id:boundary==='new-work'?'content_two':'content_one',content_version:boundary==='new-version'?'2':'1'});
+    if(boundary==='another-reader') { const other={}; sdk.register(other,route,{id:'content_two',version:1}); sdk.show(other); }
+    if(boundary==='work-unavailable') { sdk.ready(t.page,false); sdk.ready(t.page,true); }
+    if(boundary==='withdrawn') { t.withdraw(); t.grant(); }
+    if(boundary==='form-closed') consultation.form.onUnload();
+    if(boundary==='reader-unloaded') t.page.onUnload();
+    if(boundary==='expired') t.advance(1801);
+    t.releaseAccountEntry(); await settle();
+    assert.equal(consultation.sent.some(value=>value.entryToken),false);
+    assert.equal(consultation.header('credential_2'),undefined);
+  });
+}
+
+test('signed receipt completed before navigation success survives its own new server session and is sent once',async()=>{
+  const {consultation} = await openBeforeAccountEntry({beforeHide:true});
+  assert.equal((await consultation.submit()).header['X-Tracking-Token'],'credential_2');
+  assert.equal(consultation.sent.length,1);
+});
+
+test('submitting a consultation before a slow receipt sends one business request immediately',async()=>{
+  const {t,consultation}=await openBeforeAccountEntry();
+  const posted=await consultation.submit();
+  assert.equal(posted.header['X-Tracking-Token'],undefined);
+  t.advance(50);t.releaseAccountEntry();await settle();
+  assert.equal(consultation.requests.length,1);
+  assert.equal(posted.header['X-Tracking-Token'],undefined);
+});
+
+for(const [label,overrides] of Object.entries({
+  'work':{content_id:'content_two'}, 'version':{content_version:2}, 'route':{route_key:'pages/collectionreader/collectionreader'},
+  'collection':{collection_id:'other_collection',collection_version:2}, 'anonymous account':{account:0}, 'unavailable content':{content_accessible:false},
+  'preview flag':{is_preview:true}, 'self-visit flag':{is_self_visit:true}
+})) {
+  test('the signed consultation receipt must match the returned '+label,async()=>{
+    const {t,consultation} = await openBeforeAccountEntry();
+    t.releaseAccountEntry(overrides);await settle();
+    assert.equal(consultation.sent.some(value=>value.entryToken),false);
+    assert.equal(consultation.header('credential_2'),undefined);
+  });
+}
+
+for(const change of ['other-account','withdrawn-and-regranted','new-reading','expired']) {
+  test('an already delivered consultation token cannot be attached after '+change,async()=>{
+    const {t,sdk,consultation} = await openBeforeAccountEntry();
+    t.releaseAccountEntry();await settle();
+    assert.equal(consultation.header('credential_2'),'credential_2');
+    if(change==='other-account') await t.switchAccount();
+    if(change==='withdrawn-and-regranted') { t.withdraw();t.grant(); }
+    if(change==='new-reading') {const other={};sdk.register(other,route,{id:'content_two',version:2});sdk.show(other);sdk.hide(other,true);}
+    if(change==='expired') t.advance(30*60*1000+1);
+    assert.equal(consultation.header('credential_2'),undefined);
+  });
+}
+
+test('declining visit analytics still submits the consultation and stable work without a tracking header',async()=>{
+  const t = runtime({accepted:true,customerActions:true});
+  t.storage.token='reader-account';await t.mount(direct);await untilReady(t.page);await settle();t.withdraw();
+  t.page.requestReaderConsultation();t.modals.at(-1).success({confirm:true});t.hide();
+  const consultation=openConsultationForm(t,t.navigationRequests.at(-1)),posted=await consultation.submit();
+  assert.deepEqual(consultation.sent,[{contentId:'content_one',version:1}]);
+  assert.equal(posted.header['X-Tracking-Token'],undefined);
+  assert.deepEqual({...posted.data.payload.consultation_plan.contentRef},{contentId:'content_one',version:1});
+});
+
+test('a verified sender can retry a failed friend card or deliberately send a normal card with the same cover', async () => {
+  let failing = true;
+  const t = runtime({accepted:true,manager:true,presentation:'video',failShares:()=>failing});
+  t.storage.token = 'sender-account';
+  await t.mount(direct); await untilReady(t.page); await settle();
+  assert.equal(t.page.data.posterAvailable, true);
+  const friend = mode => t.page.onShareAppMessage({target:{dataset:{shareMode:mode}}});
+  const fallback = await friend('tracked').promise;
+  assert.match(fallback.path, /untracked_share=1/);
+  assert.equal(t.page.data.readerShareStatus, 'failed');
+  failing = false;
+  const tracked = await friend('tracked').promise;
+  assert.match(tracked.path, /[?&]st=outgoing_token/);
+  assert.equal(t.page.data.readerShareStatus, 'tracked');
+  const before = t.shares.length;
+  const ordinary = friend('plain'), plain = await (ordinary.promise || ordinary);
+  assert.match(plain.path, /untracked_share=1/); assert.doesNotMatch(plain.path, /[?&]st=/);
+  assert.equal(plain.imageUrl, tracked.imageUrl); assert.equal(plain.title, tracked.title);
+  assert.equal(t.shares.length, before); assert.equal(t.page.data.readerShareStatus, 'plain');
+});
+
+test('a consultation receives only the visible matching reader credential on its private page channel', async () => {
+  for (const state of ['tracked','plain-after-tracked','withdrawn','different-version','new-account','broken-at-open','broken-after-navigation']) {
+    const t = runtime({accepted:true,customerActions:true});
+    t.storage.token = 'customer-account';
+    await t.mount(direct); await untilReady(t.page); await settle();
+    const original = t.adapter.getSDK().context();
+    assert.ok(original.entry_token);
+    if (state === 'plain-after-tracked') await t.external({content_id:'content_two',content_version:'2',untracked_share:'1'});
+    if (state === 'different-version') t.page.options = {...t.page.options, content_version:'2'};
+    if (state === 'broken-at-open') t.adapter.getSDK().observation=()=>{throw Error('analytics fixture unavailable');};
+    t.page.requestReaderConsultation(); t.modals.at(-1).success({confirm:true});
+    const nav = t.navigationRequests.at(-1);
+    assert.doesNotMatch(nav.url,/credential|share_token|visitor_key|st=/);
+    t.hide();
+    if (state === 'withdrawn') t.withdraw();
+    if (state === 'new-account') t.storage.token = 'other-account';
+    if (state === 'broken-after-navigation') t.adapter.getSDK().diagnostics=()=>{throw Error('analytics fixture unavailable');};
+    const sent=[];
+    nav.success({eventChannel:{emit:(name,payload)=>sent.push([name,{...payload}])}});
+    const contentId = state === 'plain-after-tracked' ? 'content_two' : 'content_one';
+    const version = state === 'plain-after-tracked' || state === 'different-version' ? 2 : 1;
+    const payload = state === 'tracked' ? {contentId,version,entryToken:original.entry_token} : {contentId,version};
+    assert.deepEqual(sent,[['readerConsultationEntry',payload]],state);
+  }
+});
+
+test('a stale sender button and an explicitly plain entry cannot turn into a tracked friend card', async () => {
+  for(const mode of ['changed-account','plain-entry']){
+    const t=runtime({accepted:true,manager:true});
+    t.storage.token='verified-sender';
+    await t.mount(mode==='plain-entry'?{...direct,st:undefined,untracked_share:'1'}:direct);
+    await untilReady(t.page); await settle();
+    assert.equal(t.page.data.readerShareControls,true);
+    if(mode==='changed-account')t.storage.token='other-account';
+    const before=t.shares.length, card=t.page.onShareAppMessage({target:{dataset:{shareMode:'tracked'}}});
+    const resolved=await (card.promise||card);
+    assert.match(resolved.path,/untracked_share=1/);
+    assert.equal(t.shares.length,before,mode);
+    if(mode==='changed-account')assert.equal(t.page.data.readerShareControls,false);
+  }
+});
+
+test('a sender still receives the original card when the analytics status is unavailable',async()=>{
+  const t=runtime({accepted:true,manager:true,presentation:'video'});t.storage.token='sender';
+  await t.mount(direct);await untilReady(t.page);await settle();
+  t.adapter.getSDK().diagnostics=()=>{throw Error('analytics fixture unavailable');};
+  const card=t.page.onShareAppMessage({target:{dataset:{shareMode:'tracked'}}});
+  const result=await (card.promise||card);
+  assert.match(result.path,/untracked_share=1/);
+  assert.equal(result.imageUrl,'wxfile://chat-cover.jpg');
+  assert.equal(t.page.data.readerShareStatus,'failed');
 });
 
 test('real adapter still tracks an ordinary direct reader entry without a share token', async () => {

@@ -40,6 +40,13 @@ test('native shared reader displays title and body before analytics and never ex
   assert.doesNotMatch(output, /链接导入的可编辑草稿|请在发布前核对/);
   assert.doesNotMatch(output, /复制原文/, '分享阅读页不再展示内容来源块');
   assert.match(output, /"openType":"share"/, '已发布图文可直接发送给好友');
+  const firstVisit = JSON.stringify(render({ ...data, guideVisible: false }));
+  assert.match(firstVisit, /咨询平台顾问/);
+  assert.doesNotMatch(firstVisit, /重试追踪分享|普通分享（不记录访问）/);
+  const sender = JSON.stringify(render({ ...data, readerShareControls: true, readerTrackingAllowed: true, readerShareStatus: 'failed' }));
+  assert.match(sender, /重试追踪分享/);
+  assert.match(sender, /普通分享（不记录访问）/);
+  assert.doesNotMatch(JSON.stringify(render({ ...data, managementPreview: true })), /咨询平台顾问/);
   assert.doesNotMatch(JSON.stringify(render({ ...data, managementPreview: true })), /"openType":"share"/);
   const gated = JSON.stringify(render({ ...data, __profileAccessMounted: false }));
   assert.doesNotMatch(gated, /乡墅方案标题|房屋方案完整正文/);
