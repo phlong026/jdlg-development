@@ -1,0 +1,363 @@
+package route
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"service/component/virtualpay"
+	"service/config"
+	"service/internal/testmysql"
+	"service/model"
+	"service/officialaccount"
+)
+
+func refundNumber[T int | int64](v T) *T { return &v }
+
+func adminRefundFixture(t *testing.T) (VirtualPayDeps, *model.UserOrder, *virtualpay.QueryOrderResponse) {
+	t.Helper()
+	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
+	orders := model.NewUserOrderModel(db)
+	memberships := model.NewUserMembershipModel(db)
+	for _, init := range []func() error{orders.InitTable, memberships.InitTable, model.NewStoneRecordModel(db).InitTable, model.NewXPayMessageLogModel(db).InitTable} {
+		if err := init(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec("CREATE TABLE users (id BIGINT UNSIGNED PRIMARY KEY, stones BIGINT UNSIGNED NOT NULL) ENGINE=InnoDB"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO users(id,stones) VALUES(41,220)"); err != nil {
+		t.Fatal(err)
+	}
+	const no = "merchant-admin-refund-41"
+	if err := orders.CreateVirtualPayOrder(&model.VirtualPayOrderInput{UserID: 41, OpenID: "payer-41", OrderNo: no, Type: "recharge", OrderCategory: "recharge", Amount: 120, AmountFen: 1500, PayMode: "short_series_coin", XPayEnv: refundNumber(1)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE user_orders SET status='success', settlement_version=? WHERE order_no=?", model.RechargeSettlementVersionAtomic, no); err != nil {
+		t.Fatal(err)
+	}
+	order, err := orders.GetByOrderNo(no)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cash := &virtualpay.QueryOrderResponse{State: virtualpay.OrderStateDelivered, ProviderStatus: refundNumber(4), EnvType: refundNumber(2), OrderType: refundNumber(0), OrderID: no, WxOrderID: "wx-payment", PayTime: time.Now().Add(-24 * time.Hour).Unix(), OpenID: "payer-41", OrderFee: refundNumber[int64](1500), PaidFee: refundNumber[int64](1350), CouponFee: refundNumber[int64](150), LeftFee: refundNumber[int64](1350)}
+	deps := VirtualPayDeps{UserOrderModel: orders, UserModel: model.NewUserRedisModel(db, nil), UserMembershipModel: memberships, XPayMessageLogModel: model.NewXPayMessageLogModel(db),
+		GetAccessToken: func(string, string) (string, error) { return "fixture-token", nil },
+		QueryVirtualPayOrder: func(_ context.Context, token string, r virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error) {
+			if token != "fixture-token" || r.Env != 1 || r.OpenID != "payer-41" || r.OutTradeNo != no {
+				t.Fatalf("wrong original payment evidence %+v", r)
+			}
+			return cash, nil
+		}}
+	return deps, order, cash
+}
+
+func adminRefundCall(t *testing.T, deps VirtualPayDeps, id int64, method, action, body string) (int, map[string]any) {
+	t.Helper()
+	engine := gin.New()
+	RegisterVirtualPayManagementRoutes(engine.Group("/management"), &config.Config{}, deps)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(method, fmt.Sprintf("/management/virtualpay/orders/%d/%s", id, action), bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	engine.ServeHTTP(rec, req)
+	var envelope map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	return rec.Code, envelope
+}
+
+func TestAdminRefundHTTPUsesOriginalCashAndSettlesOnlyMatchingReceipt(t *testing.T) {
+	deps, order, _ := adminRefundFixture(t)
+	var sent []virtualpay.RefundOrderRequest
+	deps.SubmitVirtualPayRefund = func(_ context.Context, _ string, r virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error) {
+		sent = append(sent, r)
+		return &virtualpay.RefundOrderResponse{RefundOrderID: r.RefundOrderID, RefundWxOrderID: "wx-refund", PayOrderID: r.OrderID, PayWxOrderID: "wx-payment"}, nil
+	}
+	if code, resp := adminRefundCall(t, deps, order.ID, http.MethodGet, "refund-preview", ""); code != 200 || resp["data"].(map[string]any)["amount_fen"] != float64(1350) {
+		t.Fatalf("preview %d %v", code, resp)
+	}
+	for i := 0; i < 2; i++ {
+		code, resp := adminRefundCall(t, deps, order.ID, http.MethodPost, "refund", `{"reason":"售后协商","platform":"ios"}`)
+		if code != 200 {
+			t.Fatalf("submit %d %v", code, resp)
+		}
+		info := resp["data"].(map[string]any)
+		if info["refund_fee_fen"] != float64(1350) || info["refund_amount"] != float64(120) || info["status"] != "refunding" {
+			t.Fatalf("refund result %v", info)
+		}
+	}
+	if len(sent) != 1 {
+		t.Fatalf("submit count %d", len(sent))
+	}
+	r := sent[0]
+	if r.Env != 1 || r.LeftFee != 1350 || r.RefundFee != 1350 || r.OrderID != order.OrderNo || r.OpenID != "payer-41" || r.ReqFrom != 1 || r.BizMeta != "售后协商" {
+		t.Fatalf("wrong wire request %+v", r)
+	}
+	ret := 0
+	receipt := &xpayInnerFields{Event: "xpay_refund_notify", OutTradeNo: order.OrderNo, OpenID: "payer-41", MchRefundID: r.RefundOrderID, WxRefundID: "wx-refund", RetCode: &ret, RefundFee: refundNumber[int64](1500)}
+	deliver := func() {
+		t.Helper()
+		wire, err := json.Marshal(map[string]any{"Event": receipt.Event, "MchOrderId": order.OrderNo, "OpenId": order.OpenID, "MchRefundId": receipt.MchRefundID, "WxRefundId": receipt.WxRefundID, "WxOrderId": "wx-payment", "RefundFee": receipt.RefundFee, "RetCode": receipt.RetCode})
+		if err != nil {
+			t.Fatal(err)
+		}
+		parsed, err := extractInnerFields(wire)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := dispatchXPayEvent(context.Background(), parsed, &config.Config{}, deps); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deliver()
+	before, err := deps.UserOrderModel.GetByID(order.ID)
+	if err != nil || before.Status != "refunding" {
+		t.Fatalf("wrong face value settled %v %v", before, err)
+	}
+	receipt.RefundFee = refundNumber[int64](1350)
+	deliver()
+	deliver()
+	after, err := deps.UserOrderModel.GetByID(order.ID)
+	if err != nil || after.Status != "refunded" {
+		t.Fatalf("actual full refund failed %v %v", after, err)
+	}
+	bal, err := deps.UserModel.GetStones(order.UserID)
+	if err != nil || bal != 100 {
+		t.Fatalf("wallet %d %v", bal, err)
+	}
+}
+
+func TestAdminRefundPreflightRejectsUnverifiedOriginalBeforeDebit(t *testing.T) {
+	for _, tc := range []string{"iOS", "missing order", "missing provider environment", "wrong provider environment", "missing provider order", "missing paid time", "expired", "future", "different order", "different payer", "no type", "no left fee", "partial", "unexplained discount", "not paid", "missing env", "token failure"} {
+		t.Run(tc, func(t *testing.T) {
+			deps, o, cash := adminRefundFixture(t)
+			switch tc {
+			case "iOS":
+				cash.OrderType = refundNumber(7)
+			case "missing provider environment":
+				cash.EnvType = nil
+			case "wrong provider environment":
+				cash.EnvType = refundNumber(1)
+			case "missing order":
+				cash.OrderID = ""
+			case "missing provider order":
+				cash.WxOrderID = ""
+			case "missing paid time":
+				cash.PayTime = 0
+			case "expired":
+				cash.PayTime = time.Now().Add(-366 * 24 * time.Hour).Unix()
+			case "future":
+				cash.PayTime = time.Now().Add(24 * time.Hour).Unix()
+			case "different order":
+				cash.OrderID = "another"
+			case "different payer":
+				cash.OpenID = "somebody-else"
+			case "no type":
+				cash.OrderType = nil
+			case "no left fee":
+				cash.LeftFee = nil
+			case "partial":
+				cash.LeftFee = refundNumber[int64](1250)
+			case "unexplained discount":
+				cash.CouponFee = nil
+			case "not paid":
+				cash.ProviderStatus = refundNumber(5)
+			case "missing env":
+				if _, err := deps.UserOrderModel.DB.Exec("UPDATE user_orders SET xpay_env=NULL WHERE id=?", o.ID); err != nil {
+					t.Fatal(err)
+				}
+			case "token failure":
+				deps.GetAccessToken = func(string, string) (string, error) { return "", errors.New("fixture unavailable") }
+			}
+			deps.SubmitVirtualPayRefund = func(context.Context, string, virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error) {
+				t.Fatal("preflight issued a refund")
+				return nil, nil
+			}
+			code, resp := adminRefundCall(t, deps, o.ID, http.MethodPost, "refund", `{"platform":"android"}`)
+			if code < 400 {
+				t.Fatalf("unverified accepted %d %v", code, resp)
+			}
+			current, err := deps.UserOrderModel.GetByID(o.ID)
+			if err != nil || current.Status != "success" {
+				t.Fatalf("changed order %v %v", current, err)
+			}
+			bal, err := deps.UserModel.GetStones(o.UserID)
+			if err != nil || bal != 220 {
+				t.Fatalf("balance=%d %v", bal, err)
+			}
+		})
+	}
+}
+
+func TestAdminRefundSignedSuccessSurvivesSettlementOutageAndLaterFailure(t *testing.T) {
+	deps, order, _ := adminRefundFixture(t)
+	deps.SubmitVirtualPayRefund = func(_ context.Context, _ string, r virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error) {
+		return &virtualpay.RefundOrderResponse{RefundOrderID: r.RefundOrderID, RefundWxOrderID: "wr-outage", PayOrderID: r.OrderID, PayWxOrderID: "wx-payment"}, nil
+	}
+	start := callRefundData(t, deps, order.ID, http.MethodPost, "refund", `{"expected_refund_fee_fen":1350}`)
+	id := start["out_refund_no"].(string)
+	keys := enabledOfficialConfig(t)
+	cfg := &config.Config{Wechat: config.WechatConfig{AppID: keys.AppID}, VirtualPay: config.VirtualPayConfig{Enabled: true, MessageToken: keys.CallbackToken, MessageEncodingAESKey: keys.EncodingAESKey}}
+	router := gin.New()
+	RegisterWXMsgRoutes(router.Group("/api/v1"), cfg, deps)
+	RegisterVirtualPayManagementRoutes(router.Group("/management"), cfg, deps)
+	push := func(ret int) (int, string) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{"Event": "xpay_refund_notify", "MchOrderId": order.OrderNo, "OpenId": order.OpenID, "MchRefundId": id, "WxRefundId": "wr-outage", "WxOrderId": "wx-payment", "RefundFee": 1350, "RetCode": ret})
+		if err != nil {
+			t.Fatal(err)
+		}
+		encrypted := encryptOfficialRouteEvent(t, keys, raw)
+		body, _ := json.Marshal(map[string]string{"Encrypt": encrypted})
+		sig := officialaccount.SignCallback(keys.CallbackToken, "1700000000", "refund-event", encrypted)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/wxmsg/push?timestamp=1700000000&nonce=refund-event&msg_signature="+sig, bytes.NewReader(body)))
+		return rec.Code, string(raw)
+	}
+	if _, err := deps.UserOrderModel.DB.Exec("RENAME TABLE user_memberships TO memberships_awaiting_restore"); err != nil {
+		t.Fatal(err)
+	}
+	code, good := push(0)
+	if code != http.StatusServiceUnavailable {
+		t.Fatalf("outage did not signal retry: %d", code)
+	}
+	if code, _ = push(7); code != 200 {
+		t.Fatalf("late failure ack=%d", code)
+	}
+	requireRefundWallet(t, deps, order.UserID, 100)
+	inspection := callRefundData(t, deps, order.ID, http.MethodPost, "verify-refund", "{}")
+	if inspection["settled"] != false || inspection["can_retry"] != false {
+		t.Fatalf("inspection of confirmed pending local settlement: %v", inspection)
+	}
+	var logID int64
+	var saved string
+	var processed bool
+	if err := deps.UserOrderModel.DB.QueryRow("SELECT id,raw_payload,processed FROM xpay_message_logs WHERE out_trade_no=? AND event='xpay_refund_notify'", order.OrderNo).Scan(&logID, &saved, &processed); err != nil || saved != good || processed {
+		t.Fatalf("success receipt not replayable processed=%v err=%v raw=%s", processed, err, saved)
+	}
+	if _, err := deps.UserOrderModel.DB.Exec("RENAME TABLE memberships_awaiting_restore TO user_memberships"); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/management/virtualpay/xpay-logs/%d/replay", logID), nil))
+	if rec.Code != 200 {
+		t.Fatalf("replay %d %s", rec.Code, rec.Body.String())
+	}
+	current, err := deps.UserOrderModel.GetByID(order.ID)
+	if err != nil || current.Status != "refunded" {
+		t.Fatalf("replay order=%v err=%v", current, err)
+	}
+	requireRefundWallet(t, deps, order.UserID, 100)
+}
+
+func TestAdminRefundOldEnvironmentUsesOnlyMatchingVerifiedPaymentReceipt(t *testing.T) {
+	deps, order, _ := adminRefundFixture(t)
+	if _, err := deps.UserOrderModel.DB.Exec("UPDATE user_orders SET xpay_env=NULL WHERE id=?", order.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		payer    string
+		quantity int
+		eligible bool
+	}{{"elsewhere", 120, false}, {order.OpenID, 121, false}, {order.OpenID, 120, true}} {
+		raw, err := json.Marshal(map[string]any{"Event": "xpay_coin_pay_notify", "OutTradeNo": order.OrderNo, "OpenId": step.payer, "Env": 1, "CoinInfo": map[string]int{"Quantity": step.quantity}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = deps.XPayMessageLogModel.SaveVerifiedCoinReceipt(order.OrderNo, step.payer, string(raw)); err != nil {
+			t.Fatal(err)
+		}
+		code, _ := adminRefundCall(t, deps, order.ID, http.MethodGet, "refund-preview", "")
+		if (code == 200) != step.eligible {
+			t.Fatalf("env source payer=%s quantity=%d got %d", step.payer, step.quantity, code)
+		}
+	}
+}
+
+func TestAdminRefundChangedRemainingAmountRechecksAndReleasesFirstRejection(t *testing.T) {
+	deps, o, _ := adminRefundFixture(t)
+	query := deps.QueryVirtualPayOrder
+	calls := 0
+	deps.QueryVirtualPayOrder = func(ctx context.Context, token string, req virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error) {
+		calls++
+		resp, err := query(ctx, token, req)
+		if calls == 2 {
+			resp.LeftFee = refundNumber[int64](1000)
+		}
+		return resp, err
+	}
+	deps.SubmitVirtualPayRefund = func(context.Context, string, virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error) {
+		return nil, &virtualpay.APIError{Code: 268490016}
+	}
+	data := callRefundData(t, deps, o.ID, http.MethodPost, "refund", "{}")
+	if calls != 2 || data["request_status"] != "released" || !strings.Contains(data["message"].(string), "可退") {
+		t.Fatalf("stale quote queries %d result %v", calls, data)
+	}
+	requireRefundWallet(t, deps, o.UserID, 220)
+}
+
+func TestAdminRefundNullResultDoesNotAuthorizeSettlement(t *testing.T) {
+	r, err := extractInnerFields([]byte(`{"Event":"xpay_refund_notify","RetCode":null,"RefundFee":1350}`))
+	if err != nil || r.RetCode != nil {
+		t.Fatalf("null result was interpreted as success %v %v", r, err)
+	}
+}
+
+func TestAdminRefundMatchingFailedReceiptReleasesOnlyItsOwnHold(t *testing.T) {
+	deps, o, _ := adminRefundFixture(t)
+	deps.SubmitVirtualPayRefund = func(_ context.Context, _ string, r virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error) {
+		return &virtualpay.RefundOrderResponse{RefundOrderID: r.RefundOrderID, RefundWxOrderID: "wx-failure", PayOrderID: r.OrderID, PayWxOrderID: "wx-payment"}, nil
+	}
+	start := callRefundData(t, deps, o.ID, http.MethodPost, "refund", "{}")
+	id := start["out_refund_no"].(string)
+	raw, err := json.Marshal(map[string]any{"Event": "xpay_refund_notify", "MchOrderId": o.OrderNo, "OpenId": o.OpenID, "MchRefundId": id, "WxRefundId": "wx-failure", "WxOrderId": "wx-payment", "RefundFee": 1350, "RetCode": 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := extractInnerFields(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := deps.XPayMessageLogModel.SaveVerifiedRefundReceipt(o.OrderNo, o.OpenID, string(raw)); err != nil {
+			t.Fatal(err)
+		}
+		if err := dispatchXPayEvent(context.Background(), r, &config.Config{}, deps); err != nil || !r.RefundReleased {
+			t.Fatalf("failed notification not closed %v %v", r, err)
+		}
+	}
+	current, err := deps.UserOrderModel.GetByID(o.ID)
+	if err != nil || current.Status != "success" {
+		t.Fatalf("order=%v err=%v", current, err)
+	}
+	requireRefundWallet(t, deps, o.UserID, 220)
+	var processed bool
+	var receipt string
+	if err := deps.UserOrderModel.DB.QueryRow("SELECT processed,raw_payload FROM xpay_message_logs WHERE out_trade_no=?", o.OrderNo).Scan(&processed, &receipt); err != nil || !processed || receipt != string(raw) {
+		t.Fatalf("failed receipt not archived processed=%v err=%v", processed, err)
+	}
+	latest := callRefundData(t, deps, o.ID, http.MethodGet, "refund-preview", "")
+	if latest["previous_refund_id"] != id {
+		t.Fatalf("handoff=%v", latest)
+	}
+}
+
+// A full cash quote can omit the openid echo. WeChat binds the payer through the signed query.
+func TestAdminRefundOfficialCashQuoteWithoutPayerEcho(t *testing.T) {
+	deps, o, cash := adminRefundFixture(t)
+	cash.OpenID = ""
+	data := callRefundData(t, deps, o.ID, http.MethodGet, "refund-preview", "")
+	if data["amount_fen"] != float64(1350) {
+		t.Fatalf("quoted %v", data)
+	}
+}

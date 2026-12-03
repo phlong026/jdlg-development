@@ -40,8 +40,9 @@ type VirtualPayDeps struct {
 	WechatOrderEvidenceModel *model.WechatOrderEvidenceModel
 	// Query adapters default to the production WeChat implementations. Tests
 	// inject deterministic fakes without replacing package globals.
-	GetAccessToken       func(appID, appSecret string) (string, error)
-	QueryVirtualPayOrder func(context.Context, string, virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error)
+	SubmitVirtualPayRefund func(context.Context, string, virtualpay.RefundOrderRequest) (*virtualpay.RefundOrderResponse, error)
+	GetAccessToken         func(appID, appSecret string) (string, error)
+	QueryVirtualPayOrder   func(context.Context, string, virtualpay.QueryOrderRequest) (*virtualpay.QueryOrderResponse, error)
 }
 
 // ErrOrderNotFound 订单不存在。

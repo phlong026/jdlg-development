@@ -40,10 +40,13 @@ type xpayInnerFields struct {
 	RetMsg          string
 	MchOrderID      string
 	MchRefundID     string
+	WxOrderID       string
+	Raw             []byte
 	WxRefundID      string
 	RefundFee       *int64
 	OrderIDConflict bool
 	RefundProcessed bool
+	RefundReleased  bool
 }
 
 // extractInnerFields 用 map 解析推送明文，兼容大小写不一的字段命名。
@@ -66,7 +69,7 @@ func extractInnerFields(b []byte) (*xpayInnerFields, error) {
 	pickInt := func(keys ...string) *int {
 		for _, k := range keys {
 			v, ok := raw[k]
-			if !ok {
+			if !ok || string(v) == "null" {
 				continue
 			}
 			var n int
@@ -86,7 +89,7 @@ func extractInnerFields(b []byte) (*xpayInnerFields, error) {
 	pickInt64 := func(keys ...string) *int64 {
 		for _, k := range keys {
 			v, ok := raw[k]
-			if !ok {
+			if !ok || string(v) == "null" {
 				continue
 			}
 			var n int64
@@ -114,6 +117,9 @@ func extractInnerFields(b []byte) (*xpayInnerFields, error) {
 		RefundFee:   pickInt64("RefundFee", "refund_fee", "refundFee"),
 	}
 	if fields.Event == "xpay_refund_notify" {
+		fields.Raw = b
+		fields.WxOrderID = pick("WxOrderId", "WxOrderID", "wx_order_id")
+		fields.Env = pickInt("Env", "env")
 		fields.OrderIDConflict = outTradeNo != "" && mchOrderID != "" && outTradeNo != mchOrderID
 		if fields.OutTradeNo == "" {
 			fields.OutTradeNo = mchOrderID
@@ -315,7 +321,7 @@ func handleXPayPush(ctx context.Context, rawBody []byte, query url.Values, cfg *
 		return event, outTradeNo, openID, dispatchErr
 	}
 	if event == "xpay_refund_notify" && inner.RefundProcessed && deps.XPayMessageLogModel != nil {
-		if err := deps.XPayMessageLogModel.MarkProcessed(outTradeNo, event); err != nil {
+		if err := deps.XPayMessageLogModel.MarkVerifiedRefundProcessed(outTradeNo, openID, string(plain)); err != nil {
 			return event, outTradeNo, openID, fmt.Errorf("mark refund receipt processed: %w", err)
 		}
 	}
@@ -387,7 +393,7 @@ func dispatchXPayEvent(ctx context.Context, receipt *xpayInnerFields, cfg *confi
 		if outTradeNo == "" {
 			return errors.New("refund_notify missing OutTradeNo")
 		}
-		return settleVerifiedRefundReceipt(deps, receipt)
+		return settleVerifiedRefundReceipt(ctx, deps, receipt)
 	case "xpay_complaint_notify":
 		// 投诉：当前无运营对接，仅落日志由后台告警关注
 		log.Printf("[WXMsg] complaint received: outTradeNo=%s", outTradeNo)
@@ -400,9 +406,9 @@ func dispatchXPayEvent(ctx context.Context, receipt *xpayInnerFields, cfg *confi
 
 // settleVerifiedRefundReceipt only treats the refund result notification as
 // settlement authority when it proves both success and the locally initiated
-// refund identity. Ambiguous and failed notifications are ACKed and retained as
-// unprocessed audit records; retrying them must never reclaim entitlements.
-func settleVerifiedRefundReceipt(deps VirtualPayDeps, receipt *xpayInnerFields) error {
+// refund identity. Matching final failures release the debit bound to a new
+// attempt. Older or ambiguous failures are retained for reconciliation.
+func settleVerifiedRefundReceipt(ctx context.Context, deps VirtualPayDeps, receipt *xpayInnerFields) error {
 	if deps.UserOrderModel == nil {
 		return errors.New("UserOrderModel not injected")
 	}
@@ -410,13 +416,27 @@ func settleVerifiedRefundReceipt(deps VirtualPayDeps, receipt *xpayInnerFields) 
 		log.Printf("[WXMsg][资金] 退款回执缺少 RetCode，保留人工核对: orderNo=%s", receipt.OutTradeNo)
 		return nil
 	}
+	if receipt.OrderIDConflict {
+		return nil
+	}
+	order, err := deps.UserOrderModel.GetByOrderNo(receipt.OutTradeNo)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) && *receipt.RetCode != 0 {
+			return nil
+		}
+		return fmt.Errorf("read refund order: %w", err)
+	}
+	a, err := deps.UserOrderModel.GetVirtualPayRefundAttempt(ctx, order.ID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read refund attempt: %w", err)
+	}
+	if a != nil {
+		return settleAdminRefundReceipt(ctx, deps.UserOrderModel, a, receipt)
+	}
+	// Older in-flight refunds have no per-attempt debit and cannot be automatically released.
 	if *receipt.RetCode != 0 {
 		log.Printf("[WXMsg][资金] 微信退款失败回执，保留 refunding 待核对: orderNo=%s retCode=%d retMsg=%s",
 			receipt.OutTradeNo, *receipt.RetCode, receipt.RetMsg)
-		return nil
-	}
-	if receipt.OrderIDConflict {
-		log.Printf("[WXMsg][资金] 退款回执商户原订单号冲突，保留人工核对: orderNo=%s mchOrderId=%s", receipt.OutTradeNo, receipt.MchOrderID)
 		return nil
 	}
 
@@ -454,6 +474,11 @@ func settleVerifiedRefundReceipt(deps VirtualPayDeps, receipt *xpayInnerFields) 
 		if !stored {
 			log.Printf("[WXMsg][资金] 微信退款号与本地记录冲突，保留人工核对: orderNo=%s", receipt.OutTradeNo)
 			return nil
+		}
+	}
+	if deps.XPayMessageLogModel != nil && len(receipt.Raw) > 0 {
+		if err := deps.XPayMessageLogModel.PinVerifiedRefundReceipt(receipt.OutTradeNo, receipt.OpenID, string(receipt.Raw)); err != nil {
+			return err
 		}
 	}
 	if err := markVirtualPayOrderRefunded(deps, receipt.OutTradeNo); err != nil {
