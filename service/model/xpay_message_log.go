@@ -109,6 +109,18 @@ func (m *XPayMessageLogModel) SaveVerifiedRefundReceipt(orderNo, openID, payload
 	return err
 }
 
+// MarkVerifiedRefundProcessed stores the exact success receipt and its
+// processed marker in one statement. The first processed receipt is immutable:
+// neither a late failure nor another success can replace its audit evidence.
+func (m *XPayMessageLogModel) MarkVerifiedRefundProcessed(orderNo, openID, raw string) error {
+	_, err := m.DB.Exec(`INSERT INTO xpay_message_logs (event,openid,out_trade_no,raw_payload,processed)
+		VALUES ('xpay_refund_notify',?,?,?,1)
+		ON DUPLICATE KEY UPDATE raw_payload=IF(processed=0,VALUES(raw_payload),raw_payload),
+		                        openid=IF(processed=0,VALUES(openid),openid),
+		                        processed=1`, openID, orderNo, raw)
+	return err
+}
+
 func (m *XPayMessageLogModel) VerifiedCoinReceipt(orderNo string) (string, error) {
 	var payload string
 	err := m.DB.QueryRow(`SELECT COALESCE(raw_payload,'') FROM xpay_message_logs
