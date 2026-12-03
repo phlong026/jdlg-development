@@ -259,3 +259,36 @@ test('旧合集的两个固定版本分开编辑和原样保存，全部视图�
     ['shared-note', 2],
   ]);
 });
+
+test('publishing a filtered child uses its own fixed contents even when the parent is empty', async () => {
+  const direct = { content_id: 'roof-demo', content_version: 2, title: '屋面防水', available: true };
+  const root = { ...collections[0], items: [], aggregate_items: [direct] };
+  const child = { ...collections[1], items: [direct] };
+  const calls = [];
+  const { page } = runtime({
+    workbenchContext: async () => context,
+    listCollections: async () => ({ items: [root, child] }),
+    getCollection: async id => id === child.collection_id ? child : root,
+    listCandidates: async () => ({ items: [] }),
+    mediaURL: () => '',
+    previewCollection: async id => {
+      calls.push(id);
+      return { collection: child, preview_token: 'child-only' };
+    },
+    mutationKey: () => 'key',
+    publishCollection: async (id, revision, token) => {
+      calls.push(id, token);
+      return { ...child, status: 'published', version: 1 };
+    },
+  });
+  page.onShow();
+  await tick();
+  await tick();
+  await page.openManagement({ currentTarget: { dataset: { id: root.collection_id } } });
+  await page.pickManagementScope({ detail: { value: 2 } });
+  await page.previewManagedCollection();
+  assert.deepEqual(calls, [child.collection_id]);
+  assert.equal(page.data.preview.collection.items[0].title, '屋面防水');
+  await page.publishCurrent();
+  assert.deepEqual(calls, [child.collection_id, child.collection_id, 'child-only']);
+});

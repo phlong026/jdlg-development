@@ -4,6 +4,14 @@ const api = require('../../utils/project-collections-api');
 const { getContent, getManagedContentVersion, downloadDocumentPreviewPage } = require('../../utils/phase3-api');
 const { resolveProtectedMediaURL, nativeListThumbnail, downloadNativeThumbnail } = require('../../utils/protected-media');
 
+function publishTarget(collection) {
+  return {
+    id: collection.collection_id,
+    title: collection.title,
+    count: (collection.items || []).filter(item => item.available !== false && item.type !== 'document' && Number(item.content_version) > 0).length,
+  };
+}
+
 const initialCandidates = () => ({
   candidates: [], candidateCursor: '', candidateSearchInput: '', candidateSearch: '',
   candidateLoading: false, candidateError: '',
@@ -1273,7 +1281,7 @@ Page({
       const managementCollection = { ...collection, aggregate_items: aggregateItems, total_count: collection.total_count ?? aggregateItems.length };
       const managementChildren = this.data.collections.filter(item => item.parent_id === collection.collection_id).sort(newestCreated);
       const managementScopes = [{ id: 'all', label: '全部笔记' }, { id: 'direct', label: '本级笔记' }, ...managementChildren.map(row => ({ id: row.collection_id, label: row.title }))];
-      this.setData({ managing: true, editing: false, managementCollection, managementChildren, managementScopes, managementScopeIndex: 0, managementFilter: 'all', managementSearch: '', managementSourceItems: items, managementItems: items, busy: false });
+      this.setData({ managing: true, editing: false, managementCollection, managementChildren, managementScopes, managementPublishTarget: publishTarget(collection), managementScopeIndex: 0, managementFilter: 'all', managementSearch: '', managementSourceItems: items, managementItems: items, busy: false });
       this.hydrateItems('managementItems', items, () => this.currentRequest(epoch) && this.data.managing && this.data.managementCollection?.collection_id === id);
     } catch (error) { if (this.currentRequest(epoch)) this.setData({ busy: false, error: error.message || '合集不可访问' }); }
   },
@@ -1318,7 +1326,7 @@ Page({
     if (!current || this.data.busy) return;
     if (id === 'all' || id === 'direct') {
       const items = this.deferredItems(id === 'all' ? (current.aggregate_items || current.items) : current.items, true);
-      this.setData({ managementFilter: id, managementScopeIndex: Math.max(0, this.data.managementScopes.findIndex(scope => scope.id === id)) });
+      this.setData({ managementFilter: id, managementPublishTarget: publishTarget(current), managementScopeIndex: Math.max(0, this.data.managementScopes.findIndex(scope => scope.id === id)) });
       this.setManagementItems(items);
       this.hydrateItems('managementItems', items, () => this.data.managing && this.data.managementCollection?.collection_id === current.collection_id);
       return;
@@ -1331,20 +1339,21 @@ Page({
       const collection = await api.getCollection(id);
       if (!this.currentRequest(epoch) || this.data.managementCollection?.collection_id !== current.collection_id) return;
       const items = this.deferredItems(collection.items, true);
-      this.setData({ managementFilter: id, managementScopeIndex: Math.max(0, this.data.managementScopes.findIndex(scope => scope.id === id)), busy: false });
+      this.setData({ managementFilter: id, managementPublishTarget: publishTarget(collection), managementScopeIndex: Math.max(0, this.data.managementScopes.findIndex(scope => scope.id === id)), busy: false });
       this.setManagementItems(items);
       this.hydrateItems('managementItems', items, () => this.currentRequest(epoch) && this.data.managing && this.data.managementCollection?.collection_id === current.collection_id);
     } catch (error) { if (this.currentRequest(epoch)) this.setData({ busy: false, error: error.message || '子合集不可访问' }); }
   },
   editManagedCollection() {
-    const current = this.data.managementCollection;
-    if (!current) return;
-    this.setData({ managing: false, managementCollection: null, managementChildren: [], managementSourceItems: [], managementItems: [], managementFilter: 'all', managementSearch: '' });
-    return this.openEditorByID(current.collection_id, this.epoch);
+    const parent = this.data.managementCollection;
+    if (!this.data.managing || this.data.busy || !parent) return;
+    return this.openEditorByID(parent.collection_id, this.epoch);
   },
   async previewManagedCollection() {
-    await this.editManagedCollection();
-    if (this.data.editing && !this.data.busy) return this.previewCurrent();
+    const target = this.data.managementPublishTarget;
+    if (!target?.count || this.data.busy || !this.data.managing) return;
+    await this.openEditorByID(target.id, this.epoch);
+    if (this.data.editing && this.data.current?.collection_id === target.id && !this.data.busy) return this.previewCurrent();
   },
   openTagManager() { this.setData({ tagManagerOpen: true }); },
   closeTagManager() { this.setData({ tagManagerOpen: false }); },

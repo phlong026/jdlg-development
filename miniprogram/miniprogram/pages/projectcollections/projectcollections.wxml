@@ -94,7 +94,8 @@
         <view wx:if="{{!managementItems.length}}" class="section-empty">{{managementSearch ? '没有匹配的笔记' : (managementCollection.items.length || managementFilter !== 'all' ? '当前分类还没有笔记' : '本级合集为空，添加可公开作品后再发布。')}}</view>
       </view>
       <view wx:if="{{error}}" class="error">{{error}}</view>
-      <view class="management-footer"><button class="secondary" bindtap="editManagedCollection">整理内容</button><button class="primary" bindtap="previewManagedCollection" disabled="{{!managementCollection.items.length}}">共享发布</button></view>
+      <view class="meta">发布目标：{{managementPublishTarget.title}} · 本级可公开 {{managementPublishTarget.count}} 篇</view>
+      <view class="management-footer"><button class="secondary" bindtap="editManagedCollection">{{managementPublishTarget.id !== managementCollection.collection_id ? '整理主合集' : '整理本级内容'}}</button><button class="primary" bindtap="previewManagedCollection" disabled="{{busy || !managementPublishTarget.count}}">共享发布</button></view>
     </block>
 
     <block wx:else>
