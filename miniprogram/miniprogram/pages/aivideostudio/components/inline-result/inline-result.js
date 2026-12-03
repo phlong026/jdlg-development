@@ -138,6 +138,14 @@ Component({
         }
       }
     },
+    useResult(event) {
+      const id = event.currentTarget.dataset.id;
+      if (!this.current() || !this.data.results.some(item => item.result_id === id && item.status === 'completed')) return;
+      wx.navigateTo({
+        url: '/pages/aivideostudio/detail?batch_id=' + encodeURIComponent(this._batchID) + '&result_id=' + encodeURIComponent(id),
+        fail: () => { if (this.current()) this.setData({ actionError: '未能打开成片，请重试' }); },
+      });
+    },
     async play(event) {
       const id = event.currentTarget.dataset.id;
       if (!this.current() || this._action || this.data.previewURL || !this.data.results.some(item => item.result_id === id && item.status === 'completed')) return;

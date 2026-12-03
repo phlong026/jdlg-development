@@ -16,11 +16,11 @@ function deferred() {
 
 function runtime(api) {
   let component, token = 'account-a';
-  const timers = new Map(), events = [];
+  const timers = new Map(), events = [], navigations = [];
   vm.runInNewContext(fs.readFileSync(script, 'utf8'), {
     Component: definition => { component = definition; },
     require: () => ({ ORIGIN: 'https://example.test', ...api }),
-    wx: { getStorageSync: () => token },
+    wx: { getStorageSync: () => token, navigateTo: options => navigations.push(options.url) },
     setTimeout(fn, delay) { const id = Symbol(); timers.set(id, { fn, delay }); return id; },
     clearTimeout(id) { timers.delete(id); },
   });
@@ -31,7 +31,7 @@ function runtime(api) {
     triggerEvent(name, detail) { events.push({ name, detail }); },
   };
   return {
-    instance, timers, events,
+    instance, timers, events, navigations,
     attach: () => component.lifetimes.attached.call(instance),
     detach: () => component.lifetimes.detached.call(instance),
     hide: () => component.pageLifetimes.hide.call(instance),
@@ -174,4 +174,16 @@ test('cancel affects one eligible batch once and closing only closes the card', 
   app.instance.close();
   assert.equal(app.events[0].name, 'close');
   assert.deepEqual(cancelled, ['batch-first']);
+});
+
+test('use a completed video opens its exact batch and result', async () => {
+  const app = runtime({getBatch: async () => ({status: 'completed', results: [
+    { result_id: 'first', status: 'completed' }, { result_id: 'second', status: 'completed' },
+  ]})});
+  await app.attach();
+  app.instance.useResult({currentTarget: {dataset: {id: 'second'}}});
+  assert.deepEqual(app.navigations, ['/pages/aivideostudio/detail?batch_id=batch-first&result_id=second']);
+  app.switchAccount();
+  app.instance.useResult({currentTarget: {dataset: {id: 'first'}}});
+  assert.equal(app.navigations.length, 1);
 });

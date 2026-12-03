@@ -53,7 +53,10 @@
         <view class="editor-sheet">
           <text class="editor-save-state">{{noteDirty ? '未保存' : (note ? '已保存' : '尚未保存')}}</text>
           <input class="title-input" focus="{{!note && !noteTitle}}" value="{{noteTitle}}" bindinput="setNoteTitle" bindkeyboardheightchange="onNoteKeyboardHeight" maxlength="80" placeholder="一层平面方案说明" />
-          <text wx:if="{{bodyReadOnly}}" class="readonly-note">此内容保留原排版。可修改标题，并通过“预览”查看正文与素材。</text>
+          <block wx:if="{{editableNoteTexts.length}}">
+            <textarea wx:for="{{editableNoteTexts}}" wx:key="index" data-index="{{item.index}}" value="{{item.text}}" bindinput="editStructuredText" maxlength="-1" auto-height placeholder="填写方案说明" />
+          </block>
+          <text wx:elif="{{bodyReadOnly}}" class="readonly-note">此内容保留原排版。可修改标题，并通过“预览”查看正文与素材。</text>
           <textarea wx:else class="note-body-input" value="{{noteBody}}" bindinput="setNoteBody" bindfocus="focusNoteBody" bindblur="onNoteBodyBlur" bindkeyboardheightchange="onNoteKeyboardHeight" cursor-spacing="140" maxlength="8000" auto-height placeholder="记录方案要点、沟通结论和设计说明" />
           <view class="attachment-head"><text>附件 {{noteMedia.length + noteMediaUploading.length}}</text><text wx:if="{{noteBodyFocused}}" class="field-hint">{{noteBody.length || 0}} / 8000</text></view>
           <scroll-view class="attachment-strip" scroll-x enable-flex show-scrollbar="{{false}}">

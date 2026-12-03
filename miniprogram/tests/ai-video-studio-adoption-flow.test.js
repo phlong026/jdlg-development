@@ -85,3 +85,13 @@ test('project and note retry buttons reload the first page instead of pretending
   await page.selectAdoptionProject(event('p')); await page.loadAdoptionNotes({ currentTarget: { dataset: {} } });
   assert.equal(notes, 2); assert.equal(page.data.adoptionNotes.length, 1);
 });
+
+test('opening a chosen output only exposes actions for that result', async () => {
+  const {page} = detail({getBatch: async () => ({status: 'completed', results: [
+    {result_id: 'first', status: 'completed'}, {result_id: 'second', status: 'succeeded'},
+  ]})}, {});
+  page.onLoad({batch_id: 'batch-1', result_id: 'second'});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(Array.from(page.data.results, r => r.result_id), ['second']);
+  assert.equal(page.data.results[0].status, 'completed');
+});

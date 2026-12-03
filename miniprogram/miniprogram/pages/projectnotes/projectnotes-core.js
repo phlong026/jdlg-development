@@ -19,7 +19,7 @@ const blankProtected = () => ({
   members: [], activeMembers: [], joinRequests: [], memberInvitations: [], requestsLoading: false,
   memberRows: [], memberKeyword: '', memberCursor: '', memberLoaded: false, memberLoading: false, memberError: '',
   memberInvitation: null, memberInvitationPath: '',
-  note: null, noteTitle: '', noteBody: '', noteDirty: false, noteBodyFocused: false, bodyReadOnly: false, noteMedia: [], noteMediaUploading: [], noteVideoPreview: null, frozenVersion: null, activeShare: null,
+  note: null, noteTitle: '', noteBody: '', noteDirty: false, noteBodyFocused: false, bodyReadOnly: false, editableNoteTexts: [], noteMedia: [], noteMediaUploading: [], noteVideoPreview: null, frozenVersion: null, activeShare: null,
   feedbacks: [], confirmations: [], feedbackID: '', feedbackReply: '', truncationNotice: '', historyNotice: '',
   historyMode: false, versionView: null, versionBlocks: [], versionMedia: [], versionMediaContext: '', versionMediaActions: [],
   editorMode: 'edit', previewLoading: false, previewError: '', previewBodyFormat: 'plain', previewBody: '', previewBlocks: [], previewMedia: [], keyboardHeight: 0,
@@ -27,6 +27,21 @@ const blankProtected = () => ({
   previewMediaGroups: [], versionMediaGroups: [], galleryPositions: {}, mediaUploadFailures: [], mediaFailureSummary: '', mediaRetryLabel: '',
   mediaPermissionDenied: false, aiPanelOpen: false, aiPanelStreaming: false, aiPanelText: '', aiPanelPrompt: '', aiPanelError: '', aiPanelNotice: '',
 });
+function editableNoteTexts(note) {
+  if (!note || note.body_format !== 'article_v2') return [];
+  let doc;
+  try { doc = JSON.parse(note.body); } catch (_) { return []; }
+  if (doc?.schema !== 1 || doc.layout_html || !Array.isArray(doc.blocks)) return [];
+  const rows = [];
+  for (const [index, block] of doc.blocks.entries()) {
+    if (block && ['paragraph', 'heading', 'quote'].includes(block.kind) && typeof block.text === 'string') {
+      rows.push({ index, text: block.text });
+    }
+  }
+  if (!rows.length) rows.push({ index: doc.blocks.length, text: '' });
+  return rows;
+}
+
 const value = event => String(event.detail && event.detail.value || '').trim();
 const projectAggregateCount = count => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? count : null;
 const projectCountState = result => ({
@@ -469,7 +484,7 @@ Page({
       // 基线和丢弃目标只来自提交成功的快照，不能把后续输入误标为已保存。
       this._noteFormBaseline = unchanged ? this.noteFormSignature() : JSON.stringify({ project_id: attempt.projectID, note_id: saved.note_id, new_note: false, draft: savedNoteDraft(saved) });
       this._loadedFormState = Object.assign({}, this._loadedFormState || { projectEdit: Object.assign({}, this.data.projectEdit) },
-        { noteTitle: saved.title, noteBody: this.data.bodyReadOnly ? '' : saved.body, noteMedia: attempt.media });
+        { noteTitle: saved.title, noteBody: saved.body, noteMedia: attempt.media });
     }
     if (attempt.conflict) {
       // 保留本地输入和已创建的 ID，但必须重新打开核对远端版本后才能覆盖保存。
@@ -538,7 +553,7 @@ Page({
   restoreLoadedForms() {
     this._saveAttempt = null;
     const state = this._loadedFormState;
-    if (state) this.setData({ aiPanelOpen: false, aiPanelStreaming: false, aiPanelText: '', aiPanelPrompt: '', aiPanelError: '', aiPanelNotice: '', projectEdit: Object.assign({}, state.projectEdit), noteTitle: state.noteTitle, noteBody: state.noteBody, noteMedia: state.noteMedia.map(item => Object.assign({}, item)) });
+    if (state) this.setData({ aiPanelOpen: false, aiPanelStreaming: false, aiPanelText: '', aiPanelPrompt: '', aiPanelError: '', aiPanelNotice: '', projectEdit: Object.assign({}, state.projectEdit), noteTitle: state.noteTitle, noteBody: state.noteBody, editableNoteTexts: editableNoteTexts(this.data.note && { ...this.data.note, body: state.noteBody }), noteMedia: state.noteMedia.map(item => Object.assign({}, item)) });
   },
 
   async handleBack() {
@@ -938,6 +953,21 @@ Page({
   setProjectName(event) { if (!this.data.projectCreatePending) this.setData({ projectName: value(event) }); },
   setOwnerID(event) { if (this.data.projectCreatePending) return; const index = Number(event.detail.value) || 0, choice = this.data.ownerChoices[index]; this.setData({ ownerIndex: index, ownerID: choice && choice.owner_id || this.data.owners[index] || '' }); },
   setNoteTitle(event) { this.setData({ noteTitle: value(event) }, () => this.setData({ noteDirty: this.hasUnsavedChanges() })); },
+  editStructuredText(event) {
+    const index = Number(event.currentTarget.dataset.index);
+    const { note, editableNoteTexts: rows } = this.data;
+    if (this.data.pageView !== 'editor' || this.data.historyMode || !note || !rows.some(row => row.index === index)) return;
+    const text = String(event.detail.value || '');
+    const doc = JSON.parse(this.data.noteBody);
+    if (index === doc.blocks.length) {
+      if (!text) return;
+      doc.blocks.push({ kind: 'paragraph', text });
+    } else {
+      doc.blocks[index].text = text;
+    }
+    this.setData({ noteBody: JSON.stringify(doc), editableNoteTexts: rows.map(row => row.index === index ? { index, text } : row) },
+      () => this.setData({ noteDirty: this.hasUnsavedChanges() }));
+  },
   setNoteBody(event) { if (!this.data.bodyReadOnly) { this._noteCursor = Number(event.detail && event.detail.cursor); this.setData({ noteBody: String(event.detail && event.detail.value || '') }, () => this.setData({ noteDirty: this.hasUnsavedChanges() })); } },
   focusNoteBody() { this.setData({ noteBodyFocused: true }); },
   onNoteBodyBlur(event) { this._noteCursor = Number(event.detail && event.detail.cursor); this.setData({ noteBodyFocused: false }); },
@@ -1701,7 +1731,7 @@ Page({
       pageView, navigationTitle: navigationTitles[pageView] || project.name || '项目详情', projectSettingsOpen: false, projectManagementOpen: false,
       selectedProject: project, projectEdit: projectForm(project), projectStatusLabel: statusLabels[project.status] || '初步方案', notes: noteRows, noteIndex: Math.max(0, noteRows.findIndex(item => item.note_id === noteID)), versionChoices, members, activeMembers: available,
       ...projectCountState(result),
-      note, noteTitle: note && note.title || '', noteBody: note && note.body || '', bodyReadOnly,
+      note, editableNoteTexts: editableNoteTexts(note), noteTitle: note && note.title || '', noteBody: note && note.body || '', bodyReadOnly,
       noteMedia: note ? ((note.media && note.media.length ? note.media.map(assetOf) : (note.media_ids || []).map(id => ({ media_id: id, kind: id === note.cover_media_id ? 'image' : 'private' }))).map(item => Object.assign({}, item, { media_id: mediaID(item) }))) : [],
       frozenVersion: version, activeShare: share,
       historyMode: !!requested, versionView: fixed || null, versionMedia: presentation && presentation.media || [], versionBlocks: presentation && presentation.blocks || [],
@@ -1861,7 +1891,7 @@ Page({
     this._saveConflict = false;
     this._newNote = true; this._selectedNoteID = ''; this._selectedVersionID = ''; this._targetVersionID = ''; this._shareAttempt = null; this._sendAttempt = null;
     this.editNote(); this._editorScrollTop = 0;
-    this.setData({ pageView: 'editor', navigationTitle: '项目笔记', projectSettingsOpen: false, note: null, noteTitle: '', noteBody: '', noteMedia: [], bodyReadOnly: false, historyMode: false, versionView: null, versionMedia: [], versionBlocks: [], historyNotice: '', feedbacks: [], confirmations: [], selectedFeedback: null, feedbackID: '', feedbackReply: '' }, () => { this.ensureDraftInstance(true); this.publishMediaFailures(); this._noteFormBaseline = this.noteFormSignature(); this.scrollPage('editor'); });
+    this.setData({ pageView: 'editor', navigationTitle: '项目笔记', projectSettingsOpen: false, note: null, noteTitle: '', noteBody: '', editableNoteTexts: [], noteMedia: [], bodyReadOnly: false, historyMode: false, versionView: null, versionMedia: [], versionBlocks: [], historyNotice: '', feedbacks: [], confirmations: [], selectedFeedback: null, feedbackID: '', feedbackReply: '' }, () => { this.ensureDraftInstance(true); this.publishMediaFailures(); this._noteFormBaseline = this.noteFormSignature(); this.scrollPage('editor'); });
   },
   openNoteMore() {
     if (!this.data.note || this.data.busy || this.data.historyMode) return;
@@ -2088,7 +2118,7 @@ Page({
 
   noteDraft() {
     const note = this.data.note;
-    if (note && this.data.bodyReadOnly) return { title: this.data.noteTitle, body: note.body, body_format: note.body_format, cover_media_id: note.cover_media_id || '', media_ids: (note.media_ids || []).slice(), expected_revision: note.revision || 0 };
+    if (note && this.data.bodyReadOnly) return { title: this.data.noteTitle, body: this.data.editableNoteTexts.length ? this.data.noteBody : note.body, body_format: note.body_format, cover_media_id: note.cover_media_id || '', media_ids: (note.media_ids || []).slice(), expected_revision: note.revision || 0 };
     const items = this.data.noteMedia || [];
     const ids = items.map(mediaID).filter(Boolean);
     const firstImage = items.find(item => item.kind === 'image');
@@ -2395,7 +2425,7 @@ Page({
         const selected = this.data.note && this.data.note.note_id === note.note_id;
         if (selected) {
           this._selectedNoteID = ''; this._newNote = false;
-          Object.assign(values, { note: null, noteTitle: '', noteBody: '', noteMedia: [], bodyReadOnly: false });
+          Object.assign(values, { note: null, noteTitle: '', noteBody: '', editableNoteTexts: [], noteMedia: [], bodyReadOnly: false });
         }
         this.setData(values, () => {
           if (!selected) return;

@@ -5656,3 +5656,38 @@ test('single-note 404 rechecks project access without opening another draft', as
   assert.match(page.data.error, /笔记已删除/);
   assert.equal(page.data.noteOpenID, '');
 });
+
+test('adopted video note can change a paragraph, discard changes or save and reopen without altering the original version', async () => {
+  const video = { kind: 'video', media_id: 'adopted-video' };
+  const paragraph = { kind: 'paragraph', text: '旧灯位', style: { align: 'left' } };
+  const body = JSON.stringify({ schema: 1, blocks: [video, paragraph] });
+  const fixed = { project_id: 'project-one', note_id: 'n', title: '庭院', body, body_format: 'article_v2',
+    media_ids: ['adopted-video'], cover_media_id: 'cover', revision: 3 };
+  let note = { ...fixed };
+  const project = { project_id: fixed.project_id };
+  const page = memberManagementPage({
+    getProjectNoteProject: async () => ({ project, notes: [note] }),
+    saveProjectNote: async (_, input) => {
+      assert.equal(input.expected_revision, note.revision);
+      note = { ...note, ...input, revision: note.revision + 1 };
+      return note;
+    },
+  });
+  page._selectedNoteID = note.note_id;
+  page.applyProjectDetail({ project, notes: [note] }, '', null, null, 'editor');
+  const edit = () => page.editStructuredText({ currentTarget: { dataset: { index: 1 } }, detail: { value: '灯位移到西墙' } });
+  edit();
+  assert.equal(page.hasUnsavedChanges(), true);
+  page.restoreLoadedForms();
+  assert.equal(page.noteDraft().body, body);
+  edit();
+  await page.persistNote(true);
+  page._nextPageView = 'editor';
+  await page.openProject(project.project_id, 1);
+  const draft = page.noteDraft();
+  assert.deepEqual(JSON.parse(draft.body).blocks, [video, { ...paragraph, text: '灯位移到西墙' }]);
+  assert.deepEqual(Array.from(draft.media_ids), ['adopted-video']);
+  assert.equal(draft.cover_media_id, 'cover');
+  assert.equal(draft.expected_revision, 4);
+  assert.equal(fixed.body, body);
+});

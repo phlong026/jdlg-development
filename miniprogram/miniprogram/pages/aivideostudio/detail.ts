@@ -7,7 +7,7 @@ const modeText = mode => ({ text: '文生视频', first_frame: '首帧图生', f
 
 Page({
   data: { loading: true, error: '', batch: null, snapshot: {}, results: [], statusLabel: '', previewURL: '', adoptingResultID: '', cancelling: false, noteAdoptionOpen: false, adoptionStep: 'project', adoptionProjects: [], adoptionNotes: [], adoptionPositions: [], adoptionPosition: 0, adoptionCursor: '', adoptionLoading: false, adoptionError: '', adoptionProject: null, adoptionTarget: null, adoptionPending: false },
-  onLoad(options) { this._sessionEpoch = (this._sessionEpoch || 0) + 1; this._unloaded = false; this.id = options.batch_id; this._token = String(wx.getStorageSync('token') || ''); this._visible = true; this.setData({ cancelling: false, adoptingResultID: '', previewURL: '' }); this.load(); },
+  onLoad(options) { this._sessionEpoch = (this._sessionEpoch || 0) + 1; this._unloaded = false; this.id = options.batch_id; this.resultID = options.result_id || ''; this._token = String(wx.getStorageSync('token') || ''); this._visible = true; this.setData({ cancelling: false, adoptingResultID: '', previewURL: '' }); this.load(); },
   onShow() {
     const token = String(wx.getStorageSync('token') || '');
     if (token !== this._token) {
@@ -50,10 +50,19 @@ Page({
       if (!this.current(epoch)) return;
       this._pollFailures = 0;
       const snapshot = Object.assign({}, batch.snapshot || {}, { mode_label: modeText((batch.snapshot || {}).mode) });
-      const results = (batch.results || []).map(item => Object.assign({}, item, {
-        status_label: statusText(item.status), playback_url: ((this.data.results || []).find(previous => previous.result_id === item.result_id) || {}).playback_url || '',
-        retained: !!item.stable_media_id || ['retained', 'ready', 'completed'].includes(item.retention_status),
-      }));
+      const outputs = this.resultID ? (batch.results || []).filter(item => item.result_id === this.resultID) : batch.results || [];
+      if (this.resultID && !outputs.length) {
+        this.setData({ loading: false, batch: null, results: [], error: '所选成片已不可用，请返回创作记录' });
+        return;
+      }
+      const results = outputs.map(item => {
+        const status = item.status === 'succeeded' ? 'completed' : item.status;
+        const previous = this.data.results.find(row => row.result_id === item.result_id);
+        return Object.assign({}, item, {
+          status, status_label: statusText(status), playback_url: previous && previous.playback_url || '',
+          retained: !!item.stable_media_id || ['retained', 'ready', 'completed'].includes(item.retention_status),
+        });
+      });
       this.setData({ loading: false, batch: Object.assign({}, batch, { charge: batch.charge || {} }), snapshot, results, statusLabel: statusText(batch.status) });
     } catch (error) { if (this.current(epoch)) { this._pollFailures = Math.min(4, (this._pollFailures || 0) + 1); this.setData({ loading: false, error: error.message || '任务加载失败' }); } }
     if (this.current(epoch)) this.schedulePoll();

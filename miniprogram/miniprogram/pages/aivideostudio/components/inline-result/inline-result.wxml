@@ -18,6 +18,7 @@
       <view class="result-item-row">
         <text class="result-item-title">视频 {{index + 1}}</text>
         <button wx:if="{{item.status === 'completed'}}" class="result-button" data-id="{{item.result_id}}" bindtap="play" loading="{{playingID === item.result_id}}" disabled="{{!!playingID}}">播放</button>
+        <button wx:if="{{item.status === 'completed'}}" class="result-button" data-id="{{item.result_id}}" bindtap="useResult">使用成片</button>
         <text wx:else class="result-item-state">{{item.statusLabel}}</text>
       </view>
       <text wx:if="{{item.errorMessage}}" class="result-message result-error">{{item.errorMessage}}</text>
