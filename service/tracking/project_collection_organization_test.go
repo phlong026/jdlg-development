@@ -148,7 +148,37 @@ func TestProjectCollectionHierarchyAggregatesTwoLevelsWithoutDuplicatingItems(t 
 	}
 }
 
-func TestProjectCollectionHierarchyRejectsThirdLevelCrossOwnerAndParentWithChildren(t *testing.T) {
+func TestDissolvingMiddleCollectionKeepsGrandchildAndWorksInsideOriginalRoot(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	save := func(key, parent string, works ...Content) ProjectCollection {
+		t.Helper()
+		input := collectionInput(scope.Owners[0], key, works...)
+		input.ParentID = collectionParent(parent)
+		folder, err := s.SaveProjectCollection(ctx, scope, "", input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return folder
+	}
+	work := publishNativeReferenceContent(t, s, scope, "立面设计", "middle-dissolve-work")
+	root := save("middle-dissolve-root", "")
+	middle := save("middle-dissolve-child", root.ID)
+	leaf := save("middle-dissolve-leaf", middle.ID, work)
+	if _, err := s.DissolveProjectCollection(ctx, scope, middle.ID, middle.Revision); err != nil {
+		t.Fatal(err)
+	}
+	promoted, err := s.ProjectCollection(ctx, scope, leaf.ID)
+	if err != nil || promoted.ParentID != root.ID || len(promoted.Items) != 1 || promoted.Items[0].ContentID != work.ID {
+		t.Fatalf("promoted folder=%#v err=%v", promoted, err)
+	}
+	parent, err := s.ProjectCollection(ctx, scope, root.ID)
+	if err != nil || parent.ChildCount != 1 || parent.TotalCount != 1 || parent.DirectCount != 0 {
+		t.Fatalf("parent counts=%#v err=%v", parent, err)
+	}
+}
+
+func TestProjectCollectionHierarchyAllowsThreeLevelsAndRejectsOverflowCyclesAndForeignParents(t *testing.T) {
 	s, scope := fixture(t)
 	ctx := context.Background()
 	root, err := s.SaveProjectCollection(ctx, scope, "", collectionInput(scope.Owners[0], "collection-rules-root"))
@@ -163,8 +193,46 @@ func TestProjectCollectionHierarchyRejectsThirdLevelCrossOwnerAndParentWithChild
 	}
 	third := collectionInput(scope.Owners[0], "collection-rules-third")
 	third.ParentID = collectionParent(child.ID)
-	if _, err = s.SaveProjectCollection(ctx, scope, "", third); err == nil || !strings.Contains(err.Error(), "两级") {
-		t.Fatalf("third level err=%v", err)
+	leafWork := publishNativeReferenceContent(t, s, scope, "三级中的案例", "three-level-only-work")
+	third.Items = collectionInput(scope.Owners[0], "", leafWork).Items
+	grandchild, err := s.SaveProjectCollection(ctx, scope, "", third)
+	if err != nil {
+		t.Fatalf("create third level: %v", err)
+	}
+	fourth := collectionInput(scope.Owners[0], "collection-rules-fourth")
+	fourth.ParentID = collectionParent(grandchild.ID)
+	if _, err := s.SaveProjectCollection(ctx, scope, "", fourth); err == nil {
+		t.Fatal("fourth level accepted")
+	}
+	detail, err := s.ProjectCollection(ctx, scope, root.ID)
+	if err != nil || detail.ChildCount != 1 || detail.DirectCount != 0 || detail.TotalCount != 1 || len(detail.AggregateItems) != 1 || detail.AggregateItems[0].ContentID != leafWork.ID {
+		t.Fatalf("root did not summarize grandchild: %#v, %v", detail, err)
+	}
+	page, err := s.ProjectCollections(ctx, scope, "", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, col := range page.Items {
+		if col.TotalCount != 1 {
+			t.Fatalf("missing nested count for %s: %d", col.ID, col.TotalCount)
+		}
+	}
+	move := collectionInput(scope.Owners[0], "")
+	move.ExpectedRevision, move.ParentID = child.Revision, collectionParent(grandchild.ID)
+	if _, err := s.SaveProjectCollection(ctx, scope, child.ID, move); err == nil {
+		t.Fatal("cycle accepted")
+	}
+	other, err := s.SaveProjectCollection(ctx, scope, "", collectionInput(scope.Owners[0], "another-local-root"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	move.ExpectedRevision, move.ParentID = root.Revision, collectionParent(other.ID)
+	if _, err := s.SaveProjectCollection(ctx, scope, root.ID, move); err == nil {
+		t.Fatal("moving a three-level tree below another folder exceeded the depth limit")
+	}
+	move.ExpectedRevision, move.ParentID = child.Revision, collectionParent(other.ID)
+	if moved, err := s.SaveProjectCollection(ctx, scope, child.ID, move); err != nil || moved.ParentID != other.ID {
+		t.Fatalf("move two-level subtree into another root: %v", err)
 	}
 
 	otherOwner := scope
@@ -190,11 +258,11 @@ func TestProjectCollectionHierarchyRejectsThirdLevelCrossOwnerAndParentWithChild
 	}
 
 	rootUpdate := collectionInput(scope.Owners[0], "")
-	rootUpdate.ExpectedRevision, rootUpdate.ParentID = root.Revision, collectionParent(foreignRoot.ID)
-	if _, err = s.SaveProjectCollection(ctx, scope, root.ID, rootUpdate); err == nil || !strings.Contains(err.Error(), "子合集") {
+	rootUpdate.ExpectedRevision, rootUpdate.ParentID = child.Revision, collectionParent(foreignRoot.ID)
+	if _, err = s.SaveProjectCollection(ctx, scope, child.ID, rootUpdate); err == nil {
 		t.Fatalf("parent with children moved err=%v", err)
 	}
-	if _, err = s.DeleteProjectCollectionDraft(ctx, scope, root.ID, root.Revision); err == nil || !strings.Contains(err.Error(), "子合集") {
+	if _, err = s.DeleteProjectCollectionDraft(ctx, scope, child.ID, child.Revision); err == nil || !strings.Contains(err.Error(), "子合集") {
 		t.Fatalf("parent with children deleted err=%v", err)
 	}
 }

@@ -34,6 +34,8 @@ func projectCollectionIndexSQL() string {
 		"'parent_id',JSON_EXTRACT(r.payload,'$.parent_id')",
 		"'owner_id',JSON_EXTRACT(r.payload,'$.owner_id')",
 		"'status',JSON_EXTRACT(r.payload,'$.status')",
+		"'title',JSON_EXTRACT(r.payload,'$.title')",
+		"'created_at',JSON_EXTRACT(r.payload,'$.created_at')",
 		"'creator_actor',JSON_EXTRACT(r.payload,'$.creator_actor')",
 		"'content_ids',JSON_EXTRACT(r.payload,'$.items[*].content_id')",
 	}, ",") + ")"
@@ -62,6 +64,7 @@ func projectCollectionMetadataRecord(row Record) (Record, error) {
 		}
 		row.Payload = marshal(projectCollectionIndex{
 			Marker: 1, ID: stored.ID, ParentID: stored.ParentID, Owner: stored.Owner,
+			Title: stored.Title, CreatedAt: stored.CreatedAt,
 			Status: stored.Status, CreatorActor: stored.CreatorActor, ContentIDs: contentIDs,
 		})
 		return row, nil

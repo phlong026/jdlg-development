@@ -85,15 +85,18 @@ type ProjectCollection struct {
 	Version        int                     `json:"version"`
 	CreatorActor   int64                   `json:"-"`
 	// Collaborators 只读共享的协作者列表（B10 方案A）。
-	Collaborators   []int64                 `json:"collaborators,omitempty"`
-	CreatedAt       time.Time               `json:"created_at"`
-	UpdatedAt       time.Time               `json:"updated_at"`
-	PublishedAt     *time.Time              `json:"published_at,omitempty"`
-	AggregateItems  []ProjectCollectionItem `json:"aggregate_items,omitempty"`
-	DirectCount     int                     `json:"direct_count"`
-	ChildCount      int                     `json:"child_count"`
-	TotalCount      int                     `json:"total_count"`
-	referenceOwners map[string]string
+	Collaborators  []int64                 `json:"collaborators,omitempty"`
+	CreatedAt      time.Time               `json:"created_at"`
+	UpdatedAt      time.Time               `json:"updated_at"`
+	PublishedAt    *time.Time              `json:"published_at,omitempty"`
+	AggregateItems []ProjectCollectionItem `json:"aggregate_items,omitempty"`
+	DirectCount    int                     `json:"direct_count"`
+	ChildCount     int                     `json:"child_count"`
+	TotalCount     int                     `json:"total_count"`
+
+	// Restoring a draft must never reopen a previously withdrawn public version.
+	RevokedThroughVersion int `json:"revoked_through_version,omitempty"`
+	referenceOwners       map[string]string
 }
 
 type ProjectCollectionPage struct {
@@ -149,16 +152,18 @@ type projectCollectionStored struct {
 	ReferenceOwners map[string]string `json:"reference_owners,omitempty"`
 }
 
-// projectCollectionIndex is the bounded projection used for hierarchy counts.
-// The full child payload is loaded only when a detail response needs its items.
+// Folder counts and workbench grouping share this projection. Detail reads
+// load the full folder only when they need the saved item metadata.
 type projectCollectionIndex struct {
-	Marker       int64    `json:"__collection_index,omitempty"`
-	ID           string   `json:"collection_id"`
-	ParentID     string   `json:"parent_id,omitempty"`
-	Owner        string   `json:"owner_id"`
-	Status       string   `json:"status"`
-	CreatorActor int64    `json:"creator_actor"`
-	ContentIDs   []string `json:"content_ids"`
+	Marker       int64     `json:"__collection_index,omitempty"`
+	ID           string    `json:"collection_id"`
+	ParentID     string    `json:"parent_id,omitempty"`
+	Owner        string    `json:"owner_id"`
+	Status       string    `json:"status"`
+	Title        string    `json:"title"`
+	CreatedAt    time.Time `json:"created_at"`
+	CreatorActor int64     `json:"creator_actor"`
+	ContentIDs   []string  `json:"content_ids"`
 }
 
 type projectCollectionPublication struct {
@@ -215,40 +220,78 @@ func projectCollectionHasChildren(r Repository, scope Scope, id string) (bool, e
 	return len(children) > 0, err
 }
 
-func projectCollectionChildren(r Repository, scope Scope, parent ProjectCollection) ([]ProjectCollection, []projectCollectionIndex, error) {
-	indexes, err := projectCollectionIndexesByParents(r, scope, []string{parent.ID})
-	if err != nil {
-		return nil, nil, err
-	}
-	ids := make([]string, 0, len(indexes))
-	for _, index := range indexes {
-		if index.Owner == parent.Owner {
-			ids = append(ids, index.ID)
+const maxProjectCollectionDepth = 3
+
+// Read one generation per query, also when a list page contains overlapping subtrees.
+func projectCollectionDescendants(r Repository, scope Scope, parents []string) (map[string][]projectCollectionIndex, error) {
+	byParent := make(map[string][]projectCollectionIndex)
+	queried := make(map[string]bool)
+	for level := 1; level < maxProjectCollectionDepth && len(parents) > 0; level++ {
+		for _, id := range parents {
+			queried[id] = true
+		}
+		levelRows, err := projectCollectionIndexesByParents(r, scope, parents)
+		if err != nil {
+			return nil, err
+		}
+		parents = nil
+		for _, child := range levelRows {
+			byParent[child.ParentID] = append(byParent[child.ParentID], child)
+			if !queried[child.ID] {
+				parents = append(parents, child.ID)
+			}
 		}
 	}
-	rows, err := scopedRecords(r, projectCollectionKind, RecordQuery{Owners: []string{parent.Owner}, IDs: ids, VisitorKeys: []string{projectCollectionActorKey(scope.Actor)}, ExactVisitors: true})
-	if err != nil {
-		return nil, nil, err
+	return byParent, nil
+}
+
+func projectCollectionFolders(r Repository, scope Scope, owner string, indexes []projectCollectionIndex) ([]ProjectCollection, error) {
+	ids := make([]string, 0, len(indexes))
+	expected := make(map[string]string, len(indexes))
+	for _, index := range indexes {
+		if index.Owner == owner {
+			ids = append(ids, index.ID)
+			expected[index.ID] = index.ParentID
+		}
 	}
-	children := make([]ProjectCollection, 0, len(rows))
+	rows, err := scopedRecords(r, projectCollectionKind, RecordQuery{Owners: []string{owner}, IDs: ids, VisitorKeys: []string{projectCollectionActorKey(scope.Actor)}, ExactVisitors: true})
+	if err != nil {
+		return nil, err
+	}
+	folders := make([]ProjectCollection, 0, len(rows))
 	for _, row := range rows {
 		var stored projectCollectionStored
-		if json.Unmarshal(row.Payload, &stored) != nil || stored.ID != row.ID || stored.Owner != row.Owner || stored.CreatorActor != scope.Actor || stored.ParentID != parent.ID {
-			return nil, nil, ErrUnavailable
+		if json.Unmarshal(row.Payload, &stored) != nil || stored.ID != row.ID || stored.Owner != owner || stored.CreatorActor != scope.Actor || stored.ParentID != expected[row.ID] {
+			return nil, ErrUnavailable
 		}
 		if stored.Status != "deleted" {
 			stored.ProjectCollection.CreatorActor = stored.CreatorActor
 			stored.ProjectCollection.referenceOwners = stored.ReferenceOwners
-			children = append(children, stored.ProjectCollection)
+			folders = append(folders, stored.ProjectCollection)
 		}
 	}
-	sort.Slice(children, func(i, j int) bool {
-		if children[i].CreatedAt.Equal(children[j].CreatedAt) {
-			return children[i].ID < children[j].ID
+	sort.Slice(folders, func(i, j int) bool {
+		if folders[i].CreatedAt.Equal(folders[j].CreatedAt) {
+			return folders[i].ID < folders[j].ID
 		}
-		return children[i].CreatedAt.Before(children[j].CreatedAt)
+		return folders[i].CreatedAt.Before(folders[j].CreatedAt)
 	})
-	return children, indexes, nil
+	return folders, nil
+}
+
+func descendantFolderIndexes(folder ProjectCollection, byParent map[string][]projectCollectionIndex) []projectCollectionIndex {
+	var direct, deeper []projectCollectionIndex
+	for _, child := range byParent[folder.ID] {
+		if child.Owner == folder.Owner {
+			direct = append(direct, child)
+			for _, grandchild := range byParent[child.ID] {
+				if grandchild.Owner == folder.Owner {
+					deeper = append(deeper, grandchild)
+				}
+			}
+		}
+	}
+	return append(direct, deeper...)
 }
 
 func projectCollectionSiblings(r Repository, scope Scope, collection ProjectCollection) ([]ProjectCollection, error) {
@@ -286,49 +329,59 @@ func projectCollectionSiblings(r Repository, scope Scope, collection ProjectColl
 }
 
 func validateProjectCollectionParent(r Repository, scope Scope, current ProjectCollection, owner, parentID string) error {
-	if parentID == "" {
+	if parentID == "" || current.ID != "" && current.ParentID == parentID {
 		return nil
 	}
-	if parentID == current.ID {
-		return fail(400, "合集不能作为自己的子合集")
-	}
-	if current.ID != "" && current.ParentID == "" {
-		hasChildren, err := projectCollectionHasChildren(r, scope, current.ID)
+	depth := 1
+	for id := parentID; id != ""; {
+		if id == current.ID {
+			return fail(400, "合集不能移入自己或自己的子合集")
+		}
+		parent, err := projectCollectionOwned(r, scope, id)
 		if err != nil {
 			return err
 		}
-		if hasChildren {
-			return fail(409, "已有子合集的主合集不能移入其他合集")
+		if parent.Owner != owner || id == parentID && parent.Status == "revoked" {
+			return fail(404, "目标合集不可访问")
 		}
-	}
-	parent, err := projectCollectionOwned(r, scope, parentID)
-	if err != nil {
-		var unavailable *Error
-		if errors.As(err, &unavailable) && unavailable.Status == 404 {
-			return fail(404, "所属主合集不可访问")
+		depth++
+		if depth > maxProjectCollectionDepth {
+			return fail(400, "合集最多支持三级目录")
 		}
-		return err
+		id = parent.ParentID
 	}
-	if parent.Owner != owner || parent.Status == "revoked" {
-		return fail(404, "所属主合集不可访问")
-	}
-	if parent.ParentID != "" {
-		return fail(400, "合集最多支持两级目录")
+	if current.ID != "" {
+		// The deepest existing descendant must still fit after moving this folder.
+		parents := []string{current.ID}
+		for len(parents) > 0 {
+			children, err := projectCollectionIndexesByParents(r, scope, parents)
+			if err != nil {
+				return err
+			}
+			if len(children) > 0 && depth >= maxProjectCollectionDepth {
+				return fail(409, "移入后子合集将超过三级目录")
+			}
+			parents = nil
+			for _, child := range children {
+				parents = append(parents, child.ID)
+			}
+			depth++
+		}
 	}
 	return nil
 }
 
-func summarizeProjectCollection(collection ProjectCollection, children []projectCollectionIndex) ProjectCollection {
+func summarizeProjectCollection(collection ProjectCollection, byParent map[string][]projectCollectionIndex) ProjectCollection {
 	collection.DirectCount = len(collection.Items)
+	collection.ChildCount = 0
 	seen := make(map[string]bool, len(collection.Items))
 	for _, item := range collection.Items {
 		seen[item.ContentID] = true
 	}
-	for _, child := range children {
-		if child.ParentID != collection.ID || child.Owner != collection.Owner {
-			continue
+	for _, child := range descendantFolderIndexes(collection, byParent) {
+		if child.ParentID == collection.ID {
+			collection.ChildCount++
 		}
-		collection.ChildCount++
 		for _, contentID := range child.ContentIDs {
 			seen[contentID] = true
 		}
@@ -777,28 +830,44 @@ func (s *Service) ProjectCollection(ctx context.Context, scope Scope, id string)
 		if err != nil {
 			return err
 		}
-		out.AggregateItems = append([]ProjectCollectionItem(nil), out.Items...)
-		seen := map[string]bool{}
-		for _, item := range out.AggregateItems {
-			seen[item.ContentID] = true
-		}
-		children, indexes, err := projectCollectionChildren(r, scope, out)
+		tree, err := projectCollectionDescendants(r, scope, []string{out.ID})
 		if err != nil {
 			return err
 		}
-		for _, child := range children {
-			child, err = s.projectCollectionAvailability(r, scope, child)
-			if err != nil {
-				return err
+		folders, err := projectCollectionFolders(r, scope, out.Owner, descendantFolderIndexes(out, tree))
+		if err != nil {
+			return err
+		}
+		seen := make(map[string]bool)
+		for _, item := range out.Items {
+			if !seen[item.ContentID] {
+				out.AggregateItems = append(out.AggregateItems, item)
+				seen[item.ContentID] = true
 			}
-			for _, item := range child.Items {
-				if !seen[item.ContentID] {
-					seen[item.ContentID] = true
-					out.AggregateItems = append(out.AggregateItems, item)
+		}
+		// Resolve each descendant note once and keep its originating authorization.
+		nested := ProjectCollection{Owner: out.Owner, referenceOwners: make(map[string]string)}
+		for _, folder := range folders {
+			for _, item := range folder.Items {
+				if seen[item.ContentID] {
+					continue
+				}
+				seen[item.ContentID] = true
+				nested.Items = append(nested.Items, item)
+				key := contentKey(item.ContentID, item.ContentVersion)
+				if sourceOwner := folder.referenceOwners[key]; sourceOwner != "" {
+					nested.referenceOwners[key] = sourceOwner
 				}
 			}
 		}
-		out = summarizeProjectCollection(out, indexes)
+		if len(nested.Items) > 0 {
+			nested, err = s.projectCollectionAvailability(r, scope, nested)
+			if err != nil {
+				return err
+			}
+			out.AggregateItems = append(out.AggregateItems, nested.Items...)
+		}
+		out = summarizeProjectCollection(out, tree)
 		return nil
 	})
 	return out, err
@@ -838,7 +907,7 @@ func (s *Service) ProjectCollections(ctx context.Context, scope Scope, cursor st
 				parentIDs = append(parentIDs, collection.ID)
 			}
 		}
-		children, err := projectCollectionIndexesByParents(r, scope, parentIDs)
+		children, err := projectCollectionDescendants(r, scope, parentIDs)
 		if err != nil {
 			return err
 		}
@@ -1392,13 +1461,17 @@ func (s *Service) DissolveProjectCollection(ctx context.Context, scope Scope, id
 		if collection.Revision != revision {
 			return fail(409, "合集已更新，请重新读取")
 		}
-		children, _, err := projectCollectionChildren(r, scope, collection)
+		indexes, err := projectCollectionIndexesByParents(r, scope, []string{id})
+		if err != nil {
+			return err
+		}
+		children, err := projectCollectionFolders(r, scope, collection.Owner, indexes)
 		if err != nil {
 			return err
 		}
 		now := s.Now().UTC()
 		for index := range children {
-			children[index].ParentID = ""
+			children[index].ParentID = collection.ParentID
 			children[index].Revision++
 			children[index].UpdatedAt = now
 			if err = r.Put(projectCollectionRecord(projectCollectionKind, children[index], now)); err != nil {

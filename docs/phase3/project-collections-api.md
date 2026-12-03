@@ -1,6 +1,6 @@
 # 公开项目合集服务边界与接口
 
-更新日期：2026-12-02。本文记录 C01–C07 的后端契约及合集失效来源修复。[二级合集、批量整理与标签扩展](collection-tags-20261128/README.md)记录新增字段、接口和内部草稿边界。本文记录代码实现，不代表服务器部署或真机验收。
+更新日期：2026-12-03。本文记录公开合集、原目录恢复和单篇归类的后端契约。[合集、批量整理与标签扩展](collection-tags-20261128/README.md)
 
 ## 1. 数据和权限边界
 
@@ -28,9 +28,11 @@
 | `ReadPublishedProjectCollectionItemContent` | 读取固定子作品正文 | 每次重验合集、清单位置及源作品；内部媒体 URL 改为合集上下文路径 |
 | `ReadPublishedProjectCollectionItemMedia` | 读取固定子作品媒体 | 每次重验合集、清单位置、源作品及媒体归属 |
 | `RevokeProjectCollection` | 撤回已发布合集 | 不删除原作品；撤回后所有历史合集版本均不可公开读取 |
+| `RestoreProjectCollection` | 创建者将已撤回的原合集恢复为草稿 | 校验归属、修订号、幂等标识。历史发布版本继续关闭 |
+| `MoveProjectCollectionItem` | 将一个固定版本移入直属子合集 | 同时检查两份合集的归属、修订号及作品的当前可用性，在同一事务中更新成员关系 |
 | `DeleteProjectCollectionDraft` | 删除从未发布的草稿 | 仅 `version=0` 可执行；保留审计记录且不删除原作品 |
 | `ReorderProjectCollection` | 同级合集排序。可选 `target_id` 指定同级目标，`direction` 为 -1 时插到目标之前，1 时插到目标之后。省略目标时移动一位 | 事务内重排全部同级 `sort_order`，避免重复移动产生冲突 |
-| `DissolveProjectCollection` | 解散合集外壳 | 事务内将直属子合集提升为根合集后删除外壳；不删除原作品、子合集或固定版本 |
+| `DissolveProjectCollection` | 解散合集外壳 | 事务内将直属子合集提升一级后删除外壳；不删除原作品、子合集或固定版本 |
 
 ## 3. 版本与冲突规则
 
@@ -39,6 +41,11 @@
 3. 发布时生成新 `version`，把当时有序内容清单写入不可变版本记录，再提升草稿 `revision`。
 4. 后续改顺序、添加或移除作品只改当前管理记录；重新发布形成 V2，V1 不会被静默替换。
 5. 原作品发布新版本不改变已发布合集中的旧 `(content_id, content_version)` 引用。
+6. 合集撤回后，创建者可以用当前 `expected_revision` 和 `idempotency_key` 恢复原目录。成功返回单个合集，`status` 为 `draft`，`revision` 增加一，`version` 保留历史序号。同账号对同一合集重试相同请求可以取得首次恢复的结果。修订号过期、重用幂等标识时参数变化或合集状态不符返回 409。
+7. 恢复保留原合集 ID、各层级、封面和有序作品引用，同时记录已经撤回到哪个版本。创建者须再次预览并发布才能生成可分享的新版本。举例来说，撤回 V2 并恢复后，V1、V2 的目录、作品访问、媒体及分享链接均继续关闭，重新发布生成 V3。
+8. `move-item` 请求包含 `expected_revision`、`target_id`、`target_revision`、`content_id` 和 `content_version`。草稿和私有文档显式传版本 0。成功返回 `{"collections":[源合集,目标合集],"affected_count":1}`。目标已有相同的固定版本时，只移除源关联。其他版本、其他目录中的关联及已发布清单保留；目标有新关联时其修订号也会增加。两份修订号过期或目标不在源合集下时返回 409。
+
+**恢复功能的回退边界**。已执行恢复的合集依靠管理记录中的 `revoked_through_version` 关闭旧分享。回退小程序可保留服务端版本校验。如果需要撤回服务端变更，应保留该校验及其字段的读写，或先在受控维护窗口把所有有该标记的合集重新置为已撤回并核对旧入口，再切换到不识别此标记的版本。直接回退旧读接口可能重新打开历史版本。
 
 公开目录和“他人”列表返回可选的 `curator_name`，取自合集创建人的展示昵称。复制后由新合集的创建人署名。昵称缺失时省略此字段，单篇作品继续使用原作者字段，访问统计沿用分享凭证。
 
@@ -55,6 +62,8 @@
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/preview` | `PreviewProjectCollection` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/publish` | `PublishProjectCollection` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/revoke` | `RevokeProjectCollection` |
+| `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/restore` | `RestoreProjectCollection` |
+| `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/move-item` | `MoveProjectCollectionItem` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/reorder` | `ReorderProjectCollection` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/dissolve` | `DissolveProjectCollection` |
 | `DELETE` | `/api/v1/miniprogram/workbench/project-collections/{id}` | `DeleteProjectCollectionDraft` |
@@ -130,4 +139,4 @@
 
 发布确认时若作品失效，小程序生成更新后的预览，由发布人确认实际共享的内容。全部作品失效时仍可保存空草稿，添加可公开作品后即可共享。已发布合集的访客可继续浏览其中的有效作品。
 
-在“我的合集”中长按合集名称，拖到同级目标行上缘或下缘松手可排序，拖到主合集中央松手可移入。也可以在管理菜单中选择“移动到”，点选目标后确认。目标为同一归属下的其他主合集，子合集也可移回根级。移动完成后展开目标合集。当前目录支持两级，带子合集的主合集需要先移出子合集才能移入其他主合集。
+“我的合集”支持三级目录。长按文件夹可调整同级顺序或移入目标目录，也可从“移动到”选择目标。移动会带上整个子树，目标须属于同一账号及归属，移动后最多三级。详情中的作品可拖入当前目录的直属子文件夹。

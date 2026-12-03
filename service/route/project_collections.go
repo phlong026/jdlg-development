@@ -169,6 +169,25 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 		out, err := svc.RevokeProjectCollection(c.Request.Context(), scope(c), c.Param("id"), input.Revision, input.Reason, input.Key)
 		trackingResponse(c, out, err)
 	})
+	collections.POST("/:id/restore", func(c *gin.Context) {
+		var input struct {
+			Revision int    `json:"expected_revision"`
+			Key      string `json:"idempotency_key"`
+		}
+		if !trackingBind(c, &input) {
+			return
+		}
+		out, err := svc.RestoreProjectCollection(c.Request.Context(), scope(c), c.Param("id"), input.Revision, input.Key)
+		trackingResponse(c, out, err)
+	})
+	collections.POST("/:id/move-item", func(c *gin.Context) {
+		var input tracking.ProjectCollectionMoveItemInput
+		if !trackingBind(c, &input) {
+			return
+		}
+		out, err := svc.MoveProjectCollectionItem(c.Request.Context(), scope(c), c.Param("id"), input)
+		projectCollectionResponse(c, out, err)
+	})
 }
 
 // Public collection reads follow the same rule as published content reads:

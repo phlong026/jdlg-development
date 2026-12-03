@@ -233,7 +233,7 @@ func (s *Service) OrganizeProjectCollections(ctx context.Context, scope Scope, i
 		for _, collection := range collections {
 			ids = append(ids, collection.ID)
 		}
-		children, err := projectCollectionIndexesByParents(r, scope, ids)
+		children, err := projectCollectionDescendants(r, scope, ids)
 		if err != nil {
 			return err
 		}

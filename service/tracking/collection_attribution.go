@@ -9,6 +9,10 @@ import (
 
 const projectCollectionReaderRoute = "pages/collectionreader/collectionreader"
 
+func (c ProjectCollection) versionWithdrawn(version int) bool {
+	return c.Status == "revoked" || c.Status == "deleted" || version <= c.RevokedThroughVersion
+}
+
 // projectCollectionVersion validates the immutable directory against its
 // current master. A published snapshot never outlives a withdrawn collection.
 func (s *Service) projectCollectionVersion(r Repository, id string, version int) (publishedProjectCollectionStored, error) {
@@ -23,7 +27,7 @@ func (s *Service) projectCollectionVersion(r Repository, id string, version int)
 	if err != nil {
 		return out, err
 	}
-	if master.ID != id || master.Status == "revoked" || master.Status == "deleted" || master.Version < version {
+	if master.ID != id || master.versionWithdrawn(version) || master.Version < version {
 		return out, fail(404, "合集不可访问")
 	}
 	out, err = decode[publishedProjectCollectionStored](r, projectCollectionVersionKind, projectCollectionVersionKey(id, version))
@@ -132,7 +136,7 @@ func (s *Service) projectCollectionShareMaterial(r Repository, share Share) (Vis
 	if master.ID != share.Content || master.Owner != share.Owner {
 		return VisitorContent{}, ErrUnavailable
 	}
-	if master.Status == "revoked" || master.Status == "deleted" {
+	if master.versionWithdrawn(share.Version) {
 		fallback.Status = "已撤回"
 		return fallback, nil
 	}
