@@ -1995,9 +1995,10 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			return
 		}
 		var req struct {
-			Page     int    `json:"page"`
-			PageSize int    `json:"page_size"`
-			Category string `json:"category"`
+			Since    *time.Time `json:"since"`
+			Page     int        `json:"page"`
+			PageSize int        `json:"page_size"`
+			Category string     `json:"category"`
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{
@@ -2027,7 +2028,7 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			})
 			return
 		}
-		list, err := templateModel.ListByCreatorUserID(codeSession.UserID, req.Category, pageSize, offset)
+		list, err := templateModel.ListByCreatorUserID(codeSession.UserID, req.Category, pageSize, offset, req.Since)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"code": 500,
@@ -2035,7 +2036,11 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			})
 			return
 		}
-		total, _ := templateModel.CountByCreatorUserID(codeSession.UserID, req.Category)
+		total, err := templateModel.CountByCreatorUserID(codeSession.UserID, req.Category, req.Since)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "读取作品总数失败"})
+			return
+		}
 		var out []gin.H
 		for _, t := range list {
 			isFreeInt := 0
@@ -2090,10 +2095,14 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			return
 		}
 		var req struct {
-			Page     int `json:"page"`
-			PageSize int `json:"page_size"`
+			Since    *time.Time `json:"since"`
+			Page     int        `json:"page"`
+			PageSize int        `json:"page_size"`
 		}
-		_ = c.ShouldBindJSON(&req)
+		if err := c.ShouldBindJSON(&req); err != nil && err != io.EOF {
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "参数错误"})
+			return
+		}
 		page, pageSize := req.Page, req.PageSize
 		if page < 1 {
 			page = 1
@@ -2109,7 +2118,7 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			})
 			return
 		}
-		list, total, err := stoneRecordModel.ListTemplateIncome(codeSession.UserID, pageSize, offset)
+		list, total, err := stoneRecordModel.ListTemplateIncome(codeSession.UserID, pageSize, offset, req.Since)
 		if err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "获取收益明细失败: " + err.Error()})
 			return

@@ -153,6 +153,8 @@
 
 ## 原始路由注册语句
 
+作品与收益列表（`POST /user/templates`、`POST /user/templates/income`）可传 RFC 3339 字段 `since`，包含该时刻。省略时返回全部记录。列表和总数使用同一时间条件，概览保持累计和本月口径。
+
 | 方法 | 分组变量 | 局部路径后缀 | 注册位置 |
 |---|---|---|---|
 | GET | ai | `/pricing` | [service/route/ai.go:412](<E:/other​/jd/service/route/ai.go:412>) |

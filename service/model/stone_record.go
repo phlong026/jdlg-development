@@ -216,19 +216,21 @@ func (m *StoneRecordModel) EarningsByTemplateID(userID int64, templateID int64) 
 }
 
 // ListTemplateIncome 模板付费收益明细（分页）
-func (m *StoneRecordModel) ListTemplateIncome(userID int64, limit, offset int) ([]*StoneRecord, int64, error) {
+func (m *StoneRecordModel) ListTemplateIncome(userID int64, limit, offset int, since *time.Time) ([]*StoneRecord, int64, error) {
+	where := " FROM stone_records WHERE user_id = ? AND type = 'task' AND scene_desc = '模板付费'"
+	args := []any{userID}
+	if since != nil {
+		where += " AND created_at >= ?"
+		args = append(args, *since)
+	}
 	var total int64
-	err := m.DB.QueryRow(`
-		SELECT COUNT(*) FROM stone_records
-		WHERE user_id = ? AND type = 'task' AND scene_desc = '模板付费'
-	`, userID).Scan(&total)
+	err := m.DB.QueryRow("SELECT COUNT(*)"+where, args...).Scan(&total)
 	if err != nil {
 		return nil, 0, err
 	}
-	query := `SELECT id, user_id, type, amount, scene_desc, remark, template_id, created_at
-	          FROM stone_records WHERE user_id = ? AND type = 'task' AND scene_desc = '模板付费'
-	          ORDER BY created_at DESC LIMIT ? OFFSET ?`
-	rows, err := m.DB.Query(query, userID, limit, offset)
+	query := "SELECT id, user_id, type, amount, scene_desc, remark, template_id, created_at" + where + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+	args = append(args, limit, offset)
+	rows, err := m.DB.Query(query, args...)
 	if err != nil {
 		return nil, 0, err
 	}

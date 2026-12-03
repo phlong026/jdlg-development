@@ -389,16 +389,12 @@ func (m *TemplateModel) Count(category string, status string) (int64, error) {
 }
 
 // ListByCreatorUserID 获取某用户发布的模板列表（我的方案）
-func (m *TemplateModel) ListByCreatorUserID(creatorUserID int64, category string, limit int, offset int) ([]*Template, error) {
+func (m *TemplateModel) ListByCreatorUserID(creatorUserID int64, category string, limit int, offset int, since *time.Time) ([]*Template, error) {
 	query := `SELECT id, name, category, main_tab, sub_tab, third_tab, description, thumbnail, preview_url, images, image_width, image_height, price, is_free, is_featured,
 	          download_count, like_count, status, publish_scope, reject_reason, source_type, creator, creator_user_id, created_at, updated_at
-	          FROM templates WHERE creator_user_id = ?`
-	args := []interface{}{creatorUserID}
-	if category != "" {
-		query += " AND category = ?"
-		args = append(args, category)
-	}
-	query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+	          FROM templates`
+	where, args := creatorTemplatesWhere(creatorUserID, category, since)
+	query += where + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
 	args = append(args, limit, offset)
 
 	rows, err := m.DB.Query(query, args...)
@@ -432,13 +428,23 @@ func (m *TemplateModel) ListByCreatorUserID(creatorUserID int64, category string
 }
 
 // CountByCreatorUserID 统计某用户发布的模板数量
-func (m *TemplateModel) CountByCreatorUserID(creatorUserID int64, category string) (int64, error) {
-	query := "SELECT COUNT(*) FROM templates WHERE creator_user_id = ?"
-	args := []interface{}{creatorUserID}
+func creatorTemplatesWhere(userID int64, category string, since *time.Time) (string, []any) {
+	where := " WHERE creator_user_id = ?"
+	args := []any{userID}
 	if category != "" {
-		query += " AND category = ?"
+		where += " AND category = ?"
 		args = append(args, category)
 	}
+	if since != nil {
+		where += " AND created_at >= ?"
+		args = append(args, *since)
+	}
+	return where, args
+}
+
+func (m *TemplateModel) CountByCreatorUserID(creatorUserID int64, category string, since *time.Time) (int64, error) {
+	where, args := creatorTemplatesWhere(creatorUserID, category, since)
+	query := "SELECT COUNT(*) FROM templates" + where
 	var count int64
 	err := m.DB.QueryRow(query, args...).Scan(&count)
 	return count, err

@@ -35,10 +35,18 @@ function formatDisplayTime(value) {
     return text.replace('T', ' ').slice(0, 16);
 }
 Page({
+    listRequest: 0,
+    summaryRequest: 0,
+    retryReset: true,
+    rangeStart: '',
+    initialized: false,
+    pageSession: 0,
     data: {
         token: '',
         deviceId: '',
         loading: true,
+        listError: '',
+        summaryStatus: 'loading',
         // 统计
         totalWorks: 0,
         totalViews: 0,
@@ -67,16 +75,29 @@ Page({
         touchMoved: false,
     },
     async onLoad() {
+        const session = ++this.pageSession;
+        this.initialized = false;
         await this.initDeviceId();
+        if (session !== this.pageSession)
+            return;
+        this.initialized = true;
         this.initToken();
-        await this.loadSummary();
-        await this.loadList(true);
+        await Promise.all([this.loadSummary(), this.loadList(true)]);
     },
     onShow() {
+        if (!this.initialized)
+            return;
+        this.initToken();
         if (this.data.token) {
             this.loadSummary();
             this.loadList(true);
         }
+    },
+    onUnload() {
+        this.pageSession++;
+        this.initialized = false;
+        this.listRequest++;
+        this.summaryRequest++;
     },
     async initDeviceId() {
         let deviceId = (0, deviceFingerprint_1.getCachedDeviceFingerprint)();
@@ -95,7 +116,15 @@ Page({
     },
     initToken() {
         const token = wx.getStorageSync('token');
-        this.setData({ token: token || '' });
+        if (String(token || '') !== this.data.token) {
+            this.listRequest++;
+            this.summaryRequest++;
+            this.setData({
+                token: token || '', works: [], incomeRecords: [], isManageMode: false, selectedIds: [], selectedMap: {}, selectAll: false,
+                listError: '', summaryStatus: token ? 'loading' : 'idle', totalWorks: 0, totalViews: 0, totalIncome: '0.00',
+                monthIncome: '0.00', fansCount: 0, receivedLikes: 0, followingCount: 0, page: 1, hasMore: true, loading: !!token,
+            });
+        }
         if (!token) {
             wx.showToast({
                 title: '请先登录',
@@ -118,6 +147,8 @@ Page({
         const token = this.data.token;
         if (!token)
             return;
+        const request = ++this.summaryRequest;
+        const current = () => request === this.summaryRequest && token === wx.getStorageSync('token');
         try {
             const apiPath = '/api/v1/miniprogram/user/templates/summary';
             const headers = this.getAuthHeaders(apiPath, {});
@@ -145,9 +176,12 @@ Page({
                     fail: reject,
                 });
             });
+            if (!current())
+                return;
             const totalEarnings = data.total_earnings ?? data.total_income ?? 0;
             const monthEarnings = data.month_earnings ?? data.month_income ?? 0;
             this.setData({
+                summaryStatus: 'ready',
                 totalWorks: data.total_works ?? data.total_plans ?? 0,
                 totalViews: data.total_views ?? 0,
                 totalIncome: String(totalEarnings),
@@ -158,6 +192,9 @@ Page({
             });
         }
         catch (err) {
+            if (!current())
+                return;
+            this.setData({ summaryStatus: 'error' });
             console.error('获取发布统计失败:', err);
         }
     },
@@ -167,18 +204,19 @@ Page({
             this.setData({ loading: false });
             return;
         }
+        const { currentTab: tab, currentRange: range } = this.data;
+        if (!reset && (!this.data.hasMore || this.data.loading))
+            return;
         if (reset) {
-            this.setData({
-                page: 1,
-                hasMore: true,
-            });
+            this.rangeStart = range === 'all' ? '' : new Date(Date.now() - (range === '30d' ? 30 : 7) * 86400000).toISOString();
         }
-        else {
-            if (!this.data.hasMore || this.data.loading)
-                return;
-        }
+        const since = this.rangeStart;
+        const request = ++this.listRequest;
+        const current = () => request === this.listRequest && token === wx.getStorageSync('token')
+            && tab === this.data.currentTab && range === this.data.currentRange;
+        this.retryReset = reset;
         const page = reset ? 1 : this.data.page + 1;
-        this.setData({ loading: true });
+        this.setData({ loading: true, listError: '' });
         const apiPath = this.data.currentTab === 'works'
             ? '/api/v1/miniprogram/user/templates'
             : '/api/v1/miniprogram/user/templates/income';
@@ -186,7 +224,9 @@ Page({
             page,
             page_size: this.data.pageSize,
         };
-        if (this.data.currentTab === 'works') {
+        if (since)
+            body.since = since;
+        if (tab === 'works') {
             body.category = '';
         }
         try {
@@ -216,9 +256,14 @@ Page({
                     fail: reject,
                 });
             });
-            const list = resp.list || [];
-            const total = resp.total || 0;
-            if (this.data.currentTab === 'works') {
+            if (!current())
+                return;
+            const rows = resp.list || [];
+            // Older services return all dates in descending order. Stop once a page reaches the lower bound.
+            const cutoff = since ? Date.parse(since) : 0;
+            const list = since ? rows.filter((row) => Date.parse(row.created_at) >= cutoff) : rows;
+            const hasMore = rows.length > 0 && list.length === rows.length && page * this.data.pageSize < Number(resp.total || 0);
+            if (tab === 'works') {
                 const mapped = list.map((item, index) => ({
                     id: item.id || index,
                     title: item.title || item.name || '未命名作品',
@@ -245,7 +290,7 @@ Page({
                 this.setData({
                     works: newList,
                     page,
-                    hasMore: newList.length < total,
+                    hasMore,
                     selectedIds,
                     selectedMap: selectedIds.reduce((acc, id) => {
                         acc[id] = true;
@@ -267,22 +312,24 @@ Page({
                 this.setData({
                     incomeRecords: newList,
                     page,
-                    hasMore: newList.length < total,
+                    hasMore,
                 });
             }
         }
         catch (err) {
+            if (!current())
+                return;
             console.error('获取列表失败:', err);
-            wx.showToast({
-                title: '加载失败',
-                icon: 'none',
-            });
+            this.setData({ listError: '列表暂未加载，请重试' });
         }
         finally {
-            this.setData({ loading: false });
-            wx.stopPullDownRefresh();
+            if (current()) {
+                this.setData({ loading: false });
+                wx.stopPullDownRefresh();
+            }
         }
     },
+    retryList() { return this.loadList(this.retryReset); },
     getStatusText(status) {
         if (status === 'published' || status === 'online')
             return '已上线';
@@ -317,7 +364,7 @@ Page({
         if (tab === this.data.currentTab)
             return;
         this.setData({
-            currentTab: tab,
+            currentTab: tab, works: [], incomeRecords: [], page: 1, hasMore: true,
             isManageMode: false,
             selectedIds: [],
             selectedMap: {},
@@ -331,9 +378,8 @@ Page({
         if (range === this.data.currentRange)
             return;
         this.setData({
-            currentRange: range,
+            currentRange: range, works: [], incomeRecords: [], page: 1, hasMore: true,
         });
-        this.loadSummary();
         this.loadList(true);
     },
     onPullDownRefresh() {

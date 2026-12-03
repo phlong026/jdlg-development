@@ -11,6 +11,9 @@
         <text class="summary-title">发布概览</text>
       </view>
     </view>
+    <view wx:if="{{summaryStatus === 'loading'}}" class="empty-desc">正在加载发布概览…</view>
+    <view wx:elif="{{summaryStatus === 'error'}}"><text>发布概览暂未加载</text><button size="mini" bindtap="loadSummary">重试</button></view>
+    <block wx:elif="{{summaryStatus === 'ready'}}">
     <view class="influence-row">
       <view class="summary-item">
         <text class="summary-label">粉丝</text>
@@ -47,6 +50,7 @@
         </view>
       </view>
     </view>
+    </block>
   </view>
 
   <!-- 筛选与时间段 -->
@@ -91,11 +95,14 @@
       >
         <text>近30天</text>
       </view>
+      <view wx:if="{{!isManageMode}}" class="time-tag {{currentRange === 'all' ? 'active' : ''}}" data-range="all" bindtap="onRangeChange"><text>全部</text></view>
     </view>
   </view>
 
   <!-- 内容区 -->
   <view class="content">
+    <view wx:if="{{listError}}" class="empty-desc" role="status">{{listError}}<button size="mini" bindtap="retryList">重试</button></view>
+    <view wx:elif="{{loading}}" class="empty-desc" role="status">正在读取列表…</view>
     <!-- 作品数据列表 -->
     <scroll-view
       wx:if="{{currentTab === 'works'}}"
@@ -104,9 +111,9 @@
       lower-threshold="60"
       bindscrolltolower="onReachBottom"
     >
-      <view class="empty" wx:if="{{works.length === 0}}">
+      <view class="empty" wx:if="{{!loading && !listError && works.length === 0}}">
         <t-icon name="invisible" size="72rpx" color="#8c7553" />
-        <text class="empty-title">暂无发布作品</text>
+        <text class="empty-title">所选时段暂无发布作品</text>
         <text class="empty-desc">先上传到主页展示，审核通过后可选同步到模板广场</text>
         <view class="empty-action" bindtap="onCreateWork">立即上传</view>
       </view>
@@ -211,9 +218,9 @@
       lower-threshold="60"
       bindscrolltolower="onReachBottom"
     >
-      <view class="empty" wx:if="{{incomeRecords.length === 0}}">
+      <view class="empty" wx:if="{{!loading && !listError && incomeRecords.length === 0}}">
         <t-icon name="invisible" size="72rpx" color="#8c7553" />
-        <text class="empty-title">暂无收益记录</text>
+        <text class="empty-title">所选时段暂无收益记录</text>
         <text class="empty-desc">当用户付费使用你的模板后，会在这里看到收益明细</text>
       </view>
 

@@ -161,7 +161,7 @@ func pickDesignerRepresentativeWork(templateModel *model.TemplateModel, userID i
 			"publish_scope": item.PublishScope,
 		}
 	}
-	works, _ := templateModel.ListByCreatorUserID(userID, "", 1, 0)
+	works, _ := templateModel.ListByCreatorUserID(userID, "", 1, 0, nil)
 	if len(works) > 0 && works[0] != nil {
 		item := works[0]
 		thumbnail := strings.TrimSpace(item.PreviewURL)
@@ -276,15 +276,20 @@ func RegisterDesignerManagementRoutes(r *gin.RouterGroup, userDBModel *model.Use
 				}
 			}
 			list = append(list, gin.H{
-				"user_id":               user.ID,
-				"username":              user.Username,
-				"display_name":          profile["name"],
-				"avatar":                profile["avatar"],
-				"service_title":         profile["title"],
-				"service_enabled":       profile["service_enabled"],
-				"specialty_styles":      profile["specialties_text"],
-				"certification_status":  profile["cert_status"],
-				"certification_type":    func() string { if latestCert != nil { return latestCert.Type }; return "" }(),
+				"user_id":              user.ID,
+				"username":             user.Username,
+				"display_name":         profile["name"],
+				"avatar":               profile["avatar"],
+				"service_title":        profile["title"],
+				"service_enabled":      profile["service_enabled"],
+				"specialty_styles":     profile["specialties_text"],
+				"certification_status": profile["cert_status"],
+				"certification_type": func() string {
+					if latestCert != nil {
+						return latestCert.Type
+					}
+					return ""
+				}(),
 				"designer_visible":      profile["designer_visible"],
 				"can_withdraw":          user.CanWithdraw,
 				"total_works":           totalWorks,
@@ -307,10 +312,10 @@ func RegisterDesignerManagementRoutes(r *gin.RouterGroup, userDBModel *model.Use
 				"page":      page,
 				"page_size": pageSize,
 				"summary": gin.H{
-					"total_designers":   summaryTotal,
-					"public_designers":  publicCount,
-					"approved_designers": approvedCount,
-					"designers_with_works": withWorksCount,
+					"total_designers":           summaryTotal,
+					"public_designers":          publicCount,
+					"approved_designers":        approvedCount,
+					"designers_with_works":      withWorksCount,
 					"service_enabled_designers": serviceEnabledCount,
 				},
 			},
@@ -350,7 +355,7 @@ func RegisterDesignerManagementRoutes(r *gin.RouterGroup, userDBModel *model.Use
 		totalWorks := int64(0)
 		publishedWorks := int64(0)
 		if templateModel != nil {
-			totalWorks, _ = templateModel.CountByCreatorUserID(userID, "")
+			totalWorks, _ = templateModel.CountByCreatorUserID(userID, "", nil)
 			publishedWorks, _ = templateModel.CountPublishedByCreatorUserID(userID, "")
 		}
 		totalOrders, monthOrders := int64(0), int64(0)
@@ -373,7 +378,7 @@ func RegisterDesignerManagementRoutes(r *gin.RouterGroup, userDBModel *model.Use
 		}
 		works := make([]*model.Template, 0)
 		if templateModel != nil {
-			works, _ = templateModel.ListByCreatorUserID(userID, "", 20, 0)
+			works, _ = templateModel.ListByCreatorUserID(userID, "", 20, 0, nil)
 		}
 
 		workList := make([]gin.H, 0, len(works))
@@ -386,22 +391,22 @@ func RegisterDesignerManagementRoutes(r *gin.RouterGroup, userDBModel *model.Use
 				thumbnail = strings.TrimSpace(item.Thumbnail)
 			}
 			workList = append(workList, gin.H{
-				"id":            item.ID,
-				"name":          item.Name,
-				"description":   item.Description,
-				"thumbnail":     thumbnail,
-				"price":         item.Price,
-				"is_free":       item.IsFree,
-				"status":        item.Status,
-				"publish_scope": item.PublishScope,
-				"source_type":   item.SourceType,
-				"like_count":    item.LikeCount,
+				"id":             item.ID,
+				"name":           item.Name,
+				"description":    item.Description,
+				"thumbnail":      thumbnail,
+				"price":          item.Price,
+				"is_free":        item.IsFree,
+				"status":         item.Status,
+				"publish_scope":  item.PublishScope,
+				"source_type":    item.SourceType,
+				"like_count":     item.LikeCount,
 				"download_count": item.DownloadCount,
-				"main_tab":      item.MainTab,
-				"sub_tab":       item.SubTab,
-				"reject_reason": item.RejectReason,
-				"created_at":    item.CreatedAt,
-				"updated_at":    item.UpdatedAt,
+				"main_tab":       item.MainTab,
+				"sub_tab":        item.SubTab,
+				"reject_reason":  item.RejectReason,
+				"created_at":     item.CreatedAt,
+				"updated_at":     item.UpdatedAt,
 			})
 		}
 
@@ -411,34 +416,34 @@ func RegisterDesignerManagementRoutes(r *gin.RouterGroup, userDBModel *model.Use
 				continue
 			}
 			reviewList = append(reviewList, gin.H{
-				"id":            item.ID,
+				"id":               item.ID,
 				"reviewer_user_id": item.ReviewerUserID,
-				"reviewer_name": item.ReviewerName,
-				"reviewer_avatar": item.ReviewerAvatar,
-				"rating":        item.Rating,
-				"content":       item.Content,
-				"sentiment":     item.Sentiment,
-				"order_id":      item.OrderID,
-				"order_no":      item.OrderNo,
-				"created_at":    item.CreatedAt,
+				"reviewer_name":    item.ReviewerName,
+				"reviewer_avatar":  item.ReviewerAvatar,
+				"rating":           item.Rating,
+				"content":          item.Content,
+				"sentiment":        item.Sentiment,
+				"order_id":         item.OrderID,
+				"order_no":         item.OrderNo,
+				"created_at":       item.CreatedAt,
 			})
 		}
 
 		certification := gin.H(nil)
 		if latestCert != nil {
 			certification = gin.H{
-				"id":               latestCert.ID,
-				"type":             latestCert.Type,
-				"status":           latestCert.Status,
-				"identity_type":    latestCert.IdentityType,
+				"id":            latestCert.ID,
+				"type":          latestCert.Type,
+				"status":        latestCert.Status,
+				"identity_type": latestCert.IdentityType,
 				// 真实姓名/信用代码与认证审核页同口径脱敏；完整值走认证 reveal 端点（记审计）
-				"real_name":        maskCertRealName(latestCert.RealName),
-				"company_name":     latestCert.CompanyName,
-				"credit_code":      maskCertCreditCode(latestCert.CreditCode),
+				"real_name":         maskCertRealName(latestCert.RealName),
+				"company_name":      latestCert.CompanyName,
+				"credit_code":       maskCertCreditCode(latestCert.CreditCode),
 				"extra_docs_remark": latestCert.ExtraDocsRemark,
-				"admin_remark":     latestCert.AdminRemark,
-				"created_at":       latestCert.CreatedAt,
-				"reviewed_at":      latestCert.ReviewedAt,
+				"admin_remark":      latestCert.AdminRemark,
+				"created_at":        latestCert.CreatedAt,
+				"reviewed_at":       latestCert.ReviewedAt,
 			}
 		}
 
@@ -477,27 +482,27 @@ func RegisterDesignerManagementRoutes(r *gin.RouterGroup, userDBModel *model.Use
 			"code": 0,
 			"msg":  "success",
 			"data": gin.H{
-				"user_id":     user.ID,
-				"username":    user.Username,
-				"can_withdraw": user.CanWithdraw,
-				"created_at":  user.CreatedAt,
-				"updated_at":  user.UpdatedAt,
-				"profile":     profileData,
+				"user_id":       user.ID,
+				"username":      user.Username,
+				"can_withdraw":  user.CanWithdraw,
+				"created_at":    user.CreatedAt,
+				"updated_at":    user.UpdatedAt,
+				"profile":       profileData,
 				"certification": certification,
 				"stats": gin.H{
-					"total_works":            totalWorks,
-					"published_works":        publishedWorks,
-					"total_orders":           totalOrders,
-					"month_orders":           monthOrders,
-					"total_earnings":         totalEarnings,
-					"month_earnings":         monthEarnings,
-					"follow_count":           followCount,
-					"positive_review_count":  positiveCount,
-					"negative_review_count":  negativeCount,
-					"review_count":           positiveCount + negativeCount,
+					"total_works":           totalWorks,
+					"published_works":       publishedWorks,
+					"total_orders":          totalOrders,
+					"month_orders":          monthOrders,
+					"total_earnings":        totalEarnings,
+					"month_earnings":        monthEarnings,
+					"follow_count":          followCount,
+					"positive_review_count": positiveCount,
+					"negative_review_count": negativeCount,
+					"review_count":          positiveCount + negativeCount,
 				},
-				"works":         workList,
-				"reviews":       reviewList,
+				"works":          workList,
+				"reviews":        reviewList,
 				"public_preview": publicPreview,
 			},
 		})
