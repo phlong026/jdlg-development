@@ -184,16 +184,19 @@ func SettleVirtualPayRefundCompleted(deps VirtualPayDeps, orderNo string) error 
 	if deps.UserOrderModel == nil {
 		return errors.New("virtualpay: UserOrderModel 未注入")
 	}
-	if err := deps.UserOrderModel.UpdateStatus(orderNo, "refunded"); err != nil {
-		return err
-	}
+	// Reclaim the exact entitlement before publishing the refunded terminal
+	// state. If this write fails, the verified callback must remain retryable;
+	// otherwise an order could say refunded while its membership stays active.
 	if deps.UserMembershipModel != nil {
 		action, err := deps.UserMembershipModel.RevokeMembershipBySourceOrderNo(orderNo)
 		if err != nil {
 			log.Printf("[VirtualPay][资金] 退款收尾-会员回收失败，需人工核对: orderNo=%s action=%s err=%v", orderNo, action, err)
-		} else {
-			log.Printf("[VirtualPay][资金] 退款收尾-会员回收: orderNo=%s action=%s", orderNo, action)
+			return fmt.Errorf("revoke refund membership: %w", err)
 		}
+		log.Printf("[VirtualPay][资金] 退款收尾-会员回收: orderNo=%s action=%s", orderNo, action)
+	}
+	if err := deps.UserOrderModel.UpdateStatus(orderNo, "refunded"); err != nil {
+		return err
 	}
 	return nil
 }

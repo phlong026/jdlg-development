@@ -283,18 +283,28 @@ func RegisterVirtualPayManagementRoutes(r *gin.RouterGroup, cfg *config.Config, 
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "该日志无商户订单号，无法重放"})
 			return
 		}
-		receipt := &xpayInnerFields{Event: item.Event, OutTradeNo: item.OutTradeNo, OpenID: item.OpenID}
-		if item.Event == "xpay_coin_pay_notify" {
-			receipt, err = extractInnerFields([]byte(item.RawPayload))
-			if err != nil || receipt.Event != item.Event || receipt.OutTradeNo != item.OutTradeNo || receipt.OpenID != item.OpenID {
-				c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "原推送凭据不完整，请核对原始回执"})
-				return
-			}
+		// Every replay is reconstructed from the authenticated raw receipt. In
+		// particular a refund must never be synthesized from an order number,
+		// because RetCode and the refund IDs are the settlement authority.
+		receipt, err := extractInnerFields([]byte(item.RawPayload))
+		if err != nil || receipt.Event != item.Event || receipt.OutTradeNo != item.OutTradeNo || receipt.OpenID != item.OpenID {
+			c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "原推送凭据不完整，请核对原始回执"})
+			return
 		}
 		dispatchErr := dispatchXPayEvent(c.Request.Context(), receipt, cfg, deps)
 		if dispatchErr != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "重放失败: " + dispatchErr.Error()})
 			return
+		}
+		if item.Event == "xpay_refund_notify" {
+			if !receipt.RefundProcessed {
+				c.JSON(http.StatusConflict, gin.H{"code": 409, "msg": "退款回执证据不足或结果失败，已保留待核对"})
+				return
+			}
+			if err := xpayLogModel.MarkProcessed(item.OutTradeNo, item.Event); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "退款已收尾但日志状态更新失败: " + err.Error()})
+				return
+			}
 		}
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "success", "data": gin.H{
 			"id":       item.ID,
@@ -524,7 +534,11 @@ func refundVirtualPayRechargeOrder(ctx context.Context, cfg *config.Config, deps
 		return nil, err
 	}
 
-	claimed, err := claimVirtualPayRefunding(deps.UserOrderModel, order.ID)
+	// Persist the merchant refund ID before the remote call. A callback may
+	// arrive even when the HTTP response is lost, so status alone is not enough
+	// evidence to reclaim entitlements.
+	outRefundNo := "RF" + order.OrderNo
+	claimed, err := deps.UserOrderModel.ClaimVirtualPayRefunding(order.ID, outRefundNo)
 	if err != nil {
 		return nil, fmt.Errorf("锁定退款订单失败: %w", err)
 	}
@@ -533,7 +547,7 @@ func refundVirtualPayRechargeOrder(ctx context.Context, cfg *config.Config, deps
 	}
 
 	if err := deps.UserModel.DeductStones(order.UserID, order.Amount); err != nil {
-		if rbErr := restoreVirtualPayRefunding(deps.UserOrderModel, order.ID); rbErr != nil {
+		if rbErr := deps.UserOrderModel.RestoreVirtualPayRefunding(order.ID, outRefundNo); rbErr != nil {
 			log.Printf("[VirtualPay][资金] 扣回灵石失败且回滚状态失败，订单卡在 refunding 待补偿核对: orderID=%d err=%v", order.ID, rbErr)
 		}
 		return nil, fmt.Errorf("扣回灵石失败: %w", err)
@@ -545,7 +559,6 @@ func refundVirtualPayRechargeOrder(ctx context.Context, cfg *config.Config, deps
 		return nil, fmt.Errorf("获取微信 access_token 失败: %w", err)
 	}
 
-	outRefundNo := "RF" + order.OrderNo
 	if strings.TrimSpace(reason) == "" {
 		reason = "运营后台退款"
 	}
@@ -590,7 +603,7 @@ func logRollbackRefundFailure(deps VirtualPayDeps, order *model.UserOrder, stage
 		log.Printf("[VirtualPay][资金][严重] 退款失败(%s)且退还灵石失败，需人工核对: orderNo=%s user=%d amount=%d err=%v",
 			stage, order.OrderNo, order.UserID, order.Amount, err)
 	}
-	if err := restoreVirtualPayRefunding(deps.UserOrderModel, order.ID); err != nil {
+	if err := deps.UserOrderModel.RestoreVirtualPayRefunding(order.ID, "RF"+order.OrderNo); err != nil {
 		failed = true
 		log.Printf("[VirtualPay][资金][严重] 退款失败(%s)且回滚订单状态失败，订单卡在 refunding 待补偿核对: orderNo=%s err=%v",
 			stage, order.OrderNo, err)
@@ -599,24 +612,4 @@ func logRollbackRefundFailure(deps VirtualPayDeps, order *model.UserOrder, stage
 	if !failed {
 		log.Printf("[VirtualPay][资金] 退款失败(%s)已回滚（退还灵石+状态回 success）: orderNo=%s cause=%v", stage, order.OrderNo, cause)
 	}
-}
-
-func claimVirtualPayRefunding(userOrderModel *model.UserOrderModel, orderID int64) (bool, error) {
-	res, err := userOrderModel.DB.Exec(
-		`UPDATE user_orders SET status = 'refunding' WHERE id = ? AND pay_channel = 'virtualpay' AND type = 'recharge' AND status = 'success'`,
-		orderID,
-	)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return n == 1, nil
-}
-
-func restoreVirtualPayRefunding(userOrderModel *model.UserOrderModel, orderID int64) error {
-	_, err := userOrderModel.DB.Exec(`UPDATE user_orders SET status = 'success' WHERE id = ? AND status = 'refunding'`, orderID)
-	return err
 }

@@ -127,6 +127,8 @@ CREATE TABLE IF NOT EXISTS user_orders (
   user_deleted_at DATETIME NULL DEFAULT NULL,
 	settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '充值结算证据版本',
 	xpay_env TINYINT UNSIGNED NULL DEFAULT NULL COMMENT '虚拟支付环境: 0正式/1沙箱，NULL为历史未知',
+	xpay_refund_id VARCHAR(64) NULL DEFAULT NULL COMMENT '商户发起虚拟支付退款号',
+	xpay_refund_wx_id VARCHAR(128) NULL DEFAULT NULL COMMENT '微信虚拟支付退款号',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uk_order_no (order_no),
   KEY idx_user_created (user_id, created_at),
@@ -174,6 +176,12 @@ CREATE TABLE IF NOT EXISTS user_orders (
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN openid VARCHAR(64) NULL DEFAULT NULL COMMENT '虚拟支付用户 openid，confirm/补偿/推送分发使用'`)
 	if _, alterErr := m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN settlement_version TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '充值结算证据版本'`); alterErr != nil && !isMySQLDuplicateColumn(alterErr) {
 		return fmt.Errorf("add user_orders.settlement_version: %w", alterErr)
+	}
+	if _, alterErr := m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN xpay_refund_id VARCHAR(64) NULL DEFAULT NULL COMMENT '商户发起虚拟支付退款号'`); alterErr != nil && !isMySQLDuplicateColumn(alterErr) {
+		return fmt.Errorf("add user_orders.xpay_refund_id: %w", alterErr)
+	}
+	if _, alterErr := m.DB.Exec(`ALTER TABLE user_orders ADD COLUMN xpay_refund_wx_id VARCHAR(128) NULL DEFAULT NULL COMMENT '微信虚拟支付退款号'`); alterErr != nil && !isMySQLDuplicateColumn(alterErr) {
+		return fmt.Errorf("add user_orders.xpay_refund_wx_id: %w", alterErr)
 	}
 	_, _ = m.DB.Exec(`ALTER TABLE user_orders ADD INDEX idx_pay_channel_status (pay_channel, status)`)
 	return nil
@@ -333,6 +341,83 @@ func (m *UserOrderModel) GetVirtualPayOrderMeta(orderNo string) (*VirtualPayOrde
 		meta.XPayEnv = &env
 	}
 	return meta, nil
+}
+
+// VirtualPayRefundIdentity is the locally persisted evidence that binds a
+// refund callback to the refund request initiated for one order.
+type VirtualPayRefundIdentity struct {
+	OrderNo     string
+	Status      string
+	MchRefundID string
+	WxRefundID  string
+	AmountFen   int64
+}
+
+// ClaimVirtualPayRefunding persists the merchant refund ID before the remote
+// request. A callback can therefore be authenticated against local intent even
+// when the refund_order HTTP response is lost.
+func (m *UserOrderModel) ClaimVirtualPayRefunding(orderID int64, mchRefundID string) (bool, error) {
+	mchRefundID = strings.TrimSpace(mchRefundID)
+	if mchRefundID == "" {
+		return false, errors.New("virtualpay refund id is empty")
+	}
+	result, err := m.DB.Exec(
+		`UPDATE user_orders
+		 SET status = 'refunding', xpay_refund_id = ?, xpay_refund_wx_id = NULL
+		 WHERE id = ? AND pay_channel = 'virtualpay' AND type = 'recharge' AND status = 'success'`,
+		mchRefundID, orderID,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
+// RestoreVirtualPayRefunding is used only before a refund request could have
+// reached WeChat. Clearing the IDs prevents a later unrelated callback from
+// being mistaken for this abandoned local attempt.
+func (m *UserOrderModel) RestoreVirtualPayRefunding(orderID int64, mchRefundID string) error {
+	_, err := m.DB.Exec(
+		`UPDATE user_orders
+		 SET status = 'success', xpay_refund_id = NULL, xpay_refund_wx_id = NULL
+		 WHERE id = ? AND status = 'refunding' AND xpay_refund_id = ?`,
+		orderID, mchRefundID,
+	)
+	return err
+}
+
+func (m *UserOrderModel) GetVirtualPayRefundIdentity(orderNo string) (*VirtualPayRefundIdentity, error) {
+	identity := &VirtualPayRefundIdentity{OrderNo: orderNo}
+	err := m.DB.QueryRow(
+		`SELECT status, COALESCE(xpay_refund_id, ''), COALESCE(xpay_refund_wx_id, ''), COALESCE(amount_fen, 0)
+		 FROM user_orders WHERE order_no = ? AND pay_channel = 'virtualpay' AND type = 'recharge'`,
+		orderNo,
+	).Scan(&identity.Status, &identity.MchRefundID, &identity.WxRefundID, &identity.AmountFen)
+	if err != nil {
+		return nil, err
+	}
+	return identity, nil
+}
+
+// RememberVirtualPayWxRefundID binds the provider refund ID only after the
+// merchant refund ID matched. A conflicting provider ID is never overwritten.
+func (m *UserOrderModel) RememberVirtualPayWxRefundID(orderNo, mchRefundID, wxRefundID string) (bool, error) {
+	if strings.TrimSpace(wxRefundID) == "" {
+		return true, nil
+	}
+	result, err := m.DB.Exec(
+		`UPDATE user_orders SET xpay_refund_wx_id = ?
+		 WHERE order_no = ? AND pay_channel = 'virtualpay' AND type = 'recharge'
+		   AND status IN ('refunding', 'refunded') AND xpay_refund_id = ?
+		   AND (xpay_refund_wx_id IS NULL OR xpay_refund_wx_id = '' OR xpay_refund_wx_id = ?)`,
+		wxRefundID, orderNo, mchRefundID, wxRefundID,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
 }
 
 // MarkDeliverReported 标记一条订单的微信侧 notify_provide_goods 上报状态。

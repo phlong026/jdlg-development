@@ -142,11 +142,10 @@ func (vc *VirtualPayCompensator) tick() {
 
 // verifyRefundingOrderAgainstWechat 核对一笔卡在 refunding 的订单在微信侧的真实状态。
 //
-// 供补偿任务与管理端"核对微信侧"按钮（T6）共用：
-//   - 微信侧订单状态已是 REFUND → 退款确实成功，安全落终态 refunded（幂等，
-//     含会员整单回收，SettleVirtualPayRefundCompleted）
-//   - 其它状态 → 不自动回滚（无法区分崩溃发生在扣灵石之前还是之后，自动补
-//     灵石可能造成重复加账），原样返回由调用方打 [资金] 告警转人工
+// 供补偿任务与管理端"核对微信侧"按钮（T6）共用。query_order 查询的是原
+// 支付订单，不携带本地发起的退款号和退款结果；即使显示退款相关状态，也只能
+// 作为审计证据展示，不能据此回收会员。最终收尾只接受已验签且退款号匹配的
+// xpay_refund_notify。其它状态同样不自动回滚，原样返回供人工核对。
 func verifyRefundingOrderAgainstWechat(ctx context.Context, cfg *config.Config, deps VirtualPayDeps, orderNo string) (virtualpay.OrderState, error) {
 	meta, err := deps.UserOrderModel.GetVirtualPayOrderMeta(orderNo)
 	if err != nil {
@@ -158,11 +157,19 @@ func verifyRefundingOrderAgainstWechat(ctx context.Context, cfg *config.Config, 
 	if meta.Type == "recharge" && meta.PayMode == "short_series_coin" {
 		return "", errors.New("代币订单退款请核对微信退款推送或原始渠道凭证")
 	}
-	accessToken, err := function.GetAccessToken(cfg.Wechat.AppID, cfg.Wechat.AppSecret)
+	getAccessToken := deps.GetAccessToken
+	if getAccessToken == nil {
+		getAccessToken = function.GetAccessToken
+	}
+	queryOrder := deps.QueryVirtualPayOrder
+	if queryOrder == nil {
+		queryOrder = virtualpay.QueryOrder
+	}
+	accessToken, err := getAccessToken(cfg.Wechat.AppID, cfg.Wechat.AppSecret)
 	if err != nil {
 		return "", err
 	}
-	resp, err := virtualpay.QueryOrder(ctx, accessToken, virtualpay.QueryOrderRequest{
+	resp, err := queryOrder(ctx, accessToken, virtualpay.QueryOrderRequest{
 		OpenID:     meta.OpenID,
 		OutTradeNo: orderNo,
 		Env:        orderXPayEnv(cfg, meta, ""),
@@ -172,20 +179,17 @@ func verifyRefundingOrderAgainstWechat(ctx context.Context, cfg *config.Config, 
 	}
 	// 顺路补证据（R2）：退款核对回包更新 refund_fee/left_fee（COALESCE 合并不冲旧值）
 	captureWechatOrderEvidence(deps, meta, orderNo, resp)
-	if resp.State == virtualpay.OrderStateRefund {
-		if err := SettleVirtualPayRefundCompleted(deps, orderNo); err != nil {
-			return resp.State, err
-		}
-		log.Printf("[VirtualPay] 微信侧已退款，落终态 refunded: orderNo=%s", orderNo)
+	if resp.State == virtualpay.OrderStateRefund || resp.State == virtualpay.OrderStateRefundRecorded || resp.State == virtualpay.OrderStateUserRefunded {
+		log.Printf("[VirtualPay][资金] 原支付单显示退款相关状态，仅记录证据不自动回收权益: orderNo=%s state=%s", orderNo, resp.State)
 	}
 	return resp.State, nil
 }
 
 // scanRefundingStuckOrders 兜底核对卡在 refunding 的退款单（P1-8）。
 //
-// 正常流转由微信 xpay_refund_notify 推送把订单推进到 refunded；推送丢失或
-// 进程在"claim → 扣灵石 → 微信退款"中途崩溃时订单会永久卡在 refunding，
-// 这里周期性按微信侧真实状态收尾（核对逻辑与管理端按钮共用同一函数）。
+// 正常流转由经退款号核验的 xpay_refund_notify 推送把订单推进到 refunded；
+// 推送丢失或进程中途崩溃时保持 refunding 并展示原支付单状态，由运营结合原始
+// 退款回执人工核对，不能用原支付单查询结果自动收回权益。
 func (vc *VirtualPayCompensator) scanRefundingStuckOrders() {
 	orderNos, err := vc.deps.UserOrderModel.ListVirtualPayRefundingStale(refundRefundingStaleMinutes, virtualpayCompensateBatchLimit)
 	if err != nil {

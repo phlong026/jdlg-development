@@ -98,6 +98,17 @@ func (m *XPayMessageLogModel) SaveVerifiedCoinReceipt(orderNo, openID, payload s
 	return err
 }
 
+// SaveVerifiedRefundReceipt keeps the newest authenticated evidence while the
+// refund is still unprocessed. Once a matching success has been settled, later
+// duplicate/failure callbacks cannot overwrite the evidence used for audit.
+func (m *XPayMessageLogModel) SaveVerifiedRefundReceipt(orderNo, openID, payload string) error {
+	_, err := m.DB.Exec(`INSERT INTO xpay_message_logs (event,openid,out_trade_no,raw_payload,processed)
+		VALUES ('xpay_refund_notify',?,?,?,0)
+		ON DUPLICATE KEY UPDATE raw_payload=IF(processed=0,VALUES(raw_payload),raw_payload),
+		                        openid=IF(processed=0,VALUES(openid),openid)`, openID, orderNo, payload)
+	return err
+}
+
 func (m *XPayMessageLogModel) VerifiedCoinReceipt(orderNo string) (string, error) {
 	var payload string
 	err := m.DB.QueryRow(`SELECT COALESCE(raw_payload,'') FROM xpay_message_logs
