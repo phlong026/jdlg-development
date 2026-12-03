@@ -44,13 +44,14 @@ var ErrOrderNotFound = errors.New("virtualpay: 订单不存在")
 // applyVirtualPayOrderSuccess 在订单"已支付确认"后执行业务发货。
 //
 // 调用约束：
-//   - 必须保证幂等：通过 ClaimVirtualPayPendingOrder 原子锁解决并发重复发货
+//   - 必须保证幂等：充值使用订单行锁和结算事务，其它类型使用 ClaimVirtualPayPendingOrder
 //   - confirm（阶段 2.2）/ 推送（阶段 3）/ 补偿任务（阶段 2.3）共用此入口
 //   - notify_provide_goods 上报由调用方在本函数返回 nil 后异步处理（见 D5）
 //
 // 状态机：
 //   - 已是 success → 直接返回 nil（幂等成功）
-//   - pending → claim 成 'delivering' → 走业务发货 → UpdateStatus('success')
+//   - recharge 由同一个 MySQL 事务完成余额、流水、会员及 success 终态
+//   - 其它业务 pending → claim 成 'delivering' → 走业务发货 → UpdateStatus('success')
 //   - claim 失败（status 不是 pending）→ 视为已被其他路径处理；若已 success 返回 nil，否则报错
 //
 // 处理分支：
@@ -59,8 +60,7 @@ var ErrOrderNotFound = errors.New("virtualpay: 订单不存在")
 //
 // 返回值：
 //   - 已经处于 success 状态时返回 nil（幂等成功）
-//   - 业务发货中途任意一步失败：先 ReleasePendingOrder 把 'delivering' 回退到 'pending'，再返回错误
-//     （让调用方稍后重试整笔发货，避免订单永久卡死）
+//   - 非充值业务发货中途失败会回退为 pending，充值失败则由事务整体回滚
 func applyVirtualPayOrderSuccess(deps VirtualPayDeps, orderNo string) error {
 	if deps.UserOrderModel == nil {
 		return errors.New("virtualpay: UserOrderModel 未注入")
@@ -72,6 +72,15 @@ func applyVirtualPayOrderSuccess(deps VirtualPayDeps, orderNo string) error {
 	}
 	if order == nil {
 		return ErrOrderNotFound
+	}
+	if order.Type == "recharge" {
+		_, err := model.SettleRechargeOrder(deps.UserOrderModel.DB, model.RechargeSettlementInput{
+			OrderNo:    order.OrderNo,
+			PayChannel: "virtualpay",
+			AmountFen:  order.AmountFen,
+			SceneDesc:  "虚拟支付充值",
+		}, time.Now())
+		return err
 	}
 	if order.Status == "success" {
 		return nil
@@ -97,11 +106,6 @@ func applyVirtualPayOrderSuccess(deps VirtualPayDeps, orderNo string) error {
 	}
 
 	switch order.Type {
-	case "recharge":
-		if err := deliverRecharge(deps, order); err != nil {
-			_ = deps.UserOrderModel.ReleasePendingOrder(orderNo)
-			return err
-		}
 	case "certification":
 		if err := deliverCertification(deps, order); err != nil {
 			_ = deps.UserOrderModel.ReleasePendingOrder(orderNo)
@@ -124,48 +128,6 @@ func applyVirtualPayOrderSuccess(deps VirtualPayDeps, orderNo string) error {
 			_ = deps.UserOrderModel.ReleasePendingOrder(orderNo)
 		}
 		return fmt.Errorf("update order status: %w", err)
-	}
-	return nil
-}
-
-// deliverRecharge 充值订单发货：加灵石 + 写流水 + 匹配会员。
-//
-// amount_fen 字段用于会员匹配；订单创建时已落库（CreateVirtualPayOrder），这里不再回查微信侧。
-func deliverRecharge(deps VirtualPayDeps, order *model.UserOrder) error {
-	if deps.UserModel == nil || order.Amount <= 0 {
-		return fmt.Errorf("virtualpay: recharge 缺少 UserModel 或 amount<=0")
-	}
-	if err := deps.UserModel.AddStones(order.UserID, order.Amount); err != nil {
-		return fmt.Errorf("add stones: %w", err)
-	}
-	if deps.StoneRecordModel != nil {
-		if err := deps.StoneRecordModel.Create(order.UserID, "recharge", order.Amount, "虚拟支付充值", order.OrderNo); err != nil {
-			// 流水写入失败不阻塞发货，但需要日志告警
-			log.Printf("[VirtualPay] stone record err: orderNo=%s err=%v", order.OrderNo, err)
-		}
-	}
-
-	// 按充值金额匹配会员档位（D2 决策：会员仍走"充值附赠会员"逻辑）
-	amountFen, err := readOrderAmountFen(deps, order.OrderNo)
-	if err != nil {
-		log.Printf("[VirtualPay] read amount_fen err: orderNo=%s err=%v", order.OrderNo, err)
-	}
-	if deps.UserMembershipModel == nil {
-		return nil
-	}
-	now := time.Now()
-	if amountFen > 0 && deps.MembershipPlanModel != nil {
-		plan, err := deps.MembershipPlanModel.FindMatchedByRechargeAmountFen(amountFen)
-		if err == nil && plan != nil && plan.DurationDays > 0 {
-			if _, gerr := deps.UserMembershipModel.GrantOrExtend(order.UserID, plan, order.OrderNo, now); gerr != nil {
-				log.Printf("[VirtualPay] grant membership err: orderNo=%s err=%v", order.OrderNo, gerr)
-			}
-			return nil
-		}
-	}
-	// 没匹配到档位 → 与旧通路一致，授予永久下载权限
-	if _, gerr := deps.UserMembershipModel.GrantPermanentDownloadMembership(order.UserID, order.OrderNo, now); gerr != nil {
-		log.Printf("[VirtualPay] grant permanent membership err: orderNo=%s err=%v", order.OrderNo, gerr)
 	}
 	return nil
 }
@@ -201,19 +163,6 @@ func parseAppIDFromDescription(desc string) int64 {
 		return 0
 	}
 	return id
-}
-
-// readOrderAmountFen 读取 user_orders.amount_fen 列。
-//
-// 当前 UserOrder struct 还没暴露该字段，独立用一条 SELECT 取出；
-// 等 struct 字段补齐后此函数会被替换为直接读 order.AmountFen。
-func readOrderAmountFen(deps VirtualPayDeps, orderNo string) (int64, error) {
-	row := deps.UserOrderModel.DB.QueryRow(`SELECT COALESCE(amount_fen, 0) FROM user_orders WHERE order_no = ?`, orderNo)
-	var v int64
-	if err := row.Scan(&v); err != nil {
-		return 0, err
-	}
-	return v, nil
 }
 
 // SettleVirtualPayRefundCompleted 退款在微信侧确认完成后的本地收尾（推送与补偿任务共用）。

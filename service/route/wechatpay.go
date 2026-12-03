@@ -2,6 +2,7 @@ package route
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -20,9 +21,9 @@ import (
 )
 
 const (
-	standardRechargeOrderCategory = "recharge"
+	standardRechargeOrderCategory   = "recharge"
 	enterpriseRechargeOrderCategory = "enterprise_recharge"
-	enterpriseRechargeMinAmountFen = 50000
+	enterpriseRechargeMinAmountFen  = 50000
 )
 
 // RegisterWechatPayRoutes 注册微信支付相关路由
@@ -66,11 +67,11 @@ func RegisterWechatPayRoutes(
 			return
 		}
 		var req struct {
-			Code        string `json:"code" binding:"required"`         // wx.login 得到的 code，用于换取 openid
+			Code        string `json:"code" binding:"required"`             // wx.login 得到的 code，用于换取 openid
 			AmountFen   int64  `json:"amount_fen" binding:"required,min=1"` // 支付金额，单位分
-			Stones      int64  `json:"stones"`                               // 到账灵石数量（以后端档位为准）
+			Stones      int64  `json:"stones"`                              // 到账灵石数量（以后端档位为准）
 			PlanType    string `json:"plan_type"`
-			Description string `json:"description"`                          // 商品描述，可选
+			Description string `json:"description"` // 商品描述，可选
 		}
 		if err := c.ShouldBindJSON(&req); err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "参数错误: " + err.Error()})
@@ -116,17 +117,18 @@ func RegisterWechatPayRoutes(
 		}
 		if userOrderModel != nil {
 			if err := userOrderModel.CreateDetailed(&model.UserOrder{
-				UserID:        codeSession.UserID,
+				UserID:         codeSession.UserID,
 				DesignerUserID: 0,
-				TemplateID:    nil,
-				OrderNo:       orderNo,
-				Type:          "recharge",
-				OrderCategory: orderCategory,
-				Amount:        actualStones,
-				Status:        "pending",
-				ReviewStatus:  "not_applicable",
-				Title:         title,
-				Description:   desc,
+				TemplateID:     nil,
+				OrderNo:        orderNo,
+				Type:           "recharge",
+				OrderCategory:  orderCategory,
+				Amount:         actualStones,
+				AmountFen:      req.AmountFen,
+				Status:         "pending",
+				ReviewStatus:   "not_applicable",
+				Title:          title,
+				Description:    desc,
 			}); err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "创建订单失败"})
 				return
@@ -293,12 +295,8 @@ func RegisterWechatPayRoutes(
 		orderNo := *transaction.OutTradeNo
 		order, err := userOrderModel.GetByOrderNo(orderNo)
 		if err != nil || order == nil {
-			log.Printf("[WechatPay] order not found: %s", orderNo)
-			c.JSON(http.StatusOK, gin.H{"code": "SUCCESS", "message": "ok"})
-			return
-		}
-		if order.Status == "success" {
-			c.JSON(http.StatusOK, gin.H{"code": "SUCCESS", "message": "ok"})
+			log.Printf("[WechatPay] order lookup failed: orderNo=%s err=%v", orderNo, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": "SYSTEM_ERROR", "message": "订单读取失败，请重试"})
 			return
 		}
 		tradeState := ""
@@ -306,12 +304,40 @@ func RegisterWechatPayRoutes(
 			tradeState = *transaction.TradeState
 		}
 		if tradeState != "SUCCESS" {
-			_ = userOrderModel.UpdateStatus(orderNo, "failed")
+			// 普通支付结果通知只应承载成功交易。异常状态不能把已成功订单降级，
+			// 也不能提前终结待处理订单，应让微信重试并由查单兜底。
+			c.JSON(http.StatusBadRequest, gin.H{"code": "INVALID_REQUEST", "message": "交易状态不是成功"})
+			return
+		}
+		amountFen := int64(0)
+		if transaction.Amount != nil && transaction.Amount.Total != nil {
+			amountFen = *transaction.Amount.Total
+		}
+		if order.Type == "recharge" {
+			_, settleErr := settleLegacyWechatRecharge(userOrderModel, orderNo, amountFen, time.Now())
+			if settleErr != nil {
+				if errors.Is(settleErr, model.ErrRechargeSettlementRequiresReview) {
+					log.Printf("[WechatPay][资金] 历史充值单需人工核对，未自动补发: orderNo=%s err=%v", orderNo, settleErr)
+				} else {
+					log.Printf("[WechatPay] atomic recharge settlement failed: orderNo=%s err=%v", orderNo, settleErr)
+				}
+				c.JSON(http.StatusInternalServerError, gin.H{"code": "SYSTEM_ERROR", "message": "发货未完成，请重试"})
+				return
+			}
+			if order.OrderCategory == enterpriseRechargeOrderCategory {
+				log.Printf("[WechatPay] enterprise recharge paid, waiting manual stone grant: orderNo=%s userID=%d", orderNo, order.UserID)
+			}
+			c.JSON(http.StatusOK, gin.H{"code": "SUCCESS", "message": "ok"})
+			return
+		}
+		if order.Status == "success" {
 			c.JSON(http.StatusOK, gin.H{"code": "SUCCESS", "message": "ok"})
 			return
 		}
 		if err := userOrderModel.UpdateStatus(orderNo, "success"); err != nil {
 			log.Printf("[WechatPay] update order status err: %v", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": "SYSTEM_ERROR", "message": "订单更新失败，请重试"})
+			return
 		}
 		if order.Type == "certification" && certificationModel != nil && order.Description != "" {
 			const prefix = "certification:"
@@ -323,41 +349,19 @@ func RegisterWechatPayRoutes(
 				}
 			}
 		}
-		if order.Type == "recharge" && order.OrderCategory == enterpriseRechargeOrderCategory {
-			log.Printf("[WechatPay] enterprise recharge paid, waiting manual stone grant: orderNo=%s userID=%d", orderNo, order.UserID)
-			c.JSON(http.StatusOK, gin.H{"code": "SUCCESS", "message": "ok"})
-			return
-		}
-		if order.Type == "recharge" && userModel != nil && order.Amount > 0 {
-			if err := userModel.AddStones(order.UserID, order.Amount); err != nil {
-				log.Printf("[WechatPay] add stones err: %v", err)
-			} else if stoneRecordModel != nil {
-				_ = stoneRecordModel.Create(order.UserID, "recharge", order.Amount, "微信支付充值", orderNo)
-			}
-			amountFen := int64(0)
-			if transaction.Amount != nil && transaction.Amount.Total != nil {
-				amountFen = *transaction.Amount.Total
-			}
-			if userMembershipModel != nil {
-				now := time.Now()
-				if amountFen > 0 && membershipPlanModel != nil {
-					membershipPlan, membershipErr := membershipPlanModel.FindMatchedByRechargeAmountFen(amountFen)
-					if membershipErr == nil && membershipPlan != nil && membershipPlan.DurationDays > 0 {
-						if _, grantErr := userMembershipModel.GrantOrExtend(order.UserID, membershipPlan, orderNo, now); grantErr != nil {
-							log.Printf("[WechatPay] grant membership err: %v", grantErr)
-						}
-					} else {
-						if _, grantErr := userMembershipModel.GrantPermanentDownloadMembership(order.UserID, orderNo, now); grantErr != nil {
-							log.Printf("[WechatPay] grant permanent membership err: %v", grantErr)
-						}
-					}
-				} else {
-					if _, grantErr := userMembershipModel.GrantPermanentDownloadMembership(order.UserID, orderNo, now); grantErr != nil {
-						log.Printf("[WechatPay] grant permanent membership err: %v", grantErr)
-					}
-				}
-			}
-		}
 		c.JSON(http.StatusOK, gin.H{"code": "SUCCESS", "message": "ok"})
 	})
+}
+
+func settleLegacyWechatRecharge(userOrderModel *model.UserOrderModel, orderNo string, amountFen int64, now time.Time) (model.RechargeSettlementResult, error) {
+	if userOrderModel == nil {
+		return model.RechargeSettlementResult{}, errors.New("wechatpay user order model is nil")
+	}
+	return model.SettleRechargeOrder(userOrderModel.DB, model.RechargeSettlementInput{
+		OrderNo:     orderNo,
+		PayChannel:  "wechatpay",
+		AmountFen:   amountFen,
+		SceneDesc:   "微信支付充值",
+		AllowFailed: true,
+	}, now)
 }
