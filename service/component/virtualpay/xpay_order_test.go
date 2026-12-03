@@ -3,12 +3,158 @@ package virtualpay
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 )
+
+func TestQueryOrderUsesOriginalEnvironmentKeyAndExposesRefundEvidence(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, AppKeyProd: "prod-key", AppKeySandbox: "sandbox-key", SandboxMode: true})
+
+	withTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if got, want := r.URL.Query().Get("pay_sig"), CalcPaySig("/xpay/query_order", string(body), "prod-key"); got != want {
+			t.Fatalf("query_order must use env=0 key: got %q want %q", got, want)
+		}
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok","order":{"status":2,"order_type":0,"paid_time":1747000000,"paid_fee":900,"left_fee":700}}`))
+	}, func() {
+		got, err := QueryOrder(context.Background(), "token", QueryOrderRequest{OpenID: "payer", OutTradeNo: "P2025", Env: 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.OrderType == nil || *got.OrderType != 0 || got.PaidFee == nil || *got.PaidFee != 900 || got.LeftFee == nil || *got.LeftFee != 700 {
+			t.Fatalf("missing refund evidence: %+v", got)
+		}
+	})
+}
+
+func TestQueryOrderPreservesOptionalCashAmountEvidence(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, AppKeyProd: "prod-key"})
+	cases := []struct {
+		name       string
+		order      string
+		wantNil    bool
+		wantPaid   int64
+		wantOrder  int64
+		wantCoupon int64
+		wantError  bool
+	}{
+		{name: "missing", order: `{"status":2,"order_type":0}`, wantNil: true},
+		{name: "explicit-zero", order: `{"status":2,"order_type":0,"paid_fee":0,"order_fee":0,"coupon_fee":0}`},
+		{name: "discounted", order: `{"status":2,"order_type":0,"paid_fee":900,"order_fee":1000,"coupon_fee":100}`, wantPaid: 900, wantOrder: 1000, wantCoupon: 100},
+		{name: "fractional-rejected", order: `{"status":2,"order_type":0,"paid_fee":9.5,"order_fee":10,"coupon_fee":0}`, wantError: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = fmt.Fprintf(w, `{"errcode":0,"order":%s}`, tc.order)
+			}, func() {
+				got, err := QueryOrder(context.Background(), "token", QueryOrderRequest{OpenID: "payer", OutTradeNo: "P"})
+				if tc.wantError {
+					if err == nil {
+						t.Fatal("fractional cash evidence must fail")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if tc.wantNil {
+					if got.PaidFee != nil || got.OrderFee != nil || got.CouponFee != nil {
+						t.Fatalf("missing fields must remain missing: %+v", got)
+					}
+					return
+				}
+				if got.PaidFee == nil || got.OrderFee == nil || got.CouponFee == nil || *got.PaidFee != tc.wantPaid || *got.OrderFee != tc.wantOrder || *got.CouponFee != tc.wantCoupon {
+					t.Fatalf("cash evidence mismatch: %+v", got)
+				}
+			})
+		})
+	}
+}
+
+func TestSubmitRefundOrderUsesOfficialFieldsAndOriginalEnvironmentKey(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, AppKeyProd: "prod-key", AppKeySandbox: "sandbox-key", SandboxMode: false})
+
+	withTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if got, want := r.URL.Query().Get("pay_sig"), CalcPaySig("/xpay/refund_order", string(body), "sandbox-key"); got != want {
+			t.Fatalf("refund_order must use env=1 key: got %q want %q", got, want)
+		}
+		var got map[string]any
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]any{
+			"openid": "payer", "order_id": "P2025", "refund_order_id": "R20250001",
+			"left_fee": float64(900), "refund_fee": float64(900), "biz_meta": "admin-refund",
+			"refund_reason": float64(2), "req_from": float64(1), "env": float64(1),
+		}
+		if len(got) != len(want) {
+			t.Fatalf("unexpected refund fields: %#v", got)
+		}
+		for key, value := range want {
+			if got[key] != value {
+				t.Fatalf("field %s=%v want %v; body=%s", key, got[key], value, body)
+			}
+		}
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok","refund_order_id":"R20250001","refund_wx_order_id":"WR1","pay_order_id":"P2025","pay_wx_order_id":"WP1"}`))
+	}, func() {
+		got, err := SubmitRefundOrder(context.Background(), "token", RefundOrderRequest{
+			OpenID: "payer", OrderID: "P2025", RefundOrderID: "R20250001", LeftFee: 900, RefundFee: 900,
+			BizMeta: "admin-refund", RefundReason: 2, ReqFrom: 1, Env: 1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.RefundOrderID != "R20250001" || got.RefundWxOrderID != "WR1" || got.PayOrderID != "P2025" || got.PayWxOrderID != "WP1" {
+			t.Fatalf("response evidence missing: %+v", got)
+		}
+	})
+}
+
+func TestSubmitRefundOrderReturnsTypedProviderError(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, AppKeyProd: "prod-key"})
+	withTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"errcode":268490014,"errmsg":"processing"}`))
+	}, func() {
+		_, err := SubmitRefundOrder(context.Background(), "token", RefundOrderRequest{OpenID: "payer", OrderID: "P", RefundOrderID: "R12345678", LeftFee: 100, RefundFee: 100, ReqFrom: 1})
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.Code != 268490014 {
+			t.Fatalf("expected typed provider error, got %T %v", err, err)
+		}
+	})
+}
+
+func TestSubmitRefundOrderRejectsMismatchedAcceptanceEvidence(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, AppKeyProd: "prod-key"})
+	withTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"errcode":0,"errmsg":"ok","refund_order_id":"OTHER001","refund_wx_order_id":"WR1","pay_order_id":"P"}`))
+	}, func() {
+		_, err := SubmitRefundOrder(context.Background(), "token", RefundOrderRequest{
+			OpenID: "payer", OrderID: "P", RefundOrderID: "R12345678", LeftFee: 100, RefundFee: 100, ReqFrom: 1,
+		})
+		if err == nil || !strings.Contains(err.Error(), "identity mismatch") {
+			t.Fatalf("mismatched acceptance evidence must remain unknown: %v", err)
+		}
+	})
+}
+
+func TestQueryOrderRejectsMalformedOrAmbiguousResponse(t *testing.T) {
+	resetCfg(t, Config{Enabled: true, AppKeyProd: "prod-key"})
+	for _, response := range []string{`not-json`, `{"errmsg":"missing errcode","state":"PAID"}`} {
+		t.Run(response, func(t *testing.T) {
+			withTestServer(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(response)) }, func() {
+				if _, err := QueryOrder(context.Background(), "token", QueryOrderRequest{OpenID: "payer", OutTradeNo: "P"}); err == nil {
+					t.Fatal("ambiguous response must fail")
+				}
+			})
+		})
+	}
+}
 
 // TestQueryOrder_ParsesPaidState 锁定查询接口对 PAID 状态的解析。
 //
@@ -45,12 +191,12 @@ func TestQueryOrder_ParsesPaidState(t *testing.T) {
 // 这条测试存在的意义：微信侧若 out_refund_no 为空会以 -xxxxx 错误码返回，
 // 但发货侧此时已经发完货、若本地未先校验就发请求，会误把网络往返计入失败重试，浪费配额且日志噪音。
 // 在客户端侧先做必填校验，能让"参数错误"立即可见。
-func TestRefundOrder_RequiresOutRefundNo(t *testing.T) {
+func TestSubmitRefundOrder_RequiresRefundOrderID(t *testing.T) {
 	resetCfg(t, Config{Enabled: true, OfferID: "o", AppKeyProd: "k", MessageToken: "t", MessageEncodingAESKey: "x", CoinRatio: 10})
 
-	_, err := RefundOrder(context.Background(), "atk", RefundOrderRequest{OpenID: "o1", OutTradeNo: "T1"})
-	if err == nil || !strings.Contains(err.Error(), "out_refund_no") {
-		t.Fatalf("expected out_refund_no validation error, got: %v", err)
+	_, err := SubmitRefundOrder(context.Background(), "atk", RefundOrderRequest{OpenID: "o1", OrderID: "T1"})
+	if err == nil || !strings.Contains(err.Error(), "refund_order_id") {
+		t.Fatalf("expected refund_order_id validation error, got: %v", err)
 	}
 }
 
