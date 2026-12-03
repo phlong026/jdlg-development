@@ -34,7 +34,7 @@
             <view class="discover-copy">
               <text class="discover-title">{{item.title}}</text>
               <text wx:if="{{item.description}}" class="discover-description">{{item.description}}</text>
-              <view class="discover-meta"><text wx:if="{{item.author_name}}">{{item.author_name}}</text><text>{{item.item_count}} 项</text><text wx:if="{{item.dateLabel}}">{{item.dateLabel}} 发布</text></view>
+              <view class="discover-meta"><text wx:if="{{item.curator_name}}">整理人 · {{item.curator_name}}</text><text>{{item.item_count}} 项</text><text wx:if="{{item.dateLabel}}">{{item.dateLabel}} 发布</text></view>
             </view>
           </view>
           <view class="discover-actions">

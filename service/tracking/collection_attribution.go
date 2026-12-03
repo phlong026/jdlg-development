@@ -36,6 +36,7 @@ func (s *Service) projectCollectionVersion(r Repository, id string, version int)
 	if out.ID != id || out.Version != version || out.Owner != master.Owner || out.Status != "published" {
 		return publishedProjectCollectionStored{}, fail(404, "合集不可访问")
 	}
+	out.CuratorID = master.CreatorActor
 	return out, nil
 }
 

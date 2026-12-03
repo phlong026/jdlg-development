@@ -109,6 +109,8 @@ type ProjectCollectionPreview struct {
 }
 
 type PublishedProjectCollection struct {
+	CuratorID      int64                   `json:"-"`
+	CuratorName    string                  `json:"curator_name,omitempty"`
 	ID             string                  `json:"collection_id"`
 	Title          string                  `json:"title"`
 	Description    string                  `json:"description,omitempty"`

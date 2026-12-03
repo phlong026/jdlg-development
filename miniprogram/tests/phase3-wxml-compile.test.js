@@ -273,3 +273,19 @@ test('original-file progress stays in the viewport while scrolling a long docume
   const css = fs.readFileSync(path.join(root, 'pages/contentworkbench/contentworkbench.wxss'), 'utf8');
   assert.match(css, /\.document-forward-progress\s*\{[^}]*position:\s*fixed/);
 });
+
+test('public collection renders distinct withdrawn and filtered states with curator credit', { skip: !available }, () => {
+  const file = './pages/collectionreader/collectionreader.wxml';
+  const compiled = compile(file);
+  assert.equal(compiled.status, 0);
+  const ctx = vm.createContext({ window: {}, console });
+  vm.runInContext(compiled.stdout, ctx);
+  const render = availableCount => JSON.stringify(ctx.$gwx(file)({
+    __profileAccessMounted: true, collection: { title: '屋面交底', curator_name: '庭院设计师' },
+    loading: false, matchingCount: 0, availableCount, typeFilter: 'video',
+  }));
+  assert.match(render(0), /暂无可浏览的作品/);
+  assert.doesNotMatch(render(0), /查看全部作品/);
+  assert.match(render(1), /查看全部作品/);
+  assert.match(render(1), /庭院设计师/);
+});

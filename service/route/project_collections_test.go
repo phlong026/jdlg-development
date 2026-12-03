@@ -51,7 +51,7 @@ func newProjectCollectionRouteFixtureWithProfiles(t *testing.T, scope *tracking.
 	})
 	router := gin.New()
 	management := router.Group("/workbench", func(c *gin.Context) { c.Set("workbench.scope", *scope); c.Next() })
-	registerProjectCollectionHandlers(management, svc)
+	registerProjectCollectionHandlers(management, svc, profiles)
 	registerPublicProjectCollectionHandlers(router.Group("/public"), svc, profiles)
 	return router, svc
 }

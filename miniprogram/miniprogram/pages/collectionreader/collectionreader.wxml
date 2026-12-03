@@ -5,7 +5,7 @@
     <view wx:if="{{loading}}" class="state">正在加载合集…</view>
     <view wx:elif="{{error && !collection}}" class="state"><text>{{error}}</text><button bindtap="loadCollection">重试</button></view>
     <block wx:else>
-      <view class="hero {{collection.cover.url ? '' : 'no-cover'}}"><image wx:if="{{collection.cover.url}}" src="{{collection.cover.url}}" mode="aspectFill" data-src="{{collection.cover.url}}" binderror="heroFailed" /><view class="hero-overlay"><text class="hero-title">{{collection.title}}</text><text wx:if="{{collection.description}}" class="hero-description">{{collection.description}}</text><text class="hero-meta">{{availableCount}}个作品</text></view></view>
+      <view class="hero {{collection.cover.url ? '' : 'no-cover'}}"><image wx:if="{{collection.cover.url}}" src="{{collection.cover.url}}" mode="aspectFill" data-src="{{collection.cover.url}}" binderror="heroFailed" /><view class="hero-overlay"><text class="hero-title">{{collection.title}}</text><text wx:if="{{collection.description}}" class="hero-description">{{collection.description}}</text><text wx:if="{{collection.curator_name}}" class="hero-meta">整理人 · {{collection.curator_name}}</text><text class="hero-meta">{{availableCount}}个作品</text></view></view>
       <view class="browse-controls">
         <view class="type-filters"><text class="type-filter {{typeFilter === 'all' ? 'active' : ''}}" data-type="all" bindtap="setTypeFilter">全部</text><text class="type-filter {{typeFilter === 'image' ? 'active' : ''}}" data-type="image" bindtap="setTypeFilter">图文</text><text class="type-filter {{typeFilter === 'video' ? 'active' : ''}}" data-type="video" bindtap="setTypeFilter">视频</text><text class="type-filter {{typeFilter === 'document' ? 'active' : ''}}" data-type="document" bindtap="setTypeFilter">文档</text></view>
         <view class="sort-row"><text>共{{matchingCount}}个作品</text><picker range="{{sortLabels}}" value="{{sortIndex}}" bindchange="setSort"><view class="sort-choice">{{sortLabels[sortIndex]}}<text>⌄</text></view></picker></view>
@@ -22,7 +22,8 @@
           </view>
         </view>
       </view>
-      <view wx:else class="empty-items">暂无此类作品，试试其他类型</view>
+      <view wx:elif="{{availableCount}}" class="empty-items">此分类暂无作品<button data-type="all" bindtap="setTypeFilter">查看全部作品</button></view>
+      <view wx:else class="empty-items">此合集暂无可浏览的作品</view>
       <button wx:if="{{hasMore}}" class="load-more" bindtap="loadMoreItems">加载更多作品</button><view wx:elif="{{matchingCount}}" class="list-end">已显示全部作品</view>
       <view class="share-actions">
         <button class="copy-link" bindtap="copyWebLink" loading="{{webLinkBusy}}" disabled="{{webLinkBusy}}">复制链接</button>

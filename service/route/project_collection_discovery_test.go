@@ -5,20 +5,31 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 
+	"service/model"
 	"service/tracking"
 )
 
 func TestProjectCollectionDiscoveryRouteListsPublicCollectionsOutsideLocalOwner(t *testing.T) {
 	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
 	viewer := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
-	router, svc := newProjectCollectionRouteFixture(t, &viewer)
+	router, svc := newProjectCollectionRouteFixtureWithProfiles(t, &viewer, func(_ context.Context, ids []int64) (map[int64]model.UserProfilePresentation, error) {
+		if len(ids) != 1 || (ids[0] != 12 && ids[0] != 11) {
+			t.Fatalf("wrong curator identities: %v", ids)
+		}
+		return map[int64]model.UserProfilePresentation{12: {Nickname: "庭院设计师"}, 11: {Nickname: "施工整理人"}}, nil
+	})
 	author := tracking.Scope{Tenant: viewer.Tenant, Actor: 12, Owners: []string{"owner-b"}, Manage: true}
 	source := publishCollectionRouteContent(t, svc, author, "公开作品", "discovery-route-publish-source")
 	ctx := context.Background()
 	source.Cover = &tracking.Asset{ID: "discovery-route-cover-000000001", Kind: "image", MIME: "image/jpeg"}
-	payload, err := json.Marshal(source)
+	// Seed the stored record with its server-only creator as well as the test cover.
+	payload, err := json.Marshal(struct {
+		tracking.Content
+		CreatorID int64 `json:"creator_id"`
+	}{source, source.CreatorID})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,6 +69,12 @@ func TestProjectCollectionDiscoveryRouteListsPublicCollectionsOutsideLocalOwner(
 	if r.Code != http.StatusOK {
 		t.Fatalf("discovery status=%d body=%s", r.Code, r.Body.String())
 	}
+	for _, endpoint := range []string{endpoint, "/public/project-collections/" + draft.ID + "/versions/1"} {
+		response := workbenchRequest(t, router, http.MethodGet, endpoint, nil)
+		if response.Code != 200 || !strings.Contains(response.Body.String(), `"curator_name":"庭院设计师"`) || strings.Contains(response.Body.String(), `"creator_actor"`) {
+			t.Fatalf("missing public credit or exposed private identity at %s: %s", endpoint, response.Body.String())
+		}
+	}
 	page := projectCollectionRouteData[tracking.ProjectCollectionDiscoveryPage](t, r.Body.Bytes())
 	if len(page.Items) != 1 || page.Items[0].ID != draft.ID || page.Items[0].ItemCount != 1 || page.NextCursor != "" {
 		t.Fatalf("wrong visible collections: %#v", page)
@@ -69,6 +86,30 @@ func TestProjectCollectionDiscoveryRouteListsPublicCollectionsOutsideLocalOwner(
 	r = workbenchRequest(t, router, http.MethodGet, "/workbench/project-collections/"+draft.ID, nil)
 	if r.Code != http.StatusNotFound {
 		t.Fatalf("discovery granted access to the other author's private management page: %d %s", r.Code, r.Body.String())
+	}
+	copied, err := svc.CopyPublishedProjectCollection(ctx, viewer, draft.ID, published.Version, tracking.ProjectCollectionCopyInput{
+		Owner: viewer.Owners[0], IdempotencyKey: "copy-organizer-test-001",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyPreview, err := svc.PreviewProjectCollection(ctx, viewer, copied.ID, copied.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyVersion, err := svc.PublishProjectCollection(ctx, viewer, copied.ID, copied.Revision, copyPreview.PreviewToken, "publish-organizer-copy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	directoryPath := "/public/project-collections/" + copied.ID + "/versions/" + strconv.Itoa(copyVersion.Version)
+	directory := workbenchRequest(t, router, http.MethodGet, directoryPath, nil)
+	if directory.Code != http.StatusOK || projectCollectionRouteData[tracking.PublishedProjectCollection](t, directory.Body.Bytes()).CuratorName != "施工整理人" {
+		t.Fatalf("copy lost independent curator: %s", directory.Body.String())
+	}
+	article := workbenchRequest(t, router, http.MethodGet, directoryPath+"/items/0/content", nil)
+	originalAuthor := projectCollectionRouteData[tracking.Content](t, article.Body.Bytes()).Author
+	if article.Code != http.StatusOK || originalAuthor == nil || originalAuthor.DisplayName != "庭院设计师" {
+		t.Fatalf("copy changed original work author: %s", article.Body.String())
 	}
 	viewer.Manage = false
 	r = workbenchRequest(t, router, http.MethodGet, endpoint, nil)

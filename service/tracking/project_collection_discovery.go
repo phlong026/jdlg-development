@@ -15,6 +15,8 @@ type DiscoveredProjectCollectionCover struct {
 }
 
 type DiscoveredProjectCollection struct {
+	CuratorID   int64                             `json:"-"`
+	CuratorName string                            `json:"curator_name,omitempty"`
 	ID          string                            `json:"collection_id"`
 	Title       string                            `json:"title"`
 	Description string                            `json:"description"`
@@ -78,7 +80,7 @@ func (s *Service) DiscoverProjectCollections(ctx context.Context, scope Scope, c
 // Version rows have an empty session, so the existing tracking_session_time
 // index can serve the descending version scan without an index migration.
 const projectCollectionDiscoverySQL = `SELECT v.record_id,DATE_FORMAT(v.occurred_at,'%Y-%m-%d %H:%i:%s.%f'),
- v.content_id,JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.title')),
+ CAST(JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.creator_actor')) AS SIGNED), v.content_id,JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.title')),
  COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.description')),''),
  JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.version')),
  JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.published_at')),
@@ -127,7 +129,7 @@ func (r *sqlRepo) discoverProjectCollections(actor int64, query RecordQuery) ([]
 		var cursorAt, publishedAt, coverMediaID string
 		var coverItemIndex sql.NullInt64
 		item := &row.item
-		if err = rows.Scan(&row.cursor.ID, &cursorAt, &item.ID, &item.Title, &item.Description, &item.Version, &publishedAt, &item.ItemCount, &coverMediaID, &coverItemIndex); err != nil {
+		if err = rows.Scan(&row.cursor.ID, &cursorAt, &item.CuratorID, &item.ID, &item.Title, &item.Description, &item.Version, &publishedAt, &item.ItemCount, &coverMediaID, &coverItemIndex); err != nil {
 			return nil, err
 		}
 		row.cursor.At, err = time.ParseInLocation("2006-01-02 15:04:05.999999", cursorAt, time.UTC)
@@ -190,7 +192,7 @@ func discoverProjectCollectionsInMemory(r Repository, actor int64, query RecordQ
 		}
 		out = append(out, projectCollectionDiscoveryRow{
 			item: DiscoveredProjectCollection{
-				ID: version.ID, Title: version.Title, Description: version.Description,
+				CuratorID: master.CreatorActor, ID: version.ID, Title: version.Title, Description: version.Description,
 				Version: version.Version, PublishedAt: version.PublishedAt, ItemCount: len(version.Items), Cover: discoverySnapshotCover(version.PublishedProjectCollection),
 			},
 			cursor: Record{At: row.At, ID: row.ID},

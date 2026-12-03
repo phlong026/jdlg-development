@@ -31,7 +31,7 @@ func projectCollectionResponse(c *gin.Context, value any, err error) {
 	trackingResponse(c, value, err)
 }
 
-func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Service) {
+func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Service, profiles projectNoteProfileResolver) {
 	collections := group.Group("/project-collections", func(c *gin.Context) {
 		if !workbenchEnabled() {
 			trackingResponse(c, nil, &tracking.Error{Status: 403, Message: "手机内容制作暂未开通"})
@@ -53,7 +53,7 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 		out, err := svc.ProjectCollectionCandidates(c.Request.Context(), currentScope, c.Query("cursor"), limit, c.Query("q"))
 		trackingResponse(c, out, err)
 	})
-	collections.GET("/discover", newProjectCollectionDiscoveryHandler(svc))
+	collections.GET("/discover", newProjectCollectionDiscoveryHandler(svc, profiles))
 	collections.POST("/:id/versions/:version/copy", func(c *gin.Context) {
 		var input tracking.ProjectCollectionCopyInput
 		if !trackingBindLimit(c, &input, 8<<10) {
@@ -182,6 +182,9 @@ func registerPublicProjectCollectionHandlers(group *gin.RouterGroup, svc *tracki
 	collections.GET("/:id/versions/:version", func(c *gin.Context) {
 		version, _ := strconv.Atoi(c.Param("version"))
 		out, err := svc.ReadPublishedProjectCollection(c.Request.Context(), c.Param("id"), version)
+		if err == nil && out.CuratorID > 0 {
+			out.CuratorName = collectionCuratorNames(c.Request.Context(), []int64{out.CuratorID}, profiles)[out.CuratorID]
+		}
 		trackingResponse(c, out, err)
 	})
 	collections.GET("/:id/versions/:version/items/:position", func(c *gin.Context) {
