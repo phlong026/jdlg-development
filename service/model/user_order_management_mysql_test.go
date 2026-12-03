@@ -62,3 +62,51 @@ func containsJSONNumber(payload []byte, key string, want float64) bool {
 	}
 	return values[key] == want
 }
+
+func TestRefundStaleLookupWithInitializedAndUpgradedOrderTable(t *testing.T) {
+	db := testmysql.Open(t, "JDLG_ORDER_REVIEW_TEST_MYSQL_DSN")
+	orders := NewUserOrderModel(db)
+	if err := orders.InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := orders.ListVirtualPayRefundingStale(10, 10); err != nil {
+		t.Fatalf("read newly initialized order table: %v", err)
+	}
+
+	// 模拟升级前的订单表，已有一笔退款正在处理。
+	if _, err := db.Exec("ALTER TABLE user_orders DROP COLUMN updated_at"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO user_orders
+		(user_id, order_no, type, status, pay_channel, created_at)
+		VALUES (1, 'in-flight', 'recharge', 'refunding', 'virtualpay', NOW() - INTERVAL 1 DAY)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := orders.InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	var nullable string
+	if err := db.QueryRow(`SELECT IS_NULLABLE FROM information_schema.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_orders' AND COLUMN_NAME = 'updated_at'`).Scan(&nullable); err != nil || nullable != "NO" {
+		t.Fatalf("expected a required update time, nullable=%q, err=%v", nullable, err)
+	}
+	checkStale := func(want int) {
+		t.Helper()
+		numbers, err := orders.ListVirtualPayRefundingStale(10, 10)
+		if err != nil || len(numbers) != want || (want == 1 && numbers[0] != "in-flight") {
+			t.Fatalf("expected %d stale refunds, got %v, err=%v", want, numbers, err)
+		}
+	}
+	checkStale(0)
+	if _, err := db.Exec(`UPDATE user_orders SET updated_at = NOW() - INTERVAL 11 MINUTE WHERE order_no = 'in-flight'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := orders.InitTable(); err != nil {
+		t.Fatal(err)
+	}
+	checkStale(1)
+	if _, err := db.Exec(`UPDATE user_orders SET xpay_refund_wx_id = 'receipt' WHERE order_no = 'in-flight'`); err != nil {
+		t.Fatal(err)
+	}
+	checkStale(0)
+}
