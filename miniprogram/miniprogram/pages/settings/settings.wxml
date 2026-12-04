@@ -176,7 +176,7 @@
               </view>
               <view class="item-texts">
                 <text class="item-title">访问分析</text>
-                <text class="item-desc">默认开启。授权的内容分享方及运营人员可见关联后的昵称、头像及公开页访问记录。关闭后停止记录可选访问分析。打开设计师的笔记或专属方案时，你单独确认的具名查看仍会登记。</text>
+                <text class="item-desc">默认开启。授权的内容分享方及运营人员可见关联后的昵称、头像及公开页访问记录。关闭后停止记录可选访问分析。打开设计师分享的笔记或方案时，仍会登记你的账号和查看时间。</text>
               </view>
             </view>
             <view class="item-tail">

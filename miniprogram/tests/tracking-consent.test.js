@@ -297,6 +297,7 @@ test('anonymous privacy page exposes the same analytics switch and explains acco
   const privacyJs=fs.readFileSync(path.join(root,'pages/privacy/privacy.js'),'utf8');
   const privacyWxml=fs.readFileSync(path.join(root,'pages/privacy/privacy.wxml'),'utf8');
   for(const [name,code] of [['ts',privacyTs],['js',privacyJs]]){
+    assert.match(code,/同一账号.*无需重复确认/,name+' explains that the saved profile works across cards');
     assert.match(code,/trackingConsent\.refreshConfig\(\)/,name+' privacy page refreshes current config');
     assert.match(code,/trackingConsent\.consented\(\)/,name+' privacy page derives the real switch state');
     assert.match(code,/trackingConsent\.setConsent\(false\)/,name+' privacy page can close analytics anonymously');
@@ -314,6 +315,7 @@ test('anonymous privacy page exposes the same analytics switch and explains acco
 
 test('settings copy states the default-on policy instead of calling it opt-in',()=>{
   const settings=fs.readFileSync(path.join(root,'pages/settings/settings.wxml'),'utf8');
+  assert.match(settings,/打开设计师分享的笔记或方案时，仍会登记你的账号和查看时间/);
   assert.match(settings,/默认开启/);
   assert.doesNotMatch(settings,/自愿开启/);
   assert.match(settings,/分享方及运营人员/);

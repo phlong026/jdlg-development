@@ -54,44 +54,25 @@ function contentReaderShare(page) {
   return route === 'pages/contentreader/contentreader' ? String(page.__contentReaderGateKey || '') : '';
 }
 
-// 登录页用原生 EventChannel 回传本次主动确认。确认只属于打开它的那张卡和账号。
-function openPrivateNoteLogin(page, shareToken) {
-  if (!page.__accessVisible || page.__accessDestroyed || page.__privateNoteLogin) return;
-  const attempt = { shareToken, hidden: false };
-  page.__privateNoteLogin = attempt;
+function openShareProfileLogin(page) {
+  if (!page.__accessVisible || page.__accessDestroyed || page.__shareProfileLogin) return;
+  const shareToken = privateNoteShare(page), contentKey = contentReaderShare(page);
+  const attempt = { shareToken, contentKey, hidden: false, confirmed: null };
+  page.__shareProfileLogin = attempt;
   page.__privateNoteIdentity = null;
+  page.__contentReaderIdentity = null;
   page.setData({ privateNoteAccessError: '' });
   wx.navigateTo({
     url: '/pages/login/login?from=share-view',
     events: { privateNoteProfileConfirmed(identity) {
-      if (page.__accessDestroyed || page.__privateNoteLogin !== attempt || privateNoteShare(page) !== shareToken ||
+      if (page.__accessDestroyed || page.__shareProfileLogin !== attempt || privateNoteShare(page) !== shareToken || contentReaderShare(page) !== contentKey ||
           !identity?.token || identity.token !== wx.getStorageSync('token') || !Number.isSafeInteger(identity.userID) || identity.userID <= 0) return;
-      page.__privateNoteIdentity = { shareToken, token: identity.token, userID: identity.userID };
+      attempt.confirmed = { token: identity.token, userID: identity.userID };
     } },
     fail() {
-      if (page.__accessDestroyed || page.__privateNoteLogin !== attempt) return;
-      page.__privateNoteLogin = null;
+      if (page.__accessDestroyed || page.__shareProfileLogin !== attempt) return;
+      page.__shareProfileLogin = null;
       page.setData({ privateNoteAccessError: '登录页未能打开，请重试' });
-    },
-  });
-}
-
-function openContentReaderLogin(page, contentKey) {
-  if (!page.__accessVisible || page.__accessDestroyed || page.__contentReaderLogin) return;
-  const attempt = { contentKey, hidden: false };
-  page.__contentReaderLogin = attempt;
-  page.__contentReaderIdentity = null;
-  wx.navigateTo({
-    url: '/pages/login/login?from=share-view',
-    events: { privateNoteProfileConfirmed(identity) {
-      if (page.__accessDestroyed || page.__contentReaderLogin !== attempt || contentReaderShare(page) !== contentKey ||
-          !identity?.token || identity.token !== wx.getStorageSync('token') || !Number.isSafeInteger(identity.userID) || identity.userID <= 0) return;
-      page.__contentReaderIdentity = { contentKey, token: identity.token, userID: identity.userID };
-    } },
-    fail() {
-      if (page.__accessDestroyed || page.__contentReaderLogin !== attempt) return;
-      page.__contentReaderLogin = null;
-      wx.showToast({ title: '登录页未能打开，请重试', icon: 'none' });
     },
   });
 }
@@ -113,10 +94,10 @@ function wrapProfileAccess(definition) {
     if (typeof wx.hideShareMenu === 'function') wx.hideShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] });
   };
   const redirectToLogin = page => {
-    const shareToken = privateNoteShare(page);
-    if (shareToken) return openPrivateNoteLogin(page, shareToken);
-    const contentKey = contentReaderShare(page);
-    if (contentKey) return openContentReaderLogin(page, contentKey);
+    if (privateNoteShare(page) || contentReaderShare(page)) {
+      if (page.data.__profileAccessMounted) lock(page);
+      return openShareProfileLogin(page);
+    }
     if (page.__accessRedirecting || page.__accessDestroyed || !page.__accessVisible) return;
     page.__accessRedirecting = true;
     wx.navigateTo({
@@ -127,12 +108,15 @@ function wrapProfileAccess(definition) {
       },
     });
   };
-  const verifyWithoutComponent = page => {
+  const verifyWithoutComponent = (page, contentReadDenied = false) => {
     const token = String(wx.getStorageSync('token') || '');
     if (!token) { redirectToLogin(page); return; }
     const revision = page.__accessRevision;
+    const shareToken = privateNoteShare(page), contentKey = contentReaderShare(page);
+    const isCurrent = () => revision === page.__accessRevision && token === wx.getStorageSync('token') && page.__accessVisible && !page.__accessDestroyed && !page.__shareProfileLogin &&
+      shareToken === privateNoteShare(page) && contentKey === contentReaderShare(page);
     const showError = message => {
-      if (privateNoteShare(page)) page.setData({ privateNoteAccessError: message });
+      if (shareToken || contentKey) page.setData({ privateNoteAccessError: message });
       else wx.showToast({ title: message, icon: 'none' });
     };
     const path = '/api/v1/miniprogram/profile';
@@ -141,7 +125,7 @@ function wrapProfileAccess(definition) {
     const header = auth.paramsToHeaders(auth.generateRequestParams(token, {}, path, device));
     wx.request({ url: 'https://api.jiadilingguang.com' + path, method: 'GET', header, timeout: 15000, __profileAccessResponseHandled: true,
       success(response) {
-        if (revision !== page.__accessRevision || token !== wx.getStorageSync('token') || !page.__accessVisible || page.__accessDestroyed) return;
+        if (!isCurrent()) return;
         const data = response.data || {};
         if (response.statusCode === 401 || data.code === 401) {
           wx.removeStorageSync('token'); wx.removeStorageSync('userInfo');
@@ -159,13 +143,23 @@ function wrapProfileAccess(definition) {
         const cachedProfile = wx.getStorageSync('userInfo') || {};
         const sameAccount = Number(cachedProfile.id || 0) === id;
         wx.setStorageSync('userInfo', { ...(sameAccount ? cachedProfile : {}), ...profile, id, token });
+        const confirmation = page.__shareProfileConfirmation;
+        page.__shareProfileConfirmation = null;
         if ((!accountOnly(page) && !hasCompleteProfile(profile)) ||
-            (privateNoteShare(page) && id !== page.__privateNoteIdentity?.userID) ||
-            (contentReaderShare(page) && id !== page.__contentReaderIdentity?.userID)) { redirectToLogin(page); return; }
+            (confirmation?.token === token && confirmation.userID !== id)) { redirectToLogin(page); return; }
+        if (contentReadDenied) {
+          page.__contentReaderIdentity = null;
+          showError('暂时无法打开这篇笔记，请重试');
+          return;
+        }
+        // The signed profile is reusable across cards. The resulting read receipt
+        // remains scoped to this account and the currently opened share.
+        if (shareToken) page.__privateNoteIdentity = { shareToken, token, userID: id };
+        if (contentKey) page.__contentReaderIdentity = { contentKey, token, userID: id };
         page.onProfileAccessGranted({ detail: { token, profile } });
       },
       fail() {
-        if (revision === page.__accessRevision && page.__accessVisible && !page.__accessDestroyed) {
+        if (isCurrent()) {
           showError('资料读取失败，请重试');
         }
       },
@@ -173,20 +167,7 @@ function wrapProfileAccess(definition) {
   };
   const verify = (page, silent) => {
     if (!page.__accessMounted || !page.__accessVisible || page.__accessDestroyed) return;
-    const shareToken = privateNoteShare(page);
-    if (shareToken) {
-      if (page.__privateNoteIdentity?.shareToken !== shareToken || page.__privateNoteIdentity.token !== wx.getStorageSync('token')) {
-        return openPrivateNoteLogin(page, shareToken);
-      }
-      return verifyWithoutComponent(page);
-    }
-    const contentKey = contentReaderShare(page);
-    if (contentKey) {
-      if (page.__contentReaderIdentity?.contentKey !== contentKey || page.__contentReaderIdentity.token !== wx.getStorageSync('token')) {
-        return openContentReaderLogin(page, contentKey);
-      }
-      return verifyWithoutComponent(page);
-    }
+    if (privateNoteShare(page) || contentReaderShare(page)) return verifyWithoutComponent(page);
     const guard = typeof page.selectComponent === 'function' && page.selectComponent('#profileAccessGuard');
     if (!guard || typeof guard.check !== 'function') {
       verifyWithoutComponent(page); return;
@@ -213,7 +194,7 @@ function wrapProfileAccess(definition) {
     if (!shareToken) return false;
     if (this.__accessVisible && !this.__accessDestroyed) {
       lock(this);
-      openPrivateNoteLogin(this, shareToken);
+      verify(this);
     }
     return true;
   };
@@ -221,8 +202,10 @@ function wrapProfileAccess(definition) {
     if (String(this.route || '').replace(/^\//, '') !== 'pages/contentreader/contentreader' || !String(contentKey || '')) return false;
     this.__contentReaderGateKey = String(contentKey);
     if (this.__accessVisible && !this.__accessDestroyed) {
+      const contentReadDenied = this.hasConfirmedContentReaderAccess(contentKey);
       lock(this);
-      openContentReaderLogin(this, this.__contentReaderGateKey);
+      if (contentReadDenied) verifyWithoutComponent(this, true);
+      else verify(this);
     }
     return true;
   };
@@ -232,8 +215,9 @@ function wrapProfileAccess(definition) {
       identity.token === String(wx.getStorageSync('token') || '') && Number.isSafeInteger(identity.userID) && identity.userID > 0;
   };
   result.retryPrivateNoteAccess = function() {
-    if (!privateNoteShare(this)) return;
+    if (!privateNoteShare(this) && !contentReaderShare(this)) return;
     this.setData({ privateNoteAccessError: '' });
+    if (contentReaderShare(this) && !this.data.contentReady) this.__accessReload = this.__accessLoaded;
     verify(this);
   };
   result.onLoad = function(options) {
@@ -251,21 +235,15 @@ function wrapProfileAccess(definition) {
     this.__accessVisible = true;
     this.__accessRedirecting = false;
     const token = String(wx.getStorageSync('token') || '');
-    const attempt = this.__privateNoteLogin;
+    const attempt = this.__shareProfileLogin;
     if (attempt?.hidden) {
-      this.__privateNoteLogin = null;
-      if (attempt.shareToken === privateNoteShare(this) && !this.__privateNoteIdentity) {
-        // 用户从登录页返回或取消。不要把他再送回同一个登录页。
-        wx.navigateBack({ delta: 1, fail: () => wx.switchTab({ url: '/pages/index/index' }) });
-        return;
-      }
-    }
-    const contentAttempt = this.__contentReaderLogin;
-    if (contentAttempt?.hidden) {
-      this.__contentReaderLogin = null;
-      if (contentAttempt.contentKey === contentReaderShare(this) && !this.__contentReaderIdentity) {
-        wx.navigateBack({ delta: 1, fail: () => wx.switchTab({ url: '/pages/index/index' }) });
-        return;
+      this.__shareProfileLogin = null;
+      if (attempt.shareToken === privateNoteShare(this) && attempt.contentKey === contentReaderShare(this)) {
+        if (!attempt.confirmed || attempt.confirmed.token !== token) {
+          wx.navigateBack({ delta: 1, fail: () => wx.switchTab({ url: '/pages/index/index' }) });
+          return;
+        }
+        this.__shareProfileConfirmation = attempt.confirmed;
       }
     }
     // 同一账号被覆盖后返回：内容保持挂载、后台静默核验，核验通过后由放行回调
@@ -363,7 +341,7 @@ function wrapProfileAccess(definition) {
       if (token !== wx.getStorageSync('token')) {
         // 公开浏览页 token 变化（如前台登录）不锁内容：下次 onShow 会以
         // 新 token 乐观恢复；身份页维持原安全行为（上锁并重新核验）。
-        if (!publicBrowse(this)) { lock(this); verify(this); }
+        if (!publicBrowse(this) || contentReaderShare(this)) { lock(this); verify(this); }
         return;
       }
       invoke('onShow', this);
@@ -378,7 +356,9 @@ function wrapProfileAccess(definition) {
     this.__accessOptions = { ...(options || {}) };
     this.__contentReaderGateKey = '';
     this.__contentReaderIdentity = null;
-    this.__contentReaderLogin = null;
+    this.__privateNoteIdentity = null;
+    this.__shareProfileLogin = null;
+    this.__shareProfileConfirmation = null;
     this.__accessReload = this.__accessLoaded === true;
     if (publicBrowse(this)) {
       // 公开浏览页收到新分享入口：乐观重载生命周期（granted 的 reload
@@ -396,8 +376,7 @@ function wrapProfileAccess(definition) {
   result.onHide = function() {
     if (!protectedPage(this)) return invoke('onHide', this, arguments);
     this.__accessVisible = false;
-    if (this.__privateNoteLogin) this.__privateNoteLogin.hidden = true;
-    if (this.__contentReaderLogin) this.__contentReaderLogin.hidden = true;
+    if (this.__shareProfileLogin) this.__shareProfileLogin.hidden = true;
     // 被其他页面覆盖时不再整页卸载：已放行内容留在层栈里，返回时走静默核验，
     // 避免每次子页面往返都出现白屏闪烁。安全上锁仍由门禁失败与 App 隐藏负责。
     if (this.__accessActive) {

@@ -116,7 +116,7 @@ Page({
     ...noteActions.methods,
     ...noteInteractions.methods,
     data: { ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoShareUnavailable: false, videoStarted: {}, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false },
-    onLoad(options) { this.entryGeneration = (this.entryGeneration || 0) + 1; this.hasShown = false; this.managementPreview = String(options && options.management_preview || '') === '1'; this.entryAttributionAllowed = !this.managementPreview; this.options = options || {}; this.galleryLoaded = new Set(); this.players = {}; this.playerVisible = {}; this.observers = []; this.setData({ managementPreview: this.managementPreview }); this.loadContent(); },
+    onLoad(options) { this.namedViewOpen = null; this.entryGeneration = (this.entryGeneration || 0) + 1; this.hasShown = false; this.managementPreview = String(options && options.management_preview || '') === '1'; this.entryAttributionAllowed = !this.managementPreview; this.options = options || {}; this.galleryLoaded = new Set(); this.players = {}; this.playerVisible = {}; this.observers = []; this.setData({ managementPreview: this.managementPreview }); this.loadContent(); },
     onShow() {
         this.closeReaderConsultation?.();
         this.pageVisible = true;
@@ -143,6 +143,7 @@ Page({
         this.stopObservingTracking(); this.loadSequence = (this.loadSequence || 0) + 1; this.posterCapabilitySequence = (this.posterCapabilitySequence || 0) + 1; this.posterOperation = (this.posterOperation || 0) + 1; this.posterCapability = null; this.pageVisible = false; this.pausePlayers(); this.observers.forEach((observer) => observer.disconnect()); this.observers = []; },
     acceptExternalEntry(options) {
         this.closeReaderConsultation?.();
+        this.namedViewOpen = null;
         this.pendingReaderAction = null;
         this.pausePlayers();
         this.entryGeneration = (this.entryGeneration || 0) + 1;
@@ -157,6 +158,7 @@ Page({
     async loadContent() {
         const sequence = (this.loadSequence || 0) + 1;
         this.loadSequence = sequence;
+        const accountAtLoad = String(wx.getStorageSync?.('token') || '');
         const posterCapabilitySequence = this.invalidatePosterAvailability();
         this._noteOrganizationProof = null;
         this.setData({ noteMenuOpen: false, noteActionBusy: false, noteOrganizationOpen: false, noteOrganizationItems: [] });
@@ -208,8 +210,10 @@ Page({
             // cannot suppress the login gate or view counting by appending a flag.
             const contentRequest = preview ? workbenchApi.request(workbenchApi.WORKBENCH + '/contents/' + encodeURIComponent(id) + '/versions/' + version) : trackingApi.request(readPath, 'GET', {}, undefined, true);
             const [configuration, content] = await Promise.all([configurationPromise, contentRequest]);
+            if (sequence !== this.loadSequence)
+                return;
             const gateKey = readerGateKey(this.options);
-            if (!preview && content?.requires_login === true && !this.hasConfirmedContentReaderAccess?.(gateKey)) {
+            if (!preview && content?.requires_login === true && (accountAtLoad !== String(wx.getStorageSync?.('token') || '') || !this.hasConfirmedContentReaderAccess?.(gateKey))) {
                 gateReaderContent(this, gateKey);
                 return;
             }
@@ -223,6 +227,15 @@ Page({
                 tracking.resolvePageOptions(this, trackingOptions, applyAttribution);
             if (inCollection && (content.content_id !== id || Number(content.version) !== version))
                 throw new Error('合集作品已改变');
+            // A refresh or a return from a child is still the same card open. Keep its
+            // original share after the transient inbound options have been consumed.
+            let namedView = null;
+            if (!preview && content.requires_login === true) {
+                if (this.namedViewOpen?.account !== accountAtLoad || this.namedViewOpen.contentKey !== gateKey) {
+                    this.namedViewOpen = { account: accountAtLoad, contentKey: gateKey, options: trackingOptions, generation: entryGeneration, renderedSequence: 0 };
+                }
+                namedView = this.namedViewOpen;
+            }
             const consentAvailable = configuration.enabled === true && !!configuration.consent_version && !!configuration.privacy_notice;
             // T7.1：默认开启在 refreshConfig 内完成；若静默写入失败（例如存储异常），这里补一次，
             // 仍未决时才降级显示提示，避免静默失败。
@@ -314,11 +327,17 @@ Page({
             const videoSharePreparing = Boolean(frameKey && this.videoShareFrame?.key !== frameKey);
             const autoStart = !preview && !quiet && this.pageVisible !== false && primaryVideo?.url && primaryVideo.playerKey;
             const videoStarted = autoStart ? { [autoStart]: true } : {};
+            if (namedView && (namedView !== this.namedViewOpen || accountAtLoad !== String(wx.getStorageSync?.('token') || '')))
+                return;
             this.setData({ content, media, articleBlocks, presentationView, isDocument, documentTitle, documentTotalPages, documentPages, documentHasMore: isDocument && documentPages.length < documentTotalPages, documentLoadingPage: false, documentPageError: '', mediaErrors, videoStarted, videoSharePreparing, videoShareUnavailable: false, workbenchPreview, loading: false, contentReady: true }, () => {
-                if (this.managementPreview)
+                if (this.managementPreview || sequence !== this.loadSequence || this.pageVisible === false)
                     return;
-                if (content.requires_login === true)
-                    tracking.recordRequiredView?.(this, trackingOptions, entryGeneration);
+                if (namedView) {
+                    if (namedView !== this.namedViewOpen || accountAtLoad !== String(wx.getStorageSync?.('token') || ''))
+                        return;
+                    namedView.renderedSequence = sequence;
+                    tracking.recordRequiredView?.(this, namedView.options, namedView.generation);
+                }
                 this.observePlayers();
                 if (frameKey && primaryVideo)
                     void this.prepareVideoShareFrame(frameKey, primaryVideo, sequence, inCollection);

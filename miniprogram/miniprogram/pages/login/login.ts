@@ -52,7 +52,6 @@ Page({
   onLoad(options: any) {
     (this as any)._authPageUnloaded = false;
     (this as any)._authPageEpoch = ((this as any)._authPageEpoch || 0) + 1;
-    (this as any)._confirmedShareProfile = null;
     (this as any)._shareProfileConfirmationEmitted = false;
     this.initNavLayout();
     this.setData({
@@ -448,11 +447,7 @@ Page({
       }
       const { token, profile } = await this.fetchVerifiedProfile();
       if (!current()) return false;
-      const confirmed = (this as any)._confirmedShareProfile;
-      const matchesConfirmation = confirmed?.token === token && confirmed.userID === Number(profile.id) &&
-        confirmed.nickname === profile.nickname && confirmed.avatar === profile.avatar;
-      if (!hasCompleteProfile(profile) || (this.data.shareView && !matchesConfirmation)) {
-        (this as any)._confirmedShareProfile = null;
+      if (!hasCompleteProfile(profile)) {
         const guard = this.selectComponent('#nicknameGuard') as any;
         if (!guard || typeof guard.show !== 'function') throw new Error('资料填写暂不可用，请重试');
         guard.show({ required: true, userID: Number(profile.id), nickname: String(profile.nickname || ''), avatar: String(profile.avatar || '') });
@@ -540,9 +535,7 @@ Page({
   onNicknameCompleted(event?: WechatMiniprogram.CustomEvent<any>) {
     const detail = event?.detail || {};
     const context = this.captureLoginContext();
-    if (this.data.shareView && detail.token === context.token && Number(detail.profile?.id) === context.userID && hasCompleteProfile(detail.profile)) {
-      (this as any)._confirmedShareProfile = { token: context.token, userID: context.userID, nickname: detail.profile.nickname, avatar: detail.profile.avatar };
-    }
+    if (this.data.shareView && (detail.token !== context.token || Number(detail.profile?.id) !== context.userID)) return;
     return this.enterAppAfterLogin();
   },
   onProfileAuthRequired() { return this.enterAppAfterLogin(); },

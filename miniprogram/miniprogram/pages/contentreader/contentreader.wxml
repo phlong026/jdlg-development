@@ -175,4 +175,7 @@
 </template>
 <!-- content-presentation:generated:end -->
 </block>
+<view wx:elif="{{privateNoteAccessError}}" class="state">
+ <text>{{privateNoteAccessError}}</text><button class="secondary" bindtap="retryPrivateNoteAccess">重试</button>
+</view>
 <login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

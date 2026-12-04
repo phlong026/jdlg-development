@@ -47,7 +47,7 @@
       <nickname-guard
         id="nicknameGuard"
         embedded="{{true}}"
-        usage-text="{{shareView ? '确认后，设计师可以看到你的头像、昵称和本次查看时间。' : ''}}"
+        usage-text="今后打开笔记或方案时，分享给你的设计师可以看到你的头像、昵称和查看时间。"
         confirm-text="{{shareView ? '确认并查看' : ''}}"
         bind:completed="onNicknameCompleted"
         bind:skipped="onNicknameSkipped"

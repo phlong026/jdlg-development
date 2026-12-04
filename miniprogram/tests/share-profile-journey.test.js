@@ -239,6 +239,23 @@ for (const extension of ['ts', 'js']) {
     assert.equal(h.storage.userInfo.avatar, avatar);
   });
 
+  test(`${extension}: leaving after choosing the only missing avatar keeps the next share blocked until explicit completion`, async t => {
+    const h = journey({ extension, token: 'session-A', profile: { ...completeProfile, avatar: '' } });
+    await h.mount(); assertBlocked(h);
+    await h.chooseAvatar();
+    assert.equal(h.server.profile.avatar, '');
+    assert.equal(h.requests.filter(request => request.method === 'UPLOAD').length, 0);
+    assertBlocked(h); h.close();
+
+    const next = journey({ extension, token: h.storage.token, profile: { ...h.server.profile } }); t.after(() => next.close());
+    await next.mount({ report_id: nextReportID, st: 'second-card' }); assertBlocked(next);
+    await next.chooseAvatar(); await next.saveNickname(completeProfile.nickname);
+    assert.equal(next.server.profile.avatar, avatar);
+    assert.equal(next.page.data.contentReady, true);
+    assert.equal(next.entries().length, 1);
+    assert.equal(next.entries()[0].body.share_token, 'second-card');
+  });
+
   test(`${extension}: complete returning account still waits for authoritative profile read`, async t => {
     const h = journey({ extension, token: 'session-A' }); t.after(() => h.close());
     h.server.holdProfile = true;

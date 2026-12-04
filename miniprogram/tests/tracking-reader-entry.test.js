@@ -235,18 +235,49 @@ test('marked reader preserves attribution but creates only the confirmed account
 for (const incoming of [
   { name: 'direct', options: { ...direct, ht: 'existing-handoff' } },
   { name: 'collection child', options: { ...direct, ht: 'existing-handoff', collection_id: 'collection_one', collection_version: '2', item_position: '3' } },
-]) test(`already signed-in marked ${incoming.name} reloads its original attribution after confirmation`, async () => {
+]) test(`already signed-in marked ${incoming.name} opens directly and retains its original attribution`, async () => {
   const t = runtime({ accepted: true, initialToken: 'reader-account', profileGate: true, requiresLogin: true });
   await t.mount(incoming.options);
-  const login = t.navigationRequests.at(-1);
-  t.page.onHide();
-  login.events.privateNoteProfileConfirmed({ token: 'reader-account', userID: 42 });
-  t.page.onShow(); await untilReady(t.page); await settle();
+  assert.equal(t.navigationRequests.length, 0, 'a signed account with a complete profile should never be redirected');
+  await untilReady(t.page); await settle();
   assert.equal(t.entries.length, 1);
   assert.equal(t.entries[0].share_token, 'original_share');
   assert.equal(t.entries[0].handoff_token, 'existing-handoff');
   assert.equal(t.entries[0].collection_id, incoming.name === 'direct' ? undefined : 'collection_one');
   assert.equal(t.views().length, 1);
+});
+
+test('the first profile completion carries over to the next marked card and each actual open is attributed once', async () => {
+  const t = runtime({ declined: true, profileGate: true, requiresLogin: true });
+  await t.mount({ ...direct, ht: 'handoff-one' });
+  const firstLogin = t.navigationRequests.at(-1);
+  t.page.onHide(); t.storage.token = 'reader-account';
+  firstLogin.events.privateNoteProfileConfirmed({ token: 'reader-account', userID: 42 });
+  t.page.onShow(); await untilReady(t.page); await settle(); await settle();
+  t.page.queueProfileEntry({ ...direct, st: 'another_share', ht: 'handoff-two' });
+  await settle(); await untilReady(t.page); await settle(); await settle();
+  assert.equal(t.navigationRequests.length, 1);
+  assert.deepEqual(t.entries.map(entry => [entry.request_account, entry.share_token, entry.handoff_token]), [
+    ['reader-account', 'original_share', 'handoff-one'], ['reader-account', 'another_share', 'handoff-two'],
+  ]);
+  assert.equal(t.views().length, 2);
+  assert.notEqual(t.entries[0].client_instance, t.entries[1].client_instance);
+});
+
+test('a protected content denial after successful account verification stops automatic retries and records nothing', async () => {
+  let attempts = 0, restored = false;
+  const t = runtime({ accepted: true, initialToken: 'reader-account', profileGate: true, requiresLogin: true, contentStatus: () => restored ? 200 : ++attempts <= 3 ? 401 : 403 });
+  await t.mount(direct); await settle(); await settle();
+  assert.ok(attempts <= 2, 'the client should stop after the signed content retry is denied');
+  assert.equal(t.navigations.length, 0);
+  assert.equal(t.page.data.contentReady, false);
+  assert.match(t.page.data.privateNoteAccessError, /重试/);
+  assert.equal(t.entries.length, 0);
+  restored = true; t.page.retryPrivateNoteAccess();
+  await untilReady(t.page); await settle();
+  assert.equal(t.page.data.contentReady, true);
+  assert.equal(t.entries.length, 1);
+  assert.equal(t.entries[0].share_token, 'original_share');
 });
 
 test('marked legacy plain reader without a share token records a direct named view without inventing a sharer', async () => {
@@ -297,11 +328,45 @@ test('different inbound shares of the same opted-out content receive different b
   login.events.privateNoteProfileConfirmed({ token: 'reader-account', userID: 42 });
   t.page.onShow(); await untilReady(t.page); await settle(); await settle();
   const first = t.entries[0].client_instance;
-  assert.equal(t.adapter.recordRequiredView(t.page, { ...direct, st: 'second_share' }, 99), true);
-  await settle(); await settle();
+  t.page.queueProfileEntry({ ...direct, st: 'second_share' });
+  await settle(); await untilReady(t.page); await settle();
   assert.equal(t.entries.length, 2);
   assert.notEqual(t.entries[1].client_instance, first);
   assert.equal(t.entries[1].share_token, 'second_share');
+});
+
+test('refreshing or returning to a confirmed note keeps its one named view and original share', async () => {
+  const t = runtime({ declined: true, initialToken: 'saved-account', profileGate: true, requiresLogin: true });
+  await t.mount({ ...direct, ht: 'original-handoff' });
+  await untilReady(t.page); await settle();
+  await t.page.loadContent(); await settle();
+  t.page.onHide(); t.page.onShow(); await settle(); await untilReady(t.page); await settle();
+  assert.deepEqual(t.entries.map(entry => [entry.share_token, entry.handoff_token]), [['original_share', 'original-handoff']]);
+  assert.equal(t.views().length, 1);
+});
+
+for (const optionalAnalytics of [false, true]) test('only the visible card completing its native render counts, optional analytics=' + optionalAnalytics, async () => {
+  const t = runtime({ accepted: optionalAnalytics, declined: !optionalAnalytics, initialToken: 'saved-account', profileGate: true, requiresLogin: true, deferReaderRender: true });
+  await t.mount(direct); await untilReady(t.page); await settle();
+  t.page.setData({ noteMenuOpen: true }); await settle();
+  assert.equal(t.entries.length, 0, 'unrelated UI updates do not confirm the body rendered');
+  t.page.queueProfileEntry({ ...direct, st: 'newest_share', ht: 'newest-handoff' });
+  await settle(); await untilReady(t.page); await settle();
+  assert.equal(t.entries.length, 0);
+  t.finishReaderRender(); await settle(); await settle();
+  assert.equal(t.entries.length, 0, 'the previous card finished rendering too late');
+  t.finishReaderRender(); await settle(); await settle();
+  assert.deepEqual(t.entries.map(entry => [entry.share_token, entry.handoff_token]), [['newest_share', 'newest-handoff']]);
+  assert.equal(t.views().length, 1);
+});
+
+test('a delayed native render from a previous account cannot count under the next account', async () => {
+  const t = runtime({ declined: true, initialToken: 'saved-account', profileGate: true, requiresLogin: true, deferReaderRender: true });
+  await t.mount(direct); await untilReady(t.page); await settle();
+  t.storage.token = 'other-account';
+  t.storage.userInfo = { id: 76, token: 'other-account' };
+  t.finishReaderRender(); await settle(); await settle();
+  assert.equal(t.entries.length, 0);
 });
 
 test('acknowledging a new card preserves an older pending named view on this device', async () => {

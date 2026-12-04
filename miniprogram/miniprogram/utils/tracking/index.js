@@ -192,7 +192,7 @@ function showConsentChoices(page, manual=false) {
         ? (choiceState.accepted ? '\n\n当前状态：已开启。关闭后停止记录可选访问分析，仍可阅读。' : '\n\n当前状态：已关闭。你可以继续阅读，也可以随时重新开启。')
         : '\n\n当前状态：未设置。你可以继续阅读，也可以在此设置访问分析。';
       try { wx.showModal({title:'访问分析说明',
-        content:notice+'\n\n登录后，已获访问权限的管理人员可见账号昵称、头像及访问记录；不公开手机号或输入正文。我们默认记录访问与分享数据用于改进服务，可在设置中随时关闭，关闭后不再记录这些可选行为。在设计师笔记或方案上单独确认的一次具名查看仍会登记。'+statusCopy,
+        content:notice+'\n\n登录后，已获访问权限的管理人员可见账号昵称、头像及访问记录；不公开手机号或输入正文。我们默认记录访问与分享数据用于改进服务，可在设置中随时关闭，关闭后不再记录这些可选行为。打开设计师分享的笔记或方案时，仍会登记你的账号和查看时间。'+statusCopy,
         showCancel:true,confirmText:active?'保持开启':'开启分析',cancelText:active?'关闭分析':'保持关闭',
         success(result){
           if(result.confirm!==true && result.cancel!==true){syncConsentPageState(target);resolve(false);return;}
@@ -307,9 +307,15 @@ function confirmPreparedShare(page, key, channel) {
     return true;
   }, false);
 }
+function namedViewRendered(page) {
+  const open=page.namedViewOpen;
+  return !!open&&open.account===sessionToken()&&open.renderedSequence===page.loadSequence;
+}
 function updateReady(page) {
   const s=getSDK(); if (!s || !s.get(page)) return;
-  s.ready(page,routes.ready(page.route,page.data||{},page.__trackingRendered),routes.binding(page.route,page.__trackingOptions||{}));
+  const markedReader=page.route==='pages/contentreader/contentreader'&&page.data?.content?.requires_login===true;
+  const ready=(!markedReader||namedViewRendered(page))&&routes.ready(page.route,page.data||{},page.__trackingRendered);
+  s.ready(page,ready,routes.binding(page.route,page.__trackingOptions||{}));
 }
 const DEFAULT_SHARE_TITLE='甲第灵光 · AI建房助手';
 function publicShareQuery(page) {
@@ -712,7 +718,7 @@ function requiredViewTokenDigest(value){
 }
 function requiredViewCurrent(page,state){
  const choice=consentChoiceState();
- return page?.__requiredBasicView===state&&page.__trackingPageVisible===true&&page.data?.contentReady===true&&
+ return page?.__requiredBasicView===state&&page.__trackingPageVisible===true&&page.data?.contentReady===true&&namedViewRendered(page)&&page.namedViewOpen.generation===state.generation&&
   state.account===sessionToken()&&!enabledConsent()&&choice.resolved===true&&choice.accepted===false;
 }
 function scheduleRequiredViewRetry(page,state){
@@ -746,7 +752,7 @@ function retryableRequiredViewError(error){
  return error?.networkError===true||status===429||status>=500;
 }
 function requiredConfigCurrent(page,state){
- return page?.__requiredViewConfig===state&&page.__trackingPageVisible===true&&page.data?.contentReady===true&&state.account===sessionToken();
+ return page?.__requiredViewConfig===state&&page.__trackingPageVisible===true&&page.data?.contentReady===true&&namedViewRendered(page)&&page.namedViewOpen.generation===state.generation&&state.account===sessionToken();
 }
 function scheduleRequiredConfigRetry(page,state){
  if(!requiredConfigCurrent(page,state)||state.timer)return;
@@ -802,7 +808,8 @@ async function sendRequiredView(page,state){
 }
 function recordRequiredView(page,options={},generation=0){
  const account=sessionToken(),choice=consentChoiceState();
- if(!account||enabledConsent()||page?.__trackingPageVisible!==true||page.data?.contentReady!==true)return false;
+ if(!account||page?.__trackingPageVisible!==true||page.data?.contentReady!==true||!namedViewRendered(page))return false;
+ if(enabledConsent()){updateReady(page);return false;}
  const route=String(page.route||'').replace(/^\//,''),content=routes.binding(route,options),profile=safely(()=>wx.getStorageSync('userInfo')||{},{});
  if(route!=='pages/contentreader/contentreader'||!content.id||!content.version)return false;
  const ownerID=profile.token===account?Number(profile.id):0;
@@ -830,7 +837,7 @@ function recordRequiredView(page,options={},generation=0){
   const pending=readPendingRequiredViews().find(item=>item.owner_id===ownerID&&item.content_key===contentKey);
   const occurredAt=pending?pending.occurred_at:new Date().toISOString();
   const identifier=pending?Promise.resolve(pending.identifier):requiredViewID();
-  state=page.__requiredBasicView={key,account,ownerID,binding,identifier,occurredAt,entry:null,busy:false,complete:false,attempts:0,timer:null};
+  state=page.__requiredBasicView={key,account,ownerID,generation,binding,identifier,occurredAt,entry:null,busy:false,complete:false,attempts:0,timer:null};
   identifier.then(value=>{if(requiredViewCurrent(page,state))savePendingRequiredView({identifier:value,occurred_at:occurredAt,owner_id:ownerID,content_key:contentKey});},()=>{});
  }
  void sendRequiredView(page,state);

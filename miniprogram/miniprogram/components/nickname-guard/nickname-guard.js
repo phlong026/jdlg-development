@@ -107,7 +107,9 @@ Component({
                 return;
             }
             this.setData({ avatarTemp: tempFilePath });
-            void this.uploadAvatar(tempFilePath);
+            // 首次完善资料时，只预览选择；离开表单不会改变账号，下一张卡仍会要求补齐。
+            if (!this.data.required)
+                void this.uploadAvatar(tempFilePath);
         },
         assertCurrentAccount(token, userID) {
             const currentID = Number(wx.getStorageSync('userInfo')?.id || 0);
@@ -259,7 +261,9 @@ Component({
                 wx.showToast({ title: '头像上传中，请稍候', icon: 'none' });
                 return;
             }
-            if (this.data.required && !(0, profile_validation_1.hasSavedAvatar)(this.data.avatarUrl)) {
+            const pendingAvatar = this.data.required ? this.data.avatarTemp : '';
+            const hadSavedAvatar = (0, profile_validation_1.hasSavedAvatar)(this.data.avatarUrl);
+            if (this.data.required && !pendingAvatar && !hadSavedAvatar) {
                 wx.showToast({ title: '请选择并保存头像后继续', icon: 'none' });
                 return;
             }
@@ -268,10 +272,20 @@ Component({
             }
             const tokenAtStart = wx.getStorageSync('token');
             const userID = Number(this.data.promptUserID || wx.getStorageSync('userInfo')?.id || 0);
-            const avatarAtStart = this.data.avatarUrl;
+            let confirmedAvatar = this.data.avatarUrl;
             this.setData({ saving: true });
             try {
                 this.assertCurrentAccount(tokenAtStart, userID);
+                if (pendingAvatar) {
+                    confirmedAvatar = await this.uploadAvatarImage(pendingAvatar);
+                    this.assertCurrentAccount(tokenAtStart, userID);
+                    if (!(0, profile_validation_1.hasSavedAvatar)(confirmedAvatar))
+                        throw new Error('头像上传结果无效，请重新选择');
+                    // 原先缺少的字段最后保存。任一步失败时，账号仍需完成资料登记。
+                    if (hadSavedAvatar)
+                        await this.saveAvatar(confirmedAvatar);
+                    this.assertCurrentAccount(tokenAtStart, userID);
+                }
                 const apiPath = '/api/v1/miniprogram/profile/nickname';
                 const body = { nickname };
                 const headers = this.buildAuthHeaders(apiPath, body);
@@ -295,16 +309,18 @@ Component({
                         this.triggerEvent('authrequired');
                     throw new Error(res.data?.msg || '保存失败');
                 }
+                if (pendingAvatar && !hadSavedAvatar)
+                    await this.saveAvatar(confirmedAvatar);
                 const profile = await this.readSavedProfile(tokenAtStart, userID);
                 if (String(profile.nickname || '').trim() !== nickname)
                     throw new Error('昵称保存结果未确认，请重试');
-                if (this.data.required && (!(0, profile_validation_1.hasCompleteProfile)(profile) || String(profile.avatar).trim() !== avatarAtStart)) {
+                if (this.data.required && (!(0, profile_validation_1.hasCompleteProfile)(profile) || String(profile.avatar).trim() !== confirmedAvatar)) {
                     throw new Error('头像保存结果未确认，请重新选择头像');
                 }
                 const cachedUserInfo = wx.getStorageSync('userInfo') || {};
                 wx.setStorageSync('userInfo', { ...cachedUserInfo, id: Number(profile.id), nickname, avatar: String(profile.avatar || '') });
                 wx.removeStorageSync(NICKNAME_PROMPT_DAY_KEY + profile.id);
-                this.setData({ visible: false, saving: false });
+                this.setData({ visible: false, saving: false, avatarUrl: String(profile.avatar || ''), avatarTemp: '' });
                 this.triggerEvent('completed', { nickname, avatar: profile.avatar, token: tokenAtStart, profile });
             }
             catch (error) {

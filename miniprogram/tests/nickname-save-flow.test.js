@@ -182,6 +182,56 @@ for (const extension of ['ts', 'js']) {
 }
 
 for (const extension of ['ts', 'js']) {
+  test(`${extension}: choosing a required avatar only previews it until the customer confirms`, async () => {
+    const f = loadGuard(extension, { required: true });
+    f.instance.show({ userID: 101, nickname: '已有昵称', required: true });
+    f.instance.onChooseAvatar({ detail: { avatarUrl: 'wxfile://draft-avatar' } });
+    await new Promise(setImmediate);
+    assert.equal(f.instance.data.avatarTemp, 'wxfile://draft-avatar');
+    assert.equal(f.uploads.length, 0);
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.storage.userInfo.avatar, undefined);
+    assert.equal(f.events.length, 0);
+    await f.instance.onConfirm(formEvent(''));
+    assert.equal(f.uploads.length, 0, 'invalid form submission cannot persist an avatar');
+    f.instance.show({ userID: 101, nickname: '已有昵称', required: true });
+    assert.equal(f.instance.data.avatarTemp, '', 'a new card does not reuse a cancelled selection');
+    f.instance.onChooseAvatar({ detail: { avatarUrl: 'wxfile://confirmed-avatar' } });
+    await f.instance.onConfirm(formEvent('已有昵称'));
+    assert.equal(f.uploads.length, 1);
+    assert.equal(f.uploads[0].filePath, 'wxfile://confirmed-avatar');
+    assert.deepEqual(f.requests.map(request => [request.method, request.url.split('/').pop()]), [['PUT', 'nickname'], ['PUT', 'avatar'], ['GET', 'profile']]);
+    assert.equal(f.events[0].name, 'completed');
+  });
+
+  test(`${extension}: a replacement avatar must save before the originally missing nickname completes registration`, async () => {
+    const f = loadGuard(extension, { required: true, avatar: 'https://cdn.example/previous.png', malformedAvatarSave: true });
+    f.instance.onChooseAvatar({ detail: { avatarUrl: 'wxfile://replacement' } });
+    await f.instance.onConfirm(formEvent('新昵称'));
+    assert.equal(f.requests.filter(r => r.url.endsWith('/profile/avatar')).length, 1);
+    assert.equal(f.requests.filter(r => r.url.endsWith('/profile/nickname')).length, 0);
+    assert.equal(f.events.length, 0);
+    assert.equal(f.instance.data.visible, true);
+  });
+
+  test(`${extension}: failed or interrupted first confirmation cannot complete another account's missing avatar`, async () => {
+    const failed = loadGuard(extension, { required: true, saveFails: true });
+    failed.instance.onChooseAvatar({ detail: { avatarUrl: 'wxfile://A' } });
+    await failed.instance.onConfirm(formEvent('已有昵称'));
+    assert.equal(failed.requests.filter(r => r.url.endsWith('/profile/avatar')).length, 0);
+    assert.equal(failed.events.length, 0);
+
+    const switched = loadGuard(extension, { required: true, deferUpload: true });
+    switched.instance.onChooseAvatar({ detail: { avatarUrl: 'wxfile://A' } });
+    const pending = switched.instance.onConfirm(formEvent('已有昵称'));
+    switched.storage.token = 'B-token'; switched.storage.userInfo = { id: 202 };
+    switched.uploads[0].success({ statusCode: 200, data: JSON.stringify({ code: 0, data: { url: 'https://cdn.example/A.png' } }) });
+    await pending;
+    assert.equal(switched.requests.length, 0);
+    assert.equal(switched.storage.userInfo.avatar, undefined);
+    assert.equal(switched.events.length, 0);
+  });
+
   test(`${extension}: required nickname save waits for a persisted avatar`, async () => {
     const f = loadGuard(extension, { required: true });
     await f.instance.onConfirm(formEvent('已填写昵称'));

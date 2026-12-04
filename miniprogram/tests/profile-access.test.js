@@ -52,7 +52,10 @@ test('every public route mounts the profile guard outside its protected content'
     const config = JSON.parse(fs.readFileSync(path.join(root, route + '.json'), 'utf8'));
     assert.ok(config.usingComponents['login-guard'], route);
     assert.match(template, /^(?:<import src="[^"\n]+"\s*\/>\s*)*<block wx:if="\{\{__profileAccessMounted\}\}">/, route);
-    assert.match(template, /<\/block>\s*<login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked"\s*\/>\s*$/, route);
+    const betweenGateAndGuard = template.slice(template.lastIndexOf('</block>') + '</block>'.length, template.lastIndexOf('<login-guard')).trim();
+    if (route === 'pages/contentreader/contentreader') {
+      assert.match(betweenGateAndGuard, /^<view wx:elif="\{\{privateNoteAccessError\}\}" class="state">[\s\S]*bindtap="retryPrivateNoteAccess"[\s\S]*<\/view>$/, route);
+    } else assert.equal(betweenGateAndGuard, '', route);
   }
 });
 
@@ -398,10 +401,76 @@ test('opening a private card goes directly to login and only mounts the original
   assert.equal(h.navigations.length, 1, 'returning to the same card reuses the confirmation');
 });
 
+for (const [route, field] of [[privateRoute, 'pns'], ['pages/projectpackageview/projectpackageview', 'pps']]) {
+  test(`${route}: an account with a saved profile opens consecutive share cards without another login`, () => {
+    const h = harness(route);
+    h.storage.token = 'saved-account';
+    h.mount({ [field]: 'first-card' });
+    assert.equal(h.navigations.length, 0);
+    assert.deepEqual(h.calls, [], 'a local token is not server verification');
+    h.requests.at(-1).success({ statusCode: 200, data: { code: 0, data: completeReader } });
+    assert.equal(h.page.__privateNoteIdentity.shareToken, 'first-card');
+    h.page.queueProfileEntry({ [field]: 'second-card' });
+    assert.equal(h.page.data.__profileAccessMounted, false);
+    h.requests.at(-1).success({ statusCode: 200, data: { code: 0, data: completeReader } });
+    assert.deepEqual(h.calls.filter(call => call[0] === 'load').map(call => call[1][field]), ['first-card', 'second-card']);
+    assert.equal(h.navigations.length, 0);
+    assert.equal(h.page.__privateNoteIdentity.shareToken, 'second-card');
+    assert.equal(h.page.__privateNoteIdentity.userID, completeReader.id);
+  });
+}
+
+test('private sharing uses the current signed account even if local storage contains an older complete profile', () => {
+  const h = harness(privateRoute);
+  h.storage.token = 'old-session'; h.storage.userInfo = { ...completeReader, token: 'old-session' };
+  h.mount({ pns: 'shared-plan' });
+  const oldRequest = h.requests.at(-1);
+  h.page.onHide(); h.storage.token = 'other-session'; h.page.onShow();
+  const newRequest = h.requests.at(-1);
+  oldRequest.success({ statusCode: 200, data: { code: 0, data: completeReader } });
+  assert.deepEqual(h.calls, []);
+  newRequest.success({ statusCode: 200, data: { code: 0, data: { id: 15, nickname: '', avatar: '' } } });
+  assert.deepEqual(h.calls, []);
+  assert.equal(h.navigations.at(-1).url, '/pages/login/login?from=share-view');
+  assert.equal(h.storage.userInfo.id, 15);
+});
+
+test('a marked reader can retry a failed signed profile check without going through login or losing the original share', () => {
+  const h = harness('pages/contentreader/contentreader');
+  h.storage.token = 'current-account';
+  h.mount({ content_id: 'protected-note', content_version: '2', st: 'my-share' });
+  h.page.requestContentReaderLogin('protected-note-v2');
+  h.requests.at(-1).fail({ errMsg: 'request:fail' });
+  assert.equal(h.page.data.__profileAccessMounted, false);
+  assert.match(h.page.data.privateNoteAccessError, /重试/);
+  const template = fs.readFileSync(path.join(root, 'pages/contentreader/contentreader.wxml'), 'utf8');
+  assert.match(template, /bindtap="retryPrivateNoteAccess"/);
+  h.page.retryPrivateNoteAccess();
+  h.requests.at(-1).success({ statusCode: 200, data: { code: 0, data: completeReader } });
+  assert.equal(h.navigations.length, 0);
+  assert.equal(h.page.data.__profileAccessMounted, true);
+  assert.equal(h.calls.filter(call => call[0] === 'load').at(-1)[1].st, 'my-share');
+});
+
+test('a marked reader hides the previously displayed body before redirecting an expired account', () => {
+  const h = harness('pages/contentreader/contentreader');
+  h.storage.token = 'previously-active';
+  h.mount({ content_id: 'protected-note', content_version: '2' });
+  h.page.requestContentReaderLogin('protected-note-v2');
+  h.requests.at(-1).success({ statusCode: 200, data: { code: 0, data: completeReader } });
+  assert.equal(h.page.data.__profileAccessMounted, true);
+  h.page.onHide(); h.page.onShow();
+  h.requests.at(-1).success({ statusCode: 401, data: { code: 401 } });
+  assert.equal(h.page.data.__profileAccessMounted, false);
+  assert.equal(h.navigations.at(-1).url, '/pages/login/login?from=share-view');
+});
+
 test('backing out of private login leaves the locked reader without opening login a second time', () => {
   const h = harness(privateRoute);
-  h.storage.token = 'already-signed-in';
-  h.mount({ pns: 'opaque-share-token' }); h.page.onHide(); h.page.onShow();
+  h.storage.token = 'expired-session';
+  h.mount({ pns: 'opaque-share-token' });
+  h.requests.at(-1).success({ statusCode: 401, data: { code: 401 } });
+  h.page.onHide(); h.page.onShow();
   assert.equal(h.page.data.__profileAccessMounted, false);
   assert.deepEqual(h.calls, []);
   assert.deepEqual(h.navigations.map(item => item.action || 'login'), ['login', 'back']);
@@ -409,16 +478,17 @@ test('backing out of private login leaves the locked reader without opening logi
   assert.equal(h.navigations[2].url, '/pages/index/index');
 });
 
-test('a late confirmation for a replaced private card cannot unlock the next card', () => {
+test('a late confirmation for a replaced private card cannot unlock the next card before its own signed profile lookup', () => {
   const h = harness(privateRoute); h.mount({ pns: 'first-card' }); h.page.onHide();
   h.page.queueProfileEntry({ pns: 'next-card' });
   h.storage.token = 'same-account';
   h.navigations[0].events.privateNoteProfileConfirmed({ token: 'same-account', userID: 9 });
   h.page.onShow();
   assert.deepEqual(h.calls, []);
-  assert.equal(h.navigations[1].url, '/pages/login/login?from=share-view');
-  returnFromPrivateLogin(h, 'same-account');
+  assert.equal(h.navigations.length, 1);
+  h.requests.at(-1).success({ statusCode: 200, data: { code: 0, data: completeReader } });
   assert.equal(h.calls[0][1].pns, 'next-card');
+  assert.equal(h.page.__privateNoteIdentity.shareToken, 'next-card');
 });
 
 test('a private card can retry if opening login fails', () => {

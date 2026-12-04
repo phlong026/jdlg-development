@@ -7,10 +7,10 @@ const ts = require('./report-runtime')('typescript');
 
 const root = path.resolve(__dirname, '..');
 
-test('专属分享在同一资料表单说明用途并使用确认查看按钮', () => {
+test('首次补充资料时说明此后打开设计师分享会自动登记', () => {
   const login = fs.readFileSync(path.join(root, 'miniprogram/pages/login/login.wxml'), 'utf8');
   const guard = fs.readFileSync(path.join(root, 'miniprogram/components/nickname-guard/nickname-guard.wxml'), 'utf8');
-  assert.match(login, /确认后，设计师可以看到你的头像、昵称和本次查看时间/);
+  assert.match(login, /今后打开笔记或方案时，分享给你的设计师可以看到你的头像、昵称和查看时间/);
   assert.match(login, /confirm-text="\{\{shareView \? '确认并查看'/);
   assert.match(guard, /\{\{usageText\}\}/);
   assert.match(guard, /confirmText \|\|/);
@@ -231,7 +231,7 @@ for (const extension of ['ts', 'js']) {
     assert.equal(fixture.navigation.length, 0);
   });
 
-  test(`${extension}: 专属分享已有资料仍需确认一次才回传并返回`, async () => {
+  test(`${extension}: 已有头像昵称的客户重新登录后直接返回专属分享`, async () => {
     const fixture = loadLoginPage(extension, {
       pageStack: [{ route: 'pages/projectnoteview/projectnoteview' }, { route: 'pages/login/login' }],
     });
@@ -240,31 +240,20 @@ for (const extension of ['ts', 'js']) {
 
     await fixture.page.handleWechatLogin();
 
-    assert.equal(fixture.guardShows(), 1);
-    assert.equal(fixture.navigation.length, 0);
-    assert.deepEqual(fixture.emitted, []);
-    assert.equal(fixture.guardOptions[0].nickname, '山居用户');
-    assert.equal(fixture.guardOptions[0].avatar, 'https://cdn.example/saved-avatar.png');
-
-    await fixture.page.onNicknameCompleted({ detail: {
-      token: 'login-token',
-      profile: { id: 101, nickname: '山居用户', avatar: 'https://cdn.example/saved-avatar.png' },
-    } });
-
+    assert.equal(fixture.guardShows(), 0);
     assert.deepEqual(fixture.navigation, [{ method: 'navigateBack', delta: 1 }]);
     assert.equal(fixture.emitted.length, 1);
     assert.equal(fixture.emitted[0].name, 'privateNoteProfileConfirmed');
     assert.equal(fixture.emitted[0].detail.token, 'login-token');
     assert.equal(fixture.emitted[0].detail.userID, 101);
-    assert.equal(fixture.requests.filter(request => request.url.endsWith('/profile')).length, 2);
+    assert.equal(fixture.requests.filter(request => request.url.endsWith('/profile')).length, 1);
   });
 
   test(`${extension}: 专属分享确认后的资料回读失败不发送回执`, async () => {
-    const fixture = loadLoginPage(extension);
+    const fixture = loadLoginPage(extension, { profileAvatar: '' });
     fixture.page.onLoad({ from: 'share-view' });
     fixture.page.setData({ agreedPrivacy: true });
     await fixture.page.handleWechatLogin();
-    fixture.setServerProfile({ avatar: '' });
 
     await fixture.page.onNicknameCompleted({ detail: {
       token: 'login-token',
@@ -275,21 +264,23 @@ for (const extension of ['ts', 'js']) {
     assert.equal(fixture.navigation.length, 0);
   });
 
-  test(`${extension}: 确认后回读失败再切号，新的账号必须亲自确认`, async () => {
-    const f = loadLoginPage(extension);
+  test(`${extension}: 切号后忽略旧账号表单回调，并用新账号自己的服务端资料恢复`, async () => {
+    const f = loadLoginPage(extension, { profileAvatar: '' });
     f.page.onLoad({ from: 'share-view' });
     f.page.setData({ agreedPrivacy: true });
     await f.page.handleWechatLogin();
     const profile = { id: 101, nickname: '山居用户', avatar: 'https://cdn.example/saved-avatar.png' };
-    f.setServerProfile({ avatar: '' });
     await f.page.onNicknameCompleted({ detail: { token: 'login-token', profile } });
     f.storage.token = 'other-session';
     f.storage.userInfo = { id: 202, token: 'other-session' };
     f.setServerProfile({ ...profile, id: 202 });
-    await f.page.onRetryProfile();
+    await f.page.onNicknameCompleted({ detail: { token: 'login-token', profile } });
     assert.equal(f.emitted.length, 0);
     assert.equal(f.navigation.length, 0);
-    assert.equal(f.guardOptions.at(-1).userID, 202);
+    await f.page.onRetryProfile();
+    assert.equal(f.emitted.length, 1);
+    assert.equal(f.emitted[0].detail.userID, 202);
+    assert.equal(f.emitted[0].detail.token, 'other-session');
   });
 
   for (const route of ['pages/aigenerate/aigenerate', 'pages/aicost/aicost', 'pages/renovationbudget/index']) test(`${extension}: ${route} 微信登录成功后直接返回原表单`, async () => {
