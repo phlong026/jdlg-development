@@ -238,8 +238,9 @@ Page({
       const parsed = tracking.splitPath(target.path, ''), query = parsed.query;
       const keys = ['content_id', 'content_version', 'collection_id', 'collection_version', 'item_position'];
       if (target.route_key !== 'pages/contentreader/contentreader' || parsed.route !== target.route_key || Object.keys(query).length !== keys.length || keys.some(key => query[key] === undefined) || !/^[A-Za-z0-9_-]{8,128}$/.test(query.content_id) || !/^[1-9]\d*$/.test(query.content_version) || query.collection_id !== id || Number(query.collection_version) !== version || Number(query.item_position) !== position) throw new Error('作品目标无效');
-      let plain = String(this.options.untracked_share || '') === '1';
-      while (!plain && sameIdentity() && await tracking.waitForCollectionEntry(this, id, version)) {
+      const requiresLogin = target.requires_login === true;
+      let plain = !requiresLogin && String(this.options.untracked_share || '') === '1';
+      while (!requiresLogin && !plain && sameIdentity() && await tracking.waitForCollectionEntry(this, id, version)) {
         if (sequence !== this.loadSequence) return;
         const choice = await new Promise((resolve, reject) => wx.showModal({
           title: '暂未确认分享来源', content: '可重试连接，或仅浏览这篇作品。仅浏览不会记录本次作品访问。',
@@ -250,8 +251,11 @@ Page({
         if (!plain && !choice.confirm) { this.setData({ opening: -1 }); return; }
       }
       if (sequence !== this.loadSequence) return;
-      const token = plain || !sameIdentity() ? '' : tracking.collectionToken(this, id, version);
-      const path = target.path + (plain ? '&untracked_share=1' : token ? '&st=' + encodeURIComponent(token) : '');
+      const verifiedToken = plain || !sameIdentity() ? '' : tracking.collectionToken(this, id, version);
+      const inboundToken = /^[A-Za-z0-9_-]{8,128}$/.test(String(this.options.st || '')) ? String(this.options.st) : '';
+      const token = requiresLogin ? verifiedToken || inboundToken : verifiedToken;
+      const handoff = requiresLogin && token === inboundToken && /^[A-Za-z0-9_-]{43}$/.test(String(this.options.ht || '')) ? String(this.options.ht) : '';
+      const path = target.path + (plain ? '&untracked_share=1' : token ? '&st=' + encodeURIComponent(token) + (handoff ? '&ht=' + encodeURIComponent(handoff) : '') : '');
       this.setData({ opening: -1 });
       tracking.emit(this, 'content_click', { target_content_id: query.content_id, component_key: 'collection_item', action_key: 'open_content' });
       wx.navigateTo({ url: path, fail: () => this.setData({ error: '作品打开失败，请重试' }) });

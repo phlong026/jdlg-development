@@ -15,7 +15,7 @@ const version = 2;
 const itemPath = '/' + child + '?collection_id=' + id + '&collection_version=2&content_id=source-AA&content_version=1&item_position=0';
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
-function fixture({ token = 'B-share', choices = [] } = {}) {
+function fixture({ token = 'B-share', choices = [], requiresLogin = false } = {}) {
   let page, resolveEntry, rejectEntry, account = 'customer-C';
   const navigations = [], prompts = [], requests = [];
   const sdk = createTracker({
@@ -29,7 +29,7 @@ function fixture({ token = 'B-share', choices = [] } = {}) {
   });
   const tracking = { splitPath, captureEntryValidity() { const before = account; return () => account === before; }, collectionToken: (...args) => sdk.collectionToken(...args),
     waitForCollectionEntry: (...args) => sdk.waitForCollectionEntry(...args), emit() {} };
-  const api = { openPublishedItem: async () => ({ route_key: child, path: itemPath }) };
+  const api = { openPublishedItem: async () => ({ route_key: child, path: itemPath, requires_login: requiresLogin }) };
   const wx = { navigateTo({ url }) { navigations.push(url); },
     showModal(options) {
       prompts.push(options);
@@ -66,6 +66,15 @@ test('未带分享凭证的直接阅读立即进入作品', async () => {
   await t.open();
   assert.deepEqual(t.navigations, [itemPath]);
   assert.deepEqual(t.prompts, []);
+});
+
+test('工作台子项不等待可选统计确认并保留原分享和交接凭证进入登录门禁', async () => {
+  const handoff = 'h'.repeat(43);
+  const t = fixture({ token: 'original-share', requiresLogin: true });
+  t.page.options = { st: 'original-share', ht: handoff, untracked_share: '1' };
+  await t.open();
+  assert.deepEqual(t.prompts, []);
+  assert.deepEqual(t.navigations, [itemPath + '&st=original-share&ht=' + handoff]);
 });
 
 for (const boundary of ['切换账号', '撤回同意', '分享失效', '页面隐藏']) {

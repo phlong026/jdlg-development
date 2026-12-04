@@ -23,7 +23,7 @@
       <view class="policy-card analytics-card" wx:if="{{policyType === 'privacy'}}">
         <view class="analytics-copy">
           <text class="section-title">访问分析设置</text>
-          <text class="analytics-desc">默认开启。登录后，符合关联条件的访问可能关联账号，授权的内容分享方及运营人员可用于内容效果分析和意向判断。关闭后停止记录访问分析，仍可公开浏览和播放。</text>
+          <text class="analytics-desc">默认开启。登录后，符合关联条件的访问可能关联账号，授权的内容分享方及运营人员可用于内容效果分析和意向判断。关闭后停止记录可选访问分析，仍可公开浏览和播放。打开设计师的笔记或专属方案时，你单独确认的具名查看仍会登记。</text>
           <text class="analytics-unavailable" wx:if="{{!trackingAvailable}}">访问分析设置暂不可用，本次不会记录。</text>
         </view>
         <switch

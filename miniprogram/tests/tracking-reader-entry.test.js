@@ -15,14 +15,16 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const untilReady = async (page, tries = 20) => { for (let i = 0; i < tries && !page.data.contentReady; i++) await settle(); };
 const direct = { content_id: 'content_one', content_version: '1', st: 'original_share' };
 
-function runtime({ failShares = false, accepted = false, deferScene = false, deferConfig = false, deferAccountEntry = false, deferReaderRender = false, profileGate = false, presentation = 'article', customerActions = false, manager = false, alreadyFavorite = false, contentStatus = () => 200 } = {}) {
-  let pageDefinition, appDefinition, currentPage, mono = 1000;
+function runtime({ failShares = false, failRequiredEventOnce = false, failRequiredEntryStatus = 0, failConfigUntilRecovery = false, initialToken = '', accepted = false, declined = false, deferScene = false, deferConfig = false, deferAccountEntry = false, deferReaderRender = false, profileGate = false, requiresLogin = false, presentation = 'article', customerActions = false, manager = false, alreadyFavorite = false, contentStatus = () => 200 } = {}) {
+  let pageDefinition, appDefinition, currentPage, networkListener, configRecovered = !failConfigUntilRecovery, mono = 1000, randomByte = 7;
   const storage = accepted ? { share_tracking_consent_v1: { version: 'v1' } } : {};
+  if(initialToken){storage.token=initialToken;storage.userInfo={id:42,token:initialToken,nickname:'客户',avatar:'https://cdn.example/avatar.png'};}
   const reads = [];
   const navigations = [], navigationRequests = [], favorites = [];
-  const entries = [], events = [], shares = [], pendingScenes = [], pendingConfigs = [], pendingAccountEntries = [], pendingReaderRenders = [], modals = [], shownMenus = [];
+  const entries = [], events = [], eventRequests = [], shares = [], pendingScenes = [], pendingConfigs = [], pendingAccountEntries = [], pendingReaderRenders = [], modals = [], shownMenus = [];
   const configuration = { enabled: true, consent_version: 'v1', privacy_notice: notice };
   if(accepted) storage.share_tracking_consent_choice_v1={accepted:true,explicit:true,version:'v1',notice};
+  if(declined) storage.share_tracking_consent_choice_v1={accepted:false,explicit:true,version:'v1',notice};
   const ok = (request, data) => request.success({ statusCode: 200, data: { code: 0, data } });
   const sceneResult = { route_key: route, content_id: 'content_one', content_version: 1, share_token: 'original_share' };
   const wx = {
@@ -30,7 +32,7 @@ function runtime({ failShares = false, accepted = false, deferScene = false, def
     getStorageSync: key => storage[key],
     setStorageSync: (key, value) => { storage[key] = value; },
     removeStorageSync: key => { delete storage[key]; },
-    getRandomValues: ({ success }) => success({ randomValues: new Uint8Array(24).fill(7).buffer }),
+    getRandomValues: ({ success }) => success({ randomValues: new Uint8Array(24).fill(randomByte++).buffer }),
     getWindowInfo: () => ({ windowWidth: 400, windowHeight: 800 }),
     showModal: options => modals.push(options),
     navigateTo: options => { navigations.push(options.url); navigationRequests.push(options); },
@@ -38,14 +40,17 @@ function runtime({ failShares = false, accepted = false, deferScene = false, def
     ...(customerActions ? { nextTick: callback => queueMicrotask(callback) } : {}),
     showShareMenu: options => shownMenus.push(options),
     hideShareMenu() {},
+    onNetworkStatusChange(listener) { networkListener = listener; },
     ...(presentation === 'video' ? { downloadFile(request) {
       assert.match(request.url, /\/contents\/content_one\/versions\/1\/share-cover\?format=(chat-cover|timeline-cover)$/);
       const format = request.url.split('format=')[1];
       request.success({ statusCode: 200, tempFilePath: 'wxfile://' + format + '.jpg' });
     } } : {}),
     request(request) {
+      if (request.url.endsWith('/api/v1/miniprogram/profile')) return request.success({ statusCode: 200, data: { code: 0, data: { id: 42, nickname: '客户', avatar: 'https://cdn.example/avatar.png' } } });
       const suffix = request.url.split('/api/v1/miniprogram/tracking')[1];
       if (suffix === '/config') {
+        if (!configRecovered) return request.success({ statusCode: 503, data: { code: 503 } });
         if (deferConfig) pendingConfigs.push(request);
         else ok(request, configuration);
         return;
@@ -56,7 +61,8 @@ function runtime({ failShares = false, accepted = false, deferScene = false, def
         return;
       }
       if (suffix === '/entry') {
-        entries.push({ ...request.data });
+        entries.push({ ...request.data, request_account: request.header.token || '' });
+        if (failRequiredEntryStatus && request.data.consent_version === 'workbench_view_v1') return request.success({ statusCode: failRequiredEntryStatus, data: { code: failRequiredEntryStatus } });
         const receipt = {
           entry_token: 'credential_' + entries.length, session_id: 'session_' + entries.length,
           route_key: request.data.route_key, content_id: request.data.content_id,
@@ -73,21 +79,28 @@ function runtime({ failShares = false, accepted = false, deferScene = false, def
         return ok(request, { share_id: 'new-share', share_token: 'outgoing_token' });
       }
       if (suffix === '/events/batch') {
+        eventRequests.push(JSON.parse(JSON.stringify(request.data)));
+        if (failRequiredEventOnce && eventRequests.length === 1) return request.fail({ errMsg: 'offline' });
         events.push(...request.data.events);
         return ok(request, { results: request.data.events.map(event => ({ event_id: event.event_id, status: 'accepted' })) });
       }
-      if (suffix.startsWith('/project-collections/')) { reads.push(suffix); return ok(request, { content_id: 'content_one', version: 1, title: '合集作品', body: '合集正文', media: [] }); }
+      if (suffix.startsWith('/project-collections/')) {
+        reads.push(suffix);
+        if (requiresLogin && !request.header.token) return request.success({ statusCode: 401, data: { code: 401, data: { requires_login: true } } });
+        return ok(request, { content_id: 'content_one', version: 1, title: '合集作品', body: '合集正文', media: [], requires_login: requiresLogin });
+      }
       if (suffix.endsWith('/interactions/favorite')) {
         favorites.push({suffix, account: request.header.token, active: request.data.active});
         return ok(request, {active: request.data.active, count: 1});
       }
       if (suffix.includes('/interactions?')) return ok(request, {favorited: !!request.header.token && alreadyFavorite, favorite_count: alreadyFavorite ? 1 : 0, comments: []});
       if (suffix.startsWith('/contents/')) {
+        if (requiresLogin && !request.header.token) return request.success({ statusCode: 401, data: { code: 401, data: { requires_login: true } }, header: { 'X-Content-Requires-Login': '1' } });
         const status=contentStatus();
         if(status!==200)return request.success({statusCode:status,data:{code:status}});
         const kind = presentation === 'gallery' ? 'image' : 'video';
         const media = presentation === 'article' ? [] : [{ kind, media_id: 'source_asset', url: 'https://media.example.test/work.' + (kind === 'image' ? 'jpg' : 'mp4') }];
-        return ok(request, { owner_id: 'owner-fixture', title: request.data.title || '可读内容', body: '可读正文', presentation, media });
+        return ok(request, { owner_id: 'owner-fixture', title: request.data.title || '可读内容', body: '可读正文', presentation, media, requires_login: requiresLogin });
       }
       throw new Error('Unexpected request ' + suffix);
     }
@@ -128,7 +141,9 @@ function runtime({ failShares = false, accepted = false, deferScene = false, def
         workbenchContext: async () => ({enabled: manager, can_manage: manager, owners: manager ? ['owner-fixture'] : []}),
         request: async requestPath => {
           reads.push(requestPath);
-          return { title: '管理固定版', body: '只读正文', media: [] };
+          const kind = presentation === 'gallery' ? 'image' : 'video';
+          return { title: '管理固定版', body: '只读正文', presentation,
+            media: presentation === 'article' ? [] : [{ kind, media_id: 'source_asset', url: 'https://media.example.test/work.' + (kind === 'image' ? 'jpg' : 'mp4') }] };
         }
       }
       : name.endsWith('/shareImage') ? require(path.join(root, 'utils/shareImage'))
@@ -146,7 +161,7 @@ function runtime({ failShares = false, accepted = false, deferScene = false, def
   };
   currentPage = page;
   return {
-    adapter, page, entries, events, shares, reads, storage, modals, pendingScenes, pendingConfigs, shownMenus, navigations, navigationRequests, favorites,
+    adapter, page, entries, events, eventRequests, shares, reads, storage, modals, pendingScenes, pendingConfigs, shownMenus, navigations, navigationRequests, favorites,
     advance(ms) { mono += ms; },
     releaseAccountEntry(overrides) { assert.ok(pendingAccountEntries.length, 'the original signed /entry is in flight'); pendingAccountEntries.shift()(overrides); },
     finishReaderRender() { assert.ok(pendingReaderRenders.length, 'the reader render callback is pending'); pendingReaderRenders.shift()(); },
@@ -159,6 +174,7 @@ function runtime({ failShares = false, accepted = false, deferScene = false, def
     hide() { page.onHide(); },
     async show() { page.onShow(); await settle(); },
     async switchAccount() { storage.token = 'different-account'; adapter.getSDK().tick(); await settle(); },
+    async restoreNetwork() { configRecovered = true; if (networkListener) networkListener({ isConnected: true }); else page.__retryRequiredBasicView?.(); await settle(); },
     background() { appDefinition.onHide(); page.onHide(); },
     async foregroundAfter(ms) { mono += ms; appDefinition.onShow({}); page.onShow(); await settle(); },
     async external(options) { appDefinition.onShow({ path: route, scene: 1007, query: { ...options } }); page.onShow(); await settle(); },
@@ -181,6 +197,186 @@ for (const options of [direct, { scene: sceneA }]) {
     assert.equal(t.views().at(-1).share_id, 'share:original_share');
   });
 }
+
+test('reader does not create an anonymous entry before its first verified render', async () => {
+  const t = runtime({ accepted: true, deferReaderRender: true });
+  await t.mount(direct);
+  assert.equal(t.entries.length, 0);
+  t.finishReaderRender();
+  await settle();
+  assert.equal(t.entries.length, 1);
+  assert.equal(t.entries[0].share_token, 'original_share');
+});
+
+test('marked reader preserves attribution but creates only the confirmed account entry after login', async () => {
+  const t = runtime({ accepted: true, profileGate: true, requiresLogin: true });
+  await t.mount({ ...direct, ht: 'handoff-one', untracked_share: '1' });
+  await settle();
+  assert.equal(t.entries.length, 0);
+  assert.equal(t.page.data.contentReady, false);
+  const login = t.navigationRequests.at(-1);
+  assert.equal(login.url, '/pages/login/login?from=share-view');
+  t.page.onHide();
+  t.storage.token = 'reader-account';
+  login.events.privateNoteProfileConfirmed({ token: 'reader-account', userID: 42 });
+  t.page.onShow();
+  await untilReady(t.page); await settle();
+  assert.equal(t.page.data.contentReady, true);
+  assert.equal(t.entries.length, 1);
+  assert.equal(t.entries[0].share_token, 'original_share');
+  assert.equal(t.entries[0].handoff_token, 'handoff-one');
+  assert.equal(t.entries[0].request_account, 'reader-account');
+  assert.equal(t.entries[0].consent_version, 'v1');
+  assert.equal(t.entries[0].client_instance.length, 48, 'normal SDK keeps its existing installation id');
+  assert.equal(t.entries.filter(entry => entry.consent_version === 'workbench_view_v1').length, 0);
+  assert.equal(t.views().length, 1);
+});
+
+for (const incoming of [
+  { name: 'direct', options: { ...direct, ht: 'existing-handoff' } },
+  { name: 'collection child', options: { ...direct, ht: 'existing-handoff', collection_id: 'collection_one', collection_version: '2', item_position: '3' } },
+]) test(`already signed-in marked ${incoming.name} reloads its original attribution after confirmation`, async () => {
+  const t = runtime({ accepted: true, initialToken: 'reader-account', profileGate: true, requiresLogin: true });
+  await t.mount(incoming.options);
+  const login = t.navigationRequests.at(-1);
+  t.page.onHide();
+  login.events.privateNoteProfileConfirmed({ token: 'reader-account', userID: 42 });
+  t.page.onShow(); await untilReady(t.page); await settle();
+  assert.equal(t.entries.length, 1);
+  assert.equal(t.entries[0].share_token, 'original_share');
+  assert.equal(t.entries[0].handoff_token, 'existing-handoff');
+  assert.equal(t.entries[0].collection_id, incoming.name === 'direct' ? undefined : 'collection_one');
+  assert.equal(t.views().length, 1);
+});
+
+test('marked legacy plain reader without a share token records a direct named view without inventing a sharer', async () => {
+  const t = runtime({ accepted: true, profileGate: true, requiresLogin: true });
+  await t.mount({ content_id: 'content_one', content_version: '1', untracked_share: '1' });
+  const login = t.navigationRequests.at(-1);
+  t.page.onHide(); t.storage.token = 'reader-account';
+  login.events.privateNoteProfileConfirmed({ token: 'reader-account', userID: 42 });
+  t.page.onShow(); await untilReady(t.page); await settle();
+  assert.equal(t.entries.length, 1);
+  assert.equal(t.entries[0].share_token, undefined);
+  assert.equal(t.entries[0].handoff_token, undefined);
+  assert.equal(t.entries[0].request_account, 'reader-account');
+});
+
+test('marked reader records only its explicitly confirmed basic view when optional analytics is off', async () => {
+  const t = runtime({ declined: true, profileGate: true, requiresLogin: true });
+  await t.mount({ ...direct, ht: 'handoff-one', collection_id: 'collection_one', collection_version: '2', item_position: '3' });
+  const login = t.navigationRequests.at(-1);
+  assert.equal(login.url, '/pages/login/login?from=share-view');
+  t.page.onHide();
+  t.storage.token = 'reader-account';
+  login.events.privateNoteProfileConfirmed({ token: 'reader-account', userID: 42 });
+  t.page.onShow();
+  await untilReady(t.page); await settle();
+  assert.equal(t.page.data.contentReady, true);
+  assert.equal(t.entries.length, 1);
+  assert.equal(t.entries[0].consent_version, 'workbench_view_v1');
+  assert.equal(t.entries[0].page_view_id, undefined);
+  assert.equal(t.entries[0].share_token, 'original_share');
+  assert.equal(t.entries[0].handoff_token, 'handoff-one');
+  assert.equal(t.entries[0].collection_id, 'collection_one');
+  assert.equal(t.entries[0].collection_version, 2);
+  assert.equal(t.entries[0].item_position, undefined, 'item_position remains local because EntryInput rejects unknown fields');
+  assert.equal(t.entries[0].request_account, 'reader-account');
+  const view = t.events.filter(event => event.event_type === 'page_view');
+  assert.equal(view.length, 1);
+  assert.equal(t.entries[0].client_instance, view[0].event_id);
+  assert.equal(view[0].page_view_id, view[0].event_id);
+  assert.equal(t.views().length, 1, 'no visible segments, video progress or page-end analytics are enabled');
+});
+
+test('different inbound shares of the same opted-out content receive different basic-view identifiers', async () => {
+  const t = runtime({ declined: true, profileGate: true, requiresLogin: true });
+  await t.mount(direct);
+  const login = t.navigationRequests.at(-1);
+  t.page.onHide(); t.storage.token = 'reader-account';
+  login.events.privateNoteProfileConfirmed({ token: 'reader-account', userID: 42 });
+  t.page.onShow(); await untilReady(t.page); await settle(); await settle();
+  const first = t.entries[0].client_instance;
+  assert.equal(t.adapter.recordRequiredView(t.page, { ...direct, st: 'second_share' }, 99), true);
+  await settle(); await settle();
+  assert.equal(t.entries.length, 2);
+  assert.notEqual(t.entries[1].client_instance, first);
+  assert.equal(t.entries[1].share_token, 'second_share');
+});
+
+test('acknowledging a new card preserves an older pending named view on this device', async () => {
+  const t = runtime({ declined: true, profileGate: true, requiresLogin: true, failRequiredEventOnce: true });
+  const key = 'workbench_required_view_pending_v1';
+  const older = { identifier: 'older-pending-view-0001', occurred_at: new Date().toISOString(), owner_id: 42, content_key: 'another-card' };
+  t.storage[key] = older;
+  await t.mount(direct);
+  const login = t.navigationRequests.at(-1);
+  t.page.onHide(); t.storage.token = 'reader-account';
+  login.events.privateNoteProfileConfirmed({ token: 'reader-account', userID: 42 });
+  t.page.onShow(); await untilReady(t.page); await settle(); await settle();
+  assert.deepEqual(Array.from(t.storage[key], item => item.identifier), [older.identifier, t.entries[0].client_instance]);
+  await t.restoreNetwork(); await settle(); await settle();
+  assert.equal(t.events.length, 1);
+  assert.deepEqual(Array.from(t.storage[key], item => item.identifier), [older.identifier]);
+});
+
+test('required basic view retries the same single identifier after network recovery', async () => {
+  const t = runtime({ declined: true, profileGate: true, requiresLogin: true, failRequiredEventOnce: true });
+  await t.mount(direct);
+  const login = t.navigationRequests.at(-1);
+  t.page.onHide(); t.storage.token = 'reader-account';
+  login.events.privateNoteProfileConfirmed({ token: 'reader-account', userID: 42 });
+  t.page.onShow(); await untilReady(t.page); await settle(); await settle();
+  assert.equal(t.entries.length, 1);
+  assert.equal(t.eventRequests.length, 1);
+  await t.restoreNetwork(); await settle(); await settle();
+  assert.equal(t.entries.length, 1, 'the accepted entry credential is reused');
+  assert.equal(t.eventRequests.length, 2);
+  assert.equal(JSON.stringify(t.eventRequests[1]), JSON.stringify(t.eventRequests[0]));
+  assert.equal(t.events.length, 1);
+});
+
+test('required basic view does not retry a terminal entry contract rejection', async () => {
+  const t = runtime({ declined: true, profileGate: true, requiresLogin: true, failRequiredEntryStatus: 400 });
+  await t.mount(direct);
+  const login = t.navigationRequests.at(-1);
+  t.page.onHide(); t.storage.token = 'reader-account';
+  login.events.privateNoteProfileConfirmed({ token: 'reader-account', userID: 42 });
+  t.page.onShow(); await untilReady(t.page); await settle(); await settle();
+  assert.equal(t.entries.length, 1);
+  await t.restoreNetwork(); await settle(); await settle();
+  assert.equal(t.entries.length, 1, 'a bad payload is not polled forever');
+  assert.equal(t.storage.workbench_required_view_pending_v1, undefined);
+});
+
+test('marked reader recovers its named view when tracking config returns after the body rendered', async () => {
+  const t = runtime({ failConfigUntilRecovery: true, profileGate: true, requiresLogin: true });
+  await t.mount(direct);
+  const login = t.navigationRequests.at(-1);
+  t.page.onHide(); t.storage.token = 'reader-account';
+  login.events.privateNoteProfileConfirmed({ token: 'reader-account', userID: 42 });
+  t.page.onShow(); await untilReady(t.page); await settle();
+  assert.equal(t.page.data.contentReady, true);
+  assert.equal(t.entries.length, 0, 'a failed config never guesses the active policy');
+  await t.restoreNetwork(); await settle(); await settle(); await settle();
+  assert.equal(t.entries.length, 1);
+  assert.equal(t.entries[0].request_account, 'reader-account');
+  assert.equal(t.entries[0].consent_version, 'v1', 'config recovery resumes the normal named SDK path');
+  assert.equal(t.views().length, 1);
+});
+
+test('required basic view drops a late response after the confirmed account changes', async () => {
+  const t = runtime({ declined: true, profileGate: true, requiresLogin: true, deferAccountEntry: true });
+  await t.mount(direct);
+  const login = t.navigationRequests.at(-1);
+  t.page.onHide(); t.storage.token = 'reader-account';
+  login.events.privateNoteProfileConfirmed({ token: 'reader-account', userID: 42 });
+  t.page.onShow(); await untilReady(t.page); await settle();
+  assert.equal(t.entries.length, 1);
+  await t.switchAccount();
+  t.releaseAccountEntry(); await settle(); await settle();
+  assert.equal(t.events.length, 0, 'the old account credential cannot create a view after switching accounts');
+});
 
 for (const presentation of ['article', 'video']) {
   test('public ' + presentation + ' reader reports once immediately after its first body render', async () => {

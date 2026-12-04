@@ -190,10 +190,10 @@ function showConsentChoices(page, manual=false) {
       const choiceState = consentChoiceState();
       // 三态：已开启 / 用户明确关闭 / 未决（默认开启尚未写入成功）。不能把未决说成用户关闭。
       const statusCopy = choiceState.resolved
-        ? (choiceState.accepted ? '\n\n当前状态：已开启。关闭后停止记录访问，仍可阅读。' : '\n\n当前状态：已关闭。你可以继续阅读，也可以随时重新开启。')
+        ? (choiceState.accepted ? '\n\n当前状态：已开启。关闭后停止记录可选访问分析，仍可阅读。' : '\n\n当前状态：已关闭。你可以继续阅读，也可以随时重新开启。')
         : '\n\n当前状态：未设置。你可以继续阅读，也可以在此设置访问分析。';
       try { wx.showModal({title:'访问分析说明',
-        content:notice+'\n\n登录后，已获访问权限的管理人员可见账号昵称、头像及访问记录；不公开手机号或输入正文。我们默认记录访问与分享数据用于改进服务，可在设置中随时关闭，关闭后不再记录。'+statusCopy,
+        content:notice+'\n\n登录后，已获访问权限的管理人员可见账号昵称、头像及访问记录；不公开手机号或输入正文。我们默认记录访问与分享数据用于改进服务，可在设置中随时关闭，关闭后不再记录这些可选行为。在设计师笔记或方案上单独确认的一次具名查看仍会登记。'+statusCopy,
         showCancel:true,confirmText:active?'保持开启':'开启分析',cancelText:active?'关闭分析':'保持关闭',
         success(result){
           if(result.confirm!==true && result.cancel!==true){syncConsentPageState(target);resolve(false);return;}
@@ -541,6 +541,10 @@ function wrapPage(definition) {
       }
       this.__syncTrackedShareMenus=()=>safely(()=>syncShareMenus(this));
       this.__retryFailedShares=()=>safely(()=>{resetFailedShares(this);syncShareMenus(this);});
+      this.__retryRequiredBasicView=()=>{
+        const configState=this.__requiredViewConfig;if(configState)void recoverRequiredViewConfig(this,configState);
+        const state=this.__requiredBasicView;if(state)void sendRequiredView(this,state);
+      };
       if (!trackedPage(this)) {
         const hidden=[...(!hasCustomAppShare?[NATIVE_SHARE_MENUS[FRIEND]]:[]), ...(!hasCustomTimelineShare?[NATIVE_SHARE_MENUS[TIMELINE]]:[])];
         if (hidden.length) wx.hideShareMenu?.({menus:hidden});
@@ -569,10 +573,14 @@ function wrapPage(definition) {
     resetFailedShares(this);
     const output=invoke('onShow',this,arguments);
     safely(()=>{consentPageVisible(this,!trackingPreview(this));if(!trackingPreview(this))getSDK()?.show(this);updateReady(this);syncShareMenus(this);});
+    this.__retryRequiredBasicView?.();
     return output;
   };
   const hide=(page,unload)=>{
     page.__trackingPageVisible=false;
+    if(page.__requiredBasicView?.timer){clearTimeout(page.__requiredBasicView.timer);page.__requiredBasicView.timer=null;}
+    if(page.__requiredViewConfig?.timer){clearTimeout(page.__requiredViewConfig.timer);page.__requiredViewConfig.timer=null;}
+    if(unload){page.__requiredBasicView=null;page.__requiredViewConfig=null;}
     consentPageVisible(page,false);
     for (const channel of Object.keys(NATIVE_SHARE_MENUS)) {
       const slot=page.__trackingNativeShares?.[channel];
@@ -625,6 +633,7 @@ function install() {
             if (typeof getCurrentPages==='function') {
               const pages=getCurrentPages();
               pages[pages.length-1]?.__retryFailedShares?.();
+              pages[pages.length-1]?.__retryRequiredBasicView?.();
             }
           });
         }
@@ -688,5 +697,145 @@ function waitForCollectionEntry(page, id, version) {
   return s.waitForCollectionEntry(page, id, version, awaitingConfig);
 }
 function captureEntryValidity(){const revision=entryInvalidation,account=safely(()=>String(wx.getStorageSync('token')||''),'');return()=>revision===entryInvalidation&&account===safely(()=>String(wx.getStorageSync('token')||''),'');}
-module.exports={ensureDefaultConsent,waitForCollectionEntry,collectionToken:(page,id,version)=>safely(()=>getSDK().collectionToken(page,id,version),''),observation:page=>safely(()=>getSDK().observation(page),null),observe:(page,listener)=>safely(()=>getSDK().observe(page,listener),()=>{}),captureEntryValidity,install,wrapPage,resolvePageOptions,getSDK,refreshConfig,setConsent,showConsentChoices:(page)=>showConsentChoices(page,true),prepareShare,confirmPreparedShare,shareDiagnostics:page=>safely(()=>shareDiagnostics(page),null),appendToken:sharePath,splitPath,config:()=>config,consentChoice:consentChoiceState,consented:()=>!!enabledConsent(),emit:(page,type,extra)=>safely(()=>sdk&&sdk.emit(page,type,extra)),block:(page,blocked)=>safely(()=>sdk&&sdk.block(page,blocked))};
+const REQUIRED_VIEW_CONSENT='workbench_view_v1';
+const REQUIRED_VIEW_PENDING='workbench_required_view_pending_v1';
+const MAX_PENDING_REQUIRED_VIEWS=64;
+function requiredViewID(){
+ return new Promise((resolve,reject)=>{
+  if(typeof wx.getRandomValues!=='function'){reject(new Error('随机标识能力不可用'));return;}
+  wx.getRandomValues({length:24,success(result){resolve(Array.from(new Uint8Array(result.randomValues)).map(value=>value.toString(16).padStart(2,'0')).join(''));},fail:reject});
+ });
+}
+function requiredViewTokenDigest(value){
+ let first=0x811c9dc5,second=0x9e3779b9;
+ for(const char of String(value||'')){const code=char.charCodeAt(0);first=Math.imul(first^code,0x01000193);second=Math.imul(second^code,0x85ebca6b);}
+ return (first>>>0).toString(16).padStart(8,'0')+(second>>>0).toString(16).padStart(8,'0');
+}
+function requiredViewCurrent(page,state){
+ const choice=consentChoiceState();
+ return page?.__requiredBasicView===state&&page.__trackingPageVisible===true&&page.data?.contentReady===true&&
+  state.account===sessionToken()&&!enabledConsent()&&choice.resolved===true&&choice.accepted===false;
+}
+function scheduleRequiredViewRetry(page,state){
+ if(!requiredViewCurrent(page,state)||state.complete||state.timer)return;
+ state.attempts=(state.attempts||0)+1;
+ const delay=Math.min(30000,1000*2**Math.min(state.attempts-1,5));
+ state.timer=setTimeout(()=>{state.timer=null;void sendRequiredView(page,state);},delay);
+ state.timer?.unref?.();
+}
+function readPendingRequiredViews(){
+ const stored=safely(()=>wx.getStorageSync(REQUIRED_VIEW_PENDING),null);
+ // Earlier clients persisted one pending view as a single object.
+ const records=Array.isArray(stored)?stored:[stored];
+ return records.slice(-MAX_PENDING_REQUIRED_VIEWS).filter(record=>record&&Number.isSafeInteger(record.owner_id)&&record.owner_id>0&&
+  typeof record.content_key==='string'&&/^[A-Za-z0-9_-]{8,128}$/.test(String(record.identifier||''))&&Number.isFinite(Date.parse(record.occurred_at)));
+}
+function savePendingRequiredView(record){
+ const others=readPendingRequiredViews().filter(item=>item.identifier!==record.identifier&&
+  (item.owner_id!==record.owner_id||item.content_key!==record.content_key));
+ safely(()=>wx.setStorageSync(REQUIRED_VIEW_PENDING,[...others,record].slice(-MAX_PENDING_REQUIRED_VIEWS)));
+}
+function clearRequiredViewPending(identifier){
+ const pending=readPendingRequiredViews();
+ const remaining=pending.filter(record=>record.identifier!==identifier);
+ if(remaining.length===pending.length)return;
+ if(remaining.length)safely(()=>wx.setStorageSync(REQUIRED_VIEW_PENDING,remaining));
+ else safely(()=>wx.removeStorageSync(REQUIRED_VIEW_PENDING));
+}
+function retryableRequiredViewError(error){
+ const status=Number(error?.statusCode)||0;
+ return error?.networkError===true||status===429||status>=500;
+}
+function requiredConfigCurrent(page,state){
+ return page?.__requiredViewConfig===state&&page.__trackingPageVisible===true&&page.data?.contentReady===true&&state.account===sessionToken();
+}
+function scheduleRequiredConfigRetry(page,state){
+ if(!requiredConfigCurrent(page,state)||state.timer)return;
+ state.attempts=(state.attempts||0)+1;
+ const delay=Math.min(30000,1000*2**Math.min(state.attempts-1,5));
+ state.timer=setTimeout(()=>{state.timer=null;void recoverRequiredViewConfig(page,state);},delay);
+ state.timer?.unref?.();
+}
+async function recoverRequiredViewConfig(page,state){
+ if(!requiredConfigCurrent(page,state)||state.busy)return false;
+ state.busy=true;
+ try{
+  const value=await refreshConfig();
+  if(!requiredConfigCurrent(page,state))return false;
+  if(value?.configError===true){scheduleRequiredConfigRetry(page,state);return false;}
+  page.__requiredViewConfig=null;
+  if(value?.enabled!==true)return false;
+  if(enabledConsent()){
+   resolvePageOptions(page,state.options,true);
+   getSDK()?.show(page);
+   updateReady(page);
+   return true;
+  }
+  return recordRequiredView(page,state.options,state.generation);
+ }finally{state.busy=false;}
+}
+async function sendRequiredView(page,state){
+ if(!requiredViewCurrent(page,state)||state.complete||state.busy)return false;
+ state.busy=true;
+ let identifier='';
+ try{
+  identifier=await state.identifier;
+  if(!requiredViewCurrent(page,state))return false;
+  if(!state.entry)state.entry=await api.request('/entry','POST',{...state.binding,consent_version:REQUIRED_VIEW_CONSENT,client_instance:identifier},undefined,true);
+  if(!requiredViewCurrent(page,state))return false;
+  const entry=state.entry;
+  if(!entry?.entry_token||!entry.session_id||entry.content_accessible===false||Number(entry.account)!==state.ownerID){state.complete=true;return false;}
+  const event={schema_version:1,sdk_version:'1.0.0',event_id:identifier,event_type:'page_view',occurred_at:state.occurredAt,
+   session_id:entry.session_id,page_view_id:identifier,route_key:state.binding.route_key,share_id:entry.share_id||undefined,
+   content_id:state.binding.content_id,content_version:state.binding.content_version,app_state:'foreground',page_state:'visible'};
+  const result=await api.request('/events/batch','POST',{batch_id:identifier,events:[event]},entry.entry_token,true);
+  if(!requiredViewCurrent(page,state))return false;
+  const status=result?.results?.find(row=>row.event_id===identifier)?.status;
+  if(status==='accepted'||status==='duplicate'){state.complete=true;state.attempts=0;clearRequiredViewPending(identifier);return true;}
+  if(status==='rejected'){state.complete=true;clearRequiredViewPending(identifier);return false;}
+  throw new Error('基础查看记录未确认');
+ }catch(error){
+  if(retryableRequiredViewError(error))scheduleRequiredViewRetry(page,state);
+  else{state.complete=true;if(identifier)clearRequiredViewPending(identifier);}
+  return false;
+ }
+ finally{state.busy=false;}
+}
+function recordRequiredView(page,options={},generation=0){
+ const account=sessionToken(),choice=consentChoiceState();
+ if(!account||enabledConsent()||page?.__trackingPageVisible!==true||page.data?.contentReady!==true)return false;
+ const route=String(page.route||'').replace(/^\//,''),content=routes.binding(route,options),profile=safely(()=>wx.getStorageSync('userInfo')||{},{});
+ if(route!=='pages/contentreader/contentreader'||!content.id||!content.version)return false;
+ const ownerID=profile.token===account?Number(profile.id):0;
+ if(!Number.isSafeInteger(ownerID)||ownerID<=0)return false;
+ const contentKey=JSON.stringify([route,content.id,content.version,content.collection_id||'',content.collection_version||0,options.item_position??-1,requiredViewTokenDigest(options.st),requiredViewTokenDigest(options.ht)]);
+ if(choice.resolved!==true){
+  if(config.configError!==true)return false;
+  const key=JSON.stringify([account,generation,contentKey]);
+  let pending=page.__requiredViewConfig;
+  if(pending?.key!==key){
+   if(pending?.timer)clearTimeout(pending.timer);
+   pending=page.__requiredViewConfig={key,account,generation,options:{...options},busy:false,attempts:0,timer:null};
+  }
+  void recoverRequiredViewConfig(page,pending);
+  return true;
+ }
+ if(choice.accepted!==false)return false;
+ const key=JSON.stringify([account,generation,contentKey]);
+ let state=page.__requiredBasicView;
+ if(state?.key!==key){
+  if(state?.timer)clearTimeout(state.timer);
+  const binding={route_key:route,content_id:content.id,content_version:content.version,
+   share_token:options.st||undefined,handoff_token:options.st&&options.ht||undefined,
+   collection_id:content.collection_id||undefined,collection_version:content.collection_version||undefined};
+  const pending=readPendingRequiredViews().find(item=>item.owner_id===ownerID&&item.content_key===contentKey);
+  const occurredAt=pending?pending.occurred_at:new Date().toISOString();
+  const identifier=pending?Promise.resolve(pending.identifier):requiredViewID();
+  state=page.__requiredBasicView={key,account,ownerID,binding,identifier,occurredAt,entry:null,busy:false,complete:false,attempts:0,timer:null};
+  identifier.then(value=>{if(requiredViewCurrent(page,state))savePendingRequiredView({identifier:value,occurred_at:occurredAt,owner_id:ownerID,content_key:contentKey});},()=>{});
+ }
+ void sendRequiredView(page,state);
+ return true;
+}
+module.exports={ensureDefaultConsent,waitForCollectionEntry,collectionToken:(page,id,version)=>safely(()=>getSDK().collectionToken(page,id,version),''),observation:page=>safely(()=>getSDK().observation(page),null),observe:(page,listener)=>safely(()=>getSDK().observe(page,listener),()=>{}),captureEntryValidity,install,wrapPage,resolvePageOptions,recordRequiredView,getSDK,refreshConfig,setConsent,showConsentChoices:(page)=>showConsentChoices(page,true),prepareShare,confirmPreparedShare,shareDiagnostics:page=>safely(()=>shareDiagnostics(page),null),appendToken:sharePath,splitPath,config:()=>config,consentChoice:consentChoiceState,consented:()=>!!enabledConsent(),emit:(page,type,extra)=>safely(()=>sdk&&sdk.emit(page,type,extra)),block:(page,blocked)=>safely(()=>sdk&&sdk.block(page,blocked))};
 export {};

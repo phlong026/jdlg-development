@@ -20,10 +20,15 @@ function readerActionKey(options = {}) {
         return '';
     return JSON.stringify([id, version, options.collection_id, options.collection_version, options.item_position, options.untracked_share]);
 }
+function readerGateKey(options = {}) {
+    return JSON.stringify([String(options.content_id || ''), Number(options.content_version), String(options.collection_id || ''), Number(options.collection_version) || 0, options.item_position === undefined ? -1 : Number(options.item_position)]);
+}
 function readerFriendPath(options) {
     return '/' + ROUTE + '?content_id=' + encodeURIComponent(options.content_id || '') + '&content_version=' + encodeURIComponent(options.content_version || '');
 }
 function readerErrorFields(error) { return error !== null && (typeof error === 'object' || typeof error === 'function') ? error : {}; }
+function readerRequiresLogin(error) { const details = readerErrorFields(error), status = Number(details.statusCode), code = Number(details.code), operation = String(details.operation || ''); const readerGET = /^\/contents\/[A-Za-z0-9_-]+\/versions\/[1-9]\d*$/.test(operation) || /^\/project-collections\/[A-Za-z0-9_-]+\/versions\/[1-9]\d*\/items\/\d+\/content$/.test(operation); return details.requiresLogin === true || status === 428 || code === 428 || readerGET && (status === 401 || code === 401); }
+function gateReaderContent(page, key) { page.setData({ loading: false, error: '', content: null, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', contentReady: false }); page.requestContentReaderLogin?.(key); }
 function readerErrorMessage(error, fallback) { const message = readerErrorFields(error).message; return typeof message === 'string' && message.length > 0 ? message : fallback; }
 function clearsVerifiedContent(error) { const details = readerErrorFields(error), status = Number(details.statusCode); return [401, 403, 404, 410].includes(status) || [401, 403, 404, 410].includes(Number(details.code)) || details.code === 'MEDIA_IDENTITY_CHANGED' || INVALID_ENTRY_ERRORS.has(String(details.message || '')); }
 function refreshErrorMessage(error) { const details = readerErrorFields(error); if (details.code === 'CONTENT_INVALID' && typeof details.message === 'string')
@@ -174,8 +179,8 @@ Page({
                 delete this.options.st;
                 delete this.options.ht;
             }
-            if (!this.managementPreview)
-                tracking.resolvePageOptions(this, this.options, this.boundEntryGeneration !== entryGeneration);
+            const trackingOptions = { ...this.options };
+            const applyAttribution = this.boundEntryGeneration !== entryGeneration;
             this.boundEntryGeneration = entryGeneration;
             // Only a newly observed external entry may supply attribution. Ordinary
             // foreground content revalidation must not replay a revoked/consumed token.
@@ -198,8 +203,24 @@ Page({
             }
             if (this.managementPreview && inCollection)
                 throw new Error('合集请从合集管理页预览');
-            const contentRequest = this.managementPreview ? workbenchApi.request(workbenchApi.WORKBENCH + '/contents/' + encodeURIComponent(id) + '/versions/' + version) : trackingApi.request(readPath, 'GET', {}, undefined, true);
+            // Both preview flags are URL inputs, never authorization. Preview content
+            // must come from the signed workbench endpoint so an external customer
+            // cannot suppress the login gate or view counting by appending a flag.
+            const contentRequest = preview ? workbenchApi.request(workbenchApi.WORKBENCH + '/contents/' + encodeURIComponent(id) + '/versions/' + version) : trackingApi.request(readPath, 'GET', {}, undefined, true);
             const [configuration, content] = await Promise.all([configurationPromise, contentRequest]);
+            const gateKey = readerGateKey(this.options);
+            if (!preview && content?.requires_login === true && !this.hasConfirmedContentReaderAccess?.(gateKey)) {
+                gateReaderContent(this, gateKey);
+                return;
+            }
+            if (content?.requires_login === true)
+                delete trackingOptions.untracked_share;
+            if (entryGeneration !== this.entryGeneration || this.entryAttributionAllowed === false || !entryValid()) {
+                delete trackingOptions.st;
+                delete trackingOptions.ht;
+            }
+            if (!this.managementPreview)
+                tracking.resolvePageOptions(this, trackingOptions, applyAttribution);
             if (inCollection && (content.content_id !== id || Number(content.version) !== version))
                 throw new Error('合集作品已改变');
             const consentAvailable = configuration.enabled === true && !!configuration.consent_version && !!configuration.privacy_notice;
@@ -218,7 +239,9 @@ Page({
             if (content.cover) {
                 const coverSource = trackingApi.mediaURL(content.cover.url);
                 try {
-                    content.cover = { ...content.cover, url: coverSource ? await resolveReaderMediaURL(coverSource) : '' };
+                    const coverID = content.cover.media_id || content.cover.id;
+                    const coverURL = !this.managementPreview && content.requires_login === true && coverID ? await trackingApi.signedMediaURL?.(coverID) : coverSource ? await resolveReaderMediaURL(coverSource) : '';
+                    content.cover = { ...content.cover, url: coverURL || '' };
                 }
                 catch (error) {
                     if (readerErrorFields(error).code === 'MEDIA_IDENTITY_CHANGED')
@@ -232,15 +255,17 @@ Page({
                 const source = trackingApi.mediaURL(asset.url);
                 if (!/^https:\/\//.test(source || ''))
                     return { ...asset, url: '', preview_error: '素材地址不可用' };
-                if (asset.kind === 'video') {
+                if (asset.kind === 'video' || !this.managementPreview && content.requires_login === true && asset.kind === 'image') {
                     try {
                         const url = this.managementPreview && typeof workbenchApi.workbenchVideoPlayback === 'function'
-                            ? (await workbenchApi.workbenchVideoPlayback(asset.media_id)).url
+                            ? asset.kind === 'video' ? (await workbenchApi.workbenchVideoPlayback(asset.media_id)).url : await trackingApi.signedMediaURL?.(asset.media_id)
                             : await trackingApi.signedMediaURL?.(asset.media_id);
                         if (url)
                             return { ...asset, url };
                     }
                     catch (_) { }
+                    if (!this.managementPreview && content.requires_login === true && asset.kind === 'image')
+                        return { ...asset, url: '', preview_error: '素材加载失败' };
                 }
                 try {
                     const url = await resolveReaderMediaURL(source);
@@ -292,6 +317,8 @@ Page({
             this.setData({ content, media, articleBlocks, presentationView, isDocument, documentTitle, documentTotalPages, documentPages, documentHasMore: isDocument && documentPages.length < documentTotalPages, documentLoadingPage: false, documentPageError: '', mediaErrors, videoStarted, videoSharePreparing, videoShareUnavailable: false, workbenchPreview, loading: false, contentReady: true }, () => {
                 if (this.managementPreview)
                     return;
+                if (content.requires_login === true)
+                    tracking.recordRequiredView?.(this, trackingOptions, entryGeneration);
                 this.observePlayers();
                 if (frameKey && primaryVideo)
                     void this.prepareVideoShareFrame(frameKey, primaryVideo, sequence, inCollection);
@@ -315,6 +342,10 @@ Page({
         catch (error) {
             if (sequence !== this.loadSequence)
                 return;
+            if (!this.managementPreview && readerRequiresLogin(error)) {
+                gateReaderContent(this, readerGateKey(this.options));
+                return;
+            }
             if (this.pendingReaderAction?.account)
                 this.pendingReaderAction = null;
             if (quiet && !clearsVerifiedContent(error)) {

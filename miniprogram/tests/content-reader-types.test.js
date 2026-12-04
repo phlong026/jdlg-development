@@ -97,6 +97,7 @@ for (const [label, rejection, expected] of [
 
 function rejectedLoadReader(options) {
   let definition;
+  const gates = [], trackingResolutions = [];
   const wx = {
     getStorageSync: () => '',
     getWindowInfo: () => ({ windowHeight: 800, statusBarHeight: 20 }),
@@ -106,7 +107,7 @@ function rejectedLoadReader(options) {
     captureEntryValidity: () => () => true,
     consentChoice: () => ({ resolved: true, accepted: false }),
     refreshConfig: async () => ({ enabled: false }),
-    resolvePageOptions() {},
+    resolvePageOptions(_page, resolved) { trackingResolutions.push(resolved); },
   };
   const trackingApi = {
     mediaURL: value => value,
@@ -129,9 +130,37 @@ function rejectedLoadReader(options) {
     options: { content_id: 'content-one', content_version: '1' },
     observers: [],
     pausePlayers() {},
+    requestContentReaderLogin(key) { gates.push(key); return true; },
+    hasConfirmedContentReaderAccess: () => options.confirmed === true,
+    _gates: gates,
+    _trackingResolutions: trackingResolutions,
     setData(values) { Object.assign(this.data, values); },
   });
 }
+
+test('workbench reader gates marked content and 401/428 before rendering or tracking', async () => {
+  for (const response of [
+    async () => ({ title: '待确认笔记', requires_login: true, media: [] }),
+    async () => { throw { statusCode: 401, operation: '/contents/content-one/versions/1' }; },
+    async () => { throw { statusCode: 428, operation: '/contents/content-one/versions/1' }; },
+  ]) {
+    const page = rejectedLoadReader({ request: response });
+    await page.loadContent();
+    assert.deepEqual(page._gates, ['["content-one",1,"",0,-1]']);
+    assert.equal(page.data.contentReady, false);
+    assert.equal(page.data.content, null);
+    assert.equal(page._trackingResolutions.length, 0, 'no anonymous tracking is activated before login');
+  }
+});
+
+test('a genuinely public reader renders first and only then activates tracking', async () => {
+  const page = rejectedLoadReader({ request: async () => ({ title: '公开笔记', body: '正文', media: [] }) });
+  await page.loadContent();
+  assert.deepEqual(page._gates, []);
+  assert.equal(page.data.contentReady, true);
+  assert.equal(page._trackingResolutions.length, 1);
+  assert.equal(page._trackingResolutions[0].content_id, 'content-one');
+});
 
 test('reader still clears verified content after 401 and media identity loss', async () => {
   const unauthorized = rejectedLoadReader({ request: async () => { throw { statusCode: 401 }; } });

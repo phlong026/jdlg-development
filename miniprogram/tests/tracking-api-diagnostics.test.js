@@ -6,7 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 function api(request) {
-  const sandbox = { module: { exports: {} }, wx: { request }, Promise, Error, Number };
+  const sandbox = { module: { exports: {} }, wx: { request }, Promise, Error, Number, Object, String };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../miniprogram/utils/tracking/api.js'), 'utf8'), sandbox);
   return sandbox.module.exports;
 }
@@ -40,4 +40,18 @@ test('network failure is distinguishable without serializing wx error details', 
     assert.doesNotMatch(JSON.stringify(error), /secret|share_token|https:/);
     return true;
   });
+});
+
+test('reader access errors expose only the trusted login marker from body or response header', async () => {
+  for (const response of [
+    { statusCode: 401, data: { code: 401, data: { requires_login: true } } },
+    { statusCode: 428, data: { code: 428 }, header: { 'X-Content-Requires-Login': '1' } },
+  ]) {
+    const tracking = api(options => options.success(response));
+    await assert.rejects(tracking.request('/contents/content-one/versions/1', 'GET'), error => {
+      assert.equal(error.requiresLogin, true);
+      assert.equal(JSON.stringify(error).includes('requires_login'), false);
+      return true;
+    });
+  }
 });

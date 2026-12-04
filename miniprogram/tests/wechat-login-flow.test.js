@@ -10,7 +10,7 @@ const root = path.resolve(__dirname, '..');
 test('专属分享在同一资料表单说明用途并使用确认查看按钮', () => {
   const login = fs.readFileSync(path.join(root, 'miniprogram/pages/login/login.wxml'), 'utf8');
   const guard = fs.readFileSync(path.join(root, 'miniprogram/components/nickname-guard/nickname-guard.wxml'), 'utf8');
-  assert.match(login, /此方案的设计师会看到你的头像、昵称和查看时间/);
+  assert.match(login, /确认后，设计师可以看到你的头像、昵称和本次查看时间/);
   assert.match(login, /confirm-text="\{\{shareView \? '确认并查看'/);
   assert.match(guard, /\{\{usageText\}\}/);
   assert.match(guard, /confirmText \|\|/);

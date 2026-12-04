@@ -55,6 +55,7 @@ function harness(options = {}) {
   const pendingReads = [];
   let reads = 0;
   const trackingCalls = { resolve: 0, refresh: 0, preheat: 0 };
+  const signedMediaCalls = [];
   const tracking = {
     captureEntryValidity: () => () => true,
     resolvePageOptions() { trackingCalls.resolve += 1; },
@@ -67,6 +68,7 @@ function harness(options = {}) {
     ROOT: '/api/v1/miniprogram/tracking',
     resolveReaderOptions: async options => options,
     mediaURL: value => value,
+    signedMediaURL: async id => { signedMediaCalls.push(id); return options.signedMedia?.[id] || ''; },
     downloadDocumentPreviewPage: async (_id, _version, page) => {
       const response = options.documentDownloads?.[page];
       if (response instanceof Error) throw response;
@@ -128,6 +130,7 @@ function harness(options = {}) {
       if (callback) callback.call(this);
     },
     options: { content_id: 'content-0001', content_version: '1' },
+    hasConfirmedContentReaderAccess: () => options.confirmedAccess === true,
     pausePlayers() {}, observePlayers() {},
   });
   return {
@@ -135,9 +138,31 @@ function harness(options = {}) {
     finish: (value, index = 0) => pendingReads[index].resolve(value),
     fail: (error, index = 0) => pendingReads[index].reject(error),
     plays: () => plays, pauses: () => pauses,
-    trackingCalls, shareMenus,
+    trackingCalls, shareMenus, signedMediaCalls,
   };
 }
+
+test('named workbench reader renders image and cover through account-bound shared-image tickets', async () => {
+  const sourceImage = 'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/' + 'i'.repeat(32);
+  const sourceCover = 'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/' + 'c'.repeat(32);
+  const { page, signedMediaCalls } = harness({
+    confirmedAccess: true,
+    signedMedia: {
+      'image-one': 'https://api.jiadilingguang.com/api/v1/shared-image/image-ticket?exp=1&sig=x',
+      'cover-one': 'https://api.jiadilingguang.com/api/v1/shared-image/cover-ticket?exp=1&sig=y',
+    },
+    firstContent: {
+      title: '工作台图文', body: '正文', requires_login: true,
+      cover: { media_id: 'cover-one', url: sourceCover },
+      media: [{ media_id: 'image-one', kind: 'image', url: sourceImage }],
+    },
+  });
+  await page.loadContent();
+  assert.deepEqual(signedMediaCalls, ['cover-one', 'image-one']);
+  assert.match(page.data.content.cover.url, /\/shared-image\/cover-ticket/);
+  assert.match(page.data.media[0].url, /\/shared-image\/image-ticket/);
+  assert.equal(page.data.media[0].local_path, undefined, 'native image consumes the no-header ticket URL directly');
+});
 
 test('authorized management preview reads exact version without initializing tracking or share preheat', async () => {
   const { page, trackingCalls } = harness({ managedContent: { title: '历史固定版', body: '不可变正文', media: [] } });
@@ -150,22 +175,40 @@ test('authorized management preview reads exact version without initializing tra
   assert.equal(Object.keys(page.getFriendSharePayload()).length, 0);
 });
 
-test('workbench preview of a published video loads public interactions without starting a customer visit', async () => {
+test('workbench preview of a published video requires the signed management version before loading interactions', async () => {
+  const workbenchPaths = [];
   const { page, trackingCalls } = harness({
-    firstContent: { title:'已发布视频', presentation:'video', cover: { url:'https://example.test/video-cover.jpg' }, media:[{ kind:'video', media_id:'video-one', url:'https://example.test/video.mp4' }] },
-    workbenchRequest: async () => { throw Error('published workbench preview must read through the public reader'); },
+    workbenchRequest: async path => {
+      workbenchPaths.push(path);
+      return { title:'已发布视频', presentation:'video', cover: { url:'https://example.test/video-cover.jpg' }, media:[{ kind:'video', media_id:'video-one', url:'https://example.test/video.mp4' }] };
+    },
   });
   let interactions = 0;
   page.loadNoteInteractions = () => { interactions++; };
   page.options = { workbench_preview:'1', content_id:'content-0001', content_version:'1' };
   await page.loadContent();
   assert.equal(page.data.contentReady, true);
+  assert.deepEqual(workbenchPaths, ['/api/v1/miniprogram/workbench/contents/content-0001/versions/1']);
   assert.equal(page.data.workbenchPreview, true);
   assert.equal(page.data.presentationView.kind, 'video');
   assert.equal(interactions, 1);
   assert.equal(trackingCalls.refresh, 0, 'preview must not start analytics configuration');
   assert.match(page.getFriendSharePayload().path, /content_id=content-0001&content_version=1$/);
   assert.doesNotMatch(page.getFriendSharePayload().path, /workbench_preview/);
+});
+
+test('an untrusted workbench preview flag cannot fall back to the public reader after management access is denied', async () => {
+  const denied = Object.assign(new Error('forbidden'), { statusCode: 403 });
+  const { page, trackingCalls } = harness({
+    firstContent: { title: '不应泄漏的公开接口正文', body: 'secret', media: [] },
+    workbenchRequest: async () => { throw denied; },
+  });
+  page.options = { workbench_preview: '1', content_id: 'content-0001', content_version: '1' };
+  await page.loadContent();
+  assert.equal(page.data.contentReady, false);
+  assert.equal(page.data.content, null);
+  assert.equal(page.data.error, '内容暂不可访问，可能已撤回或无权限。请重试。');
+  assert.deepEqual(trackingCalls, { resolve: 0, refresh: 0, preheat: 0 });
 });
 
 test('published document loads its first page, appends pages on demand and remains shareable', async () => {

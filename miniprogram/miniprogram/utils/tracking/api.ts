@@ -2,6 +2,13 @@
 'use strict';
 const ROOT = '/api/v1/miniprogram/tracking';
 const ORIGIN = 'https://api.jiadilingguang.com';
+function authenticatedHeaders(path, body = {}) {
+  const token = String(wx.getStorageSync?.('token') || '');
+  if (!token) return {};
+  const auth = require('../parameter');
+  const loginDevice = String(wx.getStorageSync?.('device_fingerprint') || '');
+  return auth.paramsToHeaders(auth.generateRequestParams(token, body, path, loginDevice));
+}
 function request(suffix, method = 'GET', body = {}, credential, authenticated = false, timeout = 8000) {
   const operation = suffix.split('?')[0];
   const path = ROOT + suffix;
@@ -12,14 +19,9 @@ function request(suffix, method = 'GET', body = {}, credential, authenticated = 
   }
   if (credential) header['X-Tracking-Token'] = credential;
   if (authenticated) {
-    const token = String(wx.getStorageSync('token') || '');
-    if (token) {
-      // Existing session authentication binds pass to the already-cached login device value.
-      // Never generate/fingerprint a device here; this value never enters analytics or anonymous IDs.
-      const auth = require('../parameter');
-      const loginDevice = String(wx.getStorageSync('device_fingerprint') || '');
-      header = Object.assign(header, auth.paramsToHeaders(auth.generateRequestParams(token, body, path, loginDevice)));
-    }
+    // Existing session authentication binds pass to the already-cached login device value.
+    // Never generate/fingerprint a device here; this value never enters analytics or anonymous IDs.
+    header = Object.assign(header, authenticatedHeaders(path, body));
   }
   return new Promise((resolve, reject) => wx.request({
     url: ORIGIN + ROOT + suffix, method, data: body, header, timeout,
@@ -29,6 +31,7 @@ function request(suffix, method = 'GET', body = {}, credential, authenticated = 
       else reject(Object.assign(new Error('访问记录服务暂不可用'), {
         statusCode: response.statusCode,
         code: Number.isInteger(result.code) ? result.code : undefined,
+        requiresLogin: result.data?.requires_login === true || Object.keys(response.header || {}).some(key => key.toLowerCase() === 'x-content-requires-login' && String(response.header[key]) === '1'),
         operation
       }));
     }, fail: () => reject(Object.assign(new Error('访问记录网络不可用'), {
@@ -60,11 +63,12 @@ function downloadDocumentPreviewPage(contentID, version, page) {
     return Promise.reject(Object.assign(new Error('文档页码无效'),{statusCode:400}));
   }
   const suffix='/contents/'+encodeURIComponent(id)+'/versions/'+number+'/document-preview/pages/'+pageNumber;
+  const path=ROOT+suffix;
   return new Promise((resolve,reject)=>wx.downloadFile({
-    url:ORIGIN+ROOT+suffix,timeout:60000,
+    url:ORIGIN+path,header:authenticatedHeaders(path),timeout:60000,
     success(result){
       if(result.statusCode===200&&result.tempFilePath)resolve(result.tempFilePath);
-      else reject(Object.assign(new Error('文档页面加载失败'),{statusCode:result.statusCode}));
+      else reject(Object.assign(new Error('文档页面加载失败'),{statusCode:result.statusCode,requiresLogin:result.statusCode===401||result.statusCode===428||Object.keys(result.header||{}).some(key=>key.toLowerCase()==='x-content-requires-login'&&String(result.header[key])==='1'),operation:suffix}));
     },
     fail:()=>reject(Object.assign(new Error('文档页面加载失败'),{networkError:true})),
   }));
@@ -76,7 +80,7 @@ function getDocumentPreview(contentID, version) {
     return Promise.reject(Object.assign(new Error('文档入口无效'),{statusCode:400}));
   }
   const suffix='/contents/'+encodeURIComponent(id)+'/versions/'+number+'/document-preview';
-  return request(suffix, 'GET', {}, undefined, false, 60000);
+  return request(suffix, 'GET', {}, undefined, true, 60000);
 }
 
 module.exports = { request, ROOT, ORIGIN, mediaURL, resolveReaderOptions, signedMediaURL, getDocumentPreview, downloadDocumentPreviewPage };

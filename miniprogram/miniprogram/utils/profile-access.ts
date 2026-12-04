@@ -49,6 +49,11 @@ function privateNoteShare(page) {
   return '';
 }
 
+function contentReaderShare(page) {
+  const route = String(page.route || '').replace(/^\//, '');
+  return route === 'pages/contentreader/contentreader' ? String(page.__contentReaderGateKey || '') : '';
+}
+
 // 登录页用原生 EventChannel 回传本次主动确认。确认只属于打开它的那张卡和账号。
 function openPrivateNoteLogin(page, shareToken) {
   if (!page.__accessVisible || page.__accessDestroyed || page.__privateNoteLogin) return;
@@ -67,6 +72,26 @@ function openPrivateNoteLogin(page, shareToken) {
       if (page.__accessDestroyed || page.__privateNoteLogin !== attempt) return;
       page.__privateNoteLogin = null;
       page.setData({ privateNoteAccessError: '登录页未能打开，请重试' });
+    },
+  });
+}
+
+function openContentReaderLogin(page, contentKey) {
+  if (!page.__accessVisible || page.__accessDestroyed || page.__contentReaderLogin) return;
+  const attempt = { contentKey, hidden: false };
+  page.__contentReaderLogin = attempt;
+  page.__contentReaderIdentity = null;
+  wx.navigateTo({
+    url: '/pages/login/login?from=share-view',
+    events: { privateNoteProfileConfirmed(identity) {
+      if (page.__accessDestroyed || page.__contentReaderLogin !== attempt || contentReaderShare(page) !== contentKey ||
+          !identity?.token || identity.token !== wx.getStorageSync('token') || !Number.isSafeInteger(identity.userID) || identity.userID <= 0) return;
+      page.__contentReaderIdentity = { contentKey, token: identity.token, userID: identity.userID };
+    } },
+    fail() {
+      if (page.__accessDestroyed || page.__contentReaderLogin !== attempt) return;
+      page.__contentReaderLogin = null;
+      wx.showToast({ title: '登录页未能打开，请重试', icon: 'none' });
     },
   });
 }
@@ -90,6 +115,8 @@ function wrapProfileAccess(definition) {
   const redirectToLogin = page => {
     const shareToken = privateNoteShare(page);
     if (shareToken) return openPrivateNoteLogin(page, shareToken);
+    const contentKey = contentReaderShare(page);
+    if (contentKey) return openContentReaderLogin(page, contentKey);
     if (page.__accessRedirecting || page.__accessDestroyed || !page.__accessVisible) return;
     page.__accessRedirecting = true;
     wx.navigateTo({
@@ -133,7 +160,8 @@ function wrapProfileAccess(definition) {
         const sameAccount = Number(cachedProfile.id || 0) === id;
         wx.setStorageSync('userInfo', { ...(sameAccount ? cachedProfile : {}), ...profile, id, token });
         if ((!accountOnly(page) && !hasCompleteProfile(profile)) ||
-            (privateNoteShare(page) && id !== page.__privateNoteIdentity?.userID)) { redirectToLogin(page); return; }
+            (privateNoteShare(page) && id !== page.__privateNoteIdentity?.userID) ||
+            (contentReaderShare(page) && id !== page.__contentReaderIdentity?.userID)) { redirectToLogin(page); return; }
         page.onProfileAccessGranted({ detail: { token, profile } });
       },
       fail() {
@@ -149,6 +177,13 @@ function wrapProfileAccess(definition) {
     if (shareToken) {
       if (page.__privateNoteIdentity?.shareToken !== shareToken || page.__privateNoteIdentity.token !== wx.getStorageSync('token')) {
         return openPrivateNoteLogin(page, shareToken);
+      }
+      return verifyWithoutComponent(page);
+    }
+    const contentKey = contentReaderShare(page);
+    if (contentKey) {
+      if (page.__contentReaderIdentity?.contentKey !== contentKey || page.__contentReaderIdentity.token !== wx.getStorageSync('token')) {
+        return openContentReaderLogin(page, contentKey);
       }
       return verifyWithoutComponent(page);
     }
@@ -182,6 +217,20 @@ function wrapProfileAccess(definition) {
     }
     return true;
   };
+  result.requestContentReaderLogin = function(contentKey) {
+    if (String(this.route || '').replace(/^\//, '') !== 'pages/contentreader/contentreader' || !String(contentKey || '')) return false;
+    this.__contentReaderGateKey = String(contentKey);
+    if (this.__accessVisible && !this.__accessDestroyed) {
+      lock(this);
+      openContentReaderLogin(this, this.__contentReaderGateKey);
+    }
+    return true;
+  };
+  result.hasConfirmedContentReaderAccess = function(contentKey) {
+    const identity = this.__contentReaderIdentity;
+    return contentReaderShare(this) === String(contentKey || '') && identity?.contentKey === String(contentKey || '') &&
+      identity.token === String(wx.getStorageSync('token') || '') && Number.isSafeInteger(identity.userID) && identity.userID > 0;
+  };
   result.retryPrivateNoteAccess = function() {
     if (!privateNoteShare(this)) return;
     this.setData({ privateNoteAccessError: '' });
@@ -211,17 +260,25 @@ function wrapProfileAccess(definition) {
         return;
       }
     }
+    const contentAttempt = this.__contentReaderLogin;
+    if (contentAttempt?.hidden) {
+      this.__contentReaderLogin = null;
+      if (contentAttempt.contentKey === contentReaderShare(this) && !this.__contentReaderIdentity) {
+        wx.navigateBack({ delta: 1, fail: () => wx.switchTab({ url: '/pages/index/index' }) });
+        return;
+      }
+    }
     // 同一账号被覆盖后返回：内容保持挂载、后台静默核验，核验通过后由放行回调
     // 恢复页面生命周期。整页上锁只保留给首次进入、换号和外部入口变化。
     // 公开浏览页恢复时不重核验（乐观放行），直接走下方公开页分支。
-    if (this.__accessSuspended && this.__accessActiveToken === token && !publicBrowse(this) && !privateNoteShare(this)) {
+    if (this.__accessSuspended && this.__accessActiveToken === token && (!publicBrowse(this) || contentReaderShare(this)) && !privateNoteShare(this)) {
       this.__accessSuspended = false;
       verify(this, true);
       return;
     }
     // 公开浏览页乐观放行：无论登录与否先解锁内容，不锁页、不跳登录、
     // 不在此触发资料核验弹窗（资料登记由其它受保护业务页承担）。
-    if (publicBrowse(this)) {
+    if (publicBrowse(this) && !contentReaderShare(this)) {
       this.__accessSuspended = false;
       const previousToken = String(this.__accessActiveToken || '');
       if (previousToken && previousToken !== token) this.__accessReload = this.__accessLoaded === true;
@@ -236,29 +293,32 @@ function wrapProfileAccess(definition) {
     this.__accessMounted = true;
     // 公开浏览页不核验：核验会对未登录用户弹登录面板/对资料不全用户弹
     // 强制补全，把"先浏览"又变成"先授权"。身份页行为不变。
-    if (!publicBrowse(this)) verify(this);
+    if (!publicBrowse(this) || contentReaderShare(this)) verify(this);
   };
   result.onProfileAccessBlocked = function(event) {
     if (!protectedPage(this)) return;
     if (event?.detail?.soft === true) return;
     // 公开浏览页即使收到 gated 也不锁内容（乐观放行语义）。
-    if (!publicBrowse(this)) lock(this);
+    if (!publicBrowse(this) || contentReaderShare(this)) lock(this);
   };
   result.onProfileAccessAppHide = function() {
     if (!protectedPage(this)) return;
     this.__accessVisible = false;
-    if (!publicBrowse(this)) lock(this);
+    if (!publicBrowse(this) || contentReaderShare(this)) lock(this);
   };
   result.onProfileAccessGranted = function(event) {
     const token = wx.getStorageSync('token');
     const shareToken = privateNoteShare(this);
     if (shareToken && (this.__privateNoteIdentity?.shareToken !== shareToken || this.__privateNoteIdentity.token !== token ||
       this.__privateNoteIdentity.userID !== Number(event?.detail?.profile?.id) || !hasCompleteProfile(event?.detail?.profile))) return;
+    const contentKey = contentReaderShare(this);
+    if (contentKey && (this.__contentReaderIdentity?.contentKey !== contentKey || this.__contentReaderIdentity.token !== token ||
+      this.__contentReaderIdentity.userID !== Number(event?.detail?.profile?.id) || !hasCompleteProfile(event?.detail?.profile))) return;
     // optimistic=公开浏览页乐观放行：detail.token 即构造时的当前 token
     // （含未登录的空串），不要求服务端核验结果，其余守卫不变。
     // 边界：optimistic 只服务于三类公开浏览页；其余页面收到该事件一律忽略。
-    if (event?.detail?.optimistic === true && !publicBrowse(this)) return;
-    const optimistic = event?.detail?.optimistic === true && publicBrowse(this) && event?.detail?.token === String(token || '');
+    if (event?.detail?.optimistic === true && (!publicBrowse(this) || contentKey)) return;
+    const optimistic = event?.detail?.optimistic === true && publicBrowse(this) && !contentKey && event?.detail?.token === String(token || '');
     // upgrade=真实核验升级乐观放行：页面已被乐观放行（__accessOptimistic）
     // 时，服务端 authenticated 事件仍需进入以触发换号 reload（-1→真实id），
     // 让数据与 tracking 观察切到登录账号，否则登录后的转发丢失归因。
@@ -269,11 +329,18 @@ function wrapProfileAccess(definition) {
     this.__accessOptimistic = optimistic;
     const revision = this.__accessRevision = (this.__accessRevision || 0) + 1;
     const userID = Number(event?.detail?.profile?.id || 0);
+    // A signed-in public reader starts optimistically with user id 0. When a
+    // marked card is confirmed, reload its original options even though 0 is
+    // falsy; otherwise the lock-induced onHide clears st/ht before the body is
+    // allowed and the named view loses its designer attribution.
+    if (contentKey && upgrade && this.__accessLoaded) this.__accessReload = true;
     if (this.__accessUserID && userID && this.__accessUserID !== userID && !this.__accessReload) {
       this.__accessReload = true;
       this.__accessOptions = { ...this.__accessOptions };
-      delete this.__accessOptions.st;
-      delete this.__accessOptions.scene;
+      if (!contentKey) {
+        delete this.__accessOptions.st;
+        delete this.__accessOptions.scene;
+      }
     }
     this.__accessUserID = userID;
     this.__accessActive = true;
@@ -309,6 +376,9 @@ function wrapProfileAccess(definition) {
     if (nextSignature === this.__accessEntrySignature) return;
     this.__accessEntrySignature = nextSignature;
     this.__accessOptions = { ...(options || {}) };
+    this.__contentReaderGateKey = '';
+    this.__contentReaderIdentity = null;
+    this.__contentReaderLogin = null;
     this.__accessReload = this.__accessLoaded === true;
     if (publicBrowse(this)) {
       // 公开浏览页收到新分享入口：乐观重载生命周期（granted 的 reload
@@ -327,6 +397,7 @@ function wrapProfileAccess(definition) {
     if (!protectedPage(this)) return invoke('onHide', this, arguments);
     this.__accessVisible = false;
     if (this.__privateNoteLogin) this.__privateNoteLogin.hidden = true;
+    if (this.__contentReaderLogin) this.__contentReaderLogin.hidden = true;
     // 被其他页面覆盖时不再整页卸载：已放行内容留在层栈里，返回时走静默核验，
     // 避免每次子页面往返都出现白屏闪烁。安全上锁仍由门禁失败与 App 隐藏负责。
     if (this.__accessActive) {

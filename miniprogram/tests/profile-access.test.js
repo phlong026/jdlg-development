@@ -363,6 +363,25 @@ test('a private package requires the same confirmation before its directory is l
   assert.equal(h.calls[0][1].pps, 'invited-package');
 });
 
+test('a marked public reader upgrades its optimistic mount through the share-view profile confirmation', () => {
+  const h = harness('pages/contentreader/contentreader');
+  h.mount({ content_id: 'content-one', content_version: '3', st: 'share-one', ht: 'handoff-one' });
+  assert.deepEqual(h.calls.map(call => call[0]), ['load', 'show', 'ready']);
+  assert.equal(h.page.requestContentReaderLogin('["content-one",3,"",0,-1]'), true);
+  assert.equal(h.navigations.at(-1).url, '/pages/login/login?from=share-view');
+  h.page.onHide();
+  h.storage.token = 'reader-account';
+  h.navigations.at(-1).events.privateNoteProfileConfirmed({ token: 'reader-account', userID: 9 });
+  h.page.onShow();
+  const request = h.requests.at(-1);
+  assert.ok(request, 'returning reader profile is verified by the server');
+  request.success({ statusCode: 200, data: { code: 0, data: completeReader } });
+  assert.equal(JSON.stringify(h.calls.filter(call => call[0] === 'load').at(-1)[1]), JSON.stringify({
+    content_id: 'content-one', content_version: '3', st: 'share-one', ht: 'handoff-one',
+  }));
+  assert.equal(h.page.hasConfirmedContentReaderAccess('["content-one",3,"",0,-1]'), true);
+});
+
 test('opening a private card goes directly to login and only mounts the original note after profile confirmation', () => {
   const h = harness(privateRoute); h.mount({ pns: 'opaque-share-token' });
   assert.equal(h.navigations.length, 1);
