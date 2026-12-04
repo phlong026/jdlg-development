@@ -243,7 +243,7 @@ Page({
     id: '', loading: true, busy: false, mediaUploadMessage: '', error: '', denied: false, disabled: false, loginRequired: false, context: null,
     title: '', owner_id: '', ownerDisplayName: '', ownerIndex: 0, rights: 'own', source_note: '', source_url: '', cover_media_id: '', revision: 0, version: 0, status: 'draft', body_format: 'article_v2',
     presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoOptionsPanel: '', videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {},
-    galleryDragFrom: -1, galleryDragOffset: 0, galleryShifts: [], galleryScrollLeft: 0, galleryImagePreview: null, editorVideoPreview: null,
+    galleryDragFrom: -1, galleryDragOffset: 0, galleryShifts: [], galleryScrollLeft: 0, galleryImagePreview: null, editorVideoPreview: null, editorVideoLoading: false,
     galleryUploadSlots: [], galleryTags: [], galleryTagInputOpen: false, galleryTagDraft: '',
     videoCoverPicker: null, pendingVideoCover: null, videoCoverPath: '', videoCoverAutoLoading: false,
     blocks: [textBlock('')], renderedBlocks: [], imageBlocks: [], galleryCaptionID: '', videoBlocks: [], media: [], preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false,
@@ -335,7 +335,7 @@ Page({
       const previews = new Set(legacyReadOnly || layoutReadOnly ? associated.map(asset => asset.media_id) : mediaIDs(blocks));
       if (content && content.cover) previews.add(content.cover.media_id);
       const waitsForPreviews = legacyReadOnly || layoutReadOnly || documentReadOnly;
-      const loadedMedia = waitsForPreviews ? await this.loadPrivatePaths(assets, previews, layoutReadOnly ? epoch : undefined) : assets.map(asset => ({ ...asset, local_path: '' }));
+      const loadedMedia = waitsForPreviews ? await this.loadPrivatePaths(assets, previews, epoch) : assets.map(asset => ({ ...asset, local_path: '' }));
       if (!this.current(epoch)) return;
       this._loaded = true;
       const legacyIDs = new Set(associated.map(asset => asset.media_id));
@@ -915,9 +915,11 @@ Page({
     const current = () => !this._unloaded && launch.token === this._token && launch.token === String(wx.getStorageSync('token') || '') && launch.id === this.data.id && launch.signature === this.draftSignature(false) && !this.data.busy && (!this.data.layoutReadOnly || launch.cover);
     if (launch.handled || !current()) return;
     launch.handled = true;
-    let selected = { ...asset };
-    try { selected.local_path = await api.downloadWorkbenchMedia(asset.media_id); }
-    catch (_) { selected.preview_error = '私有媒体预览加载失败'; }
+    const selected = { ...asset };
+    if (asset.kind === 'image') {
+      try { selected.local_path = await api.downloadWorkbenchMedia(asset.media_id); }
+      catch (_) { selected.preview_error = '私有媒体预览加载失败'; }
+    }
     if (!current()) return;
     const media = mergeAssets(this.data.media, [selected]);
     if (launch.cover) { this.applyImageCover(media, asset.media_id); return; }
@@ -1392,7 +1394,7 @@ Page({
     this.setData({ media, ...blockViews(this.data.blocks, media) });
   },
   async hydratePrivatePaths(epoch, items, previews) {
-    const loaded = await this.loadPrivatePaths(items, previews);
+    const loaded = await this.loadPrivatePaths(items.filter(asset => asset.kind !== 'video'), previews);
     if (!this.current(epoch) || !this._loaded) return;
     const paths = new Map(loaded.map(asset => [asset.media_id, asset]));
     const mergePaths = assets => assets.map(asset => {
@@ -1412,7 +1414,7 @@ Page({
       if (missing.length) await this.hydrateGalleryThumbnails(epoch, missing, previews);
       return;
     }
-    const missing = (this.data.media || []).filter(asset => previews.has(asset.media_id) && !asset.local_path && (!this.data.layoutReadOnly || asset.kind !== 'video'));
+    const missing = (this.data.media || []).filter(asset => previews.has(asset.media_id) && !asset.local_path && asset.kind !== 'video');
     if (missing.length) await this.hydratePrivatePaths(epoch, missing, previews);
   },
   async previewMedia(event) {
@@ -1420,7 +1422,9 @@ Page({
     const requestedIndex = Number(event.currentTarget.dataset.index);
     const index = mediaID ? this.data.media.findIndex(item => item.media_id === mediaID) : requestedIndex;
     const asset = this.data.media[index];
-    if (!asset || asset.local_path || this.data.busy) return;
+    if (!asset || this.data.busy) return;
+    if (asset.kind === 'video') return this.openEditorVideo({ currentTarget: { dataset: { mediaId: asset.media_id } } });
+    if (asset.local_path) return;
     const epoch = this._epoch; this.setData({ busy: true, error: '' });
     try {
       const localPath = await api.downloadWorkbenchMedia(asset.media_id);
@@ -1433,18 +1437,28 @@ Page({
   },
   setField(event) { if (!this.prepareInlineEditorMutation()) return; const field = event.currentTarget.dataset.field; this.setData({ [field]: event.detail.value, [`fieldErrors.${field}`]: '', error: '', preview: null, notice: '有未保存修改' }); },
   setVideoLayout(event) { if (!this.prepareInlineEditorMutation()) return; this.setData({ videoLayout: event.currentTarget.dataset.layout === 'douyin' ? 'douyin' : 'channels', error: '', preview: null, notice: '有未保存修改' }); },
-  openEditorVideo(event) {
-    if (!this.sameSaveAccount(this._token)) return;
+  async openEditorVideo(event) {
+    if (!this.sameSaveAccount(this._token) || this.data.editorVideoLoading) return;
     const asset = this.data.media.find(item => item.media_id === event.currentTarget.dataset.mediaId && item.kind === 'video');
-    if (!asset || !asset.local_path) { wx.showToast({ title: '视频未加载，请重试', icon: 'none' }); return; }
+    if (!asset) { wx.showToast({ title: '视频未加载，请重试', icon: 'none' }); return; }
     this.closeEditorVideo();
-    this._videoPreviewSequence = (this._videoPreviewSequence || 0) + 1;
+    const sequence = this._videoPreviewSequence, epoch = this._epoch;
+    const current = () => sequence === this._videoPreviewSequence && !this._unloaded && this.current(epoch);
+    let source = asset.local_path;
+    if (!source) {
+      this.setData({ editorVideoLoading: true });
+      try { source = (await api.workbenchVideoPlayback(asset.media_id)).url; }
+      catch (_) { if (current()) wx.showToast({ title: '视频暂不可播放，请重试', icon: 'none' }); }
+      if (!current()) return;
+      this.setData({ editorVideoLoading: false });
+      if (!source || !this.data.media.some(item => item.media_id === asset.media_id)) return;
+    }
     this.updateVideoCoverPath();
     const width = Number(asset.width) || 0, height = Number(asset.height) || 0;
     const portrait = !width || !height || height > width;
     this.setData({ editorVideoPreview: {
-      id: 'editor-preview-' + this._videoPreviewSequence,
-      src: asset.local_path, poster: this.data.videoCoverPath || asset.poster_path || '',
+      id: 'editor-preview-' + sequence,
+      src: source, poster: this.data.videoCoverPath || asset.poster_path || '',
       portrait, fullscreen: false, fit: portrait ? 'cover' : 'contain',
     } });
   },
@@ -1463,10 +1477,10 @@ Page({
     this.setData({ editorVideoPreview: { ...preview, fullscreen, fit: preview.portrait && !fullscreen ? 'cover' : 'contain' } });
   },
   closeEditorVideo() {
+    this._videoPreviewSequence = (this._videoPreviewSequence || 0) + 1;
     const preview = this.data.editorVideoPreview;
-    if (!preview) return;
-    wx.createVideoContext(preview.id, this).pause();
-    if (!this._unloaded) this.setData({ editorVideoPreview: null });
+    if (preview) wx.createVideoContext(preview.id, this).pause();
+    if (!this._unloaded && (preview || this.data.editorVideoLoading)) this.setData({ editorVideoPreview: null, editorVideoLoading: false });
   },
   editorVideoFailure(event) {
     if (this.data.editorVideoPreview?.id !== event.currentTarget.dataset.previewId) return;
@@ -2143,7 +2157,7 @@ Page({
     const assets = mergeAssets(content.media || [], content.cover || []);
     const layoutHTML = articleDocument(content)?.layout_html;
     const layoutReadOnly = typeof layoutHTML === 'string' && !!layoutHTML;
-    const paths = await this.loadPrivatePaths(assets, new Set(assets.map(asset => asset.media_id)), layoutReadOnly ? this._epoch : undefined);
+    const paths = await this.loadPrivatePaths(assets, new Set(assets.map(asset => asset.media_id)), this._epoch);
     const presentationMedia = articlePreviewMedia(paths);
     const cover = content.cover ? paths.find(asset => asset.media_id === content.cover.media_id) || null : null;
     const presentationContent = cover ? { ...content, cover: { ...(content.cover || {}), url: cover.local_path || '' } } : content;

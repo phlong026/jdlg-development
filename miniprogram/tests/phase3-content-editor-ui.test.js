@@ -1519,6 +1519,34 @@ test('library videos without a thumbnail use a touchable preview card without an
   assert.doesNotMatch(thumbnail, /<video\b/, 'a controls=false native video would intercept the full-screen preview tap');
 });
 
+test('draft video hydration skips the original and tapping the card requests managed playback', async () => {
+  let finishPlayback;
+  const mediaReads = [], ticketReads = [];
+  const { page } = loadEditor({
+    downloadWorkbenchMedia: async id => { mediaReads.push(id); return 'wxfile://original'; },
+    workbenchVideoPlayback(id) { ticketReads.push(id); return new Promise(resolve => { finishPlayback = resolve; }); },
+  });
+  const media = [{ media_id: 'video-one', kind: 'video' }];
+  const blocks = [{ kind: 'video', media_id: 'video-one' }];
+  page._loaded = true;
+  page.setData({ presentation: 'video', media, blocks });
+  await page.hydratePrivatePaths(1, media, new Set(['video-one']));
+  assert.deepEqual(mediaReads, []);
+  assert.deepEqual(ticketReads, []);
+  const tap = { currentTarget: { dataset: { mediaId: 'video-one' } } };
+  const hidden = page.openEditorVideo(tap);
+  assert.deepEqual(ticketReads, ['video-one']);
+  page.onHide();
+  finishPlayback({ url: 'https://example.test/old-ticket' });
+  await hidden;
+  assert.equal(page.data.editorVideoPreview, null);
+  const reopened = page.openEditorVideo(tap);
+  finishPlayback({ url: 'https://example.test/fresh-ticket' });
+  await reopened;
+  assert.equal(page.data.editorVideoPreview.src, 'https://example.test/fresh-ticket');
+  assert.deepEqual(mediaReads, []);
+});
+
 
 test('cancelling the gallery picker is silent while denied access still reports an error', () => {
   const { page, mediaChoosers, toasts } = loadEditor();
