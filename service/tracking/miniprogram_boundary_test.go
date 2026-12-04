@@ -63,6 +63,94 @@ func TestPublishedReadersAreMiniprogramPublicRoutes(t *testing.T) {
 	}
 }
 
+func TestWorkbenchVisitNeedsConfirmedAccountIncludingEarlierAnonymousEntries(t *testing.T) {
+	ctx := context.Background()
+	s, owner := fixture(t)
+	note := publishMaterial(t, s, owner, "公开发布的图文笔记")
+	in := EntryInput{Route: publishedReaderRoute, Content: note.ID, Version: note.Version, Client: "workbench-visitor", Consent: "v1"}
+	old, err := s.EnterMiniprogram(ctx, in, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.SaveContent(ctx, owner, note.ID, Draft{Title: note.Title, Body: "保留旧版分享", Rights: "own", Owner: note.Owner, Revision: note.Revision, ContentOrigin: ContentOriginWorkbench})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.EnterMiniprogram(ctx, in, 0); trackingErrorStatus(err) != http.StatusUnauthorized {
+		t.Errorf("new anonymous entry after workbench mark: %v", err)
+	}
+	if _, err = s.EnterMiniprogram(ctx, in, 81); trackingErrorStatus(err) != http.StatusPreconditionRequired {
+		t.Errorf("entry before profile confirmation: %v", err)
+	}
+	event := ev(s, old, "workbench-old-open", "page_view", s.Now())
+	results, err := s.AcceptMiniprogram(ctx, old.Token, []Event{event}, 0)
+	if err == nil && (len(results) != 1 || results[0].Status != "rejected") {
+		t.Errorf("queued anonymous page view accepted after workbench mark: %#v", results)
+	}
+	complete := MiniprogramProfileAccess{Complete: true}
+	reader, err := s.EnterMiniprogram(ctx, in, 81, complete)
+	if err != nil || reader.Visitor != actorVisitorKey(81) || reader.Version != note.Version {
+		t.Fatalf("named reader of fixed version: %#v %v", reader, err)
+	}
+	event = ev(s, reader, "workbench-confirmed-open", "page_view", s.Now())
+	results, err = s.AcceptMiniprogram(ctx, reader.Token, []Event{event}, 81, complete)
+	if err != nil || len(results) != 1 || results[0].Status != "accepted" {
+		t.Fatalf("confirmed read not accepted: %#v %v", results, err)
+	}
+}
+
+func TestConfirmedWorkbenchViewIsOneNamedOpenWithOptionalAnalysisOff(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	note := publishMaterial(t, s, scope, "客户确认查看的笔记")
+	if _, err := s.SaveContent(ctx, scope, note.ID, Draft{Title: note.Title, Body: "工作台笔记", Rights: "own", Owner: note.Owner, Revision: note.Revision, ContentOrigin: ContentOriginWorkbench}); err != nil {
+		t.Fatal(err)
+	}
+	sender, err := s.CreateConsoleShare(ctx, ShareInput{Route: publishedReaderRoute, Content: note.ID, Version: note.Version, Key: "confirmed-only-share"}, scope.Actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := MiniprogramProfileAccess{Complete: true}
+	in := EntryInput{Route: publishedReaderRoute, Content: note.ID, Version: note.Version, Client: "confirmed-card-open-0001", Consent: "workbench_view_v1", ShareToken: sender["share_token"].(string)}
+	en, err := s.EnterMiniprogram(ctx, in, 84, profile)
+	if err != nil || en.Visitor != actorVisitorKey(84) || en.Share != sender["share_id"] {
+		t.Fatalf("confirmed single open should retain its reader and share: %#v %v", en, err)
+	}
+	event := ev(s, en, in.Client, "page_view", s.Now())
+	event.View = in.Client
+	result, err := s.AcceptMiniprogram(ctx, en.Token, []Event{event, event}, 84, profile)
+	if err != nil || len(result) != 2 || result[0].Status != "accepted" || result[1].Status != "duplicate" {
+		t.Fatalf("expected exactly one named open across retries: %#v %v", result, err)
+	}
+	for _, kind := range []string{"page_view", "visible_segment", "video_progress"} {
+		extra := ev(s, en, "additional-workbench-event", kind, s.Now())
+		extra.View = in.Client
+		got, e := s.AcceptMiniprogram(ctx, en.Token, []Event{extra}, 84, profile)
+		if e == nil && (len(got) != 1 || got[0].Status != "rejected") {
+			t.Fatalf("limited consent accepted another %s: %#v", kind, got)
+		}
+	}
+	if _, err = s.CreateMiniprogramShare(ctx, ShareInput{Route: en.Route, Content: note.ID, Version: note.Version, Key: "basic-open-no-tracking-share"}, en.Token, 84, profile); trackingErrorStatus(err) != http.StatusForbidden {
+		t.Fatalf("one-open consent also allowed a tracking share: %v", err)
+	}
+	homepage := EntryInput{Route: "pages/home/home", Client: in.Client, Consent: in.Consent}
+	if _, err = s.EnterMiniprogram(ctx, homepage, 84, profile); trackingErrorStatus(err) != http.StatusForbidden {
+		t.Fatalf("one-open consent applied to an unrelated page: %v", err)
+	}
+	s.ResolveVisitorProfiles = func(context.Context, []int64) (map[int64]VisitorProfile, error) {
+		return map[int64]VisitorProfile{84: {Nickname: "测试客户", AvatarURL: "https://cdn.example.com/avatar.png"}}, nil
+	}
+	feed, err := s.MyVisitFeed(ctx, scope, scope.Actor, Filter{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := myVisitFeedItems(t, feed)
+	if len(rows) != 1 || rows[0].Visitor.Nickname != "测试客户" || rows[0].Visitor.AvatarURL == "" || rows[0].Visitor.Key != actorVisitorKey(84) ||
+		rows[0].Content != note.ID || rows[0].Version != note.Version || rows[0].View != in.Client || rows[0].ContentPageViews != 1 {
+		t.Fatalf("designer should see exactly the confirmed open: %#v", rows)
+	}
+}
+
 func TestAcceptMiniprogramKeepsAnonymousTokenBoundToPublicAnonymousEntry(t *testing.T) {
 	service := miniprogramBoundaryFixture(t)
 	public, err := service.EnterMiniprogram(context.Background(), EntryInput{Route: "pages/index/index", Client: "client-public-events", Consent: "v1"}, 0)

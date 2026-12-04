@@ -202,7 +202,8 @@ func TestProjectCollectionItemTargetRequiresCurrentManifestMembership(t *testing
 		t.Fatal(err)
 	}
 	target, err := s.OpenPublishedProjectCollectionItem(ctx, draft.ID, published.Version, 0)
-	if err != nil || target["route_key"] != publishedReaderRoute || !strings.Contains(target["path"], "content_id="+source.ID) || strings.Contains(target["path"], "st=") {
+	path, _ := target["path"].(string)
+	if err != nil || target["route_key"] != publishedReaderRoute || !strings.Contains(path, "content_id="+source.ID) || strings.Contains(path, "st=") {
 		t.Fatalf("target=%#v err=%v", target, err)
 	}
 	if _, err = s.OpenPublishedProjectCollectionItem(ctx, draft.ID, published.Version, 1); err == nil {

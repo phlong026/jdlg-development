@@ -89,31 +89,38 @@ func (s *Service) entry(r Repository, token string) (Entry, error) {
 	return en, nil
 }
 func (s *Service) available(ctx context.Context, r Repository, route, content string, version int) error {
+	_, err := s.availableSnapshot(ctx, r, route, content, version)
+	return err
+}
+
+// Native notes return their fixed version and effective access policy. Other
+// pages use the same availability checks but have no native note snapshot.
+func (s *Service) availableSnapshot(ctx context.Context, r Repository, route, content string, version int) (Content, error) {
 	if e := s.Config.validateRoute(route); e != nil {
-		return e
+		return Content{}, e
 	}
 	if route == projectCollectionReaderRoute {
 		_, err := s.projectCollectionVersion(r, content, version)
-		return err
+		return Content{}, err
 	}
-	if route != "pages/contentreader/contentreader" {
+	if route != publishedReaderRoute {
 		if LegacyRoute(route) {
 			_, err := s.resolveLegacy(sourceReadContext(ctx, r), route, content)
 			if err != nil {
-				return err
+				return Content{}, err
 			}
 			if version <= 0 {
-				return fail(404, "原内容版本无效")
+				return Content{}, fail(404, "原内容版本无效")
 			}
-			return nil
+			return Content{}, nil
 		}
 		if content != "" {
-			return fail(400, "此页面不接受内容标识")
+			return Content{}, fail(400, "此页面不接受内容标识")
 		}
-		return nil
+		return Content{}, nil
 	}
-	_, _, err := s.availablePublishedContent(r, content, version)
-	return err
+	_, snapshot, err := s.availablePublishedContent(r, content, version)
+	return snapshot, err
 }
 
 // Callers that need the validated snapshot can reuse these reads within their transaction.
@@ -134,6 +141,14 @@ func (s *Service) availablePublishedContent(r Repository, id string, version int
 	master, err := decode[Content](r, "content", id)
 	if err != nil || master.Status == "revoked" {
 		return empty, empty, fail(404, "内容不可访问")
+	}
+	requiresLogin, err := contentRequiresLoginIn(r, master)
+	if err != nil {
+		return empty, empty, err
+	}
+	if requiresLogin {
+		snapshot.ContentOrigin = ContentOriginWorkbench
+		snapshot.RequiresLogin = true
 	}
 	return master, snapshot, nil
 }
@@ -161,6 +176,10 @@ type MiniprogramProfileAccess struct {
 	Complete bool
 }
 
+// The share-view form separately confirms disclosure of one named open. It
+// does not grant permission to collect optional playback or browsing metrics.
+const workbenchViewConsent = "workbench_view_v1"
+
 func miniprogramProfileAccess(values []MiniprogramProfileAccess) MiniprogramProfileAccess {
 	if len(values) == 0 {
 		return MiniprogramProfileAccess{}
@@ -178,6 +197,19 @@ func requireMiniprogramTrackingProfile(route string, account int64, access Minip
 	return nil
 }
 
+func requireWorkbenchVisitor(note Content, account int64, profile MiniprogramProfileAccess) error {
+	if !ContentRequiresLogin(note) {
+		return nil
+	}
+	if account <= 0 {
+		return fail(http.StatusUnauthorized, "请先登录")
+	}
+	if !profile.Complete {
+		return fail(http.StatusPreconditionRequired, "请先补充头像和昵称")
+	}
+	return nil
+}
+
 // EnterMiniprogram preserves account-bound tracking while limiting a visitor
 // without a verified account to the exact pages approved for public browsing.
 func (s *Service) EnterMiniprogram(ctx context.Context, in EntryInput, account int64, access ...MiniprogramProfileAccess) (Entry, error) {
@@ -187,15 +219,23 @@ func (s *Service) EnterMiniprogram(ctx context.Context, in EntryInput, account i
 	if err := requireMiniprogramTrackingProfile(in.Route, account, miniprogramProfileAccess(access)); err != nil {
 		return Entry{}, err
 	}
-	return s.Enter(ctx, in, account)
+	return s.enter(ctx, in, account, miniprogramProfileAccess(access))
 }
 
 func (s *Service) Enter(ctx context.Context, in EntryInput, account int64) (Entry, error) {
+	return s.enter(ctx, in, account, MiniprogramProfileAccess{})
+}
+
+func (s *Service) enter(ctx context.Context, in EntryInput, account int64, profile MiniprogramProfileAccess) (Entry, error) {
 	var out Entry
 	if !s.Config.Enabled {
 		return out, fail(503, "采集未启用")
 	}
-	if in.Consent != s.Config.ConsentVersion || in.Consent == "" {
+	singleView := in.Consent == workbenchViewConsent
+	if singleView && (in.Route != publishedReaderRoute || in.Previous != "" || in.Anonymous != "" || in.WebSource) {
+		return out, fail(http.StatusForbidden, "本次确认仅用于打开当前工作台笔记")
+	}
+	if !singleView && (in.Consent != s.Config.ConsentVersion || in.Consent == "") {
 		return out, fail(403, "未同意访问记录告知")
 	}
 	if !validID(in.Client) {
@@ -211,8 +251,15 @@ func (s *Service) Enter(ctx context.Context, in EntryInput, account int64) (Entr
 			}
 			in.Version = legacy.Version
 		}
-		if e := s.available(ctx, r, in.Route, in.Content, in.Version); e != nil {
-			return e
+		note, err := s.availableSnapshot(ctx, r, in.Route, in.Content, in.Version)
+		if err != nil {
+			return err
+		}
+		if singleView && !ContentRequiresLogin(note) {
+			return fail(http.StatusForbidden, "本次确认仅用于打开当前工作台笔记")
+		}
+		if err = requireWorkbenchVisitor(note, account, profile); err != nil {
+			return err
 		}
 		collectionOwner, sourceOwner, err := s.validateProjectCollectionEntryContext(ctx, r, in)
 		if err != nil {
@@ -224,11 +271,7 @@ func (s *Service) Enter(ctx context.Context, in EntryInput, account int64) (Entr
 		attribution := "unattributed"
 		self := false
 		if in.Route == publishedReaderRoute {
-			content, err := decode[Content](r, "version", contentKey(in.Content, in.Version))
-			if err != nil {
-				return err
-			}
-			owner = content.Owner
+			owner = note.Owner
 			if collectionOwner != "" {
 				if sourceOwner != owner {
 					return fail(404, "合集作品不可访问")
@@ -299,6 +342,9 @@ func (s *Service) Enter(ctx context.Context, in EntryInput, account int64) (Entr
 				canContinue, err = canContinueProjectCollectionShare(r, old, in, now)
 				if err != nil {
 					return err
+				}
+				if old.ConsentVersion == workbenchViewConsent {
+					canContinue = false
 				}
 				existing, lookup := decode[map[string]string](r, "identity", old.Session)
 				if lookup == nil {
@@ -428,6 +474,9 @@ func (s *Service) createShare(ctx context.Context, in ShareInput, token string, 
 		parent := ""
 		session := ""
 		if en, e := s.entry(r, token); e == nil {
+			if en.ConsentVersion == workbenchViewConsent {
+				return fail(http.StatusForbidden, "单次查看确认不用于分享行为分析")
+			}
 			if en.Account != account {
 				return fail(403, "分享账号与访问上下文不一致")
 			}
@@ -499,14 +548,17 @@ func (s *Service) createShare(ctx context.Context, in ShareInput, token string, 
 // exact. For an original business page each ask queries the source tables.
 type availabilityCheck func(route, content string, version int) error
 
-func (s *Service) batchAvailability(ctx context.Context, r Repository) availabilityCheck {
+func (s *Service) batchAvailability(ctx context.Context, r Repository, account int64, profile *MiniprogramProfileAccess) availabilityCheck {
 	answers := map[string]error{}
 	return func(route, content string, version int) error {
 		key := route + "\x00" + content + "\x00" + strconv.Itoa(version)
 		if err, ok := answers[key]; ok {
 			return err
 		}
-		err := s.available(ctx, r, route, content, version)
+		snapshot, err := s.availableSnapshot(ctx, r, route, content, version)
+		if err == nil && profile != nil {
+			err = requireWorkbenchVisitor(snapshot, account, *profile)
+		}
 		answers[key] = err
 		return err
 	}
@@ -667,7 +719,7 @@ func (s *Service) validateEvent(ctx context.Context, r Repository, en Entry, e *
 	return nil
 }
 func (s *Service) Accept(ctx context.Context, token string, events []Event) ([]Result, error) {
-	return s.accept(ctx, token, events, nil)
+	return s.accept(ctx, token, events, nil, nil)
 }
 
 // AcceptForAccount requires an authenticated account to append events only to
@@ -676,7 +728,7 @@ func (s *Service) AcceptForAccount(ctx context.Context, token string, events []E
 	if account <= 0 {
 		return nil, fail(401, "未登录")
 	}
-	return s.accept(ctx, token, events, func(en Entry) error {
+	return s.accept(ctx, token, events, nil, func(en Entry) error {
 		if en.Account != account || en.Visitor != actorVisitorKey(account) {
 			return fail(403, "采集凭据不属于当前账号")
 		}
@@ -687,16 +739,16 @@ func (s *Service) AcceptForAccount(ctx context.Context, token string, events []E
 // AcceptMiniprogram accepts either the current account's entry token or an
 // anonymous token issued for an approved public browse route.
 func (s *Service) AcceptMiniprogram(ctx context.Context, token string, events []Event, account int64, access ...MiniprogramProfileAccess) ([]Result, error) {
+	profile := miniprogramProfileAccess(access)
 	if account > 0 {
-		profile := miniprogramProfileAccess(access)
-		return s.accept(ctx, token, events, func(en Entry) error {
+		return s.accept(ctx, token, events, &profile, func(en Entry) error {
 			if en.Account != account || en.Visitor != actorVisitorKey(account) {
 				return fail(403, "采集凭据不属于当前账号")
 			}
 			return requireMiniprogramTrackingProfile(en.Route, account, profile)
 		})
 	}
-	return s.accept(ctx, token, events, func(en Entry) error {
+	return s.accept(ctx, token, events, &profile, func(en Entry) error {
 		if en.Account != 0 || !MiniprogramPublicRoute(en.Route) {
 			return fail(403, "采集凭据不属于匿名公开访问")
 		}
@@ -704,7 +756,7 @@ func (s *Service) AcceptMiniprogram(ctx context.Context, token string, events []
 	})
 }
 
-func (s *Service) accept(ctx context.Context, token string, events []Event, authorize func(Entry) error) ([]Result, error) {
+func (s *Service) accept(ctx context.Context, token string, events []Event, profile *MiniprogramProfileAccess, authorize func(Entry) error) ([]Result, error) {
 	out := []Result{}
 	if !s.Config.Enabled {
 		return nil, fail(503, "采集关闭")
@@ -733,9 +785,19 @@ func (s *Service) accept(ctx context.Context, token string, events []Event, auth
 			return err
 		}
 		clockRejected := map[string]int{}
-		available := s.batchAvailability(ctx, r)
+		available := s.batchAvailability(ctx, r, en.Account, profile)
 		for _, e := range events {
 			res := Result{ID: e.ID, Status: "rejected"}
+			if en.ConsentVersion == workbenchViewConsent {
+				if e.Type != "page_view" || e.ID != en.Client || e.View != en.Client {
+					res.Reason = "本次确认仅记录一次打开"
+					out = append(out, res)
+					continue
+				}
+				e = Event{Schema: e.Schema, ID: e.ID, Type: e.Type, View: e.View, Session: e.Session,
+					Route: e.Route, Content: e.Content, Version: e.Version, Share: e.Share,
+					Occurred: e.Occurred, AppState: e.AppState, PageState: e.PageState}
+			}
 			original := e
 			original.Received = time.Time{}
 			fingerprint := hash(string(marshal(original)))

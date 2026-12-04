@@ -79,13 +79,13 @@ func (c Content) DocumentOriginalID() string {
 func (s *Service) PublishedDocument(ctx context.Context, id string, version int) (Content, Asset, error) {
 	var content Content
 	var asset Asset
+	if err := s.Config.validateRoute(publishedReaderRoute); err != nil {
+		return content, asset, err
+	}
 	err := s.readTransaction(ctx, func(r Repository) error {
-		if err := s.available(ctx, r, publishedReaderRoute, id, version); err != nil {
-			return err
-		}
-		snapshot, err := decode[Content](r, "version", contentKey(id, version))
+		_, snapshot, err := s.availablePublishedContent(r, id, version)
 		if err != nil {
-			return fail(404, "文档不可访问")
+			return err
 		}
 		_, assetID, normalizeErr := normalizeDocumentBody(snapshot.Body)
 		if normalizeErr != nil || snapshot.Type != "document" || snapshot.BodyFormat != "document_v1" {

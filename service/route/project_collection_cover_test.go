@@ -44,7 +44,7 @@ func newPublishedCollectionCoverRouter(t *testing.T, scope tracking.Scope) (*gin
 	return router, svc, source
 }
 
-func publishCollectionCoverFixture(t *testing.T, svc *tracking.Service, objects *testPrivateObjects, scope tracking.Scope, suffix string, kind string, mime string, data []byte) publishedCollectionCoverFixture {
+func publishCollectionCoverFixture(t *testing.T, svc *tracking.Service, objects *testPrivateObjects, scope tracking.Scope, suffix string, kind string, mime string, data []byte, origins ...string) publishedCollectionCoverFixture {
 	t.Helper()
 	mediaID := strings.Repeat(suffix, 32)
 	asset := tracking.Asset{ID: mediaID, Kind: kind, MIME: mime, URL: "/api/v1/miniprogram/tracking/media/" + mediaID}
@@ -65,7 +65,11 @@ func publishCollectionCoverFixture(t *testing.T, svc *tracking.Service, objects 
 		bodyBytes, _ := json.Marshal(map[string]any{"schema": 1, "presentation": "gallery", "blocks": []map[string]string{{"kind": "image", "media_id": mediaID}}})
 		body, coverID = string(bodyBytes), mediaID
 	}
-	draft, err := svc.SaveContent(context.Background(), scope, "", tracking.Draft{Title: "合集封面" + suffix, Body: body, BodyFormat: bodyFormat, Rights: "own", Owner: scope.Owners[0], CoverID: coverID, MediaIDs: []string{mediaID}})
+	origin := ""
+	if len(origins) == 1 {
+		origin = origins[0]
+	}
+	draft, err := svc.SaveContent(context.Background(), scope, "", tracking.Draft{Title: "合集封面" + suffix, Body: body, BodyFormat: bodyFormat, Rights: "own", Owner: scope.Owners[0], CoverID: coverID, MediaIDs: []string{mediaID}, ContentOrigin: origin})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,6 +96,44 @@ func publishCollectionCoverFixture(t *testing.T, svc *tracking.Service, objects 
 	}
 	path := "/public/project-collections/" + collection.ID + "/versions/" + strconv.Itoa(publishedCollection.Version) + "/items/0/media/" + mediaID + "/cover"
 	return publishedCollectionCoverFixture{collection: publishedCollection, content: content, mediaPath: path, source: data}
+}
+
+func TestWorkbenchCollectionOriginalMediaRequiresIdentityButCoverStaysPublic(t *testing.T) {
+	scope := tracking.Scope{Tenant: "workbench-cover-access", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	_, svc, objects := newPublishedCollectionCoverRouter(t, scope)
+	picture := image.NewGray(image.Rect(0, 0, 16, 16))
+	var encoded bytes.Buffer
+	if err := jpeg.Encode(&encoded, picture, nil); err != nil {
+		t.Fatal(err)
+	}
+	fixture := publishCollectionCoverFixture(t, svc, objects, scope, "z", "image", "image/jpeg", encoded.Bytes(), tracking.ContentOriginWorkbench)
+	policy := publicContentIdentityPolicy{
+		auth: func(c *gin.Context) {
+			if c.GetHeader("token") != "valid" {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未登录"})
+				return
+			}
+			c.Set("user_id", int64(41))
+			c.Next()
+		},
+		load: func(context.Context, int64) (miniprogramProfile, error) {
+			return miniprogramProfile{Nickname: "客户", Avatar: "https://cdn.example.com/avatar.png"}, nil
+		},
+	}
+	router := gin.New()
+	registerPublicProjectCollectionHandlers(router.Group("/public"), svc, nil, policy)
+	originalPath := strings.TrimSuffix(fixture.mediaPath, "/cover")
+
+	original := httptest.NewRecorder()
+	router.ServeHTTP(original, httptest.NewRequest(http.MethodGet, originalPath, nil))
+	if original.Code != http.StatusUnauthorized || original.Header().Get("X-Content-Requires-Login") != "1" || bytes.Contains(original.Body.Bytes(), fixture.source) {
+		t.Fatalf("anonymous original = %d headers=%v bytes=%d", original.Code, original.Header(), original.Body.Len())
+	}
+	cover := httptest.NewRecorder()
+	router.ServeHTTP(cover, httptest.NewRequest(http.MethodGet, fixture.mediaPath, nil))
+	if cover.Code != http.StatusOK || cover.Header().Get("Content-Type") != "image/jpeg" || cover.Body.Len() == 0 {
+		t.Fatalf("public cover = %d headers=%v bytes=%d", cover.Code, cover.Header(), cover.Body.Len())
+	}
 }
 
 func TestPublishedProjectCollectionCoverReturnsBoundedJPEGAndRechecksRevocation(t *testing.T) {

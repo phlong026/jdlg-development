@@ -73,6 +73,14 @@ func (c *legacyTxConn) QueryContext(ctx context.Context, q string, args []driver
 	if strings.HasPrefix(q, "SELECT tenant_id FROM tracking_tenant_lock") {
 		return &legacyTestRows{columns: []string{"tenant_id"}, values: []driver.Value{args[0].Value}}, nil
 	}
+	if strings.Contains(q, "FROM tracking_records a") && strings.Contains(q, "a.kind='audit'") {
+		// This fixture contains a platform note with no historical workbench save.
+		if c.pending == nil || ctx.Value(legacyTxContextKey{}) != "request" || len(args) != 3 ||
+			args[0].Value != "org-a" || args[1].Value != "owner-a" || args[2].Value != "content-published" {
+			return nil, errors.New("workbench provenance lookup outside its content or request transaction")
+		}
+		return &legacyTestRows{columns: []string{"found"}, values: []driver.Value{int64(0)}}, nil
+	}
 	if strings.Contains(q, "FROM tracking_records WHERE") {
 		key := fmt.Sprint(args[1].Value, ":", args[2].Value, ":", args[3].Value)
 		return &legacyTestRows{

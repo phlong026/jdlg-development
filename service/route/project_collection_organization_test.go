@@ -59,7 +59,7 @@ func TestProjectCollectionRouteKeepsOldShareAcrossRemovalSourceDeletionAndCleari
 	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
 	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, View: true, Manage: true}
 	router, svc := newWorkbenchHandlerFixture(t, &scope)
-	registerPublicProjectCollectionHandlers(router.Group("/public"), svc, nil)
+	registerPublicProjectCollectionHandlers(router.Group("/public"), svc, nil, completeTestContentIdentityPolicy())
 
 	const directoryRoute = "pages/collectionreader/collectionreader"
 	svc.Config.Routes[directoryRoute] = tracking.Route{Public: true}

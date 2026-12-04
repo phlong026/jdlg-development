@@ -119,7 +119,7 @@ func TestPublishedContentSignedMediaUsesSharedPlaybackTicket(t *testing.T) {
 	}
 	imageIssueResponse := httptest.NewRecorder()
 	router.ServeHTTP(imageIssueResponse, signedPlaybackRequest(t, "/api/v1/miniprogram/tracking/media/"+imageID+"/signed", token, "published-playback-device"))
-	if imageIssueResponse.Code != http.StatusNotFound {
+	if imageIssueResponse.Code != http.StatusOK || !strings.Contains(playbackURL(t, imageIssueResponse.Body.Bytes()), "/api/v1/shared-image/") {
 		t.Fatalf("image playback issue=%d body=%s", imageIssueResponse.Code, imageIssueResponse.Body.String())
 	}
 	rangeRequest := httptest.NewRequest(http.MethodGet, playback, nil)

@@ -1178,7 +1178,7 @@ var ErrProjectCollectionItemUnavailable = fail(404, "合集作品不可访问")
 // after the collection and that fixed source version pass their current checks.
 // It deliberately returns no share token: directory navigation preserves the
 // original collection share through EntryInput instead of minting a child share.
-func (s *Service) OpenPublishedProjectCollectionItem(ctx context.Context, id string, version, position int) (map[string]string, error) {
+func (s *Service) OpenPublishedProjectCollectionItem(ctx context.Context, id string, version, position int) (map[string]any, error) {
 	collection, err := s.ReadPublishedProjectCollection(ctx, id, version)
 	if err != nil {
 		return nil, err
@@ -1190,11 +1190,19 @@ func (s *Service) OpenPublishedProjectCollectionItem(ctx context.Context, id str
 	if !item.Available || item.RouteKey != publishedReaderRoute || !validID(item.ContentID) || item.ContentVersion < 1 {
 		return nil, ErrProjectCollectionItemUnavailable
 	}
+	content, err := s.ReadPublishedProjectCollectionItemContent(ctx, id, version, position)
+	if err != nil {
+		return nil, err
+	}
 	query := url.Values{
 		"content_id": {item.ContentID}, "content_version": {strconv.Itoa(item.ContentVersion)},
 		"collection_id": {id}, "collection_version": {strconv.Itoa(version)}, "item_position": {strconv.Itoa(position)},
 	}
-	return map[string]string{"route_key": item.RouteKey, "path": "/" + item.RouteKey + "?" + query.Encode()}, nil
+	return map[string]any{
+		"route_key":      item.RouteKey,
+		"path":           "/" + item.RouteKey + "?" + query.Encode(),
+		"requires_login": ContentRequiresLogin(content),
+	}, nil
 }
 
 func projectCollectionMediaPath(id string, version, position int, mediaID string) string {

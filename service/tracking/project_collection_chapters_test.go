@@ -108,7 +108,8 @@ func TestChapterPublicationKeepsSelectedHierarchySnapshot(t *testing.T) {
 		t.Fatalf("historical flat card changed: %#v %v", old, err)
 	}
 	route, err := svc.OpenPublishedProjectCollectionItem(ctx, root.ID, book.Version, 2)
-	if err != nil || !strings.Contains(route["path"], "item_position=2") || !strings.Contains(route["path"], "content_id="+exterior.ID) {
+	path, _ := route["path"].(string)
+	if err != nil || !strings.Contains(path, "item_position=2") || !strings.Contains(path, "content_id="+exterior.ID) {
 		t.Fatalf("chapter position did not resolve to the root snapshot: %#v %v", route, err)
 	}
 	if _, err := svc.RevokeProjectCollection(ctx, scope, root.ID, book.Revision, "撤回本册", "book-revoke-root"); err != nil {

@@ -52,17 +52,18 @@ func TestWorkbenchContentRoutesRecheckInstitutionAuthorization(t *testing.T) {
 	svc := tracking.New(store, tracking.Config{Tenant: "workbench", Enabled: true, ContentEnabled: true, ConsentVersion: "v1", Routes: map[string]tracking.Route{trackingReaderRoute: {Public: true}}})
 	router := gin.New()
 	registerContentWorkbenchRoutes(router.Group("/api/v1"), svc, model.NewUserModel(db), model.NewCodeSessionRedisModel(db, rdb))
-	registerPublicProjectCollectionHandlers(router.Group("/public"), svc, nil)
+	registerPublicProjectCollectionHandlers(router.Group("/public"), svc, nil, completeTestContentIdentityPolicy())
 	owner := tracking.Scope{Tenant: "workbench", Actor: 41, Owners: []string{"designer-41"}, Manage: true}
 	other := tracking.Scope{Tenant: "workbench", Actor: 42, Owners: []string{"designer-42"}, Manage: true}
 	ownedContent := publishCollectionRouteContent(t, svc, owner, "本人作品", "content-auth-own-publish")
 	foreignContent := publishCollectionRouteContent(t, svc, other, "他人作品", "content-auth-other-publish")
 	shareURL := func(content tracking.Content, actor int64) string {
-		entry, err := svc.Enter(ctx, tracking.EntryInput{Route: trackingReaderRoute, Content: content.ID, Version: content.Version, Client: fmt.Sprintf("content-auth-%d", actor), Consent: "v1"}, actor)
+		profile := tracking.MiniprogramProfileAccess{Complete: true}
+		entry, err := svc.EnterMiniprogram(ctx, tracking.EntryInput{Route: trackingReaderRoute, Content: content.ID, Version: content.Version, Client: fmt.Sprintf("content-auth-%d", actor), Consent: "v1"}, actor, profile)
 		if err != nil {
 			t.Fatal(err)
 		}
-		share, err := svc.CreateShare(ctx, tracking.ShareInput{Route: entry.Route, Content: entry.Content, Version: entry.Version, Channel: "app_message", Key: fmt.Sprintf("content-auth-share-%d", actor)}, entry.Token, actor)
+		share, err := svc.CreateMiniprogramShare(ctx, tracking.ShareInput{Route: entry.Route, Content: entry.Content, Version: entry.Version, Channel: "app_message", Key: fmt.Sprintf("content-auth-share-%d", actor)}, entry.Token, actor, profile)
 		if err != nil {
 			t.Fatal(err)
 		}

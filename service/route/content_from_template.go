@@ -130,6 +130,7 @@ func newTemplateContentImportHandler(svc *tracking.Service, lookup func(int64) (
 			Title: title, Body: string(body), BodyFormat: "article_v2", MediaIDs: mediaIDs, CoverID: mediaIDs[0],
 			Rights: rights, Owner: owner, SourceNote: fmt.Sprintf("来自模板广场作品 #%d", template.ID),
 			IdempotencyKey: "import-template-" + base64.RawURLEncoding.EncodeToString(hash[:24]),
+			ContentOrigin:  tracking.ContentOriginWorkbench,
 		})
 		trackingResponse(c, gin.H{"content_id": content.ID, "status": content.Status}, err)
 	}

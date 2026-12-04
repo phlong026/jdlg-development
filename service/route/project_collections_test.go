@@ -52,7 +52,12 @@ func newProjectCollectionRouteFixtureWithProfiles(t *testing.T, scope *tracking.
 	router := gin.New()
 	management := router.Group("/workbench", func(c *gin.Context) { c.Set("workbench.scope", *scope); c.Next() })
 	registerProjectCollectionHandlers(management, svc, profiles)
-	registerPublicProjectCollectionHandlers(router.Group("/public"), svc, profiles)
+	registerPublicProjectCollectionHandlers(router.Group("/public"), svc, profiles, publicContentIdentityPolicy{
+		auth: func(c *gin.Context) { c.Set("user_id", int64(41)); c.Next() },
+		load: func(context.Context, int64) (miniprogramProfile, error) {
+			return miniprogramProfile{Nickname: "测试客户", Avatar: "https://cdn.example.com/avatar.png"}, nil
+		},
+	})
 	return router, svc
 }
 
@@ -369,7 +374,7 @@ func TestPublicProjectCollectionContentKeepsStandaloneAuthorAndReadAvailability(
 				return map[int64]model.UserProfilePresentation{11: {UserID: 11, Nickname: "陈设计师", Avatar: "https://cdn.example.com/author.png"}}, test.profileError
 			}
 			router, svc := newProjectCollectionRouteFixtureWithProfiles(t, &scope, profiles)
-			registerPublicContentReadHandler(router.Group("/public"), svc, profiles)
+			registerPublicContentReadHandler(router.Group("/public"), svc, profiles, completeTestContentIdentityPolicy())
 			source := publishCollectionRouteContent(t, svc, scope, "真实作者的作品", "collection-author-content")
 			ctx := context.Background()
 			collection, err := svc.SaveProjectCollection(ctx, scope, "", tracking.ProjectCollectionDraft{

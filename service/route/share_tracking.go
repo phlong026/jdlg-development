@@ -62,6 +62,15 @@ func validTrackingMediaID(id string) bool {
 	return len(id) == 32 && !strings.ContainsAny(id, "/\\.")
 }
 
+func requirePublicMediaIdentity(c *gin.Context, svc *tracking.Service, access publicContentIdentityPolicy) bool {
+	requiresLogin, err := svc.PublicMediaRequiresLogin(c.Request.Context(), c.Param("id"))
+	if err != nil {
+		trackingResponse(c, nil, err)
+		return false
+	}
+	return !requiresLogin || requirePublicContentIdentity(c, tracking.Content{ContentOrigin: tracking.ContentOriginWorkbench}, access)
+}
+
 func registerTrackingSignedMediaRoute(pub *gin.RouterGroup, svc *tracking.Service, users *model.UserModel, codes *model.CodeSessionRedisModel) {
 	pub.POST("/media/:id/signed", TokenAuthRequired(codes), MiniprogramBannedBlock(users), func(c *gin.Context) {
 		id := c.Param("id")
@@ -69,20 +78,40 @@ func registerTrackingSignedMediaRoute(pub *gin.RouterGroup, svc *tracking.Servic
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusNotFound, Message: "媒体不可访问"})
 			return
 		}
+		if !requirePublicMediaIdentity(c, svc, publicContentIdentityPolicy{
+			auth: func(c *gin.Context) { c.Next() },
+			load: miniprogramProfileLoaderFromModel(model.NewUserProfileModel(users.DB)),
+			verify: func(ctx context.Context, account int64) error {
+				return verifyPublicContentAccount(ctx, users.DB, account)
+			},
+		}) {
+			return
+		}
 		asset, err := svc.Media(c.Request.Context(), nil, id)
 		if err != nil {
 			trackingResponse(c, nil, err)
 			return
 		}
-		if !svc.Config.VideoEnabled {
-			trackingResponse(c, nil, &tracking.Error{Status: http.StatusForbidden, Message: "内容视频暂未开通"})
-			return
+		switch asset.Kind {
+		case "image":
+			if !strings.HasPrefix(asset.MIME, "image/") {
+				trackingResponse(c, nil, &tracking.Error{Status: http.StatusNotFound, Message: "图片不可访问"})
+				return
+			}
+			sharedImagePlaybackResponse(c, sharedVideoPlaybackGrant{Kind: sharedVideoPublished, Actor: GetTokenUserID(c), AssetID: asset.ID})
+		case "video":
+			if !svc.Config.VideoEnabled {
+				trackingResponse(c, nil, &tracking.Error{Status: http.StatusForbidden, Message: "内容视频暂未开通"})
+				return
+			}
+			if err = requireSharedVideo(asset); err != nil {
+				trackingResponse(c, nil, err)
+				return
+			}
+			sharedVideoPlaybackResponse(c, sharedVideoPlaybackGrant{Kind: sharedVideoPublished, Actor: GetTokenUserID(c), AssetID: asset.ID})
+		default:
+			trackingResponse(c, nil, &tracking.Error{Status: http.StatusNotFound, Message: "媒体不可访问"})
 		}
-		if err = requireSharedVideo(asset); err != nil {
-			trackingResponse(c, nil, err)
-			return
-		}
-		sharedVideoPlaybackResponse(c, sharedVideoPlaybackGrant{Kind: sharedVideoPublished, Actor: GetTokenUserID(c), AssetID: asset.ID})
 	})
 }
 
@@ -100,7 +129,8 @@ func trackingResponse(c *gin.Context, v any, e error) {
 }
 
 func miniprogramTrackingProfileAccess(ctx context.Context, load miniprogramProfileLoader, account int64, route string) (tracking.MiniprogramProfileAccess, error) {
-	if account <= 0 || route != "" && tracking.MiniprogramPublicRoute(route) {
+	// A native note can require a verified profile even on its public reader route.
+	if account <= 0 || route != "" && route != "pages/contentreader/contentreader" && tracking.MiniprogramPublicRoute(route) {
 		return tracking.MiniprogramProfileAccess{}, nil
 	}
 	profileCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -712,6 +742,7 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 		if !trackingBind(c, &in) {
 			return
 		}
+		in.ContentOrigin = tracking.ContentOriginWorkbench
 		v, e := svc.SaveContent(c.Request.Context(), sc(c), c.Param("id"), in)
 		trackingResponse(c, v, e)
 	}
@@ -825,7 +856,14 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 		trackingResponse(c, gin.H{"status": status}, e)
 	})
 	pub := v1.Group("/miniprogram/tracking")
-	registerPublicProjectCollectionHandlers(pub, svc, contentProfiles)
+	contentAccess := publicContentIdentityPolicy{
+		auth: TokenAuthRequired(codes),
+		load: miniprogramProfileLoaderFromModel(model.NewUserProfileModel(users.DB)),
+		verify: func(ctx context.Context, account int64) error {
+			return verifyPublicContentAccount(ctx, users.DB, account)
+		},
+	}
+	registerPublicProjectCollectionHandlers(pub, svc, contentProfiles, contentAccess)
 	registerContentInteractionRoutes(pub, svc, users, codes, makeProjectNoteProfileResolver(users.DB))
 	registerTrackingMaterialRoutes(pub, svc, users, codes)
 	registerTrackingMyRoutes(pub, svc, users, codes)
@@ -843,7 +881,7 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 	pub.GET("/config", func(c *gin.Context) {
 		trackingResponse(c, gin.H{"enabled": cfg.Enabled, "content_enabled": cfg.ContentEnabled, "video_enabled": cfg.VideoEnabled, "intent_enabled": cfg.IntentEnabled, "consent_version": cfg.ConsentVersion, "privacy_notice": cfg.PrivacyNotice, "sample_ms": 10000, "max_queue": 500, "ttl_hours": 72}, nil)
 	})
-	registerPublicContentReadHandler(pub, svc, contentProfiles)
+	registerPublicContentReadHandler(pub, svc, contentProfiles, contentAccess)
 	registerTrackingSignedMediaRoute(pub, svc, users, codes)
 	pub.GET("/media/:id/cover", func(c *gin.Context) { serveWorkbenchCover(c, svc, nil) })
 	pub.Match([]string{http.MethodGet, http.MethodHead}, "/media/:id", func(c *gin.Context) {
@@ -852,7 +890,19 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 				trackingResponse(c, nil, &tracking.Error{Status: 403, Message: "媒体签名无效或已过期"})
 				return
 			}
+			requiresLogin, err := svc.PublicMediaRequiresLogin(c.Request.Context(), c.Param("id"))
+			if err != nil {
+				trackingResponse(c, nil, err)
+				return
+			}
+			if requiresLogin {
+				trackingResponse(c, nil, &tracking.Error{Status: http.StatusForbidden, Message: "请登录后重新获取播放凭证"})
+				return
+			}
 			serveTrackingMedia(c, svc, nil)
+			return
+		}
+		if !requirePublicMediaIdentity(c, svc, contentAccess) {
 			return
 		}
 		scope, e := loadTrackingScope(c, users.DB, cfg.Tenant, cfg.DefaultOwner)

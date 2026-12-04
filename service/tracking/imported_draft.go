@@ -13,6 +13,7 @@ func (s *Service) SaveImportedDraft(ctx context.Context, scope Scope, importID s
 	if !validID(importID) {
 		return out, fail(400, "导入任务标识无效")
 	}
+	in.ContentOrigin = ContentOriginWorkbench
 	normalized, err := s.validateDraft(scope, in)
 	if err != nil {
 		return out, err

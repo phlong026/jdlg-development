@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/jpeg"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -23,7 +24,7 @@ type documentPreviewCall struct {
 	page  int
 }
 
-func TestPublishedDocumentPreviewIsPublicWithoutExposingOriginal(t *testing.T) {
+func TestIdentifiedPublishedDocumentPreviewDoesNotExposeOriginal(t *testing.T) {
 	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
 	jpeg := []byte{0xff, 0xd8, 0xff, 0xd9}
 	router, svc := newDocumentPreviewFixture(t, &scope, func(_ context.Context, _ *tracking.Service, asset tracking.Asset, page int) ([]byte, int, error) {
@@ -32,7 +33,7 @@ func TestPublishedDocumentPreviewIsPublicWithoutExposingOriginal(t *testing.T) {
 		}
 		return jpeg, 3, nil
 	})
-	registerPublicContentReadHandler(router.Group("/public"), svc, nil)
+	registerPublicContentReadHandler(router.Group("/public"), svc, nil, completeTestContentIdentityPolicy())
 	draft := saveDocumentPreviewDraft(t, svc, scope, "庭院预算", "application/pdf")
 	preview, err := svc.Preview(context.Background(), scope, draft.ID, draft.Revision)
 	if err != nil {
@@ -94,13 +95,67 @@ func TestPublishedDocumentPreviewIsPublicWithoutExposingOriginal(t *testing.T) {
 	}
 }
 
-func TestPublishedDocumentPreviewPassesGlobalProfileGateOnlyForExactPublicRoutes(t *testing.T) {
+func TestWorkbenchPublishedDocumentPagesRequireCompleteIdentity(t *testing.T) {
 	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
 	jpeg := []byte{0xff, 0xd8, 0xff, 0xd9}
 	_, svc := newDocumentPreviewFixture(t, &scope, func(_ context.Context, _ *tracking.Service, _ tracking.Asset, _ int) ([]byte, int, error) {
 		return jpeg, 2, nil
 	})
-	draft := saveDocumentPreviewDraft(t, svc, scope, "全局门禁", "application/pdf")
+	draft := saveDocumentPreviewDraft(t, svc, scope, "客户文档", "application/pdf")
+	draft, err := svc.SaveContent(context.Background(), scope, draft.ID, tracking.Draft{
+		Title: draft.Title, Body: draft.Body, BodyFormat: draft.BodyFormat, Rights: draft.Rights, Owner: draft.Owner,
+		MediaIDs: []string{draft.DocumentOriginalID()}, Revision: draft.Revision, ContentOrigin: tracking.ContentOriginWorkbench,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := svc.Preview(context.Background(), scope, draft.ID, draft.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := svc.Publish(context.Background(), scope, draft.ID, draft.Revision, preview["preview_token"].(string), "workbench-document-access")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := published["content"].(tracking.Content)
+
+	router := gin.New()
+	registerPublicContentReadHandler(router.Group("/public"), svc, nil, publicContentIdentityPolicy{
+		auth: func(c *gin.Context) {
+			if c.GetHeader("token") != "valid" {
+				c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未登录"})
+				return
+			}
+			c.Set("user_id", int64(41))
+			c.Next()
+		},
+		load: func(context.Context, int64) (miniprogramProfile, error) {
+			return miniprogramProfile{Nickname: "客户", Avatar: "https://cdn.example.com/avatar.png"}, nil
+		},
+	})
+	base := "/public/contents/" + content.ID + "/versions/" + strconv.Itoa(content.Version) + "/document-preview"
+	for _, path := range []string{base, base + "/pages/1"} {
+		anonymous := workbenchRequest(t, router, http.MethodGet, path, nil)
+		if anonymous.Code != http.StatusUnauthorized || anonymous.Header().Get("X-Content-Requires-Login") != "1" {
+			t.Fatalf("anonymous %s = %d headers=%v body=%s", path, anonymous.Code, anonymous.Header(), anonymous.Body.String())
+		}
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("token", "valid")
+		identified := httptest.NewRecorder()
+		router.ServeHTTP(identified, request)
+		if identified.Code != http.StatusOK {
+			t.Fatalf("identified %s = %d %s", path, identified.Code, identified.Body.String())
+		}
+	}
+}
+
+func TestPublishedWorkbenchDocumentPreviewRequiresIdentityOnExactPublicRoutes(t *testing.T) {
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	jpeg := []byte{0xff, 0xd8, 0xff, 0xd9}
+	_, svc := newDocumentPreviewFixture(t, &scope, func(_ context.Context, _ *tracking.Service, _ tracking.Asset, _ int) ([]byte, int, error) {
+		return jpeg, 2, nil
+	})
+	draft := saveDocumentPreviewDraft(t, svc, scope, "全局门禁", "application/pdf", tracking.ContentOriginWorkbench)
 	preview, err := svc.Preview(context.Background(), scope, draft.ID, draft.Revision)
 	if err != nil {
 		t.Fatal(err)
@@ -115,22 +170,24 @@ func TestPublishedDocumentPreviewPassesGlobalProfileGateOnlyForExactPublicRoutes
 	profileReads := 0
 	router := gin.New()
 	v1 := router.Group("/api/v1")
-	v1.Use(miniprogramProfileGateMiddlewares(func(c *gin.Context) {
+	auth := func(c *gin.Context) {
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未登录"})
-	}, func(context.Context, int64) (miniprogramProfile, error) {
+	}
+	load := func(context.Context, int64) (miniprogramProfile, error) {
 		profileReads++
 		return miniprogramProfile{}, nil
-	})...)
+	}
+	v1.Use(miniprogramProfileGateMiddlewares(auth, load)...)
 	public := v1.Group("/miniprogram/tracking")
-	registerPublicContentReadHandler(public, svc, nil)
+	registerPublicContentReadHandler(public, svc, nil, publicContentIdentityPolicy{auth: auth, load: load})
 	public.GET("/contents/:id/versions/:version/document-preview/internal", func(c *gin.Context) {
 		c.Status(http.StatusNoContent)
 	})
 
 	for _, path := range []string{base + "/document-preview", base + "/document-preview/pages/1"} {
 		response := workbenchRequest(t, router, http.MethodGet, path, nil)
-		if response.Code != http.StatusOK {
-			t.Fatalf("published public document %s = %d %s", path, response.Code, response.Body.String())
+		if response.Code != http.StatusUnauthorized || response.Header().Get("X-Content-Requires-Login") != "1" {
+			t.Fatalf("anonymous workbench document %s = %d headers=%v body=%s", path, response.Code, response.Header(), response.Body.String())
 		}
 	}
 	if profileReads != 0 {
@@ -167,7 +224,7 @@ func TestPublicDocumentPreviewLimitsRateConcurrencyAndDuration(t *testing.T) {
 	router, svc := newDocumentPreviewFixture(t, &scope, func(_ context.Context, _ *tracking.Service, _ tracking.Asset, _ int) ([]byte, int, error) {
 		return jpegs, 300, nil
 	})
-	registerPublicContentReadHandler(router.Group("/public"), svc, nil)
+	registerPublicContentReadHandler(router.Group("/public"), svc, nil, completeTestContentIdentityPolicy())
 	draft := saveDocumentPreviewDraft(t, svc, scope, "长文档", "application/pdf")
 	preview, err := svc.Preview(context.Background(), scope, draft.ID, draft.Revision)
 	if err != nil {
@@ -244,7 +301,7 @@ func newDocumentPreviewFixture(t *testing.T, currentScope *tracking.Scope, load 
 	return router, svc
 }
 
-func saveDocumentPreviewDraft(t *testing.T, svc *tracking.Service, scope tracking.Scope, title, mime string) tracking.Content {
+func saveDocumentPreviewDraft(t *testing.T, svc *tracking.Service, scope tracking.Scope, title, mime string, origins ...string) tracking.Content {
 	t.Helper()
 	asset := tracking.Asset{
 		ID: "document-asset-00000000000000001", Kind: "document",
@@ -253,9 +310,13 @@ func saveDocumentPreviewDraft(t *testing.T, svc *tracking.Service, scope trackin
 	if err := svc.AddMedia(context.Background(), scope, asset, "owner-a"); err != nil {
 		t.Fatal(err)
 	}
+	origin := ""
+	if len(origins) == 1 {
+		origin = origins[0]
+	}
 	draft, err := svc.SaveContent(context.Background(), scope, "", tracking.Draft{
 		Title: title, Body: `{"schema":1,"media_id":"document-asset-00000000000000001"}`, BodyFormat: "document_v1",
-		Rights: "own", Owner: "owner-a", MediaIDs: []string{asset.ID},
+		Rights: "own", Owner: "owner-a", MediaIDs: []string{asset.ID}, ContentOrigin: origin,
 	})
 	if err != nil {
 		t.Fatal(err)

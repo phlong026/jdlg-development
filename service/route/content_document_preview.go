@@ -120,7 +120,7 @@ func registerContentDocumentPreviewHandlers(g *gin.RouterGroup, svc *tracking.Se
 	})
 }
 
-func registerPublicDocumentPreviewHandlers(g *gin.RouterGroup, svc *tracking.Service) {
+func registerPublicDocumentPreviewHandlers(g *gin.RouterGroup, svc *tracking.Service, access ...publicContentIdentityPolicy) {
 	loadDocument := func(ctx context.Context, c *gin.Context) (tracking.Content, tracking.Asset, bool) {
 		version, err := strconv.Atoi(c.Param("version"))
 		if err != nil || version < 1 {
@@ -134,6 +134,9 @@ func registerPublicDocumentPreviewHandlers(g *gin.RouterGroup, svc *tracking.Ser
 		}
 		if svc.DocumentPreview == nil {
 			trackingResponse(c, nil, documentPreviewError(documentpreview.ErrUnavailable))
+			return tracking.Content{}, tracking.Asset{}, false
+		}
+		if !requirePublicContentIdentity(c, content, access...) {
 			return tracking.Content{}, tracking.Asset{}, false
 		}
 		return content, asset, true

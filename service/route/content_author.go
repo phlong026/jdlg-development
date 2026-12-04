@@ -3,9 +3,12 @@ package route
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log"
+	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"service/model"
@@ -122,8 +125,74 @@ func readFollowableContentAuthors(ctx context.Context, query model.SQLProfileQue
 	return followable, rows.Err()
 }
 
-func registerPublicContentReadHandler(group *gin.RouterGroup, svc *tracking.Service, profiles projectNoteProfileResolver) {
-	registerPublicDocumentPreviewHandlers(group, svc)
+type publicContentIdentityPolicy struct {
+	auth   gin.HandlerFunc
+	load   miniprogramProfileLoader
+	verify func(context.Context, int64) error
+}
+
+func verifyPublicContentAccount(ctx context.Context, db *sql.DB, account int64) error {
+	if db == nil || account <= 0 {
+		return &tracking.Error{Status: http.StatusUnauthorized, Message: "账号登录状态无效"}
+	}
+	var found int
+	err := tracking.SourceReadDB(ctx, db).QueryRowContext(ctx, `SELECT 1 FROM users WHERE id=? AND user_type='miniprogram' AND COALESCE(status,'active')='active'`, account).Scan(&found)
+	if errors.Is(err, sql.ErrNoRows) {
+		return &tracking.Error{Status: http.StatusUnauthorized, Message: "账号登录状态无效"}
+	}
+	if err != nil {
+		return tracking.ErrUnavailable
+	}
+	return nil
+}
+
+func requirePublicContentIdentity(c *gin.Context, content tracking.Content, access ...publicContentIdentityPolicy) bool {
+	if !tracking.ContentRequiresLogin(content) {
+		return true
+	}
+	c.Header("X-Content-Requires-Login", "1")
+	c.Header("Cache-Control", "private,no-store")
+	if len(access) != 1 || access[0].auth == nil || access[0].load == nil {
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"code": 503, "msg": "用户身份暂时无法核验"})
+		return false
+	}
+	access[0].auth(c)
+	if c.IsAborted() {
+		return false
+	}
+	account := GetTokenUserID(c)
+	if account <= 0 {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"code": 401, "msg": "未登录"})
+		return false
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancel()
+	if access[0].verify != nil {
+		if err := access[0].verify(ctx, account); err != nil {
+			trackingResponse(c, nil, err)
+			return false
+		}
+	}
+	profile, err := access[0].load(ctx, account)
+	if err != nil {
+		log.Printf("[content-access] error reason=profile_read_failed error_type=%T", err)
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"code": 503, "msg": "用户资料暂时无法核验，请重试"})
+		return false
+	}
+	missing := miniprogramProfileMissingFields(profile)
+	if len(missing) > 0 {
+		c.AbortWithStatusJSON(http.StatusPreconditionRequired, gin.H{
+			"code": 428,
+			"msg":  "请先补充头像和昵称",
+			"data": gin.H{"requires_login": true, "profile_required": true, "missing_fields": missing},
+		})
+		return false
+	}
+	return true
+}
+
+func registerPublicContentReadHandler(group *gin.RouterGroup, svc *tracking.Service, profiles projectNoteProfileResolver, access ...publicContentIdentityPolicy) {
+	registerPublicDocumentPreviewHandlers(group, svc, access...)
 	group.GET("/contents/:id/versions/:version/share-cover", func(c *gin.Context) { servePublicContentShareCover(c, svc) })
 	group.GET("/contents/:id/versions/:version", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
@@ -134,11 +203,15 @@ func registerPublicContentReadHandler(group *gin.RouterGroup, svc *tracking.Serv
 		}
 		content, err := svc.ReadContent(c.Request.Context(), c.Param("id"), version)
 		if err == nil {
+			if !requirePublicContentIdentity(c, content, access...) {
+				return
+			}
 			content, err = presentContentAuthor(c.Request.Context(), content, profiles)
 			if err == nil && content.Type == "document" {
 				trackingResponse(c, publicDocumentContent{
 					ContentID: content.ID, ContentVersion: content.Version, Title: content.Title,
 					Type: content.Type, Status: content.Status, BodyFormat: content.BodyFormat, Author: content.Author,
+					RequiresLogin: content.RequiresLogin,
 				}, nil)
 				return
 			}
@@ -155,6 +228,7 @@ type publicDocumentContent struct {
 	Status         string                  `json:"status"`
 	BodyFormat     string                  `json:"body_format"`
 	Author         *tracking.ContentAuthor `json:"author,omitempty"`
+	RequiresLogin  bool                    `json:"requires_login,omitempty"`
 }
 
 func presentContentAuthor(ctx context.Context, content tracking.Content, resolve projectNoteProfileResolver) (tracking.Content, error) {

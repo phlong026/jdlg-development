@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,11 +50,21 @@ var sharedVideoPlaybackGrants = struct {
 
 func issueSharedVideoPlayback(grant sharedVideoPlaybackGrant) (string, time.Time, error) {
 	expiresAt := time.Now().Add(sharedVideoPlaybackTTL).UTC()
-	path, err := issueSharedVideoPlaybackAt(grant, expiresAt)
+	path, err := issueSharedPlaybackAt(grant, expiresAt, "/api/v1/shared-video/")
 	return path, expiresAt, err
 }
 
 func issueSharedVideoPlaybackAt(grant sharedVideoPlaybackGrant, expiresAt time.Time) (string, error) {
+	return issueSharedPlaybackAt(grant, expiresAt, "/api/v1/shared-video/")
+}
+
+func issueSharedImagePlayback(grant sharedVideoPlaybackGrant) (string, time.Time, error) {
+	expiresAt := time.Now().Add(sharedVideoPlaybackTTL).UTC()
+	path, err := issueSharedPlaybackAt(grant, expiresAt, "/api/v1/shared-image/")
+	return path, expiresAt, err
+}
+
+func issueSharedPlaybackAt(grant sharedVideoPlaybackGrant, expiresAt time.Time, prefix string) (string, error) {
 	var raw [16]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return "", err
@@ -75,7 +86,7 @@ func issueSharedVideoPlaybackAt(grant sharedVideoPlaybackGrant, expiresAt time.T
 	sharedVideoPlaybackGrants.items[key] = grant
 	sharedVideoPlaybackGrants.Unlock()
 	expires := grant.ExpiresAt.Unix()
-	path := "/api/v1/shared-video/" + ticket + "?exp=" + strconv.FormatInt(expires, 10) + "&sig=" + trackingMediaSignature(ticket, expires)
+	path := prefix + ticket + "?exp=" + strconv.FormatInt(expires, 10) + "&sig=" + trackingMediaSignature(ticket, expires)
 	return path, nil
 }
 
@@ -99,6 +110,34 @@ func sharedVideoPlaybackGrantFor(ticket, expiresRaw, signature string) (sharedVi
 }
 
 func registerSharedVideoPlaybackRoutes(v1 *gin.RouterGroup, svc *tracking.Service, verifyActor func(context.Context, int64, sharedVideoKind) error, workbenchScope func(context.Context, int64) (tracking.Scope, error)) {
+	v1.Match([]string{http.MethodGet, http.MethodHead}, "/shared-image/:ticket", func(c *gin.Context) {
+		c.Header("Cache-Control", "private, no-store")
+		if verifyActor == nil {
+			trackingResponse(c, nil, tracking.ErrUnavailable)
+			return
+		}
+		grant, ok := sharedVideoPlaybackGrantFor(c.Param("ticket"), c.Query("exp"), c.Query("sig"))
+		if !ok || grant.Kind != sharedVideoPublished || !svc.Config.ContentEnabled {
+			trackingResponse(c, nil, &tracking.Error{Status: http.StatusForbidden, Message: "图片凭证无效或已过期"})
+			return
+		}
+		validationContext, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+		defer cancel()
+		if err := verifyActor(validationContext, grant.Actor, grant.Kind); err != nil {
+			trackingResponse(c, nil, err)
+			return
+		}
+		asset, err := svc.Media(validationContext, nil, grant.AssetID)
+		if err != nil {
+			trackingResponse(c, nil, err)
+			return
+		}
+		if asset.ID != grant.AssetID || asset.Kind != "image" || !strings.HasPrefix(asset.MIME, "image/") {
+			trackingResponse(c, nil, &tracking.Error{Status: http.StatusNotFound, Message: "图片不可访问"})
+			return
+		}
+		serveContentMediaBytes(c, svc, asset)
+	})
 	v1.Match([]string{http.MethodGet, http.MethodHead}, "/shared-video/:ticket", func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")
 		if verifyActor == nil {
@@ -185,6 +224,19 @@ func sharedVideoPlaybackResponse(c *gin.Context, grant sharedVideoPlaybackGrant)
 	}
 	// The opaque URL contains only a short-lived bearer ticket. Share and account
 	// credentials remain server-side and are revalidated on every media request.
+	trackingResponse(c, gin.H{"url": path, "expires_at": expiresAt}, nil)
+}
+
+func sharedImagePlaybackResponse(c *gin.Context, grant sharedVideoPlaybackGrant) {
+	path, expiresAt, err := issueSharedImagePlayback(grant)
+	if err != nil {
+		if errors.Is(err, errSharedVideoPlaybackFull) {
+			trackingResponse(c, nil, &tracking.Error{Status: http.StatusServiceUnavailable, Message: "图片请求较多，请稍后重试"})
+			return
+		}
+		trackingResponse(c, nil, tracking.ErrUnavailable)
+		return
+	}
 	trackingResponse(c, gin.H{"url": path, "expires_at": expiresAt}, nil)
 }
 

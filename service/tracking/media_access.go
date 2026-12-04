@@ -73,17 +73,17 @@ func publicMediaReferenced(r Repository, id, owner string) (bool, error) {
 const publicMediaReferenceSQL = `SELECT EXISTS (
  SELECT 1 FROM tracking_records v
  JOIN tracking_records m ON m.tenant_id=v.tenant_id AND m.kind='content'
-  AND m.record_id=JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.content_id'))
+  AND BINARY m.record_id=BINARY JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.content_id'))
   AND m.owner_id=v.owner_id
  WHERE v.tenant_id=? AND v.kind='version' AND v.owner_id=?
-  AND JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.owner_id'))=v.owner_id
-  AND JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.owner_id'))=m.owner_id
-  AND JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.content_id'))=m.record_id
+  AND BINARY JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.owner_id'))=BINARY v.owner_id
+  AND BINARY JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.owner_id'))=BINARY m.owner_id
+  AND BINARY JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.content_id'))=BINARY m.record_id
   AND JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.status'))='published'
   AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.type')),'')<>'document'
   AND JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.status'))<>'revoked'
   AND (JSON_CONTAINS(JSON_EXTRACT(v.payload,'$.media'), ?, '$')
-   OR JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.cover.media_id'))=?)
+   OR BINARY JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.cover.media_id'))=BINARY ?)
   AND NOT EXISTS (SELECT 1 FROM tracking_records revoked
    WHERE revoked.tenant_id=v.tenant_id AND revoked.kind='content_revoked'
     AND revoked.record_id=m.record_id)

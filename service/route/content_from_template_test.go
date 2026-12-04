@@ -115,6 +115,9 @@ func TestTemplateContentImportRetryReusesDraftAndPrivateMedia(t *testing.T) {
 	if item.Code != 200 || json.Unmarshal(item.Body.Bytes(), &result) != nil {
 		t.Fatalf("draft readback failed: %s", item.Body)
 	}
+	if !strings.Contains(item.Body.String(), `"requires_login":true`) || template.PublishScope != "square" || template.Status != "published" {
+		t.Fatal("the imported note must require login while its source template stays public")
+	}
 	draft := result.Data
 	if draft.Status != "draft" || draft.Rights != "own" || draft.Presentation != "gallery" || draft.Cover == nil || len(draft.Media) != 2 ||
 		draft.Cover.ID != draft.Media[0].ID || strings.Contains(draft.Body, "private-prompt") || !strings.Contains(draft.Body, "公开文案") {

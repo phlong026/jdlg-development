@@ -2,9 +2,55 @@ package tracking
 
 import (
 	"context"
+	"net/http"
 	"strings"
 	"testing"
 )
+
+func TestWorkbenchCollectionChildRequiresNamedReaderAndKeepsDesignerShare(t *testing.T) {
+	s, scope, child, _, _, published := publishedCollectionFixture(t)
+	ctx := context.Background()
+	if _, err := s.SaveContent(ctx, scope, child.ID, Draft{
+		Title: child.Title, Body: "工作台客户方案", Rights: "own", Owner: child.Owner,
+		Revision: child.Revision, ContentOrigin: ContentOriginWorkbench,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	target, err := s.OpenPublishedProjectCollectionItem(ctx, published.ID, published.Version, 0)
+	if err != nil || target["requires_login"] != true {
+		t.Fatalf("protected child target=%#v err=%v", target, err)
+	}
+	profile := MiniprogramProfileAccess{Complete: true}
+	sharer, err := s.EnterMiniprogram(ctx, EntryInput{
+		Route: projectCollectionReaderRoute, Content: published.ID, Version: published.Version,
+		Client: "named-collection-sharer", Consent: s.Config.ConsentVersion,
+	}, scope.Actor, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.CreateMiniprogramShare(ctx, ShareInput{
+		Route: projectCollectionReaderRoute, Content: published.ID, Version: published.Version,
+		Channel: "app_message", Key: "named-collection-share",
+	}, sharer.Token, scope.Actor, profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := EntryInput{
+		Route: publishedReaderRoute, Content: child.ID, Version: child.Version,
+		CollectionID: published.ID, CollectionVersion: published.Version,
+		ShareToken: created["share_token"].(string), Client: "named-collection-reader", Consent: s.Config.ConsentVersion,
+	}
+	if _, err = s.EnterMiniprogram(ctx, input, 0); trackingErrorStatus(err) != http.StatusUnauthorized {
+		t.Fatalf("anonymous child status=%d err=%v", trackingErrorStatus(err), err)
+	}
+	if _, err = s.EnterMiniprogram(ctx, input, 101); trackingErrorStatus(err) != http.StatusPreconditionRequired {
+		t.Fatalf("incomplete child status=%d err=%v", trackingErrorStatus(err), err)
+	}
+	reader, err := s.EnterMiniprogram(ctx, input, 101, profile)
+	if err != nil || reader.Account != 101 || reader.Share != created["share_id"] || reader.Owner != scope.Owners[0] || reader.Attribution != "share" {
+		t.Fatalf("named child=%+v share=%v err=%v", reader, created["share_id"], err)
+	}
+}
 
 func publishedCollectionFixture(t *testing.T) (*Service, Scope, Content, Content, ProjectCollection, PublishedProjectCollection) {
 	t.Helper()

@@ -1,9 +1,10 @@
 # 公开阅读与联系授权接口
 
-本文对应 2026-11-12 本地实现，部署以发布记录为准。
+最近更新于 2026-12-04。部署版本见发布记录。
 
 - `GET /api/v1/miniprogram/templates/:id` 只返回已发布的广场模板；收费模板的未解锁响应不提供原图，安全衍生预览缺失时为空。账号详情、下载和写入仍执行各自鉴权及权益校验。
-- 已发布内容及合集的固定版本可匿名读取；媒体读取继续验证内容引用、版本、撤回和归属。合集媒体支持 GET、HEAD、Range，私密工作台与定向项目笔记不因此开放。
+- 工作台发布的笔记适用 `requires_login`。图文、视频、文档、模板转成的独立笔记和旧卡片的固定版本均在核验当前小程序账号、头像和昵称后返回正文。需要登录返回 401，资料待补齐返回 428。阅读接口通过 `X-Content-Requires-Login: 1` 标识这两种情况。首页、原始公开模板详情、公开合集目录和分享封面可由游客查看。打开合集中的作品时，按该作品自己的来源执行登录要求。
+- 媒体和文档预览执行相同的阅读权限，并验证内容引用、固定版本、撤回和归属。合集媒体支持 GET、HEAD、Range。定向的项目笔记和待确认方案使用专属分享凭证及其原有访问权限。
 - `GET /api/v1/miniprogram/tracking/contents/:id/versions/:version/share-cover?format=chat-cover|timeline-cover|chat-soft|timeline-soft` 匿名读取已发布内容固定版本的分享封面。`chat-cover` 与 `timeline-cover` 分别输出 600×480 和 600×600 JPEG，图片等比放大铺满，超出部分居中裁切。`chat-soft` 与 `timeline-soft` 使用相同尺寸完整等比显示原图，空余位置用原图色彩柔化铺底。旧参数 `chat`、`timeline`、`chat-full` 和 `timeline-full` 继续有效，返回相同全图版本。发布后尝试预生成两种居中裁切封面。各衍生图按版本及格式缓存，每次读取均核对公开状态和撤回记录。封面优先使用作品指定图片，缺失或无法解码时尝试正文首图。未配置封面图且仅含单个私有 COS MP4 的已发布版本，可以在启用 `CONTENT_VIDEO_COVER_FRAMES_ENABLED=true` 时生成视频封面。各格式复用同一帧。无封面来源返回 404，无法解码可返回 422。存储或暂时取帧失败返回 503，繁忙时返回 429。
 - 新分享先通过 `POST /api/v1/miniprogram/tracking/shares` 取得分享凭证。复制网页链接时，登录账号使用 `POST /api/v1/miniprogram/tracking/share-entries` 提交自己的 `share_token`，取得 `web_url`。旧的 `POST /api/v1/miniprogram/public-share-links` 返回 HTTP 410，提示更新小程序。此前签发的微信 URL Link 在有效期内继续打开原阅读页，按目标固定版本的公开和撤回状态校验。
 - `GET /api/v1/miniprogram/customer-service/contact-consent` 查询业务联系同意状态；`PUT` 须携带当前用途和版本以及用户选择。该选择独立于登录、手机号验证和访问分析。

@@ -24,6 +24,10 @@ import (
 const shareWebVideoID = "video-share-web-0000000000000001"
 
 func shareWebFixture(t *testing.T) (*gin.Engine, *tracking.Service, *governanceTestStore, string, tracking.Content) {
+	return shareWebFixtureWithOrigin(t, tracking.ContentOriginWorkbench)
+}
+
+func shareWebFixtureWithOrigin(t *testing.T, origin string) (*gin.Engine, *tracking.Service, *governanceTestStore, string, tracking.Content) {
 	t.Helper()
 	t.Setenv("SHARE_WEB_ENABLED", "true")
 	t.Setenv("PUBLIC_SHARE_ORIGIN", "https://www.jiadilingguang.com")
@@ -38,7 +42,7 @@ func shareWebFixture(t *testing.T) (*gin.Engine, *tracking.Service, *governanceT
 	if err := svc.AddMedia(context.Background(), scope, tracking.Asset{ID: shareWebVideoID, Kind: "video", MIME: "video/mp4", Width: 1280, Height: 720, URL: "/api/v1/miniprogram/tracking/media/" + shareWebVideoID}, "owner-a"); err != nil {
 		t.Fatal(err)
 	}
-	content, err := svc.SaveContent(context.Background(), scope, "", tracking.Draft{Title: "安全文章", Body: "安全正文<script>alert(1)</script>", BodyFormat: "rich_text", Rights: "own", Owner: "owner-a", MediaIDs: []string{shareWebVideoID}})
+	content, err := svc.SaveContent(context.Background(), scope, "", tracking.Draft{Title: "安全文章", Body: "安全正文<script>alert(1)</script>", BodyFormat: "rich_text", Rights: "own", Owner: "owner-a", MediaIDs: []string{shareWebVideoID}, ContentOrigin: origin})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,11 +56,12 @@ func shareWebFixture(t *testing.T) (*gin.Engine, *tracking.Service, *governanceT
 	}
 	publishedContent := published["content"].(tracking.Content)
 	version := publishedContent.Version
-	entry, err := svc.Enter(context.Background(), tracking.EntryInput{Route: "pages/contentreader/contentreader", Content: content.ID, Version: version, Client: "share-web-author-client", Consent: "v1"}, 42)
+	profile := tracking.MiniprogramProfileAccess{Complete: true}
+	entry, err := svc.EnterMiniprogram(context.Background(), tracking.EntryInput{Route: "pages/contentreader/contentreader", Content: content.ID, Version: version, Client: "share-web-author-client", Consent: "v1"}, 42, profile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := svc.CreateShare(context.Background(), tracking.ShareInput{Route: entry.Route, Content: entry.Content, Version: entry.Version, Channel: "app_message", Key: "share-web-entry"}, entry.Token, 42)
+	created, err := svc.CreateMiniprogramShare(context.Background(), tracking.ShareInput{Route: entry.Route, Content: entry.Content, Version: entry.Version, Channel: "app_message", Key: "share-web-entry"}, entry.Token, 42, profile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +99,7 @@ func shareWebCollectionFixture(t *testing.T) (*gin.Engine, *tracking.Service, *g
 	now := time.Date(2026, 10, 31, 8, 0, 0, 0, time.UTC)
 	svc.Now = func() time.Time { return now }
 	scope := tracking.Scope{Tenant: "share-web-collection", Actor: 42, Owners: []string{"owner-a"}, Manage: true}
-	content, err := svc.SaveContent(context.Background(), scope, "", tracking.Draft{Title: "庭院案例", Body: "合集作品正文", BodyFormat: "plain", Rights: "own", Owner: "owner-a"})
+	content, err := svc.SaveContent(context.Background(), scope, "", tracking.Draft{Title: "庭院案例", Body: "合集作品正文", BodyFormat: "plain", Rights: "own", Owner: "owner-a", ContentOrigin: tracking.ContentOriginWorkbench})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +370,7 @@ func TestShareWebEntryRejectsUnauthenticatedCrossOrigin(t *testing.T) {
 
 // Existing web facts remain readable and revoke correctly; the HTTP entry no longer creates them.
 func TestHistoricalShareWebVideoFactsAggregateAndStopAfterContentRevoke(t *testing.T) {
-	_, svc, store, code, content := shareWebFixture(t)
+	_, svc, store, code, content := shareWebFixtureWithOrigin(t, tracking.ContentOriginPlatform)
 	entry, err := svc.Enter(context.Background(), tracking.EntryInput{Route: trackingReaderRoute, Content: content.ID, Version: content.Version, ShareToken: code, Client: "browser-video-client-0001", Consent: "v1", WebSource: true}, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -448,7 +453,7 @@ func TestShareWebMediaNeverServesBytesBeforeNativeLogin(t *testing.T) {
 		}
 	}
 	body := `{"schema":1,"blocks":[{"kind":"image","media_id":"` + publicID + `"}]}`
-	content, err := svc.SaveContent(context.Background(), scope, "", tracking.Draft{Title: "媒体文章", Body: body, BodyFormat: "article_v2", Rights: "own", Owner: "owner-a", MediaIDs: []string{publicID}})
+	content, err := svc.SaveContent(context.Background(), scope, "", tracking.Draft{Title: "媒体文章", Body: body, BodyFormat: "article_v2", Rights: "own", Owner: "owner-a", MediaIDs: []string{publicID}, ContentOrigin: tracking.ContentOriginWorkbench})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,11 +466,12 @@ func TestShareWebMediaNeverServesBytesBeforeNativeLogin(t *testing.T) {
 		t.Fatal(err)
 	}
 	version := published["content"].(tracking.Content).Version
-	entry, err := svc.Enter(context.Background(), tracking.EntryInput{Route: trackingReaderRoute, Content: content.ID, Version: version, Client: "share-media-client", Consent: "v1"}, 42)
+	profile := tracking.MiniprogramProfileAccess{Complete: true}
+	entry, err := svc.EnterMiniprogram(context.Background(), tracking.EntryInput{Route: trackingReaderRoute, Content: content.ID, Version: version, Client: "share-media-client", Consent: "v1"}, 42, profile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := svc.CreateShare(context.Background(), tracking.ShareInput{Route: entry.Route, Content: entry.Content, Version: entry.Version, Channel: "app_message", Key: "share-media-create"}, entry.Token, 42)
+	created, err := svc.CreateMiniprogramShare(context.Background(), tracking.ShareInput{Route: entry.Route, Content: entry.Content, Version: entry.Version, Channel: "app_message", Key: "share-media-create"}, entry.Token, 42, profile)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -607,7 +613,7 @@ func TestShareURLLinkCacheRefreshesBeforeLastHour(t *testing.T) {
 func TestShareWebHandoffsCarryOnlyTheirOwnTokenAndReuseOnlyTheirOwnURLLink(t *testing.T) {
 	t.Setenv("TRACKING_WECHAT_URLLINK_ENABLED", "true")
 	withMiniprogramCredentials(t)
-	_, svc, _, code, content := shareWebFixture(t)
+	_, svc, _, code, content := shareWebFixtureWithOrigin(t, tracking.ContentOriginPlatform)
 	source, err := svc.Enter(context.Background(), tracking.EntryInput{Route: trackingReaderRoute, Content: content.ID, Version: content.Version, Client: "web-handoff-http-client", Consent: "v1", ShareToken: code, WebSource: true}, 0)
 	if err != nil {
 		t.Fatal(err)

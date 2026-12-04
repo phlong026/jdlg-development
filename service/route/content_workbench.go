@@ -231,6 +231,7 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 		}
 		id := c.Param("id")
 		in.LegacyArticleLayout = id != "" && !supportsArticleBackgrounds(c)
+		in.ContentOrigin = tracking.ContentOriginWorkbench
 		out, err := svc.SaveContent(c.Request.Context(), scope(c), id, in)
 		miniprogramArticleLayoutResponse(c, out, err)
 	}

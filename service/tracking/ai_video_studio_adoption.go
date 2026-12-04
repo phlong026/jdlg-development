@@ -79,7 +79,8 @@ func (s *Service) AdoptAIVideoStudioContent(ctx context.Context, scope Scope, in
 	draft, err := s.validateDraft(scope, Draft{
 		Title: strings.TrimSpace(input.Title), Body: string(document), BodyFormat: "article_v2",
 		SourceNote: "AI视频创作素材 " + input.SourceMediaID, Rights: "own", Owner: input.Owner,
-		MediaIDs: []string{input.Asset.ID},
+		MediaIDs:      []string{input.Asset.ID},
+		ContentOrigin: ContentOriginWorkbench,
 	})
 	if err != nil {
 		return out, err

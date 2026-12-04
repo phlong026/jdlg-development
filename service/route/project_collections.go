@@ -214,10 +214,10 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 	})
 }
 
-// Public collection reads follow the same rule as published content reads:
-// the immutable published version is readable without a management login, and
-// current collection/source revocation is still enforced on every request.
-func registerPublicProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Service, profiles projectNoteProfileResolver) {
+// Published collection directories expose only card/navigation metadata.
+// Identity is checked when a caller reads one item's body or original media;
+// cover thumbnails remain available for cards.
+func registerPublicProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Service, profiles projectNoteProfileResolver, access ...publicContentIdentityPolicy) {
 	collections := group.Group("/project-collections", func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
 		c.Next()
@@ -260,6 +260,9 @@ func registerPublicProjectCollectionHandlers(group *gin.RouterGroup, svc *tracki
 			return
 		}
 		out, err := svc.ReadPublishedProjectCollectionItemContent(c.Request.Context(), c.Param("id"), version, position)
+		if err == nil && !requirePublicContentIdentity(c, out, access...) {
+			return
+		}
 		if err == nil {
 			out, err = presentContentAuthor(c.Request.Context(), out, profiles)
 		}
@@ -270,7 +273,14 @@ func registerPublicProjectCollectionHandlers(group *gin.RouterGroup, svc *tracki
 		if !ok {
 			return
 		}
-		asset, err := svc.ReadPublishedProjectCollectionItemMedia(c.Request.Context(), c.Param("id"), version, position, c.Param("media"))
+		content, err := svc.ReadPublishedProjectCollectionItemContent(c.Request.Context(), c.Param("id"), version, position)
+		if err == nil && !requirePublicContentIdentity(c, content, access...) {
+			return
+		}
+		var asset tracking.Asset
+		if err == nil {
+			asset, err = svc.ReadPublishedProjectCollectionItemMedia(c.Request.Context(), c.Param("id"), version, position, c.Param("media"))
+		}
 		if err != nil {
 			trackingResponse(c, nil, err)
 			return

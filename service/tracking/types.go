@@ -178,9 +178,15 @@ type Content struct {
 	VisibleMS    int64          `json:"visible_ms"`
 	LastVisit    *time.Time     `json:"last_visit,omitempty"`
 	Author       *ContentAuthor `json:"author,omitempty"`
+	// RequiresLogin is derived from the server-owned ContentOrigin. Clients can
+	// read the access requirement but cannot set or persist it directly.
+	RequiresLogin bool `json:"requires_login,omitempty"`
 	// CreatorID is persisted by the service but never serialized to clients.
 	// Authorization continues to use Owner and Scope only.
 	CreatorID int64 `json:"-"`
+	// ContentOrigin is assigned only by trusted creation transports and is
+	// persisted separately from the client-visible content document.
+	ContentOrigin string `json:"-"`
 
 	// Collection metadata is populated only in the workbench grouping response.
 	CollectionID    string `json:"collection_id,omitempty"`
@@ -205,6 +211,8 @@ type Draft struct {
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
 	// LegacyArticleLayout is selected by the workbench transport, never by JSON.
 	LegacyArticleLayout bool `json:"-"`
+	// ContentOrigin is selected by a trusted server transport, never by JSON.
+	ContentOrigin string `json:"-"`
 }
 type Share struct {
 	Channel   string `json:"channel,omitempty"`

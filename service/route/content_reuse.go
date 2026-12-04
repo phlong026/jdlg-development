@@ -90,6 +90,7 @@ func registerContentReuseHandler(g *gin.RouterGroup, svc *tracking.Service, scop
 			SourceURL: source.SourceURL, SourceNote: source.SourceNote,
 			Rights: in.Rights, Owner: source.Owner, CoverID: coverID,
 			Tags: source.Tags, IdempotencyKey: in.Key,
+			ContentOrigin: tracking.ContentOriginWorkbench,
 		}
 		if source.BodyFormat == "plain" || source.BodyFormat == "" {
 			// Plain text can be wrapped without interpreting markup or changing

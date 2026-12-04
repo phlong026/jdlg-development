@@ -159,6 +159,17 @@ func TestPublicMediaSQLPredicateScope(t *testing.T) {
 			t.Errorf("missing authorization predicate %s", part)
 		}
 	}
+	for _, comparison := range []string{
+		"BINARY m.record_id=BINARY JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.content_id'))",
+		"BINARY JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.owner_id'))=BINARY v.owner_id",
+		"BINARY JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.owner_id'))=BINARY m.owner_id",
+		"BINARY JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.content_id'))=BINARY m.record_id",
+		"BINARY JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.cover.media_id'))=BINARY ?",
+	} {
+		if !strings.Contains(state.query, comparison) {
+			t.Errorf("collation-sensitive comparison is not binary: %s", comparison)
+		}
+	}
 	if strings.Contains(state.query, id) {
 		t.Fatal("asset interpolated")
 	}

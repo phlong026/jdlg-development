@@ -518,7 +518,8 @@ func TestProjectCollectionPreservesExistingFixedVersionsAcrossEditingAndPublicat
 	for _, version := range []int{1, 2} {
 		for position, want := range []int{1, 2} {
 			item, err := s.OpenPublishedProjectCollectionItem(ctx, legacy.ID, version, position)
-			if err != nil || item["route_key"] != publishedReaderRoute || !strings.Contains(item["path"], fmt.Sprintf("content_id=%s&content_version=%d", v1.ID, want)) {
+			path, _ := item["path"].(string)
+			if err != nil || item["route_key"] != publishedReaderRoute || !strings.Contains(path, fmt.Sprintf("content_id=%s&content_version=%d", v1.ID, want)) {
 				t.Fatalf("collection version %d position %d: %#v err=%v", version, position, item, err)
 			}
 		}

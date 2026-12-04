@@ -262,6 +262,70 @@ func TestSharedVideoPlaybackRechecksBoundAccount(t *testing.T) {
 	}
 }
 
+func TestSharedImagePlaybackTicketStreamsAndRechecksAccountAndPublication(t *testing.T) {
+	scope := tracking.Scope{Tenant: "shared-image", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	svc := tracking.New(&governanceTestStore{records: map[string]tracking.Record{}}, tracking.Config{
+		Tenant: scope.Tenant, ContentEnabled: true,
+		Routes: map[string]tracking.Route{"pages/contentreader/contentreader": {Public: true}},
+	})
+	asset := tracking.Asset{ID: strings.Repeat("i", 32), Kind: "image", MIME: "image/png", Width: 2, Height: 2, URL: "/api/v1/miniprogram/tracking/media/" + strings.Repeat("i", 32)}
+	if err := svc.AddMedia(t.Context(), scope, asset, scope.Owners[0]); err != nil {
+		t.Fatal(err)
+	}
+	picture := []byte("private-image-bytes")
+	mediaDir := t.TempDir()
+	t.Setenv("TRACKING_MEDIA_DIR", mediaDir)
+	if err := os.WriteFile(filepath.Join(mediaDir, asset.ID), picture, 0600); err != nil {
+		t.Fatal(err)
+	}
+	draft, err := svc.SaveContent(t.Context(), scope, "", tracking.Draft{
+		Title: "客户图片", Body: "正文", BodyFormat: "plain", Rights: "own", Owner: scope.Owners[0],
+		MediaIDs: []string{asset.ID}, ContentOrigin: tracking.ContentOriginWorkbench,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := svc.Preview(t.Context(), scope, draft.ID, draft.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := svc.Publish(t.Context(), scope, draft.ID, draft.Revision, preview["preview_token"].(string), "shared-image-publish")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := published["content"].(tracking.Content)
+
+	path, _, err := issueSharedImagePlayback(sharedVideoPlaybackGrant{Kind: sharedVideoPublished, Actor: 101, AssetID: asset.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accountActive := true
+	checked := false
+	router := gin.New()
+	registerSharedVideoPlaybackRoutes(router.Group("/api/v1"), svc, func(_ context.Context, actor int64, kind sharedVideoKind) error {
+		checked = actor == 101 && kind == sharedVideoPublished
+		if !accountActive {
+			return &tracking.Error{Status: http.StatusUnauthorized, Message: "账号登录状态无效"}
+		}
+		return nil
+	}, nil)
+	response := projectNoteRequest(t, router, http.MethodGet, path, nil)
+	if response.Code != http.StatusOK || response.Body.String() != string(picture) || !checked || response.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("image=%d checked=%v cache=%q body=%q", response.Code, checked, response.Header().Get("Cache-Control"), response.Body.String())
+	}
+	accountActive = false
+	if response = projectNoteRequest(t, router, http.MethodGet, path, nil); response.Code != http.StatusUnauthorized {
+		t.Fatalf("inactive image=%d body=%s", response.Code, response.Body.String())
+	}
+	accountActive = true
+	if _, err = svc.Revoke(t.Context(), scope, content.ID, content.Revision, "撤回图片", "shared-image-revoke"); err != nil {
+		t.Fatal(err)
+	}
+	if response = projectNoteRequest(t, router, http.MethodGet, path, nil); response.Code != http.StatusNotFound {
+		t.Fatalf("revoked image=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
 func TestSharedVideoPlaybackFailsClosedWhenDisabledOrVerifierMissing(t *testing.T) {
 	svc, _, _, _, _, _, share, asset, _ := createSharedVideoFixture(t)
 	path, _, err := issueSharedVideoPlayback(sharedVideoPlaybackGrant{Kind: sharedVideoNote, ShareToken: share.Token, Actor: 101, AssetID: asset.ID})

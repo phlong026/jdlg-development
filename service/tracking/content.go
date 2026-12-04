@@ -19,14 +19,16 @@ type contentCreateRequest struct {
 // exposing the account ID through the public Content JSON contract.
 type storedContent struct {
 	contentJSON
-	CreatorID int64 `json:"creator_id,omitempty"`
+	CreatorID     int64  `json:"creator_id,omitempty"`
+	ContentOrigin string `json:"content_origin,omitempty"`
 }
 
 type contentJSON Content
 
 func persistedContent(c Content) storedContent {
 	c.Author = nil
-	return storedContent{contentJSON: contentJSON(c), CreatorID: c.CreatorID}
+	c.RequiresLogin = false
+	return storedContent{contentJSON: contentJSON(c), CreatorID: c.CreatorID, ContentOrigin: c.ContentOrigin}
 }
 
 // UnmarshalJSON accepts both legacy content payloads and payloads carrying the
@@ -38,6 +40,8 @@ func (c *Content) UnmarshalJSON(data []byte) error {
 	}
 	*c = Content(stored.contentJSON)
 	c.CreatorID = stored.CreatorID
+	c.ContentOrigin = stored.ContentOrigin
+	c.RequiresLogin = ContentRequiresLogin(*c)
 	return nil
 }
 
@@ -211,6 +215,7 @@ func (s *Service) saveContentIn(r Repository, scope Scope, id string, in Draft, 
 	var oldPinned bool
 	var oldTags []string
 	var oldProjectID string
+	contentOrigin := in.ContentOrigin
 	creatorID := scope.Actor
 	// ProjectID 关联必须校验项目归属：项目 DesignerID 必须是当前账号，
 	// 防止把他人的私有项目挂到自己的素材上（codex 批次2 P1）。
@@ -260,9 +265,22 @@ func (s *Service) saveContentIn(r Repository, scope Scope, id string, in Draft, 
 		version = old.Version
 		created = *old.CreatedAt
 		oldPinned, oldTags, oldProjectID = old.Pinned, old.Tags, old.ProjectID
+		switch {
+		case old.ContentOrigin == ContentOriginWorkbench || in.ContentOrigin == ContentOriginWorkbench:
+			// Entering the workbench is a one-way access-policy upgrade.
+			contentOrigin = ContentOriginWorkbench
+		case old.ContentOrigin != "":
+			contentOrigin = old.ContentOrigin
+		}
 		creatorID = old.CreatorID
 	} else {
 		id = opaque()
+		if contentOrigin == "" {
+			// Direct service callers are platform content unless a trusted transport
+			// explicitly declares the workbench origin. Historical rows remain empty
+			// and use their persisted save audit as the compatibility fact.
+			contentOrigin = ContentOriginPlatform
+		}
 	}
 	media := []Asset{}
 	var cover *Asset
@@ -311,7 +329,8 @@ func (s *Service) saveContentIn(r Repository, scope Scope, id string, in Draft, 
 	if in.BodyFormat == "document_v1" {
 		contentType = "document"
 	}
-	out = Content{ID: id, CreatedAt: &created, Revision: revision, Version: version, Title: strings.TrimSpace(in.Title), Type: contentType, Status: "draft", Tags: in.Tags, Cover: cover, Media: media, Body: in.Body, BodyFormat: in.BodyFormat, SourceURL: in.SourceURL, SourceNote: in.SourceNote, ProjectID: in.ProjectID, Rights: in.Rights, Owner: in.Owner, CreatorID: creatorID}
+	out = Content{ID: id, CreatedAt: &created, Revision: revision, Version: version, Title: strings.TrimSpace(in.Title), Type: contentType, Status: "draft", Tags: in.Tags, Cover: cover, Media: media, Body: in.Body, BodyFormat: in.BodyFormat, SourceURL: in.SourceURL, SourceNote: in.SourceNote, ProjectID: in.ProjectID, Rights: in.Rights, Owner: in.Owner, CreatorID: creatorID, ContentOrigin: contentOrigin}
+	out.RequiresLogin = ContentRequiresLogin(out)
 	out.Presentation = ContentPresentation(out)
 	// B11 置顶：新内容默认 false；更新时显式传入则覆盖，否则保留原值。
 	if id != "" {
@@ -530,15 +549,15 @@ func (s *Service) ReadContent(ctx context.Context, id string, version int) (Cont
 		return out, fail(404, "内容不可访问")
 	}
 	e := s.readTransaction(ctx, func(r Repository) error {
-		if e := s.available(ctx, r, "pages/contentreader/contentreader", id, version); e != nil {
+		var e error
+		out, e = s.availableSnapshot(ctx, r, "pages/contentreader/contentreader", id, version)
+		if e != nil {
 			return e
 		}
-		var e error
-		out, e = decode[Content](r, "version", contentKey(id, version))
-		if e == nil && out.Presentation == "" {
+		if out.Presentation == "" {
 			out.Presentation = ContentPresentation(out)
 		}
-		return e
+		return nil
 	})
 	return out, e
 }
@@ -701,6 +720,7 @@ func (s *Service) SaveContentFromGeneration(ctx context.Context, scope Scope, ta
 	if !validID(taskNo) || !validID(key) {
 		return out, fail(400, "生成任务或保存标识无效")
 	}
+	in.ContentOrigin = ContentOriginWorkbench
 	in, err := s.validateDraft(scope, in)
 	if err != nil {
 		return out, err

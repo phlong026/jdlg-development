@@ -158,7 +158,7 @@ func (s *Service) prepareMPArticle(scope Scope, cfg MPSyncConfig, article MPArti
 	if u := strings.TrimSpace(article.URL); safeURL(u) && strings.HasPrefix(u, "https://mp.weixin.qq.com/") {
 		source = u
 	}
-	draft, err := s.validateDraft(scope, Draft{Title: title, Body: body, BodyFormat: "rich_text", SourceURL: source, SourceNote: "公众号文章自动同步生成的草稿，发布前请人工核对正文与配图。", Rights: cfg.Rights, Owner: cfg.Owner})
+	draft, err := s.validateDraft(scope, Draft{Title: title, Body: body, BodyFormat: "rich_text", SourceURL: source, SourceNote: "公众号文章自动同步生成的草稿，发布前请人工核对正文与配图。", Rights: cfg.Rights, Owner: cfg.Owner, ContentOrigin: ContentOriginWorkbench})
 	if err != nil {
 		var known *Error
 		if errors.As(err, &known) && strings.Contains(known.Message, "正文不能为空") {
