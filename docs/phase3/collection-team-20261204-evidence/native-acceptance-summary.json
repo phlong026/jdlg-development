@@ -1,0 +1,301 @@
+{
+  "environment": "WeChat Developer Tools, iPhone 12/13 mini, synthetic offline services; no physical phone or production calls",
+  "base_commit": "a76869b912e1dd70d47312bca3447120c6081db3",
+  "viewport": {
+    "width": 375,
+    "windowHeight": 812,
+    "screenHeight": 812
+  },
+  "first_row_px": {
+    "old": 367.34375,
+    "new": 196.21875,
+    "gained": 171.125
+  },
+  "labels": {
+    "collection-root": "住宅案例\n4篇可读 · 5项归档 · 1个子合集\n草稿\n2026-12-01 10:00 更新",
+    "collection-other": "待整理方案\n0篇可读 · 5项归档 · 0个子合集\n草稿\n2026-12-03 10:00 更新"
+  },
+  "colleague_filters": {
+    "publisherVisibleByDefault": false,
+    "copyOwnerVisibleByDefault": false,
+    "results": 2,
+    "member": "43",
+    "afterCollapse": [
+      "同事乙立面笔记"
+    ],
+    "queries": [
+      "",
+      "",
+      "43"
+    ],
+    "closed": true,
+    "highlighted": true
+  },
+  "menus": {
+    "collection-root": [
+      "重命名",
+      "移动到",
+      "解散合集",
+      "新建子合集"
+    ],
+    "collection-middle": [
+      "重命名",
+      "移动到",
+      "解散合集",
+      "新建子合集"
+    ],
+    "collection-leaf": [
+      "重命名",
+      "移动到",
+      "解散合集",
+      "查看已发卡片",
+      "撤回发布"
+    ]
+  },
+  "control_layout": {
+    "collection-root": {
+      "depth": 1,
+      "switches": 1,
+      "rowRight": 361,
+      "switchRight": 361
+    },
+    "collection-middle": {
+      "depth": 2,
+      "switches": 0,
+      "rowRight": 361
+    },
+    "collection-leaf": {
+      "depth": 3,
+      "switches": 0,
+      "rowRight": 361
+    }
+  },
+  "parent_saves": [
+    {
+      "id": "collection-root",
+      "revision": 5,
+      "enabled": false
+    },
+    {
+      "id": "collection-root",
+      "revision": 6,
+      "enabled": true
+    }
+  ],
+  "failure": {
+    "original": true,
+    "visual": true,
+    "persisted": true,
+    "error": "合成网络错误"
+  },
+  "versioned_peer": {
+    "before_list": {
+      "path": "pages/projectcollections/projectcollections",
+      "version": 1,
+      "team_shared": true,
+      "liveCount": 5,
+      "text": "同事甲住宅案例\n发布人：本地同事甲\n5 项\n查看公开合集\n复制到我的合集",
+      "button": "查看公开合集"
+    },
+    "before_click": {
+      "route": "pages/collectionreader/collectionreader",
+      "id": "peer-collection-qa-a",
+      "version": 1,
+      "count": 4,
+      "sortLabel": "共4个作品\n合集顺序\n⌄",
+      "items": [
+        "住宅改造的九个细节",
+        "客厅布局",
+        "厨房收纳",
+        "立面视频"
+      ]
+    },
+    "after_list": {
+      "path": "pages/projectcollections/projectcollections",
+      "version": 1,
+      "team_shared": true,
+      "liveCount": 5,
+      "text": "同事甲住宅案例\n共享人：本地同事甲\n5篇可读\n打开团队合集\n复制到我的合集",
+      "button": "打开团队合集"
+    },
+    "after_click": {
+      "route": "pages/teamcollection/teamcollection",
+      "id": "peer-collection-qa-a",
+      "count": 5,
+      "meta": "同事共享 · 5 篇可读笔记",
+      "visible": [
+        "住宅改造的九个细节\n图集 · 2026.12.01\n阅读",
+        "客厅布局\n图集 · 2026.12.01\n阅读",
+        "厨房收纳\n图集 · 2026.12.01\n阅读",
+        "立面视频\n视频 · 2026.12.01\n阅读",
+        "庭院视频\n视频 · 2026.12.01\n阅读"
+      ]
+    },
+    "historical_share": {
+      "originalURL": "/pages/collectionreader/collectionreader?collection_id=peer-collection-qa-a&collection_version=1",
+      "route": "pages/collectionreader/collectionreader",
+      "id": "peer-collection-qa-a",
+      "version": 1,
+      "count": 4,
+      "sortLabel": "共4个作品\n合集顺序\n⌄",
+      "items": [
+        "住宅改造的九个细节",
+        "客厅布局",
+        "厨房收纳",
+        "立面视频"
+      ]
+    }
+  },
+  "long_title": {
+    "titleText": "住宅案例建筑方案与庭院景观设计全套施工图文笔记合集",
+    "length": 25,
+    "screenWidth": 375,
+    "row": {
+      "left": 14,
+      "right": 361
+    },
+    "title": {
+      "left": 91,
+      "right": 312
+    },
+    "button": {
+      "left": 319,
+      "right": 361,
+      "width": 42,
+      "height": 20
+    },
+    "before": true,
+    "after": false,
+    "writes": [
+      {
+        "id": "collection-root",
+        "revision": 5,
+        "enabled": false
+      }
+    ]
+  },
+  "gallery_directory_count": 5,
+  "body_before_media": {
+    "body": "从庭院入口到客厅，这组照片记录住宅改造的九处细节。先看平面布局，再看采光、收纳和材料收口。",
+    "downloads": [],
+    "decoded": []
+  },
+  "untouched_preview_count": 1,
+  "preview_pixels": {
+    "width": 1280,
+    "height": 850
+  },
+  "original_pixels": [
+    2048,
+    1360
+  ],
+  "scroll": {
+    "mode": "native pageScrollTo after touch",
+    "start": 0,
+    "next": 850,
+    "atRest": [
+      "image-asset-001"
+    ],
+    "after": [
+      "image-asset-001",
+      "image-asset-002",
+      "image-asset-003",
+      "image-asset-004",
+      "image-asset-005",
+      "image-asset-006",
+      "image-asset-007",
+      "image-asset-008"
+    ],
+    "added": [
+      "image-asset-002",
+      "image-asset-003",
+      "image-asset-004",
+      "image-asset-005",
+      "image-asset-006",
+      "image-asset-007",
+      "image-asset-008"
+    ]
+  },
+  "near_bottom": {
+    "scrollTop": 1422.5,
+    "previewIDs": [
+      "image-asset-001",
+      "image-asset-002",
+      "image-asset-003",
+      "image-asset-004",
+      "image-asset-005",
+      "image-asset-006",
+      "image-asset-007",
+      "image-asset-008",
+      "image-asset-009"
+    ]
+  },
+  "element_touch": {
+    "target": ".note-view",
+    "start": {
+      "x": 188,
+      "y": 661
+    },
+    "end": {
+      "x": 184,
+      "y": 175
+    },
+    "moveCount": 4,
+    "msBetweenMoves": 25,
+    "scrollTopAfterElementTouch": 0
+  },
+  "video": {
+    "beforeTap": 0,
+    "afterTap": [
+      {
+        "t": 10628,
+        "kind": "download",
+        "id": "video-note-0004",
+        "media_id": "video-asset-001",
+        "variant": "original",
+        "payload": "reader-video.mp4"
+      }
+    ],
+    "source": "http://usr/team-qa-11-video-asset-001-original.mp4",
+    "info": {
+      "width": 240,
+      "height": 160,
+      "duration": 1
+    }
+  },
+  "video_frame_pixel_difference_bounds": [
+    181,
+    638,
+    796,
+    1049
+  ],
+  "source_sha256": {
+    "pages/projectcollections/projectcollections.js": "e7b6b1e85a938fc7c2defcca37dde228cb5208318a82667ecf5e30f9af68bc43",
+    "pages/projectcollections/projectcollections.wxml": "e837693e67e816dfac83f58c9d95ba7276491ccdb92946963a7d756e9f42f970",
+    "pages/projectcollections/projectcollections.wxss": "81da70338e7233230727cc56fdc4b0dc16960c479d15ff47fbf377263c5c8d9d",
+    "pages/projectcollections/projectcollections.json": "6976f44e4491639ffdd03d94388a5ad3a970d09041ea383157b0d712cd306c62",
+    "utils/collection-touch-drag.js": "952a4581aeb72ad3c6fce0f929bf191afe8331d33b8b2cf0e3b25f4be3b91912",
+    "utils/collection-work-preview.js": "90c52ce456258594d914aaaf47bdb9b4b1caa578a2af21a90f5893d07c78efd0",
+    "components/navigation-bar/navigation-bar.js": "f3f12446ae471589c3d8fa565f1d55a6cd2b87e8008772ecda644dab0b8521db",
+    "components/navigation-bar/navigation-bar.wxml": "04c30c4cc4b73ff628371b1e590ed21770f513392181c12b2995ebb64868a300",
+    "components/navigation-bar/navigation-bar.wxss": "2c91593f917891e627e5ed609f712a3f2a96cc844a645df81f65a8839ffae14a",
+    "components/navigation-bar/navigation-bar.json": "dcd04eaf580f07ff886e476c2e6c786be20f8334b99247ef5afc64b7947b295d",
+    "app.scss": "3e4a285b2777b2e7ab6ec8b35076986f5f57e7345462b3a0aa7f84921f06a390",
+    "pages/teamcollection/teamcollection.js": "6fe3f963ece9c7bc1b344be16b3259d95bbb1aebc9d57d4999fba9eb3b1c05c4",
+    "pages/teamcollection/teamcollection.wxml": "02ebfc3c7bab9b2877eda4c0c95d6d39b9b640ba349936ac2e930be62cd912b6",
+    "pages/teamcollection/teamcollection.wxss": "09f7e071a7199631bc92394399582cdbb251885eae601a70a1003d5eefd2406a",
+    "pages/teamcollection/teamcollection.json": "b580f0f41bb0d7d3c6d55ce62da08f3590078b0025bc1cd84b97d79afa78740c",
+    "utils/content-presentation.js": "51f1c960b471445318dbeeca7c45131cad19abb6f92d2da1ca51a085bbbc35cd",
+    "utils/article-document.js": "3cea5d7f2a9a27b45cd58409ccf959ba80a623639ab29bccb30c366b7f190e77",
+    "utils/note-time.js": "f19fe9a82f1373a06457b9e5fe88fcea95826d6451c56197511fcad29827c7f2",
+    "utils/util.js": "7f22e0d7b1dfeecd21e3c0a23b4c83a080c49953278bc7a3b9e86d2400615967",
+    "components/article-layout-part/article-layout-part.js": "bde9e67eaa49592dada3a5d9440c34e93092d0df3d33dc190477bd44a728771a",
+    "components/article-layout-part/article-layout-part.wxml": "00e0f07805e75ab0375c2e0820f6fac69105dfd0fda4a40b948c3995048e6974",
+    "components/article-layout-part/article-layout-part.wxss": "78f9f5bd3d4b8f357890b1c95704c865bb4b2dfed6504a4bc3b066431dd4b762",
+    "components/article-layout-part/article-layout-part.json": "3cac147888c7f1804ca5c8fd5aeca071cc29e1a776c6c7c6d52d823c4f568ef3",
+    "pages/collectionreader/collectionreader.js": "5fff92a43eb7e317e570aee71806ae2669af45f5ea3b82d7860a83314e7c26a5",
+    "pages/collectionreader/collectionreader.wxml": "f2d403ded276260b94eb435b0dd127aec8a349e4290cace062b6017bf5616cd4",
+    "pages/collectionreader/collectionreader.wxss": "5ca19ec817bd4d1ff93ea21308fe7b4d73a58461b244acf07c3db5dbf66839f6",
+    "pages/collectionreader/collectionreader.json": "297d669c82204227a736d9df387e5339e0717762645022d85689e8a61e5c940c"
+  }
+}
