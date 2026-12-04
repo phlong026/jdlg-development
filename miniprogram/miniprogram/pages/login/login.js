@@ -718,6 +718,7 @@ Page({
         if (!this.ensureAgreementAccepted()) {
             return;
         }
+        const inviteCode = this.data.inviteCode;
         const context = this.captureLoginContext();
         if (!this.isLoginContextCurrent(context))
             return;
@@ -766,6 +767,9 @@ Page({
             const token = loginResult.token;
             if (!token)
                 throw new Error('登录结果缺少 token');
+            if (inviteCode && wx.getStorageSync('pending_invite_code') === inviteCode) {
+                wx.removeStorageSync('pending_invite_code');
+            }
             wx.setStorageSync('token', token);
             wx.setStorageSync('userInfo', loginResult);
             context.token = token;
