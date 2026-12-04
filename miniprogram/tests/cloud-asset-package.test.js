@@ -24,15 +24,21 @@ test('云端发布清单锁定所有图片原件，运行时解析到相同版�
   }
 });
 
-test('两个工程入口保留导航图和装修邀请图，并排除云图', () => {
+test('两个工程入口保留导航图和本地分享图，并排除云图', () => {
   const app = require('../miniprogram/app.json');
   const nativeIcons = new Set(app.tabBar.list.flatMap(item => [item.iconPath, item.selectedIconPath]));
   assert.equal(nativeIcons.size, 5);
   for (const file of ['project.config.json', 'miniprogram/project.config.json']) {
     const config = JSON.parse(fs.readFileSync(path.join(root, file)));
     const shareImages = ['pages/renovationbudget/assets/invite-chat.jpg', 'pages/renovationbudget/assets/invite-timeline.jpg'];
-    assert.deepEqual(config.packOptions.include, ['components/content-presentation/content-presentation.wxml', ...shareImages]
-      .map(value => ({ type: 'file', value })));
+    assert.deepEqual(config.packOptions.include, [
+      { type: 'folder', value: 'assets/team-share' },
+      ...['components/content-presentation/content-presentation.wxml', ...shareImages].map(value => ({ type: 'file', value })),
+    ]);
+    for (const name of ['assets/team-share/note-chat.jpg', 'assets/team-share/note-timeline.jpg']) {
+      assert.equal(isIgnored(config, name), false);
+      assert.ok(fs.statSync(path.join(runtimeRoot, name)).size < 160 * 1024);
+    }
     for (const name of shareImages) {
       assert.equal(isIgnored(config, name), false);
       assert.ok(fs.statSync(path.join(runtimeRoot, name)).size < 100 * 1024);

@@ -6,7 +6,11 @@ function runtime(token='account-a'){
  const storage={token},requests=[],navigations=[],toasts=[];
  const api={request:(suffix,method,body,credential,authenticated)=>{const pending=deferred();requests.push({suffix,method,body,credential,authenticated,pending});return pending.promise;}};
  const wx={getStorageSync:key=>storage[key],navigateTo:value=>navigations.push(value),showToast:value=>toasts.push(value)};
- const sandbox={module:{exports:{}},require:name=>{assert.equal(name,'./tracking/api');return api;},wx,Promise,Error,Object,String,Number,Array,Boolean,Math,Date,encodeURIComponent};
+ const teamApi={
+  teamItemPath:(root,folder,id,version)=>'/api/v1/miniprogram/workbench/project-collections/'+root+'/team/folders/'+folder+'/items/'+id+'/versions/'+version,
+  request:(path,method,body)=>api.request(path,method,body,'team',true),
+ };
+ const sandbox={module:{exports:{}},require:name=>{if(name==='./project-collections-api')return teamApi;assert.equal(name,'./tracking/api');return api;},wx,Promise,Error,Object,String,Number,Array,Boolean,Math,Date,encodeURIComponent};
  vm.runInNewContext(source,sandbox,{filename:'note-interactions.js'});
  const mixin=sandbox.module.exports;
  const page={...mixin.methods,options:{content_id:'content_one',content_version:2},loadSequence:7,pageVisible:true,data:{...mixin.data,contentReady:true},setData(value){Object.assign(this.data,value);}};
@@ -208,4 +212,40 @@ test('comment and reaction writes can overlap without permitting overlapping com
  assert.equal(t.requests.length,4);
  t.ok(2,{deleted:true});await deleting;t.ok(3,{active:true,count:1});await favoriting;
  assert.equal(t.page.data.comments.length,1);assert.equal(t.page.data.commentCount,1);assert.equal(t.page.data.favorited,true);
+});
+
+
+const teamURL='/api/v1/miniprogram/workbench/project-collections/team-root/team/folders/team-folder/items/content_one/versions/0/interactions';
+function setTeamReader(t) {
+ t.page.options={content_id:'content_one',content_version:0,team_root_id:'team-root',team_folder_id:'team-folder'};
+ t.page.teamEntry={id:'content_one',version:0,root:'team-root',folder:'team-folder'};
+}
+test('team draft loads, comments, likes and collects through the same interaction UI and a scoped workbench route',async()=>{
+ const t=runtime();setTeamReader(t);
+ const pending=t.page.loadNoteInteractions();
+ assert.equal(t.requests[0]?.suffix,teamURL+'?limit=20');
+ assert.equal(t.requests[0].credential,'team');
+ t.ok(0,{like_count:1,favorite_count:0,comment_count:0,comments:[]});await pending;
+ t.page.data.commentText='团队讨论';
+ const writing=t.page.submitNoteComment();assert.equal(t.requests[1].suffix,teamURL+'/comments');
+ t.ok(1,{...first,mine:true,text:'团队讨论'});await writing;
+ const like=t.page.toggleNoteLike();const favorite=t.page.toggleNoteFavorite();
+ assert.equal(t.requests[2].suffix,teamURL+'/like');assert.equal(t.requests[3].suffix,teamURL+'/favorite');
+ t.ok(2,{active:true,count:2});t.ok(3,{active:true,count:1});await Promise.all([like,favorite]);
+ assert.equal(t.page.data.liked,true);assert.equal(t.page.data.favorited,true);
+ assert.equal(t.page.data.comments[0].text,'团队讨论');
+});
+test('team interactions discard an identical note response after changing its collection context',async()=>{
+ const t=runtime();setTeamReader(t);
+ const loading=t.page.loadNoteInteractions();
+ assert.equal(t.requests[0]?.suffix,teamURL+'?limit=20');
+ t.page.teamEntry={...t.page.teamEntry,root:'other-root'};
+ t.page.options.team_root_id='other-root';
+ t.ok(0,{like_count:15,liked:true,comments:[first]});await loading;
+ assert.equal(t.page.data.liked,false);assert.equal(t.page.data.comments.length,0);
+});
+test('team entries with no authenticated context never load public interactions',async()=>{
+ const t=runtime('');setTeamReader(t);await t.page.loadNoteInteractions();assert.equal(t.requests.length,0);
+ t.storage.token='account-a';delete t.page.teamEntry;t.page.options.content_version=1;
+ await t.page.loadNoteInteractions();assert.equal(t.requests.length,0);
 });

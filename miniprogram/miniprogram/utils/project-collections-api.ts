@@ -228,7 +228,7 @@ module.exports = {
   listContentTags, createContentTag, renameContentTag, deleteContentTag, contentTagAssignments, batchContentTags,
   previewCollection, publishCollection, revokeCollection, restoreCollection, moveCollectionItem, downloadItemPreview,
   previewCollectionChapters, publishCollectionChapters,
-  listTeamCollections, setCollectionTeamSharing, readTeamCollection, readTeamCollectionContent, downloadTeamCollectionMedia, copyTeamCollection,
+  listTeamCollections, setCollectionTeamSharing, readTeamCollection, readTeamCollectionContent, downloadTeamCollectionMedia, copyTeamCollection, teamItemPath,
   downloadTeamCollectionCover, removeTempFile,
   readPublishedCollection, openPublishedItem, mutationKey, mediaURL,
 };

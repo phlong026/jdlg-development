@@ -15,7 +15,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const untilReady = async (page, tries = 20) => { for (let i = 0; i < tries && !page.data.contentReady; i++) await settle(); };
 const direct = { content_id: 'content_one', content_version: '1', st: 'original_share' };
 
-function runtime({ failShares = false, failRequiredEventOnce = false, failRequiredEntryStatus = 0, failConfigUntilRecovery = false, initialToken = '', accepted = false, declined = false, deferScene = false, deferConfig = false, deferAccountEntry = false, deferReaderRender = false, profileGate = false, requiresLogin = false, presentation = 'article', customerActions = false, manager = false, alreadyFavorite = false, contentStatus = () => 200 } = {}) {
+function runtime({ failShares = false, failRequiredEventOnce = false, failRequiredEntryStatus = 0, failConfigUntilRecovery = false, initialToken = '', accepted = false, declined = false, deferScene = false, deferConfig = false, deferAccountEntry = false, deferReaderRender = false, profileGate = false, requiresLogin = false, presentation = 'article', customerActions = false, manager = false, alreadyFavorite = false, team = false, contentStatus = () => 200 } = {}) {
   let pageDefinition, appDefinition, currentPage, networkListener, configRecovered = !failConfigUntilRecovery, mono = 1000, randomByte = 7;
   const storage = accepted ? { share_tracking_consent_v1: { version: 'v1' } } : {};
   if(initialToken){storage.token=initialToken;storage.userInfo={id:42,token:initialToken,nickname:'客户',avatar:'https://cdn.example/avatar.png'};}
@@ -109,8 +109,21 @@ function runtime({ failShares = false, failRequiredEventOnce = false, failRequir
     require: () => ({ generateRequestParams: token => ({ token }), paramsToHeaders: params => params }) };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/tracking/api.js'), 'utf8'), apiSandbox);
   const api = apiSandbox.module.exports;
+  const teamAPI={
+    async readTeamCollectionContent(_root,_folder,id,version) {
+      return {content_id:id,version,requires_login:true,title:'私有笔记标题',body:'只给同事阅读',type:'article'};
+    },
+    teamItemPath: (root,folder,id,version) => '/workbench/project-collections/'+root+'/team/folders/'+folder+'/items/'+id+'/versions/'+version,
+    async request(path,method) {
+      assert.match(path,/\/workbench\/project-collections\/.+\/team\/folders\/.+\/versions\/0\/interactions/);
+      assert.equal(method,'GET');
+      return {like_count:4,favorite_count:2,comment_count:1,comments:[]};
+    },
+  };
   const interactions = { exports: {} };
-  vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/note-interactions.js'), 'utf8'), { module: interactions, wx, require: () => api });
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/note-interactions.js'), 'utf8'), {
+    module: interactions, wx, require: name => name==='./project-collections-api' ? teamAPI : api,
+  });
   const sandbox = {
     module: { exports: {} }, wx, Date, Math, Promise, Uint8Array, setTimeout, clearTimeout, setInterval: () => 1,
     require: name => name === './api' ? api : require(path.join(root, 'utils/tracking', name.slice(2))),
@@ -136,6 +149,7 @@ function runtime({ failShares = false, failRequiredEventOnce = false, failRequir
     require: name => name.endsWith('/tracking/index') ? adapter
       : name.endsWith('/tracking/api') ? api
       : name.endsWith('/note-interactions') ? interactions.exports
+      : name.endsWith('/project-collections-api') && team ? teamAPI
       : name.endsWith('/phase3-api') ? {
         WORKBENCH: '/api/v1/miniprogram/workbench',
         workbenchContext: async () => ({enabled: manager, can_manage: manager, owners: manager ? ['owner-fixture'] : []}),
@@ -968,4 +982,36 @@ test('switching into a workbench preview while the consent dialog config is load
   assert.equal(await dialog, false);
   assert.equal(t.adapter.getSDK().get(t.page), undefined);
   assert.equal(t.views().length, before);
+});
+
+
+test('team reader shares the native card without publishing private media or invoking customer tracking', async()=>{
+ const t=runtime({initialToken:'team-account',team:true,accepted:true});
+ const options={team_root_id:'team-root',team_folder_id:'team-folder',content_id:'content_one',content_version:'0',st:'never-forward'};
+ await t.mount(options);await untilReady(t.page);
+ assert.equal(t.page.data.contentReady,true);
+ const query='team_root_id=team-root&team_folder_id=team-folder&content_id=content_one&content_version=0';
+ const friend=t.page.onShareAppMessage(),timeline=t.page.onShareTimeline();
+ assert.equal(friend.path,'/'+route+'?'+query);
+ assert.equal(timeline.query,query);
+ assert.doesNotMatch(JSON.stringify({friend,timeline}),/私有笔记标题|只给同事阅读|never-forward/);
+ assert.equal(t.page.data.trackedFriendReady,true);
+ assert.equal(t.page.data.likeCount,4);
+ assert.equal(t.entries.length,0);assert.equal(t.shares.length,0);
+ t.storage.token='different-account';
+ assert.equal(t.page.onShareAppMessage().path,'/pages/index/index');
+ assert.equal(t.page.onShareAppMessage().imageUrl,'/assets/team-share/note-chat.jpg');
+ t.hide();
+ assert.equal(t.page.onShareTimeline().query,'');
+ assert.equal(t.page.onShareTimeline().imageUrl,'/assets/team-share/note-timeline.jpg');
+});
+
+test('an unsigned team card stays behind the private login guard', async()=>{
+ const t=runtime({profileGate:true,team:true});
+ await t.mount({team_root_id:'team-root',team_folder_id:'team-folder',content_id:'content_one',content_version:'0'});
+ assert.equal(t.page.data.__profileAccessMounted,false);
+ assert.equal(t.page.data.contentReady,false);
+ assert.equal(t.page.onShareAppMessage().path,'/pages/index/index');
+ assert.equal(t.page.onShareAppMessage().imageUrl,'/assets/team-share/note-chat.jpg');
+ assert.equal(t.entries.length,0);
 });

@@ -17,6 +17,8 @@ test('reader release carries its shared template with the page', () => {
   for (const file of ['../project.config.json', 'project.config.json']) {
     const config = JSON.parse(fs.readFileSync(path.join(root, file)));
     assert.ok(config.packOptions.include.some(rule => rule.type === 'file' && rule.value === 'components/content-presentation/content-presentation.wxml'));
+    assert.ok(config.packOptions.include.some(rule => rule.type === 'folder' && rule.value === 'assets/team-share'));
+    for (const asset of ['note-chat.jpg','note-timeline.jpg']) assert.ok(fs.existsSync(path.join(root,'assets/team-share',asset)));
   }
 });
 
@@ -76,4 +78,26 @@ test('published document template renders page images and a native share action 
   assert.match(output, /继续加载/);
   assert.match(output, /"openType":"share"/);
   assert.doesNotMatch(output, /查看原文件|转发原文件|下载原文件/);
+});
+
+test('team graphic and video notes render the same native comment and action controls', { skip: !fs.existsSync(compiler) }, () => {
+  const file = './pages/contentreader/contentreader.wxml';
+  const source = execFileSync(compiler, [file], { cwd: root, encoding: 'utf8', timeout: 10000 });
+  const runtime = { window: {}, console }; vm.createContext(runtime); vm.runInContext(source, runtime);
+  const render = runtime.$gwx(file);
+  for (const kind of ['gallery','video']) {
+    const output=JSON.stringify(render({
+      __profileAccessMounted:true, contentReady:true, teamReader:true, managementPreview:true,
+      content:{title:'团队笔记'}, presentationView:{kind,media:[]}, trackedFriendReady:true,
+      interactionAvailable:true, likeCount:3, favoriteCount:2, commentCount:1, commentComposerOpen:kind==='gallery',
+      comments:[{comment_id:'note-comment',text:'团队评论文字',author:{nickname:'同事'}}],
+    }));
+    assert.match(output,kind==='gallery'?/note-interaction-dock/:/video-dock-actions/);
+    assert.match(output,/团队评论文字/);
+    assert.match(output,/toggleNoteLike/);
+    assert.match(output,/toggleNoteFavorite/);
+    assert.match(output,/submitNoteComment/);
+    assert.match(output,/"openType":"share"/);
+    assert.doesNotMatch(output,/评论将随当前笔记版本公开展示|咨询平台顾问/);
+  }
 });

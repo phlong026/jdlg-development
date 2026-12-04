@@ -73,6 +73,10 @@
     ],
     "include": [
       {
+        "type": "folder",
+        "value": "assets/team-share"
+      },
+      {
         "type": "file",
         "value": "components/content-presentation/content-presentation.wxml"
       },

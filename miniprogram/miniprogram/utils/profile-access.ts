@@ -84,11 +84,7 @@ function wrapProfileAccess(definition) {
   const invoke = (name, page, args = []) => typeof definition[name] === 'function'
     ? definition[name].apply(page, args) : undefined;
   const protectedPage = page => !ACCESS_FREE_ROUTES.has(String(page.route || '').replace(/^\//, ''));
-  const publicBrowse = page => {
-    const route = String(page.route || '').replace(/^\//, '');
-    return PUBLIC_BROWSE_ROUTES.has(route)
-      && !(route === 'pages/contentreader/contentreader' && page.__accessOptions?.team_root_id !== undefined);
-  };
+  const publicBrowse = page => isPublicBrowseRoute(page.route,page.__accessOptions);
   const accountOnly = page => ACCOUNT_ONLY_ROUTES.has(String(page.route || '').replace(/^\//, ''));
   const lock = page => {
     page.__accessRevision = (page.__accessRevision || 0) + 1;
@@ -399,7 +395,13 @@ function wrapProfileAccess(definition) {
   for (const name of ['onShareAppMessage', 'onShareTimeline', 'onPullDownRefresh', 'onReachBottom', 'onPageScroll']) {
     if (typeof definition[name] !== 'function') continue;
     result[name] = function() {
-      if (protectedPage(this) && !this.__accessActive) return name.startsWith('onShare') ? {} : undefined;
+      if (protectedPage(this) && !this.__accessActive) {
+        if (!name.startsWith('onShare')) return;
+        if (this.__accessOptions?.team_root_id !== undefined && typeof definition.getTeamSharePayload === 'function') {
+          return definition.getTeamSharePayload.call(this, name === 'onShareTimeline', true);
+        }
+        return {};
+      }
       return invoke(name, this, arguments);
     };
   }
@@ -421,6 +423,10 @@ function install() {
 }
 // login-guard 等组件用它判断宿主页是否公开浏览页（决定"暂不登录"的
 // 行为：公开页仅关浮层继续浏览，身份页返回上一页）。纯函数，无副作用。
-const isPublicBrowseRoute = route => PUBLIC_BROWSE_ROUTES.has(String(route || '').replace(/^\//, ''));
+const isPublicBrowseRoute = (route, options) => {
+  const page = String(route || '').replace(/^\//, '');
+  return PUBLIC_BROWSE_ROUTES.has(page)
+    && !(page === 'pages/contentreader/contentreader' && options?.team_root_id !== undefined);
+};
 const isAccountOnlyRoute = route => ACCOUNT_ONLY_ROUTES.has(String(route || '').replace(/^\//, ''));
 module.exports = { install, wrapProfileAccess, isPublicBrowseRoute, isAccountOnlyRoute };

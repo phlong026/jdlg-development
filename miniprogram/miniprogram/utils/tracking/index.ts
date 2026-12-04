@@ -348,6 +348,7 @@ function trackingPreview(page) {
 function updateTrackingMode(page,route,options) {
   page.__trackingPlainShare=plainShareMode(route,options);
   page.__trackingManagementPreview=managementPreviewMode(route,options);
+  page.__trackingTeamReader=String(route||'').replace(/^\//,'')==='pages/contentreader/contentreader'&&options?.team_root_id!==undefined;
   page.__trackingWorkbenchPreview=workbenchPreviewMode(route,options);
 }
 const FRIEND='app_message', TIMELINE='timeline';
@@ -469,6 +470,11 @@ function wrapPage(definition) {
   const timelineValue=page=>timelineShareValue(typeof definition.getTimelineSharePayload==='function'
     ? invoke('getTimelineSharePayload',page,[])
     : !hasCustomTimelineShare && routes.policy(routeFor(page)).collect?{title:DEFAULT_SHARE_TITLE,query:publicShareQuery(page)}:{});
+  const teamNativeShare=(page,channel)=>{
+    const timeline=channel===TIMELINE;
+    const payload=page.__trackingPageVisible?safely(()=>timeline?timelineValue(page):friendValue(page)):null;
+    return nativeShareKey(payload,channel)?payload:invoke('getTeamSharePayload',page,[timeline,true]);
+  };
   const payloadFor=(page,channel)=>{
     const data=page.data||{}, policy=routes.policy(routeFor(page));
     if (!trackedPage(page) || !page.__trackingRendered || page.__trackingManagementPreview ||
@@ -488,6 +494,11 @@ function wrapPage(definition) {
     if (!trackedPage(page) || !page.__trackingPageVisible || page.__syncingTrackedShares) return;
     page.__syncingTrackedShares=true;
     try {
+      if(page.__trackingTeamReader){
+        const ready=page.__trackingRendered&&page.data?.contentReady!==false;
+        showTrackedMenus(page,ready&&!!friendValue(page)?.path,ready&&!!timelineValue(page)?.query,false);
+        return;
+      }
       sdk?.observation(page);
       const state=sdk?.get(page);
       if (page.__trackingObservedState!==state) {
@@ -522,6 +533,7 @@ function wrapPage(definition) {
   };
   result.retryTrackedSharing=async function(){
     if (!trackedPage(this)) return;
+    if(this.__trackingTeamReader){safely(()=>syncShareMenus(this));return;}
     if (!config.enabled) await refreshConfig();
     if (routes.policy(routeFor(this)).kind==='collection' && !sessionToken()) {
       wx.navigateTo?.({url:'/pages/login/login'});
@@ -599,10 +611,12 @@ function wrapPage(definition) {
   result.onHide=function() {safely(()=>hide(this,false));return invoke('onHide',this,arguments);};
   result.onUnload=function() {safely(()=>hide(this,true));return invoke('onUnload',this,arguments);};
   result.onShareAppMessage=function() {
+    if(this.__trackingTeamReader)return teamNativeShare(this,FRIEND);
     if (trackedPage(this)) return safely(()=>shareTracked(this,payloadFor(this,FRIEND),FRIEND),{});
     return hasCustomAppShare?friendValue(this,arguments):{};
   };
   result.onShareTimeline=function() {
+    if(this.__trackingTeamReader)return teamNativeShare(this,TIMELINE);
     if (trackedPage(this)) return safely(()=>shareTracked(this,payloadFor(this,TIMELINE),TIMELINE),{});
     return hasCustomTimelineShare?timelineShareValue(invoke('onShareTimeline',this,arguments)):{};
   };

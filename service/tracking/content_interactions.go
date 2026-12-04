@@ -77,6 +77,15 @@ func (s *Service) interactionContent(r Repository, id string, version int) (Cont
 	return snapshot, target, nil
 }
 
+// The resolver checks access and selects the storage target inside the read or write transaction.
+type contentInteractionResolver func(Repository) (Content, string, error)
+
+func (s *Service) publishedInteractionResolver(id string, version int) contentInteractionResolver {
+	return func(r Repository) (Content, string, error) {
+		return s.interactionContent(r, id, version)
+	}
+}
+
 func reactionID(kind, target string, actor int64) string {
 	return hash(fmt.Sprintf("%s:%s:%d", kind, target, actor))
 }
@@ -108,7 +117,7 @@ func validateContentReaction(r Repository, kind, key, owner, target string, acto
 	return nil
 }
 
-func (s *Service) setContentReaction(ctx context.Context, id string, version int, actor int64, kind string, active bool) (int, error) {
+func (s *Service) setContentReaction(ctx context.Context, resolve contentInteractionResolver, actor int64, kind string, active bool) (int, error) {
 	if actor <= 0 {
 		return 0, fail(401, "未登录")
 	}
@@ -117,7 +126,7 @@ func (s *Service) setContentReaction(ctx context.Context, id string, version int
 	count := 0
 	err := s.transaction(ctx, func(r Repository) error {
 		workStarted = time.Now()
-		content, target, err := s.interactionContent(r, id, version)
+		content, target, err := resolve(r)
 		if err != nil {
 			return err
 		}
@@ -177,14 +186,18 @@ func (s *Service) setContentReaction(ctx context.Context, id string, version int
 }
 
 func (s *Service) SetContentLike(ctx context.Context, id string, version int, actor int64, active bool) (int, error) {
-	return s.setContentReaction(ctx, id, version, actor, contentLikeKind, active)
+	return s.setContentReaction(ctx, s.publishedInteractionResolver(id, version), actor, contentLikeKind, active)
 }
 
 func (s *Service) SetContentFavorite(ctx context.Context, id string, version int, actor int64, active bool) (int, error) {
-	return s.setContentReaction(ctx, id, version, actor, contentFavoriteKind, active)
+	return s.setContentReaction(ctx, s.publishedInteractionResolver(id, version), actor, contentFavoriteKind, active)
 }
 
 func (s *Service) AddContentComment(ctx context.Context, id string, version int, actor int64, text string) (ContentComment, error) {
+	return s.addContentComment(ctx, s.publishedInteractionResolver(id, version), actor, text)
+}
+
+func (s *Service) addContentComment(ctx context.Context, resolve contentInteractionResolver, actor int64, text string) (ContentComment, error) {
 	var out ContentComment
 	if actor <= 0 {
 		return out, fail(401, "未登录")
@@ -194,7 +207,7 @@ func (s *Service) AddContentComment(ctx context.Context, id string, version int,
 		return out, fail(400, "评论需为1至500个字")
 	}
 	err := s.transaction(ctx, func(r Repository) error {
-		content, target, err := s.interactionContent(r, id, version)
+		content, target, err := resolve(r)
 		if err != nil {
 			return err
 		}
@@ -207,6 +220,10 @@ func (s *Service) AddContentComment(ctx context.Context, id string, version int,
 }
 
 func (s *Service) DeleteContentComment(ctx context.Context, id string, version int, actor int64, commentID string) error {
+	return s.deleteContentComment(ctx, s.publishedInteractionResolver(id, version), actor, commentID)
+}
+
+func (s *Service) deleteContentComment(ctx context.Context, resolve contentInteractionResolver, actor int64, commentID string) error {
 	if actor <= 0 {
 		return fail(401, "未登录")
 	}
@@ -214,7 +231,7 @@ func (s *Service) DeleteContentComment(ctx context.Context, id string, version i
 		return fail(404, "评论不存在")
 	}
 	return s.transaction(ctx, func(r Repository) error {
-		content, target, err := s.interactionContent(r, id, version)
+		content, target, err := resolve(r)
 		if err != nil {
 			return err
 		}
@@ -257,6 +274,10 @@ func validateReactionRows(rows []Record, kind, owner, target string, actor int64
 }
 
 func (s *Service) ContentInteractions(ctx context.Context, id string, version int, actor int64, cursor string, limit int) (ContentInteractions, error) {
+	return s.contentInteractions(ctx, s.publishedInteractionResolver(id, version), actor, cursor, limit)
+}
+
+func (s *Service) contentInteractions(ctx context.Context, resolve contentInteractionResolver, actor int64, cursor string, limit int) (ContentInteractions, error) {
 	out := ContentInteractions{Comments: []ContentComment{}}
 	if cursor != "" && !validID(cursor) {
 		return out, fail(400, "分页标识无效")
@@ -268,7 +289,7 @@ func (s *Service) ContentInteractions(ctx context.Context, id string, version in
 		limit = 50
 	}
 	err := s.readQueryTransaction(ctx, func(r Repository) error {
-		content, target, err := s.interactionContent(r, id, version)
+		content, target, err := resolve(r)
 		if err != nil {
 			return err
 		}

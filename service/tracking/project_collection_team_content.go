@@ -9,16 +9,16 @@ import (
 
 // Read the live ancestor chain. A bookmark to a moved folder must stop working
 // immediately, even when both roots belong to the same designer.
-func (s *Service) teamContentFolder(ctx context.Context, r Repository, scope Scope, rootID, folderID string) (ProjectCollection, error) {
+func (s *Service) teamContentFolder(ctx context.Context, r Repository, scope Scope, rootID, folderID string) (ProjectCollection, int64, error) {
 	root, author, err := s.teamProjectCollectionForReader(ctx, r, scope, rootID)
 	if err != nil || root.ID == folderID {
-		return root, err
+		return root, root.teamOrganizationID, err
 	}
 	var leaf ProjectCollection
 	for depth := 1; depth < maxProjectCollectionDepth && folderID != ""; depth++ {
 		folder, err := projectCollectionOwned(r, author, folderID)
 		if err != nil {
-			return ProjectCollection{}, err
+			return ProjectCollection{}, 0, err
 		}
 		if folder.Owner != root.Owner || (folder.Status != "published" && folder.Status != "draft") {
 			break
@@ -27,11 +27,11 @@ func (s *Service) teamContentFolder(ctx context.Context, r Repository, scope Sco
 			leaf = folder
 		}
 		if folder.ParentID == root.ID {
-			return leaf, nil
+			return leaf, root.teamOrganizationID, nil
 		}
 		folderID = folder.ParentID
 	}
-	return ProjectCollection{}, fail(404, "团队合集目录不可访问")
+	return ProjectCollection{}, 0, fail(404, "团队合集目录不可访问")
 }
 
 // A zero-version item points to a private workbench note added by its own
@@ -73,13 +73,13 @@ func (s *Service) teamNoteSource(r Repository, folder ProjectCollection, item Pr
 	return note, !note.ReadOnly && note.Type != "document" && note.BodyFormat != "document_v1", nil
 }
 
-func (s *Service) teamNoteInFolder(ctx context.Context, r Repository, scope Scope, rootID, folderID, contentID string, version int) (Content, error) {
+func (s *Service) teamNoteInFolder(ctx context.Context, r Repository, scope Scope, rootID, folderID, contentID string, version int) (Content, int64, error) {
 	if !validID(contentID) || version < 0 {
-		return Content{}, fail(404, "团队笔记不可访问")
+		return Content{}, 0, fail(404, "团队笔记不可访问")
 	}
-	folder, err := s.teamContentFolder(ctx, r, scope, rootID, folderID)
+	folder, organization, err := s.teamContentFolder(ctx, r, scope, rootID, folderID)
 	if err != nil {
-		return Content{}, err
+		return Content{}, 0, err
 	}
 	// The directory exposes the first readable version of each ID in saved order.
 	for _, item := range folder.Items {
@@ -88,16 +88,16 @@ func (s *Service) teamNoteInFolder(ctx context.Context, r Repository, scope Scop
 		}
 		note, readable, err := s.teamNoteSource(r, folder, item)
 		if err != nil {
-			return Content{}, err
+			return Content{}, 0, err
 		}
 		if readable {
 			if item.ContentVersion == version {
-				return note, nil
+				return note, organization, nil
 			}
 			break
 		}
 	}
-	return Content{}, fail(404, "团队笔记不可访问")
+	return Content{}, 0, fail(404, "团队笔记不可访问")
 }
 
 func teamNoteMediaPath(rootID, folderID, contentID string, version int, mediaID string) string {
@@ -111,7 +111,7 @@ func teamNoteAsset(asset Asset) bool {
 func (s *Service) TeamProjectCollectionItemContent(ctx context.Context, scope Scope, rootID, folderID, contentID string, version int) (Content, error) {
 	var out Content
 	err := s.readTransaction(ctx, func(r Repository) error {
-		note, err := s.teamNoteInFolder(ctx, r, scope, rootID, folderID, contentID, version)
+		note, _, err := s.teamNoteInFolder(ctx, r, scope, rootID, folderID, contentID, version)
 		if err != nil {
 			return err
 		}
@@ -139,7 +139,7 @@ func (s *Service) TeamProjectCollectionItemContent(ctx context.Context, scope Sc
 func (s *Service) TeamProjectCollectionItemCoverSource(ctx context.Context, scope Scope, rootID, folderID, contentID string, version int) (Content, error) {
 	var out Content
 	err := s.readTransaction(ctx, func(r Repository) error {
-		note, err := s.teamNoteInFolder(ctx, r, scope, rootID, folderID, contentID, version)
+		note, _, err := s.teamNoteInFolder(ctx, r, scope, rootID, folderID, contentID, version)
 		if err != nil {
 			return err
 		}
@@ -189,7 +189,7 @@ func (s *Service) TeamProjectCollectionItemMedia(ctx context.Context, scope Scop
 		return out, fail(404, "团队笔记媒体不可访问")
 	}
 	err := s.readTransaction(ctx, func(r Repository) error {
-		note, err := s.teamNoteInFolder(ctx, r, scope, rootID, folderID, contentID, version)
+		note, _, err := s.teamNoteInFolder(ctx, r, scope, rootID, folderID, contentID, version)
 		if err != nil {
 			return err
 		}

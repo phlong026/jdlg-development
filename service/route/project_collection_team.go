@@ -74,7 +74,7 @@ func projectCollectionTeamVersion(c *gin.Context) (int, bool) {
 	return version, true
 }
 
-func registerProjectCollectionTeamHandlers(collections *gin.RouterGroup, svc *tracking.Service) {
+func registerProjectCollectionTeamHandlers(collections *gin.RouterGroup, svc *tracking.Service, profiles projectNoteProfileResolver) {
 	scope := func(c *gin.Context) tracking.Scope {
 		return c.MustGet("workbench.scope").(tracking.Scope)
 	}
@@ -175,6 +175,7 @@ func registerProjectCollectionTeamHandlers(collections *gin.RouterGroup, svc *tr
 	}
 	collections.GET("/:id/team/folders/:folder/items/:content/versions/:version/media/:media", serveTeamMedia)
 	collections.HEAD("/:id/team/folders/:folder/items/:content/versions/:version/media/:media", serveTeamMedia)
+	registerTeamNoteInteractionHandlers(collections, svc, profiles, scope)
 	collections.POST("/:id/team/copy", func(c *gin.Context) {
 		var input tracking.ProjectCollectionCopyInput
 		if !trackingBindLimit(c, &input, 8<<10) {

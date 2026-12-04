@@ -214,7 +214,7 @@ func registerProjectCollectionHandlers(group *gin.RouterGroup, svc *tracking.Ser
 	})
 	// 团队共享是工作台身份下的增量读取入口；路径挂在同一已签名分组，
 	// 不新增客户端可伪造的 actor/owner 参数。
-	registerProjectCollectionTeamHandlers(collections, svc)
+	registerProjectCollectionTeamHandlers(collections, svc, profiles)
 }
 
 // Published collection directories expose only card/navigation metadata.

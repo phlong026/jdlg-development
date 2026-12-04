@@ -180,7 +180,7 @@ function prepareNoteShareCover(server: Promise<string>, render: ()=>Promise<stri
 Page({
  ...noteActions.methods,
  ...noteInteractions.methods,
- data:{...noteActions.data,...noteInteractions.data,loading:true,error:'',content:null,contentReady:false,media:[],articleBlocks:[],presentationView:null,isDocument:false,documentTitle:'',documentTotalPages:0,documentPages:[] as ReaderDocumentPage[],documentHasMore:false,documentLoadingPage:false,documentPageError:'',videoSharePreparing:false,videoShareUnavailable:false,videoStarted:{},videoLoading:{},videoCanFollow:false,videoFollowed:false,videoFollowBusy:false,consentNotice:'',consentAvailable:false,consentChoicePending:false,consented:false,mediaErrors:{},sourceOpen:false,webLinkBusy:false,posterBusy:false,posterAvailable:false,managementPreview:false},
+ data:{...noteActions.data,...noteInteractions.data,loading:true,error:'',content:null,contentReady:false,media:[],articleBlocks:[],presentationView:null,isDocument:false,documentTitle:'',documentTotalPages:0,documentPages:[] as ReaderDocumentPage[],documentHasMore:false,documentLoadingPage:false,documentPageError:'',videoSharePreparing:false,videoShareUnavailable:false,videoStarted:{},videoLoading:{},videoCanFollow:false,videoFollowed:false,videoFollowBusy:false,consentNotice:'',consentAvailable:false,consentChoicePending:false,consented:false,mediaErrors:{},sourceOpen:false,webLinkBusy:false,posterBusy:false,posterAvailable:false,managementPreview:false,teamReader:false},
  onLoad(options: Record<string, string | undefined>){this.namedViewOpen=null;this.entryGeneration=(this.entryGeneration||0)+1;this.hasShown=false;this.managementPreview=options?.team_root_id!==undefined||String(options&&options.management_preview||'')==='1';if(options?.team_root_id!==undefined)wx.hideShareMenu?.({menus:['shareAppMessage','shareTimeline']});this.entryAttributionAllowed=!this.managementPreview;this.options=options||{};this.galleryLoaded=new Set<string>();this.players={};this.playerVisible={};this.observers=[];this.setData({managementPreview:this.managementPreview});this.loadContent();},
  onShow(){
   this.closeReaderConsultation?.();
@@ -358,7 +358,7 @@ Page({
     }
    };
    if(team)Object.assign(presentationView,{teamVideoProgress:{}});
-   this.setData({content,media,articleBlocks,presentationView,isDocument,documentTitle,documentTotalPages,documentPages,documentHasMore:isDocument&&documentPages.length<documentTotalPages,documentLoadingPage:false,documentPageError:'',mediaErrors,videoSharePreparing,videoShareUnavailable:false,workbenchPreview,loading:false,contentReady:true},()=>{
+   this.setData({content,media,articleBlocks,presentationView,isDocument,teamReader:!!team,documentTitle,documentTotalPages,documentPages,documentHasMore:isDocument&&documentPages.length<documentTotalPages,documentLoadingPage:false,documentPageError:'',mediaErrors,videoSharePreparing,videoShareUnavailable:false,workbenchPreview,loading:false,contentReady:true},()=>{
     if(sequence!==this.loadSequence||this.pageVisible===false)return;
     if(firstGalleryImage&&protectedGalleryImage(firstGalleryImage))void this.loadProtectedGalleryImage(firstGalleryImage,sequence);
     if(autoStart&&primaryVideo)void this.loadReaderVideo(primaryVideo);
@@ -367,6 +367,7 @@ Page({
      (configuration: ReaderTrackingConfiguration)=>this.applyReaderConfiguration(configuration,sequence),
      ()=>this.applyReaderConfiguration({configError:true},sequence),
     ).then(recordNamedView);
+    if(team){void this.loadNoteInteractions?.();return;}
     if(this.managementPreview)return;
     if(namedView){
      if(namedView!==this.namedViewOpen||accountAtLoad!==String(wx.getStorageSync?.('token')||''))return;
@@ -904,7 +905,12 @@ Page({
     error = readError;
    }
   }
-  if (!this.teamEntry&&readerMediaRequiresLogin(error)) {
+  if (this.teamEntry&&readerMediaRequiresLogin(error)) {
+   this.closeSharedGallery();
+   clearReaderMediaAccess(this);
+   return true;
+  }
+  if (readerMediaRequiresLogin(error)) {
    this.closeSharedGallery();
    gateReaderContent(this, readerGateKey(this.options));
    return true;
@@ -1194,7 +1200,25 @@ Page({
   // WeChat can use this synchronous payload while the fitted image is still rendering.
   return ready||source||(documentPages?'':require('../../utils/shareImage').contentShareFallbackImage(timeline));
  },
+ teamShareQuery(){
+  const team=this.teamEntry as TeamReaderEntry|undefined;
+  const options=this.options||{};
+  const identity=String(wx.getStorageSync?.('token')||'');
+  if(!team||this.pageVisible!==true||!this.data.contentReady||!identity||identity!==this.readerRenderedAccount
+   ||team.root!==options.team_root_id||team.folder!==options.team_folder_id||team.id!==options.content_id
+   ||team.version!==Number(options.content_version))return '';
+  return 'team_root_id='+encodeURIComponent(team.root)+'&team_folder_id='+encodeURIComponent(team.folder)
+   +'&content_id='+encodeURIComponent(team.id)+'&content_version='+team.version;
+ },
+ getTeamSharePayload(timeline: boolean, fallback=false){
+  const query=fallback?'':this.teamShareQuery();
+  if(!query&&!fallback)return {};
+  // WeChat can show and forward the card before the recipient's team permission is verified.
+  const title='团队笔记',imageUrl=timeline?'/assets/team-share/note-timeline.jpg':'/assets/team-share/note-chat.jpg';
+  return timeline?{title,query,imageUrl}:{title,path:query?'/'+ROUTE+'?'+query:'/pages/index/index',imageUrl};
+ },
  getFriendSharePayload(){
+  if(this.options?.team_root_id!==undefined)return this.getTeamSharePayload(false);
   if(this.managementPreview)return {};
   const content=this.data.content,view=this.data.presentationView;
   if(!this.data.contentReady||!content||this.data.videoSharePreparing||this.data.videoShareUnavailable)return {};
@@ -1204,6 +1228,7 @@ Page({
  },
  onShareTimeline(){return this.getTimelineSharePayload();},
  getTimelineSharePayload(){
+  if(this.options?.team_root_id!==undefined)return this.getTeamSharePayload(true);
   const content=this.data.content,view=this.data.presentationView;
   if(this.managementPreview||!this.data.contentReady||!content||this.data.isDocument||this.data.videoSharePreparing||this.data.videoShareUnavailable)return {};
   return {title:nativeShareTitle(view&&view.momentsCopy,content.title),query:'content_id='+encodeURIComponent(this.options.content_id||'')+'&content_version='+encodeURIComponent(this.options.content_version||''),imageUrl:this.noteShareImage(true)};

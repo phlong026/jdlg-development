@@ -82,14 +82,7 @@ func (h contentInteractionHandler) presentComments(ctx context.Context, comments
 	return out
 }
 
-func (h contentInteractionHandler) get(c *gin.Context) {
-	id, version, err := parseContentInteractionTarget(c)
-	if err != nil {
-		trackingResponse(c, nil, err)
-		return
-	}
-	limit, _ := strconv.Atoi(c.Query("limit"))
-	interactions, err := h.service.ContentInteractions(c.Request.Context(), id, version, GetTokenUserID(c), c.Query("cursor"), limit)
+func (h contentInteractionHandler) presentInteractions(c *gin.Context, interactions tracking.ContentInteractions, err error) {
 	if err != nil {
 		trackingResponse(c, nil, err)
 		return
@@ -101,25 +94,42 @@ func (h contentInteractionHandler) get(c *gin.Context) {
 	}, nil)
 }
 
-func (h contentInteractionHandler) addComment(c *gin.Context) {
-	id, version, err := parseContentInteractionTarget(c)
-	if err != nil {
-		trackingResponse(c, nil, err)
-		return
-	}
-	var input struct {
-		Text string `json:"text"`
-	}
-	if !trackingBind(c, &input) {
-		return
-	}
-	comment, err := h.service.AddContentComment(c.Request.Context(), id, version, GetTokenUserID(c), input.Text)
+func (h contentInteractionHandler) presentComment(c *gin.Context, comment tracking.ContentComment, err error) {
 	if err != nil {
 		trackingResponse(c, nil, err)
 		return
 	}
 	presented := h.presentComments(c.Request.Context(), []tracking.ContentComment{comment})
 	trackingResponse(c, presented[0], nil)
+}
+
+func (h contentInteractionHandler) get(c *gin.Context) {
+	id, version, err := parseContentInteractionTarget(c)
+	if err != nil {
+		trackingResponse(c, nil, err)
+		return
+	}
+	limit, _ := strconv.Atoi(c.Query("limit"))
+	out, err := h.service.ContentInteractions(c.Request.Context(), id, version, GetTokenUserID(c), c.Query("cursor"), limit)
+	h.presentInteractions(c, out, err)
+}
+
+type contentCommentInput struct {
+	Text string `json:"text"`
+}
+
+func (h contentInteractionHandler) addComment(c *gin.Context) {
+	id, version, err := parseContentInteractionTarget(c)
+	if err != nil {
+		trackingResponse(c, nil, err)
+		return
+	}
+	var input contentCommentInput
+	if !trackingBind(c, &input) {
+		return
+	}
+	comment, err := h.service.AddContentComment(c.Request.Context(), id, version, GetTokenUserID(c), input.Text)
+	h.presentComment(c, comment, err)
 }
 
 func bindContentReaction(c *gin.Context) (bool, bool) {

@@ -39,6 +39,7 @@
 | `TeamProjectCollectionItemContent` | 读取团队目录中的图文或视频正文 | 按目录中的固定版本读取；版本 0 仅用于作者工作台草稿；每次重新校验目录祖先和来源 |
 | `TeamProjectCollectionItemCoverSource` | 为团队目录生成单篇封面 | 每次重新校验目录、笔记版本与媒体归属，仅供服务端生成图片 |
 | `TeamProjectCollectionItemMedia` | 读取团队正文的图片或视频 | 只接受正文实际引用且归属一致的图片/视频；不返回通用私有存储地址 |
+| `TeamNoteInteractions`、`AddTeamNoteComment`、`DeleteTeamNoteComment`、`SetTeamNoteLike`、`SetTeamNoteFavorite` | 读取及修改团队笔记互动 | 每次校验当前团队授权和实际目录版本。互动按绑定组织、母合集、笔记和版本保存 |
 | `CopyTeamProjectCollection` | 将团队合集复制为调用者的独立草稿 | 沿用 `CopyPublishedProjectCollection` 的固定版本语义；团队开关、原稿和媒体不随复制转移 |
 
 ## 3. 版本与冲突规则
@@ -83,6 +84,10 @@
 | `GET` | `/api/v1/miniprogram/workbench/project-collections/{id}/team/folders/{folder}/items/{content}/versions/{version}/content` | `TeamProjectCollectionItemContent` |
 | `GET` | `/api/v1/miniprogram/workbench/project-collections/{id}/team/folders/{folder}/items/{content}/versions/{version}/cover` | 校验团队笔记及媒体归属后返回有界 JPEG 封面 |
 | `GET` / `HEAD` | `/api/v1/miniprogram/workbench/project-collections/{id}/team/folders/{folder}/items/{content}/versions/{version}/media/{media_id}` | `TeamProjectCollectionItemMedia` |
+| `GET` | `/api/v1/miniprogram/workbench/project-collections/{id}/team/folders/{folder}/items/{content}/versions/{version}/interactions` | `TeamNoteInteractions` |
+| `POST` | `…/versions/{version}/interactions/comments` | `AddTeamNoteComment` |
+| `DELETE` | `…/versions/{version}/interactions/comments/{comment_id}` | `DeleteTeamNoteComment` |
+| `POST` | `…/versions/{version}/interactions/like`、`…/versions/{version}/interactions/favorite` | `SetTeamNoteLike`、`SetTeamNoteFavorite` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/team/copy` | `CopyTeamProjectCollection` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}` | `ReadPublishedProjectCollection` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}/items/{position}` | `OpenPublishedProjectCollectionItem` |
@@ -169,7 +174,14 @@
 - 团队阅读页的图片预览与原图仍使用 30 秒下载预算；视频只在用户点播后以签名 `downloadFile` 下载为本地临时文件再播放，不把可转发的媒体路径交给播放器，并使用与仓库视频传输一致的 15 分钟预算。下载过程通过 `DownloadTask.onProgressUpdate` 展示下载百分比，进度变化时更新界面；关页、失权或切换账号会 abort 并清理临时文件，失败后同一占位块可再次点击重试。
 - 私有文档/PDF 不属于团队图文或视频阅读范围，不会出现在团队目录、正文或媒体响应中；原有文档授权入口保持不变。
 
-### 5.3 失败、复制与回滚
+### 5.3 团队笔记互动
+
+- `GET …/versions/{version}/interactions` 返回点赞、收藏和评论计数、当前账号的点赞与收藏状态，以及评论列表。评论每页默认 20 条，最多 50 条，通过 `next_cursor` 翻页。
+- `POST …/interactions/comments` 接受 `text`，去除首尾空白后须为 1 至 500 字。响应与普通笔记的评论结构一致，包含经过筛选的昵称和头像，本人可删除自己的评论。点赞和收藏接收显式布尔字段 `active`，响应包含最终状态与计数，同一账号重复提交同一状态是幂等的。
+- 版本 `0` 和固定发布版本使用各自的互动记录。互动属于当前绑定组织与母合集。同一笔记和版本出现在该母合集的多个子目录时共用互动，读取和写入仍逐次核对当前路径。团队记录仅在团队入口读取，公开笔记的互动独立保存。解绑或转到其他组织后重新共享时，新的组织访问自己的互动记录。
+- 所有互动入口都经过现有工作台签名和团队授权，所有成功与业务错误响应使用 `Cache-Control: private, no-store`。互动写入和授权校验在同一事务内完成，无需数据库迁移。
+
+### 5.4 失败、复制与回滚
 
 - 关闭根共享、根被移成子目录或成员资格失效后，原根的目录、正文和媒体入口都会复核权限。只移走子目录时，它在旧根下的路径失效，其余目录照常可读。
 - 原笔记被删除时只移除该笔记的阅读入口。正文不可读时隐藏当前笔记，返回时重新读取团队目录。素材返回 404/410 时重新核对该篇的可读性，笔记仍可读时只标记素材，其余笔记继续按目录权限读取。服务暂时故障会显示重试提示。团队阅读不会写入客户访问或通知，作者关闭团队共享仍可分别管理历史公开卡片。
@@ -189,7 +201,7 @@
 ## 7. 客户端与网页
 
 - 原生工作台从“项目合集”进入管理；合集阅读页提供好友分享和复制网页链接。内部打开作品只传递已验证的原分享 token，不新建读者分享。
-- 团队目录复用小程序统一导航栏，并为可见笔记加载封面。点击笔记后，由 `pages/contentreader/contentreader` 按团队母合集、所属目录和笔记版本读取和展示原生图文或视频。目录与阅读页均使用私有工作台守卫。封面、预览、原图和视频由 `utils/project-collections-api` 签名下载为本地临时文件。返回目录时重新核对可读性。
+- 团队目录复用小程序统一导航栏，并为可见笔记加载封面。点击笔记后，由 `pages/contentreader/contentreader` 按团队母合集、所属目录和笔记版本读取和展示原生图文或视频。目录与阅读页均使用私有工作台守卫。封面、预览、原图和视频由 `utils/project-collections-api` 签名下载为本地临时文件。返回目录时重新核对可读性。团队笔记直接复用普通笔记的评论区、点赞、收藏和微信原生分享按钮。分享卡只携带团队合集、目录、笔记和版本的定位参数，并使用通用标题及封面。接收方仍需登录，服务端重新校验团队阅读权限。
 - 合集目录封面和子作品内部媒体均使用合集范围内的鉴权地址；原作品撤回后，目录中的标题和封面不再展示。
 - `/share/s/:code` 展示目录，`/share/s/:code/items/:position` 展示固定子作品。网页 GET、封面预取不会生成阅读记录。
 - 网页进入小程序只有在来源 Entry、已确认 page_view 和最终原生目标完全一致时才返回 `handoff_ready=true`。目录来源不能给子作品目标签发相同证明。

@@ -44,7 +44,7 @@ Component({
                 const pages = getCurrentPages();
                 const current = pages[pages.length - 1];
                 const route = current ? String(current.route || '') : '';
-                if (!this._soft && !isPublicBrowseRoute(route)) {
+                if (!this._soft && !isPublicBrowseRoute(route, current?.__accessOptions)) {
                     if (pages.length > 1)
                         wx.navigateBack({ delta: 1 });
                     else
