@@ -44,7 +44,7 @@ func (c mediaReproConn) ExecContext(context.Context, string, []driver.NamedValue
 	return driver.RowsAffected(1), nil
 }
 func (c mediaReproConn) QueryContext(_ context.Context, q string, args []driver.NamedValue) (driver.Rows, error) {
-	if strings.HasPrefix(q, "SELECT EXISTS (") {
+	if strings.HasPrefix(q, "SELECT EXISTS (") || strings.HasPrefix(q, "SELECT COALESCE(MIN(") {
 		c.state.query = q
 		c.state.args = append([]driver.NamedValue{}, args...)
 		return &mediaReproRows{exists: true, n: 1}, nil
@@ -61,6 +61,34 @@ func (c mediaReproConn) QueryContext(_ context.Context, q string, args []driver.
 		n = c.versions
 	}
 	return &mediaReproRows{kind: kind, n: n, state: c.state}, nil
+}
+
+func TestPublicMediaLoginSQLLetsAnyActivePlatformPublicationWin(t *testing.T) {
+	state := &mediaReproState{}
+	db := sql.OpenDB(mediaReproConnector{1, state})
+	defer db.Close()
+	s := New(&SQLStore{DB: db}, Config{Tenant: "org-a", ContentEnabled: true})
+	id := "0123456789abcdefghijklmnopqrstuv"
+	if required, err := s.PublicMediaRequiresLogin(context.Background(), id); err != nil || !required {
+		t.Fatalf("scalar media policy required=%v err=%v", required, err)
+	}
+	for _, part := range []string{
+		"SELECT COALESCE(MIN(CASE WHEN",
+		"THEN 1 ELSE 0 END),0)",
+		"v.tenant_id=?", "v.owner_id=?",
+		"m.tenant_id=v.tenant_id", "m.owner_id=v.owner_id",
+		"JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.content_origin'))='workbench'",
+		"JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.content_origin'))='workbench'",
+		"a.kind='audit'", "revoked.kind='content_revoked'",
+		"JSON_CONTAINS", "BINARY JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.cover.media_id'))=BINARY ?",
+	} {
+		if !strings.Contains(state.query, part) {
+			t.Errorf("missing shared-media policy predicate %s", part)
+		}
+	}
+	if len(state.args) != 4 || state.args[0].Value != "org-a" || state.args[1].Value != "owner-a" || state.args[3].Value != id {
+		t.Fatal(state.args)
+	}
 }
 
 type mediaReproTx struct{}

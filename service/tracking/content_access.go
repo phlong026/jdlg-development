@@ -110,6 +110,7 @@ func publicMediaLoginFromRecords(r Repository, id, owner string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	protected := false
 	for _, row := range versions {
 		if row.Owner != owner {
 			continue
@@ -151,15 +152,27 @@ func publicMediaLoginFromRecords(r Repository, id, owner string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if masterRequired || ContentRequiresLogin(version) {
-			return true, nil
+		if !masterRequired && !ContentRequiresLogin(version) {
+			// A shared byte remains public while any active publication by the
+			// same owner is itself public. A workbench copy must not retroactively
+			// change the platform publication's media contract.
+			return false, nil
 		}
+		protected = true
 	}
-	return false, nil
+	return protected, nil
 }
 
-const publicMediaRequiresLoginSQL = `SELECT EXISTS (
- SELECT 1 FROM tracking_records v
+const publicMediaRequiresLoginSQL = `SELECT COALESCE(MIN(CASE WHEN
+  JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.content_origin'))='workbench'
+  OR JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.content_origin'))='workbench'
+  OR (COALESCE(JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.content_origin')),'')=''
+   AND EXISTS (SELECT 1 FROM tracking_records a
+    WHERE a.tenant_id=m.tenant_id AND a.kind='audit' AND a.owner_id=m.owner_id
+     AND JSON_UNQUOTE(JSON_EXTRACT(a.payload,'$.action'))='save_content'
+     AND BINARY JSON_UNQUOTE(JSON_EXTRACT(a.payload,'$.target'))=BINARY m.record_id))
+ THEN 1 ELSE 0 END),0)
+ FROM tracking_records v
  JOIN tracking_records m ON m.tenant_id=v.tenant_id AND m.kind='content'
   AND BINARY m.record_id=BINARY JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.content_id'))
   AND m.owner_id=v.owner_id
@@ -171,18 +184,11 @@ const publicMediaRequiresLoginSQL = `SELECT EXISTS (
   AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.type')),'')<>'document'
   AND JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.status'))<>'revoked'
   AND (JSON_CONTAINS(JSON_EXTRACT(v.payload,'$.media'), ?, '$')
-   OR JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.cover.media_id'))=?)
-  AND (JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.content_origin'))='workbench'
-   OR JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.content_origin'))='workbench'
-   OR (COALESCE(JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.content_origin')),'')=''
-    AND EXISTS (SELECT 1 FROM tracking_records a
-     WHERE a.tenant_id=m.tenant_id AND a.kind='audit' AND a.owner_id=m.owner_id
-      AND JSON_UNQUOTE(JSON_EXTRACT(a.payload,'$.action'))='save_content'
-      AND BINARY JSON_UNQUOTE(JSON_EXTRACT(a.payload,'$.target'))=BINARY m.record_id)))
+	 OR BINARY JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.cover.media_id'))=BINARY ?)
   AND NOT EXISTS (SELECT 1 FROM tracking_records revoked
    WHERE revoked.tenant_id=v.tenant_id AND revoked.kind='content_revoked'
     AND revoked.record_id=m.record_id)
-)`
+`
 
 func (r *sqlRepo) PublicMediaRequiresLogin(id, owner string) (bool, error) {
 	if r.budget.err != nil {

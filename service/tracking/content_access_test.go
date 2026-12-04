@@ -156,3 +156,45 @@ func TestContentOriginCannotBeInjectedThroughDraftJSON(t *testing.T) {
 		t.Fatalf("client injected content origin %q", draft.ContentOrigin)
 	}
 }
+
+func TestSharedMediaPolicyUsesOnlyActivePublicationsByTheMediaOwner(t *testing.T) {
+	s, _ := fixture(t)
+	now := s.Now()
+	mediaID := strings.Repeat("m", 32)
+	asset := Asset{ID: mediaID, Kind: "image", MIME: "image/png"}
+	content := func(id, owner, origin, status, kind string) Content {
+		return Content{ID: id, Version: 1, Revision: 1, Status: status, Type: kind, Owner: owner, ContentOrigin: origin, Media: []Asset{asset}, CreatedAt: &now, PublishedAt: &now}
+	}
+	workbench := content("shared-workbench", "owner-a", ContentOriginWorkbench, "published", "article")
+	platform := content("shared-platform", "owner-a", ContentOriginPlatform, "published", "article")
+	otherOwner := content("shared-other-owner", "owner-b", ContentOriginPlatform, "published", "article")
+	draft := content("shared-draft", "owner-a", ContentOriginPlatform, "draft", "article")
+	document := content("shared-document", "owner-a", ContentOriginPlatform, "published", "document")
+	if err := s.transaction(context.Background(), func(r Repository) error {
+		if err := r.Put(record("media", mediaID, "owner-a", now, asset)); err != nil {
+			return err
+		}
+		for _, item := range []Content{workbench, platform, otherOwner, draft, document} {
+			if err := r.Put(record("content", item.ID, item.Owner, now, persistedContent(item))); err != nil {
+				return err
+			}
+			if err := r.Put(record("version", contentKey(item.ID, item.Version), item.Owner, now, persistedContent(item))); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if required, err := s.PublicMediaRequiresLogin(context.Background(), mediaID); err != nil || required {
+		t.Fatalf("active platform publication did not keep shared bytes public: required=%v err=%v", required, err)
+	}
+	if err := s.transaction(context.Background(), func(r Repository) error {
+		return r.Put(record("content_revoked", platform.ID, platform.Owner, now, map[string]bool{"revoked": true}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if required, err := s.PublicMediaRequiresLogin(context.Background(), mediaID); err != nil || !required {
+		t.Fatalf("draft, document and other-owner references bypassed the workbench gate: required=%v err=%v", required, err)
+	}
+}

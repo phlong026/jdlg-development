@@ -105,13 +105,19 @@ func TestBareWorkbenchMediaRequiresIdentityWhilePlatformMediaStaysPublic(t *test
 	})
 	protectedID := strings.Repeat("p", 32)
 	platformID := strings.Repeat("o", 32)
-	for _, id := range []string{protectedID, platformID} {
-		if err := svc.AddMedia(t.Context(), scope, tracking.Asset{ID: id, Kind: "image", MIME: "image/jpeg", Width: 2, Height: 2, URL: "/api/v1/miniprogram/tracking/media/" + id}, scope.Owners[0]); err != nil {
+	sharedID := strings.Repeat("s", 32)
+	sharedVideoID := strings.Repeat("v", 32)
+	for _, id := range []string{protectedID, platformID, sharedID, sharedVideoID} {
+		kind, mime := "image", "image/jpeg"
+		if id == sharedVideoID {
+			kind, mime = "video", "video/mp4"
+		}
+		if err := svc.AddMedia(t.Context(), scope, tracking.Asset{ID: id, Kind: kind, MIME: mime, Width: 2, Height: 2, URL: "/api/v1/miniprogram/tracking/media/" + id}, scope.Owners[0]); err != nil {
 			t.Fatal(err)
 		}
 	}
-	publish := func(title, key, origin, mediaID string) {
-		draft, err := svc.SaveContent(t.Context(), scope, "", tracking.Draft{Title: title, Body: "正文", BodyFormat: "plain", Rights: "own", Owner: scope.Owners[0], MediaIDs: []string{mediaID}, ContentOrigin: origin})
+	publish := func(title, key, origin string, mediaIDs ...string) tracking.Content {
+		draft, err := svc.SaveContent(t.Context(), scope, "", tracking.Draft{Title: title, Body: "正文", BodyFormat: "plain", Rights: "own", Owner: scope.Owners[0], MediaIDs: mediaIDs, ContentOrigin: origin})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -119,17 +125,26 @@ func TestBareWorkbenchMediaRequiresIdentityWhilePlatformMediaStaysPublic(t *test
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err = svc.Publish(t.Context(), scope, draft.ID, draft.Revision, preview["preview_token"].(string), key); err != nil {
+		published, err := svc.Publish(t.Context(), scope, draft.ID, draft.Revision, preview["preview_token"].(string), key)
+		if err != nil {
 			t.Fatal(err)
 		}
+		return published["content"].(tracking.Content)
 	}
 	publish("设计师图片", "media-access-protected", tracking.ContentOriginWorkbench, protectedID)
 	publish("平台图片", "media-access-platform", "", platformID)
+	platformShared := publish("平台共享素材", "media-access-platform-shared", tracking.ContentOriginPlatform, sharedID, sharedVideoID)
+	publish("工作台复用素材", "media-access-workbench-shared", tracking.ContentOriginWorkbench, sharedID, sharedVideoID)
 	if required, err := svc.PublicMediaRequiresLogin(t.Context(), platformID); err != nil || required {
 		t.Fatalf("platform media access marker required=%v err=%v", required, err)
 	}
 	if required, err := svc.PublicMediaRequiresLogin(t.Context(), protectedID); err != nil || !required {
 		t.Fatalf("protected media access marker required=%v err=%v", required, err)
+	}
+	for _, id := range []string{sharedID, sharedVideoID} {
+		if required, err := svc.PublicMediaRequiresLogin(t.Context(), id); err != nil || required {
+			t.Fatalf("active public publication must keep shared media public: id=%s required=%v err=%v", id, required, err)
+		}
 	}
 
 	policy := publicContentIdentityPolicy{
@@ -162,10 +177,26 @@ func TestBareWorkbenchMediaRequiresIdentityWhilePlatformMediaStaysPublic(t *test
 	if out := request(platformID, ""); out.Code != http.StatusNoContent {
 		t.Fatalf("platform media = %d %s", out.Code, out.Body.String())
 	}
+	for _, id := range []string{sharedID, sharedVideoID} {
+		if out := request(id, ""); out.Code != http.StatusNoContent {
+			t.Fatalf("shared media with active platform publication = %d %s", out.Code, out.Body.String())
+		}
+	}
 	if out := request(protectedID, ""); out.Code != http.StatusUnauthorized || out.Header().Get("X-Content-Requires-Login") != "1" {
 		t.Fatalf("anonymous protected media = %d headers=%v body=%s", out.Code, out.Header(), out.Body.String())
 	}
 	if out := request(protectedID, "valid"); out.Code != http.StatusNoContent {
 		t.Fatalf("identified protected media = %d %s", out.Code, out.Body.String())
+	}
+	if _, err := svc.Revoke(t.Context(), scope, platformShared.ID, platformShared.Revision, "平台内容撤回", "media-access-platform-shared-revoke"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{sharedID, sharedVideoID} {
+		if required, err := svc.PublicMediaRequiresLogin(t.Context(), id); err != nil || !required {
+			t.Fatalf("workbench-only media after platform revoke id=%s required=%v err=%v", id, required, err)
+		}
+		if out := request(id, ""); out.Code != http.StatusUnauthorized || out.Header().Get("X-Content-Requires-Login") != "1" {
+			t.Fatalf("shared media after public revoke = %d headers=%v body=%s", out.Code, out.Header(), out.Body.String())
+		}
 	}
 }
