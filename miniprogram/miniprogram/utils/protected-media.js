@@ -102,6 +102,7 @@ function resolveProtectedMediaURL(value, requireAuth = false) {
     cache.clear();
     activeIdentity = expectedIdentity;
   }
+  if (requireAuth) return download(url, path, expectedIdentity);
   const key = expectedIdentity + '\n' + url;
   if (cache.has(key)) return cache.get(key);
   const pending = download(url, path, expectedIdentity).catch(error => {

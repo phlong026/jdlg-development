@@ -31,6 +31,13 @@ function readerRequiresLogin(error) { const details = readerErrorFields(error), 
 function gateReaderContent(page, key) { page.setData({ loading: false, error: '', content: null, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', contentReady: false }); page.requestContentReaderLogin?.(key); }
 function readerErrorMessage(error, fallback) { const message = readerErrorFields(error).message; return typeof message === 'string' && message.length > 0 ? message : fallback; }
 function clearsVerifiedContent(error) { const details = readerErrorFields(error), status = Number(details.statusCode); return [401, 403, 404, 410].includes(status) || [401, 403, 404, 410].includes(Number(details.code)) || details.code === 'MEDIA_IDENTITY_CHANGED' || INVALID_ENTRY_ERRORS.has(String(details.message || '')); }
+function readerMediaRequiresLogin(error) {
+    const details = readerErrorFields(error);
+    return [401, 428].includes(Number(details.statusCode)) || [401, 428].includes(Number(details.code));
+}
+function clearReaderMediaAccess(page) {
+    page.setData({ loading: false, content: null, media: [], articleBlocks: [], presentationView: null, contentReady: false, error: '内容暂不可访问，可能已撤回或无权限。请重试。' });
+}
 function refreshErrorMessage(error) { const details = readerErrorFields(error); if (details.code === 'CONTENT_INVALID' && typeof details.message === 'string')
     return details.message; if (details.code === 'MEDIA_DOWNLOAD_FAILED')
     return '素材刷新失败，请检查网络后重试。'; if (details.networkError)
@@ -272,7 +279,7 @@ Page({
                         content.cover = { ...content.cover, url: (gallery ? galleryPreviewURL(coverURL || '') : coverURL) || '' };
                     }
                     catch (error) {
-                        if (readerErrorFields(error).code === 'MEDIA_IDENTITY_CHANGED')
+                        if (readerErrorFields(error).code === 'MEDIA_IDENTITY_CHANGED' || authorizedImage && (clearsVerifiedContent(error) || readerMediaRequiresLogin(error)))
                             throw error;
                         content.cover = { ...content.cover, url: '' };
                     }
@@ -294,7 +301,7 @@ Page({
                         return { ...asset, url: galleryPreviewURL(originalURL), original_url: originalURL, reader_url: '' };
                     }
                     catch (error) {
-                        if (readerErrorFields(error).code === 'MEDIA_IDENTITY_CHANGED')
+                        if (readerErrorFields(error).code === 'MEDIA_IDENTITY_CHANGED' || authorizedImage && (readerMediaRequiresLogin(error) || clearsVerifiedContent(error)))
                             throw error;
                         return { ...asset, url: '', preview_error: '素材加载失败' };
                     }
@@ -315,7 +322,7 @@ Page({
                     return { ...asset, url: url || '', local_path: url && !/^https:\/\//.test(url) ? url : undefined };
                 }
                 catch (error) {
-                    if (readerErrorFields(error).code === 'MEDIA_IDENTITY_CHANGED')
+                    if (readerErrorFields(error).code === 'MEDIA_IDENTITY_CHANGED' || authorizedImage && (readerMediaRequiresLogin(error) || clearsVerifiedContent(error)))
                         throw error;
                     return { ...asset, url: '', preview_error: '素材加载失败' };
                 }
@@ -407,7 +414,7 @@ Page({
         catch (error) {
             if (sequence !== this.loadSequence)
                 return;
-            if (!this.managementPreview && readerRequiresLogin(error)) {
+            if (!this.managementPreview && (readerRequiresLogin(error) || readerMediaRequiresLogin(error))) {
                 gateReaderContent(this, readerGateKey(this.options));
                 return;
             }
@@ -513,8 +520,12 @@ Page({
         catch (error) {
             if (!current())
                 return;
-            if (readerRequiresLogin(error)) {
+            if (readerMediaRequiresLogin(error)) {
                 gateReaderContent(this, readerGateKey(this.options));
+                return;
+            }
+            if (clearsVerifiedContent(error)) {
+                clearReaderMediaAccess(this);
                 return;
             }
             this.setData({ ['mediaErrors.' + selected.errorKey]: '图片加载失败，请重试。' });
@@ -747,7 +758,7 @@ Page({
         if (sequence !== this.loadSequence || this.pageVisible === false || account !== String(wx.getStorageSync?.('token') || ''))
             return;
         if (accessLost) {
-            this.setData({ loading: false, content: null, media: [], articleBlocks: [], presentationView: null, contentReady: false, error: '内容暂不可访问，可能已撤回或无权限。请重试。' });
+            clearReaderMediaAccess(this);
             return;
         }
         const current = urls[images.indexOf(media)];

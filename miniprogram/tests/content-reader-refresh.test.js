@@ -70,7 +70,7 @@ function harness(options = {}) {
     ROOT: '/api/v1/miniprogram/tracking',
     resolveReaderOptions: async options => options,
     mediaURL: options.mediaURL || (value => value),
-    signedMediaURL: async id => { signedMediaCalls.push(id); return options.signedMedia?.[id] || ''; },
+    signedMediaURL: async id => { signedMediaCalls.push(id); const value = options.signedMedia?.[id]; if (value instanceof Error) throw value; return value || ''; },
     downloadDocumentPreviewPage: async (_id, _version, page) => {
       const response = options.documentDownloads?.[page];
       if (response instanceof Error) throw response;
@@ -80,7 +80,7 @@ function harness(options = {}) {
     getDocumentPreview: async () => options.documentPreview || { title: '公开文档', total_pages: 2 },
 
     request: async path => {
-      assert.match(path, /^\/contents\//);
+      assert.match(path, options.readPath || /^\/contents\//);
       reads += 1;
       if (reads === 1) return options.firstContent || { title: '已显示正文', body: '旧正文', media: [] };
       return new Promise((resolve, reject) => { pendingReads.push({ resolve, reject }); });
@@ -113,7 +113,7 @@ function harness(options = {}) {
     setTimeout, clearTimeout,
     require: name => name.includes('tracking/index') ? tracking
       : name.includes('tracking/api') ? api
-      : name.includes('protected-media') ? { resolveProtectedMediaURL: async value => { options.onResolveMedia?.(value); if (options.resolveMedia) return options.resolveMedia(value); if (options.mediaError) throw options.mediaError; if (options.failMedia || options.failVideoMedia && /video/.test(value)) throw new Error('cdn unavailable'); return options.mediaPaths?.[value] || value; } }
+      : name.includes('protected-media') ? { resolveProtectedMediaURL: async (value, signed) => { options.onResolveMedia?.(value, signed); if (options.resolveMedia) return options.resolveMedia(value, signed); if (options.mediaError) throw options.mediaError; if (options.failMedia || options.failVideoMedia && /video/.test(value)) throw new Error('cdn unavailable'); return options.mediaPaths?.[value] || value; } }
       : name.endsWith('/shareImage') ? require(path.join(root, 'utils/shareImage'))
       : name.endsWith('/video-share-frame') ? { captureVideoFirstFrame: options.captureVideoFirstFrame || (async () => '') }
       : name.includes('content-presentation') ? require(path.join(root, 'utils/content-presentation'))
@@ -292,6 +292,64 @@ test('published workbench gallery uses authorized previews and original tickets 
   await page.openImage({ currentTarget: { dataset: { mediaId: 'image-two', tracking: false } }, type: 'tap' });
   assert.equal(previews[0].current, signedMedia['image-two']);
   assert.deepEqual(previews[0].urls, ids.map(id => signedMedia[id]));
+});
+
+test('published gallery requires an active reader session when requesting its image ticket', async () => {
+  for (const statusCode of [401, 428, 503]) {
+    const { page } = harness({
+      confirmedAccess: true,
+      signedMedia: { 'image-one': Object.assign(new Error('signing request failed'), { statusCode }) },
+      firstContent: {
+        title: '工作台已发布图文', body: '正文', presentation: 'gallery', requires_login: true,
+        media: [{ media_id: 'image-one', kind: 'image', url: 'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/image-one' }],
+      },
+    });
+    await page.loadContent();
+    assert.equal(page.data.contentReady, statusCode === 503);
+    if (statusCode === 503) assert.equal(page.data.presentationView.media[0].reader_url, '');
+  }
+});
+
+test('a protected cover does not leave the note visible when its authorization is revoked', async () => {
+  const cover = { media_id: 'cover-one', url: 'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/cover-one' };
+  const { page } = harness({
+    confirmedAccess: true,
+    signedMedia: { 'cover-one': Object.assign(new Error('access revoked'), { statusCode: 403 }) },
+    firstContent: { title: '仅封面的图文', body: '已撤回正文', presentation: 'article', requires_login: true, cover, media: [] },
+  });
+  await page.loadContent();
+  assert.equal(page.data.contentReady, false);
+  assert.equal(page.data.content, null);
+});
+
+test('protected collection gallery checks its contextual image and clears content on access loss', async () => {
+  const origin = 'https://api.jiadilingguang.com';
+  const source = origin + '/api/v1/miniprogram/tracking/project-collections/collection-one/versions/1/items/0/media/image-one';
+  for (const statusCode of [401, 403, 404]) {
+    let rejectImage;
+    const { page, signedMediaCalls } = harness({
+      apiOrigin: origin,
+      readPath: /^\/project-collections\//,
+      confirmedAccess: true,
+      resolveMedia: (value, signed) => {
+        assert.equal(value, source + '?variant=preview');
+        assert.equal(signed, true);
+        return new Promise((_, reject) => { rejectImage = reject; });
+      },
+      firstContent: {
+        content_id: 'content-0001', version: 1, title: '授权图文', body: '仅授权用户可见', presentation: 'gallery', requires_login: true,
+        media: [{ media_id: 'image-one', kind: 'image', url: source }],
+      },
+    });
+    Object.assign(page.options, { collection_id: 'collection-one', collection_version: '1', item_position: '0' });
+    await page.loadContent();
+    assert.equal(page.data.contentReady, true);
+    assert.deepEqual(signedMediaCalls, [], '合集素材请求必须保留合集入口');
+    rejectImage(Object.assign(new Error('media access lost'), { statusCode }));
+    await tick();
+    assert.equal(page.data.contentReady, false, String(statusCode));
+    assert.equal(page.data.presentationView, null);
+  }
 });
 
 test('authorized management preview reads exact version without initializing tracking or share preheat', async () => {
