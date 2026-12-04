@@ -3,6 +3,7 @@
 const LAYOUT_TAG=/^<\/?(?:section|div|p|span|strong|b|em|i|u|s|br|h[1-6]|blockquote|ul|ol|li|figure|figcaption|table|thead|tbody|tfoot|tr|td|th|hr|code|pre)(?: (?:style="[^"]*"|colspan="\d+"|rowspan="\d+"))*?>$/;
 const LAYOUT_BACKGROUND=/<(section|div) data-background-media-id="([A-Za-z0-9_-]{8,128})"(?: style="([^"]*)")?>/;
 const LAYOUT_IMAGE=/<img data-media-id="([A-Za-z0-9_-]{8,128})"( alt="[^"]*")?(?: style="([^"]*)")?>/;
+const LAYOUT_NATIVE_IMAGE=/<img\b([^>]*)>/;
 const LAYOUT_VIDEO_TAG=/^(?:<jd-video data-media-id="[A-Za-z0-9_-]{8,128}"(?: style="[^"]*")?>|<\/jd-video>)$/;
 
 function safeLayout(layout) {
@@ -46,13 +47,53 @@ function articleMediaSize(asset, width, windowHeight){
  const scale=Math.min(availableWidth/intrinsicWidth,maxHeight/intrinsicHeight);
  return {width:Math.max(1,Math.round(intrinsicWidth*scale)),height:Math.max(1,Math.round(intrinsicHeight*scale)),intrinsicWidth,intrinsicHeight};
 }
+function layoutImageWidth(style, width, intrinsicWidth){
+ const available=Math.max(1,Math.round(Number(width)||375));
+ let authored=null,maximum=available;
+ for(const declaration of String(style||'').split(';')){
+  const [rawProperty,rawValue]=declaration.split(':',2);
+  const property=String(rawProperty||'').trim(),value=String(rawValue||'').trim();
+  if(property!=='width'&&property!=='max-width')continue;
+  const match=/^(\d+(?:\.\d+)?)(px|%)$/.exec(value);
+  if(!match)continue;
+  const pixels=match[2]==='%'?available*Number(match[1])/100:Number(match[1]);
+  if(property==='width')authored=Math.min(authored===null?pixels:authored,pixels);
+  else maximum=Math.min(maximum,pixels);
+ }
+ // 与富文本一致：没有显式宽度时按原图尺寸展示，不把小编图放大到整栏。
+ if(authored===null)authored=Number(intrinsicWidth)>0?Number(intrinsicWidth):available;
+ return Math.max(1,Math.min(available,Math.round(Math.min(authored,maximum))));
+}
+// 原排版内的前景图跟随作者宽度，只按原图比例推导高度，不套用整块媒体的视口限高。
+function inlineImageSize(asset,width){
+ let intrinsicWidth=Number(asset.width),intrinsicHeight=Number(asset.height);
+ if(!(intrinsicWidth>0&&intrinsicHeight>0&&Number.isFinite(intrinsicWidth)&&Number.isFinite(intrinsicHeight))){intrinsicWidth=3;intrinsicHeight=4;}
+ const displayWidth=Math.max(1,Math.round(Number(width)||375));
+ return {width:displayWidth,height:Math.max(1,Math.round(displayWidth*intrinsicHeight/intrinsicWidth)),intrinsicWidth,intrinsicHeight};
+}
+function usableAssetURL(asset){const url=asset&&(asset.local_path||asset.url);return url&&(asset.local_path||/^https:\/\//.test(url))?url:'';}
+const MISSING_IMAGE='<span class="article-media-missing">素材加载失败，可重试</span>';
+function replaceLayoutImages(html,assets,privateReader,nativeForeground=false){
+ return String(html).replace(new RegExp(LAYOUT_IMAGE.source,'g'),(_,id,alt='',style='')=>{
+  const asset=assets.get(id);
+  if(!asset)return MISSING_IMAGE;
+  if(asset.kind!=='image')throw new Error('原排版正文媒体类型无效');
+  const url=usableAssetURL(asset);
+  if(!url){
+   if(nativeForeground)return '<img data-media-id="'+escapeAttribute(id)+'"'+alt+' style="'+responsiveWidth(style,true)+'">';
+   return privateReader?'<span class="article-media-missing" data-reader-image-id="'+escapeAttribute(id)+'">'+(asset.preview_error?'图片加载失败':'待加载图片')+'</span>':MISSING_IMAGE;
+  }
+  return '<img src="'+escapeAttribute(url)+'"'+alt+(nativeForeground?' data-media-id="'+escapeAttribute(id)+'"':'')+' style="'+responsiveWidth(style,true)+'">';
+ });
+}
 function meaningfulLayout(html){return /<img\b|data-background-media-id=/.test(html)||html.replace(/<[^>]*>/g,'').trim()!=='';}
-function balancedLayoutParts(layout){
- const tokens=layout.match(/<[^>]*>|[^<]+/g)||[],parts=[];let fragment=[],videoOpen=false;
+function balancedLayoutParts(layout,options={}){
+ const tokens=layout.match(/<[^>]*>|[^<]+/g)||[],parts=[];let fragment=[],fragmentImages=[],videoOpen=false;
  const stack=[];
  const pushHTML=tokens=>{
   const html=tokens.join('');
-  if(meaningfulLayout(html))parts.push({kind:'layout',html,tokens});
+  if(meaningfulLayout(html))parts.push({kind:'layout',html,tokens,images:fragmentImages});
+  fragmentImages=[];
  };
  for(const token of tokens){
   const video=/^<jd-video data-media-id="([A-Za-z0-9_-]{8,128})"(?: style="([^"]*)")?>$/.exec(token);
@@ -64,6 +105,13 @@ function balancedLayoutParts(layout){
    fragment=stack.map(item=>item.open);videoOpen=true;continue;
   }
   if(token==='</jd-video>'){if(!videoOpen)throw new Error('原排版正文布局无效');videoOpen=false;continue;}
+  const imageMatch=options.nativeImages?LAYOUT_IMAGE.exec(token):null;
+  const image=imageMatch&&imageMatch[0]===token?imageMatch:null;
+  if(image&&!videoOpen&&!stack.some(item=>item.background)&&(!options.splitImage||options.splitImage(image[1]))){
+   pushHTML(fragment.concat(stack.slice().reverse().map(item=>'</'+item.tag+'>')));
+   parts.push({kind:'image-ref',media_id:image[1],alt:image[2]?image[2].slice(6,-1):'',style:stack.map(item=>item.style).filter(Boolean).join(';'),imageStyle:image[3]||''});
+   fragment=stack.map(item=>item.open);continue;
+  }
   if(/^<\//.test(token)){
    const tag=layoutTagName(token),top=stack[stack.length-1];if(!top||top.tag!==tag)throw new Error('原排版正文布局无效');
    fragment.push(token);stack.pop();continue;
@@ -71,10 +119,12 @@ function balancedLayoutParts(layout){
   if(/^</.test(token)){
    const tag=layoutTagName(token);
    const style=layoutStyle(token);
-   const fixedLayoutWidth=tag!=='img'&&HAS_LAYOUT_WIDTH.test(style)&&LAYOUT_BACKGROUND.exec(token)?.[0]!==token;
+   const background=LAYOUT_BACKGROUND.exec(token)?.[0]===token;
+   const fixedLayoutWidth=tag!=='img'&&HAS_LAYOUT_WIDTH.test(style)&&!background;
    const open=fixedLayoutWidth?token.replace(/ style="[^"]*"/,()=> ' style="'+responsiveWidth(style)+'"'):token;
    fragment.push(open);
-   if(tag&&!VOID_LAYOUT_TAGS.has(tag))stack.push({tag,open,style});
+   if(image)fragmentImages.push({media_id:image[1],alt:image[2]?image[2].slice(6,-1):''});
+   if(tag&&!VOID_LAYOUT_TAGS.has(tag))stack.push({tag,open,style,background});
    continue;
   }
   fragment.push(token);
@@ -107,11 +157,59 @@ function articleBackground(match,assets){
  const compatStyle=[style,imageRule].filter(Boolean).join(';');
  const open='<'+tag+(compatStyle?' style="'+compatStyle+'"':'')+'>';
  const dimension=value=>Number.isFinite(Number(value))&&Number(value)>0?Number(value):0;
- return {tag,open,region:{kind:'background',style:nativeStyle.join(';'),url,
+ return {tag,open,region:{kind:'background',media_id:id,style:nativeStyle.join(';'),url,
   intrinsicWidth:dimension(asset&&asset.width),intrinsicHeight:dimension(asset&&asset.height),...attrs}};
 }
 const BACKGROUND_OUTER_STYLE=/^(?:text-align|justify-content|align-items|display|width|max-width|margin(?:-(?:top|right|bottom|left))?|padding(?:-(?:top|right|bottom|left))?|box-sizing|font-size|font-style|font-weight|letter-spacing|line-height|color):/;
-function renderBackgroundRegions(part,assets,key){
+// 背景叠层内的前景图必须变成真正可点的原生节点，同时保持前后文字和容器层级的顺序。
+// 以图片为界把同一背景内容切成若干段平衡的富文本，外层标签在每段重新开合。
+function foregroundSegments(tokens,assets,key,width){
+ const segments=[],stack=[];
+ let fragment=[];
+ const pushLayout=()=>{
+  const html=fragment.concat(stack.slice().reverse().map(item=>'</'+item.tag+'>')).join('');
+  if(meaningfulLayout(html)||/<(?:br|hr)\b/.test(html))segments.push({kind:'layout',key:key+'-foreground-'+segments.length,html});
+  fragment=stack.map(item=>item.open);
+ };
+ for(const token of tokens){
+  const match=LAYOUT_NATIVE_IMAGE.exec(token);
+  const image=match&&match[0]===token?match:null;
+  if(image){
+   const attributes=image[1]||'';
+   const mediaIDmatch=/\bdata-media-id="([A-Za-z0-9_-]{8,128})"/.exec(attributes);
+   const mediaID=mediaIDmatch?mediaIDmatch[1]:'';
+   if(!mediaID)throw new Error('原排版正文布局无效');
+   const asset=assets.get(mediaID);
+   if(!asset||asset.kind!=='image')throw new Error('原排版正文媒体类型无效');
+   pushLayout();
+   const altMatch=/\balt="([^"]*)"/.exec(attributes);
+   const styleMatch=/\bstyle="([^"]*)"/.exec(attributes);
+   const imageStyle=styleMatch?styleMatch[1]:'';
+   const url=usableAssetURL(asset);
+   const displayWidth=layoutImageWidth(imageStyle,width,asset.width);
+   const size=inlineImageSize(asset,displayWidth);
+   let style=responsiveWidth(imageStyle,true);
+   if(!/(?:^|;)width:/.test(style))style='width:'+displayWidth+'px;'+style;
+   segments.push({kind:'image',key:key+'-foreground-'+segments.length,media_id:mediaID,alt:altMatch?altMatch[1]:'',url,local_path:String(asset.local_path||''),deferred_image:!url,width:size.width,height:size.height,intrinsicWidth:size.intrinsicWidth,intrinsicHeight:size.intrinsicHeight,style});
+   continue;
+  }
+  if(/^<\//.test(token)){
+   const tag=layoutTagName(token),top=stack[stack.length-1];
+   if(!top||top.tag!==tag)throw new Error('原排版正文布局无效');
+   fragment.push(token);stack.pop();continue;
+  }
+  if(/^</.test(token)){
+   const tag=layoutTagName(token);
+   fragment.push(token);
+   if(tag&&!VOID_LAYOUT_TAGS.has(tag))stack.push({tag,open:token});
+   continue;
+  }
+  fragment.push(token);
+ }
+ pushLayout();
+ return segments;
+}
+function renderBackgroundRegions(part,assets,key,options={}){
  if(!part.html.includes('data-background-media-id='))return {kind:'layout',key,html:part.html};
  const all=[],regions=[],stack=[];
  let pending=[],inheritedOpeners=0,background=null;
@@ -129,12 +227,17 @@ function renderBackgroundRegions(part,assets,key){
   const value=replacement?replacement.open:token;
   const closing=token.startsWith('</');
   all.push(value);
-  if(replacement?.region.url&&!background){
+  if(replacement&&(replacement.region.url||options.nativeForeground)&&!background){
    pushLayout();
    const outerStyle=stack.flatMap(item=>item.style.split(';')).filter(rule=>BACKGROUND_OUTER_STYLE.test(rule)).join(';');
    background={depth:stack.length,contents:[],region:{...replacement.region,outerStyle,key:key+'-'+regions.length}};
   }else if(closing&&background&&stack.length===background.depth+1){
-   regions.push({...background.region,html:background.contents.join('')});
+   const region={...background.region,html:background.contents.join('')};
+   if(options.nativeForeground){
+    const foreground=foregroundSegments(background.contents,assets,region.key,options.width);
+    if(foreground.some(segment=>segment.kind==='image'))region.foreground=foreground;
+   }
+   regions.push(region);
    background=null;
    pending=stack.slice(0,-1).map(item=>item.open);
    inheritedOpeners=pending.length;
@@ -152,48 +255,62 @@ function renderBackgroundRegions(part,assets,key){
  if(regions.some(region=>region.kind==='background'))block.regions=regions;
  return block;
 }
-function layoutBlocks(document,assets,width,prefix,windowHeight){
+function layoutBlocks(document,assets,width,prefix,windowHeight,options={}){
  const layout=String(document.layout_html||'');safeLayout(layout);
  const privateReader=prefix==='private-note';
+ const nativeImages=!!options.nativeImages;
  // T5.3：媒体下载失败只降级为占位，不让整篇原排版分享失败。
- const usableUrl=asset=>{const url=asset&&(asset.local_path||asset.url);return url&&(asset.local_path||/^https:\/\//.test(url))?url:'';};
- const missingImage='<span class="article-media-missing">素材加载失败，可重试</span>';
  const missingVideo='<span class="article-media-missing">视频加载失败，可重试</span>';
- const withImages=layout.replace(new RegExp(LAYOUT_IMAGE.source,'g'),(_,id,alt='',style='')=>{
-  const asset=assets.get(id);
-  if(!asset)return missingImage;
-  if(asset.kind!=='image')throw new Error('原排版正文媒体类型无效');
-  const url=usableUrl(asset);
-  if(!url)return privateReader?'<span class="article-media-missing" data-reader-image-id="'+escapeAttribute(id)+'">'+(asset.preview_error?'图片加载失败':'待加载图片')+'</span>':missingImage;
-  return '<img src="'+escapeAttribute(url)+'"'+alt+' style="'+responsiveWidth(style,true)+'">';
- });
- return balancedLayoutParts(withImages).map((part,index)=>{
-  if(part.kind==='layout'){
-   const block=renderBackgroundRegions(part,assets,prefix+'-'+index);
-   if(privateReader){
-    const ids=[];
-    for(const match of part.html.matchAll(/data-(?:reader-image-id|background-media-id)="([^"]+)"/g)){
-     const asset=assets.get(match[1]);
-     if(asset&&asset.kind==='image'&&!asset.local_path)ids.push(asset.media_id);
-    }
-    block.readerMediaIDs=Array.from(new Set(ids));
-   }
-   return block;
+ const parts=nativeImages
+  ? balancedLayoutParts(layout,{nativeImages:true,splitImage:mediaID=>{const asset=assets.get(mediaID);return !!(asset&&asset.kind==='image');}})
+  : balancedLayoutParts(replaceLayoutImages(layout,assets,privateReader));
+ return parts.map((part,index)=>{
+  if(part.kind==='image-ref'){
+   const asset=assets.get(part.media_id);
+   if(!asset||asset.kind!=='image')return {kind:'layout',html:MISSING_IMAGE,key:prefix+'-'+index};
+   const url=usableAssetURL(asset);
+   const displayWidth=layoutImageWidth(part.imageStyle,width,asset.width);
+   return {...asset,...articleMediaSize(asset,displayWidth,windowHeight),url,kind:'image',inlineLayout:true,deferred_image:!url,key:prefix+'-'+index,domId:prefix+'-media-'+index,errorKey:prefix+'Media'+index,style:part.style,className:'article-block article-image article-layout-image'};
   }
-  const asset=assets.get(part.media_id);
-  if(!asset)return {kind:'layout',html:missingVideo,key:prefix+'-'+index};
-  if(asset.kind!=='video')throw new Error('原排版正文媒体类型无效');
-  const url=usableUrl(asset);
-  if(!url&&!privateReader&&!asset.playback_source)return {kind:'layout',html:missingVideo,key:prefix+'-'+index};
-  return {...asset,...articleMediaSize(asset,width,windowHeight),url,kind:'video',inlineArticle:true,key:prefix+'-'+index,domId:prefix+'-media-'+index,playerKey:prefix+'-player-'+index,errorKey:prefix+'Media'+index,style:part.style,className:part.className};
+  if(part.kind==='video-ref'){
+   const asset=assets.get(part.media_id);
+   if(!asset)return {kind:'layout',html:missingVideo,key:prefix+'-'+index};
+   if(asset.kind!=='video')throw new Error('原排版正文媒体类型无效');
+   const url=usableAssetURL(asset);
+   if(!url&&!privateReader&&!asset.playback_source)return {kind:'layout',html:missingVideo,key:prefix+'-'+index};
+   return {...asset,...articleMediaSize(asset,width,windowHeight),url,kind:'video',inlineArticle:true,key:prefix+'-'+index,domId:prefix+'-media-'+index,playerKey:prefix+'-player-'+index,errorKey:prefix+'Media'+index,style:part.style,className:part.className};
+  }
+  let layoutPart=part;
+  if(nativeImages){
+   const replaced=replaceLayoutImages(part.html,assets,privateReader,true);
+   layoutPart={...part,html:replaced,tokens:replaced.match(/<[^>]*>|[^<]+/g)||[]};
+  }
+  const block=renderBackgroundRegions(layoutPart,assets,prefix+'-'+index,{nativeForeground:nativeImages,width,windowHeight});
+  if(privateReader){
+   const ids=[];
+   for(const match of layoutPart.html.matchAll(/data-(?:reader-image-id|background-media-id)="([^"]+)"/g)){
+    const asset=assets.get(match[1]);
+    if(asset&&asset.kind==='image'&&!asset.local_path)ids.push(asset.media_id);
+   }
+   block.readerMediaIDs=Array.from(new Set(ids));
+  }
+  const gallery=[];
+  for(const image of part.images||[]){
+   const asset=assets.get(image.media_id);
+   if(!asset||asset.kind!=='image')continue;
+   const url=usableAssetURL(asset);
+   gallery.push({...asset,kind:'image',media_id:asset.media_id,url,deferred_image:!url,alt:image.alt||'',intrinsicWidth:Number(asset.width)||0,intrinsicHeight:Number(asset.height)||0});
+  }
+  if(gallery.length)block.galleryImages=gallery;
+  return block;
  });
 }
 
-function renderArticleDocument(body, media, width, prefix='article-layout', windowHeight=667) {
+function renderArticleDocument(body, media, width, prefix='article-layout', windowHeight=667, options={}) {
  const document=JSON.parse(body);
  if(document.schema!==1||!Array.isArray(document.blocks)||!document.blocks.length)throw new Error('原排版正文无效');
  const assets=new Map((media||[]).map(asset=>[asset.media_id,asset]));
- if(document.layout_html)return layoutBlocks(document,assets,width,prefix,windowHeight);
+ if(document.layout_html)return layoutBlocks(document,assets,width,prefix,windowHeight,options);
  return document.blocks.map((block,index)=>{
   const style=block.style||{},classes=['article-block'];
   if(block.kind==='heading')classes.push('article-heading','article-heading-'+block.level);

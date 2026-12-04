@@ -1,0 +1,64 @@
+<page-container show="{{open}}" position="bottom" overlay="{{false}}"
+  duration="{{0}}" close-on-slide-down="{{false}}" custom-style="width: 100%; height: 100%;"
+  data-generation="{{generation}}" bindbeforeleave="onBeforeLeave">
+  <view wx:if="{{open}}" class="note-gallery" role="dialog" aria-modal="true" aria-label="图片预览">
+    <view class="note-gallery__head">
+      <navigation-bar wx:if="{{customNavigation}}" class="note-gallery__nav" back="{{false}}" background="transparent" color="#fff">
+        <button slot="left" class="note-gallery__back" bindtap="close" aria-label="返回">‹</button>
+        <text slot="center" class="note-gallery__counter">{{index + 1}} / {{images.length}}</text>
+      </navigation-bar>
+      <view wx:else class="note-gallery__toolbar">
+        <button class="note-gallery__back" bindtap="close" aria-label="返回">‹</button>
+        <text class="note-gallery__counter">{{index + 1}} / {{images.length}}</text>
+      </view>
+    </view>
+
+    <swiper class="note-gallery__swiper" current="{{index}}" bindchange="onChange"
+      data-generation="{{generation}}" duration="200" circular="{{false}}">
+      <swiper-item wx:for="{{images}}" wx:for-item="image" wx:for-index="itemIndex" wx:key="id"
+        class="note-gallery__swiper-item">
+        <block wx:if="{{index === itemIndex}}">
+          <block wx:if="{{image.src}}">
+            <movable-area wx:if="{{zoomed}}" class="note-gallery__zoom" scale-area="{{true}}"
+              data-generation="{{generation}}">
+              <movable-view class="note-gallery__zoom-view" direction="all" scale="{{true}}"
+                scale-min="1" scale-max="4" scale-value="{{zoomScale}}"
+                data-generation="{{generation}}" bindscale="onScale"
+                bindtouchstart="onZoomTouchStart" bindtouchend="onZoomTouchEnd"
+                bindtouchcancel="onZoomTouchEnd">
+                <image id="note-gallery-current-image" data-id="{{image.id}}" data-src="{{image.src}}"
+                  data-generation="{{generation}}" class="note-gallery__image" src="{{image.src}}" mode="aspectFit"
+                  bindtap="onImageTap" binderror="onImageError" aria-label="第{{itemIndex + 1}}张图片" />
+              </movable-view>
+            </movable-area>
+            <image wx:else id="note-gallery-current-image" data-id="{{image.id}}" data-src="{{image.src}}"
+              data-generation="{{generation}}" class="note-gallery__image" src="{{image.src}}" mode="aspectFit"
+              bindtap="onImageTap" bindtouchstart="onGalleryTouchStart"
+              bindtouchend="onZoomTouchEnd" bindtouchcancel="onZoomTouchEnd" binderror="onImageError"
+              aria-label="第{{itemIndex + 1}}张图片" />
+          </block>
+          <view wx:else class="note-gallery__status" role="status">
+            <text wx:if="{{image.status === 'error'}}">{{image.error || '图片加载失败，可重试'}}</text>
+            <text wx:else>正在加载图片…</text>
+          </view>
+        </block>
+        <block wx:elif="{{image.src && (itemIndex === index - 1 || itemIndex === index + 1)}}">
+          <!-- 已浏览过的相邻页用现成 src 过渡，不触发任何额外下载。 -->
+          <image class="note-gallery__image note-gallery__neighbor" src="{{image.src}}" mode="aspectFit"
+            aria-hidden="true" />
+        </block>
+        <view wx:else class="note-gallery__placeholder" aria-hidden="true"></view>
+      </swiper-item>
+    </swiper>
+
+    <view class="note-gallery__footer">
+      <text wx:if="{{images[index].error && images[index].src}}" class="note-gallery__error">{{images[index].error}}</text>
+      <text wx:elif="{{images[index].status === 'loading' && images[index].src}}" class="note-gallery__hint">
+        {{images[index].variant === 'original' ? '正在加载原图…' : '正在加载图片…'}}
+      </text>
+      <button wx:if="{{images[index].error}}" class="note-gallery__action" bindtap="retry">重试</button>
+      <button wx:if="{{images[index].variant !== 'original'}}" class="note-gallery__action"
+        bindtap="viewOriginal">查看原图</button>
+    </view>
+  </view>
+</page-container>

@@ -46,3 +46,21 @@
   position: relative;
   z-index: 1;
 }
+
+.article-background__foreground-image,
+.article-background__foreground-placeholder {
+  position: relative;
+  z-index: 1;
+  display: block;
+  max-width: 100%;
+}
+
+.article-background__foreground-placeholder {
+  box-sizing: border-box;
+  padding: 10px 8px;
+  background: #f1efec;
+  color: #92877d;
+  font-size: 13px;
+  line-height: 1.4;
+  text-align: center;
+}

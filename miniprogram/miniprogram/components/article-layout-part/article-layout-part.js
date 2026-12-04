@@ -141,6 +141,19 @@ Component({
       const { layoutGeneration, regionIndex } = event.currentTarget.dataset;
       return Number(layoutGeneration) === this.data.layoutGeneration ? Number(regionIndex) : -1;
     },
+    foregroundMediaID(event) {
+      const { layoutGeneration, mediaId } = event && event.currentTarget && event.currentTarget.dataset || {};
+      if (layoutGeneration !== undefined && layoutGeneration !== null && layoutGeneration !== '' && Number(layoutGeneration) !== this.data.layoutGeneration) return '';
+      return String(mediaId || '');
+    },
+    onForegroundTap(event) {
+      const mediaId = this.foregroundMediaID(event);
+      if (mediaId) this.triggerEvent('openimage', { mediaId });
+    },
+    onForegroundLongPress(event) {
+      const mediaId = this.foregroundMediaID(event);
+      if (mediaId) this.triggerEvent('originalimage', { mediaId });
+    },
     onImageLoad(event) {
       const index = this.imageRegionIndex(event);
       const region = this.data.part?.regions?.[index];

@@ -4,6 +4,13 @@ const { formatNoteTime } = require('./note-time');
 
 const PRESENTATIONS = new Set(['article', 'gallery', 'video']);
 const STRUCTURED_TEXT = new Set(['heading', 'quote', 'list']);
+// 只有需要原生相册的页面才把原排版前景图拆成可点击节点；打印、项目笔记和旧调用保持富文本。
+const NATIVE_LAYOUT_PREFIXES = new Set(['reader', 'team', 'contentedit-preview']);
+
+function nativeLayoutImages(options) {
+  if (options && typeof options.nativeLayoutImages === 'boolean') return options.nativeLayoutImages;
+  return NATIVE_LAYOUT_PREFIXES.has(String(options && options.prefix || ''));
+}
 
 function articleDocument(content) {
   if (!content || content.body_format !== 'article_v2') return null;
@@ -132,9 +139,9 @@ function galleryCopy(bodyText, captions) {
   };
 }
 
-function articleBlocks(content, media, document, frameWidth, windowHeight, prefix) {
+function articleBlocks(content, media, document, frameWidth, windowHeight, prefix, options) {
   if (document) {
-    return renderArticleDocument(content.body, media, frameWidth, prefix, windowHeight);
+    return renderArticleDocument(content.body, media, frameWidth, prefix, windowHeight, { nativeImages: nativeLayoutImages(options) });
   }
   const blocks = [];
   if (content.body_format === 'rich_text') blocks.push({ kind: 'layout', key: `${prefix}-rich-text`, html: content.body });
@@ -164,8 +171,14 @@ function buildContentPresentation(content, media, windowInfo, options = {}) {
   let viewMedia = [];
 
   if (kind === 'article') {
-    blocks = articleBlocks(safeContent, availableMedia, document, frameWidth, windowHeight, prefix);
-    viewMedia = blocks.filter(block => ['image', 'video'].includes(block.kind));
+    blocks = articleBlocks(safeContent, availableMedia, document, frameWidth, windowHeight, prefix, options);
+    // 正文顺序：原生前景图/视频，以及仍嵌在背景叠层里的前景图。
+    viewMedia = blocks.reduce((items, block) => {
+      if (!block) return items;
+      if (block.kind === 'image' || block.kind === 'video') items.push(block);
+      else if (block.kind === 'layout' && Array.isArray(block.galleryImages)) items.push(...block.galleryImages);
+      return items;
+    }, []);
   } else if (kind === 'gallery') {
     const images = availableMedia.filter(item => item.kind === 'image');
     const copy = galleryCopy(bodyText, imageCaptions(document, images));

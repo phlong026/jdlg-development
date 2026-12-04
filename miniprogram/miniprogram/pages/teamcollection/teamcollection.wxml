@@ -69,8 +69,8 @@
             <text wx:for="{{item.items}}" wx:for-item="entry" wx:key="*this" class="article-list-item">{{entry}}</text>
           </view>
           <block wx:elif="{{item.kind === 'image'}}">
-            <image wx:if="{{item.local_path}}" id="team-media-{{item.media_id}}" class="team-media" data-media-id="{{item.media_id}}" src="{{item.local_path}}" mode="widthFix" bindtap="previewMedia" bindlongpress="viewOriginal" binderror="onMediaError" />
-            <view wx:else id="team-media-{{item.media_id}}" class="team-media media-placeholder" data-media-id="{{item.media_id}}" bindtap="previewMedia" bindlongpress="viewOriginal">
+            <image wx:if="{{item.local_path}}" id="team-media-{{item.media_id}}" class="team-media" style="{{item.inlineLayout ? 'width:' + item.width + 'px;max-width:100%' : ''}}" data-media-id="{{item.media_id}}" src="{{item.local_path}}" mode="widthFix" bindtap="previewMedia" bindlongpress="viewOriginal" binderror="onMediaError" />
+            <view wx:else id="team-media-{{item.media_id}}" class="team-media media-placeholder" style="{{item.inlineLayout ? 'width:' + item.width + 'px;max-width:100%;min-height:' + item.height + 'px;box-sizing:border-box' : ''}}" data-media-id="{{item.media_id}}" bindtap="previewMedia" bindlongpress="viewOriginal">
               <text>{{item.loading ? '图片加载中…' : (item.error || '图片准备中…')}}</text>
             </view>
           </block>
@@ -82,7 +82,7 @@
             </view>
           </block>
           <block wx:elif="{{item.kind === 'layout'}}">
-            <article-layout-part wx:if="{{item.regions}}" class="article-layout" part="{{item}}" />
+            <article-layout-part wx:if="{{item.regions}}" id="team-block-{{item.key}}" class="article-layout team-layout-block" part="{{item}}" data-block-key="{{item.key}}" bindopenimage="previewMedia" bindoriginalimage="viewOriginal" />
             <rich-text wx:else class="article-layout" nodes="{{item.html}}" />
           </block>
         </block>
@@ -107,6 +107,7 @@
       </block>
       <view wx:if="{{kind === 'article' && bodyText && !blocks.length && !articleParts.length}}" class="note-body">{{bodyText}}</view>
       <view class="original-hint">轻点预览，长按原图；视频点播后加载。</view>
+      <note-image-gallery id="noteImageGallery" />
     </block>
   </view>
 </view>

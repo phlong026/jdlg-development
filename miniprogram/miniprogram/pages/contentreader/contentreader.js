@@ -23,6 +23,32 @@ function readerActionKey(options = {}) {
 function readerGateKey(options = {}) {
     return JSON.stringify([String(options.content_id || ''), Number(options.content_version), String(options.collection_id || ''), Number(options.collection_version) || 0, options.item_position === undefined ? -1 : Number(options.item_position)]);
 }
+function readerContentEntry(options, managementPreview) {
+    const id = String(options.content_id || ''), version = Number(options.content_version);
+    if (!/^[A-Za-z0-9_-]{8,128}$/.test(id) || !Number.isSafeInteger(version) || version < 1)
+        throw new Error('内容入口不完整');
+    const collectionID = options.collection_id, collectionVersion = Number(options.collection_version), position = Number(options.item_position);
+    const inCollection = collectionID !== undefined || options.collection_version !== undefined || options.item_position !== undefined;
+    const contentPath = '/contents/' + encodeURIComponent(id) + '/versions/' + version;
+    let readPath = contentPath;
+    if (inCollection) {
+        if (!/^[A-Za-z0-9_-]{8,128}$/.test(collectionID || '') || !Number.isSafeInteger(collectionVersion) || collectionVersion < 1 || options.item_position === undefined || !Number.isSafeInteger(position) || position < 0)
+            throw new Error('合集入口不完整');
+        if (managementPreview)
+            throw new Error('合集请从合集管理页预览');
+        readPath = '/project-collections/' + encodeURIComponent(collectionID) + '/versions/' + collectionVersion + '/items/' + position + '/content';
+    }
+    return { id, version, inCollection, contentPath, readPath };
+}
+async function readFixedContent(entry, workbench) {
+    // Both preview flags are URL inputs. Management reads must authorize the exact version.
+    const content = workbench
+        ? await workbenchApi.request(workbenchApi.WORKBENCH + entry.contentPath)
+        : await trackingApi.request(entry.readPath, 'GET', {}, undefined, true);
+    if (entry.inCollection && (content?.content_id !== entry.id || Number(content.version) !== entry.version))
+        throw new Error('合集作品已改变');
+    return content;
+}
 function readerFriendPath(options) {
     return '/' + ROUTE + '?content_id=' + encodeURIComponent(options.content_id || '') + '&content_version=' + encodeURIComponent(options.content_version || '');
 }
@@ -168,13 +194,14 @@ Page({
         this.hasShown = true;
         this.syncPlayerVisibility();
     },
-    onHide() { if (this.pendingReaderAction?.account)
+    onHide() { this.closeSharedGallery(); if (this.pendingReaderAction?.account)
         this.pendingReaderAction = null; this.pendingGalleryShare = null; this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; this.pageVisible = false; this._noteOrganizationProof = null; this.setData({ webLinkBusy: false, noteMenuOpen: false, noteActionBusy: false, noteOrganizationOpen: false, noteOrganizationItems: [] }); if (this.invalidateNoteInteractions)
         this.invalidateNoteInteractions(); this.syncPlayerVisibility(); this.pausePlayers(); },
-    onUnload() { this.closeReaderConsultation?.(); this.pendingReaderAction = null; this.pendingGalleryShare = null; if (this.invalidateNoteInteractions)
+    onUnload() { this.closeSharedGallery(); this.closeReaderConsultation?.(); this.pendingReaderAction = null; this.pendingGalleryShare = null; if (this.invalidateNoteInteractions)
         this.invalidateNoteInteractions(); if (this.stopObservingTracking)
         this.stopObservingTracking(); this.loadSequence = (this.loadSequence || 0) + 1; this.posterCapabilitySequence = (this.posterCapabilitySequence || 0) + 1; this.posterOperation = (this.posterOperation || 0) + 1; this.posterCapability = null; this.pageVisible = false; this.pausePlayers(); this.observers.forEach((observer) => observer.disconnect()); this.observers = []; },
     acceptExternalEntry(options) {
+        this.closeSharedGallery();
         this.closeReaderConsultation?.();
         this.namedViewOpen = null;
         this.pendingReaderAction = null;
@@ -189,6 +216,7 @@ Page({
         this.loadContent();
     },
     async loadContent() {
+        this.closeSharedGallery();
         const sequence = (this.loadSequence || 0) + 1;
         this.loadSequence = sequence;
         const accountAtLoad = String(wx.getStorageSync?.('token') || '');
@@ -224,27 +252,11 @@ Page({
             delete this.options.st;
             delete this.options.ht;
             delete this.options.scene;
-            const id = String(this.options.content_id || ''), version = Number(this.options.content_version);
-            if (!/^[A-Za-z0-9_-]{8,128}$/.test(id) || !Number.isInteger(version) || version < 1)
-                throw new Error('内容入口不完整');
+            const entry = readerContentEntry(this.options, !!this.managementPreview);
+            const { id, version, inCollection } = entry;
             const configurationPromise = preview ? Promise.resolve({ enabled: false }) : tracking.refreshConfig();
-            // Public published content is independently readable, even when analytics is disabled or declined.
-            let readPath = '/contents/' + encodeURIComponent(id) + '/versions/' + version;
-            const collectionID = this.options.collection_id, collectionVersion = Number(this.options.collection_version), position = Number(this.options.item_position);
-            const inCollection = collectionID !== undefined || this.options.collection_version !== undefined || this.options.item_position !== undefined;
-            if (inCollection) {
-                if (!/^[A-Za-z0-9_-]{8,128}$/.test(String(collectionID || '')) || !Number.isInteger(collectionVersion) || collectionVersion < 1 || this.options.item_position === undefined || !Number.isInteger(position) || position < 0)
-                    throw new Error('合集入口不完整');
-                readPath = '/project-collections/' + encodeURIComponent(collectionID) + '/versions/' + collectionVersion + '/items/' + position + '/content';
-            }
-            if (this.managementPreview && inCollection)
-                throw new Error('合集请从合集管理页预览');
-            // Both preview flags are URL inputs, never authorization. Preview content
-            // must come from the signed workbench endpoint so an external customer
-            // cannot suppress the login gate or view counting by appending a flag.
             const accountAtRead = String(wx.getStorageSync?.('token') || '');
-            const contentRequest = preview ? workbenchApi.request(workbenchApi.WORKBENCH + '/contents/' + encodeURIComponent(id) + '/versions/' + version) : trackingApi.request(readPath, 'GET', {}, undefined, true);
-            const content = await contentRequest;
+            const content = await readFixedContent(entry, preview);
             if (sequence !== this.loadSequence || accountAtRead !== String(wx.getStorageSync?.('token') || ''))
                 return;
             const gateKey = readerGateKey(this.options);
@@ -260,8 +272,6 @@ Page({
             }
             if (!this.managementPreview)
                 tracking.resolvePageOptions(this, trackingOptions, applyAttribution);
-            if (inCollection && (content.content_id !== id || Number(content.version) !== version))
-                throw new Error('合集作品已改变');
             // A refresh or a return from a child is still the same card open. Keep its
             // original share after the transient inbound options have been consumed.
             let namedView = null;
@@ -606,14 +616,8 @@ Page({
         catch (error) {
             if (!current())
                 return;
-            if (readerMediaRequiresLogin(error)) {
-                gateReaderContent(this, readerGateKey(this.options));
+            if (await this.handleGalleryMediaError(error, current) || !current())
                 return;
-            }
-            if (clearsVerifiedContent(error)) {
-                clearReaderMediaAccess(this);
-                return;
-            }
             this.setData({ ['mediaErrors.' + selected.errorKey]: '图片加载失败，请重试。' });
             this.startGalleryShare();
         }
@@ -873,28 +877,190 @@ Page({
         return; const key = (event.currentTarget.dataset.playerKey || event.currentTarget.dataset.mediaId); const p = this.players[key]; if (p)
         p.rate(event.detail.playbackRate); },
     openImage(event) {
-        const media = this.renderedMedia().find((item) => item.media_id === event.currentTarget.dataset.mediaId);
+        const dataset = event && event.currentTarget && event.currentTarget.dataset ? event.currentTarget.dataset : {};
+        const detail = event && event.detail ? event.detail : {};
+        const mediaId = String(detail.mediaId || dataset.mediaId || '');
+        const media = this.renderedMedia().find((item) => item.media_id === mediaId);
         if (!media || media.kind !== 'image')
             return;
         const shouldTrack = eventTracks(event);
         if (shouldTrack)
             tracking.emit(this, 'image_open', { media_id: media.media_id });
+        if (this.needsSharedGallery()) {
+            this.openSharedGallery(media, shouldTrack);
+            return;
+        }
         if (this.data.presentationView?.kind === 'gallery' || media.deferred_image)
             return this.openGalleryOriginal(media, shouldTrack);
         if (shouldTrack) {
             tracking.block(this, true);
             this.pausePlayers();
         }
-        const urls = this.renderedMedia().filter((item) => item.kind === 'image').map((item) => item.url);
+        const urls = this.galleryImageSlots().map((item) => item.url);
         wx.previewImage({ urls, current: media.url, showmenu: false });
+    },
+    galleryImageSlots() {
+        const seen = new Set(), slots = [];
+        for (const item of this.renderedMedia()) {
+            const id = String(item && item.media_id || '');
+            if (!item || item.kind !== 'image' || !id || seen.has(id))
+                continue;
+            seen.add(id);
+            slots.push(item);
+        }
+        return slots;
+    },
+    rawGallerySource(media) {
+        if (!media)
+            return '';
+        const mediaID = String(media.media_id || '');
+        const contentMedia = Array.isArray(this.data.content && this.data.content.media) ? this.data.content.media : [];
+        const storedMedia = Array.isArray(this.data.media) ? this.data.media : [];
+        const raw = contentMedia.find((item) => item.media_id === mediaID && item.kind === 'image') || storedMedia.find((item) => item.media_id === mediaID && item.kind === 'image');
+        const storedURL = String(raw && raw.url || '');
+        const source = storedURL ? trackingApi.mediaURL(storedURL) : '';
+        return source || media.original_url || media.url || '';
+    },
+    needsSharedGallery() {
+        if (this.data.content?.requires_login === true || this.data.workbenchPreview === true || this.managementPreview)
+            return true;
+        return this.galleryImageSlots().some((item) => protectedGalleryImage(item) || !(item.original_url || item.url || '').trim());
+    },
+    openSharedGallery(media, shouldTrack) {
+        const sequence = this.loadSequence, slots = this.galleryImageSlots();
+        const gallery = this.selectComponent?.('#noteImageGallery');
+        if (!gallery || typeof gallery.open !== 'function') {
+            wx.showToast({ title: '图片预览暂不可用，请重试', icon: 'none' });
+            return;
+        }
+        this.closeSharedGallery();
+        const account = String(wx.getStorageSync?.('token') || '');
+        const key = readerGateKey(this.options);
+        const session = {};
+        this.sharedGallerySession = session;
+        const current = () => this.sharedGallerySession === session && this.pageVisible !== false && this.data.contentReady
+            && sequence === this.loadSequence && key === readerGateKey(this.options) && account === String(wx.getStorageSync?.('token') || '');
+        const finish = () => {
+            if (this.sharedGallerySession !== session)
+                return;
+            this.sharedGallerySession = null;
+            this.sharedGalleryFinish = null;
+            if (shouldTrack)
+                tracking.block(this, false);
+        };
+        this.sharedGalleryFinish = finish;
+        if (shouldTrack) {
+            tracking.block(this, true);
+            this.pausePlayers();
+        }
+        const images = slots.map((item) => ({ id: item.media_id, ...(item.reader_url ? { preview: item.reader_url } : {}) }));
+        try {
+            gallery.open({
+                images,
+                currentID: media.media_id,
+                startOriginal: true,
+                load: (id, variant) => this.loadSharedGalleryImage(id, variant, slots, current),
+                isCurrent: current,
+                onClose: finish,
+            });
+        }
+        catch (error) {
+            finish();
+            if (this.pageVisible !== false)
+                wx.showToast({ title: '原图加载失败，请重试', icon: 'none' });
+        }
+    },
+    closeSharedGallery() {
+        const finish = this.sharedGalleryFinish;
+        if (!finish)
+            return;
+        this.sharedGalleryFinish = null;
+        const gallery = this.selectComponent?.('#noteImageGallery');
+        try {
+            gallery?.close?.();
+        }
+        catch (_) { /* 组件卸载不能阻断阅读器清理 */ }
+        finish();
+    },
+    async loadSharedGalleryImage(mediaID, variant, slots, current) {
+        if (!current())
+            throw new Error('图片已过期');
+        const preview = variant === 'preview';
+        const slot = slots.find((item) => item.media_id === mediaID);
+        if (!slot)
+            throw new Error('图片不在这篇笔记中');
+        const source = this.rawGallerySource(slot);
+        const contextual = this.options?.collection_id !== undefined && this.data.content?.requires_login === true;
+        try {
+            let url = '';
+            if (this.managementPreview || this.data.workbenchPreview) {
+                if (!source)
+                    throw new Error('图片地址不可用');
+                const scoped = workbenchGallerySource(source, mediaID);
+                url = await resolveReaderMediaURL(preview ? galleryPreviewURL(scoped) : scoped, true);
+            }
+            else if (contextual) {
+                if (!source)
+                    throw new Error('图片地址不可用');
+                url = await resolveReaderMediaURL(preview ? galleryPreviewURL(source) : source, true);
+            }
+            else if (this.data.content?.requires_login === true) {
+                const ticket = await trackingApi.signedMediaURL?.(mediaID) || '';
+                if (!ticket)
+                    throw new Error('图片地址不可用');
+                url = preview ? galleryPreviewURL(ticket) : ticket;
+            }
+            else {
+                if (!source)
+                    throw new Error('图片地址不可用');
+                url = await resolveReaderMediaURL(preview ? galleryPreviewURL(source) : source);
+            }
+            if (!current())
+                throw new Error('图片已过期');
+            return url;
+        }
+        catch (error) {
+            if (current())
+                await this.handleGalleryMediaError(error, current);
+            throw error;
+        }
+    },
+    async handleGalleryMediaError(error, current) {
+        if (!current())
+            return true;
+        const details = readerErrorFields(error);
+        const status = Number(details.statusCode), code = Number(details.code);
+        if ([404, 410].includes(status) || [404, 410].includes(code)) {
+            // A missing photo and a revoked collection both return 404. Check the same entry before clearing the note.
+            try {
+                const entry = readerContentEntry(this.options, !!this.managementPreview);
+                await readFixedContent(entry, !!(this.managementPreview || this.data.workbenchPreview));
+                return false;
+            }
+            catch (readError) {
+                if (!current())
+                    return true;
+                error = readError;
+            }
+        }
+        if (readerMediaRequiresLogin(error)) {
+            this.closeSharedGallery();
+            gateReaderContent(this, readerGateKey(this.options));
+            return true;
+        }
+        if (clearsVerifiedContent(error)) {
+            this.closeSharedGallery();
+            clearReaderMediaAccess(this);
+            return true;
+        }
+        return false;
     },
     async openGalleryOriginal(media, shouldTrack) {
         const sequence = this.loadSequence;
-        const images = this.renderedMedia().filter((item) => item.kind === 'image');
+        const images = this.galleryImageSlots();
         const account = String(wx.getStorageSync?.('token') || '');
         const currentPage = () => sequence === this.loadSequence && this.pageVisible !== false && this.data.contentReady && account === String(wx.getStorageSync?.('token') || '');
         const showError = () => wx.showToast({ title: '原图加载失败，请重试', icon: 'none' });
-        const protectedImage = protectedGalleryImage(media);
         let current = '';
         try {
             if (media.signed_gallery_image)
@@ -919,9 +1085,7 @@ Page({
             showError();
             return;
         }
-        // Protected originals need fresh authorization or a private download. Open
-        // the selected image immediately instead of starting every full-size download.
-        const urls = protectedImage ? [current] : images.filter(item => !protectedGalleryImage(item)).map(item => item === media ? current : item.original_url || item.url).filter(Boolean);
+        const urls = images.map((item) => item === media ? current : item.original_url || item.url).filter(Boolean);
         if (shouldTrack) {
             tracking.block(this, true);
             this.pausePlayers();

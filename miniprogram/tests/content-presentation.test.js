@@ -176,10 +176,12 @@ test('shared presentation template keeps swiper, video tracking hooks and profil
   assert.match(template, /presentation-video-shell" style="width:\{\{view\.media\[0\]\.width\}\}px;height:\{\{view\.media\[0\]\.height\}\}px"/);
   assert.match(template, /<image[^>]*src="\{\{view\.poster\}\}"[^>]*mode="aspectFill"/s);
   assert.match(template, /presentation-article-image[^>]*style="width:\{\{item\.width\}\}px;height:\{\{item\.height\}\}px"/s);
+  assert.match(template, /presentation-article-image-placeholder[^>]*data-media-id="\{\{item\.media_id\}\}"[^>]*bindtap="openImage"/);
   assert.match(template, /presentation-article-video[^>]*style="width:\{\{item\.width\}\}px;height:\{\{item\.height\}\}px"/s);
   assert.equal((template.match(/<image[^>]*bindload="onContentVideoMetadata"/g) || []).length, 2, '图集与文章图片应在load后复用元数据重建契约');
   assert.match(template, /content-video-\{\{view\.videoLayout\}\}/);
   assert.match(template, /bindtap="toggleContentDescription"/);
+  assert.match(template, /<article-layout-part[^>]*bindopenimage="openImage"[^>]*bindoriginalimage="openImage"/);
   assert.match(template, /<block wx:if="\{\{view\.kind === 'article'\}\}">/);
   assert.match(template, /data-tracking="\{\{tracking\}\}"/);
   assert.match(template, /class="presentation-author"/);
@@ -198,7 +200,52 @@ test('shared presentation template keeps swiper, video tracking hooks and profil
   }
 });
 
- test('video keeps legacy full captions without duplicating body copy', () => {
+test('reader keeps native layout foreground images in body order and leaves backgrounds out of the gallery', () => {
+  const content = { title: '原排版相册', body_format: 'article_v2', body: JSON.stringify({
+    schema: 1,
+    layout_html: '<p>图前</p><img data-media-id="image-second"><section data-background-media-id="image-background"><p>叠字</p><img data-media-id="image-inside"><p>叠字后</p></section><jd-video data-media-id="video-inline"></jd-video><img data-media-id="image-first">',
+    blocks: [{ kind: 'paragraph', text: '兼容正文' }],
+  }) };
+  const media = [
+    image('image-first'), image('image-inside'), video('video-inline'), image('image-second'), image('image-background'),
+  ];
+  const view = buildContentPresentation(content, media, { windowWidth: 390, windowHeight: 844 }, { prefix: 'reader' });
+  assert.equal(view.kind, 'article');
+  assert.deepEqual(view.blocks.map(block => block.kind), ['layout', 'image', 'layout', 'video', 'image']);
+  assert.deepEqual(view.media.map(item => item.media_id), ['image-second', 'image-inside', 'video-inline', 'image-first']);
+  assert.ok(view.media.every(item => item.media_id !== 'image-background'), '背景层不能作为相册图片');
+  assert.deepEqual((view.blocks[2].galleryImages || []).map(item => item.media_id), ['image-inside']);
+
+  const legacy = buildContentPresentation(content, media, { windowWidth: 390, windowHeight: 844 }, { prefix: 'note-preview' });
+  assert.deepEqual(legacy.blocks.map(block => block.kind), ['layout', 'video', 'layout']);
+  assert.deepEqual(legacy.media.map(item => item.media_id), ['video-inline'], '未启用的调用保持原排版富文本与视频行为');
+});
+
+test('editor preview enables native layout images while project notes keep the shared template unchanged', () => {
+  const content = { title: '草稿预览', body_format: 'article_v2', body: JSON.stringify({
+    schema: 1,
+    layout_html: '<figure><img data-media-id="image-second"><figcaption>图注</figcaption></figure><img data-media-id="image-first">',
+    blocks: [{ kind: 'paragraph', text: '兼容正文' }],
+  }) };
+  const media = [image('image-first'), image('image-second')];
+  const editor = buildContentPresentation(content, media, { windowWidth: 390, windowHeight: 844 }, { prefix: 'contentedit-preview' });
+  assert.deepEqual(editor.blocks.map(block => block.kind), ['image', 'layout', 'image']);
+  assert.deepEqual(editor.media.map(item => item.media_id), ['image-second', 'image-first']);
+  assert.match(editor.blocks[1].html, /<figcaption>图注<\/figcaption>/);
+
+  const notes = buildContentPresentation(content, media, { windowWidth: 390, windowHeight: 844 }, { prefix: 'note-preview' });
+  assert.deepEqual(notes.blocks.map(block => block.kind), ['layout']);
+  assert.deepEqual(notes.media.map(item => item.media_id), []);
+});
+
+test('native layout images can be explicitly disabled even for reader prefixes', () => {
+  const content = { ...article([]), body: JSON.stringify({ schema: 1, layout_html: '<img data-media-id="image-first">', blocks: [{ kind: 'paragraph', text: '兼容正文' }] }) };
+  const view = buildContentPresentation(content, [image('image-first')], { windowWidth: 390 }, { prefix: 'reader', nativeLayoutImages: false });
+  assert.deepEqual(view.blocks.map(block => block.kind), ['layout']);
+  assert.deepEqual(view.media.map(item => item.media_id), []);
+});
+
+test('video keeps legacy full captions without duplicating body copy', () => {
  const build = (text, caption) => buildContentPresentation(article([...(text ? [{kind:'paragraph',text}] : []), {kind:'video',media_id:'video-a',caption}]), [video('video-a')], {windowWidth:390,windowHeight:844});
  assert.equal(build('', '完整旧视频文案').bodyText, '完整旧视频文案');
  assert.equal(build('完整文案', '完整文案').bodyText, '完整文案');

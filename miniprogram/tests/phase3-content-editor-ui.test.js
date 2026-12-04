@@ -69,6 +69,99 @@ function loadEditor(apiOverrides = {}, wxOverrides = {}, timerOverrides = {}) {
   return { page, navigations, navigationOptions, toasts, modals, backs, actionSheets, mediaChoosers, clipboards, imagePreviews, mediaPreviews, scrolls, aiStream: () => aiStreamOptions, token(value) { sessionToken = value; } };
 }
 
+test('draft preview opens only body-order deduped foreground images', () => {
+  const { page, imagePreviews } = loadEditor();
+  const first = { kind: 'image', media_id: 'image-native-first', url: 'https://example.test/first.jpg' };
+  const second = { kind: 'image', media_id: 'image-native-second', url: 'https://example.test/second.jpg' };
+  const video = { kind: 'video', media_id: 'video-native-third', url: 'https://example.test/third.mp4' };
+  page.setData({ presentationView: { kind: 'article', blocks: [first, { kind: 'paragraph', text: '图间说明' }, video, second], media: [first, video, first, second] } });
+  page.openImage({ currentTarget: { dataset: { mediaId: 'image-native-second' } } });
+  assert.equal(imagePreviews.length, 1);
+  assert.equal(imagePreviews[0].current, second.url);
+  assert.deepEqual(Array.from(imagePreviews[0].urls), [first.url, second.url]);
+
+  page.setData({ presentationView: { kind: 'article', blocks: [first, second], media: [first, second] } });
+  page.openImage({ currentTarget: { dataset: { mediaId: 'video-native-third' } } });
+  assert.equal(imagePreviews.length, 1, '视频不进入图片相册');
+
+  page.openImage({ detail: { mediaId: 'image-native-first' }, currentTarget: { dataset: {} } });
+  assert.equal(imagePreviews.length, 2);
+  assert.equal(imagePreviews[1].current, first.url, '保留组件 openimage detail.mediaId 契约');
+});
+
+test('draft preview falls back to the page gallery when one body image has no path', async () => {
+  const downloads = [];
+  const { page, imagePreviews, toasts } = loadEditor({
+    downloadWorkbenchMedia: async id => {
+      downloads.push(id);
+      throw new Error('暂时无法下载');
+    },
+  });
+  page._token = 'session-token';
+  page._epoch = 4;
+  const ready = { kind: 'image', media_id: 'image-ready-01', url: '/tmp/image-ready-01.jpg' };
+  const pending = { kind: 'image', media_id: 'image-pending-02', url: '' };
+  page.setData({
+    id: 'draft-one', owner_id: 'owner-a', presentation: 'gallery', preview: { preview_token: 'preview-one' },
+    presentationView: { kind: 'article', blocks: [ready, pending], media: [ready, pending] },
+  });
+
+  await page.openImage({ currentTarget: { dataset: { mediaId: 'image-ready-01' } } });
+
+  let viewer = page.data.galleryImagePreview;
+  assert.equal(imagePreviews.length, 0, '缺图的正文图集不得交给原生预览');
+  assert.equal(toasts.length, 0, '不得用 toast 掩盖缺图');
+  assert.equal(viewer.index, 0);
+  assert.equal(viewer.images.length, 2, '两张前景图都登记为图库槽位');
+  assert.deepEqual(Array.from(viewer.images, image => image.mediaID), ['image-ready-01', 'image-pending-02']);
+  assert.deepEqual(Array.from(viewer.images, image => image.status), ['ready', 'idle']);
+  assert.deepEqual(downloads, [], '已就绪的图片不重复下载');
+
+  await page.onGalleryPreviewChange({ detail: { current: 1 } });
+  viewer = page.data.galleryImagePreview;
+  assert.equal(viewer.index, 1);
+  assert.deepEqual(downloads, ['image-pending-02'], '滑到未就绪图片时只取当前一张');
+  assert.equal(viewer.images.length, 2, '单图失败不缩小图库');
+  assert.equal(viewer.images[1].status, 'error');
+
+  await page.onGalleryPreviewChange({ detail: { current: 0 } });
+  viewer = page.data.galleryImagePreview;
+  assert.equal(viewer.index, 0);
+  assert.equal(viewer.images[0].path, '/tmp/image-ready-01.jpg', '失败后仍可回滑到已就绪图片');
+});
+
+test('tapping an undownloaded body image opens the page gallery at that image without trusting its url', async () => {
+  const downloads = [];
+  let finish;
+  const { page, imagePreviews } = loadEditor({
+    downloadWorkbenchMedia: id => {
+      downloads.push(id);
+      return new Promise(resolve => { finish = resolve; });
+    },
+  });
+  page._token = 'session-token';
+  page._epoch = 2;
+  const ready = { kind: 'image', media_id: 'image-ready-01', url: '/tmp/image-ready-01.jpg' };
+  const pending = { kind: 'image', media_id: 'image-pending-02', url: '' };
+  page.setData({ id: 'draft-one', owner_id: 'owner-a', presentationView: { kind: 'article', blocks: [ready, pending], media: [ready, pending] } });
+
+  const opening = page.openImage({ currentTarget: { dataset: { mediaId: 'image-pending-02', url: 'https://workbench.test/media/image-pending-02' } } });
+
+  let viewer = page.data.galleryImagePreview;
+  assert.equal(imagePreviews.length, 0);
+  assert.equal(viewer.index, 1);
+  assert.equal(viewer.images.length, 2);
+  assert.equal(viewer.images[1].path, '', '需附凭据的 URL 不得冒充已就绪原图');
+  assert.equal(viewer.images[1].status, 'loading');
+  assert.deepEqual(downloads, ['image-pending-02']);
+
+  finish('/tmp/image-pending-02.jpg');
+  await opening;
+  viewer = page.data.galleryImagePreview;
+  assert.equal(viewer.images[1].path, '/tmp/image-pending-02.jpg');
+  assert.equal(viewer.images[1].status, 'ready');
+});
+
 test('editor exposes separate draft, preview, publish and published-reader actions', async () => {
   let saves = 0;
   let previews = 0;

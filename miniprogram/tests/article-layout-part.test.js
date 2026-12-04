@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const fs = require('node:fs');
 const path = require('node:path');
 
 const componentPath = path.join(__dirname, '../miniprogram/components/article-layout-part/article-layout-part');
@@ -100,6 +101,34 @@ test('failed or missing images preserve the overlay and never schedule another r
   assert.equal(instance.data.backgrounds[0].failed, true);
   assert.equal(instance.data.part.regions[0].html, '<p>原段落</p>');
   assert.equal(queries.length, 0);
+});
+
+test('foreground slots keep the background shell and emit tappable media events', t => {
+  const { instance, definition } = createLayout(t);
+  const events = [];
+  instance.triggerEvent = (name, detail) => events.push({ name, detail });
+  const generation = instance.data.layoutGeneration;
+  instance.onForegroundTap({ currentTarget: { dataset: { mediaId: 'image-inside', layoutGeneration: generation } } });
+  instance.onForegroundLongPress({ currentTarget: { dataset: { mediaId: 'image-inside', layoutGeneration: generation } } });
+  instance.onForegroundTap({ currentTarget: { dataset: { mediaId: 'stale-image', layoutGeneration: generation - 1 } } });
+  assert.deepEqual(events, [
+    { name: 'openimage', detail: { mediaId: 'image-inside' } },
+    { name: 'originalimage', detail: { mediaId: 'image-inside' } }
+  ]);
+  assert.equal(typeof definition.methods.onForegroundTap, 'function');
+  assert.equal(typeof definition.methods.onForegroundLongPress, 'function');
+  const wxml = fs.readFileSync(componentPath + '.wxml', 'utf8');
+  assert.match(wxml, /region\.foreground/);
+  assert.match(wxml, /class="article-background__surface"/);
+  assert.match(wxml, /class="article-background__clip"/);
+  assert.match(wxml, /<image[^>]*src="\{\{segment\.url\}\}"/);
+  assert.match(wxml, /data-media-id="\{\{segment\.media_id\}\}"/);
+  assert.match(wxml, /bindtap="onForegroundTap"/);
+  assert.match(wxml, /bindlongpress="onForegroundLongPress"/);
+  assert.match(wxml, /article-background__foreground-placeholder/);
+  assert.match(wxml, /bindtap="onForegroundTap"[^>]*><text>图片准备中/);
+  const wxss = fs.readFileSync(componentPath + '.wxss', 'utf8');
+  assert.match(wxss, /\.article-background__foreground-image[\s\S]*z-index:\s*1/);
 });
 
 test('retains horizontal tiling with bounded native image count for tiny repeats', t => {

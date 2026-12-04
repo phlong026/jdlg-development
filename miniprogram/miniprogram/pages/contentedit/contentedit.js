@@ -418,19 +418,26 @@ Page({
   startGalleryTouch() { this._galleryLongPressed = false; },
   openGalleryImage(event) {
     if (this._galleryLongPressed) { this._galleryLongPressed = false; return; }
-    const token = this._token;
-    if (this.data.busy || this.data.denied || this.data.loginRequired || this.data.context?.can_manage === false || !this.sameSaveAccount(token)
-      || this.data.preview || this.data.presentation !== 'gallery' || this.data.galleryImagePreview) return;
+    if (this.data.preview || this.data.presentation !== 'gallery') return;
     const mediaID = String(event.currentTarget.dataset.mediaId || '');
     const index = this.data.imageBlocks.findIndex(block => block.media_id === mediaID);
     if (index < 0) return;
-
-    const images = this.data.imageBlocks.map(block => {
-      const path = block.asset?.local_path || '';
-      return { mediaID: block.media_id, path, status: path ? 'ready' : 'idle' };
+    return this.openGalleryPreview(this.data.imageBlocks.map(block => ({ mediaID: block.media_id, path: block.asset?.local_path || '' })), index);
+  },
+  galleryPreviewSlots(images) {
+    return images.map(image => {
+      const path = String(image && image.path || '');
+      return { mediaID: String(image && image.mediaID || ''), path, status: path ? 'ready' : 'idle' };
     });
+  },
+  openGalleryPreview(images, index) {
+    const token = this._token;
+    if (this.data.busy || this.data.denied || this.data.loginRequired || this.data.context?.can_manage === false
+      || !this.sameSaveAccount(token) || this.data.galleryImagePreview) return false;
+    const slots = this.galleryPreviewSlots(images);
+    if (!slots.length || !Number.isInteger(index) || index < 0 || index >= slots.length) return false;
     this._galleryImageSession = { token, epoch: this._epoch, id: this.data.id, owner: this.data.owner_id, pending: 0 };
-    this.setData({ galleryImagePreview: { index, images }, keyboardHeight: 0 });
+    this.setData({ galleryImagePreview: { index, images: slots }, keyboardHeight: 0 });
     return this.loadGalleryPreviewImage(index);
   },
   galleryImagePreviewCurrent(session) {
@@ -2293,13 +2300,30 @@ Page({
     }
   },
   openImage(event) {
-    const mediaID = String(event.currentTarget.dataset.mediaId || '');
+    const dataset = event && event.currentTarget && event.currentTarget.dataset || {};
+    const mediaID = String(event && event.detail && event.detail.mediaId || dataset.mediaId || '');
     const view = this.data.presentationView || {};
-    const visibleMedia = (view.media || []).concat((view.blocks || []).filter(block => block.kind === 'image'));
-    const currentItem = visibleMedia.find(item => item.media_id === mediaID);
-    const current = String(event.currentTarget.dataset.url || currentItem && currentItem.url || '');
-    const urls = visibleMedia.map(item => item.url).filter(Boolean);
-    if (current && urls.length) wx.previewImage({ current, urls });
+    const images = [];
+    const seen = new Set();
+    const collectImage = item => {
+      if (!item || item.kind !== 'image' || !item.media_id || seen.has(item.media_id)) return;
+      seen.add(item.media_id);
+      images.push(item);
+    };
+    // view.media 已按正文顺序展开原生前景图和视频；blocks 只兜底旧调用遗漏的图片。
+    (view.media || []).forEach(collectImage);
+    (view.blocks || []).forEach(collectImage);
+    const index = images.findIndex(item => item.media_id === mediaID);
+    const currentItem = index >= 0 ? images[index] : null;
+    const current = String(dataset.url || currentItem && currentItem.url || '');
+    if (!currentItem) { if (current) wx.previewImage({ current, urls: [current] }); return; }
+    // 草稿完整且每张图都有可用 URL 时，继续使用原生多图预览。
+    if (images.every(item => item.url)) {
+      wx.previewImage({ current, urls: images.map(item => item.url) });
+      return;
+    }
+    // dataset.url 可能来自需附凭据的预览接口，只把正文图已有的可用路径登记为图库原图。
+    return this.openGalleryPreview(images.map(item => ({ mediaID: item.media_id, path: item.url })), index);
   },
   presentationAuthorAvatarError(event) {
     const failedAvatar = String(event && event.currentTarget && event.currentTarget.dataset.avatar || '');

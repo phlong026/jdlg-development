@@ -56,6 +56,15 @@ function harness(options = {}) {
   let reads = 0;
   const trackingCalls = { resolve: 0, refresh: 0, preheat: 0 };
   const signedMediaCalls = [];
+  const gallerySessions = [];
+  let galleryCloseCalls = 0;
+  const gallery = {
+    get opens() { return gallerySessions; },
+    get closeCalls() { return galleryCloseCalls; },
+    open(session) { gallerySessions.push(session); },
+    close() { galleryCloseCalls += 1; },
+  };
+  let pagePauses = 0;
   const tracking = {
     captureEntryValidity: () => () => true,
     resolvePageOptions() { trackingCalls.resolve += 1; },
@@ -79,10 +88,11 @@ function harness(options = {}) {
     },
     getDocumentPreview: async () => options.documentPreview || { title: '公开文档', total_pages: 2 },
 
-    request: async path => {
+    request: async (path, ...args) => {
       assert.match(path, options.readPath || /^\/contents\//);
       reads += 1;
       if (reads === 1) return options.firstContent || { title: '已显示正文', body: '旧正文', media: [] };
+      if (options.repeatContentRead) return options.repeatContentRead(path, ...args);
       return new Promise((resolve, reject) => { pendingReads.push({ resolve, reject }); });
     },
   };
@@ -125,24 +135,25 @@ function harness(options = {}) {
   });
   const page = Object.assign({}, definition, {
     data: JSON.parse(JSON.stringify(definition.data)),
-    selectComponent: selector => selector.startsWith('#reader-media-') ? video : null,
+    selectComponent: selector => selector === '#noteImageGallery' ? gallery : selector.startsWith('#reader-media-') ? video : null,
     setData(values, callback) {
       for (const [key, value] of Object.entries(values)) {
-        const match = key.match(/^documentPages\[(\d+)\]$/);
-        if (match) this.data.documentPages[Number(match[1])] = value;
-        else this.data[key] = value;
+        const parts = key.replace(/\[(\d+)\]/g, '.$1').split('.');
+        let target = this.data;
+        for (const name of parts.slice(0, -1)) target = target[name];
+        target[parts.at(-1)] = value;
       }
       if (callback) callback.call(this);
     },
     options: { content_id: 'content-0001', content_version: '1' },
     hasConfirmedContentReaderAccess: () => options.confirmedAccess === true,
-    pausePlayers() {}, observePlayers() {},
+    pausePlayers() { pagePauses += 1; }, observePlayers() {},
   });
   return {
-    page,
+    page, gallery,
     finish: (value, index = 0) => pendingReads[index].resolve(value),
     fail: (error, index = 0) => pendingReads[index].reject(error),
-    plays: () => plays, pauses: () => pauses,
+    plays: () => plays, pauses: () => pauses, pagePauses: () => pagePauses,
     trackingCalls, shareMenus, signedMediaCalls,
   };
 }
@@ -218,11 +229,33 @@ test('gallery loads each later preview on swipe and requests originals only afte
   await page.openImage({ currentTarget: { dataset: { mediaId: 'image-2', tracking: false } }, detail: {}, type: 'tap' });
   assert.equal(previewCalls.length, 1);
   assert.equal(previewCalls[0].current, 'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/image-2');
-  assert.deepEqual(previewCalls[0].urls, [
+  assert.deepEqual(Array.from(previewCalls[0].urls), [
     'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/image-1',
     'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/image-2',
     'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/image-3',
   ]);
+});
+
+for (const presentation of ['gallery', 'article']) test('public ' + presentation + ' fullscreen follows distinct foreground image IDs in body order', async () => {
+  const urls = ['https://example.test/first.jpg', 'https://example.test/second.jpg'];
+  const previews = [];
+  const { page } = harness({
+    previewImage: options => previews.push(options),
+    firstContent: {
+      title: '重复引用第一张照片', body_format: 'article_v2',
+      body: JSON.stringify({ schema: 1, presentation, blocks: [
+        { kind: 'image', media_id: 'image-first' },
+        { kind: 'image', media_id: 'image-second' },
+        { kind: 'image', media_id: 'image-first' },
+      ] }),
+      media: ['image-first', 'image-second'].map((media_id, i) => ({ media_id, kind: 'image', url: urls[i] })),
+    },
+  });
+  await page.loadContent();
+  await page.openImage({ currentTarget: { dataset: { mediaId: 'image-second', tracking: false } } });
+  assert.equal(previews.length, 1);
+  assert.equal(previews[0].current, urls[1]);
+  assert.deepEqual(Array.from(previews[0].urls), urls);
 });
 
 test('native failure to open the gallery original releases tracking and tells the reader to retry', async () => {
@@ -283,42 +316,168 @@ test('gallery follows article block order and ignores a stale original-image res
   assert.equal(previewCalls.length, 0, '旧版本原图回包不能覆盖新一轮阅读');
 });
 
-test('a customer gallery requests one display ticket at a time and renews the tapped original', async () => {
+test('a protected gallery opens all nine slots from the tapped fifth image and authorizes only the current view', async () => {
   const origin = 'https://api.jiadilingguang.com';
+  const ids = Array.from({ length: 9 }, (_, index) => 'image-' + (index + 1));
   const previews = [];
-  const ids = ['image-one', 'image-two'];
   const ticket = (id, count) => origin + '/api/v1/shared-image/' + id + '?exp=9&sig=ticket' + count;
   let issued = 0;
-  const { page, signedMediaCalls } = harness({
+  const { page, gallery, signedMediaCalls } = harness({
     apiOrigin: origin,
     confirmedAccess: true,
+    storage: { token: 'reader-account' },
     issueMediaTicket: id => ticket(id, ++issued),
     previewImage: value => previews.push(value),
     firstContent: {
-      title: '工作台已发布两图笔记', body: '正文', presentation: 'gallery', requires_login: true,
+      title: '工作台已发布九图笔记', body: '正文', presentation: 'gallery', requires_login: true,
       media: ids.map(id => ({ media_id: id, kind: 'image', url: origin + '/api/v1/miniprogram/tracking/media/' + id })),
     },
   });
+  page.pageVisible = true;
   await page.loadContent();
   await tick();
   assert.equal(page.data.contentReady, true);
-  assert.deepEqual(signedMediaCalls, ['image-one']);
-  assert.equal(page.data.presentationView.media[0].reader_url, ticket('image-one', 1) + '&variant=preview');
+  assert.deepEqual(signedMediaCalls, ['image-1'], '首页只申请第一张预览');
+  assert.equal(page.data.presentationView.media[0].reader_url, ticket('image-1', 1) + '&variant=preview');
   assert.equal(page.data.presentationView.media[1].reader_url, '');
-  await page.onContentGalleryChange({ detail: { current: 1 }, currentTarget: { dataset: { tracking: false } } });
-  await tick();
-  assert.deepEqual(signedMediaCalls, ids);
-  assert.equal(page.data.presentationView.media[1].reader_url, ticket('image-two', 2) + '&variant=preview');
-  await page.openImage({ currentTarget: { dataset: { mediaId: 'image-two', tracking: false } }, type: 'tap' });
-  assert.deepEqual(signedMediaCalls, [...ids, 'image-two']);
-  assert.equal(previews[0].current, ticket('image-two', 3));
+
+  await page.openImage({ currentTarget: { dataset: { tracking: false } }, detail: { mediaId: 'image-5' }, type: 'tap' });
+  assert.equal(gallery.opens.length, 1, '受保护图集交给共享原生 swiper');
+  const session = gallery.opens[0];
+  assert.equal(session.images.length, 9, '九个正文槽位全部保留，不因懒载丢图');
+  assert.deepEqual(Array.from(session.images, image => image.id), ids);
+  assert.equal(session.currentID, 'image-5', '从点击的第五张开始');
+  assert.equal(session.startOriginal, true, '只在点击后处理所点原图');
+  assert.equal(session.images.find(image => image.id === 'image-5').original, undefined, '不得把原图地址交给组件');
+  assert.deepEqual(signedMediaCalls, ['image-1'], '打开时不得抢载其余原图');
+  assert.equal(previews.length, 0, '受保护图集不调用 wx.previewImage');
+
+  const original = await session.load('image-5', 'original');
+  assert.equal(original, ticket('image-5', 2));
+  assert.deepEqual(signedMediaCalls, ['image-1', 'image-5'], '只申请所点原图');
+  const swiped = await session.load('image-6', 'preview');
+  assert.equal(swiped, ticket('image-6', 3) + '&variant=preview');
+  assert.deepEqual(signedMediaCalls, ['image-1', 'image-5', 'image-6'], '滑动后只申请当张预览');
 });
 
-test('workbench details display authorized images and open a selected original without waiting for other originals', async () => {
+test('a shared gallery discards an authorization that resolves after the account changed', async () => {
+  const origin = 'https://api.jiadilingguang.com';
+  const storage = { token: 'account-a' };
+  let finishOriginal;
+  const ticket = id => origin + '/api/v1/shared-image/' + id + '?exp=9&sig=ticket';
+  const { page, gallery, signedMediaCalls } = harness({
+    apiOrigin: origin,
+    confirmedAccess: true,
+    storage,
+    issueMediaTicket: id => id === 'image-1' ? ticket(id) : new Promise(resolve => { finishOriginal = resolve; }),
+    firstContent: {
+      title: '两图笔记', body: '正文', presentation: 'gallery', requires_login: true,
+      media: ['image-1', 'image-2'].map(id => ({ media_id: id, kind: 'image', url: origin + '/api/v1/miniprogram/tracking/media/' + id })),
+    },
+  });
+  page.pageVisible = true;
+  await page.loadContent();
+  await tick();
+  await page.openImage({ currentTarget: { dataset: { mediaId: 'image-2', tracking: false } }, type: 'tap' });
+  const session = gallery.opens[0];
+  const pending = session.load('image-2', 'original');
+  storage.token = 'account-b';
+  assert.equal(session.isCurrent(), false, '账号变化后旧会话立即过期');
+  finishOriginal(ticket('image-2'));
+  await assert.rejects(pending);
+  assert.equal(page.data.presentationView.media[1].reader_url, '', '旧账号回包不能进入正文视图');
+  const callsBefore = signedMediaCalls.slice();
+  const staleResult = await session.load('image-1', 'original').catch(() => '');
+  assert.equal(staleResult, '', '旧会话不能向新账号要原图');
+  assert.deepEqual(signedMediaCalls, callsBefore);
+});
+
+test('leaving the page closes the shared gallery and releases content tracking', async () => {
+  const blocked = [];
+  const origin = 'https://api.jiadilingguang.com';
+  const { page, gallery } = harness({
+    apiOrigin: origin,
+    confirmedAccess: true,
+    storage: { token: 'reader-account' },
+    onTrackingBlock: value => blocked.push(value),
+    issueMediaTicket: id => Promise.resolve(origin + '/api/v1/shared-image/' + id + '?exp=9&sig=ticket'),
+    firstContent: {
+      title: '两图笔记', body: '正文', presentation: 'gallery', requires_login: true,
+      media: ['image-1', 'image-2'].map(id => ({ media_id: id, kind: 'image', url: origin + '/api/v1/miniprogram/tracking/media/' + id })),
+    },
+  });
+  page.pageVisible = true;
+  await page.loadContent();
+  await tick();
+  await page.openImage({ currentTarget: { dataset: { mediaId: 'image-2' } }, type: 'tap' });
+  assert.deepEqual(blocked, [true]);
+  gallery.opens[0].onClose();
+  assert.deepEqual(blocked, [true, false], '关闭共享图集恢复页面追踪');
+  await page.openImage({ currentTarget: { dataset: { mediaId: 'image-2' } }, type: 'tap' });
+  assert.deepEqual(blocked, [true, false, true]);
+  page.onHide();
+  assert.equal(gallery.closeCalls, 1, '离开页面关闭共享图集');
+  assert.deepEqual(blocked, [true, false, true, false]);
+  assert.equal(page.pageVisible, false);
+});
+
+test('a revoked shared gallery authorization closes the swiper and returns to the reader', async () => {
+  const origin = 'https://api.jiadilingguang.com';
+  const blocked = [];
+  const { page, gallery } = harness({
+    apiOrigin: origin,
+    confirmedAccess: true,
+    storage: { token: 'reader-account' },
+    onTrackingBlock: value => blocked.push(value),
+    issueMediaTicket: id => {
+      if (id === 'image-1') return Promise.resolve(origin + '/api/v1/shared-image/' + id + '?exp=9&sig=ticket');
+      return Promise.reject(Object.assign(new Error('revoked'), { statusCode: 403 }));
+    },
+    firstContent: {
+      title: '两图笔记', body: '正文', presentation: 'gallery', requires_login: true,
+      media: ['image-1', 'image-2'].map(id => ({ media_id: id, kind: 'image', url: origin + '/api/v1/miniprogram/tracking/media/' + id })),
+    },
+  });
+  page.pageVisible = true;
+  await page.loadContent();
+  await tick();
+  await page.openImage({ currentTarget: { dataset: { mediaId: 'image-2' } }, type: 'tap' });
+  await assert.rejects(gallery.opens[0].load('image-2', 'original'));
+  assert.equal(gallery.closeCalls, 1);
+  assert.equal(page.data.contentReady, false);
+  assert.equal(page.data.content, null);
+  assert.deepEqual(blocked, [true, false]);
+});
+
+for (const statusCode of [401, 428]) test('a shared gallery returns to the reader login gate when its original ticket is rejected ' + statusCode, async () => {
+  const origin = 'https://api.jiadilingguang.com';
+  const { page, gallery } = harness({
+    apiOrigin: origin,
+    confirmedAccess: true,
+    storage: { token: 'reader-account' },
+    issueMediaTicket: id => id === 'image-1'
+      ? Promise.resolve(origin + '/api/v1/shared-image/' + id + '?exp=9&sig=ticket')
+      : Promise.reject(Object.assign(new Error('login required'), { statusCode })),
+    firstContent: {
+      title: '两图笔记', body: '正文', presentation: 'gallery', requires_login: true,
+      media: ['image-1', 'image-2'].map(id => ({ media_id: id, kind: 'image', url: origin + '/api/v1/miniprogram/tracking/media/' + id })),
+    },
+  });
+  page.pageVisible = true;
+  await page.loadContent();
+  await tick();
+  await page.openImage({ currentTarget: { dataset: { mediaId: 'image-2', tracking: false } }, type: 'tap' });
+  await assert.rejects(gallery.opens[0].load('image-2', 'original'));
+  assert.equal(gallery.closeCalls, 1);
+  assert.equal(page.data.contentReady, false);
+  assert.equal(page.data.content, null);
+});
+
+test('workbench details keep nine slots from the tapped fifth image and read only its original', async () => {
   const origin = 'https://api.jiadilingguang.com';
   const ids = Array.from({ length: 9 }, (_, i) => String(i).repeat(32));
   const reads = [], previews = [];
-  const { page, signedMediaCalls } = harness({
+  const { page, gallery, signedMediaCalls } = harness({
     apiOrigin: origin,
     mediaURL: value => origin + value,
     onResolveMedia: (url, signed) => reads.push([url, signed]),
@@ -335,6 +494,7 @@ test('workbench details display authorized images and open a selected original w
     },
   });
   page.options.workbench_preview = '1';
+  page.pageVisible = true;
   await page.loadContent();
   await tick();
   assert.equal(page.data.contentReady, true);
@@ -342,11 +502,173 @@ test('workbench details display authorized images and open a selected original w
   assert.deepEqual(reads, [[mediaBase + ids[0] + '?variant=preview', true]]);
   assert.equal(page.data.presentationView.media[0].reader_url, 'wxfile://' + ids[0] + '-preview.jpg');
   assert.equal(page.data.presentationView.media[1].reader_url, '');
-  await page.openImage({ currentTarget: { dataset: { mediaId: ids[0], tracking: false } }, type: 'tap' });
-  assert.deepEqual(reads[1], [mediaBase + ids[0], true]);
-  assert.equal(reads.length, 2, '其余八张原图不应拦住这张');
-  assert.equal(previews[0].current, 'wxfile://' + ids[0] + '.jpg');
+  await page.openImage({ currentTarget: { dataset: { mediaId: ids[4], tracking: false } }, type: 'tap' });
+  const session = gallery.opens[0];
+  assert.equal(session.images.length, 9, '工作台固定版本保留九个槽位');
+  assert.equal(session.currentID, ids[4]);
+  assert.equal(session.startOriginal, true);
+  assert.equal(reads.length, 1, '打开时不得抢载其余八张');
+  assert.equal(await session.load(ids[4], 'original'), 'wxfile://' + ids[4] + '.jpg');
+  assert.deepEqual(reads[1], [mediaBase + ids[4], true], '所点原图走作者签名工作台路径');
+  assert.equal(reads.length, 2);
+  assert.equal(await session.load(ids[5], 'preview'), 'wxfile://' + ids[5] + '-preview.jpg');
+  assert.deepEqual(reads[2], [mediaBase + ids[5] + '?variant=preview', true]);
+  assert.equal(previews.length, 0);
   assert.deepEqual(signedMediaCalls, []);
+});
+
+const workbenchGalleryOrigin = 'https://api.jiadilingguang.com';
+const fixedWorkbenchNote = '/api/v1/miniprogram/workbench/contents/content-0001/versions/1';
+const workbenchGalleryIDs = ['1', '2', '3'].map(value => value.repeat(32));
+const galleryFailure = statusCode => Object.assign(new Error('素材或笔记请求失败'), { statusCode });
+const tapReaderImage = mediaId => ({ currentTarget: { dataset: { mediaId, tracking: false } }, type: 'tap' });
+
+async function openWorkbenchGalleryFixture({ readMedia, rereadNote, ...options } = {}) {
+  const note = {
+    content_id: 'content-0001', version: 1, title: '合集里的三图笔记', requires_login: true,
+    body: '正文', presentation: 'gallery',
+    media: workbenchGalleryIDs.map(media_id => ({ kind: 'image', media_id, url: workbenchGalleryOrigin + '/api/v1/miniprogram/tracking/media/' + media_id })),
+  };
+  const noteReads = [];
+  const fixture = harness({
+    apiOrigin: workbenchGalleryOrigin, confirmedAccess: true, storage: { token: 'reader-account' }, ...options,
+    workbenchRequest: async path => {
+      noteReads.push(path);
+      assert.equal(path, fixedWorkbenchNote);
+      if (noteReads.length > 1 && rereadNote) return rereadNote(note);
+      return note;
+    },
+    resolveMedia: async (url, signed) => {
+      assert.equal(signed, true);
+      const parsed = new URL(url);
+      const id = parsed.pathname.split('/').at(-1);
+      assert.equal(parsed.pathname, '/api/v1/miniprogram/workbench/media/' + id);
+      const variant = parsed.searchParams.get('variant') || 'original';
+      if (readMedia) await readMedia(id, variant);
+      return 'wxfile://' + id + '-' + variant;
+    },
+  });
+  fixture.page.options.workbench_preview = '1';
+  fixture.page.pageVisible = true;
+  await fixture.page.loadContent();
+  await tick();
+  return { ...fixture, noteReads };
+}
+
+test('an unmounted protected gallery never passes header-dependent originals to native preview', async () => {
+  const previews = [], toasts = [];
+  const { page, gallery } = await openWorkbenchGalleryFixture({
+    previewImage: value => previews.push(value), showToast: value => toasts.push(value.title),
+  });
+  page.selectComponent = () => null;
+  await page.openImage(tapReaderImage(workbenchGalleryIDs[1]));
+  await tick();
+  assert.deepEqual(previews, []);
+  assert.equal(toasts.length, 1);
+  assert.equal(gallery.opens.length, 0);
+  assert.equal(page.data.contentReady, true);
+});
+
+test('reopening the same note ignores an earlier gallery media denial and keeps the new session readable', async () => {
+  let denyOld;
+  const { page, gallery, noteReads } = await openWorkbenchGalleryFixture({
+    readMedia(id, variant) {
+      if (id === workbenchGalleryIDs[1] && variant === 'original') {
+        return new Promise((_, reject) => { denyOld = reject; });
+      }
+    },
+  });
+  await page.openImage(tapReaderImage(workbenchGalleryIDs[1]));
+  const first = gallery.opens[0];
+  const lateDenial = assert.rejects(first.load(workbenchGalleryIDs[1], 'original'));
+  first.onClose();
+  await page.openImage(tapReaderImage(workbenchGalleryIDs[2]));
+  const second = gallery.opens[1];
+  const currentWhilePending = [first.isCurrent(), second.isCurrent()];
+  denyOld(galleryFailure(403));
+  await lateDenial;
+  assert.deepEqual(currentWhilePending, [false, true]);
+  assert.equal(second.isCurrent(), true);
+  assert.equal(page.data.contentReady, true);
+  assert.equal(gallery.closeCalls, 0);
+  assert.deepEqual(noteReads, [fixedWorkbenchNote]);
+  assert.equal(await second.load(workbenchGalleryIDs[2], 'original'), 'wxfile://' + workbenchGalleryIDs[2] + '-original');
+});
+
+for (const status of [404, 410]) test('one missing workbench file ' + status + ' leaves the verified note and other slides readable', async () => {
+  const { page, gallery, noteReads } = await openWorkbenchGalleryFixture({
+    readMedia(id) { if (id === workbenchGalleryIDs[1]) throw galleryFailure(status); },
+  });
+  await page.openImage(tapReaderImage(workbenchGalleryIDs[1]));
+  const session = gallery.opens[0];
+  await assert.rejects(session.load(workbenchGalleryIDs[1], 'original'));
+  assert.deepEqual(noteReads, [fixedWorkbenchNote, fixedWorkbenchNote]);
+  assert.equal(page.data.content?.title, '合集里的三图笔记');
+  assert.equal(page.data.contentReady, true);
+  assert.equal(session.isCurrent(), true);
+  assert.equal(gallery.closeCalls, 0);
+  assert.equal(await session.load(workbenchGalleryIDs[2], 'preview'), 'wxfile://' + workbenchGalleryIDs[2] + '-preview');
+});
+
+test('a missing first workbench display image leaves later slides available after verifying the same note', async () => {
+  const { page, gallery, noteReads } = await openWorkbenchGalleryFixture({
+    readMedia(id, variant) { if (id === workbenchGalleryIDs[0] && variant === 'preview') throw galleryFailure(404); },
+  });
+  assert.deepEqual(noteReads, [fixedWorkbenchNote, fixedWorkbenchNote]);
+  assert.equal(page.data.contentReady, true);
+  assert.ok(page.data.mediaErrors[page.data.presentationView.media[0].errorKey]);
+  await page.openImage(tapReaderImage(workbenchGalleryIDs[1]));
+  assert.equal(await gallery.opens[0].load(workbenchGalleryIDs[1], 'original'), 'wxfile://' + workbenchGalleryIDs[1] + '-original');
+});
+
+test('a workbench media 404 followed by fixed note revocation closes the gallery and clears the note', async () => {
+  const { page, gallery, noteReads } = await openWorkbenchGalleryFixture({
+    readMedia(id) { if (id === workbenchGalleryIDs[1]) throw galleryFailure(404); },
+    rereadNote() { throw galleryFailure(403); },
+  });
+  await page.openImage(tapReaderImage(workbenchGalleryIDs[1]));
+  await assert.rejects(gallery.opens[0].load(workbenchGalleryIDs[1], 'original'));
+  assert.deepEqual(noteReads, [fixedWorkbenchNote, fixedWorkbenchNote]);
+  assert.equal(page.data.contentReady, false);
+  assert.equal(page.data.content, null);
+  assert.equal(gallery.closeCalls, 1);
+});
+
+test('a fixed note recheck started by a closed gallery cannot clear a later gallery', async () => {
+  let rejectRead;
+  const { page, gallery } = await openWorkbenchGalleryFixture({
+    readMedia(id) { if (id === workbenchGalleryIDs[1]) throw galleryFailure(404); },
+    rereadNote() { return new Promise((_, reject) => { rejectRead = reject; }); },
+  });
+  await page.openImage(tapReaderImage(workbenchGalleryIDs[1]));
+  const first = gallery.opens[0];
+  const lateCheck = assert.rejects(first.load(workbenchGalleryIDs[1], 'original'));
+  await tick();
+  assert.equal(typeof rejectRead, 'function');
+  first.onClose();
+  await page.openImage(tapReaderImage(workbenchGalleryIDs[2]));
+  rejectRead(galleryFailure(403));
+  await lateCheck;
+  const next = gallery.opens[1];
+  assert.equal(first.isCurrent(), false);
+  assert.equal(next.isCurrent(), true);
+  assert.equal(page.data.contentReady, true);
+  assert.equal(gallery.closeCalls, 0);
+});
+
+for (const status of [401, 428]) test('workbench protected bytes ' + status + ' close the gallery and remove the previously visible reader', async () => {
+  const { page, gallery } = await openWorkbenchGalleryFixture({
+    readMedia(id) { if (id === workbenchGalleryIDs[1]) throw galleryFailure(status); },
+  });
+  const gates = [];
+  page.requestContentReaderLogin = key => gates.push(JSON.parse(key));
+  await page.openImage(tapReaderImage(workbenchGalleryIDs[1]));
+  await assert.rejects(gallery.opens[0].load(workbenchGalleryIDs[1], 'original'));
+  assert.equal(page.data.contentReady, false);
+  assert.equal(page.data.content, null);
+  assert.equal(gallery.closeCalls, 1);
+  assert.equal(gates.length, 1);
+  assert.deepEqual(gates[0].slice(0, 2), ['content-0001', 1]);
 });
 
 test('published gallery requires an active reader session when requesting its image ticket', async () => {
@@ -383,9 +705,16 @@ test('protected collection gallery checks its contextual image and clears conten
   const source = origin + '/api/v1/miniprogram/tracking/project-collections/collection-one/versions/1/items/0/media/image-one';
   for (const statusCode of [401, 403, 404]) {
     let rejectImage;
+    const repeatedPaths = [];
     const { page, signedMediaCalls } = harness({
       apiOrigin: origin,
-      readPath: /^\/project-collections\//,
+      readPath: /^\/project-collections\/collection-one\/versions\/1\/items\/0\/content$/,
+      repeatContentRead(path, method, _body, _credential, authenticated) {
+        repeatedPaths.push(path);
+        assert.equal(method, 'GET');
+        assert.equal(authenticated, true);
+        throw Object.assign(new Error('固定合集入口已失效'), { statusCode });
+      },
       confirmedAccess: true,
       resolveMedia: (value, signed) => {
         assert.equal(value, source + '?variant=preview');
@@ -403,9 +732,49 @@ test('protected collection gallery checks its contextual image and clears conten
     assert.deepEqual(signedMediaCalls, [], '合集素材请求必须保留合集入口');
     rejectImage(Object.assign(new Error('media access lost'), { statusCode }));
     await tick();
+    if (statusCode === 404) assert.deepEqual(repeatedPaths, ['/project-collections/collection-one/versions/1/items/0/content']);
     assert.equal(page.data.contentReady, false, String(statusCode));
     assert.equal(page.data.presentationView, null);
   }
+});
+
+test('a collection gallery keeps the collection item route for the first preview, tapped original and swiped preview', async () => {
+  const origin = 'https://api.jiadilingguang.com';
+  const ids = Array.from({ length: 9 }, (_, index) => 'image-' + (index + 1));
+  const source = id => origin + '/api/v1/miniprogram/tracking/project-collections/collection-one/versions/1/items/0/media/' + id;
+  const reads = [];
+  const { page, gallery, signedMediaCalls } = harness({
+    apiOrigin: origin,
+    readPath: /^\/project-collections\//,
+    confirmedAccess: true,
+    storage: { token: 'reader-account' },
+    resolveMedia: (value, signed) => {
+      reads.push([value, signed]);
+      return 'wxfile://' + value.split('/').at(-1).replace('?variant=preview', '-preview');
+    },
+    firstContent: {
+      content_id: 'content-0001', version: 1, title: '合集九图', presentation: 'gallery', requires_login: true,
+      media: ids.map(id => ({ media_id: id, kind: 'image', url: source(id) })),
+    },
+  });
+  Object.assign(page.options, { collection_id: 'collection-one', collection_version: '1', item_position: '0' });
+  page.pageVisible = true;
+  await page.loadContent();
+  await tick();
+  assert.equal(page.data.contentReady, true);
+  assert.deepEqual(reads, [[source('image-1') + '?variant=preview', true]], '首页预览走合集素材路径');
+
+  await page.openImage({ currentTarget: { dataset: { mediaId: 'image-5', tracking: false } }, type: 'tap' });
+  const session = gallery.opens[0];
+  assert.equal(session.images.length, 9);
+  assert.equal(session.currentID, 'image-5');
+  assert.deepEqual(reads.length, 1, '打开时只保留已有预览');
+
+  assert.equal(await session.load('image-5', 'original'), 'wxfile://image-5');
+  assert.deepEqual(reads[1], [source('image-5'), true], '所点原图仍走合集素材路径');
+  assert.equal(await session.load('image-6', 'preview'), 'wxfile://image-6-preview');
+  assert.deepEqual(reads[2], [source('image-6') + '?variant=preview', true], '滑动预览仍走合集素材路径');
+  assert.deepEqual(signedMediaCalls, [], '合集不得改用单笔记签名路由');
 });
 
 test('authorized management preview reads exact version without initializing tracking or share preheat', async () => {
@@ -600,7 +969,9 @@ test('article reader renders downloaded backgrounds and inline images around the
   const background = 'https://example.test/background.jpg';
   const inlineImage = 'https://example.test/inline.jpg';
   const video = 'https://example.test/video.mp4';
+  const previews = [];
   const { page } = harness({
+    previewImage: options => previews.push(options),
     mediaPaths: { [background]: 'wxfile://downloaded-background', [inlineImage]: 'http://tmp/downloaded-image' },
     firstContent: {
       title: '原位图文',
@@ -626,7 +997,13 @@ test('article reader renders downloaded backgrounds and inline images around the
   assert.equal(player.url, '');
   await page.playContentVideo({currentTarget:{dataset:{domId:player.domId,playerKey:player.playerKey}}});
   assert.equal(page.data.articleBlocks[1].url,video);
-  assert.match(after.html, /<img src="http:\/\/tmp\/downloaded-image"(?: style="[^"]*")?>/);
+  assert.equal(after.kind, 'image');
+  assert.equal(after.media_id, 'inline-image');
+  assert.equal(after.url, 'http://tmp/downloaded-image');
+  await page.openImage({ currentTarget: { dataset: { mediaId: after.media_id, tracking: false } }, type: 'tap' });
+  assert.equal(previews.length, 1);
+  assert.equal(previews[0].current, 'http://tmp/downloaded-image');
+  assert.deepEqual(Array.from(previews[0].urls), [previews[0].current]);
 });
 
 test('reader keeps gallery copy visible and defers protected media failure to the image request', async () => {
@@ -876,11 +1253,11 @@ test('opening a coverless video never downloads a local share frame on failed se
   assert.equal(page.data.videoShareUnavailable,true);
 });
 
-test('a mixed article warms each share cover once and requests the selected original separately', async () => {
+test('a mixed article keeps its three image slots and authorizes the selected original only after the tap', async () => {
   const origin='https://api.jiadilingguang.com';
   const raw=id=>origin+'/api/v1/miniprogram/tracking/media/'+id;
   const downloads=[],previews=[],tickets=[];
-  const {page}=harness({
+  const {page,gallery,pagePauses}=harness({
     apiOrigin:origin, confirmedAccess:true, storage:{token:'reader-account'},
     shareCover:request=>downloads.push(request),
     previewImage:preview=>previews.push(preview),
@@ -898,9 +1275,18 @@ test('a mixed article warms each share cover once and requests the selected orig
   const image=page.renderedMedia().find(asset=>asset.media_id==='first-image');
   assert.match(image.url,/variant=preview/);
   assert.equal(downloads.length,2,'one chat and one timeline cover may be in flight');
-  await page.openImage({type:'tap',currentTarget:{dataset:{mediaId:'first-image',tracking:false}}});
-  assert.equal(tickets.filter(id=>id==='first-image').length,2);
-  assert.match(previews[0].current,/\/shared-image\/first-image\?exp=9&sig=ticket\d+$/);
+  const pausesBefore=pagePauses();
+  await page.openImage({type:'tap',currentTarget:{dataset:{mediaId:'first-image'}}});
+  const session=gallery.opens[0];
+  assert.deepEqual(Array.from(session.images, item=>item.id),['first-image','second-image','third-image'],'视频不进入图片槽位');
+  assert.equal(session.currentID,'first-image');
+  assert.equal(session.startOriginal,true);
+  assert.equal(tickets.filter(id=>id==='first-image').length,1,'点击前没有获取原图');
+  const original=await session.load('first-image','original');
+  assert.match(original,/\/shared-image\/first-image\?exp=9&sig=ticket\d+$/);
+  assert.equal(tickets.filter(id=>id==='first-image').length,2,'点击后只补所点原图');
+  assert.equal(previews.length,0);
+  assert.ok(pagePauses()>pausesBefore,'打开共享图集暂停正文视频');
 });
 
 for(const statusCode of [401,403])test('a video playback ticket denial clears a previously verified protected note '+statusCode,async()=>{

@@ -157,6 +157,9 @@ Page({
     this.rawMedia = [];
     this.downloadTasks = new Set();
     this.tempFiles = new Set();
+    this.mediaLoads = new Map();
+    this.gallerySession = null;
+    this.galleryFinish = null;
     this.scrollArmed = false;
     this.displayImageIDs = [];
     this.firstImageID = '';
@@ -190,6 +193,7 @@ Page({
     this.rootSequence += 1;
     this.scrollArmed = false;
     this.measuringMedia = false;
+    this.closeImageGallery();
     this.pauseVideo();
     this.abortDownloads();
     this.cleanupTempFiles();
@@ -201,6 +205,7 @@ Page({
     this.rootSequence += 1;
     this.scrollArmed = false;
     this.measuringMedia = false;
+    this.closeImageGallery();
     this.pauseVideo();
     this.abortDownloads();
     this.cleanupTempFiles();
@@ -301,6 +306,7 @@ Page({
   },
   retireUnavailableItem(folderID, contentID, message) {
     this.sequence += 1;
+    this.closeImageGallery();
     this.resetScrollGate();
     this.pauseVideo();
     this.abortDownloads();
@@ -317,6 +323,7 @@ Page({
   },
   async openNote(folderID, contentID, version) {
     const sequence = ++this.sequence;
+    this.closeImageGallery();
     this.noteKey = { folderID, contentID, version };
     this.resetScrollGate();
     this.pauseVideo();
@@ -387,11 +394,12 @@ Page({
           });
         })
       : [];
-    const displayImageIDs = [];
-    if (articleParts.length) articleParts.forEach(part => { if (part.kind === 'image') displayImageIDs.push(part.media_id); });
-    else if (kind === 'article') blocks.forEach(block => { if (block && block.kind === 'image') displayImageIDs.push(block.media_id); });
-    else if (kind === 'gallery') frames.forEach(frame => { if (frame.kind === 'image') displayImageIDs.push(frame.media_id); });
-    this.displayImageIDs = displayImageIDs.filter((id, index, all) => validID(id) && all.indexOf(id) === index);
+    // 正文里选作封面的照片也要保留。展示层已经排除了独立封面和装饰背景。
+    const imageIDs = new Set();
+    for (const item of presentation.media || []) {
+      if (item && item.kind === 'image' && validID(item.media_id)) imageIDs.add(item.media_id);
+    }
+    this.displayImageIDs = Array.from(imageIDs);
     this.firstImageID = this.displayImageIDs[0] || '';
     this.setData({ kind, bodyText: String(presentation.bodyText || ''), blocks, articleParts, mediaFrames: frames, noteMedia: this.rawMedia.map(asset => Object.assign({}, asset)) });
     // setData 会替换节点，已武装时重新挂载剩余图片的观察器；无观察器时由滚动测量驱动。
@@ -416,32 +424,85 @@ Page({
   afterNoteRendered(sequence) {
     if (!this.isCurrent(sequence) || this.data.view !== 'note' || this.pageVisible === false) return;
     // 首屏只加载正文和第一张图；其余图片在真实滚动发生后才注册观察器。
-    if (this.firstImageID) void this.loadMedia(this.firstImageID);
+    if (this.firstImageID) void this.loadMedia(this.firstImageID, sequence);
     if (this.scrollArmed) this.observePendingMedia(sequence);
+  },
+  // 记录每张图片第一次出现在哪种块里：普通图片有自己的 #team-media 节点，
+  // 背景叠层内的前景图只存在于组件内部，只能通过父层块 ID 观察。
+  blockImageOwners() {
+    const owners = new Map();
+    for (const block of this.data.blocks || []) {
+      if (!block) continue;
+      if (block.kind === 'image') {
+        const mediaID = String(block.media_id || '');
+        if (validID(mediaID) && !owners.has(mediaID)) owners.set(mediaID, 'image');
+      } else if (block.kind === 'layout' && Array.isArray(block.galleryImages)) {
+        for (const image of block.galleryImages) {
+          const mediaID = String(image && image.media_id || '');
+          if (validID(mediaID) && !owners.has(mediaID)) owners.set(mediaID, 'layout');
+        }
+      }
+    }
+    return owners;
+  },
+  // 复杂背景块进入视口时要补的本地素材：背景外壳本身（不进相册）和其中前景图。
+  blockPendingMedia(block) {
+    const ids = [];
+    const push = mediaID => {
+      if (!validID(mediaID) || ids.includes(mediaID)) return;
+      const asset = this.mediaState(mediaID);
+      if (asset && asset.kind === 'image' && !asset.preview_path && !asset.loading && !asset.error) ids.push(mediaID);
+    };
+    (block.regions || []).forEach(region => { if (region && region.kind === 'background') push(String(region.media_id || '')); });
+    (block.galleryImages || []).forEach(image => push(String(image && image.media_id || '')));
+    return ids;
+  },
+  pendingBlockMedia() {
+    const targets = [];
+    for (const block of this.data.blocks || []) {
+      if (!block || block.kind !== 'layout') continue;
+      const key = String(block.key || '');
+      if (!key) continue;
+      const ids = this.blockPendingMedia(block);
+      if (ids.length) targets.push({ key, ids });
+    }
+    return targets;
   },
   observePendingMedia(sequence) {
     if (!this.scrollArmed || !this.isCurrent(sequence) || this.data.view !== 'note' || this.pageVisible === false) return;
     this.disconnectObservers();
     if (typeof wx.createIntersectionObserver !== 'function') { this.measureLazyMedia(); return; }
+    const owners = this.blockImageOwners();
     const pending = this.displayImageIDs.filter(mediaID => {
+      if (owners.get(mediaID) === 'layout') return false;
       const asset = this.mediaState(mediaID);
       return asset && asset.kind === 'image' && !asset.preview_path && !asset.loading && !asset.error;
     });
-    if (!pending.length) return;
+    const blocks = this.pendingBlockMedia();
+    if (!pending.length && !blocks.length) return;
     // 每个元素一个 observer.observe，兼容真实微信基础库，不依赖不存在的 observeAll 方法。
-    this.mediaObservers = pending.map(mediaID => {
+    const observers = pending.map(mediaID => {
       const observer = wx.createIntersectionObserver(this, { thresholds: [0] });
       observer.relativeToViewport({ top: LAZY_MARGIN, bottom: LAZY_MARGIN }).observe('#team-media-' + mediaID, result => {
-        if (result && result.intersectionRatio > 0) this.loadMedia(mediaID);
+        if (result && result.intersectionRatio > 0) this.loadMedia(mediaID, sequence);
       });
       return observer;
     });
+    blocks.forEach(target => {
+      const observer = wx.createIntersectionObserver(this, { thresholds: [0] });
+      observer.relativeToViewport({ top: LAZY_MARGIN, bottom: LAZY_MARGIN }).observe('#team-block-' + target.key, result => {
+        if (result && result.intersectionRatio > 0) target.ids.forEach(mediaID => this.loadMedia(mediaID, sequence));
+      });
+      observers.push(observer);
+    });
+    this.mediaObservers = observers;
   },
   // 没有 IntersectionObserver 时按滚动位置测量：只有真实矩形与视口（含上下预取边距）相交的图片才补取；
   // 没有命中就结束本次测量，等下一次滚动，绝不提前下载屏外图片。
   measureLazyMedia() {
     if (!this.scrollArmed || this.measuringMedia || this.data.view !== 'note' || !this.isCurrent(this.sequence)) return;
     if (typeof wx.createSelectorQuery !== 'function') return;
+    const sequence = this.sequence;
     this.measuringMedia = true;
     const query = wx.createSelectorQuery();
     const scoped = query && typeof query.in === 'function' ? query.in(this) : query;
@@ -460,7 +521,31 @@ Page({
         const asset = this.mediaState(mediaID);
         return asset && asset.kind === 'image' && !asset.preview_path && !asset.loading && !asset.error;
       });
-      if (next) this.loadMedia(next).then(() => this.measureLazyMedia());
+      if (next) this.loadMedia(next, sequence).then(() => this.measureLazyMedia());
+      else this.measureLazyBlocks(sequence);
+    }).exec();
+  },
+  // 无 IntersectionObserver 时按父层块矩形补取背景叠层内的前景图。
+  measureLazyBlocks(sequence) {
+    if (!this.scrollArmed || this.data.view !== 'note' || !this.isCurrent(sequence) || this.pageVisible === false) return;
+    if (typeof wx.createSelectorQuery !== 'function') return;
+    const query = wx.createSelectorQuery();
+    const scoped = query && typeof query.in === 'function' ? query.in(this) : query;
+    if (!scoped || typeof scoped.selectAll !== 'function') return;
+    scoped.selectAll('.team-layout-block').boundingClientRect(rects => {
+      if (!this.isCurrent(this.sequence) || this.data.view !== 'note') return;
+      const limit = (this.windowHeight || 667) + LAZY_MARGIN;
+      const keys = [];
+      (rects || []).forEach(rect => {
+        const key = String(rect && rect.dataset && rect.dataset.blockKey || '');
+        if (!key || keys.includes(key)) return;
+        if (Number(rect.top) < limit && Number(rect.bottom) > -LAZY_MARGIN) keys.push(key);
+      });
+      for (const key of keys) {
+        const block = (this.data.blocks || []).find(item => item && item.kind === 'layout' && String(item.key) === key);
+        if (!block) continue;
+        for (const mediaID of this.blockPendingMedia(block)) void this.loadMedia(mediaID, sequence);
+      }
     }).exec();
   },
   disconnectObservers() {
@@ -478,6 +563,7 @@ Page({
   abortDownloads() {
     const tasks = Array.from(this.downloadTasks || []);
     this.downloadTasks = new Set();
+    if (this.mediaLoads) this.mediaLoads.clear();
     tasks.forEach(task => { try { task.abort(); } catch (_) {} });
   },
   downloadMedia(mediaID, variant, kind, onProgress) {
@@ -512,88 +598,194 @@ Page({
       if (manager && typeof manager.unlink === 'function') manager.unlink({ filePath: value, fail() {} });
     } catch (_) {}
   },
-  loadMedia(mediaID) {
+  // 预览和相册共用同一个进行中的下载：首图、滚动懒载和全屏相册并发时只发一次请求。
+  loadMedia(mediaID, sequence) {
+    const currentSequence = sequence === undefined ? this.sequence : sequence;
     const asset = this.mediaState(mediaID);
-    if (!asset || asset.kind !== 'image' || asset.preview_path || asset.loading || !this.noteKey || this.data.view !== 'note') return Promise.resolve('');
-    const sequence = this.sequence;
+    if (!asset || asset.kind !== 'image' || asset.preview_path || !this.noteKey || this.data.view !== 'note' || this.pageVisible === false) return Promise.resolve('');
+    if (!this.isCurrent(currentSequence)) return Promise.resolve('');
+    if (!this.mediaLoads) this.mediaLoads = new Map();
+    const key = currentSequence + ':' + mediaID + ':preview';
+    const pending = this.mediaLoads.get(key);
+    if (pending) return pending;
     asset.loading = true;
     asset.error = '';
     this.renderNote();
-    return this.downloadMedia(mediaID, 'preview')
-      .then(path => {
-        if (!path) return '';
-        if (!this.isCurrent(sequence) || this.data.view !== 'note') { this.discardTemp(path); return ''; }
-        asset.loading = false;
-        asset.preview_path = path;
-        this.trackTemp(path);
-        this.renderNote();
-        return path;
-      })
-      .catch(error => {
-        if (!this.isCurrent(sequence) || this.data.view !== 'note') {
-          if (error && error.tempFilePath) this.discardTemp(error.tempFilePath);
-          return '';
-        }
-        asset.loading = false;
-        if (authLost(error)) { this.loseTeamAccess(); return ''; }
-        asset.error = gone(error) ? '图片已不可用' : '图片加载失败';
-        this.renderNote();
-        if (gone(error)) this.quietRefreshRoot();
+    let result;
+    try { result = this.downloadMedia(mediaID, 'preview'); } catch (error) { result = Promise.reject(error); }
+    const promise = Promise.resolve(result).then(path => {
+      this.mediaLoads.delete(key);
+      if (!path) return '';
+      if (!this.isCurrent(currentSequence) || this.data.view !== 'note') { this.discardTemp(path); return ''; }
+      asset.loading = false;
+      asset.preview_path = path;
+      asset.error = '';
+      this.trackTemp(path);
+      this.renderNote();
+      return path;
+    }, error => {
+      this.mediaLoads.delete(key);
+      if (!this.isCurrent(currentSequence) || this.data.view !== 'note') {
+        if (error && error.tempFilePath) this.discardTemp(error.tempFilePath);
         return '';
-      });
+      }
+      asset.loading = false;
+      if (authLost(error)) { this.loseTeamAccess(); return ''; }
+      asset.error = gone(error) ? '图片已不可用' : '图片加载失败';
+      this.renderNote();
+      if (gone(error)) this.quietRefreshRoot();
+      return '';
+    });
+    this.mediaLoads.set(key, promise);
+    return promise;
   },
-  previewMedia(event) {
-    const mediaID = String(event.currentTarget.dataset.mediaId || '');
+  loadOriginalMedia(mediaID, sequence) {
+    const currentSequence = sequence === undefined ? this.sequence : sequence;
+    const asset = this.mediaState(mediaID);
+    if (!asset || asset.kind !== 'image' || asset.original_path || !this.noteKey || this.data.view !== 'note' || this.pageVisible === false) return Promise.resolve('');
+    if (!this.isCurrent(currentSequence)) return Promise.resolve('');
+    if (!this.mediaLoads) this.mediaLoads = new Map();
+    const key = currentSequence + ':' + mediaID + ':original';
+    const pending = this.mediaLoads.get(key);
+    if (pending) return pending;
+    asset.original_loading = true;
+    asset.error = '';
+    this.renderNote();
+    let result;
+    try { result = this.downloadMedia(mediaID, 'original'); } catch (error) { result = Promise.reject(error); }
+    const promise = Promise.resolve(result).then(path => {
+      this.mediaLoads.delete(key);
+      if (!path) return '';
+      if (!this.isCurrent(currentSequence) || this.data.view !== 'note') { this.discardTemp(path); return ''; }
+      asset.original_loading = false;
+      asset.original_path = path;
+      asset.error = '';
+      this.trackTemp(path);
+      this.renderNote();
+      return path;
+    }, error => {
+      this.mediaLoads.delete(key);
+      if (!this.isCurrent(currentSequence) || this.data.view !== 'note') {
+        if (error && error.tempFilePath) this.discardTemp(error.tempFilePath);
+        return '';
+      }
+      asset.original_loading = false;
+      if (authLost(error)) { this.loseTeamAccess(); return ''; }
+      if (gone(error)) { asset.error = '图片已不可用'; this.quietRefreshRoot(); }
+      this.renderNote();
+      return '';
+    });
+    this.mediaLoads.set(key, promise);
+    return promise;
+  },
+  galleryComponent() {
+    if (typeof this.selectComponent !== 'function') return null;
+    try { return this.selectComponent('#noteImageGallery'); } catch (_) { return null; }
+  },
+  closeImageGallery() {
+    const finish = this.galleryFinish;
+    if (typeof finish !== 'function') return;
+    this.galleryFinish = null;
+    const gallery = this.galleryComponent();
+    if (gallery && typeof gallery.close === 'function') {
+      try { gallery.close(); } catch (_) {}
+    }
+    finish();
+  },
+  // displayImageIDs 已按正文显示顺序给出图片；这里只补已缓存的临时路径，不预取未展示图片。
+  openImageGallery(mediaID, startOriginal) {
+    if (!this.noteKey || this.data.view !== 'note' || this.pageVisible === false) return;
+    const ids = this.displayImageIDs || [];
+    if (!ids.includes(mediaID)) return;
+    const gallery = this.galleryComponent();
+    if (!gallery || typeof gallery.open !== 'function') return;
+    const sequence = this.sequence;
+    this.closeImageGallery();
+    this.pauseVideo();
+    const assets = new Map((this.rawMedia || []).map(asset => [asset.media_id, asset]));
+    const images = ids.map(id => {
+      const asset = assets.get(id) || {};
+      const image = { id };
+      if (asset.preview_path) image.preview = asset.preview_path;
+      if (asset.original_path) image.original = asset.original_path;
+      return image;
+    });
+    const session = {};
+    this.gallerySession = session;
+    const finish = () => {
+      if (this.gallerySession !== session) return;
+      this.gallerySession = null;
+      this.galleryFinish = null;
+    };
+    this.galleryFinish = finish;
+    try {
+      gallery.open({
+        images,
+        currentID: mediaID,
+        startOriginal: !!startOriginal,
+        load: (id, variant) => this.loadGalleryMedia(id, variant, sequence),
+        isCurrent: () => this.isCurrent(sequence) && this.data.view === 'note' && this.pageVisible !== false,
+        // 只有当前仍存活的相册会话才能清缓存，旧会话不能影响同一页重开的新相册或新笔记。
+        invalidate: (id, variant, failedPath) => {
+          if (this.gallerySession !== session) return;
+          this.invalidateGalleryMedia(id, variant, failedPath, sequence);
+        },
+        onClose: finish,
+      });
+    } catch (_) {
+      try { if (typeof gallery.close === 'function') gallery.close(); } catch (_) {}
+      finish();
+    }
+  },
+  loadGalleryMedia(mediaID, variant, sequence) {
+    if (!this.isCurrent(sequence) || this.data.view !== 'note' || this.pageVisible === false) return Promise.resolve('');
+    const asset = this.mediaState(mediaID);
+    if (!asset || asset.kind !== 'image') return Promise.resolve('');
+    // 页面缓存可能已经先于相册完成；此时直接给出本地路径，避免 loadMedia 因已有缓存返回空串造成白图。
+    const cached = variant === 'original' ? asset.original_path : asset.preview_path;
+    if (cached) return Promise.resolve(cached);
+    return variant === 'original' ? this.loadOriginalMedia(mediaID, sequence) : this.loadMedia(mediaID, sequence);
+  },
+  // 只失效与失败路径完全一致的本地缓存；预览/原图共用同一路径时一次清掉并只 unlink 一次。
+  invalidateGalleryMedia(mediaID, variant, failedPath, sequence) {
+    if (!this.isCurrent(sequence) || this.data.view !== 'note' || this.pageVisible === false || !this.noteKey) return;
     const asset = this.mediaState(mediaID);
     if (!asset || asset.kind !== 'image') return;
-    if (!asset.preview_path) {
-      this.loadMedia(mediaID).then(path => { if (path) this.openPreview(mediaID, false); });
-      return;
-    }
-    this.openPreview(mediaID, false);
+    const failed = String(failedPath || '');
+    if (!failed) return;
+    let cleared = false;
+    if (asset.preview_path === failed) { asset.preview_path = ''; cleared = true; }
+    if (asset.original_path === failed) { asset.original_path = ''; cleared = true; }
+    if (!cleared) return;
+    if (this.tempFiles && this.tempFiles.delete(failed)) this.discardTemp(failed);
+    asset.error = '';
+    this.renderNote();
+  },
+  previewMedia(event) {
+    const detail = event && event.detail || {};
+    const dataset = event && event.currentTarget && event.currentTarget.dataset || {};
+    const mediaID = String(detail.mediaId || dataset.mediaId || '');
+    const asset = this.mediaState(mediaID);
+    if (!asset || asset.kind !== 'image') return;
+    this.openImageGallery(mediaID, false);
   },
   onMediaError(event) {
-    const mediaID = String(event.currentTarget.dataset.mediaId || '');
+    const detail = event && event.detail || {};
+    const dataset = event && event.currentTarget && event.currentTarget.dataset || {};
+    const mediaID = String(detail.mediaId || dataset.mediaId || '');
     const asset = this.mediaState(mediaID);
     if (!asset || asset.kind !== 'image') return;
     asset.preview_path = '';
     asset.error = '图片加载失败';
     this.renderNote();
   },
-  async viewOriginal(event) {
-    const mediaID = String(event.currentTarget.dataset.mediaId || '');
+  viewOriginal(event) {
+    const detail = event && event.detail || {};
+    const dataset = event && event.currentTarget && event.currentTarget.dataset || {};
+    const mediaID = String(detail.mediaId || dataset.mediaId || '');
     const asset = this.mediaState(mediaID);
-    if (!asset || asset.kind !== 'image' || asset.original_loading || !this.noteKey || this.data.view !== 'note') return;
-    const sequence = this.sequence;
-    if (!asset.original_path) {
-      asset.original_loading = true;
-      this.renderNote();
-      try {
-        const path = await this.downloadMedia(mediaID, 'original');
-        if (!this.isCurrent(sequence) || this.data.view !== 'note') { if (path) this.discardTemp(path); return; }
-        asset.original_path = path;
-        this.trackTemp(path);
-      } catch (error) {
-        if (!this.isCurrent(sequence) || this.data.view !== 'note') { if (error && error.tempFilePath) this.discardTemp(error.tempFilePath); return; }
-        if (authLost(error)) { this.loseTeamAccess(); return; }
-        if (gone(error)) { asset.error = '图片已不可用'; this.quietRefreshRoot(); }
-        else toast('原图加载失败，请重试');
-        return;
-      } finally {
-        asset.original_loading = false;
-        if (this.isCurrent(sequence) && this.data.view === 'note') this.renderNote();
-      }
-    }
-    this.openPreview(mediaID, true);
-  },
-  openPreview(mediaID, original) {
-    if (typeof wx.previewImage !== 'function') return;
-    const assets = this.rawMedia.filter(asset => asset.kind === 'image');
-    const urls = assets.map(asset => original && asset.media_id === mediaID ? asset.original_path : asset.preview_path).filter(Boolean);
-    const target = this.mediaState(mediaID);
-    const current = original ? (target.original_path || '') : (target.preview_path || '');
-    if (!current || !urls.length) return;
-    wx.previewImage({ current, urls });
+    if (!asset || asset.kind !== 'image' || !this.noteKey || this.data.view !== 'note') return;
+    this.openImageGallery(mediaID, true);
   },
   async playVideo(event) {
     const mediaID = String(event.currentTarget.dataset.mediaId || '');
@@ -657,6 +849,7 @@ Page({
   },
   backToDirectory() {
     this.sequence += 1;
+    this.closeImageGallery();
     this.noteKey = null;
     this.resetScrollGate();
     this.pauseVideo();
@@ -677,6 +870,7 @@ Page({
   clearForAccessLoss(denied, message) {
     this.sequence += 1;
     this.rootSequence += 1;
+    this.closeImageGallery();
     this.resetScrollGate();
     this.pauseVideo();
     this.abortDownloads();

@@ -1,0 +1,105 @@
+{
+  "coldMediaRecords": 9,
+  "coldBlocks": 9,
+  "downloadsBeforeMetadata": 0,
+  "sequentialPreviewOrder": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9
+  ],
+  "previews": [
+    {
+      "number": 1,
+      "width": 1280,
+      "height": 805,
+      "bytes": 101153,
+      "sha256": "a475f499084cbf1070a4043f903b43ca14a3a00b1903310aa9c480af7db6f567"
+    },
+    {
+      "number": 2,
+      "width": 1280,
+      "height": 810,
+      "bytes": 106173,
+      "sha256": "ec1e77142f49a0c6fda3d3a7cca7ae40b6dcfd11a81d76629cf69a3fa17c3ba4"
+    },
+    {
+      "number": 3,
+      "width": 1280,
+      "height": 815,
+      "bytes": 105690,
+      "sha256": "597b29b14c474b2ec256565893ac38c05b8158a0165d2368152b5f4dc132c259"
+    },
+    {
+      "number": 4,
+      "width": 1280,
+      "height": 820,
+      "bytes": 105651,
+      "sha256": "e471bc82bac61b59c577bc6389d726aa6fafe0b5fe216d67b2035910d15adc39"
+    },
+    {
+      "number": 5,
+      "width": 1280,
+      "height": 825,
+      "bytes": 106717,
+      "sha256": "91aa65e0930f5468c23008fcc5f2423b4a279ac03b7d33a590836b4736616047"
+    },
+    {
+      "number": 6,
+      "width": 1280,
+      "height": 830,
+      "bytes": 106642,
+      "sha256": "31a1a33470ba4975dd039d3f4ea302ae65db9c8d93e520366ac9920d2668f549"
+    },
+    {
+      "number": 7,
+      "width": 1280,
+      "height": 835,
+      "bytes": 107650,
+      "sha256": "d2160984ea754d203bac8cbc7ce1513bccc56c271aa294ae0feea492d55fd45c"
+    },
+    {
+      "number": 8,
+      "width": 1280,
+      "height": 840,
+      "bytes": 107596,
+      "sha256": "ec40cfb2dd5c774a6cc048da55967b8ce6d2d0fa70177f827db0ca664f551c70"
+    },
+    {
+      "number": 9,
+      "width": 1280,
+      "height": 845,
+      "bytes": 107918,
+      "sha256": "fbfc920059d62b5c7d719ebb0ee1f5af3008d9708c1fe6bb8daa784fca9210dd"
+    }
+  ],
+  "fifthOriginal": {
+    "number": 5,
+    "width": 2048,
+    "height": 1320,
+    "bytes": 362660,
+    "sha256": "4eb1e282f81cfeb3ec5df6d274744328b14cff074c0acd3939af5312a2f6db66",
+    "sourceIdentical": true
+  },
+  "freshRequestsAfterOff": {
+    "lastPreview": 404,
+    "fifthOriginal": 404
+  },
+  "publicV1": {
+    "itemCount": 2,
+    "item0OwnImage": 200,
+    "wrongContext": {
+      "teamOnly": 404,
+      "wrongItem": 404,
+      "wrongVersion": 404,
+      "wrongCollection": 404
+    },
+    "item0AfterTeamOff": 200
+  },
+  "teamCacheControl": "private, no-store"
+}

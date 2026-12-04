@@ -214,7 +214,7 @@
    <view class="presentation-article">
     <block wx:for="{{view.blocks}}" wx:key="key">
      <block wx:if="{{item.kind === 'layout'}}">
-      <article-layout-part wx:if="{{item.regions}}" class="article-layout" part="{{item}}" />
+      <article-layout-part wx:if="{{item.regions}}" class="article-layout" part="{{item}}" bindopenimage="openImage" bindoriginalimage="openImage" />
       <rich-text wx:else class="article-layout" nodes="{{item.html}}" selectable="{{true}}" />
      </block>
      <view wx:elif="{{item.kind === 'paragraph' || item.kind === 'heading' || item.kind === 'quote'}}" class="{{item.className}}" style="{{item.style}}" selectable="{{true}}">{{item.text}}</view>
@@ -222,6 +222,7 @@
      <view wx:else class="{{item.className}} presentation-article-media" style="{{item.style}}">
       <block wx:if="{{item.kind === 'image'}}">
        <image wx:if="{{!item.deferred_image || item.url}}" class="presentation-article-image" aria-label="{{item.caption || item.title || view.title}}" style="width:{{item.width}}px;height:{{item.height}}px" src="{{item.url}}" mode="aspectFit" lazy-load="{{true}}" data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindtap="openImage" bindload="onContentVideoMetadata" binderror="mediaError" />
+       <view wx:else class="presentation-article-image-placeholder" style="width:{{item.width}}px;height:{{item.height}}px;display:flex;align-items:center;justify-content:center;background:#f1efec;color:#92877d;font-size:13px" data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindtap="openImage"><text>图片准备中…</text></view>
       </block>
       <button wx:elif="{{item.playback_source && !item.url}}" class="presentation-article-video" style="width:{{item.width}}px;height:{{item.height}}px" data-dom-id="{{item.domId}}" data-player-key="{{item.playerKey}}" bindtap="playContentVideo" loading="{{videoLoading && videoLoading[item.playerKey]}}" disabled="{{videoLoading && videoLoading[item.playerKey]}}">播放视频</button>
       <article-video-player wx:elif="{{item.inlineArticle}}" id="{{item.domId}}" asset="{{item}}" autoplay="{{!!item.playback_source && videoStarted[item.playerKey]}}" data-media-id="{{item.media_id}}" data-player-key="{{item.playerKey}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindplay="videoState" bindpause="videoState" bindended="videoState" bindwaiting="videoState" binderror="videoState" bindloadedmetadata="onContentVideoMetadata" bindtimeupdate="videoProgress" bindratechange="videoRate" bindfullscreenchange="videoFullscreen" />

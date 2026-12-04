@@ -20,8 +20,30 @@
             />
           </block>
         </view>
+        <block wx:if="{{region.foreground && region.foreground.length}}">
+          <block wx:for="{{region.foreground}}" wx:for-item="segment" wx:for-index="segmentIndex" wx:key="key">
+            <rich-text
+              wx:if="{{segment.kind === 'layout'}}" class="article-layout article-background__overlay"
+              nodes="{{segment.html}}" selectable="{{true}}"
+            />
+            <image
+              wx:elif="{{segment.url}}"
+              class="article-background__overlay article-background__foreground-image"
+              style="{{segment.style}}" src="{{segment.url}}" mode="widthFix"
+              data-media-id="{{segment.media_id}}" data-layout-generation="{{layoutGeneration}}"
+              aria-label="{{segment.alt}}" bindtap="onForegroundTap" bindlongpress="onForegroundLongPress"
+            />
+            <view
+              wx:else
+              class="article-background__overlay article-background__foreground-placeholder"
+              style="{{segment.style}};min-height:{{segment.height}}px"
+              data-media-id="{{segment.media_id}}" data-layout-generation="{{layoutGeneration}}"
+              bindtap="onForegroundTap" bindlongpress="onForegroundLongPress"
+            ><text>图片准备中…</text></view>
+          </block>
+        </block>
         <rich-text
-          wx:if="{{region.html}}" class="article-layout article-background__overlay"
+          wx:elif="{{region.html}}" class="article-layout article-background__overlay"
           nodes="{{region.html}}" selectable="{{true}}"
         />
       </view>

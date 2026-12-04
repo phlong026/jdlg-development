@@ -27,16 +27,42 @@ function readerActionKey(options: Record<string,string|undefined> = {}){
 function readerGateKey(options: Record<string,string|undefined> = {}){
  return JSON.stringify([String(options.content_id||''),Number(options.content_version),String(options.collection_id||''),Number(options.collection_version)||0,options.item_position===undefined?-1:Number(options.item_position)]);
 }
+function readerContentEntry(options: Record<string,string|undefined>, managementPreview: boolean) {
+ const id = String(options.content_id || ''), version = Number(options.content_version);
+ if (!/^[A-Za-z0-9_-]{8,128}$/.test(id) || !Number.isSafeInteger(version) || version < 1) throw new Error('内容入口不完整');
+ const collectionID = options.collection_id, collectionVersion = Number(options.collection_version), position = Number(options.item_position);
+ const inCollection = collectionID !== undefined || options.collection_version !== undefined || options.item_position !== undefined;
+ const contentPath = '/contents/' + encodeURIComponent(id) + '/versions/' + version;
+ let readPath = contentPath;
+ if (inCollection) {
+  if (!/^[A-Za-z0-9_-]{8,128}$/.test(collectionID || '') || !Number.isSafeInteger(collectionVersion) || collectionVersion < 1 || options.item_position === undefined || !Number.isSafeInteger(position) || position < 0) throw new Error('合集入口不完整');
+  if (managementPreview) throw new Error('合集请从合集管理页预览');
+  readPath = '/project-collections/' + encodeURIComponent(collectionID!) + '/versions/' + collectionVersion + '/items/' + position + '/content';
+ }
+ return { id, version, inCollection, contentPath, readPath };
+}
+async function readFixedContent(entry: ReturnType<typeof readerContentEntry>, workbench: boolean) {
+ // Both preview flags are URL inputs. Management reads must authorize the exact version.
+ const content = workbench
+  ? await workbenchApi.request(workbenchApi.WORKBENCH + entry.contentPath)
+  : await trackingApi.request(entry.readPath, 'GET', {}, undefined, true);
+ if (entry.inCollection && (content?.content_id !== entry.id || Number(content.version) !== entry.version)) throw new Error('合集作品已改变');
+ return content;
+}
 function readerFriendPath(options: Record<string,string|undefined>){
  return '/'+ROUTE+'?content_id='+encodeURIComponent(options.content_id||'')+'&content_version='+encodeURIComponent(options.content_version||'');
 }
 type ReaderEvent = {
  type: string;
  currentTarget: { dataset: ReaderDataset };
- detail: { current?: number; currentTime?: number; duration?: number; fullScreen?: boolean; height?: number; playbackRate?: number; width?: number };
+ detail: { current?: number; currentTime?: number; duration?: number; fullScreen?: boolean; height?: number; mediaId?: string; playbackRate?: number; width?: number };
 };
 type ReaderMediaAsset = { height?: number; kind: string; local_path?: string; media_id: string; original_url?: string; preview_error?: string; contextual_image?: boolean; signed_gallery_image?: boolean; reader_url?: string; playback_source?: string; deferred_image?: boolean; url: string; width?: number };
 type ReaderRenderedMedia = ReaderMediaAsset & { domId: string; errorKey: string; playerKey?: string; intrinsicWidth?: number; intrinsicHeight?: number; inlineArticle?: boolean };
+type ReaderGalleryVariant = 'preview' | 'original';
+type ReaderGalleryImage = { id: string; preview?: string; original?: string };
+type ReaderGallerySession = { images: ReaderGalleryImage[]; currentID: string; startOriginal: boolean; load: (id: string, variant: ReaderGalleryVariant) => Promise<string>; isCurrent: () => boolean; onClose?: () => void };
+type ReaderImageGallery = { open: (options: ReaderGallerySession) => void; close: () => void };
 type ReaderContent = { body_format?: string; cover?: { url?: string }; media?: ReaderMediaAsset[]; owner?: string; owner_id?: string; requires_login?: boolean; source_url?: string; title?: string; type?: string; version?: number; content_id?: string };
 type ReaderPresentation = { author?: { designerID?: string }; blocks?: unknown[]; bodyText?: string; descriptionExpanded?: boolean; galleryIndex?: number; kind: string; media: ReaderRenderedMedia[]; momentsCopy?: string; shareCopy?: string; title?: string };
 type ReaderWindow = { safeArea?: { bottom: number }; screenHeight?: number; statusBarHeight?: number; windowHeight?: number };
@@ -155,9 +181,10 @@ Page({
   if(this.hasShown)this.loadContent();
   this.hasShown=true;this.syncPlayerVisibility();
  },
- onHide(){if(this.pendingReaderAction?.account)this.pendingReaderAction=null;this.pendingGalleryShare=null;this.entryGeneration=(this.entryGeneration||0)+1;this.entryAttributionAllowed=false;this.pageVisible=false;this._noteOrganizationProof=null;this.setData({webLinkBusy:false,noteMenuOpen:false,noteActionBusy:false,noteOrganizationOpen:false,noteOrganizationItems:[]});if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();this.syncPlayerVisibility();this.pausePlayers();},
- onUnload(){this.closeReaderConsultation?.();this.pendingReaderAction=null;this.pendingGalleryShare=null;if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();if(this.stopObservingTracking)this.stopObservingTracking();this.loadSequence=(this.loadSequence||0)+1;this.posterCapabilitySequence=(this.posterCapabilitySequence||0)+1;this.posterOperation=(this.posterOperation||0)+1;this.posterCapability=null;this.pageVisible=false;this.pausePlayers();this.observers.forEach((observer: ReaderObserver)=>observer.disconnect());this.observers=[];},
+ onHide(){this.closeSharedGallery();if(this.pendingReaderAction?.account)this.pendingReaderAction=null;this.pendingGalleryShare=null;this.entryGeneration=(this.entryGeneration||0)+1;this.entryAttributionAllowed=false;this.pageVisible=false;this._noteOrganizationProof=null;this.setData({webLinkBusy:false,noteMenuOpen:false,noteActionBusy:false,noteOrganizationOpen:false,noteOrganizationItems:[]});if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();this.syncPlayerVisibility();this.pausePlayers();},
+ onUnload(){this.closeSharedGallery();this.closeReaderConsultation?.();this.pendingReaderAction=null;this.pendingGalleryShare=null;if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();if(this.stopObservingTracking)this.stopObservingTracking();this.loadSequence=(this.loadSequence||0)+1;this.posterCapabilitySequence=(this.posterCapabilitySequence||0)+1;this.posterOperation=(this.posterOperation||0)+1;this.posterCapability=null;this.pageVisible=false;this.pausePlayers();this.observers.forEach((observer: ReaderObserver)=>observer.disconnect());this.observers=[];},
  acceptExternalEntry(options: Record<string, string | undefined>){
+  this.closeSharedGallery();
   this.closeReaderConsultation?.();
   this.namedViewOpen=null;
   this.pendingReaderAction=null;
@@ -165,6 +192,7 @@ Page({
   this.entryGeneration=(this.entryGeneration||0)+1;this.entryAttributionAllowed=true;this.options=options||{};this.galleryLoaded=new Set<string>();this.galleryVisible=false;this.invalidatePosterAvailability();this.setData({content:null,contentReady:false,loading:true,presentationView:null,isDocument:false,documentTitle:'',documentTotalPages:0,documentPages:[],documentHasMore:false,documentLoadingPage:false,documentPageError:'',videoSharePreparing:false,videoShareUnavailable:false,videoStarted:{}});this.loadContent();
  },
  async loadContent(){
+  this.closeSharedGallery();
   const sequence=(this.loadSequence||0)+1;this.loadSequence=sequence;
   const accountAtLoad=String(wx.getStorageSync?.('token')||'');
   this.pendingGalleryShare=null;
@@ -189,31 +217,17 @@ Page({
    // Only a newly observed external entry may supply attribution. Ordinary
    // foreground content revalidation must not replay a revoked/consumed token.
    this.options={...this.options};delete this.options.st;delete this.options.ht;delete this.options.scene;
-   const id=String(this.options.content_id||''),version=Number(this.options.content_version);
-   if(!/^[A-Za-z0-9_-]{8,128}$/.test(id)||!Number.isInteger(version)||version<1)throw new Error('内容入口不完整');
+   const entry=readerContentEntry(this.options,!!this.managementPreview);
+   const {id,version,inCollection}=entry;
    const configurationPromise=preview?Promise.resolve({enabled:false}):tracking.refreshConfig();
-   // Public published content is independently readable, even when analytics is disabled or declined.
-   let readPath='/contents/'+encodeURIComponent(id)+'/versions/'+version;
-   const collectionID=this.options.collection_id, collectionVersion=Number(this.options.collection_version), position=Number(this.options.item_position);
-   const inCollection=collectionID!==undefined||this.options.collection_version!==undefined||this.options.item_position!==undefined;
-   if(inCollection){
-    if(!/^[A-Za-z0-9_-]{8,128}$/.test(String(collectionID||''))||!Number.isInteger(collectionVersion)||collectionVersion<1||this.options.item_position===undefined||!Number.isInteger(position)||position<0)throw new Error('合集入口不完整');
-    readPath='/project-collections/'+encodeURIComponent(collectionID)+'/versions/'+collectionVersion+'/items/'+position+'/content';
-   }
-   if(this.managementPreview&&inCollection)throw new Error('合集请从合集管理页预览');
-   // Both preview flags are URL inputs, never authorization. Preview content
-   // must come from the signed workbench endpoint so an external customer
-   // cannot suppress the login gate or view counting by appending a flag.
    const accountAtRead=String(wx.getStorageSync?.('token')||'');
-   const contentRequest=preview?workbenchApi.request(workbenchApi.WORKBENCH+'/contents/'+encodeURIComponent(id)+'/versions/'+version):trackingApi.request(readPath,'GET',{},undefined,true);
-   const content=await contentRequest;
+   const content=await readFixedContent(entry,preview);
    if(sequence!==this.loadSequence||accountAtRead!==String(wx.getStorageSync?.('token')||''))return;
    const gateKey=readerGateKey(this.options);
    if(!preview&&content?.requires_login===true&&(accountAtLoad!==String(wx.getStorageSync?.('token')||'')||!this.hasConfirmedContentReaderAccess?.(gateKey))){gateReaderContent(this,gateKey);return;}
    if(content?.requires_login===true)delete trackingOptions.untracked_share;
    if(entryGeneration!==this.entryGeneration||this.entryAttributionAllowed===false||!entryValid()){delete trackingOptions.st;delete trackingOptions.ht;}
    if(!this.managementPreview)tracking.resolvePageOptions(this,trackingOptions,applyAttribution);
-   if(inCollection&&(content.content_id!==id||Number(content.version)!==version))throw new Error('合集作品已改变');
    // A refresh or a return from a child is still the same card open. Keep its
    // original share after the transient inbound options have been consumed.
    let namedView=null;
@@ -475,8 +489,7 @@ Page({
    this.setData({media},()=>{if(current())this.rebuildPresentation(this.data.presentationView.galleryIndex);});
   }catch(error){
    if(!current())return;
-   if(readerMediaRequiresLogin(error)){gateReaderContent(this,readerGateKey(this.options));return;}
-   if(clearsVerifiedContent(error)){clearReaderMediaAccess(this);return;}
+   if(await this.handleGalleryMediaError(error,current)||!current())return;
    this.setData({['mediaErrors.'+selected.errorKey]:'图片加载失败，请重试。'});
    this.startGalleryShare();
   }
@@ -660,21 +673,152 @@ Page({
  },
  videoProgress(event: ReaderEvent){if(!eventTracks(event))return;const key=(event.currentTarget.dataset.playerKey||event.currentTarget.dataset.mediaId) as string;const p=this.players[key];if(p)p.progress(event.detail.currentTime,event.detail.duration);},
  videoRate(event: ReaderEvent){if(!eventTracks(event))return;const key=(event.currentTarget.dataset.playerKey||event.currentTarget.dataset.mediaId) as string;const p=this.players[key];if(p)p.rate(event.detail.playbackRate);},
- openImage(event: ReaderEvent){const media=this.renderedMedia().find((item: ReaderRenderedMedia)=>item.media_id===event.currentTarget.dataset.mediaId);if(!media||media.kind!=='image')return;
+ openImage(event: ReaderEvent){
+  const dataset=event&&event.currentTarget&&event.currentTarget.dataset?event.currentTarget.dataset:{};
+  const detail=event&&event.detail?event.detail as {mediaId?: unknown}:{};
+  const mediaId=String(detail.mediaId||dataset.mediaId||'');
+  const media=this.renderedMedia().find((item: ReaderRenderedMedia)=>item.media_id===mediaId);
+  if(!media||media.kind!=='image')return;
   const shouldTrack=eventTracks(event);
   if(shouldTrack)tracking.emit(this,'image_open',{media_id:media.media_id});
+  if(this.needsSharedGallery()){this.openSharedGallery(media,shouldTrack);return;}
   if(this.data.presentationView?.kind==='gallery'||media.deferred_image)return this.openGalleryOriginal(media,shouldTrack);
   if(shouldTrack){tracking.block(this,true);this.pausePlayers();}
-  const urls=this.renderedMedia().filter((item: ReaderRenderedMedia)=>item.kind==='image').map((item: ReaderRenderedMedia)=>item.url);
+  const urls=this.galleryImageSlots().map((item: ReaderRenderedMedia)=>item.url);
   wx.previewImage({urls,current:media.url,showmenu:false});
+ },
+ galleryImageSlots(){
+  const seen=new Set<string>(),slots: ReaderRenderedMedia[]=[];
+  for(const item of this.renderedMedia()){
+   const id=String(item&&item.media_id||'');
+   if(!item||item.kind!=='image'||!id||seen.has(id))continue;
+   seen.add(id);slots.push(item);
+  }
+  return slots;
+ },
+ rawGallerySource(media: ReaderRenderedMedia | undefined){
+  if(!media)return '';
+  const mediaID=String(media.media_id||'');
+  const contentMedia: ReaderMediaAsset[]=Array.isArray(this.data.content&&this.data.content.media)?this.data.content.media:[];
+  const storedMedia: ReaderMediaAsset[]=Array.isArray(this.data.media)?this.data.media:[];
+  const raw=contentMedia.find((item: ReaderMediaAsset)=>item.media_id===mediaID&&item.kind==='image')||storedMedia.find((item: ReaderMediaAsset)=>item.media_id===mediaID&&item.kind==='image');
+  const storedURL=String(raw&&raw.url||'');
+  const source=storedURL?trackingApi.mediaURL(storedURL):'';
+  return source||media.original_url||media.url||'';
+ },
+ needsSharedGallery(){
+  if(this.data.content?.requires_login===true||this.data.workbenchPreview===true||this.managementPreview)return true;
+  return this.galleryImageSlots().some((item: ReaderRenderedMedia)=>protectedGalleryImage(item)||!(item.original_url||item.url||'').trim());
+ },
+ openSharedGallery(media: ReaderRenderedMedia,shouldTrack: boolean){
+  const sequence=this.loadSequence,slots=this.galleryImageSlots();
+  const gallery=this.selectComponent?.('#noteImageGallery') as ReaderImageGallery | null | undefined;
+  if(!gallery||typeof gallery.open!=='function'){
+   wx.showToast({title:'图片预览暂不可用，请重试',icon:'none'});
+   return;
+  }
+  this.closeSharedGallery();
+  const account=String(wx.getStorageSync?.('token')||'');
+  const key=readerGateKey(this.options);
+  const session={};
+  this.sharedGallerySession=session;
+  const current=()=>this.sharedGallerySession===session&&this.pageVisible!==false&&this.data.contentReady
+   &&sequence===this.loadSequence&&key===readerGateKey(this.options)&&account===String(wx.getStorageSync?.('token')||'');
+  const finish=()=>{
+   if(this.sharedGallerySession!==session)return;
+   this.sharedGallerySession=null;
+   this.sharedGalleryFinish=null;
+   if(shouldTrack)tracking.block(this,false);
+  };
+  this.sharedGalleryFinish=finish;
+  if(shouldTrack){tracking.block(this,true);this.pausePlayers();}
+  const images=slots.map((item: ReaderRenderedMedia)=>({id:item.media_id,...(item.reader_url?{preview:item.reader_url}:{})}));
+  try{
+   gallery.open({
+    images,
+    currentID:media.media_id,
+    startOriginal:true,
+    load:(id: string,variant: ReaderGalleryVariant)=>this.loadSharedGalleryImage(id,variant,slots,current),
+    isCurrent:current,
+    onClose:finish,
+   });
+  }catch(error){
+   finish();
+   if(this.pageVisible!==false)wx.showToast({title:'原图加载失败，请重试',icon:'none'});
+  }
+ },
+ closeSharedGallery(){
+  const finish=this.sharedGalleryFinish;
+  if(!finish)return;
+  this.sharedGalleryFinish=null;
+  const gallery=this.selectComponent?.('#noteImageGallery') as ReaderImageGallery | null | undefined;
+  try{gallery?.close?.();}catch(_){/* 组件卸载不能阻断阅读器清理 */}
+  finish();
+ },
+ async loadSharedGalleryImage(mediaID: string,variant: ReaderGalleryVariant,slots: ReaderRenderedMedia[],current: ()=>boolean){
+  if(!current())throw new Error('图片已过期');
+  const preview=variant==='preview';
+  const slot=slots.find((item: ReaderRenderedMedia)=>item.media_id===mediaID);
+  if(!slot)throw new Error('图片不在这篇笔记中');
+  const source=this.rawGallerySource(slot);
+  const contextual=this.options?.collection_id!==undefined&&this.data.content?.requires_login===true;
+  try{
+   let url='';
+   if(this.managementPreview||this.data.workbenchPreview){
+    if(!source)throw new Error('图片地址不可用');
+    const scoped=workbenchGallerySource(source,mediaID);
+    url=await resolveReaderMediaURL(preview?galleryPreviewURL(scoped):scoped,true);
+   }else if(contextual){
+    if(!source)throw new Error('图片地址不可用');
+    url=await resolveReaderMediaURL(preview?galleryPreviewURL(source):source,true);
+   }else if(this.data.content?.requires_login===true){
+    const ticket=await trackingApi.signedMediaURL?.(mediaID)||'';
+    if(!ticket)throw new Error('图片地址不可用');
+    url=preview?galleryPreviewURL(ticket):ticket;
+   }else{
+    if(!source)throw new Error('图片地址不可用');
+    url=await resolveReaderMediaURL(preview?galleryPreviewURL(source):source);
+   }
+   if(!current())throw new Error('图片已过期');
+   return url;
+  }catch(error){
+   if(current())await this.handleGalleryMediaError(error,current);
+   throw error;
+  }
+ },
+ async handleGalleryMediaError(error: unknown, current: ()=>boolean) {
+  if (!current()) return true;
+  const details = readerErrorFields(error);
+  const status = Number(details.statusCode), code = Number(details.code);
+  if ([404,410].includes(status) || [404,410].includes(code)) {
+   // A missing photo and a revoked collection both return 404. Check the same entry before clearing the note.
+   try {
+    const entry = readerContentEntry(this.options,!!this.managementPreview);
+    await readFixedContent(entry,!!(this.managementPreview || this.data.workbenchPreview));
+    return false;
+   } catch (readError) {
+    if (!current()) return true;
+    error = readError;
+   }
+  }
+  if (readerMediaRequiresLogin(error)) {
+   this.closeSharedGallery();
+   gateReaderContent(this, readerGateKey(this.options));
+   return true;
+  }
+  if (clearsVerifiedContent(error)) {
+   this.closeSharedGallery();
+   clearReaderMediaAccess(this);
+   return true;
+  }
+  return false;
  },
  async openGalleryOriginal(media: ReaderRenderedMedia,shouldTrack: boolean){
   const sequence=this.loadSequence;
-  const images: ReaderRenderedMedia[]=this.renderedMedia().filter((item: ReaderRenderedMedia)=>item.kind==='image');
+  const images: ReaderRenderedMedia[]=this.galleryImageSlots();
   const account=String(wx.getStorageSync?.('token')||'');
   const currentPage=()=>sequence===this.loadSequence&&this.pageVisible!==false&&this.data.contentReady&&account===String(wx.getStorageSync?.('token')||'');
   const showError=()=>wx.showToast({title:'原图加载失败，请重试',icon:'none'});
-  const protectedImage=protectedGalleryImage(media);
   let current='';
   try{
    if(media.signed_gallery_image)current=await trackingApi.signedMediaURL(media.media_id);
@@ -688,9 +832,7 @@ Page({
   }
   if(!currentPage())return;
   if(!current){showError();return;}
-  // Protected originals need fresh authorization or a private download. Open
-  // the selected image immediately instead of starting every full-size download.
-  const urls=protectedImage?[current]:images.filter(item=>!protectedGalleryImage(item)).map(item=>item===media?current:item.original_url||item.url).filter(Boolean);
+  const urls=images.map((item: ReaderRenderedMedia)=>item===media?current:item.original_url||item.url).filter(Boolean);
   if(shouldTrack){tracking.block(this,true);this.pausePlayers();}
   wx.previewImage({urls,current,showmenu:false,fail:()=>{
    if(sequence!==this.loadSequence)return;

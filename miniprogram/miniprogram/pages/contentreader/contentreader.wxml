@@ -76,6 +76,7 @@
    <button wx:else bindtap="retryTrackedSharing" loading="{{trackedFriendPending}}" disabled="{{trackedFriendPending}}"><mini-icon name="share-up" size="23px" /><text>分享</text></button>
   </view>
   <view wx:if="{{!isDocument && commentComposerOpen}}" class="note-modal-mask" bindtap="closeCommentComposer"><view class="note-composer" catchtap="keepNoteMenuOpen"><view class="note-sheet-head"><text>写评论</text><button class="note-text-button" bindtap="closeCommentComposer">关闭</button></view><textarea value="{{commentText}}" bindinput="setCommentText" maxlength="500" auto-focus="{{true}}" adjust-position="{{true}}" cursor-spacing="100" placeholder="说说你的想法，最多500字"/><text wx:if="{{interactionError}}" class="note-interaction-error">{{interactionError}}</text><text class="note-muted">评论将随当前笔记版本公开展示</text><button class="primary" bindtap="submitNoteComment" loading="{{commentSubmitting}}" disabled="{{commentSubmitting || interactionBusy || !commentText}}">发送评论</button></view></view>
+  <note-image-gallery id="noteImageGallery" custom-navigation="{{true}}" />
   <note-organization wx:if="{{!isDocument}}" visible="{{noteOrganizationOpen}}" mode="membership" items="{{noteOrganizationItems}}" scope-owner="{{content.owner_id}}" bind:close="closeNoteOrganization" bind:complete="completeNoteOrganization" />
   <canvas type="2d" id="posterCanvas" class="poster-canvas" style="position:fixed;left:-9999px;top:-9999px;width:750px;height:1000px;"></canvas>
  </block>
@@ -152,7 +153,7 @@
    <view class="presentation-article">
     <block wx:for="{{view.blocks}}" wx:key="key">
      <block wx:if="{{item.kind === 'layout'}}">
-      <article-layout-part wx:if="{{item.regions}}" class="article-layout" part="{{item}}" />
+      <article-layout-part wx:if="{{item.regions}}" class="article-layout" part="{{item}}" bindopenimage="openImage" bindoriginalimage="openImage" />
       <rich-text wx:else class="article-layout" nodes="{{item.html}}" selectable="{{true}}" />
      </block>
      <view wx:elif="{{item.kind === 'paragraph' || item.kind === 'heading' || item.kind === 'quote'}}" class="{{item.className}}" style="{{item.style}}" selectable="{{true}}">{{item.text}}</view>
@@ -160,6 +161,7 @@
      <view wx:else class="{{item.className}} presentation-article-media" style="{{item.style}}">
       <block wx:if="{{item.kind === 'image'}}">
        <image wx:if="{{!item.deferred_image || item.url}}" class="presentation-article-image" aria-label="{{item.caption || item.title || view.title}}" style="width:{{item.width}}px;height:{{item.height}}px" src="{{item.url}}" mode="aspectFit" lazy-load="{{true}}" data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindtap="openImage" bindload="onContentVideoMetadata" binderror="mediaError" />
+       <view wx:else class="presentation-article-image-placeholder" style="width:{{item.width}}px;height:{{item.height}}px;display:flex;align-items:center;justify-content:center;background:#f1efec;color:#92877d;font-size:13px" data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindtap="openImage"><text>图片准备中…</text></view>
       </block>
       <button wx:elif="{{item.playback_source && !item.url}}" class="presentation-article-video" style="width:{{item.width}}px;height:{{item.height}}px" data-dom-id="{{item.domId}}" data-player-key="{{item.playerKey}}" bindtap="playContentVideo" loading="{{videoLoading && videoLoading[item.playerKey]}}" disabled="{{videoLoading && videoLoading[item.playerKey]}}">播放视频</button>
       <article-video-player wx:elif="{{item.inlineArticle}}" id="{{item.domId}}" asset="{{item}}" autoplay="{{!!item.playback_source && videoStarted[item.playerKey]}}" data-media-id="{{item.media_id}}" data-player-key="{{item.playerKey}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindplay="videoState" bindpause="videoState" bindended="videoState" bindwaiting="videoState" binderror="videoState" bindloadedmetadata="onContentVideoMetadata" bindtimeupdate="videoProgress" bindratechange="videoRate" bindfullscreenchange="videoFullscreen" />
