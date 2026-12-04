@@ -96,8 +96,8 @@ func TestPublicContentShareCoverUsesVersionAndRechecksRevocation(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("published cover prewarming did not finish")
 	}
-	if cache.puts != 2 {
-		t.Fatalf("expected two prewarmed cover renditions, got %d", cache.puts)
+	if cache.puts != 3 {
+		t.Fatalf("expected a list cover and two prewarmed share renditions, got %d", cache.puts)
 	}
 	// Simulate a white-padded cover cached by the previous deployment.
 	oldCacheSeed := "content-share-600-jpeg82-contain-v2\x00" + svc.Config.Tenant + "\x00" + content.ID + "\x00" + strconv.Itoa(content.Version) + "\x00chat"
@@ -156,7 +156,7 @@ func TestPublicContentShareCoverUsesVersionAndRechecksRevocation(t *testing.T) {
 	if cache.puts != beforeFilledReads {
 		t.Fatal("reading center-crop formats should reuse the prewarmed renditions")
 	}
-	if cache.puts != 5 || src.gets != 8 {
+	if cache.puts != 6 || src.gets != 10 {
 		t.Fatalf("expected one old cache entry and one render per format, got %d cache writes and %d source reads", cache.puts, src.gets)
 	}
 	if _, err = svc.Revoke(ctx, scope, content.ID, content.Revision, "test revocation", "cover-revoke-test"); err != nil {
@@ -167,6 +167,61 @@ func TestPublicContentShareCoverUsesVersionAndRechecksRevocation(t *testing.T) {
 	if cache.gets != reads {
 		t.Fatal("revoked version accessed cached media")
 	}
+}
+
+func TestPublicContentShareCoverDeferredColdMiss(t *testing.T) {
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	router, svc := newWorkbenchHandlerFixture(t, &scope)
+	registerPublicContentReadHandler(router.Group("/tracking"), svc, nil)
+	sources := &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
+	cache := &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
+	svc.MediaObjects, svc.CoverObjects = sources, cache
+
+	mediaID := strings.Repeat("q", 32)
+	asset := tracking.Asset{ID: mediaID, Kind: "image", MIME: "image/jpeg", URL: "/api/v1/miniprogram/tracking/media/" + mediaID}
+	if err := svc.AddMedia(t.Context(), scope, asset, "owner-a"); err != nil {
+		t.Fatal(err)
+	}
+	var original bytes.Buffer
+	if err := jpeg.Encode(&original, image.NewGray(image.Rect(0, 0, 900, 640)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := sources.Put(t.Context(), scope.Tenant, mediaID, original.Bytes(), asset.MIME); err != nil {
+		t.Fatal(err)
+	}
+	draft, err := svc.SaveContent(t.Context(), scope, "", tracking.Draft{Title: "分享封面", Body: "正文", Rights: "own", Owner: "owner-a", CoverID: mediaID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := svc.Preview(t.Context(), scope, draft.ID, draft.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := svc.Publish(t.Context(), scope, draft.ID, draft.Revision, preview["preview_token"].(string), "deferred-share-cover")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := published["content"].(tracking.Content)
+	path := "/tracking/contents/" + content.ID + "/versions/" + strconv.Itoa(content.Version) + "/share-cover?format=chat-cover&defer=1"
+	first := workbenchRequest(t, router, http.MethodGet, path, nil)
+	if first.Code != http.StatusAccepted || first.Body.Len() != 0 || first.Header().Get("Retry-After") != "1" || first.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("cold deferred share cover = %d headers=%v body=%q", first.Code, first.Header(), first.Body.String())
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		ready := workbenchRequest(t, router, http.MethodGet, path, nil)
+		if ready.Code == http.StatusOK {
+			if ready.Header().Get("Content-Type") != "image/jpeg" {
+				t.Fatalf("deferred share content-type = %q", ready.Header().Get("Content-Type"))
+			}
+			return
+		}
+		if ready.Code != http.StatusAccepted {
+			t.Fatalf("deferred share while warming = %d", ready.Code)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("deferred share cover never became ready")
 }
 
 func TestPublicContentShareCoverReturnsNotFoundWithoutVideoFrameStore(t *testing.T) {
@@ -383,8 +438,8 @@ func TestPublicContentShareCoverRendersLegacyVideoAndRechecksRevocation(t *testi
 		}
 		path := "/workbench/contents/" + draft.ID + "/preview-cover"
 		withBusyFrameSlot(func() {
-			if got := workbenchRequest(t, router, http.MethodGet, path, nil); got.Code != http.StatusTooManyRequests || got.Header().Get("Retry-After") != "1" {
-				t.Fatalf("busy draft frame = %d", got.Code)
+			if got := workbenchRequest(t, router, http.MethodGet, path, nil); got.Code != http.StatusOK {
+				t.Fatalf("draft did not reuse the persisted video frame while capture was busy: %d", got.Code)
 			}
 		})
 		for range 2 {
@@ -401,8 +456,8 @@ func TestPublicContentShareCoverRendersLegacyVideoAndRechecksRevocation(t *testi
 				t.Fatal("draft preview did not use the red scene")
 			}
 		}
-		if metadataReads != 2 || videoDownloads != 2 {
-			t.Fatal("the second draft request repeated frame extraction")
+		if metadataReads != 1 || videoDownloads != 1 {
+			t.Fatal("draft and published covers did not reuse one persisted frame")
 		}
 		list, err := svc.WorkbenchContents(t.Context(), scope, tracking.Filter{Content: draft.ID})
 		if err != nil {

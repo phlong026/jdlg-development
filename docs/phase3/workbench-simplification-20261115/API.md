@@ -29,7 +29,9 @@
 
 ## 受控的固定版本管理预览
 
-合集里的草稿作品可调用 `GET /api/v1/miniprogram/workbench/contents/{id}/preview-cover`。服务端先核对当前账号的工作台管理权限、作品归属和草稿状态，再按当前修订返回最长边 480 像素的方形 JPEG。预览优先采用已设封面或首张图片，缺图的视频复用只读取帧。每次请求都重新核对权限和修订，匹配的 `If-None-Match` 可返回 304。没有可用画面时返回 404，取帧繁忙时返回 429 和 `Retry-After`。预览只生成私有缩略图，作品维持原修订。
+合集里的作品可调用 `GET /api/v1/miniprogram/workbench/contents/{id}/preview-cover`。`version` 省略或为 `0` 时读取当前草稿，正整数时读取精确的已发布版本。服务端先核对当前账号的工作台管理权限和作品归属，再返回 480×480 JPEG。预览优先采用已设封面或首张图片，缺图的视频复用按媒体 ID 持久化的只读帧。每次请求都重新核对权限和修订/版本，匹配的 `If-None-Match` 可返回 304。
+
+列表加载应使用 `?version={N}&defer=1`。缓存就绪时返回 `200 image/jpeg`、`ETag` 和 `Cache-Control: private, no-cache`；冷缓存返回空响应 `202`、`Retry-After: 1` 和 `Cache-Control: no-store`，同时在 2 个 worker、16 个等待位的有界队列中按缓存键去重生成。客户端可有界重试；接受中与队列繁忙都使用同一 `202` 语义。没有可用画面时返回 404。未加 `defer=1` 的旧客户端保持原有同步行为，取帧繁忙时返回 429 和 `Retry-After`。预览只生成私有缩略图，作品维持原修订。
 
 `GET /api/v1/miniprogram/workbench/contents/:id/versions/:version`
 

@@ -42,8 +42,8 @@ function runtime({ failShares = false, failRequiredEventOnce = false, failRequir
     hideShareMenu() {},
     onNetworkStatusChange(listener) { networkListener = listener; },
     ...(presentation === 'video' ? { downloadFile(request) {
-      assert.match(request.url, /\/contents\/content_one\/versions\/1\/share-cover\?format=(chat-cover|timeline-cover)$/);
-      const format = request.url.split('format=')[1];
+      assert.match(request.url, /\/contents\/content_one\/versions\/1\/share-cover\?format=(chat-cover|timeline-cover)&defer=1$/);
+      const format = request.url.split('format=')[1].split('&')[0];
       request.success({ statusCode: 200, tempFilePath: 'wxfile://' + format + '.jpg' });
     } } : {}),
     request(request) {

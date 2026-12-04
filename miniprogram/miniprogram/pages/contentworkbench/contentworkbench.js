@@ -44,7 +44,7 @@ function readerURL(id, version, previewMode = '') {
 // Square server thumbnails fill one column: (750rpx - 64rpx page padding - 12rpx gap) / 2.
 const WORKBENCH_COVER_EDGE_RPX = 337;
 const FIRST_SCREEN_COVER_COUNT = 4;
-const COVER_OBSERVER_FALLBACK_MS = 400;
+const VIDEO_COVER_RETRY_DELAYS_MS = [1000, 2000, 3000];
 const SORT_OPTIONS = [
   { key: DEFAULT_SORT, label: '创建时间' },
   { key: 'page_views', label: '查看次数' },
@@ -106,7 +106,11 @@ function resolveListCover(item, kind) {
     return asset ? { kind: 'document', media_id: asset.media_id } : null;
   }
   const first = firstContentImage(item, kind);
-  if (item.cover?.kind !== 'image' || !item.cover.media_id) return first || null;
+  const validImageCover = item.cover?.kind === 'image' && item.cover.media_id;
+  if (kind === 'video' && !validImageCover && !first) {
+    return { kind: 'video-preview', media_id: item.content_id };
+  }
+  if (!validImageCover) return first || null;
   return {
     ...item.cover,
     fallback_id: first && first.media_id !== item.cover.media_id ? first.media_id : '',
@@ -252,6 +256,7 @@ Page({
     this._refreshFailed = false;
     if (!reset) this._morePending = true;
     if (reset) {
+      this.stopCoverObserver();
       this._morePending = false;
       this.setData(quiet
         ? { refreshing: true, loadingMore: false, error: '', denied: false, disabled: false }
@@ -419,15 +424,17 @@ Page({
     this.setData({ ownerFilter: ownerID, items: [], visibleItems: [], next_cursor: '', snapshot: null });
     return this.load(true);
   },
-  stopCoverObserver() {
-    if (this._coverFallbackTimer != null) clearTimeout(this._coverFallbackTimer);
-    this._coverFallbackTimer = null;
+  stopCoverObserver(cancelRetries = true) {
+    if (cancelRetries && this._coverRetryTimers) {
+      this._coverRetryTimers.forEach(timer => clearTimeout(timer));
+      this._coverRetryTimers.clear();
+    }
     if (this._coverObserver) this._coverObserver.disconnect();
     this._coverObserver = null;
   },
   watchCovers(epoch) {
     if (!this.current(epoch)) return;
-    this.stopCoverObserver();
+    this.stopCoverObserver(false);
     const rows = this.data.visibleItems.filter(row => row.cover && row.cover.kind !== 'source' && !row.cover_path);
     if (!rows.length) return;
     if (!wx.createIntersectionObserver) {
@@ -438,23 +445,51 @@ Page({
     const observer = wx.createIntersectionObserver(this, { observeAll: true });
     const firstScreen = this.data.visibleItems.slice(0, FIRST_SCREEN_COVER_COUNT).filter(row => byID.has(row.content_id));
     this._coverObserver = observer;
-    // Backfill first-screen covers if the native observer skips any card.
-    this._coverFallbackTimer = setTimeout(() => {
-      this._coverFallbackTimer = null;
-      if (this._coverObserver === observer && this.current(epoch)) void this.loadCovers(epoch, firstScreen);
-    }, COVER_OBSERVER_FALLBACK_MS);
+    // Start the actual first-screen images now; the observer is only for later cards.
+    void this.loadCovers(epoch, firstScreen);
     observer.relativeToViewport({ bottom: 180 }).observe('.content-card', entry => {
       if (entry.intersectionRatio <= 0 || this._coverObserver !== observer || !this.current(epoch)) return;
-      // Some runtimes omit the dataset on multi-target observation callbacks.
-      // Queue the visible catalog in order there, retaining the same download limit.
+      // Some older runtimes omit the dataset for multi-target callbacks. Only that
+      // defective-observer path falls back to the bounded two-worker catalog queue.
       if (!entry.dataset?.id) {
-        this.stopCoverObserver();
+        observer.disconnect();
+        if (this._coverObserver === observer) this._coverObserver = null;
         void this.loadCovers(epoch, rows);
         return;
       }
       const row = byID.get(entry.dataset.id);
       if (row) void this.loadCovers(epoch, [row]);
     });
+  },
+  applyCoverPath(epoch, item, local) {
+    if (!local || !this.current(epoch)) return false;
+    const index = this.data.items.findIndex(row => row.content_id === item.content_id);
+    if (index < 0 || this.data.items[index].revision !== item.revision || this.data.items[index].version !== item.version
+      || this.data.items[index].cover?.media_id !== item.cover.media_id) return false;
+    const visible = this.data.visibleItems.findIndex(row => row.content_id === item.content_id);
+    const patch = {};
+    patch['items[' + index + '].cover_path'] = local;
+    if (visible >= 0) patch['visibleItems[' + visible + '].cover_path'] = local;
+    this.setData(patch);
+    return true;
+  },
+  async retryVideoCover(epoch, item, attempt) {
+    if (!this.current(epoch)) return;
+    let result;
+    try { result = await api.downloadWorkbenchContentPreviewCover?.(item.content_id, item.version, true); }
+    catch (_) { return; }
+    if (!this.current(epoch)) return;
+    if (result?.state === 'ready') {
+      this.applyCoverPath(epoch, item, result.path);
+      return;
+    }
+    if (result?.state !== 'pending' || attempt >= VIDEO_COVER_RETRY_DELAYS_MS.length) return;
+    const delay = Math.max(Number(result.retryAfterMs) || 0, VIDEO_COVER_RETRY_DELAYS_MS[attempt]);
+    const timer = setTimeout(() => {
+      this._coverRetryTimers?.delete(timer);
+      void this.retryVideoCover(epoch, item, attempt + 1);
+    }, delay);
+    (this._coverRetryTimers ||= new Set()).add(timer);
   },
   async loadCovers(epoch, rows) {
     if (!this._coverState || this._coverState.epoch !== epoch) this._coverState = { epoch, queue: [], seen: new Set(), running: false };
@@ -472,24 +507,20 @@ Page({
     const consume = async () => {
       while (state.queue.length && this.current(epoch)) {
         const item = state.queue.shift();
+        if (item.cover.kind === 'video-preview') {
+          await this.retryVideoCover(epoch, item, 0);
+          continue;
+        }
         let local = '';
         try {
-          local = item.cover.kind === 'document'
-            ? await api.downloadDocumentPreviewPage?.(item.content_id, 1, 'thumb')
-            : await api.downloadWorkbenchCover?.(item.cover.media_id);
+          if (item.cover.kind === 'document') local = await api.downloadDocumentPreviewPage?.(item.content_id, 1, 'thumb');
+          else local = await api.downloadWorkbenchCover?.(item.cover.media_id);
         } catch (_) { /* The preview still identifies the content if its image is unavailable. */ }
         if (!local && item.cover.fallback_id && this.current(epoch)) {
           try { local = await api.downloadWorkbenchCover?.(item.cover.fallback_id); } catch (_) { /* Keep the title preview. */ }
         }
         if (!this.current(epoch)) return;
-        const index = this.data.items.findIndex(row => row.content_id === item.content_id);
-        if (index < 0 || this.data.items[index].revision !== item.revision || this.data.items[index].version !== item.version
-          || this.data.items[index].cover?.media_id !== item.cover.media_id) continue;
-        const visible = this.data.visibleItems.findIndex(row => row.content_id === item.content_id);
-        const patch = {};
-        patch['items[' + index + '].cover_path'] = local || '';
-        if (visible >= 0) patch['visibleItems[' + visible + '].cover_path'] = local || '';
-        this.setData(patch);
+        if (local) this.applyCoverPath(epoch, item, local);
       }
     };
     while (state.queue.length && this.current(epoch)) {

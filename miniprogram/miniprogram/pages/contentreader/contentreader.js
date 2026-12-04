@@ -99,24 +99,35 @@ function noteShareSources(content, media, documentPages) {
 function noteShareImageKey(options, content, media, documentPages) {
     return JSON.stringify([options.content_id, options.content_version, options.collection_id, options.collection_version, options.item_position, content.title, noteShareSources(content, media, documentPages)]);
 }
-function downloadNoteShareCover(id, version, timeline, video = false) {
-    if (!trackingApi.ORIGIN || !trackingApi.ROOT || typeof wx.downloadFile !== 'function' || !/^[A-Za-z0-9_-]{8,128}$/.test(id) || !Number.isSafeInteger(version) || version < 1)
+function downloadNoteShareCover(id, version, timeline, video = false, isCurrent = () => true, attempt = 0) {
+    if (!isCurrent() || !trackingApi.ORIGIN || !trackingApi.ROOT || typeof wx.downloadFile !== 'function' || !/^[A-Za-z0-9_-]{8,128}$/.test(id) || !Number.isSafeInteger(version) || version < 1)
         return Promise.resolve('');
     const format = timeline ? 'timeline-cover' : 'chat-cover';
-    const url = trackingApi.ORIGIN + trackingApi.ROOT + '/contents/' + id + '/versions/' + version + '/share-cover?format=' + format;
+    const url = trackingApi.ORIGIN + trackingApi.ROOT + '/contents/' + id + '/versions/' + version + '/share-cover?format=' + format + (video ? '&defer=1' : '');
     return new Promise(resolve => wx.downloadFile({
         url, timeout: video ? VIDEO_SHARE_COVER_DOWNLOAD_TIMEOUT_MS : SHARE_COVER_DOWNLOAD_TIMEOUT_MS,
-        success: result => resolve(result.statusCode === 200 ? result.tempFilePath || '' : ''),
+        success: result => {
+            if (result.statusCode === 200) {
+                resolve(result.tempFilePath || '');
+                return;
+            }
+            if (video && result.statusCode === 202 && attempt < 3 && isCurrent()) {
+                const response = result, headers = response.header || response.headers || {}, seconds = Number(headers['Retry-After'] || headers['retry-after']) || 1;
+                const delay = Math.max([1000, 2000, 3000][attempt], Math.min(3000, seconds * 1000));
+                setTimeout(() => void downloadNoteShareCover(id, version, timeline, true, isCurrent, attempt + 1).then(resolve), delay);
+                return;
+            }
+            resolve('');
+        },
         fail: () => resolve(''),
     })).catch(() => '');
 }
-function prepareNoteShareCover(server, render) {
-    if (typeof wx.createOffscreenCanvas !== 'function')
+function prepareNoteShareCover(server, render, deferLocal) {
+    if (deferLocal || typeof wx.createOffscreenCanvas !== 'function')
         return server.then(image => image || render());
     return new Promise(resolve => {
         let local;
         const fit = () => local ?? (local = Promise.resolve().then(render));
-        // Give the cached derivative a head start, then allow the local render to win.
         const timer = setTimeout(() => {
             void fit().then(image => { if (image)
                 resolve(image); }, () => { });
@@ -1008,12 +1019,12 @@ Page({
     },
     async prepareVideoShareFrame(frameKey, video, sequence, inCollection) {
         const account = wx.getStorageSync('token');
-        const current = () => sequence === this.loadSequence && this.data.contentReady && !this.managementPreview && account === wx.getStorageSync('token');
+        const current = () => sequence === this.loadSequence && this.pageVisible !== false && this.data.contentReady && !this.managementPreview && account === wx.getStorageSync('token');
         if (!current())
             return;
         const cached = this.videoShareFrame?.key === frameKey ? this.videoShareFrame : null;
         const id = String(this.options.content_id || ''), version = Number(this.options.content_version);
-        const serverFrame = cached || inCollection || !trackingApi.ORIGIN ? '' : await downloadNoteShareCover(id, version, false, true);
+        const serverFrame = cached || inCollection || !trackingApi.ORIGIN ? '' : await downloadNoteShareCover(id, version, false, true, current);
         if (!current())
             return;
         const shareImages = require('../../utils/shareImage');
@@ -1044,7 +1055,7 @@ Page({
             chat, timeline: frame.timeline, chatPending: Promise.resolve(chat),
         };
         this.setData({ videoSharePreparing: false, videoShareUnavailable: false });
-        const timelineCover = serverFrame ? downloadNoteShareCover(id, version, true, true)
+        const timelineCover = serverFrame ? downloadNoteShareCover(id, version, true, true, current)
             : localFrame ? shareImages.prepareContentShareImage([localFrame], true) : null;
         if (timelineCover)
             void timelineCover.then(timeline => {
@@ -1057,6 +1068,7 @@ Page({
         if (sequence !== this.loadSequence || !this.data.contentReady || this.managementPreview)
             return;
         const documentPages = this.data.isDocument ? this.data.documentPages : undefined;
+        const gallery = this.data.presentationView?.kind === 'gallery';
         const key = noteShareImageKey(this.options, content, media, documentPages);
         const previous = this.noteShareImages;
         const cached = previous?.key === key ? previous : null;
@@ -1076,7 +1088,7 @@ Page({
             const render = () => shareImages.prepareContentShareImage(sources, timeline);
             const image = inCollection || !trackingApi.ORIGIN
                 ? await render()
-                : await prepareNoteShareCover(downloadNoteShareCover(id, version, timeline), render);
+                : await prepareNoteShareCover(downloadNoteShareCover(id, version, timeline), render, gallery);
             return image || await shareImages.prepareShareTitleImage(title, timeline);
         };
         const safePrepare = (timeline) => prepare(timeline).catch((error) => {
@@ -1092,14 +1104,23 @@ Page({
             images.chat = await images.chatPending;
             return;
         }
-        await Promise.all([
-            images.chatPending.then(imageUrl => { images.chat = imageUrl; }),
-            (images.timeline ? Promise.resolve(images.timeline) : safePrepare(true)).then(imageUrl => {
-                if (this.noteShareImages !== images || sequence !== this.loadSequence || !this.data.contentReady || !imageUrl)
-                    return;
-                images.timeline = imageUrl;
-            }),
-        ]);
+        const finishTimeline = async () => {
+            if (images.timeline)
+                return;
+            const imageUrl = await safePrepare(true);
+            if (this.noteShareImages !== images || sequence !== this.loadSequence || !this.data.contentReady || this.pageVisible === false || !imageUrl)
+                return;
+            images.timeline = imageUrl;
+        };
+        if (!gallery) {
+            await Promise.all([images.chatPending.then(imageUrl => { images.chat = imageUrl; }), finishTimeline()]);
+            return;
+        }
+        images.chat = await images.chatPending;
+        if (this.noteShareImages !== images || sequence !== this.loadSequence || !this.data.contentReady || this.pageVisible === false)
+            return;
+        // Start the gallery's square cover after the friend cover is ready.
+        await finishTimeline();
     },
     noteShareImage(timeline) {
         const ready = timeline ? this.noteShareImages?.timeline : this.noteShareImages?.chat;

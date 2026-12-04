@@ -3,7 +3,6 @@ package route
 import (
 	"context"
 	"errors"
-	"strconv"
 
 	"service/contentstorage"
 	"service/tracking"
@@ -36,15 +35,25 @@ func loadLegacyVideoShareCover(ctx context.Context, svc *tracking.Service, conte
 	if data, err := readCachedContentCover(ctx, svc, contentCoverCacheKey(key)); !errors.Is(err, contentstorage.ErrNotFound) {
 		return data, err
 	}
-	frameKey := "content-share-video-frame-v1\x00" + svc.Config.Tenant + "\x00" + content.ID + "\x00" + strconv.Itoa(content.Version)
-	frame, err := loadCachedVideoShareFrame(ctx, svc, contentCoverCacheKey(frameKey), func() ([]byte, error) {
-		return loadLegacyVideoShareFrame(ctx, store, svc.Config.Tenant, video.ID)
-	})
+	frame, err := loadPersistedVideoCoverFrame(ctx, svc, video)
 	if err != nil {
 		return nil, err
 	}
 	return loadCachedContentCover(ctx, svc, key, func() ([]byte, error) {
 		return render(frame)
+	})
+}
+
+func loadPersistedVideoCoverFrame(ctx context.Context, svc *tracking.Service, video tracking.Asset) ([]byte, error) {
+	store := workbenchVideoFrameStore(svc)
+	if store == nil || svc.CoverObjects == nil {
+		return nil, contentstorage.ErrUnavailable
+	}
+	// Media objects are immutable. Keying the frame by media ID lets draft,
+	// published list, and share renditions reuse one extraction.
+	frameKey := "content-video-frame-v2\x00" + svc.Config.Tenant + "\x00" + video.ID
+	return loadCachedVideoShareFrame(ctx, svc, contentCoverCacheKey(frameKey), func() ([]byte, error) {
+		return loadLegacyVideoShareFrame(ctx, store, svc.Config.Tenant, video.ID)
 	})
 }
 

@@ -22,3 +22,18 @@ test('created item deletion signs the actual scoped URL and only sends the expec
     ['DELETE','/api/v1/miniprogram/workbench/contents/draft-001','{"expected_revision":2}'],
   ]);
 });
+
+test('legacy video preview cover uses the authenticated deferred generation contract', async () => {
+  const calls = [], module = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../miniprogram/utils/phase3-api.js'), 'utf8'), {
+    module, exports: module.exports,
+    wx: { getStorageSync: key => key === 'token' ? 'current-account' : '', downloadFile: request => { calls.push(request); request.success({ statusCode: 202, header: { 'Retry-After': '1' } }); } },
+    require: () => ({ generateRequestParams: (_token, _body, route) => ({ route }), paramsToHeaders: value => ({ 'signed-path': value.route }) }),
+    Promise, JSON, Object, String, Number, Error, encodeURIComponent,
+  });
+  const result = await module.exports.downloadWorkbenchContentPreviewCover('video one', 3, true);
+  assert.equal(result.state, 'pending');
+  assert.equal(result.retryAfterMs, 1000);
+  assert.match(calls[0].url, /\/workbench\/contents\/video%20one\/preview-cover\?version=3&defer=1$/);
+  assert.match(calls[0].header['signed-path'], /preview-cover\?version=3&defer=1$/);
+});

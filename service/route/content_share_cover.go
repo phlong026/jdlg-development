@@ -75,6 +75,28 @@ func servePublicContentShareCover(c *gin.Context, svc *tracking.Service) {
 		c.Status(http.StatusNotFound)
 		return
 	}
+	if c.Query("defer") == "1" {
+		key := contentShareCoverSeed(svc, content, format)
+		data, cacheErr := readCachedContentCover(ctx, svc, contentCoverCacheKey(key))
+		switch {
+		case cacheErr == nil:
+			c.Header("X-Content-Type-Options", "nosniff")
+			c.Data(http.StatusOK, "image/jpeg", data)
+		case errors.Is(cacheErr, contentstorage.ErrNotFound) && contentShareCoverAvailable(svc, content):
+			startDeferredContentCover(contentCoverCacheKey(key), func(jobCtx context.Context) {
+				if _, buildErr := loadContentShareCover(jobCtx, svc, content, format); buildErr != nil && !errors.Is(buildErr, contentstorage.ErrNotFound) {
+					log.Printf("[content-media] error operation=deferred_share_cover content=%s version=%d format=%s error_type=%T", id, version, format, buildErr)
+				}
+			})
+			c.Header("Retry-After", "1")
+			c.Status(http.StatusAccepted)
+		case errors.Is(cacheErr, contentstorage.ErrNotFound):
+			c.Status(http.StatusNotFound)
+		default:
+			c.Status(http.StatusServiceUnavailable)
+		}
+		return
+	}
 	data, err := loadContentShareCover(ctx, svc, content, format)
 	switch {
 	case err == nil:
@@ -117,23 +139,36 @@ func shareCoverSources(content tracking.Content) []tracking.Asset {
 
 func loadContentShareCover(ctx context.Context, svc *tracking.Service, content tracking.Content, format string) ([]byte, error) {
 	sources := shareCoverSources(content)
-	cacheVersion := "content-share-600-jpeg82-soft-v3"
+	key := contentShareCoverSeed(svc, content, format)
 	render := func(source []byte) ([]byte, error) {
 		return function.BuildContentShareCover(source, format == "timeline")
 	}
 	switch format {
 	case chatCoverFormat:
-		cacheVersion = "content-share-600-jpeg82-cover-v1"
 		render = function.BuildChatShareCover
 	case timelineCoverFormat:
-		cacheVersion = "content-share-600-jpeg82-cover-v1"
 		render = function.BuildTimelineShareCover
 	}
-	key := cacheVersion + "\x00" + svc.Config.Tenant + "\x00" + content.ID + "\x00" + strconv.Itoa(content.Version) + "\x00" + format
 	if len(sources) == 0 {
 		return loadLegacyVideoShareCover(ctx, svc, content, key, render)
 	}
 	return loadContentImageCover(ctx, svc, sources, key, render)
+}
+
+func contentShareCoverSeed(svc *tracking.Service, content tracking.Content, format string) string {
+	cacheVersion := "content-share-600-jpeg82-soft-v3"
+	if format == chatCoverFormat || format == timelineCoverFormat {
+		cacheVersion = "content-share-600-jpeg82-cover-v1"
+	}
+	return cacheVersion + "\x00" + svc.Config.Tenant + "\x00" + content.ID + "\x00" + strconv.Itoa(content.Version) + "\x00" + format
+}
+
+func contentShareCoverAvailable(svc *tracking.Service, content tracking.Content) bool {
+	if len(shareCoverSources(content)) > 0 {
+		return true
+	}
+	_, ok := legacyShareCoverVideo(content)
+	return ok && workbenchVideoFrameStore(svc) != nil && svc.CoverObjects != nil
 }
 
 func loadContentImageCover(ctx context.Context, svc *tracking.Service, sources []tracking.Asset, key string, render func([]byte) ([]byte, error)) ([]byte, error) {
@@ -179,6 +214,21 @@ func prewarmContentShareCovers(svc *tracking.Service, publication map[string]any
 		defer func() { <-contentShareCoverPrewarmSlot }()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
+		if sources := shareCoverSources(content); len(sources) > 0 {
+			for _, asset := range sources {
+				if _, err := loadWorkbenchCover(ctx, svc, asset); err == nil {
+					break
+				} else if !errors.Is(err, contentstorage.ErrNotFound) {
+					log.Printf("[content-media] error operation=warm_list_cover content=%s version=%d asset=%s error_type=%T", content.ID, content.Version, asset.ID, err)
+					break
+				}
+			}
+		} else {
+			key := workbenchPreviewCoverSeed(tracking.Scope{Tenant: svc.Config.Tenant}, content, content.Version)
+			if _, err := loadWorkbenchContentPreviewCover(ctx, svc, content, key); err != nil && !errors.Is(err, contentstorage.ErrNotFound) {
+				log.Printf("[content-media] error operation=warm_video_list_cover content=%s version=%d error_type=%T", content.ID, content.Version, err)
+			}
+		}
 		for _, format := range []string{chatCoverFormat, timelineCoverFormat} {
 			if _, err := loadContentShareCover(ctx, svc, content, format); err != nil && !errors.Is(err, contentstorage.ErrNotFound) {
 				log.Printf("[content-media] error operation=warm_share_cover content=%s version=%d format=%s error_type=%T", content.ID, content.Version, format, err)

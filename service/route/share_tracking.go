@@ -743,7 +743,11 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 			return
 		}
 		in.ContentOrigin = tracking.ContentOriginWorkbench
-		v, e := svc.SaveContent(c.Request.Context(), sc(c), c.Param("id"), in)
+		currentScope := sc(c)
+		v, e := svc.SaveContent(c.Request.Context(), currentScope, c.Param("id"), in)
+		if e == nil {
+			prewarmWorkbenchPreviewCover(svc, currentScope, v)
+		}
 		trackingResponse(c, v, e)
 	}
 	mg.POST("/contents", save)

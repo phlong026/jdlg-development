@@ -382,10 +382,16 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 			return
 		}
 		saved, err := s.FinalizeMediaObject(c.Request.Context(), scope, id, operation)
+		coverStored := false
 		if err == nil && len(uploadedCover) > 0 {
 			if coverStoreErr := storeUploadedWorkbenchCover(c.Request.Context(), s, id, uploadedCover); coverStoreErr != nil {
 				log.Printf("[content-media] warn asset=%s operation=uploaded_cover_store error_type=%T", id, coverStoreErr)
+			} else {
+				coverStored = true
 			}
+		}
+		if err == nil && !coverStored {
+			prewarmUploadedWorkbenchCover(s, saved)
 		}
 		trackingResponse(c, workbenchMediaUploadResponse{Asset: saved, ConvertedFromHEIF: convertHEIF}, err)
 		return
@@ -407,12 +413,18 @@ func uploadTrackingMedia(c *gin.Context, s *tracking.Service, scope tracking.Sco
 		asset.Title = "已上传媒体"
 	}
 	e = s.AddMedia(c.Request.Context(), scope, asset, owner)
+	coverStored := false
 	if e != nil {
 		_ = os.Remove(filepath.Join(root, id))
 	} else if len(uploadedCover) > 0 {
 		if coverStoreErr := storeUploadedWorkbenchCover(c.Request.Context(), s, id, uploadedCover); coverStoreErr != nil {
 			log.Printf("[content-media] warn asset=%s operation=uploaded_cover_store error_type=%T", id, coverStoreErr)
+		} else {
+			coverStored = true
 		}
+	}
+	if e == nil && !coverStored {
+		prewarmUploadedWorkbenchCover(s, asset)
 	}
 	trackingResponse(c, workbenchMediaUploadResponse{Asset: asset, ConvertedFromHEIF: convertHEIF}, e)
 }

@@ -232,6 +232,28 @@ function downloadWorkbenchCover(id) {
   return downloadProjectNoteFile(path, 30000, '封面缩略图加载失败');
 }
 
+function downloadWorkbenchContentPreviewCover(id, version, defer = false) {
+  const query = '?version=' + Math.max(0, Number(version) || 0) + (defer ? '&defer=1' : '');
+  const path = WORKBENCH + '/contents/' + encodeURIComponent(id) + '/preview-cover' + query;
+  return new Promise((resolve, reject) => wx.downloadFile({
+    url: ORIGIN + path, header: authHeaders(path, {}), timeout: 15000,
+    success(response) {
+      if (response.statusCode === 200 && response.tempFilePath) {
+        resolve({ state: 'ready', path: response.tempFilePath });
+        return;
+      }
+      if (response.statusCode === 202) {
+        const headers = response.header || response.headers || {};
+        const seconds = Number(headers['Retry-After'] || headers['retry-after']) || 1;
+        resolve({ state: 'pending', retryAfterMs: Math.min(3000, Math.max(1000, seconds * 1000)) });
+        return;
+      }
+      reject(responseError(response, '视频封面加载失败'));
+    },
+    fail() { reject(new Error('视频封面加载失败，请检查网络后重试')); },
+  }));
+}
+
 function downloadDocumentPreviewPage(id, page, rendition) {
   const path = WORKBENCH + '/contents/' + encodeURIComponent(id) + '/document-preview/pages/' + Number(page) + (rendition === 'thumb' ? '?variant=thumb' : '');
   return new Promise((resolve, reject) => wx.downloadFile({
@@ -308,7 +330,7 @@ module.exports = {
   downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, getManagedContentVersion, getDocumentPreview, listWorkbenchMedia,
   saveContent, deleteCreatedContent, deleteContentDraft, previewContent, publishContent, revokeContent, mySharesContext, listMyShares, deleteMyShare, listMyVisitors, listMyVisits, listMyVisitorEntries, convertMyVisitorToLead, listMyContentStats, listMyShareVisits,
   importCapabilities, listImports, submitImport, reuseContent, getImport, retryImport, deleteImport,
-  downloadWorkbenchMedia, workbenchVideoPlayback, videoCoverFrames, downloadWorkbenchCover, downloadDocumentPreviewPage, uploadWorkbenchMedia, mutationKey,
+  downloadWorkbenchMedia, workbenchVideoPlayback, videoCoverFrames, downloadWorkbenchCover, downloadWorkbenchContentPreviewCover, downloadDocumentPreviewPage, uploadWorkbenchMedia, mutationKey,
   getProjectNoteHistory, getSharedProjectNoteHistory, getProjectNoteFeedback, getProjectNote, listProjectNoteProjects, createProjectNoteProject, updateProjectNoteProject, getProjectNoteProject,
   createProjectInvitation, listProjectInvitations, revokeProjectInvitation, revokeAllProjectInvitations, getProjectInvitation, applyProjectInvitation, listProjectJoinRequests, approveProjectJoinRequest,
   listProjectNoteMembers, listProjectNoteVersionShares, revokeProjectNoteMember,

@@ -105,6 +105,18 @@ func storeUploadedWorkbenchCover(ctx context.Context, svc *tracking.Service, ass
 	return storeContentMedia(ctx, svc, key, data, "image/jpeg")
 }
 
+func prewarmUploadedWorkbenchCover(svc *tracking.Service, asset tracking.Asset) {
+	if asset.Kind != "image" || !strings.HasPrefix(strings.ToLower(asset.MIME), "image/") {
+		return
+	}
+	key := contentCoverCacheKey(workbenchCoverCacheSeed(svc, asset.ID))
+	startDeferredContentCover(key, func(ctx context.Context) {
+		if _, err := loadWorkbenchCover(ctx, svc, asset); err != nil && !errors.Is(err, contentstorage.ErrNotFound) {
+			log.Printf("[content-media] warn asset=%s operation=uploaded_cover_prewarm error_type=%T", asset.ID, err)
+		}
+	})
+}
+
 func readContentCoverSource(ctx context.Context, svc *tracking.Service, asset tracking.Asset) ([]byte, error) {
 	source, found, err := readContentMedia(ctx, svc, asset.ID, contentMediaLimit(asset))
 	if err == nil && !found {

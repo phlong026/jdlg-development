@@ -180,7 +180,7 @@ test('workbench thumbnails use the square rendition ratio even when source sizes
     ] }),
   });
   await page.load(true);
-  assert.deepEqual(Array.from(page.data.visibleItems, row => row.cover_height_rpx), [337, 337, 337, 220]);
+  assert.deepEqual(Array.from(page.data.visibleItems, row => row.cover_height_rpx), [337, 337, 337, 337]);
 });
 
 test('confirmed workbench access loss clears all private state and invalidates pending requests', async () => {
@@ -747,20 +747,20 @@ test('native viewport observation prioritizes visible covers and disconnects whe
     downloadWorkbenchCover: async id => { calls.push(id); return '/tmp/' + id; },
   }, { createIntersectionObserver: () => observer });
   page.onShow(); await tick();
-  assert.deepEqual(calls, []);
+  assert.deepEqual(calls, ['photo1', 'photo2', 'photo3'], '首屏实际封面立即进入两工作线队列');
   assert.equal(typeof observed, 'function');
   observed({ dataset: { id: 'c3' }, intersectionRatio: 0.3 });
   observed({ dataset: { id: 'c2' }, intersectionRatio: 0 });
   await tick();
-  assert.deepEqual(calls, ['photo3']);
+  assert.deepEqual(calls, ['photo1', 'photo2', 'photo3']);
   page.onHide();
   observed({ dataset: { id: 'c1' }, intersectionRatio: 1 });
   await tick();
   assert.equal(disconnected, true);
-  assert.deepEqual(calls, ['photo3']);
+  assert.deepEqual(calls, ['photo1', 'photo2', 'photo3']);
 });
 
-test('missing viewport callbacks fall back to the first four cards and retain lazy loading', async () => {
+test('covers in the first four visible cards queue immediately and later covers remain viewport-lazy', async () => {
   const calls = [];
   let observed, fallback;
   const observer = {
@@ -777,20 +777,62 @@ test('missing viewport callbacks fall back to the first four cards and retain la
     setTimeout(callback) { fallback = callback; return 1; },
     clearTimeout() { fallback = undefined; },
   });
-  page.onShow(); await tick();
-  assert.deepEqual(calls, []);
-  assert.equal(typeof fallback, 'function');
+  page.onShow(); await tick(); await tick();
+  assert.deepEqual(calls, ['photo1', 'photo2', 'photo3', 'photo4']);
+  assert.equal(fallback, undefined);
   observed({ dataset: { id: 'c1' }, intersectionRatio: 0 });
   observed({ dataset: { id: 'c2' }, intersectionRatio: 1 });
   await tick();
-  assert.deepEqual(calls, ['photo2']);
-  fallback();
-  await tick();
-  assert.deepEqual(calls, ['photo2', 'photo1', 'photo3', 'photo4']);
+  assert.deepEqual(calls, ['photo1', 'photo2', 'photo3', 'photo4']);
   observed({ dataset: { id: 'c1' }, intersectionRatio: 1 });
   observed({ dataset: { id: 'c6' }, intersectionRatio: 1 });
   await tick();
-  assert.deepEqual(calls, ['photo2', 'photo1', 'photo3', 'photo4', 'photo6']);
+  assert.deepEqual(calls, ['photo1', 'photo2', 'photo3', 'photo4', 'photo6']);
+});
+
+test('an older observer without dataset falls back once through the same two-worker cover queue', async () => {
+  const calls = [];
+  let observed, disconnected = 0;
+  const observer = { relativeToViewport() { return observer; }, observe(_selector, callback) { observed = callback; }, disconnect() { disconnected += 1; } };
+  const { page } = runtime({
+    listContents: async () => ({ items: [1, 2, 3, 4, 5].map(id => ({ content_id: 'c' + id, type: 'article', cover: { media_id: 'photo' + id, kind: 'image' } })) }),
+    downloadWorkbenchCover: async id => { calls.push(id); return '/tmp/' + id; },
+  }, { createIntersectionObserver: () => observer });
+  page.onShow(); await tick(); await tick();
+  assert.deepEqual(calls, ['photo1', 'photo2', 'photo3', 'photo4']);
+  observed({ intersectionRatio: 1 });
+  await tick(); await tick();
+  assert.deepEqual(calls, ['photo1', 'photo2', 'photo3', 'photo4', 'photo5']);
+  assert.equal(disconnected, 1);
+});
+
+test('legacy video preview cover retries pending generation without occupying ordinary cover workers', async () => {
+  const ordinary = [], preview = [], timers = [];
+  const cancelled = [];
+  const { page } = runtime({
+    listContents: async query => query.cursor ? { items: [] } : ({ next_cursor: 'page-2', items: [
+      { content_id: 'legacy-video', presentation: 'video', version: 2, media: [{ kind: 'video', media_id: 'video-one' }] },
+      ...[1, 2, 3, 4].map(id => ({ content_id: 'image-' + id, type: 'article', cover: { kind: 'image', media_id: 'photo-' + id } })),
+    ] }),
+    downloadWorkbenchCover: async id => { ordinary.push(id); return '/tmp/' + id; },
+    downloadWorkbenchContentPreviewCover: async (id, version, defer) => {
+      preview.push([id, version, defer]);
+      return preview.length < 3 ? { state: 'pending', retryAfterMs: 1000 } : { state: 'ready', path: '/tmp/legacy.jpg' };
+    },
+  }, { createIntersectionObserver: () => ({ relativeToViewport() { return this; }, observe() {}, disconnect() {} }) }, {
+    setTimeout(callback, delay) { timers.push({ callback, delay }); return timers.length; },
+    clearTimeout(timer) { cancelled.push(timer); },
+  });
+  page.onShow(); await tick(); await tick();
+  assert.deepEqual(ordinary, ['photo-1', 'photo-2', 'photo-3'], '旧视频等待生成时普通封面继续下载');
+  assert.deepEqual(preview, [['legacy-video', 2, true]]);
+  assert.equal(timers[0].delay, 1000);
+  await page.load(false);
+  assert.deepEqual(cancelled, [], '重建列表观察器时保留同一批次的封面重试');
+  timers.shift().callback(); await tick();
+  assert.equal(timers[0].delay, 2000);
+  timers.shift().callback(); await tick();
+  assert.equal(page.data.items[0].cover_path, '/tmp/legacy.jpg');
 });
 
 test('quick actions open a published share or create one isolated copy from the authorized version', async () => {

@@ -421,6 +421,26 @@ test('published document loads its first page, appends pages on demand and remai
   assert.equal(page.data.documentHasMore, false);
 });
 
+test('a gallery waits for its persisted chat cover before idly prewarming timeline cover', async () => {
+  const downloads = [];
+  const { page } = harness({
+    firstContent: { title: '九图笔记', body_format: 'article_v2', body: JSON.stringify({ schema: 1, presentation: 'gallery', blocks: [{ kind: 'image', media_id: 'image-one' }] }), media: [{ kind: 'image', media_id: 'image-one', url: 'https://example.test/original.jpg' }] },
+    shareCover: request => downloads.push(request),
+  });
+  page.pageVisible = true;
+  await page.loadContent();
+  page.startGalleryShare();
+  await tick();
+  assert.equal(downloads.length, 1, '冷启只请求服务端 600×480 好友封面');
+  assert.match(downloads[0].url, /format=chat-cover$/);
+  assert.equal(page.getFriendSharePayload().imageUrl, 'https://example.test/original.jpg', '封面未就绪时保留同步原图回退');
+  downloads[0].success({ statusCode: 200, tempFilePath: 'wxfile://chat-cover.jpg' });
+  await tick();
+  assert.equal(page.getFriendSharePayload().imageUrl, 'wxfile://chat-cover.jpg');
+  assert.equal(downloads.length, 2, '好友封面就绪后才预热 600×600 朋友圈封面');
+  assert.match(downloads[1].url, /format=timeline-cover$/);
+});
+
 test('the old video prepares its exact published frame before enabling sharing on a client without a decoder', async () => {
   const downloads = [];
   const { page, shareMenus } = harness({
@@ -433,13 +453,13 @@ test('the old video prepares its exact published frame before enabling sharing o
   assert.equal(page.data.videoSharePreparing, true);
   assert.deepEqual(shareMenus, []);
   assert.equal(Object.keys(page.getFriendSharePayload()).length, 0);
-  assert.match(downloads[0].url, /\/contents\/content-0001\/versions\/1\/share-cover\?format=chat-cover$/);
+  assert.match(downloads[0].url, /\/contents\/content-0001\/versions\/1\/share-cover\?format=chat-cover&defer=1$/);
   downloads[0].success({ statusCode: 200, tempFilePath: 'wxfile://video-chat.jpg' });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(page.data.videoSharePreparing, false);
   assert.deepEqual(shareMenus, [], 'a finished cover must not reveal an untracked menu');
   assert.equal(page.getFriendSharePayload().imageUrl, 'wxfile://video-chat.jpg');
-  assert.match(downloads[1].url, /format=timeline-cover$/);
+  assert.match(downloads[1].url, /format=timeline-cover&defer=1$/);
   downloads[1].success({ statusCode: 200, tempFilePath: 'wxfile://video-moments.jpg' });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(page.onShareTimeline().imageUrl, 'wxfile://video-moments.jpg');

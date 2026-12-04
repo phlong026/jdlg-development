@@ -165,6 +165,28 @@ test('reader uses separate branded fallbacks when a note has no share image', ()
   assert.match(page.getTimelineSharePayload().imageUrl, /home-timeline-v2\.jpg$/);
 });
 
+test('a pending server video cover stops retrying when the reader is hidden', async () => {
+  const timers = [];
+  const { page, downloads } = posterReader({
+    trackingApi: { ORIGIN: 'https://example.test', ROOT: '/api/v1/miniprogram/tracking' },
+    setTimeout(callback, delay) { timers.push({ callback, delay }); },
+  });
+  const video = { kind: 'video', media_id: 'video-1', url: 'wxfile://video.mp4' };
+  page.data.content = { title: '旧视频' };
+  page.data.presentationView = { kind: 'video', media: [video] };
+  page.data.videoSharePreparing = true;
+  page.loadSequence = 1;
+  page.pageVisible = true;
+  const pending = page.prepareVideoShareFrame('video', video, 1, false);
+  downloads[0].success({ statusCode: 202, header: { 'Retry-After': '1' } });
+  assert.equal(timers[0].delay, 1000);
+  page.pageVisible = false;
+  timers[0].callback();
+  assert.equal(downloads.length, 1);
+  await pending;
+  assert.equal(page.data.videoSharePreparing, true);
+});
+
 test('a document renders the first page as a centered filled friend cover', async () => {
   const { page } = posterReader({
     shareImages: {

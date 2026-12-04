@@ -98,22 +98,30 @@ function noteShareSources(content: ReaderContent,media: ReaderMediaAsset[],docum
 function noteShareImageKey(options: Record<string,string|undefined>,content: ReaderContent,media: ReaderMediaAsset[],documentPages?: ReaderDocumentPage[]){
  return JSON.stringify([options.content_id,options.content_version,options.collection_id,options.collection_version,options.item_position,content.title,noteShareSources(content,media,documentPages)]);
 }
-function downloadNoteShareCover(id: string,version: number,timeline: boolean,video=false): Promise<string>{
- if(!trackingApi.ORIGIN||!trackingApi.ROOT||typeof wx.downloadFile!=='function'||!/^[A-Za-z0-9_-]{8,128}$/.test(id)||!Number.isSafeInteger(version)||version<1)return Promise.resolve('');
+function downloadNoteShareCover(id: string,version: number,timeline: boolean,video=false,isCurrent=()=>true,attempt=0): Promise<string>{
+ if(!isCurrent()||!trackingApi.ORIGIN||!trackingApi.ROOT||typeof wx.downloadFile!=='function'||!/^[A-Za-z0-9_-]{8,128}$/.test(id)||!Number.isSafeInteger(version)||version<1)return Promise.resolve('');
  const format=timeline?'timeline-cover':'chat-cover';
- const url=trackingApi.ORIGIN+trackingApi.ROOT+'/contents/'+id+'/versions/'+version+'/share-cover?format='+format;
+ const url=trackingApi.ORIGIN+trackingApi.ROOT+'/contents/'+id+'/versions/'+version+'/share-cover?format='+format+(video?'&defer=1':'');
  return new Promise<string>(resolve=>wx.downloadFile({
   url,timeout:video?VIDEO_SHARE_COVER_DOWNLOAD_TIMEOUT_MS:SHARE_COVER_DOWNLOAD_TIMEOUT_MS,
-  success:result=>resolve(result.statusCode===200?result.tempFilePath||'':''),
+  success:result=>{
+   if(result.statusCode===200){resolve(result.tempFilePath||'');return;}
+   if(video&&result.statusCode===202&&attempt<3&&isCurrent()){
+    const response=result as any,headers=response.header||response.headers||{},seconds=Number(headers['Retry-After']||headers['retry-after'])||1;
+    const delay=Math.max([1000,2000,3000][attempt],Math.min(3000,seconds*1000));
+    setTimeout(()=>void downloadNoteShareCover(id,version,timeline,true,isCurrent,attempt+1).then(resolve),delay);
+    return;
+   }
+   resolve('');
+  },
   fail:()=>resolve(''),
  })).catch(()=> '');
 }
-function prepareNoteShareCover(server: Promise<string>, render: ()=>Promise<string>): Promise<string>{
- if(typeof wx.createOffscreenCanvas!=='function')return server.then(image=>image||render());
+function prepareNoteShareCover(server: Promise<string>, render: ()=>Promise<string>, deferLocal: boolean): Promise<string>{
+ if(deferLocal||typeof wx.createOffscreenCanvas!=='function')return server.then(image=>image||render());
  return new Promise(resolve=>{
   let local: Promise<string>|undefined;
   const fit=()=>local??=Promise.resolve().then(render);
-  // Give the cached derivative a head start, then allow the local render to win.
   const timer=setTimeout(()=>{
    void fit().then(image=>{if(image)resolve(image);},()=>{});
   },SHARE_COVER_LOCAL_START_MS);
@@ -724,11 +732,11 @@ Page({
  },
  async prepareVideoShareFrame(frameKey: string, video: ReaderRenderedMedia, sequence: number, inCollection: boolean){
   const account=wx.getStorageSync('token');
-  const current=()=>sequence===this.loadSequence&&this.data.contentReady&&!this.managementPreview&&account===wx.getStorageSync('token');
+  const current=()=>sequence===this.loadSequence&&this.pageVisible!==false&&this.data.contentReady&&!this.managementPreview&&account===wx.getStorageSync('token');
   if(!current())return;
   const cached=this.videoShareFrame?.key===frameKey?this.videoShareFrame:null;
   const id=String(this.options.content_id||''),version=Number(this.options.content_version);
-  const serverFrame=cached||inCollection||!trackingApi.ORIGIN?'':await downloadNoteShareCover(id,version,false,true);
+  const serverFrame=cached||inCollection||!trackingApi.ORIGIN?'':await downloadNoteShareCover(id,version,false,true,current);
   if(!current())return;
   const shareImages=require('../../utils/shareImage');
   let chat=cached?.chat||serverFrame;
@@ -753,7 +761,7 @@ Page({
    chat,timeline:frame.timeline,chatPending:Promise.resolve(chat),
   };
   this.setData({videoSharePreparing:false,videoShareUnavailable:false});
-  const timelineCover: Promise<string>|null=serverFrame?downloadNoteShareCover(id,version,true,true)
+  const timelineCover: Promise<string>|null=serverFrame?downloadNoteShareCover(id,version,true,true,current)
    :localFrame?shareImages.prepareContentShareImage([localFrame],true):null;
   if(timelineCover)void timelineCover.then(timeline=>{
    if(!timeline||!current()||this.noteShareImages!==images)return;
@@ -763,6 +771,7 @@ Page({
  async prepareNoteShareImages(content: ReaderContent,media: ReaderRenderedMedia[],sequence: number,inCollection=false){
   if(sequence!==this.loadSequence||!this.data.contentReady||this.managementPreview)return;
   const documentPages=this.data.isDocument?this.data.documentPages:undefined;
+  const gallery=this.data.presentationView?.kind==='gallery';
   const key=noteShareImageKey(this.options,content,media,documentPages);
   const previous: ReaderShareImages | null | undefined=this.noteShareImages;
   const cached=previous?.key===key?previous:null;
@@ -780,7 +789,7 @@ Page({
    const render=()=>shareImages.prepareContentShareImage(sources,timeline);
    const image=inCollection||!trackingApi.ORIGIN
     ? await render()
-    : await prepareNoteShareCover(downloadNoteShareCover(id,version,timeline),render);
+    : await prepareNoteShareCover(downloadNoteShareCover(id,version,timeline),render,gallery);
    return image||await shareImages.prepareShareTitleImage(title,timeline);
   };
   const safePrepare=(timeline: boolean)=>prepare(timeline).catch((error: unknown)=>{
@@ -796,13 +805,20 @@ Page({
    images.chat=await images.chatPending;
    return;
   }
-  await Promise.all([
-   images.chatPending.then(imageUrl=>{images.chat=imageUrl;}),
-   (images.timeline?Promise.resolve(images.timeline):safePrepare(true)).then(imageUrl=>{
-    if(this.noteShareImages!==images||sequence!==this.loadSequence||!this.data.contentReady||!imageUrl)return;
-    images.timeline=imageUrl;
-   }),
-  ]);
+  const finishTimeline=async ()=>{
+   if(images.timeline)return;
+   const imageUrl=await safePrepare(true);
+   if(this.noteShareImages!==images||sequence!==this.loadSequence||!this.data.contentReady||this.pageVisible===false||!imageUrl)return;
+   images.timeline=imageUrl;
+  };
+  if(!gallery){
+   await Promise.all([images.chatPending.then(imageUrl=>{images.chat=imageUrl;}),finishTimeline()]);
+   return;
+  }
+  images.chat=await images.chatPending;
+  if(this.noteShareImages!==images||sequence!==this.loadSequence||!this.data.contentReady||this.pageVisible===false)return;
+  // Start the gallery's square cover after the friend cover is ready.
+  await finishTimeline();
  },
  noteShareImage(timeline: boolean){
   const ready=timeline?this.noteShareImages?.timeline:this.noteShareImages?.chat;
