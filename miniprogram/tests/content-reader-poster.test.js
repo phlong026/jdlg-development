@@ -165,9 +165,9 @@ test('legacy video shares the decoded frame and ignores an obsolete capture', as
   page.data.presentationView = { kind: 'video', media: [video] };
   page.data.videoSharePreparing = true;
   page.loadSequence = 1;
-  const old = page.prepareVideoShareFrame('old', video, 1, false);
+  const old = page.prepareVideoShareFrame('old', video, 1, false, true);
   page.loadSequence = 2;
-  const current = page.prepareVideoShareFrame('current', video, 2, false);
+  const current = page.prepareVideoShareFrame('current', video, 2, false, true);
   assert.equal(captures[0].current(), false);
   captures[0].resolve('wxfile://old.jpg');
   await old;

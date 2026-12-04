@@ -184,7 +184,7 @@ function layoutBlocks(document,assets,width,prefix,windowHeight){
   if(!asset)return {kind:'layout',html:missingVideo,key:prefix+'-'+index};
   if(asset.kind!=='video')throw new Error('原排版正文媒体类型无效');
   const url=usableUrl(asset);
-  if(!url&&!privateReader)return {kind:'layout',html:missingVideo,key:prefix+'-'+index};
+  if(!url&&!privateReader&&!asset.playback_source)return {kind:'layout',html:missingVideo,key:prefix+'-'+index};
   return {...asset,...articleMediaSize(asset,width,windowHeight),url,kind:'video',inlineArticle:true,key:prefix+'-'+index,domId:prefix+'-media-'+index,playerKey:prefix+'-player-'+index,errorKey:prefix+'Media'+index,style:part.style,className:part.className};
  });
 }

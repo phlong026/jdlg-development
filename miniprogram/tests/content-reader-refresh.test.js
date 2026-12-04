@@ -95,6 +95,8 @@ function harness(options = {}) {
     hideShareMenu() { shareMenus.push([]); }, showShareMenu({ menus }) { shareMenus.push(Array.from(menus)); }, nextTick(callback) { callback(); },
     getWindowInfo: () => ({ windowWidth: 400, windowHeight: 800, statusBarHeight: 20 }),
     createVideoContext: () => video,
+    createVideoDecoder: options.captureVideoFirstFrame ? () => ({}) : undefined,
+    createOffscreenCanvas: options.captureVideoFirstFrame ? () => ({}) : undefined,
     getStorageSync: key => options.storage?.[key] || null,
     navigateTo: options.navigateTo || (() => {}),
     downloadFile(request) {
@@ -118,7 +120,7 @@ function harness(options = {}) {
       : name.endsWith('/video-share-frame') ? { captureVideoFirstFrame: options.captureVideoFirstFrame || (async () => '') }
       : name.includes('content-presentation') ? require(path.join(root, 'utils/content-presentation'))
       : name.includes('article-document') ? { renderArticleDocument: () => [] }
-      : name.includes('phase3-api') ? { WORKBENCH: '/api/v1/miniprogram/workbench', request: options.workbenchRequest || (async path => { assert.equal(path, '/api/v1/miniprogram/workbench/contents/content-0001/versions/1'); return options.managedContent; }) }
+      : name.includes('phase3-api') ? { WORKBENCH: '/api/v1/miniprogram/workbench', workbenchVideoPlayback: options.workbenchVideoPlayback, request: options.workbenchRequest || (async path => { assert.equal(path, '/api/v1/miniprogram/workbench/contents/content-0001/versions/1'); return options.managedContent; }) }
       : { createVideoTracker: () => ({}) },
   });
   const page = Object.assign({}, definition, {
@@ -616,11 +618,14 @@ test('article reader renders downloaded backgrounds and inline images around the
     },
   });
   await page.loadContent();
+  await tick();
   assert.equal(page.data.contentReady, true);
   const [before, player, after] = page.data.articleBlocks;
   assert.match(before.html, /background-image:url.*wxfile:\/\/downloaded-background.*背景上的标题/);
   assert.equal(player.kind, 'video');
-  assert.equal(player.url, video);
+  assert.equal(player.url, '');
+  await page.playContentVideo({currentTarget:{dataset:{domId:player.domId,playerKey:player.playerKey}}});
+  assert.equal(page.data.articleBlocks[1].url,video);
   assert.match(after.html, /<img src="http:\/\/tmp\/downloaded-image"(?: style="[^"]*")?>/);
 });
 
@@ -659,6 +664,7 @@ test('reader keeps video copy when authenticated media fails and uses the authen
     },
   });
   await page.loadContent();
+  await tick();
   assert.equal(page.data.contentReady, true);
   assert.equal(page.data.presentationView.bodyText, '视频介绍');
   assert.equal(page.data.presentationView.poster, 'https://example.test/cover.jpg');
@@ -772,6 +778,7 @@ test('video reader starts on first visit and tracks when the player enters or ex
   });
   page.pageVisible = true;
   await page.loadContent();
+  await tick();
   const video = page.data.presentationView.media[0];
   const currentTarget = { dataset: { domId: video.domId, playerKey: video.playerKey, errorKey: video.errorKey } };
   assert.equal(video.width, 400);
@@ -784,6 +791,170 @@ test('video reader starts on first visit and tracks when the player enters or ex
   assert.equal(page.fullscreenMedia, video.playerKey);
   page.videoFullscreen({ currentTarget, detail: { fullScreen: false } });
   assert.equal(page.fullscreenMedia, '');
+});
+
+for (const presentation of ['video', 'article']) test('verified '+presentation+' copy renders before analytics, cover and media tickets settle', async () => {
+  const origin='https://api.jiadilingguang.com';
+  const mediaURL=(id)=>origin+'/api/v1/miniprogram/tracking/media/'+id;
+  let finishConfig;
+  const pending=new Map();
+  const video={media_id:'video-one',kind:'video',url:mediaURL('video-one')};
+  const media=presentation==='video'?[video]:[video,{media_id:'late-image',kind:'image',url:mediaURL('late-image')}];
+  const {page,signedMediaCalls}=harness({
+    apiOrigin:origin, confirmedAccess:true, storage:{token:'reader-account'},
+    refreshConfig:()=>new Promise(resolve=>{finishConfig=resolve;}),
+    issueMediaTicket:id=>new Promise(resolve=>pending.set(id,resolve)),
+    firstContent:{title:'先显示正文',body:'可立即阅读的文案',presentation,requires_login:true,cover:{media_id:'cover-one',url:mediaURL('cover-one')},media},
+  });
+  page.pageVisible=true;
+  const load=page.loadContent();
+  await tick();
+  assert.equal(page.data.contentReady,true);
+  assert.equal(page.data.content.title,'先显示正文');
+  assert.equal(page.renderedMedia().find(asset=>asset.kind==='video').url,'');
+  if(presentation==='article') {
+    assert.ok(!signedMediaCalls.includes('video-one'),'长文视频点击后才申请播放地址');
+    const inline=page.renderedMedia().find(asset=>asset.kind==='video');
+    void page.playContentVideo({currentTarget:{dataset:{domId:inline.domId,playerKey:inline.playerKey}}});
+    await tick();
+  }
+  assert.ok(signedMediaCalls.includes('video-one'));
+  pending.get('video-one')(origin+'/api/v1/shared-video/video-ticket?exp=9&sig=ticket');
+  await tick();
+  const ready=page.renderedMedia().find(asset=>asset.kind==='video');
+  assert.match(ready.url,/\/shared-video\//);
+  assert.equal(page.data.videoStarted[ready.playerKey],true);
+  finishConfig({enabled:false});
+  for (const [id,finish] of pending) if(id!=='video-one')finish(origin+'/api/v1/shared-image/'+id+'?exp=9&sig=ticket');
+  await load;
+});
+
+for (const preview of ['workbench_preview', 'management_preview']) test(preview+' uses the authorized playback endpoint and rejects a bare protected source', async () => {
+  const origin='https://api.jiadilingguang.com';
+  const raw=origin+'/api/v1/miniprogram/tracking/media/video-one';
+  const privateTicket=origin+'/api/v1/shared-video/workbench-ticket?exp=9&sig=ticket';
+  const authorized=[];
+  const {page,signedMediaCalls}=harness({
+    apiOrigin:origin,
+    managedContent:{title:'工作台视频',presentation:'video',body:'说明',media:[{media_id:'video-one',kind:'video',url:raw}]},
+    async workbenchVideoPlayback(id){
+      authorized.push(id);
+      if(authorized.length===1)throw Object.assign(new Error('temporarily unavailable'),{statusCode:503});
+      return {url:privateTicket};
+    },
+  });
+  page.pageVisible=true;
+  page.options[preview]='1';
+  page.managementPreview=preview==='management_preview';
+  await page.loadContent();
+  assert.equal(page.data.contentReady,true);
+  let video=page.mainVideo();
+  assert.equal(video.url,'');
+  const event={currentTarget:{dataset:{domId:video.domId,playerKey:video.playerKey}}};
+  await page.playContentVideo(event);
+  assert.equal(page.mainVideo().url,'');
+  await page.playContentVideo(event);
+  assert.equal(page.mainVideo().url,privateTicket);
+  assert.deepEqual(signedMediaCalls,[]);
+  assert.deepEqual(authorized,['video-one','video-one']);
+});
+
+test('opening a coverless video never downloads a local share frame on failed server lookup', async () => {
+  const downloads=[];
+  let captures=0;
+  const {page}=harness({
+    shareCover:request=>downloads.push(request),
+    captureVideoFirstFrame:async()=>{captures++;return '';},
+    firstContent:{title:'历史视频',presentation:'video',media:[{kind:'video',media_id:'video-one',url:'https://example.test/video.mp4'}]},
+  });
+  page.pageVisible=true;
+  await page.loadContent();
+  await tick();
+  downloads[0].fail({errMsg:'downloadFile:fail timeout'});
+  await tick();
+  assert.equal(captures,0);
+  assert.equal(page.data.videoShareUnavailable,true);
+});
+
+test('a mixed article warms each share cover once and requests the selected original separately', async () => {
+  const origin='https://api.jiadilingguang.com';
+  const raw=id=>origin+'/api/v1/miniprogram/tracking/media/'+id;
+  const downloads=[],previews=[],tickets=[];
+  const {page}=harness({
+    apiOrigin:origin, confirmedAccess:true, storage:{token:'reader-account'},
+    shareCover:request=>downloads.push(request),
+    previewImage:preview=>previews.push(preview),
+    issueMediaTicket:async id=>{
+      tickets.push(id);
+      return origin+'/api/v1/shared-image/'+id+'?exp=9&sig=ticket'+tickets.length;
+    },
+    firstContent:{title:'图文视频',body:'先阅读正文',presentation:'article',requires_login:true,
+      cover:{media_id:'cover-one',url:raw('cover-one')},
+      media:[{media_id:'video-one',kind:'video',url:raw('video-one')},...['first-image','second-image','third-image'].map(media_id=>({media_id,kind:'image',url:raw(media_id)}))]},
+  });
+  page.pageVisible=true;
+  await page.loadContent();
+  await tick();
+  const image=page.renderedMedia().find(asset=>asset.media_id==='first-image');
+  assert.match(image.url,/variant=preview/);
+  assert.equal(downloads.length,2,'one chat and one timeline cover may be in flight');
+  await page.openImage({type:'tap',currentTarget:{dataset:{mediaId:'first-image',tracking:false}}});
+  assert.equal(tickets.filter(id=>id==='first-image').length,2);
+  assert.match(previews[0].current,/\/shared-image\/first-image\?exp=9&sig=ticket\d+$/);
+});
+
+for(const statusCode of [401,403])test('a video playback ticket denial clears a previously verified protected note '+statusCode,async()=>{
+  const origin='https://api.jiadilingguang.com';
+  const {page}=harness({
+    apiOrigin:origin, confirmedAccess:true, storage:{token:'reader-account'},
+    signedMedia:{'video-one':Object.assign(new Error('denied'),{statusCode})},
+    firstContent:{title:'受保护视频',body:'说明',presentation:'video',requires_login:true,media:[{media_id:'video-one',kind:'video',url:origin+'/api/v1/miniprogram/tracking/media/video-one'}]},
+  });
+  page.pageVisible=true;
+  await page.loadContent();
+  await tick();
+  assert.equal(page.data.contentReady,false);
+  assert.equal(page.data.presentationView,null);
+});
+
+test('an account change or hide while a ticket is pending never installs it in the video player',async()=>{
+  const origin='https://api.jiadilingguang.com';
+  const storage={token:'reader-account'};
+  let finishTicket;
+  const {page,plays}=harness({
+    apiOrigin:origin, confirmedAccess:true, storage,
+    issueMediaTicket:()=>new Promise(resolve=>{finishTicket=resolve;}),
+    firstContent:{title:'受保护视频',body:'说明',presentation:'video',requires_login:true,media:[{media_id:'video-one',kind:'video',url:origin+'/api/v1/miniprogram/tracking/media/video-one'}]},
+  });
+  page.pageVisible=true;
+  await page.loadContent();
+  await tick();
+  page.pageVisible=false;
+  storage.token='different-account';
+  finishTicket(origin+'/api/v1/shared-video/old-ticket');
+  await tick();
+  assert.equal(page.mainVideo().url,'');
+  assert.equal(plays(),0);
+});
+
+test('a collection-protected video downloads only after a tap through its exact scoped URL',async()=>{
+  const origin='https://api.jiadilingguang.com';
+  const source=origin+'/api/v1/miniprogram/tracking/project-collections/collection-one/versions/1/items/0/media/video-one';
+  const reads=[];
+  const {page,signedMediaCalls}=harness({
+    apiOrigin:origin, confirmedAccess:true, storage:{token:'reader-account'}, readPath:/^\/project-collections\//,
+    resolveMedia:(value,signed)=>{reads.push([value,signed]);return 'wxfile://authorized-video.mp4';},
+    firstContent:{content_id:'content-0001',version:1,title:'合集授权视频',body:'说明',presentation:'video',requires_login:true,media:[{media_id:'video-one',kind:'video',url:source}]},
+  });
+  Object.assign(page.options,{collection_id:'collection-one',collection_version:'1',item_position:'0'});
+  page.pageVisible=true;
+  await page.loadContent();
+  assert.deepEqual(reads,[]);
+  const video=page.mainVideo();
+  await page.playContentVideo({currentTarget:{dataset:{domId:video.domId,playerKey:video.playerKey}}});
+  assert.deepEqual(reads,[[source,true]]);
+  assert.deepEqual(signedMediaCalls,[]);
+  assert.equal(page.mainVideo().url,'wxfile://authorized-video.mp4');
 });
 
 
