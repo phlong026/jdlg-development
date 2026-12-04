@@ -125,4 +125,41 @@ function ratioOptionsForMode(mode, serverRatios) {
   return ratios;
 }
 
-module.exports = { DEFAULT_LIMITS, normalizedReferences, validateReferences, providerVisibleReferencePrompt, validateCreation, billableFingerprint, isQuoteUsable, buildBatchRequest, ratioOptionsForMode };
+function ratioLabelsForMode(mode, ratios) {
+  return (Array.isArray(ratios) ? ratios : []).map(ratio => {
+    if (ratio !== 'adaptive') return ratio;
+    if (mode === 'first_frame' || mode === 'first_last_frame') return '跟随首帧';
+    if (mode === 'reference') return '智能适配';
+    return '自适应';
+  });
+}
+
+function referenceDisplayState(prompt, references, configuredLimits) {
+  const limits = Object.assign({}, DEFAULT_LIMITS, configuredLimits || {});
+  const items = normalizedReferences(references);
+  const counts = { image: 0, video: 0, audio: 0 };
+  const seconds = { video: 0, audio: 0 };
+  items.forEach(item => {
+    if (Object.prototype.hasOwnProperty.call(counts, item.type)) counts[item.type] += 1;
+    if (item.type === 'video' || item.type === 'audio') seconds[item.type] += Number(item.duration) || 0;
+  });
+  const totalRemaining = Math.max(0, Number(limits.total_max) - items.length);
+  const remainingSeconds = {
+    video: Math.max(0, Number(limits.video_total_duration_max) - seconds.video),
+    audio: Math.max(0, Number(limits.audio_total_duration_max) - seconds.audio),
+  };
+  const minDuration = Number(limits.media_duration_min) || 0;
+  const remaining = {
+    image: Math.min(totalRemaining, Math.max(0, Number(limits.image_max) - counts.image)),
+    video: remainingSeconds.video >= minDuration ? Math.min(totalRemaining, Math.max(0, Number(limits.video_max) - counts.video)) : 0,
+    audio: remainingSeconds.audio >= minDuration ? Math.min(totalRemaining, Math.max(0, Number(limits.audio_max) - counts.audio)) : 0,
+  };
+  const formatSeconds = value => Number.isInteger(value) ? String(value) : String(Number(value.toFixed(1)));
+  return {
+    referencePromptLength: Array.from(providerVisibleReferencePrompt(prompt, references)).length,
+    referenceRemaining: remaining,
+    referenceAllowanceLabel: `还可加 图片${remaining.image} · 视频${remaining.video}/${formatSeconds(remainingSeconds.video)}秒 · 音频${remaining.audio}/${formatSeconds(remainingSeconds.audio)}秒`,
+  };
+}
+
+module.exports = { DEFAULT_LIMITS, normalizedReferences, validateReferences, providerVisibleReferencePrompt, validateCreation, billableFingerprint, isQuoteUsable, buildBatchRequest, ratioOptionsForMode, ratioLabelsForMode, referenceDisplayState };

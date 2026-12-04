@@ -24,7 +24,7 @@ func NewAIVideoStudioStore(db *sql.DB) *AIVideoStudioStore { return &AIVideoStud
 func defaultAIVideoStudioLimits() map[string]int {
 	return map[string]int{
 		"max_concurrency": 3, "timeout_seconds": 900, "max_quantity": 1,
-		"max_duration_768p": 15, "max_duration_2k": 15,
+		"max_duration_768p": 30, "max_duration_2k": 15,
 		"max_reference_images": 8, "max_reference_videos": 3,
 		"max_reference_audios": 3, "max_reference_total": 12,
 	}

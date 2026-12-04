@@ -71,22 +71,25 @@ test('frame selection opens the device picker and uploads without opening my mat
   };
   const wx = {
     getStorageSync: () => 'token', showToast: value => toasts.push(value),
-    showActionSheet: options => options.success({ tapIndex: 0 }),
-    chooseMedia: options => options.success({ tempFiles: [{ tempFilePath: '/camera.jpg', size: 1024 }] }),
+    showActionSheet() { throw new Error('图片不应打开来源菜单'); },
+    chooseMedia: options => {
+      assert.deepEqual(options.sourceType, ['album']);
+      options.success({ tempFiles: [{ tempFilePath: '/album.jpg', size: 1024 }] });
+    },
     chooseMessageFile() { throw new Error('不应读取微信文件'); },
   };
   const definition = loadPage('generate', api, wx);
   const page = mount(definition, { first_frame_media_id: '', last_frame_media_id: '', firstFrame: {}, lastFrame: {} }, wx);
   page.chooseMaterial({ currentTarget: { dataset: { target: 'first_frame', type: 'image' } } });
   await tick();
-  assert.deepEqual(uploads, [{ path: '/camera.jpg', options: { type: 'image', name: undefined } }]);
+  assert.deepEqual(uploads, [{ path: '/album.jpg', options: { type: 'image', name: undefined } }]);
   assert.equal(page.data.first_frame_media_id, 'image-1');
   page.applyMaterial('first_frame', { media_id: 'video-1', media_type: 'video', url: 'https://example.com/video.mp4' });
   assert.equal(page.data.first_frame_media_id, 'image-1');
   assert.match(toasts.at(-1).title, /图片/);
 });
 
-test('reference image can upload from a WeChat file and keeps video and audio pickers available', async () => {
+test('reference image uploads from the album while video and audio pickers remain available', async () => {
   const picked = [], uploaded = [];
   const api = {
     uploadMedia: (path, _progress, options) => {
@@ -96,8 +99,11 @@ test('reference image can upload from a WeChat file and keeps video and audio pi
   };
   const wx = {
     getStorageSync: () => 'token', showToast() {},
-    showActionSheet: options => options.success({ tapIndex: options.itemList.length === 3 ? 2 : 1 }),
-    chooseMedia: options => { picked.push(options.mediaType[0]); options.success({ tempFiles: [{ tempFilePath: '/' + options.mediaType[0], size: 1024 }] }); },
+    showActionSheet: options => options.success({ tapIndex: 1 }),
+    chooseMedia: options => {
+      picked.push(options.mediaType[0] + '-' + options.sourceType.join(','));
+      options.success({ tempFiles: [{ tempFilePath: '/' + options.mediaType[0], size: 1024 }] });
+    },
     chooseMessageFile: options => { picked.push('wechat-' + options.extension[0]); options.success({ tempFiles: [{ path: '/wechat.jpg', name: 'wechat.jpg', size: 1024 }] }); },
   };
   const page = mount(loadPage('generate', api, wx), { activeTab: 'reference', mode: 'reference', references: [] }, wx);
@@ -108,8 +114,199 @@ test('reference image can upload from a WeChat file and keeps video and audio pi
   await tick();
   page.chooseMaterial({ currentTarget: { dataset: { target: 'reference', type: 'audio' } } });
   await tick();
-  assert.deepEqual(picked, ['wechat-jpg', 'wechat-mp4', 'wechat-mp3']);
+  assert.deepEqual(picked, ['image-album', 'wechat-mp4', 'wechat-mp3']);
   assert.deepEqual(uploaded.map(item => item.type), ['image', 'video', 'audio']);
+});
+
+test('the reference material menu lists only service-enabled types with remaining quota', () => {
+  const menus = [], routed = [];
+  const wx = {
+    getStorageSync: () => 'token', showToast() {},
+    showActionSheet(options) { menus.push(options); },
+  };
+  const page = mount(loadPage('generate', {}, wx), {
+    activeTab: 'reference', capabilities: { image_upload_enabled: true, media_upload_enabled: true },
+    referenceRemaining: { image: 0, video: 2, audio: 0 },
+  }, wx);
+  page.chooseMaterial = event => routed.push(event.currentTarget.dataset);
+  page.chooseReferenceMaterial();
+  assert.deepEqual(menus[0].itemList, ['视频']);
+  menus[0].success({ tapIndex: 0 });
+  assert.deepEqual(routed, [{ target: 'reference', type: 'video' }]);
+});
+
+test('the reference material menu keeps image video and audio order when all are available', () => {
+  let menu;
+  const wx = {
+    getStorageSync: () => 'token', showToast() {},
+    showActionSheet(options) { menu = options; },
+  };
+  const page = mount(loadPage('generate', {}, wx), {
+    activeTab: 'reference', capabilities: { image_upload_enabled: true, media_upload_enabled: true },
+    referenceRemaining: { image: 1, video: 1, audio: 1 },
+  }, wx);
+  page.chooseReferenceMaterial();
+  assert.deepEqual(menu.itemList, ['图片', '视频', '音频']);
+});
+
+test('the reference material menu explains when service capability or quota leaves no type', () => {
+  const toasts = [];
+  const wx = {
+    getStorageSync: () => 'token', showToast(options) { toasts.push(options); },
+    showActionSheet() { assert.fail('empty reference menu must not open'); },
+  };
+  const page = mount(loadPage('generate', {}, wx), {
+    activeTab: 'reference', capabilities: { image_upload_enabled: false, media_upload_enabled: true },
+    referenceRemaining: { image: 3, video: 0, audio: 0 },
+  }, wx);
+  page.chooseReferenceMaterial();
+  assert.match(toasts[0].title, /上限|暂不可用/);
+});
+
+test('a late reference material menu choice cannot cross tabs or accounts', () => {
+  let token = 'token', menu, pickerCalls = 0;
+  const wx = {
+    getStorageSync: () => token, showToast() {},
+    showActionSheet(options) { menu = options; },
+    chooseMedia() { pickerCalls += 1; }, chooseMessageFile() { pickerCalls += 1; },
+  };
+  const definition = loadPage('generate', {}, wx);
+  const page = mount(definition, {
+    activeTab: 'reference', capabilities: { image_upload_enabled: true, media_upload_enabled: true },
+    referenceRemaining: { image: 1, video: 1, audio: 1 },
+  }, wx);
+  page.chooseReferenceMaterial();
+  page.data.activeTab = 'creation';
+  menu.success({ tapIndex: 0 });
+  assert.equal(pickerCalls, 0);
+
+  page.data.activeTab = 'reference';
+  page.chooseReferenceMaterial();
+  token = 'another-account';
+  menu.success({ tapIndex: 0 });
+  assert.equal(pickerCalls, 0);
+});
+
+test('the open reference type menu invalidates the old quote and continues into the real image picker', async () => {
+  let menu, imagePicker, batches = 0;
+  const api = {
+    uploadMedia: () => ({ promise: Promise.resolve({ media_id: 'reference-image', media_type: 'image' }), cancel() {} }),
+    createBatch: async () => { batches += 1; return { batch_id: 'should-not-submit' }; },
+  };
+  const wx = {
+    getStorageSync: () => 'token', showToast() {},
+    showActionSheet(options) { menu = options; },
+    chooseMedia(options) { imagePicker = options; }, chooseMessageFile() {},
+  };
+  const page = mount(loadPage('generate', api, wx), {
+    activeTab: 'reference', mode: 'reference', reference_prompt: '参考庭院镜头',
+    capabilities: { enabled: true, image_upload_enabled: true, media_upload_enabled: true },
+    selectedModeEnabled: true, referenceRemaining: { image: 1, video: 0, audio: 0 },
+    quote: { quote_id: 'old-quote' }, quoteReady: true,
+  }, wx);
+  page.chooseReferenceMaterial();
+  assert.equal(page.data.choosingMedia, true);
+  assert.equal(page.data.quote, null);
+  assert.equal(page.data.quoteReady, false);
+  await page.generateVideo();
+  assert.equal(batches, 0);
+  menu.success({ tapIndex: 0 });
+  assert.ok(imagePicker, '类型选择成功后应衔接真实图片选择器');
+  imagePicker.success({ tempFiles: [{ tempFilePath: '/reference.jpg', size: 1024 }] });
+  await tick();
+  assert.equal(page.data.references[0].media_id, 'reference-image');
+});
+
+test('a late reference type menu success cannot survive same-tab draft switch or page re-entry', async () => {
+  let menu, pickerCalls = 0;
+  const api = { capabilities: () => new Promise(() => {}), pendingSubmission: () => null };
+  const wx = {
+    getStorageSync: () => 'token', showToast() {},
+    showActionSheet(options) { menu = options; },
+    chooseMedia() { pickerCalls += 1; }, chooseMessageFile() { pickerCalls += 1; },
+  };
+  const page = mount(loadPage('generate', api, wx), {
+    activeTab: 'reference', capabilities: { image_upload_enabled: true, media_upload_enabled: true },
+    referenceRemaining: { image: 1, video: 1, audio: 1 }, libraryTab: 'drafts',
+    libraryItems: [{ id: 'draft-new', name: '新草稿' }], draft_id: 'draft-old',
+  }, wx);
+  page._sessionEpoch = 1;
+  page._editVersion = 0;
+  page._savedEditVersion = 0;
+  page.restoreDraft = async () => {};
+  page.chooseReferenceMaterial();
+  const draftMenu = menu;
+  await page.selectLibraryItem({ currentTarget: { dataset: { index: 0 } } });
+  draftMenu.success({ tapIndex: 0 });
+  assert.equal(pickerCalls, 0);
+
+  page.setData({ activeTab: 'reference', referenceRemaining: { image: 1, video: 1, audio: 1 } });
+  page.chooseReferenceMaterial();
+  const oldPageMenu = menu;
+  page.onUnload();
+  page.onLoad({ kind: 'reference' });
+  page.setData({ activeTab: 'reference', capabilities: { image_upload_enabled: true, media_upload_enabled: true }, referenceRemaining: { image: 1, video: 1, audio: 1 } });
+  oldPageMenu.success({ tapIndex: 0 });
+  assert.equal(pickerCalls, 0);
+});
+
+test('cancelling the reference type menu releases its picker lock and permits reopening', () => {
+  const menus = [];
+  const wx = {
+    getStorageSync: () => 'token', showToast() {},
+    showActionSheet(options) { menus.push(options); },
+  };
+  const page = mount(loadPage('generate', {}, wx), {
+    activeTab: 'reference', capabilities: { image_upload_enabled: true, media_upload_enabled: true },
+    referenceRemaining: { image: 1, video: 0, audio: 0 },
+  }, wx);
+  page.chooseReferenceMaterial();
+  assert.equal(page.data.choosingMedia, true);
+  assert.equal(menus.length, 1);
+  page.chooseReferenceMaterial();
+  assert.equal(menus.length, 1);
+  menus[0].fail({ errMsg: 'showActionSheet:fail cancel' });
+  assert.equal(page.data.choosingMedia, false);
+  assert.equal(page._mediaPicker, null);
+  page.chooseReferenceMaterial();
+  assert.equal(menus.length, 2);
+  assert.equal(page.data.choosingMedia, true);
+});
+
+test('reference type menu keeps an in-flight new draft receipt while discarding its stale quote', async () => {
+  const save = deferred();
+  let menu, creates = 0, quotes = 0;
+  const api = {
+    createDraft: () => { creates += 1; return save.promise; },
+    quote: async () => { quotes += 1; return { quote_id: 'stale-reference-quote' }; },
+  };
+  const wx = {
+    getStorageSync: () => 'token', showToast() {},
+    showActionSheet(options) { menu = options; },
+  };
+  const page = mount(loadPage('generate', api, wx), {
+    activeTab: 'reference', mode: 'reference', reference_prompt: '已有参考描述',
+    capabilities: {
+      enabled: true, image_upload_enabled: true, media_upload_enabled: true,
+      resolutions: ['768p'], durations_by_resolution: { '768p': [5] },
+    },
+    selectedModeEnabled: true, referenceRemaining: { image: 1, video: 0, audio: 0 },
+  }, wx);
+  page.generationReady = () => true;
+  const quoting = page.refreshQuote();
+  assert.equal(page.data.quoting, true);
+  page.chooseReferenceMaterial();
+  assert.equal(page.data.quoting, true);
+  save.resolve({ draft_id: 'persisted-reference-draft', revision: 1 });
+  await quoting;
+  assert.equal(creates, 1);
+  assert.equal(quotes, 0);
+  assert.equal(page.data.draft_id, 'persisted-reference-draft');
+  assert.equal(page.data.revision, 1);
+  assert.equal(page.data.quoting, false);
+  assert.equal(page.data.quoteReady, false);
+  assert.equal(page.data.choosingMedia, true);
+  menu.fail({ errMsg: 'showActionSheet:fail cancel' });
 });
 
 test('unloading the editor cancels an active media upload and ignores its late result', async () => {
@@ -214,10 +411,10 @@ test('switching to another draft in the same page cancels the old upload and rej
 });
 
 test('material picking is blocked while restoring a draft or submitting a batch, but not by automatic quoting', () => {
-  let menus = 0;
+  let pickers = 0;
   const wx = {
     getStorageSync: () => 'token', showToast() {},
-    showActionSheet() { menus += 1; }, chooseMedia() {}, chooseMessageFile() {},
+    showActionSheet() {}, chooseMedia() { pickers += 1; }, chooseMessageFile() {},
   };
   const definition = loadPage('generate', {}, wx);
   for (const state of [{ draftLoading: true }, { submitting: true }, { inlineBatchId: 'batch-1' }]) {
@@ -227,7 +424,7 @@ test('material picking is blocked while restoring a draft or submitting a batch,
   }
   const page = mount(definition, { quoting: true }, wx);
   page.chooseMaterial({ currentTarget: { dataset: { target: 'first_frame', type: 'image' } } });
-  assert.equal(menus, 1);
+  assert.equal(pickers, 1);
   assert.equal(page.data.choosingMedia, true);
 });
 
@@ -243,7 +440,7 @@ test('a new draft persisted before image picking keeps its server identity witho
     showActionSheet() {}, chooseMedia() {}, chooseMessageFile() {},
   };
   const page = mount(loadPage('generate', api, wx), {
-    prompt: '已有描述', capabilities: { enabled: true }, selectedModeEnabled: true,
+    prompt: '已有描述', capabilities: { enabled: true, resolutions: ['768p'], durations_by_resolution: { '768p': [5] } }, selectedModeEnabled: true,
   }, wx);
   const quoting = page.refreshQuote();
   assert.equal(page.data.quoting, true);
@@ -272,7 +469,7 @@ test('an existing draft persisted before image picking keeps the advanced revisi
   };
   const page = mount(loadPage('generate', api, wx), {
     draft_id: 'draft-existing', revision: 5, prompt: '已有描述',
-    capabilities: { enabled: true }, selectedModeEnabled: true,
+    capabilities: { enabled: true, resolutions: ['768p'], durations_by_resolution: { '768p': [5] } }, selectedModeEnabled: true,
   }, wx);
   const quoting = page.refreshQuote();
   page.chooseMaterial({ currentTarget: { dataset: { target: 'first_frame', type: 'image' } } });
@@ -296,7 +493,7 @@ for (const outcome of ['succeeded', 'failed']) {
       showActionSheet() {}, chooseMedia() {}, chooseMessageFile() {},
     };
     const page = mount(loadPage('generate', api, wx), {
-      prompt: '已有描述', capabilities: { enabled: true }, selectedModeEnabled: true,
+      prompt: '已有描述', capabilities: { enabled: true, resolutions: ['768p'], durations_by_resolution: { '768p': [5] } }, selectedModeEnabled: true,
     }, wx);
     page.persistDraft = async () => ({ draft_id: 'old-draft', revision: 1 });
     const quoting = page.refreshQuote();

@@ -4,7 +4,8 @@
 const api = require('../../utils/ai-video-studio-api');
 const rules = require('../../utils/ai-video-studio');
 const { pickStudioUpload } = require('../../utils/ai-video-studio-upload-picker');
-const DEFAULT_DURATIONS = Array.from({ length: 12 }, (_, index) => index + 4);
+const MIN_DURATION = 4;
+const MAX_DURATION_BY_RESOLUTION = Object.freeze({ '768p': 30, '2k': 15 });
 
 function mediaPreview(item, type) {
   if (type === 'video') return item.poster_url || item.thumbnail_url || item.cover_url || '';
@@ -31,11 +32,14 @@ Page({
     name: '', prompt: '', reference_prompt: '', draft_id: '', revision: 0,
     first_frame_media_id: '', last_frame_media_id: '', firstFrame: {}, lastFrame: {}, references: [],
     ratio: '16:9', resolution: '768p', duration: 5, quantity: 1,
-    ratioOptions: ['16:9', '9:16'], resolutionOptions: ['768p'], durationOptions: DEFAULT_DURATIONS, quantityOptions: [1],
+    ratioOptions: ['16:9', '9:16'], resolutionOptions: ['768p'], durationOptions: [], quantityOptions: [1],
+    ratioOptionLabels: ['16:9', '9:16'],
     ratioIndex: 0, resolutionIndex: 0, durationIndex: 1, quantityIndex: 0,
-    ratioLabel: '16:9', resolutionLabel: '768P', durationLabel: '5秒', durationPreviewLabel: '', quantityLabel: '1条',
+    ratioLabel: '16:9', resolutionLabel: '768P', durationLabel: '待配置', durationPreviewLabel: '', durationRetired: false, durationReplacementLabel: '', quantityLabel: '1条',
     quote: null, quoteReady: false, quoteStatus: 'incomplete', quoteHint: '完善内容后显示预计费用',
     playingAudioID: '', loadingAudioID: '', audioPreviewError: '',
+    referencePromptLength: 0, referenceAllowanceLabel: '还可加 图片8 · 视频3/15秒 · 音频3/15秒',
+    referenceRemaining: { image: 8, video: 3, audio: 3 },
     choosingMedia: false, uploadingMedia: false, mediaUploadProgress: 0, mediaUploadError: '',
     inlineBatchId: '', inlineResultCollapsed: false, inlinePreviewVisible: false, polishTask: null,
     libraryTab: '', libraryItems: [], libraryLoading: false, libraryError: '', libraryMore: false,
@@ -125,11 +129,12 @@ Page({
     });
     const mode = this.data.mode;
     const parameters = this.parameterState(capabilities, mode, this.data.resolution, this.data, preserveDraft);
+    const limits = Object.assign({}, rules.DEFAULT_LIMITS, capabilities.reference_limits || {});
     this.setData(Object.assign({
-      capabilities, limits: Object.assign({}, rules.DEFAULT_LIMITS, capabilities.reference_limits || {}),
+      capabilities, limits,
       loadError: value ? '' : '暂时无法读取生成状态，可继续编辑草稿',
       modeOptions, selectedModeEnabled: this.modeEnabled(mode, modeOptions), quote: null, quoteReady: false,
-    }, parameters));
+    }, parameters, rules.referenceDisplayState(this.data.reference_prompt, this.data.references, limits)));
   },
   async retryCapabilities() {
     if (this.data.checkingCapabilities || this.data.saving || this.data.quoting || this.data.submitting || this.data.polishing) return;
@@ -160,23 +165,33 @@ Page({
     if (preserveDraft && ['768p', '2k'].includes(resolution) && !resolutions.includes(resolution)) resolutions.push(resolution);
     const nextResolution = resolutions.includes(resolution) ? resolution : resolutions[0];
     const ratios = rules.ratioOptionsForMode(mode, capabilities.ratios || ['16:9', '9:16', '1:1', 'adaptive']);
+    const maxDuration = MAX_DURATION_BY_RESOLUTION[nextResolution] || 0;
     const availableDurations = (capabilities.durations_by_resolution || {})[nextResolution];
-    const durations = availableDurations ? DEFAULT_DURATIONS.filter(value => availableDurations.includes(value)) : DEFAULT_DURATIONS;
+    const durations = Array.isArray(availableDurations)
+      ? Array.from(new Set(availableDurations.filter(value => Number.isSafeInteger(value) && value >= MIN_DURATION && value <= maxDuration))).sort((left, right) => left - right)
+      : [];
     const savedDuration = Number(previous && previous.duration);
-    const keepSavedDuration = preserveDraft && Number.isInteger(savedDuration) && savedDuration >= 4 && savedDuration <= 30;
+    const savedDurationAllowed = Number.isSafeInteger(savedDuration) && savedDuration >= MIN_DURATION && savedDuration <= maxDuration;
+    const keepSavedDuration = preserveDraft && savedDurationAllowed;
     const quantities = Array.from({ length: Number(capabilities.quantity_max || 1) }, (_, index) => index + 1);
     const ratio = ratios.includes(previous && previous.ratio) ? previous.ratio : ratios[0] || '';
+    const pricedFallback = durations.filter(value => value <= savedDuration).pop();
     const duration = keepSavedDuration || durations.includes(savedDuration) ? savedDuration
-      : durations.includes(5) ? 5 : durations[0] || 5;
+      : pricedFallback !== undefined ? pricedFallback
+        : durations.includes(5) ? 5 : durations[0] || (savedDurationAllowed ? savedDuration : Math.min(5, maxDuration || 5));
     const durationIndex = durations.findIndex(value => value >= duration);
+    const resolvedDurationIndex = durationIndex < 0 ? Math.max(0, durations.length - 1) : durationIndex;
+    const durationRetired = durations.length > 0 && !durations.includes(duration);
     const quantity = quantities.includes(Number(previous && previous.quantity)) ? Number(previous.quantity) : quantities[0];
     return {
       ratioOptions: ratios, resolutionOptions: resolutions, durationOptions: durations, quantityOptions: quantities,
+      ratioOptionLabels: rules.ratioLabelsForMode(mode, ratios),
       ratio, resolution: nextResolution, duration, quantity,
       ratioIndex: Math.max(0, ratios.indexOf(ratio)), resolutionIndex: Math.max(0, resolutions.indexOf(nextResolution)),
-      durationIndex: durationIndex < 0 ? Math.max(0, durations.length - 1) : durationIndex, quantityIndex: Math.max(0, quantities.indexOf(quantity)),
-      ratioLabel: ratio === 'adaptive' ? '原图比例' : ratio, resolutionLabel: String(nextResolution || '').toUpperCase(),
-      durationLabel: `${duration}秒`, durationPreviewLabel: '', quantityLabel: `${quantity}条`,
+      durationIndex: resolvedDurationIndex, quantityIndex: Math.max(0, quantities.indexOf(quantity)),
+      ratioLabel: rules.ratioLabelsForMode(mode, [ratio])[0] || '', resolutionLabel: String(nextResolution || '').toUpperCase(),
+      durationLabel: durations.length || preserveDraft ? `${duration}秒` : '待配置', durationPreviewLabel: '',
+      durationRetired, durationReplacementLabel: durationRetired ? `${durations[resolvedDurationIndex]}秒` : '', quantityLabel: `${quantity}条`,
     };
   },
   parameterPatch(mode, resolution) { return this.parameterState(this.data.capabilities, mode, resolution || this.data.resolution, this.data, !resolution || resolution === this.data.resolution); },
@@ -188,6 +203,14 @@ Page({
       const videoID = type === 'video' ? `ai-reference-video-${String(item.media_id || index).replace(/[^A-Za-z0-9_-]/g, '-')}` : '';
       return Object.assign({}, item, { position: index + 1, display_index: counts[type], video_dom_id: videoID });
     });
+  },
+  referenceState(patch) {
+    const next = patch || {};
+    return rules.referenceDisplayState(
+      Object.prototype.hasOwnProperty.call(next, 'reference_prompt') ? next.reference_prompt : this.data.reference_prompt,
+      Object.prototype.hasOwnProperty.call(next, 'references') ? next.references : this.data.references,
+      Object.prototype.hasOwnProperty.call(next, 'limits') ? next.limits : this.data.limits,
+    );
   },
 
   seedTabStates() {
@@ -220,7 +243,7 @@ Page({
     const mode = tab === 'reference' ? 'reference' : (saved.mode || 'text');
     const parameters = this.parameterState(this.data.capabilities, mode, saved.resolution, saved, true);
     this._editVersion += 1;
-    this.setData(Object.assign({}, saved, parameters, { activeTab: tab, mode, selectedModeEnabled: this.modeEnabled(mode), quote: null, error: '', notice: '' }));
+    this.setData(Object.assign({}, saved, parameters, this.referenceState(saved), { activeTab: tab, mode, selectedModeEnabled: this.modeEnabled(mode), quote: null, error: '', notice: '' }));
     this.scheduleAutoQuote();
   },
 
@@ -244,7 +267,7 @@ Page({
         firstFrame: normalizedMedia(draft.first_frame, 'image', draft.first_frame_media_id),
         lastFrame: normalizedMedia(draft.last_frame, 'image', draft.last_frame_media_id),
         selectedModeEnabled: this.modeEnabled(draft.mode), quote: null,
-      }));
+      }, rules.referenceDisplayState(draft.reference_prompt, references, this.data.limits)));
       this.seedTabStates();
       await this.hydrateDraftMedia(epoch, editVersion);
       if (!this.current(epoch) || editVersion !== (this._editVersion || 0)) return;
@@ -286,13 +309,14 @@ Page({
       else if (request.target === 'last') lastFrame = media;
       else references = references.map(item => item.media_id === request.mediaID ? Object.assign({}, media, { purpose: item.purpose, position: item.position, display_index: item.display_index }) : item);
     });
-    this.setData({ firstFrame, lastFrame, references: this.decorateReferences(references) });
+    references = this.decorateReferences(references);
+    this.setData(Object.assign({ firstFrame, lastFrame, references }, this.referenceState({ references })));
     if (failed) this.setData({ error: '部分素材详情加载失败，素材标识已保留；请重试进入草稿或重新选择素材' });
   },
 
   markEdited(patch) {
     this._editVersion = (this._editVersion || 0) + 1;
-    this.setData(Object.assign({}, patch, { quote: null, quoteReady: false, notice: '', error: '' }));
+    this.setData(Object.assign({}, patch, this.referenceState(patch), { quote: null, quoteReady: false, notice: '', error: '' }));
     this.scheduleAutoQuote();
   },
   inputField(event) { this.markEdited({ [event.currentTarget.dataset.field]: event.detail.value }); },
@@ -306,6 +330,67 @@ Page({
   applyCreationMode(firstID, lastID, extra) {
     const mode = this.derivedCreationMode(firstID, lastID);
     this.markEdited(Object.assign({}, extra, this.parameterPatch(mode), { mode, selectedModeEnabled: this.modeEnabled(mode) }));
+  },
+
+  chooseReferenceMaterial() {
+    if (!this.current() || this.data.activeTab !== 'reference') return;
+    if (this._mediaPicker || this._mediaUpload) {
+      wx.showToast({ title: '请等待当前素材处理完成', icon: 'none' });
+      return;
+    }
+    const availableChoices = () => {
+      const capabilities = this.data.capabilities || {};
+      const remaining = this.data.referenceRemaining || {};
+      return [
+        { type: 'image', label: '图片', enabled: capabilities.image_upload_enabled === true },
+        { type: 'video', label: '视频', enabled: capabilities.media_upload_enabled === true },
+        { type: 'audio', label: '音频', enabled: capabilities.media_upload_enabled === true },
+      ].filter(item => item.enabled && Number(remaining[item.type] || 0) > 0);
+    };
+    const choices = availableChoices();
+    if (!choices.length) {
+      wx.showToast({ title: '参考素材已达上限或上传暂不可用', icon: 'none' });
+      return;
+    }
+    const picker = { kind: 'reference_type', session: this.session(), tab: this.data.activeTab };
+    this._mediaPicker = picker;
+    this._quoteEpoch = (this._quoteEpoch || 0) + 1;
+    if (this._quoteTimer) clearTimeout(this._quoteTimer);
+    this._quoteTimer = null;
+    this.setData({
+      choosingMedia: true, mediaUploadError: '', quote: null, quoteReady: false,
+      quoteStatus: 'waiting', quoteHint: '素材选择完成后更新价格',
+    });
+    const current = () => this._mediaPicker === picker && this.ownsSession(picker.session) && this.data.activeTab === picker.tab;
+    const release = () => {
+      if (!current()) return;
+      this._mediaPicker = null;
+      this.setData({ choosingMedia: false });
+      this.scheduleAutoQuote();
+    };
+    try {
+      wx.showActionSheet({
+        itemList: choices.map(item => item.label),
+        success: result => {
+          const choice = choices[Number(result.tapIndex)];
+          if (!current() || !choice) return;
+          if (!availableChoices().some(item => item.type === choice.type)) {
+            this._mediaPicker = null;
+            this.setData({ choosingMedia: false });
+            wx.showToast({ title: '该类参考素材已达上限或暂不可用', icon: 'none' });
+            this.scheduleAutoQuote();
+            return;
+          }
+          this._mediaPicker = null;
+          this.setData({ choosingMedia: false });
+          this.chooseMaterial({ currentTarget: { dataset: { target: 'reference', type: choice.type } } });
+        },
+        fail: release,
+      });
+    } catch (_) {
+      release();
+      wx.showToast({ title: '暂时无法打开素材选择，请重试', icon: 'none' });
+    }
   },
 
   chooseMaterial(event) {
@@ -501,7 +586,7 @@ Page({
     const value = options?.[index];
     if (value === undefined) return;
     const patch = { [field]: value, [field + 'Index']: index };
-    if (field === 'ratio') patch.ratioLabel = value === 'adaptive' ? '原图比例' : value;
+    if (field === 'ratio') patch.ratioLabel = this.data.ratioOptionLabels?.[index] || value;
     if (field === 'resolution') Object.assign(patch, this.parameterState(this.data.capabilities, this.data.mode, value, this.data));
     if (field === 'quantity') patch.quantityLabel = `${value}条`;
     this.markEdited(patch);
@@ -519,6 +604,10 @@ Page({
   finishDurationDrag() {
     if (this.data.durationPreviewLabel) this.commitDuration({ detail: { value: this._durationDragIndex } });
   },
+  selectPricedDuration() {
+    if (this.data.submitting || !this.data.durationRetired || !this.data.durationOptions.length) return;
+    this.commitDuration({ detail: { value: this.data.durationIndex } });
+  },
   commitDuration(event) {
     this._durationDragIndex = undefined;
     const durationIndex = Number(event.detail.value);
@@ -528,7 +617,7 @@ Page({
       if (!this.data.quoteReady) this.scheduleAutoQuote();
       return;
     }
-    this.markEdited({ durationIndex, duration, durationLabel: `${duration}秒`, durationPreviewLabel: '' });
+    this.markEdited({ durationIndex, duration, durationLabel: `${duration}秒`, durationPreviewLabel: '', durationRetired: false, durationReplacementLabel: '' });
   },
 
   draftInput() {
@@ -579,9 +668,10 @@ Page({
   pricedParametersAvailable() {
     const { capabilities, resolution, duration } = this.data;
     const durations = capabilities.durations_by_resolution?.[resolution];
-    return DEFAULT_DURATIONS.includes(duration)
-      && (!capabilities.resolutions || capabilities.resolutions.includes(resolution))
-      && (!capabilities.durations_by_resolution || !!durations?.includes(duration));
+    const maxDuration = MAX_DURATION_BY_RESOLUTION[resolution] || 0;
+    return Array.isArray(capabilities.resolutions) && capabilities.resolutions.includes(resolution)
+      && Number.isSafeInteger(duration) && duration >= MIN_DURATION && duration <= maxDuration
+      && Array.isArray(durations) && durations.includes(duration);
   },
   generationReady() {
     return !this.data.inlineBatchId && !this.data.durationPreviewLabel && !this.data.choosingMedia && !this.data.uploadingMedia

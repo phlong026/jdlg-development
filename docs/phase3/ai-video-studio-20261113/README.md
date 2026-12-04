@@ -46,7 +46,9 @@
 | 业务采用 | `POST /media/:id/adopt/content`、`POST /media/:id/adopt/project-note` |
 | 后台 | `GET/PUT /config`、`GET /tasks`、`GET /tasks/:id`、`GET /ledger`、`POST /results/:id/reconcile` |
 
-在生成页点首帧、尾帧或参考图片，即可从相册、相机、微信聊天图片或微信文件选图。服务端返回当前账号的 `media_id` 后，页面才把图片填入对应位置。参考视频支持相册、相机和微信文件，参考音频从微信文件选择。
+首帧、尾帧与参考图片均从手机相册选取。参考页通过「添加参考素材」选择图片、视频或音频，已添加素材按顺序逐行显示，支持填写用途和移除。服务端返回当前账号的 `media_id` 后，页面才把素材填入对应位置。参考视频支持相册、相机和微信文件，参考音频从微信文件选择。
+
+文生、图生和参考生成共用服务端 `durations_by_resolution` 的可选时长。768P 最长 30 秒，2K 最长 15 秒。后台配置的时长上限和已启用的价格档位共同决定下发给设计师的选项。768P 的 16–30 秒使用独立长档价格。作为输入的参考音视频仍按单条 2–15 秒校验。
 
 上传使用 `POST /media/uploads` 的 multipart `file` 和 `rights` 字段，可附 `media_type` 和 `original_name`。图片上限为 10 MiB 和 4000 万像素，客户端发现超限会尝试一次压缩并复核。服务端通过文件内容识别手机 HEIC/HEIF 照片，复用工作台的 ImageMagick/libheif 转换为 JPEG，再校验尺寸并存储。转换依赖 `CONTENT_WORKBENCH_HEIF_ENABLED` 和可用的 HEIC 解码器。音视频上限为 50 MiB，单条时长 2–15 秒。MOV 转为 MP4，M4A、OGG 和 FLAC 音频转为 WAV。服务端按文件实际内容验证类型、时长及大小。
 

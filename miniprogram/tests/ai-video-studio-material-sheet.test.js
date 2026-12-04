@@ -207,7 +207,7 @@ test('native material sheet renders image-only uploads for frames and all three 
   assert.doesNotMatch(render('', capable), /上传图片|我的素材/);
 });
 
-test('local reference upload can select an image, video or recording from WeChat files', async () => {
+test('reference images open the album directly while video and audio keep their existing sources', async () => {
   for (const type of ['image', 'video', 'audio']) {
     let picker;
     let menu;
@@ -217,7 +217,15 @@ test('local reference upload can select an image, video or recording from WeChat
       capabilities: { image_upload_enabled: true, media_upload_enabled: true },
       native: {
         showActionSheet(options) { menu = options; },
-        chooseMedia() { assert.fail('wrong source'); },
+        chooseMedia(options) {
+          if (type === 'image') {
+            assert.deepEqual(plain(options.mediaType), ['image']);
+            assert.deepEqual(plain(options.sourceType), ['album']);
+            picker = options;
+            return;
+          }
+          assert.fail('wrong source');
+        },
         chooseMessageFile(options) { picker = options; },
       },
       api: {
@@ -228,42 +236,55 @@ test('local reference upload can select an image, video or recording from WeChat
       },
     });
     h.instance.chooseUpload(event({ type }));
-    if (type !== 'audio') {
+    if (type === 'video') {
       assert.ok(menu.itemList.includes('从微信文件选择'));
-      menu.success({ tapIndex: type === 'image' ? 2 : 1 });
+      menu.success({ tapIndex: 1 });
     } else {
-      assert.ok(picker.extension.includes('m4a'));
+      assert.equal(menu, undefined);
+      if (type === 'audio') assert.ok(picker.extension.includes('m4a'));
     }
-    if (type === 'image') {
-      assert.ok(picker.extension.includes('heic'));
-      assert.ok(picker.extension.includes('HEIC'));
-    }
-    picker.success({ tempFiles: [{ path: '/chat/file', name: '素材', size: 8000 }] });
+    picker.success({ tempFiles: [type === 'image'
+      ? { tempFilePath: '/album/file', name: '素材', size: 8000 }
+      : { path: '/chat/file', name: '素材', size: 8000 }] });
     await tick();
-    assert.deepEqual(uploaded, { filePath: '/chat/file', type, name: '素材' });
+    assert.deepEqual(uploaded, { filePath: type === 'image' ? '/album/file' : '/chat/file', type, name: '素材' });
     assert.equal(h.events[0].detail.item.media_type, type);
   }
 });
 
-test('an ordinary image sent in chat is selectable separately from a WeChat file', async () => {
-  let menu, picker;
+test('image selection never offers camera or WeChat sources', async () => {
+  let picker;
   const h = runtime({
     target: 'reference', capabilities: { image_upload_enabled: true },
     native: {
-      showActionSheet(options) { menu = options; },
-      chooseMedia() { assert.fail('wrong source'); },
-      chooseMessageFile(options) { picker = options; },
+      showActionSheet() { assert.fail('image must not open a source menu'); },
+      chooseMedia(options) { picker = options; },
+      chooseMessageFile() { assert.fail('image must not open WeChat files'); },
     },
-    api: { uploadMedia: () => ({ promise: Promise.resolve(media('chat-image', 'image')), cancel() {} }) },
+    api: { uploadMedia: () => ({ promise: Promise.resolve(media('album-image', 'image')), cancel() {} }) },
   });
   h.instance.chooseUpload(event({ type: 'image' }));
-  assert.deepEqual(plain(menu.itemList), ['从相册或相机选择', '从微信聊天图片选择', '从微信文件选择']);
-  menu.success({ tapIndex: 1 });
-  assert.equal(picker.type, 'image');
-  assert.equal(picker.extension, undefined);
-  picker.success({ tempFiles: [{ path: '/chat/photo.jpg', size: 1024 }] });
+  assert.deepEqual(plain(picker.sourceType), ['album']);
+  picker.success({ tempFiles: [{ tempFilePath: '/album/photo.jpg', size: 1024 }] });
   await tick();
-  assert.equal(h.events[0].detail.item.media_id, 'chat-image');
+  assert.equal(h.events[0].detail.item.media_id, 'album-image');
+});
+
+test('older WeChat image picker fallback is restricted to the album', async () => {
+  let picker;
+  const h = runtime({
+    target: 'first_frame', capabilities: { image_upload_enabled: true },
+    native: {
+      chooseImage(options) { picker = options; },
+      chooseMessageFile() { assert.fail('image fallback must not open WeChat files'); },
+    },
+    api: { uploadMedia: () => ({ promise: Promise.resolve(media('legacy-album-image', 'image')), cancel() {} }) },
+  });
+  h.instance.chooseUpload(event({ type: 'image' }));
+  assert.deepEqual(plain(picker.sourceType), ['album']);
+  picker.success({ tempFilePaths: ['/album/legacy.jpg'], tempFiles: [{ path: '/album/legacy.jpg', size: 1024 }] });
+  await tick();
+  assert.equal(h.events[0].detail.item.media_id, 'legacy-album-image');
 });
 
 test('oversize image shows a readable limit before the upload starts', async () => {

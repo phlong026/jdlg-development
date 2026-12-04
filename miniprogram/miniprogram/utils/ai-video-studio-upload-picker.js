@@ -61,7 +61,9 @@ function pickStudioUpload(native, type, current, onFile, onFinish) {
   function fail(error, source) {
     const reason = String(error?.errMsg || error?.message || '');
     if (/cancel/i.test(reason)) { onFinish(); return; }
-    onFinish(String(source).startsWith('chat')
+    onFinish(type === 'image'
+      ? '无法打开相册，请检查相册权限后重试'
+      : String(source).startsWith('chat')
       ? '无法读取微信聊天素材，请检查权限后重试'
       : '无法打开相册或相机，请检查相册、相机权限，或从微信文件选择');
   }
@@ -72,7 +74,7 @@ function pickStudioUpload(native, type, current, onFile, onFinish) {
       count: 1,
       async success(result) {
         if (!current()) return;
-        const file = result.tempFiles?.[0];
+        const file = result.tempFiles?.[0] || (result.tempFilePaths?.[0] ? { tempFilePath: result.tempFilePaths[0] } : null);
         if (!(file?.tempFilePath || file?.path)) { onFinish('未读取到素材文件，请重新选择'); return; }
         if (type !== 'image' && Number(file.size) > 50 * (1 << 20)) { onFinish('素材不能超过 50 MB'); return; }
         try {
@@ -87,25 +89,28 @@ function pickStudioUpload(native, type, current, onFile, onFinish) {
       fail: error => fail(error, source),
     };
     try {
-      if (source === 'chat-image') {
-        native.chooseMessageFile({ ...options, type: 'image' });
-      } else if (source === 'chat-file') {
+      if (source === 'chat-file') {
         native.chooseMessageFile({ ...options, type: 'file', extension: extensions[type] });
+      } else if (type === 'image' && typeof native.chooseMedia !== 'function' && typeof native.chooseImage === 'function') {
+        native.chooseImage({ ...options, sourceType: ['album'], sizeType: ['compressed'] });
       } else {
-        native.chooseMedia({ ...options, mediaType: [type], sourceType: ['album', 'camera'],
+        native.chooseMedia({ ...options, mediaType: [type], sourceType: type === 'image' ? ['album'] : ['album', 'camera'],
           ...(type === 'image' ? { sizeType: ['compressed'] } : { maxDuration: 15 }) });
       }
     } catch (error) { fail(error, source); }
   }
 
+  if (type === 'image') {
+    if (typeof native.chooseMedia === 'function' || typeof native.chooseImage === 'function') choose('album');
+    else onFinish('当前微信版本无法打开相册，请更新微信后重试');
+    return;
+  }
   if (type === 'audio' || typeof native.chooseMedia !== 'function') { choose('chat-file'); return; }
   if (typeof native.showActionSheet !== 'function' || typeof native.chooseMessageFile !== 'function') { choose('album'); return; }
   try {
     native.showActionSheet({
-      itemList: type === 'image'
-        ? ['从相册或相机选择', '从微信聊天图片选择', '从微信文件选择']
-        : ['从相册或相机选择', '从微信文件选择'],
-      success: result => choose(type === 'image' && result.tapIndex === 1 ? 'chat-image' : result.tapIndex > 0 ? 'chat-file' : 'album'),
+      itemList: ['从相册或相机选择', '从微信文件选择'],
+      success: result => choose(result.tapIndex > 0 ? 'chat-file' : 'album'),
       fail: error => fail(error, 'album'),
     });
   } catch (error) { fail(error, 'album'); }
