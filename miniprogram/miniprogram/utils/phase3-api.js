@@ -135,6 +135,7 @@ async function getSharedProjectNoteMediaPlayback(token, id) {
   return Object.assign({}, playback, { url: url.startsWith('/') ? ORIGIN + url : url });
 }
 function openSharedProjectNote(token, eventID) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/open'), 'POST', { event_id: eventID, acknowledged: true }); }
+function viewSharedProjectNote(token, eventID) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/views'), 'POST', { event_id: eventID, profile_confirmed: true }); }
 function addSharedProjectNoteFeedback(token, text, key, satisfaction) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/feedback'), 'POST', { text, idempotency_key: key, satisfaction: satisfaction || '' }); }
 function confirmSharedProjectNote(token, key) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/confirm'), 'POST', { idempotency_key: key }); }
 
@@ -311,7 +312,7 @@ module.exports = {
   createProjectInvitation, listProjectInvitations, revokeProjectInvitation, revokeAllProjectInvitations, getProjectInvitation, applyProjectInvitation, listProjectJoinRequests, approveProjectJoinRequest,
   listProjectNoteMembers, listProjectNoteVersionShares, revokeProjectNoteMember,
   setProjectNoteConfirmer, copyProjectNote, deleteProjectNoteProject, deleteProjectNote, createProjectNote, saveProjectNote, freezeProjectNoteVersion, createProjectNoteShare,
-  revokeProjectNoteShare, resolveProjectNoteFeedback, getSharedProjectNote, openSharedProjectNote,
+  revokeProjectNoteShare, resolveProjectNoteFeedback, getSharedProjectNote, openSharedProjectNote, viewSharedProjectNote,
   addSharedProjectNoteFeedback, confirmSharedProjectNote, downloadSharedProjectNoteMedia, getSharedProjectNoteMediaPlayback,
   uploadProjectNoteMedia,
   getProjectNoteVersion, downloadProjectNoteMedia, downloadProjectNoteWord, downloadSharedProjectNoteWord,

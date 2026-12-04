@@ -109,8 +109,9 @@ function openProfileGate(clearSession, requireFullProfile = false) {
   }
   const page = activePage();
   if (!page || GATE_ROUTES.has(page.route)) return;
+  if (page.requestPrivateNoteLogin?.()) return;
   if (typeof page.onProfileAccessBlocked === 'function') page.onProfileAccessBlocked();
-  // 分享页已经挂载同一套登录与资料补全卡片，优先原地恢复，避免再叠加独立登录页。
+  // 其它受保护页面使用其已挂载的资料面板。
   if (checkInlineProfileGate(page, requireFullProfile)) return;
   if (page.__accessRedirecting) return;
   page.__accessRedirecting = true;

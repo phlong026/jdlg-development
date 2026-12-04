@@ -1,6 +1,7 @@
 // @ts-nocheck
 'use strict';
 const api = require('../../utils/project-packages-api');
+const { sendRenderedShareView, cancelRenderedShareView } = require('../../utils/private-share-view');
 const { renderArticleDocument } = require('../../utils/article-document');
 const { fitNoteMedia, fitNoteBlocks, groupNoteImages, noteVideoMetadata } = require('../../utils/project-note-media');
 
@@ -45,30 +46,38 @@ Page({
   data: {
     loading: true, busy: false, loginRequired: false, error: '', notice: '', pageView: 'directory',
     directory: null, versionView: null, media: [], articleBlocks: [], feedbackText: '', satisfaction: '',
-    mediaGroups: [], galleryPositions: {},
-    readAcknowledged: false, confirmed: false, mediaFailuresCount: 0,
+    mediaGroups: [], imageDownloads: [], galleryPositions: {},
+    confirmed: false, mediaFailuresCount: 0,
   },
   onLoad(options) {
     wx.hideShareMenu();
     this._packageToken = String(options && options.pps || '').trim();
+    this._directoryView = null;
+    this._packageViewAttempts = new Set();
     this._visible = true;
-    this._receiptIDs = new Map(); this._acknowledgedVersions = new Set(); this._confirmAttempts = new Map();
+    this._confirmAttempts = new Map();
     this._feedbackDrafts = new Map(); this._feedbackAttempts = new Map(); this._feedbackDraftKey = '';
   },
   onShow() {
     const token = String(wx.getStorageSync('token') || '');
-    if (!token) { this.clearProtected(); this.setData({ loading: false, loginRequired: true }); return; }
     const accountChanged = token !== this._accountToken;
     if (accountChanged) {
+      this.cancelPackageViewRetries();
+      this._packageViewAttempts = new Set();
+      this._directoryView = null;
       this._accountToken = token; this._epoch = (this._epoch || 0) + 1;
-      this._receiptIDs = new Map(); this._acknowledgedVersions = new Set(); this._confirmAttempts = new Map();
+      this._confirmAttempts = new Map();
     }
+    if (!token) { this.clearProtected(); this.setData({ loading: false, loginRequired: true }); return; }
     this._visible = true;
     this.clearProtected(!accountChanged);
     return this.loadDirectory();
   },
-  onHide() { this._visible = false; this._epoch = (this._epoch || 0) + 1; this.clearProtected(true); },
-  onUnload() { this._visible = false; this._epoch = (this._epoch || 0) + 1; this.clearProtected(); },
+  onHide() { this.cancelPackageViewRetries(); this._visible = false; this._epoch = (this._epoch || 0) + 1; this.clearProtected(true); },
+  onUnload() { this.cancelPackageViewRetries(); this._packageViewAttempts?.clear(); this._visible = false; this._epoch = (this._epoch || 0) + 1; this.clearProtected(); },
+  cancelPackageViewRetries() {
+    for (const attempt of this._packageViewAttempts || []) cancelRenderedShareView(attempt);
+  },
   feedbackDraftKey(versionView) {
     const version = versionView && versionView.version;
     if (!version || !version.version_id || !this._accountToken) return '';
@@ -87,9 +96,9 @@ Page({
     this._versionRequest = (this._versionRequest || 0) + 1;
     this._feedbackDraftKey = '';
     this.setData({
-      directory: null, versionView: null, media: [], mediaGroups: [], galleryPositions: {}, articleBlocks: [], pageView: 'directory',
+      directory: null, versionView: null, media: [], mediaGroups: [], imageDownloads: [], galleryPositions: {}, articleBlocks: [], pageView: 'directory',
       feedbackText: '', satisfaction: '',
-      readAcknowledged: false, confirmed: false, mediaFailuresCount: 0, notice: '', error: '', loginRequired: false, loading: true, busy: false,
+      confirmed: false, mediaFailuresCount: 0, notice: '', error: '', loginRequired: false, loading: true, busy: false,
     });
   },
   current(epoch) { return this._visible && epoch === this._epoch && this._accountToken === String(wx.getStorageSync('token') || ''); },
@@ -100,7 +109,11 @@ Page({
     try {
       const directory = await api.getSharedProjectPackage(this._packageToken);
       if (!this.current(epoch)) return;
-      this.setData({ directory, loading: false, pageView: 'directory' });
+      this._directoryView = this._directoryView || { eventID: eventID() };
+      this._packageViewAttempts.add(this._directoryView);
+      this.setData({ directory, loading: false, pageView: 'directory' }, () => {
+        this.reportPackageView(directory, '', this._directoryView, epoch);
+      });
     } catch (error) {
       if (this.current(epoch)) {
         if ([401, 403, 404].includes(Number(error.statusCode))) this.clearProtected();
@@ -146,17 +159,37 @@ Page({
       this.rememberFeedbackDraft();
       this._feedbackDraftKey = this.feedbackDraftKey(versionView);
       const draft = this._feedbackDrafts.get(this._feedbackDraftKey) || { text: '', satisfaction: '' };
-      this.setData({ versionView, media, mediaGroups: groupNoteImages(media, media, windowInfo), galleryPositions: {}, articleBlocks, pageView: 'version', feedbackText: draft.text, satisfaction: draft.satisfaction, busy: false, mediaFailuresCount: mediaFailureCount(media), notice: mediaFailureCount(media) ? '部分素材加载失败，可重试；正文仍可阅读。' : '', confirmed: !!versionView.confirmation, readAcknowledged: this._acknowledgedVersions.has(versionKey) });
+      this.setData({ versionView, media, imageDownloads: media.filter(item => item.kind === 'image').map(item => item.media_id), mediaGroups: groupNoteImages(media, media, windowInfo), galleryPositions: {}, articleBlocks, pageView: 'version', feedbackText: draft.text, satisfaction: draft.satisfaction, busy: false, mediaFailuresCount: mediaFailureCount(media), notice: mediaFailureCount(media) ? '部分素材加载失败，可重试；正文仍可阅读。' : '', confirmed: !!versionView.confirmation }, () => {
+        if (request === this._versionRequest && versionKey === versionID) {
+          const attempt = { eventID: eventID() };
+          this._packageViewAttempts.add(attempt);
+          this.reportPackageView(versionView.package, versionID, attempt, epoch);
+        }
+      });
     } catch (error) { if (this.current(epoch) && request === this._versionRequest) {
       if ([401, 403, 404].includes(Number(error.statusCode))) { this.clearProtected(); this.setData({ loading: false, error: error.message || '方案暂不可访问', loginRequired: Number(error.statusCode) === 401 }); }
       else this.setData({ busy: false, notice: error.message || '方案加载失败' });
     } }
   },
+  reportPackageView(directory, versionID, attempt, epoch) {
+    const delivery = directory && directory.delivery;
+    if (!delivery || !delivery.delivery_id || !attempt) return;
+    const isCurrent = () => {
+      const userID = Number(wx.getStorageSync('userInfo')?.id || 0);
+      const identity = this.__privateNoteIdentity;
+      if (!this.current(epoch) || !identity || identity.shareToken !== this._packageToken ||
+          identity.token !== this._accountToken || identity.userID !== userID || userID <= 0 ||
+          userID === Number(delivery.sharer_id) || this.data.directory?.delivery?.delivery_id !== delivery.delivery_id) return false;
+      return versionID ? this.data.pageView === 'version' && this.data.versionView?.version?.version_id === versionID
+        : this.data.pageView === 'directory';
+    };
+    return sendRenderedShareView(attempt, isCurrent, id => api.viewSharedProjectPackage(this._packageToken, versionID, id));
+  },
   handleBack() {
     this._versionRequest = (this._versionRequest || 0) + 1;
     if (this.data.pageView === 'version') {
       this.rememberFeedbackDraft(); this._feedbackDraftKey = '';
-      this.setData({ pageView: 'directory', versionView: null, media: [], mediaGroups: [], galleryPositions: {}, articleBlocks: [], mediaFailuresCount: 0, feedbackText: '', satisfaction: '', notice: '', busy: false });
+      this.setData({ pageView: 'directory', versionView: null, media: [], mediaGroups: [], imageDownloads: [], galleryPositions: {}, articleBlocks: [], mediaFailuresCount: 0, feedbackText: '', satisfaction: '', notice: '', busy: false });
       return;
     }
     wx.navigateBack();
@@ -212,20 +245,6 @@ Page({
       this.setData({ versionView: Object.assign({}, this.data.versionView, { confirmation }), confirmed: true, busy: false, notice: '已确认当前固定版本。' });
     } catch (error) { if (this.current(epoch) && request === this._versionRequest) this.setData({ busy: false, notice: error.message || '版本确认失败' }); }
   },
-  async acknowledgeRead() {
-    const version = this.data.versionView && this.data.versionView.version;
-    if (!version || this.data.readAcknowledged || this.data.busy) return;
-    const epoch = this._epoch, request = this._versionRequest;
-    const versionID = String(version.version_id || '');
-    if (!this._receiptIDs.has(versionID)) this._receiptIDs.set(versionID, eventID());
-    this.setData({ busy: true, notice: '' });
-    try {
-      await api.acknowledgeSharedProjectPackage(this._packageToken, versionID, this._receiptIDs.get(versionID));
-      if (!this.current(epoch) || request !== this._versionRequest) return;
-      this._acknowledgedVersions.add(versionID);
-      this.setData({ readAcknowledged: true, busy: false, notice: '已发送阅读回执。' });
-    } catch (error) { if (this.current(epoch) && request === this._versionRequest) this.setData({ busy: false, notice: error.message || '回执发送失败' }); }
-  },
   openImage(event) {
     const asset = this.data.media.find(item => item.media_id === String(event.currentTarget.dataset.id || '') && item.kind === 'image');
     if (asset) wx.previewImage({ current: asset.local_path, urls: [asset.local_path], showmenu: false });
@@ -266,6 +285,6 @@ Page({
     const failuresLeft = mediaFailureCount(media);
     this.setData({ media, mediaGroups: groupNoteImages(media, media, windowInfo), articleBlocks, mediaFailuresCount: failuresLeft, notice: failuresLeft ? '视频仍无法播放，请稍后重试。' : '视频已重新加载。' });
   },
-  goLogin() { wx.navigateTo({ url: '/pages/login/login' }); },
+  goLogin() { if (this.requestPrivateNoteLogin?.()) return; wx.navigateTo({ url: '/pages/login/login' }); },
   retry() { return this.data.pageView === 'version' && this.data.versionView ? null : this.loadDirectory(); },
 });

@@ -44,7 +44,15 @@
     </view>
 
     <view class="login-profile-card" hidden="{{!completingProfile}}">
-      <nickname-guard id="nicknameGuard" embedded="{{true}}" bind:completed="onNicknameCompleted" bind:skipped="onNicknameSkipped" bind:authrequired="onProfileAuthRequired" />
+      <nickname-guard
+        id="nicknameGuard"
+        embedded="{{true}}"
+        usage-text="{{shareView ? '此方案的设计师会看到你的头像、昵称和查看时间' : ''}}"
+        confirm-text="{{shareView ? '确认并查看' : ''}}"
+        bind:completed="onNicknameCompleted"
+        bind:skipped="onNicknameSkipped"
+        bind:authrequired="onProfileAuthRequired"
+      />
     </view>
 
     <!-- 暂时只展示微信登录入口，保留其他登录方式以便后续恢复。 -->

@@ -58,3 +58,13 @@ test('package feedback confirmation receipt and media remain exact-version bound
   assert.equal(calls[3].options.header.signedPath, '/api/v1/miniprogram/project-packages/shared/package-token/versions/version-one/media/media-one');
   assert.doesNotMatch(calls[3].options.url, /[?&](?:token|authorization)=/i);
 });
+
+test('directory and version visits send independent events without acknowledging anything', async () => {
+  const { api, calls } = loadAPI();
+  await api.viewSharedProjectPackage('a/b', '', 'directory-event');
+  await api.viewSharedProjectPackage('a/b', 'v/2', 'version-event');
+  assert.deepEqual(calls.map(c => [c.method, c.route, { ...c.body }]), [
+    ['POST', '/api/v1/miniprogram/project-packages/shared/a%2Fb/views', { event_id: 'directory-event', profile_confirmed: true }],
+    ['POST', '/api/v1/miniprogram/project-packages/shared/a%2Fb/versions/v%2F2/views', { event_id: 'version-event', profile_confirmed: true }],
+  ]);
+});

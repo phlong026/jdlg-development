@@ -40,6 +40,7 @@ function pageHarness(name, api, wxOverrides = {}) {
     if (id === '../../utils/phase3-api' || id === '../../utils/project-member-api' || id === '../../utils/customer-link-api') return api;
     if (id === '../../utils/article-document') return require(path.join(root, 'utils/article-document.js'));
     if (id === '../../utils/content-presentation') return require(path.join(root, 'utils/content-presentation.js'));
+    if (id === '../../utils/private-share-view') return require(path.join(root, 'utils/private-share-view.js'));
     if (id === '../../utils/project-note-media') return require(path.join(root, 'utils/project-note-media.js'));
     if (id === '../../utils/shareImage') return require(path.join(root, 'utils/shareImage.js'));
     if (id === '../../utils/ai-stream') return wxOverrides.aiStream || { startAIStream: () => ({ abort() {} }) };
@@ -80,6 +81,18 @@ test('member pagination API signs the same project search contract in JS and TS'
     assert.equal(parsed.searchParams.get('q'), '张女士');
     assert.equal(request.method, 'GET');
     assert.equal(request.header.signedPath, parsed.pathname + parsed.search);
+  }
+});
+
+test('named private-note view API uses its own endpoint and confirmed-profile payload in JS and TS', async () => {
+  for (const extension of ['js', 'ts']) {
+    const { api, calls } = loadAPI({}, extension);
+    await api.viewSharedProjectNote('share/one', 'view-event-one');
+    const request = calls[0].options;
+    assert.equal(new URL(request.url).pathname, '/api/v1/miniprogram/project-notes/shared/share%2Fone/views');
+    assert.equal(request.method, 'POST');
+    assert.deepEqual(JSON.parse(JSON.stringify(request.data)), { event_id: 'view-event-one', profile_confirmed: true });
+    assert.match(request.header.signedPath, /\/shared\/share%2Fone\/views$/);
   }
 });
 
@@ -839,17 +852,6 @@ test('temporary operation failures preserve input without extra access requests'
   assert.match(page.data.notice, /暂时无法导出/);
 });
 
-test('an unauthorized read receipt clears content and does not retry invalid credentials', async () => {
-  let calls = 0;
-  const page = authorizedSharedReader({ openSharedProjectNote: async () => { calls++; throw Object.assign(new Error('请先登录'), { statusCode: 401 }); } });
-  page._openEventID = 'receipt-one';
-  await page.acknowledgeRead();
-  assert.equal(calls, 1);
-  assert.equal(page.data.loginRequired, true);
-  assert.equal(page.data.view, null);
-  assert.equal(page.data.acknowledgingRead, false);
-});
-
 test('media retry session failure blocks a previously started Word download', async () => {
   let finishWord, opened = 0;
   const page = authorizedSharedReader({
@@ -1359,60 +1361,6 @@ test('designer ignores account A project response after switching to account B',
   assert.equal(page.data.ownerID, '');
 });
 
-test('shared note sends a named receipt only on an explicit action and retries one stable event id', async () => {
-  const openIDs = [];
-  const api = {
-    getSharedProjectNote: async () => ({
-      project: { project_id: 'project-one', name: '张宅', confirmer_id: 101 },
-      share: { share_id: 'share-one', share_token: 'opaque-private-token' },
-      version: { version_id: 'version-one', title: '已冻结版本', body_format: 'article_v2', body: '{"schema":1,"blocks":[{"kind":"paragraph","text":"只读正文"}]}', media: [] }, can_confirm: false,
-    }),
-    openSharedProjectNote: async (_token, id) => { openIDs.push(id); if (openIDs.length === 1) throw new Error('temporary'); return {}; },
-  };
-  const page = pageHarness('projectnoteview', api);
-  page.onLoad({ pns: 'opaque-private-token' });
-  await page.loadShared();
-  assert.equal(page.data.view.version.version_id, 'version-one');
-  assert.equal(page.data.canConfirm, false);
-  assert.equal(openIDs.length, 0);
-  await page.acknowledgeRead();
-  await page.reportOpen();
-  assert.equal(openIDs.length, 2);
-  assert.equal(openIDs[0], openIDs[1]);
-});
-
-test('account switch rotates open event and old pending completion cannot clear the new account attempt', async () => {
-  let token = 'account-a', resolveA;
-  const calls = [];
-  const view = { project: { project_id: 'project-one', name: '张宅' }, share: { share_id: 'share-one' }, version: { version_id: 'version-one', title: '固定版本', body_format: 'plain', body: '正文', media: [] }, can_confirm: false };
-  const page = pageHarness('projectnoteview', {
-    getSharedProjectNote: async () => view,
-    openSharedProjectNote: async (_share, eventID) => {
-      calls.push({ token, eventID });
-      if (token === 'account-a') return new Promise(resolve => { resolveA = resolve; });
-      return {};
-    },
-  }, { getStorageSync: key => key === 'token' ? token : '' });
-  page.onLoad({ pns: 'opaque-private-token' });
-  page._accountToken = token; page._epoch = 1; page.setData({ view });
-  page._feedbackAttempt = { signature: 'account-a-feedback', text: '私密反馈', key: 'old-key' };
-  const pendingA = page.reportOpen();
-  await Promise.resolve();
-  token = 'account-b';
-  page.onShow();
-  await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(calls.length, 1);
-  await page.acknowledgeRead();
-  assert.equal(calls.length, 2);
-  assert.notEqual(calls[0].eventID, calls[1].eventID);
-  assert.equal(calls[1].token, 'account-b');
-  assert.equal(page._feedbackAttempt, null);
-  resolveA({});
-  await pendingA;
-  assert.equal(page._openSent, true);
-  assert.equal(page._openPending, null);
-});
-
 test('project metadata update sends the selected revision and preserves confirmed as a server-owned state', async () => {
   const calls = [];
   const page = pageHarness('projectnotes', { updateProjectNoteProject: async (id, patch) => { calls.push({ id, patch }); return { project_id: id, ...patch, revision: 8, status: 'confirmed' }; } });
@@ -1915,6 +1863,17 @@ test('Word opens the selected fixed version and late download cannot open across
   assert.deepEqual(requested, [['project-one', 'version-one']]); assert.equal(opened.length, 0);
 });
 
+test('designer Word preview disables the native forwarding menu', async () => {
+  const opened = [];
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteWord: async () => '/tmp/designer-v1.docx',
+  }, { openDocument: options => { opened.push(options); options.success(); } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ selectedProject: { project_id: 'project-one' }, frozenVersion: { version_id: 'version-one' } });
+  await page.exportProjectNoteWord();
+  assert.equal(opened[0].showMenu, false);
+});
+
 test('shared Word download opens only after success and image saving reauthorizes original bytes', async () => {
   const opened = [], saved = [], downloads = [];
   const page = pageHarness('projectnoteview', {
@@ -1924,11 +1883,140 @@ test('shared Word download opens only after success and image saving reauthorize
   page.onLoad({ pns: 'private-share-one' }); page._accountToken = 'session-token'; page._epoch = 1;
   page.setData({ view: { version: { version_id: 'version-one' } }, media: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/old-cache.png' }, { media_id: 'video-one', kind: 'video' }] });
   await page.exportSharedProjectNoteWord();
-  assert.equal(opened[0].filePath, '/tmp/shared-v1.docx'); assert.equal(opened[0].fileType, 'docx'); assert.equal(opened[0].showMenu, true);
+  assert.equal(opened[0].filePath, '/tmp/shared-v1.docx'); assert.equal(opened[0].fileType, 'docx'); assert.equal(opened[0].showMenu, false);
   await page.saveOriginalImage({ currentTarget: { dataset: { id: 'image-one' } } });
   await page.saveOriginalImage({ currentTarget: { dataset: { id: 'video-one' } } });
   assert.deepEqual(saved, ['/tmp/rechecked-original.png']);
   assert.deepEqual(downloads, [['word', 'private-share-one'], ['image', 'private-share-one', 'image-one']]);
+});
+
+test('private reader reports a named view only after the confirmed body is rendered', async () => {
+  const reported = [];
+  let acknowledged = 0;
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', sharer_id: 202 }, version: { version_id: 'version-one', body_format: 'plain', body: '客户正文', media: [] } };
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => view,
+    viewSharedProjectNote: async (token, id) => { reported.push([token, id]); },
+    openSharedProjectNote: async () => { acknowledged += 1; },
+  });
+  page.onLoad({ pns: 'private-share-one' });
+  page._accountToken = 'session-token';
+  page.__privateNoteIdentity = { shareToken: 'private-share-one', token: 'session-token', userID: 101 };
+  let renderDone;
+  page.setData = function setData(values, done) { Object.assign(this.data, values); if (done) renderDone = done; };
+  const loading = page.loadShared();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.view.version.body, '客户正文');
+  assert.equal(reported.length, 0);
+  renderDone();
+  await loading;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reported.length, 1);
+  assert.equal(reported[0][0], 'private-share-one');
+  assert.match(reported[0][1], /^project-note-view-/);
+  assert.equal(acknowledged, 0);
+});
+
+test('named view requires the exact confirmed account and excludes designer and member reading', async () => {
+  const scenarios = [
+    { identity: { shareToken: 'other-share', token: 'session-token', userID: 101 }, sharer: 202 },
+    { identity: { shareToken: 'private-share-one', token: 'other-account', userID: 101 }, sharer: 202 },
+    { identity: { shareToken: 'private-share-one', token: 'session-token', userID: 999 }, sharer: 202 },
+    { identity: { shareToken: 'private-share-one', token: 'session-token', userID: 101 }, sharer: 101 },
+  ];
+  for (const scenario of scenarios) {
+    let reports = 0;
+    const page = pageHarness('projectnoteview', {
+      getSharedProjectNote: async () => ({ share: { share_id: 'share-one', sharer_id: scenario.sharer }, version: { version_id: 'version-one', body_format: 'plain', body: '正文', media: [] } }),
+      viewSharedProjectNote: async () => { reports += 1; },
+    });
+    page.onLoad({ pns: 'private-share-one' });
+    page._accountToken = 'session-token';
+    page.__privateNoteIdentity = scenario.identity;
+    await page.loadShared();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(reports, 0);
+  }
+
+  let memberReports = 0;
+  const member = pageHarness('projectnoteview', {
+    version: async () => ({ project: { project_id: 'project-one' }, version: { version_id: 'version-one', body_format: 'plain', body: '成员正文', media: [] } }),
+    viewSharedProjectNote: async () => { memberReports += 1; },
+  });
+  member.onLoad({ project_id: 'project-one' });
+  member._memberVersionID = 'version-one';
+  member.__privateNoteIdentity = { shareToken: 'private-share-one', token: 'session-token', userID: 101 };
+  await member.loadShared();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(memberReports, 0);
+});
+
+test('failed named view retries with the same idempotency id after same-account revalidation', async () => {
+  const eventIDs = [];
+  const view = { share: { share_id: 'share-one', sharer_id: 202 }, version: { version_id: 'version-one', revision: 1, body_format: 'plain', body: '正文', media: [] } };
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => view,
+    viewSharedProjectNote: async (_token, eventID) => {
+      eventIDs.push(eventID);
+      if (eventIDs.length === 1) throw new Error('network interrupted');
+    },
+  });
+  page.onLoad({ pns: 'private-share-one' });
+  page._accountToken = 'session-token';
+  page.__privateNoteIdentity = { shareToken: 'private-share-one', token: 'session-token', userID: 101 };
+  await page.loadShared();
+  await new Promise(resolve => setImmediate(resolve));
+  await page.revalidateShared();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(eventIDs.length, 2);
+  assert.equal(eventIDs[0], eventIDs[1]);
+});
+
+test('account switch invalidates an in-flight named view before the new identity reports', async () => {
+  let token = 'account-a', finishFirst;
+  const eventIDs = [];
+  const view = { share: { share_id: 'share-one', sharer_id: 202 }, version: { version_id: 'version-one', revision: 1, body_format: 'plain', body: '正文', media: [] } };
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => view,
+    viewSharedProjectNote: async (_share, eventID) => {
+      eventIDs.push(eventID);
+      if (eventIDs.length === 1) return new Promise(resolve => { finishFirst = resolve; });
+    },
+  }, { getStorageSync: key => key === 'token' ? token : key === 'userInfo' ? { id: 101 } : '' });
+  page.onLoad({ pns: 'private-share-one' });
+  page._accountToken = token;
+  page.__privateNoteIdentity = { shareToken: 'private-share-one', token, userID: 101 };
+  await page.loadShared();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(eventIDs.length, 1);
+
+  page._feedbackAttempt = { key: 'old-account-key' };
+  token = 'account-b';
+  await page.onShow();
+  assert.equal(page._feedbackAttempt, null);
+  finishFirst();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(eventIDs.length, 1);
+
+  page.__privateNoteIdentity = { shareToken: 'private-share-one', token, userID: 101 };
+  await page.revalidateShared();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(eventIDs.length, 2);
+  assert.notEqual(eventIDs[0], eventIDs[1]);
+});
+
+test('private share login delegates to the profile gate before generic navigation', () => {
+  const navigations = [];
+  const page = pageHarness('projectnoteview', {}, { navigateTo: options => navigations.push(options.url) });
+  page.onLoad({ pns: 'private-share-one' });
+  let requested = 0;
+  page.requestPrivateNoteLogin = () => { requested += 1; return true; };
+  page.goLogin();
+  assert.equal(requested, 1);
+  assert.deepEqual(navigations, []);
+  page.requestPrivateNoteLogin = () => false;
+  page.goLogin();
+  assert.deepEqual(navigations, ['/pages/login/login?from=share-view']);
 });
 
 test('failed shared export or revoked original image never opens or saves a cached file', async () => {
@@ -4782,7 +4870,7 @@ test('private preview shows return-to-edit only to the real sharer', async () =>
 test('sender preview hides recipient collaboration panels while recipients keep them', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectnoteview/projectnoteview.wxml'), 'utf8');
   assert.match(template, /title="\{\{canReturnToEditor \? '发送预览' : '方案详情'\}\}"/);
-  for (const label of ['阅读回执', '下载当前固定版本', '反馈给设计师', '此版本完整协作记录', '方案版本确认']) {
+  for (const label of ['下载当前固定版本', '反馈给设计师', '此版本完整协作记录', '方案版本确认']) {
     const position = template.indexOf(label);
     assert.notEqual(position, -1, `missing recipient panel: ${label}`);
     const openingView = template.lastIndexOf('<view', position);

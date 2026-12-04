@@ -15,12 +15,12 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const untilReady = async (page, tries = 20) => { for (let i = 0; i < tries && !page.data.contentReady; i++) await settle(); };
 const direct = { content_id: 'content_one', content_version: '1', st: 'original_share' };
 
-function runtime({ failShares = false, accepted = false, deferScene = false, deferConfig = false, deferAccountEntry = false, profileGate = false, presentation = 'article', customerActions = false, manager = false, alreadyFavorite = false, contentStatus = () => 200 } = {}) {
+function runtime({ failShares = false, accepted = false, deferScene = false, deferConfig = false, deferAccountEntry = false, deferReaderRender = false, profileGate = false, presentation = 'article', customerActions = false, manager = false, alreadyFavorite = false, contentStatus = () => 200 } = {}) {
   let pageDefinition, appDefinition, currentPage, mono = 1000;
   const storage = accepted ? { share_tracking_consent_v1: { version: 'v1' } } : {};
   const reads = [];
   const navigations = [], navigationRequests = [], favorites = [];
-  const entries = [], events = [], shares = [], pendingScenes = [], pendingConfigs = [], pendingAccountEntries = [], modals = [], shownMenus = [];
+  const entries = [], events = [], shares = [], pendingScenes = [], pendingConfigs = [], pendingAccountEntries = [], pendingReaderRenders = [], modals = [], shownMenus = [];
   const configuration = { enabled: true, consent_version: 'v1', privacy_notice: notice };
   if(accepted) storage.share_tracking_consent_choice_v1={accepted:true,explicit:true,version:'v1',notice};
   const ok = (request, data) => request.success({ statusCode: 200, data: { code: 0, data } });
@@ -137,13 +137,19 @@ function runtime({ failShares = false, accepted = false, deferScene = false, def
   });
   const page = {
     ...pageDefinition, route, data: JSON.parse(JSON.stringify(pageDefinition.data)),
-    setData(value, callback) { Object.assign(this.data, value); if (callback) callback.call(this); }
+    setData(value, callback) {
+      Object.assign(this.data, value);
+      if (!callback) return;
+      if (deferReaderRender && value.contentReady === true) pendingReaderRenders.push(() => callback.call(this));
+      else callback.call(this);
+    }
   };
   currentPage = page;
   return {
     adapter, page, entries, events, shares, reads, storage, modals, pendingScenes, pendingConfigs, shownMenus, navigations, navigationRequests, favorites,
     advance(ms) { mono += ms; },
     releaseAccountEntry(overrides) { assert.ok(pendingAccountEntries.length, 'the original signed /entry is in flight'); pendingAccountEntries.shift()(overrides); },
+    finishReaderRender() { assert.ok(pendingReaderRenders.length, 'the reader render callback is pending'); pendingReaderRenders.shift()(); },
     // 阅读器就绪流程会重发 /config，解析全部待定请求
     resolveConfig() { while (pendingConfigs.length) ok(pendingConfigs.shift(), configuration); },
     async mount(options = direct) { page.onLoad({ ...options }); page.onShow(); page.onReady(); await settle(); },
@@ -175,6 +181,41 @@ for (const options of [direct, { scene: sceneA }]) {
     assert.equal(t.views().at(-1).share_id, 'share:original_share');
   });
 }
+
+for (const presentation of ['article', 'video']) {
+  test('public ' + presentation + ' reader reports once immediately after its first body render', async () => {
+    const t = runtime({ accepted: true, presentation, deferReaderRender: true });
+    await t.mount(direct);
+    await untilReady(t.page);
+    assert.equal(t.page.data.contentReady, true);
+    assert.equal(t.entries.length, 0, 'data assignment alone is not proof that the body rendered');
+    assert.equal(t.views().length, 0);
+
+    t.finishReaderRender();
+    await settle();
+    assert.equal(t.entries.length, 1);
+    assert.equal(t.entries[0].share_token, 'original_share');
+    assert.equal(t.views().length, 1);
+    assert.equal(t.views()[0].share_id, 'share:original_share');
+    assert.equal(t.events.filter(event => event.event_type === 'page_view').length, 1, 'the first view reaches the existing batch endpoint immediately');
+    assert.equal(t.adapter.getSDK().queueForTest().filter(row => row.event.event_type === 'page_view').length, 0);
+
+    t.page.setData({ notice: 'unrelated rerender' });
+    await settle();
+    assert.equal(t.entries.length, 1);
+    assert.equal(t.views().length, 1, 'rerendering the same visible body is idempotent');
+  });
+}
+
+test('a private pns token never enters the public reader tracking SDK', async () => {
+  const t = runtime({ accepted: true });
+  await t.mount({ pns: 'private-project-note-token' });
+  await settle();
+  assert.equal(t.page.data.contentReady, false);
+  assert.equal(t.entries.length, 0);
+  assert.equal(t.views().length, 0);
+  assert.equal(JSON.stringify(t.events).includes('private-project-note-token'), false);
+});
 
 test('an existing ordinary link opens without recording a visit and can renew sharing explicitly', async () => {
   const t=runtime({accepted:true});

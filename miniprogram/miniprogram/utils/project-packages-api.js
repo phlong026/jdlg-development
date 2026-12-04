@@ -32,6 +32,10 @@ function getSharedProjectPackage(token) {
 function getSharedProjectPackageVersion(token, versionID) {
   return api.request(sharedPath(token, '/versions/' + pathID(versionID)));
 }
+function viewSharedProjectPackage(token, versionID, eventID) {
+  const suffix = versionID ? '/versions/' + pathID(versionID) : '';
+  return api.request(sharedPath(token, suffix + '/views'), 'POST', { event_id: eventID, profile_confirmed: true });
+}
 async function getSharedProjectPackageMediaPlayback(token, versionID, mediaID) {
   const playback = await api.request(sharedPath(token, '/versions/' + pathID(versionID) + '/media/' + pathID(mediaID) + '/playback'), 'POST', {});
   const url = String(playback && playback.url || '');
@@ -64,6 +68,6 @@ module.exports = {
   MANAGE, SHARED, mutationKey: api.mutationKey,
   getProjectPackageProject, saveProjectPackageDraft, previewProjectPackage, publishProjectPackage,
   revokeProjectPackageDelivery, getProjectPackageHistory,
-  getSharedProjectPackage, getSharedProjectPackageVersion, downloadSharedProjectPackageMedia, getSharedProjectPackageMediaPlayback,
+  getSharedProjectPackage, getSharedProjectPackageVersion, viewSharedProjectPackage, downloadSharedProjectPackageMedia, getSharedProjectPackageMediaPlayback,
   addSharedProjectPackageFeedback, confirmSharedProjectPackageVersion, acknowledgeSharedProjectPackage,
 };

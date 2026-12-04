@@ -1977,7 +1977,7 @@ Page({
     try {
       const filePath = await api.downloadProjectNoteWord(project.project_id, version.version_id);
       if (!selected()) return;
-      await new Promise((resolve, reject) => wx.openDocument({ filePath, fileType: 'docx', showMenu: true, success: resolve, fail: () => reject(new Error('Word 文件打开失败，请重试')) }));
+      await new Promise((resolve, reject) => wx.openDocument({ filePath, fileType: 'docx', showMenu: false, success: resolve, fail: () => reject(new Error('Word 文件打开失败，请重试')) }));
       if (selected()) this.setData({ busy: false, notice: '已打开所选固定版本的 Word 文件。' });
     } catch (error) { if (selected()) this.setData({ busy: false, error: error.message || 'Word 导出失败' }); }
   },

@@ -1,6 +1,7 @@
 // @ts-nocheck
 'use strict';
 const api = require('../../utils/phase3-api');
+const { sendRenderedShareView, cancelRenderedShareView } = require('../../utils/private-share-view');
 const { renderArticleDocument } = require('../../utils/article-document');
 const { fitNoteMedia, fitNoteBlocks, groupNoteImages, noteVideoMetadata } = require('../../utils/project-note-media');
 
@@ -28,7 +29,7 @@ const shareErrorOf = error => {
   return { loginRequired: false, text: SHARE_ERROR.network };
 };
 const satisfactionLabels = { very_satisfied: '非常满意', needs_adjustment: '基本满意，需要调整', unsatisfied: '不太满意' };
-const eventID = () => 'project-note-open-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+const viewEventID = () => 'project-note-view-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
 const feedbackRows = view => {
   const replies = new Map();
   for (const resolution of view && view.resolutions || []) replies.set(resolution.feedback_id, String(resolution.reply || ''));
@@ -98,7 +99,7 @@ Page({
   data: {
     loading: true, busy: false, loginRequired: false, error: '', notice: '', memberMode: false, memberDirectory: null, memberNextCursor: '',
     activityTypes: [{ key: 'feedbacks', label: '反馈意见' }, { key: 'resolutions', label: '处理记录' }, { key: 'confirmations', label: '确认记录' }], activityType: 'feedbacks', activityIndex: 0, activityItems: [], activityPage: 0, activityCursors: [''], activityNextCursor: '', activityLoaded: false, activityLoading: false,
-    satisfaction: '', readAcknowledged: false, acknowledgingRead: false,
+    satisfaction: '',
     view: null, memberDirectory: null, articleBlocks: [], media: [], attachments: [], feedbackRows: [], feedbackText: '', canConfirm: false, confirmed: false, shareReady: false, canReturnToEditor: false,
     mediaGroups: [], galleryPositions: {},
   },
@@ -107,14 +108,16 @@ Page({
     this._shareToken = String(options && options.pns || '').trim();
     this._memberProjectID = String(options && options.project_id || '').trim();
     this.setData({ memberMode: !!this._memberProjectID });
-    this._openEventID = eventID();
+    this._namedViewAttempt = null;
     this._visible = true;
   },
   onShow() {
     const token = String(wx.getStorageSync('token') || '');
     if (token !== this._accountToken) {
+      cancelRenderedShareView(this._namedViewAttempt);
       this._accountToken = token; this._epoch = (this._epoch || 0) + 1;
-      this._openEventID = eventID(); this._openSent = false; this._openPending = null; this._feedbackAttempt = null;
+      this._feedbackAttempt = null;
+      this._namedViewAttempt = null;
       this.clearProtected();
     }
     this._visible = true;
@@ -123,14 +126,15 @@ Page({
     return this.data.view ? this.revalidateShared() : this.loadShared();
   },
   onHide() {
+    cancelRenderedShareView(this._namedViewAttempt);
     this.pauseRenderedVideos();
     this.stopReaderMedia();
     this._visible = false; this._epoch = (this._epoch || 0) + 1; this._openingImage = null;
     // 切后台后旧操作不会再写回，三个操作锁必须复位，避免返回时永久 loading。
-    this.setData({ acknowledgingRead: false, activityLoading: false, busy: false });
+    this.setData({ activityLoading: false, busy: false });
     wx.hideShareMenu();
   },
-  onUnload() { this.pauseRenderedVideos(); this._visible = false; this._epoch = (this._epoch || 0) + 1; this.clearProtected(); },
+  onUnload() { cancelRenderedShareView(this._namedViewAttempt); this._namedViewAttempt = null; this.pauseRenderedVideos(); this._visible = false; this._epoch = (this._epoch || 0) + 1; this.clearProtected(); },
   pauseRenderedVideos() {
     if (typeof wx.createVideoContext !== 'function') return;
     const version = this.data.view && this.data.view.version;
@@ -140,6 +144,27 @@ Page({
     }
   },
   current(epoch) { return this._visible !== false && epoch === this._epoch && this._accountToken === String(wx.getStorageSync('token') || ''); },
+  namedViewAttempt(view, epoch) {
+    if (!this.current(epoch) || this._memberProjectID || !this._shareToken || !view || !view.share || !view.version || designerPreview(view)) return null;
+    const identity = this.__privateNoteIdentity;
+    const user = wx.getStorageSync('userInfo') || {};
+    const userID = Number(user.id || user.actor_id || 0);
+    if (!identity || String(identity.shareToken || '') !== this._shareToken || String(identity.token || '') !== this._accountToken || Number(identity.userID || 0) !== userID || userID <= 0) return null;
+    const shareID = String(view.share.share_id || ''), versionID = String(view.version.version_id || '');
+    if (!shareID || !versionID) return null;
+    const signature = [this._shareToken, this._accountToken, userID, shareID, versionID].join('\n');
+    if (!this._namedViewAttempt || this._namedViewAttempt.signature !== signature) {
+      this._namedViewAttempt = { signature, eventID: viewEventID() };
+    }
+    return this._namedViewAttempt;
+  },
+  reportNamedView(epoch, view) {
+    const attempt = this.namedViewAttempt(view, epoch);
+    if (!attempt) return;
+    return sendRenderedShareView(attempt,
+      () => this.namedViewAttempt(this.data.view, epoch) === attempt,
+      id => api.viewSharedProjectNote(this._shareToken, id));
+  },
   // 操作权限与阅读权限不同；素材缺失或无权确认时，先重验方案再决定是否清空。
   async readerFailure(error, fallback) {
     const status = Number(error && error.statusCode);
@@ -161,7 +186,7 @@ Page({
     this._accessAttempt = null;
     this._accessVerified = false;
     this.stopReaderMedia();
-    this.setData({ activityType: 'feedbacks', activityIndex: 0, activityItems: [], activityPage: 0, activityCursors: [''], activityNextCursor: '', activityLoaded: false, activityLoading: false, view: null, memberDirectory: null, articleBlocks: [], media: [], mediaGroups: [], galleryPositions: {}, attachments: [], feedbackRows: [], canConfirm: false, confirmed: false, shareReady: false, canReturnToEditor: false, feedbackText: '', satisfaction: '', readAcknowledged: !!this._openSent, acknowledgingRead: false, notice: '', busy: false });
+    this.setData({ activityType: 'feedbacks', activityIndex: 0, activityItems: [], activityPage: 0, activityCursors: [''], activityNextCursor: '', activityLoaded: false, activityLoading: false, view: null, memberDirectory: null, articleBlocks: [], media: [], mediaGroups: [], galleryPositions: {}, attachments: [], feedbackRows: [], canConfirm: false, confirmed: false, shareReady: false, canReturnToEditor: false, feedbackText: '', satisfaction: '', notice: '', busy: false });
   },
   async loadMemberDirectory(event) {
     const append = !!(event && event.currentTarget);
@@ -367,6 +392,7 @@ Page({
         confirmed: !!view.confirmation, loading: false, notice: '', shareReady: !!view.share && !!this._shareToken,
         canReturnToEditor: designerPreview(view), ...this.readerMediaPatch(view, assets) }, () => {
         if (this.current(epoch) && !this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
+        void this.reportNamedView(epoch, view);
         resolve(this.measureReaderMedia(epoch, true));
       }));
     } catch (error) {
@@ -395,10 +421,11 @@ Page({
         ? { ...item, local_path: '', preview_pending: true } : item)) : { mediaFailuresCount: mediaFailureCount(media) };
       this._accessVerified = true;
       await new Promise(resolve => this.setData({ view, feedbackRows: feedbackRows(view), canConfirm: view.can_confirm === true,
-        confirmed: !!view.confirmation, loading: false, acknowledgingRead: false, activityLoading: false, busy: false,
+        confirmed: !!view.confirmation, loading: false, activityLoading: false, busy: false,
         notice: patch.mediaFailuresCount ? SHARE_ERROR.media : '', shareReady: !!view.share && !!this._shareToken,
         canReturnToEditor: designerPreview(view), ...patch }, () => {
         if (this.current(epoch) && !this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
+        void this.reportNamedView(epoch, view);
         resolve(this.measureReaderMedia(epoch, true));
       }));
     } catch (error) {
@@ -436,33 +463,6 @@ Page({
       }));
       this.setData({ activityItems: items, activityPage: page, activityCursors: cursors, activityNextCursor: result.next_cursor || '', activityLoaded: true, activityLoading: false });
     } catch (error) { if (this.current(epoch) && request === this._activityRequest) await this.readerFailure(error, '历史记录加载失败，可重试'); }
-  },
-  async acknowledgeRead() {
-    if (!this.data.view || this.data.acknowledgingRead || this._openSent || this._accessVerified === false) return;
-    const epoch = this._epoch;
-    this.setData({ acknowledgingRead: true, notice: '' });
-    await this.reportOpen();
-    if (this.current(epoch)) this.setData({ acknowledgingRead: false, readAcknowledged: !!this._openSent, notice: this._openSent ? '已将当前账号的阅读回执发送给设计师。' : '回执发送失败，可重试；不影响继续查看方案。' });
-  },
-  async reportOpen() {
-    if (this._openSent || !this.data.view || this._accessVerified === false || !this._accountToken || this._accountToken !== String(wx.getStorageSync('token') || '')) return;
-    const accountToken = this._accountToken, openEventID = this._openEventID;
-    if (this._openPending && this._openPending.accountToken === accountToken && this._openPending.eventID === openEventID) return this._openPending.promise;
-    const epoch = this._epoch, attempt = { accountToken, eventID: openEventID, promise: null };
-    attempt.promise = (async () => {
-      for (let retry = 0; retry < 2; retry += 1) {
-        try {
-          await api.openSharedProjectNote(this._shareToken, openEventID);
-          if (this.current(epoch) && this._accountToken === accountToken && this._openEventID === openEventID) this._openSent = true;
-          return;
-        } catch (error) {
-          if (!this.current(epoch)) return;
-          if ([401, 403, 404].includes(Number(error && error.statusCode))) { await this.readerFailure(error, '回执发送失败，可重试'); return; }
-        }
-      }
-    })();
-    this._openPending = attempt;
-    try { await attempt.promise; } finally { if (this._openPending === attempt) this._openPending = null; }
   },
   setFeedbackText(event) {
     const feedbackText = String(event.detail && event.detail.value || '');
@@ -508,7 +508,7 @@ Page({
     try {
       const filePath = await api.downloadSharedProjectNoteWord(this._shareToken);
       if (!this.current(epoch)) return;
-      await new Promise((resolve, reject) => wx.openDocument({ filePath, fileType: 'docx', showMenu: true, success: resolve, fail: () => reject(new Error('Word 文件打开失败，请重试')) }));
+      await new Promise((resolve, reject) => wx.openDocument({ filePath, fileType: 'docx', showMenu: false, success: resolve, fail: () => reject(new Error('Word 文件打开失败，请重试')) }));
       if (this.current(epoch)) this.setData({ busy: false, notice: '已打开当前固定版本的 Word 文件。' });
     } catch (error) { if (this.current(epoch)) await this.readerFailure(error, 'Word 导出失败'); }
   },
@@ -557,7 +557,10 @@ Page({
     asset = this.data.media.find(item => item.media_id === mediaID);
     if (asset && asset.local_path) wx.openDocument({ filePath: asset.local_path, showMenu: false, fail: () => wx.showToast({ title: '附件暂无法打开', icon: 'none' }) });
   },
-  goLogin() { wx.navigateTo({ url: '/pages/login/login?from=share-view' }); },
+  goLogin() {
+    if (!this._memberProjectID && /^[A-Za-z0-9_-]{8,256}$/.test(this._shareToken || '') && typeof this.requestPrivateNoteLogin === 'function' && this.requestPrivateNoteLogin() === true) return;
+    wx.navigateTo({ url: '/pages/login/login?from=share-view' });
+  },
   // T7.8 / P9：错误区联系客服跳平台客服页，不暴露设计师个人联系方式。
   openCustomerService() { wx.navigateTo({ url: '/pages/customerservice/customerservice' }); },
   retry() { return this._memberProjectID && !this._memberVersionID ? this.loadMemberDirectory() : this.data.view ? this.revalidateShared() : this.loadShared(); },

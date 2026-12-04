@@ -41,10 +41,35 @@ const ACCOUNT_ONLY_ROUTES = new Set([
   'pages/renovationbudget/result',
 ]);
 
-// 分享查看页保留登录后返回原页的场景参数，资料门禁与其它受保护页一致。
-const SHARE_PROFILE_ROUTES = new Set([
-  'pages/projectnoteview/projectnoteview',
-]);
+function privateNoteShare(page) {
+  const options = page.__accessOptions;
+  const route = String(page.route || '').replace(/^\//, '');
+  if (route === 'pages/projectpackageview/projectpackageview') return String(options?.pps || '').trim();
+  if (route === 'pages/projectnoteview/projectnoteview' && !options?.project_id) return String(options?.pns || '').trim();
+  return '';
+}
+
+// 登录页用原生 EventChannel 回传本次主动确认。确认只属于打开它的那张卡和账号。
+function openPrivateNoteLogin(page, shareToken) {
+  if (!page.__accessVisible || page.__accessDestroyed || page.__privateNoteLogin) return;
+  const attempt = { shareToken, hidden: false };
+  page.__privateNoteLogin = attempt;
+  page.__privateNoteIdentity = null;
+  page.setData({ privateNoteAccessError: '' });
+  wx.navigateTo({
+    url: '/pages/login/login?from=share-view',
+    events: { privateNoteProfileConfirmed(identity) {
+      if (page.__accessDestroyed || page.__privateNoteLogin !== attempt || privateNoteShare(page) !== shareToken ||
+          !identity?.token || identity.token !== wx.getStorageSync('token') || !Number.isSafeInteger(identity.userID) || identity.userID <= 0) return;
+      page.__privateNoteIdentity = { shareToken, token: identity.token, userID: identity.userID };
+    } },
+    fail() {
+      if (page.__accessDestroyed || page.__privateNoteLogin !== attempt) return;
+      page.__privateNoteLogin = null;
+      page.setData({ privateNoteAccessError: '登录页未能打开，请重试' });
+    },
+  });
+}
 
 // Run outside the analytics wrapper: content access must not depend on analytics
 // availability or consent, and an unverified page must not create a visit.
@@ -55,7 +80,6 @@ function wrapProfileAccess(definition) {
   const protectedPage = page => !ACCESS_FREE_ROUTES.has(String(page.route || '').replace(/^\//, ''));
   const publicBrowse = page => PUBLIC_BROWSE_ROUTES.has(String(page.route || '').replace(/^\//, ''));
   const accountOnly = page => ACCOUNT_ONLY_ROUTES.has(String(page.route || '').replace(/^\//, ''));
-  const shareProfile = page => SHARE_PROFILE_ROUTES.has(String(page.route || '').replace(/^\//, ''));
   const lock = page => {
     page.__accessRevision = (page.__accessRevision || 0) + 1;
     if (page.__accessActive) invoke('onHide', page);
@@ -64,11 +88,12 @@ function wrapProfileAccess(definition) {
     if (typeof wx.hideShareMenu === 'function') wx.hideShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] });
   };
   const redirectToLogin = page => {
+    const shareToken = privateNoteShare(page);
+    if (shareToken) return openPrivateNoteLogin(page, shareToken);
     if (page.__accessRedirecting || page.__accessDestroyed || !page.__accessVisible) return;
     page.__accessRedirecting = true;
-    // 分享页兜底跳登录时保留返回场景，但不放宽昵称和头像要求。
     wx.navigateTo({
-      url: '/pages/login/login?from=' + (accountOnly(page) ? 'ai-action' : (shareProfile(page) ? 'share-view' : 'profile-gate')),
+      url: '/pages/login/login?from=' + (accountOnly(page) ? 'ai-action' : 'profile-gate'),
       fail() {
         page.__accessRedirecting = false;
         wx.showToast({ title: '请先登录并补充头像、昵称', icon: 'none' });
@@ -79,6 +104,10 @@ function wrapProfileAccess(definition) {
     const token = String(wx.getStorageSync('token') || '');
     if (!token) { redirectToLogin(page); return; }
     const revision = page.__accessRevision;
+    const showError = message => {
+      if (privateNoteShare(page)) page.setData({ privateNoteAccessError: message });
+      else wx.showToast({ title: message, icon: 'none' });
+    };
     const path = '/api/v1/miniprogram/profile';
     const auth = require('./parameter');
     const device = String(wx.getStorageSync('device_fingerprint') || '');
@@ -94,7 +123,7 @@ function wrapProfileAccess(definition) {
         const profile = data.data || {};
         const id = Number(profile.id || 0);
         if (response.statusCode !== 200 || data.code !== 0) {
-          wx.showToast({ title: data.msg || '资料读取失败，请重试', icon: 'none' }); return;
+          showError(data.msg || '资料读取失败，请重试'); return;
         }
         if (!Number.isSafeInteger(id) || id <= 0) {
           wx.removeStorageSync('token'); wx.removeStorageSync('userInfo');
@@ -103,18 +132,26 @@ function wrapProfileAccess(definition) {
         const cachedProfile = wx.getStorageSync('userInfo') || {};
         const sameAccount = Number(cachedProfile.id || 0) === id;
         wx.setStorageSync('userInfo', { ...(sameAccount ? cachedProfile : {}), ...profile, id, token });
-        if (!accountOnly(page) && !hasCompleteProfile(profile)) { redirectToLogin(page); return; }
+        if ((!accountOnly(page) && !hasCompleteProfile(profile)) ||
+            (privateNoteShare(page) && id !== page.__privateNoteIdentity?.userID)) { redirectToLogin(page); return; }
         page.onProfileAccessGranted({ detail: { token, profile } });
       },
       fail() {
         if (revision === page.__accessRevision && page.__accessVisible && !page.__accessDestroyed) {
-          wx.showToast({ title: '资料读取失败，请重试', icon: 'none' });
+          showError('资料读取失败，请重试');
         }
       },
     });
   };
   const verify = (page, silent) => {
     if (!page.__accessMounted || !page.__accessVisible || page.__accessDestroyed) return;
+    const shareToken = privateNoteShare(page);
+    if (shareToken) {
+      if (page.__privateNoteIdentity?.shareToken !== shareToken || page.__privateNoteIdentity.token !== wx.getStorageSync('token')) {
+        return openPrivateNoteLogin(page, shareToken);
+      }
+      return verifyWithoutComponent(page);
+    }
     const guard = typeof page.selectComponent === 'function' && page.selectComponent('#profileAccessGuard');
     if (!guard || typeof guard.check !== 'function') {
       verifyWithoutComponent(page); return;
@@ -136,6 +173,20 @@ function wrapProfileAccess(definition) {
     page.onProfileAccessGranted({ detail: { token, profile: { id: token ? 0 : -1 }, optimistic: true } });
   };
   const result = { ...definition, data: { ...definition.data, __profileAccessReady: false, __profileAccessMounted: false } };
+  result.requestPrivateNoteLogin = function() {
+    const shareToken = privateNoteShare(this);
+    if (!shareToken) return false;
+    if (this.__accessVisible && !this.__accessDestroyed) {
+      lock(this);
+      openPrivateNoteLogin(this, shareToken);
+    }
+    return true;
+  };
+  result.retryPrivateNoteAccess = function() {
+    if (!privateNoteShare(this)) return;
+    this.setData({ privateNoteAccessError: '' });
+    verify(this);
+  };
   result.onLoad = function(options) {
     if (!protectedPage(this)) return invoke('onLoad', this, arguments);
     this.__accessOptions = options || {};
@@ -151,10 +202,19 @@ function wrapProfileAccess(definition) {
     this.__accessVisible = true;
     this.__accessRedirecting = false;
     const token = String(wx.getStorageSync('token') || '');
+    const attempt = this.__privateNoteLogin;
+    if (attempt?.hidden) {
+      this.__privateNoteLogin = null;
+      if (attempt.shareToken === privateNoteShare(this) && !this.__privateNoteIdentity) {
+        // 用户从登录页返回或取消。不要把他再送回同一个登录页。
+        wx.navigateBack({ delta: 1, fail: () => wx.switchTab({ url: '/pages/index/index' }) });
+        return;
+      }
+    }
     // 同一账号被覆盖后返回：内容保持挂载、后台静默核验，核验通过后由放行回调
     // 恢复页面生命周期。整页上锁只保留给首次进入、换号和外部入口变化。
     // 公开浏览页恢复时不重核验（乐观放行），直接走下方公开页分支。
-    if (this.__accessSuspended && this.__accessActiveToken === token && !publicBrowse(this)) {
+    if (this.__accessSuspended && this.__accessActiveToken === token && !publicBrowse(this) && !privateNoteShare(this)) {
       this.__accessSuspended = false;
       verify(this, true);
       return;
@@ -191,6 +251,9 @@ function wrapProfileAccess(definition) {
   };
   result.onProfileAccessGranted = function(event) {
     const token = wx.getStorageSync('token');
+    const shareToken = privateNoteShare(this);
+    if (shareToken && (this.__privateNoteIdentity?.shareToken !== shareToken || this.__privateNoteIdentity.token !== token ||
+      this.__privateNoteIdentity.userID !== Number(event?.detail?.profile?.id) || !hasCompleteProfile(event?.detail?.profile))) return;
     // optimistic=公开浏览页乐观放行：detail.token 即构造时的当前 token
     // （含未登录的空串），不要求服务端核验结果，其余守卫不变。
     // 边界：optimistic 只服务于三类公开浏览页；其余页面收到该事件一律忽略。
@@ -263,6 +326,7 @@ function wrapProfileAccess(definition) {
   result.onHide = function() {
     if (!protectedPage(this)) return invoke('onHide', this, arguments);
     this.__accessVisible = false;
+    if (this.__privateNoteLogin) this.__privateNoteLogin.hidden = true;
     // 被其他页面覆盖时不再整页卸载：已放行内容留在层栈里，返回时走静默核验，
     // 避免每次子页面往返都出现白屏闪烁。安全上锁仍由门禁失败与 App 隐藏负责。
     if (this.__accessActive) {

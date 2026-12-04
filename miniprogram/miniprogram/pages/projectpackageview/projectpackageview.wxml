@@ -3,7 +3,7 @@
 <navigation-bar title="项目资料" back="{{true}}" custom-back="{{true}}" bind:back="handleBack" />
 <view class="page">
   <view wx:if="{{loading}}" class="state">正在加载…</view>
-  <view wx:elif="{{loginRequired}}" class="state"><text>请登录受邀账号后查看</text><button class="primary" bindtap="goLogin">去登录</button></view>
+  <view wx:elif="{{loginRequired}}" class="state"><button class="primary" bindtap="goLogin">重新登录</button></view>
   <view wx:elif="{{error}}" class="state"><text>{{error}}</text><button class="secondary" bindtap="retry">重试</button></view>
 
   <block wx:elif="{{pageView === 'directory' && directory}}">
@@ -18,7 +18,7 @@
   <block wx:elif="{{pageView === 'version' && versionView}}">
     <view class="header"><text class="eyebrow">{{directory.project.name}}</text><text class="title">{{versionView.version.title}}</text><view class="version-line"><text class="version-badge">V{{versionView.version.revision}}</text><text class="meta">固定版本</text></view></view>
     <view class="paper"><template is="note-document" data="{{format: versionView.version.body_format, body: versionView.version.body, blocks: articleBlocks, media: media, groups: mediaGroups, galleryPositions: galleryPositions, allowAttachments: false, handleVideoErrors: true}}" /></view>
-    <view class="card action-row"><button class="secondary" bindtap="acknowledgeRead" disabled="{{busy || readAcknowledged}}">{{readAcknowledged ? '已发送回执' : '发送阅读回执'}}</button><button wx:for="{{media}}" wx:key="media_id" wx:if="{{item.kind === 'image'}}" class="secondary" data-id="{{item.media_id}}" bindtap="saveImage">保存原图</button></view>
+    <view wx:if="{{imageDownloads.length}}" class="card action-row"><button wx:for="{{imageDownloads}}" wx:key="*this" class="secondary" data-id="{{item}}" bindtap="saveImage">保存原图</button></view>
     <view class="card feedback-card">
       <text class="section-title">反馈给设计师</text>
       <view wx:for="{{versionView.feedbacks}}" wx:key="feedback_id" class="feedback"><text wx:if="{{item.satisfaction}}" class="rating">{{item.satisfaction === 'very_satisfied' ? '非常满意' : item.satisfaction === 'needs_adjustment' ? '需要调整' : '不太满意'}}</text><text class="feedback-text">{{item.text}}</text><text class="meta">{{item.resolved ? "已处理" : "待设计师处理"}}</text><text wx:if="{{item.resolution_reply}}" class="feedback-text">设计师处理说明：{{item.resolution_reply}}</text></view>
@@ -31,4 +31,5 @@
   <view wx:if="{{notice}}" class="notice">{{notice}}<button wx:if="{{mediaFailuresCount}}" class="secondary" bindtap="retryMediaDownloads">重试失败素材</button></view>
 </view>
 </block>
+<view wx:if="{{privateNoteAccessError && !__profileAccessMounted}}" class="state"><text>{{privateNoteAccessError}}</text><button class="secondary" bindtap="retryPrivateNoteAccess">重试</button></view>
 <login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

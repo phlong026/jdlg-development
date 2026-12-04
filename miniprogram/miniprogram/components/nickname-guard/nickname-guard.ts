@@ -16,6 +16,8 @@ Component({
   properties: {
     // 登录入口复用当前场景，仅将资料表单放入原来的底部卡片。
     embedded: { type: Boolean, value: false },
+    usageText: { type: String, value: '' },
+    confirmText: { type: String, value: '' },
   },
   data: {
     visible: false,

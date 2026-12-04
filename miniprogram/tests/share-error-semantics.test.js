@@ -38,6 +38,7 @@ function harness(api, visibleMedia = []) {
     require: id => {
       if (id.includes('phase3-api')) return api;
       if (id.includes('article-document')) return require(path.join(root, 'utils/article-document.js'));
+      if (id === '../../utils/private-share-view') return require(path.join(root, 'utils/private-share-view.js'));
       if (id.includes('project-note-media')) return require(path.join(root, 'utils/project-note-media.js'));
       throw new Error('unexpected require ' + id);
     },
@@ -290,18 +291,16 @@ test('a media 404 with a still-valid share only degrades that media', async () =
 // T3.3：切后台后操作锁复位，重验成功也不遗留 loading。
 test('backgrounding resets the reader operation locks', () => {
   const h = openPage({ getSharedProjectNote: async () => view });
-  h.page.setData({ acknowledgingRead: true, activityLoading: true, busy: true });
+  h.page.setData({ activityLoading: true, busy: true });
   h.page.onHide();
-  assert.equal(h.page.data.acknowledgingRead, false);
   assert.equal(h.page.data.activityLoading, false);
   assert.equal(h.page.data.busy, false);
 });
 
 test('a successful revalidation clears stale operation locks', async () => {
   const h = openPage({ getSharedProjectNote: async () => view });
-  h.page.setData({ view, acknowledgingRead: true, activityLoading: true, busy: true });
+  h.page.setData({ view, activityLoading: true, busy: true });
   await h.page.revalidateShared();
-  assert.equal(h.page.data.acknowledgingRead, false);
   assert.equal(h.page.data.activityLoading, false);
   assert.equal(h.page.data.busy, false);
   assert.equal(h.page.data.loading, false);

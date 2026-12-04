@@ -7,6 +7,15 @@ const ts = require('./report-runtime')('typescript');
 
 const root = path.resolve(__dirname, '..');
 
+test('专属分享在同一资料表单说明用途并使用确认查看按钮', () => {
+  const login = fs.readFileSync(path.join(root, 'miniprogram/pages/login/login.wxml'), 'utf8');
+  const guard = fs.readFileSync(path.join(root, 'miniprogram/components/nickname-guard/nickname-guard.wxml'), 'utf8');
+  assert.match(login, /此方案的设计师会看到你的头像、昵称和查看时间/);
+  assert.match(login, /confirm-text="\{\{shareView \? '确认并查看'/);
+  assert.match(guard, /\{\{usageText\}\}/);
+  assert.match(guard, /confirmText \|\|/);
+});
+
 function loadLoginPage(extension, {
   loginResult = { id: 101, username: 'wx_login_user', token: 'login-token' },
   profileNickname = '山居用户',
@@ -23,6 +32,7 @@ function loadLoginPage(extension, {
   const toasts = [];
   const modals = [];
   const navigation = [];
+  const emitted = [];
   const guardOptions = [];
   const serverProfile = { id: loginResult.id, nickname: profileNickname, avatar: profileAvatar };
 
@@ -97,6 +107,9 @@ function loadLoginPage(extension, {
     ...definition,
     data: { ...definition.data, agreedPrivacy: true },
     setData(value) { Object.assign(this.data, value); },
+    getOpenerEventChannel() {
+      return { emit(name, detail) { emitted.push({ name, detail }); } };
+    },
     selectComponent(selector) {
       assert.equal(selector, '#nicknameGuard');
       return { show(options) { guardOptions.push(options); } };
@@ -109,6 +122,7 @@ function loadLoginPage(extension, {
     requests,
     toasts, modals,
     navigation,
+    emitted,
     guardShows: () => guardOptions.length,
     guardOptions,
     setServerProfile: profile => Object.assign(serverProfile, profile),
@@ -198,7 +212,10 @@ for (const extension of ['ts', 'js']) {
     assert.equal(fixture.guardOptions[0].avatar, '');
     assert.equal(fixture.navigation.length, 0);
     // 组件完成通知本身不是服务器资料已保存的证据。
-    await fixture.page.onNicknameCompleted();
+    await fixture.page.onNicknameCompleted({ detail: {
+      token: 'login-token',
+      profile: { id: 101, nickname: '山居用户', avatar: 'https://cdn.example/saved-avatar.png' },
+    } });
     assert.equal(fixture.navigation.length, 0);
     assert.equal(fixture.requests.filter(r => r.method === 'GET').length, 2);
   });
@@ -212,6 +229,67 @@ for (const extension of ['ts', 'js']) {
     assert.equal(fixture.guardOptions[0].required, true);
     assert.equal(Object.hasOwn(fixture.guardOptions[0], 'nicknameOnly'), false);
     assert.equal(fixture.navigation.length, 0);
+  });
+
+  test(`${extension}: 专属分享已有资料仍需确认一次才回传并返回`, async () => {
+    const fixture = loadLoginPage(extension, {
+      pageStack: [{ route: 'pages/projectnoteview/projectnoteview' }, { route: 'pages/login/login' }],
+    });
+    fixture.page.onLoad({ from: 'share-view' });
+    fixture.page.setData({ agreedPrivacy: true });
+
+    await fixture.page.handleWechatLogin();
+
+    assert.equal(fixture.guardShows(), 1);
+    assert.equal(fixture.navigation.length, 0);
+    assert.deepEqual(fixture.emitted, []);
+    assert.equal(fixture.guardOptions[0].nickname, '山居用户');
+    assert.equal(fixture.guardOptions[0].avatar, 'https://cdn.example/saved-avatar.png');
+
+    await fixture.page.onNicknameCompleted({ detail: {
+      token: 'login-token',
+      profile: { id: 101, nickname: '山居用户', avatar: 'https://cdn.example/saved-avatar.png' },
+    } });
+
+    assert.deepEqual(fixture.navigation, [{ method: 'navigateBack', delta: 1 }]);
+    assert.equal(fixture.emitted.length, 1);
+    assert.equal(fixture.emitted[0].name, 'privateNoteProfileConfirmed');
+    assert.equal(fixture.emitted[0].detail.token, 'login-token');
+    assert.equal(fixture.emitted[0].detail.userID, 101);
+    assert.equal(fixture.requests.filter(request => request.url.endsWith('/profile')).length, 2);
+  });
+
+  test(`${extension}: 专属分享确认后的资料回读失败不发送回执`, async () => {
+    const fixture = loadLoginPage(extension);
+    fixture.page.onLoad({ from: 'share-view' });
+    fixture.page.setData({ agreedPrivacy: true });
+    await fixture.page.handleWechatLogin();
+    fixture.setServerProfile({ avatar: '' });
+
+    await fixture.page.onNicknameCompleted({ detail: {
+      token: 'login-token',
+      profile: { id: 101, nickname: '山居用户', avatar: 'https://cdn.example/saved-avatar.png' },
+    } });
+
+    assert.deepEqual(fixture.emitted, []);
+    assert.equal(fixture.navigation.length, 0);
+  });
+
+  test(`${extension}: 确认后回读失败再切号，新的账号必须亲自确认`, async () => {
+    const f = loadLoginPage(extension);
+    f.page.onLoad({ from: 'share-view' });
+    f.page.setData({ agreedPrivacy: true });
+    await f.page.handleWechatLogin();
+    const profile = { id: 101, nickname: '山居用户', avatar: 'https://cdn.example/saved-avatar.png' };
+    f.setServerProfile({ avatar: '' });
+    await f.page.onNicknameCompleted({ detail: { token: 'login-token', profile } });
+    f.storage.token = 'other-session';
+    f.storage.userInfo = { id: 202, token: 'other-session' };
+    f.setServerProfile({ ...profile, id: 202 });
+    await f.page.onRetryProfile();
+    assert.equal(f.emitted.length, 0);
+    assert.equal(f.navigation.length, 0);
+    assert.equal(f.guardOptions.at(-1).userID, 202);
   });
 
   for (const route of ['pages/aigenerate/aigenerate', 'pages/aicost/aicost', 'pages/renovationbudget/index']) test(`${extension}: ${route} 微信登录成功后直接返回原表单`, async () => {
@@ -257,6 +335,23 @@ for (const extension of ['ts', 'js']) {
     assert.equal(fixture.page.data.pendingLoginResult.id, 202);
     assert.equal(fixture.requests.length, 1, '身份选择前不应提前查询昵称');
     assert.equal(fixture.guardShows(), 0);
+    assert.equal(fixture.navigation.length, 0);
+  });
+
+  test(`${extension}: 专属分享新用户登录后直接确认头像昵称`, async () => {
+    const loginResult = { id: 202, username: 'wx_new_user', token: 'new-token', is_new_user: true };
+    const fixture = loadLoginPage(extension, { loginResult, profileNickname: '', profileAvatar: '' });
+    fixture.page.onLoad({ from: 'share-view' });
+    fixture.page.setData({ agreedPrivacy: true });
+
+    await fixture.page.handleWechatLogin();
+
+    assert.equal(fixture.page.data.identityPopupVisible, false);
+    assert.equal(fixture.page.data.pendingLoginResult, null);
+    assert.equal(fixture.requests.some(request => request.url.endsWith('/profile/identity')), false);
+    assert.equal(fixture.requests.filter(request => request.url.endsWith('/profile')).length, 1);
+    assert.equal(fixture.guardShows(), 1);
+    assert.equal(fixture.guardOptions[0].required, true);
     assert.equal(fixture.navigation.length, 0);
   });
 

@@ -82,6 +82,8 @@ function harness(route = 'pages/wallet/wallet') {
     removeStorageSync: key => { delete storage[key]; },
     hideShareMenu() {},
     navigateTo: options => navigations.push(options),
+    navigateBack: options => navigations.push({ action: 'back', ...options }),
+    switchTab: options => navigations.push({ action: 'tab', ...options }),
     showToast: options => toasts.push(options.title),
     request: options => requests.push(options),
   };
@@ -337,23 +339,76 @@ test('privacy/login pages remain accessible without recursively requiring login'
   }
 });
 
-test('the project-note share page stays locked until a verified profile is granted', () => {
-  const route = 'pages/projectnoteview/projectnoteview';
-  const h = harness(route); h.mount({ pns: 'opaque-share-token' });
-  assert.equal(h.checks(), 1, '分享页必须进入登记门禁');
-  assert.deepEqual(h.calls, [], '未登记前不得初始化私密内容');
-  assert.notEqual(h.guard.options && h.guard.options.scope, 'share', '分享页不再传入放宽资料要求的 scope');
-  assert.equal(h.page.data.__profileAccessMounted, false);
-  assert.equal(Object.keys(h.page.onShareAppMessage()).length, 0);
+const privateRoute = 'pages/projectnoteview/projectnoteview';
+const completeReader = { id: 9, nickname: '客户', avatar: 'https://cdn.example/avatar.png' };
 
-  h.storage.token = 'session-account';
-  h.page.onProfileAccessGranted({ detail: { token: 'session-account', profile: { id: 9 }, optimistic: true } });
-  assert.equal(h.page.data.__profileAccessReady, false, '已登录页面不得被乐观放行');
-  assert.deepEqual(h.calls, [], '未核验不放行页面生命周期');
+function returnFromPrivateLogin(h, token = 'session-account', profile = completeReader) {
+  const navigation = h.navigations.at(-1);
+  h.page.onHide();
+  h.storage.token = token;
+  navigation.events.privateNoteProfileConfirmed({ token, userID: profile.id });
+  h.page.onShow();
+  const request = h.requests.at(-1);
+  assert.ok(request, 'the returning account is checked on the server');
+  request.success({ statusCode: 200, data: { code: 0, data: profile } });
+}
 
+test('a private package requires the same confirmation before its directory is loaded', () => {
+  const h = harness('pages/projectpackageview/projectpackageview');
+  h.mount({ pps: 'invited-package' });
+  assert.equal(h.navigations.length, 1);
+  assert.equal(h.navigations[0].url, '/pages/login/login?from=share-view');
+  assert.deepEqual(h.calls, []);
+  returnFromPrivateLogin(h);
+  assert.equal(h.calls[0][1].pps, 'invited-package');
+});
+
+test('opening a private card goes directly to login and only mounts the original note after profile confirmation', () => {
+  const h = harness(privateRoute); h.mount({ pns: 'opaque-share-token' });
+  assert.equal(h.navigations.length, 1);
+  assert.equal(h.navigations[0].url, '/pages/login/login?from=share-view');
+  assert.equal(h.checks(), 0, 'no reader-side introduction or inline login');
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(Object.keys(h.page.onShareAppMessage()), []);
   h.grant('session-account');
+  assert.equal(h.page.data.__profileAccessMounted, false, 'a login token alone is not a confirmed profile for this card');
+  returnFromPrivateLogin(h);
   assert.deepEqual(h.calls.map(call => call[0]), ['load', 'show', 'ready']);
   assert.equal(h.calls[0][1].pns, 'opaque-share-token');
+  h.page.onHide(); h.page.onShow();
+  assert.equal(h.navigations.length, 1, 'returning to the same card reuses the confirmation');
+});
+
+test('backing out of private login leaves the locked reader without opening login a second time', () => {
+  const h = harness(privateRoute);
+  h.storage.token = 'already-signed-in';
+  h.mount({ pns: 'opaque-share-token' }); h.page.onHide(); h.page.onShow();
+  assert.equal(h.page.data.__profileAccessMounted, false);
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.navigations.map(item => item.action || 'login'), ['login', 'back']);
+  h.navigations[1].fail();
+  assert.equal(h.navigations[2].url, '/pages/index/index');
+});
+
+test('a late confirmation for a replaced private card cannot unlock the next card', () => {
+  const h = harness(privateRoute); h.mount({ pns: 'first-card' }); h.page.onHide();
+  h.page.queueProfileEntry({ pns: 'next-card' });
+  h.storage.token = 'same-account';
+  h.navigations[0].events.privateNoteProfileConfirmed({ token: 'same-account', userID: 9 });
+  h.page.onShow();
+  assert.deepEqual(h.calls, []);
+  assert.equal(h.navigations[1].url, '/pages/login/login?from=share-view');
+  returnFromPrivateLogin(h, 'same-account');
+  assert.equal(h.calls[0][1].pns, 'next-card');
+});
+
+test('a private card can retry if opening login fails', () => {
+  const h = harness(privateRoute); h.mount({ pns: 'this-card' });
+  h.navigations[0].fail();
+  assert.ok(h.page.data.privateNoteAccessError);
+  h.page.retryPrivateNoteAccess();
+  assert.equal(h.navigations.length, 2);
+  assert.equal(h.page.data.__profileAccessMounted, false);
 });
 
 test('the login guard writes its overlay state before emitting gated', () => {
@@ -368,39 +423,25 @@ test('the login guard writes its overlay state before emitting gated', () => {
   }
 });
 
-test('losing the token during the granted render relocks the share page and rechecks access', () => {
-  const route = 'pages/projectnoteview/projectnoteview';
-  const h = harness(route); h.storage.token = 'session-account'; h.mount({ pns: 'opaque-share-token' });
+test('losing the token during the private render relocks content and returns to login', () => {
+  const h = harness(privateRoute); h.mount({ pns: 'opaque-share-token' });
   h.page.deferCallbacks = true;
-  h.page.onProfileAccessGranted({ detail: { token: 'session-account', profile: { id: 9 } } });
-  delete h.storage.token;
-  h.flush();
-  assert.equal(h.page.data.__profileAccessMounted, false, 'token 丢失后必须重新锁定私密内容');
-  assert.equal(h.page.data.__profileAccessReady, false);
-  assert.equal(h.checks(), 2, '重新进入门禁核验');
+  returnFromPrivateLogin(h);
+  delete h.storage.token; h.flush();
+  assert.equal(h.page.data.__profileAccessMounted, false);
+  assert.equal(h.navigations.length, 2);
 });
 
-test('the share page uses the same full-profile guard contract as other protected pages', () => {
-  const share = harness('pages/projectnoteview/projectnoteview'); share.mount({ pns: 'opaque-share-token' });
-  share.storage.token = 'session-account';
-  share.page.onShow();
-  assert.notEqual(share.guard.options && share.guard.options.scope, 'share');
-  const business = harness('pages/report/questionnaire'); business.mount({});
-  business.storage.token = 'session-account';
-  business.page.onShow();
-  assert.deepEqual(share.guard.options, business.guard.options, '分享页不再有仅昵称的核验分支');
+test('missing server avatar or nickname keeps the private card locked after login', () => {
+  for (const field of ['avatar', 'nickname']) {
+    const h = harness(privateRoute); h.mount({ pns: 'opaque-share-token' });
+    returnFromPrivateLogin(h, 'account', { ...completeReader, [field]: '' });
+    assert.deepEqual(h.calls, []); assert.equal(h.page.data.__profileAccessMounted, false);
+    assert.equal(h.navigations.at(-1).url, '/pages/login/login?from=share-view');
+  }
 });
 
-// 无组件兜底跳登录时，分享页保留 share-view 返回场景，但缺头像也必须拦截。
-test('the fallback login redirect keeps the share-view scene for the share page only', () => {
-  const share = harness('pages/projectnoteview/projectnoteview');
-  share.page.selectComponent = () => null;
-  share.storage.token = 'session-account';
-  share.page.onShow(); share.page.onReady();
-  assert.equal(share.requests.length, 1, '无组件路径应发起资料核验请求');
-  share.requests[0].success({ statusCode: 200, data: { code: 0, data: { id: 9, nickname: '已登记昵称', avatar: '' } } });
-  assert.match(share.navigations[0].url, /from=share-view/);
-
+test('unrelated protected pages keep their own login scene', () => {
   const business = harness('pages/report/questionnaire');
   business.page.selectComponent = () => null;
   business.storage.token = 'session-account';

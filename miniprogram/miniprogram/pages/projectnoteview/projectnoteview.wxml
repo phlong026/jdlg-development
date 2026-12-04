@@ -3,7 +3,7 @@
 <navigation-bar title="{{canReturnToEditor ? '发送预览' : '方案详情'}}" variant="workbench" back="{{true}}" background="#fbfaf7" />
 <view class="page">
   <view wx:if="{{loading}}" class="state">正在核验账号与项目权限…</view>
-  <view wx:elif="{{loginRequired}}" class="state"><text>设计师分享给你的私密方案</text><text class="muted">登录后即可查看。</text><button class="primary" bindtap="goLogin">去登录</button></view>
+  <view wx:elif="{{loginRequired}}" class="state"><button class="primary" bindtap="goLogin">重新登录</button></view>
   <view wx:elif="{{error}}" class="state"><text>{{error}}</text><button class="secondary" bindtap="retry">重试</button><button class="text-button" bindtap="openCustomerService">联系客服</button></view>
   <view wx:elif="{{memberMode && memberDirectory && !view}}" class="card">
     <text class="title">{{memberDirectory.project.name}}</text><text class="muted">当前已向你共享的方案</text>
@@ -16,10 +16,6 @@
     <view class="header"><text class="project">{{view.project.name}}</text><text class="title">{{view.version.title}}</text><view wx:if="{{!canReturnToEditor}}" class="version-line"><text class="version-badge">V{{view.version.revision}}</text><text class="muted">固定版本</text></view></view>
     <view class="reader-document"><template wx:if="{{view.version.body_format === 'article_v2' || view.version.body_format === 'rich_text'}}" is="note-document" data="{{format: view.version.body_format, body: view.version.body, blocks: articleBlocks, media: media, groups: mediaGroups, galleryPositions: galleryPositions, allowAttachments: true, handleVideoErrors: true, viewportMedia: true}}" /><block wx:else><template is="note-document" data="{{format: 'plain', body: '', media: media, groups: mediaGroups, galleryPositions: galleryPositions, allowAttachments: true, handleVideoErrors: true, viewportMedia: true}}" /><text class="reader-body" selectable="{{true}}">{{view.version.body}}</text></block></view>
     <text class="fixed-version-note">再次编辑不会改变已发送内容</text>
-    <view wx:if="{{!memberMode && !canReturnToEditor}}" class="card">
-      <text class="section-title">阅读回执</text><text class="muted">发送后设计师会看到你已查看。</text>
-      <button class="secondary" bindtap="acknowledgeRead" loading="{{acknowledgingRead}}" disabled="{{readAcknowledged || acknowledgingRead}}">{{readAcknowledged ? '已发送阅读回执' : '告知设计师我已查看'}}</button>
-    </view>
     <view wx:if="{{!memberMode && !canReturnToEditor}}" class="card"><text class="section-title">下载当前固定版本</text><text class="muted">Word 保留文字与图片顺序。</text><button class="secondary" bindtap="exportSharedProjectNoteWord" disabled="{{busy}}" loading="{{busy}}">导出 Word</button><block wx:for="{{media}}" wx:key="media_id"><button wx:if="{{item.kind === 'image'}}" class="secondary" data-id="{{item.media_id}}" bindtap="saveOriginalImage" disabled="{{busy}}">保存原图{{index + 1}}</button></block></view>
     <view wx:if="{{!memberMode && !canReturnToEditor}}" class="card feedback-card"><text class="section-title">反馈给设计师</text><text wx:if="{{view.activity_truncated}}" class="muted">仅显示最近 50 条记录。</text><view wx:for="{{feedbackRows}}" wx:key="feedback_id" class="feedback"><text wx:if="{{item.satisfaction_label}}" class="rating-label">{{item.satisfaction_label}}</text><text class="feedback-text">{{item.text}}</text><text class="muted">{{item.resolved ? '已处理' : '待设计师处理'}}</text><text wx:if="{{item.resolution_reply}}" class="resolution">设计师处理说明：{{item.resolution_reply}}</text></view><text class="muted feedback-help">提交的评价和意见将以当前账号发送给项目设计师，并保留在此方案版本下。</text>
       <radio-group class="satisfaction-options" bindchange="setSatisfaction">
@@ -43,4 +39,5 @@
   <view wx:if="{{shareReady}}" class="share-dock {{canReturnToEditor ? 'share-dock-split' : ''}}"><button wx:if="{{canReturnToEditor}}" class="secondary" bindtap="returnToEditor">返回编辑</button><button class="primary" open-type="share">发给客户</button></view>
 </view>
 </block>
+<view wx:if="{{privateNoteAccessError && !__profileAccessMounted}}" class="state"><text>{{privateNoteAccessError}}</text><button class="secondary" bindtap="retryPrivateNoteAccess">重试</button></view>
 <login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />

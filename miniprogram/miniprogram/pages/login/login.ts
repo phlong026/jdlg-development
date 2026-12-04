@@ -43,6 +43,7 @@ Page({
     selectedIdentity: '',
     pendingLoginResult: null as any,
     accountOnly: false,
+    shareView: false,
   },
 
   /**
@@ -51,8 +52,13 @@ Page({
   onLoad(options: any) {
     (this as any)._authPageUnloaded = false;
     (this as any)._authPageEpoch = ((this as any)._authPageEpoch || 0) + 1;
+    (this as any)._confirmedShareProfile = null;
+    (this as any)._shareProfileConfirmationEmitted = false;
     this.initNavLayout();
-    this.setData({ accountOnly: options.from === 'ai-action' });
+    this.setData({
+      accountOnly: options.from === 'ai-action',
+      shareView: options.from === 'share-view',
+    });
 
     // 检查是否已登录
     const token = wx.getStorageSync('token');
@@ -292,6 +298,10 @@ Page({
       && context.userID === Number(wx.getStorageSync('userInfo')?.id || 0);
   },
 
+  shouldChooseIdentity(loginResult: any): boolean {
+    return loginResult?.is_new_user === true && !this.data.shareView;
+  },
+
   async handlePhoneLogin() {
     if (this.data.loading) return;
     const phone = (this.data.phone || '').trim();
@@ -351,7 +361,7 @@ Page({
       context.userID = Number(loginResult.id || 0);
 
       // 新用户弹出身份选择
-      if (loginResult.is_new_user) {
+      if (this.shouldChooseIdentity(loginResult)) {
         this.setData({ loading: false, identityPopupVisible: true, pendingLoginResult: loginResult });
         this.closeLoginPanel();
       } else {
@@ -438,7 +448,11 @@ Page({
       }
       const { token, profile } = await this.fetchVerifiedProfile();
       if (!current()) return false;
-      if (!hasCompleteProfile(profile)) {
+      const confirmed = (this as any)._confirmedShareProfile;
+      const matchesConfirmation = confirmed?.token === token && confirmed.userID === Number(profile.id) &&
+        confirmed.nickname === profile.nickname && confirmed.avatar === profile.avatar;
+      if (!hasCompleteProfile(profile) || (this.data.shareView && !matchesConfirmation)) {
+        (this as any)._confirmedShareProfile = null;
         const guard = this.selectComponent('#nicknameGuard') as any;
         if (!guard || typeof guard.show !== 'function') throw new Error('资料填写暂不可用，请重试');
         guard.show({ required: true, userID: Number(profile.id), nickname: String(profile.nickname || ''), avatar: String(profile.avatar || '') });
@@ -447,6 +461,7 @@ Page({
       }
       wx.setStorageSync('userInfo', { ...(wx.getStorageSync('userInfo') || {}), ...profile, id: Number(profile.id), nickname: String(profile.nickname).trim(), avatar: String(profile.avatar).trim(), token });
       this.setData({ completingProfile: false });
+      this.emitPrivateNoteProfileConfirmed(token, Number(profile.id));
       this.navigateToIndexAfterLogin(token);
       return true;
     } catch (error: any) {
@@ -511,8 +526,25 @@ Page({
     }
   },
 
+  emitPrivateNoteProfileConfirmed(token: string, userID: number) {
+    if (!this.data.shareView || (this as any)._shareProfileConfirmationEmitted) return;
+    const context = this.captureLoginContext();
+    if (!token || token !== context.token || !Number.isSafeInteger(userID) || userID <= 0 || userID !== context.userID) return;
+    const channel = this.getOpenerEventChannel?.();
+    if (!channel || typeof channel.emit !== 'function') return;
+    channel.emit('privateNoteProfileConfirmed', { token, userID });
+    (this as any)._shareProfileConfirmationEmitted = true;
+  },
+
   onNicknameSkipped() { return this.enterAppAfterLogin(); },
-  onNicknameCompleted() { return this.enterAppAfterLogin(); },
+  onNicknameCompleted(event?: WechatMiniprogram.CustomEvent<any>) {
+    const detail = event?.detail || {};
+    const context = this.captureLoginContext();
+    if (this.data.shareView && detail.token === context.token && Number(detail.profile?.id) === context.userID && hasCompleteProfile(detail.profile)) {
+      (this as any)._confirmedShareProfile = { token: context.token, userID: context.userID, nickname: detail.profile.nickname, avatar: detail.profile.avatar };
+    }
+    return this.enterAppAfterLogin();
+  },
   onProfileAuthRequired() { return this.enterAppAfterLogin(); },
   onRetryProfile() { return this.enterAppAfterLogin(); },
 
@@ -664,7 +696,7 @@ Page({
       context.token = token;
       context.userID = Number(loginResult.id || 0);
 
-      if (loginResult.is_new_user) {
+      if (this.shouldChooseIdentity(loginResult)) {
         this.setData({ loading: false, identityPopupVisible: true, pendingLoginResult: loginResult });
         this.closeLoginPanel();
         return;
@@ -752,7 +784,7 @@ Page({
       context.userID = Number(loginResult.id || 0);
 
       // 新用户弹出身份选择
-      if (loginResult.is_new_user) {
+      if (this.shouldChooseIdentity(loginResult)) {
         this.setData({ loading: false, identityPopupVisible: true, pendingLoginResult: loginResult });
         this.closeLoginPanel();
         return;

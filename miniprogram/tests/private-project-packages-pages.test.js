@@ -19,6 +19,7 @@ function pageHarness(name, api = {}, wxOverrides = {}) {
     if (id === '../../utils/project-packages-api') return api;
     if (id === '../../utils/article-document') return require(path.join(root, 'utils/article-document.js'));
     if (id === '../../utils/content-presentation') return require(path.join(root, 'utils/content-presentation.js'));
+    if (id === '../../utils/private-share-view') return require(path.join(root, 'utils/private-share-view.js'));
     if (id === '../../utils/project-note-media') return require(path.join(root, 'utils/project-note-media.js'));
     throw new Error(`unexpected require ${id}`);
   }, Promise, JSON, Error, Object, String, Number, Date, Map, Set, encodeURIComponent, decodeURIComponent, console };
@@ -142,6 +143,38 @@ test('invited package opens exact version and returns to directory in-page', asy
   assert.deepEqual(calls[1], ['version', 'package-token', 'version-one']);
   page.handleBack();
   assert.equal(page.data.pageView, 'directory');
+});
+
+test('opening a visible directory records only the directory, opening a version records that version', async () => {
+  const views = [], rendered = [];
+  const directory = { delivery: { delivery_id: 'delivery-1', sharer_id: 201 }, project: { name: '住宅项目' }, items: [{ version_id: 'v1' }, { version_id: 'v2' }] };
+  const page = pageHarness('projectpackageview', {
+    getSharedProjectPackage: async () => directory,
+    getSharedProjectPackageVersion: async (_token, id) => ({ package: directory, version: { version_id: id, body: '本次方案', media: [] } }),
+    viewSharedProjectPackage: async (...args) => { views.push(args); },
+    acknowledgeSharedProjectPackage() { assert.fail('opening a package must not sign a receipt'); },
+    confirmSharedProjectPackageVersion() { assert.fail('opening a package must not confirm a version'); },
+  }, { getStorageSync: key => key === 'userInfo' ? { id: 102 } : 'session-token' });
+  page.onLoad({ pps: 'package-token' });
+  page.setData = function(values, done) { Object.assign(this.data, values); if (done) rendered.push(done); };
+  page.__privateNoteIdentity = { shareToken: 'package-token', token: 'session-token', userID: 102 };
+  await page.onShow();
+  assert.equal(views.length, 0);
+  rendered.splice(0).forEach(done => done());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(views.map(row => row.slice(0, 2)), [['package-token', '']]);
+  await page.openVersion({ currentTarget: { dataset: { id: 'v2' } } });
+  assert.equal(views.length, 1);
+  rendered.splice(0).forEach(done => done());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(views.map(row => row.slice(0, 2)), [['package-token', ''], ['package-token', 'v2']]);
+  assert.notEqual(views[0][2], views[1][2]);
+  page.handleBack();
+  await page.openVersion({ currentTarget: { dataset: { id: 'v1' } } });
+  page.onHide();
+  rendered.splice(0).forEach(done => done());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(views.length, 2, 'a callback delivered while hidden cannot report an unseen version');
 });
 
 test('invited package streams videos and only downloads non-video media', async () => {
@@ -278,23 +311,18 @@ test('package feedback retries one key and does not erase text typed while savin
   assert.equal(page.data.feedbackText, '请求期间新输入');
 });
 
-test('package receipts are independent per version and confirmation retry keeps one key', async () => {
-  const receipts = [], confirmationKeys = [];
+test('package confirmation retry keeps one key', async () => {
+  const confirmationKeys = [];
   const page = pageHarness('projectpackageview', {
     mutationKey: prefix => prefix + '-' + (confirmationKeys.length + 1),
     getSharedProjectPackageVersion: async (_token, version) => ({ version: { version_id: version, body_format: 'plain', body: '', media: [] }, feedbacks: [], can_confirm: true }),
-    acknowledgeSharedProjectPackage: async (_token, version, event) => { receipts.push([version, event]); },
     confirmSharedProjectPackageVersion: async (_token, _version, key) => { confirmationKeys.push(key); if (confirmationKeys.length === 1) throw new Error('response lost'); return { confirmation_id: 'confirmation-one' }; },
   });
   page.onLoad({ pps: 'package-token' });
   page._epoch = 1; page._accountToken = 'session-token';
   await page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
-  await page.acknowledgeRead();
   await page.confirmVersion();
   await page.confirmVersion();
-  await page.openVersion({ currentTarget: { dataset: { id: 'version-two' } } });
-  await page.acknowledgeRead();
-  assert.notEqual(receipts[0][1], receipts[1][1]);
   assert.equal(confirmationKeys[0], confirmationKeys[1]);
 });
 
@@ -525,21 +553,18 @@ test('revoked feedback submission clears drafts before reauthorization', async (
   assert.equal(page.data.feedbackText, ''); assert.equal(page.data.satisfaction, '');
 });
 
-test('late receipt and confirmation responses do not mark another package version', async () => {
-  for (const method of ['acknowledgeRead', 'confirmVersion']) {
-    let finish;
-    const page = await feedbackReader({
-      getSharedProjectPackageVersion: async (_token, version) => ({ package: { delivery: { delivery_id: 'delivery-one' } }, version: { version_id: version, body_format: 'plain', media: [] }, feedbacks: [], can_confirm: true }),
-      acknowledgeSharedProjectPackage: () => new Promise(resolve => { finish = resolve; }),
-      confirmSharedProjectPackageVersion: () => new Promise(resolve => { finish = resolve; }),
-    });
-    const pending = page[method]();
-    page.handleBack(); await openFeedbackVersion(page, 'version-b');
-    finish({ confirmation_id: 'confirmation-a' }); await pending;
-    assert.equal(page.data.versionView.version.version_id, 'version-b');
-    assert.equal(page.data.confirmed, false); assert.equal(page.data.readAcknowledged, false);
-    assert.equal(page.data.versionView.confirmation, undefined);
-  }
+test('a late confirmation cannot mark another package version', async () => {
+  let finish;
+  const page = await feedbackReader({
+    getSharedProjectPackageVersion: async (_token, version) => ({ package: { delivery: { delivery_id: 'delivery-one' } }, version: { version_id: version, body_format: 'plain', media: [] }, feedbacks: [], can_confirm: true }),
+    confirmSharedProjectPackageVersion: () => new Promise(resolve => { finish = resolve; }),
+  });
+  const pending = page.confirmVersion();
+  page.handleBack(); await openFeedbackVersion(page, 'version-b');
+  finish({ confirmation_id: 'confirmation-a' }); await pending;
+  assert.equal(page.data.versionView.version.version_id, 'version-b');
+  assert.equal(page.data.confirmed, false);
+  assert.equal(page.data.versionView.confirmation, undefined);
 });
 
 
