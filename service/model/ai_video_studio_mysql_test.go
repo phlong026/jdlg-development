@@ -10,6 +10,13 @@ import (
 	"time"
 )
 
+func TestDefaultAIVideoStudioLimitsMatchDeliveryBounds(t *testing.T) {
+	limits := defaultAIVideoStudioLimits()
+	if limits["max_duration_768p"] != 30 || limits["max_duration_2k"] != 15 {
+		t.Fatalf("default duration limits = 768p:%d 2k:%d, want 30/15", limits["max_duration_768p"], limits["max_duration_2k"])
+	}
+}
+
 // Explicitly opt in with a disposable loopback-only MySQL schema. This never
 // reads the application's DSN and cannot be pointed at the production database.
 func TestAIVideoStudioMySQLIsolationAndRevisions(t *testing.T) {

@@ -42,10 +42,16 @@ function loadApi(getData = { items: [] }) {
   return { api: module.exports, calls };
 }
 
-test('configuration defaults global concurrency to three without replacing an explicit value', () => {
+test('configuration defaults match delivery limits without replacing explicit persisted values', () => {
   const fallback = loadApi({ version: 1, enabled: false, limits: {}, modes: {}, prices: [] }).api.normalizeAIVideoStudioConfig;
-  assert.equal(fallback({ version: 1, enabled: false, limits: {}, modes: {}, prices: [] }).limits.max_concurrency, 3);
-  assert.equal(fallback({ version: 1, enabled: false, limits: { max_concurrency: 7 }, modes: {}, prices: [] }).limits.max_concurrency, 7);
+  const defaults = fallback({ version: 1, enabled: false, limits: {}, modes: {}, prices: [] }).limits;
+  assert.equal(defaults.max_concurrency, 3);
+  assert.equal(defaults.max_duration_768p, 30);
+  assert.equal(defaults.max_duration_2k, 15);
+  const persisted = fallback({ version: 1, enabled: false, limits: { max_concurrency: 7, max_duration_768p: 20, max_duration_2k: 10 }, modes: {}, prices: [] }).limits;
+  assert.equal(persisted.max_concurrency, 7);
+  assert.equal(persisted.max_duration_768p, 20);
+  assert.equal(persisted.max_duration_2k, 10);
 });
 
 test('prompt polish configuration is fail-closed and keeps runtime readiness read-only', async () => {
@@ -311,4 +317,39 @@ test('configuration validates the same numeric bounds as the service', () => {
   assert.deepEqual(Array.from(validateAIVideoStudioConfig(invalidPrices)), [
     '灵石单价必须是 0–1000000000 的整数；未配置请留空。',
   ]);
+});
+
+test('768P long duration requires its own price only when task submission is enabled', () => {
+  const { validateAIVideoStudioConfig } = loadModel();
+  const config = {
+    enabled: false,
+    provider_code: 'metaso_h3',
+    provider_configured: true,
+    modes: { text: true, first_frame: false, first_last_frame: false, reference: false },
+    prices: [
+      { code: 'ai_video_studio_prompt_optimize', billing_unit: 'per_request', enabled: false, unit_stones: null },
+      { code: 'ai_video_studio_768p', billing_unit: 'per_second', enabled: true, unit_stones: 2 },
+      { code: 'ai_video_studio_2k', billing_unit: 'per_second', enabled: false, unit_stones: null },
+      { code: 'ai_video_studio_768p_long', billing_unit: 'per_second', enabled: false, unit_stones: null },
+    ],
+    limits: {
+      max_concurrency: 3, timeout_seconds: 900, max_quantity: 1,
+      max_duration_768p: 30, max_duration_2k: 15,
+      max_reference_images: 8, max_reference_videos: 3,
+      max_reference_audios: 3, max_reference_total: 12,
+    },
+  };
+  assert.deepEqual(Array.from(validateAIVideoStudioConfig(config)), []);
+  config.enabled = true;
+  assert.deepEqual(Array.from(validateAIVideoStudioConfig(config)), [
+    '开放 16–30 秒前必须启用 768P 长档价格。',
+  ]);
+  config.limits.max_duration_768p = 15;
+  config.limits.max_duration_2k = 10;
+  assert.deepEqual(Array.from(validateAIVideoStudioConfig(config)), []);
+  config.limits.max_duration_768p = 30;
+  config.limits.max_duration_2k = 15;
+  config.prices[3].enabled = true;
+  config.prices[3].unit_stones = 3;
+  assert.deepEqual(Array.from(validateAIVideoStudioConfig(config)), []);
 });
