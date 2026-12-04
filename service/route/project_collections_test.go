@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -241,13 +244,26 @@ func TestPublishedProjectCollectionMediaSupportsHeadRangeAndRevocation(t *testin
 	router, svc := newProjectCollectionRouteFixture(t, &scope)
 	video := []byte("0123456789abcdef")
 	mediaID := strings.Repeat("c", 32)
+	imageID := strings.Repeat("i", 32)
 	if err := os.WriteFile(filepath.Join(mediaDir, mediaID), video, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := svc.AddMedia(context.Background(), scope, tracking.Asset{ID: mediaID, Kind: "video", MIME: "video/mp4", Width: 1280, Height: 720, URL: "/api/v1/miniprogram/tracking/media/" + mediaID}, "owner-a"); err != nil {
 		t.Fatal(err)
 	}
-	draft, err := svc.SaveContent(context.Background(), scope, "", tracking.Draft{Title: "合集视频", Body: "视频正文", BodyFormat: "plain", Rights: "own", Owner: "owner-a", MediaIDs: []string{mediaID}})
+	picture := image.NewGray(image.Rect(0, 0, 2048, 1536))
+	rand.New(rand.NewSource(65)).Read(picture.Pix)
+	var originalImage bytes.Buffer
+	if err := jpeg.Encode(&originalImage, picture, &jpeg.Options{Quality: 95}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mediaDir, imageID), originalImage.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AddMedia(context.Background(), scope, tracking.Asset{ID: imageID, Kind: "image", MIME: "image/jpeg", Width: 2048, Height: 1536, URL: "/api/v1/miniprogram/tracking/media/" + imageID}, "owner-a"); err != nil {
+		t.Fatal(err)
+	}
+	draft, err := svc.SaveContent(context.Background(), scope, "", tracking.Draft{Title: "合集视频", Body: "视频正文", BodyFormat: "plain", Rights: "own", Owner: "owner-a", MediaIDs: []string{mediaID, imageID}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,6 +292,20 @@ func TestPublishedProjectCollectionMediaSupportsHeadRangeAndRevocation(t *testin
 		t.Fatal(err)
 	}
 	mediaPath := "/public/project-collections/" + collection.ID + "/versions/" + strconv.Itoa(publishedCollection.Version) + "/items/0/media/" + mediaID
+	imagePath := "/public/project-collections/" + collection.ID + "/versions/" + strconv.Itoa(publishedCollection.Version) + "/items/0/media/" + imageID
+
+	previewImage := httptest.NewRecorder()
+	router.ServeHTTP(previewImage, httptest.NewRequest(http.MethodGet, imagePath+"?variant=preview", nil))
+	previewConfig, decodeErr := jpeg.DecodeConfig(bytes.NewReader(previewImage.Body.Bytes()))
+	if previewImage.Code != http.StatusOK || decodeErr != nil || previewConfig.Width != 1280 || previewConfig.Height != 960 || previewImage.Body.Len() >= originalImage.Len() {
+		t.Fatalf("collection preview=%d config=%+v error=%v bytes=%d/%d", previewImage.Code, previewConfig, decodeErr, previewImage.Body.Len(), originalImage.Len())
+	}
+	t.Logf("collection preview reduced %d-byte 2048x1536 JPEG to %d-byte 1280x960 JPEG", originalImage.Len(), previewImage.Body.Len())
+	originalImageResponse := httptest.NewRecorder()
+	router.ServeHTTP(originalImageResponse, httptest.NewRequest(http.MethodGet, imagePath, nil))
+	if originalImageResponse.Code != http.StatusOK || !bytes.Equal(originalImageResponse.Body.Bytes(), originalImage.Bytes()) {
+		t.Fatalf("collection original=%d bytes=%d/%d", originalImageResponse.Code, originalImageResponse.Body.Len(), originalImage.Len())
+	}
 
 	headResponse := httptest.NewRecorder()
 	router.ServeHTTP(headResponse, httptest.NewRequest(http.MethodHead, mediaPath, nil))

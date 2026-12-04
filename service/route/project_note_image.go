@@ -31,7 +31,8 @@ var projectNoteImageCache = struct {
 	bytes int
 }{items: make(map[string]projectNoteImageBytes)}
 
-// The caller has already authorized the media ID against the exact project or shared version.
+// The caller has already authorized the media ID against the exact draft, published content,
+// project or shared version. Renditions must never become a separate authorization path.
 func serveProjectNoteMedia(c *gin.Context, svc *tracking.Service, asset tracking.Asset) {
 	variant := c.Query("variant")
 	size := map[string]int{"thumb": 384, "preview": 1280}[variant]
@@ -41,7 +42,7 @@ func serveProjectNoteMedia(c *gin.Context, svc *tracking.Service, asset tracking
 		return
 	}
 	if size == 0 || asset.Kind != "image" || variant != "thumb" && !canResize || c.Request.Method != http.MethodGet ||
-		variant != "thumb" && (c.GetHeader("Range") != "" || asset.Width <= size && asset.Height <= size) {
+		variant != "thumb" && (c.GetHeader("Range") != "" || asset.Width > 0 && asset.Height > 0 && asset.Width <= size && asset.Height <= size) {
 		serveContentMediaBytes(c, svc, asset)
 		return
 	}

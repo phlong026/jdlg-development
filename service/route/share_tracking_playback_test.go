@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -84,8 +86,15 @@ func TestPublishedContentSignedMediaUsesSharedPlaybackTicket(t *testing.T) {
 		t.Fatal(err)
 	}
 	imageID := strings.Repeat("i", 32)
-	image := tracking.Asset{ID: imageID, Kind: "image", MIME: "image/jpeg", Width: 640, Height: 480, URL: "/api/v1/miniprogram/tracking/media/" + imageID}
-	if err := svc.AddMedia(context.Background(), scope, image, "owner-a"); err != nil {
+	publishedImage := tracking.Asset{ID: imageID, Kind: "image", MIME: "image/jpeg", Width: 1600, Height: 1200, URL: "/api/v1/miniprogram/tracking/media/" + imageID}
+	if err := svc.AddMedia(context.Background(), scope, publishedImage, "owner-a"); err != nil {
+		t.Fatal(err)
+	}
+	var originalImage bytes.Buffer
+	if err := jpeg.Encode(&originalImage, image.NewRGBA(image.Rect(0, 0, 1600, 1200)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mediaDir, imageID), originalImage.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
 	video := []byte("0000ftypisom-published-video-range")
@@ -121,6 +130,18 @@ func TestPublishedContentSignedMediaUsesSharedPlaybackTicket(t *testing.T) {
 	router.ServeHTTP(imageIssueResponse, signedPlaybackRequest(t, "/api/v1/miniprogram/tracking/media/"+imageID+"/signed", token, "published-playback-device"))
 	if imageIssueResponse.Code != http.StatusOK || !strings.Contains(playbackURL(t, imageIssueResponse.Body.Bytes()), "/api/v1/shared-image/") {
 		t.Fatalf("image playback issue=%d body=%s", imageIssueResponse.Code, imageIssueResponse.Body.String())
+	}
+	imagePath := playbackURL(t, imageIssueResponse.Body.Bytes())
+	previewImageResponse := httptest.NewRecorder()
+	router.ServeHTTP(previewImageResponse, httptest.NewRequest(http.MethodGet, imagePath+"&variant=preview", nil))
+	previewImage, err := jpeg.DecodeConfig(bytes.NewReader(previewImageResponse.Body.Bytes()))
+	if previewImageResponse.Code != http.StatusOK || err != nil || previewImage.Width != 1280 || previewImageResponse.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("signed preview status=%d width=%d error=%v", previewImageResponse.Code, previewImage.Width, err)
+	}
+	originalImageResponse := httptest.NewRecorder()
+	router.ServeHTTP(originalImageResponse, httptest.NewRequest(http.MethodGet, imagePath, nil))
+	if originalImageResponse.Code != http.StatusOK || !bytes.Equal(originalImageResponse.Body.Bytes(), originalImage.Bytes()) {
+		t.Fatalf("signed original status=%d bytes=%d", originalImageResponse.Code, originalImageResponse.Body.Len())
 	}
 	rangeRequest := httptest.NewRequest(http.MethodGet, playback, nil)
 	rangeRequest.Header.Set("Range", "bytes=4-11")

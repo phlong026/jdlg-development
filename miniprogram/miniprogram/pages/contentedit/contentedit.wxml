@@ -315,7 +315,7 @@
     <swiper current="{{view.galleryIndex}}" style="height:{{view.galleryHeight}}px" data-tracking="{{tracking}}" bindchange="onContentGalleryChange">
      <swiper-item wx:for="{{view.media}}" wx:key="key">
       <view class="presentation-gallery-slide">
-       <image class="presentation-gallery-image" src="{{item.url}}" mode="aspectFill" lazy-load="{{true}}" aria-label="{{item.caption || view.title}}" data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindtap="openImage" bindload="onContentVideoMetadata" binderror="mediaError" />
+       <image wx:if="{{!readerGallery || item.reader_url}}" class="presentation-gallery-image" src="{{readerGallery ? item.reader_url : item.url}}" mode="aspectFill" lazy-load="{{true}}" aria-label="{{item.caption || view.title}}" data-media-id="{{item.media_id}}" data-gallery-index="{{index}}" data-gallery-source="{{readerGallery ? 'preview' : 'original'}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindtap="openImage" bindload="onContentVideoMetadata" binderror="mediaError" />
       </view>
      </swiper-item>
     </swiper>

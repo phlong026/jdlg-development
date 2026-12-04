@@ -122,7 +122,7 @@ function rejectedLoadReader(options) {
       : name.includes('tracking/video') ? { createVideoTracker: () => ({}) }
       : name.includes('note-reader-actions') || name.includes('note-interactions') ? { data: {}, methods: {} }
       : name.includes('protected-media') ? { resolveProtectedMediaURL: options.resolveMedia || (async value => value) }
-      : name.includes('content-presentation') ? { buildContentPresentation: () => ({ kind: 'article', blocks: [{}], media: [] }) }
+      : name.includes('content-presentation') ? { inferContentPresentation: () => 'article', buildContentPresentation: () => ({ kind: 'article', blocks: [{}], media: [] }) }
       : {},
   });
   return Object.assign({}, definition, {

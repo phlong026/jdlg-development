@@ -113,7 +113,7 @@ for (const kind of ['gallery', 'video', 'article']) {
   const blocks = kind === 'article' ? [{kind:'heading',text:'空间布局',level:2},{kind:'quote',text:'保留庭院'},{kind:'paragraph',text:'完整发布文案'}] : [{kind:'paragraph',text:'完整发布文案'}, {kind:kind === 'gallery' ? 'image' : 'video',media_id:'media-one'}];
   if(kind === 'gallery') blocks.push({kind:'image',media_id:'media-two'});
   const content = {title:'原生排版验证',body_format:'article_v2',body:JSON.stringify({schema:1,presentation:kind,blocks}),cover:{media_id:'media-one'}};
-  const media = ['media-one','media-two'].map(media_id=>({media_id,kind:kind === 'video' ? 'video':'image',url:'/tmp/'+media_id,width:1600,height:900}));
+  const media = ['media-one','media-two'].map(media_id=>({media_id,kind:kind === 'video' ? 'video':'image',url:'/tmp/'+media_id,reader_url:media_id==='media-one'?'/tmp/'+media_id:'',width:1600,height:900}));
   const presentationView = buildContentPresentation(content,media,{windowWidth:390,windowHeight:844});
   for(const page of ['contentedit','contentreader']) {
    const result = compile(`./pages/${page}/${page}.wxml`);
@@ -123,7 +123,12 @@ for (const kind of ['gallery', 'video', 'article']) {
    const rendered=JSON.stringify(context.$gwx(`./pages/${page}/${page}.wxml`)(data));
    assert.ok(rendered.includes('原生排版验证'),page);
    assert.equal(rendered.split('完整发布文案').length-1,1,page+' body once');
-   if(kind === 'gallery') {assert.match(rendered,/presentation-gallery/);assert.match(rendered,/media-one/);assert.match(rendered,/media-two/);}
+   if(kind === 'gallery') {
+    assert.match(rendered,/presentation-gallery/);
+    assert.match(rendered,/media-one/);
+    if(page==='contentreader')assert.doesNotMatch(rendered,/media-two/);
+    else assert.match(rendered,/media-two/);
+   }
    if(kind === 'video') {assert.match(rendered,/presentation-video/);assert.match(rendered,/player-key/);}
    if(kind === 'article') {assert.match(rendered,/空间布局/);assert.match(rendered,/保留庭院/);}
   }

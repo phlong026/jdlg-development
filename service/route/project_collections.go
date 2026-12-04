@@ -285,6 +285,10 @@ func registerPublicProjectCollectionHandlers(group *gin.RouterGroup, svc *tracki
 			trackingResponse(c, nil, err)
 			return
 		}
+		if c.Query("variant") == "preview" {
+			serveProjectNoteMedia(c, svc, asset)
+			return
+		}
 		serveContentMediaBytes(c, svc, asset)
 	}
 	collections.GET("/:id/versions/:version/items/:position/media/:media", serveItemMedia)

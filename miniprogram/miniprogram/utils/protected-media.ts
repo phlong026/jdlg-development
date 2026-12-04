@@ -89,14 +89,14 @@ function download(url, path, expectedIdentity) {
   }));
 }
 
-function resolveProtectedMediaURL(value) {
+function resolveProtectedMediaURL(value, requireAuth = false) {
   const url = String(value || '');
   if (!/^https:\/\//.test(url)) return Promise.reject(new Error('素材地址无效'));
   const path = protectedPath(url);
   // These exact read paths revalidate the current published content or
   // collection reference on every request. They carry no management grant and
   // can be handed directly to native image/video components, including Range.
-  if (!path || publicReadPath(path)) return Promise.resolve(url);
+  if (!path || (!requireAuth && publicReadPath(path))) return Promise.resolve(url);
   let expectedIdentity = '';
   try { expectedIdentity = identity(); } catch (error) { return Promise.reject(error); }
   if (activeIdentity !== expectedIdentity) {

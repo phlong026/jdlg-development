@@ -427,5 +427,9 @@ func serveTrackingMedia(c *gin.Context, s *tracking.Service, scope *tracking.Sco
 		trackingResponse(c, nil, e)
 		return
 	}
+	if c.Query("variant") == "preview" {
+		serveProjectNoteMedia(c, s, asset)
+		return
+	}
 	serveContentMediaBytes(c, s, asset)
 }

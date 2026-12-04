@@ -136,6 +136,10 @@ func registerSharedVideoPlaybackRoutes(v1 *gin.RouterGroup, svc *tracking.Servic
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusNotFound, Message: "图片不可访问"})
 			return
 		}
+		if c.Query("variant") == "preview" {
+			serveProjectNoteMedia(c, svc, asset)
+			return
+		}
 		serveContentMediaBytes(c, svc, asset)
 	})
 	v1.Match([]string{http.MethodGet, http.MethodHead}, "/shared-video/:ticket", func(c *gin.Context) {

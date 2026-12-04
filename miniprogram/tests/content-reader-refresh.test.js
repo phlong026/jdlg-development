@@ -59,15 +59,17 @@ function harness(options = {}) {
   const tracking = {
     captureEntryValidity: () => () => true,
     resolvePageOptions() { trackingCalls.resolve += 1; },
-    refreshConfig: async () => { trackingCalls.refresh += 1; return { enabled: false }; },
+    refreshConfig: async () => { trackingCalls.refresh += 1; return options.refreshConfig ? options.refreshConfig() : { enabled: false }; },
     consented: () => false,
+    emit() {},
+    block(_page, blocked) { options.onTrackingBlock?.(blocked); },
     preheatTimelineShare() { trackingCalls.preheat += 1; },
   };
   const api = {
-    ORIGIN: options.shareCover ? 'https://example.test' : '',
+    ORIGIN: options.apiOrigin || (options.shareCover ? 'https://example.test' : ''),
     ROOT: '/api/v1/miniprogram/tracking',
     resolveReaderOptions: async options => options,
-    mediaURL: value => value,
+    mediaURL: options.mediaURL || (value => value),
     signedMediaURL: async id => { signedMediaCalls.push(id); return options.signedMedia?.[id] || ''; },
     downloadDocumentPreviewPage: async (_id, _version, page) => {
       const response = options.documentDownloads?.[page];
@@ -89,6 +91,7 @@ function harness(options = {}) {
   const shareMenus = [];
   const wx = {
     previewImage: options.previewImage,
+    showToast: options.showToast,
     hideShareMenu() { shareMenus.push([]); }, showShareMenu({ menus }) { shareMenus.push(Array.from(menus)); }, nextTick(callback) { callback(); },
     getWindowInfo: () => ({ windowWidth: 400, windowHeight: 800, statusBarHeight: 20 }),
     createVideoContext: () => video,
@@ -110,7 +113,7 @@ function harness(options = {}) {
     setTimeout, clearTimeout,
     require: name => name.includes('tracking/index') ? tracking
       : name.includes('tracking/api') ? api
-      : name.includes('protected-media') ? { resolveProtectedMediaURL: async value => { if (options.mediaError) throw options.mediaError; if (options.failMedia || options.failVideoMedia && /video/.test(value)) throw new Error('cdn unavailable'); return options.mediaPaths?.[value] || value; } }
+      : name.includes('protected-media') ? { resolveProtectedMediaURL: async value => { options.onResolveMedia?.(value); if (options.resolveMedia) return options.resolveMedia(value); if (options.mediaError) throw options.mediaError; if (options.failMedia || options.failVideoMedia && /video/.test(value)) throw new Error('cdn unavailable'); return options.mediaPaths?.[value] || value; } }
       : name.endsWith('/shareImage') ? require(path.join(root, 'utils/shareImage'))
       : name.endsWith('/video-share-frame') ? { captureVideoFirstFrame: options.captureVideoFirstFrame || (async () => '') }
       : name.includes('content-presentation') ? require(path.join(root, 'utils/content-presentation'))
@@ -162,6 +165,133 @@ test('named workbench reader renders image and cover through account-bound share
   assert.match(page.data.content.cover.url, /\/shared-image\/cover-ticket/);
   assert.match(page.data.media[0].url, /\/shared-image\/image-ticket/);
   assert.equal(page.data.media[0].local_path, undefined, 'native image consumes the no-header ticket URL directly');
+});
+
+test('gallery displays copy and only its first preview without waiting for analytics configuration', async () => {
+  let finishConfiguration;
+  const resolved = [];
+  const { page } = harness({
+    apiOrigin: 'https://api.jiadilingguang.com',
+    refreshConfig: () => new Promise(resolve => { finishConfiguration = resolve; }),
+    mediaURL: value => value.startsWith('/') ? 'https://api.jiadilingguang.com' + value : value,
+    onResolveMedia: value => resolved.push(value),
+    firstContent: {
+      title: '九图乡墅',
+      body_format: 'article_v2',
+      body: JSON.stringify({ schema: 1, presentation: 'gallery', blocks: [
+        { kind: 'paragraph', text: '先显示这段正文' },
+        ...Array.from({ length: 9 }, (_, index) => ({ kind: 'image', media_id: 'image-' + (index + 1) })),
+      ] }),
+      media: Array.from({ length: 9 }, (_, index) => ({ media_id: 'image-' + (index + 1), kind: 'image', url: '/api/v1/miniprogram/tracking/media/image-' + (index + 1) })),
+    },
+  });
+  let settled = false;
+  const loading = page.loadContent().then(() => { settled = true; });
+  await tick();
+  assert.equal(page.data.contentReady, true, '图集首屏不应被埋点配置阻塞');
+  assert.equal(page.data.presentationView.bodyText, '先显示这段正文');
+  assert.equal(page.data.presentationView.media[0].reader_url, 'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/image-1?variant=preview');
+  assert.equal(page.data.presentationView.media[1].reader_url, '', '第二张不应在首屏请求');
+  assert.deepEqual(resolved, [], '公开图集首屏不应提前下载任何原图');
+  assert.equal(settled, true);
+  finishConfiguration({ enabled: false });
+  await loading;
+});
+
+test('gallery loads each later preview on swipe and requests originals only after explicit image open', async () => {
+  const previewCalls = [];
+  const { page } = harness({
+    apiOrigin: 'https://api.jiadilingguang.com',
+    mediaURL: value => value.startsWith('/') ? 'https://api.jiadilingguang.com' + value : value,
+    previewImage: value => previewCalls.push(value),
+    firstContent: {
+      title: '三图笔记', presentation: 'gallery', body: '正文',
+      media: Array.from({ length: 3 }, (_, index) => ({ media_id: 'image-' + (index + 1), kind: 'image', url: '/api/v1/miniprogram/tracking/media/image-' + (index + 1) })),
+    },
+  });
+  await page.loadContent();
+  page.onContentGalleryChange({ detail: { current: 1 }, currentTarget: { dataset: { tracking: false } } });
+  assert.equal(page.data.presentationView.media[1].reader_url, 'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/image-2?variant=preview');
+  assert.equal(page.data.presentationView.media[2].reader_url, '');
+  await page.openImage({ currentTarget: { dataset: { mediaId: 'image-2', tracking: false } }, detail: {}, type: 'tap' });
+  assert.equal(previewCalls.length, 1);
+  assert.equal(previewCalls[0].current, 'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/image-2');
+  assert.deepEqual(previewCalls[0].urls, [
+    'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/image-1',
+    'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/image-2',
+    'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/image-3',
+  ]);
+});
+
+test('native failure to open the gallery original releases tracking and tells the reader to retry', async () => {
+  const blocked = [], toasts = [];
+  const { page } = harness({
+    onTrackingBlock: value => blocked.push(value),
+    showToast: toast => toasts.push(toast.title),
+    previewImage: options => options.fail({ errMsg: 'previewImage:fail' }),
+    firstContent: { title: '图文笔记', body: '正文', media: [{ media_id: 'image-one', kind: 'image', url: 'https://example.test/one.jpg' }] },
+  });
+  await page.loadContent();
+  await page.openImage({ currentTarget: { dataset: { mediaId: 'image-one' } }, type: 'tap' });
+  assert.deepEqual(blocked, [true, false]);
+  assert.deepEqual(toasts, ['原图加载失败，请重试']);
+  assert.equal(page.data.contentReady, true);
+});
+
+test('gallery follows article block order and ignores a stale original-image response after revalidation starts', async () => {
+  const finishOriginal = [];
+  const previewCalls = [];
+  const { page } = harness({
+    apiOrigin: 'https://api.jiadilingguang.com',
+    mediaURL: value => value.startsWith('/') ? 'https://api.jiadilingguang.com' + value : value,
+    previewImage: value => previewCalls.push(value),
+    resolveMedia: value => new Promise(resolve => { finishOriginal.push(() => resolve(value)); }),
+    firstContent: {
+      title: '顺序图集', body_format: 'article_v2',
+      body: JSON.stringify({ schema: 1, presentation: 'gallery', blocks: [
+        { kind: 'image', media_id: 'image-two' }, { kind: 'image', media_id: 'image-one' },
+      ] }),
+      media: [
+        { media_id: 'image-one', kind: 'image', url: '/api/v1/miniprogram/tracking/media/image-one' },
+        { media_id: 'image-two', kind: 'image', url: '/api/v1/miniprogram/tracking/media/image-two' },
+      ],
+    },
+  });
+  await page.loadContent();
+  assert.equal(page.data.presentationView.media[0].media_id, 'image-two');
+  assert.match(page.data.presentationView.media[0].reader_url, /image-two\?variant=preview$/);
+  const opening = page.openImage({ currentTarget: { dataset: { mediaId: 'image-two', tracking: false } }, detail: {}, type: 'tap' });
+  page.loadSequence += 1;
+  finishOriginal.forEach(finish => finish());
+  await opening;
+  assert.equal(previewCalls.length, 0, '旧版本原图回包不能覆盖新一轮阅读');
+});
+
+test('published workbench gallery uses authorized previews and original tickets for both images', async () => {
+  const origin = 'https://api.jiadilingguang.com';
+  const previews = [];
+  const ids = ['image-one', 'image-two'];
+  const signedMedia = Object.fromEntries(ids.map(id => [id, origin + '/api/v1/shared-image/' + id + '?exp=9&sig=ticket']));
+  const { page, signedMediaCalls } = harness({
+    apiOrigin: origin,
+    confirmedAccess: true,
+    signedMedia,
+    previewImage: value => previews.push(value),
+    firstContent: {
+      title: '工作台已发布两图笔记', body: '正文', presentation: 'gallery', requires_login: true,
+      media: ids.map(id => ({ media_id: id, kind: 'image', url: origin + '/api/v1/miniprogram/tracking/media/' + id })),
+    },
+  });
+  await page.loadContent();
+  assert.equal(page.data.contentReady, true);
+  assert.deepEqual(signedMediaCalls, ids);
+  assert.equal(page.data.presentationView.media[0].reader_url, signedMedia['image-one'] + '&variant=preview');
+  assert.equal(page.data.presentationView.media[1].reader_url, '');
+  await page.onContentGalleryChange({ detail: { current: 1 }, currentTarget: { dataset: { tracking: false } } });
+  assert.equal(page.data.presentationView.media[1].reader_url, signedMedia['image-two'] + '&variant=preview');
+  await page.openImage({ currentTarget: { dataset: { mediaId: 'image-two', tracking: false } }, type: 'tap' });
+  assert.equal(previews[0].current, signedMedia['image-two']);
+  assert.deepEqual(previews[0].urls, ids.map(id => signedMedia[id]));
 });
 
 test('authorized management preview reads exact version without initializing tracking or share preheat', async () => {
@@ -362,7 +492,7 @@ test('article reader renders downloaded backgrounds and inline images around the
   assert.match(after.html, /<img src="http:\/\/tmp\/downloaded-image"(?: style="[^"]*")?>/);
 });
 
-test('reader keeps note copy and an inline retry when protected media is temporarily unavailable', async () => {
+test('reader keeps gallery copy visible and defers protected media failure to the image request', async () => {
   const { page } = harness({
     failMedia: true,
     firstContent: { title: '乡墅日记', body_format: 'article_v2', body: JSON.stringify({ schema: 1, presentation: 'gallery', blocks: [{ kind: 'paragraph', text: '保留整条文案' }, { kind: 'image', media_id: 'image-one' }] }), media: [{ media_id: 'image-one', kind: 'image', url: 'https://example.test/image.jpg' }] },
@@ -371,7 +501,8 @@ test('reader keeps note copy and an inline retry when protected media is tempora
   assert.equal(page.data.contentReady, true);
   assert.equal(page.data.presentationView.bodyText, '保留整条文案');
   assert.equal(page.data.presentationView.media.length, 1);
-  assert.match(page.data.mediaErrors[page.data.presentationView.media[0].errorKey], /加载失败/);
+  assert.equal(page.data.presentationView.media[0].reader_url, 'https://example.test/image.jpg');
+  assert.equal(page.data.mediaErrors[page.data.presentationView.media[0].errorKey], undefined);
 });
 
 for (const invalidContent of [{}, { title: '空内容', body_format: 'unsupported', body: '不支持' }]) {
@@ -494,8 +625,8 @@ test('reader ignores an older refresh that completes after a newer successful re
   assert.equal(page.data.content.title, '最新正文');
 });
 
-test('media account boundary failure clears content instead of becoming a retry placeholder', async () => {
- const {page}=harness({mediaError:Object.assign(new Error('account changed'),{code:'MEDIA_IDENTITY_CHANGED'}),firstContent:{title:'旧账户内容',body:'正文',media:[{media_id:'image-one',kind:'image',url:'https://example.test/image.jpg'}]}});
+test('media account boundary failure clears non-gallery content instead of becoming a retry placeholder', async () => {
+ const {page}=harness({mediaError:Object.assign(new Error('account changed'),{code:'MEDIA_IDENTITY_CHANGED'}),firstContent:{title:'旧账户内容',presentation:'article',body_format:'rich_text',body:'<p>正文</p>',media:[{media_id:'image-one',kind:'image',url:'https://example.test/image.jpg'}]}});
  await page.loadContent();
  assert.equal(page.data.contentReady,false);assert.equal(page.data.content,null);
 });

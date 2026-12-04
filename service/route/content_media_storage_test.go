@@ -7,8 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"image"
+	"image/color"
+	"image/gif"
+	"image/jpeg"
 	"image/png"
 	"io"
+	"math/rand"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -123,6 +127,122 @@ func TestCOSImportAndPrivateProxyWithoutFilesystem(t *testing.T) {
 	r.ServeHTTP(w, httptest.NewRequest("GET", "/media/"+asset.ID, nil))
 	if w.Code < 400 || objects.gets != before {
 		t.Fatal("revoked grant read object", w.Code)
+	}
+}
+
+func TestTrackingMediaPreviewRenditionPreservesOriginalAndAuthorization(t *testing.T) {
+	t.Setenv("CONTENT_MEDIA_STORAGE", "cos")
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	_, svc := newWorkbenchHandlerFixture(t, &scope)
+	objects := &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
+	svc.MediaObjects = objects
+
+	picture := image.NewGray(image.Rect(0, 0, 2048, 1536))
+	rand.New(rand.NewSource(64)).Read(picture.Pix)
+	var original bytes.Buffer
+	if err := jpeg.Encode(&original, picture, &jpeg.Options{Quality: 95}); err != nil {
+		t.Fatal(err)
+	}
+	mediaID := strings.Repeat("p", 32)
+	// Legacy publications can have valid image bytes without stored dimensions.
+	asset := tracking.Asset{ID: mediaID, Kind: "image", MIME: "image/jpeg", URL: "/api/v1/miniprogram/tracking/media/" + mediaID}
+	if err := svc.AddMedia(context.Background(), scope, asset, "owner-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := objects.Put(context.Background(), scope.Tenant, mediaID, original.Bytes(), asset.MIME); err != nil {
+		t.Fatal(err)
+	}
+
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.GET("/workbench/media/:id", func(c *gin.Context) { serveTrackingMedia(c, svc, &scope) })
+	router.GET("/tracking/media/:id", func(c *gin.Context) { serveTrackingMedia(c, svc, nil) })
+
+	publicBeforePublish := newMediaDeadlineRecorder()
+	router.ServeHTTP(publicBeforePublish, httptest.NewRequest(http.MethodGet, "/tracking/media/"+mediaID+"?variant=preview", nil))
+	if publicBeforePublish.Code != http.StatusNotFound {
+		t.Fatalf("unpublished preview status=%d", publicBeforePublish.Code)
+	}
+
+	preview := newMediaDeadlineRecorder()
+	router.ServeHTTP(preview, httptest.NewRequest(http.MethodGet, "/workbench/media/"+mediaID+"?variant=preview", nil))
+	config, decodeErr := jpeg.DecodeConfig(bytes.NewReader(preview.Body.Bytes()))
+	if preview.Code != http.StatusOK || decodeErr != nil || config.Width != 1280 || config.Height != 960 || preview.Body.Len() >= original.Len() {
+		t.Fatalf("preview status=%d config=%+v error=%v bytes=%d/%d", preview.Code, config, decodeErr, preview.Body.Len(), original.Len())
+	}
+	t.Logf("tracking preview reduced %d-byte 2048x1536 JPEG to %d-byte 1280x960 JPEG", original.Len(), preview.Body.Len())
+
+	originalResponse := newMediaDeadlineRecorder()
+	router.ServeHTTP(originalResponse, httptest.NewRequest(http.MethodGet, "/workbench/media/"+mediaID, nil))
+	if originalResponse.Code != http.StatusOK || !bytes.Equal(originalResponse.Body.Bytes(), original.Bytes()) {
+		t.Fatalf("original status=%d bytes=%d/%d", originalResponse.Code, originalResponse.Body.Len(), original.Len())
+	}
+	thumbResponse := newMediaDeadlineRecorder()
+	router.ServeHTTP(thumbResponse, httptest.NewRequest(http.MethodGet, "/workbench/media/"+mediaID+"?variant=thumb", nil))
+	if thumbResponse.Code != http.StatusOK || !bytes.Equal(thumbResponse.Body.Bytes(), original.Bytes()) {
+		t.Fatalf("unsupported generic thumb changed original status=%d bytes=%d/%d", thumbResponse.Code, thumbResponse.Body.Len(), original.Len())
+	}
+	var smallPNG, smallGIF bytes.Buffer
+	if err := png.Encode(&smallPNG, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
+		t.Fatal(err)
+	}
+	if err := gif.Encode(&smallGIF, image.NewPaletted(image.Rect(0, 0, 2, 3), []color.Color{color.Black, color.White}), nil); err != nil {
+		t.Fatal(err)
+	}
+	smallWebP, err := base64.StdEncoding.DecodeString("UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index, sample := range []struct {
+		mime string
+		data []byte
+	}{
+		{"image/png", smallPNG.Bytes()},
+		{"image/gif", smallGIF.Bytes()},
+		{"image/webp", smallWebP},
+	} {
+		id := strings.Repeat(string(rune('q'+index)), 32)
+		sampleAsset := tracking.Asset{ID: id, Kind: "image", MIME: sample.mime, Width: 2, Height: 3, URL: "/api/v1/miniprogram/tracking/media/" + id}
+		if err := svc.AddMedia(context.Background(), scope, sampleAsset, "owner-a"); err != nil {
+			t.Fatal(err)
+		}
+		if err := objects.Put(context.Background(), scope.Tenant, id, sample.data, sample.mime); err != nil {
+			t.Fatal(err)
+		}
+		response := newMediaDeadlineRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/workbench/media/"+id+"?variant=preview", nil))
+		if response.Code != http.StatusOK || !bytes.Equal(response.Body.Bytes(), sample.data) {
+			t.Fatalf("small %s preview status=%d bytes=%d/%d", sample.mime, response.Code, response.Body.Len(), len(sample.data))
+		}
+	}
+
+	draft, err := svc.SaveContent(context.Background(), scope, "", tracking.Draft{Title: "公开大图", Body: "正文", BodyFormat: "plain", Rights: "own", Owner: "owner-a", MediaIDs: []string{mediaID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishPreview, err := svc.Preview(context.Background(), scope, draft.ID, draft.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishedResult, err := svc.Publish(context.Background(), scope, draft.ID, draft.Revision, publishPreview["preview_token"].(string), "tracking-media-preview-publish")
+	if err != nil {
+		t.Fatal(err)
+	}
+	published := publishedResult["content"].(tracking.Content)
+	publicPreview := newMediaDeadlineRecorder()
+	router.ServeHTTP(publicPreview, httptest.NewRequest(http.MethodGet, "/tracking/media/"+mediaID+"?variant=preview", nil))
+	if publicPreview.Code != http.StatusOK || !bytes.Equal(publicPreview.Body.Bytes(), preview.Body.Bytes()) {
+		t.Fatalf("published preview status=%d bytes=%d/%d", publicPreview.Code, publicPreview.Body.Len(), preview.Body.Len())
+	}
+
+	if _, err = svc.Revoke(context.Background(), scope, draft.ID, published.Revision, "撤回作品", "tracking-media-preview-revoke"); err != nil {
+		t.Fatal(err)
+	}
+	reads := objects.gets
+	publicAfterRevoke := newMediaDeadlineRecorder()
+	router.ServeHTTP(publicAfterRevoke, httptest.NewRequest(http.MethodGet, "/tracking/media/"+mediaID+"?variant=preview", nil))
+	if publicAfterRevoke.Code != http.StatusNotFound || objects.gets != reads {
+		t.Fatalf("revoked preview status=%d storage reads=%d/%d", publicAfterRevoke.Code, objects.gets, reads)
 	}
 }
 func TestPublicCOSCannotBecomeReadyMedia(t *testing.T) {

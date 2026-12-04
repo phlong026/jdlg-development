@@ -166,6 +166,8 @@ test('shared presentation template keeps swiper, video tracking hooks and profil
   assert.match(template, /<swiper[^>]*bindchange="onContentGalleryChange"/);
   assert.match(template, /presentation-gallery-dots[^>]*>[\s\S]*view\.galleryDots/);
   assert.match(template, /presentation-gallery-image[^>]*mode="aspectFill"/);
+  assert.match(template, /src="\{\{readerGallery \? item\.reader_url : item\.url\}\}"/);
+  assert.match(template, /data-gallery-index="\{\{index\}\}"/);
   assert.match(template, /\{\{view\.galleryIndex \+ 1\}\}\/\{\{view\.media\.length\}\}/);
   assert.match(template, /<article-video-player wx:else[^>]*autoplay="\{\{videoStarted\[view\.media\[0\]\.playerKey\]\}\}"[^>]*bindplay="videoState"[^>]*bindfullscreenchange="videoFullscreen"/s);
   assert.match(template, /poster="\{\{view\.nativePoster\}\}"/);
@@ -187,7 +189,7 @@ test('shared presentation template keeps swiper, video tracking hooks and profil
   assert.match(reader.split(/\r?\n/)[0], /^<block wx:if=/);
   assert.match(reader, /<block wx:if="{{__profileAccessMounted}}">/);
   assert.ok(reader.includes(template.trim()), 'reader ships the canonical template definition');
-  assert.match(reader, /<template is="content-presentation" data="\{\{view: presentationView, tracking: !managementPreview && !workbenchPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, hideAuthor: !managementPreview \|\| presentationView.kind !== 'video'\}\}"\/>/);
+  assert.match(reader, /<template is="content-presentation" data="\{\{view: presentationView, tracking: !managementPreview && !workbenchPreview, mediaErrors: mediaErrors, videoStarted: videoStarted, hideAuthor: !managementPreview \|\| presentationView.kind !== 'video', readerGallery: presentationView.kind === 'gallery'\}\}"\/>/);
   for (const page of ['contentreader', 'contentedit']) {
     const source = fs.readFileSync(path.join(root, `pages/${page}/${page}.ts`), 'utf8');
     assert.match(source, /presentationAuthorAvatarError\(event(?::\s*WechatMiniprogram\.CustomEvent)?\)/);

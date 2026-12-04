@@ -3,7 +3,7 @@ const tracking = require('../../utils/tracking/index');
 const trackingApi = require('../../utils/tracking/api');
 const workbenchApi = require('../../utils/phase3-api');
 const { createVideoTracker } = require('../../utils/tracking/video');
-const { buildContentPresentation } = require('../../utils/content-presentation');
+const { buildContentPresentation, inferContentPresentation } = require('../../utils/content-presentation');
 const { resolveProtectedMediaURL: resolveReaderMediaURL } = require('../../utils/protected-media');
 const noteActions = require('../../utils/note-reader-actions');
 const noteInteractions = require('../../utils/note-interactions');
@@ -73,6 +73,12 @@ function readerMonotonicNow() {
     const value = now.call(performance);
     return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
+function galleryPreviewURL(source) {
+    const origin = String(trackingApi.ORIGIN || ''), root = String(trackingApi.ROOT || '');
+    if (!origin || !root || (!source.startsWith(origin + root + '/') && !source.startsWith(origin + '/api/v1/shared-image/')))
+        return source;
+    return source + (source.includes('?') ? '&' : '?') + 'variant=preview';
+}
 function presentationOptions(window, galleryIndex, descriptionExpanded) { const safeBottom = window && window.safeArea && window.screenHeight ? Math.max(0, window.screenHeight - window.safeArea.bottom) : 0; return { prefix: 'reader', galleryIndex, descriptionExpanded, fullWidthGallery: true, fullWidthVideo: true, immersiveVideo: true, videoChromeHeight: (Number(window && window.statusBarHeight) || 20) + 44 + 76 + safeBottom }; }
 function nativeShareTitle(value, fallback) { return String(value || fallback || '自有内容').replace(/\s+/g, ' ').trim().slice(0, 80); }
 function noteShareSources(content, media, documentPages) {
@@ -136,9 +142,9 @@ Page({
         this.syncPlayerVisibility();
     },
     onHide() { if (this.pendingReaderAction?.account)
-        this.pendingReaderAction = null; this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; this.pageVisible = false; this._noteOrganizationProof = null; this.setData({ webLinkBusy: false, noteMenuOpen: false, noteActionBusy: false, noteOrganizationOpen: false, noteOrganizationItems: [] }); if (this.invalidateNoteInteractions)
+        this.pendingReaderAction = null; this.pendingGalleryShare = null; this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; this.pageVisible = false; this._noteOrganizationProof = null; this.setData({ webLinkBusy: false, noteMenuOpen: false, noteActionBusy: false, noteOrganizationOpen: false, noteOrganizationItems: [] }); if (this.invalidateNoteInteractions)
         this.invalidateNoteInteractions(); this.syncPlayerVisibility(); this.pausePlayers(); },
-    onUnload() { this.closeReaderConsultation?.(); this.pendingReaderAction = null; if (this.invalidateNoteInteractions)
+    onUnload() { this.closeReaderConsultation?.(); this.pendingReaderAction = null; this.pendingGalleryShare = null; if (this.invalidateNoteInteractions)
         this.invalidateNoteInteractions(); if (this.stopObservingTracking)
         this.stopObservingTracking(); this.loadSequence = (this.loadSequence || 0) + 1; this.posterCapabilitySequence = (this.posterCapabilitySequence || 0) + 1; this.posterOperation = (this.posterOperation || 0) + 1; this.posterCapability = null; this.pageVisible = false; this.pausePlayers(); this.observers.forEach((observer) => observer.disconnect()); this.observers = []; },
     acceptExternalEntry(options) {
@@ -159,6 +165,7 @@ Page({
         const sequence = (this.loadSequence || 0) + 1;
         this.loadSequence = sequence;
         const accountAtLoad = String(wx.getStorageSync?.('token') || '');
+        this.pendingGalleryShare = null;
         const posterCapabilitySequence = this.invalidatePosterAvailability();
         this._noteOrganizationProof = null;
         this.setData({ noteMenuOpen: false, noteActionBusy: false, noteOrganizationOpen: false, noteOrganizationItems: [] });
@@ -209,7 +216,7 @@ Page({
             // must come from the signed workbench endpoint so an external customer
             // cannot suppress the login gate or view counting by appending a flag.
             const contentRequest = preview ? workbenchApi.request(workbenchApi.WORKBENCH + '/contents/' + encodeURIComponent(id) + '/versions/' + version) : trackingApi.request(readPath, 'GET', {}, undefined, true);
-            const [configuration, content] = await Promise.all([configurationPromise, contentRequest]);
+            const content = await contentRequest;
             if (sequence !== this.loadSequence)
                 return;
             const gateKey = readerGateKey(this.options);
@@ -236,54 +243,76 @@ Page({
                 }
                 namedView = this.namedViewOpen;
             }
-            const consentAvailable = configuration.enabled === true && !!configuration.consent_version && !!configuration.privacy_notice;
-            // T7.1：默认开启在 refreshConfig 内完成；若静默写入失败（例如存储异常），这里补一次，
-            // 仍未决时才降级显示提示，避免静默失败。
-            if (consentAvailable && !consentState().resolved)
-                tracking.ensureDefaultConsent();
-            const choice = consentState();
-            // 服务明确关闭（enabled=false）不提示；配置未就绪或请求失败时给非阻塞提示，避免静默失败。
-            const consentUnavailable = configuration.configError === true || configuration.enabled === true;
-            this.setData({ consentNotice: configuration.privacy_notice || '', consentAvailable, consentUnavailable: consentUnavailable && !consentAvailable, consentChoicePending: consentAvailable && !choice.resolved, consented: choice.accepted });
+            const window = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
+            const gallery = inferContentPresentation(content) === 'gallery';
+            if (gallery) {
+                void configurationPromise.then((configuration) => this.applyReaderConfiguration(configuration, sequence), () => this.applyReaderConfiguration({ configError: true }, sequence));
+            }
+            else
+                this.applyReaderConfiguration(await configurationPromise, sequence);
             if (sequence !== this.loadSequence)
                 return;
-            const window = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
-            // 封面与正文一起就绪后再渲染：视频走签名直链可立即流式播放，不再整段下载。
+            const authorizedImage = !preview && content.requires_login === true;
+            const contextualImage = inCollection && authorizedImage;
+            const imageURL = async (mediaID, source) => {
+                if (contextualImage)
+                    return resolveReaderMediaURL(gallery ? galleryPreviewURL(source) : source, true);
+                if (authorizedImage)
+                    return trackingApi.signedMediaURL?.(mediaID) || '';
+                return source ? await resolveReaderMediaURL(source) : '';
+            };
             if (content.cover) {
                 const coverSource = trackingApi.mediaURL(content.cover.url);
-                try {
-                    const coverID = content.cover.media_id || content.cover.id;
-                    const coverURL = !this.managementPreview && content.requires_login === true && coverID ? await trackingApi.signedMediaURL?.(coverID) : coverSource ? await resolveReaderMediaURL(coverSource) : '';
-                    content.cover = { ...content.cover, url: coverURL || '' };
-                }
-                catch (error) {
-                    if (readerErrorFields(error).code === 'MEDIA_IDENTITY_CHANGED')
-                        throw error;
+                if (gallery && (contextualImage || preview))
                     content.cover = { ...content.cover, url: '' };
-                }
+                else
+                    try {
+                        const coverID = content.cover.media_id || content.cover.id;
+                        const coverURL = authorizedImage && coverID ? await imageURL(coverID, coverSource) : gallery ? coverSource : coverSource ? await resolveReaderMediaURL(coverSource) : '';
+                        content.cover = { ...content.cover, url: (gallery ? galleryPreviewURL(coverURL || '') : coverURL) || '' };
+                    }
+                    catch (error) {
+                        if (readerErrorFields(error).code === 'MEDIA_IDENTITY_CHANGED')
+                            throw error;
+                        content.cover = { ...content.cover, url: '' };
+                    }
             }
             if (sequence !== this.loadSequence)
                 return;
-            const media = await Promise.all((content.media || []).filter((asset) => ['image', 'video'].includes(asset.kind)).map(async (asset) => {
+            const sourceMedia = (content.media || []).filter((asset) => ['image', 'video'].includes(asset.kind));
+            const media = await Promise.all(sourceMedia.map(async (asset) => {
                 const source = trackingApi.mediaURL(asset.url);
                 if (!/^https:\/\//.test(source || ''))
                     return { ...asset, url: '', preview_error: '素材地址不可用' };
-                if (asset.kind === 'video' || !this.managementPreview && content.requires_login === true && asset.kind === 'image') {
+                if (gallery && asset.kind === 'image') {
+                    if (contextualImage || preview)
+                        return { ...asset, url: '', original_url: source, contextual_image: true, reader_url: '' };
+                    try {
+                        const originalURL = authorizedImage ? await imageURL(asset.media_id, source) : source;
+                        if (!originalURL)
+                            return { ...asset, url: '', preview_error: '素材加载失败' };
+                        return { ...asset, url: galleryPreviewURL(originalURL), original_url: originalURL, reader_url: '' };
+                    }
+                    catch (error) {
+                        if (readerErrorFields(error).code === 'MEDIA_IDENTITY_CHANGED')
+                            throw error;
+                        return { ...asset, url: '', preview_error: '素材加载失败' };
+                    }
+                }
+                if (asset.kind === 'video') {
                     try {
                         const url = this.managementPreview && typeof workbenchApi.workbenchVideoPlayback === 'function'
-                            ? asset.kind === 'video' ? (await workbenchApi.workbenchVideoPlayback(asset.media_id)).url : await trackingApi.signedMediaURL?.(asset.media_id)
+                            ? (await workbenchApi.workbenchVideoPlayback(asset.media_id)).url
                             : await trackingApi.signedMediaURL?.(asset.media_id);
                         if (url)
                             return { ...asset, url };
                     }
                     catch (_) { }
-                    if (!this.managementPreview && content.requires_login === true && asset.kind === 'image')
-                        return { ...asset, url: '', preview_error: '素材加载失败' };
                 }
                 try {
-                    const url = await resolveReaderMediaURL(source);
-                    // The layout renderer uses local_path only for files supplied by the protected-media downloader.
-                    return url === source ? { ...asset, url } : { ...asset, url, local_path: url };
+                    const url = asset.kind === 'image' && authorizedImage ? await imageURL(asset.media_id, source) : await resolveReaderMediaURL(source);
+                    // Only an authenticated download returns a local file.
+                    return { ...asset, url: url || '', local_path: url && !/^https:\/\//.test(url) ? url : undefined };
                 }
                 catch (error) {
                     if (readerErrorFields(error).code === 'MEDIA_IDENTITY_CHANGED')
@@ -314,10 +343,19 @@ Page({
                 }
             }
             const presentationView = isDocument ? { kind: 'document', title: documentTitle, media: [] } : buildContentPresentation(content, media, window, presentationOptions(window, this.data.presentationView && this.data.presentationView.galleryIndex, false));
+            const firstGalleryImage = presentationView.kind === 'gallery' ? presentationView.media[presentationView.galleryIndex || 0] : undefined;
+            if (firstGalleryImage) {
+                firstGalleryImage.reader_url = firstGalleryImage.url;
+                const source = media.find((item) => item.media_id === firstGalleryImage.media_id);
+                if (source)
+                    source.reader_url = source.url;
+                if (!this.managementPreview && this.pageVisible !== false)
+                    this.pendingGalleryShare = { content, media: presentationView.media, sequence, inCollection };
+            }
             assertUsableContent(content, presentationView);
             const articleBlocks = isDocument ? [] : presentationView.blocks;
             const mediaErrors = {};
-            presentationView.media.filter((item) => item.preview_error || !item.url).forEach((item) => { mediaErrors[item.errorKey] = item.preview_error || '素材暂不可用，请重试。'; });
+            presentationView.media.filter((item) => item.preview_error || !item.url && !item.contextual_image).forEach((item) => { mediaErrors[item.errorKey] = item.preview_error || '素材暂不可用，请重试。'; });
             const cachedShareImages = this.noteShareImages;
             if (cachedShareImages?.key !== noteShareImageKey(this.options, content, presentationView.media, isDocument ? documentPages : undefined))
                 this.noteShareImages = null;
@@ -330,7 +368,11 @@ Page({
             if (namedView && (namedView !== this.namedViewOpen || accountAtLoad !== String(wx.getStorageSync?.('token') || '')))
                 return;
             this.setData({ content, media, articleBlocks, presentationView, isDocument, documentTitle, documentTotalPages, documentPages, documentHasMore: isDocument && documentPages.length < documentTotalPages, documentLoadingPage: false, documentPageError: '', mediaErrors, videoStarted, videoSharePreparing, videoShareUnavailable: false, workbenchPreview, loading: false, contentReady: true }, () => {
-                if (this.managementPreview || sequence !== this.loadSequence || this.pageVisible === false)
+                if (sequence !== this.loadSequence || this.pageVisible === false)
+                    return;
+                if (firstGalleryImage?.contextual_image)
+                    void this.loadContextualGalleryImage(firstGalleryImage, sequence);
+                if (this.managementPreview)
                     return;
                 if (namedView) {
                     if (namedView !== this.namedViewOpen || accountAtLoad !== String(wx.getStorageSync?.('token') || ''))
@@ -341,6 +383,10 @@ Page({
                 this.observePlayers();
                 if (frameKey && primaryVideo)
                     void this.prepareVideoShareFrame(frameKey, primaryVideo, sequence, inCollection);
+                else if (firstGalleryImage) {
+                    if (!firstGalleryImage.reader_url && !firstGalleryImage.contextual_image)
+                        this.startGalleryShare();
+                }
                 else if (typeof wx.downloadFile === 'function' || typeof wx.createOffscreenCanvas === 'function')
                     void this.prepareNoteShareImages(content, presentationView.media, sequence, inCollection);
                 this.refreshPosterAvailability(content, sequence, posterCapabilitySequence);
@@ -413,18 +459,75 @@ Page({
     loadMoreNoteComments() { return this.loadNoteInteractions(true); },
     scrollToNoteComments() { wx.pageScrollTo({ selector: '#note-comments', duration: 200, fail: () => wx.showToast({ title: '请向下查看评论', icon: 'none' }) }); },
     renderedMedia() { return this.data.presentationView && Array.isArray(this.data.presentationView.media) ? this.data.presentationView.media : []; },
+    applyReaderConfiguration(configuration, sequence) {
+        if (sequence !== this.loadSequence)
+            return;
+        const consentAvailable = configuration.enabled === true && !!configuration.consent_version && !!configuration.privacy_notice;
+        if (consentAvailable && !consentState().resolved)
+            tracking.ensureDefaultConsent();
+        const choice = consentState();
+        const consentUnavailable = configuration.configError === true || configuration.enabled === true;
+        this.setData({ consentNotice: configuration.privacy_notice || '', consentAvailable, consentUnavailable: consentUnavailable && !consentAvailable, consentChoicePending: consentAvailable && !choice.resolved, consented: choice.accepted });
+    },
+    startGalleryShare() {
+        const pending = this.pendingGalleryShare;
+        this.pendingGalleryShare = null;
+        if (pending && (typeof wx.downloadFile === 'function' || typeof wx.createOffscreenCanvas === 'function')) {
+            void this.prepareNoteShareImages(pending.content, this.renderedMedia(), pending.sequence, pending.inCollection);
+        }
+    },
     rebuildPresentation(galleryIndex) { if (!this.data.content || this.data.isDocument)
         return; const window = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync(); const presentationView = buildContentPresentation(this.data.content, this.data.media, window, presentationOptions(window, galleryIndex, this.data.presentationView && this.data.presentationView.descriptionExpanded)); this.setData({ presentationView, articleBlocks: presentationView.blocks }); },
     toggleContentDescription() { if (!this.data.presentationView || this.data.presentationView.kind !== 'video')
         return; this.setData({ 'presentationView.descriptionExpanded': !this.data.presentationView.descriptionExpanded }); },
-    onContentGalleryChange(event) { const index = Math.max(0, Number(event.detail && event.detail.current) || 0); if (this.data.presentationView && index === this.data.presentationView.galleryIndex)
-        return; this.rebuildPresentation(index); if (eventTracks(event))
-        this.recordGalleryView(); },
+    onContentGalleryChange(event) {
+        const index = Math.max(0, Number(event.detail && event.detail.current) || 0);
+        const view = this.data.presentationView;
+        if (!view || index === view.galleryIndex)
+            return;
+        const sequence = this.loadSequence;
+        const selected = view.media?.[index];
+        const media = this.data.media.map((item) => selected && item.media_id === selected.media_id && item.kind === 'image' && !item.reader_url ? { ...item, reader_url: item.url } : item);
+        this.setData({ media }, () => {
+            if (sequence !== this.loadSequence)
+                return;
+            this.rebuildPresentation(index);
+            if (selected?.contextual_image && !selected.reader_url)
+                void this.loadContextualGalleryImage(selected, sequence);
+            if (eventTracks(event))
+                this.recordGalleryView();
+        });
+    },
+    async loadContextualGalleryImage(selected, sequence) {
+        const account = String(wx.getStorageSync?.('token') || '');
+        const current = () => sequence === this.loadSequence && this.pageVisible !== false && account === String(wx.getStorageSync?.('token') || '');
+        try {
+            const source = galleryPreviewURL(selected.original_url || '');
+            const url = await resolveReaderMediaURL(source, true);
+            if (!current())
+                return;
+            const media = this.data.media.map((item) => item.media_id === selected.media_id ? { ...item, url, reader_url: url } : item);
+            this.setData({ media }, () => { if (current())
+                this.rebuildPresentation(this.data.presentationView.galleryIndex); });
+        }
+        catch (error) {
+            if (!current())
+                return;
+            if (readerRequiresLogin(error)) {
+                gateReaderContent(this, readerGateKey(this.options));
+                return;
+            }
+            this.setData({ ['mediaErrors.' + selected.errorKey]: '图片加载失败，请重试。' });
+            this.startGalleryShare();
+        }
+    },
     onContentVideoMetadata(event) {
         if (event.type === 'load' && this.data.presentationView?.kind === 'gallery' && eventTracks(event)) {
             this.galleryLoaded?.add(String(event.currentTarget.dataset.mediaId || ''));
             this.recordGalleryView();
         }
+        if (event.type === 'load' && this.data.presentationView?.kind === 'gallery' && this.pendingGalleryShare)
+            this.startGalleryShare();
         const width = Number(event.detail && event.detail.width), height = Number(event.detail && event.detail.height), id = event.currentTarget.dataset.mediaId;
         if (!(width > 0 && height > 0 && id))
             return;
@@ -613,18 +716,67 @@ Page({
         const media = this.renderedMedia().find((item) => item.media_id === event.currentTarget.dataset.mediaId);
         if (!media || media.kind !== 'image')
             return;
-        if (eventTracks(event)) {
+        const shouldTrack = eventTracks(event);
+        if (shouldTrack)
             tracking.emit(this, 'image_open', { media_id: media.media_id });
+        if (this.data.presentationView?.kind === 'gallery')
+            return this.openGalleryOriginal(media, shouldTrack);
+        if (shouldTrack) {
             tracking.block(this, true);
             this.pausePlayers();
         }
         const urls = this.renderedMedia().filter((item) => item.kind === 'image').map((item) => item.url);
         wx.previewImage({ urls, current: media.url, showmenu: false });
     },
+    async openGalleryOriginal(media, shouldTrack) {
+        const sequence = this.loadSequence;
+        const images = this.renderedMedia().filter((item) => item.kind === 'image');
+        let accessLost = false;
+        const account = String(wx.getStorageSync?.('token') || '');
+        const urls = await Promise.all(images.map(async (item) => {
+            const original = item.original_url || item.url;
+            try {
+                return original ? await resolveReaderMediaURL(original, !!item.contextual_image) : '';
+            }
+            catch (error) {
+                if (clearsVerifiedContent(error))
+                    accessLost = true;
+                return '';
+            }
+        }));
+        if (sequence !== this.loadSequence || this.pageVisible === false || account !== String(wx.getStorageSync?.('token') || ''))
+            return;
+        if (accessLost) {
+            this.setData({ loading: false, content: null, media: [], articleBlocks: [], presentationView: null, contentReady: false, error: '内容暂不可访问，可能已撤回或无权限。请重试。' });
+            return;
+        }
+        const current = urls[images.indexOf(media)];
+        const showError = () => wx.showToast({ title: '原图加载失败，请重试', icon: 'none' });
+        if (!current) {
+            showError();
+            return;
+        }
+        if (shouldTrack) {
+            tracking.block(this, true);
+            this.pausePlayers();
+        }
+        wx.previewImage({ urls: urls.filter(Boolean), current, showmenu: false, fail: () => {
+                if (sequence !== this.loadSequence)
+                    return;
+                if (shouldTrack)
+                    tracking.block(this, false);
+                if (this.pageVisible !== false)
+                    showError();
+            } });
+    },
     retryMedia() { this.setData({ mediaErrors: {} }); this.loadContent(); },
     presentationAuthorAvatarError(event) { const failedAvatar = String(event && event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.avatar || ''), author = this.data.presentationView && this.data.presentationView.author; if (!failedAvatar || !author || author.avatar !== failedAvatar)
         return; this.setData({ 'presentationView.author.avatar': '' }); },
-    mediaError(event) { this.setData({ ['mediaErrors.' + event.currentTarget.dataset.errorKey]: '图片加载失败，请重试。' }); },
+    mediaError(event) {
+        this.setData({ ['mediaErrors.' + event.currentTarget.dataset.errorKey]: '图片加载失败，请重试。' });
+        if (event.currentTarget.dataset.gallerySource === 'preview')
+            this.startGalleryShare();
+    },
     copySource() {
         const url = this.data.content && this.data.content.source_url;
         if (!url || !/^https:\/\//.test(url))
