@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +33,7 @@ import (
 )
 
 type testPrivateObjects struct {
+	mu         sync.Mutex
 	data       map[string][]byte
 	mime       map[string]string
 	puts, gets int
@@ -39,6 +41,8 @@ type testPrivateObjects struct {
 }
 
 func (s *testPrivateObjects) Put(_ context.Context, tenant, id string, data []byte, mime string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.puts++
 	if s.putErr != nil {
 		return s.putErr
@@ -48,6 +52,8 @@ func (s *testPrivateObjects) Put(_ context.Context, tenant, id string, data []by
 	return nil
 }
 func (s *testPrivateObjects) Get(_ context.Context, tenant, id string, max int64) ([]byte, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.gets++
 	data, ok := s.data[tenant+":"+id]
 	if !ok {
@@ -59,6 +65,8 @@ func (s *testPrivateObjects) Get(_ context.Context, tenant, id string, max int64
 	return append([]byte{}, data...), s.mime[tenant+":"+id], nil
 }
 func (s *testPrivateObjects) Head(_ context.Context, tenant, id string) (contentstorage.Metadata, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	data, ok := s.data[tenant+":"+id]
 	if !ok {
 		return contentstorage.Metadata{}, contentstorage.ErrNotFound
@@ -66,7 +74,10 @@ func (s *testPrivateObjects) Head(_ context.Context, tenant, id string) (content
 	return contentstorage.Metadata{Size: int64(len(data)), MIME: s.mime[tenant+":"+id]}, nil
 }
 func (s *testPrivateObjects) Open(_ context.Context, tenant, id, rangeHeader string) (*contentstorage.Stream, error) {
+	s.mu.Lock()
 	data, ok := s.data[tenant+":"+id]
+	mime := s.mime[tenant+":"+id]
+	s.mu.Unlock()
 	if !ok {
 		return nil, contentstorage.ErrNotFound
 	}
@@ -80,7 +91,7 @@ func (s *testPrivateObjects) Open(_ context.Context, tenant, id, rangeHeader str
 		return nil, &contentstorage.RangeError{Size: int64(len(data))}
 	}
 	length, _ := strconv.ParseInt(w.Header().Get("Content-Length"), 10, 64)
-	return &contentstorage.Stream{Body: io.NopCloser(bytes.NewReader(w.Body.Bytes())), Status: w.Code, Size: int64(len(data)), Length: length, MIME: s.mime[tenant+":"+id], ContentRange: w.Header().Get("Content-Range")}, nil
+	return &contentstorage.Stream{Body: io.NopCloser(bytes.NewReader(w.Body.Bytes())), Status: w.Code, Size: int64(len(data)), Length: length, MIME: mime, ContentRange: w.Header().Get("Content-Range")}, nil
 }
 func TestCOSImportAndPrivateProxyWithoutFilesystem(t *testing.T) {
 	t.Setenv("CONTENT_MEDIA_STORAGE", "cos")

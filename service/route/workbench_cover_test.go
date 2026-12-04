@@ -16,7 +16,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"service/function"
@@ -344,28 +343,11 @@ func TestWorkbenchCoverReturnsPrivateSquareAndReusesRenderedImage(t *testing.T) 
 	}
 }
 
-// Concurrent cache readers model separate requests while the first request is rendering.
-type lockedCoverObjects struct {
-	*testPrivateObjects
-	mu sync.Mutex
-}
-
-func (s *lockedCoverObjects) Get(ctx context.Context, tenant, id string, max int64) ([]byte, string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.testPrivateObjects.Get(ctx, tenant, id, max)
-}
-func (s *lockedCoverObjects) Put(ctx context.Context, tenant, id string, data []byte, mime string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.testPrivateObjects.Put(ctx, tenant, id, data, mime)
-}
-
 func TestConcurrentWorkbenchCoversReuseOneOriginal(t *testing.T) {
 	scope := tracking.Scope{Tenant: "workbench", Actor: 1, Owners: []string{"owner-a"}, Manage: true}
 	_, svc := newWorkbenchHandlerFixture(t, &scope)
-	objects := func() *lockedCoverObjects {
-		return &lockedCoverObjects{testPrivateObjects: &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}}
+	objects := func() *testPrivateObjects {
+		return &testPrivateObjects{data: map[string][]byte{}, mime: map[string]string{}}
 	}
 	src, cache := objects(), objects()
 	svc.MediaObjects, svc.CoverObjects = src, cache
