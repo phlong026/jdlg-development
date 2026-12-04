@@ -377,6 +377,87 @@ func TestProjectPackageReceiptIsExplicitIdempotentAndVersionBound(t *testing.T) 
 	}
 }
 
+func TestProjectPackageNamedViewsKeepDirectoryAndVersionSemanticsSeparate(t *testing.T) {
+	ctx := context.Background()
+	s, designer, project, v1, _ := projectPackageFixture(t)
+	draft, err := s.ProjectPackageSaveDraft(ctx, designer, ProjectPackageDraftInput{ProjectID: project.ID, VersionIDs: []string{v1.ID}, RecipientIDs: []int64{101}, IdempotencyKey: "package-view-draft-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.ProjectPackagePreview(ctx, designer, draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivery, err := s.ProjectPackagePublish(ctx, designer, ProjectPackagePublishInput{PackageID: draft.ID, ExpectedRevision: draft.Revision, PreviewSignature: preview.Signature, ExpiresAt: s.Now().Add(time.Hour), IdempotencyKey: "package-view-publish-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	directory, err := s.ProjectPackageViewDirectory(ctx, delivery.Token, 101, "package-directory-view-1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !directory.Recorded || directory.ProjectID != project.ID || directory.ShareID != delivery.ID || directory.ActorID != 101 || directory.Title != project.Name+" · 分享资料" || directory.NoteID != "" || directory.VersionID != "" || directory.Revision != 0 {
+		t.Fatalf("directory view = %#v", directory)
+	}
+	version, err := s.ProjectPackageViewVersion(ctx, delivery.Token, 101, v1.ID, "package-version-view-1", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !version.Recorded || version.ProjectID != project.ID || version.ShareID != delivery.ID || version.ActorID != 101 || version.NoteID != v1.NoteID || version.VersionID != v1.ID || version.Title != v1.Title || version.Revision != v1.Revision {
+		t.Fatalf("version view = %#v", version)
+	}
+	replayed, err := s.ProjectPackageViewDirectory(ctx, delivery.Token, 101, "package-directory-view-1", true)
+	if err != nil || replayed != directory {
+		t.Fatalf("directory replay = %#v err=%v", replayed, err)
+	}
+	if _, err = s.ProjectPackageViewVersion(ctx, delivery.Token, 101, v1.ID, "package-directory-view-1", true); err == nil {
+		t.Fatal("directory event id was rebound to a version view")
+	}
+	if _, err = s.ProjectPackageViewDirectory(ctx, delivery.Token, 101, "package-unconfirmed-view-1", false); err == nil {
+		t.Fatal("unconfirmed profile created a package view")
+	}
+
+	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
+	if _, ok := rows[projectNoteOpenKind+":package-directory-view-1"]; ok {
+		t.Fatal("directory view was stored as an explicit receipt")
+	}
+	if _, ok := rows[projectNoteOpenKind+":package-version-view-1"]; ok {
+		t.Fatal("version view was stored as an explicit receipt")
+	}
+	if _, ok := rows[projectNoteConfirmKind+":package-version-view-1"]; ok {
+		t.Fatal("version view was stored as a confirmation")
+	}
+	if _, ok := rows["notice_event:package-version-view-1"]; ok {
+		t.Fatal("package view emitted a notification")
+	}
+}
+
+func TestProjectPackageNamedViewsReuseDeliveryMemberAndDeletionAuthorization(t *testing.T) {
+	ctx := context.Background()
+	s, designer, project, v1, _ := projectPackageFixture(t)
+	draft, err := s.ProjectPackageSaveDraft(ctx, designer, ProjectPackageDraftInput{ProjectID: project.ID, VersionIDs: []string{v1.ID}, RecipientIDs: []int64{101}, IdempotencyKey: "package-view-auth-draft-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, _ := s.ProjectPackagePreview(ctx, designer, draft.ID)
+	delivery, err := s.ProjectPackagePublish(ctx, designer, ProjectPackagePublishInput{PackageID: draft.ID, ExpectedRevision: draft.Revision, PreviewSignature: preview.Signature, ExpiresAt: s.Now().Add(time.Hour), IdempotencyKey: "package-view-auth-publish-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectPackageViewDirectory(ctx, delivery.Token, 102, "package-view-unselected-1", true); err == nil {
+		t.Fatal("unselected project member recorded a package view")
+	}
+	if err = s.transaction(ctx, func(r Repository) error {
+		return r.Put(record("deletion", "u:101", project.Owner, s.Now(), map[string]any{}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectPackageViewVersion(ctx, delivery.Token, 101, v1.ID, "package-view-deleted-1", true); err == nil {
+		t.Fatal("deleted viewer recorded a package view")
+	}
+}
+
 func TestProjectPackageDraftNotesConflictWhenChangedAfterPreview(t *testing.T) {
 	ctx := context.Background()
 	s, designer, project, _, current := projectPackageFixture(t)

@@ -281,6 +281,11 @@ func TestProjectNoteRoutesSeparateManagerAndInvitedAccount(t *testing.T) {
 	if opened.Code != http.StatusOK || !openedFact.Notify || openedFact.ActualSharerID != 7 {
 		t.Fatal(opened.Code, opened.Body.String())
 	}
+	viewed := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/views", map[string]any{"event_id": "view-route-event-1", "profile_confirmed": true})
+	viewedFact := projectNoteData[tracking.ProjectNoteViewFact](t, viewed)
+	if viewed.Code != http.StatusOK || !viewedFact.Recorded || viewedFact.ActorID != 101 || viewedFact.VersionID != version.ID {
+		t.Fatal(viewed.Code, viewed.Body.String())
+	}
 	resolved := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/feedback/"+feedbackValue.ID+"/resolve", map[string]any{"reply": "已调整", "idempotency_key": "resolve-route-1"})
 	if resolved.Code != http.StatusOK {
 		t.Fatal(resolved.Code, resolved.Body.String())
@@ -634,6 +639,18 @@ func TestProjectNoteOpenRouteRequiresExplicitAcknowledgement(t *testing.T) {
 	})
 	if accepted.Code != http.StatusOK {
 		t.Fatal(accepted.Code, accepted.Body.String())
+	}
+}
+
+func TestProjectNoteViewRouteRequiresConfirmedProfile(t *testing.T) {
+	router, _, _, actor := newProjectNoteHandlerFixture(t)
+	_, _, _, share := createProjectNoteShare(t, router)
+	*actor = 101
+	for _, body := range []map[string]any{{"event_id": "view-no-profile"}, {"event_id": "view-false-profile", "profile_confirmed": false}} {
+		rec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/views", body)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("body=%v status=%d response=%s", body, rec.Code, rec.Body.String())
+		}
 	}
 }
 

@@ -21,6 +21,7 @@ const (
 	projectNoteFeedbackResolutionKind = "note_feedback_resolution"
 	projectNoteConfirmKind            = "note_confirm"
 	projectNoteOpenKind               = "note_open"
+	projectNoteViewKind               = "note_view"
 	ProjectNoteNoticeRoute            = "project_note_share"
 	ProjectNoteFeedbackNoticeKind     = "project_note_feedback"
 	projectNoteFeedbackNoticePrefix   = "feedback:"
