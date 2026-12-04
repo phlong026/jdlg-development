@@ -134,6 +134,55 @@ func (s *Service) TeamProjectCollectionItemContent(ctx context.Context, scope Sc
 	return out, err
 }
 
+// TeamProjectCollectionItemCoverSource provides server-only inputs for thumbnail
+// rendering. The original asset paths must not be sent to the reader.
+func (s *Service) TeamProjectCollectionItemCoverSource(ctx context.Context, scope Scope, rootID, folderID, contentID string, version int) (Content, error) {
+	var out Content
+	err := s.readTransaction(ctx, func(r Repository) error {
+		note, err := s.teamNoteInFolder(ctx, r, scope, rootID, folderID, contentID, version)
+		if err != nil {
+			return err
+		}
+		out = Content{ID: note.ID, Version: version, Revision: note.Revision, Owner: note.Owner}
+		ids := make([]string, 0, len(note.Media)+1)
+		if note.Cover != nil && teamNoteAsset(*note.Cover) {
+			ids = append(ids, note.Cover.ID)
+		}
+		for _, asset := range note.Media {
+			if teamNoteAsset(asset) {
+				ids = append(ids, asset.ID)
+			}
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		rows, err := scopedRecords(r, "media", RecordQuery{Owners: []string{note.Owner}, IDs: ids})
+		if err != nil {
+			return err
+		}
+		stored := make(map[string]Asset, len(rows))
+		for _, row := range rows {
+			var asset Asset
+			if err := json.Unmarshal(row.Payload, &asset); err != nil {
+				return err
+			}
+			if row.Owner == note.Owner {
+				stored[row.ID] = asset
+			}
+		}
+		if note.Cover != nil && teamNoteAsset(*note.Cover) && stored[note.Cover.ID] == *note.Cover {
+			out.Cover = note.Cover
+		}
+		for _, asset := range note.Media {
+			if teamNoteAsset(asset) && stored[asset.ID] == asset {
+				out.Media = append(out.Media, asset)
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
 func (s *Service) TeamProjectCollectionItemMedia(ctx context.Context, scope Scope, rootID, folderID, contentID string, version int, mediaID string) (Asset, error) {
 	var out Asset
 	if !validID(mediaID) {

@@ -1,11 +1,11 @@
 <block wx:if="{{__profileAccessMounted}}">
 <view class="page">
-  <view wx:if="{{view === 'directory'}}" class="directory">
+  <navigation-bar title="团队合集" back="{{true}}" background="#fbfaf7" />
+  <view class="directory">
     <view class="hero">
       <text class="hero-title">{{title || '团队合集'}}</text>
       <text wx:if="{{title}}" class="hero-meta">同事共享 · {{itemCount}} 篇可读笔记</text>
     </view>
-    <view wx:if="{{notice}}" class="notice" role="status">{{notice}}</view>
     <view wx:if="{{loading}}" class="state">正在加载团队目录…</view>
     <view wx:elif="{{error}}" class="state error-state">
       <text>{{error}}</text>
@@ -20,7 +20,11 @@
           <text class="folder-count">{{item.item_count}}篇</text>
         </view>
         <view wx:if="{{item.kind === 'folder' && item.empty}}" class="empty-folder" style="padding-left: {{(item.depth - 1) * 28 + 36}}rpx">空目录</view>
-        <view wx:elif="{{item.kind === 'item'}}" class="item-row" style="padding-left: {{(item.depth - 1) * 28 + 36}}rpx" data-folder="{{item.collection_id}}" data-content="{{item.content_id}}" data-version="{{item.content_version}}" bindtap="openItem">
+        <view wx:elif="{{item.kind === 'item'}}" class="item-row" style="padding-left: {{(item.depth - 1) * 28 + 36}}rpx" data-key="{{item.key}}" data-folder="{{item.collection_id}}" data-content="{{item.content_id}}" data-version="{{item.content_version}}" bindtap="openItem">
+          <view class="item-thumbnail">
+            <image wx:if="{{item.cover_path}}" class="item-cover" src="{{item.cover_path}}" mode="aspectFill" />
+            <text wx:else>{{item.type_label}}</text>
+          </view>
           <view class="item-main">
             <text class="item-title">{{item.title}}</text>
             <text class="item-meta">{{item.type_label}}{{item.published_label ? ' · ' + item.published_label : ''}}</text>
@@ -29,86 +33,6 @@
         </view>
       </block>
     </view>
-  </view>
-
-  <view wx:else class="note-view">
-    <view class="note-nav">
-      <button size="mini" class="back-button" bindtap="backToDirectory">返回目录</button>
-      <text class="note-nav-title">{{note && note.title ? note.title : '团队笔记'}}</text>
-    </view>
-    <view wx:if="{{noteLoading}}" class="state">正在打开笔记…</view>
-    <view wx:elif="{{noteError}}" class="state error-state">
-      <text>{{noteError}}</text>
-      <button size="mini" class="retry-button" bindtap="retry">重试</button>
-    </view>
-    <block wx:elif="{{note}}">
-      <view class="note-head">
-        <text class="note-title">{{note.title}}</text>
-        <text class="note-meta">{{note.type_label}}{{note.published_label ? ' · ' + note.published_label : ''}}</text>
-      </view>
-      <view wx:if="{{kind !== 'article' && bodyText}}" class="note-body">{{bodyText}}</view>
-      <block wx:if="{{kind === 'article' && articleParts.length}}">
-        <block wx:for="{{articleParts}}" wx:key="key">
-          <rich-text wx:if="{{item.kind === 'layout'}}" class="article-layout" nodes="{{item.html}}" />
-          <block wx:elif="{{item.kind === 'image'}}">
-            <view class="article-figure" style="{{item.style}};min-height:{{item.frame_height}}px">
-              <image wx:if="{{item.preview_path}}" id="team-media-{{item.media_id}}" class="team-media" data-media-id="{{item.media_id}}" src="{{item.preview_path}}" mode="widthFix" bindtap="previewMedia" bindlongpress="viewOriginal" binderror="onMediaError" />
-              <view wx:else id="team-media-{{item.media_id}}" class="team-media media-placeholder" data-media-id="{{item.media_id}}" bindtap="previewMedia" bindlongpress="viewOriginal">
-                <text>{{item.loading ? '图片加载中…' : (item.error || '图片准备中…')}}</text>
-              </view>
-            </view>
-          </block>
-        </block>
-      </block>
-      <block wx:elif="{{kind === 'article'}}">
-        <block wx:for="{{blocks}}" wx:key="key">
-          <view wx:if="{{item.kind === 'paragraph'}}" class="article-paragraph">{{item.text}}</view>
-          <view wx:elif="{{item.kind === 'heading'}}" class="article-heading">{{item.text}}</view>
-          <view wx:elif="{{item.kind === 'quote'}}" class="article-quote">{{item.text}}</view>
-          <view wx:elif="{{item.kind === 'list'}}" class="article-list">
-            <text wx:for="{{item.items}}" wx:for-item="entry" wx:key="*this" class="article-list-item">{{entry}}</text>
-          </view>
-          <block wx:elif="{{item.kind === 'image'}}">
-            <image wx:if="{{item.local_path}}" id="team-media-{{item.media_id}}" class="team-media" style="{{item.inlineLayout ? 'width:' + item.width + 'px;max-width:100%' : ''}}" data-media-id="{{item.media_id}}" src="{{item.local_path}}" mode="widthFix" bindtap="previewMedia" bindlongpress="viewOriginal" binderror="onMediaError" />
-            <view wx:else id="team-media-{{item.media_id}}" class="team-media media-placeholder" style="{{item.inlineLayout ? 'width:' + item.width + 'px;max-width:100%;min-height:' + item.height + 'px;box-sizing:border-box' : ''}}" data-media-id="{{item.media_id}}" bindtap="previewMedia" bindlongpress="viewOriginal">
-              <text>{{item.loading ? '图片加载中…' : (item.error || '图片准备中…')}}</text>
-            </view>
-          </block>
-          <block wx:elif="{{item.kind === 'video'}}">
-            <video wx:if="{{item.video_path}}" id="team-video-{{item.media_id}}" class="team-video" src="{{item.video_path}}" controls />
-            <view wx:else class="video-placeholder" data-media-id="{{item.media_id}}" bindtap="playVideo">
-              <text>{{item.video_loading ? (item.video_progress_label || '视频下载中…') : '点击播放视频'}}</text>
-              <text wx:if="{{item.error}}" class="media-error">{{item.error}}</text>
-            </view>
-          </block>
-          <block wx:elif="{{item.kind === 'layout'}}">
-            <article-layout-part wx:if="{{item.regions}}" id="team-block-{{item.key}}" class="article-layout team-layout-block" part="{{item}}" data-block-key="{{item.key}}" bindopenimage="previewMedia" bindoriginalimage="viewOriginal" />
-            <rich-text wx:else class="article-layout" nodes="{{item.html}}" />
-          </block>
-        </block>
-      </block>
-      <block wx:else>
-        <block wx:for="{{mediaFrames}}" wx:key="key">
-          <block wx:if="{{item.kind === 'image'}}">
-            <image wx:if="{{item.local_path}}" id="team-media-{{item.media_id}}" class="team-media" data-media-id="{{item.media_id}}" src="{{item.local_path}}" mode="widthFix" bindtap="previewMedia" bindlongpress="viewOriginal" binderror="onMediaError" />
-            <view wx:else id="team-media-{{item.media_id}}" class="team-media media-placeholder" data-media-id="{{item.media_id}}" bindtap="previewMedia" bindlongpress="viewOriginal">
-              <text>{{item.loading ? '图片加载中…' : (item.error || '图片准备中…')}}</text>
-            </view>
-            <text wx:if="{{item.caption}}" class="media-caption">{{item.caption}}</text>
-          </block>
-          <block wx:elif="{{item.kind === 'video'}}">
-            <video wx:if="{{item.video_path}}" id="team-video-{{item.media_id}}" class="team-video" src="{{item.video_path}}" controls />
-            <view wx:else class="video-placeholder" data-media-id="{{item.media_id}}" bindtap="playVideo">
-              <text>{{item.video_loading ? (item.video_progress_label || '视频下载中…') : '点击播放视频'}}</text>
-              <text wx:if="{{item.error}}" class="media-error">{{item.error}}</text>
-            </view>
-          </block>
-        </block>
-      </block>
-      <view wx:if="{{kind === 'article' && bodyText && !blocks.length && !articleParts.length}}" class="note-body">{{bodyText}}</view>
-      <view class="original-hint">轻点预览，长按原图；视频点播后加载。</view>
-      <note-image-gallery id="noteImageGallery" />
-    </block>
   </view>
 </view>
 </block>

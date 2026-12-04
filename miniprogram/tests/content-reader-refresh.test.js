@@ -125,6 +125,7 @@ function harness(options = {}) {
     setTimeout, clearTimeout,
     require: name => name.includes('tracking/index') ? tracking
       : name.includes('tracking/api') ? api
+      : name.includes('project-collections-api') ? options.teamApi || {}
       : name.includes('protected-media') ? { resolveProtectedMediaURL: async (value, signed) => { options.onResolveMedia?.(value, signed); if (options.resolveMedia) return options.resolveMedia(value, signed); if (options.mediaError) throw options.mediaError; if (options.failMedia || options.failVideoMedia && /video/.test(value)) throw new Error('cdn unavailable'); return options.mediaPaths?.[value] || value; } }
       : name.endsWith('/shareImage') ? require(path.join(root, 'utils/shareImage'))
       : name.endsWith('/video-share-frame') ? { captureVideoFirstFrame: options.captureVideoFirstFrame || (async () => '') }
@@ -1376,4 +1377,115 @@ test('video follow uses its verified author ID and ignores responses from an old
   page.refreshVideoAuthorFollow(page.loadSequence);
   page.toggleVideoAuthorFollow();
   assert.deepEqual(navigation, ['/pages/login/login']);
+});
+
+test('team note uses the native gallery with signed local previews and no customer actions', async () => {
+  const calls = [];
+  const entry = { team_root_id: 'collection-root', team_folder_id: 'folder-child', content_id: 'content-team', content_version: '0' };
+  const { page, shareMenus, trackingCalls } = harness({
+    teamApi: {
+      async readTeamCollectionContent(...args) {
+        calls.push(['content', ...args]);
+        return {
+          content_id: 'content-team', version: 0, title: '团队图文', presentation: 'gallery', body: '团队正文', requires_login: true,
+          media: [{ media_id: 'media-team', kind: 'image', url: '/workbench/protected/media-team', width: 800, height: 600 }],
+        };
+      },
+      async downloadTeamCollectionMedia(...args) {
+        calls.push(['media', ...args.slice(0, 6)]);
+        return 'wxfile://team-image.jpg';
+      },
+    },
+  });
+  page.onLoad(entry);
+  page.onShow();
+  await tick();
+  assert.equal(page.data.presentationView?.kind, 'gallery');
+  assert.equal(page.data.presentationView.bodyText, '团队正文');
+  assert.equal(page.data.presentationView.media[0].url, 'wxfile://team-image.jpg');
+  assert.equal(page.data.managementPreview, true);
+  assert.deepEqual(calls, [
+    ['content', 'collection-root', 'folder-child', 'content-team', 0],
+    ['media', 'collection-root', 'folder-child', 'content-team', 0, 'media-team', 'preview'],
+  ]);
+  assert.equal(trackingCalls.refresh, 0);
+  assert.equal(trackingCalls.resolve, 0);
+  assert.deepEqual(shareMenus, [[]]);
+  assert.equal(Object.keys(page.getFriendSharePayload()).length, 0);
+});
+
+test('team video gets a signed poster and waits for a tap before downloading the video', async () => {
+  const calls = [], removed = [];
+  const { page, plays } = harness({
+    teamApi: {
+      removeTempFile(path) { removed.push(path); },
+      async readTeamCollectionContent(...args) {
+        calls.push(['content', ...args]);
+        return {
+          content_id: 'content-team', version: 2, title: '团队视频', presentation: 'video', body: '视频正文', requires_login: true,
+          media: [{ media_id: 'video-team', kind: 'video', url: '/workbench/protected/video-team', width: 720, height: 1280 }],
+        };
+      },
+      async downloadTeamCollectionCover(...args) {
+        calls.push(['cover', ...args.slice(0, 4)]);
+        return 'wxfile://team-cover.jpg';
+      },
+      async downloadTeamCollectionMedia(...args) {
+        calls.push(['media', ...args.slice(0, 6)]);
+        return 'wxfile://team-video.mp4';
+      },
+    },
+  });
+  page.onLoad({ team_root_id: 'collection-root', team_folder_id: 'folder-child', content_id: 'content-team', content_version: '2' });
+  page.onShow();
+  await tick();
+  assert.equal(page.data.presentationView?.kind, 'video');
+  assert.equal(page.data.presentationView.poster, 'wxfile://team-cover.jpg');
+  assert.equal(calls.some(call => call[0] === 'media'), false);
+  await page.loadReaderVideo(page.data.presentationView.media[0]);
+  assert.equal(page.data.presentationView.media[0].url, 'wxfile://team-video.mp4');
+  assert.equal(plays(), 1);
+  assert.deepEqual(calls.at(-1), ['media', 'collection-root', 'folder-child', 'content-team', 2, 'video-team', 'original']);
+  const asset = page.data.presentationView.media[0];
+  page.videoState({ type: 'error', currentTarget: { dataset: {
+    mediaId: asset.media_id, playerKey: asset.playerKey, errorKey: asset.errorKey, tracking: false,
+  } } });
+  await page.loadReaderVideo(page.data.presentationView.media[0]);
+  assert.equal(calls.filter(call => call[0] === 'media').length, 2);
+  assert.deepEqual(removed, ['wxfile://team-video.mp4']);
+});
+
+test('team article renders native text and downloads the first image in body order', async () => {
+  const calls = [];
+  const first = 'image-first', second = 'image-second';
+  const entry = { team_root_id: 'collection-root', team_folder_id: 'folder-child', content_id: 'content-team', content_version: '1' };
+  const { page } = harness({
+    teamApi: {
+      async readTeamCollectionContent() {
+        return {
+          content_id: 'content-team', version: 1, title: '团队文章', type: 'article', presentation: 'article',
+          body_format: 'article_v2', requires_login: true,
+          body: JSON.stringify({ schema: 1, presentation: 'article', blocks: [
+            { kind: 'paragraph', text: '首段正文' }, { kind: 'image', media_id: first },
+            { kind: 'paragraph', text: '第二段正文' }, { kind: 'image', media_id: second },
+          ] }),
+          media: [second, first].map(media_id => ({ media_id, kind: 'image', url: '/team/media/' + media_id, width: 800, height: 600 })),
+        };
+      },
+      async downloadTeamCollectionMedia(_root, _folder, _id, _version, mediaID) {
+        calls.push(mediaID);
+        return 'wxfile://' + mediaID;
+      },
+    },
+  });
+  page.onLoad(entry);
+  page.onShow();
+  await tick();
+  assert.equal(page.data.presentationView?.kind, 'article');
+  assert.equal(page.data.articleBlocks[0].text, '首段正文');
+  assert.deepEqual(calls, [first]);
+  page.onPageScroll({ scrollTop: 70 });
+  await tick();
+  assert.deepEqual(calls, [first, second]);
+  assert.deepEqual(Array.from(page.data.presentationView.media, media => media.url), ['wxfile://image-first', 'wxfile://image-second']);
 });

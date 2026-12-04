@@ -120,3 +120,14 @@ test('team media URLs fail closed instead of exposing an unsigned origin path', 
   assert.equal(api.mediaURL('https://api.jiadilingguang.com' + path), '');
   assert.equal(api.mediaURL('/api/v1/miniprogram/workbench/media/' + 'a'.repeat(32)), '');
 });
+
+test('team cover requests keep the exact signed workbench context', async () => {
+  const { api, requests, downloads, signatures } = loadAPI();
+  await api.readTeamCollectionContent('collection-team', 'folder-1', 'content-1', 0);
+  assert.equal(requests[0].header['X-JDLG-Article-Layout'], 'backgrounds-v1');
+  const file = await api.downloadTeamCollectionCover('collection-team', 'folder-1', 'content-1', 0);
+  assert.equal(file, 'wxfile://team-media');
+  assert.match(downloads[0].url, /\/team\/folders\/folder-1\/items\/content-1\/versions\/0\/cover$/);
+  assert.equal(downloads[0].header.token, 'designer-session');
+  assert.ok(downloads[0].url.endsWith(signatures.at(-1).route));
+});

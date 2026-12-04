@@ -1,8 +1,10 @@
 package route
 
 import (
+	"context"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"service/tracking"
@@ -129,6 +131,28 @@ func registerProjectCollectionTeamHandlers(collections *gin.RouterGroup, svc *tr
 			return
 		}
 		miniprogramArticleLayoutResponse(c, out, nil)
+	})
+	collections.GET("/:id/team/folders/:folder/items/:content/versions/:version/cover", func(c *gin.Context) {
+		c.Header("Cache-Control", "private, no-store")
+		version, ok := projectCollectionTeamVersion(c)
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(c.Request.Context(), 20*time.Second)
+		defer cancel()
+		reader := scope(c)
+		note, err := svc.TeamProjectCollectionItemCoverSource(ctx, reader, c.Param("id"), c.Param("folder"), c.Param("content"), version)
+		if err != nil {
+			trackingResponse(c, nil, err)
+			return
+		}
+		data, err := loadWorkbenchContentPreviewCover(ctx, svc, note, workbenchPreviewCoverSeed(reader, note, version))
+		if err != nil {
+			serveWorkbenchPreviewCoverError(c, note.Revision, err)
+			return
+		}
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Data(http.StatusOK, "image/jpeg", data)
 	})
 	serveTeamMedia := func(c *gin.Context) {
 		version, ok := projectCollectionTeamVersion(c)

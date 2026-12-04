@@ -84,7 +84,11 @@ function wrapProfileAccess(definition) {
   const invoke = (name, page, args = []) => typeof definition[name] === 'function'
     ? definition[name].apply(page, args) : undefined;
   const protectedPage = page => !ACCESS_FREE_ROUTES.has(String(page.route || '').replace(/^\//, ''));
-  const publicBrowse = page => PUBLIC_BROWSE_ROUTES.has(String(page.route || '').replace(/^\//, ''));
+  const publicBrowse = page => {
+    const route = String(page.route || '').replace(/^\//, '');
+    return PUBLIC_BROWSE_ROUTES.has(route)
+      && !(route === 'pages/contentreader/contentreader' && page.__accessOptions?.team_root_id !== undefined);
+  };
   const accountOnly = page => ACCOUNT_ONLY_ROUTES.has(String(page.route || '').replace(/^\//, ''));
   const lock = page => {
     page.__accessRevision = (page.__accessRevision || 0) + 1;

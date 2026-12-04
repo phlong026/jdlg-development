@@ -788,12 +788,11 @@ test('closing fullscreen lets the native page-container restore vertical reading
 test('gallery reserves capsule space only on readers that draw under the system status bar', t => {
   const { definition } = createGallery(t);
   const pageDir = path.join(__dirname, '../miniprogram/pages');
-  for (const name of ['contentreader', 'teamcollection']) {
-    const base = path.join(pageDir, name, name);
-    const underStatusBar = JSON.parse(fs.readFileSync(base + '.json')).navigationStyle === 'custom';
-    const galleryTag = fs.readFileSync(base + '.wxml', 'utf8').match(/<note-image-gallery[^>]*>/)[0];
-    assert.equal(galleryTag.includes('custom-navigation="{{true}}"'), underStatusBar, name);
-  }
+  const reader = path.join(pageDir, 'contentreader/contentreader');
+  const underStatusBar = JSON.parse(fs.readFileSync(reader + '.json')).navigationStyle === 'custom';
+  const galleryTag = fs.readFileSync(reader + '.wxml', 'utf8').match(/<note-image-gallery[^>]*>/)[0];
+  assert.equal(galleryTag.includes('custom-navigation="{{true}}"'), underStatusBar);
+  assert.doesNotMatch(fs.readFileSync(path.join(pageDir, 'teamcollection/teamcollection.wxml'), 'utf8'), /<note-image-gallery/);
   assert.equal(definition.properties.customNavigation.value, false);
 });
 

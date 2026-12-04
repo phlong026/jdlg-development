@@ -18,8 +18,8 @@ function queryString(query = {}) {
   return parts.length ? '?' + parts.join('&') : '';
 }
 
-function request(path, method = 'GET', body = {}, authenticated = true) {
-  let header = { 'Content-Type': 'application/json' };
+function request(path, method = 'GET', body = {}, authenticated = true, headers = {}) {
+  let header = { 'Content-Type': 'application/json', ...headers };
   if (authenticated) {
     const token = String(wx.getStorageSync('token') || '');
     if (token) {
@@ -113,7 +113,9 @@ function setCollectionTeamSharing(id, revision, enabled) {
 }
 function readTeamCollection(rootID) { return request(teamPath(rootID)); }
 function readTeamCollectionContent(rootID, folderID, contentID, version) {
-  return request(teamItemPath(rootID, folderID, contentID, version) + '/content');
+  return request(teamItemPath(rootID, folderID, contentID, version) + '/content', 'GET', {}, true, {
+    'X-JDLG-Article-Layout': 'backgrounds-v1',
+  });
 }
 function removeTempFile(path) {
   const value = String(path || '');
@@ -125,16 +127,24 @@ function removeTempFile(path) {
 }
 // 团队目录始终属于私有工作台，媒体只能带签名下载，不能交给原生组件直接访问。
 function downloadTeamCollectionMedia(rootID, folderID, contentID, version, assetID, variant, onTask, options) {
+  if (!validTeamID(assetID)) return Promise.reject(Object.assign(new Error('团队素材地址无效'), { statusCode: 400 }));
+  const suffix = '/media/' + encodeURIComponent(String(assetID))
+    + (variant === 'preview' || variant === 'thumb' ? '?variant=' + encodeURIComponent(variant) : '');
+  return downloadTeamFile(rootID, folderID, contentID, version, suffix, onTask, options);
+}
+function downloadTeamCollectionCover(rootID, folderID, contentID, version, onTask) {
+  return downloadTeamFile(rootID, folderID, contentID, version, '/cover', onTask);
+}
+function downloadTeamFile(rootID, folderID, contentID, version, suffix, onTask, options) {
   const revision = Number(version);
-  if (![rootID, folderID, contentID, assetID].every(validTeamID) || !Number.isSafeInteger(revision) || revision < 0) {
+  if (![rootID, folderID, contentID].every(validTeamID) || !Number.isSafeInteger(revision) || revision < 0) {
     return Promise.reject(Object.assign(new Error('团队素材地址无效'), { statusCode: 400 }));
   }
   if (typeof wx.downloadFile !== 'function') return Promise.reject(new Error('当前环境不支持素材下载'));
   const token = String(wx.getStorageSync('token') || '');
   if (!token) return Promise.reject(Object.assign(new Error('请先登录'), { statusCode: 401 }));
-  const settings = options || {};
-  const timeout = settings.kind === 'video' ? TEAM_VIDEO_TIMEOUT_MS : TEAM_IMAGE_TIMEOUT_MS;
-  const path = teamItemPath(rootID, folderID, contentID, revision) + '/media/' + encodeURIComponent(String(assetID)) + (variant === 'preview' || variant === 'thumb' ? '?variant=' + encodeURIComponent(variant) : '');
+  const timeout = options?.kind === 'video' ? TEAM_VIDEO_TIMEOUT_MS : TEAM_IMAGE_TIMEOUT_MS;
+  const path = teamItemPath(rootID, folderID, contentID, revision) + suffix;
   const signer = require('./parameter');
   const device = String(wx.getStorageSync('device_fingerprint') || '');
   const header = signer.paramsToHeaders(signer.generateRequestParams(token, {}, path, device));
@@ -194,7 +204,7 @@ function mediaURL(value, rendition) {
   const teamSource = url.startsWith(ORIGIN + '/') ? url.slice(ORIGIN.length) : url;
   // 团队阅读路径没有公开变体，页面只能走 downloadTeamCollectionMedia 的签名下载；
   // 这里故意返回空串，避免任何调用方把无鉴权地址交给原生图片/视频组件。
-  if (/^\/api\/v1\/miniprogram\/workbench\/project-collections\/[A-Za-z0-9_-]{1,128}\/team\/folders\/[A-Za-z0-9_-]{1,128}\/items\/[A-Za-z0-9_-]{1,128}\/versions\/\d+\/media\/[A-Za-z0-9_-]{1,128}$/.test(teamSource)) return '';
+  if (/^\/api\/v1\/miniprogram\/workbench\/project-collections\/[A-Za-z0-9_-]{1,128}\/team\/folders\/[A-Za-z0-9_-]{1,128}\/items\/[A-Za-z0-9_-]{1,128}\/versions\/\d+\/(?:media\/[A-Za-z0-9_-]{1,128}|cover)$/.test(teamSource)) return '';
   if (rendition === 'cover' || rendition === 'private-cover') {
     const path = url.startsWith(ORIGIN + '/') ? url.slice(ORIGIN.length) : url;
     const stored = /^\/api\/v1\/miniprogram\/(tracking|workbench)\/media\/([A-Za-z0-9_-]{32})(?:\/cover)?$/.exec(path);
@@ -219,6 +229,7 @@ module.exports = {
   previewCollection, publishCollection, revokeCollection, restoreCollection, moveCollectionItem, downloadItemPreview,
   previewCollectionChapters, publishCollectionChapters,
   listTeamCollections, setCollectionTeamSharing, readTeamCollection, readTeamCollectionContent, downloadTeamCollectionMedia, copyTeamCollection,
+  downloadTeamCollectionCover, removeTempFile,
   readPublishedCollection, openPublishedItem, mutationKey, mediaURL,
 };
 export {};

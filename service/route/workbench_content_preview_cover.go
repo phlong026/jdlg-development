@@ -64,9 +64,15 @@ func serveWorkbenchDraftCover(c *gin.Context, svc *tracking.Service, scope track
 		return
 	}
 	data, err := loadWorkbenchContentPreviewCover(ctx, svc, content, key)
-	switch {
-	case err == nil:
+	if err == nil {
 		serveWorkbenchPreviewData(c, etag, data)
+		return
+	}
+	serveWorkbenchPreviewCoverError(c, content.Revision, err)
+}
+
+func serveWorkbenchPreviewCoverError(c *gin.Context, revision int, err error) {
+	switch {
 	case errors.Is(err, contentstorage.ErrNotFound):
 		c.Status(http.StatusNotFound)
 	case errors.Is(err, errContentShareCoverDecode):
@@ -75,7 +81,7 @@ func serveWorkbenchDraftCover(c *gin.Context, svc *tracking.Service, scope track
 		c.Header("Retry-After", "1")
 		c.Status(http.StatusTooManyRequests)
 	default:
-		log.Printf("[content-workbench] error operation=preview_cover revision=%d error_type=%T", content.Revision, err)
+		log.Printf("[content-workbench] error operation=preview_cover revision=%d error_type=%T", revision, err)
 		c.Status(http.StatusServiceUnavailable)
 	}
 }

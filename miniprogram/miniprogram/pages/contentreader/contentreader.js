@@ -12,7 +12,7 @@ const ROUTE = 'pages/contentreader/contentreader';
 const SHARE_COVER_DOWNLOAD_TIMEOUT_MS = 5000;
 const VIDEO_SHARE_COVER_DOWNLOAD_TIMEOUT_MS = 17000;
 const SHARE_COVER_LOCAL_START_MS = 250;
-const INVALID_ENTRY_ERRORS = new Set(['扫码入口无效', '扫码内容不可访问', '内容入口不完整', '合集入口不完整', '合集作品已改变']);
+const INVALID_ENTRY_ERRORS = new Set(['团队笔记入口不完整', '团队笔记已改变', '扫码入口无效', '扫码内容不可访问', '内容入口不完整', '合集入口不完整', '合集作品已改变']);
 const SUPPORTED_BODY_FORMATS = new Set(['', 'plain', 'plain_text', 'rich_text', 'article_v2', 'document_v1']);
 function readerActionKey(options = {}) {
     const id = String(options.content_id || ''), version = Number(options.content_version);
@@ -25,6 +25,12 @@ function readerGateKey(options = {}) {
 }
 function readerContentEntry(options, managementPreview) {
     const id = String(options.content_id || ''), version = Number(options.content_version);
+    if (options.team_root_id !== undefined) {
+        const root = String(options.team_root_id || ''), folder = String(options.team_folder_id || '');
+        if (![root, folder, id].every(value => /^[A-Za-z0-9_-]{8,128}$/.test(value)) || !/^\d+$/.test(String(options.content_version ?? '')) || !Number.isSafeInteger(version))
+            throw new Error('团队笔记入口不完整');
+        return { id, version, inCollection: false, contentPath: '', readPath: '', team: { root, folder, id, version } };
+    }
     if (!/^[A-Za-z0-9_-]{8,128}$/.test(id) || !Number.isSafeInteger(version) || version < 1)
         throw new Error('内容入口不完整');
     const collectionID = options.collection_id, collectionVersion = Number(options.collection_version), position = Number(options.item_position);
@@ -42,6 +48,14 @@ function readerContentEntry(options, managementPreview) {
 }
 async function readFixedContent(entry, workbench) {
     // Both preview flags are URL inputs. Management reads must authorize the exact version.
+    if (entry.team) {
+        const { root, folder, id, version } = entry.team;
+        const teamApi = require('../../utils/project-collections-api');
+        const content = await teamApi.readTeamCollectionContent(root, folder, id, version);
+        if (content?.content_id !== id || content.version !== version || content.requires_login !== true || content.type === 'document' || content.body_format === 'document_v1')
+            throw new Error('团队笔记已改变');
+        return content;
+    }
     const content = workbench
         ? await workbenchApi.request(workbenchApi.WORKBENCH + entry.contentPath)
         : await trackingApi.request(entry.readPath, 'GET', {}, undefined, true);
@@ -62,6 +76,10 @@ function readerMediaRequiresLogin(error) {
     return [401, 428].includes(Number(details.statusCode)) || [401, 428].includes(Number(details.code));
 }
 function clearReaderMediaAccess(page) {
+    if (page.teamEntry) {
+        page.pausePlayers();
+        page.clearTeamDownloads();
+    }
     page.setData({ loading: false, content: null, media: [], articleBlocks: [], presentationView: null, contentReady: false, error: '内容暂不可访问，可能已撤回或无权限。请重试。' });
 }
 function refreshErrorMessage(error) { const details = readerErrorFields(error); if (details.code === 'CONTENT_INVALID' && typeof details.message === 'string')
@@ -175,7 +193,8 @@ Page({
     ...noteActions.methods,
     ...noteInteractions.methods,
     data: { ...noteActions.data, ...noteInteractions.data, loading: true, error: '', content: null, contentReady: false, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoShareUnavailable: false, videoStarted: {}, videoLoading: {}, videoCanFollow: false, videoFollowed: false, videoFollowBusy: false, consentNotice: '', consentAvailable: false, consentChoicePending: false, consented: false, mediaErrors: {}, sourceOpen: false, webLinkBusy: false, posterBusy: false, posterAvailable: false, managementPreview: false },
-    onLoad(options) { this.namedViewOpen = null; this.entryGeneration = (this.entryGeneration || 0) + 1; this.hasShown = false; this.managementPreview = String(options && options.management_preview || '') === '1'; this.entryAttributionAllowed = !this.managementPreview; this.options = options || {}; this.galleryLoaded = new Set(); this.players = {}; this.playerVisible = {}; this.observers = []; this.setData({ managementPreview: this.managementPreview }); this.loadContent(); },
+    onLoad(options) { this.namedViewOpen = null; this.entryGeneration = (this.entryGeneration || 0) + 1; this.hasShown = false; this.managementPreview = options?.team_root_id !== undefined || String(options && options.management_preview || '') === '1'; if (options?.team_root_id !== undefined)
+        wx.hideShareMenu?.({ menus: ['shareAppMessage', 'shareTimeline'] }); this.entryAttributionAllowed = !this.managementPreview; this.options = options || {}; this.galleryLoaded = new Set(); this.players = {}; this.playerVisible = {}; this.observers = []; this.setData({ managementPreview: this.managementPreview }); this.loadContent(); },
     onShow() {
         this.closeReaderConsultation?.();
         this.pageVisible = true;
@@ -196,8 +215,12 @@ Page({
     },
     onHide() { this.closeSharedGallery(); if (this.pendingReaderAction?.account)
         this.pendingReaderAction = null; this.pendingGalleryShare = null; this.entryGeneration = (this.entryGeneration || 0) + 1; this.entryAttributionAllowed = false; this.pageVisible = false; this._noteOrganizationProof = null; this.setData({ webLinkBusy: false, noteMenuOpen: false, noteActionBusy: false, noteOrganizationOpen: false, noteOrganizationItems: [] }); if (this.invalidateNoteInteractions)
-        this.invalidateNoteInteractions(); this.syncPlayerVisibility(); this.pausePlayers(); },
-    onUnload() { this.closeSharedGallery(); this.closeReaderConsultation?.(); this.pendingReaderAction = null; this.pendingGalleryShare = null; if (this.invalidateNoteInteractions)
+        this.invalidateNoteInteractions(); this.syncPlayerVisibility(); this.pausePlayers(); if (this.teamEntry) {
+        this.loadSequence += 1;
+        this.clearTeamDownloads();
+        this.setData({ content: null, media: [], articleBlocks: [], presentationView: null, contentReady: false });
+    } },
+    onUnload() { this.closeSharedGallery(); this.clearTeamDownloads(); this.closeReaderConsultation?.(); this.pendingReaderAction = null; this.pendingGalleryShare = null; if (this.invalidateNoteInteractions)
         this.invalidateNoteInteractions(); if (this.stopObservingTracking)
         this.stopObservingTracking(); this.loadSequence = (this.loadSequence || 0) + 1; this.posterCapabilitySequence = (this.posterCapabilitySequence || 0) + 1; this.posterOperation = (this.posterOperation || 0) + 1; this.posterCapability = null; this.pageVisible = false; this.pausePlayers(); this.observers.forEach((observer) => observer.disconnect()); this.observers = []; },
     acceptExternalEntry(options) {
@@ -217,6 +240,7 @@ Page({
     },
     async loadContent() {
         this.closeSharedGallery();
+        this.clearTeamDownloads();
         const sequence = (this.loadSequence || 0) + 1;
         this.loadSequence = sequence;
         const accountAtLoad = String(wx.getStorageSync?.('token') || '');
@@ -253,7 +277,8 @@ Page({
             delete this.options.ht;
             delete this.options.scene;
             const entry = readerContentEntry(this.options, !!this.managementPreview);
-            const { id, version, inCollection } = entry;
+            const { id, version, inCollection, team } = entry;
+            this.teamEntry = team;
             const configurationPromise = preview ? Promise.resolve({ enabled: false }) : tracking.refreshConfig();
             const accountAtRead = String(wx.getStorageSync?.('token') || '');
             const content = await readFixedContent(entry, preview);
@@ -282,9 +307,11 @@ Page({
                 namedView = this.namedViewOpen;
             }
             const window = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
-            const gallery = inferContentPresentation(content) === 'gallery';
+            const kind = inferContentPresentation(content);
+            const gallery = kind === 'gallery';
             const sourceMedia = (content.media || []).filter((asset) => ['image', 'video'].includes(asset.kind));
-            const deferMedia = !gallery && sourceMedia.some(asset => asset.kind === 'video');
+            const teamArticle = !!team && kind === 'article';
+            const deferMedia = teamArticle || !gallery && sourceMedia.some(asset => asset.kind === 'video');
             if (!gallery && !deferMedia)
                 this.applyReaderConfiguration(await configurationPromise, sequence);
             if (sequence !== this.loadSequence)
@@ -292,6 +319,8 @@ Page({
             const authorizedImage = !preview && content.requires_login === true;
             const contextualImage = inCollection && authorizedImage;
             const imageURL = async (mediaID, source, small = false) => {
+                if (team)
+                    return this.downloadTeamReaderFile(mediaID, 'preview');
                 if (contextualImage || preview && small && workbenchGallerySource(source, mediaID) !== source) {
                     const scoped = preview ? workbenchGallerySource(source, mediaID) : source;
                     return resolveReaderMediaURL(small ? galleryPreviewURL(scoped) : scoped, true);
@@ -305,7 +334,17 @@ Page({
             const cover = content.cover;
             const coverSource = cover?.url ? trackingApi.mediaURL(cover.url) : '';
             const resolveCover = async () => {
-                if (!cover)
+                if (team && kind === 'video') {
+                    try {
+                        return { ...cover, url: await this.downloadTeamReaderFile('', 'cover') };
+                    }
+                    catch (error) {
+                        if (readerMediaRequiresLogin(error) || Number(readerErrorFields(error).statusCode) === 403 || readerErrorFields(error).code === 'MEDIA_IDENTITY_CHANGED')
+                            throw error;
+                        return cover ? { ...cover, url: '' } : undefined;
+                    }
+                }
+                if (!cover || team)
                     return undefined;
                 if (gallery && (authorizedImage || preview))
                     return { ...cover, url: '', signed_gallery_image: authorizedImage && !contextualImage };
@@ -326,9 +365,11 @@ Page({
                 return;
             const resolveAsset = async (asset) => {
                 const source = trackingApi.mediaURL(asset.url);
-                if (!/^https:\/\//.test(source || ''))
+                if (!team && !/^https:\/\//.test(source || ''))
                     return { ...asset, url: '', preview_error: '素材地址不可用' };
                 if (gallery && asset.kind === 'image') {
+                    if (team)
+                        return { ...asset, url: '', contextual_image: true, reader_url: '' };
                     if (contextualImage || preview)
                         return { ...asset, url: '', original_url: preview ? workbenchGallerySource(source, asset.media_id) : source, contextual_image: true, reader_url: '' };
                     if (authorizedImage)
@@ -345,13 +386,13 @@ Page({
                     return { ...asset, ...original, url: url || '', local_path: url && !/^https:\/\//.test(url) ? url : undefined };
                 }
                 catch (error) {
-                    if (readerErrorFields(error).code === 'MEDIA_IDENTITY_CHANGED' || authorizedImage && (readerMediaRequiresLogin(error) || clearsVerifiedContent(error)))
+                    if (readerErrorFields(error).code === 'MEDIA_IDENTITY_CHANGED' || authorizedImage && (readerMediaRequiresLogin(error) || clearsVerifiedContent(error)) || team && (readerMediaRequiresLogin(error) || Number(readerErrorFields(error).statusCode) === 403))
                         throw error;
                     return { ...asset, url: '', preview_error: '素材加载失败' };
                 }
             };
             const media = deferMedia ? sourceMedia.map(asset => asset.kind === 'video'
-                ? { ...asset, url: '', playback_source: trackingApi.mediaURL(asset.url) }
+                ? { ...asset, url: '', playback_source: team ? asset.url : trackingApi.mediaURL(asset.url) }
                 : { ...asset, url: '', deferred_image: true }) : await Promise.all(sourceMedia.map(resolveAsset));
             if (sequence !== this.loadSequence)
                 return;
@@ -405,6 +446,8 @@ Page({
                     tracking.recordRequiredView?.(this, namedView.options, namedView.generation);
                 }
             };
+            if (team)
+                Object.assign(presentationView, { teamVideoProgress: {} });
             this.setData({ content, media, articleBlocks, presentationView, isDocument, documentTitle, documentTotalPages, documentPages, documentHasMore: isDocument && documentPages.length < documentTotalPages, documentLoadingPage: false, documentPageError: '', mediaErrors, videoSharePreparing, videoShareUnavailable: false, workbenchPreview, loading: false, contentReady: true }, () => {
                 if (sequence !== this.loadSequence || this.pageVisible === false)
                     return;
@@ -413,7 +456,7 @@ Page({
                 if (autoStart && primaryVideo)
                     void this.loadReaderVideo(primaryVideo);
                 if (deferMedia)
-                    void this.hydrateReaderImages(sourceMedia, resolveCover, resolveAsset, sequence, accountAtRead, inCollection, !!frameKey);
+                    void this.hydrateReaderImages(sourceMedia, resolveCover, resolveAsset, sequence, accountAtRead, inCollection, !!frameKey, teamArticle);
                 if (gallery || deferMedia)
                     void configurationPromise.then((configuration) => this.applyReaderConfiguration(configuration, sequence), () => this.applyReaderConfiguration({ configError: true }, sequence)).then(recordNamedView);
                 if (this.managementPreview)
@@ -467,12 +510,14 @@ Page({
             this.setData({ loading: false, content: null, media: [], articleBlocks: [], presentationView: null, isDocument: false, documentTitle: '', documentTotalPages: 0, documentPages: [], documentHasMore: false, documentLoadingPage: false, documentPageError: '', videoSharePreparing: false, videoShareUnavailable: false, contentReady: false, error: details.code === 'CONTENT_INVALID' && typeof details.message === 'string' ? details.message : '内容暂不可访问，可能已撤回或无权限。请重试。' });
         }
     },
-    async hydrateReaderImages(sourceMedia, resolveCover, resolveAsset, sequence, account, inCollection, videoFrame) {
+    async hydrateReaderImages(sourceMedia, resolveCover, resolveAsset, sequence, account, inCollection, videoFrame, teamArticle = false) {
         const current = () => sequence === this.loadSequence && this.pageVisible !== false && this.data.contentReady && account === String(wx.getStorageSync?.('token') || '');
         const fail = (error) => {
             if (!current())
                 return;
-            if (readerMediaRequiresLogin(error))
+            if (this.teamEntry)
+                void this.handleGalleryMediaError(error, current);
+            else if (readerMediaRequiresLogin(error))
                 gateReaderContent(this, readerGateKey(this.options));
             else if (clearsVerifiedContent(error))
                 clearReaderMediaAccess(this);
@@ -480,6 +525,10 @@ Page({
         const redraw = () => { if (current())
             this.rebuildPresentation(0); };
         const images = sourceMedia.filter(asset => asset.kind === 'image');
+        const firstTeamImage = teamArticle ? this.renderedMedia().find((asset) => asset.kind === 'image')?.media_id : undefined;
+        const firstTeamIndex = firstTeamImage ? images.findIndex(asset => asset.media_id === firstTeamImage) : -1;
+        if (firstTeamIndex > 0)
+            images.unshift(...images.splice(firstTeamIndex, 1));
         const firstImage = images[0]?.media_id;
         let firstImageSettled = !firstImage, coverSettled = false, shareStarted = false;
         const share = () => {
@@ -494,8 +543,9 @@ Page({
                 this.setData({ content: { ...this.data.content, cover } }, redraw);
             share();
         }, fail);
-        const next = async () => {
-            while (current() && images.length) {
+        const next = async (limit = images.length) => {
+            while (current() && images.length && limit > 0) {
+                limit -= 1;
                 const asset = images.shift();
                 try {
                     const ready = await resolveAsset(asset);
@@ -517,8 +567,25 @@ Page({
                 }
             }
         };
-        // Keep slow image authorizations from crowding the first playable video.
-        await Promise.all([cover, next(), next()]);
+        if (teamArticle) {
+            // Render the text and first image immediately, then hydrate the rest once the reader scrolls.
+            const first = next(1);
+            // A native layout can place a background and its first foreground image together.
+            const initialBackground = (this.data.articleBlocks || []).find((block) => block.kind === 'image' || block.regions?.some((region) => region.kind === 'background'))?.regions?.find((region) => region.kind === 'background');
+            const backgroundIndex = initialBackground ? images.findIndex(asset => asset.media_id === initialBackground.media_id) : -1;
+            if (backgroundIndex > 0)
+                images.unshift(...images.splice(backgroundIndex, 1));
+            const background = backgroundIndex >= 0 ? next(1) : Promise.resolve();
+            this.resumeTeamArticle = () => {
+                this.resumeTeamArticle = null;
+                void Promise.all([first, background]).then(() => Promise.all([next(), next()]));
+            };
+            await Promise.all([cover, first, background]);
+        }
+        else {
+            // Keep slow image authorizations from crowding the first playable video.
+            await Promise.all([cover, next(), next()]);
+        }
     },
     async loadNextDocumentPage() {
         if (!this.data.isDocument || !this.data.contentReady || this.data.documentLoadingPage || !this.data.documentHasMore)
@@ -574,8 +641,15 @@ Page({
             void this.prepareNoteShareImages(pending.content, this.renderedMedia(), pending.sequence, pending.inCollection);
         }
     },
-    rebuildPresentation(galleryIndex) { if (!this.data.content || this.data.isDocument)
-        return; const window = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync(); const presentationView = buildContentPresentation(this.data.content, this.data.media, window, presentationOptions(window, galleryIndex, this.data.presentationView && this.data.presentationView.descriptionExpanded)); this.setData({ presentationView, articleBlocks: presentationView.blocks }); },
+    rebuildPresentation(galleryIndex) {
+        if (!this.data.content || this.data.isDocument)
+            return;
+        const window = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
+        const presentationView = buildContentPresentation(this.data.content, this.data.media, window, presentationOptions(window, galleryIndex, this.data.presentationView && this.data.presentationView.descriptionExpanded));
+        if (this.teamEntry)
+            presentationView.teamVideoProgress = this.data.presentationView?.teamVideoProgress;
+        this.setData({ presentationView, articleBlocks: presentationView.blocks });
+    },
     toggleContentDescription() { if (!this.data.presentationView || this.data.presentationView.kind !== 'video')
         return; this.setData({ 'presentationView.descriptionExpanded': !this.data.presentationView.descriptionExpanded }); },
     onContentGalleryChange(event) {
@@ -600,13 +674,18 @@ Page({
         const account = String(wx.getStorageSync?.('token') || '');
         const current = () => sequence === this.loadSequence && this.pageVisible !== false && this.data.contentReady && account === String(wx.getStorageSync?.('token') || '');
         try {
-            const original = selected.signed_gallery_image ? await trackingApi.signedMediaURL(selected.media_id) : selected.original_url;
-            if (!current())
-                return;
-            if (!original)
-                throw new Error('图片加载失败');
-            const display = galleryPreviewURL(original);
-            const url = selected.contextual_image ? await resolveReaderMediaURL(display, true) : display;
+            let url = '';
+            if (this.teamEntry)
+                url = await this.downloadTeamReaderFile(selected.media_id, 'preview');
+            else {
+                const original = selected.signed_gallery_image ? await trackingApi.signedMediaURL(selected.media_id) : selected.original_url;
+                if (!current())
+                    return;
+                if (!original)
+                    throw new Error('图片加载失败');
+                const display = galleryPreviewURL(original);
+                url = selected.contextual_image ? await resolveReaderMediaURL(display, true) : display;
+            }
             if (!current())
                 return;
             const media = this.data.media.map((item) => item.media_id === selected.media_id ? { ...item, url, reader_url: url } : item);
@@ -734,7 +813,63 @@ Page({
             player?.play();
         });
     },
+    clearTeamDownloads() {
+        const downloads = this.teamDownloads;
+        this.teamDownloads = null;
+        this.resumeTeamArticle = null;
+        if (!downloads)
+            return;
+        for (const task of downloads.tasks)
+            task.abort?.();
+        const { removeTempFile } = require('../../utils/project-collections-api');
+        for (const path of downloads.files)
+            removeTempFile(path);
+    },
+    downloadTeamReaderFile(mediaID, variant, videoKey) {
+        const entry = this.teamEntry;
+        const teamApi = require('../../utils/project-collections-api');
+        const download = this.teamDownloads ?? (this.teamDownloads = {
+            files: new Set(), tasks: new Set(), pending: new Map(),
+        });
+        const key = JSON.stringify([mediaID, variant]), existing = download.pending.get(key);
+        if (existing)
+            return existing;
+        const account = String(wx.getStorageSync?.('token') || '');
+        const current = () => this.teamDownloads === download && account === String(wx.getStorageSync?.('token') || '') && this.pageVisible !== false;
+        let task;
+        const onTask = (value) => {
+            task = value;
+            if (!task)
+                return;
+            download.tasks.add(task);
+            if (videoKey)
+                task.onProgressUpdate?.(event => {
+                    if (!current())
+                        return;
+                    const label = event.progress + '%';
+                    if (this.data.presentationView?.teamVideoProgress?.[videoKey] !== label)
+                        this.setData({ ['presentationView.teamVideoProgress.' + videoKey]: label });
+                });
+        };
+        const request = variant === 'cover'
+            ? teamApi.downloadTeamCollectionCover(entry.root, entry.folder, entry.id, entry.version, onTask)
+            : teamApi.downloadTeamCollectionMedia(entry.root, entry.folder, entry.id, entry.version, mediaID, variant, onTask, videoKey ? { kind: 'video' } : undefined);
+        const pending = request.then((path) => {
+            if (!current()) {
+                teamApi.removeTempFile(path);
+                throw new Error('团队素材已过期');
+            }
+            download.files.add(path);
+            return path;
+        }).catch((error) => { download.pending.delete(key); throw error; })
+            .finally(() => { if (task)
+            download.tasks.delete(task); });
+        download.pending.set(key, pending);
+        return pending;
+    },
     async readerVideoURL(video) {
+        if (this.teamEntry)
+            return this.downloadTeamReaderFile(video.media_id, 'original', video.playerKey || video.media_id);
         if (this.managementPreview || this.data.workbenchPreview)
             return (await workbenchApi.workbenchVideoPlayback(video.media_id)).url;
         const source = video.playback_source || '';
@@ -773,6 +908,8 @@ Page({
         }
         catch (error) {
             if (!current())
+                return;
+            if (this.teamEntry && await this.handleGalleryMediaError(error, current))
                 return;
             const protectedShare = !this.managementPreview && !this.data.workbenchPreview && this.data.content?.requires_login === true;
             if (protectedShare && readerMediaRequiresLogin(error)) {
@@ -852,7 +989,14 @@ Page({
         if (event.type === 'error') {
             const videoStarted = { ...this.data.videoStarted };
             delete videoStarted[key];
-            const media = this.data.media.map((item) => item.playback_source && item.media_id === (data.mediaId || primary?.media_id) ? { ...item, url: '', local_path: undefined } : item);
+            const mediaID = data.mediaId || primary?.media_id;
+            const failed = this.data.media.find(item => item.media_id === mediaID);
+            if (this.teamDownloads && failed?.local_path) {
+                this.teamDownloads.pending.delete(JSON.stringify([mediaID, 'original']));
+                this.teamDownloads.files.delete(failed.local_path);
+                require('../../utils/project-collections-api').removeTempFile(failed.local_path);
+            }
+            const media = this.data.media.map((item) => item.playback_source && item.media_id === mediaID ? { ...item, url: '', local_path: undefined } : item);
             this.setData({ media, videoStarted, ['mediaErrors.' + data.errorKey]: '视频源不可播放，请稍后重试。' }, () => this.rebuildPresentation(0));
         }
         if (!eventTracks(event))
@@ -883,7 +1027,7 @@ Page({
         const media = this.renderedMedia().find((item) => item.media_id === mediaId);
         if (!media || media.kind !== 'image')
             return;
-        const shouldTrack = eventTracks(event);
+        const shouldTrack = !this.managementPreview && !this.data.workbenchPreview && eventTracks(event);
         if (shouldTrack)
             tracking.emit(this, 'image_open', { media_id: media.media_id });
         if (this.needsSharedGallery()) {
@@ -993,7 +1137,10 @@ Page({
         const contextual = this.options?.collection_id !== undefined && this.data.content?.requires_login === true;
         try {
             let url = '';
-            if (this.managementPreview || this.data.workbenchPreview) {
+            if (this.teamEntry) {
+                url = await this.downloadTeamReaderFile(mediaID, variant);
+            }
+            else if (this.managementPreview || this.data.workbenchPreview) {
                 if (!source)
                     throw new Error('图片地址不可用');
                 const scoped = workbenchGallerySource(source, mediaID);
@@ -1043,7 +1190,7 @@ Page({
                 error = readError;
             }
         }
-        if (readerMediaRequiresLogin(error)) {
+        if (!this.teamEntry && readerMediaRequiresLogin(error)) {
             this.closeSharedGallery();
             gateReaderContent(this, readerGateKey(this.options));
             return true;
@@ -1198,6 +1345,8 @@ Page({
         }
     },
     onPageScroll(event) {
+        if (this.teamEntry && event.scrollTop > 8)
+            this.resumeTeamArticle?.();
         if (this.managementPreview || this.data?.workbenchPreview)
             return;
         const now = Date.now();

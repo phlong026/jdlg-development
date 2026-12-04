@@ -336,7 +336,7 @@ function plainShareMode(route,options) {
   return PLAIN_SHARE_ROUTES.has(String(route||'').replace(/^\//,''))&&String(options&&options.untracked_share||'')==='1';
 }
 function managementPreviewMode(route,options) {
-  return String(route||'').replace(/^\//,'')==='pages/contentreader/contentreader'&&String(options&&options.management_preview||'')==='1';
+  return String(route||'').replace(/^\//,'')==='pages/contentreader/contentreader'&&(options?.team_root_id!==undefined||String(options&&options.management_preview||'')==='1');
 }
 function workbenchPreviewMode(route,options) {
   return String(route||'').replace(/^\//,'')==='pages/contentreader/contentreader'&&String(options&&options.workbench_preview||'')==='1';

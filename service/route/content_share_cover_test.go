@@ -456,6 +456,38 @@ func TestPublicContentShareCoverRendersLegacyVideoAndRechecksRevocation(t *testi
 				t.Fatal("draft preview did not use the red scene")
 			}
 		}
+		svc.ResolveCollectionDiscoveryOrganization = func(context.Context, int64) (int64, error) { return 7, nil }
+		root, err := svc.SaveProjectCollection(t.Context(), scope, "", tracking.ProjectCollectionDraft{
+			Title: "团队视频", Owner: scope.Owners[0], IdempotencyKey: "team-video-frame",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		organized, err := svc.OrganizeProjectCollections(t.Context(), scope, tracking.ProjectCollectionOrganizeRequest{
+			Items:   []tracking.ProjectCollectionItemInput{{ContentID: draft.ID}},
+			Changes: []tracking.ProjectCollectionChange{{CollectionID: root.ID, ExpectedRevision: root.Revision, Operation: "add"}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.SetProjectCollectionTeamSharing(t.Context(), scope, root.ID, organized.Collections[0].Revision, true); err != nil {
+			t.Fatal(err)
+		}
+		teamPath := "/workbench/project-collections/" + root.ID + "/team/folders/" + root.ID + "/items/" + draft.ID + "/versions/0/cover"
+		withBusyFrameSlot(func() {
+			team := workbenchRequest(t, router, http.MethodGet, teamPath, nil)
+			if team.Code != http.StatusOK || team.Header().Get("Cache-Control") != "private, no-store" {
+				t.Fatalf("team preview = %d, cache = %q", team.Code, team.Header().Get("Cache-Control"))
+			}
+			img, err := jpeg.Decode(team.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, g, b, _ := img.At(45, 45).RGBA()
+			if r < 0xa000 || g > 0x3000 || b > 0x3000 {
+				t.Fatal("team preview did not use the persisted red frame")
+			}
+		})
 		if metadataReads != 1 || videoDownloads != 1 {
 			t.Fatal("draft and published covers did not reuse one persisted frame")
 		}
