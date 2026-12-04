@@ -44,6 +44,41 @@ test('客户Tab聚合榜映射意向标签与时长，且他人不出现',async(
  assert.equal(page.data.customers[0].nickname,'陈丽芬');
 });
 
+test('只有私密项目动态的客户显示动态数，不误报累计0次浏览',async()=>{
+ const {page}=runtime([],{__visitors:[{
+  visitor_key:'u:88',nickname:'王女士',identity_state:'identified',page_views:0,visible_ms:0,
+  project_activity_count:3,last_visit:'2026-12-04T02:00:00Z',
+ }]});
+ page._token='login-token';page._epochCustomers=1;await page.loadCustomers(true,1);
+ assert.equal(page.data.customers[0].activity_summary_text,'3条项目动态');
+ const wxml=fs.readFileSync(path.join(root,'sharevisits.wxml'),'utf8');
+ assert.match(wxml, /\{\{item\.activity_summary_text\}\}/);
+});
+
+test('默认客户查看清单显示具名资料目录和方案查看，不伪造公开统计',async()=>{
+ const visits=[
+  {view_id:'private-directory',kind:'note_view',project_id:'p-1',project_name:'张宅方案',title:'张宅方案 · 分享资料',occurred_at:'2026-12-04T02:00:00Z',visitor:{visitor_key:'u:88',nickname:'王女士'}},
+  {view_id:'private-version',kind:'note_view',project_id:'p-1',project_name:'张宅方案',version_id:'v-2',revision:2,title:'门厅方案',occurred_at:'2026-12-04T01:00:00Z',visitor:{visitor_key:'u:88',nickname:'王女士'}},
+  {view_id:'public-view',title:'公开笔记',route_key:'pages/contentreader/contentreader',content_id:'c-1',content_version:1,status:'published',source:{kind:'share',channel:'app_message'},visible_ms:1000,content_page_views:3,occurred_at:'2026-12-04T00:00:00Z',visitor:{visitor_key:'u:99',nickname:'李女士'}},
+ ];
+ const {page}=runtime([],{listMyVisits:async()=>({items:visits})});
+ page._token='login-token';page._epochCustomers=1;await page.loadCustomerVisits(true,1);
+ assert.equal(page.data.customerVisits.length,3);
+ const directory=page.data.customerVisits[0],version=page.data.customerVisits[1],publicView=page.data.customerVisits[2];
+ assert.equal(directory.is_private_project_view,true);
+ assert.equal(directory.private_view_text,'查看资料目录');
+ assert.equal(directory.project_context_text,'张宅方案 · 专属项目');
+ assert.equal(directory.duration_short_text,'');
+ assert.equal(directory.views_short_text,'');
+ assert.equal(directory.can_manage_preview,false);
+ assert.equal(version.private_view_text,'查看方案 · V2');
+ assert.equal(publicView.is_private_project_view,false);
+ assert.equal(publicView.views_short_text,'累计3次');
+ const wxml=fs.readFileSync(path.join(root,'sharevisits.wxml'),'utf8');
+ assert.match(wxml,/item\.is_private_project_view/);
+ assert.match(wxml,/item\.private_view_text/);
+});
+
 test('素材Tab热度榜带去重人数与转发数',async()=>{
  // stub 字段对齐后端 MyContentStat JSON：page_views / forward_count
  const {page}=runtime([],{listMyContentStats:async()=>({items:[{route_key:'pages/contentreader/contentreader',content_id:'c-1',visitor_count:2,page_views:3,forward_count:1,title:'王宅方案'},{route_key:'x',content_id:'c-2',visitor_count:1,page_views:1,forward_count:0,title:'其他'}]})});

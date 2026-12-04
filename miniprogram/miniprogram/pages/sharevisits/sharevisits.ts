@@ -437,14 +437,20 @@ Page({
       const page = await api.listMyVisitors(query);
       if (!this.tokenAlive(epoch, 'customers')) return;
       this.acceptShareWindow(page);
-      const rows = (page.items || []).map(item => ({
-        visitor_key: item.visitor_key,
-        ...visitorPresentation(item),
-        project_activity_count: Number(item.project_activity_count || 0), views: Number(item.page_views || 0),
-        intent_level: item.intent && item.intent.level ? item.intent.level : '',
-        last_visit_text: displayTime(item.last_visit), last_visit_short_text: compactTime(item.last_visit),
-        duration_text: formatDuration(item.visible_ms),
-      }));
+      const rows = (page.items || []).map(item => {
+        const projectActivityCount = Number(item.project_activity_count || 0);
+        const views = Number(item.page_views || 0);
+        const durationText = formatDuration(item.visible_ms);
+        return {
+          visitor_key: item.visitor_key,
+          ...visitorPresentation(item),
+          project_activity_count: projectActivityCount, views,
+          activity_summary_text: views > 0 ? `累计${views}次 · 停留${durationText}` : projectActivityCount > 0 ? `${projectActivityCount}条项目动态` : '暂无访问记录',
+          intent_level: item.intent && item.intent.level ? item.intent.level : '',
+          last_visit_text: displayTime(item.last_visit), last_visit_short_text: compactTime(item.last_visit),
+          duration_text: durationText,
+        };
+      });
       this.setData({
         customers: reset ? rows : this.data.customers.concat(rows),
         customers_cursor: page.next_cursor || '',
@@ -485,15 +491,19 @@ Page({
         const visitor = item.visitor || {}, intentLevel = visitor.intent && visitor.intent.level || '';
         const watch = Number(item.video_watch_ms || 0), visible = Number(item.visible_ms || 0), progressAvailable = item.progress_available === true;
         const media = visitMedia(item.type, watch);
+        const privateProjectView = item.kind === 'note_view' && !!item.project_id;
         return {
           visit_key: item.view_id || [visitor.visitor_key, item.occurred_at, item.content_id].join(':'), visitor_key: visitor.visitor_key || '',
           ...visitorPresentation(visitor),
           intent_level: intentLevel, intent_text: visitIntentText(intentLevel), title: displayTitle(item), occurred_at: item.occurred_at, occurred_text: displayVisitTime(item.occurred_at), occurred_short_text: compactTime(item.occurred_at),
-          source_text: visitSourceText(item.source, item.share_id), duration_short_text: (watch > 0 ? '观看' : '停留') + formatDuration(watch > 0 ? watch : visible), views_short_text: '累计' + Number(item.content_page_views || 1) + '次', duration_text: watch > 0 ? '本次观看' + formatDuration(watch) : '本次停留' + formatDuration(visible),
+          is_private_project_view: privateProjectView,
+          project_context_text: privateProjectView ? (item.project_name ? item.project_name + ' · 专属项目' : '专属项目') : '',
+          private_view_text: privateProjectView ? (item.version_id ? '查看方案' + (Number(item.revision || 0) > 0 ? ' · V' + Number(item.revision) : '') : '查看资料目录') : '',
+          source_text: privateProjectView ? '' : visitSourceText(item.source, item.share_id), duration_short_text: privateProjectView ? '' : (watch > 0 ? '观看' : '停留') + formatDuration(watch > 0 ? watch : visible), views_short_text: privateProjectView ? '' : '累计' + Number(item.content_page_views || 1) + '次', duration_text: privateProjectView ? '' : watch > 0 ? '本次观看' + formatDuration(watch) : '本次停留' + formatDuration(visible),
           progress_text: progressAvailable ? '进度' + Math.min(100, Math.max(0, Number(item.progress_pct || 0))) + '%' : '', views_text: '累计浏览' + Number(item.content_page_views || 1) + '次',
           coverAsset: item.cover || null, cover: '', cover_error: false, content_type: item.type || '', media_kind: media.kind, media_icon: media.icon,
           content_id: item.content_id || '', content_version: Number(item.content_version || 0), route_key: item.route_key || '',
-          can_manage_preview: item.status === 'published' && item.route_key === 'pages/contentreader/contentreader' && !!item.content_id && Number(item.content_version || 0) > 0,
+          can_manage_preview: !privateProjectView && item.status === 'published' && item.route_key === 'pages/contentreader/contentreader' && !!item.content_id && Number(item.content_version || 0) > 0,
         };
       });
       const seen = new Set(), merged = (reset ? rows : this.data.customerVisits.concat(rows)).filter(item => item.visit_key && !seen.has(item.visit_key) && seen.add(item.visit_key));

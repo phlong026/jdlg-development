@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-// MyVisitFeedItem is one real page view inside the current designer's own
-// share graph. Heartbeats enrich the card but never create another card.
+// MyVisitFeedItem is one real public page view or named private project view
+// visible to the current designer. Heartbeats never create another card.
 type MyVisitFeedItem struct {
 	MyVisitEntry
 	Visitor           Visitor     `json:"visitor"`
@@ -15,6 +15,11 @@ type MyVisitFeedItem struct {
 	Source            VisitSource `json:"source"`
 	ContentPageViews  int         `json:"content_page_views"`
 	ProgressAvailable bool        `json:"progress_available"`
+	Kind              string      `json:"kind,omitempty"`
+	ProjectID         string      `json:"project_id,omitempty"`
+	ProjectName       string      `json:"project_name,omitempty"`
+	VersionID         string      `json:"version_id,omitempty"`
+	Revision          int         `json:"revision,omitempty"`
 }
 
 func myVisitFeedContentKey(entry *MyVisitEntry, shares map[string]Share) string {
@@ -100,10 +105,24 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 		display := foldMyVisitorAggregates(events, shares, window, f)
 		rules := foldMyVisitorAggregates(events, shares, window, ruleFilter)
 		out.ShareWindow = window
+		projectActivities := map[string][]MyProjectCustomerActivity{}
+		if f.ShareCursor == "" && f.Route == "" && f.Content == "" && f.ContentVersion == 0 && (f.Channel == "" || f.Channel == "all") {
+			var projectTruncated bool
+			projectActivities, projectTruncated, err = s.myProjectCustomerActivitiesForKinds(ctx, r, scope, actor, f, []string{projectNoteViewKind}, false)
+			if err != nil {
+				return err
+			}
+			out.ProjectActivitiesTruncated = projectTruncated
+		}
 
-		facts := make([]factView, 0, len(display.visitors))
+		facts := make([]factView, 0, len(display.visitors)+len(projectActivities))
 		for key := range display.visitors {
 			facts = append(facts, factView{PageView: PageView{ID: "my-visit-feed-" + key}, Visitor: key})
+		}
+		for key := range projectActivities {
+			if display.visitors[key] == nil {
+				facts = append(facts, factView{PageView: PageView{ID: "my-visit-feed-project-" + key}, Visitor: key})
+			}
 		}
 		profiles, revision, err := s.queryProfiles(ctx, r, facts)
 		if err != nil {
@@ -139,16 +158,22 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 			}
 		}
 		items := make([]MyVisitFeedItem, 0)
-		for key, aggregate := range display.visitors {
+		visitorFor := func(key string) Visitor {
 			visitor := profiles[key]
-			visitor.Last, visitor.Views, visitor.Visible = aggregate.last, aggregate.views, aggregate.visible
-			visitor.Sessions, visitor.Shares = len(aggregate.sessions), len(aggregate.shares)
+			if aggregate := display.visitors[key]; aggregate != nil {
+				visitor.Last, visitor.Views, visitor.Visible = aggregate.last, aggregate.views, aggregate.visible
+				visitor.Sessions, visitor.Shares = len(aggregate.sessions), len(aggregate.shares)
+			}
 			ruleAggregate := rules.visitors[key]
 			if ruleAggregate == nil {
-				ruleAggregate = &myVisitorAccumulator{sessions: map[string]bool{}, shares: map[string]bool{}, contents: map[string]bool{}, entries: map[string]*MyVisitEntry{}, entryCovered: map[string][]interval{}}
+				ruleAggregate = emptyMyCustomerAccumulator()
 			}
 			visitor.Intent = s.myIntent(effective, key, ruleAggregate, intentFacts, f.AsOf)
 			applyBSideDowngrade(profiles, key, &visitor.Intent)
+			return visitor
+		}
+		for key, aggregate := range display.visitors {
+			visitor := visitorFor(key)
 			if !visitorListed(visitor, f) {
 				continue
 			}
@@ -174,6 +199,23 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 					item.Title = s.myRouteTitle(item.Route)
 				}
 				items = append(items, item)
+			}
+		}
+		for key, activities := range projectActivities {
+			visitor := visitorFor(key)
+			if !visitorListed(visitor, f) {
+				continue
+			}
+			for _, activity := range activities {
+				items = append(items, MyVisitFeedItem{
+					MyVisitEntry: MyVisitEntry{View: activity.ID, Occurred: activity.At, Title: activity.Title},
+					Visitor:      visitor,
+					Kind:         activity.Kind,
+					ProjectID:    activity.ProjectID,
+					ProjectName:  activity.ProjectName,
+					VersionID:    activity.VersionID,
+					Revision:     activity.Revision,
+				})
 			}
 		}
 		sort.Slice(items, func(i, j int) bool {

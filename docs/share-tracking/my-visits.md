@@ -4,6 +4,8 @@
 
 ## 权限和范围
 
+- 公开笔记在正文首次展示后立即上传访问，已登录账号按可用资料展示。游客使用匿名访问编号。
+- 专属笔记和资料包在客户确认头像、昵称后自动记录打开时间。目录和实际打开的固定版本分别登记，项目设计师本人预览跳过。设计师可在工作台查看该项目客户的访问记录及项目动态。
 - 要求真实小程序登录、活跃账号与本人分享查看权限。
 - 服务端只聚合当前设计师本人创建或转发的分享链路；同归属空间内其他员工的分享不会进入结果。
 - 路由与客户榜共同受 `TRACKING_MY_CUSTOMER_VIEW_ENABLED=true` 控制。
@@ -26,6 +28,10 @@
 - 客户投影：`visitor`，字段与现有 `Visitor` 一致，包含 `visitor_key/nickname/avatar_url/identity_state/intent`。
 - 本次指标：`visible_ms/video_watch_ms/progress_pct/progress_available/content_page_views`。
 - 来源：`source.kind/source.channel`。
+
+专属卡片的逐次记录带 `kind=note_view`、`project_id`、`project_name` 和打开时间，具体方案另有固定 `version_id` 与 `revision`。目录访问没有版本号。该类记录只进入本人项目的默认访问清单，按时间与公开访问一起分页。选择公开素材、微信来源或更早公开分享分段时，仅显示对应范围的记录。
+
+项目查看在所选时间范围展示最近 100 条。返回 `project_activities_truncated` 时，工作台提示当前展示最近项目摘要，可以缩短查询日期。专属方案的访问卡不展示公开内容的停留时长、播放进度和累计次数。
 
 - `visible_ms`：该次访问在前台有效可见的去重时长。
 - `video_watch_ms`：该次访问内合规播放样本累计的观看时长。

@@ -17,6 +17,9 @@ type MyProjectCustomerActivity struct {
 	ID          string    `json:"activity_id"`
 	ProjectID   string    `json:"project_id"`
 	ProjectName string    `json:"project_name"`
+	Title       string    `json:"title,omitempty"`
+	VersionID   string    `json:"version_id,omitempty"`
+	Revision    int       `json:"revision,omitempty"`
 	Kind        string    `json:"kind"`
 	At          time.Time `json:"occurred_at"`
 }
@@ -26,6 +29,10 @@ func emptyMyCustomerAccumulator() *myVisitorAccumulator {
 }
 
 func (s *Service) myProjectCustomerActivities(ctx context.Context, r Repository, scope Scope, actor int64, f Filter) (map[string][]MyProjectCustomerActivity, bool, error) {
+	return s.myProjectCustomerActivitiesForKinds(ctx, r, scope, actor, f, []string{projectNoteViewKind, projectNoteOpenKind, projectNoteFeedbackKind, projectNoteConfirmKind}, true)
+}
+
+func (s *Service) myProjectCustomerActivitiesForKinds(ctx context.Context, r Repository, scope Scope, actor int64, f Filter, kinds []string, includeLinked bool) (map[string][]MyProjectCustomerActivity, bool, error) {
 	out := map[string][]MyProjectCustomerActivity{}
 	if s.IsContentOperator == nil {
 		return out, false, nil
@@ -33,7 +40,7 @@ func (s *Service) myProjectCustomerActivities(ctx context.Context, r Repository,
 	projects := map[string]ProjectNoteProject{}
 	denied := map[string]bool{}
 	truncated := false
-	for _, kind := range []string{projectNoteOpenKind, projectNoteFeedbackKind, projectNoteConfirmKind} {
+	for _, kind := range kinds {
 		query := RecordQuery{ProjectDesigner: actor, Owners: permittedOwners(scope, f.Owner), AtFrom: f.Start, AtBefore: f.End, AtThrough: f.AsOf, Descending: true, Limit: myProjectActivityLimit + 1}
 		if f.Visitor != "" {
 			query.VisitorKeys = []string{f.Visitor}
@@ -55,6 +62,9 @@ func (s *Service) myProjectCustomerActivities(ctx context.Context, r Repository,
 				ProjectID string `json:"project_id"`
 				Actor     int64  `json:"actor_id"`
 				Confirmer int64  `json:"confirmer_id"`
+				Title     string `json:"title"`
+				VersionID string `json:"version_id"`
+				Revision  int    `json:"revision"`
 			}
 			if json.Unmarshal(row.Payload, &fact) != nil {
 				return nil, false, ErrUnavailable
@@ -100,8 +110,11 @@ func (s *Service) myProjectCustomerActivities(ctx context.Context, r Repository,
 			} else if !errors.Is(err, ErrNotFound) {
 				return nil, false, err
 			}
-			out[key] = append(out[key], MyProjectCustomerActivity{ID: row.ID, ProjectID: project.ID, ProjectName: project.Name, Kind: kind, At: row.At})
+			out[key] = append(out[key], MyProjectCustomerActivity{ID: row.ID, ProjectID: project.ID, ProjectName: project.Name, Title: fact.Title, VersionID: fact.VersionID, Revision: fact.Revision, Kind: kind, At: row.At})
 		}
+	}
+	if !includeLinked {
+		return out, truncated, nil
 	}
 	// A trusted association is a separate fact, never a fabricated page view.
 	linkedRows, err := pageRecords(r, projectNoteProjectKind, RecordQuery{Owners: permittedOwners(scope, f.Owner), VisitorKeys: []string{projectNoteActorKey(actor)}, ExactVisitors: true, Descending: true, Limit: myProjectActivityLimit + 1})

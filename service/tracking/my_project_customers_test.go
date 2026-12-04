@@ -12,6 +12,10 @@ func TestMyVisitorsUnifiesOnlyOwnProjectCustomerFactsWithoutPrivateBody(t *testi
 	s, scope, other := projectNoteFixture(t)
 	ctx := context.Background()
 	project, _, _, share := seedProjectNote(t, s, scope, 101)
+	view, err := s.ProjectNoteViewShare(ctx, share.Token, 101, "view-customer-001", true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.ProjectNoteOpenShare(ctx, share.Token, 101, "open-customer-001"); err != nil {
 		t.Fatal(err)
 	}
@@ -30,8 +34,17 @@ func TestMyVisitorsUnifiesOnlyOwnProjectCustomerFactsWithoutPrivateBody(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(detail.ProjectActivities) != 2 || detail.ProjectActivities[0].ProjectID != project.ID {
+	if len(detail.ProjectActivities) != 3 || detail.ProjectActivities[0].ProjectID != project.ID {
 		t.Fatalf("project timeline missing: %+v", detail.ProjectActivities)
+	}
+	foundView := false
+	for _, activity := range detail.ProjectActivities {
+		if activity.Kind == projectNoteViewKind {
+			foundView = activity.ProjectID == project.ID && activity.Title == view.Title && activity.Revision == view.Revision
+		}
+	}
+	if !foundView {
+		t.Fatalf("named view metadata missing: %+v", detail.ProjectActivities)
 	}
 	raw, _ := json.Marshal(detail)
 	if strings.Contains(string(raw), "private feedback must not enter customer summary") || strings.Contains(string(raw), "方案一") {

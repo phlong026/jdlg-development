@@ -23,8 +23,17 @@ function compactTime(value) {
   return (days === 0 ? '今天 ' : days === 1 ? '昨天 ' : two(date.getMonth() + 1) + '-' + two(date.getDate()) + ' ') + clock;
 }
 
+function projectActivityPresentation(item) {
+  const namedVersion = !!item.version_id || Number(item.revision || 0) > 0;
+  const kindText = item.kind === 'note_view' ? (namedVersion ? '打开方案' : '打开资料包') : ({ note_open: '发送阅读回执', note_feedback: '提交反馈', note_confirm: '确认方案', project_linked: '已关联项目' })[item.kind] || '项目动态';
+  const content = [];
+  if (item.title) content.push(String(item.title));
+  if (Number(item.revision || 0) > 0) content.push('V' + Number(item.revision));
+  return { ...item, kindText, contentText: content.join(' · '), occurredText: displayTime(item.occurred_at), occurredShortText: compactTime(item.occurred_at) };
+}
+
 Page({
-  data: { mode: 'share', visitor: '', id: '', title: '分享访问详情', loading: true, loadingMore: false, error: '', denied: false, loginRequired: false, items: [], entries: [], next_cursor: '', as_of: '', metric_version: '', identified_count: 0, anonymous_count: 0, intent_level: '', visitor_name: '', customerViews: 0, customerContents: 0, customerDuration: '0秒', canConvertLead: false, leadBusy: false, leadID: 0, leadConverted: false, handoffText: '', conversionReason: '', projectActivities: [], visibleProjectActivities: [], projectActivitiesExpanded: false, projectActivityCount: 0, contentTitle: '', customerAvatar: '', customerIdentityLabel: '', contactLabel: '', visibleEntries: [], entriesExpanded: false, relatedProjects: [] },
+  data: { mode: 'share', visitor: '', id: '', title: '分享访问详情', loading: true, loadingMore: false, error: '', denied: false, loginRequired: false, items: [], entries: [], next_cursor: '', as_of: '', metric_version: '', identified_count: 0, anonymous_count: 0, intent_level: '', visitor_name: '', customerViews: 0, customerContents: 0, customerDuration: '0秒', customerHasPublicViews: false, customerMetricsText: '', canConvertLead: false, leadBusy: false, leadID: 0, leadConverted: false, handoffText: '', conversionReason: '', projectActivities: [], visibleProjectActivities: [], projectActivitiesExpanded: false, projectActivityCount: 0, contentTitle: '', customerAvatar: '', customerIdentityLabel: '', contactLabel: '', visibleEntries: [], entriesExpanded: false, relatedProjects: [] },
   onLoad(options) {
     const visitorKey = routeValue(options.visitor);
     const id = routeValue(options.id || options.share_id);
@@ -61,7 +70,7 @@ Page({
     const token = String(wx.getStorageSync('token') || '');
     if (this._token && this._token !== token) this._entryCoverContext = null;
     this._token = token; this._epoch = (this._epoch || 0) + 1; this._morePending = false;
-    this.setData({ visitor_name: '', canConvertLead: false, leadBusy: false, customerAvatar: '', customerIdentityLabel: '', contactLabel: '', visibleEntries: [], entriesExpanded: false, relatedProjects: [], leadConverted: false, handoffText: '', conversionReason: '', projectActivities: [], projectActivityCount: 0, items: [], next_cursor: '', as_of: '', metric_version: '', identified_count: 0, anonymous_count: 0, error: '', denied: false, loginRequired: !token, loading: !!token, loadingMore: false });
+    this.setData({ visitor_name: '', canConvertLead: false, leadBusy: false, customerAvatar: '', customerIdentityLabel: '', contactLabel: '', visibleEntries: [], entriesExpanded: false, relatedProjects: [], leadConverted: false, handoffText: '', conversionReason: '', projectActivities: [], projectActivityCount: 0, customerHasPublicViews: false, customerMetricsText: '', items: [], next_cursor: '', as_of: '', metric_version: '', identified_count: 0, anonymous_count: 0, error: '', denied: false, loginRequired: !token, loading: !!token, loadingMore: false });
     if (this._mode === 'customer' && !this._visitor) { this.setData({ loading: false, error: '缺少访客标识' }); return; }
     if (this._mode === 'share' && !this.data.id) { this.setData({ loading: false, error: '缺少分享记录标识' }); return; }
     if (token) this.load(true, this._epoch);
@@ -147,22 +156,27 @@ Page({
       for (const activity of detail.project_activities || []) {
         if (activity.project_id && !projects.has(activity.project_id)) projects.set(activity.project_id, { project_id: activity.project_id, project_name: activity.project_name });
       }
+      const projectActivities = (detail.project_activities || []).map(projectActivityPresentation);
+      const customerViews = Number(detail.page_views || info.page_views || 0);
       this.setData({
         entries, visibleEntries: this.data.entriesExpanded ? entries : entries.slice(0, 2),
         customerAvatar: identity.avatar, customerIdentityLabel: identity.identity_label, contactLabel, canLinkProject: identity.identity_state === 'identified', relatedProjects: Array.from(projects.values()),
         next_cursor: detail.next_cursor || '',
         as_of: detail.as_of || this.data.as_of,
         visitor_name: identity.nickname,
-        customerViews: Number(detail.page_views || info.page_views || 0),
+        customerViews,
         customerContents: Number(detail.content_count || 0),
         customerDuration: duration(detail.visible_ms || info.visible_ms || 0),
+        customerHasPublicViews: customerViews > 0,
+        customerMetricsText: customerViews === 0 && projectActivities.length > 0 ? `${projectActivities.length}条项目动态` : '',
         canConvertLead: detail.can_convert_lead === true && !(detail.customer_handoff && detail.customer_handoff.converted),
         leadConverted: !!(detail.customer_handoff && detail.customer_handoff.converted),
         handoffText: this.handoffLabel(detail.customer_handoff),
         conversionReason: String(detail.conversion_reason || ''),
-        projectActivities: (detail.project_activities || []).map(item => ({ ...item, kindText: ({ note_open: '查看方案', note_feedback: '提交反馈', note_confirm: '确认方案', project_linked: '已关联项目' })[item.kind] || '项目动态', occurredText: displayTime(item.occurred_at), occurredShortText: compactTime(item.occurred_at) })),
-        visibleProjectActivities: (detail.project_activities || []).slice(0, 3).map(item => ({ ...item, kindText: ({ note_open: '查看方案', note_feedback: '提交反馈', note_confirm: '确认方案', project_linked: '已关联项目' })[item.kind] || '项目动态', occurredText: displayTime(item.occurred_at), occurredShortText: compactTime(item.occurred_at) })),
+        projectActivities,
+        visibleProjectActivities: projectActivities.slice(0, 3),
         projectActivitiesExpanded: false,
+        projectActivityCount: projectActivities.length,
         projectActivitiesTruncated: detail.project_activities_truncated === true,
         intent_level: info.intent && info.intent.level ? info.intent.level : this.data.intent_level,
         loading: false, loadingMore: false,

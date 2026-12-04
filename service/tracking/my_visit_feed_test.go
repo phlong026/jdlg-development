@@ -41,6 +41,136 @@ func TestMyVisitFeedListsEveryPageViewInsideActorShares(t *testing.T) {
 	}
 }
 
+func TestMyVisitFeedIncludesOwnNamedProjectViewsWithoutPublicMetrics(t *testing.T) {
+	ctx := context.Background()
+	s, designer, project, version, _ := projectPackageFixture(t)
+	s.ResolveVisitorProfiles = func(_ context.Context, ids []int64) (map[int64]VisitorProfile, error) {
+		return map[int64]VisitorProfile{101: {Nickname: "王女士", AvatarURL: "https://cdn.example.com/avatar/customer-101.jpg"}}, nil
+	}
+	draft, err := s.ProjectPackageSaveDraft(ctx, designer, ProjectPackageDraftInput{ProjectID: project.ID, VersionIDs: []string{version.ID}, RecipientIDs: []int64{101}, IdempotencyKey: "visit-feed-package-draft"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.ProjectPackagePreview(ctx, designer, draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivery, err := s.ProjectPackagePublish(ctx, designer, ProjectPackagePublishInput{PackageID: draft.ID, ExpectedRevision: draft.Revision, PreviewSignature: preview.Signature, ExpiresAt: s.Now().Add(time.Hour), IdempotencyKey: "visit-feed-package-publish"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectPackageViewDirectory(ctx, delivery.Token, 101, "visit-feed-directory", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectPackageViewVersion(ctx, delivery.Token, 101, version.ID, "visit-feed-version", true); err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := s.MyVisitFeed(ctx, designer, designer.Actor, Filter{Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstItems := myVisitFeedItems(t, first)
+	if len(firstItems) != 1 || first.Cursor == "" {
+		t.Fatalf("first private page = %+v cursor=%q", firstItems, first.Cursor)
+	}
+	second, err := s.MyVisitFeed(ctx, designer, designer.Actor, Filter{Limit: 1, Cursor: first.Cursor, AsOf: first.Snapshot.AsOf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := append(firstItems, myVisitFeedItems(t, second)...)
+	if len(items) != 2 {
+		t.Fatalf("private view items = %+v", items)
+	}
+	byID := map[string]MyVisitFeedItem{items[0].View: items[0], items[1].View: items[1]}
+	directory, versionView := byID["visit-feed-directory"], byID["visit-feed-version"]
+	if directory.Kind != projectNoteViewKind || directory.ProjectID != project.ID || directory.ProjectName != project.Name || directory.VersionID != "" || directory.Revision != 0 {
+		t.Fatalf("directory card metadata = %+v", directory)
+	}
+	if versionView.Kind != projectNoteViewKind || versionView.ProjectID != project.ID || versionView.ProjectName != project.Name || versionView.VersionID != version.ID || versionView.Revision != version.Revision {
+		t.Fatalf("version card metadata = %+v", versionView)
+	}
+	for _, item := range items {
+		if item.Visitor.Key != "u:101" || item.Visitor.Nickname != "王女士" || item.Visitor.AvatarURL != "https://cdn.example.com/avatar/customer-101.jpg" {
+			t.Fatalf("named visitor missing: %+v", item.Visitor)
+		}
+		if item.ShareID != "" || item.Content != "" || item.Route != "" || item.Source.Kind != "" || item.ContentPageViews != 0 || item.Visible != 0 || item.VideoWatch != 0 || item.Visitor.Views != 0 || item.Visitor.Shares != 0 {
+			t.Fatalf("private view fabricated/leaked public tracking data: %+v", item)
+		}
+	}
+
+	searched, err := s.MyVisitFeed(ctx, designer, designer.Actor, Filter{Search: "王女士", Limit: 20})
+	if err != nil || len(myVisitFeedItems(t, searched)) != 2 {
+		t.Fatalf("private search = %+v, %v", searched.Items, err)
+	}
+	channel, err := s.MyVisitFeed(ctx, designer, designer.Actor, Filter{Channel: "unknown", Limit: 20})
+	if err != nil || len(myVisitFeedItems(t, channel)) != 0 {
+		t.Fatalf("private views were fabricated as unknown source: %+v, %v", channel.Items, err)
+	}
+	material, err := s.MyVisitFeed(ctx, designer, designer.Actor, Filter{Content: "public-material", Limit: 20})
+	if err != nil || len(myVisitFeedItems(t, material)) != 0 {
+		t.Fatalf("private views leaked into public material filter: %+v, %v", material.Items, err)
+	}
+
+	other := designer
+	other.Actor = 8
+	otherFeed, err := s.MyVisitFeed(ctx, other, other.Actor, Filter{Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(myVisitFeedItems(t, otherFeed)) != 0 {
+		t.Fatalf("same-owner other designer read project views: %+v", otherFeed.Items)
+	}
+	crossTenant := designer
+	crossTenant.Tenant = "other-org"
+	if _, err = s.MyVisitFeed(ctx, crossTenant, crossTenant.Actor, Filter{Limit: 20}); err == nil {
+		t.Fatal("cross-tenant project view feed accepted")
+	}
+}
+
+func TestMyVisitFeedDoesNotRepeatPrivateViewsInOlderShareWindows(t *testing.T) {
+	ctx := context.Background()
+	s, designer, project, version, _ := projectPackageFixture(t)
+	draft, err := s.ProjectPackageSaveDraft(ctx, designer, ProjectPackageDraftInput{ProjectID: project.ID, VersionIDs: []string{version.ID}, RecipientIDs: []int64{101}, IdempotencyKey: "window-package-draft"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.ProjectPackagePreview(ctx, designer, draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivery, err := s.ProjectPackagePublish(ctx, designer, ProjectPackagePublishInput{PackageID: draft.ID, ExpectedRevision: draft.Revision, PreviewSignature: preview.Signature, ExpiresAt: s.Now().Add(time.Hour), IdempotencyKey: "window-package-publish"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectPackageViewDirectory(ctx, delivery.Token, 101, "window-private-directory", true); err != nil {
+		t.Fatal(err)
+	}
+	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
+	for i := 0; i < myVisitorShareCap+1; i++ {
+		seedMyShare(rows, fmt.Sprintf("window-share-%04d", i), project.Owner, actorVisitorKey(designer.Actor), s.Now().Add(-time.Duration(i+1)*time.Second))
+	}
+
+	first, err := s.MyVisitFeed(ctx, designer, designer.Actor, Filter{Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.ShareWindow == nil || first.ShareWindow.NextCursor == "" || len(myVisitFeedItems(t, first)) != 1 {
+		t.Fatalf("first share window = %+v items=%+v", first.ShareWindow, first.Items)
+	}
+	older, err := s.MyVisitFeed(ctx, designer, designer.Actor, Filter{AsOf: first.Snapshot.AsOf, ShareCursor: first.ShareWindow.NextCursor, Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if older.ShareWindow == nil || older.ShareWindow.CurrentCursor == "" || len(myVisitFeedItems(t, older)) != 0 {
+		t.Fatalf("older share window repeated private views: window=%+v items=%+v", older.ShareWindow, older.Items)
+	}
+	rebound, err := s.MyVisitFeed(ctx, designer, designer.Actor, Filter{AsOf: first.Snapshot.AsOf, ShareCursor: older.ShareWindow.CurrentCursor, Limit: 20})
+	if err != nil || len(myVisitFeedItems(t, rebound)) != 0 {
+		t.Fatalf("rebound older window repeated private views: items=%+v err=%v", rebound.Items, err)
+	}
+}
+
 func TestMyVisitFeedFiltersBeforePaginationAndBindsCursor(t *testing.T) {
 	s, rows, scope, now := myVisitorsFixture(t)
 	s.ResolveVisitorProfiles = func(_ context.Context, ids []int64) (map[int64]VisitorProfile, error) {

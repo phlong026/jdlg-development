@@ -36,6 +36,26 @@ test('详情重新核实及网络失败后不会沿用先前的联系许可',asy
  assert.equal(failed.data.contactLabel,'');
 });
 
+test('客户项目动态区分资料包、方案、主动阅读回执和正式确认',async()=>{
+ const page=loadPage({visitor:'u:88'},{listMyVisitorEntries:async()=>({
+  visitor_key:'u:88',identity_state:'identified',nickname:'王女士',page_views:0,visible_ms:0,items:[],
+  project_activities:[
+   {activity_id:'directory',project_id:'p1',project_name:'王宅',title:'王宅 · 分享资料',kind:'note_view',occurred_at:'2026-12-04T01:55:00Z'},
+   {activity_id:'view',project_id:'p1',project_name:'王宅',title:'一层平面方案',version_id:'version-2',revision:2,kind:'note_view',occurred_at:'2026-12-04T02:00:00Z'},
+   {activity_id:'legacy-view',project_id:'p1',project_name:'王宅',title:'旧版方案',revision:1,kind:'note_view',occurred_at:'2026-12-04T02:01:00Z'},
+   {activity_id:'open',project_id:'p1',project_name:'王宅',title:'一层平面方案',revision:2,kind:'note_open',occurred_at:'2026-12-04T02:05:00Z'},
+   {activity_id:'confirm',project_id:'p1',project_name:'王宅',title:'一层平面方案',revision:2,kind:'note_confirm',occurred_at:'2026-12-04T02:10:00Z'},
+  ],
+ })});
+ page.onShow();await new Promise(resolve=>setImmediate(resolve));
+ assert.deepEqual(Array.from(page.data.projectActivities,item=>item.kindText),['打开资料包','打开方案','打开方案','发送阅读回执','确认方案']);
+ assert.equal(page.data.projectActivities[1].contentText,'一层平面方案 · V2');
+ assert.equal(page.data.customerMetricsText,'5条项目动态');
+ const wxml=fs.readFileSync(path.join(root,'visitdetail.wxml'),'utf8');
+ assert.match(wxml,/\{\{item\.contentText\}\}/);
+ assert.match(wxml,/\{\{customerMetricsText\}\}/);
+});
+
 
 // codex P1-4 回归：onLoad 曾引用未定义变量 visitor，两种入口都在初始化时抛 ReferenceError。
 function loadPage(options,apiStub){
