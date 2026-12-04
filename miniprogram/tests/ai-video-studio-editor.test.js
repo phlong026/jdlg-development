@@ -93,7 +93,7 @@ test('reference display indexes count each provider media type independently', (
 test('complete mixed reference input keeps durations for validation and automatic quote', async () => {
   let quoteCalls = 0;
   const page = instance(loadPage({ quote: async () => { quoteCalls += 1; return { quote_id: 'mixed', total_stones: 16, expires_at: '2999-01-01T00:00:00Z' }; } }), { data: {
-    capabilities: { enabled: true, reference_limits: { image_max: 8, video_max: 3, audio_max: 3, total_max: 12, media_duration_min: 2, media_duration_max: 15, video_total_duration_max: 15, audio_total_duration_max: 15 } },
+    capabilities: { enabled: true, resolutions: ['768p'], durations_by_resolution: { '768p': [5] }, reference_limits: { image_max: 8, video_max: 3, audio_max: 3, total_max: 12, media_duration_min: 2, media_duration_max: 15, video_total_duration_max: 15, audio_total_duration_max: 15 } },
     selectedModeEnabled: true, activeTab: 'reference', mode: 'reference', reference_prompt: '图片1控制风格，视频1控制镜头，音频1保留环境声',
     ratio: '16:9', resolution: '768p', duration: 5, quantity: 1,
     references: [
@@ -177,6 +177,64 @@ test('an unpriced workspace still saves a valid new reference draft', async () =
   assert.equal(savedInput.resolution, '768p');
   assert.ok(savedInput.duration >= 4 && savedInput.duration <= 15);
   assert.equal(page.data.quoteReady, false);
+});
+
+test('ratio labels explain adaptive behavior without changing provider values', () => {
+  const rules = require('../miniprogram/utils/ai-video-studio');
+  assert.deepEqual(rules.ratioLabelsForMode('first_frame', ['adaptive']), ['跟随首帧']);
+  assert.deepEqual(rules.ratioLabelsForMode('first_last_frame', ['adaptive']), ['跟随首帧']);
+  assert.deepEqual(rules.ratioLabelsForMode('reference', ['16:9', 'adaptive']), ['16:9', '智能适配']);
+  const page = instance(loadPage(), { data: { capabilities: { ratios: ['16:9', 'adaptive'] }, resolution: '768p' } });
+  assert.deepEqual(page.parameterState(page.data.capabilities, 'reference', '768p', { ratio: 'adaptive', duration: 5, quantity: 1 }).ratioOptions, ['16:9', 'adaptive']);
+  assert.deepEqual(page.parameterState(page.data.capabilities, 'reference', '768p', { ratio: 'adaptive', duration: 5, quantity: 1 }).ratioOptionLabels, ['16:9', '智能适配']);
+});
+
+test('reference display state counts the provider-visible prompt and remaining capacities', () => {
+  const rules = require('../miniprogram/utils/ai-video-studio');
+  const limits = { image_max: 3, video_max: 2, audio_max: 2, total_max: 6, video_total_duration_max: 15, audio_total_duration_max: 15 };
+  const references = [
+    { media_id: 'i1', media_type: 'image', purpose: '保留🌳风格', position: 1 },
+    { media_id: 'v1', media_type: 'video', purpose: '参考运镜', duration: 5, position: 2 },
+    { media_id: 'a1', media_type: 'audio', purpose: '', duration: 4, position: 3 },
+  ];
+  const visible = rules.providerVisibleReferencePrompt('庭院漫游', references);
+  const state = rules.referenceDisplayState('庭院漫游', references, limits);
+  assert.equal(state.referencePromptLength, Array.from(visible).length);
+  assert.match(state.referenceAllowanceLabel, /图片2/);
+  assert.match(state.referenceAllowanceLabel, /视频1\/10秒/);
+  assert.match(state.referenceAllowanceLabel, /音频1\/11秒/);
+  const over = rules.referenceDisplayState('界'.repeat(7000), [{ media_id: 'i1', media_type: 'image', purpose: '用途' }], limits);
+  assert.ok(over.referencePromptLength > 7000);
+  assert.equal(rules.validateCreation({ mode: 'reference', reference_prompt: '界'.repeat(7000), references: [{ media_id: 'i1', media_type: 'image', purpose: '用途' }], ratio: '16:9', resolution: '768p', duration: 5, quantity: 1 }, { reference_limits: limits }).code, 'reference_prompt_total_length');
+  const noVideoTime = rules.referenceDisplayState('描述', [{ media_id: 'v1', media_type: 'video', duration: 14 }], Object.assign({}, limits, { media_duration_min: 2 }));
+  assert.equal(noVideoTime.referenceRemaining.video, 0);
+});
+
+test('reference derived labels refresh through edits, mode switches, restore and capability changes', async () => {
+  const draft = {
+    draft_id: 'reference-draft', revision: 1, mode: 'reference', reference_prompt: '旧提示',
+    references: [{ media_id: 'i1', media_type: 'image', purpose: '旧用途', position: 1 }],
+    ratio: 'adaptive', resolution: '768p', duration: 5, quantity: 1,
+  };
+  const page = instance(loadPage({ getDraft: async () => draft }), { data: {
+    capabilities: { ratios: ['adaptive'], resolutions: ['768p'] },
+    limits: { image_max: 2, video_max: 1, audio_max: 1, total_max: 4, video_total_duration_max: 15, audio_total_duration_max: 15 },
+    modeOptions: [{ code: 'reference', enabled: true }, { code: 'text', enabled: true }],
+  }, scheduleAutoQuote() {} });
+  page._editVersion = 0;
+  page._tabStates = {};
+  await page.restoreDraft('reference-draft', 1);
+  assert.equal(page.data.ratioLabel, '智能适配');
+  assert.match(page.data.referenceAllowanceLabel, /图片1/);
+  const before = page.data.referencePromptLength;
+  page.updateReferencePurpose({ currentTarget: { dataset: { id: 'i1' } }, detail: { value: '更长的🌳用途' } });
+  assert.ok(page.data.referencePromptLength > before);
+  page.applyCapabilities({ ratios: ['adaptive'], reference_limits: { image_max: 1, video_max: 0, audio_max: 0, total_max: 1, video_total_duration_max: 0, audio_total_duration_max: 0 } }, true);
+  assert.match(page.data.referenceAllowanceLabel, /图片0/);
+  page._tabStates.creation = page.defaultTab('creation');
+  page.switchTab({ currentTarget: { dataset: { tab: 'creation' } } });
+  page.applyMaterial('first_frame', { media_id: 'frame-1', media_type: 'image' });
+  assert.equal(page.data.ratioLabel, '跟随首帧');
 });
 
 test('capability failure still restores the existing draft and retries without resetting edits', async () => {
@@ -268,7 +326,7 @@ test('a disabled generation mode shows its reason and can still save a draft', a
 test('generation-ready edits debounce automatic server quotes', async () => {
   let quoteCalls = 0;
   const page = instance(loadPage({ quote: async () => { quoteCalls += 1; return { quote_id: 'auto', total_stones: 12, expires_at: '2999-01-01T00:00:00Z' }; } }), {
-    data: { capabilities: { enabled: true }, modeOptions: [{ code: 'text', enabled: true }], selectedModeEnabled: true, mode: 'text', prompt: '可生成的画面', ratio: '16:9', resolution: '768p', duration: 5, quantity: 1, references: [] },
+    data: { capabilities: { enabled: true, resolutions: ['768p'], durations_by_resolution: { '768p': [5] } }, modeOptions: [{ code: 'text', enabled: true }], selectedModeEnabled: true, mode: 'text', prompt: '可生成的画面', ratio: '16:9', resolution: '768p', duration: 5, quantity: 1, references: [] },
   });
   const originalSetTimeout = global.setTimeout;
   const originalClearTimeout = global.clearTimeout;
@@ -296,7 +354,7 @@ test('quote failure retains the saved draft identity so retry updates instead of
     createDraft: async () => { creates += 1; return { draft_id: 'draft-retained', revision: 1 }; },
     updateDraft: async (_id, input) => { updates += 1; return { draft_id: 'draft-retained', revision: input.expected_revision + 1 }; },
     quote: async () => { quotes += 1; if (quotes === 1) throw new Error('临时失败'); return { quote_id: 'retry-ok', total_stones: 8, expires_at: '2999-01-01T00:00:00Z' }; },
-  }), { data: { capabilities: { enabled: true }, selectedModeEnabled: true, mode: 'text', prompt: '庭院镜头', ratio: '16:9', resolution: '768p', duration: 5, quantity: 1, references: [] } });
+  }), { data: { capabilities: { enabled: true, resolutions: ['768p'], durations_by_resolution: { '768p': [5] } }, selectedModeEnabled: true, mode: 'text', prompt: '庭院镜头', ratio: '16:9', resolution: '768p', duration: 5, quantity: 1, references: [] } });
   await page.refreshQuote();
   assert.equal(page.data.draft_id, 'draft-retained');
   assert.equal(page.data.revision, 1);
@@ -306,18 +364,22 @@ test('quote failure retains the saved draft identity so retry updates instead of
   assert.equal(page.data.quoteReady, true);
 });
 
-test('dragging the duration slider previews 4–15 seconds and commits the price change on release', () => {
+test('dragging the duration slider previews the priced 768P range through 30 seconds and commits the price change on release', () => {
   let quotesScheduled = 0;
   const page = instance(loadPage(), { scheduleAutoQuote() { quotesScheduled += 1; } });
-  const parameters = page.parameterState({}, 'text', '768p', { duration: 5 });
-  Object.assign(page.data, parameters, { quote: { quote_id: 'q' }, quoteReady: true });
-  assert.deepEqual(page.data.durationOptions, Array.from({ length: 12 }, (_, index) => index + 4));
-  page.previewDuration({ detail: { value: 11 } });
-  assert.equal(page.data.durationPreviewLabel, '15秒');
+  const capabilities = {
+    resolutions: ['768p'],
+    durations_by_resolution: { '768p': Array.from({ length: 27 }, (_, index) => index + 4) },
+  };
+  const parameters = page.parameterState(capabilities, 'text', '768p', { duration: 5 });
+  Object.assign(page.data, parameters, { capabilities, quote: { quote_id: 'q' }, quoteReady: true });
+  assert.deepEqual(page.data.durationOptions, Array.from({ length: 27 }, (_, index) => index + 4));
+  page.previewDuration({ detail: { value: 26 } });
+  assert.equal(page.data.durationPreviewLabel, '30秒');
   assert.equal(page.data.duration, 5);
   assert.equal(quotesScheduled, 0);
   page.finishDurationDrag();
-  assert.equal(page.data.duration, 15);
+  assert.equal(page.data.duration, 30);
   assert.equal(page.data.durationPreviewLabel, '');
   assert.equal(page.data.quote, null);
   assert.equal(quotesScheduled, 1);
@@ -326,13 +388,132 @@ test('dragging the duration slider previews 4–15 seconds and commits the price
   assert.equal(quotesScheduled, 2);
 });
 
-test('the duration slider uses only available tiers and preserves a legacy duration until edited', () => {
+test('duration tiers are server-priced, resolution-capped, sorted and shared by all three creation modes', () => {
   const page = instance(loadPage());
-  const parameters = page.parameterState({ durations_by_resolution: { '768p': [15, 7, 4, 20, 7] } }, 'text', '768p', { duration: 20 }, true);
+  const capabilities = {
+    resolutions: ['768p', '2k'],
+    durations_by_resolution: {
+      '768p': [30, 7, 4, 15, 31, 7, 3, '20'],
+      '2k': [15, 10, 4, 16, 10],
+    },
+  };
+  for (const mode of ['text', 'first_frame', 'reference']) {
+    assert.deepEqual(page.parameterState(capabilities, mode, '768p', { duration: 5 }).durationOptions, [4, 7, 15, 30]);
+    assert.deepEqual(page.parameterState(capabilities, mode, '2k', { duration: 5 }).durationOptions, [4, 10, 15]);
+  }
+});
+
+test('switching a 30-second draft to 2K falls back to the highest priced compliant tier and invalidates its quote', () => {
+  let quotesScheduled = 0;
+  const capabilities = {
+    resolutions: ['768p', '2k'],
+    durations_by_resolution: { '768p': [4, 15, 30], '2k': [4, 8, 12] },
+  };
+  const page = instance(loadPage(), {
+    data: Object.assign({ capabilities, mode: 'reference', quote: { quote_id: 'old' }, quoteReady: true },
+      loadPage().parameterState(capabilities, 'reference', '768p', { duration: 30 })),
+    scheduleAutoQuote() { quotesScheduled += 1; },
+  });
+  page.changeSetting({ currentTarget: { dataset: { field: 'resolution' } }, detail: { value: 1 } });
+  assert.equal(page.data.resolution, '2k');
+  assert.equal(page.data.duration, 12);
+  assert.equal(page.data.quote, null);
+  assert.equal(page.data.quoteReady, false);
+  assert.equal(quotesScheduled, 1);
+});
+
+test('the duration slider uses only available tiers and preserves a legacy duration without allowing a stale quote', () => {
+  const page = instance(loadPage());
+  const capabilities = { resolutions: ['768p'], durations_by_resolution: { '768p': [15, 7, 4] } };
+  const parameters = page.parameterState(capabilities, 'text', '768p', { duration: 20 }, true);
   assert.deepEqual(parameters.durationOptions, [4, 7, 15]);
   assert.equal(parameters.duration, 20);
   assert.equal(parameters.durationIndex, 2);
   assert.equal(parameters.durationLabel, '20秒');
+  assert.equal(parameters.durationRetired, true);
+  assert.equal(parameters.durationReplacementLabel, '15秒');
+  Object.assign(page.data, parameters, { capabilities });
+  assert.equal(page.pricedParametersAvailable(), false);
+});
+
+test('a retired duration with one priced tier has a direct replacement action', () => {
+  let quotesScheduled = 0;
+  const page = instance(loadPage(), { scheduleAutoQuote() { quotesScheduled += 1; } });
+  const capabilities = { resolutions: ['768p'], durations_by_resolution: { '768p': [8] } };
+  Object.assign(page.data, page.parameterState(capabilities, 'first_frame', '768p', { duration: 20 }, true), {
+    capabilities, quote: { quote_id: 'old' }, quoteReady: true,
+  });
+  assert.equal(page.data.durationRetired, true);
+  assert.equal(page.data.durationReplacementLabel, '8秒');
+  page.selectPricedDuration();
+  assert.equal(page.data.duration, 8);
+  assert.equal(page.data.durationRetired, false);
+  assert.equal(page.data.durationReplacementLabel, '');
+  assert.equal(page.data.quote, null);
+  assert.equal(page.data.quoteReady, false);
+  assert.equal(quotesScheduled, 1);
+});
+
+test('missing or empty server duration tiers expose no priced option and cannot be quoted', () => {
+  const page = instance(loadPage());
+  for (const capabilities of [
+    { resolutions: ['768p'] },
+    { resolutions: ['768p'], durations_by_resolution: {} },
+    { resolutions: ['768p'], durations_by_resolution: { '768p': [] } },
+  ]) {
+    for (const mode of ['text', 'first_frame', 'reference']) {
+      const parameters = page.parameterState(capabilities, mode, '768p', { duration: 5 });
+      assert.deepEqual(parameters.durationOptions, []);
+      assert.equal(parameters.durationLabel, '待配置');
+      assert.equal(parameters.durationRetired, false);
+      Object.assign(page.data, parameters, { capabilities });
+      assert.equal(page.pricedParametersAvailable(), false);
+    }
+  }
+});
+
+test('the editor does not expose saleable duration tiers before capabilities load', () => {
+  assert.deepEqual(loadPage().data.durationOptions, []);
+  assert.equal(loadPage().data.durationLabel, '待配置');
+});
+
+test('switching resolution replaces the quoted draft and submits its new duration in every mode', async () => {
+  const capabilities = {
+    enabled: true, resolutions: ['768p', '2k'],
+    durations_by_resolution: { '768p': [5, 15, 30], '2k': [5, 15] },
+  };
+  for (const mode of ['text', 'first_frame', 'first_last_frame', 'reference']) {
+    const drafts = [], submitted = [];
+    const save = input => {
+      drafts.push(input);
+      return { draft_id: 'draft', revision: drafts.length };
+    };
+    const page = instance(loadPage({
+      createDraft: save,
+      updateDraft: (_id, input) => save(input),
+      quote: async ({ expected_revision }) => ({
+        quote_id: 'q' + expected_revision, total_stones: drafts[expected_revision - 1].duration * 2,
+        expires_at: '2999-01-01T00:00:00Z',
+      }),
+      createBatch: async input => { submitted.push(input); return { batch_id: 'batch' }; },
+    }), { data: {
+      capabilities, mode, selectedModeEnabled: true, prompt: '镜头向庭院推进', reference_prompt: '参考庭院材质',
+      first_frame_media_id: mode.includes('frame') ? 'first' : '', last_frame_media_id: mode === 'first_last_frame' ? 'last' : '',
+      references: mode === 'reference' ? [{ media_id: 'ref', media_type: 'image', position: 1 }] : [],
+    }, scheduleAutoQuote() {} });
+    Object.assign(page.data, page.parameterState(capabilities, mode, '768p', { duration: 30 }));
+    await page.refreshQuote();
+    assert.equal(page.data.quote?.total_stones, 60, mode);
+    page.changeSetting({ currentTarget: { dataset: { field: 'resolution' } }, detail: { value: 1 } });
+    await page.generateVideo();
+    assert.equal(submitted.length, 0, mode);
+    await page.refreshQuote();
+    assert.equal(page.data.quote?.total_stones, 30, mode);
+    await page.generateVideo();
+    assert.deepEqual(drafts.map(draft => [draft.mode, draft.resolution, draft.duration]),
+      [[mode, '768p', 30], [mode, '2k', 15]]);
+    assert.deepEqual(submitted.map(input => [input.quote_id, input.expected_revision]), [['q2', 2]]);
+  }
 });
 
 test('one generate click shows the submitted batch in place without another quote request', async () => {
@@ -341,7 +522,7 @@ test('one generate click shows the submitted batch in place without another quot
   const page = instance(loadPage({
     quote: async () => { quoteCalls += 1; },
     createBatch: async () => { batchCalls += 1; return { batch_id: 'batch-direct' }; },
-  }), { data: { capabilities: { enabled: true }, selectedModeEnabled: true, draft_id: 'draft-1', revision: 2, mode: 'text', prompt: '庭院慢推镜头', ratio: '16:9', resolution: '768p', duration: 5, quantity: 1, references: [] } });
+  }), { data: { capabilities: { enabled: true, resolutions: ['768p'], durations_by_resolution: { '768p': [5] } }, selectedModeEnabled: true, draft_id: 'draft-1', revision: 2, mode: 'text', prompt: '庭院慢推镜头', ratio: '16:9', resolution: '768p', duration: 5, quantity: 1, references: [] } });
   const rules = require(rulesPath);
   page.data.quote = { quote_id: 'quote-current', client_fingerprint: rules.billableFingerprint(page.draftInput()), expires_at: '2999-01-01T00:00:00Z' };
   page.data.quoteReady = true;
@@ -453,7 +634,10 @@ test('editor markup follows the confirmed two-tab workspace with the connected A
   assert.equal(config.navigationBarTitleText, 'AI 视频');
   assert.match(markup, />文生 \/ 图生</);
   assert.match(markup, />参考生视频</);
-  assert.match(markup, /material-sheet/);
+  assert.doesNotMatch(markup, /material-sheet|我的素材/);
+  assert.match(markup, /data-type="image"[^>]+bindtap="chooseMaterial"/);
+  assert.equal((markup.match(/bindtap="chooseReferenceMaterial"/g) || []).length, 1);
+  assert.doesNotMatch(markup, /data-target="reference"[^>]+bindtap="chooseMaterial"/);
   assert.match(markup, /我的提示词/);
   assert.match(markup, /inline-result/);
   assert.ok(markup.indexOf('prompt-box') < markup.indexOf('画面素材'));
@@ -463,18 +647,25 @@ test('editor markup follows the confirmed two-tab workspace with the connected A
   assert.match(markup, /bindtap="startPolish"/);
   assert.doesNotMatch(markup, /bindtap="polishUnavailable"/);
   assert.match(markup, />生成视频</);
+  assert.match(markup, /class="draft-save"[^>]+disabled="[^"]*choosingMedia \|\| uploadingMedia/);
+  assert.match(markup, /class="quote-button"[^>]+disabled="[^"]*choosingMedia \|\| uploadingMedia/);
   assert.doesNotMatch(markup, /查看报价|确认并生成/);
   assert.match(markup, /<video/);
   assert.match(markup, /display_index/);
   assert.match(markup, /mini-icon[^>]+chevron-left/);
   assert.match(markup, /<slider[^\n]+bindchanging="previewDuration"[^\n]+bindchange="commitDuration"/);
+  assert.match(markup, /原时长已停用，请重新选择/);
+  assert.match(markup, /bindtap="selectPricedDuration"/);
   assert.doesNotMatch(style, /linear-gradient|radial-gradient/);
   assert.match(style, /#fbfaf7/i);
   assert.match(style, /#9e6939/i);
   assert.match(style, /\.frame-slot::before\s*\{[^}]*padding-top:\s*177\.7778%/);
-  assert.match(style, /\.reference-add\s*\{[^}]*min-height:\s*112rpx/);
+  assert.match(style, /\.reference-add\s*\{[^}]*min-height:\s*80rpx/);
   const referenceAdd = markup.indexOf('class="reference-add"');
-  assert.ok(referenceAdd >= 0 && referenceAdd < markup.indexOf('class="reference-visual"'));
-  assert.ok(referenceAdd < markup.indexOf('class="audio-reference"'));
+  assert.ok(referenceAdd >= 0 && referenceAdd < markup.indexOf('class="reference-list"'));
+  assert.equal((markup.match(/wx:for="{{references}}"/g) || []).length, 1, 'all material types render in their original order');
+  assert.match(style, /\.reference-row\s*\{[^}]*display:\s*flex/);
+  assert.match(markup, /range="{{ratioOptionLabels}}"/);
+  assert.match(markup, /referencePromptLength/);
   assert.match(style, /\.frame-image,\.frame-empty\s*\{[^}]*position:\s*absolute[^}]*inset:\s*0/);
 });

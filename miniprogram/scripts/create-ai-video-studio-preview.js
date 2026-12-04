@@ -99,6 +99,7 @@ function writeLoginGuardStub() {
 
 function copyRulesAndImage() {
   copyFile(path.join(sourceRoot, 'utils', 'ai-video-studio.js'), path.join(outputRoot, 'miniprogram', 'utils', 'ai-video-studio.js'));
+  copyFile(path.join(sourceRoot, 'utils', 'ai-video-studio-upload-picker.js'), path.join(outputRoot, 'miniprogram', 'utils', 'ai-video-studio-upload-picker.js'));
   copyFile(path.join(sourceRoot, 'utils', 'ai-video-tutorial.js'), path.join(outputRoot, 'miniprogram', 'utils', 'ai-video-tutorial.js'));
   copyFile(path.join(sourceRoot, 'assets', 'welcome', 'courtyard.jpg'), path.join(outputRoot, 'miniprogram', 'assets', 'welcome', 'courtyard.jpg'));
 }
@@ -140,7 +141,7 @@ function capabilities() {
     modes: ['text', 'first_frame', 'first_last_frame', 'reference'].map(code => ({ code, enabled: true })),
     ratios: ['16:9', '9:16', '1:1', 'adaptive'],
     resolutions: ['768p', '2k'],
-    durations_by_resolution: { '768p': Array.from({ length: 12 }, (_, index) => index + 4), '2k': Array.from({ length: 12 }, (_, index) => index + 4) },
+    durations_by_resolution: { '768p': Array.from({ length: 27 }, (_, index) => index + 4), '2k': Array.from({ length: 12 }, (_, index) => index + 4) },
     quantity_max: 1,
     reference_limits: { image_max: 8, video_max: 3, audio_max: 3, total_max: 12, media_duration_min: 2, media_duration_max: 15, video_total_duration_max: 15, audio_total_duration_max: 15 },
   });

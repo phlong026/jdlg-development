@@ -100,6 +100,20 @@ test('studio API signs the exact path with query and rejects a response after ac
   progressHandler({ progress: 35 }); assert.equal(progress, 35);
   upload.cancel(); assert.equal(uploadAborted, true);
   await assert.rejects(upload.promise, error => error.cancelled === true);
+  for (const [type, data, limit] of [['image', '<html>413</html>', '10 MB'], ['image', '{}', '10 MB'], ['video', '', '50 MB']]) {
+    const oversized = api.uploadMedia('/tmp/wx-file', null, { type });
+    uploadOptions.success({ statusCode: 413, data });
+    await assert.rejects(oversized.promise, error => error.statusCode === 413 && error.message.includes(limit));
+  }
+  const malformed = api.uploadMedia('/tmp/wx-file', null, { type: 'image' });
+  uploadOptions.success({ statusCode: 200, data: 'null' });
+  await assert.rejects(malformed.promise, /响应无法读取/);
+  const denied = api.uploadMedia('/tmp/wx-file', null, { type: 'image' });
+  uploadOptions.success({ statusCode: 403, data: '{"msg":"当前账号无权上传素材"}' });
+  await assert.rejects(denied.promise, error => error.statusCode === 403 && error.message === '当前账号无权上传素材');
+  const timeout = api.uploadMedia('/tmp/wx-file', null, { type: 'image' });
+  uploadOptions.fail({ errMsg: 'uploadFile:fail timeout' });
+  await assert.rejects(timeout.promise, /超时/);
   assert.deepEqual(api.normalizeBatch({ input_snapshot: { mode: 'text' }, items: [{ id: 'result-1', stable_media_id: 'media-1' }] }).results[0], {
     id: 'result-1', result_id: 'result-1', stable_media_id: 'media-1', retention_status: 'retained',
   });
