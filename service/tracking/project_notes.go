@@ -22,6 +22,7 @@ const (
 	projectNoteLiveLinkKind           = "note_live_link"
 	projectNoteConfirmKind            = "note_confirm"
 	projectNoteOpenKind               = "note_open"
+	projectNoteViewKind               = "note_view"
 	ProjectNoteNoticeRoute            = "project_note_share"
 	ProjectNoteFeedbackNoticeKind     = "project_note_feedback"
 	projectNoteFeedbackNoticePrefix   = "feedback:"

@@ -102,6 +102,16 @@ func TestProjectCustomerRelationshipParametersNeverInterpolateCallerValues(t *te
 	}
 }
 
+func TestNamedProjectViewDoesNotExpandCustomerLinkEligibility(t *testing.T) {
+	query, _ := projectCustomerRelationshipQuery(tracking.Scope{Tenant: "tenant", Actor: 7, Owners: []string{"owner"}}, "u:101", 101)
+	if strings.Contains(query, "'note_view'") {
+		t.Fatal("passive named view must not qualify an account for CRM/project linking")
+	}
+	if !strings.Contains(query, "activity.kind IN ('note_open','note_feedback','note_confirm')") {
+		t.Fatal("trusted explicit project relationship predicates changed")
+	}
+}
+
 type customerHandoffFixture struct{ state model.MyCustomerHandoff }
 
 func (f customerHandoffFixture) MyCustomerHandoff(_ context.Context, actor, customer int64) (model.MyCustomerHandoff, error) {

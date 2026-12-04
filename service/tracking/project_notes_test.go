@@ -831,8 +831,8 @@ func TestProjectNoteRejectsBodyReferenceWithoutExplicitMedia(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = s.ProjectNoteCreateNote(ctx, designer, project.ID, ProjectNoteDraft{
-		Title:       "缺显式引用",
-		Body:        `{"schema":1,"blocks":[{"kind":"image","media_id":"missing-asset-1"}]}`,
+		Title:      "缺显式引用",
+		Body:       `{"schema":1,"blocks":[{"kind":"image","media_id":"missing-asset-1"}]}`,
 		BodyFormat: "article_v2",
 	})
 	if err == nil {
@@ -1078,6 +1078,72 @@ func TestProjectNoteOpenReplayRejectsAdvancedVersion(t *testing.T) {
 	reopened, err := s.ProjectNoteOpenShareWithVersion(ctx, liveShare.Token, 101, "open-replay-latest-event", &latest.Version.ID)
 	if err != nil || reopened.VersionID != latest.Version.ID {
 		t.Fatalf("latest open after replay rejection: %#v %v", reopened, err)
+	}
+}
+
+func TestProjectNoteViewRecordsIdentifiedViewerWithoutCreatingReceipt(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	project, _, version, share := seedProjectNote(t, s, designer, 101)
+
+	fact, err := s.ProjectNoteViewShare(ctx, share.Token, 101, "project-view-event", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fact.Recorded || fact.ActorID != 101 || fact.ProjectID != project.ID || fact.VersionID != version.ID || fact.ShareID != share.ID || fact.Title != version.Title || fact.Revision != version.Revision {
+		t.Fatalf("view fact mismatch: %#v", fact)
+	}
+	replayed, err := s.ProjectNoteViewShare(ctx, share.Token, 101, "project-view-event", true)
+	if err != nil || replayed != fact {
+		t.Fatalf("idempotent replay = %#v err=%v", replayed, err)
+	}
+	otherShare, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(2*time.Hour), "project-view-other-share")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectNoteViewShare(ctx, otherShare.Token, 101, "project-view-event", true); err == nil {
+		t.Fatal("another share reused a view event")
+	}
+	if _, err = s.ProjectNoteViewShare(ctx, share.Token, 102, "project-view-event", true); err == nil {
+		t.Fatal("another account reused a view event")
+	}
+	if _, err = s.ProjectNoteViewShare(ctx, share.Token, 101, "project-view-without-profile", false); err == nil {
+		t.Fatal("unconfirmed profile created a named view")
+	}
+
+	self, err := s.ProjectNoteViewShare(ctx, share.Token, designer.Actor, "project-view-self", true)
+	if err != nil || self.Recorded {
+		t.Fatalf("designer preview recorded: %#v err=%v", self, err)
+	}
+	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
+	if _, ok := rows[projectNoteViewKind+":project-view-self"]; ok {
+		t.Fatal("designer preview wrote a view fact")
+	}
+	if _, ok := rows[projectNoteOpenKind+":project-view-event"]; ok {
+		t.Fatal("automatic view was stored as an explicit receipt")
+	}
+	if _, ok := rows["notice_event:project-view-event"]; ok {
+		t.Fatal("automatic view emitted a notification")
+	}
+}
+
+func TestProjectNoteViewRejectsRevokedShareAndDeletedViewer(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	project, _, _, share := seedProjectNote(t, s, designer, 101)
+	if err := s.transaction(ctx, func(r Repository) error {
+		return r.Put(record("deletion", "u:101", project.Owner, s.Now(), map[string]any{}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ProjectNoteViewShare(ctx, share.Token, 101, "deleted-viewer-event", true); err == nil {
+		t.Fatal("deleted visitor created a named view")
+	}
+	if err := s.ProjectNoteRevokeShare(ctx, designer, share.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ProjectNoteViewShare(ctx, share.Token, 102, "revoked-view-event", true); err == nil {
+		t.Fatal("revoked share created a named view")
 	}
 }
 

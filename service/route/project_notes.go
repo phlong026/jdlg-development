@@ -100,7 +100,7 @@ func projectNoteOriginalName(value string) string {
 func projectNotesEnabled() bool { return os.Getenv("PROJECT_NOTES_ENABLED") == "true" }
 
 func projectNotePrivateMiddlewares(users *model.UserModel, codes *model.CodeSessionRedisModel) []gin.HandlerFunc {
-	return []gin.HandlerFunc{
+	middlewares := []gin.HandlerFunc{
 		trackingEntryRateLimit(),
 		func(c *gin.Context) {
 			// Authentication verifies multipart requests before the handler. Bound
@@ -119,6 +119,22 @@ func projectNotePrivateMiddlewares(users *model.UserModel, codes *model.CodeSess
 			c.Next()
 		},
 	}
+	// Private project notes and confirmation packages must always identify the
+	// recipient with a saved nickname and avatar. The global emergency switch
+	// only relaxes general mini-program routes, never customer-specific shares.
+	if !miniprogramProfileGateEnabled() {
+		check := miniprogramProfileCompleteness(miniprogramProfileLoaderFromModel(model.NewUserProfileModel(users.DB)))
+		middlewares = append(middlewares, func(c *gin.Context) {
+			path := c.FullPath()
+			if strings.HasPrefix(path, miniprogramAPIPrefix+"/project-notes/shared/") ||
+				strings.HasPrefix(path, miniprogramAPIPrefix+"/project-packages/shared/") {
+				check(c)
+				return
+			}
+			c.Next()
+		})
+	}
+	return middlewares
 }
 
 func verifyActiveMiniProgramAccount(ctx context.Context, db *sql.DB, account int64) error {
@@ -519,6 +535,17 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 			return
 		}
 		out, err := svc.ProjectNoteOpenShareWithVersionAndIdentity(c.Request.Context(), c.Param("token"), deps.actor(c), input.EventID, input.VersionID, identity)
+		trackingResponse(c, out, err)
+	})
+	root.POST("/shared/:token/views", func(c *gin.Context) {
+		var input struct {
+			EventID          string `json:"event_id"`
+			ProfileConfirmed bool   `json:"profile_confirmed"`
+		}
+		if !projectNoteBind(c, &input) {
+			return
+		}
+		out, err := svc.ProjectNoteViewShare(c.Request.Context(), c.Param("token"), deps.actor(c), input.EventID, input.ProfileConfirmed)
 		trackingResponse(c, out, err)
 	})
 	root.POST("/shared/:token/feedback", func(c *gin.Context) {

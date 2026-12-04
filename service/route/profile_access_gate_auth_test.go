@@ -245,6 +245,99 @@ func TestMiniprogramProfileGateUsesRealTokenAuthenticationChain(t *testing.T) {
 	}
 }
 
+func TestProjectNotePrivateRoutesKeepCompleteProfileRequirementWhenGlobalGateIsOff(t *testing.T) {
+	if err := function.InitCrypto("", "", base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MINIPROGRAM_PROFILE_GATE", "off")
+	t.Setenv("PROJECT_NOTES_ENABLED", "true")
+	requests := []struct {
+		method string
+		path   string
+	}{
+		{method: http.MethodGet, path: "/api/v1/miniprogram/project-notes/shared/note-token"},
+		{method: http.MethodPost, path: "/api/v1/miniprogram/project-notes/shared/note-token/views"},
+		{method: http.MethodGet, path: "/api/v1/miniprogram/project-packages/shared/package-token"},
+		{method: http.MethodPost, path: "/api/v1/miniprogram/project-packages/shared/package-token/views"},
+		{method: http.MethodPost, path: "/api/v1/miniprogram/project-packages/shared/package-token/versions/version-one/views"},
+		{method: http.MethodGet, path: "/api/v1/miniprogram/project-notes/projects"},
+	}
+	profiles := []struct {
+		name       string
+		profile    miniprogramProfile
+		wantStatus int
+	}{
+		{name: "missing avatar", profile: miniprogramProfile{Nickname: "客户"}, wantStatus: http.StatusPreconditionRequired},
+		{name: "missing nickname", profile: miniprogramProfile{Avatar: "https://cdn.example.com/avatar.png"}, wantStatus: http.StatusPreconditionRequired},
+		{name: "complete profile", profile: miniprogramProfile{Nickname: "客户", Avatar: "https://cdn.example.com/avatar.png"}, wantStatus: http.StatusOK},
+	}
+	for _, request := range requests {
+		for _, test := range profiles {
+			t.Run(request.method+" "+request.path+" "+test.name, func(t *testing.T) {
+				db := sql.OpenDB(profileGateAuthConnector{profile: test.profile})
+				defer db.Close()
+				mr := miniredis.RunT(t)
+				redisClient := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+				defer redisClient.Close()
+
+				session := model.CodeSession{SessionID: "private-note-profile-session", DeviceID: "private-note-profile-device", UserID: 41}
+				rawSession, err := json.Marshal(session)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = redisClient.HSet(context.Background(), "code_session:session:"+session.SessionID, "data", rawSession).Err(); err != nil {
+					t.Fatal(err)
+				}
+				token, err := function.GenerateToken(session.SessionID)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				handlerCalls := 0
+				router := gin.New()
+				v1 := router.Group("/api/v1")
+				v1.Use(miniprogramProfileGateMiddlewares(
+					TokenAuthRequired(model.NewCodeSessionRedisModel(db, redisClient)),
+					miniprogramProfileLoaderFromModel(model.NewUserProfileModel(db)),
+				)...)
+				privateMiddlewares := projectNotePrivateMiddlewares(model.NewUserModel(db), model.NewCodeSessionRedisModel(db, redisClient))
+				privateNotes := v1.Group("/miniprogram/project-notes", privateMiddlewares...)
+				privatePackages := v1.Group("/miniprogram/project-packages", privateMiddlewares...)
+				handle := func(c *gin.Context) {
+					handlerCalls++
+					c.JSON(http.StatusOK, gin.H{"code": 0})
+				}
+				privateNotes.GET("/shared/:token", handle)
+				privateNotes.POST("/shared/:token/views", handle)
+				privatePackages.GET("/shared/:token", handle)
+				privatePackages.POST("/shared/:token/views", handle)
+				privatePackages.POST("/shared/:token/versions/:version/views", handle)
+				privateNotes.GET("/projects", handle)
+
+				response := httptest.NewRecorder()
+				var signedRequest *http.Request
+				if request.method == http.MethodPost {
+					signedRequest = signedProfileGateJSONRequest(t, request.path, token, session.DeviceID, []byte("{}"))
+				} else {
+					signedRequest = signedProfileGateRequest(t, request.path, token, session.DeviceID)
+				}
+				router.ServeHTTP(response, signedRequest)
+				wantStatus := test.wantStatus
+				if request.path == "/api/v1/miniprogram/project-notes/projects" {
+					wantStatus = http.StatusOK
+				}
+				wantCalls := 0
+				if wantStatus == http.StatusOK {
+					wantCalls = 1
+				}
+				if response.Code != wantStatus || handlerCalls != wantCalls {
+					t.Fatalf("status=%d handler_calls=%d body=%s", response.Code, handlerCalls, response.Body.String())
+				}
+			})
+		}
+	}
+}
+
 func TestMiniprogramProfileGateAIAccountOperationUsesRealAuthWithoutProfileCompletion(t *testing.T) {
 	if err := function.InitCrypto("", "", base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))); err != nil {
 		t.Fatal(err)
