@@ -77,6 +77,9 @@ func TestPublicMediaLoginSQLLetsAnyActivePlatformPublicationWin(t *testing.T) {
 		"THEN 1 ELSE 0 END),0)",
 		"v.tenant_id=?", "v.owner_id=?",
 		"m.tenant_id=v.tenant_id", "m.owner_id=v.owner_id",
+		"STRAIGHT_JOIN tracking_records m",
+		"AND m.record_id=JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.content_id'))",
+		"AND BINARY m.record_id=BINARY JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.content_id'))",
 		"JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.content_origin'))='workbench'",
 		"JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.content_origin'))='workbench'",
 		"a.kind='audit'", "revoked.kind='content_revoked'",
@@ -182,7 +185,13 @@ func TestPublicMediaSQLPredicateScope(t *testing.T) {
 	if _, err := s.Media(context.Background(), nil, id); err != nil {
 		t.Fatal(err)
 	}
-	for _, part := range []string{"v.tenant_id=?", "v.owner_id=?", "m.tenant_id=v.tenant_id", "m.owner_id=v.owner_id", "revoked.tenant_id=v.tenant_id", "revoked.kind='content_revoked'", "JSON_CONTAINS", "$.media", "$.cover.media_id", "$.status", "$.owner_id", "$.type"} {
+	for _, part := range []string{
+		"v.tenant_id=?", "v.owner_id=?", "m.tenant_id=v.tenant_id", "m.owner_id=v.owner_id",
+		"revoked.tenant_id=v.tenant_id", "revoked.kind='content_revoked'", "JSON_CONTAINS",
+		"$.media", "$.cover.media_id", "$.status", "$.owner_id", "$.type",
+		"STRAIGHT_JOIN tracking_records m",
+		"AND m.record_id=JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.content_id'))",
+	} {
 		if !strings.Contains(state.query, part) {
 			t.Errorf("missing authorization predicate %s", part)
 		}

@@ -163,6 +163,8 @@ func publicMediaLoginFromRecords(r Repository, id, owner string) (bool, error) {
 	return protected, nil
 }
 
+// Visit the owner's versions before looking up each current master by key.
+// Keep the binary comparison because the indexed equality can fold case.
 const publicMediaRequiresLoginSQL = `SELECT COALESCE(MIN(CASE WHEN
   JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.content_origin'))='workbench'
   OR JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.content_origin'))='workbench'
@@ -173,7 +175,8 @@ const publicMediaRequiresLoginSQL = `SELECT COALESCE(MIN(CASE WHEN
      AND BINARY JSON_UNQUOTE(JSON_EXTRACT(a.payload,'$.target'))=BINARY m.record_id))
  THEN 1 ELSE 0 END),0)
  FROM tracking_records v
- JOIN tracking_records m ON m.tenant_id=v.tenant_id AND m.kind='content'
+ STRAIGHT_JOIN tracking_records m ON m.tenant_id=v.tenant_id AND m.kind='content'
+  AND m.record_id=JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.content_id'))
   AND BINARY m.record_id=BINARY JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.content_id'))
   AND m.owner_id=v.owner_id
  WHERE v.tenant_id=? AND v.kind='version' AND v.owner_id=?

@@ -68,11 +68,12 @@ func publicMediaReferenced(r Repository, id, owner string) (bool, error) {
 // It does not load unrelated (or even matching) article JSON into Go. The owner
 // predicates and tenant-qualified current-master/tombstone joins prevent stale
 // versions, cross-owner references, or historical snapshots reviving media.
-// JSON reference matching may still scan owner versions in the database; an
-// indexed reverse-reference migration can optimize it after live DB profiling.
+// Start with the owner's versions and use the master's composite primary key
+// for lookup. The binary comparison still requires an exact content ID.
 const publicMediaReferenceSQL = `SELECT EXISTS (
  SELECT 1 FROM tracking_records v
- JOIN tracking_records m ON m.tenant_id=v.tenant_id AND m.kind='content'
+ STRAIGHT_JOIN tracking_records m ON m.tenant_id=v.tenant_id AND m.kind='content'
+  AND m.record_id=JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.content_id'))
   AND BINARY m.record_id=BINARY JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.content_id'))
   AND m.owner_id=v.owner_id
  WHERE v.tenant_id=? AND v.kind='version' AND v.owner_id=?
