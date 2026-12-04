@@ -914,6 +914,35 @@ test('a shared root keeps its old public version out of the live team entry and 
   assert.deepEqual(publicCopies, [], '不能回落到历史公开版本的复制');
 });
 
+test('the colleague feed includes published snapshots and opens and copies their original version', async () => {
+  const queries = [], copies = [];
+  const live = { ...published, collection_id: 'live-root', team_shared: true, version: 4 };
+  const snapshot = { ...published, collection_id: 'published-child', entry_kind: 'published_snapshot' };
+  const draft = { collection_id: 'my-copy', owner_id: 'designer-12', version: 0, status: 'draft', revision: 1, items: [] };
+  const { page, navigations } = runtime({
+    listTeamCollections: async query => {
+      queries.push({ ...query });
+      return query.cursor ? discoveryPage([snapshot]) : discoveryPage([live], { next_cursor: 'page-2' });
+    },
+    copyTeamCollection: async () => { throw new Error('不应把历史已发版本作为实时目录复制'); },
+    copyPublishedCollection: async (id, version) => { copies.push([id, version]); return draft; },
+    getCollection: async () => draft,
+  });
+  await page.onShow();
+  await page.switchCollectionTab(tabEvent('others'));
+  await page.loadDiscoverMore();
+  assert.deepEqual(queries.map(q => [q.cursor, q.include_published]), [['', 1], ['page-2', 1]]);
+  assert.deepEqual(Array.from(page.data.discoverItems, row => [row.collection_id, row.isTeamCollection]), [
+    ['live-root', true], ['published-child', false],
+  ]);
+  page.openTeamCollection(rowEvent('published-child', 4));
+  assert.deepEqual(navigations, [], '固定版本不能由团队实时入口打开');
+  page.openReader(rowEvent('published-child', 4));
+  assert.deepEqual(navigations, ['/pages/collectionreader/collectionreader?collection_id=published-child&collection_version=4']);
+  await page.copyDiscoveredCollection(rowEvent('published-child', 4));
+  assert.deepEqual(copies, [['published-child', 4]]);
+});
+
 test('the legacy public list keeps its fixed version reader and published copy', async () => {
   const teamCopies = [], publicCopies = [];
   const { page, navigations } = runtime({
@@ -931,6 +960,19 @@ test('the legacy public list keeps its fixed version reader and published copy',
   assert.deepEqual(teamCopies, [], '历史公开行不能误用团队复制');
 });
 
+test('an invalid fixed version cannot open as a live team collection', async () => {
+  for (const fields of [{ version: 0 }, { version: 1.5 }, { version: 4, team_shared: true }]) {
+    const snapshot = { ...published, entry_kind: 'published_snapshot', ...fields };
+    const { page, navigations } = runtime({ listTeamCollections: async () => discoveryPage([snapshot]) });
+    await page.onShow();
+    await page.switchCollectionTab(tabEvent('others'));
+    assert.equal(page.data.discoverItems.length, 0);
+    assert.ok(page.data.discoverError);
+    page.openTeamCollection(rowEvent(snapshot.collection_id));
+    assert.deepEqual(navigations, []);
+  }
+});
+
 test('native colleague cards separate a team V1 card with five readable notes from a historical public V4 card', { skip: !fs.existsSync(compiler) }, () => {
   const wxml = pagePath + '.wxml';
   const result = spawnSync(compiler, [wxml], { cwd: root, encoding: 'utf8' });
@@ -944,7 +986,7 @@ test('native colleague cards separate a team V1 card with five readable notes fr
   };
   const publicRow = {
     collection_id: 'public-source', title: '作品精选', version: 4, item_count: 4,
-    author_name: '好先森', dateLabel: '2026-11-28', cover_url: '',
+    author_name: '好先森', dateLabel: '2026-11-28', cover_url: '', entry_kind: 'published_snapshot',
   };
   const { page, navigations } = runtime();
   Object.assign(page, { visible: true, epoch: 1, account: 'account-a' });
@@ -966,14 +1008,14 @@ test('native colleague cards separate a team V1 card with five readable notes fr
   assert.match(publicText, /发布人：好先森/);
   assert.match(publicText, /4 项/);
   assert.match(publicText, /2026-11-28 发布/);
-  assert.match(publicText, /查看公开合集/);
+  assert.match(publicText, /查看已发版本\s*V4/);
 
   const button = (cardNode, label) => allNodes(cardNode).find(node => node.tag === 'wx-button' && JSON.stringify(node).includes(label));
   const teamButton = button(card('团队目录'), '打开团队合集');
   assert.equal(teamButton.attr.bindtap, 'openTeamCollection');
   page[teamButton.attr.bindtap]({ currentTarget: { dataset: { id: teamButton.attr['data-id'] } } });
   assert.deepEqual(navigations, ['/pages/teamcollection/teamcollection?collection_id=team-root'], '真实绑定必须进入实时团队页');
-  const publicButton = button(card('作品精选'), '查看公开合集');
+  const publicButton = button(card('作品精选'), '查看已发版本');
   assert.equal(publicButton.attr.bindtap, 'openReader');
   page[publicButton.attr.bindtap]({ currentTarget: { dataset: { id: publicButton.attr['data-id'], version: publicButton.attr['data-version'] } } });
   assert.deepEqual(navigations.at(-1), '/pages/collectionreader/collectionreader?collection_id=public-source&collection_version=4');

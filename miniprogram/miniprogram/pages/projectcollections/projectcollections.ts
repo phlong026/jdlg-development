@@ -624,13 +624,15 @@ Page({
     this._retryDiscoverMore = more;
     this.setData({ discoverLoading: true, discoverError: '' });
     try {
+      const teamDirectory = typeof api.listTeamCollections === 'function';
       const query = { cursor, limit: 20 };
       if (memberID) query.member_id = memberID;
-      // Colleagues read the live team directory. Older builds only ship the published discovery
-      // endpoint, so their existing cards keep loading through it. The response source decides the
-      // entry and copy path: a team root may carry an old public version, which must not turn its
-      // live card into a public reader or a customer-visible visit.
-      const teamDirectory = typeof api.listTeamCollections === 'function';
+      // Colleagues read the live team directory; older builds only ship the published discovery
+      // endpoint, so their cards keep loading through it. listTeamCollections may also return
+      // published snapshots, but only an explicit entry_kind 'published_snapshot' pins the card
+      // to that original ID and version. A live team row keeps the team entry and copy path even
+      // when it carries an old public version.
+      if (teamDirectory) query.include_published = 1;
       const listCollectionsForColleagues = teamDirectory ? api.listTeamCollections : api.discoverCollections;
       const page = await listCollectionsForColleagues(query);
       if (!current()) return;
@@ -655,10 +657,17 @@ Page({
         if (memberID && authorID !== memberID) throw Object.assign(new Error('发布人筛选结果异常，请重试'), { unsafeDiscovery: true });
         seen.add(item.collection_id);
         const cover = item.cover?.url ? nativeListThumbnail(api.mediaURL(item.cover.url, 'cover')) : '';
-        const itemVersion = Math.max(0, Math.trunc(Number(item.version) || 0));
-        if (itemVersion > 0 && !Number.isSafeInteger(itemVersion)) throw new Error('合集版本异常，请重新加载');
+        const snapshot = item.entry_kind === 'published_snapshot';
+        const rawVersion = Number(item.version);
+        // A snapshot card is pinned to its published version. It is never a live team row, and a
+        // contradictory or versionless row rejects the response instead of falling back to live.
+        if (snapshot && (item.team_shared === true || !Number.isSafeInteger(rawVersion) || rawVersion <= 0)) {
+          throw Object.assign(new Error('合集快照条目异常，请重新加载'), { unsafeDiscovery: true });
+        }
+        const itemVersion = snapshot ? rawVersion : Math.max(0, Math.trunc(rawVersion || 0));
+        if (!snapshot && itemVersion > 0 && !Number.isSafeInteger(itemVersion)) throw new Error('合集版本异常，请重新加载');
         incoming.push({ ...item, author_id: authorID, author_name: authorName, version: itemVersion,
-          isTeamCollection: teamDirectory,
+          isTeamCollection: teamDirectory && !snapshot, team_shared: snapshot ? false : item.team_shared,
           item_count: readableCount(item, Math.max(0, Number(item.item_count) || 0)),
           dateLabel: String(item.published_at || '').slice(0, 10), cover_url: cover });
       }
@@ -749,7 +758,8 @@ Page({
   openTeamCollection(event) {
     const id = String(event.currentTarget?.dataset?.id || '');
     if (!id || this.data.copyingCollectionID || !this.currentRequest(this.epoch)) return;
-    if (!this.data.discoverItems.some(item => item.collection_id === id)) return;
+    const row = this.data.discoverItems.find(item => item.collection_id === id);
+    if (!row || row.entry_kind === 'published_snapshot' || !(row.isTeamCollection || row.team_shared)) return;
     wx.navigateTo({ url: '/pages/teamcollection/teamcollection?collection_id=' + encodeURIComponent(id) });
   },
   folderSummaries(rows) {

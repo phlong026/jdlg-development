@@ -59,9 +59,9 @@
             </view>
           </view>
           <view class="discover-actions">
-            <button wx:if="{{item.isTeamCollection || item.team_shared}}" class="secondary" data-id="{{item.collection_id}}" bindtap="openTeamCollection">打开团队合集</button>
+            <button wx:if="{{item.entry_kind === 'published_snapshot'}}" class="secondary" data-id="{{item.collection_id}}" data-version="{{item.version}}" bindtap="openReader">查看已发版本 V{{item.version}}</button>
+            <button wx:elif="{{item.isTeamCollection || item.team_shared}}" class="secondary" data-id="{{item.collection_id}}" bindtap="openTeamCollection">打开团队合集</button>
             <button wx:elif="{{item.version}}" class="secondary" data-id="{{item.collection_id}}" data-version="{{item.version}}" bindtap="openReader">查看公开合集</button>
-            <button wx:else class="secondary" data-id="{{item.collection_id}}" bindtap="openTeamCollection">打开团队合集</button>
             <button class="primary" data-id="{{item.collection_id}}" data-version="{{item.version}}" bindtap="copyDiscoveredCollection" disabled="{{!!copyingCollectionID || !ownerChoices.length}}" loading="{{copyingCollectionID === item.collection_id}}" aria-label="复制到我的合集，仅复制可转存的作品">复制到我的合集</button>
           </view>
         </view>
