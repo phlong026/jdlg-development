@@ -70,7 +70,7 @@ function harness(options = {}) {
     ROOT: '/api/v1/miniprogram/tracking',
     resolveReaderOptions: async options => options,
     mediaURL: options.mediaURL || (value => value),
-    signedMediaURL: async id => { signedMediaCalls.push(id); const value = options.signedMedia?.[id]; if (value instanceof Error) throw value; return value || ''; },
+    signedMediaURL: async id => { signedMediaCalls.push(id); const value = options.issueMediaTicket ? await options.issueMediaTicket(id) : options.signedMedia?.[id]; if (value instanceof Error) throw value; return value || ''; },
     downloadDocumentPreviewPage: async (_id, _version, page) => {
       const response = options.documentDownloads?.[page];
       if (response instanceof Error) throw response;
@@ -145,7 +145,7 @@ function harness(options = {}) {
   };
 }
 
-test('named workbench reader renders image and cover through account-bound shared-image tickets', async () => {
+test('a named article renders images and cover through account-bound shared-image tickets', async () => {
   const sourceImage = 'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/' + 'i'.repeat(32);
   const sourceCover = 'https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/' + 'c'.repeat(32);
   const { page, signedMediaCalls } = harness({
@@ -155,7 +155,7 @@ test('named workbench reader renders image and cover through account-bound share
       'cover-one': 'https://api.jiadilingguang.com/api/v1/shared-image/cover-ticket?exp=1&sig=y',
     },
     firstContent: {
-      title: '工作台图文', body: '正文', requires_login: true,
+      title: '工作台长文', presentation: 'article', body: '正文', requires_login: true,
       cover: { media_id: 'cover-one', url: sourceCover },
       media: [{ media_id: 'image-one', kind: 'image', url: sourceImage }],
     },
@@ -238,6 +238,20 @@ test('native failure to open the gallery original releases tracking and tells th
   assert.equal(page.data.contentReady, true);
 });
 
+test('a resolved public gallery original is included in the native preview URLs', async () => {
+  const previews = [];
+  const remote = 'https://example.test/one.jpg';
+  const local = 'wxfile://resolved-one.jpg';
+  const { page } = harness({
+    mediaPaths: { [remote]: local },
+    previewImage: value => previews.push(value),
+    firstContent: { title: '图文笔记', presentation: 'gallery', media: [{ media_id: 'image-one', kind: 'image', url: remote }] },
+  });
+  await page.loadContent();
+  await page.openImage({ currentTarget: { dataset: { mediaId: 'image-one', tracking: false } }, type: 'tap' });
+  assert.deepEqual(JSON.parse(JSON.stringify(previews[0])), { current: local, urls: [local], showmenu: false });
+});
+
 test('gallery follows article block order and ignores a stale original-image response after revalidation starts', async () => {
   const finishOriginal = [];
   const previewCalls = [];
@@ -267,15 +281,16 @@ test('gallery follows article block order and ignores a stale original-image res
   assert.equal(previewCalls.length, 0, '旧版本原图回包不能覆盖新一轮阅读');
 });
 
-test('published workbench gallery uses authorized previews and original tickets for both images', async () => {
+test('a customer gallery requests one display ticket at a time and renews the tapped original', async () => {
   const origin = 'https://api.jiadilingguang.com';
   const previews = [];
   const ids = ['image-one', 'image-two'];
-  const signedMedia = Object.fromEntries(ids.map(id => [id, origin + '/api/v1/shared-image/' + id + '?exp=9&sig=ticket']));
+  const ticket = (id, count) => origin + '/api/v1/shared-image/' + id + '?exp=9&sig=ticket' + count;
+  let issued = 0;
   const { page, signedMediaCalls } = harness({
     apiOrigin: origin,
     confirmedAccess: true,
-    signedMedia,
+    issueMediaTicket: id => ticket(id, ++issued),
     previewImage: value => previews.push(value),
     firstContent: {
       title: '工作台已发布两图笔记', body: '正文', presentation: 'gallery', requires_login: true,
@@ -283,15 +298,53 @@ test('published workbench gallery uses authorized previews and original tickets 
     },
   });
   await page.loadContent();
+  await tick();
   assert.equal(page.data.contentReady, true);
-  assert.deepEqual(signedMediaCalls, ids);
-  assert.equal(page.data.presentationView.media[0].reader_url, signedMedia['image-one'] + '&variant=preview');
+  assert.deepEqual(signedMediaCalls, ['image-one']);
+  assert.equal(page.data.presentationView.media[0].reader_url, ticket('image-one', 1) + '&variant=preview');
   assert.equal(page.data.presentationView.media[1].reader_url, '');
   await page.onContentGalleryChange({ detail: { current: 1 }, currentTarget: { dataset: { tracking: false } } });
-  assert.equal(page.data.presentationView.media[1].reader_url, signedMedia['image-two'] + '&variant=preview');
+  await tick();
+  assert.deepEqual(signedMediaCalls, ids);
+  assert.equal(page.data.presentationView.media[1].reader_url, ticket('image-two', 2) + '&variant=preview');
   await page.openImage({ currentTarget: { dataset: { mediaId: 'image-two', tracking: false } }, type: 'tap' });
-  assert.equal(previews[0].current, signedMedia['image-two']);
-  assert.deepEqual(previews[0].urls, ids.map(id => signedMedia[id]));
+  assert.deepEqual(signedMediaCalls, [...ids, 'image-two']);
+  assert.equal(previews[0].current, ticket('image-two', 3));
+});
+
+test('workbench details display authorized images and open a selected original without waiting for other originals', async () => {
+  const origin = 'https://api.jiadilingguang.com';
+  const ids = Array.from({ length: 9 }, (_, i) => String(i).repeat(32));
+  const reads = [], previews = [];
+  const { page, signedMediaCalls } = harness({
+    apiOrigin: origin,
+    mediaURL: value => origin + value,
+    onResolveMedia: (url, signed) => reads.push([url, signed]),
+    resolveMedia: async (url, signed) => {
+      if (!signed || !url.startsWith(origin + '/api/v1/miniprogram/workbench/media/')) {
+        throw Object.assign(new Error('public image route denied'), { statusCode: 401 });
+      }
+      return 'wxfile://' + url.split('/').at(-1).replace('?variant=preview', '-preview') + '.jpg';
+    },
+    previewImage: value => previews.push(value),
+    managedContent: {
+      title: '九图工作台笔记', body: '正文', presentation: 'gallery', requires_login: true,
+      media: ids.map(id => ({ media_id: id, kind: 'image', url: '/api/v1/miniprogram/tracking/media/' + id })),
+    },
+  });
+  page.options.workbench_preview = '1';
+  await page.loadContent();
+  await tick();
+  assert.equal(page.data.contentReady, true);
+  const mediaBase = origin + '/api/v1/miniprogram/workbench/media/';
+  assert.deepEqual(reads, [[mediaBase + ids[0] + '?variant=preview', true]]);
+  assert.equal(page.data.presentationView.media[0].reader_url, 'wxfile://' + ids[0] + '-preview.jpg');
+  assert.equal(page.data.presentationView.media[1].reader_url, '');
+  await page.openImage({ currentTarget: { dataset: { mediaId: ids[0], tracking: false } }, type: 'tap' });
+  assert.deepEqual(reads[1], [mediaBase + ids[0], true]);
+  assert.equal(reads.length, 2, '其余八张原图不应拦住这张');
+  assert.equal(previews[0].current, 'wxfile://' + ids[0] + '.jpg');
+  assert.deepEqual(signedMediaCalls, []);
 });
 
 test('published gallery requires an active reader session when requesting its image ticket', async () => {
@@ -305,6 +358,7 @@ test('published gallery requires an active reader session when requesting its im
       },
     });
     await page.loadContent();
+    await tick();
     assert.equal(page.data.contentReady, statusCode === 503);
     if (statusCode === 503) assert.equal(page.data.presentationView.media[0].reader_url, '');
   }

@@ -75,6 +75,31 @@ test('poster generation uses a local cover directly and aborts before export whe
   assert.equal(page.data.posterBusy, false);
 });
 
+test('an explicit image-note poster resolves its configured cover at generation time', async () => {
+  const origin = 'https://example.test';
+  const requests = [];
+  const { page, downloads } = posterReader({
+    trackingApi: {
+      ORIGIN: origin,
+      ROOT: '/api/v1/miniprogram/tracking',
+      async signedMediaURL(id) {
+        requests.push(id);
+        return origin + '/api/v1/shared-image/poster-cover?exp=1&sig=ticket';
+      },
+    },
+  });
+  page.data.content.cover = { media_id: 'cover-one', url: '', signed_gallery_image: true };
+  assert.deepEqual(requests, []);
+  const pending = page.generatePoster();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests, ['cover-one']);
+  assert.equal(downloads.length, 2);
+  const cover = downloads.find(job => job.url.includes('/shared-image/'));
+  assert.equal(cover.url, origin + '/api/v1/shared-image/poster-cover?exp=1&sig=ticket&variant=preview');
+  downloads.forEach(job => job.fail());
+  await pending;
+});
+
 test('account change invalidates an in-flight poster before canvas export or album save', async () => {
   const { page, account, downloads, exports, saves } = posterReader();
   const pending = page.generatePoster();

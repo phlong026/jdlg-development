@@ -35,7 +35,7 @@ type ReaderEvent = {
  currentTarget: { dataset: ReaderDataset };
  detail: { current?: number; currentTime?: number; duration?: number; fullScreen?: boolean; height?: number; playbackRate?: number; width?: number };
 };
-type ReaderMediaAsset = { height?: number; kind: string; local_path?: string; media_id: string; original_url?: string; preview_error?: string; contextual_image?: boolean; reader_url?: string; url: string; width?: number };
+type ReaderMediaAsset = { height?: number; kind: string; local_path?: string; media_id: string; original_url?: string; preview_error?: string; contextual_image?: boolean; signed_gallery_image?: boolean; reader_url?: string; url: string; width?: number };
 type ReaderRenderedMedia = ReaderMediaAsset & { domId: string; errorKey: string; playerKey?: string; intrinsicWidth?: number; intrinsicHeight?: number; inlineArticle?: boolean };
 type ReaderContent = { body_format?: string; cover?: { url?: string }; media?: ReaderMediaAsset[]; owner?: string; owner_id?: string; requires_login?: boolean; source_url?: string; title?: string; type?: string; version?: number; content_id?: string };
 type ReaderPresentation = { author?: { designerID?: string }; blocks?: unknown[]; bodyText?: string; descriptionExpanded?: boolean; galleryIndex?: number; kind: string; media: ReaderRenderedMedia[]; momentsCopy?: string; shareCopy?: string; title?: string };
@@ -82,8 +82,16 @@ function readerMonotonicNow(): number | null {
 }
 function galleryPreviewURL(source: string){
  const origin=String(trackingApi.ORIGIN||''),root=String(trackingApi.ROOT||'');
- if(!origin||!root||(!source.startsWith(origin+root+'/')&&!source.startsWith(origin+'/api/v1/shared-image/')))return source;
+ if(!origin||!root||(!source.startsWith(origin+root+'/')&&!source.startsWith(origin+workbenchApi.WORKBENCH+'/media/')&&!source.startsWith(origin+'/api/v1/shared-image/')))return source;
  return source+(source.includes('?')?'&':'?')+'variant=preview';
+}
+function workbenchGallerySource(source: string,mediaID: string){
+ const origin=String(trackingApi.ORIGIN||'');
+ if(!origin||!trackingApi.ROOT||source!==origin+trackingApi.ROOT+'/media/'+encodeURIComponent(mediaID))return source;
+ return origin+workbenchApi.WORKBENCH+'/media/'+encodeURIComponent(mediaID);
+}
+function protectedGalleryImage(asset: ReaderMediaAsset){
+ return asset.contextual_image||asset.signed_gallery_image;
 }
 function presentationOptions(window: ReaderWindow | null | undefined,galleryIndex: number | undefined,descriptionExpanded: boolean | undefined){const safeBottom=window&&window.safeArea&&window.screenHeight?Math.max(0,window.screenHeight-window.safeArea.bottom):0;return{prefix:'reader',galleryIndex,descriptionExpanded,fullWidthGallery:true,fullWidthVideo:true,immersiveVideo:true,videoChromeHeight:(Number(window&&window.statusBarHeight)||20)+44+76+safeBottom};}
 function nativeShareTitle(value: unknown,fallback: unknown){return String(value||fallback||'自有内容').replace(/\s+/g,' ').trim().slice(0,80);}
@@ -232,7 +240,7 @@ Page({
    };
    if(content.cover){
     const coverSource=trackingApi.mediaURL(content.cover.url);
-    if(gallery&&(contextualImage||preview))content.cover={...content.cover,url:''};
+    if(gallery&&(authorizedImage||preview))content.cover={...content.cover,url:'',signed_gallery_image:authorizedImage&&!contextualImage};
     else try{
      const coverID=content.cover.media_id||content.cover.id;
      const coverURL=authorizedImage&&coverID?await imageURL(coverID,coverSource):gallery?coverSource:coverSource?await resolveReaderMediaURL(coverSource):'';
@@ -245,12 +253,9 @@ Page({
     const source=trackingApi.mediaURL(asset.url);
     if(!/^https:\/\//.test(source||''))return {...asset,url:'',preview_error:'素材地址不可用'};
     if(gallery&&asset.kind==='image'){
-     if(contextualImage||preview)return {...asset,url:'',original_url:source,contextual_image:true,reader_url:''};
-     try{
-      const originalURL=authorizedImage?await imageURL(asset.media_id,source):source;
-      if(!originalURL)return {...asset,url:'',preview_error:'素材加载失败'};
-      return {...asset,url:galleryPreviewURL(originalURL),original_url:originalURL,reader_url:''};
-     }catch(error){if(readerErrorFields(error).code==='MEDIA_IDENTITY_CHANGED'||authorizedImage&&(readerMediaRequiresLogin(error)||clearsVerifiedContent(error)))throw error;return {...asset,url:'',preview_error:'素材加载失败'};}
+     if(contextualImage||preview)return {...asset,url:'',original_url:preview?workbenchGallerySource(source,asset.media_id):source,contextual_image:true,reader_url:''};
+     if(authorizedImage)return {...asset,url:'',signed_gallery_image:true,reader_url:''};
+     return {...asset,url:galleryPreviewURL(source),original_url:source,reader_url:''};
     }
     if(asset.kind==='video'){
      try{
@@ -294,7 +299,7 @@ Page({
    }
    assertUsableContent(content,presentationView);
    const articleBlocks=isDocument?[]:presentationView.blocks;
-   const mediaErrors: Record<string, string>={};presentationView.media.filter((item: ReaderRenderedMedia)=>item.preview_error||!item.url&&!item.contextual_image).forEach((item: ReaderRenderedMedia)=>{mediaErrors[item.errorKey]=item.preview_error||'素材暂不可用，请重试。';});
+   const mediaErrors: Record<string, string>={};presentationView.media.filter((item: ReaderRenderedMedia)=>item.preview_error||!item.url&&!protectedGalleryImage(item)).forEach((item: ReaderRenderedMedia)=>{mediaErrors[item.errorKey]=item.preview_error||'素材暂不可用，请重试。';});
    const cachedShareImages=this.noteShareImages as ReaderShareImages | null | undefined;
    if(cachedShareImages?.key!==noteShareImageKey(this.options,content,presentationView.media,isDocument?documentPages:undefined))this.noteShareImages=null;
    const primaryVideo: ReaderRenderedMedia | undefined=presentationView.kind==='video'?presentationView.media[0]:undefined;
@@ -306,7 +311,7 @@ Page({
    if(namedView&&(namedView!==this.namedViewOpen||accountAtLoad!==String(wx.getStorageSync?.('token')||'')))return;
    this.setData({content,media,articleBlocks,presentationView,isDocument,documentTitle,documentTotalPages,documentPages,documentHasMore:isDocument&&documentPages.length<documentTotalPages,documentLoadingPage:false,documentPageError:'',mediaErrors,videoStarted,videoSharePreparing,videoShareUnavailable:false,workbenchPreview,loading:false,contentReady:true},()=>{
     if(sequence!==this.loadSequence||this.pageVisible===false)return;
-    if(firstGalleryImage?.contextual_image)void this.loadContextualGalleryImage(firstGalleryImage,sequence);
+    if(firstGalleryImage&&protectedGalleryImage(firstGalleryImage))void this.loadProtectedGalleryImage(firstGalleryImage,sequence);
     if(this.managementPreview)return;
     if(namedView){
      if(namedView!==this.namedViewOpen||accountAtLoad!==String(wx.getStorageSync?.('token')||''))return;
@@ -315,7 +320,7 @@ Page({
     }
     this.observePlayers();
     if(frameKey&&primaryVideo)void this.prepareVideoShareFrame(frameKey,primaryVideo,sequence,inCollection);
-    else if(firstGalleryImage){if(!firstGalleryImage.reader_url&&!firstGalleryImage.contextual_image)this.startGalleryShare();}
+    else if(firstGalleryImage){if(!firstGalleryImage.reader_url&&!protectedGalleryImage(firstGalleryImage))this.startGalleryShare();}
     else if(typeof wx.downloadFile==='function'||typeof wx.createOffscreenCanvas==='function')void this.prepareNoteShareImages(content,presentationView.media,sequence,inCollection);
     this.refreshPosterAvailability(content,sequence,posterCapabilitySequence);
     if(presentationView.kind==='video')this.refreshVideoAuthorFollow(sequence);
@@ -396,16 +401,19 @@ Page({
   this.setData({media},()=>{
    if(sequence!==this.loadSequence)return;
    this.rebuildPresentation(index);
-   if(selected?.contextual_image&&!selected.reader_url)void this.loadContextualGalleryImage(selected,sequence);
+   if(selected&&protectedGalleryImage(selected)&&!selected.reader_url)void this.loadProtectedGalleryImage(selected,sequence);
    if(eventTracks(event))this.recordGalleryView();
   });
  },
- async loadContextualGalleryImage(selected: ReaderRenderedMedia,sequence: number){
+ async loadProtectedGalleryImage(selected: ReaderRenderedMedia,sequence: number){
   const account=String(wx.getStorageSync?.('token')||'');
-  const current=()=>sequence===this.loadSequence&&this.pageVisible!==false&&account===String(wx.getStorageSync?.('token')||'');
+  const current=()=>sequence===this.loadSequence&&this.pageVisible!==false&&this.data.contentReady&&account===String(wx.getStorageSync?.('token')||'');
   try{
-   const source=galleryPreviewURL(selected.original_url||'');
-   const url=await resolveReaderMediaURL(source,true);
+   const original=selected.signed_gallery_image?await trackingApi.signedMediaURL(selected.media_id):selected.original_url;
+   if(!current())return;
+   if(!original)throw new Error('图片加载失败');
+   const display=galleryPreviewURL(original);
+   const url=selected.contextual_image?await resolveReaderMediaURL(display,true):display;
    if(!current())return;
    const media=this.data.media.map((item: ReaderMediaAsset)=>item.media_id===selected.media_id?{...item,url,reader_url:url}:item);
    this.setData({media},()=>{if(current())this.rebuildPresentation(this.data.presentationView.galleryIndex);});
@@ -561,24 +569,29 @@ Page({
  },
  async openGalleryOriginal(media: ReaderRenderedMedia,shouldTrack: boolean){
   const sequence=this.loadSequence;
-  const images=this.renderedMedia().filter((item: ReaderRenderedMedia)=>item.kind==='image');
-  let accessLost=false;
+  const images: ReaderRenderedMedia[]=this.renderedMedia().filter((item: ReaderRenderedMedia)=>item.kind==='image');
   const account=String(wx.getStorageSync?.('token')||'');
-  const urls=await Promise.all(images.map(async (item: ReaderRenderedMedia)=>{
-   const original=item.original_url||item.url;
-   try{return original?await resolveReaderMediaURL(original,!!item.contextual_image):'';}
-   catch(error){if(clearsVerifiedContent(error))accessLost=true;return '';}
-  }));
-  if(sequence!==this.loadSequence||this.pageVisible===false||account!==String(wx.getStorageSync?.('token')||''))return;
-  if(accessLost){
-   clearReaderMediaAccess(this);
+  const currentPage=()=>sequence===this.loadSequence&&this.pageVisible!==false&&this.data.contentReady&&account===String(wx.getStorageSync?.('token')||'');
+  const showError=()=>wx.showToast({title:'原图加载失败，请重试',icon:'none'});
+  const protectedImage=protectedGalleryImage(media);
+  let current='';
+  try{
+   if(media.signed_gallery_image)current=await trackingApi.signedMediaURL(media.media_id);
+   else if(media.original_url||media.url)current=await resolveReaderMediaURL(media.original_url||media.url,!!media.contextual_image);
+  }catch(error){
+   if(!currentPage())return;
+   if(readerMediaRequiresLogin(error)&&!this.managementPreview&&!this.data.workbenchPreview)gateReaderContent(this,readerGateKey(this.options));
+   else if(clearsVerifiedContent(error))clearReaderMediaAccess(this);
+   else showError();
    return;
   }
-  const current=urls[images.indexOf(media)];
-  const showError=()=>wx.showToast({title:'原图加载失败，请重试',icon:'none'});
+  if(!currentPage())return;
   if(!current){showError();return;}
+  // Protected originals need fresh authorization or a private download. Open
+  // the selected image immediately instead of starting every full-size download.
+  const urls=protectedImage?[current]:images.filter(item=>!protectedGalleryImage(item)).map(item=>item===media?current:item.original_url||item.url).filter(Boolean);
   if(shouldTrack){tracking.block(this,true);this.pausePlayers();}
-  wx.previewImage({urls:urls.filter(Boolean),current,showmenu:false,fail:()=>{
+  wx.previewImage({urls,current,showmenu:false,fail:()=>{
    if(sequence!==this.loadSequence)return;
    if(shouldTrack)tracking.block(this,false);
    if(this.pageVisible!==false)showError();
@@ -861,8 +874,12 @@ Page({
    if(!current())return;
    const posterURL=String(result&&result.poster_url||'');
    if(!posterURL)throw new Error('海报码生成失败');
+   const cover=content.cover,coverID=cover?.media_id||cover?.id;
+   const coverURL=cover?.signed_gallery_image&&coverID
+    ? trackingApi.signedMediaURL(coverID).then(galleryPreviewURL).catch(()=>'')
+    : Promise.resolve(cover?.url);
    const [coverPath,qrPath]=await Promise.all([
-    download(content&&content.cover&&content.cover.url,false),
+    coverURL.then((url: string)=>current()?download(url,false):''),
     download(posterURL,true),
    ]);
    if(!current())return;
