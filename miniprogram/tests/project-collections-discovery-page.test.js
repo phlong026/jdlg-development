@@ -620,7 +620,7 @@ test('each folder keeps a management menu, with legacy sharing available on a pu
   await page.onShow();
   page.openCollectionMore(rowEvent('root'));
   page.openCollectionMore(rowEvent('child'));
-  assert.deepEqual(Array.from(sheets[0].itemList), ['重命名', '移动到', '解散合集', '新建子合集', '查看已发卡片', '撤回发布']);
+  assert.deepEqual(Array.from(sheets[0].itemList), ['重命名', '移动到', '解散合集', '新建子合集', '查看已发卡片']);
   assert.deepEqual(Array.from(sheets[1].itemList), ['重命名', '移动到', '解散合集', '新建子合集']);
   sheets[0].success({ tapIndex: sheets[0].itemList.indexOf('查看已发卡片') });
   assert.deepEqual(navigations, ['/pages/collectionreader/collectionreader?collection_id=root&collection_version=2']);
@@ -654,7 +654,9 @@ test('the compact directory keeps one root switch and no more button, with filte
   assert.equal((tree.match(/team-share-switch/g) || []).length, 1);
   assert.ok(tree.indexOf('team-share-switch') > tree.indexOf('住宅案例'), '开关位于一级行右侧');
   assert.match(tree, /"children":\["共享"\]/, '开关常驻可读的“共享”文字');
-  assert.match(tree, /继承共享/);
+  const inherited = allNodes(render(data)).find(node => node.children?.includes('继承共享'));
+  assert.equal(inherited?.tag, 'wx-text', '子合集的共享状态只读');
+  assert.equal(inherited.attr.bindtap, undefined);
   assert.match(tree, /"children":\["我的"\]/);
   assert.match(tree, /"children":\["同事合集"\]/);
   assert.match(tree, /"children":\["搜索"\]/);
@@ -666,6 +668,30 @@ test('the compact directory keeps one root switch and no more button, with filte
   assert.doesNotMatch(source, /more-button|•••/);
   assert.match(source.match(/<button class="tree-main"[^>]*>/)[0], /bindtouchstart="startCollectionSwipe"[^>]*bindtouchend="endCollectionSwipe"/);
   assert.doesNotMatch(source.match(/<button class="team-share-switch[^>]*>/)[0], /startCollectionSwipe/, '开关不参与右滑手势');
+  assert.match(source.match(/<button[^>]*class="manage-button"[^>]*>/)[0], /bindtap="openCollectionMore"/, '详情管理与列表行使用同一份菜单');
+});
+
+test('root sharing and inherited status center their text in the same size column', () => {
+  const styles = fs.readFileSync(path.join(root, pagePath + '.wxss'), 'utf8');
+  function sharingStyles(name) {
+    const declarations = {};
+    for (const [, selectors, body] of styles.matchAll(/([^{}]+)\{([^{}]+)\}/g)) {
+      if (!selectors.split(',').some(selector => ['.' + name, '.tree-row .' + name].includes(selector.trim()))) continue;
+      for (const [, property, value] of body.matchAll(/([\w-]+)\s*:\s*([^;]+)(?:;|$)/g)) declarations[property] = value.trim();
+    }
+    return declarations;
+  }
+  const control = sharingStyles('team-share-switch');
+  const status = sharingStyles('team-share-inherited');
+  for (const box of [control, status]) {
+    assert.match(box.display || '', /^(?:inline-)?flex$/);
+    assert.equal(box['justify-content'], 'center');
+    assert.equal(box['align-items'], 'center');
+  }
+  for (const dimension of ['width', 'height']) {
+    assert.ok(control[dimension]);
+    assert.equal(status[dimension], control[dimension], '两种共享状态使用相同的' + dimension);
+  }
 });
 
 function swipeGesture(id, x, y, identifier = 1) {
@@ -687,7 +713,11 @@ test('a right swipe reveals the row text actions on any level while other gestur
 
   page.startCollectionSwipe(gesture.start); page.endCollectionSwipe(gesture.end(20, 6));
   page.startCollectionSwipe(gesture.start); page.endCollectionSwipe(gesture.end(34, 150));
-  page.startCollectionSwipe(gesture.start); page.endCollectionSwipe(gesture.end(-140, 8));
+  for (const [id, y] of [['root', 240], ['child', 320], ['grand', 420]]) {
+    const leftward = swipeGesture(id, 240, y);
+    page.startCollectionSwipe(leftward.start); page.endCollectionSwipe(leftward.end(-140, 8));
+    assert.equal(sheets.length, 0, id + ' 从右向左滑动不会打开菜单');
+  }
   page.startCollectionSwipe(gesture.start); page.endCollectionSwipe({ currentTarget: { dataset: { id: 'root' } } });
   assert.equal(sheets.length, 0, '轻点、竖滑、左滑与取消手势都不弹出菜单');
 
@@ -719,18 +749,19 @@ test('a right swipe reveals the row text actions on any level while other gestur
   assert.deepEqual(Array.from(sheets[2].itemList), ['重命名', '移动到', '解散合集'], '三级目录不能再建子合集');
 });
 
-test('every row menu stays within the six-item action sheet limit and keeps the historical card actions', () => {
+test('published folders at every depth keep their card and management actions and omit withdrawal', () => {
   const { page, sheets } = runtime({});
   Object.assign(page, { visible: true, epoch: 1, account: 'account-a' });
   const root = { collection_id: 'root', owner_id: 'designer-12', revision: 1, status: 'published', version: 4, title: '已发' };
-  const child = { ...root, collection_id: 'child', parent_id: 'root', status: 'draft', version: 0, title: '草稿' };
+  const child = { ...root, collection_id: 'child', parent_id: 'root', title: '二级' };
   const grand = { ...child, collection_id: 'grand', parent_id: 'child', version: 4, title: '三级' };
   const revoked = { ...root, collection_id: 'revoked', status: 'revoked', version: 3, title: '撤回' };
   page.setData({ collections: [root, child, grand, revoked] });
   for (const row of [root, child, grand, revoked]) page.openCollectionMore(rowEvent(row.collection_id));
   assert.equal(sheets.length, 4);
   for (const sheet of sheets) assert.ok(sheet.itemList.length > 0 && sheet.itemList.length <= 6, sheet.itemList.join(','));
-  assert.deepEqual(Array.from(sheets[0].itemList), ['重命名', '移动到', '解散合集', '新建子合集', '查看已发卡片', '撤回发布']);
+  assert.deepEqual(Array.from(sheets[0].itemList), ['重命名', '移动到', '解散合集', '新建子合集', '查看已发卡片']);
+  assert.deepEqual(Array.from(sheets[1].itemList), Array.from(sheets[0].itemList));
   assert.deepEqual(Array.from(sheets[2].itemList), ['重命名', '移动到', '解散合集', '查看已发卡片'], '三级目录不能再建子合集');
   assert.deepEqual(Array.from(sheets[3].itemList), ['恢复为草稿', '解散合集']);
 });

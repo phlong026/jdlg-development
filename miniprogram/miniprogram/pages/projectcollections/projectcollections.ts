@@ -1397,7 +1397,6 @@ Page({
       : ['重命名', '移动到', '解散合集'];
     if (collection.status !== 'revoked' && hierarchy.canCreate(collection)) actions.push('新建子合集');
     if (collection.status !== 'revoked' && version > 0) actions.push('查看已发卡片');
-    if (collection.status === 'published' && version > 0) actions.push('撤回发布');
     // wx.showActionSheet shows at most six rows, so the list above is capped instead of scrolling.
     return actions.slice(0, 6);
   },
@@ -1421,7 +1420,6 @@ Page({
         else if (action === '重命名') this.renameCollection(current);
         else if (action === '移动到') this.moveCollection(current);
         else if (action === '解散合集') this.confirmDissolve(current);
-        else if (action === '撤回发布') this.revokePublished(target);
         else if (action === '新建子合集') this.openQuickCreate({ currentTarget: { dataset: { parent: id } } });
         else if (action === '查看已发卡片') this.openReader({ currentTarget: { dataset: { id, version: Number(current.version) } } });
       },
@@ -1735,17 +1733,6 @@ Page({
         }
       }
     }
-  },
-  revokePublished(event) {
-    const collection = this.data.collections.find(item => item.collection_id === String(event.currentTarget.dataset.id || ''));
-    if (!collection || collection.status !== 'published' || this.data.busy) return;
-    wx.showModal({ title: '撤回合集', content: '撤回后已发出的合集将不可访问。', success: result => { if (result.confirm) this.performRevoke(collection); } });
-  },
-  async performRevoke(collection) {
-    const epoch = this.epoch, key = api.mutationKey('collection-revoke'); this.setData({ busy: true, error: '' });
-    try { await api.revokeCollection(collection.collection_id, collection.revision, '创建者撤回', key); if (this.currentRequest(epoch)) { await this.refreshList(epoch); if (this.data.managementCollection?.collection_id === collection.collection_id) this.setData({ managing: false, managementCollection: null, managementChildren: [], managementSourceItems: [], managementItems: [], managementFilter: 'all', managementSearch: '' }); } }
-    catch (error) { if (this.currentRequest(epoch)) this.setData({ error: error.message || '撤回失败' }); }
-    finally { if (this.currentRequest(epoch)) this.setData({ busy: false }); }
   },
   openPublished() {
     const current = this.data.current;

@@ -343,8 +343,9 @@ button.load-more { width: 100%; }
 
 .toolbar-actions { display: flex; flex: none; align-items: center; gap: 10rpx; margin-left: auto; }
 .collection-list-controls .inline-entry { display: inline-block; margin: 0; padding: 10rpx 18rpx; border: 1rpx solid #d6c6b5; border-radius: 24rpx; background: #fbfaf7; color: #785e43; font-size: 24rpx; line-height: 1.4; }
-.tree-row .team-share-switch { flex: none; width: 84rpx; min-width: 84rpx; height: 40rpx; min-height: 40rpx; margin: 0 0 0 6rpx; padding: 0; border: 1rpx solid #d8c9b7; border-radius: 20rpx; background: #f6f1e9; color: #8b7d70; line-height: 38rpx; }
+.tree-row .team-share-switch, .tree-row .team-share-inherited { display: flex; flex: none; align-items: center; justify-content: center; width: 84rpx; min-width: 84rpx; height: 40rpx; min-height: 40rpx; margin: 0 0 0 6rpx; box-sizing: border-box; text-align: center; }
+.tree-row .team-share-switch { padding: 0; border: 1rpx solid #d8c9b7; border-radius: 20rpx; background: #f6f1e9; color: #8b7d70; line-height: 38rpx; }
 .tree-row .team-share-switch.on { border-color: #a87943; background: #a87943; color: #fff; }
 .tree-row .team-share-switch[disabled] { opacity: .55; }
-.team-share-label { font-size: 21rpx; line-height: 38rpx; }
-.team-share-inherited { flex: none; margin-left: 8rpx; color: #8b7d70; font-size: 21rpx; }
+.team-share-label { display: block; width: 100%; font-size: 21rpx; line-height: 38rpx; text-align: center; }
+.team-share-inherited { color: #8b7d70; font-size: 21rpx; line-height: 38rpx; white-space: nowrap; }
