@@ -39,16 +39,16 @@
     <view wx:if="{{activeTab === 'creation'}}" class="section-block">
       <view class="section-heading"><text>画面素材</text><text class="optional">{{mode === 'text' ? '不加图即文生视频' : mode === 'first_last_frame' ? '图生视频 · 首尾帧' : '图生视频 · 首帧'}}</text></view>
       <view class="frame-layout">
-        <view class="frame-slot" data-target="first_frame" bindtap="chooseMaterial">
+        <view class="frame-slot" data-target="first_frame" data-type="image" bindtap="chooseMaterial">
           <image wx:if="{{firstFrame.preview_url}}" class="frame-image" src="{{firstFrame.preview_url}}" mode="aspectFit" data-target="first_frame" catchtap="previewFrame" aria-label="预览首帧" />
           <view wx:else class="frame-empty"><text class="plus">+</text><text>首帧图片</text></view>
-          <view wx:if="{{first_frame_media_id}}" class="frame-tag" data-target="first_frame" catchtap="chooseMaterial" aria-role="button" aria-label="更换首帧"><text>首帧</text><mini-icon name="edit" size="11px" /></view>
+          <view wx:if="{{first_frame_media_id}}" class="frame-tag" data-target="first_frame" data-type="image" catchtap="chooseMaterial" aria-role="button" aria-label="更换首帧"><text>首帧</text><mini-icon name="edit" size="11px" /></view>
           <text wx:if="{{first_frame_media_id}}" class="remove" data-target="first_frame" catchtap="removeFrame">×</text>
         </view>
-        <view class="frame-slot {{!first_frame_media_id ? 'frame-slot-muted' : ''}}" data-target="last_frame" bindtap="chooseMaterial">
+        <view class="frame-slot {{!first_frame_media_id ? 'frame-slot-muted' : ''}}" data-target="last_frame" data-type="image" bindtap="chooseMaterial">
           <image wx:if="{{lastFrame.preview_url}}" class="frame-image" src="{{lastFrame.preview_url}}" mode="aspectFit" data-target="last_frame" catchtap="previewFrame" aria-label="预览尾帧" />
           <view wx:else class="frame-empty"><text class="plus">+</text><text>尾帧图片</text></view>
-          <view wx:if="{{last_frame_media_id}}" class="frame-tag" data-target="last_frame" catchtap="chooseMaterial" aria-role="button" aria-label="更换尾帧"><text>尾帧</text><mini-icon name="edit" size="11px" /></view>
+          <view wx:if="{{last_frame_media_id}}" class="frame-tag" data-target="last_frame" data-type="image" catchtap="chooseMaterial" aria-role="button" aria-label="更换尾帧"><text>尾帧</text><mini-icon name="edit" size="11px" /></view>
           <text wx:if="{{last_frame_media_id}}" class="remove" data-target="last_frame" catchtap="removeFrame">×</text>
         </view>
       </view>
@@ -57,12 +57,17 @@
     <view wx:else class="section-block">
       <view class="section-heading"><text>参考素材</text><text class="reference-count">{{references.length}} / {{limits.total_max}}</text></view>
       <view class="visual-references">
-        <view wx:if="{{references.length < limits.total_max}}" class="reference-add" data-target="reference" bindtap="chooseMaterial" aria-role="button" aria-label="添加图片、视频或音频"><text class="plus">+</text><text>添加图片、视频或音频</text></view>
+        <view wx:if="{{references.length < limits.total_max}}" class="reference-upload-actions" aria-label="添加参考素材">
+          <button wx:if="{{capabilities.image_upload_enabled !== false}}" class="reference-upload-action" data-target="reference" data-type="image" bindtap="chooseMaterial" disabled="{{choosingMedia || uploadingMedia}}"><text class="plus">+</text><text>图片</text></button>
+          <button wx:if="{{capabilities.media_upload_enabled !== false}}" class="reference-upload-action" data-target="reference" data-type="video" bindtap="chooseMaterial" disabled="{{choosingMedia || uploadingMedia}}"><text class="plus">+</text><text>视频</text></button>
+          <button wx:if="{{capabilities.media_upload_enabled !== false}}" class="reference-upload-action" data-target="reference" data-type="audio" bindtap="chooseMaterial" disabled="{{choosingMedia || uploadingMedia}}"><text class="plus">+</text><text>音频</text></button>
+          <text wx:if="{{capabilities.image_upload_enabled === false && capabilities.media_upload_enabled === false}}" class="reference-upload-unavailable">{{capabilities.media_disabled_reason || '当前素材上传暂不可用'}}</text>
+        </view>
         <block wx:for="{{references}}" wx:key="media_id">
           <view wx:if="{{item.media_type === 'image' || item.media_type === 'video'}}" class="reference-visual">
             <view class="reference-preview">
               <image wx:if="{{item.media_type === 'image' && item.preview_url}}" src="{{item.preview_url}}" mode="aspectFill" data-id="{{item.media_id}}" catchtap="previewReference" />
-              <video wx:elif="{{item.media_type === 'video' && item.media_url && !item.preview_error && !mediaTarget && !libraryTab && !inlinePreviewVisible}}" id="{{item.video_dom_id}}" src="{{item.media_url}}" poster="{{item.preview_url}}" controls="{{true}}" show-center-play-btn="{{true}}" object-fit="cover" data-id="{{item.media_id}}" bindplay="onReferenceVideoPlay" binderror="mediaPreviewError" />
+              <video wx:elif="{{item.media_type === 'video' && item.media_url && !item.preview_error && !libraryTab && !inlinePreviewVisible}}" id="{{item.video_dom_id}}" src="{{item.media_url}}" poster="{{item.preview_url}}" controls="{{true}}" show-center-play-btn="{{true}}" object-fit="cover" data-id="{{item.media_id}}" bindplay="onReferenceVideoPlay" binderror="mediaPreviewError" />
               <view wx:else class="preview-fallback">{{item.preview_error ? '视频预览暂不可用' : (item.media_type === 'video' ? '视频暂无可用预览' : '图片预览加载失败')}}</view>
               <text class="reference-tag">{{item.media_type === 'video' ? '视频' : '图片'}} {{item.display_index}}{{item.duration ? ' · ' + item.duration + '秒' : ''}}</text>
               <text class="remove" data-id="{{item.media_id}}" catchtap="removeReference">×</text>
@@ -81,6 +86,11 @@
       </block>
     </view>
 
+    <view wx:if="{{choosingMedia || uploadingMedia}}" class="media-upload-state" aria-live="polite">
+      <text>{{choosingMedia ? '正在打开素材选择…' : '正在上传素材 ' + mediaUploadProgress + '%'}}</text>
+      <text wx:if="{{uploadingMedia}}" class="media-upload-cancel" bindtap="cancelMediaUpload" role="button">取消</text>
+    </view>
+    <text wx:if="{{mediaUploadError}}" class="media-error">{{mediaUploadError}}</text>
     <text wx:if="{{audioPreviewError}}" class="media-error">{{audioPreviewError}}</text>
 
     <view class="section-block settings-section">
@@ -108,7 +118,7 @@
 
     <view class="draft-row">
       <input class="draft-name" maxlength="60" value="{{name}}" data-field="name" bindinput="inputField" placeholder="创作名称（选填）" />
-      <button class="draft-save" bindtap="saveDraft" loading="{{saving}}" disabled="{{inlineBatchId || loading || draftLoading || draftLoadError || saving || quoting || submitting || polishing}}">存草稿</button>
+      <button class="draft-save" bindtap="saveDraft" loading="{{saving}}" disabled="{{inlineBatchId || loading || draftLoading || draftLoadError || saving || quoting || submitting || polishing || choosingMedia || uploadingMedia}}">存草稿</button>
       <text class="form-link" bindtap="openRecords" role="button">创作记录</text>
     </view>
 
@@ -123,10 +133,8 @@
       <text wx:else class="bottom-hint {{quoteReady ? 'price-ready' : ''}} {{quoteStatus === 'error' ? 'price-retry' : ''}}" bindtap="retryQuote" aria-live="polite">{{durationPreviewLabel ? '松手后更新报价' : quoteHint}}</text>
       <button wx:if="{{inlineBatchId && inlineResultCollapsed}}" class="quote-button" bindtap="expandInlineResult">查看进度</button>
       <button wx:elif="{{inlineBatchId}}" class="quote-button" bindtap="closeInlineResult">继续创作</button>
-      <button wx:else class="quote-button" bindtap="generateVideo" loading="{{submitting}}" disabled="{{saving || quoting || submitting || polishing || submissionUncertain || durationPreviewLabel || !quoteReady || !capabilities.enabled || !selectedModeEnabled}}">生成视频</button>
+      <button wx:else class="quote-button" bindtap="generateVideo" loading="{{submitting}}" disabled="{{saving || quoting || submitting || polishing || choosingMedia || uploadingMedia || submissionUncertain || durationPreviewLabel || !quoteReady || !capabilities.enabled || !selectedModeEnabled}}">生成视频</button>
     </view>
-
-    <material-sheet wx:if="{{mediaTarget}}" target="{{mediaTarget}}" capabilities="{{capabilities}}" bind:selected="selectMaterial" bind:close="closeMaterial" />
 
     <view wx:if="{{libraryTab}}" class="library-mask" bindtap="closeLibrary">
       <view class="library-sheet" role="dialog" aria-label="{{libraryTab === 'prompts' ? '我的提示词' : '创作记录'}}" catchtap="ignoreLibraryTap">

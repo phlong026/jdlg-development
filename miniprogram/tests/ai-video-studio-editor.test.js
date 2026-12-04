@@ -453,7 +453,10 @@ test('editor markup follows the confirmed two-tab workspace with the connected A
   assert.equal(config.navigationBarTitleText, 'AI 视频');
   assert.match(markup, />文生 \/ 图生</);
   assert.match(markup, />参考生视频</);
-  assert.match(markup, /material-sheet/);
+  assert.doesNotMatch(markup, /material-sheet|我的素材/);
+  assert.match(markup, /data-type="image"[^>]+bindtap="chooseMaterial"/);
+  assert.match(markup, /data-type="video"[^>]+bindtap="chooseMaterial"/);
+  assert.match(markup, /data-type="audio"[^>]+bindtap="chooseMaterial"/);
   assert.match(markup, /我的提示词/);
   assert.match(markup, /inline-result/);
   assert.ok(markup.indexOf('prompt-box') < markup.indexOf('画面素材'));
@@ -463,6 +466,8 @@ test('editor markup follows the confirmed two-tab workspace with the connected A
   assert.match(markup, /bindtap="startPolish"/);
   assert.doesNotMatch(markup, /bindtap="polishUnavailable"/);
   assert.match(markup, />生成视频</);
+  assert.match(markup, /class="draft-save"[^>]+disabled="[^"]*choosingMedia \|\| uploadingMedia/);
+  assert.match(markup, /class="quote-button"[^>]+disabled="[^"]*choosingMedia \|\| uploadingMedia/);
   assert.doesNotMatch(markup, /查看报价|确认并生成/);
   assert.match(markup, /<video/);
   assert.match(markup, /display_index/);
@@ -472,8 +477,8 @@ test('editor markup follows the confirmed two-tab workspace with the connected A
   assert.match(style, /#fbfaf7/i);
   assert.match(style, /#9e6939/i);
   assert.match(style, /\.frame-slot::before\s*\{[^}]*padding-top:\s*177\.7778%/);
-  assert.match(style, /\.reference-add\s*\{[^}]*min-height:\s*112rpx/);
-  const referenceAdd = markup.indexOf('class="reference-add"');
+  assert.match(style, /\.reference-upload-action\s*\{[^}]*min-height:\s*88rpx/);
+  const referenceAdd = markup.indexOf('class="reference-upload-actions"');
   assert.ok(referenceAdd >= 0 && referenceAdd < markup.indexOf('class="reference-visual"'));
   assert.ok(referenceAdd < markup.indexOf('class="audio-reference"'));
   assert.match(style, /\.frame-image,\.frame-empty\s*\{[^}]*position:\s*absolute[^}]*inset:\s*0/);

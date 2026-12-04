@@ -131,6 +131,7 @@ test('cancel and account changes suppress old uploads, selections and cross-acco
   assert.equal(picker, undefined);
   h.instance.chooseUpload(event({ type: 'image' }));
   picker.success({ tempFiles: [{ tempFilePath: '/native/photo' }] });
+  await tick();
   h.instance.cancelUpload();
   assert.equal(cancelled, 1);
   progress({ progress: 90 });
@@ -228,10 +229,14 @@ test('local reference upload can select an image, video or recording from WeChat
     });
     h.instance.chooseUpload(event({ type }));
     if (type !== 'audio') {
-      assert.ok(menu.itemList.includes('从微信聊天文件选择'));
-      menu.success({ tapIndex: 1 });
+      assert.ok(menu.itemList.includes('从微信文件选择'));
+      menu.success({ tapIndex: type === 'image' ? 2 : 1 });
     } else {
       assert.ok(picker.extension.includes('m4a'));
+    }
+    if (type === 'image') {
+      assert.ok(picker.extension.includes('heic'));
+      assert.ok(picker.extension.includes('HEIC'));
     }
     picker.success({ tempFiles: [{ path: '/chat/file', name: '素材', size: 8000 }] });
     await tick();
@@ -240,7 +245,28 @@ test('local reference upload can select an image, video or recording from WeChat
   }
 });
 
-test('oversize image shows a readable limit before the upload starts', () => {
+test('an ordinary image sent in chat is selectable separately from a WeChat file', async () => {
+  let menu, picker;
+  const h = runtime({
+    target: 'reference', capabilities: { image_upload_enabled: true },
+    native: {
+      showActionSheet(options) { menu = options; },
+      chooseMedia() { assert.fail('wrong source'); },
+      chooseMessageFile(options) { picker = options; },
+    },
+    api: { uploadMedia: () => ({ promise: Promise.resolve(media('chat-image', 'image')), cancel() {} }) },
+  });
+  h.instance.chooseUpload(event({ type: 'image' }));
+  assert.deepEqual(plain(menu.itemList), ['从相册或相机选择', '从微信聊天图片选择', '从微信文件选择']);
+  menu.success({ tapIndex: 1 });
+  assert.equal(picker.type, 'image');
+  assert.equal(picker.extension, undefined);
+  picker.success({ tempFiles: [{ path: '/chat/photo.jpg', size: 1024 }] });
+  await tick();
+  assert.equal(h.events[0].detail.item.media_id, 'chat-image');
+});
+
+test('oversize image shows a readable limit before the upload starts', async () => {
   let picker;
   const h = runtime({
     capabilities: { image_upload_enabled: true },
@@ -250,6 +276,50 @@ test('oversize image shows a readable limit before the upload starts', () => {
   h.instance.chooseUpload(event({ type: 'image' }));
   assert.deepEqual(plain(picker.sizeType), ['compressed']);
   picker.success({ tempFiles: [{ tempFilePath: '/large/image', size: (10 << 20) + 1 }] });
+  await tick();
   assert.match(h.instance.data.uploadError, /10 MB/);
   assert.equal(h.instance.data.choosing, false);
+});
+
+test('a high-resolution photo is resized once without cropping before upload', async () => {
+  let picker, compression, uploadedPath;
+  const h = runtime({
+    capabilities: { image_upload_enabled: true },
+    native: {
+      chooseMedia(options) { picker = options; },
+      getImageInfo(options) {
+        options.success(options.src === '/camera/48mp.jpg' ? { width: 8000, height: 6000 } : { width: 7211, height: 5408 });
+      },
+      compressImage(options) { compression = options; options.success({ tempFilePath: '/camera/48mp-compressed.jpg' }); },
+      getFileInfo(options) { options.success({ size: 8 << 20 }); },
+    },
+    api: {
+      uploadMedia(path) {
+        uploadedPath = path;
+        return { promise: Promise.resolve(media('resized-photo', 'image')), cancel() {} };
+      },
+    },
+  });
+  h.instance.chooseUpload(event({ type: 'image' }));
+  picker.success({ tempFiles: [{ tempFilePath: '/camera/48mp.jpg', size: 9 << 20 }] });
+  await tick();
+  await tick();
+  assert.equal(compression.src, '/camera/48mp.jpg');
+  assert.equal(compression.compressedWidth, 7211);
+  assert.equal(compression.compressedHeight, undefined);
+  assert.equal(uploadedPath, '/camera/48mp-compressed.jpg');
+});
+
+test('cancelling the native image picker finishes quietly without uploading', async () => {
+  let picker;
+  const h = runtime({
+    capabilities: { image_upload_enabled: true },
+    native: { chooseMedia(options) { picker = options; } },
+    api: { uploadMedia() { assert.fail('cancelled input sent'); } },
+  });
+  h.instance.chooseUpload(event({ type: 'image' }));
+  picker.fail({ errMsg: 'chooseMedia:fail cancel' });
+  await tick();
+  assert.equal(h.instance.data.choosing, false);
+  assert.equal(h.instance.data.uploadError, '');
 });

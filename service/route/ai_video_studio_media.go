@@ -57,8 +57,11 @@ func inspectStudioMedia(ctx context.Context, data []byte, _ string) (studioMedia
 			return info, errors.New("图片不能超过10MB")
 		}
 		config, _, err := image.DecodeConfig(bytes.NewReader(data))
-		if err != nil || config.Width < 1 || config.Height < 1 || int64(config.Width)*int64(config.Height) > 40000000 {
+		if err != nil || config.Width < 1 || config.Height < 1 {
 			return info, errors.New("图片尺寸或结构无效")
+		}
+		if int64(config.Width) > 40000000/int64(config.Height) {
+			return info, errors.New("图片超过 4000 万像素，请缩小后再上传")
 		}
 		if _, _, err = image.Decode(bytes.NewReader(data)); err != nil {
 			return info, errors.New("图片不完整")
@@ -162,6 +165,21 @@ func studioInputMIME(data []byte) string {
 }
 
 func prepareStudioUpload(ctx context.Context, data []byte) ([]byte, studioMediaInspection, error) {
+	if isWorkbenchHEIF(data) {
+		if len(data) > workbenchImageMaxBytes {
+			return nil, studioMediaInspection{}, &tracking.Error{Status: http.StatusRequestEntityTooLarge, Message: "图片不能超过 10 MB，请压缩后再上传"}
+		}
+		jpegData, err := convertWorkbenchHEIF(ctx, bytes.NewReader(data))
+		if err != nil {
+			var reason *tracking.Error
+			if errors.As(err, &reason) {
+				return nil, studioMediaInspection{}, reason
+			}
+			log.Printf("[ai-video-studio] operation=convert_heif error_type=%T", err)
+			return nil, studioMediaInspection{}, &tracking.Error{Status: http.StatusServiceUnavailable, Message: "照片转换暂不可用，请转为 JPG 后重试"}
+		}
+		data = jpegData
+	}
 	info, err := inspectStudioMedia(ctx, data, "")
 	if err != nil {
 		return nil, info, err
@@ -351,6 +369,11 @@ func registerAIVideoStudioMediaRoutes(g *gin.RouterGroup, store *model.AIVideoSt
 		}
 		data, info, err := prepareStudioUpload(c.Request.Context(), data)
 		if err != nil {
+			var reason *tracking.Error
+			if errors.As(err, &reason) {
+				studioError(c, reason.Status, reason.Message)
+				return
+			}
 			studioError(c, 422, err.Error())
 			return
 		}
@@ -361,6 +384,10 @@ func registerAIVideoStudioMediaRoutes(g *gin.RouterGroup, store *model.AIVideoSt
 		name := strings.TrimSpace(c.PostForm("original_name"))
 		if name == "" {
 			name = header.Filename
+		}
+		ext := filepath.Ext(name)
+		if info.MIME == "image/jpeg" && (strings.EqualFold(ext, ".heic") || strings.EqualFold(ext, ".heif")) {
+			name = strings.TrimSuffix(name, ext) + ".jpg"
 		}
 		item, err := persistStudioMedia(c.Request.Context(), media, svc, GetTokenUserID(c), strings.ReplaceAll(uuid.NewString(), "-", ""), name, "", data, info)
 		if err != nil {

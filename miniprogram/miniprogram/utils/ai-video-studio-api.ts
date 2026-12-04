@@ -175,15 +175,29 @@ function uploadMedia(filePath, onProgress, options = {}) {
         if (token !== currentToken()) { reject(Object.assign(new Error('账号已切换，请重新进入'), { staleAccount: true })); return; }
         let data;
         try { data = typeof response.data === 'string' ? JSON.parse(response.data || '{}') : response.data || {}; }
-        catch (_) {
-          const message = response.statusCode === 413 ? '素材请求超过上传上限，请选择 50 MB 以内的文件' : '素材上传响应无法读取，请稍后重试';
-          reject(Object.assign(new Error(message), { statusCode: response.statusCode }));
+        catch (_) { data = null; }
+        if (response.statusCode === 413) {
+          const limit = options.type === 'image' ? '图片请压缩至 10 MB 以内再上传' : '请选择 50 MB 以内的文件';
+          reject(Object.assign(new Error(limit), { statusCode: 413 }));
+          return;
+        }
+        if (!data || typeof data !== 'object' || (response.statusCode < 400 && typeof data.code !== 'number')) {
+          reject(Object.assign(new Error('素材上传响应无法读取，请稍后重试'), { statusCode: response.statusCode }));
           return;
         }
         if (response.statusCode >= 200 && response.statusCode < 300 && data.code === 0) resolve(data.data || {});
         else reject(Object.assign(new Error(data.msg || '素材上传失败'), { statusCode: response.statusCode, code: data.code }));
       },
-      fail(error) { reject(Object.assign(new Error(/abort/i.test(String(error && error.errMsg || '')) ? '已取消上传' : (error && error.errMsg || '素材上传失败')), { cancelled: /abort/i.test(String(error && error.errMsg || '')) })); },
+      fail(error) {
+        const detail = String(error && error.errMsg || '');
+        const cancelled = /abort|cancel/i.test(detail);
+        let message = '上传未完成，请检查网络后重试';
+        if (cancelled) message = '已取消上传';
+        else if (/timeout/i.test(detail)) message = '素材上传超时，请检查网络后重试';
+        else if (/no such file|file not found|file does not exist/i.test(detail)) message = '临时文件已失效，请重新选择';
+        else if (/domain list|合法域名/i.test(detail)) message = '微信未允许访问上传域名，请联系管理员';
+        reject(Object.assign(new Error(message), { cancelled }));
+      },
     });
     if (task && task.onProgressUpdate && onProgress) task.onProgressUpdate(onProgress);
   });

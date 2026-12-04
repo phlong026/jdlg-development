@@ -3,6 +3,7 @@
 
 const api = require('../../utils/ai-video-studio-api');
 const rules = require('../../utils/ai-video-studio');
+const { pickStudioUpload } = require('../../utils/ai-video-studio-upload-picker');
 const DEFAULT_DURATIONS = Array.from({ length: 12 }, (_, index) => index + 4);
 
 function mediaPreview(item, type) {
@@ -35,12 +36,16 @@ Page({
     ratioLabel: '16:9', resolutionLabel: '768P', durationLabel: '5秒', durationPreviewLabel: '', quantityLabel: '1条',
     quote: null, quoteReady: false, quoteStatus: 'incomplete', quoteHint: '完善内容后显示预计费用',
     playingAudioID: '', loadingAudioID: '', audioPreviewError: '',
-    mediaTarget: '', inlineBatchId: '', inlineResultCollapsed: false, inlinePreviewVisible: false, polishTask: null,
+    choosingMedia: false, uploadingMedia: false, mediaUploadProgress: 0, mediaUploadError: '',
+    inlineBatchId: '', inlineResultCollapsed: false, inlinePreviewVisible: false, polishTask: null,
     libraryTab: '', libraryItems: [], libraryLoading: false, libraryError: '', libraryMore: false,
   },
 
   onLoad(options) {
+    this.cancelMediaUpload(true);
     this._sessionEpoch = (this._sessionEpoch || 0) + 1;
+    this._quoteEpoch = (this._quoteEpoch || 0) + 1;
+    this._quoteRequest = null;
     this._unloaded = false;
     this._visible = true;
     this.options = options || {};
@@ -54,7 +59,8 @@ Page({
     this.setData({
       saving: false, quoting: false, submitting: false, polishing: false,
       draftLoading: !!this.options.draft_id, draftLoadError: '',
-      mediaTarget: '', inlineBatchId: '', inlineResultCollapsed: false, inlinePreviewVisible: false, polishTask: null, libraryTab: '',
+      choosingMedia: false, uploadingMedia: false, mediaUploadProgress: 0, mediaUploadError: '',
+      inlineBatchId: '', inlineResultCollapsed: false, inlinePreviewVisible: false, polishTask: null, libraryTab: '',
     });
     try { if (api.pendingPolish && api.pendingPolish()) this.setData({ polishPending: true }); }
     catch (_) { /* Account profile loading must not prevent draft editing. */ }
@@ -63,6 +69,7 @@ Page({
     this.load();
   },
   onUnload() {
+    this.cancelMediaUpload(true);
     this._previewEpoch = (this._previewEpoch || 0) + 1;
     this.stopAudioPreview(true);
     this._unloaded = true;
@@ -76,7 +83,8 @@ Page({
     if (this._token && this._token !== String(wx.getStorageSync('token') || '')) {
       this._previewEpoch = (this._previewEpoch || 0) + 1;
       this.stopAudioPreview(true);
-      this.setData({ mediaTarget: '', inlineBatchId: '', inlinePreviewVisible: false, polishTask: null, libraryTab: '' });
+      this.cancelMediaUpload(true);
+      this.setData({ inlineBatchId: '', inlinePreviewVisible: false, polishTask: null, libraryTab: '' });
       return;
     }
     if (returning && !this.data.quote && !this.data.polishing) this.scheduleAutoQuote();
@@ -205,6 +213,7 @@ Page({
   switchTab(event) {
     const tab = event.currentTarget.dataset.tab;
     if (!['creation', 'reference'].includes(tab) || tab === this.data.activeTab) return;
+    this.cancelMediaUpload(true);
     this.stopAudioPreview(true);
     this._tabStates[this.data.activeTab] = this.captureTab(this.data.activeTab);
     const saved = this._tabStates[tab] || this.defaultTab(tab);
@@ -301,21 +310,82 @@ Page({
 
   chooseMaterial(event) {
     const target = event.currentTarget.dataset.target;
-    if (!this.current() || !['first_frame', 'last_frame', 'reference'].includes(target)) return;
+    const type = event.currentTarget.dataset.type || 'image';
+    if (!this.current() || !['first_frame', 'last_frame', 'reference'].includes(target)
+      || !['image', 'video', 'audio'].includes(type) || (target !== 'reference' && type !== 'image')) return;
+    if ((this.data.activeTab === 'reference') !== (target === 'reference')) return;
+    if (this.data.draftLoading || this.data.submitting || this.data.inlineBatchId) {
+      wx.showToast({ title: this.data.draftLoading ? '请等待草稿恢复完成' : '请先完成当前生成任务', icon: 'none' });
+      return;
+    }
     if (target === 'last_frame' && !this.data.first_frame_media_id) {
       wx.showToast({ title: '请先添加首帧图片', icon: 'none' });
       return;
     }
+    const enabled = type === 'image' ? this.data.capabilities.image_upload_enabled : this.data.capabilities.media_upload_enabled;
+    if (enabled === false) {
+      wx.showToast({ title: this.data.capabilities.media_disabled_reason || '当前素材上传暂不可用', icon: 'none' });
+      return;
+    }
+    if (this._mediaPicker || this._mediaUpload) {
+      wx.showToast({ title: '请等待当前素材处理完成', icon: 'none' });
+      return;
+    }
     this.stopAudioPreview(true);
-    this.setData({ mediaTarget: target });
+    const picker = { session: this.session(), target, type, tab: this.data.activeTab };
+    this._mediaPicker = picker;
+    this._quoteEpoch = (this._quoteEpoch || 0) + 1;
+    if (this._quoteTimer) clearTimeout(this._quoteTimer);
+    this._quoteTimer = null;
+    this.setData({
+      choosingMedia: true, uploadingMedia: false, mediaUploadError: '', quote: null, quoteReady: false,
+      quoteStatus: 'waiting', quoteHint: '素材选择完成后更新价格',
+    });
+    const current = () => this._mediaPicker === picker && this.ownsSession(picker.session) && this.data.activeTab === picker.tab;
+    pickStudioUpload(wx, type, current,
+      file => { if (current()) this.uploadMaterial(picker, file); },
+      error => {
+        if (!current()) return;
+        this._mediaPicker = null;
+        this.setData({ choosingMedia: false, mediaUploadError: error || '' });
+        this.scheduleAutoQuote();
+      },
+    );
   },
-  closeMaterial() { this.setData({ mediaTarget: '' }); },
-  selectMaterial(event) {
-    const { target, item } = event.detail || {};
-    if (!this.current() || !target || target !== this.data.mediaTarget) return;
-    if ((this.data.activeTab === 'reference') !== (target === 'reference')) return;
-    this.closeMaterial();
-    this.applyMaterial(target, item);
+  async uploadMaterial(picker, file) {
+    if (this._mediaPicker !== picker || !this.ownsSession(picker.session)) return;
+    this._mediaPicker = null;
+    const upload = { picker, operation: null };
+    this._mediaUpload = upload;
+    const current = () => this._mediaUpload === upload && this.ownsSession(picker.session) && this.data.activeTab === picker.tab;
+    this.setData({ choosingMedia: false, uploadingMedia: true, mediaUploadProgress: 0, mediaUploadError: '' });
+    try {
+      upload.operation = api.uploadMedia(file.tempFilePath || file.path, progress => {
+        if (current()) this.setData({ mediaUploadProgress: Math.max(0, Math.min(100, Number(progress.progress) || 0)) });
+      }, { type: picker.type, name: file.name });
+      const item = await upload.operation.promise;
+      if (!current()) return;
+      if (!item || !String(item.media_id || '').trim() || (item.media_type || item.kind) !== picker.type) throw new Error('上传结果无法选用，请重新上传');
+      this._mediaUpload = null;
+      this.setData({ uploadingMedia: false, mediaUploadProgress: 0, mediaUploadError: '' });
+      this.applyMaterial(picker.target, item);
+    } catch (error) {
+      if (!current()) return;
+      this._mediaUpload = null;
+      this.setData({ uploadingMedia: false, mediaUploadProgress: 0, mediaUploadError: error?.message || '素材上传失败，请重试' });
+      this.scheduleAutoQuote();
+    }
+  },
+  cancelMediaUpload(silent) {
+    this._mediaPicker = null;
+    const upload = this._mediaUpload;
+    this._mediaUpload = null;
+    try { if (upload?.operation) upload.operation.cancel(); } catch (_) { /* Cancellation is best-effort. */ }
+    if (!this._unloaded && this.setData) this.setData({
+      choosingMedia: false, uploadingMedia: false, mediaUploadProgress: 0,
+      mediaUploadError: silent === true ? '' : '已取消上传',
+    });
+    if (silent !== true && this._visible !== false) this.scheduleAutoQuote();
   },
   applyMaterial(target, source) {
     if (!this.current() || !source || !source.media_id) return;
@@ -487,7 +557,8 @@ Page({
     return api.createDraft(input);
   },
   async saveDraft() {
-    if (this.data.inlineBatchId || this.data.draftLoading || this.data.draftLoadError || this.data.saving || this.data.quoting || this.data.submitting || this.data.polishing) return null;
+    if (this.data.inlineBatchId || this.data.draftLoading || this.data.draftLoadError || this.data.saving || this.data.quoting || this.data.submitting || this.data.polishing
+      || this.data.choosingMedia || this.data.uploadingMedia) return null;
     const session = this.session();
     const version = this._editVersion || 0;
     this.setData({ saving: true, error: '', notice: '' });
@@ -513,7 +584,8 @@ Page({
       && (!capabilities.durations_by_resolution || !!durations?.includes(duration));
   },
   generationReady() {
-    return !this.data.inlineBatchId && !this.data.durationPreviewLabel && !!this.data.capabilities.enabled && !!this.data.selectedModeEnabled && this.pricedParametersAvailable()
+    return !this.data.inlineBatchId && !this.data.durationPreviewLabel && !this.data.choosingMedia && !this.data.uploadingMedia
+      && !!this.data.capabilities.enabled && !!this.data.selectedModeEnabled && this.pricedParametersAvailable()
       && rules.validateCreation(this.validationInput(), this.data.capabilities).ok;
   },
   scheduleAutoQuote() {
@@ -550,33 +622,50 @@ Page({
   async refreshQuote() {
     if (!this.generationReady() || this.data.quoting || this.data.saving || this.data.submitting || this.data.polishing || this._visible === false) return null;
     const session = this.session();
+    const quoteEpoch = this._quoteEpoch || 0;
+    const request = {};
+    this._quoteRequest = request;
+    const ownsRequest = () => this.ownsSession(session) && this._quoteRequest === request;
+    const finishStale = () => {
+      if (!ownsRequest()) return;
+      this._quoteRequest = null;
+      this.setData({ quoting: false, quote: null, quoteReady: false });
+      if (!this.data.choosingMedia && !this.data.uploadingMedia) this.scheduleAutoQuote();
+    };
     const version = this._editVersion || 0;
     const frozenInput = this.draftInput();
     const frozenFingerprint = rules.billableFingerprint(frozenInput);
     this.setData({ quoting: true, quoteReady: false, quoteStatus: 'loading', quoteHint: '价格计算中…', error: '' });
     try {
       const saved = await this.persistDraft();
-      if (!this.ownsSession(session)) return;
+      if (!this.ownsSession(session)) return null;
       this._savedEditVersion = version;
       this.setData({ draft_id: saved.draft_id, revision: saved.revision });
-      if (version !== (this._editVersion || 0)) {
-        this.setData({ quoting: false, quote: null, quoteReady: false });
-        this.scheduleAutoQuote();
+      if (this._quoteRequest !== request || quoteEpoch !== (this._quoteEpoch || 0) || version !== (this._editVersion || 0)) {
+        finishStale();
         return null;
       }
       const quote = await api.quote({ draft_id: saved.draft_id, expected_revision: saved.revision });
-      if (!this.ownsSession(session)) return;
-      if (version !== (this._editVersion || 0) || frozenFingerprint !== rules.billableFingerprint(this.draftInput())) {
-        this.setData({ quoting: false, quote: null, quoteReady: false });
-        this.scheduleAutoQuote();
+      if (!this.ownsSession(session)) return null;
+      if (this._quoteRequest !== request || quoteEpoch !== (this._quoteEpoch || 0)
+        || version !== (this._editVersion || 0) || frozenFingerprint !== rules.billableFingerprint(this.draftInput())) {
+        finishStale();
         return null;
       }
       quote.client_fingerprint = frozenFingerprint;
       quote.expires_label = String(quote.expires_at || '').replace('T', ' ').slice(0, 16);
+      this._quoteRequest = null;
       this.setData({ quoting: false, draft_id: saved.draft_id, revision: saved.revision, quote, quoteReady: true, quoteStatus: 'ready', quoteHint: `预计 ${quote.total_stones} 灵石` });
       return quote;
     } catch (error) {
-      if (this.ownsSession(session)) this.setData({ quoting: false, quote: null, quoteReady: false, quoteStatus: 'error', quoteHint: '价格加载失败，点击重试', error: error.message || '报价获取失败' });
+      if (quoteEpoch !== (this._quoteEpoch || 0)) {
+        finishStale();
+        return null;
+      }
+      if (ownsRequest()) {
+        this._quoteRequest = null;
+        this.setData({ quoting: false, quote: null, quoteReady: false, quoteStatus: 'error', quoteHint: '价格加载失败，点击重试', error: error.message || '报价获取失败' });
+      }
       return null;
     }
   },
@@ -639,6 +728,7 @@ Page({
   },
   async startPolish() {
     if (this.data.polishing || this.data.saving || this.data.quoting || this.data.submitting) return;
+    if (this.data.choosingMedia || this.data.uploadingMedia) { this.setData({ error: '请等待素材上传完成后再润色' }); return; }
     let pending = false;
     try { pending = !!(api.pendingPolish && api.pendingPolish()); } catch (_) { pending = !!this.data.polishPending; }
     if (this.data.polishPending || pending) { await this.checkPolishPending(); return; }
@@ -700,6 +790,7 @@ Page({
   },
   async generateVideo() {
     if (this.data.inlineBatchId) return;
+    if (this.data.choosingMedia || this.data.uploadingMedia) { this.setData({ error: '请等待素材上传完成后再生成视频' }); return; }
     if (this.data.submissionUncertain) {
       this.setData({ error: '提交结果待确认，请先到创作记录核对，避免重复扣费。' });
       return;
@@ -713,7 +804,7 @@ Page({
     await this.submit();
   },
   async submit() {
-    if (this.data.inlineBatchId || this.data.submitting || !rules.isQuoteUsable(this.data.quote, this.draftInput())) { this.setData({ quote: null, error: '输入或报价已变化，请重新获取报价' }); return; }
+    if (this.data.inlineBatchId || this.data.submitting || this.data.choosingMedia || this.data.uploadingMedia || !rules.isQuoteUsable(this.data.quote, this.draftInput())) { this.setData({ quote: null, quoteReady: false, error: '输入或报价已变化，请重新获取报价' }); return; }
     const built = rules.buildBatchRequest({ draft_id: this.data.draft_id, revision: this.data.revision }, this.data.quote, api.idempotencyKey);
     if (!built.ok) { this.setData({ error: built.message }); return; }
     const session = this.session();
@@ -887,6 +978,7 @@ Page({
       if (!discard || !this.ownsSession(owner) || this._libraryEpoch !== epoch ||
         this.data.draftLoading || this.data.saving || this.data.quoting || this.data.submitting || this.data.polishing) return;
     }
+    if (tab === 'drafts' || tab === 'batches') this.cancelMediaUpload(true);
     this.closeLibrary();
     if (tab === 'prompts') {
       this.markEdited({ [this.data.activeTab === 'reference' ? 'reference_prompt' : 'prompt']: item.prompt });
