@@ -1,5 +1,7 @@
 # 复制公开合集
 
+本文对应已经发布的历史版本。在「内容创作 → 合集 → 同事合集」复制团队目录时，使用支持实时目录的接口。[团队合集复制规则](project-collections-api.md#53-失败复制与回滚)
+
 `POST /api/v1/miniprogram/workbench/project-collections/{id}/versions/{version}/copy` 接受 `owner_id` 和 `idempotency_key`，返回新建的合集草稿。目标归属必须属于当前签名账号的数据范围。请求重试使用同一个幂等键。
 
 草稿采用独立的合集 ID，仅引用该公开版本仍可访问的固定作品版本。原笔记、媒体、原作者和原合集不变。作品的公开资格在读、保存和发布时重新检查。私有资料、失效作品及原分享凭证不进入副本。

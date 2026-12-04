@@ -203,7 +203,7 @@ test('the detail shares the selected fixed version even after draft edits and hi
   assert.deepEqual(navigations, ['/pages/collectionreader/collectionreader?collection_id=third-a&collection_version=3']);
 });
 
-test('a root with children is blocked from local deletion and publication copy says it publishes the current level', () => {
+test('a root with children is blocked from local deletion and shares to the team through its own switch', () => {
   let deletes = 0;
   const { page } = runtime({ deleteCollection: async () => { deletes += 1; } });
   page.visible = true; page.account = 'designer-session'; page.epoch = 1;
@@ -212,9 +212,15 @@ test('a root with children is blocked from local deletion and publication copy s
   assert.equal(deletes, 0);
   assert.match(page.data.error, /先处理子合集/);
   const template = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxml'), 'utf8');
-  assert.match(template, /共享发布/);
+  const switchButton = template.match(/<button class="team-share-switch[^>]*>/)[0];
+  assert.match(switchButton, /bindtap="toggleTeamSharing"/);
+  assert.match(switchButton, /aria-pressed="\{\{folder\.team_shared\}\}"/);
+  assert.doesNotMatch(switchButton, /bindchange/);
+  assert.ok(switchButton.includes('{{busy || !!teamShareBusyID || !!dragID}}'));
+  assert.match(template, /wx:elif="\{\{!folder\.parent_id\}\}"/);
   assert.match(template, /标签管理/);
   assert.match(template, /新建子合集/);
+  assert.doesNotMatch(template, /共享发布|bindtap="previewCurrent"|bindtap="choosePublishScope"/);
 });
 
 test('renaming the active collection updates the visible target and breadcrumb', async () => {
@@ -637,4 +643,43 @@ test('dissolving a middle folder explains that its direct folders rise by exactl
   page.confirmDissolve(child);
   assert.match(modals[0].content, /1 个直属子合集将提升一级/);
   assert.doesNotMatch(modals[0].content, /根级/);
+});
+
+
+test('the detail summary and its child folders show readable counts with archived context', async () => {
+  const rootFolder = { ...collections[0], readable_count: 4, total_count: 5, items: [] };
+  const child = { ...collections[1], readable_count: 0, total_count: 5, items: [] };
+  const target = { collection_id: 'other-root', title: '另一个主合集', owner_id: 'owner-a', revision: 1, parent_id: '', readable_count: 3, total_count: 4, items: [] };
+  const { page } = runtime({ getCollection: async id => id === rootFolder.collection_id ? rootFolder : child, mediaURL: () => '' });
+  page.visible = true; page.account = 'designer-session'; page.epoch = 1;
+  page.setData({ collections: [rootFolder, child, target], ownerChoices: context.owner_choices });
+  await page.openManagement({ currentTarget: { dataset: { id: rootFolder.collection_id } } });
+  assert.equal(page.data.managementPublishTarget.countLabel, '4篇可读 · 5项归档');
+  assert.equal(page.data.managementPublishTarget.readableCount, 4);
+  assert.equal(page.data.managementFolderRows[0].count_label, '0篇可读 · 5项归档');
+  assert.equal(page.data.workTargets[0].count_label, '0篇可读 · 5项归档');
+  page.moveCollection(rootFolder);
+  assert.match(page.data.movePickerTargets.find(row => row.id === target.collection_id).description, /3篇可读 · 4项归档/);
+  const template = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxml'), 'utf8');
+  assert.match(template, /\{\{folder\.count_label\}\}/);
+  assert.match(template, /\{\{item\.count_label\}\}/);
+  assert.match(template, /\{\{managementPublishTarget\.countLabel\}\}/);
+  assert.doesNotMatch(template, /total_count\}\}篇/);
+});
+
+test('returning to the open directory refreshes deleted notes before showing its earlier contents', async () => {
+  const note = { content_id: 'one', content_version: 1, title: '已删除作品' };
+  let items = [note];
+  const current = () => ({ ...collections[0], items, aggregate_items: items, total_count: items.length });
+  const { page } = runtime({ workbenchContext: async () => context, listAllCollections: async () => ({ items: [current()] }),
+    getCollection: async () => current(), mediaURL: () => '' });
+  await page.onShow();
+  await page.openCollection({ currentTarget: { dataset: { id: 'root-a' } } });
+  assert.equal(page.data.managementItems.length, 1);
+  page.onHide();
+  items = [];
+  await page.onShow();
+  assert.equal(page.data.managing, true);
+  assert.equal(page.data.managementItems.length, 0);
+  assert.equal(page.data.managementCollection.total_count, 0);
 });

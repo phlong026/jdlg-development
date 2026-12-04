@@ -446,7 +446,13 @@
     "Audience": "neutral"
   },
   "pages/projectcollections/projectcollections": {
-    "Title": "项目合集管理",
+    "Title": "项目合集",
+    "Type": "excluded",
+    "Public": false,
+    "Audience": "neutral"
+  },
+  "pages/teamcollection/teamcollection": {
+    "Title": "团队合集阅读",
     "Type": "excluded",
     "Public": false,
     "Audience": "neutral"

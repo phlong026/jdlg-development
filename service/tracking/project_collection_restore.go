@@ -49,6 +49,10 @@ func (s *Service) RestoreProjectCollection(ctx context.Context, scope Scope, id 
 		}
 		now := s.Now().UTC()
 		c.Status = "draft"
+		// Legacy revoked records may still carry a grant. Restore always closes
+		// team sharing; the author must open the switch again deliberately.
+		c.TeamShared = false
+		c.teamOrganizationID = 0
 		c.RevokedThroughVersion = c.Version
 		c.Revision++
 		c.UpdatedAt = now

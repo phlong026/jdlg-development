@@ -10,24 +10,39 @@
 
     <block wx:elif="{{!editing && !managing}}">
       <view class="workspace-tabs"><button bindtap="goContentWorkbench">我的内容</button><text class="active">合集</text><button bindtap="goAssetLibrary">资料库</button></view>
-      <view wx:if="{{!pendingItem}}" class="collection-tabs" role="tablist">
-        <button class="collection-tab {{collectionTab !== 'others' ? 'active' : ''}}" data-tab="mine" bindtap="switchCollectionTab" role="tab" aria-selected="{{collectionTab !== 'others'}}">我的</button>
-        <button class="collection-tab {{collectionTab === 'others' ? 'active' : ''}}" data-tab="others" bindtap="switchCollectionTab" role="tab" aria-selected="{{collectionTab === 'others'}}">同事合集</button>
+      <view class="collection-bar">
+        <view wx:if="{{!pendingItem}}" class="collection-switch" role="tablist">
+          <button class="collection-tab {{collectionTab !== 'others' ? 'active' : ''}}" data-tab="mine" bindtap="switchCollectionTab" role="tab" aria-selected="{{collectionTab !== 'others'}}" aria-label="我的合集">我的</button>
+          <button class="collection-tab {{collectionTab === 'others' ? 'active' : ''}}" data-tab="others" bindtap="switchCollectionTab" role="tab" aria-selected="{{collectionTab === 'others'}}" aria-label="同事合集">同事合集</button>
+        </view>
+        <text wx:else class="pending-title">加入合集 · {{pendingItem.title}}</text>
+        <view wx:if="{{collectionTab !== 'others' && !pendingItem}}" class="bar-actions">
+          <button class="bar-text {{collectionSearchOpen ? 'active' : ''}}" bindtap="toggleCollectionSearch" aria-label="搜索合集">搜索</button>
+          <button class="bar-text {{collectionFiltersOpen ? 'active' : ''}}" bindtap="toggleCollectionFilters" aria-label="筛选与排序">筛选</button>
+          <button class="bar-new" bindtap="openQuickCreate" aria-label="新建合集">＋ 新建</button>
+        </view>
+        <view wx:elif="{{collectionTab === 'others' && !pendingItem}}" class="bar-actions">
+          <button class="bar-text {{discoverFiltersOpen || discoverMemberID ? 'active' : ''}}" bindtap="toggleDiscoverFilters" aria-label="筛选同事合集" aria-expanded="{{discoverFiltersOpen}}">筛选</button>
+        </view>
       </view>
       <block wx:if="{{collectionTab === 'others' && !pendingItem}}">
-        <view class="discover-filter">
-          <text>发布人</text>
-          <button class="discover-filter-button" bindtap="openDiscoverMemberPicker" disabled="{{discoverLoading || !!copyingCollectionID}}">{{discoverMemberName}} ›</button>
+        <view wx:if="{{discoverFiltersOpen}}" class="discover-bar">
+          <view class="discover-filter">
+            <text>发布人</text>
+            <button class="discover-filter-button" bindtap="openDiscoverMemberPicker" disabled="{{discoverLoading || !!copyingCollectionID}}" aria-label="选择合集发布人">{{discoverMemberName}} ›</button>
+            <button wx:if="{{discoverMemberID}}" class="discover-filter-clear" bindtap="clearDiscoverMemberFilter" disabled="{{discoverLoading || !!copyingCollectionID}}" aria-label="清除发布人筛选">×</button>
+          </view>
+          <view wx:if="{{ownerChoices.length}}" class="discover-owner">
+            <text>复制到</text>
+            <picker wx:if="{{ownerChoices.length > 1}}" range="{{ownerChoices}}" range-key="display_name" value="{{copyOwnerIndex}}" bindchange="setCopyOwner" disabled="{{!!copyingCollectionID}}" aria-label="选择复制目标">
+              <view>{{ownerChoices[copyOwnerIndex].display_name}} ›</view>
+            </picker>
+            <text wx:else>{{ownerChoices[copyOwnerIndex].display_name}}</text>
+          </view>
         </view>
-        <view wx:if="{{discoverItems.length && ownerChoices.length}}" class="discover-owner">
-          <text>复制到</text>
-          <picker wx:if="{{ownerChoices.length > 1}}" range="{{ownerChoices}}" range-key="display_name" value="{{copyOwnerIndex}}" bindchange="setCopyOwner" disabled="{{!!copyingCollectionID}}" aria-label="选择复制目标">
-            <view>{{ownerChoices[copyOwnerIndex].display_name}} ›</view>
-          </picker>
-          <text wx:else>{{ownerChoices[copyOwnerIndex].display_name}}</text>
-        </view>
-        <view wx:if="{{discoverLoading && !discoverItems.length}}" class="state" role="status">正在加载公开合集…</view>
-        <view wx:elif="{{discoverLoaded && !discoverItems.length && !discoverError}}" class="empty"><text class="empty-title">{{discoverMemberID ? '该成员暂无公开合集' : '本组织暂无其他成员的公开合集'}}</text></view>
+        <text wx:if="{{discoverItems.length}}" class="discover-hint">仅复制可转存的作品</text>
+        <view wx:if="{{discoverLoading && !discoverItems.length}}" class="state" role="status">正在加载同事合集…</view>
+        <view wx:elif="{{discoverLoaded && !discoverItems.length && !discoverError}}" class="empty"><text class="empty-title">{{discoverMemberID ? '该成员暂无共享合集' : '本组织暂无其他成员共享的合集'}}</text></view>
         <view wx:if="{{discoverCopyError}}" class="error" role="status">{{discoverCopyError}}</view>
         <view wx:for="{{discoverItems}}" wx:key="collection_id" class="discover-card">
           <view class="discover-card-main">
@@ -40,25 +55,27 @@
             <view class="discover-copy">
               <text class="discover-title">{{item.title}}</text>
               <text wx:if="{{item.description}}" class="discover-description">{{item.description}}</text>
-              <view class="discover-meta"><text class="discover-author">发布人：{{item.author_name}}</text><text>{{item.item_count}} 项</text><text wx:if="{{item.dateLabel}}">{{item.dateLabel}} 发布</text></view>
+              <view class="discover-meta"><text class="discover-author">{{(item.isTeamCollection || item.team_shared) ? '共享人' : '发布人'}}：{{item.author_name}}</text><text wx:if="{{item.isTeamCollection || item.team_shared}}">{{item.item_count}}篇可读</text><text wx:else>{{item.item_count}} 项</text><text wx:if="{{item.dateLabel}}">{{item.dateLabel}} {{(item.isTeamCollection || item.team_shared) ? '更新' : '发布'}}</text></view>
             </view>
           </view>
           <view class="discover-actions">
-            <button class="secondary" data-id="{{item.collection_id}}" data-version="{{item.version}}" bindtap="openReader">查看公开合集</button>
-            <button class="primary" data-id="{{item.collection_id}}" data-version="{{item.version}}" bindtap="copyDiscoveredCollection" disabled="{{!!copyingCollectionID || !ownerChoices.length}}" loading="{{copyingCollectionID === item.collection_id}}">复制到我的合集</button>
+            <button wx:if="{{item.isTeamCollection || item.team_shared}}" class="secondary" data-id="{{item.collection_id}}" bindtap="openTeamCollection">打开团队合集</button>
+            <button wx:elif="{{item.version}}" class="secondary" data-id="{{item.collection_id}}" data-version="{{item.version}}" bindtap="openReader">查看公开合集</button>
+            <button wx:else class="secondary" data-id="{{item.collection_id}}" bindtap="openTeamCollection">打开团队合集</button>
+            <button class="primary" data-id="{{item.collection_id}}" data-version="{{item.version}}" bindtap="copyDiscoveredCollection" disabled="{{!!copyingCollectionID || !ownerChoices.length}}" loading="{{copyingCollectionID === item.collection_id}}" aria-label="复制到我的合集，仅复制可转存的作品">复制到我的合集</button>
           </view>
         </view>
         <view wx:if="{{discoverError}}" class="error" role="status"><text>{{discoverError}}</text><button class="secondary" bindtap="retryDiscover" disabled="{{discoverLoading}}">重试</button></view>
         <button wx:elif="{{discoverCursor}}" class="load-more" bindtap="loadDiscoverMore" disabled="{{discoverLoading}}" loading="{{discoverLoading}}">加载更多</button>
       </block>
       <block wx:else>
-      <view class="collection-search"><text>⌕</text><input value="{{collectionSearch}}" bindinput="setCollectionSearch" placeholder="搜索合集" maxlength="30" /><button wx:if="{{collectionSearch}}" bindtap="clearCollectionSearch">×</button></view>
-      <view class="toolbar"><text wx:if="{{pendingItem}}" class="collection-count">{{pendingItem.title}}</text><text wx:else class="collection-heading">我的合集</text><button class="primary small-button" bindtap="openQuickCreate">＋ 新建合集</button></view>
-      <view wx:if="{{!pendingItem && collections.length}}" class="collection-list-controls">
+      <view wx:if="{{collectionSearchOpen && !pendingItem}}" class="collection-search"><text>⌕</text><input value="{{collectionSearch}}" bindinput="setCollectionSearch" placeholder="搜索合集" maxlength="30" /><button wx:if="{{collectionSearch}}" bindtap="clearCollectionSearch">×</button></view>
+      <view wx:if="{{collectionFiltersOpen && !pendingItem}}" class="collection-list-controls">
         <picker range="{{collectionSortLabels}}" value="{{collectionSortIndex}}" bindchange="changeCollectionSort" aria-label="合集排序">
           <view class="collection-sort-label">{{collectionSortLabels[collectionSortIndex]}} ﹀</view>
         </picker>
         <button wx:if="{{revokedCount}}" class="withdrawn-filter {{withdrawnOnly ? 'selected' : ''}}" bindtap="toggleWithdrawnFolders" aria-pressed="{{withdrawnOnly}}">已撤回（{{revokedCount}}）</button>
+        <button class="tag-manager-entry inline-entry" bindtap="openTagManager">◇ 标签管理</button>
       </view>
       <view wx:if="{{!collections.length}}" class="empty"><text class="empty-title">还没有合集</text><text>{{pendingItem ? '新建合集来整理这条内容' : '添加作品和文档'}}</text></view>
       <view wx:if="{{dragID}}" class="drag-instruction">拖动可排序，拖到合集内可移入</view>
@@ -67,7 +84,7 @@
           <view class="tree-row {{dragID === folder.collection_id ? 'drag-source' : ''}} {{dragTarget === folder.collection_id ? 'drop-' + dragMode : ''}}" data-id="{{folder.collection_id}}" data-key="{{folder.collection_id}}" bindtouchmove="moveCollectionDrag" bindtouchend="endCollectionDrag" bindtouchcancel="cancelCollectionDrag">
             <button wx:if="{{folder.can_expand}}" class="expand-button" data-id="{{folder.collection_id}}" bindtap="toggleCollection" aria-label="{{folder.expanded ? '收起子合集' : '展开子合集'}}">{{folder.expanded ? '⌄' : '›'}}</button>
             <view wx:else class="expand-spacer"></view>
-            <button class="tree-main" bindlongpress="startCollectionDrag" data-id="{{folder.collection_id}}" bindtap="openCollection">
+            <button class="tree-main" bindlongpress="startCollectionDrag" bindtouchstart="startCollectionSwipe" bindtouchend="endCollectionSwipe" bindtouchcancel="cancelCollectionSwipe" bindtap="openCollection" data-id="{{folder.collection_id}}">
               <view class="list-cover-frame tree-cover" aria-hidden="true">
                 <image wx:if="{{folder.cover_url && !dragID}}" class="list-cover-image" src="{{folder.cover_url}}"
                   data-list="mine" data-id="{{folder.collection_id}}" data-src="{{folder.cover_url}}"
@@ -76,21 +93,25 @@
               </view>
               <view class="tree-copy"><text class="tree-title">{{folder.title}}</text>
                 <view class="meta tree-meta">
-                  <text>{{folder.total_count}}篇 · {{folder.child_count}}个子合集</text>
+                  <text>{{folder.count_label}} · {{folder.child_count}}个子合集</text>
                   <text wx:if="{{folder.statusLabel}}" class="tree-status {{folder.status || 'draft'}}">{{folder.statusLabel}}</text>
                 </view>
                 <text wx:if="{{folder.updatedLabel}}" class="meta tree-updated">{{folder.updatedLabel}} 更新</text>
               </view>
             </button>
             <text wx:if="{{dragMode === 'inside' && dragTarget === folder.collection_id}}" class="drop-hint">松手移入</text>
-            <button wx:if="{{pendingItem}}" class="tree-join" data-id="{{folder.collection_id}}" bindtap="openEditor" disabled="{{folder.status === 'revoked'}}">加入</button>
-            <button wx:else class="more-button" data-id="{{folder.collection_id}}" bindtap="openCollectionMore" aria-label="管理合集">•••</button>
+            <block wx:if="{{pendingItem}}">
+              <button class="tree-join" data-id="{{folder.collection_id}}" bindtap="openEditor" disabled="{{folder.status === 'revoked'}}">加入</button>
+            </block>
+            <block wx:elif="{{!folder.parent_id}}">
+              <button class="team-share-switch {{folder.team_shared ? 'on' : ''}}" data-id="{{folder.collection_id}}" bindtap="toggleTeamSharing" disabled="{{busy || !!teamShareBusyID || !!dragID}}" aria-pressed="{{folder.team_shared}}" aria-label="{{folder.team_shared ? '关闭团队共享' : '开启团队共享'}}"><text class="team-share-label">共享</text></button>
+            </block>
+            <text wx:elif="{{folder.inherited_shared}}" class="team-share-inherited">继承共享</text>
           </view>
           <button wx:if="{{folder.expanded && folder.can_create && !pendingItem}}" class="new-child" data-parent="{{folder.collection_id}}" bindtap="openQuickCreate">＋ 新建子合集</button>
         </view>
       </view>
       <view wx:if="{{collections.length && !directoryRows.length}}" class="empty compact"><text>没有匹配的合集</text></view>
-      <button wx:if="{{!pendingItem}}" class="tag-manager-entry" bindtap="openTagManager">◇ 标签管理</button>
       <view wx:if="{{notice}}" class="notice">{{notice}}</view>
       <view wx:if="{{error}}" class="error">{{error}}</view>
       </block>
@@ -101,13 +122,13 @@
         <view class="management-heading">
           <text class="management-title">{{managementPublishTarget.title}}</text>
           <text wx:if="{{managementPublishTarget.path && managementPublishTarget.path !== managementPublishTarget.title}}" class="management-path">{{managementPublishTarget.path}}</text>
-          <text wx:if="{{managementPublishTarget.status}}" class="meta">本级 {{managementPublishTarget.directCount}} 项 · 可发布 {{managementPublishTarget.count}} 项</text>
+          <text wx:if="{{managementPublishTarget.status}}" class="meta">{{managementPublishTarget.countLabel}}</text>
         </view>
         <button wx:if="{{managementPublishTarget.id === managementCollection.collection_id}}" class="manage-button" data-id="{{managementPublishTarget.id}}" bindtap="openCollectionMore" disabled="{{busy || editing}}">⚙ 管理</button>
       </view>
       <view wx:if="{{managementPublishTarget.lastVersion || (managementPublishTarget.status && managementPublishTarget.status !== 'revoked')}}" class="management-actions">
         <button wx:if="{{managementPublishTarget.status !== 'revoked'}}" class="secondary" bindtap="editManagedCollection" disabled="{{busy || editing || filingWork}}">整理当前合集</button>
-        <button wx:if="{{managementPublishTarget.publishedVersion}}" class="secondary manage-share-published" bindtap="shareManagedPublished" disabled="{{busy || editing || filingWork}}">分享已发布版 · V{{managementPublishTarget.publishedVersion}}</button>
+        <button wx:if="{{managementPublishTarget.publishedVersion}}" class="secondary manage-share-published" bindtap="shareManagedPublished" disabled="{{busy || editing || filingWork}}">查看已发卡片 · V{{managementPublishTarget.publishedVersion}}</button>
         <button wx:if="{{managementPublishTarget.lastVersion}}" class="secondary manage-visits" bindtap="openCollectionVisits" disabled="{{busy || editing || filingWork}}">查看访问</button>
       </view>
       <view class="management-tools">
@@ -116,19 +137,18 @@
       </view>
       <view wx:if="{{managementFolderRows.length || canCreateChild}}" class="work-folders">
         <button wx:for="{{managementFolderRows}}" wx:key="collection_id" class="work-folder work-drop {{workTargetID === item.collection_id ? 'drop-inside' : ''}}" data-id="{{item.collection_id}}" bindtap="openChildFolder">
-          <view class="folder-icon"></view><text>{{item.title}}{{item.status === 'revoked' ? '（已撤回）' : ''}}</text><text class="meta">{{item.total_count}}篇 ›</text>
+          <view class="folder-icon"></view><text>{{item.title}}{{item.status === 'revoked' ? '（已撤回）' : ''}}</text><text class="meta">{{item.count_label}} ›</text>
         </button>
         <button wx:if="{{canCreateChild}}" class="new-child" data-parent="{{managementPublishTarget.id}}" bindtap="openQuickCreate">＋ 新建子合集</button>
       </view>
       <view class="management-list">
         <view wx:for="{{managementItems}}" wx:key="source_key" class="management-row {{item.available === false ? 'unavailable-row' : ''}}" data-key="{{item.source_key}}" bindlongpress="startWorkDrag" bindtouchmove="moveWorkDrag" bindtouchend="endWorkDrag" bindtouchcancel="cancelWorkDrag" bindtap="openManagementItem" role="button"><image wx:if="{{item.cover_url}}" class="work-cover" src="{{item.cover_url}}" data-field="managementItems" data-key="{{item.source_key}}" data-src="{{item.cover_url}}" binderror="collectionCoverFailed" mode="aspectFill" lazy-load="{{true}}" /><view wx:else class="work-cover placeholder" data-field="managementItems" data-key="{{item.source_key}}" catchtap="retryWorkPreview">{{item.available === false ? '不可预览' : item.preview_failed ? '重试预览' : '查看预览'}}</view><view class="management-item-main"><text class="work-title">{{item.title}}</text><text class="meta">{{item.available === false ? '笔记已失效' : item.type === 'document' ? '私有文档' : item.content_version > 0 ? item.format_label + ' · 第' + item.content_version + '版' : '私有草稿 · 未发布'}}</text></view><button wx:if="{{workTargets.length && item.available !== false}}" class="file-action" catchtap="chooseWorkFolder" data-key="{{item.source_key}}" disabled="{{busy || filingWork}}" aria-label="选择作品要移入的子合集">移入</button><text class="row-chevron">›</text></view>
-        <view wx:if="{{!managementItems.length}}" class="section-empty">{{managementSearch ? '没有匹配的笔记' : (managementCollection.items.length || managementFilter !== 'all' ? '当前分类还没有笔记' : '本级合集为空，添加可公开作品后再发布。')}}</view>
+        <view wx:if="{{!managementItems.length}}" class="section-empty">{{managementSearch ? '没有匹配的笔记' : (managementCollection.items.length || managementFilter !== 'all' ? '当前分类还没有笔记' : '本级合集为空，添加作品后可移入子合集。')}}</view>
       </view>
       <view wx:if="{{notice}}" class="notice">{{notice}}</view><view wx:if="{{error}}" class="error">{{error}}</view>
       <view class="management-footer" wx:if="{{managementPublishTarget.status === 'revoked'}}"><button class="primary" data-id="{{managementPublishTarget.id}}" bindtap="restoreCollection" loading="{{busy}}" disabled="{{busy}}">恢复为草稿</button></view>
       <view wx:elif="{{managementPublishTarget.status}}" class="management-footer">
         <button class="secondary manage-add-content" bindtap="addManagedContent" disabled="{{busy || editing || filingWork}}">添加内容</button>
-        <button class="primary manage-preview" bindtap="choosePublishScope" disabled="{{busy || editing || filingWork || (!managementPublishTarget.count && !managementPublishTarget.chapterOptions.length)}}">预览发布</button>
       </view>
     </block>
 
@@ -140,19 +160,19 @@
       <block wx:else>
       <view class="form-card">
         <text class="label">合集名称</text><input value="{{title}}" disabled="{{filingWork}}" bindinput="setTitle" maxlength="80" placeholder="例如：新中式乡墅精选" />
-        <text wx:if="{{parentID}}" class="parent-note">当前为子合集，发布只包含本级内容</text>
+        <text wx:if="{{parentID}}" class="parent-note">当前为子合集，团队共享随母合集生效</text>
         <text class="label">简介（选填）</text><textarea value="{{description}}" disabled="{{filingWork}}" bindinput="setDescription" maxlength="500" />
         <view wx:if="{{ownerChoices.length > 1}}" class="owner-row"><text class="label">内容归属</text><picker range="{{ownerChoices}}" range-key="display_name" value="{{ownerIndex}}" bindchange="setOwner" disabled="{{filingWork || !!current || !!pendingItem}}"><view>{{ownerChoices[ownerIndex].display_name}} <text>›</text></view></picker></view>
       </view>
 
       <view wx:if="{{unavailableCount}}" class="unavailable-notice">
         <text class="unavailable-title">{{unavailableCount}} 个作品已失效</text>
-        <text>保存或共享发布时会自动移出失效作品。</text>
+        <text>保存时会自动移出失效作品。</text>
         <button class="secondary" bindtap="removeUnavailableItems" disabled="{{busy || filingWork}}">移除失效作品</button>
       </view>
 
       <view wx:if="{{current && (workTargets.length || canCreateChild)}}" class="work-folders">
-        <view wx:for="{{workTargets}}" wx:key="collection_id" class="work-folder work-drop {{workTargetID === item.collection_id ? 'drop-inside' : ''}}" data-id="{{item.collection_id}}"><view class="folder-icon"></view><text>{{item.title}}</text><text class="meta">{{item.total_count}}篇</text></view>
+        <view wx:for="{{workTargets}}" wx:key="collection_id" class="work-folder work-drop {{workTargetID === item.collection_id ? 'drop-inside' : ''}}" data-id="{{item.collection_id}}"><view class="folder-icon"></view><text>{{item.title}}</text><text class="meta">{{item.count_label}}</text></view>
         <button wx:if="{{canCreateChild}}" class="new-child" data-parent="{{current.collection_id}}" disabled="{{filingWork || busy}}" bindtap="openQuickCreate">＋ 新建子合集</button>
       </view>
       <view wx:if="{{selectedItems.length}}" class="section selected-section"><view class="section-head"><text>已选内容</text><text class="count">{{selectedItems.length}} / {{maxItems}}</text></view>
@@ -161,7 +181,7 @@
           <view class="sort-actions"><button wx:if="{{workTargets.length && item.available !== false}}" class="file-action" catchtap="chooseWorkFolder" data-key="{{item.source_key}}" disabled="{{busy || filingWork}}">移入子合集</button><button wx:if="{{item.type === 'document' && item.available}}" data-id="{{item.content_id}}" bindtap="openDocument" disabled="{{busy || filingWork}}">预览</button><button wx:if="{{index > 0}}" data-index="{{index}}" bindtap="topItem" disabled="{{busy || filingWork}}">置顶</button><button data-index="{{index}}" data-direction="-1" bindtap="moveItem" disabled="{{busy || filingWork || index === 0}}">上移</button><button data-index="{{index}}" data-direction="1" bindtap="moveItem" disabled="{{busy || filingWork || index === selectedItems.length - 1}}">下移</button><button wx:if="{{item.type !== 'document'}}" class="{{coverItemIndex === index ? 'cover-on' : ''}}" data-index="{{index}}" bindtap="setCoverItem" disabled="{{busy || filingWork || item.available === false}}">{{coverItemIndex === index ? '已设封面' : '设封面'}}</button><button data-index="{{index}}" bindtap="removeItem" disabled="{{busy || filingWork}}">移出合集</button></view>
         </view>
       </view>
-      <view wx:elif="{{current}}" class="section-empty">本级合集为空，可保存草稿。添加可公开作品后再发布。</view>
+      <view wx:elif="{{current}}" class="section-empty">本级合集为空，可保存草稿或添加作品。</view>
       </block>
 
       <view class="section"><view class="section-head"><text>添加作品</text><text class="count">最多 {{maxItems}} 个</text></view>
@@ -192,13 +212,13 @@
         <button wx:if="{{candidateCursor && !candidateError}}" class="load-more" bindtap="loadMoreCandidates" loading="{{candidateLoading}}" disabled="{{candidateLoading || busy}}">加载更多</button>
       </view>
 
-      <view wx:if="{{editorMode !== 'add' && current && current.status === 'published' && !dirty}}" class="published-result"><text>已发布</text><button class="primary" bindtap="openPublished">查看并分享</button></view>
+      <view wx:if="{{editorMode !== 'add' && current && current.status === 'published' && !dirty}}" class="published-result"><text>已发布</text><button class="primary" bindtap="openPublished">查看已发卡片</button></view>
       <view wx:if="{{notice}}" class="notice">{{notice}}</view><view wx:if="{{error}}" class="error">{{error}}</view>
       <view wx:if="{{editorMode === 'add'}}" class="editor-actions managed-add-actions">
         <text class="count">已选 {{addedCount}} 项</text>
         <button class="primary managed-add-submit" bindtap="saveManagedAdditions" loading="{{busy}}" disabled="{{busy || !addedCount}}">添加到当前合集</button>
       </view>
-      <view wx:else class="editor-actions"><button class="secondary" bindtap="saveDraft" loading="{{busy}}" disabled="{{busy || filingWork}}">保存草稿</button><button class="primary" bindtap="previewCurrent" disabled="{{busy || filingWork || !selectedItems.length}}">共享发布</button></view>
+      <view wx:else class="editor-actions"><button class="secondary" bindtap="saveDraft" loading="{{busy}}" disabled="{{busy || filingWork}}">保存草稿</button></view>
     </block>
   </view>
 
@@ -210,42 +230,6 @@
     <view class="drag-ghost" style="top:{{dragY}}px"><view class="drag-icons"><view class="grip"></view><view class="drag-folder"></view></view><text>{{dragTitle}}</text></view>
     <view class="drag-tray"><view wx:if="{{dragCanRoot}}" class="drag-root {{dragMode === 'root' ? 'drop-inside' : ''}}">松手移到根级</view><button bindtap="cancelCollectionDrag">取消拖动</button></view>
   </block>
-  <view wx:if="{{preview}}" class="mask"><view class="preview-card">
-    <view class="preview-header"><text>{{preview.layout === 'chapters' ? '整册发布预览' : '发布预览'}}</text><text class="meta">{{preview.collection.items.length}}个作品</text></view>
-    <view wx:if="{{preview.cleanup_notice}}" class="notice">{{preview.cleanup_notice}}，请确认更新后的预览。</view>
-    <view wx:if="{{error && editorMode === 'preview'}}" class="error">{{error}}</view>
-    <view wx:if="{{preview.layout === 'chapters' && preview.excluded_count}}" class="preview-scope-note">所选章节有 {{preview.excluded_count}} 项私有内容留在管理页。</view>
-    <view wx:elif="{{preview.layout !== 'chapters' && selectedItems.length > preview.collection.items.length}}" class="preview-scope-note">仅发布本级可公开作品，另有 {{selectedItems.length - preview.collection.items.length}} 项留在合集中。</view>
-    <scroll-view scroll-y class="preview-content">
-      <view class="preview-hero {{preview.collection.cover_url ? '' : 'no-cover'}}"><image wx:if="{{preview.collection.cover_url}}" class="preview-hero-image" src="{{preview.collection.cover_url}}" mode="aspectFill" lazy-load="{{true}}" /><view class="preview-hero-text"><text class="preview-title">{{preview.collection.title}}</text><text wx:if="{{preview.collection.description}}" class="preview-description">{{preview.collection.description}}</text></view></view>
-      <view class="preview-directory">
-        <block wx:for="{{preview.collection.items}}" wx:key="source_key">
-          <view wx:if="{{item.chapterTitle}}" class="preview-chapter">{{item.chapterTitle}}</view>
-          <view class="preview-row" data-key="{{item.source_key}}"><image wx:if="{{item.cover_url}}" class="work-cover" src="{{item.cover_url}}" data-field="preview" data-key="{{item.source_key}}" data-src="{{item.cover_url}}" binderror="collectionCoverFailed" mode="aspectFill" lazy-load="{{true}}" /><view wx:else class="work-cover placeholder" data-field="preview.collection.items" data-key="{{item.source_key}}" catchtap="retryWorkPreview">{{item.available === false ? '不可预览' : item.preview_failed ? '重试预览' : '查看预览'}}</view><view class="preview-item-main"><text class="work-title">{{item.title}}</text><text class="meta">{{item.format_label}}</text></view></view>
-        </block>
-      </view>
-    </scroll-view>
-    <view class="preview-actions"><button class="secondary" bindtap="closePreview" disabled="{{busy}}">{{editorMode === 'preview' ? '返回合集' : '继续编辑'}}</button><button class="primary" bindtap="publishCurrent" loading="{{busy}}" disabled="{{busy}}">确认发布</button></view>
-  </view></view>
-  <view wx:if="{{publishRangeOpen}}" class="mask" catchtap="closePublishScope">
-    <view class="quick-sheet publish-range" catchtap="noop" role="dialog" aria-label="选择发布范围">
-      <view class="quick-head"><text>选择发布范围</text><button bindtap="closePublishScope" aria-label="关闭">×</button></view>
-      <text class="meta publish-range-summary">将所选章节合成一张分享卡 · 已选 {{selectedChapterIDs.length}} 章</text>
-      <scroll-view class="publish-chapter-list" scroll-y>
-        <checkbox-group bindchange="selectPublishChapters">
-          <label wx:for="{{managementPublishTarget.chapterOptions}}" wx:key="id" class="publish-chapter-option">
-            <checkbox value="{{item.id}}" color="#a87943" />
-            <text class="publish-chapter-name">{{item.title}}</text>
-            <text class="meta">{{item.directCount}} 项</text>
-          </label>
-        </checkbox-group>
-      </scroll-view>
-      <view class="publish-range-actions">
-        <button class="secondary publish-own-level" bindtap="previewManagedCollection" disabled="{{!managementPublishTarget.count}}">分享本级</button>
-        <button class="primary publish-book-preview" bindtap="previewSelectedChapters" disabled="{{!selectedChapterIDs.length}}">预览整册</button>
-      </view>
-    </view>
-  </view>
   <view wx:if="{{quickCreateOpen}}" class="mask" catchtap="closeQuickCreate"><view class="quick-sheet" catchtap="noop">
     <view class="quick-head"><text>{{quickParentID ? '新建子合集' : '新建合集'}}</text><button bindtap="closeQuickCreate">×</button></view>
     <text class="label">合集名称</text><input value="{{quickTitle}}" bindinput="setQuickTitle" maxlength="80" placeholder="例如：现代两层" focus="{{true}}" />

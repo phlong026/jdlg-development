@@ -11,9 +11,9 @@ import (
 // Old article_v2 versions without a stored presentation retain only the block
 // kinds/styles needed by the existing presentation classifier.
 func contentMetadataSQL(catalog catalogProjection) string {
-	fields := []string{"content_id", "owner_id", "version", "status", "read_only", "title", "type", "cover", "published_at", "presentation", "body_format"}
+	fields := []string{"content_id", "owner_id", "version", "status", "read_only", "title", "type", "route_key", "cover", "published_at", "presentation", "body_format", "creator_id"}
 	if catalog != fullCatalog {
-		fields = []string{"content_id", "owner_id", "status", "read_only", "title", "type", "created_at", "project_id", "body_format"}
+		fields = []string{"content_id", "owner_id", "status", "read_only", "title", "type", "route_key", "created_at", "project_id", "body_format", "creator_id"}
 	}
 	parts := make([]string, 0, len(fields)+5)
 	for _, field := range fields {
@@ -104,10 +104,13 @@ func projectCollectionMetadataRecord(row Record) (Record, error) {
 		ReadOnly     bool       `json:"read_only"`
 		Title        string     `json:"title"`
 		Type         string     `json:"type"`
+		Route        string     `json:"route_key,omitempty"`
 		Cover        *Asset     `json:"cover,omitempty"`
 		PublishedAt  *time.Time `json:"published_at,omitempty"`
 		Presentation string     `json:"presentation,omitempty"`
-	}{content.ID, content.Owner, content.Version, content.Status, content.ReadOnly, content.Title, content.Type, content.Cover, content.PublishedAt, content.Presentation})
+		BodyFormat   string     `json:"body_format,omitempty"`
+		CreatorID    int64      `json:"creator_id,omitempty"`
+	}{content.ID, content.Owner, content.Version, content.Status, content.ReadOnly, content.Title, content.Type, content.Route, content.Cover, content.PublishedAt, content.Presentation, content.BodyFormat, content.CreatorID})
 	return row, nil
 }
 

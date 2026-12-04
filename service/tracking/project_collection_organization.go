@@ -238,8 +238,19 @@ func (s *Service) OrganizeProjectCollections(ctx context.Context, scope Scope, i
 		if err != nil {
 			return err
 		}
+		organizationID, organizationResolved := int64(0), false
 		for index, collection := range collections {
 			collections[index] = summarizeProjectCollection(collection, children)
+			if collections[index].TeamShared {
+				if !organizationResolved {
+					organizationID, err = s.teamOrganization(ctx, r, scope.Actor)
+					if err != nil {
+						return err
+					}
+					organizationResolved = true
+				}
+				applyTeamOrganization(&collections[index], organizationID)
+			}
 		}
 		out = ProjectCollectionOrganizeResult{Collections: collections, AffectedCount: len(affected)}
 		return nil

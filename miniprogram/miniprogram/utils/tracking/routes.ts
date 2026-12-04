@@ -422,6 +422,7 @@ const ROUTES = {
     "exclusionReason": "private-project-notes"
   },
   "pages/projectcollections/projectcollections": {"kind": "excluded", "readiness": "excluded-private-workbench", "collect": false, "exclusionReason": "private-workbench"},
+  "pages/teamcollection/teamcollection": {"kind": "excluded", "readiness": "excluded-private-workbench", "collect": false, "exclusionReason": "private-workbench"},
   "pages/projectpackage/projectpackage": {"kind": "excluded", "readiness": "excluded-private-project-notes", "collect": false, "exclusionReason": "private-project-notes"},
   "pages/projectpackageview/projectpackageview": {"kind": "excluded", "readiness": "excluded-private-project-notes", "collect": false, "exclusionReason": "private-project-notes"},
   "pages/projectinvite/projectinvite": {"kind": "excluded", "readiness": "excluded-private-project-notes", "collect": false, "exclusionReason": "private-project-notes"},

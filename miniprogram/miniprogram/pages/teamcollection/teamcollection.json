@@ -1,0 +1,9 @@
+{
+  "navigationBarTitleText": "团队合集",
+  "enableShareAppMessage": false,
+  "enableShareTimeline": false,
+  "usingComponents": {
+    "login-guard": "/components/login-guard/login-guard",
+    "article-layout-part": "/components/article-layout-part/article-layout-part"
+  }
+}

@@ -57,6 +57,7 @@ const sources=fs.readdirSync(path.join(root,'utils/tracking')).filter(x=>x.endsW
  'utils/project-collections-api.ts',
  'utils/project-packages-api.ts',
  'pages/projectcollections/projectcollections.ts',
+ 'pages/teamcollection/teamcollection.ts',
  'pages/collectionreader/collectionreader.ts',
  'pages/projectpackage/projectpackage.ts',
  'pages/projectpackageview/projectpackageview.ts',

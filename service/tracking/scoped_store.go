@@ -162,6 +162,22 @@ func boundedQueryRepository(r Repository) Repository {
 	}
 	return &queryRepository{Repository: r}
 }
+
+// repositoryRoot exposes the concrete repository under the bounded query
+// facade. Server-only lookups that live on the store (organization and member
+// resolution) must see the SQL implementation, not the wrapper.
+func repositoryRoot(r Repository) Repository {
+	for {
+		switch value := r.(type) {
+		case *queryRepository:
+			r = value.Repository
+		case *memoryQuerySnapshot:
+			r = value.Repository
+		default:
+			return r
+		}
+	}
+}
 func (r *queryRepository) Get(kind, id string) (Record, error) {
 	if r.budget.err != nil {
 		return Record{}, r.budget.err

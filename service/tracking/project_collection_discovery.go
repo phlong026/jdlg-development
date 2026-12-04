@@ -18,17 +18,20 @@ type DiscoveredProjectCollectionCover struct {
 
 // The published snapshot supplies content. Current organization membership supplies the publisher.
 type DiscoveredProjectCollection struct {
-	CuratorID   int64                             `json:"-"`
-	CuratorName string                            `json:"curator_name,omitempty"`
-	ID          string                            `json:"collection_id"`
-	Title       string                            `json:"title"`
-	Description string                            `json:"description"`
-	Version     int                               `json:"version"`
-	PublishedAt time.Time                         `json:"published_at"`
-	ItemCount   int                               `json:"item_count"`
-	AuthorID    string                            `json:"author_id"`
-	AuthorName  string                            `json:"author_name"`
-	Cover       *DiscoveredProjectCollectionCover `json:"cover,omitempty"`
+	CuratorID   int64     `json:"-"`
+	CuratorName string    `json:"curator_name,omitempty"`
+	ID          string    `json:"collection_id"`
+	Title       string    `json:"title"`
+	Description string    `json:"description"`
+	Version     int       `json:"version"`
+	PublishedAt time.Time `json:"published_at"`
+	ItemCount   int       `json:"item_count"`
+	AuthorID    string    `json:"author_id"`
+	AuthorName  string    `json:"author_name"`
+	// TeamShared marks the live colleague directory. Public discovery leaves it
+	// absent, so old clients see the same payload as before.
+	TeamShared bool                              `json:"team_shared,omitempty"`
+	Cover      *DiscoveredProjectCollectionCover `json:"cover,omitempty"`
 }
 
 type ProjectCollectionDiscoveryPage struct {
@@ -116,7 +119,7 @@ func (s *Service) DiscoverProjectCollections(ctx context.Context, scope Scope, c
 }
 
 func (s *Service) projectCollectionDiscoveryMember(ctx context.Context, r Repository, actor, organizationID, memberID int64) (*ProjectCollectionDiscoveryMember, error) {
-	if indexed, ok := r.(interface {
+	if indexed, ok := repositoryRoot(r).(interface {
 		discoverProjectCollectionMember(actor, organizationID, memberID int64) (*ProjectCollectionDiscoveryMember, error)
 	}); ok {
 		return indexed.discoverProjectCollectionMember(actor, organizationID, memberID)
@@ -160,7 +163,7 @@ func (s *Service) ProjectCollectionDiscoveryMembers(ctx context.Context, scope S
 		}
 		out.OrganizationID = strconv.FormatInt(organizationID, 10)
 		var rows []ProjectCollectionDiscoveryMember
-		if indexed, ok := r.(interface {
+		if indexed, ok := repositoryRoot(r).(interface {
 			discoverProjectCollectionMembers(actor, organizationID, afterID int64, limit int) ([]ProjectCollectionDiscoveryMember, error)
 		}); ok {
 			rows, err = indexed.discoverProjectCollectionMembers(scope.Actor, organizationID, afterID, limit+1)
@@ -184,7 +187,7 @@ func (s *Service) ProjectCollectionDiscoveryMembers(ctx context.Context, scope S
 }
 
 func (s *Service) projectCollectionDiscoveryOrganization(ctx context.Context, r Repository, actor int64) (int64, error) {
-	if indexed, ok := r.(interface {
+	if indexed, ok := repositoryRoot(r).(interface {
 		discoverProjectCollectionOrganization(actor int64, now time.Time) (int64, error)
 	}); ok {
 		return indexed.discoverProjectCollectionOrganization(actor, s.Now())

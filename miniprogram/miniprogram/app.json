@@ -248,6 +248,12 @@
       ]
     },
     {
+      "root": "pages/teamcollection",
+      "pages": [
+        "teamcollection"
+      ]
+    },
+    {
       "root": "pages/collectionreader",
       "pages": [
         "collectionreader"

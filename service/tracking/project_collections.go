@@ -83,7 +83,17 @@ type ProjectCollection struct {
 	Status         string                  `json:"status"`
 	Revision       int                     `json:"revision"`
 	Version        int                     `json:"version"`
-	CreatorActor   int64                   `json:"-"`
+	// TeamShared is the effective first-level switch for the current
+	// organization. Reads derive it from the stored grant, so a later
+	// organization transfer turns the old switch off without a write.
+	TeamShared   bool  `json:"team_shared"`
+	CreatorActor int64 `json:"-"`
+	// Team-only directory payload. The management record never persists it.
+	ItemCount int                 `json:"-"`
+	Folders   []ProjectCollection `json:"-"`
+	// teamOrganizationID is the organization the creator belonged to when the
+	// switch was turned on. The grant is bound to that organization.
+	teamOrganizationID int64
 	// Collaborators 只读共享的协作者列表（B10 方案A）。
 	Collaborators  []int64                 `json:"collaborators,omitempty"`
 	CreatedAt      time.Time               `json:"created_at"`
@@ -93,6 +103,11 @@ type ProjectCollection struct {
 	DirectCount    int                     `json:"direct_count"`
 	ChildCount     int                     `json:"child_count"`
 	TotalCount     int                     `json:"total_count"`
+	// Readable counts are resolved from current sources for management views.
+	// A nil pointer means an older server did not provide the field; zero is a
+	// real answer and stays distinguishable on the wire.
+	ReadableCount       *int `json:"readable_count,omitempty"`
+	DirectReadableCount *int `json:"direct_readable_count,omitempty"`
 
 	// Restoring a draft must never reopen a previously withdrawn public version.
 	RevokedThroughVersion int `json:"revoked_through_version,omitempty"`
@@ -153,8 +168,9 @@ type projectCollectionCreateRequest struct {
 
 type projectCollectionStored struct {
 	ProjectCollection
-	CreatorActor    int64             `json:"creator_actor"`
-	ReferenceOwners map[string]string `json:"reference_owners,omitempty"`
+	CreatorActor       int64             `json:"creator_actor"`
+	ReferenceOwners    map[string]string `json:"reference_owners,omitempty"`
+	TeamOrganizationID int64             `json:"team_organization_id,omitempty"`
 }
 
 // Folder counts and workbench grouping share this projection. Detail reads
@@ -284,6 +300,7 @@ func projectCollectionFolders(r Repository, scope Scope, owner string, indexes [
 		if stored.Status != "deleted" {
 			stored.ProjectCollection.CreatorActor = stored.CreatorActor
 			stored.ProjectCollection.referenceOwners = stored.ReferenceOwners
+			stored.ProjectCollection.teamOrganizationID = stored.TeamOrganizationID
 			folders = append(folders, stored.ProjectCollection)
 		}
 	}
@@ -327,6 +344,7 @@ func projectCollectionSiblings(r Repository, scope Scope, collection ProjectColl
 		}
 		stored.ProjectCollection.CreatorActor = stored.CreatorActor
 		stored.ProjectCollection.referenceOwners = stored.ReferenceOwners
+		stored.ProjectCollection.teamOrganizationID = stored.TeamOrganizationID
 		siblings = append(siblings, stored.ProjectCollection)
 	}
 	sort.Slice(siblings, func(i, j int) bool {
@@ -408,11 +426,45 @@ func summarizeProjectCollection(collection ProjectCollection, byParent map[strin
 }
 
 func projectCollectionRecord(kind string, collection ProjectCollection, at time.Time) Record {
-	row := record(kind, collection.ID, collection.Owner, at, projectCollectionStored{ProjectCollection: collection, CreatorActor: collection.CreatorActor, ReferenceOwners: collection.referenceOwners})
+	// Readable counts are a response projection of current sources. Never persist
+	// them: a stored count would outlive the source it described.
+	collection.ReadableCount = nil
+	collection.DirectReadableCount = nil
+	row := record(kind, collection.ID, collection.Owner, at, projectCollectionStored{ProjectCollection: collection, CreatorActor: collection.CreatorActor, ReferenceOwners: collection.referenceOwners, TeamOrganizationID: collection.teamOrganizationID})
 	row.Visitor = projectCollectionActorKey(collection.CreatorActor)
 	row.Session = collection.ParentID
 	row.Content = collection.ID
 	return row
+}
+
+// teamOrganization returns the creator's currently valid organization. A
+// missing or expired membership is the only non-error answer: management reads
+// keep working without one. Database and server failures must surface so a
+// shared collection is never reported as unshared.
+func (s *Service) teamOrganization(ctx context.Context, r Repository, actor int64) (int64, error) {
+	organizationID, err := s.projectCollectionDiscoveryOrganization(ctx, r, actor)
+	if err != nil {
+		if projectCollectionDiscoveryIneligible(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	return organizationID, nil
+}
+
+// projectCollectionDiscoveryIneligible identifies the precise "no valid
+// organization" answers. Only those missing-identity semantics may degrade to
+// an unshared view or a hidden team link; database and server failures must
+// still reach the caller.
+func projectCollectionDiscoveryIneligible(err error) bool {
+	var known *Error
+	return errors.As(err, &known) && (known.Status == 403 || known.Status == 404)
+}
+
+// applyTeamOrganization returns the effective switch for the current
+// organization without mutating the stored grant.
+func applyTeamOrganization(collection *ProjectCollection, organizationID int64) {
+	collection.TeamShared = collection.TeamShared && organizationID > 0 && collection.teamOrganizationID == organizationID
 }
 
 func projectCollectionFingerprint(in ProjectCollectionDraft) string {
@@ -698,6 +750,7 @@ func projectCollectionOwned(r Repository, scope Scope, id string) (ProjectCollec
 	collection = stored.ProjectCollection
 	collection.CreatorActor = stored.CreatorActor
 	collection.referenceOwners = stored.ReferenceOwners
+	collection.teamOrganizationID = stored.TeamOrganizationID
 	if collection.ID != id || collection.CreatorActor != scope.Actor || !scope.Allows(collection.Owner) || collection.Status == "deleted" {
 		return ProjectCollection{}, fail(404, "合集不可访问")
 	}
@@ -756,7 +809,28 @@ func (s *Service) SaveProjectCollection(ctx context.Context, scope Scope, id str
 					}
 					return err
 				}
-				out = existing
+				tree, err := projectCollectionDescendants(r, scope, []string{existing.ID})
+				if err != nil {
+					return err
+				}
+				batch, err := s.projectCollectionBatch(r, []ProjectCollection{existing})
+				if err != nil {
+					return err
+				}
+				result, ok := batch[existing.ID]
+				if !ok {
+					return ErrUnavailable
+				}
+				resolved := summarizeProjectCollection(result.collection, tree)
+				applyProjectCollectionReadableCount(&resolved, result.count)
+				if resolved.TeamShared {
+					organizationID, err := s.teamOrganization(ctx, r, scope.Actor)
+					if err != nil {
+						return err
+					}
+					applyTeamOrganization(&resolved, organizationID)
+				}
+				out = resolved
 				return nil
 			}
 			if !errors.Is(err, ErrNotFound) {
@@ -771,6 +845,16 @@ func (s *Service) SaveProjectCollection(ctx context.Context, scope Scope, id str
 				sortOrder = *in.SortOrder
 			}
 			out = ProjectCollection{ID: opaque(), ParentID: parentID, SortOrder: sortOrder, Title: in.Title, Description: in.Description, Owner: in.Owner, Cover: projectCollectionCover(items, in.CoverItemIndex), CoverItemIndex: in.CoverItemIndex, Items: items, Status: "draft", Revision: 1, CreatorActor: scope.Actor, Collaborators: in.Collaborators, CreatedAt: now, UpdatedAt: now}
+			out = summarizeProjectCollection(out, nil)
+			batch, err := s.projectCollectionBatch(r, []ProjectCollection{out})
+			if err != nil {
+				return err
+			}
+			result, ok := batch[out.ID]
+			if !ok {
+				return ErrUnavailable
+			}
+			applyProjectCollectionReadableCount(&out, result.count)
 			if err = r.Insert(projectCollectionRecord(projectCollectionKind, out, now)); err != nil {
 				return err
 			}
@@ -806,6 +890,12 @@ func (s *Service) SaveProjectCollection(ctx context.Context, scope Scope, id str
 		if err != nil {
 			return err
 		}
+		// The team switch belongs to a first-level directory. Moving the
+		// folder away must not leave an old grant to be restored later.
+		if existing.ParentID != parentID {
+			existing.TeamShared = false
+			existing.teamOrganizationID = 0
+		}
 		existing.Title, existing.Description, existing.ParentID = in.Title, in.Description, parentID
 		if in.SortOrder != nil {
 			existing.SortOrder = *in.SortOrder
@@ -818,6 +908,27 @@ func (s *Service) SaveProjectCollection(ctx context.Context, scope Scope, id str
 		out = existing
 		if err = r.Put(projectCollectionRecord(projectCollectionKind, out, now)); err != nil {
 			return err
+		}
+		tree, err := projectCollectionDescendants(r, scope, []string{out.ID})
+		if err != nil {
+			return err
+		}
+		out = summarizeProjectCollection(out, tree)
+		batch, err := s.projectCollectionBatch(r, []ProjectCollection{out})
+		if err != nil {
+			return err
+		}
+		result, ok := batch[out.ID]
+		if !ok {
+			return ErrUnavailable
+		}
+		applyProjectCollectionReadableCount(&out, result.count)
+		if out.TeamShared {
+			organizationID, err := s.teamOrganization(ctx, r, scope.Actor)
+			if err != nil {
+				return err
+			}
+			applyTeamOrganization(&out, organizationID)
 		}
 		return audit(r, out.Owner, "save_project_collection", scope.Actor, out.ID, now, map[string]any{"revision": out.Revision})
 	})
@@ -885,6 +996,25 @@ func (s *Service) ProjectCollection(ctx context.Context, scope Scope, id string)
 			out.AggregateItems = append(out.AggregateItems, nested.Items...)
 		}
 		out = summarizeProjectCollection(out, tree)
+		// Counts come from the same batched resolver as the management list and
+		// the colleague directory, so a note that is unreadable in one folder but
+		// readable in another is still counted once.
+		batch, err := s.projectCollectionBatch(r, []ProjectCollection{out})
+		if err != nil {
+			return err
+		}
+		result, ok := batch[out.ID]
+		if !ok {
+			return ErrUnavailable
+		}
+		applyProjectCollectionReadableCount(&out, result.count)
+		if out.TeamShared {
+			organizationID, err := s.teamOrganization(ctx, r, scope.Actor)
+			if err != nil {
+				return err
+			}
+			applyTeamOrganization(&out, organizationID)
+		}
 		return nil
 	})
 	return out, err
@@ -919,6 +1049,8 @@ func (s *Service) ProjectCollections(ctx context.Context, scope Scope, cursor st
 			}
 			collection := stored.ProjectCollection
 			collection.CreatorActor = stored.CreatorActor
+			collection.referenceOwners = stored.ReferenceOwners
+			collection.teamOrganizationID = stored.TeamOrganizationID
 			if collection.Status != "deleted" {
 				collections = append(collections, collection)
 				parentIDs = append(parentIDs, collection.ID)
@@ -928,8 +1060,32 @@ func (s *Service) ProjectCollections(ctx context.Context, scope Scope, cursor st
 		if err != nil {
 			return err
 		}
-		for _, collection := range collections {
-			out.Items = append(out.Items, summarizeProjectCollection(collection, children))
+		// Resolve current source availability and readable counts for every
+		// listed folder in one batch. Saved references stay in place for explicit
+		// cleanup, but a deleted or revoked work must not be reported as readable.
+		batch, err := s.projectCollectionBatch(r, collections)
+		if err != nil {
+			return err
+		}
+		organizationID, organizationResolved := int64(0), false
+		for index := range collections {
+			result, ok := batch[collections[index].ID]
+			if !ok {
+				return ErrUnavailable
+			}
+			collections[index] = summarizeProjectCollection(result.collection, children)
+			applyProjectCollectionReadableCount(&collections[index], result.count)
+			if collections[index].TeamShared {
+				if !organizationResolved {
+					organizationID, err = s.teamOrganization(ctx, r, scope.Actor)
+					if err != nil {
+						return err
+					}
+					organizationResolved = true
+				}
+				applyTeamOrganization(&collections[index], organizationID)
+			}
+			out.Items = append(out.Items, collections[index])
 		}
 		return nil
 	})
@@ -1348,6 +1504,10 @@ func (s *Service) RevokeProjectCollection(ctx context.Context, scope Scope, id s
 		}
 		now := s.Now().UTC()
 		collection.Status = "revoked"
+		// A withdrawn collection must not keep a team grant that could be
+		// resurrected by a later restore. Reopening requires the author's switch.
+		collection.TeamShared = false
+		collection.teamOrganizationID = 0
 		collection.Revision++
 		collection.UpdatedAt = now
 		out = collection
@@ -1387,6 +1547,8 @@ func (s *Service) DeleteProjectCollectionDraft(ctx context.Context, scope Scope,
 		}
 		now := s.Now().UTC()
 		collection.Status = "deleted"
+		collection.TeamShared = false
+		collection.teamOrganizationID = 0
 		collection.Revision++
 		collection.UpdatedAt = now
 		if err = r.Put(projectCollectionRecord(projectCollectionKind, collection, now)); err != nil {
@@ -1428,6 +1590,8 @@ func (s *Service) DeleteProjectCollection(ctx context.Context, scope Scope, id s
 		}
 		now := s.Now().UTC()
 		collection.Status = "deleted"
+		collection.TeamShared = false
+		collection.teamOrganizationID = 0
 		collection.Revision++
 		collection.UpdatedAt = now
 		if err = r.Put(projectCollectionRecord(projectCollectionKind, collection, now)); err != nil {
@@ -1555,6 +1719,9 @@ func (s *Service) DissolveProjectCollection(ctx context.Context, scope Scope, id
 		now := s.Now().UTC()
 		for index := range children {
 			children[index].ParentID = collection.ParentID
+			// A promoted child never inherits the dissolved root's switch.
+			children[index].TeamShared = false
+			children[index].teamOrganizationID = 0
 			children[index].Revision++
 			children[index].UpdatedAt = now
 			if err = r.Put(projectCollectionRecord(projectCollectionKind, children[index], now)); err != nil {
@@ -1562,6 +1729,8 @@ func (s *Service) DissolveProjectCollection(ctx context.Context, scope Scope, id
 			}
 		}
 		collection.Status = "deleted"
+		collection.TeamShared = false
+		collection.teamOrganizationID = 0
 		collection.Revision++
 		collection.UpdatedAt = now
 		if err = r.Put(projectCollectionRecord(projectCollectionKind, collection, now)); err != nil {

@@ -1,6 +1,6 @@
 # 公开项目合集服务边界与接口
 
-更新日期：2026-12-03。本文记录组织内公开合集与成员筛选、原目录恢复和单篇归类的后端契约。[合集、批量整理与标签扩展](collection-tags-20261128/README.md)
+更新日期：2026-12-04。本文记录组织内公开合集与成员筛选、原目录恢复、单篇归类及团队共享阅读的后端契约。[合集、批量整理与标签扩展](collection-tags-20261128/README.md)
 
 ## 1. 数据和权限边界
 
@@ -33,6 +33,12 @@
 | `DeleteProjectCollectionDraft` | 删除从未发布的草稿 | 仅 `version=0` 可执行；保留审计记录且不删除原作品 |
 | `ReorderProjectCollection` | 同级合集排序。可选 `target_id` 指定同级目标，`direction` 为 -1 时插到目标之前，1 时插到目标之后。省略目标时移动一位 | 事务内重排全部同级 `sort_order`，避免重复移动产生冲突 |
 | `DissolveProjectCollection` | 解散合集外壳 | 事务内将直属子合集提升一级后删除外壳；不删除原作品、子合集或固定版本 |
+| `TeamProjectCollections` | 按当前工作台组织分页列出同事主动开启的母合集 | 只返回与作者同属绑定有效组织的成员；`member_id` 只用于收窄范围；团队阅读不生成客户访问记录 |
+| `SetProjectCollectionTeamSharing` | 作者开启或关闭一级目录的团队共享 | 只有可管理的一级合集可改；必须带当前 `expected_revision` 和显式 `enabled`；子目录、其他账号返回错误 |
+| `TeamProjectCollection` | 读取实时团队目录 | 每次重新校验根目录、实际祖先、成员资格和来源可读性；返回扁平目录，包含空目录 |
+| `TeamProjectCollectionItemContent` | 读取团队目录中的图文或视频正文 | 按目录中的固定版本读取；版本 0 仅用于作者工作台草稿；每次重新校验目录祖先和来源 |
+| `TeamProjectCollectionItemMedia` | 读取团队正文的图片或视频 | 只接受正文实际引用且归属一致的图片/视频；不返回通用私有存储地址 |
+| `CopyTeamProjectCollection` | 将团队合集复制为调用者的独立草稿 | 沿用 `CopyPublishedProjectCollection` 的固定版本语义；团队开关、原稿和媒体不随复制转移 |
 
 ## 3. 版本与冲突规则
 
@@ -70,6 +76,12 @@
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/reorder` | `ReorderProjectCollection` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/dissolve` | `DissolveProjectCollection` |
 | `DELETE` | `/api/v1/miniprogram/workbench/project-collections/{id}` | `DeleteProjectCollectionDraft` |
+| `GET` | `/api/v1/miniprogram/workbench/project-collections/team` | `TeamProjectCollections` |
+| `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/team-sharing` | `SetProjectCollectionTeamSharing` |
+| `GET` | `/api/v1/miniprogram/workbench/project-collections/{id}/team` | `TeamProjectCollection` |
+| `GET` | `/api/v1/miniprogram/workbench/project-collections/{id}/team/folders/{folder}/items/{content}/versions/{version}/content` | `TeamProjectCollectionItemContent` |
+| `GET` / `HEAD` | `/api/v1/miniprogram/workbench/project-collections/{id}/team/folders/{folder}/items/{content}/versions/{version}/media/{media_id}` | `TeamProjectCollectionItemMedia` |
+| `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/team/copy` | `CopyTeamProjectCollection` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}` | `ReadPublishedProjectCollection` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}/items/{position}` | `OpenPublishedProjectCollectionItem` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}/items/{position}/content` | `ReadPublishedProjectCollectionItemContent` |
@@ -103,7 +115,64 @@
 - `GET …/discover/members` 返回可选成员，包括尚未公开过合集的人。每项含字符串 `member_id` 和 `display_name`，按成员 ID 升序排列。界面按 `member_id` 筛选，同名成员可分别选择。
 - 两个接口均返回字符串 `organization_id`，并支持 `limit` 和 `cursor`，默认每页 20 项，最多 50 项。下一页传回相应接口返回的 `next_cursor`。更换发布人时从第一页开始。小程序核对响应中的组织标识，账号转组织后重新加载该组织的第一页。
 
-## 5. C07 分享归因与统计
+## 5. 团队合集共享（T05/T06）
+
+团队共享是作者在自己的母合集上主动开启的增量能力，默认关闭。只有当前账号可管理、且为一级目录的合集可以切换；子目录不能独立开启。开启后不生成公开版本，也不改变已有对外卡片的版本或访问记录，只允许与作者同属绑定有效组织的同事实时读取整棵目录。
+
+### 5.1 读取与开关
+
+- `GET …/project-collections/team` 列出同事主动开启的一级合集。支持 `limit`、`cursor` 和可选的 `member_id`：默认每页 20 项、最多 50 项；`member_id` 必须是单个正整数，重复、负数、零或非数字返回 400；选中本人、组织外或已停用成员时返回空列表。响应包含 `items`、`next_cursor`、`scope` 和字符串 `organization_id`。有效成员筛选另返回 `selected_member`。每项至少含 `collection_id`、`title`、`item_count`、`team_shared: true` 和共享人。列表中的 `version` 可保留历史公开号，`published_at` 在团队结果中表示目录更新时间。无论版本号是否为零，此接口返回的行都从团队入口打开和复制。好友卡继续沿原公开入口读取对应固定版本。
+- `POST …/project-collections/{id}/team-sharing` 接收 `expected_revision` 与必传布尔字段 `enabled`。缺省、`null` 或字符串形式的 `enabled` 返回 400，不能把字段遗漏当成关闭；过期修订返回 409。成功返回更新后的合集管理记录，含 `team_shared` 与新 `revision`。只有创作者可改，其他成员、子目录和非管理者均返回错误。
+- `GET …/project-collections/{id}/team` 每次按当前账号重新校验组织、成员、根目录和实际祖先后返回：
+
+```json
+{
+  "code": 0,
+  "data": {
+    "collection_id": "collection-root",
+    "title": "住宅案例",
+    "item_count": 1,
+    "folders": [
+      {
+        "collection_id": "collection-root",
+        "parent_id": "",
+        "title": "住宅案例",
+        "items": []
+      },
+      {
+        "collection_id": "collection-child",
+        "parent_id": "collection-root",
+        "title": "现代风格",
+        "items": [
+          { "content_id": "content-example", "content_version": 2, "title": "客厅", "available": true }
+        ]
+      },
+      { "collection_id": "collection-empty", "parent_id": "collection-child", "title": "空目录", "items": [] }
+    ]
+  }
+}
+```
+
+目录按同级保存顺序平铺返回，`parent_id` 表示层级，空目录的 `items` 为 `[]`。`item_count` 按当前可读的笔记 ID 去重。同一篇可从不同目录打开，在母合集只计一次。团队目录只返回阅读所需字段。
+
+作者管理列表和详情中的 `direct_readable_count` 是本层可读篇数，`readable_count` 是含全部下级的可读篇数。两者均在读取时计算，零值会明确返回。`direct_count` 和 `total_count` 保留原归档统计。例如五篇中删去一篇原作后，作者会看到「4篇可读 · 5项归档」，同事目录含四篇。归档时重复放入的多个版本和私有文档也可能使两个数字不同。
+
+### 5.2 正文、版本 0 与媒体
+
+- `GET …/versions/{version}/content` 只接受目录中实际存在的 `(content_id, version)`。正版本必须能解析为作者已发布的固定快照；版本 `0` 表示作者工作台里尚未发布的私有笔记，仅当来源仍可读、归属一致且当前团队授权有效时返回。负数或非数字按 404 处理，不会回退成版本 0。
+- 正文按客户阅读接口相同的表示返回，正文先可读；媒体 URL 改写为当前团队上下文路径，客户端不得缓存或复用通用私有存储地址。
+- `GET` / `HEAD …/media/{media_id}` 每次重新校验根目录、祖先、成员、来源作品和媒体归属。图片支持 `variant=preview`（有界预览）与不带 `variant` 的原图；视频按原文件读取并支持 `Range`。所有响应显式 `Cache-Control: private, no-store`，失败响应同样禁止共享缓存。`HEAD` 只返回头，不读取正文。
+- 团队阅读页的图片预览与原图仍使用 30 秒下载预算；视频只在用户点播后以签名 `downloadFile` 下载为本地临时文件再播放，不把可转发的媒体路径交给播放器，并使用与仓库视频传输一致的 15 分钟预算。下载过程通过 `DownloadTask.onProgressUpdate` 展示百分比和已下载字节，只有进度或字节变化才更新界面；关页、失权或切换账号会 abort 并清理临时文件，失败后同一占位块可再次点击重试。
+- 私有文档/PDF 不属于团队图文或视频阅读范围，不会出现在团队目录、正文或媒体响应中；原有文档授权入口保持不变。
+
+### 5.3 失败、复制与回滚
+
+- 关闭根共享、根被移成子目录或成员资格失效后，原根的目录、正文和媒体入口都会复核权限。只移走子目录时，它在旧根下的路径失效，其余目录照常可读。
+- 原笔记被删除时只移除该笔记的阅读入口。单篇正文或素材返回 404/410 时，客户端刷新根目录。根仍可读就保留其余笔记，单个素材缺失只标记对应素材。根返回 401/403/404/410 才清空当前团队内容。服务暂时故障会显示重试提示。团队阅读不会写入客户访问或通知，作者关闭团队共享仍可分别管理历史公开卡片。
+- `POST …/project-collections/{id}/team/copy` 接受 `owner_id` 与 `idempotency_key`。同一请求重试返回同一份独立草稿，同一标识配不同参数返回 409。按目录顺序复制当前仍有效的固定公开版本，每篇取一次，展平至新草稿中。笔记草稿、私有文档和失效来源跳过。可复制数量为零时返回 409，超过 500 篇时返回 400，两种情况均不创建副本。原团队访问权和原稿所有权各归原主。
+- 回退客户端和服务端无需数据库迁移。旧版本忽略团队字段，团队专用路径在旧服务上返回 404。代码回退会保留原存储中的共享选择。如需今后再启用新版本时仍保持关闭，可先用当前修订号显式关闭对应开关。已创建的独立草稿和原有好友卡片按各自生命周期管理。
+
+## 6. C07 分享归因与统计
 
 - 合集分享沿用现有分享接口：`route_key=pages/collectionreader/collectionreader`，`content_id` 和 `content_version` 分别放合集 ID 与版本。
 - 目录 Enter 沿用合集 route/content/version。进入固定子作品时，EntryInput 在真实子作品 route/content/version 之外追加 `collection_id`、`collection_version`，并继续使用原合集 `share_token`。
@@ -113,19 +182,20 @@
 - 浏览提醒收件人仍是实际小程序分享人 B；`collection_directory_browse` 表示打开合集，`collection_content_browse` 表示查看合集中的作品。
 - 公开 GET 只读取，不创建 Entry、事件或提醒。所有采集仍受全局 consent 版本约束。
 
-## 6. 客户端与网页
+## 7. 客户端与网页
 
 - 原生工作台从“项目合集”进入管理；合集阅读页提供好友分享和复制网页链接。内部打开作品只传递已验证的原分享 token，不新建读者分享。
+- 团队阅读页 `pages/teamcollection/teamcollection` 使用私有工作台守卫，不提供分享入口。小程序 `utils/project-collections-api` 暴露 `listTeamCollections`、`setCollectionTeamSharing`、`readTeamCollection`、`readTeamCollectionContent`、`downloadTeamCollectionMedia` 和 `copyTeamCollection`；团队媒体只通过签名 `wx.downloadFile` 读取，不把无鉴权地址交给图片或视频组件。
 - 合集目录封面和子作品内部媒体均使用合集范围内的鉴权地址；原作品撤回后，目录中的标题和封面不再展示。
 - `/share/s/:code` 展示目录，`/share/s/:code/items/:position` 展示固定子作品。网页 GET、封面预取不会生成阅读记录。
 - 网页进入小程序只有在来源 Entry、已确认 page_view 和最终原生目标完全一致时才返回 `handoff_ready=true`。目录来源不能给子作品目标签发相同证明。
 - SDK 在身份切换、撤回分析同意或访问过期时清除原分享归因；普通重试不会恢复已经清除的 token。
 
-## 7. 范围限制
+## 8. 范围限制
 - 跨企业或跨归属授权平台。一个合集只有一个现有 `owner_id`。
 - 私密项目资料包；它使用项目成员及接收人权限，不与公开合集共用“公开/私密”开关。
 
-## 8. 编辑合集时处理失效作品
+## 9. 编辑合集时处理失效作品
 
 ### 管理读取
 

@@ -26,6 +26,9 @@ type NativeReferenceTarget struct {
 	Title          string     `json:"title"`
 	Cover          *Asset     `json:"cover,omitempty"`
 	PublishedAt    *time.Time `json:"published_at,omitempty"`
+	// BodyFormat is server-internal: collection readability excludes private
+	// documents without exposing the source body.
+	BodyFormat string `json:"-"`
 }
 type NativeReference struct {
 	ReferenceID  string                `json:"reference_id"`
@@ -133,6 +136,7 @@ func (s *Service) nativeReferenceSourcesWithMetadata(r Repository, scope Scope, 
 		}
 		target := nativeReferenceTarget(PublishedMaterial{ID: c.ID, Version: c.Version, Title: c.Title, Cover: c.Cover, PublishedAt: c.PublishedAt, Route: publishedReaderRoute})
 		target.Type, target.Presentation = c.Type, ContentPresentation(c)
+		target.BodyFormat = c.BodyFormat
 		if metadataOnly {
 			target.Presentation = c.Presentation
 		}

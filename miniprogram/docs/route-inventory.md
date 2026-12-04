@@ -142,3 +142,5 @@
 本次四条新增路由分别为`pages/contentworkbench/contentworkbench`、`pages/contentedit/contentedit`、`pages/sharevisits/sharevisits`、`pages/visitdetail/visitdetail`，均显式使用private-workbench排除策略。上文历史59条基线保留日期，不作为当前总数。
 
 2026-10-27 内容制作前端：新增 `pages/contentwriting/contentwriting` AI文案私有工作页，明确 excluded-private-workbench，不采集输入和生成正文。当前共64条路由：22条公开、42条排除；已同步前后端清单及路由门禁。
+
+2026-12-04 合集团队共享：新增 `pages/teamcollection/teamcollection` 团队合集阅读页，沿用 excluded-private-workbench，不接入客户分享、访问记录或通知。该页只通过已签名的 workbench 身份读取同事主动开启的母合集，团队阅读不产生客户浏览事件。当前共86条路由：24条公开、62条排除；已同步前后端清单及路由门禁。

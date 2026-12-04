@@ -20,6 +20,8 @@ const PAIRS = [
   'pages/contentworkbench/contentworkbench',
   'pages/sharevisits/sharevisits',
   'pages/projectcollections/projectcollections',
+  'pages/teamcollection/teamcollection',
+  'utils/project-collections-api',
   'pages/messagecenter/messagecenter',
 ];
 

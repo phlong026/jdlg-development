@@ -631,20 +631,21 @@ test('collection editing and reading keep each work format visible', async () =>
   assert.match(reader, /item\.format_label/);
 });
 
-test('collection editor keeps a single hierarchy and disables preview without works', () => {
+test('collection editor keeps a single hierarchy and offers only the draft save action', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxml'), 'utf8');
   const style = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxss'), 'utf8');
-  assert.doesNotMatch(template, /page-title\">我的合集/);
+  assert.doesNotMatch(template, /page-title">我的合集/);
   assert.match(template, /class="collection-tree"/);
   assert.doesNotMatch(template, /▱|folder-mark/);
   assert.match(template, /bindtap="toggleCollection"/);
   assert.match(template, /移出合集/);
-  assert.match(template, /本级合集为空，添加可公开作品后再发布/);
+  assert.match(template, /本级合集为空，添加作品后可移入子合集/);
   assert.match(template, /我的合集/);
   assert.match(template, /wx:if="{{selectedItems\.length}}" class="section selected-section"/);
   assert.match(template, /暂无已发布作品/);
   assert.doesNotMatch(template, /class="secondary" bindtap="closeEditor"/);
-  assert.match(template, /bindtap="previewCurrent" disabled="{{busy \|\| filingWork \|\| !selectedItems\.length}}"/);
+  assert.match(template, /bindtap="saveDraft"/);
+  assert.doesNotMatch(template, /bindtap="previewCurrent"|共享发布|选章/);
   assert.match(style, /\.form-card input\{[^}]*height:88rpx;[^}]*line-height:88rpx;[^}]*padding:0 24rpx/);
 });
 
@@ -797,7 +798,7 @@ test('collection more actions preserve confirmation and ignore a previous-accoun
   page.setData({ collections: [{ collection_id: 'collection-a', version: 0, revision: 1, status: 'draft' }] });
   const event = { currentTarget: { dataset: { id: 'collection-a' } } };
   page.openCollectionMore(event);
-  assert.deepEqual(Array.from(actionSheets[0].itemList), ['重命名', '移动到', '解散合集']);
+  assert.deepEqual(Array.from(actionSheets[0].itemList), ['重命名', '移动到', '解散合集', '新建子合集']);
   assert.equal(modals.length, 0);
   storage.token = 'other-account';
   actionSheets[0].success({ tapIndex: 0 });
@@ -981,6 +982,14 @@ test('saving a selected work updates the directory without fetching its folder c
   pending.forEach(resolve => resolve('wxfile://tmp/stored-cover'));
   await tick();
   assert.equal(page.data.directoryRows[0].cover_url, '');
+});
+
+test('saving references repairs zero legacy counts and counts different versions of one note once in the overview', async () => {
+  const items = [{ content_id: 'one', content_version: 1 }, { content_id: 'one', content_version: 2 }, { content_id: 'two', content_version: 1 }];
+  const { page } = activeEditor({ saveCollection: async () => ({ collection_id: 'collection-a', items, direct_count: 0, total_count: 0 }) }, items);
+  await page.saveDraft();
+  assert.equal(page.data.directoryRows[0].direct_count, 3);
+  assert.equal(page.data.directoryRows[0].total_count, 2);
 });
 
 function sourceUnavailable(items) {
@@ -1677,4 +1686,47 @@ test('a work with an initially valid native cover can manually retry after both 
   await page.retryWorkPreview({ currentTarget: { dataset: { field: 'selectedItems', key: 'image-broke:2' } } });
   assert.equal(page.data.selectedItems[0].cover_url, 'wxfile://retried-frame');
   assert.equal(page.data.selectedItems[0].preview_failed, false);
+});
+
+test('foregrounding the open detail refreshes its notes and counts, and a late reply cannot replace a newer folder', async () => {
+  const root = { collection_id: 'root-a', title: '母合集', owner_id: 'owner-a', revision: 1, parent_id: '', items: [] };
+  const child = { collection_id: 'child-a', title: '子合集', owner_id: 'owner-a', revision: 1, parent_id: 'root-a', items: [] };
+  const replies = [];
+  const { page } = pageRuntime({
+    workbenchContext: async () => ({ owners: ['owner-a'], owner_choices: [] }),
+    listAllCollections: async () => ({ items: [root, child] }),
+    getCollection: id => new Promise(resolve => replies.push({ id, resolve })),
+    mediaURL: () => '',
+  });
+  page.visible = true; page.account = 'designer-session'; page.epoch = 1;
+  page.setData({ collections: [root, child], managing: true, managementCollection: root, managementPublishTarget: { id: 'root-a', title: '母合集' } });
+  const refresh = page.loadHome(1);
+  await tick();
+  assert.deepEqual(replies.map(reply => reply.id), ['root-a'], '前台恢复静默重读当前详情');
+  const opening = page.openManagement({ currentTarget: { dataset: { id: 'child-a' } } });
+  await tick();
+  assert.equal(replies.length, 2);
+  replies[1].resolve({ ...child, items: [{ content_id: 'note-one', content_version: 1, title: '子合集笔记' }], total_count: 0 });
+  await opening;
+  replies[0].resolve({ ...root, items: [] });
+  await refresh;
+  await tick();
+  assert.equal(page.data.managementCollection.collection_id, 'child-a');
+  assert.equal(page.data.managementCollection.total_count, 1, '零的旧计数由当前作品修复');
+  assert.deepEqual(Array.from(page.data.managementItems, item => item.content_id), ['note-one']);
+});
+
+test('the collection list keeps the first folder close to one compact bar with folded search and filters', () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxml'), 'utf8');
+  const bar = template.indexOf('class="collection-bar"');
+  const tabs = template.indexOf('class="collection-switch"');
+  const tree = template.indexOf('class="collection-tree"');
+  assert.ok(bar > 0 && bar < tabs && tabs < tree, '合并顺序：一行工具条 → 页签 → 目录');
+  assert.doesNotMatch(template, /collection-heading|class="toolbar"|collection-tabs/, '删除重复标题与旧工具行');
+  const head = template.slice(bar, tree);
+  assert.match(head, /wx:if="\{\{collectionSearchOpen && !pendingItem\}\}"/);
+  assert.match(head, /wx:if="\{\{collectionFiltersOpen && !pendingItem\}\}"/);
+  assert.doesNotMatch(head.slice(0, head.indexOf('collectionSearchOpen')), /class="empty"|class="state"/);
+  for (const text of ['>我的<', '>同事合集<', '>搜索<', '>筛选<', '>＋ 新建<']) assert.ok(template.includes(text), text);
+  for (const aria of ['aria-label="我的合集"', 'aria-label="同事合集"', 'aria-label="搜索合集"', 'aria-label="筛选与排序"', 'aria-label="新建合集"']) assert.ok(template.includes(aria), aria);
 });

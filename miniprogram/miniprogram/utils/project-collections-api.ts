@@ -5,6 +5,9 @@ const ORIGIN = 'https://api.jiadilingguang.com';
 const WORKBENCH = '/api/v1/miniprogram/workbench';
 const PUBLIC = '/api/v1/miniprogram/tracking';
 const MAX_ITEMS = 500;
+// 图片仍沿用团队读取的短预算；视频点播与仓库内视频上传/传输的 15 分钟惯例对齐。
+const TEAM_IMAGE_TIMEOUT_MS = 30000;
+const TEAM_VIDEO_TIMEOUT_MS = 900000;
 
 function queryString(query = {}) {
   const parts = [];
@@ -97,6 +100,69 @@ function restoreCollection(id, revision, key) {
 function moveCollectionItem(sourceID, move) {
   return request(collectionPath(sourceID) + '/move-item', 'POST', move);
 }
+function teamPath(id = '') {
+  return collectionPath(id) + '/team';
+}
+function validTeamID(value) { return /^[A-Za-z0-9_-]{8,128}$/.test(String(value || '')); }
+function teamItemPath(rootID, folderID, contentID, version) {
+  return teamPath(rootID) + '/folders/' + encodeURIComponent(String(folderID || '')) + '/items/' + encodeURIComponent(String(contentID || '')) + '/versions/' + Number(version);
+}
+function listTeamCollections(query) { return request(teamPath() + queryString(query)); }
+function setCollectionTeamSharing(id, revision, enabled) {
+  return request(teamPath(id) + '-sharing', 'POST', { expected_revision: Number(revision), enabled: enabled === true });
+}
+function readTeamCollection(rootID) { return request(teamPath(rootID)); }
+function readTeamCollectionContent(rootID, folderID, contentID, version) {
+  return request(teamItemPath(rootID, folderID, contentID, version) + '/content');
+}
+function removeTempFile(path) {
+  const value = String(path || '');
+  if (!value || typeof wx.getFileSystemManager !== 'function') return;
+  try {
+    const manager = wx.getFileSystemManager();
+    if (manager && typeof manager.unlink === 'function') manager.unlink({ filePath: value, fail() {} });
+  } catch (_) {}
+}
+// 团队目录始终属于私有工作台，媒体只能带签名下载，不能交给原生组件直接访问。
+function downloadTeamCollectionMedia(rootID, folderID, contentID, version, assetID, variant, onTask, options) {
+  const revision = Number(version);
+  if (![rootID, folderID, contentID, assetID].every(validTeamID) || !Number.isSafeInteger(revision) || revision < 0) {
+    return Promise.reject(Object.assign(new Error('团队素材地址无效'), { statusCode: 400 }));
+  }
+  if (typeof wx.downloadFile !== 'function') return Promise.reject(new Error('当前环境不支持素材下载'));
+  const token = String(wx.getStorageSync('token') || '');
+  if (!token) return Promise.reject(Object.assign(new Error('请先登录'), { statusCode: 401 }));
+  const settings = options || {};
+  const timeout = settings.kind === 'video' ? TEAM_VIDEO_TIMEOUT_MS : TEAM_IMAGE_TIMEOUT_MS;
+  const path = teamItemPath(rootID, folderID, contentID, revision) + '/media/' + encodeURIComponent(String(assetID)) + (variant === 'preview' || variant === 'thumb' ? '?variant=' + encodeURIComponent(variant) : '');
+  const signer = require('./parameter');
+  const device = String(wx.getStorageSync('device_fingerprint') || '');
+  const header = signer.paramsToHeaders(signer.generateRequestParams(token, {}, path, device));
+  return new Promise((resolve, reject) => {
+    const task = wx.downloadFile({
+      url: ORIGIN + path, header, timeout,
+      success(response) {
+        if (token !== String(wx.getStorageSync('token') || '')) {
+          // 即使下载已完成，账号切换后的临时文件也必须立即清理。
+          removeTempFile(response && response.tempFilePath);
+          reject(Object.assign(new Error('登录账号已变更'), { code: 'MEDIA_IDENTITY_CHANGED', tempFilePath: response && response.tempFilePath || '' }));
+          return;
+        }
+        const status = Number(response.statusCode || 0);
+        if (status >= 200 && status < 300 && response.tempFilePath) { resolve(response.tempFilePath); return; }
+        removeTempFile(response && response.tempFilePath);
+        if ([401, 403, 404, 410].includes(status)) {
+          reject(Object.assign(new Error('团队素材不可访问'), { statusCode: status, accessLost: true }));
+          return;
+        }
+        reject(Object.assign(new Error('团队素材加载失败，请重试'), { statusCode: status }));
+      },
+      fail() { reject(Object.assign(new Error('网络不可用，请检查连接'), { networkError: true })); },
+    });
+    if (onTask) onTask(task);
+  });
+}
+function copyTeamCollection(id, input) { return request(teamPath(id) + '/copy', 'POST', input); }
 async function downloadItemPreview(item, onTask) {
   if (!item.content_id || item.available === false || typeof wx.downloadFile !== 'function') return Promise.resolve('');
   const version = Number(item.content_version || 0);
@@ -125,6 +191,10 @@ function openPublishedItem(id, version, position) { return request(publicCollect
 function mutationKey(prefix) { return prefix + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10); }
 function mediaURL(value, rendition) {
   const url = String(value || '');
+  const teamSource = url.startsWith(ORIGIN + '/') ? url.slice(ORIGIN.length) : url;
+  // 团队阅读路径没有公开变体，页面只能走 downloadTeamCollectionMedia 的签名下载；
+  // 这里故意返回空串，避免任何调用方把无鉴权地址交给原生图片/视频组件。
+  if (/^\/api\/v1\/miniprogram\/workbench\/project-collections\/[A-Za-z0-9_-]{1,128}\/team\/folders\/[A-Za-z0-9_-]{1,128}\/items\/[A-Za-z0-9_-]{1,128}\/versions\/\d+\/media\/[A-Za-z0-9_-]{1,128}$/.test(teamSource)) return '';
   if (rendition === 'cover' || rendition === 'private-cover') {
     const path = url.startsWith(ORIGIN + '/') ? url.slice(ORIGIN.length) : url;
     const stored = /^\/api\/v1\/miniprogram\/(tracking|workbench)\/media\/([A-Za-z0-9_-]{32})(?:\/cover)?$/.exec(path);
@@ -148,6 +218,7 @@ module.exports = {
   listContentTags, createContentTag, renameContentTag, deleteContentTag, contentTagAssignments, batchContentTags,
   previewCollection, publishCollection, revokeCollection, restoreCollection, moveCollectionItem, downloadItemPreview,
   previewCollectionChapters, publishCollectionChapters,
+  listTeamCollections, setCollectionTeamSharing, readTeamCollection, readTeamCollectionContent, downloadTeamCollectionMedia, copyTeamCollection,
   readPublishedCollection, openPublishedItem, mutationKey, mediaURL,
 };
 export {};
