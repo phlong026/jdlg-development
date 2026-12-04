@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+const projectCollectionEntryPublishedSnapshot = "published_snapshot"
+
 type DiscoveredProjectCollectionCover struct {
 	URL string `json:"url"`
 }
@@ -30,8 +32,11 @@ type DiscoveredProjectCollection struct {
 	AuthorName  string    `json:"author_name"`
 	// TeamShared marks the live colleague directory. Public discovery leaves it
 	// absent, so old clients see the same payload as before.
-	TeamShared bool                              `json:"team_shared,omitempty"`
-	Cover      *DiscoveredProjectCollectionCover `json:"cover,omitempty"`
+	TeamShared bool `json:"team_shared,omitempty"`
+	// EntryKind marks an immutable published card in the mixed team listing.
+	// Live rows and the existing discovery payload leave it empty.
+	EntryKind string                            `json:"entry_kind,omitempty"`
+	Cover     *DiscoveredProjectCollectionCover `json:"cover,omitempty"`
 }
 
 type ProjectCollectionDiscoveryPage struct {
@@ -220,8 +225,10 @@ const projectCollectionDiscoveryPeerSQL = `SELECT author.id,COALESCE(profile.nic
  LEFT JOIN user_profiles profile ON profile.user_id=author.id
  WHERE author_membership.organization_id=? AND author_membership.enabled=TRUE AND author.id<>?`
 
-// Match the current published version and its creator's membership before applying the page limit.
-const projectCollectionDiscoverySQL = `SELECT v.record_id,DATE_FORMAT(v.occurred_at,'%Y-%m-%d %H:%i:%s.%f'),
+// The published-card projection is shared by public discovery and the team
+// mixed stream. The team stream appends extra eligibility predicates before
+// ORDER BY/LIMIT, so an ineligible row can never consume a page slot.
+const projectCollectionDiscoverySelect = `SELECT v.record_id,v.owner_id,DATE_FORMAT(v.occurred_at,'%Y-%m-%d %H:%i:%s.%f'),
  v.content_id,JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.title')),
  COALESCE(JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.description')),''),
  JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.version')),
@@ -236,12 +243,16 @@ const projectCollectionDiscoverySQL = `SELECT v.record_id,DATE_FORMAT(v.occurred
   )) AS item
   WHERE BINARY item.media_id=BINARY JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.cover.media_id'))
   ORDER BY ((item.position_number - 1)=JSON_EXTRACT(v.payload,'$.cover_item_index')) DESC, item.position_number
-  LIMIT 1)
- FROM tracking_records v
- JOIN tracking_records m ON m.tenant_id=v.tenant_id AND m.kind=? AND m.record_id=v.content_id AND m.owner_id=v.owner_id
- JOIN (` + projectCollectionDiscoveryPeerSQL + `) author_scope
-  ON author_scope.id=CAST(JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.creator_actor')) AS SIGNED)
- WHERE v.tenant_id=? AND v.kind=? AND v.session_id=''
+  LIMIT 1)`
+
+const projectCollectionDiscoveryFrom = ` FROM tracking_records v
+ JOIN tracking_records m ON m.tenant_id=v.tenant_id AND m.kind=? AND m.record_id=v.content_id AND m.owner_id=v.owner_id`
+
+const projectCollectionDiscoveryAuthorJoin = ` JOIN (` + projectCollectionDiscoveryPeerSQL + `) author_scope
+  ON author_scope.id=CAST(JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.creator_actor')) AS SIGNED)`
+
+// Match the current published version and its creator's membership before applying the page limit.
+const projectCollectionDiscoveryWhere = ` WHERE v.tenant_id=? AND v.kind=? AND v.session_id=''
   AND JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.status'))='published'
   AND JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.status')) IN ('published','published_chapters')
   AND JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.collection_id'))=m.record_id
@@ -251,6 +262,9 @@ const projectCollectionDiscoverySQL = `SELECT v.record_id,DATE_FORMAT(v.occurred
   AND JSON_EXTRACT(m.payload,'$.version')=JSON_EXTRACT(v.payload,'$.version')
   AND v.record_id=CONCAT(v.content_id,':',JSON_UNQUOTE(JSON_EXTRACT(v.payload,'$.version')))
   AND CAST(JSON_UNQUOTE(JSON_EXTRACT(m.payload,'$.creator_actor')) AS SIGNED)>0`
+
+const projectCollectionDiscoverySQL = projectCollectionDiscoverySelect + projectCollectionDiscoveryFrom +
+	projectCollectionDiscoveryAuthorJoin + projectCollectionDiscoveryWhere
 
 func (r *sqlRepo) discoverProjectCollectionOrganization(actor int64, now time.Time) (int64, error) {
 	var organizationID int64
@@ -265,8 +279,14 @@ func (r *sqlRepo) discoverProjectCollectionOrganization(actor int64, now time.Ti
 }
 
 func (r *sqlRepo) discoverProjectCollections(actor, organizationID, memberID int64, query RecordQuery) ([]projectCollectionDiscoveryRow, error) {
-	statement := projectCollectionDiscoverySQL
-	args := []any{projectCollectionKind, organizationID, actor, r.tenant, projectCollectionVersionKind}
+	return r.queryProjectCollectionDiscoveryRows(projectCollectionDiscoverySQL,
+		[]any{projectCollectionKind, organizationID, actor, r.tenant, projectCollectionVersionKind}, memberID, query)
+}
+
+// queryProjectCollectionDiscoveryRows appends the shared member/cursor/order
+// tail and scans the shared projection, so public discovery and the team mixed
+// stream keep identical decoding and cursor semantics.
+func (r *sqlRepo) queryProjectCollectionDiscoveryRows(statement string, args []any, memberID int64, query RecordQuery) ([]projectCollectionDiscoveryRow, error) {
 	if memberID > 0 {
 		statement += " AND author_scope.id=?"
 		args = append(args, memberID)
@@ -291,7 +311,7 @@ func (r *sqlRepo) discoverProjectCollections(actor, organizationID, memberID int
 		var cursorAt, publishedAt, coverMediaID string
 		var coverItemIndex sql.NullInt64
 		item := &row.item
-		if err = rows.Scan(&row.cursor.ID, &cursorAt, &item.ID, &item.Title, &item.Description, &item.Version, &publishedAt, &item.ItemCount, &coverMediaID, &item.CuratorID, &item.AuthorName, &coverItemIndex); err != nil {
+		if err = rows.Scan(&row.cursor.ID, &row.cursor.Owner, &cursorAt, &item.ID, &item.Title, &item.Description, &item.Version, &publishedAt, &item.ItemCount, &coverMediaID, &item.CuratorID, &item.AuthorName, &coverItemIndex); err != nil {
 			return nil, err
 		}
 		item.AuthorID = strconv.FormatInt(item.CuratorID, 10)
@@ -357,7 +377,7 @@ func (r *sqlRepo) discoverProjectCollectionMembers(actor, organizationID, afterI
 }
 
 // Small test and in-memory repositories apply the same current-master checks.
-func (s *Service) discoverProjectCollectionsInMemory(ctx context.Context, r Repository, actor, memberID int64, query RecordQuery) ([]projectCollectionDiscoveryRow, error) {
+func (s *Service) discoverProjectCollectionsInMemory(ctx context.Context, r Repository, actor, memberID int64, query RecordQuery, eligible ...func(projectCollectionStored) bool) ([]projectCollectionDiscoveryRow, error) {
 	if s.ResolveCollectionDiscoveryMembers == nil {
 		return []projectCollectionDiscoveryRow{}, nil
 	}
@@ -404,6 +424,11 @@ func (s *Service) discoverProjectCollectionsInMemory(ctx context.Context, r Repo
 			row.ID != projectCollectionVersionKey(master.ID, master.Version) || !rowMatchesCursor(row, query) {
 			continue
 		}
+		// The team stream applies its eligibility before the page limit, exactly
+		// like the SQL predicate that runs before ORDER BY/LIMIT.
+		if len(eligible) > 0 && !eligible[0](master) {
+			continue
+		}
 		var version publishedProjectCollectionStored
 		if json.Unmarshal(row.Payload, &version) != nil {
 			return nil, ErrUnavailable
@@ -418,7 +443,7 @@ func (s *Service) discoverProjectCollectionsInMemory(ctx context.Context, r Repo
 				Version: version.Version, PublishedAt: version.PublishedAt, ItemCount: len(version.Items),
 				AuthorID: strconv.FormatInt(master.CreatorActor, 10), AuthorName: names[master.CreatorActor], Cover: discoverySnapshotCover(version.PublishedProjectCollection),
 			},
-			cursor: Record{At: row.At, ID: row.ID},
+			cursor: Record{At: row.At, ID: row.ID, Owner: row.Owner},
 		})
 		if len(out) == query.Limit {
 			break

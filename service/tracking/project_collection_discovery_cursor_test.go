@@ -53,7 +53,7 @@ func (c projectCollectionCursorConn) QueryContext(_ context.Context, query strin
 	return projectCollectionCursorRows{}, nil
 }
 func (projectCollectionCursorRows) Columns() []string {
-	return []string{"record_id", "occurred_at", "content_id", "title", "description", "version", "published_at", "item_count", "cover_media_id", "curator_id", "author_name", "cover_item_index"}
+	return []string{"record_id", "owner_id", "occurred_at", "content_id", "title", "description", "version", "published_at", "item_count", "cover_media_id", "curator_id", "author_name", "cover_item_index"}
 }
 func (projectCollectionCursorRows) Close() error              { return nil }
 func (projectCollectionCursorRows) Next([]driver.Value) error { return io.EOF }

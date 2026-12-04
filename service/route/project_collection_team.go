@@ -83,7 +83,15 @@ func registerProjectCollectionTeamHandlers(collections *gin.RouterGroup, svc *tr
 			return
 		}
 		limit, _ := strconv.Atoi(c.Query("limit"))
-		out, err := svc.TeamProjectCollections(c.Request.Context(), scope(c), c.Query("cursor"), limit, memberID)
+		// 只有显式传 1 才合并历史固定版；缺省或任何其他值都保持 8.0.80
+		// 的“仅实时团队目录”旧契约。
+		var out tracking.ProjectCollectionDiscoveryPage
+		var err error
+		if c.Query("include_published") == "1" {
+			out, err = svc.TeamProjectCollectionsIncludingPublished(c.Request.Context(), scope(c), c.Query("cursor"), limit, memberID)
+		} else {
+			out, err = svc.TeamProjectCollections(c.Request.Context(), scope(c), c.Query("cursor"), limit, memberID)
+		}
 		trackingResponse(c, out, err)
 	})
 	collections.POST("/:id/team-sharing", func(c *gin.Context) {

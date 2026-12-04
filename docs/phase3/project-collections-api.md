@@ -108,7 +108,7 @@
 
 ### 本组织的公开合集与发布人
 
-「内容创作 → 合集 → 同事合集」按登录账号当前生效的工作台组织列出其他已启用成员的公开合集。合集由创建者发布，每个合集显示最新的公开版本。服务端在每次查询时核对组织和成员资格，然后按发布日期降序分页。已登录账号失去工作台权限或有效组织资格时，两个接口均返回 403。客户收到的公开分享卡片仍通过合集阅读接口打开。
+历史发布发现接口按登录账号当前生效的工作台组织列出其他已启用成员的公开合集。小程序「同事合集」同时展示实时目录和已发版本，见第 5.1 节。合集由创建者发布，每个合集显示最新的公开版本。服务端在每次查询时核对组织和成员资格，然后按发布日期降序分页。已登录账号失去工作台权限或有效组织资格时，两个接口均返回 403。客户收到的公开分享卡片仍通过合集阅读接口打开。
 
 - `GET …/discover` 省略 `member_id` 时显示全部符合条件的合集。传入一个正整数成员 ID 时仅显示此人的合集。选中本人、组织外成员或已停用成员时返回空列表。无效或重复的 `member_id` 返回 400。
 - 合集响应包含 `scope: "organization"`、`items` 和 `next_cursor`。按有效成员筛选时，即使该成员没有公开合集，仍返回 `selected_member` 的 `member_id` 和 `display_name`。每张卡片的 `author_id` 为字符串，`author_name` 为当前成员昵称，缺少可展示的昵称时使用「成员 #编号」。合集的 `collection_id`、`title`、`description`、`version`、`published_at`、`item_count` 和可选的 `cover.url` 来自有效发布快照。封面读取时会复核合集和作品状态。
@@ -121,8 +121,9 @@
 
 ### 5.1 读取与开关
 
-- `GET …/project-collections/team` 列出同事主动开启的一级合集。支持 `limit`、`cursor` 和可选的 `member_id`：默认每页 20 项、最多 50 项；`member_id` 必须是单个正整数，重复、负数、零或非数字返回 400；选中本人、组织外或已停用成员时返回空列表。响应包含 `items`、`next_cursor`、`scope` 和字符串 `organization_id`。有效成员筛选另返回 `selected_member`。每项至少含 `collection_id`、`title`、`item_count`、`team_shared: true` 和共享人。列表中的 `version` 可保留历史公开号，`published_at` 在团队结果中表示目录更新时间。无论版本号是否为零，此接口返回的行都从团队入口打开和复制。好友卡继续沿原公开入口读取对应固定版本。
-- `POST …/project-collections/{id}/team-sharing` 接收 `expected_revision` 与必传布尔字段 `enabled`。缺省、`null` 或字符串形式的 `enabled` 返回 400，不能把字段遗漏当成关闭；过期修订返回 409。成功返回更新后的合集管理记录，含 `team_shared` 与新 `revision`。只有创作者可改，其他成员、子目录和非管理者均返回错误。
+- `GET …/project-collections/team` 列出同事主动开启的一级合集。支持 `limit`、`cursor` 和可选的 `member_id`：默认每页 20 项、最多 50 项；`member_id` 必须是单个正整数，重复、负数、零或非数字返回 400；选中本人、组织外或已停用成员时返回空列表。响应包含 `items`、`next_cursor`、`scope` 和字符串 `organization_id`。有效成员筛选另返回 `selected_member`。每项至少含 `collection_id`、`title`、`item_count`、`team_shared: true` 和共享人。列表中的 `version` 可保留历史公开号，`published_at` 在团队结果中表示目录更新时间。省略兼容参数时返回实时目录，其打开与复制均读取当前树。好友卡继续沿原公开入口读取对应固定版本。
+- 新版列表发送 `include_published=1` 时，同一页还可返回以前在该组织内可见且仍有效的已发布合集。历史行以 `entry_kind: "published_snapshot"` 标识，`version` 为正整数，打开卡片及复制均以该固定版本为准。只发布过子目录或部分章节时，兼容读取也限于原快照。实时行携带 `team_shared: true`，可用版本为零，或同时有旧的公开版本号。两种行共用组织、有效成员、成员筛选及翻页约束。实时树已覆盖的历史内容只展示一次，明确关闭的树不从历史兼容入口重现。
+- `POST …/project-collections/{id}/team-sharing` 接收 `expected_revision` 与布尔字段 `enabled`。缺省、`null` 或字符串形式的 `enabled` 返回 400，过期修订返回 409。创作者第一次明确关闭共享时会推进 `revision`，包括母合集本身还是草稿、曾单独发布过子目录的情形。用当前修订号重复关闭时保留该修订号。普通草稿保存不会触发显式关闭。成功响应含 `team_shared` 与当前 `revision`。仅创作者可操作一级合集。
 - `GET …/project-collections/{id}/team` 每次按当前账号重新校验组织、成员、根目录和实际祖先后返回：
 
 ```json

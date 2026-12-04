@@ -179,4 +179,28 @@ func TestTeamProjectCollectionWithMySQL(t *testing.T) {
 	if _, err = svc.TeamProjectCollection(ctx, peer, root.ID); err == nil {
 		t.Fatal("disabled team root remained readable")
 	}
+
+	// The mixed stream must read a root whose JSON omits parent_id (an empty
+	// parent is omitempty) through the SQL hierarchy and switch-history CTE.
+	fixed, err := svc.SaveProjectCollection(ctx, owner, "", ProjectCollectionDraft{
+		Title: "旧根固定卡", Owner: owner.Owners[0], IdempotencyKey: "team-mysql-fixed-root",
+		Items: []ProjectCollectionItemInput{{ContentID: source.ID, ContentVersion: source.Version}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := svc.PreviewProjectCollection(ctx, owner, fixed.ID, fixed.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishedFixed, err := svc.PublishProjectCollection(ctx, owner, fixed.ID, fixed.Revision, preview.PreviewToken, "team-mysql-fixed-publish")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixed, err := svc.TeamProjectCollectionsIncludingPublished(ctx, peer, "", 10, 0)
+	if err != nil || len(mixed.Items) != 1 || mixed.Items[0].ID != fixed.ID ||
+		mixed.Items[0].Version != publishedFixed.Version || mixed.Items[0].ItemCount != 1 ||
+		mixed.Items[0].EntryKind != projectCollectionEntryPublishedSnapshot || mixed.Items[0].TeamShared {
+		t.Fatalf("SQL mixed fixed card=%+v err=%v", mixed, err)
+	}
 }

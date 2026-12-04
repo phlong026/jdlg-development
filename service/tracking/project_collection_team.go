@@ -2,10 +2,12 @@ package tracking
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"sort"
 	"strconv"
+	"time"
 )
 
 // TeamProjectCollection shares the collection response shape with the route
@@ -57,9 +59,23 @@ func (s *Service) SetProjectCollectionTeamSharing(ctx context.Context, scope Sco
 				return err
 			}
 		}
-		if collection.TeamShared == enabled && (!enabled || collection.teamOrganizationID == organizationID) {
-			out = collection
-			return nil
+		sameState := collection.TeamShared == enabled && (!enabled || collection.teamOrganizationID == organizationID)
+		if sameState {
+			if enabled {
+				out = collection
+				return nil
+			}
+			// Same-state false still has to distinguish an ordinary save's
+			// default from an explicit decision. A first explicit off, or a
+			// latest explicit on, falls through to the single update below.
+			lastEnabled, found, err := s.projectCollectionTeamSharingLatest(r, collection.Owner, collection.ID)
+			if err != nil {
+				return err
+			}
+			if found && !lastEnabled {
+				out = collection
+				return nil
+			}
 		}
 		now := s.Now().UTC()
 		collection.TeamShared = enabled
@@ -491,6 +507,89 @@ func (s *Service) teamReadableFolders(ctx context.Context, r Repository, folders
 		out[folder.ID] = result
 	}
 	return out, nil
+}
+
+// projectCollectionTeamSharingLatest returns the most recent explicit switch
+// choice for one collection. The setter uses it to tell a repeated explicit
+// off from the default false persisted by an ordinary save.
+func (s *Service) projectCollectionTeamSharingLatest(r Repository, owner, id string) (bool, bool, error) {
+	if indexed, ok := repositoryRoot(r).(interface {
+		projectCollectionTeamSharingLatest(owner, id string) (bool, bool, error)
+	}); ok {
+		return indexed.projectCollectionTeamSharingLatest(owner, id)
+	}
+	rows, err := r.List("audit")
+	if err != nil {
+		return false, false, err
+	}
+	type latest struct {
+		at       time.Time
+		revision int
+		id       string
+		enabled  bool
+	}
+	var best latest
+	found := false
+	for _, row := range rows {
+		if row.Owner != owner {
+			continue
+		}
+		var event struct {
+			Action string `json:"action"`
+			Target string `json:"target"`
+			Detail struct {
+				Revision int   `json:"revision"`
+				Enabled  *bool `json:"enabled"`
+			} `json:"detail"`
+		}
+		if json.Unmarshal(row.Payload, &event) != nil {
+			return false, false, ErrUnavailable
+		}
+		if event.Action != "set_project_collection_team_sharing" || event.Target != id || event.Detail.Enabled == nil {
+			continue
+		}
+		if !found || row.At.After(best.at) {
+			best = latest{at: row.At, revision: event.Detail.Revision, id: row.ID, enabled: *event.Detail.Enabled}
+			found = true
+			continue
+		}
+		if row.At.Equal(best.at) && (event.Detail.Revision > best.revision ||
+			(event.Detail.Revision == best.revision && row.ID > best.id)) {
+			best = latest{at: row.At, revision: event.Detail.Revision, id: row.ID, enabled: *event.Detail.Enabled}
+		}
+	}
+	return best.enabled, found, nil
+}
+
+func (r *sqlRepo) projectCollectionTeamSharingLatest(owner, id string) (bool, bool, error) {
+	const statement = `SELECT payload FROM tracking_records
+	 WHERE tenant_id=? AND kind='audit' AND owner_id=?
+	  AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.action'))='set_project_collection_team_sharing'
+	  AND JSON_UNQUOTE(JSON_EXTRACT(payload,'$.target'))=?
+	 ORDER BY occurred_at DESC,
+	  CAST(JSON_UNQUOTE(JSON_EXTRACT(payload,'$.detail.revision')) AS SIGNED) DESC,
+	  record_id DESC
+	 LIMIT 1`
+	var payload []byte
+	err := r.tx.QueryRowContext(r.ctx, statement, r.tenant, owner, id).Scan(&payload)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	if err = r.budget.consume(Record{Payload: payload}); err != nil {
+		return false, false, err
+	}
+	var event struct {
+		Detail struct {
+			Enabled *bool `json:"enabled"`
+		} `json:"detail"`
+	}
+	if json.Unmarshal(payload, &event) != nil || event.Detail.Enabled == nil {
+		return false, false, ErrUnavailable
+	}
+	return *event.Detail.Enabled, true, nil
 }
 
 func (s *Service) teamResolveFixedSources(r Repository, targets map[string][]NativeReferenceTarget) (map[string]NativeReferenceTarget, error) {
