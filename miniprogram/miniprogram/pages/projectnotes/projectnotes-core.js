@@ -60,11 +60,19 @@ const noteContentSignature = draft => {
   return JSON.stringify(copy);
 };
 const savedNoteDraft = note => ({ title: note.title || '', body: note.body || '', body_format: note.body_format || 'plain', cover_media_id: note.cover_media_id || '', media_ids: (note.media_ids || []).slice(), expected_revision: note.revision || 0 });
-const submittableArticleBlocks = blocks => (blocks || []).filter(block => {
-  if (block.kind === 'image' || block.kind === 'video') return true;
-  if (block.kind === 'list') return (block.items || []).some(item => String(item || '').trim());
-  return !!String(block.text || '').trim();
-});
+const submittableArticleBlocks = blocks => {
+  const output = [];
+  (blocks || []).forEach(block => {
+    if (block.kind === 'image' || block.kind === 'video') { output.push(block); return; }
+    if (block.kind === 'list') {
+      const items = (block.items || []).map(item => String(item || '').trim()).filter(Boolean);
+      if (items.length) output.push(Object.assign({}, block, { items }));
+      return;
+    }
+    if (String(block.text || '').trim()) output.push(block);
+  });
+  return output;
+};
 const projectArticleBody = blocks => meaningfulBlocks(blocks) ? articleBody(submittableArticleBlocks(blocks)) : '';
 const NOTE_BLOCK_BYTE_LIMITS = { heading: 500, paragraph: 100000, quote: 10000, 'list-item': 2000 };
 const utf8ByteLength = value => {

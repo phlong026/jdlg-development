@@ -2314,13 +2314,14 @@ test('structured submissions omit empty placeholders and keep the editing model 
     { kind: 'paragraph', text: '' },
     { kind: 'heading', text: '施工要点' },
     { kind: 'paragraph', text: '' },
-    { kind: 'list', ordered: false, items: [''] },
+    { kind: 'list', ordered: false, items: ['  ', '第二项'] },
     { kind: 'paragraph', text: '保留设计说明' },
   ]);
   assert.equal(page.data.noteBlocks.length, 5);
   const document = JSON.parse(page.data.noteBody);
   assert.deepEqual(document.blocks, [
     { kind: 'heading', level: 2, text: '施工要点' },
+    { kind: 'list', ordered: false, items: ['第二项'] },
     { kind: 'paragraph', text: '保留设计说明' },
   ]);
   assert.equal(page.data.noteSendReady, false);
