@@ -23,3 +23,29 @@ SET @agent_tools_ddl = IF(NOT EXISTS(SELECT 1 FROM information_schema.columns WH
 PREPARE agent_tools_stmt FROM @agent_tools_ddl;
 EXECUTE agent_tools_stmt;
 DEALLOCATE PREPARE agent_tools_stmt;
+
+-- Versioned proposal documents produced by build_document. Kept separate from
+-- agent_artifacts (image results) so the image registration path stays frozen.
+CREATE TABLE IF NOT EXISTS agent_documents (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  document_no VARCHAR(36) NOT NULL,
+  conversation_id BIGINT UNSIGNED NOT NULL,
+  run_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED NOT NULL,
+  version_no INT UNSIGNED NOT NULL,
+  parent_document_no VARCHAR(36) NULL,
+  title VARCHAR(255) NOT NULL,
+  object_key VARCHAR(512) NOT NULL,
+  object_size BIGINT UNSIGNED NOT NULL,
+  object_sha256 CHAR(64) NOT NULL,
+  cover_object_key VARCHAR(512) NOT NULL,
+  cover_size BIGINT UNSIGNED NOT NULL,
+  cover_sha256 CHAR(64) NOT NULL,
+  oss_file_id BIGINT UNSIGNED NOT NULL,
+  cover_oss_file_id BIGINT UNSIGNED NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uk_agent_document_no (document_no),
+  UNIQUE KEY uk_agent_document_version (conversation_id,version_no),
+  KEY idx_agent_document_user (user_id),
+  KEY idx_agent_document_parent (parent_document_no)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

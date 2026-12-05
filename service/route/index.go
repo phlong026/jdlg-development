@@ -142,6 +142,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		if err := agentTools.Register(agent.NewImageToolRuntime(agentDraw, agentArtifacts), agent.ImageToolSpec()); err != nil {
 			log.Printf("[甲第助手] 图片工具注册失败，新任务将没有生图能力: %v", err)
 		}
+		agentDocuments := model.NewAgentDocumentModel(userDBModel.DB)
 		enabledTools := agent.EnabledToolsFromEnvironment()
 		if enabledTools["read_document"] {
 			if gs := os.Getenv("AGENT_PDF_GS"); gs != "" {
@@ -171,6 +172,24 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 				log.Printf("[甲第助手] 保存章节工具注册失败: %v", err)
 			}
 		}
+		if enabledTools["build_document"] {
+			proposalConfig := agent.ProposalPDFConfig{
+				PythonPath: os.Getenv("AGENT_PROPOSAL_PYTHON"), ScriptPath: os.Getenv("AGENT_PROPOSAL_SCRIPT"),
+				FontDir: os.Getenv("AGENT_PROPOSAL_FONT_DIR"), AssetRoot: os.Getenv("AGENT_PROPOSAL_ASSET_ROOT"),
+			}
+			renderer, err := agent.NewProposalPDFRenderer(proposalConfig)
+			if err != nil {
+				log.Printf("[甲第助手] 方案册渲染器配置无效，汇编文档工具不可用: %v", err)
+			} else {
+				buildTool := agent.NewBuildDocumentTool(renderer)
+				buildTool.Publish = (&agent.ProposalPublisher{
+					Objects: agent.NewCOSProposalStorage(component.GetCOSClient(), cfg), Documents: agentDocuments,
+				}).Publish
+				if err := agentTools.Register(buildTool, agent.BuildDocumentToolSpec()); err != nil {
+					log.Printf("[甲第助手] 汇编文档工具注册失败: %v", err)
+				}
+			}
+		}
 		if enabledTools["create_style"] {
 			styleTool := agent.NewCreateStyleTool()
 			styleTool.StyleRef = func(ctx context.Context, userID int64, attachmentID string) (agent.AttachmentInput, error) {
@@ -184,7 +203,9 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		agentRunService := agent.NewRunService(agentRuns, agentModels, agentCipher, agentTools)
 		registerAgentRunRoutes(miniprogramAI.Group("/agent"), agentRunService)
 		agentQueries := agent.NewQueryService(model.NewAgentQueryModel(userDBModel.DB), agentAttachmentStorage, agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg), agentTools)
+		agentQueries.SetDocuments(agentDocuments)
 		registerAgentQueryRoutes(miniprogramAI.Group("/agent"), agentQueries)
+		registerAgentDocumentDownloadRoutes(miniprogramAI.Group("/agent"), agentDocuments, userProfileModel, agentAttachmentStorage)
 		agentWorker := agent.NewRunProcessor(agentRuns, agentModels, agentAttachments, agentCipher, model.NewAgentUsageModel(userDBModel.DB), agentTools)
 		agentWorker.Tasks = model.NewAgentTaskModel(userDBModel.DB)
 		agentWorker.Assets = agent.NewCOSInternalAssetStorage(component.GetCOSClient(), cfg)

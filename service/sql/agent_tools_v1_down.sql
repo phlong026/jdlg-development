@@ -18,7 +18,17 @@ PREPARE agent_tools_stmt FROM @agent_tools_ddl;
 EXECUTE agent_tools_stmt;
 DEALLOCATE PREPARE agent_tools_stmt;
 
+SET @agent_tools_ddl = IF(EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='agent_documents'), 'INSERT INTO agent_tools_rollback_guard SELECT IF(EXISTS(SELECT 1 FROM agent_documents),0,1)', 'SELECT 1');
+PREPARE agent_tools_stmt FROM @agent_tools_ddl;
+EXECUTE agent_tools_stmt;
+DEALLOCATE PREPARE agent_tools_stmt;
+
 SET @agent_tools_ddl = IF(EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='agent_tasks'), 'DROP TABLE agent_tasks', 'SELECT 1');
+PREPARE agent_tools_stmt FROM @agent_tools_ddl;
+EXECUTE agent_tools_stmt;
+DEALLOCATE PREPARE agent_tools_stmt;
+
+SET @agent_tools_ddl = IF(EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='agent_documents'), 'DROP TABLE agent_documents', 'SELECT 1');
 PREPARE agent_tools_stmt FROM @agent_tools_ddl;
 EXECUTE agent_tools_stmt;
 DEALLOCATE PREPARE agent_tools_stmt;

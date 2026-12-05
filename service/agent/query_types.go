@@ -94,6 +94,20 @@ type QueryArtifactView struct {
 	CreatedAt          time.Time `json:"created_at"`
 }
 
+// QueryDocumentView is the public handle for an assembled proposal PDF. The
+// PDF itself is fetched through the authorized download endpoint, never by
+// exposing its private object key.
+type QueryDocumentView struct {
+	DocumentNo       string `json:"document_no"`
+	ParentDocumentNo string `json:"parent_document_no,omitempty"`
+	RunID            int64  `json:"run_id"`
+	VersionNo        uint32 `json:"version_no"`
+	Title            string `json:"title"`
+	CoverURL         string `json:"cover_url"`
+	DownloadURL      string `json:"download_url"`
+	CoverUnavailable bool   `json:"cover_unavailable"`
+}
+
 type RunSnapshotView struct {
 	QueryRunView
 	UserMessage      QueryMessageView      `json:"user_message"`
@@ -101,6 +115,7 @@ type RunSnapshotView struct {
 	Attachments      []QueryAttachmentView `json:"attachments"`
 	Steps            []QueryStepView       `json:"steps"`
 	Artifacts        []QueryArtifactView   `json:"artifacts"`
+	Documents        []QueryDocumentView   `json:"documents,omitempty"`
 	SourceArtifact   *QueryArtifactView    `json:"source_artifact,omitempty"`
 	LastEventID      string                `json:"last_event_id"`
 }
@@ -127,6 +142,7 @@ type ConversationDetailView struct {
 	Runs         []QueryRunView       `json:"runs"`
 	Messages     []QueryMessageView   `json:"messages"`
 	Artifacts    []QueryArtifactView  `json:"artifacts"`
+	Documents    []QueryDocumentView  `json:"documents,omitempty"`
 	NextCursor   string               `json:"next_cursor"`
 	HasMore      bool                 `json:"has_more"`
 }

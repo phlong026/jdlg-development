@@ -15,17 +15,42 @@ import (
 	"service/model"
 )
 
+// DocumentStore lists a conversation's assembled documents. It is optional
+// so existing QueryService construction keeps working before M3 is wired.
+type DocumentStore interface {
+	ListOwned(context.Context, int64, int64) ([]model.AgentDocument, error)
+}
+
 type QueryService struct {
 	repo        QueryRepository
 	attachments QueryPreviewSigner
 	artifacts   QueryPreviewSigner
 	steps       StepNamer
+	documents   DocumentStore
 }
 
 // steps names tool steps; history stays readable without it except for runs
 // that recorded tool steps.
 func NewQueryService(repo QueryRepository, attachments, artifacts QueryPreviewSigner, steps StepNamer) *QueryService {
 	return &QueryService{repo: repo, attachments: attachments, artifacts: artifacts, steps: steps}
+}
+
+// SetDocuments attaches the document store; called once during wiring.
+func (s *QueryService) SetDocuments(store DocumentStore) { s.documents = store }
+
+// documentView builds the public handle from a trusted stored record.
+func documentView(ctx context.Context, signer QueryPreviewSigner, userID, conversationID int64, doc model.AgentDocument) (QueryDocumentView, error) {
+	if doc.UserID != userID || doc.ConversationID != conversationID || doc.RunID <= 0 || doc.VersionNo < 1 || doc.Title == "" || doc.ObjectKey == "" || doc.CoverObjectKey == "" {
+		return QueryDocumentView{}, ErrQueryUnavailable
+	}
+	if signer == nil {
+		return QueryDocumentView{}, ErrQueryUnavailable
+	}
+	cover := queryPreview(ctx, signer, doc.CoverObjectKey)
+	return QueryDocumentView{DocumentNo: doc.DocumentNo, ParentDocumentNo: doc.ParentDocumentNo,
+		RunID: doc.RunID, VersionNo: doc.VersionNo, Title: doc.Title,
+		CoverURL: cover, CoverUnavailable: cover == "",
+		DownloadURL: "/api/v1/miniprogram/agent/task/download-document-file?document_no=" + url.QueryEscape(doc.DocumentNo)}, nil
 }
 
 var queryChildTaskID = regexp.MustCompile(`^agt_[0-9a-f]{28}$`)
@@ -217,6 +242,27 @@ func (s *QueryService) artifact(ctx context.Context, userID, conversationID, run
 	return QueryArtifactView{ArtifactID: a.ArtifactNo, ParentArtifactID: parent, TaskNo: record.TaskNo, ChildTaskNo: a.ChildAITaskNo, ArtifactType: a.ArtifactType, VersionNo: a.VersionNo, ImageIndex: meta.ImageIndex, DownloadImageIndex: record.DownloadImageIndex, Title: a.Title, Description: a.Description, Status: a.Status, PreviewURL: preview, ThumbnailURL: thumbnail, PreviewUnavailable: preview == "", CreatedAt: a.CreatedAt}, nil
 }
 
+// documentViews lists the conversation's assembled documents. A missing
+// document store or a store error leaves the rest of the snapshot readable:
+// documents are additive and the schema may not be migrated yet.
+func (s *QueryService) documentViews(ctx context.Context, userID, conversationID int64) []QueryDocumentView {
+	if s == nil || s.documents == nil || userID <= 0 || conversationID <= 0 {
+		return nil
+	}
+	docs, err := s.documents.ListOwned(ctx, userID, conversationID)
+	if err != nil {
+		return nil
+	}
+	out := make([]QueryDocumentView, 0, len(docs))
+	for _, doc := range docs {
+		view, err := documentView(ctx, s.artifacts, userID, conversationID, doc)
+		if err == nil {
+			out = append(out, view)
+		}
+	}
+	return out
+}
+
 func (s *QueryService) RunSnapshot(ctx context.Context, userID int64, no string) (RunSnapshotView, error) {
 	if err := s.ready(ctx, userID); err != nil {
 		return RunSnapshotView{}, err
@@ -310,6 +356,7 @@ func (s *QueryService) RunSnapshot(ctx context.Context, userID int64, no string)
 	} else if record.SourceArtifact != nil {
 		return RunSnapshotView{}, ErrQueryUnavailable
 	}
+	result.Documents = s.documentViews(ctx, userID, record.Run.ConversationID)
 	return result, nil
 }
 
@@ -446,5 +493,6 @@ func (s *QueryService) Conversation(ctx context.Context, userID int64, no, curso
 		}
 		result.Artifacts = append(result.Artifacts, value)
 	}
+	result.Documents = s.documentViews(ctx, userID, record.Conversation.ID)
 	return result, nil
 }
