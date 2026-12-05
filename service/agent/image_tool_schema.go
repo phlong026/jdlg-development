@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"service/model"
 )
 
 var ErrImageToolInvalid = errors.New("invalid image generation request")
@@ -30,6 +33,13 @@ type ImageToolArguments struct {
 	AspectRatio            string           `json:"aspect_ratio"`
 	GenerateCount          int64            `json:"generate_count"`
 	UserInstructions       string           `json:"user_instructions"`
+	// Multi-step additions. Optional: a run with only the shipped fields parses
+	// exactly as before. InternalReferences are stored files this run produced
+	// (a rendered page, a crop); they are in digest() so a replay can never
+	// reuse a paid child for a different reference.
+	Purpose            string                      `json:"purpose,omitempty"`
+	StepName           string                      `json:"step_name,omitempty"`
+	InternalReferences []model.AgentInternalObject `json:"internal_references,omitempty"`
 }
 
 const imageToolParameters = `{
@@ -53,14 +63,19 @@ const imageToolParameters = `{
     "generation_mode":{"type":"string","enum":["text_to_image","image_to_image"]},
     "aspect_ratio":{"type":"string","enum":["1:1","16:9","9:16","4:3","3:4","21:9","3:2","2:3","5:4","4:5"]},
     "generate_count":{"type":"integer","minimum":1,"maximum":3},
-    "user_instructions":{"type":"string","minLength":1,"maxLength":4096}
+    "user_instructions":{"type":"string","minLength":1,"maxLength":4096},
+    "purpose":{"type":["string","null"],"enum":["color_plan","room_render","free",null]},
+    "step_name":{"type":["string","null"],"maxLength":16},
+    "internal_references":{"type":["array","null"],"maxItems":5,"items":{"type":"object","properties":{
+      "object_key":{"type":"string"},"size":{"type":"integer"},"mime_type":{"type":"string"},"sha256":{"type":"string"}
+    },"required":["object_key","size","mime_type","sha256"],"additionalProperties":false}}
   },
-  "required":["design_brief","reference_attachment_ids","source_artifact_id","generation_mode","aspect_ratio","generate_count","user_instructions"],
+  "required":["design_brief","reference_attachment_ids","source_artifact_id","generation_mode","aspect_ratio","generate_count","user_instructions","purpose","step_name","internal_references"],
   "additionalProperties":false
 }`
 
 func ImageToolDefinition() ToolDefinition {
-	return ToolDefinition{Name: "generate_image", Description: "根据已理解的设计资料生成建筑或空间效果图。只在用户要求生成或修改图片时使用；未指定数量时生成1张，每个任务累计最多3张。参考图只能从本次输入提供的图片附件ID目录中选择；继续修改必须保留用户选定的来源成果ID。PDF内容应整理进设计需求，不作为参考图片。不得提交网络URL、存储路径、用户ID、价格或供应商参数。只有工具返回完成成果后才能声称图片已经生成。", Parameters: json.RawMessage(imageToolParameters)}
+	return ToolDefinition{Name: "generate_image", Description: "根据已理解的设计资料生成建筑或空间效果图。只在用户要求生成或修改图片时使用；未指定数量时生成1张，每个任务累计最多3张。参考图只能从本次输入提供的图片附件ID目录中选择；继续修改必须保留用户选定的来源成果ID。多步任务可选传 purpose（color_plan/room_render/free）、step_name（这一步的中文名，显示在进度里）和 internal_references（拆分文档等工具产出的内部图片引用）；内部引用只能来自本会话。PDF内容应整理进设计需求，不作为参考图片。不得提交网络URL、存储路径、用户ID、价格或供应商参数。只有工具返回完成成果后才能声称图片已经生成。", Parameters: json.RawMessage(imageToolParameters)}
 }
 
 func imageToolText(value any, maxBytes int, allowEmpty bool) (string, bool) {
@@ -80,8 +95,16 @@ func imageToolText(value any, maxBytes int, allowEmpty bool) (string, bool) {
 func parseImageToolArguments(raw json.RawMessage, invocation ToolInvocation) (ImageToolArguments, error) {
 	var out ImageToolArguments
 	obj, err := responsesJSONObject(raw, 16<<10)
-	if err != nil || len(obj) != 7 {
+	if err != nil || len(obj) < 7 || len(obj) > 10 {
 		return out, ErrImageToolInvalid
+	}
+	// Only the shipped fields plus the three optional additions are known.
+	for name := range obj {
+		switch name {
+		case "design_brief", "reference_attachment_ids", "source_artifact_id", "generation_mode", "aspect_ratio", "generate_count", "user_instructions", "purpose", "step_name", "internal_references":
+		default:
+			return out, ErrImageToolInvalid
+		}
 	}
 	brief, ok := obj["design_brief"].(map[string]any)
 	if !ok || len(brief) != 6 {
@@ -157,11 +180,7 @@ func parseImageToolArguments(raw json.RawMessage, invocation ToolInvocation) (Im
 	if out.GenerationMode, ok = imageToolText(obj["generation_mode"], 20, false); !ok {
 		return out, ErrImageToolInvalid
 	}
-	imageCount := len(out.ReferenceAttachmentIDs)
-	if out.SourceArtifactID != "" {
-		imageCount++
-	}
-	if imageCount > 5 || (out.GenerationMode == "text_to_image" && imageCount != 0) || (out.GenerationMode == "image_to_image" && imageCount == 0) || (out.GenerationMode != "text_to_image" && out.GenerationMode != "image_to_image") {
+	if out.GenerationMode != "text_to_image" && out.GenerationMode != "image_to_image" {
 		return out, ErrImageToolInvalid
 	}
 	if out.AspectRatio, ok = imageToolText(obj["aspect_ratio"], 8, false); !ok {
@@ -183,7 +202,74 @@ func parseImageToolArguments(raw json.RawMessage, invocation ToolInvocation) (Im
 	if out.UserInstructions, ok = imageToolText(obj["user_instructions"], 16<<10, false); !ok || utf8.RuneCountInString(out.UserInstructions) > 4096 {
 		return out, ErrImageToolInvalid
 	}
+	// Optional multi-step fields. Missing values keep the shipped behaviour;
+	// supplied values are validated here, never trusted from the model.
+	if value, exists := obj["purpose"]; exists && value != nil {
+		purpose, ok := value.(string)
+		if !ok || (purpose != "color_plan" && purpose != "room_render" && purpose != "free") {
+			return out, ErrImageToolInvalid
+		}
+		out.Purpose = purpose
+	}
+	if value, exists := obj["step_name"]; exists && value != nil {
+		name, ok := value.(string)
+		if !ok || name == "" || len(name) > 16 || !utf8.ValidString(name) || !validStepName(name) {
+			return out, ErrImageToolInvalid
+		}
+		out.StepName = name
+	}
+	if value, exists := obj["internal_references"]; exists && value != nil {
+		refs, ok := value.([]any)
+		if !ok || len(refs) > 5 {
+			return out, ErrImageToolInvalid
+		}
+		for _, item := range refs {
+			entry, ok := item.(map[string]any)
+			if !ok || len(entry) != 4 {
+				return out, ErrImageToolInvalid
+			}
+			key, ok1 := entry["object_key"].(string)
+			size, ok2 := entry["size"].(json.Number)
+			mime, ok3 := entry["mime_type"].(string)
+			hash, ok4 := entry["sha256"].(string)
+			if !ok1 || !ok2 || !ok3 || !ok4 {
+				return out, ErrImageToolInvalid
+			}
+			bytes, err := size.Int64()
+			if err != nil || bytes <= 0 {
+				return out, ErrImageToolInvalid
+			}
+			ref := model.AgentInternalObject{ObjectKey: key, Size: bytes, MIMEType: mime, SHA256: hash}
+			// Only files this very run stored for its conversation may be used.
+			if invocation.Assets == nil || model.ValidateAgentInternalObject(ref, invocation.Claim.Run.UserID, invocation.Claim.Run.ConversationID) != nil {
+				return out, ErrImageToolInvalid
+			}
+			if _, err := invocation.Assets.GetOwned(context.Background(), invocation.Claim.Run.UserID, invocation.Claim.Run.ConversationID, ref); err != nil {
+				return out, ErrImageToolInvalid
+			}
+			out.InternalReferences = append(out.InternalReferences, ref)
+		}
+	}
+	// Reference count is checked after internal references are parsed: a
+	// colour-plan底图 arrives as an internal reference in image_to_image mode.
+	imageCount := len(out.ReferenceAttachmentIDs) + len(out.InternalReferences)
+	if out.SourceArtifactID != "" {
+		imageCount++
+	}
+	if imageCount > 5 || (out.GenerationMode == "text_to_image" && imageCount != 0) || (out.GenerationMode == "image_to_image" && imageCount == 0) {
+		return out, ErrImageToolInvalid
+	}
 	return out, nil
+}
+
+// validStepName keeps a progress label readable and safe to show in the UI.
+func validStepName(name string) bool {
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return strings.TrimSpace(name) == name
 }
 
 func (a ImageToolArguments) digest() string {

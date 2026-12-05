@@ -105,6 +105,8 @@ HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SD
 
 彩平合成 `ComposeColorPlan` 把图像模型产出的色块层放大到线稿分辨率、用 11×11 中值滤波洗掉模型自己画的细线，再与原线稿正片叠底：墙、门窗、尺寸、房间名全部来自原图，户型不变（M0 实测「直接改图」会重画线并丢失细节，不可用）。中值滤波用 256 桶直方图，每张图每像素 O(256)，大图上不会退化成排序的平方开销。
 
+`generate_image` 新增三个可选字段：`purpose`（color_plan/room_render/free）、`step_name`（本步中文名）和 `internal_references`（拆分文档等工具产出的内部图片引用）。旧参数不含这些字段，行为逐字不变；新字段全部进入请求摘要，引用变化时不会重用到别的付费子任务。内部引用必须属于本会话，且计入参考图总数与单/多图定价档位；合计上限仍为 5 张、每轮出图仍为 3 张。彩平的业务后处理（合成结果登记）留待 T2.6 真实样本验收时接上。
+
 官方依据：[SDK v3.108.0](https://github.com/openai/openai-go/releases/tag/v3.108.0)、[文件输入](https://developers.openai.com/api/docs/guides/file-inputs)、[Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[Stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning)。测试使用 fake HTTP transport 与独立 MySQL 数据库，不访问真实模型或供应商密钥。
 
 ## 项目结构

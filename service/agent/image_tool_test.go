@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -12,7 +14,7 @@ import (
 	"service/model"
 )
 
-const imageToolTestArgs = `{"design_brief":{"building_type":"villa","floors":2,"style":"现代中式","exterior_material":"石材","roof":"坡屋顶","preserve_structure":true},"reference_attachment_ids":[],"source_artifact_id":null,"generation_mode":"text_to_image","aspect_ratio":"16:9","generate_count":1,"user_instructions":"根据设计需求生成效果图"}`
+const imageToolTestArgs = `{"design_brief":{"building_type":"villa","floors":2,"style":"现代中式","exterior_material":"石材","roof":"坡屋顶","preserve_structure":true},"reference_attachment_ids":[],"source_artifact_id":null,"generation_mode":"text_to_image","aspect_ratio":"16:9","generate_count":1,"user_instructions":"根据设计需求生成效果图","purpose":null,"step_name":null,"internal_references":null}`
 
 func imageToolTestInvocation() ToolInvocation {
 	in := ToolInvocation{Claim: model.AgentRunClaim{AgentRunRecord: model.AgentRunRecord{Run: model.AgentRun{
@@ -297,5 +299,151 @@ func TestAgentImageArtifactDescriptionBoundedUTF8(t *testing.T) {
 	value := imageArtifactDescription(strings.Repeat("设计需求", 2000))
 	if len(value) > 2048 || !utf8.ValidString(value) || !strings.HasSuffix(value, "…") {
 		t.Fatal("unbounded/invalid artifact description")
+	}
+}
+
+// --- T2.4b: optional fields for multi-step tools (purpose / step name / internal refs) ---
+
+func imageToolInternalRef(userID, conversationID int64, seed byte) model.AgentInternalObject {
+	data := []byte{seed, 1, 2, 3}
+	sum := sha256.Sum256(data)
+	return model.AgentInternalObject{
+		ObjectKey: model.AgentInternalObjectKey(userID, conversationID, hex.EncodeToString(sum[:]), "image/png"),
+		Size:      int64(len(data)), MIMEType: "image/png", SHA256: hex.EncodeToString(sum[:]),
+	}
+}
+
+// ownedAssetsFake owns exactly the objects returned by imageToolInternalRef.
+type ownedAssetsFake struct{}
+
+func (ownedAssetsFake) Put(context.Context, int64, int64, string, []byte) (model.AgentInternalObject, error) {
+	return model.AgentInternalObject{}, ErrUnavailable
+}
+func (ownedAssetsFake) GetOwned(_ context.Context, userID, conversationID int64, object model.AgentInternalObject) ([]byte, error) {
+	if model.ValidateAgentInternalObject(object, userID, conversationID) != nil {
+		return nil, model.ErrAgentInternalObjectInvalid
+	}
+	return []byte{1, 2, 3, 4}, nil
+}
+
+func TestAgentImageToolExtendedArgumentsAreOptional(t *testing.T) {
+	in := imageToolTestInvocation()
+	args, err := parseImageToolArguments(in.Call.Arguments, in)
+	if err != nil || args.Purpose != "" || args.StepName != "" || len(args.InternalReferences) != 0 {
+		t.Fatalf("old arguments changed meaning: %+v %v", args, err)
+	}
+
+	ref := imageToolInternalRef(7, 3, 1)
+	var base map[string]any
+	_ = json.Unmarshal([]byte(imageToolTestArgs), &base)
+	base["purpose"] = "color_plan"
+	base["step_name"] = "彩平·一层"
+	base["internal_references"] = []any{ref}
+	base["generation_mode"] = "image_to_image"
+	raw, _ := json.Marshal(base)
+	in = imageToolTestInvocation()
+	in.Assets = ownedAssetsFake{}
+	parsed, err := parseImageToolArguments(raw, in)
+	if err != nil || parsed.Purpose != "color_plan" || parsed.StepName != "彩平·一层" || len(parsed.InternalReferences) != 1 {
+		t.Fatalf("extended args rejected: %+v %v", parsed, err)
+	}
+}
+
+func TestAgentImageToolExtendedArgumentsStrictAndOwned(t *testing.T) {
+	ref := imageToolInternalRef(7, 3, 1)
+	foreign := imageToolInternalRef(8, 3, 2)
+	build := func(mutate func(map[string]any)) json.RawMessage {
+		var base map[string]any
+		_ = json.Unmarshal([]byte(imageToolTestArgs), &base)
+		base["purpose"] = "color_plan"
+		base["internal_references"] = []any{ref}
+		mutate(base)
+		raw, _ := json.Marshal(base)
+		return raw
+	}
+	for name, raw := range map[string]json.RawMessage{
+		"bad_purpose":       build(func(m map[string]any) { m["purpose"] = "hack" }),
+		"foreign_internal":  build(func(m map[string]any) { m["internal_references"] = []any{foreign} }),
+		"step_too_long":     build(func(m map[string]any) { m["step_name"] = strings.Repeat("层", 20) }),
+		"too_many_internal": build(func(m map[string]any) { m["internal_references"] = []any{ref, ref, ref, ref, ref, ref} }),
+	} {
+		in := imageToolTestInvocation()
+		in.Assets = ownedAssetsFake{}
+		if _, err := parseImageToolArguments(raw, in); !errors.Is(err, ErrImageToolInvalid) {
+			t.Fatalf("%s accepted: %v", name, err)
+		}
+	}
+}
+
+func TestAgentImageToolDigestIncludesInternalReferences(t *testing.T) {
+	in := imageToolTestInvocation()
+	in.Assets = ownedAssetsFake{}
+	base, err := parseImageToolArguments(in.Call.Arguments, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := imageToolInternalRef(7, 3, 1)
+	var extended map[string]any
+	_ = json.Unmarshal([]byte(imageToolTestArgs), &extended)
+	extended["internal_references"] = []any{ref}
+	extended["generation_mode"] = "image_to_image"
+	raw, _ := json.Marshal(extended)
+	withRef, err := parseImageToolArguments(raw, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A replay must not reuse a paid child when the internal reference changes.
+	if base.digest() == withRef.digest() {
+		t.Fatal("internal reference not included in the request digest")
+	}
+}
+
+func TestAgentImageToolGuardCarriesInternalReferencesAndPricing(t *testing.T) {
+	ref := imageToolInternalRef(7, 3, 1)
+	var base map[string]any
+	_ = json.Unmarshal([]byte(imageToolTestArgs), &base)
+	base["internal_references"] = []any{ref}
+	base["generation_mode"] = "image_to_image" // the stored page is the底图
+	raw, _ := json.Marshal(base)
+	in := imageToolTestInvocation()
+	in.Assets = ownedAssetsFake{}
+	in.Call.Arguments = raw
+	draw := &imageToolDrawFake{}
+	if _, err := NewImageToolRuntime(draw, &imageToolArtifactFake{}).Advance(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if draw.last.Agent == nil || len(draw.last.Agent.InternalReferences) != 1 || draw.last.Agent.InternalReferences[0] != ref {
+		t.Fatalf("internal references not carried to billing guard: %+v", draw.last.Agent)
+	}
+	// One stored file + zero uploads is still the single-image price.
+	if draw.last.Scene != "ai_draw_single" {
+		t.Fatalf("internal reference changed pricing scene to %s", draw.last.Scene)
+	}
+	// Replaying the same call must not create a second paid child.
+	if _, err := NewImageToolRuntime(draw, &imageToolArtifactFake{}).Advance(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if draw.newTasks != 1 {
+		t.Fatalf("replay created %d paid children", draw.newTasks)
+	}
+}
+
+func TestAgentImageToolTwoReferencesUseMultiPricing(t *testing.T) {
+	ref := imageToolInternalRef(7, 3, 1)
+	var base map[string]any
+	_ = json.Unmarshal([]byte(imageToolTestArgs), &base)
+	// Two stored references are passed to the provider as real reference images.
+	base["internal_references"] = []any{ref, imageToolInternalRef(7, 3, 2)}
+	base["generation_mode"] = "image_to_image"
+	raw, _ := json.Marshal(base)
+	in := imageToolTestInvocation()
+	in.Assets = ownedAssetsFake{}
+	in.Call.Arguments = raw
+	draw := &imageToolDrawFake{}
+	if _, err := NewImageToolRuntime(draw, &imageToolArtifactFake{}).Advance(context.Background(), in); err != nil {
+		t.Fatal(err)
+	}
+	if draw.last.Scene != "ai_draw_multi" {
+		t.Fatalf("two internal references must use multi pricing, got %s", draw.last.Scene)
 	}
 }

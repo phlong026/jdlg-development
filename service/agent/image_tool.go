@@ -80,9 +80,12 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 	}
 	guard := model.AIDrawAgentGuard{RunID: run.ID, ConversationID: run.ConversationID,
 		LeaseOwner: run.LeaseOwner, ExecutionID: in.ExecutionID, RequestDigest: args.digest(),
-		AttachmentIDs: args.ReferenceAttachmentIDs, SourceArtifactID: args.SourceArtifactID}
+		AttachmentIDs: args.ReferenceAttachmentIDs, SourceArtifactID: args.SourceArtifactID,
+		InternalReferences: args.InternalReferences}
 	scene := "ai_draw_single"
-	referenceCount := len(args.ReferenceAttachmentIDs)
+	// The provider takes at most five images: uploads, the chosen source and
+	// stored files together. This is the same count the billing layer enforces.
+	referenceCount := len(args.ReferenceAttachmentIDs) + len(args.InternalReferences)
 	if args.SourceArtifactID != "" {
 		referenceCount++
 	}
