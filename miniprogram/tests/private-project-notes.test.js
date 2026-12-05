@@ -6,6 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.join(__dirname, '../miniprogram');
+const utf8ByteLength = value => Buffer.byteLength(String(value), 'utf8');
 
 function loadAPI(wxOverrides = {}, extension = 'js') {
   const calls = [];
@@ -726,6 +727,95 @@ test('M01 lost update response reconciles the committed revision without overwri
   assert.equal(page.data.note.revision, 4);
   assert.equal(page.data.noteBody, '随后继续输入');
   assert.equal(page.hasUnsavedChanges(), true);
+});
+
+test('M01 normalized structured receipt rebuilds the saved editor baseline', async () => {
+  const localBody = JSON.stringify({ blocks: [{ kind: 'paragraph', text: '提交正文' }] });
+  const savedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }] });
+  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const saved = { ...initial, revision: 4, title: '提交标题', body: savedBody, body_format: 'article_v2', cover_media_id: 'cover-one', media_ids: ['cover-one', 'document-one'] };
+  const page = await savingNotePage({
+    saveProjectNote: async (_id, draft) => {
+      assert.equal(draft.body, localBody);
+      throw new Error('响应丢失');
+    },
+    getProjectNote: async () => saved,
+  }, {}, initial);
+  page.setData({
+    noteTitle: '提交标题',
+    noteBody: localBody,
+    noteBlocks: [{ kind: 'paragraph', text: '提交正文' }],
+    noteStructuredEdited: true,
+    noteMedia: [{ media_id: 'cover-one', kind: 'image', local_path: '/tmp/cover.png' }, { media_id: 'document-one', kind: 'document' }],
+  });
+  page._noteNewCoverID = 'cover-one';
+  page.rememberLoadedForms();
+  await page.saveProjectNote();
+  assert.equal(page.data.note.revision, 4);
+  assert.equal(page.data.noteBody, savedBody);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [
+    { kind: 'paragraph', text: '提交正文' },
+  ]);
+  assert.equal(page.hasUnsavedChanges(), false);
+  assert.equal(page.data.noteDirty, false);
+  assert.equal(page._loadedFormState.noteBody, savedBody);
+  assert.deepEqual(Array.from(page._loadedFormState.noteMedia, item => item.media_id), ['cover-one', 'document-one']);
+  assert.equal(page._loadedFormState.noteCoverRemoved, false);
+  assert.equal(page._loadedFormState.noteNewCoverID, '');
+});
+
+test('M01 save-wait structured edits keep the normalized receipt as the discard baseline', async () => {
+  const savedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }] });
+  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const saved = { ...initial, revision: 4, title: '提交标题', body: savedBody, body_format: 'article_v2', media_ids: [] };
+  const page = await savingNotePage({
+    saveProjectNote: async () => new Promise((_, reject) => setTimeout(() => reject(new Error('响应丢失')), 0)),
+    getProjectNote: async () => saved,
+  }, {}, initial);
+  page.setData({ noteBody: savedBody, noteBlocks: [{ kind: 'paragraph', text: '提交正文' }], noteStructuredEdited: true });
+  page.rememberLoadedForms();
+  const saving = page.saveProjectNote();
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '等待期修改' } });
+  await saving;
+  assert.equal(page.data.note.revision, 4);
+  assert.equal(page.data.noteBody, JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '等待期修改' }] }));
+  assert.equal(page.data.noteBlocks[0].text, '等待期修改');
+  assert.equal(page.data.noteDirty, true);
+  assert.equal(page.hasUnsavedChanges(), true);
+  assert.equal(page._loadedFormState.noteBody, savedBody);
+  assert.equal(page._loadedFormState.noteBlocks[0].text, '提交正文');
+  page.restoreLoadedForms();
+  assert.equal(page.data.noteBody, savedBody);
+  assert.equal(page.data.noteBlocks[0].text, '提交正文');
+  assert.equal(page.hasUnsavedChanges(), false);
+  assert.equal(page.data.noteDirty, false);
+});
+
+test('M01 a lost PATCH retries once through 409 and adopts the committed canonical receipt', async () => {
+  const savedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }] });
+  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const saved = { ...initial, revision: 4, title: '提交标题', body: savedBody, body_format: 'article_v2', media_ids: [] };
+  let saves = 0, reads = 0;
+  const page = await savingNotePage({
+    saveProjectNote: async () => {
+      saves++;
+      if (saves === 1) throw new Error('响应丢失');
+      throw Object.assign(new Error('项目笔记已更新，请重新读取'), { statusCode: 409 });
+    },
+    getProjectNote: async () => {
+      reads++;
+      if (reads === 1) throw new Error('回执读取失败');
+      return saved;
+    },
+  }, {}, initial);
+  page.setData({ noteBody: savedBody, noteBlocks: [{ kind: 'paragraph', text: '提交正文' }], noteStructuredEdited: true });
+  await page.saveProjectNote();
+  await page.saveProjectNote();
+  assert.equal(saves, 2);
+  assert.equal(reads, 2);
+  assert.equal(page.data.note.revision, 4);
+  assert.equal(page.data.noteBody, savedBody);
+  assert.equal(page.hasUnsavedChanges(), false);
 });
 
 test('M01 revoked access discards a hidden successful create receipt', async () => {
@@ -2127,6 +2217,86 @@ test('uploads stay visible after an ordinary note enters structured editing', as
   ]);
 });
 
+test('reopened editable structured notes turn uploads into visible body blocks', async () => {
+  const body = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '原设计说明' }] });
+  const note = { project_id: 'project-one', note_id: 'structured', revision: 2, title: '旧结构化', body, body_format: 'article_v2', media_ids: [] };
+  const page = pageHarness('projectnotes', {
+    uploadProjectNoteMedia: async () => ({ asset: { media_id: 'added-image', kind: 'image' } }),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  await page.uploadNoteMedia([{ tempFilePath: '/tmp/added.png', fileType: 'image' }]);
+  assert.equal(page.data.bodyReadOnly, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [
+    { kind: 'paragraph', text: '原设计说明' },
+    { kind: 'image', media_id: 'added-image', caption: '', asset: { media_id: 'added-image', kind: 'image', local_path: '/tmp/added.png' } },
+  ]);
+  const draft = page.noteDraft();
+  assert.equal(draft.body_format, 'article_v2');
+  assert.deepEqual(JSON.parse(draft.body).blocks, [
+    { kind: 'paragraph', text: '原设计说明' },
+    { kind: 'image', media_id: 'added-image', caption: '' },
+  ]);
+  assert.deepEqual(Array.from(draft.media_ids), ['added-image']);
+});
+
+test('duplicate media block references remove one reference before the attachment', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    selectedProject: { project_id: 'project-one' },
+    note: { project_id: 'project-one', note_id: 'note-one', revision: 1, title: '方案', body_format: 'plain', media_ids: ['image-one'] },
+    noteTitle: '方案', noteBlocks: [
+      { kind: 'paragraph', text: '说明' },
+      { kind: 'image', media_id: 'image-one', caption: '第一次' },
+      { kind: 'image', media_id: 'image-one', caption: '第二次' },
+    ],
+    noteStructuredEdited: true,
+    noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }],
+  });
+  page.removeNoteBlock({ currentTarget: { dataset: { index: 1 } } });
+  assert.equal(page.data.noteMedia.length, 1);
+  assert.deepEqual(JSON.parse(page.noteDraft().body).blocks, [
+    { kind: 'paragraph', text: '说明' },
+    { kind: 'image', media_id: 'image-one', caption: '第二次' },
+  ]);
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), ['image-one']);
+  page.removeNoteBlock({ currentTarget: { dataset: { index: 1 } } });
+  assert.equal(page.data.noteMedia.length, 0);
+  assert.deepEqual(JSON.parse(page.noteDraft().body).blocks, [{ kind: 'paragraph', text: '说明' }]);
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), []);
+});
+
+test('plain PDF previews expose one open action without duplicating documents', async () => {
+  const page = pageHarness('projectnotes', { downloadProjectNoteMedia: async (_, id) => `/tmp/${id}.pdf` });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    pageView: 'editor', selectedProject: { project_id: 'project-one' }, noteTitle: '方案', noteBody: '设计说明见附件',
+    noteMedia: [{ media_id: 'document-one', kind: 'document', title: '施工清单.pdf', kind_label: 'PDF' }],
+  });
+  await page.previewNote();
+  assert.equal(page.data.previewDocuments.length, 1);
+  assert.equal(page.data.previewDocuments[0].media_id, 'document-one');
+});
+
+test('rich text preview uses the customer rich renderer while edits stay protected', async () => {
+  const note = { project_id: 'project-one', note_id: 'rich-note', revision: 1, title: '旧排版', body: '<p>保留富文本</p>', body_format: 'rich_text', media_ids: [] };
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  assert.equal(page.data.bodyReadOnly, true);
+  await page.previewNote();
+  assert.equal(page.data.previewBodyFormat, 'rich_text');
+  assert.equal(page.data.previewBody, note.body);
+  assert.equal(page.data.previewPresentation, null);
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  const preview = template.split('class="paper note-preview-paper"')[1].split('</view>')[0];
+  assert.match(preview, /is="note-document"/);
+  const document = fs.readFileSync(path.join(root, 'components/project-note-document/note-document.wxml'), 'utf8');
+  assert.match(document, /format === 'rich_text'/);
+  assert.match(document, /nodes="\{\{body\}\}"/);
+});
+
 test('AI responses cannot overwrite a structured draft', () => {
   const page = pageHarness('projectnotes', {});
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
@@ -2393,6 +2563,27 @@ test('block text obeys server byte limits with an actionable truncation message'
 
   page.setNoteBlockText({ currentTarget: { dataset: { index: 1 } }, detail: { value: '短标题' } });
   assert.equal(page.data.error, '');
+});
+
+test('block conversion applies destination UTF-8 byte limits with mixed characters', () => {
+  const page = pageHarness('projectnotes', {});
+  page.setData({
+    selectedProject: { project_id: 'p' }, note: { project_id: 'p', note_id: 'n', revision: 1, body_format: 'plain' },
+    noteTitle: '方案', noteBody: '',
+  });
+  const heading501 = 'a'.repeat(250) + '题'.repeat(83) + 'bb';
+  page.setNoteBlocks([{ kind: 'paragraph', text: heading501 }]);
+  page.convertNoteBlock({ currentTarget: { dataset: { index: 0, to: 'heading' } } });
+  assert.equal(utf8ByteLength(page.data.noteBlocks[0].text), 500);
+  assert.equal(utf8ByteLength(heading501), 501);
+  assert.match(page.data.error, /小标题最多 500 字节/);
+
+  const quote10002 = '中'.repeat(3333) + 'xxx';
+  page.setNoteBlocks([{ kind: 'paragraph', text: quote10002 }]);
+  page.convertNoteBlock({ currentTarget: { dataset: { index: 0, to: 'quote' } } });
+  assert.equal(utf8ByteLength(page.data.noteBlocks[0].text), 10000);
+  assert.equal(utf8ByteLength(quote10002), 10002);
+  assert.match(page.data.error, /引用内容最多 10000 字节/);
 });
 
 test('project documents pass local checks and preserve explicit titles', async () => {

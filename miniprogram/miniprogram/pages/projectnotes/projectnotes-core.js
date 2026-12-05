@@ -60,6 +60,65 @@ const noteContentSignature = draft => {
   return JSON.stringify(copy);
 };
 const savedNoteDraft = note => ({ title: note.title || '', body: note.body || '', body_format: note.body_format || 'plain', cover_media_id: note.cover_media_id || '', media_ids: (note.media_ids || []).slice(), expected_revision: note.revision || 0 });
+const stableJSON = value => JSON.stringify(value, (key, item) => {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+  return Object.keys(item).sort().reduce((output, child) => { output[child] = item[child]; return output; }, {});
+});
+const semanticArticleBody = body => {
+  try { return stableJSON(JSON.parse(body).blocks || []); } catch (_) { return String(body || ''); }
+};
+const normalizedReceiptBlocks = (saved, payload) => {
+  try {
+    const savedBlocks = JSON.parse(saved.body).blocks || [];
+    const payloadBlocks = JSON.parse(payload.body).blocks || [];
+    const savedReferences = new Set(savedBlocks.filter(block => block.kind === 'image' || block.kind === 'video').map(block => String(block.media_id || '')));
+    const normalized = saved.media_ids || [];
+    const omitted = new Set(payloadBlocks.filter(block => (block.kind === 'image' || block.kind === 'video') && !savedReferences.has(String(block.media_id || '')))
+      .map(block => String(block.media_id || '')).filter(id => normalized.includes(id)));
+    return stableJSON(payloadBlocks.filter(block => !(block.kind === 'image' || block.kind === 'video') || !omitted.has(String(block.media_id || ''))));
+  } catch (_) { return semanticArticleBody(payload.body); }
+};
+const normalizedNoteDraft = (draft, saved) => {
+  if (!saved || draft.body_format !== 'article_v2' || saved.body_format !== 'article_v2') return draft;
+  try { return { ...draft, body: JSON.stringify({ blocks: JSON.parse(normalizedReceiptBlocks(saved, draft)) }) }; }
+  catch (_) { return draft; }
+};
+const noteSavedMatchesSubmission = (saved, payload) => saved.title === payload.title
+  && saved.body_format === payload.body_format
+  && (saved.body_format === 'article_v2' ? semanticArticleBody(saved.body) === normalizedReceiptBlocks(saved, payload) : saved.body === payload.body)
+  && String(saved.cover_media_id || '') === String(payload.cover_media_id || '')
+  && stableJSON((saved.media_ids || []).filter(Boolean)) === stableJSON((payload.media_ids || []).filter(Boolean));
+const canonicalSavedMedia = (saved, media) => {
+  const byID = new Map((media || []).map(item => [mediaID(item), item]));
+  const coverID = String(saved.cover_media_id || '');
+  const orderedIDs = [...new Set([...(saved.media_ids || []).filter(Boolean), coverID].filter(Boolean))];
+  return orderedIDs.map(id => byID.get(id) || { media_id: id, kind: id === coverID ? 'image' : 'private' });
+};
+const canonicalSavedBlocks = (saved, media, submission) => {
+  if (saved.body_format === 'article_v2') {
+    const blocks = editableBlocks(saved);
+    return decorateNoteBlocks(Array.isArray(blocks) ? blocks : [], media);
+  }
+  if (submission && submission.noteStructuredEdited) return decorateNoteBlocks([textBlock(saved.body || '')], media);
+  return decorateNoteBlocks(submission && submission.noteBlocks || [], media);
+};
+const canonicalSavedFormState = (attempt, saved) => {
+  const media = canonicalSavedMedia(saved, attempt.media);
+  const blocks = canonicalSavedBlocks(saved, media, attempt);
+  const receiptNormalized = saved.body_format === 'article_v2'
+    && semanticArticleBody(attempt.payload.body) !== normalizedReceiptBlocks(saved, attempt.payload);
+  return {
+    ...attempt.noteFormState,
+    noteTitle: saved.title,
+    noteBody: saved.body,
+    noteBlocks: blocks.map(block => ({ ...block, ...(Array.isArray(block.items) ? { items: block.items.slice() } : {}) })),
+    noteStructuredEdited: saved.body_format === 'article_v2' ? Array.isArray(editableBlocks(saved)) : !!attempt.noteStructuredEdited,
+    noteSendReady: false,
+    noteMedia: media,
+    noteCoverRemoved: receiptNormalized ? false : !!attempt.noteFormState.noteCoverRemoved,
+    noteNewCoverID: receiptNormalized ? '' : attempt.noteFormState.noteNewCoverID || '',
+  };
+};
 const submittableArticleBlocks = blocks => {
   const output = [];
   (blocks || []).forEach(block => {
@@ -256,6 +315,10 @@ const withVisibleMediaBlocks = (blocks, media) => {
   const additions = (media || []).filter(item => ['image', 'video'].includes(item.kind) && mediaID(item) && !referenced.has(mediaID(item)))
     .map(item => ({ kind: item.kind, media_id: mediaID(item), caption: '' }));
   return [...(blocks || []), ...additions];
+};
+const withoutUnavailableMediaBlocks = (blocks, media) => {
+  const available = new Set((media || []).map(mediaID).filter(Boolean));
+  return (blocks || []).filter(block => !['image', 'video'].includes(block.kind) || available.has(mediaID(block)));
 };
 const documentKindLabel = asset => {
   const title = String(asset && asset.title || '').toLowerCase();
@@ -479,13 +542,14 @@ Page({
         saved = (detail && detail.notes || []).find(item => item.note_id === attempt.noteID);
         if (!saved && typeof api.getProjectNote === 'function') saved = await api.getProjectNote(attempt.projectID, attempt.noteID);
         if (!saved || saved.note_id !== attempt.noteID || saved.project_id !== attempt.projectID
-          || noteContentSignature(savedNoteDraft(saved)) !== attempt.draftSignature) return;
+          || (noteContentSignature(savedNoteDraft(saved)) !== attempt.draftSignature
+            && !noteSavedMatchesSubmission(saved, attempt.payload))) return;
       } else {
         if (!detail && typeof api.getProjectNoteProject === 'function') detail = await api.getProjectNoteProject(attempt.projectID);
         saved = detail && detail.project;
         if (!saved || saved.project_id !== attempt.projectID || Object.keys(attempt.payload).some(key => key !== 'expected_revision' && saved[key] !== attempt.payload[key])) return;
       }
-      if (Number(saved.revision) > Number(attempt.payload.expected_revision)) { attempt.result = saved; attempt.error = null; }
+      if (Number(saved.revision) > Number(attempt.payload.expected_revision)) { attempt.result = saved; attempt.error = null; attempt.needsValidation = false; }
     } catch (error) { if ([401, 403, 404].includes(Number(error.statusCode))) attempt.error = error; }
   },
   finishSaveAttempt(attempt) {
@@ -527,16 +591,20 @@ Page({
     } else {
       const unchanged = attempt.draftSignature === noteContentSignature(this.noteDraft());
       this._shareAttempt = null; this._selectedNoteID = saved.note_id; this._newNote = false; this._selectedVersionID = ''; this.adoptMediaFailureQueue(saved.note_id);
+      attempt.savedSignature = noteContentSignature(savedNoteDraft(saved));
+      attempt.media = canonicalSavedMedia(saved, attempt.media);
+      attempt.noteBlocks = canonicalSavedBlocks(saved, attempt.media, attempt);
+      attempt.noteFormState = canonicalSavedFormState(attempt, saved);
       this.setData({ notes: [saved, ...this.data.notes.filter(item => item.note_id !== saved.note_id)], noteIndex: 0, note: saved,
-        frozenVersion: null, activeShare: null, busy: false, noteDirty: !unchanged,
+        frozenVersion: null, activeShare: null, busy: false,
+        ...(unchanged ? { noteBody: this.data.bodyReadOnly ? '' : saved.body, noteBlocks: attempt.noteBlocks,
+          noteStructuredEdited: attempt.noteFormState.noteStructuredEdited, noteMedia: attempt.media,
+          noteSendReady: false } : {}),
         notice: unchanged ? '笔记已保存。' : '请求发起时的内容已保存，当前新修改尚未保存。' });
       // 基线和丢弃目标只来自提交成功的快照，不能把后续输入误标为已保存。
-      this._noteFormBaseline = unchanged ? this.noteFormSignature() : JSON.stringify({ project_id: attempt.projectID, note_id: saved.note_id, new_note: false, draft: savedNoteDraft(saved) });
-      this._loadedFormState = Object.assign({}, this._loadedFormState || { projectEdit: Object.assign({}, this.data.projectEdit) },
-        { ...attempt.noteFormState, noteTitle: saved.title, noteBody: this.data.bodyReadOnly ? '' : saved.body,
-          noteBlocks: (attempt.noteBlocks || []).map(block => ({ ...block, ...(Array.isArray(block.items) ? { items: block.items.slice() } : {}) })),
-          noteStructuredEdited: !!attempt.noteStructuredEdited, noteSendReady: false, noteMedia: attempt.media,
-          noteCoverRemoved: attempt.noteFormState.noteCoverRemoved, noteNewCoverID: attempt.noteFormState.noteNewCoverID });
+      this._noteFormBaseline = JSON.stringify({ project_id: attempt.projectID, note_id: saved.note_id, new_note: false, draft: normalizedNoteDraft(savedNoteDraft(saved), saved) });
+      this._loadedFormState = Object.assign({}, this._loadedFormState || { projectEdit: Object.assign({}, this.data.projectEdit) }, attempt.noteFormState);
+      this.setData({ noteDirty: this.hasUnsavedChanges() });
     }
     if (attempt.conflict) {
       // 保留本地输入和已创建的 ID，但必须重新打开核对远端版本后才能覆盖保存。
@@ -580,7 +648,8 @@ Page({
   },
 
   noteFormSignature() {
-    return JSON.stringify({ project_id: this.data.selectedProject && this.data.selectedProject.project_id || '', note_id: this.data.note && this.data.note.note_id || '', new_note: !!this._newNote, draft: this.noteDraft() });
+    const draft = this.noteDraft();
+    return JSON.stringify({ project_id: this.data.selectedProject && this.data.selectedProject.project_id || '', note_id: this.data.note && this.data.note.note_id || '', new_note: !!this._newNote, draft: normalizedNoteDraft(draft, this.data.note) });
   },
   projectFormSignature() { return JSON.stringify(this.data.projectEdit || {}); },
   noteFormState() {
@@ -1093,9 +1162,15 @@ Page({
   convertNoteBlock(event) {
     const index = Number(event.currentTarget.dataset.index), target = String(event.currentTarget.dataset.to), blocks = this.cloneNoteBlocks(), block = blocks[index];
     if (!block) return;
-    if (target === 'heading') blocks[index] = { kind: 'heading', level: 2, text: block.kind === 'paragraph' ? block.text : '' };
-    else if (target === 'quote') blocks[index] = { kind: 'quote', text: block.kind === 'paragraph' || block.kind === 'heading' ? block.text : '' };
-    else blocks[index] = { kind: 'paragraph', text: block.kind === 'image' || block.kind === 'video' ? '' : block.text };
+    if (target === 'heading') blocks[index] = { kind: 'heading', level: 2, text: block.kind === 'paragraph' ? limitNoteBlockText('heading', block.text).text : '' };
+    else if (target === 'quote') blocks[index] = { kind: 'quote', text: block.kind === 'paragraph' || block.kind === 'heading' ? limitNoteBlockText('quote', block.text).text : '' };
+    else blocks[index] = { kind: 'paragraph', text: block.kind === 'image' || block.kind === 'video' ? '' : limitNoteBlockText('paragraph', block.text).text };
+    if (blocks[index].text && !block.kind.includes('image') && !block.kind.includes('video')) {
+      const message = limitNoteBlockText(target === 'heading' ? 'heading' : target === 'quote' ? 'quote' : 'paragraph', block.text).message;
+      this.setNoteBlocks(blocks);
+      if (message) this.setData({ error: message, notice: '' });
+      return;
+    }
     this.setNoteBlocks(blocks);
   },
   setNoteHeadingLevel(event) {
@@ -1123,7 +1198,8 @@ Page({
     blocks.splice(index, 1);
     if (!blocks.length) blocks.push(textBlock(''));
     const removedID = ['image', 'video'].includes(removed.kind) ? mediaID(removed) : '';
-    if (removedID) {
+    const stillReferenced = removedID && blocks.some(block => ['image', 'video'].includes(block.kind) && mediaID(block) === removedID);
+    if (removedID && !stillReferenced) {
       const beforeCover = this.noteDraft().cover_media_id;
       const remainingMedia = this.data.noteMedia.filter(item => mediaID(item) !== removedID);
       if (removedID === beforeCover) {
@@ -2224,7 +2300,8 @@ Page({
     const ids = items.map(mediaID).filter(Boolean);
     const inheritedStructured = note && note.body_format === 'article_v2';
     const structuredEdited = !!this.data.noteStructuredEdited;
-    const visibleBlocks = structuredEdited || inheritedStructured ? withVisibleMediaBlocks(this.data.noteBlocks, items) : this.data.noteBlocks;
+    const editableBlocks = structuredEdited || inheritedStructured ? withoutUnavailableMediaBlocks(this.data.noteBlocks, items) : this.data.noteBlocks;
+    const visibleBlocks = structuredEdited || inheritedStructured ? withVisibleMediaBlocks(editableBlocks, items) : editableBlocks;
     const mediaBlocksAdded = visibleBlocks.length > (this.data.noteBlocks || []).length;
     const body = structuredEdited || inheritedStructured && mediaBlocksAdded ? projectArticleBody(visibleBlocks) : this.data.noteBody;
     const firstImage = items.find(item => item.kind === 'image');
@@ -2833,10 +2910,13 @@ Page({
       const historyCount = Math.max(0, remaining.length - failures.length);
       const baseNotice = `已上传 ${uploaded.length} 个，${failures.length} 个失败${failures.length ? '，可重试' : ''}`;
       const nextMedia = [...this.data.noteMedia, ...uploaded.map(item => item.kind === 'document' ? { ...item, kind_label: documentKindLabel(item) } : item)];
-      const nextBlocks = this.data.noteStructuredEdited ? withVisibleMediaBlocks(this.data.noteBlocks, nextMedia) : this.data.noteBlocks;
+      const inheritedStructured = !!this.data.note && this.data.note.body_format === 'article_v2' && !this.data.bodyReadOnly;
+      const remainsStructured = this.data.noteStructuredEdited || inheritedStructured;
+      const cleanBlocks = remainsStructured ? withoutUnavailableMediaBlocks(this.data.noteBlocks, nextMedia) : this.data.noteBlocks;
+      const nextBlocks = remainsStructured ? withVisibleMediaBlocks(cleanBlocks, nextMedia) : cleanBlocks;
       this.setData({
         noteMedia: nextMedia, noteBlocks: decorateNoteBlocks(nextBlocks, nextMedia),
-        noteBody: this.data.noteStructuredEdited ? projectArticleBody(nextBlocks) : this.data.noteBody, noteSendReady: false, busy: false,
+        noteBody: remainsStructured ? projectArticleBody(nextBlocks) : this.data.noteBody, noteSendReady: false, busy: false,
         notice: historyCount ? `${baseNotice}（另有 ${historyCount} 个历史失败待重试）` : baseNotice,
         error: remaining.length && !uploaded.length ? remaining[0].message : '',
       });
