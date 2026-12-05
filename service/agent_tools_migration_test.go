@@ -63,7 +63,7 @@ func TestAgentToolsMigrationRunnerPartialReplayAndPair(t *testing.T) {
 		t.Fatalf("resume on same-connection DDL runner: %v", err)
 	}
 	assertAgentMigrationMarker(t, db, agentToolsUp, 1)
-	if !agentToolsColumn(t, db, "agent_tasks", "counters_json") || !agentToolsColumn(t, db, "ai_tasks", "agent_reference_objects") || !agentToolsColumn(t, db, "agent_artifacts", "role") {
+	if !agentToolsColumn(t, db, "agent_tasks", "counters_json") || !agentToolsColumn(t, db, "agent_artifacts", "role") {
 		t.Fatal("tools migration did not create its table and columns")
 	}
 	if applied, err := runEmbeddedDataMigration(ctx, db, agentToolsUp); err != nil || applied {
@@ -74,7 +74,7 @@ func TestAgentToolsMigrationRunnerPartialReplayAndPair(t *testing.T) {
 	}
 	assertAgentMigrationMarker(t, db, agentToolsUp, 0)
 	assertAgentMigrationMarker(t, db, agentToolsDown, 1)
-	if agentToolsColumn(t, db, "agent_tasks", "counters_json") || agentToolsColumn(t, db, "ai_tasks", "agent_reference_objects") || agentToolsColumn(t, db, "agent_artifacts", "role") {
+	if agentToolsColumn(t, db, "agent_tasks", "counters_json") || agentToolsColumn(t, db, "agent_artifacts", "role") {
 		t.Fatal("rollback left tools structures behind")
 	}
 	if applied, err := runEmbeddedDataMigration(ctx, db, agentToolsUp); err != nil || !applied {

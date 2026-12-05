@@ -57,6 +57,11 @@ func (s *internalAssetsFake) GetOwned(_ context.Context, userID, conversationID 
 		return nil, model.ErrAgentInternalObjectNotFound
 	}
 	s.reads++
+	// Like the real store: only bytes that match the reference are served.
+	digest := sha256.Sum256(data)
+	if int64(len(data)) != object.Size || hex.EncodeToString(digest[:]) != object.SHA256 {
+		return nil, model.ErrAgentInternalObjectInvalid
+	}
 	return append([]byte(nil), data...), nil
 }
 

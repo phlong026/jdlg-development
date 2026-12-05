@@ -77,7 +77,7 @@ func TestAgentImagePrivateReferencesUseBytesAndSourceFirst(t *testing.T) {
 		}
 		return AttachmentInput{AttachmentView: AttachmentView{AttachmentID: id, FileKind: "image", MIMEType: "image/png", FileSize: int64(len(inputData)), Status: "ready", PreviewURL: "https://expired.invalid/ref"}, Data: inputData}, nil
 	})
-	resolver := NewDrawReferenceResolver(imagePlanFake{plan: plan}, files, imageArtifactReaderFake{artifact: artifact}, storage)
+	resolver := NewDrawReferenceResolver(imagePlanFake{plan: plan}, files, imageArtifactReaderFake{artifact: artifact}, storage, nil)
 	images, err := resolver.Resolve(context.Background(), "agt_1111111111111111111111111111", 7)
 	if err != nil || len(images) != 2 || !bytes.Equal(images[0].Data, sourceData) || !bytes.Equal(images[1].Data, inputData) || storage.signs != 0 {
 		t.Fatalf("references used URLs/reordered: %v", err)
@@ -98,15 +98,63 @@ func TestAgentImagePrivateReferencesUseBytesAndSourceFirst(t *testing.T) {
 }
 
 func TestAgentImageReferencePlanAndFileFailure(t *testing.T) {
-	if _, err := NewDrawReferenceResolver(imagePlanFake{err: errors.New("db unavailable")}, nil, nil, nil).Resolve(context.Background(), "task", 7); err == nil {
+	if _, err := NewDrawReferenceResolver(imagePlanFake{err: errors.New("db unavailable")}, nil, nil, nil, nil).Resolve(context.Background(), "task", 7); err == nil {
 		t.Fatal("unverified plan accepted")
 	}
 	plan := &model.AgentDrawReferencePlan{UserID: 7, ConversationID: 3, RunID: 11, AttachmentIDs: []string{"att_11111111111111111111111111111111"}}
 	files := processorTestFiles(func(context.Context, int64, string) (AttachmentInput, error) {
 		return AttachmentInput{AttachmentView: AttachmentView{AttachmentID: plan.AttachmentIDs[0], FileKind: "pdf", MIMEType: "application/pdf", Status: "ready", FileSize: 4}, Data: []byte("%PDF")}, nil
 	})
-	if _, err := NewDrawReferenceResolver(imagePlanFake{plan: plan}, files, nil, nil).Resolve(context.Background(), "task", 7); err == nil {
+	if _, err := NewDrawReferenceResolver(imagePlanFake{plan: plan}, files, nil, nil, nil).Resolve(context.Background(), "task", 7); err == nil {
 		t.Fatal("PDF sent as image reference")
+	}
+}
+
+func TestAgentImageResolverLoadsInternalReferencesAfterTheSource(t *testing.T) {
+	sourceData := imageReferencePNG(t, color.RGBA{R: 255, A: 255})
+	internalData := imageReferencePNG(t, color.RGBA{G: 255, A: 255})
+	inputData := imageReferencePNG(t, color.RGBA{B: 255, A: 255})
+	reference := func(userID, conversationID int64, data []byte) model.AgentInternalObject {
+		sum := sha256.Sum256(data)
+		return model.AgentInternalObject{ObjectKey: model.AgentInternalObjectKey(userID, conversationID, hex.EncodeToString(sum[:]), "image/png"),
+			Size: int64(len(data)), MIMEType: "image/png", SHA256: hex.EncodeToString(sum[:])}
+	}
+	internal := reference(7, 3, internalData)
+	id := "att_11111111111111111111111111111111"
+	plan := &model.AgentDrawReferencePlan{UserID: 7, ConversationID: 3, RunID: 11, AttachmentIDs: []string{id}, SourceArtifactID: "art_22222222222222222222222222222222",
+		InternalReferences: []model.AgentInternalObject{internal}}
+	hash := sha256.Sum256(sourceData)
+	artifact := &model.AgentArtifactRecord{Artifact: model.AgentArtifact{UserID: 7, ConversationID: 3, Status: "ready"}, Metadata: model.AgentArtifactMetadata{Raw: model.AgentStoredObject{ObjectKey: "prefix/agent/results/7/agt_1111111111111111111111111111/22222222222222222222222222222222/raw.png", MIMEType: "image/png", Size: int64(len(sourceData)), SHA256: hex.EncodeToString(hash[:])}}}
+	files := processorTestFiles(func(context.Context, int64, string) (AttachmentInput, error) {
+		return AttachmentInput{AttachmentView: AttachmentView{AttachmentID: id, FileKind: "image", MIMEType: "image/png", FileSize: int64(len(inputData)), Status: "ready"}, Data: inputData}, nil
+	})
+	store := newInternalAssetsFake()
+	if _, err := store.Put(context.Background(), 7, 3, "image/png", internalData); err != nil {
+		t.Fatal(err)
+	}
+	const taskNo = "agt_1111111111111111111111111111"
+	resolver := NewDrawReferenceResolver(imagePlanFake{plan: plan}, files, imageArtifactReaderFake{artifact: artifact}, &imageStorageFake{data: sourceData}, store)
+	images, err := resolver.Resolve(context.Background(), taskNo, 7)
+	if err != nil || len(images) != 3 || !bytes.Equal(images[0].Data, sourceData) || !bytes.Equal(images[1].Data, internalData) || !bytes.Equal(images[2].Data, inputData) {
+		t.Fatalf("internal reference missing or out of order: %d %v", len(images), err)
+	}
+	// The file is read as this conversation's, and only bytes that match the
+	// reference are sent. Anything else leaves the child waiting, not guessing.
+	// The stored bytes are swapped under an unchanged reference.
+	store.objects[internal.ObjectKey] = inputData
+	for name, tc := range map[string]struct {
+		store InternalAssetStore
+		ref   model.AgentInternalObject
+	}{
+		"no_store":           {nil, internal},
+		"never_stored":       {store, reference(7, 3, sourceData)},
+		"other_conversation": {store, reference(7, 4, internalData)},
+		"replaced_bytes":     {store, internal},
+	} {
+		plan.InternalReferences = []model.AgentInternalObject{tc.ref}
+		if _, err := NewDrawReferenceResolver(imagePlanFake{plan: plan}, files, imageArtifactReaderFake{artifact: artifact}, &imageStorageFake{data: sourceData}, tc.store).Resolve(context.Background(), taskNo, 7); err == nil {
+			t.Fatalf("%s internal reference was sent to the provider", name)
+		}
 	}
 }
 

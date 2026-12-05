@@ -28,6 +28,10 @@ type AIDrawAgentGuard struct {
 	RequestDigest    string
 	AttachmentIDs    []string
 	SourceArtifactID string
+	// InternalReferences are files tools stored for the same conversation: a
+	// split page, a room crop. They are read back from the internal store at
+	// dispatch, never from a client URL.
+	InternalReferences []AgentInternalObject
 }
 
 type AIDrawCreateInput struct {

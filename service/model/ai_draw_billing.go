@@ -277,7 +277,7 @@ func aiDrawCheckFence(ctx context.Context, tx *sql.Tx, guard AIDrawAgentGuard, p
 
 func aiDrawValidateGuard(guard AIDrawAgentGuard) error {
 	if guard.RunID <= 0 || guard.ConversationID <= 0 || guard.LeaseOwner == "" || len(guard.LeaseOwner) > 128 ||
-		!aiDrawExecutionPattern.MatchString(guard.ExecutionID) || !agentRunDigestPattern.MatchString(guard.RequestDigest) || len(guard.AttachmentIDs) > 5 ||
+		!aiDrawExecutionPattern.MatchString(guard.ExecutionID) || !agentRunDigestPattern.MatchString(guard.RequestDigest) ||
 		(guard.SourceArtifactID != "" && !agentArtifactNoPattern.MatchString(guard.SourceArtifactID)) {
 		return ErrAIDrawInvalid
 	}
@@ -287,6 +287,29 @@ func aiDrawValidateGuard(guard AIDrawAgentGuard) error {
 			return ErrAIDrawInvalid
 		}
 		seen[no] = true
+	}
+	// The provider takes five images at most: uploads, the chosen source and
+	// stored files together. Refusing here keeps an oversized request unpaid.
+	references := len(guard.AttachmentIDs) + len(guard.InternalReferences)
+	if guard.SourceArtifactID != "" {
+		references++
+	}
+	if references > 5 {
+		return ErrAIDrawInvalid
+	}
+	return nil
+}
+
+// aiDrawCheckInternalReferences accepts only files the request's own user
+// stored for the request's own conversation. Their bytes are verified when
+// the worker reads them back.
+func aiDrawCheckInternalReferences(userID int64, guard AIDrawAgentGuard) error {
+	seen := map[string]bool{}
+	for _, ref := range guard.InternalReferences {
+		if seen[ref.ObjectKey] || ValidateAgentInternalObject(ref, userID, guard.ConversationID) != nil {
+			return ErrAIDrawInvalid
+		}
+		seen[ref.ObjectKey] = true
 	}
 	return nil
 }
@@ -336,8 +359,18 @@ func aiDrawReplay(task *AIDrawTask, in AIDrawCreateInput) error {
 	fields, err := aiDrawJSONMap(task.RequestPayload)
 	var attachments []string
 	var source string
+	var internal []AgentInternalObject
+	// A child created before internal references existed carries no list.
 	if err != nil || json.Unmarshal(fields["agent_reference_attachment_ids"], &attachments) != nil || json.Unmarshal(fields["agent_source_artifact_id"], &source) != nil || source != g.SourceArtifactID || len(attachments) != len(g.AttachmentIDs) {
 		return ErrAIDrawConflict
+	}
+	if raw := fields["agent_reference_objects"]; len(raw) > 0 && json.Unmarshal(raw, &internal) != nil || len(internal) != len(g.InternalReferences) {
+		return ErrAIDrawConflict
+	}
+	for i := range internal {
+		if internal[i] != g.InternalReferences[i] {
+			return ErrAIDrawConflict
+		}
 	}
 	for i := range attachments {
 		if attachments[i] != g.AttachmentIDs[i] {
@@ -410,6 +443,9 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 			return nil, err
 		}
 		if err := aiDrawCheckReferences(ctx, tx, in.UserID, *in.Agent); err != nil {
+			return nil, err
+		}
+		if err := aiDrawCheckInternalReferences(in.UserID, *in.Agent); err != nil {
 			return nil, err
 		}
 	}
@@ -488,6 +524,9 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 		attachments := append([]string{}, in.Agent.AttachmentIDs...)
 		fields["agent_reference_attachment_ids"], _ = json.Marshal(attachments)
 		fields["agent_source_artifact_id"], _ = json.Marshal(in.Agent.SourceArtifactID)
+		if len(in.Agent.InternalReferences) > 0 {
+			fields["agent_reference_objects"], _ = json.Marshal(in.Agent.InternalReferences)
+		}
 	}
 	payload, err := json.Marshal(fields)
 	if err != nil || len(payload) > 65535 {

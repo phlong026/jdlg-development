@@ -19,11 +19,6 @@ CREATE TABLE IF NOT EXISTS agent_tasks (
   KEY idx_agent_task_user (user_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-SET @agent_tools_ddl = IF(NOT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='ai_tasks' AND column_name='agent_reference_objects'), 'ALTER TABLE ai_tasks ADD COLUMN agent_reference_objects JSON NULL', 'SELECT 1');
-PREPARE agent_tools_stmt FROM @agent_tools_ddl;
-EXECUTE agent_tools_stmt;
-DEALLOCATE PREPARE agent_tools_stmt;
-
 SET @agent_tools_ddl = IF(NOT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='agent_artifacts' AND column_name='role'), 'ALTER TABLE agent_artifacts ADD COLUMN role VARCHAR(24) CHARACTER SET ascii COLLATE ascii_bin NULL', 'SELECT 1');
 PREPARE agent_tools_stmt FROM @agent_tools_ddl;
 EXECUTE agent_tools_stmt;

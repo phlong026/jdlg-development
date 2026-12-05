@@ -93,6 +93,8 @@ HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SD
 
 工具产出的图片（拆出来的页面、识别用的局部图、生成结果的预览）不进加密上下文，也不发给用户：工具通过 `ToolInvocation.Assets` 把文件存进对象存储的 `agent/internal/{用户}/{会话}/{内容哈希}.png` 目录（私有读写，单文件不超过 10 MiB），在 `ToolOutcome.Images` 里只交回引用。处理器把引用作为一条紧跟工具结果的消息记进上下文，发请求时才读回字节展开成图片；单次请求最多 20 张、合计不超过 24 MiB，且与其它内容共用 40 MiB 的原始输入预算，放不下的图片换成「已省略」的文字说明，对象不存在或与引用不符的换成「读取失败」。存储暂时读不到时任务等待重试（`internal_assets_unavailable`），不判失败；工具交回别的会话的引用时任务按 `tool_result_invalid` 暂停。同一次占用内每个文件只读一次。
 
+内部文件也可以作为绘图参考。`AIDrawAgentGuard.InternalReferences` 随子任务一起冻结在 `ai_tasks.request_payload` 的 `agent_reference_objects` 里，重放时清单必须完全一致，否则按另一个请求处理、不重复扣费。创建子任务时逐个核对引用属于本用户本会话，并且与上传图、选定来源合计不超过五张，不满足的在扣费前拒绝；派发时按「选定来源 → 内部文件 → 上传图」的顺序读回，归属计划 `OwnedPlan` 会再次核对清单与归属。目前 `generate_image` 的参数还没有让模型指定内部文件，这一步在 M2 接上。
+
 官方依据：[SDK v3.108.0](https://github.com/openai/openai-go/releases/tag/v3.108.0)、[文件输入](https://developers.openai.com/api/docs/guides/file-inputs)、[Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[Stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning)。测试使用 fake HTTP transport 与独立 MySQL 数据库，不访问真实模型或供应商密钥。
 
 ## 项目结构

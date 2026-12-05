@@ -266,7 +266,7 @@ func newAcceptanceFixture(t *testing.T) *acceptanceFixture {
 	preview := acceptancePNG(t, 180)
 	f.pool.AgentWatermark = func([]byte) ([]byte, error) { return append([]byte(nil), preview...), nil }
 	f.processor = component.NewAITaskProcessor(f.tasks, nil, nil, model.NewStoneRecordModel(db), nil, nil, nil, f.pool, cfg)
-	f.processor.SetPrivateReferenceResolver(NewDrawReferenceResolver(model.NewAgentDrawReferenceModel(db), f.files, f.artifacts, f.objects))
+	f.processor.SetPrivateReferenceResolver(NewDrawReferenceResolver(model.NewAgentDrawReferenceModel(db), f.files, f.artifacts, f.objects, newInternalAssetsFake()))
 	t.Cleanup(func() {
 		f.processor.Stop()
 		acceptanceWait(t, func() bool {
