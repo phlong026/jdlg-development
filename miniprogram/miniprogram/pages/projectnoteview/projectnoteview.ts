@@ -295,6 +295,7 @@ Page({
       if (!sameVersion) return this.loadShared();
       const unchanged = String(view.version && view.version.revision || '') === String(cached.version && cached.version.revision || '') && (this.data.media || []).length >= 0;
       const hasVideos = (this.data.media || []).some(item => item && item.kind === 'video');
+      const interactionBusy = this.data.busy && !!(this._feedbackBusyAttempt || this._confirmBusyAttempt);
       let media = this.data.media || [], articleBlocks = this.data.articleBlocks || [], videoRefreshFailed = false;
       if (hasVideos) {
         media = await Promise.all(media.map(async item => {
@@ -317,14 +318,14 @@ Page({
         // 图片/文档复用本地文件；视频签名地址短时有效，每次回到页面单独刷新。
         const mediaFailures = media.some(item => item && (item.preview_error || !item.local_path));
         const mediaPatch = hasVideos ? { media, mediaGroups: groupNoteImages(media, media, wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync()), articleBlocks } : {};
-        this.setData(Object.assign({ view, updatedAtLabel: formatUpdatedAt(view.version && view.version.frozen_at), feedbackRows: feedbackRows(view), canConfirm: view.can_confirm === true, confirmed: !!view.confirmation, loading: false, acknowledgingRead: false, activityLoading: false, busy: false, notice: mediaFailures || videoRefreshFailed ? SHARE_ERROR.media : '', mediaFailuresCount: mediaFailureCount(media), shareReady: !!view.share && !!this._shareToken, canReturnToEditor: designerPreview(view) }, mediaPatch), () => {
+        this.setData(Object.assign({ view, updatedAtLabel: formatUpdatedAt(view.version && view.version.frozen_at), feedbackRows: feedbackRows(view), canConfirm: view.can_confirm === true, confirmed: !!view.confirmation, loading: false, acknowledgingRead: false, activityLoading: false, busy: interactionBusy, notice: interactionBusy ? this.data.notice : (mediaFailures || videoRefreshFailed ? SHARE_ERROR.media : ''), mediaFailuresCount: mediaFailureCount(media), shareReady: !!view.share && !!this._shareToken, canReturnToEditor: designerPreview(view) }, mediaPatch), () => {
           if (this.current(epoch) && !this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
         });
         return;
       }
       const pendingMediaFailures = media.some(item => item && (item.preview_error || !item.local_path));
       const mediaPatch = hasVideos ? { media, mediaGroups: groupNoteImages(media, media, wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync()), articleBlocks } : {};
-      this.setData(Object.assign({ view, updatedAtLabel: formatUpdatedAt(view.version && view.version.frozen_at), feedbackRows: feedbackRows(view), canConfirm: view.can_confirm === true, confirmed: !!view.confirmation, loading: false, acknowledgingRead: false, activityLoading: false, busy: false, notice: pendingMediaFailures || videoRefreshFailed ? SHARE_ERROR.media : '', mediaFailuresCount: mediaFailureCount(media), shareReady: !!view.share && !!this._shareToken, canReturnToEditor: designerPreview(view) }, mediaPatch), () => {
+      this.setData(Object.assign({ view, updatedAtLabel: formatUpdatedAt(view.version && view.version.frozen_at), feedbackRows: feedbackRows(view), canConfirm: view.can_confirm === true, confirmed: !!view.confirmation, loading: false, acknowledgingRead: false, activityLoading: false, busy: interactionBusy, notice: interactionBusy ? this.data.notice : (pendingMediaFailures || videoRefreshFailed ? SHARE_ERROR.media : ''), mediaFailuresCount: mediaFailureCount(media), shareReady: !!view.share && !!this._shareToken, canReturnToEditor: designerPreview(view) }, mediaPatch), () => {
         if (this.current(epoch) && !this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
       });
     } catch (error) {
@@ -467,7 +468,7 @@ Page({
       const attempt = this._feedbackAttempt || this._feedbackBusyAttempt;
       if (isVersionConflict(error)) {
         await this.revalidateShared();
-        const stillOwned = attempt && this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID;
+        const stillOwned = attempt && this._feedbackBusyAttempt === attempt && this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID;
         if (stillOwned && this.data.view) this.setData({ feedbackText: attempt.pendingText || '', satisfaction: attempt.pendingSatisfaction || '', busy: false, notice: '方案已更新，请重新提交反馈。' });
         return;
       }
@@ -475,7 +476,7 @@ Page({
       if (Number(error.statusCode) === 409) { await this.readerFailure(error, '反馈提交失败'); return; }
       if (attempt && this._feedbackBusyAttempt === attempt && this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID) {
         this._feedbackBusyAttempt = null;
-        this.setData({ busy: false });
+        this.setData({ busy: false, notice: ((error as Error & { message?: string }).message || '反馈提交失败') + '，可重试' });
         return;
       }
       await this.readerFailure(error, '反馈提交失败');
@@ -508,7 +509,7 @@ Page({
       const attempt = this._confirmBusyAttempt;
       if (isVersionConflict(error)) {
         await this.revalidateShared();
-        const stillOwned = attempt && this._confirmAttempt === attempt && this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID;
+        const stillOwned = attempt && this._confirmBusyAttempt === attempt && this._confirmAttempt === attempt && this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID;
         if (stillOwned && this.data.view) this.setData({ busy: false, notice: '方案已更新，请重新确认最新版本。' });
         return;
       }
@@ -516,7 +517,7 @@ Page({
       if ([401, 403, 404].includes(Number(error.statusCode))) { await this.readerFailure(error, '版本确认失败'); return; }
       if (this._confirmBusyAttempt === attempt && this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID) {
         this._confirmBusyAttempt = null;
-        this.setData({ busy: false });
+        this.setData({ busy: false, notice: ((error as Error & { message?: string }).message || '版本确认失败') + '，可重试' });
         return;
       }
       await this.readerFailure(error, '版本确认失败');
@@ -538,9 +539,10 @@ Page({
     if (!this.data.media.some(item => item.media_id === mediaID && item.kind === 'image')) return;
     const epoch = this._epoch; this.setData({ busy: true, notice: '' });
     try {
+      const media = this.data.media.find(item => item.media_id === mediaID && item.kind === 'image');
       const filePath = this._memberProjectID
         ? await require('../../utils/project-member-api').download(this._memberProjectID, this._memberVersionID, mediaID)
-        : await api.downloadSharedProjectNoteMedia(this._shareToken, mediaID);
+        : (await this.loadSharedAsset(media, operationAttemptID('project-note-save-original'))).local_path;
       if (!this.current(epoch)) return;
       await new Promise((resolve, reject) => wx.saveImageToPhotosAlbum({ filePath, success: resolve, fail: () => reject(new Error('原图未保存，请检查相册权限后重试')) }));
       if (this.current(epoch)) this.setData({ busy: false, notice: '原图已保存到相册。' });
@@ -570,13 +572,15 @@ Page({
     const epoch = this._epoch;
     const expectedAccountToken = this._accountToken;
     const expectedActorID = currentAccountID();
+    const expectedVersionID = String(this.data.view.version.version_id || '');
+    const active = this._mediaRetryAttempt;
+    if (active && active.active && active.accountToken === expectedAccountToken && active.actorID === expectedActorID && active.epoch === epoch && active.versionID === expectedVersionID && active.promise) return active.promise;
     const operationID = operationAttemptID('project-note-media-retry');
-    const attempt = { accountToken: expectedAccountToken, actorID: expectedActorID, epoch, operationID, active: true };
+    const attempt: { accountToken: string; actorID: number; epoch: number; operationID: string; versionID: string; active: boolean; promise: Promise<void> | null } = { accountToken: expectedAccountToken, actorID: expectedActorID, epoch, operationID, versionID: expectedVersionID, active: true, promise: null };
     if (this._mediaRetryAttempt) this._mediaRetryAttempt.active = false;
     this._mediaRetryAttempt = attempt;
     this.setData({ notice: '正在重新加载素材…' });
     const updated = new Map();
-    const expectedVersionID = String(this.data.view.version.version_id || '');
     const ownsAttempt = () => this._mediaRetryAttempt === attempt && attempt.active && this._accountToken === attempt.accountToken && this._epoch === attempt.epoch && currentAccountID() === attempt.actorID;
     let reloadRequested = false;
     let cursor = 0, accessError, validity;
@@ -614,25 +618,28 @@ Page({
         }
       }
     };
-    await Promise.all([worker(), worker(), worker(), worker()]);
-    if (reloadRequested && ownsAttempt()) {
-      this._mediaRetryAttempt = null;
-      return this.loadShared();
-    }
-    if (!ownsAttempt()) return;
-    if (this._mediaRetryAttempt === attempt) this._mediaRetryAttempt = null;
-    if (accessError) {
-      this._epoch = (this._epoch || 0) + 1;
-      wx.hideShareMenu(); this.clearProtected();
-      this.setData({ loading: false, error: shareErrorOf(accessError).text });
-      return;
-    }
-    const media = (this.data.media || []).map(item => updated.get(item.media_id) || item);
-    const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
-    const failuresLeft = mediaFailureCount(media);
-    const version = this.data.view && this.data.view.version || {};
-    const articleBlocks = version.body_format === 'article_v2' ? fitNoteBlocks(renderArticleDocument(version.body, media, windowInfo.windowWidth * 636 / 750, 'private-note'), media, windowInfo) : [];
-    this.setData({ media, mediaGroups: groupNoteImages(media, media, windowInfo), articleBlocks, mediaFailuresCount: failuresLeft, notice: failuresLeft ? SHARE_ERROR.media : '素材已重新加载。' });
+    attempt.promise = (async () => {
+      await Promise.all([worker(), worker(), worker(), worker()]);
+      if (reloadRequested && ownsAttempt()) {
+        this._mediaRetryAttempt = null;
+        return this.loadShared();
+      }
+      if (!ownsAttempt()) return;
+      if (this._mediaRetryAttempt === attempt) this._mediaRetryAttempt = null;
+      if (accessError) {
+        this._epoch = (this._epoch || 0) + 1;
+        wx.hideShareMenu(); this.clearProtected();
+        this.setData({ loading: false, error: shareErrorOf(accessError).text });
+        return;
+      }
+      const media = (this.data.media || []).map(item => updated.get(item.media_id) || item);
+      const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync();
+      const failuresLeft = mediaFailureCount(media);
+      const version = this.data.view && this.data.view.version || {};
+      const articleBlocks = version.body_format === 'article_v2' ? fitNoteBlocks(renderArticleDocument(version.body, media, windowInfo.windowWidth * 636 / 750, 'private-note'), media, windowInfo) : [];
+      this.setData({ media, mediaGroups: groupNoteImages(media, media, windowInfo), articleBlocks, mediaFailuresCount: failuresLeft, notice: failuresLeft ? SHARE_ERROR.media : '素材已重新加载。' });
+    })();
+    return attempt.promise;
   },
   onShareAppMessage() {
     if (!this.data.shareReady || !this.data.view || !this._shareToken || this._accessVerified === false) return {};
