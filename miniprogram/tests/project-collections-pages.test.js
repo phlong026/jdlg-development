@@ -13,6 +13,7 @@ function pageRuntime(api, token = 'designer-session', resolveProtectedMediaURL =
   const storage = { token, userInfo: { id: 9, nickname: '设计师', avatar: 'https://cdn.example/avatar.png', token } };
   const navigations = [];
   const modals = [], actionSheets = [];
+  const selectorQueries = [], pageScrolls = [];
   const wx = {
     getStorageSync: key => storage[key] || '',
     hideShareMenu() {},
@@ -22,10 +23,25 @@ function pageRuntime(api, token = 'designer-session', resolveProtectedMediaURL =
     showToast() {},
     showActionSheet(options) { actionSheets.push(options); },
     showModal(options) { modals.push(options); options.success && options.success({ confirm: true }); },
+    getWindowInfo: () => ({ windowHeight: 700 }),
+    pageScrollTo: options => { pageScrolls.push(options); },
+    createSelectorQuery: () => {
+      let results = [[], null, null, { scrollTop: 0 }];
+      const query = {
+        in() { return query; },
+        selectAll() { return { boundingClientRect() { return query; } }; },
+        select() { return { boundingClientRect() { return query; } }; },
+        selectViewport() { return { scrollOffset() { return query; } }; },
+        setResults(value) { results = value; },
+        exec(callback) { callback(results); },
+      };
+      selectorQueries.push(query);
+      return query;
+    },
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.js'), 'utf8'), {
-    Page: value => { definition = value; }, require: name => name.includes('protected-media') ? { resolveProtectedMediaURL, downloadNativeThumbnail, nativeListThumbnail: require('../miniprogram/utils/protected-media').nativeListThumbnail } : api, wx,
-    Promise, Date, Math, Object, Array, Set, String, Number, Error, encodeURIComponent,
+    Page: value => { definition = value; }, require: name => name.includes('protected-media') ? { resolveProtectedMediaURL, downloadNativeThumbnail, nativeListThumbnail: require('../miniprogram/utils/protected-media').nativeListThumbnail } : name.includes('collection-touch-drag') ? require('../miniprogram/utils/collection-touch-drag') : api, wx,
+    Promise, Date, Math, Object, Array, Set, String, Number, Error, encodeURIComponent, setTimeout, clearTimeout,
   });
   const page = Object.assign({}, definition, {
     data: JSON.parse(JSON.stringify(definition.data)),
@@ -39,7 +55,7 @@ function pageRuntime(api, token = 'designer-session', resolveProtectedMediaURL =
       if (callback) callback();
     },
   });
-  return { page, storage, navigations, modals, actionSheets };
+  return { page, storage, navigations, modals, actionSheets, wx, selectorQueries, pageScrolls };
 }
 
 test('collection access loss clears private editing state before a later retry', async () => {
@@ -1221,6 +1237,106 @@ test('a rejected stale drag refreshes revisions for the next gesture without rep
   assert.equal(page.data.collections[0].revision, 2);
   await page.reorderCollection(page.data.collections[0], -1, 'target');
   assert.deepEqual(revisions, [1, 2]);
+});
+
+test('a collection drag tracks only its ghost and releases onto one new order', async () => {
+  const rows = [
+    { collection_id: 'source', owner_id: 'owner-a', revision: 3, title: '源合集' },
+    { collection_id: 'target', owner_id: 'owner-a', revision: 4, title: '目标合集' },
+  ];
+  let reorder;
+  const { page } = pageRuntime({
+    reorderCollection: async (id, revision, direction, targetID) => {
+      reorder = { id, revision, direction, targetID };
+      return true;
+    },
+    listCollections: async () => ({ items: [rows[1], rows[0]] }),
+  });
+  page.visible = true;
+  page.epoch = 1;
+  page.account = 'designer-session';
+  page.setData({ collections: rows });
+  page.startCollectionDrag({ touches: [{ clientX: 150, clientY: 200 }], currentTarget: { dataset: { id: 'source' } } });
+  page.drag.rects = [{ dataset: { id: 'target' }, top: 100, bottom: 160, left: 0, right: 320 }];
+  page.moveCollectionDrag({ touches: [{ clientX: 150, clientY: 105 }] });
+
+  assert.equal(page.data.dragID, 'source');
+  assert.equal(page.data.dragTarget, 'target');
+  assert.equal(page.data.dragMode, 'before');
+  assert.deepEqual(Array.from(page.data.collections, row => row.collection_id), ['source', 'target'], 'other rows do not reorder while dragging');
+
+  await page.endCollectionDrag({ changedTouches: [{ clientX: 150, clientY: 105 }] });
+  assert.deepEqual(reorder, { id: 'source', revision: 3, direction: -1, targetID: 'target' });
+  assert.deepEqual(Array.from(page.data.collections, row => row.collection_id), ['target', 'source']);
+  assert.equal(page.data.notice, '合集顺序已调整');
+  assert.equal(page.data.dragID, '');
+  assert.equal(page.data.busy, false);
+});
+
+test('cancelling a collection drag keeps the loaded order and sends no request', async () => {
+  let requests = 0;
+  const rows = [
+    { collection_id: 'source', owner_id: 'owner-a', revision: 3 },
+    { collection_id: 'target', owner_id: 'owner-a', revision: 4 },
+  ];
+  const { page } = pageRuntime({
+    reorderCollection: async () => { requests += 1; return true; },
+    listCollections: async () => ({ items: [] }),
+  });
+  page.visible = true;
+  page.epoch = 1;
+  page.account = 'designer-session';
+  page.setData({ collections: rows });
+  page.startCollectionDrag({ touches: [{ clientX: 150, clientY: 200 }], currentTarget: { dataset: { id: 'source' } } });
+  page.drag.rects = [{ dataset: { id: 'target' }, top: 100, bottom: 160, left: 0, right: 320 }];
+  page.moveCollectionDrag({ touches: [{ clientX: 150, clientY: 105 }] });
+  page.cancelCollectionDrag();
+
+  assert.deepEqual(Array.from(page.data.collections, row => row.collection_id), ['source', 'target']);
+  assert.equal(requests, 0);
+  assert.equal(page.data.dragID, '');
+  assert.equal(page.data.notice, '');
+});
+
+test('releasing a dragged collection inside a folder moves it after the drag ends', async () => {
+  const collection = {
+    collection_id: 'source', owner_id: 'owner-a', revision: 3, parent_id: '',
+    title: '源合集', items: [], collaborators: [],
+  };
+  let saved, reorderedParent;
+  const { page } = pageRuntime({
+    getCollection: async () => collection,
+    saveCollection: async input => {
+      saved = input;
+      return { ...collection, revision: 4, parent_id: input.parent_id };
+    },
+    listCollections: async () => ({ items: [{ ...collection, revision: 4, parent_id: 'target' }] }),
+  });
+  page.visible = true;
+  page.epoch = 1;
+  page.account = 'designer-session';
+  page.setData({ collections: [collection, { collection_id: 'target', owner_id: 'owner-a', revision: 2 }] });
+  page.startCollectionDrag({ touches: [{ clientX: 150, clientY: 200 }], currentTarget: { dataset: { id: 'source' } } });
+  page.drag.rects = [{ dataset: { id: 'target' }, top: 100, bottom: 160, left: 0, right: 320 }];
+  page.moveCollectionDrag({ touches: [{ clientX: 150, clientY: 130 }] });
+  assert.equal(page.data.dragMode, 'inside');
+
+  await page.endCollectionDrag({ changedTouches: [{ clientX: 150, clientY: 130 }] });
+  reorderedParent = saved?.parent_id;
+  assert.equal(reorderedParent, 'target');
+  assert.equal(page.data.notice, '已移动为子合集');
+  assert.equal(page.data.dragID, '');
+});
+
+test('drag visuals keep the original list geometry until the refresh lands', () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxml'), 'utf8');
+  const styles = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxss'), 'utf8');
+  assert.doesNotMatch(template, /bindlongpress="startCollectionDrag"[^>]+drag-icons/);
+  assert.doesNotMatch(styles, /\.dragging\s+\.tree-row\s*\{[^}]*min-height/);
+  assert.doesNotMatch(styles, /\.dragging\s+\.tree-row\s+\.meta[^{]*\{[^}]*display:\s*none/);
+  assert.match(styles, /\.drag-source\s*\{[^}]*visibility:\s*hidden/);
+  assert.match(styles, /\.drop-hint\s*\{[^}]*position:\s*absolute/);
+  assert.match(styles, /\.drag-instruction\s*\{[^}]*position:\s*absolute/);
 });
 
 test('a revoked manager cannot retry a dragged collection with cached permissions', async () => {

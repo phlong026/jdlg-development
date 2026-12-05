@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>合集拖拽状态对比 fixture</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { width: 375px; height: 812px; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; background: #fbfaf7; color: #352e27; }
+.fixture-label { position: fixed; z-index: 30; left: 12px; right: 12px; top: 8px; padding: 7px 10px; border-radius: 12px; background: #4b3928; color: #fff; font-size: 12px; text-align: center; }
+.phone { position: absolute; inset: 0; padding: 48px 14px 20px; }
+.tabs { display: flex; gap: 8px; margin-bottom: 12px; }
+.tabs button, .tabs span { flex: 1; border: 0; border-radius: 8px; background: transparent; color: #837568; font-size: 15px; padding: 8px 0; }
+.tabs .active { background: #fffdf9; color: #775024; font-weight: 600; }
+.collection-tabs { display: flex; gap: 4px; margin-bottom: 12px; padding: 3px; border-radius: 8px; background: #f1ece4; }
+.collection-tabs button { flex: 1; border: 0; border-radius: 6px; background: transparent; color: #6f6051; font: inherit; font-size: 14px; padding: 5px 0; }
+.collection-tabs .active { background: #fffdf9; color: #775024; font-weight: 600; }
+.toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 11px; }
+.toolbar strong { font-size: 16px; }
+.toolbar button { width: 74px; border: 0; border-radius: 7px; background: #a87943; color: #fff; font-size: 13px; padding: 6px 0; }
+.tree-wrap { position: relative; border-top: 1px solid #eee7dd; }
+.instruction { color: #776956; font-size: 13px; text-align: center; }
+.old .instruction { padding: 9px 0 15px; }
+.new .instruction { position: absolute; z-index: 5; left: 0; right: 0; top: -32px; padding: 6px; background: rgba(251,250,247,.96); }
+.tree-group { border-bottom: 1px solid #eee7dd; }
+.tree-row { position: relative; display: flex; align-items: center; min-height: 47px; }
+.child-row { border-top: 1px solid #f0ebe4; min-height: 39px; }
+.expand { width: 26px; color: #6c5b4a; }
+.tree-main { flex: 1; min-width: 0; padding: 7px 4px; display: flex; align-items: center; gap: 6px; }
+.root-row .tree-main { display: block; }
+.tree-title { display: block; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meta { display: block; margin-top: 5px; color: #8b7d70; font-size: 12px; }
+.more { width: 34px; color: #6c5b4a; }
+.drag-icons { display: inline-flex; gap: 9px; margin-right: 9px; pointer-events: none; }
+.grip { width: 8px; height: 15px; background-image: radial-gradient(#9b9187 1px, transparent 1.5px); background-size: 4px 5px; }
+.drag-folder { position: relative; width: 21px; height: 14px; border: 1px solid #c79858; border-radius: 3px; background: #e7c17d; }
+.drag-folder::before { content: ""; position: absolute; left: -1px; top: -4px; width: 10px; height: 4px; border-radius: 2px 4px 0 0; background: #d5a65f; }
+.drop-inside { background: #f9ead3; box-shadow: inset 0 0 0 1px #bc8953; border-radius: 7px; }
+.drop-line { position: absolute; left: 4px; right: 4px; height: 3px; background: #b47c3b; }
+.drop-before .drop-line { top: 0; }
+.drop-after .drop-line { bottom: 0; }
+.drop-hint { color: #825624; font-size: 11px; }
+.old .drop-hint { display: block; }
+.new .drop-hint { position: absolute; right: 40px; bottom: 6px; }
+.ghost { position: fixed; z-index: 12; left: 30px; right: 30px; top: 230px; transform: translateY(-115%); min-height: 35px; padding: 8px 12px; display: flex; align-items: center; gap: 9px; border: 1px solid #bd925e; border-radius: 7px; background: #fffaf3; box-shadow: 0 4px 14px rgba(77,50,16,.18); pointer-events: none; }
+.tray { position: fixed; z-index: 13; left: 0; right: 0; bottom: 0; display: flex; gap: 8px; padding: 6px 13px 16px; border-top: 1px solid #e6dcd0; background: #fbfaf7; }
+.tray .root, .tray button { flex: 1; border: 0; color: #765a3c; font-size: 13px; padding: 8px; }
+.tray .root { background: #f7f0e8; }
+.tray button { background: #fff; }
+</style>
+</head>
+<body>
+<div class="fixture-label"></div>
+<main class="phone">
+  <div class="tabs"><button>我的内容</button><span class="active">合集</span><button>资料库</button></div>
+  <div class="collection-tabs"><button class="active">我的</button><button>他人</button></div>
+  <div class="toolbar"><strong>我的合集</strong><button>＋ 新建合集</button></div>
+  <div class="tree-wrap">
+    <div class="instruction">拖动可排序，拖到合集内可移入</div>
+    <div id="rows"></div>
+  </div>
+  <div id="overlay"></div>
+</main>
+<script>
+const params = new URLSearchParams(location.search);
+const variant = params.get('variant');
+const dragging = params.get('state') === 'dragging';
+const rows = [
+  { id: 'source', title: '别墅案例 01', meta: '8篇 · 0个子合集', source: true },
+  { id: 'target', title: '精装案例 02', meta: '5篇 · 0个子合集', target: true },
+];
+document.querySelector('.fixture-label').textContent = `模拟器样式 fixture｜${variant === 'new' ? '修复后' : '修复前'}｜${dragging ? '拖动中' : '拖动前'}`;
+document.body.classList.add(variant === 'new' ? 'new' : 'old');
+document.querySelector('.instruction').style.visibility = dragging ? 'visible' : 'hidden';
+document.querySelector('#rows').innerHTML = rows.map(row => {
+  const classes = ['tree-row', 'root-row'];
+  if (dragging) {
+    if (variant === 'old') classes.push(row.source ? 'drag-source' : '', row.target ? 'drop-before' : '');
+    if (variant === 'new') classes.push(row.source ? 'drag-source' : '', row.target ? 'drop-before' : '');
+  }
+  const icons = dragging && variant === 'old' ? '<span class="drag-icons"><i class="grip"></i><i class="drag-folder"></i></span>' : '';
+  const hint = dragging && row.target ? '<span class="drop-hint">松手移入前</span>' : '';
+  const line = dragging && row.target ? '<i class="drop-line"></i>' : '';
+  const hiddenMeta = dragging && variant === 'old' ? '' : `<span class="meta">${row.meta}</span>`;
+  return `<div class="${classes.filter(Boolean).join(' ')}"><span class="expand">›</span><button class="tree-main">${icons}<span class="tree-title">${row.title}</span>${hiddenMeta}</button><span class="more">•••</span>${hint}${line}</div>`;
+}).join('');
+if (dragging) {
+  document.querySelector('#overlay').innerHTML = `<div class="ghost"><span class="drag-icons"><i class="grip"></i><i class="drag-folder"></i></span><span>别墅案例 01</span></div><div class="tray"><button>取消拖动</button></div>`;
+}
+</script>
+</body>
+</html>
