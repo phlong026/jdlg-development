@@ -522,7 +522,9 @@ Page({
   projectFormSignature() { return JSON.stringify(this.data.projectEdit || {}); },
   rememberLoadedForms() {
     this._noteFormBaseline = this.noteFormSignature(); this._projectFormBaseline = this.projectFormSignature();
-    this._loadedFormState = { projectEdit: Object.assign({}, this.data.projectEdit), noteTitle: this.data.noteTitle, noteBody: this.data.noteBody, noteMedia: (this.data.noteMedia || []).map(item => Object.assign({}, item)) };
+    this._loadedFormState = { projectEdit: Object.assign({}, this.data.projectEdit), noteTitle: this.data.noteTitle, noteBody: this.data.noteBody,
+      noteBlocks: (this.data.noteBlocks || []).map(block => ({ ...block, ...(Array.isArray(block.items) ? { items: block.items.slice() } : {}) })),
+      noteStructuredEdited: !!this._noteStructuredEdited, noteMedia: (this.data.noteMedia || []).map(item => Object.assign({}, item)) };
   },
   hasUnsavedChanges() {
     return !!this._saveConflict || this._noteFormBaseline != null && this._noteFormBaseline !== this.noteFormSignature()
@@ -537,7 +539,9 @@ Page({
   restoreLoadedForms() {
     this._saveAttempt = null;
     const state = this._loadedFormState;
-    if (state) this.setData({ aiPanelOpen: false, aiPanelStreaming: false, aiPanelText: '', aiPanelPrompt: '', aiPanelError: '', aiPanelNotice: '', projectEdit: Object.assign({}, state.projectEdit), noteTitle: state.noteTitle, noteBody: state.noteBody, noteMedia: state.noteMedia.map(item => Object.assign({}, item)) });
+    if (state) this.setData({ aiPanelOpen: false, aiPanelStreaming: false, aiPanelText: '', aiPanelPrompt: '', aiPanelError: '', aiPanelNotice: '', projectEdit: Object.assign({}, state.projectEdit), noteTitle: state.noteTitle, noteBody: state.noteBody,
+      noteBlocks: (state.noteBlocks || []).map(block => ({ ...block, ...(Array.isArray(block.items) ? { items: block.items.slice() } : {}) })),
+      noteMedia: state.noteMedia.map(item => Object.assign({}, item)) }, () => { this._noteStructuredEdited = !!state.noteStructuredEdited; });
   },
 
   async handleBack() {
@@ -986,7 +990,7 @@ Page({
   },
   setNoteListItem(event) {
     const { index, itemIndex } = event.currentTarget.dataset, blocks = this.cloneNoteBlocks(), block = blocks[Number(index)];
-    if (!block || block.kind !== 'list' || !block.items[Number(itemIndex)]) return;
+    if (!block || block.kind !== 'list' || block.items[Number(itemIndex)] === undefined) return;
     block.items[Number(itemIndex)] = String(event.detail.value || '');
     this.setNoteBlocks(blocks);
   },
@@ -1878,7 +1882,7 @@ Page({
     this._saveConflict = false;
     this._newNote = true; this._selectedNoteID = ''; this._selectedVersionID = ''; this._targetVersionID = ''; this._shareAttempt = null; this._sendAttempt = null;
     this.editNote(); this._editorScrollTop = 0;
-    this.setData({ pageView: 'editor', navigationTitle: '项目笔记', projectSettingsOpen: false, note: null, noteTitle: '', noteBody: '', noteBlocks: [textBlock('')], noteMedia: [], bodyReadOnly: false, historyMode: false, versionView: null, versionMedia: [], versionBlocks: [], historyNotice: '', feedbacks: [], confirmations: [], selectedFeedback: null, feedbackID: '', feedbackReply: '' }, () => { this._noteStructuredEdited = false; this._noteCoverRemoved = false; this.ensureDraftInstance(true); this.publishMediaFailures(); this._noteFormBaseline = this.noteFormSignature(); this.scrollPage('editor'); });
+    this.setData({ pageView: 'editor', navigationTitle: '项目笔记', projectSettingsOpen: false, note: null, noteTitle: '', noteBody: '', noteBlocks: [textBlock('')], noteMedia: [], bodyReadOnly: false, activeShare: null, frozenVersion: null, historyMode: false, versionView: null, versionMedia: [], versionBlocks: [], historyNotice: '', feedbacks: [], confirmations: [], selectedFeedback: null, feedbackID: '', feedbackReply: '' }, () => { this._noteStructuredEdited = false; this._noteCoverRemoved = false; this._sendAttempt = null; this.ensureDraftInstance(true); this.publishMediaFailures(); this._noteFormBaseline = this.noteFormSignature(); this.scrollPage('editor'); });
   },
   openNoteMore() {
     if (!this.data.note || this.data.busy || this.data.historyMode) return;
@@ -2285,6 +2289,7 @@ Page({
     this._noteCursor = cursor + separator.length + inserted.length;
     this.setData({
       noteBody: bodyValue,
+      noteBlocks: [textBlock(bodyValue)],
       aiPanelNotice: inserted
         ? (truncated ? `已插入前 ${inserted.length} 字，剩余 ${text.length - inserted.length} 字可复制后手动补充。` : '已插入，可继续编辑。')
         : '正文已满 8000 字，请复制后手动替换。',
@@ -2392,7 +2397,7 @@ Page({
     launch.message = 'AI 文案已带回此笔记，请核对后保存新修订。';
     launch.appliedPayloadKey = payloadKey;
     this._appliedNoteWriting = { account: draftAccount(), projectID: launch.projectID, instanceID: launch.instanceID || '', operation, payloadKey };
-    this.setData({ noteTitle: this.data.noteTitle || String(payload.title || '').trim(), noteBody: body, notice: launch.message });
+    this.setData({ noteTitle: this.data.noteTitle || String(payload.title || '').trim(), noteBody: body, noteBlocks: [textBlock(body)], notice: launch.message });
     return this.noteWritingAck('applied', launch.message, launch, payload, false);
   },
   async copyProjectNote() {

@@ -108,7 +108,7 @@
       </block>
 
       <view wx:if="{{keyboardHeight === 0}}" class="editor-dock">
-        <button wx:if="{{!note}}" class="secondary" bindtap="createProjectNote" loading="{{busy}}" disabled="{{busy || !noteTitle || !noteBody}}">保存笔记</button><button wx:else class="secondary" bindtap="saveProjectNote" loading="{{busy}}" disabled="{{busy || !noteTitle || (!bodyReadOnly && !noteBody)}}">保存笔记</button><button wx:if="{{activeShare && activeShare.share_token}}" class="primary" open-type="share" data-kind="note-send" disabled="{{busy}}">发给客户</button><button wx:else class="primary" bindtap="prepareProjectNoteSend" loading="{{busy}}" disabled="{{busy || !noteTitle || (!bodyReadOnly && !noteBody)}}">准备发送</button>
+        <button wx:if="{{!note}}" class="secondary" bindtap="createProjectNote" loading="{{busy}}" disabled="{{busy || !noteTitle || !noteBody}}">保存笔记</button><button wx:else class="secondary" bindtap="saveProjectNote" loading="{{busy}}" disabled="{{busy || !noteTitle || (!bodyReadOnly && !noteBody)}}">保存笔记</button><button wx:if="{{activeShare && activeShare.share_token && frozenVersion && frozenVersion.note_id === note.note_id}}" class="primary" open-type="share" data-kind="note-send" disabled="{{busy}}">发给客户</button><button wx:else class="primary" bindtap="prepareProjectNoteSend" loading="{{busy}}" disabled="{{busy || !noteTitle || (!bodyReadOnly && !noteBody)}}">准备发送</button>
       </view>
     </block>
 

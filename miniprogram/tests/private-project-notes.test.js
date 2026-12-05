@@ -1630,7 +1630,7 @@ test('a new note form stays separate from existing drafts after a refresh', asyn
   assert.equal(page.data.frozenVersion, null);
 });
 
-test('cancelling a new note keeps the loaded version and share context on project detail', async () => {
+test('a new note clears the loaded share until the project detail refreshes', async () => {
   const detail = {
     project: { project_id: 'p', name: '张宅' },
     notes: [{ note_id: 'n', title: '方案', body: '正文', body_format: 'plain', revision: 1 }],
@@ -1641,13 +1641,9 @@ test('cancelling a new note keeps the loaded version and share context on projec
   const page = pageHarness('projectnotes', {});
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   page.applyProjectDetail(detail);
-  const versionCount = page.data.versionChoices.length;
-  const shareID = page.data.activeShare.share_id;
   await page.startNewNote();
-  await page.handleBack();
-  assert.equal(page.data.pageView, 'detail');
-  assert.equal(page.data.versionChoices.length, versionCount);
-  assert.equal(page.data.activeShare.share_id, shareID);
+  assert.equal(page.data.activeShare, null);
+  assert.equal(page.data.frozenVersion, null);
 });
 
 test('feedback can be selected directly and reply retries preserve a semantic idempotency key', async () => {
@@ -1978,6 +1974,53 @@ test('ordinary structured notes reopen editable while layout notes stay preserve
   const layoutPage = pageHarness('projectnotes', {});
   layoutPage.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [layout], versions: [] }, '', null, null, 'editor');
   assert.equal(layoutPage.data.bodyReadOnly, true);
+});
+
+test('structured upgrades retain explicit attachments and saved restored block state', () => {
+  const page = pageHarness('projectnotes', {});
+  page.setData({
+    noteTitle: '现场记录', noteBody: '保留现场尺寸',
+    noteBlocks: [{ kind: 'paragraph', text: '保留现场尺寸' }],
+    noteMedia: [{ media_id: 'document-one', kind: 'document', title: '施工清单.docx' }],
+  });
+  page.rememberLoadedForms();
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '补充机电点位说明' } });
+  const draft = page.noteDraft();
+  assert.equal(draft.body_format, 'article_v2');
+  assert.deepEqual(Array.from(draft.media_ids), ['document-one']);
+
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '误改内容' } });
+  page.restoreLoadedForms();
+  assert.equal(page.data.noteBlocks[0].text, '保留现场尺寸');
+  assert.equal(page._noteStructuredEdited, false);
+  assert.equal(page.noteDraft().body, '保留现场尺寸');
+});
+
+test('new list items accept their first input and new drafts do not reuse an old share', () => {
+  const page = pageHarness('projectnotes', {});
+  page.setData({ noteBlocks: [{ kind: 'list', ordered: false, items: [''] }], activeShare: { share_id: 'old', share_token: 'old-token' } });
+  page.setNoteListItem({ currentTarget: { dataset: { index: 0, itemIndex: 0 } }, detail: { value: '管线编号' } });
+  assert.equal(page.data.noteBlocks[0].items[0], '管线编号');
+
+  return page.startNewNote().then(() => {
+    assert.equal(page.data.activeShare, null);
+    assert.equal(page.data.frozenVersion, null);
+    assert.equal(page._sendAttempt, null);
+  });
+});
+
+test('AI insertion keeps the visible plain block model synchronized', async () => {
+  let stream;
+  const page = pageHarness('projectnotes', {}, { aiStream: { startAIStream: options => { stream = options; return { abort() {} }; } } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ selectedProject: { project_id: 'p' }, noteTitle: '方案', noteBody: '原文', noteBlocks: [{ kind: 'paragraph', text: '原文' }] });
+  page.openNoteAIWriting();
+  page.startNoteAI();
+  page.setNoteAIText({ detail: { value: 'AI 补充' } });
+  stream.onDone('AI 补充');
+  await page.insertNoteAI();
+  assert.equal(page.data.noteBody, '原文\n\nAI 补充');
+  assert.equal(page.data.noteBlocks[0].text, '原文\n\nAI 补充');
 });
 
 test('project documents pass local checks and preserve explicit titles', async () => {
