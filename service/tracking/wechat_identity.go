@@ -143,8 +143,27 @@ func (s *Service) ClaimWechatIdentity(ctx context.Context, openID string, accoun
 	}
 	ctx, cancel := context.WithTimeout(ctx, wechatClaimTimeout)
 	defer cancel()
+	key, target := "a:"+principal, "u:"+strconv.FormatInt(account, 10)
+	// Repeat logins are the common case. Look first without the tenant write lock,
+	// and fold nothing when every visit of this principal is already linked.
+	var pending bool
+	err := s.readTransaction(ctx, func(r Repository) error {
+		ordered, linked, purged, err := s.claimSessionIDs(r, key)
+		if err != nil {
+			return err
+		}
+		for _, session := range ordered {
+			if !linked[session] && !purged[session] {
+				pending = true
+				break
+			}
+		}
+		return nil
+	})
+	if err != nil || !pending {
+		return err
+	}
 	return s.transaction(ctx, func(r Repository) error {
-		key, target := "a:"+principal, "u:"+strconv.FormatInt(account, 10)
 		for _, visitor := range []string{target, key} {
 			if _, err := r.Get("deletion", visitor); err == nil {
 				return nil
@@ -152,19 +171,16 @@ func (s *Service) ClaimWechatIdentity(ctx context.Context, openID string, accoun
 				return err
 			}
 		}
-		// Find the sessions through the principal's page views. Event rows are
-		// indexed by visitor key; matching session rows goes through JSON and
-		// would scan every session of the tenant under the tenant write lock.
-		views, err := scopedRecords(r, "event", RecordQuery{VisitorKeys: []string{key}, ExactVisitors: true, Types: []string{"page_view"}, Descending: true, Limit: wechatClaimViewCap})
+		ordered, linked, purged, err := s.claimSessionIDs(r, key)
 		if err != nil {
 			return err
 		}
 		now, folded := s.Now(), 0
-		for _, view := range views {
-			if view.Visitor != key {
-				continue
+		for _, sessionID := range ordered {
+			if linked[sessionID] || purged[sessionID] {
+				continue // already folded, purged, or moved to another visitor
 			}
-			row, err := r.Get("session", view.Session)
+			row, err := r.Get("session", sessionID)
 			var missing *Error
 			if errors.Is(err, ErrNotFound) || errors.As(err, &missing) && missing.Status == 404 {
 				continue
@@ -173,18 +189,7 @@ func (s *Service) ClaimWechatIdentity(ctx context.Context, openID string, accoun
 				return err
 			}
 			if row.Visitor != key {
-				continue // the session moved on to another key or an account
-			}
-			if _, err := r.Get("identity", row.ID); err == nil {
 				continue
-			} else if !errors.Is(err, ErrNotFound) {
-				return err
-			}
-			// A purged session keeps its tombstone and has nothing left to fold.
-			if _, err := r.Get("deletion_session", row.ID); err == nil {
-				continue
-			} else if !errors.Is(err, ErrNotFound) {
-				return err
 			}
 			if err := r.Put(record("identity", row.ID, row.Owner, now, map[string]string{"visitor_key": target, "original_visitor_key": key})); err != nil {
 				return err
@@ -201,4 +206,43 @@ func (s *Service) ClaimWechatIdentity(ctx context.Context, openID string, accoun
 		}
 		return nil
 	})
+}
+
+// claimSessionIDs lists this principal's recent sessions newest first, and which
+// of them are already linked or purged. Two batched reads replace three point
+// lookups per view, so a repeated login stays cheap.
+func (s *Service) claimSessionIDs(r Repository, key string) ([]string, map[string]bool, map[string]bool, error) {
+	views, err := scopedRecords(r, "event", RecordQuery{VisitorKeys: []string{key}, ExactVisitors: true, Types: []string{"page_view"}, Descending: true, Limit: wechatClaimViewCap})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	ordered := make([]string, 0, wechatClaimSessionCap)
+	candidates := map[string]bool{}
+	for _, view := range views {
+		if view.Visitor != key || view.Session == "" || candidates[view.Session] {
+			continue
+		}
+		candidates[view.Session] = true
+		ordered = append(ordered, view.Session)
+		if len(ordered) == wechatClaimSessionCap {
+			break
+		}
+	}
+	linked, err := scopedRecords(r, "identity", RecordQuery{Sessions: ordered, Limit: len(ordered)})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	linkedSessions := map[string]bool{}
+	for _, row := range linked {
+		linkedSessions[row.ID] = true
+	}
+	purged, err := scopedRecords(r, "deletion_session", RecordQuery{Sessions: ordered, Limit: len(ordered)})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	purgedSessions := map[string]bool{}
+	for _, row := range purged {
+		purgedSessions[row.ID] = true
+	}
+	return ordered, linkedSessions, purgedSessions, nil
 }

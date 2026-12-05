@@ -302,13 +302,16 @@ func (s *Service) Enter(ctx context.Context, in EntryInput, account int64) (Entr
 		if in.Previous != "" && in.ShareToken == "" {
 			old, err := s.entry(r, in.Previous)
 			linked := false
+			existing := map[string]string{}
 			canContinue := true
 			if err == nil {
 				canContinue, err = canContinueProjectCollectionShare(r, old, in, now)
 				if err != nil {
 					return err
 				}
+<<<<<<< HEAD
 				existing, lookup := decode[map[string]string](r, "identity", old.Session)
+>>>>>>> 1fcccc0a (修复评审发现的主体会话越界合并并降低归并成本)
 				if lookup == nil {
 					linked = true
 					if existing["visitor_key"] != visitor {
@@ -320,8 +323,13 @@ func (s *Service) Enter(ctx context.Context, in EntryInput, account int64) (Entr
 			}
 			ownerBound := in.Route == publishedReaderRoute || in.Route == projectCollectionReaderRoute
 			// One session keeps one visitor. It is continued only when both entries
-			// resolved to the same key, or when neither used a WeChat principal.
-			oneVisitor := old.Visitor == visitor || !identified && !strings.HasPrefix(old.Anonymous, "wx")
+			// resolved to the same key, when neither used a WeChat principal, or when
+			// the session is already linked to the account that is now signed in.
+			// A principal's signed-out session must never be absorbed by another
+			// account logging in on the same client: only the verified openid may
+			// fold it, and a wrong link here could never be corrected later.
+			sameLinkedAccount := linked && existing["visitor_key"] == visitor
+			oneVisitor := old.Visitor == visitor || sameLinkedAccount || !identified && !strings.HasPrefix(old.Anonymous, "wx")
 			if err == nil && canContinue && old.Client == in.Client && now.Sub(old.LastActive) < 30*time.Minute && old.Account == account && oneVisitor && (!ownerBound || old.Owner == owner) {
 				out.Session = old.Session
 				out.Started = old.Started
@@ -329,7 +337,7 @@ func (s *Service) Enter(ctx context.Context, in EntryInput, account int64) (Entr
 				out.Attribution = old.Attribution
 				out.Owner = old.Owner
 				out.Self = out.Self || old.Self
-			} else if err == nil && canContinue && old.Client == in.Client && now.Sub(old.LastActive) < 30*time.Minute && old.Account == 0 && account > 0 && (!ownerBound || old.Owner == owner) {
+			} else if err == nil && canContinue && old.Client == in.Client && now.Sub(old.LastActive) < 30*time.Minute && old.Account == 0 && account > 0 && oneVisitor && (!ownerBound || old.Owner == owner) {
 				out.Session = old.Session
 				out.Started = old.Started
 				out.Share = old.Share

@@ -54,6 +54,12 @@ func issueWechatIdentity(t *testing.T, s *Service, code, client string) (string,
 	return out.Identity, principal
 }
 
+func issueFor(t *testing.T, s *Service, code, client string) string {
+	t.Helper()
+	identity, _ := issueWechatIdentity(t, s, code, client)
+	return identity
+}
+
 func principalEntry(identity, client, anonymous string) EntryInput {
 	return EntryInput{Route: "pages/home/home", Client: client, Anonymous: anonymous, Consent: "v1", WechatIdentity: identity}
 }
@@ -257,7 +263,11 @@ func TestClaimWechatIdentityFoldsEarlierAnonymousVisitsIntoAccount(t *testing.T)
 	}
 }
 
-func TestClaimWechatIdentityNeverRewritesAnAccountLink(t *testing.T) {
+// A signed-out session that already belongs to one WeChat principal is not an
+// anonymous device session: another account logging in on the same client must
+// not absorb it. Only the verified openid may fold it, and never back to another
+// account that got in first.
+func TestPrincipalSessionIsNeverAbsorbedByAnotherAccount(t *testing.T) {
 	ctx := context.Background()
 	s := wechatIdentityFixture(t)
 	identity, _ := issueWechatIdentity(t, s, "code-customer", "client-0000001")
@@ -266,13 +276,57 @@ func TestClaimWechatIdentityNeverRewritesAnAccountLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	accept(t, s, anonymous, principalView(s, anonymous, "wechat-linked-view", s.Now()))
-	// The existing same-client login merge already bound this session to account 7.
-	if _, err := s.Enter(ctx, EntryInput{Route: "pages/home/home", Client: "client-0000001", Consent: "v1", Previous: anonymous.Token}, 7); err != nil {
+	// Someone else signs in on the same client and carries the visitor's token.
+	other, err := s.Enter(ctx, EntryInput{Route: "pages/home/home", Client: "client-0000001", Consent: "v1", Previous: anonymous.Token}, 7)
+	if err != nil {
 		t.Fatal(err)
 	}
+	if other.Session == anonymous.Session {
+		t.Fatal("another account continued the principal's session")
+	}
+	if got := sessionVisitors(t, s, anonymous.Session); got[anonymous.Session] != anonymous.Visitor {
+		t.Fatalf("the principal's session was reassigned: %v", got)
+	}
+	// The principal's own login still folds it, into its own account.
 	mustClaim(t, s, "openid-of-code-customer", 42)
-	if got := sessionVisitors(t, s, anonymous.Session); got[anonymous.Session] != "u:7" {
-		t.Fatalf("an existing account link was rewritten: %v", got)
+	if got := sessionVisitors(t, s, anonymous.Session); got[anonymous.Session] != "u:42" {
+		t.Fatalf("the principal could not fold its own session: %v", got)
+	}
+	// A second fold for another account never rewrites that link.
+	mustClaim(t, s, "openid-of-code-customer", 43)
+	if got := sessionVisitors(t, s, anonymous.Session); got[anonymous.Session] != "u:42" {
+		t.Fatalf("an account link was rewritten: %v", got)
+	}
+}
+
+// A device-key session has no verified principal, so the existing same-client
+// login merge must keep working, and a session already linked to the account may
+// continue after the fold.
+func TestDeviceSessionStillMergesAndLinkedSessionContinues(t *testing.T) {
+	ctx := context.Background()
+	s := wechatIdentityFixture(t)
+	device, err := s.Enter(ctx, EntryInput{Route: "pages/home/home", Client: "client-0000001", Anonymous: "anonymous-0001", Consent: "v1"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accept(t, s, device, principalView(s, device, "wechat-device-merge", s.Now()))
+	merged, err := s.Enter(ctx, EntryInput{Route: "pages/home/home", Client: "client-0000001", Consent: "v1", Previous: device.Token}, 7)
+	if err != nil || merged.Session != device.Session || merged.Visitor != "u:7" {
+		t.Fatalf("device session did not merge: %+v err=%v", merged, err)
+	}
+
+	// The same person: browse signed out under the principal, then sign in.
+	principalSession, err := s.Enter(ctx, EntryInput{Route: "pages/home/home", Client: "client-0000002", Anonymous: "anonymous-0002", Consent: "v1", WechatIdentity: issueFor(t, s, "code-customer", "client-0000002")}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accept(t, s, principalSession, principalView(s, principalSession, "wechat-same-person-view", s.Now()))
+	mustClaim(t, s, "openid-of-code-customer", 42)
+	// The fold links the session to the account, and the client's next entry with
+	// its previous token continues that same session instead of splitting a visit.
+	continued, err := s.Enter(ctx, EntryInput{Route: "pages/home/home", Client: "client-0000002", Consent: "v1", Previous: principalSession.Token}, 42)
+	if err != nil || continued.Session != principalSession.Session || continued.Visitor != "u:42" {
+		t.Fatalf("an already folded session was not continued: %+v err=%v", continued, err)
 	}
 }
 
@@ -555,5 +609,59 @@ func TestSQLWechatClaimDiscoveryStaysInsideTheVisitorKeyIndex(t *testing.T) {
 	want := []string{"tenant", "event", key, "page_view", strconv.Itoa(wechatClaimViewCap)}
 	if tail := values[len(values)-len(want):]; len(values) < len(want) || strings.Join(tail, ",") != strings.Join(want, ",") {
 		t.Fatalf("discovery args = %v, want %v", values, want)
+	}
+}
+
+type writeCountingStore struct {
+	Store
+	writes int
+}
+
+func (c *writeCountingStore) Transaction(ctx context.Context, tenant string, fn func(Repository) error) error {
+	c.writes++
+	return c.Store.Transaction(ctx, tenant, fn)
+}
+
+// readTransaction prefers ReadStore; without this forward the read phase below
+// would be counted as a write.
+func (c *writeCountingStore) ReadTransaction(ctx context.Context, tenant string, fn func(Repository) error) error {
+	if reader, ok := c.Store.(ReadStore); ok {
+		return reader.ReadTransaction(ctx, tenant, fn)
+	}
+	return c.Store.Transaction(ctx, tenant, fn)
+}
+
+// A login that finds nothing new must not take the tenant write lock: the fold
+// runs on every cold start, and tracking writes are the hot path.
+func TestClaimWechatIdentitySkipsTheWriteLockWhenNothingIsNew(t *testing.T) {
+	ctx := context.Background()
+	s := wechatIdentityFixture(t)
+	counting := &writeCountingStore{Store: s.Store}
+	s.Store = counting
+	identity, _ := issueWechatIdentity(t, s, "code-customer", "client-0000001")
+	entry, err := s.Enter(ctx, principalEntry(identity, "client-0000001", "anonymous-0001"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accept(t, s, entry, principalView(s, entry, "wechat-fold-once", s.Now()))
+	counting.writes = 0
+	mustClaim(t, s, "openid-of-code-customer", 42)
+	if counting.writes != 1 {
+		t.Fatalf("first fold took %d write transactions, want 1", counting.writes)
+	}
+	mustClaim(t, s, "openid-of-code-customer", 42)
+	if counting.writes != 1 {
+		t.Fatalf("a fold with nothing new took another write transaction: %d", counting.writes)
+	}
+	// A visit that arrived after the fold is folded on the next login.
+	next, err := s.Enter(ctx, principalEntry(identity, "client-0000001", "anonymous-0002"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accept(t, s, next, principalView(s, next, "wechat-fold-again", s.Now()))
+	before := counting.writes
+	mustClaim(t, s, "openid-of-code-customer", 42)
+	if counting.writes != before+1 || sessionVisitors(t, s, next.Session)[next.Session] != "u:42" {
+		t.Fatalf("a new visit was not folded: before=%d after=%d", before, counting.writes)
 	}
 }
