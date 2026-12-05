@@ -14,6 +14,9 @@ const WECHAT_IDENTITY_WAIT = 1500;
 // wx.login 或换取接口可能永不回调，等待必须有上限。
 const WECHAT_IDENTITY_LIMIT = 5000;
 let sdk, config = { enabled: false }, installed = false, instance = '', timer;
+// 静默身份：用户自己发起的登录用 businessLoginPending 标记在途，静默 wx.login 必须让开；
+// 只有冷启动后第一个能等待的入口会等换取结果，其余入口照常上报设备标识。
+let businessLoginPending = 0, silentLogin = null, identityWaited = false;
 let consentPage = null, consentRequest = null, consentChoice = null, consentRevision = 0, entryInvalidation = 0, identityRequest = null;
 const safely = (fn, fallback) => { try { return fn(); } catch (_) { return fallback; } };
 const sessionToken = () => safely(() => String(wx.getStorageSync('token') || ''), '');
@@ -47,8 +50,9 @@ function getSDK() {
       let identity = '';
       if (!session) {
         identity = wechatIdentity();
-        if (!identity && identityRequest) {
-          identity = await Promise.race([identityRequest, new Promise(resolve => setTimeout(() => resolve(''), WECHAT_IDENTITY_WAIT))]);
+        if (!identity && identityRequest && !identityWaited) {
+          identityWaited = true;
+          identity = await waitAtMost(identityRequest, WECHAT_IDENTITY_WAIT);
         }
       }
       if (session !== sessionToken() || !isCurrent()) return null;
@@ -59,42 +63,56 @@ function getSDK() {
   });
   return sdk;
 }
+const WECHAT_IDENTITY_HANDLE = /^wi1\.[A-Za-z0-9_.-]{20,400}$/;
+// 落盘与读取共用同一校验：存下来的句柄必须读得回来。
+function validIdentityHandle(value) {
+  return typeof value === 'string' && WECHAT_IDENTITY_HANDLE.test(value);
+}
 function wechatIdentity() {
   const saved = safely(() => wx.getStorageSync(WECHAT_IDENTITY), null);
-  return saved && saved.client === instance && /^wi1\.[A-Za-z0-9_.-]{20,400}$/.test(String(saved.identity || '')) &&
+  return saved && saved.client === instance && validIdentityHandle(saved.identity) &&
     Number(saved.expires) > Date.now() ? String(saved.identity) : '';
+}
+// 有上限地等一个 promise，先完成时清掉超时定时器。
+function waitAtMost(promise, ms) {
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve(''), ms);
+    promise.then(value => { clearTimeout(timer); resolve(value); },
+      () => { clearTimeout(timer); resolve(''); });
+  });
 }
 // 每次冷启动只静默 wx.login 一次：仅限未登录、未关闭访问分析、且服务端开放该能力的访客。
 // 换取 code 会刷新微信登录态，所以已登录、朋友圈单页模式、以及用户在此期间自己登录时都不进行。
 function acquireWechatIdentity() {
   if (config.enabled !== true || config.wechat_identity !== true || !enabledConsent() || sessionToken()) return Promise.resolve('');
-  if (safely(() => wx.getLaunchOptionsSync?.()?.scene, -1) === 1154 || typeof wx.login !== 'function') return Promise.resolve('');
+  if (safely(() => wx.getLaunchOptionsSync?.()?.scene, -1) === 1154 || !silentLogin) return Promise.resolve('');
   if (identityRequest) return identityRequest;
-  let settled = false;
-  const finish = value => { if (settled) return ''; settled = true; identityRequest = null; return value; };
-  // 句柄绑定安装标识，所以先取到标识再判断已存的句柄是否仍然可用。
-  identityRequest = (async () => {
+  const request = (async () => {
     if (!instance) instance = await anonymousInstance().catch(() => '');
-    if (!instance) return finish('');
+    if (!instance) return '';
+    // 句柄绑定安装标识，所以先取到标识再判断已存的句柄是否仍然可用。
     const stored = wechatIdentity();
-    if (stored) return finish(stored);
-    const code = await new Promise(resolve => {
-      let done = false;
-      const complete = value => { if (!done) { done = true; clearTimeout(limit); resolve(value); } };
-      const limit = setTimeout(() => complete(''), WECHAT_IDENTITY_LIMIT);
-      safely(() => wx.login({ success: result => complete(String(result?.code || '')), fail: () => complete('') }), () => complete(''));
-    });
-    // 用户若在此期间完成了登录，以那次登录为准，不能再有一次换取覆盖它的登录态。
-    if (!code || sessionToken() || config.wechat_identity !== true || !enabledConsent()) return finish('');
+    if (stored) return stored;
+    // 用户自己的登录正在换取 code 时让开：再调一次 wx.login 会刷新登录态，
+    // 可能让他随后依赖 session_key 的动作（如手机号解密）失败。
+    if (businessLoginPending > 0) return '';
+    const code = await silentLogin();
+    if (!code || businessLoginPending > 0 || sessionToken() || config.wechat_identity !== true || !enabledConsent()) return '';
     let value = null;
     try { value = await api.request('/identity', 'POST', { code, client_instance: instance, consent_version: enabledConsent() }, undefined, true); }
-    catch (_) { return finish(''); }
-    if (typeof value?.identity !== 'string' || !/^wi1\./.test(value.identity) || sessionToken()) return finish('');
-    safely(() => wx.setStorageSync(WECHAT_IDENTITY, { identity: value.identity, client: instance,
-      expires: Date.now() + Math.max(60, Number(value.expires_in) || 60) * 1000 - 60000 }));
-    return finish(wechatIdentity());
-  })().catch(() => finish(''));
-  return identityRequest;
+    catch (_) { return ''; }
+    if (!validIdentityHandle(value?.identity) || sessionToken()) return '';
+    try {
+      wx.setStorageSync(WECHAT_IDENTITY, { identity: value.identity, client: instance,
+        expires: Date.now() + Math.max(60, Number(value.expires_in) || 60) * 1000 - 60000 });
+    } catch (_) { return ''; }
+    return wechatIdentity();
+  })();
+  identityRequest = request;
+  // 单飞必须随请求结束清理；直接在 finish 里置空会被外层赋值写回一个已完成的 promise。
+  const clear = () => { if (identityRequest === request) identityRequest = null; };
+  request.then(clear, clear);
+  return request;
 }
 function currentConsentChoice() {
   if(config.enabled!==true || !config.consent_version || !config.privacy_notice) return null;
@@ -692,6 +710,24 @@ function wrapPage(definition) {
 }
 function install() {
   if (installed) return; installed=true;
+  // 静默身份用捕获的原生 wx.login，不改标记；业务代码的 wx.login 在回调前算作「登录在途」。
+  if (typeof wx.login === 'function') {
+    const nativeLogin = wx.login.bind(wx);
+    silentLogin = () => new Promise(resolve => {
+      let done = false;
+      const complete = value => { if (!done) { done = true; clearTimeout(limit); resolve(value); } };
+      const limit = setTimeout(() => complete(''), WECHAT_IDENTITY_LIMIT);
+      safely(() => nativeLogin({ success: result => complete(String(result?.code || '')), fail: () => complete('') }), () => complete(''));
+    });
+    wx.login = function(options) {
+      businessLoginPending++;
+      let released = false;
+      const release = () => { if (!released) { released = true; businessLoginPending = Math.max(0, businessLoginPending - 1); } };
+      return nativeLogin({ ...(options || {}),
+        success: result => { release(); options?.success?.(result); },
+        fail: error => { release(); options?.fail?.(error); } });
+    };
+  }
   const NativePage=Page; Page=function(definition){return NativePage(wrapPage(definition));};
   const NativeApp=App; App=function(definition){
     const wrapped={...definition};
