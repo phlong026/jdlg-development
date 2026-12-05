@@ -21,6 +21,7 @@ const blankProtected = () => ({
   projectEdit: {}, projectStatusLabel: '', notes: [], noteIndex: 0, versionChoices: [], selectedFeedback: null,
   projects: [], owners: [], ownerChoices: [], ownerIndex: 0, ownerID: '', projectName: '', projectCreatePending: false, crmID: '', selectedProject: null,
   members: [], activeMembers: [], joinRequests: [], memberInvitations: [], requestsLoading: false,
+  workbenchCanManage: false,
   memberRows: [], memberKeyword: '', memberCursor: '', memberLoaded: false, memberLoading: false, memberError: '',
   memberInvitation: null, memberInvitationPath: '',
   note: null, noteTitle: '', noteBody: '', noteBlocks: [], noteStructuredEdited: false, noteDirty: false, noteBodyFocused: false, bodyReadOnly: false, noteMedia: [], noteVideoPreview: null, frozenVersion: null, activeShare: null, noteSendReady: false,
@@ -248,6 +249,7 @@ const noteMediaPrecheck = (existing, files) => {
     const declared = String(file && file.fileType || '');
     const filePath = String(file && (file.tempFilePath || file.path) || '');
     const extensionOf = value => (String(value || '').toLowerCase().match(/\.([a-z0-9]+)$/) || [])[1] || '';
+    const pathExtension = extensionOf(filePath);
     const nameExtension = extensionOf(file && file.name);
     let kind;
     if (file && file.entry === 'image') {
@@ -953,9 +955,10 @@ Page({
       const [page, context] = await Promise.all([this.fetchProjectPage('', '', ''), api.workbenchContext()]);
       if (!this.current(epoch) || draftAccount() !== account) return;
       const owners = projectOwnerState(context);
+      const workbenchCanManage = !!(context && context.enabled === true && context.can_manage === true);
       this._loaded = true;
       this._projectListRefreshNeeded = false;
-      this.setData(Object.assign({ loading: false, projectCursor: page.cursor, projectTotal: page.total }, owners, filteredProjectState(page.projects, '')), () => this.observeProjectListPreviews());
+      this.setData(Object.assign({ loading: false, projectCursor: page.cursor, projectTotal: page.total, workbenchCanManage }, owners, filteredProjectState(page.projects, '')), () => this.observeProjectListPreviews());
       const selectedID = this._targetProjectID || this._selectedProjectID;
       if (selectedID) { this._targetProjectID = ''; if (this._targetNoteID) { this._selectedNoteID = this._targetNoteID; this._targetNoteID = ''; } if (this._targetView) { this._nextPageView = this._targetView; this._targetView = ''; } await this.openProject(selectedID, epoch); }
       else if (this._targetCustomerRef) await this.preselectProjectCustomer(epoch);
@@ -2069,7 +2072,6 @@ Page({
   },
   closeNoteMore() { if (!this.data.noteActionBusy) this.setData({ noteMenuOpen: false, noteMenu: [] }); },
   keepNoteMenuOpen() {},
-  unavailableNoteAction(label) { wx.showToast({ title: `${label}暂不可用`, icon: 'none' }); },
   async selectProjectNoteMenu(event) {
     const key = String(event.currentTarget.dataset.key || '');
     const item = this.data.noteMenu.find(entry => entry.key === key);
@@ -2079,13 +2081,10 @@ Page({
     if (key === 'share') return;
     if (key === 'edit') return this.editNote();
     if (key === 'copy') return this.copyProjectNote();
-    if (key === 'collection') return this.unavailableNoteAction(item.label);
     if (key === 'text') return this.copyProjectNoteText();
     if (key === 'images') return this.saveProjectNoteImages();
     if (key === 'word') return this.exportProjectNoteWord();
-    if (key === 'poster') return this.unavailableNoteAction(item.label);
     if (key === 'link') return this.copySharePath();
-    if (key === 'settings') return this.unavailableNoteAction(item.label);
     if (key === 'delete') return this.deleteProjectNote();
   },
   copyProjectNoteText() {
@@ -2116,9 +2115,12 @@ Page({
     const id = String(event.currentTarget.dataset.id || '');
     const asset = (this.data.noteMedia || []).find(item => mediaID(item) === id);
     if (!asset || !asset.local_path) return;
-    const extension = String(asset.title || asset.local_path || '').toLowerCase().match(/\.(pdf|docx|pptx)$/);
+    const mime = String(asset.mime || '').toLowerCase();
+    const extension = mime === 'application/pdf' ? 'pdf'
+      : mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ? 'docx'
+        : mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ? 'pptx' : '';
     if (!extension) { wx.showToast({ title: '附件暂无法打开', icon: 'none' }); return; }
-    wx.openDocument({ filePath: asset.local_path, fileType: extension[1], showMenu: true, fail: () => wx.showToast({ title: '附件暂无法打开', icon: 'none' }) });
+    wx.openDocument({ filePath: asset.local_path, fileType: extension, showMenu: true, fail: () => wx.showToast({ title: '附件暂无法打开', icon: 'none' }) });
   },
   openNoteDeleteMenu(event) {
     const id = String(event.currentTarget.dataset.id || ''), note = this.data.notes.find(item => item.note_id === id);
@@ -2871,7 +2873,7 @@ Page({
           if (cancelled) pickerFeedback({ notice: '已取消，原内容保持不变。', error: '', mediaPermissionDenied: false });
           else if (error) pickerFeedback({ error: String(error), notice: '', mediaPermissionDenied: permissionDenied === true });
         }),
-        fail: () => pickerFeedback({ notice: '已取消，原内容保持不变。', error: '', mediaPermissionDenied: false }),
+        fail: () => { release(); pickerFeedback({ notice: '已取消，原内容保持不变。', error: '', mediaPermissionDenied: false }); },
       });
     } catch (_) { release(); pickerFeedback({ error: '素材选择失败，请稍后重新选择。', notice: '', mediaPermissionDenied: false }); }
   },

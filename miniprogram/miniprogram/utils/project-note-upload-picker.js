@@ -8,11 +8,19 @@ const chatExtensions = {
 
 const chatTypes = { 2: 'image', 3: 'video', 4: 'file' };
 
+function safeChatName(value) {
+  const name = String(value || '').replace(/\\/g, '/');
+  return name.slice(name.lastIndexOf('/') + 1).replace(/[\u0000-\u001f\u007f]/g, '').replace(/^[.\s]+/, '').trim().slice(0, 200);
+}
+
 function projectFiles(result) {
+  const source = arguments.length > 1 ? arguments[1] : 0;
+  const entry = source === 0 ? 'album' : chatTypes[source] || '';
   return ((result && result.tempFiles) || []).map(file => ({
     tempFilePath: String(file && (file.tempFilePath || file.path) || ''),
-    fileType: String(file && file.fileType || ''),
-    name: String(file && file.name || ''),
+    fileType: String(file && (file.fileType || file.type) || ''),
+    name: safeChatName(file && (file.name || file.tempFilePath || file.path)),
+    entry,
     size: Number(file && file.size || 0),
     thumbTempFilePath: String(file && file.thumbTempFilePath || ''),
   }));
@@ -39,7 +47,7 @@ function pickProjectNoteUpload(native, source, current, onFiles, onFinish) {
     try {
       native.chooseMedia({
         count: 9, mediaType: ['image', 'video'], sourceType: ['album', 'camera'], sizeType: ['original'],
-        success: result => { if (current()) { onFiles(projectFiles(result)); onFinish('', false, false); } },
+        success: result => { if (current()) { onFiles(projectFiles(result, source)); onFinish('', false, false); } },
         fail: error => fail(error, 'album', (...finishArguments) => { if (current()) onFinish(...finishArguments); }),
       });
     } catch (error) { fail(error, 'album', (...finishArguments) => { if (current()) onFinish(...finishArguments); }); }
@@ -50,10 +58,10 @@ function pickProjectNoteUpload(native, source, current, onFiles, onFinish) {
       count: 9,
       type: chatTypes[source],
       extension: chatExtensions[chatTypes[source]],
-      success: result => { if (current()) { onFiles(projectFiles(result)); onFinish(); } },
+      success: result => { if (current()) { onFiles(projectFiles(result, source)); onFinish(); } },
     fail: error => fail(error, 'chat', (...finishArguments) => { if (current()) onFinish(...finishArguments); }),
   });
 } catch (error) { fail(error, 'chat', (...finishArguments) => { if (current()) onFinish(...finishArguments); }); }
 }
 
-module.exports = { pickProjectNoteUpload, chatExtensions };
+module.exports = { pickProjectNoteUpload, chatExtensions, safeChatName };

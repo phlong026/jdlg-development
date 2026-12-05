@@ -9,24 +9,24 @@ const labels = {
 function buildProjectNoteMenu(state) {
   const value = state || {};
   const note = value.note && value.note.note_id ? value.note : null;
+  const project = value.selectedProject && value.selectedProject.project_id ? value.selectedProject : null;
+  const canManage = !!project && value.workbenchCanManage === true
+    && (value.owners || []).includes(project.owner_id || '');
   const text = String(value.noteBody || '').trim();
-  const images = (value.images || []).filter(item => item && item.kind === 'image' && item.local_path);
+  const images = (value.noteMedia || []).filter(item => item && item.kind === 'image' && item.local_path);
   const hasShare = !!(value.activeShare && value.activeShare.share_token);
   const hasVersion = !!(value.frozenVersion && value.frozenVersion.version_id);
-  const busy = !!value.busy;
-  return [
-    { key: 'share', disabled: !hasShare || busy },
-    { key: 'edit', disabled: !note || busy },
-    { key: 'copy', disabled: !note || busy },
-    { key: 'collection', disabled: true },
-    { key: 'text', disabled: !text, divider: true },
-    { key: 'images', disabled: !images.length },
-    { key: 'word', disabled: !hasVersion || busy },
-    { key: 'poster', disabled: true },
-    { key: 'link', disabled: !hasShare },
-    { key: 'settings', disabled: true },
-    { key: 'delete', disabled: !note || busy, danger: true },
-  ].map(item => Object.assign({ label: labels[item.key], icon: item.key }, item));
+  const busy = !!value.busy || !!value.noteActionBusy;
+  const menu = [];
+  if (hasShare) menu.push({ key: 'share', disabled: busy });
+  if (canManage && note) menu.push({ key: 'edit', disabled: busy });
+  if (canManage && note) menu.push({ key: 'copy', disabled: busy });
+  if (text) menu.push({ key: 'text', disabled: busy, divider: true });
+  if (images.length) menu.push({ key: 'images', disabled: busy });
+  if (canManage && hasVersion) menu.push({ key: 'word', disabled: busy });
+  if (hasShare) menu.push({ key: 'link' });
+  if (canManage && note) menu.push({ key: 'delete', disabled: busy, danger: true });
+  return menu.map(item => Object.assign({ label: labels[item.key], icon: item.key }, item));
 }
 
 function noteReadableText(title, body) {

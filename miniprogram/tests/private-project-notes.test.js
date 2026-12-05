@@ -2200,17 +2200,62 @@ test('project workspace scrolls new in-page views to top and keeps copy/delete u
   await page.startNewNote();
   assert.equal(scrolls.at(-1).scrollTop, 0);
   assert.equal(scrolls.at(-1).duration, 0);
-  page.setData({ note: { note_id: 'n', revision: 1 }, historyMode: false });
+  page.setData({ note: { note_id: 'n', revision: 1 }, noteBody: '正文', historyMode: false });
   page.openNoteMore();
   assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteMenu.map(item => item.key))), [
-    'share', 'edit', 'copy', 'collection', 'text', 'images', 'word', 'poster', 'link', 'settings', 'delete',
+    'text',
   ]);
   assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteMenu.map(item => item.label))), [
-    '分享给好友', '编辑笔记', '创建副本', '加入合集', '复制文案', '保存图片', '导出 Word', '生成海报', '复制链接', '笔记设置', '删除笔记',
+    '复制文案',
   ]);
   const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
   assert.match(template, /bindtap="openNoteMore"/);
   assert.doesNotMatch(template, /class="inline-actions"[\s\S]*?bindtap="copyProjectNote"/);
+});
+
+test('note menu visibility follows actual project management state and supported capabilities', () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  for (const key of ['加入合集', '生成海报', '笔记设置', '项目笔记暂不支持']) assert.doesNotMatch(template, new RegExp(key));
+  const note = { note_id: 'note-one', revision: 1 };
+  const base = { selectedProject: { project_id: 'project-one', owner_id: 'owner-a' }, owners: ['owner-a'], note, noteBody: '正文' };
+  const manager = pageHarness('projectnotes', {}, { showModal: options => options.success({ confirm: false }) });
+  manager.setData({ ...base, workbenchCanManage: true, noteMedia: [{ media_id: 'image', kind: 'image', local_path: '/tmp/image' }], frozenVersion: { version_id: 'v1' }, activeShare: { share_token: 'token' } });
+  manager.openNoteMore();
+  assert.deepEqual(JSON.parse(JSON.stringify(manager.data.noteMenu.map(item => item.key))), [
+    'share', 'edit', 'copy', 'text', 'images', 'word', 'link', 'delete',
+  ]);
+
+  const member = pageHarness('projectnotes', {});
+  member.setData({ ...base, workbenchCanManage: true, selectedProject: { project_id: 'project-one', owner_id: 'owner-b' } });
+  member.openNoteMore();
+  assert.deepEqual(JSON.parse(JSON.stringify(member.data.noteMenu.map(item => item.key))), ['text']);
+});
+
+test('saved documents reopen, retry download and open from validated MIME metadata', async () => {
+  const downloads = [];
+  let opened;
+  const note = { note_id: 'note-doc', revision: 1, title: '施工说明', body: '附件说明', body_format: 'plain',
+    media: [{ media_id: 'document-one', kind: 'document', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', title: '已存档文件' }] };
+  const page = pageHarness('projectnotes', {
+    getProjectNoteProject: async () => ({ project: { project_id: 'project-one' }, notes: [note], versions: [] }),
+    downloadProjectNoteMedia: async (projectID, id) => { downloads.push([projectID, id]); return '/tmp/reopened-without-extension'; },
+  }, { openDocument: options => { opened = options; } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._selectedNoteID = 'note-doc';
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(downloads, [['project-one', 'document-one']]);
+  assert.equal(page.data.noteMedia[0].local_path, '/tmp/reopened-without-extension');
+  assert.equal(page.hasUnsavedChanges(), false);
+
+  page.setData({ noteMedia: page.data.noteMedia.map(item => ({ ...item, local_path: '', preview_error: '素材暂时无法显示' })) });
+  await page.retryNoteMediaPreview({ currentTarget: { dataset: { id: 'document-one' } } });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(page.data.noteMedia[0].local_path, '/tmp/reopened-without-extension');
+  assert.equal(downloads.length, 2);
+
+  page.openNoteAttachment({ currentTarget: { dataset: { id: 'document-one' } } });
+  assert.equal(opened.fileType, 'docx');
+  assert.equal(opened.filePath, '/tmp/reopened-without-extension');
 });
 
 test('old notification loads its exact feedback and old selected draft outside the initial window', async () => {

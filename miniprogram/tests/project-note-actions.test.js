@@ -34,7 +34,7 @@ test('project upload picker keeps native media and filters chat records by entry
     );
   });
   await pending;
-    assert.deepEqual(calls, [['files', [{ tempFilePath: '/tmp/photo.jpg', fileType: 'image', name: '', size: 10, thumbTempFilePath: '' }]], ['finish', '']]);
+    assert.deepEqual(calls, [['files', [{ tempFilePath: '/tmp/photo.jpg', fileType: 'image', name: 'photo.jpg', entry: 'album', size: 10, thumbTempFilePath: '' }]], ['finish', '']]);
 });
 
 test('chat record entries pass the selected media kind and extension allowlist', async () => {
@@ -69,24 +69,60 @@ test('project note menu follows graphic notes and exposes permission states', ()
   vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/project-note-actions.js'), 'utf8'), {
     module, exports: module.exports, Object, String, Boolean, Array,
   });
-  const menu = module.exports.buildProjectNoteMenu({
+  const state = {
+    selectedProject: { project_id: 'project-one', owner_id: 'owner-a' }, owners: ['owner-a'], workbenchCanManage: true,
     note: { note_id: 'note-one' }, activeShare: { share_token: 'token-one' }, frozenVersion: { version_id: 'version-one' },
-    noteBody: '方案说明', images: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image' }],
-  });
+    noteBody: '方案说明', noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image' }],
+  };
+  const menu = module.exports.buildProjectNoteMenu(state);
   assert.deepEqual(JSON.parse(JSON.stringify(menu.map(item => item.key))), [
-    'share', 'edit', 'copy', 'collection', 'text', 'images', 'word', 'poster', 'link', 'settings', 'delete',
+    'share', 'edit', 'copy', 'text', 'images', 'word', 'link', 'delete',
   ]);
   assert.deepEqual(JSON.parse(JSON.stringify(menu.map(item => item.label))), [
-    '分享给好友', '编辑笔记', '创建副本', '加入合集', '复制文案', '保存图片', '导出 Word', '生成海报', '复制链接', '笔记设置', '删除笔记',
+    '分享给好友', '编辑笔记', '创建副本', '复制文案', '保存图片', '导出 Word', '复制链接', '删除笔记',
   ]);
   assert.equal(menu.find(item => item.key === 'copy').disabled, false);
   assert.equal(menu.find(item => item.key === 'delete').danger, true);
 
-  const restricted = module.exports.buildProjectNoteMenu({
-    note: { note_id: 'note-one' }, noteBody: '', images: [],
-  });
-  for (const key of ['share', 'collection', 'images', 'word', 'poster', 'link', 'settings']) {
-    assert.equal(restricted.find(item => item.key === key).disabled, true, key);
+  assert.deepEqual(JSON.parse(JSON.stringify(module.exports.buildProjectNoteMenu({ ...state, workbenchCanManage: false }).map(item => item.key))), [
+    'share', 'text', 'images', 'link',
+  ]);
+  const noExtras = module.exports.buildProjectNoteMenu({ ...state, noteMedia: [], noteBody: '', activeShare: null, frozenVersion: null });
+  for (const key of ['collection', 'poster', 'settings', 'images', 'text', 'share', 'link', 'word']) {
+    assert.ok(!noExtras.some(item => item.key === key), key);
+  }
+});
+
+test('chat callbacks are judged by entry, returned type and safe basename', async () => {
+  const accepted = [
+    { entry: 'image', fileType: 'image', name: '../现场 图.png', tempFilePath: '/tmp/no-ext', size: 1, expected: 'image' },
+    { entry: 'video', fileType: 'video', name: '../../施工.mp4', tempFilePath: '/tmp/no-ext', size: 1, expected: 'video' },
+    { entry: 'file', fileType: 'pdf', name: '../方案.pdf', tempFilePath: '/tmp/wxfile', size: 1, expected: 'document' },
+  ];
+  for (const file of accepted) {
+    const page = pageHarness({ uploadProjectNoteMedia: async () => ({ media_id: 'media-ok', kind: file.expected, mime: 'application/pdf' }) });
+    page._visible = true; page._token = 'session-token'; page._epoch = 1;
+    page.setData({ selectedProject: { project_id: 'project-one' } });
+    await page.uploadNoteMedia([file]);
+    assert.equal(page.data.noteMedia.length, 1);
+    assert.equal(page.data.noteMedia[0].kind, file.expected);
+  }
+
+  const rejected = [
+    { entry: 'file', fileType: 'exe', name: '伪装.pdf', tempFilePath: '/tmp/wxfile' },
+    { entry: 'image', fileType: 'video', name: '伪装.png', tempFilePath: '/tmp/no-ext' },
+    { entry: 'video', fileType: 'image', name: '伪装.mp4', tempFilePath: '/tmp/no-ext' },
+    { entry: 'image', fileType: 'image', name: '伪装.exe', tempFilePath: '/tmp/no-ext' },
+    { entry: 'video', fileType: 'video', name: '伪装.gif', tempFilePath: '/tmp/no-ext' },
+  ];
+  for (const file of rejected) {
+    const uploads = [];
+    const page = pageHarness({ uploadProjectNoteMedia: async () => { uploads.push(1); return {}; } });
+    page._visible = true; page._token = 'session-token'; page._epoch = 1;
+    page.setData({ selectedProject: { project_id: 'project-one' } });
+    await page.uploadNoteMedia([file]);
+    assert.equal(uploads.length, 0);
+    assert.match(page.data.error, /请选择|仅支持/);
   }
 });
 
@@ -141,11 +177,12 @@ test('project note copy reuses the private project copy API and drops share stat
   }, { showModal: options => options.success({ confirm: true }) });
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page._loaded = true;
   page.applyProjectDetail({
-    project: { project_id: 'project-one' },
+    project: { project_id: 'project-one', owner_id: 'owner-a' },
     notes: [{ note_id: 'note-one', revision: 3, title: '原方案', body: '正文', body_format: 'plain', media_ids: ['media-one'], cover_media_id: 'media-one' }],
     versions: [], shares: [{ share_id: 'old', version_id: 'old-version', share_token: 'old-token' }],
     active_share: { share_id: 'old', version_id: 'old-version', share_token: 'old-token' },
   }, '', null, null, 'editor');
+  page.setData({ workbenchCanManage: true, owners: ['owner-a'] });
   page.openNoteMore();
   await page.selectProjectNoteMenu({ currentTarget: { dataset: { key: 'copy' } } });
   assert.deepEqual(calls, [['note-one', 3]]);
@@ -189,5 +226,32 @@ test('chat document precheck rejects unsupported or oversized files before uploa
   page.setData({ selectedProject: { project_id: 'project-one' } });
   await page.chooseNoteMedia();
   assert.equal(uploads.length, 0);
-  assert.match(page.data.error, /仅支持/);
+  assert.match(page.data.error, /请选择|仅支持/);
+});
+
+test('cancelled source and chat pickers release the media picker lock', async () => {
+  const actions = [];
+  const pickers = [];
+  const page = pageHarness({}, {
+    showActionSheet: options => actions.push(options),
+    chooseMedia: options => pickers.push(options),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ selectedProject: { project_id: 'project-one' } });
+  page.chooseNoteMedia();
+  actions[0].fail({ errMsg: 'showActionSheet:fail cancel' });
+  assert.equal(page._mediaPicker, null);
+  assert.match(page.data.notice, /已取消/);
+
+  page.chooseNoteMedia();
+  actions[1].success({ tapIndex: 0 });
+  pickers[0].fail({ errMsg: 'chooseMedia:fail cancel' });
+  assert.equal(page._mediaPicker, null);
+
+  page.chooseNoteMedia();
+  actions[2].success({ tapIndex: 0 });
+  assert.equal(pickers.length, 2);
+  pickers[1].success({ tempFiles: [{ tempFilePath: '/tmp/reopened.jpg', fileType: 'image', size: 1 }] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page._mediaPicker, null);
 });
