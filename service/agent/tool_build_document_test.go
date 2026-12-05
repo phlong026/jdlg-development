@@ -33,7 +33,8 @@ func proposalTestState() *model.AgentTaskState {
 		map[string]any{"kind": "concept", "title": "设计理念", "content": "比例与留白。"},
 		map[string]any{"kind": "material_table", "title": "材料表", "content": "| 材料 | 位置 |\n| 橡木 | 客厅 |"},
 	}})
-	plan, _ := json.Marshal(map[string]any{"pages": []any{map[string]any{"page": 1, "floor_name": "一层"}}})
+	plan, _ := json.Marshal(map[string]any{"pages": []any{map[string]any{"page": 1, "floor_name": "一层"}},
+		"images": []any{map[string]any{"artifact_id": "art_" + strings.Repeat("b", 32), "purpose": "color_plan", "step_name": "彩平·一层"}}})
 	return &model.AgentTaskState{Document: doc, Plan: plan}
 }
 
@@ -77,7 +78,7 @@ func TestBuildDocumentAssemblesSnapshotFromProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Title != "黄总私宅" || len(snap.Sections) != 3 || snap.Sections[0].Kind != "design_note" || len(snap.Pages) != 1 {
+	if snap.Title != "黄总私宅" || len(snap.Sections) != 3 || snap.Sections[0].Kind != "design_note" || len(snap.Pages) != 2 || snap.Pages[1].ArtifactID == "" || snap.Pages[1].Title != "彩平·一层" {
 		t.Fatalf("snapshot: %+v", snap)
 	}
 }

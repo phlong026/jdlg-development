@@ -447,3 +447,50 @@ func TestAgentImageToolTwoReferencesUseMultiPricing(t *testing.T) {
 		t.Fatalf("two internal references must use multi pricing, got %s", draw.last.Scene)
 	}
 }
+
+func TestAgentImageToolRecordsResultsInTaskProgress(t *testing.T) {
+	in := imageToolTestInvocation()
+	// A completed child with a stored artifact.
+	draw := &imageToolDrawFake{}
+	draw.child = &model.AIDrawTask{AITask: model.AITask{TaskNo: model.AgentDrawTaskNo(in.ExecutionID), UserID: 7, Status: "success"},
+		AgentRunID: &[]int64{11}[0], ConversationID: 3, ExecutionID: in.ExecutionID, ChargedStones: 7}
+	draw.child.Status = "success"
+	// Arguments need purpose/step_name so the plan can label the result.
+	var args map[string]any
+	_ = json.Unmarshal([]byte(imageToolTestArgs), &args)
+	args["purpose"] = "color_plan"
+	args["step_name"] = "彩平·一层"
+	raw, _ := json.Marshal(args)
+	in.Call.Arguments = raw
+	tasks := &taskStateFake{}
+	in.Tasks, in.TaskClaim = tasks, model.AgentTaskUpdate{RunID: 11, UserID: 7, ConversationID: 3}
+	out, err := NewImageToolRuntime(draw, &imageToolArtifactFake{}).Advance(context.Background(), in)
+	if err != nil || out.Status != "completed" {
+		t.Fatalf("advance: %+v %v", out, err)
+	}
+	if len(tasks.claims) != 1 || len(tasks.state.Plan) == 0 {
+		t.Fatalf("result not recorded in progress: claims=%d plan=%s", len(tasks.claims), tasks.state.Plan)
+	}
+	var plan struct {
+		Images []struct {
+			ArtifactID string `json:"artifact_id"`
+			Purpose    string `json:"purpose"`
+			StepName   string `json:"step_name"`
+		} `json:"images"`
+	}
+	_ = json.Unmarshal(tasks.state.Plan, &plan)
+	if len(plan.Images) != 1 || plan.Images[0].Purpose != "color_plan" || plan.Images[0].StepName != "彩平·一层" || plan.Images[0].ArtifactID == "" {
+		t.Fatalf("plan images: %s", tasks.state.Plan)
+	}
+}
+
+func TestAgentImageToolWithoutTasksStillCompletes(t *testing.T) {
+	in := imageToolTestInvocation()
+	draw := &imageToolDrawFake{}
+	draw.child = &model.AIDrawTask{AITask: model.AITask{TaskNo: model.AgentDrawTaskNo(in.ExecutionID), UserID: 7, Status: "success"},
+		AgentRunID: &[]int64{11}[0], ConversationID: 3, ExecutionID: in.ExecutionID, ChargedStones: 7}
+	out, err := NewImageToolRuntime(draw, &imageToolArtifactFake{}).Advance(context.Background(), in)
+	if err != nil || out.Status != "completed" {
+		t.Fatalf("legacy run without task progress broke: %+v %v", out, err)
+	}
+}

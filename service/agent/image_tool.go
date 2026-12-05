@@ -151,6 +151,13 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 		for _, artifact := range artifacts {
 			summaries = append(summaries, artifact.Summary())
 		}
+		// Remember the produced images in task progress so build_document can
+		// assemble them later. The legacy single-image run has no Tasks.
+		if in.Tasks != nil {
+			if err := recordImageResults(ctx, in, summaries, args.Purpose, args.StepName); err != nil {
+				return ToolOutcome{}, err
+			}
+		}
 		out.Status = "completed"
 		out.Output, err = json.Marshal(struct {
 			Status         string                       `json:"status"`

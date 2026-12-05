@@ -32,9 +32,10 @@ type proposalSection struct {
 }
 
 type proposalPage struct {
-	Title string `json:"title"`
-	Image string `json:"image,omitempty"`
-	Note  string `json:"note,omitempty"`
+	Title      string `json:"title"`
+	Image      string `json:"image,omitempty"`
+	Note       string `json:"note,omitempty"`
+	ArtifactID string `json:"artifact_id,omitempty"`
 }
 
 // proposalSnapshot is the contract shared with designproposalpdf/render.py.
@@ -139,6 +140,24 @@ func (t *BuildDocumentTool) buildSnapshot(state *model.AgentTaskState, title str
 					name = "第 " + itoa(page.Page) + " 层平面图"
 				}
 				out.Pages = append(out.Pages, proposalPage{Title: name})
+			}
+		}
+	}
+	if len(state.Plan) > 0 {
+		var plan struct {
+			Images []struct {
+				ArtifactID string `json:"artifact_id"`
+				Purpose    string `json:"purpose"`
+				StepName   string `json:"step_name"`
+			} `json:"images"`
+		}
+		if json.Unmarshal(state.Plan, &plan) == nil {
+			for _, image := range plan.Images {
+				title := image.StepName
+				if title == "" {
+					title = "设计效果图"
+				}
+				out.Pages = append(out.Pages, proposalPage{Title: title, ArtifactID: image.ArtifactID})
 			}
 		}
 	}
