@@ -99,7 +99,7 @@ func queryError(code string) (string, string) {
 		return code, runProcessorMessage(code)
 	}
 	switch code {
-	case "user_cancelled", "context_key_unavailable", "context_invalid", "attachment_changed", "files_unavailable", "tool_limit", "model_call_limit", "tool_pending_retry", "tool_runtime_unavailable", "tool_result_invalid", "tool_failed", "tool_cancelled", "insufficient_stones", "image_limit_exceeded", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed", "usage_unavailable", "usage_missing", "model_capability", "tool_definition_invalid", "visible_text_invalid", "task_state_unavailable":
+	case "user_cancelled", "context_key_unavailable", "context_invalid", "attachment_changed", "files_unavailable", "tool_limit", "model_call_limit", "tool_pending_retry", "tool_runtime_unavailable", "tool_result_invalid", "tool_failed", "tool_cancelled", "insufficient_stones", "image_limit_exceeded", "image_reference_unavailable", "image_arguments_invalid", "drawing_unavailable", "image_generation_failed", "usage_unavailable", "usage_missing", "model_capability", "tool_definition_invalid", "visible_text_invalid", "task_state_unavailable", "internal_assets_unavailable":
 		return code, runProcessorMessage(code)
 	}
 	return "task_unavailable", runProcessorMessage("task_unavailable")

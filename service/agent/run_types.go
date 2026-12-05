@@ -131,6 +131,8 @@ type ToolInvocation struct {
 	// Tasks lets the tool extend the conversation's task progress, as its run.
 	Tasks     TaskStore
 	TaskClaim model.AgentTaskUpdate
+	// Assets stores files the tool produces for its own conversation.
+	Assets InternalAssetStore
 }
 
 // ModelCaller lets a tool make metered model requests on behalf of its run.
@@ -181,4 +183,7 @@ type ToolOutcome struct {
 	Output       json.RawMessage
 	ErrorCode    string
 	ErrorMessage string // fixed, safe business message, not an upstream error
+	// Images are stored files to show the model right after Output. Only their
+	// references enter the encrypted context; bytes are read back per request.
+	Images []model.AgentInternalObject
 }

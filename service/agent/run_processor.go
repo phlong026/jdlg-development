@@ -26,7 +26,9 @@ type RunProcessor struct {
 	ResponderFactory RunResponderFactory
 	// Tasks, when set, gives extended runs the conversation's earlier progress
 	// and lets tools extend it. Configure before Run starts.
-	Tasks         TaskStore
+	Tasks TaskStore
+	// Assets, when set, lets tools store files and show them to the model.
+	Assets        InternalAssetStore
 	Workers       int
 	LeaseDuration time.Duration
 	RenewInterval time.Duration
@@ -283,6 +285,9 @@ type runProcessorExecution struct {
 	state    *RunExecutionContext
 	budget   runBudget
 	prepared []json.RawMessage
+	// images caches the tool images this claim sent, so a run does not
+	// download the same file for every model request.
+	images map[string][]byte
 }
 
 func (x *runProcessorExecution) save(cp model.AgentRunCheckpoint, seal bool) error {
@@ -402,6 +407,8 @@ func runProcessorMessage(code string) string {
 		return "工具任务正在等待结果确认"
 	case "task_state_unavailable":
 		return "任务进展暂不可读取，正在等待处理"
+	case "internal_assets_unavailable":
+		return "工具产出的文件暂不可读取，正在等待处理"
 	case "tool_failed", "tool_cancelled":
 		return "工具任务未能完成"
 	case "insufficient_stones":

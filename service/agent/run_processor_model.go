@@ -144,7 +144,7 @@ func (x *runProcessorExecution) inputFailure(err error) (bool, error) {
 	} else if errors.As(err, &response) && response.Code == "input_too_large" {
 		code = "input_too_large"
 	}
-	if code == "task_state_unavailable" {
+	if code == "task_state_unavailable" || code == "internal_assets_unavailable" {
 		// Storage trouble is worth waiting for; the run has not failed.
 		return true, x.park(code, 5*time.Second, false)
 	}
@@ -187,12 +187,17 @@ func (x *runProcessorExecution) toolsClosedReason() string {
 	return ""
 }
 
-// request builds the next model input. The closing note goes last so the
-// cached prefix of every earlier request stays identical.
-func (x *runProcessorExecution) request(closed bool) ResponsesRequest {
-	input := make([]json.RawMessage, 0, len(x.prepared)+len(x.state.Replay)+1)
+// request builds the next model input. Stored image references are expanded
+// only here, so image bytes never enter the encrypted context. The closing
+// note goes last so the cached prefix of every earlier request stays identical.
+func (x *runProcessorExecution) request(closed bool) (ResponsesRequest, error) {
+	replay, images, err := x.expandReplay()
+	if err != nil {
+		return ResponsesRequest{}, err
+	}
+	input := make([]json.RawMessage, 0, len(x.prepared)+len(replay)+1)
 	input = append(input, x.prepared...)
-	input = append(input, x.state.Replay...)
+	input = append(input, replay...)
 	if closed {
 		input = append(input, runToolsClosedInput())
 	}
@@ -205,7 +210,7 @@ func (x *runProcessorExecution) request(closed bool) ResponsesRequest {
 		instructions += runModelInstructionsTools
 	}
 	return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, InputItems: input, Tools: tools, MaxOutputTokens: x.budget.outputTokens,
-		Instructions: instructions}
+		Instructions: instructions, InternalImages: images}, nil
 }
 
 func (x *runProcessorExecution) callModel() (bool, error) {
@@ -229,7 +234,10 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	}
 	// The last allowed request cannot use a tool result, so it closes tools too.
 	closed := x.toolsClosedReason() != "" || x.extended() && int(x.state.RequestSeq)+1 >= x.budget.modelRequests
-	req := x.request(closed)
+	req, err := x.request(closed)
+	if err != nil {
+		return x.inputFailure(err)
+	}
 	// Reject local serialization/size/schema failures before the paid-request
 	// journal marker. SDK still repeats these checks at the transport boundary.
 	if _, _, err := buildResponsesParams(req); err != nil {

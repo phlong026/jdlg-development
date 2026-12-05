@@ -181,8 +181,12 @@ func buildResponsesParams(req ResponsesRequest) (responses.ResponseNewParams, ma
 		params.Text = responses.ResponseTextConfigParam{Format: responses.ResponseFormatTextConfigUnionParam{OfJSONSchema: &responses.ResponseFormatTextJSONSchemaConfigParam{
 			Name: req.SchemaName, Schema: schema, Strict: openai.Bool(true)}}}
 	}
+	if req.InternalImages < 0 || req.InternalImages > ResponsesMaxInternalImages {
+		return bad("invalid_input")
+	}
 	input := make(responses.ResponseInputParam, 0, len(req.InputItems))
-	budget := responsesInputBudget{raw: len(req.Instructions)}
+	// Uploads stay limited to five; declared tool-produced images add their own.
+	budget := responsesInputBudget{raw: len(req.Instructions), attachmentLimit: ResponsesMaxAttachments + req.InternalImages}
 	calls := make(map[string]bool)
 	for _, raw := range req.InputItems {
 		if len(raw) > ResponsesMaxRequestBytes-budget.encoded {
@@ -218,7 +222,8 @@ func buildResponsesParams(req ResponsesRequest) (responses.ResponseNewParams, ma
 	return params, schemas, nil
 }
 
-type responsesInputBudget struct{ raw, encoded, attachments int }
+// attachmentLimit is zero when only uploads are expected.
+type responsesInputBudget struct{ raw, encoded, attachments, attachmentLimit int }
 
 func validateResponsesInput(raw []byte, budget *responsesInputBudget, calls map[string]bool, schemas map[string]responsesToolSchema) *ResponsesError {
 	bad := func(code string) *ResponsesError { return &ResponsesError{Code: code} }
@@ -262,7 +267,13 @@ func validateResponsesInput(raw []byte, budget *responsesInputBudget, calls map[
 				budget.raw += len(text)
 			case "input_file", "input_image":
 				budget.attachments++
-				if budget.attachments > ResponsesMaxAttachments || content["file_id"] != nil || content["file_url"] != nil {
+				// Uploads count against five; a request that declares
+				// tool-produced images widens that by exactly their number.
+				allowedAttachments := budget.attachmentLimit
+				if allowedAttachments == 0 {
+					allowedAttachments = ResponsesMaxAttachments
+				}
+				if budget.attachments > allowedAttachments || content["file_id"] != nil || content["file_url"] != nil {
 					return bad("invalid_input")
 				}
 				field, limit := "file_data", attachmentPDFLimit

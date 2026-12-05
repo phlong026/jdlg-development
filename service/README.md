@@ -91,6 +91,8 @@ HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SD
 
 任务进展存在会话级新表 `agent_tasks` 里（迁移 `agent_tools_v1_up.sql`，人工执行：`./applinux migrate agent_tools_v1_up.sql`，不进启动白名单）。每个会话一行，分目标、风格卡、页面与房间清单、文档、计数五个分区，由写入它的工具定义各自的结构，每个分区不超过 64 KiB 的合法 JSON。工具通过 `ToolInvocation.Tasks` 以本轮任务的身份（用户、会话、租约）写入，版本每次加一，持有过期副本的写入被拒。带生图以外工具的任务在每轮开始时读取任务进展，拼成不超过 8 KiB 的一段文字放在本轮需求之后带给模型；放不下的分区会被省略并点名。读取失败时任务等待重试，不判失败。
 
+工具产出的图片（拆出来的页面、识别用的局部图、生成结果的预览）不进加密上下文，也不发给用户：工具通过 `ToolInvocation.Assets` 把文件存进对象存储的 `agent/internal/{用户}/{会话}/{内容哈希}.png` 目录（私有读写，单文件不超过 10 MiB），在 `ToolOutcome.Images` 里只交回引用。处理器把引用作为一条紧跟工具结果的消息记进上下文，发请求时才读回字节展开成图片；单次请求最多 20 张、合计不超过 24 MiB，且与其它内容共用 40 MiB 的原始输入预算，放不下的图片换成「已省略」的文字说明，对象不存在或与引用不符的换成「读取失败」。存储暂时读不到时任务等待重试（`internal_assets_unavailable`），不判失败；工具交回别的会话的引用时任务按 `tool_result_invalid` 暂停。同一次占用内每个文件只读一次。
+
 官方依据：[SDK v3.108.0](https://github.com/openai/openai-go/releases/tag/v3.108.0)、[文件输入](https://developers.openai.com/api/docs/guides/file-inputs)、[Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[Stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning)。测试使用 fake HTTP transport 与独立 MySQL 数据库，不访问真实模型或供应商密钥。
 
 ## 项目结构

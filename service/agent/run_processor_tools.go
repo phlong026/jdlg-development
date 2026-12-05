@@ -138,7 +138,7 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	invocation := ToolInvocation{Claim: claim, ExecutionID: *step.ToolCallID,
 		Call:        ToolCall{CallID: call.CallID, Name: call.Name, OutputItemID: call.OutputItemID, Arguments: append(json.RawMessage(nil), call.Arguments...)},
 		ChildTaskNo: call.ChildTaskNo, AttachmentIDs: ids, SourceArtifactID: x.state.SourceArtifactID, CancelRequested: x.lease.userCancel.Load(),
-		Model: &runModelCaller{x: x}, Tasks: x.p.Tasks,
+		Model: &runModelCaller{x: x}, Tasks: x.p.Tasks, Assets: x.p.Assets,
 		TaskClaim: model.AgentTaskUpdate{RunID: x.lease.claim.Run.ID, UserID: x.lease.claim.Run.UserID, ConversationID: x.lease.claim.Run.ConversationID, LeaseOwner: x.lease.claim.Run.LeaseOwner}}
 	// Once cancellation is already known, allow the runtime to reconcile/cancel
 	// its actual child. Cancelling this operation immediately would strand it.
@@ -217,7 +217,18 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	if err != nil {
 		return true, x.toolTerminal(model.AgentRunStatusFailed, "tool_result_invalid", step, event)
 	}
+	// Images a completed tool stored follow its output, as references only.
+	var images json.RawMessage
+	if failure == "" && len(outcome.Images) > 0 {
+		var err error
+		if images, err = toolImageMessage(call.Name, outcome.Images, x.lease.claim.Run.UserID, x.lease.claim.Run.ConversationID); err != nil {
+			return true, x.park("tool_result_invalid", time.Minute, false)
+		}
+	}
 	x.state.Replay = append(x.state.Replay, output)
+	if images != nil {
+		x.state.Replay = append(x.state.Replay, images)
+	}
 	if x.state.ToolIndex+1 < len(x.state.Pending.ToolCalls) {
 		x.state.ToolIndex++
 		x.state.ToolCount++
