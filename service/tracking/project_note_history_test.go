@@ -127,7 +127,7 @@ func TestProjectNoteSharedHistoryStaysOnInvitedVersionAndRechecksPermission(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.ProjectNoteAddFeedback(ctx, secondShare.Token, 101, "二版反馈", "shared-history-3"); err != nil {
+	if _, err = s.ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx, secondShare.Token, 101, "二版反馈", "", "shared-history-3", &secondVersion.ID); err != nil {
 		t.Fatal(err)
 	}
 

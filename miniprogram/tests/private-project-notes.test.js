@@ -2126,7 +2126,7 @@ test('feedback lost-response retry reuses one semantic idempotency key and reset
   assert.equal(keys.at(-1), 'feedback-key-3');
 });
 
-test('feedback version conflict reopens latest content and uses a new idempotency key', async () => {
+test('feedback version conflict reopens latest content and waits for resubmission', async () => {
   const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, feedbacks: [] };
   const views = [
     { ...base, version: { version_id: 'version-one', revision: 1, title: '旧版', body_format: 'plain', body: '旧正文', media: [] } },
@@ -2148,10 +2148,31 @@ test('feedback version conflict reopens latest content and uses a new idempotenc
   page._accessVerified = true;
   page.setData({ view: views[0], feedbackText: '请调整厨房' });
   await page.submitFeedback();
+  await page.submitFeedback();
   assert.deepEqual(calls[0], ['live-share-token', '请调整厨房', 'project-note-feedback-1', '', 'version-one']);
   assert.deepEqual(calls[1], ['live-share-token', '请调整厨房', 'project-note-feedback-2', '', 'version-two']);
   assert.equal(page.data.view.version.version_id, 'version-two');
   assert.equal(page.data.feedbackText, '');
+});
+
+test('feedback idempotency conflict stays on the page without reopening or resending', async () => {
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [] };
+  let reads = 0, submissions = 0;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => { reads++; return view; },
+    mutationKey: () => 'feedback-key',
+    addSharedProjectNoteFeedback: async () => { submissions++; throw Object.assign(new Error('反馈幂等标识已用于其他内容'), { statusCode: 409 }); },
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view, feedbackText: '请调整厨房' });
+  await page.submitFeedback();
+  assert.equal(reads, 0);
+  assert.equal(submissions, 1);
+  assert.equal(page.data.view.version.version_id, 'version-one');
+  assert.equal(page.data.feedbackText, '请调整厨房');
+  assert.equal(page.data.busy, false);
+  assert.match(page.data.notice, /反馈幂等标识已用于其他内容/);
 });
 
 test('designer preserves a freshly issued private token after returning from preview', async () => {
@@ -3062,7 +3083,7 @@ test('legacy project share still rejects a changed version on foreground recheck
   assert.equal(page.data.error, '分享内容已更新，请重新打开。');
 });
 
-test('read receipt version conflict reopens latest content before retry', async () => {
+test('read receipt version conflict reopens latest content without resending', async () => {
   const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true } };
   const views = [
     { ...base, version: { version_id: 'version-one', revision: 1, title: '旧版', body_format: 'plain', body: '旧正文', media: [] } },
@@ -3080,15 +3101,12 @@ test('read receipt version conflict reopens latest content before retry', async 
   page._accessVerified = true;
   page.setData({ view: views[0], readAcknowledged: false });
   await page.acknowledgeRead();
-  assert.deepEqual(calls, [
-    ['live-share-token', 'open-private-token', 'version-one'],
-    ['live-share-token', 'open-private-token', 'version-two'],
-  ]);
-  assert.equal(page._openSent, true);
+  assert.deepEqual(calls, [['live-share-token', 'open-private-token', 'version-one']]);
+  assert.equal(page._openSent, false);
   assert.equal(page.data.view.version.version_id, 'version-two');
 });
 
-test('owner confirmation submits and failure-binds the displayed version', async () => {
+test('owner confirmation conflict reopens latest content and waits for reconfirmation', async () => {
   const base = {
     project: { project_id: 'project-one' },
     share: { share_id: 'share-one', is_live: true },
@@ -3115,10 +3133,51 @@ test('owner confirmation submits and failure-binds the displayed version', async
   page.setData({ view: views[0], canConfirm: true, shareReady: true });
   await page.confirmVersion();
   assert.deepEqual(calls[0], ['live-share-token', 'project-note-confirm-1', 'version-two']);
+  await page.confirmVersion();
   assert.deepEqual(calls[1], ['live-share-token', 'project-note-confirm-2', 'version-three']);
   assert.equal(calls[1][2], 'version-three');
   assert.equal(page.data.confirmed, true);
   assert.equal(page.data.view.confirmation.version_id, 'version-three');
+});
+
+test('owner confirmation idempotency conflict stays on the page without reopening or resending', async () => {
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-two', revision: 2, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [], resolutions: [], can_confirm: true };
+  let reads = 0, confirmations = 0;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => { reads++; return view; },
+    mutationKey: () => 'confirm-key',
+    confirmSharedProjectNote: async () => { confirmations++; throw Object.assign(new Error('确认幂等标识已用于其他请求'), { statusCode: 409 }); },
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view, canConfirm: true, shareReady: true });
+  await page.confirmVersion();
+  assert.equal(reads, 0);
+  assert.equal(confirmations, 1);
+  assert.equal(page.data.confirmed, false);
+  assert.equal(page.data.busy, false);
+  assert.match(page.data.notice, /确认幂等标识已用于其他请求/);
+});
+
+test('live media race reloads body and media instead of retaining the stale view', async () => {
+  const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true } };
+  const views = [
+    { ...base, version: { version_id: 'version-one', revision: 1, title: '旧版', body_format: 'plain', body: '旧正文', media: [{ media_id: 'removed-media', kind: 'image' }] }, feedbacks: [] },
+    { ...base, version: { version_id: 'version-two', revision: 2, title: '新版', body_format: 'plain', body: '新正文', media: [] }, feedbacks: [] },
+  ];
+  let reads = 0, downloads = 0;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => views[Math.min(reads++, views.length - 1)],
+    downloadSharedProjectNoteMedia: async () => { downloads++; throw Object.assign(new Error('媒体不可访问'), { statusCode: 404 }); },
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  await page.loadShared();
+  assert.equal(reads, 3);
+  assert.equal(downloads, 1);
+  assert.equal(page.data.view.version.version_id, 'version-two');
+  assert.equal(page.data.view.version.body, '新正文');
+  assert.equal(page.data.media.length, 0);
+  assert.equal(page.data.loading, false);
 });
 
 test('private reader joins designer resolution replies onto feedback without rendering technical ids', async () => {

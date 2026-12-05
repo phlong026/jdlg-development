@@ -26,6 +26,7 @@ const shareErrorOf = error => {
   return { loginRequired: false, text: SHARE_ERROR.network };
 };
 const satisfactionLabels = { very_satisfied: '非常满意', needs_adjustment: '基本满意，需要调整', unsatisfied: '不太满意' };
+const isVersionConflict = (error: any) => Number(error && error.statusCode) === 409 && String(error && error.message || '').includes('方案版本已更新');
 const eventID = () => 'project-note-open-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
 const formatUpdatedAt = value => {
   const at = new Date(String(value || ''));
@@ -91,6 +92,7 @@ Page({
     this._memberProjectID = String(options && options.project_id || '').trim();
     this.setData({ memberMode: !!this._memberProjectID });
     this._openEventID = eventID();
+    this._openSent = false;
     this._visible = true;
   },
   onShow() {
@@ -195,7 +197,7 @@ Page({
       for (const asset of view.version && view.version.media || []) if (!assets.some(item => item.media_id === asset.media_id)) assets.push(asset);
       // 分享读取与媒体下载分开：素材 404 只做素材级失败隔离，401/403 仍按撤权处理。
       // 媒体接口会先校验分享，404 也可能代表分享已失效：此时必须重新核验分享。
-      let mediaFailed = false, shareValidity = null;
+      let mediaFailed = false, shareValidity = null, shareReloadRequested = false;
       // T3.2：素材下载并发上限 4，避免弱网下同时发起过多请求。
       let media = new Array(assets.length);
       let mediaCursor = 0;
@@ -213,12 +215,19 @@ Page({
                   const fresh = await this.readSharedView();
                   const same = this._memberProjectID
                     ? !!(fresh && fresh.project && fresh.version && String(fresh.project.project_id || '') === this._memberProjectID && String(fresh.version.version_id || '') === this._memberVersionID)
-                    : !!(fresh && fresh.share && String(fresh.share.share_id || '') === String(view.share && view.share.share_id || ''));
-                  return same ? { ok: true } : { ok: false, error: Object.assign(new Error('分享内容已更新'), { statusCode: 403 }) };
+                    : String(fresh.version && fresh.version.version_id || '') === String(view.version && view.version.version_id || '');
+                  if (same) return { ok: true };
+                  if (!this._memberProjectID && fresh.share && fresh.share.is_live) return { reload: true };
+                  return { ok: false, error: Object.assign(new Error('分享内容已更新'), { statusCode: 403 }) };
                 } catch (error) { return { ok: false, error }; }
               })();
               // 分享已失效：按真实错误语义清空受保护数据，不能继续展示正文/反馈。
               const verdict = await shareValidity;
+              if (verdict.reload && !shareReloadRequested) {
+                shareReloadRequested = true;
+                return this.loadShared();
+              }
+              if (shareReloadRequested) return;
               if (!verdict.ok) throw verdict.error || Object.assign(new Error('分享不存在或已失效'), { statusCode: 404 });
             }
             mediaFailed = true;
@@ -356,10 +365,8 @@ Page({
           if (!this.current(epoch)) return;
           const status = Number(error && error.statusCode);
           if ([401, 403, 404].includes(status)) { await this.readerFailure(error, '回执发送失败，可重试'); return; }
-          if (status === 409) {
-            await this.revalidateShared();
-            epoch = this._epoch;
-          }
+          if (isVersionConflict(error)) { await this.revalidateShared(); return; }
+          if (status === 409) { await this.readerFailure(error, '回执发送失败，可重试'); return; }
         }
       }
     })();
@@ -400,15 +407,13 @@ Page({
       }
     } catch (error) {
       if (!this.current(epoch)) return;
-      if (Number(error.statusCode) === 409) {
+      if (isVersionConflict(error)) {
         await this.revalidateShared();
         epoch = this._epoch;
-        if (this.current(epoch) && this.data.view) {
-          this.setData({ feedbackText: text, satisfaction });
-          return this.submitFeedback();
-        }
+        if (this.current(epoch) && this.data.view) this.setData({ feedbackText: text, satisfaction, busy: false, notice: '方案已更新，请重新提交反馈。' });
         return;
       }
+      if (Number(error.statusCode) === 409) { await this.readerFailure(error, '反馈提交失败'); return; }
       await this.readerFailure(error, '反馈提交失败');
     }
   },
@@ -424,12 +429,13 @@ Page({
       }
     } catch (error) {
       if (!this.current(epoch)) return;
-      if (Number(error.statusCode) === 409) {
+      if (isVersionConflict(error)) {
         await this.revalidateShared();
         epoch = this._epoch;
-        if (this.current(epoch) && this.data.view && this.data.canConfirm && !this.data.confirmed) return this.confirmVersion();
+        if (this.current(epoch) && this.data.view) this.setData({ busy: false, notice: '方案已更新，请重新确认最新版本。' });
         return;
       }
+      if (Number(error.statusCode) === 409) { await this.readerFailure(error, '版本确认失败'); return; }
       await this.readerFailure(error, '版本确认失败');
     }
   },

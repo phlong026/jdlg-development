@@ -83,8 +83,12 @@ func TestProjectNoteCountsCoverFeedbackAndMembersBeyondTheDetailPage(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
+	view, err := s.ProjectNoteReadShare(ctx, share.Token, 101)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 65; i++ {
-		feedback, err := s.ProjectNoteAddFeedback(ctx, share.Token, 101, "请调整这里", fmt.Sprintf("summary-feedback-%03d", i))
+		feedback, err := s.ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx, share.Token, 101, "请调整这里", "", fmt.Sprintf("summary-feedback-%03d", i), &view.Version.ID)
 		if err != nil {
 			t.Fatal(err)
 		}

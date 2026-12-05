@@ -2,6 +2,7 @@ package tracking
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -59,29 +60,45 @@ func projectNoteAdvanceLiveLinks(r Repository, project ProjectNoteProject, versi
 }
 
 func projectNoteActiveLiveLinks(r Repository, project ProjectNoteProject, now time.Time) ([]projectNoteActiveLiveLink, error) {
-	rows, err := pageRecords(r, projectNoteLiveLinkKind, RecordQuery{Owners: []string{project.Owner}, Sessions: []string{project.ID}, Limit: projectNoteMaxLiveShares + 1})
-	if err != nil {
-		return nil, err
-	}
-	if len(rows) > projectNoteMaxLiveShares {
-		return nil, ErrQueryTooLarge
-	}
+	var cursor Record
 	out := []projectNoteActiveLiveLink{}
-	for _, row := range rows {
-		var link projectNoteLiveLink
-		if json.Unmarshal(row.Payload, &link) != nil || link.NoteID == "" || link.ShareID == "" || link.VersionID == "" {
-			return nil, ErrUnavailable
+	for {
+		rows, err := pageRecords(r, projectNoteLiveLinkKind, RecordQuery{
+			Owners: []string{project.Owner}, Sessions: []string{project.ID},
+			AfterAt: cursor.At, AfterID: cursor.ID, Limit: projectNoteMaxLiveShares + 1,
+		})
+		if err != nil {
+			return nil, err
 		}
-		_, shareRecord, shareErr := projectNoteShareByID(r, project.Owner, link.ShareID)
-		if shareErr != nil {
-			return nil, shareErr
+		for _, row := range rows {
+			var link projectNoteLiveLink
+			if json.Unmarshal(row.Payload, &link) != nil || link.NoteID == "" || link.ShareID == "" || link.VersionID == "" {
+				return nil, ErrUnavailable
+			}
+			_, shareRecord, shareErr := projectNoteShareByID(r, project.Owner, link.ShareID)
+			if shareErr != nil {
+				return nil, shareErr
+			}
+			if !shareRecord.Live || shareRecord.NoteID != link.NoteID || shareRecord.ProjectID != project.ID || shareRecord.Revoked || !now.Before(shareRecord.ExpiresAt) {
+				continue
+			}
+			if err := projectNoteRequireActive(r, link.NoteID); err != nil {
+				var missing *Error
+				if errors.As(err, &missing) && (missing.Status == 404 || missing.Status == 410) {
+					continue
+				}
+				return nil, err
+			}
+			out = append(out, projectNoteActiveLiveLink{Link: link, Share: shareRecord})
+			if len(out) > projectNoteMaxLiveShares {
+				return nil, fail(409, "活跃实时分享已达上限")
+			}
 		}
-		if !shareRecord.Live || shareRecord.NoteID != link.NoteID || shareRecord.ProjectID != project.ID || shareRecord.Revoked || !now.Before(shareRecord.ExpiresAt) {
-			continue
+		if len(rows) < projectNoteMaxLiveShares+1 {
+			return out, nil
 		}
-		out = append(out, projectNoteActiveLiveLink{Link: link, Share: shareRecord})
+		cursor = rows[len(rows)-1]
 	}
-	return out, nil
 }
 
 func projectNoteRequireLiveShareQuota(r Repository, project ProjectNoteProject, now time.Time) error {
@@ -117,28 +134,39 @@ func projectNoteLiveVersionIDAtShareCreation(r Repository, project ProjectNotePr
 }
 
 func projectNoteLatestFrozenVersionForNote(r Repository, project ProjectNoteProject, noteID string) (ProjectNoteVersion, error) {
-	rows, err := pageRecords(r, projectNoteVersionKind, RecordQuery{Owners: []string{project.Owner}, Sessions: []string{project.ID}, Content: noteID, Limit: 102})
-	if err != nil {
-		return ProjectNoteVersion{}, err
-	}
-	if len(rows) == 0 {
-		return ProjectNoteVersion{}, fail(404, "项目笔记版本不存在")
-	}
-	if len(rows) > 101 {
-		return ProjectNoteVersion{}, ErrQueryTooLarge
-	}
+	var cursor Record
 	var latest ProjectNoteVersion
-	for _, row := range rows {
-		var version ProjectNoteVersion
-		if err = json.Unmarshal(row.Payload, &version); err != nil || version.ProjectID != project.ID || version.NoteID != noteID {
-			return ProjectNoteVersion{}, ErrUnavailable
+	count := 0
+	for {
+		rows, err := pageRecords(r, projectNoteVersionKind, RecordQuery{
+			Owners: []string{project.Owner}, Sessions: []string{project.ID}, Content: noteID,
+			AfterAt: cursor.At, AfterID: cursor.ID, Limit: 102,
+		})
+		if err != nil {
+			return ProjectNoteVersion{}, err
 		}
-		if latest.ID == "" || version.Revision > latest.Revision ||
-			(version.Revision == latest.Revision && row.At.After(latest.FrozenAt)) {
-			latest = version
+		count += len(rows)
+		if count > 101 {
+			return ProjectNoteVersion{}, fail(409, "项目笔记版本数量已达上限")
 		}
+		for _, row := range rows {
+			var version ProjectNoteVersion
+			if err = json.Unmarshal(row.Payload, &version); err != nil || version.ProjectID != project.ID || version.NoteID != noteID {
+				return ProjectNoteVersion{}, ErrUnavailable
+			}
+			if latest.ID == "" || version.Revision > latest.Revision ||
+				(version.Revision == latest.Revision && row.At.After(latest.FrozenAt)) {
+				latest = version
+			}
+		}
+		if len(rows) < 102 {
+			if latest.ID == "" {
+				return ProjectNoteVersion{}, fail(404, "项目笔记版本不存在")
+			}
+			return latest, nil
+		}
+		cursor = rows[len(rows)-1]
 	}
-	return latest, nil
 }
 
 func projectNoteLatestLiveVersion(r Repository, project ProjectNoteProject, share ProjectNoteShare) (ProjectNoteVersion, error) {
