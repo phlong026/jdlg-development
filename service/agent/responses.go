@@ -27,6 +27,7 @@ const (
 	responsesMaxInputItems    = 256
 	responsesMaxOutputItems   = 128
 	responsesMaxToolCalls     = 3
+	responsesMaxTools         = 16
 	responsesDefaultTimeout   = 120 * time.Second
 	responsesMaxTimeout       = 5 * time.Minute
 	responsesDefaultTokens    = 4096

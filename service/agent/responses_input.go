@@ -137,12 +137,14 @@ func buildResponsesParams(req ResponsesRequest) (responses.ResponseNewParams, ma
 	if req.MaxOutputTokens == 0 {
 		req.MaxOutputTokens = responsesDefaultTokens
 	}
-	if req.MaxOutputTokens < 1 || req.MaxOutputTokens > responsesMaxTokens || len(req.Tools) > 1 {
+	if req.MaxOutputTokens < 1 || req.MaxOutputTokens > responsesMaxTokens || len(req.Tools) > responsesMaxTools {
 		return bad("invalid_input")
 	}
 	schemas := make(map[string]responsesToolSchema)
 	for _, tool := range req.Tools {
-		if tool.Name != "generate_image" || !utf8.ValidString(tool.Description) || len(tool.Description) > 4096 {
+		// Only registered tool names travel; the registry is the single source
+		// of what the model may call.
+		if !runToolName.MatchString(tool.Name) || schemas[tool.Name].parameters != nil || !utf8.ValidString(tool.Description) || len(tool.Description) > 4096 {
 			return bad("invalid_tool")
 		}
 		obj, err := responsesJSONObject(tool.Parameters, 16<<10)

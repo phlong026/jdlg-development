@@ -112,13 +112,30 @@ type ToolInvocation struct {
 	CancelRequested  bool
 }
 
-// A05 must check this fresh lease/cancel flag again in its own child-task and
-// billing transaction. An in-memory preflight check alone is insufficient.
-type ToolRuntime interface {
+// Tool is one capability the model can call. A05 must check the fresh
+// lease/cancel flag again in its own child-task and billing transaction; an
+// in-memory preflight check alone is insufficient.
+type Tool interface {
 	Definitions() []ToolDefinition
 	Advance(context.Context, ToolInvocation) (ToolOutcome, error)
 }
 
+// StepNamer resolves a tool step code such as "generate_image_2" to the name
+// shown in progress, or "" for any other code.
+type StepNamer interface{ StepName(code string) string }
+
+// ToolRuntime is what the run services use for tools; production wires one
+// ToolRegistry. Definitions lists the tools offered to new runs. Serves
+// reports whether every tool frozen into an in-flight run can still execute
+// with an unchanged definition.
+type ToolRuntime interface {
+	Tool
+	StepNamer
+	Serves(frozen []RunToolDefinition) bool
+}
+
+// A completed outcome must carry a JSON output for the model; a child-task
+// tool must also bring back its task number.
 type ToolOutcome struct {
 	Status       string // pending/completed/failed/cancelled
 	ChildTaskNo  string

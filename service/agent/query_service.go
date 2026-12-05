@@ -19,10 +19,13 @@ type QueryService struct {
 	repo        QueryRepository
 	attachments QueryPreviewSigner
 	artifacts   QueryPreviewSigner
+	steps       StepNamer
 }
 
-func NewQueryService(repo QueryRepository, attachments, artifacts QueryPreviewSigner) *QueryService {
-	return &QueryService{repo: repo, attachments: attachments, artifacts: artifacts}
+// steps names tool steps; history stays readable without it except for runs
+// that recorded tool steps.
+func NewQueryService(repo QueryRepository, attachments, artifacts QueryPreviewSigner, steps StepNamer) *QueryService {
+	return &QueryService{repo: repo, attachments: attachments, artifacts: artifacts, steps: steps}
 }
 
 var queryChildTaskID = regexp.MustCompile(`^agt_[0-9a-f]{28}$`)
@@ -58,7 +61,9 @@ func queryRunStatus(value string) bool {
 	return false
 }
 
-func queryStepName(code string) string {
+// stepName keeps the fixed steps' built-in names and leaves tool steps to
+// the registry, including tools since switched off for new runs.
+func (s *QueryService) stepName(code string) string {
 	switch code {
 	case "read_files":
 		return "读取资料"
@@ -66,14 +71,15 @@ func queryStepName(code string) string {
 		return "理解需求"
 	case "finalize_result":
 		return "整理最终结果"
-	case "generate_image_1", "generate_image_2", "generate_image_3":
-		return "生成效果图"
 	}
-	return ""
+	if s == nil || s.steps == nil {
+		return ""
+	}
+	return s.steps.StepName(code)
 }
 
-func queryStage(stage string) bool {
-	return stage == "" || stage == "queued" || queryStepName(stage) != ""
+func (s *QueryService) validStage(stage string) bool {
+	return stage == "" || stage == "queued" || s.stepName(stage) != ""
 }
 func queryStepStatus(status string) bool {
 	switch status {
@@ -99,11 +105,11 @@ func queryError(code string) (string, string) {
 	return "task_unavailable", runProcessorMessage("task_unavailable")
 }
 
-func queryRun(record model.AgentQueryRun, userID int64) (QueryRunView, error) {
+func (s *QueryService) queryRun(record model.AgentQueryRun, userID int64) (QueryRunView, error) {
 	if record.UserID != userID {
 		return QueryRunView{}, model.ErrAgentRunNotFound
 	}
-	if record.ID <= 0 || record.ConversationID <= 0 || !runTaskID.MatchString(record.TaskNo) || !runConversationID.MatchString(record.ConversationNo) || !queryRunStatus(record.Status) || !queryStage(record.CurrentStage) || !queryText(record.Title, 1024) || !modelCodePattern.MatchString(record.ModelCode) {
+	if record.ID <= 0 || record.ConversationID <= 0 || !runTaskID.MatchString(record.TaskNo) || !runConversationID.MatchString(record.ConversationNo) || !queryRunStatus(record.Status) || !s.validStage(record.CurrentStage) || !queryText(record.Title, 1024) || !modelCodePattern.MatchString(record.ModelCode) {
 		return QueryRunView{}, ErrQueryUnavailable
 	}
 	code, message := queryError(record.ErrorCode)
@@ -128,9 +134,15 @@ func queryMessage(record model.AgentQueryMessage) (QueryMessageView, error) {
 	return QueryMessageView{TaskNo: record.TaskNo, Role: record.Role, MessageType: "text", ContentText: record.ContentText, SequenceNo: strconv.FormatUint(record.SequenceNo, 10), CreatedAt: record.CreatedAt}, nil
 }
 
-func queryStep(record model.AgentQueryStep) (QueryStepView, error) {
-	name := queryStepName(record.StepCode)
-	if name == "" || !queryStepStatus(record.Status) || record.Progress > 100 || (record.ToolName != "" && record.ToolName != "generate_image") || (record.ChildTaskNo != "" && (!queryChildTaskID.MatchString(record.ChildTaskNo) || record.ToolName != "generate_image")) {
+func (s *QueryService) queryStep(record model.AgentQueryStep) (QueryStepView, error) {
+	name, tool, isToolStep := s.stepName(record.StepCode), "", false
+	if code, _, ok := parseRunToolStep(record.StepCode); ok {
+		tool, isToolStep = code, true
+	}
+	// A step may only name the tool that owns its code, and only such a tool
+	// may carry a child task.
+	if name == "" || !queryStepStatus(record.Status) || record.Progress > 100 || (record.ToolName != "" && (!isToolStep || record.ToolName != tool)) ||
+		(record.ChildTaskNo != "" && (!queryChildTaskID.MatchString(record.ChildTaskNo) || record.ToolName != tool)) {
 		return QueryStepView{}, ErrQueryUnavailable
 	}
 	code, message := queryError(record.ErrorCode)
@@ -222,7 +234,7 @@ func (s *QueryService) RunSnapshot(ctx context.Context, userID int64, no string)
 	if record.Run.TaskNo != no {
 		return RunSnapshotView{}, model.ErrAgentRunNotFound
 	}
-	run, err := queryRun(record.Run, userID)
+	run, err := s.queryRun(record.Run, userID)
 	if err != nil {
 		return RunSnapshotView{}, err
 	}
@@ -267,7 +279,7 @@ func (s *QueryService) RunSnapshot(ctx context.Context, userID int64, no string)
 			return RunSnapshotView{}, ErrQueryUnavailable
 		}
 		seenSteps[step.StepCode] = true
-		value, err := queryStep(step)
+		value, err := s.queryStep(step)
 		if err != nil {
 			return RunSnapshotView{}, err
 		}
@@ -394,7 +406,7 @@ func (s *QueryService) Conversation(ctx context.Context, userID int64, no, curso
 		if _, seen := runs[run.TaskNo]; seen {
 			return ConversationDetailView{}, ErrQueryUnavailable
 		}
-		value, err := queryRun(run, userID)
+		value, err := s.queryRun(run, userID)
 		if err != nil {
 			return ConversationDetailView{}, err
 		}

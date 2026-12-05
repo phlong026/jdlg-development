@@ -133,10 +133,16 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		agentRuns := model.NewAgentRunModel(userDBModel.DB)
 		agentArtifacts := model.NewAgentArtifactModel(userDBModel.DB)
 		agentDraw := component.NewAIDrawService(model.NewAIDrawStore(userDBModel.DB))
-		agentTools := agent.NewImageToolRuntime(agentDraw, agentArtifacts)
+		// The registry owns what the model may call. It currently offers the
+		// single image tool; further tools register here behind a switch.
+		agentTools := agent.NewToolRegistry()
+		if err := agentTools.Register(agent.NewImageToolRuntime(agentDraw, agentArtifacts), agent.ImageToolSpec()); err != nil {
+			log.Printf("[甲第助手] 图片工具注册失败，新任务将没有生图能力: %v", err)
+		}
+		agentTools.Enable("generate_image")
 		agentRunService := agent.NewRunService(agentRuns, agentModels, agentCipher, agentTools)
 		registerAgentRunRoutes(miniprogramAI.Group("/agent"), agentRunService)
-		agentQueries := agent.NewQueryService(model.NewAgentQueryModel(userDBModel.DB), agentAttachmentStorage, agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg))
+		agentQueries := agent.NewQueryService(model.NewAgentQueryModel(userDBModel.DB), agentAttachmentStorage, agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg), agentTools)
 		registerAgentQueryRoutes(miniprogramAI.Group("/agent"), agentQueries)
 		agentWorker := agent.NewRunProcessor(agentRuns, agentModels, agentAttachments, agentCipher, model.NewAgentUsageModel(userDBModel.DB), agentTools)
 		stopAgentRuns = startAgentRunProcessor(reportContext, userDBModel.DB, agentWorker, agentCipher)

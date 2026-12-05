@@ -100,6 +100,7 @@ func (f runMySQLUsage) Record(ctx context.Context, usage *model.AgentModelUsage)
 }
 
 type runMySQLTool struct {
+	testToolSteps
 	advance func(context.Context, ToolInvocation) (ToolOutcome, error)
 }
 

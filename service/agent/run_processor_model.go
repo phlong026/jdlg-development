@@ -29,12 +29,11 @@ func (x *runProcessorExecution) prepare() (bool, error) {
 		return true, err
 	}
 	if len(x.state.Tools) == 0 && x.p.tools != nil && x.state.Selection.Supports("function_call") {
-		defs := x.p.tools.Definitions()
-		if len(defs) > 1 {
-			return true, x.finish(model.AgentRunStatusFailed, "tool_definition_invalid", runStandardStep("read_files", "failed"))
-		}
-		for _, def := range defs {
+		for _, def := range x.p.tools.Definitions() {
 			x.state.Tools = append(x.state.Tools, RunToolDefinition{Name: def.Name, Description: def.Description, Parameters: append(json.RawMessage(nil), def.Parameters...)})
+		}
+		if _, err := x.toolSchemas(); err != nil {
+			return true, x.finish(model.AgentRunStatusFailed, "tool_definition_invalid", runStandardStep("read_files", "failed"))
 		}
 	}
 	if err := x.prepareInputs(); err != nil {

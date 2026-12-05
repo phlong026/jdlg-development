@@ -176,7 +176,7 @@ func (c *RunContextCipher) Open(record model.AgentRunRecord) (*RunExecutionConte
 }
 
 func validateRunExecutionContext(state *RunExecutionContext) error {
-	if state == nil || state.Version != 1 || len(state.Prompt) == 0 || len(state.Prompt) > 8<<10 || len(state.Attachments) > ResponsesMaxAttachments || len(state.VisibleText) > ResponsesMaxTextBytes || len(state.History) > 12 || len(state.Tools) > 1 || len(state.Replay) > 256 || state.RequestSeq > 8 || state.ToolCount > 3 || state.SafeRetryCount > 3 || state.ToolIndex < 0 || state.ToolIndex > 3 {
+	if state == nil || state.Version != 1 || len(state.Prompt) == 0 || len(state.Prompt) > 8<<10 || len(state.Attachments) > ResponsesMaxAttachments || len(state.VisibleText) > ResponsesMaxTextBytes || len(state.History) > 12 || len(state.Tools) > responsesMaxTools || len(state.Replay) > 256 || state.RequestSeq > 8 || state.ToolCount > 3 || state.SafeRetryCount > 3 || state.ToolIndex < 0 || state.ToolIndex > 3 {
 		return ErrRunContextInvalid
 	}
 	switch state.Phase {
@@ -217,6 +217,13 @@ func validateRunExecutionContext(state *RunExecutionContext) error {
 	}
 	if size > ResponsesMaxRawInputBytes {
 		return ErrRunContextInvalid
+	}
+	toolNames := map[string]bool{}
+	for _, tool := range state.Tools {
+		if _, err := responsesJSONObject(tool.Parameters, 16<<10); !runToolName.MatchString(tool.Name) || toolNames[tool.Name] || err != nil {
+			return ErrRunContextInvalid
+		}
+		toolNames[tool.Name] = true
 	}
 	historyBytes := 0
 	for _, message := range state.History {

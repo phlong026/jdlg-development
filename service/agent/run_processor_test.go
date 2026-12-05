@@ -202,14 +202,44 @@ func (r *processorTestResponder) Respond(ctx context.Context, req ResponsesReque
 }
 
 type processorTestTool struct {
+	testToolSteps
 	advance func(context.Context, ToolInvocation) (ToolOutcome, error)
 }
 
 func (r *processorTestTool) Definitions() []ToolDefinition {
+	if r.defs != nil {
+		return r.defs
+	}
 	return []ToolDefinition{responsesTestTool()}
 }
 func (r *processorTestTool) Advance(ctx context.Context, value ToolInvocation) (ToolOutcome, error) {
 	return r.advance(ctx, value)
+}
+
+// testToolSteps lends the registry's matching and step naming to the
+// single-tool stand-ins so they can be used as a ToolRuntime directly.
+type testToolSteps struct{ defs []ToolDefinition }
+
+func (s testToolSteps) toolDefs() []ToolDefinition {
+	if len(s.defs) == 0 {
+		return []ToolDefinition{responsesTestTool()}
+	}
+	return s.defs
+}
+func (s testToolSteps) Serves(frozen []RunToolDefinition) bool {
+	return toolDefinitionsServed(s.toolDefs(), frozen)
+}
+func (s testToolSteps) StepName(code string) string {
+	name, _, ok := parseRunToolStep(code)
+	if !ok {
+		return ""
+	}
+	for _, def := range s.toolDefs() {
+		if def.Name == name {
+			return "生成效果图"
+		}
+	}
+	return ""
 }
 
 type processorTestFiles func(context.Context, int64, string) (AttachmentInput, error)
@@ -284,12 +314,14 @@ func processorTestResult(n int, text string) *ResponsesResult {
 		Usage: ResponsesUsage{State: "valid", InputTokens: 100, CachedInputTokens: 5, OutputTokens: 20, TotalTokens: 120}}
 }
 func processorTestToolResult(n int) *ResponsesResult {
+	return processorTestCallResult(n, "generate_image", `{"prompt":"现代中式别墅"}`)
+}
+func processorTestCallResult(n int, name, args string) *ResponsesResult {
 	result := processorTestResult(n, "")
 	callID, itemID := fmt.Sprintf("call_%d", n), fmt.Sprintf("fc_%d", n)
-	args := json.RawMessage(`{"prompt":"现代中式别墅"}`)
-	raw, _ := json.Marshal(map[string]any{"type": "function_call", "id": itemID, "call_id": callID, "name": "generate_image", "arguments": string(args), "status": "completed"})
-	result.OutputItems = []json.RawMessage{json.RawMessage(`{"type":"reasoning","id":"rs_fixture","encrypted_content":"opaque_reasoning_for_replay","summary":[]}`), raw}
-	result.ToolCalls = []ToolCall{{CallID: callID, OutputItemID: itemID, Name: "generate_image", Arguments: args}}
+	raw, _ := json.Marshal(map[string]any{"type": "function_call", "id": itemID, "call_id": callID, "name": name, "arguments": args, "status": "completed"})
+	result.OutputItems = []json.RawMessage{json.RawMessage(fmt.Sprintf(`{"type":"reasoning","id":"rs_%d","encrypted_content":"opaque_reasoning_for_replay","summary":[]}`, n)), raw}
+	result.ToolCalls = []ToolCall{{CallID: callID, OutputItemID: itemID, Name: name, Arguments: json.RawMessage(args)}}
 	return result
 }
 

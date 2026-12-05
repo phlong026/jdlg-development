@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,25 +11,10 @@ import (
 	"service/model"
 )
 
+// A run keeps the tools it froze at start, even after they were disabled for
+// new runs; only a missing or changed definition parks it.
 func (x *runProcessorExecution) toolRuntimeMatches() bool {
-	if x.p.tools == nil || len(x.state.Tools) != 1 {
-		return false
-	}
-	current := x.p.tools.Definitions()
-	if len(current) != 1 || current[0].Name != x.state.Tools[0].Name || current[0].Name != "generate_image" {
-		return false
-	}
-	old, err := responsesJSONObject(x.state.Tools[0].Parameters, 16<<10)
-	if err != nil {
-		return false
-	}
-	next, err := responsesJSONObject(current[0].Parameters, 16<<10)
-	if err != nil {
-		return false
-	}
-	a, _ := json.Marshal(old)
-	b, _ := json.Marshal(next)
-	return bytes.Equal(a, b)
+	return x.p.tools != nil && x.p.tools.Serves(x.state.Tools)
 }
 
 func (x *runProcessorExecution) toolSchemas() (map[string]responsesToolSchema, error) {
@@ -63,7 +47,7 @@ func (x *runProcessorExecution) validNewToolCalls() bool {
 	}
 	for _, call := range x.state.Pending.ToolCalls {
 		schema, exists := schemas[call.Name]
-		if !exists || call.Name != "generate_image" || !responsesSafeID(call.CallID) || !responsesSafeID(call.OutputItemID) ||
+		if !exists || !responsesSafeID(call.CallID) || !responsesSafeID(call.OutputItemID) ||
 			seen[call.CallID] || call.Started || call.ChildTaskNo != "" || !responsesValidArguments(string(call.Arguments), schema) {
 			return false
 		}
@@ -82,9 +66,11 @@ func runToolExecutionID(runID int64, callID string) string {
 func (x *runProcessorExecution) toolStep(status string) *model.AgentRunStep {
 	call := x.state.Pending.ToolCalls[x.state.ToolIndex]
 	id := runToolExecutionID(x.lease.claim.Run.ID, call.CallID)
-	step := &model.AgentRunStep{StepCode: "generate_image_" + strconv.FormatUint(uint64(x.state.ToolCount), 10),
-		StepName: "生成效果图", StepOrder: 99 + x.state.ToolCount, Status: status,
-		ToolName: "generate_image", ToolCallID: &id, ChildTaskNo: call.ChildTaskNo}
+	// The sequence is the run-wide call count, so a retried step keeps its own
+	// place in progress instead of overwriting the failed attempt.
+	code := call.Name + "_" + strconv.FormatUint(uint64(x.state.ToolCount), 10)
+	step := &model.AgentRunStep{StepCode: code, StepName: x.p.tools.StepName(code), StepOrder: 99 + x.state.ToolCount, Status: status,
+		ToolName: call.Name, ToolCallID: &id, ChildTaskNo: call.ChildTaskNo}
 	if status == "completed" {
 		step.Progress = 100
 	}
@@ -156,6 +142,9 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	if x.lease.lost.Load() {
 		return true, model.ErrAgentRunLeaseLost
 	}
+	if errors.Is(err, ErrToolResultInvalid) {
+		return true, x.park("tool_result_invalid", time.Minute, false)
+	}
 	if err != nil {
 		// A start/poll timeout does not prove the child failed or was cancelled.
 		return true, x.park("tool_pending_retry", 2*time.Second, false)
@@ -181,9 +170,8 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	var stepStatus, failure string
 	switch outcome.Status {
 	case "completed":
-		if call.ChildTaskNo == "" {
-			return true, x.park("tool_result_invalid", time.Minute, false)
-		}
+		// Child-task tools must bring back their task number; the registry
+		// enforces that per tool before the outcome reaches here.
 		stepStatus = "completed"
 	case "failed":
 		stepStatus, failure = "failed", "tool_failed"

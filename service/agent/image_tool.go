@@ -31,6 +31,12 @@ func NewImageToolRuntime(draw ImageDrawService, artifacts ImageArtifactWriter) *
 	return &ImageToolRuntime{draw: draw, artifacts: artifacts}
 }
 
+// ImageToolSpec is how the image tool registers: its progress label and the
+// fact that it executes through a billed child task.
+func ImageToolSpec() ToolSpec {
+	return ToolSpec{Label: "生成效果图", ChildTasks: true}
+}
+
 func (*ImageToolRuntime) Definitions() []ToolDefinition {
 	return []ToolDefinition{ImageToolDefinition()}
 }

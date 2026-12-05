@@ -132,7 +132,7 @@ type acceptanceFixture struct {
 	service       *RunService
 	catalog       *CatalogService
 	cipher        *RunContextCipher
-	tools         *ImageToolRuntime
+	tools         ToolRuntime
 	draw          *acceptanceDraw
 	artifactFault *acceptanceArtifacts
 	artifacts     *model.AgentArtifactModel
@@ -190,6 +190,18 @@ func acceptancePDF() []byte {
 	}
 	fmt.Fprintf(&out, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets), xref)
 	return out.Bytes()
+}
+
+// acceptanceToolRegistry mirrors production wiring: the image tool registered
+// in a registry and enabled for new runs.
+func acceptanceToolRegistry(t *testing.T, image Tool) ToolRuntime {
+	t.Helper()
+	registry := NewToolRegistry()
+	if err := registry.Register(image, ImageToolSpec()); err != nil {
+		t.Fatal(err)
+	}
+	registry.Enable("generate_image")
+	return registry
 }
 
 func newAcceptanceFixture(t *testing.T) *acceptanceFixture {
@@ -258,9 +270,9 @@ func newAcceptanceFixture(t *testing.T) *acceptanceFixture {
 	f.files = NewAttachmentService(model.NewAgentAttachmentModel(db), f.objects)
 	f.draw = &acceptanceDraw{AIDrawService: component.NewAIDrawService(f.store)}
 	f.artifactFault = &acceptanceArtifacts{model: f.artifacts}
-	f.tools = NewImageToolRuntime(f.draw, f.artifactFault)
+	f.tools = acceptanceToolRegistry(t, NewImageToolRuntime(f.draw, f.artifactFault))
 	f.service = NewRunService(f.runs, catalog, cipher, f.tools)
-	f.query = NewQueryService(model.NewAgentQueryModel(db), f.objects, f.objects)
+	f.query = NewQueryService(model.NewAgentQueryModel(db), f.objects, f.objects, f.tools)
 	cfg := &config.Config{}
 	cfg.COS.Prefix = "acceptance"
 	cfg.AI.LaoZhangAPIKey = "acceptance-draw-credential"

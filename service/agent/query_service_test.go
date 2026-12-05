@@ -89,7 +89,7 @@ func queryFixture() (*QueryService, *queryRepoFixture, *querySignerFixture, *que
 	convItem := model.AgentConversationListItem{ID: convID, UserID: userID, ConversationNo: conv, Title: run.Title, Status: "active", LastRunTaskNo: no, LastRunStatus: run.Status, CoverArtifact: &artifact}
 	repo := &queryRepoFixture{snapshot: snapshot, list: &model.AgentConversationPage{Items: []model.AgentConversationListItem{convItem}}, detail: &model.AgentConversationDetailRecord{Conversation: convItem, Runs: []model.AgentQueryRun{run}, Messages: snapshot.Messages, Artifacts: []model.AgentQueryArtifact{artifact}}, events: &model.AgentRunEventPage{Run: run}}
 	attachments, artifacts := &querySignerFixture{}, &querySignerFixture{}
-	return NewQueryService(repo, attachments, artifacts), repo, attachments, artifacts
+	return NewQueryService(repo, attachments, artifacts, queryTestTools()), repo, attachments, artifacts
 }
 
 func TestAgentQuerySnapshotProjectionAndPartialDownloadIndex(t *testing.T) {
@@ -120,7 +120,7 @@ func TestAgentQuerySnapshotProjectionAndPartialDownloadIndex(t *testing.T) {
 
 func TestAgentQueryHistoricalReadDoesNotRequireCatalogCipherOrStorage(t *testing.T) {
 	_, repo, _, _ := queryFixture()
-	service := NewQueryService(repo, nil, nil)
+	service := NewQueryService(repo, nil, nil, nil)
 	repo.snapshot.Run.ModelCode = "removed_model_code"
 	view, err := service.RunSnapshot(context.Background(), 41, repo.snapshot.Run.TaskNo)
 	if err != nil || view.AssistantMessage.ContentText == "" || !view.Artifacts[0].PreviewUnavailable || view.Artifacts[0].PreviewURL != "" || !view.Attachments[0].PreviewUnavailable {
