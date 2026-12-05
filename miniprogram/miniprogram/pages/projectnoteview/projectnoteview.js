@@ -284,7 +284,7 @@ Page({
     this._accessVerified = false;
     wx.hideShareMenu(); this.setData({ loading: true, loginRequired: false, error: '', notice: '' });
     try {
-      const view = await this.readSharedView();
+      let view = await this.readSharedView();
       if (!this.current(epoch)) return;
       const sameShare = this._memberProjectID
         ? String(view.project && view.project.project_id || '') === this._memberProjectID
@@ -294,7 +294,6 @@ Page({
       if (!sameVersion) return this.loadShared();
       const unchanged = String(view.version && view.version.revision || '') === String(cached.version && cached.version.revision || '') && (this.data.media || []).length >= 0;
       const hasVideos = (this.data.media || []).some(item => item && item.kind === 'video');
-      const interactionBusy = this.data.busy && !!(this._feedbackBusyAttempt || this._confirmBusyAttempt);
       let media = this.data.media || [], articleBlocks = this.data.articleBlocks || [], videoRefreshFailed = false;
       if (hasVideos) {
         media = await Promise.all(media.map(async item => {
@@ -313,18 +312,25 @@ Page({
         articleBlocks = view.version.body_format === 'article_v2' ? fitNoteBlocks(renderArticleDocument(view.version.body, media, width, 'private-note'), media, windowInfo) : [];
       }
       this._accessVerified = true;
+      const displayedVersionID = String(this.data.view && this.data.view.version && this.data.view.version.version_id || '');
+      if (!this.current(epoch) || displayedVersionID !== String(view.version.version_id || '')) return;
+      const latestFeedback = this._lastFeedback;
+      const feedbackIsCurrent = latestFeedback && latestFeedback.accountToken === this._accountToken && latestFeedback.actorID === currentAccountID() && latestFeedback.versionID === displayedVersionID;
+      const feedbackApplied = !!(feedbackIsCurrent && latestFeedback.feedback && !(view.feedbacks || []).some(item => item.feedback_id === latestFeedback.feedback.feedback_id));
+      if (feedbackApplied) view = Object.assign({}, view, { feedbacks: [...(view.feedbacks || []), latestFeedback.feedback] });
+      const activeOwner = this._busyOwner && this._busyOwner.active && this._busyOwner.accountToken === this._accountToken && this._busyOwner.actorID === currentAccountID();
       if (unchanged) {
         // 图片/文档复用本地文件；视频签名地址短时有效，每次回到页面单独刷新。
         const mediaFailures = media.some(item => item && (item.preview_error || !item.local_path));
         const mediaPatch = hasVideos ? { media, mediaGroups: groupNoteImages(media, media, wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync()), articleBlocks } : {};
-        this.setData(Object.assign({ view, updatedAtLabel: formatUpdatedAt(view.version && view.version.frozen_at), feedbackRows: feedbackRows(view), canConfirm: view.can_confirm === true, confirmed: !!view.confirmation, loading: false, acknowledgingRead: false, activityLoading: false, busy: interactionBusy, notice: interactionBusy ? this.data.notice : (mediaFailures || videoRefreshFailed ? SHARE_ERROR.media : ''), mediaFailuresCount: mediaFailureCount(media), shareReady: !!view.share && !!this._shareToken, canReturnToEditor: designerPreview(view) }, mediaPatch), () => {
+        this.setData(Object.assign({ view, updatedAtLabel: formatUpdatedAt(view.version && view.version.frozen_at), feedbackRows: feedbackRows(view), canConfirm: view.can_confirm === true, confirmed: !!view.confirmation, loading: false, acknowledgingRead: false, activityLoading: false, busy: !!activeOwner, notice: activeOwner || feedbackApplied ? this.data.notice : (mediaFailures || videoRefreshFailed ? SHARE_ERROR.media : ''), mediaFailuresCount: mediaFailureCount(media), shareReady: !!view.share && !!this._shareToken, canReturnToEditor: designerPreview(view) }, mediaPatch), () => {
           if (this.current(epoch) && !this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
         });
         return;
       }
       const pendingMediaFailures = media.some(item => item && (item.preview_error || !item.local_path));
       const mediaPatch = hasVideos ? { media, mediaGroups: groupNoteImages(media, media, wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync()), articleBlocks } : {};
-      this.setData(Object.assign({ view, updatedAtLabel: formatUpdatedAt(view.version && view.version.frozen_at), feedbackRows: feedbackRows(view), canConfirm: view.can_confirm === true, confirmed: !!view.confirmation, loading: false, acknowledgingRead: false, activityLoading: false, busy: interactionBusy, notice: interactionBusy ? this.data.notice : (pendingMediaFailures || videoRefreshFailed ? SHARE_ERROR.media : ''), mediaFailuresCount: mediaFailureCount(media), shareReady: !!view.share && !!this._shareToken, canReturnToEditor: designerPreview(view) }, mediaPatch), () => {
+      this.setData(Object.assign({ view, updatedAtLabel: formatUpdatedAt(view.version && view.version.frozen_at), feedbackRows: feedbackRows(view), canConfirm: view.can_confirm === true, confirmed: !!view.confirmation, loading: false, acknowledgingRead: false, activityLoading: false, busy: !!activeOwner, notice: activeOwner || feedbackApplied ? this.data.notice : (pendingMediaFailures || videoRefreshFailed ? SHARE_ERROR.media : ''), mediaFailuresCount: mediaFailureCount(media), shareReady: !!view.share && !!this._shareToken, canReturnToEditor: designerPreview(view) }, mediaPatch), () => {
         if (this.current(epoch) && !this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
       });
     } catch (error) {
@@ -427,6 +433,16 @@ Page({
     if (this._feedbackBusyAttempt) this._feedbackBusyAttempt.pendingSatisfaction = satisfaction;
     this.setData({ satisfaction });
   },
+  busyOwnerMatches(kind, attempt) {
+    const owner = this._busyOwner;
+    return !!(owner && owner.active && owner.kind === kind && owner.attempt === attempt && owner.accountToken === this._accountToken && owner.actorID === currentAccountID());
+  },
+  releaseBusyOwner(kind, attempt) {
+    if (this.busyOwnerMatches(kind, attempt)) {
+      this._busyOwner.active = false;
+      this._busyOwner = null;
+    }
+  },
   async submitFeedback() {
     const text = this.data.feedbackText.trim();
     const satisfaction = this.data.satisfaction;
@@ -445,20 +461,25 @@ Page({
         attempt.pendingText = text;
         attempt.pendingSatisfaction = satisfaction;
         this._feedbackBusyAttempt = attempt;
+        this._busyOwner = { kind: 'feedback', attempt, accountToken: this._accountToken, actorID: currentAccountID(), active: true };
         this.setData({ busy: true });
         const feedback = await api.addSharedProjectNoteFeedback(this._shareToken, text, attempt.key, satisfaction, submittedVersionID, { actor_id: attempt.actorID, operation_id: attempt.operationID });
         const sameAttempt = this._feedbackAttempt === attempt;
         const sameIdentity = this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID && String(this.data.view && this.data.view.version && this.data.view.version.version_id || '') === attempt.versionID;
+        const ownedBusy = this.busyOwnerMatches('feedback', attempt);
         if (!sameAttempt || !sameIdentity) {
-          if (sameIdentity && this._feedbackBusyAttempt === attempt) {
+          if (sameIdentity && ownedBusy) {
             this._feedbackBusyAttempt = null;
+            this.releaseBusyOwner('feedback', attempt);
             this.setData({ busy: false });
           }
           return;
         }
         const view = Object.assign({}, this.data.view, { feedbacks: [...(this.data.view.feedbacks || []), feedback] });
+        this._lastFeedback = { attempt, feedback, accountToken: attempt.accountToken, actorID: attempt.actorID, versionID: attempt.versionID };
         if (sameAttempt) this._feedbackAttempt = null;
         if (this._feedbackBusyAttempt === attempt) this._feedbackBusyAttempt = null;
+        this.releaseBusyOwner('feedback', attempt);
         this.setData(Object.assign({ view, feedbackRows: feedbackRows(view), busy: false, notice: '反馈已提交给设计师。' }, sameAttempt ? { feedbackText: '', satisfaction: '' } : {}));
         return;
       }
@@ -467,14 +488,15 @@ Page({
       const attempt = this._feedbackAttempt || this._feedbackBusyAttempt;
       if (isVersionConflict(error)) {
         await this.revalidateShared();
-        const stillOwned = attempt && this._feedbackBusyAttempt === attempt && this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID;
+        const stillOwned = attempt && this.busyOwnerMatches('feedback', attempt);
         if (stillOwned && this.data.view) this.setData({ feedbackText: attempt.pendingText || '', satisfaction: attempt.pendingSatisfaction || '', busy: false, notice: '方案已更新，请重新提交反馈。' });
         return;
       }
       if ([401, 403, 404].includes(Number(error.statusCode))) { await this.readerFailure(error, '反馈提交失败'); return; }
       if (Number(error.statusCode) === 409) { await this.readerFailure(error, '反馈提交失败'); return; }
-      if (attempt && this._feedbackBusyAttempt === attempt && this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID) {
+      if (attempt && this.busyOwnerMatches('feedback', attempt)) {
         this._feedbackBusyAttempt = null;
+        this.releaseBusyOwner('feedback', attempt);
         this.setData({ busy: false, notice: ((error && error.message) || '反馈提交失败') + '，可重试' });
         return;
       }
@@ -488,18 +510,22 @@ Page({
       const attempt = { accountToken: this._accountToken, actorID: currentAccountID(), key: api.mutationKey('project-note-confirm'), operationID: operationAttemptID('project-note-confirm'), versionID: String(this.data.view.version.version_id || ''), epoch };
       this._confirmAttempt = attempt;
       this._confirmBusyAttempt = attempt;
+      this._busyOwner = { kind: 'confirm', attempt, accountToken: this._accountToken, actorID: currentAccountID(), active: true };
       for (let retry = 0; retry < 2; retry += 1) {
         const confirmation = await api.confirmSharedProjectNote(this._shareToken, attempt.key, attempt.versionID, { actor_id: attempt.actorID, operation_id: attempt.operationID });
         const sameAttempt = this._confirmAttempt === attempt;
         const sameIdentity = this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID && String(this.data.view && this.data.view.version && this.data.view.version.version_id || '') === attempt.versionID;
+        const ownedBusy = this.busyOwnerMatches('confirm', attempt);
         if (!sameAttempt || !sameIdentity) {
-          if (sameIdentity && this._confirmBusyAttempt === attempt) {
+          if (sameIdentity && ownedBusy) {
             this._confirmBusyAttempt = null;
+            this.releaseBusyOwner('confirm', attempt);
             this.setData({ busy: false });
           }
           return;
         }
         if (this._confirmBusyAttempt === attempt) this._confirmBusyAttempt = null;
+        this.releaseBusyOwner('confirm', attempt);
         this.setData({ view: Object.assign({}, this.data.view, { confirmation }), confirmed: true, busy: false, notice: '已确认当前固定版本。设计师后续新版本需另行确认。' });
         return;
       }
@@ -508,14 +534,15 @@ Page({
       const attempt = this._confirmBusyAttempt;
       if (isVersionConflict(error)) {
         await this.revalidateShared();
-        const stillOwned = attempt && this._confirmBusyAttempt === attempt && this._confirmAttempt === attempt && this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID;
+        const stillOwned = attempt && this.busyOwnerMatches('confirm', attempt) && this._confirmAttempt === attempt;
         if (stillOwned && this.data.view) this.setData({ busy: false, notice: '方案已更新，请重新确认最新版本。' });
         return;
       }
       if (Number(error.statusCode) === 409) { await this.readerFailure(error, '版本确认失败'); return; }
       if ([401, 403, 404].includes(Number(error.statusCode))) { await this.readerFailure(error, '版本确认失败'); return; }
-      if (this._confirmBusyAttempt === attempt && this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID) {
+      if (this.busyOwnerMatches('confirm', attempt)) {
         this._confirmBusyAttempt = null;
+        this.releaseBusyOwner('confirm', attempt);
         this.setData({ busy: false, notice: ((error && error.message) || '版本确认失败') + '，可重试' });
         return;
       }
