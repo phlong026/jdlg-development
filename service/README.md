@@ -103,6 +103,8 @@ HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SD
 
 确定风格工具用一次带记账的严格 JSON 模型调用，把用户指定的风格名、可选的本轮上传参考图和补充要求变成一份风格卡（配色含色值、材质、光线、家具语言、描述），写入会话任务进展的 style 分区。后续所有房间效果图共用同一份风格卡，保证风格统一。参考图只认本轮附件编号，读回时缩成预览；识图失败或预算耗尽不写状态。
 
+彩平合成 `ComposeColorPlan` 把图像模型产出的色块层放大到线稿分辨率、用 11×11 中值滤波洗掉模型自己画的细线，再与原线稿正片叠底：墙、门窗、尺寸、房间名全部来自原图，户型不变（M0 实测「直接改图」会重画线并丢失细节，不可用）。中值滤波用 256 桶直方图，每张图每像素 O(256)，大图上不会退化成排序的平方开销。
+
 官方依据：[SDK v3.108.0](https://github.com/openai/openai-go/releases/tag/v3.108.0)、[文件输入](https://developers.openai.com/api/docs/guides/file-inputs)、[Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[Stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning)。测试使用 fake HTTP transport 与独立 MySQL 数据库，不访问真实模型或供应商密钥。
 
 ## 项目结构
