@@ -7,12 +7,14 @@ import "time"
 // 窗口为 0 时完全保持原有行为；已读/已取消的通知不参与合并，读过的提醒重新开始。
 
 // browseMergeTarget 判定事件是否进入合并维度。
+// project_note_open 也按分享合并：自动查看每次打开都是一条事件，同一份分享的
+// 反复查看不应逐次提醒；读过的提醒重新开始。
 func browseMergeTarget(event Event, window time.Duration) (recipientID int64, kind, shareID string, at time.Time, ok bool) {
 	if window <= 0 {
 		return 0, "", "", time.Time{}, false
 	}
 	switch event.Kind {
-	case "browse", "collection_directory_browse", "collection_content_browse":
+	case "browse", "collection_directory_browse", "collection_content_browse", "project_note_open":
 		if event.RecipientID > 0 && event.ShareID != "" && !event.OccurredAt.IsZero() {
 			return event.RecipientID, event.Kind, event.ShareID, event.OccurredAt, true
 		}

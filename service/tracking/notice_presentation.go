@@ -16,9 +16,10 @@ type BrowseNoticePresentation struct {
 
 // BrowseNoticePresentation resolves exactly one authorized immutable visit. A
 // historical notice does not grant access to a withdrawn share or deleted visit.
+// A project open notice follows project ownership instead of the my-shares view.
 func (s *Service) BrowseNoticePresentation(ctx context.Context, scope Scope, actor int64, eventID string) (BrowseNoticePresentation, bool, error) {
 	var out BrowseNoticePresentation
-	if err := s.authorizeMyShares(scope, actor); err != nil {
+	if err := s.authorized(scope); err != nil {
 		return out, false, err
 	}
 	if !validID(eventID) {
@@ -39,6 +40,18 @@ func (s *Service) BrowseNoticePresentation(ctx context.Context, scope Scope, act
 		}
 		if notice.ID != eventID || notice.RecipientID != actor || !scope.Allows(notice.Owner) || noticeRow.Owner != notice.Owner {
 			return nil
+		}
+		if notice.Kind == "project_note_open" {
+			var title string
+			eligible, title, err = s.projectNoteOpenNoticeIn(ctx, r, notice, actor)
+			if err != nil || !eligible {
+				return err
+			}
+			out, err = s.projectNoteOpenName(ctx, r, notice, title)
+			return err
+		}
+		if err := s.authorizeMyShares(scope, actor); err != nil {
+			return err
 		}
 		if notice.Kind != "browse" && notice.Kind != "collection_directory_browse" && notice.Kind != "collection_content_browse" {
 			return nil
@@ -174,6 +187,25 @@ func (s *Service) BrowseNoticePresentation(ctx context.Context, scope Scope, act
 
 func sameBrowseNotice(a, b NoticeEvent) bool {
 	return a.ID == b.ID && a.Kind == b.Kind && a.Owner == b.Owner && a.RecipientID == b.RecipientID && a.VisitorKey == b.VisitorKey && a.ShareID == b.ShareID && a.ContentID == b.ContentID && a.CollectionID == b.CollectionID && a.CollectionVersion == b.CollectionVersion && a.ProjectID == b.ProjectID && a.Route == b.Route && a.OccurredAt.Equal(b.OccurredAt)
+}
+
+// projectNoteOpenName fills the display data of a rechecked project open notice.
+// The viewer is always a confirmed account; a missing nickname degrades to a
+// generic label while a failed profile read remains retryable.
+func (s *Service) projectNoteOpenName(ctx context.Context, r Repository, notice NoticeEvent, title string) (BrowseNoticePresentation, error) {
+	profiles, _, err := s.queryProfiles(ctx, r, []factView{{Visitor: notice.VisitorKey, Owner: notice.Owner}})
+	if err != nil {
+		log.Printf("[tracking] project_notice presentation operation=profile event_id=%s error_type=%T", notice.ID, err)
+		return BrowseNoticePresentation{}, err
+	}
+	presentation := BrowseNoticePresentation{VisitorName: "已登录访客", ContentTitle: title}
+	if name := strings.TrimSpace(profiles[notice.VisitorKey].Nickname); name != "" {
+		presentation.VisitorName = name
+	}
+	if presentation.ContentTitle == "" {
+		presentation.ContentTitle = "分享方案"
+	}
+	return presentation, nil
 }
 
 func noticeAvailabilityError(err error) error {
