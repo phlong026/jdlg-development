@@ -111,19 +111,53 @@ func TestTrackingIdentityRouteFollowsTheSwitch(t *testing.T) {
 		t.Fatalf("exchanges = %d, want 3", exchanges)
 	}
 	// The process-wide budget stops a flood before it spends WeChat's allowance.
-	// Each request comes from its own peer: the per-peer limit stays out of the
-	// way, and only the process-wide budget of 120 can answer.
-	peer := func(i int) string { return fmt.Sprintf("10.0.%d.%d:1234", i/250, i%250+1) }
-	for i := 0; i < 117; i++ {
-		if code, _ := trackingIdentityRequestFrom(router, peer(i), http.MethodPost, "/api/v1/miniprogram/tracking/identity", valid); code != http.StatusOK {
+}
+
+// Ordinary cold starts must not be throttled by the shared budget, while a
+// flood above it is stopped.
+func TestTrackingIdentityRouteProcessBudget(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	savedClient, savedProcess := identityExchangePerClient, identityExchangePerProcess
+	identityExchangePerClient, identityExchangePerProcess = 1000, 3
+	t.Cleanup(func() { identityExchangePerClient, identityExchangePerProcess = savedClient, savedProcess })
+	router := gin.New()
+	svc := RegisterTrackingRoutes(router.Group("/api/v1"), &model.UserModel{}, nil, nil)
+	svc.WechatIdentityKey = []byte("tracking-identity-route-test-key-0123456789abcdef")
+	svc.Config.Enabled, svc.Config.ConsentVersion = true, "v1"
+	svc.Code2Session = func(context.Context, string) (string, error) { return "openid-budget-0001", nil }
+	for i := 0; i < 3; i++ {
+		body := fmt.Sprintf(`{"code":"code-fresh","client_instance":"client-%08d","consent_version":"v1"}`, i)
+		if code, _ := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", body); code != http.StatusOK {
 			t.Fatalf("exchange %d inside the budget = %d", i, code)
 		}
 	}
-	if code, _ := trackingIdentityRequestFrom(router, peer(117), http.MethodPost, "/api/v1/miniprogram/tracking/identity", valid); code != http.StatusTooManyRequests {
+	if code, _ := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", `{"code":"code-fresh","client_instance":"client-00000999","consent_version":"v1"}`); code != http.StatusTooManyRequests {
 		t.Fatalf("exchange beyond the budget = %d", code)
 	}
-	if exchanges != 120 {
-		t.Fatalf("exchanges = %d, want the budget of 120", exchanges)
+}
+
+// One installation looping wx.login is stopped long before the shared budget is
+// spent, so it cannot starve ordinary visitors.
+func TestTrackingIdentityRouteLimitsOneInstallation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	saved := identityExchangePerClient
+	identityExchangePerClient = 2
+	t.Cleanup(func() { identityExchangePerClient = saved })
+	router := gin.New()
+	svc := RegisterTrackingRoutes(router.Group("/api/v1"), &model.UserModel{}, nil, nil)
+	svc.WechatIdentityKey = []byte("tracking-identity-route-test-key-0123456789abcdef")
+	svc.Config.Enabled, svc.Config.ConsentVersion = true, "v1"
+	svc.Code2Session = func(context.Context, string) (string, error) { return "openid-loop-0001", nil }
+	for i := 0; i < 2; i++ {
+		if code, _ := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", `{"code":"code-fresh","client_instance":"client-0000001","consent_version":"v1"}`); code != http.StatusOK {
+			t.Fatalf("exchange %d = %d", i, code)
+		}
+	}
+	if code, _ := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", `{"code":"code-fresh","client_instance":"client-0000001","consent_version":"v1"}`); code != http.StatusTooManyRequests {
+		t.Fatalf("one installation beyond its limit = %d", code)
+	}
+	if code, _ := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", `{"code":"code-fresh","client_instance":"client-0000002","consent_version":"v1"}`); code != http.StatusOK {
+		t.Fatalf("another installation was throttled = %d", code)
 	}
 }
 
