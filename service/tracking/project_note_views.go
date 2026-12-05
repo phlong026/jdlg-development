@@ -9,6 +9,8 @@ import (
 // ProjectNoteViewFact records an account opening shared project content. A
 // package directory has no NoteID or VersionID.
 // It is separate from note_open, which remains the customer's explicit receipt.
+// SharerID and Notify follow ProjectNoteOpenFact: the account that sent the
+// share is told about the view unless it is the viewer.
 type ProjectNoteViewFact struct {
 	ID        string    `json:"event_id,omitempty"`
 	ProjectID string    `json:"project_id,omitempty"`
@@ -16,14 +18,17 @@ type ProjectNoteViewFact struct {
 	VersionID string    `json:"version_id,omitempty"`
 	ShareID   string    `json:"share_id,omitempty"`
 	ActorID   int64     `json:"actor_id,omitempty"`
+	SharerID  int64     `json:"sharer_id,omitempty"`
 	Title     string    `json:"title,omitempty"`
 	Revision  int       `json:"revision,omitempty"`
 	ViewedAt  time.Time `json:"viewed_at,omitempty"`
 	Recorded  bool      `json:"recorded"`
+	Notify    bool      `json:"notify,omitempty"`
 }
 
 // ProjectNoteViewShare records only a viewer whose current account profile was
-// confirmed by the private-route profile gate. It emits no receipt or notice.
+// confirmed by the private-route profile gate. It emits no receipt; the share's
+// sender is notified exactly as an explicit open would.
 func (s *Service) ProjectNoteViewShare(ctx context.Context, token string, actor int64, eventID string, profileConfirmed bool) (ProjectNoteViewFact, error) {
 	var out ProjectNoteViewFact
 	if !validID(eventID) {
@@ -33,12 +38,12 @@ func (s *Service) ProjectNoteViewShare(ctx context.Context, token string, actor 
 		return out, fail(400, "请先确认头像和昵称")
 	}
 	err := s.transaction(ctx, func(r Repository) error {
-		view, _, err := s.projectNoteReadShareIn(ctx, r, token, actor)
+		view, stored, err := s.projectNoteReadShareIn(ctx, r, token, actor)
 		if err != nil {
 			return err
 		}
-		out, err = s.saveProjectView(r, view.Project, ProjectNoteViewFact{
-			ID: eventID, ShareID: view.Share.ID, ActorID: actor,
+		out, err = s.saveProjectView(ctx, r, view.Project, ProjectNoteViewFact{
+			ID: eventID, ShareID: view.Share.ID, ActorID: actor, SharerID: stored.SharerID, Notify: actor != stored.SharerID,
 			NoteID: view.Version.NoteID, VersionID: view.Version.ID, Title: view.Version.Title, Revision: view.Version.Revision,
 		})
 		return err
@@ -87,8 +92,8 @@ func (s *Service) projectPackageView(ctx context.Context, token string, actor in
 			noteID, title, revision = view.Version.NoteID, view.Version.Title, view.Version.Revision
 		}
 		var err error
-		out, err = s.saveProjectView(r, project, ProjectNoteViewFact{
-			ID: eventID, ShareID: delivery.ID, ActorID: actor, NoteID: noteID,
+		out, err = s.saveProjectView(ctx, r, project, ProjectNoteViewFact{
+			ID: eventID, ShareID: delivery.ID, ActorID: actor, SharerID: delivery.SharerID, Notify: actor != delivery.SharerID, NoteID: noteID,
 			VersionID: versionID, Title: title, Revision: revision,
 		})
 		return err
@@ -96,7 +101,7 @@ func (s *Service) projectPackageView(ctx context.Context, token string, actor in
 	return out, err
 }
 
-func (s *Service) saveProjectView(r Repository, project ProjectNoteProject, view ProjectNoteViewFact) (ProjectNoteViewFact, error) {
+func (s *Service) saveProjectView(ctx context.Context, r Repository, project ProjectNoteProject, view ProjectNoteViewFact) (ProjectNoteViewFact, error) {
 	var empty ProjectNoteViewFact
 	if view.ActorID == project.DesignerID {
 		return empty, nil
@@ -121,5 +126,27 @@ func (s *Service) saveProjectView(r Repository, project ProjectNoteProject, view
 	if err := r.Insert(row); err != nil {
 		return empty, err
 	}
+	if err := s.notifyProjectView(ctx, r, project, view); err != nil {
+		return empty, err
+	}
 	return view, nil
+}
+
+// notifyProjectView tells the share's sender that a fixed version was opened.
+// It shares the project_note_open notice so released clients already label and
+// route it. A package directory has no version to point at, so it stays silent.
+func (s *Service) notifyProjectView(ctx context.Context, r Repository, project ProjectNoteProject, view ProjectNoteViewFact) error {
+	if view.VersionID == "" || !view.Notify || view.SharerID <= 0 || !s.Config.Enabled || !s.NoticeRules.BrowseEnabled {
+		return nil
+	}
+	notice := NoticeEvent{ID: view.ID, Kind: "project_note_open", Owner: project.Owner, RecipientID: view.SharerID, VisitorKey: projectNoteActorKey(view.ActorID), ShareID: view.ShareID, ProjectID: view.ProjectID, ContentID: view.VersionID, Route: ProjectNoteNoticeRoute, OccurredAt: view.ViewedAt}
+	row := record("notice_event", notice.ID, notice.Owner, view.ViewedAt, notice)
+	row.Visitor, row.Content, row.Share = notice.VisitorKey, notice.ContentID, notice.ShareID
+	if err := r.Insert(row); err != nil {
+		return err
+	}
+	if s.OnNoticeEvent != nil {
+		return s.OnNoticeEvent(sourceReadContext(ctx, r), notice)
+	}
+	return nil
 }

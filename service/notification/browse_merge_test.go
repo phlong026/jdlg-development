@@ -107,3 +107,19 @@ func TestNonBrowseKindsNeverMerge(t *testing.T) {
 		t.Fatalf("非浏览类提醒不参与合并，got %d", len(store.notices))
 	}
 }
+
+func TestProjectOpenNoticesMergeWithinWindow(t *testing.T) {
+	base := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+	// 同一客户反复打开同一份分享，每次打开都是一条查看；提醒不应逐次轰炸。
+	opened := func(id string, at time.Time) Event {
+		return Event{ID: id, Kind: "project_note_open", RecipientID: 42, ShareID: "share-1", Owner: "owner-a", Route: "project_note_share", OccurredAt: at}
+	}
+	store := newFakeDurableStore(opened("event-1", base))
+	store.browseMergeWindow = 30 * time.Minute
+	runConsumer(t, store, base.Add(time.Second))
+	store.events["event-2"] = opened("event-2", base.Add(5*time.Minute))
+	runConsumer(t, store, base.Add(6*time.Minute))
+	if len(store.notices) != 1 || len(store.deliveries) != 1 {
+		t.Fatalf("窗口内重复查看应合并为一条提醒并只外发一次: notices=%d deliveries=%d", len(store.notices), len(store.deliveries))
+	}
+}

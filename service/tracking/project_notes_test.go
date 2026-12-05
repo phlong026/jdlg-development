@@ -1123,7 +1123,213 @@ func TestProjectNoteViewRecordsIdentifiedViewerWithoutCreatingReceipt(t *testing
 		t.Fatal("automatic view was stored as an explicit receipt")
 	}
 	if _, ok := rows["notice_event:project-view-event"]; ok {
-		t.Fatal("automatic view emitted a notification")
+		t.Fatal("automatic view notified while browse notices are disabled")
+	}
+}
+
+func TestProjectNoteViewNoticeIsAtomicAndEligibilityRechecksShare(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	project, _, version, share := seedProjectNote(t, s, designer, 101)
+	s.NoticeRules.BrowseEnabled = true
+	calls := 0
+	s.OnNoticeEvent = func(_ context.Context, notice NoticeEvent) error {
+		calls++
+		if notice.Kind != "project_note_open" || notice.ID != "project-view-notice-event" || notice.RecipientID != designer.Actor || notice.VisitorKey != "u:101" || notice.ProjectID != project.ID || notice.ContentID != version.ID || notice.ShareID != share.ID || notice.Route != ProjectNoteNoticeRoute {
+			t.Fatalf("wrong notice: %#v", notice)
+		}
+		return errors.New("projection unavailable")
+	}
+	if _, err := s.ProjectNoteViewShare(ctx, share.Token, 101, "project-view-notice-event", true); err == nil {
+		t.Fatal("projection failure did not roll back view")
+	}
+	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
+	if _, ok := rows[projectNoteViewKind+":project-view-notice-event"]; ok {
+		t.Fatal("view committed without notice projection")
+	}
+	if _, ok := rows["notice_event:project-view-notice-event"]; ok {
+		t.Fatal("notice committed without projection")
+	}
+	s.OnNoticeEvent = func(context.Context, NoticeEvent) error { calls++; return nil }
+	if _, err := s.ProjectNoteViewShare(ctx, share.Token, 101, "project-view-notice-event", true); err != nil || calls != 2 {
+		t.Fatalf("view notice: calls=%d err=%v", calls, err)
+	}
+	if _, err := s.ProjectNoteViewShare(ctx, share.Token, 101, "project-view-notice-event", true); err != nil || calls != 2 {
+		t.Fatalf("replay re-emitted the notice: calls=%d err=%v", calls, err)
+	}
+	if ok, err := s.ProjectNoteNoticeEligible(ctx, "project-view-notice-event", designer.Actor, "owner-a"); err != nil || !ok {
+		t.Fatalf("eligible=%v err=%v", ok, err)
+	}
+	if err := s.ProjectNoteRevokeShare(ctx, designer, share.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.ProjectNoteNoticeEligible(ctx, "project-view-notice-event", designer.Actor, "owner-a"); err != nil || ok {
+		t.Fatalf("revoked eligible=%v err=%v", ok, err)
+	}
+}
+
+func TestProjectNoteViewNoticePresentationNamesViewerAndVersion(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	_, note, version, share := seedProjectNote(t, s, designer, 101)
+	s.NoticeRules.BrowseEnabled = true
+	s.OnNoticeEvent = func(context.Context, NoticeEvent) error { return nil }
+	if _, err := s.ProjectNoteViewShare(ctx, share.Token, 101, "project-view-presentation", true); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "张宅方案终稿", Body: `{"schema":1,"blocks":[{"kind":"paragraph","text":"方案二"}]}`, BodyFormat: "article_v2"}, note.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2, err := s.ProjectNoteFreezeVersion(ctx, designer, updated.ID, updated.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	share2, err := s.ProjectNoteCreateShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), "project-view-presentation-v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ProjectNoteViewShare(ctx, share2.Token, 101, "project-view-presentation-v2", true); err != nil {
+		t.Fatal(err)
+	}
+	s.ResolveVisitorProfiles = func(_ context.Context, ids []int64) (map[int64]VisitorProfile, error) {
+		if len(ids) != 1 || ids[0] != 101 {
+			t.Fatalf("unscoped profile ids=%v", ids)
+		}
+		return map[int64]VisitorProfile{101: {Nickname: "张业主"}}, nil
+	}
+	// A project notice follows project ownership; the my-shares view grant is not required.
+	material := Scope{Tenant: "org-a", Actor: designer.Actor, Owners: []string{"owner-a"}, Manage: true}
+	for eventID, title := range map[string]string{"project-view-presentation": version.Title, "project-view-presentation-v2": "张宅方案终稿 V2"} {
+		got, ok, err := s.BrowseNoticePresentation(ctx, material, designer.Actor, eventID)
+		if err != nil || !ok || got.VisitorName != "张业主" || got.ContentTitle != title {
+			t.Fatalf("%s: got=%+v eligible=%v err=%v", eventID, got, ok, err)
+		}
+	}
+	for _, scope := range []Scope{
+		{Tenant: "other", Actor: designer.Actor, Owners: []string{"owner-a"}, Manage: true},
+		{Tenant: "org-a", Actor: 101, Owners: []string{"owner-a"}, View: true},
+		{Tenant: "org-a", Actor: designer.Actor, Owners: []string{"other"}, Manage: true},
+	} {
+		if got, ok, err := s.BrowseNoticePresentation(ctx, scope, scope.Actor, "project-view-presentation"); ok || got != (BrowseNoticePresentation{}) {
+			t.Fatalf("unauthorized presentation leaked: %+v eligible=%v err=%v", got, ok, err)
+		}
+	}
+	if got, ok, err := s.BrowseNoticePresentation(ctx, material, designer.Actor, "project-view-missing"); err != nil || ok || got != (BrowseNoticePresentation{}) {
+		t.Fatalf("missing view: got=%+v eligible=%v err=%v", got, ok, err)
+	}
+}
+
+func TestProjectNoteOpenReceiptPresentationNamesViewerAndVersion(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	_, note, version, share := seedProjectNote(t, s, designer, 101)
+	s.NoticeRules.BrowseEnabled = true
+	if _, err := s.ProjectNoteOpenShare(ctx, share.Token, 101, "project-receipt-presentation"); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "张宅方案终稿", Body: `{"schema":1,"blocks":[{"kind":"paragraph","text":"方案二"}]}`, BodyFormat: "article_v2"}, note.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2, err := s.ProjectNoteFreezeVersion(ctx, designer, updated.ID, updated.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	share2, err := s.ProjectNoteCreateShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), "project-receipt-presentation-v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ProjectNoteOpenShare(ctx, share2.Token, 101, "project-receipt-presentation-v2"); err != nil {
+		t.Fatal(err)
+	}
+	s.ResolveVisitorProfiles = func(_ context.Context, ids []int64) (map[int64]VisitorProfile, error) {
+		return map[int64]VisitorProfile{101: {Nickname: "张业主"}}, nil
+	}
+	// A receipt is offered the visitor template too, so it must name the version
+	// that was opened instead of a fallback.
+	material := Scope{Tenant: "org-a", Actor: designer.Actor, Owners: []string{"owner-a"}, Manage: true}
+	for eventID, title := range map[string]string{"project-receipt-presentation": version.Title, "project-receipt-presentation-v2": "张宅方案终稿 V2"} {
+		got, ok, err := s.BrowseNoticePresentation(ctx, material, designer.Actor, eventID)
+		if err != nil || !ok || got.VisitorName != "张业主" || got.ContentTitle != title {
+			t.Fatalf("%s: got=%+v eligible=%v err=%v", eventID, got, ok, err)
+		}
+	}
+}
+
+func TestProjectNoteViewNoticeStopsWhenShareExpiresOrViewerIsDeleted(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	_, _, version, share := seedProjectNote(t, s, designer, 101)
+	s.NoticeRules.BrowseEnabled = true
+	s.OnNoticeEvent = func(context.Context, NoticeEvent) error { return nil }
+	expiring, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Minute), "project-view-expiring-share")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ProjectNoteViewShare(ctx, expiring.Token, 101, "project-view-expiring", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ProjectNoteViewShare(ctx, share.Token, 101, "project-view-deleted", true); err != nil {
+		t.Fatal(err)
+	}
+	now := s.Now
+	s.Now = func() time.Time { return now().Add(2 * time.Minute) }
+	if ok, err := s.ProjectNoteNoticeEligible(ctx, "project-view-expiring", designer.Actor, "owner-a"); err != nil || ok {
+		t.Fatalf("expired share eligible=%v err=%v", ok, err)
+	}
+	s.Now = now
+	if ok, err := s.ProjectNoteNoticeEligible(ctx, "project-view-deleted", designer.Actor, "owner-a"); err != nil || !ok {
+		t.Fatalf("live share eligible=%v err=%v", ok, err)
+	}
+	if err := s.transaction(ctx, func(r Repository) error {
+		return r.Put(record("deletion", "u:101", "", s.Now(), deletionMark{DeletedAt: s.Now()}))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.ProjectNoteNoticeEligible(ctx, "project-view-deleted", designer.Actor, "owner-a"); err != nil || ok {
+		t.Fatalf("deleted viewer eligible=%v err=%v", ok, err)
+	}
+}
+
+func TestProjectNotePrivacyDeletionRemovesSelectedVisitorViewFacts(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	project, _, version, share := seedProjectNote(t, s, designer, 101)
+	if _, err := s.ProjectNoteInviteMember(ctx, designer, project.ID, 102); err != nil {
+		t.Fatal(err)
+	}
+	s.NoticeRules.BrowseEnabled = true
+	for _, visit := range []struct {
+		actor int64
+		event string
+	}{{101, "project-view-user-101"}, {102, "project-view-user-102"}} {
+		if _, err := s.ProjectNoteViewShare(ctx, share.Token, visit.actor, visit.event, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	done, err := s.DeleteVisitorProgress(ctx, designer, "u:101", "本人请求", 0)
+	if err != nil || !done {
+		t.Fatalf("delete visitor: done=%v err=%v", done, err)
+	}
+	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
+	// A view and the notice it raised leave together; the other member stays.
+	for _, kind := range []string{projectNoteViewKind, "notice_event"} {
+		if _, ok := rows[kind+":project-view-user-101"]; ok {
+			t.Fatalf("selected visitor %s survived deletion", kind)
+		}
+		if _, ok := rows[kind+":project-view-user-102"]; !ok {
+			t.Fatalf("other project member %s was deleted", kind)
+		}
+	}
+	if _, ok := rows[projectNoteVersionKind+":"+version.ID]; !ok {
+		t.Fatal("privacy deletion removed frozen version")
+	}
+	if _, err := s.ProjectNoteReadShare(ctx, share.Token, 101); err != nil {
+		t.Fatalf("privacy tombstone incorrectly blocked private business read: %v", err)
+	}
+	if _, err := s.ProjectNoteViewShare(ctx, share.Token, 101, "project-view-after-delete", true); err == nil {
+		t.Fatal("privacy-deleted visitor created a new view fact")
 	}
 }
 

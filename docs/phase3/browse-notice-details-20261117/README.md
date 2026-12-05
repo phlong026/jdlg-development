@@ -20,7 +20,9 @@
 
 现有模板另有`const3`，但常量只能使用平台审核枚举，不能把模板示例当作审核证明。本轮不配置或发送未确认的常量。
 
-含`visitor`即为新访客模板模式，仅外发`browse`、`collection_directory_browse`和`collection_content_browse`。创建投递与发送前分别限制类型，私人项目工作流通知不套用访客模板，其站内原文保持。旧`title/body/time`映射不查询新展示资料、不改变旧正文与外发种类。
+含`visitor`即为新访客模板模式，仅外发`browse`、`collection_directory_browse`、`collection_content_browse`和`project_note_open`。创建投递与发送前分别限制类型，其余私人项目工作流通知（反馈 `project_note_feedback`、资料包回执 `project_package_receipt`、加入申请 `project_note_join_request`）不套用访客模板，其站内原文保持。旧客户端主动提交的 `note_open` 回执与自动查看同属 `project_note_open`，同样外发。
+
+`project_note_open`自2026-12-05起加入：专属笔记与资料包版本的查看提醒同样是「谁查看了什么」，访客只能是头像昵称已确认的账号。它按项目归属范围（`loadMiniTrackingMaterialScope`）解析，而不是本人分享范围；解析器因此同时收到提醒种类。标题取被打开的那个固定版本，第二版起带版本号：自动查看取登记时的版本快照，主动回执按冻结的版本记录补读，读不到时显示「分享方案」。旧`title/body/time`映射不查询新展示资料、不改变旧正文与外发种类。
 
 ## 权限与错误
 

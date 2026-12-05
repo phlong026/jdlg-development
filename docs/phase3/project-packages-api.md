@@ -41,7 +41,8 @@
   - 反馈、处理结果和确认记录继续按精确版本聚合。
 - `ProjectPackageViewVersion`
   - 用户从目录单独打开一个固定版本正文后，记录该精确版本的具名查看。
-  - 与目录查看是两个独立事件；两者均不写入主动阅读回执，不发通知，不自动确认方案。
+  - 与目录查看是两个独立事件；两者均不写入主动阅读回执，不自动确认方案。
+  - 版本查看向发出资料包的账号发出查看提醒（复用 `project_note_open`），目录查看不提醒；规则见 `private-project-notes.md` 的「浏览记录、提醒与隐私删除」。
 - `ProjectPackageReadVersionMedia`
   - 只允许读取该固定版本快照中已有的封面、图片或视频。
 - `ProjectPackageAddFeedback`

@@ -1715,93 +1715,168 @@ func (s *Service) ProjectNoteNoticeEligible(ctx context.Context, eventID string,
 			eligible = true
 			return nil
 		}
-		if notice.Kind != "project_note_open" || !s.NoticeRules.BrowseEnabled {
+		if notice.Kind != "project_note_open" {
 			return nil
 		}
-		opened, err := decode[ProjectNoteOpenFact](r, projectNoteOpenKind, eventID)
+		eligible, _, err = s.projectNoteOpenNoticeIn(ctx, r, notice, recipient)
+		return err
+	})
+	return eligible, err
+}
+
+// projectNoteOpenNoticeIn rechecks a project_note_open notice against its explicit
+// receipt or its automatic view, immediately before an inbox row or an external
+// delivery is materialized. It returns the title of the opened version so the
+// share's sender can be told who opened what.
+func (s *Service) projectNoteOpenNoticeIn(ctx context.Context, r Repository, notice NoticeEvent, recipient int64) (bool, string, error) {
+	if !s.NoticeRules.BrowseEnabled {
+		return false, "", nil
+	}
+	var actor, sharer int64
+	var shareID, versionID, projectID, noteID, title string
+	var revision int
+	view, err := decode[ProjectNoteViewFact](r, projectNoteViewKind, notice.ID)
+	switch {
+	case err == nil:
+		actor, sharer, shareID, versionID, projectID, noteID, title, revision = view.ActorID, view.SharerID, view.ShareID, view.VersionID, view.ProjectID, view.NoteID, view.Title, view.Revision
+		if !view.Notify {
+			return false, "", nil
+		}
+	case errors.Is(err, ErrNotFound):
+		opened, err := decode[ProjectNoteOpenFact](r, projectNoteOpenKind, notice.ID)
 		if errors.Is(err, ErrNotFound) {
-			return nil
+			return false, "", nil
 		}
 		if err != nil {
-			return err
+			return false, "", err
 		}
-		if !opened.Notify || opened.ActualSharerID != recipient || opened.ActorID == recipient || opened.ShareID != notice.ShareID || opened.VersionID != notice.ContentID {
-			return nil
+		actor, sharer, shareID, versionID, projectID, noteID = opened.ActorID, opened.ActualSharerID, opened.ShareID, opened.VersionID, opened.ProjectID, opened.NoteID
+		if !opened.Notify {
+			return false, "", nil
 		}
-		if _, err = r.Get("deletion", projectNoteActorKey(opened.ActorID)); err == nil {
-			return nil
+		// A receipt stores no title; the frozen version still has it.
+		if version, err := decode[ProjectNoteVersion](r, projectNoteVersionKind, versionID); err == nil {
+			title, revision = version.Title, version.Revision
 		} else if !errors.Is(err, ErrNotFound) {
-			return err
+			return false, "", err
 		}
-		_, share, err := projectNoteShareByID(r, notice.Owner, opened.ShareID)
-		if err != nil {
-			var missing *Error
-			if errors.As(err, &missing) && missing.Status == 404 {
-				return nil
-			}
-			return err
+	default:
+		return false, "", err
+	}
+	if sharer != recipient || actor == recipient || actor <= 0 || shareID != notice.ShareID || versionID != notice.ContentID || projectID != notice.ProjectID || projectNoteActorKey(actor) != notice.VisitorKey {
+		return false, "", nil
+	}
+	if _, err = r.Get("deletion", projectNoteActorKey(actor)); err == nil {
+		return false, "", nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return false, "", err
+	}
+	_, share, err := projectNoteShareByID(r, notice.Owner, shareID)
+	switch {
+	case err == nil:
+		if share.Revoked || !s.Now().Before(share.ExpiresAt) || share.SharerID != recipient || share.ProjectID != projectID {
+			return false, "", nil
 		}
-		if share.Revoked || !s.Now().Before(share.ExpiresAt) || share.SharerID != recipient {
-			return nil
+		project, projectErr := projectNoteLoadProject(r, projectID)
+		if projectNoteMissing(projectErr) {
+			return false, "", nil
 		}
-		if share.ProjectID != opened.ProjectID {
-			return nil
+		if projectErr != nil {
+			return false, "", projectErr
 		}
-		project, err := projectNoteLoadProject(r, share.ProjectID)
-		if err != nil {
-			var missing *Error
-			if errors.As(err, &missing) && missing.Status == 404 {
-				return nil
-			}
-			return err
+		shareNoteID, noteErr := projectNoteResolveLegacyShareNote(r, project, share.ProjectNoteShare)
+		if projectNoteMissing(noteErr) {
+			return false, "", nil
 		}
-		shareNoteID, err := projectNoteResolveLegacyShareNote(r, project, share.ProjectNoteShare)
-		if err != nil {
-			var missing *Error
-			if errors.As(err, &missing) && missing.Status == 404 {
-				return nil
-			}
-			return err
+		if noteErr != nil {
+			return false, "", noteErr
 		}
-		if shareNoteID == "" || opened.NoteID != shareNoteID {
-			return nil
+		if shareNoteID == "" {
+			return false, "", nil
 		}
-		if err = projectNoteRequireActive(r, shareNoteID); err != nil {
-			var missing *Error
-			if errors.As(err, &missing) && missing.Status == 404 {
-				return nil
-			}
-			return err
+		if noteID != shareNoteID {
+			return false, "", nil
 		}
-		if project.Owner != notice.Owner {
-			return nil
+		if activeErr := projectNoteRequireActive(r, shareNoteID); projectNoteMissing(activeErr) {
+			return false, "", nil
+		} else if activeErr != nil {
+			return false, "", activeErr
 		}
 		if share.Live {
 			var version ProjectNoteVersion
-			if err = projectNoteRequiredVersion(r, project, opened.VersionID, &version); err != nil {
-				var missing *Error
-				if errors.As(err, &missing) && missing.Status == 404 {
-					return nil
-				}
-				return err
+			if versionErr := projectNoteRequiredVersion(r, project, versionID, &version); projectNoteMissing(versionErr) {
+				return false, "", nil
+			} else if versionErr != nil {
+				return false, "", versionErr
 			}
 			if version.NoteID != shareNoteID {
-				return nil
+				return false, "", nil
 			}
-		} else if share.VersionID != opened.VersionID {
-			return nil
+		} else if share.VersionID != versionID {
+			return false, "", nil
 		}
-		if err = s.projectNoteGrant(ctx, r, project); err != nil {
+		if grantErr := s.projectNoteGrant(ctx, r, project); grantErr != nil {
 			var denied *Error
-			if errors.As(err, &denied) && (denied.Status == 401 || denied.Status == 403 || denied.Status == 404) {
-				return nil
+			if errors.As(grantErr, &denied) && (denied.Status == 401 || denied.Status == 403 || denied.Status == 404) {
+				return false, "", nil
 			}
-			return err
+			return false, "", grantErr
 		}
-		eligible = true
-		return nil
-	})
-	return eligible, err
+		if revision > 1 {
+			title += " V" + strconv.Itoa(revision)
+		}
+		return true, title, nil
+	case projectNoteMissing(err):
+		// A package delivery is not a note share; its versions are viewed the same way.
+		_, delivery, err := projectPackageDeliveryByID(r, notice.Owner, shareID)
+		if projectNoteMissing(err) {
+			return false, "", nil
+		}
+		if err != nil {
+			return false, "", err
+		}
+		if delivery.Revoked || !s.Now().Before(delivery.ExpiresAt) || delivery.SharerID != recipient || delivery.ProjectID != projectID || !projectPackageHasVersion(delivery.Items, versionID) {
+			return false, "", nil
+		}
+	default:
+		return false, "", err
+	}
+	open, err := s.projectNoteNoticeProjectOpen(ctx, r, projectID, notice.Owner)
+	if !open {
+		return false, "", err
+	}
+	if revision > 1 {
+		title += " V" + strconv.Itoa(revision)
+	}
+	return true, title, nil
+}
+
+func projectNoteMissing(err error) bool {
+	var missing *Error
+	return errors.As(err, &missing) && missing.Status == 404
+}
+
+// projectNoteNoticeProjectOpen rechecks that the project still belongs to the
+// notice's owner and that its designer grant still holds.
+func (s *Service) projectNoteNoticeProjectOpen(ctx context.Context, r Repository, projectID, owner string) (bool, error) {
+	project, err := projectNoteLoadProject(r, projectID)
+	if projectNoteMissing(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if project.Owner != owner {
+		return false, nil
+	}
+	if err = s.projectNoteGrant(ctx, r, project); err != nil {
+		var denied *Error
+		if errors.As(err, &denied) && (denied.Status == 401 || denied.Status == 403 || denied.Status == 404) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 func projectNoteValidSatisfaction(satisfaction string) bool {
