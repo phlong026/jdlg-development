@@ -12,6 +12,7 @@ function pageRuntime(api, token = 'designer-session', resolveProtectedMediaURL =
   let definition;
   const storage = { token, userInfo: { id: 9, nickname: '设计师', avatar: 'https://cdn.example/avatar.png', token } };
   const navigations = [];
+  const redirects = [];
   const modals = [], actionSheets = [];
   const selectorQueries = [], pageScrolls = [];
   const wx = {
@@ -19,6 +20,7 @@ function pageRuntime(api, token = 'designer-session', resolveProtectedMediaURL =
     hideShareMenu() {},
     showShareMenu() {},
     navigateTo: options => { navigations.push(options.url); if(options.success) options.success(); },
+    redirectTo: options => { redirects.push(options.url); if(options.success) options.success(); },
     navigateBack() {},
     showToast() {},
     showActionSheet(options) { actionSheets.push(options); },
@@ -55,7 +57,7 @@ function pageRuntime(api, token = 'designer-session', resolveProtectedMediaURL =
       if (callback) callback();
     },
   });
-  return { page, storage, navigations, modals, actionSheets, wx, selectorQueries, pageScrolls };
+  return { page, storage, navigations, redirects, modals, actionSheets, wx, selectorQueries, pageScrolls };
 }
 
 test('collection access loss clears private editing state before a later retry', async () => {
@@ -1404,6 +1406,58 @@ test('a failed release clears drag visuals and restores the loaded order', async
   assert.deepEqual(Array.from(page.data.collectionTree, row => row.collection_id), ['source', 'target']);
 });
 
+test('a drag write wait ignores cancellation and later row touches until one settle patch', async () => {
+  const initialRows = [
+    { collection_id: 'source', owner_id: 'owner-a', revision: 3, sort_order: 20 },
+    { collection_id: 'target', owner_id: 'owner-a', revision: 4, sort_order: 10 },
+  ];
+  let finishReorder, finishRefresh;
+  const { page } = pageRuntime({
+    reorderCollection: () => new Promise(resolve => { finishReorder = resolve; }),
+    listCollections: () => new Promise(resolve => { finishRefresh = resolve; }),
+  });
+  page.visible = true;
+  page.epoch = 1;
+  page.account = 'designer-session';
+  page.setData({ collections: initialRows });
+  page.rebuildCollectionTree();
+  page.startCollectionDrag({ touches: [{ clientX: 150, clientY: 200 }], currentTarget: { dataset: { id: 'source' } } });
+  page.drag.rects = [{ dataset: { id: 'target' }, top: 100, bottom: 160, left: 0, right: 320 }];
+  page.moveCollectionDrag({ touches: [{ clientX: 150, clientY: 105 }] });
+  const release = page.endCollectionDrag({ changedTouches: [{ clientX: 150, clientY: 105 }] });
+
+  await tick();
+  assert.equal(page.data.dragWrite, true);
+  assert.equal(page.data.busy, true);
+  page.cancelCollectionDrag();
+  page.moveCollectionDrag({ touches: [{ clientX: 40, clientY: 260 }] });
+  page.endCollectionDrag({ changedTouches: [{ clientX: 40, clientY: 260 }] });
+  assert.equal(page.data.dragID, 'source');
+  assert.equal(page.data.dragTarget, 'target');
+  assert.equal(page.data.dragMode, 'before');
+  assert.equal(page.data.dragY, 105);
+  assert.deepEqual(Array.from(page.data.collections, row => row.collection_id), ['source', 'target']);
+  assert.deepEqual(Array.from(page.data.collectionTree, row => row.collection_id), ['source', 'target']);
+
+  const updates = [];
+  const applySetData = page.setData.bind(page);
+  page.setData = values => { updates.push(values); applySetData(values); };
+  finishReorder(true);
+  await tick(); await tick();
+  finishRefresh({ items: [{ ...initialRows[1], sort_order: 20 }, { ...initialRows[0], sort_order: 10 }] });
+  await release;
+
+  const settlePatch = updates.find(values => values.collectionTree && values.dragID === '');
+  assert.ok(settlePatch, 'release settles in one visible patch');
+  assert.equal(settlePatch.busy, false);
+  assert.equal(settlePatch.dragWrite, false);
+  assert.deepEqual(Array.from(settlePatch.collectionTree, row => row.collection_id), ['target', 'source']);
+  assert.deepEqual(Array.from(page.data.collections, row => row.collection_id), ['target', 'source']);
+  assert.equal(page.data.notice, '合集顺序已调整');
+  assert.equal(page.data.dragID, '');
+  assert.equal(page.data.busy, false);
+});
+
 test('a child moved back to root submits an empty parent and settles after refresh', async () => {
   const child = {
     collection_id: 'source', owner_id: 'owner-a', revision: 3, parent_id: 'target',
@@ -1511,6 +1565,50 @@ test('dragging blocks unrelated collection controls while keeping their placehol
   assert.equal(actionSheets.length, 0);
 });
 
+test('drag and write wait isolate workspace and tag entries', async () => {
+  const rows = [
+    { collection_id: 'source', owner_id: 'owner-a', revision: 3, sort_order: 20 },
+    { collection_id: 'target', owner_id: 'owner-a', revision: 4, sort_order: 10 },
+  ];
+  let finishReorder, finishRefresh;
+  const { page, redirects } = pageRuntime({
+    reorderCollection: () => new Promise(resolve => { finishReorder = resolve; }),
+    listCollections: () => new Promise(resolve => { finishRefresh = resolve; }),
+  });
+  page.visible = true;
+  page.epoch = 1;
+  page.account = 'designer-session';
+  page.setData({ collections: rows });
+  page.rebuildCollectionTree();
+  page.startCollectionDrag({ touches: [{ clientX: 150, clientY: 200 }], currentTarget: { dataset: { id: 'source' } } });
+
+  page.goContentWorkbench();
+  page.goAssetLibrary();
+  page.openTagManager();
+  assert.deepEqual(redirects, []);
+  assert.equal(page.data.tagManagerOpen, false);
+
+  page.drag.rects = [{ dataset: { id: 'target' }, top: 100, bottom: 160, left: 0, right: 320 }];
+  page.moveCollectionDrag({ touches: [{ clientX: 150, clientY: 105 }] });
+  const release = page.endCollectionDrag({ changedTouches: [{ clientX: 150, clientY: 105 }] });
+  await tick();
+
+  page.goContentWorkbench();
+  page.goAssetLibrary();
+  page.openTagManager();
+  page.openCollectionMore({ currentTarget: { dataset: { id: 'target' } } });
+  assert.equal(page.data.dragWrite, true);
+  assert.deepEqual(redirects, []);
+  assert.equal(page.data.tagManagerOpen, false);
+  assert.equal(page.data.dragID, 'source');
+
+  finishReorder(true);
+  await tick(); await tick();
+  finishRefresh({ items: [rows[1], rows[0]] });
+  await release;
+  assert.equal(page.data.dragWrite, false);
+});
+
 test('drag visuals keep the original list geometry until the refresh lands', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxml'), 'utf8');
   const styles = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxss'), 'utf8');
@@ -1526,6 +1624,10 @@ test('drag visuals keep the original list geometry until the refresh lands', () 
   assert.match(template, /bindtap="switchCollectionTab"[^>]+disabled="\{\{!!dragID\}\}"/);
   assert.match(template, /bindtap="toggleCollection"[^>]+disabled="\{\{!!dragID\}\}"/);
   assert.match(template, /bindtap="openCollectionMore"[^>]+disabled="\{\{!!dragID\}\}"/);
+  assert.match(template, /bindtap="goContentWorkbench"[^>]+disabled="\{\{!!dragID\}\}"/);
+  assert.match(template, /bindtap="goAssetLibrary"[^>]+disabled="\{\{!!dragID\}\}"/);
+  assert.match(template, /bindtap="openTagManager"[^>]+disabled="\{\{!!dragID\}\}"/);
+  assert.match(template, /bindtap="cancelCollectionDrag"[^>]+disabled="\{\{!!dragWrite\}\}"/);
 });
 
 test('a revoked manager cannot retry a dragged collection with cached permissions', async () => {

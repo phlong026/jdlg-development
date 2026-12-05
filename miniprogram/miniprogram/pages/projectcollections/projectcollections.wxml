@@ -9,7 +9,7 @@
     <view wx:elif="{{collectionTab !== 'others' && error && !editing && !quickCreateOpen && !collections.length && !ownerChoices.length}}" class="state"><text>{{error}}</text><button class="secondary" bindtap="retry">重试</button></view>
 
     <block wx:elif="{{!editing && !managing}}">
-      <view class="workspace-tabs"><button bindtap="goContentWorkbench">我的内容</button><text class="active">合集</text><button bindtap="goAssetLibrary">资料库</button></view>
+      <view class="workspace-tabs"><button bindtap="goContentWorkbench" disabled="{{!!dragID}}">我的内容</button><text class="active">合集</text><button bindtap="goAssetLibrary" disabled="{{!!dragID}}">资料库</button></view>
       <view wx:if="{{!pendingItem}}" class="collection-tabs" role="tablist">
         <button class="collection-tab {{collectionTab !== 'others' ? 'active' : ''}}" data-tab="mine" bindtap="switchCollectionTab" role="tab" aria-selected="{{collectionTab !== 'others'}}" disabled="{{!!dragID}}">我的</button>
         <button class="collection-tab {{collectionTab === 'others' ? 'active' : ''}}" data-tab="others" bindtap="switchCollectionTab" role="tab" aria-selected="{{collectionTab === 'others'}}" disabled="{{!!dragID}}">他人</button>
@@ -61,7 +61,7 @@
         </view>
       </view>
       <view wx:if="{{collections.length && !collectionTree.length}}" class="empty compact"><text>没有匹配的合集</text></view>
-      <button wx:if="{{!pendingItem}}" class="tag-manager-entry" bindtap="openTagManager">◇ 标签管理</button>
+      <button wx:if="{{!pendingItem}}" class="tag-manager-entry" bindtap="openTagManager" disabled="{{!!dragID}}">◇ 标签管理</button>
       <view wx:if="{{notice}}" class="notice">{{notice}}</view>
       <view wx:if="{{error}}" class="error">{{error}}</view>
       </block>
@@ -128,7 +128,7 @@
 
   <block wx:if="{{dragID}}">
     <view class="drag-ghost" style="top:{{dragY}}px"><view class="drag-icons"><view class="grip"></view><view class="drag-folder"></view></view><text>{{dragTitle}}</text></view>
-    <view class="drag-tray"><view wx:if="{{dragCanRoot}}" class="drag-root {{dragMode === 'root' ? 'drop-inside' : ''}}">松手移到根级</view><button bindtap="cancelCollectionDrag">取消拖动</button></view>
+        <view class="drag-tray"><view wx:if="{{dragCanRoot}}" class="drag-root {{dragMode === 'root' ? 'drop-inside' : ''}}">松手移到根级</view><button bindtap="cancelCollectionDrag" disabled="{{!!dragWrite}}">取消拖动</button></view>
   </block>
   <view wx:if="{{preview}}" class="mask"><view class="preview-card">
     <view class="preview-header"><text>发布预览</text><text class="meta">{{preview.collection.items.length}}个作品</text></view>
