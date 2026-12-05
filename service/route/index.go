@@ -88,6 +88,12 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		}
 		RegisterMiniWorkbenchAuthorizationRoutes(v1, userDBModel, codeSessionModel)
 		trackingService := RegisterTrackingRoutes(v1, userDBModel, codeSessionModel, customerServiceModel)
+		// A WeChat login is the moment an account and its signed-out visits meet.
+		if strategy, ok := authProcessor.GetStrategy("wechat"); ok {
+			if wechat, ok := strategy.(*processor.WechatAuthStrategy); ok {
+				wechat.TrackingIdentityClaim = trackingService.ClaimWechatIdentity
+			}
+		}
 		aiVideoStudioStore := model.NewAIVideoStudioStore(userDBModel.DB)
 		aiVideoStudioMediaStore := model.NewAIVideoStudioMediaStore(userDBModel.DB)
 		polishService := newStudioPolishService(aiVideoStudioStore, aiVideoStudioMediaStore, apiConfigModel, cfg)

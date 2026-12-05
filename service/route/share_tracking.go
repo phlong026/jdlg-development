@@ -430,6 +430,13 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 	svc.ResolveLegacyContext = makeTrackingLegacyResolver(users.DB)
 	svc.ResolveLegacyBatchContext = makeTrackingLegacyBatchResolver(users.DB)
 	svc.ResolveVisitorProfiles = makeTrackingProfileResolver(users.DB)
+	// The silent identity stays off until its switch and server-only key exist.
+	if svc.WechatIdentityKey = tracking.WechatIdentityKey(); svc.WechatIdentityKey != nil {
+		mini := miniprogramCredentials()
+		svc.Code2Session = func(ctx context.Context, code string) (string, error) {
+			return wechatAPI.Code2Session(ctx, mini.AppID, mini.Secret, code)
+		}
+	}
 	contentProfiles := makeContentAuthorProfileResolver(users.DB)
 	registerContentWorkbenchRoutes(v1, svc, users, codes)
 	registerProjectNoteRoutes(v1, svc, users, codes)
@@ -883,7 +890,7 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 		trackingResponse(c, v, e)
 	})
 	pub.GET("/config", func(c *gin.Context) {
-		trackingResponse(c, gin.H{"enabled": cfg.Enabled, "content_enabled": cfg.ContentEnabled, "video_enabled": cfg.VideoEnabled, "intent_enabled": cfg.IntentEnabled, "consent_version": cfg.ConsentVersion, "privacy_notice": cfg.PrivacyNotice, "sample_ms": 10000, "max_queue": 500, "ttl_hours": 72}, nil)
+		trackingResponse(c, gin.H{"enabled": cfg.Enabled, "content_enabled": cfg.ContentEnabled, "video_enabled": cfg.VideoEnabled, "intent_enabled": cfg.IntentEnabled, "wechat_identity": svc.WechatIdentityKey != nil, "consent_version": cfg.ConsentVersion, "privacy_notice": cfg.PrivacyNotice, "sample_ms": 10000, "max_queue": 500, "ttl_hours": 72}, nil)
 	})
 	registerPublicContentReadHandler(pub, svc, contentProfiles, contentAccess)
 	registerTrackingSignedMediaRoute(pub, svc, users, codes)
@@ -920,6 +927,30 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 		serveTrackingMedia(c, svc, selected)
 	})
 	optionalAuth := miniprogramOptionalAuth(codes)
+	// A signed-out visitor who kept analytics on exchanges one wx.login code for
+	// a handle; /entry then keys the visit by WeChat account instead of device.
+	// A signed-in request is already identified and gets no handle, so no code
+	// is exchanged in the middle of a login or a payment.
+	// One budget for the whole process: WeChat meters the exchange per app and
+	// the login flow draws from the same allowance.
+	exchangeLimiter := newTrackingPeerLimiter(1, 120, time.Now)
+	pub.POST("/identity", trackingEntryRateLimit(), optionalAuth, func(c *gin.Context) {
+		var in tracking.WechatIdentityInput
+		if !trackingBind(c, &in) {
+			return
+		}
+		if GetTokenUserID(c) > 0 {
+			trackingResponse(c, tracking.WechatIdentity{}, nil)
+			return
+		}
+		// Malformed input is refused below and must not draw from the budget.
+		if in.Valid(svc.Config.ConsentVersion) && !exchangeLimiter.allow("identity") {
+			trackingResponse(c, nil, &tracking.Error{Status: 429, Message: "请求过于频繁"})
+			return
+		}
+		v, e := svc.IssueWechatIdentity(c.Request.Context(), in)
+		trackingResponse(c, v, e)
+	})
 	pub.POST("/events/batch", optionalAuth, func(c *gin.Context) {
 		var in struct {
 			Batch  string           `json:"batch_id"`

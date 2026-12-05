@@ -68,6 +68,7 @@ var miniprogramProfilePublicTransport = map[string]map[string]bool{
 	http.MethodPost: {
 		miniprogramAPIPrefix + "/public-share-links":    true,
 		miniprogramAPIPrefix + "/tracking/entry":        true,
+		miniprogramAPIPrefix + "/tracking/identity":     true,
 		miniprogramAPIPrefix + "/tracking/events/batch": true,
 		miniprogramAPIPrefix + "/tracking/shares":       true,
 	},

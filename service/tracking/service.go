@@ -35,10 +35,15 @@ type Service struct {
 	ResolvePublicSnapshot     func(context.Context, string) (LegacyMetadata, error)
 	VerifyCRM                 func(context.Context, Scope, string, string, string) error
 	ResolveVisitorProfiles    VisitorProfileResolver
-	Store                     Store
-	Config                    Config
-	NoticeRules               NoticeRules
-	Now                       func() time.Time
+	// WechatIdentityKey signs silent-identity handles. Nil keeps the feature off
+	// and makes every presented handle fall back to the device key.
+	WechatIdentityKey []byte
+	// Code2Session exchanges a wx.login code for its openid.
+	Code2Session func(context.Context, string) (string, error)
+	Store        Store
+	Config       Config
+	NoticeRules  NoticeRules
+	Now          func() time.Time
 	// Tests only: take the staged deletion path even when the atomic plan fits.
 	forceStagedDeletion bool
 
@@ -232,7 +237,7 @@ func (s *Service) enter(ctx context.Context, in EntryInput, account int64, profi
 		return out, fail(503, "采集未启用")
 	}
 	singleView := in.Consent == workbenchViewConsent
-	if singleView && (in.Route != publishedReaderRoute || in.Previous != "" || in.Anonymous != "" || in.WebSource) {
+	if singleView && (in.Route != publishedReaderRoute || in.Previous != "" || in.Anonymous != "" || in.WechatIdentity != "" || in.WebSource) {
 		return out, fail(http.StatusForbidden, "本次确认仅用于打开当前工作台笔记")
 	}
 	if !singleView && (in.Consent != s.Config.ConsentVersion || in.Consent == "") {
@@ -322,8 +327,21 @@ func (s *Service) enter(ctx context.Context, in EntryInput, account int64, profi
 			return fail(503, "访问归属未配置")
 		}
 		anon := in.Anonymous
-		if !validID(anon) {
+		// "wx" names a WeChat principal below, so a client can never claim one by
+		// sending it as its own device key. Installation keys are hex and never
+		// start with it.
+		if !validID(anon) || strings.HasPrefix(anon, "wx") {
 			anon = opaque()
+		}
+		// A signed-out visitor who kept analytics on may present the handle from
+		// a silent wx.login. An authentic, unexpired handle issued for this
+		// client replaces the device key with a principal that survives a new
+		// installation. Anything else keeps the device key.
+		identified := false
+		if account == 0 && in.WechatIdentity != "" {
+			if principal, ok := s.parseWechatIdentity(in.WechatIdentity, in.Client); ok {
+				anon, identified = principal, true
+			}
 		}
 		visitor := "a:" + anon
 		if account > 0 {
@@ -357,7 +375,10 @@ func (s *Service) enter(ctx context.Context, in EntryInput, account int64, profi
 				}
 			}
 			ownerBound := in.Route == publishedReaderRoute || in.Route == projectCollectionReaderRoute
-			if err == nil && canContinue && old.Client == in.Client && now.Sub(old.LastActive) < 30*time.Minute && old.Account == account && (!ownerBound || old.Owner == owner) {
+			// One session keeps one visitor. It is continued only when both entries
+			// resolved to the same key, or when neither used a WeChat principal.
+			oneVisitor := old.Visitor == visitor || !identified && !strings.HasPrefix(old.Anonymous, "wx")
+			if err == nil && canContinue && old.Client == in.Client && now.Sub(old.LastActive) < 30*time.Minute && old.Account == account && oneVisitor && (!ownerBound || old.Owner == owner) {
 				out.Session = old.Session
 				out.Started = old.Started
 				out.Share = old.Share

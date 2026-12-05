@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"service/function"
 	"service/model"
 )
@@ -16,6 +17,9 @@ type WechatAuthStrategy struct {
 	userProfileModel *model.UserProfileModel
 	appID            string
 	appSecret        string
+	// TrackingIdentityClaim folds the visits this WeChat account made while
+	// signed out into the account. Optional; a failed fold never fails the login.
+	TrackingIdentityClaim func(context.Context, string, int64) error
 }
 
 // NewWechatAuthStrategy 创建微信登录策略
@@ -178,6 +182,12 @@ func (s *WechatAuthStrategy) Login(ctx context.Context, req interface{}) (*AuthR
 	}
 	if err := s.codeSessionModel.Create(codeSession); err != nil {
 		return nil, fmt.Errorf("create code session failed: %w", err)
+	}
+	// The openid never reaches the log; the account id is enough to trace a fold.
+	if s.TrackingIdentityClaim != nil {
+		if claimErr := s.TrackingIdentityClaim(ctx, wechatSession.OpenID, user.ID); claimErr != nil {
+			log.Printf("[tracking] warn operation=wechat_identity_claim account=%d error_type=%T", user.ID, claimErr)
+		}
 	}
 
 	return &AuthResult{
