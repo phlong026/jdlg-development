@@ -11,6 +11,10 @@ function articleDocument(content) {
   try { return JSON.parse(content.body); } catch (_) { return null; }
 }
 
+function articleBodyDocument(body) {
+  try { return JSON.parse(body); } catch (_) { return null; }
+}
+
 function editableBlocks(content) {
   const document = articleDocument(content);
   if (!document || typeof document.layout_html === 'string' && document.layout_html.trim()) return null;
@@ -53,4 +57,76 @@ function meaningfulBlocks(blocks) {
     || String(block.text || '').trim() || (block.items || []).some(item => String(item || '').trim()));
 }
 
-module.exports = { textBlock, headingBlock, quoteBlock, listBlock, mediaIDs, articleDocument, editableBlocks, articleBody, meaningfulBlocks };
+function canonicalStyle(style) {
+  const value = style || {};
+  const output = {};
+  if (value.align) output.align = value.align;
+  if (value.font_size) output.font_size = value.font_size;
+  if (Number(value.spacing_before || 0)) output.spacing_before = Number(value.spacing_before || 0);
+  if (Number(value.spacing_after || 0)) output.spacing_after = Number(value.spacing_after || 0);
+  if (value.border) output.border = value.border;
+  return output;
+}
+
+function canonicalArticleDocument(content) {
+  const document = typeof content === 'string' ? articleBodyDocument(content) : content;
+  if (!document || typeof document !== 'object' || !Array.isArray(document.blocks)) return null;
+  const blocks = document.blocks.map(block => {
+    const output = { kind: String(block.kind || '') };
+    if (block.kind === 'paragraph' || block.kind === 'quote') output.text = String(block.text || '').trim();
+    if (block.kind === 'heading') {
+      output.text = String(block.text || '').trim();
+      const level = Number(block.level || 2);
+      if (level !== 2) output.level = level;
+    }
+    if (block.kind === 'image' || block.kind === 'video') {
+      output.media_id = String(block.media_id || '');
+      output.caption = String(block.caption || '').trim();
+    }
+    if (block.kind === 'list') {
+      output.ordered = !!block.ordered;
+      output.items = (block.items || []).map(item => String(item || '').trim());
+    }
+    const style = canonicalStyle(block.style);
+    if (Object.keys(style).length) output.style = style;
+    return output;
+  });
+  return {
+    presentation: String(document.presentation || ''),
+    video_layout: String(document.video_layout || ''),
+    share_copy: String(document.share_copy || '').trim(),
+    moments_copy: String(document.moments_copy || '').trim(),
+    draft_only: !!document.draft_only,
+    layout_html: String(document.layout_html || ''),
+    blocks,
+  };
+}
+
+function canonicalMediaIDs(ids) {
+  return [...new Set((ids || []).map(id => String(id || '')).filter(Boolean))];
+}
+
+function canonicalProjectNote(note) {
+  if (!note || typeof note !== 'object') return null;
+  const format = String(note.body_format || 'plain');
+  return {
+    title: String(note.title || '').trim(),
+    body_format: format,
+    content: format === 'article_v2' ? canonicalArticleDocument(note.body) : String(note.body || ''),
+    cover_media_id: String(note.cover_media_id || ''),
+    media_ids: canonicalMediaIDs(note.media_ids),
+  };
+}
+
+function canonicalNoteSignature(note) {
+  return JSON.stringify(canonicalProjectNote(note));
+}
+
+function canonicalNotesEqual(left, right) {
+  return canonicalNoteSignature(left) === canonicalNoteSignature(right);
+}
+
+module.exports = {
+  textBlock, headingBlock, quoteBlock, listBlock, mediaIDs, articleDocument, editableBlocks, articleBody, meaningfulBlocks,
+  canonicalArticleDocument, canonicalNoteSignature, canonicalNotesEqual,
+};

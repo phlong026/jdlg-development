@@ -380,6 +380,79 @@ func TestProjectNoteUploadsDocumentAttachmentsAndPreservesVersionMetadata(t *tes
 	}
 }
 
+func TestProjectNotePatchFreezeShareAndCustomerReadUseCanonicalBody(t *testing.T) {
+	router, _, _, _ := newProjectNoteHandlerFixture(t)
+	mediaRoot := t.TempDir()
+	if err := os.Chmod(mediaRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRACKING_MEDIA_DIR", mediaRoot)
+	projectRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects", map[string]any{"name": "规范正文项目", "owner_id": "owner-a"})
+	project := projectNoteData[tracking.ProjectNoteProject](t, projectRec)
+
+	uploadRec := projectNoteMediaUpload(t, router, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/media")
+	if uploadRec.Code != http.StatusOK {
+		t.Fatal(uploadRec.Code, uploadRec.Body.String())
+	}
+	media := projectNoteData[tracking.ProjectNoteMedia](t, uploadRec)
+	document := map[string]any{
+		"schema": 1,
+		"blocks": []map[string]any{
+			{"kind": "paragraph", "text": "方案正文"},
+			{"kind": "image", "media_id": media.Asset.ID, "caption": ""},
+		},
+	}
+	body, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/notes", map[string]any{
+		"title": "首版", "body": "首版正文", "body_format": "plain",
+	})
+	if createRec.Code != http.StatusOK {
+		t.Fatal(createRec.Code, createRec.Body.String())
+	}
+	note := projectNoteData[tracking.ProjectNote](t, createRec)
+	patchRec := projectNoteRequest(t, router, http.MethodPatch, "/api/v1/miniprogram/project-notes/notes/"+note.ID, map[string]any{
+		"expected_revision": note.Revision, "title": "规范标题", "body": string(body), "body_format": "article_v2", "media_ids": []string{media.Asset.ID},
+	})
+	if patchRec.Code != http.StatusOK {
+		t.Fatal(patchRec.Code, patchRec.Body.String())
+	}
+	saved := projectNoteData[tracking.ProjectNote](t, patchRec)
+	versionRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/notes/"+saved.ID+"/versions", map[string]any{"expected_revision": saved.Revision})
+	if versionRec.Code != http.StatusOK {
+		t.Fatal(versionRec.Code, versionRec.Body.String())
+	}
+	version := projectNoteData[tracking.ProjectNoteVersion](t, versionRec)
+	shareRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/versions/"+version.ID+"/shares", map[string]any{
+		"expires_at": "2099-01-01T00:00:00Z", "idempotency_key": "canonical-patch-share",
+	})
+	if shareRec.Code != http.StatusOK {
+		t.Fatal(shareRec.Code, shareRec.Body.String())
+	}
+	share := projectNoteData[tracking.ProjectNoteShare](t, shareRec)
+	viewRec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/shared/"+share.Token, nil)
+	if viewRec.Code != http.StatusOK {
+		t.Fatal(viewRec.Code, viewRec.Body.String())
+	}
+	view := projectNoteData[tracking.ProjectNoteShareView](t, viewRec)
+	noteCanonical, err := tracking.CanonicalProjectNote(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versionCanonical, err := tracking.CanonicalProjectNoteVersion(view.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noteCanonical != versionCanonical {
+		t.Fatalf("customer snapshot differs:\nnote=%s\nversion=%s", noteCanonical, versionCanonical)
+	}
+	if !strings.Contains(view.Version.Body, `"style":{}`) {
+		t.Fatalf("expected real Go default style in frozen body: %s", view.Version.Body)
+	}
+}
+
 func projectNoteData[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
 	t.Helper()
 	var envelope struct {

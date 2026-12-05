@@ -6,6 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.join(__dirname, '../miniprogram');
+const articleEditor = require(path.join(root, 'utils/article-editor.js'));
 const utf8ByteLength = value => Buffer.byteLength(String(value), 'utf8');
 
 function loadAPI(wxOverrides = {}, extension = 'js') {
@@ -730,8 +731,8 @@ test('M01 lost update response reconciles the committed revision without overwri
 });
 
 test('M01 normalized structured receipt rebuilds the saved editor baseline', async () => {
-  const localBody = JSON.stringify({ blocks: [{ kind: 'paragraph', text: '提交正文' }] });
-  const savedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }] });
+  const localBody = JSON.stringify({ blocks: [{ kind: 'paragraph', text: '提交正文' }, { kind: 'image', media_id: 'cover-one', caption: '' }] });
+  const savedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }, { kind: 'image', media_id: 'cover-one', caption: '' }] });
   const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
   const saved = { ...initial, revision: 4, title: '提交标题', body: savedBody, body_format: 'article_v2', cover_media_id: 'cover-one', media_ids: ['cover-one', 'document-one'] };
   const page = await savingNotePage({
@@ -755,13 +756,14 @@ test('M01 normalized structured receipt rebuilds the saved editor baseline', asy
   assert.equal(page.data.noteBody, savedBody);
   assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [
     { kind: 'paragraph', text: '提交正文' },
+    { kind: 'image', media_id: 'cover-one', caption: '', asset: { media_id: 'cover-one', kind: 'image', local_path: '/tmp/cover.png' } },
   ]);
   assert.equal(page.hasUnsavedChanges(), false);
   assert.equal(page.data.noteDirty, false);
   assert.equal(page._loadedFormState.noteBody, savedBody);
   assert.deepEqual(Array.from(page._loadedFormState.noteMedia, item => item.media_id), ['cover-one', 'document-one']);
   assert.equal(page._loadedFormState.noteCoverRemoved, false);
-  assert.equal(page._loadedFormState.noteNewCoverID, '');
+  assert.equal(page._loadedFormState.noteNewCoverID, 'cover-one');
 });
 
 test('M01 save-wait structured edits keep the normalized receipt as the discard baseline', async () => {
@@ -816,6 +818,88 @@ test('M01 a lost PATCH retries once through 409 and adopts the committed canonic
   assert.equal(page.data.note.revision, 4);
   assert.equal(page.data.noteBody, savedBody);
   assert.equal(page.hasUnsavedChanges(), false);
+});
+
+test('canonical note equivalence rejects real content differences but accepts Go receipt defaults', async () => {
+  const submitted = {
+    title: ' 提交标题 ', body: JSON.stringify({ blocks: [{ kind: 'paragraph', text: '正文' }] }),
+    body_format: 'article_v2', cover_media_id: '', media_ids: ['image-one'],
+  };
+  const received = {
+    title: '提交标题',
+    body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '正文', style: {} }] }),
+    body_format: 'article_v2', cover_media_id: '', media_ids: ['image-one'],
+  };
+  assert.equal(articleEditor.canonicalNotesEqual(submitted, received), true);
+  assert.equal(articleEditor.canonicalNotesEqual(received, {
+    ...received, media_ids: ['image-one', 'document-one'],
+  }), false);
+  assert.equal(articleEditor.canonicalNotesEqual(received, {
+    ...received, body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '另一版正文', style: {} }] }),
+  }), false);
+});
+
+test('M01 lost PATCH waits for a real read, then adopts a Go default receipt after the retry conflict', async () => {
+  const submittedBody = JSON.stringify({ blocks: [
+    { kind: 'paragraph', text: '提交正文' },
+    { kind: 'image', media_id: 'image-one', caption: '' },
+  ] });
+  const receivedBody = JSON.stringify({ schema: 1, blocks: [
+    { kind: 'paragraph', text: '提交正文', style: {} },
+    { kind: 'image', media_id: 'image-one', caption: '' },
+  ] });
+  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 2, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const saved = { ...initial, revision: 3, title: '提交标题', body: receivedBody, body_format: 'article_v2', media_ids: ['image-one'] };
+  let saves = 0, reads = 0;
+  const page = await savingNotePage({
+    saveProjectNote: async (_id, draft) => {
+      saves++;
+      if (saves === 1) throw new Error('响应丢失');
+      throw Object.assign(new Error('项目笔记已更新，请重新读取'), { statusCode: 409 });
+    },
+    getProjectNote: async () => {
+      reads++;
+      if (reads === 1) throw new Error('回执读取失败');
+      return saved;
+    },
+  }, {}, initial);
+  page.setData({
+    noteTitle: '提交标题', noteBody: submittedBody,
+    noteBlocks: [{ kind: 'paragraph', text: '提交正文' }, { kind: 'image', media_id: 'image-one', caption: '' }],
+    noteStructuredEdited: true,
+    noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }],
+  });
+  await page.saveProjectNote();
+  await page.saveProjectNote();
+  assert.deepEqual([saves, reads], [2, 2]);
+  assert.equal(page.data.note.revision, 3);
+  assert.equal(page.data.noteBody, receivedBody);
+  assert.equal(page.data.noteDirty, false);
+  assert.equal(page.hasUnsavedChanges(), false);
+});
+
+test('background media adoption rebuilds the current structured editor blocks once', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    selectedProject: { project_id: 'project-one' },
+    note: { project_id: 'project-one', note_id: 'note-one', revision: 1, title: '方案', body: '方案说明', body_format: 'article_v2', media_ids: [] },
+    noteTitle: '方案', noteBody: '方案说明', noteBlocks: [{ kind: 'paragraph', text: '方案说明' }], noteStructuredEdited: true,
+  });
+  page.rememberLoadedForms();
+  page.stashPendingMedia(page.mediaFailureOwnerKey(), [{ file: { tempFilePath: '/tmp/late.png' }, asset: { media_id: 'late-image', kind: 'image' } }]);
+  page.acceptPendingMedia();
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [
+    { kind: 'paragraph', text: '方案说明' },
+    { kind: 'image', media_id: 'late-image', caption: '', asset: { media_id: 'late-image', kind: 'image', local_path: '/tmp/late.png' } },
+  ]);
+  assert.deepEqual(JSON.parse(page.noteDraft().body).blocks, [
+    { kind: 'paragraph', text: '方案说明' },
+    { kind: 'image', media_id: 'late-image', caption: '' },
+  ]);
+  assert.equal(page.hasUnsavedChanges(), true);
+  page.acceptPendingMedia();
+  assert.equal(page.data.noteMedia.length, 1);
 });
 
 test('M01 revoked access discards a hidden successful create receipt', async () => {
@@ -2295,6 +2379,26 @@ test('rich text preview uses the customer rich renderer while edits stay protect
   const document = fs.readFileSync(path.join(root, 'components/project-note-document/note-document.wxml'), 'utf8');
   assert.match(document, /format === 'rich_text'/);
   assert.match(document, /nodes="\{\{body\}\}"/);
+});
+
+test('legacy rich-text media stays in the rich document matrix instead of a video or gallery template', async () => {
+  const note = { project_id: 'project-one', note_id: 'rich-media', revision: 1, title: '旧排版带素材', body: '<p>保留富文本</p>', body_format: 'rich_text', media_ids: ['image-one', 'video-one'] };
+  const page = pageHarness('projectnotes', { downloadProjectNoteMedia: async (_, id) => `/tmp/${id}.rich` });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  await page.previewNote();
+  assert.equal(page.data.previewPresentation, null);
+  assert.equal(page.data.previewBodyFormat, 'rich_text');
+  assert.deepEqual(Array.from(page.data.previewMedia, item => item.media_id), ['image-one', 'video-one']);
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  const preview = template.split('class="paper note-preview-paper"')[1].split('</view>')[0];
+  assert.match(preview, /previewPresentation[\s\S]*is="content-presentation"/);
+  assert.match(preview, /template wx:else is="note-document"/);
+  const document = fs.readFileSync(path.join(root, 'components/project-note-document/note-document.wxml'), 'utf8');
+  const rich = document.split(`format === 'rich_text'`)[1];
+  assert.match(rich, /nodes="\{\{body\}\}"/);
+  assert.match(document, /allowAttachments/);
+  assert.match(document, /note-attachment-unavailable/);
 });
 
 test('AI responses cannot overwrite a structured draft', () => {

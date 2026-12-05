@@ -2,7 +2,7 @@
 'use strict';
 const api = require('../../utils/phase3-api');
 const { renderArticleDocument } = require('../../utils/article-document');
-const { textBlock, editableBlocks, articleBody, meaningfulBlocks } = require('../../utils/article-editor');
+const { textBlock, editableBlocks, articleBody, meaningfulBlocks, canonicalNotesEqual, canonicalNoteSignature } = require('../../utils/article-editor');
 const { fitNoteMedia, fitNoteBlocks, groupNoteImages, noteVideoMetadata, portraitVideo } = require('../../utils/project-note-media');
 const { buildContentPresentation } = require('../../utils/content-presentation');
 const { startAIStream } = require('../../utils/ai-stream');
@@ -60,34 +60,7 @@ const noteContentSignature = draft => {
   return JSON.stringify(copy);
 };
 const savedNoteDraft = note => ({ title: note.title || '', body: note.body || '', body_format: note.body_format || 'plain', cover_media_id: note.cover_media_id || '', media_ids: (note.media_ids || []).slice(), expected_revision: note.revision || 0 });
-const stableJSON = value => JSON.stringify(value, (key, item) => {
-  if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
-  return Object.keys(item).sort().reduce((output, child) => { output[child] = item[child]; return output; }, {});
-});
-const semanticArticleBody = body => {
-  try { return stableJSON(JSON.parse(body).blocks || []); } catch (_) { return String(body || ''); }
-};
-const normalizedReceiptBlocks = (saved, payload) => {
-  try {
-    const savedBlocks = JSON.parse(saved.body).blocks || [];
-    const payloadBlocks = JSON.parse(payload.body).blocks || [];
-    const savedReferences = new Set(savedBlocks.filter(block => block.kind === 'image' || block.kind === 'video').map(block => String(block.media_id || '')));
-    const normalized = saved.media_ids || [];
-    const omitted = new Set(payloadBlocks.filter(block => (block.kind === 'image' || block.kind === 'video') && !savedReferences.has(String(block.media_id || '')))
-      .map(block => String(block.media_id || '')).filter(id => normalized.includes(id)));
-    return stableJSON(payloadBlocks.filter(block => !(block.kind === 'image' || block.kind === 'video') || !omitted.has(String(block.media_id || ''))));
-  } catch (_) { return semanticArticleBody(payload.body); }
-};
-const normalizedNoteDraft = (draft, saved) => {
-  if (!saved || draft.body_format !== 'article_v2' || saved.body_format !== 'article_v2') return draft;
-  try { return { ...draft, body: JSON.stringify({ blocks: JSON.parse(normalizedReceiptBlocks(saved, draft)) }) }; }
-  catch (_) { return draft; }
-};
-const noteSavedMatchesSubmission = (saved, payload) => saved.title === payload.title
-  && saved.body_format === payload.body_format
-  && (saved.body_format === 'article_v2' ? semanticArticleBody(saved.body) === normalizedReceiptBlocks(saved, payload) : saved.body === payload.body)
-  && String(saved.cover_media_id || '') === String(payload.cover_media_id || '')
-  && stableJSON((saved.media_ids || []).filter(Boolean)) === stableJSON((payload.media_ids || []).filter(Boolean));
+const noteSavedMatchesSubmission = (saved, payload) => canonicalNotesEqual(saved, payload);
 const canonicalSavedMedia = (saved, media) => {
   const byID = new Map((media || []).map(item => [mediaID(item), item]));
   const coverID = String(saved.cover_media_id || '');
@@ -105,8 +78,7 @@ const canonicalSavedBlocks = (saved, media, submission) => {
 const canonicalSavedFormState = (attempt, saved) => {
   const media = canonicalSavedMedia(saved, attempt.media);
   const blocks = canonicalSavedBlocks(saved, media, attempt);
-  const receiptNormalized = saved.body_format === 'article_v2'
-    && semanticArticleBody(attempt.payload.body) !== normalizedReceiptBlocks(saved, attempt.payload);
+  const receiptNormalized = !canonicalNotesEqual(saved, attempt.payload);
   return {
     ...attempt.noteFormState,
     noteTitle: saved.title,
@@ -542,8 +514,7 @@ Page({
         saved = (detail && detail.notes || []).find(item => item.note_id === attempt.noteID);
         if (!saved && typeof api.getProjectNote === 'function') saved = await api.getProjectNote(attempt.projectID, attempt.noteID);
         if (!saved || saved.note_id !== attempt.noteID || saved.project_id !== attempt.projectID
-          || (noteContentSignature(savedNoteDraft(saved)) !== attempt.draftSignature
-            && !noteSavedMatchesSubmission(saved, attempt.payload))) return;
+          || !noteSavedMatchesSubmission(saved, attempt.payload)) return;
       } else {
         if (!detail && typeof api.getProjectNoteProject === 'function') detail = await api.getProjectNoteProject(attempt.projectID);
         saved = detail && detail.project;
@@ -589,9 +560,8 @@ Page({
       this._projectFormBaseline = JSON.stringify(savedForm);
       if (this._loadedFormState) this._loadedFormState.projectEdit = Object.assign({}, savedForm);
     } else {
-      const unchanged = attempt.draftSignature === noteContentSignature(this.noteDraft());
+      const unchanged = canonicalNotesEqual(saved, this.noteDraft());
       this._shareAttempt = null; this._selectedNoteID = saved.note_id; this._newNote = false; this._selectedVersionID = ''; this.adoptMediaFailureQueue(saved.note_id);
-      attempt.savedSignature = noteContentSignature(savedNoteDraft(saved));
       attempt.media = canonicalSavedMedia(saved, attempt.media);
       attempt.noteBlocks = canonicalSavedBlocks(saved, attempt.media, attempt);
       attempt.noteFormState = canonicalSavedFormState(attempt, saved);
@@ -602,7 +572,7 @@ Page({
           noteSendReady: false } : {}),
         notice: unchanged ? '笔记已保存。' : '请求发起时的内容已保存，当前新修改尚未保存。' });
       // 基线和丢弃目标只来自提交成功的快照，不能把后续输入误标为已保存。
-      this._noteFormBaseline = JSON.stringify({ project_id: attempt.projectID, note_id: saved.note_id, new_note: false, draft: normalizedNoteDraft(savedNoteDraft(saved), saved) });
+      this._noteFormBaseline = JSON.stringify({ project_id: attempt.projectID, note_id: saved.note_id, new_note: false, draft_signature: canonicalNoteSignature(saved) });
       this._loadedFormState = Object.assign({}, this._loadedFormState || { projectEdit: Object.assign({}, this.data.projectEdit) }, attempt.noteFormState);
       this.setData({ noteDirty: this.hasUnsavedChanges() });
     }
@@ -649,7 +619,7 @@ Page({
 
   noteFormSignature() {
     const draft = this.noteDraft();
-    return JSON.stringify({ project_id: this.data.selectedProject && this.data.selectedProject.project_id || '', note_id: this.data.note && this.data.note.note_id || '', new_note: !!this._newNote, draft: normalizedNoteDraft(draft, this.data.note) });
+    return JSON.stringify({ project_id: this.data.selectedProject && this.data.selectedProject.project_id || '', note_id: this.data.note && this.data.note.note_id || '', new_note: !!this._newNote, draft_signature: canonicalNoteSignature(draft) });
   },
   projectFormSignature() { return JSON.stringify(this.data.projectEdit || {}); },
   noteFormState() {
@@ -2719,7 +2689,22 @@ Page({
     const assets = store[ownerKey];
     delete store[ownerKey];
     writePendingMediaStore(store);
-    this.setData({ noteMedia: [...this.data.noteMedia, ...assets], notice: '已补回后台完成的上传素材。' });
+    const nextMedia = [...this.data.noteMedia, ...assets];
+    const inheritedStructured = !!this.data.note && this.data.note.body_format === 'article_v2' && !this.data.bodyReadOnly;
+    const remainsStructured = this.data.noteStructuredEdited || inheritedStructured;
+    const nextBlocks = remainsStructured
+      ? withVisibleMediaBlocks(withoutUnavailableMediaBlocks(this.data.noteBlocks, nextMedia), nextMedia)
+      : this.data.noteBlocks;
+    if (!this._noteNewCoverID) {
+      const savedCover = String(this.data.note && this.data.note.cover_media_id || '');
+      const addedImage = assets.find(item => item.kind === 'image');
+      if (addedImage && !savedCover) this._noteNewCoverID = mediaID(addedImage);
+    }
+    this.setData({
+      noteMedia: nextMedia, noteBlocks: decorateNoteBlocks(nextBlocks, nextMedia),
+      noteBody: remainsStructured ? projectArticleBody(nextBlocks) : this.data.noteBody,
+      noteSendReady: false, notice: '已补回后台完成的上传素材。',
+    }, () => this.setData({ noteDirty: this.hasUnsavedChanges() }));
   },
   openMediaSettings() {
     const project = this.data.selectedProject;
@@ -3022,8 +3007,8 @@ Page({
       && this.versionMatchesDraft(version, this.data.note);
   },
   versionMatchesDraft(version, note) {
-    if (!version || !note || version.note_id !== note.note_id || Number(version.revision) !== Number(note.revision)) return false;
-    if (version.title !== note.title || version.body !== note.body || version.body_format !== note.body_format) return false;
+    if (!version || !note || version.note_id !== note.note_id || !!version.project_id && !!note.project_id && version.project_id !== note.project_id
+      || Number(version.revision) !== Number(note.revision)) return false;
     const project = this.data.selectedProject, snapshot = version.project_snapshot;
     if (!project || !snapshot) return false;
     if (String(snapshot.name || '') !== String(project.name || '')
@@ -3031,11 +3016,16 @@ Page({
       || Number(snapshot.building_area || 0) !== Number(project.building_area || 0)
       || Number(snapshot.floors || 0) !== Number(project.floors || 0)
       || String(snapshot.style || '') !== String(project.style || '')) return false;
-    const media = (version.media || []).map(mediaID).filter(Boolean);
-    const cover = mediaID(version.cover);
-    const savedMedia = Array.isArray(note.media_ids) ? note.media_ids : (note.media || []).map(mediaID).filter(Boolean);
-    const expectedMedia = [...new Set([...savedMedia.filter(Boolean), note.cover_media_id || ''].filter(Boolean))];
-    return cover === (note.cover_media_id || '') && JSON.stringify(media) === JSON.stringify(expectedMedia);
+    const coverID = mediaID(version.cover);
+    const noteListsCover = (note.media_ids || []).map(id => String(id || '')).includes(coverID);
+    const versionNote = {
+      title: version.title, body: version.body, body_format: version.body_format,
+      cover_media_id: coverID,
+      media_ids: (version.media || []).map(mediaID).filter(id => id && (noteListsCover || id !== coverID)),
+    };
+    const expectedMedia = [...new Set([...(note.media_ids || []).map(id => String(id || '')).filter(Boolean), ...(noteListsCover ? [] : [coverID])].filter(Boolean))];
+    return canonicalNotesEqual(versionNote, note)
+      && JSON.stringify((version.media || []).map(mediaID).filter(Boolean)) === JSON.stringify(expectedMedia);
   },
   async findMatchingFrozenVersion(projectID, note, detail) {
     const candidates = [];
