@@ -374,6 +374,15 @@ func TestClaimWechatIdentityBoundsTheFoldToRecentSessions(t *testing.T) {
 	if got[sessions[0]] != "u:42" || got[sessions[len(sessions)-1]] != "a:"+principal {
 		t.Fatalf("the newest sessions must win: newest=%q oldest=%q", got[sessions[0]], got[sessions[len(sessions)-1]])
 	}
+	// A later login folds the backlog the first one left: capping candidates
+	// before filtering would hide these sessions forever.
+	mustClaim(t, s, "openid-of-code-customer", 42)
+	all := sessionVisitors(t, s, sessions...)
+	for _, visitor := range all {
+		if visitor != "u:42" {
+			t.Fatalf("an older session was never folded: %v", all)
+		}
+	}
 }
 
 func TestEnterReservesThePrincipalPrefixAndKeepsSessionsToOneVisitor(t *testing.T) {

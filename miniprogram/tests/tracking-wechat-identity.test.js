@@ -224,27 +224,37 @@ test('a malformed handle from the server is not stored or sent', async () => {
   assert.equal(t.entries[0].wechat_identity,undefined);
 });
 
-test('only the first entry waits for a pending exchange and no timer is left behind', async () => {
+test('a later entry inside the cold-start window still waits instead of splitting the visit', async () => {
   const t=runtime({fakeTimers:true});
   await settle();
   t.open();await settle();
-  const waits=t.timers.filter(timer=>timer.ms===1500);
-  assert.equal(waits.length,1,'the first entry waits once');
+  const waits=t.timers.filter(timer=>timer.ms>0&&timer.ms<=1500);
+  assert.equal(waits.length,1,'the first entry waits for the exchange');
   assert.equal(t.entries.length,0);
   waits[0].fn();await settle();
-  assert.equal(t.entries.length,1,'the first entry proceeds on timeout');
+  assert.equal(t.entries.length,1,'the first entry falls back when the wait ends');
+  assert.equal(t.entries[0].wechat_identity,undefined);
+  // The window has not elapsed yet, so a later entry keeps waiting for the same
+  // exchange rather than landing on the device key.
   t.open();await settle();
-  assert.equal(t.entries.length,2,'the second entry does not wait again');
-  assert.equal(t.timers.filter(timer=>timer.ms===1500).length,1);
+  assert.equal(t.entries.length,1,'a later entry inside the window does not report early');
+  const later=t.timers.filter(timer=>timer.ms>0&&timer.ms<=1500);
+  assert.ok(later.length>=1,'it waits out the remaining window');
+  for(const timer of later)timer.fn();
+  await settle();
+  assert.equal(t.entries.length,2,'it falls back together with the window');
+  assert.equal(t.entries[1].wechat_identity,undefined);
 });
 
 test('an expired stored handle is not sent and leaves no pending request behind', async () => {
   const storage={[IDENTITY]:{identity:HANDLE,client:INSTANCE,expires:Date.now()+86400000}};
-  const t=runtime({storage,configuration:{enabled:true,consent_version:'notice-v1',privacy_notice:notice,wechat_identity:false}});
+  const t=runtime({storage,fakeTimers:true});
   await settle();t.open();await settle();
   assert.equal(t.entries[0].wechat_identity,HANDLE,'the stored handle is reused');
+  assert.equal(t.logins.length,0);
   storage[IDENTITY]={identity:HANDLE,client:INSTANCE,expires:Date.now()-1};
   t.open();await settle();
   assert.equal(t.entries[1].wechat_identity,undefined,'an expired handle is never sent');
-  assert.equal(t.logins.length,0,'the switch is off, so nothing is exchanged');
+  assert.equal(t.logins.length,0,'a stored handle did not leave a pending exchange behind');
+  assert.equal(t.timers.filter(timer=>timer.ms>0&&timer.ms<=1500).length,0,'nothing waits without a pending exchange');
 });

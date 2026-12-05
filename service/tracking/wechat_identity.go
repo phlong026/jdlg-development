@@ -21,12 +21,16 @@ import (
 // visitor. The client renews it on a later cold start.
 const wechatIdentityLifetime = 7 * 24 * time.Hour
 
-// wechatClaimSessionCap bounds how many earlier sessions one login folds in,
-// newest first. The fold runs under the tenant write lock, so it stays small.
+// wechatClaimSessionCap bounds how many sessions one login folds in, newest
+// first; later logins fold older ones. Keeping the candidate list uncapped (up
+// to the view cap) is what lets that catch-up happen at all.
 const wechatClaimSessionCap = 100
 
 // wechatClaimViewCap bounds the page views read to find those sessions.
 const wechatClaimViewCap = 2000
+
+// wechatClaimBatch bounds IDs per batched lookup, so no query grows unbounded.
+const wechatClaimBatch = 200
 
 // WechatIdentityInput carries one fresh wx.login code from a signed-out visitor
 // who kept analytics on. A code can be exchanged once and lives a few minutes.
@@ -208,41 +212,55 @@ func (s *Service) ClaimWechatIdentity(ctx context.Context, openID string, accoun
 	})
 }
 
-// claimSessionIDs lists this principal's recent sessions newest first, and which
-// of them are already linked or purged. Two batched reads replace three point
-// lookups per view, so a repeated login stays cheap.
+// claimSessionIDs lists this principal's sessions newest first, and which of
+// them are already linked or purged. Candidates are not truncated to the fold
+// cap: capping before filtering would hide the older sessions a second login is
+// supposed to fold. Lookups are batched so no query grows unbounded.
 func (s *Service) claimSessionIDs(r Repository, key string) ([]string, map[string]bool, map[string]bool, error) {
 	views, err := scopedRecords(r, "event", RecordQuery{VisitorKeys: []string{key}, ExactVisitors: true, Types: []string{"page_view"}, Descending: true, Limit: wechatClaimViewCap})
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	ordered := make([]string, 0, wechatClaimSessionCap)
-	candidates := map[string]bool{}
+	ordered := make([]string, 0, wechatClaimViewCap)
+	seen := map[string]bool{}
 	for _, view := range views {
-		if view.Visitor != key || view.Session == "" || candidates[view.Session] {
+		if view.Visitor != key || view.Session == "" || seen[view.Session] {
 			continue
 		}
-		candidates[view.Session] = true
+		seen[view.Session] = true
 		ordered = append(ordered, view.Session)
-		if len(ordered) == wechatClaimSessionCap {
-			break
+	}
+	linkedSessions, err := batchedSessions(r, "identity", ordered)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	unlinked := make([]string, 0, len(ordered))
+	for _, session := range ordered {
+		if !linkedSessions[session] {
+			unlinked = append(unlinked, session)
 		}
 	}
-	linked, err := scopedRecords(r, "identity", RecordQuery{Sessions: ordered, Limit: len(ordered)})
+	purgedSessions, err := batchedSessions(r, "deletion_session", unlinked)
 	if err != nil {
 		return nil, nil, nil, err
-	}
-	linkedSessions := map[string]bool{}
-	for _, row := range linked {
-		linkedSessions[row.ID] = true
-	}
-	purged, err := scopedRecords(r, "deletion_session", RecordQuery{Sessions: ordered, Limit: len(ordered)})
-	if err != nil {
-		return nil, nil, nil, err
-	}
-	purgedSessions := map[string]bool{}
-	for _, row := range purged {
-		purgedSessions[row.ID] = true
 	}
 	return ordered, linkedSessions, purgedSessions, nil
+}
+
+func batchedSessions(r Repository, kind string, sessions []string) (map[string]bool, error) {
+	found := map[string]bool{}
+	for start := 0; start < len(sessions); start += wechatClaimBatch {
+		end := start + wechatClaimBatch
+		if end > len(sessions) {
+			end = len(sessions)
+		}
+		rows, err := scopedRecords(r, kind, RecordQuery{Sessions: sessions[start:end], Limit: end - start})
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			found[row.ID] = true
+		}
+	}
+	return found, nil
 }

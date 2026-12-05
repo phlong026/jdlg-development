@@ -14,9 +14,10 @@ const WECHAT_IDENTITY_WAIT = 1500;
 // wx.login 或换取接口可能永不回调，等待必须有上限。
 const WECHAT_IDENTITY_LIMIT = 5000;
 let sdk, config = { enabled: false }, installed = false, instance = '', timer;
-// 静默身份：用户自己发起的登录用 businessLoginPending 标记在途，静默 wx.login 必须让开；
-// 只有冷启动后第一个能等待的入口会等换取结果，其余入口照常上报设备标识。
-let businessLoginPending = 0, silentLogin = null, identityWaited = false;
+// 静默身份：用户自己发起的登录用 businessLoginPending 标记在途，静默 wx.login 必须让开。
+// 冷启动的入口共享一个等待截止时刻：窗口内的入口等剩余时间，窗口外才回落设备标识，
+// 既不阻塞每个页面，也不会让一次访问先按设备键落成另一个会话。
+let businessLoginPending = 0, silentLogin = null, identityWaitDeadline = 0;
 let consentPage = null, consentRequest = null, consentChoice = null, consentRevision = 0, entryInvalidation = 0, identityRequest = null;
 const safely = (fn, fallback) => { try { return fn(); } catch (_) { return fallback; } };
 const sessionToken = () => safely(() => String(wx.getStorageSync('token') || ''), '');
@@ -46,9 +47,10 @@ function getSDK() {
       let identity = '';
       if (!sessionToken()) {
         identity = wechatIdentity();
-        if (!identity && identityRequest && !identityWaited) {
-          identityWaited = true;
-          identity = await waitAtMost(identityRequest, WECHAT_IDENTITY_WAIT);
+        if (!identity && identityRequest) {
+          if (!identityWaitDeadline) identityWaitDeadline = Date.now() + WECHAT_IDENTITY_WAIT;
+          const remaining = identityWaitDeadline - Date.now();
+          if (remaining > 0) identity = await waitAtMost(identityRequest, remaining);
         }
       }
       if (session !== undefined && (session !== sessionToken() || !isCurrent())) return null;
