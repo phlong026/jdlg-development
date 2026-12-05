@@ -3,7 +3,9 @@ package tracking
 import (
 	_ "embed"
 	"encoding/json"
+	"log"
 	"os"
+	"strings"
 )
 
 //go:embed routes.json
@@ -23,6 +25,22 @@ func LoadConfig() Config {
 		c.Enabled = false
 	}
 	return c
+}
+
+// WechatIdentityKey returns the server-only key that signs silent-identity
+// handles, or nil while the feature is off. Enabling it without a usable key
+// stays off: the key must never be derived from HMAC_KEY, which ships inside
+// the mini program and would let anyone forge another visitor's handle.
+func WechatIdentityKey() []byte {
+	if os.Getenv("TRACKING_WECHAT_IDENTITY_ENABLED") != "true" {
+		return nil
+	}
+	key := strings.TrimSpace(os.Getenv("TRACKING_WECHAT_IDENTITY_KEY"))
+	if len(key) < 32 {
+		log.Printf("[Tracking] TRACKING_WECHAT_IDENTITY_ENABLED 已开启，但 TRACKING_WECHAT_IDENTITY_KEY 缺失或短于 32 字节：静默身份保持关闭")
+		return nil
+	}
+	return []byte(key)
 }
 
 // routeAudience resolves a page's consumption domain, defaulting to neutral so

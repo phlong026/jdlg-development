@@ -150,6 +150,7 @@ func TestMiniprogramProfileGateAllowsOnlyAnonymousPublicBrowseAndTrackingTranspo
 		{http.MethodGet, "/api/v1/miniprogram/tracking/project-collections/collection-0001/versions/2/items/0/media/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/cover"},
 		{http.MethodHead, "/api/v1/miniprogram/tracking/project-collections/collection-0001/versions/2/items/0/media/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
 		{http.MethodPost, "/api/v1/miniprogram/tracking/entry"},
+		{http.MethodPost, "/api/v1/miniprogram/tracking/identity"},
 		{http.MethodPost, "/api/v1/miniprogram/tracking/events/batch"},
 		{http.MethodPost, "/api/v1/miniprogram/tracking/shares"},
 		{http.MethodPost, "/api/v1/miniprogram/public-share-links"},
@@ -178,6 +179,7 @@ func TestMiniprogramProfileGateAllowsOnlyAnonymousPublicBrowseAndTrackingTranspo
 		{http.MethodGet, "/api/v1/miniprogram/inspirations/0"},
 		{http.MethodGet, "/api/v1/miniprogram/inspirations/9/extra"},
 		{http.MethodGet, "/api/v1/miniprogram/tracking/entry"},
+		{http.MethodGet, "/api/v1/miniprogram/tracking/identity"},
 		{http.MethodPost, "/api/v1/miniprogram/tracking/media/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/signed"},
 		{http.MethodGet, "/api/v1/miniprogram/public-share-links"},
 		{http.MethodGet, "/api/v1/miniprogram/tracking/contents/content-0001/versions/0"},
@@ -418,6 +420,7 @@ func TestMiniprogramProfileGateBootstrapAllowlistIsExact(t *testing.T) {
 		{http.MethodGet, "/api/v1/miniprogram/inspirations"},
 		{http.MethodGet, "/api/v1/miniprogram/designers"},
 		{http.MethodPost, "/api/v1/miniprogram/tracking/entry"},
+		{http.MethodPost, "/api/v1/miniprogram/tracking/identity"},
 		{http.MethodPost, "/api/v1/miniprogram/tracking/events/batch"},
 		{http.MethodPost, "/api/v1/miniprogram/tracking/shares"},
 	}

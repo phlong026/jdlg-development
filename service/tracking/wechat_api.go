@@ -149,6 +149,35 @@ func (w *WechatAPI) Token(ctx context.Context, appID, secret string) (string, er
 	return out.Token, nil
 }
 
+// Code2Session exchanges a mini-program wx.login code and returns only its
+// openid. Exchanging a code can refresh the caller's WeChat login state, so
+// this is used only for a signed-out visitor at cold start, never in the
+// middle of a payment or a user-initiated login. A code WeChat rejects is a
+// *WechatError and is final; an unreachable API is ErrUnavailable.
+func (w *WechatAPI) Code2Session(ctx context.Context, appID, secret, code string) (string, error) {
+	if appID == "" || secret == "" || code == "" {
+		return "", ErrUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	q := url.Values{"appid": {appID}, "secret": {secret}, "js_code": {code}, "grant_type": {"authorization_code"}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, w.Base+"/sns/jscode2session?"+q.Encode(), nil)
+	if err != nil {
+		return "", ErrUnavailable
+	}
+	b, err := w.do(req, 64<<10)
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		OpenID string `json:"openid"`
+	}
+	if json.Unmarshal(b, &out) != nil || out.OpenID == "" {
+		return "", ErrUnavailable
+	}
+	return out.OpenID, nil
+}
+
 // PostJSON posts payload to path and decodes a successful response into out.
 func (w *WechatAPI) PostJSON(ctx context.Context, path, token string, payload, out any, limit int64) error {
 	if token == "" || !strings.HasPrefix(path, "/") {
