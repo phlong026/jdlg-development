@@ -88,6 +88,8 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		}
 		RegisterMiniWorkbenchAuthorizationRoutes(v1, userDBModel, codeSessionModel)
 		trackingService := RegisterTrackingRoutes(v1, userDBModel, codeSessionModel, customerServiceModel)
+		// A WeChat login is the moment an account and its signed-out visits meet.
+		wireWechatIdentityClaim(authProcessor, trackingService.ClaimWechatIdentity)
 		aiVideoStudioStore := model.NewAIVideoStudioStore(userDBModel.DB)
 		aiVideoStudioMediaStore := model.NewAIVideoStudioMediaStore(userDBModel.DB)
 		polishService := newStudioPolishService(aiVideoStudioStore, aiVideoStudioMediaStore, apiConfigModel, cfg)
@@ -296,4 +298,22 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		stopReports()
 		auditWriter.Stop()
 	}
+}
+
+// wireWechatIdentityClaim lets a WeChat login fold the visits its account made
+// while signed out. Another login strategy is left untouched.
+func wireWechatIdentityClaim(auth *processor.AuthProcessor, claim func(context.Context, string, int64) error) bool {
+	if auth == nil || claim == nil {
+		return false
+	}
+	strategy, ok := auth.GetStrategy("wechat")
+	if !ok {
+		return false
+	}
+	wechat, ok := strategy.(*processor.WechatAuthStrategy)
+	if !ok {
+		return false
+	}
+	wechat.TrackingIdentityClaim = claim
+	return true
 }

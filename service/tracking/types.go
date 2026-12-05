@@ -245,8 +245,11 @@ type EntryInput struct {
 	Anonymous         string `json:"anonymous_id"`
 	Consent           string `json:"consent_version"`
 	Previous          string `json:"previous_entry_token"`
-	HandoffToken      string `json:"handoff_token,omitempty"`
-	WebSource         bool   `json:"-"`
+	// WechatIdentity is the handle from POST /tracking/identity. The server
+	// replaces anonymous_id with its principal only for a signed-out entry.
+	WechatIdentity string `json:"wechat_identity,omitempty"`
+	HandoffToken   string `json:"handoff_token,omitempty"`
+	WebSource      bool   `json:"-"`
 }
 type Entry struct {
 	Attribution       string    `json:"attribution_status,omitempty"`

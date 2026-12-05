@@ -10,21 +10,24 @@
 
 小程序前缀 `/api/v1/miniprogram/tracking`。业务请求沿用既有完整签名认证，并由服务端确认昵称、持久化头像均完整；服务器注入账号，客户端字段不能指定账号/租户/销售。采集凭据以 `X-Tracking-Token` 携带，服务器仅保存其SHA256；它不能代替登录签名或访问后台查询。既有登录签名可能读取已登录时产生的认证设备值；追踪模块不新建指纹，也不把该值写入事件。历史匿名标识、同会话身份关联仍保留原事实，不按客户端标识追溯合并成某个账号。
 
+2026-12-05 起增加一种**由微信服务端验证的身份**（开关 `TRACKING_WECHAT_IDENTITY_ENABLED`，默认关闭，见下文 `POST /identity`）：未登录且未关闭访问分析的访客以微信身份主体代替设备随机标识；微信登录成功时，服务端把该主体名下最近的会话逐条写入现有的 `identity` 链接并审计（来源 `verified_wechat_login`）：只回填记录过页面浏览的会话（经按访客键索引的事件发现，不扫描会话表），最新优先、一次登录最多 100 个。它依据的是 code 换取的 openid，而不是客户端标识；客户端提交的 `anonymous_id` 以 `wx` 开头时会被丢弃重置，因此任何人都无法自行指名一个主体。已链接到其他账号的会话不改写，删除过访问数据的账号与会话不回填。已带微信主体的未登录会话不会被另一个账号的登录合并吞掉：只有该主体自己的 openid 登录才能把它归入账号，设备键会话的原有合并不受影响。回填在登录请求内同步执行：先只读检查，没有新访问就不进入写事务；最多占用 3 秒，追踪库拥堵时放弃本次回填（记 warn 日志、登录照常成功），这些访问保持匿名，下次登录再回填。
+
 ### 登录与资料完整门禁（2026-11-01）
 
 服务端在注册业务路由前默认保护整个 `/api/v1/miniprogram` 前缀。无有效登录返回 HTTP 401；有效登录但资料不全返回 HTTP 428：`{code:428,msg:"请先补充头像和昵称",data:{profile_required:true,missing_fields:["nickname","avatar"]}}`，数组仅包含实际缺项。资料核验失败返回 HTTP 503，不能当作资料完整放行。受保护响应使用 `Cache-Control: private,no-store`。428 保留当前登录，只引导补齐缺项；401 才清理对应已失效的会话。
 
-仅精确方法和路径允许在补全前调用：GET `/profile`、`/tracking/config`；POST `/login`、`/login/password`、`/login/phone`、`/sms/send`、`/profile/password/recover`、`/ai/upload-reference-image`、`/tracking/share-entry`、`/wecom/enterprise-wechat/callback`；PUT `/profile/nickname`、`/profile/avatar`、`/profile/identity`。这些路径相对上述前缀；资料读写与头像上传仍保留原登录认证，回调仍保留自身校验。OPTIONS 仅用于预检。其余业务路径默认需要完整资料，新增路由不能自动成为公开旁路。
+仅精确方法和路径允许在补全前调用：GET `/profile`、`/tracking/config`；POST `/login`、`/login/password`、`/login/phone`、`/sms/send`、`/profile/password/recover`、`/ai/upload-reference-image`、`/tracking/share-entry`、`/tracking/identity`、`/wecom/enterprise-wechat/callback`；PUT `/profile/nickname`、`/profile/avatar`、`/profile/identity`。这些路径相对上述前缀；资料读写与头像上传仍保留原登录认证，回调仍保留自身校验。OPTIONS 仅用于预检。其余业务路径默认需要完整资料，新增路由不能自动成为公开旁路。
 
 小程序所有业务页面先核验服务器资料；本地缓存只预填资料。未登录、缺资料、核验失败、换号或退后台时隐藏业务内容。媒体 API 通过带签名下载转换为本地临时路径，不在媒体 URL 放登录凭证。外部已公开 CDN 链接和用户已保存文件不在本次 API 门禁的可撤销范围。
 
 ## 内容和采集接口
 
-- `GET /config`：安全开关、告知文字/版本、采样和队列限制。不含客户数据。
+- `GET /config`：安全开关、告知文字/版本、采样和队列限制。不含客户数据。`wechat_identity` 表示服务端是否开放静默身份。
 - `GET /contents/:id/versions/:version`：登录且资料完整后读取已发布自有正文；不要求同意分析。版本固定，撤回拒读。正文按已持久化的body_format渲染：plain保持转义文本，rich_text仅渲染服务器允许列表清洗结果，article_v2按有序内容块渲染图文；媒体仍单独授权。此接口不承诺原业务页面的历史正文回放。
 - `POST /share-entry`（JSON scene，不把令牌置于请求URL日志）：校验不透明分享后返回公开目标route/content/version/token，不创建PV、不暴露收件人。
 - `GET /media/:id`：小程序须登录且资料完整，媒体还须属于仍可访问的已发布版本。管理端仍使用独立管理媒体接口和素材范围校验。无缓存并每次复核撤回，不接受任意外部URL代理。
-- `POST /entry`：`route_key,content_id?,content_version?,client_instance,anonymous_id?,share_token?,previous_entry_token?,consent_version`。返回受限entry_token、session_id、visitor_key、share_id、服务器确认的content_version及可访问状态。原业务公开详情的版本以服务端resolver为准，客户端后续事件及分享必须使用返回版本。非法/过期/不匹配分享回退直接访问，内容不可访问则404。新的真实分享入口、换账号和超时产生新会话；同客户端当前匿名会话登录可审计关联。
+- `POST /identity`（2026-12-05）：`{code,client_instance,consent_version}`，仅未登录访客。用一个全新的 `wx.login` code 换取身份句柄 `wi1.<主体>.<到期秒>.<客户端>.<签名>`，有效期 7 天，返回 `{identity,expires_in}`。句柄由服务端专用密钥 `TRACKING_WECHAT_IDENTITY_KEY`（至少 32 字节）签名并绑定客户端实例；该密钥不得从随小程序下发的 `HMAC_KEY` 派生。主体是 openid 的 HMAC 摘要（`wx` 加 32 位十六进制），追踪库不保存 openid。微信判定 code 无效返回 400 且不可重试，微信接口不可达返回 503，先按客户端实例 8 次/分钟、再按全进程 1200 次/分钟限流，超出任一层返回 429（格式错误的请求不占用预算）；单客户端反复调用不会耗尽共享额度。已登录请求返回空句柄、不换取 code——换取 code 会刷新登录态，因此客户端只在冷启动且未登录时调用一次，不介入用户发起的登录或支付。开关关闭时返回 404，旧客户端与新客户端都退回设备标识。
+- `POST /entry`：`route_key,content_id?,content_version?,client_instance,anonymous_id?,share_token?,previous_entry_token?,consent_version`。返回受限entry_token、session_id、visitor_key、share_id、服务器确认的content_version及可访问状态。原业务公开详情的版本以服务端resolver为准，客户端后续事件及分享必须使用返回版本。非法/过期/不匹配分享回退直接访问，内容不可访问则404。新的真实分享入口、换账号和超时产生新会话；同客户端当前匿名会话登录可审计关联。可选 `wechat_identity`：仅未登录入口使用，句柄真实、未过期且属于本客户端时以主体代替设备标识；否则沿用设备标识。冷启动后只有第一个能等待的入口会等换取结果（最多 1.5 秒）；超时或之后的入口按设备标识记录，服务端遇到访客键变化会另开会话，不混用。单次确认查看拒绝该字段。一个会话只保留一个访客：前后两次入口解析到不同访客键时开启新会话。
 - `POST /shares`：`route_key,content_id?,content_version?,parent_share_id?,channel,idempotency_key`。服务端确认实际分享目标，返回share_id/share_token/expiry。不推断是否发送成功。
 - `POST /events/batch`：`batch_id,events`，最多50条和64KiB，逐条accepted/duplicate/rejected。必须同时携带完整账号签名和该账号创建的 `X-Tracking-Token`；旧匿名凭据或其他账号凭据返回403，不追加事件、不改写归属。未知字段/事件/版本拒绝，永久错误不会无限重试。服务端校验绑定、发生时间、分段、视频媒体归属，客户端不能发送业务成功事实。
 
