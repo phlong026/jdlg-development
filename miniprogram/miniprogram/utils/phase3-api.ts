@@ -160,14 +160,18 @@ function createProjectNoteShare(versionID, expiresAt, key, mode) { return reques
 function revokeProjectNoteShare(shareID) { return request(projectNotePath('/shares/' + encodeURIComponent(shareID) + '/revoke'), 'POST', {}); }
 function resolveProjectNoteFeedback(feedbackID, reply, key) { return request(projectNotePath('/feedback/' + encodeURIComponent(feedbackID) + '/resolve'), 'POST', { reply, idempotency_key: key }); }
 function getSharedProjectNote(token) { return request(projectNotePath('/shared/' + encodeURIComponent(token))); }
-async function getSharedProjectNoteMediaPlayback(token, id) {
-  const playback = await request(projectNotePath('/shared/' + encodeURIComponent(token) + '/media/' + encodeURIComponent(id) + '/playback'), 'POST', {});
+async function getSharedProjectNoteMediaPlayback(token, id, identity, versionID) {
+  const playback = await request(projectNotePath('/shared/' + encodeURIComponent(token) + '/media/' + encodeURIComponent(id) + '/playback'), 'POST', {
+    actor_id: identity && identity.actor_id,
+    operation_id: identity && identity.operation_id,
+    version_id: versionID,
+  });
   const url = String(playback && playback.url || '');
   return Object.assign({}, playback, { url: url.startsWith('/') ? ORIGIN + url : url });
 }
-function openSharedProjectNote(token, eventID, versionID) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/open'), 'POST', { event_id: eventID, acknowledged: true, version_id: versionID }); }
-function addSharedProjectNoteFeedback(token, text, key, satisfaction, versionID) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/feedback'), 'POST', { text, idempotency_key: key, satisfaction: satisfaction || '', version_id: versionID }); }
-function confirmSharedProjectNote(token, key, versionID) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/confirm'), 'POST', { idempotency_key: key, version_id: versionID }); }
+function openSharedProjectNote(token, eventID, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/open'), 'POST', { event_id: eventID, acknowledged: true, version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
+function addSharedProjectNoteFeedback(token, text, key, satisfaction, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/feedback'), 'POST', { text, idempotency_key: key, satisfaction: satisfaction || '', version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
+function confirmSharedProjectNote(token, key, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/confirm'), 'POST', { idempotency_key: key, version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
 
 function downloadProjectNoteFile(path, timeout, message) {
   return new Promise((resolve, reject) => wx.downloadFile({
@@ -207,10 +211,11 @@ function uploadProjectNoteMedia(projectID, filePath) {
   }));
 }
 
-function downloadSharedProjectNoteMedia(token, id) {
+function downloadSharedProjectNoteMedia(token, id, identity, versionID) {
   const path = projectNotePath('/shared/' + encodeURIComponent(token) + '/media/' + encodeURIComponent(id));
+  const query = queryString({ actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id, version_id: versionID });
   return new Promise((resolve, reject) => wx.downloadFile({
-    url: ORIGIN + path, header: authHeaders(path, {}), timeout: 15000,
+    url: ORIGIN + path + query, header: authHeaders(path + query, {}), timeout: 15000,
     success(response) {
       if (response.statusCode >= 200 && response.statusCode < 300 && response.tempFilePath) resolve(response.tempFilePath);
       else reject(responseError(response, '私有附件加载失败'));

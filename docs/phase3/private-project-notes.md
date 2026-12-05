@@ -79,13 +79,13 @@ JSON 请求体最大 128 KiB，拒绝未知字段和尾随内容。除媒体上�
 | `POST` | `/projects/:id/notes` | `title`、`body`、`body_format`、可选 `cover_media_id`、`media_ids` | 创建草稿；标题最多 80 字符、正文最多 100000 字符、媒体最多 50 个 |
 | `PATCH` | `/notes/:id` | 同草稿字段，另含 `expected_revision` | 乐观锁保存新修订；修订号不一致返回 409 |
 | `POST` | `/notes/:id/versions` | `expected_revision` | 从当前精确修订冻结不可变版本 |
-| `POST` | `/versions/:id/shares` | `expires_at`、`idempotency_key`、可选 `mode` | 不传 `mode` 是旧客户端固定快照入口；`mode:"live"` 请求实时分享，网关关闭返回 403。实时记录跟踪该笔记当前版本，有效期必须在未来 |
+| `POST` | `/versions/:id/shares` | `expires_at`、`idempotency_key`、可选 `mode` | 不传 `mode` 或传 `mode:"fixed"` 是固定快照入口，不占用实时活跃额度；`mode:"live"` 请求实时分享，受 101 条活跃链接上限约束，网关关闭返回 403。同一幂等键绑定签发模式、版本和有效期；固定切实时或反向切换返回 409，同模式同请求安全重放 |
 | `POST` | `/shares/:id/revoke` | 空对象 | 撤回分享，原 token 立即失效 |
 | `POST` | `/feedback/:id/resolve` | `reply`、`idempotency_key` | 设计师处理反馈；回复最多 4000 UTF-8 字节 |
 | `GET` | `/projects/:id/media` | 查询：`limit`、`cursor` | 当前项目媒体分页；默认 30，最大 50 |
 | `POST` | `/projects/:id/media` | `multipart/form-data`，且只能有一个 `file` 字段 | 上传并写入当前项目私有媒体；整个请求上限 51 MiB |
 | `GET`、`HEAD` | `/projects/:id/media/:media` | 无 | 仅当前项目设计师读取或探测媒体；支持既有媒体代理的范围读取 |
-| `POST` | `/projects/:id/live-shares/catch-up` | 空对象 | 恢复操作：在实时网关开启时把本项目全部活跃实时指针追平到各自笔记的最新冻结版本；不修改项目 `current_version_id`、状态或已确认记录 |
+| `POST` | `/projects/:id/live-shares/catch-up` | 空对象 | 恢复操作：在实时网关开启时把本项目全部活跃实时指针追平到各自笔记的最新冻结版本；若旧服务只保存了草稿，则先在同一事务冻结当前草稿并前移指针；若最新冻结版本已代表当前草稿则直接追平。不修改项目 `current_version_id`、状态或已确认记录 |
 
 `body_format` 沿用内容系统的 `plain`、安全清理后的 `rich_text` 和结构化 `article_v2`。当前小程序对 `rich_text`、`article_v2` 正文采用只读方式，修改标题时会原样带回正文、封面和媒体，避免将结构化内容降级为纯文本。
 
@@ -96,16 +96,16 @@ JSON 请求体最大 128 KiB，拒绝未知字段和尾随内容。除媒体上�
 | 方法 | 路径 | 核心请求 | 结果与约束 |
 | --- | --- | --- | --- |
 | `GET` | `/shared/:token` | 无 | 旧 token 返回固定版本；开启网关时新实时 token 返回当前最新版本，关闭网关时降级为创建时固定版本并返回 `is_live=false`。均返回 `project`、`share`、完整 `version`、当前版本的反馈、处理、确认，以及 `can_confirm`、`activity_truncated` |
-| `POST` | `/shared/:token/open` | `event_id`、`version_id` | 幂等记录本账号打开的实际展示版本；实时链接必须携带 `version_id`。同一版本网络重试复用同一 `event_id`；版本前移后旧 ID 重放返回 409，客户端生成新 `event_id` 并等待用户再次发送。旧固定链接缺少 `version_id` 时继续按固定快照安全回放 |
-| `POST` | `/shared/:token/feedback` | `text`、`idempotency_key`、`version_id` | 对页面展示版本提交反馈；实时链接必须携带 `version_id`。正文最多 4000 UTF-8 字节。同一版本响应丢失后用相同键重试；版本已前移返回 409，客户端保留输入、重新读取最新内容并等待用户提交 |
-| `POST` | `/shared/:token/confirm` | `idempotency_key`、`version_id` | 仅当前指定业主确认页面展示的精确版本；版本已前移返回 409，确认记录按项目和版本唯一 |
-| `GET`、`HEAD` | `/shared/:token/media/:id` | 无 | 只能读取服务端实际载入版本精确引用的封面和媒体；降级期间不能读取指针已前移但未展示的媒体 |
-| `POST` | `/shared/:token/media/:id/playback` | 空对象 | 已登录且头像、昵称完整的受邀账号，为 MP4 视频申请短时播放地址 |
+| `POST` | `/shared/:token/open` | `event_id`、`version_id`、`actor_id`、`operation_id` | 幂等记录登录账号打开的实际展示版本；实时链接四项全部必填，`actor_id` 必须等于认证账号。同一账号、尝试和版本网络重试复用同一 `event_id`；账号、尝试或版本变化返回 409。旧固定链接可省略新身份并按固定快照安全回放 |
+| `POST` | `/shared/:token/feedback` | `text`、`idempotency_key`、`version_id`、`actor_id`、`operation_id` | 对页面展示版本提交反馈；实时链接全部身份字段必填且账号一致。正文最多 4000 UTF-8 字节。同账号同尝试同版本重放成功；版本或身份变化返回 409，客户端保留输入并等待用户提交 |
+| `POST` | `/shared/:token/confirm` | `idempotency_key`、`version_id`、`actor_id`、`operation_id` | 仅当前指定业主确认页面展示的精确版本；实时请求身份和版本强校验，确认锁按版本与尝试隔离。旧客户端固定链接按签发版本安全判定 |
+| `GET`、`HEAD` | `/shared/:token/media/:id` | `version_id`、`actor_id`、`operation_id` | 只能读取服务端实际载入版本精确引用的封面和媒体；实时链接三项必填，版本不一致返回 409。固定链接可省略身份并读取签发快照 |
+| `POST` | `/shared/:token/media/:id/playback` | `version_id`、`actor_id`、`operation_id` | 已登录且头像、昵称完整的受邀账号，为当前展示版本的 MP4 视频申请短时播放地址；实时链接身份规则与媒体读取一致 |
 | `GET`、`HEAD` | `/shared/:token/export.docx` | 无 | 登录受邀账号导出当前分享指向版本；撤销、过期或成员被移除后拒绝 |
 
 受邀端反馈、处理结果各最多返回最近 50 条；超过时 `activity_truncated=true`。分享响应不返回 raw token，媒体 URL 也只使用该分享的鉴权代理路径。
 
-`POST /shared/:token/open`、`/feedback`、`/confirm` 均在请求体携带页面展示 `version_id`；服务端把它作为幂等身份和审计绑定的一部分。`GET /shared/:token/history/:type` 的实时链接必须带 `version_id` 查询参数，服务端校验该版本属于分享笔记并精确查询该版本的反馈、处理和确认；不使用当前指针替代页面版本。降级期间已签发的实时链接仍可读取创建时快照，但阅读、反馈和确认一律失败关闭。
+`POST /shared/:token/open`、`/feedback`、`/confirm` 均在请求体携带页面展示 `version_id`、登录账号 `actor_id` 和 `operation_id`；服务端把它作为幂等身份和审计绑定的一部分。`actor_id` 与认证账号不一致返回 403，实时身份不完整返回 400。固定链接历史只接受签发快照 `version_id`；实时历史必须带当前展示 `version_id`，服务端按该版本精确查询反馈、处理和确认，不使用当前指针替代页面版本。降级期间已签发的实时链接仍可读取创建时快照，但阅读、反馈和确认一律失败关闭。
 
 小程序原生转发继续携带同一 `pns` 分享 token。接收人仍须登录且已被邀请；转发本身不会创建成员或变更确认人。
 
@@ -115,9 +115,9 @@ JSON 请求体最大 128 KiB，拒绝未知字段和尾随内容。除媒体上�
 
 - 草稿保存、版本冻结使用 `expected_revision`，防止旧页面覆盖新修订。
 - 创建分享、提交反馈、处理反馈、确认版本都要求合法 `idempotency_key`。
-- 分享创建的幂等语义绑定当前设计师、版本和有效期；同一个键用于不同请求返回 409。
-- 反馈幂等语义绑定分享、账号、版本和正文。小程序在失败重试时保留相同键，成功、修改正文或切换账号后才清除。
-- 确认记录按项目和版本唯一。即使后续更换指定确认人，已经确认的旧版本不会生成第二条确认；新冻结版本可由当前指定业主确认。
+- 分享创建的幂等语义绑定当前设计师、版本、签发模式和有效期；同一个键换模式返回 409。固定签发不消耗实时活跃额度。
+- 反馈幂等语义绑定分享、账号、尝试、版本和正文。小程序在失败重试时保留相同键和输入，成功、修改正文或切换账号后才清除；跨账号迟到响应直接丢弃。
+- 确认记录按项目和版本唯一；确认请求另绑定尝试标识，同一账号后台返回成功时接受，身份或版本变化时等待用户重新确认。
 - 项目和媒体列表提供游标分页。管理详情不是可无限翻页的审计接口，每类只返回最近 50 条并标记截断。
 - 消息中心跳转携带 `project_id`、`version_id`。页面通过精确版本接口进入只读固定版本视图，不受管理详情最近50条窗口影响，也不会用对应笔记的最新草稿替代旧版本；点击“返回当前草稿管理”才恢复草稿编辑。
 

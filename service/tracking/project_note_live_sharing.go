@@ -134,25 +134,46 @@ func (s *Service) ProjectNoteCatchUpLiveShares(ctx context.Context, scope Scope,
 		if err != nil {
 			return err
 		}
+		linksByNote := map[string][]projectNoteActiveLiveLink{}
+		noteOrder := []string{}
 		for _, item := range active {
-			latest, err := projectNoteLatestFrozenVersionForNote(r, project, item.Link.NoteID)
+			if _, seen := linksByNote[item.Link.NoteID]; !seen {
+				noteOrder = append(noteOrder, item.Link.NoteID)
+			}
+			linksByNote[item.Link.NoteID] = append(linksByNote[item.Link.NoteID], item)
+		}
+		for _, noteID := range noteOrder {
+			latest, err := projectNoteLatestFrozenVersionForNote(r, project, noteID)
 			if err != nil {
 				return err
 			}
-			row, err := r.Get(projectNoteLiveLinkKind, projectNoteLiveLinkID(item.Link.NoteID, item.Link.ShareID))
+			note, err := projectNoteRequired[ProjectNote](r, projectNoteKind, noteID, "项目笔记不存在")
 			if err != nil {
 				return err
 			}
-			link := item.Link
-			if link.VersionID == latest.ID {
-				continue
+			target := latest
+			if !projectNoteVersionMatchesNote(latest, project, note) {
+				target, err = projectNoteCatchUpFreezeVersion(r, project, note.ID, s.Now().UTC())
+				if err != nil {
+					return err
+				}
 			}
-			link.VersionID = latest.ID
-			row.Payload = marshal(link)
-			if err = r.Put(row); err != nil {
-				return err
+			for _, item := range linksByNote[noteID] {
+				if item.Link.VersionID == target.ID {
+					continue
+				}
+				row, err := r.Get(projectNoteLiveLinkKind, projectNoteLiveLinkID(noteID, item.Link.ShareID))
+				if err != nil {
+					return err
+				}
+				link := item.Link
+				link.VersionID = target.ID
+				row.Payload = marshal(link)
+				if err = r.Put(row); err != nil {
+					return err
+				}
+				out.Updated++
 			}
-			out.Updated++
 		}
 		return nil
 	})
@@ -198,6 +219,24 @@ func projectNoteLatestFrozenVersionForNote(r Repository, project ProjectNoteProj
 	return latest, nil
 }
 
+func projectNoteCatchUpFreezeVersion(r Repository, project ProjectNoteProject, noteID string, now time.Time) (ProjectNoteVersion, error) {
+	note, err := projectNoteRequired[ProjectNote](r, projectNoteKind, noteID, "项目笔记不存在")
+	if err != nil {
+		return ProjectNoteVersion{}, err
+	}
+	version, err := projectNoteBuildVersionSnapshot(r, project, noteID, note.Revision, now)
+	if err != nil {
+		return ProjectNoteVersion{}, err
+	}
+	if err = r.Insert(projectNoteRecord(projectNoteVersionKind, version.ID, project.Owner, now, version, projectNoteActorKey(project.DesignerID), project.ID, version.NoteID, "")); err != nil {
+		return ProjectNoteVersion{}, err
+	}
+	if err = projectNoteAdvanceLiveLinks(r, project, version, now); err != nil {
+		return ProjectNoteVersion{}, err
+	}
+	return version, nil
+}
+
 func projectNoteLatestLiveVersion(r Repository, project ProjectNoteProject, share ProjectNoteShare) (ProjectNoteVersion, error) {
 	var out ProjectNoteVersion
 	if share.NoteID == "" || share.ProjectID != project.ID {
@@ -217,6 +256,23 @@ func projectNoteLatestLiveVersion(r Repository, project ProjectNoteProject, shar
 		return ProjectNoteVersion{}, ErrUnavailable
 	}
 	return out, nil
+}
+
+func projectNoteVersionMatchesNote(version ProjectNoteVersion, project ProjectNoteProject, note ProjectNote) bool {
+	mediaIDs := append([]string(nil), note.MediaIDs...)
+	coverID := ""
+	if version.Cover != nil {
+		coverID = version.Cover.ID
+	}
+	if coverID != note.CoverID || len(version.Media) != len(note.MediaIDs) {
+		return false
+	}
+	for index, asset := range version.Media {
+		if asset.ID != mediaIDs[index] {
+			return false
+		}
+	}
+	return version.Revision == note.Revision && version.Title == note.Title && version.Body == note.Body && version.BodyFormat == note.BodyFormat
 }
 
 func projectNoteRequiredVersion(r Repository, project ProjectNoteProject, versionID string, out *ProjectNoteVersion) error {

@@ -27,6 +27,11 @@ const shareErrorOf = error => {
 const satisfactionLabels = { very_satisfied: '非常满意', needs_adjustment: '基本满意，需要调整', unsatisfied: '不太满意' };
 const isVersionConflict = error => Number(error && error.statusCode) === 409 && String(error && error.message || '').includes('方案版本已更新');
 const eventID = () => 'project-note-open-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+const currentAccountID = () => {
+  const user = wx.getStorageSync('userInfo') || {};
+  return Number(user.id || user.actor_id || 0);
+};
+const operationAttemptID = prefix => prefix + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 12);
 const formatUpdatedAt = value => {
   const at = new Date(String(value || ''));
   if (!value || Number.isNaN(at.getTime())) return '';
@@ -43,14 +48,14 @@ const designerPreview = view => {
   const actorID = Number(user.id || user.actor_id || 0);
   return actorID > 0 && Number(view && view.share && view.share.sharer_id || 0) === actorID;
 };
-const loadSharedMedia = async (token, asset) => {
+const loadSharedMedia = async (token, asset, identity, versionID) => {
   if (asset && asset.kind === 'video') {
-    const playback = await api.getSharedProjectNoteMediaPlayback(token, asset.media_id);
+    const playback = await api.getSharedProjectNoteMediaPlayback(token, asset.media_id, identity, versionID);
     const url = String(playback && playback.url || '');
     if (!url) throw new Error('视频播放地址获取失败');
     return Object.assign({}, asset, { local_path: url, playback_expires_at: playback.expires_at || '', preview_error: '' });
   }
-  return Object.assign({}, asset, { local_path: await api.downloadSharedProjectNoteMedia(token, asset.media_id), preview_error: '' });
+  return Object.assign({}, asset, { local_path: await api.downloadSharedProjectNoteMedia(token, asset.media_id, identity, versionID), preview_error: '' });
 };
 
 Page({
@@ -91,6 +96,7 @@ Page({
     this._memberProjectID = String(options && options.project_id || '').trim();
     this.setData({ memberMode: !!this._memberProjectID });
     this._openEventID = eventID();
+    this._openOperationID = operationAttemptID('project-note-open');
     this._openEventVersionID = '';
     this._openSentVersionID = '';
     this._openSent = false;
@@ -100,7 +106,7 @@ Page({
     const token = String(wx.getStorageSync('token') || '');
     if (token !== this._accountToken) {
       this._accountToken = token; this._epoch = (this._epoch || 0) + 1;
-      this._openEventID = eventID(); this._openEventVersionID = ''; this._openSent = false; this._openSentVersionID = ''; this._openPending = null; this._feedbackAttempt = null;
+      this._openEventID = eventID(); this._openOperationID = operationAttemptID('project-note-open'); this._openEventVersionID = ''; this._openSent = false; this._openSentVersionID = ''; this._openPending = null; this._feedbackAttempt = null;
       this.clearProtected();
     }
     this._visible = true;
@@ -173,8 +179,18 @@ Page({
       ? require('../../utils/project-member-api').version(this._memberProjectID, this._memberVersionID)
       : api.getSharedProjectNote(this._shareToken);
   },
-  async loadSharedAsset(asset) {
-    if (!this._memberProjectID) return loadSharedMedia(this._shareToken, asset);
+  sharedMediaIdentity(operationID) {
+    const view = this.data.view || this._loadedView;
+    const versionID = String(view && view.version && view.version.version_id || '');
+    const actorID = currentAccountID();
+    if (!versionID || actorID <= 0 || !operationID) return null;
+    return { actor_id: actorID, operation_id: operationID };
+  },
+  async loadSharedAsset(asset, operationID) {
+    if (!this._memberProjectID) {
+      const versionID = String(this.data.view && this.data.view.version && this.data.view.version.version_id || '');
+      return loadSharedMedia(this._shareToken, asset, this.sharedMediaIdentity(operationID), versionID);
+    }
     const member = require('../../utils/project-member-api');
     if (asset.kind === 'video') {
       const playback = await member.playback(this._memberProjectID, this._memberVersionID, asset.media_id);
@@ -193,6 +209,7 @@ Page({
     try {
       const view = await this.readSharedView();
       if (!this.current(epoch)) return;
+      this._loadedView = view;
       const assets = [];
       if (view.version && view.version.cover) assets.push(view.version.cover);
       for (const asset of view.version && view.version.media || []) if (!assets.some(item => item.media_id === asset.media_id)) assets.push(asset);
@@ -206,7 +223,7 @@ Page({
         while (mediaCursor < assets.length) {
           const index = mediaCursor++;
           const asset = assets[index];
-          try { media[index] = await this.loadSharedAsset(asset); continue; }
+          try { media[index] = await this.loadSharedAsset(asset, operationAttemptID('project-note-media-' + epoch)); continue; }
           catch (error) {
             const status = Number(error && error.statusCode);
             if ([401, 403].includes(status)) throw error;
@@ -280,7 +297,7 @@ Page({
       if (hasVideos) {
         media = await Promise.all(media.map(async item => {
           if (!item || item.kind !== 'video') return item;
-          try { return await this.loadSharedAsset(item); }
+          try { return await this.loadSharedAsset(item, operationAttemptID('project-note-media-refresh-' + epoch)); }
           catch (error) {
             if ([401, 403].includes(Number(error && error.statusCode))) throw error;
             videoRefreshFailed = true;
@@ -353,7 +370,8 @@ Page({
     await this.reportOpen();
     const readVersionID = String(this.data.view && this.data.view.version && this.data.view.version.version_id || '');
     const readAcknowledged = this._openSent && this._openSentVersionID === readVersionID;
-    if (this.current(epoch)) this.setData({ acknowledgingRead: false, readAcknowledged, notice: readAcknowledged ? '已将当前账号的阅读回执发送给设计师。' : '回执发送失败，可重试；不影响继续查看方案。' });
+    const sameAttempt = this._accountToken === String(wx.getStorageSync('token') || '') && this._openSent && this._openSentVersionID === readVersionID;
+    if (this.current(epoch) || sameAttempt) this.setData({ acknowledgingRead: false, readAcknowledged, notice: readAcknowledged ? '已将当前账号的阅读回执发送给设计师。' : '回执发送失败，可重试；不影响继续查看方案。' });
   },
   async reportOpen() {
     if (!this.data.view || this._accessVerified === false || !this._accountToken || this._accountToken !== String(wx.getStorageSync('token') || '')) return;
@@ -363,18 +381,21 @@ Page({
     if (this._openSent && this._openSentVersionID === displayedVersionID) return;
     if (this._openEventVersionID !== displayedVersionID) {
       this._openEventID = eventID();
+      this._openOperationID = operationAttemptID('project-note-open');
       this._openEventVersionID = displayedVersionID;
       this._openSent = false;
       this._openSentVersionID = '';
     }
     const openEventID = this._openEventID;
-    if (this._openPending && this._openPending.accountToken === accountToken && this._openPending.eventID === openEventID && this._openPending.versionID === displayedVersionID) return this._openPending.promise;
-    let epoch = this._epoch; const attempt = { accountToken, eventID: openEventID, versionID: displayedVersionID, promise: null };
+    const actorID = currentAccountID();
+    const operationID = this._openOperationID;
+    if (this._openPending && this._openPending.accountToken === accountToken && this._openPending.actorID === actorID && this._openPending.eventID === openEventID && this._openPending.versionID === displayedVersionID) return this._openPending.promise;
+    let epoch = this._epoch; const attempt = { accountToken, actorID, eventID: openEventID, operationID, versionID: displayedVersionID, promise: null };
     attempt.promise = (async () => {
       for (let retry = 0; retry < 2; retry += 1) {
         try {
-          await api.openSharedProjectNote(this._shareToken, openEventID, displayedVersionID);
-          if (this.current(epoch) && this._accountToken === accountToken && this._openEventID === openEventID && String(this.data.view && this.data.view.version && this.data.view.version.version_id || '') === displayedVersionID) {
+          await api.openSharedProjectNote(this._shareToken, openEventID, displayedVersionID, { actor_id: actorID, operation_id: operationID });
+          if (this._accountToken === accountToken && this._openEventID === openEventID && this._openOperationID === operationID && String(this.data.view && this.data.view.version && this.data.view.version.version_id || '') === displayedVersionID) {
             this._openSent = true;
             this._openSentVersionID = displayedVersionID;
           }
@@ -412,11 +433,11 @@ Page({
       for (let retry = 0; retry < 2; retry += 1) {
         const submittedVersionID = String(this.data.view.version.version_id || '');
         const signature = [shareID, submittedVersionID, text, satisfaction].join('\n');
-        if (!this._feedbackAttempt || this._feedbackAttempt.signature !== signature) this._feedbackAttempt = { signature, text, key: api.mutationKey('project-note-feedback'), epoch, accountToken: this._accountToken, versionID: submittedVersionID };
+        if (!this._feedbackAttempt || this._feedbackAttempt.signature !== signature) this._feedbackAttempt = { signature, text, key: api.mutationKey('project-note-feedback'), epoch, accountToken: this._accountToken, actorID: currentAccountID(), operationID: operationAttemptID('project-note-feedback'), versionID: submittedVersionID };
         const attempt = this._feedbackAttempt;
         this.setData({ busy: true });
-        const feedback = await api.addSharedProjectNoteFeedback(this._shareToken, text, attempt.key, satisfaction, submittedVersionID);
-        if (!this.current(attempt.epoch) || this._accountToken !== attempt.accountToken || this._feedbackAttempt !== attempt) {
+        const feedback = await api.addSharedProjectNoteFeedback(this._shareToken, text, attempt.key, satisfaction, submittedVersionID, { actor_id: attempt.actorID, operation_id: attempt.operationID });
+        if (this._accountToken !== attempt.accountToken || this._feedbackAttempt !== attempt || String(this.data.view && this.data.view.version && this.data.view.version.version_id || '') !== attempt.versionID) {
           if (this.current(epoch)) this.setData({ busy: false });
           return;
         }
@@ -445,8 +466,9 @@ Page({
     let epoch = this._epoch; this.setData({ busy: true, notice: '' });
     try {
       for (let retry = 0; retry < 2; retry += 1) {
-        const confirmation = await api.confirmSharedProjectNote(this._shareToken, api.mutationKey('project-note-confirm'), this.data.view.version.version_id);
-      if (!this.current(epoch)) return;
+        const attempt = { accountToken: this._accountToken, actorID: currentAccountID(), key: api.mutationKey('project-note-confirm'), operationID: operationAttemptID('project-note-confirm'), versionID: String(this.data.view.version.version_id || ''), epoch };
+        const confirmation = await api.confirmSharedProjectNote(this._shareToken, attempt.key, attempt.versionID, { actor_id: attempt.actorID, operation_id: attempt.operationID });
+        if (this._accountToken !== attempt.accountToken || String(this.data.view && this.data.view.version && this.data.view.version.version_id || '') !== attempt.versionID) return;
         this.setData({ view: Object.assign({}, this.data.view, { confirmation }), confirmed: true, busy: false, notice: '已确认当前固定版本。设计师后续新版本需另行确认。' });
         return;
       }
@@ -513,17 +535,22 @@ Page({
     const updated = new Map();
     const expectedVersionID = String(this.data.view.version.version_id || '');
     const expectedAccountToken = this._accountToken;
+    this._mediaRetryOperationID = operationAttemptID('project-note-media-retry');
     let reloadRequested = false;
     let cursor = 0, accessError, validity;
     const worker = async () => {
       while (this.current(epoch) && cursor < failures.length && !accessError) {
         const item = failures[cursor++];
-        try { updated.set(item.media_id, await this.loadSharedAsset(item)); }
+        try { updated.set(item.media_id, await this.loadSharedAsset(item, this._mediaRetryOperationID)); }
         catch (error) {
           if (!this.current(epoch)) return;
           if ([401, 403].includes(Number(error.statusCode))) {
             accessError = error;
             await this.readerFailure(error, '素材暂不可访问');
+            return;
+          }
+          if (Number(error.statusCode) === 409) {
+            reloadRequested = true;
             return;
           }
           if (Number(error.statusCode) === 404) {

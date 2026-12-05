@@ -1441,6 +1441,7 @@ test('private project-note API helpers use signed member-checked endpoints and p
   await api.getSharedProjectNote('opaque-private-token');
   await api.openSharedProjectNote('opaque-private-token', 'stable-open-event', 'displayed-version');
   await api.downloadSharedProjectNoteMedia('opaque-private-token', 'asset-0001');
+  await api.downloadSharedProjectNoteMedia('opaque-private-token', 'asset-0002', { actor_id: 101, operation_id: 'media-attempt-one' }, 'displayed-version');
   await api.uploadProjectNoteMedia('project-one', '/tmp/photo.jpg');
   assert.deepEqual(calls.map(call => call.options.header.signedPath), [
     '/api/v1/miniprogram/project-notes/projects',
@@ -1448,12 +1449,14 @@ test('private project-note API helpers use signed member-checked endpoints and p
     '/api/v1/miniprogram/project-notes/shared/opaque-private-token',
     '/api/v1/miniprogram/project-notes/shared/opaque-private-token/open',
     '/api/v1/miniprogram/project-notes/shared/opaque-private-token/media/asset-0001',
+    '/api/v1/miniprogram/project-notes/shared/opaque-private-token/media/asset-0002?actor_id=101&operation_id=media-attempt-one&version_id=displayed-version',
     '/api/v1/miniprogram/project-notes/projects/project-one/media',
   ]);
   assert.equal(calls[3].options.data.event_id, 'stable-open-event');
   assert.equal(calls[3].options.data.version_id, 'displayed-version');
   assert.equal(calls[4].kind, 'download');
-  assert.equal(calls[5].kind, 'upload');
+  assert.equal(calls[5].kind, 'download');
+  assert.equal(calls[6].kind, 'upload');
   assert.equal(calls[5].options.formData, undefined);
   assert.doesNotMatch(calls[4].options.url, /[?&](?:token|authorization)=/i);
 });
@@ -2161,8 +2164,11 @@ test('feedback version conflict reopens latest content and waits for resubmissio
   page.setData({ view: views[0], feedbackText: '请调整厨房' });
   await page.submitFeedback();
   await page.submitFeedback();
-  assert.deepEqual(calls[0], ['live-share-token', '请调整厨房', 'project-note-feedback-1', '', 'version-one']);
-  assert.deepEqual(calls[1], ['live-share-token', '请调整厨房', 'project-note-feedback-2', '', 'version-two']);
+  assert.deepEqual(calls[0].slice(0, 5), ['live-share-token', '请调整厨房', 'project-note-feedback-1', '', 'version-one']);
+  assert.equal(calls[0][5].actor_id, 101);
+  assert.match(calls[0][5].operation_id, /^project-note-feedback-/);
+  assert.deepEqual(calls[1].slice(0, 5), ['live-share-token', '请调整厨房', 'project-note-feedback-2', '', 'version-two']);
+  assert.notEqual(calls[1][5].operation_id, calls[0][5].operation_id);
   assert.equal(page.data.view.version.version_id, 'version-two');
   assert.equal(page.data.feedbackText, '');
 });
@@ -3148,7 +3154,7 @@ test('read receipt version conflict reopens latest content without resending', a
   const page = pageHarness('projectnoteview', {
     getSharedProjectNote: async () => views[Math.min(reads++, views.length - 1)],
     openSharedProjectNote: async (...args) => { calls.push(args); if (calls.length === 1) throw Object.assign(new Error('方案版本已更新'), { statusCode: 409 }); return { event_id: args[1], version_id: args[2] }; },
-  }, { getStorageSync: () => 'session-token' });
+  }, { getStorageSync: key => key === 'token' ? 'session-token' : key === 'userInfo' ? { id: 101 } : '' });
   page.onLoad({ pns: 'live-share-token' });
   page._accountToken = 'session-token';
   page._openEventID = 'open-private-token';
@@ -3156,7 +3162,9 @@ test('read receipt version conflict reopens latest content without resending', a
   page._accessVerified = true;
   page.setData({ view: views[0], readAcknowledged: false });
   await page.acknowledgeRead();
-  assert.deepEqual(calls, [['live-share-token', 'open-private-token', 'version-one']]);
+  assert.deepEqual(calls[0].slice(0, 3), ['live-share-token', 'open-private-token', 'version-one']);
+  assert.equal(calls[0][3].actor_id, 101);
+  assert.match(calls[0][3].operation_id, /^project-note-open-/);
   assert.equal(page._openSent, false);
   assert.equal(page.data.view.version.version_id, 'version-two');
   await page.acknowledgeRead();
@@ -3194,12 +3202,40 @@ test('owner confirmation conflict reopens latest content and waits for reconfirm
   page._accessVerified = true;
   page.setData({ view: views[0], canConfirm: true, shareReady: true });
   await page.confirmVersion();
-  assert.deepEqual(calls[0], ['live-share-token', 'project-note-confirm-1', 'version-two']);
+  assert.deepEqual(calls[0].slice(0, 3), ['live-share-token', 'project-note-confirm-1', 'version-two']);
+  assert.equal(calls[0][3].actor_id, 101);
+  assert.match(calls[0][3].operation_id, /^project-note-confirm-/);
   await page.confirmVersion();
-  assert.deepEqual(calls[1], ['live-share-token', 'project-note-confirm-2', 'version-three']);
+  assert.deepEqual(calls[1].slice(0, 3), ['live-share-token', 'project-note-confirm-2', 'version-three']);
+  assert.notEqual(calls[1][3].operation_id, calls[0][3].operation_id);
   assert.equal(calls[1][2], 'version-three');
   assert.equal(page.data.confirmed, true);
   assert.equal(page.data.view.confirmation.version_id, 'version-three');
+});
+
+test('same account background receipt and confirmation success still bind their attempts', async () => {
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [], resolutions: [], can_confirm: true };
+  let finishOpen, finishConfirm;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => view,
+    openSharedProjectNote: () => new Promise(resolve => { finishOpen = resolve; }),
+    mutationKey: () => 'confirm-key',
+    confirmSharedProjectNote: () => new Promise(resolve => { finishConfirm = resolve; return resolve; }),
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view, canConfirm: true, shareReady: true });
+  const openPromise = page.acknowledgeRead();
+  const confirmPromise = page.confirmVersion();
+  page.onHide();
+  finishOpen({ event_id: 'open-one', version_id: 'version-one' });
+  finishConfirm({ confirmation_id: 'confirm-one', version_id: 'version-one' });
+  await Promise.all([openPromise, confirmPromise]);
+  assert.equal(page._openSent, true);
+  assert.equal(page._openSentVersionID, 'version-one');
+  assert.equal(page.data.readAcknowledged, true);
+  assert.equal(page.data.confirmed, true);
+  assert.equal(page.data.busy, false);
 });
 
 test('owner confirmation idempotency conflict stays on the page without reopening or resending', async () => {
@@ -3263,6 +3299,35 @@ test('failed media retry reloads a live pointer that advances during the second 
   await page.retryMediaDownloads();
   assert.equal(downloads, 2);
   assert.equal(reads, 3);
+  assert.equal(page.data.view.version.version_id, 'version-two');
+  assert.equal(page.data.view.version.body, '第二版正文');
+  assert.equal(page.data.media.length, 0);
+  assert.equal(page.data.mediaFailuresCount, 0);
+});
+
+test('media version conflict reloads body and media without retaining stale assets', async () => {
+  const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, feedbacks: [] };
+  const views = [
+    { ...base, version: { version_id: 'version-one', revision: 1, title: '第一版', body_format: 'plain', body: '第一版正文', media: [{ media_id: 'media-one', kind: 'image' }] } },
+    { ...base, version: { version_id: 'version-two', revision: 2, title: '第二版', body_format: 'plain', body: '第二版正文', media: [] } },
+  ];
+  let reads = 0, downloads = 0;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => views[Math.min(reads++, views.length - 1)],
+    downloadSharedProjectNoteMedia: async (_token, id, identity, versionID) => {
+      downloads += 1;
+      assert.equal(versionID, 'version-one');
+      assert.equal(identity.actor_id, 101);
+      throw Object.assign(new Error('方案版本已更新'), { statusCode: 409 });
+    },
+  }, { getStorageSync: key => key === 'token' ? 'session-token' : key === 'userInfo' ? { id: 101 } : '' });
+  page.onLoad({ pns: 'live-share-token' });
+  await page.readSharedView();
+  page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view: views[0], media: [{ media_id: 'media-one', kind: 'image', local_path: '', preview_error: '素材加载失败' }], mediaFailuresCount: 1 });
+  await page.retryMediaDownloads();
+  assert.equal(downloads, 1);
+  assert.equal(reads, 2);
   assert.equal(page.data.view.version.version_id, 'version-two');
   assert.equal(page.data.view.version.body, '第二版正文');
   assert.equal(page.data.media.length, 0);
