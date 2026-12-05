@@ -61,16 +61,17 @@ func TestReadDocumentDefinitionAndArguments(t *testing.T) {
 		args  json.RawMessage
 		valid bool
 	}{
-		"one_page":    {readDocumentArgs(t, id, "[1]"), true},
-		"two_pages":   {readDocumentArgs(t, id, "[2,1]"), true},
-		"whole_range": {readDocumentArgs(t, id, `{"from":1,"to":5}`), true},
-		"empty":       {readDocumentArgs(t, id, "[]"), true}, // empty means every page
-		"not_pdf":     {readDocumentArgs(t, "att_22222222222222222222222222222222", "[1]"), false},
-		"foreign_id":  {readDocumentArgs(t, "att_33333333333333333333333333333333", "[1]"), false},
-		"bad_number":  {readDocumentArgs(t, id, `{"from":0}`), false},
-		"too_many":    {readDocumentArgs(t, id, "[1,2,3,4,5,6,7,8,9,10,11]"), false},
-		"duplicate":   {readDocumentArgs(t, id, "[1,1]"), false},
-		"extra_field": {json.RawMessage(`{"attachment_id":"` + id + `","pages":[1],"prompt":"hi"}`), false},
+		"one_page":         {readDocumentArgs(t, id, "[1]"), true},
+		"two_pages":        {readDocumentArgs(t, id, "[2,1]"), true},
+		"whole_range":      {readDocumentArgs(t, id, `{"from":1,"to":5}`), true},
+		"range_over_pages": {readDocumentArgs(t, id, `{"from":1,"to":20}`), false},
+		"empty":            {readDocumentArgs(t, id, "[]"), true}, // empty means every page
+		"not_pdf":          {readDocumentArgs(t, "att_22222222222222222222222222222222", "[1]"), false},
+		"foreign_id":       {readDocumentArgs(t, "att_33333333333333333333333333333333", "[1]"), false},
+		"bad_number":       {readDocumentArgs(t, id, `{"from":0}`), false},
+		"too_many":         {readDocumentArgs(t, id, "[1,2,3,4,5,6,7,8,9,10,11]"), false},
+		"duplicate":        {readDocumentArgs(t, id, "[1,1]"), false},
+		"extra_field":      {json.RawMessage(`{"attachment_id":"` + id + `","pages":[1],"prompt":"hi"}`), false},
 	} {
 		_, err := tool.parse(readDocumentInvocation(tc.args), 5)
 		if tc.valid && err != nil || !tc.valid && !errors.Is(err, ErrToolResultInvalid) && !errors.Is(err, ErrImageToolInvalid) && err == nil {

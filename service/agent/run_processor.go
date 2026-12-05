@@ -85,10 +85,20 @@ func (p *RunProcessor) Run(ctx context.Context) {
 		go func() {
 			defer group.Done()
 			for ctx.Err() == nil {
-				_, err := p.RunOnce(ctx)
-				if err != nil && ctx.Err() == nil {
-					log.Printf("[AgentRunProcessor] execution error type=%T", err)
-				}
+				// A panic from any tool must not take down this worker (or the
+				// process): the run keeps its lease and is recovered by lease
+				// expiry, exactly as a worker crash would be.
+				func() {
+					defer func() {
+						if recovered := recover(); recovered != nil {
+							log.Printf("[AgentRunProcessor] worker recovered from panic: %v", recovered)
+						}
+					}()
+					_, err := p.RunOnce(ctx)
+					if err != nil && ctx.Err() == nil {
+						log.Printf("[AgentRunProcessor] execution error type=%T", err)
+					}
+				}()
 				timer := time.NewTimer(timing.poll)
 				select {
 				case <-ctx.Done():

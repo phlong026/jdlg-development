@@ -138,7 +138,9 @@ func (t *ReadDocumentTool) parse(in ToolInvocation, totalPages int) (readDocumen
 		}
 		first, err1 := from.Int64()
 		last, err2 := to.Int64()
-		if err1 != nil || err2 != nil || first < 1 || last < first || last-first+1 > maxReadDocumentPages || last > 500 || first > int64(totalPages) {
+		// last must fit this PDF too: a 5-page PDF asked for pages 1-20 must
+		// be refused here, or the render loop below indexes past sizes.
+		if err1 != nil || err2 != nil || first < 1 || last < first || last-first+1 > maxReadDocumentPages || last > 500 || first > int64(totalPages) || last > int64(totalPages) {
 			return out, ErrImageToolInvalid
 		}
 		for page := first; page <= last; page++ {
