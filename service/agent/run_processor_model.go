@@ -50,7 +50,7 @@ func (x *runProcessorExecution) prepareInputs() error {
 	}
 	ctx, stop := x.lease.operation(true, 90*time.Second)
 	defer stop()
-	attachments := make([]AttachmentInput, 0, len(x.state.Attachments))
+	var attachments, images []AttachmentInput
 	for _, ref := range x.state.Attachments {
 		if x.p.files == nil {
 			return &RunProcessorError{Code: "files_unavailable"}
@@ -69,6 +69,19 @@ func (x *runProcessorExecution) prepareInputs() error {
 			hex.EncodeToString(hash[:]) != ref.SHA256 {
 			return &RunProcessorError{Code: "attachment_changed"}
 		}
+		if !x.extended() {
+			attachments = append(attachments, file)
+			continue
+		}
+		// Extended runs keep the context small across many model requests: a
+		// document tool reads PDFs page by page, and images travel as previews.
+		if ref.Kind == "pdf" && x.readsDocuments() {
+			continue
+		}
+		if ref.Kind == "image" {
+			images = append(images, file)
+			continue
+		}
 		attachments = append(attachments, file)
 	}
 	input, text, err := runInitialInput(x.state)
@@ -80,6 +93,13 @@ func (x *runProcessorExecution) prepareInputs() error {
 		return err
 	}
 	input = append(input, raw)
+	if len(images) > 0 {
+		raw, err = BuildResponsesThumbnailMessage(images)
+		if err != nil {
+			return err
+		}
+		input = append(input, raw)
+	}
 	if x.extended() && x.p.Tasks != nil {
 		progress, err := x.taskProgress(ctx)
 		if err != nil {
@@ -135,6 +155,17 @@ func (x *runProcessorExecution) inputFailure(err error) (bool, error) {
 // run gets tool feedback, budget wrap-up and the tool failure protocol; the
 // single-image run keeps its terminal behaviour unchanged.
 func (x *runProcessorExecution) extended() bool { return runExtended(x.state.Tools) }
+
+// readsDocuments reports whether the run may read PDFs through the document
+// tool; only then can a PDF stay out of the model's context.
+func (x *runProcessorExecution) readsDocuments() bool {
+	for _, tool := range x.state.Tools {
+		if tool.Name == "read_document" {
+			return true
+		}
+	}
+	return false
+}
 
 func runToolsClosedInput() json.RawMessage {
 	raw, _ := json.Marshal(map[string]string{"type": "message", "role": "user", "content": runToolsClosedNote})
