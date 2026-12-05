@@ -191,10 +191,19 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	if x.lease.userCancel.Load() {
 		return true, x.toolTerminal(model.AgentRunStatusCancelled, "user_cancelled", step, event)
 	}
-	if failure != "" {
+	var output json.RawMessage
+	if failure == "" {
+		x.state.ToolFailures = 0
+		output, err = BuildResponsesToolOutput(call.CallID, outcome.Output)
+	} else if !x.extended() {
 		return true, x.toolTerminal(model.AgentRunStatusFailed, failure, step, event)
+	} else {
+		// Hand the failure back so the model can correct its arguments or
+		// explain. Progress keeps the failed attempt with its business reason.
+		x.state.ToolFailures++
+		step.ErrorCode, step.ErrorMessage = failure, runProcessorMessage(failure)
+		output, err = buildToolFailureOutput(call.CallID, failure)
 	}
-	output, err := BuildResponsesToolOutput(call.CallID, outcome.Output)
 	if err != nil {
 		return true, x.toolTerminal(model.AgentRunStatusFailed, "tool_result_invalid", step, event)
 	}
@@ -219,6 +228,22 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 }
 
 func validRunChildTaskNo(value string) bool { return len(value) <= 40 && responsesSafeID(value) }
+
+// buildToolFailureOutput hands a failed tool back to the model with fixed
+// business wording only; upstream messages never enter the context.
+func buildToolFailureOutput(callID, code string) (json.RawMessage, error) {
+	retryable := code == "image_arguments_invalid" || code == "drawing_unavailable" || code == "image_generation_failed"
+	payload, err := json.Marshal(struct {
+		Status    string `json:"status"`
+		ErrorCode string `json:"error_code"`
+		Message   string `json:"message"`
+		Retryable bool   `json:"retryable"`
+	}{Status: "failed", ErrorCode: code, Message: runProcessorMessage(code), Retryable: retryable})
+	if err != nil {
+		return nil, err
+	}
+	return BuildResponsesToolOutput(callID, payload)
+}
 
 func (x *runProcessorExecution) toolTerminal(status, code string, step *model.AgentRunStep, event model.AgentEventInput) error {
 	return x.save(model.AgentRunCheckpoint{Status: status, Stage: step.StepCode, Step: step, ErrorCode: code,

@@ -115,7 +115,8 @@ func TestAgentRunProcessorBudgetFollowsTheFrozenToolSet(t *testing.T) {
 		f := newProcessorTestFixture(t, registryTestPair(t, &reached))
 		maxOutput := int64(0)
 		f.responder.fn = responder(&maxOutput)
-		assertRun(t, f, &reached, model.AgentRunStatusFailed, "model_call_limit", 3, 3)
+		// The last allowed request cannot use a tool result, so its call is not started.
+		assertRun(t, f, &reached, model.AgentRunStatusFailed, "model_call_limit", 3, 2)
 	})
 	t.Run("legacy_run_ignores_extended_limits", func(t *testing.T) {
 		t.Setenv("AGENT_RUN_MAX_TOOL_CALLS", "12")

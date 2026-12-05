@@ -41,6 +41,14 @@ type RunProcessorError struct{ Code string }
 
 func (e *RunProcessorError) Error() string { return "Agent 任务处理暂不可用" }
 
+// runMaxToolFailures caps consecutive tool failures before the model must stop
+// calling tools and answer in text.
+const runMaxToolFailures = 4
+
+// runToolsClosedNote is appended to the input when the run may no longer
+// execute tools, so the model reports progress instead of starting new work.
+const runToolsClosedNote = "（系统提示：本轮已不能再调用工具。请不要调用任何工具，直接根据已有结果向用户说明：完成了什么、哪些没有完成或失败及原因、用户接下来可以怎么做。）"
+
 type runProcessorTiming struct{ lease, renew, poll time.Duration }
 
 func (p *RunProcessor) timing() runProcessorTiming {

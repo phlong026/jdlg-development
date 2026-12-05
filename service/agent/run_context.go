@@ -215,6 +215,10 @@ func validateRunExecutionContext(state *RunExecutionContext) error {
 	if _, err := validateCatalogEntry(&state.Selection.Catalog); err != nil || !state.Selection.Catalog.IsEnabled || state.Selection.Catalog.APIConfigID == nil || state.Selection.ProviderFingerprint == "" {
 		return ErrRunContextInvalid
 	}
+	// Only a run with tools beyond the image tool hands failures back to the model.
+	if state.ToolFailures > runMaxToolFailures || !runExtended(state.Tools) && (state.ToolFailures != 0 || state.ToolsClosed) {
+		return ErrRunContextInvalid
+	}
 	var size uint64
 	seen := map[string]bool{}
 	for _, ref := range state.Attachments {

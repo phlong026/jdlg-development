@@ -64,23 +64,27 @@ type RunResponseCheckpoint struct {
 // Replay holds only model output and tool output items. File input data URLs are
 // rebuilt from immutable owned references and are never persisted in this blob.
 type RunExecutionContext struct {
-	Version                   int                    `json:"version"`
-	Phase                     string                 `json:"phase"`
-	Selection                 ModelSelection         `json:"selection"`
-	Prompt                    string                 `json:"prompt"`
-	Attachments               []RunAttachmentRef     `json:"attachments"`
-	SourceArtifactID          string                 `json:"source_artifact_id,omitempty"`
-	SourceArtifactDescription string                 `json:"source_artifact_description,omitempty"`
-	History                   []RunHistoryMessage    `json:"history"`
-	SummaryJSON               string                 `json:"summary_json,omitempty"`
-	Tools                     []RunToolDefinition    `json:"tools"`
-	Replay                    []json.RawMessage      `json:"replay"`
-	RequestSeq                uint32                 `json:"request_seq"`
-	SafeRetryCount            uint32                 `json:"safe_retry_count"`
-	ToolCount                 uint32                 `json:"tool_count"`
-	ToolIndex                 int                    `json:"tool_index"`
-	Pending                   *RunResponseCheckpoint `json:"pending,omitempty"`
-	VisibleText               string                 `json:"visible_text"`
+	Version                   int                 `json:"version"`
+	Phase                     string              `json:"phase"`
+	Selection                 ModelSelection      `json:"selection"`
+	Prompt                    string              `json:"prompt"`
+	Attachments               []RunAttachmentRef  `json:"attachments"`
+	SourceArtifactID          string              `json:"source_artifact_id,omitempty"`
+	SourceArtifactDescription string              `json:"source_artifact_description,omitempty"`
+	History                   []RunHistoryMessage `json:"history"`
+	SummaryJSON               string              `json:"summary_json,omitempty"`
+	Tools                     []RunToolDefinition `json:"tools"`
+	Replay                    []json.RawMessage   `json:"replay"`
+	RequestSeq                uint32              `json:"request_seq"`
+	SafeRetryCount            uint32              `json:"safe_retry_count"`
+	ToolCount                 uint32              `json:"tool_count"`
+	ToolIndex                 int                 `json:"tool_index"`
+	// ToolFailures counts consecutive failed tool calls; ToolsClosed marks a run
+	// that may no longer execute tools and must answer in text.
+	ToolFailures uint32                 `json:"tool_failures,omitempty"`
+	ToolsClosed  bool                   `json:"tools_closed,omitempty"`
+	Pending      *RunResponseCheckpoint `json:"pending,omitempty"`
+	VisibleText  string                 `json:"visible_text"`
 }
 
 type RunModelCatalog interface {

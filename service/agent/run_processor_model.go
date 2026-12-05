@@ -105,16 +105,50 @@ func (x *runProcessorExecution) inputFailure(err error) (bool, error) {
 	return true, x.finish(model.AgentRunStatusFailed, code, runStandardStep(x.lease.claim.Run.CurrentStage, "failed"))
 }
 
-func (x *runProcessorExecution) request() ResponsesRequest {
-	input := make([]json.RawMessage, 0, len(x.prepared)+len(x.state.Replay))
+// extended reports whether the run froze a tool beyond the image tool. Such a
+// run gets tool feedback, budget wrap-up and the tool failure protocol; the
+// single-image run keeps its terminal behaviour unchanged.
+func (x *runProcessorExecution) extended() bool { return runExtended(x.state.Tools) }
+
+func runToolsClosedInput() json.RawMessage {
+	raw, _ := json.Marshal(map[string]string{"type": "message", "role": "user", "content": runToolsClosedNote})
+	return raw
+}
+
+// toolsClosedReason reports why the run may no longer execute tools: "" while
+// tools remain available.
+func (x *runProcessorExecution) toolsClosedReason() string {
+	if !x.extended() {
+		return ""
+	}
+	switch {
+	case x.state.ToolsClosed, int(x.state.ToolCount) >= x.budget.toolCalls:
+		return "tool_limit"
+	case int(x.state.ToolFailures) >= runMaxToolFailures:
+		return "tool_failed"
+	}
+	return ""
+}
+
+// request builds the next model input. The closing note goes last so the
+// cached prefix of every earlier request stays identical.
+func (x *runProcessorExecution) request(closed bool) ResponsesRequest {
+	input := make([]json.RawMessage, 0, len(x.prepared)+len(x.state.Replay)+1)
 	input = append(input, x.prepared...)
 	input = append(input, x.state.Replay...)
+	if closed {
+		input = append(input, runToolsClosedInput())
+	}
 	tools := make([]ToolDefinition, 0, len(x.state.Tools))
 	for _, def := range x.state.Tools {
 		tools = append(tools, ToolDefinition{Name: def.Name, Description: def.Description, Parameters: def.Parameters})
 	}
+	instructions := runModelInstructions
+	if x.extended() {
+		instructions += runModelInstructionsTools
+	}
 	return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, InputItems: input, Tools: tools, MaxOutputTokens: x.budget.outputTokens,
-		Instructions: runModelInstructions}
+		Instructions: instructions}
 }
 
 func (x *runProcessorExecution) callModel() (bool, error) {
@@ -136,7 +170,9 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	if err := x.prepareInputs(); err != nil {
 		return x.inputFailure(err)
 	}
-	req := x.request()
+	// The last allowed request cannot use a tool result, so it closes tools too.
+	closed := x.toolsClosedReason() != "" || x.extended() && int(x.state.RequestSeq)+1 >= x.budget.modelRequests
+	req := x.request(closed)
 	// Reject local serialization/size/schema failures before the paid-request
 	// journal marker. SDK still repeats these checks at the transport boundary.
 	if _, _, err := buildResponsesParams(req); err != nil {
@@ -338,8 +374,26 @@ func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
 		}
 	}
 	if len(pending.ToolCalls) > 0 {
+		if reason := x.toolsClosedReason(); reason != "" {
+			return true, x.finish(model.AgentRunStatusFailed, reason, nil)
+		}
+		if x.extended() && int(x.state.RequestSeq) >= x.budget.modelRequests {
+			return true, x.finish(model.AgentRunStatusFailed, "model_call_limit", nil)
+		}
 		if len(pending.ToolCalls) > x.budget.toolCalls-int(x.state.ToolCount) {
-			return true, x.finish(model.AgentRunStatusFailed, "tool_limit", nil)
+			if !x.extended() {
+				return true, x.finish(model.AgentRunStatusFailed, "tool_limit", nil)
+			}
+			// Budget spent: do not start work whose result could not be used.
+			// The next request carries the closing note instead.
+			x.state.ToolsClosed, x.state.Phase, x.state.Pending = true, RunPhaseModelReady, nil
+			if err := x.save(model.AgentRunCheckpoint{Status: x.modelStatus(), Stage: x.modelStage()}, true); err != nil {
+				if errors.Is(err, ErrRunContextInvalid) {
+					return true, x.finish(model.AgentRunStatusFailed, "context_limit", nil)
+				}
+				return true, err
+			}
+			return false, nil
 		}
 		if !x.validNewToolCalls() {
 			return true, x.finish(model.AgentRunStatusFailed, "protocol_error", nil)
