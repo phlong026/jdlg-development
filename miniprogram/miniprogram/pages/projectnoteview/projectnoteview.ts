@@ -345,16 +345,21 @@ Page({
     if (this._openSent || !this.data.view || this._accessVerified === false || !this._accountToken || this._accountToken !== String(wx.getStorageSync('token') || '')) return;
     const accountToken = this._accountToken, openEventID = this._openEventID;
     if (this._openPending && this._openPending.accountToken === accountToken && this._openPending.eventID === openEventID) return this._openPending.promise;
-    const epoch = this._epoch, attempt = { accountToken, eventID: openEventID, promise: null };
+    let epoch = this._epoch; const attempt = { accountToken, eventID: openEventID, promise: null };
     attempt.promise = (async () => {
       for (let retry = 0; retry < 2; retry += 1) {
         try {
-          await api.openSharedProjectNote(this._shareToken, openEventID);
+          await api.openSharedProjectNote(this._shareToken, openEventID, this.data.view.version.version_id);
           if (this.current(epoch) && this._accountToken === accountToken && this._openEventID === openEventID) this._openSent = true;
           return;
         } catch (error) {
           if (!this.current(epoch)) return;
-          if ([401, 403, 404].includes(Number(error && error.statusCode))) { await this.readerFailure(error, '回执发送失败，可重试'); return; }
+          const status = Number(error && error.statusCode);
+          if ([401, 403, 404].includes(status)) { await this.readerFailure(error, '回执发送失败，可重试'); return; }
+          if (status === 409) {
+            await this.revalidateShared();
+            epoch = this._epoch;
+          }
         }
       }
     })();
@@ -374,30 +379,59 @@ Page({
   },
   async submitFeedback() {
     const text = this.data.feedbackText.trim();
+    const satisfaction = this.data.satisfaction;
     if (!text || this.data.busy || !this.data.view || this._accessVerified === false) return;
     const shareID = String(this.data.view.share && this.data.view.share.share_id || '');
-    const versionID = String(this.data.view.version && this.data.view.version.version_id || '');
-    const signature = [shareID, versionID, text, this.data.satisfaction].join('\n');
-    if (!this._feedbackAttempt || this._feedbackAttempt.signature !== signature) this._feedbackAttempt = { signature, text, key: api.mutationKey('project-note-feedback') };
-    const attempt = this._feedbackAttempt;
-    const epoch = this._epoch; this.setData({ busy: true, notice: '', error: '' });
+    let epoch = this._epoch; this.setData({ busy: true, notice: '', error: '' });
     try {
-      const feedback = await api.addSharedProjectNoteFeedback(this._shareToken, text, attempt.key, this.data.satisfaction);
+      for (let retry = 0; retry < 2; retry += 1) {
+        const submittedVersionID = String(this.data.view.version.version_id || '');
+        const signature = [shareID, submittedVersionID, text, satisfaction].join('\n');
+        if (!this._feedbackAttempt || this._feedbackAttempt.signature !== signature) this._feedbackAttempt = { signature, text, key: api.mutationKey('project-note-feedback') };
+        const attempt = this._feedbackAttempt;
+        this.setData({ busy: true });
+        const feedback = await api.addSharedProjectNoteFeedback(this._shareToken, text, attempt.key, satisfaction, submittedVersionID);
+        if (!this.current(epoch)) return;
+        const view = Object.assign({}, this.data.view, { feedbacks: [...(this.data.view.feedbacks || []), feedback] });
+        const sameAttempt = this._feedbackAttempt === attempt;
+        if (sameAttempt) this._feedbackAttempt = null;
+        this.setData(Object.assign({ view, feedbackRows: feedbackRows(view), busy: false, notice: '反馈已提交给设计师。' }, sameAttempt ? { feedbackText: '', satisfaction: '' } : {}));
+        return;
+      }
+    } catch (error) {
       if (!this.current(epoch)) return;
-      const view = Object.assign({}, this.data.view, { feedbacks: [...(this.data.view.feedbacks || []), feedback] });
-      const sameAttempt = this._feedbackAttempt === attempt;
-      if (sameAttempt) this._feedbackAttempt = null;
-      this.setData(Object.assign({ view, feedbackRows: feedbackRows(view), busy: false, notice: '反馈已提交给设计师。' }, sameAttempt ? { feedbackText: '', satisfaction: '' } : {}));
-    } catch (error) { if (this.current(epoch)) await this.readerFailure(error, '反馈提交失败'); }
+      if (Number(error.statusCode) === 409) {
+        await this.revalidateShared();
+        epoch = this._epoch;
+        if (this.current(epoch) && this.data.view) {
+          this.setData({ feedbackText: text, satisfaction });
+          return this.submitFeedback();
+        }
+        return;
+      }
+      await this.readerFailure(error, '反馈提交失败');
+    }
   },
   async confirmVersion() {
     if (!this.data.canConfirm || this.data.confirmed || this.data.busy || !this.data.view || this._accessVerified === false) return;
-    const epoch = this._epoch; this.setData({ busy: true, notice: '' });
+    let epoch = this._epoch; this.setData({ busy: true, notice: '' });
     try {
-      const confirmation = await api.confirmSharedProjectNote(this._shareToken, api.mutationKey('project-note-confirm'), this.data.view.version.version_id);
+      for (let retry = 0; retry < 2; retry += 1) {
+        const confirmation = await api.confirmSharedProjectNote(this._shareToken, api.mutationKey('project-note-confirm'), this.data.view.version.version_id);
+        if (!this.current(epoch)) return;
+        this.setData({ view: Object.assign({}, this.data.view, { confirmation }), confirmed: true, busy: false, notice: '已确认当前固定版本。设计师后续新版本需另行确认。' });
+        return;
+      }
+    } catch (error) {
       if (!this.current(epoch)) return;
-      this.setData({ view: Object.assign({}, this.data.view, { confirmation }), confirmed: true, busy: false, notice: '已确认当前固定版本。设计师后续新版本需另行确认。' });
-    } catch (error) { if (this.current(epoch)) await this.readerFailure(error, '版本确认失败'); }
+      if (Number(error.statusCode) === 409) {
+        await this.revalidateShared();
+        epoch = this._epoch;
+        if (this.current(epoch) && this.data.view && this.data.canConfirm && !this.data.confirmed) return this.confirmVersion();
+        return;
+      }
+      await this.readerFailure(error, '版本确认失败');
+    }
   },
   async exportSharedProjectNoteWord() {
     if (!this.data.view || this.data.busy || this._accessVerified === false) return;

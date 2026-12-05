@@ -584,14 +584,34 @@ func TestProjectNoteRoutesSeparateManagerAndInvitedAccount(t *testing.T) {
 	if viewRec.Code != http.StatusOK || view.Version.ID != version.ID || view.Version.Body != "固定方案一" {
 		t.Fatalf("shared view = %d %s", viewRec.Code, viewRec.Body.String())
 	}
+	emptyVersion := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/open", map[string]any{"event_id": "open-empty-version", "acknowledged": true, "version_id": ""})
+	if emptyVersion.Code != http.StatusBadRequest {
+		t.Fatalf("empty open version = %d %s", emptyVersion.Code, emptyVersion.Body.String())
+	}
+	emptyFeedback := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/feedback", map[string]any{"text": "请调整", "idempotency_key": "empty-feedback", "version_id": ""})
+	if emptyFeedback.Code != http.StatusBadRequest {
+		t.Fatalf("empty feedback version = %d %s", emptyFeedback.Code, emptyFeedback.Body.String())
+	}
+	emptyConfirm := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{"idempotency_key": "empty-confirm", "version_id": ""})
+	if emptyConfirm.Code != http.StatusBadRequest {
+		t.Fatalf("empty confirm version = %d %s", emptyConfirm.Code, emptyConfirm.Body.String())
+	}
+	staleOpen := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/open", map[string]any{"event_id": "open-stale-version", "acknowledged": true, "version_id": "stale-version-000001"})
+	if staleOpen.Code != http.StatusConflict {
+		t.Fatalf("stale open version = %d %s", staleOpen.Code, staleOpen.Body.String())
+	}
+	versionedOpen := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/open", map[string]any{"event_id": "open-stale-version", "acknowledged": true, "version_id": version.ID})
+	if versionedOpen.Code != http.StatusOK {
+		t.Fatalf("versioned open retry = %d %s", versionedOpen.Code, versionedOpen.Body.String())
+	}
 	feedback := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/feedback", map[string]any{"text": "请调整门厅", "idempotency_key": "feedback-route-1"})
 	if feedback.Code != http.StatusOK {
 		t.Fatal(feedback.Code, feedback.Body.String())
 	}
 	feedbackValue := projectNoteData[tracking.ProjectNoteFeedback](t, feedback)
 	missingVersion := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{"idempotency_key": "confirm-route-missing-version"})
-	if missingVersion.Code != http.StatusBadRequest {
-		t.Fatalf("confirm without version = %d %s", missingVersion.Code, missingVersion.Body.String())
+	if missingVersion.Code != http.StatusOK || projectNoteData[tracking.ProjectNoteConfirmation](t, missingVersion).VersionID != version.ID {
+		t.Fatalf("legacy confirm without version = %d %s", missingVersion.Code, missingVersion.Body.String())
 	}
 	staleVersion := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{"idempotency_key": "confirm-route-stale-version", "version_id": "stale-version-000001"})
 	if staleVersion.Code != http.StatusConflict {

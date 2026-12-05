@@ -3093,14 +3093,11 @@ Page({
         attempt.version = version;
       }
       let share = attempt.share;
-      const active = this.data.activeShare;
       const shareActive = item => !!item && item.version_id === version.version_id && !item.revoked
         && (!item.expires_at || new Date(item.expires_at).getTime() > Date.now());
       const shareUsable = item => shareActive(item) && !!item.share_token;
       if (shareActive(share) && !share.share_token) throw new Error('分享已创建，但本机入口凭证已丢失。请到版本管理中明确恢复，系统不会自动新建或撤回分享。');
       if (share && !shareUsable(share)) share = null;
-      if (!share && shareActive(active) && !active.share_token) throw new Error('已有有效分享，但本机入口凭证已丢失。请到版本管理中明确恢复，系统不会自动新建或撤回分享。');
-      if (!share && shareUsable(active)) share = active;
       if (!share) share = await api.createProjectNoteShare(version.version_id, attempt.expiresAt, attempt.shareKey);
       if (!this.sendOperationCurrent(launch, true)) { this.stopStaleSend(launch); return; }
       attempt.share = share;

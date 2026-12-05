@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -451,6 +452,10 @@ func TestProjectNoteLiveShareAdvancesWhenAnotherNoteIsCurrent(t *testing.T) {
 	if _, err = s.ProjectNoteFreezeVersion(ctx, designer, noteB.ID, noteB.Revision); err != nil {
 		t.Fatal(err)
 	}
+	before, err := s.ProjectNoteGetProject(ctx, designer, project.ID)
+	if err != nil || before.CurrentVersionID == "" || before.Status == "" {
+		t.Fatalf("load cross-note baseline: %#v %v", before, err)
+	}
 	savedA, err := s.ProjectNoteSaveNote(ctx, designer, noteA.ID, ProjectNoteDraft{Title: "方案A2", Body: "方案A2正文", BodyFormat: "plain"}, noteA.Revision)
 	if err != nil {
 		t.Fatal(err)
@@ -458,6 +463,10 @@ func TestProjectNoteLiveShareAdvancesWhenAnotherNoteIsCurrent(t *testing.T) {
 	view, err := s.ProjectNoteReadShare(ctx, liveShare.Token, 101)
 	if err != nil || view.Version.NoteID != noteA.ID || view.Version.Revision != savedA.Revision || view.Version.Title != "方案A2" {
 		t.Fatalf("live share did not follow saved note: %#v %v", view, err)
+	}
+	after, err := s.ProjectNoteGetProject(ctx, designer, project.ID)
+	if err != nil || after.CurrentVersionID != before.CurrentVersionID || after.Status != before.Status || after.Revision != before.Revision {
+		t.Fatalf("live note save changed project proposal: before=%#v after=%#v err=%v", before, after, err)
 	}
 }
 
@@ -506,7 +515,11 @@ func TestProjectNoteLiveShareConfirmationDoesNotConfirmLaterVersion(t *testing.T
 	if err != nil || first.VersionID != version.ID {
 		t.Fatalf("confirm live version: %#v %v", first, err)
 	}
-	updated, err := s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "更新版", Body: "更新后的方案", BodyFormat: "plain"}, note.Revision)
+	beforeSave, err := s.ProjectNoteGetProject(ctx, designer, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "更新版", Body: "更新后的方案", BodyFormat: "plain"}, note.Revision)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -515,11 +528,11 @@ func TestProjectNoteLiveShareConfirmationDoesNotConfirmLaterVersion(t *testing.T
 		t.Fatal("stale live confirmation replayed as latest-version confirmation")
 	}
 	current, err := s.ProjectNoteGetProject(ctx, designer, project.ID)
-	if err != nil || current.CurrentVersionID == version.ID || current.Status == ProjectNoteProjectStatusConfirmed {
-		t.Fatalf("latest version became confirmed by stale replay: %#v %v", current, err)
+	if err != nil || current.CurrentVersionID != version.ID || current.Status != ProjectNoteProjectStatusConfirmed {
+		t.Fatalf("live save reset the previously confirmed proposal: %#v %v", current, err)
 	}
-	if current.Revision <= updated.Revision {
-		t.Fatalf("latest revision missing: %#v", current)
+	if current.Revision != beforeSave.Revision {
+		t.Fatalf("live save advanced project proposal revision: before=%d after=%d", beforeSave.Revision, current.Revision)
 	}
 }
 
@@ -1075,5 +1088,250 @@ func TestNonmemberShareReceiptKeepsNotificationEligibilityUntilShareRevoked(t *t
 	}
 	if ok, err := s.ProjectNoteNoticeEligible(ctx, fact.ID, designer.Actor, "owner-a"); err != nil || ok {
 		t.Fatalf("revoked share retained notice: %v %v", ok, err)
+	}
+}
+
+type projectNoteGetFailureStore struct {
+	*memoryStore
+	kind string
+}
+
+type projectNoteGetFailureRepo struct {
+	Repository
+	store *projectNoteGetFailureStore
+}
+
+func (r projectNoteGetFailureRepo) Get(kind, id string) (Record, error) {
+	if kind == r.store.kind {
+		return Record{}, errors.New("active link read failed")
+	}
+	return r.Repository.Get(kind, id)
+}
+
+func (s *projectNoteGetFailureStore) Transaction(ctx context.Context, tenant string, fn func(Repository) error) error {
+	return s.memoryStore.Transaction(ctx, tenant, func(r Repository) error {
+		return fn(projectNoteGetFailureRepo{Repository: r, store: s})
+	})
+}
+
+func TestProjectNoteLatestFrozenVersionPrefersNewestEqualRevision(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	project, note, version, _ := seedProjectNote(t, s, designer, 101)
+	newest := ProjectNoteVersion{ID: "version-equal-newest", ProjectID: project.ID, NoteID: note.ID, Revision: version.Revision, Title: "同号新快照", BodyFormat: "plain", FrozenAt: s.Now().Add(time.Minute)}
+	err := s.Store.Transaction(ctx, s.Config.Tenant, func(r Repository) error {
+		return r.Insert(projectNoteRecord(projectNoteVersionKind, newest.ID, project.Owner, newest.FrozenAt, newest, projectNoteActorKey(designer.Actor), project.ID, note.ID, ""))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	share, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "latest-equal-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.ProjectNoteReadShare(ctx, share.Token, 101)
+	if err != nil || view.Version.ID != newest.ID || view.Version.Title != "同号新快照" {
+		t.Fatalf("ascending scan chose an older equal revision: %#v %v", view, err)
+	}
+}
+
+func TestProjectNoteActiveLinkReadFailureRollsBackSave(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	_, note, version, _ := seedProjectNote(t, s, designer, 101)
+	if _, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "rollback-live-key"); err != nil {
+		t.Fatal(err)
+	}
+	base := note.Revision
+	baseTitle := note.Title
+	s.Store = &projectNoteGetFailureStore{memoryStore: s.Store.(*memoryStore), kind: projectNoteLiveLinkKind}
+	draft := ProjectNoteDraft{Title: "保存中", Body: "正文", BodyFormat: "plain"}
+	if _, err := s.ProjectNoteSaveNote(ctx, designer, note.ID, draft, base); err == nil || err.Error() != "active link read failed" {
+		t.Fatalf("save ignored active-link read failure: %v", err)
+	}
+	s.Store = s.Store.(*projectNoteGetFailureStore).memoryStore
+	stored, err := s.ProjectNoteGetNote(ctx, designer, note.ProjectID, note.ID)
+	if err != nil || stored.Revision != base || stored.Title != baseTitle {
+		t.Fatalf("failed active-link read committed a draft: %#v %v", stored, err)
+	}
+}
+
+func TestProjectNoteMalformedActiveLinkFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	project, note, version, _ := seedProjectNote(t, s, designer, 101)
+	liveShare, shareErr := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "malformed-live-key")
+	if shareErr != nil {
+		t.Fatal(shareErr)
+	}
+	err := s.Store.Transaction(ctx, s.Config.Tenant, func(r Repository) error {
+		row, err := r.Get(projectNoteLiveLinkKind, projectNoteLiveLinkID(note.ID, liveShare.ID))
+		if err != nil {
+			return err
+		}
+		row.Payload = []byte("{broken")
+		return r.Put(row)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := note.Revision
+	if _, err = s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "新题", Body: "新正文", BodyFormat: "plain"}, base); err == nil || !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("malformed live pointer did not fail closed: %v", err)
+	}
+	stored, err := s.ProjectNoteGetNote(ctx, designer, note.ProjectID, note.ID)
+	if err != nil || stored.Revision != base {
+		t.Fatalf("malformed live pointer committed a draft: %#v %v", stored, err)
+	}
+	if _, err = s.ProjectNoteReadShare(ctx, liveShare.Token, 101); err == nil {
+		t.Fatal("malformed live pointer remained readable")
+	}
+	_ = project
+	_ = version
+}
+
+func TestProjectNoteActiveLiveQuotaCountsAndRevocationReleases(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	_, note, version, _ := seedProjectNote(t, s, designer, 101)
+	first, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "quota-key-001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := 2; index <= projectNoteMaxLiveShares; index++ {
+		_, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), fmt.Sprintf("quota-key-%03d", index))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "quota-key-over-limit"); err == nil {
+		t.Fatal("active live-share quota was not enforced")
+	}
+	if _, err := s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "超限保存", Body: "正文", BodyFormat: "plain"}, note.Revision); err == nil {
+		t.Fatal("live save quota was not enforced")
+	}
+	if err = s.ProjectNoteRevokeShare(ctx, designer, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "释放后保存", Body: "新正文", BodyFormat: "plain"}, note.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newShare, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "quota-key-after-release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail, err := s.ProjectNoteGetProjectDetail(ctx, designer, saved.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectNoteReadShare(ctx, first.Token, 101); err == nil {
+		t.Fatal("revoked live link remained accessible")
+	}
+	if _, err = s.ProjectNoteReadShare(ctx, newShare.Token, 101); err != nil {
+		t.Fatalf("new live link inaccessible after quota release: %v", err)
+	}
+	if len(detail.Versions) < 2 {
+		t.Fatalf("revocation removed immutable version history: %#v", detail)
+	}
+}
+
+func TestProjectNoteExpiredAndRevokedMediaRemainClosed(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	project, err := s.ProjectNoteCreateProject(ctx, designer, ProjectNoteProjectInput{Name: "媒体边界", Owner: "owner-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cover := Asset{ID: "media-boundary-cover", Kind: "image", URL: projectNoteMediaURL(project.ID, "media-boundary-cover"), Width: 800, Height: 600, MIME: "image/png"}
+	seedProjectNoteMediaRecord(t, s, project, cover)
+	version := freezeProjectNoteWithMedia(t, s, designer, project, "媒体方案", cover.ID, nil)
+	share, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "media-boundary-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ProjectNoteReadShareMedia(ctx, share.Token, 101, cover.ID); err != nil {
+		t.Fatal(err)
+	}
+	err = s.Store.Transaction(ctx, s.Config.Tenant, func(r Repository) error {
+		row, err := r.Get(projectNoteShareKind, hash(share.Token))
+		if err != nil {
+			return err
+		}
+		var stored projectNoteShareRecord
+		if err = json.Unmarshal(row.Payload, &stored); err != nil {
+			return err
+		}
+		stored.ExpiresAt = s.Now().Add(-time.Minute)
+		row.Payload = marshal(stored)
+		return r.Put(row)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectNoteReadShareMedia(ctx, share.Token, 101, cover.ID); err == nil {
+		t.Fatal("expired share media remained accessible")
+	}
+	if err = s.ProjectNoteRevokeShare(ctx, designer, share.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectNoteReadShareMedia(ctx, share.Token, 101, cover.ID); err == nil {
+		t.Fatal("revoked share media remained accessible")
+	}
+}
+
+func TestProjectNoteVersionBindingCompatibilityAndRefresh(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	project, note, version, share := seedProjectNote(t, s, designer, 101)
+	liveShare, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "version-binding-live-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	share = liveShare
+	if err := s.ProjectNoteSetConfirmer(ctx, designer, project.ID, 101); err != nil {
+		t.Fatal(err)
+	}
+	empty := ""
+	if _, err := s.ProjectNoteOpenShareWithVersion(ctx, share.Token, 101, "empty-open-event", &empty); err == nil {
+		t.Fatal("explicit empty open version was accepted")
+	}
+	if _, err := s.ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx, share.Token, 101, "请调整", "", "empty-feedback-key", &empty); err == nil {
+		t.Fatal("explicit empty feedback version was accepted")
+	}
+	if _, err := s.ProjectNoteConfirmShareWithVersion(ctx, share.Token, 101, "empty-confirm-key", &empty); err == nil {
+		t.Fatal("explicit empty confirm version was accepted")
+	}
+	if _, err := s.ProjectNoteOpenShare(ctx, share.Token, 101, "legacy-open"); err != nil {
+		t.Fatalf("legacy open failed: %v", err)
+	}
+	if _, err := s.ProjectNoteAddFeedback(ctx, share.Token, 101, "旧客户端反馈", "legacy-feedback-key"); err != nil {
+		t.Fatalf("legacy feedback failed: %v", err)
+	}
+	if _, err := s.ProjectNoteConfirmShare(ctx, share.Token, 101, "legacy-confirm-key", version.ID); err != nil {
+		t.Fatalf("legacy confirm failed: %v", err)
+	}
+	updated, err := s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "新版", Body: "新版正文", BodyFormat: "plain"}, note.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := s.ProjectNoteReadShare(ctx, share.Token, 101)
+	if err != nil || fresh.Version.Revision != updated.Revision {
+		t.Fatalf("read latest version after save: %#v %v", fresh, err)
+	}
+	stale := version.ID
+	if _, err := s.ProjectNoteOpenShareWithVersion(ctx, share.Token, 101, "stale-open-event", &stale); err == nil {
+		t.Fatal("stale open version was accepted")
+	}
+	if _, err := s.ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx, share.Token, 101, "旧版反馈", "", "stale-feedback-key", &stale); err == nil {
+		t.Fatal("stale feedback version was accepted")
+	}
+	fact, err := s.ProjectNoteOpenShareWithVersion(ctx, share.Token, 101, "stale-open-event", &fresh.Version.ID)
+	if err != nil || fact.VersionID != fresh.Version.ID {
+		t.Fatalf("client did not reopen latest version for receipt: %#v %v", fact, err)
+	}
+	feedback, err := s.ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx, share.Token, 101, "新版反馈", "", "fresh-feedback-key", &fresh.Version.ID)
+	if err != nil || feedback.VersionID != fresh.Version.ID {
+		t.Fatalf("client did not resubmit feedback with new version: %#v %v", feedback, err)
 	}
 }

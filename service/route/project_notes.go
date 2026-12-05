@@ -403,8 +403,9 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 	})
 	root.POST("/shared/:token/open", func(c *gin.Context) {
 		var input struct {
-			EventID      string `json:"event_id"`
-			Acknowledged bool   `json:"acknowledged"`
+			EventID      string  `json:"event_id"`
+			Acknowledged bool    `json:"acknowledged"`
+			VersionID    *string `json:"version_id"`
 		}
 		if !projectNoteBind(c, &input) {
 			return
@@ -413,30 +414,31 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "请主动确认后再告知设计师"})
 			return
 		}
-		out, err := svc.ProjectNoteOpenShare(c.Request.Context(), c.Param("token"), deps.actor(c), input.EventID)
+		out, err := svc.ProjectNoteOpenShareWithVersion(c.Request.Context(), c.Param("token"), deps.actor(c), input.EventID, input.VersionID)
 		trackingResponse(c, out, err)
 	})
 	root.POST("/shared/:token/feedback", func(c *gin.Context) {
 		var input struct {
-			Text           string `json:"text"`
-			Satisfaction   string `json:"satisfaction"`
-			IdempotencyKey string `json:"idempotency_key"`
+			Text           string  `json:"text"`
+			Satisfaction   string  `json:"satisfaction"`
+			IdempotencyKey string  `json:"idempotency_key"`
+			VersionID      *string `json:"version_id"`
 		}
 		if !projectNoteBind(c, &input) {
 			return
 		}
-		out, err := svc.ProjectNoteAddFeedbackWithSatisfaction(c.Request.Context(), c.Param("token"), deps.actor(c), input.Text, input.Satisfaction, input.IdempotencyKey)
+		out, err := svc.ProjectNoteAddFeedbackWithSatisfactionAndVersion(c.Request.Context(), c.Param("token"), deps.actor(c), input.Text, input.Satisfaction, input.IdempotencyKey, input.VersionID)
 		trackingResponse(c, out, err)
 	})
 	root.POST("/shared/:token/confirm", func(c *gin.Context) {
 		var input struct {
-			IdempotencyKey string `json:"idempotency_key"`
-			VersionID      string `json:"version_id"`
+			IdempotencyKey string  `json:"idempotency_key"`
+			VersionID      *string `json:"version_id"`
 		}
 		if !projectNoteBind(c, &input) {
 			return
 		}
-		out, err := svc.ProjectNoteConfirmShare(c.Request.Context(), c.Param("token"), deps.actor(c), input.IdempotencyKey, input.VersionID)
+		out, err := svc.ProjectNoteConfirmShareWithVersion(c.Request.Context(), c.Param("token"), deps.actor(c), input.IdempotencyKey, input.VersionID)
 		trackingResponse(c, out, err)
 	})
 	root.Match([]string{http.MethodGet, http.MethodHead}, "/shared/:token/media/:id", func(c *gin.Context) {
