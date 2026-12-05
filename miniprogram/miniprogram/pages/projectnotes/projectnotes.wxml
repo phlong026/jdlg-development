@@ -95,7 +95,7 @@
           </scroll-view>
           <view wx:if="{{mediaUploadFailures.length}}" class="material-errors"><text wx:for="{{mediaUploadFailures}}" wx:key="tempFilePath" class="media-failure-line">{{item.name}}：{{item.message}}</text><button class="text-button" bindtap="retryNoteMediaFailures" disabled="{{busy}}">{{mediaRetryLabel}}</button></view>
           <view wx:if="{{mediaPermissionDenied}}" class="material-errors"><button class="text-button" bindtap="openMediaSettings">去设置开启权限</button></view>
-          <view wx:if="{{!bodyReadOnly}}" class="editor-tools"><button class="text-button" bindtap="chooseNoteMedia" disabled="{{busy}}"><mini-icon name="image" size="38rpx" color="#80572f" /><text>+ 图片/视频</text></button><button class="text-button" bindtap="chooseNoteDocument" disabled="{{busy}}"><mini-icon name="file" size="38rpx" color="#80572f" /><text>+ PDF/DOCX/PPTX</text></button><view class="tool-separator"></view><button wx:if="{{!_noteStructuredEdited && (!note || note.body_format === 'plain' || note.body_format === 'plain_text')}}" class="text-button" bindtap="openNoteAIWriting" disabled="{{busy}}"><mini-icon name="edit" size="36rpx" color="#80572f" /><text>AI辅助</text></button></view>
+          <view wx:if="{{!bodyReadOnly}}" class="editor-tools"><button class="text-button" bindtap="chooseNoteMedia" disabled="{{busy}}"><mini-icon name="image" size="38rpx" color="#80572f" /><text>+ 图片/视频</text></button><button class="text-button" bindtap="chooseNoteDocument" disabled="{{busy}}"><mini-icon name="file" size="38rpx" color="#80572f" /><text>+ PDF/DOCX/PPTX</text></button><view class="tool-separator"></view><button wx:if="{{!noteStructuredEdited && (!note || note.body_format === 'plain' || note.body_format === 'plain_text')}}" class="text-button" bindtap="openNoteAIWriting" disabled="{{busy}}"><mini-icon name="edit" size="36rpx" color="#80572f" /><text>AI辅助</text></button></view>
         </view>
 
       </block>
@@ -108,7 +108,7 @@
       </block>
 
       <view wx:if="{{keyboardHeight === 0}}" class="editor-dock">
-        <button wx:if="{{!note}}" class="secondary" bindtap="createProjectNote" loading="{{busy}}" disabled="{{busy || !noteTitle || !noteBody}}">保存笔记</button><button wx:else class="secondary" bindtap="saveProjectNote" loading="{{busy}}" disabled="{{busy || !noteTitle || (!bodyReadOnly && !noteBody)}}">保存笔记</button><button wx:if="{{activeShare && activeShare.share_token && frozenVersion && frozenVersion.note_id === note.note_id}}" class="primary" open-type="share" data-kind="note-send" disabled="{{busy}}">发给客户</button><button wx:else class="primary" bindtap="prepareProjectNoteSend" loading="{{busy}}" disabled="{{busy || !noteTitle || (!bodyReadOnly && !noteBody)}}">准备发送</button>
+        <button wx:if="{{!note}}" class="secondary" bindtap="createProjectNote" loading="{{busy}}" disabled="{{busy || !noteTitle || !noteBody}}">保存笔记</button><button wx:else class="secondary" bindtap="saveProjectNote" loading="{{busy}}" disabled="{{busy || !noteTitle || (!bodyReadOnly && !noteBody)}}">保存笔记</button><button wx:if="{{noteSendReady && activeShare && activeShare.share_token && frozenVersion && frozenVersion.note_id === note.note_id}}" class="primary" open-type="share" data-kind="note-send" disabled="{{busy}}">发给客户</button><button wx:else class="primary" bindtap="prepareProjectNoteSend" loading="{{busy}}" disabled="{{busy || !noteTitle || (!bodyReadOnly && !noteBody)}}">准备发送</button>
       </view>
     </block>
 

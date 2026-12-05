@@ -1953,13 +1953,26 @@ test('ordinary editable note uses the backend-supported plain body format', () =
 
 test('editing an ordinary note upgrades only on first structured change', () => {
   const page = pageHarness('projectnotes', {});
-  page.setData({ noteTitle: '现场记录', noteBody: '保留现场尺寸', noteBlocks: [{ kind: 'paragraph', text: '保留现场尺寸' }] });
+  page.setData({
+    note: { note_id: 'note-one', revision: 1, title: '现场记录', body: '保留现场尺寸', body_format: 'plain', media_ids: ['old-image', 'old-video'] },
+    noteTitle: '现场记录', noteBody: '保留现场尺寸',
+    noteBlocks: [{ kind: 'paragraph', text: '保留现场尺寸' }],
+    noteMedia: [
+      { media_id: 'old-image', kind: 'image' },
+      { media_id: 'old-video', kind: 'video' },
+    ],
+  });
   assert.equal(page.noteDraft().body_format, 'plain');
   page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '补充机电点位说明' } });
   const draft = page.noteDraft();
   assert.equal(draft.body_format, 'article_v2');
   const document = JSON.parse(draft.body);
-  assert.deepEqual(document.blocks, [{ kind: 'paragraph', text: '补充机电点位说明' }]);
+  assert.deepEqual(document.blocks, [
+    { kind: 'paragraph', text: '补充机电点位说明' },
+    { kind: 'image', media_id: 'old-image', caption: '' },
+    { kind: 'video', media_id: 'old-video', caption: '' },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks.slice(1).map(block => block.kind))), ['image', 'video']);
 });
 
 test('ordinary structured notes reopen editable while layout notes stay preserved', () => {
@@ -1992,8 +2005,87 @@ test('structured upgrades retain explicit attachments and saved restored block s
   page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '误改内容' } });
   page.restoreLoadedForms();
   assert.equal(page.data.noteBlocks[0].text, '保留现场尺寸');
-  assert.equal(page._noteStructuredEdited, false);
+  assert.equal(page.data.noteStructuredEdited, false);
   assert.equal(page.noteDraft().body, '保留现场尺寸');
+});
+
+test('uploads stay visible after an ordinary note enters structured editing', async () => {
+  const page = pageHarness('projectnotes', {
+    uploadProjectNoteMedia: async () => ({ asset: { media_id: 'added-image', kind: 'image' } }),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ selectedProject: { project_id: 'project-one' }, noteTitle: '现场记录', noteBody: '保留现场尺寸' });
+  page.setNoteBlocks([{ kind: 'paragraph', text: '保留现场尺寸' }]);
+  await page.uploadNoteMedia([{ tempFilePath: '/tmp/added.png', fileType: 'image' }]);
+  assert.equal(page.data.noteBlocks[1].media_id, 'added-image');
+  const document = JSON.parse(page.noteDraft().body);
+  assert.deepEqual(document.blocks, [
+    { kind: 'paragraph', text: '保留现场尺寸' },
+    { kind: 'image', media_id: 'added-image', caption: '' },
+  ]);
+});
+
+test('AI responses cannot overwrite a structured draft', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  const body = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '结构化原文' }] });
+  page.setData({ selectedProject: { project_id: 'p' }, note: { note_id: 'n', revision: 1, body_format: 'plain' }, noteTitle: '方案', noteBody: body, noteBlocks: [{ kind: 'paragraph', text: '结构化原文' }], noteStructuredEdited: true });
+  assert.equal(page.openNoteAIWriting(), undefined);
+  assert.equal(page.data.aiPanelOpen, false);
+  const launch = { token: 'session-token', projectID: 'p', noteID: 'n', revision: 1, instanceID: page.currentDraftInstanceID(), signature: page.noteWritingSignature(), state: '', message: '', channel: null };
+  const ack = page.receiveNoteWriting({ source: 'project_note', project_id: 'p', note_id: 'n', note_revision: 1, title: '新标题', text: 'AI 补充' }, launch);
+  assert.equal(ack.state, 'invalid');
+  assert.equal(page.data.noteBody, body);
+  assert.deepEqual(page.data.noteBlocks, [{ kind: 'paragraph', text: '结构化原文' }]);
+});
+
+test('an inherited structured note rejects late AI responses without changing blocks', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  const body = JSON.stringify({ schema: 1, blocks: [{ kind: 'heading', text: '布局' }, { kind: 'list', ordered: true, items: ['客厅'] }] });
+  page.setData({ selectedProject: { project_id: 'p' }, note: { note_id: 'n', revision: 2, body_format: 'article_v2' }, noteTitle: '方案', noteBody: body, noteBlocks: [{ kind: 'heading', text: '布局' }, { kind: 'list', ordered: true, items: ['客厅'] }] });
+  const launch = { token: 'session-token', projectID: 'p', noteID: 'n', revision: 2, instanceID: page.currentDraftInstanceID(), signature: page.noteWritingSignature(), state: '', message: '', channel: null };
+  const ack = page.receiveNoteWriting({ source: 'project_note', project_id: 'p', note_id: 'n', note_revision: 2, title: 'AI 标题', text: 'AI 补充' }, launch);
+  assert.equal(ack.state, 'invalid');
+  assert.equal(page.data.noteTitle, '方案');
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [{ kind: 'heading', text: '布局' }, { kind: 'list', ordered: true, items: ['客厅'] }]);
+});
+
+test('saving preserves newer input and restores the submitted structured baseline', async () => {
+  let finish, input;
+  const saved = { project_id: 'p', note_id: 'n', revision: 2, title: '提交标题', body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }, { kind: 'image', media_id: 'image-one', caption: '' }] }), body_format: 'article_v2', media_ids: ['image-one'] };
+  const page = pageHarness('projectnotes', {
+    saveProjectNote: async (_id, payload) => { input = payload; return new Promise(resolve => { finish = () => resolve(saved); }); },
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    selectedProject: { project_id: 'p' }, note: { note_id: 'n', revision: 1, title: '提交标题', body: '提交正文', body_format: 'plain', media_ids: ['image-one'] },
+    noteTitle: '提交标题', noteBody: saved.body, noteBlocks: [{ kind: 'paragraph', text: '提交正文' }], noteStructuredEdited: true,
+    noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }],
+  });
+  page.rememberLoadedForms();
+  const pending = page.saveProjectNote();
+  await Promise.resolve();
+  page.setNoteTitle({ detail: { value: '等待期新标题' } });
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '等待期新正文' } });
+  finish(); await pending;
+  assert.deepEqual(JSON.parse(JSON.stringify(input)), {
+    title: '提交标题', body: saved.body, body_format: 'article_v2', cover_media_id: '', media_ids: ['image-one'], expected_revision: 1,
+  });
+  assert.equal(page.data.noteTitle, '等待期新标题');
+  assert.equal(page.data.noteBlocks[0].text, '等待期新正文');
+  assert.equal(page.data.noteDirty, true);
+  assert.equal(page._loadedFormState.noteTitle, '提交标题');
+  assert.equal(page._loadedFormState.noteBody, saved.body);
+  assert.equal(page._loadedFormState.noteStructuredEdited, true);
+  page.restoreLoadedForms();
+  assert.equal(page.data.noteDirty, false);
+  assert.equal(page.data.noteTitle, '提交标题');
+  assert.equal(page.data.noteBody, saved.body);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [
+    { kind: 'paragraph', text: '提交正文' },
+    { kind: 'image', media_id: 'image-one', caption: '', asset: { media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' } },
+  ]);
 });
 
 test('new list items accept their first input and new drafts do not reuse an old share', () => {
@@ -2058,7 +2150,19 @@ test('send creates a share in the editor without opening the send preview page',
   assert.equal(page.data.activeShare.share_id, 'share-one');
   assert.equal(page.data.pageView, 'editor');
   assert.equal(navigated, 0);
+  assert.equal(page.data.noteSendReady, true);
   assert.equal(page.onShareAppMessage({ target: { dataset: { kind: 'note-send' } } }).path, '/pages/projectnoteview/projectnoteview?pns=share-token');
+
+  page.setNoteTitle({ detail: { value: '修改后的标题' } });
+  assert.equal(page.data.noteSendReady, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.onShareAppMessage({ target: { dataset: { kind: 'note-send' } } }))), {});
+});
+
+test('send controls require the prepared and current note state', () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  assert.match(template, /noteSendReady && activeShare/);
+  assert.match(template, /!noteStructuredEdited/);
+  assert.doesNotMatch(template, /_noteStructuredEdited/);
 });
 
 test('private media upload unwraps the project-only asset response', async () => {

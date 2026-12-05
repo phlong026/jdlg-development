@@ -66,6 +66,34 @@ test('compiled multi-image preview presents the selected caption and native swip
   assert.match(rendered, /note-gallery-dot is-current/);
 });
 
+test('native customer view renders upgraded image and video blocks', { skip: !available }, () => {
+  const result = compile('./pages/projectnoteview/projectnoteview.wxml');
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const context = { window: {}, console };
+  vm.createContext(context);
+  vm.runInContext(result.stdout, context);
+  const blocks = [
+    { key: 'paragraph', kind: 'paragraph', text: '旧纯文本升级后的正文' },
+    { key: 'image', kind: 'image', media_id: 'old-image', local_path: '/tmp/old-image.png', height: 240 },
+    { key: 'video', kind: 'video', media_id: 'old-video', local_path: '/tmp/old-video.mp4', height: 220 },
+  ];
+  const data = {
+    __profileAccessMounted: true, loading: false, shareReady: true, loginRequired: false,
+    view: { project: { name: '示例项目' }, share: { share_id: 'share-one' }, version: { version_id: 'version-one', title: '升级方案', revision: 2, body_format: 'article_v2', body: '{"schema":1}' } },
+    articleBlocks: blocks,
+    media: [
+      { media_id: 'old-image', kind: 'image', local_path: '/tmp/old-image.png' },
+      { media_id: 'old-video', kind: 'video', local_path: '/tmp/old-video.mp4' },
+    ],
+    attachments: [],
+  };
+  const rendered = JSON.stringify(context.$gwx('./pages/projectnoteview/projectnoteview.wxml')(data));
+  assert.match(rendered, /旧纯文本升级后的正文/);
+  assert.match(rendered, /\/tmp\/old-image\.png/);
+  assert.match(rendered, /\/tmp\/old-video\.mp4/);
+  assert.ok(rendered.indexOf('/tmp/old-image.png') < rendered.indexOf('/tmp/old-video.mp4'), 'media stays in body-block order');
+});
+
 test('native WXML compiler reproduces the escaped-operator runtime error', { skip: !available }, () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'phase3-wxml-'));
   try {

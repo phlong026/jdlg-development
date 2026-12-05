@@ -21,7 +21,7 @@ const blankProtected = () => ({
   members: [], activeMembers: [], joinRequests: [], memberInvitations: [], requestsLoading: false,
   memberRows: [], memberKeyword: '', memberCursor: '', memberLoaded: false, memberLoading: false, memberError: '',
   memberInvitation: null, memberInvitationPath: '',
-  note: null, noteTitle: '', noteBody: '', noteBlocks: [], noteDirty: false, noteBodyFocused: false, bodyReadOnly: false, noteMedia: [], noteVideoPreview: null, frozenVersion: null, activeShare: null,
+  note: null, noteTitle: '', noteBody: '', noteBlocks: [], noteStructuredEdited: false, noteDirty: false, noteBodyFocused: false, bodyReadOnly: false, noteMedia: [], noteVideoPreview: null, frozenVersion: null, activeShare: null, noteSendReady: false,
   feedbacks: [], confirmations: [], feedbackID: '', feedbackReply: '', truncationNotice: '', historyNotice: '',
   historyMode: false, versionView: null, versionBlocks: [], versionMedia: [], versionMediaContext: '', versionMediaActions: [],
   editorMode: 'edit', previewLoading: false, previewError: '', previewBodyFormat: 'plain', previewBody: '', previewBlocks: [], previewMedia: [], keyboardHeight: 0,
@@ -203,6 +203,13 @@ const decorateNoteBlocks = (blocks, media) => {
   return (blocks || []).map(block => block.kind === 'image' || block.kind === 'video'
     ? { ...block, asset: byID.get(block.media_id) || null } : block);
 };
+const withVisibleMediaBlocks = (blocks, media) => {
+  const referenced = new Set((blocks || []).filter(block => block.kind === 'image' || block.kind === 'video')
+    .map(block => mediaID(block)).filter(Boolean));
+  const additions = (media || []).filter(item => ['image', 'video'].includes(item.kind) && mediaID(item) && !referenced.has(mediaID(item)))
+    .map(item => ({ kind: item.kind, media_id: mediaID(item), caption: '' }));
+  return [...(blocks || []), ...additions];
+};
 const documentKindLabel = asset => {
   const title = String(asset && asset.title || '').toLowerCase();
   if (asset && asset.mime === 'application/pdf' || title.endsWith('.pdf')) return 'PDF';
@@ -341,6 +348,9 @@ Page({
   newSaveAttempt(kind, input) {
     const action = kind === 'update_project' && Object.prototype.hasOwnProperty.call(input, 'status') ? 'status' : 'content';
     if (this._saveAttempt && this._saveAttempt.kind === kind && this._saveAttempt.action === action && this.saveAttemptMatches(this._saveAttempt)) return this._saveAttempt;
+    const submissionBlocks = this.data.noteStructuredEdited
+      ? withVisibleMediaBlocks(this.cloneNoteBlocks(), this.data.noteMedia)
+      : this.cloneNoteBlocks();
     const payload = JSON.parse(JSON.stringify(input));
     if (kind.startsWith('create_')) payload.operation_id = typeof api.mutationKey === 'function' ? api.mutationKey(kind) : kind + '-' + this.newDraftInstanceID();
     if (kind === 'create_project' && !this._projectCreationInstance) this._projectCreationInstance = this.newDraftInstanceID();
@@ -351,7 +361,9 @@ Page({
       noteID: this.data.note && this.data.note.note_id || '', instanceID: kind.endsWith('_note') ? this.ensureDraftInstance() : '',
       creationInstance: this._projectCreationInstance, pageView: this.data.pageView,
       formSignature: this.projectFormSignature(), draftSignature: noteContentSignature(input),
-      media: (this.data.noteMedia || []).map(item => Object.assign({}, item)), result: null, error: null, promise: null,
+      media: (this.data.noteMedia || []).map(item => Object.assign({}, item)),
+      noteBlocks: decorateNoteBlocks(submissionBlocks, this.data.noteMedia), noteStructuredEdited: !!this.data.noteStructuredEdited,
+      result: null, error: null, promise: null,
     };
     this._saveAttempt = attempt;
     return attempt;
@@ -473,7 +485,9 @@ Page({
       // 基线和丢弃目标只来自提交成功的快照，不能把后续输入误标为已保存。
       this._noteFormBaseline = unchanged ? this.noteFormSignature() : JSON.stringify({ project_id: attempt.projectID, note_id: saved.note_id, new_note: false, draft: savedNoteDraft(saved) });
       this._loadedFormState = Object.assign({}, this._loadedFormState || { projectEdit: Object.assign({}, this.data.projectEdit) },
-        { noteTitle: saved.title, noteBody: this.data.bodyReadOnly ? '' : saved.body, noteMedia: attempt.media });
+        { noteTitle: saved.title, noteBody: this.data.bodyReadOnly ? '' : saved.body,
+          noteBlocks: (attempt.noteBlocks || []).map(block => ({ ...block, ...(Array.isArray(block.items) ? { items: block.items.slice() } : {}) })),
+          noteStructuredEdited: !!attempt.noteStructuredEdited, noteSendReady: false, noteMedia: attempt.media });
     }
     if (attempt.conflict) {
       // 保留本地输入和已创建的 ID，但必须重新打开核对远端版本后才能覆盖保存。
@@ -524,7 +538,7 @@ Page({
     this._noteFormBaseline = this.noteFormSignature(); this._projectFormBaseline = this.projectFormSignature();
     this._loadedFormState = { projectEdit: Object.assign({}, this.data.projectEdit), noteTitle: this.data.noteTitle, noteBody: this.data.noteBody,
       noteBlocks: (this.data.noteBlocks || []).map(block => ({ ...block, ...(Array.isArray(block.items) ? { items: block.items.slice() } : {}) })),
-      noteStructuredEdited: !!this._noteStructuredEdited, noteMedia: (this.data.noteMedia || []).map(item => Object.assign({}, item)) };
+      noteStructuredEdited: !!this.data.noteStructuredEdited, noteSendReady: false, noteMedia: (this.data.noteMedia || []).map(item => Object.assign({}, item)) };
   },
   hasUnsavedChanges() {
     return !!this._saveConflict || this._noteFormBaseline != null && this._noteFormBaseline !== this.noteFormSignature()
@@ -541,7 +555,8 @@ Page({
     const state = this._loadedFormState;
     if (state) this.setData({ aiPanelOpen: false, aiPanelStreaming: false, aiPanelText: '', aiPanelPrompt: '', aiPanelError: '', aiPanelNotice: '', projectEdit: Object.assign({}, state.projectEdit), noteTitle: state.noteTitle, noteBody: state.noteBody,
       noteBlocks: (state.noteBlocks || []).map(block => ({ ...block, ...(Array.isArray(block.items) ? { items: block.items.slice() } : {}) })),
-      noteMedia: state.noteMedia.map(item => Object.assign({}, item)) }, () => { this._noteStructuredEdited = !!state.noteStructuredEdited; });
+      noteStructuredEdited: !!state.noteStructuredEdited, noteSendReady: false, noteDirty: false,
+      noteMedia: state.noteMedia.map(item => Object.assign({}, item)) });
   },
 
   async handleBack() {
@@ -968,13 +983,16 @@ Page({
 
   setProjectName(event) { if (!this.data.projectCreatePending) this.setData({ projectName: value(event) }); },
   setOwnerID(event) { if (this.data.projectCreatePending) return; const index = Number(event.detail.value) || 0, choice = this.data.ownerChoices[index]; this.setData({ ownerIndex: index, ownerID: choice && choice.owner_id || this.data.owners[index] || '' }); },
-  setNoteTitle(event) { this.setData({ noteTitle: value(event) }, () => this.setData({ noteDirty: this.hasUnsavedChanges() })); },
-  setNoteBody(event) { if (!this.data.bodyReadOnly) { this._noteCursor = Number(event.detail && event.detail.cursor); this.setData({ noteBody: String(event.detail && event.detail.value || '') }, () => this.setData({ noteDirty: this.hasUnsavedChanges() })); } },
+  setNoteTitle(event) { this.setData({ noteTitle: value(event), noteSendReady: false }, () => this.setData({ noteDirty: this.hasUnsavedChanges() })); },
+  setNoteBody(event) { if (!this.data.bodyReadOnly) { this._noteCursor = Number(event.detail && event.detail.cursor); this.setData({ noteBody: String(event.detail && event.detail.value || ''), noteSendReady: false }, () => this.setData({ noteDirty: this.hasUnsavedChanges() })); } },
   cloneNoteBlocks() { return (this.data.noteBlocks || []).map(block => ({ ...block, ...(Array.isArray(block.items) ? { items: block.items.slice() } : {}) })); },
   setNoteBlocks(blocks) {
     if (this.data.bodyReadOnly) return;
-    this._noteStructuredEdited = true;
-    this.setData({ noteBlocks: decorateNoteBlocks(blocks, this.data.noteMedia), noteBody: articleBody(blocks) }, () => this.setData({ noteDirty: this.hasUnsavedChanges() }));
+    const visibleBlocks = withVisibleMediaBlocks(blocks, this.data.noteMedia);
+    this.setData({
+      noteBlocks: decorateNoteBlocks(visibleBlocks, this.data.noteMedia), noteBody: articleBody(visibleBlocks),
+      noteStructuredEdited: true, noteSendReady: false,
+    }, () => this.setData({ noteDirty: this.hasUnsavedChanges() }));
   },
   setNoteBlockText(event) {
     const index = Number(event.currentTarget.dataset.index), blocks = this.cloneNoteBlocks(), block = blocks[index];
@@ -1784,7 +1802,7 @@ Page({
       pageView, navigationTitle: navigationTitles[pageView] || project.name || '项目详情', projectSettingsOpen: false, projectManagementOpen: false,
       selectedProject: project, projectEdit: projectForm(project), projectStatusLabel: statusLabels[project.status] || '初步方案', notes: noteRows, noteIndex: Math.max(0, noteRows.findIndex(item => item.note_id === noteID)), versionChoices, members, activeMembers: available,
       ...projectCountState(result),
-      note, noteTitle: note && note.title || '', noteBody: note && note.body || '', noteBlocks, bodyReadOnly,
+      note, noteTitle: note && note.title || '', noteBody: note && note.body || '', noteBlocks, noteStructuredEdited: false, noteSendReady: false, bodyReadOnly,
       noteMedia: note ? ((note.media && note.media.length ? note.media.map(assetOf) : (note.media_ids || []).map(id => ({ media_id: id, kind: id === note.cover_media_id ? 'image' : 'private' }))).map(item => Object.assign({}, item, { media_id: mediaID(item), kind_label: item.kind === 'document' ? documentKindLabel(item) : '' }))) : [],
       frozenVersion: version, activeShare: share,
       historyMode: !!requested, versionView: fixed || null, versionMedia: presentation && presentation.media || [], versionBlocks: presentation && presentation.blocks || [],
@@ -1796,7 +1814,7 @@ Page({
       error: shareError,
     }, () => {
       // 先用服务端结果建立未修改基线，再接纳后台素材，使其保持「未保存」状态。
-      this._noteNewCoverID = ''; this._noteCoverRemoved = false; this._noteStructuredEdited = false;
+      this._noteNewCoverID = ''; this._noteCoverRemoved = false;
       if (pageView === 'version' || pageView === 'members') void this.loadJoinRequests();
       if (pageView === 'editor') this.ensureDraftInstance();
       this.publishMediaFailures();
@@ -1882,7 +1900,7 @@ Page({
     this._saveConflict = false;
     this._newNote = true; this._selectedNoteID = ''; this._selectedVersionID = ''; this._targetVersionID = ''; this._shareAttempt = null; this._sendAttempt = null;
     this.editNote(); this._editorScrollTop = 0;
-    this.setData({ pageView: 'editor', navigationTitle: '项目笔记', projectSettingsOpen: false, note: null, noteTitle: '', noteBody: '', noteBlocks: [textBlock('')], noteMedia: [], bodyReadOnly: false, activeShare: null, frozenVersion: null, historyMode: false, versionView: null, versionMedia: [], versionBlocks: [], historyNotice: '', feedbacks: [], confirmations: [], selectedFeedback: null, feedbackID: '', feedbackReply: '' }, () => { this._noteStructuredEdited = false; this._noteCoverRemoved = false; this._sendAttempt = null; this.ensureDraftInstance(true); this.publishMediaFailures(); this._noteFormBaseline = this.noteFormSignature(); this.scrollPage('editor'); });
+    this.setData({ pageView: 'editor', navigationTitle: '项目笔记', projectSettingsOpen: false, note: null, noteTitle: '', noteBody: '', noteBlocks: [textBlock('')], noteStructuredEdited: false, noteSendReady: false, noteMedia: [], bodyReadOnly: false, activeShare: null, frozenVersion: null, historyMode: false, versionView: null, versionMedia: [], versionBlocks: [], historyNotice: '', feedbacks: [], confirmations: [], selectedFeedback: null, feedbackID: '', feedbackReply: '' }, () => { this._noteCoverRemoved = false; this._sendAttempt = null; this.ensureDraftInstance(true); this.publishMediaFailures(); this._noteFormBaseline = this.noteFormSignature(); this.scrollPage('editor'); });
   },
   openNoteMore() {
     if (!this.data.note || this.data.busy || this.data.historyMode) return;
@@ -2115,9 +2133,11 @@ Page({
     if (note && this.data.bodyReadOnly) return { title: this.data.noteTitle, body: note.body, body_format: note.body_format, cover_media_id: note.cover_media_id || '', media_ids: (note.media_ids || []).slice(), expected_revision: note.revision || 0 };
     const items = this.data.noteMedia || [];
     const ids = items.map(mediaID).filter(Boolean);
-    const structuredEdited = !!this._noteStructuredEdited;
     const inheritedStructured = note && note.body_format === 'article_v2';
-    const body = structuredEdited ? articleBody(this.data.noteBlocks) : this.data.noteBody;
+    const structuredEdited = !!this.data.noteStructuredEdited;
+    const visibleBlocks = structuredEdited || inheritedStructured ? withVisibleMediaBlocks(this.data.noteBlocks, items) : this.data.noteBlocks;
+    const mediaBlocksAdded = visibleBlocks.length > (this.data.noteBlocks || []).length;
+    const body = structuredEdited || inheritedStructured && mediaBlocksAdded ? articleBody(visibleBlocks) : this.data.noteBody;
     const firstImage = items.find(item => item.kind === 'image');
     const savedCover = String(note && note.cover_media_id || '');
     let coverID = '';
@@ -2155,7 +2175,8 @@ Page({
   // T4.1/T4.2：编辑页就地 AI 面板，不跳页；结果插入光标处并受 8000 字与身份约束。
   openNoteAIWriting() {
     const project = this.data.selectedProject, note = this.data.note;
-    if (!project || this.data.busy || this.data.historyMode || this.data.bodyReadOnly) return;
+    if (!project || this.data.busy || this.data.historyMode || this.data.bodyReadOnly
+      || this.data.noteStructuredEdited || note && note.body_format === 'article_v2') return;
     const instanceID = this.ensureDraftInstance();
     const launch = { token: this._token, projectID: project.project_id, noteID: note && note.note_id || '', revision: note && note.revision || 0, instanceID,
       structure: this.noteAIStructureSignature(), request: (this._aiPanelRequest = (this._aiPanelRequest || 0) + 1) };
@@ -2199,7 +2220,8 @@ Page({
       && Number(this.data.note && this.data.note.revision || 0) === Number(launch.revision || 0)
       && this.currentDraftInstanceID() === launch.instanceID
       && this.noteAIStructureSignature() === launch.structure
-      && !this.data.historyMode && !this.data.bodyReadOnly;
+      && !this.data.historyMode && !this.data.bodyReadOnly && !this.data.noteStructuredEdited
+      && !(this.data.note && this.data.note.body_format === 'article_v2');
   },
   noteAIFacts() {
     const project = this.data.selectedProject || {};
@@ -2367,7 +2389,9 @@ Page({
     const targetChanged = !payload || payload.source !== 'project_note'
       || payload.project_id !== launch.projectID || payload.note_id !== launch.noteID || Number(payload.note_revision) !== launch.revision
       || !this.draftInstanceMatches(launch.instanceID) || (payload.draft_instance_id && payload.draft_instance_id !== (launch.instanceID || ''))
-      || (note && note.note_id || '') !== launch.noteID || (note && note.revision || 0) !== launch.revision;
+      || (note && note.note_id || '') !== launch.noteID || (note && note.revision || 0) !== launch.revision
+      || this.data.noteStructuredEdited
+      || note && note.body_format === 'article_v2';
     // 目标失效（换账号/换草稿实例/修订变化）属永久拒绝，必须重新发起并绑定当前目标。
     if (accountChanged || targetChanged || this.data.historyMode || this.data.bodyReadOnly || this.noteWritingSignature() !== launch.signature) {
       launch.state = 'invalid';
@@ -2718,8 +2742,10 @@ Page({
       const historyCount = Math.max(0, remaining.length - failures.length);
       const baseNotice = `已上传 ${uploaded.length} 个，${failures.length} 个失败${failures.length ? '，可重试' : ''}`;
       const nextMedia = [...this.data.noteMedia, ...uploaded.map(item => item.kind === 'document' ? { ...item, kind_label: documentKindLabel(item) } : item)];
+      const nextBlocks = this.data.noteStructuredEdited ? withVisibleMediaBlocks(this.data.noteBlocks, nextMedia) : this.data.noteBlocks;
       this.setData({
-        noteMedia: nextMedia, noteBlocks: decorateNoteBlocks(this.data.noteBlocks, nextMedia), busy: false,
+        noteMedia: nextMedia, noteBlocks: decorateNoteBlocks(nextBlocks, nextMedia),
+        noteBody: this.data.noteStructuredEdited ? articleBody(nextBlocks) : this.data.noteBody, noteSendReady: false, busy: false,
         notice: historyCount ? `${baseNotice}（另有 ${historyCount} 个历史失败待重试）` : baseNotice,
         error: remaining.length && !uploaded.length ? remaining[0].message : '',
       });
@@ -2766,7 +2792,13 @@ Page({
       const firstImage = remaining.find(item => item.kind === 'image');
       this._noteNewCoverID = firstImage ? mediaID(firstImage) : '';
     }
-    this.setData({ noteMedia: remaining });
+    const remainsStructured = this.data.noteStructuredEdited;
+    const remainingBlocks = remainsStructured ? (this.data.noteBlocks || []).filter(block => !(['image', 'video'].includes(block.kind) && mediaID(block) === id)) : this.data.noteBlocks;
+    const visibleBlocks = remainsStructured ? withVisibleMediaBlocks(remainingBlocks, remaining) : remainingBlocks;
+    this.setData({
+      noteMedia: remaining, noteBlocks: decorateNoteBlocks(visibleBlocks, remaining),
+      noteBody: remainsStructured ? articleBody(visibleBlocks) : this.data.noteBody, noteSendReady: false,
+    });
   },
   async openNoteDocument(event) {
     const id = String(event.currentTarget.dataset.id || ''), asset = (this.data.noteMedia || []).find(item => mediaID(item) === id);
@@ -2809,6 +2841,11 @@ Page({
   },
   stopStaleSend(launch) {
     if (this.sendOperationOwnerCurrent(launch)) this.setData({ busy: false, notice: '发送准备已停止，当前修改尚未发送。' });
+  },
+  noteSendCurrent() {
+    const share = this.data.activeShare, version = this.data.frozenVersion;
+    return !!this.data.noteSendReady && !!share && !!share.share_token && !!version
+      && this.versionMatchesDraft(version, this.data.note, this.noteDraft());
   },
   versionMatchesDraft(version, note, draft) {
     if (!version || !note || version.note_id !== note.note_id || Number(version.revision) !== Number(note.revision)) return false;
@@ -2904,7 +2941,7 @@ Page({
       attempt.share = share;
       if (!share || !share.share_token) throw new Error('分享已创建，但本机没有入口凭证。请从版本管理中确认后再恢复发送。');
       rememberShareToken(share); this._issuedShare = share; this._shareAttempt = null; this._sendAttempt = null;
-      this.setData({ busy: false, frozenVersion: version, activeShare: share, notice: '客户入口已准备，可直接发送；内容不会随后续编辑变化。' });
+      this.setData({ busy: false, frozenVersion: version, activeShare: share, noteSendReady: true, notice: '客户入口已准备，可直接发送；内容不会随后续编辑变化。' });
       return share;
     } catch (error) {
       if (this.sendOperationCurrent(launch, false)) { if (this.handleAuthorizationFailure(error)) return null; this.setData({ busy: false, error: error.message || '发送准备失败，可从当前步骤继续。' }); }
@@ -3066,7 +3103,7 @@ Page({
     if (kind === 'project-invitation' && this.data.memberInvitationPath) {
       return { title: (this.data.selectedProject && this.data.selectedProject.name || '项目') + ' 邀请你加入', path: this.data.memberInvitationPath };
     }
-    if (kind === 'note-send' && this.data.activeShare && this.data.activeShare.share_token) {
+    if (kind === 'note-send' && this.noteSendCurrent()) {
       return {
         title: this.data.noteTitle || '项目方案',
         path: '/pages/projectnoteview/projectnoteview?pns=' + encodeURIComponent(this.data.activeShare.share_token),
