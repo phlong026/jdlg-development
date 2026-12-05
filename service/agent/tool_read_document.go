@@ -56,6 +56,9 @@ type readDocumentPage struct {
 	TextSpans int                    `json:"text_spans"`
 	Text      string                 `json:"text,omitempty"`
 	Layer     []readDocumentTextSpan `json:"text_layer,omitempty"`
+	// Reference is the opaque handle for this page image. The model passes
+	// it verbatim to analyze_plan/generate_image; code validates ownership.
+	Reference model.AgentInternalObject `json:"reference"`
 }
 
 type readDocumentOutput struct {
@@ -208,7 +211,7 @@ func (t *ReadDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Tool
 		if err != nil {
 			return readDocumentFailure("pdf_unavailable"), nil
 		}
-		record := readDocumentPage{Page: page, Width: width, Height: height, TextSpans: len(spans)}
+		record := readDocumentPage{Page: page, Width: width, Height: height, Reference: ref}
 		var labels []string
 		for _, span := range spans {
 			text := strings.TrimSpace(span.Text)

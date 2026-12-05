@@ -105,17 +105,24 @@ func TestReadDocumentToolStoresPagesAndTextOnly(t *testing.T) {
 	// The output carries small page thumbnails, never the raw rendered pages.
 	var result struct {
 		Pages []struct {
-			Page   int `json:"page"`
-			Width  int `json:"width"`
-			Height int `json:"height"`
-			Spans  int `json:"text_spans"`
+			Page      int `json:"page"`
+			Width     int `json:"width"`
+			Height    int `json:"height"`
+			Spans     int `json:"text_spans"`
+			Reference struct {
+				ObjectKey string `json:"object_key"`
+				SHA256    string `json:"sha256"`
+			} `json:"reference"`
 		} `json:"pages"`
 	}
 	if err := json.Unmarshal(out.Output, &result); err != nil || len(result.Pages) != 2 || result.Pages[0].Page != 1 || result.Pages[0].Spans != 1 || result.Pages[1].Page != 2 {
 		t.Fatalf("output: %s %v", out.Output, err)
 	}
-	if strings.Contains(string(out.Output), "data:image") || strings.Contains(string(out.Output), "agent/internal") {
-		t.Fatalf("page data or private key leaked into the tool output: %s", out.Output)
+	if strings.Contains(string(out.Output), "data:image") {
+		t.Fatalf("page data leaked into the tool output: %s", out.Output)
+	}
+	if result.Pages[0].Reference.ObjectKey == "" || result.Pages[0].Reference.SHA256 == "" {
+		t.Fatalf("page reference missing so the model cannot pass it on: %s", out.Output)
 	}
 	for i, ref := range out.Images {
 		if stored, err := assets.GetOwned(context.Background(), 41, 50, ref); err != nil || len(stored) == 0 {

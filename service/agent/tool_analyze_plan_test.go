@@ -182,3 +182,30 @@ func TestAnalyzePlanToolFailureDoesNotSave(t *testing.T) {
 		t.Fatalf("failed analysis saved state: %+v %v claims=%d", out, err, len(tasks.claims))
 	}
 }
+
+// TestAnalyzePlanAcceptsReferenceFromReadDocument verifies the hand-off the
+// model performs: it copies the opaque page reference from read_document's
+// output into analyze_plan's arguments.
+func TestAnalyzePlanAcceptsReferenceFromReadDocument(t *testing.T) {
+	store := newInternalAssetsFake()
+	pageData := thumbnailTestImage(t, 48, 32, "png")
+	ref, err := store.Put(context.Background(), 41, 50, "image/png", pageData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docOutput, _ := json.Marshal(map[string]any{"page": 1, "reference": ref, "text_layer": []any{map[string]any{"text": "一层平面图", "cx": 50.0, "cy": 95.0}}})
+	var page struct {
+		Reference model.AgentInternalObject `json:"reference"`
+		Layer     []analyzePlanTextSpan     `json:"text_layer"`
+	}
+	if err := json.Unmarshal(docOutput, &page); err != nil || page.Reference.ObjectKey != ref.ObjectKey || len(page.Layer) != 1 {
+		t.Fatalf("hand-off shape: %s %v", docOutput, err)
+	}
+	// analyze_plan's schema and parser accept exactly that object.
+	args, _ := json.Marshal(map[string]any{"page": 1, "reference": page.Reference, "text_layer": page.Layer})
+	tool := NewAnalyzePlanTool()
+	parsed, err := tool.parse(args)
+	if err != nil || parsed.page != 1 || parsed.reference != ref || len(parsed.layer) != 1 {
+		t.Fatalf("analyze_plan could not read the hand-off: %+v %v", parsed, err)
+	}
+}
