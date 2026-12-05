@@ -161,6 +161,11 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 				log.Printf("[甲第助手] AGENT_PDF_GS 未配置，拆分文档工具不可用")
 			}
 		}
+		if enabledTools["analyze_plan"] {
+			if err := agentTools.Register(agent.NewAnalyzePlanTool(), agent.AnalyzePlanToolSpec()); err != nil {
+				log.Printf("[甲第助手] 识别平面图工具注册失败: %v", err)
+			}
+		}
 		agentTools.Enable(agent.EnabledToolNames(enabledTools)...)
 		agentRunService := agent.NewRunService(agentRuns, agentModels, agentCipher, agentTools)
 		registerAgentRunRoutes(miniprogramAI.Group("/agent"), agentRunService)

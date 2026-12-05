@@ -99,6 +99,8 @@ HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SD
 
 拆分文档工具把 PDF 每页渲染成图片、提取带坐标的文字层，图片以内部引用交回（加密上下文只存引用），文字只用于识别房间名。每页最多 20 页、长边 1024 像素；Ghostscript 在独立临时目录、默认安全模式、绝对路径下运行，有超时和输出大小上限。真实样本（黄总私宅1121.pdf，5 页）在服务器 Ghostscript 10.02.1 上验证过页数、尺寸、彩图与文字层。
 
+识别平面图工具接收拆分文档产出的页面引用与该页的文字层（文字 + 中心百分比坐标），用 `ModelCaller.JSON` 做一次严格 JSON 识别（楼层名、主体区域、每个空间的名称/类别/位置）。M0 实证文字层是必需的：只看图会把「接待区\学习区」误读成器械健身区。模型输出经过代码后处理：排除楼梯/电梯/设备/室外，合并相邻同类的重复框，越界框丢弃；清洗后的结果写入会话任务进展的 plan 分区（按页码覆盖），供后续出彩平与方案文本使用。越权引用、识图失败或记账耗尽时不会写入任务进展。
+
 官方依据：[SDK v3.108.0](https://github.com/openai/openai-go/releases/tag/v3.108.0)、[文件输入](https://developers.openai.com/api/docs/guides/file-inputs)、[Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[Stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning)。测试使用 fake HTTP transport 与独立 MySQL 数据库，不访问真实模型或供应商密钥。
 
 ## 项目结构

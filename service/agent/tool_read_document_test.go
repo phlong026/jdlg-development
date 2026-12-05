@@ -86,7 +86,7 @@ func TestReadDocumentToolStoresPagesAndTextOnly(t *testing.T) {
 	pageTwo := thumbnailTestImage(t, 48, 64, "png")
 	fake := &readDocumentFake{pages: []component.PDFPageSize{{Width: 5649, Height: 4572}, {Width: 5936, Height: 4572}, {Width: 5936, Height: 4572}},
 		render: map[int][]byte{1: pageOne, 2: pageTwo},
-		text:   map[int][]component.PDFTextSpan{1: {{Text: "一层平面图", X0: 2296, Y0: 4416, X1: 2543, Y1: 4416, Size: 137.1}}}}
+		text:   map[int][]component.PDFTextSpan{1: {{Text: "一层平面图", X0: 400, Y0: 700, X1: 600, Y1: 700, Size: 24}}}}
 	assets := newInternalAssetsFake()
 	tool := NewReadDocumentTool(fake)
 	tool.PDF = func(context.Context, int64, string) (AttachmentInput, error) {

@@ -43,12 +43,19 @@ type readDocumentToolInput struct {
 	pages        []int
 }
 
+type readDocumentTextSpan struct {
+	Text string  `json:"text"`
+	CX   float64 `json:"cx"` // centre X as a percentage of page width
+	CY   float64 `json:"cy"` // centre Y as a percentage of page height
+}
+
 type readDocumentPage struct {
-	Page      int    `json:"page"`
-	Width     int    `json:"width"`
-	Height    int    `json:"height"`
-	TextSpans int    `json:"text_spans"`
-	Text      string `json:"text,omitempty"`
+	Page      int                    `json:"page"`
+	Width     int                    `json:"width"`
+	Height    int                    `json:"height"`
+	TextSpans int                    `json:"text_spans"`
+	Text      string                 `json:"text,omitempty"`
+	Layer     []readDocumentTextSpan `json:"text_layer,omitempty"`
 }
 
 type readDocumentOutput struct {
@@ -140,6 +147,11 @@ func (t *ReadDocumentTool) parse(in ToolInvocation, totalPages int) (readDocumen
 	return out, nil
 }
 
+// round1 keeps coordinates compact and stable in the tool output.
+func round1(value float64) float64 {
+	return float64(int(value*10+0.5)) / 10
+}
+
 func readDocumentFailure(code string) ToolOutcome {
 	return ToolOutcome{Status: "failed", ErrorCode: code, ErrorMessage: runProcessorMessage(code)}
 }
@@ -199,10 +211,20 @@ func (t *ReadDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Tool
 		record := readDocumentPage{Page: page, Width: width, Height: height, TextSpans: len(spans)}
 		var labels []string
 		for _, span := range spans {
-			if text := strings.TrimSpace(span.Text); text != "" {
-				labels = append(labels, text)
+			text := strings.TrimSpace(span.Text)
+			if text == "" || width <= 0 || height <= 0 {
+				continue
 			}
+			cx, cy := span.Center()
+			layer := readDocumentTextSpan{Text: text,
+				CX: round1(cx / float64(width) * 100), CY: round1(cy / float64(height) * 100)}
+			if layer.CX < 0 || layer.CX > 100 || layer.CY < 0 || layer.CY > 100 || len(layer.Text) > 128 {
+				continue
+			}
+			record.Layer = append(record.Layer, layer)
+			labels = append(labels, text)
 		}
+		record.TextSpans = len(record.Layer)
 		record.Text = strings.Join(labels, " ")
 		if len(record.Text) > 2048 {
 			record.Text = record.Text[:2048]
