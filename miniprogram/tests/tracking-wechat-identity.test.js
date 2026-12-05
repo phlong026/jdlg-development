@@ -14,7 +14,7 @@ const INSTANCE='07'.repeat(24);
 const CHOICE='share_tracking_consent_choice_v1';
 const IDENTITY='share_tracking_wechat_identity_v1';
 
-function runtime({storage={},configuration,identity,token='',scene=1001,fakeTimers=false,declined=false}={}) {
+function runtime({storage={},configuration,identity,token='',scene=1001,fakeTimers=false,declined=false,failIdentityStorage=false,noRandom=false}={}) {
   let definition,appDefinition,clock=1000;
   const config=configuration===undefined?{enabled:true,consent_version:'notice-v1',privacy_notice:notice,wechat_identity:true}:configuration;
   storage[CHOICE]=declined?{accepted:false,explicit:true,version:'notice-v1',notice}:{accepted:true,explicit:true,version:'notice-v1',notice};
@@ -28,8 +28,8 @@ function runtime({storage={},configuration,identity,token='',scene=1001,fakeTime
     throw new Error('unexpected API '+suffix);
   }};
   const wx={getPerformance:()=>({now:()=>clock}),
-    getStorageSync:key=>storage[key],setStorageSync:(key,value)=>{storage[key]=value;},removeStorageSync:key=>{delete storage[key];},
-    getRandomValues:({success})=>success({randomValues:new Uint8Array(24).fill(7).buffer}),
+    getStorageSync:key=>storage[key],setStorageSync:(key,value)=>{if(failIdentityStorage&&key===IDENTITY)throw new Error('storage write failed');storage[key]=value;},removeStorageSync:key=>{delete storage[key];},
+    getRandomValues:noRandom?undefined:({success})=>success({randomValues:new Uint8Array(24).fill(7).buffer}),
     getLaunchOptionsSync:()=>({scene}),login:options=>logins.push(options),
     showModal:options=>modals.push(options),showToast(){},request(){},onNetworkStatusChange(){},setBackgroundColor(){}};
   const sandbox={module:{exports:{}},require:name=>name==='./api'?api:require(path.join(root,'utils/tracking',name.slice(2))),wx,
@@ -45,7 +45,7 @@ function runtime({storage={},configuration,identity,token='',scene=1001,fakeTime
     page.onLoad({});page.onShow();page.onReady();
     return page;
   }
-  return{adapter,storage,logins,identities,entries,timers,modals,open};
+  return{adapter,storage,logins,identities,entries,timers,modals,wx,open};
 }
 
 test('a signed-out visitor with analytics on exchanges one wx.login code and keys every entry by the handle',async()=>{
@@ -188,4 +188,63 @@ test('the consent dialog names the silent identity only when the server offers i
   void plain.adapter.showConsentChoices({route:'pages/index/index',data:{}});await settle();
   assert.ok(plain.modals[0].content.includes(notice));
   assert.ok(!plain.modals[0].content.includes('微信登录凭据'),'nothing is announced that the server does not do');
+});
+
+test('a user login already in flight suppresses the silent wx.login', async () => {
+  const t=runtime();
+  // The login page starts its own wx.login before /config resolves.
+  t.wx.login({success(){}});
+  await settle();
+  assert.equal(t.logins.length,1,'only the business login was issued');
+  assert.equal(t.identities.length,0,'no silent exchange while a login is in flight');
+  t.logins[0].success({code:'user-code'});await settle();
+  t.open();await settle();
+  assert.equal(t.entries[0].wechat_identity,undefined,'the visitor falls back to the device key');
+});
+
+test('a handle that cannot be stored is never sent', async () => {
+  const t=runtime({failIdentityStorage:true});
+  await settle();t.logins[0].success({code:'wx-code-1'});t.open();await settle();
+  assert.equal(t.identities.length,1);
+  assert.equal(t.storage[IDENTITY],undefined);
+  assert.equal(t.entries[0].wechat_identity,undefined);
+});
+
+test('without a random installation key no wx.login is issued and nothing throws', async () => {
+  const t=runtime({noRandom:true});
+  await settle();
+  assert.equal(t.logins.length,0);
+  assert.equal(t.identities.length,0);
+});
+
+test('a malformed handle from the server is not stored or sent', async () => {
+  const t=runtime({identity:()=>({identity:'not-a-handle',expires_in:604800})});
+  await settle();t.logins[0].success({code:'wx-code-1'});t.open();await settle();
+  assert.equal(t.storage[IDENTITY],undefined);
+  assert.equal(t.entries[0].wechat_identity,undefined);
+});
+
+test('only the first entry waits for a pending exchange and no timer is left behind', async () => {
+  const t=runtime({fakeTimers:true});
+  await settle();
+  t.open();await settle();
+  const waits=t.timers.filter(timer=>timer.ms===1500);
+  assert.equal(waits.length,1,'the first entry waits once');
+  assert.equal(t.entries.length,0);
+  waits[0].fn();await settle();
+  assert.equal(t.entries.length,1,'the first entry proceeds on timeout');
+  t.open();await settle();
+  assert.equal(t.entries.length,2,'the second entry does not wait again');
+  assert.equal(t.timers.filter(timer=>timer.ms===1500).length,1);
+});
+
+test('an expired stored handle is not sent and leaves no pending request behind', async () => {
+  const storage={[IDENTITY]:{identity:HANDLE,client:INSTANCE,expires:Date.now()+86400000}};
+  const t=runtime({storage,configuration:{enabled:true,consent_version:'notice-v1',privacy_notice:notice,wechat_identity:false}});
+  await settle();t.open();await settle();
+  assert.equal(t.entries[0].wechat_identity,HANDLE,'the stored handle is reused');
+  storage[IDENTITY]={identity:HANDLE,client:INSTANCE,expires:Date.now()-1};
+  t.open();await settle();
+  assert.equal(t.entries[1].wechat_identity,undefined,'an expired handle is never sent');
+  assert.equal(t.logins.length,0,'the switch is off, so nothing is exchanged');
 });
