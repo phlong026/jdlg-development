@@ -9,6 +9,8 @@
         <view class="settings-head"><text class="settings-title">提醒设置</text><button class="panel-close" bindtap="toggleSettings">收起</button></view>
         <view wx:if="{{settingsLoading}}" class="panel-state">正在读取…</view>
         <view class="binding-row"><view class="pref-texts"><text class="pref-title">服务号提醒</text><text class="pref-desc">{{bindingLabel}}</text></view><button wx:if="{{canBind}}" class="panel-action" bindtap="onBind" loading="{{bindingBusy}}">连接</button><button wx:else class="panel-action quiet" bindtap="loadBinding">刷新</button></view>
+        <view wx:if="{{canBind}}" class="binding-row"><view class="pref-texts"><text class="pref-title">扫码关注并绑定</text><text class="pref-desc">用微信扫描下方二维码，关注服务号即自动完成绑定，二维码 10 分钟内有效。</text></view><button class="panel-action" bindtap="onShowBindingQR" loading="{{bindingBusy}}">显示二维码</button></view>
+        <image wx:if="{{bindingQR}}" class="binding-qr" src="{{bindingQR}}" mode="widthFix" show-menu-by-longpress></image>
         <view wx:if="{{settingsError}}" class="panel-error">{{settingsError}}</view>
         <view wx:if="{{prefsVisible}}" class="pref-card">
           <view class="pref-row"><view class="pref-texts"><text class="pref-title">浏览类提醒</text><text class="pref-desc">内容或合集被访问时推送</text></view><switch checked="{{browseDelivery}}" disabled="{{prefsBusy || !prefsLoaded}}" color="#a87943" bindchange="onToggleBrowse" aria-label="浏览类提醒推送开关" /></view>
