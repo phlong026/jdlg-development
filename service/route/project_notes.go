@@ -371,11 +371,25 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 		var input struct {
 			ExpiresAt      time.Time `json:"expires_at"`
 			IdempotencyKey string    `json:"idempotency_key"`
+			Mode           string    `json:"mode"`
 		}
 		if !projectNoteBind(c, &input) {
 			return
 		}
-		out, err := svc.ProjectNoteCreateShare(c.Request.Context(), projectNoteScope(c), c.Param("id"), input.ExpiresAt, input.IdempotencyKey)
+		var out tracking.ProjectNoteShare
+		var err error
+		switch input.Mode {
+		case "":
+			out, err = svc.ProjectNoteCreateShare(c.Request.Context(), projectNoteScope(c), c.Param("id"), input.ExpiresAt, input.IdempotencyKey)
+		case "live":
+			out, err = svc.ProjectNoteCreateLiveShare(c.Request.Context(), projectNoteScope(c), c.Param("id"), input.ExpiresAt, input.IdempotencyKey)
+		default:
+			err = &tracking.Error{Status: http.StatusBadRequest, Message: "分享模式无效"}
+		}
+		trackingResponse(c, out, err)
+	})
+	manage.POST("/projects/:id/live-shares/catch-up", func(c *gin.Context) {
+		out, err := svc.ProjectNoteCatchUpLiveShares(c.Request.Context(), projectNoteScope(c), c.Param("id"))
 		trackingResponse(c, out, err)
 	})
 	manage.POST("/shares/:id/revoke", func(c *gin.Context) {

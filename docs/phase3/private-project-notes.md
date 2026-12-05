@@ -10,7 +10,7 @@
 
 设计师先保存笔记草稿，再冻结版本，最后为该版本创建分享。本能力上线前已存在的分享和旧 token 仍按固定快照读取：记录只引用冻结时的 `version_id`；设计师后续修改草稿不会改变旧分享内容。更新后必须重新冻结并分享新版本。
 
-新发送链接默认是实时分享。服务端继续复用不可变 `ProjectNoteVersion`，另以受归属约束的 `note_live_link` 指向当前版本；创建时选择同笔记的最新冻结版本，保存后自动冻结新版本并前移指针。客户端只读最新版本并展示版本冻结时间，不提供历史版本切换。历史分享不批量迁移，也不提供历史转实时入口。
+新发送链接必须由新版客户端显式请求实时分享，并受 `TRACKING_PROJECT_NOTE_LIVE_ENABLED=true` 门禁控制；该环境变量缺省为关闭。服务端继续复用不可变 `ProjectNoteVersion`，另以受归属约束的 `note_live_link` 指向当前版本；创建时选择同笔记的最新冻结版本，保存后自动冻结新版本并前移指针。客户端只读最新版本并展示版本冻结时间，不提供历史版本切换。历史分享不批量迁移，也不提供历史转实时入口。
 
 版本保存完整标题、正文格式、正文、封面和媒体快照。确认记录也绑定精确的 `project_id + version_id`，一个版本最多有一条有效确认。新版本需要指定业主再次确认。
 
@@ -79,12 +79,13 @@ JSON 请求体最大 128 KiB，拒绝未知字段和尾随内容。除媒体上�
 | `POST` | `/projects/:id/notes` | `title`、`body`、`body_format`、可选 `cover_media_id`、`media_ids` | 创建草稿；标题最多 80 字符、正文最多 100000 字符、媒体最多 50 个 |
 | `PATCH` | `/notes/:id` | 同草稿字段，另含 `expected_revision` | 乐观锁保存新修订；修订号不一致返回 409 |
 | `POST` | `/notes/:id/versions` | `expected_revision` | 从当前精确修订冻结不可变版本 |
-| `POST` | `/versions/:id/shares` | `expires_at`、`idempotency_key` | 创建新分享；新记录 `is_live=true` 并跟踪该笔记当前版本，旧记录保持 `is_live=false` 固定快照。有效期必须在未来 |
+| `POST` | `/versions/:id/shares` | `expires_at`、`idempotency_key`、可选 `mode` | 不传 `mode` 是旧客户端固定快照入口；`mode:"live"` 请求实时分享，网关关闭返回 403。实时记录跟踪该笔记当前版本，有效期必须在未来 |
 | `POST` | `/shares/:id/revoke` | 空对象 | 撤回分享，原 token 立即失效 |
 | `POST` | `/feedback/:id/resolve` | `reply`、`idempotency_key` | 设计师处理反馈；回复最多 4000 UTF-8 字节 |
 | `GET` | `/projects/:id/media` | 查询：`limit`、`cursor` | 当前项目媒体分页；默认 30，最大 50 |
 | `POST` | `/projects/:id/media` | `multipart/form-data`，且只能有一个 `file` 字段 | 上传并写入当前项目私有媒体；整个请求上限 51 MiB |
 | `GET`、`HEAD` | `/projects/:id/media/:media` | 无 | 仅当前项目设计师读取或探测媒体；支持既有媒体代理的范围读取 |
+| `POST` | `/projects/:id/live-shares/catch-up` | 空对象 | 恢复操作：在实时网关开启时把本项目全部活跃实时指针追平到各自笔记的最新冻结版本；不修改项目 `current_version_id`、状态或已确认记录 |
 
 `body_format` 沿用内容系统的 `plain`、安全清理后的 `rich_text` 和结构化 `article_v2`。当前小程序对 `rich_text`、`article_v2` 正文采用只读方式，修改标题时会原样带回正文、封面和媒体，避免将结构化内容降级为纯文本。
 
@@ -94,15 +95,17 @@ JSON 请求体最大 128 KiB，拒绝未知字段和尾随内容。除媒体上�
 
 | 方法 | 路径 | 核心请求 | 结果与约束 |
 | --- | --- | --- | --- |
-| `GET` | `/shared/:token` | 无 | 旧 token 返回固定版本；新实时 token 返回当前最新版本。均返回 `project`、`share`、完整 `version`、当前版本的反馈、处理、确认，以及 `can_confirm`、`activity_truncated` |
+| `GET` | `/shared/:token` | 无 | 旧 token 返回固定版本；开启网关时新实时 token 返回当前最新版本，关闭网关时降级为创建时固定版本并返回 `is_live=false`。均返回 `project`、`share`、完整 `version`、当前版本的反馈、处理、确认，以及 `can_confirm`、`activity_truncated` |
 | `POST` | `/shared/:token/open` | `event_id`、`version_id` | 幂等记录本账号打开的实际展示版本；实时链接必须携带 `version_id`。同一版本网络重试复用同一 `event_id`；版本前移后旧 ID 重放返回 409，客户端生成新 `event_id` 并等待用户再次发送。旧固定链接缺少 `version_id` 时继续按固定快照安全回放 |
 | `POST` | `/shared/:token/feedback` | `text`、`idempotency_key`、`version_id` | 对页面展示版本提交反馈；实时链接必须携带 `version_id`。正文最多 4000 UTF-8 字节。同一版本响应丢失后用相同键重试；版本已前移返回 409，客户端保留输入、重新读取最新内容并等待用户提交 |
 | `POST` | `/shared/:token/confirm` | `idempotency_key`、`version_id` | 仅当前指定业主确认页面展示的精确版本；版本已前移返回 409，确认记录按项目和版本唯一 |
-| `GET`、`HEAD` | `/shared/:token/media/:id` | 无 | 只能读取该分享当前指向版本实际引用的封面和媒体 |
+| `GET`、`HEAD` | `/shared/:token/media/:id` | 无 | 只能读取服务端实际载入版本精确引用的封面和媒体；降级期间不能读取指针已前移但未展示的媒体 |
 | `POST` | `/shared/:token/media/:id/playback` | 空对象 | 已登录且头像、昵称完整的受邀账号，为 MP4 视频申请短时播放地址 |
 | `GET`、`HEAD` | `/shared/:token/export.docx` | 无 | 登录受邀账号导出当前分享指向版本；撤销、过期或成员被移除后拒绝 |
 
 受邀端反馈、处理结果各最多返回最近 50 条；超过时 `activity_truncated=true`。分享响应不返回 raw token，媒体 URL 也只使用该分享的鉴权代理路径。
+
+`POST /shared/:token/open`、`/feedback`、`/confirm` 均在请求体携带页面展示 `version_id`；服务端把它作为幂等身份和审计绑定的一部分。`GET /shared/:token/history/:type` 的实时链接必须带 `version_id` 查询参数，服务端校验该版本属于分享笔记并精确查询该版本的反馈、处理和确认；不使用当前指针替代页面版本。降级期间已签发的实时链接仍可读取创建时快照，但阅读、反馈和确认一律失败关闭。
 
 小程序原生转发继续携带同一 `pns` 分享 token。接收人仍须登录且已被邀请；转发本身不会创建成员或变更确认人。
 
@@ -119,6 +122,8 @@ JSON 请求体最大 128 KiB，拒绝未知字段和尾随内容。除媒体上�
 - 消息中心跳转携带 `project_id`、`version_id`。页面通过精确版本接口进入只读固定版本视图，不受管理详情最近50条窗口影响，也不会用对应笔记的最新草稿替代旧版本；点击“返回当前草稿管理”才恢复草稿编辑。
 
 ## 6. 当前未完成和验收边界
+
+- 生产实时分享由 `TRACKING_PROJECT_NOTE_LIVE_ENABLED` 显式控制；未设置时新客户端请求也返回 403。开启前必须完成后端部署、隔离 MySQL 生命周期、真实回退演练和灰度检查。
 
 - 主服务尚未发布该代码，`PROJECT_NOTES_ENABLED` 仍默认关闭，小程序也未上传体验版或生产版。
 - 当前成员邀请输入现有甲第小程序数字账号 ID；按手机号、昵称搜索或选择业主的账号检索界面尚未实现。

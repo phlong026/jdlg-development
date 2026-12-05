@@ -204,7 +204,7 @@ func TestProjectNoteOnlyCurrentUnchangedVersionDrivesBusinessStatus(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	share2, err := s.ProjectNoteCreateShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), "share-current-status-2")
+	share2, err := s.ProjectNoteCreateLiveShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), "share-current-status-2")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -156,7 +156,7 @@ function deleteProjectNoteProject(projectID, revision) { return request(projectN
 function deleteProjectNote(noteID, revision) { return request(projectNotePath('/notes/' + encodeURIComponent(noteID)), 'DELETE', { expected_revision: Number(revision) }); }
 function saveProjectNote(noteID, draft) { return request(projectNotePath('/notes/' + encodeURIComponent(noteID)), 'PATCH', draft); }
 function freezeProjectNoteVersion(noteID, revision) { return request(projectNotePath('/notes/' + encodeURIComponent(noteID) + '/versions'), 'POST', { expected_revision: Number(revision) }); }
-function createProjectNoteShare(versionID, expiresAt, key) { return request(projectNotePath('/versions/' + encodeURIComponent(versionID) + '/shares'), 'POST', { expires_at: expiresAt, idempotency_key: key }); }
+function createProjectNoteShare(versionID, expiresAt, key, mode) { return request(projectNotePath('/versions/' + encodeURIComponent(versionID) + '/shares'), 'POST', { expires_at: expiresAt, idempotency_key: key, mode: mode || 'live' }); }
 function revokeProjectNoteShare(shareID) { return request(projectNotePath('/shares/' + encodeURIComponent(shareID) + '/revoke'), 'POST', {}); }
 function resolveProjectNoteFeedback(feedbackID, reply, key) { return request(projectNotePath('/feedback/' + encodeURIComponent(feedbackID) + '/resolve'), 'POST', { reply, idempotency_key: key }); }
 function getSharedProjectNote(token) { return request(projectNotePath('/shared/' + encodeURIComponent(token))); }

@@ -1138,6 +1138,18 @@ test('session failure invalidates a concurrent private history response', async 
   assert.ok(hidden > 0);
 });
 
+test('shared history requests the displayed version and discards a version-changing response', async () => {
+  let calls = [], finish;
+  const page = pageHarness('projectnoteview', { getSharedProjectNoteHistory: (token, type, query) => new Promise(resolve => { calls.push({ token, type, query }); finish = resolve; }) });
+  page._visible = true; page._accountToken = 'session-token'; page._epoch = 1; page._shareToken = 'opaque-token';
+  page.setData({ view: { version: { version_id: 'version-one' } } });
+  const pending = page.loadActivityHistory();
+  page.setData({ view: { version: { version_id: 'version-two' } } });
+  finish({ items: [{ text: '旧版本协作记录' }] }); await pending;
+  assert.deepEqual(calls[0].query.version_id, 'version-one');
+  assert.equal(page.data.activityItems.length, 0);
+});
+
 test('a missing original image keeps a still-readable fixed version and unsent feedback', async () => {
   let reads = 0, saves = 0;
   const page = authorizedSharedReader({
@@ -2155,6 +2167,47 @@ test('feedback version conflict reopens latest content and waits for resubmissio
   assert.equal(page.data.feedbackText, '');
 });
 
+test('same-account feedback 409 keeps input typed while waiting and waits for resubmission', async () => {
+  let finishFeedback;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => page.data.view,
+    mutationKey: () => 'feedback-key',
+    addSharedProjectNoteFeedback: () => new Promise(resolve => { finishFeedback = resolve; }),
+  });
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, body_format: 'plain', body: '正文', media: [] }, feedbacks: [] };
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = 'session-token'; page._epoch = 1; page._accessVerified = true;
+  page.setData({ view, feedbackText: '第一版意见', satisfaction: 'needs_adjustment' });
+  const pending = page.submitFeedback();
+  page.setFeedbackText({ detail: { value: '等待时修改的意见' } });
+  page.setSatisfaction({ detail: { value: 'unsatisfied' } });
+  finishFeedback({ feedback_id: 'late-feedback', version_id: 'version-one' }); await pending;
+  assert.equal(page.data.feedbackText, '等待时修改的意见');
+  assert.equal(page.data.satisfaction, 'unsatisfied');
+  assert.equal(page.data.busy, false);
+  assert.equal(page.data.view.feedbacks.length, 0);
+});
+
+test('account switch discards late feedback completion and keeps the new account input', async () => {
+  let token = 'account-a', finishFeedback;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => page.data.view,
+    mutationKey: () => 'feedback-key',
+    addSharedProjectNoteFeedback: () => new Promise(resolve => { finishFeedback = resolve; }),
+  }, { getStorageSync: key => key === 'token' ? token : '' });
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, body_format: 'plain', body: '正文', media: [] }, feedbacks: [] };
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = token; page._epoch = 1; page._accessVerified = true;
+  page.setData({ view, feedbackText: 'A账号意见' });
+  const pending = page.submitFeedback();
+  token = 'account-b'; page.onShow(); await new Promise(resolve => setTimeout(resolve, 0));
+  page.setData({ feedbackText: 'B账号意见' });
+  finishFeedback({ feedback_id: 'late-feedback' }); await pending;
+  assert.equal(page.data.feedbackText, 'B账号意见');
+  assert.equal(page._feedbackAttempt, null);
+  assert.equal(page.data.view, null);
+});
+
 test('feedback idempotency conflict stays on the page without reopening or resending', async () => {
   const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [] };
   let reads = 0, submissions = 0;
@@ -2196,13 +2249,14 @@ test('share retry keeps one idempotency key and expiry, and an empty replay toke
   const attempts = [];
   let call = 0;
   const page = pageHarness('projectnotes', {
-    createProjectNoteShare: async (_id, expires, key) => { attempts.push({ expires, key }); call += 1; if (call === 1) throw Object.assign(new Error('网络中断'), { networkError: true }); return { share_id: 'share-one', version_id: 'version-one' }; },
+    createProjectNoteShare: async (_id, expires, key, mode) => { attempts.push({ expires, key, mode }); call += 1; if (call === 1) throw Object.assign(new Error('网络中断'), { networkError: true }); return { share_id: 'share-one', version_id: 'version-one' }; },
     mutationKey: () => 'stable-share-key',
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page.setData({ frozenVersion: { version_id: 'version-one' } });
   await page.createProjectNoteShare();
   await page.createProjectNoteShare();
   assert.deepEqual(attempts[0], attempts[1]);
+  assert.equal(attempts[0].mode, 'live');
   assert.equal(page.data.activeShare.share_token, undefined);
   assert.match(page.data.error, /凭证|撤回/);
   assert.doesNotMatch(page.data.notice, /入口已生成/);
@@ -3213,6 +3267,23 @@ test('failed media retry reloads a live pointer that advances during the second 
   assert.equal(page.data.view.version.body, '第二版正文');
   assert.equal(page.data.media.length, 0);
   assert.equal(page.data.mediaFailuresCount, 0);
+});
+
+test('account switch blocks late media validation and stale-pointer reload', async () => {
+  let token = 'account-a', finishRead;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: () => new Promise(resolve => { finishRead = resolve; }),
+    downloadSharedProjectNoteMedia: async () => { throw Object.assign(new Error('媒体不可访问'), { statusCode: 404 }); },
+  }, { getStorageSync: key => key === 'token' ? token : '' });
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '第一版', body_format: 'plain', body: '第一版正文', media: [{ media_id: 'media-one', kind: 'image' }] }, feedbacks: [] };
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1; page._accountToken = token; page._accessVerified = true;
+  page.setData({ view, media: [{ media_id: 'media-one', kind: 'image', local_path: '', preview_error: '素材加载失败' }], mediaFailuresCount: 1 });
+  const pending = page.retryMediaDownloads();
+  token = 'account-b'; page.onShow(); await new Promise(resolve => setTimeout(resolve, 0));
+  finishRead({ ...view, version: { ...view.version, version_id: 'version-two', title: '第二版' } }); await pending;
+  assert.equal(page.data.view, null);
+  assert.equal(page.data.media.length, 0);
 });
 
 test('private reader joins designer resolution replies onto feedback without rendering technical ids', async () => {

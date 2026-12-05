@@ -45,7 +45,7 @@ func registerProjectNoteHistoryHandlers(root, manage *gin.RouterGroup, svc *trac
 		if !ok {
 			return
 		}
-		page, err := svc.ProjectNoteSharedHistory(c.Request.Context(), c.Param("token"), deps.actor(c), c.Param("type"), limit, c.Query("cursor"))
+		page, err := svc.ProjectNoteSharedHistory(c.Request.Context(), c.Param("token"), deps.actor(c), c.Param("type"), limit, c.Query("cursor"), c.Query("version_id"))
 		trackingResponse(c, page, err)
 	})
 }

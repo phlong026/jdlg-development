@@ -224,9 +224,10 @@ func (s *Service) ProjectNoteHistory(ctx context.Context, scope Scope, projectID
 
 // ProjectNoteSharedHistory revalidates the invitation and share on every page,
 // then fixes the query to the exact version carried by that share.
-func (s *Service) ProjectNoteSharedHistory(ctx context.Context, token string, actor int64, historyType string, limit int, cursor string) (ProjectNoteHistoryPage, error) {
+func (s *Service) ProjectNoteSharedHistory(ctx context.Context, token string, actor int64, historyType string, limit int, cursor string, displayedVersionID string) (ProjectNoteHistoryPage, error) {
 	var out ProjectNoteHistoryPage
 	historyType = strings.TrimSpace(historyType)
+	displayedVersionID = strings.TrimSpace(displayedVersionID)
 	if !projectNoteSharedHistoryType(historyType) {
 		return out, fail(400, "共享历史类型无效")
 	}
@@ -235,7 +236,21 @@ func (s *Service) ProjectNoteSharedHistory(ctx context.Context, token string, ac
 		if err != nil {
 			return err
 		}
-		out, err = projectNoteHistoryPage(r, view.Project.ID, historyType, view.Version.ID, limit, cursor)
+		if view.Share.Live && displayedVersionID == "" {
+			return fail(400, "实时链接历史必须绑定展示版本")
+		}
+		if displayedVersionID == "" {
+			displayedVersionID = view.Version.ID
+		} else {
+			version, versionErr := projectNoteRequired[ProjectNoteVersion](r, projectNoteVersionKind, displayedVersionID, "版本不存在")
+			if versionErr != nil {
+				return versionErr
+			}
+			if version.ProjectID != view.Project.ID || version.NoteID != view.Version.NoteID {
+				return fail(404, "版本不存在")
+			}
+		}
+		out, err = projectNoteHistoryPage(r, view.Project.ID, historyType, displayedVersionID, limit, cursor)
 		return err
 	})
 	return out, err

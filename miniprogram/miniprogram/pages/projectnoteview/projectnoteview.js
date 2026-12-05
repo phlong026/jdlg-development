@@ -331,11 +331,12 @@ Page({
     let page = this.data.activityPage; const cursors = this.data.activityCursors.slice();
     if (direction === 'next') { if (!this.data.activityNextCursor) return; page++; cursors[page] = this.data.activityNextCursor; }
     if (direction === 'previous') { if (!page) return; page--; }
-    const epoch = this._epoch, type = this.data.activityType, request = this._activityRequest = (this._activityRequest || 0) + 1;
+    const epoch = this._epoch, type = this.data.activityType, requestedVersionID = String(this.data.view.version.version_id || ''), request = this._activityRequest = (this._activityRequest || 0) + 1;
     this.setData({ activityLoading: true, notice: '' });
     try {
-      const result = await api.getSharedProjectNoteHistory(this._shareToken, type, { limit: 30, cursor: cursors[page] || '' });
-      if (!this.current(epoch) || request !== this._activityRequest) return;
+      const result = await api.getSharedProjectNoteHistory(this._shareToken, type, { limit: 30, cursor: cursors[page] || '', version_id: requestedVersionID });
+      const displayedVersionID = String(this.data.view && this.data.view.version && this.data.view.version.version_id || '');
+      if (!this.current(epoch) || request !== this._activityRequest || displayedVersionID !== requestedVersionID) return;
       const items = (result.items || []).map((item, index) => Object.assign({}, item, {
         key: item.feedback_id || item.resolution_id || item.confirmation_id || String(index),
         displayText: item.text || item.reply || '已确认此方案版本', satisfaction_label: satisfactionLabels[item.satisfaction] || '',
@@ -411,11 +412,14 @@ Page({
       for (let retry = 0; retry < 2; retry += 1) {
         const submittedVersionID = String(this.data.view.version.version_id || '');
         const signature = [shareID, submittedVersionID, text, satisfaction].join('\n');
-        if (!this._feedbackAttempt || this._feedbackAttempt.signature !== signature) this._feedbackAttempt = { signature, text, key: api.mutationKey('project-note-feedback') };
+        if (!this._feedbackAttempt || this._feedbackAttempt.signature !== signature) this._feedbackAttempt = { signature, text, key: api.mutationKey('project-note-feedback'), epoch, accountToken: this._accountToken, versionID: submittedVersionID };
         const attempt = this._feedbackAttempt;
         this.setData({ busy: true });
         const feedback = await api.addSharedProjectNoteFeedback(this._shareToken, text, attempt.key, satisfaction, submittedVersionID);
-      if (!this.current(epoch)) return;
+        if (!this.current(attempt.epoch) || this._accountToken !== attempt.accountToken || this._feedbackAttempt !== attempt) {
+          if (this.current(epoch)) this.setData({ busy: false });
+          return;
+        }
         const view = Object.assign({}, this.data.view, { feedbacks: [...(this.data.view.feedbacks || []), feedback] });
         const sameAttempt = this._feedbackAttempt === attempt;
         if (sameAttempt) this._feedbackAttempt = null;
@@ -425,9 +429,11 @@ Page({
     } catch (error) {
       if (!this.current(epoch)) return;
       if (isVersionConflict(error)) {
+        const preservedText = this.data.feedbackText;
+        const preservedSatisfaction = this.data.satisfaction;
         await this.revalidateShared();
         epoch = this._epoch;
-        if (this.current(epoch) && this.data.view) this.setData({ feedbackText: text, satisfaction, busy: false, notice: '方案已更新，请重新提交反馈。' });
+        if (this.current(epoch) && this.data.view) this.setData({ feedbackText: preservedText, satisfaction: preservedSatisfaction, busy: false, notice: '方案已更新，请重新提交反馈。' });
         return;
       }
       if (Number(error.statusCode) === 409) { await this.readerFailure(error, '反馈提交失败'); return; }
@@ -506,6 +512,7 @@ Page({
     this.setData({ notice: '正在重新加载素材…' });
     const updated = new Map();
     const expectedVersionID = String(this.data.view.version.version_id || '');
+    const expectedAccountToken = this._accountToken;
     let reloadRequested = false;
     let cursor = 0, accessError, validity;
     const worker = async () => {
@@ -540,7 +547,7 @@ Page({
     };
     await Promise.all([worker(), worker(), worker(), worker()]);
     this._mediaRetrying = false;
-    if (reloadRequested) return this.loadShared();
+    if (reloadRequested && this.current(epoch) && this._accountToken === expectedAccountToken) return this.loadShared();
     if (!this.current(epoch)) return;
     if (accessError) {
       this._epoch = (this._epoch || 0) + 1;

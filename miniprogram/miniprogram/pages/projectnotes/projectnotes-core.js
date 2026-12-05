@@ -3098,7 +3098,7 @@ Page({
       const shareUsable = item => shareActive(item) && !!item.share_token;
       if (shareActive(share) && !share.share_token) throw new Error('分享已创建，但本机入口凭证已丢失。请到版本管理中明确恢复，系统不会自动新建或撤回分享。');
       if (share && !shareUsable(share)) share = null;
-      if (!share) share = await api.createProjectNoteShare(version.version_id, attempt.expiresAt, attempt.shareKey);
+      if (!share) share = await api.createProjectNoteShare(version.version_id, attempt.expiresAt, attempt.shareKey, 'live');
       if (!this.sendOperationCurrent(launch, true)) { this.stopStaleSend(launch); return; }
       attempt.share = share;
       if (!share || !share.share_token) throw new Error('分享已创建，但本机没有入口凭证。请从版本管理中确认后再恢复发送。');
@@ -3138,7 +3138,7 @@ Page({
     if (!this._shareAttempt || this._shareAttempt.versionID !== version.version_id) this._shareAttempt = { versionID: version.version_id, expiresAt: new Date(Date.now() + 7 * 86400000).toISOString(), key: api.mutationKey('project-note-share') };
     const attempt = this._shareAttempt, epoch = this._epoch; this.setData({ busy: true, error: '', notice: '' });
     try {
-      const share = await api.createProjectNoteShare(version.version_id, attempt.expiresAt, attempt.key);
+      const share = await api.createProjectNoteShare(version.version_id, attempt.expiresAt, attempt.key, 'live');
       if (!this.current(epoch)) return;
       if (!share.share_token) { this.setData({ activeShare: share, busy: false, error: '分享已存在，但首次返回的入口凭证未保存。请撤回该分享后重新生成。' }); return; }
       this._issuedShare = share; this._shareAttempt = null; rememberShareToken(share);

@@ -1157,8 +1157,10 @@ func (s *Service) projectNoteLiveFreezeVersionIn(r Repository, project ProjectNo
 	if err = s.projectNoteInsertVersion(r, project, out); err != nil {
 		return ProjectNoteVersion{}, err
 	}
-	if err = projectNoteAdvanceLiveLinks(r, project, out, now); err != nil {
-		return ProjectNoteVersion{}, err
+	if s.projectNoteLiveSharingEnabled() {
+		if err = projectNoteAdvanceLiveLinks(r, project, out, now); err != nil {
+			return ProjectNoteVersion{}, err
+		}
 	}
 	return out, nil
 }
@@ -1183,8 +1185,10 @@ func (s *Service) projectNoteFreezeVersionIn(r Repository, scope Scope, noteID s
 	if err = s.projectNoteInsertVersion(r, project, out); err != nil {
 		return ProjectNoteVersion{}, err
 	}
-	if err = projectNoteAdvanceLiveLinks(r, project, out, now); err != nil {
-		return out, err
+	if s.projectNoteLiveSharingEnabled() {
+		if err = projectNoteAdvanceLiveLinks(r, project, out, now); err != nil {
+			return out, err
+		}
 	}
 	project.CurrentVersionID = out.ID
 	project.Status = ProjectNoteProjectStatusRevising
@@ -1207,6 +1211,17 @@ func (s *Service) ProjectNoteFreezeVersion(ctx context.Context, scope Scope, not
 }
 
 func (s *Service) ProjectNoteCreateShare(ctx context.Context, scope Scope, versionID string, expiry time.Time, key string) (ProjectNoteShare, error) {
+	return s.projectNoteCreateShare(ctx, scope, versionID, expiry, key, false)
+}
+
+func (s *Service) ProjectNoteCreateLiveShare(ctx context.Context, scope Scope, versionID string, expiry time.Time, key string) (ProjectNoteShare, error) {
+	if err := s.projectNoteRequireLiveSharingEnabled(); err != nil {
+		return ProjectNoteShare{}, err
+	}
+	return s.projectNoteCreateShare(ctx, scope, versionID, expiry, key, true)
+}
+
+func (s *Service) projectNoteCreateShare(ctx context.Context, scope Scope, versionID string, expiry time.Time, key string, live bool) (ProjectNoteShare, error) {
 	var out ProjectNoteShare
 	if !validID(key) || !expiry.After(s.Now()) {
 		return out, fail(400, "分享有效期或幂等标识无效")
@@ -1243,19 +1258,21 @@ func (s *Service) ProjectNoteCreateShare(ctx context.Context, scope Scope, versi
 		}
 		token, now := opaque(), s.Now().UTC()
 		recordID := hash(token)
-		stored := projectNoteShareRecord{ProjectNoteShare: ProjectNoteShare{ID: opaque(), ProjectID: project.ID, VersionID: version.ID, NoteID: version.NoteID, Live: true, SharerID: scope.Actor, ExpiresAt: expiry.UTC(), CreatedAt: now}, TokenHash: recordID}
+		stored := projectNoteShareRecord{ProjectNoteShare: ProjectNoteShare{ID: opaque(), ProjectID: project.ID, VersionID: version.ID, NoteID: version.NoteID, Live: live, SharerID: scope.Actor, ExpiresAt: expiry.UTC(), CreatedAt: now}, TokenHash: recordID}
 		if err = r.Insert(projectNoteRecord(projectNoteShareKind, recordID, project.Owner, now, stored, projectNoteActorKey(scope.Actor), project.ID, version.ID, stored.ID)); err != nil {
 			return err
 		}
 		if err = r.Insert(projectNoteRecord(projectNoteShareKind, requestID, project.Owner, now, projectNoteShareRequest{ShareRecordID: recordID, VersionID: versionID, ExpiresAt: expiry.UTC()}, projectNoteActorKey(scope.Actor), "", version.ID, "")); err != nil {
 			return err
 		}
-		liveVersionID, err := projectNoteLiveVersionIDAtShareCreation(r, project, version)
-		if err != nil {
-			return err
-		}
-		if err = projectNoteInsertLiveLink(r, project, stored.ProjectNoteShare, now, liveVersionID); err != nil {
-			return err
+		if live {
+			liveVersionID, err := projectNoteLiveVersionIDAtShareCreation(r, project, version)
+			if err != nil {
+				return err
+			}
+			if err = projectNoteInsertLiveLink(r, project, stored.ProjectNoteShare, now, liveVersionID); err != nil {
+				return err
+			}
 		}
 		out = stored.ProjectNoteShare
 		out.Token = token
@@ -1351,24 +1368,34 @@ func (s *Service) projectNoteReadShareIn(ctx context.Context, r Repository, toke
 			return out, share, err
 		}
 	}
+	liveEnabled := s.projectNoteLiveSharingEnabled()
 	if share.Live {
 		if err = projectNoteRequireActive(r, share.NoteID); err != nil {
 			return out, share, err
 		}
-		version, err = projectNoteLatestLiveVersion(r, project, share.ProjectNoteShare)
-		if err != nil {
-			return out, share, err
+		if liveEnabled {
+			version, err = projectNoteLatestLiveVersion(r, project, share.ProjectNoteShare)
+			if err != nil {
+				return out, share, err
+			}
+		} else {
+			if err = projectNoteRequiredVersion(r, project, share.VersionID, &version); err != nil {
+				return out, share, err
+			}
 		}
 	} else {
 		if err = projectNoteRequiredVersion(r, project, share.VersionID, &version); err != nil {
 			return out, share, err
 		}
 	}
-	if version.ProjectID != project.ID || version.NoteID != share.NoteID || (!share.Live && version.ID != share.VersionID) {
+	if version.ProjectID != project.ID || version.NoteID != share.NoteID || (!liveEnabled || !share.Live) && version.ID != share.VersionID {
 		return out, share, ErrUnavailable
 	}
 	publicShare := share.ProjectNoteShare
 	publicShare.Token = ""
+	if !liveEnabled {
+		publicShare.Live = false
+	}
 	out = ProjectNoteShareView{Project: project, Share: publicShare, Version: version}
 	return out, share, nil
 }
@@ -1463,6 +1490,9 @@ func (s *Service) ProjectNoteOpenShareWithVersion(ctx context.Context, token str
 	err = s.transaction(ctx, func(r Repository) error {
 		view, stored, err := s.projectNoteReadShareIn(ctx, r, token, actor)
 		if err != nil {
+			return err
+		}
+		if err = s.projectNoteRequireLiveInteraction(stored); err != nil {
 			return err
 		}
 		if stored.Live && displayedVersionID == "" {
@@ -1736,6 +1766,9 @@ func (s *Service) ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx context.C
 		if err != nil {
 			return err
 		}
+		if err = s.projectNoteRequireLiveInteraction(storedShare); err != nil {
+			return err
+		}
 		if storedShare.Live && displayedVersionID == "" {
 			return fail(400, "实时链接反馈必须绑定展示版本")
 		}
@@ -1861,6 +1894,9 @@ func (s *Service) ProjectNoteConfirmShareWithVersion(ctx context.Context, token 
 	err = s.transaction(ctx, func(r Repository) error {
 		view, storedShare, err := s.projectNoteReadShareIn(ctx, r, token, actor)
 		if err != nil {
+			return err
+		}
+		if err = s.projectNoteRequireLiveInteraction(storedShare); err != nil {
 			return err
 		}
 		if storedShare.Live && expected == "" {

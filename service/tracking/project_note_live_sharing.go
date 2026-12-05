@@ -1,6 +1,7 @@
 package tracking
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -110,6 +111,52 @@ func projectNoteRequireLiveShareQuota(r Repository, project ProjectNoteProject, 
 		return fail(409, "活跃实时分享已达上限")
 	}
 	return nil
+}
+
+type ProjectNoteLiveCatchUpResult struct {
+	Updated int `json:"updated"`
+}
+
+func (s *Service) ProjectNoteCatchUpLiveShares(ctx context.Context, scope Scope, projectID string) (ProjectNoteLiveCatchUpResult, error) {
+	var out ProjectNoteLiveCatchUpResult
+	if err := s.projectNoteRequireLiveSharingEnabled(); err != nil {
+		return out, err
+	}
+	if err := s.authorized(scope); err != nil {
+		return out, err
+	}
+	err := s.transaction(ctx, func(r Repository) error {
+		project, err := s.projectNoteManaged(r, scope, projectID)
+		if err != nil {
+			return err
+		}
+		active, err := projectNoteActiveLiveLinks(r, project, s.Now())
+		if err != nil {
+			return err
+		}
+		for _, item := range active {
+			latest, err := projectNoteLatestFrozenVersionForNote(r, project, item.Link.NoteID)
+			if err != nil {
+				return err
+			}
+			row, err := r.Get(projectNoteLiveLinkKind, projectNoteLiveLinkID(item.Link.NoteID, item.Link.ShareID))
+			if err != nil {
+				return err
+			}
+			link := item.Link
+			if link.VersionID == latest.ID {
+				continue
+			}
+			link.VersionID = latest.ID
+			row.Payload = marshal(link)
+			if err = r.Put(row); err != nil {
+				return err
+			}
+			out.Updated++
+		}
+		return nil
+	})
+	return out, err
 }
 
 func projectNoteHasActiveLiveShare(r Repository, project ProjectNoteProject, noteID string, now time.Time) (bool, error) {
