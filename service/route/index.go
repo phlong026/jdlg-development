@@ -166,6 +166,11 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 				log.Printf("[甲第助手] 识别平面图工具注册失败: %v", err)
 			}
 		}
+		if enabledTools["save_section"] {
+			if err := agentTools.Register(agent.NewSaveSectionTool(), agent.SaveSectionToolSpec()); err != nil {
+				log.Printf("[甲第助手] 保存章节工具注册失败: %v", err)
+			}
+		}
 		if enabledTools["create_style"] {
 			styleTool := agent.NewCreateStyleTool()
 			styleTool.StyleRef = func(ctx context.Context, userID int64, attachmentID string) (agent.AttachmentInput, error) {
