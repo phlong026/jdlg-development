@@ -7,9 +7,16 @@ const CONSENT = 'share_tracking_consent_v1';
 const CONSENT_CHOICE = 'share_tracking_consent_choice_v1';
 // D6：关闭记录写入失败时记下意图，下次启动重放，避免重启后恢复采集。
 const CONSENT_CLOSE_PENDING = 'share_tracking_consent_close_pending_v1';
+// 服务端签发的静默身份句柄：绑定本安装标识，到期后由下次冷启动重新换取。
+const WECHAT_IDENTITY = 'share_tracking_wechat_identity_v1';
+// 冷启动首个入口最多等待换取多久：落地页那次访问也要归到微信身份上。
+const WECHAT_IDENTITY_WAIT = 1500;
+// wx.login 或换取接口可能永不回调，等待必须有上限。
+const WECHAT_IDENTITY_LIMIT = 5000;
 let sdk, config = { enabled: false }, installed = false, instance = '', timer;
-let consentPage = null, consentRequest = null, consentChoice = null, consentRevision = 0, entryInvalidation = 0;
+let consentPage = null, consentRequest = null, consentChoice = null, consentRevision = 0, entryInvalidation = 0, identityRequest = null;
 const safely = (fn, fallback) => { try { return fn(); } catch (_) { return fallback; } };
+const sessionToken = () => safely(() => String(wx.getStorageSync('token') || ''), '');
 function id() { return 'e_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2); }
 function mono() { const performance = wx.getPerformance && wx.getPerformance(); return performance && typeof performance.now === 'function' ? performance.now() : null; }
 function anonymousInstance() {
@@ -26,14 +33,64 @@ function getSDK() {
   if (sdk) return sdk;
   if (mono() == null) return null; // Never substitute user-adjustable wall time for duration.
   sdk = createTracker({ wall: Date.now, mono, id, random: Math.random,
-    account: () => safely(() => String(wx.getStorageSync('token') || ''), ''),
+    account: sessionToken,
     queueAccount: () => safely(() => String((wx.getStorageSync('userInfo') || {}).id || ''), ''),
     loadDiagnostics:()=>wx.getStorageSync(STORAGE+'_diagnostics'),saveDiagnostics:value=>wx.setStorageSync(STORAGE+'_diagnostics',value),
     load: () => wx.getStorageSync(STORAGE), save: queue => wx.setStorageSync(STORAGE, queue),
-    async entry(body) { if (!instance) instance = await anonymousInstance(); return api.request('/entry','POST', { ...body, client_instance: instance, anonymous_id: instance }, undefined, true); },
+    async entry(body, session, isCurrent = () => true) {
+      if (!instance) instance = await anonymousInstance();
+      // 设备标识照常上报；未登录时附带服务端签发的微信身份句柄，由服务端决定是否以它代替设备标识。
+      let identity = '';
+      if (!sessionToken()) {
+        identity = wechatIdentity();
+        if (!identity && identityRequest) {
+          identity = await Promise.race([identityRequest, new Promise(resolve => setTimeout(() => resolve(''), WECHAT_IDENTITY_WAIT))]);
+        }
+      }
+      if (session !== undefined && (session !== sessionToken() || !isCurrent())) return null;
+      return api.request('/entry', 'POST', { ...body, client_instance: instance, anonymous_id: instance,
+        ...(identity ? { wechat_identity: identity } : {}) }, undefined, true);
+    },
     send: (body, credential) => api.request('/events/batch','POST',body,credential,true)
   });
   return sdk;
+}
+function wechatIdentity() {
+  const saved = safely(() => wx.getStorageSync(WECHAT_IDENTITY), null);
+  return saved && saved.client === instance && /^wi1\.[A-Za-z0-9_.-]{20,400}$/.test(String(saved.identity || '')) &&
+    Number(saved.expires) > Date.now() ? String(saved.identity) : '';
+}
+// 每次冷启动只静默 wx.login 一次：仅限未登录、未关闭访问分析、且服务端开放该能力的访客。
+// 换取 code 会刷新微信登录态，所以已登录、朋友圈单页模式、以及用户在此期间自己登录时都不进行。
+function acquireWechatIdentity() {
+  if (config.enabled !== true || config.wechat_identity !== true || !enabledConsent() || sessionToken()) return Promise.resolve('');
+  if (safely(() => wx.getLaunchOptionsSync?.()?.scene, -1) === 1154 || typeof wx.login !== 'function') return Promise.resolve('');
+  if (identityRequest) return identityRequest;
+  let settled = false;
+  const finish = value => { if (settled) return ''; settled = true; identityRequest = null; return value; };
+  // 句柄绑定安装标识，所以先取到标识再判断已存的句柄是否仍然可用。
+  identityRequest = (async () => {
+    if (!instance) instance = await anonymousInstance().catch(() => '');
+    if (!instance) return finish('');
+    const stored = wechatIdentity();
+    if (stored) return finish(stored);
+    const code = await new Promise(resolve => {
+      let done = false;
+      const complete = value => { if (!done) { done = true; clearTimeout(limit); resolve(value); } };
+      const limit = setTimeout(() => complete(''), WECHAT_IDENTITY_LIMIT);
+      safely(() => wx.login({ success: result => complete(String(result?.code || '')), fail: () => complete('') }), () => complete(''));
+    });
+    // 用户若在此期间完成了登录，以那次登录为准，不能再有一次换取覆盖它的登录态。
+    if (!code || sessionToken() || config.wechat_identity !== true || !enabledConsent()) return finish('');
+    let value = null;
+    try { value = await api.request('/identity', 'POST', { code, client_instance: instance, consent_version: enabledConsent() }, undefined, true); }
+    catch (_) { return finish(''); }
+    if (typeof value?.identity !== 'string' || !/^wi1\./.test(value.identity) || sessionToken()) return finish('');
+    safely(() => wx.setStorageSync(WECHAT_IDENTITY, { identity: value.identity, client: instance,
+      expires: Date.now() + Math.max(60, Number(value.expires_in) || 60) * 1000 - 60000 }));
+    return finish(wechatIdentity());
+  })().catch(() => finish(''));
+  return identityRequest;
 }
 function currentConsentChoice() {
   if(config.enabled!==true || !config.consent_version || !config.privacy_notice) return null;
@@ -182,8 +239,10 @@ function showConsentChoices(page, manual=false) {
       const statusCopy = choiceState.resolved
         ? (choiceState.accepted ? '\n\n当前状态：已开启。关闭后不再记录浏览数据，不影响阅读、分享或其他功能。' : '\n\n当前状态：已关闭（你已选择关闭）。开启后将恢复记录，可随时关闭，不影响任何功能。')
         : '\n\n当前状态：未设置（默认开启尚未生效）。可在此手动开启或保持关闭，不影响阅读、分享或其他功能。';
+      // 只在服务端确实开放静默身份时说明，不宣告并未发生的处理。
+      const identityCopy = config.wechat_identity === true ? '\n\n未登录时，我们用微信登录凭据派生一个匿名标识，把你在不同设备上的访问归为同一访客；你登录后，这些访问归入你的账号。' : '';
       try { wx.showModal({title:'访问分析说明',
-        content:notice+'\n\n登录后，已获访问权限的管理人员可见账号昵称、头像及访问记录；不公开手机号或输入正文。我们默认记录访问与分享数据用于改进服务，可在设置中随时关闭，关闭后不再记录。'+statusCopy,
+        content:notice+identityCopy+'\n\n登录后，已获访问权限的管理人员可见账号昵称、头像及访问记录；不公开手机号或输入正文。我们默认记录访问与分享数据用于改进服务，可在设置中随时关闭，关闭后不再记录这些可选行为。打开设计师分享的笔记或方案时，仍会登记你的账号和查看时间。'+statusCopy,
         showCancel:true,confirmText:active?'保持开启':'开启分析',cancelText:active?'关闭分析':'保持关闭',
         success(result){
           if(result.confirm!==true && result.cancel!==true){syncConsentPageState(target);resolve(false);return;}
@@ -513,7 +572,10 @@ function install() {
     ['onLaunch','onShow','onHide'].forEach(name=>{wrapped[name]=function(options){
       safely(()=>{
         const s=getSDK();
-        if(name==='onLaunch') { refreshConfig(); if (!timer) {timer=setInterval(()=>safely(()=>sdk && sdk.tick()),HEARTBEAT);} if(wx.onNetworkStatusChange)wx.onNetworkStatusChange(status=>{if(status.isConnected&&sdk)sdk.flush();}); }
+        if(name==='onLaunch') {
+          refreshConfig().then(() => safely(() => acquireWechatIdentity()));
+          if (!timer) {timer=setInterval(()=>safely(()=>sdk && sdk.tick()),HEARTBEAT);} if(wx.onNetworkStatusChange)wx.onNetworkStatusChange(status=>{if(status.isConnected&&sdk)sdk.flush();});
+        }
         if(name==='onShow'){
           if(options&&options.path&&options.query&&typeof getCurrentPages==='function'){
             const pages=getCurrentPages(),page=pages[pages.length-1];
