@@ -11,13 +11,13 @@
 
 ```bash
 node --test tests/collection-touch-drag.test.js tests/project-collections-pages.test.js
-# 68 tests, 68 pass, 0 fail
+# 73 tests, 73 pass, 0 fail
 
 REPORT_TEST_NODE_MODULES=/Users/honor.pei/orca/workspaces/JDLG/p1-membership-1203/background/node_modules npm run typecheck
 # TypeScript: 0 errors
 
 REPORT_TEST_NODE_MODULES=/Users/honor.pei/orca/workspaces/JDLG/p1-membership-1203/background/node_modules WXML_COMPILER=/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc node --test tests/*.test.js
-# 2632 tests, 2632 pass, 0 skipped, 0 fail
+# 2637 tests, 2637 pass, 0 skipped, 0 fail
 ```
 
-测试覆盖拖动中数据顺序不变、取消拖动不请求、松手排序后提示“合集顺序已调整”，以及拖入合集松手后提交 `parent_id` 并提示“已移动为子合集”。
+测试覆盖拖动中数据顺序不变、取消拖动不请求、慢网松手直到刷新后统一落位、排序失败恢复原位、松手排序后提示“合集顺序已调整”，以及拖入合集或拖回根级松手后提交对应 `parent_id` 并展示既有提示。

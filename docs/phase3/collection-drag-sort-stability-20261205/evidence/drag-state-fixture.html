@@ -18,10 +18,11 @@ body { width: 375px; height: 812px; overflow: hidden; font-family: -apple-system
 .toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 11px; }
 .toolbar strong { font-size: 16px; }
 .toolbar button { width: 74px; border: 0; border-radius: 7px; background: #a87943; color: #fff; font-size: 13px; padding: 6px 0; }
-.tree-wrap { position: relative; border-top: 1px solid #eee7dd; }
+.tree-wrap { border-top: 1px solid #eee7dd; }
 .instruction { color: #776956; font-size: 13px; text-align: center; }
 .old .instruction { padding: 9px 0 15px; }
-.new .instruction { position: absolute; z-index: 5; left: 0; right: 0; top: -32px; padding: 6px; background: rgba(251,250,247,.96); }
+.new .instruction { position: fixed; z-index: 14; left: 0; right: 0; bottom: 68px; padding: 6px; background: rgba(251,250,247,.96); pointer-events: none; }
+.new .drag-source { visibility: hidden; }
 .tree-group { border-bottom: 1px solid #eee7dd; }
 .tree-row { position: relative; display: flex; align-items: center; min-height: 47px; }
 .child-row { border-top: 1px solid #f0ebe4; min-height: 39px; }
@@ -55,8 +56,8 @@ body { width: 375px; height: 812px; overflow: hidden; font-family: -apple-system
   <div class="tabs"><button>我的内容</button><span class="active">合集</span><button>资料库</button></div>
   <div class="collection-tabs"><button class="active">我的</button><button>他人</button></div>
   <div class="toolbar"><strong>我的合集</strong><button>＋ 新建合集</button></div>
+  <div class="instruction">拖动可排序，拖到合集内可移入</div>
   <div class="tree-wrap">
-    <div class="instruction">拖动可排序，拖到合集内可移入</div>
     <div id="rows"></div>
   </div>
   <div id="overlay"></div>

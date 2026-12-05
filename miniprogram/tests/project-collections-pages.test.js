@@ -1328,6 +1328,189 @@ test('releasing a dragged collection inside a folder moves it after the drag end
   assert.equal(page.data.dragID, '');
 });
 
+test('a slow sort keeps drag visuals until the sort-order refresh lands', async () => {
+  const initialRows = [
+    { collection_id: 'source', owner_id: 'owner-a', revision: 3, sort_order: 20 },
+    { collection_id: 'target', owner_id: 'owner-a', revision: 4, sort_order: 10 },
+  ];
+  let finishReorder, finishRefresh, reorderCalls = 0, refreshCalls = 0;
+  const { page } = pageRuntime({
+    reorderCollection: () => new Promise(resolve => {
+      reorderCalls += 1;
+      finishReorder = resolve;
+    }),
+    listCollections: () => new Promise(resolve => {
+      refreshCalls += 1;
+      finishRefresh = resolve;
+    }),
+  });
+  page.visible = true;
+  page.epoch = 1;
+  page.account = 'designer-session';
+  page.setData({ collections: initialRows });
+  page.rebuildCollectionTree();
+  page.startCollectionDrag({ touches: [{ clientX: 150, clientY: 200 }], currentTarget: { dataset: { id: 'source' } } });
+  page.drag.rects = [{ dataset: { id: 'target' }, top: 100, bottom: 160, left: 0, right: 320 }];
+  page.moveCollectionDrag({ touches: [{ clientX: 150, clientY: 105 }] });
+  const release = page.endCollectionDrag({ changedTouches: [{ clientX: 150, clientY: 105 }] });
+
+  await tick();
+  assert.equal(reorderCalls, 1);
+  assert.equal(page.data.dragID, 'source');
+  assert.deepEqual(Array.from(page.data.collections, row => row.collection_id), ['source', 'target']);
+  assert.deepEqual(Array.from(page.data.collectionTree, row => row.collection_id), ['source', 'target']);
+
+  finishReorder(true);
+  await tick(); await tick();
+  assert.equal(refreshCalls, 1);
+  assert.equal(page.data.dragID, 'source');
+  assert.deepEqual(Array.from(page.data.collectionTree, row => row.collection_id), ['source', 'target']);
+
+  finishRefresh({ items: [{ ...initialRows[1], sort_order: 20 }, { ...initialRows[0], sort_order: 10 }] });
+  await release;
+  assert.deepEqual(Array.from(page.data.collections, row => row.collection_id), ['target', 'source']);
+  assert.deepEqual(Array.from(page.data.collectionTree, row => row.collection_id), ['target', 'source']);
+  assert.equal(page.data.notice, '合集顺序已调整');
+  assert.equal(page.data.dragID, '');
+  assert.equal(page.data.busy, false);
+});
+
+test('a failed release clears drag visuals and restores the loaded order', async () => {
+  const rows = [
+    { collection_id: 'source', owner_id: 'owner-a', revision: 3 },
+    { collection_id: 'target', owner_id: 'owner-a', revision: 4 },
+  ];
+  let refreshCalls = 0;
+  const { page } = pageRuntime({
+    reorderCollection: async () => { throw new Error('合集排序失败'); },
+    listCollections: async () => { refreshCalls += 1; return { items: rows }; },
+  });
+  page.visible = true;
+  page.epoch = 1;
+  page.account = 'designer-session';
+  page.setData({ collections: rows });
+  page.rebuildCollectionTree();
+  page.startCollectionDrag({ touches: [{ clientX: 150, clientY: 200 }], currentTarget: { dataset: { id: 'source' } } });
+  page.drag.rects = [{ dataset: { id: 'target' }, top: 100, bottom: 160, left: 0, right: 320 }];
+  page.moveCollectionDrag({ touches: [{ clientX: 150, clientY: 105 }] });
+  await page.endCollectionDrag({ changedTouches: [{ clientX: 150, clientY: 105 }] });
+
+  assert.equal(refreshCalls, 0);
+  assert.equal(page.data.dragID, '');
+  assert.equal(page.data.error, '合集排序失败');
+  assert.equal(page.data.notice, '');
+  assert.equal(page.data.busy, false);
+  assert.deepEqual(Array.from(page.data.collections, row => row.collection_id), ['source', 'target']);
+  assert.deepEqual(Array.from(page.data.collectionTree, row => row.collection_id), ['source', 'target']);
+});
+
+test('a child moved back to root submits an empty parent and settles after refresh', async () => {
+  const child = {
+    collection_id: 'source', owner_id: 'owner-a', revision: 3, parent_id: 'target',
+    title: '子合集', items: [], collaborators: [],
+  };
+  const root = { collection_id: 'target', owner_id: 'owner-a', revision: 2, parent_id: '' };
+  let saved, finishSave, finishRefresh;
+  const { page } = pageRuntime({
+    getCollection: async () => child,
+    saveCollection: async input => {
+      saved = input;
+      return new Promise(resolve => { finishSave = () => resolve({ ...child, revision: 4, parent_id: '' }); });
+    },
+    listCollections: () => new Promise(resolve => { finishRefresh = resolve; }),
+  });
+  page.visible = true;
+  page.epoch = 1;
+  page.account = 'designer-session';
+  page.setData({ collections: [child, root] });
+  page.rebuildCollectionTree();
+  page.startCollectionDrag({ touches: [{ clientX: 150, clientY: 200 }], currentTarget: { dataset: { id: 'source' } } });
+  page.drag.root = { top: 630, bottom: 670, left: 0, right: 375 };
+  page.drag.tray = { top: 680 };
+  page.moveCollectionDrag({ touches: [{ clientX: 150, clientY: 650 }] });
+  assert.equal(page.data.dragMode, 'root');
+  const release = page.endCollectionDrag({ changedTouches: [{ clientX: 150, clientY: 650 }] });
+
+  await tick();
+  assert.equal(saved.parent_id, '');
+  finishSave();
+  await tick(); await tick();
+  assert.equal(page.data.dragID, 'source');
+  assert.deepEqual(Array.from(page.data.collectionTree, row => row.collection_id), ['target']);
+
+  finishRefresh({ items: [{ ...root, sort_order: 20 }, { ...child, revision: 4, parent_id: '', sort_order: 10 }] });
+  await release;
+  assert.equal(page.data.notice, '已移动到根级');
+  assert.equal(page.data.dragID, '');
+  assert.deepEqual(Array.from(page.data.collections, row => row.collection_id), ['target', 'source']);
+  assert.deepEqual(Array.from(page.data.collectionTree, row => row.collection_id), ['target', 'source']);
+});
+
+test('a release response from another account clears the ghost without refreshing or success copy', async () => {
+  const rows = [
+    { collection_id: 'source', owner_id: 'owner-a', revision: 3 },
+    { collection_id: 'target', owner_id: 'owner-a', revision: 4 },
+  ];
+  let finishReorder, refreshCalls = 0;
+  const runtime = pageRuntime({
+    reorderCollection: () => new Promise(resolve => { finishReorder = resolve; }),
+    listCollections: async () => { refreshCalls += 1; return { items: rows }; },
+  });
+  const { page, storage } = runtime;
+  page.visible = true;
+  page.epoch = 1;
+  page.account = 'designer-session';
+  storage.token = 'designer-session';
+  page.setData({ collections: rows });
+  page.startCollectionDrag({ touches: [{ clientX: 150, clientY: 200 }], currentTarget: { dataset: { id: 'source' } } });
+  page.drag.rects = [{ dataset: { id: 'target' }, top: 100, bottom: 160, left: 0, right: 320 }];
+  page.moveCollectionDrag({ touches: [{ clientX: 150, clientY: 105 }] });
+  const release = page.endCollectionDrag({ changedTouches: [{ clientX: 150, clientY: 105 }] });
+
+  await tick();
+  storage.token = 'other-session';
+  page.account = 'other-session';
+  page.epoch = 2;
+  finishReorder(true);
+  await release;
+
+  assert.equal(refreshCalls, 0);
+  assert.equal(page.data.dragID, '');
+  assert.equal(page.data.notice, '');
+  assert.deepEqual(Array.from(page.data.collections, row => row.collection_id), ['source', 'target']);
+});
+
+test('dragging blocks unrelated collection controls while keeping their placeholders', async () => {
+  const rows = [
+    { collection_id: 'source', owner_id: 'owner-a', revision: 3 },
+    { collection_id: 'target', owner_id: 'owner-a', revision: 4 },
+  ];
+  const { page, actionSheets } = pageRuntime({});
+  page.visible = true;
+  page.epoch = 1;
+  page.account = 'designer-session';
+  page.setData({ collections: rows, expandedCollectionIDs: ['target'] });
+  page.rebuildCollectionTree();
+  const expandedBefore = Array.from(page.data.expandedCollectionIDs);
+  const treeBefore = JSON.parse(JSON.stringify(page.data.collectionTree));
+  page.startCollectionDrag({ touches: [{ clientX: 150, clientY: 200 }], currentTarget: { dataset: { id: 'source' } } });
+
+  page.toggleCollection({ currentTarget: { dataset: { id: 'target' } } });
+  page.openCollectionMore({ currentTarget: { dataset: { id: 'target' } } });
+  page.setCollectionSearch({ detail: { value: '目标' } });
+  page.clearCollectionSearch();
+  page.switchCollectionTab({ currentTarget: { dataset: { tab: 'others' } } });
+  page.openQuickCreate({ currentTarget: { dataset: { parent: 'target' } } });
+
+  assert.deepEqual(Array.from(page.data.expandedCollectionIDs), expandedBefore);
+  assert.deepEqual(Array.from(page.data.collectionTree, row => row.collection_id), Array.from(treeBefore, row => row.collection_id));
+  assert.equal(page.data.collectionTree[1].expanded, true);
+  assert.equal(page.data.collectionSearch, '');
+  assert.equal(page.data.collectionTab, 'mine');
+  assert.equal(page.data.quickCreateOpen, false);
+  assert.equal(actionSheets.length, 0);
+});
+
 test('drag visuals keep the original list geometry until the refresh lands', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxml'), 'utf8');
   const styles = fs.readFileSync(path.join(root, 'pages/projectcollections/projectcollections.wxss'), 'utf8');
@@ -1336,9 +1519,13 @@ test('drag visuals keep the original list geometry until the refresh lands', () 
   assert.doesNotMatch(styles, /\.dragging\s+\.tree-row\s+\.meta[^{]*\{[^}]*display:\s*none/);
   assert.match(styles, /\.drag-source\s*\{[^}]*visibility:\s*hidden/);
   assert.match(styles, /\.drop-hint\s*\{[^}]*position:\s*absolute/);
-  assert.match(styles, /\.drag-instruction\s*\{[^}]*position:\s*absolute/);
-  assert.match(template, /class="collection-tree">\s*<view wx:if="\{\{dragID\}\}" class="drag-instruction"/);
-  assert.match(styles, /\.collection-tree\s*\{[^}]*position:\s*relative/);
+  assert.match(styles, /\.drag-instruction\s*\{[^}]*position:\s*fixed/);
+  assert.match(styles, /\.drag-instruction\s*\{[^}]*pointer-events:\s*none/);
+  assert.doesNotMatch(styles, /\.collection-tree\s*\{[^}]*position:\s*relative/);
+  assert.match(template, /placeholder="搜索合集"[^>]+disabled="\{\{!!dragID\}\}"/);
+  assert.match(template, /bindtap="switchCollectionTab"[^>]+disabled="\{\{!!dragID\}\}"/);
+  assert.match(template, /bindtap="toggleCollection"[^>]+disabled="\{\{!!dragID\}\}"/);
+  assert.match(template, /bindtap="openCollectionMore"[^>]+disabled="\{\{!!dragID\}\}"/);
 });
 
 test('a revoked manager cannot retry a dragged collection with cached permissions', async () => {
