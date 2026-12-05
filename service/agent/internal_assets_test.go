@@ -25,7 +25,8 @@ import (
 type internalAssetsFake struct {
 	mu      sync.Mutex
 	objects map[string][]byte
-	fail    bool
+	fail    bool // GetOwned fails
+	putFail bool // Put fails
 	reads   int
 }
 
@@ -34,6 +35,9 @@ func newInternalAssetsFake() *internalAssetsFake {
 }
 
 func (s *internalAssetsFake) Put(_ context.Context, userID, conversationID int64, mime string, data []byte) (model.AgentInternalObject, error) {
+	if s.putFail {
+		return model.AgentInternalObject{}, ErrUnavailable
+	}
 	digest := sha256.Sum256(data)
 	object := model.AgentInternalObject{ObjectKey: model.AgentInternalObjectKey(userID, conversationID, hex.EncodeToString(digest[:]), mime),
 		Size: int64(len(data)), MIMEType: mime, SHA256: hex.EncodeToString(digest[:])}

@@ -47,6 +47,30 @@ func runAdmissionLimits() (active, daily int) {
 	return envInt(os.Getenv, "AGENT_RUNS_PER_USER_ACTIVE", 2, 1, 100), envInt(os.Getenv, "AGENT_RUNS_PER_USER_DAY", 20, 1, 100000)
 }
 
+// EnabledToolsFromEnvironment reads AGENT_TOOLS_ENABLED: a comma-separated
+// list of extra tool names. Empty means only the shipped image tool.
+func EnabledToolsFromEnvironment() map[string]bool {
+	out := map[string]bool{}
+	for _, name := range strings.Split(os.Getenv("AGENT_TOOLS_ENABLED"), ",") {
+		if name = strings.TrimSpace(name); runToolName.MatchString(name) {
+			out[name] = true
+		}
+	}
+	return out
+}
+
+// EnabledToolNames returns the ordered list to give ToolRegistry.Enable; the
+// image tool stays enabled so the default flow is unchanged.
+func EnabledToolNames(extras map[string]bool) []string {
+	names := []string{"generate_image"}
+	for _, name := range []string{"read_document", "analyze_plan", "create_style", "save_section", "build_document"} {
+		if extras[name] {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
 // envInt reads a positive integer. Anything else is the default and values
 // above max are clamped, so a typo can never remove a limit.
 func envInt(getenv func(string) string, name string, fallback, min, max int) int {

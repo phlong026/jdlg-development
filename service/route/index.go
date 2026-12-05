@@ -2,8 +2,10 @@ package route
 
 import (
 	"context"
-	"github.com/gin-gonic/gin"
 	"log"
+	"os"
+
+	"github.com/gin-gonic/gin"
 	"service/agent"
 	"service/component"
 	"service/config"
@@ -133,13 +135,33 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		agentRuns := model.NewAgentRunModel(userDBModel.DB)
 		agentArtifacts := model.NewAgentArtifactModel(userDBModel.DB)
 		agentDraw := component.NewAIDrawService(model.NewAIDrawStore(userDBModel.DB))
-		// The registry owns what the model may call. It currently offers the
-		// single image tool; further tools register here behind a switch.
+		// The registry owns what the model may call. Empty AGENT_TOOLS_ENABLED
+		// offers only the shipped image tool, so the default behaviour is
+		// unchanged. Further tools are registered and enabled by name.
 		agentTools := agent.NewToolRegistry()
 		if err := agentTools.Register(agent.NewImageToolRuntime(agentDraw, agentArtifacts), agent.ImageToolSpec()); err != nil {
 			log.Printf("[甲第助手] 图片工具注册失败，新任务将没有生图能力: %v", err)
 		}
-		agentTools.Enable("generate_image")
+		enabledTools := agent.EnabledToolsFromEnvironment()
+		if enabledTools["read_document"] {
+			if gs := os.Getenv("AGENT_PDF_GS"); gs != "" {
+				renderer, err := component.NewGhostscriptPageRenderer(gs)
+				if err != nil {
+					log.Printf("[甲第助手] Ghostscript 配置无效，拆分文档工具不可用: %v", err)
+				} else {
+					docTool := agent.NewReadDocumentTool(renderer)
+					docTool.PDF = func(ctx context.Context, userID int64, attachmentID string) (agent.AttachmentInput, error) {
+						return agentAttachments.Read(ctx, userID, attachmentID)
+					}
+					if err := agentTools.Register(docTool, agent.ReadDocumentToolSpec()); err != nil {
+						log.Printf("[甲第助手] 拆分文档工具注册失败: %v", err)
+					}
+				}
+			} else {
+				log.Printf("[甲第助手] AGENT_PDF_GS 未配置，拆分文档工具不可用")
+			}
+		}
+		agentTools.Enable(agent.EnabledToolNames(enabledTools)...)
 		agentRunService := agent.NewRunService(agentRuns, agentModels, agentCipher, agentTools)
 		registerAgentRunRoutes(miniprogramAI.Group("/agent"), agentRunService)
 		agentQueries := agent.NewQueryService(model.NewAgentQueryModel(userDBModel.DB), agentAttachmentStorage, agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg), agentTools)

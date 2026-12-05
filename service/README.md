@@ -95,6 +95,10 @@ HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SD
 
 内部文件也可以作为绘图参考。`AIDrawAgentGuard.InternalReferences` 随子任务一起冻结在 `ai_tasks.request_payload` 的 `agent_reference_objects` 里，重放时清单必须完全一致，否则按另一个请求处理、不重复扣费。创建子任务时逐个核对引用属于本用户本会话，并且与上传图、选定来源合计不超过五张，不满足的在扣费前拒绝；派发时按「选定来源 → 内部文件 → 上传图」的顺序读回，归属计划 `OwnedPlan` 会再次核对清单与归属。目前 `generate_image` 的参数还没有让模型指定内部文件，这一步在 M2 接上。
 
+额外工具通过 `AGENT_TOOLS_ENABLED`（逗号分隔的工具名）打开；留空时只有 `generate_image`，行为与上线时完全一致。工具的注册与 `Enable` 分开：没注册的工具即使写在开关里也不会提供给模型。Ghostscript 页面渲染器由 `AGENT_PDF_GS`（绝对路径）提供，只有启用 `read_document` 且该变量有效时才注册拆分文档工具；本机无 Ghostscript 时工具不可用，不影响其余流程。
+
+拆分文档工具把 PDF 每页渲染成图片、提取带坐标的文字层，图片以内部引用交回（加密上下文只存引用），文字只用于识别房间名。每页最多 20 页、长边 1024 像素；Ghostscript 在独立临时目录、默认安全模式、绝对路径下运行，有超时和输出大小上限。真实样本（黄总私宅1121.pdf，5 页）在服务器 Ghostscript 10.02.1 上验证过页数、尺寸、彩图与文字层。
+
 官方依据：[SDK v3.108.0](https://github.com/openai/openai-go/releases/tag/v3.108.0)、[文件输入](https://developers.openai.com/api/docs/guides/file-inputs)、[Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[Stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning)。测试使用 fake HTTP transport 与独立 MySQL 数据库，不访问真实模型或供应商密钥。
 
 ## 项目结构
