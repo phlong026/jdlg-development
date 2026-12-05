@@ -1,6 +1,7 @@
 package route
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"io"
@@ -22,7 +23,9 @@ type OfficialAccountDeps struct {
 	Store    officialaccount.BindingStore
 	Provider officialaccount.OAuthProvider
 	Receipts officialaccount.ReceiptStore
-	Now      func() time.Time
+	// QRCode mints a parameterized service-account QR for one binding intent.
+	QRCode func(context.Context, string, time.Duration, time.Time) (officialaccount.QRCode, error)
+	Now    func() time.Time
 }
 
 // RegisterOfficialAccountRoutes adds authenticated binding endpoints and the
@@ -84,6 +87,30 @@ func registerOfficialAccountHandlers(public, authed *gin.RouterGroup, deps Offic
 			"authorization_url": "https://open.weixin.qq.com/connect/oauth2/authorize?" + query.Encode() + "#wechat_redirect",
 			"expires_at":        intent.ExpiresAt,
 		}, nil)
+	})
+	// A QR completes follow and binding in one scan: the scene carries the
+	// intent, and the subscribe/scan callback consumes it.
+	authed.POST("/binding/qr", func(c *gin.Context) {
+		if deps.Store == nil || deps.QRCode == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"code": http.StatusServiceUnavailable, "msg": "服务号服务暂不可用"})
+			return
+		}
+		if !deps.Config.Status().BindingAvailable {
+			officialAccountResponse(c, nil, officialaccount.ErrNotConfigured)
+			return
+		}
+		now := deps.Now()
+		intent, err := deps.Store.CreateIntent(c.Request.Context(), GetTokenUserID(c), now, officialaccount.DefaultIntentTTL)
+		if err != nil {
+			officialAccountResponse(c, nil, err)
+			return
+		}
+		qr, err := deps.QRCode(c.Request.Context(), intent.State, officialaccount.DefaultIntentTTL, now)
+		if err != nil {
+			officialAccountResponse(c, nil, err)
+			return
+		}
+		officialAccountResponse(c, gin.H{"qr_url": qr.ImageURL, "expires_at": qr.ExpiresAt}, nil)
 	})
 	authed.DELETE("/binding", func(c *gin.Context) {
 		if deps.Store == nil {

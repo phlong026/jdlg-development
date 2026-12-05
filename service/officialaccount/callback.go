@@ -179,7 +179,7 @@ func ParseEncryptedCallback(config Config, timestamp, nonce, signature string, b
 		}
 		return CallbackEvent{DedupKey: providerID, AppID: config.AppID, OpenID: message.FromUserName, Type: eventType, ProviderMessageID: providerID, ProviderStatus: message.Status}, nil
 	}
-	if eventType != EventSubscribe && eventType != EventUnsubscribe {
+	if !validBindingEventType(eventType) {
 		return CallbackEvent{}, ErrUnsupportedEvent
 	}
 	dedupKey := message.MsgID
@@ -188,11 +188,15 @@ func ParseEncryptedCallback(config Config, timestamp, nonce, signature string, b
 		dedupKey = hex.EncodeToString(digest[:])
 	}
 	state := ""
-	if eventType == EventSubscribe {
+	switch eventType {
+	case EventSubscribe:
 		state = strings.TrimPrefix(message.EventKey, "qrscene_")
 		if state == message.EventKey {
 			state = ""
 		}
+	case EventScan:
+		// Already-following visitors get the bare scene as the event key.
+		state = message.EventKey
 	}
 	return CallbackEvent{DedupKey: dedupKey, AppID: config.AppID, OpenID: message.FromUserName, Type: eventType, BindingState: state}, nil
 }
