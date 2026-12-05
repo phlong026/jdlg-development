@@ -15,6 +15,12 @@ function editableBlocks(content) {
   const document = articleDocument(content);
   if (!document || typeof document.layout_html === 'string' && document.layout_html.trim()) return null;
   const blocks = Array.isArray(document.blocks) && document.blocks.length ? document.blocks : [textBlock('')];
+  const hasCustomStyle = blocks.some(block => {
+    const style = block.style || {};
+    return !!style.align && style.align !== 'left' || !!style.font_size || !!style.border
+      || Number(style.spacing_before || 0) !== 0 || Number(style.spacing_after || 0) !== 0;
+  });
+  if (hasCustomStyle) return null;
   return blocks.map(block => {
     if (block.kind === 'heading') return { kind: 'heading', level: block.level === 3 ? 3 : 2, text: String(block.text || '') };
     if (block.kind === 'quote') return { kind: 'quote', text: String(block.text || '') };

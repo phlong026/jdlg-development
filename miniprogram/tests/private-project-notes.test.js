@@ -2269,6 +2269,47 @@ test('structured preview exposes project documents without duplicating media', a
   assert.equal(page.data.previewDocuments[0].media_id, 'document-one');
 });
 
+test('structured submissions omit empty placeholders and keep the editing model intact', () => {
+  const page = pageHarness('projectnotes', {});
+  page.setData({
+    selectedProject: { project_id: 'p' }, note: { project_id: 'p', note_id: 'n', revision: 1, body_format: 'plain' },
+    noteTitle: '方案', noteBody: '',
+  });
+  page.setNoteBlocks([
+    { kind: 'paragraph', text: '' },
+    { kind: 'heading', text: '施工要点' },
+    { kind: 'paragraph', text: '' },
+    { kind: 'list', ordered: false, items: [''] },
+    { kind: 'paragraph', text: '保留设计说明' },
+  ]);
+  assert.equal(page.data.noteBlocks.length, 5);
+  const document = JSON.parse(page.data.noteBody);
+  assert.deepEqual(document.blocks, [
+    { kind: 'heading', level: 2, text: '施工要点' },
+    { kind: 'paragraph', text: '保留设计说明' },
+  ]);
+  assert.equal(page.data.noteSendReady, false);
+
+  page.setNoteBlocks([{ kind: 'paragraph', text: '' }]);
+  assert.equal(page.data.noteBody, '');
+  assert.equal(page.data.noteSendReady, false);
+});
+
+test('styled structured notes reopen read-only and preserve their document', () => {
+  const body = JSON.stringify({ schema: 1, blocks: [
+    { kind: 'paragraph', text: '保留样式', style: { align: 'center', font_size: 'large', border: 'box', spacing_before: 12, spacing_after: 8 } },
+  ] });
+  const note = { project_id: 'project-one', note_id: 'styled', revision: 3, title: '旧排版', body, body_format: 'article_v2', media_ids: [] };
+  const page = pageHarness('projectnotes', {});
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  assert.equal(page.data.bodyReadOnly, true);
+  assert.equal(page.data.noteBlocks.length, 0);
+  page.setNoteTitle({ detail: { value: '只改标题' } });
+  const draft = page.noteDraft();
+  assert.equal(draft.body, body);
+  assert.equal(draft.body_format, 'article_v2');
+});
+
 test('project documents pass local checks and preserve explicit titles', async () => {
   const uploads = [];
   const page = pageHarness('projectnotes', {

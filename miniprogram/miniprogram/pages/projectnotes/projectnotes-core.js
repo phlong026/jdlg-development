@@ -60,6 +60,12 @@ const noteContentSignature = draft => {
   return JSON.stringify(copy);
 };
 const savedNoteDraft = note => ({ title: note.title || '', body: note.body || '', body_format: note.body_format || 'plain', cover_media_id: note.cover_media_id || '', media_ids: (note.media_ids || []).slice(), expected_revision: note.revision || 0 });
+const submittableArticleBlocks = blocks => (blocks || []).filter(block => {
+  if (block.kind === 'image' || block.kind === 'video') return true;
+  if (block.kind === 'list') return (block.items || []).some(item => String(item || '').trim());
+  return !!String(block.text || '').trim();
+});
+const projectArticleBody = blocks => meaningfulBlocks(blocks) ? articleBody(submittableArticleBlocks(blocks)) : '';
 const projectSnapshotSignature = project => JSON.stringify({
   name: String(project && project.name || ''), location: String(project && project.location || ''),
   building_area: Number(project && project.building_area || 0), floors: Number(project && project.floors || 0),
@@ -1002,7 +1008,7 @@ Page({
     if (this.data.bodyReadOnly) return;
     const visibleBlocks = withVisibleMediaBlocks(blocks, media);
     this.setData({
-      noteBlocks: decorateNoteBlocks(visibleBlocks, media), noteBody: articleBody(visibleBlocks),
+      noteBlocks: decorateNoteBlocks(visibleBlocks, media), noteBody: projectArticleBody(visibleBlocks),
       noteStructuredEdited: true, noteSendReady: false,
     }, () => this.setData({ noteDirty: this.hasUnsavedChanges() }));
   },
@@ -2175,7 +2181,7 @@ Page({
     const structuredEdited = !!this.data.noteStructuredEdited;
     const visibleBlocks = structuredEdited || inheritedStructured ? withVisibleMediaBlocks(this.data.noteBlocks, items) : this.data.noteBlocks;
     const mediaBlocksAdded = visibleBlocks.length > (this.data.noteBlocks || []).length;
-    const body = structuredEdited || inheritedStructured && mediaBlocksAdded ? articleBody(visibleBlocks) : this.data.noteBody;
+    const body = structuredEdited || inheritedStructured && mediaBlocksAdded ? projectArticleBody(visibleBlocks) : this.data.noteBody;
     const firstImage = items.find(item => item.kind === 'image');
     const savedCover = String(note && note.cover_media_id || '');
     let coverID = '';
@@ -2785,7 +2791,7 @@ Page({
       const nextBlocks = this.data.noteStructuredEdited ? withVisibleMediaBlocks(this.data.noteBlocks, nextMedia) : this.data.noteBlocks;
       this.setData({
         noteMedia: nextMedia, noteBlocks: decorateNoteBlocks(nextBlocks, nextMedia),
-        noteBody: this.data.noteStructuredEdited ? articleBody(nextBlocks) : this.data.noteBody, noteSendReady: false, busy: false,
+        noteBody: this.data.noteStructuredEdited ? projectArticleBody(nextBlocks) : this.data.noteBody, noteSendReady: false, busy: false,
         notice: historyCount ? `${baseNotice}（另有 ${historyCount} 个历史失败待重试）` : baseNotice,
         error: remaining.length && !uploaded.length ? remaining[0].message : '',
       });
@@ -2838,7 +2844,7 @@ Page({
     const visibleBlocks = remainsStructured ? withVisibleMediaBlocks(remainingBlocks, remaining) : remainingBlocks;
     this.setData({
       noteMedia: remaining, noteBlocks: decorateNoteBlocks(visibleBlocks, remaining),
-      noteBody: remainsStructured ? articleBody(visibleBlocks) : this.data.noteBody, noteSendReady: false,
+      noteBody: remainsStructured ? projectArticleBody(visibleBlocks) : this.data.noteBody, noteSendReady: false,
     }, () => this.setData({ noteDirty: this.hasUnsavedChanges() }));
   },
   async openNoteDocument(event) {
