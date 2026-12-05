@@ -2979,6 +2979,59 @@ test('private reader template uses native branches for view, rich text, truncati
   assert.match(template, /disabled="\{\{busy \|\| confirmed\}\}"/);
 });
 
+test('live project share refreshes to the latest version and shows its update time', async () => {
+  const views = [
+    {
+      project: { project_id: 'project-one', name: '张宅' },
+      share: { share_id: 'share-one', is_live: true },
+      version: { version_id: 'version-one', revision: 1, title: '首版', body_format: 'plain', body: '旧正文', media: [], frozen_at: '2026-12-05T10:30:00Z' },
+      feedbacks: [], resolutions: [],
+    },
+    {
+      project: { project_id: 'project-one', name: '张宅' },
+      share: { share_id: 'share-one', is_live: true },
+      version: { version_id: 'version-two', revision: 2, title: '最新版', body_format: 'plain', body: '新正文', media: [], frozen_at: '2026-12-05T11:30:00Z' },
+      feedbacks: [], resolutions: [],
+    },
+  ];
+  let reads = 0;
+  const page = pageHarness('projectnoteview', { getSharedProjectNote: async () => views[reads++] || views[1] });
+  page.onLoad({ pns: 'live-share-token' });
+  await page.loadShared();
+  assert.equal(page.data.view.version.version_id, 'version-one');
+  assert.match(page.data.updatedAtLabel, /2026/);
+  await page.revalidateShared();
+  assert.equal(page.data.view.version.version_id, 'version-two');
+  assert.equal(page.data.view.version.body, '新正文');
+  assert.equal(page.data.error, '');
+
+  const template = fs.readFileSync(path.join(root, 'pages/projectnoteview/projectnoteview.wxml'), 'utf8');
+  assert.match(template, /最近更新/);
+  assert.match(template, /\{\{updatedAtLabel\}\}/);
+  assert.match(template, /实时同步/);
+});
+
+test('legacy project share still rejects a changed version on foreground recheck', async () => {
+  const first = {
+    project: { project_id: 'project-one', name: '张宅' },
+    share: { share_id: 'share-one', is_live: false },
+    version: { version_id: 'version-one', revision: 1, title: '固定版', body_format: 'plain', body: '固定正文', media: [] },
+    feedbacks: [], resolutions: [],
+  };
+  const changed = {
+    ...first,
+    share: { share_id: 'share-one', is_live: false },
+    version: { version_id: 'version-two', revision: 2, title: '新版', body_format: 'plain', body: '新版正文', media: [] },
+  };
+  let reads = 0;
+  const page = pageHarness('projectnoteview', { getSharedProjectNote: async () => (reads++ ? changed : first) });
+  page.onLoad({ pns: 'legacy-share-token' });
+  await page.loadShared();
+  await page.revalidateShared();
+  assert.equal(page.data.view, null);
+  assert.equal(page.data.error, '分享内容已更新，请重新打开。');
+});
+
 test('private reader joins designer resolution replies onto feedback without rendering technical ids', async () => {
   const view = {
     project: { project_id: 'project-one', name: '张宅' }, share: { share_id: 'share-one' },

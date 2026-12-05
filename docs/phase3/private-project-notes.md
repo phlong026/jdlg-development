@@ -8,7 +8,9 @@
 
 ### 固定分享版本
 
-设计师先保存笔记草稿，再冻结版本，最后为该版本创建分享。分享记录只引用冻结时的 `version_id`；设计师后续修改草稿不会改变旧分享内容。更新后必须重新冻结并分享新版本。
+设计师先保存笔记草稿，再冻结版本，最后为该版本创建分享。本能力上线前已存在的分享和旧 token 仍按固定快照读取：记录只引用冻结时的 `version_id`；设计师后续修改草稿不会改变旧分享内容。更新后必须重新冻结并分享新版本。
+
+新发送链接默认是实时分享。服务端继续复用不可变 `ProjectNoteVersion`，另以受归属约束的 `note_live_link` 指向当前版本；创建时选择同笔记的最新冻结版本，保存后自动冻结新版本并前移指针。客户端只读最新版本并展示版本冻结时间，不提供历史版本切换。历史分享不批量迁移，也不提供历史转实时入口。
 
 版本保存完整标题、正文格式、正文、封面和媒体快照。确认记录也绑定精确的 `project_id + version_id`，一个版本最多有一条有效确认。新版本需要指定业主再次确认。
 
@@ -77,7 +79,7 @@ JSON 请求体最大 128 KiB，拒绝未知字段和尾随内容。除媒体上�
 | `POST` | `/projects/:id/notes` | `title`、`body`、`body_format`、可选 `cover_media_id`、`media_ids` | 创建草稿；标题最多 80 字符、正文最多 100000 字符、媒体最多 50 个 |
 | `PATCH` | `/notes/:id` | 同草稿字段，另含 `expected_revision` | 乐观锁保存新修订；修订号不一致返回 409 |
 | `POST` | `/notes/:id/versions` | `expected_revision` | 从当前精确修订冻结不可变版本 |
-| `POST` | `/versions/:id/shares` | `expires_at`、`idempotency_key` | 为固定版本创建分享；有效期必须在未来 |
+| `POST` | `/versions/:id/shares` | `expires_at`、`idempotency_key` | 创建新分享；新记录 `is_live=true` 并跟踪该笔记当前版本，旧记录保持 `is_live=false` 固定快照。有效期必须在未来 |
 | `POST` | `/shares/:id/revoke` | 空对象 | 撤回分享，原 token 立即失效 |
 | `POST` | `/feedback/:id/resolve` | `reply`、`idempotency_key` | 设计师处理反馈；回复最多 4000 UTF-8 字节 |
 | `GET` | `/projects/:id/media` | 查询：`limit`、`cursor` | 当前项目媒体分页；默认 30，最大 50 |
@@ -92,13 +94,13 @@ JSON 请求体最大 128 KiB，拒绝未知字段和尾随内容。除媒体上�
 
 | 方法 | 路径 | 核心请求 | 结果与约束 |
 | --- | --- | --- | --- |
-| `GET` | `/shared/:token` | 无 | 返回固定 `project`、`share`、完整 `version`、当前版本的反馈、处理、确认，以及 `can_confirm`、`activity_truncated` |
+| `GET` | `/shared/:token` | 无 | 旧 token 返回固定版本；新实时 token 返回当前最新版本。均返回 `project`、`share`、完整 `version`、当前版本的反馈、处理、确认，以及 `can_confirm`、`activity_truncated` |
 | `POST` | `/shared/:token/open` | `event_id` | 幂等记录本账号打开；同 ID 用于其他账号或分享返回 409 |
-| `POST` | `/shared/:token/feedback` | `text`、`idempotency_key` | 对固定版本提交反馈；正文最多 4000 UTF-8 字节。响应丢失后必须用相同键重试 |
+| `POST` | `/shared/:token/feedback` | `text`、`idempotency_key` | 对分享当前指向版本提交反馈；正文最多 4000 UTF-8 字节。响应丢失后必须用相同键重试 |
 | `POST` | `/shared/:token/confirm` | `idempotency_key` | 仅当前指定业主确认精确版本；项目和版本维度唯一 |
-| `GET`、`HEAD` | `/shared/:token/media/:id` | 无 | 只能读取该分享固定版本实际引用的封面和媒体 |
+| `GET`、`HEAD` | `/shared/:token/media/:id` | 无 | 只能读取该分享当前指向版本实际引用的封面和媒体 |
 | `POST` | `/shared/:token/media/:id/playback` | 空对象 | 已登录且头像、昵称完整的受邀账号，为 MP4 视频申请短时播放地址 |
-| `GET`、`HEAD` | `/shared/:token/export.docx` | 无 | 登录受邀账号导出当前分享的固定版本；撤销、过期或成员被移除后拒绝 |
+| `GET`、`HEAD` | `/shared/:token/export.docx` | 无 | 登录受邀账号导出当前分享指向版本；撤销、过期或成员被移除后拒绝 |
 
 受邀端反馈、处理结果各最多返回最近 50 条；超过时 `activity_truncated=true`。分享响应不返回 raw token，媒体 URL 也只使用该分享的鉴权代理路径。
 
