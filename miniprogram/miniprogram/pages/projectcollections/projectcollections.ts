@@ -85,7 +85,7 @@ Page({
     if (this.account !== token) {
       this.account = token; this.loaded = false; this.authorizationRecheck = false; this.createKey = ''; this.publishKey = '';
       this._discoverRequest = null; this._copyRequest = null; this._copyAttempts = null;
-      this.setData(initial());
+      this.setData({ ...initial(), ...this.finishAnyCollectionDrag() });
     }
     this.epoch = (this.epoch || 0) + 1;
     if (!token) { this.setData({ loginRequired: true, loading: false }); return; }
@@ -94,20 +94,25 @@ Page({
   },
   onHide() {
     this.stopManagementCoverObserver();
-    this.cancelCollectionDrag();
+    const dragPatch = this.finishAnyCollectionDrag();
     this.visible = false; this.epoch = (this.epoch || 0) + 1;
     this._discoverRequest = null; this._copyRequest = null;
-    this.setData({ loadingMore: false, busy: false, candidateLoading: false, quickBusy: false, discoverLoading: false, copyingCollectionID: '', ...initialMovePicker() });
+    this.setData({ loadingMore: false, busy: false, candidateLoading: false, quickBusy: false, discoverLoading: false, copyingCollectionID: '', ...initialMovePicker(), ...dragPatch });
   },
-  onUnload() { this.stopManagementCoverObserver(); this.cancelCollectionDrag(); this.visible = false; this.epoch = (this.epoch || 0) + 1; this.setData({ quickBusy: false, ...initialMovePicker() }); },
+  onUnload() {
+    this.stopManagementCoverObserver();
+    const dragPatch = this.finishAnyCollectionDrag();
+    this.visible = false; this.epoch = (this.epoch || 0) + 1;
+    this.setData({ quickBusy: false, ...initialMovePicker(), ...dragPatch });
+  },
   currentRequest(epoch) { return this.visible && epoch === this.epoch && this.account === String(wx.getStorageSync('token') || ''); },
   authorizationFailure(error) {
     if (error.statusCode !== 401 && error.statusCode !== 403) return false;
     this.stopManagementCoverObserver();
-    this.cancelCollectionDrag();
+    const dragPatch = this.finishAnyCollectionDrag();
     this.epoch = (this.epoch || 0) + 1; this._candidateRequest = (this._candidateRequest || 0) + 1;
     this.loaded = false; this.authorizationRecheck = true; this.publishKey = ''; this._previewSignature = '';
-    this.setData({ ...(this.data.editing && this.data.dirty ? {} : initial()),
+    this.setData({ ...(this.data.editing && this.data.dirty ? {} : initial()), ...dragPatch,
       loading: false, loadingMore: false, busy: false, denied: error.statusCode === 403,
       loginRequired: error.statusCode === 401, error: error.message || '工作台授权已失效，请联系管理员后重试。',
       preview: null, candidates: [], candidateCursor: '', collections: [], collectionTree: [], nextCursor: '' });
@@ -1004,6 +1009,9 @@ Page({
     if (this.dragWrite === active) this.dragWrite = null;
     return { dragID: '', dragTarget: '', dragMode: '', dragTitle: '', dragCanRoot: false, dragWrite: false };
   },
+  finishAnyCollectionDrag() {
+    return this.finishCollectionDrag(this.drag || this.dragWrite);
+  },
   endCollectionDrag(event) {
     const drag = this.drag;
     if (!drag) return;
@@ -1043,8 +1051,13 @@ Page({
       const collection = await api.getCollection(summary.collection_id);
       if (!this.currentRequest(epoch)) return;
       if (changes.parent_id !== undefined && String(collection.parent_id || '') !== String(summary.parent_id || '')) {
-        await this.refreshList(epoch);
-        if (this.currentRequest(epoch)) this.setData({ error: '合集位置已变更，请重新选择移动位置' });
+        const settled = this.releaseCollectionDrag(drag);
+        await this.refreshList(epoch, {
+          busy: false,
+          error: '合集位置已变更，请重新选择移动位置',
+          notice: '',
+          ...settled,
+        }, drag);
         return;
       }
       const original = collection.items || [];
@@ -1164,7 +1177,7 @@ Page({
   async reorderCollection(collection, direction, targetID, drag = null) {
     if (this.data.busy || this.data.denied || this.data.loginRequired || this.authorizationRecheck) return;
     const epoch = this.epoch;
-    this.setData({ busy: true, error: '', ...(drag ? { dragWrite: true } : {}) });
+    this.setData({ busy: true, error: '', notice: '', ...(drag ? { dragWrite: true } : {}) });
     try {
       await api.reorderCollection(collection.collection_id, collection.revision, direction, targetID);
       if (!this.currentRequest(epoch)) return;
@@ -1181,11 +1194,22 @@ Page({
     } catch (error) {
       if (!this.currentRequest(epoch) || this.authorizationFailure(error)) return;
       if (error.statusCode === 409) {
-        try { await this.refreshList(epoch); }
+        const settled = this.releaseCollectionDrag(drag);
+        try {
+          await this.refreshList(epoch, {
+            busy: false,
+            error: error.message || '合集排序失败，请重试',
+            notice: '',
+            ...settled,
+          }, drag);
+        }
         catch (refreshError) {
-          if (this.currentRequest(epoch)) this.setData({ error: refreshError.message || '刷新合集失败，请重试' });
+          const settled = this.releaseCollectionDrag(drag);
+          if (this.currentRequest(epoch)) this.setData({ busy: false, error: refreshError.message || '刷新合集失败，请重试', notice: '', ...settled });
+          this.finishCollectionDrag(drag);
           return;
         }
+        return;
       }
       const settled = this.releaseCollectionDrag(drag);
       if (this.currentRequest(epoch)) this.setData({ busy: false, error: error.message || '合集排序失败，请重试', ...settled });
