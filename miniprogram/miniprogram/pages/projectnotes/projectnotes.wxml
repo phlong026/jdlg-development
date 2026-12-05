@@ -56,12 +56,38 @@
           <text class="editor-save-state">{{noteDirty ? '未保存' : (note ? '已保存' : '尚未保存')}}</text>
           <input class="title-input" focus="{{!note && !noteTitle}}" value="{{noteTitle}}" bindinput="setNoteTitle" bindkeyboardheightchange="onNoteKeyboardHeight" maxlength="80" placeholder="一层平面方案说明" />
           <text wx:if="{{bodyReadOnly}}" class="readonly-note">此内容保留原排版。可修改标题，并通过“预览”查看正文与素材。</text>
+          <block wx:elif="{{noteBlocks.length}}">
+            <view wx:for="{{noteBlocks}}" wx:key="index" class="note-block {{item.kind === 'image' || item.kind === 'video' ? 'note-media-block' : ''}}">
+              <textarea wx:if="{{item.kind === 'paragraph' || item.kind === 'heading' || item.kind === 'quote'}}" class="note-block-input note-{{item.kind}}" value="{{item.text}}" data-index="{{index}}" bindinput="setNoteBlockText" bindkeyboardheightchange="onNoteKeyboardHeight" cursor-spacing="140" auto-height placeholder="{{item.kind === 'heading' ? '输入小标题' : item.kind === 'quote' ? '输入引用内容' : '输入段落或设计说明'}}" />
+              <view wx:elif="{{item.kind === 'list'}}" class="note-list-editor">
+                <view wx:for="{{item.items}}" wx:for-item="listItem" wx:for-index="itemIndex" wx:key="itemIndex" class="note-list-row"><text class="note-list-marker">{{item.ordered ? itemIndex + 1 + '.' : '•'}}</text><input value="{{listItem}}" data-index="{{index}}" data-item-index="{{itemIndex}}" bindinput="setNoteListItem" bindkeyboardheightchange="onNoteKeyboardHeight" placeholder="输入条目" /><button wx:if="{{item.items.length > 1}}" class="text-button" data-index="{{index}}" data-item-index="{{itemIndex}}" bindtap="removeNoteListItem">删除</button></view>
+                <button class="text-button" data-index="{{index}}" bindtap="addNoteListItem">＋ 添加一项</button>
+              </view>
+              <block wx:else>
+                <image wx:if="{{item.kind === 'image' && item.asset && item.asset.local_path}}" class="note-block-media" src="{{item.asset.local_path}}" mode="aspectFit" />
+                <video wx:elif="{{item.kind === 'video' && item.asset && item.asset.local_path}}" class="note-block-media" src="{{item.asset.local_path}}" controls object-fit="contain" />
+                <input class="note-caption" value="{{item.caption}}" data-index="{{index}}" bindinput="setNoteBlockCaption" maxlength="80" placeholder="图片/视频短注释（选填）" bindkeyboardheightchange="onNoteKeyboardHeight" />
+              </block>
+              <view class="note-block-actions">
+                <button wx:if="{{item.kind === 'paragraph'}}" class="text-button" data-index="{{index}}" data-to="heading" bindtap="convertNoteBlock">转标题</button>
+                <button wx:if="{{item.kind === 'paragraph' || item.kind === 'heading'}}" class="text-button" data-index="{{index}}" data-to="quote" bindtap="convertNoteBlock">转引用</button>
+                <button wx:if="{{item.kind === 'heading' || item.kind === 'quote'}}" class="text-button" data-index="{{index}}" data-to="paragraph" bindtap="convertNoteBlock">转段落</button>
+                <button wx:if="{{item.kind === 'heading'}}" class="text-button" data-index="{{index}}" data-level="3" bindtap="setNoteHeadingLevel">次级标题</button>
+                <button wx:if="{{item.kind === 'list'}}" class="text-button" data-index="{{index}}" bindtap="toggleNoteListOrdered">{{item.ordered ? '取消编号' : '添加编号'}}</button>
+                <button class="text-button" data-index="{{index}}" data-step="-1" bindtap="moveNoteBlock">上移</button>
+                <button class="text-button" data-index="{{index}}" data-step="1" bindtap="moveNoteBlock">下移</button>
+                <button class="danger-link" data-index="{{index}}" bindtap="removeNoteBlock">移除</button>
+              </view>
+            </view>
+            <view class="note-block-tools"><button class="text-button" bindtap="showNoteBlockMenu" disabled="{{busy}}">添加内容</button></view>
+          </block>
           <textarea wx:else class="note-body-input" value="{{noteBody}}" bindinput="setNoteBody" bindfocus="focusNoteBody" bindblur="onNoteBodyBlur" bindkeyboardheightchange="onNoteKeyboardHeight" cursor-spacing="140" maxlength="8000" auto-height placeholder="记录方案要点、沟通结论和设计说明" />
           <view class="attachment-head"><text>附件 {{noteMedia.length}}</text><text wx:if="{{noteBodyFocused}}" class="field-hint">{{noteBody.length || 0}} / 8000</text></view>
           <scroll-view class="attachment-strip" scroll-x enable-flex show-scrollbar="{{false}}">
             <view wx:for="{{noteMedia}}" wx:key="media_id" class="attachment-tile {{item.kind === 'video' ? 'attachment-video' : ''}}" data-id="{{item.media_id}}" bindlongpress="removeNoteMedia">
               <image wx:if="{{item.kind === 'image' && item.local_path}}" src="{{item.local_path}}" mode="aspectFill" data-id="{{item.media_id}}" bindtap="openImage" binderror="noteMediaLoadError" />
               <video wx:elif="{{item.kind === 'video' && item.local_path}}" binderror="noteMediaLoadError" src="{{item.local_path}}" poster="{{item.thumb_path || ''}}" controls="{{false}}" show-center-play-btn="{{true}}" object-fit="cover" data-id="{{item.media_id}}" bindtap="openNoteVideo" />
+              <button wx:elif="{{item.kind === 'document'}}" class="attachment-document" data-id="{{item.media_id}}" bindtap="openNoteDocument" disabled="{{busy}}"><text class="document-name">{{item.title || '文档'}}</text><text class="document-kind">{{item.kind_label || '文档'}}</text></button>
               <view wx:elif="{{item.preview_loading}}" class="attachment-placeholder">加载中</view>
               <button wx:else class="attachment-placeholder" bindtap="{{item.preview_error || item.kind !== 'private' ? 'retryNoteMediaPreview' : 'previewNote'}}" data-id="{{item.media_id}}" disabled="{{busy}}">{{item.kind === 'video' ? '视频' : '素材'}}</button>
             </view>
@@ -69,7 +95,7 @@
           </scroll-view>
           <view wx:if="{{mediaUploadFailures.length}}" class="material-errors"><text wx:for="{{mediaUploadFailures}}" wx:key="tempFilePath" class="media-failure-line">{{item.name}}：{{item.message}}</text><button class="text-button" bindtap="retryNoteMediaFailures" disabled="{{busy}}">{{mediaRetryLabel}}</button></view>
           <view wx:if="{{mediaPermissionDenied}}" class="material-errors"><button class="text-button" bindtap="openMediaSettings">去设置开启权限</button></view>
-          <view wx:if="{{!bodyReadOnly}}" class="editor-tools"><button class="text-button" bindtap="chooseNoteMedia" disabled="{{busy}}"><mini-icon name="image" size="38rpx" color="#80572f" /><text>+ 图片/视频</text></button><view class="tool-separator"></view><button class="text-button" bindtap="openNoteAIWriting" disabled="{{busy}}"><mini-icon name="edit" size="36rpx" color="#80572f" /><text>AI辅助</text></button></view>
+          <view wx:if="{{!bodyReadOnly}}" class="editor-tools"><button class="text-button" bindtap="chooseNoteMedia" disabled="{{busy}}"><mini-icon name="image" size="38rpx" color="#80572f" /><text>+ 图片/视频</text></button><button class="text-button" bindtap="chooseNoteDocument" disabled="{{busy}}"><mini-icon name="file" size="38rpx" color="#80572f" /><text>+ PDF/DOCX/PPTX</text></button><view class="tool-separator"></view><button wx:if="{{!_noteStructuredEdited && (!note || note.body_format === 'plain' || note.body_format === 'plain_text')}}" class="text-button" bindtap="openNoteAIWriting" disabled="{{busy}}"><mini-icon name="edit" size="36rpx" color="#80572f" /><text>AI辅助</text></button></view>
         </view>
 
       </block>
@@ -82,7 +108,7 @@
       </block>
 
       <view wx:if="{{keyboardHeight === 0}}" class="editor-dock">
-        <button wx:if="{{!note}}" class="secondary" bindtap="createProjectNote" loading="{{busy}}" disabled="{{busy || !noteTitle || !noteBody}}">保存笔记</button><button wx:else class="secondary" bindtap="saveProjectNote" loading="{{busy}}" disabled="{{busy || !noteTitle || (!bodyReadOnly && !noteBody)}}">保存笔记</button><button class="primary" bindtap="prepareProjectNoteSend" loading="{{busy}}" disabled="{{busy || !noteTitle || (!bodyReadOnly && !noteBody)}}">发给客户</button>
+        <button wx:if="{{!note}}" class="secondary" bindtap="createProjectNote" loading="{{busy}}" disabled="{{busy || !noteTitle || !noteBody}}">保存笔记</button><button wx:else class="secondary" bindtap="saveProjectNote" loading="{{busy}}" disabled="{{busy || !noteTitle || (!bodyReadOnly && !noteBody)}}">保存笔记</button><button wx:if="{{activeShare && activeShare.share_token}}" class="primary" open-type="share" data-kind="note-send" disabled="{{busy}}">发给客户</button><button wx:else class="primary" bindtap="prepareProjectNoteSend" loading="{{busy}}" disabled="{{busy || !noteTitle || (!bodyReadOnly && !noteBody)}}">准备发送</button>
       </view>
     </block>
 
