@@ -822,7 +822,7 @@ test('M01 a lost PATCH retries once through 409 and adopts the committed canonic
 
 test('canonical note equivalence rejects real content differences but accepts Go receipt defaults', async () => {
   const submitted = {
-    title: ' 提交标题 ', body: JSON.stringify({ blocks: [{ kind: 'paragraph', text: '正文' }] }),
+    title: ' 提交标题 ', body: JSON.stringify({ presentation: 'article', blocks: [{ kind: 'paragraph', text: '正文', style: { align: 'left' } }] }),
     body_format: 'article_v2', cover_media_id: '', media_ids: ['image-one'],
   };
   const received = {
@@ -832,11 +832,63 @@ test('canonical note equivalence rejects real content differences but accepts Go
   };
   assert.equal(articleEditor.canonicalNotesEqual(submitted, received), true);
   assert.equal(articleEditor.canonicalNotesEqual(received, {
+    ...received, body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '正文', style: { align: 'center' } }] }),
+  }), false);
+  assert.equal(articleEditor.canonicalNotesEqual(received, {
     ...received, media_ids: ['image-one', 'document-one'],
   }), false);
   assert.equal(articleEditor.canonicalNotesEqual(received, {
     ...received, body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '另一版正文', style: {} }] }),
   }), false);
+});
+
+test('legacy article defaults survive a title-only save and preparation to send', async () => {
+  const savedBody = JSON.stringify({
+    schema: 1, presentation: 'article',
+    blocks: [{ kind: 'paragraph', text: '旧正文', style: { align: 'left' } }],
+  });
+  const initial = { project_id: 'save-project', note_id: 'legacy-note', revision: 1, title: '旧标题', body: savedBody, body_format: 'article_v2', media_ids: [] };
+  const page = pageHarness('projectnotes', {
+    saveProjectNote: async (_id, draft) => {
+      assert.equal(draft.title, '新标题');
+      assert.equal(draft.body, savedBody);
+      return { ...draft, project_id: 'save-project', note_id: 'legacy-note', revision: 2 };
+    },
+    freezeProjectNoteVersion: async (noteID, revision) => {
+      assert.equal(noteID, 'legacy-note');
+      assert.equal(revision, 2);
+      return { project_id: 'save-project', note_id: 'legacy-note', version_id: 'version-one', revision, title: '新标题', body: savedBody, body_format: 'article_v2', cover: null, media: [], project_snapshot: { name: '项目', location: '', building_area: 0, floors: 0, style: '' } };
+    },
+    createProjectNoteShare: async versionID => ({ share_id: 'share-one', version_id: versionID, share_token: 'share-token' }),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'save-project', name: '项目' }, notes: [initial], versions: [] }, '', null, null, 'editor');
+  assert.equal(page.data.bodyReadOnly, false);
+  assert.equal(page.hasUnsavedChanges(), false);
+  page.setNoteTitle({ detail: { value: '新标题' } });
+  assert.equal(page.data.noteDirty, true);
+  assert.equal(page.hasUnsavedChanges(), true);
+  await page.saveProjectNote();
+  assert.equal(page.data.note.revision, 2);
+  assert.equal(page.hasUnsavedChanges(), false);
+  const share = await page.prepareProjectNoteSend();
+  assert.equal(share.share_token, 'share-token');
+  assert.equal(page.data.noteSendReady, true);
+  assert.equal(page.versionMatchesDraft(page.data.frozenVersion, page.data.note), true);
+});
+
+test('non-default article style changes stay dirty across canonical comparison', async () => {
+  const leftBody = JSON.stringify({ schema: 1, presentation: 'article', blocks: [{ kind: 'paragraph', text: '正文', style: { align: 'left' } }] });
+  const centerBody = JSON.stringify({ schema: 1, presentation: 'article', blocks: [{ kind: 'paragraph', text: '正文', style: { align: 'center' } }] });
+  const note = { project_id: 'project-one', note_id: 'style-note', revision: 1, title: '标题', body: leftBody, body_format: 'article_v2', media_ids: [] };
+  const page = pageHarness('projectnotes', {});
+  await page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  assert.equal(page.data.bodyReadOnly, false);
+  assert.equal(page.hasUnsavedChanges(), false);
+  page.setData({ noteBody: centerBody, noteBlocks: [{ kind: 'paragraph', text: '正文', style: { align: 'center' } }], noteStructuredEdited: true });
+  page.setNoteTitle({ detail: { value: '标题' } });
+  assert.equal(page.data.noteDirty, true);
+  assert.equal(page.hasUnsavedChanges(), true);
 });
 
 test('M01 lost PATCH waits for a real read, then adopts a Go default receipt after the retry conflict', async () => {
@@ -2359,8 +2411,14 @@ test('plain PDF previews expose one open action without duplicating documents', 
     noteMedia: [{ media_id: 'document-one', kind: 'document', title: '施工清单.pdf', kind_label: 'PDF' }],
   });
   await page.previewNote();
+  assert.equal(page.data.previewPresentation, null);
   assert.equal(page.data.previewDocuments.length, 1);
   assert.equal(page.data.previewDocuments[0].media_id, 'document-one');
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  const preview = template.split('class="paper note-preview-paper"')[1].split('</view>')[0];
+  assert.match(preview, /suppressUnavailableAttachments/);
+  const document = fs.readFileSync(path.join(root, 'components/project-note-document/note-document.wxml'), 'utf8');
+  assert.match(document, /suppressUnavailableAttachments/);
 });
 
 test('rich text preview uses the customer rich renderer while edits stay protected', async () => {
@@ -2381,24 +2439,32 @@ test('rich text preview uses the customer rich renderer while edits stay protect
   assert.match(document, /nodes="\{\{body\}\}"/);
 });
 
-test('legacy rich-text media stays in the rich document matrix instead of a video or gallery template', async () => {
-  const note = { project_id: 'project-one', note_id: 'rich-media', revision: 1, title: '旧排版带素材', body: '<p>保留富文本</p>', body_format: 'rich_text', media_ids: ['image-one', 'video-one'] };
-  const page = pageHarness('projectnotes', { downloadProjectNoteMedia: async (_, id) => `/tmp/${id}.rich` });
-  page._visible = true; page._token = 'session-token'; page._epoch = 1;
-  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
-  await page.previewNote();
-  assert.equal(page.data.previewPresentation, null);
-  assert.equal(page.data.previewBodyFormat, 'rich_text');
-  assert.deepEqual(Array.from(page.data.previewMedia, item => item.media_id), ['image-one', 'video-one']);
+test('legacy rich-text image, video and mixed media all reuse the rich renderer', async () => {
+  for (const [name, media] of [
+    ['image', [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }]],
+    ['video', [{ media_id: 'video-one', kind: 'video', local_path: '/tmp/video-one.mp4' }]],
+    ['mixed', [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }, { media_id: 'video-one', kind: 'video', local_path: '/tmp/video-one.mp4' }]],
+  ]) {
+    const page = pageHarness('projectnotes', {});
+    page._visible = true; page._token = 'session-token'; page._epoch = 1;
+    const note = { project_id: 'project-one', note_id: 'rich-media', revision: 1, title: '旧排版带素材', body: '<p>保留富文本</p>', body_format: 'rich_text', media_ids: Array.from(media, item => item.media_id) };
+    page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [{ ...note, media }], versions: [] }, '', null, null, 'editor');
+    await Promise.resolve();
+    await page.previewNote();
+    assert.equal(page.data.previewPresentation, null, name);
+    assert.equal(page.data.previewBodyFormat, 'rich_text', name);
+    assert.equal(page.data.previewBody, '<p>保留富文本</p>', name);
+    assert.deepEqual(Array.from(page.data.previewMedia, item => item.media_id), Array.from(media, item => item.media_id), name);
+  }
   const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
   const preview = template.split('class="paper note-preview-paper"')[1].split('</view>')[0];
   assert.match(preview, /previewPresentation[\s\S]*is="content-presentation"/);
   assert.match(preview, /template wx:else is="note-document"/);
   const document = fs.readFileSync(path.join(root, 'components/project-note-document/note-document.wxml'), 'utf8');
-  const rich = document.split(`format === 'rich_text'`)[1];
-  assert.match(rich, /nodes="\{\{body\}\}"/);
-  assert.match(document, /allowAttachments/);
-  assert.match(document, /note-attachment-unavailable/);
+  assert.match(document, /format === 'rich_text'/);
+  assert.match(document, /nodes="\{\{body\}\}"/);
+  assert.match(document, /format !== 'rich_text' && item\.kind === 'gallery'/);
+  assert.match(document, /format !== 'rich_text' && \(item\.kind === 'image' \|\| item\.kind === 'video'\)/);
 });
 
 test('AI responses cannot overwrite a structured draft', () => {

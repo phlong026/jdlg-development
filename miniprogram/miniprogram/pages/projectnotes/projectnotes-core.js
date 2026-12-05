@@ -1314,10 +1314,10 @@ Page({
         const completeMedia = (presentation.media || []).map(item => ({ ...item, url: item.local_path || item.url || '' }));
         const cover = completeMedia.find(item => item.media_id === draft.cover_media_id);
         previewPresentation = buildContentPresentation({ title: draft.title || '', body: draft.body, body_format: draft.body_format, cover: cover || null }, completeMedia, windowInfo, { prefix: 'note-preview' });
-      } else if (videos.length) {
+      } else if (draft.body_format !== 'rich_text' && videos.length) {
         const poster = images[0];
         previewPresentation = buildContentPresentation({ title: draft.title || '', body: draft.body || '', body_format: draft.body_format || 'plain', presentation: 'video', cover: poster ? { media_id: poster.media_id, url: poster.url } : null, media: [videos[0]].concat(images) }, [videos[0]].concat(images), windowInfo, { prefix: 'note-preview' });
-      } else if (images.length) {
+      } else if (draft.body_format !== 'rich_text' && images.length) {
         previewPresentation = buildContentPresentation({ title: draft.title || '', body: draft.body || '', body_format: draft.body_format || 'plain', presentation: 'gallery', media: images }, images, windowInfo, { prefix: 'note-preview' });
       }
       this.setData({ previewLoading: false, previewBodyFormat: draft.body_format, previewBody: draft.body, previewBlocks: blocks,

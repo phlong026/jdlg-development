@@ -94,6 +94,46 @@ test('native customer view renders upgraded image and video blocks', { skip: !av
   assert.ok(rendered.indexOf('/tmp/old-image.png') < rendered.indexOf('/tmp/old-video.mp4'), 'media stays in body-block order');
 });
 
+test('native plain PDF preview renders one open action without an unavailable duplicate', { skip: !available }, () => {
+  const result = compile('./pages/projectnotes/projectnotes.wxml');
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const context = { window: {}, console };
+  vm.createContext(context);
+  vm.runInContext(result.stdout, context);
+  const document = { media_id: 'document-one', kind: 'document', local_path: '/tmp/plan.pdf', title: '施工清单.pdf', kind_label: 'PDF' };
+  const rendered = JSON.stringify(context.$gwx('./pages/projectnotes/projectnotes.wxml')({
+    __profileAccessMounted: true, pageView: 'editor', editorMode: 'preview', selectedProject: { name: '示例项目' },
+    previewPresentation: null, previewBodyFormat: 'plain', previewBody: '设计说明见附件', previewBlocks: [], previewMedia: [document],
+    previewDocuments: [document], previewMediaGroups: [], galleryPositions: {}, suppressUnavailableAttachments: true,
+  }));
+  assert.match(rendered, /设计说明见附件/);
+  assert.match(rendered, /施工清单\.pdf/);
+  assert.equal(rendered.split('施工清单.pdf').length - 1, 1);
+  assert.doesNotMatch(rendered, /暂不支持预览/);
+});
+
+for (const [name, media] of [
+  ['image', [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }]],
+  ['video', [{ media_id: 'video-one', kind: 'video', local_path: '/tmp/video-one.mp4' }]],
+  ['mixed', [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }, { media_id: 'video-one', kind: 'video', local_path: '/tmp/video-one.mp4' }]],
+]) {
+  test(`native rich-text ${name} preview stays in the rich renderer`, { skip: !available }, () => {
+    const result = compile('./pages/projectnotes/projectnotes.wxml');
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    const context = { window: {}, console };
+    vm.createContext(context);
+    vm.runInContext(result.stdout, context);
+    const rendered = JSON.stringify(context.$gwx('./pages/projectnotes/projectnotes.wxml')({
+      __profileAccessMounted: true, pageView: 'editor', editorMode: 'preview', selectedProject: { name: '示例项目' },
+      previewPresentation: null, previewBodyFormat: 'rich_text', previewBody: '<p>保留富文本</p>', previewBlocks: [],
+      previewMedia: media, previewDocuments: [], previewMediaGroups: [], galleryPositions: {},
+    }));
+    assert.match(rendered, /保留富文本/);
+    assert.doesNotMatch(rendered, /note-gallery-swiper|presentation-gallery|presentation-video/);
+    assert.doesNotMatch(rendered, /\/tmp\/(image-one|video-one)/);
+  });
+}
+
 test('native WXML compiler reproduces the escaped-operator runtime error', { skip: !available }, () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'phase3-wxml-'));
   try {

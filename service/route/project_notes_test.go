@@ -396,9 +396,9 @@ func TestProjectNotePatchFreezeShareAndCustomerReadUseCanonicalBody(t *testing.T
 	}
 	media := projectNoteData[tracking.ProjectNoteMedia](t, uploadRec)
 	document := map[string]any{
-		"schema": 1,
+		"schema": 1, "presentation": "article",
 		"blocks": []map[string]any{
-			{"kind": "paragraph", "text": "方案正文"},
+			{"kind": "paragraph", "text": "方案正文", "style": map[string]any{"align": "left"}},
 			{"kind": "image", "media_id": media.Asset.ID, "caption": ""},
 		},
 	}
@@ -420,6 +420,26 @@ func TestProjectNotePatchFreezeShareAndCustomerReadUseCanonicalBody(t *testing.T
 		t.Fatal(patchRec.Code, patchRec.Body.String())
 	}
 	saved := projectNoteData[tracking.ProjectNote](t, patchRec)
+	titlePatchRec := projectNoteRequest(t, router, http.MethodPatch, "/api/v1/miniprogram/project-notes/notes/"+saved.ID, map[string]any{
+		"expected_revision": saved.Revision, "title": "最终标题", "body": string(body), "body_format": "article_v2", "media_ids": []string{media.Asset.ID},
+	})
+	if titlePatchRec.Code != http.StatusOK {
+		t.Fatal(titlePatchRec.Code, titlePatchRec.Body.String())
+	}
+	saved = projectNoteData[tracking.ProjectNote](t, titlePatchRec)
+	draftCanonical, err := tracking.CanonicalProjectNoteDraft(tracking.ProjectNoteDraft{
+		Title: "最终标题", Body: string(body), BodyFormat: "article_v2", CoverID: "", MediaIDs: []string{media.Asset.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedCanonical, err := tracking.CanonicalProjectNote(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if draftCanonical != savedCanonical {
+		t.Fatalf("legacy defaults made the title-only receipt dirty:\ndraft=%s\nsaved=%s", draftCanonical, savedCanonical)
+	}
 	versionRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/notes/"+saved.ID+"/versions", map[string]any{"expected_revision": saved.Revision})
 	if versionRec.Code != http.StatusOK {
 		t.Fatal(versionRec.Code, versionRec.Body.String())
@@ -448,8 +468,8 @@ func TestProjectNotePatchFreezeShareAndCustomerReadUseCanonicalBody(t *testing.T
 	if noteCanonical != versionCanonical {
 		t.Fatalf("customer snapshot differs:\nnote=%s\nversion=%s", noteCanonical, versionCanonical)
 	}
-	if !strings.Contains(view.Version.Body, `"style":{}`) {
-		t.Fatalf("expected real Go default style in frozen body: %s", view.Version.Body)
+	if !strings.Contains(view.Version.Body, `"presentation":"article"`) || !strings.Contains(view.Version.Body, `"align":"left"`) {
+		t.Fatalf("expected real Go legacy default fields in frozen body: %s", view.Version.Body)
 	}
 }
 

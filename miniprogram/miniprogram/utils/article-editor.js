@@ -36,11 +36,13 @@ function editableBlocks(content) {
 
 function articleBody(blocks, presentation, includePresentation, videoFields, draftOnly) {
   const document = { schema: 1, blocks: (blocks || []).map(block => {
-    if (block.kind === 'image' || block.kind === 'video') return { kind: block.kind, media_id: block.media_id, caption: block.caption || '' };
-    if (block.kind === 'heading') return { kind: 'heading', level: block.level === 3 ? 3 : 2, text: String(block.text || '').trim() };
-    if (block.kind === 'quote') return { kind: 'quote', text: String(block.text || '').trim() };
-    if (block.kind === 'list') return { kind: 'list', ordered: !!block.ordered, items: (block.items || []).filter(Boolean) };
-    return { kind: 'paragraph', text: String(block.text || '').trim() };
+    const style = canonicalStyle(block.style);
+    const output = Object.keys(style).length ? { style } : {};
+    if (block.kind === 'image' || block.kind === 'video') return { ...output, kind: block.kind, media_id: block.media_id, caption: block.caption || '' };
+    if (block.kind === 'heading') return { ...output, kind: 'heading', level: block.level === 3 ? 3 : 2, text: String(block.text || '').trim() };
+    if (block.kind === 'quote') return { ...output, kind: 'quote', text: String(block.text || '').trim() };
+    if (block.kind === 'list') return { ...output, kind: 'list', ordered: !!block.ordered, items: (block.items || []).filter(Boolean) };
+    return { ...output, kind: 'paragraph', text: String(block.text || '').trim() };
   }) };
   if (includePresentation) document.presentation = presentation;
   if (presentation === 'video' && videoFields) {
@@ -60,7 +62,7 @@ function meaningfulBlocks(blocks) {
 function canonicalStyle(style) {
   const value = style || {};
   const output = {};
-  if (value.align) output.align = value.align;
+  if (value.align && value.align !== 'left') output.align = value.align;
   if (value.font_size) output.font_size = value.font_size;
   if (Number(value.spacing_before || 0)) output.spacing_before = Number(value.spacing_before || 0);
   if (Number(value.spacing_after || 0)) output.spacing_after = Number(value.spacing_after || 0);
@@ -92,7 +94,7 @@ function canonicalArticleDocument(content) {
     return output;
   });
   return {
-    presentation: String(document.presentation || ''),
+    presentation: String(document.presentation || '') === 'article' ? '' : String(document.presentation || ''),
     video_layout: String(document.video_layout || ''),
     share_copy: String(document.share_copy || '').trim(),
     moments_copy: String(document.moments_copy || '').trim(),
