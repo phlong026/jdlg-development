@@ -13,7 +13,6 @@ import (
 	"image/png"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -219,31 +218,9 @@ func newAcceptanceFixture(t *testing.T) *acceptanceFixture {
 			t.Fatal(err)
 		}
 	}
-	ddl, err := os.ReadFile("../sql/agent_draw_v1_up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var lines []string
-	for _, line := range strings.Split(string(ddl), "\n") {
-		if !strings.HasPrefix(strings.TrimSpace(line), "--") {
-			lines = append(lines, line)
-		}
-	}
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Fixed checked-in migration strings contain no embedded semicolons. Keep
-	// PREPARE/EXECUTE on one connection, as the production migration runner does.
-	for _, statement := range strings.Split(strings.Join(lines, "\n"), ";") {
-		if strings.TrimSpace(statement) != "" {
-			if _, err := conn.ExecContext(ctx, statement); err != nil {
-				conn.Close()
-				t.Fatal(err)
-			}
-		}
-	}
-	conn.Close()
+	// Checked-in migrations run on one connection, as the production runner does.
+	applyAgentMigrationFile(t, ctx, db, "agent_draw_v1_up.sql")
+	applyAgentMigrationFile(t, ctx, db, "agent_tools_v1_up.sql")
 	if _, err := db.ExecContext(ctx, "UPDATE ai_pricing SET stones=CASE scene WHEN 'ai_draw_single' THEN 7 ELSE 11 END WHERE scene IN ('ai_draw_single','ai_draw_multi')"); err != nil {
 		t.Fatal(err)
 	}

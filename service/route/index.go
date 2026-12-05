@@ -145,6 +145,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		agentQueries := agent.NewQueryService(model.NewAgentQueryModel(userDBModel.DB), agentAttachmentStorage, agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg), agentTools)
 		registerAgentQueryRoutes(miniprogramAI.Group("/agent"), agentQueries)
 		agentWorker := agent.NewRunProcessor(agentRuns, agentModels, agentAttachments, agentCipher, model.NewAgentUsageModel(userDBModel.DB), agentTools)
+		agentWorker.Tasks = model.NewAgentTaskModel(userDBModel.DB)
 		stopAgentRuns = startAgentRunProcessor(reportContext, userDBModel.DB, agentWorker, agentCipher)
 		stopAgentAttachments = startAgentAttachmentCleanup(reportContext, agentAttachments)
 		RegisterReportRoutes(miniprogram, miniprogramAI, v1, reportModule)

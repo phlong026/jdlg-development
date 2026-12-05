@@ -80,8 +80,30 @@ func (x *runProcessorExecution) prepareInputs() error {
 		return err
 	}
 	input = append(input, raw)
+	if x.extended() && x.p.Tasks != nil {
+		progress, err := x.taskProgress(ctx)
+		if err != nil {
+			return &RunProcessorError{Code: "task_state_unavailable"}
+		}
+		if progress != nil {
+			input = append(input, progress)
+		}
+	}
 	x.prepared = input
 	return nil
+}
+
+// taskProgress loads what earlier rounds of this conversation saved.
+func (x *runProcessorExecution) taskProgress(ctx context.Context) (json.RawMessage, error) {
+	run := x.lease.claim.Run
+	state, err := x.p.Tasks.Load(ctx, run.UserID, run.ConversationID)
+	if err != nil {
+		return nil, err
+	}
+	if state == nil {
+		return nil, nil
+	}
+	return taskProgressInput(state), nil
 }
 
 func (x *runProcessorExecution) inputFailure(err error) (bool, error) {
@@ -101,6 +123,10 @@ func (x *runProcessorExecution) inputFailure(err error) (bool, error) {
 		code = processor.Code
 	} else if errors.As(err, &response) && response.Code == "input_too_large" {
 		code = "input_too_large"
+	}
+	if code == "task_state_unavailable" {
+		// Storage trouble is worth waiting for; the run has not failed.
+		return true, x.park(code, 5*time.Second, false)
 	}
 	return true, x.finish(model.AgentRunStatusFailed, code, runStandardStep(x.lease.claim.Run.CurrentStage, "failed"))
 }

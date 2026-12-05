@@ -24,10 +24,13 @@ type RunProcessor struct {
 	tools   ToolRuntime
 
 	ResponderFactory RunResponderFactory
-	Workers          int
-	LeaseDuration    time.Duration
-	RenewInterval    time.Duration
-	PollInterval     time.Duration
+	// Tasks, when set, gives extended runs the conversation's earlier progress
+	// and lets tools extend it. Configure before Run starts.
+	Tasks         TaskStore
+	Workers       int
+	LeaseDuration time.Duration
+	RenewInterval time.Duration
+	PollInterval  time.Duration
 }
 
 func NewRunProcessor(repo model.AgentRunRepository, catalog RunModelCatalog, files RunFileReader, cipher *RunContextCipher, usage RunUsageRecorder, tools ToolRuntime) *RunProcessor {
@@ -397,6 +400,8 @@ func runProcessorMessage(code string) string {
 		return "本次任务已达到调用次数上限"
 	case "tool_pending_retry", "tool_runtime_unavailable", "tool_result_invalid":
 		return "工具任务正在等待结果确认"
+	case "task_state_unavailable":
+		return "任务进展暂不可读取，正在等待处理"
 	case "tool_failed", "tool_cancelled":
 		return "工具任务未能完成"
 	case "insufficient_stones":

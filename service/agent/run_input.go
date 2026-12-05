@@ -12,6 +12,16 @@ const runModelInstructions = "你是甲地灵光的设计助手。根据用户�
 // single-image run keeps its shipped instructions unchanged.
 const runModelInstructionsTools = "工具返回status为failed的结果时，这一步没有完成：能靠调整参数解决的，改参数重试一次；同一问题连续失败两次，或retryable为false时，停止重试，在回复中如实说明原因，然后继续其余能做的工作。"
 
+// initialInputBudget starts the raw budget of a run's first request. Extended
+// runs reserve room for the task progress block and the longer instructions.
+func initialInputBudget(state *RunExecutionContext) responsesInputBudget {
+	budget := responsesInputBudget{raw: len(runModelInstructions)}
+	if runExtended(state.Tools) {
+		budget.raw += agentTaskProgressMaxBytes + len(runModelInstructionsTools)
+	}
+	return budget
+}
+
 // Keep admission and execution on the same visible history and file directory.
 func runInitialInput(state *RunExecutionContext) ([]json.RawMessage, string, error) {
 	input := make([]json.RawMessage, 0, len(state.History)+1)
@@ -60,7 +70,7 @@ func validateRunInitialInputBudget(state *RunExecutionContext) error {
 	if err != nil || len(text) > ResponsesMaxTextBytes {
 		return model.ErrAgentRunInvalid
 	}
-	budget := responsesInputBudget{raw: len(runModelInstructions)}
+	budget := initialInputBudget(state)
 	for _, raw := range history {
 		if err := validateResponsesInput(raw, &budget, nil, nil); err != nil {
 			return model.ErrAgentRunInvalid

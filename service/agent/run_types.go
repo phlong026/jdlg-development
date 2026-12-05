@@ -128,6 +128,9 @@ type ToolInvocation struct {
 	CancelRequested  bool
 	// Model meters the tool's own model requests against the run.
 	Model ModelCaller
+	// Tasks lets the tool extend the conversation's task progress, as its run.
+	Tasks     TaskStore
+	TaskClaim model.AgentTaskUpdate
 }
 
 // ModelCaller lets a tool make metered model requests on behalf of its run.

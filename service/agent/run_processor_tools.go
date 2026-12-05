@@ -138,7 +138,8 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	invocation := ToolInvocation{Claim: claim, ExecutionID: *step.ToolCallID,
 		Call:        ToolCall{CallID: call.CallID, Name: call.Name, OutputItemID: call.OutputItemID, Arguments: append(json.RawMessage(nil), call.Arguments...)},
 		ChildTaskNo: call.ChildTaskNo, AttachmentIDs: ids, SourceArtifactID: x.state.SourceArtifactID, CancelRequested: x.lease.userCancel.Load(),
-		Model: &runModelCaller{x: x}}
+		Model: &runModelCaller{x: x}, Tasks: x.p.Tasks,
+		TaskClaim: model.AgentTaskUpdate{RunID: x.lease.claim.Run.ID, UserID: x.lease.claim.Run.UserID, ConversationID: x.lease.claim.Run.ConversationID, LeaseOwner: x.lease.claim.Run.LeaseOwner}}
 	// Once cancellation is already known, allow the runtime to reconcile/cancel
 	// its actual child. Cancelling this operation immediately would strand it.
 	timeout := x.p.tools.Timeout(call.Name)

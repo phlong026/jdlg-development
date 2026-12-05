@@ -89,6 +89,8 @@ HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SD
 
 工具内部发起的模型调用（识图、定风格等）通过 `ModelCaller` 走同一个流式通道，以严格的 JSON Schema 约束输出，并计入本轮的请求预算。每次请求发送前先在加密上下文里登记一条「用量未知」的事实，返回后换成真实用量再记账；进程崩溃时只会补记这两者之一，不会多记也不会漏记。同步执行的工具按注册表里的时限运行（默认 30 秒，最长 15 分钟）。
 
+任务进展存在会话级新表 `agent_tasks` 里（迁移 `agent_tools_v1_up.sql`，人工执行：`./applinux migrate agent_tools_v1_up.sql`，不进启动白名单）。每个会话一行，分目标、风格卡、页面与房间清单、文档、计数五个分区，由写入它的工具定义各自的结构，每个分区不超过 64 KiB 的合法 JSON。工具通过 `ToolInvocation.Tasks` 以本轮任务的身份（用户、会话、租约）写入，版本每次加一，持有过期副本的写入被拒。带生图以外工具的任务在每轮开始时读取任务进展，拼成不超过 8 KiB 的一段文字放在本轮需求之后带给模型；放不下的分区会被省略并点名。读取失败时任务等待重试，不判失败。
+
 官方依据：[SDK v3.108.0](https://github.com/openai/openai-go/releases/tag/v3.108.0)、[文件输入](https://developers.openai.com/api/docs/guides/file-inputs)、[Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[Stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning)。测试使用 fake HTTP transport 与独立 MySQL 数据库，不访问真实模型或供应商密钥。
 
 ## 项目结构
