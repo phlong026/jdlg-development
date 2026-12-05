@@ -139,7 +139,32 @@ type Binding struct {
 const (
 	EventSubscribe   = "subscribe"
 	EventUnsubscribe = "unsubscribe"
+	EventScan        = "scan"
 )
+
+// bindingEventPlan decides how one follow or scan event is applied. A scan
+// happens for a visitor who already follows the account, so its scene can be
+// stale: it must still record the subscription instead of retrying forever.
+type bindingEventPlan struct {
+	Consume     bool
+	SwallowMiss bool
+	Subscribed  bool
+}
+
+func planBindingEvent(event CallbackEvent) bindingEventPlan {
+	if (event.Type == EventSubscribe || event.Type == EventScan) && event.BindingState != "" {
+		return bindingEventPlan{Consume: true, SwallowMiss: event.Type == EventScan, Subscribed: true}
+	}
+	return bindingEventPlan{Subscribed: event.Type != EventUnsubscribe}
+}
+
+func validBindingEventType(eventType string) bool {
+	return eventType == EventSubscribe || eventType == EventUnsubscribe || eventType == EventScan
+}
+
+func isBindingIntentMiss(err error) bool {
+	return errors.Is(err, ErrInvalidState) || errors.Is(err, ErrExpiredState) || errors.Is(err, ErrConsumedState)
+}
 
 type CallbackEvent struct {
 	DedupKey          string
@@ -319,7 +344,7 @@ func (s *SQLStore) ResolveVersion(ctx context.Context, userID int64, appID strin
 }
 
 func (s *SQLStore) ApplyEvent(ctx context.Context, event CallbackEvent, now time.Time) (bool, error) {
-	if event.DedupKey == "" || len(event.DedupKey) > 128 || event.AppID == "" || len(event.AppID) > 64 || event.OpenID == "" || len(event.OpenID) > 128 || len(event.BindingState) > 128 || (event.Type != EventSubscribe && event.Type != EventUnsubscribe) {
+	if event.DedupKey == "" || len(event.DedupKey) > 128 || event.AppID == "" || len(event.AppID) > 64 || event.OpenID == "" || len(event.OpenID) > 128 || len(event.BindingState) > 128 || !validBindingEventType(event.Type) {
 		return false, ErrInvalidInput
 	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -338,15 +363,20 @@ func (s *SQLStore) ApplyEvent(ctx context.Context, event CallbackEvent, now time
 	if rows == 0 {
 		return true, tx.Commit()
 	}
-	if event.Type == EventSubscribe && event.BindingState != "" {
-		if _, err = consumeAndBindTx(ctx, tx, event.BindingState, event.AppID, event.OpenID, "", true, now.UTC()); err != nil {
-			return false, err
+	action := planBindingEvent(event)
+	if action.Consume {
+		if _, err = consumeAndBindTx(ctx, tx, event.BindingState, event.AppID, event.OpenID, "", action.Subscribed, now.UTC()); err != nil {
+			if !action.SwallowMiss || !isBindingIntentMiss(err) {
+				return false, err
+			}
+			// A scan with a stale or unknown scene still means the visitor follows
+			// the account: record that instead of failing the callback forever.
+		} else {
+			return false, tx.Commit()
 		}
-	} else {
-		subscribed := event.Type == EventSubscribe
-		if _, err = tx.ExecContext(ctx, `UPDATE official_account_bindings SET subscribed=?,version=version+1,updated_at=? WHERE app_id=? AND open_id=? AND active=TRUE`, subscribed, now.UTC(), event.AppID, event.OpenID); err != nil {
-			return false, ErrUnavailable
-		}
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE official_account_bindings SET subscribed=?,version=version+1,updated_at=? WHERE app_id=? AND open_id=? AND active=TRUE`, action.Subscribed, now.UTC(), event.AppID, event.OpenID); err != nil {
+		return false, ErrUnavailable
 	}
 	if tx.Commit() != nil {
 		return false, ErrUnavailable

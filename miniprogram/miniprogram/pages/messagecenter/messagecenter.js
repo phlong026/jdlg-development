@@ -17,7 +17,7 @@ function messagePresentation(kind){
  return {categoryLabel:'消息',actionLabel:'查看详情'};
 }
 Page({
- data:{loading:false,messages:[],cursor:'',unread:0,error:'',unreadError:'',loginRequired:false,settingsOpen:false,settingsLoading:false,settingsError:'',bindingLabel:'提醒状态待读取',bindingError:'',canBind:false,bindingBusy:false,prefsVisible:true,prefsLoaded:false,prefsBusy:false,browseDelivery:true,projectDelivery:true},
+ data:{loading:false,messages:[],cursor:'',unread:0,error:'',unreadError:'',loginRequired:false,settingsOpen:false,settingsLoading:false,settingsError:'',bindingLabel:'提醒状态待读取',bindingError:'',bindingQR:'',canBind:false,bindingBusy:false,prefsVisible:true,prefsLoaded:false,prefsBusy:false,browseDelivery:true,projectDelivery:true},
  onLoad(options){this._pendingNotice=String(options.notification_id||'');},
  onShow(){
   this.stopInboxRefresh();
@@ -65,7 +65,7 @@ Page({
  async loadUnread(epoch){try{const result=await request(ROOT+'/unread-count');if(this.current(epoch))this.setData({unread:Number(result.unread_count)||0,unreadError:''});}catch(error){if(this.current(epoch))this.setData({unreadError:'未读数暂时无法更新'});}},
  async loadBinding(){const epoch=this._epoch;try{const status=await request(BINDING);if(!this.current(epoch))return;
   const capability=status.capability||{};const available=!!capability.binding_available;const connected=!!(status.bound&&status.subscribed);const deliverable=!!capability.delivery_available;
-  this.setData({canBind:available&&!connected,bindingError:'',bindingLabel:connected?(deliverable?'已连接，可接收提醒':'已连接，提醒暂不可用'):available?'可选连接服务号提醒':'服务号提醒未开启'});
+  this.setData({canBind:available&&!connected,bindingQR:connected?'':this.data.bindingQR,bindingError:'',bindingLabel:connected?(deliverable?'已连接，可接收提醒':'已连接，提醒暂不可用'):available?'可选连接服务号提醒':'服务号提醒未开启'});
  }catch(error){if(this.current(epoch))this.setData({bindingLabel:'提醒状态读取失败',bindingError:'提醒状态暂时无法读取',canBind:false});}},
  onRetry(){this.loadMessages(false);},onLoadMore(){if(this.data.cursor)this.loadMessages(true);},
  onLogin(){wx.navigateTo({url:'/pages/login/login'});},
@@ -88,6 +88,13 @@ Page({
    if(!url.startsWith('https://open.weixin.qq.com/connect/oauth2/authorize?'))throw Error('invalid authorization');
    wx.setClipboardData({data:url,success:()=>{if(this.current(epoch))wx.showModal({title:'连接浏览提醒',content:'授权链接已复制，请在微信中打开并完成连接，然后返回这里刷新状态。',showCancel:false});}});
   }catch(error){if(this.current(epoch))wx.showToast({title:'暂时无法连接提醒，请稍后重试',icon:'none'});}
+  finally{if(this.current(epoch))this.setData({bindingBusy:false});}
+ },
+ async onShowBindingQR(){if(!this.data.canBind||this.data.bindingBusy)return;const epoch=this._epoch;this.setData({bindingBusy:true});
+  try{const result=await request(BINDING+'/qr','POST',{});if(!this.current(epoch))return;const url=String(result&&result.qr_url||'');
+   if(!url.startsWith('https://mp.weixin.qq.com/'))throw Error('invalid qr');
+   this.setData({bindingQR:url,bindingError:''});
+  }catch(error){if(this.current(epoch))this.setData({bindingError:'二维码暂时无法生成，请稍后重试'});}
   finally{if(this.current(epoch))this.setData({bindingBusy:false});}
  },
  async toggleSettings(){if(this.data.settingsOpen){this.setData({settingsOpen:false});return;}const epoch=this._epoch;this.setData({settingsOpen:true,settingsLoading:true,settingsError:'',bindingError:'',prefsLoaded:false});await Promise.all([this.loadBinding(),this.loadPrefs()]);if(this.current(epoch))this.setData({settingsLoading:false});},

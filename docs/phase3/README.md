@@ -54,7 +54,7 @@
 - /share/s/:code：code直接复用既有不可枚举share_token；只公开发布内容，原生历史页承接入口。
 - /api/v1/share-web/entry、events、media/:code/:id、open-miniprogram：重新验证Share、版本、撤回、媒体归属；网页写入限定同源和请求体积。
 - /api/v1/miniprogram/notifications、unread-count、read-all、/:id、/:id/read：当前收件人隔离，不支持客户端指定recipient。
-- /api/v1/miniprogram/official-account/binding：GET状态、POST一次性绑定、DELETE解绑；公开回调在/api/v1/wechat/official/*。
+- /api/v1/miniprogram/official-account/binding：GET状态、POST一次性绑定、DELETE解绑；POST /binding/qr 生成带参二维码（scene=绑定意图，10 分钟有效），扫码关注或已关注扫码均消费意图完成绑定；公开回调在/api/v1/wechat/official/*。
 
 投递accepted只表示微信接口受理；回执单独保留，不能展示为用户已读。超时或租约过期的可能已提交请求保持unknown，不盲目重发；没有绑定或模板就绪时只保留消息中心，不在之后绑定时自动补发旧提醒。新路径日志用路由模式和状态/耗时，不记录短码、OAuth code/state或签名请求头。
 

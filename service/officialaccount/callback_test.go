@@ -113,3 +113,55 @@ func TestParseEncryptedTemplateReceiptKeepsProviderMessageID(t *testing.T) {
 		t.Fatalf("event=%+v err=%v", event, err)
 	}
 }
+
+func TestParseCallbackAcceptsFollowAndScanWithState(t *testing.T) {
+	config := qrConfig()
+	const aesKey = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG"
+	config.EncodingAESKey = aesKey
+	appID := config.AppID
+	for _, tc := range []struct {
+		name, xml, wantType, wantState string
+	}{
+		{"subscribe from qr", `<xml><ToUserName><![CDATA[gh]]></ToUserName><FromUserName><![CDATA[openid-1]]></FromUserName><CreateTime>1</CreateTime><MsgType><![CDATA[event]]></MsgType><Event><![CDATA[subscribe]]></Event><EventKey><![CDATA[qrscene_state-123]]></EventKey><MsgID>1</MsgID></xml>`, EventSubscribe, "state-123"},
+		{"already followed scan", `<xml><ToUserName><![CDATA[gh]]></ToUserName><FromUserName><![CDATA[openid-2]]></FromUserName><CreateTime>1</CreateTime><MsgType><![CDATA[event]]></MsgType><Event><![CDATA[SCAN]]></Event><EventKey><![CDATA[state-456]]></EventKey><MsgID>2</MsgID></xml>`, EventScan, "state-456"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			encrypted := encryptCallbackForTest(t, aesKey, appID, []byte(tc.xml))
+			signature := SignCallback(config.CallbackToken, "100", "nonce", encrypted)
+			body, _ := xml.Marshal(struct {
+				XMLName xml.Name `xml:"xml"`
+				Encrypt string   `xml:"Encrypt"`
+			}{Encrypt: encrypted})
+			event, err := ParseEncryptedCallback(config, "100", "nonce", signature, body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if event.Type != tc.wantType || event.BindingState != tc.wantState || event.OpenID == "" {
+				t.Fatalf("event = %+v", event)
+			}
+		})
+	}
+}
+
+func TestBindingEventActionDecidesWhatAScanMayDo(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		event       CallbackEvent
+		consume     bool
+		swallowMiss bool
+		subscribed  bool
+	}{
+		{name: "follow with state", event: CallbackEvent{Type: EventSubscribe, BindingState: "s"}, consume: true, subscribed: true},
+		{name: "follow without state", event: CallbackEvent{Type: EventSubscribe}, subscribed: true},
+		{name: "scan with state", event: CallbackEvent{Type: EventScan, BindingState: "s"}, consume: true, swallowMiss: true, subscribed: true},
+		{name: "scan without state", event: CallbackEvent{Type: EventScan}, subscribed: true},
+		{name: "unfollow", event: CallbackEvent{Type: EventUnsubscribe}, subscribed: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			action := planBindingEvent(tc.event)
+			if action.Consume != tc.consume || action.SwallowMiss != tc.swallowMiss || action.Subscribed != tc.subscribed {
+				t.Fatalf("action = %+v", action)
+			}
+		})
+	}
+}

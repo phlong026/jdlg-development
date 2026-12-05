@@ -245,3 +245,6 @@ button::after {
 .inline-warning { margin: -4rpx 0 18rpx; }
 .settings-panel .pref-card { margin: 18rpx 0 0; padding: 0; border: 0; }
 .date-group { display: block; margin: 26rpx 4rpx 12rpx; color: #766656; font-size: 25rpx; font-weight: 600; }
+
+.binding-row + .binding-qr { margin-bottom: 16rpx; }
+.binding-qr { display: block; width: 320rpx; margin: 8rpx auto 16rpx; border: 1rpx solid #eee8e1; border-radius: 12rpx; }

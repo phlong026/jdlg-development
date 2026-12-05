@@ -110,7 +110,10 @@ func registerPhase3Notifications(parent context.Context, public, mini *gin.Route
 		inboxAPI = inbox
 	}
 	RegisterNotificationRoutes(mini, inboxAPI, users, codes)
-	deps := OfficialAccountDeps{Config: officialCfg}
+	// One WechatAPI and one Sender for the whole service account: WeChat keeps a
+	// single live token per app, so two caches would retire each other's tokens.
+	officialSender := officialaccount.NewSender(officialCfg, bindings, newTrackingWechatAPI(miniprogramCredentials()))
+	deps := OfficialAccountDeps{Config: officialCfg, QRCode: officialSender.CreateBindingQRCode}
 	if bindings != nil {
 		deps.Store = bindings
 		deps.Provider = officialaccount.NewHTTPProvider(officialCfg)
@@ -198,8 +201,7 @@ func registerPhase3Notifications(parent context.Context, public, mini *gin.Route
 		start(consumer.Run)
 	}
 	if deliveryReady {
-		sender := officialaccount.NewSender(officialCfg, bindings, newTrackingWechatAPI(miniprogramCredentials()))
-		send := noticeTemplateSend(sender, fields, resolvePresentation)
+		send := noticeTemplateSend(officialSender, fields, resolvePresentation)
 		worker, err := notification.NewDeliveryWorker(inbox, notification.DeliveryWorkerConfig{Channel: "official_account", PollInterval: 2 * time.Second, LeaseDuration: time.Minute, ErrorBackoff: 10 * time.Second, RetryBase: 30 * time.Second, RetryMax: 30 * time.Minute, MaxAttempts: 5, Send: send, Eligibility: func(ctx context.Context, job notification.DeliveryJob) (bool, error) {
 			if visitorTemplateMode(fields) && !browseNoticeKind(job.Notice.Kind) {
 				return false, nil
