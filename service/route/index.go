@@ -182,6 +182,14 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 				log.Printf("[甲第助手] 方案册渲染器配置无效，汇编文档工具不可用: %v", err)
 			} else {
 				buildTool := agent.NewBuildDocumentTool(renderer)
+				buildTool.AssetRoot = proposalConfig.AssetRoot
+				artifactModel := model.NewAgentArtifactModel(userDBModel.DB)
+				artifactStore := agent.NewCOSArtifactStorage(component.GetCOSClient(), cfg)
+				// The image reader is per-request; the tool resolves ownership at
+				// render time through TaskClaim, so bind it in Advance instead.
+				buildTool.ImageSource = func(ctx context.Context, userID, conversationID int64, artifactID string) ([]byte, error) {
+					return (&agent.ArtifactImageReader{UserID: userID, ConversationID: conversationID, Artifacts: artifactModel, Storage: artifactStore}).Read(ctx, userID, conversationID, artifactID)
+				}
 				buildTool.Publish = (&agent.ProposalPublisher{
 					Objects: agent.NewCOSProposalStorage(component.GetCOSClient(), cfg), Documents: agentDocuments,
 				}).Publish

@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"time"
 
 	"service/model"
@@ -48,6 +50,11 @@ type proposalSnapshot struct {
 	Assets   map[string]map[string]string `json:"assets"`
 }
 
+// DocumentImageReader reads one owned result image for the document preview.
+type DocumentImageReader interface {
+	Read(ctx context.Context, userID, conversationID int64, artifactID string) ([]byte, error)
+}
+
 type buildDocumentArgs struct {
 	title, subtitle, date string
 }
@@ -60,6 +67,13 @@ type BuildDocumentTool struct {
 	// Publish stores the PDF + cover and registers the document record as the
 	// run that holds the lease. Wired once in production; faked in tests.
 	Publish func(ctx context.Context, in ToolInvocation, pdf []byte, title string) (*model.AgentDocument, error)
+	// Images and AssetRoot let the renderer see produced result images. Both
+	// optional: without them the document still assembles its text sections.
+	Images DocumentImageReader
+	// ImageSource is an alternative to Images that binds ownership at call
+	// time; production uses it with the run's user/conversation.
+	ImageSource func(context.Context, int64, int64, string) ([]byte, error)
+	AssetRoot   string
 }
 
 func NewBuildDocumentTool(renderer ProposalRenderer) *BuildDocumentTool {
@@ -104,6 +118,46 @@ func (t *BuildDocumentTool) parseArgs(raw json.RawMessage) (buildDocumentArgs, e
 		}
 	}
 	return out, nil
+}
+
+// prepareAssets writes owned result images under AssetRoot and returns the
+// assets map the Python renderer expects. A missing image is skipped, never
+// fatal: the text sections still form a document.
+func (t *BuildDocumentTool) prepareAssets(ctx context.Context, state *model.AgentTaskState, root string, userID, conversationID int64) map[string]map[string]string {
+	out := map[string]map[string]string{}
+	if t == nil || (t.Images == nil && t.ImageSource == nil) || root == "" || state == nil || len(state.Plan) == 0 {
+		return out
+	}
+	var plan struct {
+		Images []struct {
+			ArtifactID string `json:"artifact_id"`
+		} `json:"images"`
+	}
+	if json.Unmarshal(state.Plan, &plan) != nil {
+		return out
+	}
+	for _, image := range plan.Images {
+		if image.ArtifactID == "" || len(image.ArtifactID) > 64 {
+			continue
+		}
+		var data []byte
+		var err error
+		if t.ImageSource != nil {
+			data, err = t.ImageSource(ctx, userID, conversationID, image.ArtifactID)
+		} else {
+			data, err = t.Images.Read(ctx, userID, conversationID, image.ArtifactID)
+		}
+		if err != nil || len(data) == 0 {
+			continue
+		}
+		name := "artifact-" + image.ArtifactID + ".png"
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			continue
+		}
+		out[name] = map[string]string{"path": path}
+	}
+	return out
 }
 
 // buildSnapshot projects the task progress into the renderer's contract.
@@ -157,7 +211,13 @@ func (t *BuildDocumentTool) buildSnapshot(state *model.AgentTaskState, title str
 				if title == "" {
 					title = "设计效果图"
 				}
-				out.Pages = append(out.Pages, proposalPage{Title: title, ArtifactID: image.ArtifactID})
+				page := proposalPage{Title: title, ArtifactID: image.ArtifactID}
+				if assets != nil {
+					if _, ok := assets["artifact-"+image.ArtifactID+".png"]; ok {
+						page.Image = "artifact-" + image.ArtifactID + ".png"
+					}
+				}
+				out.Pages = append(out.Pages, page)
 			}
 		}
 	}
@@ -183,7 +243,8 @@ func (t *BuildDocumentTool) Advance(ctx context.Context, in ToolInvocation) (Too
 	if err != nil {
 		return ToolOutcome{}, err
 	}
-	snap, err := t.buildSnapshot(state, args.title, nil)
+	assets := t.prepareAssets(ctx, state, t.AssetRoot, run.UserID, run.ConversationID)
+	snap, err := t.buildSnapshot(state, args.title, assets)
 	if err != nil {
 		return buildDocumentFailure("image_arguments_invalid"), nil
 	}
