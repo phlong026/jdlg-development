@@ -51,16 +51,16 @@
     <rich-text wx:elif="{{format === 'rich_text'}}" class="note-rich" nodes="{{body}}" selectable="{{true}}" />
     <text wx:else class="note-plain" selectable="{{true}}">{{body}}</text>
 
-    <block wx:for="{{format === 'article_v2' ? media : (groups || media)}}" wx:key="key">
-      <template wx:if="{{format !== 'article_v2' && format !== 'rich_text' && item.kind === 'gallery'}}" is="note-gallery" data="{{gallery: item, positions: galleryPositions, managedMedia: managedMedia, mediaContext: mediaContext}}" />
-      <view wx:elif="{{format !== 'article_v2' && format !== 'rich_text' && (item.kind === 'image' || item.kind === 'video')}}" class="note-media">
+    <block wx:for="{{format === 'article_v2' ? media : ((groups && groups.length ? groups : media))}}" wx:key="key">
+      <template wx:if="{{format !== 'article_v2' && item.kind === 'gallery'}}" is="note-gallery" data="{{gallery: item, positions: galleryPositions, managedMedia: managedMedia, mediaContext: mediaContext}}" />
+      <view wx:elif="{{format !== 'article_v2' && (item.kind === 'image' || item.kind === 'video')}}" class="note-media">
         <template wx:if="{{managedMedia}}" is="managed-note-asset" data="{{item: item, mediaContext: mediaContext}}" />
         <block wx:elif="{{item.local_path}}"><image wx:if="{{item.kind === 'image'}}" src="{{item.local_path}}" mode="widthFix" data-id="{{item.media_id}}" bindtap="openImage" /><video wx:elif="{{handleVideoErrors}}" id="note-video-{{item.key}}" src="{{item.local_path}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" data-src="{{item.local_path}}" bindloadedmetadata="onNoteVideoMetadata" binderror="onSharedNoteVideoError" /><video wx:else id="note-video-{{item.key}}" src="{{item.local_path}}" controls object-fit="{{item.frameFit || 'contain'}}" style="width:{{item.frameWidth}}px;height:{{item.frameHeight}}px;margin:0 auto" data-id="{{item.media_id}}" bindloadedmetadata="onNoteVideoMetadata" /></block>
         <button wx:elif="{{handleVideoErrors && item.kind === 'video'}}" class="note-media-missing" bindtap="retryMediaDownloads">视频播放失败，重新加载</button>
         <view wx:else class="note-media-missing">素材加载失败，可重试</view>
       </view>
-      <button wx:elif="{{item.kind !== 'image' && item.kind !== 'video' && (allowAttachments || format === 'rich_text')}}" class="note-attachment" data-id="{{item.media_id}}" bindtap="{{allowAttachments ? 'openAttachment' : 'openNoteDocument'}}">打开{{item.title || '附件'}}</button>
-      <view wx:elif="{{item.kind !== 'image' && item.kind !== 'video' && !allowAttachments && format !== 'rich_text' && !suppressUnavailableAttachments}}" class="note-attachment note-attachment-unavailable">{{item.title || '此素材'}}暂不支持预览</view>
+      <button wx:elif="{{item.kind !== 'image' && item.kind !== 'video' && allowAttachments}}" class="note-attachment" data-id="{{item.media_id}}" bindtap="openAttachment">打开{{item.title || '附件'}}</button>
+      <view wx:elif="{{item.kind !== 'image' && item.kind !== 'video' && !allowAttachments && !suppressUnavailableAttachments}}" class="note-attachment note-attachment-unavailable">{{item.title || '此素材'}}暂不支持预览</view>
     </block>
   </view>
 </template>

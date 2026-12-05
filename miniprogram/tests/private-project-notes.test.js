@@ -2455,6 +2455,8 @@ test('legacy rich-text image, video and mixed media all reuse the rich renderer'
     assert.equal(page.data.previewBodyFormat, 'rich_text', name);
     assert.equal(page.data.previewBody, '<p>保留富文本</p>', name);
     assert.deepEqual(Array.from(page.data.previewMedia, item => item.media_id), Array.from(media, item => item.media_id), name);
+    assert.deepEqual(Array.from(page.data.previewMediaGroups, item => item.media_id), Array.from(media, item => item.media_id), name);
+    assert.deepEqual(Array.from(page.data.previewMedia, item => item.local_path), Array.from(media, item => item.local_path), name);
   }
   const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
   const preview = template.split('class="paper note-preview-paper"')[1].split('</view>')[0];
@@ -2463,8 +2465,9 @@ test('legacy rich-text image, video and mixed media all reuse the rich renderer'
   const document = fs.readFileSync(path.join(root, 'components/project-note-document/note-document.wxml'), 'utf8');
   assert.match(document, /format === 'rich_text'/);
   assert.match(document, /nodes="\{\{body\}\}"/);
-  assert.match(document, /format !== 'rich_text' && item\.kind === 'gallery'/);
-  assert.match(document, /format !== 'rich_text' && \(item\.kind === 'image' \|\| item\.kind === 'video'\)/);
+  assert.doesNotMatch(document, /format !== 'article_v2' && format !== 'rich_text'/);
+  assert.match(document, /item\.kind !== 'image' && item\.kind !== 'video' && allowAttachments/);
+  assert.doesNotMatch(document, /allowAttachments \|\| format === 'rich_text'/);
 });
 
 test('AI responses cannot overwrite a structured draft', () => {
