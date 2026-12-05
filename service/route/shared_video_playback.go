@@ -32,13 +32,14 @@ const (
 )
 
 type sharedVideoPlaybackGrant struct {
-	Kind       sharedVideoKind
-	ProjectID  string
-	ShareToken string
-	Actor      int64
-	VersionID  string
-	AssetID    string
-	ExpiresAt  time.Time
+	Kind        sharedVideoKind
+	ProjectID   string
+	ShareToken  string
+	Actor       int64
+	VersionID   string
+	OperationID string
+	AssetID     string
+	ExpiresAt   time.Time
 }
 
 var sharedVideoPlaybackGrants = struct {
@@ -134,7 +135,16 @@ func registerSharedVideoPlaybackRoutes(v1 *gin.RouterGroup, svc *tracking.Servic
 			case sharedVideoMember:
 				return svc.ProjectNoteMemberMedia(validationContext, grant.Actor, grant.ProjectID, grant.VersionID, grant.AssetID)
 			case sharedVideoNote:
-				return svc.ProjectNoteReadShareMedia(validationContext, grant.ShareToken, grant.Actor, grant.AssetID)
+				expectedVersion := grant.VersionID
+				var identity *tracking.ProjectNoteInteractionIdentity
+				if expectedVersion != "" {
+					identity = &tracking.ProjectNoteInteractionIdentity{ActorID: grant.Actor, OperationID: grant.OperationID}
+				}
+				expected := &expectedVersion
+				if expectedVersion == "" {
+					expected = nil
+				}
+				return svc.ProjectNoteReadShareMediaWithIdentity(validationContext, grant.ShareToken, grant.Actor, grant.AssetID, expected, identity)
 			case sharedVideoPackage:
 				return svc.ProjectPackageReadVersionMedia(validationContext, grant.ShareToken, grant.Actor, grant.VersionID, grant.AssetID)
 			case sharedVideoPublished:

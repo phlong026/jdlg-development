@@ -574,7 +574,14 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 			trackingResponse(c, nil, err)
 			return
 		}
-		sharedVideoPlaybackResponse(c, sharedVideoPlaybackGrant{Kind: sharedVideoNote, ShareToken: c.Param("token"), Actor: deps.actor(c), AssetID: asset.ID})
+		grant := sharedVideoPlaybackGrant{Kind: sharedVideoNote, ShareToken: c.Param("token"), Actor: deps.actor(c), AssetID: asset.ID}
+		if input.VersionID != nil && *input.VersionID != "" {
+			grant.VersionID = *input.VersionID
+		}
+		if identity != nil {
+			grant.OperationID = identity.OperationID
+		}
+		sharedVideoPlaybackResponse(c, grant)
 	})
 }
 

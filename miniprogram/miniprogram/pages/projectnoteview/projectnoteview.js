@@ -188,7 +188,8 @@ Page({
   },
   async loadSharedAsset(asset, operationID) {
     if (!this._memberProjectID) {
-      const versionID = String(this.data.view && this.data.view.version && this.data.view.version.version_id || '');
+      const view = this.data.view || this._loadedView;
+      const versionID = String(view && view.version && view.version.version_id || '');
       return loadSharedMedia(this._shareToken, asset, this.sharedMediaIdentity(operationID), versionID);
     }
     const member = require('../../utils/project-member-api');
@@ -415,12 +416,14 @@ Page({
   setFeedbackText(event) {
     const feedbackText = String(event.detail && event.detail.value || '');
     if (this._feedbackAttempt && this._feedbackAttempt.text !== feedbackText.trim()) this._feedbackAttempt = null;
+    if (this._feedbackBusyAttempt) this._feedbackBusyAttempt.pendingText = feedbackText;
     this.setData({ feedbackText });
   },
   setSatisfaction(event) {
     const satisfaction = String(event.detail && event.detail.value || '');
     if (!Object.prototype.hasOwnProperty.call(satisfactionLabels, satisfaction)) return;
     if (this.data.satisfaction !== satisfaction) this._feedbackAttempt = null;
+    if (this._feedbackBusyAttempt) this._feedbackBusyAttempt.pendingSatisfaction = satisfaction;
     this.setData({ satisfaction });
   },
   async submitFeedback() {
@@ -430,34 +433,50 @@ Page({
     const shareID = String(this.data.view.share && this.data.view.share.share_id || '');
     let epoch = this._epoch; this.setData({ busy: true, notice: '', error: '' });
     try {
+      let attempt = this._feedbackAttempt;
       for (let retry = 0; retry < 2; retry += 1) {
         const submittedVersionID = String(this.data.view.version.version_id || '');
         const signature = [shareID, submittedVersionID, text, satisfaction].join('\n');
-        if (!this._feedbackAttempt || this._feedbackAttempt.signature !== signature) this._feedbackAttempt = { signature, text, key: api.mutationKey('project-note-feedback'), epoch, accountToken: this._accountToken, actorID: currentAccountID(), operationID: operationAttemptID('project-note-feedback'), versionID: submittedVersionID };
-        const attempt = this._feedbackAttempt;
+        if (!attempt || attempt.signature !== signature) {
+          attempt = { signature, text, key: api.mutationKey('project-note-feedback'), epoch, accountToken: this._accountToken, actorID: currentAccountID(), operationID: operationAttemptID('project-note-feedback'), versionID: submittedVersionID, pendingText: text, pendingSatisfaction: satisfaction };
+          this._feedbackAttempt = attempt;
+        }
+        attempt.pendingText = text;
+        attempt.pendingSatisfaction = satisfaction;
+        this._feedbackBusyAttempt = attempt;
         this.setData({ busy: true });
         const feedback = await api.addSharedProjectNoteFeedback(this._shareToken, text, attempt.key, satisfaction, submittedVersionID, { actor_id: attempt.actorID, operation_id: attempt.operationID });
-        if (this._accountToken !== attempt.accountToken || this._feedbackAttempt !== attempt || String(this.data.view && this.data.view.version && this.data.view.version.version_id || '') !== attempt.versionID) {
-          if (this.current(epoch)) this.setData({ busy: false });
+        const sameAttempt = this._feedbackAttempt === attempt;
+        const sameIdentity = this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID && String(this.data.view && this.data.view.version && this.data.view.version.version_id || '') === attempt.versionID;
+        if (!sameAttempt || !sameIdentity) {
+          if (sameIdentity && this._feedbackBusyAttempt === attempt) {
+            this._feedbackBusyAttempt = null;
+            this.setData({ busy: false });
+          }
           return;
         }
         const view = Object.assign({}, this.data.view, { feedbacks: [...(this.data.view.feedbacks || []), feedback] });
-        const sameAttempt = this._feedbackAttempt === attempt;
         if (sameAttempt) this._feedbackAttempt = null;
+        if (this._feedbackBusyAttempt === attempt) this._feedbackBusyAttempt = null;
         this.setData(Object.assign({ view, feedbackRows: feedbackRows(view), busy: false, notice: '反馈已提交给设计师。' }, sameAttempt ? { feedbackText: '', satisfaction: '' } : {}));
         return;
       }
     } catch (error) {
       if (!this.current(epoch)) return;
+      const attempt = this._feedbackAttempt || this._feedbackBusyAttempt;
       if (isVersionConflict(error)) {
-        const preservedText = this.data.feedbackText;
-        const preservedSatisfaction = this.data.satisfaction;
         await this.revalidateShared();
-        epoch = this._epoch;
-        if (this.current(epoch) && this.data.view) this.setData({ feedbackText: preservedText, satisfaction: preservedSatisfaction, busy: false, notice: '方案已更新，请重新提交反馈。' });
+        const stillOwned = attempt && this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID;
+        if (stillOwned && this.data.view) this.setData({ feedbackText: attempt.pendingText || '', satisfaction: attempt.pendingSatisfaction || '', busy: false, notice: '方案已更新，请重新提交反馈。' });
         return;
       }
+      if ([401, 403, 404].includes(Number(error.statusCode))) { await this.readerFailure(error, '反馈提交失败'); return; }
       if (Number(error.statusCode) === 409) { await this.readerFailure(error, '反馈提交失败'); return; }
+      if (attempt && this._feedbackBusyAttempt === attempt && this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID) {
+        this._feedbackBusyAttempt = null;
+        this.setData({ busy: false });
+        return;
+      }
       await this.readerFailure(error, '反馈提交失败');
     }
   },
@@ -465,22 +484,40 @@ Page({
     if (!this.data.canConfirm || this.data.confirmed || this.data.busy || !this.data.view || this._accessVerified === false) return;
     let epoch = this._epoch; this.setData({ busy: true, notice: '' });
     try {
+      const attempt = { accountToken: this._accountToken, actorID: currentAccountID(), key: api.mutationKey('project-note-confirm'), operationID: operationAttemptID('project-note-confirm'), versionID: String(this.data.view.version.version_id || ''), epoch };
+      this._confirmAttempt = attempt;
+      this._confirmBusyAttempt = attempt;
       for (let retry = 0; retry < 2; retry += 1) {
-        const attempt = { accountToken: this._accountToken, actorID: currentAccountID(), key: api.mutationKey('project-note-confirm'), operationID: operationAttemptID('project-note-confirm'), versionID: String(this.data.view.version.version_id || ''), epoch };
         const confirmation = await api.confirmSharedProjectNote(this._shareToken, attempt.key, attempt.versionID, { actor_id: attempt.actorID, operation_id: attempt.operationID });
-        if (this._accountToken !== attempt.accountToken || String(this.data.view && this.data.view.version && this.data.view.version.version_id || '') !== attempt.versionID) return;
+        const sameAttempt = this._confirmAttempt === attempt;
+        const sameIdentity = this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID && String(this.data.view && this.data.view.version && this.data.view.version.version_id || '') === attempt.versionID;
+        if (!sameAttempt || !sameIdentity) {
+          if (sameIdentity && this._confirmBusyAttempt === attempt) {
+            this._confirmBusyAttempt = null;
+            this.setData({ busy: false });
+          }
+          return;
+        }
+        if (this._confirmBusyAttempt === attempt) this._confirmBusyAttempt = null;
         this.setData({ view: Object.assign({}, this.data.view, { confirmation }), confirmed: true, busy: false, notice: '已确认当前固定版本。设计师后续新版本需另行确认。' });
         return;
       }
     } catch (error) {
       if (!this.current(epoch)) return;
+      const attempt = this._confirmBusyAttempt;
       if (isVersionConflict(error)) {
         await this.revalidateShared();
-        epoch = this._epoch;
-        if (this.current(epoch) && this.data.view) this.setData({ busy: false, notice: '方案已更新，请重新确认最新版本。' });
+        const stillOwned = attempt && this._confirmAttempt === attempt && this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID;
+        if (stillOwned && this.data.view) this.setData({ busy: false, notice: '方案已更新，请重新确认最新版本。' });
         return;
       }
       if (Number(error.statusCode) === 409) { await this.readerFailure(error, '版本确认失败'); return; }
+      if ([401, 403, 404].includes(Number(error.statusCode))) { await this.readerFailure(error, '版本确认失败'); return; }
+      if (this._confirmBusyAttempt === attempt && this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID) {
+        this._confirmBusyAttempt = null;
+        this.setData({ busy: false });
+        return;
+      }
       await this.readerFailure(error, '版本确认失败');
     }
   },
@@ -528,22 +565,26 @@ Page({
   async retryMediaDownloads() {
     if (!this.current(this._epoch) || !this.data.view || this._accessVerified === false) return;
     const failures = (this.data.media || []).filter(item => item && (item.preview_error || !item.local_path));
-    if (!failures.length || this._mediaRetrying) return;
+    if (!failures.length) return;
     const epoch = this._epoch;
-    this._mediaRetrying = true;
+    const expectedAccountToken = this._accountToken;
+    const expectedActorID = currentAccountID();
+    const operationID = operationAttemptID('project-note-media-retry');
+    const attempt = { accountToken: expectedAccountToken, actorID: expectedActorID, epoch, operationID, active: true };
+    if (this._mediaRetryAttempt) this._mediaRetryAttempt.active = false;
+    this._mediaRetryAttempt = attempt;
     this.setData({ notice: '正在重新加载素材…' });
     const updated = new Map();
     const expectedVersionID = String(this.data.view.version.version_id || '');
-    const expectedAccountToken = this._accountToken;
-    this._mediaRetryOperationID = operationAttemptID('project-note-media-retry');
+    const ownsAttempt = () => this._mediaRetryAttempt === attempt && attempt.active && this._accountToken === attempt.accountToken && this._epoch === attempt.epoch && currentAccountID() === attempt.actorID;
     let reloadRequested = false;
     let cursor = 0, accessError, validity;
     const worker = async () => {
-      while (this.current(epoch) && cursor < failures.length && !accessError) {
+      while (ownsAttempt() && cursor < failures.length && !accessError) {
         const item = failures[cursor++];
-        try { updated.set(item.media_id, await this.loadSharedAsset(item, this._mediaRetryOperationID)); }
+        try { updated.set(item.media_id, await this.loadSharedAsset(item, attempt.operationID)); }
         catch (error) {
-          if (!this.current(epoch)) return;
+          if (!ownsAttempt()) return;
           if ([401, 403].includes(Number(error.statusCode))) {
             accessError = error;
             await this.readerFailure(error, '素材暂不可访问');
@@ -564,7 +605,7 @@ Page({
               }
             }
             catch (failure) {
-              if (!this.current(epoch)) return;
+              if (!ownsAttempt()) return;
               accessError = failure;
               if ([401, 403, 404].includes(Number(failure.statusCode))) await this.readerFailure(failure, '素材暂不可访问');
             }
@@ -573,9 +614,12 @@ Page({
       }
     };
     await Promise.all([worker(), worker(), worker(), worker()]);
-    this._mediaRetrying = false;
-    if (reloadRequested && this.current(epoch) && this._accountToken === expectedAccountToken) return this.loadShared();
-    if (!this.current(epoch)) return;
+    if (reloadRequested && ownsAttempt()) {
+      this._mediaRetryAttempt = null;
+      return this.loadShared();
+    }
+    if (!ownsAttempt()) return;
+    if (this._mediaRetryAttempt === attempt) this._mediaRetryAttempt = null;
     if (accessError) {
       this._epoch = (this._epoch || 0) + 1;
       wx.hideShareMenu(); this.clearProtected();

@@ -3238,6 +3238,130 @@ test('same account background receipt and confirmation success still bind their 
   assert.equal(page.data.busy, false);
 });
 
+test('feedback 409 revalidation keeps newer input only for the owning account attempt', async () => {
+  const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, feedbacks: [] };
+  const views = [
+    { ...base, version: { version_id: 'version-one', revision: 1, title: '第一版', body_format: 'plain', body: '第一版正文', media: [] } },
+    { ...base, version: { version_id: 'version-two', revision: 2, title: '第二版', body_format: 'plain', body: '第二版正文', media: [] } },
+  ];
+  let reads = 0, rejectFeedback, finishRead;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: () => {
+      reads += 1;
+      return reads === 3 ? new Promise(resolve => { finishRead = resolve; }) : views[Math.min(reads - 1, views.length - 1)];
+    },
+    mutationKey: () => 'feedback-key',
+    addSharedProjectNoteFeedback: () => new Promise((resolve, reject) => { rejectFeedback = reject; }),
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = 'session-token'; page._epoch = 1; page._accessVerified = true;
+  page.setData({ view: views[0], feedbackText: '提交时意见', satisfaction: 'needs_adjustment' });
+  await page.readSharedView();
+  const pending = page.submitFeedback();
+  page.setFeedbackText({ detail: { value: '等待中意见' } });
+  rejectFeedback(Object.assign(new Error('方案版本已更新'), { statusCode: 409 }));
+  await new Promise(resolve => setImmediate(resolve));
+  page.setFeedbackText({ detail: { value: '重验期间最新意见' } });
+  finishRead(views[1]); await pending;
+  assert.equal(page._feedbackAttempt, null);
+  assert.equal(page.data.view.version.version_id, 'version-two');
+  assert.equal(page.data.feedbackText, '重验期间最新意见');
+  assert.equal(page.data.satisfaction, 'needs_adjustment');
+  assert.equal(page.data.busy, false);
+  assert.match(page.data.notice, /方案已更新/);
+});
+
+test('cross-account feedback 409 discards revalidation without writing old input', async () => {
+  let token = 'account-a', rejectFeedback;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => { throw new Error('must not revalidate after account switch'); },
+    mutationKey: () => 'feedback-key',
+    addSharedProjectNoteFeedback: () => new Promise((resolve, reject) => { rejectFeedback = reject; }),
+  }, { getStorageSync: key => key === 'token' ? token : key === 'userInfo' ? { id: token === 'account-a' ? 101 : 102 } : '' });
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '第一版', body_format: 'plain', body: '正文', media: [] }, feedbacks: [] };
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = token; page._epoch = 1; page._accessVerified = true;
+  page.setData({ view, feedbackText: 'A账号意见' });
+  const pending = page.submitFeedback();
+  token = 'account-b'; page.onShow(); await new Promise(resolve => setTimeout(resolve, 0));
+  rejectFeedback(Object.assign(new Error('方案版本已更新'), { statusCode: 409 }));
+  await pending;
+  assert.equal(page.data.view, null);
+  assert.equal(page.data.feedbackText, '');
+  assert.equal(page.data.busy, false);
+});
+
+test('a late confirmation success cannot finish a newer confirmation attempt', async () => {
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [], can_confirm: true };
+  const pendingConfirmations = [];
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => view,
+    mutationKey: () => 'confirm-key',
+    confirmSharedProjectNote: () => new Promise(resolve => { pendingConfirmations.push(resolve); }),
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view, canConfirm: true, shareReady: true });
+  const oldAttempt = page.confirmVersion();
+  page.setData({ busy: false });
+  const newAttempt = page.confirmVersion();
+  assert.notEqual(page._confirmAttempt, null);
+  pendingConfirmations[0]({ confirmation_id: 'old-confirmation', version_id: 'version-one' }); await oldAttempt;
+  assert.equal(page.data.confirmed, false);
+  assert.equal(page.data.view.confirmation, undefined);
+  assert.equal(page.data.busy, true);
+  pendingConfirmations[1]({ confirmation_id: 'new-confirmation', version_id: 'version-one' }); await newAttempt;
+  assert.equal(page.data.confirmed, true);
+  assert.equal(page.data.view.confirmation.confirmation_id, 'new-confirmation');
+  assert.equal(page.data.busy, false);
+});
+
+test('first live media load binds the frozen version before view rendering', async () => {
+  const seen = [];
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNoteMediaPlayback: async (token, id, identity, versionID) => {
+      seen.push({ token, id, identity, versionID });
+      return { url: '/api/v1/shared-video/ticket?sig=one' };
+    },
+  });
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', title: '首屏', body_format: 'plain', body: '正文', media: [{ media_id: 'video-one', kind: 'video' }] } };
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = 'session-token'; page._epoch = 1; page._accessVerified = true; page._loadedView = view;
+  const media = await page.loadSharedAsset(view.version.media[0], 'media-attempt-one');
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].token, 'live-share-token');
+  assert.equal(seen[0].id, 'video-one');
+  assert.equal(seen[0].identity.actor_id, 101);
+  assert.equal(seen[0].identity.operation_id, 'media-attempt-one');
+  assert.equal(seen[0].versionID, 'version-one');
+  assert.equal(media.local_path, '/api/v1/shared-video/ticket?sig=one');
+});
+
+test('a superseded media retry cannot block the new account attempt', async () => {
+  const pendingDownloads = [];
+  let token = 'account-a';
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => page.data.view,
+    downloadSharedProjectNoteMedia: (share, id, identity) => new Promise(resolve => { pendingDownloads.push({ id, identity, resolve }); }),
+  }, { getStorageSync: key => key === 'token' ? token : key === 'userInfo' ? { id: token === 'account-a' ? 101 : 102 } : '' });
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '第一版', body_format: 'plain', body: '正文', media: [{ media_id: 'media-one', kind: 'image' }] }, feedbacks: [] };
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = token; page._epoch = 1; page._accessVerified = true;
+  page.setData({ view, media: [{ media_id: 'media-one', kind: 'image', local_path: '', preview_error: '加载失败' }], mediaFailuresCount: 1 });
+  const oldRetry = page.retryMediaDownloads();
+  token = 'account-b'; const onShowPromise = page.onShow(); await onShowPromise;
+  const accountBView = { ...view, version: { ...view.version, version_id: 'version-two', title: '第二版' } };
+  page.setData({ view: accountBView, media: [{ media_id: 'media-two', kind: 'image', local_path: '', preview_error: '加载失败' }], mediaFailuresCount: 1 });
+  page._accessVerified = true;
+  const newRetry = page.retryMediaDownloads();
+  assert.notEqual(page._mediaRetryAttempt, null);
+  pendingDownloads[1].resolve('/tmp/account-b.png'); await newRetry;
+  assert.equal(page.data.media[0].local_path, '/tmp/account-b.png');
+  assert.equal(page._mediaRetryAttempt, null);
+  pendingDownloads[0].resolve('/tmp/account-a.png'); await oldRetry;
+  assert.equal(page.data.media[0].local_path, '/tmp/account-b.png');
+});
+
 test('owner confirmation idempotency conflict stays on the page without reopening or resending', async () => {
   const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-two', revision: 2, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [], resolutions: [], can_confirm: true };
   let reads = 0, confirmations = 0;
