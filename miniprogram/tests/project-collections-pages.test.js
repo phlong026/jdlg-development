@@ -1337,6 +1337,8 @@ test('drag visuals keep the original list geometry until the refresh lands', () 
   assert.match(styles, /\.drag-source\s*\{[^}]*visibility:\s*hidden/);
   assert.match(styles, /\.drop-hint\s*\{[^}]*position:\s*absolute/);
   assert.match(styles, /\.drag-instruction\s*\{[^}]*position:\s*absolute/);
+  assert.match(template, /class="collection-tree">\s*<view wx:if="\{\{dragID\}\}" class="drag-instruction"/);
+  assert.match(styles, /\.collection-tree\s*\{[^}]*position:\s*relative/);
 });
 
 test('a revoked manager cannot retry a dragged collection with cached permissions', async () => {

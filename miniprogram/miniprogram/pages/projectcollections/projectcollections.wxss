@@ -226,6 +226,7 @@ button.load-more { width: 100%; }
 .management-head .manage-button { width: auto !important; margin: 0 0 0 auto !important; border: 1rpx solid #b58c61; background: transparent; line-height: 1.2; }
 .management-row .work-cover { flex: none; width: 172rpx; height: 100rpx; border-radius: 12rpx; }
 .management-footer .secondary { border: 1rpx solid #b58c61; background: #fffdfa; }
+.collection-tree { position: relative; }
 .drag-instruction { position: absolute; left: 0; right: 0; top: -64rpx; z-index: 1; padding: 12rpx; background: rgba(251, 250, 247, .96); color: #776956; font-size: 26rpx; text-align: center; }
 .drag-ghost, .drag-icons { display: flex; align-items: center; gap: 18rpx; }
 .drag-icons { flex: none; pointer-events: none; }
