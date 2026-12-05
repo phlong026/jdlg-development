@@ -95,8 +95,8 @@ JSON 请求体最大 128 KiB，拒绝未知字段和尾随内容。除媒体上�
 | 方法 | 路径 | 核心请求 | 结果与约束 |
 | --- | --- | --- | --- |
 | `GET` | `/shared/:token` | 无 | 旧 token 返回固定版本；新实时 token 返回当前最新版本。均返回 `project`、`share`、完整 `version`、当前版本的反馈、处理、确认，以及 `can_confirm`、`activity_truncated` |
-| `POST` | `/shared/:token/open` | `event_id` | 幂等记录本账号打开；同 ID 用于其他账号或分享返回 409 |
-| `POST` | `/shared/:token/feedback` | `text`、`idempotency_key` | 对分享当前指向版本提交反馈；正文最多 4000 UTF-8 字节。响应丢失后必须用相同键重试 |
+| `POST` | `/shared/:token/open` | `event_id`、`version_id` | 幂等记录本账号打开的实际展示版本；实时链接必须携带 `version_id`。同一版本网络重试复用同一 `event_id`；版本前移后旧 ID 重放返回 409，客户端生成新 `event_id` 并等待用户再次发送。旧固定链接缺少 `version_id` 时继续按固定快照安全回放 |
+| `POST` | `/shared/:token/feedback` | `text`、`idempotency_key`、`version_id` | 对页面展示版本提交反馈；实时链接必须携带 `version_id`。正文最多 4000 UTF-8 字节。同一版本响应丢失后用相同键重试；版本已前移返回 409，客户端保留输入、重新读取最新内容并等待用户提交 |
 | `POST` | `/shared/:token/confirm` | `idempotency_key`、`version_id` | 仅当前指定业主确认页面展示的精确版本；版本已前移返回 409，确认记录按项目和版本唯一 |
 | `GET`、`HEAD` | `/shared/:token/media/:id` | 无 | 只能读取该分享当前指向版本实际引用的封面和媒体 |
 | `POST` | `/shared/:token/media/:id/playback` | 空对象 | 已登录且头像、昵称完整的受邀账号，为 MP4 视频申请短时播放地址 |

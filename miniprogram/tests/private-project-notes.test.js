@@ -3098,12 +3098,20 @@ test('read receipt version conflict reopens latest content without resending', a
   page.onLoad({ pns: 'live-share-token' });
   page._accountToken = 'session-token';
   page._openEventID = 'open-private-token';
+  page._openEventVersionID = 'version-one';
   page._accessVerified = true;
   page.setData({ view: views[0], readAcknowledged: false });
   await page.acknowledgeRead();
   assert.deepEqual(calls, [['live-share-token', 'open-private-token', 'version-one']]);
   assert.equal(page._openSent, false);
   assert.equal(page.data.view.version.version_id, 'version-two');
+  await page.acknowledgeRead();
+  assert.equal(calls.length, 2);
+  assert.notEqual(calls[1][1], calls[0][1]);
+  assert.equal(calls[1][2], 'version-two');
+  assert.equal(page._openSent, true);
+  assert.equal(page._openSentVersionID, 'version-two');
+  assert.equal(page.data.readAcknowledged, true);
 });
 
 test('owner confirmation conflict reopens latest content and waits for reconfirmation', async () => {
@@ -3178,6 +3186,33 @@ test('live media race reloads body and media instead of retaining the stale view
   assert.equal(page.data.view.version.body, '新正文');
   assert.equal(page.data.media.length, 0);
   assert.equal(page.data.loading, false);
+});
+
+test('failed media retry reloads a live pointer that advances during the second read', async () => {
+  const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, feedbacks: [] };
+  const views = [
+    { ...base, version: { version_id: 'version-one', revision: 1, title: '第一版', body_format: 'plain', body: '第一版正文', media: [{ media_id: 'media-one', kind: 'image' }] } },
+    { ...base, version: { version_id: 'version-two', revision: 2, title: '第二版', body_format: 'plain', body: '第二版正文', media: [] } },
+    { ...base, version: { version_id: 'version-two', revision: 2, title: '第二版', body_format: 'plain', body: '第二版正文', media: [] } },
+  ];
+  let reads = 0, downloads = 0;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => views[Math.min(reads++, views.length - 1)],
+    downloadSharedProjectNoteMedia: async () => { downloads++; throw Object.assign(new Error('媒体不可访问'), { statusCode: 404 }); },
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view: views[0], media: [{ media_id: 'media-one', kind: 'image', local_path: '', preview_error: '素材加载失败' }], mediaFailuresCount: 1 });
+  await page.retryMediaDownloads();
+  assert.equal(downloads, 1);
+  assert.equal(reads, 1);
+  await page.retryMediaDownloads();
+  assert.equal(downloads, 2);
+  assert.equal(reads, 3);
+  assert.equal(page.data.view.version.version_id, 'version-two');
+  assert.equal(page.data.view.version.body, '第二版正文');
+  assert.equal(page.data.media.length, 0);
+  assert.equal(page.data.mediaFailuresCount, 0);
 });
 
 test('private reader joins designer resolution replies onto feedback without rendering technical ids', async () => {

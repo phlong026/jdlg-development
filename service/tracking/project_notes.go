@@ -1235,6 +1235,9 @@ func (s *Service) ProjectNoteCreateShare(ctx context.Context, scope Scope, versi
 		} else if !errors.Is(readErr, ErrNotFound) {
 			return readErr
 		}
+		if err = projectNoteRequireActive(r, version.NoteID); err != nil {
+			return err
+		}
 		if err = projectNoteRequireLiveShareQuota(r, project, s.Now()); err != nil {
 			return err
 		}
@@ -1477,6 +1480,9 @@ func (s *Service) ProjectNoteOpenShareWithVersion(ctx context.Context, token str
 			if old.ShareID != view.Share.ID || old.ActorID != actor {
 				return fail(409, "浏览事件标识已用于其他访问")
 			}
+			if old.VersionID != view.Version.ID {
+				return fail(409, "方案版本已更新，请重新打开后再提交")
+			}
 			out = old
 			return nil
 		} else if !errors.Is(readErr, ErrNotFound) {
@@ -1664,7 +1670,7 @@ func (s *Service) ProjectNoteNoticeEligible(ctx context.Context, eventID string,
 		if shareNoteID == "" || opened.NoteID != shareNoteID {
 			return nil
 		}
-		if err = projectNoteRequireActive(r, share.NoteID); err != nil {
+		if err = projectNoteRequireActive(r, shareNoteID); err != nil {
 			var missing *Error
 			if errors.As(err, &missing) && missing.Status == 404 {
 				return nil
@@ -1675,12 +1681,16 @@ func (s *Service) ProjectNoteNoticeEligible(ctx context.Context, eventID string,
 			return nil
 		}
 		if share.Live {
-			if err = projectNoteRequiredVersion(r, project, opened.VersionID, nil); err != nil {
+			var version ProjectNoteVersion
+			if err = projectNoteRequiredVersion(r, project, opened.VersionID, &version); err != nil {
 				var missing *Error
 				if errors.As(err, &missing) && missing.Status == 404 {
 					return nil
 				}
 				return err
+			}
+			if version.NoteID != shareNoteID {
+				return nil
 			}
 		} else if share.VersionID != opened.VersionID {
 			return nil

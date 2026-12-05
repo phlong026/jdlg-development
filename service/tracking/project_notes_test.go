@@ -498,6 +498,9 @@ func TestProjectNoteLiveSharePermissionAndDeletionBoundaries(t *testing.T) {
 	if _, err = s.ProjectNoteReadShare(ctx, second.Token, 101); err == nil {
 		t.Fatal("deleted note remained readable through live share")
 	}
+	if _, err = s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "deleted-new-token-key"); err == nil {
+		t.Fatal("deleted note received a new live token")
+	}
 }
 
 func TestProjectNoteLiveShareConfirmationDoesNotConfirmLaterVersion(t *testing.T) {
@@ -1020,6 +1023,56 @@ func TestProjectNoteLegacyOpenNoticeRejectsOtherVersion(t *testing.T) {
 	}
 }
 
+func TestProjectNoteLegacyOpenNoticeStopsAfterNoteDeletion(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	_, note, _, legacyShare := seedProjectNote(t, s, designer, 101)
+	s.NoticeRules.BrowseEnabled = true
+	s.OnNoticeEvent = func(context.Context, NoticeEvent) error { return nil }
+	fact, err := s.ProjectNoteOpenShare(ctx, legacyShare.Token, 101, "legacy-open-before-delete")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectNoteDelete(ctx, designer, note.ID, note.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.ProjectNoteNoticeEligible(ctx, fact.ID, designer.Actor, "owner-a"); err != nil || ok {
+		t.Fatalf("deleted legacy notice eligible=%v err=%v", ok, err)
+	}
+}
+
+func TestProjectNoteOpenReplayRejectsAdvancedVersion(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	_, note, _, legacyShare := seedProjectNote(t, s, designer, 101)
+	liveShare, err := s.ProjectNoteCreateShare(ctx, designer, legacyShare.VersionID, s.Now().Add(time.Hour), "replay-version-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.ProjectNoteReadShare(ctx, liveShare.Token, 101)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := "open-replay-version-event"
+	if _, err = s.ProjectNoteOpenShareWithVersion(ctx, liveShare.Token, 101, event, &first.Version.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "新版", Body: "新版正文", BodyFormat: "plain"}, note.Revision); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := s.ProjectNoteReadShare(ctx, liveShare.Token, 101)
+	if err != nil || latest.Version.ID == first.Version.ID {
+		t.Fatalf("latest live view: %#v %v", latest, err)
+	}
+	if _, err = s.ProjectNoteOpenShareWithVersion(ctx, liveShare.Token, 101, event, &latest.Version.ID); err == nil {
+		t.Fatal("replay accepted an event ID bound to the older version")
+	}
+	reopened, err := s.ProjectNoteOpenShareWithVersion(ctx, liveShare.Token, 101, "open-replay-latest-event", &latest.Version.ID)
+	if err != nil || reopened.VersionID != latest.Version.ID {
+		t.Fatalf("latest open after replay rejection: %#v %v", reopened, err)
+	}
+}
+
 func TestProjectNotePrivacyDeletionOnlyRemovesSelectedVisitorOpenFacts(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
@@ -1140,6 +1193,37 @@ func TestProjectNoteLatestFrozenVersionPrefersNewestEqualRevision(t *testing.T) 
 	view, err := s.ProjectNoteReadShare(ctx, share.Token, 101)
 	if err != nil || view.Version.ID != newest.ID || view.Version.Title != "同号新快照" {
 		t.Fatalf("ascending scan chose an older equal revision: %#v %v", view, err)
+	}
+}
+
+func TestProjectNoteLatestFrozenVersionSupportsLongHistory(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	project, note, oldest, _ := seedProjectNote(t, s, designer, 101)
+	err := s.Store.Transaction(ctx, s.Config.Tenant, func(r Repository) error {
+		for index := 1; index <= 102; index++ {
+			version := ProjectNoteVersion{
+				ID: fmt.Sprintf("long-history-version-%03d", index), ProjectID: project.ID, NoteID: note.ID,
+				Revision: oldest.Revision, Title: fmt.Sprintf("长历史 %d", index), BodyFormat: "plain",
+				FrozenAt: s.Now().Add(time.Duration(index) * time.Minute),
+			}
+			if err := r.Insert(projectNoteRecord(projectNoteVersionKind, version.ID, project.Owner, version.FrozenAt, version,
+				projectNoteActorKey(designer.Actor), project.ID, note.ID, "")); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	share, err := s.ProjectNoteCreateShare(ctx, designer, oldest.ID, s.Now().Add(time.Hour), "long-history-live-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.ProjectNoteReadShare(ctx, share.Token, 101)
+	if err != nil || view.Version.ID != "long-history-version-102" || view.Version.Title != "长历史 102" {
+		t.Fatalf("long history did not select indexed latest: %#v %v", view, err)
 	}
 }
 
@@ -1522,9 +1606,9 @@ func TestProjectNoteVersionBindingCompatibilityAndRefresh(t *testing.T) {
 	if _, err := s.ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx, share.Token, 101, "旧版反馈", "", "stale-feedback-key", &stale); err == nil {
 		t.Fatal("stale feedback version was accepted")
 	}
-	fact, err := s.ProjectNoteOpenShareWithVersion(ctx, share.Token, 101, "stale-open-event", &fresh.Version.ID)
+	fact, err := s.ProjectNoteOpenShareWithVersion(ctx, share.Token, 101, "fresh-open-event", &fresh.Version.ID)
 	if err != nil || fact.VersionID != fresh.Version.ID {
-		t.Fatalf("client did not reopen latest version for receipt: %#v %v", fact, err)
+		t.Fatalf("client did not open latest version for receipt: %#v %v", fact, err)
 	}
 	feedback, err := s.ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx, share.Token, 101, "新版反馈", "", "fresh-feedback-key", &fresh.Version.ID)
 	if err != nil || feedback.VersionID != fresh.Version.ID {

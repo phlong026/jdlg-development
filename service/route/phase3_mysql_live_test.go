@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"net"
@@ -222,6 +223,10 @@ func exerciseProjectNoteMySQLLegacyLiveHistory(t *testing.T, ctx context.Context
 	if err != nil || freshFeedback.VersionID != freshA.Version.ID {
 		t.Fatalf("mysql live feedback after fresh read failed: feedback=%#v err=%v", freshFeedback, err)
 	}
+	replayedFeedback, err := svc.ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx, liveShareA.Token, customer, "最新页反馈", "", "mysql-live-feedback-fresh", &freshA.Version.ID)
+	if err != nil || replayedFeedback.ID != freshFeedback.ID {
+		t.Fatalf("mysql live feedback retry did not reuse its version identity: feedback=%#v err=%v", replayedFeedback, err)
+	}
 
 	noteA, err = svc.ProjectNoteGetNote(ctx, scope, project.ID, noteA.ID)
 	if err != nil {
@@ -259,10 +264,62 @@ func exerciseProjectNoteMySQLLegacyLiveHistory(t *testing.T, ctx context.Context
 	if err != nil || liveA4Open.VersionID != a4.Version.ID {
 		t.Fatalf("mysql live open after pointer restore failed: open=%#v err=%v", liveA4Open, err)
 	}
+	replayedOpen, err := svc.ProjectNoteOpenShareWithVersion(ctx, liveShareA.Token, customer, "mysql-live-open-a4", &a4.Version.ID)
+	if err != nil || replayedOpen.ID != liveA4Open.ID || replayedOpen.VersionID != a4.Version.ID {
+		t.Fatalf("mysql live open retry did not reuse its version identity: open=%#v err=%v", replayedOpen, err)
+	}
+
+	noteA, err = svc.ProjectNoteGetNote(ctx, scope, project.ID, noteA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.ProjectNoteSaveNote(ctx, scope, noteA.ID, tracking.ProjectNoteDraft{Title: "方案 A5", Body: "A5", BodyFormat: "plain"}, noteA.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.ProjectNoteOpenShareWithVersion(ctx, liveShareA.Token, customer, "mysql-live-open-a4", &a4.Version.ID); err == nil {
+		t.Fatal("mysql live open replay accepted an event bound to the older displayed version")
+	}
+	a5, err := svc.ProjectNoteReadShare(ctx, liveShareA.Token, customer)
+	if err != nil || a5.Version.ID == a4.Version.ID {
+		t.Fatalf("mysql live latest after retry conflict: view=%#v err=%v", a5, err)
+	}
+	newOpen, err := svc.ProjectNoteOpenShareWithVersion(ctx, liveShareA.Token, customer, "mysql-live-open-a5", &a5.Version.ID)
+	if err != nil || newOpen.VersionID != a5.Version.ID {
+		t.Fatalf("mysql live open after user-initiated reopen failed: open=%#v err=%v", newOpen, err)
+	}
+
+	for index := 1; index <= 102; index++ {
+		payload := fmt.Sprintf(`{"project_id":%q,"note_id":%q,"revision":%d,"title":"MySQL 长历史 %d","body_format":"plain","frozen_at":"2026-12-06T10:%02d:00Z","version_id":"mysql-long-history-%03d"}`,
+			project.ID, noteA.ID, a5.Version.Revision, index, index%60, index)
+		_, err = db.ExecContext(ctx,
+			`INSERT INTO tracking_records(tenant_id,kind,record_id,owner_id,session_id,content_id,occurred_at,payload) VALUES (?,?,?,?,?,?,DATE_ADD(UTC_TIMESTAMP(6),INTERVAL ? MINUTE),?)`,
+			phase3MySQLLiveTenant, "note_version", fmt.Sprintf("mysql-long-history-%03d", index), scope.Owners[0], project.ID, noteA.ID, index, payload)
+		if err != nil {
+			t.Fatalf("seed mysql long history %d: %v", index, err)
+		}
+	}
+	longShare, err := svc.ProjectNoteCreateShare(ctx, scope, a1.ID, svc.Now().Add(time.Hour), "mysql-long-history-live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	longView, err := svc.ProjectNoteReadShare(ctx, longShare.Token, customer)
+	if err != nil || longView.Version.ID != "mysql-long-history-102" || longView.Version.Title != "MySQL 长历史 102" {
+		t.Fatalf("mysql long history did not choose indexed latest: view=%#v err=%v", longView, err)
+	}
 
 	var versionCount int
-	if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tracking_records WHERE tenant_id=? AND kind='note_version' AND content_id=?`, phase3MySQLLiveTenant, noteA.ID).Scan(&versionCount); err != nil || versionCount != 4 {
+	if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tracking_records WHERE tenant_id=? AND kind='note_version' AND content_id=?`, phase3MySQLLiveTenant, noteA.ID).Scan(&versionCount); err != nil || versionCount != 107 {
 		t.Fatalf("mysql live history count=%d err=%v", versionCount, err)
+	}
+
+	if _, err = svc.ProjectNoteDelete(ctx, scope, noteB.ID, noteB.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.ProjectNoteReadShare(ctx, liveShareB.Token, customer); err == nil {
+		t.Fatal("deleted mysql note remained readable through its live share")
+	}
+	if _, err = svc.ProjectNoteCreateShare(ctx, scope, b1.ID, svc.Now().Add(time.Hour), "mysql-deleted-new-live"); err == nil {
+		t.Fatal("deleted mysql note received a new live token")
 	}
 	for _, share := range []tracking.ProjectNoteShare{legacyShare, liveShareA} {
 		for _, kind := range []string{"note_feedback", "note_confirm"} {

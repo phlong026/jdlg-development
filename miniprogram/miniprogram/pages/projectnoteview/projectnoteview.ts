@@ -92,6 +92,8 @@ Page({
     this._memberProjectID = String(options && options.project_id || '').trim();
     this.setData({ memberMode: !!this._memberProjectID });
     this._openEventID = eventID();
+    this._openEventVersionID = '';
+    this._openSentVersionID = '';
     this._openSent = false;
     this._visible = true;
   },
@@ -99,7 +101,7 @@ Page({
     const token = String(wx.getStorageSync('token') || '');
     if (token !== this._accountToken) {
       this._accountToken = token; this._epoch = (this._epoch || 0) + 1;
-      this._openEventID = eventID(); this._openSent = false; this._openPending = null; this._feedbackAttempt = null;
+      this._openEventID = eventID(); this._openEventVersionID = ''; this._openSent = false; this._openSentVersionID = ''; this._openPending = null; this._feedbackAttempt = null;
       this.clearProtected();
     }
     this._visible = true;
@@ -144,7 +146,7 @@ Page({
   clearProtected() {
     this._accessAttempt = null;
     this._accessVerified = false;
-    this.setData({ activityType: 'feedbacks', activityIndex: 0, activityItems: [], activityPage: 0, activityCursors: [''], activityNextCursor: '', activityLoaded: false, activityLoading: false, view: null, memberDirectory: null, articleBlocks: [], media: [], mediaGroups: [], galleryPositions: {}, attachments: [], feedbackRows: [], canConfirm: false, confirmed: false, shareReady: false, canReturnToEditor: false, feedbackText: '', satisfaction: '', readAcknowledged: !!this._openSent, acknowledgingRead: false, notice: '', busy: false });
+    this.setData({ activityType: 'feedbacks', activityIndex: 0, activityItems: [], activityPage: 0, activityCursors: [''], activityNextCursor: '', activityLoaded: false, activityLoading: false, view: null, memberDirectory: null, articleBlocks: [], media: [], mediaGroups: [], galleryPositions: {}, attachments: [], feedbackRows: [], canConfirm: false, confirmed: false, shareReady: false, canReturnToEditor: false, feedbackText: '', satisfaction: '', readAcknowledged: false, acknowledgingRead: false, notice: '', busy: false });
   },
   async loadMemberDirectory(event) {
     const append = !!(event && event.currentTarget);
@@ -344,22 +346,38 @@ Page({
     } catch (error) { if (this.current(epoch) && request === this._activityRequest) await this.readerFailure(error, '历史记录加载失败，可重试'); }
   },
   async acknowledgeRead() {
-    if (!this.data.view || this.data.acknowledgingRead || this._openSent || this._accessVerified === false) return;
+    const displayedVersionID = String(this.data.view && this.data.view.version && this.data.view.version.version_id || '');
+    if (!displayedVersionID || this.data.acknowledgingRead || this._openSent && this._openSentVersionID === displayedVersionID || this._accessVerified === false) return;
     const epoch = this._epoch;
     this.setData({ acknowledgingRead: true, notice: '' });
     await this.reportOpen();
-    if (this.current(epoch)) this.setData({ acknowledgingRead: false, readAcknowledged: !!this._openSent, notice: this._openSent ? '已将当前账号的阅读回执发送给设计师。' : '回执发送失败，可重试；不影响继续查看方案。' });
+    const readVersionID = String(this.data.view && this.data.view.version && this.data.view.version.version_id || '');
+    const readAcknowledged = this._openSent && this._openSentVersionID === readVersionID;
+    if (this.current(epoch)) this.setData({ acknowledgingRead: false, readAcknowledged, notice: readAcknowledged ? '已将当前账号的阅读回执发送给设计师。' : '回执发送失败，可重试；不影响继续查看方案。' });
   },
   async reportOpen() {
-    if (this._openSent || !this.data.view || this._accessVerified === false || !this._accountToken || this._accountToken !== String(wx.getStorageSync('token') || '')) return;
-    const accountToken = this._accountToken, openEventID = this._openEventID;
-    if (this._openPending && this._openPending.accountToken === accountToken && this._openPending.eventID === openEventID) return this._openPending.promise;
-    let epoch = this._epoch; const attempt = { accountToken, eventID: openEventID, promise: null };
+    if (!this.data.view || this._accessVerified === false || !this._accountToken || this._accountToken !== String(wx.getStorageSync('token') || '')) return;
+    const accountToken = this._accountToken;
+    const displayedVersionID = String(this.data.view.version.version_id || '');
+    if (!displayedVersionID) return;
+    if (this._openSent && this._openSentVersionID === displayedVersionID) return;
+    if (this._openEventVersionID !== displayedVersionID) {
+      this._openEventID = eventID();
+      this._openEventVersionID = displayedVersionID;
+      this._openSent = false;
+      this._openSentVersionID = '';
+    }
+    const openEventID = this._openEventID;
+    if (this._openPending && this._openPending.accountToken === accountToken && this._openPending.eventID === openEventID && this._openPending.versionID === displayedVersionID) return this._openPending.promise;
+    let epoch = this._epoch; const attempt = { accountToken, eventID: openEventID, versionID: displayedVersionID, promise: null };
     attempt.promise = (async () => {
       for (let retry = 0; retry < 2; retry += 1) {
         try {
-          await api.openSharedProjectNote(this._shareToken, openEventID, this.data.view.version.version_id);
-          if (this.current(epoch) && this._accountToken === accountToken && this._openEventID === openEventID) this._openSent = true;
+          await api.openSharedProjectNote(this._shareToken, openEventID, displayedVersionID);
+          if (this.current(epoch) && this._accountToken === accountToken && this._openEventID === openEventID && String(this.data.view && this.data.view.version && this.data.view.version.version_id || '') === displayedVersionID) {
+            this._openSent = true;
+            this._openSentVersionID = displayedVersionID;
+          }
           return;
         } catch (error) {
           if (!this.current(epoch)) return;
@@ -488,6 +506,8 @@ Page({
     this._mediaRetrying = true;
     this.setData({ notice: '正在重新加载素材…' });
     const updated = new Map();
+    const expectedVersionID = String(this.data.view.version.version_id || '');
+    let reloadRequested = false;
     let cursor = 0, accessError, validity;
     const worker = async () => {
       while (this.current(epoch) && cursor < failures.length && !accessError) {
@@ -502,7 +522,14 @@ Page({
           }
           if (Number(error.statusCode) === 404) {
             validity = validity || this.readSharedView();
-            try { await validity; }
+            try {
+              const fresh = await validity;
+              const freshVersionID = String(fresh && fresh.version && fresh.version.version_id || '');
+              if (freshVersionID && freshVersionID !== expectedVersionID && fresh.share && fresh.share.is_live) {
+                reloadRequested = true;
+                return;
+              }
+            }
             catch (failure) {
               if (!this.current(epoch)) return;
               accessError = failure;
@@ -514,6 +541,7 @@ Page({
     };
     await Promise.all([worker(), worker(), worker(), worker()]);
     this._mediaRetrying = false;
+    if (reloadRequested) return this.loadShared();
     if (!this.current(epoch)) return;
     if (accessError) {
       this._epoch = (this._epoch || 0) + 1;
