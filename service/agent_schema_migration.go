@@ -15,6 +15,8 @@ const (
 	agentSchemaDownFile = "agent_assistant_v1_down.sql"
 	agentDrawUpFile     = "agent_draw_v1_up.sql"
 	agentDrawDownFile   = "agent_draw_v1_down.sql"
+	agentToolsUpFile    = "agent_tools_v1_up.sql"
+	agentToolsDownFile  = "agent_tools_v1_down.sql"
 )
 
 func agentSchemaLockName(database string) string {
@@ -36,6 +38,10 @@ func runAgentSchemaMigration(ctx context.Context, db *sql.DB, name string, state
 		opposite = agentDrawDownFile
 	case agentDrawDownFile:
 		opposite = agentDrawUpFile
+	case agentToolsUpFile:
+		opposite = agentToolsDownFile
+	case agentToolsDownFile:
+		opposite = agentToolsUpFile
 	default:
 		return false, fmt.Errorf("unsupported Agent schema migration: %s", name)
 	}
