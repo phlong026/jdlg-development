@@ -176,7 +176,16 @@ func (c *RunContextCipher) Open(record model.AgentRunRecord) (*RunExecutionConte
 }
 
 func validateRunExecutionContext(state *RunExecutionContext) error {
-	if state == nil || state.Version != 1 || len(state.Prompt) == 0 || len(state.Prompt) > 8<<10 || len(state.Attachments) > ResponsesMaxAttachments || len(state.VisibleText) > ResponsesMaxTextBytes || len(state.History) > 12 || len(state.Tools) > responsesMaxTools || len(state.Replay) > 256 || state.RequestSeq > 8 || state.ToolCount > 3 || state.SafeRetryCount > 3 || state.ToolIndex < 0 || state.ToolIndex > 3 {
+	if state == nil {
+		return ErrRunContextInvalid
+	}
+	// An extended run may use the whole step budget; its enforcement limits
+	// come from configuration, these ceilings only bound a corrupt checkpoint.
+	maxTools, maxRequests := 3, 8
+	if runExtended(state.Tools) {
+		maxTools, maxRequests = runMaxToolSteps, runMaxModelRequests
+	}
+	if state.Version != 1 || len(state.Prompt) == 0 || len(state.Prompt) > 8<<10 || len(state.Attachments) > ResponsesMaxAttachments || len(state.VisibleText) > ResponsesMaxTextBytes || len(state.History) > 12 || len(state.Tools) > responsesMaxTools || len(state.Replay) > 256 || int(state.RequestSeq) > maxRequests || int(state.ToolCount) > maxTools || state.SafeRetryCount > 3 || state.ToolIndex < 0 || state.ToolIndex > maxTools {
 		return ErrRunContextInvalid
 	}
 	switch state.Phase {

@@ -68,9 +68,24 @@ Endpoint 接受 HTTPS API base 或完整 `/responses` 地址，仅允许 443。�
 
 请求显式 `store:false`、`parallel_tool_calls:false`、SDK 重试次数为 0。PDF 和图片使用归属校验后的 data URL；TXT/MD 作为用户资料文本输入，不能提升为系统指令。一次最多 5 个附件、原始文件总计 40 MiB、编码后请求最多 64 MiB。普通请求默认 120 秒；SSE 总量最多 8 MiB，原始 output 最多 4 MiB，可见文本最多 256 KiB。
 
-只转发 `response.output_text.delta` 的可见文本，工具参数不会随着增量执行。必须收到有效 `response.completed` 才认为模型完成；EOF、缺失终态、failed 和 incomplete 都不能当成功。完整 output item 保留顺序和未知扩展字段，包括加密 reasoning，交由后续 Run 层加密保存；不得透传给前端。工具结果按 `call_id` 配对，A03 只提供 `generate_image` 声明和解析，实际执行由 A05 负责。
+只转发 `response.output_text.delta` 的可见文本，工具参数不会随着增量执行。必须收到有效 `response.completed` 才认为模型完成；EOF、缺失终态、failed 和 incomplete 都不能当成功。完整 output item 保留顺序和未知扩展字段，包括加密 reasoning，交由后续 Run 层加密保存；不得透传给前端。工具结果按 `call_id` 配对；工具声明由注册表提供（见下一节），实际执行由各工具运行时负责，生图为 A05。
 
 HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SDK 不自动重发潜在已计费请求。有效 usage 记录 input/cached/output token、请求价格快照及 response ID；缺失用量明确标记 `usage_unknown`，不能记为已确认零成本。`agent_model_usage` 的 `(run_id,request_seq)` 重放必须内容一致；单次插入与 Run 累计成本在同一事务中完成。
+
+### 工具注册表与单轮预算
+
+工具统一注册在 `ToolRegistry`：注册表决定模型能看到哪些工具、按工具名分发调用，并给执行进度里的工具步骤命名（步骤码形如 `generate_image_2`，序号是本轮的工具调用序数，最多 13）。`Enable` 只决定**新任务**拿到的工具；任务在创建时把工具定义冻结进加密上下文，之后即使开关关闭，进行中的任务仍按冻结的定义执行。工具被注销或定义改变时，进行中的任务暂停等待，不会带着不一致的工具继续跑。
+
+单轮预算按任务冻结的工具集决定，所以改配置或关开关都不会改变进行中任务的限额。只带 `generate_image`（或没有工具）的任务沿用上线时的限额：6 次模型请求、3 次工具调用、2 次限流重试、单次输出 4096 token。带其他工具的任务读取下表配置；非法值回落默认，超过上限的值被截断，配置错误不会解除限制。
+
+| 环境变量 | 默认 | 范围 | 说明 |
+| --- | --- | --- | --- |
+| `AGENT_RUN_MAX_MODEL_REQUESTS` | 16 | 1–64 | 每轮模型请求上限（含工具内部的模型调用） |
+| `AGENT_RUN_MAX_TOOL_CALLS` | 12 | 1–13 | 每轮工具调用上限；13 = 详情页 16 步减去 3 个固定步骤 |
+| `AGENT_RUN_MAX_OUTPUT_TOKENS` | 8192 | 1–32768 | 单次模型调用的输出上限 |
+| `AGENT_RUNS_PER_USER_ACTIVE` | 2 | 1–100 | 每人同时进行的任务数 |
+| `AGENT_RUNS_PER_USER_DAY` | 20 | 1–100000 | 每人每天的任务数 |
+| `AGENT_WORKER_COUNT` | 2 | 1–8 | 处理任务的 Worker 数 |
 
 官方依据：[SDK v3.108.0](https://github.com/openai/openai-go/releases/tag/v3.108.0)、[文件输入](https://developers.openai.com/api/docs/guides/file-inputs)、[Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[Stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning)。测试使用 fake HTTP transport 与独立 MySQL 数据库，不访问真实模型或供应商密钥。
 

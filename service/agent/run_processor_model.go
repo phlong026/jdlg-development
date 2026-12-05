@@ -35,6 +35,7 @@ func (x *runProcessorExecution) prepare() (bool, error) {
 		if _, err := x.toolSchemas(); err != nil {
 			return true, x.finish(model.AgentRunStatusFailed, "tool_definition_invalid", runStandardStep("read_files", "failed"))
 		}
+		x.budget = runBudgetFor(x.state.Tools)
 	}
 	if err := x.prepareInputs(); err != nil {
 		return x.inputFailure(err)
@@ -112,7 +113,7 @@ func (x *runProcessorExecution) request() ResponsesRequest {
 	for _, def := range x.state.Tools {
 		tools = append(tools, ToolDefinition{Name: def.Name, Description: def.Description, Parameters: def.Parameters})
 	}
-	return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, InputItems: input, Tools: tools, MaxOutputTokens: 4096,
+	return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, InputItems: input, Tools: tools, MaxOutputTokens: x.budget.outputTokens,
 		Instructions: runModelInstructions}
 }
 
@@ -123,7 +124,7 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	if x.lease.userCancel.Load() {
 		return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep(x.modelStage(), "skipped"))
 	}
-	if x.state.RequestSeq >= runProcessorMaxRequests {
+	if int(x.state.RequestSeq) >= x.budget.modelRequests {
 		return true, x.finish(model.AgentRunStatusFailed, "model_call_limit", runStandardStep(x.modelStage(), "failed"))
 	}
 	if x.p.catalog == nil || x.p.usage == nil {
@@ -317,7 +318,7 @@ func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
 	if pending.Error != nil {
 		failure := pending.Error
 		if failure.Retryable && failure.HTTPStatus == 429 && failure.RequestStarted && !failure.OutcomeUnknown &&
-			x.state.SafeRetryCount < runProcessorMaxRetries && x.state.RequestSeq < runProcessorMaxRequests {
+			int(x.state.SafeRetryCount) < x.budget.safeRetries && int(x.state.RequestSeq) < x.budget.modelRequests {
 			x.state.SafeRetryCount++
 			x.state.Phase, x.state.Pending = RunPhaseModelReady, nil
 			delay := time.Second << x.state.SafeRetryCount
@@ -337,7 +338,7 @@ func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
 		}
 	}
 	if len(pending.ToolCalls) > 0 {
-		if len(pending.ToolCalls) > runProcessorMaxTools-int(x.state.ToolCount) {
+		if len(pending.ToolCalls) > x.budget.toolCalls-int(x.state.ToolCount) {
 			return true, x.finish(model.AgentRunStatusFailed, "tool_limit", nil)
 		}
 		if !x.validNewToolCalls() {

@@ -5,17 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"service/model"
-)
-
-const (
-	runProcessorMaxRequests = 6
-	runProcessorMaxTools    = 3
-	runProcessorMaxRetries  = 2
 )
 
 // RunProcessor owns no in-memory job truth. Configure its optional timing fields
@@ -37,7 +32,7 @@ type RunProcessor struct {
 
 func NewRunProcessor(repo model.AgentRunRepository, catalog RunModelCatalog, files RunFileReader, cipher *RunContextCipher, usage RunUsageRecorder, tools ToolRuntime) *RunProcessor {
 	return &RunProcessor{repo: repo, catalog: catalog, files: files, cipher: cipher, usage: usage, tools: tools,
-		Workers: 2, LeaseDuration: 90 * time.Second, RenewInterval: 10 * time.Second, PollInterval: time.Second}
+		Workers: envInt(os.Getenv, "AGENT_WORKER_COUNT", 2, 1, 8), LeaseDuration: 90 * time.Second, RenewInterval: 10 * time.Second, PollInterval: time.Second}
 }
 
 // RunProcessorError contains an internal safe category, never a dependency error
@@ -121,7 +116,7 @@ func (p *RunProcessor) RunOnce(ctx context.Context) (bool, error) {
 		// even when cancellation was requested; never guess that child is stopped.
 		return true, x.park(code, time.Minute, false)
 	}
-	x.state = state
+	x.state, x.budget = state, runBudgetFor(state.Tools)
 	for {
 		if lease.lost.Load() {
 			return true, model.ErrAgentRunLeaseLost
@@ -275,6 +270,7 @@ type runProcessorExecution struct {
 	p        *RunProcessor
 	lease    *runProcessorLease
 	state    *RunExecutionContext
+	budget   runBudget
 	prepared []json.RawMessage
 }
 

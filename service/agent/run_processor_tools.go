@@ -88,7 +88,7 @@ func runToolEvent(kind string, step *model.AgentRunStep) model.AgentEventInput {
 
 func (x *runProcessorExecution) advanceTool() (bool, error) {
 	if x.state.Pending == nil || x.state.ToolIndex < 0 || x.state.ToolIndex >= len(x.state.Pending.ToolCalls) ||
-		x.state.ToolCount < 1 || x.state.ToolCount > runProcessorMaxTools {
+		x.state.ToolCount < 1 || int(x.state.ToolCount) > x.budget.toolCalls {
 		return true, x.park("context_invalid", time.Minute, false)
 	}
 	if err := x.lease.fresh(); err != nil {

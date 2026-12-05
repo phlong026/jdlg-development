@@ -120,7 +120,8 @@ func (s *RunService) Create(ctx context.Context, userID int64, input CreateRunIn
 		return RunReceipt{}, ErrRunUnavailable
 	}
 	run := model.AgentRun{TaskNo: "run_" + strings.ReplaceAll(uid.String(), "-", ""), UserID: userID, ModelCode: selection.Catalog.ModelCode, ProviderCode: selection.Catalog.ProviderCode, ModelID: selection.Catalog.ModelID, Status: model.AgentRunStatusQueued, CurrentStage: "queued", UserPrompt: in.Prompt, IdempotencyKey: in.ClientRequestID}
-	spec := model.AgentRunCreateSpec{Run: run, NewConversationNo: "conv_" + strings.ReplaceAll(cid.String(), "-", ""), Title: runReceipt(&model.AgentRunRecord{Run: run}, false).Title, Request: meta, MaxActivePerUser: 2, MaxRunsPerUserDay: 20}
+	active, daily := runAdmissionLimits()
+	spec := model.AgentRunCreateSpec{Run: run, NewConversationNo: "conv_" + strings.ReplaceAll(cid.String(), "-", ""), Title: runReceipt(&model.AgentRunRecord{Run: run}, false).Title, Request: meta, MaxActivePerUser: active, MaxRunsPerUserDay: daily}
 	record, err := s.repo.Create(ctx, spec, func(seed model.AgentRunSeed) (string, error) {
 		state := &RunExecutionContext{Version: 1, Phase: RunPhaseReady, Selection: selection, Prompt: in.Prompt, SourceArtifactID: in.SourceArtifactID, SummaryJSON: seed.SummaryJSON}
 		// A summary is optional context. Oversized or invalid legacy summaries
