@@ -66,6 +66,32 @@ const submittableArticleBlocks = blocks => (blocks || []).filter(block => {
   return !!String(block.text || '').trim();
 });
 const projectArticleBody = blocks => meaningfulBlocks(blocks) ? articleBody(submittableArticleBlocks(blocks)) : '';
+const NOTE_BLOCK_BYTE_LIMITS = { heading: 500, paragraph: 100000, quote: 10000, 'list-item': 2000 };
+const utf8ByteLength = value => {
+  let bytes = 0;
+  for (const character of String(value)) {
+    const codePoint = character.codePointAt(0);
+    bytes += codePoint < 0x80 ? 1 : codePoint < 0x800 ? 2 : codePoint < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+};
+const truncateUtf8Text = (value, byteLimit) => {
+  let output = '';
+  for (const character of String(value)) {
+    if (utf8ByteLength(output + character) > byteLimit) break;
+    output += character;
+  }
+  return output;
+};
+const limitNoteBlockText = (kind, value) => {
+  const byteLimit = NOTE_BLOCK_BYTE_LIMITS[kind];
+  const nextValue = truncateUtf8Text(value, byteLimit);
+  const labels = { heading: '小标题', paragraph: '段落', quote: '引用内容', 'list-item': '列表条目' };
+  return {
+    text: nextValue,
+    message: nextValue === String(value) ? '' : `${labels[kind]}最多 ${byteLimit} 字节，已自动截断。`,
+  };
+};
 const projectSnapshotSignature = project => JSON.stringify({
   name: String(project && project.name || ''), location: String(project && project.location || ''),
   building_area: Number(project && project.building_area || 0), floors: Number(project && project.floors || 0),
@@ -1018,8 +1044,10 @@ Page({
   setNoteBlockText(event) {
     const index = Number(event.currentTarget.dataset.index), blocks = this.cloneNoteBlocks(), block = blocks[index];
     if (!block || block.kind === 'image' || block.kind === 'video') return;
-    block.text = String(event.detail.value || '');
+    const limited = limitNoteBlockText(block.kind, String(event.detail.value || ''));
+    block.text = limited.text;
     this.setNoteBlocks(blocks);
+    this.setData({ error: limited.message, notice: '' });
   },
   setNoteBlockCaption(event) {
     const index = Number(event.currentTarget.dataset.index), blocks = this.cloneNoteBlocks(), block = blocks[index];
@@ -1030,8 +1058,10 @@ Page({
   setNoteListItem(event) {
     const { index, itemIndex } = event.currentTarget.dataset, blocks = this.cloneNoteBlocks(), block = blocks[Number(index)];
     if (!block || block.kind !== 'list' || block.items[Number(itemIndex)] === undefined) return;
-    block.items[Number(itemIndex)] = String(event.detail.value || '');
+    const limited = limitNoteBlockText('list-item', String(event.detail.value || ''));
+    block.items[Number(itemIndex)] = limited.text;
     this.setNoteBlocks(blocks);
+    this.setData({ error: limited.message, notice: '' });
   },
   addNoteListItem(event) {
     const index = Number(event.currentTarget.dataset.index), blocks = this.cloneNoteBlocks(), block = blocks[index];

@@ -2345,6 +2345,41 @@ test('styled structured notes reopen read-only and preserve their document', () 
   assert.equal(draft.body_format, 'article_v2');
 });
 
+test('block text obeys server byte limits with an actionable truncation message', () => {
+  const page = pageHarness('projectnotes', {});
+  page.setData({
+    selectedProject: { project_id: 'p' }, note: { project_id: 'p', note_id: 'n', revision: 1, body_format: 'plain' },
+    noteTitle: '方案', noteBody: '',
+  });
+  page.setNoteBlocks([
+    { kind: 'paragraph', text: '' },
+    { kind: 'heading', text: '' },
+    { kind: 'quote', text: '' },
+    { kind: 'list', ordered: false, items: [''] },
+  ]);
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '段' } });
+  assert.equal(page.data.noteBlocks[0].text, '段');
+  assert.equal(page.data.error, '');
+
+  const longHeading = '题'.repeat(167);
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 1 } }, detail: { value: longHeading } });
+  assert.equal(page.data.noteBlocks[1].text, '题'.repeat(166));
+  assert.match(page.data.error, /小标题最多 500 字节/);
+
+  const longQuote = '引'.repeat(3335);
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 2 } }, detail: { value: longQuote } });
+  assert.equal(page.data.noteBlocks[2].text, '引'.repeat(3333));
+  assert.match(page.data.error, /引用内容最多 10000 字节/);
+
+  const longListItem = '项'.repeat(668);
+  page.setNoteListItem({ currentTarget: { dataset: { index: 3, itemIndex: 0 } }, detail: { value: longListItem } });
+  assert.equal(page.data.noteBlocks[3].items[0], '项'.repeat(666));
+  assert.match(page.data.error, /列表条目最多 2000 字节/);
+
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 1 } }, detail: { value: '短标题' } });
+  assert.equal(page.data.error, '');
+});
+
 test('project documents pass local checks and preserve explicit titles', async () => {
   const uploads = [];
   const page = pageHarness('projectnotes', {
