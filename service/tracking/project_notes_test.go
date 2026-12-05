@@ -407,6 +407,60 @@ func TestProjectNoteNewShareAdoptsLatestFrozenNoteAtCreation(t *testing.T) {
 	}
 }
 
+func TestProjectNoteNewShareAdoptsLatestVersionWhenAnotherNoteIsCurrent(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	_, noteA, v1, _ := seedLegacyProjectNote(t, s, designer, 101)
+	updated, err := s.ProjectNoteSaveNote(ctx, designer, noteA.ID, ProjectNoteDraft{Title: "方案A2", Body: "方案A2正文", BodyFormat: "plain"}, noteA.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2, err := s.ProjectNoteFreezeVersion(ctx, designer, updated.ID, updated.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noteB, err := s.ProjectNoteCreateNote(ctx, designer, updated.ProjectID, ProjectNoteDraft{Title: "方案B", Body: "方案B正文", BodyFormat: "plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectNoteFreezeVersion(ctx, designer, noteB.ID, noteB.Revision); err != nil {
+		t.Fatal(err)
+	}
+	share, err := s.ProjectNoteCreateShare(ctx, designer, v1.ID, s.Now().Add(time.Hour), "cross-note-share-latest-key")
+	if err != nil || !share.Live {
+		t.Fatalf("create cross-note share: %#v %v", share, err)
+	}
+	view, err := s.ProjectNoteReadShare(ctx, share.Token, 101)
+	if err != nil || view.Version.ID != v2.ID || view.Version.Title != "方案A2" {
+		t.Fatalf("share ignored latest same-note version: %#v %v", view, err)
+	}
+}
+
+func TestProjectNoteLiveShareAdvancesWhenAnotherNoteIsCurrent(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	project, noteA, v1, _ := seedProjectNote(t, s, designer, 101)
+	liveShare, err := s.ProjectNoteCreateShare(ctx, designer, v1.ID, s.Now().Add(time.Hour), "cross-note-live-key")
+	if err != nil || !liveShare.Live {
+		t.Fatalf("create live share: %#v %v", liveShare, err)
+	}
+	noteB, err := s.ProjectNoteCreateNote(ctx, designer, project.ID, ProjectNoteDraft{Title: "方案B", Body: "方案B正文", BodyFormat: "plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectNoteFreezeVersion(ctx, designer, noteB.ID, noteB.Revision); err != nil {
+		t.Fatal(err)
+	}
+	savedA, err := s.ProjectNoteSaveNote(ctx, designer, noteA.ID, ProjectNoteDraft{Title: "方案A2", Body: "方案A2正文", BodyFormat: "plain"}, noteA.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.ProjectNoteReadShare(ctx, liveShare.Token, 101)
+	if err != nil || view.Version.NoteID != noteA.ID || view.Version.Revision != savedA.Revision || view.Version.Title != "方案A2" {
+		t.Fatalf("live share did not follow saved note: %#v %v", view, err)
+	}
+}
+
 func TestProjectNoteLiveSharePermissionAndDeletionBoundaries(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
@@ -448,7 +502,7 @@ func TestProjectNoteLiveShareConfirmationDoesNotConfirmLaterVersion(t *testing.T
 	if err != nil || !share.Live {
 		t.Fatalf("create live share: %#v %v", share, err)
 	}
-	first, err := s.ProjectNoteConfirmShare(ctx, share.Token, 101, "live-confirm-operation")
+	first, err := s.ProjectNoteConfirmShare(ctx, share.Token, 101, "live-confirm-operation", version.ID)
 	if err != nil || first.VersionID != version.ID {
 		t.Fatalf("confirm live version: %#v %v", first, err)
 	}
@@ -456,7 +510,7 @@ func TestProjectNoteLiveShareConfirmationDoesNotConfirmLaterVersion(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.ProjectNoteConfirmShare(ctx, share.Token, 101, "live-confirm-operation")
+	_, err = s.ProjectNoteConfirmShare(ctx, share.Token, 101, "live-confirm-operation", version.ID)
 	if err == nil {
 		t.Fatal("stale live confirmation replayed as latest-version confirmation")
 	}
@@ -517,21 +571,21 @@ func TestProjectNoteConfirmationIsDesignatedVersionBoundAndIdempotent(t *testing
 	if err := s.ProjectNoteSetConfirmer(ctx, designer, project.ID, 101); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ProjectNoteConfirmShare(ctx, share.Token, 102, "confirm-key-1"); err == nil {
+	if _, err := s.ProjectNoteConfirmShare(ctx, share.Token, 102, "confirm-key-1", version.ID); err == nil {
 		t.Fatal("non-designated member confirmed")
 	}
-	first, err := s.ProjectNoteConfirmShare(ctx, share.Token, 101, "confirm-key-1")
+	first, err := s.ProjectNoteConfirmShare(ctx, share.Token, 101, "confirm-key-1", version.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.ProjectNoteConfirmShare(ctx, share.Token, 101, "confirm-key-2")
+	second, err := s.ProjectNoteConfirmShare(ctx, share.Token, 101, "confirm-key-2", version.ID)
 	if err != nil || first.ID != second.ID || second.VersionID != version.ID {
 		t.Fatalf("confirmation not idempotent/version-bound: %#v %#v %v", first, second, err)
 	}
 	if err = s.ProjectNoteRevokeMember(ctx, designer, project.ID, 101); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.ProjectNoteConfirmShare(ctx, share.Token, 101, "confirm-key-3"); err == nil {
+	if _, err = s.ProjectNoteConfirmShare(ctx, share.Token, 101, "confirm-key-3", version.ID); err == nil {
 		t.Fatal("inactive designated member confirmed")
 	}
 }
@@ -546,14 +600,14 @@ func TestProjectNoteConfirmationStaysUniqueAfterConfirmerChanges(t *testing.T) {
 	if err := s.ProjectNoteSetConfirmer(ctx, designer, project.ID, 101); err != nil {
 		t.Fatal(err)
 	}
-	first, err := s.ProjectNoteConfirmShare(ctx, share1.Token, 101, "confirm-a-v1")
+	first, err := s.ProjectNoteConfirmShare(ctx, share1.Token, 101, "confirm-a-v1", share1.VersionID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = s.ProjectNoteSetConfirmer(ctx, designer, project.ID, 102); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.ProjectNoteConfirmShare(ctx, share1.Token, 102, "confirm-b-v1"); err == nil {
+	if _, err = s.ProjectNoteConfirmShare(ctx, share1.Token, 102, "confirm-b-v1", share1.VersionID); err == nil {
 		t.Fatal("changed confirmer created a second confirmation for v1")
 	}
 	view1, err := s.ProjectNoteReadShare(ctx, share1.Token, 102)
@@ -572,7 +626,7 @@ func TestProjectNoteConfirmationStaysUniqueAfterConfirmerChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.ProjectNoteConfirmShare(ctx, share2.Token, 102, "confirm-b-v2")
+	second, err := s.ProjectNoteConfirmShare(ctx, share2.Token, 102, "confirm-b-v2", v2.ID)
 	if err != nil || second.VersionID != v2.ID {
 		t.Fatalf("new confirmer could not confirm v2: %#v %v", second, err)
 	}
@@ -800,7 +854,7 @@ func TestProjectNoteShareViewOnlyAggregatesFixedVersion(t *testing.T) {
 	if _, err = s.ProjectNoteResolveFeedback(ctx, designer, feedback1.ID, "版本一已处理", "version-one-resolve"); err != nil {
 		t.Fatal(err)
 	}
-	confirmation, err := s.ProjectNoteConfirmShare(ctx, share1.Token, 101, "version-one-confirm")
+	confirmation, err := s.ProjectNoteConfirmShare(ctx, share1.Token, 101, "version-one-confirm", v1.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -864,6 +918,88 @@ func TestProjectNoteOpenNoticeIsAtomicAndEligibilityRechecksShare(t *testing.T) 
 	}
 	if ok, err := s.ProjectNoteNoticeEligible(ctx, fact.ID, designer.Actor, "owner-a"); err != nil || ok {
 		t.Fatalf("revoked eligible=%v err=%v", ok, err)
+	}
+}
+
+func TestProjectNoteLiveOpenNoticeFollowsAdvancedVersion(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	_, note, _, legacyShare := seedProjectNote(t, s, designer, 101)
+	liveShare, err := s.ProjectNoteCreateShare(ctx, designer, legacyShare.VersionID, s.Now().Add(time.Hour), "live-notice-key")
+	if err != nil || !liveShare.Live {
+		t.Fatalf("create live share: %#v %v", liveShare, err)
+	}
+	if _, err = s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "新版", Body: "新版正文", BodyFormat: "plain"}, note.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.NoticeRules.BrowseEnabled = true
+	s.OnNoticeEvent = func(context.Context, NoticeEvent) error { return nil }
+	fact, err := s.ProjectNoteOpenShare(ctx, liveShare.Token, 101, "live-open-after-update")
+	if err != nil || fact.VersionID == legacyShare.VersionID {
+		t.Fatalf("open advanced live share: %#v %v", fact, err)
+	}
+	if ok, err := s.ProjectNoteNoticeEligible(ctx, fact.ID, designer.Actor, "owner-a"); err != nil || !ok {
+		t.Fatalf("advanced live open eligible=%v err=%v", ok, err)
+	}
+	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
+	openKey := projectNoteOpenKind + ":" + fact.ID
+	open := rows[openKey]
+	var opened ProjectNoteOpenFact
+	if err = json.Unmarshal(open.Payload, &opened); err != nil {
+		t.Fatal(err)
+	}
+	opened.NoteID = "other-note-000000000000"
+	open.Payload = marshal(opened)
+	rows[openKey] = open
+	noticeKey := "notice_event:" + fact.ID
+	notice := rows[noticeKey]
+	notice.Content = opened.VersionID
+	rows[noticeKey] = notice
+	if ok, err := s.ProjectNoteNoticeEligible(ctx, fact.ID, designer.Actor, "owner-a"); err != nil || ok {
+		t.Fatalf("wrong-note live open eligible=%v err=%v", ok, err)
+	}
+}
+
+func TestProjectNoteLegacyOpenNoticeRejectsOtherVersion(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	_, note, _, legacyShare := seedProjectNote(t, s, designer, 101)
+	updated, err := s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "二版", Body: "二版正文", BodyFormat: "plain"}, note.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2, err := s.ProjectNoteFreezeVersion(ctx, designer, updated.ID, updated.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.NoticeRules.BrowseEnabled = true
+	s.OnNoticeEvent = func(context.Context, NoticeEvent) error { return nil }
+	fact, err := s.ProjectNoteOpenShare(ctx, legacyShare.Token, 101, "legacy-open-pinned-version")
+	if err != nil || fact.VersionID != legacyShare.VersionID {
+		t.Fatalf("legacy open fact: %#v %v", fact, err)
+	}
+	if ok, err := s.ProjectNoteNoticeEligible(ctx, fact.ID, designer.Actor, "owner-a"); err != nil || !ok {
+		t.Fatalf("pinned legacy open eligible=%v err=%v", ok, err)
+	}
+	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
+	openKey := projectNoteOpenKind + ":" + fact.ID
+	open := rows[openKey]
+	var opened ProjectNoteOpenFact
+	if err = json.Unmarshal(open.Payload, &opened); err != nil {
+		t.Fatal(err)
+	}
+	opened.VersionID = v2.ID
+	open.Payload = marshal(opened)
+	rows[openKey] = open
+	noticeKey := "notice_event:" + fact.ID
+	notice := rows[noticeKey]
+	notice.Content = v2.ID
+	rows[noticeKey] = notice
+	if ok, err := s.ProjectNoteNoticeEligible(ctx, fact.ID, designer.Actor, "owner-a"); err != nil || ok {
+		t.Fatalf("version-mismatched legacy open eligible=%v err=%v", ok, err)
 	}
 }
 

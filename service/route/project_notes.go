@@ -431,11 +431,12 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 	root.POST("/shared/:token/confirm", func(c *gin.Context) {
 		var input struct {
 			IdempotencyKey string `json:"idempotency_key"`
+			VersionID      string `json:"version_id"`
 		}
 		if !projectNoteBind(c, &input) {
 			return
 		}
-		out, err := svc.ProjectNoteConfirmShare(c.Request.Context(), c.Param("token"), deps.actor(c), input.IdempotencyKey)
+		out, err := svc.ProjectNoteConfirmShare(c.Request.Context(), c.Param("token"), deps.actor(c), input.IdempotencyKey, input.VersionID)
 		trackingResponse(c, out, err)
 	})
 	root.Match([]string{http.MethodGet, http.MethodHead}, "/shared/:token/media/:id", func(c *gin.Context) {

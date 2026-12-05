@@ -1035,6 +1035,14 @@ func (s *Service) ProjectNoteSaveNote(ctx context.Context, scope Scope, noteID s
 			return err
 		}
 		if !hasCurrent || current.NoteID != note.ID {
+			hasLiveShare, err := projectNoteHasActiveLiveShare(r, project, note.ID, s.Now())
+			if err != nil {
+				return err
+			}
+			if hasLiveShare {
+				_, err = s.projectNoteFreezeVersionIn(r, scope, note.ID, note.Revision)
+				return err
+			}
 			return nil
 		}
 		project.CurrentVersionID = current.ID
@@ -1545,7 +1553,7 @@ func (s *Service) ProjectNoteNoticeEligible(ctx context.Context, eventID string,
 			}
 			return err
 		}
-		if share.Revoked || !s.Now().Before(share.ExpiresAt) || share.SharerID != recipient || share.VersionID != opened.VersionID {
+		if share.Revoked || !s.Now().Before(share.ExpiresAt) || share.SharerID != recipient {
 			return nil
 		}
 		project, err := projectNoteLoadProject(r, opened.ProjectID)
@@ -1557,6 +1565,20 @@ func (s *Service) ProjectNoteNoticeEligible(ctx context.Context, eventID string,
 			return err
 		}
 		if project.Owner != notice.Owner {
+			return nil
+		}
+		if share.Live {
+			if share.ProjectID != opened.ProjectID || share.NoteID == "" || opened.NoteID != share.NoteID {
+				return nil
+			}
+			if err = projectNoteRequiredVersion(r, project, opened.VersionID, nil); err != nil {
+				var missing *Error
+				if errors.As(err, &missing) && missing.Status == 404 {
+					return nil
+				}
+				return err
+			}
+		} else if share.VersionID != opened.VersionID {
 			return nil
 		}
 		if err = s.projectNoteGrant(ctx, r, project); err != nil {
@@ -1695,15 +1717,18 @@ func (s *Service) projectNoteMarkCurrentVersionConfirmed(r Repository, project P
 	return r.Put(projectNoteRecord(projectNoteProjectKind, project.ID, project.Owner, at, project, projectNoteActorKey(project.DesignerID), "", project.ID, ""))
 }
 
-func (s *Service) ProjectNoteConfirmShare(ctx context.Context, token string, actor int64, key string) (ProjectNoteConfirmation, error) {
+func (s *Service) ProjectNoteConfirmShare(ctx context.Context, token string, actor int64, key, expectedVersionID string) (ProjectNoteConfirmation, error) {
 	var out ProjectNoteConfirmation
-	if !validID(key) {
-		return out, fail(400, "确认幂等标识无效")
+	if !validID(key) || !validID(expectedVersionID) {
+		return out, fail(400, "确认幂等标识或版本标识无效")
 	}
 	err := s.transaction(ctx, func(r Repository) error {
 		view, _, err := s.projectNoteReadShareIn(ctx, r, token, actor)
 		if err != nil {
 			return err
+		}
+		if view.Version.ID != expectedVersionID {
+			return fail(409, "方案版本已更新，请重新打开后再确认")
 		}
 		if view.Project.ConfirmerID != actor {
 			return fail(403, "仅指定业主可确认方案")

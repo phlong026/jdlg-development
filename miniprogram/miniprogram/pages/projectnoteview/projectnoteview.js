@@ -393,7 +393,7 @@ Page({
     if (!this.data.canConfirm || this.data.confirmed || this.data.busy || !this.data.view || this._accessVerified === false) return;
     const epoch = this._epoch; this.setData({ busy: true, notice: '' });
     try {
-      const confirmation = await api.confirmSharedProjectNote(this._shareToken, api.mutationKey('project-note-confirm'));
+      const confirmation = await api.confirmSharedProjectNote(this._shareToken, api.mutationKey('project-note-confirm'), this.data.view.version.version_id);
       if (!this.current(epoch)) return;
       this.setData({ view: Object.assign({}, this.data.view, { confirmation }), confirmed: true, busy: false, notice: '已确认当前固定版本。设计师后续新版本需另行确认。' });
     } catch (error) { if (this.current(epoch)) await this.readerFailure(error, '版本确认失败'); }

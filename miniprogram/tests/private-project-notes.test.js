@@ -3032,6 +3032,37 @@ test('legacy project share still rejects a changed version on foreground recheck
   assert.equal(page.data.error, '分享内容已更新，请重新打开。');
 });
 
+test('owner confirmation submits and failure-binds the displayed version', async () => {
+  const view = {
+    project: { project_id: 'project-one' },
+    share: { share_id: 'share-one', is_live: true },
+    version: { version_id: 'version-two', revision: 2, title: '最新版', body_format: 'plain', body: '新正文', media: [] },
+    feedbacks: [], resolutions: [], can_confirm: true,
+  };
+  const calls = [];
+  const page = pageHarness('projectnoteview', {
+    mutationKey: () => 'confirm-key-one',
+    confirmSharedProjectNote: async (...args) => {
+      calls.push(args);
+      if (calls.length === 1) throw Object.assign(new Error('方案版本已更新'), { statusCode: 409 });
+      return { confirmation_id: 'confirmation-one', version_id: view.version.version_id };
+    },
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1;
+  page._accountToken = 'session-token';
+  page._accessVerified = true;
+  page.setData({ view, canConfirm: true, shareReady: true });
+  await page.confirmVersion();
+  assert.deepEqual(calls[0], ['live-share-token', 'confirm-key-one', 'version-two']);
+  assert.equal(page.data.notice, '方案版本已更新');
+  assert.equal(page.data.confirmed, false);
+  await page.confirmVersion();
+  assert.equal(calls[1][2], 'version-two');
+  assert.equal(page.data.confirmed, true);
+  assert.equal(page.data.view.confirmation.version_id, 'version-two');
+});
+
 test('private reader joins designer resolution replies onto feedback without rendering technical ids', async () => {
   const view = {
     project: { project_id: 'project-one', name: '张宅' }, share: { share_id: 'share-one' },

@@ -25,7 +25,7 @@ func TestProjectNoteHistoryPagesStableBoundedFactsAndSummarizesVersions(t *testi
 	if err := s.ProjectNoteSetConfirmer(ctx, designer, project.ID, 101); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ProjectNoteConfirmShare(ctx, share.Token, 101, "history-confirmation-1"); err != nil {
+	if _, err := s.ProjectNoteConfirmShare(ctx, share.Token, 101, "history-confirmation-1", share.VersionID); err != nil {
 		t.Fatal(err)
 	}
 	updated, err := s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "二版", Body: "当前方案", BodyFormat: "plain"}, note.Revision)
