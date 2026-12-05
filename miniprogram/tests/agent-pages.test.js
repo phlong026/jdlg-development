@@ -21,7 +21,7 @@ function snapshot(n = 1, patch = {}) {
 }
 function harness(kind, extension, overrides = {}, store) {
   const storage = store || new Map([['token', 'token-1'], ['userInfo', { id: 1, token: 'token-1' }]]);
-  const calls = { create: [], cancel: [], list: [], conversation: [], redirects: [], navigation: [], toasts: [], clipboard: [], patches: [], watchers: [], downloads: [] };
+  const calls = { create: [], cancel: [], list: [], conversation: [], redirects: [], navigation: [], toasts: [], clipboard: [], patches: [], watchers: [], downloads: [], documents: [] };
   let definition, failWrites = false;
   const wx = {
     getStorageSync(key) { const value = storage.get(key); return value && typeof value === 'object' ? plain(value) : value; },
@@ -48,6 +48,7 @@ function harness(kind, extension, overrides = {}, store) {
       if (name.endsWith('/agent-api')) return api;
       if (name.endsWith('/agent-stream')) return stream;
       if (name.endsWith('/agent-download')) return { createAgentDownload: options => ({ close() {}, save(item) { calls.downloads.push(plain(item)); }, authorizePhone() {} }) };
+      if (name.endsWith('/agent-document')) return { createAgentDocumentViewer: options => ({ close() {}, open(item) { calls.documents.push(plain(item)); }, authorizePhone() {} }) };
       if (name.endsWith('/note-time')) return { formatNoteTime: value => String(value || '') };
       throw new Error('unexpected dependency ' + name);
     },
@@ -213,5 +214,20 @@ for (const extension of ['ts', 'js']) {
     const late = h.page.refresh(); h.storage.set('token', 'token-2'); h.storage.set('userInfo', { id: 2, token: 'token-2' }); h.page.onShow();
     replies[2].resolve({ items: [row(3)], next_cursor: '', has_more: false }); await late; assert.equal(h.page.data.items.length, 0);
     replies[3].resolve({ items: [row(4)], next_cursor: '', has_more: false }); await tick(); assert.equal(h.page.data.items[0].conversation_id, id('conv', 4));
+  });
+}
+
+for (const extension of ['ts', 'js']) {
+  test(`${extension}: document artifacts render as cards and openDocument uses the viewer`, async () => {
+    const h = harness('agentdetail', extension);
+    const docNo = 'doc_' + 'a'.repeat(32);
+    const value = snapshot();
+    value.documents = [{ document_no: docNo, version_no: 2, title: '黄总私宅方案', cover_url: 'https://example.invalid/cover.png', cover_unavailable: false }];
+    await ready(h, value);
+    assert.equal(h.page.data.documents.length, 1);
+    assert.equal(h.page.data.documents[0].document_no, docNo);
+    h.page.openDocument({ currentTarget: { dataset: { id: docNo } } });
+    assert.equal(h.calls.documents.length, 1);
+    assert.equal(h.calls.documents[0].document_no, docNo);
   });
 }
