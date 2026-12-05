@@ -50,6 +50,9 @@ button{display:flex;min-height:82rpx;align-items:center;justify-content:center;b
 .attachment-video::after{display:none}
 .page button.sheet-close{width:56rpx!important;min-width:56rpx;margin:0;right:0}
 .management-sheet .sheet-row{min-height:106rpx}
+.management-sheet .sheet-row-disabled{opacity:.52}
+.management-sheet .sheet-row-danger text:first-child{color:#b3483e}
+.attachment-document{font-size:22rpx;color:#5c4a3a;text-align:center;padding:0 8rpx!important}
 
 .attachment-add:last-child{margin-right:0!important}
 .ai-panel{box-sizing:border-box;max-height:78vh;padding-bottom:calc(24rpx + env(safe-area-inset-bottom));overflow-y:auto}

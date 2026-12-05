@@ -1,0 +1,79 @@
+{
+  "captured_at": "2026-12-05T16:27:49.634Z",
+  "automation_endpoint": "ws://127.0.0.1:9422",
+  "page_path": "pages/projectnotes/projectnotes",
+  "menu_sheet": true,
+  "menu": [
+    {
+      "key": "share",
+      "label": "分享给好友",
+      "disabled": false,
+      "danger": false
+    },
+    {
+      "key": "edit",
+      "label": "编辑笔记",
+      "disabled": false,
+      "danger": false
+    },
+    {
+      "key": "copy",
+      "label": "创建副本",
+      "disabled": false,
+      "danger": false
+    },
+    {
+      "key": "collection",
+      "label": "加入合集",
+      "disabled": true,
+      "danger": false
+    },
+    {
+      "key": "text",
+      "label": "复制文案",
+      "disabled": false,
+      "danger": false
+    },
+    {
+      "key": "images",
+      "label": "保存图片",
+      "disabled": true,
+      "danger": false
+    },
+    {
+      "key": "word",
+      "label": "导出 Word",
+      "disabled": false,
+      "danger": false
+    },
+    {
+      "key": "poster",
+      "label": "生成海报",
+      "disabled": true,
+      "danger": false
+    },
+    {
+      "key": "link",
+      "label": "复制链接",
+      "disabled": false,
+      "danger": false
+    },
+    {
+      "key": "settings",
+      "label": "笔记设置",
+      "disabled": true,
+      "danger": false
+    },
+    {
+      "key": "delete",
+      "label": "删除笔记",
+      "disabled": false,
+      "danger": true
+    }
+  ],
+  "upload_entry": {
+    "attachment_add": true,
+    "editor_tool": true
+  },
+  "screenshot_blocker": "macOS screen is locked; window capture cannot isolate the target DevTools window from same-coordinate project windows. No substitute image is provided."
+}
