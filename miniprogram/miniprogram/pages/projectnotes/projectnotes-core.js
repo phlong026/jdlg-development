@@ -83,11 +83,18 @@ const utf8ByteLength = value => {
   }
   return bytes;
 };
+const characterByteLength = character => {
+  const codePoint = character.codePointAt(0);
+  return codePoint < 0x80 ? 1 : codePoint < 0x800 ? 2 : codePoint < 0x10000 ? 3 : 4;
+};
 const truncateUtf8Text = (value, byteLimit) => {
   let output = '';
+  let bytes = 0;
   for (const character of String(value)) {
-    if (utf8ByteLength(output + character) > byteLimit) break;
+    const size = characterByteLength(character);
+    if (bytes + size > byteLimit) break;
     output += character;
+    bytes += size;
   }
   return output;
 };

@@ -2237,6 +2237,20 @@ test('AI insertion invalidates a prepared send and marks the draft dirty', async
   assert.deepEqual(Object.keys(page.onShareAppMessage({ target: { dataset: { kind: 'note-send' } } })), []);
 });
 
+test('block editor blur preserves the AI insertion cursor', async () => {
+  let stream;
+  const page = pageHarness('projectnotes', {}, { aiStream: { startAIStream: options => { stream = options; return { abort() {} }; } } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ selectedProject: { project_id: 'p' }, noteTitle: '方案', noteBody: '123456', noteBlocks: [{ kind: 'paragraph', text: '123456' }] });
+  page.onNoteBodyBlur({ detail: { cursor: 3 } });
+  page.openNoteAIWriting();
+  page.startNoteAI();
+  stream.onDone('AI 补充');
+  await page.insertNoteAI();
+  assert.equal(page.data.noteBody, '123AI 补充456');
+  assert.equal(page.data.noteBlocks[0].text, '123AI 补充456');
+});
+
 test('a normalized saved response still freezes and shares once', async () => {
   const calls = [];
   const localBody = JSON.stringify({ blocks: [{ kind: 'paragraph', text: '正文' }], schema: 1 });
