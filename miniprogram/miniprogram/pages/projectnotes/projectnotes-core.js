@@ -2841,6 +2841,7 @@ Page({
     const inheritedStructured = this.data.note && this.data.note.body_format === 'article_v2' && !this.data.bodyReadOnly;
     const remainsStructured = this.data.noteStructuredEdited || inheritedStructured;
     const remainingBlocks = remainsStructured ? (this.data.noteBlocks || []).filter(block => !(['image', 'video'].includes(block.kind) && mediaID(block) === id)) : this.data.noteBlocks;
+    if (remainsStructured && !remainingBlocks.length) remainingBlocks.push(textBlock(''));
     const visibleBlocks = remainsStructured ? withVisibleMediaBlocks(remainingBlocks, remaining) : remainingBlocks;
     this.setData({
       noteMedia: remaining, noteBlocks: decorateNoteBlocks(visibleBlocks, remaining),
@@ -2908,7 +2909,8 @@ Page({
     const media = (version.media || []).map(mediaID).filter(Boolean);
     const cover = mediaID(version.cover);
     const savedMedia = Array.isArray(note.media_ids) ? note.media_ids : (note.media || []).map(mediaID).filter(Boolean);
-    return cover === (note.cover_media_id || '') && JSON.stringify(media) === JSON.stringify(savedMedia.filter(Boolean));
+    const expectedMedia = [...new Set([...savedMedia.filter(Boolean), note.cover_media_id || ''].filter(Boolean))];
+    return cover === (note.cover_media_id || '') && JSON.stringify(media) === JSON.stringify(expectedMedia);
   },
   async findMatchingFrozenVersion(projectID, note, detail) {
     const candidates = [];

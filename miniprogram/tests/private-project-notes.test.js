@@ -2039,6 +2039,41 @@ test('removing an image block also removes its explicit attachment', () => {
   assert.deepEqual(Array.from(page.noteDraft().media_ids), []);
 });
 
+test('removing the only structured media keeps an editable paragraph', () => {
+  const body = JSON.stringify({ schema: 1, blocks: [{ kind: 'image', media_id: 'image-one', caption: '' }] });
+  const note = { project_id: 'project-one', note_id: 'structured', revision: 2, title: '仅媒体', body, body_format: 'article_v2', media_ids: ['image-one'] };
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: async () => '/tmp/image-one.png',
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._selectedNoteID = 'structured';
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  page.removeNoteMedia({ currentTarget: { dataset: { id: 'image-one' } } });
+  assert.equal(page.data.bodyReadOnly, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [{ kind: 'paragraph', text: '' }]);
+  assert.equal(page.data.noteMedia.length, 0);
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '改用文字说明' } });
+  const draft = page.noteDraft();
+  assert.equal(draft.body_format, 'article_v2');
+  assert.equal(page.data.noteBody, JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '改用文字说明' }] }));
+});
+
+test('frozen matching accounts for a separate cover asset', () => {
+  const page = pageHarness('projectnotes', {});
+  const note = { note_id: 'n', revision: 1, title: '方案', body: '正文', body_format: 'article_v2', media_ids: ['image-one'], cover_media_id: 'cover-one' };
+  const project = { project_id: 'p', name: '项目', location: '', building_area: 0, floors: 0, style: '' };
+  const version = common => ({ project_id: 'p', note_id: 'n', version_id: 'v', revision: 1, title: note.title, body: note.body, body_format: note.body_format, project_snapshot: { name: '项目', location: '', building_area: 0, floors: 0, style: '' }, cover: { media_id: 'cover-one' }, media: common });
+  page.setData({ selectedProject: project, note });
+  assert.equal(page.versionMatchesDraft(version([
+    { media_id: 'image-one' },
+    { media_id: 'cover-one' },
+  ]), note), true);
+  assert.equal(page.versionMatchesDraft(version([
+    { media_id: 'cover-one' },
+    { media_id: 'image-one' },
+  ]), note), false);
+  assert.equal(page.versionMatchesDraft(version([{ media_id: 'image-one' }]), note), false);
+});
+
 test('media hydration refreshes downloaded assets inside visible blocks', async () => {
   const page = pageHarness('projectnotes', {
     downloadProjectNoteMedia: async () => '/tmp/block-image.png',
