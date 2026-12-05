@@ -24,7 +24,7 @@ const blankProtected = () => ({
   note: null, noteTitle: '', noteBody: '', noteBlocks: [], noteStructuredEdited: false, noteDirty: false, noteBodyFocused: false, bodyReadOnly: false, noteMedia: [], noteVideoPreview: null, frozenVersion: null, activeShare: null, noteSendReady: false,
   feedbacks: [], confirmations: [], feedbackID: '', feedbackReply: '', truncationNotice: '', historyNotice: '',
   historyMode: false, versionView: null, versionBlocks: [], versionMedia: [], versionMediaContext: '', versionMediaActions: [],
-  editorMode: 'edit', previewLoading: false, previewError: '', previewBodyFormat: 'plain', previewBody: '', previewBlocks: [], previewMedia: [], keyboardHeight: 0,
+  editorMode: 'edit', previewLoading: false, previewError: '', previewBodyFormat: 'plain', previewBody: '', previewBlocks: [], previewMedia: [], previewDocuments: [], keyboardHeight: 0,
   previewPresentation: null, previewMediaErrors: {}, previewVideoStarted: {},
   previewMediaGroups: [], versionMediaGroups: [], galleryPositions: {}, mediaUploadFailures: [], mediaFailureSummary: '', mediaRetryLabel: '',
   mediaPermissionDenied: false, aiPanelOpen: false, aiPanelStreaming: false, aiPanelText: '', aiPanelPrompt: '', aiPanelError: '', aiPanelNotice: '',
@@ -363,6 +363,7 @@ Page({
       formSignature: this.projectFormSignature(), draftSignature: noteContentSignature(input),
       media: (this.data.noteMedia || []).map(item => Object.assign({}, item)),
       noteBlocks: decorateNoteBlocks(submissionBlocks, this.data.noteMedia), noteStructuredEdited: !!this.data.noteStructuredEdited,
+      noteFormState: this.noteFormState(),
       result: null, error: null, promise: null,
     };
     this._saveAttempt = attempt;
@@ -485,9 +486,10 @@ Page({
       // 基线和丢弃目标只来自提交成功的快照，不能把后续输入误标为已保存。
       this._noteFormBaseline = unchanged ? this.noteFormSignature() : JSON.stringify({ project_id: attempt.projectID, note_id: saved.note_id, new_note: false, draft: savedNoteDraft(saved) });
       this._loadedFormState = Object.assign({}, this._loadedFormState || { projectEdit: Object.assign({}, this.data.projectEdit) },
-        { noteTitle: saved.title, noteBody: this.data.bodyReadOnly ? '' : saved.body,
+        { ...attempt.noteFormState, noteTitle: saved.title, noteBody: this.data.bodyReadOnly ? '' : saved.body,
           noteBlocks: (attempt.noteBlocks || []).map(block => ({ ...block, ...(Array.isArray(block.items) ? { items: block.items.slice() } : {}) })),
-          noteStructuredEdited: !!attempt.noteStructuredEdited, noteSendReady: false, noteMedia: attempt.media });
+          noteStructuredEdited: !!attempt.noteStructuredEdited, noteSendReady: false, noteMedia: attempt.media,
+          noteCoverRemoved: attempt.noteFormState.noteCoverRemoved, noteNewCoverID: attempt.noteFormState.noteNewCoverID });
     }
     if (attempt.conflict) {
       // 保留本地输入和已创建的 ID，但必须重新打开核对远端版本后才能覆盖保存。
@@ -534,11 +536,18 @@ Page({
     return JSON.stringify({ project_id: this.data.selectedProject && this.data.selectedProject.project_id || '', note_id: this.data.note && this.data.note.note_id || '', new_note: !!this._newNote, draft: this.noteDraft() });
   },
   projectFormSignature() { return JSON.stringify(this.data.projectEdit || {}); },
+  noteFormState() {
+    return {
+      noteTitle: this.data.noteTitle, noteBody: this.data.bodyReadOnly ? '' : this.data.noteBody,
+      noteBlocks: (this.data.noteBlocks || []).map(block => ({ ...block, ...(Array.isArray(block.items) ? { items: block.items.slice() } : {}) })),
+      noteStructuredEdited: !!this.data.noteStructuredEdited, noteSendReady: false,
+      noteMedia: (this.data.noteMedia || []).map(item => Object.assign({}, item)),
+      noteCoverRemoved: !!this._noteCoverRemoved, noteNewCoverID: this._noteNewCoverID || '',
+    };
+  },
   rememberLoadedForms() {
     this._noteFormBaseline = this.noteFormSignature(); this._projectFormBaseline = this.projectFormSignature();
-    this._loadedFormState = { projectEdit: Object.assign({}, this.data.projectEdit), noteTitle: this.data.noteTitle, noteBody: this.data.noteBody,
-      noteBlocks: (this.data.noteBlocks || []).map(block => ({ ...block, ...(Array.isArray(block.items) ? { items: block.items.slice() } : {}) })),
-      noteStructuredEdited: !!this.data.noteStructuredEdited, noteSendReady: false, noteMedia: (this.data.noteMedia || []).map(item => Object.assign({}, item)) };
+    this._loadedFormState = { projectEdit: Object.assign({}, this.data.projectEdit), ...this.noteFormState() };
   },
   hasUnsavedChanges() {
     return !!this._saveConflict || this._noteFormBaseline != null && this._noteFormBaseline !== this.noteFormSignature()
@@ -553,10 +562,13 @@ Page({
   restoreLoadedForms() {
     this._saveAttempt = null;
     const state = this._loadedFormState;
-    if (state) this.setData({ aiPanelOpen: false, aiPanelStreaming: false, aiPanelText: '', aiPanelPrompt: '', aiPanelError: '', aiPanelNotice: '', projectEdit: Object.assign({}, state.projectEdit), noteTitle: state.noteTitle, noteBody: state.noteBody,
+    if (!state) return;
+    this.setData({ aiPanelOpen: false, aiPanelStreaming: false, aiPanelText: '', aiPanelPrompt: '', aiPanelError: '', aiPanelNotice: '', projectEdit: Object.assign({}, state.projectEdit), noteTitle: state.noteTitle, noteBody: state.noteBody,
       noteBlocks: (state.noteBlocks || []).map(block => ({ ...block, ...(Array.isArray(block.items) ? { items: block.items.slice() } : {}) })),
       noteStructuredEdited: !!state.noteStructuredEdited, noteSendReady: false, noteDirty: false,
       noteMedia: state.noteMedia.map(item => Object.assign({}, item)) });
+    this._noteCoverRemoved = !!state.noteCoverRemoved;
+    this._noteNewCoverID = state.noteNewCoverID || '';
   },
 
   async handleBack() {
@@ -986,13 +998,16 @@ Page({
   setNoteTitle(event) { this.setData({ noteTitle: value(event), noteSendReady: false }, () => this.setData({ noteDirty: this.hasUnsavedChanges() })); },
   setNoteBody(event) { if (!this.data.bodyReadOnly) { this._noteCursor = Number(event.detail && event.detail.cursor); this.setData({ noteBody: String(event.detail && event.detail.value || ''), noteSendReady: false }, () => this.setData({ noteDirty: this.hasUnsavedChanges() })); } },
   cloneNoteBlocks() { return (this.data.noteBlocks || []).map(block => ({ ...block, ...(Array.isArray(block.items) ? { items: block.items.slice() } : {}) })); },
-  setNoteBlocks(blocks) {
+  applyNoteBlocks(blocks, media = this.data.noteMedia) {
     if (this.data.bodyReadOnly) return;
-    const visibleBlocks = withVisibleMediaBlocks(blocks, this.data.noteMedia);
+    const visibleBlocks = withVisibleMediaBlocks(blocks, media);
     this.setData({
-      noteBlocks: decorateNoteBlocks(visibleBlocks, this.data.noteMedia), noteBody: articleBody(visibleBlocks),
+      noteBlocks: decorateNoteBlocks(visibleBlocks, media), noteBody: articleBody(visibleBlocks),
       noteStructuredEdited: true, noteSendReady: false,
     }, () => this.setData({ noteDirty: this.hasUnsavedChanges() }));
+  },
+  setNoteBlocks(blocks) {
+    this.applyNoteBlocks(blocks);
   },
   setNoteBlockText(event) {
     const index = Number(event.currentTarget.dataset.index), blocks = this.cloneNoteBlocks(), block = blocks[index];
@@ -1053,9 +1068,23 @@ Page({
   removeNoteBlock(event) {
     const index = Number(event.currentTarget.dataset.index), blocks = this.cloneNoteBlocks();
     if (!blocks[index]) return;
+    const removed = blocks[index];
     blocks.splice(index, 1);
     if (!blocks.length) blocks.push(textBlock(''));
-    this.setNoteBlocks(blocks);
+    const removedID = ['image', 'video'].includes(removed.kind) ? mediaID(removed) : '';
+    if (removedID) {
+      const beforeCover = this.noteDraft().cover_media_id;
+      const remainingMedia = this.data.noteMedia.filter(item => mediaID(item) !== removedID);
+      if (removedID === beforeCover) {
+        this._noteCoverRemoved = true;
+        const firstImage = remainingMedia.find(item => item.kind === 'image');
+        this._noteNewCoverID = firstImage ? mediaID(firstImage) : '';
+      }
+      this.applyNoteBlocks(blocks, remainingMedia);
+      this.setData({ noteMedia: remainingMedia }, () => this.setData({ noteDirty: this.hasUnsavedChanges() }));
+      return;
+    }
+    this.applyNoteBlocks(blocks);
   },
   insertNoteBlock(event) {
     const kind = String(event.currentTarget.dataset.kind), blocks = this.cloneNoteBlocks();
@@ -1153,7 +1182,7 @@ Page({
   },
   editNote() {
     this._notePreviewRequest = (this._notePreviewRequest || 0) + 1;
-    this.setData({ editorMode: 'edit', previewLoading: false, previewError: '', previewBody: '', previewBlocks: [], previewMedia: [], previewMediaGroups: [], galleryPositions: {}, keyboardHeight: 0 });
+    this.setData({ editorMode: 'edit', previewLoading: false, previewError: '', previewBody: '', previewBlocks: [], previewMedia: [], previewDocuments: [], previewMediaGroups: [], galleryPositions: {}, keyboardHeight: 0 });
     if (this._visible !== false && typeof wx.pageScrollTo === 'function') wx.pageScrollTo({ scrollTop: this._editorScrollTop || 0, duration: 0 });
   },
   async previewNote() {
@@ -1162,7 +1191,7 @@ Page({
     const draft = this.noteDraft(), signature = this.noteFormSignature();
     const epoch = this._epoch, projectRequest = this._projectRequest;
     const request = this._notePreviewRequest = (this._notePreviewRequest || 0) + 1;
-    this.setData({ editorMode: 'preview', previewLoading: true, previewError: '', previewBody: '', previewBlocks: [], previewMedia: [], previewMediaGroups: [], galleryPositions: {}, keyboardHeight: 0 });
+    this.setData({ editorMode: 'preview', previewLoading: true, previewError: '', previewBody: '', previewBlocks: [], previewMedia: [], previewDocuments: [], previewMediaGroups: [], galleryPositions: {}, keyboardHeight: 0 });
     if (typeof wx.hideKeyboard === 'function') wx.hideKeyboard();
     this.scrollPage('preview');
     const current = () => this.current(epoch) && request === this._notePreviewRequest
@@ -1194,7 +1223,9 @@ Page({
       } else if (images.length) {
         previewPresentation = buildContentPresentation({ title: draft.title || '', body: draft.body || '', body_format: draft.body_format || 'plain', presentation: 'gallery', media: images }, images, windowInfo, { prefix: 'note-preview' });
       }
-      this.setData({ previewLoading: false, previewBodyFormat: draft.body_format, previewBody: draft.body, previewBlocks: blocks, previewMedia: presentation.media, previewMediaGroups: presentation.groups, previewPresentation, previewMediaErrors: {}, previewVideoStarted: {} });
+      this.setData({ previewLoading: false, previewBodyFormat: draft.body_format, previewBody: draft.body, previewBlocks: blocks,
+        previewMedia: presentation.media, previewDocuments: (presentation.media || []).filter(item => item.kind === 'document'),
+        previewMediaGroups: presentation.groups, previewPresentation, previewMediaErrors: {}, previewVideoStarted: {} });
     } catch (error) {
       if (current() && !this.handleAuthorizationFailure(error)) this.setData({ previewLoading: false, previewError: error.message || '预览加载失败，内容已保留，请重试。' });
     }
@@ -1210,7 +1241,8 @@ Page({
     const stale = (this.data.noteMedia || []).filter(item => item.local_path && !localFileUsable(item.local_path));
     if (stale.length) {
       const staleIds = new Set(stale.map(mediaID));
-      this.setData({ noteMedia: this.data.noteMedia.map(item => staleIds.has(mediaID(item)) ? Object.assign({}, item, { local_path: '', preview_error: '', preview_loading: false }) : item) });
+      const nextMedia = this.data.noteMedia.map(item => staleIds.has(mediaID(item)) ? Object.assign({}, item, { local_path: '', preview_error: '', preview_loading: false }) : item);
+      this.setData({ noteMedia: nextMedia, noteBlocks: decorateNoteBlocks(this.data.noteBlocks, nextMedia) });
     }
     // private = 只有 media_id、没有类型明细的非封面项：下载后用文件扩展名恢复类型。
     const targets = (this.data.noteMedia || []).filter(item => !item.local_path && (item.kind === 'image' || item.kind === 'video' || item.kind === 'document' || item.kind === 'private') && mediaID(item)
@@ -1250,11 +1282,13 @@ Page({
       this._hydratingIDs.delete(key);
       // 跨前后台/切页后 epoch 变化：不写旧页面，但要把占位收尾，等回前台重新补下载。
       if (!sameDraft()) {
-        this.setData({ noteMedia: (this.data.noteMedia || []).map(entry => mediaID(entry) === id ? Object.assign({}, entry, { preview_loading: false, local_path: entry.local_path || '' }) : entry) });
+        const nextMedia = (this.data.noteMedia || []).map(entry => mediaID(entry) === id ? Object.assign({}, entry, { preview_loading: false, local_path: entry.local_path || '' }) : entry);
+        this.setData({ noteMedia: nextMedia, noteBlocks: decorateNoteBlocks(this.data.noteBlocks, nextMedia) });
         if (this._hydrateResumePending) { this._hydrateResumePending = false; Promise.resolve().then(() => this.resumeNoteMediaPreviews()); }
         return;
       }
-      this.setData({ noteMedia: (this.data.noteMedia || []).map(entry => mediaID(entry) === id ? Object.assign({}, entry, update) : entry) });
+      const nextMedia = (this.data.noteMedia || []).map(entry => mediaID(entry) === id ? Object.assign({}, entry, update) : entry);
+      this.setData({ noteMedia: nextMedia, noteBlocks: decorateNoteBlocks(this.data.noteBlocks, nextMedia) });
     }
     if (this._hydrateResumePending && this._hydratingIDs.size === 0) {
       this._hydrateResumePending = false;
@@ -1777,11 +1811,15 @@ Page({
     const members = (result.members || []).map(memberAttribution), available = activeMembers(members);
     let noteBlocks = [textBlock(note && note.body || '')];
     let bodyReadOnly = false;
+    let noteStructuredEdited = false;
     if (note && note.body_format === 'article_v2') {
       noteBlocks = editableBlocks(note);
       bodyReadOnly = !noteBlocks;
       if (!noteBlocks) noteBlocks = [];
       noteBlocks = decorateNoteBlocks(noteBlocks, note.media || []);
+    } else if (note && !['plain', 'plain_text'].includes(note.body_format || 'plain')) {
+      bodyReadOnly = true;
+      noteBlocks = [];
     }
     const historyNotice = requested ? '通知对应的固定版本，草稿不会在此修改。' : version && !note ? '历史草稿未加载，仅显示版本摘要。' : '';
     const pageView = requestedView || (requested || fixed ? 'version' : 'detail');
@@ -1802,7 +1840,7 @@ Page({
       pageView, navigationTitle: navigationTitles[pageView] || project.name || '项目详情', projectSettingsOpen: false, projectManagementOpen: false,
       selectedProject: project, projectEdit: projectForm(project), projectStatusLabel: statusLabels[project.status] || '初步方案', notes: noteRows, noteIndex: Math.max(0, noteRows.findIndex(item => item.note_id === noteID)), versionChoices, members, activeMembers: available,
       ...projectCountState(result),
-      note, noteTitle: note && note.title || '', noteBody: note && note.body || '', noteBlocks, noteStructuredEdited: false, noteSendReady: false, bodyReadOnly,
+      note, noteTitle: note && note.title || '', noteBody: note && note.body || '', noteBlocks, noteStructuredEdited, noteSendReady: false, bodyReadOnly,
       noteMedia: note ? ((note.media && note.media.length ? note.media.map(assetOf) : (note.media_ids || []).map(id => ({ media_id: id, kind: id === note.cover_media_id ? 'image' : 'private' }))).map(item => Object.assign({}, item, { media_id: mediaID(item), kind_label: item.kind === 'document' ? documentKindLabel(item) : '' }))) : [],
       frozenVersion: version, activeShare: share,
       historyMode: !!requested, versionView: fixed || null, versionMedia: presentation && presentation.media || [], versionBlocks: presentation && presentation.blocks || [],
@@ -2312,10 +2350,11 @@ Page({
     this.setData({
       noteBody: bodyValue,
       noteBlocks: [textBlock(bodyValue)],
+      noteSendReady: false,
       aiPanelNotice: inserted
         ? (truncated ? `已插入前 ${inserted.length} 字，剩余 ${text.length - inserted.length} 字可复制后手动补充。` : '已插入，可继续编辑。')
         : '正文已满 8000 字，请复制后手动替换。',
-    });
+    }, () => this.setData({ noteDirty: this.hasUnsavedChanges() }));
   },
   copyNoteAI() { if (!this.noteAIPanelValid()) return; const text = String(this.data.aiPanelText || ''); if (text) wx.setClipboardData({ data: text }); },
   // T1.1 双向确认：回填结果分「已应用 / 暂时拒绝 / 目标失效」三类回传 AI 页。
@@ -2421,7 +2460,8 @@ Page({
     launch.message = 'AI 文案已带回此笔记，请核对后保存新修订。';
     launch.appliedPayloadKey = payloadKey;
     this._appliedNoteWriting = { account: draftAccount(), projectID: launch.projectID, instanceID: launch.instanceID || '', operation, payloadKey };
-    this.setData({ noteTitle: this.data.noteTitle || String(payload.title || '').trim(), noteBody: body, noteBlocks: [textBlock(body)], notice: launch.message });
+    this.setData({ noteTitle: this.data.noteTitle || String(payload.title || '').trim(), noteBody: body, noteBlocks: [textBlock(body)], noteSendReady: false, notice: launch.message },
+      () => this.setData({ noteDirty: this.hasUnsavedChanges() }));
     return this.noteWritingAck('applied', launch.message, launch, payload, false);
   },
   async copyProjectNote() {
@@ -2792,13 +2832,14 @@ Page({
       const firstImage = remaining.find(item => item.kind === 'image');
       this._noteNewCoverID = firstImage ? mediaID(firstImage) : '';
     }
-    const remainsStructured = this.data.noteStructuredEdited;
+    const inheritedStructured = this.data.note && this.data.note.body_format === 'article_v2' && !this.data.bodyReadOnly;
+    const remainsStructured = this.data.noteStructuredEdited || inheritedStructured;
     const remainingBlocks = remainsStructured ? (this.data.noteBlocks || []).filter(block => !(['image', 'video'].includes(block.kind) && mediaID(block) === id)) : this.data.noteBlocks;
     const visibleBlocks = remainsStructured ? withVisibleMediaBlocks(remainingBlocks, remaining) : remainingBlocks;
     this.setData({
       noteMedia: remaining, noteBlocks: decorateNoteBlocks(visibleBlocks, remaining),
       noteBody: remainsStructured ? articleBody(visibleBlocks) : this.data.noteBody, noteSendReady: false,
-    });
+    }, () => this.setData({ noteDirty: this.hasUnsavedChanges() }));
   },
   async openNoteDocument(event) {
     const id = String(event.currentTarget.dataset.id || ''), asset = (this.data.noteMedia || []).find(item => mediaID(item) === id);
@@ -2845,11 +2886,12 @@ Page({
   noteSendCurrent() {
     const share = this.data.activeShare, version = this.data.frozenVersion;
     return !!this.data.noteSendReady && !!share && !!share.share_token && !!version
-      && this.versionMatchesDraft(version, this.data.note, this.noteDraft());
+      && share.version_id === version.version_id
+      && this.versionMatchesDraft(version, this.data.note);
   },
-  versionMatchesDraft(version, note, draft) {
+  versionMatchesDraft(version, note) {
     if (!version || !note || version.note_id !== note.note_id || Number(version.revision) !== Number(note.revision)) return false;
-    if (version.title !== draft.title || version.body !== draft.body || version.body_format !== draft.body_format) return false;
+    if (version.title !== note.title || version.body !== note.body || version.body_format !== note.body_format) return false;
     const project = this.data.selectedProject, snapshot = version.project_snapshot;
     if (!project || !snapshot) return false;
     if (String(snapshot.name || '') !== String(project.name || '')
@@ -2859,9 +2901,10 @@ Page({
       || String(snapshot.style || '') !== String(project.style || '')) return false;
     const media = (version.media || []).map(mediaID).filter(Boolean);
     const cover = mediaID(version.cover);
-    return cover === (draft.cover_media_id || '') && JSON.stringify(media) === JSON.stringify(draft.media_ids || []);
+    const savedMedia = Array.isArray(note.media_ids) ? note.media_ids : (note.media || []).map(mediaID).filter(Boolean);
+    return cover === (note.cover_media_id || '') && JSON.stringify(media) === JSON.stringify(savedMedia.filter(Boolean));
   },
-  async findMatchingFrozenVersion(projectID, note, draft, detail) {
+  async findMatchingFrozenVersion(projectID, note, detail) {
     const candidates = [];
     if (this.data.frozenVersion) candidates.push(this.data.frozenVersion);
     for (const item of (detail && detail.versions || this.data.versionChoices || [])) {
@@ -2871,15 +2914,15 @@ Page({
       if (!candidate || candidate.note_id !== note.note_id || Number(candidate.revision) !== Number(note.revision)) continue;
       let fixed = candidate;
       if (fixed.body == null && typeof api.getProjectNoteVersion === 'function') fixed = await api.getProjectNoteVersion(projectID, candidate.version_id);
-      if (this.versionMatchesDraft(fixed, note, draft)) return fixed;
+      if (this.versionMatchesDraft(fixed, note)) return fixed;
     }
     return null;
   },
-  async recoverFrozenVersion(launch, draft) {
+  async recoverFrozenVersion(launch) {
     if (typeof api.getProjectNoteProject !== 'function') return null;
     const detail = await api.getProjectNoteProject(launch.projectID);
     if (!this.sendOperationCurrent(launch, true)) return null;
-    return this.findMatchingFrozenVersion(launch.projectID, this.data.note, draft, detail);
+    return this.findMatchingFrozenVersion(launch.projectID, this.data.note, detail);
   },
   async prepareProjectNoteSend() {
     const project = this.data.selectedProject, draft = this.noteDraft();
@@ -2892,7 +2935,6 @@ Page({
       // 保存期间任何字段（含素材、封面）被继续修改，都只保存发起时版本并停止发送。
       if (!note || this._noteFormBaseline !== this.noteFormSignature()) return;
     }
-    const savedDraft = this.noteDraft();
     const launch = this.sendOperationIdentity();
     const checkpointSignature = [launch.account, launch.projectID, note.note_id, note.revision, launch.instanceID, launch.projectSignature, launch.signature].join('|');
     const shareKey = typeof api.mutationKey === 'function' ? api.mutationKey('project-note-share') : 'project-note-share-' + this.newDraftInstanceID();
@@ -2901,26 +2943,26 @@ Page({
     this.setData({ busy: true, error: '', notice: '正在准备客户预览…' });
     try {
       let version = attempt.version;
-      if (version && !this.versionMatchesDraft(version, note, savedDraft)) {
+      if (version && !this.versionMatchesDraft(version, note)) {
         version = null; attempt.version = null; attempt.share = null; attempt.freezeUncertain = false;
       }
       if (!version && attempt.freezeUncertain) {
-        version = await this.recoverFrozenVersion(launch, savedDraft);
+        version = await this.recoverFrozenVersion(launch);
         if (!version) throw new Error('版本生成结果暂不明确，请稍后在项目记录中核对后重试发送。');
         attempt.freezeUncertain = false;
       }
-      if (!version) version = await this.findMatchingFrozenVersion(project.project_id, note, savedDraft);
+      if (!version) version = await this.findMatchingFrozenVersion(project.project_id, note);
       if (!this.sendOperationCurrent(launch, true)) { this.stopStaleSend(launch); return; }
       if (!version) {
         try {
           version = await api.freezeProjectNoteVersion(note.note_id, note.revision);
           if (!this.sendOperationCurrent(launch, true)) { this.stopStaleSend(launch); return; }
-          if (!this.versionMatchesDraft(version, note, savedDraft)) throw new Error('生成的固定版本与当前笔记不一致，请刷新项目后重试。');
+          if (!this.versionMatchesDraft(version, note)) throw new Error('生成的固定版本与当前笔记不一致，请刷新项目后重试。');
         } catch (error) {
           // 冻结不是幂等操作。网络结果不明确时先读回精确快照，绝不盲目再次冻结。
           if (!(error && error.networkError)) throw error;
           attempt.freezeUncertain = true;
-          version = await this.recoverFrozenVersion(launch, savedDraft);
+          version = await this.recoverFrozenVersion(launch);
           if (!version) throw new Error('版本生成结果暂不明确，请稍后在项目记录中核对后重试发送。');
           attempt.freezeUncertain = false;
         }
