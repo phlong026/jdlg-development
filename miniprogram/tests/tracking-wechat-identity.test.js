@@ -14,7 +14,7 @@ const INSTANCE='07'.repeat(24);
 const CHOICE='share_tracking_consent_choice_v1';
 const IDENTITY='share_tracking_wechat_identity_v1';
 
-function runtime({storage={},configuration,identity,token='',scene=1001,fakeTimers=false,declined=false,failIdentityStorage=false,noRandom=false}={}) {
+function runtime({storage={},configuration,identity,token='',scene=1001,fakeTimers=false,declined=false,failIdentityStorage=false,noRandom=false,fixedNow=0}={}) {
   let definition,appDefinition,clock=1000;
   const config=configuration===undefined?{enabled:true,consent_version:'notice-v1',privacy_notice:notice,wechat_identity:true}:configuration;
   storage[CHOICE]=declined?{accepted:false,explicit:true,version:'notice-v1',notice}:{accepted:true,explicit:true,version:'notice-v1',notice};
@@ -35,7 +35,8 @@ function runtime({storage={},configuration,identity,token='',scene=1001,fakeTime
   const sandbox={module:{exports:{}},require:name=>name==='./api'?api:require(path.join(root,'utils/tracking',name.slice(2))),wx,
     Page:value=>{definition=value;},App:value=>{appDefinition=value;},setInterval:()=>1,
     setTimeout:fakeTimers?(fn,ms)=>{timers.push({fn,ms});return timers.length;}:setTimeout,clearTimeout:()=>{},
-    Date,Math,Promise,Uint8Array,console};
+    Date:fixedNow?class extends Date{constructor(...args){super(...(args.length?args:[fixedNow]));}static now(){return fixedNow;}}:Date,
+    Math,Promise,Uint8Array,console};
   vm.runInNewContext(fs.readFileSync(path.join(root,'utils/tracking/index.js'),'utf8'),sandbox);
   const adapter=sandbox.module.exports;
   adapter.install();sandbox.App({});appDefinition.onLaunch({});appDefinition.onShow({});
@@ -225,7 +226,7 @@ test('a malformed handle from the server is not stored or sent', async () => {
 });
 
 test('a later entry inside the cold-start window still waits instead of splitting the visit', async () => {
-  const t=runtime({fakeTimers:true});
+  const t=runtime({fakeTimers:true,fixedNow:Date.parse('2026-12-05T10:00:00Z')});
   await settle();
   t.open();await settle();
   const waits=t.timers.filter(timer=>timer.ms>0&&timer.ms<=1500);
