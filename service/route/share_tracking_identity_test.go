@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"service/model"
+	"service/processor"
 	"service/tracking"
 )
 
@@ -123,5 +124,27 @@ func TestTrackingIdentityRouteFollowsTheSwitch(t *testing.T) {
 	}
 	if exchanges != 120 {
 		t.Fatalf("exchanges = %d, want the budget of 120", exchanges)
+	}
+}
+
+func TestWechatIdentityClaimIsWiredOnlyToTheWechatStrategy(t *testing.T) {
+	claim := func(context.Context, string, int64) error { return nil }
+	auth := processor.NewAuthProcessor()
+	wechat := processor.NewWechatAuthStrategyWithProfile(nil, nil, nil, "app", "secret")
+	auth.RegisterStrategy(wechat)
+	if !wireWechatIdentityClaim(auth, claim) {
+		t.Fatal("the WeChat strategy did not receive the claim")
+	}
+	if strategy, _ := auth.GetStrategy("wechat"); strategy.(*processor.WechatAuthStrategy).TrackingIdentityClaim == nil {
+		t.Fatal("claim missing on the wired strategy")
+	}
+	// Nothing to wire must not panic or claim success.
+	if wireWechatIdentityClaim(auth, nil) || wireWechatIdentityClaim(nil, claim) {
+		t.Fatal("an unwireable combination reported success")
+	}
+	other := processor.NewAuthProcessor()
+	other.RegisterStrategy(processor.NewPasswordAuthStrategy(nil, "miniprogram", nil))
+	if wireWechatIdentityClaim(other, claim) {
+		t.Fatal("a non-WeChat strategy was treated as the WeChat login")
 	}
 }
