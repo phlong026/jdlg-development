@@ -429,7 +429,71 @@ func TestProjectPackageNamedViewsKeepDirectoryAndVersionSemanticsSeparate(t *tes
 		t.Fatal("version view was stored as a confirmation")
 	}
 	if _, ok := rows["notice_event:package-version-view-1"]; ok {
-		t.Fatal("package view emitted a notification")
+		t.Fatal("package view notified while browse notices are disabled")
+	}
+}
+
+func TestProjectPackageVersionViewNotifiesSenderAndNotDirectory(t *testing.T) {
+	ctx := context.Background()
+	s, designer, project, v1, _ := projectPackageFixture(t)
+	draft, err := s.ProjectPackageSaveDraft(ctx, designer, ProjectPackageDraftInput{ProjectID: project.ID, VersionIDs: []string{v1.ID}, RecipientIDs: []int64{101}, IdempotencyKey: "package-view-notice-draft"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, _ := s.ProjectPackagePreview(ctx, designer, draft.ID)
+	delivery, err := s.ProjectPackagePublish(ctx, designer, ProjectPackagePublishInput{PackageID: draft.ID, ExpectedRevision: draft.Revision, PreviewSignature: preview.Signature, ExpiresAt: s.Now().Add(time.Hour), IdempotencyKey: "package-view-notice-publish"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.NoticeRules.BrowseEnabled = true
+	calls := 0
+	s.OnNoticeEvent = func(_ context.Context, notice NoticeEvent) error {
+		calls++
+		if notice.Kind != "project_note_open" || notice.RecipientID != designer.Actor || notice.VisitorKey != "u:101" || notice.ProjectID != project.ID || notice.ContentID != v1.ID || notice.ShareID != delivery.ID || notice.Route != ProjectNoteNoticeRoute {
+			t.Fatalf("wrong notice: %#v", notice)
+		}
+		return nil
+	}
+	if _, err := s.ProjectPackageViewDirectory(ctx, delivery.Token, 101, "package-view-notice-directory", true); err != nil || calls != 0 {
+		t.Fatalf("directory has no version to point at: calls=%d err=%v", calls, err)
+	}
+	if _, err := s.ProjectPackageViewVersion(ctx, delivery.Token, 101, v1.ID, "package-view-notice-version", true); err != nil || calls != 1 {
+		t.Fatalf("version view notice: calls=%d err=%v", calls, err)
+	}
+	if ok, err := s.ProjectNoteNoticeEligible(ctx, "package-view-notice-version", designer.Actor, "owner-a"); err != nil || !ok {
+		t.Fatalf("eligible=%v err=%v", ok, err)
+	}
+	if err := s.ProjectPackageRevoke(ctx, designer, delivery.ID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.ProjectNoteNoticeEligible(ctx, "package-view-notice-version", designer.Actor, "owner-a"); err != nil || ok {
+		t.Fatalf("revoked eligible=%v err=%v", ok, err)
+	}
+}
+
+func TestProjectPackageVersionViewNoticeRollsBackWithItsProjection(t *testing.T) {
+	ctx := context.Background()
+	s, designer, project, v1, _ := projectPackageFixture(t)
+	draft, err := s.ProjectPackageSaveDraft(ctx, designer, ProjectPackageDraftInput{ProjectID: project.ID, VersionIDs: []string{v1.ID}, RecipientIDs: []int64{101}, IdempotencyKey: "package-view-rollback-draft"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, _ := s.ProjectPackagePreview(ctx, designer, draft.ID)
+	delivery, err := s.ProjectPackagePublish(ctx, designer, ProjectPackagePublishInput{PackageID: draft.ID, ExpectedRevision: draft.Revision, PreviewSignature: preview.Signature, ExpiresAt: s.Now().Add(time.Hour), IdempotencyKey: "package-view-rollback-publish"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.NoticeRules.BrowseEnabled = true
+	s.OnNoticeEvent = func(context.Context, NoticeEvent) error { return errors.New("projection unavailable") }
+	if _, err := s.ProjectPackageViewVersion(ctx, delivery.Token, 101, v1.ID, "package-view-rollback", true); err == nil {
+		t.Fatal("projection failure did not roll back the package view")
+	}
+	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
+	if _, ok := rows[projectNoteViewKind+":package-view-rollback"]; ok {
+		t.Fatal("package view committed without notice projection")
+	}
+	if _, ok := rows["notice_event:package-view-rollback"]; ok {
+		t.Fatal("package notice committed without projection")
 	}
 }
 

@@ -45,9 +45,9 @@ func TestNoticeTemplateVisitorIsSingleLineAndTwentyCharacters(t *testing.T) {
 }
 
 func TestNoticeEventPresentationKeepsPrivateNotificationsAndLegacyDelivery(t *testing.T) {
-	for _, kind := range []string{"project_note_open", "project_note_feedback", "project_package_receipt", "project_note_join_request"} {
+	for _, kind := range []string{"project_note_feedback", "project_package_receipt", "project_note_join_request"} {
 		for _, fields := range []map[string]string{{"thing1": "visitor"}, {"thing1": "body"}} {
-			resolver := func(context.Context, int64, string) (tracking.BrowseNoticePresentation, bool, error) {
+			resolver := func(context.Context, int64, string, string) (tracking.BrowseNoticePresentation, bool, error) {
 				t.Fatal("private project must not resolve public browse identities")
 				return tracking.BrowseNoticePresentation{}, false, nil
 			}
@@ -59,10 +59,45 @@ func TestNoticeEventPresentationKeepsPrivateNotificationsAndLegacyDelivery(t *te
 	}
 }
 
+// 方案查看沿用 project_note_open：收件人就是分享者本人，访客昵称已在项目笔记的
+// 隐私告知范围内，所以它和公开内容浏览一样按访客模板外发，其余私人项目提醒不变。
+func TestProjectOpenNoticeFollowsVisitorTemplateAndOtherProjectKindsStayPrivate(t *testing.T) {
+	if !browseNoticeKind("project_note_open") || browseNoticeKind("project_note_feedback") || browseNoticeKind("project_package_receipt") || browseNoticeKind("project_note_join_request") {
+		t.Fatal("only project_note_open joins the visitor template")
+	}
+	for kind, project := range map[string]bool{"project_note_open": true, "project_note_feedback": true, "project_package_receipt": true, "project_note_join_request": true, "browse": false, "collection_directory_browse": false} {
+		if projectNoticeKind(kind) != project {
+			t.Fatalf("kind=%s project=%v", kind, project)
+		}
+	}
+	for _, result := range []struct {
+		name     string
+		eligible bool
+	}{{name: "viewed", eligible: true}, {name: "share revoked", eligible: false}} {
+		t.Run(result.name, func(t *testing.T) {
+			calls := 0
+			resolver := func(_ context.Context, actor int64, kind, eventID string) (tracking.BrowseNoticePresentation, bool, error) {
+				calls++
+				if actor != 42 || kind != "project_note_open" || eventID != "project-view-1" {
+					t.Fatalf("actor=%d kind=%s event=%s", actor, kind, eventID)
+				}
+				return tracking.BrowseNoticePresentation{VisitorName: "张业主", ContentTitle: "张宅方案 V2"}, result.eligible, nil
+			}
+			p, eligible, err := noticeEventPresentation(map[string]string{"thing1": "visitor", "time2": "time"}, resolver)(context.Background(), notification.Event{ID: "project-view-1", Kind: "project_note_open", RecipientID: 42})
+			if err != nil || calls != 1 || eligible != result.eligible {
+				t.Fatalf("presentation=%+v eligible=%v err=%v lookups=%d", p, eligible, err, calls)
+			}
+			if result.eligible && (!p.DeliveryAllowed || p.Body != "张业主浏览了你分享的《张宅方案 V2》") {
+				t.Fatalf("presentation=%+v", p)
+			}
+		})
+	}
+}
+
 func TestNoticeEventPresentationKeepsLegacyBrowseBody(t *testing.T) {
 	for _, kind := range []string{"browse", "collection_directory_browse", "collection_content_browse"} {
 		calls := 0
-		resolver := func(context.Context, int64, string) (tracking.BrowseNoticePresentation, bool, error) {
+		resolver := func(context.Context, int64, string, string) (tracking.BrowseNoticePresentation, bool, error) {
 			calls++
 			return tracking.BrowseNoticePresentation{VisitorName: "新访客", ContentTitle: "内容"}, true, nil
 		}
@@ -85,7 +120,7 @@ func TestNoticeEventPresentationUsesValidatedDetailsAndThreeStates(t *testing.T)
 		{name: "temporary error", err: lookupError},
 	} {
 		t.Run(result.name, func(t *testing.T) {
-			resolver := func(_ context.Context, actor int64, eventID string) (tracking.BrowseNoticePresentation, bool, error) {
+			resolver := func(_ context.Context, actor int64, kind, eventID string) (tracking.BrowseNoticePresentation, bool, error) {
 				if actor != 42 || eventID != "event-actual" {
 					t.Fatalf("actor=%d event=%s", actor, eventID)
 				}
@@ -131,12 +166,13 @@ func TestNoticeTemplateSendRechecksLatestEventBeforeAnyProviderCall(t *testing.T
 		{name: "collection content", kind: "collection_content_browse", eligible: true, want: notification.DeliveryAccepted, calls: 1},
 		{name: "newly revoked", kind: "browse", want: notification.DeliveryCancelled},
 		{name: "temporarily unavailable", kind: "browse", err: errors.New("read unavailable"), want: notification.DeliveryFailed, retry: true},
-		{name: "private project", kind: "project_note_open", eligible: true, want: notification.DeliveryCancelled},
+		{name: "project view", kind: "project_note_open", eligible: true, want: notification.DeliveryAccepted, calls: 1},
+		{name: "project view of revoked share", kind: "project_note_open", want: notification.DeliveryCancelled},
 		{name: "project feedback", kind: "project_note_feedback", eligible: true, want: notification.DeliveryCancelled},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			sender := &browseTemplateSenderStub{}
-			resolver := func(_ context.Context, actor int64, eventID string) (tracking.BrowseNoticePresentation, bool, error) {
+			resolver := func(_ context.Context, actor int64, kind, eventID string) (tracking.BrowseNoticePresentation, bool, error) {
 				if !browseNoticeKind(test.kind) {
 					t.Fatal("private notification reached browse identity resolver")
 				}
@@ -162,7 +198,7 @@ func TestNoticeTemplateSendRechecksLatestEventBeforeAnyProviderCall(t *testing.T
 
 func TestNoticeTemplateLegacyMappingKeepsExistingSourcesAndDoesNotReadProfiles(t *testing.T) {
 	sender := &browseTemplateSenderStub{}
-	resolver := func(context.Context, int64, string) (tracking.BrowseNoticePresentation, bool, error) {
+	resolver := func(context.Context, int64, string, string) (tracking.BrowseNoticePresentation, bool, error) {
 		t.Fatal("legacy mapping should not add profile reads at send time")
 		return tracking.BrowseNoticePresentation{}, false, nil
 	}

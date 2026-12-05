@@ -14,11 +14,27 @@ import (
 	"service/tracking"
 )
 
-type browsePresentationResolver func(context.Context, int64, string) (tracking.BrowseNoticePresentation, bool, error)
+// browsePresentationResolver receives the recipient, the notice kind and the
+// event ID: a project notice follows project ownership, not the my-shares view.
+type browsePresentationResolver func(context.Context, int64, string, string) (tracking.BrowseNoticePresentation, bool, error)
 
+// browseNoticeKind reports notices that name a visitor in the template. An
+// automatic project view reuses project_note_open; its viewer is a confirmed
+// account already covered by the project note privacy notice.
 func browseNoticeKind(kind string) bool {
 	switch kind {
-	case "browse", "collection_directory_browse", "collection_content_browse":
+	case "browse", "collection_directory_browse", "collection_content_browse", "project_note_open":
+		return true
+	default:
+		return false
+	}
+}
+
+// projectNoticeKind reports notices whose recipient scope follows project
+// ownership instead of the recipient's own shares.
+func projectNoticeKind(kind string) bool {
+	switch kind {
+	case "project_note_open", "project_note_feedback", "project_package_receipt", "project_note_join_request":
 		return true
 	default:
 		return false
@@ -62,7 +78,7 @@ func noticeEventPresentation(fields map[string]string, resolve browsePresentatio
 		if resolve == nil {
 			return presentation, false, notification.ErrUnavailable
 		}
-		details, eligible, err := resolve(ctx, event.RecipientID, event.ID)
+		details, eligible, err := resolve(ctx, event.RecipientID, event.Kind, event.ID)
 		if err != nil {
 			log.Printf("[notification] warn operation=browse_presentation event_id=%q error_type=%T", event.ID, err)
 			return presentation, false, err
@@ -113,7 +129,7 @@ func noticeTemplateSend(sender officialaccount.DeliverySender, fields map[string
 			if resolve == nil {
 				return notification.DeliveryResult{Status: notification.DeliveryFailed, Reason: "presentation_unavailable", Retryable: true}
 			}
-			details, eligible, err := resolve(ctx, job.Delivery.RecipientID, job.Notice.EventID)
+			details, eligible, err := resolve(ctx, job.Delivery.RecipientID, job.Notice.Kind, job.Notice.EventID)
 			if err != nil {
 				log.Printf("[notification] warn operation=browse_template event_id=%q error_type=%T", job.Notice.EventID, err)
 				return notification.DeliveryResult{Status: notification.DeliveryFailed, Reason: "presentation_unavailable", Retryable: true}

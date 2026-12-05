@@ -153,3 +153,33 @@ func TestSQLMaterializesPresentationAndMergesLatestFields(t *testing.T) {
 		})
 	}
 }
+
+// A project view notice enters the merge dimension on the SQL store exactly like
+// a browse notice: one merge update and the processed mark, never a second
+// insert or a delivery.
+func TestSQLMergeCoversProjectOpenNotices(t *testing.T) {
+	state := &collectionCancelState{}
+	db := sql.OpenDB(presentationConnector{state: state, merge: true})
+	defer db.Close()
+	store, err := NewSQLStore(db, "tenant-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SetBrowseMergeWindow(time.Hour)
+	event := browseEvent("project-view-new", 42)
+	event.Kind, event.Route, event.ProjectID = "project_note_open", "project_note_share", "project-private-1"
+	if !validEvent(event) {
+		t.Fatal("fixture is not a valid project notice")
+	}
+	if err := store.MaterializeEvent(context.Background(), &EventJob{Event: event, LeaseToken: "lease"}, "official_account", Eligibility{Eligible: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(state.queries) != 2 || !strings.Contains(state.queries[0], "UPDATE mini_notifications SET") {
+		t.Fatalf("project notice did not merge: writes=%v", state.queries)
+	}
+	for _, write := range state.queries {
+		if strings.Contains(write, "mini_notification_deliveries") {
+			t.Fatalf("a merged project notice created a delivery: %s", write)
+		}
+	}
+}

@@ -129,7 +129,7 @@ func registerPhase3Notifications(parent context.Context, public, mini *gin.Route
 			scope tracking.Scope
 			err   error
 		)
-		if event.Kind == "project_note_open" || event.Kind == "project_note_feedback" || event.Kind == "project_package_receipt" || event.Kind == "project_note_join_request" {
+		if projectNoticeKind(event.Kind) {
 			scope, err = loadMiniTrackingMaterialScope(ctx, users.DB, svc.Config.Tenant, event.RecipientID)
 		} else {
 			scope, err = loadMiniTrackingMyScope(ctx, users.DB, svc.Config.Tenant, event.RecipientID)
@@ -156,8 +156,17 @@ func registerPhase3Notifications(parent context.Context, public, mini *gin.Route
 	}
 	// Tracking is configured once at startup, before requests or workers start.
 	svc.NoticeRules.BrowseEnabled = os.Getenv("BROWSE_NOTIFICATIONS_ENABLED") == "true"
-	resolvePresentation := func(ctx context.Context, recipient int64, eventID string) (tracking.BrowseNoticePresentation, bool, error) {
-		scope, err := loadMiniTrackingMyScope(ctx, users.DB, svc.Config.Tenant, recipient)
+	resolvePresentation := func(ctx context.Context, recipient int64, kind, eventID string) (tracking.BrowseNoticePresentation, bool, error) {
+		// Same scope rule as eligibility above: the two lookups of one event must agree.
+		var (
+			scope tracking.Scope
+			err   error
+		)
+		if projectNoticeKind(kind) {
+			scope, err = loadMiniTrackingMaterialScope(ctx, users.DB, svc.Config.Tenant, recipient)
+		} else {
+			scope, err = loadMiniTrackingMyScope(ctx, users.DB, svc.Config.Tenant, recipient)
+		}
 		if err != nil {
 			var denied *tracking.Error
 			if errors.As(err, &denied) && (denied.Status == 401 || denied.Status == 403) {
@@ -222,7 +231,7 @@ func phase3NoticeEligible(ctx context.Context, svc *tracking.Service, event noti
 	if event.Owner != "" && !scope.Allows(event.Owner) {
 		return false, nil
 	}
-	if event.Kind == "project_note_open" || event.Kind == "project_note_feedback" || event.Kind == "project_package_receipt" || event.Kind == "project_note_join_request" {
+	if projectNoticeKind(event.Kind) {
 		return svc.ProjectNoteNoticeEligible(ctx, event.ID, event.RecipientID, scope.Owners...)
 	}
 	return svc.NoticeEligible(ctx, event.ID, event.RecipientID, scope.Owners...)
