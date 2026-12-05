@@ -166,6 +166,15 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 				log.Printf("[甲第助手] 识别平面图工具注册失败: %v", err)
 			}
 		}
+		if enabledTools["create_style"] {
+			styleTool := agent.NewCreateStyleTool()
+			styleTool.StyleRef = func(ctx context.Context, userID int64, attachmentID string) (agent.AttachmentInput, error) {
+				return agentAttachments.Read(ctx, userID, attachmentID)
+			}
+			if err := agentTools.Register(styleTool, agent.CreateStyleToolSpec()); err != nil {
+				log.Printf("[甲第助手] 确定风格工具注册失败: %v", err)
+			}
+		}
 		agentTools.Enable(agent.EnabledToolNames(enabledTools)...)
 		agentRunService := agent.NewRunService(agentRuns, agentModels, agentCipher, agentTools)
 		registerAgentRunRoutes(miniprogramAI.Group("/agent"), agentRunService)

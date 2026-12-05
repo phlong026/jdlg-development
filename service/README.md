@@ -101,6 +101,8 @@ HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SD
 
 识别平面图工具接收拆分文档产出的页面引用与该页的文字层（文字 + 中心百分比坐标），用 `ModelCaller.JSON` 做一次严格 JSON 识别（楼层名、主体区域、每个空间的名称/类别/位置）。M0 实证文字层是必需的：只看图会把「接待区\学习区」误读成器械健身区。模型输出经过代码后处理：排除楼梯/电梯/设备/室外，合并相邻同类的重复框，越界框丢弃；清洗后的结果写入会话任务进展的 plan 分区（按页码覆盖），供后续出彩平与方案文本使用。越权引用、识图失败或记账耗尽时不会写入任务进展。
 
+确定风格工具用一次带记账的严格 JSON 模型调用，把用户指定的风格名、可选的本轮上传参考图和补充要求变成一份风格卡（配色含色值、材质、光线、家具语言、描述），写入会话任务进展的 style 分区。后续所有房间效果图共用同一份风格卡，保证风格统一。参考图只认本轮附件编号，读回时缩成预览；识图失败或预算耗尽不写状态。
+
 官方依据：[SDK v3.108.0](https://github.com/openai/openai-go/releases/tag/v3.108.0)、[文件输入](https://developers.openai.com/api/docs/guides/file-inputs)、[Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[Stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning)。测试使用 fake HTTP transport 与独立 MySQL 数据库，不访问真实模型或供应商密钥。
 
 ## 项目结构
