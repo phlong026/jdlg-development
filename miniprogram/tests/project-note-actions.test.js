@@ -12,7 +12,7 @@ function loadPicker(nativeOverrides = {}) {
   const native = Object.assign({
     showActionSheet: options => options.success({ tapIndex: Number(nativeOverrides.__choice || 0) }),
     chooseMedia: options => options.success({ tempFiles: [{ tempFilePath: '/tmp/photo.jpg', fileType: 'image', size: 10 }] }),
-    chooseMessageFile: options => options.success({ tempFiles: [{ tempFilePath: '/tmp/received.pdf', name: '方案.pdf', fileType: 'pdf', size: 20 }] }),
+    chooseMessageFile: options => options.success({ tempFiles: [{ path: '/tmp/wxfile://received', name: '方案.pdf', type: 'file', size: 20 }] }),
   }, nativeOverrides);
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/project-note-upload-picker.js'), 'utf8'), {
@@ -34,7 +34,7 @@ test('project upload picker keeps native media and filters chat records by entry
     );
   });
   await pending;
-    assert.deepEqual(calls, [['files', [{ tempFilePath: '/tmp/photo.jpg', fileType: 'image', name: 'photo.jpg', entry: 'album', size: 10, thumbTempFilePath: '' }]], ['finish', '']]);
+  assert.deepEqual(calls, [['files', [{ tempFilePath: '/tmp/photo.jpg', fileType: 'image', name: 'photo.jpg', entry: 'album', size: 10, thumbTempFilePath: '' }]], ['finish', '']]);
 });
 
 test('chat record entries pass the selected media kind and extension allowlist', async () => {
@@ -62,6 +62,22 @@ test('chat record entries pass the selected media kind and extension allowlist',
     if (method === 'chooseMessageFile') assert.equal(options.count, 9);
   }
   assert.equal(actions.length, 0, '四项上传入口已在外层完成选择，不应出现二级动作面板');
+});
+
+test('native chat file callback keeps type file and the safe basename', async () => {
+  const uploaded = [];
+  const { native, picker } = loadPicker({
+    chooseMessageFile: options => options.success({
+      tempFiles: [{ path: '/tmp/wxfile://no-suffix', type: 'file', name: '../聊天记录/方案.pdf', size: 30 }],
+    }),
+  });
+  await picker.pickProjectNoteUpload(native, 4, () => true, files => uploaded.push(...files), error => {
+    if (error) throw error;
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(uploaded)), [{
+    tempFilePath: '/tmp/wxfile://no-suffix', fileType: 'file', name: '方案.pdf', entry: 'file',
+    size: 30, thumbTempFilePath: '',
+  }]);
 });
 
 test('project note menu follows graphic notes and exposes permission states', () => {
@@ -97,7 +113,7 @@ test('chat callbacks are judged by entry, returned type and safe basename', asyn
   const accepted = [
     { entry: 'image', fileType: 'image', name: '../现场 图.png', tempFilePath: '/tmp/no-ext', size: 1, expected: 'image' },
     { entry: 'video', fileType: 'video', name: '../../施工.mp4', tempFilePath: '/tmp/no-ext', size: 1, expected: 'video' },
-    { entry: 'file', fileType: 'pdf', name: '../方案.pdf', tempFilePath: '/tmp/wxfile', size: 1, expected: 'document' },
+    { entry: 'file', fileType: 'file', name: '../方案.pdf', tempFilePath: '/tmp/no-suffix', size: 1, expected: 'document' },
   ];
   for (const file of accepted) {
     const page = pageHarness({ uploadProjectNoteMedia: async () => ({ media_id: 'media-ok', kind: file.expected, mime: 'application/pdf' }) });
@@ -200,16 +216,38 @@ test('chat file entry feeds the existing upload queue and accepts a safe documen
   }, {
     showActionSheet: options => options.success({ tapIndex: 3 }),
     chooseMessageFile: options => options.success({
-      tempFiles: [{ tempFilePath: '/tmp/received.pdf', name: '方案.pdf', fileType: 'pdf', size: 1024 }],
+      tempFiles: [{ tempFilePath: '/tmp/received', name: '方案.pdf', fileType: 'file', size: 1024 }],
     }),
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   page.setData({ selectedProject: { project_id: 'project-one' }, note: { note_id: 'note-one', revision: 1 } });
   await page.chooseNoteMedia();
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(uploads, [['project-one', '/tmp/received.pdf']]);
+  assert.deepEqual(uploads, [['project-one', '/tmp/received']]);
   assert.equal(page.data.noteMedia[0].media_id, 'doc-one');
   assert.equal(page.data.noteMedia[0].kind, 'document');
+});
+
+test('a failed chat document retry keeps its validated entry type and original name', async () => {
+  const calls = [];
+  const page = pageHarness({
+    uploadProjectNoteMedia: async (_projectID, filePath, originalName) => {
+      calls.push([filePath, originalName]);
+      if (calls.length === 1) throw Object.assign(new Error('网络异常：timeout'), { networkError: true, errMsg: 'uploadFile:fail timeout' });
+      return { media_id: 'doc-one', kind: 'document', mime: 'application/pdf', title: '方案.pdf' };
+    },
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ selectedProject: { project_id: 'project-one' }, note: { note_id: 'note-one', revision: 1 } });
+  await page.uploadNoteMedia([{ tempFilePath: '/tmp/no-suffix', fileType: 'file', entry: 'file', name: '方案.pdf', size: 1024 }]);
+  assert.deepEqual(calls, [['/tmp/no-suffix', '方案.pdf']]);
+  assert.equal(page.data.mediaUploadFailures[0].entry, 'file');
+
+  await page.retryNoteMediaFailures();
+  assert.deepEqual(calls, [['/tmp/no-suffix', '方案.pdf'], ['/tmp/no-suffix', '方案.pdf']]);
+  assert.equal(page.data.noteMedia[0].media_id, 'doc-one');
+  assert.equal(page.data.noteMedia[0].kind, 'document');
+  assert.equal(page.data.mediaUploadFailures.length, 0);
 });
 
 test('chat document precheck rejects unsupported or oversized files before upload', async () => {

@@ -2944,7 +2944,7 @@ Page({
         }
         // 身份失效导致的失败不计入失败数；未尝试的文件也不会走到这里。
         if (!sameBatch()) break;
-        failures.push({ tempFilePath: file.tempFilePath, fileType: file.fileType || '', thumbTempFilePath: file.thumbTempFilePath || '', name: uploadFileName(file, position), message: uploadFailureMessage(error), statusCode: Number(error && error.statusCode) || 0, networkError: !!(error && error.networkError), errMsg: String(error && error.errMsg || '') });
+        failures.push({ tempFilePath: file.tempFilePath, fileType: file.fileType || '', entry: file.entry || '', thumbTempFilePath: file.thumbTempFilePath || '', name: uploadFileName(file, position), message: uploadFailureMessage(error), statusCode: Number(error && error.statusCode) || 0, networkError: !!(error && error.networkError), errMsg: String(error && error.errMsg || '') });
       }
     }
 
@@ -3005,7 +3005,7 @@ Page({
     if (!failures.length || this.data.busy) return;
     // 单次批量上限 9：历史失败超过 9 项时分轮重试，保证本批 N+M ≤ 9，其余继续作为历史展示。
     const batch = failures.slice(0, 9);
-    return this.uploadNoteMedia(batch.map(item => ({ tempFilePath: item.tempFilePath, fileType: item.fileType, thumbTempFilePath: item.thumbTempFilePath || '', name: item.name || '' })), new Set(batch.map(item => item.tempFilePath)));
+    return this.uploadNoteMedia(batch.map(item => ({ tempFilePath: item.tempFilePath, fileType: item.fileType, entry: item.entry || '', thumbTempFilePath: item.thumbTempFilePath || '', name: item.name || '' })), new Set(batch.map(item => item.tempFilePath)));
   },
   removeNoteMedia(event) {
     if (this.data.bodyReadOnly) return;
