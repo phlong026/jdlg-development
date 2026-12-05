@@ -178,21 +178,11 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	if _, _, err := buildResponsesParams(req); err != nil {
 		return x.inputFailure(err)
 	}
-	connectCtx, connectStop := x.lease.operation(true, 10*time.Second)
-	connection, err := x.p.catalog.Connection(connectCtx, x.state.Selection)
-	connectStop()
+	responder, err := x.responder()
 	if err != nil {
 		if x.lease.userCancel.Load() {
 			return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep(x.modelStage(), "skipped"))
 		}
-		return true, x.park("model_unavailable", time.Minute, false)
-	}
-	factory := x.p.ResponderFactory
-	if factory == nil {
-		factory = func(c ResponsesConnection) (RunResponder, error) { return NewResponsesAdapter(c) }
-	}
-	responder, err := factory(connection)
-	if err != nil || responder == nil {
 		return true, x.park("model_unavailable", time.Minute, false)
 	}
 	x.state.RequestSeq++
@@ -245,6 +235,28 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	return false, err
 }
 
+// responder opens one provider connection for the run's model.
+func (x *runProcessorExecution) responder() (RunResponder, error) {
+	ctx, stop := x.lease.operation(true, 10*time.Second)
+	connection, err := x.p.catalog.Connection(ctx, x.state.Selection)
+	stop()
+	if err != nil {
+		return nil, err
+	}
+	factory := x.p.ResponderFactory
+	if factory == nil {
+		factory = func(c ResponsesConnection) (RunResponder, error) { return NewResponsesAdapter(c) }
+	}
+	responder, err := factory(connection)
+	if err != nil {
+		return nil, err
+	}
+	if responder == nil {
+		return nil, ErrUnavailable
+	}
+	return responder, nil
+}
+
 func runResponseCheckpoint(result *ResponsesResult, err error) *RunResponseCheckpoint {
 	pending := &RunResponseCheckpoint{Status: "failed", Usage: ResponsesUsage{State: "missing"}}
 	if result != nil {
@@ -281,7 +293,12 @@ func runResponseErrorCode(code string) string {
 }
 
 func (x *runProcessorExecution) setUsageRecord() {
-	pending := x.state.Pending
+	x.state.Pending.UsageRecord = x.usageRecordFor(x.state.Pending)
+}
+
+// usageRecordFor is the immutable fact of the run's current request: real
+// tokens when the provider reported them, an explicit unknown otherwise.
+func (x *runProcessorExecution) usageRecordFor(pending *RunResponseCheckpoint) model.AgentModelUsage {
 	catalog := x.state.Selection.Catalog
 	u := model.AgentModelUsage{RunID: x.lease.claim.Run.ID, UserID: x.lease.claim.Run.UserID, RequestSeq: x.state.RequestSeq,
 		ProviderCode: catalog.ProviderCode, ModelID: catalog.ModelID, ResponseID: pending.ResponseID,
@@ -316,7 +333,7 @@ func (x *runProcessorExecution) setUsageRecord() {
 			pending.Error = &ResponsesError{Code: "usage_invalid", RequestStarted: true}
 		}
 	}
-	pending.UsageRecord = u
+	return u
 }
 
 func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
@@ -327,18 +344,8 @@ func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
 	// Only immutable facts from a successfully fenced UsagePending checkpoint
 	// reach Record. It opens its own transaction; no Run row is locked here.
 	if pending.Error == nil || pending.Error.RequestStarted {
-		if x.p.usage == nil {
-			return true, x.park("usage_unavailable", time.Minute, false)
-		}
-		fact := pending.UsageRecord
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(x.lease.parent), 5*time.Second)
-		err := x.p.usage.Record(ctx, &fact)
-		cancel()
-		if x.lease.lost.Load() {
-			return true, model.ErrAgentRunLeaseLost
-		}
-		if err != nil {
-			return true, x.park("usage_unavailable", 5*time.Second, false)
+		if done, err := x.recordUsage(pending.UsageRecord); done {
+			return true, err
 		}
 	}
 	if err := x.lease.fresh(); err != nil {
@@ -414,6 +421,24 @@ func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
 	}
 	x.state.Phase = RunPhaseFinalizing
 	return false, x.save(model.AgentRunCheckpoint{Status: model.AgentRunStatusFinalizing, Stage: "finalize_result", Step: runStandardStep("finalize_result", "running")}, true)
+}
+
+// recordUsage journals one immutable request fact. done is true when the run
+// must stop here: it lost its lease or usage storage is unavailable.
+func (x *runProcessorExecution) recordUsage(fact model.AgentModelUsage) (bool, error) {
+	if x.p.usage == nil {
+		return true, x.park("usage_unavailable", time.Minute, false)
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(x.lease.parent), 5*time.Second)
+	defer cancel()
+	err := x.p.usage.Record(ctx, &fact)
+	if x.lease.lost.Load() {
+		return true, model.ErrAgentRunLeaseLost
+	}
+	if err != nil {
+		return true, x.park("usage_unavailable", 5*time.Second, false)
+	}
+	return false, nil
 }
 
 func (x *runProcessorExecution) finalize() (bool, error) {

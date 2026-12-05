@@ -165,10 +165,25 @@ func (c *RunContextCipher) Open(record model.AgentRunRecord) (*RunExecutionConte
 			return nil, ErrRunContextInvalid
 		}
 	}
+	prices := state.Selection.Catalog
+	bound := func(u model.AgentModelUsage) bool {
+		return u.RunID == record.Run.ID && u.UserID == record.Run.UserID && u.ModelID == record.Run.ModelID && u.ProviderCode == record.Run.ProviderCode &&
+			u.InputPricePerMillion == prices.InputPricePerMillion && u.CachedInputPricePerMillion == prices.CachedInputPricePerMillion &&
+			u.OutputPricePerMillion == prices.OutputPricePerMillion && u.Currency == prices.Currency
+	}
 	if state.Pending != nil {
 		u := state.Pending.UsageRecord
-		prices := state.Selection.Catalog
-		if u.RunID != record.Run.ID || u.UserID != record.Run.UserID || u.RequestSeq != state.RequestSeq || u.ModelID != record.Run.ModelID || u.ProviderCode != record.Run.ProviderCode || u.InputPricePerMillion != prices.InputPricePerMillion || u.CachedInputPricePerMillion != prices.CachedInputPricePerMillion || u.OutputPricePerMillion != prices.OutputPricePerMillion || u.Currency != prices.Currency {
+		// A tool's own model calls move the sequence past the request that
+		// issued the call; only such a run may carry that or an open journal.
+		if !bound(u) || u.RequestSeq > state.RequestSeq || !runExtended(state.Tools) && (u.RequestSeq != state.RequestSeq || state.ToolModelCall != nil) {
+			return nil, ErrRunContextInvalid
+		}
+	}
+	if call := state.ToolModelCall; call != nil {
+		fact := call.Fact
+		if state.Phase != RunPhaseToolPending || state.Pending == nil || !bound(fact) || fact.RequestSeq != state.RequestSeq || fact.RequestSeq <= state.Pending.UsageRecord.RequestSeq ||
+			!responsesSafeID(call.Purpose) || !call.Done && fact.RequestStatus != "usage_unknown" ||
+			fact.RequestStatus == "usage_unknown" && (fact.InputTokens != 0 || fact.OutputTokens != 0 || fact.CachedInputTokens != 0 || fact.EstimatedCostMicroUSD != 0) {
 			return nil, ErrRunContextInvalid
 		}
 	}

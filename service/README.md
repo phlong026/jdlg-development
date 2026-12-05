@@ -87,6 +87,8 @@ HTTP 429 等已知拒绝与请求断流的“结果不确定”分别处理，SD
 | `AGENT_RUNS_PER_USER_DAY` | 20 | 1–100000 | 每人每天的任务数 |
 | `AGENT_WORKER_COUNT` | 2 | 1–8 | 处理任务的 Worker 数 |
 
+工具内部发起的模型调用（识图、定风格等）通过 `ModelCaller` 走同一个流式通道，以严格的 JSON Schema 约束输出，并计入本轮的请求预算。每次请求发送前先在加密上下文里登记一条「用量未知」的事实，返回后换成真实用量再记账；进程崩溃时只会补记这两者之一，不会多记也不会漏记。同步执行的工具按注册表里的时限运行（默认 30 秒，最长 15 分钟）。
+
 官方依据：[SDK v3.108.0](https://github.com/openai/openai-go/releases/tag/v3.108.0)、[文件输入](https://developers.openai.com/api/docs/guides/file-inputs)、[Function calling](https://developers.openai.com/api/docs/guides/function-calling)、[Stateless reasoning](https://developers.openai.com/api/docs/guides/reasoning)。测试使用 fake HTTP transport 与独立 MySQL 数据库，不访问真实模型或供应商密钥。
 
 ## 项目结构

@@ -229,6 +229,7 @@ func (s testToolSteps) toolDefs() []ToolDefinition {
 func (s testToolSteps) Serves(frozen []RunToolDefinition) bool {
 	return toolDefinitionsServed(s.toolDefs(), frozen)
 }
+func (testToolSteps) Timeout(string) time.Duration { return toolDefaultTimeout }
 func (s testToolSteps) StepName(code string) string {
 	name, _, ok := parseRunToolStep(code)
 	if !ok {
@@ -307,6 +308,25 @@ func (f *processorTestFixture) editState(t *testing.T, edit func(*model.AgentRun
 	f.repo.mu.Lock()
 	f.repo.record = r
 	f.repo.mu.Unlock()
+}
+
+// lastSealedState reopens the last encrypted checkpoint, for runs whose final
+// checkpoint no longer carries a context.
+func (f *processorTestFixture) lastSealedState(t *testing.T) *RunExecutionContext {
+	t.Helper()
+	record, _, _ := f.repo.snapshot()
+	for i := len(f.repo.checkpoints) - 1; i >= 0; i-- {
+		if sealed := f.repo.checkpoints[i].ContextCiphertext; sealed != "" {
+			record.Run.ContextCiphertext = sealed
+			state, err := f.cipher.Open(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return state
+		}
+	}
+	t.Fatal("no sealed checkpoint")
+	return nil
 }
 func processorTestResult(n int, text string) *ResponsesResult {
 	output, _ := json.Marshal(map[string]any{"type": "message", "id": fmt.Sprintf("msg_%d", n), "role": "assistant", "status": "completed", "content": []any{map[string]any{"type": "output_text", "text": text, "annotations": []any{}}}})

@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"path"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -95,6 +96,8 @@ func BuildResponsesToolOutput(callID string, output json.RawMessage) (json.RawMe
 	return data, nil
 }
 
+var responsesSchemaName = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
 type responsesToolSchema struct {
 	parameters map[string]any
 	properties map[string]any
@@ -168,6 +171,15 @@ func buildResponsesParams(req ResponsesRequest) (responses.ResponseNewParams, ma
 		params.Tools = append(params.Tools, responses.ToolUnionParam{OfFunction: &responses.FunctionToolParam{
 			Name: tool.Name, Description: openai.String(tool.Description), Strict: openai.Bool(true), Parameters: responsesProviderToolSchema(obj),
 		}})
+	}
+	if len(req.OutputSchema) > 0 {
+		// Strict structured output for metered calls made from inside a tool.
+		schema, err := responsesJSONObject(req.OutputSchema, 16<<10)
+		if err != nil || len(req.Tools) > 0 || !responsesSchemaName.MatchString(req.SchemaName) || schema["type"] != "object" || schema["additionalProperties"] != false {
+			return bad("invalid_input")
+		}
+		params.Text = responses.ResponseTextConfigParam{Format: responses.ResponseFormatTextConfigUnionParam{OfJSONSchema: &responses.ResponseFormatTextJSONSchemaConfigParam{
+			Name: req.SchemaName, Schema: schema, Strict: openai.Bool(true)}}}
 	}
 	input := make(responses.ResponseInputParam, 0, len(req.InputItems))
 	budget := responsesInputBudget{raw: len(req.Instructions)}

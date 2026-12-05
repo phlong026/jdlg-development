@@ -435,3 +435,36 @@ func TestAgentRunProcessorMySQLChildRecoveryAndCancellation(t *testing.T) {
 		})
 	}
 }
+
+// A tool's own model calls must pass the real state machine and land in the
+// same usage journal as the main loop's requests.
+func TestAgentRunProcessorMySQLMetersToolModelCalls(t *testing.T) {
+	plan := newLLMJSONTestLeaf(1)
+	db, repo, _, worker, receipt := runMySQLFixture(t, llmJSONTestRegistry(t, plan))
+	var main, internal atomic.Int32
+	worker.ResponderFactory = func(ResponsesConnection) (RunResponder, error) {
+		return runMySQLResponder(func(_ context.Context, request ResponsesRequest, _ func(string) error) (*ResponsesResult, error) {
+			if len(request.OutputSchema) > 0 {
+				internal.Add(1)
+				return runMySQLResult(`{"rooms":["主卧"]}`), nil
+			}
+			if main.Add(1) == 1 {
+				return processorTestCallResult(1, "analyze_plan", `{"page":1}`), nil
+			}
+			return runMySQLResult("已识别"), nil
+		}), nil
+	}
+	if claimed, err := worker.RunOnce(context.Background()); err != nil || !claimed {
+		t.Fatalf("claimed=%v err=%v", claimed, err)
+	}
+	r, err := repo.Find(context.Background(), 1, receipt.TaskNo)
+	if err != nil || r.Run.Status != model.AgentRunStatusCompleted || plan.calls != 1 || len(plan.errs) != 1 || plan.errs[0] != nil {
+		t.Fatalf("run with a metered tool call: status=%s code=%s calls=%d errs=%v err=%v", r.Run.Status, r.Run.ErrorCode, plan.calls, plan.errs, err)
+	}
+	// Two main-loop requests and the tool's one, each 100 input and 20 output tokens at 176 micro-USD.
+	var rows int
+	if err := db.QueryRow("SELECT COUNT(*) FROM agent_model_usage WHERE run_id=?", r.Run.ID).Scan(&rows); err != nil || rows != 3 ||
+		main.Load() != 2 || internal.Load() != 1 || r.Run.InputTokens != 300 || r.Run.OutputTokens != 60 || r.Run.EstimatedCostMicroUSD != 528 {
+		t.Fatalf("usage not journaled once per request: rows=%d main=%d internal=%d tokens=%d/%d cost=%d err=%v", rows, main.Load(), internal.Load(), r.Run.InputTokens, r.Run.OutputTokens, r.Run.EstimatedCostMicroUSD, err)
+	}
+}

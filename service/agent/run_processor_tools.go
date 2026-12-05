@@ -94,6 +94,10 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	if err := x.lease.fresh(); err != nil {
 		return true, err
 	}
+	// A tool that was interrupted mid model call has its request journaled first.
+	if done, err := x.settleToolModelCall(); done {
+		return true, err
+	}
 	call := &x.state.Pending.ToolCalls[x.state.ToolIndex]
 	if x.lease.userCancel.Load() && !call.Started && call.ChildTaskNo == "" {
 		return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", x.toolStep("skipped"))
@@ -133,10 +137,15 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	claim.Run.ContextCiphertext = ""
 	invocation := ToolInvocation{Claim: claim, ExecutionID: *step.ToolCallID,
 		Call:        ToolCall{CallID: call.CallID, Name: call.Name, OutputItemID: call.OutputItemID, Arguments: append(json.RawMessage(nil), call.Arguments...)},
-		ChildTaskNo: call.ChildTaskNo, AttachmentIDs: ids, SourceArtifactID: x.state.SourceArtifactID, CancelRequested: x.lease.userCancel.Load()}
+		ChildTaskNo: call.ChildTaskNo, AttachmentIDs: ids, SourceArtifactID: x.state.SourceArtifactID, CancelRequested: x.lease.userCancel.Load(),
+		Model: &runModelCaller{x: x}}
 	// Once cancellation is already known, allow the runtime to reconcile/cancel
 	// its actual child. Cancelling this operation immediately would strand it.
-	ctx, stop := x.lease.operation(!invocation.CancelRequested, 30*time.Second)
+	timeout := x.p.tools.Timeout(call.Name)
+	if timeout <= 0 {
+		timeout = toolDefaultTimeout
+	}
+	ctx, stop := x.lease.operation(!invocation.CancelRequested, timeout)
 	outcome, err := x.p.tools.Advance(ctx, invocation)
 	stop()
 	if x.lease.lost.Load() {

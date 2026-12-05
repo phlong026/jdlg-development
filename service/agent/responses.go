@@ -53,6 +53,10 @@ type ResponsesRequest struct {
 	InputItems      []json.RawMessage `json:"-"`
 	Tools           []ToolDefinition  `json:"-"`
 	MaxOutputTokens int64             `json:"-"`
+	// OutputSchema asks for strict JSON output shaped by it. Such a request
+	// carries no tools and never streams to the user.
+	OutputSchema json.RawMessage `json:"-"`
+	SchemaName   string          `json:"-"`
 }
 
 // ToolDefinition declares a server-owned schema. The adapter never executes it.

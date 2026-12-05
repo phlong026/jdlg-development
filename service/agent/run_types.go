@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"service/model"
 )
@@ -85,6 +86,17 @@ type RunExecutionContext struct {
 	ToolsClosed  bool                   `json:"tools_closed,omitempty"`
 	Pending      *RunResponseCheckpoint `json:"pending,omitempty"`
 	VisibleText  string                 `json:"visible_text"`
+	// ToolModelCall journals a model request made from inside a tool.
+	ToolModelCall *RunToolModelCall `json:"tool_model_call,omitempty"`
+}
+
+// RunToolModelCall is written before a tool's model request is sent, holding
+// the unknown-usage fact, and again with the real fact once it returns. A
+// crash can therefore only backfill one of those two, never a third.
+type RunToolModelCall struct {
+	Purpose string                `json:"purpose"`
+	Fact    model.AgentModelUsage `json:"fact"`
+	Done    bool                  `json:"done"`
 }
 
 type RunModelCatalog interface {
@@ -114,6 +126,24 @@ type ToolInvocation struct {
 	AttachmentIDs    []string
 	SourceArtifactID string
 	CancelRequested  bool
+	// Model meters the tool's own model requests against the run.
+	Model ModelCaller
+}
+
+// ModelCaller lets a tool make metered model requests on behalf of its run.
+type ModelCaller interface {
+	// JSON performs one request whose answer must be JSON shaped by the strict
+	// schema. Nothing is sent once the run's request budget is spent.
+	JSON(ctx context.Context, call ModelJSONCall) (json.RawMessage, error)
+}
+
+type ModelJSONCall struct {
+	Purpose         string // 记账用的用途名，如 analyze_plan
+	SchemaName      string
+	Schema          json.RawMessage
+	Instructions    string
+	Input           []json.RawMessage
+	MaxOutputTokens int64
 }
 
 // Tool is one capability the model can call. A05 must check the fresh
@@ -136,10 +166,12 @@ type ToolRuntime interface {
 	Tool
 	StepNamer
 	Serves(frozen []RunToolDefinition) bool
+	// Timeout bounds one Advance of the named tool; 0 selects the default.
+	Timeout(name string) time.Duration
 }
 
-// A completed outcome must carry a JSON output for the model; a child-task
-// tool must also bring back its task number.
+// ToolOutcome is one Advance result. A completed outcome must carry a JSON
+// output for the model; a child-task tool must also bring back its task number.
 type ToolOutcome struct {
 	Status       string // pending/completed/failed/cancelled
 	ChildTaskNo  string

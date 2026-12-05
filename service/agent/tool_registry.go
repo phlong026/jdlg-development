@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 )
 
@@ -21,12 +22,20 @@ var (
 // three fixed steps plus at most 13 tool calls.
 const runMaxToolSteps = 13
 
+// toolDefaultTimeout bounds one Advance of a tool that sets no timeout;
+// toolMaxTimeout is the longest any tool call may block a worker.
+const (
+	toolDefaultTimeout = 30 * time.Second
+	toolMaxTimeout     = 15 * time.Minute
+)
+
 var runToolName = regexp.MustCompile(`^[a-z][a-z0-9_]{2,31}$`)
 
 // ToolSpec describes a registered tool beyond its model-facing definition.
 type ToolSpec struct {
-	Label      string // 步骤在执行进度里显示的中文名
-	ChildTasks bool   // 工具经子任务执行，完成时必须带回子任务号
+	Label      string        // 步骤在执行进度里显示的中文名
+	ChildTasks bool          // 工具经子任务执行，完成时必须带回子任务号
+	Timeout    time.Duration // 单次 Advance 的操作时限，零表示默认 30 秒
 }
 
 type registeredTool struct {
@@ -57,7 +66,8 @@ func (r *ToolRegistry) Register(runtime Tool, spec ToolSpec) error {
 		return ErrToolDefinition
 	}
 	def, label := defs[0], spec.Label
-	if !runToolName.MatchString(def.Name) || label == "" || strings.TrimSpace(label) != label || !utf8.ValidString(label) || utf8.RuneCountInString(label) > 16 {
+	if !runToolName.MatchString(def.Name) || label == "" || strings.TrimSpace(label) != label || !utf8.ValidString(label) || utf8.RuneCountInString(label) > 16 ||
+		spec.Timeout < 0 || spec.Timeout > toolMaxTimeout || spec.Timeout > 0 && spec.Timeout < time.Second {
 		return ErrToolDefinition
 	}
 	// Reuse the request boundary's strict-schema rules so a registered tool
@@ -134,6 +144,20 @@ func (r *ToolRegistry) StepName(code string) string {
 		return tool.spec.Label
 	}
 	return ""
+}
+
+// Timeout returns how long one Advance of the named tool may take.
+func (r *ToolRegistry) Timeout(name string) time.Duration {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	tool := r.lookup(name)
+	if tool == nil {
+		return 0
+	}
+	if tool.spec.Timeout > 0 {
+		return tool.spec.Timeout
+	}
+	return toolDefaultTimeout
 }
 
 func (r *ToolRegistry) Advance(ctx context.Context, in ToolInvocation) (ToolOutcome, error) {
