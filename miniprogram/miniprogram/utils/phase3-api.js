@@ -171,6 +171,7 @@ async function getSharedProjectNoteMediaPlayback(token, id, identity, versionID)
 function openSharedProjectNote(token, eventID, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/open'), 'POST', { event_id: eventID, acknowledged: true, version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
 function addSharedProjectNoteFeedback(token, text, key, satisfaction, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/feedback'), 'POST', { text, idempotency_key: key, satisfaction: satisfaction || '', version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
 function confirmSharedProjectNote(token, key, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/confirm'), 'POST', { idempotency_key: key, version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
+function setSharedProjectNoteLike(token, active, key, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/like'), 'POST', { active: !!active, idempotency_key: key, version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
 
 function downloadProjectNoteFile(path, timeout, message) {
   return new Promise((resolve, reject) => wx.downloadFile({
@@ -328,7 +329,7 @@ module.exports = {
   listProjectNoteMembers, listProjectNoteVersionShares, revokeProjectNoteMember,
   setProjectNoteConfirmer, copyProjectNote, deleteProjectNoteProject, deleteProjectNote, createProjectNote, saveProjectNote, freezeProjectNoteVersion, createProjectNoteShare,
   revokeProjectNoteShare, resolveProjectNoteFeedback, getSharedProjectNote, openSharedProjectNote,
-  addSharedProjectNoteFeedback, confirmSharedProjectNote, downloadSharedProjectNoteMedia, getSharedProjectNoteMediaPlayback,
+  addSharedProjectNoteFeedback, confirmSharedProjectNote, setSharedProjectNoteLike, downloadSharedProjectNoteMedia, getSharedProjectNoteMediaPlayback,
   uploadProjectNoteMedia,
   getProjectNoteVersion, downloadProjectNoteMedia, downloadProjectNoteWord, downloadSharedProjectNoteWord,
   listNativeReferenceCandidates, listNativeReferences, saveNativeReference, deleteNativeReference, getNativeReferenceTarget,

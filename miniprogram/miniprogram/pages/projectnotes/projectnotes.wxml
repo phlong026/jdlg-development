@@ -1,14 +1,15 @@
 <block wx:if="{{__profileAccessMounted}}">
 <import src="/components/project-note-document/note-document.wxml" />
+<wxs src="./projectnotes.wxs" module="layout" />
 <navigation-bar title="{{navigationTitle}}" variant="workbench" back="{{true}}" custom-back="{{true}}" bind:back="handleBack" background="#fbfaf7" />
-<view class="page {{pageView === 'editor' ? 'page-editor' : ''}} {{pageView === 'detail' ? 'page-detail' : ''}} {{pageView === 'create' ? 'page-create' : ''}} {{pageView === 'list' ? 'page-list' : ''}}">
+<view class="page {{pageView === 'editor' ? 'page-editor' : ''}} {{pageView === 'editor' && noteLayout !== 'legacy' ? 'page-editor-layout' : ''}} {{pageView === 'detail' ? 'page-detail' : ''}} {{pageView === 'create' ? 'page-create' : ''}} {{pageView === 'list' ? 'page-list' : ''}}">
   <view wx:if="{{loading || authorizationLoading}}" class="state">正在加载…</view>
   <view wx:elif="{{loginRequired}}" class="state"><text>登录后管理项目</text><button class="primary state-action" bindtap="goLogin">去登录</button></view>
   <view wx:elif="{{authorizationDenied}}" class="state"><text>{{authorization.title || '设计师工作台暂不可用'}}</text><text class="workbench-authorization-message">{{authorization.message || error || '请联系平台管理员重新授权。'}}</text><button class="secondary state-action" bindtap="retryProjectAccess">重新检查授权</button></view>
   <view wx:elif="{{projectLoadFailed}}" class="state"><text>{{error}}</text><button class="secondary state-action" bindtap="retryProjectAccess">重新加载</button></view>
   <view wx:elif="{{accessRecheckRequired}}" class="state"><text>{{notice}}</text><button class="secondary state-action" bindtap="retryProjectAccess">重新加载</button></view>
   <block wx:else>
-    <view wx:if="{{authorization.allowed}}" class="workbench-authorization-line">{{authorization.organization_name}} · 有效期至 {{authorization.expires_text}}</view>
+    <view wx:if="{{authorization.allowed && (pageView !== 'editor' || noteLayout === 'legacy')}}" class="workbench-authorization-line">{{authorization.organization_name}} · 有效期至 {{authorization.expires_text}}</view>
     <view wx:if="{{error && pageView !== 'editor'}}" class="alert error">{{error}}</view><view wx:if="{{notice && pageView !== 'editor'}}" class="alert success">{{notice}}</view><view wx:if="{{truncationNotice && !shareManagementMode}}" class="alert warning">{{truncationNotice}}</view><view wx:if="{{historyNotice}}" class="alert warning">{{historyNotice}}</view>
 
     <block wx:if="{{pageView === 'list'}}">
@@ -45,12 +46,75 @@
       <view class="detail-actions"><button class="detail-action-row" bindtap="openProjectPackage"><text>分享资料</text><view><text class="menu-meta">{{packageDeliveryCount === null ? '' : packageDeliveryCount + ' 次交付'}}</text><text class="arrow small">›</text></view></button><button class="detail-action-row" bindtap="openFeedbackHistory"><text>客户反馈</text><view><text class="menu-meta">{{pendingFeedbackCount === null ? '' : (pendingFeedbackCount ? pendingFeedbackCount + ' 条待处理' : '无待处理')}}</text><text class="arrow small">›</text></view></button><button class="detail-action-row" bindtap="toggleProjectManagement"><text>更多</text><view><text class="menu-meta">成员、历史、导出</text><text class="arrow small">›</text></view></button></view>
       <view wx:if="{{projectManagementOpen}}" class="management-sheet-mask" bindtap="toggleProjectManagement"><view class="management-sheet" catchtap="stopPropagation"><view class="sheet-handle"></view><view class="sheet-head"><text>项目更多</text><button class="sheet-close" bindtap="toggleProjectManagement">×</button></view><button class="sheet-row" bindtap="openVersionHistory"><mini-icon name="file" size="42rpx" color="#4b3421" /><view><text>历史版本</text></view><text class="arrow">›</text></button><button class="sheet-row" bindtap="openMembers"><mini-icon name="usergroup" size="42rpx" color="#4b3421" /><view><text>项目成员</text></view><text wx:if="{{activeMemberCount !== null}}" class="sheet-meta">{{activeMemberCount}} 人</text><text class="arrow">›</text></button><button class="sheet-row" bindtap="openHistory"><mini-icon name="order-list" size="42rpx" color="#4b3421" /><view><text>项目记录</text></view><text class="arrow">›</text></button><button class="sheet-row" bindtap="openLatestVersionForExport" disabled="{{!versionChoices.length}}"><mini-icon name="share-up" size="42rpx" color="#4b3421" /><view><text>导出方案</text><text class="sheet-help">{{versionChoices.length ? '选择版本后导出 Word' : '暂无固定版本'}}</text></view><text class="arrow">›</text></button><button class="sheet-cancel" bindtap="toggleProjectManagement">取消</button></view></view>
       <view class="detail-dock"><button class="primary" bindtap="startNewNote" disabled="{{busy}}">新建笔记</button></view>
+      <view wx:if="{{noteCreateSheetOpen}}" class="create-mask" catchtap="closeCreateNoteSheet"><view class="create-sheet" catchtap="stopPropagation"><view class="create-handle"></view><view class="create-sheet-head"><text>新建笔记</text><button bindtap="closeCreateNoteSheet" aria-label="关闭新建笔记面板">×</button></view><view class="create-primary"><button class="create-choice" data-kind="gallery" bindtap="createNoteWithKind"><mini-icon name="image" size="60rpx" color="#49331f" /><text>图文笔记</text></button><button class="create-choice" data-kind="video" bindtap="createNoteWithKind"><mini-icon name="video" size="60rpx" color="#49331f" /><text>视频笔记</text></button></view><button class="create-cancel" bindtap="closeCreateNoteSheet">取消</button></view></view>
     </block>
 
     <block wx:elif="{{pageView === 'editor' && selectedProject}}">
-      <view class="editor-context"><text class="editor-project">{{selectedProject.name}}</text><view class="editor-context-actions"><button class="text-button" bindtap="{{editorMode === 'edit' ? 'previewNote' : 'editNote'}}" disabled="{{busy || !noteTitle || (!bodyReadOnly && !noteBody)}}">{{editorMode === 'edit' ? '预览' : '编辑'}}</button><button wx:if="{{note && !historyMode}}" class="text-button" bindtap="openNoteMore" disabled="{{busy}}">更多</button></view></view>
-      <view wx:if="{{note && notes.length > 1 && editorMode === 'edit'}}" class="editor-head"><picker range="{{notes}}" range-key="title" value="{{noteIndex}}" bindchange="selectNote" disabled="{{busy}}"><view class="picker note-picker">切换笔记 · {{note.title}}</view></picker></view>
-      <block wx:if="{{editorMode === 'edit'}}">
+      <view wx:if="{{noteLayout === 'legacy'}}" class="editor-context"><text class="editor-project">{{selectedProject.name}}</text><view class="editor-context-actions"><button class="text-button" bindtap="{{editorMode === 'edit' ? 'previewNote' : 'editNote'}}" disabled="{{busy || !noteTitle || (!bodyReadOnly && !noteBody)}}">{{editorMode === 'edit' ? '预览' : '编辑'}}</button><button wx:if="{{note && !historyMode}}" class="text-button" bindtap="openNoteMore" disabled="{{busy}}">更多</button></view></view>
+      <view wx:if="{{noteLayout === 'legacy' && note && notes.length > 1 && editorMode === 'edit'}}" class="editor-head"><picker range="{{notes}}" range-key="title" value="{{noteIndex}}" bindchange="selectNote" disabled="{{busy}}"><view class="picker note-picker">切换笔记 · {{note.title}}</view></picker></view>
+      <!-- 图文 / 视频笔记布局：素材区在上，标题、说明在后，交互与内容创作一致。 -->
+      <block wx:if="{{editorMode === 'edit' && noteLayout !== 'legacy'}}">
+        <view wx:if="{{error}}" class="alert error editor-alert">{{error}}</view>
+        <view wx:if="{{mediaUploadFailures.length}}" class="material-errors"><text wx:for="{{mediaUploadFailures}}" wx:key="tempFilePath" class="media-failure-line">{{item.name}}：{{item.message}}</text><button class="text-button" bindtap="retryNoteMediaFailures" disabled="{{busy}}">{{mediaRetryLabel}}</button></view>
+        <view wx:if="{{mediaPermissionDenied}}" class="material-errors"><button class="text-button" bindtap="openMediaSettings">去设置开启权限</button></view>
+        <!-- 图文笔记：图片条，「+」固定在右端。 -->
+        <block wx:if="{{noteLayout === 'gallery'}}">
+        <view class="gallery-strip">
+          <scroll-view class="gallery-thumbs" scroll-x enhanced show-scrollbar="{{false}}" scroll-left="{{galleryScrollLeft}}" bindscroll="galleryDragScroll" bindtouchmove="moveGalleryDrag" bindtouchend="finishGalleryDrag" bindtouchcancel="cancelGalleryDrag">
+            <view class="gallery-thumb-row">
+              <view wx:for="{{layout.images(noteMedia)}}" wx:for-item="pic" wx:key="media_id" class="gallery-thumb {{index === 0 ? 'is-cover' : ''}} {{index === galleryDragFrom ? 'gallery-dragging' : galleryDragFrom >= 0 ? 'gallery-reordering' : ''}}" style="{{galleryDragFrom >= 0 ? 'transform: translateX(' + (index === galleryDragFrom ? galleryDragOffset : galleryShifts[index] || 0) + 'px);' : ''}}">
+                <button class="gallery-image-button" data-media-id="{{pic.media_id}}" data-id="{{pic.media_id}}" bindtouchstart="startGalleryTouch" bindtap="openImage" bindlongpress="beginGalleryDrag" aria-label="查看第{{index + 1}}张图片">
+                  <image wx:if="{{pic.local_path}}" src="{{pic.local_path}}" mode="aspectFill" data-id="{{pic.media_id}}" binderror="noteMediaLoadError" />
+                  <view wx:else class="gallery-thumb-placeholder" data-id="{{pic.media_id}}" catchtap="retryNoteMediaPreview"><mini-icon name="image" size="34rpx" color="#918477" /></view>
+                  <text wx:if="{{index === 0}}" class="cover-mark">封面</text>
+                </button>
+                <button wx:if="{{galleryDragFrom < 0}}" class="gallery-image-actions" data-media-id="{{pic.media_id}}" catchtap="openNoteImageActions" disabled="{{busy}}" aria-label="第{{index + 1}}张图片的更多操作"><text>⋯</text></button>
+              </view>
+            </view>
+          </scroll-view>
+          <button wx:if="{{!bodyReadOnly}}" class="gallery-add-tile" bindtap="chooseNoteImages" disabled="{{busy || galleryDragFrom >= 0}}" aria-label="添加图片"><text class="gallery-add-plus" aria-hidden="{{true}}">+</text></button>
+        </view>
+        <view wx:if="{{layout.images(noteMedia).length > 1}}" class="gallery-meta"><text>长按图片拖动排序</text></view>
+        <block wx:if="{{noteImageCaptionID}}">
+          <view wx:for="{{layout.images(noteMedia)}}" wx:for-item="pic" wx:key="media_id" wx:if="{{pic.media_id === noteImageCaptionID}}" class="gallery-caption-editor">
+            <text class="gallery-caption-label">第{{index + 1}}张图</text>
+            <input class="caption-input" value="{{pic.caption}}" data-id="{{pic.media_id}}" bindinput="setNoteImageCaption" maxlength="80" placeholder="图片说明（选填）" bindkeyboardheightchange="onNoteKeyboardHeight" />
+            <button class="text-button" bindtap="closeNoteImageCaption">完成</button>
+          </view>
+        </block>
+        </block>
+        <!-- 视频笔记：只放 1 个视频；封面图只当视频的画面，不进正文。 -->
+        <block wx:if="{{noteLayout === 'video'}}">
+          <view class="video-card-row">
+            <view class="video-card" data-id="{{layout.videoId(noteMedia)}}" bindtap="openNoteVideo" bindlongpress="removeNoteVideo" aria-label="播放视频，长按移除">
+              <image wx:if="{{layout.videoPoster(noteMedia)}}" class="video-card-poster" src="{{layout.videoPoster(noteMedia)}}" mode="aspectFill" />
+              <view class="video-card-play" aria-hidden="{{true}}">▶</view>
+              <button wx:if="{{!bodyReadOnly}}" class="video-cover-button" catchtap="chooseNoteVideoCover" catchlongpress="stopPropagation" disabled="{{busy}}" aria-label="设置视频封面">封面</button>
+            </view>
+            <view class="video-swap">
+              <button wx:if="{{!bodyReadOnly}}" class="gallery-add-tile video-add-tile" bindtap="chooseNoteVideo" disabled="{{busy}}" aria-label="添加或更换视频"><text class="gallery-add-plus" aria-hidden="{{true}}">+</text></button>
+              <text wx:if="{{layout.videoId(noteMedia)}}" class="video-swap-hint">更换视频</text>
+            </view>
+          </view>
+          <view class="gallery-meta"><text>视频笔记只放 1 个视频</text></view>
+        </block>
+        <view wx:if="{{noteLayout === 'gallery'}}" class="layout-files">
+          <text class="layout-label">文件 {{layout.files(noteMedia).length}}</text>
+          <view class="layout-file-row">
+            <button wx:for="{{layout.files(noteMedia)}}" wx:for-item="file" wx:key="media_id" class="layout-file-tile" data-id="{{file.media_id}}" bindtap="openNoteDocument" bindlongpress="removeNoteMedia" disabled="{{busy}}" aria-label="打开{{file.title || '文档'}}，长按移除"><mini-icon name="file" size="30rpx" color="#9b6b39" /><text class="layout-file-name">{{file.title || '文档'}}</text><text class="document-kind">{{file.kind_label || '文档'}}</text></button>
+            <button wx:if="{{!bodyReadOnly}}" class="layout-file-add" bindtap="chooseNoteDocument" disabled="{{busy}}" aria-label="添加文件"><mini-icon name="file" size="30rpx" color="#9b6b39" /><text>+ 文件</text></button>
+          </view>
+        </view>
+        <view class="layout-title-row">
+          <input class="title-input" value="{{noteTitle}}" bindinput="setNoteTitle" bindkeyboardheightchange="onNoteKeyboardHeight" maxlength="80" placeholder="一层平面方案说明" />
+          <text wx:if="{{noteDirty}}" class="layout-dirty">未保存</text>
+        </view>
+        <view class="layout-desc">
+          <view class="layout-desc-head"><text class="layout-label">说明</text><button wx:if="{{!bodyReadOnly}}" class="text-button" bindtap="openNoteAIWriting" disabled="{{busy}}"><mini-icon name="edit" size="28rpx" color="#806345" /><text>AI 辅助</text></button></view>
+          <textarea class="layout-desc-input" value="{{noteBody}}" bindinput="setNoteBody" bindfocus="focusNoteBody" bindblur="onNoteBodyBlur" bindkeyboardheightchange="onNoteKeyboardHeight" cursor-spacing="140" maxlength="8000" auto-height placeholder="写点设计说明" />
+        </view>
+      </block>
+      <block wx:elif="{{editorMode === 'edit'}}">
         <view wx:if="{{error}}" class="alert error editor-alert">{{error}}</view><view wx:if="{{notice && notice !== '笔记已保存。'}}" class="alert success editor-alert">{{notice}}</view>
         <view class="editor-sheet">
           <text class="editor-save-state">{{noteDirty ? '未保存' : (note ? '已保存' : '尚未保存')}}</text>
@@ -108,8 +172,23 @@
         <view wx:else class="paper note-preview-paper"><template wx:if="{{previewPresentation}}" is="content-presentation" data="{{view: previewPresentation, tracking: false, mediaErrors: previewMediaErrors, videoStarted: previewVideoStarted}}" /><template wx:else is="note-document" data="{{format: previewBodyFormat, body: previewBody, blocks: previewBlocks, media: previewMedia, groups: previewMediaGroups, galleryPositions: galleryPositions, allowAttachments: false, suppressUnavailableAttachments: true}}" /><view wx:if="{{previewDocuments.length}}" class="preview-attachments"><text class="section-title">附件</text><view class="attachment-strip"><button wx:for="{{previewDocuments}}" wx:key="media_id" class="attachment-document" data-id="{{item.media_id}}" bindtap="openNoteDocument" disabled="{{busy}}"><text class="document-name">{{item.title || '文档'}}</text><text class="document-kind">{{item.kind_label || '文档'}}</text></button></view></view></view>
       </block>
 
-      <view wx:if="{{keyboardHeight === 0}}" class="editor-dock">
+      <view wx:if="{{keyboardHeight === 0 && noteLayout === 'legacy'}}" class="editor-dock">
         <button wx:if="{{!note}}" class="secondary" bindtap="createProjectNote" loading="{{busy}}" disabled="{{busy || !noteTitle || !noteBody}}">保存笔记</button><button wx:else class="secondary" bindtap="saveProjectNote" loading="{{busy}}" disabled="{{busy || !noteTitle || (!bodyReadOnly && !noteBody)}}">保存笔记</button><button wx:if="{{noteSendReady && activeShare && activeShare.share_token && frozenVersion && frozenVersion.note_id === note.note_id && activeShare.version_id === frozenVersion.version_id}}" class="primary" open-type="share" data-kind="note-send" disabled="{{busy}}">发给客户</button><button wx:else class="primary" bindtap="prepareProjectNoteSend" loading="{{busy}}" disabled="{{busy || !noteTitle || (!bodyReadOnly && !noteBody)}}">准备发送</button>
+      </view>
+      <!-- 图文/视频笔记布局的底部栏：第一行更多、预览、保存，第二行准备发送；不能发送时在按钮下方说明缺什么。 -->
+      <view wx:if="{{keyboardHeight === 0 && noteLayout !== 'legacy'}}" class="editor-dock layout-dock">
+        <view class="layout-dock-row">
+          <button wx:if="{{note && !historyMode}}" class="text-button" bindtap="openNoteMore" disabled="{{busy}}" aria-label="更多笔记操作"><mini-icon name="more" size="30rpx" color="#80572f" /><text>更多</text></button>
+          <button class="secondary" bindtap="{{editorMode === 'edit' ? 'previewNote' : 'editNote'}}" disabled="{{busy || !noteTitle || !noteBody}}">{{editorMode === 'edit' ? '预览笔记' : '编辑'}}</button>
+          <button wx:if="{{!note}}" class="secondary" bindtap="createProjectNote" loading="{{busy}}" disabled="{{busy || !noteTitle || !noteBody}}">保存笔记</button><button wx:else class="secondary" bindtap="saveProjectNote" loading="{{busy}}" disabled="{{busy || !noteTitle || !noteBody}}">保存笔记</button>
+        </view>
+        <block wx:if="{{noteSendReady && activeShare && activeShare.share_token && frozenVersion && frozenVersion.note_id === note.note_id && activeShare.version_id === frozenVersion.version_id}}">
+          <button class="primary" open-type="share" data-kind="note-send" disabled="{{busy}}">发给客户</button>
+        </block>
+        <block wx:else>
+          <button class="primary" bindtap="prepareProjectNoteSend" loading="{{busy}}" disabled="{{busy || noteSendBlocked}}">准备发送</button>
+          <text wx:if="{{noteSendBlocked}}" class="layout-send-blocked">{{noteSendBlocked}}</text>
+        </block>
       </view>
     </block>
 

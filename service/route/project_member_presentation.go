@@ -3,6 +3,7 @@ package route
 import (
 	"context"
 	"database/sql"
+	"log"
 	"strings"
 
 	"service/model"
@@ -22,6 +23,22 @@ type projectNoteConfirmationPresentation struct {
 	tracking.ProjectNoteConfirmation
 	DisplayName string `json:"display_name"`
 	Avatar      string `json:"avatar,omitempty"`
+}
+
+// 评论作者的昵称和头像只在出口补，不写进存储的反馈记录。
+type projectNoteCommentAuthor struct {
+	Nickname string `json:"nickname"`
+	Avatar   string `json:"avatar,omitempty"`
+}
+
+type projectNoteFeedbackPresentation struct {
+	tracking.ProjectNoteFeedback
+	Author projectNoteCommentAuthor `json:"author"`
+}
+
+type projectNoteShareViewPresentation struct {
+	tracking.ProjectNoteShareView
+	Feedbacks []projectNoteFeedbackPresentation `json:"feedbacks"`
 }
 
 type projectNoteProjectDetailPresentation struct {
@@ -116,6 +133,40 @@ func presentProjectNoteMembers(ctx context.Context, members []tracking.ProjectNo
 		out = append(out, presentProjectNoteMember(member, profiles))
 	}
 	return out, nil
+}
+
+// 资料读不到时评论照常显示：客户不能因为昵称查不出来就看不到方案，作者退回「微信用户」。
+func presentProjectNoteFeedbacks(ctx context.Context, feedbacks []tracking.ProjectNoteFeedback, resolve projectNoteProfileResolver) []projectNoteFeedbackPresentation {
+	ids := make([]int64, 0, len(feedbacks))
+	seen := make(map[int64]bool, len(feedbacks))
+	for _, feedback := range feedbacks {
+		if feedback.ActorID > 0 && !seen[feedback.ActorID] {
+			seen[feedback.ActorID] = true
+			ids = append(ids, feedback.ActorID)
+		}
+	}
+	profiles := map[int64]model.UserProfilePresentation{}
+	if resolve != nil && len(ids) > 0 {
+		var err error
+		profiles, err = resolve(ctx, ids)
+		if err != nil {
+			log.Printf("[project-notes] error operation=feedback_authors error_type=%T", err)
+			profiles = map[int64]model.UserProfilePresentation{}
+		}
+	}
+	out := make([]projectNoteFeedbackPresentation, 0, len(feedbacks))
+	for _, feedback := range feedbacks {
+		profile := profiles[feedback.ActorID]
+		nickname := strings.TrimSpace(profile.Nickname)
+		if nickname == "" {
+			nickname = "微信用户"
+		}
+		out = append(out, projectNoteFeedbackPresentation{
+			ProjectNoteFeedback: feedback,
+			Author:              projectNoteCommentAuthor{Nickname: nickname, Avatar: sanitizePublicImageURL(profile.Avatar)},
+		})
+	}
+	return out
 }
 
 func presentProjectNoteProjectDetail(ctx context.Context, detail tracking.ProjectNoteProjectDetail, resolve projectNoteProfileResolver) (projectNoteProjectDetailPresentation, error) {

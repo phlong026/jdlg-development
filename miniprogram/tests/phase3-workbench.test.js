@@ -51,6 +51,7 @@ function pageHarness(name, api, wxOverrides = {}) {
     if (id === '../../utils/resumable-video-upload') return require(path.join(root, 'utils/resumable-video-upload.js'));
     if (id === '../../utils/ai-stream') return { startAIStream: () => ({ abort() {} }) };
     if (id === '../../utils/writing-policy') return require(path.join(root, 'utils/writing-policy.js'));
+    if (id === '../../utils/gallery-strip') return require('./load-page-mixin')(path.join(root, 'utils/gallery-strip.js'), { wx });
     throw new Error(`unexpected require ${id}`);
   }, console, Promise, JSON, Error, Object, String, Number, Date, Map, Set, encodeURIComponent });
   const page = Object.assign({ data: JSON.parse(JSON.stringify(definition.data)), setData(values, callback) { Object.assign(this.data, values); if (callback) callback.call(this); } }, definition);

@@ -116,7 +116,8 @@ Page({
       const versionView = await api.getSharedProjectPackageVersion(this._packageToken, versionID);
       if (!this.current(epoch) || request !== this._versionRequest) return;
       const assets = [];
-      if (versionView.version && versionView.version.cover) assets.push(versionView.version.cover);
+      // 封面图打上标记：正文里只有 1 个视频时，渲染拿它作视频的画面（见 utils/project-note-media.js）。
+      if (versionView.version && versionView.version.cover) assets.push({ ...versionView.version.cover, note_role: 'cover' });
       for (const asset of versionView.version && versionView.version.media || []) if (!assets.some(item => item.media_id === asset.media_id)) assets.push(asset);
       let media = new Array(assets.length);
       let cursor = 0, validity;

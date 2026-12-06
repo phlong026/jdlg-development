@@ -89,3 +89,62 @@ button{display:flex;min-height:82rpx;align-items:center;justify-content:center;b
 .attachment-document{width:100%;min-height:100%;height:100%;box-sizing:border-box;padding:14rpx;background:transparent;text-align:left}
 .document-name{display:block;max-width:100%;overflow:hidden;color:#4a3828;font-size:23rpx;text-overflow:ellipsis;white-space:nowrap}
 .document-kind{flex:none;color:#9b6b39;font-size:20rpx}
+
+/* 新建笔记的类型面板，样式同内容创作的「新建内容」。 */
+.create-mask{position:fixed;z-index:40;inset:0;display:flex;align-items:flex-end;background:rgba(34,29,24,.48)}
+.create-sheet{box-sizing:border-box;width:100%;padding:12rpx 28rpx calc(28rpx + env(safe-area-inset-bottom));border-radius:28rpx 28rpx 0 0;background:#fbfaf7}
+.create-handle{width:64rpx;height:8rpx;margin:0 auto 12rpx;border-radius:999rpx;background:#cfc9c1}
+.create-sheet-head{position:relative;display:flex;min-height:72rpx;align-items:center;justify-content:center;padding:0 4rpx 18rpx;color:#302316;font-size:32rpx;font-weight:650}
+.create-sheet-head button{position:absolute;top:0;right:0;width:64rpx;min-height:64rpx;font-size:42rpx;font-weight:400}
+.create-primary{display:grid;grid-template-columns:repeat(auto-fit,minmax(280rpx,1fr));gap:16rpx}
+.create-primary>button.create-choice{width:100%;min-width:0;min-height:180rpx;flex-direction:column;gap:12rpx;border:1rpx solid #ece4da;background:#f5f0e9;color:#49331f;font-size:28rpx}
+.create-sheet>button.create-cancel{width:100%;min-height:96rpx;margin-top:8rpx;background:transparent;color:#a87943;font-size:28rpx}
+
+/* 图文笔记布局。图片条沿用内容创作的类名（拖动排序靠这些类名测量），「+」固定在图片条右端，不随图片滚动。 */
+.gallery-strip{display:flex;align-items:center;gap:12rpx;margin-top:4rpx}
+.gallery-thumbs{flex:1;min-width:0;white-space:nowrap}
+.gallery-thumb-row{display:inline-flex;align-items:center;gap:10rpx;padding:2rpx}
+.gallery-thumb{position:relative;box-sizing:border-box;width:158rpx;height:158rpx;flex:0 0 158rpx;border:2rpx solid transparent;border-radius:14rpx;background:#f0ede8}
+.gallery-thumb.is-cover{border-color:#a87943}
+.gallery-thumb.gallery-dragging{z-index:1;box-shadow:0 3rpx 12rpx rgba(57,37,19,.32)}
+.gallery-thumb.gallery-reordering{transition:transform 150ms ease-out}
+.page button.gallery-image-button{position:relative;width:100%!important;height:100%!important;min-height:0!important;overflow:hidden;margin:0!important;padding:0!important;border-radius:12rpx;background:transparent}
+.gallery-thumb image,.gallery-thumb-placeholder{display:block;width:100%;height:100%}
+.gallery-thumb-placeholder{display:flex;align-items:center;justify-content:center}
+.cover-mark{position:absolute;left:6rpx;bottom:6rpx;padding:4rpx 9rpx;border-radius:7rpx;background:rgba(47,34,22,.8);color:#fff;font-size:19rpx}
+.page button.gallery-image-actions{position:absolute;top:0;right:0;width:72rpx!important;height:72rpx;min-height:72rpx;align-items:flex-start;justify-content:flex-end;margin:0!important;padding:5rpx!important;background:transparent}
+.gallery-image-actions text{display:flex;width:40rpx;height:40rpx;align-items:center;justify-content:center;border:1rpx dashed #cfae88;border-radius:10rpx;background:#f7f2ea;color:#805b36;font-size:26rpx;line-height:1}
+.page button.gallery-add-tile{box-sizing:border-box;width:158rpx!important;min-width:158rpx;height:158rpx!important;min-height:158rpx;flex:0 0 158rpx;margin:0!important;padding:0!important;border:1rpx dashed #ccb79e;border-radius:14rpx;background:transparent;color:#9b6b39}
+.gallery-add-plus{font-size:56rpx;font-weight:300;line-height:1}
+.gallery-meta{margin-top:12rpx;color:#796b5c;font-size:22rpx}
+.gallery-caption-editor{display:flex;align-items:center;gap:12rpx;margin-top:12rpx}
+.gallery-caption-label{flex:none;color:#796b5c;font-size:23rpx}
+.gallery-caption-editor input{flex:1;min-width:0;width:auto;height:72rpx;min-height:72rpx;margin:0!important;padding:0 20rpx!important;box-sizing:border-box;border:1rpx solid #e3d6c6;border-radius:12rpx;background:#fff;color:#6d6258;font-size:25rpx}
+.layout-files{margin-top:28rpx}
+.layout-label{display:block;color:#4a3828;font-size:26rpx;font-weight:600}
+.layout-file-row{display:flex;flex-wrap:wrap;gap:12rpx;margin-top:14rpx}
+.page button.layout-file-tile,.page button.layout-file-add{display:flex;align-items:center;gap:8rpx;width:auto!important;max-width:100%;min-height:76rpx;margin:0!important;padding:0 22rpx!important;border:1rpx solid #e8ded2;border-radius:14rpx;background:#fff;color:#4a3828;font-size:23rpx}
+.layout-file-name{display:block;max-width:240rpx;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.page button.layout-file-add{border:1rpx dashed #ccb79e;background:transparent;color:#9b6b39}
+.layout-title-row{display:flex;align-items:center;gap:16rpx;margin-top:32rpx}
+.layout-title-row .title-input{flex:1;min-width:0;width:auto!important}
+.layout-dirty{flex:none;color:#a09386;font-size:22rpx}
+.layout-desc{margin-top:18rpx;padding:22rpx 24rpx 26rpx;border:1rpx solid #e9dfd2;border-radius:20rpx;background:#fff}
+.layout-desc-head{display:flex;align-items:center;justify-content:space-between}
+.layout-desc-head .text-button{display:flex;align-items:center;gap:8rpx;color:#80572f}
+.page .layout-desc textarea{display:block;width:100%;box-sizing:border-box;min-height:240rpx;margin:10rpx 0 0!important;padding:0!important;background:transparent;color:#382c22;font-size:30rpx;line-height:1.8}
+.page .layout-dock{display:grid;grid-template-columns:minmax(0,1fr);gap:12rpx}
+.layout-dock-row{display:flex;align-items:center;gap:12rpx}
+.layout-dock-row .text-button{display:flex;flex:none;align-items:center;gap:6rpx;padding:8rpx 8rpx 8rpx 0;color:#80572f}
+.layout-dock-row .text-button+.secondary{margin-left:0!important}
+.layout-send-blocked{display:block;color:#9b7148;font-size:22rpx;line-height:1.5;text-align:center}
+.page-editor-layout{padding-bottom:330rpx}
+/* 视频笔记布局：16 比 9 的视频卡，右侧「+」添加或更换视频。 */
+.video-card-row{display:flex;align-items:flex-start;gap:16rpx;margin-top:4rpx}
+.video-card{position:relative;flex:1;min-width:0;padding-top:56.25%;overflow:hidden;border-radius:18rpx;background:#2a231d}
+.video-card-poster{position:absolute;left:0;top:0;display:block;width:100%;height:100%}
+.video-card-play{position:absolute;left:50%;top:50%;display:flex;width:96rpx;height:96rpx;box-sizing:border-box;align-items:center;justify-content:center;transform:translate(-50%,-50%);border-radius:50%;background:rgba(47,34,22,.55);color:#fff;font-size:32rpx}
+.page button.video-cover-button{position:absolute;left:12rpx;bottom:12rpx;width:auto!important;min-height:52rpx;height:52rpx;margin:0!important;padding:0 16rpx!important;border-radius:10rpx;background:rgba(47,34,22,.8);color:#fff;font-size:22rpx;line-height:52rpx}
+.video-swap{display:flex;flex:none;width:158rpx;flex-direction:column;align-items:center;gap:10rpx}
+.video-add-tile{width:158rpx!important;min-width:158rpx;height:158rpx!important;min-height:158rpx}
+.video-swap-hint{color:#796b5c;font-size:22rpx}

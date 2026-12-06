@@ -39,10 +39,31 @@ const formatUpdatedAt = value => {
   const pad = number => String(number).padStart(2, '0');
   return `${at.getFullYear()}年${pad(at.getMonth() + 1)}月${pad(at.getDate())}日 ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 };
+const commentDate = value => { const at = new Date(String(value || '')); return !value || Number.isNaN(at.getTime()) ? null : at; };
+// 评论时间按手机本地时区显示成「12-06 20:41」。
+const commentTime = value => {
+  const at = commentDate(value);
+  if (!at) return '';
+  const pad = number => String(number).padStart(2, '0');
+  return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+};
+// 服务端按时间倒序给评论；评论区照效果图按时间正序，早的在上，刚发出的排在最后。
+const byCommentTime = (a, b) => (commentDate(a.created_at) || 0) - (commentDate(b.created_at) || 0)
+  || (String(a.feedback_id) < String(b.feedback_id) ? -1 : String(a.feedback_id) > String(b.feedback_id) ? 1 : 0);
 const feedbackRows = view => {
   const replies = new Map();
   for (const resolution of view && view.resolutions || []) replies.set(resolution.feedback_id, String(resolution.reply || ''));
-  return (view && view.feedbacks || []).map(feedback => Object.assign({}, feedback, { resolution_reply: feedback.reply || replies.get(feedback.feedback_id) || '', satisfaction_label: satisfactionLabels[feedback.satisfaction] || '' }));
+  return (view && view.feedbacks || []).map(feedback => {
+    const authorName = String(feedback.author && feedback.author.nickname || '').trim() || '微信用户';
+    return Object.assign({}, feedback, {
+      resolution_reply: feedback.reply || replies.get(feedback.feedback_id) || '',
+      satisfaction_label: satisfactionLabels[feedback.satisfaction] || '',
+      author_name: authorName,
+      author_avatar: String(feedback.author && feedback.author.avatar || ''),
+      author_initial: authorName.slice(0, 1),
+      comment_time: commentTime(feedback.created_at),
+    });
+  }).sort(byCommentTime);
 };
 const designerPreview = view => {
   const user = wx.getStorageSync('userInfo') || {};
@@ -87,7 +108,8 @@ Page({
   data: {
     loading: true, busy: false, loginRequired: false, error: '', notice: '', memberMode: false, memberDirectory: null, memberNextCursor: '',
     activityTypes: [{ key: 'feedbacks', label: '反馈意见' }, { key: 'resolutions', label: '处理记录' }, { key: 'confirmations', label: '确认记录' }], activityType: 'feedbacks', activityIndex: 0, activityItems: [], activityPage: 0, activityCursors: [''], activityNextCursor: '', activityLoaded: false, activityLoading: false,
-    satisfaction: '', readAcknowledged: false, acknowledgingRead: false,
+    satisfaction: '', satisfactionOptions: [{ value: 'very_satisfied', label: '非常满意' }, { value: 'needs_adjustment', label: '需要调整' }, { value: 'unsatisfied', label: '不太满意' }], readAcknowledged: false, acknowledgingRead: false,
+    commentComposerOpen: false, composerKeyboardHeight: 0, likeBusy: false,
     updatedAtLabel: '', view: null, memberDirectory: null, articleBlocks: [], media: [], attachments: [], feedbackRows: [], feedbackText: '', canConfirm: false, confirmed: false, shareReady: false, canReturnToEditor: false,
     mediaGroups: [], galleryPositions: {},
   },
@@ -119,8 +141,8 @@ Page({
     this.pauseRenderedVideos();
     this._visible = false; this._epoch = (this._epoch || 0) + 1;
     this.releaseLifecycleBusy();
-    // 切后台后旧操作不会再写回，三个操作锁必须复位，避免返回时永久 loading。
-    this.setData({ acknowledgingRead: false, activityLoading: false, busy: false });
+    // 切后台后旧操作不会再写回，操作锁必须复位，避免返回时永久 loading。
+    this.setData({ acknowledgingRead: false, activityLoading: false, busy: false, likeBusy: false, composerKeyboardHeight: 0 });
     wx.hideShareMenu();
   },
   onUnload() { this.pauseRenderedVideos(); this._visible = false; this._epoch = (this._epoch || 0) + 1; this.releaseLifecycleBusy(); this.clearProtected(); },
@@ -153,7 +175,7 @@ Page({
   clearProtected() {
     this._accessAttempt = null;
     this._accessVerified = false;
-    this.setData({ activityType: 'feedbacks', activityIndex: 0, activityItems: [], activityPage: 0, activityCursors: [''], activityNextCursor: '', activityLoaded: false, activityLoading: false, view: null, memberDirectory: null, articleBlocks: [], media: [], mediaGroups: [], galleryPositions: {}, attachments: [], feedbackRows: [], canConfirm: false, confirmed: false, shareReady: false, canReturnToEditor: false, feedbackText: '', satisfaction: '', readAcknowledged: false, acknowledgingRead: false, notice: '', busy: false });
+    this.setData({ activityType: 'feedbacks', activityIndex: 0, activityItems: [], activityPage: 0, activityCursors: [''], activityNextCursor: '', activityLoaded: false, activityLoading: false, view: null, memberDirectory: null, articleBlocks: [], media: [], mediaGroups: [], galleryPositions: {}, attachments: [], feedbackRows: [], canConfirm: false, confirmed: false, shareReady: false, canReturnToEditor: false, feedbackText: '', satisfaction: '', commentComposerOpen: false, composerKeyboardHeight: 0, likeBusy: false, readAcknowledged: false, acknowledgingRead: false, notice: '', busy: false });
   },
   releaseLifecycleBusy() {
     this._busyOwner = null;
@@ -219,7 +241,8 @@ Page({
       if (!this.current(epoch)) return;
       this._loadedView = view;
       const assets = [];
-      if (view.version && view.version.cover) assets.push(view.version.cover);
+      // 封面图打上标记：正文里只有 1 个视频时，渲染拿它作视频的画面（见 utils/project-note-media.js）。
+      if (view.version && view.version.cover) assets.push({ ...view.version.cover, note_role: 'cover' });
       for (const asset of view.version && view.version.media || []) if (!assets.some(item => item.media_id === asset.media_id)) assets.push(asset);
       // 分享读取与媒体下载分开：素材 404 只做素材级失败隔离，401/403 仍按撤权处理。
       // 媒体接口会先校验分享，404 也可能代表分享已失效：此时必须重新核验分享。
@@ -439,12 +462,22 @@ Page({
     if (this._feedbackBusyAttempt) this._feedbackBusyAttempt.pendingText = feedbackText;
     this.setData({ feedbackText });
   },
-  setSatisfaction(event) {
-    const satisfaction = String(event.detail && event.detail.value || '');
+  // 评论区、输入条和赞只给通过分享链接打开的客户：项目成员视图和设计师的发送预览不显示。
+  // 分享没能重新核验时页面还留着正文，但互动要停：和底部栏的显示条件一致。
+  canComment() { return !!this.data.shareReady && !!this.data.view && !this.data.memberMode && !this.data.canReturnToEditor; },
+  openCommentComposer() { if (this.canComment()) this.setData({ commentComposerOpen: true }); },
+  closeCommentComposer() { this.setData({ commentComposerOpen: false, composerKeyboardHeight: 0 }); },
+  // 面板贴底固定，系统自带的键盘避让对它无效，按键盘高度自己抬。
+  composerKeyboardChange(event) { this.setData({ composerKeyboardHeight: Number(event.detail && event.detail.height) || 0 }); },
+  composerKeyboardClose() { this.setData({ composerKeyboardHeight: 0 }); },
+  // 满意度选填：再点一次已选中的那档表示不选。
+  pickSatisfaction(event) {
+    const satisfaction = String(event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.value || '');
     if (!Object.prototype.hasOwnProperty.call(satisfactionLabels, satisfaction)) return;
-    if (this.data.satisfaction !== satisfaction) this._feedbackAttempt = null;
-    if (this._feedbackBusyAttempt) this._feedbackBusyAttempt.pendingSatisfaction = satisfaction;
-    this.setData({ satisfaction });
+    const next = this.data.satisfaction === satisfaction ? '' : satisfaction;
+    if (this.data.satisfaction !== next) this._feedbackAttempt = null;
+    if (this._feedbackBusyAttempt) this._feedbackBusyAttempt.pendingSatisfaction = next;
+    this.setData({ satisfaction: next });
   },
   busyOwnerMatches(kind: string, attempt: unknown) {
     const owner = this._busyOwner;
@@ -493,9 +526,9 @@ Page({
         if (sameAttempt) this._feedbackAttempt = null;
         if (this._feedbackBusyAttempt === attempt) this._feedbackBusyAttempt = null;
         this.releaseBusyOwner('feedback', attempt);
-        const patch: Record<string, unknown> = { view, feedbackRows: feedbackRows(view) };
+        const patch: Record<string, unknown> = { view, feedbackRows: feedbackRows(view), commentComposerOpen: false, composerKeyboardHeight: 0 };
         if (sameAttempt) Object.assign(patch, { feedbackText: '', satisfaction: '' });
-        if (ownedBusy) Object.assign(patch, { busy: false, notice: '反馈已提交给设计师。' });
+        if (ownedBusy) Object.assign(patch, { busy: false, notice: '评论已发送，设计师会看到。' });
         this.setData(patch);
         return;
       }
@@ -506,28 +539,54 @@ Page({
         await this.revalidateShared();
         const stillOwned = attempt && this.busyOwnerMatches('feedback', attempt);
         this.releaseBusyOwner('feedback', attempt);
-        if (stillOwned && this.data.view) this.setData({ feedbackText: attempt.pendingText || '', satisfaction: attempt.pendingSatisfaction || '', busy: false, notice: '方案已更新，请重新提交反馈。' });
+        if (stillOwned && this.data.view) this.setData({ feedbackText: attempt.pendingText || '', satisfaction: attempt.pendingSatisfaction || '', busy: false, notice: '方案已更新，请重新发送评论。' });
         return;
       }
       if ([401, 403, 404].includes(Number(error.statusCode))) {
         if (attempt && this._feedbackBusyAttempt === attempt) this._feedbackBusyAttempt = null;
         if (attempt) this.releaseBusyOwner('feedback', attempt);
-        await this.readerFailure(error, '反馈提交失败');
+        await this.readerFailure(error, '评论发送失败');
         return;
       }
       if (Number(error.statusCode) === 409) {
         if (attempt && this._feedbackBusyAttempt === attempt) this._feedbackBusyAttempt = null;
         if (attempt) this.releaseBusyOwner('feedback', attempt);
-        await this.readerFailure(error, '反馈提交失败');
+        await this.readerFailure(error, '评论发送失败');
         return;
       }
       if (attempt && this.busyOwnerMatches('feedback', attempt)) {
         this._feedbackBusyAttempt = null;
         this.releaseBusyOwner('feedback', attempt);
-        this.setData({ busy: false, notice: ((error as Error & { message?: string }).message || '反馈提交失败') + '，可重试' });
+        this.setData({ busy: false, notice: ((error as Error & { message?: string }).message || '评论发送失败') + '，可重试' });
         return;
       }
-      await this.readerFailure(error, '反馈提交失败');
+      await this.readerFailure(error, '评论发送失败');
+    }
+  },
+  // 赞不先在本地改：以接口返回的状态和计数为准，失败时界面不动。
+  async toggleLike() {
+    const view = this.data.view;
+    if (!view || this.data.likeBusy || !this.canComment() || this._accessVerified === false) return;
+    const displayedVersionID = String(view.version && view.version.version_id || ''), accountToken = this._accountToken, actorID = currentAccountID();
+    const active = view.liked !== true;
+    this.setData({ likeBusy: true });
+    try {
+      const state = await api.setSharedProjectNoteLike(this._shareToken, active, api.mutationKey('project-note-like'), displayedVersionID, { actor_id: actorID, operation_id: operationAttemptID('project-note-like') });
+      // 回到前台会重新拉视图并换掉轮次，所以这里只认「页面还在、还是同一账号同一版本」。
+      if (this._visible === false || this._accountToken !== accountToken || currentAccountID() !== actorID || String(this.data.view && this.data.view.version && this.data.view.version.version_id || '') !== displayedVersionID) return;
+      this.setData({ view: Object.assign({}, this.data.view, { liked: state.active === true, like_count: Number(state.count) || 0 }), likeBusy: false });
+    } catch (error) {
+      if (this._visible === false) return;
+      this.setData({ likeBusy: false });
+      if ([401, 403, 404].includes(Number(error && error.statusCode))) { await this.readerFailure(error, '网络异常，请重试'); return; }
+      if (isVersionConflict(error)) {
+        // 版本变了会整页重载，没发出的评论草稿要留着。
+        const draft = { feedbackText: this.data.feedbackText, satisfaction: this.data.satisfaction };
+        await this.revalidateShared();
+        if (this.data.view && !this.data.feedbackText && draft.feedbackText) this.setData(draft);
+        return;
+      }
+      wx.showToast({ title: '网络异常，请重试', icon: 'none' });
     }
   },
   async confirmVersion() {

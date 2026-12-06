@@ -95,9 +95,10 @@ JSON 请求体最大 128 KiB，拒绝未知字段和尾随内容。除媒体上�
 
 | 方法 | 路径 | 核心请求 | 结果与约束 |
 | --- | --- | --- | --- |
-| `GET` | `/shared/:token` | 无 | 旧 token 返回固定版本；开启网关时新实时 token 返回当前最新版本，关闭网关时降级为创建时固定版本并返回 `is_live=false`。均返回 `project`、`share`、完整 `version`、当前版本的反馈、处理、确认，以及 `can_confirm`、`activity_truncated` |
+| `GET` | `/shared/:token` | 无 | 旧 token 返回固定版本；开启网关时新实时 token 返回当前最新版本，关闭网关时降级为创建时固定版本并返回 `is_live=false`。均返回 `project`、`share`、完整 `version`、当前版本的反馈、处理、确认，以及 `can_confirm`、`activity_truncated`、`like_count`、`liked`。`feedbacks` 每条带 `author`（`nickname`、`avatar`；昵称缺失为「微信用户」）。`like_count` 是被赞版本的赞数（超过 500 停在 500），`liked` 是当前账号是否赞过正在看的版本 |
 | `POST` | `/shared/:token/open` | `event_id`、`version_id`、`actor_id`、`operation_id` | 幂等记录登录账号打开的实际展示版本；实时链接四项全部必填，`actor_id` 必须等于认证账号。同一账号、尝试和版本网络重试复用同一 `event_id`；账号、尝试或版本变化返回 409。旧固定链接可省略新身份并按固定快照安全回放 |
-| `POST` | `/shared/:token/feedback` | `text`、`idempotency_key`、`version_id`、`actor_id`、`operation_id` | 对页面展示版本提交反馈；实时链接全部身份字段必填且账号一致。正文最多 4000 UTF-8 字节。同账号同尝试同版本重放成功；版本或身份变化返回 409，客户端保留输入并等待用户提交 |
+| `POST` | `/shared/:token/feedback` | `text`、`idempotency_key`、`version_id`、`actor_id`、`operation_id` | 对页面展示版本提交反馈；实时链接全部身份字段必填且账号一致。正文最多 4000 UTF-8 字节。同账号同尝试同版本重放成功；版本或身份变化返回 409，客户端保留输入并等待用户提交。返回的反馈带 `author` |
+| `POST` | `/shared/:token/like` | `active`、`idempotency_key`、`version_id`、`actor_id`、`operation_id` | 对页面展示版本点赞（`active=true`）或取消（`active=false`），返回 `{active, count}`。登录且分享有效即可，权限与身份规则同反馈接口；实时链接必须绑定展示版本。赞按「版本 + 账号」唯一，重复点赞计数不变，取消不存在的赞也成功；不进协作历史、不发通知。`idempotency_key` 只做格式校验 |
 | `POST` | `/shared/:token/confirm` | `idempotency_key`、`version_id`、`actor_id`、`operation_id` | 仅当前指定业主确认页面展示的精确版本；实时请求身份和版本强校验，确认锁按版本与尝试隔离。旧客户端固定链接按签发版本安全判定 |
 | `GET`、`HEAD` | `/shared/:token/media/:id` | `version_id`、`actor_id`、`operation_id` | 只能读取服务端实际载入版本精确引用的封面和媒体；实时链接三项必填，版本不一致返回 409。固定链接可省略身份并读取签发快照 |
 | `POST` | `/shared/:token/media/:id/playback` | `version_id`、`actor_id`、`operation_id` | 已登录且头像、昵称完整的受邀账号，为当前展示版本的 MP4 视频申请短时播放地址；实时链接身份规则与媒体读取一致 |
@@ -105,7 +106,7 @@ JSON 请求体最大 128 KiB，拒绝未知字段和尾随内容。除媒体上�
 
 受邀端反馈、处理结果各最多返回最近 50 条；超过时 `activity_truncated=true`。分享响应不返回 raw token，媒体 URL 也只使用该分享的鉴权代理路径。
 
-`POST /shared/:token/open`、`/feedback`、`/confirm` 均在请求体携带页面展示 `version_id`、登录账号 `actor_id` 和 `operation_id`；服务端把它作为幂等身份和审计绑定的一部分。`actor_id` 与认证账号不一致返回 403，实时身份不完整返回 400。固定链接历史只接受签发快照 `version_id`；实时历史必须带当前展示 `version_id`，服务端按该版本精确查询反馈、处理和确认，不使用当前指针替代页面版本。降级期间已签发的实时链接仍可读取创建时快照，但阅读、反馈和确认一律失败关闭。
+`POST /shared/:token/open`、`/feedback`、`/like`、`/confirm` 均在请求体携带页面展示 `version_id`、登录账号 `actor_id` 和 `operation_id`；服务端把它作为幂等身份和审计绑定的一部分。`actor_id` 与认证账号不一致返回 403，实时身份不完整返回 400。固定链接历史只接受签发快照 `version_id`；实时历史必须带当前展示 `version_id`，服务端按该版本精确查询反馈、处理和确认，不使用当前指针替代页面版本。降级期间已签发的实时链接仍可读取创建时快照，但阅读、反馈和确认一律失败关闭。
 
 小程序原生转发继续携带同一 `pns` 分享 token。接收人仍须登录且已被邀请；转发本身不会创建成员或变更确认人。
 

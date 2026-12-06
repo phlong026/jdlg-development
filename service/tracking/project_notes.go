@@ -22,6 +22,9 @@ const (
 	projectNoteLiveLinkKind           = "note_live_link"
 	projectNoteConfirmKind            = "note_confirm"
 	projectNoteOpenKind               = "note_open"
+	projectNoteLikeKind               = "note_like"
+	// 赞记录很小，按版本最多读这么多条来计数；超过时计数停在上限，不做无界读取。
+	projectNoteLikeLimit              = 500
 	ProjectNoteNoticeRoute            = "project_note_share"
 	ProjectNoteFeedbackNoticeKind     = "project_note_feedback"
 	projectNoteFeedbackNoticePrefix   = "feedback:"
@@ -236,6 +239,23 @@ type ProjectNoteShareView struct {
 	Confirmation      *ProjectNoteConfirmation        `json:"confirmation,omitempty"`
 	CanConfirm        bool                            `json:"can_confirm"`
 	ActivityTruncated bool                            `json:"activity_truncated"`
+	LikeCount         int                             `json:"like_count"`
+	Liked             bool                            `json:"liked"`
+}
+
+// ProjectNoteLike 是「某账号赞了某个版本」。按版本 + 账号唯一，取消即删除。
+type ProjectNoteLike struct {
+	ID        string    `json:"like_id"`
+	ProjectID string    `json:"project_id"`
+	VersionID string    `json:"version_id"`
+	ShareID   string    `json:"share_id"`
+	ActorID   int64     `json:"actor_id"`
+	LikedAt   time.Time `json:"liked_at"`
+}
+
+type ProjectNoteLikeState struct {
+	Active bool `json:"active"`
+	Count  int  `json:"count"`
 }
 
 type ProjectNoteFeedback struct {
@@ -1150,6 +1170,10 @@ func projectNoteBuildVersionSnapshot(r Repository, project ProjectNoteProject, n
 	if note.Revision != expectedRevision {
 		return ProjectNoteVersion{}, fail(409, "项目笔记已更新，请重新读取")
 	}
+	// 没有视频的视频草稿可以保存，但不能冻结成版本：版本是发给客户的东西，和内容创作的规则一样。
+	if incompleteVideoDraft(note.Body, note.BodyFormat) {
+		return ProjectNoteVersion{}, fail(400, "视频还没有上传，添加视频后才能发送")
+	}
 	cover, media, err := projectNoteSnapshotAssets(r, project.ID, project.Owner, ProjectNoteDraft{Body: note.Body, BodyFormat: note.BodyFormat, CoverID: note.CoverID, MediaIDs: note.MediaIDs})
 	if err != nil {
 		return ProjectNoteVersion{}, err
@@ -1507,6 +1531,12 @@ func (s *Service) ProjectNoteReadShare(ctx context.Context, token string, actor 
 			if _, memberErr := projectNoteLoadMember(r, view.Project.ID, actor); memberErr == nil {
 				view.CanConfirm = true
 			}
+		}
+		if view.LikeCount, err = projectNoteLikeCount(r, view.Version.ID); err != nil {
+			return err
+		}
+		if view.Liked, err = projectNoteLiked(r, view.Version.ID, actor); err != nil {
+			return err
 		}
 		out = view
 		return nil
@@ -1893,6 +1923,83 @@ func (s *Service) ProjectNoteAddFeedbackWithSatisfactionVersionAndIdentity(ctx c
 			return s.OnNoticeEvent(sourceReadContext(ctx, r), notice)
 		}
 		return nil
+	})
+	return out, err
+}
+
+// 键里带版本：一个账号对同一版本只计一次，换哪条链接打开都一样，计数因此等于赞过的账号数。
+func projectNoteLikeID(versionID string, actor int64) string {
+	return hash(fmt.Sprintf("note-like:%s:%d", versionID, actor))
+}
+
+func projectNoteLikeCount(r Repository, versionID string) (int, error) {
+	rows, err := pageRecords(r, projectNoteLikeKind, RecordQuery{Content: versionID, Limit: projectNoteLikeLimit + 1})
+	if err != nil {
+		return 0, err
+	}
+	return min(len(rows), projectNoteLikeLimit), nil
+}
+
+func projectNoteLiked(r Repository, versionID string, actor int64) (bool, error) {
+	_, err := decode[ProjectNoteLike](r, projectNoteLikeKind, projectNoteLikeID(versionID, actor))
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (s *Service) ProjectNoteSetShareLike(ctx context.Context, token string, actor int64, active bool, key string, expectedVersionID *string) (ProjectNoteLikeState, error) {
+	identity := &ProjectNoteInteractionIdentity{ActorID: actor, OperationID: hash("like-attempt:" + key)}
+	return s.ProjectNoteSetShareLikeWithIdentity(ctx, token, actor, active, key, expectedVersionID, identity)
+}
+
+// 赞是按状态置位或取消，本身幂等；幂等标识只做格式校验，保持与反馈、确认接口一致的请求形状。
+func (s *Service) ProjectNoteSetShareLikeWithIdentity(ctx context.Context, token string, actor int64, active bool, key string, expectedVersionID *string, identity *ProjectNoteInteractionIdentity) (ProjectNoteLikeState, error) {
+	var out ProjectNoteLikeState
+	if !validID(key) {
+		return out, fail(400, "点赞幂等标识无效")
+	}
+	displayedVersionID, err := projectNoteExpectedVersionID(expectedVersionID)
+	if err != nil {
+		return out, err
+	}
+	err = s.transaction(ctx, func(r Repository) error {
+		view, storedShare, err := s.projectNoteReadShareIn(ctx, r, token, actor)
+		if err != nil {
+			return err
+		}
+		if err = s.projectNoteRequireLiveInteraction(storedShare); err != nil {
+			return err
+		}
+		if _, err = projectNoteRequireInteractionIdentity(storedShare.Live, actor, identity); err != nil {
+			return err
+		}
+		if storedShare.Live && displayedVersionID == "" {
+			return fail(400, "实时链接点赞必须绑定展示版本")
+		}
+		if displayedVersionID != "" && displayedVersionID != view.Version.ID {
+			return fail(409, "方案版本已更新，请重新打开后再点赞")
+		}
+		liked, err := projectNoteLiked(r, view.Version.ID, actor)
+		if err != nil {
+			return err
+		}
+		if active != liked {
+			// 用覆盖写而不是插入：同一账号连点两次时后到的事务等前者提交后写成同一行，不会报重复键。
+			now := s.Now().UTC()
+			like := ProjectNoteLike{ID: projectNoteLikeID(view.Version.ID, actor), ProjectID: view.Project.ID, VersionID: view.Version.ID, ShareID: view.Share.ID, ActorID: actor, LikedAt: now}
+			if active {
+				err = r.Put(projectNoteRecord(projectNoteLikeKind, like.ID, view.Project.Owner, now, like, projectNoteActorKey(actor), view.Project.ID, view.Version.ID, view.Share.ID))
+			} else {
+				err = r.Remove(projectNoteLikeKind, like.ID)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		out.Active = active
+		out.Count, err = projectNoteLikeCount(r, view.Version.ID)
+		return err
 	})
 	return out, err
 }
