@@ -73,6 +73,11 @@ func buildProjectNoteDOCX(ctx context.Context, svc *tracking.Service, version tr
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
+		// 附件（PDF、Word 等）嵌不进 Word，正文里也没有它们，阅读页单独提供打开。
+		// 导出包只认图片和视频，带着附件会把整份方案判为无效，所以这里跳过。
+		if asset.Kind != "image" && asset.Kind != "video" {
+			continue
+		}
 		media := notedocx.Media{ID: asset.ID, Kind: asset.Kind, MIME: asset.MIME, Width: asset.Width, Height: asset.Height}
 		if asset.Kind == "image" {
 			data, found, err := readContentMedia(ctx, svc, asset.ID, notedocx.MaxImageBytes)

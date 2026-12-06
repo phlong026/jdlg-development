@@ -285,3 +285,52 @@ func TestProjectNoteExportEmbedsAuthorizedImageWithoutFetchingVideo(t *testing.T
 		t.Fatal("image/video export boundary wrong")
 	}
 }
+
+// 图文笔记保存成「图片在前、说明在后」的排版正文，导出的 Word 要保持这个顺序并带上图片说明。
+func TestProjectNoteExportKeepsGalleryNoteImageOrderAndCaptions(t *testing.T) {
+	_, svc, scope, _ := newProjectNoteHandlerFixture(t)
+	_, base, _ := projectNoteMediaVersion(t, svc, *scope)
+	first := base.Media[0]
+	second := tracking.Asset{ID: "zyxwvutsrqponmlkjihgfedc12345678", Kind: "image", MIME: "image/png", Width: 2, Height: 3}
+	document := tracking.Asset{ID: "gfedcba987654321zyxwvutsrqponmlk", Kind: "document", MIME: "application/pdf"}
+	version := base
+	version.Title, version.BodyFormat = "一层平面方案说明", "article_v2"
+	version.Body = `{"schema":1,"presentation":"gallery","blocks":[{"kind":"image","media_id":"` + first.ID + `","caption":"一层平面布置图"},{"kind":"image","media_id":"` + second.ID + `","caption":""},{"kind":"paragraph","text":"一层以家庭公共活动为主。"}]}`
+	version.Cover, version.Media = &first, []tracking.Asset{first, second, document}
+	reads := 0
+	svc.MediaObjects = projectNoteExportMediaStore{get: func(context.Context, string, string, int64) ([]byte, string, error) {
+		reads++
+		return exportTinyPNG(t), "image/png", nil
+	}}
+	data, err := buildProjectNoteDOCX(context.Background(), svc, version, projectNoteExportMaxBytes)
+	if err != nil || reads != 2 {
+		t.Fatalf("build err=%v reads=%d", err, reads)
+	}
+	xml := exportedDocumentXML(t, data)
+	positions := []int{strings.Index(xml, `r:embed="rIdImage1"`), strings.Index(xml, "一层平面布置图"), strings.Index(xml, `r:embed="rIdImage2"`), strings.Index(xml, "一层以家庭公共活动为主。")}
+	for index, position := range positions {
+		if position < 0 || index > 0 && position <= positions[index-1] {
+			t.Fatalf("gallery note order lost: %v", positions)
+		}
+	}
+	if strings.Contains(xml, document.ID) || strings.Contains(xml, first.URL) {
+		t.Fatal("attachment identifier or private media URL leaked into document")
+	}
+}
+
+func TestProjectNoteExportSkipsAttachmentsOnPlainNotes(t *testing.T) {
+	_, svc, scope, _ := newProjectNoteHandlerFixture(t)
+	_, base, _ := projectNoteMediaVersion(t, svc, *scope)
+	version := base
+	version.Media = append(append([]tracking.Asset(nil), base.Media...), tracking.Asset{ID: "gfedcba987654321zyxwvutsrqponmlk", Kind: "document", MIME: "application/pdf"})
+	svc.MediaObjects = projectNoteExportMediaStore{get: func(context.Context, string, string, int64) ([]byte, string, error) {
+		return exportTinyPNG(t), "image/png", nil
+	}}
+	data, err := buildProjectNoteDOCX(context.Background(), svc, version, projectNoteExportMaxBytes)
+	if err != nil {
+		t.Fatalf("plain note with an attachment no longer exports: %v", err)
+	}
+	if xml := exportedDocumentXML(t, data); !strings.Contains(xml, "rIdImage1") || !strings.Contains(xml, "private image") {
+		t.Fatal("plain note body or image lost")
+	}
+}
