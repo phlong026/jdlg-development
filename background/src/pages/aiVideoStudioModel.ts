@@ -77,6 +77,10 @@ export function validateAIVideoStudioConfig(config: AIVideoStudioConfig): string
     if (config.limits.max_duration_768p < 4 || config.limits.max_duration_768p > 30) errors.push('768P 时长上限必须为 4–30 秒。');
     if (config.limits.max_duration_2k > 15) errors.push('2K 时长上限不能超过 15 秒。');
     if (config.limits.max_duration_2k < 4) errors.push('2K 时长上限不能少于 4 秒。');
+    const longVideoPrice = config.prices.find((price) => price.code === 'ai_video_studio_768p_long');
+    if (config.enabled && config.limits.max_duration_768p > 15 && (!longVideoPrice?.enabled || !Number.isSafeInteger(longVideoPrice.unit_stones) || Number(longVideoPrice.unit_stones) <= 0)) {
+        errors.push('开放 16–30 秒前必须启用 768P 长档价格。');
+    }
     if (config.limits.max_reference_images > 8 || config.limits.max_reference_videos > 3 || config.limits.max_reference_audios > 3) errors.push('图片、视频、音频上限分别不能超过 8、3、3。');
     if (config.limits.max_reference_total > 12) errors.push('混合参考素材总数不能超过 12。');
     const referenceLimits = [config.limits.max_reference_images, config.limits.max_reference_videos, config.limits.max_reference_audios, config.limits.max_reference_total];
@@ -84,7 +88,5 @@ export function validateAIVideoStudioConfig(config: AIVideoStudioConfig): string
     if (config.limits.max_reference_total < Math.max(config.limits.max_reference_images, config.limits.max_reference_videos, config.limits.max_reference_audios)) {
         errors.push('参考素材总上限不能小于任一单类上限。');
     }
-    const longPrice = config.prices.find((price) => price.code === 'ai_video_studio_768p_long');
-    if (config.limits.max_duration_768p > 15 && (!longPrice?.enabled || Number(longPrice.unit_stones) <= 0)) errors.push('开放 16–30 秒前必须启用 768P 长档价格。');
     return errors;
 }

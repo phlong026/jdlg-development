@@ -284,4 +284,9 @@ func TestStudioReadyPriceFailsClosedForModeAndTier(t *testing.T) {
 	if _, _, ok := studioReadyPrice(config, open, draft); ok {
 		t.Fatal("unpriced tier accepted for a new quote or batch")
 	}
+	config.Prices[2].Enabled = true
+	draft.Duration = 16
+	if _, _, ok := studioReadyPrice(config, open, draft); ok {
+		t.Fatal("2K quote accepted an out-of-range duration")
+	}
 }

@@ -38,6 +38,9 @@ function loadPage(apiOverrides = {}) {
 function instance(definition, patch = {}) {
   const page = Object.assign({}, definition, patch);
   page.data = JSON.parse(JSON.stringify(Object.assign({}, definition.data, patch.data || {})));
+  if (page.data.capabilities.enabled) {
+    page.data.capabilities = { resolutions: ['768p'], durations_by_resolution: { '768p': [5] }, ...page.data.capabilities };
+  }
   page.setData = values => Object.assign(page.data, values);
   page.current = () => true;
   return page;
@@ -153,6 +156,23 @@ test('draft payload only contains the active branch and keeps server parameter v
   page.data.prompt = '文生描述';
   assert.deepEqual(page.draftInput().references, []);
   assert.equal(page.draftInput().reference_prompt, '');
+});
+
+test('a saved retired duration is blocked for quotes until an active one is selected', async () => {
+  const capabilities = { enabled: true, resolutions: ['768p', '2k'], durations_by_resolution: { '768p': [5, 15], '2k': [5, 15, 16] } };
+  const page = instance(loadPage(), { data: {
+    capabilities, mode: 'text', prompt: '庭院镜头', selectedModeEnabled: true, ratio: '16:9', resolution: '768p', duration: 30, quantity: 1,
+  }, scheduleAutoQuote() {} });
+  page.setData(page.parameterState(capabilities, 'text', '768p', page.data, true));
+  assert.equal(page.data.duration, 30);
+  assert.equal(page.data.durationRetired, true);
+  assert.equal(page.generationReady(), false);
+  assert.equal(await page.refreshQuote(), null);
+  page.selectPricedDuration();
+  assert.equal(page.data.duration, 15);
+  assert.equal(page.data.durationRetired, false);
+  assert.equal(page.generationReady(), true);
+  assert.deepEqual(page.parameterPatch('text', '2k').durationOptions, [5, 15]);
 });
 
 test('saving a draft does not require generation-ready inputs', async () => {

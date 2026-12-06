@@ -3,6 +3,10 @@
 
 const api = require('../../utils/ai-video-studio-api');
 const rules = require('../../utils/ai-video-studio');
+const { pickStudioUpload } = require('../../utils/ai-video-studio-upload-picker');
+
+const MIN_DURATION = 4;
+const MAX_DURATION_BY_RESOLUTION = { '768p': 30, '2k': 15 };
 
 function mediaPreview(item, type) {
   if (type === 'video') return item.poster_url || item.thumbnail_url || item.cover_url || '';
@@ -33,9 +37,12 @@ Page({
     ratioLabel: '16:9', resolutionLabel: '768P', durationLabel: '5秒', quantityLabel: '1条',
     quote: null, quoteReady: false, quoteStatus: 'incomplete', quoteHint: '完善内容后显示预计费用',
     playingAudioID: '', loadingAudioID: '', audioPreviewError: '',
+    choosingMedia: false, uploadingMedia: false, mediaUploadProgress: 0, mediaUploadError: '',
+    referenceRemaining: {}, referenceAllowanceLabel: '', referencePromptLength: 0,
   },
 
   onLoad(options) {
+    this.cancelMediaUpload(true);
     this._sessionEpoch = (this._sessionEpoch || 0) + 1;
     this._unloaded = false;
     this._visible = true;
@@ -54,6 +61,7 @@ Page({
     this._previewEpoch = (this._previewEpoch || 0) + 1;
     this.stopAudioPreview(true);
     this._unloaded = true;
+    this.cancelMediaUpload(true);
     this._loadEpoch = (this._loadEpoch || 0) + 1;
     if (this._quoteTimer) clearTimeout(this._quoteTimer);
   },
@@ -61,7 +69,7 @@ Page({
   onShow() {
     const returning = this._visible === false;
     this._visible = true;
-    if (this._token && this._token !== String(wx.getStorageSync('token') || '')) { this._previewEpoch = (this._previewEpoch || 0) + 1; this.stopAudioPreview(true); return; }
+    if (this._token && this._token !== String(wx.getStorageSync('token') || '')) { this._previewEpoch = (this._previewEpoch || 0) + 1; this.stopAudioPreview(true); this.cancelMediaUpload(true); return; }
     if (returning && !this.data.quote && !this.data.polishing) this.scheduleAutoQuote();
   },
   current(epoch) { return !this._unloaded && this._token === String(wx.getStorageSync('token') || '') && (epoch === undefined || epoch === this._loadEpoch); },
@@ -84,7 +92,7 @@ Page({
         loading: false, capabilities, limits: Object.assign({}, rules.DEFAULT_LIMITS, capabilities.reference_limits || {}),
         modeOptions, activeTab: initialMode === 'reference' ? 'reference' : 'creation', mode: initialMode,
         selectedModeEnabled: this.modeEnabled(initialMode, modeOptions),
-      }, base));
+      }, base, rules.referenceDisplayState('', [], capabilities.reference_limits)));
       this.seedTabStates();
       await this.loadPolishCapability(epoch);
       if (this.options.draft_id) await this.restoreDraft(this.options.draft_id, epoch);
@@ -110,25 +118,41 @@ Page({
       if (this.current(epoch)) this.setData({ polishCapability: { enabled: false, disabled_reason: error.message || 'AI 润色暂不可用', total_stones: 0, config_version: 0 } });
     }
   },
-  parameterState(capabilities, mode, resolution, previous) {
-    const resolutions = capabilities.resolutions || ['768p'];
+  parameterState(capabilities, mode, resolution, previous, preserveDraft = false) {
+    const resolutions = capabilities.resolutions?.length ? capabilities.resolutions.slice() : ['768p', '2k'];
+    if (preserveDraft && ['768p', '2k'].includes(resolution) && !resolutions.includes(resolution)) resolutions.push(resolution);
     const nextResolution = resolutions.includes(resolution) ? resolution : resolutions[0];
-    const ratios = rules.ratioOptionsForMode(mode, capabilities.ratios || ['16:9', '9:16']);
-    const durations = (capabilities.durations_by_resolution || {})[nextResolution] || [5];
+    const ratios = rules.ratioOptionsForMode(mode, capabilities.ratios || ['16:9', '9:16', '1:1', 'adaptive']);
+    const maxDuration = MAX_DURATION_BY_RESOLUTION[nextResolution] || 0;
+    const availableDurations = (capabilities.durations_by_resolution || {})[nextResolution];
+    const durations = Array.isArray(availableDurations)
+      ? Array.from(new Set(availableDurations.filter(value => Number.isSafeInteger(value) && value >= MIN_DURATION && value <= maxDuration))).sort((left, right) => left - right)
+      : [];
+    const savedDuration = Number(previous && previous.duration);
+    const savedDurationAllowed = Number.isSafeInteger(savedDuration) && savedDuration >= MIN_DURATION && savedDuration <= maxDuration;
+    const keepSavedDuration = preserveDraft && savedDurationAllowed;
     const quantities = Array.from({ length: Number(capabilities.quantity_max || 1) }, (_, index) => index + 1);
     const ratio = ratios.includes(previous && previous.ratio) ? previous.ratio : ratios[0] || '';
-    const duration = durations.includes(Number(previous && previous.duration)) ? Number(previous.duration) : durations[0];
+    const pricedFallback = durations.filter(value => value <= savedDuration).pop();
+    const duration = keepSavedDuration || durations.includes(savedDuration) ? savedDuration
+      : pricedFallback !== undefined ? pricedFallback
+        : durations.includes(5) ? 5 : durations[0] || (savedDurationAllowed ? savedDuration : Math.min(5, maxDuration || 5));
+    const durationIndex = durations.findIndex(value => value >= duration);
+    const resolvedDurationIndex = durationIndex < 0 ? Math.max(0, durations.length - 1) : durationIndex;
+    const durationRetired = durations.length > 0 && !durations.includes(duration);
     const quantity = quantities.includes(Number(previous && previous.quantity)) ? Number(previous.quantity) : quantities[0];
     return {
       ratioOptions: ratios, resolutionOptions: resolutions, durationOptions: durations, quantityOptions: quantities,
+      ratioOptionLabels: rules.ratioLabelsForMode(mode, ratios),
       ratio, resolution: nextResolution, duration, quantity,
       ratioIndex: Math.max(0, ratios.indexOf(ratio)), resolutionIndex: Math.max(0, resolutions.indexOf(nextResolution)),
-      durationIndex: Math.max(0, durations.indexOf(duration)), quantityIndex: Math.max(0, quantities.indexOf(quantity)),
-      ratioLabel: ratio === 'adaptive' ? '原图比例' : ratio, resolutionLabel: String(nextResolution || '').toUpperCase(),
-      durationLabel: `${duration}秒`, quantityLabel: `${quantity}条`,
+      durationIndex: resolvedDurationIndex, quantityIndex: Math.max(0, quantities.indexOf(quantity)),
+      ratioLabel: rules.ratioLabelsForMode(mode, [ratio])[0] || '', resolutionLabel: String(nextResolution || '').toUpperCase(),
+      durationLabel: durations.length || preserveDraft ? `${duration}秒` : '待配置',
+      durationRetired, durationReplacementLabel: durationRetired ? `${durations[resolvedDurationIndex]}秒` : '', quantityLabel: `${quantity}条`,
     };
   },
-  parameterPatch(mode, resolution) { return this.parameterState(this.data.capabilities, mode, resolution || this.data.resolution, this.data); },
+  parameterPatch(mode, resolution) { return this.parameterState(this.data.capabilities, mode, resolution || this.data.resolution, this.data, !resolution || resolution === this.data.resolution); },
   decorateReferences(references) {
     const counts = { image: 0, video: 0, audio: 0 };
     return (references || []).map((item, index) => {
@@ -162,13 +186,14 @@ Page({
   switchTab(event) {
     const tab = event.currentTarget.dataset.tab;
     if (!['creation', 'reference'].includes(tab) || tab === this.data.activeTab) return;
+    this.cancelMediaUpload(true);
     this.stopAudioPreview(true);
     this._tabStates[this.data.activeTab] = this.captureTab(this.data.activeTab);
     const saved = this._tabStates[tab] || this.defaultTab(tab);
     const mode = tab === 'reference' ? 'reference' : (saved.mode || 'text');
-    const parameters = this.parameterState(this.data.capabilities, mode, saved.resolution, saved);
+    const parameters = this.parameterState(this.data.capabilities, mode, saved.resolution, saved, true);
     this._editVersion += 1;
-    this.setData(Object.assign({}, saved, parameters, { activeTab: tab, mode, selectedModeEnabled: this.modeEnabled(mode), quote: null, error: '', notice: '' }));
+    this.setData(Object.assign({}, saved, parameters, rules.referenceDisplayState(saved.reference_prompt, saved.references, this.data.limits), { activeTab: tab, mode, selectedModeEnabled: this.modeEnabled(mode), quote: null, quoteReady: false, error: '', notice: '' }));
     this.scheduleAutoQuote();
   },
 
@@ -181,8 +206,8 @@ Page({
       const references = this.decorateReferences((draft.references || []).map((item, index) => Object.assign(normalizedMedia(item, item.media_type, item.media_id), {
         position: Number(item.position || index + 1), label: item.name || `参考素材 ${item.position || index + 1}`,
       })));
-      const parameters = this.parameterState(this.data.capabilities, draft.mode, draft.resolution, draft);
-      this.setData(Object.assign({}, draft, parameters, {
+      const parameters = this.parameterState(this.data.capabilities, draft.mode, draft.resolution, draft, true);
+      this.setData(Object.assign({}, draft, parameters, rules.referenceDisplayState(draft.reference_prompt, references, this.data.limits), {
         loading: false, activeTab, references,
         firstFrame: normalizedMedia(draft.first_frame, 'image', draft.first_frame_media_id),
         lastFrame: normalizedMedia(draft.last_frame, 'image', draft.last_frame_media_id),
@@ -229,7 +254,10 @@ Page({
 
   markEdited(patch) {
     this._editVersion = (this._editVersion || 0) + 1;
-    this.setData(Object.assign({}, patch, { quote: null, quoteReady: false, notice: '', error: '' }));
+    const referenceState = patch.references || patch.reference_prompt !== undefined
+      ? rules.referenceDisplayState(patch.reference_prompt ?? this.data.reference_prompt, patch.references || this.data.references, this.data.limits)
+      : {};
+    this.setData(Object.assign({}, patch, referenceState, { quote: null, quoteReady: false, notice: '', error: '' }));
     this.scheduleAutoQuote();
   },
   inputField(event) { this.markEdited({ [event.currentTarget.dataset.field]: event.detail.value }); },
@@ -245,12 +273,146 @@ Page({
     this.markEdited(Object.assign({}, extra, this.parameterPatch(mode), { mode, selectedModeEnabled: this.modeEnabled(mode) }));
   },
 
+  chooseReferenceMaterial() {
+    if (!this.current() || this.data.activeTab !== 'reference' || this.data.loading || this.data.submitting) return;
+    if (this._mediaPicker || this._mediaUpload) {
+      wx.showToast({ title: '请等待当前素材处理完成', icon: 'none' });
+      return;
+    }
+    const availableChoices = () => {
+      const capabilities = this.data.capabilities || {};
+      const remaining = this.data.referenceRemaining || {};
+      return [
+        { type: 'image', label: '图片', enabled: capabilities.image_upload_enabled === true },
+        { type: 'video', label: '视频', enabled: capabilities.media_upload_enabled === true },
+        { type: 'audio', label: '音频', enabled: capabilities.media_upload_enabled === true },
+      ].filter(item => item.enabled && Number(remaining[item.type] || 0) > 0);
+    };
+    const choices = availableChoices();
+    if (!choices.length) {
+      wx.showToast({ title: '参考素材已达上限或上传暂不可用', icon: 'none' });
+      return;
+    }
+    const picker = { kind: 'reference_type', session: this.session(), tab: this.data.activeTab };
+    this._mediaPicker = picker;
+    this._editVersion += 1;
+    if (this._quoteTimer) clearTimeout(this._quoteTimer);
+    this._quoteTimer = null;
+    this.setData({
+      choosingMedia: true, mediaUploadError: '', quote: null, quoteReady: false,
+      quoteStatus: 'waiting', quoteHint: '素材选择完成后更新价格',
+    });
+    const current = () => this._mediaPicker === picker && this.ownsSession(picker.session) && this.data.activeTab === picker.tab;
+    const release = () => {
+      if (!current()) return;
+      this._mediaPicker = null;
+      this.setData({ choosingMedia: false });
+      this.scheduleAutoQuote();
+    };
+    try {
+      wx.showActionSheet({
+        itemList: choices.map(item => item.label),
+        success: result => {
+          const choice = choices[Number(result.tapIndex)];
+          if (!current()) return;
+          if (!choice) { release(); return; }
+          if (!availableChoices().some(item => item.type === choice.type)) {
+            this._mediaPicker = null;
+            this.setData({ choosingMedia: false });
+            wx.showToast({ title: '该类参考素材已达上限或暂不可用', icon: 'none' });
+            this.scheduleAutoQuote();
+            return;
+          }
+          this._mediaPicker = null;
+          this.setData({ choosingMedia: false });
+          this.chooseMaterial({ currentTarget: { dataset: { target: 'reference', type: choice.type } } });
+        },
+        fail: release,
+      });
+    } catch (_) {
+      release();
+      wx.showToast({ title: '暂时无法打开素材选择，请重试', icon: 'none' });
+    }
+  },
+
   chooseMaterial(event) {
-    const session = this.session();
     const target = event.currentTarget.dataset.target;
-    if (target === 'last_frame' && !this.data.first_frame_media_id) { wx.showToast({ title: '请先选择首帧图片', icon: 'none' }); return; }
-    const frame = target === 'first_frame' || target === 'last_frame';
-    wx.navigateTo({ url: '/pages/aivideostudio/materials?select=1&target=' + target + '&media_type=' + (frame ? 'image' : '') + '&allowed_type=' + (frame ? 'image' : ''), events: { selected: item => { if (this.ownsSession(session)) this.applyMaterial(target, item); } } });
+    const type = event.currentTarget.dataset.type || 'image';
+    if (!this.current() || !['first_frame', 'last_frame', 'reference'].includes(target)
+      || !['image', 'video', 'audio'].includes(type) || (target !== 'reference' && type !== 'image')) return;
+    if ((this.data.activeTab === 'reference') !== (target === 'reference')) return;
+    if (this.data.loading || this.data.submitting) {
+      wx.showToast({ title: this.data.loading ? '请等待草稿恢复完成' : '请先完成当前生成任务', icon: 'none' });
+      return;
+    }
+    if (target === 'last_frame' && !this.data.first_frame_media_id) {
+      wx.showToast({ title: '请先添加首帧图片', icon: 'none' });
+      return;
+    }
+    const enabled = type === 'image' ? this.data.capabilities.image_upload_enabled : this.data.capabilities.media_upload_enabled;
+    if (enabled === false) {
+      wx.showToast({ title: this.data.capabilities.media_disabled_reason || '当前素材上传暂不可用', icon: 'none' });
+      return;
+    }
+    if (this._mediaPicker || this._mediaUpload) {
+      wx.showToast({ title: '请等待当前素材处理完成', icon: 'none' });
+      return;
+    }
+    this.stopAudioPreview(true);
+    const picker = { session: this.session(), target, type, tab: this.data.activeTab };
+    this._mediaPicker = picker;
+    this._editVersion += 1;
+    if (this._quoteTimer) clearTimeout(this._quoteTimer);
+    this._quoteTimer = null;
+    this.setData({
+      choosingMedia: true, uploadingMedia: false, mediaUploadError: '', quote: null, quoteReady: false,
+      quoteStatus: 'waiting', quoteHint: '素材选择完成后更新价格',
+    });
+    const current = () => this._mediaPicker === picker && this.ownsSession(picker.session) && this.data.activeTab === picker.tab;
+    pickStudioUpload(wx, type, current,
+      file => { if (current()) this.uploadMaterial(picker, file); },
+      error => {
+        if (!current()) return;
+        this._mediaPicker = null;
+        this.setData({ choosingMedia: false, mediaUploadError: error || '' });
+        this.scheduleAutoQuote();
+      },
+    );
+  },
+  async uploadMaterial(picker, file) {
+    if (this._mediaPicker !== picker || !this.ownsSession(picker.session)) return;
+    this._mediaPicker = null;
+    const upload = { picker, operation: null };
+    this._mediaUpload = upload;
+    const current = () => this._mediaUpload === upload && this.ownsSession(picker.session) && this.data.activeTab === picker.tab;
+    this.setData({ choosingMedia: false, uploadingMedia: true, mediaUploadProgress: 0, mediaUploadError: '' });
+    try {
+      upload.operation = api.uploadMedia(file.tempFilePath || file.path, progress => {
+        if (current()) this.setData({ mediaUploadProgress: Math.max(0, Math.min(100, Number(progress.progress) || 0)) });
+      }, { type: picker.type, name: file.name });
+      const item = await upload.operation.promise;
+      if (!current()) return;
+      if (!item || !String(item.media_id || '').trim() || (item.media_type || item.kind) !== picker.type) throw new Error('上传结果无法选用，请重新上传');
+      this._mediaUpload = null;
+      this.setData({ uploadingMedia: false, mediaUploadProgress: 0, mediaUploadError: '' });
+      this.applyMaterial(picker.target, item);
+    } catch (error) {
+      if (!current()) return;
+      this._mediaUpload = null;
+      this.setData({ uploadingMedia: false, mediaUploadProgress: 0, mediaUploadError: error?.message || '素材上传失败，请重试' });
+      this.scheduleAutoQuote();
+    }
+  },
+  cancelMediaUpload(silent) {
+    this._mediaPicker = null;
+    const upload = this._mediaUpload;
+    this._mediaUpload = null;
+    try { if (upload?.operation) upload.operation.cancel(); } catch (_) { /* Cancellation is best-effort. */ }
+    if (!this._unloaded && this.setData) this.setData({
+      choosingMedia: false, uploadingMedia: false, mediaUploadProgress: 0,
+      mediaUploadError: silent === true ? '' : '已取消上传',
+    });
+    if (silent !== true && this._visible !== false) this.scheduleAutoQuote();
   },
   applyMaterial(target, source) {
     if (!this.current() || !source || !source.media_id) return;
@@ -363,13 +525,18 @@ Page({
     const field = event.currentTarget.dataset.field;
     const options = this.data[field + 'Options'];
     const index = Number(event.detail.value);
+    if (!Array.isArray(options) || !Number.isInteger(index) || index < 0 || index >= options.length) return;
     const value = options[index];
     const patch = { [field]: value, [field + 'Index']: index };
-    if (field === 'ratio') patch.ratioLabel = value === 'adaptive' ? '原图比例' : value;
+    if (field === 'ratio') patch.ratioLabel = rules.ratioLabelsForMode(this.data.mode, [value])[0];
     if (field === 'resolution') Object.assign(patch, this.parameterState(this.data.capabilities, this.data.mode, value, this.data));
-    if (field === 'duration') patch.durationLabel = `${value}秒`;
+    if (field === 'duration') Object.assign(patch, { durationRetired: false, durationReplacementLabel: '', durationLabel: `${value}秒` });
     if (field === 'quantity') patch.quantityLabel = `${value}条`;
     this.markEdited(patch);
+  },
+
+  selectPricedDuration() {
+    this.changeSetting({ currentTarget: { dataset: { field: 'duration' } }, detail: { value: this.data.durationIndex } });
   },
 
   draftInput() {
@@ -397,7 +564,7 @@ Page({
     return api.createDraft(input);
   },
   async saveDraft() {
-    if (this.data.saving || this.data.quoting || this.data.submitting || this.data.polishing) return null;
+    if (this.data.saving || this.data.quoting || this.data.submitting || this.data.polishing || this.data.choosingMedia || this.data.uploadingMedia) return null;
     const session = this.session();
     const version = this._editVersion || 0;
     this.setData({ saving: true, error: '', notice: '' });
@@ -414,19 +581,33 @@ Page({
     }
   },
 
+  pricedParametersAvailable() {
+    const { capabilities, resolution, duration } = this.data;
+    const durations = capabilities.durations_by_resolution?.[resolution];
+    const maxDuration = MAX_DURATION_BY_RESOLUTION[resolution] || 0;
+    return Array.isArray(capabilities.resolutions) && capabilities.resolutions.includes(resolution)
+      && Number.isSafeInteger(duration) && duration >= MIN_DURATION && duration <= maxDuration
+      && Array.isArray(durations) && durations.includes(duration);
+  },
   generationReady() {
-    return !!this.data.capabilities.enabled && !!this.data.selectedModeEnabled && rules.validateCreation(this.validationInput(), this.data.capabilities).ok;
+    return !this.data.choosingMedia && !this.data.uploadingMedia
+      && !!this.data.capabilities.enabled && !!this.data.selectedModeEnabled && this.pricedParametersAvailable()
+      && rules.validateCreation(this.validationInput(), this.data.capabilities).ok;
   },
   scheduleAutoQuote() {
     if (this._quoteTimer) clearTimeout(this._quoteTimer);
     this._quoteTimer = null;
-    if (this._visible === false || this.data.polishing) return;
+    if (this._visible === false || this.data.polishing || this.data.choosingMedia || this.data.uploadingMedia) return;
     if (this.data.submissionUncertain) {
       this.setData({ quote: null, quoteReady: false, quoteStatus: 'disabled', quoteHint: '提交结果待确认，请先查看创作记录' });
       return;
     }
     if (!this.data.capabilities.enabled || !this.data.selectedModeEnabled) {
       this.setData({ quote: null, quoteReady: false, quoteStatus: 'disabled', quoteHint: this.data.capabilities.disabled_reason || '生成能力尚未开放' });
+      return;
+    }
+    if (!this.pricedParametersAvailable()) {
+      this.setData({ quote: null, quoteReady: false, quoteStatus: 'disabled', quoteHint: '当前清晰度或时长暂未开放，可保存草稿' });
       return;
     }
     if (!this.generationReady()) {
@@ -572,7 +753,7 @@ Page({
     await this.submit();
   },
   async submit() {
-    if (this.data.submitting || !rules.isQuoteUsable(this.data.quote, this.draftInput())) { this.setData({ quote: null, error: '输入或报价已变化，请重新获取报价' }); return; }
+    if (this.data.choosingMedia || this.data.uploadingMedia || this.data.submitting || !rules.isQuoteUsable(this.data.quote, this.draftInput())) { this.setData({ quote: null, error: '输入或报价已变化，请重新获取报价' }); return; }
     const built = rules.buildBatchRequest({ draft_id: this.data.draft_id, revision: this.data.revision }, this.data.quote, api.idempotencyKey);
     if (!built.ok) { this.setData({ error: built.message }); return; }
     const session = this.session();

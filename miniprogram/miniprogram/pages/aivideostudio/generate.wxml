@@ -42,51 +42,58 @@
           <text wx:if="{{last_frame_media_id}}" class="remove" data-target="last_frame" catchtap="removeFrame">×</text>
         </view>
       </view>
-      <view class="library-link" data-target="first_frame" bindtap="chooseMaterial"><mini-icon name="image" size="16px"/><text>从素材库选择 ›</text></view>
     </view>
 
     <view wx:else class="section-block">
       <view class="section-heading"><text>参考素材</text><text class="reference-count">{{references.length}} / {{limits.total_max}}</text></view>
-      <view class="visual-references {{!references.length ? 'visual-references-empty' : ''}}">
-        <block wx:for="{{references}}" wx:key="media_id">
-          <view wx:if="{{item.media_type === 'image' || item.media_type === 'video'}}" class="reference-visual">
-            <view class="reference-preview">
-              <image wx:if="{{item.media_type === 'image' && item.preview_url}}" src="{{item.preview_url}}" mode="aspectFill" data-id="{{item.media_id}}" catchtap="previewReference" />
-              <video wx:elif="{{item.media_type === 'video' && item.media_url && !item.preview_error}}" id="{{item.video_dom_id}}" src="{{item.media_url}}" poster="{{item.preview_url}}" controls="{{true}}" show-center-play-btn="{{true}}" object-fit="cover" data-id="{{item.media_id}}" bindplay="onReferenceVideoPlay" binderror="mediaPreviewError" />
-              <view wx:else class="preview-fallback">{{item.preview_error ? '视频预览暂不可用' : (item.media_type === 'video' ? '视频暂无可用预览' : '图片预览加载失败')}}</view>
-              <text class="reference-tag">{{item.media_type === 'video' ? '视频' : '图片'}} {{item.display_index}}{{item.duration ? ' · ' + item.duration + '秒' : ''}}</text>
-              <text class="remove" data-id="{{item.media_id}}" catchtap="removeReference">×</text>
-            </view>
-            <input class="purpose-input" value="{{item.purpose}}" maxlength="120" data-id="{{item.media_id}}" bindinput="updateReferencePurpose" placeholder="说明用途" />
+      <button class="reference-add" bindtap="chooseReferenceMaterial" aria-label="添加参考素材，{{referenceAllowanceLabel}}"
+        disabled="{{submitting || choosingMedia || uploadingMedia || !((capabilities.image_upload_enabled === true && referenceRemaining.image > 0) || (capabilities.media_upload_enabled === true && (referenceRemaining.video > 0 || referenceRemaining.audio > 0)))}}">
+        <text class="plus" aria-hidden="true">+</text><text>添加参考素材</text>
+      </button>
+      <text wx:if="{{capabilities.image_upload_enabled === false && capabilities.media_upload_enabled === false}}" class="reference-limit">{{capabilities.media_disabled_reason || '当前素材上传暂不可用'}}</text>
+      <text wx:elif="{{references.length >= limits.total_max}}" class="reference-limit">参考素材已达上限，移除后可继续添加</text>
+      <text wx:elif="{{!(referenceRemaining.image || referenceRemaining.video || referenceRemaining.audio)}}" class="reference-limit">{{referenceAllowanceLabel}}</text>
+      <view class="reference-list">
+        <view wx:for="{{references}}" wx:key="media_id" class="reference-row">
+          <view class="reference-preview">
+            <image wx:if="{{item.media_type === 'image' && item.preview_url}}" src="{{item.preview_url}}" mode="aspectFill" data-id="{{item.media_id}}" bindtap="previewReference" aria-label="预览图片 {{item.display_index}}" />
+            <video wx:elif="{{item.media_type === 'video' && item.media_url && !item.preview_error}}" id="{{item.video_dom_id}}" src="{{item.media_url}}" poster="{{item.preview_url}}" controls="{{true}}" show-center-play-btn="{{true}}" object-fit="cover" data-id="{{item.media_id}}" bindplay="onReferenceVideoPlay" binderror="mediaPreviewError" />
+            <button wx:elif="{{item.media_type === 'audio'}}" class="audio-toggle" data-id="{{item.media_id}}" bindtap="toggleReferenceAudio" aria-label="{{loadingAudioID === item.media_id ? '取消加载' : (playingAudioID === item.media_id ? '暂停试听' : '试听音频')}}">
+              <view wx:if="{{loadingAudioID === item.media_id}}" class="audio-loading" /><view wx:elif="{{playingAudioID === item.media_id}}" class="audio-pause" /><mini-icon wx:else name="play-circle" size="24px" />
+            </button>
+            <view wx:else class="preview-fallback">{{item.media_type === 'video' ? '视频暂无预览' : '图片暂无预览'}}</view>
           </view>
-        </block>
-        <view wx:if="{{references.length < limits.total_max}}" class="reference-add" data-target="reference" bindtap="chooseMaterial" aria-role="button" aria-label="添加图片、视频或音频"><text class="plus">+</text></view>
-      </view>
-      <block wx:for="{{references}}" wx:key="media_id">
-        <view wx:if="{{item.media_type === 'audio'}}" class="audio-reference">
-          <view class="audio-toggle" data-id="{{item.media_id}}" bindtap="toggleReferenceAudio" aria-role="button" aria-label="{{loadingAudioID === item.media_id ? '取消加载' : (playingAudioID === item.media_id ? '暂停试听' : '试听音频')}}"><view wx:if="{{loadingAudioID === item.media_id}}" class="audio-loading" /><view wx:elif="{{playingAudioID === item.media_id}}" class="audio-pause" /><mini-icon wx:else name="play-circle" size="22px" /></view>
-          <text class="audio-name">音频 {{item.display_index}}{{item.duration ? ' · ' + item.duration + '秒' : ''}}</text>
-          <input class="audio-purpose" value="{{item.purpose}}" maxlength="120" data-id="{{item.media_id}}" bindinput="updateReferencePurpose" placeholder="说明用途" />
-          <text class="audio-remove" data-id="{{item.media_id}}" bindtap="removeReference">移除</text>
+          <view class="reference-details">
+            <text class="reference-title">{{item.media_type === 'image' ? '图片' : (item.media_type === 'video' ? '视频' : '音频')}} {{item.display_index}}{{item.duration ? ' · ' + item.duration + '秒' : ''}}</text>
+            <input class="purpose-input" value="{{item.purpose}}" maxlength="120" data-id="{{item.media_id}}" bindinput="updateReferencePurpose" placeholder="说明用途（选填）" />
+          </view>
+          <button class="reference-remove" data-id="{{item.media_id}}" bindtap="removeReference" aria-label="移除{{item.media_type === 'image' ? '图片' : (item.media_type === 'video' ? '视频' : '音频')}} {{item.display_index}}">×</button>
         </view>
-      </block>
+      </view>
     </view>
 
+    <view wx:if="{{choosingMedia || uploadingMedia}}" class="media-upload-state" aria-live="polite">
+      <text>{{choosingMedia ? '正在打开素材选择…' : '正在上传素材 ' + mediaUploadProgress + '%'}}</text>
+      <text wx:if="{{uploadingMedia}}" class="media-upload-cancel" bindtap="cancelMediaUpload" role="button">取消</text>
+    </view>
+    <text wx:if="{{mediaUploadError}}" class="media-error">{{mediaUploadError}}</text>
     <text wx:if="{{audioPreviewError}}" class="media-error">{{audioPreviewError}}</text>
     <view class="section-block prompt-section">
       <view class="section-heading"><text>画面描述</text><view class="prompt-actions"><text class="polish-link {{!polishCapability.enabled ? 'polish-link-disabled' : ''}}" bindtap="startPolish" aria-role="button">{{polishing ? '润色中…' : (polishCapability.enabled ? 'AI 润色 · ' + polishCapability.total_stones + ' 灵石' : 'AI 润色')}}</text><text class="tutorial-link" bindtap="openTutorial" aria-role="button">写法教程 ›</text></view></view>
       <view class="prompt-box">
         <textarea wx:if="{{activeTab === 'creation'}}" class="prompt-input" maxlength="7000" value="{{prompt}}" data-field="prompt" bindinput="inputField" placeholder="描述主体、环境、镜头运动和光线…" cursor-spacing="150" />
-        <textarea wx:else class="prompt-input" maxlength="7000" value="{{reference_prompt}}" data-field="reference_prompt" bindinput="inputField" placeholder="说明每项参考素材的用途，例如图片1控制风格…" cursor-spacing="150" />
-        <view class="prompt-footer"><text>{{activeTab === 'creation' ? prompt.length : reference_prompt.length}} / 7000</text></view>
+        <textarea wx:else class="prompt-input reference-prompt-input" maxlength="7000" value="{{reference_prompt}}" data-field="reference_prompt" bindinput="inputField" placeholder="说明每项参考素材的用途，例如图片1控制风格…" cursor-spacing="150" />
+        <view class="prompt-footer"><text>{{activeTab === 'creation' ? prompt.length : referencePromptLength}} / 7000</text></view>
       </view>
     </view>
 
     <view class="section-block settings-section">
       <view class="section-heading"><text>生成设置</text></view>
       <view class="setting-grid">
-        <picker mode="selector" range="{{ratioOptions}}" value="{{ratioIndex}}" data-field="ratio" bindchange="changeSetting"><view class="setting-picker"><text>{{ratioLabel}}</text><mini-icon class="picker-chevron" name="chevron-left" size="13px" /></view></picker>
-        <picker mode="selector" range="{{durationOptions}}" value="{{durationIndex}}" data-field="duration" bindchange="changeSetting"><view class="setting-picker"><text>{{durationLabel}}</text><mini-icon class="picker-chevron" name="chevron-left" size="13px" /></view></picker>
+        <picker mode="selector" range="{{ratioOptionLabels}}" value="{{ratioIndex}}" data-field="ratio" bindchange="changeSetting"><view class="setting-picker"><text>{{ratioLabel}}</text><mini-icon class="picker-chevron" name="chevron-left" size="13px" /></view></picker>
+        <picker wx:if="{{durationOptions.length}}" mode="selector" range="{{durationOptions}}" value="{{durationIndex}}" data-field="duration" bindchange="changeSetting"><view class="setting-picker"><text>{{durationLabel}}</text><mini-icon class="picker-chevron" name="chevron-left" size="13px" /></view></picker>
+        <text wx:else class="optional">{{durationLabel}} · 暂无可选时长</text>
+        <view wx:if="{{durationRetired}}" class="duration-notice"><text>原时长已停用</text><button bindtap="selectPricedDuration">改用{{durationReplacementLabel}}</button></view>
         <picker mode="selector" range="{{resolutionOptions}}" value="{{resolutionIndex}}" data-field="resolution" bindchange="changeSetting"><view class="setting-picker"><text>{{resolutionLabel}}</text><mini-icon class="picker-chevron" name="chevron-left" size="13px" /></view></picker>
         <picker mode="selector" range="{{quantityOptions}}" value="{{quantityIndex}}" data-field="quantity" bindchange="changeSetting"><view class="setting-picker"><text>{{quantityLabel}}</text><mini-icon class="picker-chevron" name="chevron-left" size="13px" /></view></picker>
       </view>
@@ -98,7 +105,7 @@
 
     <view class="bottom-bar">
       <text class="bottom-hint {{quoteStatus === 'error' ? 'price-retry' : ''}}" bindtap="retryQuote">{{quoteHint}}</text>
-      <button class="quote-button" bindtap="generateVideo" loading="{{submitting}}" disabled="{{saving || quoting || submitting || polishing || submissionUncertain || !quoteReady || !capabilities.enabled || !selectedModeEnabled}}">生成视频</button>
+      <button class="quote-button" bindtap="generateVideo" loading="{{submitting}}" disabled="{{saving || quoting || submitting || polishing || choosingMedia || uploadingMedia || submissionUncertain || !quoteReady || !capabilities.enabled || !selectedModeEnabled}}">生成视频</button>
     </view>
   </view>
 </block>

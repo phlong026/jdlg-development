@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/jpeg"
 	"image/png"
 	"io"
 	"mime/multipart"
@@ -25,7 +26,52 @@ import (
 	"github.com/gin-gonic/gin"
 	"service/aivideostudio"
 	"service/model"
+	"service/tracking"
 )
+
+func requireStudioHEICDecoder(t *testing.T) {
+	t.Helper()
+	formats, err := exec.Command("convert", "-list", "format").Output()
+	for _, line := range strings.Split(string(formats), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && strings.TrimSuffix(fields[0], "*") == "HEIC" && strings.HasPrefix(fields[2], "r") {
+			return
+		}
+	}
+	t.Skipf("requires ImageMagick with HEIC decoding: %v", err)
+}
+
+func TestStudioPhonePhotoUpload(t *testing.T) {
+	photo, err := os.ReadFile("testdata/studio-camera.heic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("conversion unavailable", func(t *testing.T) {
+		t.Setenv("CONTENT_WORKBENCH_HEIF_ENABLED", "false")
+		_, _, err := prepareStudioUpload(context.Background(), photo)
+		var reason *tracking.Error
+		if !errors.As(err, &reason) || reason.Status != http.StatusServiceUnavailable || !strings.Contains(reason.Message, "JPG") {
+			t.Fatalf("expected actionable conversion error, got %v", err)
+		}
+	})
+	t.Run("oversize original", func(t *testing.T) {
+		raw := make([]byte, workbenchImageMaxBytes+1)
+		copy(raw, photo)
+		_, _, err := prepareStudioUpload(context.Background(), raw)
+		var reason *tracking.Error
+		if !errors.As(err, &reason) || reason.Status != http.StatusRequestEntityTooLarge {
+			t.Fatalf("expected image size error before decoding, got %v", err)
+		}
+	})
+	t.Run("real camera format", func(t *testing.T) {
+		requireStudioHEICDecoder(t)
+		t.Setenv("CONTENT_WORKBENCH_HEIF_ENABLED", "true")
+		data, info, err := prepareStudioUpload(context.Background(), photo)
+		if err != nil || info.Kind != "image" || info.MIME != "image/jpeg" || info.Width != 40 || info.Height != 24 || http.DetectContentType(data) != "image/jpeg" {
+			t.Fatalf("expected a validated 40x24 JPEG, got %+v err=%v", info, err)
+		}
+	})
+}
 
 func TestStudioMediaProbesActualImageAndRejectsFalseType(t *testing.T) {
 	var data bytes.Buffer
@@ -367,4 +413,58 @@ func TestStudioMultipartUploadStoresActualImageVideoAndAudio(t *testing.T) {
 	if inserts != 3 {
 		t.Fatalf("expected three owned inserts, got %d", inserts)
 	}
+	photo, err := os.ReadFile("testdata/studio-camera.heic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CONTENT_WORKBENCH_HEIF_ENABLED", "false")
+	disabled := send(t, photo, "image", "")
+	if disabled.Code != 503 || !strings.Contains(disabled.Body.String(), "JPG") || inserts != 3 {
+		t.Fatalf("disabled conversion: HTTP %d %s", disabled.Code, disabled.Body)
+	}
+	t.Run("camera photo without filename extension", func(t *testing.T) {
+		requireStudioHEICDecoder(t)
+		t.Setenv("CONTENT_WORKBENCH_HEIF_ENABLED", "true")
+		res := send(t, photo, "image", "")
+		var reply struct {
+			Data model.AIVideoStudioMedia `json:"data"`
+		}
+		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &reply) != nil {
+			t.Fatalf("camera upload: HTTP %d %s", res.Code, res.Body)
+		}
+		item := reply.Data
+		if inserts != 4 || item.ID == "" || item.URL == "" || item.Kind != "image" || item.MIME != "image/jpeg" || item.Width != 40 || item.Height != 24 {
+			t.Fatalf("unexpected camera upload record: %+v, inserts=%d", item, inserts)
+		}
+		stored, err := os.ReadFile(filepath.Join(mediaDir, item.ID))
+		if err != nil || int64(len(stored)) != item.SizeBytes || http.DetectContentType(stored) != "image/jpeg" {
+			t.Fatalf("camera upload stored unexpected bytes: %v", err)
+		}
+		named := send(t, photo, "image", "相机原图.HEIC")
+		if named.Code != 200 || json.Unmarshal(named.Body.Bytes(), &reply) != nil || reply.Data.Name != "相机原图.jpg" {
+			t.Fatalf("converted photo has wrong name: HTTP %d %s", named.Code, named.Body)
+		}
+	})
+	t.Run("ordinary JPEG without filename extension", func(t *testing.T) {
+		var photo bytes.Buffer
+		if err := jpeg.Encode(&photo, image.NewRGBA(image.Rect(0, 0, 32, 24)), nil); err != nil {
+			t.Fatal(err)
+		}
+		before := inserts
+		res := send(t, photo.Bytes(), "image", "")
+		var reply struct {
+			Data model.AIVideoStudioMedia `json:"data"`
+		}
+		if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &reply) != nil || reply.Data.MIME != "image/jpeg" || inserts != before+1 {
+			t.Fatalf("JPEG upload: HTTP %d %s", res.Code, res.Body)
+		}
+		stored, err := os.ReadFile(filepath.Join(mediaDir, reply.Data.ID))
+		if err != nil || !bytes.Equal(stored, photo.Bytes()) {
+			t.Fatalf("stored JPEG differs from uploaded photo: %v", err)
+		}
+		named := send(t, photo.Bytes(), "image", "微信已转码.heif")
+		if named.Code != 200 || json.Unmarshal(named.Body.Bytes(), &reply) != nil || reply.Data.Name != "微信已转码.jpg" {
+			t.Fatalf("phone-converted JPEG has wrong name: HTTP %d %s", named.Code, named.Body)
+		}
+	})
 }

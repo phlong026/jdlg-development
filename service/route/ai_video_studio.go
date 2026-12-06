@@ -38,7 +38,7 @@ type aiVideoStudioLimits struct {
 }
 
 func defaultAIVideoStudioLimits() aiVideoStudioLimits {
-	return aiVideoStudioLimits{8, 3, 3, 12, 2, 15, 15, 15, 1, 15, 15}
+	return aiVideoStudioLimits{8, 3, 3, 12, 2, 15, 15, 15, 1, 30, 15}
 }
 
 type aiVideoStudioReferenceInput struct {
@@ -345,11 +345,50 @@ func studioReadyPrice(config model.AIVideoStudioConfig, readiness aiVideoStudioR
 	if ready, reason := studioModeIsReady(readiness, draft.Mode); !ready {
 		return model.AIVideoStudioPrice{}, reason, false
 	}
+	limits := studioLimitsFromConfig(config)
+	switch strings.ToLower(draft.Resolution) {
+	case "768p":
+		if draft.Duration < 4 || draft.Duration > limits.MaxDuration768p {
+			return model.AIVideoStudioPrice{}, "视频时长超出当前能力限制", false
+		}
+	case "2k":
+		if draft.Duration < 4 || draft.Duration > limits.MaxDuration2k {
+			return model.AIVideoStudioPrice{}, "2K视频时长超出当前能力限制", false
+		}
+	default:
+		return model.AIVideoStudioPrice{}, "清晰度不受支持", false
+	}
 	price, ok := studioPrice(config.Prices, draft.Resolution, draft.Duration)
 	if !ok || price.UnitStones == nil || *price.UnitStones <= 0 {
 		return model.AIVideoStudioPrice{}, "当前生成档位尚未配置价格", false
 	}
 	return price, "", true
+}
+
+func studioDurationCapabilities(config model.AIVideoStudioConfig, readiness aiVideoStudioReadiness) ([]string, gin.H) {
+	resolutions := []string{}
+	durations := gin.H{}
+	if !readiness.BillingReady {
+		return resolutions, durations
+	}
+	limits := studioLimitsFromConfig(config)
+	for _, res := range []string{"768p", "2k"} {
+		max := limits.MaxDuration768p
+		if res == "2k" {
+			max = limits.MaxDuration2k
+		}
+		ds := []int{}
+		for _, duration := range durationRange(max) {
+			if price, ok := studioPrice(config.Prices, res, duration); ok && price.UnitStones != nil && *price.UnitStones > 0 {
+				ds = append(ds, duration)
+			}
+		}
+		if len(ds) > 0 {
+			resolutions = append(resolutions, res)
+			durations[res] = ds
+		}
+	}
+	return resolutions, durations
 }
 
 func RegisterAIVideoStudioRoutes(group *gin.RouterGroup, store *model.AIVideoStudioStore, media *model.AIVideoStudioMediaStore, trackingService *tracking.Service, users *model.UserModel, polishServices ...*studioPolishService) {
@@ -388,24 +427,7 @@ func RegisterAIVideoStudioRoutes(group *gin.RouterGroup, store *model.AIVideoStu
 			modes = append(modes, gin.H{"code": code, "enabled": mode["enabled"], "disabled_reason": mode["disabled_reason"]})
 		}
 		limits := studioLimitsFromConfig(config)
-		resolutions := []string{}
-		durations := gin.H{}
-		for _, res := range []string{"768p", "2k"} {
-			max := limits.MaxDuration768p
-			if res == "2k" {
-				max = limits.MaxDuration2k
-			}
-			ds := []int{}
-			for _, d := range durationRange(max) {
-				if price, ok := studioPrice(config.Prices, res, d); ok && price.UnitStones != nil && *price.UnitStones > 0 {
-					ds = append(ds, d)
-				}
-			}
-			if len(ds) > 0 {
-				resolutions = append(resolutions, res)
-				durations[res] = ds
-			}
-		}
+		resolutions, durations := studioDurationCapabilities(config, readiness)
 		studioOK(c, gin.H{"enabled": readiness.NewTasksReady, "new_tasks_ready": readiness.NewTasksReady, "billing_ready": readiness.BillingReady, "execution_ready": readiness.ExecutionReady, "accounting_ready": readiness.AccountingReady, "history_readable": true, "disabled_reason": readiness.DisabledReason, "capability_version": config.Version, "quote_version": config.Version, "modes": modes, "ratios": []string{"16:9", "9:16", "1:1", "adaptive"}, "resolutions": resolutions, "durations_by_resolution": durations, "quantity_max": limits.QuantityMax, "image_upload_enabled": imageMediaReady, "media_upload_enabled": mixedMediaReady, "media_disabled_reason": map[bool]string{true: "", false: "素材存储、安全签名或时长探测尚未配置"}[mixedMediaReady], "reference_limits": gin.H{"image_max": limits.ImageMax, "video_max": limits.VideoMax, "audio_max": limits.AudioMax, "total_max": limits.TotalMax, "media_duration_min": limits.MediaDurationMin, "media_duration_max": limits.MediaDurationMax, "video_total_duration_max": limits.VideoTotalDuration, "audio_total_duration_max": limits.AudioTotalDuration}})
 	})
 	g.GET("/drafts", func(c *gin.Context) {
@@ -878,7 +900,8 @@ func validateAIVideoStudioConfig(config model.AIVideoStudioConfig) error {
 		return errors.New("参考素材总上限不能小于单类上限")
 	}
 	seenPrices := make(map[string]bool, len(requiredAIVideoStudioPriceCodes))
-	activeVideoPrice, longPrice := false, false
+	activeVideoPrice := false
+	longVideoPrice := false
 	for _, price := range config.Prices {
 		if !requiredAIVideoStudioPriceCodes[price.Code] {
 			return errors.New("存在未知价格代码")
@@ -901,17 +924,17 @@ func validateAIVideoStudioConfig(config model.AIVideoStudioConfig) error {
 				activeVideoPrice = true
 			}
 			if price.Code == "ai_video_studio_768p_long" {
-				longPrice = true
+				longVideoPrice = true
 			}
 		}
 	}
 	if len(seenPrices) != len(requiredAIVideoStudioPriceCodes) {
 		return errors.New("价格目录必须包含全部四个独立价格项")
 	}
-	if limits["max_duration_768p"] > 15 && !longPrice {
-		return errors.New("开放16至30秒前必须配置并启用长视频价格")
-	}
 	if config.Enabled {
+		if limits["max_duration_768p"] > 15 && !longVideoPrice {
+			return errors.New("开放16至30秒前必须配置并启用长视频价格")
+		}
 		hasMode := false
 		for _, enabled := range config.Modes {
 			hasMode = hasMode || enabled

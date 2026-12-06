@@ -61,16 +61,28 @@ test('reference input rejects an overlong purpose and the provider-visible merge
   assert.equal(rules.validateCreation({ ...base, reference_prompt: '景'.repeat(6990) }).code, 'reference_prompt_total_length');
 });
 
-test('frame selection stays image-only at navigation and apply boundaries', () => {
-  const navigations = [], toasts = [];
-  const wx = { getStorageSync: () => 'token', navigateTo: options => navigations.push(options), showToast: value => toasts.push(value) };
-  const definition = loadPage('generate', {}, wx);
-  const page = mount(definition, { first_frame_media_id: '', last_frame_media_id: '', firstFrame: {}, lastFrame: {} }, wx);
+test('frame selection uploads straight from the album and applies only the confirmed image', async () => {
+  const albums = [], navigations = [], toasts = [];
+  const upload = deferred();
+  const wx = {
+    getStorageSync: () => 'token', navigateTo: options => navigations.push(options), showToast: value => toasts.push(value),
+    chooseMedia: options => albums.push(options),
+  };
+  const definition = loadPage('generate', { uploadMedia: () => ({ promise: upload.promise, cancel() {} }) }, wx);
+  const page = mount(definition, { loading: false, capabilities: { image_upload_enabled: true } }, wx);
   page.chooseMaterial({ currentTarget: { dataset: { target: 'first_frame' } } });
-  assert.match(navigations[0].url, /allowed_type=image/);
+  assert.equal(navigations.length, 0);
+  assert.deepEqual(albums[0].sourceType, ['album']);
+  albums[0].success({ tempFiles: [{ tempFilePath: '/tmp/one.jpg', size: 100 }] });
+  await tick();
+  assert.equal(page.data.uploadingMedia, true);
   page.applyMaterial('first_frame', { media_id: 'video-1', media_type: 'video', url: 'https://example.com/video.mp4' });
   assert.equal(page.data.first_frame_media_id, '');
   assert.match(toasts.at(-1).title, /图片/);
+  upload.resolve({ media_id: 'image-one', media_type: 'image' });
+  await tick();
+  assert.equal(page.data.first_frame_media_id, 'image-one');
+  assert.equal(page.data.ratioLabel, '跟随首帧');
 });
 
 test('materials picker locks its filter and selection to the allowed type', async () => {

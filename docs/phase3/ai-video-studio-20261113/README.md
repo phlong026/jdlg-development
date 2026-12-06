@@ -46,7 +46,9 @@
 | 业务采用 | `POST /media/:id/adopt/content`、`POST /media/:id/adopt/project-note` |
 | 后台 | `GET/PUT /config`、`GET /tasks`、`GET /tasks/:id`、`GET /ledger`、`POST /results/:id/reconcile` |
 
-本地上传沿用 `POST /media/uploads` 的 multipart `file` 和 `rights` 字段，可附 `media_type` 和 `original_name`。首尾帧选择图片。参考素材可选相册或相机的图片和视频，也可从微信聊天文件选择图片、视频及音频。图片不超过 10 MiB，音视频不超过 50 MiB，单条时长 2–15 秒。MOV 转为 MP4，M4A、OGG 和 FLAC 音频转为 WAV，其他允许格式按原样保存。服务端按文件实际内容验证类型、时长及大小。
+本地上传沿用 `POST /media/uploads` 的 multipart `file` 和 `rights` 字段，可附 `media_type` 和 `original_name`。首帧、尾帧和参考图片都从手机相册选择。参考视频可从相册、相机或微信聊天文件选择，参考音频使用微信聊天文件。图片不超过 10 MiB，音视频不超过 50 MiB，单条时长 2–15 秒。HEIC/HEIF 在开启服务端转换时转为 JPEG，MOV 转为 MP4，M4A、OGG 和 FLAC 转为 WAV。服务端按实际文件内容验证类型、时长及大小。
+
+时长列表按实际启用的价格档生成。运营开启 768P 的 16–30 秒前，需要配置并启用独立长档价格；2K 上限为 15 秒。已保存草稿保留原时长，停用的档位需要重新选择后才能报价。
 
 生产将 [AI 视频上传配置](../../../ops/phase3-release/ai-video-upload.conf) 安装到 API 站点的 Nginx server include 目录并进行 `nginx -t`，再 reload。主机需提供 `ffprobe` 和 `ffmpeg`。仅上传路由允许 51 MiB 请求体，以容纳 50 MiB 文件加 multipart 开销。
 
@@ -58,6 +60,7 @@
 | `TRACKING_MEDIA_SIGN_KEY` | 必须显式设置，至少 32 字节；素材签名不使用默认回退密钥 |
 | 现有内容媒体存储 | 复用私有 COS 或已配置的私有 `TRACKING_MEDIA_DIR`；不将外部 URL 注册为长期素材 |
 | `ffprobe` | 视频/音频上传和留存的真实轨道、尺寸和时长探测 |
+| `CONTENT_WORKBENCH_HEIF_ENABLED` | 开启 HEIC/HEIF 转换，需要支持 HEIC 的 ImageMagick。Linux 宿主同时需要 `/usr/bin/prlimit` |
 | 后台独立价格目录 | `ai_video_studio_prompt_optimize`、`ai_video_studio_768p`、`ai_video_studio_2k`、`ai_video_studio_768p_long`；未配置默认停用 |
 
 秘塔适配固定使用原生 `/api/minimax/v2/video_generation` 与路径式查询接口；不会用只支持单图的 OpenAI 兼容接口承接混合参考。供应商没有已验证的提交幂等保证，超时、5xx 或丢失响应进入待确认，不能盲目重发。核对来源：[秘塔接入说明](https://metaso.cn/minimax-h3/new-api-guide)、[原生适配官方源码](https://github.com/meta-sota/ComfyUI-MiniMaxH3-API/blob/main/api_client.py)。
