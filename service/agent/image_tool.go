@@ -75,9 +75,6 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 		}
 		return imageToolFailure("image_arguments_invalid"), nil
 	}
-	if in.FrozenExecution && errors.Is(err, ErrImageToolInvalid) {
-		return ToolOutcome{}, err
-	}
 	if in.FrozenExecution && !args.matchesFrozenTarget(in.FrozenTarget, frozenReferenceSubset(in.FrozenTarget, in.AttachmentIDs)) {
 		if exists {
 			return ToolOutcome{}, model.ErrAIDrawConflict

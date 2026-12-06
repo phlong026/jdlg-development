@@ -370,6 +370,59 @@ func TestAgentDrawMySQLRunImageBudgetAndOverflow(t *testing.T) {
 	}
 }
 
+func TestAgentDrawMySQLFrozenTargetCommittedBudget(t *testing.T) {
+	db := agentDrawTestDB(t, true)
+	m := NewAIDrawStore(db)
+	ctx := context.Background()
+	guard := agentDrawFixtureGuard(t, db, 1)
+	intent := AgentIntentRecord{Version: 1, Decision: "execute", Message: "按冻结目标生成一张图。", Plan: AgentIntentPlan{
+		Action: "generate", Workflow: "image", Scope: "single", Target: "生成现代中式别墅效果图", ExpectedOutput: "image",
+		ExpectedCount: func() *int64 { value := int64(1); return &value }(), AttachmentIDs: []string{},
+		Constraints: []string{}, MissingInputs: []string{},
+	}}
+	raw, err := json.Marshal(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE agent_runs SET design_brief_json=? WHERE id=?", string(raw), guard.RunID); err != nil {
+		t.Fatal(err)
+	}
+	first := agentDrawFixtureCreate(t, m, guard, 1)
+	beforeBalance := agentDrawBalance(t, db, 1)
+	beforeTasks, beforeOrders, beforeRecords := agentDrawCount(t, db, "ai_tasks"), agentDrawCount(t, db, "user_orders"), agentDrawCount(t, db, "stone_records")
+	const candidates = 8
+	results := make(chan error, candidates)
+	var wait sync.WaitGroup
+	for index := 0; index < candidates; index++ {
+		next := agentDrawFixtureStep(t, db, guard, index+2)
+		wait.Add(1)
+		go func(next AIDrawAgentGuard) {
+			defer wait.Done()
+			_, err := m.Create(ctx, agentDrawFixtureInput(next), agentDrawFreeze(1))
+			results <- err
+		}(next)
+	}
+	wait.Wait()
+	close(results)
+	for err := range results {
+		if err == nil || !errors.Is(err, ErrAIDrawQuota) {
+			t.Fatalf("concurrent frozen budget did not constrain committed count: %v", err)
+		}
+	}
+	if agentDrawBalance(t, db, 1) != beforeBalance || agentDrawCount(t, db, "ai_tasks") != beforeTasks ||
+		agentDrawCount(t, db, "user_orders") != beforeOrders || agentDrawCount(t, db, "stone_records") != beforeRecords {
+		t.Fatal("rejected frozen overflow changed wallet, task, order or accounting state")
+	}
+	var linked int
+	if err := db.QueryRow("SELECT COUNT(*) FROM agent_run_steps WHERE run_id=? AND tool_call_id<>? AND COALESCE(child_task_no,'')<>''", guard.RunID, guard.ExecutionID).Scan(&linked); err != nil || linked != 0 {
+		t.Fatalf("rejected requests linked child tasks: %d %v", linked, err)
+	}
+	replayed, err := m.Create(ctx, agentDrawFixtureInput(guard), agentDrawFreeze(1))
+	if err != nil || !replayed.Reused || replayed.TaskNo != first.TaskNo {
+		t.Fatalf("same execution recovery changed: %+v %v", replayed, err)
+	}
+}
+
 func TestAgentDrawMySQLMigrationReplayAndRollbackGuard(t *testing.T) {
 	db := agentDrawTestDB(t, false)
 	// A crash between ALTER and later columns is repaired by a complete replay.
