@@ -1,0 +1,20 @@
+// 图文 / 视频笔记布局在模板里直接筛素材：图片条只放图片，文件区只放文件。
+// 筛选条件与 utils/project-note-layout.js 的 galleryImages、layoutFiles 一致，改一处要同时改另一处。
+function images(media) {
+  var list = []
+  for (var i = 0; media && i < media.length; i++) {
+    var item = media[i]
+    if (item && item.kind === 'image' && item.note_role !== 'cover') list.push(item)
+  }
+  return list
+}
+
+function files(media) {
+  var list = []
+  for (var i = 0; media && i < media.length; i++) {
+    if (media[i] && media[i].kind === 'document') list.push(media[i])
+  }
+  return list
+}
+
+module.exports = { images: images, files: files }

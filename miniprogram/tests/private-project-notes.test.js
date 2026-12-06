@@ -8,6 +8,7 @@ const typescript = require('./report-runtime')('typescript');
 
 const root = path.join(__dirname, '../miniprogram');
 const articleEditor = require(path.join(root, 'utils/article-editor.js'));
+const noteLayout = require(path.join(root, 'utils/project-note-layout.js'));
 const utf8ByteLength = value => Buffer.byteLength(String(value), 'utf8');
 
 function loadAPI(wxOverrides = {}, extension = 'js') {
@@ -54,6 +55,9 @@ function pageHarness(name, api, wxOverrides = {}, extension = 'js') {
     if (id === '../../utils/project-note-media') return require(path.join(root, 'utils/project-note-media.js'));
     if (id === '../../utils/project-note-actions') return require(path.join(root, 'utils/project-note-actions.js'));
     if (id === '../../utils/project-note-upload-picker') return require(path.join(root, 'utils/project-note-upload-picker.js'));
+    if (id === '../../utils/project-note-layout') return require(path.join(root, 'utils/project-note-layout.js'));
+    // 图片条混入依赖全局 wx 和定时器，要和页面在同一个沙箱环境里加载。
+    if (id === '../../utils/gallery-strip') return require('./load-page-mixin')(path.join(root, 'utils/gallery-strip.js'), { wx, setInterval, clearInterval });
     if (id === '../../utils/shareImage') return require(path.join(root, 'utils/shareImage.js'));
     if (id === '../../utils/ai-stream') return wxOverrides.aiStream || { startAIStream: () => ({ abort() {} }) };
     if (id === '../../utils/writing-policy') return require(path.join(root, 'utils/writing-policy.js'));
@@ -63,7 +67,7 @@ function pageHarness(name, api, wxOverrides = {}, extension = 'js') {
       return {};
     }
     throw new Error(`unexpected require ${id}`);
-  }, console, Promise, JSON, Error, Object, String, Number, Date, Map, Set, encodeURIComponent, decodeURIComponent, setTimeout, clearTimeout };
+  }, console, Promise, JSON, Error, Object, String, Number, Date, Map, Set, encodeURIComponent, decodeURIComponent, setTimeout, clearTimeout, setInterval, clearInterval };
   vm.runInNewContext(source, context);
   const page = Object.assign({ data: JSON.parse(JSON.stringify(definition.data)), setData(values, done) { Object.assign(this.data, values); if (done) done(); } }, definition);
   return page;
@@ -742,10 +746,13 @@ test('M01 lost update response reconciles the committed revision without overwri
   assert.equal(page.hasUnsavedChanges(), true);
 });
 
+// 纯文字笔记现在打开就是图文布局。块编辑（原编辑器）的回执对账，用一篇没有呈现方式的排版笔记来验证，它仍落在原编辑器。
+const legacyArticle = (revision, extra = {}) => ({ project_id: 'save-project', note_id: 'saved-note', revision, title: '旧标题', body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '旧正文' }] }), body_format: 'article_v2', media_ids: [], ...extra });
+
 test('M01 normalized structured receipt rebuilds the saved editor baseline', async () => {
   const localBody = JSON.stringify({ blocks: [{ kind: 'paragraph', text: '提交正文' }, { kind: 'image', media_id: 'cover-one', caption: '' }] });
   const savedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }, { kind: 'image', media_id: 'cover-one', caption: '' }] });
-  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const initial = legacyArticle(3);
   const saved = { ...initial, revision: 4, title: '提交标题', body: savedBody, body_format: 'article_v2', cover_media_id: 'cover-one', media_ids: ['cover-one', 'document-one'] };
   const page = await savingNotePage({
     saveProjectNote: async (_id, draft) => {
@@ -780,7 +787,7 @@ test('M01 normalized structured receipt rebuilds the saved editor baseline', asy
 
 test('M01 save-wait structured edits keep the normalized receipt as the discard baseline', async () => {
   const savedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }] });
-  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const initial = legacyArticle(3);
   const saved = { ...initial, revision: 4, title: '提交标题', body: savedBody, body_format: 'article_v2', media_ids: [] };
   const page = await savingNotePage({
     saveProjectNote: async () => new Promise((_, reject) => setTimeout(() => reject(new Error('响应丢失')), 0)),
@@ -807,7 +814,7 @@ test('M01 save-wait structured edits keep the normalized receipt as the discard 
 
 test('M01 a lost PATCH retries once through 409 and adopts the committed canonical receipt', async () => {
   const savedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }] });
-  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const initial = legacyArticle(3);
   const saved = { ...initial, revision: 4, title: '提交标题', body: savedBody, body_format: 'article_v2', media_ids: [] };
   let saves = 0, reads = 0;
   const page = await savingNotePage({
@@ -912,7 +919,7 @@ test('M01 lost PATCH waits for a real read, then adopts a Go default receipt aft
     { kind: 'paragraph', text: '提交正文', style: {} },
     { kind: 'image', media_id: 'image-one', caption: '' },
   ] });
-  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 2, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const initial = legacyArticle(2);
   const saved = { ...initial, revision: 3, title: '提交标题', body: receivedBody, body_format: 'article_v2', media_ids: ['image-one'] };
   let saves = 0, reads = 0;
   const page = await savingNotePage({
@@ -1113,6 +1120,8 @@ test('M01 send stops when retrying an uncertain create discovers a remote edit',
     getProjectNote: async () => ({ ...saved, revision: 2, body: '远端的新正文' }),
     freezeProjectNoteVersion: async () => { freezes++; return {}; },
   });
+  // 图文笔记至少有一张图才进入发送。
+  page.setData({ noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }] });
   await page.createProjectNote(); await page.prepareProjectNoteSend();
   assert.equal(page.data.note.note_id, 'saved-note');
   assert.equal(freezes, 0);
@@ -1713,6 +1722,285 @@ test('new notes pick a type first: the sheet stays on the project detail until a
   assert.match(template, /wx:if="\{\{noteCreateSheetOpen\}\}"/);
   assert.match(template, /data-kind="gallery" bindtap="createNoteWithKind"/);
   assert.match(template, /bindtap="closeCreateNoteSheet"/);
+});
+
+// 图文笔记编辑器：图片条、文件区、标题说明。上传按先后返回 upload-1、upload-2……
+function galleryNotePage(api = {}, wxOverrides = {}) {
+  let uploads = 0;
+  const page = pageHarness('projectnotes', {
+    uploadProjectNoteMedia: async (_project, _path, name) => /\.pdf$/i.test(String(name || ''))
+      ? { media_id: 'upload-' + ++uploads, kind: 'document', title: name, mime: 'application/pdf' }
+      : { media_id: 'upload-' + ++uploads, kind: 'image' },
+    ...api,
+  }, wxOverrides);
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, notes: [], versions: [] });
+  return startGalleryNote(page).then(() => page);
+}
+const galleryTouch = (clientX, clientY = 130) => ({ identifier: 7, clientX, clientY });
+const plain = value => JSON.parse(JSON.stringify(value));
+const uploadedImages = count => Array.from({ length: count }, (_, index) => ({ tempFilePath: `/tmp/${index + 1}.jpg`, fileType: 'image' }));
+const uploadedFile = { path: '/tmp/清单.pdf', name: '清单.pdf', size: 1024 };
+
+test('gallery notes list uploaded images in the strip and keep files out of it', async () => {
+  const page = await galleryNotePage();
+  await page.uploadNoteMedia([...uploadedImages(2), uploadedFile]);
+  assert.deepEqual(plain(noteLayout.galleryImages(page.data.noteMedia).map(item => item.media_id)), ['upload-1', 'upload-2']);
+  assert.deepEqual(plain(noteLayout.layoutFiles(page.data.noteMedia).map(item => item.media_id)), ['upload-3']);
+  assert.deepEqual(plain(page.data.noteBlocks), [], '新布局不走块编辑');
+  assert.equal(page.data.noteStructuredEdited, false);
+  assert.equal(page.data.noteBody, '', '上传不改说明文字');
+});
+
+test('dragging a thumbnail reorders the strip and the saved media order follows', async () => {
+  const page = await galleryNotePage({}, { createSelectorQuery: () => {
+    const chain = () => { const self = {}; self.fields = () => self; self.boundingClientRect = () => self; return self; };
+    return { select: chain, selectAll: chain, exec: callback => callback([
+      { left: 10, right: 365, top: 100, bottom: 180, width: 355, scrollLeft: 0 }, { width: 300 },
+      [{ left: 10, width: 79 }, { left: 94, width: 79 }, { left: 178, width: 79 }],
+    ]) };
+  } });
+  await page.uploadNoteMedia([...uploadedImages(3), uploadedFile]);
+  page.startGalleryTouch();
+  page.beginGalleryDrag({ currentTarget: { dataset: { mediaId: 'upload-1' } }, touches: [galleryTouch(30)], changedTouches: [galleryTouch(30)] });
+  page.moveGalleryDrag({ touches: [galleryTouch(198)] });
+  page.finishGalleryDrag({ changedTouches: [galleryTouch(198)] });
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['upload-2', 'upload-3', 'upload-1', 'upload-4'], '图片之间换位，文件留在原位');
+  const draft = page.noteDraft();
+  assert.deepEqual(Array.from(draft.media_ids), ['upload-2', 'upload-3', 'upload-1', 'upload-4']);
+  assert.equal(draft.cover_media_id, 'upload-2', '封面是第一张图');
+  assert.equal(page.data.noteDirty, true);
+});
+
+test('an image caption goes into the saved image block and removing an image follows the strip', async () => {
+  let sheet;
+  const page = await galleryNotePage({}, { showActionSheet: options => { sheet = options; } });
+  await page.uploadNoteMedia(uploadedImages(2));
+  page.openNoteImageActions({ currentTarget: { dataset: { mediaId: 'upload-2' } } });
+  assert.deepEqual(plain(sheet.itemList), ['写图片说明', '删除这张图']);
+  sheet.success({ tapIndex: 0 });
+  assert.equal(page.data.noteImageCaptionID, 'upload-2');
+  page.setNoteImageCaption({ currentTarget: { dataset: { id: 'upload-2' } }, detail: { value: '南立面' } });
+  page.closeNoteImageCaption();
+  assert.equal(page.data.noteImageCaptionID, '');
+  page.setNoteTitle({ detail: { value: '标题' } });
+  page.setNoteBody({ detail: { value: '说明' } });
+  assert.equal(JSON.parse(page.noteDraft().body).blocks[1].caption, '南立面');
+
+  page.openNoteImageActions({ currentTarget: { dataset: { mediaId: 'upload-2' } } });
+  sheet.success({ tapIndex: 1 });
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['upload-1'], '删除的是点「⋯」的那一张');
+
+  page.openNoteImageActions({ currentTarget: { dataset: { mediaId: 'upload-1' } } });
+  sheet.success({ tapIndex: 0 });
+  assert.equal(page.data.noteImageCaptionID, 'upload-1', '正在写说明的图片');
+  page.openNoteImageActions({ currentTarget: { dataset: { mediaId: 'upload-1' } } });
+  sheet.success({ tapIndex: 1 });
+  assert.equal(page.data.noteImageCaptionID, '', '这张图被删后收起输入行');
+  assert.equal(page.data.noteDirty, true);
+});
+
+test('a gallery note saves as the content editor document: images first with captions, description last', async () => {
+  const page = await galleryNotePage();
+  await page.uploadNoteMedia([...uploadedImages(2), uploadedFile]);
+  page.setNoteTitle({ detail: { value: '一层平面方案说明' } });
+  page.setNoteBody({ detail: { value: ' 一层说明 ' } });
+  page.setNoteImageCaption({ currentTarget: { dataset: { id: 'upload-2' } }, detail: { value: '南立面' } });
+  const draft = page.noteDraft();
+  assert.equal(draft.title, '一层平面方案说明');
+  assert.equal(draft.body_format, 'article_v2');
+  assert.deepEqual(JSON.parse(draft.body), { schema: 1, presentation: 'gallery', blocks: [
+    { kind: 'image', media_id: 'upload-1', caption: '' },
+    { kind: 'image', media_id: 'upload-2', caption: '南立面' },
+    { kind: 'paragraph', text: '一层说明' },
+  ] }, '文件不进正文，说明去掉首尾空白');
+  assert.equal(draft.cover_media_id, 'upload-1');
+  assert.deepEqual(Array.from(draft.media_ids), ['upload-1', 'upload-2', 'upload-3']);
+});
+
+test('saving a gallery note keeps the description as editable text instead of the JSON body', async () => {
+  let payload;
+  const page = await galleryNotePage({
+    createProjectNote: async (_project, input) => { payload = input; return { ...input, project_id: 'project-one', note_id: 'saved-note', revision: 1 }; },
+    getProjectNote: async () => ({ ...payload, project_id: 'project-one', note_id: 'saved-note', revision: 1 }),
+  });
+  await page.uploadNoteMedia(uploadedImages(2));
+  page.setNoteTitle({ detail: { value: '标题' } });
+  page.setNoteBody({ detail: { value: '一层说明' } });
+  await page.createProjectNote();
+  assert.equal(payload.body_format, 'article_v2');
+  assert.equal(page.data.note.note_id, 'saved-note');
+  assert.equal(page.data.noteLayout, 'gallery');
+  assert.equal(page.data.navigationTitle, '图文笔记');
+  assert.equal(page.data.noteBody, '一层说明');
+  assert.equal(page.data.noteStructuredEdited, false);
+  assert.deepEqual(plain(page.data.noteBlocks), []);
+  assert.equal(page.data.noteDirty, false);
+  assert.equal(page.data.noteSendBlocked, '');
+});
+
+test('a plain note with pictures opens in the gallery layout with its text as the description', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, versions: [], notes: [
+    { note_id: 'plain-note', title: '旧笔记', body: '旧说明', body_format: 'plain', revision: 1, cover_media_id: 'old-image', media_ids: ['old-image'], media: [{ media_id: 'old-image', kind: 'image', local_path: '/tmp/old.jpg' }] },
+  ] }, '', null, null, 'editor');
+  assert.equal(page.data.noteLayout, 'gallery');
+  assert.equal(page.data.navigationTitle, '图文笔记');
+  assert.equal(page.data.noteBody, '旧说明');
+  assert.equal(page.data.bodyReadOnly, false);
+  assert.equal(page.hasUnsavedChanges(), false, '只打开不产生修改');
+  const draft = page.noteDraft();
+  assert.equal(draft.body_format, 'article_v2');
+  assert.deepEqual(JSON.parse(draft.body).blocks, [{ kind: 'image', media_id: 'old-image', caption: '' }, { kind: 'paragraph', text: '旧说明' }]);
+});
+
+test('a note saved in the new format reopens with its captions and paragraph text restored', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  const body = JSON.stringify({ schema: 1, presentation: 'gallery', blocks: [
+    { kind: 'image', media_id: 'b', caption: '南立面' }, { kind: 'image', media_id: 'a', caption: '' }, { kind: 'paragraph', text: '说明' },
+  ] });
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, versions: [], notes: [
+    { note_id: 'saved-note', title: '图文', body, body_format: 'article_v2', revision: 1, cover_media_id: 'b', media_ids: ['b', 'a', 'd'], media: [{ media_id: 'a', kind: 'image' }, { media_id: 'b', kind: 'image' }, { media_id: 'd', kind: 'document', title: '清单.pdf' }] },
+  ] }, '', null, null, 'editor');
+  assert.equal(page.data.noteLayout, 'gallery');
+  assert.equal(page.data.noteBody, '说明');
+  assert.deepEqual(plain(page.data.noteMedia.map(item => [item.media_id, item.caption || ''])), [['b', '南立面'], ['a', ''], ['d', '']]);
+  assert.deepEqual(JSON.parse(page.noteDraft().body), JSON.parse(body), '不改动的保存请求与已存正文一致');
+  assert.equal(page.hasUnsavedChanges(), false);
+});
+
+test('notes laid out as an article stay on the original editor', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  const body = JSON.stringify({ schema: 1, presentation: 'article', blocks: [{ kind: 'heading', level: 2, text: '小标题' }, { kind: 'paragraph', text: '正文' }] });
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, versions: [], notes: [
+    { note_id: 'article-note', title: '文章', body, body_format: 'article_v2', revision: 1, media_ids: [] },
+  ] }, '', null, null, 'editor');
+  assert.equal(page.data.noteLayout, 'legacy');
+  assert.equal(page.data.navigationTitle, '项目笔记');
+  assert.equal(page.data.noteBody, body);
+  assert.equal(page.data.bodyReadOnly, false);
+  assert.equal(page.data.noteBlocks[0].kind, 'heading');
+});
+
+test('gallery notes say what is missing before they can be sent and never prepare a send meanwhile', async () => {
+  let sends = 0;
+  const page = await galleryNotePage({ createProjectNote: async () => { sends += 1; }, freezeProjectNoteVersion: async () => { sends += 1; } });
+  assert.equal(page.data.noteSendBlocked, '写个标题才能发送');
+  page.setNoteTitle({ detail: { value: '标题' } });
+  assert.equal(page.data.noteSendBlocked, '写点说明才能发送');
+  page.setNoteBody({ detail: { value: '说明' } });
+  assert.equal(page.data.noteSendBlocked, '至少加 1 张图才能发送');
+  await page.uploadNoteMedia([uploadedFile]);
+  assert.equal(page.data.noteSendBlocked, '至少加 1 张图才能发送', '文件不算图');
+  await page.prepareProjectNoteSend();
+  assert.equal(sends, 0);
+  await page.uploadNoteMedia(uploadedImages(1));
+  assert.equal(page.data.noteSendBlocked, '');
+  page.removeNoteMedia({ currentTarget: { dataset: { id: 'upload-2' } } });
+  assert.equal(page.data.noteSendBlocked, '至少加 1 张图才能发送', '删掉唯一的图后重新拦截');
+});
+
+test('gallery notes refuse videos before any upload request', async () => {
+  const uploads = [];
+  const page = await galleryNotePage({ uploadProjectNoteMedia: async (...args) => { uploads.push(args); return { media_id: 'v', kind: 'video' }; } });
+  await page.uploadNoteMedia([{ tempFilePath: '/tmp/a.mp4', fileType: 'video' }]);
+  assert.deepEqual(uploads, []);
+  assert.match(page.data.error, /图文笔记只收图片/);
+  assert.deepEqual(plain(page.data.noteMedia), []);
+});
+
+test('the strip add button offers only image sources and limits the album to pictures', async () => {
+  const choices = [], albumTypes = [];
+  const page = await galleryNotePage({}, {
+    showActionSheet: options => { choices.push(options.itemList); options.success({ tapIndex: 0 }); },
+    chooseMedia: options => { albumTypes.push(options.mediaType); options.success({ tempFiles: [{ tempFilePath: '/tmp/picked.jpg', fileType: 'image', size: 10 }] }); },
+  });
+  page.chooseNoteImages();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(plain(choices), [['拍摄或相册', '微信聊天图片']]);
+  assert.deepEqual(plain(albumTypes), [['image']]);
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['upload-1']);
+});
+
+test('AI help stays available for notes saved in the new format', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  const body = JSON.stringify({ schema: 1, presentation: 'gallery', blocks: [{ kind: 'image', media_id: 'm' }, { kind: 'paragraph', text: '说明' }] });
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, versions: [], notes: [
+    { note_id: 'n', title: '图文', body, body_format: 'article_v2', cover_media_id: 'm', media_ids: ['m'], media: [{ media_id: 'm', kind: 'image' }], revision: 1 },
+  ] }, '', null, null, 'editor');
+  page.openNoteAIWriting();
+  assert.equal(page.data.aiPanelOpen, true);
+  assert.equal(page.noteAIPanelValid(), true);
+});
+
+test('AI help in the gallery layout writes the description, and discarding edits brings the missing-piece hint back', async () => {
+  const page = await galleryNotePage({}, { aiStream: { startAIStream: () => ({ abort() {} }) } });
+  page.setNoteTitle({ detail: { value: '标题' } });
+  page.rememberLoadedForms();
+  assert.equal(page.data.noteSendBlocked, '写点说明才能发送');
+  page.setNoteBody({ detail: { value: '手写说明' } });
+  assert.equal(page.data.noteSendBlocked, '至少加 1 张图才能发送');
+  page.restoreLoadedForms();
+  assert.equal(page.data.noteBody, '');
+  assert.equal(page.data.noteSendBlocked, '写点说明才能发送', '放弃修改后缺项提示跟着回来');
+
+  page.openNoteAIWriting();
+  page.setData({ aiPanelText: 'AI 写的说明' });
+  await page.insertNoteAI();
+  assert.equal(page.data.noteBody, 'AI 写的说明');
+  assert.equal(page.data.noteSendBlocked, '至少加 1 张图才能发送', '有了说明之后只剩缺图');
+  assert.deepEqual(plain(page.data.noteBlocks), [], 'AI 结果只进说明，不进块编辑');
+  assert.deepEqual(JSON.parse(page.noteDraft().body).blocks, [{ kind: 'paragraph', text: 'AI 写的说明' }]);
+});
+
+test('the gallery editor template keeps the add button outside the scrolling strip and hides the old header', () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  const start = template.indexOf('<block wx:if="{{editorMode === \'edit\' && noteLayout === \'gallery\'}}">');
+  const gallery = template.slice(start, template.indexOf('<block wx:elif="{{editorMode === \'edit\'}}">', start));
+  assert.ok(start > 0 && gallery.length > 0, '编辑区按布局分支');
+  const strip = gallery.slice(gallery.indexOf('class="gallery-strip"'), gallery.indexOf('</scroll-view>'));
+  assert.match(strip, /class="gallery-thumbs"[\s\S]*bindscroll="galleryDragScroll"[\s\S]*bindtouchmove="moveGalleryDrag"[\s\S]*bindtouchend="finishGalleryDrag"[\s\S]*bindtouchcancel="cancelGalleryDrag"/);
+  assert.match(strip, /wx:for="\{\{layout\.images\(noteMedia\)\}\}"/);
+  assert.doesNotMatch(strip, /gallery-add-tile/, '「+」不在滚动区里');
+  assert.match(gallery.slice(gallery.indexOf('</scroll-view>')), /class="gallery-add-tile" bindtap="chooseNoteImages"/);
+  assert.match(gallery, /class="gallery-caption-editor"[\s\S]*bindinput="setNoteImageCaption"[\s\S]*bindtap="closeNoteImageCaption"/);
+  assert.match(gallery, /bindtap="chooseNoteDocument"/);
+  assert.match(gallery, /bindtap="openNoteAIWriting"/);
+  const dock = template.slice(template.indexOf('class="editor-dock layout-dock"'));
+  assert.match(dock, />更多</);
+  assert.match(dock, /'预览笔记' : '编辑'/, '预览和返回编辑是同一个按钮');
+  assert.match(dock, />保存笔记</);
+  assert.match(dock, />发给客户</);
+  assert.match(dock, /bindtap="prepareProjectNoteSend"[\s\S]*\{\{noteSendBlocked\}\}/);
+  assert.match(template, /wx:if="\{\{noteLayout === 'legacy'\}\}" class="editor-context"/);
+  assert.match(template, /pageView !== 'editor' \|\| noteLayout === 'legacy'/, '新布局不显示授权有效期行');
+});
+
+test('the template helper that filters media agrees with the layout module', () => {
+  const module = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxs'), 'utf8'), { module });
+  const media = [{ media_id: 'a', kind: 'image' }, { media_id: 'd', kind: 'document' }, { media_id: 'c', kind: 'image', note_role: 'cover' }, { media_id: 'v', kind: 'video' }, null];
+  assert.deepEqual(Array.from(module.exports.images(media), item => item.media_id), noteLayout.galleryImages(media).map(item => item.media_id));
+  assert.deepEqual(Array.from(module.exports.files(media), item => item.media_id), noteLayout.layoutFiles(media).map(item => item.media_id));
+});
+
+test('creating a project opens the type sheet on the new project instead of the editor', async () => {
+  const created = { project_id: 'new-project', name: '林宅改造', owner_id: 'designer-one', revision: 1, customer_ref: '' };
+  const page = pageHarness('projectnotes', {
+    createProjectNoteProject: async () => created,
+    getProjectNoteProject: async () => ({ project: created, notes: [], versions: [] }),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ loading: false, pageView: 'create', projectName: '林宅改造', ownerID: 'designer-one', owners: ['designer-one'] });
+  await page.createProjectNoteProject();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(page.data.pageView, 'detail');
+  assert.equal(page.data.selectedProject.project_id, 'new-project');
+  assert.equal(page.data.noteCreateSheetOpen, true, '「创建并写笔记」在新项目详情里先选笔记类型');
 });
 
 test('member view opened from a project package returns directly to that package', async () => {
@@ -3088,13 +3376,15 @@ test('project documents pass local checks and preserve explicit titles', async (
 
 test('send creates a share in the editor without opening the send preview page', async () => {
   let navigated = 0;
-  const saved = { project_id: 'project-one', note_id: 'note-one', revision: 1, title: '提交标题', body: '提交正文', body_format: 'plain', media_ids: [] };
+  let saved;
   const page = await savingNotePage({
-    createProjectNote: async () => saved,
+    createProjectNote: async (_id, input) => (saved = { ...input, project_id: 'project-one', note_id: 'note-one', revision: 1 }),
     getProjectNote: async () => saved,
-    freezeProjectNoteVersion: async () => ({ version_id: 'version-one', note_id: saved.note_id, revision: 1, title: saved.title, body: saved.body, body_format: 'plain', media: [], project_snapshot: { name: '项目', location: '', building_area: 0, floors: 0, style: '' } }),
+    // 固定版本回显已保存的笔记和它的素材，页面才认为版本与当前草稿相符。
+    freezeProjectNoteVersion: async () => ({ version_id: 'version-one', note_id: saved.note_id, revision: 1, title: saved.title, body: saved.body, body_format: saved.body_format, cover: { media_id: saved.cover_media_id }, media: saved.media_ids.map(id => ({ media_id: id, kind: 'image' })), project_snapshot: { name: '项目', location: '', building_area: 0, floors: 0, style: '' } }),
     createProjectNoteShare: async () => ({ share_id: 'share-one', share_token: 'share-token', version_id: 'version-one' }),
   }, { navigateTo: () => { navigated++; } });
+  page.setData({ noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }] });
   const share = await page.prepareProjectNoteSend();
   assert.equal(share.share_token, 'share-token');
   assert.equal(page.data.activeShare.share_id, 'share-one');
@@ -6416,8 +6706,13 @@ test('project note template keeps project creation minimal and editor actions to
   const editorView = template.slice(template.indexOf("<block wx:elif=\"{{pageView === 'editor'"), template.indexOf("<block wx:elif=\"{{pageView === 'version'"));
   assert.match(createView, /项目名称/);
   assert.doesNotMatch(createView, /选择本人客户|搜索客户昵称|项目地点|建筑面积/);
-  assert.equal((editorView.match(/>保存笔记</g) || []).length, 2, '新建和已保存状态各保留一个保存动作');
-  assert.equal((editorView.match(/>发给客户</g) || []).length, 1);
+  // 原编辑器和图文/视频布局各有一套底部栏，每套里新建和已保存状态各只有一个保存动作。
+  const legacyDock = editorView.slice(editorView.indexOf('class="editor-dock">'), editorView.indexOf('class="editor-dock layout-dock"'));
+  assert.equal((legacyDock.match(/>保存笔记</g) || []).length, 2, '原编辑器新建和已保存状态各保留一个保存动作');
+  assert.equal((legacyDock.match(/>发给客户</g) || []).length, 1);
+  const layoutDock = editorView.slice(editorView.indexOf('class="editor-dock layout-dock"'));
+  assert.equal((layoutDock.match(/>保存笔记</g) || []).length, 2, '图文/视频布局新建和已保存状态各保留一个保存动作');
+  assert.equal((layoutDock.match(/>发给客户</g) || []).length, 1);
   assert.doesNotMatch(editorView, /生成方案版本|历史版本|下一步/);
 });
 

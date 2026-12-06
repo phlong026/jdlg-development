@@ -34,9 +34,19 @@ test('structured notes follow their presentation only when the blocks are simple
   assert.equal(layout.noteLayoutOf(structured('gallery', [{ kind: 'image', media_id: 'a' }, { kind: 'paragraph', text: '说明' }]), [image('a')]), 'gallery');
   assert.equal(layout.noteLayoutOf(structured('gallery', [{ kind: 'paragraph', text: '只有文字' }]), []), 'gallery');
   assert.equal(layout.noteLayoutOf(structured('video', [{ kind: 'video', media_id: 'v' }, { kind: 'paragraph', text: '说明' }]), [video('v')]), 'video');
+  assert.equal(layout.noteLayoutOf(structured('video', [{ kind: 'paragraph', text: '视频删掉后保存的笔记' }]), []), 'video', '视频删掉后保存的笔记仍回到视频布局');
   assert.equal(layout.noteLayoutOf(structured('gallery', [{ kind: 'heading', level: 2, text: '小标题' }, { kind: 'image', media_id: 'a' }]), [image('a')]), 'legacy', '带小标题');
   assert.equal(layout.noteLayoutOf(structured('video', [{ kind: 'video', media_id: 'v1' }, { kind: 'video', media_id: 'v2' }]), [video('v1'), video('v2')]), 'legacy', '两个视频');
+  assert.equal(layout.noteLayoutOf(structured('gallery', [{ kind: 'image', media_id: 'a' }, { kind: 'paragraph', text: '说明' }, { kind: 'image', media_id: 'b' }]), [image('a'), image('b')]), 'legacy', '图文穿插，新布局表达不了');
+  assert.equal(layout.noteLayoutOf(structured('video', [{ kind: 'paragraph', text: '说明' }, { kind: 'video', media_id: 'v' }]), [video('v')]), 'legacy', '说明之后才出现视频');
+  assert.equal(layout.noteLayoutOf(structured('gallery', [{ kind: 'video', media_id: 'v' }, { kind: 'paragraph', text: '说明' }]), [video('v')]), 'legacy', '图文布局里混进了视频');
   assert.equal(layout.noteLayoutOf(structured('article', [{ kind: 'image', media_id: 'a' }, { kind: 'paragraph', text: '说明' }]), [image('a')]), 'legacy', '文章式排版');
+});
+
+test('the description of a saved note is its paragraphs, or the body of a plain note', () => {
+  assert.equal(layout.noteDescription({ body_format: 'plain', body: '旧说明' }), '旧说明');
+  assert.equal(layout.noteDescription(structured('gallery', [{ kind: 'image', media_id: 'a' }, { kind: 'paragraph', text: '第一段' }, { kind: 'paragraph', text: '第二段' }])), '第一段\n\n第二段');
+  assert.equal(layout.noteDescription(null), '');
 });
 
 test('layouts that cannot be edited as blocks, and other formats, stay on the legacy editor', () => {

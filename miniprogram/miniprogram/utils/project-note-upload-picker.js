@@ -69,12 +69,13 @@ function fail(error, source, onFinish) {
   onFinish('素材选择失败，请稍后重新选择。', false, false);
 }
 
-function pickProjectNoteUpload(native, source, current, onFiles, onFinish) {
+// mediaTypes 限定相册选择器可选的类型（例如图文笔记只给选图片）；不传时图片和视频都可选。
+function pickProjectNoteUpload(native, source, current, onFiles, onFinish, mediaTypes) {
   if (!current()) return;
   if (source === 0) {
     try {
       native.chooseMedia({
-        count: 9, mediaType: ['image', 'video'], sourceType: ['album', 'camera'], sizeType: ['original'],
+        count: 9, mediaType: mediaTypes || ['image', 'video'], sourceType: ['album', 'camera'], sizeType: ['original'],
         success: result => { if (current()) { onFiles(projectFiles(result, source)); onFinish('', false, false); } },
         fail: error => fail(error, 'album', (...finishArguments) => { if (current()) onFinish(...finishArguments); }),
       });

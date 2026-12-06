@@ -29,10 +29,20 @@ function noteLayoutOf(note, media) {
   if (!document || !Array.isArray(blocks)) return 'legacy';
   const presentation = String(document.presentation || '');
   const kinds = blocks.map(block => block.kind);
-  const only = allowed => kinds.every(kind => allowed.includes(kind));
-  if (presentation === 'gallery' && only(['image', 'paragraph'])) return 'gallery';
-  if (presentation === 'video' && only(['video', 'paragraph']) && kinds.filter(kind => kind === 'video').length === 1) return 'video';
+  const isMedia = kind => kind === 'image' || kind === 'video';
+  const own = presentation === 'gallery' ? 'image' : presentation === 'video' ? 'video' : '';
+  const firstText = kinds.indexOf('paragraph');
+  // 新布局只能表达「素材在前、说明在后」：图文穿插、混进别的素材或多个视频的笔记留在原编辑器。
+  if (own && kinds.every(kind => kind === own || kind === 'paragraph')
+    && !(firstText >= 0 && kinds.slice(firstText).some(isMedia))
+    && (own === 'image' || kinds.filter(kind => kind === own).length <= 1)) return presentation;
   return 'legacy';
+}
+
+// 打开笔记时还原说明文字：排版文档取段落，纯文字笔记的正文本身就是说明。
+function noteDescription(note) {
+  if (!note) return '';
+  return note.body_format === 'article_v2' ? layoutDescription(editableBlocksOf(note)) : String(note.body || '');
 }
 
 // 内容块：图片或视频在前（保持展示顺序，带图片说明），说明文字在最后。文件和封面图不进内容块。
@@ -90,5 +100,5 @@ function layoutMedia(note, media) {
 
 module.exports = {
   galleryImages, layoutFiles, layoutVideo, layoutCover, editableBlocksOf,
-  noteLayoutOf, layoutBlocks, layoutBody, layoutDescription, layoutSendBlocked, layoutMediaIds, layoutCoverId, layoutMedia,
+  noteLayoutOf, layoutBlocks, layoutBody, layoutDescription, noteDescription, layoutSendBlocked, layoutMediaIds, layoutCoverId, layoutMedia,
 };
