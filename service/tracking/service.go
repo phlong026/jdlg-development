@@ -309,10 +309,9 @@ func (s *Service) Enter(ctx context.Context, in EntryInput, account int64) (Entr
 				if err != nil {
 					return err
 				}
-<<<<<<< HEAD
-				existing, lookup := decode[map[string]string](r, "identity", old.Session)
->>>>>>> 1fcccc0a (修复评审发现的主体会话越界合并并降低归并成本)
+				existingRecord, lookup := decode[map[string]string](r, "identity", old.Session)
 				if lookup == nil {
+					existing = existingRecord
 					linked = true
 					if existing["visitor_key"] != visitor {
 						err = fail(409, "访问会话已关联其他身份")
