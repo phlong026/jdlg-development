@@ -1711,7 +1711,6 @@ test('new notes pick a type first: the sheet stays on the project detail until a
   await page.createNoteWithKind({ currentTarget: { dataset: { kind: 'gallery' } } });
   assert.equal(page.data.noteCreateSheetOpen, false);
   assert.equal(page.data.pageView, 'editor');
-  assert.equal(page.data.noteKind, 'gallery');
   assert.equal(page.data.noteLayout, 'gallery');
   assert.equal(page.data.navigationTitle, '图文笔记');
   page.onHide();
@@ -1839,6 +1838,70 @@ test('saving a gallery note keeps the description as editable text instead of th
   assert.equal(page.data.noteSendBlocked, '');
 });
 
+test('a gallery note saves as plain text until it has a picture, and reopens in the gallery layout', async () => {
+  let payload;
+  const page = await galleryNotePage({
+    createProjectNote: async (_project, input) => { payload = input; return { ...input, project_id: 'project-one', note_id: 'saved-note', revision: 1 }; },
+    getProjectNote: async () => ({ ...payload, project_id: 'project-one', note_id: 'saved-note', revision: 1 }),
+  });
+  await page.uploadNoteMedia([uploadedFile]);
+  page.setNoteTitle({ detail: { value: '标题' } });
+  page.setNoteBody({ detail: { value: '一层说明' } });
+  await page.createProjectNote();
+  // 服务端不接受没有图片的「图文」排版正文，所以这时存纯文字。
+  assert.equal(payload.body_format, 'plain');
+  assert.equal(payload.body, '一层说明');
+  assert.equal(payload.cover_media_id, '');
+  assert.deepEqual(Array.from(payload.media_ids), ['upload-1'], '文件照常是附件');
+  assert.equal(page.data.note.note_id, 'saved-note');
+  assert.equal(page.data.noteLayout, 'gallery', '保存后仍在图文布局里');
+  assert.equal(page.data.noteBody, '一层说明');
+  assert.equal(page.data.noteDirty, false);
+  assert.equal(page.data.noteSendBlocked, '至少加 1 张图才能发送');
+
+  // 重新打开这篇纯文字笔记：仍是图文布局；加了第一张图再保存就转成排版正文。
+  const reopened = pageHarness('projectnotes', {});
+  reopened._visible = true; reopened._token = 'session-token'; reopened._epoch = 1;
+  reopened.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, versions: [], notes: [
+    { note_id: 'saved-note', title: '标题', body: '一层说明', body_format: 'plain', revision: 1, media_ids: ['file-1'], media: [{ media_id: 'file-1', kind: 'document', title: '清单.pdf' }] },
+  ] }, '', null, null, 'editor');
+  assert.equal(reopened.data.noteLayout, 'gallery');
+  assert.equal(reopened.data.noteBody, '一层说明');
+  assert.equal(reopened.data.noteSendBlocked, '至少加 1 张图才能发送', '一打开就说明还缺什么，不用点发送才知道');
+  // 加了第一张图再保存，就转成排版正文。
+  reopened.setData({ noteMedia: [...reopened.data.noteMedia, { media_id: 'pic-1', kind: 'image' }] });
+  const saved = reopened.noteDraft();
+  assert.equal(saved.body_format, 'article_v2');
+  assert.deepEqual(JSON.parse(saved.body).blocks.map(block => block.kind), ['image', 'paragraph']);
+  assert.equal(reopened.noteLayoutPatch(reopened.data.noteMedia).noteSendBlocked, '', '有标题、说明和一张图就能发送');
+});
+
+test('a video note without its video saves as an unfinished draft and reopens in the video layout', async () => {
+  let payload;
+  const page = await videoNotePage({
+    createProjectNote: async (_project, input) => { payload = input; return { ...input, project_id: 'project-one', note_id: 'saved-note', revision: 1 }; },
+    getProjectNote: async () => ({ ...payload, project_id: 'project-one', note_id: 'saved-note', revision: 1 }),
+  });
+  page.setNoteTitle({ detail: { value: '二层空间漫游' } });
+  page.setNoteBody({ detail: { value: '跟随镜头从二层过道进入主卧' } });
+  await page.createProjectNote();
+  // 没有视频时服务端只接受「未完成草稿」这一种视频正文。
+  assert.equal(payload.body_format, 'article_v2');
+  assert.deepEqual(JSON.parse(payload.body), { schema: 1, presentation: 'video', blocks: [{ kind: 'paragraph', text: '跟随镜头从二层过道进入主卧' }], draft_only: true });
+  assert.equal(page.data.noteLayout, 'video', '保存后仍在视频布局里');
+  assert.equal(page.data.noteSendBlocked, '加 1 个视频才能发送');
+
+  const reopened = pageHarness('projectnotes', {});
+  reopened._visible = true; reopened._token = 'session-token'; reopened._epoch = 1;
+  reopened.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, versions: [], notes: [
+    { note_id: 'saved-note', title: '二层空间漫游', body: payload.body, body_format: 'article_v2', revision: 1, media_ids: [] },
+  ] }, '', null, null, 'editor');
+  assert.equal(reopened.data.noteLayout, 'video', '重新打开还是视频布局，可以接着补视频');
+  assert.equal(reopened.data.navigationTitle, '视频笔记');
+  assert.equal(reopened.data.noteBody, '跟随镜头从二层过道进入主卧');
+  assert.equal(reopened.data.noteSendBlocked, '加 1 个视频才能发送');
+});
+
 test('a plain note with pictures opens in the gallery layout with its text as the description', () => {
   const page = pageHarness('projectnotes', {});
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
@@ -1954,7 +2017,9 @@ test('AI help in the gallery layout writes the description, and discarding edits
   assert.equal(page.data.noteBody, 'AI 写的说明');
   assert.equal(page.data.noteSendBlocked, '至少加 1 张图才能发送', '有了说明之后只剩缺图');
   assert.deepEqual(plain(page.data.noteBlocks), [], 'AI 结果只进说明，不进块编辑');
-  assert.deepEqual(JSON.parse(page.noteDraft().body).blocks, [{ kind: 'paragraph', text: 'AI 写的说明' }]);
+  // 还没有图片：保存时是纯文字，说明原样进去。
+  assert.equal(page.noteDraft().body_format, 'plain');
+  assert.equal(page.noteDraft().body, 'AI 写的说明');
 });
 
 test('the reader page shows a gallery note as a swipeable gallery with captions, then the description and the files', async () => {
@@ -2001,7 +2066,6 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 test('a new video note opens the video layout and the type sheet offers it', async () => {
   const page = await videoNotePage();
   assert.equal(page.data.noteLayout, 'video');
-  assert.equal(page.data.noteKind, 'video');
   assert.equal(page.data.navigationTitle, '视频笔记');
   assert.equal(page.data.noteSendBlocked, '写个标题才能发送');
   const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');

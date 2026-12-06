@@ -74,11 +74,27 @@ test('video blocks are one video followed by the description', () => {
   assert.deepEqual(layout.layoutBlocks('video', [], '说明'), [{ kind: 'paragraph', text: '说明' }]);
 });
 
-test('layout body is the same document the content editor writes, with the presentation kept', () => {
-  const body = JSON.parse(layout.layoutBody('gallery', [image('a', '说明')], '正文'));
-  assert.deepEqual(body, { schema: 1, blocks: [{ kind: 'image', media_id: 'a', caption: '说明' }, { kind: 'paragraph', text: '正文' }], presentation: 'gallery' });
-  assert.equal(layout.layoutBody('gallery', [image('a')], '正文'), articleBody(layout.layoutBlocks('gallery', [image('a')], '正文'), 'gallery', true));
-  assert.equal(JSON.parse(layout.layoutBody('video', [video('v')], '正文')).presentation, 'video');
+test('a gallery note without pictures is saved as plain text and becomes a document once a picture is added', () => {
+  // 服务端要求「图文」正文里至少有一张图：没有图片时存纯文字，重新打开仍是图文布局。
+  assert.deepEqual(layout.layoutDocument('gallery', [], ' 一层说明 '), { body_format: 'plain', body: '一层说明' });
+  assert.deepEqual(layout.layoutDocument('gallery', [document('d')], '一层说明'), { body_format: 'plain', body: '一层说明' }, '只有文件也一样');
+  assert.equal(layout.noteLayoutOf({ body_format: 'plain', body: '一层说明' }, []), 'gallery');
+  const saved = layout.layoutDocument('gallery', [image('a', '说明')], '正文');
+  assert.equal(saved.body_format, 'article_v2');
+  assert.deepEqual(JSON.parse(saved.body), { schema: 1, blocks: [{ kind: 'image', media_id: 'a', caption: '说明' }, { kind: 'paragraph', text: '正文' }], presentation: 'gallery' });
+  assert.equal(saved.body, articleBody(layout.layoutBlocks('gallery', [image('a', '说明')], '正文'), 'gallery', true), '与内容创作是同一个文档函数');
+});
+
+test('a video note without its video is saved as an unfinished draft and opens in the video layout again', () => {
+  // 服务端只给没有主视频的视频正文留了「未完成草稿」这一种存法，和内容创作相同。
+  const cover = Object.assign(image('c'), { note_role: 'cover' });
+  const draft = layout.layoutDocument('video', [cover], '漫游说明');
+  assert.equal(draft.body_format, 'article_v2');
+  assert.deepEqual(JSON.parse(draft.body), { schema: 1, presentation: 'video', blocks: [{ kind: 'paragraph', text: '漫游说明' }], draft_only: true });
+  assert.equal(layout.noteLayoutOf(draft, [cover]), 'video');
+  const complete = JSON.parse(layout.layoutDocument('video', [video('v')], '漫游说明').body);
+  assert.equal(complete.presentation, 'video');
+  assert.equal('draft_only' in complete, false, '有了视频就存回正式正文');
 });
 
 test('description joins paragraphs with a blank line and ignores everything else', () => {

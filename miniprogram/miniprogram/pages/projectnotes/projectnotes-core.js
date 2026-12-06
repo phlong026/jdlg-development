@@ -7,7 +7,7 @@ const { fitNoteMedia, fitNoteBlocks, groupNoteImages, noteVideoMetadata, portrai
 const { buildContentPresentation } = require('../../utils/content-presentation');
 const { buildProjectNoteMenu, noteReadableText } = require('../../utils/project-note-actions');
 const { pickProjectNoteUpload } = require('../../utils/project-note-upload-picker');
-const { noteLayoutOf, layoutBody, noteDescription, layoutSendBlocked, layoutMediaIds, layoutCoverId, layoutMedia, galleryImages, layoutVideo } = require('../../utils/project-note-layout');
+const { noteLayoutOf, layoutDocument, noteDescription, layoutSendBlocked, layoutMediaIds, layoutCoverId, layoutMedia, galleryImages, layoutVideo } = require('../../utils/project-note-layout');
 const galleryStrip = require('../../utils/gallery-strip');
 const { startAIStream } = require('../../utils/ai-stream');
 const { ANTI_FABRICATION_CLAUSE, noteWritingPrompt } = require('../../utils/writing-policy');
@@ -26,7 +26,7 @@ const blankProtected = () => ({
   workbenchCanManage: false,
   memberRows: [], memberKeyword: '', memberCursor: '', memberLoaded: false, memberLoading: false, memberError: '',
   memberInvitation: null, memberInvitationPath: '',
-  note: null, noteKind: '', noteLayout: 'legacy', noteCreateSheetOpen: false,
+  note: null, noteLayout: 'legacy', noteCreateSheetOpen: false,
   noteTitle: '', noteBody: '', noteBlocks: [], noteStructuredEdited: false, noteDirty: false, noteBodyFocused: false, bodyReadOnly: false, noteMedia: [], noteVideoPreview: null, frozenVersion: null, activeShare: null, noteSendReady: false,
   noteImageCaptionID: '', noteSendBlocked: '',
   noteMenuOpen: false, noteMenu: [], noteActionBusy: false,
@@ -718,13 +718,14 @@ Page({
     return !this.usesNoteLayout() && (!!this.data.noteStructuredEdited || !!(note && note.body_format === 'article_v2' && !this.data.bodyReadOnly));
   },
   // 图文/视频布局里跟界面联动的一项：还缺什么才不能发送。标题、说明或素材一变就要重算；draft 传入正在修改、尚未写进 data 的值。
-  noteLayoutPatch(media, draft = {}) {
+  noteLayoutPatch(media, draft = {}, kind = this.data.noteLayout) {
     const { title, description } = Object.assign({ title: this.data.noteTitle, description: this.data.noteBody }, draft);
-    return { noteSendBlocked: this.usesNoteLayout() ? layoutSendBlocked({ kind: this.data.noteLayout, title, description, media }) : '' };
+    const layout = kind === 'gallery' || kind === 'video' ? kind : '';
+    return { noteSendBlocked: layout ? layoutSendBlocked({ kind: layout, title, description, media }) : '' };
   },
   noteLayoutDraft() {
     const note = this.data.note, media = this.data.noteMedia || [];
-    return { title: this.data.noteTitle, body: layoutBody(this.data.noteLayout, media, this.data.noteBody), body_format: 'article_v2',
+    return { title: this.data.noteTitle, ...layoutDocument(this.data.noteLayout, media, this.data.noteBody),
       cover_media_id: layoutCoverId(this.data.noteLayout, media), media_ids: layoutMediaIds(media), expected_revision: note && note.revision || 0 };
   },
   // 图文/视频布局的正文是排版文档，有没有内容要看说明文字。
@@ -2077,8 +2078,9 @@ Page({
     // 图文/视频布局不用块编辑：打开时就定下布局，说明文字和图片说明还给输入框和图片条。
     const noteMediaRows = note ? ((note.media && note.media.length ? note.media.map(assetOf) : (note.media_ids || []).map(id => ({ media_id: id, kind: id === note.cover_media_id ? 'image' : 'private' }))).map(item => Object.assign({}, item, { media_id: mediaID(item), kind_label: item.kind === 'document' ? documentKindLabel(item) : '' }))) : [];
     const noteLayout = note ? noteLayoutOf(note, noteMediaRows) : 'legacy';
-    if (noteLayout !== 'legacy') { bodyReadOnly = false; noteStructuredEdited = false; noteBlocks = []; }
+    if (noteLayout !== 'legacy') noteBlocks = [];
     const noteLayoutMedia = noteLayout === 'legacy' ? noteMediaRows : layoutMedia(note, noteMediaRows, noteLayout);
+    const openBody = noteLayout === 'legacy' ? note && note.body || '' : noteDescription(note);
     const historyNotice = requested ? '通知对应的固定版本，草稿不会在此修改。' : version && !note ? '历史草稿未加载，仅显示版本摘要。' : '';
     const pageView = requestedView || (requested || fixed ? 'version' : 'detail');
     const shareError = share && !share.share_token && pageView === 'version' ? '分享凭证未同步，如需预览请重新生成分享。' : '';
@@ -2098,10 +2100,11 @@ Page({
       pageView, navigationTitle: pageView === 'editor' && noteLayout !== 'legacy' ? (noteLayout === 'video' ? '视频笔记' : '图文笔记') : navigationTitles[pageView] || project.name || '项目详情', projectSettingsOpen: false, projectManagementOpen: false,
       selectedProject: project, projectEdit: projectForm(project), projectStatusLabel: statusLabels[project.status] || '初步方案', notes: noteRows, noteIndex: Math.max(0, noteRows.findIndex(item => item.note_id === noteID)), versionChoices, members, activeMembers: available,
       ...projectCountState(result),
-      note, noteKind: noteLayout, noteLayout, noteTitle: note && note.title || '',
-      noteBody: noteLayout === 'legacy' ? note && note.body || '' : noteDescription(note),
+      note, noteLayout, noteTitle: note && note.title || '',
+      noteBody: openBody,
       noteBlocks, noteStructuredEdited, noteSendReady: false, bodyReadOnly,
-      noteMedia: noteLayoutMedia, noteImageCaptionID: '', ...this.noteLayoutPatch(noteLayoutMedia),
+      // 这里 data 里的布局还是上一次的，要把本次定下的布局传进去。
+      noteMedia: noteLayoutMedia, noteImageCaptionID: '', ...this.noteLayoutPatch(noteLayoutMedia, { title: note && note.title || '', description: openBody }, noteLayout),
       frozenVersion: version, activeShare: share,
       historyMode: !!requested, versionView: fixed || null, versionMedia: presentation && presentation.media || [], versionBlocks: presentation && presentation.blocks || [],
       versionMediaActions: presentation && presentation.actions || [], versionMediaContext: '',
@@ -2206,7 +2209,7 @@ Page({
     this._saveConflict = false;
     this._newNote = true; this._selectedNoteID = ''; this._selectedVersionID = ''; this._targetVersionID = ''; this._shareAttempt = null; this._sendAttempt = null;
     this.editNote(); this._editorScrollTop = 0;
-    this.setData({ pageView: 'editor', navigationTitle: kind === 'video' ? '视频笔记' : '图文笔记', projectSettingsOpen: false, note: null, noteKind: kind, noteLayout: kind, noteTitle: '', noteBody: '', noteBlocks: [], noteStructuredEdited: false, noteSendReady: false, noteImageCaptionID: '', noteSendBlocked: layoutSendBlocked({ kind, title: '', description: '', media: [] }), noteMedia: [], bodyReadOnly: false, activeShare: null, frozenVersion: null, historyMode: false, versionView: null, versionMedia: [], versionBlocks: [], historyNotice: '', feedbacks: [], confirmations: [], selectedFeedback: null, feedbackID: '', feedbackReply: '' }, () => { this._noteCoverRemoved = false; this._sendAttempt = null; this.ensureDraftInstance(true); this.publishMediaFailures(); this._noteFormBaseline = this.noteFormSignature(); this.scrollPage('editor'); });
+    this.setData({ pageView: 'editor', navigationTitle: kind === 'video' ? '视频笔记' : '图文笔记', projectSettingsOpen: false, note: null, noteLayout: kind, noteTitle: '', noteBody: '', noteBlocks: [], noteStructuredEdited: false, noteSendReady: false, noteImageCaptionID: '', noteSendBlocked: layoutSendBlocked({ kind, title: '', description: '', media: [] }), noteMedia: [], bodyReadOnly: false, activeShare: null, frozenVersion: null, historyMode: false, versionView: null, versionMedia: [], versionBlocks: [], historyNotice: '', feedbacks: [], confirmations: [], selectedFeedback: null, feedbackID: '', feedbackReply: '' }, () => { this._noteCoverRemoved = false; this._sendAttempt = null; this.ensureDraftInstance(true); this.publishMediaFailures(); this._noteFormBaseline = this.noteFormSignature(); this.scrollPage('editor'); });
   },
   openNoteMore() {
     if (!this.data.note || this.data.historyMode) return;

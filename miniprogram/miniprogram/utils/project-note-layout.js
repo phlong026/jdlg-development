@@ -54,8 +54,14 @@ function layoutBlocks(kind, media, description) {
   return text ? blocks.concat(textBlock(text)) : blocks;
 }
 
-// 与内容创作同一个文档函数生成正文，带 presentation。
-function layoutBody(kind, media, description) { return articleBody(layoutBlocks(kind, media, description), kind, true); }
+// 保存时用的正文和格式，按服务端的规则选：
+// - 图文笔记还没有图片时存纯文字（服务端要求「图文」正文里至少有一张图），加了第一张图再转成排版正文；重新打开仍是图文布局。
+// - 视频笔记还没有视频时存「未完成草稿」，和内容创作一样；重新打开仍是视频布局，补上视频后存回正式正文。
+function layoutDocument(kind, media, description) {
+  const text = String(description || '').trim();
+  if (kind === 'gallery' && !galleryImages(media).length) return { body: text, body_format: 'plain' };
+  return { body: articleBody(layoutBlocks(kind, media, text), kind, true, null, kind === 'video' && !layoutVideo(media)), body_format: 'article_v2' };
+}
 
 function layoutDescription(blocks) {
   return (Array.isArray(blocks) ? blocks : []).filter(block => block.kind === 'paragraph')
@@ -104,5 +110,5 @@ function layoutMedia(note, media, kind) {
 
 module.exports = {
   galleryImages, layoutFiles, layoutVideo, layoutCover, editableBlocksOf,
-  noteLayoutOf, layoutBlocks, layoutBody, layoutDescription, noteDescription, layoutSendBlocked, layoutMediaIds, layoutCoverId, layoutMedia,
+  noteLayoutOf, layoutBlocks, layoutDocument, layoutDescription, noteDescription, layoutSendBlocked, layoutMediaIds, layoutCoverId, layoutMedia,
 };
