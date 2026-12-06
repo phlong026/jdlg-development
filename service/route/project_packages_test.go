@@ -49,7 +49,7 @@ func createProjectPackage(t *testing.T, router *gin.Engine, project tracking.Pro
 func TestProjectPackageRoutesKeepManagerScopeAndInvitedActorSeparate(t *testing.T) {
 	router, svc, scope, actor := newProjectNoteHandlerFixture(t)
 	registerProjectPackageTestHandlers(router, svc, scope, actor)
-	project, _, version, _ := createProjectNoteShare(t, router)
+	project, _, version, _ := createProjectNoteShare(t, svc, router)
 	delivery := createProjectPackage(t, router, project, version)
 	if delivery.Token == "" {
 		t.Fatal("publish did not return the one-time package token")
@@ -75,7 +75,7 @@ func TestProjectPackageRoutesKeepManagerScopeAndInvitedActorSeparate(t *testing.
 func TestProjectPackageRoutesBindChildActionsToExactVersion(t *testing.T) {
 	router, svc, scope, actor := newProjectNoteHandlerFixture(t)
 	registerProjectPackageTestHandlers(router, svc, scope, actor)
-	project, _, version, _ := createProjectNoteShare(t, router)
+	project, _, version, _ := createProjectNoteShare(t, svc, router)
 	if rec := projectNoteRequest(t, router, http.MethodPut, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/confirmer", map[string]any{"account_id": 101}); rec.Code != http.StatusOK {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
@@ -115,7 +115,7 @@ func TestProjectPackageRoutesBindChildActionsToExactVersion(t *testing.T) {
 func TestProjectPackageRoutesRecordDirectoryAndExactVersionViews(t *testing.T) {
 	router, svc, scope, actor := newProjectNoteHandlerFixture(t)
 	registerProjectPackageTestHandlers(router, svc, scope, actor)
-	project, _, version, _ := createProjectNoteShare(t, router)
+	project, _, version, _ := createProjectNoteShare(t, svc, router)
 	delivery := createProjectPackage(t, router, project, version)
 	*actor = 101
 	root := "/api/v1/miniprogram/project-packages/shared/" + delivery.Token
@@ -147,7 +147,7 @@ func TestProjectPackageRoutesRecordDirectoryAndExactVersionViews(t *testing.T) {
 func TestProjectPackageRoutesRejectPathBodyIdentityMismatch(t *testing.T) {
 	router, svc, scope, actor := newProjectNoteHandlerFixture(t)
 	registerProjectPackageTestHandlers(router, svc, scope, actor)
-	project, _, version, _ := createProjectNoteShare(t, router)
+	project, _, version, _ := createProjectNoteShare(t, svc, router)
 	rec := projectNoteRequest(t, router, http.MethodPut, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/packages/draft", map[string]any{
 		"project_id": "another-project", "version_ids": []string{version.ID}, "recipient_ids": []int64{101}, "idempotency_key": "package-route-mismatch-1",
 	})
@@ -159,7 +159,7 @@ func TestProjectPackageRoutesRejectPathBodyIdentityMismatch(t *testing.T) {
 func TestProjectPackageRoutesPreviewAndFreezeSavedNote(t *testing.T) {
 	router, svc, scope, actor := newProjectNoteHandlerFixture(t)
 	registerProjectPackageTestHandlers(router, svc, scope, actor)
-	project, note, _, _ := createProjectNoteShare(t, router)
+	project, note, _, _ := createProjectNoteShare(t, svc, router)
 	draftRec := projectNoteRequest(t, router, http.MethodPut, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/packages/draft", map[string]any{
 		"note_selections": []map[string]any{{"note_id": note.ID, "revision": note.Revision}},
 		"recipient_ids":   []int64{101}, "idempotency_key": "package-route-note-draft-1",

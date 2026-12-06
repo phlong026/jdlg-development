@@ -208,6 +208,7 @@ func TestProjectNoteOnlyCurrentUnchangedVersionDrivesBusinessStatus(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
+	share2 = makeProjectNoteShareLegacy(t, s, updatedNote, share2)
 	current, err := s.ProjectNoteGetProject(ctx, designer, project.ID)
 	if err != nil || current.CurrentVersionID != v2.ID || current.Status != ProjectNoteProjectStatusRevising {
 		t.Fatalf("current project = %#v err=%v", current, err)

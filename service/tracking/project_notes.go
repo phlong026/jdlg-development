@@ -19,6 +19,7 @@ const (
 	projectNoteShareKind              = "note_share"
 	projectNoteFeedbackKind           = "note_feedback"
 	projectNoteFeedbackResolutionKind = "note_feedback_resolution"
+	projectNoteLiveLinkKind           = "note_live_link"
 	projectNoteConfirmKind            = "note_confirm"
 	projectNoteOpenKind               = "note_open"
 	projectNoteViewKind               = "note_view"
@@ -198,6 +199,8 @@ type ProjectNoteShare struct {
 	ID        string    `json:"share_id"`
 	ProjectID string    `json:"project_id"`
 	VersionID string    `json:"version_id"`
+	NoteID    string    `json:"note_id,omitempty"`
+	Live      bool      `json:"is_live,omitempty"`
 	SharerID  int64     `json:"sharer_id"`
 	ExpiresAt time.Time `json:"expires_at"`
 	Revoked   bool      `json:"revoked"`
@@ -215,6 +218,13 @@ type projectNoteShareRequest struct {
 	ShareRecordID string    `json:"share_record_id"`
 	VersionID     string    `json:"version_id"`
 	ExpiresAt     time.Time `json:"expires_at"`
+}
+
+type projectNoteLiveLink struct {
+	ShareID   string    `json:"share_id"`
+	NoteID    string    `json:"note_id"`
+	VersionID string    `json:"version_id"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type ProjectNoteShareView struct {
@@ -1131,7 +1141,18 @@ func (s *Service) ProjectNoteSaveNote(ctx context.Context, scope Scope, noteID s
 		project.Status = ProjectNoteProjectStatusRevising
 		project.Revision++
 		project.UpdatedAt = note.UpdatedAt
-		return r.Put(projectNoteRecord(projectNoteProjectKind, project.ID, project.Owner, project.UpdatedAt, project, projectNoteActorKey(project.DesignerID), "", project.ID, ""))
+		if err = r.Put(projectNoteRecord(projectNoteProjectKind, project.ID, project.Owner, project.UpdatedAt, project, projectNoteActorKey(project.DesignerID), "", project.ID, "")); err != nil {
+			return err
+		}
+		hasLiveShare, err := projectNoteHasActiveLiveShare(r, project, note.ID, s.Now())
+		if err != nil {
+			return err
+		}
+		if !hasLiveShare {
+			return nil
+		}
+		_, err = s.projectNoteFreezeVersionIn(r, scope, note.ID, note.Revision)
+		return err
 	})
 	return out, err
 }
@@ -1216,6 +1237,9 @@ func (s *Service) projectNoteFreezeVersionIn(r Repository, scope Scope, noteID s
 	if err = r.Insert(projectNoteRecord(projectNoteVersionKind, out.ID, project.Owner, now, out, projectNoteActorKey(project.DesignerID), project.ID, note.ID, "")); err != nil {
 		return out, err
 	}
+	if err = projectNoteAdvanceLiveLinks(r, project, out, now); err != nil {
+		return out, err
+	}
 	project.CurrentVersionID = out.ID
 	project.Status = ProjectNoteProjectStatusRevising
 	project.Revision++
@@ -1267,11 +1291,18 @@ func (s *Service) ProjectNoteCreateShare(ctx context.Context, scope Scope, versi
 		}
 		token, now := opaque(), s.Now().UTC()
 		recordID := hash(token)
-		stored := projectNoteShareRecord{ProjectNoteShare: ProjectNoteShare{ID: opaque(), ProjectID: project.ID, VersionID: version.ID, SharerID: scope.Actor, ExpiresAt: expiry.UTC(), CreatedAt: now}, TokenHash: recordID}
+		stored := projectNoteShareRecord{ProjectNoteShare: ProjectNoteShare{ID: opaque(), ProjectID: project.ID, VersionID: version.ID, NoteID: version.NoteID, Live: true, SharerID: scope.Actor, ExpiresAt: expiry.UTC(), CreatedAt: now}, TokenHash: recordID}
 		if err = r.Insert(projectNoteRecord(projectNoteShareKind, recordID, project.Owner, now, stored, projectNoteActorKey(scope.Actor), project.ID, version.ID, stored.ID)); err != nil {
 			return err
 		}
 		if err = r.Insert(projectNoteRecord(projectNoteShareKind, requestID, project.Owner, now, projectNoteShareRequest{ShareRecordID: recordID, VersionID: versionID, ExpiresAt: expiry.UTC()}, projectNoteActorKey(scope.Actor), "", version.ID, "")); err != nil {
+			return err
+		}
+		liveVersionID, err := projectNoteLiveVersionIDAtShareCreation(r, project, version)
+		if err != nil {
+			return err
+		}
+		if err = projectNoteInsertLiveLink(r, project, stored.ProjectNoteShare, now, liveVersionID); err != nil {
 			return err
 		}
 		out = stored.ProjectNoteShare
@@ -1353,6 +1384,15 @@ func (s *Service) projectNoteReadShareIn(ctx context.Context, r Repository, toke
 	}
 	if version.ProjectID != project.ID {
 		return out, share, ErrUnavailable
+	}
+	if share.Live {
+		if err = projectNoteRequireActive(r, share.NoteID); err != nil {
+			return out, share, err
+		}
+		version, err = projectNoteLatestLiveVersion(r, project, share.ProjectNoteShare)
+		if err != nil {
+			return out, share, err
+		}
 	}
 	publicShare := share.ProjectNoteShare
 	publicShare.Token = ""
