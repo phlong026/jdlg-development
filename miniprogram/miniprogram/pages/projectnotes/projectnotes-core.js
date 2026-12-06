@@ -256,8 +256,8 @@ const noteMediaPrecheck = (existing, files) => {
       if (!['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(nameExtension)) return '请选择 JPG、PNG、WebP 或 GIF 图片。';
       kind = 'image';
     } else if (file && file.entry === 'video') {
-      if (declared.toLowerCase() !== 'video') return '请选择 MP4 或 MOV 视频。';
-      if (!['mp4', 'mov'].includes(nameExtension)) return '请选择 MP4 或 MOV 视频。';
+      if (declared.toLowerCase() !== 'video') return '视频仅支持 MP4，MOV 及其他格式请先转换。';
+      if (nameExtension !== 'mp4') return '视频仅支持 MP4，MOV 及其他格式请先转换。';
       kind = 'video';
     } else if (file && file.entry === 'file') {
       if (!['file', 'pdf', 'docx', 'pptx', 'document'].includes(declared.toLowerCase())) return '请选择 PDF、无宏 DOCX 或无宏 PPTX 文件。';
@@ -274,9 +274,15 @@ const noteMediaPrecheck = (existing, files) => {
         }
         continue;
       }
+      if (/\.(mov|m4v|avi|mkv)$/i.test(fileName) || /\.(mov|m4v|avi|mkv)$/i.test(filePath)) {
+        return '视频仅支持 MP4，MOV 及其他格式请先转换。';
+      }
       if (declared && declared !== 'image' && declared !== 'video') return '仅支持上传图片、视频或 PDF/DOCX/PPTX 文档。';
       const imageExt = /\.(jpe?g|png|gif|webp|bmp)$/i.test(filePath);
-      const videoExt = /\.(mp4|mov|m4v|avi|mkv)$/i.test(filePath);
+      const videoExt = /\.mp4$/i.test(filePath);
+      if (declared === 'video' && nameExtension && nameExtension !== 'mp4') {
+        return '视频仅支持 MP4，MOV 及其他格式请先转换。';
+      }
       if (filePath && !declared && !imageExt && !videoExt) return '请选择图片、视频或 PDF、无宏 DOCX、无宏 PPTX 文档。';
       kind = declared || (videoExt ? 'video' : 'image');
     }
@@ -2853,7 +2859,7 @@ Page({
     };
     try {
       wx.showActionSheet({
-        itemList: ['拍摄或相册', '微信聊天图片', '微信聊天视频', '微信聊天文件'],
+        itemList: ['拍摄或相册', '微信聊天图片', '微信聊天视频（MP4）', '微信聊天文件'],
         success: result => pickProjectNoteUpload(wx, [0, 2, 3, 4][Number(result && result.tapIndex)], pickerOwned, files => {
           release();
           if (!pickerInDraft() || this.data.busy || this.data.historyMode || this.data.bodyReadOnly) return;
