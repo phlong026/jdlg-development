@@ -489,11 +489,13 @@ Page({
         }
         const view = Object.assign({}, this.data.view, { feedbacks: [...(this.data.view.feedbacks || []), feedback] });
         this._lastFeedback = { attempt, feedback, accountToken: attempt.accountToken, actorID: attempt.actorID, versionID: attempt.versionID };
-        this._lastConfirmation = null;
         if (sameAttempt) this._feedbackAttempt = null;
         if (this._feedbackBusyAttempt === attempt) this._feedbackBusyAttempt = null;
         this.releaseBusyOwner('feedback', attempt);
-        this.setData(Object.assign({ view, feedbackRows: feedbackRows(view), busy: false, notice: '反馈已提交给设计师。' }, sameAttempt ? { feedbackText: '', satisfaction: '' } : {}));
+        const patch = { view, feedbackRows: feedbackRows(view) };
+        if (sameAttempt) Object.assign(patch, { feedbackText: '', satisfaction: '' });
+        if (ownedBusy) Object.assign(patch, { busy: false, notice: '反馈已提交给设计师。' });
+        this.setData(patch);
         return;
       }
     } catch (error) {
@@ -507,7 +509,12 @@ Page({
         return;
       }
       if ([401, 403, 404].includes(Number(error.statusCode))) { await this.readerFailure(error, '反馈提交失败'); return; }
-      if (Number(error.statusCode) === 409) { await this.readerFailure(error, '反馈提交失败'); return; }
+      if (Number(error.statusCode) === 409) {
+        if (attempt && this._feedbackBusyAttempt === attempt) this._feedbackBusyAttempt = null;
+        if (attempt) this.releaseBusyOwner('feedback', attempt);
+        await this.readerFailure(error, '反馈提交失败');
+        return;
+      }
       if (attempt && this.busyOwnerMatches('feedback', attempt)) {
         this._feedbackBusyAttempt = null;
         this.releaseBusyOwner('feedback', attempt);
@@ -541,8 +548,9 @@ Page({
         if (this._confirmBusyAttempt === attempt) this._confirmBusyAttempt = null;
         this.releaseBusyOwner('confirm', attempt);
         this._lastConfirmation = { attempt, confirmation, accountToken: attempt.accountToken, actorID: attempt.actorID, versionID: attempt.versionID };
-        this._lastFeedback = null;
-        this.setData({ view: Object.assign({}, this.data.view, { confirmation }), confirmed: true, busy: false, notice: '已确认当前固定版本。设计师后续新版本需另行确认。' });
+        const patch = { view: Object.assign({}, this.data.view, { confirmation }), confirmed: true };
+        if (ownedBusy) Object.assign(patch, { busy: false, notice: '已确认当前固定版本。设计师后续新版本需另行确认。' });
+        this.setData(patch);
         return;
       }
     } catch (error) {
@@ -555,7 +563,12 @@ Page({
         if (stillOwned && this.data.view) this.setData({ busy: false, notice: '方案已更新，请重新确认最新版本。' });
         return;
       }
-      if (Number(error.statusCode) === 409) { await this.readerFailure(error, '版本确认失败'); return; }
+      if (Number(error.statusCode) === 409) {
+        if (this._confirmBusyAttempt === attempt) this._confirmBusyAttempt = null;
+        this.releaseBusyOwner('confirm', attempt);
+        await this.readerFailure(error, '版本确认失败');
+        return;
+      }
       if ([401, 403, 404].includes(Number(error.statusCode))) { await this.readerFailure(error, '版本确认失败'); return; }
       if (this.busyOwnerMatches('confirm', attempt)) {
         this._confirmBusyAttempt = null;
