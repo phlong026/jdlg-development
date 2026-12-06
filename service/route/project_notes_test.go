@@ -677,6 +677,61 @@ func TestProjectNoteRoutesSeparateManagerAndInvitedAccount(t *testing.T) {
 	}
 }
 
+func TestProjectNoteConfirmerChangeKeepsReadAndFeedback(t *testing.T) {
+	router, svc, scope, actor := newProjectNoteHandlerFixture(t)
+	project, _, version, share := createProjectNoteShare(t, svc, router)
+	if rec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/members/102", nil); rec.Code != http.StatusOK {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	if err := svc.ProjectNoteSetConfirmer(context.Background(), *scope, project.ID, 101); err != nil {
+		t.Fatal(err)
+	}
+
+	*actor = 101
+	beforeRec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/shared/"+share.Token, nil)
+	if beforeRec.Code != http.StatusOK {
+		t.Fatal(beforeRec.Code, beforeRec.Body.String())
+	}
+	before := projectNoteData[tracking.ProjectNoteShareView](t, beforeRec)
+	if !before.CanConfirm {
+		t.Fatal("A could not confirm before transfer")
+	}
+
+	if err := svc.ProjectNoteSetConfirmer(context.Background(), *scope, project.ID, 102); err != nil {
+		t.Fatal(err)
+	}
+	afterRec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/shared/"+share.Token, nil)
+	if afterRec.Code != http.StatusOK || !strings.Contains(afterRec.Body.String(), version.Body) {
+		t.Fatalf("A lost read access after confirmer transfer: %d %s", afterRec.Code, afterRec.Body.String())
+	}
+	after := projectNoteData[tracking.ProjectNoteShareView](t, afterRec)
+	if after.CanConfirm {
+		t.Fatal("A retained confirmation permission after transfer")
+	}
+	denied := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{
+		"idempotency_key": "confirm-a-after-transfer", "version_id": version.ID,
+	})
+	if denied.Code != http.StatusForbidden {
+		t.Fatalf("A confirmation after transfer = %d, want 403: %s", denied.Code, denied.Body.String())
+	}
+	feedback := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/feedback", map[string]any{
+		"text": "确认权转移后仍需反馈", "idempotency_key": "feedback-after-transfer", "version_id": version.ID,
+	})
+	if feedback.Code != http.StatusOK {
+		t.Fatal(feedback.Code, feedback.Body.String())
+	}
+
+	*actor = 102
+	bRec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/shared/"+share.Token, nil)
+	if bRec.Code != http.StatusOK {
+		t.Fatal(bRec.Code, bRec.Body.String())
+	}
+	bView := projectNoteData[tracking.ProjectNoteShareView](t, bRec)
+	if !bView.CanConfirm {
+		t.Fatal("B did not receive confirmation permission")
+	}
+}
+
 func TestProjectNoteDetailAddsPresentationOnlyForAuthorizedProjectRecords(t *testing.T) {
 	router, svc, scope, _ := newProjectNoteHandlerFixture(t)
 	project, _, version, share := createProjectNoteShare(t, svc, router)
