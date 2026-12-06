@@ -69,6 +69,7 @@ func (s Scope) Allows(owner string) bool {
 
 type Config struct {
 	Enabled, ContentEnabled, VideoEnabled, IntentEnabled bool
+	ProjectNoteLiveSharing                               *bool
 	Tenant, DefaultOwner, ConsentVersion, PrivacyNotice  string
 	Routes                                               map[string]Route
 	RawDays                                              int

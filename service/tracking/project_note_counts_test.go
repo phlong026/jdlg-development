@@ -56,7 +56,7 @@ func TestProjectNoteCountsMeasureActualUnrevokedPackageDeliveries(t *testing.T) 
 		t.Fatal(err)
 	}
 	requireProjectNoteCounts(t, s, scope, project.ID, projectNoteCounts{Deliveries: 1, Members: 2})
-	if _, err = s.ProjectNoteCreateShare(ctx, scope, v1.ID, s.Now().Add(time.Hour), "summary-single-share"); err != nil {
+	if _, err = s.ProjectNoteCreateLiveShare(ctx, scope, v1.ID, s.Now().Add(time.Hour), "summary-single-share"); err != nil {
 		t.Fatal(err)
 	}
 	requireProjectNoteCounts(t, s, scope, project.ID, projectNoteCounts{Deliveries: 1, Members: 2})
@@ -79,7 +79,7 @@ func TestProjectNoteCountsMeasureActualUnrevokedPackageDeliveries(t *testing.T) 
 func TestProjectNoteCountsCoverFeedbackAndMembersBeyondTheDetailPage(t *testing.T) {
 	ctx := context.Background()
 	s, scope, project, v1, v2 := projectPackageFixture(t)
-	share, err := s.ProjectNoteCreateShare(ctx, scope, v1.ID, s.Now().Add(time.Hour), "summary-feedback-share")
+	share, err := s.ProjectNoteCreateLiveShare(ctx, scope, v1.ID, s.Now().Add(time.Hour), "summary-feedback-share")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -213,7 +213,7 @@ func seedProjectNote(t *testing.T, s *Service, designer Scope, memberID int64) (
 	if err != nil {
 		t.Fatal(err)
 	}
-	share, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "share-key-0001")
+	share, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "share-key-0001")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,7 @@ func TestProjectNoteNewLiveShareTracksLatestVersionWhileOldShareStaysPinned(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	liveShare, err := s.ProjectNoteCreateShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), "live-share-key-0001")
+	liveShare, err := s.ProjectNoteCreateLiveShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), "live-share-key-0001")
 	if err != nil || !liveShare.Live || liveShare.NoteID != note.ID {
 		t.Fatalf("new share is not live: %#v %v", liveShare, err)
 	}
@@ -398,7 +398,7 @@ func TestProjectNoteNewShareAdoptsLatestFrozenNoteAtCreation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	share, err := s.ProjectNoteCreateShare(ctx, designer, v1.ID, s.Now().Add(time.Hour), "new-share-latest-key")
+	share, err := s.ProjectNoteCreateLiveShare(ctx, designer, v1.ID, s.Now().Add(time.Hour), "new-share-latest-key")
 	if err != nil || !share.Live {
 		t.Fatalf("create share: %#v %v", share, err)
 	}
@@ -427,7 +427,7 @@ func TestProjectNoteNewShareAdoptsLatestVersionWhenAnotherNoteIsCurrent(t *testi
 	if _, err = s.ProjectNoteFreezeVersion(ctx, designer, noteB.ID, noteB.Revision); err != nil {
 		t.Fatal(err)
 	}
-	share, err := s.ProjectNoteCreateShare(ctx, designer, v1.ID, s.Now().Add(time.Hour), "cross-note-share-latest-key")
+	share, err := s.ProjectNoteCreateLiveShare(ctx, designer, v1.ID, s.Now().Add(time.Hour), "cross-note-share-latest-key")
 	if err != nil || !share.Live {
 		t.Fatalf("create cross-note share: %#v %v", share, err)
 	}
@@ -441,7 +441,7 @@ func TestProjectNoteLiveShareAdvancesWhenAnotherNoteIsCurrent(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
 	project, noteA, v1, _ := seedProjectNote(t, s, designer, 101)
-	liveShare, err := s.ProjectNoteCreateShare(ctx, designer, v1.ID, s.Now().Add(time.Hour), "cross-note-live-key")
+	liveShare, err := s.ProjectNoteCreateLiveShare(ctx, designer, v1.ID, s.Now().Add(time.Hour), "cross-note-live-key")
 	if err != nil || !liveShare.Live {
 		t.Fatalf("create live share: %#v %v", liveShare, err)
 	}
@@ -474,7 +474,7 @@ func TestProjectNoteLiveSharePermissionAndDeletionBoundaries(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
 	_, note, version, _ := seedProjectNote(t, s, designer, 101)
-	liveShare, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "live-permission-key")
+	liveShare, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "live-permission-key")
 	if err != nil || !liveShare.Live {
 		t.Fatalf("create live share: %#v %v", liveShare, err)
 	}
@@ -488,7 +488,7 @@ func TestProjectNoteLiveSharePermissionAndDeletionBoundaries(t *testing.T) {
 		t.Fatal("revoked live share remained readable")
 	}
 
-	second, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "live-deletion-key")
+	second, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "live-deletion-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -498,7 +498,7 @@ func TestProjectNoteLiveSharePermissionAndDeletionBoundaries(t *testing.T) {
 	if _, err = s.ProjectNoteReadShare(ctx, second.Token, 101); err == nil {
 		t.Fatal("deleted note remained readable through live share")
 	}
-	if _, err = s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "deleted-new-token-key"); err == nil {
+	if _, err = s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "deleted-new-token-key"); err == nil {
 		t.Fatal("deleted note received a new live token")
 	}
 }
@@ -510,7 +510,7 @@ func TestProjectNoteLiveShareConfirmationDoesNotConfirmLaterVersion(t *testing.T
 	if err := s.ProjectNoteSetConfirmer(ctx, designer, project.ID, 101); err != nil {
 		t.Fatal(err)
 	}
-	share, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "live-confirm-key")
+	share, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "live-confirm-key")
 	if err != nil || !share.Live {
 		t.Fatalf("create live share: %#v %v", share, err)
 	}
@@ -638,7 +638,7 @@ func TestProjectNoteConfirmationStaysUniqueAfterConfirmerChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	share2, err := s.ProjectNoteCreateShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), "share-v2-confirm")
+	share2, err := s.ProjectNoteCreateLiveShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), "share-v2-confirm")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -742,7 +742,7 @@ func TestProjectNoteMediaUsesFrozenAuthorizedSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	share, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "share-media-key")
+	share, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "share-media-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -750,7 +750,7 @@ func TestProjectNoteMediaUsesFrozenAuthorizedSnapshot(t *testing.T) {
 	if err != nil || got != asset {
 		t.Fatalf("read frozen media: %#v %v", got, err)
 	}
-	replayed, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "share-media-key")
+	replayed, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "share-media-key")
 	if err != nil || !replayed.Replayed || replayed.Token != "" || replayed.ID != share.ID {
 		t.Fatalf("unsafe share replay: %#v %v", replayed, err)
 	}
@@ -882,7 +882,7 @@ func TestProjectNoteShareViewOnlyAggregatesFixedVersion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	share2, err := s.ProjectNoteCreateShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), "version-two-share")
+	share2, err := s.ProjectNoteCreateLiveShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), "version-two-share")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1213,7 +1213,7 @@ func TestProjectNoteLiveOpenNoticeFollowsAdvancedVersion(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
 	_, note, _, legacyShare := seedProjectNote(t, s, designer, 101)
-	liveShare, err := s.ProjectNoteCreateShare(ctx, designer, legacyShare.VersionID, s.Now().Add(time.Hour), "live-notice-key")
+	liveShare, err := s.ProjectNoteCreateLiveShare(ctx, designer, legacyShare.VersionID, s.Now().Add(time.Hour), "live-notice-key")
 	if err != nil || !liveShare.Live {
 		t.Fatalf("create live share: %#v %v", liveShare, err)
 	}
@@ -1317,7 +1317,7 @@ func TestProjectNoteOpenReplayRejectsAdvancedVersion(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
 	_, note, _, legacyShare := seedProjectNote(t, s, designer, 101)
-	liveShare, err := s.ProjectNoteCreateShare(ctx, designer, legacyShare.VersionID, s.Now().Add(time.Hour), "replay-version-key")
+	liveShare, err := s.ProjectNoteCreateLiveShare(ctx, designer, legacyShare.VersionID, s.Now().Add(time.Hour), "replay-version-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1484,7 +1484,7 @@ func TestProjectNoteLatestFrozenVersionPrefersNewestEqualRevision(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	share, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "latest-equal-key")
+	share, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "latest-equal-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1515,7 +1515,7 @@ func TestProjectNoteLatestFrozenVersionSupportsLongHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	share, err := s.ProjectNoteCreateShare(ctx, designer, oldest.ID, s.Now().Add(time.Hour), "long-history-live-key")
+	share, err := s.ProjectNoteCreateLiveShare(ctx, designer, oldest.ID, s.Now().Add(time.Hour), "long-history-live-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1529,7 +1529,7 @@ func TestProjectNoteActiveLinkReadFailureRollsBackSave(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
 	_, note, version, _ := seedProjectNote(t, s, designer, 101)
-	if _, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "rollback-live-key"); err != nil {
+	if _, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "rollback-live-key"); err != nil {
 		t.Fatal(err)
 	}
 	base := note.Revision
@@ -1550,7 +1550,7 @@ func TestProjectNoteDeletedNoteReleasesActiveLiveQuota(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
 	project, note, version, _ := seedProjectNote(t, s, designer, 101)
-	liveShare, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "deleted-live-key")
+	liveShare, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "deleted-live-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1575,7 +1575,7 @@ func TestProjectNoteMalformedActiveLinkFailsClosed(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
 	project, note, version, _ := seedProjectNote(t, s, designer, 101)
-	liveShare, shareErr := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "malformed-live-key")
+	liveShare, shareErr := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "malformed-live-key")
 	if shareErr != nil {
 		t.Fatal(shareErr)
 	}
@@ -1609,17 +1609,17 @@ func TestProjectNoteActiveLiveQuotaCountsAndRevocationReleases(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
 	_, note, version, _ := seedProjectNote(t, s, designer, 101)
-	first, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "quota-key-001")
+	first, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "quota-key-001")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for index := 2; index <= projectNoteMaxLiveShares; index++ {
-		_, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), fmt.Sprintf("quota-key-%03d", index))
+		_, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), fmt.Sprintf("quota-key-%03d", index))
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "quota-key-over-limit"); err == nil {
+	if _, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "quota-key-over-limit"); err == nil {
 		t.Fatal("active live-share quota was not enforced")
 	}
 	if _, err := s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "超限保存", Body: "正文", BodyFormat: "plain"}, note.Revision); err == nil {
@@ -1632,7 +1632,7 @@ func TestProjectNoteActiveLiveQuotaCountsAndRevocationReleases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	newShare, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "quota-key-after-release")
+	newShare, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "quota-key-after-release")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1664,14 +1664,14 @@ func TestProjectNoteManualFreezeUsesActiveLiveQuotaAndExpiredLinksReleaseIt(t *t
 		t.Fatal(err)
 	}
 	for index := 1; index <= projectNoteMaxLiveShares; index++ {
-		if _, err = s.ProjectNoteCreateShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), fmt.Sprintf("manual-quota-key-%03d", index)); err != nil {
+		if _, err = s.ProjectNoteCreateLiveShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), fmt.Sprintf("manual-quota-key-%03d", index)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if _, err = s.ProjectNoteFreezeVersion(ctx, designer, updated.ID, v2.Revision); err == nil {
 		t.Fatal("manual freeze ignored active live quota")
 	}
-	if _, err = s.ProjectNoteCreateShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), "manual-quota-new-link"); err == nil {
+	if _, err = s.ProjectNoteCreateLiveShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), "manual-quota-new-link"); err == nil {
 		t.Fatal("new share ignored active live quota")
 	}
 	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
@@ -1688,7 +1688,7 @@ func TestProjectNoteManualFreezeUsesActiveLiveQuotaAndExpiredLinksReleaseIt(t *t
 		rows[key] = row
 	}
 	for index := 1; index <= projectNoteMaxLiveShares; index++ {
-		_, err = s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(-time.Minute), fmt.Sprintf("manual-expired-key-%03d", index))
+		_, err = s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(-time.Minute), fmt.Sprintf("manual-expired-key-%03d", index))
 		if err == nil {
 			t.Fatal("expired share unexpectedly created")
 		}
@@ -1710,7 +1710,7 @@ func TestProjectNoteManualFreezeUsesActiveLiveQuotaAndExpiredLinksReleaseIt(t *t
 	if err != nil {
 		t.Fatalf("expired links still blocked manual freeze: %v", err)
 	}
-	if _, err = s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "manual-quota-after-expiry"); err != nil {
+	if _, err = s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "manual-quota-after-expiry"); err != nil {
 		t.Fatalf("expired links still blocked new share: %v", err)
 	}
 	if third.ID == "" {
@@ -1745,11 +1745,11 @@ func TestProjectNoteVersionAndEveryLivePointerRollBackTogether(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
 	_, note, version, _ := seedProjectNote(t, s, designer, 101)
-	first, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "atomic-live-key-1")
+	first, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "atomic-live-key-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "atomic-live-key-2")
+	second, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "atomic-live-key-2")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1824,7 +1824,7 @@ func TestProjectNoteExpiredAndRevokedMediaRemainClosed(t *testing.T) {
 	cover := Asset{ID: "media-boundary-cover", Kind: "image", URL: projectNoteMediaURL(project.ID, "media-boundary-cover"), Width: 800, Height: 600, MIME: "image/png"}
 	seedProjectNoteMediaRecord(t, s, project, cover)
 	version := freezeProjectNoteWithMedia(t, s, designer, project, "媒体方案", cover.ID, nil)
-	share, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "media-boundary-key")
+	share, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "media-boundary-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1862,7 +1862,7 @@ func TestProjectNoteVersionBindingCompatibilityAndRefresh(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
 	project, note, version, share := seedProjectNote(t, s, designer, 101)
-	liveShare, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "version-binding-live-key")
+	liveShare, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "version-binding-live-key")
 	if err != nil {
 		t.Fatal(err)
 	}

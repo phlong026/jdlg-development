@@ -249,7 +249,7 @@ func TestWorkbenchIsolationAndLicenseRevocationPreservesDeliveredProject(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	share, err := svc.ProjectNoteCreateShare(ctx, designer, version.ID, svc.Now().Add(time.Hour), "designer-note-share-1")
+	share, err := svc.ProjectNoteCreateLiveShare(ctx, designer, version.ID, svc.Now().Add(time.Hour), "designer-note-share-1")
 	if err != nil {
 		t.Fatal(err)
 	}

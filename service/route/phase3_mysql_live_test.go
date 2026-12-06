@@ -61,12 +61,13 @@ func TestPhase3MySQLLiveLifecycle(t *testing.T) {
 
 	store := tracking.NewSQLStore(db, 4, 8)
 	svc := tracking.New(store, tracking.Config{
-		Enabled:        true,
-		ContentEnabled: true,
-		Tenant:         phase3MySQLLiveTenant,
-		DefaultOwner:   "owner-phase3",
-		ConsentVersion: "v1",
-		RawDays:        90,
+		Enabled:                true,
+		ContentEnabled:         true,
+		ProjectNoteLiveSharing: tracking.ProjectNoteLiveSharingValue(true),
+		Tenant:                 phase3MySQLLiveTenant,
+		DefaultOwner:           "owner-phase3",
+		ConsentVersion:         "v1",
+		RawDays:                90,
 		Routes: map[string]tracking.Route{
 			"pages/contentreader/contentreader": {Title: "内容阅读", Public: true},
 		},
@@ -154,7 +155,7 @@ func exerciseProjectNoteMySQLLegacyLiveHistory(t *testing.T, ctx context.Context
 	if _, err = svc.ProjectNoteReadShareMedia(ctx, legacyShare.Token, customer, asset.ID); err != nil {
 		t.Fatalf("true mysql legacy media closed: %v", err)
 	}
-	liveShareA, err := svc.ProjectNoteCreateShare(ctx, scope, a1.ID, svc.Now().Add(time.Hour), "mysql-live-a")
+	liveShareA, err := svc.ProjectNoteCreateLiveShare(ctx, scope, a1.ID, svc.Now().Add(time.Hour), "mysql-live-a")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +168,7 @@ func exerciseProjectNoteMySQLLegacyLiveHistory(t *testing.T, ctx context.Context
 	if err != nil {
 		t.Fatal(err)
 	}
-	liveShareB, err := svc.ProjectNoteCreateShare(ctx, scope, b1.ID, svc.Now().Add(time.Hour), "mysql-live-b")
+	liveShareB, err := svc.ProjectNoteCreateLiveShare(ctx, scope, b1.ID, svc.Now().Add(time.Hour), "mysql-live-b")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +299,7 @@ func exerciseProjectNoteMySQLLegacyLiveHistory(t *testing.T, ctx context.Context
 			t.Fatalf("seed mysql long history %d: %v", index, err)
 		}
 	}
-	longShare, err := svc.ProjectNoteCreateShare(ctx, scope, a1.ID, svc.Now().Add(time.Hour), "mysql-long-history-live")
+	longShare, err := svc.ProjectNoteCreateLiveShare(ctx, scope, a1.ID, svc.Now().Add(time.Hour), "mysql-long-history-live")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,8 +308,53 @@ func exerciseProjectNoteMySQLLegacyLiveHistory(t *testing.T, ctx context.Context
 		t.Fatalf("mysql long history did not choose indexed latest: view=%#v err=%v", longView, err)
 	}
 
+	beforeCatchUp, err := svc.ProjectNoteGetProject(ctx, scope, project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateDisabled := tracking.ProjectNoteLiveSharingValue(false)
+	gateEnabled := svc.Config.ProjectNoteLiveSharing
+	svc.Config.ProjectNoteLiveSharing = gateDisabled
+	noteA, err = svc.ProjectNoteGetNote(ctx, scope, project.ID, noteA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.ProjectNoteSaveNote(ctx, scope, noteA.ID, tracking.ProjectNoteDraft{Title: "方案 A6", Body: "A6", BodyFormat: "plain"}, noteA.Revision); err != nil {
+		t.Fatal(err)
+	}
+	degraded, err := svc.ProjectNoteReadShare(ctx, liveShareA.Token, customer)
+	if err != nil || degraded.Version.ID != liveShareA.VersionID || degraded.Share.Live {
+		t.Fatalf("mysql rollback degraded view = %#v err=%v", degraded, err)
+	}
+	if _, err = svc.ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx, liveShareA.Token, customer, "降级互动", "", "mysql-rollback-feedback", &degraded.Version.ID); err == nil {
+		t.Fatal("mysql rollback accepted a live-share interaction")
+	}
+	if _, err = svc.ProjectNoteCatchUpLiveShares(ctx, scope, project.ID); err == nil {
+		t.Fatal("mysql catch-up ran while the live gate was disabled")
+	}
+	svc.Config.ProjectNoteLiveSharing = gateEnabled
+	catchUp, err := svc.ProjectNoteCatchUpLiveShares(ctx, scope, project.ID)
+	if err != nil || catchUp.Updated == 0 {
+		t.Fatalf("mysql catch-up result = %#v err=%v", catchUp, err)
+	}
+	recovered, err := svc.ProjectNoteReadShare(ctx, liveShareA.Token, customer)
+	if err != nil || recovered.Version.ID == degraded.Version.ID || recovered.Version.Title != "方案 A6" || !recovered.Share.Live {
+		t.Fatalf("mysql catch-up recovery = %#v err=%v", recovered, err)
+	}
+	afterCatchUp, err := svc.ProjectNoteGetProject(ctx, scope, project.ID)
+	if err != nil || afterCatchUp.CurrentVersionID != beforeCatchUp.CurrentVersionID || afterCatchUp.Status != beforeCatchUp.Status || afterCatchUp.Revision != beforeCatchUp.Revision {
+		t.Fatalf("mysql catch-up changed project state: before=%#v after=%#v err=%v", beforeCatchUp, afterCatchUp, err)
+	}
+	displayedHistory, err := svc.ProjectNoteSharedHistory(ctx, liveShareA.Token, customer, tracking.ProjectNoteHistoryFeedbacks, 10, "", freshA.Version.ID)
+	if err != nil || len(displayedHistory.Feedbacks) != 1 || displayedHistory.Feedbacks[0].ID != freshFeedback.ID || displayedHistory.Feedbacks[0].VersionID != freshA.Version.ID {
+		t.Fatalf("mysql displayed history = %#v err=%v", displayedHistory, err)
+	}
+	if _, err = svc.ProjectNoteSharedHistory(ctx, liveShareA.Token, customer, tracking.ProjectNoteHistoryFeedbacks, 10, "", b1.ID); err == nil {
+		t.Fatal("mysql shared history crossed notes")
+	}
+
 	var versionCount int
-	if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tracking_records WHERE tenant_id=? AND kind='note_version' AND content_id=?`, phase3MySQLLiveTenant, noteA.ID).Scan(&versionCount); err != nil || versionCount != 107 {
+	if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tracking_records WHERE tenant_id=? AND kind='note_version' AND content_id=?`, phase3MySQLLiveTenant, noteA.ID).Scan(&versionCount); err != nil || versionCount != 108 {
 		t.Fatalf("mysql live history count=%d err=%v", versionCount, err)
 	}
 
@@ -318,7 +364,7 @@ func exerciseProjectNoteMySQLLegacyLiveHistory(t *testing.T, ctx context.Context
 	if _, err = svc.ProjectNoteReadShare(ctx, liveShareB.Token, customer); err == nil {
 		t.Fatal("deleted mysql note remained readable through its live share")
 	}
-	if _, err = svc.ProjectNoteCreateShare(ctx, scope, b1.ID, svc.Now().Add(time.Hour), "mysql-deleted-new-live"); err == nil {
+	if _, err = svc.ProjectNoteCreateLiveShare(ctx, scope, b1.ID, svc.Now().Add(time.Hour), "mysql-deleted-new-live"); err == nil {
 		t.Fatal("deleted mysql note received a new live token")
 	}
 	for _, share := range []tracking.ProjectNoteShare{legacyShare, liveShareA} {

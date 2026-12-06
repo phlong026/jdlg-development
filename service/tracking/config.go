@@ -19,7 +19,7 @@ var routeJSON []byte
 // "no bump". Ops may edit the notice text without touching the version, but never bump
 // the version without a reviewed declaration change.
 func LoadConfig() Config {
-	c := Config{Enabled: os.Getenv("TRACKING_ENABLED") == "true", ContentEnabled: os.Getenv("TRACKING_CONTENT_ENABLED") == "true", VideoEnabled: os.Getenv("TRACKING_VIDEO_ENABLED") == "true", IntentEnabled: os.Getenv("TRACKING_INTENT_ENABLED") == "true", Tenant: os.Getenv("TRACKING_TENANT"), DefaultOwner: os.Getenv("TRACKING_DEFAULT_OWNER"), ConsentVersion: os.Getenv("TRACKING_CONSENT_VERSION"), PrivacyNotice: os.Getenv("TRACKING_PRIVACY_NOTICE"), RawDays: 90, RetentionDays: 180, Routes: map[string]Route{}}
+	c := Config{Enabled: os.Getenv("TRACKING_ENABLED") == "true", ContentEnabled: os.Getenv("TRACKING_CONTENT_ENABLED") == "true", VideoEnabled: os.Getenv("TRACKING_VIDEO_ENABLED") == "true", IntentEnabled: os.Getenv("TRACKING_INTENT_ENABLED") == "true", ProjectNoteLiveSharing: LoadConfigProjectNoteLiveSharing(), Tenant: os.Getenv("TRACKING_TENANT"), DefaultOwner: os.Getenv("TRACKING_DEFAULT_OWNER"), ConsentVersion: os.Getenv("TRACKING_CONSENT_VERSION"), PrivacyNotice: os.Getenv("TRACKING_PRIVACY_NOTICE"), RawDays: 90, RetentionDays: 180, Routes: map[string]Route{}}
 	_ = json.Unmarshal(routeJSON, &c.Routes)
 	if c.Tenant == "" || c.DefaultOwner == "" || c.ConsentVersion == "" || c.PrivacyNotice == "" {
 		c.Enabled = false
