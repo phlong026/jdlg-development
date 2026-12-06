@@ -4933,6 +4933,14 @@ test('send to customer saves, freezes and creates one private preview without cl
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page._newNote = true; page.ensureDraftInstance(true);
   page.setData({ pageView: 'editor', selectedProject: { project_id: 'p' }, noteTitle: '首版', noteBody: '方案正文', noteMedia: [] });
   await page.prepareProjectNoteSend();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
   assert.deepEqual(calls, ['save', 'freeze:1', 'share:send-key']);
   assert.equal(navigations[0], '/pages/projectnoteview/projectnoteview?pns=private-token');
   assert.doesNotMatch(page.data.notice, /已收到|已送达/);
@@ -5050,6 +5058,43 @@ test('send retry does not create another share after a tokenless replay', async 
   await page.prepareProjectNoteSend(); await page.prepareProjectNoteSend();
   assert.equal(shares, 1);
   assert.match(page.data.error, /凭证|恢复/);
+});
+
+test('a canceled or failed share leaves the same note retryable and stale callbacks stop', async () => {
+  const resolvers = [];
+  const page = pageHarness('projectnotes', {
+    createProjectNoteShare: () => new Promise(resolve => { resolvers.push(resolve); }),
+    mutationKey: () => 'key',
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ frozenVersion: { version_id: 'v1' } });
+  const canceled = page.createProjectNoteShare();
+  page.onHide();
+  resolvers[0]({ share_id: 'obsolete', version_id: 'v1', share_token: '' });
+  await canceled;
+  await Promise.resolve();
+  assert.equal(page.data.busy, true, '过期回包不得解锁新前台状态');
+  assert.equal(page.data.activeShare, null, '过期回包不得设置分享');
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ busy: false, activeShare: null, error: '' });
+  const retry = page.createProjectNoteShare();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  resolvers[1]({ share_id: 'second', version_id: 'v1', share_token: 'second-token' });
+  await retry;
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(page.data.activeShare.share_id, 'second');
+  assert.equal(page.data.activeShare.share_token, 'second-token');
+  assert.equal(page.data.busy, false);
 });
 
 test('changing project metadata after share failure freezes and shares a new snapshot', async () => {

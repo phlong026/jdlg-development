@@ -61,6 +61,19 @@ test('reader native share uses the published target, title and cover, with menus
  assert.deepEqual(preheats[0],successShare);
 });
 
+test('video share preparation failure restores menus while an obsolete capture cannot',async()=>{
+ const hidden=[],shown=[];
+ const wx={getStorageSync:()=>'',hideShareMenu:()=>hidden.push(true),showShareMenu:x=>shown.push(x),getWindowInfo:()=>({windowWidth:375})};
+ const tracking={captureEntryValidity:()=>()=>true,resolvePageOptions(){},refreshConfig:async()=>({enabled:false}),consented:()=>false,block(){},preheatTimelineShare(){}};
+ const trackingModule={exports:{}};
+ vm.runInNewContext(fs.readFileSync(path.join(root,'utils/tracking/index.js'),'utf8'),{module:trackingModule,exports:trackingModule.exports,wx,require:id=>id.endsWith('/routes')?{policy:()=>({collect:true})}:id.endsWith('/core')?{}:{},Promise,Date,Set,console:{warn(){}}});
+ const page={data:{videoSharePreparing:false,contentReady:true}};
+ const {restoreTimelineShareMenu:restore}=trackingModule.exports;
+ restore(page,true);assert.equal(shown.length,1);
+ page.data.videoSharePreparing=true;restore(page,true);assert.deepEqual(hidden,[true]);
+ page.data.videoSharePreparing=false;restore(page,true);assert.equal(shown.length,2);
+});
+
 test('reader share metadata stays inside native share boundaries and video copy has a separate clipboard action',()=>{
  const source=fs.readFileSync(path.join(root,route+'.js'),'utf8');
  const template=fs.readFileSync(path.join(root,route+'.wxml'),'utf8');

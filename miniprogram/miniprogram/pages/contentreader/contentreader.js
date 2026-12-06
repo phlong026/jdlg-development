@@ -577,7 +577,7 @@ Page({
             this.noteShareImages = { chat: path, timeline: path };
         }
         this.setData({ videoSharePreparing: false });
-        if (this.pageVisible !== false) {
+        if (this.pageVisible) {
             if (wx.showShareMenu)
                 wx.showShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] });
             tracking.preheatTimelineShare(this, this.timelineShareValue());

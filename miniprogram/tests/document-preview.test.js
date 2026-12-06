@@ -212,3 +212,28 @@ test('a preview card uses page one and opens under the recipient’s own permiss
   storage.token = 'another-account';
   assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
 });
+
+test('a cancelled preview becomes shareable again after a successful refresh', async () => {
+  const h = pageHarness();
+  h.page.onLoad({ id: 'document-one' });
+  await h.page.onShow();
+  h.page.onHide();
+  assert.equal(Object.keys(h.page.onShareAppMessage()).length, 0);
+  h.downloads.length = 0;
+  await h.page.onShow();
+  const card = h.page.onShareAppMessage();
+  assert.equal(card.imageUrl, '/tmp/page-1.jpg');
+});
+
+test('a failed first page preview permits sharing only after a successful retry', async () => {
+  let failed = true;
+  const h = pageHarness({ downloadDocumentPreviewPage: async (_id, page) => {
+    if (page === 1 && failed) { failed = false; throw new Error('首页加载失败'); }
+    return '/tmp/page-' + page + '.jpg';
+  } });
+  h.page.onLoad({ id: 'document-one' });
+  await h.page.onShow();
+  assert.equal(Object.keys(h.page.onShareAppMessage()).length, 0);
+  await h.page.retry();
+  assert.equal(h.page.onShareAppMessage().imageUrl, '/tmp/page-1.jpg');
+});
