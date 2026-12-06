@@ -127,7 +127,7 @@ Page({
     this._memberProjectID = String(options && options.project_id || '').trim();
     this.setData({ memberMode: !!this._memberProjectID });
     this._namedViewAttempt = null;
-    this._visible = true;
+    this._visible = true; this._attachmentWanted = '';
     this.watchNetwork();
   },
   // 断网期间失败的素材，网络恢复后自动补一次，不用客户再去找重试按钮。
@@ -217,7 +217,7 @@ Page({
   clearProtected() {
     this._accessAttempt = null;
     this._accessVerified = false;
-    this._readerTimedOut = false;
+    this._attachmentWanted = ''; this._readerTimedOut = false;
     this.stopReaderMedia();
     this.setData({ activityType: 'feedbacks', activityIndex: 0, activityItems: [], activityPage: 0, activityCursors: [''], activityNextCursor: '', activityLoaded: false, activityLoading: false, view: null, memberDirectory: null, articleBlocks: [], media: [], mediaGroups: [], galleryPositions: {}, attachments: [], feedbackRows: [], canConfirm: false, confirmed: false, shareReady: false, canReturnToEditor: false, feedbackText: '', satisfaction: '', notice: '', busy: false });
   },
@@ -476,6 +476,7 @@ Page({
         canReturnToEditor: designerPreview(view), ...this.readerMediaPatch(view, assets), ...kept }, () => {
         if (this.current(epoch) && !this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
         void this.reportNamedView(epoch, view);
+        this.resumeAttachment();
         resolve(this.measureReaderMedia(epoch, true));
       }));
     } catch (error) {
@@ -529,6 +530,7 @@ Page({
         canReturnToEditor: designerPreview(displayedView), ...patch }, () => {
         if (this.current(epoch) && !this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
         void this.reportNamedView(epoch, view);
+        this.resumeAttachment();
         resolve(this.measureReaderMedia(epoch, true));
       }));
     } catch (error) {
@@ -771,7 +773,13 @@ Page({
     let asset = this.data.media.find(item => item.media_id === mediaID);
     if (!asset || asset.kind === 'image' || asset.kind === 'video') return;
     if (!asset.local_path) await this.queueReaderMedia([mediaID], true);
-    if (!this.current(epoch) || !this.data.view || this._accessVerified === false) return;
+    if (!this.current(epoch)) {
+      // 下载途中页面代际变了（切后台被微信中断，或实时链接跟进新版本后的整页重载）：记住这次点击，
+      // 等回到前台、重载完成后接着下载并打开。
+      this._attachmentWanted = mediaID;
+      return;
+    }
+    if (!this.data.view || this._accessVerified === false) return;
     asset = this.data.media.find(item => item.media_id === mediaID);
     if (asset && asset.local_path) {
       // 下载得到的临时路径不一定带后缀，按素材的 MIME 指明文档类型；MIME 未知时不指定，交给微信按文件名判断。
@@ -780,6 +788,13 @@ Page({
         : asset.mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ? 'pptx' : '';
       wx.openDocument(Object.assign({ filePath: asset.local_path, showMenu: false, fail: () => wx.showToast({ title: '附件暂无法打开', icon: 'none' }) }, fileType ? { fileType } : {}));
     }
+  },
+  // 被打断的附件下载在页面重新可用后继续：回前台的重验与整页重载完成时各调用一次。
+  resumeAttachment() {
+    const mediaID = this._attachmentWanted;
+    if (!mediaID || !this.current(this._epoch) || !this.data.view || this._accessVerified === false) return;
+    this._attachmentWanted = '';
+    void this.openAttachment({ currentTarget: { dataset: { id: mediaID } } });
   },
   goLogin() {
     if (!this._memberProjectID && /^[A-Za-z0-9_-]{8,256}$/.test(this._shareToken || '') && typeof this.requestPrivateNoteLogin === 'function' && this.requestPrivateNoteLogin() === true) return;

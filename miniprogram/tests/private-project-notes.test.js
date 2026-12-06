@@ -4228,6 +4228,33 @@ test('a download that fails while offline says so and is retried when the networ
   assert.equal(listeners.length, 1, '页面卸载后不再保留网络监听');
 });
 
+test('an attachment download cut off by leaving the page resumes and opens on return', async () => {
+  const pendings = [], opened = [];
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => page.data.view,
+    downloadSharedProjectNoteMedia: (_token, id) => new Promise((resolve, reject) => { pendings.push({ id, resolve, reject }); }),
+  }, { getStorageSync: key => key === 'token' ? 'session-token' : '', openDocument: options => opened.push(options.filePath) });
+  page.onLoad({ pns: 'share-token-one' });
+  page._visible = true; page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view: { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: false }, version: { version_id: 'version-one', revision: 1, title: '方案', body_format: 'plain', body: '正文', media: [{ media_id: 'doc-one', kind: 'document', mime: 'application/pdf' }] }, feedbacks: [] },
+    media: [{ media_id: 'doc-one', kind: 'document', mime: 'application/pdf', local_path: '', preview_pending: true }] });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const opening = page.openAttachment({ currentTarget: { dataset: { id: 'doc-one' } } });
+  assert.equal(pendings.length, 1);
+  // 切后台超过 5 秒，微信会中断进行中的下载。
+  page.onHide();
+  pendings[0].reject(new Error('downloadFile:fail interrupted'));
+  await opening;
+  assert.deepEqual(opened, []);
+  await page.onShow();
+  for (let i = 0; i < 6; i++) await tick();
+  assert.deepEqual(pendings.map(item => item.id), ['doc-one', 'doc-one'], '回到前台后自动重新下载这份附件');
+  pendings[1].resolve('/tmp/doc-one.pdf');
+  for (let i = 0; i < 6; i++) await tick();
+  assert.deepEqual(opened, ['/tmp/doc-one.pdf'], '下载完成后直接打开，不用再点一次');
+  assert.equal(page._attachmentWanted, '');
+});
+
 test('account switch blocks late media validation and stale-pointer reload', async () => {
   let token = 'account-a';
   const reads = [];
