@@ -2335,6 +2335,31 @@ test('account switch discards late feedback completion and keeps the new account
   assert.equal(page.data.view, null);
 });
 
+test('a live reload for the same share keeps the feedback being typed', async () => {
+  const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, feedbacks: [] };
+  const views = [
+    { ...base, version: { version_id: 'version-one', revision: 1, title: '第一版', body_format: 'plain', body: '第一版正文', media: [] } },
+    { ...base, version: { version_id: 'version-two', revision: 2, title: '第二版', body_format: 'plain', body: '第二版正文', media: [] } },
+  ];
+  let reads = 0, token = 'account-a';
+  const page = pageHarness('projectnoteview', { getSharedProjectNote: async () => views[Math.min(reads++, views.length - 1)] },
+    { getStorageSync: key => key === 'token' ? token : key === 'userInfo' ? { id: 101 } : '' });
+  page.onLoad({ pns: 'live-share-token' });
+  page._visible = true;
+  await page.loadShared();
+  assert.equal(page.data.view.version.version_id, 'version-one');
+  page.setFeedbackText({ detail: { value: '厨房想再调整' } });
+  page.setSatisfaction({ detail: { value: 'needs_adjustment' } });
+  await page.loadShared();
+  assert.equal(page.data.view.version.version_id, 'version-two');
+  assert.equal(page.data.feedbackText, '厨房想再调整', '设计师发了新版本，客户正在写的反馈不应消失');
+  assert.equal(page.data.satisfaction, 'needs_adjustment');
+  token = 'account-b';
+  await page.loadShared();
+  assert.equal(page.data.feedbackText, '', '换了账号仍然清空');
+  assert.equal(page.data.satisfaction, '');
+});
+
 test('feedback idempotency conflict stays on the page without reopening or resending', async () => {
   const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [] };
   let reads = 0, submissions = 0;
