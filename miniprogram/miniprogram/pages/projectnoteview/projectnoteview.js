@@ -354,6 +354,8 @@ Page({
     return Promise.all(requests);
   },
   drainReaderMedia(context) {
+    // 已经确定要整页重载：还在排队的不再发起，免得对旧版本的素材发必然失败的请求。
+    if (context.reload) return;
     const current = () => this.current(context.epoch) && this._readerMedia === context && this._accessVerified !== false;
     const deny = error => {
       if (!current()) return;

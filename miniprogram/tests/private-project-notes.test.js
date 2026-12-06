@@ -4103,6 +4103,38 @@ test('media version conflict reloads body and media without retaining stale asse
   assert.equal(page.data.mediaFailuresCount, 0);
 });
 
+test('scrolling while a live reload is pending does not start more stale media requests', async () => {
+  const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, feedbacks: [] };
+  const views = [
+    { ...base, version: { version_id: 'version-one', revision: 1, title: '第一版', body_format: 'plain', body: '第一版正文', media: [{ media_id: 'media-one', kind: 'image' }, { media_id: 'media-two', kind: 'image' }, { media_id: 'media-three', kind: 'image' }] } },
+    { ...base, version: { version_id: 'version-two', revision: 2, title: '第二版', body_format: 'plain', body: '第二版正文', media: [] } },
+  ];
+  let reads = 0, downloads = 0, finish;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => views[Math.min(reads++, views.length - 1)],
+    downloadSharedProjectNoteMedia: async (_token, id) => {
+      downloads += 1;
+      if (id !== 'media-two') throw Object.assign(new Error('方案版本已更新'), { statusCode: 409 });
+      return new Promise(resolve => { finish = resolve; });
+    },
+  }, { getStorageSync: key => key === 'token' ? 'session-token' : key === 'userInfo' ? { id: 101 } : '' });
+  page.onLoad({ pns: 'live-share-token' });
+  page._visible = true; page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view: views[0], media: views[0].version.media.map(asset => ({ ...asset, local_path: '', preview_pending: true })) });
+  const slow = page.queueReaderMedia(['media-two']);
+  const conflict = page.queueReaderMedia(['media-one']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(downloads, 2);
+  assert.equal(page._readerMedia.reload, true, '素材遇到版本冲突后先等在途请求收尾');
+  void page.queueReaderMedia(['media-three']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(downloads, 2, '等待重载期间再滚动，不再对旧版本的素材发请求');
+  finish('/tmp/media-two.jpg');
+  await slow; await conflict;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.view.version.version_id, 'version-two');
+});
+
 test('account switch blocks late media validation and stale-pointer reload', async () => {
   let token = 'account-a';
   const reads = [];
