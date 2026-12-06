@@ -66,6 +66,7 @@ function pageRuntime(name, authorization) {
       if (id === '../../utils/phase3-api') return api;
       if (id === './projectnotes-core') { vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes-core.js'), 'utf8'), sandbox); return {}; }
       if (id === '../../utils/ai-stream') return { startAIStream: () => { calls.push('writing'); return { abort() {} }; } };
+      if (id === '../../utils/article-editor') return require(path.join(root, 'utils/article-editor.js'));
       if (['../../utils/article-document', '../../utils/content-presentation', '../../utils/project-note-media', '../../utils/writing-policy'].includes(id)) return require(path.resolve(root, 'pages', name, id));
       if (id === '../../utils/protected-media') return {};
       throw new Error('Unexpected require ' + id);

@@ -10,6 +10,13 @@ const { spawnSync } = require('node:child_process');
 const compiler = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
 const available = fs.existsSync(compiler);
 const root = path.resolve(__dirname, '../miniprogram');
+const { groupNoteImages } = require(path.join(root, 'utils/project-note-media'));
+const countRenderedMedia = (node, tag, src) => {
+  if (Array.isArray(node)) return node.reduce((count, child) => count + countRenderedMedia(child, tag, src), 0);
+  if (!node || typeof node !== 'object') return 0;
+  return (node.tag === tag && node.attr && node.attr.src === src ? 1 : 0)
+    + Object.values(node.children || {}).reduce((count, child) => count + countRenderedMedia(child, tag, src), 0);
+};
 function compile(file) {
   const shared = './components/project-note-document/note-document.wxml';
   const files = /pages\/(?:projectnotes|projectnoteview|projectpackageview)\//.test(file) ? [file, shared] : /pages\/(?:contentedit|contentreader)\//.test(file) ? [file, './components/content-presentation/content-presentation.wxml'] : [file];
@@ -65,6 +72,129 @@ test('compiled multi-image preview presents the selected caption and native swip
   assert.match(rendered, /aspectFill/);
   assert.match(rendered, /note-gallery-dot is-current/);
 });
+
+test('native customer view renders upgraded image and video blocks', { skip: !available }, () => {
+  const result = compile('./pages/projectnoteview/projectnoteview.wxml');
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const context = { window: {}, console };
+  vm.createContext(context);
+  vm.runInContext(result.stdout, context);
+  const blocks = [
+    { key: 'paragraph', kind: 'paragraph', text: '旧纯文本升级后的正文' },
+    { key: 'image', kind: 'image', media_id: 'old-image', local_path: '/tmp/old-image.png', height: 240 },
+    { key: 'video', kind: 'video', media_id: 'old-video', local_path: '/tmp/old-video.mp4', height: 220 },
+  ];
+  const data = {
+    __profileAccessMounted: true, loading: false, shareReady: true, loginRequired: false,
+    view: { project: { name: '示例项目' }, share: { share_id: 'share-one' }, version: { version_id: 'version-one', title: '升级方案', revision: 2, body_format: 'article_v2', body: '{"schema":1}' } },
+    articleBlocks: blocks,
+    media: [
+      { media_id: 'old-image', kind: 'image', local_path: '/tmp/old-image.png' },
+      { media_id: 'old-video', kind: 'video', local_path: '/tmp/old-video.mp4' },
+    ],
+    attachments: [],
+  };
+  const rendered = JSON.stringify(context.$gwx('./pages/projectnoteview/projectnoteview.wxml')(data));
+  assert.match(rendered, /旧纯文本升级后的正文/);
+  assert.match(rendered, /\/tmp\/old-image\.png/);
+  assert.match(rendered, /\/tmp\/old-video\.mp4/);
+  assert.ok(rendered.indexOf('/tmp/old-image.png') < rendered.indexOf('/tmp/old-video.mp4'), 'media stays in body-block order');
+});
+
+test('native plain PDF preview renders one open action without an unavailable duplicate', { skip: !available }, () => {
+  const result = compile('./pages/projectnotes/projectnotes.wxml');
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const context = { window: {}, console };
+  vm.createContext(context);
+  vm.runInContext(result.stdout, context);
+  const document = { media_id: 'document-one', kind: 'document', local_path: '/tmp/plan.pdf', title: '施工清单.pdf', kind_label: 'PDF' };
+  const rendered = JSON.stringify(context.$gwx('./pages/projectnotes/projectnotes.wxml')({
+    __profileAccessMounted: true, pageView: 'editor', editorMode: 'preview', selectedProject: { name: '示例项目' },
+    previewPresentation: null, previewBodyFormat: 'plain', previewBody: '设计说明见附件', previewBlocks: [], previewMedia: [document],
+    previewDocuments: [document], previewMediaGroups: [], galleryPositions: {}, suppressUnavailableAttachments: true,
+  }));
+  assert.match(rendered, /设计说明见附件/);
+  assert.match(rendered, /施工清单\.pdf/);
+  assert.equal(rendered.split('施工清单.pdf').length - 1, 1);
+  assert.doesNotMatch(rendered, /暂不支持预览/);
+});
+
+const richTextMatrix = [
+  ['no media', [], [], []],
+  ['image', [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }], [], ['/tmp/image-one.png']],
+  ['video', [{ media_id: 'video-one', kind: 'video', local_path: '/tmp/video-one.mp4' }], [], ['/tmp/video-one.mp4']],
+  ['mixed media', [
+    { media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' },
+    { media_id: 'video-one', kind: 'video', local_path: '/tmp/video-one.mp4' },
+  ], [], ['/tmp/image-one.png', '/tmp/video-one.mp4']],
+  ['PDF', [{ media_id: 'document-one', kind: 'document', local_path: '/tmp/plan.pdf', title: '施工清单.pdf' }], ['document-one'], []],
+  ['image, video and PDF', [
+    { media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' },
+    { media_id: 'video-one', kind: 'video', local_path: '/tmp/video-one.mp4' },
+    { media_id: 'document-one', kind: 'document', local_path: '/tmp/plan.pdf', title: '施工清单.pdf' },
+  ], ['document-one'], ['/tmp/image-one.png', '/tmp/video-one.mp4']],
+];
+
+for (const [name, media, documentIDs, visualPaths] of richTextMatrix) {
+  test(`native rich-text ${name} renders with explicit entry capabilities`, { skip: !available }, () => {
+    const body = '<p>保留富文本</p>';
+    const documents = media.filter(item => documentIDs.includes(item.media_id));
+    const groups = groupNoteImages(media, media, { windowWidth: 375, windowHeight: 667 });
+    const version = { title: '旧排版方案', revision: 1, body_format: 'rich_text', body };
+    for (const page of ['projectnotes', 'projectnoteview', 'projectpackageview']) {
+      const result = compile(`./pages/${page}/${page}.wxml`);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const context = { window: {}, console };
+      vm.createContext(context);
+      vm.runInContext(result.stdout, context);
+      const data = {
+        __profileAccessMounted: true, loading: false, loginRequired: false,
+        directory: { project: { name: '示例项目' } },
+        selectedProject: { name: '示例项目' }, galleryPositions: {}, groups,
+      };
+      if (page === 'projectnotes') Object.assign(data, {
+        pageView: 'editor', editorMode: 'preview', previewPresentation: null,
+        previewBodyFormat: 'rich_text', previewBody: body, previewBlocks: [],
+        previewMedia: media, previewDocuments: documents, previewMediaGroups: groups,
+        suppressUnavailableAttachments: true,
+      });
+      if (page === 'projectnoteview') Object.assign(data, {
+        view: { project: { name: '示例项目' }, version },
+        media, mediaGroups: groups, allowAttachments: true, handleVideoErrors: true,
+      });
+      if (page === 'projectpackageview') Object.assign(data, {
+        pageView: 'version', versionView: { version }, media, mediaGroups: groups,
+        allowAttachments: false, handleVideoErrors: true,
+      });
+      const tree = context.$gwx(`./pages/${page}/${page}.wxml`)(data);
+      const rendered = JSON.stringify(tree);
+      assert.match(rendered, /保留富文本/, page);
+      assert.doesNotMatch(rendered, /note-gallery-swiper|presentation-gallery|presentation-video/, page);
+      for (const visualPath of visualPaths) {
+        assert.match(rendered, new RegExp(visualPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), page);
+        const tag = visualPath.endsWith('.mp4') ? 'wx-video' : 'wx-image';
+        assert.equal(countRenderedMedia(tree, tag, visualPath), 1, page);
+      }
+      if (documents.length) {
+        assert.equal(rendered.split('施工清单.pdf').length - 1, 1, page);
+        if (page === 'projectnotes') {
+          assert.match(rendered, /bindtap":"openNoteDocument/, page);
+          assert.doesNotMatch(rendered, /bindtap":"openAttachment/, page);
+          assert.doesNotMatch(rendered, /暂不支持预览/, page);
+        } else if (page === 'projectnoteview') {
+          assert.match(rendered, /bindtap":"openAttachment/, page);
+          assert.doesNotMatch(rendered, /bindtap":"openNoteDocument/, page);
+          assert.doesNotMatch(rendered, /暂不支持预览/, page);
+        } else {
+          assert.doesNotMatch(rendered, /bindtap":"(?:openAttachment|openNoteDocument)/, page);
+          assert.match(rendered, /暂不支持预览/, page);
+        }
+      } else {
+        assert.doesNotMatch(rendered, /暂不支持预览/, page);
+      }
+    }
+  });
+}
 
 test('native WXML compiler reproduces the escaped-operator runtime error', { skip: !available }, () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'phase3-wxml-'));

@@ -513,6 +513,65 @@ func TestProjectNoteRejectsGenericOwnerMediaAsPrivateReference(t *testing.T) {
 	}
 }
 
+func TestProjectNoteArticleUpgradesPreserveExplicitAttachments(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	project, err := s.ProjectNoteCreateProject(ctx, designer, ProjectNoteProjectInput{Name: "附件保留方案", Owner: "owner-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	document := Asset{ID: "document-asset-001", Kind: "document", URL: projectNoteMediaURL(project.ID, "document-asset-001"), MIME: "application/pdf", Title: "施工清单.pdf"}
+	image := Asset{ID: "body-image-asset-1", Kind: "image", URL: projectNoteMediaURL(project.ID, "body-image-asset-1"), Width: 1200, Height: 800, MIME: "image/jpeg"}
+	seedProjectNoteMediaRecord(t, s, project, document)
+	seedProjectNoteMediaRecord(t, s, project, image)
+
+	body := `{"schema":1,"blocks":[{"kind":"paragraph","text":"设计说明见附件"}]}`
+	note, err := s.ProjectNoteCreateNote(ctx, designer, project.ID, ProjectNoteDraft{
+		Title: "升级前", Body: body, BodyFormat: "article_v2", MediaIDs: []string{document.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(note.MediaIDs) != 1 || note.MediaIDs[0] != document.ID {
+		t.Fatalf("created attachments = %#v", note.MediaIDs)
+	}
+
+	structured := `{"schema":1,"blocks":[{"kind":"paragraph","text":"方案一"},{"kind":"image","media_id":"body-image-asset-1"}]}`
+	updated, err := s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{
+		Title: "升级后", Body: structured, BodyFormat: "article_v2", CoverID: image.ID, MediaIDs: []string{image.ID, document.ID},
+	}, note.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(updated.MediaIDs) != 2 || updated.MediaIDs[0] != image.ID || updated.MediaIDs[1] != document.ID {
+		t.Fatalf("saved attachments = %#v", updated.MediaIDs)
+	}
+	version, err := s.ProjectNoteFreezeVersion(ctx, designer, note.ID, updated.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(version.Media) != 2 || version.Media[0].ID != image.ID || version.Media[1].ID != document.ID {
+		t.Fatalf("version attachments = %#v", version.Media)
+	}
+}
+
+func TestProjectNoteRejectsBodyReferenceWithoutExplicitMedia(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	project, err := s.ProjectNoteCreateProject(ctx, designer, ProjectNoteProjectInput{Name: "引用校验方案", Owner: "owner-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.ProjectNoteCreateNote(ctx, designer, project.ID, ProjectNoteDraft{
+		Title:       "缺显式引用",
+		Body:        `{"schema":1,"blocks":[{"kind":"image","media_id":"missing-asset-1"}]}`,
+		BodyFormat: "article_v2",
+	})
+	if err == nil {
+		t.Fatal("body reference without explicit private media was accepted")
+	}
+}
+
 func TestProjectNoteDetailIsBoundedAndDoesNotReturnFrozenBodies(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)

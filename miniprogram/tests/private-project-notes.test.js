@@ -6,6 +6,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const root = path.join(__dirname, '../miniprogram');
+const articleEditor = require(path.join(root, 'utils/article-editor.js'));
+const utf8ByteLength = value => Buffer.byteLength(String(value), 'utf8');
 
 function loadAPI(wxOverrides = {}, extension = 'js') {
   const calls = [];
@@ -40,6 +42,7 @@ function pageHarness(name, api, wxOverrides = {}) {
   const context = { Page(value) { definition = value; }, wx, require(id) {
     if (id === '../../utils/phase3-api' || id === '../../utils/project-member-api' || id === '../../utils/customer-link-api') return api;
     if (id === '../../utils/article-document') return require(path.join(root, 'utils/article-document.js'));
+    if (id === '../../utils/article-editor') return require(path.join(root, 'utils/article-editor.js'));
     if (id === '../../utils/content-presentation') return require(path.join(root, 'utils/content-presentation.js'));
     if (id === '../../utils/project-note-media') return require(path.join(root, 'utils/project-note-media.js'));
     if (id === '../../utils/shareImage') return require(path.join(root, 'utils/shareImage.js'));
@@ -725,6 +728,230 @@ test('M01 lost update response reconciles the committed revision without overwri
   assert.equal(page.data.note.revision, 4);
   assert.equal(page.data.noteBody, '随后继续输入');
   assert.equal(page.hasUnsavedChanges(), true);
+});
+
+test('M01 normalized structured receipt rebuilds the saved editor baseline', async () => {
+  const localBody = JSON.stringify({ blocks: [{ kind: 'paragraph', text: '提交正文' }, { kind: 'image', media_id: 'cover-one', caption: '' }] });
+  const savedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }, { kind: 'image', media_id: 'cover-one', caption: '' }] });
+  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const saved = { ...initial, revision: 4, title: '提交标题', body: savedBody, body_format: 'article_v2', cover_media_id: 'cover-one', media_ids: ['cover-one', 'document-one'] };
+  const page = await savingNotePage({
+    saveProjectNote: async (_id, draft) => {
+      assert.equal(draft.body, localBody);
+      throw new Error('响应丢失');
+    },
+    getProjectNote: async () => saved,
+  }, {}, initial);
+  page.setData({
+    noteTitle: '提交标题',
+    noteBody: localBody,
+    noteBlocks: [{ kind: 'paragraph', text: '提交正文' }],
+    noteStructuredEdited: true,
+    noteMedia: [{ media_id: 'cover-one', kind: 'image', local_path: '/tmp/cover.png' }, { media_id: 'document-one', kind: 'document' }],
+  });
+  page._noteNewCoverID = 'cover-one';
+  page.rememberLoadedForms();
+  await page.saveProjectNote();
+  assert.equal(page.data.note.revision, 4);
+  assert.equal(page.data.noteBody, savedBody);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [
+    { kind: 'paragraph', text: '提交正文' },
+    { kind: 'image', media_id: 'cover-one', caption: '', asset: { media_id: 'cover-one', kind: 'image', local_path: '/tmp/cover.png' } },
+  ]);
+  assert.equal(page.hasUnsavedChanges(), false);
+  assert.equal(page.data.noteDirty, false);
+  assert.equal(page._loadedFormState.noteBody, savedBody);
+  assert.deepEqual(Array.from(page._loadedFormState.noteMedia, item => item.media_id), ['cover-one', 'document-one']);
+  assert.equal(page._loadedFormState.noteCoverRemoved, false);
+  assert.equal(page._loadedFormState.noteNewCoverID, 'cover-one');
+});
+
+test('M01 save-wait structured edits keep the normalized receipt as the discard baseline', async () => {
+  const savedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }] });
+  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const saved = { ...initial, revision: 4, title: '提交标题', body: savedBody, body_format: 'article_v2', media_ids: [] };
+  const page = await savingNotePage({
+    saveProjectNote: async () => new Promise((_, reject) => setTimeout(() => reject(new Error('响应丢失')), 0)),
+    getProjectNote: async () => saved,
+  }, {}, initial);
+  page.setData({ noteBody: savedBody, noteBlocks: [{ kind: 'paragraph', text: '提交正文' }], noteStructuredEdited: true });
+  page.rememberLoadedForms();
+  const saving = page.saveProjectNote();
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '等待期修改' } });
+  await saving;
+  assert.equal(page.data.note.revision, 4);
+  assert.equal(page.data.noteBody, JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '等待期修改' }] }));
+  assert.equal(page.data.noteBlocks[0].text, '等待期修改');
+  assert.equal(page.data.noteDirty, true);
+  assert.equal(page.hasUnsavedChanges(), true);
+  assert.equal(page._loadedFormState.noteBody, savedBody);
+  assert.equal(page._loadedFormState.noteBlocks[0].text, '提交正文');
+  page.restoreLoadedForms();
+  assert.equal(page.data.noteBody, savedBody);
+  assert.equal(page.data.noteBlocks[0].text, '提交正文');
+  assert.equal(page.hasUnsavedChanges(), false);
+  assert.equal(page.data.noteDirty, false);
+});
+
+test('M01 a lost PATCH retries once through 409 and adopts the committed canonical receipt', async () => {
+  const savedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }] });
+  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const saved = { ...initial, revision: 4, title: '提交标题', body: savedBody, body_format: 'article_v2', media_ids: [] };
+  let saves = 0, reads = 0;
+  const page = await savingNotePage({
+    saveProjectNote: async () => {
+      saves++;
+      if (saves === 1) throw new Error('响应丢失');
+      throw Object.assign(new Error('项目笔记已更新，请重新读取'), { statusCode: 409 });
+    },
+    getProjectNote: async () => {
+      reads++;
+      if (reads === 1) throw new Error('回执读取失败');
+      return saved;
+    },
+  }, {}, initial);
+  page.setData({ noteBody: savedBody, noteBlocks: [{ kind: 'paragraph', text: '提交正文' }], noteStructuredEdited: true });
+  await page.saveProjectNote();
+  await page.saveProjectNote();
+  assert.equal(saves, 2);
+  assert.equal(reads, 2);
+  assert.equal(page.data.note.revision, 4);
+  assert.equal(page.data.noteBody, savedBody);
+  assert.equal(page.hasUnsavedChanges(), false);
+});
+
+test('canonical note equivalence rejects real content differences but accepts Go receipt defaults', async () => {
+  const submitted = {
+    title: ' 提交标题 ', body: JSON.stringify({ presentation: 'article', blocks: [{ kind: 'paragraph', text: '正文', style: { align: 'left' } }] }),
+    body_format: 'article_v2', cover_media_id: '', media_ids: ['image-one'],
+  };
+  const received = {
+    title: '提交标题',
+    body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '正文', style: {} }] }),
+    body_format: 'article_v2', cover_media_id: '', media_ids: ['image-one'],
+  };
+  assert.equal(articleEditor.canonicalNotesEqual(submitted, received), true);
+  assert.equal(articleEditor.canonicalNotesEqual(received, {
+    ...received, body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '正文', style: { align: 'center' } }] }),
+  }), false);
+  assert.equal(articleEditor.canonicalNotesEqual(received, {
+    ...received, media_ids: ['image-one', 'document-one'],
+  }), false);
+  assert.equal(articleEditor.canonicalNotesEqual(received, {
+    ...received, body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '另一版正文', style: {} }] }),
+  }), false);
+});
+
+test('legacy article defaults survive a title-only save and preparation to send', async () => {
+  const savedBody = JSON.stringify({
+    schema: 1, presentation: 'article',
+    blocks: [{ kind: 'paragraph', text: '旧正文', style: { align: 'left' } }],
+  });
+  const initial = { project_id: 'save-project', note_id: 'legacy-note', revision: 1, title: '旧标题', body: savedBody, body_format: 'article_v2', media_ids: [] };
+  const page = pageHarness('projectnotes', {
+    saveProjectNote: async (_id, draft) => {
+      assert.equal(draft.title, '新标题');
+      assert.equal(draft.body, savedBody);
+      return { ...draft, project_id: 'save-project', note_id: 'legacy-note', revision: 2 };
+    },
+    freezeProjectNoteVersion: async (noteID, revision) => {
+      assert.equal(noteID, 'legacy-note');
+      assert.equal(revision, 2);
+      return { project_id: 'save-project', note_id: 'legacy-note', version_id: 'version-one', revision, title: '新标题', body: savedBody, body_format: 'article_v2', cover: null, media: [], project_snapshot: { name: '项目', location: '', building_area: 0, floors: 0, style: '' } };
+    },
+    createProjectNoteShare: async versionID => ({ share_id: 'share-one', version_id: versionID, share_token: 'share-token' }),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'save-project', name: '项目' }, notes: [initial], versions: [] }, '', null, null, 'editor');
+  assert.equal(page.data.bodyReadOnly, false);
+  assert.equal(page.hasUnsavedChanges(), false);
+  page.setNoteTitle({ detail: { value: '新标题' } });
+  assert.equal(page.data.noteDirty, true);
+  assert.equal(page.hasUnsavedChanges(), true);
+  await page.saveProjectNote();
+  assert.equal(page.data.note.revision, 2);
+  assert.equal(page.hasUnsavedChanges(), false);
+  const share = await page.prepareProjectNoteSend();
+  assert.equal(share.share_token, 'share-token');
+  assert.equal(page.data.noteSendReady, true);
+  assert.equal(page.versionMatchesDraft(page.data.frozenVersion, page.data.note), true);
+});
+
+test('non-default article style changes stay dirty across canonical comparison', async () => {
+  const leftBody = JSON.stringify({ schema: 1, presentation: 'article', blocks: [{ kind: 'paragraph', text: '正文', style: { align: 'left' } }] });
+  const centerBody = JSON.stringify({ schema: 1, presentation: 'article', blocks: [{ kind: 'paragraph', text: '正文', style: { align: 'center' } }] });
+  const note = { project_id: 'project-one', note_id: 'style-note', revision: 1, title: '标题', body: leftBody, body_format: 'article_v2', media_ids: [] };
+  const page = pageHarness('projectnotes', {});
+  await page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  assert.equal(page.data.bodyReadOnly, false);
+  assert.equal(page.hasUnsavedChanges(), false);
+  page.setData({ noteBody: centerBody, noteBlocks: [{ kind: 'paragraph', text: '正文', style: { align: 'center' } }], noteStructuredEdited: true });
+  page.setNoteTitle({ detail: { value: '标题' } });
+  assert.equal(page.data.noteDirty, true);
+  assert.equal(page.hasUnsavedChanges(), true);
+});
+
+test('M01 lost PATCH waits for a real read, then adopts a Go default receipt after the retry conflict', async () => {
+  const submittedBody = JSON.stringify({ blocks: [
+    { kind: 'paragraph', text: '提交正文' },
+    { kind: 'image', media_id: 'image-one', caption: '' },
+  ] });
+  const receivedBody = JSON.stringify({ schema: 1, blocks: [
+    { kind: 'paragraph', text: '提交正文', style: {} },
+    { kind: 'image', media_id: 'image-one', caption: '' },
+  ] });
+  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 2, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const saved = { ...initial, revision: 3, title: '提交标题', body: receivedBody, body_format: 'article_v2', media_ids: ['image-one'] };
+  let saves = 0, reads = 0;
+  const page = await savingNotePage({
+    saveProjectNote: async (_id, draft) => {
+      saves++;
+      if (saves === 1) throw new Error('响应丢失');
+      throw Object.assign(new Error('项目笔记已更新，请重新读取'), { statusCode: 409 });
+    },
+    getProjectNote: async () => {
+      reads++;
+      if (reads === 1) throw new Error('回执读取失败');
+      return saved;
+    },
+  }, {}, initial);
+  page.setData({
+    noteTitle: '提交标题', noteBody: submittedBody,
+    noteBlocks: [{ kind: 'paragraph', text: '提交正文' }, { kind: 'image', media_id: 'image-one', caption: '' }],
+    noteStructuredEdited: true,
+    noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }],
+  });
+  await page.saveProjectNote();
+  await page.saveProjectNote();
+  assert.deepEqual([saves, reads], [2, 2]);
+  assert.equal(page.data.note.revision, 3);
+  assert.equal(page.data.noteBody, receivedBody);
+  assert.equal(page.data.noteDirty, false);
+  assert.equal(page.hasUnsavedChanges(), false);
+});
+
+test('background media adoption rebuilds the current structured editor blocks once', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    selectedProject: { project_id: 'project-one' },
+    note: { project_id: 'project-one', note_id: 'note-one', revision: 1, title: '方案', body: '方案说明', body_format: 'article_v2', media_ids: [] },
+    noteTitle: '方案', noteBody: '方案说明', noteBlocks: [{ kind: 'paragraph', text: '方案说明' }], noteStructuredEdited: true,
+  });
+  page.rememberLoadedForms();
+  page.stashPendingMedia(page.mediaFailureOwnerKey(), [{ file: { tempFilePath: '/tmp/late.png' }, asset: { media_id: 'late-image', kind: 'image' } }]);
+  page.acceptPendingMedia();
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [
+    { kind: 'paragraph', text: '方案说明' },
+    { kind: 'image', media_id: 'late-image', caption: '', asset: { media_id: 'late-image', kind: 'image', local_path: '/tmp/late.png' } },
+  ]);
+  assert.deepEqual(JSON.parse(page.noteDraft().body).blocks, [
+    { kind: 'paragraph', text: '方案说明' },
+    { kind: 'image', media_id: 'late-image', caption: '' },
+  ]);
+  assert.equal(page.hasUnsavedChanges(), true);
+  page.acceptPendingMedia();
+  assert.equal(page.data.noteMedia.length, 1);
 });
 
 test('M01 revoked access discards a hidden successful create receipt', async () => {
@@ -1629,7 +1856,7 @@ test('a new note form stays separate from existing drafts after a refresh', asyn
   assert.equal(page.data.frozenVersion, null);
 });
 
-test('cancelling a new note keeps the loaded version and share context on project detail', async () => {
+test('a new note clears the loaded share until the project detail refreshes', async () => {
   const detail = {
     project: { project_id: 'p', name: '张宅' },
     notes: [{ note_id: 'n', title: '方案', body: '正文', body_format: 'plain', revision: 1 }],
@@ -1640,13 +1867,9 @@ test('cancelling a new note keeps the loaded version and share context on projec
   const page = pageHarness('projectnotes', {});
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   page.applyProjectDetail(detail);
-  const versionCount = page.data.versionChoices.length;
-  const shareID = page.data.activeShare.share_id;
   await page.startNewNote();
-  await page.handleBack();
-  assert.equal(page.data.pageView, 'detail');
-  assert.equal(page.data.versionChoices.length, versionCount);
-  assert.equal(page.data.activeShare.share_id, shareID);
+  assert.equal(page.data.activeShare, null);
+  assert.equal(page.data.frozenVersion, null);
 });
 
 test('feedback can be selected directly and reply retries preserve a semantic idempotency key', async () => {
@@ -1952,6 +2175,638 @@ test('ordinary editable note uses the backend-supported plain body format', () =
   assert.equal(draft.body_format, 'plain');
   assert.equal(draft.body, '保留现场尺寸');
   assert.equal(draft.cover_media_id, 'private-image');
+});
+
+test('editing an ordinary note upgrades only on first structured change', () => {
+  const page = pageHarness('projectnotes', {});
+  page.setData({
+    note: { note_id: 'note-one', revision: 1, title: '现场记录', body: '保留现场尺寸', body_format: 'plain', media_ids: ['old-image', 'old-video'] },
+    noteTitle: '现场记录', noteBody: '保留现场尺寸',
+    noteBlocks: [{ kind: 'paragraph', text: '保留现场尺寸' }],
+    noteMedia: [
+      { media_id: 'old-image', kind: 'image' },
+      { media_id: 'old-video', kind: 'video' },
+    ],
+  });
+  assert.equal(page.noteDraft().body_format, 'plain');
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '补充机电点位说明' } });
+  const draft = page.noteDraft();
+  assert.equal(draft.body_format, 'article_v2');
+  const document = JSON.parse(draft.body);
+  assert.deepEqual(document.blocks, [
+    { kind: 'paragraph', text: '补充机电点位说明' },
+    { kind: 'image', media_id: 'old-image', caption: '' },
+    { kind: 'video', media_id: 'old-video', caption: '' },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks.slice(1).map(block => block.kind))), ['image', 'video']);
+});
+
+test('ordinary structured notes reopen editable while layout notes stay preserved', () => {
+  const editable = { project_id: 'project-one', note_id: 'editable', revision: 1, title: '结构化', body_format: 'article_v2',
+    body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '方案说明' }] }), media_ids: [] };
+  const layout = { project_id: 'project-one', note_id: 'layout', revision: 1, title: '原排版', body_format: 'article_v2',
+    body: JSON.stringify({ schema: 1, layout_html: '<p>原排版</p>', blocks: [{ kind: 'paragraph', text: '方案说明' }] }), media_ids: [] };
+  const editablePage = pageHarness('projectnotes', {});
+  editablePage.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [editable], versions: [] }, '', null, null, 'editor');
+  assert.equal(editablePage.data.bodyReadOnly, false);
+  assert.equal(editablePage.data.noteBlocks[0].text, '方案说明');
+  const layoutPage = pageHarness('projectnotes', {});
+  layoutPage.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [layout], versions: [] }, '', null, null, 'editor');
+  assert.equal(layoutPage.data.bodyReadOnly, true);
+});
+
+test('legacy rich text stays read-only even after editing its title', () => {
+  const note = { project_id: 'project-one', note_id: 'rich-note', revision: 1, title: '旧排版', body: '<p>保留富文本</p>', body_format: 'rich_text', media_ids: [] };
+  const page = pageHarness('projectnotes', {});
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  assert.equal(page.data.bodyReadOnly, true);
+  page.setNoteTitle({ detail: { value: '只改标题' } });
+  const draft = page.noteDraft();
+  assert.equal(draft.body, note.body);
+  assert.equal(draft.body_format, 'rich_text');
+});
+
+test('reopened structured notes remove media from both attachments and blocks', () => {
+  const body = JSON.stringify({ schema: 1, blocks: [
+    { kind: 'paragraph', text: '方案说明' }, { kind: 'image', media_id: 'image-one', caption: '' },
+  ] });
+  const note = { project_id: 'project-one', note_id: 'structured', revision: 2, title: '结构化', body, body_format: 'article_v2', media_ids: ['image-one'] };
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: async () => '/tmp/image-one.png',
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._selectedNoteID = 'structured';
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  page.removeNoteMedia({ currentTarget: { dataset: { id: 'image-one' } } });
+  assert.equal(page.data.noteMedia.length, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [{ kind: 'paragraph', text: '方案说明' }]);
+  const draft = page.noteDraft();
+  assert.deepEqual(JSON.parse(draft.body).blocks, [{ kind: 'paragraph', text: '方案说明' }]);
+  assert.deepEqual(Array.from(draft.media_ids), []);
+  assert.equal(page.hasUnsavedChanges(), true);
+});
+
+test('removing an image block also removes its explicit attachment', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    selectedProject: { project_id: 'project-one' },
+    note: { project_id: 'project-one', note_id: 'note-one', revision: 2, title: '方案', body_format: 'plain', media_ids: ['image-one'], cover_media_id: 'image-one' },
+    noteTitle: '方案', noteBody: '方案说明',
+    noteBlocks: [{ kind: 'paragraph', text: '方案说明' }, { kind: 'image', media_id: 'image-one', caption: '' }],
+    noteStructuredEdited: true,
+    noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }],
+  });
+  page.removeNoteBlock({ currentTarget: { dataset: { index: 1 } } });
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [{ kind: 'paragraph', text: '方案说明' }]);
+  assert.equal(page.data.noteMedia.length, 0);
+  const document = JSON.parse(page.noteDraft().body);
+  assert.deepEqual(document.blocks, [{ kind: 'paragraph', text: '方案说明' }]);
+  assert.deepEqual(Array.from(document.media_ids || []), []);
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), []);
+});
+
+test('removing the only structured media keeps an editable paragraph', () => {
+  const body = JSON.stringify({ schema: 1, blocks: [{ kind: 'image', media_id: 'image-one', caption: '' }] });
+  const note = { project_id: 'project-one', note_id: 'structured', revision: 2, title: '仅媒体', body, body_format: 'article_v2', media_ids: ['image-one'] };
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: async () => '/tmp/image-one.png',
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._selectedNoteID = 'structured';
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  page.removeNoteMedia({ currentTarget: { dataset: { id: 'image-one' } } });
+  assert.equal(page.data.bodyReadOnly, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [{ kind: 'paragraph', text: '' }]);
+  assert.equal(page.data.noteMedia.length, 0);
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '改用文字说明' } });
+  const draft = page.noteDraft();
+  assert.equal(draft.body_format, 'article_v2');
+  assert.equal(page.data.noteBody, JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '改用文字说明' }] }));
+});
+
+test('frozen matching accounts for a separate cover asset', () => {
+  const page = pageHarness('projectnotes', {});
+  const note = { note_id: 'n', revision: 1, title: '方案', body: '正文', body_format: 'article_v2', media_ids: ['image-one'], cover_media_id: 'cover-one' };
+  const project = { project_id: 'p', name: '项目', location: '', building_area: 0, floors: 0, style: '' };
+  const version = common => ({ project_id: 'p', note_id: 'n', version_id: 'v', revision: 1, title: note.title, body: note.body, body_format: note.body_format, project_snapshot: { name: '项目', location: '', building_area: 0, floors: 0, style: '' }, cover: { media_id: 'cover-one' }, media: common });
+  page.setData({ selectedProject: project, note });
+  assert.equal(page.versionMatchesDraft(version([
+    { media_id: 'image-one' },
+    { media_id: 'cover-one' },
+  ]), note), true);
+  assert.equal(page.versionMatchesDraft(version([
+    { media_id: 'cover-one' },
+    { media_id: 'image-one' },
+  ]), note), false);
+  assert.equal(page.versionMatchesDraft(version([{ media_id: 'image-one' }]), note), false);
+});
+
+test('media hydration refreshes downloaded assets inside visible blocks', async () => {
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: async () => '/tmp/block-image.png',
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    selectedProject: { project_id: 'project-one' },
+    note: { project_id: 'project-one', note_id: 'note-one', revision: 2, body_format: 'article_v2', media_ids: ['image-one'] },
+    noteStructuredEdited: true,
+    noteBlocks: [{ kind: 'paragraph', text: '方案说明' }, { kind: 'image', media_id: 'image-one', caption: '', asset: null }],
+    noteMedia: [{ media_id: 'image-one', kind: 'image' }],
+  });
+  await page.hydrateNoteMedia(1, 'project-one');
+  assert.equal(page.data.noteBlocks[1].asset.local_path, '/tmp/block-image.png');
+  assert.equal(page.data.noteMedia[0].local_path, '/tmp/block-image.png');
+});
+
+test('structured upgrades retain explicit attachments and saved restored block state', () => {
+  const page = pageHarness('projectnotes', {});
+  page.setData({
+    noteTitle: '现场记录', noteBody: '保留现场尺寸',
+    noteBlocks: [{ kind: 'paragraph', text: '保留现场尺寸' }],
+    noteMedia: [{ media_id: 'document-one', kind: 'document', title: '施工清单.docx' }],
+  });
+  page.rememberLoadedForms();
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '补充机电点位说明' } });
+  const draft = page.noteDraft();
+  assert.equal(draft.body_format, 'article_v2');
+  assert.deepEqual(Array.from(draft.media_ids), ['document-one']);
+
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '误改内容' } });
+  page.restoreLoadedForms();
+  assert.equal(page.data.noteBlocks[0].text, '保留现场尺寸');
+  assert.equal(page.data.noteStructuredEdited, false);
+  assert.equal(page.noteDraft().body, '保留现场尺寸');
+});
+
+test('uploads stay visible after an ordinary note enters structured editing', async () => {
+  const page = pageHarness('projectnotes', {
+    uploadProjectNoteMedia: async () => ({ asset: { media_id: 'added-image', kind: 'image' } }),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ selectedProject: { project_id: 'project-one' }, noteTitle: '现场记录', noteBody: '保留现场尺寸' });
+  page.setNoteBlocks([{ kind: 'paragraph', text: '保留现场尺寸' }]);
+  await page.uploadNoteMedia([{ tempFilePath: '/tmp/added.png', fileType: 'image' }]);
+  assert.equal(page.data.noteBlocks[1].media_id, 'added-image');
+  const document = JSON.parse(page.noteDraft().body);
+  assert.deepEqual(document.blocks, [
+    { kind: 'paragraph', text: '保留现场尺寸' },
+    { kind: 'image', media_id: 'added-image', caption: '' },
+  ]);
+});
+
+test('reopened editable structured notes turn uploads into visible body blocks', async () => {
+  const body = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '原设计说明' }] });
+  const note = { project_id: 'project-one', note_id: 'structured', revision: 2, title: '旧结构化', body, body_format: 'article_v2', media_ids: [] };
+  const page = pageHarness('projectnotes', {
+    uploadProjectNoteMedia: async () => ({ asset: { media_id: 'added-image', kind: 'image' } }),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  await page.uploadNoteMedia([{ tempFilePath: '/tmp/added.png', fileType: 'image' }]);
+  assert.equal(page.data.bodyReadOnly, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [
+    { kind: 'paragraph', text: '原设计说明' },
+    { kind: 'image', media_id: 'added-image', caption: '', asset: { media_id: 'added-image', kind: 'image', local_path: '/tmp/added.png' } },
+  ]);
+  const draft = page.noteDraft();
+  assert.equal(draft.body_format, 'article_v2');
+  assert.deepEqual(JSON.parse(draft.body).blocks, [
+    { kind: 'paragraph', text: '原设计说明' },
+    { kind: 'image', media_id: 'added-image', caption: '' },
+  ]);
+  assert.deepEqual(Array.from(draft.media_ids), ['added-image']);
+});
+
+test('duplicate media block references remove one reference before the attachment', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    selectedProject: { project_id: 'project-one' },
+    note: { project_id: 'project-one', note_id: 'note-one', revision: 1, title: '方案', body_format: 'plain', media_ids: ['image-one'] },
+    noteTitle: '方案', noteBlocks: [
+      { kind: 'paragraph', text: '说明' },
+      { kind: 'image', media_id: 'image-one', caption: '第一次' },
+      { kind: 'image', media_id: 'image-one', caption: '第二次' },
+    ],
+    noteStructuredEdited: true,
+    noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }],
+  });
+  page.removeNoteBlock({ currentTarget: { dataset: { index: 1 } } });
+  assert.equal(page.data.noteMedia.length, 1);
+  assert.deepEqual(JSON.parse(page.noteDraft().body).blocks, [
+    { kind: 'paragraph', text: '说明' },
+    { kind: 'image', media_id: 'image-one', caption: '第二次' },
+  ]);
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), ['image-one']);
+  page.removeNoteBlock({ currentTarget: { dataset: { index: 1 } } });
+  assert.equal(page.data.noteMedia.length, 0);
+  assert.deepEqual(JSON.parse(page.noteDraft().body).blocks, [{ kind: 'paragraph', text: '说明' }]);
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), []);
+});
+
+test('plain PDF previews expose one open action without duplicating documents', async () => {
+  const page = pageHarness('projectnotes', { downloadProjectNoteMedia: async (_, id) => `/tmp/${id}.pdf` });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    pageView: 'editor', selectedProject: { project_id: 'project-one' }, noteTitle: '方案', noteBody: '设计说明见附件',
+    noteMedia: [{ media_id: 'document-one', kind: 'document', title: '施工清单.pdf', kind_label: 'PDF' }],
+  });
+  await page.previewNote();
+  assert.equal(page.data.previewPresentation, null);
+  assert.equal(page.data.previewDocuments.length, 1);
+  assert.equal(page.data.previewDocuments[0].media_id, 'document-one');
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  const preview = template.split('class="paper note-preview-paper"')[1].split('</view>')[0];
+  assert.match(preview, /suppressUnavailableAttachments/);
+  const document = fs.readFileSync(path.join(root, 'components/project-note-document/note-document.wxml'), 'utf8');
+  assert.match(document, /suppressUnavailableAttachments/);
+});
+
+test('rich text preview uses the customer rich renderer while edits stay protected', async () => {
+  const note = { project_id: 'project-one', note_id: 'rich-note', revision: 1, title: '旧排版', body: '<p>保留富文本</p>', body_format: 'rich_text', media_ids: [] };
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  assert.equal(page.data.bodyReadOnly, true);
+  await page.previewNote();
+  assert.equal(page.data.previewBodyFormat, 'rich_text');
+  assert.equal(page.data.previewBody, note.body);
+  assert.equal(page.data.previewPresentation, null);
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  const preview = template.split('class="paper note-preview-paper"')[1].split('</view>')[0];
+  assert.match(preview, /is="note-document"/);
+  const document = fs.readFileSync(path.join(root, 'components/project-note-document/note-document.wxml'), 'utf8');
+  assert.match(document, /format === 'rich_text'/);
+  assert.match(document, /nodes="\{\{body\}\}"/);
+});
+
+test('legacy rich-text image, video and mixed media all reuse the rich renderer', async () => {
+  for (const [name, media] of [
+    ['image', [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }]],
+    ['video', [{ media_id: 'video-one', kind: 'video', local_path: '/tmp/video-one.mp4' }]],
+    ['mixed', [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }, { media_id: 'video-one', kind: 'video', local_path: '/tmp/video-one.mp4' }]],
+  ]) {
+    const page = pageHarness('projectnotes', {});
+    page._visible = true; page._token = 'session-token'; page._epoch = 1;
+    const note = { project_id: 'project-one', note_id: 'rich-media', revision: 1, title: '旧排版带素材', body: '<p>保留富文本</p>', body_format: 'rich_text', media_ids: Array.from(media, item => item.media_id) };
+    page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [{ ...note, media }], versions: [] }, '', null, null, 'editor');
+    await Promise.resolve();
+    await page.previewNote();
+    assert.equal(page.data.previewPresentation, null, name);
+    assert.equal(page.data.previewBodyFormat, 'rich_text', name);
+    assert.equal(page.data.previewBody, '<p>保留富文本</p>', name);
+    assert.deepEqual(Array.from(page.data.previewMedia, item => item.media_id), Array.from(media, item => item.media_id), name);
+    assert.deepEqual(Array.from(page.data.previewMediaGroups, item => item.media_id), Array.from(media, item => item.media_id), name);
+    assert.deepEqual(Array.from(page.data.previewMedia, item => item.local_path), Array.from(media, item => item.local_path), name);
+  }
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  const preview = template.split('class="paper note-preview-paper"')[1].split('</view>')[0];
+  assert.match(preview, /previewPresentation[\s\S]*is="content-presentation"/);
+  assert.match(preview, /template wx:else is="note-document"/);
+  const document = fs.readFileSync(path.join(root, 'components/project-note-document/note-document.wxml'), 'utf8');
+  assert.match(document, /format === 'rich_text'/);
+  assert.match(document, /nodes="\{\{body\}\}"/);
+  assert.doesNotMatch(document, /format !== 'article_v2' && format !== 'rich_text'/);
+  assert.match(document, /item\.kind !== 'image' && item\.kind !== 'video' && allowAttachments/);
+  assert.doesNotMatch(document, /allowAttachments \|\| format === 'rich_text'/);
+});
+
+test('AI responses cannot overwrite a structured draft', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  const body = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '结构化原文' }] });
+  page.setData({ selectedProject: { project_id: 'p' }, note: { note_id: 'n', revision: 1, body_format: 'plain' }, noteTitle: '方案', noteBody: body, noteBlocks: [{ kind: 'paragraph', text: '结构化原文' }], noteStructuredEdited: true });
+  assert.equal(page.openNoteAIWriting(), undefined);
+  assert.equal(page.data.aiPanelOpen, false);
+  const launch = { token: 'session-token', projectID: 'p', noteID: 'n', revision: 1, instanceID: page.currentDraftInstanceID(), signature: page.noteWritingSignature(), state: '', message: '', channel: null };
+  const ack = page.receiveNoteWriting({ source: 'project_note', project_id: 'p', note_id: 'n', note_revision: 1, title: '新标题', text: 'AI 补充' }, launch);
+  assert.equal(ack.state, 'invalid');
+  assert.equal(page.data.noteBody, body);
+  assert.deepEqual(page.data.noteBlocks, [{ kind: 'paragraph', text: '结构化原文' }]);
+});
+
+test('an inherited structured note rejects late AI responses without changing blocks', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  const body = JSON.stringify({ schema: 1, blocks: [{ kind: 'heading', text: '布局' }, { kind: 'list', ordered: true, items: ['客厅'] }] });
+  page.setData({ selectedProject: { project_id: 'p' }, note: { note_id: 'n', revision: 2, body_format: 'article_v2' }, noteTitle: '方案', noteBody: body, noteBlocks: [{ kind: 'heading', text: '布局' }, { kind: 'list', ordered: true, items: ['客厅'] }] });
+  const launch = { token: 'session-token', projectID: 'p', noteID: 'n', revision: 2, instanceID: page.currentDraftInstanceID(), signature: page.noteWritingSignature(), state: '', message: '', channel: null };
+  const ack = page.receiveNoteWriting({ source: 'project_note', project_id: 'p', note_id: 'n', note_revision: 2, title: 'AI 标题', text: 'AI 补充' }, launch);
+  assert.equal(ack.state, 'invalid');
+  assert.equal(page.data.noteTitle, '方案');
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [{ kind: 'heading', text: '布局' }, { kind: 'list', ordered: true, items: ['客厅'] }]);
+});
+
+test('saving preserves newer input and restores the submitted structured baseline', async () => {
+  let finish, input;
+  const saved = { project_id: 'p', note_id: 'n', revision: 2, title: '提交标题', body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }, { kind: 'image', media_id: 'image-one', caption: '' }] }), body_format: 'article_v2', media_ids: ['image-one'] };
+  const page = pageHarness('projectnotes', {
+    saveProjectNote: async (_id, payload) => { input = payload; return new Promise(resolve => { finish = () => resolve(saved); }); },
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    selectedProject: { project_id: 'p' }, note: { note_id: 'n', revision: 1, title: '提交标题', body: '提交正文', body_format: 'plain', media_ids: ['image-one'] },
+    noteTitle: '提交标题', noteBody: saved.body, noteBlocks: [{ kind: 'paragraph', text: '提交正文' }], noteStructuredEdited: true,
+    noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }],
+  });
+  page.rememberLoadedForms();
+  const pending = page.saveProjectNote();
+  await Promise.resolve();
+  page.setNoteTitle({ detail: { value: '等待期新标题' } });
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '等待期新正文' } });
+  finish(); await pending;
+  assert.deepEqual(JSON.parse(JSON.stringify(input)), {
+    title: '提交标题', body: saved.body, body_format: 'article_v2', cover_media_id: '', media_ids: ['image-one'], expected_revision: 1,
+  });
+  assert.equal(page.data.noteTitle, '等待期新标题');
+  assert.equal(page.data.noteBlocks[0].text, '等待期新正文');
+  assert.equal(page.data.noteDirty, true);
+  assert.equal(page._loadedFormState.noteTitle, '提交标题');
+  assert.equal(page._loadedFormState.noteBody, saved.body);
+  assert.equal(page._loadedFormState.noteStructuredEdited, true);
+  page.restoreLoadedForms();
+  assert.equal(page.data.noteDirty, false);
+  assert.equal(page.data.noteTitle, '提交标题');
+  assert.equal(page.data.noteBody, saved.body);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [
+    { kind: 'paragraph', text: '提交正文' },
+    { kind: 'image', media_id: 'image-one', caption: '', asset: { media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' } },
+  ]);
+});
+
+test('new list items accept their first input and new drafts do not reuse an old share', () => {
+  const page = pageHarness('projectnotes', {});
+  page.setData({ noteBlocks: [{ kind: 'list', ordered: false, items: [''] }], activeShare: { share_id: 'old', share_token: 'old-token' } });
+  page.setNoteListItem({ currentTarget: { dataset: { index: 0, itemIndex: 0 } }, detail: { value: '管线编号' } });
+  assert.equal(page.data.noteBlocks[0].items[0], '管线编号');
+
+  return page.startNewNote().then(() => {
+    assert.equal(page.data.activeShare, null);
+    assert.equal(page.data.frozenVersion, null);
+    assert.equal(page._sendAttempt, null);
+  });
+});
+
+test('AI insertion keeps the visible plain block model synchronized', async () => {
+  let stream;
+  const page = pageHarness('projectnotes', {}, { aiStream: { startAIStream: options => { stream = options; return { abort() {} }; } } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ selectedProject: { project_id: 'p' }, noteTitle: '方案', noteBody: '原文', noteBlocks: [{ kind: 'paragraph', text: '原文' }] });
+  page.openNoteAIWriting();
+  page.startNoteAI();
+  page.setNoteAIText({ detail: { value: 'AI 补充' } });
+  stream.onDone('AI 补充');
+  await page.insertNoteAI();
+  assert.equal(page.data.noteBody, '原文\n\nAI 补充');
+  assert.equal(page.data.noteBlocks[0].text, '原文\n\nAI 补充');
+});
+
+test('AI insertion invalidates a prepared send and marks the draft dirty', async () => {
+  let stream;
+  const page = pageHarness('projectnotes', {}, { aiStream: { startAIStream: options => { stream = options; return { abort() {} }; } } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    selectedProject: { project_id: 'p' }, noteTitle: '方案', noteBody: '原文',
+    noteBlocks: [{ kind: 'paragraph', text: '原文' }], noteSendReady: true,
+    frozenVersion: { note_id: 'n', version_id: 'v' }, activeShare: { version_id: 'v', share_token: 'old' },
+    note: { project_id: 'p', note_id: 'n', revision: 1, body: '原文', body_format: 'plain', media_ids: [] },
+  });
+  page.rememberLoadedForms();
+  page.openNoteAIWriting();
+  page.startNoteAI();
+  stream.onDone('AI 补充');
+  await page.insertNoteAI();
+  assert.equal(page.data.noteSendReady, false);
+  assert.equal(page.data.noteDirty, true);
+  assert.deepEqual(Object.keys(page.onShareAppMessage({ target: { dataset: { kind: 'note-send' } } })), []);
+});
+
+test('block editor blur preserves the AI insertion cursor', async () => {
+  let stream;
+  const page = pageHarness('projectnotes', {}, { aiStream: { startAIStream: options => { stream = options; return { abort() {} }; } } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ selectedProject: { project_id: 'p' }, noteTitle: '方案', noteBody: '123456', noteBlocks: [{ kind: 'paragraph', text: '123456' }] });
+  page.onNoteBodyBlur({ detail: { cursor: 3 } });
+  page.openNoteAIWriting();
+  page.startNoteAI();
+  stream.onDone('AI 补充');
+  await page.insertNoteAI();
+  assert.equal(page.data.noteBody, '123AI 补充456');
+  assert.equal(page.data.noteBlocks[0].text, '123AI 补充456');
+});
+
+test('a normalized saved response still freezes and shares once', async () => {
+  const calls = [];
+  const localBody = JSON.stringify({ blocks: [{ kind: 'paragraph', text: '正文' }], schema: 1 });
+  const normalizedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '正文' }] });
+  const saved = { project_id: 'p', note_id: 'n', revision: 1, title: '提交标题', body: normalizedBody, body_format: 'article_v2', media_ids: [] };
+  const page = pageHarness('projectnotes', {
+    createProjectNote: async (_project, draft) => { calls.push('save'); assert.equal(draft.body, localBody); return { ...draft, ...saved }; },
+    freezeProjectNoteVersion: async () => { calls.push('freeze'); return { project_id: 'p', note_id: 'n', version_id: 'v1', revision: 1, title: saved.title, body: normalizedBody, body_format: 'article_v2', cover: null, media: [], project_snapshot: { name: '项目', location: '', building_area: 0, floors: 0, style: '' } }; },
+    createProjectNoteShare: async versionID => { calls.push('share:' + versionID); return { share_id: 's', version_id: versionID, share_token: 'token' }; },
+    mutationKey: () => 'key',
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._newNote = true; page.ensureDraftInstance(true);
+  page.setData({ pageView: 'editor', selectedProject: { project_id: 'p', name: '项目' }, noteTitle: '提交标题', noteBlocks: [{ kind: 'paragraph', text: '正文' }], noteBody: localBody, noteMedia: [] });
+  await page.prepareProjectNoteSend();
+  assert.deepEqual(calls, ['save', 'freeze', 'share:v1']);
+  assert.equal(page.data.frozenVersion.version_id, 'v1');
+  assert.equal(page.data.noteSendReady, true);
+  assert.notEqual(page.onShareAppMessage({ target: { dataset: { kind: 'note-send' } } }).path, undefined);
+});
+
+test('discarding after a save-wait edit restores the submitted cover inputs and snapshot', async () => {
+  let finish;
+  const submitted = { title: '提交标题', body: '提交正文', body_format: 'plain', cover_media_id: 'cover-one', media_ids: ['cover-one', 'document-one'] };
+  const page = pageHarness('projectnotes', {
+    saveProjectNote: async () => new Promise(resolve => { finish = () => resolve({ project_id: 'p', note_id: 'n', revision: 3, ...submitted, media: [] }); }),
+  }, { showModal: options => options.success({ confirm: true }) });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page._noteCoverRemoved = true; page._noteNewCoverID = 'cover-one';
+  page.setData({
+    pageView: 'editor', selectedProject: { project_id: 'p' },
+    note: { project_id: 'p', note_id: 'n', revision: 2, title: '旧题', body: '旧文', body_format: 'plain', media_ids: submitted.media_ids },
+    noteTitle: submitted.title, noteBody: submitted.body,
+    noteBlocks: [{ kind: 'paragraph', text: submitted.body }],
+    noteMedia: [{ media_id: 'cover-one', kind: 'image' }, { media_id: 'document-one', kind: 'document' }],
+  });
+  page.rememberLoadedForms();
+  const saving = page.saveProjectNote();
+  page.setNoteTitle({ detail: { value: '等待期标题' } });
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '等待期正文' } });
+  page.removeNoteMedia({ currentTarget: { dataset: { id: 'document-one' } } });
+  page._noteCoverRemoved = false; page._noteNewCoverID = '';
+  finish(); await saving;
+  await page.handleBack();
+  assert.equal(page.data.noteTitle, submitted.title);
+  assert.equal(page.data.noteBody, submitted.body);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [{ kind: 'paragraph', text: submitted.body }]);
+  assert.equal(page.data.noteStructuredEdited, false);
+  assert.deepEqual(Array.from(page.data.noteMedia, item => item.media_id), submitted.media_ids);
+  assert.equal(page._noteCoverRemoved, true);
+  assert.equal(page._noteNewCoverID, 'cover-one');
+});
+
+test('structured preview exposes project documents without duplicating media', async () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    selectedProject: { project_id: 'p' }, pageView: 'editor', editorMode: 'edit',
+    note: { project_id: 'p', note_id: 'n', revision: 1, title: '方案', body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '正文' }] }), body_format: 'article_v2', media_ids: ['document-one'] },
+    noteTitle: '方案', noteBlocks: [{ kind: 'paragraph', text: '正文' }], noteStructuredEdited: true,
+    noteMedia: [{ media_id: 'document-one', kind: 'document', title: '方案.pdf', local_path: '/tmp/plan.pdf' }],
+  });
+  await page.previewNote();
+  assert.equal(page.data.previewBodyFormat, 'article_v2');
+  assert.equal(page.data.previewDocuments.length, 1);
+  assert.equal(page.data.previewDocuments[0].media_id, 'document-one');
+});
+
+test('structured submissions omit empty placeholders and keep the editing model intact', () => {
+  const page = pageHarness('projectnotes', {});
+  page.setData({
+    selectedProject: { project_id: 'p' }, note: { project_id: 'p', note_id: 'n', revision: 1, body_format: 'plain' },
+    noteTitle: '方案', noteBody: '',
+  });
+  page.setNoteBlocks([
+    { kind: 'paragraph', text: '' },
+    { kind: 'heading', text: '施工要点' },
+    { kind: 'paragraph', text: '' },
+    { kind: 'list', ordered: false, items: ['  ', '第二项'] },
+    { kind: 'paragraph', text: '保留设计说明' },
+  ]);
+  assert.equal(page.data.noteBlocks.length, 5);
+  const document = JSON.parse(page.data.noteBody);
+  assert.deepEqual(document.blocks, [
+    { kind: 'heading', level: 2, text: '施工要点' },
+    { kind: 'list', ordered: false, items: ['第二项'] },
+    { kind: 'paragraph', text: '保留设计说明' },
+  ]);
+  assert.equal(page.data.noteSendReady, false);
+
+  page.setNoteBlocks([{ kind: 'paragraph', text: '' }]);
+  assert.equal(page.data.noteBody, '');
+  assert.equal(page.data.noteSendReady, false);
+});
+
+test('styled structured notes reopen read-only and preserve their document', () => {
+  const body = JSON.stringify({ schema: 1, blocks: [
+    { kind: 'paragraph', text: '保留样式', style: { align: 'center', font_size: 'large', border: 'box', spacing_before: 12, spacing_after: 8 } },
+  ] });
+  const note = { project_id: 'project-one', note_id: 'styled', revision: 3, title: '旧排版', body, body_format: 'article_v2', media_ids: [] };
+  const page = pageHarness('projectnotes', {});
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  assert.equal(page.data.bodyReadOnly, true);
+  assert.equal(page.data.noteBlocks.length, 0);
+  page.setNoteTitle({ detail: { value: '只改标题' } });
+  const draft = page.noteDraft();
+  assert.equal(draft.body, body);
+  assert.equal(draft.body_format, 'article_v2');
+});
+
+test('block text obeys server byte limits with an actionable truncation message', () => {
+  const page = pageHarness('projectnotes', {});
+  page.setData({
+    selectedProject: { project_id: 'p' }, note: { project_id: 'p', note_id: 'n', revision: 1, body_format: 'plain' },
+    noteTitle: '方案', noteBody: '',
+  });
+  page.setNoteBlocks([
+    { kind: 'paragraph', text: '' },
+    { kind: 'heading', text: '' },
+    { kind: 'quote', text: '' },
+    { kind: 'list', ordered: false, items: [''] },
+  ]);
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '段' } });
+  assert.equal(page.data.noteBlocks[0].text, '段');
+  assert.equal(page.data.error, '');
+
+  const longHeading = '题'.repeat(167);
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 1 } }, detail: { value: longHeading } });
+  assert.equal(page.data.noteBlocks[1].text, '题'.repeat(166));
+  assert.match(page.data.error, /小标题最多 500 字节/);
+
+  const longQuote = '引'.repeat(3335);
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 2 } }, detail: { value: longQuote } });
+  assert.equal(page.data.noteBlocks[2].text, '引'.repeat(3333));
+  assert.match(page.data.error, /引用内容最多 10000 字节/);
+
+  const longListItem = '项'.repeat(668);
+  page.setNoteListItem({ currentTarget: { dataset: { index: 3, itemIndex: 0 } }, detail: { value: longListItem } });
+  assert.equal(page.data.noteBlocks[3].items[0], '项'.repeat(666));
+  assert.match(page.data.error, /列表条目最多 2000 字节/);
+
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 1 } }, detail: { value: '短标题' } });
+  assert.equal(page.data.error, '');
+});
+
+test('block conversion applies destination UTF-8 byte limits with mixed characters', () => {
+  const page = pageHarness('projectnotes', {});
+  page.setData({
+    selectedProject: { project_id: 'p' }, note: { project_id: 'p', note_id: 'n', revision: 1, body_format: 'plain' },
+    noteTitle: '方案', noteBody: '',
+  });
+  const heading501 = 'a'.repeat(250) + '题'.repeat(83) + 'bb';
+  page.setNoteBlocks([{ kind: 'paragraph', text: heading501 }]);
+  page.convertNoteBlock({ currentTarget: { dataset: { index: 0, to: 'heading' } } });
+  assert.equal(utf8ByteLength(page.data.noteBlocks[0].text), 500);
+  assert.equal(utf8ByteLength(heading501), 501);
+  assert.match(page.data.error, /小标题最多 500 字节/);
+
+  const quote10002 = '中'.repeat(3333) + 'xxx';
+  page.setNoteBlocks([{ kind: 'paragraph', text: quote10002 }]);
+  page.convertNoteBlock({ currentTarget: { dataset: { index: 0, to: 'quote' } } });
+  assert.equal(utf8ByteLength(page.data.noteBlocks[0].text), 10000);
+  assert.equal(utf8ByteLength(quote10002), 10002);
+  assert.match(page.data.error, /引用内容最多 10000 字节/);
+});
+
+test('project documents pass local checks and preserve explicit titles', async () => {
+  const uploads = [];
+  const page = pageHarness('projectnotes', {
+    uploadProjectNoteMedia: async (projectID, path) => {
+      uploads.push([projectID, path]);
+      return { asset: { media_id: 'document-one', kind: 'document', title: '施工清单.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' } };
+    },
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ selectedProject: { project_id: 'project-one' } });
+  await page.uploadNoteMedia([{ path: '/tmp/施工清单.docx', name: '施工清单.docx', size: 20 * 1024 * 1024 }]);
+  assert.deepEqual(uploads, [['project-one', '/tmp/施工清单.docx']]);
+  assert.equal(page.data.noteMedia[0].kind, 'document');
+  assert.equal(page.data.noteMedia[0].title, '施工清单.docx');
+
+  await page.uploadNoteMedia([{ path: '/tmp/旧文档.doc', name: '旧文档.doc', size: 1024 }]);
+  await page.uploadNoteMedia([{ path: '/tmp/超大.pdf', name: '超大.pdf', size: 21 * 1024 * 1024 }]);
+  assert.equal(uploads.length, 1);
+  assert.match(page.data.error, /PDF、无宏 DOCX 或无宏 PPTX|不能超过 20\.0 MB/);
+});
+
+test('send creates a share in the editor without opening the send preview page', async () => {
+  let navigated = 0;
+  const saved = { project_id: 'project-one', note_id: 'note-one', revision: 1, title: '提交标题', body: '提交正文', body_format: 'plain', media_ids: [] };
+  const page = await savingNotePage({
+    createProjectNote: async () => saved,
+    getProjectNote: async () => saved,
+    freezeProjectNoteVersion: async () => ({ version_id: 'version-one', note_id: saved.note_id, revision: 1, title: saved.title, body: saved.body, body_format: 'plain', media: [], project_snapshot: { name: '项目', location: '', building_area: 0, floors: 0, style: '' } }),
+    createProjectNoteShare: async () => ({ share_id: 'share-one', share_token: 'share-token', version_id: 'version-one' }),
+  }, { navigateTo: () => { navigated++; } });
+  const share = await page.prepareProjectNoteSend();
+  assert.equal(share.share_token, 'share-token');
+  assert.equal(page.data.activeShare.share_id, 'share-one');
+  assert.equal(page.data.pageView, 'editor');
+  assert.equal(navigated, 0);
+  assert.equal(page.data.noteSendReady, true);
+  assert.equal(page.onShareAppMessage({ target: { dataset: { kind: 'note-send' } } }).path, '/pages/projectnoteview/projectnoteview?pns=share-token');
+
+  page.setNoteTitle({ detail: { value: '修改后的标题' } });
+  assert.equal(page.data.noteSendReady, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.onShareAppMessage({ target: { dataset: { kind: 'note-send' } } }))), {});
+});
+
+test('send controls require the prepared and current note state', () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  assert.match(template, /noteSendReady && activeShare/);
+  assert.match(template, /!noteStructuredEdited/);
+  assert.doesNotMatch(template, /_noteStructuredEdited/);
 });
 
 test('private media upload unwraps the project-only asset response', async () => {
@@ -4934,7 +5789,8 @@ test('send to customer saves, freezes and creates one private preview without cl
   page.setData({ pageView: 'editor', selectedProject: { project_id: 'p' }, noteTitle: '首版', noteBody: '方案正文', noteMedia: [] });
   await page.prepareProjectNoteSend();
   assert.deepEqual(calls, ['save', 'freeze:1', 'share:send-key']);
-  assert.equal(navigations[0], '/pages/projectnoteview/projectnoteview?pns=private-token');
+  assert.deepEqual(navigations, []);
+  assert.equal(page.data.activeShare.share_id, 's1');
   assert.doesNotMatch(page.data.notice, /已收到|已送达/);
 });
 
@@ -5174,7 +6030,7 @@ test('returning to an adopted article note preserves structured body media and c
     downloadProjectNoteMedia: async () => '/tmp/adopted.mp4',
   });
   page.onLoad({ project_id: 'p', note_id: 'n', view: 'editor' }); await page.onShow();
-  assert.equal(page.data.pageView, 'editor'); assert.equal(page.data.bodyReadOnly, true);
+  assert.equal(page.data.pageView, 'editor'); assert.equal(page.data.bodyReadOnly, false);
   page.setNoteTitle({ detail: { value: '修改标题' } }); await page.persistNote(true);
   assert.equal(saved.body, body); assert.equal(saved.body_format, 'article_v2'); assert.equal(saved.cover_media_id, 'original-cover');
   assert.deepEqual(Array.from(saved.media_ids), ['adopted-video']); page.onUnload();
