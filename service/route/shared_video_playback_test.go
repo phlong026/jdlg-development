@@ -135,16 +135,23 @@ func TestProjectNoteLiveVideoTicketBindsIssuedVersionAcrossRanges(t *testing.T) 
 	if firstRec.Code != http.StatusPartialContent {
 		t.Fatalf("first range=%d %s", firstRec.Code, firstRec.Body.String())
 	}
-	secondVersion, err := svc.ProjectNoteFreezeVersion(context.Background(), scope, version.NoteID, version.Revision)
+	projectBeforeSave, err := svc.ProjectNoteGetProject(context.Background(), scope, project.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = svc.ProjectNoteCatchUpLiveShares(context.Background(), scope, project.ID); err != nil {
+	savedNote, err := svc.ProjectNoteSaveNote(context.Background(), scope, version.NoteID, tracking.ProjectNoteDraft{
+		Title: "视频第二版", Body: "视频新版", BodyFormat: "plain", MediaIDs: []string{asset.ID},
+	}, version.Revision)
+	if err != nil {
 		t.Fatal(err)
 	}
 	view, err := svc.ProjectNoteReadShare(context.Background(), liveShare.Token, 101)
-	if err != nil || view.Version.ID != secondVersion.ID {
+	if err != nil || view.Version.ID == version.ID || view.Version.Revision != savedNote.Revision || view.Version.Body != savedNote.Body {
 		t.Fatalf("live pointer=%#v err=%v", view, err)
+	}
+	currentProject, err := svc.ProjectNoteGetProject(context.Background(), scope, project.ID)
+	if err != nil || currentProject.CurrentVersionID != projectBeforeSave.CurrentVersionID || currentProject.Revision != projectBeforeSave.Revision {
+		t.Fatalf("project pointer=%#v err=%v", currentProject, err)
 	}
 	nextRange := httptest.NewRequest(http.MethodGet, playback, nil)
 	nextRange.Header.Set("Range", "bytes=0-3")
