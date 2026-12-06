@@ -154,9 +154,10 @@ function downloadProjectNoteFile(path, timeout, message) {
     fail() { reject(new Error(message)); },
   }));
 }
+// 缩略图与预览图很小；整文件（视频、文档、保存到相册用的原图）可达 20MiB，15 秒在弱网下必然超时。
 function downloadProjectNoteMedia(projectID, mediaID, variant) {
   const path = projectNotePath('/projects/' + encodeURIComponent(projectID) + '/media/' + encodeURIComponent(mediaID)) + queryString({ variant });
-  return downloadProjectNoteFile(path, 15000, '固定版本素材加载失败');
+  return downloadProjectNoteFile(path, variant ? 15000 : 120000, '固定版本素材加载失败');
 }
 function downloadContentWord(id, version) {
   return downloadProjectNoteFile(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/versions/' + Number(version) + '/export.docx', 30000, 'Word 导出失败，请重试');
@@ -190,7 +191,7 @@ function downloadSharedProjectNoteMedia(token, id, identity, versionID, variant)
   const path = projectNotePath('/shared/' + encodeURIComponent(token) + '/media/' + encodeURIComponent(id));
   const query = queryString({ variant, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id, version_id: versionID });
   return new Promise((resolve, reject) => wx.downloadFile({
-    url: ORIGIN + path + query, header: authHeaders(path + query, {}), timeout: 15000,
+    url: ORIGIN + path + query, header: authHeaders(path + query, {}), timeout: variant ? 15000 : 120000,
     success(response) {
       if (response.statusCode >= 200 && response.statusCode < 300 && response.tempFilePath) resolve(response.tempFilePath);
       else reject(responseError(response, '私有附件加载失败'));

@@ -1492,6 +1492,28 @@ test('fixed-version and Word downloads sign their exact private routes without q
   assert.equal(calls[3].options.timeout, 30000);
 });
 
+test('full note media downloads wait longer than thumbnails and preview variants', async () => {
+  const { api, calls } = loadAPI();
+  await api.downloadProjectNoteMedia('project-one', 'document-one');
+  await api.downloadProjectNoteMedia('project-one', 'image-one', 'thumb');
+  await api.downloadProjectNoteMedia('project-one', 'image-one', 'preview');
+  await api.downloadSharedProjectNoteMedia('private-share-one', 'document-one', null, '', undefined);
+  await api.downloadSharedProjectNoteMedia('private-share-one', 'image-one', null, '', 'preview');
+  assert.deepEqual(calls.map(call => call.options.timeout), [120000, 15000, 15000, 120000, 15000]);
+});
+
+test('project member media downloads wait longer for full files than for previews', async () => {
+  const calls = [], module = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/project-member-api.js'), 'utf8'), {
+    module, exports: module.exports, Promise, Error, Object, String,
+    require(id) { assert.equal(id, './phase3-api'); return { ORIGIN: 'https://api.example.test', authHeaders: () => ({}) }; },
+    wx: { downloadFile(options) { calls.push(options); options.success({ statusCode: 200, tempFilePath: '/tmp/member-media' }); } },
+  });
+  await module.exports.download('project-one', 'version-one', 'document-one');
+  await module.exports.download('project-one', 'version-one', 'image-one', 'preview');
+  assert.deepEqual(calls.map(call => call.timeout), [120000, 15000]);
+});
+
 test('private pages are registered and explicitly excluded from public tracking', () => {
   const app = JSON.parse(fs.readFileSync(path.join(root, 'app.json'), 'utf8'));
   const routes = require(path.join(root, 'utils/tracking/routes.js'));

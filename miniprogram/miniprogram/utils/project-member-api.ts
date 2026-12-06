@@ -11,10 +11,11 @@ module.exports = {
     const value = await api.request(mediaPath(projectID, versionID, mediaID) + '/playback', 'POST', {});
     return Object.assign({}, value, { url: String(value.url || '').startsWith('/') ? api.ORIGIN + value.url : value.url });
   },
+  // 缩略图与预览图很小；整文件（视频、文档）可达 20MiB，15 秒在弱网下必然超时。
   download(projectID, versionID, mediaID, variant) {
     const route = mediaPath(projectID, versionID, mediaID) + (variant ? '?variant=' + encodeURIComponent(variant) : '');
     return new Promise((resolve, reject) => wx.downloadFile({
-      url: api.ORIGIN + route, header: api.authHeaders(route, {}), timeout: 15000,
+      url: api.ORIGIN + route, header: api.authHeaders(route, {}), timeout: variant ? 15000 : 120000,
       success(response) { if (response.statusCode === 200 && response.tempFilePath) resolve(response.tempFilePath); else reject(Object.assign(new Error('项目素材加载失败'), { statusCode: response.statusCode })); },
       fail() { reject(new Error('项目素材下载失败，请重试')); },
     }));
