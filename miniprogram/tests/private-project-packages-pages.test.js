@@ -162,6 +162,22 @@ test('invited package streams videos and only downloads non-video media', async 
   assert.equal(page.data.media.find(item => item.kind === 'video').local_path, 'https://stream.example/video-one');
 });
 
+test('invited package shows the chosen cover of a video note', async () => {
+  const page = pageHarness('projectpackageview', {
+    getSharedProjectPackageVersion: async (_token, version) => ({
+      version: { version_id: version, body_format: 'article_v2', body: '{"schema":1,"presentation":"video","blocks":[{"kind":"video","media_id":"video-one"},{"kind":"paragraph","text":"跟随镜头看二层"}]}', cover: { media_id: 'cover-one', kind: 'image' }, media: [{ media_id: 'video-one', kind: 'video' }] },
+      feedbacks: [], can_confirm: false,
+    }),
+    downloadSharedProjectPackageMedia: async (_token, _version, id) => '/tmp/' + id,
+    getSharedProjectPackageMediaPlayback: async (_token, _version, id) => ({ url: 'https://stream.example/' + id, expires_at: '2026-11-11T09:00:00Z' }),
+  });
+  page.onLoad({ pps: 'package-token' });
+  page._accountToken = 'session-token'; page._epoch = 1;
+  await page.openVersion({ currentTarget: { dataset: { id: 'version-one' } } });
+  assert.equal(page.data.articleBlocks[0].kind, 'video');
+  assert.equal(page.data.articleBlocks[0].poster, '/tmp/cover-one');
+});
+
 test('package video response from an old account generation is discarded', async () => {
   let finishPlayback;
   const pendingPlayback = new Promise(resolve => { finishPlayback = resolve; });
