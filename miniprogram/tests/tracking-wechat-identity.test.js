@@ -14,21 +14,36 @@ const INSTANCE='07'.repeat(24);
 const CHOICE='share_tracking_consent_choice_v1';
 const IDENTITY='share_tracking_wechat_identity_v1';
 const PERMIT_KEY='share_tracking_wechat_consent_v1';
+const JOURNAL='share_tracking_wechat_intents_v2';
 const PERMIT='wg1.fixture-permit';
+const RECOVERY='wr1.fixture-recovery';
+const OPERATION='fixture-operation';
 const TERMS={purpose:'visit_analytics',scope:'wechat_cross_device_and_login',version:'identity-v1'};
 
-function runtime({storage={},configuration,identity,token='',scene=1001,fakeTimers=false,declined=false,failIdentityStorage=false,failStorageKeys=[],noRandom=false,fixedNow=0,preserveChoice=false,authorized=!preserveChoice,checkPermit,writeChoice,withdrawPermit}={}) {
+function runtime({storage={},configuration,identity,token='',scene=1001,fakeTimers=false,declined=false,failIdentityStorage=false,failStorageKeys=[],failRemoveKeys=[],files,noRandom=false,fixedNow=0,preserveChoice=false,authorized=!preserveChoice,checkPermit,prepareChoice,writeChoice,withdrawPermit}={}) {
   let definition,appDefinition,clock=1000;
   const config=configuration===undefined?{enabled:true,consent_version:'notice-v1',privacy_notice:notice,wechat_identity:true}:configuration;
   if (!preserveChoice) storage[CHOICE]=declined?{accepted:false,explicit:true,version:'notice-v1',notice}:{accepted:true,explicit:true,version:'notice-v1',notice};
   if(token) { storage.token=token; storage.userInfo ||= { id: 101 }; }
-  if(authorized && !storage[PERMIT_KEY]) storage[PERMIT_KEY]={permit:PERMIT, terms:TERMS, client:INSTANCE, account:101};
+  if (authorized && !storage[JOURNAL]) {
+    const grant = {permit:PERMIT, terms:TERMS, client:INSTANCE, account:101};
+    storage[PERMIT_KEY] ||= grant;
+    storage[JOURNAL] = { account:101, records:{101:{grant}} };
+  }
   const logins=[],identities=[],entries=[],timers=[],modals=[],claims=[];
   const api={async request(suffix,method,body){
     if(suffix==='/config')return { identity_terms: TERMS, ...(typeof config==='function'?await config():config) };
     if(suffix==='/identity-consent/check') return { active: checkPermit ? await checkPermit(body) : true };
-    if(suffix==='/identity-consent/withdraw') return withdrawPermit ? withdrawPermit(body) : {};
-    if(suffix==='/identity-consent') return method==='GET'?{ revision:'fixture-revision' }:writeChoice?writeChoice(body):{};
+    if(suffix==='/identity-consent/prepare') return prepareChoice ? prepareChoice(body) : { recovery:RECOVERY, operation_id:OPERATION, revision:'fixture-revision' };
+    if(suffix==='/identity-consent/withdraw') {
+      const state = withdrawPermit ? await withdrawPermit(body) : {};
+      return body.permit === RECOVERY ? {status:'withdrawn', operation_id:OPERATION, revision:'granted-revision', ...state} : state;
+    }
+    if(suffix==='/identity-consent') {
+      if (method === 'GET') return { revision:'fixture-revision' };
+      const state = writeChoice ? await writeChoice(body) : {};
+      return body.enabled ? { operation_id:OPERATION, revision:'granted-revision', ...state } : { target_revision:body.close_revision, ...state };
+    }
     if(suffix==='/identity-claim'){claims.push({token:storage.token,proof:body.proof});return{};}
     if(suffix==='/identity'){identities.push(body);return identity?identity(body):{identity:HANDLE,expires_in:604800};}
     if(suffix==='/entry'){entries.push(body);return{entry_token:'credential_'+entries.length,session_id:'session_'+entries.length,content_accessible:true};}
@@ -36,10 +51,18 @@ function runtime({storage={},configuration,identity,token='',scene=1001,fakeTime
     throw new Error('unexpected API '+suffix);
   }};
   const wx={getPerformance:()=>({now:()=>clock}),
-    getStorageSync:key=>storage[key],setStorageSync:(key,value)=>{if((failIdentityStorage&&key===IDENTITY)||failStorageKeys.includes(key))throw new Error('storage write failed');storage[key]=value;},removeStorageSync:key=>{delete storage[key];},
+    getStorageSync:key=>storage[key],setStorageSync:(key,value)=>{if((failIdentityStorage&&key===IDENTITY)||failStorageKeys.includes(key))throw new Error('storage write failed');storage[key]=value;},removeStorageSync:key=>{if(failRemoveKeys.includes(key))throw new Error('storage removal failed');delete storage[key];},
     getRandomValues:noRandom?undefined:({success})=>success({randomValues:new Uint8Array(24).fill(7).buffer}),
     getLaunchOptionsSync:()=>({scene}),login:options=>logins.push(options),
     showModal:options=>modals.push(options),showToast(){},request(){},onNetworkStatusChange(){},setBackgroundColor(){}};
+  if (files) {
+    wx.env = { USER_DATA_PATH:'/fixture-sandbox' };
+    wx.getFileSystemManager = () => ({
+      accessSync(path) { if (!(path in files)) throw new Error('no such file'); },
+      readFileSync: path => files[path],
+      writeFileSync(path, text) { files[path] = text; },
+    });
+  }
   const sandbox={module:{exports:{}},require:name=>name==='./api'?api:require(path.join(root,'utils/tracking',name.slice(2))),wx,
     Page:value=>{definition=value;},App:value=>{appDefinition=value;},setInterval:()=>1,
     setTimeout:fakeTimers?(fn,ms)=>{timers.push({fn,ms});return timers.length;}:setTimeout,clearTimeout:()=>{},
@@ -57,10 +80,126 @@ function runtime({storage={},configuration,identity,token='',scene=1001,fakeTime
   return{adapter,storage,logins,identities,entries,timers,modals,claims,wx,open};
 }
 
+test('legacy storage failures cannot revive identity and removal success cannot erase withdrawal intent', async () => {
+  for (const canRemove of [false, true]) {
+    let online = false, serverActive = true;
+    const withdrawPermit = () => {
+      if (!online) throw new Error('offline');
+      serverActive = false;
+      return {};
+    };
+    const t = runtime({ withdrawPermit, failStorageKeys: ['share_tracking_wechat_close_pending_v1', PERMIT_KEY],
+      failRemoveKeys: canRemove ? [] : [PERMIT_KEY, IDENTITY] });
+    await settle();
+    if (t.logins.length) { t.logins[0].success({code:'initial-code'}); await settle(); }
+    assert.equal(await t.adapter.withdrawWechatIdentity(), false);
+    online = true;
+    const cold = runtime({ storage: t.storage, authorized: false, checkPermit: () => serverActive, withdrawPermit });
+    await settle(); cold.open(); await settle();
+    assert.equal(cold.logins.length, 0);
+    assert.equal(cold.entries.at(-1)?.wechat_identity, undefined);
+    assert.equal(serverActive, false);
+  }
+});
+
+test('failed key-value stores and deletes fall back to the sandbox journal across cold start', async () => {
+  let online = false, active = true;
+  const files = {};
+  const withdrawPermit = () => {
+    if (!online) throw new Error('offline');
+    active = false;
+    return {};
+  };
+  const t = runtime({ files, withdrawPermit, failStorageKeys: [JOURNAL, PERMIT_KEY, 'share_tracking_wechat_close_pending_v1'],
+    failRemoveKeys: [JOURNAL, PERMIT_KEY, IDENTITY] });
+  await settle();
+  t.logins[0].success({code:'initial-code'});
+  await settle();
+  assert.equal(await t.adapter.withdrawWechatIdentity(), false);
+  assert.equal((await t.adapter.getWechatIdentityState()).withdrawalSaved, true);
+  online = true;
+  const cold = runtime({ storage: t.storage, files, authorized: false, checkPermit: () => active, withdrawPermit });
+  await settle(); cold.open(); await settle();
+  assert.equal(active, false);
+  assert.equal(cold.logins.length, 0);
+  assert.equal(cold.entries.at(-1)?.wechat_identity, undefined);
+});
+
+test('an older withdrawal response leaves a newer version with the same local ID pending', async () => {
+  let finishOld, finishNew;
+  const closeKey = 'share_tracking_wechat_close_pending_v1';
+  const storage = { [closeKey]: { id: 'same-intent', at: 1, account: 101, permit: PERMIT, client: INSTANCE } };
+  const t = runtime({ storage, authorized: false, withdrawPermit: body => new Promise(resolve => {
+    if (body.permit === PERMIT) finishOld = resolve;
+    else finishNew = resolve;
+  }) });
+  await settle();
+  assert.equal(typeof finishOld, 'function');
+  storage[closeKey] = { ...storage[closeKey], at: 2, permit: 'wg1.new-generation' };
+  finishOld({}); await settle();
+  assert.equal((await t.adapter.getWechatIdentityState()).pending, true);
+  assert.equal(typeof finishNew, 'function');
+  finishNew({}); await settle();
+});
+
+test('a grant with a lost response is compensated after sign-out without using the next account', async () => {
+  const recovery = 'wr1.first-attempt';
+  let online = false, serverActive = false, recoveryUsed = false;
+  const withdrawPermit = ({ permit }) => {
+    if (!online) throw new Error('offline');
+    if (permit === recovery) { recoveryUsed = true; serverActive = false; }
+    return { status: 'withdrawn', operation_id: 'attempt-a', revision: 'fixture-revision' };
+  };
+  const t = runtime({ token: 'account-a', authorized: false, writeChoice: body => {
+    if (body.enabled === true) { serverActive = true; throw new Error('response lost'); }
+    return {};
+  }, withdrawPermit, prepareChoice: () => ({ recovery, operation_id: 'attempt-a', revision: 'fixture-revision' }) });
+  await settle();
+  const authorization = t.adapter.authorizeWechatIdentity(); await settle();
+  t.modals[0].success({ confirm: true });
+  assert.equal(await authorization, false);
+  assert.equal(serverActive, true);
+  await settle();
+  delete t.storage.token;
+  t.storage.userInfo = { id: 202 };
+  online = true;
+  const next = runtime({ storage: t.storage, token: 'account-b', authorized: false, withdrawPermit });
+  await settle();
+  assert.equal(serverActive, false);
+  assert.equal(recoveryUsed, true);
+  assert.equal((await next.adapter.getWechatIdentityState()).canEnable, true);
+  assert.equal(next.logins.length, 0);
+});
+
+test('a withdrawal response for the wrong server generation leaves the current intent queued', async () => {
+  let revision = 'previous-generation';
+  const grant = { permit: PERMIT, recovery: RECOVERY, operation: OPERATION, revision: 'new-generation', terms: TERMS, client: INSTANCE, account: 101 };
+  const t = runtime({ storage: { [JOURNAL]: { account: 101, records: { 101: { grant } } } },
+    withdrawPermit: () => ({ status: 'withdrawn', operation_id: OPERATION, revision }) });
+  await settle();
+  assert.equal(await t.adapter.withdrawWechatIdentity(), false);
+  assert.equal((await t.adapter.getWechatIdentityState()).pending, true);
+  revision = 'new-generation';
+  assert.equal(await t.adapter.withdrawWechatIdentity(), true);
+  assert.equal((await t.adapter.getWechatIdentityState()).pending, false);
+});
+
+test('after an account switch signed-out tracking cannot silently reuse the previous account permit', async () => {
+  const t = runtime({ token: 'account-b', storage: { userInfo: { id: 202 } } });
+  await settle();
+  delete t.storage.token;
+  delete t.storage.userInfo;
+  const cold = runtime({ storage: t.storage, authorized: false });
+  await settle(); cold.open(); await settle();
+  assert.equal(cold.logins.length, 0);
+  assert.equal(cold.entries.at(-1)?.wechat_identity, undefined);
+});
+
 test('closing analytics during the first authorization prevents the late grant on the server', async () => {
   let finishEnable, serverRevision = 'fixture-revision', serverActive = false;
-  const t = runtime({ token: 'account-token', authorized: false, writeChoice: body => {
-    if (body.enabled === false) { serverRevision = 'closed-revision'; serverActive = false; return {}; }
+  const t = runtime({ token: 'account-token', authorized: false, withdrawPermit: () => {
+    serverRevision = 'closed-revision'; serverActive = false; return {};
+  }, writeChoice: body => {
     return new Promise(resolve => { finishEnable = () => {
       if (body.revision === serverRevision) serverActive = true;
       resolve(serverActive ? { terms: TERMS, permit: PERMIT } : {});
@@ -103,7 +242,7 @@ test('lost withdrawal network and pending-slot writes survive cold restart witho
 
 test('a pending withdrawal is saved again after storage recovers while still offline', async () => {
   let online = false;
-  const failStorageKeys = ['share_tracking_wechat_close_pending_v1', PERMIT_KEY];
+  const failStorageKeys = ['share_tracking_wechat_close_pending_v1', PERMIT_KEY, JOURNAL];
   const withdrawPermit = () => {
     if (!online) throw new Error('offline');
     return {};
@@ -151,7 +290,7 @@ test('a first grant that arrives after sign-out and analytics close is only used
       }; });
     },
     withdrawPermit: ({ permit }) => {
-      assert.equal(permit, PERMIT);
+      assert.equal(permit, RECOVERY);
       serverActive = false;
       return {};
     }
@@ -504,7 +643,7 @@ test('independent authorization sends the reviewed purpose and scope only after 
   assert.equal(choices[0].terms.purpose, 'visit_analytics');
   assert.equal(choices[0].terms.scope, 'wechat_cross_device_and_login');
   assert.equal(choices[0].revision, 'fixture-revision');
-  assert.equal(t.storage[PERMIT_KEY].permit, PERMIT);
+  assert.equal(t.storage[JOURNAL].records[101].grant.permit, PERMIT);
 });
 
 test('business wx.login waits for an already-issued silent exchange and discards its result', async () => {

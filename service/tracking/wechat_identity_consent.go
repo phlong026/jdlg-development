@@ -32,6 +32,8 @@ type WechatIdentityConsent struct {
 	ChangedAt time.Time           `json:"changed_at"`
 	Account   int64               `json:"-"`
 	Permit    string              `json:"permit,omitempty"`
+	Operation string              `json:"operation_id,omitempty"`
+	Target    *string             `json:"target_revision,omitempty"`
 }
 
 type WechatIdentityChoice struct {
@@ -39,6 +41,8 @@ type WechatIdentityChoice struct {
 	Enabled  *bool               `json:"enabled"`
 	Revision string              `json:"revision"`
 	Client   string              `json:"client_instance"`
+	Recovery string              `json:"recovery"`
+	Close    *string             `json:"close_revision,omitempty"`
 }
 
 // The authorization belongs to a WeChat principal. Transactions serialize
@@ -102,15 +106,24 @@ func (s *Service) SetWechatIdentityConsent(ctx context.Context, openID string, a
 		return WechatIdentityConsent{}, fail(400, "请选择是否开启跨设备访问关联")
 	}
 	if !*in.Enabled {
-		return s.changeWechatConsent(ctx, principal, account, in.Revision, false, "")
+		closed, err := s.changeWechatConsent(ctx, principal, account, in.Revision, false, "", "", in.Close)
+		closed.Target = in.Close
+		return closed, err
 	}
 	if !s.WechatIdentityEnabled() || in.Terms != s.WechatIdentityTerms() || !validID(in.Client) {
 		return WechatIdentityConsent{}, fail(400, "跨设备访问关联授权条款或安装标识无效")
 	}
-	return s.changeWechatConsent(ctx, principal, account, in.Revision, true, in.Client)
+	if in.Recovery == "" {
+		return s.changeWechatConsent(ctx, principal, account, in.Revision, true, in.Client, "", nil)
+	}
+	operation, ok := s.wechatConsentOperation(in.Recovery, in.Client)
+	if !ok || operation.account != account || operation.principal != principal || operation.base != in.Revision {
+		return WechatIdentityConsent{}, fail(403, "跨设备访问关联授权凭据无效")
+	}
+	return s.changeWechatConsent(ctx, principal, account, in.Revision, true, in.Client, operation.id, nil)
 }
 
-func (s *Service) changeWechatConsent(ctx context.Context, principal string, account int64, revision string, enable bool, client string) (WechatIdentityConsent, error) {
+func (s *Service) changeWechatConsent(ctx context.Context, principal string, account int64, revision string, enable bool, client, operation string, closeRevision *string) (WechatIdentityConsent, error) {
 	var state WechatIdentityConsent
 	err := s.transaction(ctx, func(r Repository) error {
 		if err := ctx.Err(); err != nil {
@@ -120,8 +133,33 @@ func (s *Service) changeWechatConsent(ctx context.Context, principal string, acc
 		if err != nil {
 			return err
 		}
+		if operation != "" {
+			attempt, err := decode[WechatIdentityOutcome](r, wechatConsentOperationKind, operation)
+			switch {
+			case err == nil:
+				if attempt.Status != "enabled" || !previous.Active || previous.Account != account || previous.Revision != attempt.Revision || previous.Terms != s.WechatIdentityTerms() {
+					return fail(409, "授权操作已撤回或已变更")
+				}
+				_, active, err := s.currentWechatConsent(r, principal, attempt.Revision)
+				if err != nil {
+					return err
+				}
+				if !active {
+					return fail(409, "授权操作已撤回或已变更")
+				}
+				state = previous
+				state.Operation, state.Granted = operation, true
+				state.Permit = s.wechatTicket("wg1", principal, state.Revision, client)
+				return nil
+			case !errors.Is(err, ErrNotFound):
+				return err
+			}
+		}
 		if enable && previous.Revision != revision {
 			return fail(409, "授权状态已变更，请重新确认")
+		}
+		if closeRevision != nil && (previous.Revision != *closeRevision || previous.Account != 0 && previous.Account != account) {
+			return nil
 		}
 		// Signed-out withdrawal only applies to its own grant generation.
 		if account == 0 && (!previous.Active || previous.Revision != revision) {
@@ -141,19 +179,30 @@ func (s *Service) changeWechatConsent(ctx context.Context, principal string, acc
 		if enable && previous.Active && previous.Account == account && previous.Terms == state.Terms {
 			state = previous // An explicit enable on another device joins the current authorization.
 		}
-		if err = r.Put(record(wechatConsentKind, principal, "", state.ChangedAt, struct {
-			WechatIdentityConsent
-			AccountID int64 `json:"account_id"`
-		}{state, account})); err != nil {
+		if err = writeWechatConsent(r, principal, state); err != nil {
 			return err
 		}
 		if enable {
 			state.Permit = s.wechatTicket("wg1", principal, state.Revision, client)
 		}
+		if operation != "" {
+			outcome := WechatIdentityOutcome{Operation: operation, Revision: state.Revision, Status: "enabled"}
+			if err := r.Insert(record(wechatConsentOperationKind, operation, "", state.ChangedAt, outcome)); err != nil {
+				return err
+			}
+			state.Operation = operation
+		}
 		state.Granted = enable
 		return ctx.Err()
 	})
 	return state, err
+}
+
+func writeWechatConsent(r Repository, principal string, state WechatIdentityConsent) error {
+	return r.Put(record(wechatConsentKind, principal, "", state.ChangedAt, struct {
+		WechatIdentityConsent
+		AccountID int64 `json:"account_id"`
+	}{state, state.Account}))
 }
 
 func (s *Service) wechatTicket(kind string, fields ...string) string {
@@ -200,6 +249,6 @@ func (s *Service) WithdrawWechatIdentityPermit(ctx context.Context, permit, clie
 	if !ok {
 		return fail(400, "跨设备访问关联撤回凭据无效")
 	}
-	_, err := s.changeWechatConsent(ctx, principal, 0, revision, false, "")
+	_, err := s.changeWechatConsent(ctx, principal, 0, revision, false, "", "", nil)
 	return err
 }

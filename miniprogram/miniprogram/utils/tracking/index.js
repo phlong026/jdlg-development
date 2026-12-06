@@ -11,6 +11,7 @@ const CONSENT_CLOSE_PENDING = 'share_tracking_consent_close_pending_v1';
 const WECHAT_IDENTITY = 'share_tracking_wechat_identity_v1';
 const WECHAT_PERMIT = 'share_tracking_wechat_consent_v1';
 const WECHAT_CLOSE_PENDING = 'share_tracking_wechat_close_pending_v1';
+const WECHAT_JOURNAL = 'share_tracking_wechat_intents_v2';
 // 冷启动首个入口最多等待换取多久：落地页那次访问也要归到微信身份上。
 const WECHAT_IDENTITY_WAIT = 1500;
 // wx.login 或换取接口可能永不回调，等待必须有上限。
@@ -21,8 +22,10 @@ let sdk, config = { enabled: false }, installed = false, instance = '', timer;
 // 既不阻塞每个页面，也不会让一次访问先按设备键落成另一个会话。
 let businessLoginPending = 0, silentLogin = null, identityWaitDeadline = 0;
 let identityRevision = 0, identitySession, identityCacheAllowed = true, verifiedPermit = '';
-let identityChoiceRevision = 0, pendingIdentityClose = null, withdrawalRequest = null, enablingIdentity = null;
-let withdrawalSaved = true;
+let identityChoiceRevision = 0, rememberedAccount = null;
+const pendingIdentityCloses = new Map(), withdrawalRequests = new Map(), unsavedWithdrawals = new Set(), remoteRevisions = new Map();
+const enablingIdentities = new Map();
+let fileJournal;
 let consentPage = null, consentRequest = null, consentChoice = null, consentRevision = 0, entryInvalidation = 0, identityRequest = null;
 const safely = (fn, fallback) => { try { return fn(); } catch (_) { return fallback; } };
 const sessionToken = () => safely(() => String(wx.getStorageSync('token') || ''), '');
@@ -77,139 +80,252 @@ function invalidateWechatIdentity() {
   identityCacheAllowed = false;
   safely(() => wx.removeStorageSync(WECHAT_IDENTITY));
 }
+const identityOwner = () => safely(() => Number(wx.getStorageSync('userInfo')?.id || 0), 0);
+const legacyWechatPermit = () => safely(() => wx.getStorageSync(WECHAT_PERMIT), null);
+const legacyWechatClose = () => safely(() => wx.getStorageSync(WECHAT_CLOSE_PENDING), { storageUnavailable: true });
+function identityJournalFile() {
+  const folder = wx.env?.USER_DATA_PATH;
+  const fs = folder && safely(() => wx.getFileSystemManager?.(), null);
+  if (!fs?.accessSync || !fs.readFileSync || !fs.writeFileSync) return null;
+  return { fs, path: folder + '/' + WECHAT_JOURNAL + '.json' };
+}
+function fileIdentityJournal() {
+  if (fileJournal) return fileJournal;
+  const file = identityJournalFile();
+  if (!file) return {};
+  try {
+    file.fs.accessSync(file.path);
+  } catch (err) {
+    const missing = /ENOENT|no such file|not exist|doesn't exist|not found|不存在/i.test(String(err?.errMsg || err));
+    return fileJournal = missing ? {} : { storageUnavailable: true };
+  }
+  const stored = safely(() => JSON.parse(file.fs.readFileSync(file.path, 'utf8')), null);
+  fileJournal = stored?.records && Number.isSafeInteger(stored.sequence) ? stored : { storageUnavailable: true };
+  return fileJournal;
+}
+function identityJournal() {
+  const stored = safely(() => wx.getStorageSync(WECHAT_JOURNAL) || {}, { storageUnavailable: true });
+  const backup = fileIdentityJournal();
+  if (stored.storageUnavailable || backup.storageUnavailable) return { ...stored, ...backup, storageUnavailable: true };
+  return (backup.sequence || 0) > (stored.sequence || 0) ? backup : stored;
+}
+
+function updateIdentityJournal(account, update, selectAccount = false) {
+  const journal = identityJournal();
+  if (journal.storageUnavailable) return false;
+  const next = { sequence: (journal.sequence || 0) + 1, account: selectAccount ? account : journal.account,
+    records: { ...journal.records, [account]: { ...journal.records?.[account], ...update } } };
+  if (safely(() => { wx.setStorageSync(WECHAT_JOURNAL, next); return true; }, false)) return true;
+  const file = identityJournalFile();
+  if (!file) return false;
+  return safely(() => {
+    file.fs.writeFileSync(file.path, JSON.stringify(next), 'utf8');
+    fileJournal = next;
+    return true;
+  }, false);
+}
+function identityAccount() {
+  if (sessionToken()) return identityOwner();
+  return rememberedAccount ?? identityJournal().account ?? legacyWechatPermit()?.account ??
+    legacyWechatPermit()?.withdrawal?.account ?? legacyWechatClose()?.account ?? 0;
+}
 function observeIdentitySession() {
   const token = safely(() => String(wx.getStorageSync('token') || ''), null);
-  if (token !== identitySession && (token !== '' || identitySession !== undefined)) invalidateWechatIdentity();
+  const account = token ? identityOwner() : null;
+  if ((token !== identitySession && (token !== '' || identitySession !== undefined)) || (account !== null && account !== rememberedAccount)) {
+    invalidateWechatIdentity();
+  }
   identitySession = token;
+  if (account !== null && account !== rememberedAccount) {
+    rememberedAccount = account;
+    const journal = identityJournal();
+    if ((journal.records || legacyWechatPermit()) && journal.account !== account) updateIdentityJournal(account, {}, true);
+  }
   return token;
 }
-const identityOwner = () => safely(() => Number(wx.getStorageSync('userInfo')?.id || 0), 0);
-const storedWechatPermit = () => safely(() => wx.getStorageSync(WECHAT_PERMIT), null);
-function identityClose() {
-  if (pendingIdentityClose) return pendingIdentityClose;
-  const pending = safely(() => wx.getStorageSync(WECHAT_CLOSE_PENDING), { storageUnavailable: true });
-  if (pending?.storageUnavailable) return pending;
-  const fallback = storedWechatPermit()?.withdrawal;
-  return fallback && (!pending || fallback.at > (pending.at || 0)) ? fallback : pending;
+function storedWechatPermit(account = identityAccount()) {
+  const record = identityJournal().records?.[account];
+  if (record && Object.prototype.hasOwnProperty.call(record, 'grant')) return record.grant;
+  const legacy = legacyWechatPermit();
+  return legacy?.account === account ? legacy : null;
+}
+function sameWithdrawal(left, right) {
+  return !!left?.id && left.id === right?.id && left.at === right.at &&
+    left.permit === right.permit && left.operation === right.operation && left.revision === right.revision;
+}
+function identityClose(account = identityAccount()) {
+  const journal = identityJournal(), primary = legacyWechatClose();
+  const record = journal.records?.[account];
+  const candidates = [pendingIdentityCloses.get(account), record?.pending, primary, legacyWechatPermit()?.withdrawal];
+  let newest = null;
+  for (const candidate of candidates) {
+    if (candidate?.account !== account || !candidate.id || (record?.appliedAt || 0) >= (candidate.at || 1)) continue;
+    if (!newest || (newest.at || 0) < (candidate.at || 0)) newest = candidate;
+  }
+  return newest || (journal.storageUnavailable || primary?.storageUnavailable ? { storageUnavailable: true } : null);
 }
 function persistIdentityWithdrawal(pending) {
-  pendingIdentityClose = pending;
-  // The permit slot doubles as a disabled retry record if the queue cannot
-  // write. A restart must never interpret that record as authorization.
-  withdrawalSaved = safely(() => { wx.setStorageSync(WECHAT_CLOSE_PENDING, pending); return true; }, false) ||
-    safely(() => { wx.setStorageSync(WECHAT_PERMIT, { withdrawal: pending }); return true; }, false);
-  if (!withdrawalSaved && !storedWechatPermit()?.withdrawal) safely(() => wx.removeStorageSync(WECHAT_PERMIT));
+  pendingIdentityCloses.set(pending.account, pending);
+  // This per-account journal is independent of the legacy permit and queue.
+  const saved = updateIdentityJournal(pending.account, { pending }) ||
+    safely(() => {
+      const existing = legacyWechatClose();
+      if (existing?.id && existing.account !== pending.account) return false;
+      wx.setStorageSync(WECHAT_CLOSE_PENDING, pending);
+      return true;
+    }, false) ||
+    safely(() => {
+      const existing = legacyWechatPermit();
+      if ((existing?.account || existing?.withdrawal?.account || pending.account) !== pending.account) return false;
+      wx.setStorageSync(WECHAT_PERMIT, { withdrawal: pending });
+      return true;
+    }, false);
+  if (saved) unsavedWithdrawals.delete(pending.account);
+  else unsavedWithdrawals.add(pending.account);
+  return saved;
 }
 function sameIdentityTerms(left, right) {
   return !!left?.version && left.version === right?.version && left.purpose === right.purpose && left.scope === right.scope;
 }
 function identityPermit() {
   if (identityClose()) return null;
-  const saved = storedWechatPermit();
+  // Legacy single-slot permits are retained only as withdrawal credentials.
+  const saved = identityJournal().records?.[identityAccount()]?.grant;
   return saved?.permit && sameIdentityTerms(saved.terms, config.identity_terms) ? saved : null;
 }
-function replayIdentityWithdrawal() {
-  if (withdrawalRequest) return withdrawalRequest;
-  const pending = identityClose();
+function finishIdentityWithdrawal(pending) {
+  const account = pending.account;
+  if (!sameWithdrawal(pending, identityClose(account))) return false;
+  const saved = updateIdentityJournal(account, { pending: null, grant: null, appliedAt: pending.at || 1 });
+  const record = identityJournal().records?.[account];
+  if (!saved && (record?.pending || record?.grant)) return false;
+  const remove = key => saved ? safely(() => wx.removeStorageSync(key)) : wx.removeStorageSync(key);
+  const legacy = legacyWechatPermit();
+  // Retire the permit before removing its legacy retry record.
+  if (legacy?.account === account || legacy?.withdrawal?.account === account) remove(WECHAT_PERMIT);
+  if (legacyWechatClose()?.account === account) remove(WECHAT_CLOSE_PENDING);
+  pendingIdentityCloses.delete(account);
+  unsavedWithdrawals.delete(account);
+  return true;
+}
+function replayIdentityWithdrawal(account = identityAccount(), force = false) {
+  const existing = withdrawalRequests.get(account);
+  if (existing) return existing;
+  const pending = identityClose(account);
   if (!pending) return Promise.resolve(true);
-  if (pending.id && !withdrawalSaved) persistIdentityWithdrawal(pending);
-  const token = sessionToken(), sameAccount = token && identityOwner() === pending.account;
-  if (!pending.permit && !sameAccount) return Promise.resolve(false);
-  const request = Promise.resolve().then(() => {
-    if (pending.permit && !pending.closeAccount) {
-      return api.request('/identity-consent/withdraw', 'POST', { permit: pending.permit, client_instance: pending.client });
+  if (!pending.id || (!force && pending.preparing && enablingIdentities.get(account)?.operation === pending.operation)) return Promise.resolve(false);
+  if (unsavedWithdrawals.has(account)) persistIdentityWithdrawal(pending);
+  const token = sessionToken();
+  const sameAccount = () => !!token && token === sessionToken() && identityOwner() === account;
+  if (!pending.permit && !sameAccount()) return Promise.resolve(false);
+  const request = Promise.resolve().then(async () => {
+    if (pending.permit) {
+      const state = await api.request('/identity-consent/withdraw', 'POST', { permit: pending.permit, client_instance: pending.client });
+      if (pending.operation && (state?.operation_id !== pending.operation || state.status !== 'withdrawn')) return false;
+      const legacyFields = pending.permit.split('.');
+      const revision = pending.revision ?? (legacyFields.length === 5 && legacyFields[0] === 'wg1' ? legacyFields[2] : undefined);
+      if (revision !== undefined && (state?.revision !== revision || state.status !== 'withdrawn')) return false;
+    } else {
+      if (!sameAccount()) return false;
+      const current = pending.revision === undefined ? await api.request('/identity-consent', 'GET', {}, undefined, true) : null;
+      if (!sameAccount() || !sameWithdrawal(pending, identityClose(account))) return false;
+      const revision = pending.revision ?? String(current?.revision || '');
+      const state = await api.request('/identity-consent', 'POST', { enabled: false, close_revision: revision }, undefined, true);
+      if (state?.target_revision !== revision) return false;
     }
-    if (sameAccount && token === sessionToken() && identityOwner() === pending.account) {
-      return api.request('/identity-consent', 'POST', { enabled: false }, undefined, true);
-    }
-    if (pending.permit) return api.request('/identity-consent/withdraw', 'POST', { permit: pending.permit, client_instance: pending.client });
-    throw new Error('登录状态已变化');
-  }).then(() => {
-    if (identityClose()?.id !== pending.id) return false;
-    // Remove the old permit before retiring the retry record.
-    wx.removeStorageSync(WECHAT_PERMIT);
-    wx.removeStorageSync(WECHAT_CLOSE_PENDING);
-    pendingIdentityClose = null;
-    withdrawalSaved = true;
-    return true;
+    return finishIdentityWithdrawal(pending);
   }).catch(() => false);
-  withdrawalRequest = request;
+  withdrawalRequests.set(account, request);
   void request.then(() => {
-    withdrawalRequest = null;
-    if (identityClose() && identityClose()?.id !== pending.id) void replayIdentityWithdrawal();
+    withdrawalRequests.delete(account);
+    const latest = identityClose(account);
+    if (latest?.id && !sameWithdrawal(pending, latest)) void replayIdentityWithdrawal(account);
   });
   return request;
+}
+function replayIdentityWithdrawals() {
+  const accounts = new Set([
+    ...pendingIdentityCloses.keys(),
+    ...Object.keys(identityJournal().records || {}).map(Number),
+    legacyWechatClose()?.account, legacyWechatPermit()?.withdrawal?.account,
+  ]);
+  for (const account of accounts) if (account && identityClose(account)) void replayIdentityWithdrawal(account);
 }
 function withdrawWechatIdentity(inFlight = null) {
   identityChoiceRevision++;
   invalidateWechatIdentity();
-  const signedIn = sessionToken() ? identityOwner() : 0;
-  const saved = storedWechatPermit();
-  const previous = identityClose();
-  if (previous?.id) return replayIdentityWithdrawal();
-  const account = inFlight?.account || signedIn || (saved?.permit && saved.account);
+  const account = inFlight?.account || identityAccount();
   if (!account) return Promise.resolve(false);
-  const usable = saved?.account === account ? saved : null;
-  const pending = { id: id(), at: Math.max(Date.now(), (previous?.at || 0) + 1), account,
-    permit: usable?.permit, client: usable?.client, closeAccount: signedIn === account };
-  if (enablingIdentity?.account === pending.account) enablingIdentity.withdrawal = pending;
+  const previous = identityClose(account);
+  if (previous?.id && !previous.preparing) return replayIdentityWithdrawal(account, true);
+  const grant = storedWechatPermit(account);
+  if (!previous?.id && !grant?.permit && (!sessionToken() || identityOwner() !== account)) return Promise.resolve(false);
+  const at = Math.max(Date.now(), (previous?.at || 0) + 1, (identityJournal().records?.[account]?.appliedAt || 0) + 1);
+  const pending = previous?.id ? { ...previous, at, preparing: false } : { id: id(), at, account,
+    permit: grant?.recovery || grant?.permit, client: grant?.client,
+    operation: grant?.operation, revision: grant?.revision ?? (!grant?.permit ? remoteRevisions.get(account) : undefined) };
   persistIdentityWithdrawal(pending);
-  return replayIdentityWithdrawal();
+  return replayIdentityWithdrawal(account, true);
 }
 async function getWechatIdentityState() {
-  const token = sessionToken(), owner = identityOwner();
+  const token = sessionToken(), owner = identityAccount();
   const canEnable = config.wechat_identity === true && !!enabledConsent() && !!token && !!owner;
-  if (identityClose()) return { canEnable: false, active: false, local: false, pending: true, withdrawalSaved };
+  const blocked = () => ({ canEnable: false, active: false, local: false, pending: !!identityClose(owner), withdrawalSaved: !unsavedWithdrawals.has(owner) });
+  if (identityClose(owner)) return blocked();
   const grant = identityPermit();
   try {
     const state = token
       ? await api.request('/identity-consent', 'GET', {}, undefined, true)
       : grant && await api.request('/identity-consent/check', 'POST', { permit: grant.permit, client_instance: grant.client });
-    if (token !== sessionToken() || owner !== identityOwner() || identityClose()) return { canEnable: false, active: false, local: false, pending: !!identityClose(), withdrawalSaved };
+    if (token !== sessionToken() || owner !== identityAccount() || identityClose(owner)) return blocked();
+    if (token && typeof state?.revision === 'string') remoteRevisions.set(owner, state.revision);
     const active = state?.active === true;
-    const canWithdraw = state?.granted === true || (!token && !!storedWechatPermit()?.permit);
-    return { canEnable, active: active || canWithdraw, local: active && !!grant && (!token || grant.account === owner), pending: false };
+    const canWithdraw = state?.granted === true || (!token && !!storedWechatPermit(owner)?.permit);
+    return { canEnable, active: active || canWithdraw, local: active && !!grant, pending: false };
   } catch (_) {
-    if (token !== sessionToken() || owner !== identityOwner() || identityClose()) return { canEnable: false, active: false, local: false, pending: !!identityClose(), withdrawalSaved };
-    const saved = storedWechatPermit();
-    return { canEnable, active: !!saved?.permit && (!token || saved.account === owner), local: false, pending: false };
+    if (token !== sessionToken() || owner !== identityAccount() || identityClose(owner)) return blocked();
+    return { canEnable, active: !!storedWechatPermit(owner)?.permit, local: false, pending: false };
   }
 }
 async function authorizeWechatIdentity() {
   const token = sessionToken(), account = identityOwner(), terms = config.identity_terms;
-  if (!token || !account || !config.wechat_identity || !terms?.version || !enabledConsent() || identityClose() || enablingIdentity) return false;
+  if (!token || !account || !config.wechat_identity || !terms?.version || !enabledConsent() || identityClose(account) || enablingIdentities.has(account)) return false;
   const revision = ++identityChoiceRevision;
   const current = () => revision === identityChoiceRevision && token === sessionToken() && account === identityOwner() &&
-    config.wechat_identity === true && !!enabledConsent() && sameIdentityTerms(terms, config.identity_terms) && !identityClose();
+    config.wechat_identity === true && !!enabledConsent() && sameIdentityTerms(terms, config.identity_terms);
   let issued;
   try {
     const state = await api.request('/identity-consent', 'GET', {}, undefined, true);
-    if (!current()) return false;
+    if (!current() || identityClose(account)) return false;
     const confirmed = await new Promise(resolve => wx.showModal({
       title: '授权跨设备访问关联',
       content: '授权后，此安装可在你未登录时用微信凭据关联同一微信账号在已授权设备的公开内容访问。你成功微信登录后，这些访问可归入账号，用于访问分析。你可随时撤回。',
       confirmText: '同意授权', cancelText: '暂不开启', success: result => resolve(result.confirm === true), fail: () => resolve(false),
     }));
-    if (!confirmed || !current()) return false;
+    if (!confirmed || !current() || identityClose(account)) return false;
     if (!instance) instance = await anonymousInstance();
-    if (!current()) return false;
-    issued = enablingIdentity = { account, client: instance };
-    const saved = await api.request('/identity-consent', 'POST', { enabled: true, terms, revision: state.revision, client_instance: instance }, undefined, true);
-    if (saved?.permit && issued.withdrawal && issued.withdrawal.id === identityClose()?.id) {
-      // A lost withdrawal response may leave a committed grant. Keep its
-      // receipt solely for scoped withdrawal, including after a sign-out.
-      const pending = { ...issued.withdrawal, at: Math.max(Date.now(), issued.withdrawal.at + 1),
-        permit: saved.permit, client: issued.client, closeAccount: false };
-      persistIdentityWithdrawal(pending);
-      const previous = withdrawalRequest;
-      if (previous) await previous;
-      if (identityClose()?.id === pending.id) void replayIdentityWithdrawal();
-    }
-    if (!current() || !saved?.permit || !sameIdentityTerms(saved.terms, terms)) return false;
-    wx.setStorageSync(WECHAT_PERMIT, { permit: saved.permit, terms, client: instance, account });
+    if (!current() || identityClose(account)) return false;
+    const prepared = await api.request('/identity-consent/prepare', 'POST', { client_instance: instance }, undefined, true);
+    if (!current() || identityClose(account) || !prepared?.recovery || !prepared.operation_id || prepared.revision !== state.revision) return false;
+    issued = { id: id(), at: Math.max(Date.now(), (identityJournal().records?.[account]?.appliedAt || 0) + 1),
+      account, client: instance, permit: prepared.recovery, operation: prepared.operation_id, preparing: true };
+    // Record a compensatable operation before granting it on the server.
+    if (!updateIdentityJournal(account, { pending: issued }, true)) return false;
+    enablingIdentities.set(account, issued);
+    const saved = await api.request('/identity-consent', 'POST', { enabled: true, terms,
+      revision: prepared.revision, client_instance: instance, recovery: prepared.recovery }, undefined, true);
+    if (!current() || !sameWithdrawal(issued, identityClose(account)) || !saved?.permit ||
+        saved.operation_id !== issued.operation || !saved.revision || !sameIdentityTerms(saved.terms, terms)) return false;
+    if (!updateIdentityJournal(account, { pending: null, appliedAt: issued.at,
+      grant: { permit: saved.permit, recovery: prepared.recovery, operation: issued.operation, revision: saved.revision, terms, client: instance, account } }, true)) return false;
     return true;
   } catch (_) { return false; }
-  finally { if (enablingIdentity === issued) enablingIdentity = null; }
+  finally {
+    if (issued && enablingIdentities.get(account) === issued) {
+      enablingIdentities.delete(account);
+      if (identityClose(account)?.operation === issued.operation) void replayIdentityWithdrawal(account);
+    }
+  }
 }
 function completeBusinessWechatLogin(proof, token) {
   if (!proof || !token || token !== sessionToken() || !enabledConsent() || identityClose()) return;
@@ -356,7 +472,7 @@ function refreshConfig() {
     // 访问分析默认开启（T7.1）：只在「从未明确选择」时静默记录；不做每次启动强制开启。
     if (config.enabled === true) ensureDefaultConsent();
     if (config.wechat_identity === true && !enabledConsent()) invalidateWechatIdentity();
-    if (identityClose()) void replayIdentityWithdrawal();
+    replayIdentityWithdrawals();
     return config;
   }).catch(() => {
     if(sequence<appliedConfigSequence)return config;
@@ -368,10 +484,10 @@ function refreshConfig() {
 function closeIdentityForAnalyticsOptOut() {
   identityChoiceRevision++;
   invalidateWechatIdentity();
-  const saved = storedWechatPermit();
-  const account = identityOwner();
-  if (identityClose()) void replayIdentityWithdrawal();
-  else if (enablingIdentity || (saved?.permit && (!sessionToken() || saved.account === account))) void withdrawWechatIdentity(enablingIdentity);
+  const account = identityAccount();
+  const saved = storedWechatPermit(account);
+  for (const attempt of enablingIdentities.values()) void withdrawWechatIdentity(attempt);
+  if (!enablingIdentities.has(account) && (saved?.permit || identityClose(account)?.id)) void withdrawWechatIdentity();
 }
 function setConsent(accepted, source) {
   accepted=accepted===true;
@@ -824,7 +940,7 @@ function install() {
           if(wx.onNetworkStatusChange)wx.onNetworkStatusChange(status=>{
             if (!status.isConnected) return;
             if (sdk) sdk.flush();
-            if (identityClose()) void replayIdentityWithdrawal();
+            replayIdentityWithdrawals();
           });
         }
         if(name==='onShow'){

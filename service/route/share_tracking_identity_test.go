@@ -14,6 +14,88 @@ import (
 	"service/tracking"
 )
 
+func TestWechatIdentityConsentHTTPRecoversOnlyTheAuthorizedOperation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	svc := tracking.New(&governanceTestStore{records: map[string]tracking.Record{}}, tracking.Config{
+		Tenant: "identity-recovery-http", Enabled: true, WechatIdentityEnabled: true, WechatIdentityVersion: "identity-v1",
+	})
+	svc.WechatIdentityKey = []byte("fixture-only-identity-recovery-secret")
+	registerWechatIdentityConsentRoutes(router.Group("/tracking"), svc, func(c *gin.Context) {
+		switch c.GetHeader("token") {
+		case "fixture-a":
+			c.Set("user_id", int64(42))
+		case "fixture-b":
+			c.Set("user_id", int64(43))
+		default:
+			c.AbortWithStatus(http.StatusUnauthorized)
+		}
+	}, func(_ context.Context, account int64) (string, error) {
+		return fmt.Sprintf("fixture-openid-%d", account), nil
+	})
+	post := func(path, token string, in any, code int) map[string]any {
+		t.Helper()
+		raw, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/tracking/identity-consent"+path, strings.NewReader(string(raw)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("token", token)
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, req)
+		if out.Code != code {
+			t.Fatalf("%s status=%d want=%d body=%s", path, out.Code, code, out.Body.String())
+		}
+		var payload struct{ Data map[string]any }
+		if code == http.StatusOK {
+			if err := json.Unmarshal(out.Body.Bytes(), &payload); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return payload.Data
+	}
+	const client = "fixture-client-0001"
+	prepare := func() map[string]any {
+		return post("/prepare", "fixture-a", map[string]string{"client_instance": client}, 200)
+	}
+	first := prepare()
+	recoveryBody := func(state map[string]any) map[string]any {
+		return map[string]any{"permit": state["recovery"], "client_instance": client}
+	}
+	enableBody := func(state map[string]any) map[string]any {
+		return map[string]any{"enabled": true, "terms": svc.WechatIdentityTerms(), "revision": state["revision"], "client_instance": client, "recovery": state["recovery"]}
+	}
+	assertState := func(out, prepared map[string]any, status string) {
+		t.Helper()
+		if out["operation_id"] == nil || out["operation_id"] != prepared["operation_id"] || out["status"] != status {
+			t.Fatalf("outcome status=%v operation matches=%v", out["status"], out["operation_id"] == prepared["operation_id"])
+		}
+	}
+	cancelBeforeGrant := prepare()
+	assertState(post("/withdraw", "", recoveryBody(cancelBeforeGrant), 200), cancelBeforeGrant, "withdrawn")
+	post("", "fixture-a", enableBody(first), 409)
+	first = prepare()
+	post("", "fixture-b", enableBody(first), 403)
+	post("", "fixture-a", enableBody(first), 200) // Discard the response.
+	active := post("/outcome", "", recoveryBody(first), 200)
+	assertState(active, first, "enabled")
+	withdrawn := post("/withdraw", "", recoveryBody(first), 200)
+	assertState(withdrawn, first, "withdrawn")
+	if withdrawn["revision"] != active["revision"] {
+		t.Fatal("withdrawal did not acknowledge the grant generation it superseded")
+	}
+	second := prepare()
+	post("", "fixture-a", enableBody(second), 200)
+	post("", "fixture-a", map[string]any{"enabled": false, "close_revision": active["revision"]}, 200)
+	assertState(post("/withdraw", "", recoveryBody(first), 200), first, "withdrawn")
+	assertState(post("/outcome", "", recoveryBody(second), 200), second, "enabled")
+	cancelled := prepare()
+	assertState(post("/withdraw", "", recoveryBody(cancelled), 200), cancelled, "withdrawn")
+	post("", "fixture-a", enableBody(cancelled), 409)
+	assertState(post("/outcome", "", recoveryBody(second), 200), second, "enabled")
+}
+
 func TestWechatIdentityConsentHTTPChecksCurrentAccountAndClaimToken(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()

@@ -36,6 +36,22 @@ type wechatTrackingAccount func(context.Context, int64) (string, error)
 
 func registerWechatIdentityConsentRoutes(group *gin.RouterGroup, svc *tracking.Service, auth gin.HandlerFunc, accountOpenID wechatTrackingAccount) {
 	private := group.Group("", auth, func(c *gin.Context) { c.Header("Cache-Control", "private, no-store") })
+	private.POST("/identity-consent/prepare", func(c *gin.Context) {
+		var in struct {
+			Client string `json:"client_instance"`
+		}
+		if !trackingBind(c, &in) {
+			return
+		}
+		ctx, account := c.Request.Context(), GetTokenUserID(c)
+		openID, err := accountOpenID(ctx, account)
+		if err != nil {
+			trackingResponse(c, nil, err)
+			return
+		}
+		state, err := svc.PrepareWechatIdentityConsent(ctx, openID, account, in.Client)
+		trackingResponse(c, state, err)
+	})
 	private.GET("/identity-consent", func(c *gin.Context) {
 		ctx, account := c.Request.Context(), GetTokenUserID(c)
 		openID, err := accountOpenID(ctx, account)
@@ -95,7 +111,17 @@ func registerWechatIdentityConsentRoutes(group *gin.RouterGroup, svc *tracking.S
 		if !trackingBind(c, &in) {
 			return
 		}
-		err := svc.WithdrawWechatIdentityPermit(c.Request.Context(), in.Permit, in.Client)
-		trackingResponse(c, gin.H{}, err)
+		c.Header("Cache-Control", "private, no-store")
+		state, err := svc.WithdrawWechatIdentityOutcome(c.Request.Context(), in.Permit, in.Client)
+		trackingResponse(c, state, err)
+	})
+	group.POST("/identity-consent/outcome", trackingEntryRateLimit(), func(c *gin.Context) {
+		var in permitBody
+		if !trackingBind(c, &in) {
+			return
+		}
+		c.Header("Cache-Control", "private, no-store")
+		state, err := svc.GetWechatIdentityOutcome(c.Request.Context(), in.Permit, in.Client)
+		trackingResponse(c, state, err)
 	})
 }

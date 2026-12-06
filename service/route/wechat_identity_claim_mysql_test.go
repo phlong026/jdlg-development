@@ -61,7 +61,13 @@ func TestWechatIdentityClaimMySQLLocksAccountAndRollsBackOnCancel(t *testing.T) 
 	svc.Code2Session = func(context.Context, string) (string, error) { return openID, nil }
 	const client, token = "client-0000001", "fixture-token"
 	enabled := true
-	consent, err := svc.SetWechatIdentityConsent(ctx, openID, account, tracking.WechatIdentityChoice{Enabled: &enabled, Client: client, Terms: svc.WechatIdentityTerms()})
+	prepared, err := svc.PrepareWechatIdentityConsent(ctx, openID, account, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consent, err := svc.SetWechatIdentityConsent(ctx, openID, account, tracking.WechatIdentityChoice{
+		Enabled: &enabled, Client: client, Terms: svc.WechatIdentityTerms(), Revision: prepared.Revision, Recovery: prepared.Recovery,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,5 +125,14 @@ func TestWechatIdentityClaimMySQLLocksAccountAndRollsBackOnCancel(t *testing.T) 
 	}
 	if err = db.QueryRowContext(ctx, linkQuery, tenant, entry.Session).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("eligible claim saved %d links: %v", count, err)
+	}
+	if out, err := svc.GetWechatIdentityOutcome(ctx, prepared.Recovery, client); err != nil || out.Status != "enabled" || out.Revision != consent.Revision {
+		t.Fatalf("read back committed consent: %+v %v", out, err)
+	}
+	if out, err := svc.WithdrawWechatIdentityOutcome(ctx, prepared.Recovery, client); err != nil || out.Status != "withdrawn" || out.Revision != consent.Revision {
+		t.Fatalf("scoped withdrawal: %+v %v", out, err)
+	}
+	if active, err := svc.CheckWechatIdentityPermit(ctx, consent.Permit, client); err != nil || active {
+		t.Fatalf("withdrawn permit active=%v: %v", active, err)
 	}
 }
