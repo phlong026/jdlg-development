@@ -3,8 +3,11 @@ package route
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"service/model"
 	"strings"
 	"testing"
@@ -18,6 +21,7 @@ type importRouteStore struct {
 	contentimport.JobStore
 	submitted contentimport.Request
 	job       contentimport.Job
+	listed    []contentimport.Job
 	retries   int
 }
 
@@ -26,28 +30,29 @@ func (s *importRouteStore) Submit(_ context.Context, in contentimport.Request) (
 	return contentimport.Job{ID: "job-1", Owner: in.Owner, Status: contentimport.Queued}, nil
 }
 func (s *importRouteStore) Get(_ context.Context, actor int64, id string) (contentimport.Job, error) {
-	if actor != 11 || id != "job-1" {
+	if actor != 11 || id != s.job.ID {
 		return contentimport.Job{}, contentimport.ErrNotFound
 	}
 	return s.job, nil
 }
 func (s *importRouteStore) List(_ context.Context, actor int64, owners []string, limit int) ([]contentimport.Job, error) {
-	return []contentimport.Job{}, nil
+	return append([]contentimport.Job{}, s.listed...), nil
 }
 func (s *importRouteStore) Retry(_ context.Context, actor int64, id string) (contentimport.Job, error) {
 	s.retries++
 	return s.job, nil
 }
-func importRoutesFixture(t *testing.T, s *importRouteStore) (*gin.Engine, *tracking.Scope) {
+func importRoutesFixture(t *testing.T, s *importRouteStore) (*gin.Engine, *tracking.Scope, *tracking.Service) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	scope := &tracking.Scope{Tenant: "test", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
 	r := gin.New()
 	g := r.Group("/imports", func(c *gin.Context) { c.Set("workbench.scope", *scope); c.Next() })
-	registerContentImportHandlers(g, s, func(context.Context) importCapabilities {
+	svc := tracking.New(&governanceTestStore{records: map[string]tracking.Record{}}, tracking.Config{Tenant: scope.Tenant, Enabled: true, ContentEnabled: true})
+	registerContentImportHandlers(g, s, svc, func(context.Context) importCapabilities {
 		return importCapabilities{Enabled: true, Platforms: []importPlatformCapability{{Platform: contentimport.Douyin, Available: true}}}
 	})
-	return r, scope
+	return r, scope, svc
 }
 func callImport(r *gin.Engine, method, path, body string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
@@ -56,7 +61,7 @@ func callImport(r *gin.Engine, method, path, body string) *httptest.ResponseReco
 }
 func TestImportRoutesScopeAndStrictBody(t *testing.T) {
 	s := &importRouteStore{}
-	r, scope := importRoutesFixture(t, s)
+	r, scope, _ := importRoutesFixture(t, s)
 	base := `{"source_url":"https://v.douyin.com/demo/","owner_id":"owner-a","rights":"authorized","idempotency_key":"request-123"}`
 	w := callImport(r, "POST", "/imports", base)
 	if w.Code != 200 || s.submitted.Actor != 11 || s.submitted.Tenant != "test" || s.submitted.Platform != contentimport.Douyin {
@@ -74,7 +79,7 @@ func TestImportRoutesScopeAndStrictBody(t *testing.T) {
 }
 func TestImportRoutesRevokedOwnerCannotGetOrRetry(t *testing.T) {
 	s := &importRouteStore{job: contentimport.Job{ID: "job-1", Owner: "owner-b", Status: contentimport.Failed}}
-	r, _ := importRoutesFixture(t, s)
+	r, _, _ := importRoutesFixture(t, s)
 	for _, method := range []string{"GET", "POST"} {
 		path := "/imports/job-1"
 		if method == "POST" {
@@ -91,7 +96,7 @@ func TestImportRoutesRevokedOwnerCannotGetOrRetry(t *testing.T) {
 }
 func TestImportRoutesUnavailableAndNoSnapshotLeak(t *testing.T) {
 	s := &importRouteStore{job: contentimport.Job{ID: "job-1", Owner: "owner-a", Status: contentimport.Ready, ContentID: "draft-1", Document: &contentimport.Document{Source: contentimport.Source{Media: []contentimport.RemoteMedia{{URL: "https://signed-secret.example"}}}}, LeaseToken: "lease-secret"}}
-	r, _ := importRoutesFixture(t, s)
+	r, _, _ := importRoutesFixture(t, s)
 	w := callImport(r, "GET", "/imports/job-1", "")
 	if w.Code != 200 || strings.Contains(w.Body.String(), "secret") {
 		t.Fatal(w.Code, w.Body.String())
@@ -101,12 +106,151 @@ func TestImportRoutesUnavailableAndNoSnapshotLeak(t *testing.T) {
 		t.Fatal(err)
 	}
 	r2 := gin.New()
-	registerContentImportHandlers(r2.Group("/imports"), nil, func(context.Context) importCapabilities { return importCapabilities{Enabled: false} })
+	registerContentImportHandlers(r2.Group("/imports"), nil, nil, func(context.Context) importCapabilities { return importCapabilities{Enabled: false} })
 	if w := callImport(r2, "GET", "/imports/capabilities", ""); w.Code != 200 {
 		t.Fatal(w.Code)
 	}
 	if w := callImport(r2, "POST", "/imports", `{}`); w.Code != 503 {
 		t.Fatal(w.Code)
+	}
+}
+
+func TestDouyinImportedDraftKeepsTitleDescriptionAndTagsThroughEditorRead(t *testing.T) {
+	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
+	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
+	r, svc := newWorkbenchHandlerFixture(t, &scope)
+	ctx := context.Background()
+	for _, fixture := range []struct{ kind, route, media, title, description string }{
+		{"gallery", "note", `"images":["https://image.example/one.jpg","https://image.example/two.jpg"]`, "图文样本标题", "这是独立的图文描述"},
+		{"video", "video", `"video":["https://video.example/one.mp4"]`, "视频样本标题", "这是独立的视频描述"},
+	} {
+		t.Run(fixture.kind, func(t *testing.T) {
+			payload, err := json.Marshal(map[string]any{
+				"title": fixture.title, "description": fixture.description + " #乡居 #建筑",
+				"text": "旧接口不同文本", "aweme_id": "1234567890123456789",
+				"tags": []string{"#乡居", "庭院 设计", "庭院 设计", strings.Repeat("过", 33), "三", "四", "五", "六", "七", "八", "九", "十", "溢出"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			providerBody := `{"code":0,"data":` + strings.TrimSuffix(string(payload), "}") + "," + fixture.media + "}}"
+			resolver := contentimport.VideoDocumentResolver{Resolver: contentimport.NewDouyidouResolver(contentimport.DouyidouConfig{
+				AppID: "test-fixture", AppSecret: "test-fixture",
+				HTTPClient: &http.Client{Transport: writingTransport(func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(providerBody))}, nil
+				})},
+			})}
+			doc, err := resolver.ResolveDocument(ctx, "https://www.douyin.com/"+fixture.route+"/1234567890123456789")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var assets []tracking.Asset
+			for _, media := range doc.Source.Media {
+				id := fixture.kind + "-asset-" + media.ID
+				asset := tracking.Asset{ID: id, Kind: media.Kind, URL: "/api/v1/miniprogram/tracking/media/" + id}
+				if err := svc.AddMedia(ctx, scope, asset, "owner-a"); err != nil {
+					t.Fatal(err)
+				}
+				assets = append(assets, asset)
+			}
+			job := contentimport.Job{ID: fixture.kind + "-job", Platform: contentimport.Douyin, Owner: "owner-a", Rights: "authorized"}
+			draft, err := importDraft(job, doc, assets)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved, err := svc.SaveImportedDraft(ctx, scope, job.ID, draft, map[string]string{"platform": "douyin"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			expectedTags := []string{"乡居", "庭院 设计", "三", "四", "五", "六", "七", "八", "九", "十"}
+			read := func() tracking.Content {
+				t.Helper()
+				w := workbenchRequest(t, r, http.MethodGet, "/workbench/contents/"+saved.ID, nil)
+				var out struct{ Data tracking.Content }
+				if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusOK {
+					t.Fatalf("read status = %d, body = %s, err = %v", w.Code, w.Body.String(), err)
+				}
+				return out.Data
+			}
+			check := func() {
+				t.Helper()
+				got := read()
+				var document tracking.ArticleDocument
+				if err := json.Unmarshal([]byte(got.Body), &document); err != nil {
+					t.Fatal(err)
+				}
+				if got.Title != fixture.title || got.Presentation != fixture.kind || document.Blocks[0].Text != fixture.description || !reflect.DeepEqual(got.Tags, expectedTags) {
+					t.Errorf("saved editor input title=%q presentation=%q body=%q tags=%v", got.Title, got.Presentation, document.Blocks[0].Text, got.Tags)
+				}
+			}
+			check()
+			draft.Revision = saved.Revision
+			w := workbenchRequest(t, r, http.MethodPatch, "/workbench/contents/"+saved.ID, draft)
+			if w.Code != http.StatusOK {
+				t.Fatalf("save status = %d, body = %s", w.Code, w.Body.String())
+			}
+			check()
+		})
+	}
+}
+
+func TestRecentImportTitlesReadSavedResultAndLegacyDraft(t *testing.T) {
+	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
+	ctx := context.Background()
+	store := &importRouteStore{}
+	r, scope, svc := importRoutesFixture(t, store)
+	original := tracking.Draft{Title: "导入时的视频标题", Body: "视频描述", Rights: "own", Owner: "owner-a"}
+	saved, err := svc.SaveImportedDraft(ctx, *scope, "job-0001", original, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := original
+	edited.Title, edited.Revision = "编辑后的标题", saved.Revision
+	if _, err := svc.SaveContent(ctx, *scope, saved.ID, edited); err != nil {
+		t.Fatal(err)
+	}
+	legacy := original
+	legacy.Title = "旧草稿原有标题"
+	old, err := svc.SaveContent(ctx, *scope, "", legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.job = contentimport.Job{ID: "job-0001", Owner: "owner-a", Platform: contentimport.Douyin, Status: contentimport.Ready, ContentID: saved.ID}
+	store.listed = []contentimport.Job{
+		store.job,
+		{ID: "legacy-job", Owner: "owner-a", Platform: contentimport.Douyin, Status: contentimport.Ready, ContentID: old.ID},
+		{ID: "missing-job", Owner: "owner-a", Platform: contentimport.Douyin, Status: contentimport.Ready, ContentID: "missing-draft"},
+		{ID: "foreign-owner", Owner: "owner-b", Platform: contentimport.Douyin, Status: contentimport.Ready, ContentID: saved.ID},
+	}
+	for _, entry := range []string{"/imports", "/imports", "/imports/job-0001"} {
+		w := callImport(r, http.MethodGet, entry, "")
+		var out struct{ Data json.RawMessage }
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusOK {
+			t.Fatalf("recent imports status = %d, body = %s, err = %v", w.Code, w.Body.String(), err)
+		}
+		if entry == "/imports/job-0001" {
+			var job struct {
+				ResultTitle string `json:"result_title"`
+			}
+			if err := json.Unmarshal(out.Data, &job); err != nil || job.ResultTitle != original.Title {
+				t.Errorf("detail = %s, err = %v", out.Data, err)
+			}
+			continue
+		}
+		var list struct {
+			Items []struct {
+				ResultTitle string `json:"result_title"`
+			}
+		}
+		if err := json.Unmarshal(out.Data, &list); err != nil || len(list.Items) != 4 {
+			t.Fatalf("list = %s, err = %v", out.Data, err)
+		}
+		want := []string{original.Title, legacy.Title, "", ""}
+		for i, item := range list.Items {
+			if item.ResultTitle != want[i] {
+				t.Errorf("row %d title = %q, want %q", i, item.ResultTitle, want[i])
+			}
+		}
 	}
 }
 

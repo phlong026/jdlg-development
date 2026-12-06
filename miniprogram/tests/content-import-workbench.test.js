@@ -43,6 +43,42 @@ function baseAPI(overrides = {}) {
   }, overrides);
 }
 
+test('import history uses persisted result titles after refresh and reopening the import page', async () => {
+  const items = [
+    { import_id: 'gallery-job', status: 'ready', platform: 'douyin', content_id: 'gallery-draft', result_title: '图文样本标题', source_url: 'https://v.douyin.com/fixture-gallery' },
+    { import_id: 'video-job', status: 'ready', platform: 'douyin', content_id: 'video-draft', result_title: '视频样本标题', source_url: 'https://v.douyin.com/fixture-video' },
+    { import_id: 'old-with-title', status: 'ready', platform: 'douyin', content_id: 'legacy-draft', result_title: '旧草稿原有标题', source_url: 'https://v.douyin.com/fixture-legacy' },
+    { import_id: 'old-without-title', status: 'ready', platform: 'douyin', source_url: 'https://v.douyin.com/fixture-missing' },
+  ];
+  let reads = 0;
+  const api = baseAPI({ listImports: async () => { reads++; return { items }; } });
+  const markup = fs.readFileSync(path.join(root, 'pages/contentworkbench/contentworkbench.wxml'), 'utf8');
+  const recent = markup.slice(markup.indexOf('最近导入'));
+  const titleBinding = recent.match(/class="content-title">{{([^}]+)}}/)[1];
+  const titles = vm.runInNewContext('(rows) => rows.map(item => ' + titleBinding + ')');
+  const verifyTitles = page => assert.deepEqual(
+    Array.from(titles(page.data.imports)),
+    ['图文样本标题', '视频样本标题', '旧草稿原有标题', 'https://v.douyin.com/fixture-missing'],
+  );
+  const start = async () => {
+    const runtime = harness(api);
+    runtime.page.onLoad({ view: 'import' });
+    runtime.page.onShow();
+    await tick(); await tick();
+    return runtime;
+  };
+  const initial = await start();
+  verifyTitles(initial.page);
+  await initial.page.refreshImportList();
+  verifyTitles(initial.page);
+  initial.page.onUnload();
+  const reopened = await start();
+  verifyTitles(reopened.page);
+  reopened.page.openImport({ currentTarget: { dataset: { id: 'video-job' } } });
+  assert.deepEqual(reopened.navigations, ['/pages/contentedit/contentedit?id=video-draft']);
+  assert.equal(reads, 3);
+});
+
 test('import API uses the authenticated workbench import routes', async () => {
   const calls = [];
   const source = fs.readFileSync(path.join(root, 'utils/phase3-api.js'), 'utf8');

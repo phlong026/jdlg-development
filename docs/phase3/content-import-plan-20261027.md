@@ -33,6 +33,7 @@
 - 仅 `app_id` 和标准化 `url` 参加查询排序编码，`Sign = lowercase(MD5(encoded_query + app_secret))`，与源项目协议一致。MD5 仅为供应商协议，不用于本项目密码保存或登录鉴权。
 - 服务端独立保存网关凭据；不复用小程序/服务号 AppSecret。
 - 校验平台原生内容 ID，解析标题、作者、视频及封面。没有视频不能冒充完整导入。
+- 抖音图文和视频分别读取作品标题与描述，描述字段优先使用 `description`，兼容旧回执的 `text`。独立话题和回执标签去重后存为笔记标签，最多 10 个，每个最多 32 字。缺少作品标题的回执进入现有手动补传流程。
 - 25 秒超时、2 MiB 响应上限、不自动跟随重定向。已发送付费请求后遇到超时、断流、截断 JSON、无法判断的成功体均保留 `uncertain`，不自动再收费解析。
 - 视频仍使用该供应商；小红书纯图文另走公开页SSR适配，不臆造网关图集字段。
 
@@ -78,10 +79,12 @@ COS：已实现私有适配，复用现有服务端COS凭据和桶/地域配置�
 | 方法 | 路径 | 行为 |
 | --- | --- | --- |
 | GET | `/capabilities` | 返回 enabled/platforms、配置门禁原因及采集服务短期探测状态；探测失败明确显示未就绪，不代表来源文章已导入成功 |
-| POST | 根路径 | source_url、owner_id、rights(own/authorized)、idempotency_key；返回任务，不同步等待视频完成 |
-| GET | 根路径 | 当前账号、当前授权归属的最近 20 条任务 |
-| GET | `/:id` | 当前账号任务；不暴露租约、内部 Document、媒体临时地址或密钥 |
+| POST | 根路径 | source_url、owner_id、rights(own/authorized)、idempotency_key；返回任务，不同步等待视频完成。重放已完成任务可返回 `result_title` |
+| GET | 根路径 | 当前账号、当前授权归属的最近 20 条任务。完成记录可返回 `result_title` |
+| GET | `/:id` | 当前账号任务，完成记录可返回 `result_title`；不暴露租约、内部 Document、媒体临时地址或密钥 |
 | POST | `/:id/retry` | 只允许服务端判定的可恢复失败；不接受客户端自定状态 |
+
+完成记录的 `result_title` 优先读取首次保存的草稿标题，旧任务回读对应草稿的已存标题。两者均缺失时省略字段，小程序显示原分享链接。
 
 常规状态：`queued → resolving → downloading → ready`；异常为 `failed / blocked / uncertain`。ready 只表示所有资源已保存、可编辑草稿已生成，**不表示发布或真机验收通过**。
 

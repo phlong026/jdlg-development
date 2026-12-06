@@ -438,7 +438,7 @@ func importDraft(job contentimport.Job, doc contentimport.Document, assets []tra
 	if doc.SourceAccountName != "" {
 		note += " 来源公众号：" + clipImportText(doc.SourceAccountName, 120) + "。"
 	}
-	draft = tracking.Draft{Title: clipImportText(doc.Source.Title, 80), Body: string(encoded), BodyFormat: "article_v2", SourceURL: doc.Source.SourceURL, SourceNote: note, Rights: job.Rights, Owner: job.Owner, CoverID: coverID, MediaIDs: ids}
+	draft = tracking.Draft{Title: clipImportText(doc.Source.Title, 80), Body: string(encoded), BodyFormat: "article_v2", SourceURL: doc.Source.SourceURL, SourceNote: note, Rights: job.Rights, Owner: job.Owner, CoverID: coverID, MediaIDs: ids, Tags: doc.Source.Tags}
 	return draft, nil
 }
 func clipImportText(value string, limit int) string {

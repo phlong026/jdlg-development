@@ -71,6 +71,55 @@ function loadEditor(apiOverrides = {}, wxOverrides = {}, timerOverrides = {}) {
   return { page, navigations, navigationOptions, toasts, modals, backs, actionSheets, mediaChoosers, clipboards, imagePreviews, mediaPreviews, scrolls, aiStream: () => aiStreamOptions, token(value) { sessionToken = value; } };
 }
 
+test('imported gallery and video editors keep separate copy and tags when saved and reopened', async t => {
+  for (const kind of ['gallery', 'video']) {
+    await t.test(kind, async () => {
+      const title = kind === 'gallery' ? '图文样本标题' : '视频样本标题';
+      const description = kind === 'gallery' ? '这是独立的图文描述' : '这是独立的视频描述';
+      const tags = ['乡居', '庭院 设计', '建筑'];
+      const assetKind = kind === 'gallery' ? 'image' : 'video';
+      const media = [{ media_id: 'imported-media', kind: assetKind }];
+      let content = {
+        content_id: 'imported-draft', revision: 1, version: 0, status: 'draft', rights: 'authorized',
+        owner_id: 'owner-a', title, body_format: 'article_v2', tags, presentation: kind, media,
+        body: JSON.stringify({ schema: 1, blocks: [
+          { kind: 'paragraph', text: description }, { kind: assetKind, media_id: 'imported-media' },
+        ] }),
+      };
+      const api = {
+        workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a'] }),
+        getContent: async () => content,
+        listWorkbenchMedia: async () => ({ items: media }),
+        saveContent: async (input, id) => {
+          assert.equal(id, 'imported-draft');
+          content = { ...content, ...JSON.parse(JSON.stringify(input)), revision: 2 };
+          return content;
+        },
+      };
+      const reopen = async () => {
+        const { page } = loadEditor(api);
+        page.onLoad({ id: 'imported-draft' });
+        await page.load();
+        assert.equal(page.data.error, '');
+        assert.equal(page.data.presentation, kind);
+        assert.equal(page.data.title, title);
+        assert.equal(page.data.postText, description);
+        assert.deepEqual(Array.from(page.data.galleryTags), tags);
+        assert.equal(page.data.tagsText, tags.join(' '));
+        return page;
+      };
+      const page = await reopen();
+      await page.saveDraft();
+      assert.equal(content.revision, 2);
+      assert.equal(content.title, title);
+      assert.equal(JSON.parse(content.body).blocks.find(block => block.kind === 'paragraph').text, description);
+      assert.deepEqual(content.tags, tags);
+      page.onUnload();
+      await reopen();
+    });
+  }
+});
+
 test('editor exposes separate draft, preview, publish and published-reader actions', async () => {
   let saves = 0;
   let previews = 0;

@@ -2005,7 +2005,7 @@ Page({
     const body = preserveLayoutBody(this.data.layoutBody, articleBody(blocks, this.data.presentation, supported, videoFields, incompleteVideo));
     // Match the existing server document limit without truncating text in the input.
     if (Array.from(body).length > 100000) { this.setData({ error: '正文超过可保存长度，请分成多篇内容后保存。当前文字已保留。' }); return null; }
-    const tags = this.data.presentation === 'gallery' && this.data.galleryTags.length ? this.data.galleryTags.slice() : String(this.data.tagsText || '').split(/[\s,，]+/).map(t => t.trim()).filter(Boolean).slice(0, 10);
+    const tags = this.data.presentation !== 'article' && this.data.galleryTags.length ? this.data.galleryTags.slice() : String(this.data.tagsText || '').split(/[\s,，]+/).map(t => t.trim()).filter(Boolean).slice(0, 10);
     return { blocks, draft: { title, body, body_format: 'article_v2', source_url: String(this.data.source_url || '').trim(), source_note: String(this.data.source_note || '').trim(), rights: this.data.rights, owner_id: this.data.owner_id, cover_media_id: this.data.cover_media_id, media_ids: this.data.layoutReadOnly ? this.data.layoutMediaIDs : mediaIDs(blocks), tags, pinned: this.data.pinned, expected_revision: this.data.revision } };
   },
   sameSaveAccount(token) {

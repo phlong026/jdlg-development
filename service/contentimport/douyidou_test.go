@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +56,8 @@ func TestDouyidouResolveHandlesProviderFieldVariants(t *testing.T) {
             "data": {
                 "note_id": "0123456789ABCDEF01234567",
                 "text": "这是一条小红书视频文案",
+                "description": {"text":"其他平台的扩展字段"},
+                "tags": [{"name":"其他平台标签"}],
                 "author": {"name": "作者"},
                 "cover": "https://img.example/cover.jpg",
                 "video": [{"play_url": "https://video.example/item.mp4"}],
@@ -77,7 +80,7 @@ func TestDouyidouResolveHandlesProviderFieldVariants(t *testing.T) {
 	if source.Platform != Xiaohongshu || source.ID != "0123456789abcdef01234567" {
 		t.Fatalf("source identity = %#v", source)
 	}
-	if source.Title != "这是一条小红书视频文案" || source.Author != "作者" {
+	if source.Title != "这是一条小红书视频文案" || source.Text != "这是一条小红书视频文案" || len(source.Tags) != 0 || source.Author != "作者" {
 		t.Fatalf("source metadata = %#v", source)
 	}
 	if len(source.Media) != 1 || source.Media[0].URL != "https://video.example/item.mp4" || source.Media[0].DurationMS != 12001 {
@@ -85,6 +88,20 @@ func TestDouyidouResolveHandlesProviderFieldVariants(t *testing.T) {
 	}
 	if !source.WatermarkExtraction {
 		t.Fatal("provider extraction intent was not recorded")
+	}
+}
+
+func TestDouyidouDouyinLegacyTextAndInlineTopics(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return response(http.StatusOK, `{"code":0,"data":{"aweme_id":"1234567890123456789","title":"测试标题","description":{},"text":"用 C# 做了  测试。\n第二段 #庭院#乡居 ＃建筑# #庭院","tags":null,"video":["https://video.example/item.mp4"]}}`), nil
+	})}
+	resolver := NewDouyidouResolver(DouyidouConfig{AppID: "test-fixture", AppSecret: "test-fixture", HTTPClient: client})
+	source, err := resolver.Resolve(context.Background(), "https://www.douyin.com/video/1234567890123456789")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source.Title != "测试标题" || source.Text != "用 C# 做了  测试。\n第二段" || !slices.Equal(source.Tags, []string{"庭院", "乡居", "建筑"}) {
+		t.Fatalf("source title=%q text=%q tags=%v", source.Title, source.Text, source.Tags)
 	}
 }
 

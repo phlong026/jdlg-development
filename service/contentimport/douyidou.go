@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -111,17 +112,19 @@ func douyidouSignature(appID, appSecret, sourceURL string) (string, string) {
 }
 
 type douyidouPayload struct {
-	AwemeID json.RawMessage `json:"aweme_id"`
-	NoteID  json.RawMessage `json:"note_id"`
-	PhotoID json.RawMessage `json:"photo_id"`
-	ItemID  json.RawMessage `json:"item_id"`
-	ID      json.RawMessage `json:"id"`
-	Title   string          `json:"title"`
-	Text    string          `json:"text"`
-	Type    string          `json:"type"`
-	Author  json.RawMessage `json:"author"`
-	Cover   string          `json:"cover"`
-	Video   json.RawMessage `json:"video"`
+	AwemeID     json.RawMessage `json:"aweme_id"`
+	NoteID      json.RawMessage `json:"note_id"`
+	PhotoID     json.RawMessage `json:"photo_id"`
+	ItemID      json.RawMessage `json:"item_id"`
+	ID          json.RawMessage `json:"id"`
+	Title       string          `json:"title"`
+	Text        string          `json:"text"`
+	Description json.RawMessage `json:"description"`
+	Tags        json.RawMessage `json:"tags"`
+	Type        string          `json:"type"`
+	Author      json.RawMessage `json:"author"`
+	Cover       string          `json:"cover"`
+	Video       json.RawMessage `json:"video"`
 	// Images 为网关图集字段（B18-B：抖音/快手图文笔记）。官方契约文档明确该数组
 	// 与 video 同级；历史上本服务只消费 video，图集链接被整体丢弃。
 	Images json.RawMessage `json:"images"`
@@ -185,11 +188,15 @@ func douyidouSource(link ParsedLink, payload douyidouPayload) (Source, error) {
 	}
 
 	title := strings.TrimSpace(payload.Title)
-	if title == "" {
-		title = truncateRunes(strings.TrimSpace(payload.Text), 40)
-	}
-	if title == "" {
-		title = "链接视频"
+	text := strings.TrimSpace(payload.Text)
+	var tags []string
+	if link.Platform == Douyin {
+		text, tags = douyinDescription(payload, text)
+	} else if title == "" {
+		title = truncateRunes(text, 40)
+		if title == "" {
+			title = "链接视频"
+		}
 	}
 	media := make([]RemoteMedia, 0, len(imageURLs)+1)
 	if videoURL != "" {
@@ -212,12 +219,74 @@ func douyidouSource(link ParsedLink, payload douyidouPayload) (Source, error) {
 		ID:                  sourceID,
 		SourceURL:           link.URL,
 		Title:               truncateRunes(title, 200),
-		Text:                strings.TrimSpace(payload.Text),
+		Text:                text,
+		Tags:                tags,
 		Author:              truncateRunes(douyidouAuthor(payload.Author), 120),
 		Media:               media,
 		CoverURL:            validRemoteURL(payload.Cover),
 		WatermarkExtraction: true,
 	}, nil
+}
+
+func douyinDescription(payload douyidouPayload, text string) (string, []string) {
+	var description string
+	if json.Unmarshal(payload.Description, &description) == nil && strings.TrimSpace(description) != "" {
+		text = strings.TrimSpace(description)
+	}
+	var tags []string
+	seen := make(map[string]bool)
+	addTag := func(tag string) {
+		tag = strings.TrimSpace(strings.Trim(tag, "#＃"))
+		if tag != "" && len(tags) < 10 && utf8.RuneCountInString(tag) <= 32 && !seen[tag] {
+			tags = append(tags, tag)
+			seen[tag] = true
+		}
+	}
+	var entries []json.RawMessage
+	if json.Unmarshal(payload.Tags, &entries) == nil {
+		for _, entry := range entries {
+			var tag string
+			if json.Unmarshal(entry, &tag) == nil {
+				addTag(strings.TrimSpace(tag))
+			}
+		}
+	}
+
+	// Space-delimited topic tokens are metadata. Keep the original spacing and
+	// punctuation for surrounding prose, including literal uses such as C#.
+	var body strings.Builder
+	remaining := text
+	for field := range strings.FieldsSeq(text) {
+		offset := strings.Index(remaining, field)
+		space := remaining[:offset]
+		remaining = remaining[offset+len(field):]
+		topics := douyinTopicToken(field)
+		if len(topics) == 0 {
+			body.WriteString(space)
+			body.WriteString(field)
+			continue
+		}
+		body.WriteString(strings.TrimRight(space, " \t"))
+		for _, topic := range topics {
+			addTag(topic)
+		}
+	}
+	return strings.TrimSpace(body.String()), tags
+}
+
+func douyinTopicToken(field string) []string {
+	if !strings.HasPrefix(field, "#") && !strings.HasPrefix(field, "＃") {
+		return nil
+	}
+	topics := strings.FieldsFunc(field, func(r rune) bool { return r == '#' || r == '＃' })
+	for _, topic := range topics {
+		if strings.IndexFunc(topic, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r) && r != '_' && r != '-'
+		}) >= 0 {
+			return nil
+		}
+	}
+	return topics
 }
 
 // douyidouImageURLs 提取网关图集数组中的合法图片直链（去重保序）。

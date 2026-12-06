@@ -36,6 +36,7 @@ type Source struct {
 	SourceURL string        `json:"source_url"`
 	Title     string        `json:"title"`
 	Text      string        `json:"text,omitempty"`
+	Tags      []string      `json:"tags,omitempty"`
 	Author    string        `json:"author,omitempty"`
 	Media     []RemoteMedia `json:"media"`
 	CoverURL  string        `json:"cover_url,omitempty"`
@@ -114,6 +115,7 @@ type Job struct {
 	Status        string    `json:"status"`
 	CanRetry      bool      `json:"can_retry"`
 	ContentID     string    `json:"content_id,omitempty"`
+	ResultTitle   string    `json:"result_title,omitempty"`
 	ErrorCode     string    `json:"error_code,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
