@@ -8,9 +8,37 @@ const chatExtensions = {
 
 const chatTypes = { 2: 'image', 3: 'video', 4: 'file' };
 
+function utf8Length(value) {
+  let bytes = 0;
+  for (let index = 0; index < value.length;) {
+    const code = value.codePointAt(index);
+    bytes += code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
+    index += code > 65535 ? 2 : 1;
+  }
+  return bytes;
+}
+
+function utf8Prefix(value, maxBytes) {
+  let output = '';
+  let bytes = 0;
+  for (let index = 0; index < value.length;) {
+    const code = value.codePointAt(index);
+    const width = code > 65535 ? 2 : 1;
+    const nextBytes = code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4;
+    if (bytes + nextBytes > maxBytes) break;
+    output += value.slice(index, index + width);
+    bytes += nextBytes;
+    index += width;
+  }
+  return output;
+}
+
 function safeChatName(value) {
   const name = String(value || '').replace(/\\/g, '/');
-  return name.slice(name.lastIndexOf('/') + 1).replace(/[\u0000-\u001f\u007f]/g, '').replace(/^[.\s]+/, '').trim().slice(0, 200);
+  const basename = name.slice(name.lastIndexOf('/') + 1).replace(/[\u0000-\u001f\u007f]/g, '').replace(/^[.\s]+/, '').trim();
+  const extension = basename.match(/\.([A-Za-z0-9]+)$/);
+  if (!extension || utf8Length(extension[0]) >= 200) return utf8Prefix(basename, 200);
+  return utf8Prefix(basename.slice(0, -extension[0].length), 200 - utf8Length(extension[0])) + extension[0];
 }
 
 function projectFiles(result) {

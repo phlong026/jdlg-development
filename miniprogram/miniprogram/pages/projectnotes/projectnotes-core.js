@@ -2090,7 +2090,8 @@ Page({
     if (key === 'delete') return this.deleteProjectNote();
   },
   copyProjectNoteText() {
-    const text = noteReadableText(this.data.noteTitle, this.data.noteBody, this.data.note && this.data.note.body_format);
+    const draft = this.noteDraft();
+    const text = noteReadableText(draft.title, draft.body, draft.body_format);
     if (!text) return;
     wx.setClipboardData({ data: text, fail: () => wx.showToast({ title: '文案未能复制，请重试', icon: 'none' }) });
   },

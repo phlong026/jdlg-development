@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"service/contentstorage"
@@ -320,6 +321,20 @@ func TestProjectNoteUploadTruncatesOriginalNameByUTF8Bytes(t *testing.T) {
 	expected := strings.Repeat("名", 65) + ".pdf"
 	if media.Asset.Title != expected || len(media.Asset.Title) != 199 {
 		t.Fatalf("long title = %q (%d bytes)", media.Asset.Title, len(media.Asset.Title))
+	}
+}
+
+func TestProjectNoteOriginalNameKeepsExtensionWithoutSplittingRunes(t *testing.T) {
+	asciiName := strings.Repeat("A", 209) + ".pdf"
+	asciiSafe := projectNoteOriginalName(asciiName)
+	if asciiSafe != strings.Repeat("A", 196)+".pdf" || len(asciiSafe) != 200 {
+		t.Fatalf("ascii safe name = %q (%d bytes)", asciiSafe, len(asciiSafe))
+	}
+
+	mixedName := strings.Repeat("外墙A", 70) + ".docx"
+	mixedSafe := projectNoteOriginalName(mixedName)
+	if !strings.HasSuffix(mixedSafe, ".docx") || len(mixedSafe) > 200 || !utf8.ValidString(mixedSafe) {
+		t.Fatalf("mixed safe name = %q (%d bytes, valid utf8=%v)", mixedSafe, len(mixedSafe), utf8.ValidString(mixedSafe))
 	}
 }
 

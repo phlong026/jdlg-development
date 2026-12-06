@@ -124,6 +124,61 @@ test('note copy text parses only declared structured bodies', () => {
   assert.equal(module.exports.noteReadableText('方案', '[broken', 'article_v2'), '方案\n\n[broken');
 });
 
+test('long safe names preserve their extension in both upload paths', async () => {
+  const { picker } = loadPicker();
+  const longName = 'A'.repeat(209) + '.pdf';
+  const normalizedName = picker.safeChatName(longName);
+  assert.equal(normalizedName, 'A'.repeat(196) + '.pdf');
+  assert.equal(Buffer.byteLength(normalizedName, 'utf8'), 200);
+
+  const mixedName = '外墙A'.repeat(70) + '.docx';
+  const mixedSafeName = picker.safeChatName(mixedName);
+  assert.ok(mixedSafeName.endsWith('.docx'));
+  assert.ok(Buffer.byteLength(mixedSafeName, 'utf8') <= 200);
+  assert.equal(Buffer.from(mixedSafeName, 'utf8').toString('utf8'), mixedSafeName);
+
+  const upload = async (choose, tapIndex) => {
+    const uploads = [];
+    const native = { chooseMessageFile: options => options.success({
+      tempFiles: [{ path: '/tmp/wxfile://no-suffix', type: 'file', name: longName, size: 30 }],
+    }) };
+    const page = pageHarness({
+      uploadProjectNoteMedia: async (_projectID, filePath, originalName) => {
+        uploads.push([filePath, originalName]);
+        return { media_id: 'doc-long', kind: 'document', mime: 'application/pdf', title: originalName };
+      },
+    }, Object.assign({ chooseMessageFile: options => {
+      native.chooseMessageFile(options);
+    } }, tapIndex !== undefined ? { showActionSheet: options => options.success({ tapIndex }) } : {}));
+    page._visible = true; page._token = 'session-token'; page._epoch = 1;
+    page.setData({ selectedProject: { project_id: 'project-one' }, note: { note_id: 'note-one', revision: 1 } });
+    await choose(page);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(uploads, [['/tmp/wxfile://no-suffix', normalizedName]]);
+    assert.equal(page.data.noteMedia[0].title, normalizedName);
+  };
+  await upload(page => page.chooseNoteDocument());
+  await upload(page => page.chooseNoteMedia(), 3);
+});
+
+test('note copy follows the unsaved draft format in paired plain cases', async () => {
+  const copied = [];
+  const page = pageHarness({}, { setClipboardData: options => copied.push(options.data) });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    note: { note_id: 'note-one', revision: 3, body: '[120, 240]', body_format: 'plain' },
+    noteTitle: '报价', noteBody: '[120, 240]', noteBlocks: [{ kind: 'paragraph', text: '[120, 240]' }],
+  });
+  page.copyProjectNoteText();
+  assert.deepEqual(copied, ['报价\n\n[120, 240]']);
+
+  page.setNoteBlocks([{ kind: 'heading', level: 2, text: '庭院方案' }, { kind: 'paragraph', text: '主花园保留海棠' }]);
+  page.copyProjectNoteText();
+  assert.equal(page.data.note.body_format, 'plain');
+  assert.equal(page.data.noteStructuredEdited, true);
+  assert.deepEqual(copied, ['报价\n\n[120, 240]', '报价\n\n庭院方案\n\n主花园保留海棠']);
+});
+
 test('chat callbacks are judged by entry, returned type and safe basename', async () => {
   const accepted = [
     { entry: 'image', fileType: 'image', name: '../现场 图.png', tempFilePath: '/tmp/no-ext', size: 1, expected: 'image' },
