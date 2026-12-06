@@ -4204,6 +4204,30 @@ test('a timed-out download slows the reader queue to one at a time until a downl
   assert.equal(page.data.media.filter(item => item.preview_error === '素材加载失败').length, 4);
 });
 
+test('a download that fails while offline says so and is retried when the network returns', async () => {
+  const listeners = []; let network = 'none', downloads = 0;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => page.data.view,
+    downloadSharedProjectNoteMedia: async () => { downloads++; throw new Error('私有附件加载失败'); },
+  }, { getNetworkType: options => options.success({ networkType: network }), onNetworkStatusChange: listener => listeners.push(listener), offNetworkStatusChange() {} });
+  page.onLoad({ pns: 'live-share-token' });
+  page._visible = true; page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view: { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: false }, version: { version_id: 'version-one', revision: 1, title: '方案', body_format: 'plain', body: '正文', media: [{ media_id: 'media-one', kind: 'image' }] }, feedbacks: [] },
+    media: [{ media_id: 'media-one', kind: 'image', local_path: '', preview_pending: true }] });
+  await page.queueReaderMedia(['media-one']);
+  assert.equal(page.data.media[0].preview_error, '无网络，恢复后自动重试');
+  assert.equal(page.data.notice, '当前无网络，部分素材未加载；网络恢复后会自动重试。');
+  listeners[0]({ isConnected: false, networkType: 'none' });
+  assert.equal(downloads, 1, '断网期间不重复尝试');
+  network = 'wifi'; downloads = 0;
+  listeners[0]({ isConnected: true, networkType: 'wifi' });
+  for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(downloads, 1, '网络恢复后自动补一次，不用客户再点重试');
+  assert.equal(page.data.media[0].preview_error, '素材加载失败');
+  page.onUnload();
+  assert.equal(listeners.length, 1, '页面卸载后不再保留网络监听');
+});
+
 test('account switch blocks late media validation and stale-pointer reload', async () => {
   let token = 'account-a';
   const reads = [];

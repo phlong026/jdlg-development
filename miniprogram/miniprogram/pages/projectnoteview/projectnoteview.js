@@ -11,6 +11,7 @@ const SHARE_ERROR = {
   gone: '分享不存在或已失效，请让设计师重新分享。',
   projectGone: '该方案暂不可访问，请联系设计师。',
   media: '部分素材加载失败，可重试（分享本身有效）。',
+  offline: '当前无网络，部分素材未加载；网络恢复后会自动重试。',
   network: '加载失败，请重试。',
 };
 const MEDIA_WORKERS = 4;
@@ -35,6 +36,11 @@ const currentAccountID = () => {
   return Number(user.id || user.actor_id || 0);
 };
 const operationAttemptID = prefix => prefix + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 12);
+// 断网时给用户明确的说法；接口不可用或查询失败时按有网络处理。
+const networkOffline = () => new Promise(resolve => {
+  if (typeof wx.getNetworkType !== 'function') { resolve(false); return; }
+  wx.getNetworkType({ success: result => resolve(!!result && result.networkType === 'none'), fail: () => resolve(false) });
+});
 const formatUpdatedAt = value => {
   const at = new Date(String(value || ''));
   if (!value || Number.isNaN(at.getTime())) return '';
@@ -121,6 +127,20 @@ Page({
     this.setData({ memberMode: !!this._memberProjectID });
     this._namedViewAttempt = null;
     this._visible = true;
+    this.watchNetwork();
+  },
+  // 断网期间失败的素材，网络恢复后自动补一次，不用客户再去找重试按钮。
+  watchNetwork() {
+    if (typeof wx.onNetworkStatusChange !== 'function' || this._networkListener) return;
+    this._networkListener = result => {
+      if (result && result.isConnected && this._visible && this.data.mediaFailuresCount) void this.retryMediaDownloads();
+    };
+    wx.onNetworkStatusChange(this._networkListener);
+  },
+  unwatchNetwork() {
+    if (!this._networkListener) return;
+    if (typeof wx.offNetworkStatusChange === 'function') wx.offNetworkStatusChange(this._networkListener);
+    this._networkListener = null;
   },
   onShow() {
     const token = String(wx.getStorageSync('token') || '');
@@ -145,7 +165,7 @@ Page({
     this.setData({ activityLoading: false, busy: false });
     wx.hideShareMenu();
   },
-  onUnload() { cancelRenderedShareView(this._namedViewAttempt); this._namedViewAttempt = null; this.pauseRenderedVideos(); this._visible = false; this._epoch = (this._epoch || 0) + 1; this.releaseLifecycleBusy(); this.clearProtected(); },
+  onUnload() { this.unwatchNetwork(); cancelRenderedShareView(this._namedViewAttempt); this._namedViewAttempt = null; this.pauseRenderedVideos(); this._visible = false; this._epoch = (this._epoch || 0) + 1; this.releaseLifecycleBusy(); this.clearProtected(); },
   pauseRenderedVideos() {
     if (typeof wx.createVideoContext !== 'function') return;
     const version = this.data.view && this.data.view.version;
@@ -366,7 +386,7 @@ Page({
       this.setData({ loading: false, loginRequired: copy.loginRequired, error: copy.text });
     };
     const run = async (id, job) => {
-      let item;
+      let item, offline = false;
       try {
         const asset = await this.loadSharedAsset(job.asset, operationAttemptID('project-note-media-' + context.epoch));
         item = { ...asset, preview_pending: false };
@@ -387,11 +407,14 @@ Page({
         }
         // 超时多半是弱网：之后新发起的下载改成逐个进行，免得几个请求互相抢带宽、一起超时。
         if (error && error.timedOut) this._readerTimedOut = true;
-        item = { ...job.asset, local_path: '', preview_pending: false, preview_error: '素材加载失败' };
+        offline = await networkOffline();
+        if (!current()) return;
+        item = { ...job.asset, local_path: '', preview_pending: false, preview_error: offline ? '无网络，恢复后自动重试' : '素材加载失败' };
       }
       if (!current()) return;
       const patch = this.readerMediaPatch(this.data.view, this.data.media.map(asset => asset.media_id === id ? item : asset));
-      const notice = patch.mediaFailuresCount ? SHARE_ERROR.media : this.data.notice === SHARE_ERROR.media ? '' : this.data.notice;
+      const notice = patch.mediaFailuresCount ? (offline ? SHARE_ERROR.offline : SHARE_ERROR.media)
+        : [SHARE_ERROR.media, SHARE_ERROR.offline].includes(this.data.notice) ? '' : this.data.notice;
       this.setData({ ...patch, notice });
     };
     while (current() && (this._readerActiveRequests || 0) < (this._readerTimedOut ? 1 : MEDIA_WORKERS) && context.waiting.size > 0) {
