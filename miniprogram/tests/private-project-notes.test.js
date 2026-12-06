@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const typescript = require('./report-runtime')('typescript');
 
 const root = path.join(__dirname, '../miniprogram');
 const articleEditor = require(path.join(root, 'utils/article-editor.js'));
@@ -29,10 +30,15 @@ function loadAPI(wxOverrides = {}, extension = 'js') {
   return { api: module.exports, calls };
 }
 
-function pageHarness(name, api, wxOverrides = {}) {
+function pageHarness(name, api, wxOverrides = {}, extension = 'js') {
   api = Object.assign({ workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }) }, api);
   let definition;
-  const source = fs.readFileSync(path.join(root, `pages/${name}/${name}.js`), 'utf8');
+  const sourceFile = path.join(root, `pages/${name}/${name}.${extension}`);
+  const source = extension === 'ts'
+    ? typescript.transpileModule(fs.readFileSync(sourceFile, 'utf8'), {
+      compilerOptions: { module: typescript.ModuleKind.CommonJS, target: typescript.ScriptTarget.ES2020 },
+    }).outputText
+    : fs.readFileSync(sourceFile, 'utf8');
   const wx = Object.assign({
     getStorageSync: key => key === 'token' ? 'session-token' : key === 'userInfo' ? { id: 101 } : '',
     getWindowInfo: () => ({ windowWidth: 375 }),
@@ -3527,6 +3533,97 @@ test('late video refresh cannot erase a feedback that succeeds while its ticket 
   assert.equal(page.data.busy, false);
   assert.match(page.data.notice, /反馈已提交/);
 });
+
+for (const extension of ['js', 'ts']) {
+  test(`${extension}: late video refresh cannot erase feedback or confirmation`, async () => {
+    const scenario = async (kind) => {
+      const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [{ media_id: 'video-one', kind: 'video' }] }, feedbacks: [], resolutions: [], can_confirm: true };
+      let finishRead, finishVideo;
+      let finishInteraction;
+      const page = pageHarness('projectnoteview', {
+        getSharedProjectNote: () => new Promise(resolve => { finishRead = resolve; }),
+        getSharedProjectNoteMediaPlayback: () => new Promise(resolve => { finishVideo = resolve; }),
+        mutationKey: () => `${kind}-key`,
+        addSharedProjectNoteFeedback: (_token, text, _key, _satisfaction, versionID, identity) => new Promise(resolve => {
+          finishInteraction = () => resolve({ feedback_id: 'feedback-live', version_id: versionID, text, identity });
+        }),
+        confirmSharedProjectNote: (_token, _key, versionID, identity) => new Promise(resolve => {
+          finishInteraction = () => resolve({ confirmation_id: 'confirmation-live', version_id: versionID, identity });
+        }),
+      }, {}, extension);
+      page.onLoad({ pns: 'live-share-token' });
+      page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+      page.setData({ view, canConfirm: true, shareReady: true, feedbackText: '交错提交的意见', media: [{ media_id: 'video-one', kind: 'video', local_path: '/tmp/old-ticket' }] });
+      const pendingInteraction = kind === 'feedback' ? page.submitFeedback() : page.confirmVersion();
+      const pendingRefresh = page.revalidateShared();
+      finishRead(view);
+      await new Promise(resolve => setImmediate(resolve));
+      finishInteraction();
+      await pendingInteraction;
+      assert.equal(page.data.busy, false);
+      assert.equal(kind === 'feedback' ? page.data.view.feedbacks[0].feedback_id : page.data.view.confirmation.confirmation_id, kind === 'feedback' ? 'feedback-live' : 'confirmation-live');
+      finishVideo({ url: '/tmp/new-ticket', expires_at: '2026-12-06T08:00:00Z' });
+      await pendingRefresh;
+      assert.equal(page.data.view.version.version_id, 'version-one');
+      assert.equal(page.data.media[0].local_path, '/tmp/new-ticket');
+      assert.equal(page.data.busy, false);
+      assert.equal(kind === 'feedback' ? page.data.view.feedbacks[0].feedback_id : page.data.view.confirmation.confirmation_id, kind === 'feedback' ? 'feedback-live' : 'confirmation-live');
+      assert.equal(kind === 'feedback' ? page.data.view.confirmation : page.data.view.feedbacks.length, kind === 'feedback' ? undefined : 0);
+      assert.equal(page.data.confirmed, kind === 'confirmation');
+      assert.match(page.data.notice, kind === 'feedback' ? /反馈已提交/ : /已确认当前固定版本/);
+    };
+    await scenario('feedback');
+    await scenario('confirmation');
+  });
+
+  test(`${extension}: completed 409 releases ownership across real background and foreground`, async () => {
+    const scenario = async (oldKind) => {
+      const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [], resolutions: [], can_confirm: true };
+      const reads = [];
+      let rejectOld;
+      const interactions = [];
+      const page = pageHarness('projectnoteview', {
+        getSharedProjectNote: () => new Promise(resolve => { reads.push(resolve); }),
+        mutationKey: () => 'mutation-key',
+        addSharedProjectNoteFeedback: (_token, text, _key, _satisfaction, versionID, identity) => new Promise((resolve, reject) => {
+          interactions.push({ kind: 'feedback', text, versionID, identity, resolve, reject });
+        }),
+        confirmSharedProjectNote: (_token, _key, versionID, identity) => new Promise((resolve, reject) => {
+          interactions.push({ kind: 'confirmation', versionID, identity, resolve, reject });
+        }),
+      }, {}, extension);
+      page.onLoad({ pns: 'live-share-token' });
+      page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+      page.setData({ view, canConfirm: true, shareReady: true, feedbackText: '当前账号的意见' });
+      const oldOperation = oldKind === 'feedback' ? page.submitFeedback() : page.confirmVersion();
+      const oldInteraction = interactions[0];
+      oldInteraction.reject(Object.assign(new Error('方案版本已更新'), { statusCode: 409 }));
+      await new Promise(resolve => setImmediate(resolve));
+      page.onHide();
+      const onShowResult = page.onShow();
+      reads.forEach(resolve => resolve(view));
+      await onShowResult;
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(page._busyOwner, null);
+      assert.equal(page._feedbackBusyAttempt, null);
+      assert.equal(page._confirmBusyAttempt, null);
+      assert.equal(page.data.busy, false);
+      const newOperation = oldKind === 'feedback' ? page.confirmVersion() : page.submitFeedback();
+      const newInteraction = interactions[1];
+      assert.equal(newInteraction.kind, oldKind === 'feedback' ? 'confirmation' : 'feedback');
+      assert.equal(page.data.busy, true);
+      newInteraction.resolve(oldKind === 'feedback'
+        ? { confirmation_id: 'confirmation-new', version_id: 'version-one', identity: newInteraction.identity }
+        : { feedback_id: 'feedback-new', version_id: 'version-one', text: newInteraction.text, identity: newInteraction.identity });
+      await Promise.all([oldOperation, newOperation]);
+      assert.equal(page._busyOwner, null);
+      assert.equal(page.data.busy, false);
+      assert.equal(oldKind === 'feedback' ? page.data.confirmed : page.data.view.feedbacks[0].feedback_id, oldKind === 'feedback' ? true : 'feedback-new');
+    };
+    await scenario('feedback');
+    await scenario('confirmation');
+  });
+}
 
 test('first live media load binds the frozen version before view rendering', async () => {
   const seen = [];
