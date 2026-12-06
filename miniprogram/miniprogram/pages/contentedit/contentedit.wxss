@@ -969,6 +969,29 @@ button.video-add-card {
 .ai-suggestion-text, .ai-suggestion-preview { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ai-suggestion-preview { margin-top: 12rpx; color: #6d6254; font-size: 24rpx; }
 
+.gallery-image-preview {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  box-sizing: border-box;
+  padding-bottom: env(safe-area-inset-bottom);
+  color: #fff;
+  background: #000;
+}
+.gallery-image-preview navigation-bar { flex: none; }
+.gallery-image-preview swiper { flex: 1; width: 100%; min-height: 0; }
+.gallery-image-preview image { width: 100%; height: 100%; }
+.gallery-image-preview-status {
+  display: flex;
+  height: 100%;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 16rpx;
+  font-size: 28rpx;
+}
+.gallery-image-preview-status button { width: auto; margin: 0; color: #fff; background: transparent; border: 1px solid #777; }
+
 .editor-video-overlay { position: fixed; inset: 0; z-index: 160; display: flex; flex-direction: column; background: #000; padding-bottom: env(safe-area-inset-bottom); }
 .editor-video-overlay-head { flex: none; padding: calc(env(safe-area-inset-top) + 16rpx) 24rpx 12rpx; }
 .editor-video-overlay-head button { width: auto; margin: 0; padding: 12rpx 0; color: #fff; background: transparent; }

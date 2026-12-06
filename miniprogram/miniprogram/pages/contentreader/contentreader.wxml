@@ -67,7 +67,7 @@
  <view class="content-presentation content-presentation-{{view.kind}}">
   <block wx:if="{{view.kind === 'gallery'}}">
    <view class="presentation-media presentation-gallery" style="height:{{view.galleryHeight}}px">
-    <swiper current="{{view.galleryIndex}}" style="height:{{view.galleryHeight}}px" data-tracking="{{tracking}}" bindchange="onContentGalleryChange">
+    <swiper current="{{view.galleryIndex}}" style="height:{{view.galleryHeight}}px" data-tracking="{{tracking}}" bindchange="onContentGalleryChange" circular="{{galleryCircular && view.media.length > 1}}">
      <swiper-item wx:for="{{view.media}}" wx:key="key">
       <view class="presentation-gallery-slide">
        <image class="presentation-gallery-image" src="{{item.url}}" mode="aspectFill" lazy-load="{{true}}" aria-label="{{item.caption || view.title}}" data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindtap="openImage" bindload="onContentVideoMetadata" binderror="mediaError" />

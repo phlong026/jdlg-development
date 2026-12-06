@@ -199,12 +199,33 @@
      </block>
      <block wx:if="{{mediaExpanded}}"><view class="section-heading"><text class="section-title">素材管理</text><button class="plain-action" bindtap="chooseDocument">上传文档</button></view><text class="muted">可选择 PDF、无宏 DOCX 或 PPTX，单份不超过 20MB。旧版 DOC、PPT 请先另存为新版格式。</text><view wx:for="{{media}}" wx:key="media_id" class="panel media-row"><image wx:if="{{item.kind === 'image' && item.local_path}}" src="{{item.local_path}}" mode="aspectFit" /><video wx:elif="{{item.kind === 'video' && item.local_path}}" src="{{item.local_path}}" controls /><view class="media-info"><text>{{item.title || (item.kind === 'image' ? '图片' : '视频')}}</text></view><view class="actions"><button wx:if="{{!item.local_path}}" data-index="{{index}}" bindtap="previewMedia">预览</button><button data-index="{{index}}" bindtap="addMediaBlock">加入正文</button><button wx:if="{{item.kind === 'image'}}" data-index="{{index}}" bindtap="setCover">设为封面</button></view></view><view wx:for="{{documentCandidates}}" wx:key="media_id" class="panel media-info"><text>{{item.title || '待归档文档'}}</text><button class="text-action" data-index="{{index}}" bindtap="archiveDocument">保存文档</button></view></block>
     </block>
-    <view wx:if="{{preview}}" class="preview studio-preview"><template is="content-presentation" data="{{view: presentationView, tracking: false, mediaErrors: presentationMediaErrors, videoStarted: videoStarted}}"/></view>
+    <view wx:if="{{preview}}" class="preview studio-preview"><template is="content-presentation" data="{{view: presentationView, tracking: false, mediaErrors: presentationMediaErrors, videoStarted: videoStarted, galleryCircular: true}}"/></view>
     <view wx:if="{{keyboardHeight === 0}}" class="editor-actions {{presentation === 'gallery' && !preview ? 'gallery-footer' : ''}}"><block wx:if="{{preview}}"><button class="secondary" bindtap="returnToEdit" disabled="{{busy || aiInlineStreaming}}">返回编辑</button><button class="primary publish-button" bindtap="publish" loading="{{busy}}" disabled="{{busy || aiInlineStreaming || aiInlineConflict || (presentation === 'video' && videoCoverAutoLoading)}}">发布</button></block><block wx:else><button wx:if="{{presentation === 'gallery'}}" class="gallery-preview-button" bindtap="saveAndPreview" disabled="{{busy || aiInlineStreaming || aiInlineConflict}}">预览笔记</button><button class="secondary" bindtap="saveDraft" loading="{{busy}}" disabled="{{busy || aiInlineStreaming || aiInlineConflict || (presentation === 'video' && videoCoverAutoLoading)}}">保存草稿</button><button class="primary publish-button" bindtap="publish" loading="{{busy}}" disabled="{{busy || aiInlineStreaming || aiInlineConflict || (presentation === 'video' && videoCoverAutoLoading)}}">发布</button></block></view>
    </block>
   </block>
  </view>
 </view>
+
+<page-container wx:if="{{galleryImagePreview && __profileAccessReady}}" show="{{true}}" position="bottom" overlay="{{false}}"
+ duration="{{0}}" close-on-slide-down="{{false}}" custom-style="width: 100%; height: 100%;" bindbeforeleave="closeGalleryImagePreview">
+ <view class="gallery-image-preview" role="dialog" aria-modal="true" aria-label="图片预览">
+  <navigation-bar title="{{(galleryImagePreview.index + 1) + ' / ' + galleryImagePreview.images.length}}"
+   back="{{true}}" custom-back="{{true}}" bind:back="closeGalleryImagePreview" color="#fff" background="#000" />
+  <swiper current="{{galleryImagePreview.index}}" circular="{{galleryImagePreview.images.length > 1}}" bindchange="onGalleryPreviewChange">
+   <swiper-item wx:for="{{galleryImagePreview.images}}" wx:key="mediaID">
+    <image wx:if="{{item.path}}" src="{{item.path}}" mode="aspectFit" lazy-load="{{true}}" data-index="{{index}}" data-path="{{item.path}}"
+     binderror="galleryPreviewImageError" aria-label="第{{index + 1}}张图片" />
+    <view wx:elif="{{index === galleryImagePreview.index}}" class="gallery-image-preview-status" role="status">
+     <block wx:if="{{item.status === 'error'}}">
+      <text>图片加载失败</text>
+      <button bindtap="retryGalleryPreviewImage">重新加载</button>
+     </block>
+     <text wx:else>正在加载图片…</text>
+    </view>
+   </swiper-item>
+  </swiper>
+ </view>
+</page-container>
 
 <view wx:if="{{editorVideoPreview && __profileAccessReady}}" class="editor-video-overlay">
  <view class="editor-video-overlay-head"><button bindtap="closeEditorVideo" aria-label="返回编辑">‹ 返回编辑</button></view>
@@ -280,7 +301,7 @@
  <view class="content-presentation content-presentation-{{view.kind}}">
   <block wx:if="{{view.kind === 'gallery'}}">
    <view class="presentation-media presentation-gallery" style="height:{{view.galleryHeight}}px">
-    <swiper current="{{view.galleryIndex}}" style="height:{{view.galleryHeight}}px" data-tracking="{{tracking}}" bindchange="onContentGalleryChange">
+    <swiper current="{{view.galleryIndex}}" style="height:{{view.galleryHeight}}px" data-tracking="{{tracking}}" bindchange="onContentGalleryChange" circular="{{galleryCircular && view.media.length > 1}}">
      <swiper-item wx:for="{{view.media}}" wx:key="key">
       <view class="presentation-gallery-slide">
        <image class="presentation-gallery-image" src="{{item.url}}" mode="aspectFill" lazy-load="{{true}}" aria-label="{{item.caption || view.title}}" data-media-id="{{item.media_id}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindtap="openImage" bindload="onContentVideoMetadata" binderror="mediaError" />
