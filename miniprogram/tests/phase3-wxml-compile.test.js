@@ -203,23 +203,29 @@ test('project note menu renders independently in edit and preview states', { ski
   vm.createContext(context);
   vm.runInContext(result.stdout, context);
   const render = data => JSON.stringify(context.$gwx('./pages/projectnotes/projectnotes.wxml')(data));
-  const menu = [{ key: 'copy', label: '创建副本' }, { key: 'delete', label: '删除笔记' }];
+  const menu = [{ key: 'share', label: '分享给好友' }, { key: 'copy', label: '创建副本' }, { key: 'delete', label: '删除笔记' }];
   const edit = render({
     __profileAccessMounted: true, pageView: 'editor', editorMode: 'edit', selectedProject: { name: '示例项目' },
+    activeShare: { share_token: 'render-token' },
     note: { revision: 1 }, noteTitle: '庭院方案', noteBody: '正文', noteMenuOpen: true, noteMenu: menu,
   });
   assert.match(edit, /庭院方案/);
   assert.match(edit, /创建副本/);
+  assert.match(edit, /data-kind":"note-send/);
+  assert.match(edit, /data-token":"render-token/);
   assert.doesNotMatch(edit, /客户阅读效果/);
 
   const preview = render({
     __profileAccessMounted: true, pageView: 'editor', editorMode: 'preview', selectedProject: { name: '示例项目' },
     noteTitle: '庭院方案', previewBody: '完整发布文案', previewBodyFormat: 'plain', previewMedia: [],
-    noteMenuOpen: true, noteMenu: [{ key: 'copy', label: '创建副本' }],
+    activeShare: { share_token: 'render-token' },
+    noteMenuOpen: true, noteMenu: [{ key: 'share', label: '分享给好友' }, { key: 'copy', label: '创建副本' }],
   });
   assert.match(preview, /客户阅读效果/);
   assert.match(preview, /完整发布文案/);
   assert.match(preview, /创建副本/);
+  assert.match(preview, /data-kind":"note-send/);
+  assert.match(preview, /data-token":"render-token/);
   assert.doesNotMatch(preview, /记录方案要点/);
 });
 test('native WXML compiler reproduces the escaped-operator runtime error', { skip: !available }, () => {

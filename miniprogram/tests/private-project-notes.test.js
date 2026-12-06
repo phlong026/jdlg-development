@@ -1564,17 +1564,11 @@ test('private project-note API helpers use signed member-checked endpoints and p
   assert.equal(calls[3].options.data.event_id, 'stable-open-event');
   assert.equal(calls[3].options.data.version_id, 'displayed-version');
   assert.equal(calls[4].kind, 'download');
-<<<<<<< HEAD
   assert.equal(calls[5].kind, 'download');
   assert.equal(calls[6].kind, 'upload');
   assert.equal(calls[5].options.formData, undefined);
-=======
-  assert.equal(calls[5].kind, 'download');
-  assert.equal(calls[6].kind, 'upload');
-  assert.equal(calls[5].options.formData, undefined);
-  assert.equal(calls[6].options.formData, undefined);
+  assert.equal(Object.keys(calls[6].options.formData || {}).length, 0);
   assert.equal(calls[7].options.formData.original_name, '聊天记录里的方案.pdf');
->>>>>>> 4a083835 (让项目笔记复用图文操作与聊天取材)
   assert.doesNotMatch(calls[4].options.url, /[?&](?:token|authorization)=/i);
 });
 

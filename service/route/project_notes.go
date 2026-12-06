@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	_ "golang.org/x/image/webp"
@@ -80,7 +81,20 @@ func projectNoteOriginalName(value string) string {
 		}
 		return char
 	}, name)
-	return strings.TrimLeft(strings.TrimSpace(name), ". ")
+	name = strings.TrimLeft(strings.TrimSpace(name), ". ")
+	if len(name) <= 200 {
+		return name
+	}
+	extension := filepath.Ext(name)
+	if len(extension) > 200 {
+		return ""
+	}
+	base := strings.TrimSuffix(name, extension)
+	limit := 200 - len(extension)
+	for limit > 0 && limit < len(base) && !utf8.RuneStart(base[limit]) {
+		limit--
+	}
+	return base[:limit] + extension
 }
 
 func projectNotesEnabled() bool { return os.Getenv("PROJECT_NOTES_ENABLED") == "true" }
@@ -617,6 +631,10 @@ func uploadProjectNoteMedia(c *gin.Context, svc *tracking.Service, scope trackin
 		trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "上传字段无效"})
 		return
 	}
+	if len(c.Request.MultipartForm.Value) != len(originalValues) {
+		trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "上传字段无效"})
+		return
+	}
 	source, header, err := c.Request.FormFile("file")
 	if err != nil {
 		trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "缺少媒体文件"})
@@ -627,7 +645,7 @@ func uploadProjectNoteMedia(c *gin.Context, svc *tracking.Service, scope trackin
 	if len(originalValues) == 1 {
 		original := strings.TrimSpace(originalValues[0])
 		fileName = projectNoteOriginalName(original)
-		if original == "" || len([]rune(original)) > 200 || fileName == "" {
+		if original == "" || fileName == "" {
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "原文件名声明无效"})
 			return
 		}
@@ -737,9 +755,6 @@ func uploadProjectNoteMedia(c *gin.Context, svc *tracking.Service, scope trackin
 	}
 	mediaID := base64.RawURLEncoding.EncodeToString(randomID)
 	asset := tracking.Asset{ID: mediaID, Kind: kind, URL: fmt.Sprintf("/api/v1/miniprogram/project-notes/projects/%s/media/%s", url.PathEscape(projectID), mediaID), Width: width, Height: height, MIME: mime, Title: fileName}
-	if len(asset.Title) > 200 {
-		asset.Title = "已上传媒体"
-	}
 	operation, already, err := svc.ProjectNotePrepareMedia(c.Request.Context(), scope, projectID, asset, digestHex, "upload")
 	if err != nil {
 		trackingResponse(c, nil, err)

@@ -294,6 +294,33 @@ func TestProjectNoteUploadAcceptsOneCleanedOriginalName(t *testing.T) {
 	if extraUpload.Code != http.StatusBadRequest {
 		t.Fatalf("extra field upload = %d %s", extraUpload.Code, extraUpload.Body.String())
 	}
+
+	unknownUpload := projectNoteUploadBytes(t, router, project.ID, "photo.png", exportTinyPNG(t), "", "client_name", "现场图.png")
+	if unknownUpload.Code != http.StatusBadRequest {
+		t.Fatalf("unknown field upload = %d %s", unknownUpload.Code, unknownUpload.Body.String())
+	}
+}
+
+func TestProjectNoteUploadTruncatesOriginalNameByUTF8Bytes(t *testing.T) {
+	router, _, _, _ := newProjectNoteHandlerFixture(t)
+	mediaRoot := t.TempDir()
+	if err := os.Chmod(mediaRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRACKING_MEDIA_DIR", mediaRoot)
+	projectRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects", map[string]any{"name": "中文名截断", "owner_id": "owner-a"})
+	project := projectNoteData[tracking.ProjectNoteProject](t, projectRec)
+	pdf := []byte("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n")
+	original := strings.Repeat("名", 70) + ".pdf"
+	upload := projectNoteUploadBytes(t, router, project.ID, "wxfile://no-suffix", pdf, original, "", "")
+	if upload.Code != http.StatusOK {
+		t.Fatalf("long name upload = %d %s", upload.Code, upload.Body.String())
+	}
+	media := projectNoteData[tracking.ProjectNoteMedia](t, upload)
+	expected := strings.Repeat("名", 65) + ".pdf"
+	if media.Asset.Title != expected || len(media.Asset.Title) != 199 {
+		t.Fatalf("long title = %q (%d bytes)", media.Asset.Title, len(media.Asset.Title))
+	}
 }
 
 func projectNoteDOCX(t *testing.T) []byte {

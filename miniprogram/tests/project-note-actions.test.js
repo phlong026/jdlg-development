@@ -99,14 +99,29 @@ test('project note menu follows graphic notes and exposes permission states', ()
   ]);
   assert.equal(menu.find(item => item.key === 'copy').disabled, false);
   assert.equal(menu.find(item => item.key === 'delete').danger, true);
+  assert.equal(menu.find(item => item.key === 'share').disabled, true);
+  assert.equal(menu.find(item => item.key === 'link').disabled, true);
 
   assert.deepEqual(JSON.parse(JSON.stringify(module.exports.buildProjectNoteMenu({ ...state, workbenchCanManage: false }).map(item => item.key))), [
     'share', 'text', 'images', 'link',
   ]);
+  const sendable = module.exports.buildProjectNoteMenu({ ...state, noteSendReady: true });
+  assert.equal(sendable.find(item => item.key === 'share').disabled, false);
+  assert.equal(sendable.find(item => item.key === 'link').disabled, false);
   const noExtras = module.exports.buildProjectNoteMenu({ ...state, noteMedia: [], noteBody: '', activeShare: null, frozenVersion: null });
   for (const key of ['collection', 'poster', 'settings', 'images', 'text', 'share', 'link', 'word']) {
     assert.ok(!noExtras.some(item => item.key === key), key);
   }
+});
+
+test('note copy text parses only declared structured bodies', () => {
+  const module = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/project-note-actions.js'), 'utf8'), {
+    module, exports: module.exports, Object, String, Boolean, Array, JSON,
+  });
+  assert.equal(module.exports.noteReadableText('报价', '[120, 240]', 'plain'), '报价\n\n[120, 240]');
+  assert.equal(module.exports.noteReadableText('方案', '{"schema":1,"blocks":[{"text":"外墙"}]}', 'article_v2'), '方案\n\n外墙');
+  assert.equal(module.exports.noteReadableText('方案', '[broken', 'article_v2'), '方案\n\n[broken');
 });
 
 test('chat callbacks are judged by entry, returned type and safe basename', async () => {
@@ -293,4 +308,69 @@ test('cancelled source and chat pickers release the media picker lock', async ()
   pickers[1].success({ tempFiles: [{ tempFilePath: '/tmp/reopened.jpg', fileType: 'image', size: 1 }] });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(page._mediaPicker, null);
+});
+
+test('dedicated document picker reuses chat normalization, upload name and cancellation lock', async () => {
+  const uploads = [];
+  const page = pageHarness({
+    uploadProjectNoteMedia: async (_projectID, filePath, originalName) => {
+      uploads.push([filePath, originalName]);
+      return { media_id: 'doc-one', kind: 'document', mime: 'application/pdf', title: originalName };
+    },
+  }, {
+    chooseMessageFile: options => options.success({
+      tempFiles: [{ path: '/tmp/wxfile://no-suffix', type: 'file', name: '../../聊天记录/方案.pdf', size: 1024 }],
+    }),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ selectedProject: { project_id: 'project-one' }, note: { note_id: 'note-one', revision: 1 } });
+  await page.chooseNoteDocument();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(uploads, [['/tmp/wxfile://no-suffix', '方案.pdf']]);
+  assert.equal(page.data.noteMedia[0].kind, 'document');
+  assert.equal(page._mediaPicker, null);
+
+  const cancelPage = pageHarness({}, {
+    chooseMessageFile: options => options.fail({ errMsg: 'chooseMessageFile:fail cancel' }),
+  });
+  cancelPage._visible = true; cancelPage._token = 'session-token'; cancelPage._epoch = 1;
+  cancelPage.setData({ selectedProject: { project_id: 'project-one' } });
+  cancelPage.chooseNoteDocument();
+  assert.equal(cancelPage._mediaPicker, null);
+  assert.match(cancelPage.data.notice, /已取消/);
+  cancelPage.chooseNoteDocument();
+});
+
+test('note send actions follow the current send gate and never copy a stale token', async () => {
+  const copied = [];
+  const note = { note_id: 'note-one', revision: 2, project_id: 'project-one', title: '方案', body: '正文', body_format: 'plain', media_ids: [] };
+  const version = {
+    note_id: note.note_id, revision: note.revision, project_id: note.project_id,
+    title: note.title, body: note.body, body_format: note.body_format, cover: null, media: [],
+    project_snapshot: { name: '', location: '', building_area: 0, floors: 0, style: '' },
+  };
+  const state = {
+    selectedProject: { project_id: 'project-one', name: '', owner_id: 'owner-a' },
+    owners: ['owner-a'], workbenchCanManage: true, note, frozenVersion: version,
+    activeShare: { share_id: 'share-one', version_id: version.version_id, share_token: 'current-token' },
+    noteTitle: note.title, noteBody: note.body, noteSendReady: true,
+  };
+  const page = pageHarness({}, { setClipboardData: options => copied.push(options.data) });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData(state);
+  page.openNoteMore();
+  assert.equal(page.data.noteMenu.find(item => item.key === 'share').disabled, false);
+  assert.equal(page.data.noteMenu.find(item => item.key === 'link').disabled, false);
+  await page.selectProjectNoteMenu({ currentTarget: { dataset: { key: 'link', token: 'current-token' } } });
+  assert.deepEqual(copied, ['pages/projectnoteview/projectnoteview?pns=current-token']);
+
+  page.setData({ ...state, noteBody: '新的修改', noteSendReady: false });
+  page.closeNoteMore();
+  page.openNoteMore();
+  assert.equal(page.data.noteMenuOpen, true);
+  assert.equal(page.data.noteMenu.find(item => item.key === 'share').disabled, true);
+  assert.equal(page.data.noteMenu.find(item => item.key === 'link').disabled, true);
+  await page.selectProjectNoteMenu({ currentTarget: { dataset: { key: 'link', token: 'current-token' } } });
+  assert.equal(JSON.stringify(page.onShareAppMessage({ target: { dataset: { kind: 'note-send', token: 'current-token' } } })), '{}');
+  assert.deepEqual(copied, ['pages/projectnoteview/projectnoteview?pns=current-token']);
 });

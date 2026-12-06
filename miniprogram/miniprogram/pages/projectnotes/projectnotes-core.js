@@ -2066,11 +2066,14 @@ Page({
     const noteMenuOpen = !this.data.noteMenuOpen;
     this.setData({
       noteMenuOpen,
-      noteMenu: noteMenuOpen ? buildProjectNoteMenu(this.data) : [],
+      noteMenu: noteMenuOpen ? buildProjectNoteMenu({ ...this.data, noteSendReady: this.noteSendCurrent() }) : [],
     });
   },
   closeNoteMore() { if (!this.data.noteActionBusy) this.setData({ noteMenuOpen: false, noteMenu: [] }); },
   keepNoteMenuOpen() {},
+  unavailableNoteAction(label) {
+    wx.showToast({ title: `${label || '该操作'}当前不可用`, icon: 'none' });
+  },
   async selectProjectNoteMenu(event) {
     const key = String(event.currentTarget.dataset.key || '');
     const item = this.data.noteMenu.find(entry => entry.key === key);
@@ -2083,11 +2086,11 @@ Page({
     if (key === 'text') return this.copyProjectNoteText();
     if (key === 'images') return this.saveProjectNoteImages();
     if (key === 'word') return this.exportProjectNoteWord();
-    if (key === 'link') return this.copySharePath();
+    if (key === 'link') return this.copyProjectNoteShareLink(event);
     if (key === 'delete') return this.deleteProjectNote();
   },
   copyProjectNoteText() {
-    const text = noteReadableText(this.data.noteTitle, this.data.noteBody);
+    const text = noteReadableText(this.data.noteTitle, this.data.noteBody, this.data.note && this.data.note.body_format);
     if (!text) return;
     wx.setClipboardData({ data: text, fail: () => wx.showToast({ title: '文案未能复制，请重试', icon: 'none' }) });
   },
@@ -2811,24 +2814,24 @@ Page({
       && (this._protectedGeneration || 0) === picker.generation
       && !!this.data.selectedProject && this.data.selectedProject.project_id === picker.projectID
       && this.currentDraftInstanceID() === picker.instanceID;
-    wx.chooseMessageFile({
-      count: 5, type: 'file', extension: ['pdf', 'docx', 'pptx'],
-      success: result => {
-        if (this._mediaPicker !== picker) return;
+    const pickerOwned = () => this._mediaPicker === picker;
+    const pickerFeedback = feedback => {
+      if (pickerValid()) this.setData(feedback);
+    };
+    try {
+      pickProjectNoteUpload(wx, 4, pickerOwned, files => {
         release();
         if (!pickerValid() || this.data.busy || this.data.historyMode || this.data.bodyReadOnly) return;
-        const files = (result.tempFiles || []).map(file => ({ ...file, fileType: 'document', tempFilePath: file.path || file.tempFilePath }));
         this.uploadNoteMedia(files);
-      },
-      fail: error => {
-        if (this._mediaPicker !== picker) return;
+      }, (error, permissionDenied, cancelled) => {
         release();
-        if (!pickerValid()) return;
-        const message = String(error && (error.errMsg || error.message) || '');
-        if (/cancel/i.test(message)) this.setData({ notice: '已取消，原内容保持不变。', error: '' });
-        else this.setData({ error: '文档选择失败，请重试。', notice: '' });
-      },
-    });
+        if (cancelled) pickerFeedback({ notice: '已取消，原内容保持不变。', error: '', mediaPermissionDenied: false });
+        else if (error) pickerFeedback({ error: String(error), notice: '', mediaPermissionDenied: permissionDenied === true });
+      });
+    } catch (_) {
+      release();
+      pickerFeedback({ error: '文档选择失败，请稍后重新选择。', notice: '' });
+    }
   },
   chooseNoteMedia() {
     const project = this.data.selectedProject;
@@ -3307,6 +3310,13 @@ Page({
     }
   },
   copySharePath() { const token = this.data.activeShare && this.data.activeShare.share_token; if (token) wx.setClipboardData({ data: 'pages/projectnoteview/projectnoteview?pns=' + encodeURIComponent(token) }); },
+  copyProjectNoteShareLink(event) {
+    if (!this.noteSendCurrent()) return;
+    const currentToken = String(this.data.activeShare && this.data.activeShare.share_token || '');
+    const requestedToken = String(event && event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.token || '');
+    if (!currentToken || requestedToken !== currentToken) return;
+    wx.setClipboardData({ data: 'pages/projectnoteview/projectnoteview?pns=' + encodeURIComponent(currentToken) });
+  },
   openSharePreview() { const token = this.data.activeShare && this.data.activeShare.share_token; if (token) wx.navigateTo({ url: '/pages/projectnoteview/projectnoteview?pns=' + encodeURIComponent(token) }); },
   async resolveProjectNoteFeedback() {
     if (!this.data.feedbackID || !this.data.feedbackReply || this.data.busy) return;

@@ -17,25 +17,28 @@ function buildProjectNoteMenu(state) {
   const hasShare = !!(value.activeShare && value.activeShare.share_token);
   const hasVersion = !!(value.frozenVersion && value.frozenVersion.version_id);
   const busy = !!value.busy || !!value.noteActionBusy;
+  const canSend = !!value.noteSendReady;
   const menu = [];
-  if (hasShare) menu.push({ key: 'share', disabled: busy });
+  if (hasShare) menu.push({ key: 'share', disabled: busy || !canSend });
   if (canManage && note) menu.push({ key: 'edit', disabled: busy });
   if (canManage && note) menu.push({ key: 'copy', disabled: busy });
   if (text) menu.push({ key: 'text', disabled: busy, divider: true });
   if (images.length) menu.push({ key: 'images', disabled: busy });
   if (canManage && hasVersion) menu.push({ key: 'word', disabled: busy });
-  if (hasShare) menu.push({ key: 'link' });
+  if (hasShare) menu.push({ key: 'link', disabled: busy || !canSend });
   if (canManage && note) menu.push({ key: 'delete', disabled: busy, danger: true });
   return menu.map(item => Object.assign({ label: labels[item.key], icon: item.key }, item));
 }
 
-function noteReadableText(title, body) {
+function noteReadableText(title, body, bodyFormat) {
   const raw = String(body || '').trim();
   let readable = raw;
-  if (/^\s*[\[{]/.test(raw)) {
+  if (String(bodyFormat || '') === 'article_v2') {
     try {
       const document = JSON.parse(raw);
-      readable = (document && document.blocks || []).map(block => block.text || (block.items || []).join('\n') || '').filter(Boolean).join('\n\n');
+      if (document && Array.isArray(document.blocks)) {
+        readable = document.blocks.map(block => block.text || (block.items || []).join('\n') || '').filter(Boolean).join('\n\n');
+      }
     } catch (_) { readable = raw; }
   }
   return [String(title || '').trim(), readable].filter(Boolean).join('\n\n');
