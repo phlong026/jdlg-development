@@ -847,6 +847,7 @@ type projectNoteCommentAuthorEnvelope struct {
 			Avatar   string `json:"avatar"`
 		} `json:"author"`
 		Feedbacks []struct {
+			Text   string `json:"text"`
 			Author struct {
 				Nickname string `json:"nickname"`
 				Avatar   string `json:"avatar"`
@@ -880,8 +881,12 @@ func TestProjectNoteSharedViewAndFeedbackCarryCommentAuthors(t *testing.T) {
 	if view.Code != http.StatusOK || json.Unmarshal(view.Body.Bytes(), &viewOut) != nil || len(viewOut.Data.Feedbacks) != 2 {
 		t.Fatalf("shared view = %d %s", view.Code, view.Body.String())
 	}
-	// 视图里的评论按时间倒序：102 没有资料，101 有昵称和头像。
-	if viewOut.Data.Feedbacks[0].Author.Nickname != "微信用户" || viewOut.Data.Feedbacks[1].Author.Nickname != "张女士" || viewOut.Data.Feedbacks[1].Author.Avatar != "https://public.example/member.png" {
+	// 夹具里的时钟不走，两条评论时间相同，先后取决于随机的记录编号，所以按内容找而不是按下标。
+	authors := map[string][2]string{}
+	for _, feedback := range viewOut.Data.Feedbacks {
+		authors[feedback.Text] = [2]string{feedback.Author.Nickname, feedback.Author.Avatar}
+	}
+	if authors["门厅再优化一下"] != [2]string{"张女士", "https://public.example/member.png"} || authors["整体很喜欢"] != [2]string{"微信用户", ""} {
 		t.Fatalf("comment authors in view = %s", view.Body.String())
 	}
 	// 作者只在出口补，不写进存储的反馈记录。
