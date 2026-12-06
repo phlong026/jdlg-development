@@ -25,7 +25,7 @@ func TestProjectNoteHistoryPagesStableBoundedFactsAndSummarizesVersions(t *testi
 	if err := s.ProjectNoteSetConfirmer(ctx, designer, project.ID, 101); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ProjectNoteConfirmShare(ctx, share.Token, 101, "history-confirmation-1"); err != nil {
+	if _, err := s.ProjectNoteConfirmShare(ctx, share.Token, 101, "history-confirmation-1", share.VersionID); err != nil {
 		t.Fatal(err)
 	}
 	updated, err := s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "二版", Body: "当前方案", BodyFormat: "plain"}, note.Revision)
@@ -123,15 +123,15 @@ func TestProjectNoteSharedHistoryStaysOnInvitedVersionAndRechecksPermission(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondShare, err := s.ProjectNoteCreateShare(ctx, designer, secondVersion.ID, s.Now().Add(time.Hour), "shared-history-share-2")
+	secondShare, err := s.ProjectNoteCreateLiveShare(ctx, designer, secondVersion.ID, s.Now().Add(time.Hour), "shared-history-share-2")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.ProjectNoteAddFeedback(ctx, secondShare.Token, 101, "二版反馈", "shared-history-3"); err != nil {
+	if _, err = s.ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx, secondShare.Token, 101, "二版反馈", "", "shared-history-3", &secondVersion.ID); err != nil {
 		t.Fatal(err)
 	}
 
-	page, err := s.ProjectNoteSharedHistory(ctx, firstShare.Token, 101, ProjectNoteHistoryFeedbacks, 1, "")
+	page, err := s.ProjectNoteSharedHistory(ctx, firstShare.Token, 101, ProjectNoteHistoryFeedbacks, 1, "", firstVersion.ID)
 	if err != nil || len(page.Feedbacks) != 1 || page.Feedbacks[0].VersionID != firstVersion.ID || page.NextCursor == "" {
 		t.Fatalf("shared page = %#v err=%v", page, err)
 	}
@@ -139,14 +139,61 @@ func TestProjectNoteSharedHistoryStaysOnInvitedVersionAndRechecksPermission(t *t
 	if err = s.ProjectNoteRevokeMember(ctx, designer, project.ID, 101); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.ProjectNoteSharedHistory(ctx, firstShare.Token, 101, ProjectNoteHistoryFeedbacks, 1, page.NextCursor); err != nil {
+	if _, err = s.ProjectNoteSharedHistory(ctx, firstShare.Token, 101, ProjectNoteHistoryFeedbacks, 1, page.NextCursor, firstVersion.ID); err != nil {
 		t.Fatalf("valid share history rejected after membership revoke: %v", err)
 	}
 	if err = s.ProjectNoteRevokeShare(ctx, designer, firstShare.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.ProjectNoteSharedHistory(ctx, firstShare.Token, 101, ProjectNoteHistoryFeedbacks, 1, page.NextCursor); err == nil {
+	if _, err = s.ProjectNoteSharedHistory(ctx, firstShare.Token, 101, ProjectNoteHistoryFeedbacks, 1, page.NextCursor, firstVersion.ID); err == nil {
 		t.Fatal("shared history cursor survived revoked share")
+	}
+}
+
+func TestProjectNoteSharedHistoryQueriesExactlyDisplayedVersion(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	_, note, firstVersion, liveShare := seedProjectNote(t, s, designer, 101)
+	if _, err := s.ProjectNoteAddFeedback(ctx, liveShare.Token, 101, "首版协作", "display-history-first"); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := s.ProjectNoteSaveNote(ctx, designer, firstVersion.NoteID, ProjectNoteDraft{Title: "二版", Body: "二版正文", BodyFormat: "plain"}, note.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondVersion, err := s.ProjectNoteFreezeVersion(ctx, designer, firstVersion.NoteID, updated.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondLiveShare, err := s.ProjectNoteCreateLiveShare(ctx, designer, secondVersion.ID, s.Now().Add(time.Hour), "display-history-live-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx, secondLiveShare.Token, 101, "二版协作", "", "display-history-second", &secondVersion.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	page, err := s.ProjectNoteSharedHistory(ctx, liveShare.Token, 101, ProjectNoteHistoryFeedbacks, 10, "", firstVersion.ID)
+	if err != nil || len(page.Feedbacks) != 1 || page.Feedbacks[0].VersionID != firstVersion.ID || page.Feedbacks[0].Text != "首版协作" {
+		t.Fatalf("V1 history page = %#v err=%v", page, err)
+	}
+	if _, err = s.ProjectNoteSharedHistory(ctx, secondLiveShare.Token, 101, ProjectNoteHistoryFeedbacks, 10, "", secondVersion.ID); err != nil {
+		t.Fatalf("V2 exact history query failed: %v", err)
+	}
+	otherProject, err := s.ProjectNoteCreateProject(ctx, designer, ProjectNoteProjectInput{Name: "其他项目", Owner: "owner-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherNote, err := s.ProjectNoteCreateNote(ctx, designer, otherProject.ID, ProjectNoteDraft{Title: "其他", Body: "其他", BodyFormat: "plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherVersion, err := s.ProjectNoteFreezeVersion(ctx, designer, otherNote.ID, otherNote.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectNoteSharedHistory(ctx, secondLiveShare.Token, 101, ProjectNoteHistoryFeedbacks, 10, "", otherVersion.ID); err == nil {
+		t.Fatal("history query crossed the shared note boundary")
 	}
 }
 

@@ -19,6 +19,7 @@ const (
 	projectNoteShareKind              = "note_share"
 	projectNoteFeedbackKind           = "note_feedback"
 	projectNoteFeedbackResolutionKind = "note_feedback_resolution"
+	projectNoteLiveLinkKind           = "note_live_link"
 	projectNoteConfirmKind            = "note_confirm"
 	projectNoteOpenKind               = "note_open"
 	ProjectNoteNoticeRoute            = "project_note_share"
@@ -197,6 +198,8 @@ type ProjectNoteShare struct {
 	ID        string    `json:"share_id"`
 	ProjectID string    `json:"project_id"`
 	VersionID string    `json:"version_id"`
+	NoteID    string    `json:"note_id,omitempty"`
+	Live      bool      `json:"is_live,omitempty"`
 	SharerID  int64     `json:"sharer_id"`
 	ExpiresAt time.Time `json:"expires_at"`
 	Revoked   bool      `json:"revoked"`
@@ -213,7 +216,15 @@ type projectNoteShareRecord struct {
 type projectNoteShareRequest struct {
 	ShareRecordID string    `json:"share_record_id"`
 	VersionID     string    `json:"version_id"`
+	Mode          string    `json:"mode,omitempty"`
 	ExpiresAt     time.Time `json:"expires_at"`
+}
+
+type projectNoteLiveLink struct {
+	ShareID   string    `json:"share_id"`
+	NoteID    string    `json:"note_id"`
+	VersionID string    `json:"version_id"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type ProjectNoteShareView struct {
@@ -233,6 +244,7 @@ type ProjectNoteFeedback struct {
 	VersionID    string    `json:"version_id"`
 	ShareID      string    `json:"share_id"`
 	ActorID      int64     `json:"actor_id"`
+	OperationID  string    `json:"operation_id,omitempty"`
 	Text         string    `json:"text"`
 	Satisfaction string    `json:"satisfaction,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
@@ -267,6 +279,29 @@ type projectNoteConfirmationRequest struct {
 	ProjectID      string `json:"project_id"`
 	VersionID      string `json:"version_id"`
 	ActorID        int64  `json:"actor_id"`
+	OperationID    string `json:"operation_id,omitempty"`
+}
+
+type ProjectNoteInteractionIdentity struct {
+	ActorID     int64  `json:"actor_id"`
+	OperationID string `json:"operation_id"`
+}
+
+func projectNoteRequireInteractionIdentity(live bool, actor int64, identity *ProjectNoteInteractionIdentity) (ProjectNoteInteractionIdentity, error) {
+	var zero ProjectNoteInteractionIdentity
+	if !live {
+		if identity != nil && (identity.ActorID != 0 || identity.OperationID != "") {
+			return *identity, nil
+		}
+		return zero, nil
+	}
+	if identity == nil || identity.ActorID <= 0 || !validID(identity.OperationID) {
+		return zero, fail(400, "实时链接操作必须携带账号与尝试标识")
+	}
+	if identity.ActorID != actor {
+		return zero, fail(403, "操作身份与登录账号不一致")
+	}
+	return *identity, nil
 }
 
 type ProjectNoteOpenFact struct {
@@ -276,6 +311,7 @@ type ProjectNoteOpenFact struct {
 	VersionID      string    `json:"version_id"`
 	ShareID        string    `json:"share_id"`
 	ActorID        int64     `json:"actor_id"`
+	OperationID    string    `json:"operation_id,omitempty"`
 	ActualSharerID int64     `json:"actual_sharer_id"`
 	Notify         bool      `json:"notify"`
 	OpenedAt       time.Time `json:"opened_at"`
@@ -1025,13 +1061,32 @@ func (s *Service) ProjectNoteSaveNote(ctx context.Context, scope Scope, noteID s
 			return err
 		}
 		if !hasCurrent || current.NoteID != note.ID {
+			hasLiveShare, err := projectNoteHasActiveLiveShare(r, project, note.ID, s.Now())
+			if err != nil {
+				return err
+			}
+			if hasLiveShare {
+				_, err = s.projectNoteLiveFreezeVersionIn(r, project, note.ID, note.Revision)
+				return err
+			}
 			return nil
 		}
-		project.CurrentVersionID = current.ID
-		project.Status = ProjectNoteProjectStatusRevising
-		project.Revision++
-		project.UpdatedAt = note.UpdatedAt
-		return r.Put(projectNoteRecord(projectNoteProjectKind, project.ID, project.Owner, project.UpdatedAt, project, projectNoteActorKey(project.DesignerID), "", project.ID, ""))
+		hasLiveShare, err := projectNoteHasActiveLiveShare(r, project, note.ID, s.Now())
+		if err != nil {
+			return err
+		}
+		if !hasLiveShare {
+			project.CurrentVersionID = current.ID
+			project.Status = ProjectNoteProjectStatusRevising
+			project.Revision++
+			project.UpdatedAt = note.UpdatedAt
+			if err = r.Put(projectNoteRecord(projectNoteProjectKind, project.ID, project.Owner, project.UpdatedAt, project, projectNoteActorKey(project.DesignerID), "", project.ID, "")); err != nil {
+				return err
+			}
+			return nil
+		}
+		_, err = s.projectNoteLiveFreezeVersionIn(r, project, note.ID, note.Revision)
+		return err
 	})
 	return out, err
 }
@@ -1084,12 +1139,8 @@ func projectNoteSnapshotAssets(r Repository, projectID, owner string, draft Proj
 	return cover, media, nil
 }
 
-func (s *Service) projectNoteFreezeVersionIn(r Repository, scope Scope, noteID string, expectedRevision int) (ProjectNoteVersion, error) {
+func projectNoteBuildVersionSnapshot(r Repository, project ProjectNoteProject, noteID string, expectedRevision int, now time.Time) (ProjectNoteVersion, error) {
 	note, err := projectNoteRequired[ProjectNote](r, projectNoteKind, noteID, "项目笔记不存在")
-	if err != nil {
-		return ProjectNoteVersion{}, err
-	}
-	project, err := s.projectNoteManaged(r, scope, note.ProjectID)
 	if err != nil {
 		return ProjectNoteVersion{}, err
 	}
@@ -1103,7 +1154,6 @@ func (s *Service) projectNoteFreezeVersionIn(r Repository, scope Scope, noteID s
 	if err != nil {
 		return ProjectNoteVersion{}, err
 	}
-	now := s.Now().UTC()
 	out := ProjectNoteVersion{
 		ID: opaque(), ProjectID: project.ID, NoteID: note.ID, Revision: note.Revision,
 		Title: note.Title, Body: note.Body, BodyFormat: note.BodyFormat,
@@ -1113,8 +1163,69 @@ func (s *Service) projectNoteFreezeVersionIn(r Repository, scope Scope, noteID s
 		},
 		Cover: cover, Media: media, FrozenAt: now,
 	}
-	if err = r.Insert(projectNoteRecord(projectNoteVersionKind, out.ID, project.Owner, now, out, projectNoteActorKey(project.DesignerID), project.ID, note.ID, "")); err != nil {
-		return out, err
+	return out, nil
+}
+
+func (s *Service) projectNoteVersionSnapshot(r Repository, project ProjectNoteProject, noteID string, expectedRevision int) (ProjectNoteVersion, ProjectNoteProject, ProjectNote, error) {
+	note, err := projectNoteRequired[ProjectNote](r, projectNoteKind, noteID, "项目笔记不存在")
+	if err != nil {
+		return ProjectNoteVersion{}, project, ProjectNote{}, err
+	}
+	out, err := projectNoteBuildVersionSnapshot(r, project, noteID, expectedRevision, s.Now().UTC())
+	if err != nil {
+		return ProjectNoteVersion{}, project, note, err
+	}
+	return out, project, note, nil
+}
+
+func (s *Service) projectNoteInsertVersion(r Repository, project ProjectNoteProject, version ProjectNoteVersion) error {
+	return r.Insert(projectNoteRecord(projectNoteVersionKind, version.ID, project.Owner, version.FrozenAt, version, projectNoteActorKey(project.DesignerID), project.ID, version.NoteID, ""))
+}
+
+func (s *Service) projectNoteLiveFreezeVersionIn(r Repository, project ProjectNoteProject, noteID string, expectedRevision int) (ProjectNoteVersion, error) {
+	out, project, _, err := s.projectNoteVersionSnapshot(r, project, noteID, expectedRevision)
+	if err != nil {
+		return ProjectNoteVersion{}, err
+	}
+	now := s.Now().UTC()
+	if err = projectNoteRequireLiveShareQuota(r, project, now); err != nil {
+		return ProjectNoteVersion{}, err
+	}
+	if err = s.projectNoteInsertVersion(r, project, out); err != nil {
+		return ProjectNoteVersion{}, err
+	}
+	if s.projectNoteLiveSharingEnabled() {
+		if err = projectNoteAdvanceLiveLinks(r, project, out, now); err != nil {
+			return ProjectNoteVersion{}, err
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) projectNoteFreezeVersionIn(r Repository, scope Scope, noteID string, expectedRevision int) (ProjectNoteVersion, error) {
+	note, err := projectNoteRequired[ProjectNote](r, projectNoteKind, noteID, "项目笔记不存在")
+	if err != nil {
+		return ProjectNoteVersion{}, err
+	}
+	project, err := s.projectNoteManaged(r, scope, note.ProjectID)
+	if err != nil {
+		return ProjectNoteVersion{}, err
+	}
+	out, project, note, err := s.projectNoteVersionSnapshot(r, project, noteID, expectedRevision)
+	if err != nil {
+		return ProjectNoteVersion{}, err
+	}
+	now := out.FrozenAt
+	if err = projectNoteRequireLiveShareQuota(r, project, now); err != nil {
+		return ProjectNoteVersion{}, err
+	}
+	if err = s.projectNoteInsertVersion(r, project, out); err != nil {
+		return ProjectNoteVersion{}, err
+	}
+	if s.projectNoteLiveSharingEnabled() {
+		if err = projectNoteAdvanceLiveLinks(r, project, out, now); err != nil {
+			return out, err
+		}
 	}
 	project.CurrentVersionID = out.ID
 	project.Status = ProjectNoteProjectStatusRevising
@@ -1137,6 +1248,17 @@ func (s *Service) ProjectNoteFreezeVersion(ctx context.Context, scope Scope, not
 }
 
 func (s *Service) ProjectNoteCreateShare(ctx context.Context, scope Scope, versionID string, expiry time.Time, key string) (ProjectNoteShare, error) {
+	return s.projectNoteCreateShare(ctx, scope, versionID, expiry, key, false)
+}
+
+func (s *Service) ProjectNoteCreateLiveShare(ctx context.Context, scope Scope, versionID string, expiry time.Time, key string) (ProjectNoteShare, error) {
+	if err := s.projectNoteRequireLiveSharingEnabled(); err != nil {
+		return ProjectNoteShare{}, err
+	}
+	return s.projectNoteCreateShare(ctx, scope, versionID, expiry, key, true)
+}
+
+func (s *Service) projectNoteCreateShare(ctx context.Context, scope Scope, versionID string, expiry time.Time, key string, live bool) (ProjectNoteShare, error) {
 	var out ProjectNoteShare
 	if !validID(key) || !expiry.After(s.Now()) {
 		return out, fail(400, "分享有效期或幂等标识无效")
@@ -1156,7 +1278,11 @@ func (s *Service) ProjectNoteCreateShare(ctx context.Context, scope Scope, versi
 			if getErr != nil {
 				return getErr
 			}
-			if request.VersionID != versionID || !request.ExpiresAt.Equal(expiry.UTC()) {
+			requestMode := request.Mode
+			if requestMode == "" {
+				requestMode = projectNoteShareModeName(record.Live)
+			}
+			if request.VersionID != versionID || requestMode != projectNoteShareModeName(live) || !request.ExpiresAt.Equal(expiry.UTC()) {
 				return fail(409, "分享幂等标识已用于其他请求")
 			}
 			out = record.ProjectNoteShare
@@ -1165,14 +1291,31 @@ func (s *Service) ProjectNoteCreateShare(ctx context.Context, scope Scope, versi
 		} else if !errors.Is(readErr, ErrNotFound) {
 			return readErr
 		}
+		if err = projectNoteRequireActive(r, version.NoteID); err != nil {
+			return err
+		}
+		if live {
+			if err = projectNoteRequireLiveShareQuota(r, project, s.Now()); err != nil {
+				return err
+			}
+		}
 		token, now := opaque(), s.Now().UTC()
 		recordID := hash(token)
-		stored := projectNoteShareRecord{ProjectNoteShare: ProjectNoteShare{ID: opaque(), ProjectID: project.ID, VersionID: version.ID, SharerID: scope.Actor, ExpiresAt: expiry.UTC(), CreatedAt: now}, TokenHash: recordID}
+		stored := projectNoteShareRecord{ProjectNoteShare: ProjectNoteShare{ID: opaque(), ProjectID: project.ID, VersionID: version.ID, NoteID: version.NoteID, Live: live, SharerID: scope.Actor, ExpiresAt: expiry.UTC(), CreatedAt: now}, TokenHash: recordID}
 		if err = r.Insert(projectNoteRecord(projectNoteShareKind, recordID, project.Owner, now, stored, projectNoteActorKey(scope.Actor), project.ID, version.ID, stored.ID)); err != nil {
 			return err
 		}
-		if err = r.Insert(projectNoteRecord(projectNoteShareKind, requestID, project.Owner, now, projectNoteShareRequest{ShareRecordID: recordID, VersionID: versionID, ExpiresAt: expiry.UTC()}, projectNoteActorKey(scope.Actor), "", version.ID, "")); err != nil {
+		if err = r.Insert(projectNoteRecord(projectNoteShareKind, requestID, project.Owner, now, projectNoteShareRequest{ShareRecordID: recordID, VersionID: versionID, Mode: projectNoteShareModeName(live), ExpiresAt: expiry.UTC()}, projectNoteActorKey(scope.Actor), "", version.ID, "")); err != nil {
 			return err
+		}
+		if live {
+			liveVersionID, err := projectNoteLiveVersionIDAtShareCreation(r, project, version)
+			if err != nil {
+				return err
+			}
+			if err = projectNoteInsertLiveLink(r, project, stored.ProjectNoteShare, now, liveVersionID); err != nil {
+				return err
+			}
 		}
 		out = stored.ProjectNoteShare
 		out.Token = token
@@ -1196,6 +1339,24 @@ func projectNoteShareByID(r Repository, owner, shareID string) (Record, projectN
 	return rows[0], share, nil
 }
 
+func projectNoteResolveLegacyShareNote(r Repository, project ProjectNoteProject, share ProjectNoteShare) (string, error) {
+	if share.NoteID != "" || share.Live {
+		return share.NoteID, nil
+	}
+	var version ProjectNoteVersion
+	if err := projectNoteRequiredVersion(r, project, share.VersionID, &version); err != nil {
+		return "", err
+	}
+	return version.NoteID, nil
+}
+
+func projectNoteShareModeName(live bool) string {
+	if live {
+		return "live"
+	}
+	return "fixed"
+}
+
 func (s *Service) ProjectNoteRevokeShare(ctx context.Context, scope Scope, shareID string) error {
 	if err := s.authorized(scope); err != nil {
 		return err
@@ -1212,6 +1373,9 @@ func (s *Service) ProjectNoteRevokeShare(ctx context.Context, scope Scope, share
 			}
 			project, err := s.projectNoteManaged(r, scope, share.ProjectID)
 			if err != nil {
+				return err
+			}
+			if err = r.Remove(projectNoteLiveLinkKind, projectNoteLiveLinkID(share.NoteID, share.ID)); err != nil && !errors.Is(err, ErrNotFound) {
 				return err
 			}
 			share.Revoked = true
@@ -1247,15 +1411,41 @@ func (s *Service) projectNoteReadShareIn(ctx context.Context, r Repository, toke
 	if err = s.projectNoteGrant(ctx, r, project); err != nil {
 		return out, share, err
 	}
-	version, err := decode[ProjectNoteVersion](r, projectNoteVersionKind, share.VersionID)
-	if err != nil {
-		return out, share, err
+	var version ProjectNoteVersion
+	if share.NoteID == "" && !share.Live {
+		share.NoteID, err = projectNoteResolveLegacyShareNote(r, project, share.ProjectNoteShare)
+		if err != nil {
+			return out, share, err
+		}
 	}
-	if version.ProjectID != project.ID {
+	liveEnabled := s.projectNoteLiveSharingEnabled()
+	if share.Live {
+		if err = projectNoteRequireActive(r, share.NoteID); err != nil {
+			return out, share, err
+		}
+		if liveEnabled {
+			version, err = projectNoteLatestLiveVersion(r, project, share.ProjectNoteShare)
+			if err != nil {
+				return out, share, err
+			}
+		} else {
+			if err = projectNoteRequiredVersion(r, project, share.VersionID, &version); err != nil {
+				return out, share, err
+			}
+		}
+	} else {
+		if err = projectNoteRequiredVersion(r, project, share.VersionID, &version); err != nil {
+			return out, share, err
+		}
+	}
+	if version.ProjectID != project.ID || version.NoteID != share.NoteID || (!liveEnabled || !share.Live) && version.ID != share.VersionID {
 		return out, share, ErrUnavailable
 	}
 	publicShare := share.ProjectNoteShare
 	publicShare.Token = ""
+	if !liveEnabled {
+		publicShare.Live = false
+	}
 	out = ProjectNoteShareView{Project: project, Share: publicShare, Version: version}
 	return out, share, nil
 }
@@ -1324,15 +1514,54 @@ func (s *Service) ProjectNoteReadShare(ctx context.Context, token string, actor 
 	return out, err
 }
 
+func projectNoteExpectedVersionID(expectedVersionID *string) (string, error) {
+	if expectedVersionID == nil {
+		return "", nil
+	}
+	if !validID(*expectedVersionID) {
+		return "", fail(400, "展示版本标识无效")
+	}
+	return *expectedVersionID, nil
+}
+
+func ValidProjectNoteOperationID(value string) bool { return validID(value) }
+
 func (s *Service) ProjectNoteOpenShare(ctx context.Context, token string, actor int64, eventID string) (ProjectNoteOpenFact, error) {
+	return s.ProjectNoteOpenShareWithVersion(ctx, token, actor, eventID, nil)
+}
+
+func (s *Service) ProjectNoteOpenShareWithVersion(ctx context.Context, token string, actor int64, eventID string, expectedVersionID *string) (ProjectNoteOpenFact, error) {
+	identity := &ProjectNoteInteractionIdentity{ActorID: actor, OperationID: eventID}
+	return s.ProjectNoteOpenShareWithVersionAndIdentity(ctx, token, actor, eventID, expectedVersionID, identity)
+}
+
+func (s *Service) ProjectNoteOpenShareWithVersionAndIdentity(ctx context.Context, token string, actor int64, eventID string, expectedVersionID *string, identity *ProjectNoteInteractionIdentity) (ProjectNoteOpenFact, error) {
 	var out ProjectNoteOpenFact
 	if !validID(eventID) {
 		return out, fail(400, "浏览事件标识无效")
 	}
-	err := s.transaction(ctx, func(r Repository) error {
+	displayedVersionID, err := projectNoteExpectedVersionID(expectedVersionID)
+	if err != nil {
+		return out, err
+	}
+	var operation ProjectNoteInteractionIdentity
+	err = s.transaction(ctx, func(r Repository) error {
 		view, stored, err := s.projectNoteReadShareIn(ctx, r, token, actor)
 		if err != nil {
 			return err
+		}
+		if err = s.projectNoteRequireLiveInteraction(stored); err != nil {
+			return err
+		}
+		operation, err = projectNoteRequireInteractionIdentity(stored.Live, actor, identity)
+		if err != nil {
+			return err
+		}
+		if stored.Live && displayedVersionID == "" {
+			return fail(400, "实时链接回执必须绑定展示版本")
+		}
+		if displayedVersionID != "" && displayedVersionID != view.Version.ID {
+			return fail(409, "方案版本已更新，请重新打开后再提交")
 		}
 		if _, err = r.Get("deletion", projectNoteActorKey(actor)); err == nil {
 			return fail(410, "访问记录已删除")
@@ -1343,13 +1572,19 @@ func (s *Service) ProjectNoteOpenShare(ctx context.Context, token string, actor 
 			if old.ShareID != view.Share.ID || old.ActorID != actor {
 				return fail(409, "浏览事件标识已用于其他访问")
 			}
+			if stored.Live && old.OperationID != operation.OperationID {
+				return fail(409, "浏览事件尝试标识已用于其他请求")
+			}
+			if old.VersionID != view.Version.ID {
+				return fail(409, "方案版本已更新，请重新打开后再提交")
+			}
 			out = old
 			return nil
 		} else if !errors.Is(readErr, ErrNotFound) {
 			return readErr
 		}
 		now := s.Now().UTC()
-		out = ProjectNoteOpenFact{ID: eventID, ProjectID: view.Project.ID, NoteID: view.Version.NoteID, VersionID: view.Version.ID, ShareID: view.Share.ID, ActorID: actor, ActualSharerID: stored.SharerID, Notify: actor != stored.SharerID, OpenedAt: now}
+		out = ProjectNoteOpenFact{ID: eventID, ProjectID: view.Project.ID, NoteID: view.Version.NoteID, VersionID: view.Version.ID, ShareID: view.Share.ID, ActorID: actor, OperationID: operation.OperationID, ActualSharerID: stored.SharerID, Notify: actor != stored.SharerID, OpenedAt: now}
 		if err = r.Insert(projectNoteRecord(projectNoteOpenKind, eventID, view.Project.Owner, now, out, projectNoteActorKey(actor), "", view.Version.ID, view.Share.ID)); err != nil {
 			return err
 		}
@@ -1505,10 +1740,13 @@ func (s *Service) ProjectNoteNoticeEligible(ctx context.Context, eventID string,
 			}
 			return err
 		}
-		if share.Revoked || !s.Now().Before(share.ExpiresAt) || share.SharerID != recipient || share.VersionID != opened.VersionID {
+		if share.Revoked || !s.Now().Before(share.ExpiresAt) || share.SharerID != recipient {
 			return nil
 		}
-		project, err := projectNoteLoadProject(r, opened.ProjectID)
+		if share.ProjectID != opened.ProjectID {
+			return nil
+		}
+		project, err := projectNoteLoadProject(r, share.ProjectID)
 		if err != nil {
 			var missing *Error
 			if errors.As(err, &missing) && missing.Status == 404 {
@@ -1516,7 +1754,40 @@ func (s *Service) ProjectNoteNoticeEligible(ctx context.Context, eventID string,
 			}
 			return err
 		}
+		shareNoteID, err := projectNoteResolveLegacyShareNote(r, project, share.ProjectNoteShare)
+		if err != nil {
+			var missing *Error
+			if errors.As(err, &missing) && missing.Status == 404 {
+				return nil
+			}
+			return err
+		}
+		if shareNoteID == "" || opened.NoteID != shareNoteID {
+			return nil
+		}
+		if err = projectNoteRequireActive(r, shareNoteID); err != nil {
+			var missing *Error
+			if errors.As(err, &missing) && missing.Status == 404 {
+				return nil
+			}
+			return err
+		}
 		if project.Owner != notice.Owner {
+			return nil
+		}
+		if share.Live {
+			var version ProjectNoteVersion
+			if err = projectNoteRequiredVersion(r, project, opened.VersionID, &version); err != nil {
+				var missing *Error
+				if errors.As(err, &missing) && missing.Status == 404 {
+					return nil
+				}
+				return err
+			}
+			if version.NoteID != shareNoteID {
+				return nil
+			}
+		} else if share.VersionID != opened.VersionID {
 			return nil
 		}
 		if err = s.projectNoteGrant(ctx, r, project); err != nil {
@@ -1537,24 +1808,51 @@ func projectNoteValidSatisfaction(satisfaction string) bool {
 }
 
 func (s *Service) ProjectNoteAddFeedback(ctx context.Context, token string, actor int64, text, key string) (ProjectNoteFeedback, error) {
-	return s.ProjectNoteAddFeedbackWithSatisfaction(ctx, token, actor, text, "", key)
+	return s.ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx, token, actor, text, "", key, nil)
 }
 
 func (s *Service) ProjectNoteAddFeedbackWithSatisfaction(ctx context.Context, token string, actor int64, text, satisfaction, key string) (ProjectNoteFeedback, error) {
+	return s.ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx, token, actor, text, satisfaction, key, nil)
+}
+
+func (s *Service) ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx context.Context, token string, actor int64, text, satisfaction, key string, expectedVersionID *string) (ProjectNoteFeedback, error) {
+	identity := &ProjectNoteInteractionIdentity{ActorID: actor, OperationID: hash("feedback-attempt:" + key)}
+	return s.ProjectNoteAddFeedbackWithSatisfactionVersionAndIdentity(ctx, token, actor, text, satisfaction, key, expectedVersionID, identity)
+}
+
+func (s *Service) ProjectNoteAddFeedbackWithSatisfactionVersionAndIdentity(ctx context.Context, token string, actor int64, text, satisfaction, key string, expectedVersionID *string, identity *ProjectNoteInteractionIdentity) (ProjectNoteFeedback, error) {
 	var out ProjectNoteFeedback
 	text = strings.TrimSpace(text)
 	satisfaction = strings.TrimSpace(satisfaction)
 	if text == "" || len(text) > 4000 || !projectNoteValidSatisfaction(satisfaction) || !validID(key) {
 		return out, fail(400, "反馈内容或幂等标识无效")
 	}
-	err := s.transaction(ctx, func(r Repository) error {
-		view, _, err := s.projectNoteReadShareIn(ctx, r, token, actor)
+	displayedVersionID, err := projectNoteExpectedVersionID(expectedVersionID)
+	if err != nil {
+		return out, err
+	}
+	var operation ProjectNoteInteractionIdentity
+	err = s.transaction(ctx, func(r Repository) error {
+		view, storedShare, err := s.projectNoteReadShareIn(ctx, r, token, actor)
 		if err != nil {
 			return err
 		}
+		if err = s.projectNoteRequireLiveInteraction(storedShare); err != nil {
+			return err
+		}
+		operation, err = projectNoteRequireInteractionIdentity(storedShare.Live, actor, identity)
+		if err != nil {
+			return err
+		}
+		if storedShare.Live && displayedVersionID == "" {
+			return fail(400, "实时链接反馈必须绑定展示版本")
+		}
+		if displayedVersionID != "" && displayedVersionID != view.Version.ID {
+			return fail(409, "方案版本已更新，请重新打开后再提交")
+		}
 		id := hash(fmt.Sprintf("feedback:%s:%d:%s", view.Share.ID, actor, key))
 		if old, readErr := decode[ProjectNoteFeedback](r, projectNoteFeedbackKind, id); readErr == nil {
-			if old.Text != text || old.Satisfaction != satisfaction || old.VersionID != view.Version.ID {
+			if old.Text != text || old.Satisfaction != satisfaction || old.VersionID != view.Version.ID || (storedShare.Live && old.OperationID != operation.OperationID) {
 				return fail(409, "反馈幂等标识已用于其他内容")
 			}
 			out = old
@@ -1563,7 +1861,7 @@ func (s *Service) ProjectNoteAddFeedbackWithSatisfaction(ctx context.Context, to
 			return readErr
 		}
 		now := s.Now().UTC()
-		out = ProjectNoteFeedback{ID: id, ProjectID: view.Project.ID, VersionID: view.Version.ID, ShareID: view.Share.ID, ActorID: actor, Text: text, Satisfaction: satisfaction, CreatedAt: now}
+		out = ProjectNoteFeedback{ID: id, ProjectID: view.Project.ID, VersionID: view.Version.ID, ShareID: view.Share.ID, ActorID: actor, OperationID: operation.OperationID, Text: text, Satisfaction: satisfaction, CreatedAt: now}
 		if err = r.Insert(projectNoteRecord(projectNoteFeedbackKind, id, view.Project.Owner, now, out, projectNoteActorKey(actor), view.Project.ID, view.Version.ID, view.Share.ID)); err != nil {
 			return err
 		}
@@ -1655,15 +1953,42 @@ func (s *Service) projectNoteMarkCurrentVersionConfirmed(r Repository, project P
 	return r.Put(projectNoteRecord(projectNoteProjectKind, project.ID, project.Owner, at, project, projectNoteActorKey(project.DesignerID), "", project.ID, ""))
 }
 
-func (s *Service) ProjectNoteConfirmShare(ctx context.Context, token string, actor int64, key string) (ProjectNoteConfirmation, error) {
+func (s *Service) ProjectNoteConfirmShare(ctx context.Context, token string, actor int64, key, expectedVersionID string) (ProjectNoteConfirmation, error) {
+	return s.ProjectNoteConfirmShareWithVersion(ctx, token, actor, key, &expectedVersionID)
+}
+
+func (s *Service) ProjectNoteConfirmShareWithVersion(ctx context.Context, token string, actor int64, key string, expectedVersionID *string) (ProjectNoteConfirmation, error) {
+	identity := &ProjectNoteInteractionIdentity{ActorID: actor, OperationID: hash("confirm-attempt:" + key)}
+	return s.ProjectNoteConfirmShareWithVersionAndIdentity(ctx, token, actor, key, expectedVersionID, identity)
+}
+
+func (s *Service) ProjectNoteConfirmShareWithVersionAndIdentity(ctx context.Context, token string, actor int64, key string, expectedVersionID *string, identity *ProjectNoteInteractionIdentity) (ProjectNoteConfirmation, error) {
 	var out ProjectNoteConfirmation
 	if !validID(key) {
 		return out, fail(400, "确认幂等标识无效")
 	}
-	err := s.transaction(ctx, func(r Repository) error {
-		view, _, err := s.projectNoteReadShareIn(ctx, r, token, actor)
+	expected, err := projectNoteExpectedVersionID(expectedVersionID)
+	if err != nil {
+		return out, err
+	}
+	var operation ProjectNoteInteractionIdentity
+	err = s.transaction(ctx, func(r Repository) error {
+		view, storedShare, err := s.projectNoteReadShareIn(ctx, r, token, actor)
 		if err != nil {
 			return err
+		}
+		if err = s.projectNoteRequireLiveInteraction(storedShare); err != nil {
+			return err
+		}
+		operation, err = projectNoteRequireInteractionIdentity(storedShare.Live, actor, identity)
+		if err != nil {
+			return err
+		}
+		if storedShare.Live && expected == "" {
+			return fail(400, "实时链接确认必须绑定展示版本")
+		}
+		if expected != "" && view.Version.ID != expected {
+			return fail(409, "方案版本已更新，请重新打开后再确认")
 		}
 		if view.Project.ConfirmerID != actor {
 			return fail(403, "仅指定业主可确认方案")
@@ -1674,7 +1999,7 @@ func (s *Service) ProjectNoteConfirmShare(ctx context.Context, token string, act
 		id := hash(fmt.Sprintf("confirm:%s:%s", view.Project.ID, view.Version.ID))
 		requestID := "request:" + hash(fmt.Sprintf("confirm:%d:%s", actor, key))
 		if request, readErr := decode[projectNoteConfirmationRequest](r, projectNoteConfirmKind, requestID); readErr == nil {
-			if request.ProjectID != view.Project.ID || request.VersionID != view.Version.ID || request.ActorID != actor || request.ConfirmationID != id {
+			if request.ProjectID != view.Project.ID || request.VersionID != view.Version.ID || request.ActorID != actor || request.ConfirmationID != id || (storedShare.Live && request.OperationID != operation.OperationID) {
 				return fail(409, "确认幂等标识已用于其他请求")
 			}
 			stored, storedErr := decode[projectNoteConfirmationRecord](r, projectNoteConfirmKind, id)
@@ -1690,7 +2015,7 @@ func (s *Service) ProjectNoteConfirmShare(ctx context.Context, token string, act
 			if stored.ConfirmerID != actor {
 				return fail(409, "当前版本已由原指定业主确认")
 			}
-			request := projectNoteConfirmationRequest{ConfirmationID: id, ProjectID: view.Project.ID, VersionID: view.Version.ID, ActorID: actor}
+			request := projectNoteConfirmationRequest{ConfirmationID: id, ProjectID: view.Project.ID, VersionID: view.Version.ID, ActorID: actor, OperationID: operation.OperationID}
 			if err = r.Insert(projectNoteRecord(projectNoteConfirmKind, requestID, view.Project.Owner, s.Now().UTC(), request, projectNoteActorKey(actor), "", "", "")); err != nil {
 				return err
 			}
@@ -1705,7 +2030,7 @@ func (s *Service) ProjectNoteConfirmShare(ctx context.Context, token string, act
 		if err = r.Insert(projectNoteRecord(projectNoteConfirmKind, id, view.Project.Owner, now, stored, projectNoteActorKey(actor), view.Project.ID, view.Version.ID, view.Share.ID)); err != nil {
 			return err
 		}
-		request := projectNoteConfirmationRequest{ConfirmationID: id, ProjectID: view.Project.ID, VersionID: view.Version.ID, ActorID: actor}
+		request := projectNoteConfirmationRequest{ConfirmationID: id, ProjectID: view.Project.ID, VersionID: view.Version.ID, ActorID: actor, OperationID: operation.OperationID}
 		if err = r.Insert(projectNoteRecord(projectNoteConfirmKind, requestID, view.Project.Owner, now, request, projectNoteActorKey(actor), "", "", "")); err != nil {
 			return err
 		}
@@ -1715,11 +2040,31 @@ func (s *Service) ProjectNoteConfirmShare(ctx context.Context, token string, act
 }
 
 func (s *Service) ProjectNoteReadShareMedia(ctx context.Context, token string, actor int64, assetID string) (Asset, error) {
+	identity := &ProjectNoteInteractionIdentity{ActorID: actor, OperationID: hash("media-read:" + assetID)}
+	return s.ProjectNoteReadShareMediaWithIdentity(ctx, token, actor, assetID, nil, identity)
+}
+
+func (s *Service) ProjectNoteReadShareMediaWithIdentity(ctx context.Context, token string, actor int64, assetID string, expectedVersionID *string, identity *ProjectNoteInteractionIdentity) (Asset, error) {
 	var out Asset
 	err := s.readTransaction(ctx, func(r Repository) error {
-		view, _, err := s.projectNoteReadShareIn(ctx, r, token, actor)
+		view, storedShare, err := s.projectNoteReadShareIn(ctx, r, token, actor)
 		if err != nil {
 			return err
+		}
+		expected := ""
+		if expectedVersionID != nil {
+			if expected, err = projectNoteExpectedVersionID(expectedVersionID); err != nil {
+				return err
+			}
+		}
+		if _, err = projectNoteRequireInteractionIdentity(storedShare.Live, actor, identity); err != nil {
+			return err
+		}
+		if storedShare.Live && expected == "" {
+			return fail(400, "实时媒体读取必须绑定展示版本")
+		}
+		if expected != "" && expected != view.Version.ID {
+			return fail(409, "方案版本已更新，请重新打开后再加载媒体")
 		}
 		if view.Version.Cover != nil && view.Version.Cover.ID == assetID {
 			out = *view.Version.Cover

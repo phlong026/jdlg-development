@@ -9,8 +9,8 @@ import (
 )
 
 func TestProjectNoteHistoryRoutesPageManagerAndSharedFacts(t *testing.T) {
-	router, _, _, actor := newProjectNoteHandlerFixture(t)
-	project, note, version, share := createProjectNoteShare(t, router)
+	router, svc, _, actor := newProjectNoteHandlerFixture(t)
+	project, note, version, share := createProjectNoteShare(t, svc, router)
 
 	*actor = 101
 	var feedback tracking.ProjectNoteFeedback

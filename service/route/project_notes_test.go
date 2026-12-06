@@ -484,7 +484,54 @@ func projectNoteData[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
 	return envelope.Data
 }
 
-func createProjectNoteShare(t *testing.T, router *gin.Engine) (tracking.ProjectNoteProject, tracking.ProjectNote, tracking.ProjectNoteVersion, tracking.ProjectNoteShare) {
+func makeProjectNoteShareLegacy(t *testing.T, svc *tracking.Service, share tracking.ProjectNoteShare) {
+	t.Helper()
+	err := svc.Store.Transaction(context.Background(), svc.Config.Tenant, func(repo tracking.Repository) error {
+		rows, err := repo.List("note_share")
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.Share != share.ID {
+				continue
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(row.Payload, &payload); err != nil {
+				return err
+			}
+			payload["is_live"] = false
+			delete(payload, "note_id")
+			row.Payload, err = json.Marshal(payload)
+			if err != nil {
+				return err
+			}
+			if err = repo.Put(row); err != nil {
+				return err
+			}
+		}
+		rows, err = repo.List("note_live_link")
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			var payload struct {
+				ShareID string `json:"share_id"`
+			}
+			if json.Unmarshal(row.Payload, &payload) == nil && payload.ShareID == share.ID {
+				if err := repo.Remove("note_live_link", row.ID); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	share.Live = false
+}
+
+func createProjectNoteShare(t *testing.T, svc *tracking.Service, router *gin.Engine) (tracking.ProjectNoteProject, tracking.ProjectNote, tracking.ProjectNoteVersion, tracking.ProjectNoteShare) {
 	t.Helper()
 	projectRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects", map[string]any{"name": "张宅方案", "owner_id": "owner-a"})
 	if projectRec.Code != http.StatusOK {
@@ -512,12 +559,13 @@ func createProjectNoteShare(t *testing.T, router *gin.Engine) (tracking.ProjectN
 		t.Fatal(shareRec.Code, shareRec.Body.String())
 	}
 	share := projectNoteData[tracking.ProjectNoteShare](t, shareRec)
+	makeProjectNoteShareLegacy(t, svc, share)
 	return project, note, version, share
 }
 
 func TestProjectNoteRoutesSeparateManagerAndInvitedAccount(t *testing.T) {
-	router, _, scope, actor := newProjectNoteHandlerFixture(t)
-	project, note, version, share := createProjectNoteShare(t, router)
+	router, svc, scope, actor := newProjectNoteHandlerFixture(t)
+	project, note, version, share := createProjectNoteShare(t, svc, router)
 	if share.Token == "" {
 		t.Fatal("create share did not return its one-time token")
 	}
@@ -537,12 +585,40 @@ func TestProjectNoteRoutesSeparateManagerAndInvitedAccount(t *testing.T) {
 	if viewRec.Code != http.StatusOK || view.Version.ID != version.ID || view.Version.Body != "固定方案一" {
 		t.Fatalf("shared view = %d %s", viewRec.Code, viewRec.Body.String())
 	}
+	emptyVersion := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/open", map[string]any{"event_id": "open-empty-version", "acknowledged": true, "version_id": ""})
+	if emptyVersion.Code != http.StatusBadRequest {
+		t.Fatalf("empty open version = %d %s", emptyVersion.Code, emptyVersion.Body.String())
+	}
+	emptyFeedback := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/feedback", map[string]any{"text": "请调整", "idempotency_key": "empty-feedback", "version_id": ""})
+	if emptyFeedback.Code != http.StatusBadRequest {
+		t.Fatalf("empty feedback version = %d %s", emptyFeedback.Code, emptyFeedback.Body.String())
+	}
+	emptyConfirm := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{"idempotency_key": "empty-confirm", "version_id": ""})
+	if emptyConfirm.Code != http.StatusBadRequest {
+		t.Fatalf("empty confirm version = %d %s", emptyConfirm.Code, emptyConfirm.Body.String())
+	}
+	staleOpen := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/open", map[string]any{"event_id": "open-stale-version", "acknowledged": true, "version_id": "stale-version-000001"})
+	if staleOpen.Code != http.StatusConflict {
+		t.Fatalf("stale open version = %d %s", staleOpen.Code, staleOpen.Body.String())
+	}
+	versionedOpen := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/open", map[string]any{"event_id": "open-stale-version", "acknowledged": true, "version_id": version.ID})
+	if versionedOpen.Code != http.StatusOK {
+		t.Fatalf("versioned open retry = %d %s", versionedOpen.Code, versionedOpen.Body.String())
+	}
 	feedback := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/feedback", map[string]any{"text": "请调整门厅", "idempotency_key": "feedback-route-1"})
 	if feedback.Code != http.StatusOK {
 		t.Fatal(feedback.Code, feedback.Body.String())
 	}
 	feedbackValue := projectNoteData[tracking.ProjectNoteFeedback](t, feedback)
-	confirmation := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{"idempotency_key": "confirm-route-1"})
+	missingVersion := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{"idempotency_key": "confirm-route-missing-version"})
+	if missingVersion.Code != http.StatusOK || projectNoteData[tracking.ProjectNoteConfirmation](t, missingVersion).VersionID != version.ID {
+		t.Fatalf("legacy confirm without version = %d %s", missingVersion.Code, missingVersion.Body.String())
+	}
+	staleVersion := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{"idempotency_key": "confirm-route-stale-version", "version_id": "stale-version-000001"})
+	if staleVersion.Code != http.StatusConflict {
+		t.Fatalf("stale confirm = %d %s", staleVersion.Code, staleVersion.Body.String())
+	}
+	confirmation := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{"idempotency_key": "confirm-route-1", "version_id": version.ID})
 	if confirmation.Code != http.StatusOK {
 		t.Fatal(confirmation.Code, confirmation.Body.String())
 	}
@@ -591,13 +667,68 @@ func TestProjectNoteRoutesSeparateManagerAndInvitedAccount(t *testing.T) {
 	}
 }
 
-func TestProjectNoteDetailAddsPresentationOnlyForAuthorizedProjectRecords(t *testing.T) {
-	router, svc, scope, _ := newProjectNoteHandlerFixture(t)
-	project, _, version, share := createProjectNoteShare(t, router)
+func TestProjectNoteConfirmerChangeKeepsReadAndFeedback(t *testing.T) {
+	router, svc, scope, actor := newProjectNoteHandlerFixture(t)
+	project, _, version, share := createProjectNoteShare(t, svc, router)
+	if rec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/members/102", nil); rec.Code != http.StatusOK {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
 	if err := svc.ProjectNoteSetConfirmer(context.Background(), *scope, project.ID, 101); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ProjectNoteConfirmShare(context.Background(), share.Token, 101, "presentation-confirm"); err != nil {
+
+	*actor = 101
+	beforeRec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/shared/"+share.Token, nil)
+	if beforeRec.Code != http.StatusOK {
+		t.Fatal(beforeRec.Code, beforeRec.Body.String())
+	}
+	before := projectNoteData[tracking.ProjectNoteShareView](t, beforeRec)
+	if !before.CanConfirm {
+		t.Fatal("A could not confirm before transfer")
+	}
+
+	if err := svc.ProjectNoteSetConfirmer(context.Background(), *scope, project.ID, 102); err != nil {
+		t.Fatal(err)
+	}
+	afterRec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/shared/"+share.Token, nil)
+	if afterRec.Code != http.StatusOK || !strings.Contains(afterRec.Body.String(), version.Body) {
+		t.Fatalf("A lost read access after confirmer transfer: %d %s", afterRec.Code, afterRec.Body.String())
+	}
+	after := projectNoteData[tracking.ProjectNoteShareView](t, afterRec)
+	if after.CanConfirm {
+		t.Fatal("A retained confirmation permission after transfer")
+	}
+	denied := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{
+		"idempotency_key": "confirm-a-after-transfer", "version_id": version.ID,
+	})
+	if denied.Code != http.StatusForbidden {
+		t.Fatalf("A confirmation after transfer = %d, want 403: %s", denied.Code, denied.Body.String())
+	}
+	feedback := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/feedback", map[string]any{
+		"text": "确认权转移后仍需反馈", "idempotency_key": "feedback-after-transfer", "version_id": version.ID,
+	})
+	if feedback.Code != http.StatusOK {
+		t.Fatal(feedback.Code, feedback.Body.String())
+	}
+
+	*actor = 102
+	bRec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/shared/"+share.Token, nil)
+	if bRec.Code != http.StatusOK {
+		t.Fatal(bRec.Code, bRec.Body.String())
+	}
+	bView := projectNoteData[tracking.ProjectNoteShareView](t, bRec)
+	if !bView.CanConfirm {
+		t.Fatal("B did not receive confirmation permission")
+	}
+}
+
+func TestProjectNoteDetailAddsPresentationOnlyForAuthorizedProjectRecords(t *testing.T) {
+	router, svc, scope, _ := newProjectNoteHandlerFixture(t)
+	project, _, version, share := createProjectNoteShare(t, svc, router)
+	if err := svc.ProjectNoteSetConfirmer(context.Background(), *scope, project.ID, 101); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ProjectNoteConfirmShare(context.Background(), share.Token, 101, "presentation-confirm", share.VersionID); err != nil {
 		t.Fatal(err)
 	}
 	rec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/projects/"+project.ID, nil)
@@ -856,7 +987,7 @@ func TestProjectNoteProjectInputFailsClosedForUnverifiedCRMAndUnknownFields(t *t
 }
 
 func TestProjectNoteWorkflowRoutesExposeStructuredProjectAndSatisfaction(t *testing.T) {
-	router, _, _, actor := newProjectNoteHandlerFixture(t)
+	router, svc, _, actor := newProjectNoteHandlerFixture(t)
 	created := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects", map[string]any{
 		"name": "张宅方案", "owner_id": "owner-a", "location": "杭州市余杭区", "building_area": 328.5, "floors": 3, "style": "现代中式",
 	})
@@ -890,6 +1021,7 @@ func TestProjectNoteWorkflowRoutesExposeStructuredProjectAndSatisfaction(t *test
 	version := projectNoteData[tracking.ProjectNoteVersion](t, versionRec)
 	shareRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/versions/"+version.ID+"/shares", map[string]any{"expires_at": "2026-10-28T08:00:00Z", "idempotency_key": "workflow-share-1"})
 	share := projectNoteData[tracking.ProjectNoteShare](t, shareRec)
+	makeProjectNoteShareLegacy(t, svc, share)
 	*actor = 101
 	feedback := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/feedback", map[string]any{
 		"text": "门厅需要调整", "satisfaction": "needs_adjustment", "idempotency_key": "workflow-feedback-1",
@@ -900,8 +1032,8 @@ func TestProjectNoteWorkflowRoutesExposeStructuredProjectAndSatisfaction(t *test
 }
 
 func TestProjectNoteOpenRouteRequiresExplicitAcknowledgement(t *testing.T) {
-	router, _, _, actor := newProjectNoteHandlerFixture(t)
-	_, _, _, share := createProjectNoteShare(t, router)
+	router, svc, _, actor := newProjectNoteHandlerFixture(t)
+	_, _, _, share := createProjectNoteShare(t, svc, router)
 	*actor = 101
 	for _, body := range []map[string]any{
 		{"event_id": "open-without-ack"},
@@ -937,7 +1069,7 @@ func TestProjectNoteRoutesDefaultOffAndRequireSignedMiniProgramAccount(t *testin
 func TestProjectNoteNotificationEligibilityUsesCurrentPrivateGrant(t *testing.T) {
 	router, svc, scope, actor := newProjectNoteHandlerFixture(t)
 	svc.NoticeRules.BrowseEnabled = true
-	_, _, version, share := createProjectNoteShare(t, router)
+	_, _, version, share := createProjectNoteShare(t, svc, router)
 	*actor = 101
 	opened := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/open", map[string]any{"event_id": "open-notice-event-1", "acknowledged": true})
 	fact := projectNoteData[tracking.ProjectNoteOpenFact](t, opened)

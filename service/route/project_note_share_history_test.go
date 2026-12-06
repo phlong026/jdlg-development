@@ -11,7 +11,7 @@ import (
 
 func TestProjectNoteVersionShareHistoryHTTPIsPrivateAndPaginatesPublicMetadata(t *testing.T) {
 	router, svc, scope, _ := newProjectNoteHandlerFixture(t)
-	project, _, version, first := createProjectNoteShare(t, router)
+	project, _, version, first := createProjectNoteShare(t, svc, router)
 	second, err := svc.ProjectNoteCreateShare(context.Background(), *scope, version.ID, svc.Now().Add(2*time.Hour), "share-history-extra")
 	if err != nil {
 		t.Fatal(err)

@@ -172,6 +172,30 @@ func projectNoteBind(c *gin.Context, value any) bool {
 	return true
 }
 
+func projectNotePlaybackBind(c *gin.Context, value any) bool {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 128<<10)
+	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(value); err != nil {
+		if errors.Is(err, io.EOF) {
+			return true
+		}
+		var tooLarge *http.MaxBytesError
+		status := http.StatusBadRequest
+		if errors.As(err, &tooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		trackingResponse(c, nil, &tracking.Error{Status: status, Message: "请求字段或体积无效"})
+		return false
+	}
+	var extra any
+	if decoder.Decode(&extra) != io.EOF {
+		trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "请求内容无效"})
+		return false
+	}
+	return true
+}
+
 func projectNoteScope(c *gin.Context) tracking.Scope {
 	return c.MustGet(projectNoteScopeKey).(tracking.Scope)
 }
@@ -183,6 +207,40 @@ func projectNoteAccount(c *gin.Context, raw string) (int64, bool) {
 		return 0, false
 	}
 	return account, true
+}
+
+func projectNoteInteractionIdentity(c *gin.Context, actorID *int64, operationID *string) (*tracking.ProjectNoteInteractionIdentity, bool) {
+	if actorID == nil && operationID == nil {
+		return nil, true
+	}
+	if actorID == nil || operationID == nil {
+		trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "操作身份不完整"})
+		return nil, false
+	}
+	if *actorID <= 0 || !tracking.ValidProjectNoteOperationID(*operationID) {
+		trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "操作身份无效"})
+		return nil, false
+	}
+	return &tracking.ProjectNoteInteractionIdentity{ActorID: *actorID, OperationID: *operationID}, true
+}
+
+func projectNoteQueryActor(c *gin.Context) (*int64, bool) {
+	raw := c.Query("actor_id")
+	if raw == "" {
+		return nil, true
+	}
+	actorID, ok := projectNoteAccount(c, raw)
+	if !ok {
+		return nil, false
+	}
+	return &actorID, true
+}
+
+func projectNoteQueryOperation(c *gin.Context) *string {
+	if raw := c.Query("operation_id"); raw != "" {
+		return &raw
+	}
+	return nil
 }
 
 func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Service, deps projectNoteHandlerDeps) {
@@ -371,11 +429,25 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 		var input struct {
 			ExpiresAt      time.Time `json:"expires_at"`
 			IdempotencyKey string    `json:"idempotency_key"`
+			Mode           string    `json:"mode"`
 		}
 		if !projectNoteBind(c, &input) {
 			return
 		}
-		out, err := svc.ProjectNoteCreateShare(c.Request.Context(), projectNoteScope(c), c.Param("id"), input.ExpiresAt, input.IdempotencyKey)
+		var out tracking.ProjectNoteShare
+		var err error
+		switch input.Mode {
+		case "":
+			out, err = svc.ProjectNoteCreateShare(c.Request.Context(), projectNoteScope(c), c.Param("id"), input.ExpiresAt, input.IdempotencyKey)
+		case "live":
+			out, err = svc.ProjectNoteCreateLiveShare(c.Request.Context(), projectNoteScope(c), c.Param("id"), input.ExpiresAt, input.IdempotencyKey)
+		default:
+			err = &tracking.Error{Status: http.StatusBadRequest, Message: "分享模式无效"}
+		}
+		trackingResponse(c, out, err)
+	})
+	manage.POST("/projects/:id/live-shares/catch-up", func(c *gin.Context) {
+		out, err := svc.ProjectNoteCatchUpLiveShares(c.Request.Context(), projectNoteScope(c), c.Param("id"))
 		trackingResponse(c, out, err)
 	})
 	manage.POST("/shares/:id/revoke", func(c *gin.Context) {
@@ -403,8 +475,11 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 	})
 	root.POST("/shared/:token/open", func(c *gin.Context) {
 		var input struct {
-			EventID      string `json:"event_id"`
-			Acknowledged bool   `json:"acknowledged"`
+			EventID      string  `json:"event_id"`
+			Acknowledged bool    `json:"acknowledged"`
+			VersionID    *string `json:"version_id"`
+			ActorID      *int64  `json:"actor_id"`
+			OperationID  *string `json:"operation_id"`
 		}
 		if !projectNoteBind(c, &input) {
 			return
@@ -413,33 +488,65 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "请主动确认后再告知设计师"})
 			return
 		}
-		out, err := svc.ProjectNoteOpenShare(c.Request.Context(), c.Param("token"), deps.actor(c), input.EventID)
+		identity, ok := projectNoteInteractionIdentity(c, input.ActorID, input.OperationID)
+		if !ok {
+			return
+		}
+		out, err := svc.ProjectNoteOpenShareWithVersionAndIdentity(c.Request.Context(), c.Param("token"), deps.actor(c), input.EventID, input.VersionID, identity)
 		trackingResponse(c, out, err)
 	})
 	root.POST("/shared/:token/feedback", func(c *gin.Context) {
 		var input struct {
-			Text           string `json:"text"`
-			Satisfaction   string `json:"satisfaction"`
-			IdempotencyKey string `json:"idempotency_key"`
+			Text           string  `json:"text"`
+			Satisfaction   string  `json:"satisfaction"`
+			IdempotencyKey string  `json:"idempotency_key"`
+			VersionID      *string `json:"version_id"`
+			ActorID        *int64  `json:"actor_id"`
+			OperationID    *string `json:"operation_id"`
 		}
 		if !projectNoteBind(c, &input) {
 			return
 		}
-		out, err := svc.ProjectNoteAddFeedbackWithSatisfaction(c.Request.Context(), c.Param("token"), deps.actor(c), input.Text, input.Satisfaction, input.IdempotencyKey)
+		identity, ok := projectNoteInteractionIdentity(c, input.ActorID, input.OperationID)
+		if !ok {
+			return
+		}
+		out, err := svc.ProjectNoteAddFeedbackWithSatisfactionVersionAndIdentity(c.Request.Context(), c.Param("token"), deps.actor(c), input.Text, input.Satisfaction, input.IdempotencyKey, input.VersionID, identity)
 		trackingResponse(c, out, err)
 	})
 	root.POST("/shared/:token/confirm", func(c *gin.Context) {
 		var input struct {
-			IdempotencyKey string `json:"idempotency_key"`
+			IdempotencyKey string  `json:"idempotency_key"`
+			VersionID      *string `json:"version_id"`
+			ActorID        *int64  `json:"actor_id"`
+			OperationID    *string `json:"operation_id"`
 		}
 		if !projectNoteBind(c, &input) {
 			return
 		}
-		out, err := svc.ProjectNoteConfirmShare(c.Request.Context(), c.Param("token"), deps.actor(c), input.IdempotencyKey)
+		identity, ok := projectNoteInteractionIdentity(c, input.ActorID, input.OperationID)
+		if !ok {
+			return
+		}
+		out, err := svc.ProjectNoteConfirmShareWithVersionAndIdentity(c.Request.Context(), c.Param("token"), deps.actor(c), input.IdempotencyKey, input.VersionID, identity)
 		trackingResponse(c, out, err)
 	})
 	root.Match([]string{http.MethodGet, http.MethodHead}, "/shared/:token/media/:id", func(c *gin.Context) {
-		asset, err := svc.ProjectNoteReadShareMedia(c.Request.Context(), c.Param("token"), deps.actor(c), c.Param("id"))
+		actorID, actorOK := projectNoteQueryActor(c)
+		if !actorOK {
+			return
+		}
+		operationID := projectNoteQueryOperation(c)
+		identity, identityOK := projectNoteInteractionIdentity(c, actorID, operationID)
+		if !identityOK {
+			return
+		}
+		versionID := c.Query("version_id")
+		expectedVersion := &versionID
+		if versionID == "" {
+			expectedVersion = nil
+		}
+		asset, err := svc.ProjectNoteReadShareMediaWithIdentity(c.Request.Context(), c.Param("token"), deps.actor(c), c.Param("id"), expectedVersion, identity)
 		if err != nil {
 			trackingResponse(c, nil, err)
 			return
@@ -447,7 +554,19 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 		serveContentMediaBytes(c, svc, asset)
 	})
 	root.POST("/shared/:token/media/:id/playback", func(c *gin.Context) {
-		asset, err := svc.ProjectNoteReadShareMedia(c.Request.Context(), c.Param("token"), deps.actor(c), c.Param("id"))
+		var input struct {
+			VersionID   *string `json:"version_id"`
+			ActorID     *int64  `json:"actor_id"`
+			OperationID *string `json:"operation_id"`
+		}
+		if !projectNotePlaybackBind(c, &input) {
+			return
+		}
+		identity, identityOK := projectNoteInteractionIdentity(c, input.ActorID, input.OperationID)
+		if !identityOK {
+			return
+		}
+		asset, err := svc.ProjectNoteReadShareMediaWithIdentity(c.Request.Context(), c.Param("token"), deps.actor(c), c.Param("id"), input.VersionID, identity)
 		if err == nil {
 			err = requireSharedVideo(asset)
 		}
@@ -455,7 +574,14 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 			trackingResponse(c, nil, err)
 			return
 		}
-		sharedVideoPlaybackResponse(c, sharedVideoPlaybackGrant{Kind: sharedVideoNote, ShareToken: c.Param("token"), Actor: deps.actor(c), AssetID: asset.ID})
+		grant := sharedVideoPlaybackGrant{Kind: sharedVideoNote, ShareToken: c.Param("token"), Actor: deps.actor(c), AssetID: asset.ID}
+		if input.VersionID != nil && *input.VersionID != "" {
+			grant.VersionID = *input.VersionID
+		}
+		if identity != nil {
+			grant.OperationID = identity.OperationID
+		}
+		sharedVideoPlaybackResponse(c, grant)
 	})
 }
 

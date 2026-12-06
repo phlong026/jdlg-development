@@ -20,7 +20,7 @@ func TestProjectNoteVersionShareHistoryPagesOldVersionsAndEveryStatusWithoutCred
 		if i < 2 {
 			expiry = base.Add(time.Minute)
 		}
-		share, err := s.ProjectNoteCreateShare(t.Context(), scope, version.ID, expiry, fmt.Sprintf("share-history-%03d", i))
+		share, err := s.ProjectNoteCreateLiveShare(t.Context(), scope, version.ID, expiry, fmt.Sprintf("share-history-%03d", i))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -38,7 +38,7 @@ func TestProjectNoteVersionShareHistoryPagesOldVersionsAndEveryStatusWithoutCred
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherShare, err := s.ProjectNoteCreateShare(t.Context(), scope, latest.ID, base.Add(4*time.Hour), "latest-version-share")
+	otherShare, err := s.ProjectNoteCreateLiveShare(t.Context(), scope, latest.ID, base.Add(4*time.Hour), "latest-version-share")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestProjectNoteVersionShareHistoryPagesOldVersionsAndEveryStatusWithoutCred
 func TestProjectNoteVersionShareHistoryEnforcesScopeAndVersionBoundCursor(t *testing.T) {
 	s, scope, otherManager := projectNoteFixture(t)
 	project, _, version, _ := seedProjectNote(t, s, scope, 101)
-	if _, err := s.ProjectNoteCreateShare(t.Context(), scope, version.ID, s.Now().Add(time.Hour), "extra-share-history"); err != nil {
+	if _, err := s.ProjectNoteCreateLiveShare(t.Context(), scope, version.ID, s.Now().Add(time.Hour), "extra-share-history"); err != nil {
 		t.Fatal(err)
 	}
 	otherProject, _, otherVersion, foreignShare := seedProjectNote(t, s, scope, 102)
@@ -130,7 +130,7 @@ func TestProjectNoteVersionShareHistoryCanContinueAfterRevokingCursorAnchor(t *t
 	s, scope, _ := projectNoteFixture(t)
 	project, _, version, _ := seedProjectNote(t, s, scope, 101)
 	for i := 0; i < 3; i++ {
-		if _, err := s.ProjectNoteCreateShare(t.Context(), scope, version.ID, s.Now().Add(time.Hour), fmt.Sprintf("anchor-history-%02d", i)); err != nil {
+		if _, err := s.ProjectNoteCreateLiveShare(t.Context(), scope, version.ID, s.Now().Add(time.Hour), fmt.Sprintf("anchor-history-%02d", i)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -157,7 +157,7 @@ func TestProjectNoteVersionShareHistoryCanContinueAfterRevokingCursorAnchor(t *t
 func TestProjectNoteVersionShareHistorySeparatesMembershipAndIndividualLinkRevocation(t *testing.T) {
 	s, scope, _ := projectNoteFixture(t)
 	project, _, version, first := seedProjectNote(t, s, scope, 101)
-	second, err := s.ProjectNoteCreateShare(t.Context(), scope, version.ID, s.Now().Add(time.Hour), "independent-second-link")
+	second, err := s.ProjectNoteCreateLiveShare(t.Context(), scope, version.ID, s.Now().Add(time.Hour), "independent-second-link")
 	if err != nil {
 		t.Fatal(err)
 	}
