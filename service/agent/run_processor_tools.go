@@ -49,16 +49,28 @@ func (x *runProcessorExecution) validNewToolCalls() bool {
 		return false
 	}
 	seen := make(map[string]bool)
+	frozenRequested := int64(0)
+	allowed := x.stateAttachmentIDs()
+	referenceSubset := frozenReferenceSubset(x.state.Intent, allowed)
 	for _, raw := range x.state.Replay {
 		var item struct {
-			Type   string `json:"type"`
-			CallID string `json:"call_id"`
+			Type      string          `json:"type"`
+			CallID    string          `json:"call_id"`
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
 		}
 		if json.Unmarshal(raw, &item) != nil {
 			return false
 		}
 		if item.Type == "function_call" {
 			seen[item.CallID] = true
+			if x.state.Version == 2 && item.Name == "generate_image" {
+				args, err := parseImageToolArguments(item.Arguments, ToolInvocation{AttachmentIDs: allowed, SourceArtifactID: x.state.SourceArtifactID})
+				if err != nil || !args.matchesFrozenTarget(x.state.Intent, referenceSubset) {
+					return false
+				}
+				frozenRequested += args.GenerateCount
+			}
 		}
 	}
 	for _, call := range x.state.Pending.ToolCalls {
@@ -68,16 +80,21 @@ func (x *runProcessorExecution) validNewToolCalls() bool {
 			return false
 		}
 		if x.state.Version == 2 {
-			allowed := x.stateAttachmentIDs()
 			args, err := parseImageToolArguments(call.Arguments, ToolInvocation{AttachmentIDs: allowed, SourceArtifactID: x.state.SourceArtifactID})
 			if err != nil {
 				return false
 			}
-			if !args.matchesFrozenTarget(x.state.Intent, frozenReferenceSubset(x.state.Intent, allowed)) {
+			if !args.matchesFrozenTarget(x.state.Intent, referenceSubset) {
 				return false
 			}
+			frozenRequested += args.GenerateCount
 		}
 		seen[call.CallID] = true
+	}
+	if x.state.Version == 2 {
+		if x.state.Intent == nil || x.state.Intent.Plan.ExpectedCount == nil || frozenRequested > *x.state.Intent.Plan.ExpectedCount {
+			return false
+		}
 	}
 	return true
 }

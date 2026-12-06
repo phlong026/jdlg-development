@@ -199,7 +199,7 @@ func (a ImageToolArguments) matchesFrozenTarget(record *model.AgentIntentRecord,
 		return false
 	}
 	plan := record.Plan
-	if a.GenerateCount != *plan.ExpectedCount || a.DesignBrief.PreserveStructure != plan.PreserveStructure || a.SourceArtifactID != plan.SourceArtifactID {
+	if a.GenerateCount < 1 || a.GenerateCount > *plan.ExpectedCount || a.DesignBrief.PreserveStructure != plan.PreserveStructure || a.SourceArtifactID != plan.SourceArtifactID {
 		return false
 	}
 	return orderedSubset(a.ReferenceAttachmentIDs, allowed)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,6 +71,15 @@ func frozenTargetTestArgs(t *testing.T, refs []string, source any, count int64, 
 	raw = strings.Replace(raw, `"reference_attachment_ids":[]`, `"reference_attachment_ids":`+string(encoded), 1)
 	raw = strings.Replace(raw, `"source_artifact_id":null`, `"source_artifact_id":`+string(sourceJSON), 1)
 	raw = strings.Replace(raw, `"generate_count":1`, `"generate_count":`+strconv.FormatInt(count, 10), 1)
+	return raw
+}
+
+func mustMarshalJSON(t *testing.T, value any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return raw
 }
 
@@ -149,25 +159,24 @@ func TestAgentFrozenTargetBindsActualToolArgumentsBeforeBilling(t *testing.T) {
 }
 
 func TestAgentFrozenTargetRejectsCommittedCountOverflow(t *testing.T) {
-	first := "att_11111111111111111111111111111111"
 	source := "art_11111111111111111111111111111111"
-	plan := model.AgentIntentPlan{Action: "revise", Workflow: "image", Scope: "single", ExpectedOutput: "image", ExpectedCount: int64Ptr(2), AttachmentIDs: []string{}, SourceArtifactID: source, PreserveStructure: true, Constraints: []string{}, MissingInputs: []string{}}
-	plan.ExpectedCount = int64Ptr(1)
-	in := frozenTargetTestInvocation(frozenTargetTestArgs(t, nil, source, 1, true), []string{first}, source)
+	plan := model.AgentIntentPlan{Action: "revise", Workflow: "image", Scope: "single", ExpectedOutput: "image", ExpectedCount: int64Ptr(1), AttachmentIDs: []string{}, SourceArtifactID: source, PreserveStructure: true, Constraints: []string{}, MissingInputs: []string{}}
+	frozen := frozenTargetTestRecord(plan)
+	in := frozenTargetTestInvocation(frozenTargetTestArgs(t, nil, source, 1, true), nil, source)
 	in.FrozenExecution = true
-	in.FrozenTarget = frozenTargetTestRecord(plan)
+	in.FrozenTarget = frozen
 	draw := &imageToolDrawFake{}
 	out, err := NewImageToolRuntime(draw, &imageToolArtifactFake{}).Advance(context.Background(), in)
 	if err != nil || out.ChildTaskNo == "" {
 		t.Fatalf("initial call failed: %+v %v", out, err)
 	}
 	draw.child.Status = "completed"
-	plan.ExpectedCount = int64Ptr(2)
 	second := imageToolTestInvocation()
 	second.FrozenExecution = true
 	second.Call.Arguments = json.RawMessage(frozenTargetTestArgs(t, nil, source, 1, true))
 	second.SourceArtifactID = source
-	second.FrozenTarget = frozenTargetTestRecord(plan)
+	second.FrozenTarget = frozen
+	second.Claim.Run.DesignBriefJSON = string(mustMarshalJSON(t, frozen))
 	second.Call.CallID = "provider_call_2"
 	second.ExecutionID = runToolExecutionID(second.Claim.Run.ID, second.Call.CallID)
 	before := draw.createCalls
@@ -177,6 +186,79 @@ func TestAgentFrozenTargetRejectsCommittedCountOverflow(t *testing.T) {
 	}
 	if draw.createCalls != before {
 		t.Fatal("overflow request reached billing")
+	}
+}
+
+func TestAgentFrozenTargetProcessorRejectsCumulativeToolCalls(t *testing.T) {
+	tests := []struct {
+		name      string
+		wantCalls int
+		wantErr   string
+	}{
+		{name: "legal_split", wantCalls: 0},
+		{name: "overspend", wantCalls: 2, wantErr: "protocol_error"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			advanced := 0
+			runtime := &frozenProcessorTool{advance: func(_ context.Context, in ToolInvocation) (ToolOutcome, error) {
+				advanced++
+				return ToolOutcome{Status: "completed", ChildTaskNo: model.AgentDrawTaskNo(in.ExecutionID), Output: json.RawMessage(`{"status":"completed"}`)}, nil
+			}}
+			f := newProcessorTestFixture(t, runtime)
+			f.editState(t, func(record *model.AgentRunRecord, state *RunExecutionContext) {
+				state.Version = 2
+				state.RequestPurpose = runPurposeExecution
+				state.Phase = RunPhaseModelReady
+				state.Attachments = nil
+				state.SourceArtifactID = ""
+				state.Tools = []RunToolDefinition{{Name: "generate_image", Description: "生成效果图", Parameters: append(json.RawMessage(nil), runtime.Definitions()[0].Parameters...)}}
+				frozen := frozenTargetTestRecord(model.AgentIntentPlan{Action: "generate", Workflow: "image", Scope: "single",
+					ExpectedOutput: "image", ExpectedCount: int64Ptr(1), AttachmentIDs: []string{}, Constraints: []string{}, MissingInputs: []string{}})
+				state.Intent = frozen
+				brief, err := json.Marshal(frozen)
+				if err != nil {
+					t.Fatal(err)
+				}
+				state.History = []RunHistoryMessage{{Role: "user", Text: "根据冻结目标生成一张效果图"}}
+				record.Request.AttachmentIDs = nil
+				record.Request.SourceArtifactID = ""
+				record.Run.DesignBriefJSON = string(brief)
+			})
+			f.responder.fn = func(_ context.Context, _ ResponsesRequest, _ func(string) error, n int) (*ResponsesResult, error) {
+				result := processorTestResult(n, "")
+				result.OutputItems = nil
+				if test.wantCalls == 0 && n == 1 {
+					args := frozenTargetTestArgs(t, nil, nil, 1, false)
+					raw, _ := json.Marshal(map[string]any{"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "generate_image", "arguments": args, "status": "completed"})
+					result.OutputItems = []json.RawMessage{raw}
+					result.ToolCalls = []ToolCall{{CallID: "call_1", OutputItemID: "fc_1", Name: "generate_image", Arguments: json.RawMessage(args)}}
+					return result, nil
+				}
+				for index := 0; index < test.wantCalls; index++ {
+					callID, itemID := fmt.Sprintf("call_%d", index+2), fmt.Sprintf("fc_%d", index+2)
+					args := frozenTargetTestArgs(t, nil, nil, 1, false)
+					raw, _ := json.Marshal(map[string]any{"type": "function_call", "id": itemID, "call_id": callID, "name": "generate_image", "arguments": args, "status": "completed"})
+					result.OutputItems = append(result.OutputItems, raw)
+					result.ToolCalls = append(result.ToolCalls, ToolCall{CallID: callID, OutputItemID: itemID, Name: "generate_image", Arguments: json.RawMessage(args)})
+				}
+				return result, nil
+			}
+			f.run(t)
+			record, _, _ := f.repo.snapshot()
+			if test.wantErr != "" && (record.Run.Status != model.AgentRunStatusFailed || record.Run.ErrorCode != test.wantErr) {
+				t.Fatalf("cumulative frozen bound not enforced: status=%s code=%s", record.Run.Status, record.Run.ErrorCode)
+			}
+			if test.wantCalls > 0 {
+				if advanced != 0 {
+					t.Fatalf("rejected tool calls reached runtime: %d", advanced)
+				}
+			}
+			var persisted model.AgentIntentRecord
+			if err := json.Unmarshal([]byte(record.Run.DesignBriefJSON), &persisted); err != nil || persisted.Plan.ExpectedCount == nil || *persisted.Plan.ExpectedCount != 1 {
+				t.Fatal("persisted frozen target was modified by rejected calls")
+			}
+		})
 	}
 }
 
@@ -207,10 +289,16 @@ func TestAgentFrozenTargetRecoveryReusesCommittedResultWithoutNewBilling(t *test
 	if _, err := runtime.Advance(context.Background(), in); err == nil {
 		t.Fatal("recovery without persisted frozen target accepted")
 	}
-	in.FrozenTarget = frozenTargetTestRecord(plan)
 	tampered := frozenTargetTestRecord(plan)
 	tampered.Plan.ExpectedCount = int64Ptr(2)
-	in.FrozenTarget = tampered
+	if _, err := runtime.Advance(context.Background(), in); err == nil {
+		t.Fatal("recovery without a frozen target accepted")
+	}
+	raw, err := json.Marshal(tampered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Claim.Run.DesignBriefJSON = string(raw)
 	if _, err := runtime.Advance(context.Background(), in); err == nil {
 		t.Fatal("recovery with altered frozen target accepted")
 	}

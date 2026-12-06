@@ -231,6 +231,7 @@ type aiDrawParent struct {
 	Status, LeaseOwner, ConversationStatus, ChildTaskNo, StepStatus string
 	CancelRequested                                                 bool
 	StepID                                                          int64
+	DesignBriefJSON                                                 string
 }
 
 func aiDrawLockParent(ctx context.Context, tx *sql.Tx, userID int64, guard AIDrawAgentGuard) (aiDrawParent, error) {
@@ -242,7 +243,7 @@ func aiDrawLockParent(ctx context.Context, tx *sql.Tx, userID int64, guard AIDra
 		return parent, err
 	}
 	var owner, conversationID int64
-	err := tx.QueryRowContext(ctx, `SELECT user_id,conversation_id,status,cancel_requested,COALESCE(lease_owner,'') FROM agent_runs WHERE id=? FOR UPDATE`, guard.RunID).Scan(&owner, &conversationID, &parent.Status, &parent.CancelRequested, &parent.LeaseOwner)
+	err := tx.QueryRowContext(ctx, `SELECT user_id,conversation_id,status,cancel_requested,COALESCE(lease_owner,''),COALESCE(design_brief_json,'') FROM agent_runs WHERE id=? FOR UPDATE`, guard.RunID).Scan(&owner, &conversationID, &parent.Status, &parent.CancelRequested, &parent.LeaseOwner, &parent.DesignBriefJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return parent, ErrAIDrawNotFound
 	}
@@ -289,6 +290,16 @@ func aiDrawValidateGuard(guard AIDrawAgentGuard) error {
 		seen[no] = true
 	}
 	return nil
+}
+
+// The frozen target is read from the row locked by aiDrawLockParent. It is a
+// per-Run total budget; legacy briefs keep the generic three-image limit.
+func aiDrawFrozenLimit(parent aiDrawParent) int64 {
+	record, err := ParseAgentIntentRecord(parent.DesignBriefJSON)
+	if err != nil || record.Plan.ExpectedCount == nil {
+		return 3
+	}
+	return *record.Plan.ExpectedCount
 }
 
 func aiDrawCheckReferences(ctx context.Context, tx *sql.Tx, userID int64, guard AIDrawAgentGuard) error {
@@ -448,6 +459,7 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 	fields["generate_count"], _ = json.Marshal(frozen.GenerateCount)
 	charge := price.Stones * frozen.GenerateCount
 	if in.Agent != nil {
+		limit := aiDrawFrozenLimit(parent)
 		rows, err := tx.QueryContext(ctx, "SELECT request_payload FROM ai_tasks WHERE agent_run_id=? ORDER BY id", in.Agent.RunID)
 		if err != nil {
 			return nil, err
@@ -466,7 +478,7 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 				break
 			}
 			requested += previous.Billing.RequestedCount
-			if requested > 3 {
+			if requested > limit {
 				err = ErrAIDrawConflict
 				break
 			}
@@ -478,7 +490,7 @@ func (m *AIDrawStore) Create(ctx context.Context, in AIDrawCreateInput, freeze f
 		if err != nil {
 			return nil, err
 		}
-		if requested+frozen.GenerateCount > 3 {
+		if requested+frozen.GenerateCount > limit {
 			return nil, ErrAIDrawQuota
 		}
 		if err := aiDrawCheckFence(ctx, tx, *in.Agent, parent); err != nil {
