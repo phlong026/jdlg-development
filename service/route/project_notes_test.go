@@ -1,6 +1,7 @@
 package route
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -201,6 +202,187 @@ func projectNoteMediaUploadSize(t *testing.T, router http.Handler, path string, 
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	router.ServeHTTP(rec, req)
 	return rec
+}
+
+func projectNoteDocumentUpload(t *testing.T, router http.Handler, path, filename string, data []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = part.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err = writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, path, &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func projectNoteDOCX(t *testing.T) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	writer := zip.NewWriter(&out)
+	contentTypes := `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`
+	for name, data := range map[string]string{"[Content_Types].xml": contentTypes, "word/document.xml": `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>`} {
+		part, err := writer.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = part.Write([]byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func projectNotePPTX(t *testing.T) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	writer := zip.NewWriter(&out)
+	contentTypes := `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>`
+	for name, data := range map[string]string{"[Content_Types].xml": contentTypes, "ppt/presentation.xml": "<presentation/>"} {
+		part, err := writer.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = part.Write([]byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func TestProjectNoteUploadsDocumentAttachmentsAndPreservesVersionMetadata(t *testing.T) {
+	router, _, _, _ := newProjectNoteHandlerFixture(t)
+	mediaRoot := t.TempDir()
+	if err := os.Chmod(mediaRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRACKING_MEDIA_DIR", mediaRoot)
+	projectRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects", map[string]any{"name": "资料包方案", "owner_id": "owner-a"})
+	project := projectNoteData[tracking.ProjectNoteProject](t, projectRec)
+
+	valid := map[string][]byte{
+		"设计说明.pdf":  []byte("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n"),
+		"施工清单.docx": projectNoteDOCX(t),
+		"汇报页.pptx":  projectNotePPTX(t),
+	}
+	uploaded := map[string]tracking.ProjectNoteMedia{}
+	for filename, data := range valid {
+		uploadRec := projectNoteDocumentUpload(t, router, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/media", filename, data)
+		if uploadRec.Code != http.StatusOK {
+			t.Fatalf("%s upload = %d %s", filename, uploadRec.Code, uploadRec.Body.String())
+		}
+		media := projectNoteData[tracking.ProjectNoteMedia](t, uploadRec)
+		if media.Asset.Kind != "document" || media.Asset.Title != filename || media.Asset.Width != 0 || media.Asset.Height != 0 {
+			t.Fatalf("%s asset = %+v", filename, media.Asset)
+		}
+		uploaded[filename] = media
+	}
+
+	macroDOCX := func() []byte {
+		var out bytes.Buffer
+		writer := zip.NewWriter(&out)
+		contentTypes := `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>`
+		for name, data := range map[string]string{"[Content_Types].xml": contentTypes, "word/document.xml": "<w:document/>"} {
+			part, _ := writer.Create(name)
+			_, _ = part.Write([]byte(data))
+		}
+		_ = writer.Close()
+		return out.Bytes()
+	}()
+	rejected := map[string][]byte{
+		"伪装.pdf":          []byte("not a pdf"),
+		"含宏.docx":         macroDOCX,
+		"unsupported.txt": []byte("text"),
+	}
+	for filename, data := range rejected {
+		rec := projectNoteDocumentUpload(t, router, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/media", filename, data)
+		if rec.Code == http.StatusOK {
+			t.Fatalf("%s unexpectedly accepted: %s", filename, rec.Body.String())
+		}
+	}
+
+	ids := make([]string, 0, len(uploaded))
+	for filename := range uploaded {
+		ids = append(ids, uploaded[filename].Asset.ID)
+	}
+	noteRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/notes", map[string]any{
+		"title": "附件方案", "body": "设计说明见附件", "body_format": "plain", "media_ids": ids,
+	})
+	if noteRec.Code != http.StatusOK {
+		t.Fatal(noteRec.Code, noteRec.Body.String())
+	}
+	note := projectNoteData[tracking.ProjectNote](t, noteRec)
+	if len(note.MediaIDs) != len(ids) {
+		t.Fatalf("saved media ids = %+v", note.MediaIDs)
+	}
+	detailRec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/projects/"+project.ID, nil)
+	if detailRec.Code != http.StatusOK {
+		t.Fatal(detailRec.Code, detailRec.Body.String())
+	}
+	detail := projectNoteData[tracking.ProjectNoteProjectDetail](t, detailRec)
+	var savedMedia []tracking.Asset
+	for _, savedNote := range detail.Notes {
+		if savedNote.ID != note.ID {
+			continue
+		}
+		savedMedia = savedNote.Media
+		break
+	}
+	if len(savedMedia) != len(ids) {
+		t.Fatalf("restored note media = %+v", savedMedia)
+	}
+	for _, asset := range savedMedia {
+		if asset.Kind != "document" || (asset.MIME != "application/pdf" && !strings.Contains(asset.MIME, "officedocument.wordprocessingml.document") && !strings.Contains(asset.MIME, "officedocument.presentationml.presentation")) || asset.Title == "" {
+			t.Fatalf("saved document asset = %+v", asset)
+		}
+	}
+
+	versionRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/notes/"+note.ID+"/versions", map[string]any{"expected_revision": note.Revision})
+	if versionRec.Code != http.StatusOK {
+		t.Fatal(versionRec.Code, versionRec.Body.String())
+	}
+	version := projectNoteData[tracking.ProjectNoteVersion](t, versionRec)
+	if len(version.Media) != len(ids) || version.FrozenAt.IsZero() {
+		t.Fatalf("version media = %+v frozen_at=%q", version.Media, version.FrozenAt)
+	}
+	shareRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/versions/"+version.ID+"/shares", map[string]any{"expires_at": "2099-01-01T00:00:00Z", "idempotency_key": "document-share"})
+	if shareRec.Code != http.StatusOK {
+		t.Fatal(shareRec.Code, shareRec.Body.String())
+	}
+	share := projectNoteData[tracking.ProjectNoteShare](t, shareRec)
+	viewRec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/shared/"+share.Token, nil)
+	if viewRec.Code != http.StatusOK {
+		t.Fatal(viewRec.Code, viewRec.Body.String())
+	}
+	view := projectNoteData[tracking.ProjectNoteShareView](t, viewRec)
+	if len(view.Version.Media) != len(ids) || view.Version.FrozenAt.IsZero() {
+		t.Fatalf("shared version metadata = %+v", view.Version)
+	}
+	for _, asset := range view.Version.Media {
+		if asset.Kind != "document" || asset.MIME == "" || asset.Title == "" || asset.URL == "" {
+			t.Fatalf("shared document asset = %+v", asset)
+		}
+		get := httptest.NewRecorder()
+		router.ServeHTTP(get, httptest.NewRequest(http.MethodGet, asset.URL, nil))
+		if get.Code != http.StatusOK || !strings.Contains(get.Header().Get("Content-Disposition"), "attachment") {
+			t.Fatalf("document download = %d %q", get.Code, get.Header().Get("Content-Disposition"))
+		}
+	}
 }
 
 func projectNoteData[T any](t *testing.T, rec *httptest.ResponseRecorder) T {

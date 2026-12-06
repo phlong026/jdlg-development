@@ -48,6 +48,29 @@ const (
 	projectNoteUploadBodyMaxBytes = 501 << 20
 )
 
+func projectNoteDocumentMIME(filename, sniffedMIME string, data []byte) (string, bool) {
+	extension := strings.ToLower(filepath.Ext(filename))
+	switch {
+	case extension == ".pdf" && sniffedMIME == "application/pdf":
+		if !validatePDF(data) {
+			return "", false
+		}
+		return "application/pdf", true
+	case extension == ".docx" && (sniffedMIME == "application/zip" || sniffedMIME == "application/octet-stream"):
+		if !validateDOCX(data) {
+			return "", false
+		}
+		return "application/vnd.openxmlformats-officedocument.wordprocessingml.document", true
+	case extension == ".pptx" && (sniffedMIME == "application/zip" || sniffedMIME == "application/octet-stream" || sniffedMIME == "application/vnd.openxmlformats-officedocument.presentationml.presentation"):
+		if !validatePPTX(data) {
+			return "", false
+		}
+		return "application/vnd.openxmlformats-officedocument.presentationml.presentation", true
+	default:
+		return "", false
+	}
+}
+
 func projectNotesEnabled() bool { return os.Getenv("PROJECT_NOTES_ENABLED") == "true" }
 
 func projectNotePrivateMiddlewares(users *model.UserModel, codes *model.CodeSessionRedisModel) []gin.HandlerFunc {
@@ -486,13 +509,38 @@ func uploadProjectNoteMedia(c *gin.Context, svc *tracking.Service, scope trackin
 	count, _ := io.ReadFull(source, sniff)
 	mime := http.DetectContentType(sniff[:count])
 	kind, max := "image", int64(projectNoteImageMaxBytes)
+	var validatedDocument []byte
 	switch mime {
 	case "image/png", "image/jpeg", "image/gif", "image/webp":
 	case "video/mp4":
 		kind, max = "video", projectNoteVideoMaxBytes
 	default:
-		trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "仅支持经过类型校验的PNG/JPEG/GIF/WebP和MP4文件"})
-		return
+		extension := strings.ToLower(filepath.Ext(header.Filename))
+		if extension != ".pdf" && extension != ".docx" && extension != ".pptx" {
+			trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "仅支持PNG/JPEG/GIF/WebP、MP4、PDF、无宏DOCX和无宏PPTX文件"})
+			return
+		}
+		if _, err = source.Seek(0, io.SeekStart); err != nil {
+			trackingResponse(c, nil, err)
+			return
+		}
+		data, readErr := io.ReadAll(io.LimitReader(source, documentMaxBytes+1))
+		if readErr != nil || int64(len(data)) > documentMaxBytes || len(data) == 0 {
+			trackingResponse(c, nil, &tracking.Error{Status: http.StatusRequestEntityTooLarge, Message: "文档体积超过限制"})
+			return
+		}
+		normalizedMIME, valid := projectNoteDocumentMIME(filepath.Base(header.Filename), mime, data)
+		if !valid {
+			trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "文档结构无效或包含宏"})
+			return
+		}
+		if _, err = source.Seek(0, io.SeekStart); err != nil {
+			trackingResponse(c, nil, err)
+			return
+		}
+		mime = normalizedMIME
+		kind, max = "document", documentMaxBytes
+		validatedDocument = data
 	}
 	if header.Size <= 0 || header.Size > max {
 		trackingResponse(c, nil, &tracking.Error{Status: http.StatusRequestEntityTooLarge, Message: "媒体体积超过限制"})
@@ -536,6 +584,10 @@ func uploadProjectNoteMedia(c *gin.Context, svc *tracking.Service, scope trackin
 			return
 		}
 		digestHex = hex.EncodeToString(hash.Sum(nil))
+	} else if kind == "document" {
+		data = validatedDocument
+		sum := sha256.Sum256(data)
+		digestHex = hex.EncodeToString(sum[:])
 	} else {
 		data, err = io.ReadAll(io.LimitReader(source, max+1))
 		if err != nil || int64(len(data)) > max || len(data) == 0 {
