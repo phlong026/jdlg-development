@@ -39,13 +39,17 @@ const formatUpdatedAt = value => {
   const pad = number => String(number).padStart(2, '0');
   return `${at.getFullYear()}年${pad(at.getMonth() + 1)}月${pad(at.getDate())}日 ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 };
+const commentDate = value => { const at = new Date(String(value || '')); return !value || Number.isNaN(at.getTime()) ? null : at; };
 // 评论时间按手机本地时区显示成「12-06 20:41」。
 const commentTime = value => {
-  const at = new Date(String(value || ''));
-  if (!value || Number.isNaN(at.getTime())) return '';
+  const at = commentDate(value);
+  if (!at) return '';
   const pad = number => String(number).padStart(2, '0');
   return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 };
+// 服务端按时间倒序给评论；评论区照效果图按时间正序，早的在上，刚发出的排在最后。
+const byCommentTime = (a, b) => (commentDate(a.created_at) || 0) - (commentDate(b.created_at) || 0)
+  || (String(a.feedback_id) < String(b.feedback_id) ? -1 : String(a.feedback_id) > String(b.feedback_id) ? 1 : 0);
 const feedbackRows = view => {
   const replies = new Map();
   for (const resolution of view && view.resolutions || []) replies.set(resolution.feedback_id, String(resolution.reply || ''));
@@ -59,7 +63,7 @@ const feedbackRows = view => {
       author_initial: authorName.slice(0, 1),
       comment_time: commentTime(feedback.created_at),
     });
-  });
+  }).sort(byCommentTime);
 };
 const designerPreview = view => {
   const user = wx.getStorageSync('userInfo') || {};
@@ -137,7 +141,7 @@ Page({
     this.pauseRenderedVideos();
     this._visible = false; this._epoch = (this._epoch || 0) + 1;
     this.releaseLifecycleBusy();
-    // 切后台后旧操作不会再写回，三个操作锁必须复位，避免返回时永久 loading。
+    // 切后台后旧操作不会再写回，操作锁必须复位，避免返回时永久 loading。
     this.setData({ acknowledgingRead: false, activityLoading: false, busy: false, likeBusy: false, composerKeyboardHeight: 0 });
     wx.hideShareMenu();
   },
@@ -459,7 +463,8 @@ Page({
     this.setData({ feedbackText });
   },
   // 评论区、输入条和赞只给通过分享链接打开的客户：项目成员视图和设计师的发送预览不显示。
-  canComment() { return !!this.data.view && !this.data.memberMode && !this.data.canReturnToEditor; },
+  // 分享没能重新核验时页面还留着正文，但互动要停：和底部栏的显示条件一致。
+  canComment() { return !!this.data.shareReady && !!this.data.view && !this.data.memberMode && !this.data.canReturnToEditor; },
   openCommentComposer() { if (this.canComment()) this.setData({ commentComposerOpen: true }); },
   closeCommentComposer() { this.setData({ commentComposerOpen: false, composerKeyboardHeight: 0 }); },
   // 面板贴底固定，系统自带的键盘避让对它无效，按键盘高度自己抬。
@@ -521,7 +526,7 @@ Page({
         if (sameAttempt) this._feedbackAttempt = null;
         if (this._feedbackBusyAttempt === attempt) this._feedbackBusyAttempt = null;
         this.releaseBusyOwner('feedback', attempt);
-        const patch: Record<string, unknown> = { view, feedbackRows: feedbackRows(view), commentComposerOpen: false };
+        const patch: Record<string, unknown> = { view, feedbackRows: feedbackRows(view), commentComposerOpen: false, composerKeyboardHeight: 0 };
         if (sameAttempt) Object.assign(patch, { feedbackText: '', satisfaction: '' });
         if (ownedBusy) Object.assign(patch, { busy: false, notice: '评论已发送，设计师会看到。' });
         this.setData(patch);
@@ -574,7 +579,13 @@ Page({
       if (this._visible === false) return;
       this.setData({ likeBusy: false });
       if ([401, 403, 404].includes(Number(error && error.statusCode))) { await this.readerFailure(error, '网络异常，请重试'); return; }
-      if (isVersionConflict(error)) { await this.revalidateShared(); return; }
+      if (isVersionConflict(error)) {
+        // 版本变了会整页重载，没发出的评论草稿要留着。
+        const draft = { feedbackText: this.data.feedbackText, satisfaction: this.data.satisfaction };
+        await this.revalidateShared();
+        if (this.data.view && !this.data.feedbackText && draft.feedbackText) this.setData(draft);
+        return;
+      }
       wx.showToast({ title: '网络异常，请重试', icon: 'none' });
     }
   },

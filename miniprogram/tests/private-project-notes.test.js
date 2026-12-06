@@ -2636,16 +2636,19 @@ const localMinute = value => { const at = new Date(value), pad = number => Strin
 test('comment rows carry the author, the time, the satisfaction and the designer reply', async () => {
   for (const extension of ['js', 'ts']) {
     const page = sharedNoteReader({ getSharedProjectNote: async () => sharedNoteView({
+      // 服务端按时间倒序给评论。
       feedbacks: [
-        { feedback_id: 'f1', text: '二层希望加一个衣帽间', satisfaction: 'needs_adjustment', created_at: '2026-12-06T12:41:00Z', actor_id: 102, author: { nickname: '王先生', avatar: 'https://public.example/wang.png' } },
-        { feedback_id: 'f2', text: '整体很喜欢', satisfaction: 'very_satisfied', created_at: '2026-12-06T12:45:00Z', actor_id: 102, author: { nickname: ' 王先生 ' } },
         { feedback_id: 'f3', text: '楼梯扶手想换成木色的', created_at: '2026-12-06T12:52:00Z', actor_id: 101 },
+        { feedback_id: 'f2', text: '整体很喜欢', satisfaction: 'very_satisfied', created_at: '2026-12-06T12:45:00Z', actor_id: 102, author: { nickname: ' 王先生 ' } },
+        { feedback_id: 'f1', text: '二层希望加一个衣帽间', satisfaction: 'needs_adjustment', created_at: '2026-12-06T12:41:00Z', actor_id: 102, author: { nickname: '王先生', avatar: 'https://public.example/wang.png' } },
       ],
       resolutions: [{ resolution_id: 'r1', feedback_id: 'f1', reply: '已按衣帽间调整，见第 4 张图。' }],
     }) }, {}, extension);
     await page.onShow();
     const rows = plain(page.data.feedbackRows);
     assert.deepEqual(rows.map(row => [row.author_name, row.author_avatar, row.author_initial]), [['王先生', 'https://public.example/wang.png', '王'], ['王先生', '', '王'], ['微信用户', '', '微']], extension);
+    // 评论区照效果图按时间正序：早的在上。
+    assert.deepEqual(rows.map(row => row.feedback_id), ['f1', 'f2', 'f3'], extension);
     assert.deepEqual(rows.map(row => row.comment_time), ['2026-12-06T12:41:00Z', '2026-12-06T12:45:00Z', '2026-12-06T12:52:00Z'].map(localMinute), extension);
     assert.deepEqual(rows.map(row => [row.satisfaction_label, row.resolution_reply]), [['基本满意，需要调整', '已按衣帽间调整，见第 4 张图。'], ['非常满意', ''], ['', '']], extension);
   }
@@ -2663,6 +2666,7 @@ test('the comment composer opens from the bottom bar and sends a comment without
     page.openCommentComposer();
     assert.equal(page.data.commentComposerOpen, true, extension);
     page.setFeedbackText({ detail: { value: '主卧往北缩一点，留出衣帽间的位置可以吗？' } });
+    page.setData({ composerKeyboardHeight: 300 });
     await page.submitFeedback();
     assert.equal(calls.length, 1, extension);
     assert.equal(calls[0][0], 'live-share-token', extension);
@@ -2671,6 +2675,7 @@ test('the comment composer opens from the bottom bar and sends a comment without
     assert.equal(plain(calls[0][5]).actor_id, 101, extension);
     assert.equal(typeof calls[0][5].operation_id, 'string', extension);
     assert.equal(page.data.commentComposerOpen, false, extension);
+    assert.equal(page.data.composerKeyboardHeight, 0, extension);
     assert.equal(page.data.feedbackText, '', extension);
     assert.match(page.data.notice, /评论已发送/, extension);
     assert.equal(page.data.view.feedbacks.length, 1, extension);
@@ -2696,8 +2701,8 @@ test('the like button follows the state returned by the server', async () => {
   for (const extension of ['js', 'ts']) {
     const calls = [];
     let count = 2, sequence = 0;
-    const page = sharedNoteReader({ mutationKey: scope => scope + '-' + ++sequence, setSharedProjectNoteLike: async (...args) => { calls.push(args); count += args[1] ? 1 : -1; return { active: args[1], count }; } }, {}, extension);
-    page.setData({ view: sharedNoteView({ like_count: 2 }) });
+    const page = sharedNoteReader({ getSharedProjectNote: async () => sharedNoteView({ like_count: 2 }), mutationKey: scope => scope + '-' + ++sequence, setSharedProjectNoteLike: async (...args) => { calls.push(args); count += args[1] ? 1 : -1; return { active: args[1], count }; } }, {}, extension);
+    await page.onShow();
     await page.toggleLike();
     assert.equal(page.data.view.liked, true, extension);
     assert.equal(page.data.view.like_count, 3, extension);
@@ -2713,8 +2718,8 @@ test('the like button follows the state returned by the server', async () => {
 
 test('a failed like keeps the shown state and only shows a light toast', async () => {
   const toasts = [];
-  const page = sharedNoteReader({ setSharedProjectNoteLike: async () => { throw Object.assign(new Error('网络中断'), { statusCode: 503 }); } }, { showToast: options => toasts.push(options.title) });
-  page.setData({ view: sharedNoteView({ like_count: 2 }) });
+  const page = sharedNoteReader({ getSharedProjectNote: async () => sharedNoteView({ like_count: 2 }), setSharedProjectNoteLike: async () => { throw Object.assign(new Error('网络中断'), { statusCode: 503 }); } }, { showToast: options => toasts.push(options.title) });
+  await page.onShow();
   await page.toggleLike();
   assert.equal(page.data.view.liked, false);
   assert.equal(page.data.view.like_count, 2);
@@ -2758,9 +2763,10 @@ test('a like that finishes after returning to the foreground still lands', async
 test('project members and the sender preview get no comment bar', async () => {
   const calls = [];
   for (const options of [{ project_id: 'project-one', version_id: 'version-one' }, { pns: 'own-share-token' }]) {
+    // 成员视图没有分享链接，也不显示评论栏；发送预览里当前账号就是分享人。
     const page = sharedNoteReader({ setSharedProjectNoteLike: async (...args) => { calls.push(args); return { active: true, count: 1 }; } }, { getStorageSync: key => key === 'token' ? 'session-token' : key === 'userInfo' ? { id: 7 } : '' }, 'js', options);
     page._accountToken = 'session-token'; page._accessVerified = true;
-    page.setData({ view: sharedNoteView({ like_count: 4 }), memberMode: 'project_id' in options, canReturnToEditor: 'pns' in options });
+    page.setData({ view: sharedNoteView({ like_count: 4 }), memberMode: 'project_id' in options, canReturnToEditor: 'pns' in options, shareReady: 'pns' in options });
     page.openCommentComposer();
     await page.toggleLike();
     assert.equal(page.data.commentComposerOpen, false);
@@ -2769,13 +2775,70 @@ test('project members and the sender preview get no comment bar', async () => {
   assert.equal(calls.length, 0);
 });
 
+test('comments render oldest first and a sent comment lands last', async () => {
+  for (const extension of ['js', 'ts']) {
+    const server = [
+      { feedback_id: 'f3', text: '楼梯扶手想换成木色的', created_at: '2026-12-06T12:52:00Z' },
+      { feedback_id: 'f2', text: '整体很喜欢', created_at: '2026-12-06T12:45:00Z' },
+      { feedback_id: 'f1', text: '二层希望加一个衣帽间', created_at: '2026-12-06T12:41:00Z' },
+    ];
+    const page = sharedNoteReader({
+      getSharedProjectNote: async () => sharedNoteView({ feedbacks: server }),
+      addSharedProjectNoteFeedback: async (...args) => ({ feedback_id: 'f4', version_id: args[4], text: args[1], created_at: '2026-12-06T13:02:00Z' }),
+    }, {}, extension);
+    await page.onShow();
+    assert.deepEqual(Array.from(page.data.feedbackRows, row => row.text), ['二层希望加一个衣帽间', '整体很喜欢', '楼梯扶手想换成木色的'], extension);
+    page.openCommentComposer();
+    page.setFeedbackText({ detail: { value: '新发的评论' } });
+    await page.submitFeedback();
+    assert.deepEqual(Array.from(page.data.feedbackRows, row => row.text), ['二层希望加一个衣帽间', '整体很喜欢', '楼梯扶手想换成木色的', '新发的评论'], extension);
+  }
+});
+
+test('a reader whose share could not be revalidated gets no comment bar actions', async () => {
+  const calls = [];
+  let reads = 0;
+  const page = sharedNoteReader({
+    getSharedProjectNote: async () => { reads++; if (reads > 1) throw Object.assign(new Error('网关暂不可用'), { statusCode: 503 }); return sharedNoteView(); },
+    setSharedProjectNoteLike: async (...args) => { calls.push(args); return { active: true, count: 1 }; },
+  });
+  await page.onShow();
+  assert.equal(page.data.shareReady, true);
+  await page.revalidateShared();
+  // 网络类失败：正文留着，但分享是否仍有效已不可信。
+  assert.ok(page.data.view);
+  assert.equal(page.data.shareReady, false);
+  page.openCommentComposer();
+  await page.toggleLike();
+  assert.equal(page.data.commentComposerOpen, false);
+  assert.equal(calls.length, 0);
+});
+
+test('a like that hits a newer version keeps the unsent comment draft', async () => {
+  let server = sharedNoteView({ like_count: 2 });
+  const page = sharedNoteReader({
+    getSharedProjectNote: async () => server,
+    setSharedProjectNoteLike: async () => {
+      server = sharedNoteView({ version: { version_id: 'version-two', revision: 2, title: '二版', body_format: 'plain', body: '新正文', media: [] }, like_count: 0 });
+      throw Object.assign(new Error('方案版本已更新，请重新打开后再点赞'), { statusCode: 409 });
+    },
+  });
+  await page.onShow();
+  page.setFeedbackText({ detail: { value: '还没发出的评论' } });
+  page.pickSatisfaction({ currentTarget: { dataset: { value: 'needs_adjustment' } } });
+  await page.toggleLike();
+  assert.equal(page.data.view.version.version_id, 'version-two');
+  assert.equal(page.data.feedbackText, '还没发出的评论');
+  assert.equal(page.data.satisfaction, 'needs_adjustment');
+});
+
 test('the reading page shows comments, the comment bar and the composer only for link recipients', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectnoteview/projectnoteview.wxml'), 'utf8');
   assert.match(template, /class="section-title">评论 \{\{feedbackRows.length\}\}<\/text>/);
   assert.doesNotMatch(template, /反馈给设计师|radio-group|setSatisfaction|提交反馈/);
   const commentsPosition = template.indexOf('评论 {{feedbackRows.length}}');
   assert.match(template.slice(template.lastIndexOf('<view', commentsPosition), commentsPosition), /wx:if="\{\{!memberMode && !canReturnToEditor\}\}" class="card comments-card"/);
-  assert.match(template, /wx:elif="\{\{view && !memberMode && !canReturnToEditor\}\}" class="comment-dock"/);
+  assert.match(template, /wx:elif="\{\{shareReady && view && !memberMode && !canReturnToEditor\}\}" class="comment-dock"/);
   const dock = template.slice(template.indexOf('class="comment-dock"'), template.indexOf('composer-mask'));
   assert.match(dock, /bindtap="openCommentComposer"/);
   assert.match(dock, /bindtap="toggleLike"/);
