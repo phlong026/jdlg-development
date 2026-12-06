@@ -190,22 +190,33 @@ func TestAgentFrozenTargetRejectsCommittedCountOverflow(t *testing.T) {
 }
 
 func TestAgentFrozenTargetProcessorRejectsCumulativeToolCalls(t *testing.T) {
+	const expectedCount = 2
+	one := []frozenProcessorRound{{generateCount: 1}}
 	tests := []struct {
-		name      string
-		wantCalls int
-		wantErr   string
+		name         string
+		rounds       [][]frozenProcessorRound
+		replayRound  bool
+		wantAdvances int
+		wantStatus   string
+		wantCode     string
 	}{
-		{name: "legal_split", wantCalls: 0},
-		{name: "overspend", wantCalls: 2, wantErr: "protocol_error"},
+		{name: "legal_split_across_rounds_with_real_arguments_string", rounds: [][]frozenProcessorRound{one, one}, wantAdvances: 2, wantStatus: model.AgentRunStatusCompleted},
+		{name: "legal_split_after_restart_with_real_arguments_string", rounds: [][]frozenProcessorRound{one, one}, replayRound: true, wantAdvances: 2, wantStatus: model.AgentRunStatusCompleted},
+		{name: "same_batch_legal_number_with_real_arguments_string", rounds: [][]frozenProcessorRound{{{generateCount: 1}, {generateCount: 1}}}, wantAdvances: 2, wantStatus: model.AgentRunStatusCompleted},
+		{name: "same_batch_overspend_with_real_arguments_string", rounds: [][]frozenProcessorRound{{{generateCount: 1}, {generateCount: 2}}}, wantAdvances: 0, wantStatus: model.AgentRunStatusFailed, wantCode: "protocol_error"},
+		{name: "second_round_overspend_with_real_arguments_string", rounds: [][]frozenProcessorRound{one, {{generateCount: 2}}}, wantAdvances: 1, wantStatus: model.AgentRunStatusFailed, wantCode: "protocol_error"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			advanced := 0
 			runtime := &frozenProcessorTool{advance: func(_ context.Context, in ToolInvocation) (ToolOutcome, error) {
 				advanced++
-				return ToolOutcome{Status: "completed", ChildTaskNo: model.AgentDrawTaskNo(in.ExecutionID), Output: json.RawMessage(`{"status":"completed"}`)}, nil
+				return ToolOutcome{Status: "completed", ChildTaskNo: model.AgentDrawTaskNo(in.ExecutionID),
+					Output: json.RawMessage(`{"status":"completed","images":[]}`)}, nil
 			}}
 			f := newProcessorTestFixture(t, runtime)
+			var persistedReplay []json.RawMessage
+			seenOutputItems := 0
 			f.editState(t, func(record *model.AgentRunRecord, state *RunExecutionContext) {
 				state.Version = 2
 				state.RequestPurpose = runPurposeExecution
@@ -214,7 +225,7 @@ func TestAgentFrozenTargetProcessorRejectsCumulativeToolCalls(t *testing.T) {
 				state.SourceArtifactID = ""
 				state.Tools = []RunToolDefinition{{Name: "generate_image", Description: "生成效果图", Parameters: append(json.RawMessage(nil), runtime.Definitions()[0].Parameters...)}}
 				frozen := frozenTargetTestRecord(model.AgentIntentPlan{Action: "generate", Workflow: "image", Scope: "single",
-					ExpectedOutput: "image", ExpectedCount: int64Ptr(1), AttachmentIDs: []string{}, Constraints: []string{}, MissingInputs: []string{}})
+					ExpectedOutput: "image", ExpectedCount: int64Ptr(expectedCount), AttachmentIDs: []string{}, Constraints: []string{}, MissingInputs: []string{}})
 				state.Intent = frozen
 				brief, err := json.Marshal(frozen)
 				if err != nil {
@@ -225,40 +236,124 @@ func TestAgentFrozenTargetProcessorRejectsCumulativeToolCalls(t *testing.T) {
 				record.Request.SourceArtifactID = ""
 				record.Run.DesignBriefJSON = string(brief)
 			})
-			f.responder.fn = func(_ context.Context, _ ResponsesRequest, _ func(string) error, n int) (*ResponsesResult, error) {
-				result := processorTestResult(n, "")
-				result.OutputItems = nil
-				if test.wantCalls == 0 && n == 1 {
-					args := frozenTargetTestArgs(t, nil, nil, 1, false)
-					raw, _ := json.Marshal(map[string]any{"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "generate_image", "arguments": args, "status": "completed"})
-					result.OutputItems = []json.RawMessage{raw}
-					result.ToolCalls = []ToolCall{{CallID: "call_1", OutputItemID: "fc_1", Name: "generate_image", Arguments: json.RawMessage(args)}}
-					return result, nil
+			f.responder.fn = func(_ context.Context, request ResponsesRequest, _ func(string) error, n int) (*ResponsesResult, error) {
+				index := n - 1
+				if test.replayRound && n == 2 {
+					seenOutputItems = len(request.InputItems)
+					state := f.state(t)
+					if len(state.Replay) < 2 {
+						t.Fatalf("persisted replay item count=%d", len(state.Replay))
+					}
+					persistedReplay = append([]json.RawMessage(nil), state.Replay...)
+					for _, item := range state.Replay {
+						var replay struct {
+							Type      string          `json:"type"`
+							Name      string          `json:"name"`
+							Arguments json.RawMessage `json:"arguments"`
+						}
+						if json.Unmarshal(item, &replay) != nil || replay.Type != "function_call" || replay.Name != "generate_image" {
+							continue
+						}
+						if _, err := parseImageToolArguments(replayToolArguments(replay.Arguments), ToolInvocation{}); err != nil {
+							return nil, errors.New("persisted replay cannot be parsed after restart")
+						}
+					}
 				}
-				for index := 0; index < test.wantCalls; index++ {
-					callID, itemID := fmt.Sprintf("call_%d", index+2), fmt.Sprintf("fc_%d", index+2)
-					args := frozenTargetTestArgs(t, nil, nil, 1, false)
-					raw, _ := json.Marshal(map[string]any{"type": "function_call", "id": itemID, "call_id": callID, "name": "generate_image", "arguments": args, "status": "completed"})
-					result.OutputItems = append(result.OutputItems, raw)
-					result.ToolCalls = append(result.ToolCalls, ToolCall{CallID: callID, OutputItemID: itemID, Name: "generate_image", Arguments: json.RawMessage(args)})
+				if index >= len(test.rounds) {
+					return processorTestResult(n, "完成"), nil
 				}
+				result := frozenProcessorResponse(t, n, test.rounds[index])
 				return result, nil
 			}
-			f.run(t)
-			record, _, _ := f.repo.snapshot()
-			if test.wantErr != "" && (record.Run.Status != model.AgentRunStatusFailed || record.Run.ErrorCode != test.wantErr) {
-				t.Fatalf("cumulative frozen bound not enforced: status=%s code=%s", record.Run.Status, record.Run.ErrorCode)
-			}
-			if test.wantCalls > 0 {
-				if advanced != 0 {
-					t.Fatalf("rejected tool calls reached runtime: %d", advanced)
+			claimed, runErr := f.p.RunOnce(context.Background())
+			if test.replayRound {
+				if !claimed || runErr != nil {
+					t.Fatalf("restarted RunOnce claimed=%v err=%v", claimed, runErr)
 				}
+			} else if !claimed || runErr != nil {
+				t.Fatalf("RunOnce claimed=%v err=%v", claimed, runErr)
+			}
+			record, _, _ := f.repo.snapshot()
+			if record.Run.Status != test.wantStatus || record.Run.ErrorCode != test.wantCode {
+				t.Fatalf("cumulative frozen bound: status=%s code=%s, want %s/%s", record.Run.Status, record.Run.ErrorCode, test.wantStatus, test.wantCode)
+			}
+			if advanced != test.wantAdvances {
+				t.Fatalf("tool runtime advances=%d, want %d", advanced, test.wantAdvances)
 			}
 			var persisted model.AgentIntentRecord
-			if err := json.Unmarshal([]byte(record.Run.DesignBriefJSON), &persisted); err != nil || persisted.Plan.ExpectedCount == nil || *persisted.Plan.ExpectedCount != 1 {
+			if err := json.Unmarshal([]byte(record.Run.DesignBriefJSON), &persisted); err != nil || persisted.Plan.ExpectedCount == nil || *persisted.Plan.ExpectedCount != expectedCount {
 				t.Fatal("persisted frozen target was modified by rejected calls")
 			}
+			if test.replayRound {
+				if len(persistedReplay) < 1 {
+					t.Fatal("first-round function call was not persisted for replay")
+				}
+				foundFunctionCall := false
+				for _, item := range persistedReplay {
+					var replay map[string]any
+					if json.Unmarshal(item, &replay) != nil || replay["type"] != "function_call" {
+						continue
+					}
+					foundFunctionCall = true
+					arguments, ok := replay["arguments"].(string)
+					if !ok || !strings.HasPrefix(arguments, "{") {
+						t.Fatal("persisted replay does not use Responses string arguments")
+					}
+				}
+				if !foundFunctionCall {
+					t.Fatal("persisted replay contains no function call")
+				}
+				if seenOutputItems < 1 {
+					t.Fatal("restarted execution did not receive persisted output")
+				}
+			}
 		})
+	}
+}
+
+type frozenProcessorRound struct {
+	generateCount int64
+}
+
+func frozenProcessorResponse(t *testing.T, sequence int, rounds []frozenProcessorRound) *ResponsesResult {
+	t.Helper()
+	result := processorTestResult(sequence, "")
+	result.OutputItems = nil
+	if sequence < 1 {
+		t.Fatalf("unexpected model round %d", sequence)
+	}
+	for index, round := range rounds {
+		callID := fmt.Sprintf("call_%d_%d", sequence, index+1)
+		itemID := fmt.Sprintf("fc_%d_%d", sequence, index+1)
+		arguments := frozenTargetTestArgs(t, nil, nil, round.generateCount, false)
+		raw, err := json.Marshal(map[string]any{"type": "function_call", "id": itemID, "call_id": callID,
+			"name": "generate_image", "arguments": arguments, "status": "completed"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result.OutputItems = append(result.OutputItems, raw)
+		result.ToolCalls = append(result.ToolCalls, ToolCall{CallID: callID, OutputItemID: itemID,
+			Name: "generate_image", Arguments: json.RawMessage(arguments)})
+	}
+	return result
+}
+
+func TestAgentReplayToolArgumentsPreservesLegacyObjectFormat(t *testing.T) {
+	object := json.RawMessage(`{"prompt":"villa","generate_count":1}`)
+	encoded, err := json.Marshal(string(object))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := replayToolArguments(object); string(got) != string(object) {
+		t.Fatalf("legacy object replay changed: %s", got)
+	}
+	if got := replayToolArguments(encoded); string(got) != string(object) {
+		t.Fatalf("Responses string replay not decoded: %s", got)
+	}
+	for _, invalid := range []json.RawMessage{json.RawMessage(`null`), json.RawMessage(`[]`), json.RawMessage(`""`), json.RawMessage(`"{`)} {
+		if got := replayToolArguments(invalid); string(got) != string(invalid) {
+			t.Fatalf("invalid replay argument changed: %s", got)
+		}
 	}
 }
 
