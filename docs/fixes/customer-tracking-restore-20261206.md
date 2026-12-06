@@ -25,9 +25,32 @@
 
 不新增 schema、不改授权路径、不回填历史数据。复用现有 `identity` 链接、`notice_event`、通知合并表和既有事件查询索引。`TRACKING_WECHAT_IDENTITY_ENABLED` 默认关闭，启用还要求独立 `TRACKING_WECHAT_IDENTITY_KEY` 至少 32 字节；查看提醒沿用 `BROWSE_NOTIFICATIONS_ENABLED` 和 `BROWSE_NOTICE_MERGE_WINDOW`。
 
+## 候选验证结果
+
+- 红测：在 #97 基线上运行 `verification/customer-tracking-restore-red.test.js`，两项均失败；同一基线的 Go 定向三包通过，证明缺口是功能缺失而非环境失败。
+- 绿测：候选上同一红测 2 项通过；`service` 内 `CGO_ENABLED=0 go test ./tracking ./route ./notification` 通过；`miniprogram` 内 95 项 tracking 测试通过且 `REPORT_TEST_NODE_MODULES=<shared runtime> npm run check:tracking` 通过。
+- 扩大验证：候选分支除既有无关的 `service/report` `Fatalf` 格式参数顺序编译失败外，其余 Go 包全量测试通过；排除该既有失败包后 `go vet` 和 `go build ./...` 通过。该文件相对 #97 无差异。
+- 数据兼容：候选相对 #97 没有 `.sql`、migration 或 schema 目录变更；运行时继续写入既有 tracking records 的 `identity`、`note_view`、`note_open`、`notice_event` 和通知合并表。
+- 开关语义：微信身份默认关闭，开关开启但独立密钥缺失或短于 32 字节时仍保持关闭；查看提醒继续受浏览通知总开关、合并窗口和访客模板外发配置控制。
+
 ## 不恢复
 
 - `0388bd5a` 第一父链上的其他业务改动。
 - 旧发布树的整体文件状态。
 - 生产配置、真实微信上传/体验版切换、外发配置、真实 AI 供应商调用。
 - 历史数据重放或回填。
+
+## 堆叠与发布前检查
+
+候选分支从 PR #97 head `4e5d83d8037e8e97bef7cf327e08e69e9a645a77` 续写；草稿 PR base 必须选 `fix/agent-responses-replay-arguments-followup-20261206`。审查者先看 PR #97，再看本候选相对该 base 的增量；不要把候选直接 base 到 main，否则会把 #97 差异吞进本 PR。#97 rebase 时，先重放 #97 到新底座，再把本候选重放到新 #97 上并复核冲突。
+
+相对 `origin/main`，候选总量包含 #97 的两个文件、139 行新增、31 行删除，以及本恢复任务的服务端微信身份/登录归并、具名查看提醒、小程序同步和回归。 stacked PR 中显示的增量只应是后者；相对 #97 的候选增量不含 #97 已有的实时分享、Agent I01、灿坤编辑器、拖拽、聊天取材或 MP4 边界重写。
+
+合并前检查：
+
+1. PR #97 已由其负责人审合并，且本候选 base 更新到合并后的底座。
+2. 复跑红测、Go `./tracking ./route ./notification`、小程序 95 项 tracking 测试和 `check:tracking`。
+3. 配置 `TRACKING_WECHAT_IDENTITY_ENABLED=true` 前生成并安全注入独立 32 字节以上 `TRACKING_WECHAT_IDENTITY_KEY`；不配置则功能保持关闭。
+4. 核对 `BROWSE_NOTIFICATIONS_ENABLED`、`BROWSE_NOTICE_MERGE_WINDOW` 和访客模板外发配置；服务号真实送达只在生产配置与真实账号验收后确认。
+5. 确认数据库无迁移执行项、无数据回填任务；只允许运行时按现有表写入新事实。
+6. 本地验证不是生产完成。合并后仍需独立完成部署、真实微信上传/体验版、真实分享人/接收人 UAT 和隐私删除复核。
