@@ -189,7 +189,8 @@ const PROJECT_LIST_PREVIEW_LIMIT = 6;
 const PROJECT_LIST_PREVIEW_WORKERS = 2;
 const PROJECT_LIST_OBSERVER_FALLBACK_MS = 350;
 const PROJECT_PAGE_SIZE = 30;
-const projectListFields = ['projects', 'projectKeyword', 'projectVisibleCount', 'projectCursor', 'projectTotal', 'projectListError', 'projectStatus', 'projectStatusIndex', 'owners', 'ownerChoices', 'ownerID', 'ownerIndex'];
+// 打开项目会用空白状态重置页面，只保留这里列出的列表级字段；「可管理」与项目归属来自同一次工作台上下文，要一起留到项目里。
+const projectListFields = ['projects', 'projectKeyword', 'projectVisibleCount', 'projectCursor', 'projectTotal', 'projectListError', 'projectStatus', 'projectStatusIndex', 'owners', 'ownerChoices', 'ownerID', 'ownerIndex', 'workbenchCanManage'];
 const projectListState = data => {
   const state = {};
   for (const key of projectListFields) state[key] = data[key];

@@ -2097,6 +2097,30 @@ test('project workspace scrolls new in-page views to top and keeps copy/delete u
   assert.doesNotMatch(template, /class="inline-actions"[\s\S]*?bindtap="copyProjectNote"/);
 });
 
+test('opening a project keeps the manage actions under more for its owner', async () => {
+  const project = { project_id: 'project-one', name: '张宅', owner_id: 'owner-one' };
+  const note = { project_id: 'project-one', note_id: 'note-one', revision: 1, title: '方案', body: '正文', body_format: 'plain' };
+  const page = pageHarness('projectnotes', {
+    listProjectNoteProjects: async () => ({ items: [project], next_cursor: '' }),
+    workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-one'] }),
+    getProjectNoteProject: async () => ({ project, notes: [note], versions: [], shares: [], feedbacks: [], confirmations: [] }),
+    getProjectNote: async () => note,
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  await page.loadProjects(1);
+  assert.equal(page.data.workbenchCanManage, true);
+  await page.openProject('project-one', 1);
+  assert.equal(page.data.pageView, 'detail');
+  await page.openExistingProjectNote('note-one');
+  page.openNoteMore();
+  const menu = () => JSON.parse(JSON.stringify(page.data.noteMenu.map(item => item.key)));
+  assert.deepEqual(menu(), ['edit', 'copy', 'text', 'delete']);
+  await page.handleBack();
+  await page.handleBack();
+  assert.equal(page.data.pageView, 'list');
+  assert.equal(page.data.workbenchCanManage, true, '回到列表后再次进入项目仍然可管理');
+});
+
 test('note menu visibility follows actual project management state and supported capabilities', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
   for (const key of ['加入合集', '生成海报', '笔记设置', '项目笔记暂不支持']) assert.doesNotMatch(template, new RegExp(key));
