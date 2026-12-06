@@ -99,6 +99,15 @@ export function normalizeCosUrl(url: string): string {
   return cleanUrl.replace(`://${COS_RAW_HOST}`, `://${COS_CDN_HOST}`);
 }
 
+/** List cards may display a stored derivative or a bounded rendition on our COS CDN. */
+export function publicListThumbnail(value: string): string {
+  const url = normalizeCosUrl(value);
+  if (!url.startsWith('https://' + COS_CDN_HOST + '/') || /[\s#]/.test(url)) return '';
+  const rendition = 'imageView2/2/w/480/format/jpg/q/74';
+  if (url.endsWith('?' + rendition) || /_list_thumb\.jpg$/.test(url)) return url;
+  return url.includes('?') ? '' : url + '?' + rendition;
+}
+
 export function resolveAssetPath(path: string): string {
   const cleanPath = String(path || '').trim();
   if (!cleanPath) {

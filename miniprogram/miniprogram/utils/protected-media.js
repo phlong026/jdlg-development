@@ -28,8 +28,27 @@ function protectedPath(url) {
 }
 
 function publicReadPath(path) {
-  return /^\/api\/v1\/miniprogram\/tracking\/media\/[A-Za-z0-9_-]{32}(?:\?.*)?$/.test(path)
-    || /^\/api\/v1\/miniprogram\/tracking\/project-collections\/[A-Za-z0-9_-]{8,128}\/versions\/[1-9]\d*\/items\/\d+\/media\/[A-Za-z0-9_-]{8,128}(?:\?.*)?$/.test(path);
+  return /^\/api\/v1\/miniprogram\/tracking\/media\/[A-Za-z0-9_-]{32}(?:\/cover)?(?:\?.*)?$/.test(path)
+    || /^\/api\/v1\/miniprogram\/tracking\/project-collections\/[A-Za-z0-9_-]{8,128}\/versions\/[1-9]\d*\/items\/\d+\/media\/[A-Za-z0-9_-]{8,128}(?:\/cover)?(?:\?.*)?$/.test(path);
+}
+
+// Native lazy loading controls these URLs. Private thumbnails still require signed downloads.
+function nativeListThumbnail(url) {
+  if (!url) return '';
+  return url.startsWith('https://static.jiadilingguang.com/') || url.endsWith('/cover') && publicReadPath(protectedPath(url)) ? url : '';
+}
+
+// A failed native image gets one request for its existing small rendition.
+function downloadNativeThumbnail(url) {
+  if (!nativeListThumbnail(url) || typeof wx.downloadFile !== 'function') return Promise.resolve('');
+  return new Promise(resolve => wx.downloadFile({
+    url,
+    timeout: 15000,
+    success(response) {
+      resolve(response.statusCode === 200 ? response.tempFilePath || '' : '');
+    },
+    fail() { resolve(''); },
+  }));
 }
 
 function currentIdentity(expected) {
@@ -94,4 +113,4 @@ function resolveProtectedMediaURL(value) {
   return pending;
 }
 
-module.exports = { resolveProtectedMediaURL };
+module.exports = { resolveProtectedMediaURL, nativeListThumbnail, downloadNativeThumbnail };

@@ -287,3 +287,24 @@ func buildJPEGVariant(src image.Image, srcWidth int, srcHeight int, maxWidth int
 	}
 	return buf.Bytes(), nil
 }
+
+// BuildWorkbenchCover crops only the list rendition. The original bytes remain
+// available to the reader with their full aspect ratio.
+func BuildWorkbenchCover(data []byte) ([]byte, error) {
+	img, width, height, err := decodeVariantSource(data)
+	if err != nil {
+		return nil, err
+	}
+	side := min(width, height)
+	start := img.Bounds().Min.Add(image.Pt((width-side)/2, (height-side)/2))
+	crop := image.Rectangle{Min: start, Max: start.Add(image.Pt(side, side))}
+	target := min(side, 480)
+	dst := image.NewRGBA(image.Rect(0, 0, target, target))
+	stddraw.Draw(dst, dst.Bounds(), &image.Uniform{C: color.White}, image.Point{}, stddraw.Src)
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), img, crop, xdraw.Over, nil)
+	var output bytes.Buffer
+	if err = jpeg.Encode(&output, dst, &jpeg.Options{Quality: 74}); err != nil {
+		return nil, err
+	}
+	return output.Bytes(), nil
+}

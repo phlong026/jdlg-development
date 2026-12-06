@@ -16,7 +16,11 @@ function harness(overrides = {}) {
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../miniprogram/pages/contentedit/contentedit.js'), 'utf8'), {
     Page: value => { definition = value; },
     wx: { getStorageSync: () => token, hideShareMenu() {}, showToast() {}, chooseMessageFile: value => { chooser = value; }, createVideoContext: () => ({ pause() {} }), getWindowInfo: () => ({ windowWidth: 375 }) },
-    require: id => id.endsWith('phase3-api') ? api : { renderArticleDocument: () => [], preserveLayoutBody: (_layout, body) => body },
+    require: id => {
+      if (id.endsWith('phase3-api')) return api;
+      if (id.includes('article-editor')) return require(path.join(__dirname, '../miniprogram/utils/article-editor.js'));
+      return { renderArticleDocument: () => [], preserveLayoutBody: (_layout, body) => body };
+    },
   });
   const page = { ...definition, data: JSON.parse(JSON.stringify(definition.data)), _token: token, _epoch: 1, _loaded: true, setData(value) { Object.assign(this.data, value); } };
   page.setData({ context: { media_upload_configured: true }, owner_id: 'owner-a', rights: 'own' });
@@ -34,6 +38,7 @@ test('document upload survives picker success before onShow and archives exactly
   assert.equal(h.page.data.id, saved.content_id);
   assert.equal(h.page.data.documentReadOnly, true);
   assert.equal(h.page.data.busy, false);
+  assert.equal(h.page.data.notice, '', '文档保存成功不应留下持久横幅');
 });
 
 test('document archive response survives hide and show without replacing newly typed copy', async () => {

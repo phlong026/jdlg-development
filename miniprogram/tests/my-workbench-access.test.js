@@ -298,3 +298,11 @@ for (const status of ['unauthorized', 'not_started', 'expired', 'organization_di
     assert.equal(harness.page.data.workbenchAuthorization.status, status);
   });
 }
+
+test('管理员登录在账号与服务网格的设置右侧并打开原登录入口', () => {
+  const { page, navigations } = loadPage();
+  assert.deepEqual(Array.from(page.data.serviceMenuItems.slice(-2), item => item.action), ['settings', 'adminLogin']);
+  page.onAccountMenuTap({ currentTarget: { dataset: { action: 'adminLogin' } } });
+  assert.match(navigations[0], /\/pages\/adminlogin\//);
+  assert.doesNotMatch(fs.readFileSync(path.join(pageRoot, 'my.wxml'), 'utf8'), /class="admin-entry"/);
+});

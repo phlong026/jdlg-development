@@ -40,7 +40,7 @@ func TestProjectNoteProjectDeleteRequiresCreatorScopeAndExactRevision(t *testing
 func TestProjectNoteProjectDeletePersistsTombstoneAndBlocksAllActiveEntrypoints(t *testing.T) {
 	ctx := context.Background()
 	s, designer, project, version, _ := projectPackageFixture(t)
-	share, err := s.ProjectNoteCreateShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "project-delete-share")
+	share, err := s.ProjectNoteCreateLiveShare(ctx, designer, version.ID, s.Now().Add(time.Hour), "project-delete-share")
 	if err != nil {
 		t.Fatal(err)
 	}

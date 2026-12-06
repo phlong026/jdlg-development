@@ -1,6 +1,6 @@
 # 公开项目合集服务边界与接口
 
-更新日期：2026-11-24。本文记录 C01–C07 的后端契约及合集失效来源修复。服务、处理器、小程序页面、共享路由及 C07 字段已接通。网页目录、子作品和精确目标 handoff 已集成；本文记录代码实现，不代表服务器部署或真机验收。
+更新日期：2026-11-30。本文记录 C01–C07 的后端契约及合集失效来源修复。服务、处理器、小程序页面、共享路由及 C07 字段已接通。网页目录、子作品和精确目标 handoff 已集成；本文记录代码实现，不代表服务器部署或真机验收。
 
 ## 1. 数据和权限边界
 
@@ -9,7 +9,7 @@
 - 管理权和公开展示权分开。管理端使用 `Scope.Manage` 及归属授权；已发布读取不依赖创建者当前的编辑权，但每次都重新检查合集状态及每个原作品的当前公开可用性。
 - 不可加入私密草稿、未发布版本、其他归属的作品、撤回作品、只含旧元数据摘要的只读快照或同一作品的重复版本。
 - 从合集移除项目、删除未发布合集草稿或撤回合集，都不删除原作品及原媒体。
-- 已发布源失效时，公开清单保留对应顺序的“不可用”占位，但不返回旧标题、封面、内容标识或版本，也不自动替换成新版本。
+- 已发布源失效时，服务端仍保留不可变清单中的脱敏占位，客户端隐藏失效项并保持其余内容可浏览；不返回旧标题、封面、内容标识或版本，也不自动替换成新版本。
 
 ## 2. 服务层方法
 
@@ -27,6 +27,8 @@
 | `ReadPublishedProjectCollectionItemMedia` | 读取固定子作品媒体 | 每次重验合集、清单位置、源作品及媒体归属 |
 | `RevokeProjectCollection` | 撤回已发布合集 | 不删除原作品；撤回后所有历史合集版本均不可公开读取 |
 | `DeleteProjectCollectionDraft` | 删除从未发布的草稿 | 仅 `version=0` 可执行；保留审计记录且不删除原作品 |
+| `ReorderProjectCollection` | 同级合集排序。可选 `target_id` 指定同级目标，`direction` 为 -1 时插到目标之前，1 时插到目标之后。省略目标时移动一位 | 事务内重排全部同级 `sort_order`，避免重复移动产生冲突 |
+| `DissolveProjectCollection` | 解散合集外壳 | 事务内将直属子合集提升为根合集后删除外壳；不删除原作品、子合集或固定版本 |
 
 ## 3. 版本与冲突规则
 
@@ -48,13 +50,21 @@
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/preview` | `PreviewProjectCollection` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/publish` | `PublishProjectCollection` |
 | `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/revoke` | `RevokeProjectCollection` |
+| `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/reorder` | `ReorderProjectCollection` |
+| `POST` | `/api/v1/miniprogram/workbench/project-collections/{id}/dissolve` | `DissolveProjectCollection` |
 | `DELETE` | `/api/v1/miniprogram/workbench/project-collections/{id}` | `DeleteProjectCollectionDraft` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}` | `ReadPublishedProjectCollection` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}/items/{position}` | `OpenPublishedProjectCollectionItem` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}/items/{position}/content` | `ReadPublishedProjectCollectionItemContent` |
 | `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}/items/{position}/media/{media_id}` | `ReadPublishedProjectCollectionItemMedia` |
+| `GET` | `/api/v1/miniprogram/tracking/project-collections/{id}/versions/{version}/items/{position}/media/{media_id}/cover` | 校验固定作品后返回有界 JPEG 缩略图 |
+| `GET` | `/api/v1/miniprogram/tracking/media/{media_id}/cover` | 为已有公开作品封面返回最大 480 × 480 的 JPEG。服务端确认当前发布的作品仍引用该素材。 |
+
+列表封面返回 `Cache-Control: private, no-cache` 和 `ETag`。客户端携带匹配的 `If-None-Match` 再次访问时，服务端重新核对权限后可返回 304。作品或合集撤回后，相应授权失效。
 
 管理路由实现在 `service/route/project_collections.go`，必须挂到现有已签名的 workbench group，由服务端登录上下文构造 `Scope`，不得接受客户端传入 `actor`、`owner_id` 列表或 `Manage`。公开读取与既有 contentreader 一致：发布内容 GET 不要求管理权，小程序仍复用原登录／昵称门禁。公开路由只接受合集 ID、版本和目录位置，不直接读取版本记录中的原标题来绕过当前来源检查。
+
+`reorder` 与 `dissolve` 都要求当前 `expected_revision`，过期请求返回 409，不做部分写入。`reorder` 的 `direction` 仅支持 `up` / `down`；`dissolve` 会同步撤销该外壳的公开访问，但子合集与原作品的权限、内容版本及发布状态保持不变。新端点只是增量能力，旧客户端不调用时仍按原有列表、保存、撤回和删除接口工作，响应中新增的 `sort_order` 对旧客户端为可忽略字段。
 
 ## 5. C07 分享归因与统计
 
@@ -105,8 +115,10 @@
 
 客户端以 `data.reason` 识别此错误，按 `(content_id, content_version)` 标记仍在当前草稿中的对应作品；不靠提示文字匹配、不自动更新固定来源版本、不覆盖用户在请求期间输入的标题或简介。错误数据只包含请求或该已授权合集中的来源标识，不查询或返回其他归属的标题。数据库读取失败仍为服务错误，不可伪装为作品失效。
 
-### 显式清理与兼容顺序
+### 自动清理与继续操作
 
-编辑页显示失效作品及数量，提供“移除失效作品”。该按钮只修改当前本地草稿，保留有效作品的顺序及封面选择；用户保存后，才通过既有 `PATCH` 和 `expected_revision` 更新合集。清理全部条目后保留名称与简介，提示添加至少一个已发布作品。源作品删除时不自动批量改写他人的合集或已发布版本，无需数据迁移。
+保存草稿、共享预览、重命名或移动合集时，小程序先从当前操作中移除管理详情标记为 `available: false` 的条目。若操作期间又有作品失效，小程序按服务端返回的作品 ID 和固定版本清理，并对同一份草稿重试一次。保存采用 `expected_revision`，保留有效作品的顺序及仍有效的封面。编辑期间的新输入留在草稿中。
 
-上线时先更新后端，再发布小程序；旧客户端仍能使用原接口和错误提示，新客户端对旧响应中缺失的 `available` 字段按原有可用行为兼容。部署后应在微信开发者工具和真机验证：来源删除后可打开合集、移除失效项并保存、全部失效后重新添加作品、旧分享保留脱敏占位。
+发布确认时若作品失效，小程序生成更新后的预览，由发布人确认实际共享的内容。全部作品失效时仍可保存空草稿，添加可公开作品后即可共享。已发布合集的访客可继续浏览其中的有效作品。
+
+在“我的合集”中长按合集名称，拖到同级目标行上缘或下缘松手可排序，拖到主合集中央松手可移入。也可以在管理菜单中选择“移动到”，点选目标后确认。目标为同一归属下的其他主合集，子合集也可移回根级。移动完成后展开目标合集。当前目录支持两级，带子合集的主合集需要先移出子合集才能移入其他主合集。

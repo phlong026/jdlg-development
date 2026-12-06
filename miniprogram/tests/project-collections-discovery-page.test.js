@@ -1,0 +1,155 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { spawnSync } = require('node:child_process');
+
+const root = path.join(__dirname, '../miniprogram');
+const pagePath = './pages/projectcollections/projectcollections';
+const compiler = process.env.WXML_COMPILER || '/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc';
+const published = { collection_id: 'public-source', version: 4, title: '作品精选', description: '公开简介', item_count: 5, published_at: '2026-11-28T08:00:00Z' };
+const copied = { collection_id: 'my-copy', owner_id: 'designer-12', parent_id: '', status: 'draft', version: 0, revision: 1, title: '作品精选', items: [] };
+const rowEvent = (id, version) => ({ currentTarget: { dataset: { id, version } } });
+const tabEvent = tab => ({ currentTarget: { dataset: { tab } } });
+function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
+
+function runtime(overrides = {}) {
+  let definition, token = 'account-a', key = 0;
+  const navigations = [];
+  const api = {
+    workbenchContext: async () => ({ owners: ['team-1', 'designer-12'], owner_choices: [{ owner_id: 'team-1', display_name: '团队空间' }, { owner_id: 'designer-12', display_name: '个人空间' }] }),
+    listAllCollections: async () => ({ items: [] }), discoverCollections: async () => ({ items: [published] }),
+    listCandidates: async () => ({ items: [] }), mediaURL: () => '', mutationKey: () => 'attempt-' + ++key,
+    getCollection: async () => copied,
+    ...overrides,
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(root, pagePath + '.js'), 'utf8'), {
+    Page: value => { definition = value; }, require: () => api,
+    wx: { getStorageSync: name => name === 'token' ? token : { id: 12 }, hideShareMenu() {},
+      navigateTo(options) { navigations.push(options.url); }, showToast() {},
+    },
+  });
+  const page = { ...definition, data: { ...definition.data, __profileAccessMounted: true }, setData(patch, callback) { Object.assign(this.data, patch); callback?.(); } };
+  return { page, navigations, switchAccount() { token = 'account-b'; } };
+}
+
+test('mine sorts root folders and their children by original creation time', () => {
+  const { page } = runtime();
+  const row = (collection_id, ordinal, parent_id = '') => ({ collection_id, parent_id, created_at: `2026-11-0${ordinal}T00:00:00Z` });
+  page.setData({ collections: [row('old-root', 1), row('old-child', 3, 'new-root'), row('new-root', 2), row('new-child', 4, 'new-root')] });
+  page.rebuildCollectionTree();
+  assert.deepEqual(Array.from(page.data.collectionTree, item => item.collection_id), ['new-root', 'old-root']);
+  assert.deepEqual(Array.from(page.data.collectionTree[0].children, item => item.collection_id), ['new-child', 'old-child']);
+});
+
+test('public pagination keeps server order and discards responses after tab or account changes', async () => {
+  const stale = deferred(), crossAccount = deferred();
+  let calls = 0;
+  const { page, switchAccount } = runtime({ discoverCollections: async query => {
+    calls++;
+    if (calls === 1) return stale.promise;
+    if (calls === 2) return { items: [published], next_cursor: 'more' };
+    if (calls === 3) return { items: [published, { ...published, collection_id: 'previous', published_at: '2026-11-27T00:00:00Z' }], next_cursor: 'third' };
+    return crossAccount.promise;
+  } });
+  await page.onShow();
+  const first = page.switchCollectionTab(tabEvent('others'));
+  page.switchCollectionTab(tabEvent('mine'));
+  const second = page.switchCollectionTab(tabEvent('others'));
+  await second;
+  stale.resolve({ items: [{ ...published, collection_id: 'stale' }] });
+  await first;
+  await page.loadDiscoverMore();
+  assert.deepEqual(Array.from(page.data.discoverItems, item => item.collection_id), ['public-source', 'previous']);
+  const previous = page.loadDiscoverMore();
+  switchAccount();
+  await page.onShow();
+  crossAccount.resolve({ items: [published] });
+  await previous;
+  assert.equal(page.data.collectionTab, 'mine');
+  assert.equal(page.data.discoverItems.length, 0);
+});
+
+test('copy chooses a permitted destination, reuses the retry key, and edits the new draft ID', async () => {
+  const requests = [], edited = [], publications = [];
+  const work = { content_id: 'public-work', content_version: 3, title: '外部已公开作品', copied: true, available: true };
+  const draft = { ...copied, items: [work] };
+  const { page, navigations } = runtime({
+    copyPublishedCollection: async (id, version, input) => {
+      requests.push({ id, version, owner: input.owner_id, key: input.idempotency_key });
+      if (requests.length === 1) throw new Error('暂时断网');
+      return draft;
+    },
+    getCollection: async id => { edited.push(id); return draft; },
+    previewCollection: async id => ({ preview_token: 'preview-own', collection: { ...draft, collection_id: id } }),
+    publishCollection: async (id, revision, previewToken) => { publications.push([id, revision, previewToken]); return { collection_id: id, status: 'published', version: 1, revision: 2 }; },
+  });
+  await page.onShow();
+  await page.switchCollectionTab(tabEvent('others'));
+  assert.equal(page.data.ownerChoices[page.data.copyOwnerIndex].display_name, '个人空间');
+  page.openReader(rowEvent(published.collection_id, published.version));
+  assert.deepEqual(navigations, ['/pages/collectionreader/collectionreader?collection_id=public-source&collection_version=4']);
+  await page.copyDiscoveredCollection(rowEvent(published.collection_id, published.version));
+  assert.match(page.data.discoverCopyError, /暂时断网/);
+  await page.copyDiscoveredCollection(rowEvent(published.collection_id, published.version));
+  assert.deepEqual(requests, Array.from({ length: 2 }, () => ({ id: 'public-source', version: 4, owner: 'designer-12', key: 'attempt-1' })));
+  assert.deepEqual(edited, ['my-copy']);
+  assert.equal(page.data.collectionTab, 'mine');
+  assert.equal(page.data.current.collection_id, 'my-copy');
+  assert.equal(page.data.current.version, 0);
+  assert.equal(page.data.editing, true);
+  await page.previewCurrent();
+  await page.publishCurrent();
+  page.openPublished();
+  assert.deepEqual(publications, [['my-copy', 1, 'preview-own']]);
+  assert.equal(navigations.at(-1), '/pages/collectionreader/collectionreader?collection_id=my-copy&collection_version=1');
+});
+
+test('a copied item reads its public fixed version and an ordinary item keeps workbench preview', () => {
+  const { page, navigations } = runtime();
+  page.setData({ managementSourceItems: [
+    { content_id: 'copied-work', content_version: 4, source_key: 'copied-work:4', copied: true, available: true },
+    { content_id: 'ordinary-work', content_version: 2, source_key: 'ordinary-work:2', available: true },
+  ] });
+  ['copied-work:4', 'ordinary-work:2'].forEach(key => page.openManagementItem({ currentTarget: { dataset: { key } } }));
+  assert.deepEqual(navigations, [
+    '/pages/contentreader/contentreader?content_id=copied-work&content_version=4',
+    '/pages/contentreader/contentreader?workbench_preview=1&content_id=ordinary-work&content_version=2',
+  ]);
+});
+
+test('a pending public copy never opens its draft after switching away', async () => {
+  const late = deferred();
+  const { page } = runtime({ copyPublishedCollection: async () => late.promise, getCollection: async () => assert.fail('stale editor open') });
+  await page.onShow();
+  await page.switchCollectionTab(tabEvent('others'));
+  const copying = page.copyDiscoveredCollection(rowEvent(published.collection_id, published.version));
+  assert.equal(page.data.copyingCollectionID, 'public-source');
+  page.switchCollectionTab(tabEvent('mine'));
+  late.resolve(copied);
+  await copying;
+  assert.equal(page.data.editing, false);
+  assert.equal(page.data.collections.length, 0);
+  assert.equal(page.data.copyingCollectionID, '');
+});
+
+test('native collection page keeps the two tabs and the public preview and copy actions', { skip: !fs.existsSync(compiler) }, () => {
+  const wxml = pagePath + '.wxml';
+  const result = spawnSync(compiler, [wxml], { cwd: root, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const context = { window: {}, console };
+  vm.createContext(context);
+  vm.runInContext(result.stdout, context);
+  const render = context.$gwx(wxml);
+  const data = { __profileAccessMounted: true, collectionTab: 'others', discoverItems: [published], ownerChoices: [{}], collections: [], collectionTree: [] };
+  const tree = JSON.stringify(render(data));
+  assert.match(tree, /"children":\["我的"\]/);
+  assert.match(tree, /"children":\["他人"\]/);
+  assert.match(tree, /查看公开合集/);
+  assert.match(tree, /复制到我的合集/);
+  assert.doesNotMatch(tree, /标签管理|新建合集/);
+  assert.doesNotMatch(JSON.stringify(render({ ...data, collectionTab: 'mine', pendingItem: { title: '原有笔记' } })), /"children":\["他人"\]/);
+});

@@ -1,0 +1,61 @@
+{
+  "captured_at": "2026-12-06T02:15:13.300Z",
+  "verification_type": "page-state-assertions",
+  "page_path": "pages/projectnotes/projectnotes",
+  "menu_sheet": true,
+  "menu": [
+    {
+      "key": "share",
+      "label": "分享给好友",
+      "disabled": false,
+      "danger": false
+    },
+    {
+      "key": "edit",
+      "label": "编辑笔记",
+      "disabled": false,
+      "danger": false
+    },
+    {
+      "key": "copy",
+      "label": "创建副本",
+      "disabled": false,
+      "danger": false
+    },
+    {
+      "key": "text",
+      "label": "复制文案",
+      "disabled": false,
+      "danger": false
+    },
+    {
+      "key": "images",
+      "label": "保存图片",
+      "disabled": true,
+      "danger": false
+    },
+    {
+      "key": "word",
+      "label": "导出 Word",
+      "disabled": false,
+      "danger": false
+    },
+    {
+      "key": "link",
+      "label": "复制链接",
+      "disabled": false,
+      "danger": false
+    },
+    {
+      "key": "delete",
+      "label": "删除笔记",
+      "disabled": false,
+      "danger": true
+    }
+  ],
+  "upload_entry": {
+    "attachment_add": true,
+    "editor_tool": true
+  },
+  "screenshot_blocker": "macOS screen is locked; window capture cannot isolate the target DevTools window from same-coordinate project windows. No substitute image is provided."
+}

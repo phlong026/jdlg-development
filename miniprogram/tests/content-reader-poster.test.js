@@ -32,6 +32,7 @@ function posterReader(options = {}) {
     createSelectorQuery() { return { in() { return this; }, select() { return this; }, fields(_fields, callback) { callback({ node: options.canvas }); return this; }, exec() {} }; },
     canvasToTempFilePath(request) { exports += 1; request.success({ tempFilePath: '/tmp/poster.png' }); },
     saveImageToPhotosAlbum(request) { saves += 1; request.success(); },
+    showShareMenu(request) { (options.showShareMenu || (() => {}))(request); },
     showToast() {},
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'contentreader.js'), 'utf8'), {
@@ -45,6 +46,7 @@ function posterReader(options = {}) {
       if (id === '../../utils/tracking/video') return { createVideoTracker: () => ({}) };
       if (id === '../../utils/content-presentation') return { buildContentPresentation: () => ({}) };
       if (id === '../../utils/protected-media') return { resolveProtectedMediaURL: async value => value };
+      if (id === '../../utils/video-share-frame') return { captureVideoFirstFrame: options.videoFrame || (async () => '/tmp/frame.jpg') };
       throw new Error('unexpected require ' + id);
     },
   });
@@ -105,7 +107,7 @@ test('an obsolete poster request cannot unlock the next account request', async 
   assert.equal(page.data.posterBusy, false);
 });
 
-test('reader warms cropped channel covers and uses branded fallback before they are ready', async () => {
+test('reader warms cropped channel covers and uses the note cover before they are ready', async () => {
   const jobs = [];
   const { page } = posterReader({
     shareImages: { prepareContentShareImage(sources, timeline) {
@@ -116,8 +118,8 @@ test('reader warms cropped channel covers and uses branded fallback before they 
   const photo = { kind: 'image', url: 'wxfile://next.jpg' };
   page.loadSequence = 1;
   const work = page.prepareNoteShareImages(page.data.content, [photo], 1);
-  assert.match(page.onShareAppMessage().imageUrl, /home-chat\.jpg$/);
-  assert.match(page.timelineShareValue().imageUrl, /home-timeline-v2\.jpg$/);
+  assert.equal(page.onShareAppMessage().imageUrl, cover);
+  assert.equal(page.timelineShareValue().imageUrl, cover);
   assert.deepEqual(Array.from(jobs[0].sources), [cover, photo.url]);
   assert.deepEqual(jobs.map(job => job.timeline), [false, true]);
   jobs[0].resolve('wxfile://friend-crop.jpg');
@@ -126,6 +128,40 @@ test('reader warms cropped channel covers and uses branded fallback before they 
   assert.equal(page.onShareAppMessage().imageUrl, 'wxfile://friend-crop.jpg');
   assert.equal(page.timelineShareValue().imageUrl, 'wxfile://timeline-crop.jpg');
   assert.match(page.onShareAppMessage().path, /content_version=3/);
+});
+
+test('reader uses separate branded fallbacks when a note has no share image', () => {
+  const { page } = posterReader();
+  delete page.data.content.cover;
+  assert.match(page.onShareAppMessage().imageUrl, /home-chat\.jpg$/);
+  assert.match(page.timelineShareValue().imageUrl, /home-timeline-v2\.jpg$/);
+});
+
+test('a failed first-frame capture restores sharing and stale capture cannot overwrite a new note', async () => {
+  const showCalls = [];
+  const captures = [];
+  const { page } = posterReader({
+    videoFrame: () => new Promise(resolve => captures.push(resolve)),
+    showShareMenu: request => showCalls.push(request),
+  });
+  page.pageVisible = true;
+  page.setData({ videoSharePreparing: true, pageVisible: true, loadSequence: 1, contentReady: true });
+  const oldTask = page.prepareVideoShareFrame('old-video', { media_id: 'old' }, 1);
+  page.pageVisible = true;
+  page.managementPreview = false;
+  page.loadSequence = 2;
+  page.setData({ videoSharePreparing: true, pageVisible: true, loadSequence: 2 });
+  const newTask = page.prepareVideoShareFrame('new-video', { media_id: 'new' }, 2);
+  page.setData({ contentReady: true });
+  captures[0]('wxfile://obsolete-frame.jpg');
+  await oldTask;
+  assert.equal(page.data.videoSharePreparing, true, '旧取帧任务不得解锁新取帧状态');
+  assert.equal(page.noteShareImages, undefined, '旧取帧结果不得覆盖新笔记');
+  assert.equal(showCalls.length, 0, '已失效任务不得恢复分享菜单');
+  captures[1]('');
+  await newTask;
+  assert.equal(page.data.videoSharePreparing, false);
+  assert.ok(showCalls.length > 0, '取消或失败后必须重新显示分享菜单');
 });
 
 test('note cover crops only detected opaque black bands before applying the native card ratio', async () => {

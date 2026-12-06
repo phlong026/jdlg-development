@@ -1,6 +1,7 @@
 package route
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"service/contentstorage"
@@ -173,7 +175,7 @@ func projectNoteRequest(t *testing.T, router http.Handler, method, path string, 
 	return rec
 }
 
-func projectNoteMediaUpload(t *testing.T, router http.Handler, path string) *httptest.ResponseRecorder {
+func projectNoteMediaUpload(t *testing.T, router http.Handler, path string, originalName ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	var imageData bytes.Buffer
 	if err := png.Encode(&imageData, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
@@ -181,6 +183,11 @@ func projectNoteMediaUpload(t *testing.T, router http.Handler, path string) *htt
 	}
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
+	if len(originalName) == 1 && originalName[0] != "" {
+		if fieldErr := writer.WriteField("original_name", originalName[0]); fieldErr != nil {
+			t.Fatal(fieldErr)
+		}
+	}
 	part, err := writer.CreateFormFile("file", "private-project.png")
 	if err != nil {
 		t.Fatal(err)
@@ -198,6 +205,392 @@ func projectNoteMediaUpload(t *testing.T, router http.Handler, path string) *htt
 	return rec
 }
 
+func projectNoteDocumentUpload(t *testing.T, router http.Handler, path, filename string, data []byte) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = part.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err = writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, path, &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func projectNoteUploadBytes(t *testing.T, router http.Handler, projectID, filename string, data []byte, originalName, extraKey, extraValue string) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if originalName != "" {
+		if err := writer.WriteField("original_name", originalName); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if extraKey != "" {
+		if err := writer.WriteField(extraKey, extraValue); err != nil {
+			t.Fatal(err)
+		}
+	}
+	part, err := writer.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = part.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err = writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/miniprogram/project-notes/projects/" + projectID + "/media"
+	req := httptest.NewRequest(http.MethodPost, path, &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestProjectNoteUploadAcceptsOneCleanedOriginalName(t *testing.T) {
+	router, _, _, _ := newProjectNoteHandlerFixture(t)
+	mediaRoot := t.TempDir()
+	if err := os.Chmod(mediaRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRACKING_MEDIA_DIR", mediaRoot)
+	projectRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects", map[string]any{"name": "聊天取材", "owner_id": "owner-a"})
+	project := projectNoteData[tracking.ProjectNoteProject](t, projectRec)
+	pdf := []byte("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n")
+
+	chatUpload := projectNoteUploadBytes(t, router, project.ID, "wxfile://no-suffix", pdf, `../../聊天记录/方案.pdf`, "", "")
+	if chatUpload.Code != http.StatusOK {
+		t.Fatalf("chat upload = %d %s", chatUpload.Code, chatUpload.Body.String())
+	}
+	media := projectNoteData[tracking.ProjectNoteMedia](t, chatUpload)
+	if media.Asset.Kind != "document" || media.Asset.Title != "方案.pdf" || media.Asset.MIME != "application/pdf" {
+		t.Fatalf("chat asset = %+v", media.Asset)
+	}
+
+	imageUpload := projectNoteMediaUpload(t, router, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/media", "../聊天记录/现场图.png")
+	if imageUpload.Code != http.StatusOK {
+		t.Fatalf("image upload = %d %s", imageUpload.Code, imageUpload.Body.String())
+	}
+	image := projectNoteData[tracking.ProjectNoteMedia](t, imageUpload)
+	if image.Asset.Kind != "image" || image.Asset.Title != "现场图.png" {
+		t.Fatalf("image asset = %+v", image.Asset)
+	}
+
+	legacyUpload := projectNoteUploadBytes(t, router, project.ID, "legacy-image.png", exportTinyPNG(t), "", "", "")
+	if legacyUpload.Code != http.StatusOK {
+		t.Fatalf("legacy upload = %d %s", legacyUpload.Code, legacyUpload.Body.String())
+	}
+	extraUpload := projectNoteUploadBytes(t, router, project.ID, "photo.png", exportTinyPNG(t), "现场图.png", "owner_id", "owner-a")
+	if extraUpload.Code != http.StatusBadRequest {
+		t.Fatalf("extra field upload = %d %s", extraUpload.Code, extraUpload.Body.String())
+	}
+
+	unknownUpload := projectNoteUploadBytes(t, router, project.ID, "photo.png", exportTinyPNG(t), "", "client_name", "现场图.png")
+	if unknownUpload.Code != http.StatusBadRequest {
+		t.Fatalf("unknown field upload = %d %s", unknownUpload.Code, unknownUpload.Body.String())
+	}
+}
+
+func TestProjectNoteUploadTruncatesOriginalNameByUTF8Bytes(t *testing.T) {
+	router, _, _, _ := newProjectNoteHandlerFixture(t)
+	mediaRoot := t.TempDir()
+	if err := os.Chmod(mediaRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRACKING_MEDIA_DIR", mediaRoot)
+	projectRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects", map[string]any{"name": "中文名截断", "owner_id": "owner-a"})
+	project := projectNoteData[tracking.ProjectNoteProject](t, projectRec)
+	pdf := []byte("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n")
+	original := strings.Repeat("名", 70) + ".pdf"
+	upload := projectNoteUploadBytes(t, router, project.ID, "wxfile://no-suffix", pdf, original, "", "")
+	if upload.Code != http.StatusOK {
+		t.Fatalf("long name upload = %d %s", upload.Code, upload.Body.String())
+	}
+	media := projectNoteData[tracking.ProjectNoteMedia](t, upload)
+	expected := strings.Repeat("名", 65) + ".pdf"
+	if media.Asset.Title != expected || len(media.Asset.Title) != 199 {
+		t.Fatalf("long title = %q (%d bytes)", media.Asset.Title, len(media.Asset.Title))
+	}
+}
+
+func TestProjectNoteOriginalNameKeepsExtensionWithoutSplittingRunes(t *testing.T) {
+	asciiName := strings.Repeat("A", 209) + ".pdf"
+	asciiSafe := projectNoteOriginalName(asciiName)
+	if asciiSafe != strings.Repeat("A", 196)+".pdf" || len(asciiSafe) != 200 {
+		t.Fatalf("ascii safe name = %q (%d bytes)", asciiSafe, len(asciiSafe))
+	}
+
+	mixedName := strings.Repeat("外墙A", 70) + ".docx"
+	mixedSafe := projectNoteOriginalName(mixedName)
+	if !strings.HasSuffix(mixedSafe, ".docx") || len(mixedSafe) > 200 || !utf8.ValidString(mixedSafe) {
+		t.Fatalf("mixed safe name = %q (%d bytes, valid utf8=%v)", mixedSafe, len(mixedSafe), utf8.ValidString(mixedSafe))
+	}
+}
+
+func projectNoteDOCX(t *testing.T) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	writer := zip.NewWriter(&out)
+	contentTypes := `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`
+	for name, data := range map[string]string{"[Content_Types].xml": contentTypes, "word/document.xml": `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>`} {
+		part, err := writer.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = part.Write([]byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func projectNotePPTX(t *testing.T) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	writer := zip.NewWriter(&out)
+	contentTypes := `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/></Types>`
+	for name, data := range map[string]string{"[Content_Types].xml": contentTypes, "ppt/presentation.xml": "<presentation/>"} {
+		part, err := writer.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = part.Write([]byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func TestProjectNoteUploadsDocumentAttachmentsAndPreservesVersionMetadata(t *testing.T) {
+	router, _, _, _ := newProjectNoteHandlerFixture(t)
+	mediaRoot := t.TempDir()
+	if err := os.Chmod(mediaRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRACKING_MEDIA_DIR", mediaRoot)
+	projectRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects", map[string]any{"name": "资料包方案", "owner_id": "owner-a"})
+	project := projectNoteData[tracking.ProjectNoteProject](t, projectRec)
+
+	valid := map[string][]byte{
+		"设计说明.pdf":  []byte("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n"),
+		"施工清单.docx": projectNoteDOCX(t),
+		"汇报页.pptx":  projectNotePPTX(t),
+	}
+	uploaded := map[string]tracking.ProjectNoteMedia{}
+	for filename, data := range valid {
+		uploadRec := projectNoteDocumentUpload(t, router, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/media", filename, data)
+		if uploadRec.Code != http.StatusOK {
+			t.Fatalf("%s upload = %d %s", filename, uploadRec.Code, uploadRec.Body.String())
+		}
+		media := projectNoteData[tracking.ProjectNoteMedia](t, uploadRec)
+		if media.Asset.Kind != "document" || media.Asset.Title != filename || media.Asset.Width != 0 || media.Asset.Height != 0 {
+			t.Fatalf("%s asset = %+v", filename, media.Asset)
+		}
+		uploaded[filename] = media
+	}
+
+	macroDOCX := func() []byte {
+		var out bytes.Buffer
+		writer := zip.NewWriter(&out)
+		contentTypes := `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Default Extension="bin" ContentType="application/vnd.ms-office.vbaProject"/></Types>`
+		for name, data := range map[string]string{"[Content_Types].xml": contentTypes, "word/document.xml": "<w:document/>"} {
+			part, _ := writer.Create(name)
+			_, _ = part.Write([]byte(data))
+		}
+		_ = writer.Close()
+		return out.Bytes()
+	}()
+	rejected := map[string][]byte{
+		"伪装.pdf":          []byte("not a pdf"),
+		"含宏.docx":         macroDOCX,
+		"unsupported.txt": []byte("text"),
+	}
+	for filename, data := range rejected {
+		rec := projectNoteDocumentUpload(t, router, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/media", filename, data)
+		if rec.Code == http.StatusOK {
+			t.Fatalf("%s unexpectedly accepted: %s", filename, rec.Body.String())
+		}
+	}
+
+	ids := make([]string, 0, len(uploaded))
+	for filename := range uploaded {
+		ids = append(ids, uploaded[filename].Asset.ID)
+	}
+	noteRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/notes", map[string]any{
+		"title": "附件方案", "body": "设计说明见附件", "body_format": "plain", "media_ids": ids,
+	})
+	if noteRec.Code != http.StatusOK {
+		t.Fatal(noteRec.Code, noteRec.Body.String())
+	}
+	note := projectNoteData[tracking.ProjectNote](t, noteRec)
+	if len(note.MediaIDs) != len(ids) {
+		t.Fatalf("saved media ids = %+v", note.MediaIDs)
+	}
+	detailRec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/projects/"+project.ID, nil)
+	if detailRec.Code != http.StatusOK {
+		t.Fatal(detailRec.Code, detailRec.Body.String())
+	}
+	detail := projectNoteData[tracking.ProjectNoteProjectDetail](t, detailRec)
+	var savedMedia []tracking.Asset
+	for _, savedNote := range detail.Notes {
+		if savedNote.ID != note.ID {
+			continue
+		}
+		savedMedia = savedNote.Media
+		break
+	}
+	if len(savedMedia) != len(ids) {
+		t.Fatalf("restored note media = %+v", savedMedia)
+	}
+	for _, asset := range savedMedia {
+		if asset.Kind != "document" || (asset.MIME != "application/pdf" && !strings.Contains(asset.MIME, "officedocument.wordprocessingml.document") && !strings.Contains(asset.MIME, "officedocument.presentationml.presentation")) || asset.Title == "" {
+			t.Fatalf("saved document asset = %+v", asset)
+		}
+	}
+
+	versionRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/notes/"+note.ID+"/versions", map[string]any{"expected_revision": note.Revision})
+	if versionRec.Code != http.StatusOK {
+		t.Fatal(versionRec.Code, versionRec.Body.String())
+	}
+	version := projectNoteData[tracking.ProjectNoteVersion](t, versionRec)
+	if len(version.Media) != len(ids) || version.FrozenAt.IsZero() {
+		t.Fatalf("version media = %+v frozen_at=%q", version.Media, version.FrozenAt)
+	}
+	shareRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/versions/"+version.ID+"/shares", map[string]any{"expires_at": "2099-01-01T00:00:00Z", "idempotency_key": "document-share"})
+	if shareRec.Code != http.StatusOK {
+		t.Fatal(shareRec.Code, shareRec.Body.String())
+	}
+	share := projectNoteData[tracking.ProjectNoteShare](t, shareRec)
+	viewRec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/shared/"+share.Token, nil)
+	if viewRec.Code != http.StatusOK {
+		t.Fatal(viewRec.Code, viewRec.Body.String())
+	}
+	view := projectNoteData[tracking.ProjectNoteShareView](t, viewRec)
+	if len(view.Version.Media) != len(ids) || view.Version.FrozenAt.IsZero() {
+		t.Fatalf("shared version metadata = %+v", view.Version)
+	}
+	for _, asset := range view.Version.Media {
+		if asset.Kind != "document" || asset.MIME == "" || asset.Title == "" || asset.URL == "" {
+			t.Fatalf("shared document asset = %+v", asset)
+		}
+		get := httptest.NewRecorder()
+		router.ServeHTTP(get, httptest.NewRequest(http.MethodGet, asset.URL, nil))
+		if get.Code != http.StatusOK || !strings.Contains(get.Header().Get("Content-Disposition"), "attachment") {
+			t.Fatalf("document download = %d %q", get.Code, get.Header().Get("Content-Disposition"))
+		}
+	}
+}
+
+func TestProjectNotePatchFreezeShareAndCustomerReadUseCanonicalBody(t *testing.T) {
+	router, _, _, _ := newProjectNoteHandlerFixture(t)
+	mediaRoot := t.TempDir()
+	if err := os.Chmod(mediaRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRACKING_MEDIA_DIR", mediaRoot)
+	projectRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects", map[string]any{"name": "规范正文项目", "owner_id": "owner-a"})
+	project := projectNoteData[tracking.ProjectNoteProject](t, projectRec)
+
+	uploadRec := projectNoteMediaUpload(t, router, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/media")
+	if uploadRec.Code != http.StatusOK {
+		t.Fatal(uploadRec.Code, uploadRec.Body.String())
+	}
+	media := projectNoteData[tracking.ProjectNoteMedia](t, uploadRec)
+	document := map[string]any{
+		"schema": 1, "presentation": "article",
+		"blocks": []map[string]any{
+			{"kind": "paragraph", "text": "方案正文", "style": map[string]any{"align": "left"}},
+			{"kind": "image", "media_id": media.Asset.ID, "caption": ""},
+		},
+	}
+	body, err := json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/notes", map[string]any{
+		"title": "首版", "body": "首版正文", "body_format": "plain",
+	})
+	if createRec.Code != http.StatusOK {
+		t.Fatal(createRec.Code, createRec.Body.String())
+	}
+	note := projectNoteData[tracking.ProjectNote](t, createRec)
+	patchRec := projectNoteRequest(t, router, http.MethodPatch, "/api/v1/miniprogram/project-notes/notes/"+note.ID, map[string]any{
+		"expected_revision": note.Revision, "title": "规范标题", "body": string(body), "body_format": "article_v2", "media_ids": []string{media.Asset.ID},
+	})
+	if patchRec.Code != http.StatusOK {
+		t.Fatal(patchRec.Code, patchRec.Body.String())
+	}
+	saved := projectNoteData[tracking.ProjectNote](t, patchRec)
+	titlePatchRec := projectNoteRequest(t, router, http.MethodPatch, "/api/v1/miniprogram/project-notes/notes/"+saved.ID, map[string]any{
+		"expected_revision": saved.Revision, "title": "最终标题", "body": string(body), "body_format": "article_v2", "media_ids": []string{media.Asset.ID},
+	})
+	if titlePatchRec.Code != http.StatusOK {
+		t.Fatal(titlePatchRec.Code, titlePatchRec.Body.String())
+	}
+	saved = projectNoteData[tracking.ProjectNote](t, titlePatchRec)
+	draftCanonical, err := tracking.CanonicalProjectNoteDraft(tracking.ProjectNoteDraft{
+		Title: "最终标题", Body: string(body), BodyFormat: "article_v2", CoverID: "", MediaIDs: []string{media.Asset.ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedCanonical, err := tracking.CanonicalProjectNote(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if draftCanonical != savedCanonical {
+		t.Fatalf("legacy defaults made the title-only receipt dirty:\ndraft=%s\nsaved=%s", draftCanonical, savedCanonical)
+	}
+	versionRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/notes/"+saved.ID+"/versions", map[string]any{"expected_revision": saved.Revision})
+	if versionRec.Code != http.StatusOK {
+		t.Fatal(versionRec.Code, versionRec.Body.String())
+	}
+	version := projectNoteData[tracking.ProjectNoteVersion](t, versionRec)
+	shareRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/versions/"+version.ID+"/shares", map[string]any{
+		"expires_at": "2099-01-01T00:00:00Z", "idempotency_key": "canonical-patch-share",
+	})
+	if shareRec.Code != http.StatusOK {
+		t.Fatal(shareRec.Code, shareRec.Body.String())
+	}
+	share := projectNoteData[tracking.ProjectNoteShare](t, shareRec)
+	viewRec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/shared/"+share.Token, nil)
+	if viewRec.Code != http.StatusOK {
+		t.Fatal(viewRec.Code, viewRec.Body.String())
+	}
+	view := projectNoteData[tracking.ProjectNoteShareView](t, viewRec)
+	noteCanonical, err := tracking.CanonicalProjectNote(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	versionCanonical, err := tracking.CanonicalProjectNoteVersion(view.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noteCanonical != versionCanonical {
+		t.Fatalf("customer snapshot differs:\nnote=%s\nversion=%s", noteCanonical, versionCanonical)
+	}
+	if !strings.Contains(view.Version.Body, `"presentation":"article"`) || !strings.Contains(view.Version.Body, `"align":"left"`) {
+		t.Fatalf("expected real Go legacy default fields in frozen body: %s", view.Version.Body)
+	}
+}
+
 func projectNoteData[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
 	t.Helper()
 	var envelope struct {
@@ -209,7 +602,54 @@ func projectNoteData[T any](t *testing.T, rec *httptest.ResponseRecorder) T {
 	return envelope.Data
 }
 
-func createProjectNoteShare(t *testing.T, router *gin.Engine) (tracking.ProjectNoteProject, tracking.ProjectNote, tracking.ProjectNoteVersion, tracking.ProjectNoteShare) {
+func makeProjectNoteShareLegacy(t *testing.T, svc *tracking.Service, share tracking.ProjectNoteShare) {
+	t.Helper()
+	err := svc.Store.Transaction(context.Background(), svc.Config.Tenant, func(repo tracking.Repository) error {
+		rows, err := repo.List("note_share")
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.Share != share.ID {
+				continue
+			}
+			var payload map[string]any
+			if err := json.Unmarshal(row.Payload, &payload); err != nil {
+				return err
+			}
+			payload["is_live"] = false
+			delete(payload, "note_id")
+			row.Payload, err = json.Marshal(payload)
+			if err != nil {
+				return err
+			}
+			if err = repo.Put(row); err != nil {
+				return err
+			}
+		}
+		rows, err = repo.List("note_live_link")
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			var payload struct {
+				ShareID string `json:"share_id"`
+			}
+			if json.Unmarshal(row.Payload, &payload) == nil && payload.ShareID == share.ID {
+				if err := repo.Remove("note_live_link", row.ID); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	share.Live = false
+}
+
+func createProjectNoteShare(t *testing.T, svc *tracking.Service, router *gin.Engine) (tracking.ProjectNoteProject, tracking.ProjectNote, tracking.ProjectNoteVersion, tracking.ProjectNoteShare) {
 	t.Helper()
 	projectRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects", map[string]any{"name": "张宅方案", "owner_id": "owner-a"})
 	if projectRec.Code != http.StatusOK {
@@ -237,12 +677,13 @@ func createProjectNoteShare(t *testing.T, router *gin.Engine) (tracking.ProjectN
 		t.Fatal(shareRec.Code, shareRec.Body.String())
 	}
 	share := projectNoteData[tracking.ProjectNoteShare](t, shareRec)
+	makeProjectNoteShareLegacy(t, svc, share)
 	return project, note, version, share
 }
 
 func TestProjectNoteRoutesSeparateManagerAndInvitedAccount(t *testing.T) {
-	router, _, scope, actor := newProjectNoteHandlerFixture(t)
-	project, note, version, share := createProjectNoteShare(t, router)
+	router, svc, scope, actor := newProjectNoteHandlerFixture(t)
+	project, note, version, share := createProjectNoteShare(t, svc, router)
 	if share.Token == "" {
 		t.Fatal("create share did not return its one-time token")
 	}
@@ -262,12 +703,40 @@ func TestProjectNoteRoutesSeparateManagerAndInvitedAccount(t *testing.T) {
 	if viewRec.Code != http.StatusOK || view.Version.ID != version.ID || view.Version.Body != "固定方案一" {
 		t.Fatalf("shared view = %d %s", viewRec.Code, viewRec.Body.String())
 	}
+	emptyVersion := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/open", map[string]any{"event_id": "open-empty-version", "acknowledged": true, "version_id": ""})
+	if emptyVersion.Code != http.StatusBadRequest {
+		t.Fatalf("empty open version = %d %s", emptyVersion.Code, emptyVersion.Body.String())
+	}
+	emptyFeedback := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/feedback", map[string]any{"text": "请调整", "idempotency_key": "empty-feedback", "version_id": ""})
+	if emptyFeedback.Code != http.StatusBadRequest {
+		t.Fatalf("empty feedback version = %d %s", emptyFeedback.Code, emptyFeedback.Body.String())
+	}
+	emptyConfirm := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{"idempotency_key": "empty-confirm", "version_id": ""})
+	if emptyConfirm.Code != http.StatusBadRequest {
+		t.Fatalf("empty confirm version = %d %s", emptyConfirm.Code, emptyConfirm.Body.String())
+	}
+	staleOpen := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/open", map[string]any{"event_id": "open-stale-version", "acknowledged": true, "version_id": "stale-version-000001"})
+	if staleOpen.Code != http.StatusConflict {
+		t.Fatalf("stale open version = %d %s", staleOpen.Code, staleOpen.Body.String())
+	}
+	versionedOpen := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/open", map[string]any{"event_id": "open-stale-version", "acknowledged": true, "version_id": version.ID})
+	if versionedOpen.Code != http.StatusOK {
+		t.Fatalf("versioned open retry = %d %s", versionedOpen.Code, versionedOpen.Body.String())
+	}
 	feedback := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/feedback", map[string]any{"text": "请调整门厅", "idempotency_key": "feedback-route-1"})
 	if feedback.Code != http.StatusOK {
 		t.Fatal(feedback.Code, feedback.Body.String())
 	}
 	feedbackValue := projectNoteData[tracking.ProjectNoteFeedback](t, feedback)
-	confirmation := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{"idempotency_key": "confirm-route-1"})
+	missingVersion := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{"idempotency_key": "confirm-route-missing-version"})
+	if missingVersion.Code != http.StatusOK || projectNoteData[tracking.ProjectNoteConfirmation](t, missingVersion).VersionID != version.ID {
+		t.Fatalf("legacy confirm without version = %d %s", missingVersion.Code, missingVersion.Body.String())
+	}
+	staleVersion := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{"idempotency_key": "confirm-route-stale-version", "version_id": "stale-version-000001"})
+	if staleVersion.Code != http.StatusConflict {
+		t.Fatalf("stale confirm = %d %s", staleVersion.Code, staleVersion.Body.String())
+	}
+	confirmation := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{"idempotency_key": "confirm-route-1", "version_id": version.ID})
 	if confirmation.Code != http.StatusOK {
 		t.Fatal(confirmation.Code, confirmation.Body.String())
 	}
@@ -316,13 +785,68 @@ func TestProjectNoteRoutesSeparateManagerAndInvitedAccount(t *testing.T) {
 	}
 }
 
-func TestProjectNoteDetailAddsPresentationOnlyForAuthorizedProjectRecords(t *testing.T) {
-	router, svc, scope, _ := newProjectNoteHandlerFixture(t)
-	project, _, version, share := createProjectNoteShare(t, router)
+func TestProjectNoteConfirmerChangeKeepsReadAndFeedback(t *testing.T) {
+	router, svc, scope, actor := newProjectNoteHandlerFixture(t)
+	project, _, version, share := createProjectNoteShare(t, svc, router)
+	if rec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/members/102", nil); rec.Code != http.StatusOK {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
 	if err := svc.ProjectNoteSetConfirmer(context.Background(), *scope, project.ID, 101); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ProjectNoteConfirmShare(context.Background(), share.Token, 101, "presentation-confirm"); err != nil {
+
+	*actor = 101
+	beforeRec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/shared/"+share.Token, nil)
+	if beforeRec.Code != http.StatusOK {
+		t.Fatal(beforeRec.Code, beforeRec.Body.String())
+	}
+	before := projectNoteData[tracking.ProjectNoteShareView](t, beforeRec)
+	if !before.CanConfirm {
+		t.Fatal("A could not confirm before transfer")
+	}
+
+	if err := svc.ProjectNoteSetConfirmer(context.Background(), *scope, project.ID, 102); err != nil {
+		t.Fatal(err)
+	}
+	afterRec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/shared/"+share.Token, nil)
+	if afterRec.Code != http.StatusOK || !strings.Contains(afterRec.Body.String(), version.Body) {
+		t.Fatalf("A lost read access after confirmer transfer: %d %s", afterRec.Code, afterRec.Body.String())
+	}
+	after := projectNoteData[tracking.ProjectNoteShareView](t, afterRec)
+	if after.CanConfirm {
+		t.Fatal("A retained confirmation permission after transfer")
+	}
+	denied := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{
+		"idempotency_key": "confirm-a-after-transfer", "version_id": version.ID,
+	})
+	if denied.Code != http.StatusForbidden {
+		t.Fatalf("A confirmation after transfer = %d, want 403: %s", denied.Code, denied.Body.String())
+	}
+	feedback := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/feedback", map[string]any{
+		"text": "确认权转移后仍需反馈", "idempotency_key": "feedback-after-transfer", "version_id": version.ID,
+	})
+	if feedback.Code != http.StatusOK {
+		t.Fatal(feedback.Code, feedback.Body.String())
+	}
+
+	*actor = 102
+	bRec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/shared/"+share.Token, nil)
+	if bRec.Code != http.StatusOK {
+		t.Fatal(bRec.Code, bRec.Body.String())
+	}
+	bView := projectNoteData[tracking.ProjectNoteShareView](t, bRec)
+	if !bView.CanConfirm {
+		t.Fatal("B did not receive confirmation permission")
+	}
+}
+
+func TestProjectNoteDetailAddsPresentationOnlyForAuthorizedProjectRecords(t *testing.T) {
+	router, svc, scope, _ := newProjectNoteHandlerFixture(t)
+	project, _, version, share := createProjectNoteShare(t, svc, router)
+	if err := svc.ProjectNoteSetConfirmer(context.Background(), *scope, project.ID, 101); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ProjectNoteConfirmShare(context.Background(), share.Token, 101, "presentation-confirm", share.VersionID); err != nil {
 		t.Fatal(err)
 	}
 	rec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/projects/"+project.ID, nil)
@@ -426,12 +950,25 @@ func TestProjectNoteSharedMediaUsesOnlyTokenAuthorizedProxy(t *testing.T) {
 	if managerMedia.Code != http.StatusOK || !bytes.Equal(managerMedia.Body.Bytes(), mustReadFile(t, filepath.Join(mediaDir, mediaID))) {
 		t.Fatal(managerMedia.Code, managerMedia.Body.String())
 	}
+	thumbPath := "/api/v1/miniprogram/project-notes/projects/" + project.ID + "/media/" + mediaID + "?variant=thumb"
+	thumbRequest := httptest.NewRequest(http.MethodGet, thumbPath, nil)
+	thumbRequest.Header.Set("Range", "bytes=0-")
+	thumb := httptest.NewRecorder()
+	router.ServeHTTP(thumb, thumbRequest)
+	thumbCfg, format, thumbErr := image.DecodeConfig(bytes.NewReader(thumb.Body.Bytes()))
+	if thumb.Code != http.StatusOK || thumbErr != nil || format != "jpeg" || thumbCfg.Width != 2 || thumbCfg.Height != 2 {
+		t.Fatalf("project thumbnail status=%d format=%s dimensions=%+v err=%v", thumb.Code, format, thumbCfg, thumbErr)
+	}
 	managerHead := projectNoteRequest(t, router, http.MethodHead, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/media/"+mediaID, nil)
 	if managerHead.Code != http.StatusOK || managerHead.Body.Len() != 0 {
 		t.Fatal(managerHead.Code, managerHead.Body.String())
 	}
 	*scope = tracking.Scope{Tenant: "project-notes", Actor: 8, Owners: []string{"owner-a"}, Manage: true}
 	otherDesigner := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/media/"+mediaID, nil)
+	otherThumb := projectNoteRequest(t, router, http.MethodGet, thumbPath, nil)
+	if otherThumb.Code != http.StatusNotFound {
+		t.Fatal("foreign designer got cached project cover", otherThumb.Code)
+	}
 	if otherDesigner.Code != http.StatusNotFound {
 		t.Fatal(otherDesigner.Code, otherDesigner.Body.String())
 	}
@@ -568,7 +1105,7 @@ func TestProjectNoteProjectInputFailsClosedForUnverifiedCRMAndUnknownFields(t *t
 }
 
 func TestProjectNoteWorkflowRoutesExposeStructuredProjectAndSatisfaction(t *testing.T) {
-	router, _, _, actor := newProjectNoteHandlerFixture(t)
+	router, svc, _, actor := newProjectNoteHandlerFixture(t)
 	created := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects", map[string]any{
 		"name": "张宅方案", "owner_id": "owner-a", "location": "杭州市余杭区", "building_area": 328.5, "floors": 3, "style": "现代中式",
 	})
@@ -602,6 +1139,7 @@ func TestProjectNoteWorkflowRoutesExposeStructuredProjectAndSatisfaction(t *test
 	version := projectNoteData[tracking.ProjectNoteVersion](t, versionRec)
 	shareRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/versions/"+version.ID+"/shares", map[string]any{"expires_at": "2026-10-28T08:00:00Z", "idempotency_key": "workflow-share-1"})
 	share := projectNoteData[tracking.ProjectNoteShare](t, shareRec)
+	makeProjectNoteShareLegacy(t, svc, share)
 	*actor = 101
 	feedback := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/feedback", map[string]any{
 		"text": "门厅需要调整", "satisfaction": "needs_adjustment", "idempotency_key": "workflow-feedback-1",
@@ -612,8 +1150,8 @@ func TestProjectNoteWorkflowRoutesExposeStructuredProjectAndSatisfaction(t *test
 }
 
 func TestProjectNoteOpenRouteRequiresExplicitAcknowledgement(t *testing.T) {
-	router, _, _, actor := newProjectNoteHandlerFixture(t)
-	_, _, _, share := createProjectNoteShare(t, router)
+	router, svc, _, actor := newProjectNoteHandlerFixture(t)
+	_, _, _, share := createProjectNoteShare(t, svc, router)
 	*actor = 101
 	for _, body := range []map[string]any{
 		{"event_id": "open-without-ack"},
@@ -649,7 +1187,7 @@ func TestProjectNoteRoutesDefaultOffAndRequireSignedMiniProgramAccount(t *testin
 func TestProjectNoteNotificationEligibilityUsesCurrentPrivateGrant(t *testing.T) {
 	router, svc, scope, actor := newProjectNoteHandlerFixture(t)
 	svc.NoticeRules.BrowseEnabled = true
-	_, _, version, share := createProjectNoteShare(t, router)
+	_, _, version, share := createProjectNoteShare(t, svc, router)
 	*actor = 101
 	opened := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/open", map[string]any{"event_id": "open-notice-event-1", "acknowledged": true})
 	fact := projectNoteData[tracking.ProjectNoteOpenFact](t, opened)

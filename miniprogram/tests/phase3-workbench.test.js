@@ -24,11 +24,16 @@ function loadAPI(responseData = { items: [], next_cursor: 'next-one' }) {
     };
     throw new Error(`unexpected require ${id}`);
   }, Promise, URLSearchParams, JSON, Error, Object, String, Number, encodeURIComponent });
-  return { api: module.exports, calls };
+  return { api: module.exports, calls, wx };
 }
 
 function pageHarness(name, api, wxOverrides = {}) {
-  api = Object.assign({ workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }) }, api);
+  let sequence = 0;
+  api = {
+    mutationKey: prefix => prefix + '-' + (++sequence),
+    workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }),
+    ...api,
+  };
   let definition;
   const source = fs.readFileSync(path.join(root, `pages/${name}/${name}.js`), 'utf8');
   const wx = Object.assign({
@@ -41,6 +46,7 @@ function pageHarness(name, api, wxOverrides = {}) {
     if (id === '../../utils/phase3-api') return api;
     if (id === '../../utils/protected-media') return { resolveProtectedMediaURL: async url => url };
     if (id === '../../utils/article-document') return require(path.join(root, 'utils/article-document.js'));
+    if (id === '../../utils/article-editor') return require(path.join(root, 'utils/article-editor.js'));
     if (id === '../../utils/content-presentation') return require(path.join(root, 'utils/content-presentation.js'));
     if (id === '../../utils/resumable-video-upload') return require(path.join(root, 'utils/resumable-video-upload.js'));
     if (id === '../../utils/ai-stream') return { startAIStream: () => ({ abort() {} }) };
@@ -156,10 +162,26 @@ test('phase3 API production cryptography signs the exact encoded URL path and pr
   }
 });
 
+test('image upload reports individual WeChat UploadTask progress before the server confirms the asset', async () => {
+  const { api, wx } = loadAPI();
+  let finish, report;
+  wx.uploadFile = options => {
+    finish = options.success;
+    return { onProgressUpdate(callback) { report = callback; } };
+  };
+  const progress = [];
+  const upload = api.uploadWorkbenchMedia('/tmp/pic.jpg', 'image', 'owner-a', 'own', '', '', value => progress.push(value));
+  report({ progress: 17 });
+  report({ progress: 98 });
+  finish({ statusCode: 200, data: JSON.stringify({ code: 0, data: { media_id: 'saved' } }) });
+  assert.deepEqual(progress, [17, 98]);
+  assert.equal((await upload).media_id, 'saved');
+});
+
 test('private draft media is downloaded or uploaded with login signatures', async () => {
   const { api, calls } = loadAPI();
   const local = await api.downloadWorkbenchMedia('asset-0001');
-  const uploaded = await api.uploadWorkbenchMedia('/tmp/source.jpg', 'image', 'owner-a', 'own');
+  const uploaded = await api.uploadWorkbenchMedia('/tmp/source.jpg', 'image', 'owner-a', 'own', '', 'cHJldmlldw==');
   await api.uploadWorkbenchMedia('/tmp/wxfile', 'document', 'owner-a', 'own', '方案.pdf');
   assert.equal(local, '/tmp/private-media');
   assert.equal(uploaded.media_id, 'asset-0001');
@@ -168,8 +190,11 @@ test('private draft media is downloaded or uploaded with login signatures', asyn
   assert.equal(calls[0].options.url, `https://api.jiadilingguang.com${calls[0].options.header.signedPath}`);
   assert.equal(calls[1].kind, 'upload');
   assert.equal(calls[1].options.url, `https://api.jiadilingguang.com${calls[1].options.header.signedPath}`);
+  assert.equal(calls[1].options.filePath, '/tmp/source.jpg', '原图仍是 multipart file，不得被压缩图替换');
   assert.equal(calls[1].options.formData.owner_id, 'owner-a');
+  assert.equal(calls[1].options.formData.cover_base64, 'cHJldmlldw==');
   assert.equal(calls[2].options.formData.original_name, '方案.pdf');
+  assert.equal(calls[2].options.formData.cover_base64, undefined);
   assert.ok(!calls[0].options.url.includes('tracking/media'));
 });
 
@@ -575,10 +600,11 @@ test('video editor puts editable text above an enlarged preview and add card', (
   assert.match(wxml, /class="video-add-card"[^>]*bindtap="chooseVideoSource"/);
   assert.doesNotMatch(wxml, />更换视频<\/button>/);
   const thumbnail = wxml.slice(wxml.indexOf('class="video-thumbnail-frame"'), wxml.indexOf('class="video-add-card"'));
-  assert.match(thumbnail, /bindtap="openEditorVideo"[\s\S]*<\/button>\s*<button class="video-cover-action"[^>]*bindtap="openCoverPicker"[^>]*>封面<\/button>/);
-  assert.equal((wxml.match(/bindtap="openCoverPicker"/g) || []).length, 1);
+  assert.match(thumbnail, /bindtap="openEditorVideo"[\s\S]*<\/button>\s*<button class="video-cover-action"[^>]*bindtap="openVideoCoverPicker"[^>]*>封面<\/button>/);
+  assert.equal((wxml.match(/bindtap="openVideoCoverPicker"/g) || []).length, 1);
   assert.match(wxml, /class="video-options-row"[\s\S]*wx:if="\{\{presentation === 'video' && videoOptionsPanel\}\}"/);
-  assert.match(wxml, /class="video-thumbnail"[\s\S]*item.media_id === cover_media_id/);
+  assert.match(thumbnail, /src="\{\{videoCoverPath\}\}"[\s\S]*wx:elif="\{\{videoBlocks\[0\]\.asset\.poster_path\}\}"/);
+  assert.match(wxml, /bindtap="chooseVideoCoverImage"[^>]*>从素材库选图<\/button>/);
   assert.doesNotMatch(wxml, /class="video-cover-button"/);
   assert.match(wxml, /data-field="shareCopy" bindtap="copyVideoField"/);
   assert.match(wxml, /data-field="momentsCopy" bindtap="copyVideoField"/);
@@ -602,12 +628,12 @@ test('video preview builder receives the resolved private cover path on initial 
 });
 
 test('editor reveals fetched text before private media previews finish', async () => {
-  let finishPreview;
+  let finishThumbnail;
   const page = pageHarness('contentedit', {
     workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a'], owner_choices: [{ owner_id: 'owner-a', display_name: '我的内容' }] }),
     listWorkbenchMedia: async () => ({ items: [] }),
     getContent: async () => ({ content_id: 'content-one', title: '庭院说明', owner_id: 'owner-a', rights: 'own', revision: 1, version: 0, status: 'draft', body_format: 'article_v2', body: JSON.stringify({ blocks: [{ kind: 'paragraph', text: '先显示这段正文' }, { kind: 'image', media_id: 'image-one' }] }), media: [{ media_id: 'image-one', kind: 'image' }] }),
-    downloadWorkbenchMedia: () => new Promise(resolve => { finishPreview = resolve; }),
+    downloadWorkbenchCover: () => new Promise(resolve => { finishThumbnail = resolve; }),
   }, { hideShareMenu() {} });
   page.onLoad({ id: 'content-one' });
   page.onShow();
@@ -621,7 +647,7 @@ test('editor reveals fetched text before private media previews finish', async (
     media: [{ ...page.data.media[0], title: '用户刚更新的素材标题', local_path: '/tmp/image-one-newer', preview_error: '' }]
       .concat({ media_id: 'image-new', kind: 'image', local_path: '/tmp/image-new' }),
   });
-  finishPreview('/tmp/image-one');
+  finishThumbnail('/tmp/image-one-thumbnail');
   await tick(); await tick();
   assert.equal(page.data.media[0].local_path, '/tmp/image-one-newer', '迟到预览不得覆盖更新的本地路径');
   assert.equal(page.data.media[0].title, '用户刚更新的素材标题', '迟到预览不得覆盖当前素材元数据');
@@ -794,8 +820,8 @@ test('reopened document metadata stays read-only and downloads only after explic
   assert.equal(opened, '/tmp/reopened.pdf');
 });
 
-test('editor eagerly downloads only referenced private media and leaves the library on demand', async () => {
-  const downloads = [];
+test('gallery editor eagerly downloads only referenced optimized thumbnails and leaves originals on demand', async () => {
+  const coverDownloads = [], originalDownloads = [];
   const page = pageHarness('contentedit', {
     workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a'] }),
     listWorkbenchMedia: async () => ({ items: [
@@ -804,11 +830,15 @@ test('editor eagerly downloads only referenced private media and leaves the libr
       { media_id: 'asset-unused', kind: 'video' },
     ] }),
     getContent: async () => ({ title: '已有文章', owner_id: 'owner-a', rights: 'own', revision: 1, version: 0, status: 'draft', body_format: 'article_v2', body: JSON.stringify({ schema: 1, blocks: [{ kind: 'image', media_id: 'asset-body' }] }), cover: { media_id: 'asset-cover' } }),
-    downloadWorkbenchMedia: async id => { downloads.push(id); return '/tmp/' + id; },
+    downloadWorkbenchCover: async id => { coverDownloads.push(id); return '/tmp/' + id + '-thumbnail'; },
+    downloadWorkbenchMedia: async id => { originalDownloads.push(id); return '/tmp/' + id + '-original'; },
   });
   page.setData({ id: 'content-one' });
   await page.load();
-  assert.deepEqual(downloads.sort(), ['asset-body', 'asset-cover']);
+  await tick();
+  assert.deepEqual(coverDownloads.sort(), ['asset-body', 'asset-cover']);
+  assert.deepEqual(originalDownloads, []);
+  assert.equal(page.data.media.find(item => item.media_id === 'asset-body').thumbnail_path, '/tmp/asset-body-thumbnail');
   assert.equal(page.data.media.find(item => item.media_id === 'asset-unused').local_path, '');
 });
 

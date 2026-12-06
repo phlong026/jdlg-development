@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"service/contentimport"
 	"service/model"
 	"service/tracking"
 )
@@ -60,6 +61,10 @@ func registerContentWorkbenchRoutes(v1 *gin.RouterGroup, svc *tracking.Service, 
 	})
 	registerWritingPromptsRoute(g, users.DB)
 	registerGenerationImportRoute(g, svc, users)
+	g.POST("/contents/from-template", newTemplateContentImportHandler(svc, model.NewTemplateModel(users.DB).GetByID,
+		model.NewTemplateUnlockModel(users.DB).HasUnlocked, contentimport.NewHTTPFetcher().FetchMedia, func(c *gin.Context) tracking.Scope {
+			return c.MustGet("workbench.scope").(tracking.Scope)
+		}))
 	registerSharePosterRoute(g, svc)
 	registerPublishReminderRoutes(g, users.DB)
 }
@@ -115,6 +120,7 @@ func workbenchOwnerChoices(ctx context.Context, scope tracking.Scope, resolve pr
 func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service, profiles projectNoteProfileResolver, quota func(userID int64) (stones, monthGenerations int64)) {
 	registerNativeReferenceHandlers(g, svc)
 	registerProjectCollectionHandlers(g, svc)
+	registerContentTagHandlers(g, svc)
 	scope := func(c *gin.Context) tracking.Scope { return c.MustGet("workbench.scope").(tracking.Scope) }
 	registerContentWordExportHandler(g, svc, scope)
 	g.GET("/context", func(c *gin.Context) {
@@ -138,6 +144,7 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 			"media_upload_configured":     media,
 			"video_editor_fields":         true,
 			"video_resumable_upload":      media && videoUploadConfigured(),
+			"video_cover_frames":          workbenchEnabled() && currentScope.Manage && workbenchVideoFrameStore(svc) != nil,
 			"video_upload_chunk_size":     videoUploadChunkSize,
 			"url_link_configured":         media && trackingURLLinkEnabled() && miniprogramCredentials().AppID != "" && miniprogramCredentials().Secret != "",
 			"official_account_configured": os.Getenv("OFFICIAL_ACCOUNT_APP_ID") != "" && os.Getenv("OFFICIAL_ACCOUNT_APP_SECRET") != "",
@@ -300,6 +307,10 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 		out, err := svc.ListMediaPage(c.Request.Context(), currentScope, c.Query("cursor"), limit, c.Query("q"), kinds)
 		trackingResponse(c, out, err)
 	})
+	g.GET("/media/:id/cover", func(c *gin.Context) {
+		current := scope(c)
+		serveWorkbenchCover(c, svc, &current)
+	})
 	g.Match([]string{http.MethodGet, http.MethodHead}, "/media/:id", func(c *gin.Context) {
 		current := scope(c)
 		serveTrackingMedia(c, svc, &current)
@@ -311,5 +322,6 @@ func registerContentWorkbenchHandlers(g *gin.RouterGroup, svc *tracking.Service,
 		}
 		uploadTrackingMedia(c, svc, scope(c))
 	})
+	registerWorkbenchVideoCoverFrames(writes, svc, scope)
 	registerVideoUploadHandlers(writes, svc, scope)
 }

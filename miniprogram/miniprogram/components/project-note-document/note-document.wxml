@@ -51,7 +51,7 @@
     <rich-text wx:elif="{{format === 'rich_text'}}" class="note-rich" nodes="{{body}}" selectable="{{true}}" />
     <text wx:else class="note-plain" selectable="{{true}}">{{body}}</text>
 
-    <block wx:for="{{format === 'article_v2' ? media : (groups || media)}}" wx:key="key">
+    <block wx:for="{{format === 'article_v2' ? media : ((groups && groups.length ? groups : media))}}" wx:key="key">
       <template wx:if="{{format !== 'article_v2' && item.kind === 'gallery'}}" is="note-gallery" data="{{gallery: item, positions: galleryPositions, managedMedia: managedMedia, mediaContext: mediaContext}}" />
       <view wx:elif="{{format !== 'article_v2' && (item.kind === 'image' || item.kind === 'video')}}" class="note-media">
         <template wx:if="{{managedMedia}}" is="managed-note-asset" data="{{item: item, mediaContext: mediaContext}}" />
@@ -60,7 +60,7 @@
         <view wx:else class="note-media-missing">素材加载失败，可重试</view>
       </view>
       <button wx:elif="{{item.kind !== 'image' && item.kind !== 'video' && allowAttachments}}" class="note-attachment" data-id="{{item.media_id}}" bindtap="openAttachment">打开{{item.title || '附件'}}</button>
-      <view wx:elif="{{item.kind !== 'image' && item.kind !== 'video'}}" class="note-attachment note-attachment-unavailable">{{item.title || '此素材'}}暂不支持预览</view>
+      <view wx:elif="{{item.kind !== 'image' && item.kind !== 'video' && !allowAttachments && !suppressUnavailableAttachments}}" class="note-attachment note-attachment-unavailable">{{item.title || '此素材'}}暂不支持预览</view>
     </block>
   </view>
 </template>

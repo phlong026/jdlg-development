@@ -391,6 +391,8 @@ result, err := strategy.Login(ctx, req)
 `type=gallery` 可筛选图集，`type=article` 筛选文章，旧中文 `type=图文` 仍包含两者。无数据库迁移。
 导入网关作品的整条文案存入独立正文段落，媒体 `caption` 只承载单个媒体的短说明。
 
+图文图片继续通过 `POST /api/v1/miniprogram/workbench/media` 的 multipart `file` 上传原文件；图片请求可在同一 multipart 表单附带可选 `cover_base64`，值为客户端压缩图片的纯 base64（不带 data URL，解码后最多 256 KiB、最多 100 万像素）。服务端验证其确为图片并统一生成 480×480 JPEG74 缩略图；缺少或不合格的可选缩略图会被忽略，原图仍正常保存并在首次读取缩略图时生成缓存，兼容旧客户端。响应中的 `media_id` 同时用于两条鉴权读取路径：`GET /api/v1/miniprogram/workbench/media/:id` 返回保存时的原图，`GET /api/v1/miniprogram/workbench/media/:id/cover` 返回压缩缩略图。编辑器和列表默认显示缩略图，用户明确查看时再读取原图；客户端压缩失败不得用压缩结果覆盖原图上传。两条读取路径都沿用当前工作台账号和归属权限，不暴露对象存储地址。
+
 ### 视频工作区与可恢复上传
 
 视频编辑沿用 article_v2，新增可选 `video_layout`（`channels`/`douyin`）、`share_copy`、`moments_copy`（分别最多2000字）和 `draft_only`。`draft_only:true` 仅允许私有视频草稿，可以暂缺标题/主视频；授权归属与素材校验不放宽，预览和发布均拒绝未完成草稿。历史版本默认视频号式阅读且不原地改写。客户端必须读取 workbench context 的 `video_editor_fields` / `video_resumable_upload` 能力；不支持时明确提示升级，避免静默丢失新字段或回退到旧50MiB上传路径。
@@ -407,6 +409,12 @@ result, err := strategy.Login(ctx, req)
 配置：文件系统模式要求 `TRACKING_MEDIA_DIR` 是绝对私有目录；可通过 `CONTENT_VIDEO_UPLOAD_DIR` 指定独立绝对暂存目录。COS模式除现有私有Bucket配置外，也必须提供本地私有暂存目录。未完成会话保留7天，完成会话保留30天；扫描清理每小时最多一次，进行中的处理不会被清理，已清理的完成会话会从已登记素材恢复幂等结果。合并期间暂存分片、合并文件与最终对象需要额外磁盘空间，应监控容量。反向代理需允许一个4MiB分片加multipart开销（至少5MiB）；保留请求级超时及防护，不再用旧单文件50MiB阈值判断视频作品。COS每个对象分片写入依分片大小设置独立技术超时，卡住时取消当前请求并Abort未完成multipart，不对整个视频作品设总超时。播放采用已授权Range流式读取，COS响应头和上下游连续30秒无数据会超时，但持续传输不会受到30秒总时长限制。
 
 当前播放格式仍为标准MP4，MOV会明确提示转换为MP4；此次未新增转码服务。没有业务时长与总大小上限，不代表设备、本地磁盘或存储服务拥有无限物理容量。真实COS大文件及微信iOS/Android录制/相册文件仍需部署后的联调验收。
+
+### 视频笔记选帧封面
+
+`GET /api/v1/miniprogram/workbench/context` 的 `video_cover_frames` 表示选帧可用。默认关闭。私有 COS 存储桶已绑定数据万象且开通媒体处理后，给服务端身份配置所需的 `cos:GetObject` 和 `ci:GenerateSnapshot` 权限，验证现有私有 MP4 能读取元信息并截帧，再设置 `CONTENT_VIDEO_COVER_FRAMES_ENABLED=true`。媒体信息与截帧均由数据万象计费。 [获取媒体信息](https://cloud.tencent.com/document/product/436/115303) · [同步截帧](https://cloud.tencent.com/document/product/436/121040)
+
+`POST /api/v1/miniprogram/workbench/media/:id/video-cover-frames` 验证工作台写权限和同归属的 MP4 素材。请求体包含必填的 `owner_id` 和可选的整型 `time_ms`，时间从 0 开始且须小于视频时长。返回的 `data` 为 `{duration_ms, frames:[{time_ms,jpeg_base64,recommended}]}`。省略时间时从视频内取 3–5 个候选，其中一个带推荐标记。自动候选不足时保留时长并返回空数组，仍可尝试手动指定时间。指定时间成功时返回单张 JPEG。响应不缓存，单张最大 768 KiB，云端读取与截帧共用 15 秒超时，单实例内单账号每分钟最多 20 次请求。用户确认后，小程序使用现有媒体上传与草稿保存接口完成封面更新。
 
 
 ### 固定版本内容海报

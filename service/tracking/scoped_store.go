@@ -32,10 +32,16 @@ type RecordQuery struct {
 	Owners, IDs, Sessions, VisitorKeys, Shares []string
 	Content, View                              string
 	ContentIDs                                 []string // Sorted values for the indexed record content_id column.
+	// ProjectNoteVersionLatest orders project-note versions by their business
+	// revision before record creation time; opaque IDs are never semantic order.
+	ProjectNoteVersionLatest bool
 	// TitleSearch and AssetKinds are catalog predicates. SQL repositories push
 	// them into the query so media/content pagination never scans a whole tenant.
 	TitleSearch string
 	AssetKinds  []string
+	// SearchPublishedTitle resolves the latest fixed version of a content row
+	// before matching its title. Only applies to a nonempty TitleSearch.
+	SearchPublishedTitle bool
 	// ProjectNoteActiveMembers excludes revoked memberships before paging.
 	ProjectNoteActiveMembers bool
 	// Private project search/status predicates apply before keyset pagination.
@@ -80,18 +86,25 @@ func pageRecords(r Repository, kind string, q RecordQuery) ([]Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].At.Equal(rows[j].At) {
-			if q.Descending {
-				return rows[i].ID > rows[j].ID
+	if q.ProjectNoteVersionLatest {
+		rows, err = orderProjectNoteVersionRecords(rows, q.Descending)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		sort.Slice(rows, func(i, j int) bool {
+			if rows[i].At.Equal(rows[j].At) {
+				if q.Descending {
+					return rows[i].ID > rows[j].ID
+				}
+				return rows[i].ID < rows[j].ID
 			}
-			return rows[i].ID < rows[j].ID
-		}
-		if q.Descending {
-			return rows[i].At.After(rows[j].At)
-		}
-		return rows[i].At.Before(rows[j].At)
-	})
+			if q.Descending {
+				return rows[i].At.After(rows[j].At)
+			}
+			return rows[i].At.Before(rows[j].At)
+		})
+	}
 	if q.hasCursor() {
 		kept := rows[:0:0]
 		for _, row := range rows {
@@ -104,6 +117,30 @@ func pageRecords(r Repository, kind string, q RecordQuery) ([]Record, error) {
 	if q.Limit > 0 && len(rows) > q.Limit {
 		rows = rows[:q.Limit]
 	}
+	return rows, nil
+}
+
+func orderProjectNoteVersionRecords(rows []Record, descending bool) ([]Record, error) {
+	revisions := make(map[string]int, len(rows))
+	for _, row := range rows {
+		var version ProjectNoteVersion
+		if err := json.Unmarshal(row.Payload, &version); err != nil {
+			return nil, ErrUnavailable
+		}
+		revisions[row.ID] = version.Revision
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if revisions[rows[i].ID] != revisions[rows[j].ID] {
+			if descending {
+				return revisions[rows[i].ID] > revisions[rows[j].ID]
+			}
+			return revisions[rows[i].ID] < revisions[rows[j].ID]
+		}
+		if descending {
+			return rows[i].At.After(rows[j].At)
+		}
+		return rows[i].At.Before(rows[j].At)
+	})
 	return rows, nil
 }
 func rowAfterCursor(row Record, q RecordQuery) bool {
@@ -225,9 +262,27 @@ func scopedRecords(r Repository, kind string, q RecordQuery) ([]Record, error) {
 	if indexed, ok := r.(ScopedRecordLister); ok {
 		return indexed.ListScoped(kind, q)
 	}
+	limit := q.Limit
+	if q.ProjectNoteVersionLatest {
+		limit = 0
+	}
 	rows, err := r.List(kind)
 	if err != nil {
 		return nil, err
+	}
+	if limit > 0 {
+		sort.Slice(rows, func(i, j int) bool {
+			if rows[i].At.Equal(rows[j].At) {
+				if q.Descending {
+					return rows[i].ID > rows[j].ID
+				}
+				return rows[i].ID < rows[j].ID
+			}
+			if q.Descending {
+				return rows[i].At.After(rows[j].At)
+			}
+			return rows[i].At.Before(rows[j].At)
+		})
 	}
 	out := []Record{}
 	budget := readBudget{}
@@ -249,21 +304,9 @@ func scopedRecords(r Repository, kind string, q RecordQuery) ([]Record, error) {
 			return nil, err
 		}
 		out = append(out, row)
-	}
-	if q.Limit > 0 && len(out) > q.Limit {
-		sort.Slice(out, func(i, j int) bool {
-			if out[i].At.Equal(out[j].At) {
-				if q.Descending {
-					return out[i].ID > out[j].ID
-				}
-				return out[i].ID < out[j].ID
-			}
-			if q.Descending {
-				return out[i].At.After(out[j].At)
-			}
-			return out[i].At.Before(out[j].At)
-		})
-		out = out[:q.Limit]
+		if limit > 0 && len(out) == limit {
+			break
+		}
 	}
 	return out, nil
 }
@@ -371,7 +414,25 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 			if json.Unmarshal(row.Payload, &content) != nil {
 				return false, ErrUnavailable
 			}
-			if (q.TitleSearch != "" && !strings.Contains(strings.ToLower(content.Title), strings.ToLower(q.TitleSearch))) || q.AssetKinds != nil {
+			title := content.Title
+			if q.TitleSearch != "" && q.SearchPublishedTitle {
+				if content.Version < 1 {
+					return false, nil
+				}
+				version, err := r.Get("version", contentKey(row.ID, content.Version))
+				if errors.Is(err, ErrNotFound) {
+					return false, nil
+				}
+				if err != nil {
+					return false, err
+				}
+				var published Content
+				if version.Owner != row.Owner || json.Unmarshal(version.Payload, &published) != nil {
+					return false, ErrUnavailable
+				}
+				title = published.Title
+			}
+			if (q.TitleSearch != "" && !strings.Contains(strings.ToLower(title), strings.ToLower(q.TitleSearch))) || q.AssetKinds != nil {
 				return false, nil
 			}
 		default:

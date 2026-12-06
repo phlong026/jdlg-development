@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -38,10 +39,15 @@ func (e *ProjectCollectionSourcesError) Unwrap() error {
 }
 
 type ProjectCollectionDraft struct {
-	Title       string                       `json:"title"`
-	Description string                       `json:"description,omitempty"`
-	Owner       string                       `json:"owner_id"`
-	Items       []ProjectCollectionItemInput `json:"items"`
+	Title       string `json:"title"`
+	Description string `json:"description,omitempty"`
+	Owner       string `json:"owner_id"`
+	// nil keeps the current parent on update; a pointer to "" moves to root.
+	ParentID *string `json:"parent_id,omitempty"`
+	// nil keeps the current position on update. New collections default to
+	// creation time so older records still sort consistently without migration.
+	SortOrder *int64                       `json:"sort_order,omitempty"`
+	Items     []ProjectCollectionItemInput `json:"items"`
 	// CoverItemIndex 指定用第几个条目的封面作为合集封面；nil/越界/该条无封面
 	// 一律回退"第一个有封面的条目"（历史行为）。(B12 合集封面自选)
 	CoverItemIndex *int `json:"cover_item_index,omitempty"`
@@ -61,10 +67,13 @@ type ProjectCollectionItem struct {
 	Cover          *Asset     `json:"cover,omitempty"`
 	PublishedAt    *time.Time `json:"published_at,omitempty"`
 	Available      bool       `json:"available"`
+	Copied         bool       `json:"copied,omitempty"`
 }
 
 type ProjectCollection struct {
 	ID             string                  `json:"collection_id"`
+	ParentID       string                  `json:"parent_id,omitempty"`
+	SortOrder      int64                   `json:"sort_order,omitempty"`
 	Title          string                  `json:"title"`
 	Description    string                  `json:"description,omitempty"`
 	Owner          string                  `json:"owner_id"`
@@ -76,10 +85,15 @@ type ProjectCollection struct {
 	Version        int                     `json:"version"`
 	CreatorActor   int64                   `json:"-"`
 	// Collaborators 只读共享的协作者列表（B10 方案A）。
-	Collaborators []int64    `json:"collaborators,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
-	PublishedAt   *time.Time `json:"published_at,omitempty"`
+	Collaborators   []int64                 `json:"collaborators,omitempty"`
+	CreatedAt       time.Time               `json:"created_at"`
+	UpdatedAt       time.Time               `json:"updated_at"`
+	PublishedAt     *time.Time              `json:"published_at,omitempty"`
+	AggregateItems  []ProjectCollectionItem `json:"aggregate_items,omitempty"`
+	DirectCount     int                     `json:"direct_count"`
+	ChildCount      int                     `json:"child_count"`
+	TotalCount      int                     `json:"total_count"`
+	referenceOwners map[string]string
 }
 
 type ProjectCollectionPage struct {
@@ -115,6 +129,13 @@ type ProjectCollectionDeletion struct {
 	DeletedAt    time.Time `json:"deleted_at"`
 }
 
+type ProjectCollectionReorder struct {
+	TargetID         string `json:"target_id,omitempty"`
+	CollectionID     string `json:"collection_id"`
+	ExpectedRevision int    `json:"expected_revision"`
+	Direction        int    `json:"direction"`
+}
+
 type projectCollectionCreateRequest struct {
 	CollectionID string `json:"collection_id"`
 	Fingerprint  string `json:"fingerprint"`
@@ -122,7 +143,20 @@ type projectCollectionCreateRequest struct {
 
 type projectCollectionStored struct {
 	ProjectCollection
-	CreatorActor int64 `json:"creator_actor"`
+	CreatorActor    int64             `json:"creator_actor"`
+	ReferenceOwners map[string]string `json:"reference_owners,omitempty"`
+}
+
+// projectCollectionIndex is the bounded projection used for hierarchy counts.
+// The full child payload is loaded only when a detail response needs its items.
+type projectCollectionIndex struct {
+	Marker       int64    `json:"__collection_index,omitempty"`
+	ID           string   `json:"collection_id"`
+	ParentID     string   `json:"parent_id,omitempty"`
+	Owner        string   `json:"owner_id"`
+	Status       string   `json:"status"`
+	CreatorActor int64    `json:"creator_actor"`
+	ContentIDs   []string `json:"content_ids"`
 }
 
 type projectCollectionPublication struct {
@@ -133,7 +167,8 @@ type projectCollectionPublication struct {
 
 type publishedProjectCollectionStored struct {
 	PublishedProjectCollection
-	Owner string `json:"owner_id"`
+	Owner           string            `json:"owner_id"`
+	ReferenceOwners map[string]string `json:"reference_owners,omitempty"`
 }
 
 type projectCollectionRevocation struct {
@@ -148,67 +183,341 @@ func projectCollectionVersionKey(id string, version int) string {
 
 func projectCollectionActorKey(actor int64) string { return actorVisitorKey(actor) }
 
+func projectCollectionIndexesByParents(r Repository, scope Scope, parentIDs []string) ([]projectCollectionIndex, error) {
+	if len(parentIDs) == 0 {
+		return []projectCollectionIndex{}, nil
+	}
+	rows, err := scopedRecords(r, projectCollectionKind, RecordQuery{
+		Owners: scope.Owners, Sessions: parentIDs, VisitorKeys: []string{projectCollectionActorKey(scope.Actor)},
+		ExactVisitors: true, CollectionSourceMetadata: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	indexes := make([]projectCollectionIndex, 0, len(rows))
+	for _, row := range rows {
+		var index projectCollectionIndex
+		if json.Unmarshal(row.Payload, &index) != nil || index.Marker != 1 || index.ID != row.ID || index.ParentID != row.Session || index.Owner != row.Owner || index.CreatorActor != scope.Actor {
+			return nil, ErrUnavailable
+		}
+		if index.Status == "deleted" {
+			continue
+		}
+		indexes = append(indexes, index)
+	}
+	return indexes, nil
+}
+
+func projectCollectionHasChildren(r Repository, scope Scope, id string) (bool, error) {
+	children, err := projectCollectionIndexesByParents(r, scope, []string{id})
+	return len(children) > 0, err
+}
+
+func projectCollectionChildren(r Repository, scope Scope, parent ProjectCollection) ([]ProjectCollection, []projectCollectionIndex, error) {
+	indexes, err := projectCollectionIndexesByParents(r, scope, []string{parent.ID})
+	if err != nil {
+		return nil, nil, err
+	}
+	ids := make([]string, 0, len(indexes))
+	for _, index := range indexes {
+		if index.Owner == parent.Owner {
+			ids = append(ids, index.ID)
+		}
+	}
+	rows, err := scopedRecords(r, projectCollectionKind, RecordQuery{Owners: []string{parent.Owner}, IDs: ids, VisitorKeys: []string{projectCollectionActorKey(scope.Actor)}, ExactVisitors: true})
+	if err != nil {
+		return nil, nil, err
+	}
+	children := make([]ProjectCollection, 0, len(rows))
+	for _, row := range rows {
+		var stored projectCollectionStored
+		if json.Unmarshal(row.Payload, &stored) != nil || stored.ID != row.ID || stored.Owner != row.Owner || stored.CreatorActor != scope.Actor || stored.ParentID != parent.ID {
+			return nil, nil, ErrUnavailable
+		}
+		if stored.Status != "deleted" {
+			stored.ProjectCollection.CreatorActor = stored.CreatorActor
+			stored.ProjectCollection.referenceOwners = stored.ReferenceOwners
+			children = append(children, stored.ProjectCollection)
+		}
+	}
+	sort.Slice(children, func(i, j int) bool {
+		if children[i].CreatedAt.Equal(children[j].CreatedAt) {
+			return children[i].ID < children[j].ID
+		}
+		return children[i].CreatedAt.Before(children[j].CreatedAt)
+	})
+	return children, indexes, nil
+}
+
+func projectCollectionSiblings(r Repository, scope Scope, collection ProjectCollection) ([]ProjectCollection, error) {
+	rows, err := scopedRecords(r, projectCollectionKind, RecordQuery{Owners: scope.Owners, VisitorKeys: []string{projectCollectionActorKey(scope.Actor)}, ExactVisitors: true})
+	if err != nil {
+		return nil, err
+	}
+	siblings := make([]ProjectCollection, 0, len(rows))
+	for _, row := range rows {
+		var stored projectCollectionStored
+		if json.Unmarshal(row.Payload, &stored) != nil || stored.ID != row.ID || stored.Owner != row.Owner || stored.CreatorActor != scope.Actor {
+			return nil, ErrUnavailable
+		}
+		if stored.Status == "deleted" || stored.ParentID != collection.ParentID || stored.Owner != collection.Owner {
+			continue
+		}
+		stored.ProjectCollection.CreatorActor = stored.CreatorActor
+		stored.ProjectCollection.referenceOwners = stored.ReferenceOwners
+		siblings = append(siblings, stored.ProjectCollection)
+	}
+	sort.Slice(siblings, func(i, j int) bool {
+		left, right := siblings[i].SortOrder, siblings[j].SortOrder
+		if left == 0 {
+			left = siblings[i].CreatedAt.UnixMilli() * 1000
+		}
+		if right == 0 {
+			right = siblings[j].CreatedAt.UnixMilli() * 1000
+		}
+		if left == right {
+			return siblings[i].ID < siblings[j].ID
+		}
+		return left > right
+	})
+	return siblings, nil
+}
+
+func validateProjectCollectionParent(r Repository, scope Scope, current ProjectCollection, owner, parentID string) error {
+	if parentID == "" {
+		return nil
+	}
+	if parentID == current.ID {
+		return fail(400, "合集不能作为自己的子合集")
+	}
+	if current.ID != "" && current.ParentID == "" {
+		hasChildren, err := projectCollectionHasChildren(r, scope, current.ID)
+		if err != nil {
+			return err
+		}
+		if hasChildren {
+			return fail(409, "已有子合集的主合集不能移入其他合集")
+		}
+	}
+	parent, err := projectCollectionOwned(r, scope, parentID)
+	if err != nil {
+		var unavailable *Error
+		if errors.As(err, &unavailable) && unavailable.Status == 404 {
+			return fail(404, "所属主合集不可访问")
+		}
+		return err
+	}
+	if parent.Owner != owner || parent.Status == "revoked" {
+		return fail(404, "所属主合集不可访问")
+	}
+	if parent.ParentID != "" {
+		return fail(400, "合集最多支持两级目录")
+	}
+	return nil
+}
+
+func summarizeProjectCollection(collection ProjectCollection, children []projectCollectionIndex) ProjectCollection {
+	collection.DirectCount = len(collection.Items)
+	seen := make(map[string]bool, len(collection.Items))
+	for _, item := range collection.Items {
+		seen[item.ContentID] = true
+	}
+	for _, child := range children {
+		if child.ParentID != collection.ID || child.Owner != collection.Owner {
+			continue
+		}
+		collection.ChildCount++
+		for _, contentID := range child.ContentIDs {
+			seen[contentID] = true
+		}
+	}
+	collection.TotalCount = len(seen)
+	return collection
+}
+
 func projectCollectionRecord(kind string, collection ProjectCollection, at time.Time) Record {
-	row := record(kind, collection.ID, collection.Owner, at, projectCollectionStored{ProjectCollection: collection, CreatorActor: collection.CreatorActor})
+	row := record(kind, collection.ID, collection.Owner, at, projectCollectionStored{ProjectCollection: collection, CreatorActor: collection.CreatorActor, ReferenceOwners: collection.referenceOwners})
 	row.Visitor = projectCollectionActorKey(collection.CreatorActor)
+	row.Session = collection.ParentID
 	row.Content = collection.ID
 	return row
 }
 
 func projectCollectionFingerprint(in ProjectCollectionDraft) string {
+	parentID := ""
+	if in.ParentID != nil {
+		parentID = strings.TrimSpace(*in.ParentID)
+	}
 	return hash(string(marshal(struct {
 		Title          string                       `json:"title"`
 		Description    string                       `json:"description"`
 		Owner          string                       `json:"owner_id"`
+		ParentID       string                       `json:"parent_id,omitempty"`
+		SortOrder      *int64                       `json:"sort_order,omitempty"`
 		Items          []ProjectCollectionItemInput `json:"items"`
 		CoverItemIndex *int                         `json:"cover_item_index,omitempty"`
-	}{strings.TrimSpace(in.Title), strings.TrimSpace(in.Description), in.Owner, in.Items, in.CoverItemIndex})))
+	}{strings.TrimSpace(in.Title), strings.TrimSpace(in.Description), in.Owner, parentID, in.SortOrder, in.Items, in.CoverItemIndex})))
 }
 
 func (s *Service) projectCollectionAccess(scope Scope) error {
 	return s.publishedMaterialAccess(scope)
 }
 
-func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string, input []ProjectCollectionItemInput) ([]ProjectCollectionItem, error) {
+func (s *Service) projectCollectionItems(r Repository, scope Scope, owner string, input []ProjectCollectionItemInput, original []ProjectCollectionItem, referenceOwners map[string]string) ([]ProjectCollectionItem, error) {
 	if len(input) > MaxProjectCollectionItems {
 		return nil, fail(400, fmt.Sprintf("每个合集最多 %d 个作品，请移除部分作品后重试", MaxProjectCollectionItems))
 	}
+	originalRefs := make(map[ProjectCollectionItemInput]bool, len(original))
+	for _, item := range original {
+		originalRefs[ProjectCollectionItemInput{ContentID: item.ContentID, ContentVersion: item.ContentVersion}] = true
+	}
 	targets := make([]NativeReferenceTarget, 0, len(input))
-	seen := map[string]bool{}
+	var documentIDs, allowedPrivateIDs []string
+	seenRefs := make(map[ProjectCollectionItemInput]bool, len(input))
+	seenContent := make(map[string]bool, len(input))
 	for _, item := range input {
-		if !validID(item.ContentID) || item.ContentVersion < 1 {
+		if !validID(item.ContentID) || item.ContentVersion < 0 {
 			return nil, fail(400, "合集作品版本无效")
 		}
-		key := contentKey(item.ContentID, item.ContentVersion)
-		if seen[key] {
-			return nil, fail(400, "合集中不能重复添加同一作品版本")
+		// Older collections could include distinct fixed versions of one work.
+		// Keep those exact references while still revalidating access below.
+		originalRef := originalRefs[item]
+		priorOriginal, sameContent := seenContent[item.ContentID]
+		if seenRefs[item] || (sameContent && (!priorOriginal || !originalRef)) {
+			return nil, fail(400, "合集中不能重复添加同一作品")
 		}
-		seen[key] = true
-		targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
+		seenRefs[item] = true
+		seenContent[item.ContentID] = originalRef
+		if item.ContentVersion > 0 {
+			targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
+		} else {
+			documentIDs = append(documentIDs, item.ContentID)
+			if originalRef {
+				allowedPrivateIDs = append(allowedPrivateIDs, item.ContentID)
+			}
+		}
 	}
-	resolved, owners, err := s.projectCollectionSources(r, ownerScope(scope, owner), targets)
+	resolved, owners, err := s.projectCollectionSources(r, collectionReferenceScope(owner, referenceOwners), targets)
 	if err != nil {
 		return nil, err
 	}
-	items := make([]ProjectCollectionItem, 0, len(targets))
+	documents, err := projectCollectionDocuments(r, owner, documentIDs)
+	if err != nil {
+		return nil, err
+	}
+	if len(allowedPrivateIDs) > 0 {
+		privateItems, err := projectCollectionPrivateItems(r, scope, owner, allowedPrivateIDs, false)
+		if err != nil {
+			return nil, err
+		}
+		for id, item := range privateItems {
+			documents[id] = item
+		}
+	}
+	items := make([]ProjectCollectionItem, 0, len(input))
 	unavailable := make([]ProjectCollectionItemInput, 0)
-	for _, target := range targets {
+	for _, target := range input {
+		if target.ContentVersion == 0 {
+			item, ok := documents[target.ContentID]
+			if !ok {
+				unavailable = append(unavailable, target)
+				continue
+			}
+			items = append(items, item)
+			continue
+		}
 		key := contentKey(target.ContentID, target.ContentVersion)
 		item, ok := resolved[key]
-		if !ok || owners[key] != owner {
+		expectedOwner := collectionReferenceOwner(owner, referenceOwners, key)
+		if !ok || owners[key] != expectedOwner || (expectedOwner != owner && !originalRefs[target]) {
 			unavailable = append(unavailable, ProjectCollectionItemInput{ContentID: target.ContentID, ContentVersion: target.ContentVersion})
 			continue
 		}
 		items = append(items, ProjectCollectionItem{
 			Type: item.Type, Presentation: item.Presentation,
 			RouteKey: item.RouteKey, ContentID: item.ContentID, ContentVersion: item.ContentVersion,
-			Title: item.Title, Cover: item.Cover, PublishedAt: item.PublishedAt, Available: true,
+			Title: item.Title, Cover: item.Cover, PublishedAt: item.PublishedAt, Available: true, Copied: expectedOwner != owner,
 		})
 	}
 	if len(unavailable) > 0 {
 		return nil, &ProjectCollectionSourcesError{UnavailableItems: unavailable}
 	}
 	return items, nil
+}
+
+// Draft-only documents use version zero in the owner's collection. Only the
+// private preview endpoint resolves the original file.
+func projectCollectionDocuments(r Repository, owner string, ids []string) (map[string]ProjectCollectionItem, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := scopedRecords(r, "content", RecordQuery{Owners: []string{owner}, IDs: ids})
+	if err != nil {
+		return nil, err
+	}
+	items := make(map[string]ProjectCollectionItem, len(rows))
+	for _, row := range rows {
+		var doc Content
+		if json.Unmarshal(row.Payload, &doc) != nil || doc.ID != row.ID || doc.Owner != row.Owner {
+			return nil, ErrUnavailable
+		}
+		if doc.Owner == owner && doc.Type == "document" && doc.BodyFormat == "document_v1" && doc.Status == "draft" && !doc.ReadOnly {
+			items[doc.ID] = ProjectCollectionItem{ContentID: doc.ID, Type: "document", Title: doc.Title, Available: true}
+		}
+	}
+	return items, nil
+}
+
+func projectCollectionPrivateItems(r Repository, scope Scope, owner string, ids []string, draftOnly bool) (map[string]ProjectCollectionItem, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := scopedRecords(r, "content", RecordQuery{Owners: []string{owner}, IDs: ids})
+	if err != nil {
+		return nil, err
+	}
+	items := make(map[string]ProjectCollectionItem, len(rows))
+	for _, row := range rows {
+		var content Content
+		if json.Unmarshal(row.Payload, &content) != nil || content.ID != row.ID || content.Owner != row.Owner {
+			return nil, ErrUnavailable
+		}
+		if content.Owner != owner || content.CreatorID != scope.Actor || content.ReadOnly || content.Status == "deleted" || content.Status == "revoked" || draftOnly && content.Status != "draft" {
+			continue
+		}
+		items[content.ID] = ProjectCollectionItem{
+			Type: content.Type, Presentation: ContentPresentation(content), RouteKey: content.Route,
+			ContentID: content.ID, Title: content.Title, Cover: content.Cover, Available: true,
+		}
+	}
+	return items, nil
+}
+
+// Public positions are derived after removing private documents, so a chosen
+// cover still points to the same work in the public version.
+func (s *Service) projectCollectionForPublication(r Repository, scope Scope, collection ProjectCollection) (ProjectCollection, error) {
+	input := make([]ProjectCollectionItemInput, 0, len(collection.Items))
+	var preferred *int
+	for index, item := range collection.Items {
+		if item.ContentVersion == 0 {
+			continue
+		}
+		if collection.CoverItemIndex != nil && *collection.CoverItemIndex == index {
+			position := len(input)
+			preferred = &position
+		}
+		input = append(input, ProjectCollectionItemInput{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
+	}
+	if len(input) == 0 {
+		return ProjectCollection{}, fail(400, "请先添加可公开发布的作品")
+	}
+	items, err := s.projectCollectionItems(r, scope, collection.Owner, input, collection.Items, collection.referenceOwners)
+	if err != nil {
+		return ProjectCollection{}, err
+	}
+	collection.Items, collection.CoverItemIndex = items, preferred
+	collection.Cover = projectCollectionSavedCover(items, preferred, collection.Cover)
+	return collection, nil
 }
 
 // Resolve the complete manifest in the same transaction without reading source
@@ -222,23 +531,45 @@ func (s *Service) projectCollectionSources(r Repository, scope Scope, targets []
 // published manifest, nor expose this metadata through the public reader.
 func (s *Service) projectCollectionAvailability(r Repository, scope Scope, collection ProjectCollection) (ProjectCollection, error) {
 	targets := make([]NativeReferenceTarget, 0, len(collection.Items))
+	var documentIDs []string
 	for _, item := range collection.Items {
-		targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
+		if item.ContentVersion == 0 {
+			documentIDs = append(documentIDs, item.ContentID)
+		} else {
+			targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
+		}
 	}
-	resolved, owners, err := s.projectCollectionSources(r, ownerScope(scope, collection.Owner), targets)
+	documents, err := projectCollectionPrivateItems(r, scope, collection.Owner, documentIDs, false)
+	if err != nil {
+		return ProjectCollection{}, err
+	}
+	resolved, owners, err := s.projectCollectionSources(r, collectionReferenceScope(collection.Owner, collection.referenceOwners), targets)
 	if err != nil {
 		return ProjectCollection{}, err
 	}
 	items := make([]ProjectCollectionItem, len(collection.Items))
 	for index, item := range collection.Items {
+		if item.ContentVersion == 0 {
+			document, ok := documents[item.ContentID]
+			if !ok {
+				title := "笔记已不可用"
+				if item.Type == "document" {
+					title = "文档已不可用"
+				}
+				document = ProjectCollectionItem{ContentID: item.ContentID, Type: item.Type, Title: title}
+			}
+			items[index] = document
+			continue
+		}
 		key := contentKey(item.ContentID, item.ContentVersion)
 		source, ok := resolved[key]
-		item.Available = ok && owners[key] == collection.Owner
+		expectedOwner := collectionReferenceOwner(collection.Owner, collection.referenceOwners, key)
+		item.Available = ok && owners[key] == expectedOwner
 		if item.Available {
 			item = ProjectCollectionItem{
 				Type: source.Type, Presentation: source.Presentation,
 				RouteKey: source.RouteKey, ContentID: source.ContentID, ContentVersion: source.ContentVersion,
-				Title: source.Title, Cover: source.Cover, PublishedAt: source.PublishedAt, Available: true,
+				Title: source.Title, Cover: source.Cover, PublishedAt: source.PublishedAt, Available: true, Copied: expectedOwner != collection.Owner,
 			}
 		} else {
 			item.Cover = nil
@@ -293,6 +624,7 @@ func projectCollectionOwned(r Repository, scope Scope, id string) (ProjectCollec
 	}
 	collection = stored.ProjectCollection
 	collection.CreatorActor = stored.CreatorActor
+	collection.referenceOwners = stored.ReferenceOwners
 	if collection.ID != id || collection.CreatorActor != scope.Actor || !scope.Allows(collection.Owner) || collection.Status == "deleted" {
 		return ProjectCollection{}, fail(404, "合集不可访问")
 	}
@@ -300,7 +632,7 @@ func projectCollectionOwned(r Repository, scope Scope, id string) (ProjectCollec
 }
 
 // SaveProjectCollection creates or updates one actor-owned collection. Source
-// metadata is server-derived from immutable, currently public content versions.
+// metadata is server-derived from public content versions or private catalog documents.
 func (s *Service) SaveProjectCollection(ctx context.Context, scope Scope, id string, in ProjectCollectionDraft) (ProjectCollection, error) {
 	var out ProjectCollection
 	if err := s.projectCollectionAccess(scope); err != nil {
@@ -329,6 +661,13 @@ func (s *Service) SaveProjectCollection(ctx context.Context, scope Scope, id str
 	err := s.transaction(ctx, func(r Repository) error {
 		now := s.Now().UTC()
 		if id == "" {
+			parentID := ""
+			if in.ParentID != nil {
+				parentID = strings.TrimSpace(*in.ParentID)
+			}
+			if err := validateProjectCollectionParent(r, scope, ProjectCollection{}, in.Owner, parentID); err != nil {
+				return err
+			}
 			requestID := hash(fmt.Sprintf("project-collection:create:%d:%s", scope.Actor, in.IdempotencyKey))
 			fingerprint := projectCollectionFingerprint(in)
 			request, err := decode[projectCollectionCreateRequest](r, "project_collection_create", requestID)
@@ -350,11 +689,15 @@ func (s *Service) SaveProjectCollection(ctx context.Context, scope Scope, id str
 			if !errors.Is(err, ErrNotFound) {
 				return err
 			}
-			items, err := s.projectCollectionItems(r, scope, in.Owner, in.Items)
+			items, err := s.projectCollectionItems(r, scope, in.Owner, in.Items, nil, nil)
 			if err != nil {
 				return err
 			}
-			out = ProjectCollection{ID: opaque(), Title: in.Title, Description: in.Description, Owner: in.Owner, Cover: projectCollectionCover(items, in.CoverItemIndex), CoverItemIndex: in.CoverItemIndex, Items: items, Status: "draft", Revision: 1, CreatorActor: scope.Actor, Collaborators: in.Collaborators, CreatedAt: now, UpdatedAt: now}
+			sortOrder := now.UnixMilli() * 1000
+			if in.SortOrder != nil {
+				sortOrder = *in.SortOrder
+			}
+			out = ProjectCollection{ID: opaque(), ParentID: parentID, SortOrder: sortOrder, Title: in.Title, Description: in.Description, Owner: in.Owner, Cover: projectCollectionCover(items, in.CoverItemIndex), CoverItemIndex: in.CoverItemIndex, Items: items, Status: "draft", Revision: 1, CreatorActor: scope.Actor, Collaborators: in.Collaborators, CreatedAt: now, UpdatedAt: now}
 			if err = r.Insert(projectCollectionRecord(projectCollectionKind, out, now)); err != nil {
 				return err
 			}
@@ -379,12 +722,23 @@ func (s *Service) SaveProjectCollection(ctx context.Context, scope Scope, id str
 		if existing.Owner != in.Owner {
 			return fail(409, "合集归属变更需单独授权迁移")
 		}
-		items, err := s.projectCollectionItems(r, scope, in.Owner, in.Items)
+		parentID := existing.ParentID
+		if in.ParentID != nil {
+			parentID = strings.TrimSpace(*in.ParentID)
+		}
+		if err = validateProjectCollectionParent(r, scope, existing, existing.Owner, parentID); err != nil {
+			return err
+		}
+		items, err := s.projectCollectionItems(r, scope, in.Owner, in.Items, existing.Items, existing.referenceOwners)
 		if err != nil {
 			return err
 		}
-		existing.Title, existing.Description = in.Title, in.Description
+		existing.Title, existing.Description, existing.ParentID = in.Title, in.Description, parentID
+		if in.SortOrder != nil {
+			existing.SortOrder = *in.SortOrder
+		}
 		existing.Items, existing.Cover = items, projectCollectionCover(items, in.CoverItemIndex)
+		existing.referenceOwners = retainedReferenceOwners(items, existing.referenceOwners)
 		existing.CoverItemIndex = in.CoverItemIndex
 		existing.Revision++
 		existing.UpdatedAt = now
@@ -397,8 +751,12 @@ func (s *Service) SaveProjectCollection(ctx context.Context, scope Scope, id str
 	return out, err
 }
 
-func (s *Service) ProjectCollectionCandidates(ctx context.Context, scope Scope, cursor string, limit int) (NativeReferenceCandidatePage, error) {
-	return s.NativeReferenceCandidates(ctx, scope, cursor, limit)
+func (s *Service) ProjectCollectionCandidates(ctx context.Context, scope Scope, cursor string, limit int, search ...string) (NativeReferenceCandidatePage, error) {
+	query := ""
+	if len(search) > 0 {
+		query = search[0]
+	}
+	return s.searchNativeReferenceCandidates(ctx, scope, cursor, limit, query, true)
 }
 
 func (s *Service) ProjectCollection(ctx context.Context, scope Scope, id string) (ProjectCollection, error) {
@@ -413,7 +771,32 @@ func (s *Service) ProjectCollection(ctx context.Context, scope Scope, id string)
 			return err
 		}
 		out, err = s.projectCollectionAvailability(r, scope, out)
-		return err
+		if err != nil {
+			return err
+		}
+		out.AggregateItems = append([]ProjectCollectionItem(nil), out.Items...)
+		seen := map[string]bool{}
+		for _, item := range out.AggregateItems {
+			seen[item.ContentID] = true
+		}
+		children, indexes, err := projectCollectionChildren(r, scope, out)
+		if err != nil {
+			return err
+		}
+		for _, child := range children {
+			child, err = s.projectCollectionAvailability(r, scope, child)
+			if err != nil {
+				return err
+			}
+			for _, item := range child.Items {
+				if !seen[item.ContentID] {
+					seen[item.ContentID] = true
+					out.AggregateItems = append(out.AggregateItems, item)
+				}
+			}
+		}
+		out = summarizeProjectCollection(out, indexes)
+		return nil
 	})
 	return out, err
 }
@@ -438,6 +821,8 @@ func (s *Service) ProjectCollections(ctx context.Context, scope Scope, cursor st
 			out.NextCursor = nativeReferenceCursor(rows[len(rows)-2])
 			rows = rows[:len(rows)-1]
 		}
+		collections := make([]ProjectCollection, 0, len(rows))
+		parentIDs := make([]string, 0, len(rows))
 		for _, row := range rows {
 			var stored projectCollectionStored
 			if json.Unmarshal(row.Payload, &stored) != nil || stored.CreatorActor != scope.Actor || stored.Owner != row.Owner {
@@ -446,8 +831,16 @@ func (s *Service) ProjectCollections(ctx context.Context, scope Scope, cursor st
 			collection := stored.ProjectCollection
 			collection.CreatorActor = stored.CreatorActor
 			if collection.Status != "deleted" {
-				out.Items = append(out.Items, collection)
+				collections = append(collections, collection)
+				parentIDs = append(parentIDs, collection.ID)
 			}
+		}
+		children, err := projectCollectionIndexesByParents(r, scope, parentIDs)
+		if err != nil {
+			return err
+		}
+		for _, collection := range collections {
+			out.Items = append(out.Items, summarizeProjectCollection(collection, children))
 		}
 		return nil
 	})
@@ -470,15 +863,10 @@ func (s *Service) PreviewProjectCollection(ctx context.Context, scope Scope, id 
 		if len(collection.Items) == 0 {
 			return fail(400, "请添加至少一个作品后预览发布")
 		}
-		input := make([]ProjectCollectionItemInput, 0, len(collection.Items))
-		for _, item := range collection.Items {
-			input = append(input, ProjectCollectionItemInput{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
-		}
-		items, err := s.projectCollectionItems(r, scope, collection.Owner, input)
+		collection, err = s.projectCollectionForPublication(r, scope, collection)
 		if err != nil {
 			return err
 		}
-		collection.Items, collection.Cover = items, projectCollectionSavedCover(items, collection.CoverItemIndex, collection.Cover)
 		now := s.Now().UTC()
 		expires := now.Add(15 * time.Minute)
 		token := opaque()
@@ -553,22 +941,25 @@ func (s *Service) PublishProjectCollection(ctx context.Context, scope Scope, id 
 		if preview.CollectionID != id || preview.Revision != revision || preview.Actor != scope.Actor || !s.Now().Before(preview.Expires) {
 			return fail(409, "请先预览当前合集")
 		}
-		input := make([]ProjectCollectionItemInput, 0, len(collection.Items))
-		for _, item := range collection.Items {
-			input = append(input, ProjectCollectionItemInput{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
-		}
-		items, err := s.projectCollectionItems(r, scope, collection.Owner, input)
+		public, err := s.projectCollectionForPublication(r, scope, collection)
 		if err != nil {
 			return err
 		}
 		now := s.Now().UTC()
-		collection.Items, collection.Cover = items, projectCollectionSavedCover(items, collection.CoverItemIndex, collection.Cover)
+		position := 0
+		for i, item := range collection.Items {
+			if item.ContentVersion > 0 {
+				collection.Items[i] = public.Items[position]
+				position++
+			}
+		}
+		collection.Cover = public.Cover
 		collection.Status = "published"
 		collection.Version++
 		collection.Revision++
 		collection.UpdatedAt, collection.PublishedAt = now, &now
-		out = PublishedProjectCollection{ID: collection.ID, Title: collection.Title, Description: collection.Description, Cover: collection.Cover, CoverItemIndex: collection.CoverItemIndex, Items: collection.Items, Status: "published", Revision: collection.Revision, Version: collection.Version, PublishedAt: now, Owner: collection.Owner}
-		versionRow := record(projectCollectionVersionKind, projectCollectionVersionKey(collection.ID, collection.Version), collection.Owner, now, publishedProjectCollectionStored{PublishedProjectCollection: out, Owner: collection.Owner})
+		out = PublishedProjectCollection{ID: collection.ID, Title: collection.Title, Description: collection.Description, Cover: public.Cover, CoverItemIndex: public.CoverItemIndex, Items: public.Items, Status: "published", Revision: collection.Revision, Version: collection.Version, PublishedAt: now, Owner: collection.Owner}
+		versionRow := record(projectCollectionVersionKind, projectCollectionVersionKey(collection.ID, collection.Version), collection.Owner, now, publishedProjectCollectionStored{PublishedProjectCollection: out, Owner: collection.Owner, ReferenceOwners: retainedReferenceOwners(public.Items, collection.referenceOwners)})
 		versionRow.Content = collection.ID
 		if err = r.Insert(versionRow); err != nil {
 			return err
@@ -603,15 +994,15 @@ func (s *Service) ReadPublishedProjectCollection(ctx context.Context, id string,
 		for _, item := range out.Items {
 			targets = append(targets, NativeReferenceTarget{ContentID: item.ContentID, ContentVersion: item.ContentVersion})
 		}
-		publicScope := Scope{Owners: []string{out.Owner}}
-		available, _, err := s.projectCollectionSources(r, publicScope, targets)
+		available, owners, err := s.projectCollectionSources(r, collectionReferenceScope(out.Owner, published.ReferenceOwners), targets)
 		if err != nil {
 			return err
 		}
 		items := make([]ProjectCollectionItem, 0, len(targets))
 		for position, target := range targets {
-			item, ok := available[contentKey(target.ContentID, target.ContentVersion)]
-			if !ok {
+			key := contentKey(target.ContentID, target.ContentVersion)
+			item, ok := available[key]
+			if !ok || owners[key] != collectionReferenceOwner(out.Owner, published.ReferenceOwners, key) {
 				items = append(items, ProjectCollectionItem{Available: false})
 				continue
 			}
@@ -619,7 +1010,7 @@ func (s *Service) ReadPublishedProjectCollection(ctx context.Context, id string,
 			if cover != nil {
 				copy := *cover
 				if copy.URL == "/api/v1/miniprogram/tracking/media/"+copy.ID {
-					copy.URL = projectCollectionMediaPath(id, version, position, copy.ID)
+					copy.URL = projectCollectionCoverPath(id, version, position, copy.ID)
 				}
 				cover = &copy
 			}
@@ -632,6 +1023,10 @@ func (s *Service) ReadPublishedProjectCollection(ctx context.Context, id string,
 	return out, err
 }
 
+// ErrProjectCollectionItemUnavailable means the published collection was
+// readable, but the requested position cannot be opened.
+var ErrProjectCollectionItemUnavailable = fail(404, "合集作品不可访问")
+
 // OpenPublishedProjectCollectionItem resolves one directory position only
 // after the collection and that fixed source version pass their current checks.
 // It deliberately returns no share token: directory navigation preserves the
@@ -642,11 +1037,11 @@ func (s *Service) OpenPublishedProjectCollectionItem(ctx context.Context, id str
 		return nil, err
 	}
 	if position < 0 || position >= len(collection.Items) {
-		return nil, fail(404, "合集作品不可访问")
+		return nil, ErrProjectCollectionItemUnavailable
 	}
 	item := collection.Items[position]
 	if !item.Available || item.RouteKey != publishedReaderRoute || !validID(item.ContentID) || item.ContentVersion < 1 {
-		return nil, fail(404, "合集作品不可访问")
+		return nil, ErrProjectCollectionItemUnavailable
 	}
 	query := url.Values{
 		"content_id": {item.ContentID}, "content_version": {strconv.Itoa(item.ContentVersion)},
@@ -659,7 +1054,11 @@ func projectCollectionMediaPath(id string, version, position int, mediaID string
 	return fmt.Sprintf("/api/v1/miniprogram/tracking/project-collections/%s/versions/%d/items/%d/media/%s", id, version, position, mediaID)
 }
 
-func (s *Service) projectCollectionItemContent(ctx context.Context, r Repository, id string, version, position int) (Content, error) {
+func projectCollectionCoverPath(id string, version, position int, mediaID string) string {
+	return projectCollectionMediaPath(id, version, position, mediaID) + "/cover"
+}
+
+func (s *Service) projectCollectionItemContent(r Repository, id string, version, position int) (Content, error) {
 	var out Content
 	collection, err := s.projectCollectionVersion(r, id, version)
 	if err != nil || position < 0 || position >= len(collection.Items) {
@@ -672,14 +1071,21 @@ func (s *Service) projectCollectionItemContent(ctx context.Context, r Repository
 	if item.RouteKey != publishedReaderRoute {
 		return out, fail(404, "合集作品不可访问")
 	}
-	if _, err = s.projectCollectionChild(ctx, r, id, version, item.RouteKey, item.ContentID, item.ContentVersion); err != nil {
+	// The position came from the already-validated directory. Reuse the
+	// snapshot returned by the source access check on this same transaction.
+	if err = s.Config.validateRoute(item.RouteKey); err != nil {
 		return out, err
 	}
-	out, err = decode[Content](r, "version", contentKey(item.ContentID, item.ContentVersion))
+	out, err = s.availablePublishedSnapshot(r, item.ContentID, item.ContentVersion)
 	if err != nil {
+		var known *Error
+		if errors.As(err, &known) && (known.Status == 404 || known.Status == 410) {
+			return Content{}, fail(404, "合集作品不可访问")
+		}
 		return Content{}, err
 	}
-	if out.ID != item.ContentID || out.Version != item.ContentVersion || out.Owner != collection.Owner || out.Status != "published" {
+	expectedOwner := collectionReferenceOwner(collection.Owner, collection.ReferenceOwners, contentKey(item.ContentID, item.ContentVersion))
+	if out.ID != item.ContentID || out.Version != item.ContentVersion || out.Owner != expectedOwner || out.Status != "published" {
 		return Content{}, fail(404, "合集作品不可访问")
 	}
 	return out, nil
@@ -690,7 +1096,7 @@ func (s *Service) projectCollectionItemContent(ctx context.Context, r Repository
 func (s *Service) ReadPublishedProjectCollectionItemContent(ctx context.Context, id string, version, position int) (Content, error) {
 	var out Content
 	err := s.readQueryTransaction(ctx, func(r Repository) error {
-		content, err := s.projectCollectionItemContent(ctx, r, id, version, position)
+		content, err := s.projectCollectionItemContent(r, id, version, position)
 		if err != nil {
 			return err
 		}
@@ -722,7 +1128,7 @@ func (s *Service) ReadPublishedProjectCollectionItemMedia(ctx context.Context, i
 		return out, fail(404, "合集媒体不可访问")
 	}
 	err := s.readQueryTransaction(ctx, func(r Repository) error {
-		content, err := s.projectCollectionItemContent(ctx, r, id, version, position)
+		content, err := s.projectCollectionItemContent(r, id, version, position)
 		if err != nil {
 			return err
 		}
@@ -811,6 +1217,13 @@ func (s *Service) DeleteProjectCollectionDraft(ctx context.Context, scope Scope,
 		if err != nil {
 			return err
 		}
+		hasChildren, err := projectCollectionHasChildren(r, scope, id)
+		if err != nil {
+			return err
+		}
+		if hasChildren {
+			return fail(409, "请先移动或删除该主合集下的子合集")
+		}
 		if collection.Revision != revision {
 			return fail(409, "合集已更新，请重新读取")
 		}
@@ -848,6 +1261,13 @@ func (s *Service) DeleteProjectCollection(ctx context.Context, scope Scope, id s
 		if err != nil {
 			return err
 		}
+		hasChildren, err := projectCollectionHasChildren(r, scope, id)
+		if err != nil {
+			return err
+		}
+		if hasChildren {
+			return fail(409, "请先移动或删除该主合集下的子合集")
+		}
 		if collection.Revision != revision {
 			return fail(409, "合集已更新，请重新读取")
 		}
@@ -865,6 +1285,136 @@ func (s *Service) DeleteProjectCollection(ctx context.Context, scope Scope, id s
 		}
 		out = ProjectCollectionDeletion{CollectionID: id, Revision: collection.Revision, Status: collection.Status, DeletedAt: now}
 		return audit(r, collection.Owner, "delete_project_collection", scope.Actor, id, now, map[string]any{"revision": collection.Revision, "last_version": collection.Version})
+	})
+	return out, err
+}
+
+// ReorderProjectCollection normalizes all siblings in one transaction. This
+// avoids sort-order collisions after repeated up/down moves.
+func (s *Service) ReorderProjectCollection(ctx context.Context, scope Scope, in ProjectCollectionReorder) (ProjectCollection, error) {
+	var out ProjectCollection
+	if err := s.projectCollectionAccess(scope); err != nil {
+		return out, err
+	}
+	if !validID(in.CollectionID) || in.ExpectedRevision < 1 || (in.Direction != -1 && in.Direction != 1) {
+		return out, fail(400, "合集排序参数无效")
+	}
+	err := s.transaction(ctx, func(r Repository) error {
+		collection, err := projectCollectionOwned(r, scope, in.CollectionID)
+		if err != nil {
+			return err
+		}
+		if collection.Revision != in.ExpectedRevision {
+			return fail(409, "合集已更新，请重新读取")
+		}
+		siblings, err := projectCollectionSiblings(r, scope, collection)
+		if err != nil {
+			return err
+		}
+		position := -1
+		for index := range siblings {
+			if siblings[index].ID == collection.ID {
+				position = index
+				break
+			}
+		}
+		if position < 0 {
+			return fail(409, "合集顺序已变更")
+		}
+		target := position + in.Direction
+		if in.TargetID != "" {
+			target = -1
+			for i, row := range siblings {
+				if row.ID == in.TargetID && row.ID != collection.ID {
+					target = i
+					if position < i {
+						target--
+					}
+					if in.Direction > 0 {
+						target++
+					}
+					break
+				}
+			}
+		}
+		if target < 0 || target >= len(siblings) {
+			return fail(409, "合集位置已变更，请刷新后重试")
+		}
+		if target == position {
+			out = siblings[position]
+			return nil
+		}
+		moving := siblings[position]
+		if position < target {
+			copy(siblings[position:target], siblings[position+1:target+1])
+		} else {
+			copy(siblings[target+1:position+1], siblings[target:position])
+		}
+		siblings[target] = moving
+		out = moving
+		now := s.Now().UTC()
+		base := now.UnixMilli() * 1000
+		for index := range siblings {
+			sortOrder := base - int64(index)
+			if siblings[index].SortOrder == sortOrder {
+				continue
+			}
+			siblings[index].SortOrder = sortOrder
+			siblings[index].Revision++
+			siblings[index].UpdatedAt = now
+			if err = r.Put(projectCollectionRecord(projectCollectionKind, siblings[index], now)); err != nil {
+				return err
+			}
+			if siblings[index].ID == collection.ID {
+				out = siblings[index]
+			}
+		}
+		return audit(r, collection.Owner, "reorder_project_collection", scope.Actor, collection.ID, now, map[string]any{"direction": in.Direction, "revision": out.Revision})
+	})
+	return out, err
+}
+
+// DissolveProjectCollection promotes direct children and deletes the shell in
+// one transaction. Source notes and immutable published manifests are kept.
+func (s *Service) DissolveProjectCollection(ctx context.Context, scope Scope, id string, revision int) (ProjectCollectionDeletion, error) {
+	var out ProjectCollectionDeletion
+	if err := s.projectCollectionAccess(scope); err != nil {
+		return out, err
+	}
+	err := s.transaction(ctx, func(r Repository) error {
+		collection, err := projectCollectionOwned(r, scope, id)
+		if err != nil {
+			return err
+		}
+		if collection.Revision != revision {
+			return fail(409, "合集已更新，请重新读取")
+		}
+		children, _, err := projectCollectionChildren(r, scope, collection)
+		if err != nil {
+			return err
+		}
+		now := s.Now().UTC()
+		for index := range children {
+			children[index].ParentID = ""
+			children[index].Revision++
+			children[index].UpdatedAt = now
+			if err = r.Put(projectCollectionRecord(projectCollectionKind, children[index], now)); err != nil {
+				return err
+			}
+		}
+		collection.Status = "deleted"
+		collection.Revision++
+		collection.UpdatedAt = now
+		if err = r.Put(projectCollectionRecord(projectCollectionKind, collection, now)); err != nil {
+			return err
+		}
+		if s.OnCollectionRevoke != nil {
+			if err = s.OnCollectionRevoke(sourceReadContext(ctx, r), id); err != nil {
+				return err
+			}
+		}
+		out = ProjectCollectionDeletion{CollectionID: id, Revision: collection.Revision, Status: collection.Status, DeletedAt: now}
+		return audit(r, collection.Owner, "dissolve_project_collection", scope.Actor, id, now, map[string]any{"revision": collection.Revision, "promoted_children": len(children)})
 	})
 	return out, err
 }

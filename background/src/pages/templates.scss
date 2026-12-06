@@ -817,6 +817,37 @@
   background: #f8fafc;
 }
 
+.template-comment-management {
+  display: grid;
+  gap: 10px;
+}
+
+.template-comment-admin-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px;
+  border: 1px solid #eadfce;
+  border-radius: 10px;
+  background: #fffaf4;
+}
+
+.template-comment-admin-row > div {
+  min-width: 0;
+  flex: 1;
+}
+
+.template-comment-admin-row p {
+  margin: 6px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.template-comment-error {
+  color: #b23a2e;
+}
+
 .readonly-info-title {
   margin-bottom: 12px;
   color: #374151;

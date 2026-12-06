@@ -155,18 +155,22 @@ function deleteProjectNoteProject(projectID, revision) { return request(projectN
 function deleteProjectNote(noteID, revision) { return request(projectNotePath('/notes/' + encodeURIComponent(noteID)), 'DELETE', { expected_revision: Number(revision) }); }
 function saveProjectNote(noteID, draft) { return request(projectNotePath('/notes/' + encodeURIComponent(noteID)), 'PATCH', draft); }
 function freezeProjectNoteVersion(noteID, revision) { return request(projectNotePath('/notes/' + encodeURIComponent(noteID) + '/versions'), 'POST', { expected_revision: Number(revision) }); }
-function createProjectNoteShare(versionID, expiresAt, key) { return request(projectNotePath('/versions/' + encodeURIComponent(versionID) + '/shares'), 'POST', { expires_at: expiresAt, idempotency_key: key }); }
+function createProjectNoteShare(versionID, expiresAt, key, mode) { return request(projectNotePath('/versions/' + encodeURIComponent(versionID) + '/shares'), 'POST', { expires_at: expiresAt, idempotency_key: key, mode: mode || 'live' }); }
 function revokeProjectNoteShare(shareID) { return request(projectNotePath('/shares/' + encodeURIComponent(shareID) + '/revoke'), 'POST', {}); }
 function resolveProjectNoteFeedback(feedbackID, reply, key) { return request(projectNotePath('/feedback/' + encodeURIComponent(feedbackID) + '/resolve'), 'POST', { reply, idempotency_key: key }); }
 function getSharedProjectNote(token) { return request(projectNotePath('/shared/' + encodeURIComponent(token))); }
-async function getSharedProjectNoteMediaPlayback(token, id) {
-  const playback = await request(projectNotePath('/shared/' + encodeURIComponent(token) + '/media/' + encodeURIComponent(id) + '/playback'), 'POST', {});
+async function getSharedProjectNoteMediaPlayback(token, id, identity, versionID) {
+  const playback = await request(projectNotePath('/shared/' + encodeURIComponent(token) + '/media/' + encodeURIComponent(id) + '/playback'), 'POST', {
+    actor_id: identity && identity.actor_id,
+    operation_id: identity && identity.operation_id,
+    version_id: versionID,
+  });
   const url = String(playback && playback.url || '');
   return Object.assign({}, playback, { url: url.startsWith('/') ? ORIGIN + url : url });
 }
-function openSharedProjectNote(token, eventID) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/open'), 'POST', { event_id: eventID, acknowledged: true }); }
-function addSharedProjectNoteFeedback(token, text, key, satisfaction) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/feedback'), 'POST', { text, idempotency_key: key, satisfaction: satisfaction || '' }); }
-function confirmSharedProjectNote(token, key) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/confirm'), 'POST', { idempotency_key: key }); }
+function openSharedProjectNote(token, eventID, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/open'), 'POST', { event_id: eventID, acknowledged: true, version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
+function addSharedProjectNoteFeedback(token, text, key, satisfaction, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/feedback'), 'POST', { text, idempotency_key: key, satisfaction: satisfaction || '', version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
+function confirmSharedProjectNote(token, key, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/confirm'), 'POST', { idempotency_key: key, version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
 
 function downloadProjectNoteFile(path, timeout, message) {
   return new Promise((resolve, reject) => wx.downloadFile({
@@ -178,8 +182,9 @@ function downloadProjectNoteFile(path, timeout, message) {
     fail() { reject(new Error(message)); },
   }));
 }
-function downloadProjectNoteMedia(projectID, mediaID) {
-  return downloadProjectNoteFile(projectNotePath('/projects/' + encodeURIComponent(projectID) + '/media/' + encodeURIComponent(mediaID)), 15000, '固定版本素材加载失败');
+function downloadProjectNoteMedia(projectID, mediaID, rendition) {
+  const path = projectNotePath('/projects/' + encodeURIComponent(projectID) + '/media/' + encodeURIComponent(mediaID));
+  return downloadProjectNoteFile(path + (rendition === 'thumb' ? '?variant=thumb' : ''), 15000, '固定版本素材加载失败');
 }
 function downloadContentWord(id, version) {
   return downloadProjectNoteFile(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/versions/' + Number(version) + '/export.docx', 30000, 'Word 导出失败，请重试');
@@ -191,10 +196,11 @@ function downloadSharedProjectNoteWord(token) {
   return downloadProjectNoteFile(projectNotePath('/shared/' + encodeURIComponent(token) + '/export.docx'), 30000, 'Word 导出失败，请确认分享仍有效');
 }
 
-function uploadProjectNoteMedia(projectID, filePath) {
+function uploadProjectNoteMedia(projectID, filePath, originalName) {
   const path = projectNotePath('/projects/' + encodeURIComponent(projectID) + '/media');
   return new Promise((resolve, reject) => wx.uploadFile({
-    url: ORIGIN + path, filePath, name: 'file', header: authHeaders(path, {}, false), timeout: 900000,
+    url: ORIGIN + path, filePath, name: 'file', header: authHeaders(path, {}, false),
+    formData: originalName ? { original_name: String(originalName) } : {}, timeout: 900000,
     success(response) {
       let data = {};
       try { data = JSON.parse(response.data || '{}'); } catch (_) { reject(Object.assign(new Error('私有素材上传响应无法读取'), { statusCode: response.statusCode })); return; }
@@ -205,10 +211,11 @@ function uploadProjectNoteMedia(projectID, filePath) {
   }));
 }
 
-function downloadSharedProjectNoteMedia(token, id) {
+function downloadSharedProjectNoteMedia(token, id, identity, versionID) {
   const path = projectNotePath('/shared/' + encodeURIComponent(token) + '/media/' + encodeURIComponent(id));
+  const query = queryString({ actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id, version_id: versionID });
   return new Promise((resolve, reject) => wx.downloadFile({
-    url: ORIGIN + path, header: authHeaders(path, {}), timeout: 15000,
+    url: ORIGIN + path + query, header: authHeaders(path + query, {}), timeout: 15000,
     success(response) {
       if (response.statusCode >= 200 && response.statusCode < 300 && response.tempFilePath) resolve(response.tempFilePath);
       else reject(responseError(response, '私有附件加载失败'));
@@ -239,13 +246,19 @@ async function workbenchVideoPlayback(id) {
   return { url: ORIGIN + url, expires_at: expiresAt };
 }
 
+function videoCoverFrames(id, owner, time) {
+  const body = { owner_id: owner };
+  if (time !== undefined) body.time_ms = time;
+  return request(WORKBENCH + '/media/' + encodeURIComponent(id) + '/video-cover-frames', 'POST', body, {}, 30000);
+}
+
 function downloadWorkbenchCover(id) {
   const path = WORKBENCH + '/media/' + encodeURIComponent(id) + '/cover';
   return downloadProjectNoteFile(path, 30000, '封面缩略图加载失败');
 }
 
-function downloadDocumentPreviewPage(id, page) {
-  const path = WORKBENCH + '/contents/' + encodeURIComponent(id) + '/document-preview/pages/' + Number(page);
+function downloadDocumentPreviewPage(id, page, rendition) {
+  const path = WORKBENCH + '/contents/' + encodeURIComponent(id) + '/document-preview/pages/' + Number(page) + (rendition === 'thumb' ? '?variant=thumb' : '');
   return new Promise((resolve, reject) => wx.downloadFile({
     url: ORIGIN + path, header: authHeaders(path, {}), timeout: 60000,
     success(response) {
@@ -256,19 +269,22 @@ function downloadDocumentPreviewPage(id, page) {
   }));
 }
 
-function uploadWorkbenchMedia(filePath, kind, owner, rights, originalName) {
+function uploadWorkbenchMedia(filePath, kind, owner, rights, originalName, coverBase64, onProgress) {
   const path = WORKBENCH + '/media';
-  return new Promise((resolve, reject) => wx.uploadFile({
-    url: ORIGIN + path, filePath, name: 'file', header: authHeaders(path, {}, false),
-    formData: Object.assign({ owner_id: owner, rights, kind }, originalName ? { original_name: String(originalName) } : {}), timeout: 60000,
-    success(response) {
-      let data = {};
-      try { data = JSON.parse(response.data || '{}'); } catch (_) { reject(new Error('媒体上传响应无法读取')); return; }
-      if (response.statusCode >= 200 && response.statusCode < 300 && data.code === 0) resolve(data.data || {});
-      else reject(Object.assign(new Error(data.msg || '媒体上传失败'), { statusCode: response.statusCode }));
-    },
-    fail(error) { reject(new Error(error && error.errMsg || '媒体上传失败，请检查网络后重试')); },
-  }));
+  return new Promise((resolve, reject) => {
+    const task = wx.uploadFile({
+      url: ORIGIN + path, filePath, name: 'file', header: authHeaders(path, {}, false),
+      formData: Object.assign({ owner_id: owner, rights, kind }, originalName ? { original_name: String(originalName) } : {}, coverBase64 ? { cover_base64: String(coverBase64) } : {}), timeout: 60000,
+      success(response) {
+        let data = {};
+        try { data = JSON.parse(response.data || '{}'); } catch (_) { reject(new Error('媒体上传响应无法读取')); return; }
+        if (response.statusCode >= 200 && response.statusCode < 300 && data.code === 0) resolve(data.data || {});
+        else reject(Object.assign(new Error(data.msg || '媒体上传失败'), { statusCode: response.statusCode }));
+      },
+      fail(error) { reject(new Error(error && error.errMsg || '媒体上传失败，请检查网络后重试')); },
+    });
+    if (onProgress && task?.onProgressUpdate) task.onProgressUpdate(event => onProgress(event.progress));
+  });
 }
 
 function beginVideoUpload(input) { return request(WORKBENCH + '/media-uploads', 'POST', input); }
@@ -306,7 +322,7 @@ module.exports = {
   downloadContentWord, ORIGIN, WORKBENCH, MY_SHARES, PROJECT_NOTES, authHeaders, request, beginVideoUpload, videoUploadStatus, uploadVideoPart, completeVideoUpload, workbenchContext, writingPrompts, listContents, getContent, getManagedContentVersion, getDocumentPreview, listWorkbenchMedia,
   saveContent, deleteCreatedContent, deleteContentDraft, previewContent, publishContent, revokeContent, mySharesContext, listMyShares, listMyVisitors, listMyVisits, listMyVisitorEntries, convertMyVisitorToLead, listMyContentStats, listMyShareVisits,
   importCapabilities, listImports, submitImport, reuseContent, getImport, retryImport, deleteImport,
-  downloadWorkbenchMedia, workbenchVideoPlayback, downloadWorkbenchCover, downloadDocumentPreviewPage, uploadWorkbenchMedia, mutationKey,
+  downloadWorkbenchMedia, workbenchVideoPlayback, videoCoverFrames, downloadWorkbenchCover, downloadDocumentPreviewPage, uploadWorkbenchMedia, mutationKey,
   getProjectNoteHistory, getSharedProjectNoteHistory, getProjectNoteFeedback, getProjectNote, listProjectNoteProjects, createProjectNoteProject, updateProjectNoteProject, getProjectNoteProject,
   createProjectInvitation, listProjectInvitations, revokeProjectInvitation, revokeAllProjectInvitations, getProjectInvitation, applyProjectInvitation, listProjectJoinRequests, approveProjectJoinRequest,
   listProjectNoteMembers, listProjectNoteVersionShares, revokeProjectNoteMember,

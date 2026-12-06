@@ -14,9 +14,9 @@
         </view>
       </view>
       <view class="summary-item">
-        <text class="summary-label">总金额（元）</text>
+        <text class="summary-label">总金额（灵石）</text>
         <view class="summary-value-row">
-          <text class="summary-value highlight">¥{{totalAmount}}</text>
+          <text class="summary-value highlight">{{totalAmount}}</text>
         </view>
       </view>
     </view>
@@ -28,9 +28,9 @@
         </view>
       </view>
       <view class="summary-item">
-        <text class="summary-label">本月金额</text>
+        <text class="summary-label">本月金额（灵石）</text>
         <view class="summary-value-row">
-          <text class="summary-value">¥{{monthAmount}}</text>
+          <text class="summary-value">{{monthAmount}}</text>
         </view>
       </view>
     </view>
@@ -139,7 +139,7 @@
           <view class="order-amount-row">
             <text class="amount-label">订单金额</text>
             <text class="amount-value {{item.amount > 0 ? 'plus' : 'minus'}}">
-              {{item.amount > 0 ? '+' : ''}}¥{{item.amountText}}
+              {{item.amount > 0 ? '+' : ''}}{{item.amountText}} 灵石
             </text>
           </view>
           <view class="order-actions" wx:if="{{item.canAction}}">

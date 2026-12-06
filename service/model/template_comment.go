@@ -89,3 +89,13 @@ func (m *TemplateCommentModel) ListByTemplateID(templateID int64, limit, offset 
 	}
 	return list, nil
 }
+
+// DeleteByTemplateAndID scopes the delete to its owning template.
+func (m *TemplateCommentModel) DeleteByTemplateAndID(templateID, commentID int64) (bool, error) {
+	result, err := m.DB.Exec(`DELETE FROM template_comments WHERE id = ? AND template_id = ?`, commentID, templateID)
+	if err != nil {
+		return false, err
+	}
+	count, err := result.RowsAffected()
+	return count > 0, err
+}

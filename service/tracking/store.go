@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -261,7 +262,18 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 		args = append(args, q.View)
 	}
 	if q.TitleSearch != "" {
-		if kind != "media" && kind != "content" {
+		if kind == "content" && q.SearchPublishedTitle {
+			// Preserve the content catalog's owner/keyset scan. A primary-key
+			// lookup resolves the title before LIMIT, using the version it links.
+			where = append(where, `EXISTS (
+				SELECT 1 FROM tracking_records AS published
+				WHERE published.tenant_id=r.tenant_id AND published.kind='version'
+				  AND published.record_id=CONCAT(r.record_id,':',JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.version')))
+				  AND published.owner_id=r.owner_id
+				  AND LOCATE(LOWER(?),LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(published.payload,'$.title')),'')))>0
+			)`)
+			args = append(args, q.TitleSearch)
+		} else if kind != "media" && kind != "content" {
 			where = append(where, "1=0")
 		} else {
 			where = append(where, "LOCATE(LOWER(?),LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.title')),'')))>0")
@@ -392,12 +404,27 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 	if q.Descending {
 		order = " ORDER BY r.occurred_at DESC,BINARY r.record_id DESC LIMIT ?"
 	}
+	if q.ProjectNoteVersionLatest {
+		order = fmt.Sprintf(" ORDER BY COALESCE(JSON_EXTRACT(r.payload,'$.revision'),0) %s,r.occurred_at %s,BINARY r.record_id %s LIMIT ?",
+			sqlDirection(q.Descending), sqlDirection(q.Descending), sqlDirection(q.Descending))
+	}
 	columns := recordColumns
-	if q.CollectionSourceMetadata && (kind == "content" || kind == "version") {
+	if q.CollectionSourceMetadata && (kind == "content" || kind == "version" || kind == projectCollectionKind) {
 		// Keep the usual per-record guard, but measure the metadata actually read.
-		columns = strings.ReplaceAll(columns, "r.payload", projectCollectionMetadataSQL())
+		projection := projectCollectionMetadataSQL()
+		if kind == projectCollectionKind {
+			projection = projectCollectionIndexSQL()
+		}
+		columns = strings.ReplaceAll(columns, "r.payload", projection)
 	}
 	return "SELECT " + columns + " FROM tracking_records r WHERE " + strings.Join(where, " AND ") + order, args
+}
+
+func sqlDirection(descending bool) string {
+	if descending {
+		return "DESC"
+	}
+	return "ASC"
 }
 func (r *sqlRepo) ListScoped(kind string, q RecordQuery) ([]Record, error) {
 	if queryHasNoRows(q) {

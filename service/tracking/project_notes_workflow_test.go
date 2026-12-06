@@ -104,7 +104,7 @@ func TestProjectNoteSatisfactionAndOwnerConfirmationDriveStatus(t *testing.T) {
 	if _, err = s.ProjectNoteAddFeedbackWithSatisfaction(ctx, share.Token, 101, "非法满意度", "happy", "feedback-invalid-1"); err == nil {
 		t.Fatal("invalid satisfaction accepted")
 	}
-	if _, err = s.ProjectNoteConfirmShare(ctx, share.Token, 101, "confirm-status-1"); err != nil {
+	if _, err = s.ProjectNoteConfirmShare(ctx, share.Token, 101, "confirm-status-1", share.VersionID); err != nil {
 		t.Fatal(err)
 	}
 	confirmed, err := s.ProjectNoteGetProject(ctx, designer, project.ID)
@@ -204,15 +204,16 @@ func TestProjectNoteOnlyCurrentUnchangedVersionDrivesBusinessStatus(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	share2, err := s.ProjectNoteCreateShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), "share-current-status-2")
+	share2, err := s.ProjectNoteCreateLiveShare(ctx, designer, v2.ID, s.Now().Add(time.Hour), "share-current-status-2")
 	if err != nil {
 		t.Fatal(err)
 	}
+	share2 = makeProjectNoteShareLegacy(t, s, updatedNote, share2)
 	current, err := s.ProjectNoteGetProject(ctx, designer, project.ID)
 	if err != nil || current.CurrentVersionID != v2.ID || current.Status != ProjectNoteProjectStatusRevising {
 		t.Fatalf("current project = %#v err=%v", current, err)
 	}
-	oldConfirmation, err := s.ProjectNoteConfirmShare(ctx, share1.Token, 101, "confirm-old-status-1")
+	oldConfirmation, err := s.ProjectNoteConfirmShare(ctx, share1.Token, 101, "confirm-old-status-1", v1.ID)
 	if err != nil || oldConfirmation.VersionID != v1.ID {
 		t.Fatalf("old confirmation = %#v err=%v", oldConfirmation, err)
 	}
@@ -220,7 +221,7 @@ func TestProjectNoteOnlyCurrentUnchangedVersionDrivesBusinessStatus(t *testing.T
 	if afterOldConfirmation.Status != ProjectNoteProjectStatusRevising {
 		t.Fatalf("old version confirmed current project: %#v", afterOldConfirmation)
 	}
-	if _, err = s.ProjectNoteConfirmShare(ctx, share2.Token, 101, "confirm-current-status-2"); err != nil {
+	if _, err = s.ProjectNoteConfirmShare(ctx, share2.Token, 101, "confirm-current-status-2", v2.ID); err != nil {
 		t.Fatal(err)
 	}
 	confirmed, _ := s.ProjectNoteGetProject(ctx, designer, project.ID)
@@ -242,7 +243,7 @@ func TestProjectNoteOnlyCurrentUnchangedVersionDrivesBusinessStatus(t *testing.T
 	if revising.Status != ProjectNoteProjectStatusRevising {
 		t.Fatalf("new draft revision left project confirmed: %#v", revising)
 	}
-	if _, err = s.ProjectNoteConfirmShare(ctx, share2.Token, 101, "confirm-current-status-replay"); err != nil {
+	if _, err = s.ProjectNoteConfirmShare(ctx, share2.Token, 101, "confirm-current-status-replay", v2.ID); err != nil {
 		t.Fatal(err)
 	}
 	afterStaleReplay, _ := s.ProjectNoteGetProject(ctx, designer, project.ID)

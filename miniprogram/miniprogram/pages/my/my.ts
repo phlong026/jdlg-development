@@ -117,6 +117,7 @@ function buildServiceMenuItems(options: { hasLoginToken?: boolean; certStatus?: 
     { action: 'message', label: '消息中心', icon: 'notification', meta: '系统通知' },
     { action: 'customerManagement', label: '客户管理', icon: 'usergroup', meta: '独立管理账号' },
     { action: 'settings', label: '设置', icon: 'setting', meta: '账号与隐私' },
+    { action: 'adminLogin', label: '管理员登录', icon: 'user', meta: '进入管理后台' },
   ];
 }
 

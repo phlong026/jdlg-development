@@ -3,8 +3,13 @@
   <view class="page">
     <view class="toolbar"><input class="input" value="{{keyword}}" bindinput="onKeyword" placeholder="搜索素材" confirm-type="search" bindconfirm="search"/><button class="text-button" bindtap="search">搜索</button></view>
     <view wx:if="{{types.length > 1}}" class="chips type-tabs"><text wx:for="{{types}}" wx:key="value" class="chip {{mediaType === item.value ? 'chip-active' : ''}}" data-value="{{item.value}}" bindtap="selectType">{{item.label}}</text></view>
-    <view wx:if="{{imageUploadEnabled || (!allowedType && mediaUploadEnabled)}}" class="upload-row"><button class="button-secondary" data-type="image" bindtap="chooseUpload" disabled="{{uploading || !imageUploadEnabled}}">上传图片</button><button wx:if="{{!allowedType}}" class="button-secondary" data-type="video" bindtap="chooseUpload" disabled="{{uploading || !mediaUploadEnabled}}">上传视频</button><button wx:if="{{!allowedType}}" class="button-secondary" bindtap="chooseAudio" disabled="{{uploading || !mediaUploadEnabled}}">上传音频</button></view>
-    <text wx:if="{{mediaDisabledReason && !selectMode}}" class="meta">上传暂不可用</text>
+    <view wx:if="{{imageUploadEnabled || mediaUploadEnabled}}" class="upload-row">
+      <button wx:if="{{imageUploadEnabled && (!allowedType || allowedType === 'image')}}" class="button-secondary" data-type="image" bindtap="chooseUpload" disabled="{{choosing || uploading}}">上传图片</button>
+      <button wx:if="{{mediaUploadEnabled && (!allowedType || allowedType === 'video')}}" class="button-secondary" data-type="video" bindtap="chooseUpload" disabled="{{choosing || uploading}}">上传视频</button>
+      <button wx:if="{{mediaUploadEnabled && (!allowedType || allowedType === 'audio')}}" class="button-secondary" data-type="audio" bindtap="chooseUpload" disabled="{{choosing || uploading}}">上传音频</button>
+    </view>
+    <text wx:if="{{mediaDisabledReason && !selectMode}}" class="meta">{{mediaDisabledReason}}</text>
+    <text wx:if="{{uploadError}}" class="error" aria-live="polite">{{uploadError}}</text>
     <view wx:if="{{capabilitiesError}}" class="section-error"><text>上传能力读取失败</text><text class="text-link" bindtap="loadCapabilities">重试</text></view>
     <view wx:if="{{uploading}}" class="row upload-progress"><text class="grow">上传 {{uploadProgress}}%</text><text class="danger" bindtap="cancelUpload">取消</text></view>
     <view wx:if="{{loading}}" class="state">加载中…</view>

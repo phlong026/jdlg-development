@@ -20,7 +20,8 @@ function loadAPI(autoRespond = true) {
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/project-collections-api.js'), 'utf8'), {
     module, exports: module.exports, wx, Promise, Error, Object, String, Number, JSON, encodeURIComponent,
-    require() {
+    require(name) {
+      if (name === './asset') return require('../miniprogram/utils/asset');
       return {
         generateRequestParams(token, body, route, device) {
           signatures.push({ token, body, route, device });
@@ -40,19 +41,25 @@ test('collection API signs management and published-reader calls', async () => {
   await api.previewCollection('collection-1', 3);
   await api.publishCollection('collection-1', 3, 'preview-token', 'publish-key');
 	await api.deleteCollection('collection-1', 4);
+  await api.dissolveCollection('collection-1', 5);
+  await api.reorderCollection('collection-1', 6, -1);
   await api.readPublishedCollection('collection-1', 2);
   await api.openPublishedItem('collection-1', 2, 0);
 
-	assert.equal(signatures.length, 7);
+	assert.equal(signatures.length, 9);
   assert.equal(signatures[0].route, '/api/v1/miniprogram/workbench/project-collections/candidates?cursor=next%20page&limit=20');
   assert.equal(signatures[0].device, 'known-device');
 	assert.match(requests[4].url, /\/workbench\/project-collections\/collection-1\/delete$/);
 	assert.equal(requests[4].method, 'POST');
 	assert.deepEqual(JSON.parse(JSON.stringify(requests[4].data)), { expected_revision: 4 });
-  assert.equal(requests[5].header.token, 'designer-session');
-  assert.equal(requests[6].header.token, 'designer-session');
-  assert.match(requests[5].url, /\/tracking\/project-collections\/collection-1\/versions\/2$/);
-  assert.match(requests[6].url, /\/items\/0$/);
+  assert.match(requests[5].url, /\/workbench\/project-collections\/collection-1\/dissolve$/);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[5].data)), { expected_revision: 5 });
+  assert.match(requests[6].url, /\/workbench\/project-collections\/collection-1\/reorder$/);
+  assert.deepEqual(JSON.parse(JSON.stringify(requests[6].data)), { expected_revision: 6, direction: -1 });
+  assert.equal(requests[7].header.token, 'designer-session');
+  assert.equal(requests[8].header.token, 'designer-session');
+  assert.match(requests[7].url, /\/tracking\/project-collections\/collection-1\/versions\/2$/);
+  assert.match(requests[8].url, /\/items\/0$/);
   assert.deepEqual(JSON.parse(JSON.stringify(requests[3].data)), {
     expected_revision: 3,
     preview_token: 'preview-token',
@@ -79,4 +86,16 @@ test('collection API retains structured unavailable source details for editor re
     assert.match(error.message, /移除失效作品/);
     return true;
   });
+});
+
+test('list cover URLs select bounded variants while detail media keeps original URLs', () => {
+  const { api } = loadAPI();
+  const id = 'a'.repeat(32), stored = '/api/v1/miniprogram/tracking/media/' + id;
+  const fixed = '/api/v1/miniprogram/tracking/project-collections/collection1/versions/2/items/3/media/' + id;
+  assert.equal(api.mediaURL(stored, 'cover'), api.ORIGIN + stored + '/cover');
+  assert.equal(api.mediaURL(stored, 'private-cover'), api.ORIGIN + stored.replace('/tracking/', '/workbench/') + '/cover');
+  assert.equal(api.mediaURL(fixed, 'cover'), api.ORIGIN + fixed + '/cover');
+  assert.equal(api.mediaURL(fixed + '/cover', 'cover'), api.ORIGIN + fixed + '/cover');
+  assert.equal(api.mediaURL(stored), api.ORIGIN + stored);
+  assert.equal(api.mediaURL('https://elsewhere.example/unknown.jpg', 'cover'), '');
 });

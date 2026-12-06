@@ -52,8 +52,12 @@ function copyOperationStorageKey(account, item) {
   return ['workbench-copy', (hash >>> 0).toString(16), item.owner_id, item.content_id, item.revision, item.version].join(':');
 }
 function listCover(item, kind) {
-  if (kind === 'document') return null;
+  if (item.read_only) {
+    const url = item.cover?.kind === 'image' && require('../../utils/asset').publicListThumbnail(item.cover.url);
+    return url ? { kind: 'source', url } : null;
+  }
   if (item.cover?.kind === 'image' && item.cover.media_id) return item.cover;
+  if (kind === 'document') return null;
   const images = (item.media || []).filter(asset => asset.kind === 'image' && asset.media_id);
   if (!images.length) return null;
   if (kind === 'gallery' && item.body) {
@@ -69,6 +73,10 @@ function listCover(item, kind) {
 function contentRow(item, previous, canManage) {
   const kind = contentKind(item);
   const cover = listCover(item, kind);
+  let coverPath = cover?.url && cover.kind === 'source' ? cover.url : '';
+  if (cover?.kind === 'image' && previous?.cover_path && previous.owner_id === (item.owner_id || '')
+      && previous.revision === Number(item.revision || 0) && previous.version === Number(item.version || 0)
+      && previous.cover?.media_id === cover.media_id) coverPath = previous.cover_path;
   const date = item.created_at ? new Date(item.created_at) : null;
   const source = item.source_platform || item.platform || item.source?.platform || '';
   return {
@@ -83,7 +91,7 @@ function contentRow(item, previous, canManage) {
     action_label: item.route_key === COST_REPORT_ROUTE ? '查看报告' : kind === 'document' ? '预览文档' : item.status === 'published' && Number(item.version) > 0 ? '分享' : item.status === 'draft' ? '继续编辑' : '查看内容',
     can_preview_video: canManage && kind === 'video' && !item.read_only && canShareContent(item),
     date_label: date && !Number.isNaN(date.getTime()) ? (date.getMonth() + 1) + '月' + date.getDate() + '日' : '',
-    cover_path: previous && previous.cover_path && previous.owner_id === (item.owner_id || '') && previous.revision === Number(item.revision || 0) && previous.version === Number(item.version || 0) && previous.cover?.media_id === cover?.media_id ? previous.cover_path : '', cover_error: false,
+    cover_path: coverPath, cover_error: false,
     view_count: Number(item.page_views || 0),
     share_count: Number(item.share_count || 0),
     visitor_count: Number(item.identified_count || 0) + Number(item.anonymous_count || 0),
@@ -759,7 +767,8 @@ Page({
     const actions = [];
     if (item.kind === 'document') {
       actions.push(
-        { label: '编辑文档', run: () => this.editDocumentTitle(item, epoch) },
+        { label: '重命名', run: () => this.editDocumentTitle(item, epoch) },
+        { label: '分享预览', run: () => this.navigate('/pages/documentpreview/documentpreview?id=' + encodeURIComponent(id)) },
         { label: '转发原文件', run: () => void this.forwardDocument(item, epoch) },
         { label: '加入合集', run: () => this.navigate('/pages/projectcollections/projectcollections?add_document_id=' + encodeURIComponent(id)) },
       );
@@ -780,7 +789,7 @@ Page({
   },
   editDocumentTitle(item, epoch) {
     wx.showModal({
-      title: '编辑文档名称', editable: true, content: item.title, placeholderText: '请输入文档名称', confirmText: '保存',
+      title: '重命名文档', editable: true, content: item.title, placeholderText: '请输入文档名称', confirmText: '保存',
       success: result => {
         if (!result.confirm || !this.current(epoch)) return;
         const title = String(result.content || '').trim();

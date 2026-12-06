@@ -66,8 +66,10 @@ test('published content and collection media remain remote without an account', 
   storage.userInfo = {};
   const published = `https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/${publicMediaID}`;
   const collection = `https://api.jiadilingguang.com/api/v1/miniprogram/tracking/project-collections/collection-0001/versions/2/items/0/media/${publicMediaID}`;
+  const collectionCover = `${collection}/cover`;
   assert.equal(await media.resolveProtectedMediaURL(published), published);
   assert.equal(await media.resolveProtectedMediaURL(collection), collection);
+  assert.equal(await media.resolveProtectedMediaURL(collectionCover), collectionCover);
   assert.equal(downloads.length, 0);
 });
 
@@ -134,4 +136,23 @@ test('profile rejection locks a protected page and preserves the session for com
   assert.equal(blocked, 1);
   assert.equal(storage.token, 'token-a');
   assert.equal(navigations[0], '/pages/login/login?from=profile-gate');
+});
+
+test('native thumbnail recovery downloads the same small image without account headers', async () => {
+  const { downloads, media } = runtime();
+  const original = `https://api.jiadilingguang.com/api/v1/miniprogram/tracking/media/${publicMediaID}`;
+  const thumbnail = original + '/cover';
+  const recovery = media.downloadNativeThumbnail(thumbnail);
+  assert.equal(downloads[0].url, thumbnail);
+  assert.equal(downloads[0].header, undefined);
+  downloads[0].success({ statusCode: 200, tempFilePath: 'wxfile://thumb' });
+  assert.equal(await recovery, 'wxfile://thumb');
+
+  assert.equal(await media.downloadNativeThumbnail(original), '');
+  assert.equal(await media.downloadNativeThumbnail(thumbnail.replace('/tracking/', '/workbench/')), '');
+  assert.equal(downloads.length, 1);
+
+  const withdrawn = media.downloadNativeThumbnail(thumbnail);
+  downloads[1].success({ statusCode: 404, tempFilePath: 'wxfile://error-body' });
+  assert.equal(await withdrawn, '');
 });

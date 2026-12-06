@@ -4,8 +4,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const typescript = require('./report-runtime')('typescript');
 
 const root = path.join(__dirname, '../miniprogram');
+const articleEditor = require(path.join(root, 'utils/article-editor.js'));
+const utf8ByteLength = value => Buffer.byteLength(String(value), 'utf8');
 
 function loadAPI(wxOverrides = {}, extension = 'js') {
   const calls = [];
@@ -27,21 +30,30 @@ function loadAPI(wxOverrides = {}, extension = 'js') {
   return { api: module.exports, calls };
 }
 
-function pageHarness(name, api, wxOverrides = {}) {
+function pageHarness(name, api, wxOverrides = {}, extension = 'js') {
   api = Object.assign({ workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }) }, api);
   let definition;
-  const source = fs.readFileSync(path.join(root, `pages/${name}/${name}.js`), 'utf8');
+  const sourceFile = path.join(root, `pages/${name}/${name}.${extension}`);
+  const source = extension === 'ts'
+    ? typescript.transpileModule(fs.readFileSync(sourceFile, 'utf8'), {
+      compilerOptions: { module: typescript.ModuleKind.CommonJS, target: typescript.ScriptTarget.ES2020 },
+    }).outputText
+    : fs.readFileSync(sourceFile, 'utf8');
   const wx = Object.assign({
     getStorageSync: key => key === 'token' ? 'session-token' : key === 'userInfo' ? { id: 101 } : '',
     getWindowInfo: () => ({ windowWidth: 375 }),
     hideShareMenu() {}, showShareMenu() {}, navigateTo() {}, navigateBack() {}, showToast() {}, showModal() {}, setClipboardData() {},
+    showActionSheet: options => options.success({ tapIndex: 0 }),
     previewImage() {}, openDocument() {}, saveImageToPhotosAlbum() {}, createVideoContext: () => ({ pause() {} }),
   }, wxOverrides);
   const context = { Page(value) { definition = value; }, wx, require(id) {
     if (id === '../../utils/phase3-api' || id === '../../utils/project-member-api' || id === '../../utils/customer-link-api') return api;
     if (id === '../../utils/article-document') return require(path.join(root, 'utils/article-document.js'));
+    if (id === '../../utils/article-editor') return require(path.join(root, 'utils/article-editor.js'));
     if (id === '../../utils/content-presentation') return require(path.join(root, 'utils/content-presentation.js'));
     if (id === '../../utils/project-note-media') return require(path.join(root, 'utils/project-note-media.js'));
+    if (id === '../../utils/project-note-actions') return require(path.join(root, 'utils/project-note-actions.js'));
+    if (id === '../../utils/project-note-upload-picker') return require(path.join(root, 'utils/project-note-upload-picker.js'));
     if (id === '../../utils/shareImage') return require(path.join(root, 'utils/shareImage.js'));
     if (id === '../../utils/ai-stream') return wxOverrides.aiStream || { startAIStream: () => ({ abort() {} }) };
     if (id === '../../utils/writing-policy') return require(path.join(root, 'utils/writing-policy.js'));
@@ -727,6 +739,230 @@ test('M01 lost update response reconciles the committed revision without overwri
   assert.equal(page.hasUnsavedChanges(), true);
 });
 
+test('M01 normalized structured receipt rebuilds the saved editor baseline', async () => {
+  const localBody = JSON.stringify({ blocks: [{ kind: 'paragraph', text: '提交正文' }, { kind: 'image', media_id: 'cover-one', caption: '' }] });
+  const savedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }, { kind: 'image', media_id: 'cover-one', caption: '' }] });
+  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const saved = { ...initial, revision: 4, title: '提交标题', body: savedBody, body_format: 'article_v2', cover_media_id: 'cover-one', media_ids: ['cover-one', 'document-one'] };
+  const page = await savingNotePage({
+    saveProjectNote: async (_id, draft) => {
+      assert.equal(draft.body, localBody);
+      throw new Error('响应丢失');
+    },
+    getProjectNote: async () => saved,
+  }, {}, initial);
+  page.setData({
+    noteTitle: '提交标题',
+    noteBody: localBody,
+    noteBlocks: [{ kind: 'paragraph', text: '提交正文' }],
+    noteStructuredEdited: true,
+    noteMedia: [{ media_id: 'cover-one', kind: 'image', local_path: '/tmp/cover.png' }, { media_id: 'document-one', kind: 'document' }],
+  });
+  page._noteNewCoverID = 'cover-one';
+  page.rememberLoadedForms();
+  await page.saveProjectNote();
+  assert.equal(page.data.note.revision, 4);
+  assert.equal(page.data.noteBody, savedBody);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [
+    { kind: 'paragraph', text: '提交正文' },
+    { kind: 'image', media_id: 'cover-one', caption: '', asset: { media_id: 'cover-one', kind: 'image', local_path: '/tmp/cover.png' } },
+  ]);
+  assert.equal(page.hasUnsavedChanges(), false);
+  assert.equal(page.data.noteDirty, false);
+  assert.equal(page._loadedFormState.noteBody, savedBody);
+  assert.deepEqual(Array.from(page._loadedFormState.noteMedia, item => item.media_id), ['cover-one', 'document-one']);
+  assert.equal(page._loadedFormState.noteCoverRemoved, false);
+  assert.equal(page._loadedFormState.noteNewCoverID, 'cover-one');
+});
+
+test('M01 save-wait structured edits keep the normalized receipt as the discard baseline', async () => {
+  const savedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }] });
+  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const saved = { ...initial, revision: 4, title: '提交标题', body: savedBody, body_format: 'article_v2', media_ids: [] };
+  const page = await savingNotePage({
+    saveProjectNote: async () => new Promise((_, reject) => setTimeout(() => reject(new Error('响应丢失')), 0)),
+    getProjectNote: async () => saved,
+  }, {}, initial);
+  page.setData({ noteBody: savedBody, noteBlocks: [{ kind: 'paragraph', text: '提交正文' }], noteStructuredEdited: true });
+  page.rememberLoadedForms();
+  const saving = page.saveProjectNote();
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '等待期修改' } });
+  await saving;
+  assert.equal(page.data.note.revision, 4);
+  assert.equal(page.data.noteBody, JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '等待期修改' }] }));
+  assert.equal(page.data.noteBlocks[0].text, '等待期修改');
+  assert.equal(page.data.noteDirty, true);
+  assert.equal(page.hasUnsavedChanges(), true);
+  assert.equal(page._loadedFormState.noteBody, savedBody);
+  assert.equal(page._loadedFormState.noteBlocks[0].text, '提交正文');
+  page.restoreLoadedForms();
+  assert.equal(page.data.noteBody, savedBody);
+  assert.equal(page.data.noteBlocks[0].text, '提交正文');
+  assert.equal(page.hasUnsavedChanges(), false);
+  assert.equal(page.data.noteDirty, false);
+});
+
+test('M01 a lost PATCH retries once through 409 and adopts the committed canonical receipt', async () => {
+  const savedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }] });
+  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const saved = { ...initial, revision: 4, title: '提交标题', body: savedBody, body_format: 'article_v2', media_ids: [] };
+  let saves = 0, reads = 0;
+  const page = await savingNotePage({
+    saveProjectNote: async () => {
+      saves++;
+      if (saves === 1) throw new Error('响应丢失');
+      throw Object.assign(new Error('项目笔记已更新，请重新读取'), { statusCode: 409 });
+    },
+    getProjectNote: async () => {
+      reads++;
+      if (reads === 1) throw new Error('回执读取失败');
+      return saved;
+    },
+  }, {}, initial);
+  page.setData({ noteBody: savedBody, noteBlocks: [{ kind: 'paragraph', text: '提交正文' }], noteStructuredEdited: true });
+  await page.saveProjectNote();
+  await page.saveProjectNote();
+  assert.equal(saves, 2);
+  assert.equal(reads, 2);
+  assert.equal(page.data.note.revision, 4);
+  assert.equal(page.data.noteBody, savedBody);
+  assert.equal(page.hasUnsavedChanges(), false);
+});
+
+test('canonical note equivalence rejects real content differences but accepts Go receipt defaults', async () => {
+  const submitted = {
+    title: ' 提交标题 ', body: JSON.stringify({ presentation: 'article', blocks: [{ kind: 'paragraph', text: '正文', style: { align: 'left' } }] }),
+    body_format: 'article_v2', cover_media_id: '', media_ids: ['image-one'],
+  };
+  const received = {
+    title: '提交标题',
+    body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '正文', style: {} }] }),
+    body_format: 'article_v2', cover_media_id: '', media_ids: ['image-one'],
+  };
+  assert.equal(articleEditor.canonicalNotesEqual(submitted, received), true);
+  assert.equal(articleEditor.canonicalNotesEqual(received, {
+    ...received, body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '正文', style: { align: 'center' } }] }),
+  }), false);
+  assert.equal(articleEditor.canonicalNotesEqual(received, {
+    ...received, media_ids: ['image-one', 'document-one'],
+  }), false);
+  assert.equal(articleEditor.canonicalNotesEqual(received, {
+    ...received, body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '另一版正文', style: {} }] }),
+  }), false);
+});
+
+test('legacy article defaults survive a title-only save and preparation to send', async () => {
+  const savedBody = JSON.stringify({
+    schema: 1, presentation: 'article',
+    blocks: [{ kind: 'paragraph', text: '旧正文', style: { align: 'left' } }],
+  });
+  const initial = { project_id: 'save-project', note_id: 'legacy-note', revision: 1, title: '旧标题', body: savedBody, body_format: 'article_v2', media_ids: [] };
+  const page = pageHarness('projectnotes', {
+    saveProjectNote: async (_id, draft) => {
+      assert.equal(draft.title, '新标题');
+      assert.equal(draft.body, savedBody);
+      return { ...draft, project_id: 'save-project', note_id: 'legacy-note', revision: 2 };
+    },
+    freezeProjectNoteVersion: async (noteID, revision) => {
+      assert.equal(noteID, 'legacy-note');
+      assert.equal(revision, 2);
+      return { project_id: 'save-project', note_id: 'legacy-note', version_id: 'version-one', revision, title: '新标题', body: savedBody, body_format: 'article_v2', cover: null, media: [], project_snapshot: { name: '项目', location: '', building_area: 0, floors: 0, style: '' } };
+    },
+    createProjectNoteShare: async versionID => ({ share_id: 'share-one', version_id: versionID, share_token: 'share-token' }),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'save-project', name: '项目' }, notes: [initial], versions: [] }, '', null, null, 'editor');
+  assert.equal(page.data.bodyReadOnly, false);
+  assert.equal(page.hasUnsavedChanges(), false);
+  page.setNoteTitle({ detail: { value: '新标题' } });
+  assert.equal(page.data.noteDirty, true);
+  assert.equal(page.hasUnsavedChanges(), true);
+  await page.saveProjectNote();
+  assert.equal(page.data.note.revision, 2);
+  assert.equal(page.hasUnsavedChanges(), false);
+  const share = await page.prepareProjectNoteSend();
+  assert.equal(share.share_token, 'share-token');
+  assert.equal(page.data.noteSendReady, true);
+  assert.equal(page.versionMatchesDraft(page.data.frozenVersion, page.data.note), true);
+});
+
+test('non-default article style changes stay dirty across canonical comparison', async () => {
+  const leftBody = JSON.stringify({ schema: 1, presentation: 'article', blocks: [{ kind: 'paragraph', text: '正文', style: { align: 'left' } }] });
+  const centerBody = JSON.stringify({ schema: 1, presentation: 'article', blocks: [{ kind: 'paragraph', text: '正文', style: { align: 'center' } }] });
+  const note = { project_id: 'project-one', note_id: 'style-note', revision: 1, title: '标题', body: leftBody, body_format: 'article_v2', media_ids: [] };
+  const page = pageHarness('projectnotes', {});
+  await page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  assert.equal(page.data.bodyReadOnly, false);
+  assert.equal(page.hasUnsavedChanges(), false);
+  page.setData({ noteBody: centerBody, noteBlocks: [{ kind: 'paragraph', text: '正文', style: { align: 'center' } }], noteStructuredEdited: true });
+  page.setNoteTitle({ detail: { value: '标题' } });
+  assert.equal(page.data.noteDirty, true);
+  assert.equal(page.hasUnsavedChanges(), true);
+});
+
+test('M01 lost PATCH waits for a real read, then adopts a Go default receipt after the retry conflict', async () => {
+  const submittedBody = JSON.stringify({ blocks: [
+    { kind: 'paragraph', text: '提交正文' },
+    { kind: 'image', media_id: 'image-one', caption: '' },
+  ] });
+  const receivedBody = JSON.stringify({ schema: 1, blocks: [
+    { kind: 'paragraph', text: '提交正文', style: {} },
+    { kind: 'image', media_id: 'image-one', caption: '' },
+  ] });
+  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 2, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const saved = { ...initial, revision: 3, title: '提交标题', body: receivedBody, body_format: 'article_v2', media_ids: ['image-one'] };
+  let saves = 0, reads = 0;
+  const page = await savingNotePage({
+    saveProjectNote: async (_id, draft) => {
+      saves++;
+      if (saves === 1) throw new Error('响应丢失');
+      throw Object.assign(new Error('项目笔记已更新，请重新读取'), { statusCode: 409 });
+    },
+    getProjectNote: async () => {
+      reads++;
+      if (reads === 1) throw new Error('回执读取失败');
+      return saved;
+    },
+  }, {}, initial);
+  page.setData({
+    noteTitle: '提交标题', noteBody: submittedBody,
+    noteBlocks: [{ kind: 'paragraph', text: '提交正文' }, { kind: 'image', media_id: 'image-one', caption: '' }],
+    noteStructuredEdited: true,
+    noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }],
+  });
+  await page.saveProjectNote();
+  await page.saveProjectNote();
+  assert.deepEqual([saves, reads], [2, 2]);
+  assert.equal(page.data.note.revision, 3);
+  assert.equal(page.data.noteBody, receivedBody);
+  assert.equal(page.data.noteDirty, false);
+  assert.equal(page.hasUnsavedChanges(), false);
+});
+
+test('background media adoption rebuilds the current structured editor blocks once', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    selectedProject: { project_id: 'project-one' },
+    note: { project_id: 'project-one', note_id: 'note-one', revision: 1, title: '方案', body: '方案说明', body_format: 'article_v2', media_ids: [] },
+    noteTitle: '方案', noteBody: '方案说明', noteBlocks: [{ kind: 'paragraph', text: '方案说明' }], noteStructuredEdited: true,
+  });
+  page.rememberLoadedForms();
+  page.stashPendingMedia(page.mediaFailureOwnerKey(), [{ file: { tempFilePath: '/tmp/late.png' }, asset: { media_id: 'late-image', kind: 'image' } }]);
+  page.acceptPendingMedia();
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [
+    { kind: 'paragraph', text: '方案说明' },
+    { kind: 'image', media_id: 'late-image', caption: '', asset: { media_id: 'late-image', kind: 'image', local_path: '/tmp/late.png' } },
+  ]);
+  assert.deepEqual(JSON.parse(page.noteDraft().body).blocks, [
+    { kind: 'paragraph', text: '方案说明' },
+    { kind: 'image', media_id: 'late-image', caption: '' },
+  ]);
+  assert.equal(page.hasUnsavedChanges(), true);
+  page.acceptPendingMedia();
+  assert.equal(page.data.noteMedia.length, 1);
+});
+
 test('M01 revoked access discards a hidden successful create receipt', async () => {
   let finish;
   const page = await savingNotePage({
@@ -911,6 +1147,18 @@ test('session failure invalidates a concurrent private history response', async 
   assert.ok(hidden > 0);
 });
 
+test('shared history requests the displayed version and discards a version-changing response', async () => {
+  let calls = [], finish;
+  const page = pageHarness('projectnoteview', { getSharedProjectNoteHistory: (token, type, query) => new Promise(resolve => { calls.push({ token, type, query }); finish = resolve; }) });
+  page._visible = true; page._accountToken = 'session-token'; page._epoch = 1; page._shareToken = 'opaque-token';
+  page.setData({ view: { version: { version_id: 'version-one' } } });
+  const pending = page.loadActivityHistory();
+  page.setData({ view: { version: { version_id: 'version-two' } } });
+  finish({ items: [{ text: '旧版本协作记录' }] }); await pending;
+  assert.deepEqual(calls[0].query.version_id, 'version-one');
+  assert.equal(page.data.activityItems.length, 0);
+});
+
 test('a missing original image keeps a still-readable fixed version and unsent feedback', async () => {
   let reads = 0, saves = 0;
   const page = authorizedSharedReader({
@@ -942,6 +1190,80 @@ test('confirmation-only denial rechecks access without discarding a readable sch
   assert.match(page.data.notice, /仅指定业主/);
 });
 
+for (const extension of ['js', 'ts']) {
+  test(`${extension}: confirmation 403 releases ownership and feedback stays available`, async () => {
+    const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [], resolutions: [] };
+    let feedbacks = 0;
+    const page = pageHarness('projectnoteview', {
+      getSharedProjectNote: async () => Object.assign({}, base, { can_confirm: false }),
+      mutationKey: () => 'mutation-key',
+      confirmSharedProjectNote: async () => { throw Object.assign(new Error('确认人已改为受邀账号 B'), { statusCode: 403 }); },
+      addSharedProjectNoteFeedback: (_token, text, _key, _satisfaction, versionID, identity) => Promise.resolve({
+        feedback_id: `feedback-after-confirm-${++feedbacks}`,
+        version_id: versionID,
+        text,
+        identity,
+      }),
+    }, {}, extension);
+    page.onLoad({ pns: 'live-share-token' });
+    page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+    page.setData({ view: Object.assign({}, base, { can_confirm: true }), canConfirm: true, shareReady: true, feedbackText: '确认权转移后的意见' });
+    await page.confirmVersion();
+    assert.equal(page._busyOwner, null);
+    assert.equal(page._confirmBusyAttempt, null);
+    assert.equal(page.data.busy, false);
+    assert.equal(page.data.canConfirm, false);
+    assert.equal(page.data.view.version.body, '正文');
+    assert.equal(page.data.feedbackText, '确认权转移后的意见');
+    assert.match(page.data.notice, /确认人已改为受邀账号 B/);
+    await page.submitFeedback();
+    assert.equal(page.data.view.feedbacks[0].feedback_id, 'feedback-after-confirm-1');
+    assert.equal(page.data.busy, false);
+    assert.equal(page._busyOwner, null);
+  });
+
+  test(`${extension}: feedback 403 releases ownership and a still-readable retry succeeds`, async () => {
+    const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [], resolutions: [], can_confirm: true };
+    let submissions = 0;
+    const keys = [];
+    const usedKeys = [];
+    const page = pageHarness('projectnoteview', {
+      getSharedProjectNote: async () => view,
+      mutationKey: (scope) => {
+        keys.push(scope);
+        return `feedback-key-${keys.length}`;
+      },
+      addSharedProjectNoteFeedback: (_token, text, key, satisfaction, versionID, identity) => {
+        submissions += 1;
+        usedKeys.push(key);
+        if (submissions === 1) return Promise.reject(Object.assign(new Error('旧授权已失效，请重新核验'), { statusCode: 403 }));
+        return Promise.resolve({ feedback_id: 'feedback-retry', version_id: versionID, text, satisfaction, identity, idempotency_key: key });
+      },
+    }, {}, extension);
+    page.onLoad({ pns: 'live-share-token' });
+    page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+    page.setData({ view, canConfirm: true, shareReady: true, feedbackText: '权限恢复后的意见', satisfaction: 'needs_adjustment' });
+    await page.submitFeedback();
+    assert.equal(submissions, 1);
+    assert.equal(page._busyOwner, null);
+    assert.equal(page._feedbackBusyAttempt, null);
+    assert.equal(page.data.busy, false);
+    assert.equal(page.data.canConfirm, true);
+    assert.equal(page.data.view.version.body, '正文');
+    assert.equal(page.data.feedbackText, '权限恢复后的意见');
+    assert.equal(page.data.satisfaction, 'needs_adjustment');
+    assert.match(page.data.notice, /旧授权已失效，请重新核验/);
+    await page.submitFeedback();
+    assert.equal(submissions, 2);
+    assert.equal(keys.length, 1);
+    assert.equal(usedKeys[0], usedKeys[1]);
+    assert.equal(page.data.view.feedbacks[0].feedback_id, 'feedback-retry');
+    assert.equal(page.data.busy, false);
+    assert.equal(page._busyOwner, null);
+    assert.match(page.data.notice, /反馈已提交/);
+  });
+}
+
 test('a failed access recheck hides cached content and keeps a retryable input', async () => {
   const page = authorizedSharedReader({ getSharedProjectNote: async () => { throw Object.assign(new Error('网关暂不可用'), { statusCode: 503 }); } });
   await page.readerFailure(Object.assign(new Error('图片不存在'), { statusCode: 404 }), '下载失败');
@@ -971,6 +1293,30 @@ test('temporary operation failures preserve input without extra access requests'
   assert.equal(page._accessVerified, true);
   assert.equal(page.data.feedbackText, '保留未提交意见');
   assert.match(page.data.notice, /暂时无法导出/);
+});
+
+test('temporary feedback and confirmation failures stay retryable without silent unlock', async () => {
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [], can_confirm: true };
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => page.data.view,
+    mutationKey: () => 'mutation-key',
+    addSharedProjectNoteFeedback: async () => { throw Object.assign(new Error('反馈暂时失败'), { statusCode: 503 }); },
+    confirmSharedProjectNote: async () => { throw Object.assign(new Error('确认暂时失败'), { statusCode: 503 }); },
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view, feedbackText: '等待重试的意见', satisfaction: 'needs_adjustment', canConfirm: true, shareReady: true });
+  await page.submitFeedback();
+  assert.equal(page.data.busy, false);
+  assert.equal(page.data.feedbackText, '等待重试的意见');
+  assert.equal(page.data.satisfaction, 'needs_adjustment');
+  assert.match(page.data.notice, /反馈暂时失败[\s\S]*可重试/);
+  assert.equal(page.data.view.feedbacks.length, 0);
+
+  await page.confirmVersion();
+  assert.equal(page.data.busy, false);
+  assert.equal(page.data.confirmed, false);
+  assert.match(page.data.notice, /确认暂时失败[\s\S]*可重试/);
 });
 
 test('an unauthorized read receipt clears content and does not retry invalid credentials', async () => {
@@ -1200,21 +1546,29 @@ test('private project-note API helpers use signed member-checked endpoints and p
   await api.listProjectNoteProjects();
   await api.createProjectNoteProject({ name: '张宅方案', owner_id: 'owner-a' });
   await api.getSharedProjectNote('opaque-private-token');
-  await api.openSharedProjectNote('opaque-private-token', 'stable-open-event');
+  await api.openSharedProjectNote('opaque-private-token', 'stable-open-event', 'displayed-version');
   await api.downloadSharedProjectNoteMedia('opaque-private-token', 'asset-0001');
+  await api.downloadSharedProjectNoteMedia('opaque-private-token', 'asset-0002', { actor_id: 101, operation_id: 'media-attempt-one' }, 'displayed-version');
   await api.uploadProjectNoteMedia('project-one', '/tmp/photo.jpg');
+  await api.uploadProjectNoteMedia('project-one', '/tmp/wxfile', '聊天记录里的方案.pdf');
   assert.deepEqual(calls.map(call => call.options.header.signedPath), [
     '/api/v1/miniprogram/project-notes/projects',
     '/api/v1/miniprogram/project-notes/projects',
     '/api/v1/miniprogram/project-notes/shared/opaque-private-token',
     '/api/v1/miniprogram/project-notes/shared/opaque-private-token/open',
     '/api/v1/miniprogram/project-notes/shared/opaque-private-token/media/asset-0001',
+    '/api/v1/miniprogram/project-notes/shared/opaque-private-token/media/asset-0002?actor_id=101&operation_id=media-attempt-one&version_id=displayed-version',
+    '/api/v1/miniprogram/project-notes/projects/project-one/media',
     '/api/v1/miniprogram/project-notes/projects/project-one/media',
   ]);
   assert.equal(calls[3].options.data.event_id, 'stable-open-event');
+  assert.equal(calls[3].options.data.version_id, 'displayed-version');
   assert.equal(calls[4].kind, 'download');
-  assert.equal(calls[5].kind, 'upload');
+  assert.equal(calls[5].kind, 'download');
+  assert.equal(calls[6].kind, 'upload');
   assert.equal(calls[5].options.formData, undefined);
+  assert.equal(Object.keys(calls[6].options.formData || {}).length, 0);
+  assert.equal(calls[7].options.formData.original_name, '聊天记录里的方案.pdf');
   assert.doesNotMatch(calls[4].options.url, /[?&](?:token|authorization)=/i);
 });
 
@@ -1629,7 +1983,7 @@ test('a new note form stays separate from existing drafts after a refresh', asyn
   assert.equal(page.data.frozenVersion, null);
 });
 
-test('cancelling a new note keeps the loaded version and share context on project detail', async () => {
+test('a new note clears the loaded share until the project detail refreshes', async () => {
   const detail = {
     project: { project_id: 'p', name: '张宅' },
     notes: [{ note_id: 'n', title: '方案', body: '正文', body_format: 'plain', revision: 1 }],
@@ -1640,13 +1994,9 @@ test('cancelling a new note keeps the loaded version and share context on projec
   const page = pageHarness('projectnotes', {});
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   page.applyProjectDetail(detail);
-  const versionCount = page.data.versionChoices.length;
-  const shareID = page.data.activeShare.share_id;
   await page.startNewNote();
-  await page.handleBack();
-  assert.equal(page.data.pageView, 'detail');
-  assert.equal(page.data.versionChoices.length, versionCount);
-  assert.equal(page.data.activeShare.share_id, shareID);
+  assert.equal(page.data.activeShare, null);
+  assert.equal(page.data.frozenVersion, null);
 });
 
 test('feedback can be selected directly and reply retries preserve a semantic idempotency key', async () => {
@@ -1733,11 +2083,12 @@ test('freezing requires the current form to be saved and never silently shares a
 test('project metadata PATCH and feedback satisfaction use the signed private contract', async () => {
   const { api, calls } = loadAPI();
   await api.updateProjectNoteProject('p', { expected_revision: 2, location: '苏州' });
-  await api.addSharedProjectNoteFeedback('opaque-token', '调整厨房', 'stable-key', 'needs_adjustment');
+  await api.addSharedProjectNoteFeedback('opaque-token', '调整厨房', 'stable-key', 'needs_adjustment', 'displayed-version');
   assert.equal(calls[0].options.method, 'PATCH');
   assert.equal(calls[0].options.header.signedPath, '/api/v1/miniprogram/project-notes/projects/p');
   assert.equal(calls[0].options.data.expected_revision, 2);
   assert.equal(calls[1].options.data.satisfaction, 'needs_adjustment');
+  assert.equal(calls[1].options.data.version_id, 'displayed-version');
 });
 
 test('copy selects the new draft while delete clears only the selected draft after confirmation', async () => {
@@ -1843,12 +2194,64 @@ test('project workspace scrolls new in-page views to top and keeps copy/delete u
   await page.startNewNote();
   assert.equal(scrolls.at(-1).scrollTop, 0);
   assert.equal(scrolls.at(-1).duration, 0);
-  page.setData({ note: { note_id: 'n', revision: 1 }, historyMode: false });
+  page.setData({ note: { note_id: 'n', revision: 1 }, noteBody: '正文', historyMode: false });
   page.openNoteMore();
-  assert.equal(sheet.itemList.join(','), '复制笔记,删除笔记');
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteMenu.map(item => item.key))), [
+    'text',
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteMenu.map(item => item.label))), [
+    '复制文案',
+  ]);
   const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
   assert.match(template, /bindtap="openNoteMore"/);
   assert.doesNotMatch(template, /class="inline-actions"[\s\S]*?bindtap="copyProjectNote"/);
+});
+
+test('note menu visibility follows actual project management state and supported capabilities', () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  for (const key of ['加入合集', '生成海报', '笔记设置', '项目笔记暂不支持']) assert.doesNotMatch(template, new RegExp(key));
+  const note = { note_id: 'note-one', revision: 1 };
+  const base = { selectedProject: { project_id: 'project-one', owner_id: 'owner-a' }, owners: ['owner-a'], note, noteBody: '正文' };
+  const manager = pageHarness('projectnotes', {}, { showModal: options => options.success({ confirm: false }) });
+  manager.setData({ ...base, workbenchCanManage: true, noteMedia: [{ media_id: 'image', kind: 'image', local_path: '/tmp/image' }], frozenVersion: { version_id: 'v1' }, activeShare: { share_token: 'token' } });
+  manager.openNoteMore();
+  assert.deepEqual(JSON.parse(JSON.stringify(manager.data.noteMenu.map(item => item.key))), [
+    'share', 'edit', 'copy', 'text', 'images', 'word', 'link', 'delete',
+  ]);
+
+  const member = pageHarness('projectnotes', {});
+  member.setData({ ...base, workbenchCanManage: true, selectedProject: { project_id: 'project-one', owner_id: 'owner-b' } });
+  member.openNoteMore();
+  assert.deepEqual(JSON.parse(JSON.stringify(member.data.noteMenu.map(item => item.key))), ['text']);
+});
+
+test('saved documents reopen, retry download and open from validated MIME metadata', async () => {
+  const downloads = [];
+  let opened;
+  const note = { note_id: 'note-doc', revision: 1, title: '施工说明', body: '附件说明', body_format: 'plain',
+    media: [{ media_id: 'document-one', kind: 'document', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', title: '已存档文件' }] };
+  const page = pageHarness('projectnotes', {
+    getProjectNoteProject: async () => ({ project: { project_id: 'project-one' }, notes: [note], versions: [] }),
+    downloadProjectNoteMedia: async (projectID, id) => { downloads.push([projectID, id]); return '/tmp/reopened-without-extension'; },
+  }, { openDocument: options => { opened = options; options.success(); } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._selectedNoteID = 'note-doc';
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(downloads, [['project-one', 'document-one']]);
+  assert.equal(page.data.noteMedia[0].local_path, '/tmp/reopened-without-extension');
+  assert.equal(page.hasUnsavedChanges(), false);
+
+  page.setData({ noteMedia: page.data.noteMedia.map(item => ({ ...item, local_path: '', preview_error: '素材暂时无法显示' })) });
+  await page.retryNoteMediaPreview({ currentTarget: { dataset: { id: 'document-one' } } });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(page.data.noteMedia[0].local_path, '/tmp/reopened-without-extension');
+  assert.equal(downloads.length, 2);
+
+  await page.openNoteDocument({ currentTarget: { dataset: { id: 'document-one' } } });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(opened.fileType, 'docx');
+  assert.equal(opened.filePath, '/tmp/reopened-without-extension');
+  assert.equal(page.data.busy, false);
 });
 
 test('old notification loads its exact feedback and old selected draft outside the initial window', async () => {
@@ -1901,6 +2304,99 @@ test('feedback lost-response retry reuses one semantic idempotency key and reset
   assert.equal(keys.at(-1), 'feedback-key-3');
 });
 
+test('feedback version conflict reopens latest content and waits for resubmission', async () => {
+  const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, feedbacks: [] };
+  const views = [
+    { ...base, version: { version_id: 'version-one', revision: 1, title: '旧版', body_format: 'plain', body: '旧正文', media: [] } },
+    { ...base, version: { version_id: 'version-two', revision: 2, title: '新版', body_format: 'plain', body: '新正文', media: [] } },
+  ];
+  const calls = [];
+  let reads = 1;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => views[Math.min(reads++, views.length - 1)],
+    mutationKey: prefix => `${prefix}-${calls.length + 1}`,
+    addSharedProjectNoteFeedback: async (...args) => {
+      calls.push(args);
+      if (calls.length === 1) throw Object.assign(new Error('方案版本已更新'), { statusCode: 409 });
+      return { feedback_id: 'feedback-one', version_id: 'version-two', text: '请调整厨房' };
+    },
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = 'session-token';
+  page._accessVerified = true;
+  page.setData({ view: views[0], feedbackText: '请调整厨房' });
+  await page.submitFeedback();
+  await page.submitFeedback();
+  assert.deepEqual(calls[0].slice(0, 5), ['live-share-token', '请调整厨房', 'project-note-feedback-1', '', 'version-one']);
+  assert.equal(calls[0][5].actor_id, 101);
+  assert.match(calls[0][5].operation_id, /^project-note-feedback-/);
+  assert.deepEqual(calls[1].slice(0, 5), ['live-share-token', '请调整厨房', 'project-note-feedback-2', '', 'version-two']);
+  assert.notEqual(calls[1][5].operation_id, calls[0][5].operation_id);
+  assert.equal(page.data.view.version.version_id, 'version-two');
+  assert.equal(page.data.feedbackText, '');
+});
+
+test('same-account feedback 409 keeps input typed while waiting and waits for resubmission', async () => {
+  let finishFeedback;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => page.data.view,
+    mutationKey: () => 'feedback-key',
+    addSharedProjectNoteFeedback: () => new Promise(resolve => { finishFeedback = resolve; }),
+  });
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, body_format: 'plain', body: '正文', media: [] }, feedbacks: [] };
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = 'session-token'; page._epoch = 1; page._accessVerified = true;
+  page.setData({ view, feedbackText: '第一版意见', satisfaction: 'needs_adjustment' });
+  const pending = page.submitFeedback();
+  page.setFeedbackText({ detail: { value: '等待时修改的意见' } });
+  page.setSatisfaction({ detail: { value: 'unsatisfied' } });
+  finishFeedback({ feedback_id: 'late-feedback', version_id: 'version-one' }); await pending;
+  assert.equal(page.data.feedbackText, '等待时修改的意见');
+  assert.equal(page.data.satisfaction, 'unsatisfied');
+  assert.equal(page.data.busy, false);
+  assert.equal(page.data.view.feedbacks.length, 0);
+});
+
+test('account switch discards late feedback completion and keeps the new account input', async () => {
+  let token = 'account-a', finishFeedback;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => page.data.view,
+    mutationKey: () => 'feedback-key',
+    addSharedProjectNoteFeedback: () => new Promise(resolve => { finishFeedback = resolve; }),
+  }, { getStorageSync: key => key === 'token' ? token : '' });
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, body_format: 'plain', body: '正文', media: [] }, feedbacks: [] };
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = token; page._epoch = 1; page._accessVerified = true;
+  page.setData({ view, feedbackText: 'A账号意见' });
+  const pending = page.submitFeedback();
+  token = 'account-b'; page.onShow(); await new Promise(resolve => setTimeout(resolve, 0));
+  page.setData({ feedbackText: 'B账号意见' });
+  finishFeedback({ feedback_id: 'late-feedback' }); await pending;
+  assert.equal(page.data.feedbackText, 'B账号意见');
+  assert.equal(page._feedbackAttempt, null);
+  assert.equal(page.data.view, null);
+});
+
+test('feedback idempotency conflict stays on the page without reopening or resending', async () => {
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [] };
+  let reads = 0, submissions = 0;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => { reads++; return view; },
+    mutationKey: () => 'feedback-key',
+    addSharedProjectNoteFeedback: async () => { submissions++; throw Object.assign(new Error('反馈幂等标识已用于其他内容'), { statusCode: 409 }); },
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view, feedbackText: '请调整厨房' });
+  await page.submitFeedback();
+  assert.equal(reads, 0);
+  assert.equal(submissions, 1);
+  assert.equal(page.data.view.version.version_id, 'version-one');
+  assert.equal(page.data.feedbackText, '请调整厨房');
+  assert.equal(page.data.busy, false);
+  assert.match(page.data.notice, /反馈幂等标识已用于其他内容/);
+});
+
 test('designer preserves a freshly issued private token after returning from preview', async () => {
   const detail = {
     project: { project_id: 'project-one', name: '张宅' }, notes: [], versions: [{ version_id: 'version-one', note_id: 'note-one', revision: 1 }],
@@ -1922,13 +2418,14 @@ test('share retry keeps one idempotency key and expiry, and an empty replay toke
   const attempts = [];
   let call = 0;
   const page = pageHarness('projectnotes', {
-    createProjectNoteShare: async (_id, expires, key) => { attempts.push({ expires, key }); call += 1; if (call === 1) throw Object.assign(new Error('网络中断'), { networkError: true }); return { share_id: 'share-one', version_id: 'version-one' }; },
+    createProjectNoteShare: async (_id, expires, key, mode) => { attempts.push({ expires, key, mode }); call += 1; if (call === 1) throw Object.assign(new Error('网络中断'), { networkError: true }); return { share_id: 'share-one', version_id: 'version-one' }; },
     mutationKey: () => 'stable-share-key',
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page.setData({ frozenVersion: { version_id: 'version-one' } });
   await page.createProjectNoteShare();
   await page.createProjectNoteShare();
   assert.deepEqual(attempts[0], attempts[1]);
+  assert.equal(attempts[0].mode, 'live');
   assert.equal(page.data.activeShare.share_token, undefined);
   assert.match(page.data.error, /凭证|撤回/);
   assert.doesNotMatch(page.data.notice, /入口已生成/);
@@ -1952,6 +2449,638 @@ test('ordinary editable note uses the backend-supported plain body format', () =
   assert.equal(draft.body_format, 'plain');
   assert.equal(draft.body, '保留现场尺寸');
   assert.equal(draft.cover_media_id, 'private-image');
+});
+
+test('editing an ordinary note upgrades only on first structured change', () => {
+  const page = pageHarness('projectnotes', {});
+  page.setData({
+    note: { note_id: 'note-one', revision: 1, title: '现场记录', body: '保留现场尺寸', body_format: 'plain', media_ids: ['old-image', 'old-video'] },
+    noteTitle: '现场记录', noteBody: '保留现场尺寸',
+    noteBlocks: [{ kind: 'paragraph', text: '保留现场尺寸' }],
+    noteMedia: [
+      { media_id: 'old-image', kind: 'image' },
+      { media_id: 'old-video', kind: 'video' },
+    ],
+  });
+  assert.equal(page.noteDraft().body_format, 'plain');
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '补充机电点位说明' } });
+  const draft = page.noteDraft();
+  assert.equal(draft.body_format, 'article_v2');
+  const document = JSON.parse(draft.body);
+  assert.deepEqual(document.blocks, [
+    { kind: 'paragraph', text: '补充机电点位说明' },
+    { kind: 'image', media_id: 'old-image', caption: '' },
+    { kind: 'video', media_id: 'old-video', caption: '' },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks.slice(1).map(block => block.kind))), ['image', 'video']);
+});
+
+test('ordinary structured notes reopen editable while layout notes stay preserved', () => {
+  const editable = { project_id: 'project-one', note_id: 'editable', revision: 1, title: '结构化', body_format: 'article_v2',
+    body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '方案说明' }] }), media_ids: [] };
+  const layout = { project_id: 'project-one', note_id: 'layout', revision: 1, title: '原排版', body_format: 'article_v2',
+    body: JSON.stringify({ schema: 1, layout_html: '<p>原排版</p>', blocks: [{ kind: 'paragraph', text: '方案说明' }] }), media_ids: [] };
+  const editablePage = pageHarness('projectnotes', {});
+  editablePage.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [editable], versions: [] }, '', null, null, 'editor');
+  assert.equal(editablePage.data.bodyReadOnly, false);
+  assert.equal(editablePage.data.noteBlocks[0].text, '方案说明');
+  const layoutPage = pageHarness('projectnotes', {});
+  layoutPage.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [layout], versions: [] }, '', null, null, 'editor');
+  assert.equal(layoutPage.data.bodyReadOnly, true);
+});
+
+test('legacy rich text stays read-only even after editing its title', () => {
+  const note = { project_id: 'project-one', note_id: 'rich-note', revision: 1, title: '旧排版', body: '<p>保留富文本</p>', body_format: 'rich_text', media_ids: [] };
+  const page = pageHarness('projectnotes', {});
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  assert.equal(page.data.bodyReadOnly, true);
+  page.setNoteTitle({ detail: { value: '只改标题' } });
+  const draft = page.noteDraft();
+  assert.equal(draft.body, note.body);
+  assert.equal(draft.body_format, 'rich_text');
+});
+
+test('reopened structured notes remove media from both attachments and blocks', () => {
+  const body = JSON.stringify({ schema: 1, blocks: [
+    { kind: 'paragraph', text: '方案说明' }, { kind: 'image', media_id: 'image-one', caption: '' },
+  ] });
+  const note = { project_id: 'project-one', note_id: 'structured', revision: 2, title: '结构化', body, body_format: 'article_v2', media_ids: ['image-one'] };
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: async () => '/tmp/image-one.png',
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._selectedNoteID = 'structured';
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  page.removeNoteMedia({ currentTarget: { dataset: { id: 'image-one' } } });
+  assert.equal(page.data.noteMedia.length, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [{ kind: 'paragraph', text: '方案说明' }]);
+  const draft = page.noteDraft();
+  assert.deepEqual(JSON.parse(draft.body).blocks, [{ kind: 'paragraph', text: '方案说明' }]);
+  assert.deepEqual(Array.from(draft.media_ids), []);
+  assert.equal(page.hasUnsavedChanges(), true);
+});
+
+test('removing an image block also removes its explicit attachment', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    selectedProject: { project_id: 'project-one' },
+    note: { project_id: 'project-one', note_id: 'note-one', revision: 2, title: '方案', body_format: 'plain', media_ids: ['image-one'], cover_media_id: 'image-one' },
+    noteTitle: '方案', noteBody: '方案说明',
+    noteBlocks: [{ kind: 'paragraph', text: '方案说明' }, { kind: 'image', media_id: 'image-one', caption: '' }],
+    noteStructuredEdited: true,
+    noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }],
+  });
+  page.removeNoteBlock({ currentTarget: { dataset: { index: 1 } } });
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [{ kind: 'paragraph', text: '方案说明' }]);
+  assert.equal(page.data.noteMedia.length, 0);
+  const document = JSON.parse(page.noteDraft().body);
+  assert.deepEqual(document.blocks, [{ kind: 'paragraph', text: '方案说明' }]);
+  assert.deepEqual(Array.from(document.media_ids || []), []);
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), []);
+});
+
+test('removing the only structured media keeps an editable paragraph', () => {
+  const body = JSON.stringify({ schema: 1, blocks: [{ kind: 'image', media_id: 'image-one', caption: '' }] });
+  const note = { project_id: 'project-one', note_id: 'structured', revision: 2, title: '仅媒体', body, body_format: 'article_v2', media_ids: ['image-one'] };
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: async () => '/tmp/image-one.png',
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._selectedNoteID = 'structured';
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  page.removeNoteMedia({ currentTarget: { dataset: { id: 'image-one' } } });
+  assert.equal(page.data.bodyReadOnly, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [{ kind: 'paragraph', text: '' }]);
+  assert.equal(page.data.noteMedia.length, 0);
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '改用文字说明' } });
+  const draft = page.noteDraft();
+  assert.equal(draft.body_format, 'article_v2');
+  assert.equal(page.data.noteBody, JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '改用文字说明' }] }));
+});
+
+test('frozen matching accounts for a separate cover asset', () => {
+  const page = pageHarness('projectnotes', {});
+  const note = { note_id: 'n', revision: 1, title: '方案', body: '正文', body_format: 'article_v2', media_ids: ['image-one'], cover_media_id: 'cover-one' };
+  const project = { project_id: 'p', name: '项目', location: '', building_area: 0, floors: 0, style: '' };
+  const version = common => ({ project_id: 'p', note_id: 'n', version_id: 'v', revision: 1, title: note.title, body: note.body, body_format: note.body_format, project_snapshot: { name: '项目', location: '', building_area: 0, floors: 0, style: '' }, cover: { media_id: 'cover-one' }, media: common });
+  page.setData({ selectedProject: project, note });
+  assert.equal(page.versionMatchesDraft(version([
+    { media_id: 'image-one' },
+    { media_id: 'cover-one' },
+  ]), note), true);
+  assert.equal(page.versionMatchesDraft(version([
+    { media_id: 'cover-one' },
+    { media_id: 'image-one' },
+  ]), note), false);
+  assert.equal(page.versionMatchesDraft(version([{ media_id: 'image-one' }]), note), false);
+});
+
+test('media hydration refreshes downloaded assets inside visible blocks', async () => {
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: async () => '/tmp/block-image.png',
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    selectedProject: { project_id: 'project-one' },
+    note: { project_id: 'project-one', note_id: 'note-one', revision: 2, body_format: 'article_v2', media_ids: ['image-one'] },
+    noteStructuredEdited: true,
+    noteBlocks: [{ kind: 'paragraph', text: '方案说明' }, { kind: 'image', media_id: 'image-one', caption: '', asset: null }],
+    noteMedia: [{ media_id: 'image-one', kind: 'image' }],
+  });
+  await page.hydrateNoteMedia(1, 'project-one');
+  assert.equal(page.data.noteBlocks[1].asset.local_path, '/tmp/block-image.png');
+  assert.equal(page.data.noteMedia[0].local_path, '/tmp/block-image.png');
+});
+
+test('structured upgrades retain explicit attachments and saved restored block state', () => {
+  const page = pageHarness('projectnotes', {});
+  page.setData({
+    noteTitle: '现场记录', noteBody: '保留现场尺寸',
+    noteBlocks: [{ kind: 'paragraph', text: '保留现场尺寸' }],
+    noteMedia: [{ media_id: 'document-one', kind: 'document', title: '施工清单.docx' }],
+  });
+  page.rememberLoadedForms();
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '补充机电点位说明' } });
+  const draft = page.noteDraft();
+  assert.equal(draft.body_format, 'article_v2');
+  assert.deepEqual(Array.from(draft.media_ids), ['document-one']);
+
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '误改内容' } });
+  page.restoreLoadedForms();
+  assert.equal(page.data.noteBlocks[0].text, '保留现场尺寸');
+  assert.equal(page.data.noteStructuredEdited, false);
+  assert.equal(page.noteDraft().body, '保留现场尺寸');
+});
+
+test('uploads stay visible after an ordinary note enters structured editing', async () => {
+  const page = pageHarness('projectnotes', {
+    uploadProjectNoteMedia: async () => ({ asset: { media_id: 'added-image', kind: 'image' } }),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ selectedProject: { project_id: 'project-one' }, noteTitle: '现场记录', noteBody: '保留现场尺寸' });
+  page.setNoteBlocks([{ kind: 'paragraph', text: '保留现场尺寸' }]);
+  await page.uploadNoteMedia([{ tempFilePath: '/tmp/added.png', fileType: 'image' }]);
+  assert.equal(page.data.noteBlocks[1].media_id, 'added-image');
+  const document = JSON.parse(page.noteDraft().body);
+  assert.deepEqual(document.blocks, [
+    { kind: 'paragraph', text: '保留现场尺寸' },
+    { kind: 'image', media_id: 'added-image', caption: '' },
+  ]);
+});
+
+test('reopened editable structured notes turn uploads into visible body blocks', async () => {
+  const body = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '原设计说明' }] });
+  const note = { project_id: 'project-one', note_id: 'structured', revision: 2, title: '旧结构化', body, body_format: 'article_v2', media_ids: [] };
+  const page = pageHarness('projectnotes', {
+    uploadProjectNoteMedia: async () => ({ asset: { media_id: 'added-image', kind: 'image' } }),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  await page.uploadNoteMedia([{ tempFilePath: '/tmp/added.png', fileType: 'image' }]);
+  assert.equal(page.data.bodyReadOnly, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [
+    { kind: 'paragraph', text: '原设计说明' },
+    { kind: 'image', media_id: 'added-image', caption: '', asset: { media_id: 'added-image', kind: 'image', local_path: '/tmp/added.png' } },
+  ]);
+  const draft = page.noteDraft();
+  assert.equal(draft.body_format, 'article_v2');
+  assert.deepEqual(JSON.parse(draft.body).blocks, [
+    { kind: 'paragraph', text: '原设计说明' },
+    { kind: 'image', media_id: 'added-image', caption: '' },
+  ]);
+  assert.deepEqual(Array.from(draft.media_ids), ['added-image']);
+});
+
+test('duplicate media block references remove one reference before the attachment', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    selectedProject: { project_id: 'project-one' },
+    note: { project_id: 'project-one', note_id: 'note-one', revision: 1, title: '方案', body_format: 'plain', media_ids: ['image-one'] },
+    noteTitle: '方案', noteBlocks: [
+      { kind: 'paragraph', text: '说明' },
+      { kind: 'image', media_id: 'image-one', caption: '第一次' },
+      { kind: 'image', media_id: 'image-one', caption: '第二次' },
+    ],
+    noteStructuredEdited: true,
+    noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }],
+  });
+  page.removeNoteBlock({ currentTarget: { dataset: { index: 1 } } });
+  assert.equal(page.data.noteMedia.length, 1);
+  assert.deepEqual(JSON.parse(page.noteDraft().body).blocks, [
+    { kind: 'paragraph', text: '说明' },
+    { kind: 'image', media_id: 'image-one', caption: '第二次' },
+  ]);
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), ['image-one']);
+  page.removeNoteBlock({ currentTarget: { dataset: { index: 1 } } });
+  assert.equal(page.data.noteMedia.length, 0);
+  assert.deepEqual(JSON.parse(page.noteDraft().body).blocks, [{ kind: 'paragraph', text: '说明' }]);
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), []);
+});
+
+test('plain PDF previews expose one open action without duplicating documents', async () => {
+  const page = pageHarness('projectnotes', { downloadProjectNoteMedia: async (_, id) => `/tmp/${id}.pdf` });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    pageView: 'editor', selectedProject: { project_id: 'project-one' }, noteTitle: '方案', noteBody: '设计说明见附件',
+    noteMedia: [{ media_id: 'document-one', kind: 'document', title: '施工清单.pdf', kind_label: 'PDF' }],
+  });
+  await page.previewNote();
+  assert.equal(page.data.previewPresentation, null);
+  assert.equal(page.data.previewDocuments.length, 1);
+  assert.equal(page.data.previewDocuments[0].media_id, 'document-one');
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  const preview = template.split('class="paper note-preview-paper"')[1].split('</view>')[0];
+  assert.match(preview, /suppressUnavailableAttachments/);
+  const document = fs.readFileSync(path.join(root, 'components/project-note-document/note-document.wxml'), 'utf8');
+  assert.match(document, /suppressUnavailableAttachments/);
+});
+
+test('rich text preview uses the customer rich renderer while edits stay protected', async () => {
+  const note = { project_id: 'project-one', note_id: 'rich-note', revision: 1, title: '旧排版', body: '<p>保留富文本</p>', body_format: 'rich_text', media_ids: [] };
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  assert.equal(page.data.bodyReadOnly, true);
+  await page.previewNote();
+  assert.equal(page.data.previewBodyFormat, 'rich_text');
+  assert.equal(page.data.previewBody, note.body);
+  assert.equal(page.data.previewPresentation, null);
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  const preview = template.split('class="paper note-preview-paper"')[1].split('</view>')[0];
+  assert.match(preview, /is="note-document"/);
+  const document = fs.readFileSync(path.join(root, 'components/project-note-document/note-document.wxml'), 'utf8');
+  assert.match(document, /format === 'rich_text'/);
+  assert.match(document, /nodes="\{\{body\}\}"/);
+});
+
+test('legacy rich-text image, video and mixed media all reuse the rich renderer', async () => {
+  for (const [name, media] of [
+    ['image', [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }]],
+    ['video', [{ media_id: 'video-one', kind: 'video', local_path: '/tmp/video-one.mp4' }]],
+    ['mixed', [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }, { media_id: 'video-one', kind: 'video', local_path: '/tmp/video-one.mp4' }]],
+  ]) {
+    const page = pageHarness('projectnotes', {});
+    page._visible = true; page._token = 'session-token'; page._epoch = 1;
+    const note = { project_id: 'project-one', note_id: 'rich-media', revision: 1, title: '旧排版带素材', body: '<p>保留富文本</p>', body_format: 'rich_text', media_ids: Array.from(media, item => item.media_id) };
+    page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [{ ...note, media }], versions: [] }, '', null, null, 'editor');
+    await Promise.resolve();
+    await page.previewNote();
+    assert.equal(page.data.previewPresentation, null, name);
+    assert.equal(page.data.previewBodyFormat, 'rich_text', name);
+    assert.equal(page.data.previewBody, '<p>保留富文本</p>', name);
+    assert.deepEqual(Array.from(page.data.previewMedia, item => item.media_id), Array.from(media, item => item.media_id), name);
+    assert.deepEqual(Array.from(page.data.previewMediaGroups, item => item.media_id), Array.from(media, item => item.media_id), name);
+    assert.deepEqual(Array.from(page.data.previewMedia, item => item.local_path), Array.from(media, item => item.local_path), name);
+  }
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  const preview = template.split('class="paper note-preview-paper"')[1].split('</view>')[0];
+  assert.match(preview, /previewPresentation[\s\S]*is="content-presentation"/);
+  assert.match(preview, /template wx:else is="note-document"/);
+  const document = fs.readFileSync(path.join(root, 'components/project-note-document/note-document.wxml'), 'utf8');
+  assert.match(document, /format === 'rich_text'/);
+  assert.match(document, /nodes="\{\{body\}\}"/);
+  assert.doesNotMatch(document, /format !== 'article_v2' && format !== 'rich_text'/);
+  assert.match(document, /item\.kind !== 'image' && item\.kind !== 'video' && allowAttachments/);
+  assert.doesNotMatch(document, /allowAttachments \|\| format === 'rich_text'/);
+});
+
+test('AI responses cannot overwrite a structured draft', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  const body = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '结构化原文' }] });
+  page.setData({ selectedProject: { project_id: 'p' }, note: { note_id: 'n', revision: 1, body_format: 'plain' }, noteTitle: '方案', noteBody: body, noteBlocks: [{ kind: 'paragraph', text: '结构化原文' }], noteStructuredEdited: true });
+  assert.equal(page.openNoteAIWriting(), undefined);
+  assert.equal(page.data.aiPanelOpen, false);
+  const launch = { token: 'session-token', projectID: 'p', noteID: 'n', revision: 1, instanceID: page.currentDraftInstanceID(), signature: page.noteWritingSignature(), state: '', message: '', channel: null };
+  const ack = page.receiveNoteWriting({ source: 'project_note', project_id: 'p', note_id: 'n', note_revision: 1, title: '新标题', text: 'AI 补充' }, launch);
+  assert.equal(ack.state, 'invalid');
+  assert.equal(page.data.noteBody, body);
+  assert.deepEqual(page.data.noteBlocks, [{ kind: 'paragraph', text: '结构化原文' }]);
+});
+
+test('an inherited structured note rejects late AI responses without changing blocks', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  const body = JSON.stringify({ schema: 1, blocks: [{ kind: 'heading', text: '布局' }, { kind: 'list', ordered: true, items: ['客厅'] }] });
+  page.setData({ selectedProject: { project_id: 'p' }, note: { note_id: 'n', revision: 2, body_format: 'article_v2' }, noteTitle: '方案', noteBody: body, noteBlocks: [{ kind: 'heading', text: '布局' }, { kind: 'list', ordered: true, items: ['客厅'] }] });
+  const launch = { token: 'session-token', projectID: 'p', noteID: 'n', revision: 2, instanceID: page.currentDraftInstanceID(), signature: page.noteWritingSignature(), state: '', message: '', channel: null };
+  const ack = page.receiveNoteWriting({ source: 'project_note', project_id: 'p', note_id: 'n', note_revision: 2, title: 'AI 标题', text: 'AI 补充' }, launch);
+  assert.equal(ack.state, 'invalid');
+  assert.equal(page.data.noteTitle, '方案');
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [{ kind: 'heading', text: '布局' }, { kind: 'list', ordered: true, items: ['客厅'] }]);
+});
+
+test('saving preserves newer input and restores the submitted structured baseline', async () => {
+  let finish, input;
+  const saved = { project_id: 'p', note_id: 'n', revision: 2, title: '提交标题', body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }, { kind: 'image', media_id: 'image-one', caption: '' }] }), body_format: 'article_v2', media_ids: ['image-one'] };
+  const page = pageHarness('projectnotes', {
+    saveProjectNote: async (_id, payload) => { input = payload; return new Promise(resolve => { finish = () => resolve(saved); }); },
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    selectedProject: { project_id: 'p' }, note: { note_id: 'n', revision: 1, title: '提交标题', body: '提交正文', body_format: 'plain', media_ids: ['image-one'] },
+    noteTitle: '提交标题', noteBody: saved.body, noteBlocks: [{ kind: 'paragraph', text: '提交正文' }], noteStructuredEdited: true,
+    noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }],
+  });
+  page.rememberLoadedForms();
+  const pending = page.saveProjectNote();
+  await Promise.resolve();
+  page.setNoteTitle({ detail: { value: '等待期新标题' } });
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '等待期新正文' } });
+  finish(); await pending;
+  assert.deepEqual(JSON.parse(JSON.stringify(input)), {
+    title: '提交标题', body: saved.body, body_format: 'article_v2', cover_media_id: '', media_ids: ['image-one'], expected_revision: 1,
+  });
+  assert.equal(page.data.noteTitle, '等待期新标题');
+  assert.equal(page.data.noteBlocks[0].text, '等待期新正文');
+  assert.equal(page.data.noteDirty, true);
+  assert.equal(page._loadedFormState.noteTitle, '提交标题');
+  assert.equal(page._loadedFormState.noteBody, saved.body);
+  assert.equal(page._loadedFormState.noteStructuredEdited, true);
+  page.restoreLoadedForms();
+  assert.equal(page.data.noteDirty, false);
+  assert.equal(page.data.noteTitle, '提交标题');
+  assert.equal(page.data.noteBody, saved.body);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [
+    { kind: 'paragraph', text: '提交正文' },
+    { kind: 'image', media_id: 'image-one', caption: '', asset: { media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' } },
+  ]);
+});
+
+test('new list items accept their first input and new drafts do not reuse an old share', () => {
+  const page = pageHarness('projectnotes', {});
+  page.setData({ noteBlocks: [{ kind: 'list', ordered: false, items: [''] }], activeShare: { share_id: 'old', share_token: 'old-token' } });
+  page.setNoteListItem({ currentTarget: { dataset: { index: 0, itemIndex: 0 } }, detail: { value: '管线编号' } });
+  assert.equal(page.data.noteBlocks[0].items[0], '管线编号');
+
+  return page.startNewNote().then(() => {
+    assert.equal(page.data.activeShare, null);
+    assert.equal(page.data.frozenVersion, null);
+    assert.equal(page._sendAttempt, null);
+  });
+});
+
+test('AI insertion keeps the visible plain block model synchronized', async () => {
+  let stream;
+  const page = pageHarness('projectnotes', {}, { aiStream: { startAIStream: options => { stream = options; return { abort() {} }; } } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ selectedProject: { project_id: 'p' }, noteTitle: '方案', noteBody: '原文', noteBlocks: [{ kind: 'paragraph', text: '原文' }] });
+  page.openNoteAIWriting();
+  page.startNoteAI();
+  page.setNoteAIText({ detail: { value: 'AI 补充' } });
+  stream.onDone('AI 补充');
+  await page.insertNoteAI();
+  assert.equal(page.data.noteBody, '原文\n\nAI 补充');
+  assert.equal(page.data.noteBlocks[0].text, '原文\n\nAI 补充');
+});
+
+test('AI insertion invalidates a prepared send and marks the draft dirty', async () => {
+  let stream;
+  const page = pageHarness('projectnotes', {}, { aiStream: { startAIStream: options => { stream = options; return { abort() {} }; } } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    selectedProject: { project_id: 'p' }, noteTitle: '方案', noteBody: '原文',
+    noteBlocks: [{ kind: 'paragraph', text: '原文' }], noteSendReady: true,
+    frozenVersion: { note_id: 'n', version_id: 'v' }, activeShare: { version_id: 'v', share_token: 'old' },
+    note: { project_id: 'p', note_id: 'n', revision: 1, body: '原文', body_format: 'plain', media_ids: [] },
+  });
+  page.rememberLoadedForms();
+  page.openNoteAIWriting();
+  page.startNoteAI();
+  stream.onDone('AI 补充');
+  await page.insertNoteAI();
+  assert.equal(page.data.noteSendReady, false);
+  assert.equal(page.data.noteDirty, true);
+  assert.deepEqual(Object.keys(page.onShareAppMessage({ target: { dataset: { kind: 'note-send' } } })), []);
+});
+
+test('block editor blur preserves the AI insertion cursor', async () => {
+  let stream;
+  const page = pageHarness('projectnotes', {}, { aiStream: { startAIStream: options => { stream = options; return { abort() {} }; } } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ selectedProject: { project_id: 'p' }, noteTitle: '方案', noteBody: '123456', noteBlocks: [{ kind: 'paragraph', text: '123456' }] });
+  page.onNoteBodyBlur({ detail: { cursor: 3 } });
+  page.openNoteAIWriting();
+  page.startNoteAI();
+  stream.onDone('AI 补充');
+  await page.insertNoteAI();
+  assert.equal(page.data.noteBody, '123AI 补充456');
+  assert.equal(page.data.noteBlocks[0].text, '123AI 补充456');
+});
+
+test('a normalized saved response still freezes and shares once', async () => {
+  const calls = [];
+  const localBody = JSON.stringify({ blocks: [{ kind: 'paragraph', text: '正文' }], schema: 1 });
+  const normalizedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '正文' }] });
+  const saved = { project_id: 'p', note_id: 'n', revision: 1, title: '提交标题', body: normalizedBody, body_format: 'article_v2', media_ids: [] };
+  const page = pageHarness('projectnotes', {
+    createProjectNote: async (_project, draft) => { calls.push('save'); assert.equal(draft.body, localBody); return { ...draft, ...saved }; },
+    freezeProjectNoteVersion: async () => { calls.push('freeze'); return { project_id: 'p', note_id: 'n', version_id: 'v1', revision: 1, title: saved.title, body: normalizedBody, body_format: 'article_v2', cover: null, media: [], project_snapshot: { name: '项目', location: '', building_area: 0, floors: 0, style: '' } }; },
+    createProjectNoteShare: async versionID => { calls.push('share:' + versionID); return { share_id: 's', version_id: versionID, share_token: 'token' }; },
+    mutationKey: () => 'key',
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._newNote = true; page.ensureDraftInstance(true);
+  page.setData({ pageView: 'editor', selectedProject: { project_id: 'p', name: '项目' }, noteTitle: '提交标题', noteBlocks: [{ kind: 'paragraph', text: '正文' }], noteBody: localBody, noteMedia: [] });
+  await page.prepareProjectNoteSend();
+  assert.deepEqual(calls, ['save', 'freeze', 'share:v1']);
+  assert.equal(page.data.frozenVersion.version_id, 'v1');
+  assert.equal(page.data.noteSendReady, true);
+  assert.notEqual(page.onShareAppMessage({ target: { dataset: { kind: 'note-send' } } }).path, undefined);
+});
+
+test('discarding after a save-wait edit restores the submitted cover inputs and snapshot', async () => {
+  let finish;
+  const submitted = { title: '提交标题', body: '提交正文', body_format: 'plain', cover_media_id: 'cover-one', media_ids: ['cover-one', 'document-one'] };
+  const page = pageHarness('projectnotes', {
+    saveProjectNote: async () => new Promise(resolve => { finish = () => resolve({ project_id: 'p', note_id: 'n', revision: 3, ...submitted, media: [] }); }),
+  }, { showModal: options => options.success({ confirm: true }) });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page._noteCoverRemoved = true; page._noteNewCoverID = 'cover-one';
+  page.setData({
+    pageView: 'editor', selectedProject: { project_id: 'p' },
+    note: { project_id: 'p', note_id: 'n', revision: 2, title: '旧题', body: '旧文', body_format: 'plain', media_ids: submitted.media_ids },
+    noteTitle: submitted.title, noteBody: submitted.body,
+    noteBlocks: [{ kind: 'paragraph', text: submitted.body }],
+    noteMedia: [{ media_id: 'cover-one', kind: 'image' }, { media_id: 'document-one', kind: 'document' }],
+  });
+  page.rememberLoadedForms();
+  const saving = page.saveProjectNote();
+  page.setNoteTitle({ detail: { value: '等待期标题' } });
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '等待期正文' } });
+  page.removeNoteMedia({ currentTarget: { dataset: { id: 'document-one' } } });
+  page._noteCoverRemoved = false; page._noteNewCoverID = '';
+  finish(); await saving;
+  await page.handleBack();
+  assert.equal(page.data.noteTitle, submitted.title);
+  assert.equal(page.data.noteBody, submitted.body);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteBlocks)), [{ kind: 'paragraph', text: submitted.body }]);
+  assert.equal(page.data.noteStructuredEdited, false);
+  assert.deepEqual(Array.from(page.data.noteMedia, item => item.media_id), submitted.media_ids);
+  assert.equal(page._noteCoverRemoved, true);
+  assert.equal(page._noteNewCoverID, 'cover-one');
+});
+
+test('structured preview exposes project documents without duplicating media', async () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({
+    selectedProject: { project_id: 'p' }, pageView: 'editor', editorMode: 'edit',
+    note: { project_id: 'p', note_id: 'n', revision: 1, title: '方案', body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '正文' }] }), body_format: 'article_v2', media_ids: ['document-one'] },
+    noteTitle: '方案', noteBlocks: [{ kind: 'paragraph', text: '正文' }], noteStructuredEdited: true,
+    noteMedia: [{ media_id: 'document-one', kind: 'document', title: '方案.pdf', local_path: '/tmp/plan.pdf' }],
+  });
+  await page.previewNote();
+  assert.equal(page.data.previewBodyFormat, 'article_v2');
+  assert.equal(page.data.previewDocuments.length, 1);
+  assert.equal(page.data.previewDocuments[0].media_id, 'document-one');
+});
+
+test('structured submissions omit empty placeholders and keep the editing model intact', () => {
+  const page = pageHarness('projectnotes', {});
+  page.setData({
+    selectedProject: { project_id: 'p' }, note: { project_id: 'p', note_id: 'n', revision: 1, body_format: 'plain' },
+    noteTitle: '方案', noteBody: '',
+  });
+  page.setNoteBlocks([
+    { kind: 'paragraph', text: '' },
+    { kind: 'heading', text: '施工要点' },
+    { kind: 'paragraph', text: '' },
+    { kind: 'list', ordered: false, items: ['  ', '第二项'] },
+    { kind: 'paragraph', text: '保留设计说明' },
+  ]);
+  assert.equal(page.data.noteBlocks.length, 5);
+  const document = JSON.parse(page.data.noteBody);
+  assert.deepEqual(document.blocks, [
+    { kind: 'heading', level: 2, text: '施工要点' },
+    { kind: 'list', ordered: false, items: ['第二项'] },
+    { kind: 'paragraph', text: '保留设计说明' },
+  ]);
+  assert.equal(page.data.noteSendReady, false);
+
+  page.setNoteBlocks([{ kind: 'paragraph', text: '' }]);
+  assert.equal(page.data.noteBody, '');
+  assert.equal(page.data.noteSendReady, false);
+});
+
+test('styled structured notes reopen read-only and preserve their document', () => {
+  const body = JSON.stringify({ schema: 1, blocks: [
+    { kind: 'paragraph', text: '保留样式', style: { align: 'center', font_size: 'large', border: 'box', spacing_before: 12, spacing_after: 8 } },
+  ] });
+  const note = { project_id: 'project-one', note_id: 'styled', revision: 3, title: '旧排版', body, body_format: 'article_v2', media_ids: [] };
+  const page = pageHarness('projectnotes', {});
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  assert.equal(page.data.bodyReadOnly, true);
+  assert.equal(page.data.noteBlocks.length, 0);
+  page.setNoteTitle({ detail: { value: '只改标题' } });
+  const draft = page.noteDraft();
+  assert.equal(draft.body, body);
+  assert.equal(draft.body_format, 'article_v2');
+});
+
+test('block text obeys server byte limits with an actionable truncation message', () => {
+  const page = pageHarness('projectnotes', {});
+  page.setData({
+    selectedProject: { project_id: 'p' }, note: { project_id: 'p', note_id: 'n', revision: 1, body_format: 'plain' },
+    noteTitle: '方案', noteBody: '',
+  });
+  page.setNoteBlocks([
+    { kind: 'paragraph', text: '' },
+    { kind: 'heading', text: '' },
+    { kind: 'quote', text: '' },
+    { kind: 'list', ordered: false, items: [''] },
+  ]);
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 0 } }, detail: { value: '段' } });
+  assert.equal(page.data.noteBlocks[0].text, '段');
+  assert.equal(page.data.error, '');
+
+  const longHeading = '题'.repeat(167);
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 1 } }, detail: { value: longHeading } });
+  assert.equal(page.data.noteBlocks[1].text, '题'.repeat(166));
+  assert.match(page.data.error, /小标题最多 500 字节/);
+
+  const longQuote = '引'.repeat(3335);
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 2 } }, detail: { value: longQuote } });
+  assert.equal(page.data.noteBlocks[2].text, '引'.repeat(3333));
+  assert.match(page.data.error, /引用内容最多 10000 字节/);
+
+  const longListItem = '项'.repeat(668);
+  page.setNoteListItem({ currentTarget: { dataset: { index: 3, itemIndex: 0 } }, detail: { value: longListItem } });
+  assert.equal(page.data.noteBlocks[3].items[0], '项'.repeat(666));
+  assert.match(page.data.error, /列表条目最多 2000 字节/);
+
+  page.setNoteBlockText({ currentTarget: { dataset: { index: 1 } }, detail: { value: '短标题' } });
+  assert.equal(page.data.error, '');
+});
+
+test('block conversion applies destination UTF-8 byte limits with mixed characters', () => {
+  const page = pageHarness('projectnotes', {});
+  page.setData({
+    selectedProject: { project_id: 'p' }, note: { project_id: 'p', note_id: 'n', revision: 1, body_format: 'plain' },
+    noteTitle: '方案', noteBody: '',
+  });
+  const heading501 = 'a'.repeat(250) + '题'.repeat(83) + 'bb';
+  page.setNoteBlocks([{ kind: 'paragraph', text: heading501 }]);
+  page.convertNoteBlock({ currentTarget: { dataset: { index: 0, to: 'heading' } } });
+  assert.equal(utf8ByteLength(page.data.noteBlocks[0].text), 500);
+  assert.equal(utf8ByteLength(heading501), 501);
+  assert.match(page.data.error, /小标题最多 500 字节/);
+
+  const quote10002 = '中'.repeat(3333) + 'xxx';
+  page.setNoteBlocks([{ kind: 'paragraph', text: quote10002 }]);
+  page.convertNoteBlock({ currentTarget: { dataset: { index: 0, to: 'quote' } } });
+  assert.equal(utf8ByteLength(page.data.noteBlocks[0].text), 10000);
+  assert.equal(utf8ByteLength(quote10002), 10002);
+  assert.match(page.data.error, /引用内容最多 10000 字节/);
+});
+
+test('project documents pass local checks and preserve explicit titles', async () => {
+  const uploads = [];
+  const page = pageHarness('projectnotes', {
+    uploadProjectNoteMedia: async (projectID, path) => {
+      uploads.push([projectID, path]);
+      return { asset: { media_id: 'document-one', kind: 'document', title: '施工清单.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' } };
+    },
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ selectedProject: { project_id: 'project-one' } });
+  await page.uploadNoteMedia([{ path: '/tmp/施工清单.docx', name: '施工清单.docx', size: 20 * 1024 * 1024 }]);
+  assert.deepEqual(uploads, [['project-one', '/tmp/施工清单.docx']]);
+  assert.equal(page.data.noteMedia[0].kind, 'document');
+  assert.equal(page.data.noteMedia[0].title, '施工清单.docx');
+
+  await page.uploadNoteMedia([{ path: '/tmp/旧文档.doc', name: '旧文档.doc', size: 1024 }]);
+  await page.uploadNoteMedia([{ path: '/tmp/超大.pdf', name: '超大.pdf', size: 21 * 1024 * 1024 }]);
+  assert.equal(uploads.length, 1);
+  assert.match(page.data.error, /PDF、无宏 DOCX 或无宏 PPTX|不能超过 20\.0 MB/);
+});
+
+test('send creates a share in the editor without opening the send preview page', async () => {
+  let navigated = 0;
+  const saved = { project_id: 'project-one', note_id: 'note-one', revision: 1, title: '提交标题', body: '提交正文', body_format: 'plain', media_ids: [] };
+  const page = await savingNotePage({
+    createProjectNote: async () => saved,
+    getProjectNote: async () => saved,
+    freezeProjectNoteVersion: async () => ({ version_id: 'version-one', note_id: saved.note_id, revision: 1, title: saved.title, body: saved.body, body_format: 'plain', media: [], project_snapshot: { name: '项目', location: '', building_area: 0, floors: 0, style: '' } }),
+    createProjectNoteShare: async () => ({ share_id: 'share-one', share_token: 'share-token', version_id: 'version-one' }),
+  }, { navigateTo: () => { navigated++; } });
+  const share = await page.prepareProjectNoteSend();
+  assert.equal(share.share_token, 'share-token');
+  assert.equal(page.data.activeShare.share_id, 'share-one');
+  assert.equal(page.data.pageView, 'editor');
+  assert.equal(navigated, 0);
+  assert.equal(page.data.noteSendReady, true);
+  assert.equal(page.onShareAppMessage({ target: { dataset: { kind: 'note-send' } } }).path, '/pages/projectnoteview/projectnoteview?pns=share-token');
+
+  page.setNoteTitle({ detail: { value: '修改后的标题' } });
+  assert.equal(page.data.noteSendReady, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.onShareAppMessage({ target: { dataset: { kind: 'note-send' } } }))), {});
+});
+
+test('send controls require the prepared and current note state', () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  assert.match(template, /noteSendReady && activeShare/);
+  assert.match(template, /!noteStructuredEdited/);
+  assert.doesNotMatch(template, /_noteStructuredEdited/);
 });
 
 test('private media upload unwraps the project-only asset response', async () => {
@@ -2091,7 +3220,7 @@ test('an in-flight Word download cannot open after switching the selected projec
 });
 
 test('approved join request refreshes the member page and confirmer is selected from its rows', async () => {
-  let reads = 0;
+  let reads = 1;
   const detail = () => ({ project: { project_id: 'project-one', name: '张宅', confirmer_id: reads > 1 ? 202 : 0 }, notes: [], versions: [], shares: [], feedbacks: [], confirmations: [], truncated: {}, members: [{ actor_id: 202, active: true }] });
   const page = pageHarness('projectnotes', {
     getProjectNoteProject: async () => { reads += 1; return detail(); }, approveProjectJoinRequest: async () => ({}), listProjectJoinRequests: async () => ({ items: [] }), listProjectInvitations: async () => ({ items: [] }), listProjectNoteMembers: async () => ({ items: [{ actor_id: 202, active: true }] }), setProjectNoteConfirmer: async () => ({}), mutationKey: () => 'approval-key',
@@ -2122,6 +3251,835 @@ test('private reader template uses native branches for view, rich text, truncati
   assert.match(template, /wx:if="\{\{view\.activity_truncated\}\}"[^>]*>[^<]*最近 50 条记录/);
   assert.match(template, /wx:if="\{\{!memberMode && !canReturnToEditor && \(canConfirm \|\| confirmed\)\}\}"\s+class="card confirm"/);
   assert.match(template, /disabled="\{\{busy \|\| confirmed\}\}"/);
+});
+
+test('live project share refreshes to the latest version and shows its update time', async () => {
+  const views = [
+    {
+      project: { project_id: 'project-one', name: '张宅' },
+      share: { share_id: 'share-one', is_live: true },
+      version: { version_id: 'version-one', revision: 1, title: '首版', body_format: 'plain', body: '旧正文', media: [], frozen_at: '2026-12-05T10:30:00Z' },
+      feedbacks: [], resolutions: [],
+    },
+    {
+      project: { project_id: 'project-one', name: '张宅' },
+      share: { share_id: 'share-one', is_live: true },
+      version: { version_id: 'version-two', revision: 2, title: '最新版', body_format: 'plain', body: '新正文', media: [], frozen_at: '2026-12-05T11:30:00Z' },
+      feedbacks: [], resolutions: [],
+    },
+  ];
+  let reads = 0;
+  const page = pageHarness('projectnoteview', { getSharedProjectNote: async () => views[reads++] || views[1] });
+  page.onLoad({ pns: 'live-share-token' });
+  await page.loadShared();
+  assert.equal(page.data.view.version.version_id, 'version-one');
+  assert.match(page.data.updatedAtLabel, /2026/);
+  await page.revalidateShared();
+  assert.equal(page.data.view.version.version_id, 'version-two');
+  assert.equal(page.data.view.version.body, '新正文');
+  assert.equal(page.data.error, '');
+
+  const template = fs.readFileSync(path.join(root, 'pages/projectnoteview/projectnoteview.wxml'), 'utf8');
+  assert.match(template, /最近更新/);
+  assert.match(template, /\{\{updatedAtLabel\}\}/);
+  assert.match(template, /实时同步/);
+});
+
+test('legacy project share still rejects a changed version on foreground recheck', async () => {
+  const first = {
+    project: { project_id: 'project-one', name: '张宅' },
+    share: { share_id: 'share-one', is_live: false },
+    version: { version_id: 'version-one', revision: 1, title: '固定版', body_format: 'plain', body: '固定正文', media: [] },
+    feedbacks: [], resolutions: [],
+  };
+  const changed = {
+    ...first,
+    share: { share_id: 'share-one', is_live: false },
+    version: { version_id: 'version-two', revision: 2, title: '新版', body_format: 'plain', body: '新版正文', media: [] },
+  };
+  let reads = 0;
+  const page = pageHarness('projectnoteview', { getSharedProjectNote: async () => (reads++ ? changed : first) });
+  page.onLoad({ pns: 'legacy-share-token' });
+  await page.loadShared();
+  await page.revalidateShared();
+  assert.equal(page.data.view, null);
+  assert.equal(page.data.error, '分享内容已更新，请重新打开。');
+});
+
+test('read receipt version conflict reopens latest content without resending', async () => {
+  const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true } };
+  const views = [
+    { ...base, version: { version_id: 'version-one', revision: 1, title: '旧版', body_format: 'plain', body: '旧正文', media: [] } },
+    { ...base, version: { version_id: 'version-two', revision: 2, title: '新版', body_format: 'plain', body: '新正文', media: [] } },
+  ];
+  let reads = 1;
+  const calls = [];
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => views[Math.min(reads++, views.length - 1)],
+    openSharedProjectNote: async (...args) => { calls.push(args); if (calls.length === 1) throw Object.assign(new Error('方案版本已更新'), { statusCode: 409 }); return { event_id: args[1], version_id: args[2] }; },
+  }, { getStorageSync: key => key === 'token' ? 'session-token' : key === 'userInfo' ? { id: 101 } : '' });
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = 'session-token';
+  page._openEventID = 'open-private-token';
+  page._openEventVersionID = 'version-one';
+  page._accessVerified = true;
+  page.setData({ view: views[0], readAcknowledged: false });
+  await page.acknowledgeRead();
+  assert.deepEqual(calls[0].slice(0, 3), ['live-share-token', 'open-private-token', 'version-one']);
+  assert.equal(calls[0][3].actor_id, 101);
+  assert.match(calls[0][3].operation_id, /^project-note-open-/);
+  assert.equal(page._openSent, false);
+  assert.equal(page.data.view.version.version_id, 'version-two');
+  await page.acknowledgeRead();
+  assert.equal(calls.length, 2);
+  assert.notEqual(calls[1][1], calls[0][1]);
+  assert.equal(calls[1][2], 'version-two');
+  assert.equal(page._openSent, true);
+  assert.equal(page._openSentVersionID, 'version-two');
+  assert.equal(page.data.readAcknowledged, true);
+});
+
+test('owner confirmation conflict reopens latest content and waits for reconfirmation', async () => {
+  const base = {
+    project: { project_id: 'project-one' },
+    share: { share_id: 'share-one', is_live: true },
+  };
+  const views = [
+    { ...base, version: { version_id: 'version-two', revision: 2, title: '旧页版', body_format: 'plain', body: '旧正文', media: [] }, feedbacks: [], resolutions: [], can_confirm: true },
+    { ...base, version: { version_id: 'version-three', revision: 3, title: '最新版', body_format: 'plain', body: '新正文', media: [] }, feedbacks: [], resolutions: [], can_confirm: true },
+  ];
+  const calls = [];
+  let reads = 1;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => views[Math.min(reads++, views.length - 1)],
+    mutationKey: prefix => `${prefix}-${calls.length + 1}`,
+    confirmSharedProjectNote: async (...args) => {
+      calls.push(args);
+      if (calls.length === 1) throw Object.assign(new Error('方案版本已更新'), { statusCode: 409 });
+      return { confirmation_id: 'confirmation-one', version_id: views[1].version.version_id };
+    },
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1;
+  page._accountToken = 'session-token';
+  page._accessVerified = true;
+  page.setData({ view: views[0], canConfirm: true, shareReady: true });
+  await page.confirmVersion();
+  assert.deepEqual(calls[0].slice(0, 3), ['live-share-token', 'project-note-confirm-1', 'version-two']);
+  assert.equal(calls[0][3].actor_id, 101);
+  assert.match(calls[0][3].operation_id, /^project-note-confirm-/);
+  await page.confirmVersion();
+  assert.deepEqual(calls[1].slice(0, 3), ['live-share-token', 'project-note-confirm-2', 'version-three']);
+  assert.notEqual(calls[1][3].operation_id, calls[0][3].operation_id);
+  assert.equal(calls[1][2], 'version-three');
+  assert.equal(page.data.confirmed, true);
+  assert.equal(page.data.view.confirmation.version_id, 'version-three');
+});
+
+test('same account background receipt and confirmation success still bind their attempts', async () => {
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [], resolutions: [], can_confirm: true };
+  let finishOpen, finishConfirm;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => view,
+    openSharedProjectNote: () => new Promise(resolve => { finishOpen = resolve; }),
+    mutationKey: () => 'confirm-key',
+    confirmSharedProjectNote: () => new Promise(resolve => { finishConfirm = resolve; return resolve; }),
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view, canConfirm: true, shareReady: true });
+  const openPromise = page.acknowledgeRead();
+  const confirmPromise = page.confirmVersion();
+  page.onHide();
+  finishOpen({ event_id: 'open-one', version_id: 'version-one' });
+  finishConfirm({ confirmation_id: 'confirm-one', version_id: 'version-one' });
+  await Promise.all([openPromise, confirmPromise]);
+  assert.equal(page._openSent, true);
+  assert.equal(page._openSentVersionID, 'version-one');
+  assert.equal(page.data.readAcknowledged, true);
+  assert.equal(page.data.confirmed, true);
+  assert.equal(page.data.busy, false);
+});
+
+test('feedback 409 revalidation keeps newer input only for the owning account attempt', async () => {
+  const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, feedbacks: [] };
+  const views = [
+    { ...base, version: { version_id: 'version-one', revision: 1, title: '第一版', body_format: 'plain', body: '第一版正文', media: [] } },
+    { ...base, version: { version_id: 'version-two', revision: 2, title: '第二版', body_format: 'plain', body: '第二版正文', media: [] } },
+  ];
+  let reads = 0, rejectFeedback, finishRead;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: () => {
+      reads += 1;
+      return reads === 3 ? new Promise(resolve => { finishRead = resolve; }) : views[Math.min(reads - 1, views.length - 1)];
+    },
+    mutationKey: () => 'feedback-key',
+    addSharedProjectNoteFeedback: () => new Promise((resolve, reject) => { rejectFeedback = reject; }),
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = 'session-token'; page._epoch = 1; page._accessVerified = true;
+  page.setData({ view: views[0], feedbackText: '提交时意见', satisfaction: 'needs_adjustment' });
+  await page.readSharedView();
+  const pending = page.submitFeedback();
+  page.setFeedbackText({ detail: { value: '等待中意见' } });
+  rejectFeedback(Object.assign(new Error('方案版本已更新'), { statusCode: 409 }));
+  await new Promise(resolve => setImmediate(resolve));
+  page.setFeedbackText({ detail: { value: '重验期间最新意见' } });
+  finishRead(views[1]); await pending;
+  assert.equal(page._feedbackAttempt, null);
+  assert.equal(page.data.view.version.version_id, 'version-two');
+  assert.equal(page.data.feedbackText, '重验期间最新意见');
+  assert.equal(page.data.satisfaction, 'needs_adjustment');
+  assert.equal(page.data.busy, false);
+  assert.match(page.data.notice, /方案已更新/);
+});
+
+test('old feedback 409 revalidation cannot overwrite a newer same-account attempt', async () => {
+  const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, feedbacks: [] };
+  const views = [
+    { ...base, version: { version_id: 'version-one', revision: 1, title: '第一版', body_format: 'plain', body: '第一版正文', media: [] } },
+    { ...base, version: { version_id: 'version-two', revision: 2, title: '第二版', body_format: 'plain', body: '第二版正文', media: [] } },
+  ];
+  let finishRead, rejectOld;
+  const feedbacks = [];
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: () => new Promise(resolve => { finishRead = resolve; }),
+    mutationKey: () => 'feedback-key',
+    addSharedProjectNoteFeedback: (_token, text, _key, _satisfaction, _version, identity) => new Promise((resolve, reject) => {
+      feedbacks.push({ text, identity, resolve, reject });
+    }),
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view: views[0], feedbackText: '旧尝试意见', satisfaction: 'needs_adjustment' });
+  const oldPending = page.submitFeedback();
+  page.setFeedbackText({ detail: { value: '旧等待期编辑' } });
+  feedbacks[0].reject(Object.assign(new Error('方案版本已更新'), { statusCode: 409 }));
+  await new Promise(resolve => setImmediate(resolve));
+
+  page.setData({ busy: false });
+  page._feedbackBusyAttempt = null;
+  page._accessVerified = true;
+  page.setFeedbackText({ detail: { value: '新尝试意见' } });
+  const newPending = page.submitFeedback();
+  finishRead(views[0]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.feedbackText, '新尝试意见');
+  assert.equal(page.data.notice, '');
+  feedbacks[1].resolve({ feedback_id: 'feedback-new', version_id: 'version-two', text: '新尝试意见' });
+  await Promise.all([oldPending, newPending]);
+  assert.equal(page.data.view.version.version_id, 'version-one');
+  assert.equal(page.data.view.feedbacks[0].feedback_id, 'feedback-new');
+  assert.equal(page.data.feedbackText, '');
+  assert.equal(page.data.busy, false);
+  assert.match(page.data.notice, /反馈已提交/);
+});
+
+test('cross-account feedback 409 discards revalidation without writing old input', async () => {
+  let token = 'account-a', rejectFeedback;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => { throw new Error('must not revalidate after account switch'); },
+    mutationKey: () => 'feedback-key',
+    addSharedProjectNoteFeedback: () => new Promise((resolve, reject) => { rejectFeedback = reject; }),
+  }, { getStorageSync: key => key === 'token' ? token : key === 'userInfo' ? { id: token === 'account-a' ? 101 : 102 } : '' });
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '第一版', body_format: 'plain', body: '正文', media: [] }, feedbacks: [] };
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = token; page._epoch = 1; page._accessVerified = true;
+  page.setData({ view, feedbackText: 'A账号意见' });
+  const pending = page.submitFeedback();
+  token = 'account-b'; page.onShow(); await new Promise(resolve => setTimeout(resolve, 0));
+  rejectFeedback(Object.assign(new Error('方案版本已更新'), { statusCode: 409 }));
+  await pending;
+  assert.equal(page.data.view, null);
+  assert.equal(page.data.feedbackText, '');
+  assert.equal(page.data.busy, false);
+});
+
+test('a late confirmation success cannot finish a newer confirmation attempt', async () => {
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [], can_confirm: true };
+  const pendingConfirmations = [];
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => view,
+    mutationKey: () => 'confirm-key',
+    confirmSharedProjectNote: () => new Promise(resolve => { pendingConfirmations.push(resolve); }),
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view, canConfirm: true, shareReady: true });
+  const oldAttempt = page.confirmVersion();
+  page.setData({ busy: false });
+  const newAttempt = page.confirmVersion();
+  assert.notEqual(page._confirmAttempt, null);
+  pendingConfirmations[0]({ confirmation_id: 'old-confirmation', version_id: 'version-one' }); await oldAttempt;
+  assert.equal(page.data.confirmed, false);
+  assert.equal(page.data.view.confirmation, undefined);
+  assert.equal(page.data.busy, true);
+  pendingConfirmations[1]({ confirmation_id: 'new-confirmation', version_id: 'version-one' }); await newAttempt;
+  assert.equal(page.data.confirmed, true);
+  assert.equal(page.data.view.confirmation.confirmation_id, 'new-confirmation');
+  assert.equal(page.data.busy, false);
+});
+
+test('old confirmation 409 revalidation cannot finish a newer same-account attempt', async () => {
+  const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, feedbacks: [] };
+  const views = [
+    { ...base, version: { version_id: 'version-one', revision: 1, title: '第一版', body_format: 'plain', body: '第一版正文', media: [] } },
+    { ...base, version: { version_id: 'version-two', revision: 2, title: '第二版', body_format: 'plain', body: '第二版正文', media: [] } },
+  ];
+  let finishRead, rejectOld;
+  const confirmations = [];
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: () => new Promise(resolve => { finishRead = resolve; }),
+    mutationKey: () => 'confirm-key',
+    confirmSharedProjectNote: (_token, _key, versionID, identity) => new Promise((resolve, reject) => {
+      confirmations.push({ versionID, identity, resolve, reject });
+    }),
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view: views[0], canConfirm: true, shareReady: true });
+  const oldPending = page.confirmVersion();
+  confirmations[0].reject(Object.assign(new Error('方案版本已更新'), { statusCode: 409 }));
+  await new Promise(resolve => setImmediate(resolve));
+  page.setData({ busy: false });
+  page._confirmBusyAttempt = null;
+  page._accessVerified = true;
+  const newPending = page.confirmVersion();
+  finishRead(views[0]);
+  await new Promise(resolve => setImmediate(resolve));
+  confirmations[1].resolve({ confirmation_id: 'confirmation-new', version_id: 'version-one' });
+  await Promise.all([oldPending, newPending]);
+  assert.equal(page.data.confirmed, true);
+  assert.equal(page.data.view.version.version_id, 'version-one');
+  assert.equal(page.data.view.confirmation.confirmation_id, 'confirmation-new');
+  assert.equal(page.data.busy, false);
+});
+
+test('old feedback 409 cannot unlock a newer confirmation attempt', async () => {
+  const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, feedbacks: [], resolutions: [], can_confirm: true };
+  const view = { ...base, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] } };
+  let finishRead, rejectFeedback;
+  const confirmations = [];
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: () => new Promise(resolve => { finishRead = resolve; }),
+    mutationKey: () => 'mutation-key',
+    addSharedProjectNoteFeedback: () => new Promise((resolve, reject) => { rejectFeedback = reject; }),
+    confirmSharedProjectNote: (_token, _key, versionID, identity) => new Promise(resolve => {
+      confirmations.push({ versionID, identity, resolve });
+    }),
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view, feedbackText: '旧反馈', canConfirm: true, shareReady: true });
+  const oldFeedback = page.submitFeedback();
+  rejectFeedback(Object.assign(new Error('方案版本已更新'), { statusCode: 409 }));
+  await new Promise(resolve => setImmediate(resolve));
+
+  page.setData({ busy: false });
+  page._feedbackAttempt = null;
+  page._feedbackBusyAttempt = null;
+  page._accessVerified = true;
+  page.setData({ feedbackText: '' });
+  const newConfirm = page.confirmVersion();
+  finishRead(view);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.busy, true);
+  assert.equal(page._busyOwner.kind, 'confirm');
+  assert.equal(page._confirmBusyAttempt !== null, true);
+  assert.equal(page.data.confirmed, false);
+  confirmations[0].resolve({ confirmation_id: 'confirmation-new', version_id: 'version-one' });
+  await Promise.all([oldFeedback, newConfirm]);
+  assert.equal(page._busyOwner, null);
+  assert.equal(page.data.busy, false);
+  assert.equal(page.data.confirmed, true);
+});
+
+test('old confirmation 409 cannot unlock a newer feedback attempt', async () => {
+  const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, feedbacks: [], resolutions: [], can_confirm: true };
+  const view = { ...base, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] } };
+  let finishRead, rejectConfirm;
+  const feedbacks = [];
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: () => new Promise(resolve => { finishRead = resolve; }),
+    mutationKey: () => 'mutation-key',
+    confirmSharedProjectNote: () => new Promise((resolve, reject) => { rejectConfirm = reject; }),
+    addSharedProjectNoteFeedback: (_token, text, _key, _satisfaction, _version, identity) => new Promise(resolve => {
+      feedbacks.push({ text, identity, resolve });
+    }),
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view, feedbackText: '新反馈', canConfirm: true, shareReady: true });
+  const oldConfirm = page.confirmVersion();
+  rejectConfirm(Object.assign(new Error('方案版本已更新'), { statusCode: 409 }));
+  await new Promise(resolve => setImmediate(resolve));
+
+  page.setData({ busy: false });
+  page._confirmAttempt = null;
+  page._confirmBusyAttempt = null;
+  page._accessVerified = true;
+  const newFeedback = page.submitFeedback();
+  finishRead(view);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.busy, true);
+  assert.equal(page._busyOwner.kind, 'feedback');
+  assert.equal(page._feedbackBusyAttempt !== null, true);
+  feedbacks[0].resolve({ feedback_id: 'feedback-new', version_id: 'version-one', text: '新反馈' });
+  await Promise.all([oldConfirm, newFeedback]);
+  assert.equal(page._busyOwner, null);
+  assert.equal(page.data.busy, false);
+  assert.equal(page.data.view.feedbacks[0].feedback_id, 'feedback-new');
+});
+
+test('late video refresh cannot erase a feedback that succeeds while its ticket is pending', async () => {
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [{ media_id: 'video-one', kind: 'video' }] }, feedbacks: [], resolutions: [] };
+  let finishRead, finishVideo;
+  let feedback;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: () => new Promise(resolve => { finishRead = resolve; }),
+    getSharedProjectNoteMediaPlayback: () => new Promise(resolve => { finishVideo = resolve; }),
+    mutationKey: () => 'feedback-key',
+    addSharedProjectNoteFeedback: (_token, text, _key, _satisfaction, versionID, identity) => new Promise(resolve => {
+      feedback = { text, versionID, identity, resolve };
+    }),
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view, feedbackText: '交错提交的意见', media: [{ media_id: 'video-one', kind: 'video', local_path: '/tmp/old-ticket' }] });
+  const pendingFeedback = page.submitFeedback();
+  const pendingRefresh = page.revalidateShared();
+  finishRead(view);
+  await new Promise(resolve => setImmediate(resolve));
+  feedback.resolve({ feedback_id: 'feedback-live', version_id: 'version-one', text: '交错提交的意见' });
+  await pendingFeedback;
+  assert.equal(page.data.view.feedbacks[0].feedback_id, 'feedback-live');
+  assert.equal(page.data.feedbackRows[0].feedback_id, 'feedback-live');
+  assert.equal(page.data.busy, false);
+  assert.match(page.data.notice, /反馈已提交/);
+
+  finishVideo({ url: '/tmp/new-ticket', expires_at: '2026-12-06T08:00:00Z' });
+  await pendingRefresh;
+  assert.equal(page.data.view.version.version_id, 'version-one');
+  assert.equal(page.data.view.feedbacks[0].feedback_id, 'feedback-live');
+  assert.equal(page.data.feedbackRows[0].feedback_id, 'feedback-live');
+  assert.equal(page.data.media[0].local_path, '/tmp/new-ticket');
+  assert.equal(page.data.busy, false);
+  assert.match(page.data.notice, /反馈已提交/);
+});
+
+for (const extension of ['js', 'ts']) {
+  test(`${extension}: late video refresh cannot erase feedback or confirmation`, async () => {
+    const scenario = async (kind) => {
+      const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [{ media_id: 'video-one', kind: 'video' }] }, feedbacks: [], resolutions: [], can_confirm: true };
+      let finishRead, finishVideo;
+      let finishInteraction;
+      const page = pageHarness('projectnoteview', {
+        getSharedProjectNote: () => new Promise(resolve => { finishRead = resolve; }),
+        getSharedProjectNoteMediaPlayback: () => new Promise(resolve => { finishVideo = resolve; }),
+        mutationKey: () => `${kind}-key`,
+        addSharedProjectNoteFeedback: (_token, text, _key, _satisfaction, versionID, identity) => new Promise(resolve => {
+          finishInteraction = () => resolve({ feedback_id: 'feedback-live', version_id: versionID, text, identity });
+        }),
+        confirmSharedProjectNote: (_token, _key, versionID, identity) => new Promise(resolve => {
+          finishInteraction = () => resolve({ confirmation_id: 'confirmation-live', version_id: versionID, identity });
+        }),
+      }, {}, extension);
+      page.onLoad({ pns: 'live-share-token' });
+      page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+      page.setData({ view, canConfirm: true, shareReady: true, feedbackText: '交错提交的意见', media: [{ media_id: 'video-one', kind: 'video', local_path: '/tmp/old-ticket' }] });
+      const pendingInteraction = kind === 'feedback' ? page.submitFeedback() : page.confirmVersion();
+      const pendingRefresh = page.revalidateShared();
+      finishRead(view);
+      await new Promise(resolve => setImmediate(resolve));
+      finishInteraction();
+      await pendingInteraction;
+      assert.equal(page.data.busy, false);
+      assert.equal(kind === 'feedback' ? page.data.view.feedbacks[0].feedback_id : page.data.view.confirmation.confirmation_id, kind === 'feedback' ? 'feedback-live' : 'confirmation-live');
+      finishVideo({ url: '/tmp/new-ticket', expires_at: '2026-12-06T08:00:00Z' });
+      await pendingRefresh;
+      assert.equal(page.data.view.version.version_id, 'version-one');
+      assert.equal(page.data.media[0].local_path, '/tmp/new-ticket');
+      assert.equal(page.data.busy, false);
+      assert.equal(kind === 'feedback' ? page.data.view.feedbacks[0].feedback_id : page.data.view.confirmation.confirmation_id, kind === 'feedback' ? 'feedback-live' : 'confirmation-live');
+      assert.equal(kind === 'feedback' ? page.data.view.confirmation : page.data.view.feedbacks.length, kind === 'feedback' ? undefined : 0);
+      assert.equal(page.data.confirmed, kind === 'confirmation');
+      assert.match(page.data.notice, kind === 'feedback' ? /反馈已提交/ : /已确认当前固定版本/);
+    };
+    await scenario('feedback');
+    await scenario('confirmation');
+  });
+
+  test(`${extension}: completed 409 releases ownership across real background and foreground`, async () => {
+    const scenario = async (oldKind) => {
+      const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [], resolutions: [], can_confirm: true };
+      const reads = [];
+      let rejectOld;
+      const interactions = [];
+      const page = pageHarness('projectnoteview', {
+        getSharedProjectNote: () => new Promise(resolve => { reads.push(resolve); }),
+        mutationKey: () => 'mutation-key',
+        addSharedProjectNoteFeedback: (_token, text, _key, _satisfaction, versionID, identity) => new Promise((resolve, reject) => {
+          interactions.push({ kind: 'feedback', text, versionID, identity, resolve, reject });
+        }),
+        confirmSharedProjectNote: (_token, _key, versionID, identity) => new Promise((resolve, reject) => {
+          interactions.push({ kind: 'confirmation', versionID, identity, resolve, reject });
+        }),
+      }, {}, extension);
+      page.onLoad({ pns: 'live-share-token' });
+      page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+      page.setData({ view, canConfirm: true, shareReady: true, feedbackText: '当前账号的意见' });
+      const oldOperation = oldKind === 'feedback' ? page.submitFeedback() : page.confirmVersion();
+      const oldInteraction = interactions[0];
+      oldInteraction.reject(Object.assign(new Error('方案版本已更新'), { statusCode: 409 }));
+      await new Promise(resolve => setImmediate(resolve));
+      page.onHide();
+      const onShowResult = page.onShow();
+      reads.forEach(resolve => resolve(view));
+      await onShowResult;
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(page._busyOwner, null);
+      assert.equal(page._feedbackBusyAttempt, null);
+      assert.equal(page._confirmBusyAttempt, null);
+      assert.equal(page.data.busy, false);
+      const newOperation = oldKind === 'feedback' ? page.confirmVersion() : page.submitFeedback();
+      const newInteraction = interactions[1];
+      assert.equal(newInteraction.kind, oldKind === 'feedback' ? 'confirmation' : 'feedback');
+      assert.equal(page.data.busy, true);
+      newInteraction.resolve(oldKind === 'feedback'
+        ? { confirmation_id: 'confirmation-new', version_id: 'version-one', identity: newInteraction.identity }
+        : { feedback_id: 'feedback-new', version_id: 'version-one', text: newInteraction.text, identity: newInteraction.identity });
+      await Promise.all([oldOperation, newOperation]);
+      assert.equal(page._busyOwner, null);
+      assert.equal(page.data.busy, false);
+      assert.equal(oldKind === 'feedback' ? page.data.confirmed : page.data.view.feedbacks[0].feedback_id, oldKind === 'feedback' ? true : 'feedback-new');
+    };
+    await scenario('feedback');
+    await scenario('confirmation');
+  });
+
+  test(`${extension}: old success packets cannot unlock the opposite pending operation`, async () => {
+    const scenario = async (oldKind) => {
+      const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [], resolutions: [], can_confirm: true };
+      const reads = [];
+      const interactions = [];
+      const page = pageHarness('projectnoteview', {
+        getSharedProjectNote: () => new Promise(resolve => { reads.push(resolve); }),
+        mutationKey: () => 'mutation-key',
+        addSharedProjectNoteFeedback: (_token, text, _key, _satisfaction, versionID, identity) => new Promise(resolve => {
+          interactions.push({ kind: 'feedback', text, versionID, identity, resolve });
+        }),
+        confirmSharedProjectNote: (_token, _key, versionID, identity) => new Promise(resolve => {
+          interactions.push({ kind: 'confirmation', versionID, identity, resolve });
+        }),
+      }, {}, extension);
+      page.onLoad({ pns: 'live-share-token' });
+      page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+      page.setData({ view, canConfirm: true, shareReady: true, feedbackText: '当前账号的意见' });
+      const oldOperation = oldKind === 'feedback' ? page.submitFeedback() : page.confirmVersion();
+      const oldInteraction = interactions[0];
+      page.onHide();
+      const onShowResult = page.onShow();
+      reads.forEach(resolve => resolve(view));
+      await onShowResult;
+      await new Promise(resolve => setImmediate(resolve));
+      const newOperation = oldKind === 'feedback' ? page.confirmVersion() : page.submitFeedback();
+      const newInteraction = interactions[1];
+      assert.equal(newInteraction.kind, oldKind === 'feedback' ? 'confirmation' : 'feedback');
+      assert.equal(page.data.busy, true);
+      oldInteraction.resolve(oldKind === 'feedback'
+        ? { feedback_id: 'feedback-old', version_id: 'version-one', text: oldInteraction.text, identity: oldInteraction.identity }
+        : { confirmation_id: 'confirmation-old', version_id: 'version-one', identity: oldInteraction.identity });
+      await oldOperation;
+      assert.equal(page.data.busy, true);
+      assert.doesNotMatch(page.data.notice, oldKind === 'feedback' ? /反馈已提交/ : /已确认当前固定版本/);
+      newInteraction.resolve(oldKind === 'feedback'
+        ? { confirmation_id: 'confirmation-new', version_id: 'version-one', identity: newInteraction.identity }
+        : { feedback_id: 'feedback-new', version_id: 'version-one', text: newInteraction.text, identity: newInteraction.identity });
+      await newOperation;
+      assert.equal(page.data.busy, false);
+      assert.equal(oldKind === 'feedback'
+        ? page.data.view.confirmation.confirmation_id
+        : page.data.view.feedbacks[0].feedback_id,
+      oldKind === 'feedback' ? 'confirmation-new' : 'feedback-new');
+      assert.match(page.data.notice, oldKind === 'feedback' ? /已确认当前固定版本/ : /反馈已提交/);
+    };
+    await scenario('feedback');
+    await scenario('confirmation');
+  });
+
+  test(`${extension}: late video refresh preserves both successful feedback and confirmation`, async () => {
+    const scenario = async (firstKind) => {
+      const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [{ media_id: 'video-one', kind: 'video' }] }, feedbacks: [], resolutions: [], can_confirm: true };
+      let finishRead, finishVideo, finishFeedback, finishConfirmation;
+      const page = pageHarness('projectnoteview', {
+        getSharedProjectNote: () => new Promise(resolve => { finishRead = resolve; }),
+        getSharedProjectNoteMediaPlayback: () => new Promise(resolve => { finishVideo = resolve; }),
+        mutationKey: () => 'mutation-key',
+        addSharedProjectNoteFeedback: (_token, text, _key, _satisfaction, versionID, identity) => new Promise(resolve => {
+          finishFeedback = () => resolve({ feedback_id: 'feedback-live', version_id: versionID, text, identity });
+        }),
+        confirmSharedProjectNote: (_token, _key, versionID, identity) => new Promise(resolve => {
+          finishConfirmation = () => resolve({ confirmation_id: 'confirmation-live', version_id: versionID, identity });
+        }),
+      }, {}, extension);
+      page.onLoad({ pns: 'live-share-token' });
+      page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+      page.setData({ view, canConfirm: true, shareReady: true, feedbackText: '同版成功意见', media: [{ media_id: 'video-one', kind: 'video', local_path: '/tmp/old-ticket' }] });
+      const firstOperation = firstKind === 'feedback' ? page.submitFeedback() : page.confirmVersion();
+      page.setData({ busy: false });
+      const secondOperation = firstKind === 'feedback' ? page.confirmVersion() : page.submitFeedback();
+      const pendingRefresh = page.revalidateShared();
+      finishRead(view);
+      await new Promise(resolve => setImmediate(resolve));
+      (firstKind === 'feedback' ? finishFeedback : finishConfirmation)();
+      await firstOperation;
+      (firstKind === 'feedback' ? finishConfirmation : finishFeedback)();
+      await secondOperation;
+      finishVideo({ url: '/tmp/new-ticket', expires_at: '2026-12-06T08:00:00Z' });
+      await pendingRefresh;
+      assert.equal(page.data.view.feedbacks[0].feedback_id, 'feedback-live');
+      assert.equal(page.data.feedbackRows[0].feedback_id, 'feedback-live');
+      assert.equal(page.data.view.confirmation.confirmation_id, 'confirmation-live');
+      assert.equal(page.data.confirmed, true);
+      assert.equal(page.data.media[0].local_path, '/tmp/new-ticket');
+      assert.equal(page.data.busy, false);
+      assert.match(page.data.notice, firstKind === 'feedback' ? /已确认当前固定版本/ : /反馈已提交/);
+    };
+    await scenario('feedback');
+    await scenario('confirmation');
+  });
+
+  test(`${extension}: idempotency conflict releases ownership before failed media revalidation`, async () => {
+    const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [{ media_id: 'video-one', kind: 'video' }] }, feedbacks: [], resolutions: [], can_confirm: true };
+    let finishRead, finishVideo;
+    const page = pageHarness('projectnoteview', {
+      getSharedProjectNote: () => new Promise(resolve => { finishRead = resolve; }),
+      getSharedProjectNoteMediaPlayback: () => new Promise((_resolve, reject) => { finishVideo = reject; }),
+      mutationKey: () => 'mutation-key',
+      addSharedProjectNoteFeedback: async () => { throw Object.assign(new Error('反馈幂等标识已用于其他内容'), { statusCode: 409 }); },
+    }, {}, extension);
+    page.onLoad({ pns: 'live-share-token' });
+    page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+    page.setData({ view, canConfirm: true, shareReady: true, feedbackText: '请调整厨房', media: [{ media_id: 'video-one', kind: 'video', local_path: '/tmp/old-ticket' }] });
+    await page.submitFeedback();
+    assert.equal(page.data.busy, false);
+    assert.equal(page._busyOwner, null);
+    const pendingRefresh = page.revalidateShared();
+    finishRead(view);
+    await new Promise(resolve => setImmediate(resolve));
+    finishVideo(Object.assign(new Error('视频签名失败'), { statusCode: 500 }));
+    await pendingRefresh;
+    assert.equal(page._busyOwner, null);
+    assert.equal(page.data.busy, false);
+    assert.equal(page.data.media[0].preview_error, '视频加载失败');
+  });
+}
+
+test('first live media load binds the frozen version before view rendering', async () => {
+  const seen = [];
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNoteMediaPlayback: async (token, id, identity, versionID) => {
+      seen.push({ token, id, identity, versionID });
+      return { url: '/api/v1/shared-video/ticket?sig=one' };
+    },
+  });
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', title: '首屏', body_format: 'plain', body: '正文', media: [{ media_id: 'video-one', kind: 'video' }] } };
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = 'session-token'; page._epoch = 1; page._accessVerified = true; page._loadedView = view;
+  const media = await page.loadSharedAsset(view.version.media[0], 'media-attempt-one');
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].token, 'live-share-token');
+  assert.equal(seen[0].id, 'video-one');
+  assert.equal(seen[0].identity.actor_id, 101);
+  assert.equal(seen[0].identity.operation_id, 'media-attempt-one');
+  assert.equal(seen[0].versionID, 'version-one');
+  assert.equal(media.local_path, '/api/v1/shared-video/ticket?sig=one');
+});
+
+test('live save original reauthorizes the displayed version and invited account', async () => {
+  const downloads = [];
+  const saved = [];
+  const page = pageHarness('projectnoteview', {
+    downloadSharedProjectNoteMedia: (token, id, identity, versionID) => {
+      downloads.push({ token, id, identity, versionID });
+      return Promise.resolve('/tmp/live-original.png');
+    },
+  }, { saveImageToPhotosAlbum: options => { saved.push(options.filePath); options.success(); } });
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [{ media_id: 'image-one', kind: 'image' }] }, feedbacks: [] };
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view, media: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/stale-cache.png' }] });
+  await page.saveOriginalImage({ currentTarget: { dataset: { id: 'image-one' } } });
+  assert.equal(downloads.length, 1);
+  assert.equal(downloads[0].token, 'live-share-token');
+  assert.equal(downloads[0].id, 'image-one');
+  assert.equal(downloads[0].identity.actor_id, 101);
+  assert.match(downloads[0].identity.operation_id, /^project-note-save-original-/);
+  assert.equal(downloads[0].versionID, 'version-one');
+  assert.deepEqual(saved, ['/tmp/live-original.png']);
+  assert.equal(page.data.busy, false);
+  assert.match(page.data.notice, /原图已保存/);
+});
+
+test('same page and version media retry clicks join the active attempt', async () => {
+  let finishDownload;
+  let downloads = 0;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => page.data.view,
+    downloadSharedProjectNoteMedia: () => new Promise(resolve => {
+      downloads += 1;
+      finishDownload = resolve;
+    }),
+  });
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [{ media_id: 'media-one', kind: 'image' }] }, feedbacks: [] };
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view, media: [{ media_id: 'media-one', kind: 'image', local_path: '', preview_error: '加载失败' }], mediaFailuresCount: 1 });
+  const first = page.retryMediaDownloads();
+  const second = page.retryMediaDownloads();
+  assert.equal(downloads, 1);
+  finishDownload('/tmp/retried.png');
+  await Promise.all([first, second]);
+  assert.equal(page.data.media[0].local_path, '/tmp/retried.png');
+  assert.equal(page._mediaRetryAttempt, null);
+});
+
+test('a superseded media retry cannot block the new account attempt', async () => {
+  const pendingDownloads = [];
+  let token = 'account-a';
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => page.data.view,
+    downloadSharedProjectNoteMedia: (share, id, identity) => new Promise(resolve => { pendingDownloads.push({ id, identity, resolve }); }),
+  }, { getStorageSync: key => key === 'token' ? token : key === 'userInfo' ? { id: token === 'account-a' ? 101 : 102 } : '' });
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '第一版', body_format: 'plain', body: '正文', media: [{ media_id: 'media-one', kind: 'image' }] }, feedbacks: [] };
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = token; page._epoch = 1; page._accessVerified = true;
+  page.setData({ view, media: [{ media_id: 'media-one', kind: 'image', local_path: '', preview_error: '加载失败' }], mediaFailuresCount: 1 });
+  const oldRetry = page.retryMediaDownloads();
+  token = 'account-b'; const onShowPromise = page.onShow(); await onShowPromise;
+  const accountBView = { ...view, version: { ...view.version, version_id: 'version-two', title: '第二版' } };
+  page.setData({ view: accountBView, media: [{ media_id: 'media-two', kind: 'image', local_path: '', preview_error: '加载失败' }], mediaFailuresCount: 1 });
+  page._accessVerified = true;
+  const newRetry = page.retryMediaDownloads();
+  assert.notEqual(page._mediaRetryAttempt, null);
+  pendingDownloads[1].resolve('/tmp/account-b.png'); await newRetry;
+  assert.equal(page.data.media[0].local_path, '/tmp/account-b.png');
+  assert.equal(page._mediaRetryAttempt, null);
+  pendingDownloads[0].resolve('/tmp/account-a.png'); await oldRetry;
+  assert.equal(page.data.media[0].local_path, '/tmp/account-b.png');
+});
+
+test('owner confirmation idempotency conflict stays on the page without reopening or resending', async () => {
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-two', revision: 2, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [], resolutions: [], can_confirm: true };
+  let reads = 0, confirmations = 0;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => { reads++; return view; },
+    mutationKey: () => 'confirm-key',
+    confirmSharedProjectNote: async () => { confirmations++; throw Object.assign(new Error('确认幂等标识已用于其他请求'), { statusCode: 409 }); },
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view, canConfirm: true, shareReady: true });
+  await page.confirmVersion();
+  assert.equal(reads, 0);
+  assert.equal(confirmations, 1);
+  assert.equal(page.data.confirmed, false);
+  assert.equal(page.data.busy, false);
+  assert.match(page.data.notice, /确认幂等标识已用于其他请求/);
+});
+
+test('live media race reloads body and media instead of retaining the stale view', async () => {
+  const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true } };
+  const views = [
+    { ...base, version: { version_id: 'version-one', revision: 1, title: '旧版', body_format: 'plain', body: '旧正文', media: [{ media_id: 'removed-media', kind: 'image' }] }, feedbacks: [] },
+    { ...base, version: { version_id: 'version-two', revision: 2, title: '新版', body_format: 'plain', body: '新正文', media: [] }, feedbacks: [] },
+  ];
+  let reads = 0, downloads = 0;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => views[Math.min(reads++, views.length - 1)],
+    downloadSharedProjectNoteMedia: async () => { downloads++; throw Object.assign(new Error('媒体不可访问'), { statusCode: 404 }); },
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  await page.loadShared();
+  assert.equal(reads, 3);
+  assert.equal(downloads, 1);
+  assert.equal(page.data.view.version.version_id, 'version-two');
+  assert.equal(page.data.view.version.body, '新正文');
+  assert.equal(page.data.media.length, 0);
+  assert.equal(page.data.loading, false);
+});
+
+test('failed media retry reloads a live pointer that advances during the second read', async () => {
+  const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, feedbacks: [] };
+  const views = [
+    { ...base, version: { version_id: 'version-one', revision: 1, title: '第一版', body_format: 'plain', body: '第一版正文', media: [{ media_id: 'media-one', kind: 'image' }] } },
+    { ...base, version: { version_id: 'version-two', revision: 2, title: '第二版', body_format: 'plain', body: '第二版正文', media: [] } },
+    { ...base, version: { version_id: 'version-two', revision: 2, title: '第二版', body_format: 'plain', body: '第二版正文', media: [] } },
+  ];
+  let reads = 0, downloads = 0;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => views[Math.min(reads++, views.length - 1)],
+    downloadSharedProjectNoteMedia: async () => { downloads++; throw Object.assign(new Error('媒体不可访问'), { statusCode: 404 }); },
+  });
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view: views[0], media: [{ media_id: 'media-one', kind: 'image', local_path: '', preview_error: '素材加载失败' }], mediaFailuresCount: 1 });
+  await page.retryMediaDownloads();
+  assert.equal(downloads, 1);
+  assert.equal(reads, 1);
+  await page.retryMediaDownloads();
+  assert.equal(downloads, 2);
+  assert.equal(reads, 3);
+  assert.equal(page.data.view.version.version_id, 'version-two');
+  assert.equal(page.data.view.version.body, '第二版正文');
+  assert.equal(page.data.media.length, 0);
+  assert.equal(page.data.mediaFailuresCount, 0);
+});
+
+test('media version conflict reloads body and media without retaining stale assets', async () => {
+  const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, feedbacks: [] };
+  const views = [
+    { ...base, version: { version_id: 'version-one', revision: 1, title: '第一版', body_format: 'plain', body: '第一版正文', media: [{ media_id: 'media-one', kind: 'image' }] } },
+    { ...base, version: { version_id: 'version-two', revision: 2, title: '第二版', body_format: 'plain', body: '第二版正文', media: [] } },
+  ];
+  let reads = 0, downloads = 0;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => views[Math.min(reads++, views.length - 1)],
+    downloadSharedProjectNoteMedia: async (_token, id, identity, versionID) => {
+      downloads += 1;
+      assert.equal(versionID, 'version-one');
+      assert.equal(identity.actor_id, 101);
+      throw Object.assign(new Error('方案版本已更新'), { statusCode: 409 });
+    },
+  }, { getStorageSync: key => key === 'token' ? 'session-token' : key === 'userInfo' ? { id: 101 } : '' });
+  page.onLoad({ pns: 'live-share-token' });
+  await page.readSharedView();
+  page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view: views[0], media: [{ media_id: 'media-one', kind: 'image', local_path: '', preview_error: '素材加载失败' }], mediaFailuresCount: 1 });
+  await page.retryMediaDownloads();
+  assert.equal(downloads, 1);
+  assert.equal(reads, 2);
+  assert.equal(page.data.view.version.version_id, 'version-two');
+  assert.equal(page.data.view.version.body, '第二版正文');
+  assert.equal(page.data.media.length, 0);
+  assert.equal(page.data.mediaFailuresCount, 0);
+});
+
+test('account switch blocks late media validation and stale-pointer reload', async () => {
+  let token = 'account-a', finishRead;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: () => new Promise(resolve => { finishRead = resolve; }),
+    downloadSharedProjectNoteMedia: async () => { throw Object.assign(new Error('媒体不可访问'), { statusCode: 404 }); },
+  }, { getStorageSync: key => key === 'token' ? token : '' });
+  const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '第一版', body_format: 'plain', body: '第一版正文', media: [{ media_id: 'media-one', kind: 'image' }] }, feedbacks: [] };
+  page.onLoad({ pns: 'live-share-token' });
+  page._epoch = 1; page._accountToken = token; page._accessVerified = true;
+  page.setData({ view, media: [{ media_id: 'media-one', kind: 'image', local_path: '', preview_error: '素材加载失败' }], mediaFailuresCount: 1 });
+  const pending = page.retryMediaDownloads();
+  token = 'account-b'; page.onShow(); await new Promise(resolve => setTimeout(resolve, 0));
+  finishRead({ ...view, version: { ...view.version, version_id: 'version-two', title: '第二版' } }); await pending;
+  assert.equal(page.data.view, null);
+  assert.equal(page.data.media.length, 0);
 });
 
 test('private reader joins designer resolution replies onto feedback without rendering technical ids', async () => {
@@ -2878,17 +4836,23 @@ test('re-adopting the same AI result after a lost ack replays success instead of
 // F3 / T1.3：上传批次逐条保留、继续尝试剩余文件、失败项可重试且只重试失败项。
 test('a failed media upload keeps earlier successes, continues the batch and only retries failures', async () => {
   const calls = [];
+  const names = [];
   let failuresLeft = 1;
   const page = pageHarness('projectnotes', {
-    uploadProjectNoteMedia: async (projectID, path) => {
+    uploadProjectNoteMedia: async (projectID, path, name) => {
       calls.push(path);
+      names.push(name);
       if (path === '/tmp/3.jpg' && failuresLeft > 0) { failuresLeft -= 1; throw Object.assign(new Error('文件超出大小限制'), { statusCode: 413 }); }
       return { asset: { media_id: 'm' + path.split('/').pop() } };
     },
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   page.setData({ selectedProject: { project_id: 'p' } });
-  const files = Array.from({ length: 9 }, (_, index) => ({ tempFilePath: `/tmp/${index + 1}.jpg`, fileType: 'image' }));
+  const files = Array.from({ length: 9 }, (_, index) => ({
+    tempFilePath: `/tmp/${index + 1}.jpg`,
+    fileType: 'image',
+    name: index === 2 ? '微信文件.pdf' : undefined,
+  }));
   await page.uploadNoteMedia(files);
 
   assert.equal(calls.length, 9, '第 3 张失败后仍继续尝试第 4~9 张');
@@ -2896,14 +4860,15 @@ test('a failed media upload keeps earlier successes, continues the batch and onl
   assert.deepEqual(Array.from(page.data.noteMedia.slice(0, 2), item => item.media_id), ['m1.jpg', 'm2.jpg'], '前 2 张仍可见');
   assert.equal(page.noteDraft().media_ids.length, 8, '已成功的素材可保存');
   assert.equal(page.data.mediaUploadFailures.length, 1);
-  assert.equal(page.data.mediaUploadFailures[0].name, '3.jpg');
+  assert.equal(page.data.mediaUploadFailures[0].name, '微信文件.pdf');
   assert.equal(page.data.mediaUploadFailures[0].message, '文件超出大小限制');
   assert.match(page.data.notice, /已上传 8 个，1 个失败，可重试/);
-  assert.match(page.data.mediaFailureSummary, /3\.jpg/);
+  assert.match(page.data.mediaFailureSummary, /微信文件\.pdf/);
 
   calls.length = 0;
   await page.retryNoteMediaFailures();
-  assert.deepEqual(calls, ['/tmp/3.jpg'], '重试只上传失败项，不重复已成功项');
+  assert.deepEqual(names, [undefined, undefined, '微信文件.pdf', undefined, undefined, undefined, undefined, undefined, undefined,
+    '微信文件.pdf'], '重试只上传失败项且保留原始文件名');
   assert.equal(page.data.noteMedia.length, 9);
   assert.equal(page.data.mediaUploadFailures.length, 0);
   assert.equal(page.data.mediaFailureSummary, '');
@@ -4434,7 +6399,7 @@ test('project note editor follows the approved document canvas and compact attac
   assert.match(editorView, /class="attachment-tile/);
   assert.match(editorView, /class="attachment-add"[^>]+bindtap="chooseNoteMedia"/);
   assert.match(editorView, /class="editor-tools"/);
-  assert.match(editorView, /<mini-icon name="image"[^>]*\/>\s*<text>\+ 图片\/视频<\/text>/);
+  assert.match(editorView, /<mini-icon name="image"[^>]*\/>\s*<text>\+ 图片\/视频\/文件<\/text>/);
   assert.match(editorView, /<mini-icon name="edit"[^>]*\/>\s*<text>AI辅助<\/text>/);
   assert.doesNotMatch(editorView, />笔记标题<|>方案内容<|>方案素材</);
 });
@@ -4618,12 +6583,12 @@ test('project list load maps the optional backend preview DTO and starts protect
   const page = pageHarness('projectnotes', {
     listProjectNoteProjects: async () => ({ items: [{ project_id: 'project-one', name: '林宅', owner_id: 'owner-a', preview_media: { media_id: 'cover-one', kind: 'image', width: 1200, height: 800 } }] }),
     workbenchContext: async () => ({ owners: ['owner-a'], owner_choices: [{ owner_id: 'owner-a', display_name: '当前账号' }] }),
-    downloadProjectNoteMedia: async (projectID, mediaID) => { downloads.push([projectID, mediaID]); return '/tmp/cover-one.jpg'; },
+    downloadProjectNoteMedia: async (projectID, mediaID, rendition) => { downloads.push([projectID, mediaID, rendition]); return '/tmp/cover-one.jpg'; },
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   await page.loadProjects(1);
   await page._projectListPreviewPromise;
-  assert.deepEqual(downloads, [['project-one', 'cover-one']]);
+  assert.deepEqual(downloads, [['project-one', 'cover-one', 'thumb']]);
   assert.equal(page.data.projects[0].preview_media_id, 'cover-one');
   assert.equal(page.data.projects[0].preview_path, '/tmp/cover-one.jpg');
 });
@@ -4670,7 +6635,8 @@ test('project detail downloads only six real image thumbnails with two workers',
   let active = 0, maxActive = 0;
   const downloads = [];
   const page = pageHarness('projectnotes', {
-    downloadProjectNoteMedia: async (_projectID, mediaID) => {
+    downloadProjectNoteMedia: async (_projectID, mediaID, rendition) => {
+      assert.equal(rendition, 'thumb');
       downloads.push(mediaID); active += 1; maxActive = Math.max(maxActive, active);
       await new Promise(resolve => setTimeout(resolve, 4));
       active -= 1; return '/tmp/' + mediaID + '.jpg';
@@ -4932,8 +6898,17 @@ test('send to customer saves, freezes and creates one private preview without cl
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page._newNote = true; page.ensureDraftInstance(true);
   page.setData({ pageView: 'editor', selectedProject: { project_id: 'p' }, noteTitle: '首版', noteBody: '方案正文', noteMedia: [] });
   await page.prepareProjectNoteSend();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
   assert.deepEqual(calls, ['save', 'freeze:1', 'share:send-key']);
-  assert.equal(navigations[0], '/pages/projectnoteview/projectnoteview?pns=private-token');
+  assert.deepEqual(navigations, []);
+  assert.equal(page.data.activeShare.share_id, 's1');
   assert.doesNotMatch(page.data.notice, /已收到|已送达/);
 });
 
@@ -5004,6 +6979,23 @@ test('send ignores an expired cached share for the exact version', async () => {
   assert.equal(page.data.activeShare.share_token, 'new-token');
 });
 
+test('send never turns a historical active snapshot link into the new live entry', async () => {
+  let shares = 0;
+  const note = { project_id: 'p', note_id: 'n', revision: 2, title: '已保存', body: '固定正文', body_format: 'plain', media_ids: [] };
+  const fixed = { project_id: 'p', note_id: 'n', version_id: 'v1', revision: 2, title: note.title, body: note.body, body_format: 'plain', cover: null, media: [], project_snapshot: { name: '张宅', location: '', building_area: 0, floors: 0, style: '' } };
+  const page = pageHarness('projectnotes', {
+    createProjectNoteShare: async () => { shares++; return { share_id: 'new', version_id: 'v1', share_token: 'new-token', is_live: true }; }, mutationKey: () => 'key',
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page.ensureDraftInstance(true);
+  page.setData({ pageView: 'editor', selectedProject: { project_id: 'p', name: '张宅' }, note, noteTitle: note.title, noteBody: note.body, noteMedia: [], frozenVersion: fixed, activeShare: { share_id: 'historical', version_id: 'v1', share_token: 'historical-token', revoked: false, expires_at: '2099-01-01T00:00:00Z' } });
+  page._noteFormBaseline = page.noteFormSignature();
+  await page.prepareProjectNoteSend();
+  assert.equal(shares, 1);
+  assert.equal(page.data.activeShare.share_id, 'new');
+  assert.equal(page.data.activeShare.share_token, 'new-token');
+  assert.equal(page.data.activeShare.is_live, true);
+});
+
 test('send never reuses a fixed version whose project snapshot is stale', async () => {
   let freezes = 0;
   const note = { project_id: 'p', note_id: 'n', revision: 2, title: '已保存', body: '固定正文', body_format: 'plain', media_ids: [] };
@@ -5021,7 +7013,7 @@ test('send never reuses a fixed version whose project snapshot is stale', async 
   assert.equal(page.data.frozenVersion.version_id, 'new');
 });
 
-test('send stops when an active exact-version share lost its one-time token', async () => {
+test('send creates a new live entry even when a historical active share lost its token', async () => {
   let shares = 0;
   const note = { project_id: 'p', note_id: 'n', revision: 2, title: '已保存', body: '固定正文', body_format: 'plain', media_ids: [] };
   const fixed = { project_id: 'p', note_id: 'n', version_id: 'v1', revision: 2, title: note.title, body: note.body, body_format: 'plain', cover: null, media: [], project_snapshot: { name: '张宅', location: '', building_area: 0, floors: 0, style: '' } };
@@ -5032,8 +7024,10 @@ test('send stops when an active exact-version share lost its one-time token', as
   page.setData({ pageView: 'editor', selectedProject: { project_id: 'p', name: '张宅' }, note, noteTitle: note.title, noteBody: note.body, noteMedia: [], frozenVersion: fixed, activeShare: { share_id: 'existing', version_id: 'v1', revoked: false, expires_at: '2099-01-01T00:00:00Z' } });
   page._noteFormBaseline = page.noteFormSignature();
   await page.prepareProjectNoteSend();
-  assert.equal(shares, 0);
-  assert.match(page.data.error, /凭证|恢复/);
+  assert.equal(shares, 1);
+  assert.equal(page.data.activeShare.share_id, 'new');
+  assert.equal(page.data.activeShare.share_token, 'new-token');
+  assert.equal(page.data.error, '');
 });
 
 test('send retry does not create another share after a tokenless replay', async () => {
@@ -5049,6 +7043,43 @@ test('send retry does not create another share after a tokenless replay', async 
   await page.prepareProjectNoteSend(); await page.prepareProjectNoteSend();
   assert.equal(shares, 1);
   assert.match(page.data.error, /凭证|恢复/);
+});
+
+test('a canceled or failed share leaves the same note retryable and stale callbacks stop', async () => {
+  const resolvers = [];
+  const page = pageHarness('projectnotes', {
+    createProjectNoteShare: () => new Promise(resolve => { resolvers.push(resolve); }),
+    mutationKey: () => 'key',
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ frozenVersion: { version_id: 'v1' } });
+  const canceled = page.createProjectNoteShare();
+  page.onHide();
+  resolvers[0]({ share_id: 'obsolete', version_id: 'v1', share_token: '' });
+  await canceled;
+  await Promise.resolve();
+  assert.equal(page.data.busy, true, '过期回包不得解锁新前台状态');
+  assert.equal(page.data.activeShare, null, '过期回包不得设置分享');
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ busy: false, activeShare: null, error: '' });
+  const retry = page.createProjectNoteShare();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  resolvers[1]({ share_id: 'second', version_id: 'v1', share_token: 'second-token' });
+  await retry;
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(page.data.activeShare.share_id, 'second');
+  assert.equal(page.data.activeShare.share_token, 'second-token');
+  assert.equal(page.data.busy, false);
 });
 
 test('changing project metadata after share failure freezes and shares a new snapshot', async () => {
@@ -5173,7 +7204,7 @@ test('returning to an adopted article note preserves structured body media and c
     downloadProjectNoteMedia: async () => '/tmp/adopted.mp4',
   });
   page.onLoad({ project_id: 'p', note_id: 'n', view: 'editor' }); await page.onShow();
-  assert.equal(page.data.pageView, 'editor'); assert.equal(page.data.bodyReadOnly, true);
+  assert.equal(page.data.pageView, 'editor'); assert.equal(page.data.bodyReadOnly, false);
   page.setNoteTitle({ detail: { value: '修改标题' } }); await page.persistNote(true);
   assert.equal(saved.body, body); assert.equal(saved.body_format, 'article_v2'); assert.equal(saved.cover_media_id, 'original-cover');
   assert.deepEqual(Array.from(saved.media_ids), ['adopted-video']); page.onUnload();

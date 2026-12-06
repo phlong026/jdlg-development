@@ -38,12 +38,13 @@
     <view class="headline-card">
       <view class="headline-top">
         <text class="template-title">{{templateName || '模板详情'}}</text>
-        <view class="status-badge {{isExhibitionTemplate ? 'display' : (isFree || unlocked ? 'active' : 'locked')}}">
+        <view class="status-badge {{isFree || unlocked ? 'active' : 'locked'}}" wx:if="{{!isExhibitionTemplate}}">
           <text>{{statusBadgeText}}</text>
         </view>
       </view>
-      <view wx:if="{{templateDesc || (noteContent && noteContent !== '没有描述')}}" class="template-desc-block">
-        <text class="template-desc" selectable>{{templateDesc || noteContent}}</text>
+      <view class="template-desc-block">
+        <text wx:if="{{templateDesc || (noteContent && noteContent !== '没有描述')}}" class="template-desc" selectable>{{templateDesc || noteContent}}</text>
+        <text class="recent-view-count">近30天浏览 {{recentViewsLoading && recentViewCount === null ? '读取中' : (recentViewCount === null ? '暂无统计' : recentViewCount)}}</text>
       </view>
       <view class="account-enhancement-notice" wx:if="{{accountEnhancementState === 'retryable'}}">
         <text class="account-enhancement-message">{{accountEnhancementError}}</text>
@@ -122,21 +123,24 @@
   </view>
 
   <view class="template-action-bar" wx:if="{{template}}">
-    <button class="toolbar-action {{isLiked ? 'is-active' : ''}}" bindtap="onLike" aria-label="{{isLiked ? '取消收藏' : '收藏模板'}}">
-      <mini-icon name="{{isLiked ? 'heart-filled' : 'heart'}}" size="24px" />
-      <text>{{isLiked ? '已收藏' : '收藏'}}</text>
-    </button>
-    <button class="toolbar-action" open-type="share" bindtap="clearActionSelection" disabled="{{!contentReady}}" aria-label="分享模板">
-      <mini-icon name="forward" size="24px" />
-      <text>分享</text>
-    </button>
-    <button class="toolbar-action" bindtap="onDownloadTemplateImage" aria-label="下载当前图片">
-      <mini-icon name="download" size="24px" />
-      <text>下载</text>
-    </button>
-    <button class="primary-action" bindtap="onMakeSame">
-      <text>{{primaryActionText}}</text>
-    </button>
+    <view class="action-metrics-row">
+      <button class="toolbar-action {{explicitLiked ? 'is-active' : ''}}" bindtap="toggleTemplateExplicitLike" loading="{{explicitLikeSaving}}" disabled="{{explicitLikeSaving || explicitLikeCount === null || (token && explicitLiked === null)}}" aria-label="{{explicitLiked ? '取消点赞' : '点赞'}}">
+        <mini-icon name="{{explicitLiked ? 'thumb-up-filled' : 'thumb-up'}}" size="22px" /><text>点赞 {{explicitLikeCount === null ? '--' : explicitLikeCount}}</text>
+      </button>
+      <button class="toolbar-action {{isLiked ? 'is-active' : ''}}" bindtap="onLike" disabled="{{favoriteLoading}}" aria-label="{{isLiked ? '取消收藏' : '收藏模板'}}">
+        <mini-icon name="{{isLiked ? 'heart-filled' : 'heart'}}" size="22px" /><text>收藏 {{favoriteCount === null ? '--' : favoriteCount}}</text>
+      </button>
+      <button class="toolbar-action" open-type="share" bindtap="clearActionSelection" disabled="{{!contentReady}}" aria-label="分享模板">
+        <mini-icon name="forward" size="22px" /><text>分享 {{shareCountReady ? shareCount : '--'}}</text>
+      </button>
+      <button class="toolbar-action" bindtap="onDownloadTemplateImage" aria-label="下载当前图片">
+        <mini-icon name="download" size="22px" /><text>下载</text>
+      </button>
+    </view>
+    <view class="action-primary-row">
+      <button class="secondary-action" bindtap="saveTemplateNote" loading="{{savingTemplateNote}}" disabled="{{savingTemplateNote || !contentReady}}">另存为图文笔记</button>
+      <button class="primary-action" bindtap="onMakeSame"><text>{{primaryActionText}}</text></button>
+    </view>
   </view>
 
   <view class="enterprise-modal" wx:if="{{showEnterpriseWechatModal}}" bindtap="closeEnterpriseWechatModal">

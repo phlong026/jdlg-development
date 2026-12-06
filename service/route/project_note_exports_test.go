@@ -60,7 +60,7 @@ func exportedDocumentXML(t *testing.T, raw []byte) string {
 }
 func TestProjectNoteExportPinsVersionAndHasSafeDownloadHeaders(t *testing.T) {
 	router, svc, scope, actor := newProjectNoteHandlerFixture(t)
-	project, note, v1, share := createProjectNoteShare(t, router)
+	project, note, v1, share := createProjectNoteShare(t, svc, router)
 	_, err := svc.ProjectNoteSaveNote(context.Background(), *scope, note.ID, tracking.ProjectNoteDraft{Title: "方案二", Body: "最新草稿不能混入", BodyFormat: "plain"}, note.Revision)
 	if err != nil {
 		t.Fatal(err)
@@ -126,7 +126,7 @@ func TestProjectNoteExportRejectsUninvitedRemovedExpiredRevokedAndForeignDesigne
 	for _, scenario := range []string{"expired", "revoked", "foreign-designer", "foreign-project"} {
 		t.Run(scenario, func(t *testing.T) {
 			router, svc, scope, actor := newProjectNoteHandlerFixture(t)
-			project, _, version, share := createProjectNoteShare(t, router)
+			project, _, version, share := createProjectNoteShare(t, svc, router)
 			path := "/api/v1/miniprogram/project-notes/shared/" + share.Token + "/export.docx"
 			*actor = 101
 			switch scenario {

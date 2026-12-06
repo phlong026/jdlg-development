@@ -27,7 +27,45 @@ func projectCollectionMetadataSQL() string {
 	return "JSON_OBJECT(" + strings.Join(parts, ",") + ")"
 }
 
+func projectCollectionIndexSQL() string {
+	return "JSON_OBJECT(" + strings.Join([]string{
+		"'__collection_index',1",
+		"'collection_id',JSON_EXTRACT(r.payload,'$.collection_id')",
+		"'parent_id',JSON_EXTRACT(r.payload,'$.parent_id')",
+		"'owner_id',JSON_EXTRACT(r.payload,'$.owner_id')",
+		"'status',JSON_EXTRACT(r.payload,'$.status')",
+		"'creator_actor',JSON_EXTRACT(r.payload,'$.creator_actor')",
+		"'content_ids',JSON_EXTRACT(r.payload,'$.items[*].content_id')",
+	}, ",") + ")"
+}
+
 func projectCollectionMetadataRecord(row Record) (Record, error) {
+	if row.Kind == projectCollectionKind {
+		var projected projectCollectionIndex
+		if json.Unmarshal(row.Payload, &projected) != nil {
+			return row, ErrUnavailable
+		}
+		if projected.Marker == 1 {
+			if projected.ContentIDs == nil {
+				projected.ContentIDs = []string{}
+			}
+			row.Payload = marshal(projected)
+			return row, nil
+		}
+		var stored projectCollectionStored
+		if json.Unmarshal(row.Payload, &stored) != nil {
+			return row, ErrUnavailable
+		}
+		contentIDs := make([]string, 0, len(stored.Items))
+		for _, item := range stored.Items {
+			contentIDs = append(contentIDs, item.ContentID)
+		}
+		row.Payload = marshal(projectCollectionIndex{
+			Marker: 1, ID: stored.ID, ParentID: stored.ParentID, Owner: stored.Owner,
+			Status: stored.Status, CreatorActor: stored.CreatorActor, ContentIDs: contentIDs,
+		})
+		return row, nil
+	}
 	if row.Kind != "content" && row.Kind != "version" {
 		return row, nil
 	}

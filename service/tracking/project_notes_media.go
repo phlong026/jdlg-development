@@ -47,11 +47,20 @@ func validateProjectNoteMedia(project ProjectNoteProject, asset Asset, sha256, o
 	if !validID(asset.ID) || asset.URL != projectNoteMediaURL(project.ID, asset.ID) || !validSHA256(sha256) || !validMediaOrigin(origin) {
 		return fail(400, "私人项目媒体标识或校验信息无效")
 	}
-	if len(asset.Title) > 200 || asset.Width < 1 || asset.Width > 20000 || asset.Height < 1 || asset.Height > 20000 {
+	hasImageDimensions := asset.Width >= 1 && asset.Width <= 20000 && asset.Height >= 1 && asset.Height <= 20000
+	validDocument := asset.Kind == "document" && supportedDocumentAsset(asset) && strings.TrimSpace(asset.Title) != ""
+	validMetadata := hasImageDimensions
+	if asset.Kind == "document" {
+		validMetadata = validDocument
+	}
+	if len(asset.Title) > 200 || !validMetadata {
 		return fail(400, "私人项目媒体元数据无效")
 	}
 	allowedImage := asset.MIME == "image/png" || asset.MIME == "image/jpeg" || asset.MIME == "image/gif" || asset.MIME == "image/webp"
 	validType := asset.Kind == "image" && allowedImage || asset.Kind == "video" && asset.MIME == "video/mp4"
+	if asset.Kind == "document" {
+		validType = validDocument
+	}
 	if !validType {
 		return fail(400, "私人项目媒体类型无效")
 	}

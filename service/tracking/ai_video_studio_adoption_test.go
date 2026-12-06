@@ -178,7 +178,7 @@ func TestStudioPlainNoteConvertsPreservesMediaThenSavesFreezesAndReads(t *testin
 	if err != nil || frozen.Body != adopted.Body || len(frozen.Media) != 2 {
 		t.Fatalf("freeze: %+v %v", frozen, err)
 	}
-	share, err := svc.ProjectNoteCreateShare(ctx, scope, frozen.ID, svc.Now().Add(time.Hour), "plain-share-001")
+	share, err := svc.ProjectNoteCreateLiveShare(ctx, scope, frozen.ID, svc.Now().Add(time.Hour), "plain-share-001")
 	if err != nil {
 		t.Fatal(err)
 	}

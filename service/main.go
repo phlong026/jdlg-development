@@ -371,8 +371,8 @@ func main() {
 		log.Printf("检查共享灵石钱包警告: %v（相关付费操作将拒绝）", err)
 	}
 
-	// 12. 初始化加密模块（SM2+SM4）
-	if err := function.InitCrypto(cfg.Server.SM2PrivateKey, cfg.Server.SM2PublicKey, cfg.Server.SM4Key); err != nil {
+	// 12. 初始化加密模块（SM2+SM4+HMAC）
+	if err := function.InitCrypto(cfg.Server.SM2PrivateKey, cfg.Server.SM2PublicKey, cfg.Server.SM4Key, cfg.Server.HMACKey); err != nil {
 		log.Printf("初始化加密模块警告: %v（token 加解密可能无法工作）", err)
 	}
 	// 密钥仍在用代码内置默认值时强警告。不直接拒绝启动：SM4/HMAC 密钥与小程序端共享，
@@ -380,6 +380,10 @@ func main() {
 	if cfg.Server.SM4Key == "" {
 		log.Println("[安全][严重] SM4_KEY 未配置，正在使用可从公开代码推导的内置默认密钥！" +
 			"小程序 token 加解密与请求验签形同虚设。部署前请配置 SM4_KEY 并与小程序端同步切换（见 env.example）。")
+	}
+	if cfg.Server.HMACKey == "" {
+		log.Println("[安全][严重] HMAC_KEY 未配置，正在使用可从公开代码推导的内置默认密钥！" +
+			"请求验签形同虚设。部署前请配置 HMAC_KEY（须与小程序端共享密钥一致）。")
 	}
 
 	// 12.1. 初始化微信支付（证书目录默认 service/certificate，APIv3 密钥可从 certificate/APIv3密钥.md 读取）

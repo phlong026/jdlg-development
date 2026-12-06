@@ -412,3 +412,14 @@ func TestFallbackFiltersUnrelatedLargeScalarObjectsBeforePayloadBudget(t *testin
 		t.Fatalf("matching oversized payload not bounded: %v", e)
 	}
 }
+
+func TestScopedQueryProjectNoteLatestUsesRevisionBeforeTime(t *testing.T) {
+	sql, _ := buildScopedQuery("tenant", projectNoteVersionKind, RecordQuery{
+		Owners: []string{"owner-a"}, Sessions: []string{"project-a"}, ContentIDs: []string{"note-a"},
+		ProjectNoteVersionLatest: true, Descending: true, Limit: 1,
+	}, 1)
+	want := "ORDER BY COALESCE(JSON_EXTRACT(r.payload,'$.revision'),0) DESC,r.occurred_at DESC,BINARY r.record_id DESC LIMIT ?"
+	if !strings.Contains(sql, want) {
+		t.Fatalf("latest project-note SQL lost semantic order: %s", sql)
+	}
+}

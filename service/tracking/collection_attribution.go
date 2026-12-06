@@ -64,18 +64,18 @@ func (s *Service) projectCollectionChild(ctx context.Context, r Repository, id s
 	return collection, nil
 }
 
-func (s *Service) validateProjectCollectionEntryContext(ctx context.Context, r Repository, in EntryInput) (string, error) {
+func (s *Service) validateProjectCollectionEntryContext(ctx context.Context, r Repository, in EntryInput) (collectionOwner, sourceOwner string, err error) {
 	if in.CollectionID == "" && in.CollectionVersion == 0 {
-		return "", nil
+		return "", "", nil
 	}
 	if !validID(in.CollectionID) || in.CollectionVersion < 1 || in.Route != publishedReaderRoute {
-		return "", fail(400, "合集阅读上下文无效")
+		return "", "", fail(400, "合集阅读上下文无效")
 	}
 	collection, err := s.projectCollectionChild(ctx, r, in.CollectionID, in.CollectionVersion, in.Route, in.Content, in.Version)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return collection.Owner, nil
+	return collection.Owner, collectionReferenceOwner(collection.Owner, collection.ReferenceOwners, contentKey(in.Content, in.Version)), nil
 }
 
 func collectionShareMatchesEntry(share Share, in EntryInput) bool {

@@ -14,6 +14,7 @@ import (
 
 type Service struct {
 	MediaObjects MediaObjectStore
+	CoverObjects MediaObjectStore
 	// Projection participants run inside the tracking write transaction.
 	OnNoticeEvent        func(context.Context, NoticeEvent) error
 	OnRemoveNoticeEvents func(context.Context, []string) error
@@ -102,22 +103,30 @@ func (s *Service) available(ctx context.Context, r Repository, route, content st
 		}
 		return nil
 	}
-	if !s.Config.ContentEnabled {
-		return fail(404, "内容不可访问")
-	}
-	if _, e := r.Get("content_revoked", content); e == nil {
-		return fail(404, "内容不可访问")
-	}
-	c, e := decode[Content](r, "version", contentKey(content, version))
-	if e != nil || c.Status != "published" {
-		return fail(404, "内容不可访问")
-	}
-	master, e := decode[Content](r, "content", content)
-	if e != nil || master.Status == "revoked" {
-		return fail(404, "内容不可访问")
-	}
-	return nil
+	_, err := s.availablePublishedSnapshot(r, content, version)
+	return err
 }
+
+func (s *Service) availablePublishedSnapshot(r Repository, content string, version int) (Content, error) {
+	if !s.Config.ContentEnabled {
+		return Content{}, fail(404, "内容不可访问")
+	}
+	if _, err := r.Get("content_revoked", content); err == nil {
+		return Content{}, fail(404, "内容不可访问")
+	} else if !errors.Is(err, ErrNotFound) {
+		return Content{}, err
+	}
+	snapshot, err := decode[Content](r, "version", contentKey(content, version))
+	if err != nil || snapshot.Status != "published" {
+		return Content{}, fail(404, "内容不可访问")
+	}
+	master, err := decode[Content](r, "content", content)
+	if err != nil || master.Status == "revoked" {
+		return Content{}, fail(404, "内容不可访问")
+	}
+	return snapshot, nil
+}
+
 func audit(r Repository, owner, action string, actor int64, target string, now time.Time, detail any) error {
 	return r.Insert(record("audit", opaque(), owner, now, map[string]any{"action": action, "actor": actor, "target": target, "detail": detail, "at": now}))
 }
@@ -195,7 +204,7 @@ func (s *Service) Enter(ctx context.Context, in EntryInput, account int64) (Entr
 		if e := s.available(ctx, r, in.Route, in.Content, in.Version); e != nil {
 			return e
 		}
-		collectionOwner, err := s.validateProjectCollectionEntryContext(ctx, r, in)
+		collectionOwner, sourceOwner, err := s.validateProjectCollectionEntryContext(ctx, r, in)
 		if err != nil {
 			return err
 		}
@@ -210,6 +219,12 @@ func (s *Service) Enter(ctx context.Context, in EntryInput, account int64) (Entr
 				return err
 			}
 			owner = content.Owner
+			if collectionOwner != "" {
+				if sourceOwner != owner {
+					return fail(404, "合集作品不可访问")
+				}
+				owner = collectionOwner
+			}
 			if account > 0 && s.IsContentOperator != nil {
 				self, err = s.IsContentOperator(sourceReadContext(ctx, r), account, owner)
 				if err != nil {
@@ -228,9 +243,6 @@ func (s *Service) Enter(ctx context.Context, in EntryInput, account int64) (Entr
 					return err
 				}
 			}
-		}
-		if collectionOwner != "" && collectionOwner != owner {
-			return fail(404, "合集作品不可访问")
 		}
 		if in.ShareToken != "" {
 			sh, err := decode[Share](r, "share", hash(in.ShareToken))

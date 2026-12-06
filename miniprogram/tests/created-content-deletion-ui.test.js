@@ -57,7 +57,7 @@ test('content deletion ignores old account callbacks and reloads on revision con
 test('all owned deletion surfaces expose a long-press entry', () => {
   const files = [
     ['pages/contentworkbench/content-card.wxml', 'bindlongpress="deleteContentMenu"'],
-    ['pages/projectcollections/projectcollections.wxml', 'bindlongpress="deleteCollectionMenu"'],
+    ['pages/projectcollections/projectcollections.wxml', 'bindtap="openCollectionMore"'],
     ['pages/nativereferences/nativereferences.wxml', 'bindlongpress="referenceDeleteMenu"'],
     ['pages/release/release.wxml', 'bindlongpress="onWorkLongPress"'],
     ['pages/generatehistory/generatehistory.wxml', 'bindlongpress="onLongDelete"'],

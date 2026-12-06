@@ -4,6 +4,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 const parameter_1 = require("../../utils/parameter");
 const virtualpay_1 = require("../../utils/virtualpay");
 const deviceFingerprint_1 = require("../../utils/deviceFingerprint");
+const order_amount_1 = require("../../utils/order-amount");
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 const ORDER_DETAIL_SNAPSHOT_STORAGE_KEY = 'order_detail_snapshot';
 const ORDER_SCENE_TITLE_MAP = {
@@ -20,9 +21,9 @@ Page({
         loadingMore: false,
         // 统计
         totalOrders: 0,
-        totalAmount: '0.00',
+        totalAmount: '0',
         monthOrders: 0,
-        monthAmount: '0.00',
+        monthAmount: '0',
         // 筛选
         currentType: 'all',
         // 分页
@@ -118,9 +119,9 @@ Page({
             });
             this.setData({
                 totalOrders: data.total_orders || 0,
-                totalAmount: this.formatAmount(data.total_amount || 0),
+                totalAmount: (0, order_amount_1.formatOrderStones)(data.total_stones ?? data.total_amount),
                 monthOrders: data.month_orders || 0,
-                monthAmount: this.formatAmount(data.month_amount || 0),
+                monthAmount: (0, order_amount_1.formatOrderStones)(data.month_stones ?? data.month_amount),
             });
         }
         catch (err) {
@@ -186,29 +187,32 @@ Page({
                 });
             });
             const list = (resp.list || []);
-            const mapped = list.map((item, index) => ({
-                id: Number(item.id) > 0 ? Number(item.id) : 0,
-                orderNo: item.order_no || item.orderNo || `ORDER${Date.now()}${index}`,
-                type: item.type || 'consume',
-                orderCategory: item.order_category || '',
-                designerUserId: Number(item.designer_user_id) || 0,
-                typeText: this.getTypeText(item.type),
-                title: this.formatOrderTitle(item.title || item.name || '订单', item.order_category || ''),
-                description: this.formatOrderDescription(item.description || item.desc || ''),
-                amount: item.amount || 0,
-                amountText: this.formatAmount(Math.abs(item.amount || 0)),
-                status: item.status || 'success',
-                statusText: this.getStatusText(item.status),
-                reviewStatus: item.review_status || 'not_applicable',
-                reviewStatusText: this.getReviewStatusText(item.review_status || 'not_applicable'),
-                completedAt: this.formatOrderTime(item.completed_at || ''),
-                canReview: Number(item.id) > 0 && item.status === 'success' && item.review_status === 'pending_review' && Number(item.designer_user_id) > 0,
-                canCancel: item.can_cancel === true,
-                canContinuePay: item.can_continue_pay === true,
-                canDelete: item.can_delete === true,
-                time: this.formatOrderTime(item.created_at || item.time || ''),
-                canAction: Number(item.id) > 0,
-            }));
+            const mapped = list.map((item, index) => {
+                const amount = Number(item.amount_stones ?? item.amount) || 0;
+                return {
+                    id: Number(item.id) > 0 ? Number(item.id) : 0,
+                    orderNo: item.order_no || item.orderNo || `ORDER${Date.now()}${index}`,
+                    type: item.type || 'consume',
+                    orderCategory: item.order_category || '',
+                    designerUserId: Number(item.designer_user_id) || 0,
+                    typeText: this.getTypeText(item.type),
+                    title: this.formatOrderTitle(item.title || item.name || '订单', item.order_category || ''),
+                    description: this.formatOrderDescription(item.description || item.desc || ''),
+                    amount,
+                    amountText: (0, order_amount_1.formatOrderStones)(amount),
+                    status: item.status || 'success',
+                    statusText: this.getStatusText(item.status),
+                    reviewStatus: item.review_status || 'not_applicable',
+                    reviewStatusText: this.getReviewStatusText(item.review_status || 'not_applicable'),
+                    completedAt: this.formatOrderTime(item.completed_at || ''),
+                    canReview: Number(item.id) > 0 && item.status === 'success' && item.review_status === 'pending_review' && Number(item.designer_user_id) > 0,
+                    canCancel: item.can_cancel === true,
+                    canContinuePay: item.can_continue_pay === true,
+                    canDelete: item.can_delete === true,
+                    time: this.formatOrderTime(item.created_at || item.time || ''),
+                    canAction: Number(item.id) > 0,
+                };
+            });
             const newOrders = reset ? mapped : this.data.orders.concat(mapped);
             const hasMore = newOrders.length < (resp.total || 0);
             this.setData({
@@ -258,13 +262,6 @@ Page({
             reviewed: '已评价',
         };
         return map[status] || '暂无';
-    },
-    formatAmount(value) {
-        const amount = Number(value) || 0;
-        const sign = amount < 0 ? '-' : '';
-        const fixedAmount = Math.abs(amount).toFixed(2);
-        const [integerPart, decimalPart] = fixedAmount.split('.');
-        return `${sign}${integerPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${decimalPart}`;
     },
     formatOrderTitle(title, orderCategory) {
         const safeTitle = String(title || '').trim();

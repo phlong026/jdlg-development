@@ -55,6 +55,7 @@ function loadEditor(apiOverrides = {}, wxOverrides = {}, timerOverrides = {}) {
         if (id.includes('ai-stream')) return { startAIStream: options => { aiStreamOptions = options; return { abort() {} }; } };
         if (id.includes('writing-policy')) return require(path.join(__dirname, '../miniprogram/utils/writing-policy.js'));
         if (id.includes('content-presentation')) return require(path.join(__dirname, '../miniprogram/utils/content-presentation.js'));
+        if (id.includes('article-editor')) return require(path.join(__dirname, '../miniprogram/utils/article-editor.js'));
         return { preserveLayoutBody: (_layout, fallback) => fallback, renderArticleDocument: () => [] };
       },
     },
@@ -559,6 +560,7 @@ test('multi-select media uploads serially and batches state updates with failure
   page.chooseMedia();
   assert.equal(mediaChoosers.length, 1, 'chooseMedia 应仍由按钮触发');
   assert.equal(mediaChoosers[0].count, 9, '相册应放开多选（对齐黑谷 9 张）');
+  assert.deepEqual(Array.from(mediaChoosers[0].sizeType), ['original'], '选图必须保留原件供上传与点击查看');
   mediaChoosers[0].success({ type: 'image', tempFiles: [
     { tempFilePath: 'tmp://one.jpg', fileType: 'image' },
     { tempFilePath: 'tmp://two.jpg', fileType: 'image' },
@@ -575,6 +577,97 @@ test('multi-select media uploads serially and batches state updates with failure
   assert.ok(page.data.notice.indexOf('失败') >= 0);
 });
 
+test('image upload keeps the original while using a compressed local thumbnail for display', async () => {
+  const uploads = [];
+  const compressions = [];
+  const { page, imagePreviews } = loadEditor({
+    uploadWorkbenchMedia: async (filePath, _kind, _owner, _rights, _originalName, coverBase64) => {
+      uploads.push({ filePath, coverBase64 });
+      return { media_id: 'image-one', kind: 'image' };
+    },
+  }, {
+    compressImage(options) {
+      compressions.push({ src: options.src, quality: options.quality, compressedWidth: options.compressedWidth, compressedHeight: options.compressedHeight });
+      options.success({ tempFilePath: 'tmp://one-compressed.jpg' });
+    },
+    getImageInfo(options) { options.success({ width: 1920, height: 1200 }); },
+    getFileInfo(options) { options.success({ size: 16 }); },
+    getFileSystemManager() {
+      return { readFile(options) { assert.equal(options.filePath, 'tmp://one-compressed.jpg'); assert.equal(options.encoding, 'base64'); options.success({ data: 'Y29tcHJlc3NlZA==' }); } };
+    },
+  });
+  page.setData({ authorization: { allowed: true }, authorizationLoading: false, presentation: 'gallery', context: { media_upload_configured: true }, owner_id: 'owner-a', rights: 'own', blocks: [], media: [] });
+
+  await page.uploadMediaBatch([{ tempFilePath: 'tmp://one-original.jpg' }], 'image');
+
+  assert.deepEqual(compressions, [{ src: 'tmp://one-original.jpg', quality: 72, compressedWidth: 480, compressedHeight: undefined }]);
+  assert.deepEqual(uploads, [{ filePath: 'tmp://one-original.jpg', coverBase64: 'Y29tcHJlc3NlZA==' }], '一次请求应保存原图并附带压缩预览');
+  assert.equal(page.data.media[0].thumbnail_path, 'tmp://one-compressed.jpg');
+  assert.equal(page.data.media[0].local_path, 'tmp://one-original.jpg');
+  await page.openGalleryImage({ currentTarget: { dataset: { mediaId: 'image-one' } } });
+  assert.equal(imagePreviews[0].current, 'tmp://one-original.jpg', '点击缩略图应查看原图');
+});
+
+test('image upload falls back to the original preview when local compression fails', async () => {
+  let uploads = 0;
+  const { page } = loadEditor({
+    uploadWorkbenchMedia: async (_path, _kind, _owner, _rights, _name, coverBase64) => {
+      uploads += 1;
+      assert.equal(coverBase64, '');
+      return { media_id: 'image-one', kind: 'image' };
+    },
+  }, {
+    compressImage(options) { options.fail({ errMsg: 'compressImage:fail unsupported' }); },
+  });
+  page.setData({ presentation: 'gallery', context: { media_upload_configured: true }, owner_id: 'owner-a', rights: 'own', blocks: [], media: [] });
+
+  await page.uploadMediaBatch([{ tempFilePath: 'tmp://one-original.jpg' }], 'image');
+
+  assert.ok(!page.data.media[0].thumbnail_path);
+  assert.equal(page.data.media[0].local_path, 'tmp://one-original.jpg');
+  assert.equal(page.data.blocks[0].media_id, 'image-one');
+  assert.equal(page.data.error, '');
+  assert.equal(uploads, 1, '压缩失败不得重复上传原图');
+});
+
+test('oversized compressed previews stay local and are omitted from the upload request', async () => {
+  let uploadedCover = 'not-called';
+  const { page } = loadEditor({
+    uploadWorkbenchMedia: async (_path, _kind, _owner, _rights, _name, coverBase64) => {
+      uploadedCover = coverBase64;
+      return { media_id: 'image-large', kind: 'image' };
+    },
+  }, {
+    compressImage(options) { options.success({ tempFilePath: 'tmp://large-compressed.jpg' }); },
+    getFileInfo(options) { options.success({ size: 256 * 1024 + 1 }); },
+    getFileSystemManager() { return { readFile() { throw new Error('超限压缩图不应读入 base64'); } }; },
+  });
+  page.setData({ presentation: 'gallery', context: { media_upload_configured: true }, owner_id: 'owner-a', rights: 'own', blocks: [], media: [] });
+
+  await page.uploadMediaBatch([{ tempFilePath: 'tmp://large-original.jpg' }], 'image');
+
+  assert.equal(uploadedCover, '');
+  assert.equal(page.data.media[0].thumbnail_path, 'tmp://large-compressed.jpg');
+});
+
+test('small images are compressed for transport without being enlarged', async () => {
+  let compression;
+  const { page } = loadEditor({
+    uploadWorkbenchMedia: async () => ({ media_id: 'image-small', kind: 'image' }),
+  }, {
+    getImageInfo(options) { options.success({ width: 320, height: 200 }); },
+    compressImage(options) { compression = options; options.success({ tempFilePath: 'tmp://small-compressed.jpg' }); },
+    getFileInfo(options) { options.success({ size: 10 }); },
+    getFileSystemManager() { return { readFile(options) { options.success({ data: 'c21hbGw=' }); } }; },
+  });
+  page.setData({ presentation: 'gallery', context: { media_upload_configured: true }, owner_id: 'owner-a', rights: 'own', blocks: [], media: [] });
+
+  await page.uploadMediaBatch([{ tempFilePath: 'tmp://small-original.jpg' }], 'image');
+
+  assert.equal(compression.compressedWidth, undefined);
+  assert.equal(compression.compressedHeight, undefined);
+});
+
 test('video chooser consumes the top-level media type and explains service upgrade when needed', async () => {
   const { page, mediaChoosers } = loadEditor();
   page._token = 'session-token';
@@ -583,6 +676,7 @@ test('video chooser consumes the top-level media type and explains service upgra
   let upload;
   page.uploadMediaBatch = (files, type) => { upload = { files, type }; };
   page.chooseMedia();
+  assert.equal(mediaChoosers[0].sizeType, undefined, '纯视频选择不应改变原有参数');
   mediaChoosers[0].success({ type: 'video', tempFiles: [{ tempFilePath: 'tmp://video.mp4', size: 99 }] });
   assert.equal(upload.type, 'video');
   assert.equal(upload.files[0].fileType, undefined, '不得依赖 MediaFile 上不存在的 fileType');
@@ -707,6 +801,37 @@ test('body size validation counts Unicode characters and leaves oversized edits 
   assert.equal(page.data.blocks[0].text, oversized);
 });
 
+test('typing a long gallery body leaves the media cards and repeated keyboard height alone', () => {
+  const { page } = loadEditor();
+  const first = { kind: 'image', media_id: 'image-first', caption: '图注' };
+  const second = { kind: 'image', media_id: 'image-second' };
+  page.setData({ presentation: 'gallery', blocks: [first, second], cover_media_id: first.media_id });
+  const updates = [];
+  const setData = page.setData;
+  page.setData = function (patch) { updates.push(patch); setData.call(this, patch); };
+
+  const text = '长正文\n'.repeat(800) + '尾段原样保留';
+  page.editPostText({ detail: { value: text } });
+  assert.equal(page.data.postText, text);
+  assert.equal(page.data.blocks[0].caption, '图注');
+  assert.equal(page.data.blocks[2].text, text);
+  assert.equal(page.data.cover_media_id, first.media_id);
+  for (const key of ['renderedBlocks', 'imageBlocks', 'videoBlocks']) {
+    assert.equal(Object.hasOwn(updates[0], key), false);
+  }
+
+  page.onEditorKeyboardHeight({ detail: { height: 300 } });
+  page.onEditorKeyboardHeight({ detail: { height: 300 } });
+  assert.equal(updates.filter(patch => patch.keyboardHeight === 300).length, 1);
+  page.onEditorKeyboardHeight({ detail: { height: 0 } });
+  assert.equal(page.data.keyboardHeight, 0);
+
+  // A legacy draft may interleave text and images. Moving the text to the end must refresh media indices.
+  setData.call(page, { blocks: [first, { kind: 'paragraph', text }, second] });
+  page.editPostText({ detail: { value: text+'。' } });
+  assert.equal(page.data.imageBlocks[1].blockIndex, 1);
+});
+
 test('typing keeps the fixed editor dock clear of the keyboard and restores it on return', () => {
   const { page } = loadEditor();
   page.onEditorKeyboardHeight({ detail: { height: 320 } });
@@ -719,13 +844,19 @@ test('typing keeps the fixed editor dock clear of the keyboard and restores it o
 
   const wxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
   assert.match(wxml, /wx:if="\{\{keyboardHeight === 0\}\}" class="editor-actions(?: [^"]+)?"/);
-  const socialInputs = wxml.match(/<textarea class="compact-intro"[^>]+\/>/g);
+  const socialInputs = wxml.match(/<textarea class="compact-intro(?: [^"]+)?"[^>]+\/>/g);
   assert.equal(socialInputs.length, 2);
+  const [galleryBody, videoBody] = socialInputs;
+  assert.match(galleryBody, /class="compact-intro gallery-body-input"/);
+  assert.doesNotMatch(galleryBody, /auto-height/);
+  assert.match(galleryBody, /cursor-spacing="24"/);
+  assert.match(videoBody, /cursor-spacing="140" disable-default-padding auto-height/);
   for (const input of socialInputs) {
-    assert.match(input, /auto-height maxlength="-1"/);
+    assert.match(input, /maxlength="-1"/);
     assert.match(input, /bindkeyboardheightchange="onEditorKeyboardHeight"/);
-    assert.match(input, /cursor-spacing="140" disable-default-padding/);
   }
+  const style = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxss'), 'utf8');
+  assert.match(style, /textarea\.gallery-body-input\s*\{[^}]*\bheight:\s*240rpx/);
   assert.match(wxml, /bindinput="editBlock"[^>]+item.kind === 'quote' \? 10000 : -1/);
 });
 
@@ -841,6 +972,8 @@ test('gallery exposes direct thumbnail actions and video options stay folded', (
   assert.doesNotMatch(editorWxml, /class="editor-gallery"/, '有图后不再占用一屏显示大图编辑区');
   assert.doesNotMatch(editorWxml, /wx:for="\{\{imageBlocks\}\}"[^>]*class="gallery-item"/);
   assert.match(editorStyle, /\.gallery-thumbs/);
+  assert.match(editorWxml, /class="field gallery-tags-field"/);
+  assert.doesNotMatch(editorWxml, />笔记设置</);
   assert.match(editorWxml, /bindtap="openVideoOptions"[^>]*><text>更多选项<\/text>/);
   assert.doesNotMatch(editorWxml, /class="video-layout-card"/);
 });
@@ -1140,7 +1273,7 @@ test('the video options menu reveals only the selected settings section', () => 
 
 test('video settings open from more options and keep tags and ownership', () => {
   const editorWxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
-  assert.match(editorWxml, /wx:if="\{\{presentation !== 'video' \|\| settingsExpanded\}\}" class="settings-card"/);
+  assert.match(editorWxml, /wx:if="\{\{presentation !== 'gallery' && \(presentation !== 'video' \|\| settingsExpanded\)\}\}" class="settings-card"/);
   assert.match(editorWxml, /settingsExpanded[\s\S]*内容归属[\s\S]*>标签</);
   assert.doesNotMatch(editorWxml, /版权来源|版权与归属|自有素材|已获授权|bindchange="setRights"/);
 
@@ -1326,6 +1459,32 @@ test('image upload survives the picker returning after its success callback', as
   assert.equal(page.data.imageBlocks.length, 1);
   assert.equal(page.data.imageBlocks[0].asset.local_path, 'tmp://one.jpg');
   assert.equal(page.data.busy, false);
+  assert.equal(page.data.notice, '', '上传成功不应留下持久成功横幅');
+});
+
+test('gallery hydration uses optimized thumbnails and only downloads originals when opened', async () => {
+  const coverDownloads = [], originalDownloads = [];
+  const { page, imagePreviews } = loadEditor({
+    downloadWorkbenchCover: async id => { coverDownloads.push(id); return `/tmp/${id}-thumb.jpg`; },
+    downloadWorkbenchMedia: async id => { originalDownloads.push(id); return `/tmp/${id}-original.jpg`; },
+  });
+  const images = [
+    { kind: 'image', media_id: 'image-a', caption: '' },
+    { kind: 'image', media_id: 'image-b', caption: '' },
+  ];
+  const media = images.map(image => ({ ...image, local_path: '' }));
+  page._loaded = true;
+  page.setData({ presentation: 'gallery', authorization: { allowed: true }, authorizationLoading: false, blocks: images, media, imageBlocks: images.map((image, blockIndex) => ({ ...image, blockIndex, asset: media[blockIndex] })) });
+
+  await page.hydrateGalleryThumbnails(1, media, new Set(images.map(image => image.media_id)));
+  assert.deepEqual(coverDownloads, ['image-a', 'image-b']);
+  assert.deepEqual(originalDownloads, []);
+  assert.equal(page.data.imageBlocks[0].asset.thumbnail_path, '/tmp/image-a-thumb.jpg');
+
+  await page.openGalleryImage({ currentTarget: { dataset: { mediaId: 'image-b' } } });
+  assert.deepEqual(originalDownloads, ['image-b']);
+  assert.equal(imagePreviews[0].current, '/tmp/image-b-original.jpg');
+  assert.deepEqual(Array.from(imagePreviews[0].urls), ['/tmp/image-b-original.jpg']);
 });
 
 test('image upload ignores results after changing owner or unloading', async () => {
@@ -1552,4 +1711,314 @@ test('holding a gallery image at the edge scrolls without more touch events', ()
   page.finishGalleryDrag({ changedTouches: [{ identifier: 1, clientX: 190, clientY: 135 }] });
   assert.deepEqual(page.data.blocks, images, 'a late drop cannot change the hidden draft');
   assert.deepEqual(scrollRequests, [20, 40, 60]);
+});
+
+function videoCoverFixture({ existing = false, respond, upload, save } = {}) {
+  const samples = [1000, 3500, 6500, 9000].map(time_ms => ({
+    time_ms, jpeg_base64: 'AQID', recommended: time_ms === 3500,
+  }));
+  const writes = [];
+  const { page, token } = loadEditor({
+    videoCoverFrames: respond || (async (_id, _owner, time) => ({
+      duration_ms: 10000,
+      frames: time === undefined ? samples : [{ time_ms: time, jpeg_base64: 'AQID', recommended: false }],
+    })),
+    uploadWorkbenchMedia: upload || (async () => ({ media_id: 'frame-image', kind: 'image' })),
+    saveContent: save || (async () => ({ content_id: 'content-one', revision: 2, version: 0, status: 'draft' })),
+  }, {
+    env: { USER_DATA_PATH: 'wxfile://user' },
+    getFileSystemManager: () => ({
+      writeFile: options => { writes.push(options); options.success(); },
+      unlink: () => {},
+    }),
+  });
+  page.setData({
+    context: { video_cover_frames: true, video_editor_fields: true, presentation_formats: ['video'] },
+    presentation: 'video', title: '庭院方案', owner_id: 'owner-a', rights: 'own',
+    id: existing ? 'content-one' : '', revision: existing ? 1 : 0,
+    cover_media_id: existing ? 'old-cover' : '',
+    media: [{ media_id: 'clip', kind: 'video' }, { media_id: 'old-cover', kind: 'image', local_path: 'old.jpg' }],
+    blocks: [{ kind: 'video', media_id: 'clip' }],
+  });
+  return { page, writes, token, samples };
+}
+
+test('video AI writing waits for the automatic cover to settle', () => {
+  const { page, actionSheets } = loadEditor();
+  page.setData({ presentation: 'video', videoCoverAutoLoading: true });
+  page.chooseVideoAI();
+  assert.equal(actionSheets.length, 0);
+
+  page.setData({ videoCoverAutoLoading: false });
+  page.chooseVideoAI();
+  assert.equal(actionSheets.length, 1);
+});
+
+test('video cover uses the first frame on a new note and uploads only the chosen frame when saving', async () => {
+  const uploads = [], drafts = [];
+  const { page, writes } = videoCoverFixture({
+    upload: async (...args) => { uploads.push(args); return { media_id: 'frame-image', kind: 'image' }; },
+    save: async draft => { drafts.push(draft); return { content_id: 'content-one', revision: 2, version: 0, status: 'draft' }; },
+  });
+  await page.loadVideoCoverCandidates(true);
+  assert.equal(writes.length, 5);
+  assert.equal(page.data.pendingVideoCover.time, 0);
+  assert.equal(uploads.length, 0);
+  await page.openVideoCoverPicker();
+  page.selectVideoCoverFrame({ currentTarget: { dataset: { time: 6500 } } });
+  page.confirmVideoCoverFrame();
+  assert.equal(page.data.pendingVideoCover.time, 6500);
+  await page.saveDraft();
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0][0], writes[2].filePath);
+  assert.equal(drafts[0].cover_media_id, 'frame-image');
+  assert.equal(drafts[0].media_ids.join(','), 'clip');
+  assert.equal(page.data.pendingVideoCover, null);
+  assert.equal(page.draftSignature(), page._savedSignature);
+});
+
+test('existing video cover updates only after confirm and manual seeking matches the returned frame', async () => {
+  const { page } = videoCoverFixture({ existing: true });
+  await page.openVideoCoverPicker();
+  assert.equal(page.data.videoCoverPicker.preview, 'old.jpg');
+  assert.equal(page.data.videoCoverPicker.canConfirm, false);
+  page.showManualVideoCover();
+  await page.seekVideoCoverFrame({ detail: { value: 4200 } });
+  assert.equal(page.data.videoCoverPicker.position, 4200);
+  assert.equal(page.data.cover_media_id, 'old-cover');
+  assert.equal(page.data.pendingVideoCover, null);
+  page.closeVideoCoverPicker();
+  assert.equal(page.data.videoCoverPath, 'old.jpg');
+  await page.openVideoCoverPicker();
+  page.showManualVideoCover();
+  await page.seekVideoCoverFrame({ detail: { value: 5200 } });
+  page.confirmVideoCoverFrame();
+  assert.equal(page.data.pendingVideoCover.time, 5200);
+  assert.equal(page.data.cover_media_id, 'old-cover', '确认后仍需保存才会写入封面编号');
+});
+
+test('late candidate response cannot select a cover for a different video or account', async () => {
+  let finish;
+  const { page, token, samples, writes } = videoCoverFixture({
+    respond: () => new Promise(resolve => { finish = resolve; }),
+  });
+  const load = page.loadVideoCoverCandidates(true);
+  token('another-account');
+  page.setData({ blocks: [{ kind: 'video', media_id: 'another-clip' }] });
+  finish({ duration_ms: 10000, frames: samples });
+  await load;
+  assert.equal(page.data.pendingVideoCover, null);
+  assert.equal(writes.length, 0);
+});
+
+test('a manually selected cover survives a failed save and its upload is reused on retry', async () => {
+  const uploads = [], saves = [];
+  const { page } = videoCoverFixture({
+    upload: async path => { uploads.push(path); return { media_id: 'frame-image', kind: 'image' }; },
+    save: async draft => {
+      saves.push(draft);
+      if (saves.length === 1) throw new Error('网络暂时中断');
+      return { content_id: 'content-one', revision: 2, version: 0, status: 'draft' };
+    },
+  });
+  await page.loadVideoCoverCandidates(true);
+  await page.openVideoCoverPicker();
+  page.showManualVideoCover();
+  await page.seekVideoCoverFrame({ detail: { value: 4200 } });
+  page.confirmVideoCoverFrame();
+  const selected = page.data.pendingVideoCover;
+  assert.equal(selected.time, 4200);
+  await page.saveDraft();
+  assert.equal(page.data.pendingVideoCover, selected);
+  assert.equal(page.data.error, '网络暂时中断');
+  await page.saveDraft();
+  assert.deepEqual(uploads, [selected.path]);
+  assert.equal(saves.length, 2);
+  assert.equal(saves[0].cover_media_id, 'frame-image');
+  assert.deepEqual(saves[1], saves[0]);
+  assert.equal(page.data.cover_media_id, 'frame-image');
+  assert.equal(page.data.pendingVideoCover, null);
+});
+
+test('adding a video from the material library generates candidates for the current draft', async () => {
+  const calls = [];
+  const { page, samples } = videoCoverFixture({
+    respond: async (id, owner, time) => {
+      calls.push([id, owner, time]);
+      return { duration_ms: 10000, frames: time === undefined ? samples : [{ time_ms: time, jpeg_base64: 'AQID' }] };
+    },
+  });
+  page.setData({ blocks: [] });
+  const launch = { token: 'session-token', id: '', signature: page.draftSignature(false), handled: false };
+  await page.receivePickedMedia({ kind: 'media', asset: { kind: 'video', media_id: 'new-clip' } }, launch);
+  await page.loadVideoCoverCandidates();
+  assert.equal(page.data.pendingVideoCover.video, 'new-clip');
+  assert.equal(page.data.pendingVideoCover.time, 0);
+  await page.openVideoCoverPicker();
+  assert.deepEqual(calls, [['new-clip', 'owner-a', undefined], ['new-clip', 'owner-a', 0]]);
+  assert.deepEqual(Array.from(page.data.videoCoverPicker.frames, frame => frame.time), samples.map(frame => frame.time_ms));
+  assert.equal(page.data.videoCoverPicker.frames.find(frame => frame.recommended).time, 3500);
+});
+
+test('replacing the video of an existing note generates candidates without replacing its saved cover', async () => {
+  const { page } = videoCoverFixture({ existing: true });
+  const launch = { token: 'session-token', id: 'content-one', signature: page.draftSignature(false), replaceVideo: true, handled: false };
+  await page.receivePickedMedia({ kind: 'media', asset: { kind: 'video', media_id: 'new-clip' } }, launch);
+  await page.loadVideoCoverCandidates();
+  assert.equal(page.videoCoverSourceID(), 'new-clip');
+  assert.equal(page.data.cover_media_id, 'old-cover');
+  assert.equal(page.data.videoCoverPath, 'old.jpg');
+  assert.equal(page.data.pendingVideoCover, null);
+});
+
+test('manual cover remains available when no automatic thumbnails could be generated', async () => {
+  const { page } = videoCoverFixture({
+    existing: true,
+    respond: async (_id, _owner, time) => ({
+      duration_ms: 10000,
+      frames: time === undefined ? [] : [{ time_ms: time, jpeg_base64: 'AQID', recommended: false }],
+    }),
+  });
+  await page.openVideoCoverPicker();
+  assert.equal(page.data.videoCoverPicker.frames.length, 0);
+  assert.equal(page.data.videoCoverPicker.preview, 'old.jpg');
+  await page.showManualVideoCover();
+  assert.equal(page.data.videoCoverPicker.position, 5000);
+  assert.equal(page.data.videoCoverPicker.canConfirm, true);
+  assert.equal(page.data.pendingVideoCover, null);
+});
+
+test('seven selected photos reserve seven slots, and retry only uploads the failed file in its original slot', async () => {
+  const attempts = [];
+  const requests = [];
+  const { page } = loadEditor({
+    uploadWorkbenchMedia(path, kind, owner, rights, name, cover, onProgress) {
+      attempts.push(path);
+      return new Promise((resolve, reject) => requests.push({ resolve, reject, onProgress }));
+    },
+  });
+  const paths = Array.from({ length: 7 }, (_, i) => '/temp/photo-' + i + '.jpg');
+  page.setData({ presentation: 'gallery', title: '庭院', owner_id: 'owner-a', blocks: [] });
+  const upload = page.uploadMediaBatch(paths.map(tempFilePath => ({ tempFilePath })), 'image');
+  assert.deepEqual(Array.from(page.data.galleryUploadSlots, row => row.path), paths);
+  for (let i = 0; i < 7; i++) {
+    requests[i].onProgress(42);
+    assert.equal(page.data.galleryUploadSlots[i].progress, 42);
+    if (i === 2) requests[i].reject(new Error('网络中断'));
+    else requests[i].resolve({ kind: 'image', media_id: 'image-' + i });
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await upload;
+  const failed = page.data.galleryUploadSlots[2];
+  assert.equal(failed.state, 'failed');
+  assert.match(failed.error, /网络中断/);
+  assert.equal(page.draftInput(), null, '不能静默丢弃失败的图片');
+  const event = { currentTarget: { dataset: { key: failed.key } } };
+  const retry = page.retryGalleryUpload(event);
+  page.retryGalleryUpload(event);
+  assert.deepEqual(attempts, paths.concat(paths[2]));
+  requests[7].resolve({ kind: 'image', media_id: 'image-2' });
+  await retry;
+  assert.equal(page.data.galleryUploadSlots.length, 0);
+  assert.deepEqual(Array.from(page.draftInput().draft.media_ids), paths.map((_, i) => 'image-' + i));
+});
+
+test('gallery tags add and remove individual topics, preserve internal spaces and reject duplicates', () => {
+  const { page, toasts } = loadEditor();
+  page.setData({ presentation: 'gallery', title: '庭院', owner_id: 'owner-a', blocks: [{ kind: 'image', media_id: 'image-one' }] });
+  for (const value of ['现代 简约', '庭院', '庭院']) {
+    page.openGalleryTagInput();
+    page.editGalleryTag({ detail: { value } });
+    page.addGalleryTag();
+  }
+  assert.deepEqual(Array.from(page.draftInput().draft.tags), ['现代 简约', '庭院']);
+  assert.match(toasts.at(-1).title, /已有|已添加|重复|已存在/);
+  page.removeGalleryTag({ currentTarget: { dataset: { index: 0 } } });
+  assert.deepEqual(Array.from(page.draftInput().draft.tags), ['庭院']);
+});
+
+test('removing an unsuccessful upload retains the successful pictures', async () => {
+  const { page } = loadEditor({ uploadWorkbenchMedia: async path => {
+    if (path === '/bad.jpg') throw new Error('格式不支持');
+    return { kind: 'image', media_id: 'good' };
+  } });
+  page.setData({ presentation: 'gallery', title: '庭院', owner_id: 'owner-a', blocks: [] });
+  await page.uploadMediaBatch([{ tempFilePath: '/bad.jpg' }, { tempFilePath: '/ok.jpg' }], 'image');
+  page.removeGalleryUpload({ currentTarget: { dataset: { key: page.data.galleryUploadSlots[0].key } } });
+  assert.deepEqual(Array.from(page.draftInput().draft.media_ids), ['good']);
+});
+
+test('a gallery with an unsuccessful new photo cannot publish an older preview checkpoint', async () => {
+  let published = 0;
+  const { page } = loadEditor({
+    uploadWorkbenchMedia: async () => { throw new Error('网络中断'); },
+    publishContent: async () => { published++; return {}; },
+  });
+  page.setData({ id: 'existing', owner_id: 'owner-a', title: '原稿', presentation: 'gallery', blocks: [{ kind: 'image', media_id: 'existing-image' }] });
+  page._directPublishCheckpoint = { token: page._token, id: page.data.id, revision: page.data.revision, signature: page.draftSignature(), previewToken: 'old' };
+  await page.uploadMediaBatch([{ tempFilePath: '/new.jpg' }], 'image');
+  await page.publish();
+  assert.equal(published, 0);
+  assert.match(page.data.error, /重试或移除/);
+});
+
+test('gallery upload stops the whole queue when workbench access is revoked', async () => {
+  const calls = [];
+  const { page } = loadEditor({ uploadWorkbenchMedia: async path => {
+    calls.push(path);
+    throw Object.assign(new Error('已失去素材权限'), { statusCode: 403 });
+  } });
+  page.setData({ presentation: 'gallery', owner_id: 'owner-a', authorization: { allowed: true }, authorizationLoading: false });
+  await page.uploadMediaBatch([{ tempFilePath: '/one.jpg' }, { tempFilePath: '/two.jpg' }], 'image');
+  assert.deepEqual(calls, ['/one.jpg']);
+  assert.equal(page.data.denied, true);
+  assert.equal(page.data.galleryUploadSlots.length, 0);
+});
+
+test('a lost first gallery draft response can be retried from save, preview or publish without creating another note', async () => {
+  for (const action of ['saveDraft', 'saveAndPreview', 'publish']) {
+    let sequence = 0;
+    const requests = [], records = new Map();
+    const { page } = loadEditor({
+      mutationKey: prefix => prefix + '-' + (++sequence),
+      saveContent: async (draft, id) => {
+        requests.push({ id, key: draft.idempotency_key });
+        const key = draft.idempotency_key || 'unkeyed-' + requests.length;
+        if (!records.has(key)) records.set(key, { content_id: 'note-' + (records.size + 1), revision: 1, version: 0, status: 'draft' });
+        if (requests.length === 1) throw new Error('创建响应丢失');
+        return records.get(key);
+      },
+      publishContent: async id => ({ content: { content_id: id, revision: 2, version: 1, status: 'published' } }),
+    }, {}, { setTimeout() {} });
+    page.setData({ title: '庭院', owner_id: 'owner-a', presentation: 'gallery', blocks: [{ kind: 'image', media_id: 'one' }] });
+    await page.saveDraft();
+    assert.equal(page.data.id, '');
+    await page[action]();
+    assert.equal(records.size, 1, action);
+    assert.ok(requests[0].key);
+    assert.equal(requests[1].key, requests[0].key);
+    assert.equal(page.data.id, 'note-1');
+  }
+});
+
+test('a changed first-save payload, owner or account gets a new create key and a known note is patched without it', async () => {
+  let n = 0;
+  const keys = [];
+  const { page, token } = loadEditor({
+    mutationKey: prefix => prefix + '-' + (++n),
+    saveContent: async (draft, id) => {
+      keys.push(draft.idempotency_key);
+      if (!id) throw new Error('超时');
+      return { content_id: id, revision: 2, version: 0, status: 'draft' };
+    },
+  });
+  page.setData({ title: '庭院', owner_id: 'owner-a', presentation: 'gallery', blocks: [{ kind: 'image', media_id: 'one' }] });
+  await page.saveDraft();
+  page.setData({ title: '新方案' }); await page.saveDraft();
+  page.setData({ owner_id: 'owner-b' }); await page.saveDraft();
+  token('second-token'); page._token = 'second-token'; await page.saveDraft();
+  assert.ok(keys.slice(0, 4).every(Boolean));
+  assert.equal(new Set(keys.slice(0, 4)).size, 4);
+  page.setData({ id: 'known-note', revision: 1 }); await page.saveDraft();
+  assert.equal(keys[4], undefined);
 });

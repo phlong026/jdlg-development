@@ -211,6 +211,16 @@ func TestProjectCollectionContextRejectsUnlistedAndRevokedContinuation(t *testin
 	}
 }
 
+type countingCollectionRecords struct {
+	Repository
+	gets map[string]int
+}
+
+func (r countingCollectionRecords) Get(kind, id string) (Record, error) {
+	r.gets[kind]++
+	return r.Repository.Get(kind, id)
+}
+
 func TestProjectCollectionContentAndMediaReadsRevalidateCollectionContext(t *testing.T) {
 	s, scope := fixture(t)
 	scope.Actor = 42
@@ -245,6 +255,14 @@ func TestProjectCollectionContentAndMediaReadsRevalidateCollectionContext(t *tes
 		t.Fatal(err)
 	}
 
+	gets := map[string]int{}
+	err = s.readTransaction(ctx, func(r Repository) error {
+		_, e := s.projectCollectionItemContent(countingCollectionRecords{r, gets}, collection.ID, published.Version, 0)
+		return e
+	})
+	if err != nil || gets[projectCollectionKind] != 1 || gets[projectCollectionVersionKind] != 1 || gets["version"] != 1 {
+		t.Fatalf("expected one read per authorized snapshot: gets=%v err=%v", gets, err)
+	}
 	read, err := s.ReadPublishedProjectCollectionItemContent(ctx, collection.ID, published.Version, 0)
 	if err != nil || read.Cover == nil || !strings.Contains(read.Cover.URL, "/project-collections/"+collection.ID+"/") || len(read.Media) != 1 || read.Media[0].URL != read.Cover.URL {
 		t.Fatalf("content=%+v err=%v", read, err)

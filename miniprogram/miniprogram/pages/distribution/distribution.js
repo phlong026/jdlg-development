@@ -519,6 +519,17 @@ Page({
                 wx.showToast({ title: '页面打开失败，请重试', icon: 'none' });
             } });
     },
+    onWorkImageTap(e) {
+        const image = e.currentTarget.dataset.image;
+        if (!image)
+            return;
+        wx.previewImage({
+            current: image,
+            urls: [image],
+            showmenu: false,
+            fail: () => wx.showToast({ title: '图片预览失败，请重试', icon: 'none' }),
+        });
+    },
     onWorkTap(e) {
         const id = Number(e.currentTarget.dataset.id);
         const userId = Number(e.currentTarget.dataset.userId);

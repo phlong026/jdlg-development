@@ -198,3 +198,20 @@ test('uncertain note adoption keeps its original target and is isolated by accou
   storage.set('token', 'account-a'); storage.set('userInfo', { id: 1001 });
   assert.equal(api.pendingAdoption('project-note', 'media-a').draft_instance_id, pending.draft_instance_id);
 });
+
+test('upload preserves signed multipart data and reports a non-JSON proxy size error', async () => {
+  let request;
+  const module = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../miniprogram/utils/ai-video-studio-api.js'), 'utf8'), {
+    module,
+    require: () => ({ generateRequestParams: (_token, data, requestPath) => ({ data, requestPath }), paramsToHeaders: value => value }),
+    wx: { getStorageSync: () => 'test-account', uploadFile(options) { request = options; } },
+  });
+  const operation = module.exports.uploadMedia('/audio/local', undefined, { type: 'audio', name: '手机录音.m4a' });
+  assert.deepEqual(JSON.parse(JSON.stringify(request.formData)), { rights: 'own', media_type: 'audio', original_name: '手机录音.m4a' });
+  assert.deepEqual(JSON.parse(JSON.stringify(request.header.data)), {});
+  assert.equal(request.header.requestPath, '/api/v1/miniprogram/ai-video-studio/media/uploads');
+  assert.equal(request.header['Content-Type'], undefined);
+  request.success({ statusCode: 413, data: '<html>413 Request Entity Too Large</html>' });
+  await assert.rejects(operation.promise, error => error.statusCode === 413 && /50 MB/.test(error.message));
+});
