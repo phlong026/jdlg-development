@@ -77,17 +77,35 @@ func projectNoteHasActiveLiveShare(r Repository, project ProjectNoteProject, not
 }
 
 func projectNoteLiveVersionIDAtShareCreation(r Repository, project ProjectNoteProject, version ProjectNoteVersion) (string, error) {
-	if project.CurrentVersionID == "" {
-		return version.ID, nil
-	}
-	current, err := projectNoteRequired[ProjectNoteVersion](r, projectNoteVersionKind, project.CurrentVersionID, "项目笔记版本不存在")
-	if err != nil || current.ProjectID != project.ID {
+	latest, err := projectNoteLatestFrozenVersionForNote(r, project, version.NoteID)
+	if err != nil {
 		return "", err
 	}
-	if current.NoteID == version.NoteID && current.Revision >= version.Revision {
-		return current.ID, nil
+	return latest.ID, nil
+}
+
+func projectNoteLatestFrozenVersionForNote(r Repository, project ProjectNoteProject, noteID string) (ProjectNoteVersion, error) {
+	rows, err := pageRecords(r, projectNoteVersionKind, RecordQuery{Owners: []string{project.Owner}, Sessions: []string{project.ID}, Content: noteID, Limit: 102})
+	if err != nil {
+		return ProjectNoteVersion{}, err
 	}
-	return version.ID, nil
+	if len(rows) == 0 {
+		return ProjectNoteVersion{}, fail(404, "项目笔记版本不存在")
+	}
+	if len(rows) > 101 {
+		return ProjectNoteVersion{}, ErrQueryTooLarge
+	}
+	var latest ProjectNoteVersion
+	for _, row := range rows {
+		var version ProjectNoteVersion
+		if err = json.Unmarshal(row.Payload, &version); err != nil || version.ProjectID != project.ID || version.NoteID != noteID {
+			return ProjectNoteVersion{}, ErrUnavailable
+		}
+		if latest.ID == "" || version.Revision > latest.Revision {
+			latest = version
+		}
+	}
+	return latest, nil
 }
 
 func projectNoteLatestLiveVersion(r Repository, project ProjectNoteProject, share ProjectNoteShare) (ProjectNoteVersion, error) {
@@ -116,6 +134,8 @@ func projectNoteRequiredVersion(r Repository, project ProjectNoteProject, versio
 	if version.ProjectID != project.ID || version.NoteID == "" {
 		return ErrUnavailable
 	}
-	*out = version
+	if out != nil {
+		*out = version
+	}
 	return nil
 }

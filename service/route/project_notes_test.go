@@ -594,7 +594,15 @@ func TestProjectNoteRoutesSeparateManagerAndInvitedAccount(t *testing.T) {
 		t.Fatal(feedback.Code, feedback.Body.String())
 	}
 	feedbackValue := projectNoteData[tracking.ProjectNoteFeedback](t, feedback)
-	confirmation := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{"idempotency_key": "confirm-route-1"})
+	missingVersion := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{"idempotency_key": "confirm-route-missing-version"})
+	if missingVersion.Code != http.StatusBadRequest {
+		t.Fatalf("confirm without version = %d %s", missingVersion.Code, missingVersion.Body.String())
+	}
+	staleVersion := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{"idempotency_key": "confirm-route-stale-version", "version_id": "stale-version-000001"})
+	if staleVersion.Code != http.StatusConflict {
+		t.Fatalf("stale confirm = %d %s", staleVersion.Code, staleVersion.Body.String())
+	}
+	confirmation := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/confirm", map[string]any{"idempotency_key": "confirm-route-1", "version_id": version.ID})
 	if confirmation.Code != http.StatusOK {
 		t.Fatal(confirmation.Code, confirmation.Body.String())
 	}
@@ -654,7 +662,7 @@ func TestProjectNoteDetailAddsPresentationOnlyForAuthorizedProjectRecords(t *tes
 	if err := svc.ProjectNoteSetConfirmer(context.Background(), *scope, project.ID, 101); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ProjectNoteConfirmShare(context.Background(), share.Token, 101, "presentation-confirm"); err != nil {
+	if _, err := svc.ProjectNoteConfirmShare(context.Background(), share.Token, 101, "presentation-confirm", share.VersionID); err != nil {
 		t.Fatal(err)
 	}
 	rec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/projects/"+project.ID, nil)

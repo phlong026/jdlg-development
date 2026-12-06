@@ -1135,6 +1135,14 @@ func (s *Service) ProjectNoteSaveNote(ctx context.Context, scope Scope, noteID s
 			return err
 		}
 		if !hasCurrent || current.NoteID != note.ID {
+			hasLiveShare, err := projectNoteHasActiveLiveShare(r, project, note.ID, s.Now())
+			if err != nil {
+				return err
+			}
+			if hasLiveShare {
+				_, err = s.projectNoteFreezeVersionIn(r, scope, note.ID, note.Revision)
+				return err
+			}
 			return nil
 		}
 		project.CurrentVersionID = current.ID
@@ -1637,12 +1645,12 @@ func (s *Service) projectNoteOpenNoticeIn(ctx context.Context, r Repository, not
 		return false, "", nil
 	}
 	var actor, sharer int64
-	var shareID, versionID, projectID, title string
+	var shareID, noteID, versionID, projectID, title string
 	var revision int
 	view, err := decode[ProjectNoteViewFact](r, projectNoteViewKind, notice.ID)
 	switch {
 	case err == nil:
-		actor, sharer, shareID, versionID, projectID, title, revision = view.ActorID, view.SharerID, view.ShareID, view.VersionID, view.ProjectID, view.Title, view.Revision
+		actor, sharer, shareID, noteID, versionID, projectID, title, revision = view.ActorID, view.SharerID, view.ShareID, view.NoteID, view.VersionID, view.ProjectID, view.Title, view.Revision
 		if !view.Notify {
 			return false, "", nil
 		}
@@ -1654,7 +1662,7 @@ func (s *Service) projectNoteOpenNoticeIn(ctx context.Context, r Repository, not
 		if err != nil {
 			return false, "", err
 		}
-		actor, sharer, shareID, versionID, projectID = opened.ActorID, opened.ActualSharerID, opened.ShareID, opened.VersionID, opened.ProjectID
+		actor, sharer, shareID, noteID, versionID, projectID = opened.ActorID, opened.ActualSharerID, opened.ShareID, opened.NoteID, opened.VersionID, opened.ProjectID
 		if !opened.Notify {
 			return false, "", nil
 		}
@@ -1678,7 +1686,29 @@ func (s *Service) projectNoteOpenNoticeIn(ctx context.Context, r Repository, not
 	_, share, err := projectNoteShareByID(r, notice.Owner, shareID)
 	switch {
 	case err == nil:
-		if share.Revoked || !s.Now().Before(share.ExpiresAt) || share.SharerID != recipient || share.VersionID != versionID || share.ProjectID != projectID {
+		if share.Revoked || !s.Now().Before(share.ExpiresAt) || share.SharerID != recipient || share.ProjectID != projectID {
+			return false, "", nil
+		}
+		if share.Live {
+			// A live link follows its note's latest version, so the receipt is matched by
+			// note and its version only has to still exist.
+			if share.NoteID == "" || noteID != share.NoteID {
+				return false, "", nil
+			}
+			project, err := projectNoteLoadProject(r, projectID)
+			if err != nil {
+				if projectNoteMissing(err) {
+					return false, "", nil
+				}
+				return false, "", err
+			}
+			if err := projectNoteRequiredVersion(r, project, versionID, nil); err != nil {
+				if projectNoteMissing(err) {
+					return false, "", nil
+				}
+				return false, "", err
+			}
+		} else if share.VersionID != versionID {
 			return false, "", nil
 		}
 	case projectNoteMissing(err):
@@ -1857,15 +1887,18 @@ func (s *Service) projectNoteMarkCurrentVersionConfirmed(r Repository, project P
 	return r.Put(projectNoteRecord(projectNoteProjectKind, project.ID, project.Owner, at, project, projectNoteActorKey(project.DesignerID), "", project.ID, ""))
 }
 
-func (s *Service) ProjectNoteConfirmShare(ctx context.Context, token string, actor int64, key string) (ProjectNoteConfirmation, error) {
+func (s *Service) ProjectNoteConfirmShare(ctx context.Context, token string, actor int64, key, expectedVersionID string) (ProjectNoteConfirmation, error) {
 	var out ProjectNoteConfirmation
-	if !validID(key) {
-		return out, fail(400, "确认幂等标识无效")
+	if !validID(key) || !validID(expectedVersionID) {
+		return out, fail(400, "确认幂等标识或版本标识无效")
 	}
 	err := s.transaction(ctx, func(r Repository) error {
 		view, _, err := s.projectNoteReadShareIn(ctx, r, token, actor)
 		if err != nil {
 			return err
+		}
+		if view.Version.ID != expectedVersionID {
+			return fail(409, "方案版本已更新，请重新打开后再确认")
 		}
 		if view.Project.ConfirmerID != actor {
 			return fail(403, "仅指定业主可确认方案")

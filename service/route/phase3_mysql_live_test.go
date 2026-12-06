@@ -688,7 +688,7 @@ func exerciseProjectNoteMySQLLifecycle(t *testing.T, ctx context.Context, db *sq
 	if _, err = svc.ProjectNoteResolveFeedback(ctx, scope, feedback.ID, "设计师已处理", "mysql-private-resolve-v1"); err != nil {
 		t.Fatal(err)
 	}
-	confirmedV1, err := svc.ProjectNoteConfirmShare(ctx, share1.Token, ownerA, "mysql-private-confirm-a-v1")
+	confirmedV1, err := svc.ProjectNoteConfirmShare(ctx, share1.Token, ownerA, "mysql-private-confirm-a-v1", v1.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -708,14 +708,14 @@ func exerciseProjectNoteMySQLLifecycle(t *testing.T, ctx context.Context, db *sq
 	if err = svc.ProjectNoteSetConfirmer(ctx, scope, project.ID, ownerB); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = svc.ProjectNoteConfirmShare(ctx, share1.Token, ownerB, "mysql-private-confirm-b-v1"); err == nil {
+	if _, err = svc.ProjectNoteConfirmShare(ctx, share1.Token, ownerB, "mysql-private-confirm-b-v1", v1.ID); err == nil {
 		t.Fatal("changed confirmer created a second confirmation for fixed version one")
 	}
 	v1View, err := svc.ProjectNoteReadShare(ctx, share1.Token, ownerB)
 	if err != nil || v1View.Version.ID != v1.ID || v1View.Version.Body != v1.Body || v1View.Confirmation == nil || v1View.Confirmation.ID != confirmedV1.ID {
 		t.Fatalf("fixed version changed after note update: version=%s body=%q confirmation=%+v err=%v", v1View.Version.ID, v1View.Version.Body, v1View.Confirmation, err)
 	}
-	confirmedV2, err := svc.ProjectNoteConfirmShare(ctx, share2.Token, ownerB, "mysql-private-confirm-b-v2")
+	confirmedV2, err := svc.ProjectNoteConfirmShare(ctx, share2.Token, ownerB, "mysql-private-confirm-b-v2", v2.ID)
 	if err != nil || confirmedV2.VersionID != v2.ID {
 		t.Fatalf("designated owner could not confirm version two: %+v err=%v", confirmedV2, err)
 	}
