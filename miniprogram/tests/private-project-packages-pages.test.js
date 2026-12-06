@@ -278,6 +278,25 @@ test('package feedback retries one key and does not erase text typed while savin
   assert.equal(page.data.feedbackText, '请求期间新输入');
 });
 
+test('package directory is silent and each displayed historical version has one named view', async () => {
+  const viewed = [], acknowledged = [];
+  const page = pageHarness('projectpackageview', {
+    getSharedProjectPackage: async () => ({ delivery: { delivery_id: 'delivery-one' }, items: [] }),
+    getSharedProjectPackageVersion: async (_token, id) => ({ version: { version_id: id, body_format: 'plain', body: id + '正文', media: [] } }),
+    recordSharedProjectPackageView: async (_token, id) => { viewed.push([id, page.data.versionView.version.body]); },
+    acknowledgeSharedProjectPackage: async () => acknowledged.push(true),
+  }, { getStorageSync: key => key === 'token' ? 'session-token' : key === 'userInfo' ? { id: 101 } : '' });
+  page.onLoad({ pps: 'package-token' }); await page.onShow();
+  assert.deepEqual(viewed, []);
+  const open = id => page.openVersion({ currentTarget: { dataset: { id } } });
+  await open('version-one'); page.handleBack(); await open('version-one');
+  await open('version-two');
+  assert.deepEqual(viewed, [['version-one', 'version-one正文'], ['version-two', 'version-two正文']]);
+  assert.deepEqual(acknowledged, []);
+  await page.acknowledgeRead();
+  assert.deepEqual(acknowledged, [true]);
+});
+
 test('package receipts are independent per version and confirmation retry keeps one key', async () => {
   const receipts = [], confirmationKeys = [];
   const page = pageHarness('projectpackageview', {

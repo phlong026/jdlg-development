@@ -27,9 +27,7 @@
 - `ProjectPackageRead`
   - 目录读取必须同时满足：令牌有效、交付未撤回且未过期、设计师项目授权仍有效、账号在本次白名单、账号仍是当前有效项目成员。
   - 有链接但未入选的其他项目成员不能读取。
-- `ProjectPackageViewDirectory`
-  - 用户已确认头像和昵称且目录实际展示后，记录一次具名目录查看。
-  - 目录事件只关联项目和本次交付，不伪造 `note_id` 或 `version_id`，不代表逐篇打开。
+  - 读取目录只返回交付清单。
 - `ProjectPackageRevoke`
   - 撤回后原链接立即失效。
 
@@ -41,8 +39,8 @@
   - 反馈、处理结果和确认记录继续按精确版本聚合。
 - `ProjectPackageViewVersion`
   - 用户从目录单独打开一个固定版本正文后，记录该精确版本的具名查看。
-  - 与目录查看是两个独立事件；两者均不写入主动阅读回执，不自动确认方案。
-  - 版本查看向发出资料包的账号发出查看提醒（复用 `project_note_open`），目录查看不提醒；规则见 `private-project-notes.md` 的「浏览记录、提醒与隐私删除」。
+  - 主动阅读回执与确认方案仍由各自的操作提交。
+  - 版本查看向发出资料包的账号发出查看提醒（复用 `project_note_open`）。投递前重新核对交付接收名单和成员资格。
 - `ProjectPackageReadVersionMedia`
   - 只允许读取该固定版本快照中已有的封面、图片或视频。
 - `ProjectPackageAddFeedback`
@@ -81,9 +79,8 @@
 | POST | `/api/v1/miniprogram/project-notes/package-deliveries/:id/revoke` | `ProjectPackageRevoke` |
 | GET | `/api/v1/miniprogram/project-notes/projects/:project_id/package-history` | `ProjectPackageGetHistory` |
 | GET | `/api/v1/miniprogram/project-packages/shared/:token` | `ProjectPackageRead` |
-| POST | `/api/v1/miniprogram/project-packages/shared/:token/views` | `ProjectPackageViewDirectory`，body: `{event_id, profile_confirmed: true}` |
 | GET | `/api/v1/miniprogram/project-packages/shared/:token/versions/:version_id` | `ProjectPackageReadVersion` |
-| POST | `/api/v1/miniprogram/project-packages/shared/:token/versions/:version_id/views` | `ProjectPackageViewVersion`，body: `{event_id, profile_confirmed: true}` |
+| POST | `/api/v1/miniprogram/project-packages/shared/:token/versions/:version_id/views` | `ProjectPackageViewVersion`，请求字段为 `{event_id, actor_id, profile_confirmed: true}`。`actor_id` 必须与当前登录账号相同 |
 | GET | `/api/v1/miniprogram/project-packages/shared/:token/versions/:version_id/media/:media_id` | `ProjectPackageReadVersionMedia` |
 | POST | `/api/v1/miniprogram/project-packages/shared/:token/versions/:version_id/media/:media_id/playback` | 返回 `{url, expires_at}` 短时视频播放地址，逐请求复核固定版本权限 |
 | POST | `/api/v1/miniprogram/project-packages/shared/:token/versions/:version_id/feedback` | `ProjectPackageAddFeedback` |

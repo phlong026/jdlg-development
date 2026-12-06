@@ -18,6 +18,8 @@ type MyProjectCustomerActivity struct {
 	ProjectID   string    `json:"project_id"`
 	ProjectName string    `json:"project_name"`
 	Kind        string    `json:"kind"`
+	VersionID   string    `json:"version_id,omitempty"`
+	Revision    int       `json:"revision,omitempty"`
 	At          time.Time `json:"occurred_at"`
 }
 
@@ -33,7 +35,7 @@ func (s *Service) myProjectCustomerActivities(ctx context.Context, r Repository,
 	projects := map[string]ProjectNoteProject{}
 	denied := map[string]bool{}
 	truncated := false
-	for _, kind := range []string{projectNoteOpenKind, projectNoteFeedbackKind, projectNoteConfirmKind} {
+	for _, kind := range []string{projectNoteViewKind, projectNoteOpenKind, projectNoteFeedbackKind, projectNoteConfirmKind} {
 		query := RecordQuery{ProjectDesigner: actor, Owners: permittedOwners(scope, f.Owner), AtFrom: f.Start, AtBefore: f.End, AtThrough: f.AsOf, Descending: true, Limit: myProjectActivityLimit + 1}
 		if f.Visitor != "" {
 			query.VisitorKeys = []string{f.Visitor}
@@ -53,11 +55,16 @@ func (s *Service) myProjectCustomerActivities(ctx context.Context, r Repository,
 			}
 			var fact struct {
 				ProjectID string `json:"project_id"`
+				VersionID string `json:"version_id"`
+				Revision  int    `json:"revision"`
 				Actor     int64  `json:"actor_id"`
 				Confirmer int64  `json:"confirmer_id"`
 			}
 			if json.Unmarshal(row.Payload, &fact) != nil {
 				return nil, false, ErrUnavailable
+			}
+			if kind == projectNoteViewKind && fact.VersionID == "" {
+				continue // Old directory facts never represent displayed content.
 			}
 			customer := fact.Actor
 			if kind == projectNoteConfirmKind {
@@ -100,7 +107,11 @@ func (s *Service) myProjectCustomerActivities(ctx context.Context, r Repository,
 			} else if !errors.Is(err, ErrNotFound) {
 				return nil, false, err
 			}
-			out[key] = append(out[key], MyProjectCustomerActivity{ID: row.ID, ProjectID: project.ID, ProjectName: project.Name, Kind: kind, At: row.At})
+			activity := MyProjectCustomerActivity{ID: row.ID, ProjectID: project.ID, ProjectName: project.Name, Kind: kind, At: row.At}
+			if kind == projectNoteViewKind {
+				activity.VersionID, activity.Revision = fact.VersionID, fact.Revision
+			}
+			out[key] = append(out[key], activity)
 		}
 	}
 	// A trusted association is a separate fact, never a fabricated page view.

@@ -1784,6 +1784,9 @@ func (s *Service) projectNoteOpenNoticeIn(ctx context.Context, r Repository, not
 		if projectErr != nil {
 			return false, "", projectErr
 		}
+		if project.Owner != notice.Owner || project.DesignerID != recipient {
+			return false, "", nil
+		}
 		shareNoteID, noteErr := projectNoteResolveLegacyShareNote(r, project, share.ProjectNoteShare)
 		if projectNoteMissing(noteErr) {
 			return false, "", nil
@@ -1838,10 +1841,30 @@ func (s *Service) projectNoteOpenNoticeIn(ctx context.Context, r Repository, not
 		if delivery.Revoked || !s.Now().Before(delivery.ExpiresAt) || delivery.SharerID != recipient || delivery.ProjectID != projectID || !projectPackageHasVersion(delivery.Items, versionID) {
 			return false, "", nil
 		}
+		if !projectPackageRecipient(delivery.RecipientIDs, actor) {
+			return false, "", nil
+		}
+		if _, memberErr := projectNoteLoadMember(r, projectID, actor); memberErr != nil {
+			var denied *Error
+			if errors.As(memberErr, &denied) && denied.Status == 403 {
+				return false, "", nil
+			}
+			return false, "", memberErr
+		}
+		version, versionErr := projectNoteRequired[ProjectNoteVersion](r, projectNoteVersionKind, versionID, "固定版本不存在")
+		if projectNoteMissing(versionErr) {
+			return false, "", nil
+		}
+		if versionErr != nil {
+			return false, "", versionErr
+		}
+		if version.ProjectID != projectID || version.NoteID != noteID {
+			return false, "", nil
+		}
 	default:
 		return false, "", err
 	}
-	open, err := s.projectNoteNoticeProjectOpen(ctx, r, projectID, notice.Owner)
+	open, err := s.projectNoteNoticeProjectOpen(ctx, r, projectID, notice.Owner, recipient)
 	if !open {
 		return false, "", err
 	}
@@ -1858,7 +1881,7 @@ func projectNoteMissing(err error) bool {
 
 // projectNoteNoticeProjectOpen rechecks that the project still belongs to the
 // notice's owner and that its designer grant still holds.
-func (s *Service) projectNoteNoticeProjectOpen(ctx context.Context, r Repository, projectID, owner string) (bool, error) {
+func (s *Service) projectNoteNoticeProjectOpen(ctx context.Context, r Repository, projectID, owner string, designer int64) (bool, error) {
 	project, err := projectNoteLoadProject(r, projectID)
 	if projectNoteMissing(err) {
 		return false, nil
@@ -1866,7 +1889,7 @@ func (s *Service) projectNoteNoticeProjectOpen(ctx context.Context, r Repository
 	if err != nil {
 		return false, err
 	}
-	if project.Owner != owner {
+	if project.Owner != owner || project.DesignerID != designer {
 		return false, nil
 	}
 	if err = s.projectNoteGrant(ctx, r, project); err != nil {

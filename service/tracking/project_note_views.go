@@ -6,8 +6,7 @@ import (
 	"time"
 )
 
-// ProjectNoteViewFact records an account opening shared project content. A
-// package directory has no NoteID or VersionID.
+// ProjectNoteViewFact records an account opening a shared project version.
 // It is separate from note_open, which remains the customer's explicit receipt.
 // SharerID and Notify follow ProjectNoteOpenFact: the account that sent the
 // share is told about the view unless it is the viewer.
@@ -29,10 +28,13 @@ type ProjectNoteViewFact struct {
 // ProjectNoteViewShare records only a viewer whose current account profile was
 // confirmed by the private-route profile gate. It emits no receipt; the share's
 // sender is notified exactly as an explicit open would.
-func (s *Service) ProjectNoteViewShare(ctx context.Context, token string, actor int64, eventID string, profileConfirmed bool) (ProjectNoteViewFact, error) {
+func (s *Service) ProjectNoteViewShare(ctx context.Context, token string, actor int64, versionID, eventID string, profileConfirmed bool) (ProjectNoteViewFact, error) {
 	var out ProjectNoteViewFact
 	if !validID(eventID) {
 		return out, fail(400, "查看事件标识无效")
+	}
+	if !validID(versionID) {
+		return out, fail(400, "展示版本标识无效")
 	}
 	if !profileConfirmed {
 		return out, fail(400, "请先确认头像和昵称")
@@ -42,28 +44,37 @@ func (s *Service) ProjectNoteViewShare(ctx context.Context, token string, actor 
 		if err != nil {
 			return err
 		}
+		version := view.Version
+		if versionID != version.ID {
+			if !view.Share.Live {
+				return fail(409, "展示版本不属于当前分享")
+			}
+			// A reader can finish rendering while the live link advances. Keep the
+			// displayed snapshot, within the same note and the link's revision range.
+			var first, displayed ProjectNoteVersion
+			if err = projectNoteRequiredVersion(r, view.Project, stored.VersionID, &first); err != nil {
+				return err
+			}
+			if err = projectNoteRequiredVersion(r, view.Project, versionID, &displayed); err != nil {
+				return err
+			}
+			if displayed.NoteID != version.NoteID || displayed.Revision < first.Revision || displayed.Revision > version.Revision {
+				return fail(409, "展示版本不属于当前分享")
+			}
+			version = displayed
+		}
 		out, err = s.saveProjectView(ctx, r, view.Project, ProjectNoteViewFact{
 			ID: eventID, ShareID: view.Share.ID, ActorID: actor, SharerID: stored.SharerID, Notify: actor != stored.SharerID,
-			NoteID: view.Version.NoteID, VersionID: view.Version.ID, Title: view.Version.Title, Revision: view.Version.Revision,
+			NoteID: version.NoteID, VersionID: version.ID, Title: version.Title, Revision: version.Revision,
 		})
 		return err
 	})
 	return out, err
 }
 
-// ProjectPackageViewDirectory records opening the delivered directory itself.
-// It intentionally has no note or version identity and emits no receipt.
-func (s *Service) ProjectPackageViewDirectory(ctx context.Context, token string, actor int64, eventID string, profileConfirmed bool) (ProjectNoteViewFact, error) {
-	return s.projectPackageView(ctx, token, actor, "", eventID, profileConfirmed)
-}
-
 // ProjectPackageViewVersion records opening one exact fixed version from a
 // delivered package. It is separate from both the directory view and receipt.
 func (s *Service) ProjectPackageViewVersion(ctx context.Context, token string, actor int64, versionID, eventID string, profileConfirmed bool) (ProjectNoteViewFact, error) {
-	return s.projectPackageView(ctx, token, actor, versionID, eventID, profileConfirmed)
-}
-
-func (s *Service) projectPackageView(ctx context.Context, token string, actor int64, versionID, eventID string, profileConfirmed bool) (ProjectNoteViewFact, error) {
 	var out ProjectNoteViewFact
 	if !validID(eventID) {
 		return out, fail(400, "查看事件标识无效")
@@ -72,29 +83,14 @@ func (s *Service) projectPackageView(ctx context.Context, token string, actor in
 		return out, fail(400, "请先确认头像和昵称")
 	}
 	err := s.transaction(ctx, func(r Repository) error {
-		var project ProjectNoteProject
-		var delivery ProjectPackageDelivery
-		var noteID, title string
-		var revision int
-		if versionID == "" {
-			view, _, err := s.projectPackageReadIn(ctx, r, token, actor)
-			if err != nil {
-				return err
-			}
-			project, delivery = view.Project, view.Delivery
-			title = project.Name + " · 分享资料"
-		} else {
-			view, err := s.projectPackageVersionIn(ctx, r, token, actor, versionID)
-			if err != nil {
-				return err
-			}
-			project, delivery = view.Package.Project, view.Package.Delivery
-			noteID, title, revision = view.Version.NoteID, view.Version.Title, view.Version.Revision
+		view, err := s.projectPackageVersionIn(ctx, r, token, actor, versionID)
+		if err != nil {
+			return err
 		}
-		var err error
-		out, err = s.saveProjectView(ctx, r, project, ProjectNoteViewFact{
-			ID: eventID, ShareID: delivery.ID, ActorID: actor, SharerID: delivery.SharerID, Notify: actor != delivery.SharerID, NoteID: noteID,
-			VersionID: versionID, Title: title, Revision: revision,
+		delivery, version := view.Package.Delivery, view.Version
+		out, err = s.saveProjectView(ctx, r, view.Package.Project, ProjectNoteViewFact{
+			ID: eventID, ShareID: delivery.ID, ActorID: actor, SharerID: delivery.SharerID, Notify: actor != delivery.SharerID,
+			NoteID: version.NoteID, VersionID: version.ID, Title: version.Title, Revision: version.Revision,
 		})
 		return err
 	})

@@ -8,6 +8,30 @@ import (
 	"testing"
 )
 
+func TestMyCustomerProjectsShowsNamedVersionViewsWithoutCreatingReceipts(t *testing.T) {
+	s, designer, other := projectNoteFixture(t)
+	ctx := context.Background()
+	project, _, version, share := seedProjectNote(t, s, designer, 101)
+	if _, err := s.ProjectNoteViewShare(ctx, share.Token, 101, share.VersionID, "named-view-customer", true); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := s.MyVisitorEntries(ctx, designer, designer.Actor, Filter{Visitor: "u:101", Limit: 20})
+	if err != nil || len(detail.ProjectActivities) != 1 {
+		t.Fatalf("named view not projected: %+v, %v", detail.ProjectActivities, err)
+	}
+	view := detail.ProjectActivities[0]
+	if view.Kind != "note_view" || view.ProjectID != project.ID || view.VersionID != version.ID || view.Revision != version.Revision {
+		t.Fatalf("incorrect projected version: %+v", view)
+	}
+	raw, _ := json.Marshal(detail)
+	if strings.Contains(string(raw), version.Body) || strings.Contains(string(raw), share.Token) {
+		t.Fatal("project activity leaked private content or share credentials")
+	}
+	if _, err := s.MyVisitorEntries(ctx, other, other.Actor, Filter{Visitor: "u:101", Limit: 20}); err == nil {
+		t.Fatal("another designer could read the named private view")
+	}
+}
+
 func TestMyVisitorsUnifiesOnlyOwnProjectCustomerFactsWithoutPrivateBody(t *testing.T) {
 	s, scope, other := projectNoteFixture(t)
 	ctx := context.Background()

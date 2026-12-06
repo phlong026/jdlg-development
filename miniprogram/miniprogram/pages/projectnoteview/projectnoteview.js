@@ -100,12 +100,14 @@ Page({
     this._openEventVersionID = '';
     this._openSentVersionID = '';
     this._openSent = false;
+    this._viewAttempts = new Map();
     this._visible = true;
   },
   onShow() {
     const token = String(wx.getStorageSync('token') || '');
     if (token !== this._accountToken) {
       this._accountToken = token; this._epoch = (this._epoch || 0) + 1;
+      this._viewAttempts.clear();
       this._openEventID = eventID(); this._openOperationID = operationAttemptID('project-note-open'); this._openEventVersionID = ''; this._openSent = false; this._openSentVersionID = ''; this._openPending = null; this._feedbackAttempt = null;
       this.clearProtected();
     }
@@ -208,6 +210,7 @@ Page({
   },
   async loadShared() {
     const accountToken = String(wx.getStorageSync('token') || '');
+    const viewer = currentAccountID();
     if (!accountToken) { this.clearProtected(); this.setData({ loading: false, loginRequired: true, error: '' }); return; }
     if (!this._memberProjectID && !/^[A-Za-z0-9_-]{8,256}$/.test(this._shareToken || '')) { this.clearProtected(); this.setData({ loading: false, loginRequired: false, error: SHARE_ERROR.gone }); return; }
     this._accountToken = accountToken;
@@ -274,7 +277,7 @@ Page({
       this.setData({ view, updatedAtLabel, media, mediaGroups: groupNoteImages(media, media, windowInfo), galleryPositions: {}, attachments, articleBlocks, feedbackRows: feedbackRows(view), canConfirm, confirmed, loading: false, notice: mediaFailed ? SHARE_ERROR.media : '', mediaFailuresCount: mediaFailureCount(media), shareReady: !!view.share && !!this._shareToken, canReturnToEditor: designerPreview(view) }, () => {
         if (!this.current(epoch)) return;
         if (!this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
-
+        void this.recordDisplayedView(epoch, view, viewer);
       });
     } catch (error) {
       if (!this.current(epoch)) return;
@@ -284,6 +287,7 @@ Page({
     }
   },
   async revalidateShared() {
+    const viewer = currentAccountID();
     const cached = this.data.view;
     if (!cached) return this.loadShared();
     const epoch = this._epoch = (this._epoch || 0) + 1;
@@ -337,6 +341,7 @@ Page({
         const mediaPatch = hasVideos ? { media, mediaGroups: groupNoteImages(media, media, wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync()), articleBlocks } : {};
         this.setData(Object.assign({ view: displayedView, updatedAtLabel: formatUpdatedAt(displayedView.version && displayedView.version.frozen_at), feedbackRows: feedbackRows(displayedView), canConfirm: displayedView.can_confirm === true, confirmed: !!displayedView.confirmation, loading: false, acknowledgingRead: false, activityLoading: false, busy: !!activeOwner, notice: activeOwner || interactionApplied ? this.data.notice : (mediaFailures || videoRefreshFailed ? SHARE_ERROR.media : ''), mediaFailuresCount: mediaFailureCount(media), shareReady: !!displayedView.share && !!this._shareToken, canReturnToEditor: designerPreview(displayedView) }, mediaPatch), () => {
           if (this.current(epoch) && !this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
+          void this.recordDisplayedView(epoch, displayedView, viewer);
         });
         return;
       }
@@ -344,6 +349,7 @@ Page({
       const mediaPatch = hasVideos ? { media, mediaGroups: groupNoteImages(media, media, wx.getWindowInfo ? wx.getWindowInfo() : wx.getSystemInfoSync()), articleBlocks } : {};
       this.setData(Object.assign({ view: displayedView, updatedAtLabel: formatUpdatedAt(displayedView.version && displayedView.version.frozen_at), feedbackRows: feedbackRows(displayedView), canConfirm: displayedView.can_confirm === true, confirmed: !!displayedView.confirmation, loading: false, acknowledgingRead: false, activityLoading: false, busy: !!activeOwner, notice: activeOwner || interactionApplied ? this.data.notice : (pendingMediaFailures || videoRefreshFailed ? SHARE_ERROR.media : ''), mediaFailuresCount: mediaFailureCount(media), shareReady: !!displayedView.share && !!this._shareToken, canReturnToEditor: designerPreview(displayedView) }, mediaPatch), () => {
         if (this.current(epoch) && !this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
+        void this.recordDisplayedView(epoch, displayedView, viewer);
       });
     } catch (error) {
       if (!this.current(epoch)) return;
@@ -354,6 +360,25 @@ Page({
         return;
       }
       this.setData({ loading: false, shareReady: false, canConfirm: false, error: copy.text });
+    }
+  },
+  async recordDisplayedView(epoch, view, viewer) {
+    const versionID = view.version?.version_id;
+    const attempts = this._viewAttempts;
+    if (!attempts || !versionID || !view.share || this._memberProjectID || !viewer || viewer !== currentAccountID() ||
+        viewer === Number(view.share.sharer_id) || !this.current(epoch) || this._accessVerified !== true ||
+        this.data.view?.version?.version_id !== versionID) return;
+    const attempt = attempts.get(versionID) || { eventID: operationAttemptID('project-note-view') };
+    if (attempt.pending || attempt.recorded) return;
+    attempt.pending = true;
+    attempts.set(versionID, attempt);
+    try {
+      await api.recordSharedProjectNoteView(this._shareToken, versionID, attempt.eventID, viewer);
+      attempt.recorded = true;
+    } catch (_) {
+      // A later verified display can retry with the same event ID.
+    } finally {
+      attempt.pending = false;
     }
   },
   async setActivityType(event) {

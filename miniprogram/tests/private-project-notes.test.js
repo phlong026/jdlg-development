@@ -4082,6 +4082,27 @@ test('account switch blocks late media validation and stale-pointer reload', asy
   assert.equal(page.data.media.length, 0);
 });
 
+test('private reader registers the displayed version once and leaves acknowledgement to the user', async () => {
+  const viewed = [], acknowledged = [];
+  let version = 'version-one';
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => ({ project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: version, body_format: 'plain', body: version + '正文', media: [] }, feedbacks: [] }),
+    recordSharedProjectNoteView: async (_token, displayedVersion) => { viewed.push([displayedVersion, page.data.view.version.body]); },
+    openSharedProjectNote: async () => { acknowledged.push(true); return {}; },
+    getSharedProjectNoteHistory: async () => ({ items: [] }),
+  });
+  page.onLoad({ pns: 'opaque-private-token' });
+  await page.onShow();
+  await page.onShow();
+  assert.deepEqual(viewed, [['version-one', 'version-one正文']]);
+  assert.deepEqual(acknowledged, []);
+  await page.acknowledgeRead();
+  assert.deepEqual(acknowledged, [true]);
+  version = 'version-two';
+  await page.onShow();
+  assert.deepEqual(viewed, [['version-one', 'version-one正文'], ['version-two', 'version-two正文']]);
+});
+
 test('private reader joins designer resolution replies onto feedback without rendering technical ids', async () => {
   const view = {
     project: { project_id: 'project-one', name: '张宅' }, share: { share_id: 'share-one' },

@@ -112,7 +112,7 @@ func TestProjectPackageRoutesBindChildActionsToExactVersion(t *testing.T) {
 	}
 }
 
-func TestProjectPackageRoutesRecordDirectoryAndExactVersionViews(t *testing.T) {
+func TestProjectPackageRoutesOnlyRecordExactVersionViews(t *testing.T) {
 	router, svc, scope, actor := newProjectNoteHandlerFixture(t)
 	registerProjectPackageTestHandlers(router, svc, scope, actor)
 	project, _, version, _ := createProjectNoteShare(t, svc, router)
@@ -121,15 +121,11 @@ func TestProjectPackageRoutesRecordDirectoryAndExactVersionViews(t *testing.T) {
 	root := "/api/v1/miniprogram/project-packages/shared/" + delivery.Token
 
 	directoryRec := projectNoteRequest(t, router, http.MethodPost, root+"/views", map[string]any{"event_id": "package-route-directory-view-1", "profile_confirmed": true})
-	if directoryRec.Code != http.StatusOK {
-		t.Fatal(directoryRec.Code, directoryRec.Body.String())
-	}
-	directory := projectNoteData[tracking.ProjectNoteViewFact](t, directoryRec)
-	if !directory.Recorded || directory.VersionID != "" || directory.NoteID != "" || directory.Title != project.Name+" · 分享资料" {
-		t.Fatalf("directory view = %#v", directory)
+	if directoryRec.Code != http.StatusNotFound {
+		t.Fatalf("directory exposed a named view endpoint: %d %s", directoryRec.Code, directoryRec.Body.String())
 	}
 
-	versionRec := projectNoteRequest(t, router, http.MethodPost, root+"/versions/"+version.ID+"/views", map[string]any{"event_id": "package-route-version-view-1", "profile_confirmed": true})
+	versionRec := projectNoteRequest(t, router, http.MethodPost, root+"/versions/"+version.ID+"/views", map[string]any{"event_id": "package-route-version-view-1", "profile_confirmed": true, "actor_id": 101})
 	if versionRec.Code != http.StatusOK {
 		t.Fatal(versionRec.Code, versionRec.Body.String())
 	}
@@ -138,7 +134,7 @@ func TestProjectPackageRoutesRecordDirectoryAndExactVersionViews(t *testing.T) {
 		t.Fatalf("version view = %#v", versionView)
 	}
 
-	missingProfile := projectNoteRequest(t, router, http.MethodPost, root+"/views", map[string]any{"event_id": "package-route-directory-view-2"})
+	missingProfile := projectNoteRequest(t, router, http.MethodPost, root+"/versions/"+version.ID+"/views", map[string]any{"event_id": "package-route-version-view-2", "actor_id": 101})
 	if missingProfile.Code != http.StatusBadRequest {
 		t.Fatalf("missing profile status = %d, want 400", missingProfile.Code)
 	}
@@ -196,7 +192,6 @@ func TestProjectNoteRouteRegistrationIncludesIndependentPackageRecipientRoot(t *
 		"PUT /api/v1/miniprogram/project-notes/projects/:id/packages/draft",
 		"POST /api/v1/miniprogram/project-notes/shared/:token/media/:id/playback",
 		"GET /api/v1/miniprogram/project-packages/shared/:token",
-		"POST /api/v1/miniprogram/project-packages/shared/:token/views",
 		"GET /api/v1/miniprogram/project-packages/shared/:token/versions/:version",
 		"POST /api/v1/miniprogram/project-packages/shared/:token/versions/:version/views",
 		"POST /api/v1/miniprogram/project-packages/shared/:token/versions/:version/media/:id/playback",

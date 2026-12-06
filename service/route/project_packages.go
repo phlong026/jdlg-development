@@ -30,6 +30,7 @@ type projectPackagePublishRequest struct {
 type projectPackageViewRequest struct {
 	EventID          string `json:"event_id"`
 	ProfileConfirmed bool   `json:"profile_confirmed"`
+	ActorID          int64  `json:"actor_id"`
 }
 
 func projectPackagePathIdentity(c *gin.Context, body, path, label string) bool {
@@ -83,14 +84,6 @@ func registerProjectPackageHandlers(manage, shared *gin.RouterGroup, svc *tracki
 		out, err := svc.ProjectPackageRead(c.Request.Context(), c.Param("token"), actor(c))
 		trackingResponse(c, out, err)
 	})
-	shared.POST("/shared/:token/views", func(c *gin.Context) {
-		var body projectPackageViewRequest
-		if !projectNoteBind(c, &body) {
-			return
-		}
-		out, err := svc.ProjectPackageViewDirectory(c.Request.Context(), c.Param("token"), actor(c), body.EventID, body.ProfileConfirmed)
-		trackingResponse(c, out, err)
-	})
 	shared.GET("/shared/:token/versions/:version", func(c *gin.Context) {
 		out, err := svc.ProjectPackageReadVersion(c.Request.Context(), c.Param("token"), actor(c), c.Param("version"))
 		trackingResponse(c, out, err)
@@ -100,7 +93,11 @@ func registerProjectPackageHandlers(manage, shared *gin.RouterGroup, svc *tracki
 		if !projectNoteBind(c, &body) {
 			return
 		}
-		out, err := svc.ProjectPackageViewVersion(c.Request.Context(), c.Param("token"), actor(c), c.Param("version"), body.EventID, body.ProfileConfirmed)
+		viewer := actor(c)
+		if !projectViewActorMatches(c, body.ActorID, viewer) {
+			return
+		}
+		out, err := svc.ProjectPackageViewVersion(c.Request.Context(), c.Param("token"), viewer, c.Param("version"), body.EventID, body.ProfileConfirmed)
 		trackingResponse(c, out, err)
 	})
 	shared.Match([]string{http.MethodGet, http.MethodHead}, "/shared/:token/versions/:version/media/:media", func(c *gin.Context) {

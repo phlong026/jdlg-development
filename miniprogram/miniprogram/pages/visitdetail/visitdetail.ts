@@ -132,6 +132,11 @@ Page({
       for (const activity of detail.project_activities || []) {
         if (activity.project_id && !projects.has(activity.project_id)) projects.set(activity.project_id, { project_id: activity.project_id, project_name: activity.project_name });
       }
+      const activityLabels = { note_view: '查看方案', note_open: '发送阅读回执', note_feedback: '提交反馈', note_confirm: '确认方案', project_linked: '已关联项目' };
+      const projectActivities = (detail.project_activities || []).map(item => ({
+        ...item, kindText: item.kind === 'note_view' && Number(item.revision) > 0 ? '查看方案 V' + item.revision : activityLabels[item.kind] || '项目动态',
+        occurredText: displayTime(item.occurred_at), occurredShortText: compactTime(item.occurred_at),
+      }));
       this.setData({
         entries, visibleEntries: this.data.entriesExpanded ? entries : entries.slice(0, 2),
         customerAvatar: info.avatar_url || '', customerIdentityLabel: info.identity_state === 'identified' ? '已识别' : '匿名访客', relatedProjects: Array.from(projects.values()),
@@ -145,8 +150,8 @@ Page({
         leadConverted: !!(detail.customer_handoff && detail.customer_handoff.converted),
         handoffText: this.handoffLabel(detail.customer_handoff),
         conversionReason: String(detail.conversion_reason || ''),
-        projectActivities: (detail.project_activities || []).map(item => ({ ...item, kindText: ({ note_open: '查看方案', note_feedback: '提交反馈', note_confirm: '确认方案', project_linked: '已关联项目' })[item.kind] || '项目动态', occurredText: displayTime(item.occurred_at), occurredShortText: compactTime(item.occurred_at) })),
-        visibleProjectActivities: (detail.project_activities || []).slice(0, 3).map(item => ({ ...item, kindText: ({ note_open: '查看方案', note_feedback: '提交反馈', note_confirm: '确认方案', project_linked: '已关联项目' })[item.kind] || '项目动态', occurredText: displayTime(item.occurred_at), occurredShortText: compactTime(item.occurred_at) })),
+        projectActivities,
+        visibleProjectActivities: projectActivities.slice(0, 3),
         projectActivitiesExpanded: false,
         projectActivitiesTruncated: detail.project_activities_truncated === true,
         intent_level: info.intent && info.intent.level ? info.intent.level : this.data.intent_level,

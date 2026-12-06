@@ -393,12 +393,12 @@ func TestProjectPackageNamedViewsKeepDirectoryAndVersionSemanticsSeparate(t *tes
 		t.Fatal(err)
 	}
 
-	directory, err := s.ProjectPackageViewDirectory(ctx, delivery.Token, 101, "package-directory-view-1", true)
-	if err != nil {
+	beforeDirectory := len(s.Store.(*memoryStore).data[s.Config.Tenant])
+	if _, err := s.ProjectPackageRead(ctx, delivery.Token, 101); err != nil {
 		t.Fatal(err)
 	}
-	if !directory.Recorded || directory.ProjectID != project.ID || directory.ShareID != delivery.ID || directory.ActorID != 101 || directory.Title != project.Name+" · 分享资料" || directory.NoteID != "" || directory.VersionID != "" || directory.Revision != 0 {
-		t.Fatalf("directory view = %#v", directory)
+	if len(s.Store.(*memoryStore).data[s.Config.Tenant]) != beforeDirectory {
+		t.Fatal("directory added a view or receipt")
 	}
 	version, err := s.ProjectPackageViewVersion(ctx, delivery.Token, 101, v1.ID, "package-version-view-1", true)
 	if err != nil {
@@ -407,21 +407,15 @@ func TestProjectPackageNamedViewsKeepDirectoryAndVersionSemanticsSeparate(t *tes
 	if !version.Recorded || version.ProjectID != project.ID || version.ShareID != delivery.ID || version.ActorID != 101 || version.NoteID != v1.NoteID || version.VersionID != v1.ID || version.Title != v1.Title || version.Revision != v1.Revision {
 		t.Fatalf("version view = %#v", version)
 	}
-	replayed, err := s.ProjectPackageViewDirectory(ctx, delivery.Token, 101, "package-directory-view-1", true)
-	if err != nil || replayed != directory {
-		t.Fatalf("directory replay = %#v err=%v", replayed, err)
+	replayed, err := s.ProjectPackageViewVersion(ctx, delivery.Token, 101, v1.ID, "package-version-view-1", true)
+	if err != nil || replayed != version {
+		t.Fatalf("version replay = %#v err=%v", replayed, err)
 	}
-	if _, err = s.ProjectPackageViewVersion(ctx, delivery.Token, 101, v1.ID, "package-directory-view-1", true); err == nil {
-		t.Fatal("directory event id was rebound to a version view")
-	}
-	if _, err = s.ProjectPackageViewDirectory(ctx, delivery.Token, 101, "package-unconfirmed-view-1", false); err == nil {
+	if _, err = s.ProjectPackageViewVersion(ctx, delivery.Token, 101, v1.ID, "package-unconfirmed-view-1", false); err == nil {
 		t.Fatal("unconfirmed profile created a package view")
 	}
 
 	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
-	if _, ok := rows[projectNoteOpenKind+":package-directory-view-1"]; ok {
-		t.Fatal("directory view was stored as an explicit receipt")
-	}
 	if _, ok := rows[projectNoteOpenKind+":package-version-view-1"]; ok {
 		t.Fatal("version view was stored as an explicit receipt")
 	}
@@ -454,7 +448,7 @@ func TestProjectPackageVersionViewNotifiesSenderAndNotDirectory(t *testing.T) {
 		}
 		return nil
 	}
-	if _, err := s.ProjectPackageViewDirectory(ctx, delivery.Token, 101, "package-view-notice-directory", true); err != nil || calls != 0 {
+	if _, err := s.ProjectPackageRead(ctx, delivery.Token, 101); err != nil || calls != 0 {
 		t.Fatalf("directory has no version to point at: calls=%d err=%v", calls, err)
 	}
 	if _, err := s.ProjectPackageViewVersion(ctx, delivery.Token, 101, v1.ID, "package-view-notice-version", true); err != nil || calls != 1 {
@@ -462,6 +456,12 @@ func TestProjectPackageVersionViewNotifiesSenderAndNotDirectory(t *testing.T) {
 	}
 	if ok, err := s.ProjectNoteNoticeEligible(ctx, "package-view-notice-version", designer.Actor, "owner-a"); err != nil || !ok {
 		t.Fatalf("eligible=%v err=%v", ok, err)
+	}
+	if err := s.ProjectNoteRevokeMember(ctx, designer, project.ID, 101); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.ProjectNoteNoticeEligible(ctx, "package-view-notice-version", designer.Actor, "owner-a"); err != nil || ok {
+		t.Errorf("removed member's queued view eligible=%v err=%v", ok, err)
 	}
 	if err := s.ProjectPackageRevoke(ctx, designer, delivery.ID); err != nil {
 		t.Fatal(err)
@@ -509,7 +509,7 @@ func TestProjectPackageNamedViewsReuseDeliveryMemberAndDeletionAuthorization(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.ProjectPackageViewDirectory(ctx, delivery.Token, 102, "package-view-unselected-1", true); err == nil {
+	if _, err = s.ProjectPackageViewVersion(ctx, delivery.Token, 102, v1.ID, "package-view-unselected-1", true); err == nil {
 		t.Fatal("unselected project member recorded a package view")
 	}
 	if err = s.transaction(ctx, func(r Repository) error {

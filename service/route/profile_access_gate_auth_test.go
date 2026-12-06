@@ -258,7 +258,6 @@ func TestProjectNotePrivateRoutesKeepCompleteProfileRequirementWhenGlobalGateIsO
 		{method: http.MethodGet, path: "/api/v1/miniprogram/project-notes/shared/note-token"},
 		{method: http.MethodPost, path: "/api/v1/miniprogram/project-notes/shared/note-token/views"},
 		{method: http.MethodGet, path: "/api/v1/miniprogram/project-packages/shared/package-token"},
-		{method: http.MethodPost, path: "/api/v1/miniprogram/project-packages/shared/package-token/views"},
 		{method: http.MethodPost, path: "/api/v1/miniprogram/project-packages/shared/package-token/versions/version-one/views"},
 		{method: http.MethodGet, path: "/api/v1/miniprogram/project-notes/projects"},
 	}
@@ -310,7 +309,6 @@ func TestProjectNotePrivateRoutesKeepCompleteProfileRequirementWhenGlobalGateIsO
 				privateNotes.GET("/shared/:token", handle)
 				privateNotes.POST("/shared/:token/views", handle)
 				privatePackages.GET("/shared/:token", handle)
-				privatePackages.POST("/shared/:token/views", handle)
 				privatePackages.POST("/shared/:token/versions/:version/views", handle)
 				privateNotes.GET("/projects", handle)
 

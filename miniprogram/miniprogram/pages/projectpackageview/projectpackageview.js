@@ -4,6 +4,10 @@ const { renderArticleDocument } = require('../../utils/article-document');
 const { fitNoteMedia, fitNoteBlocks, groupNoteImages, noteVideoMetadata } = require('../../utils/project-note-media');
 
 const labels = { very_satisfied: '非常满意', needs_adjustment: '基本满意，需要调整', unsatisfied: '不太满意' };
+const currentAccountID = () => {
+  const user = wx.getStorageSync('userInfo') || {};
+  return Number(user.id || user.actor_id || 0);
+};
 const eventID = () => 'package-read-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
 const mediaFailureCount = media => (media || []).filter(item => item && (item.preview_error || !item.local_path)).length;
 const loadSharedPackageMedia = async (token, versionID, asset) => {
@@ -52,6 +56,7 @@ Page({
     this._packageToken = String(options && options.pps || '').trim();
     this._visible = true;
     this._receiptIDs = new Map(); this._acknowledgedVersions = new Set(); this._confirmAttempts = new Map();
+    this._viewAttempts = new Map();
     this._feedbackDrafts = new Map(); this._feedbackAttempts = new Map(); this._feedbackDraftKey = '';
   },
   onShow() {
@@ -61,6 +66,7 @@ Page({
     if (accountChanged) {
       this._accountToken = token; this._epoch = (this._epoch || 0) + 1;
       this._receiptIDs = new Map(); this._acknowledgedVersions = new Set(); this._confirmAttempts = new Map();
+      this._viewAttempts.clear();
     }
     this._visible = true;
     this.clearProtected(!accountChanged);
@@ -110,6 +116,7 @@ Page({
   async openVersion(event) {
     const versionID = String(event.currentTarget.dataset.id || '');
     if (!versionID || this.data.busy) return;
+    const viewer = currentAccountID();
     const epoch = this._epoch, request = this._versionRequest = (this._versionRequest || 0) + 1; this.setData({ busy: true, notice: '' });
     try {
       const versionView = await api.getSharedProjectPackageVersion(this._packageToken, versionID);
@@ -145,11 +152,29 @@ Page({
       this.rememberFeedbackDraft();
       this._feedbackDraftKey = this.feedbackDraftKey(versionView);
       const draft = this._feedbackDrafts.get(this._feedbackDraftKey) || { text: '', satisfaction: '' };
-      this.setData({ versionView, media, mediaGroups: groupNoteImages(media, media, windowInfo), galleryPositions: {}, articleBlocks, pageView: 'version', feedbackText: draft.text, satisfaction: draft.satisfaction, busy: false, mediaFailuresCount: mediaFailureCount(media), notice: mediaFailureCount(media) ? '部分素材加载失败，可重试；正文仍可阅读。' : '', confirmed: !!versionView.confirmation, readAcknowledged: this._acknowledgedVersions.has(versionKey) });
+      this.setData({ versionView, media, mediaGroups: groupNoteImages(media, media, windowInfo), galleryPositions: {}, articleBlocks, pageView: 'version', feedbackText: draft.text, satisfaction: draft.satisfaction, busy: false, mediaFailuresCount: mediaFailureCount(media), notice: mediaFailureCount(media) ? '部分素材加载失败，可重试；正文仍可阅读。' : '', confirmed: !!versionView.confirmation, readAcknowledged: this._acknowledgedVersions.has(versionKey) }, () => {
+        if (!this.current(epoch) || request !== this._versionRequest || this.data.pageView !== 'version' || this.data.versionView?.version?.version_id !== versionView.version?.version_id) return;
+        void this.recordDisplayedView(versionView.version?.version_id, viewer);
+      });
     } catch (error) { if (this.current(epoch) && request === this._versionRequest) {
       if ([401, 403, 404].includes(Number(error.statusCode))) { this.clearProtected(); this.setData({ loading: false, error: error.message || '方案暂不可访问', loginRequired: Number(error.statusCode) === 401 }); }
       else this.setData({ busy: false, notice: error.message || '方案加载失败' });
     } }
+  },
+  async recordDisplayedView(versionID, viewer) {
+    if (!versionID || !viewer || viewer !== currentAccountID()) return;
+    const attempt = this._viewAttempts.get(versionID) || { eventID: 'view-' + eventID() };
+    if (attempt.pending || attempt.recorded) return;
+    attempt.pending = true;
+    this._viewAttempts.set(versionID, attempt);
+    try {
+      await api.recordSharedProjectPackageView(this._packageToken, versionID, attempt.eventID, viewer);
+      attempt.recorded = true;
+    } catch (_) {
+      // A later verified display can retry with the same event ID.
+    } finally {
+      attempt.pending = false;
+    }
   },
   handleBack() {
     this._versionRequest = (this._versionRequest || 0) + 1;

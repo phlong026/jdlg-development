@@ -160,6 +160,11 @@ function createProjectNoteShare(versionID, expiresAt, key, mode) { return reques
 function revokeProjectNoteShare(shareID) { return request(projectNotePath('/shares/' + encodeURIComponent(shareID) + '/revoke'), 'POST', {}); }
 function resolveProjectNoteFeedback(feedbackID, reply, key) { return request(projectNotePath('/feedback/' + encodeURIComponent(feedbackID) + '/resolve'), 'POST', { reply, idempotency_key: key }); }
 function getSharedProjectNote(token) { return request(projectNotePath('/shared/' + encodeURIComponent(token))); }
+function recordSharedProjectNoteView(token, versionID, eventID, actorID) {
+  return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/views'), 'POST', {
+    event_id: eventID, version_id: versionID, actor_id: actorID, profile_confirmed: true,
+  });
+}
 async function getSharedProjectNoteMediaPlayback(token, id, identity, versionID) {
   const playback = await request(projectNotePath('/shared/' + encodeURIComponent(token) + '/media/' + encodeURIComponent(id) + '/playback'), 'POST', {
     actor_id: identity && identity.actor_id,
@@ -328,7 +333,7 @@ module.exports = {
   createProjectInvitation, listProjectInvitations, revokeProjectInvitation, revokeAllProjectInvitations, getProjectInvitation, applyProjectInvitation, listProjectJoinRequests, approveProjectJoinRequest,
   listProjectNoteMembers, listProjectNoteVersionShares, revokeProjectNoteMember,
   setProjectNoteConfirmer, copyProjectNote, deleteProjectNoteProject, deleteProjectNote, createProjectNote, saveProjectNote, freezeProjectNoteVersion, createProjectNoteShare,
-  revokeProjectNoteShare, resolveProjectNoteFeedback, getSharedProjectNote, openSharedProjectNote,
+  revokeProjectNoteShare, resolveProjectNoteFeedback, getSharedProjectNote, recordSharedProjectNoteView, openSharedProjectNote,
   addSharedProjectNoteFeedback, confirmSharedProjectNote, downloadSharedProjectNoteMedia, getSharedProjectNoteMediaPlayback,
   uploadProjectNoteMedia,
   getProjectNoteVersion, downloadProjectNoteMedia, downloadProjectNoteWord, downloadSharedProjectNoteWord,
