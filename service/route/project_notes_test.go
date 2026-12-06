@@ -840,6 +840,89 @@ func TestProjectNoteConfirmerChangeKeepsReadAndFeedback(t *testing.T) {
 	}
 }
 
+type projectNoteCommentAuthorEnvelope struct {
+	Data struct {
+		Author struct {
+			Nickname string `json:"nickname"`
+			Avatar   string `json:"avatar"`
+		} `json:"author"`
+		Feedbacks []struct {
+			Author struct {
+				Nickname string `json:"nickname"`
+				Avatar   string `json:"avatar"`
+			} `json:"author"`
+		} `json:"feedbacks"`
+	} `json:"data"`
+}
+
+func TestProjectNoteSharedViewAndFeedbackCarryCommentAuthors(t *testing.T) {
+	router, svc, _, actor := newProjectNoteHandlerFixture(t)
+	_, _, version, share := createProjectNoteShare(t, svc, router)
+	root := "/api/v1/miniprogram/project-notes/shared/" + share.Token
+	*actor = 101
+	named := projectNoteRequest(t, router, http.MethodPost, root+"/feedback", map[string]any{
+		"text": "门厅再优化一下", "idempotency_key": "author-feedback-101", "version_id": version.ID,
+	})
+	var namedOut projectNoteCommentAuthorEnvelope
+	if named.Code != http.StatusOK || json.Unmarshal(named.Body.Bytes(), &namedOut) != nil || namedOut.Data.Author.Nickname != "张女士" || namedOut.Data.Author.Avatar != "https://public.example/member.png" {
+		t.Fatalf("named comment author = %d %s", named.Code, named.Body.String())
+	}
+	*actor = 102
+	plain := projectNoteRequest(t, router, http.MethodPost, root+"/feedback", map[string]any{
+		"text": "整体很喜欢", "idempotency_key": "author-feedback-102", "version_id": version.ID,
+	})
+	var plainOut projectNoteCommentAuthorEnvelope
+	if plain.Code != http.StatusOK || json.Unmarshal(plain.Body.Bytes(), &plainOut) != nil || plainOut.Data.Author.Nickname != "微信用户" || plainOut.Data.Author.Avatar != "" {
+		t.Fatalf("profile-less comment author = %d %s", plain.Code, plain.Body.String())
+	}
+	view := projectNoteRequest(t, router, http.MethodGet, root, nil)
+	var viewOut projectNoteCommentAuthorEnvelope
+	if view.Code != http.StatusOK || json.Unmarshal(view.Body.Bytes(), &viewOut) != nil || len(viewOut.Data.Feedbacks) != 2 {
+		t.Fatalf("shared view = %d %s", view.Code, view.Body.String())
+	}
+	// 视图里的评论按时间倒序：102 没有资料，101 有昵称和头像。
+	if viewOut.Data.Feedbacks[0].Author.Nickname != "微信用户" || viewOut.Data.Feedbacks[1].Author.Nickname != "张女士" || viewOut.Data.Feedbacks[1].Author.Avatar != "https://public.example/member.png" {
+		t.Fatalf("comment authors in view = %s", view.Body.String())
+	}
+	// 作者只在出口补，不写进存储的反馈记录。
+	err := svc.Store.Transaction(context.Background(), svc.Config.Tenant, func(repo tracking.Repository) error {
+		rows, err := repo.List("note_feedback")
+		for _, row := range rows {
+			if strings.Contains(string(row.Payload), "author") {
+				t.Fatalf("author leaked into stored feedback: %s", row.Payload)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProjectNoteSharedViewKeepsCommentsWhenProfilesFail(t *testing.T) {
+	router, svc, _, actor := newProjectNoteHandlerFixtureWithProfiles(t, func(_ context.Context, ids []int64) (map[int64]model.UserProfilePresentation, error) {
+		for _, id := range ids {
+			if id == 101 {
+				return nil, errors.New("profile store unavailable")
+			}
+		}
+		return map[int64]model.UserProfilePresentation{7: {UserID: 7, Nickname: "李设计师"}}, nil
+	})
+	_, _, version, share := createProjectNoteShare(t, svc, router)
+	root := "/api/v1/miniprogram/project-notes/shared/" + share.Token
+	*actor = 101
+	if rec := projectNoteRequest(t, router, http.MethodPost, root+"/feedback", map[string]any{
+		"text": "资料读不到也要能发评论", "idempotency_key": "author-feedback-degraded", "version_id": version.ID,
+	}); rec.Code != http.StatusOK {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	view := projectNoteRequest(t, router, http.MethodGet, root, nil)
+	var viewOut projectNoteCommentAuthorEnvelope
+	if view.Code != http.StatusOK || json.Unmarshal(view.Body.Bytes(), &viewOut) != nil || len(viewOut.Data.Feedbacks) != 1 || viewOut.Data.Feedbacks[0].Author.Nickname != "微信用户" {
+		t.Fatalf("degraded shared view = %d %s", view.Code, view.Body.String())
+	}
+}
+
 func TestProjectNoteSharedLikeRouteKeepsViewInSync(t *testing.T) {
 	router, svc, _, actor := newProjectNoteHandlerFixture(t)
 	_, _, version, share := createProjectNoteShare(t, svc, router)
