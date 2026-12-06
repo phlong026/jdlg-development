@@ -7657,6 +7657,28 @@ test('hiding the page while saving note images releases the action lock on retur
   assert.equal(page.data.noteMenuOpen, false, '点遮罩应能收起菜单');
 });
 
+test('a thumbnail loaded during a save stays after the save finishes', async () => {
+  let finishDownload, finishSave;
+  const note = { project_id: 'project-one', note_id: 'note-one', revision: 1, title: '方案', body: '正文', body_format: 'plain', media_ids: ['image-one'], media: [{ media_id: 'image-one', kind: 'image' }] };
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: () => new Promise(resolve => { finishDownload = resolve; }),
+    saveProjectNote: (_id, draft) => new Promise(resolve => { finishSave = () => resolve({ ...draft, project_id: 'project-one', note_id: 'note-one', revision: 2 }); }),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  page.setNoteTitle({ detail: { value: '新标题' } });
+  const saving = page.saveProjectNote();
+  finishDownload('/tmp/thumb-one.png');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.noteMedia[0].local_path, '/tmp/thumb-one.png');
+  finishSave();
+  await saving;
+  assert.equal(page.data.note.revision, 2);
+  assert.equal(page.data.noteMedia[0].local_path, '/tmp/thumb-one.png', '保存完成后缩略图不应退回占位');
+  assert.equal(page.data.noteMedia[0].preview_loading, false);
+  assert.equal(page.hasUnsavedChanges(), false);
+});
+
 test('a failed photo restores its position after the note is saved and reopened', async () => {
   const { page, requests } = noteUploadHarness();
   const pending = page.uploadNoteMedia(selectedImages('a', 'b'));

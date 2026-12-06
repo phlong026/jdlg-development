@@ -627,7 +627,9 @@ Page({
     } else {
       const unchanged = canonicalNotesEqual(saved, this.noteDraft());
       this._shareAttempt = null; this._selectedNoteID = saved.note_id; this._newNote = false; this._selectedVersionID = ''; this.adoptMediaFailureQueue(saved.note_id);
-      attempt.media = canonicalSavedMedia(saved, attempt.media);
+      // 保存期间补上的缩略图不在提交时的快照里：顺序与内容以回执为准，每一项沿用页面里当前的素材。
+      const liveMedia = new Map((this.data.noteMedia || []).map(item => [mediaID(item), item]));
+      attempt.media = canonicalSavedMedia(saved, attempt.media).map(item => liveMedia.get(mediaID(item)) || item);
       attempt.noteBlocks = canonicalSavedBlocks(saved, attempt.media, attempt);
       attempt.noteFormState = canonicalSavedFormState(attempt, saved);
       this.setData({ notes: [saved, ...this.data.notes.filter(item => item.note_id !== saved.note_id)], noteIndex: 0, note: saved,
