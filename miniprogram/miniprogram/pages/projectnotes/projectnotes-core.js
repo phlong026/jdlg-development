@@ -24,7 +24,8 @@ const blankProtected = () => ({
   workbenchCanManage: false,
   memberRows: [], memberKeyword: '', memberCursor: '', memberLoaded: false, memberLoading: false, memberError: '',
   memberInvitation: null, memberInvitationPath: '',
-  note: null, noteTitle: '', noteBody: '', noteBlocks: [], noteStructuredEdited: false, noteDirty: false, noteBodyFocused: false, bodyReadOnly: false, noteMedia: [], noteVideoPreview: null, frozenVersion: null, activeShare: null, noteSendReady: false,
+  note: null, noteKind: '', noteLayout: 'legacy', noteCreateSheetOpen: false,
+  noteTitle: '', noteBody: '', noteBlocks: [], noteStructuredEdited: false, noteDirty: false, noteBodyFocused: false, bodyReadOnly: false, noteMedia: [], noteVideoPreview: null, frozenVersion: null, activeShare: null, noteSendReady: false,
   noteMenuOpen: false, noteMenu: [], noteActionBusy: false,
   feedbacks: [], confirmations: [], feedbackID: '', feedbackReply: '', truncationNotice: '', historyNotice: '',
   historyMode: false, versionView: null, versionBlocks: [], versionMedia: [], versionMediaContext: '', versionMediaActions: [],
@@ -433,7 +434,7 @@ Page({
     this._aiPanelRequest = (this._aiPanelRequest || 0) + 1;
     this._aiPanelLaunch = null;
     this.abortNoteAI();
-    this.setData({ aiPanelOpen: false, aiPanelStreaming: false, aiPanelText: '', aiPanelPrompt: '', aiPanelError: '', aiPanelNotice: '', noteBodyFocused: false });
+    this.setData({ aiPanelOpen: false, aiPanelStreaming: false, aiPanelText: '', aiPanelPrompt: '', aiPanelError: '', aiPanelNotice: '', noteBodyFocused: false, noteCreateSheetOpen: false });
     this.editNote();
   },
   onUnload() { this._unloaded = true; this._visible = false; this._epoch = (this._epoch || 0) + 1; this.clearProtected(); },
@@ -2060,12 +2061,21 @@ Page({
     this._targetFeedbackID = ''; this._selectedVersionID = id; this._nextPageView = 'version';
     return this.refreshProject();
   },
+  // 「新建笔记」先选类型：面板在项目详情弹出，选定类型后才进入编辑器。
   async startNewNote() {
-    if (this.data.busy || !await this.confirmDiscardChanges()) return;
+    if (this.data.busy) return;
+    this.setData({ noteCreateSheetOpen: true });
+  },
+  closeCreateNoteSheet() { this.setData({ noteCreateSheetOpen: false }); },
+  async createNoteWithKind(event) {
+    const kind = String(event && event.currentTarget && event.currentTarget.dataset.kind || '');
+    this.setData({ noteCreateSheetOpen: false });
+    // 视频笔记布局随下一个增量加入，现在面板里只有图文笔记。
+    if (kind !== 'gallery' || this.data.busy || !await this.confirmDiscardChanges()) return;
     this._saveConflict = false;
     this._newNote = true; this._selectedNoteID = ''; this._selectedVersionID = ''; this._targetVersionID = ''; this._shareAttempt = null; this._sendAttempt = null;
     this.editNote(); this._editorScrollTop = 0;
-    this.setData({ pageView: 'editor', navigationTitle: '项目笔记', projectSettingsOpen: false, note: null, noteTitle: '', noteBody: '', noteBlocks: [textBlock('')], noteStructuredEdited: false, noteSendReady: false, noteMedia: [], bodyReadOnly: false, activeShare: null, frozenVersion: null, historyMode: false, versionView: null, versionMedia: [], versionBlocks: [], historyNotice: '', feedbacks: [], confirmations: [], selectedFeedback: null, feedbackID: '', feedbackReply: '' }, () => { this._noteCoverRemoved = false; this._sendAttempt = null; this.ensureDraftInstance(true); this.publishMediaFailures(); this._noteFormBaseline = this.noteFormSignature(); this.scrollPage('editor'); });
+    this.setData({ pageView: 'editor', navigationTitle: '图文笔记', projectSettingsOpen: false, note: null, noteKind: kind, noteLayout: kind, noteTitle: '', noteBody: '', noteBlocks: [textBlock('')], noteStructuredEdited: false, noteSendReady: false, noteMedia: [], bodyReadOnly: false, activeShare: null, frozenVersion: null, historyMode: false, versionView: null, versionMedia: [], versionBlocks: [], historyNotice: '', feedbacks: [], confirmations: [], selectedFeedback: null, feedbackID: '', feedbackReply: '' }, () => { this._noteCoverRemoved = false; this._sendAttempt = null; this.ensureDraftInstance(true); this.publishMediaFailures(); this._noteFormBaseline = this.noteFormSignature(); this.scrollPage('editor'); });
   },
   openNoteMore() {
     if (!this.data.note || this.data.historyMode) return;

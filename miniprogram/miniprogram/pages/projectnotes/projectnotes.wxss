@@ -89,3 +89,13 @@ button{display:flex;min-height:82rpx;align-items:center;justify-content:center;b
 .attachment-document{width:100%;min-height:100%;height:100%;box-sizing:border-box;padding:14rpx;background:transparent;text-align:left}
 .document-name{display:block;max-width:100%;overflow:hidden;color:#4a3828;font-size:23rpx;text-overflow:ellipsis;white-space:nowrap}
 .document-kind{flex:none;color:#9b6b39;font-size:20rpx}
+
+/* 新建笔记的类型面板，样式同内容创作的「新建内容」。 */
+.create-mask{position:fixed;z-index:40;inset:0;display:flex;align-items:flex-end;background:rgba(34,29,24,.48)}
+.create-sheet{box-sizing:border-box;width:100%;padding:12rpx 28rpx calc(28rpx + env(safe-area-inset-bottom));border-radius:28rpx 28rpx 0 0;background:#fbfaf7}
+.create-handle{width:64rpx;height:8rpx;margin:0 auto 12rpx;border-radius:999rpx;background:#cfc9c1}
+.create-sheet-head{position:relative;display:flex;min-height:72rpx;align-items:center;justify-content:center;padding:0 4rpx 18rpx;color:#302316;font-size:32rpx;font-weight:650}
+.create-sheet-head button{position:absolute;top:0;right:0;width:64rpx;min-height:64rpx;font-size:42rpx;font-weight:400}
+.create-primary{display:grid;grid-template-columns:repeat(auto-fit,minmax(280rpx,1fr));gap:16rpx}
+.create-primary>button.create-choice{width:100%;min-width:0;min-height:180rpx;flex-direction:column;gap:12rpx;border:1rpx solid #ece4da;background:#f5f0e9;color:#49331f;font-size:28rpx}
+.create-sheet>button.create-cancel{width:100%;min-height:96rpx;margin-top:8rpx;background:transparent;color:#a87943;font-size:28rpx}

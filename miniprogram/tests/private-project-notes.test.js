@@ -69,6 +69,9 @@ function pageHarness(name, api, wxOverrides = {}, extension = 'js') {
   return page;
 }
 
+// 新建笔记先开类型面板，这里替用例选「图文笔记」进入编辑器。
+const startGalleryNote = page => page.createNoteWithKind({ currentTarget: { dataset: { kind: 'gallery' } } });
+
 function memberManagementPage(api = {}, wxOverrides = {}) {
   const page = pageHarness('projectnotes', Object.assign({
     listProjectJoinRequests: async () => ({ items: [] }),
@@ -557,7 +560,7 @@ async function savingNotePage(api, wxOverrides = {}, savedNote) {
   const page = pageHarness('projectnotes', api, wxOverrides);
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page._loaded = true;
   page.applyProjectDetail({ project: { project_id: 'save-project', name: '项目', revision: 1 }, notes: savedNote ? [savedNote] : [], versions: [] }, '', null, null, savedNote ? 'editor' : 'detail');
-  if (!savedNote) await page.startNewNote();
+  if (!savedNote) await startGalleryNote(page);
   page.setNoteTitle({ detail: { value: '提交标题' } });
   page.setNoteBody({ detail: { value: '提交正文' } });
   return page;
@@ -1672,7 +1675,7 @@ test('project workspace uses in-page navigation and keeps native back for the pr
   page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅' }, notes: [], versions: [], feedbacks: [] });
   assert.equal(page.data.pageView, 'detail');
 
-  await page.startNewNote();
+  await startGalleryNote(page);
   assert.equal(page.data.pageView, 'editor');
   await page.handleBack();
   assert.equal(page.data.pageView, 'detail');
@@ -1681,6 +1684,35 @@ test('project workspace uses in-page navigation and keeps native back for the pr
   assert.equal(page.data.selectedProject, null);
   await page.handleBack();
   assert.equal(nativeBacks, 1);
+});
+
+test('new notes pick a type first: the sheet stays on the project detail until a type is chosen', async () => {
+  let modals = 0;
+  const page = pageHarness('projectnotes', {}, { showModal: () => { modals += 1; } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅' }, notes: [], versions: [], feedbacks: [] });
+  await page.startNewNote();
+  assert.equal(page.data.noteCreateSheetOpen, true);
+  assert.equal(page.data.pageView, 'detail', '打开面板时还在项目详情');
+  assert.equal(modals, 0, '只打开面板，不问是否放弃修改');
+  page.closeCreateNoteSheet();
+  assert.equal(page.data.noteCreateSheetOpen, false);
+  assert.equal(page.data.pageView, 'detail', '取消后留在项目详情');
+  await page.startNewNote();
+  await page.createNoteWithKind({ currentTarget: { dataset: { kind: 'gallery' } } });
+  assert.equal(page.data.noteCreateSheetOpen, false);
+  assert.equal(page.data.pageView, 'editor');
+  assert.equal(page.data.noteKind, 'gallery');
+  assert.equal(page.data.noteLayout, 'gallery');
+  assert.equal(page.data.navigationTitle, '图文笔记');
+  page.onHide();
+  await page.startNewNote();
+  page.onHide();
+  assert.equal(page.data.noteCreateSheetOpen, false, '切后台时收起面板');
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  assert.match(template, /wx:if="\{\{noteCreateSheetOpen\}\}"/);
+  assert.match(template, /data-kind="gallery" bindtap="createNoteWithKind"/);
+  assert.match(template, /bindtap="closeCreateNoteSheet"/);
 });
 
 test('member view opened from a project package returns directly to that package', async () => {
@@ -1769,7 +1801,7 @@ test('project back cannot reopen protected detail after an account change during
   const page = pageHarness('projectnotes', {}, { getStorageSync: () => token, showModal: options => { modal = options; } });
   page._visible = true; page._token = token; page._epoch = 1;
   page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅' }, notes: [], versions: [] });
-  await page.startNewNote();
+  await startGalleryNote(page);
   page.setNoteBody({ detail: { value: '修改中的内容' } });
   const pending = page.handleBack();
   token = 'different-account'; page.clearProtected();
@@ -1783,7 +1815,7 @@ test('project back waits for a pending save instead of leaving an active editor'
   const page = pageHarness('projectnotes', {});
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅' }, notes: [], versions: [] });
-  await page.startNewNote(); page.data.busy = true;
+  await startGalleryNote(page); page.data.busy = true;
   await page.handleBack();
   assert.equal(page.data.pageView, 'editor');
 });
@@ -1976,7 +2008,7 @@ test('a new note form stays separate from existing drafts after a refresh', asyn
   const page = pageHarness('projectnotes', { getProjectNoteProject: async () => detail });
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   page.applyProjectDetail(detail);
-  await page.startNewNote();
+  await startGalleryNote(page);
   await page.refreshProject();
   assert.equal(page.data.note, null);
   assert.equal(page.data.noteTitle, '');
@@ -1994,7 +2026,7 @@ test('a new note clears the loaded share until the project detail refreshes', as
   const page = pageHarness('projectnotes', {});
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   page.applyProjectDetail(detail);
-  await page.startNewNote();
+  await startGalleryNote(page);
   assert.equal(page.data.activeShare, null);
   assert.equal(page.data.frozenVersion, null);
 });
@@ -2191,7 +2223,7 @@ test('project workspace scrolls new in-page views to top and keeps copy/delete u
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   page.setData({ selectedProject: { project_id: 'p' }, note: { note_id: 'n', revision: 1 }, pageView: 'detail' });
-  await page.startNewNote();
+  await startGalleryNote(page);
   assert.equal(scrolls.at(-1).scrollTop, 0);
   assert.equal(scrolls.at(-1).duration, 0);
   page.setData({ note: { note_id: 'n', revision: 1 }, noteBody: '正文', historyMode: false });
@@ -2813,7 +2845,7 @@ test('new list items accept their first input and new drafts do not reuse an old
   page.setNoteListItem({ currentTarget: { dataset: { index: 0, itemIndex: 0 } }, detail: { value: '管线编号' } });
   assert.equal(page.data.noteBlocks[0].items[0], '管线编号');
 
-  return page.startNewNote().then(() => {
+  return startGalleryNote(page).then(() => {
     assert.equal(page.data.activeShare, null);
     assert.equal(page.data.frozenVersion, null);
     assert.equal(page._sendAttempt, null);
@@ -4156,7 +4188,7 @@ test('every draft-replacing action asks before discarding unsaved note input', a
     page => page.selectProject({ currentTarget: { dataset: { id: 'project-two' } } }),
     page => page.selectNote({ detail: { value: 1 } }),
     page => page.selectVersion({ currentTarget: { dataset: { id: 'version-one' } } }),
-    page => page.startNewNote(),
+    page => startGalleryNote(page),
     page => { page.setData({ historyType: 'versions', historyItems: [{ version_id: 'version-one' }] }); return page.openHistoryItem({ currentTarget: { dataset: { index: 0 } } }); },
     page => page.returnToDraft(),
     page => page.copyProjectNote(),
@@ -4456,7 +4488,7 @@ for (const unsavedNote of [false, true]) {
     assert.equal(page.data.projectEdit.name, '新项目名称');
     assert.equal(modalCount, 0);
     if (unsavedNote) assert.equal(page.data.noteBody, '尚未保存的正文');
-    await page.startNewNote();
+    await startGalleryNote(page);
     assert.equal(modalCount, unsavedNote ? 1 : 0);
     if (unsavedNote) {
       assert.equal(page.data.note.note_id, 'note-one');
@@ -4737,10 +4769,10 @@ test('a draft instance id stays stable across AI re-entry and rotates on new, sw
   const secondInstance = page._draftInstance.id;
   assert.notEqual(secondInstance, firstInstance, '切换到另一篇草稿必须换实例');
 
-  await page.startNewNote();
+  await startGalleryNote(page);
   const thirdInstance = page._draftInstance.id;
   assert.notEqual(thirdInstance, secondInstance, '新建草稿必须换实例');
-  await page.startNewNote();
+  await startGalleryNote(page);
   const beforeSaveInstance = page._draftInstance.id;
   assert.notEqual(beforeSaveInstance, thirdInstance, '同项目连续新建两个空 ID 草稿实例不同');
 
@@ -4916,7 +4948,7 @@ test('unretried upload failures survive saving the same note and stay out of a n
 
   // 新建草稿：不得继承上一条草稿的失败队列
   page._selectedNoteID = ''; page._newNote = false; page._draftInstance = null;
-  await page.startNewNote();
+  await startGalleryNote(page);
   assert.notEqual(page._draftInstance.id, draftInstance);
   assert.equal(page.data.mediaUploadFailures.length, 0, '新草稿不得出现旧草稿的失败队列');
 });
