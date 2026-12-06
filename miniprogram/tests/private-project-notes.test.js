@@ -1957,6 +1957,31 @@ test('AI help in the gallery layout writes the description, and discarding edits
   assert.deepEqual(JSON.parse(page.noteDraft().body).blocks, [{ kind: 'paragraph', text: 'AI 写的说明' }]);
 });
 
+test('the reader page shows a gallery note as a swipeable gallery with captions, then the description and the files', async () => {
+  const body = JSON.stringify({ schema: 1, presentation: 'gallery', blocks: [
+    { kind: 'image', media_id: 'b', caption: '南立面' }, { kind: 'image', media_id: 'a', caption: '' }, { kind: 'paragraph', text: '一层说明' },
+  ] });
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => ({
+      project: { project_id: 'project-one', name: '张宅', confirmer_id: 101 }, share: { share_id: 'share-one' }, can_confirm: false,
+      version: { version_id: 'version-one', title: '图文方案', body_format: 'article_v2', body, cover: { media_id: 'b', kind: 'image' },
+        media: [{ media_id: 'b', kind: 'image' }, { media_id: 'a', kind: 'image' }, { media_id: 'd', kind: 'document', title: '清单.pdf' }] },
+    }),
+    downloadSharedProjectNoteMedia: async (_token, mediaID) => '/tmp/' + mediaID + '.jpg',
+    openSharedProjectNote: async () => ({}),
+  });
+  page.onLoad({ pns: 'opaque-private-token' });
+  await page.loadShared();
+  const blocks = page.data.articleBlocks;
+  assert.equal(blocks[0].kind, 'gallery');
+  assert.deepEqual(plain(blocks[0].items.map(item => [item.media_id, item.caption])), [['b', '南立面'], ['a', '']], '图片说明跟着图进图集');
+  assert.equal(blocks[0].hasCaptions, true);
+  assert.equal(blocks[0].items[0].local_path, '/tmp/b.jpg');
+  assert.equal(blocks[1].kind, 'paragraph');
+  assert.equal(blocks[1].text, '一层说明');
+  assert.deepEqual(plain(page.data.attachments.map(item => item.media_id)), ['d'], '文件是附件，不进图集');
+});
+
 test('the gallery editor template keeps the add button outside the scrolling strip and hides the old header', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
   const start = template.indexOf('<block wx:if="{{editorMode === \'edit\' && noteLayout === \'gallery\'}}">');
