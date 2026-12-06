@@ -218,7 +218,8 @@ Page({
       if (!this.current(epoch)) return;
       this._loadedView = view;
       const assets = [];
-      if (view.version && view.version.cover) assets.push(view.version.cover);
+      // 封面图打上标记：正文里只有 1 个视频时，渲染拿它作视频的画面（见 utils/project-note-media.js）。
+      if (view.version && view.version.cover) assets.push({ ...view.version.cover, note_role: 'cover' });
       for (const asset of view.version && view.version.media || []) if (!assets.some(item => item.media_id === asset.media_id)) assets.push(asset);
       // 分享读取与媒体下载分开：素材 404 只做素材级失败隔离，401/403 仍按撤权处理。
       // 媒体接口会先校验分享，404 也可能代表分享已失效：此时必须重新核验分享。

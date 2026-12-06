@@ -1,7 +1,29 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { fitNoteMedia, fitNoteBlocks, groupNoteImages, noteVideoMetadata } = require('../miniprogram/utils/project-note-media');
+
+test('a lone video takes the tagged cover image as its poster, and other cases are left alone', () => {
+  const media = fitNoteMedia([{ media_id: 'c', kind: 'image', local_path: '/tmp/c.jpg', note_role: 'cover' }, { media_id: 'v', kind: 'video', local_path: '/tmp/v.mp4', width: 1280, height: 720 }]);
+  const source = [{ kind: 'video', media_id: 'v', key: 'a' }, { kind: 'paragraph', text: '说明', key: 'b' }];
+  const fitted = fitNoteBlocks(source, media, { windowWidth: 375, windowHeight: 667 });
+  assert.equal(fitted[0].poster, '/tmp/c.jpg');
+  assert.equal(fitted[0].frameWidth, media[1].frameWidth);
+  assert.equal(fitted[1].text, '说明');
+  assert.equal('poster' in fitNoteBlocks(source, [media[1]], { windowWidth: 375 })[0], false, '没有封面图时和原来一样');
+  const two = [{ kind: 'video', media_id: 'v', key: 'a' }, { kind: 'video', media_id: 'w', key: 'c' }, { kind: 'paragraph', text: '说明', key: 'b' }];
+  assert.equal('poster' in fitNoteBlocks(two, [...media, { media_id: 'w', kind: 'video' }], { windowWidth: 375 })[0], false, '两个视频时不猜哪一个用封面');
+  assert.equal(fitNoteBlocks(fitted, [{ ...media[0], local_path: '' }, media[1]], { windowWidth: 375 })[0].poster, '', '封面加载失败后重排，旧地址要清掉');
+});
+
+test('the document template gives videos inside an article a poster attribute', () => {
+  const template = fs.readFileSync(path.join(__dirname, '../miniprogram/components/project-note-document/note-document.wxml'), 'utf8');
+  const article = template.slice(template.indexOf("<block wx:if=\"{{format === 'article_v2'}}\">"), template.indexOf("<rich-text wx:elif=\"{{format === 'rich_text'}}\""));
+  assert.equal((article.match(/<video /g) || []).length, 2);
+  assert.equal((article.match(/poster="\{\{item\.poster \|\| ''\}\}"/g) || []).length, 2);
+});
 
 test('only consecutive images become a swipe gallery and text or video preserves document boundaries', () => {
   const images = [{ media_id: 'a', kind: 'image', width: 1600, height: 900 }, { media_id: 'b', kind: 'image', width: 900, height: 1600 }];

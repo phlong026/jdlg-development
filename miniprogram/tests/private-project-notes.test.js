@@ -2131,6 +2131,25 @@ test('a saved video note gets its cover back as the cover, outside the content',
   assert.equal(page.hasUnsavedChanges(), false);
 });
 
+test('the reader page shows a video note with its cover as the video picture', async () => {
+  const body = JSON.stringify({ schema: 1, presentation: 'video', blocks: [{ kind: 'video', media_id: 'v', caption: '' }, { kind: 'paragraph', text: '漫游说明' }] });
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => ({
+      project: { project_id: 'project-one', name: '张宅', confirmer_id: 101 }, share: { share_id: 'share-one' }, can_confirm: false,
+      version: { version_id: 'version-one', title: '视频方案', body_format: 'article_v2', body, cover: { media_id: 'c', kind: 'image' }, media: [{ media_id: 'v', kind: 'video' }] },
+    }),
+    getSharedProjectNoteMediaPlayback: async () => ({ url: 'https://cdn.example.com/v.mp4', expires_at: '' }),
+    downloadSharedProjectNoteMedia: async (_token, mediaID) => '/tmp/' + mediaID + '.jpg',
+    openSharedProjectNote: async () => ({}),
+  });
+  page.onLoad({ pns: 'opaque-private-token' });
+  await page.loadShared();
+  assert.equal(page.data.articleBlocks[0].kind, 'video');
+  assert.equal(page.data.articleBlocks[0].local_path, 'https://cdn.example.com/v.mp4');
+  assert.equal(page.data.articleBlocks[0].poster, '/tmp/c.jpg');
+  assert.equal(page.data.articleBlocks[1].text, '漫游说明');
+});
+
 test('the gallery editor template keeps the add button outside the scrolling strip and hides the old header', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
   const start = template.indexOf('<block wx:if="{{editorMode === \'edit\' && noteLayout !== \'legacy\'}}">');
