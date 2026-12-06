@@ -509,7 +509,12 @@ Page({
         if (stillOwned && this.data.view) this.setData({ feedbackText: attempt.pendingText || '', satisfaction: attempt.pendingSatisfaction || '', busy: false, notice: '方案已更新，请重新提交反馈。' });
         return;
       }
-      if ([401, 403, 404].includes(Number(error.statusCode))) { await this.readerFailure(error, '反馈提交失败'); return; }
+      if ([401, 403, 404].includes(Number(error.statusCode))) {
+        if (attempt && this._feedbackBusyAttempt === attempt) this._feedbackBusyAttempt = null;
+        if (attempt) this.releaseBusyOwner('feedback', attempt);
+        await this.readerFailure(error, '反馈提交失败');
+        return;
+      }
       if (Number(error.statusCode) === 409) {
         if (attempt && this._feedbackBusyAttempt === attempt) this._feedbackBusyAttempt = null;
         if (attempt) this.releaseBusyOwner('feedback', attempt);
@@ -570,7 +575,12 @@ Page({
         await this.readerFailure(error, '版本确认失败');
         return;
       }
-      if ([401, 403, 404].includes(Number(error.statusCode))) { await this.readerFailure(error, '版本确认失败'); return; }
+      if ([401, 403, 404].includes(Number(error.statusCode))) {
+        if (this._confirmBusyAttempt === attempt) this._confirmBusyAttempt = null;
+        this.releaseBusyOwner('confirm', attempt);
+        await this.readerFailure(error, '版本确认失败');
+        return;
+      }
       if (this.busyOwnerMatches('confirm', attempt)) {
         this._confirmBusyAttempt = null;
         this.releaseBusyOwner('confirm', attempt);

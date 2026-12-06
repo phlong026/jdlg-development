@@ -1187,6 +1187,80 @@ test('confirmation-only denial rechecks access without discarding a readable sch
   assert.match(page.data.notice, /仅指定业主/);
 });
 
+for (const extension of ['js', 'ts']) {
+  test(`${extension}: confirmation 403 releases ownership and feedback stays available`, async () => {
+    const base = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [], resolutions: [] };
+    let feedbacks = 0;
+    const page = pageHarness('projectnoteview', {
+      getSharedProjectNote: async () => Object.assign({}, base, { can_confirm: false }),
+      mutationKey: () => 'mutation-key',
+      confirmSharedProjectNote: async () => { throw Object.assign(new Error('确认人已改为受邀账号 B'), { statusCode: 403 }); },
+      addSharedProjectNoteFeedback: (_token, text, _key, _satisfaction, versionID, identity) => Promise.resolve({
+        feedback_id: `feedback-after-confirm-${++feedbacks}`,
+        version_id: versionID,
+        text,
+        identity,
+      }),
+    }, {}, extension);
+    page.onLoad({ pns: 'live-share-token' });
+    page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+    page.setData({ view: Object.assign({}, base, { can_confirm: true }), canConfirm: true, shareReady: true, feedbackText: '确认权转移后的意见' });
+    await page.confirmVersion();
+    assert.equal(page._busyOwner, null);
+    assert.equal(page._confirmBusyAttempt, null);
+    assert.equal(page.data.busy, false);
+    assert.equal(page.data.canConfirm, false);
+    assert.equal(page.data.view.version.body, '正文');
+    assert.equal(page.data.feedbackText, '确认权转移后的意见');
+    assert.match(page.data.notice, /确认人已改为受邀账号 B/);
+    await page.submitFeedback();
+    assert.equal(page.data.view.feedbacks[0].feedback_id, 'feedback-after-confirm-1');
+    assert.equal(page.data.busy, false);
+    assert.equal(page._busyOwner, null);
+  });
+
+  test(`${extension}: feedback 403 releases ownership and a still-readable retry succeeds`, async () => {
+    const view = { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '当前', body_format: 'plain', body: '正文', media: [] }, feedbacks: [], resolutions: [], can_confirm: true };
+    let submissions = 0;
+    const keys = [];
+    const usedKeys = [];
+    const page = pageHarness('projectnoteview', {
+      getSharedProjectNote: async () => view,
+      mutationKey: (scope) => {
+        keys.push(scope);
+        return `feedback-key-${keys.length}`;
+      },
+      addSharedProjectNoteFeedback: (_token, text, key, satisfaction, versionID, identity) => {
+        submissions += 1;
+        usedKeys.push(key);
+        if (submissions === 1) return Promise.reject(Object.assign(new Error('旧授权已失效，请重新核验'), { statusCode: 403 }));
+        return Promise.resolve({ feedback_id: 'feedback-retry', version_id: versionID, text, satisfaction, identity, idempotency_key: key });
+      },
+    }, {}, extension);
+    page.onLoad({ pns: 'live-share-token' });
+    page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+    page.setData({ view, canConfirm: true, shareReady: true, feedbackText: '权限恢复后的意见', satisfaction: 'needs_adjustment' });
+    await page.submitFeedback();
+    assert.equal(submissions, 1);
+    assert.equal(page._busyOwner, null);
+    assert.equal(page._feedbackBusyAttempt, null);
+    assert.equal(page.data.busy, false);
+    assert.equal(page.data.canConfirm, true);
+    assert.equal(page.data.view.version.body, '正文');
+    assert.equal(page.data.feedbackText, '权限恢复后的意见');
+    assert.equal(page.data.satisfaction, 'needs_adjustment');
+    assert.match(page.data.notice, /旧授权已失效，请重新核验/);
+    await page.submitFeedback();
+    assert.equal(submissions, 2);
+    assert.equal(keys.length, 1);
+    assert.equal(usedKeys[0], usedKeys[1]);
+    assert.equal(page.data.view.feedbacks[0].feedback_id, 'feedback-retry');
+    assert.equal(page.data.busy, false);
+    assert.equal(page._busyOwner, null);
+    assert.match(page.data.notice, /反馈已提交/);
+  });
+}
+
 test('a failed access recheck hides cached content and keeps a retryable input', async () => {
   const page = authorizedSharedReader({ getSharedProjectNote: async () => { throw Object.assign(new Error('网关暂不可用'), { statusCode: 503 }); } });
   await page.readerFailure(Object.assign(new Error('图片不存在'), { statusCode: 404 }), '下载失败');
