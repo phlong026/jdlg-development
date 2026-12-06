@@ -70,3 +70,19 @@ button{display:flex;min-height:82rpx;align-items:center;justify-content:center;b
 .project-status-filter{padding:10rpx 4rpx;color:#6f5640;font-size:24rpx}.project-list-footer{padding:24rpx 4rpx;text-align:center}.project-list-footer .secondary{margin:0 auto}.project-list-footer .error{display:block;margin-bottom:10rpx}
 
 .member-share-policy{margin-top:20rpx;padding-top:18rpx;border-top:1rpx solid #eee7de}.member-share-policy .text-button{margin-top:10rpx}.share-management-hint{display:block;margin:0 8rpx 20rpx;color:#817469;font-size:25rpx;line-height:1.6}
+.note-block{margin-top:18rpx;padding-top:18rpx;border-top:1rpx solid #f0e8dd}
+.note-block:first-child{margin-top:0;padding-top:0;border-top:0}
+.note-block-input{min-height:64rpx;margin:0!important;padding:0!important;background:transparent!important;color:#382c22;font-size:32rpx!important;line-height:1.9!important}
+.note-heading{font-size:38rpx!important;font-weight:650}
+.note-quote{padding-left:18rpx;border-left:5rpx solid #e0cbae;color:#6e6257}
+.note-list-editor,.note-block-actions,.note-block-tools,.attachment-document{display:flex;align-items:center;gap:12rpx;flex-wrap:wrap}
+.note-list-row{display:flex;flex:1;align-items:center;gap:10rpx;min-width:0}
+.note-list-row input{min-width:0;flex:1;margin:0!important;padding:0!important;background:transparent!important;font-size:31rpx}
+.note-list-marker{flex:none;color:#8b6035;font-size:30rpx}
+.note-media-block{display:block}
+.note-block-media{display:block;width:100%;min-height:240rpx;border-radius:14rpx;background:#f2ede6}
+.note-caption{height:70rpx;margin:12rpx 0 0!important;padding:0!important;background:transparent!important;color:#897b6e;font-size:25rpx}
+.note-block-actions{margin-top:10rpx}
+.attachment-document{width:100%;min-height:100%;height:100%;box-sizing:border-box;padding:14rpx;background:transparent;text-align:left}
+.document-name{display:block;max-width:100%;overflow:hidden;color:#4a3828;font-size:23rpx;text-overflow:ellipsis;white-space:nowrap}
+.document-kind{flex:none;color:#9b6b39;font-size:20rpx}

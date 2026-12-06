@@ -23,7 +23,7 @@ const initial = () => ({
   collectionTab: 'mine', discoverItems: [], discoverCursor: '', discoverLoaded: false, discoverLoading: false,
   discoverError: '', discoverCopyError: '', copyingCollectionID: '', copyOwnerIndex: 0,
   quickCreateOpen: false, quickTitle: '', quickParentID: '', quickParentTitle: '', quickBusy: false,
-  tagManagerOpen: false, dragID: '', dragTarget: '', dragMode: '', dragTitle: '', dragY: 0, dragCanRoot: false,
+  tagManagerOpen: false, dragID: '', dragTarget: '', dragMode: '', dragTitle: '', dragY: 0, dragCanRoot: false, dragWrite: false,
   managementScopes: [], managementScopeIndex: 0,
   current: null, title: '', description: '', owners: [], ownerChoices: [], ownerIndex: 0,
   selectedItems: [], unavailableCount: 0, pendingItem: null, preview: null, dirty: false, coverItemIndex: null, parentID: '',
@@ -84,7 +84,7 @@ Page({
     if (this.account !== token) {
       this.account = token; this.loaded = false; this.authorizationRecheck = false; this.createKey = ''; this.publishKey = '';
       this._discoverRequest = null; this._copyRequest = null; this._copyAttempts = null;
-      this.setData(initial());
+      this.setData({ ...initial(), ...this.finishAnyCollectionDrag() });
     }
     this.epoch = (this.epoch || 0) + 1;
     if (!token) { this.setData({ loginRequired: true, loading: false }); return; }
@@ -93,20 +93,25 @@ Page({
   },
   onHide() {
     this.stopManagementCoverObserver();
-    this.cancelCollectionDrag();
+    const dragPatch = this.finishAnyCollectionDrag();
     this.visible = false; this.epoch = (this.epoch || 0) + 1;
     this._discoverRequest = null; this._copyRequest = null;
-    this.setData({ loadingMore: false, busy: false, candidateLoading: false, quickBusy: false, discoverLoading: false, copyingCollectionID: '', ...initialMovePicker() });
+    this.setData({ loadingMore: false, busy: false, candidateLoading: false, quickBusy: false, discoverLoading: false, copyingCollectionID: '', ...initialMovePicker(), ...dragPatch });
   },
-  onUnload() { this.stopManagementCoverObserver(); this.cancelCollectionDrag(); this.visible = false; this.epoch = (this.epoch || 0) + 1; this.setData({ quickBusy: false, ...initialMovePicker() }); },
+  onUnload() {
+    this.stopManagementCoverObserver();
+    const dragPatch = this.finishAnyCollectionDrag();
+    this.visible = false; this.epoch = (this.epoch || 0) + 1;
+    this.setData({ quickBusy: false, ...initialMovePicker(), ...dragPatch });
+  },
   currentRequest(epoch) { return this.visible && epoch === this.epoch && this.account === String(wx.getStorageSync('token') || ''); },
   authorizationFailure(error) {
     if (error.statusCode !== 401 && error.statusCode !== 403) return false;
     this.stopManagementCoverObserver();
-    this.cancelCollectionDrag();
+    const dragPatch = this.finishAnyCollectionDrag();
     this.epoch = (this.epoch || 0) + 1; this._candidateRequest = (this._candidateRequest || 0) + 1;
     this.loaded = false; this.authorizationRecheck = true; this.publishKey = ''; this._previewSignature = '';
-    this.setData({ ...(this.data.editing && this.data.dirty ? {} : initial()),
+    this.setData({ ...(this.data.editing && this.data.dirty ? {} : initial()), ...dragPatch,
       loading: false, loadingMore: false, busy: false, denied: error.statusCode === 403,
       loginRequired: error.statusCode === 401, error: error.message || '工作台授权已失效，请联系管理员后重试。',
       preview: null, candidates: [], candidateCursor: '', collections: [], collectionTree: [], nextCursor: '' });
@@ -372,6 +377,7 @@ Page({
     throw new Error('合集数量过多，请联系管理员整理后重试');
   },
   switchCollectionTab(event) {
+    if (this.drag || this.dragWrite) return;
     const tab = event.currentTarget.dataset.tab;
     if (!['mine', 'others'].includes(tab) || tab === this.data.collectionTab || !this.currentRequest(this.epoch)
       || this.data.pendingItem || this.data.editing || this.data.managing || this.data.quickCreateOpen || this.data.tagManagerOpen) return;
@@ -449,10 +455,10 @@ Page({
       }
     }
   },
-  rebuildCollectionTree() {
+  collectionTreeFor(collections) {
     const query = String(this.data.collectionSearch || '').trim().toLowerCase();
     const children = new Map();
-    for (const item of this.data.collections.slice().sort(newestCreated)) {
+    for (const item of collections.slice().sort(newestCreated)) {
       const parent = String(item.parent_id || '');
       if (!children.has(parent)) children.set(parent, []);
       children.get(parent).push(item);
@@ -465,16 +471,24 @@ Page({
       const expanded = query ? visibleChildren.length > 0 : this.data.expandedCollectionIDs.includes(root.collection_id);
       return { ...root, children: rootMatches && query ? allChildren : visibleChildren, expanded };
     }).filter(Boolean);
-    this.setData({ collectionTree: roots });
+    return roots;
+  },
+  rebuildCollectionTree() {
+    this.setData({ collectionTree: this.collectionTreeFor(this.data.collections) });
   },
   setCollectionSearch(event) {
+    if (this.drag || this.dragWrite) return;
     this.setData({ collectionSearch: String(event.detail.value || '') });
     this.rebuildCollectionTree();
   },
-  clearCollectionSearch() { this.setData({ collectionSearch: '' }); this.rebuildCollectionTree(); },
+  clearCollectionSearch() {
+    if (this.drag || this.dragWrite) return;
+    this.setData({ collectionSearch: '' });
+    this.rebuildCollectionTree();
+  },
   toggleCollection(event) {
     const id = String(event.currentTarget.dataset.id || '');
-    if (!id) return;
+    if (!id || this.drag || this.dragWrite || this.data.busy) return;
     const expanded = new Set(this.data.expandedCollectionIDs);
     if (expanded.has(id)) expanded.delete(id); else expanded.add(id);
     this.setData({ expandedCollectionIDs: Array.from(expanded) });
@@ -553,7 +567,7 @@ Page({
     wx.showModal({ title: '放弃未保存的修改？', confirmText: '放弃修改', cancelText: '继续编辑', success: result => { if (result.confirm) close(); } });
   },
   goBack() {
-    if (this.drag) { this.cancelCollectionDrag(); return; }
+    if (this.drag || this.dragWrite) { this.cancelCollectionDrag(); return; }
     if (this.data.quickCreateOpen) { this.closeQuickCreate(); return; }
     if (this.data.editing) { this.closeEditor(); return; }
     if (this.data.managing) { this.setData({ managing: false, managementCollection: null, managementChildren: [], managementSourceItems: [], managementItems: [], managementFilter: 'all', managementSearch: '', error: '' }); return; }
@@ -874,20 +888,21 @@ Page({
       this.mutationError(error, unavailable, '发布失败');
     }
   },
-  async refreshList(epoch) {
+  async refreshList(epoch, settlePatch = {}, drag = null) {
     try {
       const page = await this.listAllCollections();
       if (!this.currentRequest(epoch)) return;
       const collections = this.decorateRows('collections', (page.items || []).map(collectionSummary));
-      this.setData({ collections, nextCursor: '' });
-      this.rebuildCollectionTree();
+      const collectionTree = this.collectionTreeFor(collections);
+      this.setData({ collections, nextCursor: '', collectionTree, ...settlePatch });
+      this.finishCollectionDrag(drag);
       this.hydrateListCovers('collections', epoch);
     } catch (error) {
       if (this.currentRequest(epoch) && !this.authorizationFailure(error)) throw error;
     }
   },
   openCollectionMore(event) {
-    if (this.data.busy) return;
+    if (this.data.busy || this.drag || this.dragWrite) return;
     const id = String(event.currentTarget.dataset.id || '');
     const collection = this.data.collections.find(item => item.collection_id === id);
     if (!collection || collection.status === 'deleted') return;
@@ -914,7 +929,7 @@ Page({
     const id = event.currentTarget.dataset.id;
     const point = event.touches?.[0] || event.changedTouches?.[0];
     const source = this.data.collections.find(row => row.collection_id === id);
-    if (!point || !source || this.data.busy || this.data.pendingItem || this.drag
+    if (!point || !source || this.data.busy || this.data.pendingItem || this.drag || this.dragWrite
         || this.data.denied || this.data.loginRequired || this.authorizationRecheck || !this.currentRequest(this.epoch)) return;
     const height = wx.getWindowInfo ? wx.getWindowInfo().windowHeight : wx.getSystemInfoSync().windowHeight;
     this.drag = { source, epoch: this.epoch, point, height, rects: [], scroll: 0 };
@@ -968,25 +983,53 @@ Page({
     }, 80);
   },
   cancelCollectionDrag() {
-    if (!this.drag) return;
-    this.lastDrop = { id: this.drag.source.collection_id, time: Date.now() };
-    clearTimeout(this.drag.timer);
+    if (this.dragWrite) return;
+    const patch = this.finishCollectionDrag(this.drag);
+    if (Object.keys(patch).length) this.setData(patch);
+  },
+  beginCollectionDragWrite(drag) {
+    if (!drag || this.drag !== drag || this.dragWrite) return;
+    clearTimeout(drag.timer);
+    drag.timer = null;
     this.drag = null;
-    this.setData({ dragID: '', dragTarget: '', dragMode: '', dragTitle: '', dragCanRoot: false });
+    this.dragWrite = drag;
+  },
+  releaseCollectionDrag(drag) {
+    if (!drag || drag !== this.dragWrite) return {};
+    return { dragID: '', dragTarget: '', dragMode: '', dragTitle: '', dragCanRoot: false, dragWrite: false };
+  },
+  finishCollectionDrag(drag) {
+    const active = drag === this.drag ? this.drag : drag === this.dragWrite ? this.dragWrite : null;
+    if (!active) return {};
+    this.lastDrop = { id: active.source.collection_id, time: Date.now() };
+    clearTimeout(active.timer);
+    active.timer = null;
+    if (this.drag === active) this.drag = null;
+    if (this.dragWrite === active) this.dragWrite = null;
+    return { dragID: '', dragTarget: '', dragMode: '', dragTitle: '', dragCanRoot: false, dragWrite: false };
+  },
+  finishAnyCollectionDrag() {
+    return this.finishCollectionDrag(this.drag || this.dragWrite);
   },
   endCollectionDrag(event) {
     const drag = this.drag;
     if (!drag) return;
     drag.point = event.changedTouches?.[0] || drag.point;
     const target = this.updateDragTarget(drag);
-    this.cancelCollectionDrag();
-    if (!drag.moved || !target || this.data.busy || !this.currentRequest(drag.epoch)) return;
-    const source = this.data.collections.find(row => row.collection_id === drag.source.collection_id);
-    if (!source || source.revision !== drag.source.revision || source.parent_id !== drag.source.parent_id) return;
-    if (target.mode === 'inside' || target.mode === 'root') {
-      return this.changeCollection(source, { parent_id: target.id }, target.id ? '已移动为子合集' : '已移动到根级');
+    if (!drag.moved || !target || this.data.busy || this.data.denied || this.data.loginRequired || this.authorizationRecheck || !this.currentRequest(drag.epoch)) {
+      this.cancelCollectionDrag();
+      return;
     }
-    return this.reorderCollection(source, target.mode === 'before' ? -1 : 1, target.id);
+    const source = this.data.collections.find(row => row.collection_id === drag.source.collection_id);
+    if (!source || source.revision !== drag.source.revision || source.parent_id !== drag.source.parent_id) {
+      this.cancelCollectionDrag();
+      return;
+    }
+    this.beginCollectionDragWrite(drag);
+    if (target.mode === 'inside' || target.mode === 'root') {
+      return this.changeCollection(source, { parent_id: target.id }, target.id ? '已移动为子合集' : '已移动到根级', drag);
+    }
+    return this.reorderCollection(source, target.mode === 'before' ? -1 : 1, target.id, drag);
   },
   collectionDraft(collection, changes, items) {
     return {
@@ -999,16 +1042,21 @@ Page({
       collaborators: collection.collaborators || [], expected_revision: Number(collection.revision),
     };
   },
-  async changeCollection(summary, changes, successText) {
+  async changeCollection(summary, changes, successText, drag = null) {
     if (this.data.busy || this.data.denied || this.data.loginRequired || this.authorizationRecheck) return;
     const epoch = this.epoch;
-    this.setData({ busy: true, error: '', notice: '' });
+    this.setData({ busy: true, error: '', notice: '', ...(drag ? { dragWrite: true } : {}) });
     try {
       const collection = await api.getCollection(summary.collection_id);
       if (!this.currentRequest(epoch)) return;
       if (changes.parent_id !== undefined && String(collection.parent_id || '') !== String(summary.parent_id || '')) {
-        await this.refreshList(epoch);
-        if (this.currentRequest(epoch)) this.setData({ error: '合集位置已变更，请重新选择移动位置' });
+        const settled = this.releaseCollectionDrag(drag);
+        await this.refreshList(epoch, {
+          busy: false,
+          error: '合集位置已变更，请重新选择移动位置',
+          notice: '',
+          ...settled,
+        }, drag);
         return;
       }
       const original = collection.items || [];
@@ -1028,17 +1076,28 @@ Page({
       if (parentID && !this.data.expandedCollectionIDs.includes(parentID)) {
         this.setData({ expandedCollectionIDs: this.data.expandedCollectionIDs.concat(parentID) });
       }
-      await this.refreshList(epoch);
-      if (this.currentRequest(epoch) && this.data.managing && this.data.managementCollection?.collection_id === summary.collection_id) {
-        const updated = this.data.collections.find(row => row.collection_id === summary.collection_id);
-        if (updated) this.setData({ managementCollection: { ...this.data.managementCollection, ...updated } });
-      }
       const removed = original.length - items.length;
-      if (this.currentRequest(epoch)) this.setData({ notice: (successText || '合集已更新') + (removed ? '，' + cleanupNotice(removed) : '') });
+      const notice = (successText || '合集已更新') + (removed ? '，' + cleanupNotice(removed) : '');
+      if (drag && this.currentRequest(epoch)) {
+        const releasePatch = this.releaseCollectionDrag(drag);
+        await this.refreshList(epoch, { busy: false, notice, ...releasePatch }, drag);
+      } else {
+        await this.refreshList(epoch);
+        if (this.currentRequest(epoch) && this.data.managing && this.data.managementCollection?.collection_id === summary.collection_id) {
+          const updated = this.data.collections.find(row => row.collection_id === summary.collection_id);
+          if (updated) this.setData({ managementCollection: { ...this.data.managementCollection, ...updated } });
+        }
+        if (this.currentRequest(epoch)) this.setData({ notice });
+      }
     } catch (error) {
-      if (this.currentRequest(epoch) && !this.authorizationFailure(error)) this.setData({ error: error.message || '合集更新失败，请重试' });
+      if (!this.currentRequest(epoch) || this.authorizationFailure(error)) return;
+      const settled = this.releaseCollectionDrag(drag);
+      this.setData({ busy: false, error: error.message || '合集更新失败，请重试', ...settled });
+      this.finishCollectionDrag(drag);
     } finally {
-      if (this.currentRequest(epoch)) this.setData({ busy: false });
+      const settled = this.finishCollectionDrag(drag);
+      if (this.currentRequest(epoch) && (Object.keys(settled).length || this.data.busy)) this.setData({ busy: false, ...settled });
+      else if (Object.keys(settled).length) this.setData(settled);
     }
   },
   renameCollection(collection) {
@@ -1114,27 +1173,50 @@ Page({
     this.closeMoveCollectionPicker();
     this.changeCollection(source, { parent_id: targetID }, targetID ? '已移动为子合集' : '已移动到根级');
   },
-  async reorderCollection(collection, direction, targetID) {
+  async reorderCollection(collection, direction, targetID, drag = null) {
     if (this.data.busy || this.data.denied || this.data.loginRequired || this.authorizationRecheck) return;
     const epoch = this.epoch;
-    this.setData({ busy: true, error: '' });
+    this.setData({ busy: true, error: '', notice: '', ...(drag ? { dragWrite: true } : {}) });
     try {
       await api.reorderCollection(collection.collection_id, collection.revision, direction, targetID);
       if (!this.currentRequest(epoch)) return;
-      await this.refreshList(epoch);
-      if (this.currentRequest(epoch)) this.setData({ notice: '合集顺序已调整' });
+      if (drag) {
+        await this.refreshList(epoch, {
+          busy: false,
+          notice: '合集顺序已调整',
+          ...this.releaseCollectionDrag(drag),
+        }, drag);
+      } else {
+        await this.refreshList(epoch);
+        if (this.currentRequest(epoch)) this.setData({ notice: '合集顺序已调整' });
+      }
     } catch (error) {
       if (!this.currentRequest(epoch) || this.authorizationFailure(error)) return;
       if (error.statusCode === 409) {
-        try { await this.refreshList(epoch); }
+        const settled = this.releaseCollectionDrag(drag);
+        try {
+          await this.refreshList(epoch, {
+            busy: false,
+            error: error.message || '合集排序失败，请重试',
+            notice: '',
+            ...settled,
+          }, drag);
+        }
         catch (refreshError) {
-          if (this.currentRequest(epoch)) this.setData({ error: refreshError.message || '刷新合集失败，请重试' });
+          const settled = this.releaseCollectionDrag(drag);
+          if (this.currentRequest(epoch)) this.setData({ busy: false, error: refreshError.message || '刷新合集失败，请重试', notice: '', ...settled });
+          this.finishCollectionDrag(drag);
           return;
         }
+        return;
       }
-      if (this.currentRequest(epoch)) this.setData({ error: error.message || '合集排序失败，请重试' });
+      const settled = this.releaseCollectionDrag(drag);
+      if (this.currentRequest(epoch)) this.setData({ busy: false, error: error.message || '合集排序失败，请重试', ...settled });
+      this.finishCollectionDrag(drag);
     } finally {
-      if (this.currentRequest(epoch)) this.setData({ busy: false });
+      const settled = this.finishCollectionDrag(drag);
+      if (this.currentRequest(epoch) && (Object.keys(settled).length || this.data.busy)) this.setData({ busy: false, ...settled });
+      else if (Object.keys(settled).length) this.setData(settled);
     }
   },
   confirmDissolve(collection) {
@@ -1196,7 +1278,7 @@ Page({
     wx.navigateTo({ url: '/pages/collectionreader/collectionreader?collection_id=' + encodeURIComponent(id) + '&collection_version=' + version });
   },
   openQuickCreate(event) {
-    if (this.data.busy) return;
+    if (this.data.busy || this.drag || this.dragWrite) return;
     const parentID = String(event.currentTarget?.dataset?.parent || '');
     const parent = parentID && this.data.collections.find(item => item.collection_id === parentID);
     if (parentID && childCreationBlocked(parent)) { this.setData({ error: '该主合集已不可用，不能新建子合集' }); return; }
@@ -1262,7 +1344,7 @@ Page({
     } catch (error) { if (this.currentRequest(epoch)) this.setData({ busy: false, error: error.message || '合集不可访问' }); }
   },
   openCollection(event) {
-    if (this.drag || (this.lastDrop?.id === event.currentTarget.dataset.id && Date.now() - this.lastDrop.time < 400)) return;
+    if (this.drag || this.dragWrite || this.data.busy || (this.lastDrop?.id === event.currentTarget.dataset.id && Date.now() - this.lastDrop.time < 400)) return;
     return this.data.pendingItem ? this.openEditor(event) : this.openManagement(event);
   },
   managementChildren() {
@@ -1330,11 +1412,20 @@ Page({
     await this.editManagedCollection();
     if (this.data.editing && !this.data.busy) return this.previewCurrent();
   },
-  openTagManager() { this.setData({ tagManagerOpen: true }); },
+  openTagManager() {
+    if (this.drag || this.dragWrite) return;
+    this.setData({ tagManagerOpen: true });
+  },
   closeTagManager() { this.setData({ tagManagerOpen: false }); },
   completeTagManager() { this.setData({ tagManagerOpen: false, notice: '标签已更新' }); },
-  goContentWorkbench() { wx.redirectTo({ url: '/pages/contentworkbench/contentworkbench', fail: () => wx.showToast({ title: '页面打开失败，请重试', icon: 'none' }) }); },
-  goAssetLibrary() { wx.redirectTo({ url: '/pages/nativereferences/nativereferences', fail: () => wx.showToast({ title: '页面打开失败，请重试', icon: 'none' }) }); },
+  goContentWorkbench() {
+    if (this.drag || this.dragWrite) return;
+    wx.redirectTo({ url: '/pages/contentworkbench/contentworkbench', fail: () => wx.showToast({ title: '页面打开失败，请重试', icon: 'none' }) });
+  },
+  goAssetLibrary() {
+    if (this.drag || this.dragWrite) return;
+    wx.redirectTo({ url: '/pages/nativereferences/nativereferences', fail: () => wx.showToast({ title: '页面打开失败，请重试', icon: 'none' }) });
+  },
   retry() { this.onShow(); },
   goLogin() { wx.navigateTo({ url: '/pages/login/login' }); },
 });
