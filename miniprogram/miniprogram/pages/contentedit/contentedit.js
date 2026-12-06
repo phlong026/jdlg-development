@@ -191,6 +191,8 @@ function presentationSourceMedia(view) {
   const items = (view && view.media || []).concat(view && view.blocks || []).filter(item => item && ['image', 'video'].includes(item.kind));
   return mergeAssets(items.map(item => ({
     ...item,
+    // The gallery rebuild assigns error keys to each reference, not each source.
+    ...(view.kind === 'gallery' ? { errorKey: undefined } : {}),
     width: Number(item.intrinsicWidth) || Number(item.width) || 0,
     height: Number(item.intrinsicHeight) || Number(item.height) || 0,
   })));
@@ -468,16 +470,19 @@ Page({
   openGalleryImage(event) {
     if (this._galleryLongPressed) { this._galleryLongPressed = false; return; }
     if (this.data.preview || this.data.presentation !== 'gallery') return;
-    const mediaID = String(event.currentTarget.dataset.mediaId || '');
-    return this.openGalleryImagePreview(this.data.imageBlocks.map(block => ({ media_id: block.media_id, url: block.asset?.local_path })), mediaID);
+    const dataset = event.currentTarget.dataset;
+    const mediaID = String(dataset.mediaId || '');
+    const index = Number(dataset.index);
+    const images = this.data.imageBlocks;
+    const selected = images[index]?.media_id === mediaID ? index : images.findIndex(block => block.media_id === mediaID);
+    return this.openGalleryImagePreview(images.map(block => ({ media_id: block.media_id, url: block.asset?.local_path })), selected);
   },
-  openGalleryImagePreview(media, mediaID) {
+  openGalleryImagePreview(media, index) {
     const token = this._token;
     if (this.data.busy || this.data.authorizationLoading || !this.data.authorization?.allowed || this.data.galleryImagePreview || !this.sameSaveAccount(token)) return;
-    const index = media.findIndex(item => item.media_id === mediaID);
-    if (index < 0) return;
+    if (!media[index]) return;
     // Keep each photo in the swiper even when only its editor thumbnail has loaded.
-    const images = media.map(({ media_id, url }) => ({ mediaID: media_id, path: url || '', status: url ? 'ready' : 'idle' }));
+    const images = media.map(({ media_id, url }, key) => ({ key, mediaID: media_id, path: url || '', status: url ? 'ready' : 'idle' }));
     this._galleryImageSession = { token, epoch: this._epoch, id: this.data.id, owner: this.data.owner_id, preview: this.data.preview, pending: 0 };
     this.setData({ galleryImagePreview: { index, images }, keyboardHeight: 0 });
     return this.loadGalleryPreviewImage(index);
@@ -2309,12 +2314,17 @@ Page({
     }
   },
   openImage(event) {
-    const mediaID = String(event.currentTarget.dataset.mediaId || '');
+    const dataset = event.currentTarget.dataset;
+    const mediaID = String(dataset.mediaId || '');
     const view = this.data.presentationView || {};
-    if (this.data.preview && view.kind === 'gallery') return this.openGalleryImagePreview(view.media, mediaID);
+    if (this.data.preview && view.kind === 'gallery') {
+      const occurrence = view.media.findIndex(item => item.media_id === mediaID && item.errorKey === dataset.errorKey);
+      const index = occurrence >= 0 ? occurrence : view.media.findIndex(item => item.media_id === mediaID);
+      return this.openGalleryImagePreview(view.media, index);
+    }
     const visibleMedia = (view.media || []).concat((view.blocks || []).filter(block => block.kind === 'image'));
     const currentItem = visibleMedia.find(item => item.media_id === mediaID);
-    const current = String(event.currentTarget.dataset.url || currentItem && currentItem.url || '');
+    const current = String(dataset.url || currentItem && currentItem.url || '');
     const urls = visibleMedia.map(item => item.url).filter(Boolean);
     if (current && urls.length) wx.previewImage({ current, urls });
   },

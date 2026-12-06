@@ -994,8 +994,8 @@ function galleryFixture(page, paths = ['/tmp/a.jpg', '/tmp/b.jpg']) {
 }
 
 async function openImportedGallery(count = 3, apiOverrides = {}, noteID = 'fixture-note') {
-  const ids = ['fixture-image-1', 'fixture-image-2', 'fixture-image-3'].slice(0, count);
-  const media = ids.slice().reverse().map(media_id => ({ media_id, kind: 'image', width: 300, height: 400 }));
+  const ids = Array.isArray(count) ? count : ['fixture-image-1', 'fixture-image-2', 'fixture-image-3'].slice(0, count);
+  const media = Array.from(new Set(ids)).reverse().map(media_id => ({ media_id, kind: 'image', width: 300, height: 400 }));
   let stored = {
     content_id: noteID, owner_id: 'fixture-owner', revision: 1, version: 0, status: 'draft',
     title: '编号图片测试', body_format: 'article_v2', rights: 'authorized', source_url: 'https://example.invalid/fixture-note', media,
@@ -1098,6 +1098,31 @@ test('gallery ignores late originals after switching notes and reopening a faile
     assert.equal(page.data.authorization.allowed, true);
     assert.ok(page.data.presentationMediaErrors[page.data.presentationView.media[1].errorKey]);
   }
+});
+
+test('gallery P2 opens the third reference in an A B A note from the editor and inline preview', async () => {
+  const ids = ['fixture-image-1', 'fixture-image-2', 'fixture-image-1'];
+  const { page } = await openImportedGallery(ids);
+  assert.deepEqual(Array.from(page.data.imageBlocks, image => image.media_id), ids);
+  await page.openGalleryImage(galleryTap(ids[2], { index: 2 }));
+  assert.equal(page.data.galleryImagePreview.index, 2, 'the third thumbnail must start on the second occurrence of the source');
+  assert.equal(new Set(page.data.galleryImagePreview.images.map(image => image.key)).size, 3);
+  assert.deepEqual(Array.from(page.data.galleryImagePreview.images, image => image.mediaID), ids);
+  page.handleBack();
+
+  await page.saveAndPreview();
+  page.onContentGalleryChange(galleryChange(2));
+  const inline = page.data.presentationView;
+  assert.equal(new Set(inline.media.map(image => image.errorKey)).size, 3);
+  await page.openImage(galleryTap(ids[2], { errorKey: inline.media[2].errorKey }));
+  assert.equal(page.data.galleryImagePreview.index, 2);
+  page.handleBack();
+  assert.equal(page.data.presentationView.galleryIndex, 2);
+
+  const template = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
+  assert.match(template, /wx:for="\{\{imageBlocks\}\}" wx:key="blockIndex"/);
+  assert.match(template, /class="gallery-image-button"[^>]*data-index="\{\{index\}\}"[^>]*bindtap="openGalleryImage"/);
+  assert.match(template, /wx:for="\{\{galleryImagePreview.images\}\}" wx:key="key"/);
 });
 
 test('imported gallery preview keeps three images when only thumbnails are initially loaded', async () => {

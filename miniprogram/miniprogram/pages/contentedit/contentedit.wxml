@@ -44,10 +44,10 @@
       <scroll-view wx:if="{{imageBlocks.length || !serverReadOnly}}" scroll-x enhanced show-scrollbar="{{false}}" scroll-left="{{galleryScrollLeft}}"
        bindscroll="galleryDragScroll" bindtouchmove="moveGalleryDrag" bindtouchend="finishGalleryDrag" bindtouchcancel="cancelGalleryDrag" class="gallery-thumbs">
        <view class="{{galleryUploadSlots.length ? 'gallery-thumb-row gallery-upload-grid' : 'gallery-thumb-row'}}">
-        <view wx:for="{{imageBlocks}}" wx:key="media_id"
+        <view wx:for="{{imageBlocks}}" wx:key="blockIndex"
          class="gallery-thumb {{cover_media_id === item.media_id ? 'is-cover' : ''}} {{index === galleryDragFrom ? 'gallery-dragging' : galleryDragFrom >= 0 ? 'gallery-reordering' : ''}}"
          style="{{galleryDragFrom >= 0 ? 'transform: translateX(' + (index === galleryDragFrom ? galleryDragOffset : galleryShifts[index] || 0) + 'px);' : ''}}">
-         <button class="gallery-image-button" data-media-id="{{item.media_id}}" bindtouchstart="startGalleryTouch"
+         <button class="gallery-image-button" data-media-id="{{item.media_id}}" data-index="{{index}}" bindtouchstart="startGalleryTouch"
           bindtap="openGalleryImage" bindlongpress="beginGalleryDrag" aria-label="查看第{{index + 1}}张图片">
           <image wx:if="{{item.asset && (item.asset.thumbnail_path || item.asset.local_path)}}" src="{{item.asset.thumbnail_path || item.asset.local_path}}" mode="aspectFill" />
           <view wx:else class="gallery-thumb-placeholder"><mini-icon name="image" size="34rpx" color="#918477" /></view>
@@ -212,7 +212,7 @@
   <navigation-bar title="{{(galleryImagePreview.index + 1) + ' / ' + galleryImagePreview.images.length}}"
    back="{{true}}" custom-back="{{true}}" bind:back="closeGalleryImagePreview" color="#fff" background="#000" />
   <swiper current="{{galleryImagePreview.index}}" circular="{{galleryImagePreview.images.length > 1}}" bindchange="onGalleryPreviewChange">
-   <swiper-item wx:for="{{galleryImagePreview.images}}" wx:key="mediaID">
+   <swiper-item wx:for="{{galleryImagePreview.images}}" wx:key="key">
     <image wx:if="{{item.path}}" src="{{item.path}}" mode="aspectFit" lazy-load="{{true}}" data-index="{{index}}" data-path="{{item.path}}"
      binderror="galleryPreviewImageError" aria-label="第{{index + 1}}张图片" />
     <view wx:elif="{{index === galleryImagePreview.index}}" class="gallery-image-preview-status" role="status">
