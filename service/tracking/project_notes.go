@@ -1014,6 +1014,18 @@ func (s *Service) projectNoteValidateDraft(scope Scope, owner string, draft Proj
 	if err != nil {
 		return draft, err
 	}
+	if validated.BodyFormat == "article_v2" && len(draft.MediaIDs) > 0 {
+		attachments := make([]string, 0, len(draft.MediaIDs))
+		seen := map[string]bool{}
+		for _, id := range draft.MediaIDs {
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			attachments = append(attachments, id)
+		}
+		validated.MediaIDs = attachments
+	}
 	draft.Title, draft.Body, draft.BodyFormat = strings.TrimSpace(validated.Title), validated.Body, validated.BodyFormat
 	draft.CoverID, draft.MediaIDs = validated.CoverID, append([]string(nil), validated.MediaIDs...)
 	return draft, nil
@@ -1167,9 +1179,7 @@ func projectNoteSnapshotAssets(r Repository, projectID, owner string, draft Proj
 		if expected := refs[id]; expected != "" && expected != asset.Kind {
 			return nil, nil, fail(400, "原排版正文媒体类型与授权文件不符")
 		}
-		if draft.BodyFormat != "article_v2" || refs[id] != "" {
-			media = append(media, asset)
-		}
+		media = append(media, asset)
 	}
 	return cover, media, nil
 }
