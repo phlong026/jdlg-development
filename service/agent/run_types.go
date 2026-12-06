@@ -111,6 +111,8 @@ type ToolInvocation struct {
 	ChildTaskNo      string
 	AttachmentIDs    []string
 	SourceArtifactID string
+	FrozenTarget     *model.AgentIntentRecord
+	FrozenExecution  bool
 	CancelRequested  bool
 }
 

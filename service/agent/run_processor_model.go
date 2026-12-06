@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -120,7 +121,16 @@ func (x *runProcessorExecution) request() ResponsesRequest {
 			Instructions: runIntentInstructions, IntentFormat: true}
 	}
 	return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, InputItems: input, Tools: tools, MaxOutputTokens: 4096,
-		Instructions: runModelInstructions}
+		Instructions: runExecutionInstructions(x.state)}
+}
+
+func runExecutionInstructions(state *RunExecutionContext) string {
+	if state == nil || state.Intent == nil || state.Intent.Decision != "execute" {
+		return runModelInstructions
+	}
+	plan := state.Intent.Plan
+	return runModelInstructions + "\n本次冻结目标：最多生成" + strconv.FormatInt(*plan.ExpectedCount, 10) +
+		"张图；不得增加生成数量，只能使用冻结目标中的参考附件和来源成果，结构保持要求必须与冻结目标一致。"
 }
 
 func (x *runProcessorExecution) callModel() (bool, error) {

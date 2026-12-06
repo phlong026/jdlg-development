@@ -57,7 +57,7 @@ func validateRunInitialInputBudget(state *RunExecutionContext) error {
 	if err != nil || len(text) > ResponsesMaxTextBytes {
 		return model.ErrAgentRunInvalid
 	}
-	instructions := runModelInstructions
+	instructions := runExecutionInstructions(state)
 	if state.planning() {
 		instructions = runIntentInstructions
 	}
