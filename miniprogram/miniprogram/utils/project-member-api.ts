@@ -11,7 +11,7 @@ module.exports = {
     const value = await api.request(mediaPath(projectID, versionID, mediaID) + '/playback', 'POST', {});
     return Object.assign({}, value, { url: String(value.url || '').startsWith('/') ? api.ORIGIN + value.url : value.url });
   },
-  // 缩略图与预览图很小；整文件（视频、文档）可达 20MiB，15 秒在弱网下必然超时。
+  // 缩略图与预览图很小；整文件（文档上限 20MiB，视频上限 500MiB）15 秒在弱网下常常不够。
   download(projectID, versionID, mediaID, variant) {
     const route = mediaPath(projectID, versionID, mediaID) + (variant ? '?variant=' + encodeURIComponent(variant) : '');
     return new Promise((resolve, reject) => wx.downloadFile({

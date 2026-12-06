@@ -154,7 +154,7 @@ function downloadProjectNoteFile(path, timeout, message) {
     fail() { reject(new Error(message)); },
   }));
 }
-// 缩略图与预览图很小；整文件（视频、文档、保存到相册用的原图）可达 20MiB，15 秒在弱网下必然超时。
+// 缩略图与预览图很小；整文件（文档与原图上限 20MiB，视频上限 500MiB）15 秒在弱网下常常不够。
 function downloadProjectNoteMedia(projectID, mediaID, variant) {
   const path = projectNotePath('/projects/' + encodeURIComponent(projectID) + '/media/' + encodeURIComponent(mediaID)) + queryString({ variant });
   return downloadProjectNoteFile(path, variant ? 15000 : 120000, '固定版本素材加载失败');
