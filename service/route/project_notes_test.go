@@ -840,6 +840,45 @@ func TestProjectNoteConfirmerChangeKeepsReadAndFeedback(t *testing.T) {
 	}
 }
 
+func TestProjectNoteSharedLikeRouteKeepsViewInSync(t *testing.T) {
+	router, svc, _, actor := newProjectNoteHandlerFixture(t)
+	_, _, version, share := createProjectNoteShare(t, svc, router)
+	likePath := "/api/v1/miniprogram/project-notes/shared/" + share.Token + "/like"
+	*actor = 101
+	liked := projectNoteRequest(t, router, http.MethodPost, likePath, map[string]any{
+		"active": true, "idempotency_key": "route-like-first", "version_id": version.ID,
+	})
+	if liked.Code != http.StatusOK || !strings.Contains(liked.Body.String(), `"active":true`) || !strings.Contains(liked.Body.String(), `"count":1`) {
+		t.Fatalf("like = %d %s", liked.Code, liked.Body.String())
+	}
+	viewRec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/shared/"+share.Token, nil)
+	view := projectNoteData[tracking.ProjectNoteShareView](t, viewRec)
+	if viewRec.Code != http.StatusOK || view.LikeCount != 1 || !view.Liked {
+		t.Fatalf("view after like = %d %s", viewRec.Code, viewRec.Body.String())
+	}
+	*actor = 102
+	viewRec = projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/shared/"+share.Token, nil)
+	if view = projectNoteData[tracking.ProjectNoteShareView](t, viewRec); viewRec.Code != http.StatusOK || view.LikeCount != 1 || view.Liked {
+		t.Fatalf("another account inherited the liker state: %d %s", viewRec.Code, viewRec.Body.String())
+	}
+	*actor = 101
+	unliked := projectNoteRequest(t, router, http.MethodPost, likePath, map[string]any{
+		"active": false, "idempotency_key": "route-like-remove", "version_id": version.ID,
+	})
+	if unliked.Code != http.StatusOK || !strings.Contains(unliked.Body.String(), `"active":false`) || !strings.Contains(unliked.Body.String(), `"count":0`) {
+		t.Fatalf("unlike = %d %s", unliked.Code, unliked.Body.String())
+	}
+	if malformed := projectNoteRequest(t, router, http.MethodPost, likePath, map[string]any{"active": true}); malformed.Code != http.StatusBadRequest {
+		t.Fatalf("like without idempotency key = %d, want 400: %s", malformed.Code, malformed.Body.String())
+	}
+	*actor = 0
+	if anonymous := projectNoteRequest(t, router, http.MethodPost, likePath, map[string]any{
+		"active": true, "idempotency_key": "route-like-anonymous", "version_id": version.ID,
+	}); anonymous.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous like = %d, want 401: %s", anonymous.Code, anonymous.Body.String())
+	}
+}
+
 func TestProjectNoteDetailAddsPresentationOnlyForAuthorizedProjectRecords(t *testing.T) {
 	router, svc, scope, _ := newProjectNoteHandlerFixture(t)
 	project, _, version, share := createProjectNoteShare(t, svc, router)

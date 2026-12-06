@@ -557,6 +557,24 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 		out, err := svc.ProjectNoteConfirmShareWithVersionAndIdentity(c.Request.Context(), c.Param("token"), deps.actor(c), input.IdempotencyKey, input.VersionID, identity)
 		trackingResponse(c, out, err)
 	})
+	root.POST("/shared/:token/like", func(c *gin.Context) {
+		var input struct {
+			Active         bool    `json:"active"`
+			IdempotencyKey string  `json:"idempotency_key"`
+			VersionID      *string `json:"version_id"`
+			ActorID        *int64  `json:"actor_id"`
+			OperationID    *string `json:"operation_id"`
+		}
+		if !projectNoteBind(c, &input) {
+			return
+		}
+		identity, ok := projectNoteInteractionIdentity(c, input.ActorID, input.OperationID)
+		if !ok {
+			return
+		}
+		out, err := svc.ProjectNoteSetShareLikeWithIdentity(c.Request.Context(), c.Param("token"), deps.actor(c), input.Active, input.IdempotencyKey, input.VersionID, identity)
+		trackingResponse(c, out, err)
+	})
 	root.Match([]string{http.MethodGet, http.MethodHead}, "/shared/:token/media/:id", func(c *gin.Context) {
 		actorID, actorOK := projectNoteQueryActor(c)
 		if !actorOK {

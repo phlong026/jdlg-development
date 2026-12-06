@@ -906,6 +906,115 @@ func TestProjectNoteShareViewOnlyAggregatesFixedVersion(t *testing.T) {
 	}
 }
 
+func requireProjectNoteStatus(t *testing.T, err error, status int) {
+	t.Helper()
+	var known *Error
+	if !errors.As(err, &known) || known.Status != status {
+		t.Fatalf("status = %v, want %d", err, status)
+	}
+}
+
+func TestProjectNoteShareLikeCountsEachAccountOnceAndIsIdempotent(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	_, _, version, share := seedProjectNote(t, s, designer, 101)
+	_, err := s.ProjectNoteSetShareLike(ctx, share.Token, 0, true, "like-key-anonymous", nil)
+	requireProjectNoteStatus(t, err, 401)
+	_, err = s.ProjectNoteSetShareLike(ctx, share.Token, 101, true, "bad", nil)
+	requireProjectNoteStatus(t, err, 400)
+	stale := hash("another-version")
+	_, err = s.ProjectNoteSetShareLike(ctx, share.Token, 101, true, "like-key-stale", &stale)
+	requireProjectNoteStatus(t, err, 409)
+	first, err := s.ProjectNoteSetShareLike(ctx, share.Token, 101, true, "like-key-first", &version.ID)
+	if err != nil || !first.Active || first.Count != 1 {
+		t.Fatalf("first like = %#v %v", first, err)
+	}
+	if again, err := s.ProjectNoteSetShareLike(ctx, share.Token, 101, true, "like-key-again", &version.ID); err != nil || again.Count != 1 {
+		t.Fatalf("repeated like changed the count: %#v %v", again, err)
+	}
+	other, err := s.ProjectNoteSetShareLike(ctx, share.Token, 102, true, "like-key-other", &version.ID)
+	if err != nil || other.Count != 2 {
+		t.Fatalf("second account like = %#v %v", other, err)
+	}
+	mine, err := s.ProjectNoteReadShare(ctx, share.Token, 101)
+	if err != nil || mine.LikeCount != 2 || !mine.Liked {
+		t.Fatalf("liker view = count %d liked %v err=%v", mine.LikeCount, mine.Liked, err)
+	}
+	encoded, err := json.Marshal(mine)
+	if err != nil || !strings.Contains(string(encoded), `"like_count":2`) || !strings.Contains(string(encoded), `"liked":true`) {
+		t.Fatalf("view like fields = %s err=%v", encoded, err)
+	}
+	removed, err := s.ProjectNoteSetShareLike(ctx, share.Token, 101, false, "like-key-remove", &version.ID)
+	if err != nil || removed.Active || removed.Count != 1 {
+		t.Fatalf("unlike = %#v %v", removed, err)
+	}
+	if repeated, err := s.ProjectNoteSetShareLike(ctx, share.Token, 101, false, "like-key-remove-again", &version.ID); err != nil || repeated.Count != 1 {
+		t.Fatalf("repeated unlike changed the count: %#v %v", repeated, err)
+	}
+	if mine, err = s.ProjectNoteReadShare(ctx, share.Token, 101); err != nil || mine.LikeCount != 1 || mine.Liked {
+		t.Fatalf("unliker view = count %d liked %v err=%v", mine.LikeCount, mine.Liked, err)
+	}
+	if err = s.ProjectNoteRevokeShare(ctx, designer, share.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.ProjectNoteSetShareLike(ctx, share.Token, 102, true, "like-key-revoked", &version.ID)
+	requireProjectNoteStatus(t, err, 404)
+}
+
+func TestProjectNoteShareLikeIsVersionBoundAndSharedAcrossLinks(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	_, note, v1, share1 := seedProjectNote(t, s, designer, 101)
+	live, err := s.ProjectNoteCreateLiveShare(ctx, designer, v1.ID, s.Now().Add(time.Hour), "like-live-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.ProjectNoteSetShareLike(ctx, live.Token, 101, true, "like-live-no-version", nil)
+	requireProjectNoteStatus(t, err, 400)
+	_, err = s.ProjectNoteSetShareLikeWithIdentity(ctx, live.Token, 101, true, "like-live-no-identity", &v1.ID, nil)
+	requireProjectNoteStatus(t, err, 400)
+	mismatch := ProjectNoteInteractionIdentity{ActorID: 102, OperationID: "like-live-attempt-a"}
+	_, err = s.ProjectNoteSetShareLikeWithIdentity(ctx, live.Token, 101, true, "like-live-mismatch", &v1.ID, &mismatch)
+	requireProjectNoteStatus(t, err, 403)
+	identity := ProjectNoteInteractionIdentity{ActorID: 101, OperationID: "like-live-attempt-a"}
+	state, err := s.ProjectNoteSetShareLikeWithIdentity(ctx, live.Token, 101, true, "like-live-first", &v1.ID, &identity)
+	if err != nil || state.Count != 1 {
+		t.Fatalf("live like = %#v %v", state, err)
+	}
+	// 同一账号换一条链接打开同一版本：已经赞过，不重复计数。
+	if state, err = s.ProjectNoteSetShareLike(ctx, share1.Token, 101, true, "like-fixed-same-version", &v1.ID); err != nil || state.Count != 1 {
+		t.Fatalf("same account liked twice through another link: %#v %v", state, err)
+	}
+	updated, err := s.ProjectNoteSaveNote(ctx, designer, note.ID, ProjectNoteDraft{Title: "二版", Body: `{"schema":1,"blocks":[{"kind":"paragraph","text":"方案二"}]}`, BodyFormat: "article_v2"}, note.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2, err := s.ProjectNoteFreezeVersion(ctx, designer, updated.ID, updated.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.ProjectNoteSetShareLikeWithIdentity(ctx, live.Token, 101, false, "like-live-stale", &v1.ID, &identity)
+	requireProjectNoteStatus(t, err, 409)
+	// 赞不跨版本延续：新版本从 0 开始。
+	advanced, err := s.ProjectNoteReadShare(ctx, live.Token, 101)
+	if err != nil || advanced.Version.ID != v2.ID || advanced.LikeCount != 0 || advanced.Liked {
+		t.Fatalf("like carried over to the new version: version=%s count=%d liked=%v err=%v", advanced.Version.ID, advanced.LikeCount, advanced.Liked, err)
+	}
+	if state, err = s.ProjectNoteSetShareLikeWithIdentity(ctx, live.Token, 101, true, "like-live-second", &v2.ID, &identity); err != nil || state.Count != 1 {
+		t.Fatalf("live like on new version = %#v %v", state, err)
+	}
+	fixed1, err := s.ProjectNoteReadShare(ctx, share1.Token, 101)
+	if err != nil || fixed1.LikeCount != 1 || !fixed1.Liked {
+		t.Fatalf("old version lost its like: count %d liked %v err=%v", fixed1.LikeCount, fixed1.Liked, err)
+	}
+	if state, err = s.ProjectNoteSetShareLikeWithIdentity(ctx, live.Token, 101, false, "like-live-remove", &v2.ID, &identity); err != nil || state.Count != 0 {
+		t.Fatalf("live unlike = %#v %v", state, err)
+	}
+	if fixed1, err = s.ProjectNoteReadShare(ctx, share1.Token, 101); err != nil || fixed1.LikeCount != 1 || !fixed1.Liked {
+		t.Fatalf("unlike on the new version touched the old one: count %d liked %v err=%v", fixed1.LikeCount, fixed1.Liked, err)
+	}
+}
+
 func TestProjectNoteOpenNoticeIsAtomicAndEligibilityRechecksShare(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
