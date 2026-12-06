@@ -90,16 +90,7 @@
       </block>
       <view wx:if="{{mediaUploadMessage}}" class="gallery-upload-status" role="status">{{mediaUploadMessage}}</view>
       <view class="editor-copy-group gallery-copy-group"><view class="editor-title-row"><input class="title-input" value="{{title}}" maxlength="80" data-field="title" bindinput="setField" placeholder="添加标题" aria-label="图文标题" bindkeyboardheightchange="onEditorKeyboardHeight" /><button wx:if="{{!layoutReadOnly && !serverReadOnly}}" class="text-action ai-action" bindtap="openAIWriting" data-target="title" disabled="{{busy || aiInlineStreaming}}">AI写标题</button></view><template is="editor-ai-suggestion" data="{{field: 'title', aiWritingTarget, aiInlineError, aiInlineNotice, aiSuggestion}}" /><view class="intro-field"><textarea class="compact-intro gallery-body-input" value="{{postText}}" bindinput="editPostText" cursor-spacing="24" disable-default-padding maxlength="-1" placeholder="写点介绍（选填）" aria-label="图文正文" bindkeyboardheightchange="onEditorKeyboardHeight" /></view><button class="text-action ai-action" bindtap="openAIWriting" data-target="body" disabled="{{busy || aiInlineStreaming}}" loading="{{aiInlineStreaming && aiWritingTarget === 'body'}}"><mini-icon name="edit" size="28rpx" color="#806345" /><text>{{aiInlineStreaming && aiWritingTarget === 'body' ? '生成中' : 'AI写正文'}}</text></button><template is="editor-ai-suggestion" data="{{field: 'body', aiWritingTarget, aiInlineError, aiInlineNotice, aiSuggestion}}" /><view wx:if="{{!aiWritingTarget && (aiInlineError || aiInlineCanRestore || (aiInlineNotice && aiInlineNotice !== 'AI 正在生成介绍…'))}}" class="inline-ai-feedback" role="status"><text wx:if="{{aiInlineError}}" class="inline-ai-error">{{aiInlineError}}</text><text wx:elif="{{aiInlineNotice && aiInlineNotice !== 'AI 正在生成介绍…' && !(aiInlineNotice === '已生成' && aiInlineCanRestore)}}">{{aiInlineNotice}}</text><button wx:if="{{aiInlineCanRestore}}" class="text-action" bindtap="restoreInlineAIOriginal">恢复原介绍</button></view></view>
-      <view class="field gallery-tags-field">
-       <view wx:for="{{galleryTags}}" wx:key="*this" class="gallery-tag">
-        <text># {{item}}</text><button wx:if="{{!serverReadOnly}}" class="gallery-tag-remove" data-index="{{index}}" bindtap="removeGalleryTag" aria-label="删除标签{{item}}">×</button>
-       </view>
-       <view wx:if="{{galleryTagInputOpen && !serverReadOnly}}" class="gallery-tag-editor">
-        <input value="{{galleryTagDraft}}" focus="{{true}}" bindinput="editGalleryTag" bindconfirm="addGalleryTag" maxlength="64" confirm-type="done" placeholder="输入一个标签" aria-label="标签名称" bindkeyboardheightchange="onEditorKeyboardHeight" />
-        <button class="gallery-tag-confirm" bindtap="addGalleryTag">完成</button>
-       </view>
-       <button wx:elif="{{!serverReadOnly && (!galleryTags || galleryTags.length < 10)}}" class="gallery-tag-add" bindtap="openGalleryTagInput" aria-label="添加标签">＋ 添加标签</button>
-      </view>
+      <template is="editor-note-tags" data="{{galleryTags, galleryTagInputOpen, galleryTagDraft, serverReadOnly}}" />
       <view wx:if="{{id}}" class="gallery-note-actions">
        <button wx:if="{{status === 'published' && version > 0}}" class="text-action" bindtap="openPublished" disabled="{{busy || aiInlineStreaming}}">分享已发布笔记</button>
        <template is="editor-management-actions" data="{{id, version, status, pinned, serverReadOnly, busy, aiInlineStreaming, aiInlineConflict}}" />
@@ -168,7 +159,8 @@
         <label class="field"><text class="field-label">来源说明</text><input value="{{source_note}}" data-field="source_note" bindinput="setField" bindkeyboardheightchange="onEditorKeyboardHeight" /></label>
         <label class="field"><text class="field-label">原文链接</text><input value="{{source_url}}" data-field="source_url" bindinput="setField" bindkeyboardheightchange="onEditorKeyboardHeight" /></label>
        </block>
-       <label class="field"><text class="field-label">标签</text><input value="{{tagsText}}" bindinput="setTags" maxlength="200" placeholder="空格分隔，最多10个" bindkeyboardheightchange="onEditorKeyboardHeight" /></label>
+       <block wx:if="{{presentation === 'video'}}"><text class="field-label">标签</text><template is="editor-note-tags" data="{{galleryTags, galleryTagInputOpen, galleryTagDraft, serverReadOnly}}" /></block>
+       <label wx:else class="field"><text class="field-label">标签</text><input value="{{tagsText}}" bindinput="setTags" maxlength="200" placeholder="空格分隔，最多10个" bindkeyboardheightchange="onEditorKeyboardHeight" /></label>
       </block>
      </view>
      <block wx:if="{{presentation === 'video' && videoOptionsPanel}}">
@@ -272,6 +264,19 @@
      <block wx:else><button class="text-action" bindtap="adoptAIWritingSuggestion">采用{{aiSuggestion.label}}</button><button class="text-action" bindtap="discardAIWritingSuggestion">取消</button></block>
    </view>
   </block>
+ </view>
+</template>
+
+<template name="editor-note-tags">
+ <view class="field gallery-tags-field">
+  <view wx:for="{{galleryTags}}" wx:key="*this" class="gallery-tag">
+   <text># {{item}}</text><button wx:if="{{!serverReadOnly}}" class="gallery-tag-remove" data-index="{{index}}" bindtap="removeGalleryTag" aria-label="删除标签{{item}}">×</button>
+  </view>
+  <view wx:if="{{galleryTagInputOpen && !serverReadOnly}}" class="gallery-tag-editor">
+   <input value="{{galleryTagDraft}}" focus="{{true}}" bindinput="editGalleryTag" bindconfirm="addGalleryTag" maxlength="64" confirm-type="done" placeholder="输入一个标签" aria-label="标签名称" bindkeyboardheightchange="onEditorKeyboardHeight" />
+   <button class="gallery-tag-confirm" bindtap="addGalleryTag">完成</button>
+  </view>
+  <button wx:elif="{{!serverReadOnly && (!galleryTags || galleryTags.length < 10)}}" class="gallery-tag-add" bindtap="openGalleryTagInput" aria-label="添加标签">＋ 添加标签</button>
  </view>
 </template>
 

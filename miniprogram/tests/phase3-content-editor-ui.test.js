@@ -120,6 +120,67 @@ test('imported gallery and video editors keep separate copy and tags when saved 
   }
 });
 
+test('video settings append a tag without splitting or replacing existing tags after save and reopen', { skip: !fs.existsSync(wxmlCompiler) }, async () => {
+  const file = './pages/contentedit/contentedit.wxml';
+  const compiled = spawnSync(wxmlCompiler, [file, './components/content-presentation/content-presentation.wxml'], {
+    cwd: path.dirname(root), encoding: 'utf8', timeout: 10000, maxBuffer: 4 * 1024 * 1024,
+  });
+  assert.equal(compiled.status, 0, compiled.stderr);
+  const context = { window: {}, console };
+  vm.runInNewContext(compiled.stdout, context);
+  const nodes = node => node && typeof node === 'object' ? [node, ...(node.children || []).flatMap(nodes)] : [];
+  const initialTags = ['庭院 设计', '一', '二', '三', '四', '五', '六', '七', '八'];
+  const media = [{ media_id: 'imported-media', kind: 'video' }];
+  let content = {
+    content_id: 'imported-draft', revision: 1, version: 0, status: 'draft', rights: 'authorized',
+    owner_id: 'owner-a', title: '视频样本标题', body_format: 'article_v2', tags: initialTags, presentation: 'video', media,
+    body: JSON.stringify({ schema: 1, blocks: [{ kind: 'video', media_id: 'imported-media' }] }),
+  };
+  const api = {
+    workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a'] }),
+    getContent: async () => content,
+    listWorkbenchMedia: async () => ({ items: media }),
+    saveContent: async (input, id) => {
+      assert.equal(id, 'imported-draft');
+      content = { ...content, ...JSON.parse(JSON.stringify(input)), revision: 2 };
+      return content;
+    },
+  };
+  const reopen = async () => {
+    const { page } = loadEditor(api);
+    page.onLoad({ id: 'imported-draft' });
+    await page.load();
+    page.toggleSettings();
+    return page;
+  };
+  const settings = page => {
+    const tree = context.$gwx(file)({ ...page.data, __profileAccessMounted: true });
+    return nodes(nodes(tree).find(node => node.attr?.class === 'settings-card'));
+  };
+  const page = await reopen();
+  const sharedInput = settings(page).find(node => node.attr?.bindinput === 'setTags');
+  if (sharedInput) {
+    page[sharedInput.attr.bindinput]({ detail: { value: sharedInput.attr.value + ' 新话题' } });
+  } else {
+    const open = settings(page).find(node => node.attr?.bindtap === 'openGalleryTagInput');
+    assert.ok(open, 'video settings exposes the tag add control');
+    page[open.attr.bindtap]();
+    const input = settings(page).find(node => node.attr?.bindconfirm === 'addGalleryTag');
+    assert.ok(input, 'video settings renders the single-tag input');
+    const event = { detail: { value: '新话题' } };
+    page[input.attr.bindinput](event);
+    page[input.attr.bindconfirm](event);
+  }
+  await page.saveDraft();
+  const expected = [...initialTags, '新话题'];
+  assert.equal(content.revision, 2);
+  assert.deepEqual(content.tags, expected);
+  page.onUnload();
+  const next = await reopen();
+  assert.deepEqual(Array.from(next.data.galleryTags), expected);
+  assert.equal(settings(next).some(node => node.attr?.bindtap === 'openGalleryTagInput'), false, 'full list protects retained tags');
+});
+
 test('editor exposes separate draft, preview, publish and published-reader actions', async () => {
   let saves = 0;
   let previews = 0;

@@ -105,6 +105,38 @@ func TestDouyidouDouyinLegacyTextAndInlineTopics(t *testing.T) {
 	}
 }
 
+func TestDouyinTopicsPreserveProseAndUnstoredTopics(t *testing.T) {
+	tooLong := "#" + strings.Repeat("长", 33)
+	text := "编号 #1、 #1 和 C#，以及 #、 #庭院 " + tooLong + " #乡居 #最后一个"
+	payload := douyidouPayload{Tags: []byte(`["第一","第二","第三","第四","第五","第六","第七","第八","第九"]`)}
+	body, tags := douyinDescription(payload, text)
+	wantBody := "编号 #1、 #1 和 C#，以及 #、 " + tooLong + " #乡居 #最后一个"
+	wantTags := []string{"第一", "第二", "第三", "第四", "第五", "第六", "第七", "第八", "第九", "庭院"}
+	if body != wantBody || !slices.Equal(tags, wantTags) {
+		t.Fatalf("body = %q, tags = %v", body, tags)
+	}
+}
+
+func TestDouyinPreservesEntireTopicTokenWhenItCannotBeStored(t *testing.T) {
+	text := "正文 #庭院#乡居"
+	payload := douyidouPayload{Tags: []byte(`["第一","第二","第三","第四","第五","第六","第七","第八","第九"]`)}
+	body, tags := douyinDescription(payload, text)
+	if body != text || len(tags) != 9 {
+		t.Fatalf("body = %q, tags = %v", body, tags)
+	}
+}
+
+func TestDouyinDoesNotInferTagsFromUnverifiedStructuredFields(t *testing.T) {
+	payload, err := decodeDouyidou([]byte(`{"code":0,"data":{"title":"样本标题","description":"保留正文原文 #1 C#","tags":["已知字符串",{"name":"未验证对象"}],"text_extra":[{"hashtag_name":"未验证附加字段"}],"hashtag_list":[{"name":"未验证列表"}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, tags := douyinDescription(payload, payload.Text)
+	if body != "保留正文原文 #1 C#" || !slices.Equal(tags, []string{"已知字符串"}) {
+		t.Fatalf("body = %q, tags = %v", body, tags)
+	}
+}
+
 func TestDouyidouRejectsUnsupportedPlatformAndMissingVideo(t *testing.T) {
 	called := false
 	resolver := NewDouyidouResolver(DouyidouConfig{

@@ -66,7 +66,9 @@ func registerContentImportHandlers(g *gin.RouterGroup, store contentimport.JobSt
 			return err
 		}
 		for i := range items {
-			items[i].ResultTitle = titles[items[i].ID]
+			title, exists := titles[items[i].ID]
+			items[i].ResultTitle = title
+			items[i].TitleMissing = exists && title == ""
 		}
 		return nil
 	}

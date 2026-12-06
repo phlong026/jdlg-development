@@ -236,7 +236,7 @@ func failureState(err error) (string, string) {
 	return Failed, "import_failed"
 }
 func validateDocument(doc Document) error {
-	if doc.Source.Title == "" || doc.Body.Schema != 1 || len(doc.Body.Blocks) == 0 || len(doc.Body.Blocks) > 500 || len(doc.Source.Media) > 50 {
+	if (doc.Source.Title == "" && doc.Source.Platform != Douyin) || doc.Body.Schema != 1 || len(doc.Body.Blocks) == 0 || len(doc.Body.Blocks) > 500 || len(doc.Source.Media) > 50 {
 		return fail("invalid_document")
 	}
 	if len(doc.Warnings) > 0 {

@@ -47,6 +47,7 @@ test('import history uses persisted result titles after refresh and reopening th
   const items = [
     { import_id: 'gallery-job', status: 'ready', platform: 'douyin', content_id: 'gallery-draft', result_title: '图文样本标题', source_url: 'https://v.douyin.com/fixture-gallery' },
     { import_id: 'video-job', status: 'ready', platform: 'douyin', content_id: 'video-draft', result_title: '视频样本标题', source_url: 'https://v.douyin.com/fixture-video' },
+    { import_id: 'source-title-missing', status: 'ready', platform: 'douyin', content_id: 'untitled-draft', result_title_missing: true, source_url: 'https://v.douyin.com/fixture-untitled' },
     { import_id: 'old-with-title', status: 'ready', platform: 'douyin', content_id: 'legacy-draft', result_title: '旧草稿原有标题', source_url: 'https://v.douyin.com/fixture-legacy' },
     { import_id: 'old-without-title', status: 'ready', platform: 'douyin', source_url: 'https://v.douyin.com/fixture-missing' },
   ];
@@ -58,7 +59,7 @@ test('import history uses persisted result titles after refresh and reopening th
   const titles = vm.runInNewContext('(rows) => rows.map(item => ' + titleBinding + ')');
   const verifyTitles = page => assert.deepEqual(
     Array.from(titles(page.data.imports)),
-    ['图文样本标题', '视频样本标题', '旧草稿原有标题', 'https://v.douyin.com/fixture-missing'],
+    ['图文样本标题', '视频样本标题', '原题待补', '旧草稿原有标题', 'https://v.douyin.com/fixture-missing'],
   );
   const start = async () => {
     const runtime = harness(api);

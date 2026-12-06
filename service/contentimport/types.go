@@ -116,6 +116,7 @@ type Job struct {
 	CanRetry      bool      `json:"can_retry"`
 	ContentID     string    `json:"content_id,omitempty"`
 	ResultTitle   string    `json:"result_title,omitempty"`
+	TitleMissing  bool      `json:"result_title_missing,omitempty"`
 	ErrorCode     string    `json:"error_code,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`

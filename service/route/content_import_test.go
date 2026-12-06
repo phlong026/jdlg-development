@@ -179,7 +179,7 @@ func TestDouyinImportedDraftKeepsTitleDescriptionAndTagsThroughEditorRead(t *tes
 				if err := json.Unmarshal([]byte(got.Body), &document); err != nil {
 					t.Fatal(err)
 				}
-				if got.Title != fixture.title || got.Presentation != fixture.kind || document.Blocks[0].Text != fixture.description || !reflect.DeepEqual(got.Tags, expectedTags) {
+				if got.Title != fixture.title || got.Presentation != fixture.kind || document.Blocks[0].Text != fixture.description+" #建筑" || !reflect.DeepEqual(got.Tags, expectedTags) {
 					t.Errorf("saved editor input title=%q presentation=%q body=%q tags=%v", got.Title, got.Presentation, document.Blocks[0].Text, got.Tags)
 				}
 			}
@@ -190,6 +190,78 @@ func TestDouyinImportedDraftKeepsTitleDescriptionAndTagsThroughEditorRead(t *tes
 				t.Fatalf("save status = %d, body = %s", w.Code, w.Body.String())
 			}
 			check()
+		})
+	}
+}
+
+func TestDouyinUntitledImportPersistsAndKeepsSourceTitleMissing(t *testing.T) {
+	t.Setenv("CONTENT_WORKBENCH_ENABLED", "true")
+	ctx := context.Background()
+	for _, fixture := range []struct{ kind, path, media string }{
+		{"gallery", "note", `"images":["https://image.example/fixture.jpg"]`},
+		{"video", "video", `"video":["https://video.example/fixture.mp4"]`},
+	} {
+		t.Run(fixture.kind, func(t *testing.T) {
+			store := &importRouteStore{}
+			r, scope, svc := importRoutesFixture(t, store)
+			const description = "缺少标题时仍要保留的原文"
+			providerBody := `{"code":0,"data":{"aweme_id":"1234567890123456789","description":"` + description + `",` + fixture.media + `}}`
+			resolver := contentimport.VideoDocumentResolver{Resolver: contentimport.NewDouyidouResolver(contentimport.DouyidouConfig{
+				AppID: "test-fixture", AppSecret: "test-fixture",
+				HTTPClient: &http.Client{Transport: writingTransport(func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(providerBody))}, nil
+				})},
+			})}
+			doc, err := resolver.ResolveDocument(ctx, "https://www.douyin.com/"+fixture.path+"/1234567890123456789")
+			if err != nil {
+				t.Fatalf("untitled document must resolve: %v", err)
+			}
+			asset := tracking.Asset{ID: "media-fixture", Kind: doc.Source.Media[0].Kind, URL: "/api/v1/miniprogram/tracking/media/media-fixture"}
+			if err := svc.AddMedia(ctx, *scope, asset, "owner-a"); err != nil {
+				t.Fatal(err)
+			}
+			job := contentimport.Job{ID: "untitled-fixture", Platform: contentimport.Douyin, Owner: "owner-a", Rights: "authorized"}
+			draft, err := importDraft(job, doc, []tracking.Asset{asset})
+			if err != nil {
+				t.Fatal(err)
+			}
+			provenance := map[string]string{"platform": "douyin"}
+			saved, err := svc.SaveImportedDraft(ctx, *scope, job.ID, draft, provenance)
+			if err != nil {
+				t.Fatalf("untitled import must persist: %v", err)
+			}
+			if saved.Title != "" || saved.Presentation != fixture.kind || saved.Status != "draft" || len(saved.Media) != 1 || !strings.Contains(saved.Body, description) {
+				t.Fatalf("saved draft = %+v", saved)
+			}
+			if _, err := svc.SaveContent(ctx, *scope, "", draft); err == nil {
+				t.Fatal("blank title was accepted through ordinary draft creation")
+			}
+			if _, err := svc.Preview(ctx, *scope, saved.ID, saved.Revision); err == nil {
+				t.Fatal("blank title was accepted for publication preview")
+			}
+
+			job.Status, job.ContentID, job.URL = contentimport.Ready, saved.ID, doc.Source.SourceURL
+			store.job, store.listed = job, []contentimport.Job{job}
+			verifyHistory := func() {
+				t.Helper()
+				for _, path := range []string{"/imports", "/imports/" + job.ID} {
+					w := callImport(r, http.MethodGet, path, "")
+					if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"result_title_missing":true`) || strings.Contains(w.Body.String(), `"result_title":`) || !strings.Contains(w.Body.String(), job.URL) {
+						t.Errorf("history = %d %s", w.Code, w.Body.String())
+					}
+				}
+			}
+			verifyHistory()
+			replayed, err := svc.SaveImportedDraft(ctx, *scope, job.ID, draft, provenance)
+			if err != nil || replayed.ID != saved.ID {
+				t.Fatalf("untitled replay = %s, %v", replayed.ID, err)
+			}
+			draft.Title, draft.Revision = "用户补填的标题", saved.Revision
+			updated, err := svc.SaveContent(ctx, *scope, saved.ID, draft)
+			if err != nil || updated.Title != draft.Title || updated.Body != saved.Body {
+				t.Fatalf("owner's filled draft = %+v, %v", updated, err)
+			}
+			verifyHistory()
 		})
 	}
 }

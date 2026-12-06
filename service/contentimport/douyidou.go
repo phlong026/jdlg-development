@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +23,8 @@ const (
 	douyidouEndpoint         = "https://gateway.diadi.cn/api/parse"
 	providerRequestTimeout   = 25 * time.Second
 	maxProviderResponseBytes = 2 << 20
+	maxDouyinTags            = 10
+	maxDouyinTagRunes        = 32
 )
 
 type DouyidouConfig struct {
@@ -237,7 +240,7 @@ func douyinDescription(payload douyidouPayload, text string) (string, []string) 
 	seen := make(map[string]bool)
 	addTag := func(tag string) {
 		tag = strings.TrimSpace(strings.Trim(tag, "#＃"))
-		if tag != "" && len(tags) < 10 && utf8.RuneCountInString(tag) <= 32 && !seen[tag] {
+		if tag != "" && len(tags) < maxDouyinTags && utf8.RuneCountInString(tag) <= maxDouyinTagRunes && !seen[tag] {
 			tags = append(tags, tag)
 			seen[tag] = true
 		}
@@ -261,13 +264,23 @@ func douyinDescription(payload douyidouPayload, text string) (string, []string) 
 		space := remaining[:offset]
 		remaining = remaining[offset+len(field):]
 		topics := douyinTopicToken(field)
-		if len(topics) == 0 {
+		var newTopics []string
+		for _, topic := range topics {
+			if !seen[topic] && !slices.Contains(newTopics, topic) {
+				newTopics = append(newTopics, topic)
+				if len(tags)+len(newTopics) > maxDouyinTags {
+					break
+				}
+			}
+		}
+		// Keep the original token intact if any of its topics cannot be stored.
+		if len(topics) == 0 || len(tags)+len(newTopics) > maxDouyinTags {
 			body.WriteString(space)
 			body.WriteString(field)
 			continue
 		}
 		body.WriteString(strings.TrimRight(space, " \t"))
-		for _, topic := range topics {
+		for _, topic := range newTopics {
 			addTag(topic)
 		}
 	}
@@ -280,6 +293,9 @@ func douyinTopicToken(field string) []string {
 	}
 	topics := strings.FieldsFunc(field, func(r rune) bool { return r == '#' || r == '＃' })
 	for _, topic := range topics {
+		if utf8.RuneCountInString(topic) > maxDouyinTagRunes || strings.IndexFunc(topic, unicode.IsLetter) < 0 {
+			return nil
+		}
 		if strings.IndexFunc(topic, func(r rune) bool {
 			return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r) && r != '_' && r != '-'
 		}) >= 0 {

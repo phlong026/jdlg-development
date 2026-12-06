@@ -21,7 +21,10 @@ func (s *Service) SaveImportedDraft(ctx context.Context, scope Scope, importID s
 	if !validID(importID) {
 		return out, fail(400, "导入任务标识无效")
 	}
-	normalized, err := s.validateDraft(scope, in)
+	// Only the verified import path may save a complete social draft while the
+	// source provides no title. Editors can open it and supply their own title.
+	allowUntitledImport := provenance["platform"] == "douyin" && in.BodyFormat == "article_v2"
+	normalized, err := s.validateDraftFields(scope, in, allowUntitledImport)
 	if err != nil {
 		return out, err
 	}
@@ -76,6 +79,7 @@ type ImportedDraftRef struct {
 
 // ImportedDraftTitles returns only titles for the current actor's import list.
 // Legacy results lack a title snapshot, so read their stored drafts in one batch.
+// An existing key with an empty value records an explicitly untitled source.
 func (s *Service) ImportedDraftTitles(ctx context.Context, scope Scope, refs []ImportedDraftRef) (map[string]string, error) {
 	if err := s.authorized(scope); err != nil {
 		return nil, err
@@ -108,14 +112,14 @@ func (s *Service) ImportedDraftTitles(ctx context.Context, scope Scope, refs []I
 			if err := json.Unmarshal(row.Payload, &result); err != nil {
 				return err
 			}
-			if ref.ContentID == result["content_id"] && ref.Owner == row.Owner && strings.TrimSpace(result["result_title"]) != "" {
-				titles[ref.ImportID] = result["result_title"]
+			if title, exists := result["result_title"]; exists && ref.ContentID == result["content_id"] && ref.Owner == row.Owner {
+				titles[ref.ImportID] = title
 			}
 		}
 
 		ids := make([]string, 0, len(keys))
 		for _, ref := range byKey {
-			if titles[ref.ImportID] == "" {
+			if _, exists := titles[ref.ImportID]; !exists {
 				ids = append(ids, ref.ContentID)
 			}
 		}
@@ -137,7 +141,10 @@ func (s *Service) ImportedDraftTitles(ctx context.Context, scope Scope, refs []I
 			}
 		}
 		for _, ref := range byKey {
-			if content := legacy[ref.ContentID]; titles[ref.ImportID] == "" && content.Owner == ref.Owner && strings.TrimSpace(content.Title) != "" {
+			if _, exists := titles[ref.ImportID]; exists {
+				continue
+			}
+			if content := legacy[ref.ContentID]; content.Owner == ref.Owner && strings.TrimSpace(content.Title) != "" {
 				titles[ref.ImportID] = content.Title
 			}
 		}
