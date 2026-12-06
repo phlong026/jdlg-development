@@ -1294,7 +1294,11 @@ Page({
   videoProgress() {},
   videoRate() {},
   videoFullscreen() {},
-  toggleContentDescription() {},
+  toggleContentDescription() {
+    const view = this.data.previewPresentation;
+    if (this.data.editorMode !== 'preview' || !view?.bodyExpandable) return;
+    this.setData({ previewPresentation: { ...view, descriptionExpanded: !view.descriptionExpanded } });
+  },
   onResize(event) {
     const size = event.size || {}, windowInfo = { windowWidth: size.windowWidth, windowHeight: size.windowHeight };
     const previewMedia = fitNoteMedia(this.data.previewMedia, windowInfo), versionMedia = fitNoteMedia(this.data.versionMedia, windowInfo);
