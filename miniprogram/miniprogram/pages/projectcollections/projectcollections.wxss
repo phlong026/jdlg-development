@@ -255,7 +255,8 @@ button.load-more { width: 100%; }
 .drop-before::before, .drop-after::after { content: ''; position: absolute; height: 5rpx; left: 8rpx; right: 8rpx; background: #b47c3b; }
 .drop-before::before { top: 0; }
 .drop-after::after { bottom: 0; }
-.drop-hint { position: absolute; right: 80rpx; bottom: 12rpx; z-index: 1; font-size: 22rpx; color: #825624; }
+/* 生产线的目录行右侧是 84rpx 宽的共享开关，提示条让开它，不压在开关上。 */
+.drop-hint { position: absolute; right: 104rpx; bottom: 12rpx; z-index: 1; font-size: 22rpx; color: #825624; }
 .drag-ghost { position: fixed; z-index: 12; pointer-events: none; left: 14%; right: 14%; transform: translateY(-115%); padding: 16rpx 24rpx; border: 2rpx solid #bd925e; background: #fffaf2; border-radius: 14rpx; box-shadow: 0 8rpx 28rpx rgba(77,50,16,.18); white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .drag-tray { position: fixed; z-index: 13; bottom: 0; left: 0; right: 0; padding: 12rpx 26rpx calc(12rpx + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 16rpx; background: #fbfaf7; border-top: 1rpx solid #e6dcd0; }
 .drag-root, .drag-tray button { flex: 1; padding: 16rpx; margin: 0; text-align: center; font-size: 26rpx; color: #765a3c; }

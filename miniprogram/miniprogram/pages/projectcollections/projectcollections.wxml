@@ -79,7 +79,7 @@
       </view>
       <view wx:if="{{!collections.length}}" class="empty"><text class="empty-title">还没有合集</text><text>{{pendingItem ? '新建合集来整理这条内容' : '添加作品和文档'}}</text></view>
       <view class="collection-tree">
-      <view wx:if="{{dragID}}" class="drag-instruction">拖动可排序，拖到合集内可移入</view>
+        <view wx:if="{{dragID}}" class="drag-instruction">拖动可排序，拖到合集内可移入</view>
         <view wx:for="{{directoryRows}}" wx:for-item="folder" wx:key="collection_id" class="tree-group" style="margin-left:{{(folder.depth - 1) * 30}}rpx">
           <view class="tree-row {{dragID === folder.collection_id ? 'drag-source' : ''}} {{dragTarget === folder.collection_id ? 'drop-' + dragMode : ''}}" data-id="{{folder.collection_id}}" data-key="{{folder.collection_id}}" bindtouchmove="moveCollectionDrag" bindtouchend="endCollectionDrag" bindtouchcancel="cancelCollectionDrag">
             <button wx:if="{{folder.can_expand}}" class="expand-button" data-id="{{folder.collection_id}}" bindtap="toggleCollection" aria-label="{{folder.expanded ? '收起子合集' : '展开子合集'}}" disabled="{{!!dragID}}">{{folder.expanded ? '⌄' : '›'}}</button>
