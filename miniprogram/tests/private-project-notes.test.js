@@ -42,6 +42,7 @@ function pageHarness(name, api, wxOverrides = {}, extension = 'js') {
     getStorageSync: key => key === 'token' ? 'session-token' : key === 'userInfo' ? { id: 101 } : '',
     getWindowInfo: () => ({ windowWidth: 375 }),
     hideShareMenu() {}, showShareMenu() {}, navigateTo() {}, navigateBack() {}, showToast() {}, showModal() {}, setClipboardData() {},
+    showActionSheet: options => options.success({ tapIndex: 0 }),
     previewImage() {}, openDocument() {}, saveImageToPhotosAlbum() {}, createVideoContext: () => ({ pause() {} }),
   }, wxOverrides);
   const context = { Page(value) { definition = value; }, wx, require(id) {
@@ -51,6 +52,8 @@ function pageHarness(name, api, wxOverrides = {}, extension = 'js') {
     if (id === '../../utils/content-presentation') return require(path.join(root, 'utils/content-presentation.js'));
     if (id === '../../utils/private-share-view') return require(path.join(root, 'utils/private-share-view.js'));
     if (id === '../../utils/project-note-media') return require(path.join(root, 'utils/project-note-media.js'));
+    if (id === '../../utils/project-note-actions') return require(path.join(root, 'utils/project-note-actions.js'));
+    if (id === '../../utils/project-note-upload-picker') return require(path.join(root, 'utils/project-note-upload-picker.js'));
     if (id === '../../utils/shareImage') return require(path.join(root, 'utils/shareImage.js'));
     if (id === '../../utils/ai-stream') return wxOverrides.aiStream || { startAIStream: () => ({ abort() {} }) };
     if (id === '../../utils/writing-policy') return require(path.join(root, 'utils/writing-policy.js'));
@@ -1414,6 +1417,7 @@ test('private project-note API helpers use signed member-checked endpoints and p
   await api.downloadSharedProjectNoteMedia('opaque-private-token', 'asset-0001');
   await api.downloadSharedProjectNoteMedia('opaque-private-token', 'asset-0002', { actor_id: 101, operation_id: 'media-attempt-one' }, 'displayed-version');
   await api.uploadProjectNoteMedia('project-one', '/tmp/photo.jpg');
+  await api.uploadProjectNoteMedia('project-one', '/tmp/wxfile', '聊天记录里的方案.pdf');
   assert.deepEqual(calls.map(call => call.options.header.signedPath), [
     '/api/v1/miniprogram/project-notes/projects',
     '/api/v1/miniprogram/project-notes/projects',
@@ -1422,6 +1426,7 @@ test('private project-note API helpers use signed member-checked endpoints and p
     '/api/v1/miniprogram/project-notes/shared/opaque-private-token/media/asset-0001',
     '/api/v1/miniprogram/project-notes/shared/opaque-private-token/media/asset-0002?actor_id=101&operation_id=media-attempt-one&version_id=displayed-version',
     '/api/v1/miniprogram/project-notes/projects/project-one/media',
+    '/api/v1/miniprogram/project-notes/projects/project-one/media',
   ]);
   assert.equal(calls[3].options.data.event_id, 'stable-open-event');
   assert.equal(calls[3].options.data.version_id, 'displayed-version');
@@ -1429,6 +1434,8 @@ test('private project-note API helpers use signed member-checked endpoints and p
   assert.equal(calls[5].kind, 'download');
   assert.equal(calls[6].kind, 'upload');
   assert.equal(calls[5].options.formData, undefined);
+  assert.equal(Object.keys(calls[6].options.formData || {}).length, 0);
+  assert.equal(calls[7].options.formData.original_name, '聊天记录里的方案.pdf');
   assert.doesNotMatch(calls[4].options.url, /[?&](?:token|authorization)=/i);
 });
 
@@ -2001,12 +2008,64 @@ test('project workspace scrolls new in-page views to top and keeps copy/delete u
   await page.startNewNote();
   assert.equal(scrolls.at(-1).scrollTop, 0);
   assert.equal(scrolls.at(-1).duration, 0);
-  page.setData({ note: { note_id: 'n', revision: 1 }, historyMode: false });
+  page.setData({ note: { note_id: 'n', revision: 1 }, noteBody: '正文', historyMode: false });
   page.openNoteMore();
-  assert.equal(sheet.itemList.join(','), '复制笔记,删除笔记');
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteMenu.map(item => item.key))), [
+    'text',
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteMenu.map(item => item.label))), [
+    '复制文案',
+  ]);
   const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
   assert.match(template, /bindtap="openNoteMore"/);
   assert.doesNotMatch(template, /class="inline-actions"[\s\S]*?bindtap="copyProjectNote"/);
+});
+
+test('note menu visibility follows actual project management state and supported capabilities', () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  for (const key of ['加入合集', '生成海报', '笔记设置', '项目笔记暂不支持']) assert.doesNotMatch(template, new RegExp(key));
+  const note = { note_id: 'note-one', revision: 1 };
+  const base = { selectedProject: { project_id: 'project-one', owner_id: 'owner-a' }, owners: ['owner-a'], note, noteBody: '正文' };
+  const manager = pageHarness('projectnotes', {}, { showModal: options => options.success({ confirm: false }) });
+  manager.setData({ ...base, workbenchCanManage: true, noteMedia: [{ media_id: 'image', kind: 'image', local_path: '/tmp/image' }], frozenVersion: { version_id: 'v1' }, activeShare: { share_token: 'token' } });
+  manager.openNoteMore();
+  assert.deepEqual(JSON.parse(JSON.stringify(manager.data.noteMenu.map(item => item.key))), [
+    'share', 'edit', 'copy', 'text', 'images', 'word', 'link', 'delete',
+  ]);
+
+  const member = pageHarness('projectnotes', {});
+  member.setData({ ...base, workbenchCanManage: true, selectedProject: { project_id: 'project-one', owner_id: 'owner-b' } });
+  member.openNoteMore();
+  assert.deepEqual(JSON.parse(JSON.stringify(member.data.noteMenu.map(item => item.key))), ['text']);
+});
+
+test('saved documents reopen, retry download and open from validated MIME metadata', async () => {
+  const downloads = [];
+  let opened;
+  const note = { note_id: 'note-doc', revision: 1, title: '施工说明', body: '附件说明', body_format: 'plain',
+    media: [{ media_id: 'document-one', kind: 'document', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', title: '已存档文件' }] };
+  const page = pageHarness('projectnotes', {
+    getProjectNoteProject: async () => ({ project: { project_id: 'project-one' }, notes: [note], versions: [] }),
+    downloadProjectNoteMedia: async (projectID, id) => { downloads.push([projectID, id]); return '/tmp/reopened-without-extension'; },
+  }, { openDocument: options => { opened = options; options.success(); } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1; page._selectedNoteID = 'note-doc';
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(downloads, [['project-one', 'document-one']]);
+  assert.equal(page.data.noteMedia[0].local_path, '/tmp/reopened-without-extension');
+  assert.equal(page.hasUnsavedChanges(), false);
+
+  page.setData({ noteMedia: page.data.noteMedia.map(item => ({ ...item, local_path: '', preview_error: '素材暂时无法显示' })) });
+  await page.retryNoteMediaPreview({ currentTarget: { dataset: { id: 'document-one' } } });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(page.data.noteMedia[0].local_path, '/tmp/reopened-without-extension');
+  assert.equal(downloads.length, 2);
+
+  await page.openNoteDocument({ currentTarget: { dataset: { id: 'document-one' } } });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(opened.fileType, 'docx');
+  assert.equal(opened.filePath, '/tmp/reopened-without-extension');
+  assert.equal(page.data.busy, false);
 });
 
 test('old notification loads its exact feedback and old selected draft outside the initial window', async () => {
@@ -4683,17 +4742,23 @@ test('re-adopting the same AI result after a lost ack replays success instead of
 // F3 / T1.3：上传批次逐条保留、继续尝试剩余文件、失败项可重试且只重试失败项。
 test('a failed media upload keeps earlier successes, continues the batch and only retries failures', async () => {
   const calls = [];
+  const names = [];
   let failuresLeft = 1;
   const page = pageHarness('projectnotes', {
-    uploadProjectNoteMedia: async (projectID, path) => {
+    uploadProjectNoteMedia: async (projectID, path, name) => {
       calls.push(path);
+      names.push(name);
       if (path === '/tmp/3.jpg' && failuresLeft > 0) { failuresLeft -= 1; throw Object.assign(new Error('文件超出大小限制'), { statusCode: 413 }); }
       return { asset: { media_id: 'm' + path.split('/').pop() } };
     },
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   page.setData({ selectedProject: { project_id: 'p' } });
-  const files = Array.from({ length: 9 }, (_, index) => ({ tempFilePath: `/tmp/${index + 1}.jpg`, fileType: 'image' }));
+  const files = Array.from({ length: 9 }, (_, index) => ({
+    tempFilePath: `/tmp/${index + 1}.jpg`,
+    fileType: 'image',
+    name: index === 2 ? '微信文件.pdf' : undefined,
+  }));
   await page.uploadNoteMedia(files);
 
   assert.equal(calls.length, 9, '第 3 张失败后仍继续尝试第 4~9 张');
@@ -4701,14 +4766,15 @@ test('a failed media upload keeps earlier successes, continues the batch and onl
   assert.deepEqual(Array.from(page.data.noteMedia.slice(0, 2), item => item.media_id), ['m1.jpg', 'm2.jpg'], '前 2 张仍可见');
   assert.equal(page.noteDraft().media_ids.length, 8, '已成功的素材可保存');
   assert.equal(page.data.mediaUploadFailures.length, 1);
-  assert.equal(page.data.mediaUploadFailures[0].name, '3.jpg');
+  assert.equal(page.data.mediaUploadFailures[0].name, '微信文件.pdf');
   assert.equal(page.data.mediaUploadFailures[0].message, '文件超出大小限制');
   assert.match(page.data.notice, /已上传 8 个，1 个失败，可重试/);
-  assert.match(page.data.mediaFailureSummary, /3\.jpg/);
+  assert.match(page.data.mediaFailureSummary, /微信文件\.pdf/);
 
   calls.length = 0;
   await page.retryNoteMediaFailures();
-  assert.deepEqual(calls, ['/tmp/3.jpg'], '重试只上传失败项，不重复已成功项');
+  assert.deepEqual(names, [undefined, undefined, '微信文件.pdf', undefined, undefined, undefined, undefined, undefined, undefined,
+    '微信文件.pdf'], '重试只上传失败项且保留原始文件名');
   assert.equal(page.data.noteMedia.length, 9);
   assert.equal(page.data.mediaUploadFailures.length, 0);
   assert.equal(page.data.mediaFailureSummary, '');
@@ -6239,7 +6305,7 @@ test('project note editor follows the approved document canvas and compact attac
   assert.match(editorView, /class="attachment-tile/);
   assert.match(editorView, /class="attachment-add"[^>]+bindtap="chooseNoteMedia"/);
   assert.match(editorView, /class="editor-tools"/);
-  assert.match(editorView, /<mini-icon name="image"[^>]*\/>\s*<text>\+ 图片\/视频<\/text>/);
+  assert.match(editorView, /<mini-icon name="image"[^>]*\/>\s*<text>\+ 图片\/视频\/文件<\/text>/);
   assert.match(editorView, /<mini-icon name="edit"[^>]*\/>\s*<text>AI辅助<\/text>/);
   assert.doesNotMatch(editorView, />笔记标题<|>方案内容<|>方案素材</);
 });
@@ -7298,11 +7364,12 @@ function noteUploadHarness() {
   const requests = [];
   let active = 0, peak = 0;
   const page = pageHarness('projectnotes', {
-    uploadProjectNoteMedia: (_project, filePath, onTask) => new Promise((resolve, reject) => {
+    // 前三个参数与 main 相同（第三个是原文件名），上传任务回调在最后。
+    uploadProjectNoteMedia: (_project, filePath, originalName, onTask) => new Promise((resolve, reject) => {
       active += 1;
       peak = Math.max(peak, active);
       const request = {
-        filePath, aborted: false,
+        filePath, originalName, aborted: false,
         complete(id) { active -= 1; resolve({ asset: { media_id: id, kind: 'image' } }); },
         fail(error) { active -= 1; reject(error); },
       };
@@ -7417,6 +7484,55 @@ test('mixed project note uploads keep video and photos serial', async () => {
   assert.deepEqual(Array.from(page.noteDraft().media_ids), ['image-a', 'clip', 'image-b']);
 });
 
+test('a chat document uploads with its original name, shows a document placeholder and keeps the name for retry', async () => {
+  const { page, requests } = noteUploadHarness();
+  page.setData({ note: { note_id: 'n1', revision: 1 }, noteMedia: [{ media_id: 'existing', kind: 'private' }] });
+  const pending = page.uploadNoteMedia([{ tempFilePath: '/tmp/wxfile.pdf', fileType: 'file', entry: 'file', name: '聊天记录里的方案.pdf', size: 1024 }]);
+  assert.equal(requests[0].originalName, '聊天记录里的方案.pdf');
+  assert.equal(page.data.noteMediaUploading[0].document, true);
+  requests[0].fail(new Error('offline'));
+  await pending;
+  const retry = page.retryNoteMediaFailure({ currentTarget: { dataset: { path: '/tmp/wxfile.pdf' } } });
+  assert.equal(requests[1].originalName, '聊天记录里的方案.pdf');
+  requests[1].complete('document-a');
+  await retry;
+  assert.deepEqual(Array.from(page.noteDraft().media_ids), ['existing', 'document-a']);
+  assert.equal(page.data.mediaUploadFailures.length, 0);
+});
+
+test('saving note images saves originals instead of the displayed thumbnails', async () => {
+  const saved = [], downloads = [];
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: async (...args) => { downloads.push(args); return '/tmp/original-one.png'; },
+  }, { saveImageToPhotosAlbum(options) { saved.push(options.filePath); options.success(); } });
+  page._token = 'session-token'; page._epoch = 1; page._visible = true;
+  page.setData({ selectedProject: { project_id: 'project-one' }, pageView: 'editor', noteMedia: [
+    { media_id: 'image-one', kind: 'image', local_path: '/tmp/thumb-one.png', preview_variant: 'thumb' },
+    { media_id: 'image-two', kind: 'image', local_path: '/tmp/fresh-two.png' },
+  ] });
+  await page.saveProjectNoteImages();
+  assert.deepEqual(JSON.parse(JSON.stringify(downloads)), [['project-one', 'image-one']]);
+  assert.deepEqual(saved, ['/tmp/original-one.png', '/tmp/fresh-two.png']);
+  assert.equal(page.data.busy, false);
+  assert.equal(page.data.noteActionBusy, false);
+  assert.match(page.data.notice, /已保存到相册/);
+});
+
+test('a rejected original download while saving note images ends the action with an error', async () => {
+  const saved = [];
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: async () => { throw Object.assign(new Error('固定版本素材加载失败'), { statusCode: 500 }); },
+  }, { saveImageToPhotosAlbum(options) { saved.push(options.filePath); options.success(); } });
+  page._token = 'session-token'; page._epoch = 1; page._visible = true;
+  page.setData({ selectedProject: { project_id: 'project-one' }, pageView: 'editor',
+    noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/thumb-one.png', preview_variant: 'thumb' }] });
+  await page.saveProjectNoteImages();
+  assert.deepEqual(saved, []);
+  assert.equal(page.data.busy, false);
+  assert.equal(page.data.noteActionBusy, false);
+  assert.match(page.data.error, /素材加载失败/);
+});
+
 test('a failed photo restores its position after the note is saved and reopened', async () => {
   const { page, requests } = noteUploadHarness();
   const pending = page.uploadNoteMedia(selectedImages('a', 'b'));
@@ -7444,7 +7560,7 @@ test('both project media API builds make the native task available for cancellat
         return { abort() { aborted = true; options.fail({ errMsg: 'uploadFile:fail abort' }); } };
       },
     }, extension);
-    const pending = api.uploadProjectNoteMedia('project-one', '/tmp/a.jpg', task => task.abort());
+    const pending = api.uploadProjectNoteMedia('project-one', '/tmp/a.jpg', '', task => task.abort());
     await assert.rejects(pending, { networkError: true, errMsg: 'uploadFile:fail abort' });
     assert.equal(aborted, true);
   }
