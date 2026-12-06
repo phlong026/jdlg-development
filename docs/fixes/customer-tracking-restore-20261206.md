@@ -32,6 +32,7 @@
 - 扩大验证：候选分支除既有无关的 `service/report` `Fatalf` 格式参数顺序编译失败外，其余 Go 包全量测试通过；排除该既有失败包后 `go vet` 和 `go build ./...` 通过。该文件相对 #97 无差异。
 - 数据兼容：候选相对 #97 没有 `.sql`、migration 或 schema 目录变更；运行时继续写入既有 tracking records 的 `identity`、`note_view`、`note_open`、`notice_event` 和通知合并表。
 - 开关语义：微信身份默认关闭，开关开启但独立密钥缺失或短于 32 字节时仍保持关闭；查看提醒继续受浏览通知总开关、合并窗口和访客模板外发配置控制。
+- 服务号依赖：候选只复用既有站内提醒、绑定版本/签名校验、访客模板映射和 `OFFICIAL_ACCOUNT_DELIVERY_ENABLED=false` 前置；`978e3a5f` 中的消息中心扫码绑定入口及其 `officialaccount/qrcode/binding` 改动未并入。交接引用的 `b96440e1` 在本地对象库和 GitHub API 都未解析为提交，已保持不引用其代码；发布前必须由协调人澄清该 SHA 或确认其为笔误。
 
 ## 不恢复
 
