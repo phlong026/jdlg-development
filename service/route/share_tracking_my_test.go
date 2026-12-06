@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -313,6 +314,101 @@ func TestMySharesHTTPAlwaysUsesAuthenticatedActor(t *testing.T) {
 	body := response.Body.String()
 	if !strings.Contains(body, "share-b-0001") || strings.Contains(body, "share-d-0001") {
 		t.Fatalf("authenticated actor isolation failed: %s", body)
+	}
+}
+
+func TestMyCustomerReadsWithNullableLegacyMaterial(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	const route = "pages/inspirationdetail/inspirationdetail"
+	const version = 7
+	store := &myRouteStore{rows: map[string]tracking.Record{}}
+	seed := func(row tracking.Record, payload any) {
+		t.Helper()
+		var err error
+		row.Payload, err = json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.rows[row.Kind+":"+row.ID] = row
+	}
+	seedShare := func(id int, owner, sharer string, created time.Time) string {
+		contentID := tracking.LegacyID(route, int64(id))
+		shareID := fmt.Sprintf("share-%d", id)
+		seed(tracking.Record{Kind: "share", ID: "token-" + shareID, Owner: owner, Visitor: sharer, Share: shareID, At: created},
+			tracking.Share{ID: shareID, Owner: owner, Sharer: sharer, Route: route, Content: contentID, Version: version, Channel: "app_message", Expires: now.Add(time.Hour)})
+		seed(tracking.Record{Kind: "version", ID: fmt.Sprintf("%s:%d", contentID, version), At: created},
+			tracking.Content{ID: contentID, Version: version, Route: route, Title: fmt.Sprintf("冻结标题%d", id), Status: "published"})
+		return shareID
+	}
+	seedView := func(id int, owner, visitor, shareID string) {
+		viewID := fmt.Sprintf("view-%d", id)
+		session := fmt.Sprintf("session-%d", id)
+		at := now.Add(-time.Minute)
+		contentID := tracking.LegacyID(route, int64(id))
+		seed(tracking.Record{Kind: "event", ID: viewID, Owner: owner, Session: session, Visitor: visitor, Content: contentID, Share: shareID, At: at},
+			tracking.Event{ID: viewID, Type: "page_view", Route: route, Content: contentID, Version: version, View: viewID, Session: session, Share: shareID, Occurred: at, Received: at})
+	}
+	for id := 1; id <= 55; id++ {
+		shareID := seedShare(id, "company", "u:11", now.Add(-time.Duration(id)*time.Hour))
+		if id == 1 {
+			seedView(id, "company", "u:77", shareID)
+		}
+	}
+	seedView(9001, "company", "a:old-device", seedShare(9001, "company", "u:11", now.AddDate(0, 0, -7)))
+	seed(tracking.Record{Kind: "identity", ID: "session-9001", Owner: "company", At: now.Add(-time.Second)},
+		map[string]string{"visitor_key": "u:88", "original_visitor_key": "a:old-device"})
+	seedView(9018, "company", "u:99", seedShare(9018, "company", "u:22", now.Add(-time.Hour)))
+	seedView(9019, "other-company", "u:99", seedShare(9019, "other-company", "u:11", now.Add(-time.Hour)))
+
+	connector := &legacyBatchConnector{}
+	db := sql.OpenDB(connector)
+	defer db.Close()
+	service := tracking.New(store, tracking.Config{Tenant: "tenant", RetentionDays: 180})
+	service.Now = func() time.Time { return now }
+	service.ResolveLegacyBatchContext = makeTrackingLegacyBatchResolver(db)
+	scope := tracking.Scope{Tenant: "tenant", Actor: 11, Owners: []string{"company"}, View: true}
+	for _, days := range []int{3, 30} {
+		t.Run(fmt.Sprintf("last-%d-days", days), func(t *testing.T) {
+			filter := tracking.Filter{AsOf: now, Start: now.AddDate(0, 0, -days), Limit: 20}
+			ctx := context.Background()
+			visitors, err := service.MyVisitors(ctx, scope, scope.Actor, filter)
+			if err != nil || len(visitors.Items.([]tracking.MyVisitor)) != 2 {
+				t.Fatalf("customer summary: err=%v", err)
+			}
+			shareFilter := filter
+			shareFilter.CreatedWindow = true
+			shares, err := service.MyShares(ctx, scope, scope.Actor, shareFilter)
+			if err != nil || len(shares.Items.([]tracking.MyShare)) != 20 {
+				t.Fatalf("first share page: err=%v", err)
+			}
+			feed, err := service.MyVisitFeed(ctx, scope, scope.Actor, filter)
+			if err != nil {
+				t.Errorf("visit feed: %v", err)
+			} else {
+				items := feed.Items.([]tracking.MyVisitFeedItem)
+				if len(items) != 2 || items[1].Title != "冻结标题9001" || items[1].Visitor.Key != "u:88" {
+					t.Errorf("historical or out-of-scope visit: %+v", items)
+				}
+			}
+			stats, err := service.MyContentStats(ctx, scope, scope.Actor, filter)
+			if err != nil {
+				t.Errorf("content stats: %v", err)
+			} else {
+				items := stats.Items.([]tracking.MyContentStat)
+				found := false
+				for _, item := range items {
+					if item.Version == version && item.Title == "冻结标题9001" && item.Views == 1 {
+						found = true
+					}
+				}
+				if len(items) != 2 || !found {
+					t.Errorf("historical or out-of-scope material: %+v", items)
+				}
+			}
+		})
+	}
+	if connector.largestBatch != 56 {
+		t.Fatalf("largest material batch = %d, want 56 authorized materials", connector.largestBatch)
 	}
 }
 
