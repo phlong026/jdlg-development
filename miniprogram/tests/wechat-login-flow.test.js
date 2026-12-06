@@ -67,6 +67,8 @@ function loadLoginPage(extension, {
     exports: {},
     require: name => name.endsWith('profile-validation')
       ? require(path.join(root, 'miniprogram/components/nickname-guard/profile-validation.js'))
+      : name.endsWith('tracking/index')
+      ? { beginBusinessWechatLogin: () => ({ release() {} }) }
       : name.endsWith('deviceFingerprint')
       ? {
           getCachedDeviceFingerprint: () => 'device-fixture',

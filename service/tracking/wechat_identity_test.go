@@ -343,6 +343,25 @@ func TestClaimWechatIdentityIsInertWhileDisabled(t *testing.T) {
 	}
 }
 
+func TestClaimWechatIdentityDoesNotWriteWithGlobalTrackingDisabled(t *testing.T) {
+	ctx := context.Background()
+	s := wechatIdentityFixture(t)
+	identity, _ := issueWechatIdentity(t, s, "code-customer", "client-0000001")
+	entry, err := s.Enter(ctx, principalEntry(identity, "client-0000001", "anonymous-0001"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accept(t, s, entry, principalView(s, entry, "wechat-tracking-off-view", s.Now()))
+	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
+	before := len(rows)
+	s.Config.Enabled = false
+	mustClaim(t, s, "openid-of-code-customer", 42)
+	rows = s.Store.(*memoryStore).data[s.Config.Tenant]
+	if _, found := rows["identity:"+entry.Session]; found || len(rows) != before {
+		t.Fatal("business login wrote a tracking link or projection while tracking was off")
+	}
+}
+
 func TestClaimWechatIdentityBoundsTheFoldToRecentSessions(t *testing.T) {
 	ctx := context.Background()
 	s := wechatIdentityFixture(t)

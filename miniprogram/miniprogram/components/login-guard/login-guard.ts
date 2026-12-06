@@ -6,6 +6,7 @@ import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
 import { hasCompleteProfile } from '../nickname-guard/profile-validation';
 // 宿主页是否公开浏览页（决定"暂不登录"的导航行为），require 避免 TS 循环依赖。
 const { isPublicBrowseRoute } = require('../../utils/profile-access');
+const { beginBusinessWechatLogin } = require('../../utils/tracking/index');
 
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 
@@ -29,6 +30,7 @@ Component({
   lifetimes: {
     detached() {
       (this as any)._detached = true;
+      (this as any)._cancelWechatLogin?.();
       (this as any)._checkRevision = ((this as any)._checkRevision || 0) + 1;
     },
   },
@@ -39,6 +41,7 @@ Component({
     // 返回上一页（无上一页则回首页），拒绝登录不等于被留在空白页。
     onDismiss() {
       (this as any)._dismissed = true;
+      (this as any)._cancelWechatLogin?.();
       this.setData({ visible: false, checking: false, loggingIn: false });
       this.triggerEvent('dismissed');
       try {
@@ -169,10 +172,19 @@ Component({
         return;
       }
       const tokenAtStart = wx.getStorageSync('token');
-      const current = () => !(this as any)._detached && tokenAtStart === wx.getStorageSync('token');
+      const reservation = beginBusinessWechatLogin();
+      let tokenRequest: WechatMiniprogram.RequestTask | undefined;
+      const cancel = () => {
+        (this as any)._cancelWechatLogin = null;
+        reservation.release();
+        tokenRequest?.abort();
+      };
+      (this as any)._cancelWechatLogin = cancel;
+      const current = () => !(this as any)._detached && (this as any)._cancelWechatLogin === cancel && tokenAtStart === wx.getStorageSync('token');
       this.setData({ loggingIn: true, error: '' });
       try {
-        // 与登录页同一登录通道：wx.login 静默换取 code，后端按 openid 建号或登录。
+        await reservation.ready;
+        if (!current()) return;
         const loginRes = await new Promise<WechatMiniprogram.LoginSuccessCallbackResult>((resolve, reject) => {
           wx.login({ success: resolve, fail: reject });
         });
@@ -189,7 +201,7 @@ Component({
         }
         if (!current()) return;
         const res: any = await new Promise((resolve, reject) => {
-          wx.request({
+          tokenRequest = wx.request({
             url: `${API_BASE_URL}/api/v1/miniprogram/login`,
             method: 'POST',
             data: { code: loginRes.code, device_id: deviceID || undefined },
@@ -206,13 +218,19 @@ Component({
         }
         wx.setStorageSync('token', body.data.token);
         wx.setStorageSync('userInfo', { ...body.data, token: body.data.token });
+        tokenRequest = undefined;
+        reservation.release();
         await this.repeatCheck();
       } catch (error: any) {
         if (!current()) return;
         console.error('登录门禁登录失败:', error);
         wx.showToast({ title: error.message || '登录失败，请重试', icon: 'none' });
       } finally {
-        if (!(this as any)._detached) this.setData({ loggingIn: false });
+        reservation.release();
+        if ((this as any)._cancelWechatLogin === cancel) {
+          (this as any)._cancelWechatLogin = null;
+          if (!(this as any)._detached) this.setData({ loggingIn: false });
+        }
       }
     },
 

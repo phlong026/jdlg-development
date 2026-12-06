@@ -832,7 +832,8 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 		trackingResponse(c, v, e)
 	})
 	pub.GET("/config", func(c *gin.Context) {
-		trackingResponse(c, gin.H{"enabled": cfg.Enabled, "content_enabled": cfg.ContentEnabled, "video_enabled": cfg.VideoEnabled, "intent_enabled": cfg.IntentEnabled, "wechat_identity": svc.WechatIdentityKey != nil, "consent_version": cfg.ConsentVersion, "privacy_notice": cfg.PrivacyNotice, "sample_ms": 10000, "max_queue": 500, "ttl_hours": 72}, nil)
+		current := svc.Config
+		trackingResponse(c, gin.H{"enabled": current.Enabled, "content_enabled": current.ContentEnabled, "video_enabled": current.VideoEnabled, "intent_enabled": current.IntentEnabled, "wechat_identity": current.Enabled && len(svc.WechatIdentityKey) != 0, "consent_version": current.ConsentVersion, "privacy_notice": current.PrivacyNotice, "sample_ms": 10000, "max_queue": 500, "ttl_hours": 72}, nil)
 	})
 	registerPublicContentReadHandler(pub, svc, contentProfiles)
 	registerTrackingSignedMediaRoute(pub, svc, users, codes)

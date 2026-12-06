@@ -22,12 +22,14 @@
 
 ## 内容和采集接口
 
-- `GET /config`：安全开关、告知文字/版本、采样和队列限制。不含客户数据。`wechat_identity` 表示服务端是否开放静默身份。
+- `GET /config` 返回采集开关、告知文字与版本、采样及队列限制。采集总开关与独立身份开关均可用时，`wechat_identity` 才为 `true`。
 - `GET /contents/:id/versions/:version`：登录且资料完整后读取已发布自有正文；不要求同意分析。版本固定，撤回拒读。正文按已持久化的body_format渲染：plain保持转义文本，rich_text仅渲染服务器允许列表清洗结果，article_v2按有序内容块渲染图文；媒体仍单独授权。此接口不承诺原业务页面的历史正文回放。
 - `POST /share-entry`（JSON scene，不把令牌置于请求URL日志）：校验不透明分享后返回公开目标route/content/version/token，不创建PV、不暴露收件人。
 - `GET /media/:id`：小程序须登录且资料完整，媒体还须属于仍可访问的已发布版本。管理端仍使用独立管理媒体接口和素材范围校验。无缓存并每次复核撤回，不接受任意外部URL代理。
 - `POST /identity`（2026-12-05）：`{code,client_instance,consent_version}`，仅未登录访客。用一个全新的 `wx.login` code 换取身份句柄 `wi1.<主体>.<到期秒>.<客户端>.<签名>`，有效期 7 天，返回 `{identity,expires_in}`。句柄由服务端专用密钥 `TRACKING_WECHAT_IDENTITY_KEY`（至少 32 字节）签名并绑定客户端实例；该密钥不得从随小程序下发的 `HMAC_KEY` 派生。主体是 openid 的 HMAC 摘要（`wx` 加 32 位十六进制），追踪库不保存 openid。微信判定 code 无效返回 400 且不可重试，微信接口不可达返回 503，先按客户端实例 8 次/分钟、再按全进程 1200 次/分钟限流，超出任一层返回 429（格式错误的请求不占用预算）；单客户端反复调用不会耗尽共享额度。已登录请求返回空句柄、不换取 code——换取 code 会刷新登录态，因此客户端只在冷启动且未登录时调用一次，不介入用户发起的登录或支付。开关关闭时返回 404，旧客户端与新客户端都退回设备标识。
-- `POST /entry`：`route_key,content_id?,content_version?,client_instance,anonymous_id?,share_token?,previous_entry_token?,consent_version`。返回受限entry_token、session_id、visitor_key、share_id、服务器确认的content_version及可访问状态。原业务公开详情的版本以服务端resolver为准，客户端后续事件及分享必须使用返回版本。非法/过期/不匹配分享回退直接访问，内容不可访问则404。新的真实分享入口、换账号和超时产生新会话；同客户端当前匿名会话登录可审计关联。可选 `wechat_identity`：仅未登录入口使用，句柄真实、未过期且属于本客户端时以主体代替设备标识；否则沿用设备标识。冷启动后只有第一个能等待的入口会等换取结果（最多 1.5 秒）；超时或之后的入口按设备标识记录，服务端遇到访客键变化会另开会话，不混用。单次确认查看拒绝该字段。一个会话只保留一个访客：前后两次入口解析到不同访客键时开启新会话。
+- `POST /entry`：`route_key,content_id?,content_version?,client_instance,anonymous_id?,share_token?,previous_entry_token?,consent_version`。返回受限 entry_token、session_id、visitor_key、share_id、服务器确认的 content_version 及可访问状态。原业务公开详情的版本以服务端 resolver 为准，客户端后续事件及分享必须使用返回版本。非法、过期或不匹配的分享回退直接访问，内容不可访问返回 404。可选 `wechat_identity` 只用于未登录入口。句柄真实、未过期且属于本客户端时以主体代替设备标识。客户端在换取、落盘和发送前复核开关、同意与会话，冷启动入口共享最多 1.5 秒等待窗口。换账号、身份变化或超时会另开会话。单次确认查看拒绝 `wechat_identity`。
+
+业务微信登录保护持续到服务端 token 请求结束。总采集关闭时，登录照常处理且停止新增微信会话归并、归并审计和对应汇总。当前登录归并依据微信验证的 openid，前端访问分析拒绝会停止身份换取和句柄上报。跨设备关联是否可沿用默认访问分析选择，需在启用独立身份开关前确认。
 - `POST /shares`：`route_key,content_id?,content_version?,parent_share_id?,channel,idempotency_key`。服务端确认实际分享目标，返回share_id/share_token/expiry。不推断是否发送成功。
 - `POST /events/batch`：`batch_id,events`，最多50条和64KiB，逐条accepted/duplicate/rejected。必须同时携带完整账号签名和该账号创建的 `X-Tracking-Token`；旧匿名凭据或其他账号凭据返回403，不追加事件、不改写归属。未知字段/事件/版本拒绝，永久错误不会无限重试。服务端校验绑定、发生时间、分段、视频媒体归属，客户端不能发送业务成功事实。
 

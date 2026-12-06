@@ -18,6 +18,7 @@ let sdk, config = { enabled: false }, installed = false, instance = '', timer;
 // 冷启动的入口共享一个等待截止时刻：窗口内的入口等剩余时间，窗口外才回落设备标识，
 // 既不阻塞每个页面，也不会让一次访问先按设备键落成另一个会话。
 let businessLoginPending = 0, silentLogin = null, identityWaitDeadline = 0;
+let identityRevision = 0, identitySession, identityCacheAllowed = true;
 let consentPage = null, consentRequest = null, consentChoice = null, consentRevision = 0, entryInvalidation = 0, identityRequest = null;
 const safely = (fn, fallback) => { try { return fn(); } catch (_) { return fallback; } };
 const sessionToken = () => safely(() => String(wx.getStorageSync('token') || ''), '');
@@ -44,16 +45,16 @@ function getSDK() {
     async entry(body, session, isCurrent = () => true) {
       if (!instance) instance = await anonymousInstance();
       // 设备标识照常上报；未登录时附带服务端签发的微信身份句柄，由服务端决定是否以它代替设备标识。
-      let identity = '';
-      if (!sessionToken()) {
-        identity = wechatIdentity();
-        if (!identity && identityRequest) {
+      if (identityAllowed()) {
+        if (!wechatIdentity() && identityRequest) {
           if (!identityWaitDeadline) identityWaitDeadline = Date.now() + WECHAT_IDENTITY_WAIT;
           const remaining = identityWaitDeadline - Date.now();
-          if (remaining > 0) identity = await waitAtMost(identityRequest, remaining);
+          if (remaining > 0) await waitAtMost(identityRequest, remaining);
         }
       }
       if (session !== undefined && (session !== sessionToken() || !isCurrent())) return null;
+      // Waiting can outlive a switch, consent change or account transition.
+      const identity = wechatIdentity();
       return api.request('/entry', 'POST', { ...body, client_instance: instance, anonymous_id: instance,
         ...(identity ? { wechat_identity: identity } : {}) }, undefined, true);
     },
@@ -66,9 +67,29 @@ const WECHAT_IDENTITY_HANDLE = /^wi1\.[A-Za-z0-9_.-]{20,400}$/;
 function validIdentityHandle(value) {
   return typeof value === 'string' && WECHAT_IDENTITY_HANDLE.test(value);
 }
+function invalidateWechatIdentity() {
+  identityRevision++;
+  identityCacheAllowed = false;
+  safely(() => wx.removeStorageSync(WECHAT_IDENTITY));
+}
+function observeIdentitySession() {
+  const token = safely(() => String(wx.getStorageSync('token') || ''), null);
+  if (token !== identitySession && (token !== '' || identitySession !== undefined)) invalidateWechatIdentity();
+  identitySession = token;
+  return token;
+}
+function identityAllowed() {
+  const token = observeIdentitySession();
+  return token === '' && !businessLoginPending && configSequence === appliedConfigSequence &&
+    config.enabled === true && config.wechat_identity === true && !!enabledConsent() &&
+    safely(() => wx.getLaunchOptionsSync?.()?.scene, -1) !== 1154;
+}
 function wechatIdentity() {
+  if (!identityAllowed() || !identityCacheAllowed) return '';
   const saved = safely(() => wx.getStorageSync(WECHAT_IDENTITY), null);
   return saved && saved.client === instance && validIdentityHandle(saved.identity) &&
+    saved.consent === enabledConsent() && saved.notice === config.privacy_notice &&
+    saved.choiceAt === currentConsentChoice()?.at &&
     Number(saved.expires) > Date.now() ? String(saved.identity) : '';
 }
 // 有上限地等一个 promise，先完成时清掉超时定时器。
@@ -82,27 +103,27 @@ function waitAtMost(promise, ms) {
 // 每次冷启动只静默 wx.login 一次：仅限未登录、未关闭访问分析、且服务端开放该能力的访客。
 // 换取 code 会刷新微信登录态，所以已登录、朋友圈单页模式、以及用户在此期间自己登录时都不进行。
 function acquireWechatIdentity() {
-  if (config.enabled !== true || config.wechat_identity !== true || !enabledConsent() || sessionToken()) return Promise.resolve('');
-  if (safely(() => wx.getLaunchOptionsSync?.()?.scene, -1) === 1154 || !silentLogin) return Promise.resolve('');
+  if (!identityAllowed() || !silentLogin) return Promise.resolve('');
   if (identityRequest) return identityRequest;
+  const revision = identityRevision, choiceRevision = consentRevision;
+  const current = () => identityAllowed() && revision === identityRevision && choiceRevision === consentRevision;
   const request = (async () => {
     if (!instance) instance = await anonymousInstance().catch(() => '');
-    if (!instance) return '';
+    if (!instance || !current()) return '';
     // 句柄绑定安装标识，所以先取到标识再判断已存的句柄是否仍然可用。
     const stored = wechatIdentity();
     if (stored) return stored;
-    // 用户自己的登录正在换取 code 时让开：再调一次 wx.login 会刷新登录态，
-    // 可能让他随后依赖 session_key 的动作（如手机号解密）失败。
-    if (businessLoginPending > 0) return '';
     const code = await silentLogin();
-    if (!code || businessLoginPending > 0 || sessionToken() || config.wechat_identity !== true || !enabledConsent()) return '';
+    if (!code || !current()) return '';
     let value = null;
     try { value = await api.request('/identity', 'POST', { code, client_instance: instance, consent_version: enabledConsent() }, undefined, true); }
     catch (_) { return ''; }
-    if (!validIdentityHandle(value?.identity) || sessionToken()) return '';
+    if (!validIdentityHandle(value?.identity) || !current()) return '';
     try {
       wx.setStorageSync(WECHAT_IDENTITY, { identity: value.identity, client: instance,
+        consent: enabledConsent(), notice: config.privacy_notice, choiceAt: currentConsentChoice()?.at,
         expires: Date.now() + Math.max(60, Number(value.expires_in) || 60) * 1000 - 60000 });
+      identityCacheAllowed = true;
     } catch (_) { return ''; }
     return wechatIdentity();
   })();
@@ -150,6 +171,7 @@ function replayPendingClose() {
   const current = currentConsentChoice();
   // 仅当用户后来主动开启过（source=user）才放弃关闭意图；旧的 default 记录不算。
   if (current && current.explicit === true && current.accepted === true && current.source === 'user') { safely(() => wx.removeStorageSync(CONSENT_CLOSE_PENDING)); return; }
+  invalidateWechatIdentity();
   const record = { version: String(pending.version || config.consent_version || ''), notice: String(pending.notice || config.privacy_notice || ''), accepted: false, explicit: true, source: 'user', at: new Date().toISOString() };
   try {
     wx.setStorageSync(CONSENT_CHOICE, record);
@@ -174,16 +196,20 @@ function refreshConfig() {
   return api.request('/config').then(value => {
     if(sequence<appliedConfigSequence)return config;
     appliedConfigSequence=sequence;
+    if (value?.enabled !== true || value?.wechat_identity !== true ||
+        (config.wechat_identity === true && (config.consent_version !== value.consent_version || config.privacy_notice !== value.privacy_notice))) invalidateWechatIdentity();
     config = value || {enabled:false}; if(config.enabled!==true)entryInvalidation++;
     const s=getSDK(); if (s) s.configure(config.enabled===true, enabledConsent(), {awaitConsent:true});
     // D6：上次关闭写失败的重放必须先于默认开启，否则会先被默认开启覆盖。
     if (config.enabled === true) replayPendingClose();
     // 访问分析默认开启（T7.1）：只在「从未明确选择」时静默记录；不做每次启动强制开启。
     if (config.enabled === true) ensureDefaultConsent();
+    if (config.wechat_identity === true && !enabledConsent()) invalidateWechatIdentity();
     return config;
   }).catch(() => {
     if(sequence<appliedConfigSequence)return config;
     appliedConfigSequence=sequence;
+    invalidateWechatIdentity();
     config={enabled:false,configError:true}; if (sdk) sdk.suspend(); return config;
   });
 }
@@ -191,6 +217,7 @@ function setConsent(accepted, source) {
   accepted=accepted===true;
   if (accepted && (config.enabled!==true || !config.consent_version || !config.privacy_notice)) return false;
   consentRevision++; if(accepted!==true)entryInvalidation++;
+  if (!accepted) invalidateWechatIdentity();
   const previous=consentChoice || safely(()=>wx.getStorageSync(CONSENT_CHOICE),null) || safely(()=>wx.getStorageSync(CONSENT),null) || {};
   // source 区分「用户主动选择」与「默认开启迁移」，便于后台核查来源；关闭永远视为用户主动。
   const origin=accepted===true ? (source==='default' ? 'default' : 'user') : 'user';
@@ -584,24 +611,47 @@ function wrapPage(definition) {
   });
   return result;
 }
+function beginBusinessWechatLogin() {
+  businessLoginPending++;
+  invalidateWechatIdentity();
+  let released = false;
+  return {
+    ready: identityRequest?.catch(() => ''),
+    release() {
+      if (released) return;
+      released = true;
+      businessLoginPending--;
+      observeIdentitySession();
+    },
+  };
+}
 function install() {
   if (installed) return; installed=true;
-  // 静默身份用捕获的原生 wx.login，不改标记；业务代码的 wx.login 在回调前算作「登录在途」。
+  // 原生微信调用结束后才释放其保护。业务登录页另持有保护，直到服务端 token 请求结束。
   if (typeof wx.login === 'function') {
     const nativeLogin = wx.login.bind(wx);
     silentLogin = () => new Promise(resolve => {
       let done = false;
       const complete = value => { if (!done) { done = true; clearTimeout(limit); resolve(value); } };
       const limit = setTimeout(() => complete(''), WECHAT_IDENTITY_LIMIT);
-      safely(() => nativeLogin({ success: result => complete(String(result?.code || '')), fail: () => complete('') }), () => complete(''));
+      safely(() => nativeLogin({ timeout: WECHAT_IDENTITY_LIMIT, success: result => complete(String(result?.code || '')), fail: () => complete('') }), () => complete(''));
     });
     wx.login = function(options) {
-      businessLoginPending++;
-      let released = false;
-      const release = () => { if (!released) { released = true; businessLoginPending = Math.max(0, businessLoginPending - 1); } };
-      return nativeLogin({ ...(options || {}),
-        success: result => { release(); options?.success?.(result); },
-        fail: error => { release(); options?.fail?.(error); } });
+      const pending = beginBusinessWechatLogin();
+      const start = () => {
+        try {
+          return nativeLogin({ ...(options || {}),
+            success: result => { pending.release(); options?.success?.(result); },
+            fail: error => { pending.release(); options?.fail?.(error); },
+            complete: result => { pending.release(); options?.complete?.(result); },
+          });
+        } catch (error) {
+          pending.release();
+          throw error;
+        }
+      };
+      if (!pending.ready) return start();
+      void pending.ready.then(start, start).catch(error => options?.fail?.(error));
     };
   }
   const NativePage=Page; Page=function(definition){return NativePage(wrapPage(definition));};
@@ -615,6 +665,11 @@ function install() {
           if (!timer) {timer=setInterval(()=>safely(()=>sdk && sdk.tick()),HEARTBEAT);} if(wx.onNetworkStatusChange)wx.onNetworkStatusChange(status=>{if(status.isConnected&&sdk)sdk.flush();});
         }
         if(name==='onShow'){
+          observeIdentitySession();
+          if (this.__trackingResuming) {
+            this.__trackingResuming = false;
+            void refreshConfig();
+          }
           if(options&&options.path&&options.query&&typeof getCurrentPages==='function'){
             const pages=getCurrentPages(),page=pages[pages.length-1];
             if(page&&page.route===options.path){
@@ -628,7 +683,10 @@ function install() {
           }
           if(s)s.appShow(options);
         }
-        if(name==='onHide'&&s)s.appHide();
+        if(name==='onHide') {
+          this.__trackingResuming = true;
+          if (s) s.appHide();
+        }
       });
       return typeof definition[name]==='function'?definition[name].apply(this,arguments):undefined;
     };}); return NativeApp(wrapped);
@@ -654,5 +712,5 @@ function shareDiagnostics(page){
     ? {...(state.shareFailure||{}),attribution_status:status} : state.shareFailure||null;
 }
 function captureEntryValidity(){const revision=entryInvalidation,account=safely(()=>String(wx.getStorageSync('token')||''),'');return()=>revision===entryInvalidation&&account===safely(()=>String(wx.getStorageSync('token')||''),'');}
-module.exports={ensureDefaultConsent,collectionToken:page=>safely(()=>getSDK().collectionToken(page),''),observation:page=>safely(()=>getSDK().observation(page),null),observe:(page,listener)=>safely(()=>getSDK().observe(page,listener),()=>{}),captureEntryValidity,install,wrapPage,resolvePageOptions,getSDK,refreshConfig,setConsent,showConsentChoices:(page)=>showConsentChoices(page,true),prepareShare,confirmPreparedShare,preheatTimelineShare,shareDiagnostics:page=>safely(()=>shareDiagnostics(page),null),appendToken,splitPath,config:()=>config,consentChoice:consentChoiceState,consented:()=>!!enabledConsent(),emit:(page,type,extra)=>safely(()=>sdk&&sdk.emit(page,type,extra)),block:(page,blocked)=>safely(()=>sdk&&sdk.block(page,blocked))};
+module.exports={beginBusinessWechatLogin,ensureDefaultConsent,collectionToken:page=>safely(()=>getSDK().collectionToken(page),''),observation:page=>safely(()=>getSDK().observation(page),null),observe:(page,listener)=>safely(()=>getSDK().observe(page,listener),()=>{}),captureEntryValidity,install,wrapPage,resolvePageOptions,getSDK,refreshConfig,setConsent,showConsentChoices:(page)=>showConsentChoices(page,true),prepareShare,confirmPreparedShare,preheatTimelineShare,shareDiagnostics:page=>safely(()=>shareDiagnostics(page),null),appendToken,splitPath,config:()=>config,consentChoice:consentChoiceState,consented:()=>!!enabledConsent(),emit:(page,type,extra)=>safely(()=>sdk&&sdk.emit(page,type,extra)),block:(page,blocked)=>safely(()=>sdk&&sdk.block(page,blocked))};
 module.exports.restoreTimelineShareMenu=showTimelineShareMenu;

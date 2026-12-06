@@ -7,6 +7,7 @@ import {
 import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
 import { resolveAssetPath } from '../../utils/asset';
 import { hasCompleteProfile } from '../../components/nickname-guard/profile-validation';
+const { beginBusinessWechatLogin } = require('../../utils/tracking/index');
 
 // API基础地址
 const API_BASE_URL = 'https://api.jiadilingguang.com'; // 根据实际情况修改
@@ -588,6 +589,10 @@ Page({
     const context = this.captureLoginContext();
     if (!this.isLoginContextCurrent(context)) return;
     this.setData({ loading: true });
+    const reservation = beginBusinessWechatLogin();
+    let tokenRequest: WechatMiniprogram.RequestTask | undefined;
+    const cancel = () => { reservation.release(); tokenRequest?.abort(); };
+    (this as any)._cancelWechatLogin = cancel;
 
     try {
       // 1. 获取设备指纹（优先使用缓存的）
@@ -597,7 +602,9 @@ Page({
         deviceID = 'temp_' + Date.now();
       }
 
-      // 2. 获取微信登录code
+      // 2. 已发出的静默换码先结束，再取业务登录 code。
+      await reservation.ready;
+      if (!this.isLoginContextCurrent(context)) return;
       const loginRes = await new Promise<WechatMiniprogram.LoginSuccessCallbackResult>((resolve, reject) => {
         wx.login({
           success: resolve,
@@ -618,7 +625,7 @@ Page({
       // 3. 调用后端登录API（携带邀请码时，新用户注册双方各得50灵石）
       const inviteCode = this.data.inviteCode || '';
       const loginResult = await new Promise<any>((resolve, reject) => {
-        wx.request({
+        tokenRequest = wx.request({
           url: `${API_BASE_URL}/api/v1/miniprogram/login`,
           method: 'POST',
           timeout: 15000,
@@ -659,6 +666,8 @@ Page({
       });
       context.token = token;
       context.userID = Number(loginResult.id || 0);
+      tokenRequest = undefined;
+      reservation.release();
 
       if (loginResult.is_new_user) {
         this.setData({ loading: false, identityPopupVisible: true, pendingLoginResult: loginResult });
@@ -680,6 +689,8 @@ Page({
       });
       this.setData({ loading: false });
     } finally {
+      if ((this as any)._cancelWechatLogin === cancel) (this as any)._cancelWechatLogin = null;
+      reservation.release();
       if (this.isLoginContextCurrent(context)) this.setData({ loading: false });
     }
   },
@@ -771,6 +782,7 @@ Page({
 
   onUnload() {
     (this as any)._authPageUnloaded = true;
+    (this as any)._cancelWechatLogin?.();
     (this as any)._authPageEpoch = ((this as any)._authPageEpoch || 0) + 1;
     (this as any)._profileCheckRevision = ((this as any)._profileCheckRevision || 0) + 1;
     if ((this as any)._smsTimer) {
