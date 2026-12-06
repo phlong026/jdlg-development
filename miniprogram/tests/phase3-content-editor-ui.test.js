@@ -54,6 +54,7 @@ function loadEditor(apiOverrides = {}, wxOverrides = {}, timerOverrides = {}) {
         if (id.includes('ai-stream')) return { startAIStream: options => { aiStreamOptions = options; return { abort() {} }; } };
         if (id.includes('writing-policy')) return require(path.join(__dirname, '../miniprogram/utils/writing-policy.js'));
         if (id.includes('content-presentation')) return require(path.join(__dirname, '../miniprogram/utils/content-presentation.js'));
+        if (id.includes('article-editor')) return require(path.join(__dirname, '../miniprogram/utils/article-editor.js'));
         return { preserveLayoutBody: (_layout, fallback) => fallback, renderArticleDocument: () => [] };
       },
     },

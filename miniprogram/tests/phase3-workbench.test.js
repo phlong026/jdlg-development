@@ -44,6 +44,7 @@ function pageHarness(name, api, wxOverrides = {}) {
     if (id === '../../utils/workbench-organization') return require('./workbench-organization-runtime')(wx);
     if (id === '../../utils/protected-media') return { resolveProtectedMediaURL: async url => url };
     if (id === '../../utils/article-document') return require(path.join(root, 'utils/article-document.js'));
+    if (id === '../../utils/article-editor') return require(path.join(root, 'utils/article-editor.js'));
     if (id === '../../utils/content-presentation') return require(path.join(root, 'utils/content-presentation.js'));
     if (id === '../../utils/resumable-video-upload') return require(path.join(root, 'utils/resumable-video-upload.js'));
     if (id === '../../utils/ai-stream') return { startAIStream: () => ({ abort() {} }) };

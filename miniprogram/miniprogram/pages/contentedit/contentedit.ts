@@ -2,6 +2,7 @@
 'use strict';
 const api = require('../../utils/phase3-api');
 const { preserveLayoutBody, renderArticleDocument } = require('../../utils/article-document');
+const { textBlock, headingBlock, quoteBlock, listBlock, mediaIDs, articleBody, articleDocument } = require('../../utils/article-editor');
 const { startAIStream } = require('../../utils/ai-stream');
 const { noteWritingPrompt, socialIntroPrompt, fieldWritingPrompt } = require('../../utils/writing-policy');
 const AI_WRITING_FIELDS = {
@@ -14,38 +15,12 @@ let videoUploadTools;
 function contentPresentation() { if (!presentationTools) presentationTools = require('../../utils/content-presentation'); return presentationTools; }
 function resumableVideoUpload() { if (!videoUploadTools) videoUploadTools = require('../../utils/resumable-video-upload'); return videoUploadTools; }
 
-function textBlock(text = '') { return { kind: 'paragraph', text }; }
-function headingBlock(level = 2) { return { kind: 'heading', level: level === 3 ? 3 : 2, text: '' }; }
-function quoteBlock() { return { kind: 'quote', text: '' }; }
-function listBlock(ordered = false) { return { kind: 'list', ordered: !!ordered, items: [''] }; }
-function mediaIDs(blocks) { return [...new Set(blocks.filter(block => block.media_id).map(block => block.media_id))]; }
 function writingFacts(blocks) {
   return blocks.map(block => {
     if (block.kind === 'list') return (block.items || []).filter(Boolean).join('\n');
     if (block.kind === 'image' || block.kind === 'video') return String(block.caption || '').trim();
     return String(block.text || '').trim();
   }).filter(Boolean).join('\n\n').slice(0, 6000);
-}
-function articleBody(blocks, presentation, includePresentation, videoFields, draftOnly) {
-  const document = { schema: 1, blocks: blocks.map(block => {
-    if (block.kind === 'image' || block.kind === 'video') return { kind: block.kind, media_id: block.media_id, caption: block.caption || '' };
-    if (block.kind === 'heading') return { kind: 'heading', level: block.level === 3 ? 3 : 2, text: String(block.text || '').trim() };
-    if (block.kind === 'quote') return { kind: 'quote', text: String(block.text || '').trim() };
-    if (block.kind === 'list') return { kind: 'list', ordered: !!block.ordered, items: (block.items || []).filter(Boolean) };
-    return { kind: 'paragraph', text: String(block.text || '').trim() };
-  }) };
-  if (includePresentation) document.presentation = presentation;
-  if (presentation === 'video' && videoFields) {
-    document.video_layout = videoFields.videoLayout;
-    document.share_copy = videoFields.shareCopy;
-    document.moments_copy = videoFields.momentsCopy;
-  }
-  if (draftOnly) document.draft_only = true;
-  return JSON.stringify(document);
-}
-function articleDocument(content) {
-  if (!content || content.body_format !== 'article_v2') return null;
-  try { return JSON.parse(content.body); } catch (_) { return null; }
 }
 function initialBlocks(content, presentation) {
   if (!content) return [textBlock('')];
