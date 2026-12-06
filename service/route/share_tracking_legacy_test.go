@@ -35,6 +35,13 @@ func (legacyTestConn) QueryContext(_ context.Context, q string, args []driver.Na
 	}
 	for _, raw := range names {
 		n := strings.TrimSpace(raw)
+		// Nullable text columns are selected as COALESCE(col, '') since the
+		// customer-tracking 503 fix; value them by the underlying column.
+		if inner, ok := strings.CutPrefix(n, "COALESCE("); ok {
+			if col, ok := strings.CutSuffix(inner, ", '')"); ok {
+				n = col
+			}
+		}
 		var v driver.Value = ""
 		switch n {
 		case "id", "user_id":
@@ -87,7 +94,7 @@ func (legacyTestConn) QueryContext(_ context.Context, q string, args []driver.Na
 			}
 		case "device_bind_time", "last_device_change_time", "enterprise_wechat_verified_at":
 			v = nil
-		case "password", "COALESCE(openid, '')", "COALESCE(unionid, '')", "phone", "device_id", "enterprise_wechat_contact":
+		case "password", "openid", "unionid", "phone", "device_id", "enterprise_wechat_contact":
 			v = "private-account-data"
 		case "price":
 			v = int64(0)
