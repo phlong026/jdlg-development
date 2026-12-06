@@ -249,7 +249,6 @@ const noteMediaPrecheck = (existing, files) => {
     const declared = String(file && file.fileType || '');
     const filePath = String(file && (file.tempFilePath || file.path) || '');
     const extensionOf = value => (String(value || '').toLowerCase().match(/\.([a-z0-9]+)$/) || [])[1] || '';
-    const pathExtension = extensionOf(filePath);
     const nameExtension = extensionOf(file && file.name);
     let kind;
     if (file && file.entry === 'image') {
@@ -2111,17 +2110,6 @@ Page({
       else if (this.current(epoch)) this.setData({ noteActionBusy: false, busy: false });
     }
   },
-  openNoteAttachment(event) {
-    const id = String(event.currentTarget.dataset.id || '');
-    const asset = (this.data.noteMedia || []).find(item => mediaID(item) === id);
-    if (!asset || !asset.local_path) return;
-    const mime = String(asset.mime || '').toLowerCase();
-    const extension = mime === 'application/pdf' ? 'pdf'
-      : mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ? 'docx'
-        : mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ? 'pptx' : '';
-    if (!extension) { wx.showToast({ title: '附件暂无法打开', icon: 'none' }); return; }
-    wx.openDocument({ filePath: asset.local_path, fileType: extension, showMenu: true, fail: () => wx.showToast({ title: '附件暂无法打开', icon: 'none' }) });
-  },
   openNoteDeleteMenu(event) {
     const id = String(event.currentTarget.dataset.id || ''), note = this.data.notes.find(item => item.note_id === id);
     if (!note || this.data.busy) return Promise.resolve();
@@ -3037,10 +3025,10 @@ Page({
     try {
       const filePath = asset.local_path && localFileUsable(asset.local_path) ? asset.local_path : await api.downloadProjectNoteMedia(project.project_id, id);
       if (!this.current(epoch) || mediaID(asset) !== id) return;
-      const title = String(asset.title || '').toLowerCase();
-      const fileType = asset.mime === 'application/pdf' || title.endsWith('.pdf') ? 'pdf'
-        : title.endsWith('.docx') ? 'docx'
-        : title.endsWith('.pptx') ? 'pptx' : '';
+      const fileType = asset.mime === 'application/pdf' ? 'pdf'
+        : asset.mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ? 'docx'
+        : asset.mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ? 'pptx' : '';
+      if (!['pdf', 'docx', 'pptx'].includes(fileType)) throw new Error('文档无法打开，请稍后重试');
       await new Promise((resolve, reject) => wx.openDocument({ filePath, fileType, showMenu: true, success: resolve, fail: () => reject(new Error('文档无法打开，请稍后重试')) }));
       if (this.current(epoch)) this.setData({ busy: false, notice: '已打开文档附件。' });
     } catch (error) {

@@ -174,7 +174,7 @@ func projectNoteRequest(t *testing.T, router http.Handler, method, path string, 
 	return rec
 }
 
-func projectNoteMediaUpload(t *testing.T, router http.Handler, path string) *httptest.ResponseRecorder {
+func projectNoteMediaUpload(t *testing.T, router http.Handler, path string, originalName ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	var imageData bytes.Buffer
 	if err := png.Encode(&imageData, image.NewRGBA(image.Rect(0, 0, 2, 3))); err != nil {
@@ -182,6 +182,11 @@ func projectNoteMediaUpload(t *testing.T, router http.Handler, path string) *htt
 	}
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
+	if len(originalName) == 1 && originalName[0] != "" {
+		if fieldErr := writer.WriteField("original_name", originalName[0]); fieldErr != nil {
+			t.Fatal(fieldErr)
+		}
+	}
 	part, err := writer.CreateFormFile("file", "private-project.png")
 	if err != nil {
 		t.Fatal(err)
@@ -213,11 +218,82 @@ func projectNoteDocumentUpload(t *testing.T, router http.Handler, path, filename
 	if err = writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, path, &body)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
+	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	return rec
+}
+
+func projectNoteUploadBytes(t *testing.T, router http.Handler, projectID, filename string, data []byte, originalName, extraKey, extraValue string) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	if originalName != "" {
+		if err := writer.WriteField("original_name", originalName); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if extraKey != "" {
+		if err := writer.WriteField(extraKey, extraValue); err != nil {
+			t.Fatal(err)
+		}
+	}
+	part, err := writer.CreateFormFile("file", filename)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = part.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err = writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/miniprogram/project-notes/projects/" + projectID + "/media"
+	req := httptest.NewRequest(http.MethodPost, path, &body)
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestProjectNoteUploadAcceptsOneCleanedOriginalName(t *testing.T) {
+	router, _, _, _ := newProjectNoteHandlerFixture(t)
+	mediaRoot := t.TempDir()
+	if err := os.Chmod(mediaRoot, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TRACKING_MEDIA_DIR", mediaRoot)
+	projectRec := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/projects", map[string]any{"name": "聊天取材", "owner_id": "owner-a"})
+	project := projectNoteData[tracking.ProjectNoteProject](t, projectRec)
+	pdf := []byte("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n")
+
+	chatUpload := projectNoteUploadBytes(t, router, project.ID, "wxfile://no-suffix", pdf, `../../聊天记录/方案.pdf`, "", "")
+	if chatUpload.Code != http.StatusOK {
+		t.Fatalf("chat upload = %d %s", chatUpload.Code, chatUpload.Body.String())
+	}
+	media := projectNoteData[tracking.ProjectNoteMedia](t, chatUpload)
+	if media.Asset.Kind != "document" || media.Asset.Title != "方案.pdf" || media.Asset.MIME != "application/pdf" {
+		t.Fatalf("chat asset = %+v", media.Asset)
+	}
+
+	imageUpload := projectNoteMediaUpload(t, router, "/api/v1/miniprogram/project-notes/projects/"+project.ID+"/media", "../聊天记录/现场图.png")
+	if imageUpload.Code != http.StatusOK {
+		t.Fatalf("image upload = %d %s", imageUpload.Code, imageUpload.Body.String())
+	}
+	image := projectNoteData[tracking.ProjectNoteMedia](t, imageUpload)
+	if image.Asset.Kind != "image" || image.Asset.Title != "现场图.png" {
+		t.Fatalf("image asset = %+v", image.Asset)
+	}
+
+	legacyUpload := projectNoteUploadBytes(t, router, project.ID, "legacy-image.png", exportTinyPNG(t), "", "", "")
+	if legacyUpload.Code != http.StatusOK {
+		t.Fatalf("legacy upload = %d %s", legacyUpload.Code, legacyUpload.Body.String())
+	}
+	extraUpload := projectNoteUploadBytes(t, router, project.ID, "photo.png", exportTinyPNG(t), "现场图.png", "owner_id", "owner-a")
+	if extraUpload.Code != http.StatusBadRequest {
+		t.Fatalf("extra field upload = %d %s", extraUpload.Code, extraUpload.Body.String())
+	}
 }
 
 func projectNoteDOCX(t *testing.T) []byte {

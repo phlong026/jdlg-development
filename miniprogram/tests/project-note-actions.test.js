@@ -155,6 +155,7 @@ function pageHarness(apiOverrides = {}, wxOverrides = {}) {
     Page(value) { definition = value; }, wx,
     require(id) {
       if (id === '../../utils/phase3-api') return apiOverrides;
+      if (id === '../../utils/article-editor') return require(path.join(root, 'utils/article-editor.js'));
       if (id === '../../utils/article-document') return require(path.join(root, 'utils/article-document.js'));
       if (id === '../../utils/content-presentation') return require(path.join(root, 'utils/content-presentation.js'));
       if (id === '../../utils/project-note-media') return require(path.join(root, 'utils/project-note-media.js'));

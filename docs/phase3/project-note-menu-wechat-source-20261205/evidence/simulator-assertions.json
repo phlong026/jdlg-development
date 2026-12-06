@@ -1,6 +1,6 @@
 {
-  "captured_at": "2026-12-05T16:27:49.634Z",
-  "automation_endpoint": "ws://127.0.0.1:9422",
+  "captured_at": "2026-12-06T02:15:13.300Z",
+  "verification_type": "page-state-assertions",
   "page_path": "pages/projectnotes/projectnotes",
   "menu_sheet": true,
   "menu": [
@@ -23,12 +23,6 @@
       "danger": false
     },
     {
-      "key": "collection",
-      "label": "加入合集",
-      "disabled": true,
-      "danger": false
-    },
-    {
       "key": "text",
       "label": "复制文案",
       "disabled": false,
@@ -47,21 +41,9 @@
       "danger": false
     },
     {
-      "key": "poster",
-      "label": "生成海报",
-      "disabled": true,
-      "danger": false
-    },
-    {
       "key": "link",
       "label": "复制链接",
       "disabled": false,
-      "danger": false
-    },
-    {
-      "key": "settings",
-      "label": "笔记设置",
-      "disabled": true,
       "danger": false
     },
     {

@@ -71,6 +71,18 @@ func projectNoteDocumentMIME(filename, sniffedMIME string, data []byte) (string,
 	}
 }
 
+func projectNoteOriginalName(value string) string {
+	normalized := strings.ReplaceAll(value, "\\", "/")
+	name := normalized[strings.LastIndex(normalized, "/")+1:]
+	name = strings.Map(func(char rune) rune {
+		if char < 32 || char == 127 {
+			return -1
+		}
+		return char
+	}, name)
+	return strings.TrimLeft(strings.TrimSpace(name), ". ")
+}
+
 func projectNotesEnabled() bool { return os.Getenv("PROJECT_NOTES_ENABLED") == "true" }
 
 func projectNotePrivateMiddlewares(users *model.UserModel, codes *model.CodeSessionRedisModel) []gin.HandlerFunc {
@@ -596,7 +608,12 @@ func uploadProjectNoteMedia(c *gin.Context, svc *tracking.Service, scope trackin
 		return
 	}
 	defer c.Request.MultipartForm.RemoveAll()
-	if len(c.Request.MultipartForm.Value) != 0 || len(c.Request.MultipartForm.File) != 1 || len(c.Request.MultipartForm.File["file"]) != 1 {
+	if len(c.Request.MultipartForm.File) != 1 || len(c.Request.MultipartForm.File["file"]) != 1 {
+		trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "上传字段无效"})
+		return
+	}
+	originalValues := c.Request.MultipartForm.Value["original_name"]
+	if len(c.Request.MultipartForm.Value) > 1 || len(originalValues) > 1 {
 		trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "上传字段无效"})
 		return
 	}
@@ -606,6 +623,15 @@ func uploadProjectNoteMedia(c *gin.Context, svc *tracking.Service, scope trackin
 		return
 	}
 	defer source.Close()
+	fileName := projectNoteOriginalName(header.Filename)
+	if len(originalValues) == 1 {
+		original := strings.TrimSpace(originalValues[0])
+		fileName = projectNoteOriginalName(original)
+		if original == "" || len([]rune(original)) > 200 || fileName == "" {
+			trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "原文件名声明无效"})
+			return
+		}
+	}
 	sniff := make([]byte, 512)
 	count, _ := io.ReadFull(source, sniff)
 	mime := http.DetectContentType(sniff[:count])
@@ -616,7 +642,7 @@ func uploadProjectNoteMedia(c *gin.Context, svc *tracking.Service, scope trackin
 	case "video/mp4":
 		kind, max = "video", projectNoteVideoMaxBytes
 	default:
-		extension := strings.ToLower(filepath.Ext(header.Filename))
+		extension := strings.ToLower(filepath.Ext(fileName))
 		if extension != ".pdf" && extension != ".docx" && extension != ".pptx" {
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "仅支持PNG/JPEG/GIF/WebP、MP4、PDF、无宏DOCX和无宏PPTX文件"})
 			return
@@ -630,7 +656,7 @@ func uploadProjectNoteMedia(c *gin.Context, svc *tracking.Service, scope trackin
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusRequestEntityTooLarge, Message: "文档体积超过限制"})
 			return
 		}
-		normalizedMIME, valid := projectNoteDocumentMIME(filepath.Base(header.Filename), mime, data)
+		normalizedMIME, valid := projectNoteDocumentMIME(fileName, mime, data)
 		if !valid {
 			trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "文档结构无效或包含宏"})
 			return
@@ -710,7 +736,7 @@ func uploadProjectNoteMedia(c *gin.Context, svc *tracking.Service, scope trackin
 		return
 	}
 	mediaID := base64.RawURLEncoding.EncodeToString(randomID)
-	asset := tracking.Asset{ID: mediaID, Kind: kind, URL: fmt.Sprintf("/api/v1/miniprogram/project-notes/projects/%s/media/%s", url.PathEscape(projectID), mediaID), Width: width, Height: height, MIME: mime, Title: filepath.Base(header.Filename)}
+	asset := tracking.Asset{ID: mediaID, Kind: kind, URL: fmt.Sprintf("/api/v1/miniprogram/project-notes/projects/%s/media/%s", url.PathEscape(projectID), mediaID), Width: width, Height: height, MIME: mime, Title: fileName}
 	if len(asset.Title) > 200 {
 		asset.Title = "已上传媒体"
 	}

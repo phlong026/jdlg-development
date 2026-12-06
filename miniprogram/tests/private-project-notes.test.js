@@ -2239,7 +2239,7 @@ test('saved documents reopen, retry download and open from validated MIME metada
   const page = pageHarness('projectnotes', {
     getProjectNoteProject: async () => ({ project: { project_id: 'project-one' }, notes: [note], versions: [] }),
     downloadProjectNoteMedia: async (projectID, id) => { downloads.push([projectID, id]); return '/tmp/reopened-without-extension'; },
-  }, { openDocument: options => { opened = options; } });
+  }, { openDocument: options => { opened = options; options.success(); } });
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page._selectedNoteID = 'note-doc';
   page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
   await new Promise(resolve => setTimeout(resolve, 10));
@@ -2253,9 +2253,11 @@ test('saved documents reopen, retry download and open from validated MIME metada
   assert.equal(page.data.noteMedia[0].local_path, '/tmp/reopened-without-extension');
   assert.equal(downloads.length, 2);
 
-  page.openNoteAttachment({ currentTarget: { dataset: { id: 'document-one' } } });
+  await page.openNoteDocument({ currentTarget: { dataset: { id: 'document-one' } } });
+  await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(opened.fileType, 'docx');
   assert.equal(opened.filePath, '/tmp/reopened-without-extension');
+  assert.equal(page.data.busy, false);
 });
 
 test('old notification loads its exact feedback and old selected draft outside the initial window', async () => {
