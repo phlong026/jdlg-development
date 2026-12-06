@@ -2309,7 +2309,10 @@ test('same-account feedback 409 keeps input typed while waiting and waits for re
   assert.equal(page.data.feedbackText, '等待时修改的意见');
   assert.equal(page.data.satisfaction, 'unsatisfied');
   assert.equal(page.data.busy, false);
-  assert.equal(page.data.view.feedbacks.length, 0);
+  // 等待期间已经送达的那条反馈要进列表并提示，客户才知道它发出去了；正在输入的新内容留着由客户决定是否再提交。
+  assert.deepEqual(Array.from(page.data.view.feedbacks, item => item.feedback_id), ['late-feedback']);
+  assert.match(page.data.notice, /反馈已提交/);
+  assert.equal(page._feedbackAttempt, null);
 });
 
 test('account switch discards late feedback completion and keeps the new account input', async () => {

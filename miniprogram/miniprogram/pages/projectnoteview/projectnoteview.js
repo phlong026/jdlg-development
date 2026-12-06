@@ -578,20 +578,15 @@ Page({
         const sameAttempt = this._feedbackAttempt === attempt;
         const sameIdentity = this._accountToken === attempt.accountToken && currentAccountID() === attempt.actorID && String(this.data.view && this.data.view.version && this.data.view.version.version_id || '') === attempt.versionID;
         const ownedBusy = this.busyOwnerMatches('feedback', attempt);
-        if (!sameAttempt || !sameIdentity) {
-          if (sameIdentity && ownedBusy) {
-            this._feedbackBusyAttempt = null;
-            this.releaseBusyOwner('feedback', attempt);
-            this.setData({ busy: false });
-          }
-          return;
-        }
+        // 账号或展示版本已经变了：这份回执不往当前页面上写，由各自的流程收尾。
+        if (!sameIdentity) return;
         const view = Object.assign({}, this.data.view, { feedbacks: [...(this.data.view.feedbacks || []), feedback] });
         this._lastFeedback = { attempt, feedback, accountToken: attempt.accountToken, actorID: attempt.actorID, versionID: attempt.versionID };
         if (sameAttempt) this._feedbackAttempt = null;
         if (this._feedbackBusyAttempt === attempt) this._feedbackBusyAttempt = null;
         this.releaseBusyOwner('feedback', attempt);
         const patch = { view, feedbackRows: feedbackRows(view) };
+        // 提交在途时客户继续输入或换了满意度：这条反馈已经送达，照样进列表并提示，只是不清空正在输入的内容。
         if (sameAttempt) Object.assign(patch, { feedbackText: '', satisfaction: '' });
         if (ownedBusy) Object.assign(patch, { busy: false, notice: '反馈已提交给设计师。' });
         this.setData(patch);
