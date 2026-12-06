@@ -139,3 +139,12 @@ button{display:flex;min-height:82rpx;align-items:center;justify-content:center;b
 .layout-dock-row .text-button+.secondary{margin-left:0!important}
 .layout-send-blocked{display:block;color:#9b7148;font-size:22rpx;line-height:1.5;text-align:center}
 .page-editor-layout{padding-bottom:330rpx}
+/* 视频笔记布局：16 比 9 的视频卡，右侧「+」添加或更换视频。 */
+.video-card-row{display:flex;align-items:flex-start;gap:16rpx;margin-top:4rpx}
+.video-card{position:relative;flex:1;min-width:0;padding-top:56.25%;overflow:hidden;border-radius:18rpx;background:#2a231d}
+.video-card-poster{position:absolute;left:0;top:0;display:block;width:100%;height:100%}
+.video-card-play{position:absolute;left:50%;top:50%;display:flex;width:96rpx;height:96rpx;box-sizing:border-box;align-items:center;justify-content:center;transform:translate(-50%,-50%);border-radius:50%;background:rgba(47,34,22,.55);color:#fff;font-size:32rpx}
+.page button.video-cover-button{position:absolute;left:12rpx;bottom:12rpx;width:auto!important;min-height:52rpx;height:52rpx;margin:0!important;padding:0 16rpx!important;border-radius:10rpx;background:rgba(47,34,22,.8);color:#fff;font-size:22rpx;line-height:52rpx}
+.video-swap{display:flex;flex:none;width:158rpx;flex-direction:column;align-items:center;gap:10rpx}
+.video-add-tile{width:158rpx!important;min-width:158rpx;height:158rpx!important;min-height:158rpx}
+.video-swap-hint{color:#796b5c;font-size:22rpx}

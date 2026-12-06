@@ -120,6 +120,18 @@ test('loading a structured note restores captions and keeps files after the cont
   assert.notEqual(loaded[0], media[2], '返回的是新对象，不改原素材');
 });
 
+test('loading a video note marks the saved cover, while a gallery note never marks one', () => {
+  const note = structured('video', [{ kind: 'video', media_id: 'v' }, { kind: 'paragraph', text: '说明' }]);
+  const media = [{ media_id: 'c', kind: 'image' }, { media_id: 'v', kind: 'video' }];
+  const loaded = layout.layoutMedia({ ...note, cover_media_id: 'c' }, media, 'video');
+  assert.deepEqual(loaded.map(item => [item.media_id, item.note_role || '']), [['v', ''], ['c', 'cover']]);
+  assert.equal(media[0].note_role, undefined, '不改原素材');
+  assert.equal(layout.layoutCoverId('video', loaded), 'c');
+  const gallery = layout.layoutMedia({ ...structured('gallery', [{ kind: 'image', media_id: 'a' }, { kind: 'paragraph', text: '说明' }]), cover_media_id: 'a' }, [image('a')], 'gallery');
+  assert.equal(gallery[0].note_role, undefined, '图文笔记的封面就是第一张图，不打封面标记');
+  assert.deepEqual(layout.layoutMedia(note, media).map(item => [item.media_id, item.note_role || '']), [['v', ''], ['c', '']], '不传布局种类时只整理顺序');
+});
+
 test('loading a plain note keeps its media order untouched', () => {
   const media = [document('d'), video('v')];
   const loaded = layout.layoutMedia({ body_format: 'plain', body: '说明' }, media);

@@ -1982,9 +1982,158 @@ test('the reader page shows a gallery note as a swipeable gallery with captions,
   assert.deepEqual(plain(page.data.attachments.map(item => item.media_id)), ['d'], '文件是附件，不进图集');
 });
 
+// 视频笔记编辑器。上传按先后返回 video-N、cover-N，按文件是不是 MP4 区分视频和图片。
+function videoNotePage(api = {}, wxOverrides = {}) {
+  let videos = 0, covers = 0;
+  const page = pageHarness('projectnotes', {
+    uploadProjectNoteMedia: async (_project, path) => (/\.mp4$/i.test(String(path || ''))
+      ? { media_id: 'video-' + ++videos, kind: 'video' }
+      : { media_id: 'cover-' + ++covers, kind: 'image' }),
+    ...api,
+  }, wxOverrides);
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, notes: [], versions: [] });
+  return page.createNoteWithKind({ currentTarget: { dataset: { kind: 'video' } } }).then(() => page);
+}
+const videoFile = name => ({ tempFilePath: '/tmp/' + name + '.mp4', fileType: 'video' });
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+test('a new video note opens the video layout and the type sheet offers it', async () => {
+  const page = await videoNotePage();
+  assert.equal(page.data.noteLayout, 'video');
+  assert.equal(page.data.noteKind, 'video');
+  assert.equal(page.data.navigationTitle, '视频笔记');
+  assert.equal(page.data.noteSendBlocked, '写个标题才能发送');
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  assert.match(template, /data-kind="video" bindtap="createNoteWithKind"/);
+  assert.match(template, /bindtap="chooseNoteVideo"/);
+  assert.match(template, /catchtap="chooseNoteVideoCover"/, '封面按钮不把点击传给视频卡');
+});
+
+test('the video card holds one video, and a second video asks before replacing it', async () => {
+  let modal, uploads = 0;
+  const page = await videoNotePage({ uploadProjectNoteMedia: async () => { uploads++; return { media_id: 'video-' + uploads, kind: 'video' }; } }, { showModal: options => { modal = options; } });
+  await page.uploadNoteMedia([videoFile('a')]);
+  assert.equal(noteLayout.layoutVideo(page.data.noteMedia).media_id, 'video-1');
+  assert.equal(page.data.noteSendBlocked, '写个标题才能发送');
+  page.setNoteTitle({ detail: { value: '二层空间漫游' } });
+  assert.equal(page.data.noteSendBlocked, '写点说明才能发送');
+  page.setNoteBody({ detail: { value: '跟随镜头从二层过道进入主卧' } });
+  assert.equal(page.data.noteSendBlocked, '', '有视频、有标题、有说明才能发送');
+  const pending = page.uploadNoteMedia([videoFile('b')]);
+  await settle();
+  assert.equal(modal.title, '替换当前视频？');
+  assert.equal(uploads, 1, '确认之前不上传');
+  modal.success({ confirm: false });
+  await pending;
+  assert.equal(noteLayout.layoutVideo(page.data.noteMedia).media_id, 'video-1', '取消替换保留原视频');
+  assert.equal(page.data.busy, false);
+  const replacing = page.uploadNoteMedia([videoFile('c')]);
+  await settle();
+  modal.success({ confirm: true });
+  await replacing;
+  assert.equal(noteLayout.layoutVideo(page.data.noteMedia).media_id, 'video-2');
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['video-2'], '被替换的视频不留在素材里');
+});
+
+test('a video cover becomes the note cover, stays out of the content, and leaves together with the video', async () => {
+  const page = await videoNotePage({}, {
+    chooseMedia: options => options.success({ tempFiles: [{ tempFilePath: '/tmp/cover.jpg', fileType: 'image', size: 10 }] }),
+  });
+  await page.uploadNoteMedia([videoFile('a')]);
+  page.chooseNoteVideoCover();
+  await settle();
+  assert.deepEqual(plain(page.data.noteMedia.map(item => [item.media_id, item.note_role || ''])), [['video-1', ''], ['cover-1', 'cover']]);
+  page.setNoteTitle({ detail: { value: '标题' } });
+  page.setNoteBody({ detail: { value: '说明' } });
+  const draft = page.noteDraft();
+  assert.equal(draft.cover_media_id, 'cover-1');
+  assert.deepEqual(Array.from(draft.media_ids), ['video-1', 'cover-1'], '封面排在最后');
+  assert.deepEqual(JSON.parse(draft.body), { schema: 1, presentation: 'video', blocks: [{ kind: 'video', media_id: 'video-1', caption: '' }, { kind: 'paragraph', text: '说明' }] }, '封面不进正文');
+  assert.equal(page.data.noteDirty, true);
+
+  page.chooseNoteVideoCover();
+  await settle();
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['video-1', 'cover-2'], '换封面只保留一张');
+  page.removeNoteVideo();
+  assert.deepEqual(plain(page.data.noteMedia), []);
+  assert.equal(page.data.noteSendBlocked, '加 1 个视频才能发送');
+});
+
+test('a failed cover upload reports the reason and releases the editor', async () => {
+  const page = await videoNotePage({ uploadProjectNoteMedia: async () => { throw Object.assign(new Error('素材过大'), { statusCode: 413 }); } }, {
+    chooseMedia: options => options.success({ tempFiles: [{ tempFilePath: '/tmp/cover.jpg', fileType: 'image', size: 10 }] }),
+  });
+  page.chooseNoteVideoCover();
+  await settle();
+  assert.equal(page.data.busy, false);
+  assert.match(page.data.error, /封面上传失败：素材过大/);
+  assert.deepEqual(plain(page.data.noteMedia), []);
+});
+
+test('a cover upload that finishes after an account change is dropped', async () => {
+  let token = 'session-token', finish;
+  const page = await videoNotePage({ uploadProjectNoteMedia: () => new Promise(resolve => { finish = resolve; }) }, {
+    getStorageSync: key => key === 'token' ? token : key === 'userInfo' ? { id: 101 } : '',
+    chooseMedia: options => options.success({ tempFiles: [{ tempFilePath: '/tmp/cover.jpg', fileType: 'image', size: 10 }] }),
+  });
+  page.chooseNoteVideoCover();
+  await settle();
+  assert.equal(page.data.busy, true);
+  token = 'another-account';
+  finish({ media_id: 'cover-1', kind: 'image' });
+  await settle();
+  assert.deepEqual(plain(page.data.noteMedia), [], '换账号后迟到的封面不写进笔记');
+  assert.equal(page.data.busy, false);
+});
+
+test('video notes refuse pictures and files, and the add buttons limit what can be picked', async () => {
+  const uploads = [], albumTypes = [], choices = [];
+  const page = await videoNotePage({ uploadProjectNoteMedia: async (...args) => { uploads.push(args); return { media_id: 'x', kind: 'video' }; } }, {
+    showActionSheet: options => { choices.push(options.itemList); options.success({ tapIndex: 0 }); },
+    chooseMedia: options => { albumTypes.push(options.mediaType); options.success({ tempFiles: [{ tempFilePath: '/tmp/picked.mp4', fileType: 'video', size: 10 }] }); },
+  });
+  await page.uploadNoteMedia([{ tempFilePath: '/tmp/a.jpg', fileType: 'image' }]);
+  assert.match(page.data.error, /视频笔记只放视频/);
+  await page.uploadNoteMedia([{ path: '/tmp/清单.pdf', name: '清单.pdf', size: 10 }]);
+  assert.match(page.data.error, /视频笔记只放视频/);
+  assert.deepEqual(uploads, []);
+  page.chooseNoteVideo();
+  await settle();
+  assert.deepEqual(plain(choices), [['拍摄或相册', '微信聊天视频（MP4）']]);
+  assert.deepEqual(plain(albumTypes), [['video']]);
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['x']);
+});
+
+test('a plain note holding exactly one video opens in the video layout', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, versions: [], notes: [
+    { note_id: 'n', title: '漫游', body: '说明', body_format: 'plain', revision: 1, media: [{ media_id: 'v', kind: 'video' }] },
+  ] }, '', null, null, 'editor');
+  assert.equal(page.data.noteLayout, 'video');
+  assert.equal(page.data.navigationTitle, '视频笔记');
+  assert.equal(page.data.noteBody, '说明');
+  assert.deepEqual(JSON.parse(page.noteDraft().body).blocks, [{ kind: 'video', media_id: 'v', caption: '' }, { kind: 'paragraph', text: '说明' }]);
+});
+
+test('a saved video note gets its cover back as the cover, outside the content', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  const body = JSON.stringify({ schema: 1, presentation: 'video', blocks: [{ kind: 'video', media_id: 'v', caption: '' }, { kind: 'paragraph', text: '说明' }] });
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, versions: [], notes: [
+    { note_id: 'n', title: '漫游', body, body_format: 'article_v2', revision: 1, cover_media_id: 'c', media_ids: ['v', 'c'], media: [{ media_id: 'c', kind: 'image' }, { media_id: 'v', kind: 'video' }] },
+  ] }, '', null, null, 'editor');
+  assert.equal(page.data.noteLayout, 'video');
+  assert.deepEqual(plain(page.data.noteMedia.map(item => [item.media_id, item.note_role || ''])), [['v', ''], ['c', 'cover']], '内容里的在前，封面在后');
+  assert.equal(page.noteDraft().cover_media_id, 'c');
+  assert.deepEqual(JSON.parse(page.noteDraft().body), JSON.parse(body), '不改动的保存请求与已存正文一致');
+  assert.equal(page.hasUnsavedChanges(), false);
+});
+
 test('the gallery editor template keeps the add button outside the scrolling strip and hides the old header', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
-  const start = template.indexOf('<block wx:if="{{editorMode === \'edit\' && noteLayout === \'gallery\'}}">');
+  const start = template.indexOf('<block wx:if="{{editorMode === \'edit\' && noteLayout !== \'legacy\'}}">');
   const gallery = template.slice(start, template.indexOf('<block wx:elif="{{editorMode === \'edit\'}}">', start));
   assert.ok(start > 0 && gallery.length > 0, '编辑区按布局分支');
   const strip = gallery.slice(gallery.indexOf('class="gallery-strip"'), gallery.indexOf('</scroll-view>'));
@@ -2003,14 +2152,22 @@ test('the gallery editor template keeps the add button outside the scrolling str
   assert.match(dock, /bindtap="prepareProjectNoteSend"[\s\S]*\{\{noteSendBlocked\}\}/);
   assert.match(template, /wx:if="\{\{noteLayout === 'legacy'\}\}" class="editor-context"/);
   assert.match(template, /pageView !== 'editor' \|\| noteLayout === 'legacy'/, '新布局不显示授权有效期行');
+  // 视频布局：没有图片条和文件区，视频卡带封面按钮和「+」。
+  assert.match(gallery, /wx:if="\{\{noteLayout === 'video'\}\}"[\s\S]*class="video-card"[\s\S]*bindtap="openNoteVideo"[\s\S]*catchtap="chooseNoteVideoCover"[\s\S]*bindtap="chooseNoteVideo"/);
+  assert.match(gallery, /wx:if="\{\{noteLayout === 'gallery'\}\}" class="layout-files"/, '文件区只在图文布局里');
 });
 
 test('the template helper that filters media agrees with the layout module', () => {
   const module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxs'), 'utf8'), { module });
-  const media = [{ media_id: 'a', kind: 'image' }, { media_id: 'd', kind: 'document' }, { media_id: 'c', kind: 'image', note_role: 'cover' }, { media_id: 'v', kind: 'video' }, null];
+  const media = [{ media_id: 'a', kind: 'image' }, { media_id: 'd', kind: 'document' }, { media_id: 'c', kind: 'image', note_role: 'cover', local_path: '/tmp/c.jpg' }, { media_id: 'v', kind: 'video', thumb_path: '/tmp/v.jpg' }, null];
   assert.deepEqual(Array.from(module.exports.images(media), item => item.media_id), noteLayout.galleryImages(media).map(item => item.media_id));
   assert.deepEqual(Array.from(module.exports.files(media), item => item.media_id), noteLayout.layoutFiles(media).map(item => item.media_id));
+  assert.equal(module.exports.videoId(media), (noteLayout.layoutVideo(media) || {}).media_id || '');
+  assert.equal(module.exports.videoPoster(media), '/tmp/c.jpg', '封面图优先于缩略图');
+  assert.equal(module.exports.videoPoster([{ media_id: 'v', kind: 'video', thumb_path: '/tmp/v.jpg' }]), '/tmp/v.jpg');
+  assert.equal(module.exports.videoPoster([]), '');
+  assert.equal(module.exports.videoId([]), '');
 });
 
 test('creating a project opens the type sheet on the new project instead of the editor', async () => {

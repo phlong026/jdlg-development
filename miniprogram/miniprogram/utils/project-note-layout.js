@@ -82,8 +82,12 @@ function layoutCoverId(kind, media) {
 }
 
 // 打开笔记时把素材整理成编辑器的展示顺序：内容块里的在前并带上图片说明，其余（文件、封面）按原顺序在后。
-function layoutMedia(note, media) {
+// kind 为 video 时给已保存的封面图打上 cover 标记：它只当视频的画面，不进正文。
+function layoutMedia(note, media, kind) {
   const items = (media || []).map(item => Object.assign({}, item));
+  if (kind === 'video' && note && note.cover_media_id) {
+    items.forEach(item => { if (mediaID(item) === String(note.cover_media_id)) item.note_role = 'cover'; });
+  }
   const blocks = note && note.body_format === 'article_v2' ? editableBlocks(note) : null;
   if (!Array.isArray(blocks)) return items;
   const byID = new Map(items.map(item => [mediaID(item), item]));
