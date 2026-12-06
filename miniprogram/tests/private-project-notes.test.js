@@ -1839,6 +1839,56 @@ test('a new note clears the loaded share until the project detail refreshes', as
   assert.equal(page.data.frozenVersion, null);
 });
 
+test('cancelling a new note keeps the loaded version and share context on project detail', async () => {
+  const detail = {
+    project: { project_id: 'p', name: '张宅' },
+    notes: [{ note_id: 'n', title: '方案', body: '正文', body_format: 'plain', revision: 1 }],
+    versions: [{ version_id: 'v', note_id: 'n', title: '方案', revision: 1 }],
+    shares: [{ share_id: 's', version_id: 'v', revoked: false }],
+    feedbacks: [], confirmations: [],
+  };
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail(detail);
+  const versionCount = page.data.versionChoices.length;
+  const shareID = page.data.activeShare.share_id;
+  await page.startNewNote();
+  assert.equal(page.data.activeShare, null, '新建笔记的编辑器不带上一条笔记的分享');
+  await page.handleBack();
+  assert.equal(page.data.pageView, 'detail');
+  assert.equal(page.data.versionChoices.length, versionCount);
+  assert.equal(page.data.activeShare.share_id, shareID);
+});
+
+test('a saved new note does not bring the previous note share back to project detail', async () => {
+  const project = { project_id: 'p', name: '张宅' };
+  const detail = {
+    project,
+    notes: [{ note_id: 'n', title: '方案', body: '正文', body_format: 'plain', revision: 1 }],
+    versions: [{ version_id: 'v', note_id: 'n', title: '方案', revision: 1 }],
+    shares: [{ share_id: 's', version_id: 'v', revoked: false }],
+    feedbacks: [], confirmations: [],
+  };
+  let saved;
+  const page = pageHarness('projectnotes', {
+    createProjectNote: async (_id, draft) => { saved = { ...draft, project_id: 'p', note_id: 'new-note', revision: 1 }; return saved; },
+    getProjectNoteProject: async () => detail,
+    getProjectNote: async () => saved,
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail(detail);
+  await page.startNewNote();
+  page.setNoteTitle({ detail: { value: '新方案' } });
+  page.setNoteBody({ detail: { value: '新正文' } });
+  await page.createProjectNote();
+  assert.equal(page.data.note.note_id, 'new-note');
+  assert.equal(page.hasUnsavedChanges(), false);
+  await page.handleBack();
+  assert.equal(page.data.pageView, 'detail');
+  assert.equal(page.data.activeShare, null);
+  assert.equal(page.data.frozenVersion, null);
+});
+
 test('feedback can be selected directly and reply retries preserve a semantic idempotency key', async () => {
   const calls = []; let count = 0, keys = 0;
   const page = pageHarness('projectnotes', {

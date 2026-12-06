@@ -702,7 +702,8 @@ Page({
   },
   rememberLoadedForms() {
     this._noteFormBaseline = this.noteFormSignature(); this._projectFormBaseline = this.projectFormSignature();
-    this._loadedFormState = { projectEdit: Object.assign({}, this.data.projectEdit), ...this.noteFormState() };
+    // 固定版本与分享上下文跟着详情一起记下，取消新建笔记返回详情时原样放回去。
+    this._loadedFormState = { projectEdit: Object.assign({}, this.data.projectEdit), ...this.noteFormState(), activeShare: this.data.activeShare, frozenVersion: this.data.frozenVersion };
   },
   hasUnsavedChanges() {
     return !!this._saveConflict || this._noteFormBaseline != null && this._noteFormBaseline !== this.noteFormSignature()
@@ -719,11 +720,13 @@ Page({
     const state = this._loadedFormState;
     if (!state) return;
     const noteBody = state.noteBody || '';
+    // 新建笔记会清掉上一条笔记的固定版本与分享；放弃新建回到详情时恢复，已保存的新笔记不带旧分享。
+    const shareContext = this._newNote ? { activeShare: state.activeShare, frozenVersion: state.frozenVersion } : {};
     this.setData({ aiPanelOpen: false, aiPanelStreaming: false, aiPanelText: '', aiPanelPrompt: '', aiPanelError: '', aiPanelNotice: '', projectEdit: Object.assign({}, state.projectEdit), noteTitle: state.noteTitle, noteBody,
       editableNoteTexts: this.data.bodyReadOnly ? editableNoteTexts(this.data.note && { ...this.data.note, body: noteBody }) : [],
       noteBlocks: (state.noteBlocks || []).map(block => ({ ...block, ...(Array.isArray(block.items) ? { items: block.items.slice() } : {}) })),
       noteStructuredEdited: !!state.noteStructuredEdited, noteSendReady: false, noteDirty: false,
-      noteMedia: state.noteMedia.map(item => Object.assign({}, item)) });
+      noteMedia: state.noteMedia.map(item => Object.assign({}, item)), ...shareContext });
     this._noteCoverRemoved = !!state.noteCoverRemoved;
     this._noteNewCoverID = state.noteNewCoverID || '';
   },
