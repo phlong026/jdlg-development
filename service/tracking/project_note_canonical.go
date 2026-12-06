@@ -57,14 +57,21 @@ func canonicalArticleContent(body string) (any, error) {
 			blocks[len(blocks)-1].Level = 0
 		}
 	}
+	presentation := document.Presentation
+	if presentation == "article" {
+		presentation = ""
+	}
 	return canonicalArticleDocument{
-		Presentation: document.Presentation, VideoLayout: document.VideoLayout,
+		Presentation: presentation, VideoLayout: document.VideoLayout,
 		ShareCopy: document.ShareCopy, MomentsCopy: document.MomentsCopy,
 		DraftOnly: document.DraftOnly, LayoutHTML: document.LayoutHTML, Blocks: blocks,
 	}, nil
 }
 
 func canonicalArticleStyle(style ArticleStyle) *ArticleStyle {
+	if style.Align == "left" {
+		style.Align = ""
+	}
 	if style == (ArticleStyle{}) {
 		return nil
 	}

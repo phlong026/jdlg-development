@@ -5,12 +5,13 @@ import (
 )
 
 func TestProjectNoteCanonicalModelMatchesGoReceiptDefaults(t *testing.T) {
-	raw := `{"schema":1,"blocks":[{"kind":"paragraph","text":"正文"},{"kind":"image","media_id":"media-image-001","caption":""}]}`
+	raw := `{"schema":1,"presentation":"article","blocks":[{"kind":"paragraph","text":"正文","style":{"align":"left"}},{"kind":"image","media_id":"media-image-001","caption":""}]}`
+	submitted := `{"schema":1,"blocks":[{"kind":"paragraph","text":"正文"},{"kind":"image","media_id":"media-image-001","caption":""}]}`
 	normalized, format, err := normalizeBody(raw, "article_v2")
 	if err != nil || format != "article_v2" {
 		t.Fatalf("normalize: %v %s", err, format)
 	}
-	draft := ProjectNoteDraft{Title: " 提交标题 ", Body: raw, BodyFormat: format, CoverID: "media-image-001", MediaIDs: []string{"media-image-001"}}
+	draft := ProjectNoteDraft{Title: " 提交标题 ", Body: submitted, BodyFormat: format, CoverID: "media-image-001", MediaIDs: []string{"media-image-001"}}
 	note := ProjectNote{Title: "提交标题", Body: normalized, BodyFormat: format, CoverID: "media-image-001", MediaIDs: []string{"media-image-001"}}
 	draftCanonical, err := CanonicalProjectNoteDraft(draft)
 	if err != nil {
@@ -32,6 +33,15 @@ func TestProjectNoteCanonicalModelMatchesGoReceiptDefaults(t *testing.T) {
 	}
 	if changedCanonical == noteCanonical {
 		t.Fatal("explicit attachment difference was ignored")
+	}
+
+	changed.Body = `{"schema":1,"blocks":[{"kind":"paragraph","text":"正文","style":{"align":"center"}},{"kind":"image","media_id":"media-image-001","caption":""}]}`
+	changedCanonical, err = CanonicalProjectNote(changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changedCanonical == noteCanonical {
+		t.Fatal("non-default style difference was ignored")
 	}
 
 	version := ProjectNoteVersion{
