@@ -555,6 +555,23 @@ func TestProjectNoteArticleUpgradesPreserveExplicitAttachments(t *testing.T) {
 	}
 }
 
+func TestProjectNoteRejectsBodyReferenceWithoutExplicitMedia(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	project, err := s.ProjectNoteCreateProject(ctx, designer, ProjectNoteProjectInput{Name: "引用校验方案", Owner: "owner-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.ProjectNoteCreateNote(ctx, designer, project.ID, ProjectNoteDraft{
+		Title:       "缺显式引用",
+		Body:        `{"schema":1,"blocks":[{"kind":"image","media_id":"missing-asset-1"}]}`,
+		BodyFormat: "article_v2",
+	})
+	if err == nil {
+		t.Fatal("body reference without explicit private media was accepted")
+	}
+}
+
 func TestProjectNoteDetailIsBoundedAndDoesNotReturnFrozenBodies(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
