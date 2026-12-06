@@ -1060,6 +1060,65 @@ test('thumbnail menu edits the intended caption, changes cover and confirms befo
   assert.equal(imagePreviews.length, 0);
 });
 
+// 图片条拖动排序的回归用例：锁定现有行为，抽成公共模块前后都要通过。
+const stripQuery = (frame, row, thumbs) => () => {
+  const chain = () => { const self = {}; self.fields = () => self; self.boundingClientRect = () => self; return self; };
+  return { select: chain, selectAll: chain, exec: callback => callback([frame, row, thumbs]) };
+};
+const STRIP = stripQuery(
+  { left: 10, right: 365, top: 100, bottom: 180, width: 355, scrollLeft: 0 }, { width: 200 },
+  [{ left: 10, width: 79 }, { left: 94, width: 79 }],
+);
+const stripTouch = clientX => ({ identifier: 7, clientX, clientY: 130 });
+const dragEvent = (mediaId, clientX) => ({ currentTarget: { dataset: { mediaId } }, touches: [stripTouch(clientX)], changedTouches: [stripTouch(clientX)] });
+const blockMediaIDs = page => Array.from(page.data.blocks, block => block.media_id);
+
+test('long-press drag reorders thumbnails and marks the draft dirty only when the drop index changes', () => {
+  const { page } = loadEditor({}, { createSelectorQuery: STRIP });
+  galleryFixture(page);
+  page.startGalleryTouch();
+  page.beginGalleryDrag(dragEvent('image-a', 30));
+  assert.equal(page.data.galleryDragFrom, 0);
+  page.moveGalleryDrag({ touches: [stripTouch(114)] });
+  page.finishGalleryDrag(dragEvent('image-a', 114));
+  assert.deepEqual(blockMediaIDs(page), ['image-b', 'image-a', undefined]);
+  assert.equal(page.data.imageBlocks[0].media_id, 'image-b');
+  assert.equal(page.data.galleryDragFrom, -1);
+  assert.deepEqual(Array.from(page.data.galleryShifts), []);
+  assert.equal(page.data.notice, '有未保存修改');
+
+  page.setData({ notice: '' });
+  page.startGalleryTouch();
+  page.beginGalleryDrag(dragEvent('image-a', 114));
+  page.finishGalleryDrag(dragEvent('image-a', 114));
+  assert.deepEqual(blockMediaIDs(page), ['image-b', 'image-a', undefined], '原地松手不换位');
+  assert.equal(page.data.notice, '');
+});
+
+test('dragging does not start while the editor is busy or with a single image', () => {
+  const { page } = loadEditor({}, { createSelectorQuery: STRIP });
+  galleryFixture(page);
+  page.setData({ busy: true });
+  page.startGalleryTouch();
+  page.beginGalleryDrag(dragEvent('image-a', 30));
+  assert.equal(page._galleryDrag, undefined);
+  assert.equal(page.data.galleryDragFrom, -1);
+  page.setData({ busy: false, imageBlocks: page.data.imageBlocks.slice(0, 1) });
+  page.beginGalleryDrag(dragEvent('image-a', 30));
+  assert.equal(page.data.galleryDragFrom, -1);
+});
+
+test('a drag that outlives its account is dropped without touching the draft', () => {
+  const { page, token } = loadEditor({}, { createSelectorQuery: STRIP });
+  galleryFixture(page);
+  page.startGalleryTouch();
+  page.beginGalleryDrag(dragEvent('image-a', 30));
+  token('other-account');
+  page.finishGalleryDrag(dragEvent('image-a', 114));
+  assert.deepEqual(blockMediaIDs(page), ['image-a', 'image-b', undefined]);
+  assert.equal(page.data.galleryDragFrom, -1);
+});
+
 test('late photo actions cannot mutate another account, draft or unloaded page', () => {
   for (const invalidate of [
     runtime => runtime.token('account-two'),
