@@ -2350,12 +2350,19 @@ test('a live reload for the same share keeps the feedback being typed', async ()
   assert.equal(page.data.view.version.version_id, 'version-one');
   page.setFeedbackText({ detail: { value: '厨房想再调整' } });
   page.setSatisfaction({ detail: { value: 'needs_adjustment' } });
-  await page.loadShared();
+  // 切出页面期间设计师发了新版本：回来时重验发现版本变了，整页重载。
+  page.onHide();
+  await page.onShow();
   assert.equal(page.data.view.version.version_id, 'version-two');
   assert.equal(page.data.feedbackText, '厨房想再调整', '设计师发了新版本，客户正在写的反馈不应消失');
   assert.equal(page.data.satisfaction, 'needs_adjustment');
-  token = 'account-b';
+  // 素材返回版本已更新时同样会整页重载。
   await page.loadShared();
+  assert.equal(page.data.feedbackText, '厨房想再调整');
+  token = 'account-b';
+  page.onHide();
+  await page.onShow();
+  assert.equal(page.data.view.version.version_id, 'version-two');
   assert.equal(page.data.feedbackText, '', '换了账号仍然清空');
   assert.equal(page.data.satisfaction, '');
 });

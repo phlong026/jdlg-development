@@ -421,7 +421,8 @@ Page({
     if (!accountToken) { this.clearProtected(); this.setData({ loading: false, loginRequired: true, error: '' }); return; }
     if (!this._memberProjectID && !/^[A-Za-z0-9_-]{8,256}$/.test(this._shareToken || '')) { this.clearProtected(); this.setData({ loading: false, loginRequired: false, error: SHARE_ERROR.gone }); return; }
     // 同一账号、同一分享的整页重载（实时链接跟进新版本）不丢客户正在写的反馈；换了账号或分享仍然清空。
-    const draft = this._accessVerified && this._accountToken === accountToken && this.data.view
+    // 不看访问校验标记：切后台回来时，重验会先把它置为否定，再触发整页重载。
+    const draft = this._accountToken === accountToken && this.data.view
       ? { shareID: String(this.data.view.share && this.data.view.share.share_id || ''), feedbackText: this.data.feedbackText, satisfaction: this.data.satisfaction }
       : null;
     this._accountToken = accountToken;
