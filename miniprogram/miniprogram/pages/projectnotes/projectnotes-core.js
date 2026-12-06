@@ -5,6 +5,8 @@ const { renderArticleDocument } = require('../../utils/article-document');
 const { textBlock, editableBlocks, articleBody, meaningfulBlocks, canonicalNotesEqual, canonicalNoteSignature } = require('../../utils/article-editor');
 const { fitNoteMedia, fitNoteBlocks, groupNoteImages, noteVideoMetadata, portraitVideo } = require('../../utils/project-note-media');
 const { buildContentPresentation } = require('../../utils/content-presentation');
+const { buildProjectNoteMenu, noteReadableText } = require('../../utils/project-note-actions');
+const { pickProjectNoteUpload } = require('../../utils/project-note-upload-picker');
 const { startAIStream } = require('../../utils/ai-stream');
 const { ANTI_FABRICATION_CLAUSE, noteWritingPrompt } = require('../../utils/writing-policy');
 
@@ -19,9 +21,11 @@ const blankProtected = () => ({
   projectEdit: {}, projectStatusLabel: '', notes: [], noteIndex: 0, versionChoices: [], selectedFeedback: null,
   projects: [], owners: [], ownerChoices: [], ownerIndex: 0, ownerID: '', projectName: '', projectCreatePending: false, crmID: '', selectedProject: null,
   members: [], activeMembers: [], joinRequests: [], memberInvitations: [], requestsLoading: false,
+  workbenchCanManage: false,
   memberRows: [], memberKeyword: '', memberCursor: '', memberLoaded: false, memberLoading: false, memberError: '',
   memberInvitation: null, memberInvitationPath: '',
   note: null, noteTitle: '', noteBody: '', noteBlocks: [], noteStructuredEdited: false, noteDirty: false, noteBodyFocused: false, bodyReadOnly: false, noteMedia: [], noteVideoPreview: null, frozenVersion: null, activeShare: null, noteSendReady: false,
+  noteMenuOpen: false, noteMenu: [], noteActionBusy: false,
   feedbacks: [], confirmations: [], feedbackID: '', feedbackReply: '', truncationNotice: '', historyNotice: '',
   historyMode: false, versionView: null, versionBlocks: [], versionMedia: [], versionMediaContext: '', versionMediaActions: [],
   editorMode: 'edit', previewLoading: false, previewError: '', previewBodyFormat: 'plain', previewBody: '', previewBlocks: [], previewMedia: [], previewDocuments: [], keyboardHeight: 0,
@@ -244,19 +248,38 @@ const noteMediaPrecheck = (existing, files) => {
   for (const file of files) {
     const declared = String(file && file.fileType || '');
     const filePath = String(file && (file.tempFilePath || file.path) || '');
-    const fileName = String(file && file.name || filePath.split('/').pop() || '');
-    if (declared === 'document' || /\.(pdf|docx|pptx)$/i.test(fileName)) {
+    const extensionOf = value => (String(value || '').toLowerCase().match(/\.([a-z0-9]+)$/) || [])[1] || '';
+    const nameExtension = extensionOf(file && file.name);
+    let kind;
+    if (file && file.entry === 'image') {
+      if (declared.toLowerCase() !== 'image') return '请选择 JPG、PNG、WebP 或 GIF 图片。';
+      if (!['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(nameExtension)) return '请选择 JPG、PNG、WebP 或 GIF 图片。';
+      kind = 'image';
+    } else if (file && file.entry === 'video') {
+      if (declared.toLowerCase() !== 'video') return '请选择 MP4 或 MOV 视频。';
+      if (!['mp4', 'mov'].includes(nameExtension)) return '请选择 MP4 或 MOV 视频。';
+      kind = 'video';
+    } else if (file && file.entry === 'file') {
+      if (!['file', 'pdf', 'docx', 'pptx', 'document'].includes(declared.toLowerCase())) return '请选择 PDF、无宏 DOCX 或无宏 PPTX 文件。';
+      if (!['pdf', 'docx', 'pptx'].includes(nameExtension)) return '文件仅支持 PDF、无宏 DOCX 或无宏 PPTX。';
       const documentSize = Number(file && file.size);
-      if (Number.isFinite(documentSize) && documentSize > NOTE_MEDIA_DOCUMENT_LIMIT) {
-        return `文档不能超过 ${formatMegabytes(NOTE_MEDIA_DOCUMENT_LIMIT)} MB，当前文件为 ${formatMegabytes(documentSize)} MB。`;
+      if (Number.isFinite(documentSize) && documentSize > NOTE_MEDIA_DOCUMENT_LIMIT) return `文档不能超过 ${formatMegabytes(NOTE_MEDIA_DOCUMENT_LIMIT)} MB，当前文件为 ${formatMegabytes(documentSize)} MB。`;
+      kind = 'document';
+    } else {
+      const fileName = String(file && file.name || filePath.split('/').pop() || '');
+      if (declared === 'document' || /\.(pdf|docx|pptx)$/i.test(fileName)) {
+        const documentSize = Number(file && file.size);
+        if (Number.isFinite(documentSize) && documentSize > NOTE_MEDIA_DOCUMENT_LIMIT) {
+          return `文档不能超过 ${formatMegabytes(NOTE_MEDIA_DOCUMENT_LIMIT)} MB，当前文件为 ${formatMegabytes(documentSize)} MB。`;
+        }
+        continue;
       }
-      continue;
+      if (declared && declared !== 'image' && declared !== 'video') return '仅支持上传图片、视频或 PDF/DOCX/PPTX 文档。';
+      const imageExt = /\.(jpe?g|png|gif|webp|bmp)$/i.test(filePath);
+      const videoExt = /\.(mp4|mov|m4v|avi|mkv)$/i.test(filePath);
+      if (filePath && !declared && !imageExt && !videoExt) return '请选择图片、视频或 PDF、无宏 DOCX、无宏 PPTX 文档。';
+      kind = declared || (videoExt ? 'video' : 'image');
     }
-    if (declared && declared !== 'image' && declared !== 'video') return '仅支持上传图片、视频或 PDF/DOCX/PPTX 文档。';
-    const imageExt = /\.(jpe?g|png|gif|webp|bmp)$/i.test(filePath);
-    const videoExt = /\.(mp4|mov|m4v|avi|mkv)$/i.test(filePath);
-    if (filePath && !declared && !imageExt && !videoExt) return '请选择图片、视频或 PDF、无宏 DOCX、无宏 PPTX 文档。';
-    const kind = declared || (videoExt ? 'video' : 'image');
     const size = Number(file && file.size);
     if (!Number.isFinite(size) || size <= 0) continue;
     const limit = kind === 'video' ? NOTE_MEDIA_VIDEO_LIMIT : NOTE_MEDIA_IMAGE_LIMIT;
@@ -931,9 +954,10 @@ Page({
       const [page, context] = await Promise.all([this.fetchProjectPage('', '', ''), api.workbenchContext()]);
       if (!this.current(epoch) || draftAccount() !== account) return;
       const owners = projectOwnerState(context);
+      const workbenchCanManage = !!(context && context.enabled === true && context.can_manage === true);
       this._loaded = true;
       this._projectListRefreshNeeded = false;
-      this.setData(Object.assign({ loading: false, projectCursor: page.cursor, projectTotal: page.total }, owners, filteredProjectState(page.projects, '')), () => this.observeProjectListPreviews());
+      this.setData(Object.assign({ loading: false, projectCursor: page.cursor, projectTotal: page.total, workbenchCanManage }, owners, filteredProjectState(page.projects, '')), () => this.observeProjectListPreviews());
       const selectedID = this._targetProjectID || this._selectedProjectID;
       if (selectedID) { this._targetProjectID = ''; if (this._targetNoteID) { this._selectedNoteID = this._targetNoteID; this._targetNoteID = ''; } if (this._targetView) { this._nextPageView = this._targetView; this._targetView = ''; } await this.openProject(selectedID, epoch); }
       else if (this._targetCustomerRef) await this.preselectProjectCustomer(epoch);
@@ -2038,14 +2062,57 @@ Page({
     this.setData({ pageView: 'editor', navigationTitle: '项目笔记', projectSettingsOpen: false, note: null, noteTitle: '', noteBody: '', noteBlocks: [textBlock('')], noteStructuredEdited: false, noteSendReady: false, noteMedia: [], bodyReadOnly: false, activeShare: null, frozenVersion: null, historyMode: false, versionView: null, versionMedia: [], versionBlocks: [], historyNotice: '', feedbacks: [], confirmations: [], selectedFeedback: null, feedbackID: '', feedbackReply: '' }, () => { this._noteCoverRemoved = false; this._sendAttempt = null; this.ensureDraftInstance(true); this.publishMediaFailures(); this._noteFormBaseline = this.noteFormSignature(); this.scrollPage('editor'); });
   },
   openNoteMore() {
-    if (!this.data.note || this.data.busy || this.data.historyMode) return;
-    wx.showActionSheet({
-      itemList: ['复制笔记', '删除笔记'],
-      success: result => {
-        if (result.tapIndex === 0) this.copyProjectNote();
-        if (result.tapIndex === 1) this.deleteProjectNote();
-      },
+    if (!this.data.note || this.data.historyMode) return;
+    const noteMenuOpen = !this.data.noteMenuOpen;
+    this.setData({
+      noteMenuOpen,
+      noteMenu: noteMenuOpen ? buildProjectNoteMenu({ ...this.data, noteSendReady: this.noteSendCurrent() }) : [],
     });
+  },
+  closeNoteMore() { if (!this.data.noteActionBusy) this.setData({ noteMenuOpen: false, noteMenu: [] }); },
+  keepNoteMenuOpen() {},
+  unavailableNoteAction(label) {
+    wx.showToast({ title: `${label || '该操作'}当前不可用`, icon: 'none' });
+  },
+  async selectProjectNoteMenu(event) {
+    const key = String(event.currentTarget.dataset.key || '');
+    const item = this.data.noteMenu.find(entry => entry.key === key);
+    if (!this.data.noteMenuOpen || !item) return;
+    this.setData({ noteMenuOpen: false, noteMenu: [] });
+    if (item.disabled) return this.unavailableNoteAction(item.label);
+    if (key === 'share') return;
+    if (key === 'edit') return this.editNote();
+    if (key === 'copy') return this.copyProjectNote();
+    if (key === 'text') return this.copyProjectNoteText();
+    if (key === 'images') return this.saveProjectNoteImages();
+    if (key === 'word') return this.exportProjectNoteWord();
+    if (key === 'link') return this.copyProjectNoteShareLink(event);
+    if (key === 'delete') return this.deleteProjectNote();
+  },
+  copyProjectNoteText() {
+    const draft = this.noteDraft();
+    const text = noteReadableText(draft.title, draft.body, draft.body_format);
+    if (!text) return;
+    wx.setClipboardData({ data: text, fail: () => wx.showToast({ title: '文案未能复制，请重试', icon: 'none' }) });
+  },
+  async saveProjectNoteImages() {
+    const images = (this.data.noteMedia || []).filter(item => item.kind === 'image' && item.local_path);
+    if (!images.length) return;
+    const epoch = this._epoch;
+    this.setData({ noteActionBusy: true, busy: true });
+    try {
+      for (const image of images) {
+        await new Promise((resolve, reject) => wx.saveImageToPhotosAlbum({
+          filePath: image.local_path, success: resolve,
+          fail: () => reject(new Error('图片未能保存，请检查相册权限后重试')),
+        }));
+        if (!this.current(epoch)) return;
+      }
+      if (this.current(epoch)) this.setData({ noteActionBusy: false, busy: false, notice: '图片已保存到相册。' });
+    } catch (error) {
+      if (this.current(epoch) && !this.handleAuthorizationFailure(error)) this.setData({ noteActionBusy: false, busy: false, error: error.message || '图片保存失败' });
+      else if (this.current(epoch)) this.setData({ noteActionBusy: false, busy: false });
+    }
   },
   openNoteDeleteMenu(event) {
     const id = String(event.currentTarget.dataset.id || ''), note = this.data.notes.find(item => item.note_id === id);
@@ -2748,24 +2815,24 @@ Page({
       && (this._protectedGeneration || 0) === picker.generation
       && !!this.data.selectedProject && this.data.selectedProject.project_id === picker.projectID
       && this.currentDraftInstanceID() === picker.instanceID;
-    wx.chooseMessageFile({
-      count: 5, type: 'file', extension: ['pdf', 'docx', 'pptx'],
-      success: result => {
-        if (this._mediaPicker !== picker) return;
+    const pickerOwned = () => this._mediaPicker === picker;
+    const pickerFeedback = feedback => {
+      if (pickerValid()) this.setData(feedback);
+    };
+    try {
+      pickProjectNoteUpload(wx, 4, pickerOwned, files => {
         release();
         if (!pickerValid() || this.data.busy || this.data.historyMode || this.data.bodyReadOnly) return;
-        const files = (result.tempFiles || []).map(file => ({ ...file, fileType: 'document', tempFilePath: file.path || file.tempFilePath }));
         this.uploadNoteMedia(files);
-      },
-      fail: error => {
-        if (this._mediaPicker !== picker) return;
+      }, (error, permissionDenied, cancelled) => {
         release();
-        if (!pickerValid()) return;
-        const message = String(error && (error.errMsg || error.message) || '');
-        if (/cancel/i.test(message)) this.setData({ notice: '已取消，原内容保持不变。', error: '' });
-        else this.setData({ error: '文档选择失败，请重试。', notice: '' });
-      },
-    });
+        if (cancelled) pickerFeedback({ notice: '已取消，原内容保持不变。', error: '', mediaPermissionDenied: false });
+        else if (error) pickerFeedback({ error: String(error), notice: '', mediaPermissionDenied: permissionDenied === true });
+      });
+    } catch (_) {
+      release();
+      pickerFeedback({ error: '文档选择失败，请稍后重新选择。', notice: '' });
+    }
   },
   chooseNoteMedia() {
     const project = this.data.selectedProject;
@@ -2779,33 +2846,28 @@ Page({
       && (this._protectedGeneration || 0) === picker.generation
       && !!this.data.selectedProject && this.data.selectedProject.project_id === picker.projectID
       && this.currentDraftInstanceID() === picker.instanceID;
-    wx.chooseMedia({
-      count: 9, mediaType: ['image', 'video'], sourceType: ['album', 'camera'],
-      success: result => {
-        if (!pickerOwned()) return;
-        release();
-        if (!pickerInDraft() || this.data.busy || this.data.historyMode || this.data.bodyReadOnly) return;
-        this._pendingPickerFeedback = null;
-        this.setData({ mediaPermissionDenied: false });
-        this.uploadNoteMedia(result.tempFiles || []);
-      },
-      fail: error => {
-        if (!pickerOwned()) return;
-        release();
-        // 失效的旧回调不得污染新账号/新项目的提示。
-        if (!pickerInDraft()) return;
-        const message = String(error && (error.errMsg || error.message) || '');
-        // 只为明确的小程序拒权提供设置入口；系统/隐私限制与普通失败分别提示。
-        let feedback;
-        if (/cancel/i.test(message)) feedback = { notice: '已取消，原内容保持不变。', error: '', mediaPermissionDenied: false };
-        else if (/privacy|隐私/i.test(message)) feedback = { error: '素材选择受隐私授权限制，请检查隐私授权后重试。', notice: '', mediaPermissionDenied: false };
-        else if (/(?:system|系统).*(?:permission|auth|权限)/i.test(message)) feedback = { error: '微信的系统相册/相机权限未开启，请在手机设置中允许后重试。', notice: '', mediaPermissionDenied: false };
-        else if (/auth(?:orize|orization)?[\s:_-]*(?:deny|denied)|permission[\s:_-]*(?:is[\s:_-]*)?denied|(?:权限|授权).*(?:拒绝|未开启|未授权)/i.test(message)) feedback = { error: '未获得相册/相机权限，请到设置中开启后重试。', notice: '', mediaPermissionDenied: true };
-        else feedback = { error: '素材选择失败，请稍后重新选择。', notice: '', mediaPermissionDenied: false };
-        this._pendingPickerFeedback = { owner: { token: picker.token, projectID: picker.projectID, instanceID: picker.instanceID, generation: picker.generation }, data: feedback };
-        this.setData(feedback);
-      },
-    });
+    const pickerFeedback = feedback => {
+      if (!pickerInDraft()) return;
+      this._pendingPickerFeedback = { owner: { token: picker.token, projectID: picker.projectID, instanceID: picker.instanceID, generation: picker.generation }, data: feedback };
+      this.setData(feedback);
+    };
+    try {
+      wx.showActionSheet({
+        itemList: ['拍摄或相册', '微信聊天图片', '微信聊天视频', '微信聊天文件'],
+        success: result => pickProjectNoteUpload(wx, [0, 2, 3, 4][Number(result && result.tapIndex)], pickerOwned, files => {
+          release();
+          if (!pickerInDraft() || this.data.busy || this.data.historyMode || this.data.bodyReadOnly) return;
+          this._pendingPickerFeedback = null;
+          this.setData({ mediaPermissionDenied: false });
+          this.uploadNoteMedia(files);
+        }, (error, permissionDenied, cancelled) => {
+          release();
+          if (cancelled) pickerFeedback({ notice: '已取消，原内容保持不变。', error: '', mediaPermissionDenied: false });
+          else if (error) pickerFeedback({ error: String(error), notice: '', mediaPermissionDenied: permissionDenied === true });
+        }),
+        fail: () => { release(); pickerFeedback({ notice: '已取消，原内容保持不变。', error: '', mediaPermissionDenied: false }); },
+      });
+    } catch (_) { release(); pickerFeedback({ error: '素材选择失败，请稍后重新选择。', notice: '', mediaPermissionDenied: false }); }
   },
   // 串行逐文件上传：单个失败只进可重试队列，已成功的保留，剩余文件继续尝试。
   async uploadNoteMedia(files, retryPaths) {
@@ -2862,7 +2924,7 @@ Page({
       const file = files[position];
       try {
         const source = { ...file, tempFilePath: file.tempFilePath || file.path };
-        const asset = assetOf(await api.uploadProjectNoteMedia(project.project_id, source.tempFilePath));
+        const asset = assetOf(await api.uploadProjectNoteMedia(project.project_id, source.tempFilePath, source.name));
         // T2.3：视频用选择器给的缩略图作编辑态封面。
         uploadedFiles.push({ file, asset: Object.assign({}, asset, file.thumbTempFilePath ? { thumb_path: file.thumbTempFilePath } : {}) });
       } catch (error) {
@@ -2874,7 +2936,7 @@ Page({
         }
         // 身份失效导致的失败不计入失败数；未尝试的文件也不会走到这里。
         if (!sameBatch()) break;
-        failures.push({ tempFilePath: file.tempFilePath, fileType: file.fileType || '', thumbTempFilePath: file.thumbTempFilePath || '', name: uploadFileName(file, position), message: uploadFailureMessage(error), statusCode: Number(error && error.statusCode) || 0, networkError: !!(error && error.networkError), errMsg: String(error && error.errMsg || '') });
+        failures.push({ tempFilePath: file.tempFilePath, fileType: file.fileType || '', entry: file.entry || '', thumbTempFilePath: file.thumbTempFilePath || '', name: uploadFileName(file, position), message: uploadFailureMessage(error), statusCode: Number(error && error.statusCode) || 0, networkError: !!(error && error.networkError), errMsg: String(error && error.errMsg || '') });
       }
     }
 
@@ -2935,7 +2997,7 @@ Page({
     if (!failures.length || this.data.busy) return;
     // 单次批量上限 9：历史失败超过 9 项时分轮重试，保证本批 N+M ≤ 9，其余继续作为历史展示。
     const batch = failures.slice(0, 9);
-    return this.uploadNoteMedia(batch.map(item => ({ tempFilePath: item.tempFilePath, fileType: item.fileType, thumbTempFilePath: item.thumbTempFilePath || '' })), new Set(batch.map(item => item.tempFilePath)));
+    return this.uploadNoteMedia(batch.map(item => ({ tempFilePath: item.tempFilePath, fileType: item.fileType, entry: item.entry || '', thumbTempFilePath: item.thumbTempFilePath || '', name: item.name || '' })), new Set(batch.map(item => item.tempFilePath)));
   },
   removeNoteMedia(event) {
     if (this.data.bodyReadOnly) return;
@@ -2967,10 +3029,10 @@ Page({
     try {
       const filePath = asset.local_path && localFileUsable(asset.local_path) ? asset.local_path : await api.downloadProjectNoteMedia(project.project_id, id);
       if (!this.current(epoch) || mediaID(asset) !== id) return;
-      const title = String(asset.title || '').toLowerCase();
-      const fileType = asset.mime === 'application/pdf' || title.endsWith('.pdf') ? 'pdf'
-        : title.endsWith('.docx') ? 'docx'
-        : title.endsWith('.pptx') ? 'pptx' : '';
+      const fileType = asset.mime === 'application/pdf' ? 'pdf'
+        : asset.mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ? 'docx'
+        : asset.mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ? 'pptx' : '';
+      if (!['pdf', 'docx', 'pptx'].includes(fileType)) throw new Error('文档无法打开，请稍后重试');
       await new Promise((resolve, reject) => wx.openDocument({ filePath, fileType, showMenu: true, success: resolve, fail: () => reject(new Error('文档无法打开，请稍后重试')) }));
       if (this.current(epoch)) this.setData({ busy: false, notice: '已打开文档附件。' });
     } catch (error) {
@@ -3249,6 +3311,13 @@ Page({
     }
   },
   copySharePath() { const token = this.data.activeShare && this.data.activeShare.share_token; if (token) wx.setClipboardData({ data: 'pages/projectnoteview/projectnoteview?pns=' + encodeURIComponent(token) }); },
+  copyProjectNoteShareLink(event) {
+    if (!this.noteSendCurrent()) return;
+    const currentToken = String(this.data.activeShare && this.data.activeShare.share_token || '');
+    const requestedToken = String(event && event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.token || '');
+    if (!currentToken || requestedToken !== currentToken) return;
+    wx.setClipboardData({ data: 'pages/projectnoteview/projectnoteview?pns=' + encodeURIComponent(currentToken) });
+  },
   openSharePreview() { const token = this.data.activeShare && this.data.activeShare.share_token; if (token) wx.navigateTo({ url: '/pages/projectnoteview/projectnoteview?pns=' + encodeURIComponent(token) }); },
   async resolveProjectNoteFeedback() {
     if (!this.data.feedbackID || !this.data.feedbackReply || this.data.busy) return;
