@@ -7674,6 +7674,22 @@ test('a rejected original download while saving note images ends the action with
   assert.match(page.data.error, /素材加载失败/);
 });
 
+test('note media hydration downloads thumbnails first and videos last', async () => {
+  const order = [];
+  const note = { project_id: 'project-one', note_id: 'note-one', revision: 1, title: '方案', body: '正文', body_format: 'plain',
+    media_ids: ['video-one', 'document-one', 'image-one'],
+    media: [{ media_id: 'video-one', kind: 'video' }, { media_id: 'document-one', kind: 'document', mime: 'application/pdf' }, { media_id: 'image-one', kind: 'image' }] };
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: (_project, id, variant) => new Promise(resolve => { order.push([id, variant || '']); setImmediate(() => resolve('/tmp/' + id)); }),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one' }, notes: [note], versions: [] }, '', null, null, 'editor');
+  for (let i = 0; i < 30 && page.data.noteMedia.some(item => !item.local_path); i++) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(order, [['image-one', 'thumb'], ['document-one', ''], ['video-one', '']]);
+  assert.deepEqual(Array.from(page.data.noteMedia, item => item.media_id), ['video-one', 'document-one', 'image-one'], '显示顺序仍按附件顺序');
+  assert.equal(page.data.noteMedia.every(item => item.local_path), true);
+});
+
 test('hiding the page while saving note images releases the action lock on return', async () => {
   let finishDownload;
   const page = pageHarness('projectnotes', {

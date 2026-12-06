@@ -359,6 +359,8 @@ const withoutUnavailableMediaBlocks = (blocks, media) => {
   const available = new Set((media || []).map(mediaID).filter(Boolean));
   return (blocks || []).filter(block => !['image', 'video'].includes(block.kind) || available.has(mediaID(block)));
 };
+// 素材补下载逐个排队：缩略图最小、最先要用，排最前；视频最大（上限 500MiB），排最后，弱网下不挡住后面的。
+const mediaDownloadRank = kind => kind === 'image' ? 0 : kind === 'private' ? 1 : kind === 'document' ? 2 : 3;
 const documentKindLabel = asset => {
   const title = String(asset && asset.title || '').toLowerCase();
   if (asset && asset.mime === 'application/pdf' || title.endsWith('.pdf')) return 'PDF';
@@ -1433,7 +1435,8 @@ Page({
     }
     // private = 只有 media_id、没有类型明细的非封面项：下载后用文件扩展名恢复类型。
     const targets = (this.data.noteMedia || []).filter(item => !item.local_path && (item.kind === 'image' || item.kind === 'video' || item.kind === 'document' || item.kind === 'private') && mediaID(item)
-      && (!onlyID || mediaID(item) === onlyID) && !this._hydratingIDs.has(instanceID + ':' + mediaID(item)));
+      && (!onlyID || mediaID(item) === onlyID) && !this._hydratingIDs.has(instanceID + ':' + mediaID(item)))
+      .sort((a, b) => mediaDownloadRank(a.kind) - mediaDownloadRank(b.kind));
     for (const item of targets) {
       const id = mediaID(item);
       // 每项发起前重新核对：可能已被单项重试处理或已补到路径。
