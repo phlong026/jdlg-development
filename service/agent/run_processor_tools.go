@@ -65,7 +65,8 @@ func (x *runProcessorExecution) validNewToolCalls() bool {
 		if item.Type == "function_call" {
 			seen[item.CallID] = true
 			if x.state.Version == 2 && item.Name == "generate_image" {
-				args, err := parseImageToolArguments(item.Arguments, ToolInvocation{AttachmentIDs: allowed, SourceArtifactID: x.state.SourceArtifactID})
+				arguments := replayToolArguments(item.Arguments)
+				args, err := parseImageToolArguments(arguments, ToolInvocation{AttachmentIDs: allowed, SourceArtifactID: x.state.SourceArtifactID})
 				if err != nil || !args.matchesFrozenTarget(x.state.Intent, referenceSubset) {
 					return false
 				}
@@ -97,6 +98,18 @@ func (x *runProcessorExecution) validNewToolCalls() bool {
 		}
 	}
 	return true
+}
+
+// Responses stores function_call.arguments as a JSON-encoded string. Tool
+// arguments are an object, so decode that one transport layer before applying
+// the same strict parser used for new calls. Object-shaped legacy replay data
+// remains valid for already persisted checkpoints.
+func replayToolArguments(raw json.RawMessage) json.RawMessage {
+	var encoded string
+	if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &encoded) != nil || encoded == "" {
+		return raw
+	}
+	return json.RawMessage(encoded)
 }
 
 func (x *runProcessorExecution) stateAttachmentIDs() []string {
