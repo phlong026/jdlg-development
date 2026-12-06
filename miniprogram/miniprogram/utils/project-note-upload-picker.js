@@ -2,7 +2,7 @@
 
 const chatExtensions = {
   image: ['jpg', 'jpeg', 'png', 'webp', 'gif'],
-  video: ['mp4', 'mov'],
+  video: ['mp4'],
   file: ['pdf', 'docx', 'pptx'],
 };
 
