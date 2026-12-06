@@ -154,9 +154,9 @@ function downloadProjectNoteFile(path, timeout, message) {
   }));
 }
 // 缩略图与预览图很小；整文件（文档与原图上限 20MiB，视频上限 500MiB）15 秒在弱网下常常不够。
-function downloadProjectNoteMedia(projectID, mediaID, variant) {
+function downloadProjectNoteMedia(projectID, mediaID, variant, timeout) {
   const path = projectNotePath('/projects/' + encodeURIComponent(projectID) + '/media/' + encodeURIComponent(mediaID)) + queryString({ variant });
-  return downloadProjectNoteFile(path, variant ? 15000 : 120000, '固定版本素材加载失败');
+  return downloadProjectNoteFile(path, timeout || (variant ? 15000 : 120000), '固定版本素材加载失败');
 }
 function downloadContentWord(id, version) {
   return downloadProjectNoteFile(WORKBENCH + '/contents/' + encodeURIComponent(id) + '/versions/' + Number(version) + '/export.docx', 30000, 'Word 导出失败，请重试');

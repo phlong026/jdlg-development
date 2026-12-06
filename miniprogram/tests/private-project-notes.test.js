@@ -41,7 +41,7 @@ function pageHarness(name, api, wxOverrides = {}, extension = 'js') {
   const wx = Object.assign({
     getStorageSync: key => key === 'token' ? 'session-token' : key === 'userInfo' ? { id: 101 } : '',
     getWindowInfo: () => ({ windowWidth: 375 }),
-    hideShareMenu() {}, showShareMenu() {}, navigateTo() {}, navigateBack() {}, showToast() {}, showModal() {}, setClipboardData() {},
+    hideShareMenu() {}, showShareMenu() {}, navigateTo() {}, navigateBack() {}, showToast() {}, hideToast() {}, showModal() {}, setClipboardData() {},
     showActionSheet: options => options.success({ tapIndex: 0 }),
     previewImage() {}, openDocument() {}, saveImageToPhotosAlbum() {}, createVideoContext: () => ({ pause() {} }),
   }, wxOverrides);
@@ -1517,7 +1517,8 @@ test('full note media downloads wait longer than thumbnails and preview variants
   await api.downloadProjectNoteMedia('project-one', 'image-one', 'preview');
   await api.downloadSharedProjectNoteMedia('private-share-one', 'document-one', null, '', undefined);
   await api.downloadSharedProjectNoteMedia('private-share-one', 'image-one', null, '', 'preview');
-  assert.deepEqual(calls.map(call => call.options.timeout), [120000, 15000, 15000, 120000, 15000]);
+  await api.downloadProjectNoteMedia('project-one', 'image-one', undefined, 60000);
+  assert.deepEqual(calls.map(call => call.options.timeout), [120000, 15000, 15000, 120000, 15000, 60000], '调用方可以指定更短的超时');
 });
 
 test('project member media downloads wait longer for full files than for previews', async () => {
@@ -7642,21 +7643,22 @@ test('a chat document uploads with its original name, shows a document placehold
 });
 
 test('saving note images saves originals instead of the displayed thumbnails', async () => {
-  const saved = [], downloads = [];
+  const saved = [], downloads = [], toasts = [];
   const page = pageHarness('projectnotes', {
     downloadProjectNoteMedia: async (...args) => { downloads.push(args); return '/tmp/original-one.png'; },
-  }, { saveImageToPhotosAlbum(options) { saved.push(options.filePath); options.success(); } });
+  }, { saveImageToPhotosAlbum(options) { saved.push(options.filePath); options.success(); }, showToast(options) { toasts.push(options.title); } });
   page._token = 'session-token'; page._epoch = 1; page._visible = true;
   page.setData({ selectedProject: { project_id: 'project-one' }, pageView: 'editor', noteMedia: [
     { media_id: 'image-one', kind: 'image', local_path: '/tmp/thumb-one.png', preview_variant: 'thumb' },
     { media_id: 'image-two', kind: 'image', local_path: '/tmp/fresh-two.png' },
   ] });
   await page.saveProjectNoteImages();
-  assert.deepEqual(JSON.parse(JSON.stringify(downloads)), [['project-one', 'image-one']]);
+  assert.deepEqual(JSON.parse(JSON.stringify(downloads)), [['project-one', 'image-one', null, 60000]], '取原图单独给一分钟，不沿用整文件的两分钟');
   assert.deepEqual(saved, ['/tmp/original-one.png', '/tmp/fresh-two.png']);
   assert.equal(page.data.busy, false);
   assert.equal(page.data.noteActionBusy, false);
-  assert.match(page.data.notice, /已保存到相册/);
+  assert.equal(page.data.notice, '已保存 2 张图片到相册。');
+  assert.equal(toasts.at(-1), '已保存 2 张图片');
 });
 
 test('a rejected original download while saving note images ends the action with an error', async () => {
@@ -7671,7 +7673,93 @@ test('a rejected original download while saving note images ends the action with
   assert.deepEqual(saved, []);
   assert.equal(page.data.busy, false);
   assert.equal(page.data.noteActionBusy, false);
-  assert.match(page.data.error, /素材加载失败/);
+  assert.equal(page.data.error, '1 张未能保存，请重试。');
+});
+
+test('saving note images keeps the page usable and shows progress', async () => {
+  const toasts = [], finish = new Map();
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: (_project, id) => new Promise(resolve => { finish.set(id, resolve); }),
+  }, { saveImageToPhotosAlbum(options) { options.success(); }, showToast(options) { toasts.push(options.title); } });
+  page._token = 'session-token'; page._epoch = 1; page._visible = true;
+  page.setData({ selectedProject: { project_id: 'project-one' }, pageView: 'editor', noteMedia: [
+    { media_id: 'image-one', kind: 'image', local_path: '/tmp/thumb-one.png', preview_variant: 'thumb' },
+    { media_id: 'image-two', kind: 'image', local_path: '/tmp/thumb-two.png', preview_variant: 'thumb' },
+  ] });
+  const pending = page.saveProjectNoteImages();
+  assert.equal(page.data.busy, false, '只锁保存图片这一项，不整页上锁');
+  assert.equal(page.data.noteActionBusy, true);
+  assert.equal(toasts.at(-1), '正在保存图片 1/2');
+  await page.saveProjectNoteImages();
+  assert.equal(finish.size, 1, '保存期间重复点击不会再次发起');
+  await page.handleBack();
+  assert.equal(page.data.pageView, 'detail', '保存期间可以返回');
+  finish.get('image-one')('/tmp/original-one.png');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(toasts.at(-1), '正在保存图片 2/2');
+  finish.get('image-two')('/tmp/original-two.png');
+  await pending;
+  assert.equal(page.data.noteActionBusy, false);
+  assert.equal(page.data.notice, '已保存 2 张图片到相册。');
+  assert.equal(toasts.at(-1), '已保存 2 张图片');
+});
+
+test('a failed image does not stop the others and a retry saves only the failed ones', async () => {
+  const saved = [], downloads = [], toasts = [];
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: async (_project, id) => { downloads.push(id); if (id === 'image-two' && downloads.length === 2) throw new Error('固定版本素材加载失败'); return '/tmp/original-' + id + '.png'; },
+  }, { saveImageToPhotosAlbum(options) { saved.push(options.filePath); options.success(); }, showToast(options) { toasts.push(options.title); } });
+  page._token = 'session-token'; page._epoch = 1; page._visible = true;
+  page.setData({ selectedProject: { project_id: 'project-one' }, pageView: 'editor',
+    noteMedia: ['image-one', 'image-two', 'image-three'].map(id => ({ media_id: id, kind: 'image', local_path: '/tmp/' + id + '.png', preview_variant: 'thumb' })) });
+  await page.saveProjectNoteImages();
+  assert.deepEqual(downloads, ['image-one', 'image-two', 'image-three']);
+  assert.deepEqual(saved, ['/tmp/original-image-one.png', '/tmp/original-image-three.png']);
+  assert.equal(page.data.error, '已保存 2 张，1 张未能保存，请重试。');
+  assert.equal(toasts.at(-1), '2 张已保存，1 张未保存，请重试');
+  assert.equal(page.data.noteActionBusy, false);
+  downloads.length = 0;
+  await page.saveProjectNoteImages();
+  assert.deepEqual(downloads, ['image-two'], '重试只补失败的那一张');
+  assert.equal(page.data.error, '');
+  assert.equal(page.data.notice, '图片已保存到相册。');
+});
+
+test('denied album permission stops saving note images and points to settings', async () => {
+  const saved = [], modals = []; let opened = 0;
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: async () => '/tmp/original.png',
+  }, {
+    saveImageToPhotosAlbum(options) { saved.push(options.filePath); options.fail({ errMsg: 'saveImageToPhotosAlbum:fail auth deny' }); },
+    showModal(options) { modals.push(options); options.success({ confirm: true }); },
+    openSetting() { opened++; },
+  });
+  page._token = 'session-token'; page._epoch = 1; page._visible = true;
+  page.setData({ selectedProject: { project_id: 'project-one' }, pageView: 'editor', noteMedia: [
+    { media_id: 'image-one', kind: 'image', local_path: '/tmp/thumb-one.png', preview_variant: 'thumb' },
+    { media_id: 'image-two', kind: 'image', local_path: '/tmp/thumb-two.png', preview_variant: 'thumb' },
+  ] });
+  await page.saveProjectNoteImages();
+  assert.equal(saved.length, 1, '没有权限时不再逐张尝试');
+  assert.equal(modals.length, 1);
+  assert.equal(modals[0].confirmText, '去设置');
+  assert.equal(opened, 1);
+  assert.equal(page.data.noteActionBusy, false);
+  assert.match(page.data.error, /相册权限/);
+});
+
+test('a retry whose images are no longer in the note saves every current image', async () => {
+  const downloads = [];
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: async (_project, id) => { downloads.push(id); return '/tmp/original-' + id + '.png'; },
+  }, { saveImageToPhotosAlbum(options) { options.success(); } });
+  page._token = 'session-token'; page._epoch = 1; page._visible = true;
+  page._noteImageSaveFailures = ['image-from-another-note'];
+  page.setData({ selectedProject: { project_id: 'project-one' }, pageView: 'editor',
+    noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/thumb-one.png', preview_variant: 'thumb' }] });
+  await page.saveProjectNoteImages();
+  assert.deepEqual(downloads, ['image-one']);
+  assert.equal(page.data.notice, '图片已保存到相册。');
 });
 
 test('note media hydration downloads thumbnails first and videos last', async () => {
