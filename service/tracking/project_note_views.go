@@ -117,6 +117,15 @@ func (s *Service) saveProjectView(ctx context.Context, r Repository, project Pro
 	} else if !errors.Is(err, ErrNotFound) {
 		return empty, err
 	}
+	// Retiring a draft leaves its fixed snapshot readable and reportable.
+	// Its retired management target should no longer produce a reminder.
+	if view.Notify {
+		if err := projectNoteRequireActive(r, view.NoteID); projectNoteMissing(err) {
+			view.Notify = false
+		} else if err != nil {
+			return empty, err
+		}
+	}
 	view.ProjectID, view.ViewedAt, view.Recorded = project.ID, s.Now().UTC(), true
 	row := projectNoteRecord(projectNoteViewKind, view.ID, project.Owner, view.ViewedAt, view, visitor, "", view.VersionID, view.ShareID)
 	if err := r.Insert(row); err != nil {

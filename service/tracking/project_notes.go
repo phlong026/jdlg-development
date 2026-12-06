@@ -1861,6 +1861,11 @@ func (s *Service) projectNoteOpenNoticeIn(ctx context.Context, r Repository, not
 		if version.ProjectID != projectID || version.NoteID != noteID {
 			return false, "", nil
 		}
+		if activeErr := projectNoteRequireActive(r, noteID); projectNoteMissing(activeErr) {
+			return false, "", nil
+		} else if activeErr != nil {
+			return false, "", activeErr
+		}
 	default:
 		return false, "", err
 	}

@@ -1127,6 +1127,31 @@ func TestProjectNoteViewRecordsIdentifiedViewerWithoutCreatingReceipt(t *testing
 	}
 }
 
+func TestArchivedProjectNoteViewKeepsFactWithoutQueuingUndeliverableNotice(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	_, note, version, share := seedProjectNote(t, s, designer, 101)
+	s.NoticeRules.BrowseEnabled = true
+	if _, err := s.ProjectNoteDelete(ctx, designer, note.ID, note.Revision); err != nil {
+		t.Fatal(err)
+	}
+	shown, err := s.ProjectNoteReadShare(ctx, share.Token, 101)
+	if err != nil || shown.Version.ID != version.ID {
+		t.Fatalf("archived version unreadable: %v", err)
+	}
+	view, err := s.ProjectNoteViewShare(ctx, share.Token, 101, version.ID, "archived-view-test", true)
+	if err != nil || !view.Recorded {
+		t.Fatalf("archived view fact missing: %+v %v", view, err)
+	}
+	if view.Notify {
+		t.Fatal("archived snapshot view advertised a notification")
+	}
+	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
+	if _, found := rows["notice_event:archived-view-test"]; found {
+		t.Fatal("created a queue row for a reminder that cannot be delivered")
+	}
+}
+
 func TestProjectNoteViewNoticeIsAtomicAndEligibilityRechecksShare(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
