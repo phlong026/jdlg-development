@@ -20,6 +20,7 @@ import (
 	"service/function"
 	"service/model"
 	"service/processor"
+	"service/tracking"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,7 +32,7 @@ import (
 )
 
 // RegisterMiniprogramRoutes 注册小程序路由
-func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.AuthProcessor, codeSessionModel *model.CodeSessionRedisModel, userModel *model.UserRedisModel, stoneRecordModel *model.StoneRecordModel, inviteRelationModel *model.InviteRelationModel, userDBModel *model.UserModel, userInviteCodeModel *model.UserInviteCodeModel, userProfileModel *model.UserProfileModel, aiToolModel *model.AIToolModel, templateSquareConfigModel *model.TemplateSquareConfigModel) {
+func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.AuthProcessor, codeSessionModel *model.CodeSessionRedisModel, userModel *model.UserRedisModel, stoneRecordModel *model.StoneRecordModel, inviteRelationModel *model.InviteRelationModel, userDBModel *model.UserModel, userInviteCodeModel *model.UserInviteCodeModel, userProfileModel *model.UserProfileModel, aiToolModel *model.AIToolModel, templateSquareConfigModel *model.TemplateSquareConfigModel, trackingService *tracking.Service) {
 	// rejectBannedMiniprogramUser 登录成功后的封禁校验：已封禁账号不允许建立新会话。
 	// 返回 true 表示已写响应并终止，调用方直接 return。
 	rejectBannedMiniprogramUser := func(c *gin.Context, userID int64) bool {
@@ -71,7 +72,8 @@ func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.Auth
 			return
 		}
 
-		result, err := strategy.Login(context.Background(), &req)
+		ctx := c.Request.Context()
+		result, err := strategy.Login(ctx, &req)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{
 				"code": 400,
@@ -139,15 +141,31 @@ func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.Auth
 			return
 		}
 
+		if ctx.Err() != nil {
+			return
+		}
+		data := gin.H{"id": result.User.ID, "username": result.User.Username, "token": token, "is_new_user": result.IsNewUser}
+		if trackingService != nil && trackingService.WechatIdentityEnabled() && result.VerifiedWechatOpenID != "" {
+			// A second current-account check after token creation is required for
+			// issuing optional proof, even when the tracking database is unavailable.
+			proofCtx, cancel := context.WithTimeout(ctx, time.Second)
+			if openID, verifyErr := trackingWechatAccount(proofCtx, userDBModel, result.User.ID); verifyErr == nil && openID == result.VerifiedWechatOpenID {
+				proof, claimErr := trackingService.WechatIdentityClaimProof(proofCtx, openID, result.User.ID, token)
+				if claimErr != nil {
+					log.Printf("[tracking] warn operation=wechat_claim_proof account=%d error_type=%T", result.User.ID, claimErr)
+				} else if proof != "" {
+					data["tracking_identity_claim"] = proof
+				}
+			}
+			cancel()
+		}
+		if ctx.Err() != nil {
+			return
+		}
 		c.JSON(http.StatusOK, gin.H{
 			"code": 0,
 			"msg":  "登录成功",
-			"data": gin.H{
-				"id":          result.User.ID,
-				"username":    result.User.Username,
-				"token":       token,
-				"is_new_user": result.IsNewUser,
-			},
+			"data": data,
 		})
 	})
 

@@ -88,8 +88,6 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		}
 		RegisterMiniWorkbenchAuthorizationRoutes(v1, userDBModel, codeSessionModel)
 		trackingService := RegisterTrackingRoutes(v1, userDBModel, codeSessionModel, customerServiceModel)
-		// A WeChat login is the moment an account and its signed-out visits meet.
-		wireWechatIdentityClaim(authProcessor, trackingService.ClaimWechatIdentity)
 		aiVideoStudioStore := model.NewAIVideoStudioStore(userDBModel.DB)
 		aiVideoStudioMediaStore := model.NewAIVideoStudioMediaStore(userDBModel.DB)
 		polishService := newStudioPolishService(aiVideoStudioStore, aiVideoStudioMediaStore, apiConfigModel, cfg)
@@ -117,7 +115,7 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		// 小程序API
 		miniprogram := v1.Group("/miniprogram")
 		stopPhase3 = registerPhase3Notifications(reportContext, v1, miniprogram, trackingService, userDBModel, codeSessionModel)
-		RegisterMiniprogramRoutes(miniprogram, authProcessor, codeSessionModel, userModel, stoneRecordModel, inviteRelationModel, userDBModel, userInviteCodeModel, userProfileModel, aiToolModel, templateSquareConfigModel)
+		RegisterMiniprogramRoutes(miniprogram, authProcessor, codeSessionModel, userModel, stoneRecordModel, inviteRelationModel, userDBModel, userInviteCodeModel, userProfileModel, aiToolModel, templateSquareConfigModel, trackingService)
 		RegisterAIPublicRoutes(miniprogram, pricingModel)
 		// 签到接口（简化token认证）
 		checkinModel := model.NewCheckinModel(component.GetDB())
@@ -298,22 +296,4 @@ func RegisterRoutes(r *gin.Engine, authProcessor *processor.AuthProcessor,
 		stopReports()
 		auditWriter.Stop()
 	}
-}
-
-// wireWechatIdentityClaim lets a WeChat login fold the visits its account made
-// while signed out. Another login strategy is left untouched.
-func wireWechatIdentityClaim(auth *processor.AuthProcessor, claim func(context.Context, string, int64) error) bool {
-	if auth == nil || claim == nil {
-		return false
-	}
-	strategy, ok := auth.GetStrategy("wechat")
-	if !ok {
-		return false
-	}
-	wechat, ok := strategy.(*processor.WechatAuthStrategy)
-	if !ok {
-		return false
-	}
-	wechat.TrackingIdentityClaim = claim
-	return true
 }

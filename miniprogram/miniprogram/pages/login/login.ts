@@ -7,7 +7,7 @@ import {
 import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
 import { resolveAssetPath } from '../../utils/asset';
 import { hasCompleteProfile } from '../../components/nickname-guard/profile-validation';
-const { beginBusinessWechatLogin } = require('../../utils/tracking/index');
+const { beginBusinessWechatLogin, completeBusinessWechatLogin } = require('../../utils/tracking/index');
 
 // API基础地址
 const API_BASE_URL = 'https://api.jiadilingguang.com'; // 根据实际情况修改
@@ -657,20 +657,22 @@ Page({
       if (!token) {
         throw new Error('登录结果缺少 token');
       }
+      const { tracking_identity_claim: identityClaim, ...accountData } = loginResult;
       wx.setStorageSync('token', token);
       wx.setStorageSync('userInfo', {
         id: loginResult.id,
         username: loginResult.username,
         token: loginResult.token,
-        ...loginResult,
+        ...accountData,
       });
       context.token = token;
       context.userID = Number(loginResult.id || 0);
       tokenRequest = undefined;
       reservation.release();
+      if (identityClaim) completeBusinessWechatLogin(identityClaim, token);
 
       if (loginResult.is_new_user) {
-        this.setData({ loading: false, identityPopupVisible: true, pendingLoginResult: loginResult });
+        this.setData({ loading: false, identityPopupVisible: true, pendingLoginResult: accountData });
         this.closeLoginPanel();
         return;
       }

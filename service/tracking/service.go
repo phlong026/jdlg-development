@@ -82,6 +82,17 @@ func (s *Service) entry(r Repository, token string) (Entry, error) {
 	} else if !errors.Is(e, ErrNotFound) {
 		return en, e
 	}
+	if strings.HasPrefix(en.Visitor, "a:wx") {
+		principal, revision, ok := strings.Cut(en.WechatGrant, ".")
+		if !ok {
+			return en, fail(401, "跨设备访问关联授权已失效")
+		}
+		if _, active, err := s.currentWechatConsent(r, principal, revision); err != nil {
+			return en, err
+		} else if !active {
+			return en, fail(401, "跨设备访问关联授权已失效")
+		}
+	}
 	return en, nil
 }
 func (s *Service) available(ctx context.Context, r Repository, route, content string, version int) error {
@@ -285,9 +296,19 @@ func (s *Service) Enter(ctx context.Context, in EntryInput, account int64) (Entr
 		// client replaces the device key with a principal that survives a new
 		// installation. Anything else keeps the device key.
 		identified := false
-		if account == 0 && in.WechatIdentity != "" {
-			if principal, ok := s.parseWechatIdentity(in.WechatIdentity, in.Client); ok {
-				anon, identified = principal, true
+		var wechatGrant string
+		if account == 0 && in.WechatIdentity != "" && s.WechatIdentityEnabled() {
+			if principal, revision, ok := s.parseWechatIdentity(in.WechatIdentity, in.Client); ok {
+				choice, active, err := s.currentWechatConsent(r, principal, revision)
+				if err != nil {
+					return err
+				}
+				if active {
+					anon, identified = s.wechatVisitPrincipal(principal, revision), true
+					wechatGrant = principal + "." + revision
+				} else if choice.Active && choice.Revision == revision && choice.Terms == s.WechatIdentityTerms() {
+					return fail(410, "访问记录已删除")
+				}
 			}
 		}
 		visitor := "a:" + anon
@@ -299,6 +320,7 @@ func (s *Service) Enter(ctx context.Context, in EntryInput, account int64) (Entr
 		}
 		out = Entry{Attribution: attribution, Route: in.Route, Content: in.Content, Version: in.Version, CollectionID: in.CollectionID, CollectionVersion: in.CollectionVersion, Session: opaque(), Visitor: visitor, Anonymous: anon, Account: account, Client: in.Client, Owner: owner, Share: share, Started: now, LastActive: now, Expires: now.Add(72 * time.Hour), Accessible: true, Self: self}
 		out.WebSource, out.ConsentVersion = in.WebSource, in.Consent
+		out.WechatGrant = wechatGrant
 		if in.Previous != "" && in.ShareToken == "" {
 			old, err := s.entry(r, in.Previous)
 			linked := false

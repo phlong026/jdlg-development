@@ -42,7 +42,8 @@ func persistedEntry(entry Entry) any {
 		HandoffKey     string `json:"_handoff_key,omitempty"`
 		WebSource      bool   `json:"_web_source,omitempty"`
 		ConsentVersion string `json:"_consent_version,omitempty"`
-	}{entry, entry.HandoffKey, entry.WebSource, entry.ConsentVersion}
+		WechatGrant    string `json:"_wechat_grant,omitempty"`
+	}{entry, entry.HandoffKey, entry.WebSource, entry.ConsentVersion, entry.WechatGrant}
 }
 func (e *Entry) UnmarshalJSON(raw []byte) error {
 	type publicEntry Entry
@@ -51,12 +52,14 @@ func (e *Entry) UnmarshalJSON(raw []byte) error {
 		HandoffKey     string `json:"_handoff_key"`
 		WebSource      bool   `json:"_web_source"`
 		ConsentVersion string `json:"_consent_version"`
+		WechatGrant    string `json:"_wechat_grant"`
 	}
 	if err := json.Unmarshal(raw, &stored); err != nil {
 		return err
 	}
 	*e = Entry(stored.publicEntry)
 	e.HandoffKey, e.WebSource, e.ConsentVersion = stored.HandoffKey, stored.WebSource, stored.ConsentVersion
+	e.WechatGrant = stored.WechatGrant
 	return nil
 }
 func validHandoffToken(token string) bool {

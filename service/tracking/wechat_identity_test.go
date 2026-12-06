@@ -21,6 +21,7 @@ func wechatIdentityFixture(t *testing.T) *Service {
 	t.Helper()
 	s, _ := fixture(t)
 	s.WechatIdentityKey = []byte(wechatTestKey)
+	s.Config.WechatIdentityEnabled, s.Config.WechatIdentityVersion = true, "identity-v1"
 	s.Code2Session = func(_ context.Context, code string) (string, error) {
 		switch code {
 		case "code-invalid":
@@ -41,17 +42,170 @@ func trackingStatus(err error) int {
 	return 0
 }
 
-func issueWechatIdentity(t *testing.T, s *Service, code, client string) (string, string) {
-	t.Helper()
-	out, err := s.IssueWechatIdentity(context.Background(), WechatIdentityInput{Code: code, Client: client, Consent: "v1"})
+func TestWechatIdentityCannotExchangeOnAnalyticsConsentAlone(t *testing.T) {
+	s := wechatIdentityFixture(t)
+	calls := 0
+	s.Code2Session = func(context.Context, string) (string, error) { calls++; return "openid-without-grant", nil }
+	got, err := s.IssueWechatIdentity(context.Background(), WechatIdentityInput{Code: "fresh-code", Client: "client-0000001", Consent: "v1"})
+	if err == nil || got.Identity != "" || calls != 0 {
+		t.Fatalf("analytics consent issued identity: exchanged=%d error=%v", calls, err)
+	}
+}
+
+func TestCancelledWechatIdentityClaimDoesNotWrite(t *testing.T) {
+	s := wechatIdentityFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	handle, _ := issueWechatIdentity(t, s, "code-customer", "client-0000001")
+	entry, err := s.Enter(ctx, principalEntry(handle, "client-0000001", "anonymous-0001"), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	principal, ok := s.parseWechatIdentity(out.Identity, client)
+	accept(t, s, entry, principalView(s, entry, "cancelled-login-view", s.Now()))
+	cancel()
+	_ = completeFixtureClaim(t, ctx, s, "openid-of-code-customer", 42)
+	if got := sessionVisitors(t, s, entry.Session)[entry.Session]; got != entry.Visitor {
+		t.Fatalf("cancelled request changed session visitor to %q", got)
+	}
+}
+
+func TestWechatIdentityWithdrawalSerializesWithOldChoicesAndInvalidatesAllDevices(t *testing.T) {
+	const openID, clientA, clientB, token = "openid-of-code-customer", "client-0000001", "client-0000002", "fixture-login-token"
+	ctx := context.Background()
+	s := wechatIdentityFixture(t)
+	first, principal := issueWechatIdentity(t, s, "code-customer", clientA)
+	second, secondPrincipal := issueWechatIdentity(t, s, "code-customer", clientB)
+	if principal != secondPrincipal {
+		t.Fatal("authorized devices did not share a consent generation")
+	}
+	visits := make([]Entry, 2)
+	for i, handle := range []string{first, second} {
+		client := []string{clientA, clientB}[i]
+		var err error
+		visits[i], err = s.Enter(ctx, principalEntry(handle, client, "anonymous-fixture"), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			accept(t, s, visits[i], principalView(s, visits[i], "before-first-claim", s.Now()))
+		}
+	}
+	proof, err := s.WechatIdentityClaimProof(ctx, openID, 42, token)
+	if err != nil || proof == "" {
+		t.Fatalf("authorized login proof missing: %v", err)
+	}
+	if got := sessionVisitors(t, s, visits[0].Session)[visits[0].Session]; got == "u:42" {
+		t.Fatal("issuing the login response proof wrote an association")
+	}
+	if err = s.CompleteWechatIdentityClaim(ctx, proof, openID, 42, "different-session-token"); trackingStatus(err) != 403 {
+		t.Fatalf("proof crossed login sessions: %v", err)
+	}
+	if err = s.CompleteWechatIdentityClaim(ctx, proof, openID, 42, token); err != nil {
+		t.Fatal(err)
+	}
+	accept(t, s, visits[1], principalView(s, visits[1], "before-withdrawal", s.Now()))
+	choice := authorizeWechatFixture(t, s, openID, 42, clientA)
+	if err = s.WithdrawWechatIdentityPermit(ctx, choice.Permit, clientA); err != nil {
+		t.Fatal(err)
+	}
+	on := true
+	if _, err = s.SetWechatIdentityConsent(ctx, openID, 42, WechatIdentityChoice{Terms: choice.Terms, Revision: choice.Revision, Enabled: &on, Client: clientB}); trackingStatus(err) != 409 {
+		t.Fatalf("older enable overwrote withdrawal: %v", err)
+	}
+	if err = s.CompleteWechatIdentityClaim(ctx, proof, openID, 42, token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.Accept(ctx, visits[1].Token, []Event{principalView(s, visits[1], "after-withdrawal", s.Now())}); trackingStatus(err) != 401 {
+		t.Fatalf("old entry could still append an identity fact: %v", err)
+	}
+	for i, handle := range []string{first, second} {
+		entry, err := s.Enter(ctx, principalEntry(handle, []string{clientA, clientB}[i], "anonymous-fixture"), 0)
+		if err != nil || entry.Visitor != "a:anonymous-fixture" {
+			t.Fatalf("revoked handle did not fall back: %#v %v", entry, err)
+		}
+	}
+	_, newPrincipal := issueWechatIdentity(t, s, "code-customer", clientA)
+	if newPrincipal == principal {
+		t.Fatal("re-authorization resurrected prior identity generation")
+	}
+	mustClaim(t, s, openID, 42)
+	got := sessionVisitors(t, s, visits[0].Session, visits[1].Session)
+	if got[visits[0].Session] != "u:42" || got[visits[1].Session] != visits[1].Visitor {
+		t.Fatalf("withdrawal changed old links or linked withdrawn visits: %v", got)
+	}
+}
+
+func TestWechatIdentityTermsChangeInvalidatesGrantAndOldClaims(t *testing.T) {
+	const openID, client = "openid-of-code-customer", "client-0000001"
+	ctx := context.Background()
+	s := wechatIdentityFixture(t)
+	grant := authorizeWechatFixture(t, s, openID, 42, client)
+	input := WechatIdentityInput{Code: "code-customer", Client: client, Consent: "v1", Permit: grant.Permit}
+	got, err := s.IssueWechatIdentity(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Config.WechatIdentityVersion = "identity-v2"
+	if _, err = s.IssueWechatIdentity(ctx, input); trackingStatus(err) != 403 {
+		t.Fatalf("old grant exchanged with new terms: %v", err)
+	}
+	entry, err := s.Enter(ctx, principalEntry(got.Identity, client, "anonymous-test-fixture"), 0)
+	if err != nil || entry.Visitor != "a:anonymous-test-fixture" {
+		t.Fatalf("old grant handle = %#v %v", entry, err)
+	}
+	proof, err := s.WechatIdentityClaimProof(ctx, openID, 42, "fixture-token")
+	if err != nil || proof != "" {
+		t.Fatalf("old terms produced a claim: %v", err)
+	}
+}
+
+func TestWechatIdentityExchangeRechecksWithdrawalAfterWechatReply(t *testing.T) {
+	const openID, client = "openid-of-code-customer", "client-0000001"
+	s := wechatIdentityFixture(t)
+	grant := authorizeWechatFixture(t, s, openID, 42, client)
+	s.Code2Session = func(ctx context.Context, _ string) (string, error) {
+		if err := s.WithdrawWechatIdentityPermit(ctx, grant.Permit, client); err != nil {
+			t.Fatal(err)
+		}
+		return openID, nil
+	}
+	issued, err := s.IssueWechatIdentity(context.Background(), WechatIdentityInput{Code: "fresh-code", Client: client, Consent: "v1", Permit: grant.Permit})
+	if issued.Identity != "" || trackingStatus(err) != 403 {
+		t.Fatalf("late reply issued identity: %v", err)
+	}
+}
+
+func issueWechatIdentity(t *testing.T, s *Service, code, client string) (string, string) {
+	t.Helper()
+	account := int64(42)
+	if code == "code-stranger" || code == "code-other" {
+		account = 43
+	}
+	permit := authorizeWechatFixture(t, s, "openid-of-"+code, account, client)
+	out, err := s.IssueWechatIdentity(context.Background(), WechatIdentityInput{Code: code, Client: client, Consent: "v1", Permit: permit.Permit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal, revision, ok := s.parseWechatIdentity(out.Identity, client)
 	if !ok {
 		t.Fatalf("issued handle is not verifiable: %q", out.Identity)
 	}
-	return out.Identity, principal
+	return out.Identity, s.wechatVisitPrincipal(principal, revision)
+}
+
+func authorizeWechatFixture(t *testing.T, s *Service, openID string, account int64, client string) WechatIdentityConsent {
+	t.Helper()
+	state, err := s.GetWechatIdentityConsent(context.Background(), openID, account)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enable := true
+	out, err := s.SetWechatIdentityConsent(context.Background(), openID, account, WechatIdentityChoice{
+		Enabled: &enable, Terms: s.WechatIdentityTerms(), Revision: state.Revision, Client: client,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 func issueFor(t *testing.T, s *Service, code, client string) string {
@@ -98,9 +252,19 @@ func principalView(s *Service, en Entry, id string, at time.Time) Event {
 
 func mustClaim(t *testing.T, s *Service, openID string, account int64) {
 	t.Helper()
-	if err := s.ClaimWechatIdentity(context.Background(), openID, account); err != nil {
+	if err := completeFixtureClaim(t, context.Background(), s, openID, account); err != nil {
 		t.Fatalf("claim %d failed: %v", account, err)
 	}
+}
+
+func completeFixtureClaim(t *testing.T, ctx context.Context, s *Service, openID string, account int64) error {
+	t.Helper()
+	const token = "signed-in-fixture-token"
+	proof, err := s.WechatIdentityClaimProof(context.Background(), openID, account, token)
+	if err != nil || proof == "" {
+		return err
+	}
+	return s.CompleteWechatIdentityClaim(ctx, proof, openID, account, token)
 }
 
 func TestWechatIdentityHandleIsSignedBoundToClientAndExpires(t *testing.T) {
@@ -109,7 +273,7 @@ func TestWechatIdentityHandleIsSignedBoundToClientAndExpires(t *testing.T) {
 	if !validID(principal) || !strings.HasPrefix(principal, "wx") || strings.Contains(identity, "openid") {
 		t.Fatalf("principal must be a keyed digest, never the openid: principal=%q handle=%q", principal, identity)
 	}
-	if _, ok := s.parseWechatIdentity(identity, "client-0000002"); ok {
+	if _, _, ok := s.parseWechatIdentity(identity, "client-0000002"); ok {
 		t.Fatal("handle accepted for another client instance")
 	}
 	flip := "0"
@@ -118,22 +282,22 @@ func TestWechatIdentityHandleIsSignedBoundToClientAndExpires(t *testing.T) {
 	}
 	for _, tampered := range []string{
 		identity[:len(identity)-1] + flip,
-		"wi2." + strings.SplitN(identity, ".", 2)[1],
+		"wi1." + strings.SplitN(identity, ".", 2)[1],
 		identity + ".extra",
-		strings.Replace(identity, principal, strings.Repeat("f", len(principal)), 1),
+		strings.Replace(identity, strings.Split(identity, ".")[1], strings.Repeat("f", len(principal)), 1),
 		"",
 	} {
-		if _, ok := s.parseWechatIdentity(tampered, "client-0000001"); ok {
+		if _, _, ok := s.parseWechatIdentity(tampered, "client-0000001"); ok {
 			t.Fatalf("tampered handle accepted: %q", tampered)
 		}
 	}
 	now := s.Now
 	s.Now = func() time.Time { return now().Add(wechatIdentityLifetime) }
-	if _, ok := s.parseWechatIdentity(identity, "client-0000001"); ok {
+	if _, _, ok := s.parseWechatIdentity(identity, "client-0000001"); ok {
 		t.Fatal("expired handle accepted")
 	}
 	s.Now, s.WechatIdentityKey = now, nil
-	if _, ok := s.parseWechatIdentity(identity, "client-0000001"); ok {
+	if _, _, ok := s.parseWechatIdentity(identity, "client-0000001"); ok {
 		t.Fatal("disabled identity accepted a handle")
 	}
 }
@@ -153,10 +317,11 @@ func TestIssueWechatIdentityRequiresConsentClientAndAFreshCode(t *testing.T) {
 			t.Fatalf("%s was issued an identity", name)
 		}
 	}
-	if _, err := s.IssueWechatIdentity(ctx, WechatIdentityInput{Code: "code-invalid", Client: "client-0000001", Consent: "v1"}); trackingStatus(err) != 400 {
+	permit := authorizeWechatFixture(t, s, "openid-of-code-0001", 42, "client-0000001").Permit
+	if _, err := s.IssueWechatIdentity(ctx, WechatIdentityInput{Code: "code-invalid", Client: "client-0000001", Consent: "v1", Permit: permit}); trackingStatus(err) != 400 {
 		t.Fatalf("a used or invalid code must not be retried: %v", err)
 	}
-	if _, err := s.IssueWechatIdentity(ctx, WechatIdentityInput{Code: "code-outage", Client: "client-0000001", Consent: "v1"}); !errors.Is(err, ErrUnavailable) {
+	if _, err := s.IssueWechatIdentity(ctx, WechatIdentityInput{Code: "code-outage", Client: "client-0000001", Consent: "v1", Permit: permit}); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("an upstream outage must stay retryable: %v", err)
 	}
 	off, _ := fixture(t)
@@ -170,7 +335,8 @@ func TestIssueWechatIdentityRequiresConsentClientAndAFreshCode(t *testing.T) {
 	}
 	unwired := wechatIdentityFixture(t)
 	unwired.Code2Session = nil
-	if _, err := unwired.IssueWechatIdentity(ctx, WechatIdentityInput{Code: "code-0001", Client: "client-0000001", Consent: "v1"}); !errors.Is(err, ErrUnavailable) {
+	unwiredPermit := authorizeWechatFixture(t, unwired, "openid-of-code-0001", 42, "client-0000001").Permit
+	if _, err := unwired.IssueWechatIdentity(ctx, WechatIdentityInput{Code: "code-0001", Client: "client-0000001", Consent: "v1", Permit: unwiredPermit}); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("missing WeChat client must not issue identities: %v", err)
 	}
 }
@@ -331,13 +497,12 @@ func TestDeviceSessionStillMergesAndLinkedSessionContinues(t *testing.T) {
 }
 
 func TestClaimWechatIdentityIsInertWhileDisabled(t *testing.T) {
-	ctx := context.Background()
 	s, _ := fixture(t)
 	before := len(s.Store.(*memoryStore).data[s.Config.Tenant])
-	s.ClaimWechatIdentity(ctx, "openid-of-code-customer", 42)
+	mustClaim(t, s, "openid-of-code-customer", 42)
 	s.WechatIdentityKey = []byte(wechatTestKey)
-	s.ClaimWechatIdentity(ctx, "", 42)
-	s.ClaimWechatIdentity(ctx, "openid-of-code-customer", 0)
+	mustClaim(t, s, "", 42)
+	mustClaim(t, s, "openid-of-code-customer", 0)
 	if after := len(s.Store.(*memoryStore).data[s.Config.Tenant]); after != before {
 		t.Fatalf("disabled or invalid claims wrote %d records", after-before)
 	}
@@ -494,7 +659,8 @@ func TestClaimWechatIdentityLeavesDeletedAccountsAndSessionsAlone(t *testing.T) 
 func TestWechatIdentityKeyFailsClosed(t *testing.T) {
 	t.Setenv("TRACKING_WECHAT_IDENTITY_KEY", strings.Repeat("k", 40))
 	t.Setenv("TRACKING_WECHAT_IDENTITY_ENABLED", "false")
-	if WechatIdentityKey() != nil {
+	s := Service{Config: LoadConfig(), WechatIdentityKey: WechatIdentityKey()}
+	if s.WechatIdentityEnabled() {
 		t.Fatal("identity enabled without the switch")
 	}
 	t.Setenv("TRACKING_WECHAT_IDENTITY_ENABLED", "true")
@@ -565,14 +731,14 @@ func TestClaimWechatIdentityGivesUpSoALoginNeverWaits(t *testing.T) {
 	wechatClaimTimeout = 20 * time.Millisecond
 	t.Cleanup(func() { wechatClaimTimeout = 3 * time.Second })
 	started := time.Now()
-	if err := s.ClaimWechatIdentity(context.Background(), "openid-of-code-customer", 42); err == nil {
+	if err := s.claimWechatIdentity(context.Background(), "fixture-principal", "fixture-revision", 42); err == nil {
 		t.Fatal("a fold against a stuck store was reported as done")
 	}
 	if waited := time.Since(started); waited > time.Second {
 		t.Fatalf("the fold held the caller for %s", waited)
 	}
 	// Nothing to fold still answers immediately and without an error.
-	if err := s.ClaimWechatIdentity(context.Background(), "openid-of-code-customer", 0); err != nil {
+	if err := s.claimWechatIdentity(context.Background(), "fixture-principal", "fixture-revision", 0); err != nil {
 		t.Fatalf("invalid claim = %v", err)
 	}
 }

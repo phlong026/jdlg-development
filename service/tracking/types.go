@@ -69,6 +69,8 @@ func (s Scope) Allows(owner string) bool {
 
 type Config struct {
 	Enabled, ContentEnabled, VideoEnabled, IntentEnabled bool
+	WechatIdentityEnabled                                bool
+	WechatIdentityVersion                                string
 	ProjectNoteLiveSharing                               *bool
 	Tenant, DefaultOwner, ConsentVersion, PrivacyNotice  string
 	Routes                                               map[string]Route
@@ -265,6 +267,7 @@ type Entry struct {
 	HandoffKey        string    `json:"-"`
 	WebSource         bool      `json:"-"`
 	ConsentVersion    string    `json:"-"`
+	WechatGrant       string    `json:"-"`
 }
 type Event struct {
 	// Attribution is overwritten by the server from the signed entry context.

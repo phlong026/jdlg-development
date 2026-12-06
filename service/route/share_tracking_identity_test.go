@@ -11,12 +11,88 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"service/model"
-	"service/processor"
 	"service/tracking"
 )
 
+func TestWechatIdentityConsentHTTPChecksCurrentAccountAndClaimToken(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	svc := tracking.New(&governanceTestStore{records: map[string]tracking.Record{}}, tracking.Config{
+		Tenant: "identity-http-fixture", Enabled: true, WechatIdentityEnabled: true, WechatIdentityVersion: "identity-v1",
+	})
+	svc.WechatIdentityKey = []byte("tracking-identity-route-test-key-0123456789abcdef")
+	const token, otherToken, openID = "login-token-fixture", "unrelated-token-fixture", "openid-identity-http-fixture"
+	eligible := true
+	registerWechatIdentityConsentRoutes(router.Group("/tracking"), svc, func(c *gin.Context) {
+		if value := c.GetHeader("token"); value != token && value != otherToken {
+			c.AbortWithStatus(http.StatusUnauthorized)
+			return
+		}
+		c.Set("user_id", int64(42))
+	}, func(ctx context.Context, account int64) (string, error) {
+		if !eligible || account != 42 {
+			return "", &tracking.Error{Status: 403, Message: "denied"}
+		}
+		return openID, ctx.Err()
+	})
+	request := func(path, raw, credential string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/tracking"+path, strings.NewReader(raw))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("token", credential)
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, req)
+		return out
+	}
+	body := `{"enabled":true,"revision":"","client_instance":"client-0000001","terms":{"version":"identity-v1","purpose":"visit_analytics","scope":"wechat_cross_device_and_login"}}`
+	if got := request("/identity-consent", body, ""); got.Code != 401 {
+		t.Fatalf("anonymous authorization = %d", got.Code)
+	}
+	if got := request("/identity-consent", strings.Replace(body, "visit_analytics", "marketing", 1), token); got.Code != 400 {
+		t.Fatalf("wrong purpose = %d", got.Code)
+	}
+	if got := request("/identity-consent", body, token); got.Code != 200 {
+		t.Fatalf("authorization = %d %s", got.Code, got.Body.String())
+	}
+	proof, err := svc.WechatIdentityClaimProof(context.Background(), openID, 42, token)
+	if err != nil || proof == "" {
+		t.Fatalf("proof generation: %v", err)
+	}
+	claim := fmt.Sprintf(`{"proof":%q}`, proof)
+	if got := request("/identity-claim", claim, otherToken); got.Code != 403 {
+		t.Fatalf("wrong login token=%d", got.Code)
+	}
+	eligible = false
+	if got := request("/identity-claim", claim, token); got.Code != 403 {
+		t.Fatalf("ineligible account claim=%d", got.Code)
+	}
+	eligible = true
+	if got := request("/identity-claim", claim, token); got.Code != 200 {
+		t.Fatalf("valid claim=%d %s", got.Code, got.Body.String())
+	}
+}
+
 func trackingIdentityRequest(router *gin.Engine, method, path, body string) (int, string) {
 	return trackingIdentityRequestFrom(router, "", method, path, body)
+}
+
+func identityRoutePermit(t *testing.T, svc *tracking.Service, openID, client string) string {
+	t.Helper()
+	ctx := context.Background()
+	state, err := svc.GetWechatIdentityConsent(ctx, openID, 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enable := true
+	state, err = svc.SetWechatIdentityConsent(ctx, openID, 42, tracking.WechatIdentityChoice{Terms: svc.WechatIdentityTerms(), Enabled: &enable, Revision: state.Revision, Client: client})
+	if err != nil || state.Permit == "" {
+		t.Fatalf("fixture authorization: %v", err)
+	}
+	return state.Permit
+}
+
+func withIdentityPermit(body, permit string) string {
+	return strings.TrimSuffix(body, "}") + fmt.Sprintf(`,"permit":%q}`, permit)
 }
 
 // trackingIdentityRequestFrom sends from one network peer, so a test can tell
@@ -60,6 +136,9 @@ func TestTrackingIdentityRouteFollowsTheSwitch(t *testing.T) {
 
 	svc.WechatIdentityKey = []byte("tracking-identity-route-test-key-0123456789abcdef")
 	svc.Config.Enabled, svc.Config.ConsentVersion = true, "v1"
+	svc.Config.WechatIdentityEnabled, svc.Config.WechatIdentityVersion = true, "identity-v1"
+	svc.Config.Tenant = "wechat-consent-test"
+	svc.Store = &governanceTestStore{records: map[string]tracking.Record{}}
 	exchanges := 0
 	svc.Code2Session = func(_ context.Context, code string) (string, error) {
 		exchanges++
@@ -74,7 +153,8 @@ func TestTrackingIdentityRouteFollowsTheSwitch(t *testing.T) {
 	if !flag() {
 		t.Fatal("enabled identity is not advertised")
 	}
-	code, body := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", valid)
+	permit := identityRoutePermit(t, svc, "openid-route-secret-0001", "client-0000001")
+	code, body := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", withIdentityPermit(valid, permit))
 	var response struct {
 		Code int `json:"code"`
 		Data struct {
@@ -86,7 +166,7 @@ func TestTrackingIdentityRouteFollowsTheSwitch(t *testing.T) {
 		t.Fatalf("identity = %d %s", code, body)
 	}
 	handle := response.Data.Identity
-	if !strings.HasPrefix(handle, "wi1.") || strings.Contains(handle, "openid") || strings.Contains(handle, "secret") || response.Data.ExpiresIn != 7*24*60*60 {
+	if !strings.HasPrefix(handle, "wi2.") || strings.Contains(handle, "openid") || strings.Contains(handle, "secret") || response.Data.ExpiresIn != 7*24*60*60 {
 		t.Fatalf("handle must be a signed digest with a seven-day lifetime: %q expires_in=%d", handle, response.Data.ExpiresIn)
 	}
 	if exchanges != 1 {
@@ -101,7 +181,7 @@ func TestTrackingIdentityRouteFollowsTheSwitch(t *testing.T) {
 		{"stale consent", `{"code":"code-fresh","client_instance":"client-0000001","consent_version":"v0"}`, http.StatusBadRequest},
 		{"unknown field", `{"code":"code-fresh","client_instance":"client-0000001","consent_version":"v1","account":42}`, http.StatusBadRequest},
 	} {
-		if code, _ := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", test.body); code != test.want {
+		if code, _ := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", withIdentityPermit(test.body, permit)); code != test.want {
 			t.Fatalf("%s = %d, want %d", test.name, code, test.want)
 		}
 	}
@@ -124,14 +204,18 @@ func TestTrackingIdentityRouteProcessBudget(t *testing.T) {
 	svc := RegisterTrackingRoutes(router.Group("/api/v1"), &model.UserModel{}, nil, nil)
 	svc.WechatIdentityKey = []byte("tracking-identity-route-test-key-0123456789abcdef")
 	svc.Config.Enabled, svc.Config.ConsentVersion = true, "v1"
+	svc.Config.WechatIdentityEnabled, svc.Config.WechatIdentityVersion = true, "identity-v1"
+	svc.Config.Tenant = "wechat-consent-test"
+	svc.Store = &governanceTestStore{records: map[string]tracking.Record{}}
 	svc.Code2Session = func(context.Context, string) (string, error) { return "openid-budget-0001", nil }
 	for i := 0; i < 3; i++ {
-		body := fmt.Sprintf(`{"code":"code-fresh","client_instance":"client-%08d","consent_version":"v1"}`, i)
+		client := fmt.Sprintf("client-%08d", i)
+		body := withIdentityPermit(fmt.Sprintf(`{"code":"code-fresh","client_instance":%q,"consent_version":"v1"}`, client), identityRoutePermit(t, svc, "openid-budget-0001", client))
 		if code, _ := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", body); code != http.StatusOK {
 			t.Fatalf("exchange %d inside the budget = %d", i, code)
 		}
 	}
-	if code, _ := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", `{"code":"code-fresh","client_instance":"client-00000999","consent_version":"v1"}`); code != http.StatusTooManyRequests {
+	if code, _ := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", withIdentityPermit(`{"code":"code-fresh","client_instance":"client-00000999","consent_version":"v1"}`, identityRoutePermit(t, svc, "openid-budget-0001", "client-00000999"))); code != http.StatusTooManyRequests {
 		t.Fatalf("exchange beyond the budget = %d", code)
 	}
 }
@@ -147,38 +231,21 @@ func TestTrackingIdentityRouteLimitsOneInstallation(t *testing.T) {
 	svc := RegisterTrackingRoutes(router.Group("/api/v1"), &model.UserModel{}, nil, nil)
 	svc.WechatIdentityKey = []byte("tracking-identity-route-test-key-0123456789abcdef")
 	svc.Config.Enabled, svc.Config.ConsentVersion = true, "v1"
+	svc.Config.WechatIdentityEnabled, svc.Config.WechatIdentityVersion = true, "identity-v1"
+	svc.Config.Tenant = "wechat-consent-test"
+	svc.Store = &governanceTestStore{records: map[string]tracking.Record{}}
 	svc.Code2Session = func(context.Context, string) (string, error) { return "openid-loop-0001", nil }
+	primary := identityRoutePermit(t, svc, "openid-loop-0001", "client-0000001")
+	other := identityRoutePermit(t, svc, "openid-loop-0001", "client-0000002")
 	for i := 0; i < 2; i++ {
-		if code, _ := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", `{"code":"code-fresh","client_instance":"client-0000001","consent_version":"v1"}`); code != http.StatusOK {
+		if code, _ := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", withIdentityPermit(`{"code":"code-fresh","client_instance":"client-0000001","consent_version":"v1"}`, primary)); code != http.StatusOK {
 			t.Fatalf("exchange %d = %d", i, code)
 		}
 	}
-	if code, _ := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", `{"code":"code-fresh","client_instance":"client-0000001","consent_version":"v1"}`); code != http.StatusTooManyRequests {
+	if code, _ := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", withIdentityPermit(`{"code":"code-fresh","client_instance":"client-0000001","consent_version":"v1"}`, primary)); code != http.StatusTooManyRequests {
 		t.Fatalf("one installation beyond its limit = %d", code)
 	}
-	if code, _ := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", `{"code":"code-fresh","client_instance":"client-0000002","consent_version":"v1"}`); code != http.StatusOK {
+	if code, _ := trackingIdentityRequest(router, http.MethodPost, "/api/v1/miniprogram/tracking/identity", withIdentityPermit(`{"code":"code-fresh","client_instance":"client-0000002","consent_version":"v1"}`, other)); code != http.StatusOK {
 		t.Fatalf("another installation was throttled = %d", code)
-	}
-}
-
-func TestWechatIdentityClaimIsWiredOnlyToTheWechatStrategy(t *testing.T) {
-	claim := func(context.Context, string, int64) error { return nil }
-	auth := processor.NewAuthProcessor()
-	wechat := processor.NewWechatAuthStrategyWithProfile(nil, nil, nil, "app", "secret")
-	auth.RegisterStrategy(wechat)
-	if !wireWechatIdentityClaim(auth, claim) {
-		t.Fatal("the WeChat strategy did not receive the claim")
-	}
-	if strategy, _ := auth.GetStrategy("wechat"); strategy.(*processor.WechatAuthStrategy).TrackingIdentityClaim == nil {
-		t.Fatal("claim missing on the wired strategy")
-	}
-	// Nothing to wire must not panic or claim success.
-	if wireWechatIdentityClaim(auth, nil) || wireWechatIdentityClaim(nil, claim) {
-		t.Fatal("an unwireable combination reported success")
-	}
-	other := processor.NewAuthProcessor()
-	other.RegisterStrategy(processor.NewPasswordAuthStrategy(nil, "miniprogram", nil))
-	if wireWechatIdentityClaim(other, claim) {
-		t.Fatal("a non-WeChat strategy was treated as the WeChat login")
 	}
 }

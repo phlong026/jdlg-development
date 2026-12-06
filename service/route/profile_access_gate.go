@@ -66,11 +66,13 @@ var miniprogramProfilePublicTransport = map[string]map[string]bool{
 		miniprogramAPIPrefix + "/designers":            true,
 	},
 	http.MethodPost: {
-		miniprogramAPIPrefix + "/public-share-links":    true,
-		miniprogramAPIPrefix + "/tracking/entry":        true,
-		miniprogramAPIPrefix + "/tracking/identity":     true,
-		miniprogramAPIPrefix + "/tracking/events/batch": true,
-		miniprogramAPIPrefix + "/tracking/shares":       true,
+		miniprogramAPIPrefix + "/public-share-links":                 true,
+		miniprogramAPIPrefix + "/tracking/entry":                     true,
+		miniprogramAPIPrefix + "/tracking/identity":                  true,
+		miniprogramAPIPrefix + "/tracking/identity-consent/check":    true,
+		miniprogramAPIPrefix + "/tracking/identity-consent/withdraw": true,
+		miniprogramAPIPrefix + "/tracking/events/batch":              true,
+		miniprogramAPIPrefix + "/tracking/shares":                    true,
 	},
 }
 
@@ -80,8 +82,9 @@ var miniprogramProfilePublicTransport = map[string]map[string]bool{
 // Keep every static path explicit; dynamic paths are matched by their route shape.
 var miniprogramProfileAuthOnly = map[string]map[string]bool{
 	http.MethodGet: {
-		miniprogramAPIPrefix + "/agent/models":        true,
-		miniprogramAPIPrefix + "/agent/conversations": true,
+		miniprogramAPIPrefix + "/tracking/identity-consent": true,
+		miniprogramAPIPrefix + "/agent/models":              true,
+		miniprogramAPIPrefix + "/agent/conversations":       true,
 		// Permission discovery on My is account metadata, not a creator operation.
 		miniprogramAPIPrefix + "/workbench-authorization":              true,
 		miniprogramAPIPrefix + "/building-code-documents":              true,
@@ -93,6 +96,8 @@ var miniprogramProfileAuthOnly = map[string]map[string]bool{
 		miniprogramAPIPrefix + "/user/ai/video/download-original-file": true,
 	},
 	http.MethodPost: {
+		miniprogramAPIPrefix + "/tracking/identity-consent":       true,
+		miniprogramAPIPrefix + "/tracking/identity-claim":         true,
 		miniprogramAPIPrefix + "/agent/attachments":               true,
 		miniprogramAPIPrefix + "/agent/runs":                      true,
 		miniprogramAPIPrefix + "/ai/draw":                         true,

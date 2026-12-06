@@ -833,7 +833,10 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 	})
 	pub.GET("/config", func(c *gin.Context) {
 		current := svc.Config
-		trackingResponse(c, gin.H{"enabled": current.Enabled, "content_enabled": current.ContentEnabled, "video_enabled": current.VideoEnabled, "intent_enabled": current.IntentEnabled, "wechat_identity": current.Enabled && len(svc.WechatIdentityKey) != 0, "consent_version": current.ConsentVersion, "privacy_notice": current.PrivacyNotice, "sample_ms": 10000, "max_queue": 500, "ttl_hours": 72}, nil)
+		trackingResponse(c, gin.H{"enabled": current.Enabled, "content_enabled": current.ContentEnabled, "video_enabled": current.VideoEnabled, "intent_enabled": current.IntentEnabled, "wechat_identity": svc.WechatIdentityEnabled(), "identity_terms": svc.WechatIdentityTerms(), "consent_version": current.ConsentVersion, "privacy_notice": current.PrivacyNotice, "sample_ms": 10000, "max_queue": 500, "ttl_hours": 72}, nil)
+	})
+	registerWechatIdentityConsentRoutes(pub, svc, TokenAuthRequired(codes), func(ctx context.Context, account int64) (string, error) {
+		return trackingWechatAccount(ctx, users, account)
 	})
 	registerPublicContentReadHandler(pub, svc, contentProfiles)
 	registerTrackingSignedMediaRoute(pub, svc, users, codes)
@@ -878,7 +881,7 @@ func RegisterTrackingRoutes(v1 *gin.RouterGroup, users *model.UserModel, codes *
 			return
 		}
 		// Malformed input is refused below and must not draw from either budget.
-		if in.Valid(svc.Config.ConsentVersion) && (!exchangePerClient.allow("client:"+in.Client) || !exchangeBudget.allow("identity")) {
+		if svc.WechatIdentityEnabled() && in.Valid(svc.Config.ConsentVersion) && svc.ValidWechatIdentityPermit(in.Permit, in.Client) && (!exchangePerClient.allow("client:"+in.Client) || !exchangeBudget.allow("identity")) {
 			trackingResponse(c, nil, &tracking.Error{Status: 429, Message: "请求过于频繁"})
 			return
 		}

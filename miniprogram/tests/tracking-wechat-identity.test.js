@@ -8,20 +8,28 @@ const root=path.join(__dirname,'../miniprogram');
 // The SDK chain is config -> default consent -> silent identity -> first entry.
 const settle=async(count=6)=>{for(let i=0;i<count;i++)await new Promise(resolve=>setImmediate(resolve));};
 const notice='为分析分享内容的访问效果，记录公开页面访问。';
-const HANDLE='wi1.wx0123456789abcdef0123456789abcdef.4102444800000.client.signature';
+const HANDLE='wi2.wx0123456789abcdef0123456789abcdef.revision.clip.4102444800.signature';
 // The installation key the fake random source produces.
 const INSTANCE='07'.repeat(24);
 const CHOICE='share_tracking_consent_choice_v1';
 const IDENTITY='share_tracking_wechat_identity_v1';
+const PERMIT_KEY='share_tracking_wechat_consent_v1';
+const PERMIT='wg1.fixture-permit';
+const TERMS={purpose:'visit_analytics',scope:'wechat_cross_device_and_login',version:'identity-v1'};
 
-function runtime({storage={},configuration,identity,token='',scene=1001,fakeTimers=false,declined=false,failIdentityStorage=false,noRandom=false,fixedNow=0}={}) {
+function runtime({storage={},configuration,identity,token='',scene=1001,fakeTimers=false,declined=false,failIdentityStorage=false,noRandom=false,fixedNow=0,preserveChoice=false,authorized=!preserveChoice,checkPermit,writeChoice}={}) {
   let definition,appDefinition,clock=1000;
   const config=configuration===undefined?{enabled:true,consent_version:'notice-v1',privacy_notice:notice,wechat_identity:true}:configuration;
-  storage[CHOICE]=declined?{accepted:false,explicit:true,version:'notice-v1',notice}:{accepted:true,explicit:true,version:'notice-v1',notice};
-  if(token)storage.token=token;
-  const logins=[],identities=[],entries=[],timers=[],modals=[];
+  if (!preserveChoice) storage[CHOICE]=declined?{accepted:false,explicit:true,version:'notice-v1',notice}:{accepted:true,explicit:true,version:'notice-v1',notice};
+  if(token) { storage.token=token; storage.userInfo ||= { id: 101 }; }
+  if(authorized && !storage[PERMIT_KEY]) storage[PERMIT_KEY]={permit:PERMIT, terms:TERMS, client:INSTANCE, account:101};
+  const logins=[],identities=[],entries=[],timers=[],modals=[],claims=[];
   const api={async request(suffix,method,body){
-    if(suffix==='/config')return typeof config==='function'?config():config;
+    if(suffix==='/config')return { identity_terms: TERMS, ...(typeof config==='function'?await config():config) };
+    if(suffix==='/identity-consent/check') return { active: checkPermit ? await checkPermit(body) : true };
+    if(suffix==='/identity-consent/withdraw') return {};
+    if(suffix==='/identity-consent') return method==='GET'?{ revision:'fixture-revision' }:writeChoice?writeChoice(body):{};
+    if(suffix==='/identity-claim'){claims.push({token:storage.token,proof:body.proof});return{};}
     if(suffix==='/identity'){identities.push(body);return identity?identity(body):{identity:HANDLE,expires_in:604800};}
     if(suffix==='/entry'){entries.push(body);return{entry_token:'credential_'+entries.length,session_id:'session_'+entries.length,content_accessible:true};}
     if(suffix==='/events/batch')return{results:body.events.map(event=>({event_id:event.event_id,status:'accepted'}))};
@@ -46,8 +54,30 @@ function runtime({storage={},configuration,identity,token='',scene=1001,fakeTime
     page.onLoad({});page.onShow();page.onReady();
     return page;
   }
-  return{adapter,storage,logins,identities,entries,timers,modals,wx,open};
+  return{adapter,storage,logins,identities,entries,timers,modals,claims,wx,open};
 }
+
+test('a new installation uses ordinary analytics without calling wx.login for identity', async () => {
+  const t = runtime({ preserveChoice: true, fakeTimers: true });
+  await settle(); t.open(); await settle();
+  assert.equal(t.adapter.consented(), true);
+  assert.equal(t.logins.length, 0);
+  assert.equal(t.entries.length, 1);
+  assert.equal(t.entries[0].wechat_identity, undefined);
+});
+
+test('a newer pending withdrawal wins over an older explicit enable on restart', async () => {
+  const closedAt = '2026-12-06T12:00:00.000Z';
+  const t = runtime({ preserveChoice: true, fakeTimers: true, storage: {
+    [CHOICE]: { accepted: true, explicit: true, source: 'user', version: 'notice-v1', notice, at: '2026-12-06T11:00:00.000Z' },
+    share_tracking_consent_close_pending_v1: { version: 'notice-v1', notice, at: closedAt },
+  } });
+  await settle();
+  assert.equal(t.adapter.consented(), false);
+  assert.equal(t.storage[CHOICE].accepted, false);
+  assert.equal(t.storage[CHOICE].at, closedAt);
+  assert.equal(t.logins.length, 0);
+});
 
 test('a signed-out visitor with analytics on exchanges one wx.login code and keys every entry by the handle',async()=>{
   const t=runtime();
@@ -178,12 +208,13 @@ test('a wx.login that never calls back is given up and the next cold start can r
   assert.equal(t.entries.length,1,'the entry is no longer waiting');
 });
 
-test('the consent dialog names the silent identity only when the server offers it',async()=>{
+test('the analytics consent dialog points to the independent authorization control',async()=>{
   const offered=runtime();
   await settle();
   void offered.adapter.showConsentChoices({route:'pages/index/index',data:{}});await settle();
   assert.ok(offered.modals[0].content.includes(notice));
-  assert.ok(offered.modals[0].content.includes('微信登录凭据'),'the visitor is told what replaces the device key');
+  assert.ok(offered.modals[0].content.includes('另行授权'));
+  assert.ok(!offered.modals[0].content.includes('微信登录凭据'));
   const plain=runtime({configuration:{enabled:true,consent_version:'notice-v1',privacy_notice:notice}});
   await settle();
   void plain.adapter.showConsentChoices({route:'pages/index/index',data:{}});await settle();
@@ -248,12 +279,12 @@ test('a later entry inside the cold-start window still waits instead of splittin
 });
 
 test('an expired stored handle is not sent and leaves no pending request behind', async () => {
-  const storage={[IDENTITY]:{identity:HANDLE,client:INSTANCE,consent:'notice-v1',notice,expires:Date.now()+86400000}};
+  const storage={[IDENTITY]:{identity:HANDLE,client:INSTANCE,consent:'notice-v1',notice,permit:PERMIT,expires:Date.now()+86400000}};
   const t=runtime({storage,fakeTimers:true});
   await settle();t.open();await settle();
   assert.equal(t.entries[0].wechat_identity,HANDLE,'the stored handle is reused');
   assert.equal(t.logins.length,0);
-  storage[IDENTITY]={identity:HANDLE,client:INSTANCE,consent:'notice-v1',notice,expires:Date.now()-1};
+  storage[IDENTITY]={identity:HANDLE,client:INSTANCE,consent:'notice-v1',notice,permit:PERMIT,expires:Date.now()-1};
   t.open();await settle();
   assert.equal(t.entries[1].wechat_identity,undefined,'an expired handle is never sent');
   assert.equal(t.logins.length,0,'a stored handle did not leave a pending exchange behind');
@@ -332,10 +363,35 @@ test('the actual login page reserves WeChat login until its server token request
     if (outcome === 'cancelled') page.onUnload();
     if (outcome === 'switched') t.storage.token = 'other-account';
     if (outcome === 'failed') tokenRequest.fail({ errMsg: 'request:fail timeout' });
-    else tokenRequest.success({ statusCode: 200, data: { code: 0, data: { id: 101, token: 'business-token' } } });
+    else tokenRequest.success({ statusCode: 200, data: { code: 0, data: { id: 101, token: 'business-token', tracking_identity_claim: 'fixture-proof' } } });
     await login;
     assert.equal(t.storage.token, { token: 'business-token', switched: 'other-account' }[outcome]);
+    assert.deepEqual(t.claims, outcome === 'token' ? [{ token: 'business-token', proof: 'fixture-proof' }] : []);
+    assert.equal(t.storage.userInfo?.tracking_identity_claim, undefined);
   }
+});
+
+test('server withdrawal stops another installation before native login even with its old permit and cache', async () => {
+  const t = runtime({ checkPermit: () => false, fakeTimers: true, storage: {
+    [IDENTITY]: { identity: HANDLE, client: INSTANCE, permit: PERMIT, consent: 'notice-v1', notice, expires: Date.now() + 86400000 },
+  } });
+  await settle(); t.open(); await settle();
+  assert.equal(t.logins.length, 0);
+  assert.equal(t.entries[0].wechat_identity, undefined);
+});
+
+test('independent authorization sends the reviewed purpose and scope only after confirming', async () => {
+  const choices = [];
+  const t = runtime({ token: 'account', authorized: false, writeChoice: body => { choices.push(body); return { terms: TERMS, permit: PERMIT }; } });
+  await settle();
+  const attempt = t.adapter.authorizeWechatIdentity(); await settle();
+  assert.deepEqual(choices, []);
+  t.modals[0].success({ confirm: true });
+  assert.equal(await attempt, true);
+  assert.equal(choices[0].terms.purpose, 'visit_analytics');
+  assert.equal(choices[0].terms.scope, 'wechat_cross_device_and_login');
+  assert.equal(choices[0].revision, 'fixture-revision');
+  assert.equal(t.storage[PERMIT_KEY].permit, PERMIT);
 });
 
 test('business wx.login waits for an already-issued silent exchange and discards its result', async () => {

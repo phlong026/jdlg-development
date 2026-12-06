@@ -37,8 +37,8 @@ const POLICY_DOCUMENTS: Record<PolicyType, PolicyDocument> = {
           '账号与身份信息：包括微信登录标识、用户名、头像、昵称等基础账号信息。',
           '设备与系统信息：包括设备指纹、设备型号、系统版本、屏幕信息、语言与 Canvas 渲染特征，用于账号安全和风控校验。',
           '业务使用信息：包括你上传的图片、输入的文字需求、生成记录、模板使用记录、订单记录、充值记录和邀请关系。',
-          '访问分析信息：我们默认记录公开内容的浏览、停留时长、播放与分享行为，用于改进服务、内容效果分析和意向判断。符合关联条件且你登录后，记录可能关联账号；获得相应访问权限的内容分享方及运营人员可查看关联后的昵称、头像及访问记录，但普通访客列表不因此公开手机号或输入正文。未登录时，我们可用微信登录凭据派生一个匿名标识，用于把你在不同设备上的访问归为同一访客；该标识不含你的微信资料，你登录后相关访问会归入你的账号。',
-          '首次查看设计师工作台发布的笔记或方案时，需要登录并完善头像和昵称。资料保存后，同一账号打开其他笔记或方案无需重复确认。正文成功显示后，分享给你的设计师可在客户跟踪中看到你的昵称、头像、打开的内容和时间。公开发布的工作台笔记同样适用。专属资料包的目录与实际打开的方案版本分别登记。',
+          '访问分析信息：我们默认记录公开内容的浏览、停留时长、播放与分享行为，用于改进服务、内容效果分析和意向判断。符合关联条件且你登录后，记录可能关联账号。获授权的内容分享方及运营人员可查看关联后的昵称、头像及访问记录。跨设备访问关联需另行主动授权。授权后，小程序可以用微信凭据派生标识，关联同一微信账号在已授权设备上的公开内容访问，并在你成功微信登录后归入账号。撤回后停止新增关联，已有记录按原留存规则处理，你仍可申请删除。',
+          '首次查看设计师工作台发布的笔记或方案时，需要登录并完善头像和昵称。正文成功显示后，分享给你的设计师可在客户跟踪中看到你的昵称、头像、打开的版本和时间。专属资料包只登记打开的方案正文，目录可直接浏览。原笔记删除后，有效的固定快照仍可阅读并登记，相关查看提醒停止投递。',
           '联系与认证信息：包括你主动提交的手机号、企业微信联系方式、实名认证与设计师认证资料。',
         ],
       },
@@ -236,6 +236,11 @@ Page({
     contactItems: [] as PolicyContactItem[],
     trackingAvailable: false,
     trackingEnabled: false,
+    identityAvailable: false,
+    identityEnabled: false,
+    identityActive: false,
+    identityPending: false,
+    identityBusy: false,
   },
 
   onLoad(options: Record<string, string>) {
@@ -255,6 +260,29 @@ Page({
       trackingAvailable: config?.enabled === true && !!config?.consent_version && !!config?.privacy_notice,
       trackingEnabled: trackingConsent.consented(),
     });
+    await this.syncWechatIdentityState();
+  },
+
+  async syncWechatIdentityState() {
+    const state = await trackingConsent.getWechatIdentityState();
+    this.setData({ identityAvailable: state.canEnable, identityEnabled: state.local, identityActive: state.active, identityPending: state.pending });
+  },
+
+  async onToggleWechatIdentity(event: any) {
+    if (this.data.identityBusy) return;
+    const enable = event.detail.value === true;
+    this.setData({ identityBusy: true, identityEnabled: false });
+    try {
+      const saved = enable ? await trackingConsent.authorizeWechatIdentity() : await trackingConsent.withdrawWechatIdentity();
+      await this.syncWechatIdentityState();
+      if (!saved && !enable) wx.showToast({ title: '已停止本机识别，撤回待同步', icon: 'none' });
+    } finally {
+      this.setData({ identityBusy: false });
+    }
+  },
+
+  onWithdrawWechatIdentity() {
+    return this.onToggleWechatIdentity({ detail: { value: false } });
   },
 
   async onToggleTracking(event: any) {
@@ -262,10 +290,12 @@ Page({
       this.setData({ trackingEnabled: false });
       await trackingConsent.showConsentChoices(this);
       this.setData({ trackingEnabled: trackingConsent.consented() });
+      await this.syncWechatIdentityState();
       return;
     }
     const saved = trackingConsent.setConsent(false);
     this.setData({ trackingEnabled: trackingConsent.consented() });
+    void this.syncWechatIdentityState();
     wx.showToast({
       title: saved ? '已关闭访问分析' : '关闭暂未保存成功，本次会话已停止记录',
       icon: 'none',

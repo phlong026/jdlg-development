@@ -13,9 +13,10 @@ type AuthStrategy interface {
 
 // AuthResult 登录结果
 type AuthResult struct {
-	User        *model.User
-	CodeSession *model.CodeSession
-	IsNewUser   bool // 是否为新注册用户
+	User                 *model.User
+	CodeSession          *model.CodeSession
+	IsNewUser            bool   // 是否为新注册用户
+	VerifiedWechatOpenID string `json:"-"`
 }
 
 // AuthProcessor 认证处理器

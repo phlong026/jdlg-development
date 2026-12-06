@@ -2,10 +2,12 @@ package function
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 )
@@ -70,11 +72,11 @@ func GetAccessToken(appID, appSecret string) (string, error) {
 // GetWxacodeUnlimitRequest 生成小程序码请求体（与官方 getUnlimitedQRCode 文档一致）
 // 文档：https://developers.weixin.qq.com/miniprogram/dev/OpenApiDoc/qrcode-link/qr-code/getUnlimitedQRCode.html
 type GetWxacodeUnlimitRequest struct {
-	Scene     string `json:"scene"`                // 必填，最大 32 个可见字符，只支持数字、大小写英文及 !#$&'()*+,/:;=?@-._~
-	Page      string `json:"page,omitempty"`      // 可选，默认主页，根路径前不要加 /
-	CheckPath *bool  `json:"check_path,omitempty"` // 可选，默认 true，为 true 时 page 必须是已发布小程序存在的页面
+	Scene      string `json:"scene"`                 // 必填，最大 32 个可见字符，只支持数字、大小写英文及 !#$&'()*+,/:;=?@-._~
+	Page       string `json:"page,omitempty"`        // 可选，默认主页，根路径前不要加 /
+	CheckPath  *bool  `json:"check_path,omitempty"`  // 可选，默认 true，为 true 时 page 必须是已发布小程序存在的页面
 	EnvVersion string `json:"env_version,omitempty"` // 可选，release / trial / develop，默认 release
-	Width    int    `json:"width,omitempty"`      // 可选，默认 430，最小 280，最大 1280
+	Width      int    `json:"width,omitempty"`       // 可选，默认 430，最小 280，最大 1280
 }
 
 // GetWxacodeUnlimit 生成小程序码（无数量限制）。成功返回图片二进制，失败返回错误。
@@ -195,12 +197,23 @@ type WechatCode2SessionResponse struct {
 
 // Code2Session 微信code换取openid
 func Code2Session(appID, appSecret, code string) (*WechatCode2SessionResponse, error) {
-	url := fmt.Sprintf("https://api.weixin.qq.com/sns/jscode2session?appid=%s&secret=%s&js_code=%s&grant_type=authorization_code",
-		appID, appSecret, code)
+	return Code2SessionContext(context.Background(), appID, appSecret, code)
+}
 
-	resp, err := http.Get(url)
+func Code2SessionContext(ctx context.Context, appID, appSecret, code string) (*WechatCode2SessionResponse, error) {
+	query := url.Values{"appid": {appID}, "secret": {appSecret}, "js_code": {code}, "grant_type": {"authorization_code"}}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.weixin.qq.com/sns/jscode2session?"+query.Encode(), nil)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("微信登录请求无法创建")
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("微信登录服务暂不可用")
 	}
 	defer resp.Body.Close()
 

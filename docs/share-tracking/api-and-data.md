@@ -10,7 +10,7 @@
 
 小程序前缀 `/api/v1/miniprogram/tracking`。业务请求沿用既有完整签名认证，并由服务端确认昵称、持久化头像均完整；服务器注入账号，客户端字段不能指定账号/租户/销售。采集凭据以 `X-Tracking-Token` 携带，服务器仅保存其SHA256；它不能代替登录签名或访问后台查询。既有登录签名可能读取已登录时产生的认证设备值；追踪模块不新建指纹，也不把该值写入事件。历史匿名标识、同会话身份关联仍保留原事实，不按客户端标识追溯合并成某个账号。
 
-2026-12-05 起增加一种**由微信服务端验证的身份**（开关 `TRACKING_WECHAT_IDENTITY_ENABLED`，默认关闭，见下文 `POST /identity`）：未登录且未关闭访问分析的访客以微信身份主体代替设备随机标识；微信登录成功时，服务端把该主体名下最近的会话逐条写入现有的 `identity` 链接并审计（来源 `verified_wechat_login`）：只回填记录过页面浏览的会话（经按访客键索引的事件发现，不扫描会话表），最新优先、一次登录最多 100 个。它依据的是 code 换取的 openid，而不是客户端标识；客户端提交的 `anonymous_id` 以 `wx` 开头时会被丢弃重置，因此任何人都无法自行指名一个主体。已链接到其他账号的会话不改写，删除过访问数据的账号与会话不回填。已带微信主体的未登录会话不会被另一个账号的登录合并吞掉：只有该主体自己的 openid 登录才能把它归入账号，设备键会话的原有合并不受影响。回填在登录请求内同步执行：先只读检查，没有新访问就不进入写事务；最多占用 3 秒，追踪库拥堵时放弃本次回填（记 warn 日志、登录照常成功），这些访问保持匿名，下次登录再回填。
+跨设备访问关联独立于默认访问分析，且在服务器上默认关闭。只有已登录账号在隐私政策页确认用途、范围和当前版本后，服务端才保存该微信身份的授权，并向明确授权的本次安装签发授权凭据。服务端保存最近状态、授权版本和变更时刻，开启需要提交刚读取的版本戳，较早的开启请求遇到较新撤回时返回 409。授权更新由租户写事务串行。撤回后停止新的跨设备识别、事件和登录归并。重新授权开启新的访问归属标识，未归并的旧授权访问保持未归并。
 
 ### 登录与资料完整门禁（2026-11-01）
 
@@ -26,10 +26,14 @@
 - `GET /contents/:id/versions/:version`：登录且资料完整后读取已发布自有正文；不要求同意分析。版本固定，撤回拒读。正文按已持久化的body_format渲染：plain保持转义文本，rich_text仅渲染服务器允许列表清洗结果，article_v2按有序内容块渲染图文；媒体仍单独授权。此接口不承诺原业务页面的历史正文回放。
 - `POST /share-entry`（JSON scene，不把令牌置于请求URL日志）：校验不透明分享后返回公开目标route/content/version/token，不创建PV、不暴露收件人。
 - `GET /media/:id`：小程序须登录且资料完整，媒体还须属于仍可访问的已发布版本。管理端仍使用独立管理媒体接口和素材范围校验。无缓存并每次复核撤回，不接受任意外部URL代理。
-- `POST /identity`（2026-12-05）：`{code,client_instance,consent_version}`，仅未登录访客。用一个全新的 `wx.login` code 换取身份句柄 `wi1.<主体>.<到期秒>.<客户端>.<签名>`，有效期 7 天，返回 `{identity,expires_in}`。句柄由服务端专用密钥 `TRACKING_WECHAT_IDENTITY_KEY`（至少 32 字节）签名并绑定客户端实例；该密钥不得从随小程序下发的 `HMAC_KEY` 派生。主体是 openid 的 HMAC 摘要（`wx` 加 32 位十六进制），追踪库不保存 openid。微信判定 code 无效返回 400 且不可重试，微信接口不可达返回 503，先按客户端实例 8 次/分钟、再按全进程 1200 次/分钟限流，超出任一层返回 429（格式错误的请求不占用预算）；单客户端反复调用不会耗尽共享额度。已登录请求返回空句柄、不换取 code——换取 code 会刷新登录态，因此客户端只在冷启动且未登录时调用一次，不介入用户发起的登录或支付。开关关闭时返回 404，旧客户端与新客户端都退回设备标识。
+- `GET/POST /identity-consent` 使用小程序登录签名与当前有效账号。GET 查询授权状态及变更戳。开启 POST 提交 `{enabled:true,terms,revision,client_instance}`，关闭提交 `{enabled:false}`。独立条款包含 `purpose=visit_analytics`、`scope=wechat_cross_device_and_login` 及版本。`POST /identity-consent/check` 和 `/identity-consent/withdraw` 使用服务端签发且绑定安装的 `{permit,client_instance}`。撤回无需静默 `wx.login`，旧授权凭据无法撤回较新的授权批次。
+- `POST /identity` 使用 `{code,client_instance,consent_version,permit}`。取得代码前先校验安装授权，服务端换码前后均校验授权且要求微信返回的身份匹配。返回 `wi2` 签名句柄，有效期 7 天，受当前授权版本与变更戳约束。旧 `wi1`、旧条款和已撤回句柄无法用于采集。继续使用独立服务端密钥和现有限流。
+- 微信登录成功生成 token 后，可返回有效期 2 分钟的 `tracking_identity_claim`。客户端收到并保存 token 后，才用该 token 签名请求 `POST /identity-claim`，提交 `{proof}`。服务端复核账号状态、当前微信绑定及授权批次，在同一事务内归并这一批次中已记录页面浏览的会话，最多 100 个。登录失败、取消或换码失败没有可提交的归并凭据。
 - `POST /entry`：`route_key,content_id?,content_version?,client_instance,anonymous_id?,share_token?,previous_entry_token?,consent_version`。返回受限 entry_token、session_id、visitor_key、share_id、服务器确认的 content_version 及可访问状态。原业务公开详情的版本以服务端 resolver 为准，客户端后续事件及分享必须使用返回版本。非法、过期或不匹配的分享回退直接访问，内容不可访问返回 404。可选 `wechat_identity` 只用于未登录入口。句柄真实、未过期且属于本客户端时以主体代替设备标识。客户端在换取、落盘和发送前复核开关、同意与会话，冷启动入口共享最多 1.5 秒等待窗口。换账号、身份变化或超时会另开会话。单次确认查看拒绝 `wechat_identity`。
 
-业务微信登录保护持续到服务端 token 请求结束。总采集关闭时，登录照常处理且停止新增微信会话归并、归并审计和对应汇总。当前登录归并依据微信验证的 openid，前端访问分析拒绝会停止身份换取和句柄上报。跨设备关联是否可沿用默认访问分析选择，需在启用独立身份开关前确认。
+业务微信登录保护持续到服务端 token 请求结束。总采集关闭时停止新归并、关联审计和对应汇总。授权启用需要 `TRACKING_WECHAT_IDENTITY_ENABLED=true`、独立的 `TRACKING_WECHAT_IDENTITY_KEY` 和 `TRACKING_WECHAT_IDENTITY_CONSENT_VERSION`。条款变化或回退应使用新的版本号，避免复用历史授权。停用时保留服务端密钥以继续核验撤回凭据。
+
+建议保留已归并事实及审计至现行留存期限。撤回停止后续处理，同一授权批次已归并的数据仍按现存权限可见。解除既有关联会重算统计与归因，应经产品和隐私复审后独立决定。访问记录删除沿用已有授权删除流程，清除已归并事实及关联汇总并保留防重放墓碑。最新授权状态用于判定撤回和防重放，有删除墓碑的账号无法启用或归并。上线前需确认保留或解除的最终规则。
 - `POST /shares`：`route_key,content_id?,content_version?,parent_share_id?,channel,idempotency_key`。服务端确认实际分享目标，返回share_id/share_token/expiry。不推断是否发送成功。
 - `POST /events/batch`：`batch_id,events`，最多50条和64KiB，逐条accepted/duplicate/rejected。必须同时携带完整账号签名和该账号创建的 `X-Tracking-Token`；旧匿名凭据或其他账号凭据返回403，不追加事件、不改写归属。未知字段/事件/版本拒绝，永久错误不会无限重试。服务端校验绑定、发生时间、分段、视频媒体归属，客户端不能发送业务成功事实。
 

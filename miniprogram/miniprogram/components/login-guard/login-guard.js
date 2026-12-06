@@ -7,7 +7,7 @@ const parameter_1 = require("../../utils/parameter");
 const profile_validation_1 = require("../nickname-guard/profile-validation");
 // 宿主页是否公开浏览页（决定"暂不登录"的导航行为），require 避免 TS 循环依赖。
 const { isPublicBrowseRoute } = require('../../utils/profile-access');
-const { beginBusinessWechatLogin } = require('../../utils/tracking/index');
+const { beginBusinessWechatLogin, completeBusinessWechatLogin } = require('../../utils/tracking/index');
 const API_BASE_URL = 'https://api.jiadilingguang.com';
 Component({
     data: {
@@ -231,10 +231,13 @@ Component({
                 if (res.statusCode !== 200 || body.code !== 0 || !body.data?.token) {
                     throw new Error(body.msg || '登录失败');
                 }
-                wx.setStorageSync('token', body.data.token);
-                wx.setStorageSync('userInfo', { ...body.data, token: body.data.token });
+                const { tracking_identity_claim: identityClaim, ...accountData } = body.data;
+                wx.setStorageSync('token', accountData.token);
+                wx.setStorageSync('userInfo', accountData);
                 tokenRequest = undefined;
                 reservation.release();
+                if (identityClaim)
+                    completeBusinessWechatLogin(identityClaim, accountData.token);
                 await this.repeatCheck();
             }
             catch (error) {
