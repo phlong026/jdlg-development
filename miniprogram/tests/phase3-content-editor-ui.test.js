@@ -993,18 +993,18 @@ function galleryFixture(page, paths = ['/tmp/a.jpg', '/tmp/b.jpg']) {
   return images.map(image => ({ currentTarget: { dataset: { mediaId: image.media_id } } }));
 }
 
-async function openImportedGallery(count = 3, apiOverrides = {}) {
+async function openImportedGallery(count = 3, apiOverrides = {}, noteID = 'fixture-note') {
   const ids = ['fixture-image-1', 'fixture-image-2', 'fixture-image-3'].slice(0, count);
   const media = ids.slice().reverse().map(media_id => ({ media_id, kind: 'image', width: 300, height: 400 }));
   let stored = {
-    content_id: 'fixture-note', owner_id: 'fixture-owner', revision: 1, version: 0, status: 'draft',
+    content_id: noteID, owner_id: 'fixture-owner', revision: 1, version: 0, status: 'draft',
     title: '编号图片测试', body_format: 'article_v2', rights: 'authorized', source_url: 'https://example.invalid/fixture-note', media,
     cover: media.find(asset => asset.media_id === ids[0]),
     body: JSON.stringify({ schema: 1, presentation: 'gallery', blocks: ids.map(media_id => ({ kind: 'image', media_id })) }),
   };
   const runtime = loadEditor({
     workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['fixture-owner'] }),
-    getContent: async id => { assert.equal(id, 'fixture-note'); return stored; },
+    getContent: async id => { assert.equal(id, noteID); return stored; },
     listWorkbenchMedia: async () => ({ items: media }),
     downloadWorkbenchCover: async id => `/tmp/thumb-${id}.png`,
     downloadWorkbenchMedia: async id => `/tmp/${id}.png`,
@@ -1025,17 +1025,80 @@ async function openImportedGallery(count = 3, apiOverrides = {}) {
   workbench._epoch = 1;
   workbench.data.authorization = { allowed: true };
   workbench.data.authorizationLoading = false;
-  workbench.data.imports = [{ import_id: 'fixture-import', platform: 'douyin', status: 'ready', content_id: 'fixture-note' }];
+  workbench.data.imports = [{ import_id: 'fixture-import', platform: 'douyin', status: 'ready', content_id: noteID }];
   workbench.openImport({ currentTarget: { dataset: { id: 'fixture-import' } } });
-  assert.equal(runtime.navigations[0], '/pages/contentedit/contentedit?id=fixture-note');
+  assert.equal(runtime.navigations[0], `/pages/contentedit/contentedit?id=${noteID}`);
   runtime.page.onLoad({ id: new URL(runtime.navigations[0], 'https://example.invalid').searchParams.get('id') });
   await runtime.page.load();
   await new Promise(resolve => setImmediate(resolve));
   return { ...runtime, ids, stored: () => stored };
 }
 
-const galleryTap = mediaId => ({ currentTarget: { dataset: { mediaId } } });
+const galleryTap = (mediaId, occurrence = {}) => ({ currentTarget: { dataset: { mediaId, ...occurrence } } });
 const galleryChange = current => ({ detail: { current, source: 'touch' } });
+
+test('gallery P2 forwards a recovered original to the inline preview at the same index', async () => {
+  let secondAttempts = 0;
+  const { page, ids } = await openImportedGallery(3, {
+    downloadWorkbenchMedia: async id => {
+      if (id === 'fixture-image-2' && ++secondAttempts < 3) {
+        throw Object.assign(new Error('fixture timeout or expired original'), { statusCode: secondAttempts === 1 ? 504 : 410 });
+      }
+      if (id === 'fixture-image-3') throw new Error('fixture unrelated timeout');
+      return `/tmp/fresh-${id}.png`;
+    },
+  });
+  await page.saveAndPreview();
+  const second = () => page.data.presentationView.media[1];
+  const third = () => page.data.presentationView.media[2];
+  assert.equal(second().url, '');
+  assert.ok(page.data.presentationMediaErrors[second().errorKey]);
+  await page.openImage(galleryTap(ids[0]));
+  await page.onGalleryPreviewChange(galleryChange(1));
+  assert.equal(page.data.galleryImagePreview.images[1].status, 'error');
+  await page.retryGalleryPreviewImage();
+  assert.equal(page.data.galleryImagePreview.images[1].path, '/tmp/fresh-fixture-image-2.png');
+  page.handleBack();
+  assert.equal(page.data.presentationView.galleryIndex, 1);
+  assert.equal(second().url, '/tmp/fresh-fixture-image-2.png');
+  assert.equal(page.data.presentationMediaErrors[second().errorKey], undefined);
+  assert.ok(page.data.presentationMediaErrors[third().errorKey]);
+  assert.equal(page.data.previewBlocks[1].asset.local_path, second().url);
+});
+
+test('gallery ignores late originals after switching notes and reopening a failed preview', async () => {
+  for (const expired of [false, true]) {
+    let finish;
+    let attempts = 0;
+    const { page, ids } = await openImportedGallery(3, {
+      downloadWorkbenchMedia: async id => {
+        if (id !== 'fixture-image-2') return `/tmp/${id}.png`;
+        if (++attempts === 2) return new Promise((resolve, reject) => {
+          finish = () => expired ? reject(Object.assign(new Error('fixture stale response'), { statusCode: 403 })) : resolve('/tmp/previous-note.png');
+        });
+        throw new Error('fixture initial timeout');
+      },
+    });
+    await page.saveAndPreview();
+    const stale = page.openImage(galleryTap(ids[1]));
+    page.onHide();
+    const other = (await openImportedGallery(3, {
+      downloadWorkbenchMedia: async id => `/tmp/other-note-${id}.png`,
+    }, 'fixture-other-note')).page;
+    await other.saveAndPreview();
+    await page.checkWorkbenchAuthorization(page._epoch);
+    await page.openImage(galleryTap(ids[1]));
+    assert.equal(page.data.galleryImagePreview.images[1].status, 'error');
+    finish();
+    await stale;
+    page.handleBack();
+    assert.equal(other.data.presentationView.media[1].url, '/tmp/other-note-fixture-image-2.png');
+    assert.equal(page.data.presentationView.media[1].url, '');
+    assert.equal(page.data.presentationView.galleryIndex, 1);
+    assert.equal(page.data.authorization.allowed, true);
+    assert.ok(page.data.presentationMediaErrors[page.data.presentationView.media[1].errorKey]);
+  }
+});
 
 test('imported gallery preview keeps three images when only thumbnails are initially loaded', async () => {
   const { page, imagePreviews, ids } = await openImportedGallery();

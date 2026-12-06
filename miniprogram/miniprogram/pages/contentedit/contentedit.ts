@@ -498,7 +498,7 @@ Page({
   updateGalleryPreviewImage(index, path, status) {
     const preview = this.data.galleryImagePreview;
     const images = preview.images.slice();
-    images[index] = { ...images[index], path, status };
+    images[index] = { ...images[index], path, status, recovered: status === 'ready' };
     this.setData({ galleryImagePreview: { ...preview, images } });
   },
   async loadGalleryPreviewImage(index) {
@@ -547,7 +547,25 @@ Page({
     this._galleryImageSession = null;
     if (!preview || this._unloaded) return;
     this.setData({ galleryImagePreview: null });
-    if (restore) this.onContentGalleryChange({ detail: { current: preview.index } });
+    if (restore) this.restoreInlineGallery(preview);
+  },
+  restoreInlineGallery(preview) {
+    const recovered = new Map(preview.images.filter(image => image.recovered).map(image => [image.mediaID, image.path]));
+    if (!recovered.size) return this.onContentGalleryChange({ detail: { current: preview.index } });
+
+    const withRecoveredPath = asset => {
+      const path = recovered.get(asset.media_id);
+      return path ? { ...asset, local_path: path, url: path, preview_error: '' } : asset;
+    };
+    const previewBlocks = this.data.previewBlocks.map(block => recovered.has(block.media_id)
+      ? { ...block, asset: withRecoveredPath(block.asset || { media_id: block.media_id, kind: block.kind }) } : block);
+    const previewCover = this.data.previewCover && withRecoveredPath(this.data.previewCover);
+    const view = this.data.presentationView;
+    const presentationMediaErrors = { ...this.data.presentationMediaErrors };
+    for (const image of view.media) {
+      if (recovered.has(image.media_id)) delete presentationMediaErrors[image.errorKey];
+    }
+    this.rebuildPreviewPresentation(presentationSourceMedia(view).map(withRecoveredPath), preview.index, { previewBlocks, previewCover, presentationMediaErrors });
   },
   beginGalleryDrag(event) {
     const mediaID = String(event.currentTarget.dataset.mediaId || '');
@@ -2318,14 +2336,14 @@ Page({
     }
     if (mediaID) return this.retryPreviewMedia({ currentTarget: { dataset: { mediaId: mediaID } } });
   },
-  rebuildPreviewPresentation(sourceMedia, galleryIndex) {
+  rebuildPreviewPresentation(sourceMedia, galleryIndex, updates = {}) {
     if (!this.data.preview || !this.data.presentationView) return;
     const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : { windowWidth: this.editorWidth() + 64 };
     const previewContent = this.data.preview.content || {};
     const presentationContent = this.data.presentationView.poster ? { ...previewContent, cover: { ...(previewContent.cover || {}), url: this.data.presentationView.poster } } : previewContent;
     const media = this.data.previewLayoutReadOnly ? mergeAssets(articlePreviewMedia(this._previewLayoutMedia || []), sourceMedia) : sourceMedia;
     const presentationView = contentPresentation().buildContentPresentation(presentationContent, media, windowInfo, { prefix: 'contentedit-preview', galleryIndex, descriptionExpanded: !!this.data.presentationView.descriptionExpanded });
-    this.setData({ presentationView, presentationMediaErrors: presentationErrors(presentationView, media) });
+    this.setData({ ...updates, presentationView, presentationMediaErrors: { ...updates.presentationMediaErrors, ...presentationErrors(presentationView, media) } });
   },
   onContentGalleryChange(event) {
     if (!this.data.presentationView) return;
