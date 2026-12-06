@@ -104,6 +104,33 @@ test('native customer view renders upgraded image and video blocks', { skip: !av
   assert.ok(rendered.indexOf('/tmp/old-image.png') < rendered.indexOf('/tmp/old-video.mp4'), 'media stays in body-block order');
 });
 
+test('native customer view renders comments, the comment bar and the composer for link recipients only', { skip: !available }, () => {
+  const result = compile('./pages/projectnoteview/projectnoteview.wxml');
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const context = { window: {}, console };
+  vm.createContext(context);
+  vm.runInContext(result.stdout, context);
+  const render = extra => JSON.stringify(context.$gwx('./pages/projectnoteview/projectnoteview.wxml')(Object.assign({
+    __profileAccessMounted: true, loading: false, loginRequired: false, error: '', memberMode: false, canReturnToEditor: false, shareReady: true,
+    view: { project: { name: '示例项目' }, share: { share_id: 'share-one' }, version: { version_id: 'version-one', title: '升级方案', revision: 2, body_format: 'plain', body: '正文' }, like_count: 3, liked: true },
+    articleBlocks: [], media: [], mediaGroups: [], attachments: [], busy: false,
+    feedbackRows: [
+      { feedback_id: 'f1', text: '二层希望加一个衣帽间', satisfaction_label: '基本满意，需要调整', resolution_reply: '已按衣帽间调整，见第 4 张图。', author_name: '王先生', author_avatar: 'https://public.example/wang.png', author_initial: '王', comment_time: '12-06 20:41' },
+      { feedback_id: 'f2', text: '楼梯扶手想换成木色的', satisfaction_label: '', resolution_reply: '', author_name: '微信用户', author_avatar: '', author_initial: '微', comment_time: '12-06 20:52' },
+    ],
+    satisfactionOptions: [{ value: 'very_satisfied', label: '非常满意' }, { value: 'needs_adjustment', label: '需要调整' }, { value: 'unsatisfied', label: '不太满意' }], satisfaction: 'needs_adjustment',
+    feedbackText: '主卧往北缩一点', commentComposerOpen: true, composerKeyboardHeight: 300,
+  }, extra)));
+  const recipient = render({});
+  for (const text of ['评论 2', '王先生', 'https://public.example/wang.png', '12-06 20:41', '基本满意，需要调整', '设计师回复：', '已按衣帽间调整，见第 4 张图。', '微信用户', '主卧往北缩一点', '赞 3', '♥', '写评论', '发送评论', 'composer-pill is-active', 'transform:translateY(-300px)', 'padding-bottom:16rpx']) {
+    assert.ok(recipient.includes(text), text);
+  }
+  const sender = render({ canReturnToEditor: true, commentComposerOpen: false });
+  assert.match(sender, /发给客户/);
+  for (const text of ['comment-dock', '说点什么', '写评论', '评论 2', 'comment-avatar']) assert.ok(!sender.includes(text), 'sender preview must not contain ' + text);
+  assert.doesNotMatch(render({ memberMode: true, shareReady: false, commentComposerOpen: false }), /comment-dock|comment-avatar/);
+});
+
 test('native plain PDF preview renders one open action without an unavailable duplicate', { skip: !available }, () => {
   const result = compile('./pages/projectnotes/projectnotes.wxml');
   assert.equal(result.status, 0, result.stderr || result.stdout);

@@ -1272,7 +1272,7 @@ for (const extension of ['js', 'ts']) {
     assert.equal(page.data.view.feedbacks[0].feedback_id, 'feedback-retry');
     assert.equal(page.data.busy, false);
     assert.equal(page._busyOwner, null);
-    assert.match(page.data.notice, /反馈已提交/);
+    assert.match(page.data.notice, /评论已发送/);
   });
 }
 
@@ -2542,10 +2542,10 @@ test('changing satisfaction creates a different feedback retry while preserving 
   const page = pageHarness('projectnoteview', { mutationKey: () => 'key-' + ++key, addSharedProjectNoteFeedback: async (...args) => { calls.push(args); throw new Error('网络中断'); } });
   page.onLoad({ pns: 'opaque-private-token' }); page._accountToken = 'session-token'; page._epoch = 1;
   page.setData({ view: { share: { share_id: 's' }, version: { version_id: 'v' } }, feedbackText: '请调整厨房' });
-  page.setSatisfaction({ detail: { value: 'needs_adjustment' } });
+  page.pickSatisfaction({ currentTarget: { dataset: { value: 'needs_adjustment' } } });
   await page.submitFeedback(); await page.submitFeedback();
   assert.equal(calls[0][3], 'needs_adjustment'); assert.equal(calls[0][2], calls[1][2]);
-  page.setSatisfaction({ detail: { value: 'unsatisfied' } });
+  page.pickSatisfaction({ currentTarget: { dataset: { value: 'unsatisfied' } } });
   await page.submitFeedback();
   assert.equal(calls[2][3], 'unsatisfied'); assert.notEqual(calls[0][2], calls[2][2]);
 });
@@ -2622,6 +2622,169 @@ test('shared project note like sends the toggle for the displayed version in bot
     assert.deepEqual(plain(calls[0].options.data), { active: true, idempotency_key: 'like-key', version_id: 'displayed-version', actor_id: 7, operation_id: 'attempt-one' }, extension);
     assert.deepEqual(plain(calls[1].options.data), { active: false, idempotency_key: 'unlike-key', version_id: 'displayed-version' }, extension);
   }
+});
+
+// ---------- 客户阅读页的评论区和赞 ----------
+const sharedNoteView = (extra = {}) => Object.assign({ project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '一层平面方案说明', body_format: 'plain', body: '正文', media: [] }, feedbacks: [], resolutions: [], like_count: 0, liked: false }, extra);
+const sharedNoteReader = (api = {}, wxOverrides = {}, extension = 'js', options = { pns: 'live-share-token' }) => {
+  const page = pageHarness('projectnoteview', Object.assign({ mutationKey: () => 'mutation-key' }, api), wxOverrides, extension);
+  page.onLoad(options);
+  return page;
+};
+const localMinute = value => { const at = new Date(value), pad = number => String(number).padStart(2, '0'); return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`; };
+
+test('comment rows carry the author, the time, the satisfaction and the designer reply', async () => {
+  for (const extension of ['js', 'ts']) {
+    const page = sharedNoteReader({ getSharedProjectNote: async () => sharedNoteView({
+      feedbacks: [
+        { feedback_id: 'f1', text: '二层希望加一个衣帽间', satisfaction: 'needs_adjustment', created_at: '2026-12-06T12:41:00Z', actor_id: 102, author: { nickname: '王先生', avatar: 'https://public.example/wang.png' } },
+        { feedback_id: 'f2', text: '整体很喜欢', satisfaction: 'very_satisfied', created_at: '2026-12-06T12:45:00Z', actor_id: 102, author: { nickname: ' 王先生 ' } },
+        { feedback_id: 'f3', text: '楼梯扶手想换成木色的', created_at: '2026-12-06T12:52:00Z', actor_id: 101 },
+      ],
+      resolutions: [{ resolution_id: 'r1', feedback_id: 'f1', reply: '已按衣帽间调整，见第 4 张图。' }],
+    }) }, {}, extension);
+    await page.onShow();
+    const rows = plain(page.data.feedbackRows);
+    assert.deepEqual(rows.map(row => [row.author_name, row.author_avatar, row.author_initial]), [['王先生', 'https://public.example/wang.png', '王'], ['王先生', '', '王'], ['微信用户', '', '微']], extension);
+    assert.deepEqual(rows.map(row => row.comment_time), ['2026-12-06T12:41:00Z', '2026-12-06T12:45:00Z', '2026-12-06T12:52:00Z'].map(localMinute), extension);
+    assert.deepEqual(rows.map(row => [row.satisfaction_label, row.resolution_reply]), [['基本满意，需要调整', '已按衣帽间调整，见第 4 张图。'], ['非常满意', ''], ['', '']], extension);
+  }
+});
+
+test('the comment composer opens from the bottom bar and sends a comment without a satisfaction', async () => {
+  for (const extension of ['js', 'ts']) {
+    const calls = [];
+    const page = sharedNoteReader({
+      getSharedProjectNote: async () => sharedNoteView(),
+      addSharedProjectNoteFeedback: async (...args) => { calls.push(args); return { feedback_id: 'comment-new', version_id: args[4], text: args[1], author: { nickname: '张女士' } }; },
+    }, {}, extension);
+    await page.onShow();
+    assert.equal(page.data.commentComposerOpen, false, extension);
+    page.openCommentComposer();
+    assert.equal(page.data.commentComposerOpen, true, extension);
+    page.setFeedbackText({ detail: { value: '主卧往北缩一点，留出衣帽间的位置可以吗？' } });
+    await page.submitFeedback();
+    assert.equal(calls.length, 1, extension);
+    assert.equal(calls[0][0], 'live-share-token', extension);
+    assert.equal(calls[0][3], '', extension);
+    assert.equal(calls[0][4], 'version-one', extension);
+    assert.equal(plain(calls[0][5]).actor_id, 101, extension);
+    assert.equal(typeof calls[0][5].operation_id, 'string', extension);
+    assert.equal(page.data.commentComposerOpen, false, extension);
+    assert.equal(page.data.feedbackText, '', extension);
+    assert.match(page.data.notice, /评论已发送/, extension);
+    assert.equal(page.data.view.feedbacks.length, 1, extension);
+    assert.equal(page.data.feedbackRows[0].author_name, '张女士', extension);
+    page.openCommentComposer();
+    page.closeCommentComposer();
+    assert.equal(page.data.commentComposerOpen, false, extension);
+  }
+});
+
+test('satisfaction pills are optional and tapping the chosen one again clears it', () => {
+  const page = sharedNoteReader();
+  page.pickSatisfaction({ currentTarget: { dataset: { value: 'needs_adjustment' } } });
+  assert.equal(page.data.satisfaction, 'needs_adjustment');
+  page.pickSatisfaction({ currentTarget: { dataset: { value: 'made-up' } } });
+  assert.equal(page.data.satisfaction, 'needs_adjustment');
+  page.pickSatisfaction({ currentTarget: { dataset: { value: 'needs_adjustment' } } });
+  assert.equal(page.data.satisfaction, '');
+  assert.deepEqual(plain(page.data.satisfactionOptions).map(option => option.label), ['非常满意', '需要调整', '不太满意']);
+});
+
+test('the like button follows the state returned by the server', async () => {
+  for (const extension of ['js', 'ts']) {
+    const calls = [];
+    let count = 2, sequence = 0;
+    const page = sharedNoteReader({ mutationKey: scope => scope + '-' + ++sequence, setSharedProjectNoteLike: async (...args) => { calls.push(args); count += args[1] ? 1 : -1; return { active: args[1], count }; } }, {}, extension);
+    page.setData({ view: sharedNoteView({ like_count: 2 }) });
+    await page.toggleLike();
+    assert.equal(page.data.view.liked, true, extension);
+    assert.equal(page.data.view.like_count, 3, extension);
+    assert.equal(page.data.likeBusy, false, extension);
+    await page.toggleLike();
+    assert.equal(page.data.view.liked, false, extension);
+    assert.equal(page.data.view.like_count, 2, extension);
+    assert.deepEqual(calls.map(call => [call[0], call[1], call[3]]), [['live-share-token', true, 'version-one'], ['live-share-token', false, 'version-one']], extension);
+    assert.equal(plain(calls[0][4]).actor_id, 101, extension);
+    assert.deepEqual(calls.map(call => call[2]), ['project-note-like-1', 'project-note-like-2'], extension);
+  }
+});
+
+test('a failed like keeps the shown state and only shows a light toast', async () => {
+  const toasts = [];
+  const page = sharedNoteReader({ setSharedProjectNoteLike: async () => { throw Object.assign(new Error('网络中断'), { statusCode: 503 }); } }, { showToast: options => toasts.push(options.title) });
+  page.setData({ view: sharedNoteView({ like_count: 2 }) });
+  await page.toggleLike();
+  assert.equal(page.data.view.liked, false);
+  assert.equal(page.data.view.like_count, 2);
+  assert.equal(page.data.likeBusy, false);
+  assert.equal(page.data.notice, '');
+  assert.deepEqual(toasts, ['网络异常，请重试']);
+});
+
+test('a like rejected by a newer version reloads the shown state instead of toasting', async () => {
+  const toasts = [];
+  let server = { like_count: 2, liked: false };
+  const page = sharedNoteReader({
+    getSharedProjectNote: async () => sharedNoteView(server),
+    setSharedProjectNoteLike: async () => { server = { like_count: 5, liked: true }; throw Object.assign(new Error('方案版本已更新，请重新打开后再点赞'), { statusCode: 409 }); },
+  }, { showToast: options => toasts.push(options.title) });
+  await page.onShow();
+  await page.toggleLike();
+  assert.equal(page.data.view.liked, true);
+  assert.equal(page.data.view.like_count, 5);
+  assert.equal(page.data.likeBusy, false);
+  assert.deepEqual(toasts, []);
+});
+
+test('a like that finishes after returning to the foreground still lands', async () => {
+  let finish, server = { like_count: 2, liked: false };
+  const page = sharedNoteReader({ getSharedProjectNote: async () => sharedNoteView(server), setSharedProjectNoteLike: () => new Promise(resolve => { finish = resolve; }) });
+  await page.onShow();
+  const pending = page.toggleLike();
+  assert.equal(page.data.likeBusy, true);
+  page.onHide();
+  assert.equal(page.data.likeBusy, false);
+  server = { like_count: 3, liked: true };
+  await page.onShow();
+  finish({ active: true, count: 3 });
+  await pending;
+  assert.equal(page.data.view.liked, true);
+  assert.equal(page.data.view.like_count, 3);
+  assert.equal(page.data.likeBusy, false);
+});
+
+test('project members and the sender preview get no comment bar', async () => {
+  const calls = [];
+  for (const options of [{ project_id: 'project-one', version_id: 'version-one' }, { pns: 'own-share-token' }]) {
+    const page = sharedNoteReader({ setSharedProjectNoteLike: async (...args) => { calls.push(args); return { active: true, count: 1 }; } }, { getStorageSync: key => key === 'token' ? 'session-token' : key === 'userInfo' ? { id: 7 } : '' }, 'js', options);
+    page._accountToken = 'session-token'; page._accessVerified = true;
+    page.setData({ view: sharedNoteView({ like_count: 4 }), memberMode: 'project_id' in options, canReturnToEditor: 'pns' in options });
+    page.openCommentComposer();
+    await page.toggleLike();
+    assert.equal(page.data.commentComposerOpen, false);
+    assert.equal(page.data.view.like_count, 4);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('the reading page shows comments, the comment bar and the composer only for link recipients', () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectnoteview/projectnoteview.wxml'), 'utf8');
+  assert.match(template, /class="section-title">评论 \{\{feedbackRows.length\}\}<\/text>/);
+  assert.doesNotMatch(template, /反馈给设计师|radio-group|setSatisfaction|提交反馈/);
+  const commentsPosition = template.indexOf('评论 {{feedbackRows.length}}');
+  assert.match(template.slice(template.lastIndexOf('<view', commentsPosition), commentsPosition), /wx:if="\{\{!memberMode && !canReturnToEditor\}\}" class="card comments-card"/);
+  assert.match(template, /wx:elif="\{\{view && !memberMode && !canReturnToEditor\}\}" class="comment-dock"/);
+  const dock = template.slice(template.indexOf('class="comment-dock"'), template.indexOf('composer-mask'));
+  assert.match(dock, /bindtap="openCommentComposer"/);
+  assert.match(dock, /bindtap="toggleLike"/);
+  assert.match(dock, /赞 \{\{view\.like_count\}\}/);
+  assert.match(template, /<textarea[^>]*bindinput="setFeedbackText"[^>]*maxlength="500"/);
+  assert.match(template, /data-value="\{\{item\.value\}\}" bindtap="pickSatisfaction">\{\{item\.label\}\}/);
+  assert.match(template, /bindtap="submitFeedback"[^>]*disabled="\{\{busy \|\| !feedbackText\}\}">发送评论/);
+  assert.match(template, /bindtap="closeCommentComposer">关闭/);
+  assert.match(template, /wx:if="\{\{shareReady && canReturnToEditor\}\}" class="share-dock share-dock-split"><button class="secondary" bindtap="returnToEditor">返回编辑<\/button><button class="primary" open-type="share">发给客户<\/button>/);
 });
 
 test('copy selects the new draft while delete clears only the selected draft after confirmation', async () => {
@@ -2882,7 +3045,7 @@ test('same-account feedback 409 keeps input typed while waiting and waits for re
   page.setData({ view, feedbackText: '第一版意见', satisfaction: 'needs_adjustment' });
   const pending = page.submitFeedback();
   page.setFeedbackText({ detail: { value: '等待时修改的意见' } });
-  page.setSatisfaction({ detail: { value: 'unsatisfied' } });
+  page.pickSatisfaction({ currentTarget: { dataset: { value: 'unsatisfied' } } });
   finishFeedback({ feedback_id: 'late-feedback', version_id: 'version-one' }); await pending;
   assert.equal(page.data.feedbackText, '等待时修改的意见');
   assert.equal(page.data.satisfaction, 'unsatisfied');
@@ -3783,7 +3946,7 @@ test('private reader template uses native branches for view, rich text, truncati
   assert.match(document, /format === 'rich_text'/);
   assert.match(document, /nodes="\{\{body\}\}"/);
   assert.match(document, />\{\{body\}\}<\/text>/);
-  assert.match(template, /wx:if="\{\{view\.activity_truncated\}\}"[^>]*>[^<]*最近 50 条记录/);
+  assert.match(template, /wx:if="\{\{view\.activity_truncated\}\}"[^>]*>[^<]*最近 50 条评论/);
   assert.match(template, /wx:if="\{\{!memberMode && !canReturnToEditor && \(canConfirm \|\| confirmed\)\}\}"\s+class="card confirm"/);
   assert.match(template, /disabled="\{\{busy \|\| confirmed\}\}"/);
 });
@@ -4007,7 +4170,7 @@ test('old feedback 409 revalidation cannot overwrite a newer same-account attemp
   assert.equal(page.data.view.feedbacks[0].feedback_id, 'feedback-new');
   assert.equal(page.data.feedbackText, '');
   assert.equal(page.data.busy, false);
-  assert.match(page.data.notice, /反馈已提交/);
+  assert.match(page.data.notice, /评论已发送/);
 });
 
 test('cross-account feedback 409 discards revalidation without writing old input', async () => {
@@ -4190,7 +4353,7 @@ test('late video refresh cannot erase a feedback that succeeds while its ticket 
   assert.equal(page.data.view.feedbacks[0].feedback_id, 'feedback-live');
   assert.equal(page.data.feedbackRows[0].feedback_id, 'feedback-live');
   assert.equal(page.data.busy, false);
-  assert.match(page.data.notice, /反馈已提交/);
+  assert.match(page.data.notice, /评论已发送/);
 
   finishVideo({ url: '/tmp/new-ticket', expires_at: '2026-12-06T08:00:00Z' });
   await pendingRefresh;
@@ -4199,7 +4362,7 @@ test('late video refresh cannot erase a feedback that succeeds while its ticket 
   assert.equal(page.data.feedbackRows[0].feedback_id, 'feedback-live');
   assert.equal(page.data.media[0].local_path, '/tmp/new-ticket');
   assert.equal(page.data.busy, false);
-  assert.match(page.data.notice, /反馈已提交/);
+  assert.match(page.data.notice, /评论已发送/);
 });
 
 for (const extension of ['js', 'ts']) {
@@ -4238,7 +4401,7 @@ for (const extension of ['js', 'ts']) {
       assert.equal(kind === 'feedback' ? page.data.view.feedbacks[0].feedback_id : page.data.view.confirmation.confirmation_id, kind === 'feedback' ? 'feedback-live' : 'confirmation-live');
       assert.equal(kind === 'feedback' ? page.data.view.confirmation : page.data.view.feedbacks.length, kind === 'feedback' ? undefined : 0);
       assert.equal(page.data.confirmed, kind === 'confirmation');
-      assert.match(page.data.notice, kind === 'feedback' ? /反馈已提交/ : /已确认当前固定版本/);
+      assert.match(page.data.notice, kind === 'feedback' ? /评论已发送/ : /已确认当前固定版本/);
     };
     await scenario('feedback');
     await scenario('confirmation');
@@ -4326,7 +4489,7 @@ for (const extension of ['js', 'ts']) {
         : { confirmation_id: 'confirmation-old', version_id: 'version-one', identity: oldInteraction.identity });
       await oldOperation;
       assert.equal(page.data.busy, true);
-      assert.doesNotMatch(page.data.notice, oldKind === 'feedback' ? /反馈已提交/ : /已确认当前固定版本/);
+      assert.doesNotMatch(page.data.notice, oldKind === 'feedback' ? /评论已发送/ : /已确认当前固定版本/);
       newInteraction.resolve(oldKind === 'feedback'
         ? { confirmation_id: 'confirmation-new', version_id: 'version-one', identity: newInteraction.identity }
         : { feedback_id: 'feedback-new', version_id: 'version-one', text: newInteraction.text, identity: newInteraction.identity });
@@ -4336,7 +4499,7 @@ for (const extension of ['js', 'ts']) {
         ? page.data.view.confirmation.confirmation_id
         : page.data.view.feedbacks[0].feedback_id,
       oldKind === 'feedback' ? 'confirmation-new' : 'feedback-new');
-      assert.match(page.data.notice, oldKind === 'feedback' ? /已确认当前固定版本/ : /反馈已提交/);
+      assert.match(page.data.notice, oldKind === 'feedback' ? /已确认当前固定版本/ : /评论已发送/);
     };
     await scenario('feedback');
     await scenario('confirmation');
@@ -4378,7 +4541,7 @@ for (const extension of ['js', 'ts']) {
       assert.equal(page.data.confirmed, true);
       assert.equal(page.data.media[0].local_path, '/tmp/new-ticket');
       assert.equal(page.data.busy, false);
-      assert.match(page.data.notice, firstKind === 'feedback' ? /已确认当前固定版本/ : /反馈已提交/);
+      assert.match(page.data.notice, firstKind === 'feedback' ? /已确认当前固定版本/ : /评论已发送/);
     };
     await scenario('feedback');
     await scenario('confirmation');
@@ -4633,7 +4796,7 @@ test('private reader joins designer resolution replies onto feedback without ren
 
   const template = fs.readFileSync(path.join(root, 'pages/projectnoteview/projectnoteview.wxml'), 'utf8');
   assert.match(template, /wx:for="\{\{feedbackRows\}\}"/);
-  assert.match(template, /设计师处理说明：\{\{item\.resolution_reply\}\}/);
+  assert.match(template, /设计师回复：<\/text><text>\{\{item\.resolution_reply\}\}/);
   assert.doesNotMatch(template, /\{\{item\.(?:feedback_id|resolution_id)\}\}/);
 });
 
@@ -7367,7 +7530,7 @@ test('private preview uses the approved send-preview shell without changing coll
   assert.match(template, /再次编辑不会改变已发送内容/);
   assert.match(template, /bindtap="returnToEditor"/);
   assert.match(template, /open-type="share"[^>]*>发给客户</);
-  assert.match(template, /class="card feedback-card"/);
+  assert.match(template, /class="card comments-card"/);
   assert.match(template, /class="card confirm"/);
 });
 
@@ -7385,14 +7548,14 @@ test('private preview shows return-to-edit only to the real sharer', async () =>
 test('sender preview hides recipient collaboration panels while recipients keep them', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectnoteview/projectnoteview.wxml'), 'utf8');
   assert.match(template, /title="\{\{canReturnToEditor \? '发送预览' : '方案详情'\}\}"/);
-  for (const label of ['阅读回执', '下载当前固定版本', '反馈给设计师', '此版本完整协作记录', '方案版本确认']) {
+  for (const label of ['阅读回执', '下载当前固定版本', '评论 {{feedbackRows.length}}', '此版本完整协作记录', '方案版本确认']) {
     const position = template.indexOf(label);
     assert.notEqual(position, -1, `missing recipient panel: ${label}`);
     const openingView = template.lastIndexOf('<view', position);
     assert.match(template.slice(openingView, position), /wx:if="\{\{!memberMode && !canReturnToEditor/);
   }
   assert.match(template, /<text wx:if="\{\{!canReturnToEditor\}\}" class="footer">/);
-  assert.match(template, /wx:if="\{\{canReturnToEditor\}\}" class="secondary" bindtap="returnToEditor">返回编辑/);
+  assert.match(template, /wx:if="\{\{shareReady && canReturnToEditor\}\}" class="share-dock share-dock-split"><button class="secondary" bindtap="returnToEditor">返回编辑/);
   assert.match(template, /open-type="share">发给客户/);
 });
 
