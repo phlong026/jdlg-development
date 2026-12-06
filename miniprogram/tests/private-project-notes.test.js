@@ -6399,7 +6399,8 @@ test('project note editor follows the approved document canvas and compact attac
   assert.match(editorView, /class="attachment-tile/);
   assert.match(editorView, /class="attachment-add"[^>]+bindtap="chooseNoteMedia"/);
   assert.match(editorView, /class="editor-tools"/);
-  assert.match(editorView, /<mini-icon name="image"[^>]*\/>\s*<text>\+ 图片\/视频\/文件<\/text>/);
+  assert.match(editorView, /<mini-icon name="image"[^>]*\/>\s*<text>\+ 图片\/MP4视频\/文件<\/text>/);
+  assert.doesNotMatch(editorView, /MOV|支持.*视频格式/);
   assert.match(editorView, /<mini-icon name="edit"[^>]*\/>\s*<text>AI辅助<\/text>/);
   assert.doesNotMatch(editorView, />笔记标题<|>方案内容<|>方案素材</);
 });

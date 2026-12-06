@@ -43,7 +43,7 @@ test('chat record entries pass the selected media kind and extension allowlist',
   for (const [choice, method, expected] of [
     [0, 'chooseMedia', { mediaType: ['image', 'video'], sourceType: ['album', 'camera'] }],
     [2, 'chooseMessageFile', { type: 'image', extension: ['jpg', 'jpeg', 'png', 'webp', 'gif'] }],
-    [3, 'chooseMessageFile', { type: 'video', extension: ['mp4', 'mov'] }],
+    [3, 'chooseMessageFile', { type: 'video', extension: ['mp4'] }],
     [4, 'chooseMessageFile', { type: 'file', extension: ['pdf', 'docx', 'pptx'] }],
   ]) {
     const { native, picker } = loadPicker({ showActionSheet: options => actions.push(options.itemList) });
@@ -177,6 +177,65 @@ test('note copy follows the unsaved draft format in paired plain cases', async (
   assert.equal(page.data.note.body_format, 'plain');
   assert.equal(page.data.noteStructuredEdited, true);
   assert.deepEqual(copied, ['报价\n\n[120, 240]', '报价\n\n庭院方案\n\n主花园保留海棠']);
+});
+
+test('video uploads accept only MP4 in dedicated and composite entry paths', async () => {
+  const picker = require(path.join(root, 'utils/project-note-upload-picker.js'));
+  const uploadName = [];
+  const pageFor = (wxOverrides = {}) => pageHarness({
+    uploadProjectNoteMedia: async (_projectID, filePath, originalName) => {
+      uploadName.push(originalName);
+      return { media_id: 'video-one', kind: 'video', mime: 'video/mp4', title: originalName };
+    },
+  }, wxOverrides);
+
+  const rejectedPage = pageFor();
+  rejectedPage._visible = true; rejectedPage._token = 'session-token'; rejectedPage._epoch = 1;
+  rejectedPage.setData({ selectedProject: { project_id: 'project-one' } });
+  const source = { tempFilePath: '/tmp/wxfile://no-suffix', fileType: 'video', entry: 'video', name: '../聊天记录/施工现场.mov', size: 1024 };
+  await rejectedPage.uploadNoteMedia([source]);
+  assert.deepEqual(uploadName, []);
+  assert.equal(rejectedPage.data.error, '视频仅支持 MP4，MOV 及其他格式请先转换。');
+
+  for (const file of [
+    { tempFilePath: '/tmp/album-video.mov', fileType: 'video', entry: 'album', size: 1024 },
+  ]) {
+    const rejected = pageFor();
+    rejected._visible = true; rejected._token = 'session-token'; rejected._epoch = 1;
+    rejected.setData({ selectedProject: { project_id: 'project-one' } });
+    await rejected.uploadNoteMedia([file]);
+    assert.equal(uploadName.length, 0);
+    assert.equal(rejected.data.error, '视频仅支持 MP4，MOV 及其他格式请先转换。');
+  }
+
+  for (const throughComposite of [false, true]) {
+    const sheets = [];
+    const native = {
+      showActionSheet: options => {
+        sheets.push(options.itemList);
+        options.success({ tapIndex: 2 });
+      },
+      chooseMessageFile: options => options.success({
+        tempFiles: [{ path: '/tmp/wxfile://no-suffix', type: 'video', name: '../聊天记录/施工现场.mp4', size: 1024 }],
+      }),
+    };
+    const acceptedPage = throughComposite ? pageFor(native) : pageFor();
+    acceptedPage._visible = true; acceptedPage._token = 'session-token'; acceptedPage._epoch = 1;
+    acceptedPage.setData({ selectedProject: { project_id: 'project-one' }, note: { note_id: 'note-one', revision: 1 } });
+    if (!throughComposite) {
+      await picker.pickProjectNoteUpload(native, 3, () => true, files => acceptedPage.uploadNoteMedia(files), error => {
+        if (error) throw error;
+      });
+      await new Promise(resolve => setImmediate(resolve));
+    } else {
+      await acceptedPage.chooseNoteMedia();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    assert.deepEqual(uploadName, ['施工现场.mp4']);
+    assert.equal(acceptedPage.data.noteMedia[0].mime, 'video/mp4');
+    if (throughComposite) assert.equal(JSON.stringify(sheets), JSON.stringify([['拍摄或相册', '微信聊天图片', '微信聊天视频（MP4）', '微信聊天文件']]));
+    uploadName.length = 0;
+  }
 });
 
 test('chat callbacks are judged by entry, returned type and safe basename', async () => {
