@@ -2612,6 +2612,18 @@ test('project metadata PATCH and feedback satisfaction use the signed private co
   assert.equal(calls[1].options.data.version_id, 'displayed-version');
 });
 
+test('shared project note like sends the toggle for the displayed version in both api artifacts', async () => {
+  for (const extension of ['ts', 'js']) {
+    const { api, calls } = loadAPI({}, extension);
+    await api.setSharedProjectNoteLike('opaque-token', true, 'like-key', 'displayed-version', { actor_id: 7, operation_id: 'attempt-one' });
+    await api.setSharedProjectNoteLike('opaque-token', false, 'unlike-key', 'displayed-version');
+    assert.equal(calls[0].options.method, 'POST', extension);
+    assert.equal(calls[0].options.header.signedPath, '/api/v1/miniprogram/project-notes/shared/opaque-token/like', extension);
+    assert.deepEqual(plain(calls[0].options.data), { active: true, idempotency_key: 'like-key', version_id: 'displayed-version', actor_id: 7, operation_id: 'attempt-one' }, extension);
+    assert.deepEqual(plain(calls[1].options.data), { active: false, idempotency_key: 'unlike-key', version_id: 'displayed-version' }, extension);
+  }
+});
+
 test('copy selects the new draft while delete clears only the selected draft after confirmation', async () => {
   const calls = [], project = { project_id: 'p' };
   let notes = [{ note_id: 'n', revision: 3, title: '原方案', body: '正文', body_format: 'plain' }];
