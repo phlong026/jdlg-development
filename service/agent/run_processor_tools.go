@@ -67,9 +67,27 @@ func (x *runProcessorExecution) validNewToolCalls() bool {
 			seen[call.CallID] || call.Started || call.ChildTaskNo != "" || !responsesValidArguments(string(call.Arguments), schema) {
 			return false
 		}
+		if x.state.Version == 2 {
+			allowed := x.stateAttachmentIDs()
+			args, err := parseImageToolArguments(call.Arguments, ToolInvocation{AttachmentIDs: allowed, SourceArtifactID: x.state.SourceArtifactID})
+			if err != nil {
+				return false
+			}
+			if !args.matchesFrozenTarget(x.state.Intent, frozenReferenceSubset(x.state.Intent, allowed)) {
+				return false
+			}
+		}
 		seen[call.CallID] = true
 	}
 	return true
+}
+
+func (x *runProcessorExecution) stateAttachmentIDs() []string {
+	ids := make([]string, 0, len(x.state.Attachments))
+	for _, ref := range x.state.Attachments {
+		ids = append(ids, ref.ID)
+	}
+	return ids
 }
 
 // Provider call IDs never become public step keys or idempotency keys. The
@@ -147,7 +165,8 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	claim.Run.ContextCiphertext = ""
 	invocation := ToolInvocation{Claim: claim, ExecutionID: *step.ToolCallID,
 		Call:        ToolCall{CallID: call.CallID, Name: call.Name, OutputItemID: call.OutputItemID, Arguments: append(json.RawMessage(nil), call.Arguments...)},
-		ChildTaskNo: call.ChildTaskNo, AttachmentIDs: ids, SourceArtifactID: x.state.SourceArtifactID, CancelRequested: x.lease.userCancel.Load()}
+		ChildTaskNo: call.ChildTaskNo, AttachmentIDs: ids, SourceArtifactID: x.state.SourceArtifactID,
+		FrozenTarget: x.state.Intent, FrozenExecution: x.state.Version == 2, CancelRequested: x.lease.userCancel.Load()}
 	// Once cancellation is already known, allow the runtime to reconcile/cancel
 	// its actual child. Cancelling this operation immediately would strand it.
 	ctx, stop := x.lease.operation(!invocation.CancelRequested, 30*time.Second)

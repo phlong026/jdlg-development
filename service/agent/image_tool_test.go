@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"unicode/utf8"
 
@@ -129,10 +130,15 @@ type imageToolDrawFake struct {
 	createCalls, newTasks, cancelCalls int
 	loseReply                          bool
 	status                             string
+	mu                                 *sync.Mutex
 	last                               component.AIDrawCreateInput
 }
 
 func (f *imageToolDrawFake) GetOwned(context.Context, int64, string) (*model.AIDrawTask, error) {
+	if f.mu != nil {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+	}
 	if f.getErr != nil {
 		return nil, f.getErr
 	}
@@ -141,7 +147,12 @@ func (f *imageToolDrawFake) GetOwned(context.Context, int64, string) (*model.AID
 	}
 	return f.child, nil
 }
+
 func (f *imageToolDrawFake) Create(_ context.Context, in component.AIDrawCreateInput) (*model.AIDrawTask, error) {
+	if f.mu != nil {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+	}
 	f.createCalls++
 	f.last = in
 	if f.createErr != nil {

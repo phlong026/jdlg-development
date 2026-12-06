@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"service/model"
 )
 
 var ErrImageToolInvalid = errors.New("invalid image generation request")
@@ -190,6 +192,50 @@ func (a ImageToolArguments) digest() string {
 	data, _ := json.Marshal(a)
 	hash := sha256.Sum256(data)
 	return hex.EncodeToString(hash[:])
+}
+
+func (a ImageToolArguments) matchesFrozenTarget(record *model.AgentIntentRecord, allowed []string) bool {
+	if record == nil || model.ValidateAgentIntentRecord(*record) != nil || record.Decision != "execute" || record.Plan.ExpectedCount == nil {
+		return false
+	}
+	plan := record.Plan
+	if a.GenerateCount != *plan.ExpectedCount || a.DesignBrief.PreserveStructure != plan.PreserveStructure || a.SourceArtifactID != plan.SourceArtifactID {
+		return false
+	}
+	return orderedSubset(a.ReferenceAttachmentIDs, allowed)
+}
+
+func frozenReferenceSubset(record *model.AgentIntentRecord, allowed []string) []string {
+	if record == nil || record.Decision != "execute" || record.Plan.ExpectedCount == nil {
+		return nil
+	}
+	subset := make([]string, 0, len(record.Plan.AttachmentIDs))
+	for _, id := range record.Plan.AttachmentIDs {
+		for _, allowedID := range allowed {
+			if id == allowedID {
+				subset = append(subset, id)
+				break
+			}
+		}
+	}
+	return subset
+}
+
+func orderedSubset(values, allowed []string) bool {
+	if len(values) > len(allowed) {
+		return false
+	}
+	index := 0
+	for _, value := range values {
+		for index < len(allowed) && allowed[index] != value {
+			index++
+		}
+		if index == len(allowed) {
+			return false
+		}
+		index++
+	}
+	return true
 }
 
 func (a ImageToolArguments) prompt() string {
