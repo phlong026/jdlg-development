@@ -17,7 +17,8 @@ module.exports = {
     return new Promise((resolve, reject) => wx.downloadFile({
       url: api.ORIGIN + route, header: api.authHeaders(route, {}), timeout: variant ? 15000 : 120000,
       success(response) { if (response.statusCode === 200 && response.tempFilePath) resolve(response.tempFilePath); else reject(Object.assign(new Error('项目素材加载失败'), { statusCode: response.statusCode })); },
-      fail() { reject(new Error('项目素材下载失败，请重试')); },
+      // 失败时带上是否超时，阅读页据此在弱网下把并发降为逐个；提示文案不变。
+      fail(error) { reject(Object.assign(new Error('项目素材下载失败，请重试'), { networkError: true, timedOut: /timed? ?out/i.test(String(error && error.errMsg || '')) })); },
     }));
   },
 };

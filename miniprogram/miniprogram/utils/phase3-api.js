@@ -143,6 +143,10 @@ function viewSharedProjectNote(token, eventID) { return request(projectNotePath(
 function addSharedProjectNoteFeedback(token, text, key, satisfaction, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/feedback'), 'POST', { text, idempotency_key: key, satisfaction: satisfaction || '', version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
 function confirmSharedProjectNote(token, key, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/confirm'), 'POST', { idempotency_key: key, version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
 
+// 下载失败时带上原因：调用方据此区分「超时」（多半是弱网）和其它失败，提示文案不变。
+function downloadFailure(message, error) {
+  return Object.assign(new Error(message), { networkError: true, timedOut: /timed? ?out/i.test(String(error && error.errMsg || '')) });
+}
 function downloadProjectNoteFile(path, timeout, message) {
   return new Promise((resolve, reject) => wx.downloadFile({
     url: ORIGIN + path, header: authHeaders(path, {}), timeout,
@@ -150,7 +154,7 @@ function downloadProjectNoteFile(path, timeout, message) {
       if (response.statusCode >= 200 && response.statusCode < 300 && response.tempFilePath) resolve(response.tempFilePath);
       else reject(responseError(response, message));
     },
-    fail() { reject(new Error(message)); },
+    fail(error) { reject(downloadFailure(message, error)); },
   }));
 }
 // 缩略图与预览图很小；整文件（文档与原图上限 20MiB，视频上限 500MiB）15 秒在弱网下常常不够。
@@ -195,7 +199,7 @@ function downloadSharedProjectNoteMedia(token, id, identity, versionID, variant)
       if (response.statusCode >= 200 && response.statusCode < 300 && response.tempFilePath) resolve(response.tempFilePath);
       else reject(responseError(response, '私有附件加载失败'));
     },
-    fail() { reject(new Error('私有附件加载失败')); },
+    fail(error) { reject(downloadFailure('私有附件加载失败', error)); },
   }));
 }
 

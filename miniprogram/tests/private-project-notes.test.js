@@ -1521,6 +1521,14 @@ test('full note media downloads wait longer than thumbnails and preview variants
   assert.deepEqual(calls.map(call => call.options.timeout), [120000, 15000, 15000, 120000, 15000, 60000], '调用方可以指定更短的超时');
 });
 
+test('download failures say whether they timed out so callers can tell weak networks from real errors', async () => {
+  const { api } = loadAPI({ downloadFile(options) { options.fail({ errMsg: 'downloadFile:fail timeout' }); } });
+  await assert.rejects(api.downloadProjectNoteMedia('project-one', 'image-one', 'preview'), error => error.message === '固定版本素材加载失败' && error.timedOut === true);
+  await assert.rejects(api.downloadSharedProjectNoteMedia('private-share-one', 'image-one', null, '', 'preview'), error => error.message === '私有附件加载失败' && error.timedOut === true);
+  const other = loadAPI({ downloadFile(options) { options.fail({ errMsg: 'downloadFile:fail interrupted' }); } });
+  await assert.rejects(other.api.downloadProjectNoteMedia('project-one', 'image-one', 'preview'), error => error.timedOut === false && error.networkError === true);
+});
+
 test('project member media downloads wait longer for full files than for previews', async () => {
   const calls = [], module = { exports: {} };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'utils/project-member-api.js'), 'utf8'), {
@@ -4165,6 +4173,35 @@ test('scrolling while a live reload is pending does not start more stale media r
   await slow; await conflict;
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(page.data.view.version.version_id, 'version-two');
+});
+
+test('a timed-out download slows the reader queue to one at a time until a download succeeds', async () => {
+  const pendings = [];
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => page.data.view,
+    downloadSharedProjectNoteMedia: (_token, id) => new Promise((resolve, reject) => { pendings.push({ id, resolve, reject }); }),
+  }, { getNetworkType: options => options.success({ networkType: 'wifi' }) });
+  page.onLoad({ pns: 'live-share-token' });
+  page._visible = true; page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  const assets = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].map(id => ({ media_id: id, kind: 'image' }));
+  page.setData({ view: { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: false }, version: { version_id: 'version-one', revision: 1, title: '方案', body_format: 'plain', body: '正文', media: assets }, feedbacks: [] },
+    media: assets.map(asset => ({ ...asset, local_path: '', preview_pending: true })) });
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const all = page.queueReaderMedia(assets.map(asset => asset.media_id));
+  assert.equal(pendings.length, 4, '网络正常时四个并发');
+  // 弱网：四个并发互相抢带宽，全部超时。
+  for (const pending of pendings.splice(0)) pending.reject(Object.assign(new Error('私有附件加载失败'), { timedOut: true }));
+  for (let i = 0; i < 6; i++) await tick();
+  assert.deepEqual(pendings.map(item => item.id), ['five'], '出现超时后改为逐个下载，不再一起超时');
+  assert.equal(page.data.media.filter(item => item.preview_error === '素材加载失败').length, 4);
+  assert.equal(page.data.notice, '部分素材加载失败，可重试（分享本身有效）。');
+  pendings.shift().resolve('/tmp/five.jpg');
+  for (let i = 0; i < 6; i++) await tick();
+  assert.deepEqual(pendings.map(item => item.id), ['six', 'seven', 'eight'], '成功一次后恢复四个并发');
+  for (const pending of pendings.splice(0)) pending.resolve('/tmp/' + pending.id + '.jpg');
+  await all;
+  assert.equal(page.data.media.filter(item => item.local_path).length, 4, '超时失败的四张保留失败状态，可单独重试');
+  assert.equal(page.data.media.filter(item => item.preview_error === '素材加载失败').length, 4);
 });
 
 test('account switch blocks late media validation and stale-pointer reload', async () => {

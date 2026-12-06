@@ -197,6 +197,7 @@ Page({
   clearProtected() {
     this._accessAttempt = null;
     this._accessVerified = false;
+    this._readerTimedOut = false;
     this.stopReaderMedia();
     this.setData({ activityType: 'feedbacks', activityIndex: 0, activityItems: [], activityPage: 0, activityCursors: [''], activityNextCursor: '', activityLoaded: false, activityLoading: false, view: null, memberDirectory: null, articleBlocks: [], media: [], mediaGroups: [], galleryPositions: {}, attachments: [], feedbackRows: [], canConfirm: false, confirmed: false, shareReady: false, canReturnToEditor: false, feedbackText: '', satisfaction: '', notice: '', busy: false });
   },
@@ -370,6 +371,7 @@ Page({
       try {
         const asset = await this.loadSharedAsset(job.asset, operationAttemptID('project-note-media-' + context.epoch));
         item = { ...asset, preview_pending: false };
+        this._readerTimedOut = false;
       } catch (error) {
         if (!current()) return;
         const status = Number(error && error.statusCode);
@@ -384,6 +386,8 @@ Page({
             deny(Object.assign(new Error('分享已变更'), { statusCode: 403 })); return;
           }
         }
+        // 超时多半是弱网：之后新发起的下载改成逐个进行，免得几个请求互相抢带宽、一起超时。
+        if (error && error.timedOut) this._readerTimedOut = true;
         item = { ...job.asset, local_path: '', preview_pending: false, preview_error: '素材加载失败' };
       }
       if (!current()) return;
@@ -391,7 +395,7 @@ Page({
       const notice = patch.mediaFailuresCount ? SHARE_ERROR.media : this.data.notice === SHARE_ERROR.media ? '' : this.data.notice;
       this.setData({ ...patch, notice });
     };
-    while (current() && (this._readerActiveRequests || 0) < MEDIA_WORKERS && context.waiting.size > 0) {
+    while (current() && (this._readerActiveRequests || 0) < (this._readerTimedOut ? 1 : MEDIA_WORKERS) && context.waiting.size > 0) {
       const [id, job] = context.waiting.entries().next().value;
       context.waiting.delete(id);
       context.active.set(id, job);
