@@ -2112,7 +2112,7 @@ test('designer history paginates with bounded replacement and can return to the 
   assert.match(page.data.historyItems[0].displayTime, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
 });
 
-test('project workspace scrolls new in-page views to top and keeps copy/delete under more', async () => {
+test('project workspace scrolls new in-page views to top and keeps only text copy under more for an account that cannot manage', async () => {
   const scrolls = [];
   let sheet;
   const page = pageHarness('projectnotes', {}, {
