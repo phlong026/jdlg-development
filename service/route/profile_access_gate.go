@@ -196,6 +196,12 @@ func publicTrackingReadPath(method, path string) bool {
 	if len(parts) == 2 && parts[0] == "media" && validID(parts[1], 32, 32) {
 		return true
 	}
+	// The stored cover is a small rendition of the same media. Native image
+	// components load it directly and cannot sign the request; the handler
+	// still answers only for media referenced by currently published content.
+	if len(parts) == 3 && parts[0] == "media" && parts[2] == "cover" && validID(parts[1], 32, 32) {
+		return true
+	}
 	if method == http.MethodHead {
 		if len(parts) != 8 || parts[0] != "project-collections" || !validID(parts[1], 8, 128) || parts[2] != "versions" || parts[4] != "items" || !positive(parts[5]) || parts[6] != "media" || !validID(parts[7], 8, 128) {
 			return false
