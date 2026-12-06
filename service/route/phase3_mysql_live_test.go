@@ -40,7 +40,7 @@ func TestPhase3MySQLLiveLifecycle(t *testing.T) {
 	applyPhase3MySQLMigrations(t, db)
 	cleanPhase3MySQLTenant(t, db)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	importStore, err := contentimport.NewSQLStore(db, phase3MySQLLiveTenant)
@@ -85,7 +85,215 @@ func TestPhase3MySQLLiveLifecycle(t *testing.T) {
 	content := exercisePhase3ImportLifecycle(t, ctx, importStore, svc, scope)
 	exercisePhase3ShareNoticeLifecycle(t, ctx, db, inbox, svc, scope, content)
 	exerciseProjectNoteMySQLLifecycle(t, ctx, db, inbox, svc, scope)
+	exerciseProjectNoteMySQLLegacyLiveHistory(t, ctx, db, inbox, svc, scope)
 	exerciseNativeReferenceHandoffMySQL(t, ctx, db, inbox, svc, scope)
+}
+
+func exerciseProjectNoteMySQLLegacyLiveHistory(t *testing.T, ctx context.Context, db *sql.DB, inbox *notification.SQLStore, svc *tracking.Service, scope tracking.Scope) {
+	t.Helper()
+	const (
+		customer = int64(305)
+	)
+	project, err := svc.ProjectNoteCreateProject(ctx, scope, tracking.ProjectNoteProjectInput{Name: "MySQL 混布回滚", Owner: scope.Owners[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.ProjectNoteInviteMember(ctx, scope, project.ID, customer); err != nil {
+		t.Fatal(err)
+	}
+	if err = svc.ProjectNoteSetConfirmer(ctx, scope, project.ID, customer); err != nil {
+		t.Fatal(err)
+	}
+	asset := tracking.Asset{
+		ID: "mysql-legacy-live-media", Kind: "image", MIME: "image/png", Width: 3, Height: 2,
+		URL: "/api/v1/miniprogram/project-notes/projects/" + project.ID + "/media/mysql-legacy-live-media",
+	}
+	operation, already, err := svc.ProjectNotePrepareMedia(ctx, scope, project.ID, asset, strings.Repeat("b", 64), "upload")
+	if err != nil || already {
+		t.Fatalf("prepare mysql live media: already=%v err=%v", already, err)
+	}
+	if _, err = svc.ProjectNoteFinalizeMedia(ctx, scope, project.ID, asset.ID, operation); err != nil {
+		t.Fatal(err)
+	}
+	noteA, err := svc.ProjectNoteCreateNote(ctx, scope, project.ID, tracking.ProjectNoteDraft{
+		Title: "方案 A", Body: `{"schema":1,"blocks":[{"kind":"paragraph","text":"A1"},{"kind":"image","media_id":"` + asset.ID + `"}]}`,
+		BodyFormat: "article_v2", MediaIDs: []string{asset.ID}, CoverID: asset.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a1, err := svc.ProjectNoteFreezeVersion(ctx, scope, noteA.ID, noteA.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyShare, err := svc.ProjectNoteCreateShare(ctx, scope, a1.ID, svc.Now().Add(time.Hour), "mysql-legacy-live-history")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, `UPDATE tracking_records SET payload=JSON_REMOVE(payload,'$.note_id','$.is_live') WHERE tenant_id=? AND kind='note_share' AND JSON_EXTRACT(payload,'$.share_id')=?`, phase3MySQLLiveTenant, legacyShare.ID); err != nil {
+		t.Fatal(err)
+	}
+	var legacyNoteID, legacyLive sql.NullString
+	if err = db.QueryRowContext(ctx, `SELECT JSON_EXTRACT(payload,'$.note_id'),JSON_EXTRACT(payload,'$.is_live') FROM tracking_records WHERE tenant_id=? AND kind='note_share' AND JSON_EXTRACT(payload,'$.share_id')=?`, phase3MySQLLiveTenant, legacyShare.ID).Scan(&legacyNoteID, &legacyLive); err != nil {
+		t.Fatal(err)
+	}
+	if legacyNoteID.Valid || legacyLive.Valid {
+		t.Fatalf("legacy mysql fixture retained new fields: note_id=%#v is_live=%#v", legacyNoteID, legacyLive)
+	}
+	legacyView, err := svc.ProjectNoteReadShare(ctx, legacyShare.Token, customer)
+	if err != nil || legacyView.Version.ID != a1.ID || legacyView.Version.NoteID != noteA.ID || legacyView.Share.NoteID != noteA.ID {
+		t.Fatalf("true mysql legacy share lost original snapshot: view=%#v err=%v", legacyView, err)
+	}
+	if _, err = svc.ProjectNoteAddFeedback(ctx, legacyShare.Token, customer, "旧客户端固定反馈", "mysql-true-legacy-feedback"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.ProjectNoteConfirmShare(ctx, legacyShare.Token, customer, "mysql-true-legacy-confirm", a1.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.ProjectNoteReadShareMedia(ctx, legacyShare.Token, customer, asset.ID); err != nil {
+		t.Fatalf("true mysql legacy media closed: %v", err)
+	}
+	liveShareA, err := svc.ProjectNoteCreateShare(ctx, scope, a1.ID, svc.Now().Add(time.Hour), "mysql-live-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	noteB, err := svc.ProjectNoteCreateNote(ctx, scope, project.ID, tracking.ProjectNoteDraft{Title: "方案 B", Body: "B1", BodyFormat: "plain"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b1, err := svc.ProjectNoteFreezeVersion(ctx, scope, noteB.ID, noteB.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveShareB, err := svc.ProjectNoteCreateShare(ctx, scope, b1.ID, svc.Now().Add(time.Hour), "mysql-live-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.ProjectNoteConfirmShare(ctx, liveShareB.Token, customer, "mysql-live-confirm-b1", b1.ID); err != nil {
+		t.Fatal(err)
+	}
+	beforeSave, err := svc.ProjectNoteGetProject(ctx, scope, project.ID)
+	if err != nil || beforeSave.CurrentVersionID != b1.ID || beforeSave.Status != tracking.ProjectNoteProjectStatusConfirmed {
+		t.Fatalf("mysql confirmed B baseline: project=%#v err=%v", beforeSave, err)
+	}
+	a1ViewBeforeSave, err := svc.ProjectNoteReadShare(ctx, legacyShare.Token, customer)
+	if err != nil || a1ViewBeforeSave.Version.ID != a1.ID {
+		t.Fatal(a1ViewBeforeSave, err)
+	}
+	if _, err = svc.ProjectNoteSaveNote(ctx, scope, noteA.ID, tracking.ProjectNoteDraft{Title: "方案 A2", Body: "A2", BodyFormat: "plain"}, noteA.Revision); err != nil {
+		t.Fatal(err)
+	}
+	a2View, err := svc.ProjectNoteReadShare(ctx, legacyShare.Token, customer)
+	if err != nil || a2View.Version.ID != a1.ID || a2View.Version.Title != "方案 A" {
+		t.Fatalf("mysql legacy link followed live pointer: view=%#v err=%v", a2View, err)
+	}
+	afterSave, err := svc.ProjectNoteGetProject(ctx, scope, project.ID)
+	if err != nil || afterSave.CurrentVersionID != b1.ID || afterSave.Status != beforeSave.Status || afterSave.Revision != beforeSave.Revision {
+		t.Fatalf("mysql note A save moved confirmed B: before=%#v after=%#v err=%v", beforeSave, afterSave, err)
+	}
+
+	noteA, err = svc.ProjectNoteGetNote(ctx, scope, project.ID, noteA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.ProjectNoteSaveNote(ctx, scope, noteA.ID, tracking.ProjectNoteDraft{Title: "方案 A3", Body: "A3", BodyFormat: "plain"}, noteA.Revision); err != nil {
+		t.Fatal(err)
+	}
+	freshA, err := svc.ProjectNoteReadShare(ctx, liveShareA.Token, customer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.ProjectNoteConfirmShareWithVersion(ctx, liveShareA.Token, customer, "mysql-legacy-live-confirm-a3", nil); err == nil {
+		t.Fatal("live confirmation accepted a missing displayed version")
+	}
+	if _, err = svc.ProjectNoteConfirmShare(ctx, liveShareA.Token, customer, "mysql-legacy-live-confirm-a3", a1.ID); err == nil {
+		t.Fatal("mysql live confirmation accepted a stale displayed version")
+	}
+	if _, err = svc.ProjectNoteConfirmShare(ctx, liveShareA.Token, customer, "mysql-legacy-live-confirm-a3", freshA.Version.ID); err != nil {
+		t.Fatalf("mysql live confirmation after fresh read failed: %v", err)
+	}
+
+	staleFeedback := a2View.Version.ID
+	if _, err = svc.ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx, liveShareA.Token, customer, "旧页反馈", "", "mysql-live-feedback-stale", &staleFeedback); err == nil {
+		t.Fatal("mysql live feedback accepted stale version")
+	}
+	freshFeedback, err := svc.ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx, liveShareA.Token, customer, "最新页反馈", "", "mysql-live-feedback-fresh", &freshA.Version.ID)
+	if err != nil || freshFeedback.VersionID != freshA.Version.ID {
+		t.Fatalf("mysql live feedback after fresh read failed: feedback=%#v err=%v", freshFeedback, err)
+	}
+
+	noteA, err = svc.ProjectNoteGetNote(ctx, scope, project.ID, noteA.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.ProjectNoteSaveNote(ctx, scope, noteA.ID, tracking.ProjectNoteDraft{Title: "方案 A4", Body: "A4", BodyFormat: "plain"}, noteA.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.ProjectNoteReadShareMedia(ctx, liveShareA.Token, customer, asset.ID); err == nil {
+		t.Fatal("mysql live media removed from latest version remained readable")
+	}
+	a4, err := svc.ProjectNoteReadShare(ctx, liveShareA.Token, customer)
+	if err != nil || a4.Version.ID == freshA.Version.ID || a4.Version.Cover != nil || len(a4.Version.Media) != 0 {
+		t.Fatalf("mysql media failure did not refresh live pointer: view=%#v err=%v", a4, err)
+	}
+
+	var pointerID, pointerPayload string
+	if err = db.QueryRowContext(ctx, `SELECT record_id,JSON_EXTRACT(payload,'$.version_id') FROM tracking_records WHERE tenant_id=? AND kind='note_live_link' AND JSON_EXTRACT(payload,'$.share_id')=?`, phase3MySQLLiveTenant, liveShareA.ID).Scan(&pointerID, &pointerPayload); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, `UPDATE tracking_records SET payload=JSON_SET(payload,'$.version_id','') WHERE record_id=?`, pointerID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = svc.ProjectNoteReadShare(ctx, liveShareA.Token, customer); err == nil {
+		t.Fatal("invalid mysql live pointer remained readable")
+	}
+	if _, err = db.ExecContext(ctx, `UPDATE tracking_records SET payload=JSON_SET(payload,'$.version_id',?) WHERE record_id=?`, a4.Version.ID, pointerID); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := svc.ProjectNoteReadShare(ctx, liveShareA.Token, customer)
+	if err != nil || restored.Version.ID != a4.Version.ID {
+		t.Fatalf("mysql live pointer restore failed: view=%#v err=%v", restored, err)
+	}
+	liveA4Open, err := svc.ProjectNoteOpenShareWithVersion(ctx, liveShareA.Token, customer, "mysql-live-open-a4", &a4.Version.ID)
+	if err != nil || liveA4Open.VersionID != a4.Version.ID {
+		t.Fatalf("mysql live open after pointer restore failed: open=%#v err=%v", liveA4Open, err)
+	}
+
+	var versionCount int
+	if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tracking_records WHERE tenant_id=? AND kind='note_version' AND content_id=?`, phase3MySQLLiveTenant, noteA.ID).Scan(&versionCount); err != nil || versionCount != 4 {
+		t.Fatalf("mysql live history count=%d err=%v", versionCount, err)
+	}
+	for _, share := range []tracking.ProjectNoteShare{legacyShare, liveShareA} {
+		for _, kind := range []string{"note_feedback", "note_confirm"} {
+			var count int
+			if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tracking_records WHERE tenant_id=? AND kind=? AND share_id=?`, phase3MySQLLiveTenant, kind, share.ID).Scan(&count); err != nil || count == 0 {
+				t.Fatalf("mysql retained audit history for share %s kind %s: count=%d err=%v", share.ID, kind, count, err)
+			}
+		}
+	}
+	for {
+		var pending int
+		if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mini_notification_event_jobs WHERE tenant_id=? AND status='pending'`, phase3MySQLLiveTenant).Scan(&pending); err != nil {
+			t.Fatal(err)
+		}
+		if pending == 0 {
+			break
+		}
+		consumer, err := notification.NewConsumer(inbox, notification.ConsumerConfig{
+			Channel: "official_account", PollInterval: time.Millisecond, LeaseDuration: time.Minute, MaxAttempts: 3,
+			Eligibility: func(ctx context.Context, event notification.Event) (bool, error) {
+				return svc.ProjectNoteNoticeEligible(ctx, event.ID, event.RecipientID, scope.Owners...)
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		worked, err := consumer.RunOnce(ctx)
+		if err != nil || !worked {
+			t.Fatalf("mysql project notification drain failed: worked=%v err=%v", worked, err)
+		}
+	}
 }
 
 func exerciseNativeReferenceHandoffMySQL(t *testing.T, ctx context.Context, db *sql.DB, inbox *notification.SQLStore, svc *tracking.Service, scope tracking.Scope) {
@@ -680,6 +888,9 @@ func exerciseProjectNoteMySQLLifecycle(t *testing.T, ctx context.Context, db *sq
 	if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tracking_records WHERE tenant_id=? AND payload LIKE ?`, phase3MySQLLiveTenant, "%"+share1.Token+"%").Scan(&plaintextTokens); err != nil || plaintextTokens != 0 {
 		t.Fatalf("raw private share token persisted: count=%d err=%v", plaintextTokens, err)
 	}
+	if _, err = db.ExecContext(ctx, `UPDATE tracking_records SET payload=JSON_REMOVE(payload,'$.note_id','$.is_live') WHERE tenant_id=? AND kind='note_share' AND JSON_EXTRACT(payload,'$.share_id')=?`, phase3MySQLLiveTenant, share1.ID); err != nil {
+		t.Fatal(err)
+	}
 
 	feedback, err := svc.ProjectNoteAddFeedback(ctx, share1.Token, ownerA, "门厅需要调整", "mysql-private-feedback-v1")
 	if err != nil {
@@ -726,7 +937,11 @@ func exerciseProjectNoteMySQLLifecycle(t *testing.T, ctx context.Context, db *sq
 		}
 	}
 
-	opened, err := svc.ProjectNoteOpenShare(ctx, share2.Token, ownerA, openEvent)
+	share2View, err := svc.ProjectNoteReadShare(ctx, share2.Token, ownerA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := svc.ProjectNoteOpenShareWithVersion(ctx, share2.Token, ownerA, openEvent, &share2View.Version.ID)
 	if err != nil || !opened.Notify || opened.ActualSharerID != scope.Actor || opened.VersionID != v2.ID {
 		t.Fatalf("private open attribution mismatch: %+v err=%v", opened, err)
 	}
@@ -753,6 +968,21 @@ func exerciseProjectNoteMySQLLifecycle(t *testing.T, ctx context.Context, db *sq
 	worked, err := consumer.RunOnce(ctx)
 	if err != nil || !worked {
 		t.Fatalf("private notification consumer did not materialize: worked=%v err=%v", worked, err)
+	}
+	for attempts := 1; ; attempts++ {
+		var delivered int
+		if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mini_notifications WHERE tenant_id=? AND event_id=?`, phase3MySQLLiveTenant, openEvent).Scan(&delivered); err != nil {
+			t.Fatal(err)
+		}
+		if delivered == 1 {
+			break
+		}
+		if attempts >= 5 {
+			t.Fatal("private open notification stayed queued behind earlier events")
+		}
+		if worked, err = consumer.RunOnce(ctx); err != nil || !worked {
+			t.Fatalf("private notification consumer stopped before open event: worked=%v err=%v", worked, err)
+		}
 	}
 	var recipient int64
 	var kind, route, contentID string

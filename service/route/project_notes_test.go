@@ -505,6 +505,7 @@ func makeProjectNoteShareLegacy(t *testing.T, svc *tracking.Service, share track
 				return err
 			}
 			payload["is_live"] = false
+			delete(payload, "note_id")
 			row.Payload, err = json.Marshal(payload)
 			if err != nil {
 				return err

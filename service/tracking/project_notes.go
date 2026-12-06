@@ -1277,6 +1277,9 @@ func (s *Service) projectNoteFreezeVersionIn(r Repository, scope Scope, noteID s
 		return ProjectNoteVersion{}, err
 	}
 	now := out.FrozenAt
+	if err = projectNoteRequireLiveShareQuota(r, project, now); err != nil {
+		return ProjectNoteVersion{}, err
+	}
 	if err = s.projectNoteInsertVersion(r, project, out); err != nil {
 		return ProjectNoteVersion{}, err
 	}
@@ -1373,6 +1376,17 @@ func projectNoteShareByID(r Repository, owner, shareID string) (Record, projectN
 	return rows[0], share, nil
 }
 
+func projectNoteResolveLegacyShareNote(r Repository, project ProjectNoteProject, share ProjectNoteShare) (string, error) {
+	if share.NoteID != "" || share.Live {
+		return share.NoteID, nil
+	}
+	var version ProjectNoteVersion
+	if err := projectNoteRequiredVersion(r, project, share.VersionID, &version); err != nil {
+		return "", err
+	}
+	return version.NoteID, nil
+}
+
 func (s *Service) ProjectNoteRevokeShare(ctx context.Context, scope Scope, shareID string) error {
 	if err := s.authorized(scope); err != nil {
 		return err
@@ -1428,6 +1442,12 @@ func (s *Service) projectNoteReadShareIn(ctx context.Context, r Repository, toke
 		return out, share, err
 	}
 	var version ProjectNoteVersion
+	if share.NoteID == "" && !share.Live {
+		share.NoteID, err = projectNoteResolveLegacyShareNote(r, project, share.ProjectNoteShare)
+		if err != nil {
+			return out, share, err
+		}
+	}
 	if share.Live {
 		if err = projectNoteRequireActive(r, share.NoteID); err != nil {
 			return out, share, err
@@ -1541,6 +1561,9 @@ func (s *Service) ProjectNoteOpenShareWithVersion(ctx context.Context, token str
 		view, stored, err := s.projectNoteReadShareIn(ctx, r, token, actor)
 		if err != nil {
 			return err
+		}
+		if stored.Live && displayedVersionID == "" {
+			return fail(400, "实时链接回执必须绑定展示版本")
 		}
 		if displayedVersionID != "" && displayedVersionID != view.Version.ID {
 			return fail(409, "方案版本已更新，请重新打开后再提交")
@@ -1760,16 +1783,12 @@ func (s *Service) projectNoteOpenNoticeIn(ctx context.Context, r Repository, not
 			return false, "", err
 		}
 		// Shares created before live links carry no note; the pinned version still names it.
-		shareNoteID := share.NoteID
-		if shareNoteID == "" && !share.Live {
-			var shared ProjectNoteVersion
-			if err := projectNoteRequiredVersion(r, project, share.VersionID, &shared); err != nil {
-				if projectNoteMissing(err) {
-					return false, "", nil
-				}
-				return false, "", err
+		shareNoteID, err := projectNoteResolveLegacyShareNote(r, project, share.ProjectNoteShare)
+		if err != nil {
+			if projectNoteMissing(err) {
+				return false, "", nil
 			}
-			shareNoteID = shared.NoteID
+			return false, "", err
 		}
 		if shareNoteID == "" || noteID != shareNoteID {
 			return false, "", nil
@@ -1873,9 +1892,12 @@ func (s *Service) ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx context.C
 		return out, err
 	}
 	err = s.transaction(ctx, func(r Repository) error {
-		view, _, err := s.projectNoteReadShareIn(ctx, r, token, actor)
+		view, storedShare, err := s.projectNoteReadShareIn(ctx, r, token, actor)
 		if err != nil {
 			return err
+		}
+		if storedShare.Live && displayedVersionID == "" {
+			return fail(400, "实时链接反馈必须绑定展示版本")
 		}
 		if displayedVersionID != "" && displayedVersionID != view.Version.ID {
 			return fail(409, "方案版本已更新，请重新打开后再提交")
@@ -1997,9 +2019,12 @@ func (s *Service) ProjectNoteConfirmShareWithVersion(ctx context.Context, token 
 		return out, err
 	}
 	err = s.transaction(ctx, func(r Repository) error {
-		view, _, err := s.projectNoteReadShareIn(ctx, r, token, actor)
+		view, storedShare, err := s.projectNoteReadShareIn(ctx, r, token, actor)
 		if err != nil {
 			return err
+		}
+		if storedShare.Live && expected == "" {
+			return fail(400, "实时链接确认必须绑定展示版本")
 		}
 		if expected != "" && view.Version.ID != expected {
 			return fail(409, "方案版本已更新，请重新打开后再确认")

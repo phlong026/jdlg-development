@@ -253,7 +253,7 @@ func TestWorkbenchIsolationAndLicenseRevocationPreservesDeliveredProject(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = svc.ProjectNoteAddFeedback(ctx, share.Token, 101, "调整门厅", "designer-feedback-1"); err != nil {
+	if _, err = svc.ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx, share.Token, 101, "调整门厅", "", "designer-feedback-1", &version.ID); err != nil {
 		t.Fatal(err)
 	}
 	if eligible, err := svc.ProjectNoteNoticeEligible(ctx, notice.ID, designer.Actor, designer.Owners...); err != nil || !eligible {
@@ -272,7 +272,7 @@ func TestWorkbenchIsolationAndLicenseRevocationPreservesDeliveredProject(t *test
 	if _, err = svc.ProjectNoteReadShare(ctx, share.Token, 101); err != nil {
 		t.Fatal("customer lost delivered project", err)
 	}
-	if _, err = svc.ProjectNoteAddFeedback(ctx, share.Token, 101, "调整庭院", "license-revoked-feedback"); err != nil {
+	if _, err = svc.ProjectNoteAddFeedbackWithSatisfactionAndVersion(ctx, share.Token, 101, "调整庭院", "", "license-revoked-feedback", &version.ID); err != nil {
 		t.Fatal("customer feedback lost delivery rights", err)
 	}
 	account.status = "banned"

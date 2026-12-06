@@ -50,6 +50,7 @@ func TestProjectDetailHTTPPublishesExactTotalsIndependentlyOfBoundedArrays(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
+	makeProjectNoteShareLegacy(t, svc, share)
 	for i := 0; i < 56; i++ {
 		if _, err = svc.ProjectNoteAddFeedback(ctx, share.Token, 101, "反馈", fmt.Sprintf("summary-http-feedback-%03d", i)); err != nil {
 			t.Fatal(err)
