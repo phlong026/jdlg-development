@@ -34,7 +34,8 @@ func TestAgentAcceptanceMySQLDocumentImageRevisionAndRecovery(t *testing.T) {
 	v1Image, v2Image := acceptancePNG(t, 70), acceptancePNG(t, 110)
 
 	if !t.Run("PDF_and_image_to_V1_recover_both_committed_replies", func(t *testing.T) {
-		f.replies([]acceptanceModelReply{{name: "generate_image", arguments: acceptanceArguments(t, []string{photo.AttachmentID}, "", 1)},
+		f.replies([]acceptanceModelReply{acceptanceIntentReply(t, "generate", inputs, "", 1),
+			{name: "generate_image", arguments: acceptanceArguments(t, []string{photo.AttachmentID}, "", 1)},
 			{text: "已结合需求文档和参考图生成方案，保留两层体量与坡屋顶。"}}, acceptanceDrawReply{status: http.StatusOK, data: v1Image})
 		first, err = f.service.Create(f.ctx, 1, request)
 		if err != nil || first.Status != model.AgentRunStatusQueued {
@@ -86,11 +87,11 @@ func TestAgentAcceptanceMySQLDocumentImageRevisionAndRecovery(t *testing.T) {
 		firstArtifact = f.checkCompleted(t, firstRun, inputs, 1, "")
 		f.checkLedger(t, child.TaskNo, 7, 0)
 		f.expectScalar(t, 993, "SELECT stones FROM users WHERE id=1")
-		f.checkCounts(t, 2, 1)
+		f.checkCounts(t, 3, 1)
 		f.checkInitialModelBytes(t, pdfBytes, imageBytes)
 		f.checkDrawImages(t, 0, [][]byte{imageBytes})
 		f.mu.Lock()
-		secondRequest, _ := json.Marshal(f.modelRequests[1])
+		secondRequest, _ := json.Marshal(f.modelRequests[2])
 		f.mu.Unlock()
 		if !strings.Contains(string(secondRequest), "function_call_output") || !strings.Contains(string(secondRequest), "acceptance-private-reasoning") {
 			t.Fatal("Responses continuation omitted the actual tool result or replay items")
@@ -100,7 +101,8 @@ func TestAgentAcceptanceMySQLDocumentImageRevisionAndRecovery(t *testing.T) {
 	}
 
 	if !t.Run("continue_same_conversation_as_V2_preserving_V1_and_ordered_inputs", func(t *testing.T) {
-		f.replies([]acceptanceModelReply{{name: "generate_image", arguments: acceptanceArguments(t, []string{photo.AttachmentID}, firstArtifact.ArtifactID, 1)},
+		f.replies([]acceptanceModelReply{acceptanceIntentReply(t, "revise", inputs, firstArtifact.ArtifactID, 1),
+			{name: "generate_image", arguments: acceptanceArguments(t, []string{photo.AttachmentID}, firstArtifact.ArtifactID, 1)},
 			{text: "已在 V1 基础上把外墙调整为浅色石材，原有结构保持不变。"}}, acceptanceDrawReply{status: http.StatusOK, data: v2Image})
 		second, err = f.service.Create(f.ctx, 1, CreateRunInput{ClientRequestID: "acceptance_revision_v2", ConversationID: first.ConversationID,
 			Prompt: "在刚才的方案上把外墙换成浅色石材，保留结构。", ModelCode: request.ModelCode, AttachmentIDs: inputs, SourceArtifactID: firstArtifact.ArtifactID})
@@ -140,9 +142,9 @@ func TestAgentAcceptanceMySQLDocumentImageRevisionAndRecovery(t *testing.T) {
 		}
 		acceptanceSafeJSON(t, page)
 		acceptanceSafeJSON(t, detail)
-		f.checkCounts(t, 4, 2)
-		f.expectScalar(t, 4, "SELECT COUNT(*) FROM agent_model_usage")
-		f.expectScalar(t, 108, "SELECT SUM(estimated_cost_microusd) FROM agent_model_usage")
+		f.checkCounts(t, 6, 2)
+		f.expectScalar(t, 6, "SELECT COUNT(*) FROM agent_model_usage")
+		f.expectScalar(t, 162, "SELECT SUM(estimated_cost_microusd) FROM agent_model_usage")
 	}) {
 		return
 	}
@@ -166,7 +168,8 @@ func TestAgentAcceptanceMySQLDocumentImageRevisionAndRecovery(t *testing.T) {
 		}
 		f.expectScalar(t, 0, "SELECT COUNT(*) FROM agent_runs WHERE user_id=2")
 		f.expectScalar(t, 1000, "SELECT stones FROM users WHERE id=2")
-		f.replies([]acceptanceModelReply{{name: "generate_image", arguments: acceptanceArguments(t, []string{pdf.AttachmentID}, "", 1)}})
+		f.replies([]acceptanceModelReply{acceptanceIntentReply(t, "generate", inputs, "", 1),
+			{name: "generate_image", arguments: acceptanceArguments(t, []string{pdf.AttachmentID}, "", 1)}})
 		rejected, err := f.service.Create(f.ctx, 1, CreateRunInput{ClientRequestID: "acceptance_pdf_not_image", ConversationID: first.ConversationID,
 			Prompt: "生成下一版方案", ModelCode: request.ModelCode, AttachmentIDs: inputs})
 		if err != nil {
@@ -179,13 +182,14 @@ func TestAgentAcceptanceMySQLDocumentImageRevisionAndRecovery(t *testing.T) {
 		f.expectScalar(t, 0, "SELECT COUNT(*) FROM ai_tasks WHERE agent_run_id=?", run.Run.ID)
 		f.expectScalar(t, 2, "SELECT COUNT(*) FROM user_orders")
 		f.expectScalar(t, 982, "SELECT stones FROM users WHERE id=1")
-		f.checkCounts(t, 5, 2)
+		f.checkCounts(t, 8, 2)
 	}) {
 		return
 	}
 
 	if !t.Run("partial_generation_refunds_missing_image_once", func(t *testing.T) {
-		f.replies([]acceptanceModelReply{{name: "generate_image", arguments: acceptanceArguments(t, nil, "", 2)}, {text: "已生成一张方案，另一张未成功，已退还对应灵石。"}},
+		f.replies([]acceptanceModelReply{acceptanceIntentReply(t, "generate", nil, "", 2),
+			{name: "generate_image", arguments: acceptanceArguments(t, nil, "", 2)}, {text: "已生成一张方案，另一张未成功，已退还对应灵石。"}},
 			acceptanceDrawReply{status: http.StatusOK, data: acceptancePNG(t, 150)}, acceptanceDrawReply{status: http.StatusBadRequest})
 		receipt, err := f.service.Create(f.ctx, 1, CreateRunInput{ClientRequestID: "acceptance_partial_images", Prompt: "生成两张别墅设计方案", ModelCode: request.ModelCode})
 		if err != nil {
@@ -211,13 +215,14 @@ func TestAgentAcceptanceMySQLDocumentImageRevisionAndRecovery(t *testing.T) {
 		}
 		f.checkLedger(t, child.TaskNo, 14, 7)
 		f.expectScalar(t, 975, "SELECT stones FROM users WHERE id=1")
-		f.checkCounts(t, 7, 4)
+		f.checkCounts(t, 11, 4)
 	}) {
 		return
 	}
 
 	t.Run("unknown_provider_outcome_survives_restart_and_cancel_without_replay_or_refund", func(t *testing.T) {
-		f.replies([]acceptanceModelReply{{name: "generate_image", arguments: acceptanceArguments(t, nil, "", 1)}}, acceptanceDrawReply{unknown: true})
+		f.replies([]acceptanceModelReply{acceptanceIntentReply(t, "generate", nil, "", 1),
+			{name: "generate_image", arguments: acceptanceArguments(t, nil, "", 1)}}, acceptanceDrawReply{unknown: true})
 		input := CreateRunInput{ClientRequestID: "acceptance_unknown_outcome", Prompt: "生成新的别墅方案", ModelCode: request.ModelCode}
 		receipt, err := f.service.Create(f.ctx, 1, input)
 		if err != nil {
@@ -250,7 +255,7 @@ func TestAgentAcceptanceMySQLDocumentImageRevisionAndRecovery(t *testing.T) {
 		f.expectScalar(t, 0, "SELECT COUNT(*) FROM agent_run_events WHERE run_id=? AND event_type IN ('run.failed','run.cancelled','run.completed')", run.Run.ID)
 		f.checkLedger(t, child.TaskNo, 7, 0)
 		f.expectScalar(t, 968, "SELECT stones FROM users WHERE id=1")
-		f.checkCounts(t, 8, 5)
+		f.checkCounts(t, 13, 5)
 		acceptanceSafeJSON(t, view)
 	})
 }
@@ -319,13 +324,20 @@ func (f *acceptanceFixture) checkCounts(t *testing.T, models, drawings int) {
 func (f *acceptanceFixture) checkCompleted(t *testing.T, run *model.AgentRunRecord, attachments []string, version uint32, parent string) QueryArtifactView {
 	t.Helper()
 	if run.Run.Status != model.AgentRunStatusCompleted || run.Run.ContextCiphertext != "" || run.Run.LeaseOwner != "" ||
-		run.Run.InputTokens != 20 || run.Run.OutputTokens != 10 || run.Run.EstimatedCostMicroUSD != 54 {
+		run.Run.InputTokens != 30 || run.Run.OutputTokens != 15 || run.Run.EstimatedCostMicroUSD != 81 {
 		t.Fatalf("completed Run did not release its lease/context or aggregate actual usage: status=%s input=%d output=%d cost=%d", run.Run.Status, run.Run.InputTokens, run.Run.OutputTokens, run.Run.EstimatedCostMicroUSD)
 	}
 	view, err := f.query.RunSnapshot(f.ctx, 1, run.Run.TaskNo)
 	if err != nil || view.Status != model.AgentRunStatusCompleted || len(view.Artifacts) != 1 || len(view.Steps) != 4 ||
-		view.AssistantMessage.ContentText == "" || view.Usage.Unknown || view.Usage.InputTokens != 20 || view.Usage.OutputTokens != 10 {
+		view.AssistantMessage.ContentText == "" || view.Usage.Unknown || view.Usage.InputTokens != 30 || view.Usage.OutputTokens != 15 {
 		t.Fatal("completed public snapshot is incomplete", err)
+	}
+	if strings.Contains(view.AssistantMessage.ContentText, `"action":`) {
+		t.Fatal("planner JSON leaked into the visible assistant message")
+	}
+	var visibleReplay string
+	if err := f.db.QueryRowContext(f.ctx, `SELECT COALESCE(GROUP_CONCAT(JSON_UNQUOTE(JSON_EXTRACT(payload_json,'$.delta')) ORDER BY event_seq SEPARATOR ''),'') FROM agent_run_events WHERE run_id=? AND event_type='message.delta'`, run.Run.ID).Scan(&visibleReplay); err != nil || visibleReplay != view.AssistantMessage.ContentText {
+		t.Fatalf("planning deltas leaked or visible message/replay disagreed: %v", err)
 	}
 	if len(view.Attachments) != len(attachments) {
 		t.Fatal("original attachments are missing")
@@ -343,7 +355,7 @@ func (f *acceptanceFixture) checkCompleted(t *testing.T, run *model.AgentRunReco
 	if parent != "" && (view.SourceArtifact == nil || view.SourceArtifact.ArtifactID != parent) {
 		t.Fatal("revision snapshot lost its chosen source")
 	}
-	f.expectScalar(t, 2, "SELECT COUNT(*) FROM agent_model_usage WHERE run_id=? AND request_status='success' AND estimated_cost_microusd=27 AND cached_input_tokens=4", run.Run.ID)
+	f.expectScalar(t, 3, "SELECT COUNT(*) FROM agent_model_usage WHERE run_id=? AND request_status='success' AND estimated_cost_microusd=27 AND cached_input_tokens=4", run.Run.ID)
 	f.expectScalar(t, 1, "SELECT COUNT(*) FROM agent_run_events WHERE run_id=? AND event_type='artifact.created'", run.Run.ID)
 	f.expectScalar(t, 3, "SELECT COUNT(*) FROM oss_files WHERE task_no=? AND file_url=''", artifact.ChildTaskNo)
 	var after uint64
@@ -404,15 +416,20 @@ func (f *acceptanceFixture) checkInitialModelBytes(t *testing.T, pdf, image []by
 	t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	body := f.modelRequests[0]
-	input := string(body["input"])
-	for _, expected := range []string{"data:application/pdf;base64," + base64.StdEncoding.EncodeToString(pdf), "data:image/png;base64," + base64.StdEncoding.EncodeToString(image), "设计需求.pdf"} {
-		if !strings.Contains(input, expected) {
-			t.Fatal("PDF/image bytes or filename changed before actual Responses transport")
-		}
+	if len(f.modelRequests) < 2 {
+		t.Fatal("planning and execution requests were not both sent")
 	}
-	if string(body["store"]) != "false" || body["previous_response_id"] != nil || !strings.Contains(string(body["tools"]), "generate_image") {
-		t.Fatal("stateless Responses request did not register the actual drawing tool")
+	for index, body := range f.modelRequests[:2] {
+		input := string(body["input"])
+		for _, expected := range []string{"data:application/pdf;base64," + base64.StdEncoding.EncodeToString(pdf), "data:image/png;base64," + base64.StdEncoding.EncodeToString(image), "设计需求.pdf"} {
+			if !strings.Contains(input, expected) {
+				t.Fatal("PDF/image bytes or filename changed before actual Responses transport")
+			}
+		}
+		if string(body["store"]) != "false" || body["previous_response_id"] != nil ||
+			(index == 1) != strings.Contains(string(body["tools"]), "generate_image") {
+			t.Fatal("planning exposed a tool or execution lost the actual drawing tool")
+		}
 	}
 }
 

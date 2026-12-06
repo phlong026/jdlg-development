@@ -52,6 +52,7 @@ type ResponsesRequest struct {
 	InputItems      []json.RawMessage `json:"-"`
 	Tools           []ToolDefinition  `json:"-"`
 	MaxOutputTokens int64             `json:"-"`
+	IntentFormat    bool              `json:"-"`
 }
 
 // ToolDefinition declares a server-owned schema. The adapter never executes it.

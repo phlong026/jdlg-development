@@ -40,6 +40,9 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 	if t == nil || t.draw == nil || t.artifacts == nil || ctx == nil {
 		return ToolOutcome{}, ErrUnavailable
 	}
+	if in.FrozenExecution && in.FrozenTarget == nil {
+		return ToolOutcome{}, model.ErrAgentIntentInvalid
+	}
 	if run.ID <= 0 || run.UserID <= 0 || run.ConversationID <= 0 || run.LeaseOwner == "" ||
 		in.Call.Name != "generate_image" || !responsesSafeID(in.Call.CallID) ||
 		in.ExecutionID != runToolExecutionID(run.ID, in.Call.CallID) {
@@ -69,6 +72,12 @@ func (t *ImageToolRuntime) Advance(ctx context.Context, in ToolInvocation) (Tool
 	if err != nil {
 		if exists {
 			return ToolOutcome{}, err
+		}
+		return imageToolFailure("image_arguments_invalid"), nil
+	}
+	if in.FrozenExecution && !args.matchesFrozenTarget(in.FrozenTarget, frozenReferenceSubset(in.FrozenTarget, in.AttachmentIDs)) {
+		if exists {
+			return ToolOutcome{}, model.ErrAIDrawConflict
 		}
 		return imageToolFailure("image_arguments_invalid"), nil
 	}

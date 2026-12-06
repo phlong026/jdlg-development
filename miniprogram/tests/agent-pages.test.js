@@ -60,7 +60,139 @@ function harness(kind, extension, overrides = {}, store) {
 async function ready(h, value = snapshot()) { h.page.onLoad({ task_no: value.task_no, conversation_id: value.conversation_id }); h.deliver(value); await tick(); }
 function row(n) { return { conversation_id: id('conv', n), last_run_task_no: run(n), title: '会话' + n, last_run_status: 'completed', last_message_at: '2026-11-26T10:00:00Z', cover_artifact: null }; }
 
+test('detail markup keeps intent as plain text and allows clarification in the existing composer', () => {
+  const source = fs.readFileSync(path.join(root, 'pages/agentdetail/agentdetail.wxml'), 'utf8');
+  assert.match(source, /<text wx:if="\{\{intentSummary\}\}" class="hint">\{\{intentSummary\}\}<\/text>/);
+  assert.match(source, /placeholder="补充需求或继续修改…"/);
+  assert.doesNotMatch(source, /intent\.(message|plan|target|constraints)/);
+});
+
+function intent(plan = {}, decision = 'execute') {
+  return { version: 1, decision, message: 'INTERNAL_METADATA_MUST_NOT_BE_A_LABEL',
+    plan: Object.assign({ action: 'generate', workflow: 'image', scope: 'single', target: 'INTERNAL_METADATA_MUST_NOT_BE_A_LABEL',
+      attachment_ids: [att(1)], source_artifact_id: '', analysis_only: false, preserve_structure: false, reuse_style: false,
+      style: 'INTERNAL_METADATA_MUST_NOT_BE_A_LABEL', constraints: ['INTERNAL_METADATA_MUST_NOT_BE_A_LABEL'], expected_output: 'image',
+      expected_count: 1, missing_inputs: [], question: 'INTERNAL_METADATA_MUST_NOT_BE_A_LABEL' }, plan) };
+}
+
 for (const extension of ['ts', 'js']) {
+
+  test(`${extension}: intent view preserves all-page scope and shows only known display labels`, async () => {
+    const h = harness('agentdetail', extension);
+    await ready(h, snapshot(1, { status: 'failed', intent: intent({ workflow: 'floorplan_color', scope: 'all', preserve_structure: true, reuse_style: true }, 'unsupported') }));
+    assert.match(h.page.data.intentSummary, /全部平面图/);
+    assert.match(h.page.data.intentSummary, /保留结构/);
+    assert.match(h.page.data.intentSummary, /沿用风格/);
+    assert.equal(h.page.data.statusLabel, '暂不支持');
+    assert.match(h.page.data.intentNotice, /助手回复/);
+    assert.doesNotMatch(h.page.data.intentSummary + h.page.data.intentNotice, /INTERNAL_METADATA|floorplan_color|unsupported|att_/);
+    assert.equal(h.calls.create.length, 0);
+    h.deliver(snapshot(1, { status: 'failed', intent: intent({ workflow: 'design_document', scope: 'all', expected_output: 'pdf' }, 'unsupported') }));
+    assert.match(h.page.data.intentSummary, /全部内容/);
+    assert.match(h.page.data.intentSummary, /PDF文档/);
+  });
+
+  test(`${extension}: new intent outcomes label terminal replies without changing legacy or running states`, async () => {
+    const h = harness('agentdetail', extension); await ready(h);
+    for (const [decision, label] of [['answer', '已回复'], ['clarify', '待补充'], ['unsupported', '暂不支持'], ['execute', '已完成']]) {
+      h.deliver(snapshot(1, { intent: intent({ action: decision === 'answer' ? 'analyze' : decision === 'clarify' ? 'clarify' : 'generate', analysis_only: decision === 'answer' }, decision) }));
+      assert.equal(h.page.data.statusLabel, label);
+      if (decision === 'answer') assert.match(h.page.data.intentSummary, /仅分析/);
+      if (decision === 'clarify') assert.match(h.page.data.intentNotice, /需要补充信息/);
+    }
+    h.deliver(snapshot(1, { status: 'understanding', intent: intent({}, 'clarify') }));
+    assert.equal(h.page.data.statusLabel, '正在理解需求');
+    h.deliver(snapshot(1, { status: 'failed', intent: intent({}, 'unsupported') }));
+    assert.equal(h.page.data.statusLabel, '暂不支持');
+    h.deliver(snapshot());
+    assert.equal(h.page.data.statusLabel, '已完成');
+    assert.equal(h.page.data.intentSummary, '');
+    assert.equal(h.page.data.intentNotice, '');
+  });
+
+  test(`${extension}: failed unsupported is explicit while execution failures and cancellations retain their states`, async () => {
+    const h = harness('agentdetail', extension);
+    await ready(h, snapshot(1, { status: 'failed', artifacts: [], retryable: false,
+      error_code: 'workflow_unavailable', error_message: '当前工作流尚未开放',
+      assistant_message: { role: 'assistant', content_text: '该工作流暂不支持，请调整需求后继续。' },
+      intent: intent({ workflow: 'floorplan_color', scope: 'all' }, 'unsupported') }));
+    assert.equal(h.page.data.status, 'failed');
+    assert.equal(h.page.data.statusLabel, '暂不支持');
+    assert.match(h.page.data.intentNotice, /当前暂不支持/);
+    assert.equal(h.page.data.taskError, '当前工作流尚未开放');
+    assert.equal(h.page.data.canContinue, true);
+    assert.equal(h.page.data.canRetry, false);
+    assert.equal(h.page.data.canCancel, false);
+    assert.equal(h.page.data.hasAnswer, true);
+    for (const decision of ['answer', 'clarify', 'execute']) {
+      h.deliver(snapshot(1, { status: 'failed', intent: intent({}, decision) }));
+      assert.equal(h.page.data.statusLabel, '任务未完成');
+    }
+    h.deliver(snapshot(1, { status: 'cancelled', intent: intent({}, 'unsupported') }));
+    assert.equal(h.page.data.statusLabel, '已取消');
+    h.deliver(snapshot(1, { status: 'understanding', intent: intent({}, 'unsupported') }));
+    assert.equal(h.page.data.statusLabel, '正在理解需求');
+    h.deliver(snapshot(1, { status: 'failed' }));
+    assert.equal(h.page.data.statusLabel, '任务未完成');
+    assert.equal(h.page.data.intentNotice, '');
+  });
+
+  test(`${extension}: missing, future or malformed optional intent never breaks readable legacy snapshots`, async () => {
+    const h = harness('agentdetail', extension); await ready(h, snapshot(1, { intent: intent({}, 'clarify') }));
+    const malformed = [null, [], 'generate', { version: 2, decision: 'answer', plan: {} },
+      { version: 1, decision: 'execute', plan: null }, intent({ action: '__proto__' }), intent({ scope: 'private_internal_scope' }),
+      intent({ workflow: { internal: 'value' } }), Object.assign(intent(), { decision: 'constructor' })];
+    for (const value of malformed) {
+      h.deliver(snapshot(1, { intent: value }));
+      assert.equal(h.page.data.hasSnapshot, true);
+      assert.equal(h.page.data.error, '');
+      assert.equal(h.page.data.intentSummary, '');
+      assert.equal(h.page.data.intentNotice, '');
+      assert.equal(h.page.data.statusLabel, '已完成');
+    }
+  });
+
+  test(`${extension}: the conversation drawer uses each returned run's intent instead of inferring it from partial history`, async () => {
+    const h = harness('agentdetail', extension, { getConversation: () => Promise.resolve({
+      runs: [snapshot(3, { intent: intent({}, 'clarify') }), snapshot(2, { status: 'failed', intent: intent({}, 'unsupported') }), snapshot(1, { intent: intent({}, 'answer') })],
+      messages: [], artifacts: [snapshot().artifacts[0]], has_more: true, next_cursor: 'older-runs' }) });
+    await ready(h);
+    h.page.openRunHistory(); await tick();
+    assert.deepEqual(plain(h.page.data.historyRuns.map(item => item.status_label)), ['待补充', '暂不支持', '已回复']);
+    assert.equal(h.page.data.selectedSource, null, 'a single artifact in one history page cannot select a source');
+  });
+
+  test(`${extension}: displayed intent does not infer a revision source or change the six-field submission`, async () => {
+    const h = harness('agentdetail', extension);
+    await ready(h, snapshot(1, { intent: intent({ action: 'revise', source_artifact_id: art(1) }) }));
+    assert.equal(h.page.data.selectedSource, null, 'one visible artifact is not an authorization to choose it');
+    const next = snapshot(1, { intent: intent({ action: 'revise', source_artifact_id: art(1) }) });
+    next.artifacts.push(Object.assign({}, next.artifacts[0], { artifact_id: art(2), title: '另一张方案' }));
+    h.deliver(next);
+    h.page.selectSource({ currentTarget: { dataset: { id: art(2) } } });
+    h.deliver(next);
+    assert.equal(h.page.data.selectedSource.artifact_id, art(2), 'server display metadata must not replace explicit user selection');
+    h.page.onDraftInput({ detail: { value: '只把选中图的颜色改浅，不改户型' } });
+    await h.page.submit();
+    assert.equal(h.calls.create.length, 1);
+    assert.equal(h.calls.create[0].source_artifact_id, art(2));
+    assert.equal(h.calls.create[0].prompt, '只把选中图的颜色改浅，不改户型');
+    assert.deepEqual(Object.keys(h.calls.create[0]).sort(), ['attachment_ids', 'client_request_id', 'conversation_id', 'model_code', 'prompt', 'source_artifact_id']);
+  });
+
+  test(`${extension}: changing the viewed run clears intent display and stale callbacks cannot restore it`, async () => {
+    const h = harness('agentdetail', extension);
+    await ready(h, snapshot(1, { intent: intent({ workflow: 'floorplan_color', scope: 'all' }, 'unsupported') }));
+    const oldWatch = h.calls.watchers[0];
+    h.page.startRun(run(2));
+    assert.equal(h.page.data.intentSummary, '');
+    assert.equal(h.page.data.intentNotice, '');
+    oldWatch.options.onSnapshot(snapshot(1, { intent: intent({}, 'clarify') }));
+    assert.equal(h.page.data.intentSummary, '');
+    h.deliver(snapshot(2));
+    assert.equal(h.page.data.intentSummary, '');
+    assert.equal(h.page.data.statusLabel, '已完成');
+  });
   test(`${extension}: detail replaces same-head snapshots and preserves complete large replies without duplicate page bodies`, async () => {
     const h = harness('agentdetail', extension);
     const text = '𠮷'.repeat(65536);

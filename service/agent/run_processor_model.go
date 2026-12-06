@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -110,11 +111,26 @@ func (x *runProcessorExecution) request() ResponsesRequest {
 	input = append(input, x.prepared...)
 	input = append(input, x.state.Replay...)
 	tools := make([]ToolDefinition, 0, len(x.state.Tools))
-	for _, def := range x.state.Tools {
-		tools = append(tools, ToolDefinition{Name: def.Name, Description: def.Description, Parameters: def.Parameters})
+	if x.state.permitsTools() {
+		for _, def := range x.state.Tools {
+			tools = append(tools, ToolDefinition{Name: def.Name, Description: def.Description, Parameters: def.Parameters})
+		}
+	}
+	if x.state.planning() {
+		return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, InputItems: input, MaxOutputTokens: 4096,
+			Instructions: runIntentInstructions, IntentFormat: true}
 	}
 	return ResponsesRequest{ModelID: x.state.Selection.Catalog.ModelID, InputItems: input, Tools: tools, MaxOutputTokens: 4096,
-		Instructions: runModelInstructions}
+		Instructions: runExecutionInstructions(x.state)}
+}
+
+func runExecutionInstructions(state *RunExecutionContext) string {
+	if state == nil || state.Intent == nil || state.Intent.Decision != "execute" {
+		return runModelInstructions
+	}
+	plan := state.Intent.Plan
+	return runModelInstructions + "\n本次冻结目标：最多生成" + strconv.FormatInt(*plan.ExpectedCount, 10) +
+		"张图；不得增加生成数量，只能使用冻结目标中的参考附件和来源成果，结构保持要求必须与冻结目标一致。"
 }
 
 func (x *runProcessorExecution) callModel() (bool, error) {
@@ -130,7 +146,7 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 	if x.p.catalog == nil || x.p.usage == nil {
 		return true, x.park("model_unavailable", time.Minute, false)
 	}
-	if len(x.state.Tools) > 0 && !x.toolRuntimeMatches() {
+	if x.state.permitsTools() && len(x.state.Tools) > 0 && !x.toolRuntimeMatches() {
 		return true, x.park("tool_runtime_unavailable", time.Minute, false)
 	}
 	if err := x.prepareInputs(); err != nil {
@@ -171,20 +187,24 @@ func (x *runProcessorExecution) callModel() (bool, error) {
 		return true, x.finish(model.AgentRunStatusCancelled, "user_cancelled", runStandardStep(x.modelStage(), "skipped"))
 	}
 	collector := newRunDeltaCollector(x)
+	onDelta := collector.add
+	if x.state.planning() {
+		onDelta = func(string) error { return nil }
+	}
 	ctx, stop := x.lease.operation(true, 5*time.Minute)
-	result, responseErr := responder.Respond(ctx, req, collector.add)
+	result, responseErr := responder.Respond(ctx, req, onDelta)
 	stop()
 	if x.lease.lost.Load() {
 		return true, model.ErrAgentRunLeaseLost
 	}
-	if result != nil && responseErr == nil {
+	if !x.state.planning() && result != nil && responseErr == nil {
 		// Some providers supply visible text only in the completed response. Its
 		// authoritative text may extend, but cannot rewrite, a committed delta.
 		if err := collector.complete(result.Text); err != nil {
 			responseErr = err
 		}
 	}
-	if err := collector.flush(); err != nil {
+	if err := collector.flush(); !x.state.planning() && err != nil {
 		if errors.Is(err, model.ErrAgentRunLeaseLost) {
 			return true, err
 		}
@@ -332,12 +352,18 @@ func (x *runProcessorExecution) recordUsageAndAdvance() (bool, error) {
 		}
 		return true, x.finish(model.AgentRunStatusFailed, code, runStandardStep(x.modelStage(), "failed"))
 	}
+	if x.state.planning() {
+		return x.acceptIntent()
+	}
 	if x.state.ToolCount == 0 {
 		if err := x.save(model.AgentRunCheckpoint{Status: x.modelStatus(), Stage: x.modelStage(), Step: runStandardStep("understand_requirements", "completed")}, false); err != nil {
 			return true, err
 		}
 	}
 	if len(pending.ToolCalls) > 0 {
+		if !x.state.permitsTools() {
+			return true, x.finish(model.AgentRunStatusFailed, "intent_tool_forbidden", nil)
+		}
 		if len(pending.ToolCalls) > runProcessorMaxTools-int(x.state.ToolCount) {
 			return true, x.finish(model.AgentRunStatusFailed, "tool_limit", nil)
 		}

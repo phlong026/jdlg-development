@@ -10,6 +10,28 @@ const terminal = status => ['completed', 'failed', 'cancelled'].includes(status)
 const validURL = value => typeof value === 'string' && /^https:\/\//.test(value) && value.length <= 8192;
 const copy = value => JSON.parse(JSON.stringify(value));
 function textBytes(value) { try { return encodeURIComponent(value).replace(/%[A-F0-9]{2}|./g, 'x').length; } catch (_) { return Infinity; } }
+function intentView(value, status) {
+  const empty = { summary: '', notice: '', statusLabel: '' };
+  if (!value || typeof value !== 'object' || Array.isArray(value) || value.version !== 1
+    || !value.plan || typeof value.plan !== 'object' || Array.isArray(value.plan)) return empty;
+  const plan = value.plan;
+  if (![value.decision, plan.action, plan.workflow, plan.scope].every(item => typeof item === 'string')) return empty;
+  const actions = { analyze: '分析需求', generate: '生成', revise: '修改', clarify: '补充信息' };
+  const workflows = { general: '设计需求', image: '效果图', floorplan_color: '彩色平面图', room_render: '室内效果图', design_document: '方案文本', unknown: '待明确需求' };
+  const scopes = { single: '单项', selected: '指定范围', all: plan.workflow === 'floorplan_color' ? '全部平面图' : plan.workflow === 'room_render' ? '全部房间' : '全部内容', unspecified: '' };
+  const outcomes = { answer: '已回复', execute: '', clarify: '待补充', unsupported: '暂不支持' };
+  if ([actions[plan.action], workflows[plan.workflow], scopes[plan.scope], outcomes[value.decision]].some(item => typeof item !== 'string')) return empty;
+  // Build display copy from known values only. Model text, IDs and internal
+  // metadata never become UI labels or implicitly select a revision source.
+  const parts = [plan.analysis_only === true ? '仅分析' : actions[plan.action], workflows[plan.workflow]];
+  if (scopes[plan.scope]) parts.push(scopes[plan.scope]);
+  if (plan.preserve_structure === true) parts.push('保留结构');
+  if (plan.reuse_style === true) parts.push('沿用风格');
+  if (plan.expected_output === 'pdf') parts.push('PDF文档');
+  return { summary: parts.join(' · '),
+    notice: value.decision === 'clarify' ? '需要补充信息，请查看助手回复。' : value.decision === 'unsupported' ? '当前暂不支持自动完成这类任务，请查看助手回复。' : '',
+    statusLabel: status === 'completed' || (status === 'failed' && value.decision === 'unsupported') ? outcomes[value.decision] : '' };
+}
 function chunks(text) {
   const result = [];
   for (let start = 0; start < text.length;) {
@@ -38,7 +60,7 @@ function validPending(value, userID, conversationID) {
 Page({
   data: {
     loading: true, error: '', hasSnapshot: false, title: '', status: '', statusLabel: '', connection: 'loading', connectionText: '',
-    createdAt: '', userPrompt: '', attachments: [], steps: [], artifacts: [], sourceArtifact: null,
+    createdAt: '', userPrompt: '', attachments: [], steps: [], artifacts: [], sourceArtifact: null, intentSummary: '', intentNotice: '',
     answerChunks: [], answerExpanded: false, answerHasMore: false, hasAnswer: false, usageText: '', taskError: '',
     canContinue: false, canRetry: false, canCancel: false, cancelling: false,
     models: [], modelLabels: [], modelIndex: 0, modelError: '', modelLabel: '加载模型中',
@@ -52,7 +74,7 @@ Page({
     const next = identity();
     if (!this._identity || !next || this._identity.token !== next.token || this._identity.userID !== next.userID) {
       this._intentTaskNo = '';
-      this.setData({ hasSnapshot: false, title: '', userPrompt: '', answerChunks: [], artifacts: [], attachments: [], sourceArtifact: null, selectedSource: null,
+      this.setData({ hasSnapshot: false, title: '', userPrompt: '', answerChunks: [], artifacts: [], attachments: [], sourceArtifact: null, intentSummary: '', intentNotice: '', selectedSource: null,
         draft: '', draftCount: 0, historyRuns: [], selectedAttachmentIDs: [], intentAttachments: [], pendingSubmission: false, pendingReceipt: false, pendingBlocked: false });
     }
     this._identity = next; this._taskNo = String(options && options.task_no || '');
@@ -64,7 +86,7 @@ Page({
     const account = identity();
     if (!this._identity || !account || account.token !== this._identity.token || account.userID !== this._identity.userID) {
       this.stopWork(); this._identity = account; this._pending = null; this._restoredKey = ''; this._snapshot = null; this._intentTaskNo = '';
-      this.setData({ hasSnapshot: false, title: '', artifacts: [], attachments: [], answerChunks: [], userPrompt: '', draft: '', sourceArtifact: null, selectedSource: null,
+      this.setData({ hasSnapshot: false, title: '', artifacts: [], attachments: [], answerChunks: [], userPrompt: '', draft: '', sourceArtifact: null, intentSummary: '', intentNotice: '', selectedSource: null,
         historyRuns: [], selectedAttachmentIDs: [], intentAttachments: [], pendingSubmission: false, pendingReceipt: false, pendingBlocked: false });
       this._visible = true; this.openInitial(); return;
     }
@@ -105,7 +127,7 @@ Page({
     this._snapshot = null; this._previewRefreshes = new Set(); this._restoredKey = '';
     if (!preserveIntent) { this._modelChosen = false; this._chosenModelCode = ''; }
     this.setData({ loading: true, error: '', hasSnapshot: false, answerChunks: [], answerExpanded: false, artifacts: [], attachments: [], steps: [],
-      sourceArtifact: null, historyOpen: false, taskError: '', submitError: '' });
+      sourceArtifact: null, intentSummary: '', intentNotice: '', historyOpen: false, taskError: '', submitError: '' });
     if (!preserveIntent) this.setData({ selectedSource: null, selectedAttachmentIDs: [], intentAttachments: [], draft: '', draftCount: 0 });
     this._download = createAgentDownload({ isCurrent: () => this.current(epoch), onState: patch => this.setData(patch), onSaved: () => wx.showToast({ title: '原图已保存', icon: 'success' }) });
     this._watch = watchRun({ taskNo, isCurrent: () => this.current(epoch),
@@ -115,7 +137,7 @@ Page({
       onError: error => {
         if (!this.current(epoch)) return;
         if (error.recoverable) this.setData({ loading: false, error: error.message || '网络暂时不可用，正在恢复任务状态' });
-        else this.setData({ loading: false, error: error.message || '暂时无法读取任务', hasSnapshot: false, artifacts: [], answerChunks: [], attachments: [], userPrompt: '' });
+        else this.setData({ loading: false, error: error.message || '暂时无法读取任务', hasSnapshot: false, artifacts: [], answerChunks: [], attachments: [], userPrompt: '', intentSummary: '', intentNotice: '' });
       },
     });
     this.loadModels(epoch);
@@ -153,7 +175,9 @@ Page({
     const attachments = (snapshot.attachments || []).map(item => ({ attachment_id: item.attachment_id, file_name: item.file_name, file_kind: item.file_kind, file_size: item.file_size,
       preview_url: validURL(item.preview_url) ? item.preview_url : '', preview_unavailable: item.preview_unavailable }));
     const artifacts = (snapshot.artifacts || []).map(item => this.artifactView(item));
-    this.setData({ loading: false, error: '', hasSnapshot: true, title: snapshot.title, status: snapshot.status, statusLabel: labels[snapshot.status], createdAt: formatNoteTime(snapshot.created_at),
+    const intent = intentView(snapshot.intent, snapshot.status);
+    this.setData({ loading: false, error: '', hasSnapshot: true, title: snapshot.title, status: snapshot.status, statusLabel: intent.statusLabel || labels[snapshot.status], createdAt: formatNoteTime(snapshot.created_at),
+      intentSummary: intent.summary, intentNotice: intent.notice,
       userPrompt: snapshot.user_message.content_text || '', attachments, artifacts, sourceArtifact: snapshot.source_artifact ? this.artifactView(snapshot.source_artifact) : null,
       steps: (snapshot.steps || []).map(item => ({ step_code: item.step_code, step_name: item.step_name, status: item.status, progress: item.progress,
         status_label: ({ pending: '待处理', running: '处理中', completed: '已完成', failed: '未完成', skipped: '已跳过' })[item.status] || '待确认' })),
@@ -345,7 +369,8 @@ Page({
       const messages = page.messages || [];
       const rows = (page.runs || []).filter(run => RUN.test(run.task_no) && run.conversation_id === this._conversationID).map(run => {
         const message = messages.find(item => item.task_no === run.task_no && item.role === 'user');
-        return { task_no: run.task_no, title: run.title, status_label: labels[run.status] || '状态待确认', created_at: formatNoteTime(run.created_at),
+        const intent = intentView(run.intent, run.status);
+        return { task_no: run.task_no, title: run.title, status_label: intent.statusLabel || labels[run.status] || '状态待确认', created_at: formatNoteTime(run.created_at),
           prompt: Array.from(message && message.content_text || '').slice(0, 120).join(''), selected: run.task_no === this._taskNo };
       });
       const previous = reset ? [] : this.data.historyRuns;

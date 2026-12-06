@@ -32,7 +32,7 @@ func TestAgentRunAdmissionMySQLRawBudgetIncludesHistoryAndFileWrappers(t *testin
 			cipher, _, _ := runCipherFixture(t)
 			service := NewRunService(repo, catalog, cipher, nil)
 			in := CreateRunInput{ClientRequestID: "budget_request_0001", ModelCode: "design_pro", Prompt: "根据资料生成中式别墅"}
-			state := &RunExecutionContext{Prompt: in.Prompt}
+			state := &RunExecutionContext{Version: 2, RequestPurpose: runPurposePlanning, Prompt: in.Prompt}
 			if continued {
 				oldPrompt := "原始要求"
 				oldAnswer := strings.Repeat("<>&\n已有方案", 50)
@@ -95,7 +95,7 @@ func TestAgentRunAdmissionMySQLRawBudgetIncludesHistoryAndFileWrappers(t *testin
 			if err != nil {
 				t.Fatal(err)
 			}
-			budget := responsesInputBudget{raw: len(runModelInstructions)}
+			budget := responsesInputBudget{raw: len(runIntentInstructions)}
 			for _, raw := range append(history, message) {
 				if err := validateResponsesInput(raw, &budget, nil, nil); err != nil {
 					t.Fatal(err)

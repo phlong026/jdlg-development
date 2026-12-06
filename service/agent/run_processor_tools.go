@@ -49,16 +49,28 @@ func (x *runProcessorExecution) validNewToolCalls() bool {
 		return false
 	}
 	seen := make(map[string]bool)
+	frozenRequested := int64(0)
+	allowed := x.stateAttachmentIDs()
+	referenceSubset := frozenReferenceSubset(x.state.Intent, allowed)
 	for _, raw := range x.state.Replay {
 		var item struct {
-			Type   string `json:"type"`
-			CallID string `json:"call_id"`
+			Type      string          `json:"type"`
+			CallID    string          `json:"call_id"`
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
 		}
 		if json.Unmarshal(raw, &item) != nil {
 			return false
 		}
 		if item.Type == "function_call" {
 			seen[item.CallID] = true
+			if x.state.Version == 2 && item.Name == "generate_image" {
+				args, err := parseImageToolArguments(item.Arguments, ToolInvocation{AttachmentIDs: allowed, SourceArtifactID: x.state.SourceArtifactID})
+				if err != nil || !args.matchesFrozenTarget(x.state.Intent, referenceSubset) {
+					return false
+				}
+				frozenRequested += args.GenerateCount
+			}
 		}
 	}
 	for _, call := range x.state.Pending.ToolCalls {
@@ -67,9 +79,32 @@ func (x *runProcessorExecution) validNewToolCalls() bool {
 			seen[call.CallID] || call.Started || call.ChildTaskNo != "" || !responsesValidArguments(string(call.Arguments), schema) {
 			return false
 		}
+		if x.state.Version == 2 {
+			args, err := parseImageToolArguments(call.Arguments, ToolInvocation{AttachmentIDs: allowed, SourceArtifactID: x.state.SourceArtifactID})
+			if err != nil {
+				return false
+			}
+			if !args.matchesFrozenTarget(x.state.Intent, referenceSubset) {
+				return false
+			}
+			frozenRequested += args.GenerateCount
+		}
 		seen[call.CallID] = true
 	}
+	if x.state.Version == 2 {
+		if x.state.Intent == nil || x.state.Intent.Plan.ExpectedCount == nil || frozenRequested > *x.state.Intent.Plan.ExpectedCount {
+			return false
+		}
+	}
 	return true
+}
+
+func (x *runProcessorExecution) stateAttachmentIDs() []string {
+	ids := make([]string, 0, len(x.state.Attachments))
+	for _, ref := range x.state.Attachments {
+		ids = append(ids, ref.ID)
+	}
+	return ids
 }
 
 // Provider call IDs never become public step keys or idempotency keys. The
@@ -147,7 +182,8 @@ func (x *runProcessorExecution) advanceTool() (bool, error) {
 	claim.Run.ContextCiphertext = ""
 	invocation := ToolInvocation{Claim: claim, ExecutionID: *step.ToolCallID,
 		Call:        ToolCall{CallID: call.CallID, Name: call.Name, OutputItemID: call.OutputItemID, Arguments: append(json.RawMessage(nil), call.Arguments...)},
-		ChildTaskNo: call.ChildTaskNo, AttachmentIDs: ids, SourceArtifactID: x.state.SourceArtifactID, CancelRequested: x.lease.userCancel.Load()}
+		ChildTaskNo: call.ChildTaskNo, AttachmentIDs: ids, SourceArtifactID: x.state.SourceArtifactID,
+		FrozenTarget: x.state.Intent, FrozenExecution: x.state.Version == 2, CancelRequested: x.lease.userCancel.Load()}
 	// Once cancellation is already known, allow the runtime to reconcile/cancel
 	// its actual child. Cancelling this operation immediately would strand it.
 	ctx, stop := x.lease.operation(!invocation.CancelRequested, 30*time.Second)

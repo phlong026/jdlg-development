@@ -375,6 +375,12 @@ func runProcessorMessage(code string) string {
 	switch code {
 	case "":
 		return ""
+	case "intent_invalid":
+		return "未能可靠识别本次需求，请补充具体要求后重新提交"
+	case "intent_tool_forbidden":
+		return "本次需求未授权绘图，已阻止工具执行"
+	case "workflow_unavailable":
+		return "当前能力尚不能完成这项需求，请查看说明"
 	case "user_cancelled":
 		return "任务已取消"
 	case "context_key_unavailable", "context_invalid":
