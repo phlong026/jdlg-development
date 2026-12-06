@@ -68,6 +68,66 @@ func TestCancelledWechatIdentityClaimDoesNotWrite(t *testing.T) {
 	}
 }
 
+type identityClaimFaultStore struct {
+	*memoryStore
+	afterLink func() error
+}
+
+type identityClaimFaultRepo struct {
+	Repository
+	afterLink func() error
+}
+
+func (s identityClaimFaultStore) Transaction(ctx context.Context, tenant string, fn func(Repository) error) error {
+	return s.memoryStore.Transaction(ctx, tenant, func(r Repository) error { return fn(identityClaimFaultRepo{r, s.afterLink}) })
+}
+
+func (r identityClaimFaultRepo) Put(row Record) error {
+	if err := r.Repository.Put(row); err != nil {
+		return err
+	}
+	if row.Kind == "identity" {
+		return r.afterLink()
+	}
+	return nil
+}
+
+func TestWechatIdentityClaimRollsBackPartialWritesOnCancellationOrFailure(t *testing.T) {
+	for _, fault := range []string{"cancel", "failed_write"} {
+		t.Run(fault, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			s := wechatIdentityFixture(t)
+			handle, _ := issueWechatIdentity(t, s, "code-customer", "client-0000001")
+			entry, err := s.Enter(ctx, principalEntry(handle, "client-0000001", "anonymous-fixture"), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			accept(t, s, entry, principalView(s, entry, "claim-write-fault-view", s.Now()))
+			store := s.Store.(*memoryStore)
+			before := len(store.data[s.Config.Tenant])
+			faultReached := false
+			s.Store = identityClaimFaultStore{store, func() error {
+				faultReached = true
+				if fault == "cancel" {
+					cancel()
+					return nil
+				}
+				return errors.New("fixture write error")
+			}}
+			if err = completeFixtureClaim(t, ctx, s, "openid-of-code-customer", 42); err == nil || !faultReached {
+				t.Fatalf("injected failure was not observed: %v", err)
+			}
+			if got := sessionVisitors(t, s, entry.Session)[entry.Session]; got != entry.Visitor {
+				t.Fatalf("failed transaction changed visitor to %q", got)
+			}
+			if after := len(store.data[s.Config.Tenant]); after != before {
+				t.Fatalf("failed claim left %d records", after-before)
+			}
+		})
+	}
+}
+
 func TestWechatIdentityWithdrawalSerializesWithOldChoicesAndInvalidatesAllDevices(t *testing.T) {
 	const openID, clientA, clientB, token = "openid-of-code-customer", "client-0000001", "client-0000002", "fixture-login-token"
 	ctx := context.Background()
@@ -96,10 +156,11 @@ func TestWechatIdentityWithdrawalSerializesWithOldChoicesAndInvalidatesAllDevice
 	if got := sessionVisitors(t, s, visits[0].Session)[visits[0].Session]; got == "u:42" {
 		t.Fatal("issuing the login response proof wrote an association")
 	}
-	if err = s.CompleteWechatIdentityClaim(ctx, proof, openID, 42, "different-session-token"); trackingStatus(err) != 403 {
+	verify := func(context.Context) (string, error) { return openID, nil }
+	if err = s.CompleteWechatIdentityClaim(ctx, proof, openID, 42, "different-session-token", verify); trackingStatus(err) != 403 {
 		t.Fatalf("proof crossed login sessions: %v", err)
 	}
-	if err = s.CompleteWechatIdentityClaim(ctx, proof, openID, 42, token); err != nil {
+	if err = s.CompleteWechatIdentityClaim(ctx, proof, openID, 42, token, verify); err != nil {
 		t.Fatal(err)
 	}
 	accept(t, s, visits[1], principalView(s, visits[1], "before-withdrawal", s.Now()))
@@ -111,7 +172,7 @@ func TestWechatIdentityWithdrawalSerializesWithOldChoicesAndInvalidatesAllDevice
 	if _, err = s.SetWechatIdentityConsent(ctx, openID, 42, WechatIdentityChoice{Terms: choice.Terms, Revision: choice.Revision, Enabled: &on, Client: clientB}); trackingStatus(err) != 409 {
 		t.Fatalf("older enable overwrote withdrawal: %v", err)
 	}
-	if err = s.CompleteWechatIdentityClaim(ctx, proof, openID, 42, token); err != nil {
+	if err = s.CompleteWechatIdentityClaim(ctx, proof, openID, 42, token, verify); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.Accept(ctx, visits[1].Token, []Event{principalView(s, visits[1], "after-withdrawal", s.Now())}); trackingStatus(err) != 401 {
@@ -264,7 +325,7 @@ func completeFixtureClaim(t *testing.T, ctx context.Context, s *Service, openID 
 	if err != nil || proof == "" {
 		return err
 	}
-	return s.CompleteWechatIdentityClaim(ctx, proof, openID, account, token)
+	return s.CompleteWechatIdentityClaim(ctx, proof, openID, account, token, func(context.Context) (string, error) { return openID, nil })
 }
 
 func TestWechatIdentityHandleIsSignedBoundToClientAndExpires(t *testing.T) {
@@ -731,14 +792,15 @@ func TestClaimWechatIdentityGivesUpSoALoginNeverWaits(t *testing.T) {
 	wechatClaimTimeout = 20 * time.Millisecond
 	t.Cleanup(func() { wechatClaimTimeout = 3 * time.Second })
 	started := time.Now()
-	if err := s.claimWechatIdentity(context.Background(), "fixture-principal", "fixture-revision", 42); err == nil {
+	verify := func(context.Context) error { return nil }
+	if err := s.claimWechatIdentity(context.Background(), "fixture-principal", "fixture-revision", 42, verify); err == nil {
 		t.Fatal("a fold against a stuck store was reported as done")
 	}
 	if waited := time.Since(started); waited > time.Second {
 		t.Fatalf("the fold held the caller for %s", waited)
 	}
 	// Nothing to fold still answers immediately and without an error.
-	if err := s.claimWechatIdentity(context.Background(), "fixture-principal", "fixture-revision", 0); err != nil {
+	if err := s.claimWechatIdentity(context.Background(), "fixture-principal", "fixture-revision", 0, verify); err != nil {
 		t.Fatalf("invalid claim = %v", err)
 	}
 }

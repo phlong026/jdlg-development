@@ -17,12 +17,16 @@ import (
 func TestWechatIdentityConsentHTTPChecksCurrentAccountAndClaimToken(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	router := gin.New()
-	svc := tracking.New(&governanceTestStore{records: map[string]tracking.Record{}}, tracking.Config{
+	store := &governanceTestStore{records: map[string]tracking.Record{}}
+	svc := tracking.New(store, tracking.Config{
 		Tenant: "identity-http-fixture", Enabled: true, WechatIdentityEnabled: true, WechatIdentityVersion: "identity-v1",
+		ConsentVersion: "test-analytics", DefaultOwner: "owner-a", Routes: map[string]tracking.Route{"pages/index/index": {Public: true}},
 	})
 	svc.WechatIdentityKey = []byte("tracking-identity-route-test-key-0123456789abcdef")
 	const token, otherToken, openID = "login-token-fixture", "unrelated-token-fixture", "openid-identity-http-fixture"
 	eligible := true
+	checks, denyAt, rebindAt := 0, 0, 0
+	var abortAtFinal context.CancelFunc
 	registerWechatIdentityConsentRoutes(router.Group("/tracking"), svc, func(c *gin.Context) {
 		if value := c.GetHeader("token"); value != token && value != otherToken {
 			c.AbortWithStatus(http.StatusUnauthorized)
@@ -30,14 +34,22 @@ func TestWechatIdentityConsentHTTPChecksCurrentAccountAndClaimToken(t *testing.T
 		}
 		c.Set("user_id", int64(42))
 	}, func(ctx context.Context, account int64) (string, error) {
-		if !eligible || account != 42 {
+		checks++
+		if abortAtFinal != nil && checks == 2 {
+			abortAtFinal()
+		}
+		if !eligible || account != 42 || checks == denyAt {
 			return "", &tracking.Error{Status: 403, Message: "denied"}
+		}
+		if checks == rebindAt {
+			return "replacement-openid-fixture", nil
 		}
 		return openID, ctx.Err()
 	})
+	requestCtx := context.Background()
 	request := func(path, raw, credential string) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/tracking"+path, strings.NewReader(raw))
+		req := httptest.NewRequest(http.MethodPost, "/tracking"+path, strings.NewReader(raw)).WithContext(requestCtx)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("token", credential)
 		out := httptest.NewRecorder()
@@ -54,6 +66,20 @@ func TestWechatIdentityConsentHTTPChecksCurrentAccountAndClaimToken(t *testing.T
 	if got := request("/identity-consent", body, token); got.Code != 200 {
 		t.Fatalf("authorization = %d %s", got.Code, got.Body.String())
 	}
+	permit := identityRoutePermit(t, svc, openID, "client-0000001")
+	svc.Code2Session = func(context.Context, string) (string, error) { return openID, nil }
+	handle, err := svc.IssueWechatIdentity(context.Background(), tracking.WechatIdentityInput{Code: "fixture-code", Client: "client-0000001", Consent: "test-analytics", Permit: permit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := svc.Enter(context.Background(), tracking.EntryInput{Route: "pages/index/index", Client: "client-0000001", Consent: "test-analytics", WechatIdentity: handle.Identity}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := tracking.Event{Schema: 1, ID: "identity-http-view", Type: "page_view", Session: entry.Session, View: "identity-http-page", Route: entry.Route, Occurred: svc.Now(), AppState: "foreground", PageState: "visible"}
+	if results, err := svc.Accept(context.Background(), entry.Token, []tracking.Event{view}); err != nil || len(results) != 1 || results[0].Status != "accepted" {
+		t.Fatalf("view fixture=%+v %v", results, err)
+	}
 	proof, err := svc.WechatIdentityClaimProof(context.Background(), openID, 42, token)
 	if err != nil || proof == "" {
 		t.Fatalf("proof generation: %v", err)
@@ -67,8 +93,35 @@ func TestWechatIdentityConsentHTTPChecksCurrentAccountAndClaimToken(t *testing.T
 		t.Fatalf("ineligible account claim=%d", got.Code)
 	}
 	eligible = true
+	checks, denyAt = 0, 2
+	if got := request("/identity-claim", claim, token); got.Code != 403 {
+		t.Errorf("account denied at write still got HTTP %d", got.Code)
+	}
+	if _, exists := store.snapshot()["identity:"+entry.Session]; exists {
+		t.Error("account denied at write left an identity link")
+	}
+	checks, denyAt, rebindAt = 0, 0, 2
+	if got := request("/identity-claim", claim, token); got.Code != 403 {
+		t.Errorf("changed WeChat binding at write still got HTTP %d", got.Code)
+	}
+	if _, exists := store.snapshot()["identity:"+entry.Session]; exists {
+		t.Error("changed WeChat binding at write left an identity link")
+	}
+	checks, rebindAt = 0, 0
+	requestCtx, abortAtFinal = context.WithCancel(context.Background())
+	if got := request("/identity-claim", claim, token); got.Code == 200 {
+		t.Error("aborted claim returned success")
+	}
+	if _, exists := store.snapshot()["identity:"+entry.Session]; exists {
+		t.Error("aborted write left an identity link")
+	}
+	abortAtFinal()
+	requestCtx, abortAtFinal = context.Background(), nil
 	if got := request("/identity-claim", claim, token); got.Code != 200 {
 		t.Fatalf("valid claim=%d %s", got.Code, got.Body.String())
+	}
+	if _, exists := store.snapshot()["identity:"+entry.Session]; !exists {
+		t.Fatal("verified claim did not persist the link")
 	}
 }
 

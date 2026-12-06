@@ -28,10 +28,12 @@
 - `GET /media/:id`：小程序须登录且资料完整，媒体还须属于仍可访问的已发布版本。管理端仍使用独立管理媒体接口和素材范围校验。无缓存并每次复核撤回，不接受任意外部URL代理。
 - `GET/POST /identity-consent` 使用小程序登录签名与当前有效账号。GET 查询授权状态及变更戳。开启 POST 提交 `{enabled:true,terms,revision,client_instance}`，关闭提交 `{enabled:false}`。独立条款包含 `purpose=visit_analytics`、`scope=wechat_cross_device_and_login` 及版本。`POST /identity-consent/check` 和 `/identity-consent/withdraw` 使用服务端签发且绑定安装的 `{permit,client_instance}`。撤回无需静默 `wx.login`，旧授权凭据无法撤回较新的授权批次。
 - `POST /identity` 使用 `{code,client_instance,consent_version,permit}`。取得代码前先校验安装授权，服务端换码前后均校验授权且要求微信返回的身份匹配。返回 `wi2` 签名句柄，有效期 7 天，受当前授权版本与变更戳约束。旧 `wi1`、旧条款和已撤回句柄无法用于采集。继续使用独立服务端密钥和现有限流。
-- 微信登录成功生成 token 后，可返回有效期 2 分钟的 `tracking_identity_claim`。客户端收到并保存 token 后，才用该 token 签名请求 `POST /identity-claim`，提交 `{proof}`。服务端复核账号状态、当前微信绑定及授权批次，在同一事务内归并这一批次中已记录页面浏览的会话，最多 100 个。登录失败、取消或换码失败没有可提交的归并凭据。
+- 微信登录成功生成 token 后，可返回有效期 2 分钟的 `tracking_identity_claim`。客户端收到并保存 token 后，才用该 token 签名请求 `POST /identity-claim`，提交 `{proof}`。归并事务在写入前重新校验账号资格、微信绑定、授权批次、凭据有效期和请求状态，并锁定账号行至提交。每次最多归并这一批次中已记录页面浏览的 100 个会话。登录失败、取消或换码失败时客户端没有可提交的归并凭据。服务端在事务提交前检测到取消或写入错误时，关联、审计和汇总一同回滚。
 - `POST /entry`：`route_key,content_id?,content_version?,client_instance,anonymous_id?,share_token?,previous_entry_token?,consent_version`。返回受限 entry_token、session_id、visitor_key、share_id、服务器确认的 content_version 及可访问状态。原业务公开详情的版本以服务端 resolver 为准，客户端后续事件及分享必须使用返回版本。非法、过期或不匹配的分享回退直接访问，内容不可访问返回 404。可选 `wechat_identity` 只用于未登录入口。句柄真实、未过期且属于本客户端时以主体代替设备标识。客户端在换取、落盘和发送前复核开关、同意与会话，冷启动入口共享最多 1.5 秒等待窗口。换账号、身份变化或超时会另开会话。单次确认查看拒绝 `wechat_identity`。
 
 业务微信登录保护持续到服务端 token 请求结束。总采集关闭时停止新归并、关联审计和对应汇总。授权启用需要 `TRACKING_WECHAT_IDENTITY_ENABLED=true`、独立的 `TRACKING_WECHAT_IDENTITY_KEY` 和 `TRACKING_WECHAT_IDENTITY_CONSENT_VERSION`。条款变化或回退应使用新的版本号，避免复用历史授权。停用时保留服务端密钥以继续核验撤回凭据。
+
+首次授权请求发出后关闭访问分析，会发起撤回。客户端关闭本机识别后保存待同步撤回，待同步槽写失败时改存到本机授权凭据槽。冷启动和恢复联网时先处理撤回，再检查身份。服务端收到撤回前，其他设备可能仍查询到旧授权状态。客户端无法保存撤回时，隐私政策页提示恢复联网后重试。
 
 建议保留已归并事实及审计至现行留存期限。撤回停止后续处理，同一授权批次已归并的数据仍按现存权限可见。解除既有关联会重算统计与归因，应经产品和隐私复审后独立决定。访问记录删除沿用已有授权删除流程，清除已归并事实及关联汇总并保留防重放墓碑。最新授权状态用于判定撤回和防重放，有删除墓碑的账号无法启用或归并。上线前需确认保留或解除的最终规则。
 - `POST /shares`：`route_key,content_id?,content_version?,parent_share_id?,channel,idempotency_key`。服务端确认实际分享目标，返回share_id/share_token/expiry。不推断是否发送成功。

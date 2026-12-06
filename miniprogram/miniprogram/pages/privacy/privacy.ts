@@ -38,7 +38,7 @@ const POLICY_DOCUMENTS: Record<PolicyType, PolicyDocument> = {
           '设备与系统信息：包括设备指纹、设备型号、系统版本、屏幕信息、语言与 Canvas 渲染特征，用于账号安全和风控校验。',
           '业务使用信息：包括你上传的图片、输入的文字需求、生成记录、模板使用记录、订单记录、充值记录和邀请关系。',
           '访问分析信息：我们默认记录公开内容的浏览、停留时长、播放与分享行为，用于改进服务、内容效果分析和意向判断。符合关联条件且你登录后，记录可能关联账号。获授权的内容分享方及运营人员可查看关联后的昵称、头像及访问记录。跨设备访问关联需另行主动授权。授权后，小程序可以用微信凭据派生标识，关联同一微信账号在已授权设备上的公开内容访问，并在你成功微信登录后归入账号。撤回后停止新增关联，已有记录按原留存规则处理，你仍可申请删除。',
-          '首次查看设计师工作台发布的笔记或方案时，需要登录并完善头像和昵称。正文成功显示后，分享给你的设计师可在客户跟踪中看到你的昵称、头像、打开的版本和时间。专属资料包只登记打开的方案正文，目录可直接浏览。原笔记删除后，有效的固定快照仍可阅读并登记，相关查看提醒停止投递。',
+          '查看设计师分享的笔记、方案或专属资料包目录前，需要登录并完善头像和昵称。专属资料包还会校验本次接收名单及当前项目成员资格。展示方案正文后，分享给你的设计师可在客户跟踪中看到你的昵称、头像、打开的版本和时间。浏览目录只显示清单。原笔记删除后，有效的固定快照仍可阅读并登记查看，阅读回执和查看提醒停止发送。',
           '联系与认证信息：包括你主动提交的手机号、企业微信联系方式、实名认证与设计师认证资料。',
         ],
       },
@@ -240,6 +240,7 @@ Page({
     identityEnabled: false,
     identityActive: false,
     identityPending: false,
+    identityWithdrawalSaved: true,
     identityBusy: false,
   },
 
@@ -265,7 +266,7 @@ Page({
 
   async syncWechatIdentityState() {
     const state = await trackingConsent.getWechatIdentityState();
-    this.setData({ identityAvailable: state.canEnable, identityEnabled: state.local, identityActive: state.active, identityPending: state.pending });
+    this.setData({ identityAvailable: state.canEnable, identityEnabled: state.local, identityActive: state.active, identityPending: state.pending, identityWithdrawalSaved: state.withdrawalSaved !== false });
   },
 
   async onToggleWechatIdentity(event: any) {
@@ -275,7 +276,7 @@ Page({
     try {
       const saved = enable ? await trackingConsent.authorizeWechatIdentity() : await trackingConsent.withdrawWechatIdentity();
       await this.syncWechatIdentityState();
-      if (!saved && !enable) wx.showToast({ title: '已停止本机识别，撤回待同步', icon: 'none' });
+      if (!saved && !enable) wx.showToast({ title: this.data.identityWithdrawalSaved ? '已停止本机识别，撤回待同步' : '撤回暂未保存，请恢复网络后重试', icon: 'none' });
     } finally {
       this.setData({ identityBusy: false });
     }

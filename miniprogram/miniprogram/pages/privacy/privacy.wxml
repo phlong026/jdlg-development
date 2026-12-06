@@ -39,7 +39,7 @@
         <view class="analytics-copy">
           <text class="section-title">跨设备访问关联</text>
           <text class="analytics-desc">在此设备单独授权。撤回会停止该微信账号在所有已授权设备上的新增关联。</text>
-          <text class="analytics-unavailable" wx:if="{{identityPending}}">本机已停止识别，撤回待同步。</text>
+          <text class="analytics-unavailable" wx:if="{{identityPending}}">{{identityWithdrawalSaved ? '本机已停止识别，撤回待同步。' : '本次已停止识别，撤回暂未保存，请恢复网络后重试。'}}</text>
           <text class="analytics-unavailable" wx:if="{{(identityActive && !identityEnabled) || identityPending}}" bindtap="onWithdrawWechatIdentity">{{identityPending ? '重试撤回' : '撤回所有设备的授权'}}</text>
         </view>
         <switch class="analytics-switch" checked="{{identityEnabled}}" disabled="{{identityBusy || identityPending || (!identityAvailable && !identityEnabled)}}" color="#a9855b" bindchange="onToggleWechatIdentity" />

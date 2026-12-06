@@ -17,7 +17,7 @@ const PERMIT_KEY='share_tracking_wechat_consent_v1';
 const PERMIT='wg1.fixture-permit';
 const TERMS={purpose:'visit_analytics',scope:'wechat_cross_device_and_login',version:'identity-v1'};
 
-function runtime({storage={},configuration,identity,token='',scene=1001,fakeTimers=false,declined=false,failIdentityStorage=false,noRandom=false,fixedNow=0,preserveChoice=false,authorized=!preserveChoice,checkPermit,writeChoice}={}) {
+function runtime({storage={},configuration,identity,token='',scene=1001,fakeTimers=false,declined=false,failIdentityStorage=false,failStorageKeys=[],noRandom=false,fixedNow=0,preserveChoice=false,authorized=!preserveChoice,checkPermit,writeChoice,withdrawPermit}={}) {
   let definition,appDefinition,clock=1000;
   const config=configuration===undefined?{enabled:true,consent_version:'notice-v1',privacy_notice:notice,wechat_identity:true}:configuration;
   if (!preserveChoice) storage[CHOICE]=declined?{accepted:false,explicit:true,version:'notice-v1',notice}:{accepted:true,explicit:true,version:'notice-v1',notice};
@@ -27,7 +27,7 @@ function runtime({storage={},configuration,identity,token='',scene=1001,fakeTime
   const api={async request(suffix,method,body){
     if(suffix==='/config')return { identity_terms: TERMS, ...(typeof config==='function'?await config():config) };
     if(suffix==='/identity-consent/check') return { active: checkPermit ? await checkPermit(body) : true };
-    if(suffix==='/identity-consent/withdraw') return {};
+    if(suffix==='/identity-consent/withdraw') return withdrawPermit ? withdrawPermit(body) : {};
     if(suffix==='/identity-consent') return method==='GET'?{ revision:'fixture-revision' }:writeChoice?writeChoice(body):{};
     if(suffix==='/identity-claim'){claims.push({token:storage.token,proof:body.proof});return{};}
     if(suffix==='/identity'){identities.push(body);return identity?identity(body):{identity:HANDLE,expires_in:604800};}
@@ -36,7 +36,7 @@ function runtime({storage={},configuration,identity,token='',scene=1001,fakeTime
     throw new Error('unexpected API '+suffix);
   }};
   const wx={getPerformance:()=>({now:()=>clock}),
-    getStorageSync:key=>storage[key],setStorageSync:(key,value)=>{if(failIdentityStorage&&key===IDENTITY)throw new Error('storage write failed');storage[key]=value;},removeStorageSync:key=>{delete storage[key];},
+    getStorageSync:key=>storage[key],setStorageSync:(key,value)=>{if((failIdentityStorage&&key===IDENTITY)||failStorageKeys.includes(key))throw new Error('storage write failed');storage[key]=value;},removeStorageSync:key=>{delete storage[key];},
     getRandomValues:noRandom?undefined:({success})=>success({randomValues:new Uint8Array(24).fill(7).buffer}),
     getLaunchOptionsSync:()=>({scene}),login:options=>logins.push(options),
     showModal:options=>modals.push(options),showToast(){},request(){},onNetworkStatusChange(){},setBackgroundColor(){}};
@@ -56,6 +56,119 @@ function runtime({storage={},configuration,identity,token='',scene=1001,fakeTime
   }
   return{adapter,storage,logins,identities,entries,timers,modals,claims,wx,open};
 }
+
+test('closing analytics during the first authorization prevents the late grant on the server', async () => {
+  let finishEnable, serverRevision = 'fixture-revision', serverActive = false;
+  const t = runtime({ token: 'account-token', authorized: false, writeChoice: body => {
+    if (body.enabled === false) { serverRevision = 'closed-revision'; serverActive = false; return {}; }
+    return new Promise(resolve => { finishEnable = () => {
+      if (body.revision === serverRevision) serverActive = true;
+      resolve(serverActive ? { terms: TERMS, permit: PERMIT } : {});
+    }; });
+  } });
+  await settle();
+  const enabling = t.adapter.authorizeWechatIdentity(); await settle();
+  t.modals[0].success({ confirm: true }); await settle();
+  assert.equal(typeof finishEnable, 'function');
+  t.adapter.setConsent(false); await settle();
+  finishEnable(); await enabling; await settle();
+  assert.equal(serverActive, false);
+  assert.equal(t.storage[PERMIT_KEY], undefined);
+});
+
+test('lost withdrawal network and pending-slot writes survive cold restart without silent login', async () => {
+  let online = false, serverActive = true, attempts = 0;
+  const withdrawPermit = ({ permit }) => {
+    attempts++;
+    if (!online) throw new Error('offline');
+    assert.equal(permit, PERMIT);
+    serverActive = false;
+    return {};
+  };
+  const t = runtime({ fakeTimers: true, withdrawPermit, failStorageKeys: ['share_tracking_wechat_close_pending_v1'] });
+  await settle();
+  assert.equal(await t.adapter.withdrawWechatIdentity(), false);
+  assert.equal(serverActive, true);
+  // A stale primary slot must not beat the newer withdrawal in the permit slot.
+  t.storage.share_tracking_wechat_close_pending_v1 = { id: 'older-close', at: 1, account: 101, permit: 'wg1.older-permit', client: INSTANCE };
+  const cold = runtime({ storage: t.storage, authorized: false, fakeTimers: true, withdrawPermit, checkPermit: () => serverActive });
+  await settle();
+  assert.equal(cold.logins.length, 0);
+  assert.equal((await cold.adapter.getWechatIdentityState()).pending, true);
+  online = true;
+  await cold.adapter.refreshConfig(); await settle();
+  assert.equal(serverActive, false);
+  assert.ok(attempts > 1);
+});
+
+test('a pending withdrawal is saved again after storage recovers while still offline', async () => {
+  let online = false;
+  const failStorageKeys = ['share_tracking_wechat_close_pending_v1', PERMIT_KEY];
+  const withdrawPermit = () => {
+    if (!online) throw new Error('offline');
+    return {};
+  };
+  const t = runtime({ withdrawPermit, failStorageKeys });
+  await settle();
+  assert.equal(await t.adapter.withdrawWechatIdentity(), false);
+  assert.equal((await t.adapter.getWechatIdentityState()).withdrawalSaved, false);
+  failStorageKeys.length = 0;
+  assert.equal(await t.adapter.withdrawWechatIdentity(), false);
+  assert.equal((await t.adapter.getWechatIdentityState()).withdrawalSaved, true);
+  const cold = runtime({ storage: t.storage, withdrawPermit, authorized: false });
+  await settle();
+  assert.equal(cold.logins.length, 0);
+  assert.equal((await cold.adapter.getWechatIdentityState()).pending, true);
+  online = true;
+  await cold.adapter.refreshConfig(); await settle();
+  assert.equal((await cold.adapter.getWechatIdentityState()).pending, false);
+});
+
+test('an old authorization prompt cannot confirm after analytics is closed and opened again', async () => {
+  let enableCalls = 0;
+  const t = runtime({ token: 'account-token', authorized: false, writeChoice: body => {
+    if (body.enabled) enableCalls++;
+    return { terms: TERMS, permit: PERMIT };
+  } });
+  await settle();
+  const enabling = t.adapter.authorizeWechatIdentity(); await settle();
+  assert.equal(t.modals.length, 1);
+  t.adapter.setConsent(false);
+  t.adapter.setConsent(true);
+  t.modals[0].success({ confirm: true });
+  assert.equal(await enabling, false);
+  assert.equal(enableCalls, 0);
+});
+
+test('a first grant that arrives after sign-out and analytics close is only used to revoke it', async () => {
+  let finishEnable, serverActive = false;
+  const t = runtime({ token: 'account-token', authorized: false,
+    writeChoice: body => {
+      assert.equal(body.enabled, true);
+      return new Promise(resolve => { finishEnable = () => {
+        serverActive = true;
+        resolve({ terms: TERMS, permit: PERMIT });
+      }; });
+    },
+    withdrawPermit: ({ permit }) => {
+      assert.equal(permit, PERMIT);
+      serverActive = false;
+      return {};
+    }
+  });
+  await settle();
+  const enabling = t.adapter.authorizeWechatIdentity(); await settle();
+  t.modals[0].success({ confirm: true }); await settle();
+  delete t.storage.token;
+  delete t.storage.userInfo;
+  t.adapter.setConsent(false);
+  finishEnable();
+  assert.equal(await enabling, false);
+  await settle();
+  assert.equal(serverActive, false);
+  assert.equal(t.storage[PERMIT_KEY], undefined);
+  assert.equal(t.logins.length, 0);
+});
 
 test('a new installation uses ordinary analytics without calling wx.login for identity', async () => {
   const t = runtime({ preserveChoice: true, fakeTimers: true });

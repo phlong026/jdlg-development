@@ -16,8 +16,16 @@ func trackingWechatAccount(ctx context.Context, users *model.UserModel, account 
 		return "", &tracking.Error{Status: http.StatusForbidden, Message: "当前账号没有可用的微信身份"}
 	}
 	var openID string
-	err := users.DB.QueryRowContext(ctx, `SELECT COALESCE(openid,'') FROM users
-		WHERE id=? AND user_type='miniprogram' AND COALESCE(status,'active')='active'`, account).Scan(&openID)
+	query := `SELECT COALESCE(openid,'') FROM users
+		WHERE id=? AND user_type='miniprogram' AND COALESCE(status,'active')='active'
+		AND COALESCE(merge_status,'normal')<>'merged_source'`
+	source := tracking.SourceReadDB(ctx, users.DB)
+	if _, inWrite := source.(*sql.Tx); inWrite {
+		// Use the tracking transaction here so a conflicting ban or binding
+		// update cannot pass between final eligibility and commit.
+		query += " FOR UPDATE"
+	}
+	err := source.QueryRowContext(ctx, query, account).Scan(&openID)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && openID == "") {
 		return "", &tracking.Error{Status: http.StatusForbidden, Message: "当前账号没有可用的微信身份"}
 	}
@@ -65,7 +73,9 @@ func registerWechatIdentityConsentRoutes(group *gin.RouterGroup, svc *tracking.S
 			trackingResponse(c, nil, err)
 			return
 		}
-		err = svc.CompleteWechatIdentityClaim(ctx, in.Proof, openID, account, c.GetHeader("token"))
+		err = svc.CompleteWechatIdentityClaim(ctx, in.Proof, openID, account, c.GetHeader("token"), func(finalCtx context.Context) (string, error) {
+			return accountOpenID(finalCtx, account)
+		})
 		trackingResponse(c, gin.H{}, err)
 	})
 	type permitBody struct {

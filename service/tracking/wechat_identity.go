@@ -177,19 +177,29 @@ func (s *Service) WechatIdentityClaimProof(ctx context.Context, openID string, a
 	return proof, err
 }
 
-func (s *Service) CompleteWechatIdentityClaim(ctx context.Context, proof, openID string, account int64, token string) error {
+func (s *Service) CompleteWechatIdentityClaim(ctx context.Context, proof, openID string, account int64, token string, verifyAccount func(context.Context) (string, error)) error {
 	fields, ok := s.parseWechatTicket(proof, "wc1", 5)
-	if !ok || account <= 0 || token == "" || fields[0] != s.wechatPrincipal(openID) || fields[2] != strconv.FormatInt(account, 10) || fields[3] != hash(token) {
+	if !ok || account <= 0 || token == "" || verifyAccount == nil || fields[0] != s.wechatPrincipal(openID) || fields[2] != strconv.FormatInt(account, 10) || fields[3] != hash(token) {
 		return fail(403, "微信登录关联凭据无效")
 	}
 	until, err := strconv.ParseInt(fields[4], 10, 64)
-	if err != nil || !s.Now().Before(time.Unix(until, 0)) {
+	expires := time.Unix(until, 0)
+	if err != nil || !s.Now().Before(expires) {
 		return fail(403, "微信登录关联凭据已过期")
 	}
-	return s.claimWechatIdentity(ctx, fields[0], fields[1], account)
+	return s.claimWechatIdentity(ctx, fields[0], fields[1], account, func(ctx context.Context) error {
+		current, err := verifyAccount(ctx)
+		if err != nil {
+			return err
+		}
+		if s.wechatPrincipal(current) != fields[0] || !s.Now().Before(expires) {
+			return fail(403, "微信登录关联凭据已失效")
+		}
+		return ctx.Err()
+	})
 }
 
-func (s *Service) claimWechatIdentity(ctx context.Context, principal, revision string, account int64) error {
+func (s *Service) claimWechatIdentity(ctx context.Context, principal, revision string, account int64, verifyAccount func(context.Context) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -234,6 +244,12 @@ func (s *Service) claimWechatIdentity(ctx context.Context, principal, revision s
 		}
 		ordered, linked, purged, err := s.claimSessionIDs(r, key)
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := verifyAccount(sourceReadContext(ctx, r)); err != nil {
 			return err
 		}
 		now, folded := s.Now(), 0
