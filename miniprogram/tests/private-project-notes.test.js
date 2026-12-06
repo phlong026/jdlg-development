@@ -1013,6 +1013,24 @@ test('expired shared history clears protected data after checking the share agai
   assert.ok(hidden > 0);
 });
 
+test('shared note attachments open with the document type named by their MIME', async () => {
+  const opened = [];
+  const page = authorizedSharedReader({}, { openDocument(options) { opened.push(options); }, showToast() {} });
+  page.setData({ media: [{ media_id: 'doc-one', kind: 'document', mime: 'application/pdf', local_path: '/tmp/wxfile-without-extension' }] });
+  await page.openAttachment({ currentTarget: { dataset: { id: 'doc-one' } } });
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0].filePath, '/tmp/wxfile-without-extension');
+  assert.equal(opened[0].fileType, 'pdf');
+  page.setData({ media: [
+    { media_id: 'doc-two', kind: 'document', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', local_path: '/tmp/a' },
+    { media_id: 'doc-three', kind: 'document', mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation', local_path: '/tmp/b' },
+    { media_id: 'doc-four', kind: 'document', mime: 'application/octet-stream', local_path: '/tmp/report.docx' },
+  ] });
+  for (const id of ['doc-two', 'doc-three', 'doc-four']) await page.openAttachment({ currentTarget: { dataset: { id } } });
+  assert.deepEqual(opened.slice(1).map(options => options.fileType || ''), ['docx', 'pptx', '']);
+  assert.equal('fileType' in opened[3], false, 'MIME 未知时不指定类型，交给微信按文件名判断');
+});
+
 test('session failure invalidates a concurrent private history response', async () => {
   let finish, hidden = 0;
   const page = authorizedSharedReader({ getSharedProjectNoteHistory: () => new Promise(resolve => { finish = resolve; }) }, { hideShareMenu() { hidden++; } });

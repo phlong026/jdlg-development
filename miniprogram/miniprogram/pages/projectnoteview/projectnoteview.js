@@ -741,7 +741,13 @@ Page({
     if (!asset.local_path) await this.queueReaderMedia([mediaID], true);
     if (!this.current(epoch) || !this.data.view || this._accessVerified === false) return;
     asset = this.data.media.find(item => item.media_id === mediaID);
-    if (asset && asset.local_path) wx.openDocument({ filePath: asset.local_path, showMenu: false, fail: () => wx.showToast({ title: '附件暂无法打开', icon: 'none' }) });
+    if (asset && asset.local_path) {
+      // 下载得到的临时路径不一定带后缀，按素材的 MIME 指明文档类型；MIME 未知时不指定，交给微信按文件名判断。
+      const fileType = asset.mime === 'application/pdf' ? 'pdf'
+        : asset.mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ? 'docx'
+        : asset.mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ? 'pptx' : '';
+      wx.openDocument(Object.assign({ filePath: asset.local_path, showMenu: false, fail: () => wx.showToast({ title: '附件暂无法打开', icon: 'none' }) }, fileType ? { fileType } : {}));
+    }
   },
   goLogin() {
     if (!this._memberProjectID && /^[A-Za-z0-9_-]{8,256}$/.test(this._shareToken || '') && typeof this.requestPrivateNoteLogin === 'function' && this.requestPrivateNoteLogin() === true) return;
