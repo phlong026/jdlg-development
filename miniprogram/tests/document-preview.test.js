@@ -237,3 +237,26 @@ test('a failed first page preview permits sharing only after a successful retry'
   await h.page.retry();
   assert.equal(h.page.onShareAppMessage().imageUrl, '/tmp/page-1.jpg');
 });
+
+test('the rendered retry action restores sharing after a failed first page download', async () => {
+  const attempts = [];
+  let failed = true;
+  const h = pageHarness({ downloadDocumentPreviewPage: async (_id, page) => {
+    attempts.push(page);
+    if (page === 1 && failed) {
+      failed = false;
+      throw new Error('首页加载失败');
+    }
+    return '/tmp/page-' + page + '.jpg';
+  } });
+  h.page.onLoad({ id: 'document-one' });
+  await h.page.onShow();
+  assert.match(h.page.data.pageError, /首页加载失败/);
+  assert.equal(Object.keys(h.page.onShareAppMessage()).length, 0);
+  const template = fs.readFileSync(path.join(root, 'pages/documentpreview/documentpreview.wxml'), 'utf8');
+  const retryAction = template.match(/\{\{pageError\}\}[^\n]*bindtap="(\w+)"/)?.[1];
+  assert.equal(retryAction, 'retryNextPage');
+  await h.page[retryAction]();
+  assert.deepEqual(attempts, [1, 1]);
+  assert.equal(h.page.onShareAppMessage().imageUrl, '/tmp/page-1.jpg');
+});

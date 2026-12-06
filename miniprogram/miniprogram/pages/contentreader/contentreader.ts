@@ -150,7 +150,7 @@ Page({
     if(presentationView.kind==='video')this.refreshVideoAuthorFollow(sequence);
     if(wx.nextTick)wx.nextTick(()=>{if(sequence===this.loadSequence&&this.pageVisible!==false&&this.loadNoteInteractions)this.loadNoteInteractions();});
    });
-  }catch(error){const details=readerErrorFields(error);if(sequence!==this.loadSequence)return;if(quiet&&!clearsVerifiedContent(error)){this.setData({loading:false,error:refreshErrorMessage(error)});return;}this.setData({loading:false,content:null,media:[],articleBlocks:[],presentationView:null,contentReady:false,error:details.code==='CONTENT_INVALID'&&typeof details.message==='string'?details.message:'内容暂不可访问，可能已撤回或无权限。请重试。'});}
+  }catch(error){const details=readerErrorFields(error);if(sequence!==this.loadSequence)return;if(quiet&&!clearsVerifiedContent(error)){const retainedVideo=this.data.presentationView?.kind==='video';const patch:{loading:boolean;error:string;videoSharePreparing?:boolean}={loading:false,error:refreshErrorMessage(error)};if(retainedVideo)patch.videoSharePreparing=false;this.setData(patch);if(retainedVideo&&this.pageVisible&&wx.showShareMenu)wx.showShareMenu({menus:['shareAppMessage','shareTimeline']});return;}this.setData({loading:false,content:null,media:[],articleBlocks:[],presentationView:null,contentReady:false,error:details.code==='CONTENT_INVALID'&&typeof details.message==='string'?details.message:'内容暂不可访问，可能已撤回或无权限。请重试。'});}
  },
  loadMoreNoteComments(){return this.loadNoteInteractions(true);},
  scrollToNoteComments(){wx.pageScrollTo({selector:'#note-comments',duration:200,fail:()=>wx.showToast({title:'请向下查看评论',icon:'none'})});},

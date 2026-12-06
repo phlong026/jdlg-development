@@ -211,7 +211,13 @@ Page({
             if (sequence !== this.loadSequence)
                 return;
             if (quiet && !clearsVerifiedContent(error)) {
-                this.setData({ loading: false, error: refreshErrorMessage(error) });
+                const retainedVideo = this.data.presentationView?.kind === 'video';
+                const patch = { loading: false, error: refreshErrorMessage(error) };
+                if (retainedVideo)
+                    patch.videoSharePreparing = false;
+                this.setData(patch);
+                if (retainedVideo && this.pageVisible && wx.showShareMenu)
+                    wx.showShareMenu({ menus: ['shareAppMessage', 'shareTimeline'] });
                 return;
             }
             this.setData({ loading: false, content: null, media: [], articleBlocks: [], presentationView: null, contentReady: false, error: details.code === 'CONTENT_INVALID' && typeof details.message === 'string' ? details.message : '内容暂不可访问，可能已撤回或无权限。请重试。' });
