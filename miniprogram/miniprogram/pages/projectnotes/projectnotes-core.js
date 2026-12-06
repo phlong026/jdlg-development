@@ -749,15 +749,33 @@ Page({
   // 视频卡的「+」：相册或微信聊天记录，只收视频。
   chooseNoteVideo() { return this.pickNoteUploads(['拍摄或相册', '微信聊天视频（MP4）'], [0, 3], ['video']); },
   // 「封面」：从相册选一张图做视频的画面。只有一个来源，不再弹菜单。
-  chooseNoteVideoCover() { return this.pickNoteUploads(null, [0], ['image'], this.uploadNoteVideoCover); },
-  // 视频笔记只放 1 个视频：已经有视频时，再选视频先问是否替换，确认后连封面一起换掉。
+  chooseNoteVideoCover() { return this.pickNoteUploads(null, [0], ['image'], this.uploadNoteVideoCover, 1); },
+  // 视频笔记只放 1 个视频：已经有视频时，再选视频先问是否替换。
+  // 新视频传成功后才换掉旧视频和它的封面；没传上来时原来的还在。
   async uploadNoteVideo(files, retryPaths) {
-    // 类型或大小不合规时交给上传批次按原样给出原因，这时不动现有视频。
-    if (noteLayoutRejection('video', files) || noteMediaPrecheck(this.data.noteMedia || [], files)) return this.uploadNoteMediaBatch(files, retryPaths);
-    if (!layoutVideo(this.data.noteMedia)) return this.uploadNoteMediaBatch(files, retryPaths);
+    const current = this.data.noteMedia || [], existing = layoutVideo(current);
+    // 替换时旧视频和它的封面马上要让位，不计入数量上限。
+    const kept = existing ? current.filter(item => item !== existing && item.note_role !== 'cover') : current;
+    const rejection = noteLayoutRejection('video', files) || noteMediaPrecheck(kept, files);
+    // 类型或大小不合规：给出原因，不动现有视频。
+    if (rejection) return this.rejectNoteUpload(rejection);
+    if (!existing) return this.uploadNoteMediaBatch(files, retryPaths);
+    const replacedID = mediaID(existing);
+    const picker = { token: this._token, projectID: this.data.selectedProject && this.data.selectedProject.project_id, instanceID: this.currentDraftInstanceID(), generation: this._protectedGeneration || 0 };
     if (!await this.confirmReplaceNoteVideo()) return;
-    if (!this._unloaded && layoutVideo(this.data.noteMedia)) this.removeNoteVideo();
-    return this.uploadNoteMediaBatch(files, retryPaths);
+    // 弹窗期间可能换了账号或草稿：换了就不传，避免把上一个草稿选的视频传进当前笔记。
+    const sameDraft = picker.token === this._token && picker.token === String(wx.getStorageSync('token') || '')
+      && (this._protectedGeneration || 0) === picker.generation
+      && !!this.data.selectedProject && this.data.selectedProject.project_id === picker.projectID
+      && this.currentDraftInstanceID() === picker.instanceID;
+    if (!sameDraft || this.data.noteLayout !== 'video' || mediaID(layoutVideo(this.data.noteMedia || [])) !== replacedID) return;
+    return this.uploadNoteMediaBatch(files, retryPaths, replacedID);
+  },
+  // 上传前预检没过：记下原因，留给回到这个草稿时显示。
+  rejectNoteUpload(message) {
+    const project = this.data.selectedProject;
+    this._pendingPickerFeedback = { owner: { token: this._token, projectID: project && project.project_id || '', instanceID: this.currentDraftInstanceID(), generation: this._protectedGeneration || 0 }, data: { error: message, notice: '' } };
+    this.setData({ error: message, notice: '' });
   },
   confirmReplaceNoteVideo() {
     return new Promise(resolve => wx.showModal({ title: '替换当前视频？', content: '视频笔记只放 1 个视频，新视频会替换当前视频和封面。', confirmText: '替换', confirmColor: '#a87943',
@@ -765,7 +783,8 @@ Page({
   },
   // 移除视频时连同封面一起移除。
   removeNoteVideo() {
-    if (this.data.bodyReadOnly) return;
+    // 封面上传途中不移除视频，避免留下「有封面、没视频」的状态。
+    if (this.data.bodyReadOnly || this.data.busy || this._noteMediaUpload) return;
     const remaining = this.data.noteMedia.filter(item => item.kind !== 'video' && item.note_role !== 'cover');
     this.setData({ noteMedia: remaining, noteSendReady: false, ...this.noteLayoutPatch(remaining) }, () => this.setData({ noteDirty: this.hasUnsavedChanges() }));
   },
@@ -773,6 +792,8 @@ Page({
   async uploadNoteVideoCover(files) {
     const project = this.data.selectedProject, file = files && files[0];
     if (!project || !file || this.data.busy || this._noteMediaUpload) return;
+    const rejection = noteMediaPrecheck([], files);
+    if (rejection) return this.setData({ error: rejection, notice: '' });
     const batch = { token: this._token, projectID: project.project_id, instanceID: this.currentDraftInstanceID(), generation: this._protectedGeneration || 0 };
     // 批次身份：账号、受保护代际、项目和草稿实例。换账号或切草稿后，迟到的结果不得写进当前笔记。
     const current = () => batch.token === this._token && batch.token === String(wx.getStorageSync('token') || '')
@@ -2907,14 +2928,17 @@ Page({
     const assets = store[ownerKey];
     delete store[ownerKey];
     writePendingMediaStore(store);
-    const nextMedia = [...this.data.noteMedia, ...assets];
+    // 视频笔记只放 1 个视频：已经有视频时，补回的素材里再来的视频不进笔记。
+    let videoTaken = !!layoutVideo(this.data.noteMedia);
+    const accepted = this.data.noteLayout === 'video' ? assets.filter(item => item.kind !== 'video' || !videoTaken && (videoTaken = true)) : assets;
+    const nextMedia = [...this.data.noteMedia, ...accepted];
     const remainsStructured = this.legacyStructured();
     const nextBlocks = remainsStructured
       ? withVisibleMediaBlocks(withoutUnavailableMediaBlocks(this.data.noteBlocks, nextMedia), nextMedia)
       : this.data.noteBlocks;
     if (!this._noteNewCoverID) {
       const savedCover = String(this.data.note && this.data.note.cover_media_id || '');
-      const addedImage = assets.find(item => item.kind === 'image');
+      const addedImage = accepted.find(item => item.kind === 'image');
       if (addedImage && !savedCover) this._noteNewCoverID = mediaID(addedImage);
     }
     this.setData({
@@ -2987,7 +3011,7 @@ Page({
   chooseNoteMedia() { return this.pickNoteUploads(['拍摄或相册', '微信聊天图片', '微信聊天视频（MP4）', '微信聊天文件'], [0, 2, 3, 4]); },
   // 选素材的共同部分：菜单项与来源一一对应。选择器发起时绑定身份：原生 success 与 onShow 顺序不固定，迟到回调用原身份校验，避免跨账号上传。
   // upload 可换成别的上传方法（例如视频封面），不传就走通用上传。
-  pickNoteUploads(itemList, sources, mediaTypes, upload) {
+  pickNoteUploads(itemList, sources, mediaTypes, upload, count) {
     const project = this.data.selectedProject;
     if (!project || this.data.busy || this._noteMediaUpload || this._mediaPicker || this._mediaSettings) return;
     const picker = { token: this._token, projectID: project.project_id, instanceID: this.currentDraftInstanceID(), generation: this._protectedGeneration || 0 };
@@ -3013,7 +3037,7 @@ Page({
       release();
       if (cancelled) pickerFeedback({ notice: '已取消，原内容保持不变。', error: '', mediaPermissionDenied: false });
       else if (error) pickerFeedback({ error: String(error), notice: '', mediaPermissionDenied: permissionDenied === true });
-    }, mediaTypes);
+    }, mediaTypes, count);
     // 只有一个来源时不必选，直接打开选择器。
     if (!itemList) return pick(0);
     try {
@@ -3029,18 +3053,16 @@ Page({
     return this.data.noteLayout === 'video' ? this.uploadNoteVideo(files, retryPaths) : this.uploadNoteMediaBatch(files, retryPaths);
   },
   // 串行逐文件上传：单个失败只进可重试队列，已成功的保留，剩余文件继续尝试。
-  async uploadNoteMediaBatch(files, retryPaths) {
+  // replaceVideoID 不为空表示替换视频：新视频传成功后才移除旧视频和它的封面。
+  async uploadNoteMediaBatch(files, retryPaths, replaceVideoID = '') {
     const project = this.data.selectedProject;
     // 不允许并发重入：同一时间只允许一个上传批次持有锁与队列归属。
     if (!project || !files.length || this._noteMediaUpload || this.data.busy) return;
     // 客户端预检先于任何请求：大小/类型/累计数量超限直接提示，不发起注定失败的请求。
-    const rejection = noteLayoutRejection(this.data.noteLayout, files) || noteMediaPrecheck(this.data.noteMedia || [], files);
-    if (rejection) {
-      const project0 = this.data.selectedProject;
-      this._pendingPickerFeedback = { owner: { token: this._token, projectID: project0 && project0.project_id || '', instanceID: this.currentDraftInstanceID(), generation: this._protectedGeneration || 0 }, data: { error: rejection, notice: '' } };
-      this.setData({ error: rejection, notice: '' });
-      return;
-    }
+    // 替换视频时旧视频和它的封面马上要让位，不计入数量上限。
+    const kept = (this.data.noteMedia || []).filter(item => !replaceVideoID || mediaID(item) !== replaceVideoID && item.note_role !== 'cover');
+    const rejection = noteLayoutRejection(this.data.noteLayout, files) || noteMediaPrecheck(kept, files);
+    if (rejection) return this.rejectNoteUpload(rejection);
     const ownerKey = this.mediaFailureOwnerKey();
     const queue = this.mediaFailuresFor(ownerKey);
     // 批次身份：账号/项目/草稿实例三元绑定。换账号后旧批次必须停止，不能用新账号凭证发旧账号的文件。
@@ -3115,7 +3137,10 @@ Page({
       }
       const historyCount = Math.max(0, remaining.length - failures.length);
       const baseNotice = `已上传 ${uploaded.length} 个，${failures.length} 个失败${failures.length ? '，可重试' : ''}`;
-      const nextMedia = [...this.data.noteMedia, ...uploaded.map(item => item.kind === 'document' ? { ...item, kind_label: documentKindLabel(item) } : item)];
+      // 替换视频且新视频传成功了，才移除旧视频和它的封面；没传成功时原来的都在。
+      const replaced = !!replaceVideoID && uploaded.some(item => item.kind === 'video');
+      const base = this.data.noteMedia.filter(item => !replaced || mediaID(item) !== replaceVideoID && item.note_role !== 'cover');
+      const nextMedia = [...base, ...uploaded.map(item => item.kind === 'document' ? { ...item, kind_label: documentKindLabel(item) } : item)];
       const remainsStructured = this.legacyStructured();
       const cleanBlocks = remainsStructured ? withoutUnavailableMediaBlocks(this.data.noteBlocks, nextMedia) : this.data.noteBlocks;
       const nextBlocks = remainsStructured ? withVisibleMediaBlocks(cleanBlocks, nextMedia) : cleanBlocks;

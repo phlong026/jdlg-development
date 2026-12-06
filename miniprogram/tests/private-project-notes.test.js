@@ -2100,6 +2100,99 @@ test('the video card holds one video, and a second video asks before replacing i
   assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['video-2'], '被替换的视频不留在素材里');
 });
 
+test('replacing a video keeps the old video and its cover when the new upload fails', async () => {
+  let modal, uploads = 0;
+  const page = await videoNotePage({
+    uploadProjectNoteMedia: async (_project, path) => {
+      if (/broken/.test(String(path))) throw Object.assign(new Error('网络中断'), { networkError: true });
+      uploads += 1;
+      return /\.mp4$/i.test(String(path)) ? { media_id: 'video-' + uploads, kind: 'video' } : { media_id: 'cover-' + uploads, kind: 'image' };
+    },
+  }, {
+    showModal: options => { modal = options; },
+    chooseMedia: options => options.success({ tempFiles: [{ tempFilePath: '/tmp/cover.jpg', fileType: 'image', size: 10 }] }),
+  });
+  await page.uploadNoteMedia([videoFile('a')]);
+  page.chooseNoteVideoCover();
+  await settle();
+  const replacing = page.uploadNoteMedia([{ tempFilePath: '/tmp/broken.mp4', fileType: 'video', size: 10 }]);
+  await settle();
+  modal.success({ confirm: true });
+  await replacing;
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['video-1', 'cover-2'], '新视频没传上来时，原视频和封面都还在');
+  assert.equal(page.data.busy, false);
+  assert.match(page.data.mediaFailureSummary, /broken/);
+  const retry = page.uploadNoteMedia([videoFile('c')]);
+  await settle();
+  modal.success({ confirm: true });
+  await retry;
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['video-3'], '新视频传成功后才换掉旧视频和封面');
+});
+
+test('a video replacement confirmed after the account changed is not uploaded', async () => {
+  let modal, token = 'session-token', uploads = 0;
+  const page = await videoNotePage({ uploadProjectNoteMedia: async () => { uploads += 1; return { media_id: 'video-' + uploads, kind: 'video' }; } }, {
+    showModal: options => { modal = options; },
+    getStorageSync: key => key === 'token' ? token : key === 'userInfo' ? { id: 101 } : '',
+  });
+  await page.uploadNoteMedia([videoFile('a')]);
+  const replacing = page.uploadNoteMedia([videoFile('b')]);
+  await settle();
+  token = 'another-account';
+  modal.success({ confirm: true });
+  await replacing;
+  assert.equal(uploads, 1, '换了账号就不再上传');
+  assert.equal(page.data.busy, false);
+});
+
+test('replacing the video is not counted against the media limit', async () => {
+  const files = Array.from({ length: 49 }, (_, index) => ({ media_id: 'file-' + index, kind: 'document' }));
+  const page = await videoNotePage({}, { showModal: options => options.success({ confirm: true }) });
+  page.setData({ noteMedia: [{ media_id: 'old-video', kind: 'video' }, ...files] });
+  await page.uploadNoteMedia([videoFile('b')]);
+  assert.equal(noteLayout.layoutVideo(page.data.noteMedia).media_id, 'video-1');
+  assert.equal(page.data.noteMedia.length, 50, '换掉旧视频后仍是 50 项，没有超限');
+  assert.equal(page.data.error, '');
+});
+
+test('the cover picker takes one picture and refuses an oversized one before uploading', async () => {
+  const picks = [], uploads = [];
+  const page = await videoNotePage({ uploadProjectNoteMedia: async (...args) => { uploads.push(args); return { media_id: 'cover-1', kind: 'image' }; } }, {
+    chooseMedia: options => { picks.push(options); options.success({ tempFiles: [{ tempFilePath: '/tmp/big.jpg', fileType: 'image', size: 21 * 1024 * 1024 }] }); },
+  });
+  page.chooseNoteVideoCover();
+  await settle();
+  assert.deepEqual(uploads, [], '超过 20MB 的封面不发上传请求');
+  assert.match(page.data.error, /图片不能超过 20(\.0)? MB/);
+  assert.equal(picks[0].count, 1, '封面只选一张');
+  assert.equal(page.data.busy, false);
+});
+
+test('the video cannot be removed while its cover is uploading', async () => {
+  let finish;
+  const page = await videoNotePage({ uploadProjectNoteMedia: (_project, path) => (/\.mp4$/.test(path) ? Promise.resolve({ media_id: 'video-1', kind: 'video' }) : new Promise(resolve => { finish = resolve; })) }, {
+    chooseMedia: options => options.success({ tempFiles: [{ tempFilePath: '/tmp/cover.jpg', fileType: 'image', size: 10 }] }),
+  });
+  await page.uploadNoteMedia([videoFile('a')]);
+  page.chooseNoteVideoCover();
+  await settle();
+  assert.equal(page.data.busy, true);
+  page.removeNoteVideo();
+  assert.equal(noteLayout.layoutVideo(page.data.noteMedia).media_id, 'video-1', '封面上传途中不移除视频，避免留下有封面没视频的状态');
+  finish({ media_id: 'cover-1', kind: 'image' });
+  await settle();
+  page.removeNoteVideo();
+  assert.deepEqual(plain(page.data.noteMedia), []);
+});
+
+test('a video uploaded in the background does not add a second video to the note', async () => {
+  const page = await videoNotePage();
+  await page.uploadNoteMedia([videoFile('a')]);
+  page._noteMediaPending = { [page.mediaFailureOwnerKey()]: [{ media_id: 'video-9', kind: 'video' }, { media_id: 'video-8', kind: 'video' }] };
+  page.acceptPendingMedia();
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['video-1'], '视频笔记只放 1 个视频');
+});
+
 test('a video cover becomes the note cover, stays out of the content, and leaves together with the video', async () => {
   const page = await videoNotePage({}, {
     chooseMedia: options => options.success({ tempFiles: [{ tempFilePath: '/tmp/cover.jpg', fileType: 'image', size: 10 }] }),
