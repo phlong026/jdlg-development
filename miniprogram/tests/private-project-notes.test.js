@@ -1297,6 +1297,32 @@ test('shared project note preview rebuilds unknown image and video ratios once w
   }
 });
 
+test('project note preview expands and collapses the full video description', async () => {
+  const page = pageHarness('projectnotes', { downloadProjectNoteMedia: async () => '/tmp/video-one.mp4' });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  const body = '庭院方案说明。'.repeat(30) + '【正文末尾】';
+  page.setData({
+    pageView: 'editor', selectedProject: { project_id: 'project-one' }, noteTitle: '视频方案',
+    noteBody: body, noteMedia: [{ media_id: 'video-one', kind: 'video' }],
+  });
+  await page.previewNote();
+  assert.equal(page.data.previewPresentation.bodyExpandable, true);
+  assert.equal(page.data.previewPresentation.descriptionExpanded, false);
+
+  page.toggleContentDescription();
+  assert.equal(page.data.previewPresentation.descriptionExpanded, true);
+  assert.equal(page.data.previewPresentation.bodyText, body);
+  page.onContentVideoMetadata({ currentTarget: { dataset: { mediaId: 'video-one' } }, detail: { width: 1080, height: 1920 } });
+  assert.equal(page.data.previewPresentation.descriptionExpanded, true);
+
+  page.toggleContentDescription();
+  assert.equal(page.data.previewPresentation.descriptionExpanded, false);
+  page.editNote();
+  page.toggleContentDescription();
+  assert.equal(page.data.previewPresentation.descriptionExpanded, false);
+  assert.equal(page.data.noteBody, body);
+});
+
 test('project note gallery swipe keeps the original frame height', async () => {
   const page = pageHarness('projectnotes', { downloadProjectNoteMedia: async (_, id) => `/tmp/${id}.jpg` });
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
