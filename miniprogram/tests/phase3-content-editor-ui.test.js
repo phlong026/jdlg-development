@@ -46,16 +46,19 @@ function loadEditor(apiOverrides = {}, wxOverrides = {}, timerOverrides = {}) {
     pageScrollTo: options => scrolls.push(options),
     ...wxOverrides,
   };
+  // 图片条混入模块要和页面共用同一套定时器，用例替换定时器时两边才一致。
+  const timers = { setInterval, clearInterval, ...timerOverrides };
   vm.runInNewContext(
     fs.readFileSync(path.join(root, 'contentedit/contentedit.js'), 'utf8'),
     {
-      Page: page => { definition = page; }, wx, Promise, JSON, Set, Map, setInterval, clearInterval, ...timerOverrides,
+      Page: page => { definition = page; }, wx, Promise, JSON, Set, Map, ...timers,
       require: id => {
         if (id.includes('phase3-api')) return api;
         if (id.includes('ai-stream')) return { startAIStream: options => { aiStreamOptions = options; return { abort() {} }; } };
         if (id.includes('writing-policy')) return require(path.join(__dirname, '../miniprogram/utils/writing-policy.js'));
         if (id.includes('content-presentation')) return require(path.join(__dirname, '../miniprogram/utils/content-presentation.js'));
         if (id.includes('article-editor')) return require(path.join(__dirname, '../miniprogram/utils/article-editor.js'));
+        if (id.includes('gallery-strip')) return require('./load-page-mixin')(path.join(__dirname, '../miniprogram/utils/gallery-strip.js'), { wx, ...timers });
         return { preserveLayoutBody: (_layout, fallback) => fallback, renderArticleDocument: () => [] };
       },
     },

@@ -13,12 +13,14 @@ function harness(overrides = {}) {
   let definition, chooser, token = 'account-a';
   const calls = [];
   const api = { workbenchAuthorization: async () => ({ allowed: true, status: 'active', organization_name: '测试机构', expires_text: '2027.11.23' }), uploadWorkbenchMedia: async () => asset, saveContent: async draft => { calls.push(draft); return saved; }, ...overrides };
+  const wx = { getStorageSync: () => token, hideShareMenu() {}, showToast() {}, chooseMessageFile: value => { chooser = value; }, createVideoContext: () => ({ pause() {} }), getWindowInfo: () => ({ windowWidth: 375 }) };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../miniprogram/pages/contentedit/contentedit.js'), 'utf8'), {
     Page: value => { definition = value; },
-    wx: { getStorageSync: () => token, hideShareMenu() {}, showToast() {}, chooseMessageFile: value => { chooser = value; }, createVideoContext: () => ({ pause() {} }), getWindowInfo: () => ({ windowWidth: 375 }) },
+    wx,
     require: id => {
       if (id.endsWith('phase3-api')) return api;
       if (id.includes('article-editor')) return require(path.join(__dirname, '../miniprogram/utils/article-editor.js'));
+      if (id.includes('gallery-strip')) return require('./load-page-mixin')(path.join(__dirname, '../miniprogram/utils/gallery-strip.js'), { wx });
       return { renderArticleDocument: () => [], preserveLayoutBody: (_layout, body) => body };
     },
   });
