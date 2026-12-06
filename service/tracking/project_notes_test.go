@@ -349,7 +349,7 @@ func TestProjectNoteNewLiveShareTracksLatestVersionWhileOldShareStaysPinned(t *t
 	if liveView.Version.ID == v2.ID || liveView.Version.NoteID != note.ID || liveView.Version.Revision != replaced.Revision {
 		t.Fatalf("live share did not create/read a new version: %#v", liveView.Version)
 	}
-	if liveView.Version.Title != "三版" || liveView.Version.Cover == nil || liveView.Version.Cover.ID != cover.ID || len(liveView.Version.Media) != 1 || liveView.Version.Media[0].ID != media.ID {
+	if liveView.Version.Title != "三版" || liveView.Version.Cover == nil || liveView.Version.Cover.ID != cover.ID || len(liveView.Version.Media) != 2 || liveView.Version.Media[0].ID != media.ID || liveView.Version.Media[1].ID != cover.ID {
 		t.Fatalf("live share missed latest note or media: %#v", liveView.Version)
 	}
 	if liveView.Version.FrozenAt.Before(v2.FrozenAt) {
