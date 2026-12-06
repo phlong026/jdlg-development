@@ -889,8 +889,9 @@ Page({
     const projectRequest = this._projectRequest;
     const pending = this.saveAttemptMatches(this._saveAttempt) ? this._saveAttempt : null;
     // 保存回执尚未核对前继续锁住操作；无保存时沿用静默重验，避免闪屏。
+    // 「保存图片」这类操作随页面代际失效后不会自己复位，回到前台时一并放开操作菜单。
     this.setData(this._loaded
-      ? { busy: !!this._noteMediaUpload || !!pending, loginRequired: false, accessRecheckRequired: false, error: '', notice: '' }
+      ? { busy: !!this._noteMediaUpload || !!pending, noteActionBusy: false, loginRequired: false, accessRecheckRequired: false, error: '', notice: '' }
       : { busy: !!pending, loading: true, loginRequired: false, accessRecheckRequired: false, error: '', notice: '' });
     try {
       if (pending && pending.promise) await pending.promise;

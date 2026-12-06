@@ -5496,14 +5496,14 @@ test('reopened drafts hydrate thumbnails without dirtying the form', async () =>
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page._selectedNoteID = 'n1';
   page.applyProjectDetail({ project: { project_id: 'p' }, notes: [note], versions: [] }, '', null, null, 'editor');
   const tick = () => new Promise(resolve => setTimeout(resolve, 10));
-  await tick();
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(page.data.noteMedia.length, 2);
   assert.match(page.data.noteMedia[0].preview_error, /素材暂时无法显示/);
   assert.equal(page.hasUnsavedChanges(), false, '补缩略图不得弄脏表单');
 
   fail = false;
   page.retryNoteMediaPreview({ currentTarget: { dataset: { id: 'img1' } } });
-  await tick();
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(page.data.noteMedia[0].local_path, '/tmp/img1');
   assert.equal(page.data.noteMedia[0].preview_error || '', '');
   assert.equal(page.hasUnsavedChanges(), false, '补下载路径不进 dirty state');
@@ -7632,6 +7632,29 @@ test('a rejected original download while saving note images ends the action with
   assert.equal(page.data.busy, false);
   assert.equal(page.data.noteActionBusy, false);
   assert.match(page.data.error, /素材加载失败/);
+});
+
+test('hiding the page while saving note images releases the action lock on return', async () => {
+  let finishDownload;
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: () => new Promise(resolve => { finishDownload = resolve; }),
+    getProjectNoteProject: async () => ({ project: { project_id: 'project-one' }, notes: [], versions: [] }),
+  }, { saveImageToPhotosAlbum() { assert.fail('页面已隐藏，不应再写相册'); } });
+  page._token = 'session-token'; page._epoch = 1; page._visible = true; page._loaded = true;
+  page.setData({ selectedProject: { project_id: 'project-one' }, pageView: 'editor', note: { note_id: 'note-one', revision: 1 }, noteBody: '正文',
+    noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/thumb-one.png', preview_variant: 'thumb' }] });
+  const pending = page.saveProjectNoteImages();
+  assert.equal(page.data.noteActionBusy, true);
+  page.onHide();
+  finishDownload('/tmp/original-one.png');
+  await pending;
+  await page.onShow();
+  assert.equal(page.data.busy, false);
+  assert.equal(page.data.noteActionBusy, false, '回到前台后操作菜单不应一直灰着');
+  page.openNoteMore();
+  assert.deepEqual(JSON.parse(JSON.stringify(page.data.noteMenu.map(item => [item.key, !!item.disabled]))), [['text', false], ['images', false]]);
+  page.closeNoteMore();
+  assert.equal(page.data.noteMenuOpen, false, '点遮罩应能收起菜单');
 });
 
 test('a failed photo restores its position after the note is saved and reopened', async () => {
