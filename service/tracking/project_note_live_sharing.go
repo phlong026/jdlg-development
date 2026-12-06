@@ -134,39 +134,21 @@ func projectNoteLiveVersionIDAtShareCreation(r Repository, project ProjectNotePr
 }
 
 func projectNoteLatestFrozenVersionForNote(r Repository, project ProjectNoteProject, noteID string) (ProjectNoteVersion, error) {
-	var cursor Record
-	var latest ProjectNoteVersion
-	count := 0
-	for {
-		rows, err := pageRecords(r, projectNoteVersionKind, RecordQuery{
-			Owners: []string{project.Owner}, Sessions: []string{project.ID}, Content: noteID,
-			AfterAt: cursor.At, AfterID: cursor.ID, Limit: 102,
-		})
-		if err != nil {
-			return ProjectNoteVersion{}, err
-		}
-		count += len(rows)
-		if count > 101 {
-			return ProjectNoteVersion{}, fail(409, "项目笔记版本数量已达上限")
-		}
-		for _, row := range rows {
-			var version ProjectNoteVersion
-			if err = json.Unmarshal(row.Payload, &version); err != nil || version.ProjectID != project.ID || version.NoteID != noteID {
-				return ProjectNoteVersion{}, ErrUnavailable
-			}
-			if latest.ID == "" || version.Revision > latest.Revision ||
-				(version.Revision == latest.Revision && row.At.After(latest.FrozenAt)) {
-				latest = version
-			}
-		}
-		if len(rows) < 102 {
-			if latest.ID == "" {
-				return ProjectNoteVersion{}, fail(404, "项目笔记版本不存在")
-			}
-			return latest, nil
-		}
-		cursor = rows[len(rows)-1]
+	rows, err := pageRecords(r, projectNoteVersionKind, RecordQuery{
+		Owners: []string{project.Owner}, Sessions: []string{project.ID}, ContentIDs: []string{noteID},
+		ProjectNoteVersionLatest: true, Descending: true, Limit: 1,
+	})
+	if err != nil {
+		return ProjectNoteVersion{}, err
 	}
+	if len(rows) == 0 {
+		return ProjectNoteVersion{}, fail(404, "项目笔记版本不存在")
+	}
+	var latest ProjectNoteVersion
+	if err = json.Unmarshal(rows[0].Payload, &latest); err != nil || latest.ProjectID != project.ID || latest.NoteID != noteID {
+		return ProjectNoteVersion{}, ErrUnavailable
+	}
+	return latest, nil
 }
 
 func projectNoteLatestLiveVersion(r Repository, project ProjectNoteProject, share ProjectNoteShare) (ProjectNoteVersion, error) {
@@ -183,6 +165,9 @@ func projectNoteLatestLiveVersion(r Repository, project ProjectNoteProject, shar
 	}
 	if err = projectNoteRequiredVersion(r, project, link.VersionID, &out); err != nil {
 		return out, err
+	}
+	if out.NoteID != share.NoteID {
+		return ProjectNoteVersion{}, ErrUnavailable
 	}
 	return out, nil
 }

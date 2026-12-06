@@ -1335,6 +1335,9 @@ func (s *Service) ProjectNoteCreateShare(ctx context.Context, scope Scope, versi
 		} else if !errors.Is(readErr, ErrNotFound) {
 			return readErr
 		}
+		if err = projectNoteRequireActive(r, version.NoteID); err != nil {
+			return err
+		}
 		if err = projectNoteRequireLiveShareQuota(r, project, s.Now()); err != nil {
 			return err
 		}
@@ -1576,6 +1579,9 @@ func (s *Service) ProjectNoteOpenShareWithVersion(ctx context.Context, token str
 		if old, readErr := decode[ProjectNoteOpenFact](r, projectNoteOpenKind, eventID); readErr == nil {
 			if old.ShareID != view.Share.ID || old.ActorID != actor {
 				return fail(409, "浏览事件标识已用于其他访问")
+			}
+			if old.VersionID != view.Version.ID {
+				return fail(409, "方案版本已更新，请重新打开后再提交")
 			}
 			out = old
 			return nil

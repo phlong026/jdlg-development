@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -407,6 +408,10 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 	if q.Descending {
 		order = " ORDER BY r.occurred_at DESC,BINARY r.record_id DESC LIMIT ?"
 	}
+	if q.ProjectNoteVersionLatest {
+		order = fmt.Sprintf(" ORDER BY COALESCE(JSON_EXTRACT(r.payload,'$.revision'),0) %s,r.occurred_at %s,BINARY r.record_id %s LIMIT ?",
+			sqlDirection(q.Descending), sqlDirection(q.Descending), sqlDirection(q.Descending))
+	}
 	columns := recordColumns
 	var projection string
 	switch {
@@ -422,6 +427,13 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 		columns = strings.ReplaceAll(columns, "r.payload", projection)
 	}
 	return "SELECT " + columns + " FROM tracking_records r WHERE " + strings.Join(where, " AND ") + order, args
+}
+
+func sqlDirection(descending bool) string {
+	if descending {
+		return "DESC"
+	}
+	return "ASC"
 }
 func (r *sqlRepo) ListScoped(kind string, q RecordQuery) ([]Record, error) {
 	if queryHasNoRows(q) {
