@@ -906,7 +906,7 @@ func TestProjectNoteShareViewOnlyAggregatesFixedVersion(t *testing.T) {
 	}
 }
 
-func TestProjectNoteOpenNoticeIsAtomicAndEligibilityRechecksShare(t *testing.T) {
+func TestProjectNoteReceiptCommitsBeforeNoticeProjectionAndCanRetryNotice(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
 	project, _, _, share := seedProjectNote(t, s, designer, 101)
@@ -919,12 +919,13 @@ func TestProjectNoteOpenNoticeIsAtomicAndEligibilityRechecksShare(t *testing.T) 
 		}
 		return errors.New("projection unavailable")
 	}
-	if _, err := s.ProjectNoteOpenShare(ctx, share.Token, 101, "project-open-event"); err == nil {
-		t.Fatal("projection failure did not roll back open")
+	confirmed, err := s.ProjectNoteOpenShare(ctx, share.Token, 101, "project-open-event")
+	if err != nil || confirmed.ID != "project-open-event" {
+		t.Fatalf("projection failure lost confirmed receipt: %+v %v", confirmed, err)
 	}
 	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
-	if _, ok := rows[projectNoteOpenKind+":project-open-event"]; ok {
-		t.Fatal("open committed without notice projection")
+	if _, ok := rows[projectNoteOpenKind+":project-open-event"]; !ok {
+		t.Fatal("receipt did not commit independently")
 	}
 	if _, ok := rows["notice_event:project-open-event"]; ok {
 		t.Fatal("notice committed without projection")
@@ -942,6 +943,28 @@ func TestProjectNoteOpenNoticeIsAtomicAndEligibilityRechecksShare(t *testing.T) 
 	}
 	if ok, err := s.ProjectNoteNoticeEligible(ctx, fact.ID, designer.Actor, "owner-a"); err != nil || ok {
 		t.Fatalf("revoked eligible=%v err=%v", ok, err)
+	}
+}
+
+func TestProjectNoteArchivedSnapshotRemainsReadableWithoutNewReceipt(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	_, note, version, share := seedProjectNote(t, s, designer, 101)
+	s.NoticeRules.BrowseEnabled = true
+	if _, err := s.ProjectNoteDelete(ctx, designer, note.ID, note.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if shown, err := s.ProjectNoteReadShare(ctx, share.Token, 101); err != nil || shown.Version.ID != version.ID {
+		t.Fatalf("fixed archive cannot be read: %v", err)
+	}
+	if _, err := s.ProjectNoteOpenShare(ctx, share.Token, 101, "archive-receipt-blocked"); trackingStatus(err) != 410 {
+		t.Errorf("archived note accepted new receipt: %v", err)
+	}
+	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
+	for _, kind := range []string{projectNoteOpenKind, "notice_event"} {
+		if _, ok := rows[kind+":archive-receipt-blocked"]; ok {
+			t.Errorf("archived note wrote %s", kind)
+		}
 	}
 }
 

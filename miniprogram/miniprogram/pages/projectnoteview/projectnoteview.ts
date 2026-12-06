@@ -413,11 +413,14 @@ Page({
     if (!displayedVersionID || this.data.acknowledgingRead || this._openSent && this._openSentVersionID === displayedVersionID || this._accessVerified === false) return;
     const epoch = this._epoch;
     this.setData({ acknowledgingRead: true, notice: '' });
-    await this.reportOpen();
+    const result = await this.reportOpen();
     const readVersionID = String(this.data.view && this.data.view.version && this.data.view.version.version_id || '');
     const readAcknowledged = this._openSent && this._openSentVersionID === readVersionID;
     const sameAttempt = this._accountToken === String(wx.getStorageSync('token') || '') && this._openSent && this._openSentVersionID === readVersionID;
-    if (this.current(epoch) || sameAttempt) this.setData({ acknowledgingRead: false, readAcknowledged, notice: readAcknowledged ? '已将当前账号的阅读回执发送给设计师。' : '回执发送失败，可重试；不影响继续查看方案。' });
+    let notice = '回执提交失败，可重试。';
+    if (readAcknowledged) notice = '已记录当前账号的阅读回执。';
+    else if (result === 'receipt-unavailable') notice = '当前方案无法发送阅读回执，你仍可继续查看。';
+    if (this.current(epoch) || sameAttempt) this.setData({ acknowledgingRead: false, readAcknowledged, notice });
   },
   async reportOpen() {
     if (!this.data.view || this._accessVerified === false || !this._accountToken || this._accountToken !== String(wx.getStorageSync('token') || '')) return;
@@ -449,6 +452,7 @@ Page({
         } catch (error) {
           if (!this.current(epoch)) return;
           const status = Number(error && error.statusCode);
+          if (status === 410) return 'receipt-unavailable';
           if ([401, 403, 404].includes(status)) { await this.readerFailure(error, '回执发送失败，可重试'); return; }
           if (isVersionConflict(error)) { await this.revalidateShared(); return; }
           if (status === 409) { await this.readerFailure(error, '回执发送失败，可重试'); return; }
@@ -456,7 +460,7 @@ Page({
       }
     })();
     this._openPending = attempt;
-    try { await attempt.promise; } finally { if (this._openPending === attempt) this._openPending = null; }
+    try { return await attempt.promise; } finally { if (this._openPending === attempt) this._openPending = null; }
   },
   setFeedbackText(event) {
     const feedbackText = String(event.detail && event.detail.value || '');

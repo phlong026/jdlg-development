@@ -4082,6 +4082,21 @@ test('account switch blocks late media validation and stale-pointer reload', asy
   assert.equal(page.data.media.length, 0);
 });
 
+test('archived private content stays visible when a receipt is declined and does not retry it', async () => {
+  let attempts = 0;
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => ({ project: { project_id: 'project-one' }, share: { share_id: 'share-one' }, version: { version_id: 'version-one', body_format: 'plain', body: '固定快照正文', media: [] }, feedbacks: [] }),
+    openSharedProjectNote: async () => { attempts++; throw Object.assign(new Error('当前方案无法发送阅读回执'), { statusCode: 410 }); },
+  });
+  page.onLoad({ pns: 'opaque-private-token' });
+  await page.onShow();
+  await page.acknowledgeRead();
+  assert.equal(attempts, 1);
+  assert.equal(page.data.view.version.body, '固定快照正文');
+  assert.equal(page.data.readAcknowledged, false);
+  assert.match(page.data.notice, /无法发送阅读回执/);
+});
+
 test('private reader registers the displayed version once and leaves acknowledgement to the user', async () => {
   const viewed = [], acknowledged = [];
   let version = 'version-one';

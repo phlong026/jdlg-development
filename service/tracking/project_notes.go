@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"strconv"
 	"strings"
@@ -1546,6 +1547,7 @@ func (s *Service) ProjectNoteOpenShareWithVersionAndIdentity(ctx context.Context
 		return out, err
 	}
 	var operation ProjectNoteInteractionIdentity
+	var notice NoticeEvent
 	err = s.transaction(ctx, func(r Repository) error {
 		view, stored, err := s.projectNoteReadShareIn(ctx, r, token, actor)
 		if err != nil {
@@ -1580,20 +1582,45 @@ func (s *Service) ProjectNoteOpenShareWithVersionAndIdentity(ctx context.Context
 				return fail(409, "方案版本已更新，请重新打开后再提交")
 			}
 			out = old
+			notice = projectNoteReceiptNotice(view.Project.Owner, out)
 			return nil
 		} else if !errors.Is(readErr, ErrNotFound) {
 			return readErr
 		}
 		now := s.Now().UTC()
 		out = ProjectNoteOpenFact{ID: eventID, ProjectID: view.Project.ID, NoteID: view.Version.NoteID, VersionID: view.Version.ID, ShareID: view.Share.ID, ActorID: actor, OperationID: operation.OperationID, ActualSharerID: stored.SharerID, Notify: actor != stored.SharerID, OpenedAt: now}
-		if err = r.Insert(projectNoteRecord(projectNoteOpenKind, eventID, view.Project.Owner, now, out, projectNoteActorKey(actor), "", view.Version.ID, view.Share.ID)); err != nil {
+		notice = projectNoteReceiptNotice(view.Project.Owner, out)
+		if out.Notify {
+			eligible, err := s.projectNoteReminderTargetEligible(ctx, r, notice, out)
+			if err != nil {
+				return err
+			}
+			if !eligible {
+				return fail(410, "当前方案无法发送阅读回执")
+			}
+		} else if active, err := projectNoteReminderActive(r, out.NoteID); err != nil {
+			return err
+		} else if !active {
+			return fail(410, "当前方案无法发送阅读回执")
+		}
+		return r.Insert(projectNoteRecord(projectNoteOpenKind, eventID, view.Project.Owner, now, out, projectNoteActorKey(actor), "", view.Version.ID, view.Share.ID))
+	})
+	if err != nil || !out.Notify || !s.Config.Enabled || !s.NoticeRules.BrowseEnabled {
+		return out, err
+	}
+	// The receipt has committed. Project its optional reminder separately so
+	// notification storage errors cannot turn a confirmed action into a failure.
+	if err := s.transaction(ctx, func(r Repository) error {
+		eligible, _, err := s.projectNoteOpenNoticeIn(ctx, r, notice, out.ActualSharerID)
+		if err != nil || !eligible {
 			return err
 		}
-		if !out.Notify || !s.Config.Enabled || !s.NoticeRules.BrowseEnabled {
+		if _, err = r.Get("notice_event", notice.ID); err == nil {
 			return nil
+		} else if !errors.Is(err, ErrNotFound) {
+			return err
 		}
-		notice := NoticeEvent{ID: eventID, Kind: "project_note_open", Owner: view.Project.Owner, RecipientID: stored.SharerID, VisitorKey: projectNoteActorKey(actor), ShareID: view.Share.ID, ProjectID: view.Project.ID, ContentID: view.Version.ID, Route: ProjectNoteNoticeRoute, OccurredAt: now}
-		noticeRow := record("notice_event", eventID, view.Project.Owner, now, notice)
+		noticeRow := record("notice_event", notice.ID, notice.Owner, notice.OccurredAt, notice)
 		noticeRow.Visitor, noticeRow.Content, noticeRow.Share = notice.VisitorKey, notice.ContentID, notice.ShareID
 		if err = r.Insert(noticeRow); err != nil {
 			return err
@@ -1602,8 +1629,16 @@ func (s *Service) ProjectNoteOpenShareWithVersionAndIdentity(ctx context.Context
 			return s.OnNoticeEvent(sourceReadContext(ctx, r), notice)
 		}
 		return nil
-	})
-	return out, err
+	}); err != nil {
+		log.Printf("[tracking] warn operation=project_note_receipt_notice event=%s error_type=%T", notice.ID, err)
+	}
+	return out, nil
+}
+
+func projectNoteReceiptNotice(owner string, fact ProjectNoteOpenFact) NoticeEvent {
+	return NoticeEvent{ID: fact.ID, Kind: "project_note_open", Owner: owner, RecipientID: fact.ActualSharerID,
+		VisitorKey: projectNoteActorKey(fact.ActorID), ShareID: fact.ShareID, ProjectID: fact.ProjectID,
+		ContentID: fact.VersionID, Route: ProjectNoteNoticeRoute, OccurredAt: fact.OpenedAt}
 }
 
 // ProjectNoteNoticeEligible rechecks the private-project grant immediately
@@ -1729,33 +1764,26 @@ func (s *Service) ProjectNoteNoticeEligible(ctx context.Context, eventID string,
 // delivery is materialized. It returns the title of the opened version so the
 // share's sender can be told who opened what.
 func (s *Service) projectNoteOpenNoticeIn(ctx context.Context, r Repository, notice NoticeEvent, recipient int64) (bool, string, error) {
-	if !s.NoticeRules.BrowseEnabled {
+	if !s.NoticeRules.BrowseEnabled || notice.RecipientID != recipient {
 		return false, "", nil
 	}
-	var actor, sharer int64
-	var shareID, versionID, projectID, noteID, title string
+	var receipt ProjectNoteOpenFact
+	var title string
 	var revision int
 	view, err := decode[ProjectNoteViewFact](r, projectNoteViewKind, notice.ID)
 	switch {
 	case err == nil:
-		actor, sharer, shareID, versionID, projectID, noteID, title, revision = view.ActorID, view.SharerID, view.ShareID, view.VersionID, view.ProjectID, view.NoteID, view.Title, view.Revision
-		if !view.Notify {
-			return false, "", nil
-		}
+		receipt = ProjectNoteOpenFact{ActorID: view.ActorID, ActualSharerID: view.SharerID, ShareID: view.ShareID, VersionID: view.VersionID, ProjectID: view.ProjectID, NoteID: view.NoteID, Notify: view.Notify}
+		title, revision = view.Title, view.Revision
 	case errors.Is(err, ErrNotFound):
-		opened, err := decode[ProjectNoteOpenFact](r, projectNoteOpenKind, notice.ID)
+		receipt, err = decode[ProjectNoteOpenFact](r, projectNoteOpenKind, notice.ID)
 		if errors.Is(err, ErrNotFound) {
 			return false, "", nil
 		}
 		if err != nil {
 			return false, "", err
 		}
-		actor, sharer, shareID, versionID, projectID, noteID = opened.ActorID, opened.ActualSharerID, opened.ShareID, opened.VersionID, opened.ProjectID, opened.NoteID
-		if !opened.Notify {
-			return false, "", nil
-		}
-		// A receipt stores no title; the frozen version still has it.
-		if version, err := decode[ProjectNoteVersion](r, projectNoteVersionKind, versionID); err == nil {
+		if version, err := decode[ProjectNoteVersion](r, projectNoteVersionKind, receipt.VersionID); err == nil {
 			title, revision = version.Title, version.Revision
 		} else if !errors.Is(err, ErrNotFound) {
 			return false, "", err
@@ -1763,120 +1791,129 @@ func (s *Service) projectNoteOpenNoticeIn(ctx context.Context, r Repository, not
 	default:
 		return false, "", err
 	}
-	if sharer != recipient || actor == recipient || actor <= 0 || shareID != notice.ShareID || versionID != notice.ContentID || projectID != notice.ProjectID || projectNoteActorKey(actor) != notice.VisitorKey {
+	if !receipt.Notify {
 		return false, "", nil
 	}
-	if _, err = r.Get("deletion", projectNoteActorKey(actor)); err == nil {
-		return false, "", nil
-	} else if !errors.Is(err, ErrNotFound) {
-		return false, "", err
-	}
-	_, share, err := projectNoteShareByID(r, notice.Owner, shareID)
-	switch {
-	case err == nil:
-		if share.Revoked || !s.Now().Before(share.ExpiresAt) || share.SharerID != recipient || share.ProjectID != projectID {
-			return false, "", nil
-		}
-		project, projectErr := projectNoteLoadProject(r, projectID)
-		if projectNoteMissing(projectErr) {
-			return false, "", nil
-		}
-		if projectErr != nil {
-			return false, "", projectErr
-		}
-		if project.Owner != notice.Owner || project.DesignerID != recipient {
-			return false, "", nil
-		}
-		shareNoteID, noteErr := projectNoteResolveLegacyShareNote(r, project, share.ProjectNoteShare)
-		if projectNoteMissing(noteErr) {
-			return false, "", nil
-		}
-		if noteErr != nil {
-			return false, "", noteErr
-		}
-		if shareNoteID == "" {
-			return false, "", nil
-		}
-		if noteID != shareNoteID {
-			return false, "", nil
-		}
-		if activeErr := projectNoteRequireActive(r, shareNoteID); projectNoteMissing(activeErr) {
-			return false, "", nil
-		} else if activeErr != nil {
-			return false, "", activeErr
-		}
-		if share.Live {
-			var version ProjectNoteVersion
-			if versionErr := projectNoteRequiredVersion(r, project, versionID, &version); projectNoteMissing(versionErr) {
-				return false, "", nil
-			} else if versionErr != nil {
-				return false, "", versionErr
-			}
-			if version.NoteID != shareNoteID {
-				return false, "", nil
-			}
-		} else if share.VersionID != versionID {
-			return false, "", nil
-		}
-		if grantErr := s.projectNoteGrant(ctx, r, project); grantErr != nil {
-			var denied *Error
-			if errors.As(grantErr, &denied) && (denied.Status == 401 || denied.Status == 403 || denied.Status == 404) {
-				return false, "", nil
-			}
-			return false, "", grantErr
-		}
-		if revision > 1 {
-			title += " V" + strconv.Itoa(revision)
-		}
-		return true, title, nil
-	case projectNoteMissing(err):
-		// A package delivery is not a note share; its versions are viewed the same way.
-		_, delivery, err := projectPackageDeliveryByID(r, notice.Owner, shareID)
-		if projectNoteMissing(err) {
-			return false, "", nil
-		}
-		if err != nil {
-			return false, "", err
-		}
-		if delivery.Revoked || !s.Now().Before(delivery.ExpiresAt) || delivery.SharerID != recipient || delivery.ProjectID != projectID || !projectPackageHasVersion(delivery.Items, versionID) {
-			return false, "", nil
-		}
-		if !projectPackageRecipient(delivery.RecipientIDs, actor) {
-			return false, "", nil
-		}
-		if _, memberErr := projectNoteLoadMember(r, projectID, actor); memberErr != nil {
-			var denied *Error
-			if errors.As(memberErr, &denied) && denied.Status == 403 {
-				return false, "", nil
-			}
-			return false, "", memberErr
-		}
-		version, versionErr := projectNoteRequired[ProjectNoteVersion](r, projectNoteVersionKind, versionID, "固定版本不存在")
-		if projectNoteMissing(versionErr) {
-			return false, "", nil
-		}
-		if versionErr != nil {
-			return false, "", versionErr
-		}
-		if version.ProjectID != projectID || version.NoteID != noteID {
-			return false, "", nil
-		}
-		if activeErr := projectNoteRequireActive(r, noteID); projectNoteMissing(activeErr) {
-			return false, "", nil
-		} else if activeErr != nil {
-			return false, "", activeErr
-		}
-	default:
-		return false, "", err
-	}
-	open, err := s.projectNoteNoticeProjectOpen(ctx, r, projectID, notice.Owner, recipient)
-	if !open {
+	if eligible, err := s.projectNoteReminderTargetEligible(ctx, r, notice, receipt); !eligible {
 		return false, "", err
 	}
 	if revision > 1 {
 		title += " V" + strconv.Itoa(revision)
 	}
 	return true, title, nil
+}
+
+func projectNoteReminderActive(r Repository, noteID string) (bool, error) {
+	err := projectNoteRequireActive(r, noteID)
+	if projectNoteMissing(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (s *Service) projectNoteReminderTargetEligible(ctx context.Context, r Repository, notice NoticeEvent, fact ProjectNoteOpenFact) (bool, error) {
+	actor, recipient := fact.ActorID, notice.RecipientID
+	shareID, versionID, projectID, noteID := fact.ShareID, fact.VersionID, fact.ProjectID, fact.NoteID
+	if fact.ActualSharerID != recipient || actor == recipient || actor <= 0 || shareID != notice.ShareID || versionID != notice.ContentID || projectID != notice.ProjectID || projectNoteActorKey(actor) != notice.VisitorKey {
+		return false, nil
+	}
+	if _, err := r.Get("deletion", projectNoteActorKey(actor)); err == nil {
+		return false, nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return false, err
+	}
+	_, share, err := projectNoteShareByID(r, notice.Owner, shareID)
+	switch {
+	case err == nil:
+		if share.Revoked || !s.Now().Before(share.ExpiresAt) || share.SharerID != recipient || share.ProjectID != projectID {
+			return false, nil
+		}
+		project, projectErr := projectNoteLoadProject(r, projectID)
+		if projectNoteMissing(projectErr) {
+			return false, nil
+		}
+		if projectErr != nil {
+			return false, projectErr
+		}
+		if project.Owner != notice.Owner || project.DesignerID != recipient {
+			return false, nil
+		}
+		shareNoteID, noteErr := projectNoteResolveLegacyShareNote(r, project, share.ProjectNoteShare)
+		if projectNoteMissing(noteErr) {
+			return false, nil
+		}
+		if noteErr != nil {
+			return false, noteErr
+		}
+		if shareNoteID == "" {
+			return false, nil
+		}
+		if noteID != shareNoteID {
+			return false, nil
+		}
+		if active, err := projectNoteReminderActive(r, shareNoteID); !active {
+			return false, err
+		}
+		if share.Live {
+			var version ProjectNoteVersion
+			if versionErr := projectNoteRequiredVersion(r, project, versionID, &version); projectNoteMissing(versionErr) {
+				return false, nil
+			} else if versionErr != nil {
+				return false, versionErr
+			}
+			if version.NoteID != shareNoteID {
+				return false, nil
+			}
+		} else if share.VersionID != versionID {
+			return false, nil
+		}
+		if grantErr := s.projectNoteGrant(ctx, r, project); grantErr != nil {
+			var denied *Error
+			if errors.As(grantErr, &denied) && (denied.Status == 401 || denied.Status == 403 || denied.Status == 404) {
+				return false, nil
+			}
+			return false, grantErr
+		}
+		return true, nil
+	case projectNoteMissing(err):
+		// A package delivery is not a note share; its versions are viewed the same way.
+		_, delivery, err := projectPackageDeliveryByID(r, notice.Owner, shareID)
+		if projectNoteMissing(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if delivery.Revoked || !s.Now().Before(delivery.ExpiresAt) || delivery.SharerID != recipient || delivery.ProjectID != projectID || !projectPackageHasVersion(delivery.Items, versionID) {
+			return false, nil
+		}
+		if !projectPackageRecipient(delivery.RecipientIDs, actor) {
+			return false, nil
+		}
+		if _, memberErr := projectNoteLoadMember(r, projectID, actor); memberErr != nil {
+			var denied *Error
+			if errors.As(memberErr, &denied) && denied.Status == 403 {
+				return false, nil
+			}
+			return false, memberErr
+		}
+		version, versionErr := projectNoteRequired[ProjectNoteVersion](r, projectNoteVersionKind, versionID, "固定版本不存在")
+		if projectNoteMissing(versionErr) {
+			return false, nil
+		}
+		if versionErr != nil {
+			return false, versionErr
+		}
+		if version.ProjectID != projectID || version.NoteID != noteID {
+			return false, nil
+		}
+		if active, err := projectNoteReminderActive(r, noteID); !active {
+			return false, err
+		}
+	default:
+		return false, err
+	}
+	return s.projectNoteNoticeProjectOpen(ctx, r, projectID, notice.Owner, recipient)
 }
 
 func projectNoteMissing(err error) bool {
