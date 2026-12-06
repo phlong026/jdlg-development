@@ -687,7 +687,7 @@ Page({
     this._versionSharesRequest = (this._versionSharesRequest || 0) + 1;
     this._saveAttempt = null; this._projectCreationInstance = ''; this._saveConflict = false;
     this._mediaSettings = null;
-    this._noteFormBaseline = null; this._projectFormBaseline = null; this._loadedFormState = null; this.resetDraftInstance(); this._noteMediaFailures = null; this._noteMediaPending = null; this._pendingPickerFeedback = null; this._hydrateResumePending = false; this._projectListGeneration = (this._projectListGeneration || 0) + 1; this._projectListPreviewRequest = (this._projectListPreviewRequest || 0) + 1; this._projectListPreviewContext = null; this._projectListPreviewPromise = null; this._noteRowPreviewRequest = (this._noteRowPreviewRequest || 0) + 1; this._noteRowPreviewContext = null; this._noteRowPreviewPromise = null; this._sendAttempt = null; this._aiPanelRequest = (this._aiPanelRequest || 0) + 1; this._aiPanelLaunch = null; this.abortNoteAI();
+    this._noteFormBaseline = null; this._projectFormBaseline = null; this._loadedFormState = null; this.resetDraftInstance(); this._noteMediaFailures = null; this._noteMediaPending = null; this._noteImageSaveRest = null; this._pendingPickerFeedback = null; this._hydrateResumePending = false; this._projectListGeneration = (this._projectListGeneration || 0) + 1; this._projectListPreviewRequest = (this._projectListPreviewRequest || 0) + 1; this._projectListPreviewContext = null; this._projectListPreviewPromise = null; this._noteRowPreviewRequest = (this._noteRowPreviewRequest || 0) + 1; this._noteRowPreviewContext = null; this._noteRowPreviewPromise = null; this._sendAttempt = null; this._aiPanelRequest = (this._aiPanelRequest || 0) + 1; this._aiPanelLaunch = null; this.abortNoteAI();
     this.setData(Object.assign(blankProtected(), { loading: false, loginRequired: false, accessRecheckRequired: false, error: '', notice: '', busy: false }));
   },
 
@@ -2296,53 +2296,49 @@ Page({
   async saveProjectNoteImages() {
     if (this.data.noteActionBusy || this.data.busy) return;
     const images = (this.data.noteMedia || []).filter(item => item.kind === 'image' && item.local_path);
-    // 上次没保存成功的几张单独记着，重试时只补它们，相册里不会多出重复图片。
-    const retry = this._noteImageSaveFailures || [];
-    let targets = images.filter(item => !retry.length || retry.includes(mediaID(item)));
-    if (!targets.length) targets = images;
+    // 还没进相册的图片实时记着：开始时是本次全部目标，每存成功一张移出一张。中途切后台、单张失败都留在里面，
+    // 下次只补它们和之后新加进笔记的图片，相册里不会多出重复图片。
+    const last = this._noteImageSaveRest;
+    const unsaved = new Set(last ? last.rest : []), known = new Set(last ? last.all : []);
+    for (const item of images) if (!known.has(mediaID(item))) unsaved.add(mediaID(item));
+    const targets = images.filter(item => unsaved.has(mediaID(item)));
     if (!targets.length) return;
-    const project = this.data.selectedProject, epoch = this._epoch, total = targets.length, failed = [];
-    this._noteImageSaveFailures = [];
+    const project = this.data.selectedProject, epoch = this._epoch, total = targets.length;
+    const rest = this._noteImageSaveRest = { all: images.map(mediaID), rest: new Set(targets.map(mediaID)) };
     // 与应用内其它保存入口一致：只锁这一项操作，不整页上锁，保存期间可以继续编辑或返回。
-    this.setData({ noteActionBusy: true, error: '', notice: '' });
+    // 进度和结果都显示在页面内：全局提示会顶掉保存期间弹出的确认框（例如带未保存修改时点返回）。
+    this.setData({ noteActionBusy: true, error: '', notice: total > 1 ? `正在保存图片 1/${total}…` : '正在保存图片…' });
     let denied = false;
     for (const [index, image] of targets.entries()) {
-      if (total > 1) wx.showToast({ title: `正在保存图片 ${index + 1}/${total}`, icon: 'none', duration: 10000 });
+      if (index) this.setData({ notice: `正在保存图片 ${index + 1}/${total}…` });
+      const id = mediaID(image);
       try {
         // 编辑态显示的是缩略图：保存到相册前取原图；刚选进来的本地文件本身已是原图。
         const filePath = image.preview_variant && project
-          ? await api.downloadProjectNoteMedia(project.project_id, mediaID(image), undefined, 60000)
+          ? await api.downloadProjectNoteMedia(project.project_id, id, undefined, 60000)
           : image.local_path;
         if (!this.current(epoch)) return;
         await new Promise((resolve, reject) => wx.saveImageToPhotosAlbum({ filePath, success: resolve, fail: reject }));
+        rest.rest.delete(id);
+        if (!this.current(epoch)) return;
       } catch (error) {
         if (!this.current(epoch)) return;
         const status = Number(error && error.statusCode);
         if (status === 401 || status === 403) return this.handleNoteMediaAccessFailure(status);
-        failed.push(image);
         // 没有相册权限时后面几张也会失败：停在这里，弹窗引导去开启，与应用内其它保存入口一致。
-        if (!/auth deny|auth denied|authorize/i.test(String(error && error.errMsg || ''))) continue;
-        denied = true;
-        failed.push(...targets.slice(index + 1));
-        break;
+        if (/auth deny|auth denied|authorize/i.test(String(error && error.errMsg || ''))) { denied = true; break; }
       }
     }
     if (!this.current(epoch)) return;
-    this._noteImageSaveFailures = failed.map(mediaID);
-    const saved = total - failed.length;
-    const summary = `${saved ? `已保存 ${saved} 张，` : ''}${failed.length} 张未能保存，请重试。`;
-    this.setData({ noteActionBusy: false, ...(failed.length
-      ? { error: denied ? '未获得相册权限，开启后请重试。' : summary }
+    const failed = targets.filter(item => rest.rest.has(mediaID(item))).length;
+    if (!rest.rest.size) this._noteImageSaveRest = null;
+    const saved = total - failed;
+    const summary = `${saved ? `已保存 ${saved} 张，` : ''}${failed} 张未能保存，请重试。`;
+    this.setData({ noteActionBusy: false, ...(failed
+      ? { error: denied ? '未获得相册权限，开启后请重试。' : summary, notice: '' }
       : { notice: total > 1 ? `已保存 ${total} 张图片到相册。` : '图片已保存到相册。' }) });
-    if (denied) {
-      wx.hideToast();
-      wx.showModal({ title: '相册权限未开启', content: '开启相册权限后可以保存图片。', confirmText: '去设置',
-        success: result => { if (result.confirm && typeof wx.openSetting === 'function') wx.openSetting({ fail: () => {} }); } });
-      return;
-    }
-    wx.showToast({ icon: 'none', title: failed.length
-      ? `${saved ? `${saved} 张已保存，` : ''}${failed.length} 张未保存，请重试`
-      : total > 1 ? `已保存 ${total} 张图片` : '图片已保存到相册' });
+    if (denied) wx.showModal({ title: '相册权限未开启', content: '开启相册权限后可以保存图片。', confirmText: '去设置',
+      success: result => { if (result.confirm && typeof wx.openSetting === 'function') wx.openSetting({ fail: () => {} }); } });
   },
   openNoteDeleteMenu(event) {
     const id = String(event.currentTarget.dataset.id || ''), note = this.data.notes.find(item => item.note_id === id);

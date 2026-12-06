@@ -7725,7 +7725,7 @@ test('saving note images saves originals instead of the displayed thumbnails', a
   assert.equal(page.data.busy, false);
   assert.equal(page.data.noteActionBusy, false);
   assert.equal(page.data.notice, '已保存 2 张图片到相册。');
-  assert.equal(toasts.at(-1), '已保存 2 张图片');
+  assert.deepEqual(toasts, [], '进度和结果都显示在页面内，不用会顶掉确认框的全局提示');
 });
 
 test('a rejected original download while saving note images ends the action with an error', async () => {
@@ -7756,19 +7756,19 @@ test('saving note images keeps the page usable and shows progress', async () => 
   const pending = page.saveProjectNoteImages();
   assert.equal(page.data.busy, false, '只锁保存图片这一项，不整页上锁');
   assert.equal(page.data.noteActionBusy, true);
-  assert.equal(toasts.at(-1), '正在保存图片 1/2');
+  assert.equal(page.data.notice, '正在保存图片 1/2…', '进度显示在页面内');
   await page.saveProjectNoteImages();
   assert.equal(finish.size, 1, '保存期间重复点击不会再次发起');
   await page.handleBack();
   assert.equal(page.data.pageView, 'detail', '保存期间可以返回');
   finish.get('image-one')('/tmp/original-one.png');
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(toasts.at(-1), '正在保存图片 2/2');
+  assert.equal(page.data.notice, '正在保存图片 2/2…');
   finish.get('image-two')('/tmp/original-two.png');
   await pending;
   assert.equal(page.data.noteActionBusy, false);
   assert.equal(page.data.notice, '已保存 2 张图片到相册。');
-  assert.equal(toasts.at(-1), '已保存 2 张图片');
+  assert.deepEqual(toasts, [], '全程不弹全局提示，保存期间弹出的确认框不会被顶掉');
 });
 
 test('a failed image does not stop the others and a retry saves only the failed ones', async () => {
@@ -7783,13 +7783,68 @@ test('a failed image does not stop the others and a retry saves only the failed 
   assert.deepEqual(downloads, ['image-one', 'image-two', 'image-three']);
   assert.deepEqual(saved, ['/tmp/original-image-one.png', '/tmp/original-image-three.png']);
   assert.equal(page.data.error, '已保存 2 张，1 张未能保存，请重试。');
-  assert.equal(toasts.at(-1), '2 张已保存，1 张未保存，请重试');
+  assert.deepEqual(toasts, []);
   assert.equal(page.data.noteActionBusy, false);
   downloads.length = 0;
   await page.saveProjectNoteImages();
   assert.deepEqual(downloads, ['image-two'], '重试只补失败的那一张');
   assert.equal(page.data.error, '');
   assert.equal(page.data.notice, '图片已保存到相册。');
+  downloads.length = 0;
+  await page.saveProjectNoteImages();
+  assert.deepEqual(downloads, ['image-one', 'image-two', 'image-three'], '全部存完后再次点击，按用户的操作重新保存全部图片');
+});
+
+test('images added after a failed save are saved together with the failed one on retry', async () => {
+  const saved = [], downloads = []; let firstSave = true;
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: async (_project, id) => { downloads.push(id); if (id === 'image-one' && firstSave) throw new Error('固定版本素材加载失败'); return '/tmp/original-' + id + '.png'; },
+  }, { saveImageToPhotosAlbum(options) { saved.push(options.filePath); options.success(); } });
+  page._token = 'session-token'; page._epoch = 1; page._visible = true;
+  page.setData({ selectedProject: { project_id: 'project-one' }, pageView: 'editor',
+    noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/thumb-one.png', preview_variant: 'thumb' }] });
+  await page.saveProjectNoteImages();
+  assert.equal(page.data.error, '1 张未能保存，请重试。');
+  firstSave = false;
+  page.setData({ noteMedia: page.data.noteMedia.concat([{ media_id: 'image-two', kind: 'image', local_path: '/tmp/thumb-two.png', preview_variant: 'thumb' }]) });
+  downloads.length = 0;
+  await page.saveProjectNoteImages();
+  assert.deepEqual(downloads, ['image-one', 'image-two'], '失败的那张和之后新加的图片都保存');
+  assert.deepEqual(saved, ['/tmp/original-image-one.png', '/tmp/original-image-two.png']);
+  assert.equal(page.data.error, '');
+  assert.equal(page.data.notice, '已保存 2 张图片到相册。');
+});
+
+test('a save cut short by leaving the page retries only the images not yet saved', async () => {
+  const saved = [], downloads = [], pending = new Map();
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: (_project, id) => { downloads.push(id); return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); }); },
+    getProjectNoteProject: async () => ({ project: { project_id: 'project-one' }, notes: [], versions: [] }),
+  }, { saveImageToPhotosAlbum(options) { saved.push(options.filePath); options.success(); } });
+  page._token = 'session-token'; page._epoch = 1; page._visible = true; page._loaded = true;
+  page.setData({ selectedProject: { project_id: 'project-one' }, pageView: 'editor', note: { note_id: 'note-one', revision: 1 }, noteBody: '正文',
+    noteMedia: ['image-one', 'image-two', 'image-three'].map(id => ({ media_id: id, kind: 'image', local_path: '/tmp/' + id + '.png', preview_variant: 'thumb' })) });
+  const saving = page.saveProjectNoteImages();
+  pending.get('image-one').resolve('/tmp/original-image-one.png');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(downloads, ['image-one', 'image-two']);
+  // 切后台超过 5 秒，微信会中断进行中的下载（fail interrupted）。
+  page.onHide();
+  pending.get('image-two').reject(new Error('downloadFile:fail interrupted'));
+  await saving;
+  assert.deepEqual(saved, ['/tmp/original-image-one.png'], '离开页面后不再继续写相册');
+  await page.onShow();
+  assert.equal(page.data.noteActionBusy, false);
+  downloads.length = 0;
+  const again = page.saveProjectNoteImages();
+  assert.deepEqual(downloads, ['image-two'], '保存是逐张进行的');
+  pending.get('image-two').resolve('/tmp/original-image-two.png');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(downloads, ['image-two', 'image-three'], '重试只补没存进去的，已成功的不再重复保存');
+  pending.get('image-three').resolve('/tmp/original-image-three.png');
+  await again;
+  assert.deepEqual(saved, ['/tmp/original-image-one.png', '/tmp/original-image-two.png', '/tmp/original-image-three.png']);
+  assert.equal(page.data.notice, '已保存 2 张图片到相册。');
 });
 
 test('denied album permission stops saving note images and points to settings', async () => {
