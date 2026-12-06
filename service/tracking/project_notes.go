@@ -1170,6 +1170,10 @@ func projectNoteBuildVersionSnapshot(r Repository, project ProjectNoteProject, n
 	if note.Revision != expectedRevision {
 		return ProjectNoteVersion{}, fail(409, "项目笔记已更新，请重新读取")
 	}
+	// 没有视频的视频草稿可以保存，但不能冻结成版本：版本是发给客户的东西，和内容创作的规则一样。
+	if incompleteVideoDraft(note.Body, note.BodyFormat) {
+		return ProjectNoteVersion{}, fail(400, "视频还没有上传，添加视频后才能发送")
+	}
 	cover, media, err := projectNoteSnapshotAssets(r, project.ID, project.Owner, ProjectNoteDraft{Body: note.Body, BodyFormat: note.BodyFormat, CoverID: note.CoverID, MediaIDs: note.MediaIDs})
 	if err != nil {
 		return ProjectNoteVersion{}, err

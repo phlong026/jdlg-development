@@ -1015,6 +1015,41 @@ func TestProjectNoteShareLikeIsVersionBoundAndSharedAcrossLinks(t *testing.T) {
 	}
 }
 
+// 小程序在没有图片时把图文笔记存成纯文字、没有视频时把视频笔记存成未完成草稿。这里固定服务端对这两种存法的态度。
+func TestProjectNoteUnfinishedLayoutNotesSaveButVideoDraftNeverFreezes(t *testing.T) {
+	ctx := context.Background()
+	s, designer, _ := projectNoteFixture(t)
+	project, _, _, _ := seedProjectNote(t, s, designer, 101)
+	// 只有段落的正文不能标成「图文」：所以小程序在没有图片时存纯文字。
+	_, err := s.ProjectNoteCreateNote(ctx, designer, project.ID, ProjectNoteDraft{Title: "只有说明", Body: `{"schema":1,"presentation":"gallery","blocks":[{"kind":"paragraph","text":"说明"}]}`, BodyFormat: "article_v2"})
+	requireProjectNoteStatus(t, err, 400)
+	plain, err := s.ProjectNoteCreateNote(ctx, designer, project.ID, ProjectNoteDraft{Title: "只有说明", Body: "说明", BodyFormat: "plain"})
+	if err != nil {
+		t.Fatalf("plain text note rejected: %v", err)
+	}
+	// 没有视频的视频笔记存成未完成草稿：可以保存，重新打开仍是视频笔记。
+	const unfinished = `{"schema":1,"presentation":"video","draft_only":true,"blocks":[{"kind":"paragraph","text":"漫游说明"}]}`
+	draft, err := s.ProjectNoteSaveNote(ctx, designer, plain.ID, ProjectNoteDraft{Title: "漫游", Body: unfinished, BodyFormat: "article_v2"}, plain.Revision)
+	if err != nil {
+		t.Fatalf("unfinished video draft rejected: %v", err)
+	}
+	// 但未完成的草稿不能冻结成版本：版本是发给客户的东西，和内容创作的规则一样。
+	if _, err = s.ProjectNoteFreezeVersion(ctx, designer, draft.ID, draft.Revision); err == nil {
+		t.Fatal("unfinished video draft froze into a sendable version")
+	} else {
+		requireProjectNoteStatus(t, err, 400)
+	}
+	video := Asset{ID: "video-asset-0001", Kind: "video", URL: projectNoteMediaURL(project.ID, "video-asset-0001"), MIME: "video/mp4"}
+	seedProjectNoteMediaRecord(t, s, project, video)
+	complete, err := s.ProjectNoteSaveNote(ctx, designer, draft.ID, ProjectNoteDraft{Title: "漫游", Body: `{"schema":1,"presentation":"video","blocks":[{"kind":"video","media_id":"video-asset-0001","caption":""},{"kind":"paragraph","text":"漫游说明"}]}`, BodyFormat: "article_v2", MediaIDs: []string{video.ID}}, draft.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectNoteFreezeVersion(ctx, designer, complete.ID, complete.Revision); err != nil {
+		t.Fatalf("video note with its video could not freeze: %v", err)
+	}
+}
+
 func TestProjectNoteOpenNoticeIsAtomicAndEligibilityRechecksShare(t *testing.T) {
 	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
