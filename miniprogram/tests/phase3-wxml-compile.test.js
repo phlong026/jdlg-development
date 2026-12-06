@@ -21,6 +21,9 @@ function compile(file) {
   const shared = './components/project-note-document/note-document.wxml';
   const files = /pages\/(?:projectnotes|projectnoteview|projectpackageview)\//.test(file) ? [file, shared] : /pages\/(?:contentedit|contentreader)\//.test(file) ? [file, './components/content-presentation/content-presentation.wxml'] : [file];
   if (/pages\/contentworkbench\//.test(file)) files.push('./pages/contentworkbench/content-card.wxml');
+  // 页面自己带的 .wxs（项目笔记页筛素材用的那个）要和模板一起交给编译器。
+  const script = file.replace(/\.wxml$/, '.wxs');
+  if (fs.existsSync(path.join(root, script))) files.push(script);
   const result = spawnSync(compiler, files, { cwd: root, encoding: 'utf8', timeout: 10000, maxBuffer: 4 * 1024 * 1024 });
   if (result.error) throw result.error;
   return result;
