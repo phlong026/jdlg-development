@@ -120,15 +120,32 @@ func TestDouyinImportedDraftKeepsTitleDescriptionAndTagsThroughEditorRead(t *tes
 	scope := tracking.Scope{Tenant: "workbench", Actor: 11, Owners: []string{"owner-a"}, Manage: true}
 	r, svc := newWorkbenchHandlerFixture(t, &scope)
 	ctx := context.Background()
-	for _, fixture := range []struct{ kind, route, media, title, description string }{
-		{"gallery", "note", `"images":["https://image.example/one.jpg","https://image.example/two.jpg"]`, "图文样本标题", "这是独立的图文描述"},
-		{"video", "video", `"video":["https://video.example/one.mp4"]`, "视频样本标题", "这是独立的视频描述"},
+	const galleryMedia = `"images":["https://image.example/one.jpg","https://image.example/two.jpg"]`
+	const videoMedia = `"video":["https://video.example/one.mp4"]`
+	for _, fixture := range []struct {
+		name, kind, route, media, title string
+		fullTags                        bool
+	}{
+		{"gallery", "gallery", "note", galleryMedia, "图文样本标题", false},
+		{"gallery/full", "gallery", "note", galleryMedia, "图文样本标题", true},
+		{"video", "video", "video", videoMedia, "视频样本标题", false},
+		{"video/full", "video", "video", videoMedia, "视频样本标题", true},
 	} {
-		t.Run(fixture.kind, func(t *testing.T) {
+		t.Run(fixture.name, func(t *testing.T) {
+			const prose = "请选择 #A1 户型，色号 #FFAA00 作为参考。 C# 和 #1 也属于正文。"
+			longTopic := strings.Repeat("过", 33)
+			description := prose + " #乡居 #未标注 #" + longTopic + " #建筑"
+			wantBody := prose + " #未标注 #" + longTopic + " #建筑"
+			sourceTags := []string{"#乡居", "庭院 设计", "庭院 设计", longTopic, "三", "四", "五", "六", "七", "八"}
+			expectedTags := []string{"乡居", "庭院 设计", "三", "四", "五", "六", "七", "八"}
+			if fixture.fullTags {
+				sourceTags = append(sourceTags, "九", "十", "建筑")
+				expectedTags = append(expectedTags, "九", "十")
+			}
 			payload, err := json.Marshal(map[string]any{
-				"title": fixture.title, "description": fixture.description + " #乡居 #建筑",
+				"title": fixture.title, "description": description,
 				"text": "旧接口不同文本", "aweme_id": "1234567890123456789",
-				"tags": []string{"#乡居", "庭院 设计", "庭院 设计", strings.Repeat("过", 33), "三", "四", "五", "六", "七", "八", "九", "十", "溢出"},
+				"tags": sourceTags,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -144,16 +161,19 @@ func TestDouyinImportedDraftKeepsTitleDescriptionAndTagsThroughEditorRead(t *tes
 			if err != nil {
 				t.Fatal(err)
 			}
+			if doc.Source.Text != wantBody || !reflect.DeepEqual(doc.Source.Tags, expectedTags) {
+				t.Errorf("import description=%q tags=%v", doc.Source.Text, doc.Source.Tags)
+			}
 			var assets []tracking.Asset
 			for _, media := range doc.Source.Media {
-				id := fixture.kind + "-asset-" + media.ID
+				id := strings.ReplaceAll(fixture.name, "/", "-") + "-asset-" + media.ID
 				asset := tracking.Asset{ID: id, Kind: media.Kind, URL: "/api/v1/miniprogram/tracking/media/" + id}
 				if err := svc.AddMedia(ctx, scope, asset, "owner-a"); err != nil {
 					t.Fatal(err)
 				}
 				assets = append(assets, asset)
 			}
-			job := contentimport.Job{ID: fixture.kind + "-job", Platform: contentimport.Douyin, Owner: "owner-a", Rights: "authorized"}
+			job := contentimport.Job{ID: strings.ReplaceAll(fixture.name, "/", "-") + "-job", Platform: contentimport.Douyin, Owner: "owner-a", Rights: "authorized"}
 			draft, err := importDraft(job, doc, assets)
 			if err != nil {
 				t.Fatal(err)
@@ -162,34 +182,41 @@ func TestDouyinImportedDraftKeepsTitleDescriptionAndTagsThroughEditorRead(t *tes
 			if err != nil {
 				t.Fatal(err)
 			}
-			expectedTags := []string{"乡居", "庭院 设计", "三", "四", "五", "六", "七", "八", "九", "十"}
-			read := func() tracking.Content {
+			check := func(stage string, got tracking.Content, expectedBody string) {
 				t.Helper()
-				w := workbenchRequest(t, r, http.MethodGet, "/workbench/contents/"+saved.ID, nil)
+				var document tracking.ArticleDocument
+				if err := json.Unmarshal([]byte(got.Body), &document); err != nil {
+					t.Fatal(err)
+				}
+				if got.Title != fixture.title || got.Presentation != fixture.kind || document.Blocks[0].Text != expectedBody || !reflect.DeepEqual(got.Tags, expectedTags) {
+					t.Errorf("%s title=%q presentation=%q body=%q tags=%v", stage, got.Title, got.Presentation, document.Blocks[0].Text, got.Tags)
+				}
+			}
+			read := func(w *httptest.ResponseRecorder) tracking.Content {
+				t.Helper()
 				var out struct{ Data tracking.Content }
 				if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || w.Code != http.StatusOK {
 					t.Fatalf("read status = %d, body = %s, err = %v", w.Code, w.Body.String(), err)
 				}
 				return out.Data
 			}
-			check := func() {
-				t.Helper()
-				got := read()
-				var document tracking.ArticleDocument
-				if err := json.Unmarshal([]byte(got.Body), &document); err != nil {
-					t.Fatal(err)
-				}
-				if got.Title != fixture.title || got.Presentation != fixture.kind || document.Blocks[0].Text != fixture.description+" #建筑" || !reflect.DeepEqual(got.Tags, expectedTags) {
-					t.Errorf("saved editor input title=%q presentation=%q body=%q tags=%v", got.Title, got.Presentation, document.Blocks[0].Text, got.Tags)
-				}
+			path := "/workbench/contents/" + saved.ID
+			check("imported draft", saved, wantBody)
+			first := read(workbenchRequest(t, r, http.MethodGet, path, nil))
+			check("first read", first, wantBody)
+			var document tracking.ArticleDocument
+			if err := json.Unmarshal([]byte(first.Body), &document); err != nil {
+				t.Fatal(err)
 			}
-			check()
-			draft.Revision = saved.Revision
-			w := workbenchRequest(t, r, http.MethodPatch, "/workbench/contents/"+saved.ID, draft)
-			if w.Code != http.StatusOK {
-				t.Fatalf("save status = %d, body = %s", w.Code, w.Body.String())
+			const edit = " 编辑保存附注。"
+			document.Blocks[0].Text += edit
+			encoded, err := json.Marshal(document)
+			if err != nil {
+				t.Fatal(err)
 			}
-			check()
+			draft.Body, draft.Revision = string(encoded), first.Revision
+			check("edited save", read(workbenchRequest(t, r, http.MethodPatch, path, draft)), wantBody+edit)
+			check("reopen", read(workbenchRequest(t, r, http.MethodGet, path, nil)), wantBody+edit)
 		})
 	}
 }

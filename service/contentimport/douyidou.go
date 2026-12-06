@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -237,72 +236,63 @@ func douyinDescription(payload douyidouPayload, text string) (string, []string) 
 		text = strings.TrimSpace(description)
 	}
 	var tags []string
-	seen := make(map[string]bool)
-	addTag := func(tag string) {
-		tag = strings.TrimSpace(strings.Trim(tag, "#＃"))
-		if tag != "" && len(tags) < maxDouyinTags && utf8.RuneCountInString(tag) <= maxDouyinTagRunes && !seen[tag] {
-			tags = append(tags, tag)
-			seen[tag] = true
-		}
-	}
+	storedTags := make(map[string]bool)
 	var entries []json.RawMessage
 	if json.Unmarshal(payload.Tags, &entries) == nil {
 		for _, entry := range entries {
 			var tag string
-			if json.Unmarshal(entry, &tag) == nil {
-				addTag(strings.TrimSpace(tag))
+			if json.Unmarshal(entry, &tag) != nil {
+				continue
+			}
+			tag = strings.TrimSpace(strings.Trim(strings.TrimSpace(tag), "#＃"))
+			if tag == "" || utf8.RuneCountInString(tag) > maxDouyinTagRunes || storedTags[tag] {
+				continue
+			}
+			tags = append(tags, tag)
+			storedTags[tag] = true
+			if len(tags) == maxDouyinTags {
+				break
 			}
 		}
 	}
+	if len(tags) == 0 {
+		return text, nil
+	}
 
-	// Space-delimited topic tokens are metadata. Keep the original spacing and
-	// punctuation for surrounding prose, including literal uses such as C#.
+	// Strip only exact topic tokens corroborated by the source tags we can save.
+	// A bare hashtag may be ordinary prose, a product code or a color.
 	var body strings.Builder
 	remaining := text
 	for field := range strings.FieldsSeq(text) {
 		offset := strings.Index(remaining, field)
 		space := remaining[:offset]
 		remaining = remaining[offset+len(field):]
-		topics := douyinTopicToken(field)
-		var newTopics []string
-		for _, topic := range topics {
-			if !seen[topic] && !slices.Contains(newTopics, topic) {
-				newTopics = append(newTopics, topic)
-				if len(tags)+len(newTopics) > maxDouyinTags {
-					break
-				}
-			}
-		}
-		// Keep the original token intact if any of its topics cannot be stored.
-		if len(topics) == 0 || len(tags)+len(newTopics) > maxDouyinTags {
+		if !hasStoredDouyinTopics(field, storedTags) {
 			body.WriteString(space)
 			body.WriteString(field)
 			continue
 		}
 		body.WriteString(strings.TrimRight(space, " \t"))
-		for _, topic := range newTopics {
-			addTag(topic)
-		}
 	}
 	return strings.TrimSpace(body.String()), tags
 }
 
-func douyinTopicToken(field string) []string {
+func hasStoredDouyinTopics(field string, storedTags map[string]bool) bool {
 	if !strings.HasPrefix(field, "#") && !strings.HasPrefix(field, "＃") {
-		return nil
+		return false
 	}
 	topics := strings.FieldsFunc(field, func(r rune) bool { return r == '#' || r == '＃' })
 	for _, topic := range topics {
-		if utf8.RuneCountInString(topic) > maxDouyinTagRunes || strings.IndexFunc(topic, unicode.IsLetter) < 0 {
-			return nil
+		if !storedTags[topic] || strings.IndexFunc(topic, unicode.IsLetter) < 0 {
+			return false
 		}
 		if strings.IndexFunc(topic, func(r rune) bool {
 			return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r) && r != '_' && r != '-'
 		}) >= 0 {
-			return nil
+			return false
 		}
 	}
-	return topics
+	return len(topics) > 0
 }
 
 // douyidouImageURLs 提取网关图集数组中的合法图片直链（去重保序）。

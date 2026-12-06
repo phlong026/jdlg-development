@@ -91,7 +91,7 @@ func TestDouyidouResolveHandlesProviderFieldVariants(t *testing.T) {
 	}
 }
 
-func TestDouyidouDouyinLegacyTextAndInlineTopics(t *testing.T) {
+func TestDouyidouDouyinLegacyTextPreservesUnmarkedHashWords(t *testing.T) {
 	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return response(http.StatusOK, `{"code":0,"data":{"aweme_id":"1234567890123456789","title":"测试标题","description":{},"text":"用 C# 做了  测试。\n第二段 #庭院#乡居 ＃建筑# #庭院","tags":null,"video":["https://video.example/item.mp4"]}}`), nil
 	})}
@@ -100,7 +100,7 @@ func TestDouyidouDouyinLegacyTextAndInlineTopics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if source.Title != "测试标题" || source.Text != "用 C# 做了  测试。\n第二段" || !slices.Equal(source.Tags, []string{"庭院", "乡居", "建筑"}) {
+	if source.Title != "测试标题" || source.Text != "用 C# 做了  测试。\n第二段 #庭院#乡居 ＃建筑# #庭院" || len(source.Tags) != 0 {
 		t.Fatalf("source title=%q text=%q tags=%v", source.Title, source.Text, source.Tags)
 	}
 }
@@ -108,7 +108,7 @@ func TestDouyidouDouyinLegacyTextAndInlineTopics(t *testing.T) {
 func TestDouyinTopicsPreserveProseAndUnstoredTopics(t *testing.T) {
 	tooLong := "#" + strings.Repeat("长", 33)
 	text := "编号 #1、 #1 和 C#，以及 #、 #庭院 " + tooLong + " #乡居 #最后一个"
-	payload := douyidouPayload{Tags: []byte(`["第一","第二","第三","第四","第五","第六","第七","第八","第九"]`)}
+	payload := douyidouPayload{Tags: []byte(`["第一","第二","第三","第四","第五","第六","第七","第八","第九","庭院","乡居"]`)}
 	body, tags := douyinDescription(payload, text)
 	wantBody := "编号 #1、 #1 和 C#，以及 #、 " + tooLong + " #乡居 #最后一个"
 	wantTags := []string{"第一", "第二", "第三", "第四", "第五", "第六", "第七", "第八", "第九", "庭院"}
@@ -117,22 +117,23 @@ func TestDouyinTopicsPreserveProseAndUnstoredTopics(t *testing.T) {
 	}
 }
 
-func TestDouyinPreservesEntireTopicTokenWhenItCannotBeStored(t *testing.T) {
-	text := "正文 #庭院#乡居"
-	payload := douyidouPayload{Tags: []byte(`["第一","第二","第三","第四","第五","第六","第七","第八","第九"]`)}
+func TestDouyinPreservesJoinedTopicsUnlessAllAreStored(t *testing.T) {
+	text := "正文 #庭院#乡居 #非话题 #已存#未标注 #庭院"
+	payload := douyidouPayload{Tags: []byte(`["第一","第二","第三","第四","第五","第六","第七","第八","已存","庭院","乡居"]`)}
 	body, tags := douyinDescription(payload, text)
-	if body != text || len(tags) != 9 {
+	if body != "正文 #庭院#乡居 #非话题 #已存#未标注" || len(tags) != 10 {
 		t.Fatalf("body = %q, tags = %v", body, tags)
 	}
 }
 
 func TestDouyinDoesNotInferTagsFromUnverifiedStructuredFields(t *testing.T) {
-	payload, err := decodeDouyidou([]byte(`{"code":0,"data":{"title":"样本标题","description":"保留正文原文 #1 C#","tags":["已知字符串",{"name":"未验证对象"}],"text_extra":[{"hashtag_name":"未验证附加字段"}],"hashtag_list":[{"name":"未验证列表"}]}}`))
+	const description = "保留正文原文 #1 C# #未验证对象 #未验证附加字段 #未验证列表"
+	payload, err := decodeDouyidou([]byte(`{"code":0,"data":{"title":"样本标题","description":"` + description + `","tags":["已知字符串",{"name":"未验证对象"}],"text_extra":[{"hashtag_name":"未验证附加字段"}],"hashtag_list":[{"name":"未验证列表"}]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	body, tags := douyinDescription(payload, payload.Text)
-	if body != "保留正文原文 #1 C#" || !slices.Equal(tags, []string{"已知字符串"}) {
+	if body != description || !slices.Equal(tags, []string{"已知字符串"}) {
 		t.Fatalf("body = %q, tags = %v", body, tags)
 	}
 }
