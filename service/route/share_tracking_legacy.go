@@ -50,7 +50,11 @@ func makeTrackingLegacyBatchResolver(db *sql.DB) func(context.Context, string, [
 		placeholders, args := legacyBatchArgs(ids)
 		switch route {
 		case "pages/aitooldetail/aitooldetail", "pages/aitoolworkbench/aitoolworkbench":
-			rows, queryErr := q.QueryContext(ctx, `SELECT id, code, name, category, short_description, detail_description, list_cover_image, detail_before_image, detail_after_image, preset_reference_images, style_presets, prompt_placeholder, default_prompt, upload_hint, show_usage_tips, usage_tips_title, usage_tips_content, sort_order, is_published, is_common, usage_count, created_at, updated_at FROM ai_tools WHERE id IN (`+placeholders+`)`, args...)
+			rows, queryErr := q.QueryContext(ctx, `SELECT id, code, name, category, short_description,
+				COALESCE(detail_description, ''), COALESCE(list_cover_image, ''), COALESCE(detail_before_image, ''), COALESCE(detail_after_image, ''),
+				COALESCE(preset_reference_images, ''), COALESCE(style_presets, ''), COALESCE(prompt_placeholder, ''), COALESCE(default_prompt, ''),
+				COALESCE(upload_hint, ''), show_usage_tips, usage_tips_title, COALESCE(usage_tips_content, ''),
+				sort_order, is_published, is_common, usage_count, created_at, updated_at FROM ai_tools WHERE id IN (`+placeholders+`)`, args...)
 			if queryErr != nil {
 				return nil, queryErr
 			}
@@ -68,7 +72,9 @@ func makeTrackingLegacyBatchResolver(db *sql.DB) func(context.Context, string, [
 			}
 			return out, rows.Err()
 		case "pages/inspirationdetail/inspirationdetail":
-			rows, queryErr := q.QueryContext(ctx, `SELECT id, title, description, cover_image, images, image_width, image_height, tags, scene, style, topic, sort_order, status, creator, creator_user_id, view_count, like_count, created_at, updated_at FROM inspiration_assets WHERE id IN (`+placeholders+`)`, args...)
+			rows, queryErr := q.QueryContext(ctx, `SELECT id, title, COALESCE(description, ''), COALESCE(cover_image, ''), COALESCE(images, ''), image_width, image_height,
+				COALESCE(tags, ''), COALESCE(scene, ''), COALESCE(style, ''), topic, sort_order, status, creator, creator_user_id, view_count, like_count, created_at, updated_at
+				FROM inspiration_assets WHERE id IN (`+placeholders+`)`, args...)
 			if queryErr != nil {
 				return nil, queryErr
 			}
@@ -85,7 +91,8 @@ func makeTrackingLegacyBatchResolver(db *sql.DB) func(context.Context, string, [
 			}
 			return out, rows.Err()
 		case "pages/utilitytooldetail/utilitytooldetail":
-			rows, queryErr := q.QueryContext(ctx, `SELECT id, category, title, content, cover_image, video_url, file_url, sort_order, is_published, view_count, created_at, updated_at FROM utility_tools WHERE id IN (`+placeholders+`)`, args...)
+			rows, queryErr := q.QueryContext(ctx, `SELECT id, category, title, COALESCE(content, ''), COALESCE(cover_image, ''), COALESCE(video_url, ''), COALESCE(file_url, ''),
+				sort_order, is_published, view_count, created_at, updated_at FROM utility_tools WHERE id IN (`+placeholders+`)`, args...)
 			if queryErr != nil {
 				return nil, queryErr
 			}
@@ -103,7 +110,9 @@ func makeTrackingLegacyBatchResolver(db *sql.DB) func(context.Context, string, [
 			}
 			return out, rows.Err()
 		case "pages/templatesquaredetails/templatesquaredetails":
-			rows, queryErr := q.QueryContext(ctx, `SELECT id, name, category, main_tab, sub_tab, third_tab, description, thumbnail, preview_url, images, image_width, image_height, price, is_free, status, publish_scope, source_type, creator, creator_user_id FROM templates WHERE id IN (`+placeholders+`)`, args...)
+			rows, queryErr := q.QueryContext(ctx, `SELECT id, name, category, COALESCE(main_tab, ''), COALESCE(sub_tab, ''), COALESCE(third_tab, ''),
+				COALESCE(description, ''), COALESCE(thumbnail, ''), COALESCE(preview_url, ''), COALESCE(images, ''),
+				image_width, image_height, price, is_free, status, publish_scope, source_type, creator, creator_user_id FROM templates WHERE id IN (`+placeholders+`)`, args...)
 			if queryErr != nil {
 				return nil, queryErr
 			}
