@@ -54,7 +54,7 @@ function nativeShareTitle(value: unknown,fallback: unknown){return String(value|
 Page({
  ...noteActions.methods,
  ...noteInteractions.methods,
- data:{...noteActions.data,...noteInteractions.data,loading:true,error:'',content:null,contentReady:false,media:[],articleBlocks:[],presentationView:null,videoStarted:{},videoNativeFullscreen:false,videoCanFollow:false,videoFollowed:false,videoFollowBusy:false,consentNotice:'',consentAvailable:false,consentChoicePending:false,consented:false,mediaErrors:{},sourceOpen:false,guideVisible:false,webLinkBusy:false,posterBusy:false,posterAvailable:false,managementPreview:false},
+ data:{videoSharePreparing:false,...noteActions.data,...noteInteractions.data,loading:true,error:'',content:null,contentReady:false,media:[],articleBlocks:[],presentationView:null,videoStarted:{},videoNativeFullscreen:false,videoCanFollow:false,videoFollowed:false,videoFollowBusy:false,consentNotice:'',consentAvailable:false,consentChoicePending:false,consented:false,mediaErrors:{},sourceOpen:false,guideVisible:false,webLinkBusy:false,posterBusy:false,posterAvailable:false,managementPreview:false},
  onLoad(options: Record<string, string | undefined>){this.entryGeneration=(this.entryGeneration||0)+1;this.hasShown=false;this.managementPreview=String(options&&options.management_preview||'')==='1';this.entryAttributionAllowed=!this.managementPreview;this.options=options||{};this.galleryLoaded=new Set<string>();this.players={};this.playerVisible={};this.observers=[];this.setData({managementPreview:this.managementPreview});if(!this.managementPreview)this.evaluateGuide();this.loadContent();},
  onShow(){this.pageVisible=true;if(!this.managementPreview)tracking.block(this,false);if(this.hasShown)this.loadContent();this.hasShown=true;this.syncPlayerVisibility();},
  onHide(){this.entryGeneration=(this.entryGeneration||0)+1;this.entryAttributionAllowed=false;this.pageVisible=false;this.setData({webLinkBusy:false,noteMenuOpen:false,noteActionBusy:false,collectionsOpen:false});if(this.invalidateNoteInteractions)this.invalidateNoteInteractions();this.syncPlayerVisibility();this.pausePlayers();},
@@ -134,19 +134,23 @@ Page({
    const mediaErrors: Record<string, string>={};presentationView.media.filter((item: ReaderRenderedMedia)=>item.preview_error||!item.url).forEach((item: ReaderRenderedMedia)=>{mediaErrors[item.errorKey]=item.preview_error||'素材暂不可用，请重试。';});
    this.noteShareImages=null;
    const primaryVideo: ReaderRenderedMedia | undefined=presentationView.kind==='video'?presentationView.media[0]:undefined;
+   const frameKey=typeof wx.createVideoDecoder==='function'&&typeof wx.createOffscreenCanvas==='function'&&primaryVideo?.url&&!content.cover?.url
+    ? JSON.stringify([content.content_id||id,version,primaryVideo.media_id]) : '';
+   const videoSharePreparing=Boolean(!this.managementPreview&&frameKey&&this.videoShareFrame?.key!==frameKey);
    const autoStart=!this.managementPreview&&!quiet&&this.pageVisible!==false&&primaryVideo?.url&&primaryVideo.playerKey;
    const videoStarted=autoStart?{[autoStart]:true}:{};
-   this.setData({content,media,articleBlocks,presentationView,mediaErrors,videoStarted,loading:false,contentReady:true},()=>{
+   this.setData({content,media,articleBlocks,presentationView,mediaErrors,videoStarted,videoSharePreparing,loading:false,contentReady:true},()=>{
     if(this.managementPreview)return;
     this.observePlayers();
-    if(this.pageVisible&&wx.showShareMenu)wx.showShareMenu({menus:['shareAppMessage','shareTimeline']});
+    if(!videoSharePreparing&&this.pageVisible&&wx.showShareMenu)wx.showShareMenu({menus:['shareAppMessage','shareTimeline']});
     tracking.preheatTimelineShare(this,this.timelineShareValue());
-    if(typeof wx.createOffscreenCanvas==='function')void this.prepareNoteShareImages(content,presentationView.media,sequence);
+    if(frameKey&&primaryVideo)void this.prepareVideoShareFrame(frameKey,primaryVideo,sequence);
+    else if(typeof wx.createOffscreenCanvas==='function')void this.prepareNoteShareImages(content,presentationView.media,sequence);
     this.refreshPosterAvailability(content,sequence,posterCapabilitySequence);
     if(presentationView.kind==='video')this.refreshVideoAuthorFollow(sequence);
     if(wx.nextTick)wx.nextTick(()=>{if(sequence===this.loadSequence&&this.pageVisible!==false&&this.loadNoteInteractions)this.loadNoteInteractions();});
    });
-  }catch(error){const details=readerErrorFields(error);if(sequence!==this.loadSequence)return;if(quiet&&!clearsVerifiedContent(error)){this.setData({loading:false,error:refreshErrorMessage(error)});return;}this.setData({loading:false,content:null,media:[],articleBlocks:[],presentationView:null,contentReady:false,error:details.code==='CONTENT_INVALID'&&typeof details.message==='string'?details.message:'内容暂不可访问，可能已撤回或无权限。请重试。'});}
+  }catch(error){const details=readerErrorFields(error);if(sequence!==this.loadSequence)return;if(quiet&&!clearsVerifiedContent(error)){const retainedVideo=this.data.presentationView?.kind==='video';const patch:{loading:boolean;error:string;videoSharePreparing?:boolean}={loading:false,error:refreshErrorMessage(error)};if(retainedVideo)patch.videoSharePreparing=false;this.setData(patch);if(retainedVideo&&this.pageVisible&&wx.showShareMenu)wx.showShareMenu({menus:['shareAppMessage','shareTimeline']});return;}this.setData({loading:false,content:null,media:[],articleBlocks:[],presentationView:null,contentReady:false,error:details.code==='CONTENT_INVALID'&&typeof details.message==='string'?details.message:'内容暂不可访问，可能已撤回或无权限。请重试。'});}
  },
  loadMoreNoteComments(){return this.loadNoteInteractions(true);},
  scrollToNoteComments(){wx.pageScrollTo({selector:'#note-comments',duration:200,fail:()=>wx.showToast({title:'请向下查看评论',icon:'none'})});},
@@ -368,6 +372,21 @@ Page({
   this.setData({guideVisible:false});
   try{const saved=wx.getStorageSync('share_reader_guide_v1');const record=saved&&typeof saved==='object'?saved:{};record.dismissedUntil=Date.now()+7*86400000;wx.setStorageSync('share_reader_guide_v1',record);}catch(e){}
  },
+ async prepareVideoShareFrame(key: string, video: ReaderRenderedMedia, sequence: number){
+  const current=()=>sequence===this.loadSequence&&this.data.contentReady&&!this.managementPreview;
+  const cached=this.videoShareFrame?.key===key?this.videoShareFrame.path:'';
+  const path=cached||await require('../../utils/video-share-frame').captureVideoFirstFrame(video,current);
+  if(!current())return;
+  if(path){
+   this.videoShareFrame={key,path};
+   this.noteShareImages={chat:path,timeline:path};
+  }
+  this.setData({videoSharePreparing:false});
+   if(this.pageVisible){
+   if(wx.showShareMenu)wx.showShareMenu({menus:['shareAppMessage','shareTimeline']});
+   tracking.preheatTimelineShare(this,this.timelineShareValue());
+  }
+ },
  async prepareNoteShareImages(content: ReaderContent,media: ReaderRenderedMedia[],sequence: number){
   const shareImages=require('../../utils/shareImage');
   const firstImage=media.find(asset=>asset.kind==='image'&&asset.url);
@@ -382,7 +401,7 @@ Page({
   if(this.pageVisible!==false)tracking.preheatTimelineShare(this,this.timelineShareValue());
  },
  noteShareImage(timeline: boolean){
-  return (timeline?this.noteShareImages?.timeline:this.noteShareImages?.chat)||require('../../utils/shareImage').contentShareFallbackImage(timeline);
+  return (timeline?this.noteShareImages?.timeline:this.noteShareImages?.chat)||this.data.content?.cover?.url||require('../../utils/shareImage').contentShareFallbackImage(timeline);
  },
  onShareAppMessage(){if(this.managementPreview)return {};const content=this.data.content,view=this.data.presentationView;if(!this.data.contentReady||!content)return {};const plain=String(this.options.untracked_share||'')==='1'?'&untracked_share=1':'';return {title:nativeShareTitle(view&&view.shareCopy,content.title),path:'/'+ROUTE+'?content_id='+encodeURIComponent(this.options.content_id||'')+'&content_version='+encodeURIComponent(this.options.content_version||'')+plain,imageUrl:this.noteShareImage(false)};},
  onShareTimeline(){return this.managementPreview?{}:this.timelineShareValue();},

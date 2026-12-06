@@ -819,7 +819,7 @@ test('copy survives a page refresh in flight or a failed editor navigation', asy
   assert.deepEqual(keys, ['key-1', 'key-1', 'key-1', 'key-2']);
 });
 
-test('private document menu renames the catalog title, forwards the original and joins collections', async () => {
+test('private document menu renames, opens the share preview, forwards the original and joins collections', async () => {
   const document = { content_id: 'document-a', title: '庭院方案', owner_id: 'owner-a', type: 'document', status: 'draft', revision: 4, body: '{"schema":1,"media_id":"document-asset"}', body_format: 'document_v1', rights: 'own', media: [{ kind: 'document', media_id: 'document-asset', title: '原始方案.pdf', mime: 'application/pdf' }] };
   const calls = [];
   const harness = runtime({
@@ -834,8 +834,14 @@ test('private document menu renames the catalog title, forwards the original and
   await harness.page.load(true);
   const event = { currentTarget: { dataset: { id: document.content_id } } };
   harness.page.openContentMore(event);
-  assert.deepEqual(Array.from(harness.actionSheet().itemList), ['重命名', '转发原文件', '加入合集', '删除内容']);
-  harness.actionSheet().success({ tapIndex: 0 });
+  assert.deepEqual(Array.from(harness.actionSheet().itemList), ['重命名', '分享预览', '转发原文件', '加入合集', '删除内容']);
+  const choose = label => {
+    const sheet = harness.actionSheet();
+    const tapIndex = sheet.itemList.indexOf(label);
+    assert.ok(tapIndex >= 0, `Missing document menu action: ${label}`);
+    sheet.success({ tapIndex });
+  };
+  choose('重命名');
   await tick();
   assert.equal(calls[0][0], 'save');
   assert.equal(calls[0][1], 'document-a');
@@ -846,12 +852,22 @@ test('private document menu renames the catalog title, forwards the original and
   assert.equal(harness.page.data.items[0].title, '庭院方案修订');
   document.title = '庭院方案修订'; document.revision = 5;
   harness.page.openContentMore(event);
-  harness.actionSheet().success({ tapIndex: 1 });
+  choose('分享预览');
+  assert.equal(harness.navigations.at(-1), '/pages/documentpreview/documentpreview?id=document-a');
+  assert.equal(calls.length, 1, 'opening the preview must not download or forward the original');
+  harness.page.openContentMore(event);
+  choose('转发原文件');
   await tick();
   assert.deepEqual(calls.slice(1), [['download', 'document-asset'], ['forward', 'wxfile://private/original.pdf', '原始方案.pdf']]);
   harness.page.openContentMore(event);
-  harness.actionSheet().success({ tapIndex: 2 });
+  choose('加入合集');
   assert.equal(harness.navigations.at(-1), '/pages/projectcollections/projectcollections?add_document_id=document-a');
+
+  harness.page.openContentMore(event);
+  harness.page.setData({ 'items[0].read_only': true });
+  const previousNavigations = harness.navigations.length;
+  choose('分享预览');
+  assert.equal(harness.navigations.length, previousNavigations);
 });
 
 test('new-content sheet groups both document choices and explains supported formats below them', () => {

@@ -173,6 +173,16 @@ Page({
             }
         }
     },
+    onShareAppMessage() {
+        const first = this.data.pages[0];
+        if (!this.current(this._epoch) || first?.page !== 1 || !first.local_path || first.error)
+            return {};
+        return {
+            title: this.data.title,
+            imageUrl: first.local_path,
+            path: '/pages/documentpreview/documentpreview?id=' + encodeURIComponent(this._contentID),
+        };
+    },
     async openOriginal() {
         if (this.data.openingOriginal || !this._contentID)
             return;

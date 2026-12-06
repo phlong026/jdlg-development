@@ -198,3 +198,65 @@ test('document preview page is registered and renders private lazy page images',
   const typedSource = fs.readFileSync(path.join(root, 'pages/documentpreview/documentpreview.ts'), 'utf8');
   assert.doesNotMatch(typedSource, /@ts-nocheck/);
 });
+
+test('a preview card uses page one and opens under the recipient’s own permissions', async () => {
+  const { page, storage } = pageHarness();
+  page.onLoad({ id: 'doc/one' });
+  assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
+  await page.onShow();
+  await page.onReachBottom();
+  const card = page.onShareAppMessage();
+  assert.equal(card.imageUrl, '/tmp/page-1.jpg');
+  assert.equal(card.title, '验收手册');
+  assert.equal(card.path, '/pages/documentpreview/documentpreview?id=doc%2Fone');
+  storage.token = 'another-account';
+  assert.equal(Object.keys(page.onShareAppMessage()).length, 0);
+});
+
+test('a cancelled preview becomes shareable again after a successful refresh', async () => {
+  const h = pageHarness();
+  h.page.onLoad({ id: 'document-one' });
+  await h.page.onShow();
+  h.page.onHide();
+  assert.equal(Object.keys(h.page.onShareAppMessage()).length, 0);
+  h.downloads.length = 0;
+  await h.page.onShow();
+  const card = h.page.onShareAppMessage();
+  assert.equal(card.imageUrl, '/tmp/page-1.jpg');
+});
+
+test('a failed first page preview permits sharing only after a successful retry', async () => {
+  let failed = true;
+  const h = pageHarness({ downloadDocumentPreviewPage: async (_id, page) => {
+    if (page === 1 && failed) { failed = false; throw new Error('首页加载失败'); }
+    return '/tmp/page-' + page + '.jpg';
+  } });
+  h.page.onLoad({ id: 'document-one' });
+  await h.page.onShow();
+  assert.equal(Object.keys(h.page.onShareAppMessage()).length, 0);
+  await h.page.retry();
+  assert.equal(h.page.onShareAppMessage().imageUrl, '/tmp/page-1.jpg');
+});
+
+test('the rendered retry action restores sharing after a failed first page download', async () => {
+  const attempts = [];
+  let failed = true;
+  const h = pageHarness({ downloadDocumentPreviewPage: async (_id, page) => {
+    attempts.push(page);
+    if (page === 1 && failed) {
+      failed = false;
+      throw new Error('首页加载失败');
+    }
+    return '/tmp/page-' + page + '.jpg';
+  } });
+  h.page.onLoad({ id: 'document-one' });
+  await h.page.onShow();
+  assert.match(h.page.data.pageError, /首页加载失败/);
+  assert.equal(Object.keys(h.page.onShareAppMessage()).length, 0);
+  const template = fs.readFileSync(path.join(root, 'pages/documentpreview/documentpreview.wxml'), 'utf8');
+  const retryAction = template.match(/\{\{pageError\}\}[^\n]*bindtap="(\w+)"/)?.[1];
+  assert.equal(retryAction, 'retryNextPage');
+  await h.page[retryAction]();
+  assert.deepEqual(attempts, [1, 1]);
+  assert.equal(h.page.onShareAppMessage().imageUrl, '/tmp/page-1.jpg');
+});

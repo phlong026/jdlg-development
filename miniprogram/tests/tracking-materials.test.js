@@ -53,12 +53,25 @@ test('reader native share uses the published target, title and cover, with menus
  const page={...definition,data:JSON.parse(JSON.stringify(definition.data)),setData(v,callback){Object.assign(this.data,v);if(callback)callback();}};
  page.onLoad({content_id:material.content_id,content_version:2});page.onShow();await settle();assert.equal(Object.keys(page.onShareAppMessage()).length,0);assert.equal(hidden.length,1);
  resolveRead({content_id:material.content_id,version:2,title:material.title,body_format:'article_v2',body:JSON.stringify({schema:1,blocks:[{kind:'image',media_id:'image_one'}]}),cover:material.cover,media:[{media_id:'image_one',kind:'image',url:material.cover.url}]});await settle();
- const share=page.onShareAppMessage();assert.equal(share.title,material.title);assert.equal(share.path,'/'+route+'?content_id=material_one&content_version=2');assert.match(share.imageUrl,/home-chat\.jpg$/);assert.equal(page.data.media[0].url,'wxfile://tmp/image_one');assert.equal(page.data.presentationView.media[0].url,'wxfile://tmp/image_one');assert.equal(shown.length,1);
+ const share=page.onShareAppMessage();assert.equal(share.title,material.title);assert.equal(share.path,'/'+route+'?content_id=material_one&content_version=2');assert.equal(share.imageUrl,'wxfile://tmp/image_one');assert.equal(page.data.media[0].url,'wxfile://tmp/image_one');assert.equal(page.data.presentationView.media[0].url,'wxfile://tmp/image_one');assert.equal(shown.length,1);
  assert.equal(page.onShareTimeline().query,'content_id=material_one&content_version=2');
  assert.equal(preheats.length,1);const successShare=page.onShareTimeline();assert.deepEqual(preheats[0],successShare);
  page.loadContent();await settle();rejectRead(Object.assign(new Error('revoked'),{statusCode:410}));await settle();assert.equal(page.data.contentReady,false);assert.equal(page.data.content,null);assert.equal(Object.keys(page.onShareAppMessage()).length,0);assert.equal(Object.keys(page.onShareTimeline()).length,0);assert.equal(hidden.length,2);assert.equal(preheats.length,1,'failed reload must not preheat');
  // 预热缓存键一致性：预热收到的对象必须与 onShareTimeline 返回值完全一致，否则首次分享拿不到缓存令牌
  assert.deepEqual(preheats[0],successShare);
+});
+
+test('video share preparation failure restores menus while an obsolete capture cannot',async()=>{
+ const hidden=[],shown=[];
+ const wx={getStorageSync:()=>'',hideShareMenu:()=>hidden.push(true),showShareMenu:x=>shown.push(x),getWindowInfo:()=>({windowWidth:375})};
+ const tracking={captureEntryValidity:()=>()=>true,resolvePageOptions(){},refreshConfig:async()=>({enabled:false}),consented:()=>false,block(){},preheatTimelineShare(){}};
+ const trackingModule={exports:{}};
+ vm.runInNewContext(fs.readFileSync(path.join(root,'utils/tracking/index.js'),'utf8'),{module:trackingModule,exports:trackingModule.exports,wx,require:id=>id.endsWith('/routes')?{policy:()=>({collect:true})}:id.endsWith('/core')?{}:{},Promise,Date,Set,console:{warn(){}}});
+ const page={data:{videoSharePreparing:false,contentReady:true}};
+ const {restoreTimelineShareMenu:restore}=trackingModule.exports;
+ restore(page,true);assert.equal(shown.length,1);
+ page.data.videoSharePreparing=true;restore(page,true);assert.deepEqual(hidden,[true]);
+ page.data.videoSharePreparing=false;restore(page,true);assert.equal(shown.length,2);
 });
 
 test('reader share metadata stays inside native share boundaries and video copy has a separate clipboard action',()=>{
