@@ -1693,6 +1693,9 @@ func (s *Service) ProjectNoteNoticeEligible(ctx context.Context, eventID string,
 			if delivery.ProjectID != receipt.ProjectID || !projectPackageHasVersion(delivery.Items, receipt.VersionID) {
 				return nil
 			}
+			if active, err := projectPackageReceiptActive(r, receipt.ProjectID, receipt.VersionID); !active {
+				return err
+			}
 			project, projectErr := projectNoteLoadProject(r, receipt.ProjectID)
 			if projectErr != nil {
 				var missing *Error

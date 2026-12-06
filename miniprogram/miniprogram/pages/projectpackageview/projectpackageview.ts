@@ -248,7 +248,7 @@ Page({
       await api.acknowledgeSharedProjectPackage(this._packageToken, versionID, this._receiptIDs.get(versionID));
       if (!this.current(epoch) || request !== this._versionRequest) return;
       this._acknowledgedVersions.add(versionID);
-      this.setData({ readAcknowledged: true, busy: false, notice: '已发送阅读回执。' });
+      this.setData({ readAcknowledged: true, busy: false, notice: '已记录当前账号的阅读回执。' });
     } catch (error) { if (this.current(epoch) && request === this._versionRequest) this.setData({ busy: false, notice: error.message || '回执发送失败' }); }
   },
   openImage(event) {

@@ -3,6 +3,7 @@ package tracking
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -337,6 +338,9 @@ func TestProjectPackageReceiptIsExplicitIdempotentAndVersionBound(t *testing.T) 
 	if err != nil || len(history.Receipts) != 0 {
 		t.Fatalf("directory read created a receipt: %#v %v", history, err)
 	}
+	if _, err := s.ProjectPackageAcknowledge(ctx, delivery.Token, 101, "", "package-directory-receipt"); trackingStatus(err) != 404 {
+		t.Fatalf("directory receipt should require a displayed version: %v", err)
+	}
 	first, err := s.ProjectPackageAcknowledge(ctx, delivery.Token, 101, v1.ID, "package-receipt-event-1")
 	if err != nil {
 		t.Fatal(err)
@@ -374,6 +378,67 @@ func TestProjectPackageReceiptIsExplicitIdempotentAndVersionBound(t *testing.T) 
 	history, err = s.ProjectPackageGetHistory(ctx, designer, project.ID)
 	if err != nil || len(history.Deliveries) != 1 || len(history.Receipts) != 1 || history.Deliveries[0].Token != "" {
 		t.Fatalf("history = %#v, %v", history, err)
+	}
+}
+
+func TestProjectPackageReceiptRespectsArchiveAndCommitsBeforeProjection(t *testing.T) {
+	for _, archived := range []bool{true, false} {
+		t.Run(fmt.Sprint("archived=", archived), func(t *testing.T) {
+			ctx := context.Background()
+			s, designer, project, version, latest := projectPackageFixture(t)
+			draft, err := s.ProjectPackageSaveDraft(ctx, designer, ProjectPackageDraftInput{ProjectID: project.ID, VersionIDs: []string{version.ID}, RecipientIDs: []int64{101}, IdempotencyKey: "package-receipt-fault-draft"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			preview, err := s.ProjectPackagePreview(ctx, designer, draft.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			delivery, err := s.ProjectPackagePublish(ctx, designer, ProjectPackagePublishInput{PackageID: draft.ID, ExpectedRevision: draft.Revision, PreviewSignature: preview.Signature, ExpiresAt: s.Now().Add(time.Hour), IdempotencyKey: "package-receipt-fault-delivery"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if archived {
+				if _, err = s.ProjectNoteDelete(ctx, designer, latest.NoteID, latest.Revision); err != nil {
+					t.Fatal(err)
+				}
+				if shown, err := s.ProjectPackageReadVersion(ctx, delivery.Token, 101, version.ID); err != nil || shown.Version.ID != version.ID {
+					t.Fatalf("fixed version stopped being readable: %v", err)
+				}
+			}
+			calls := 0
+			s.OnNoticeEvent = func(context.Context, NoticeEvent) error {
+				calls++
+				if archived || calls > 1 {
+					return nil
+				}
+				return errors.New("fixture projection failure")
+			}
+			const event = "package-receipt-fault-event"
+			fact, err := s.ProjectPackageAcknowledge(ctx, delivery.Token, 101, version.ID, event)
+			history, historyErr := s.ProjectPackageGetHistory(ctx, designer, project.ID)
+			if historyErr != nil {
+				t.Fatal(historyErr)
+			}
+			if archived {
+				if trackingStatus(err) != 410 || len(history.Receipts) != 0 || calls != 0 {
+					t.Fatalf("archived receipt status=%v rows=%d projections=%d", err, len(history.Receipts), calls)
+				}
+				return
+			}
+			if err != nil || len(history.Receipts) != 1 || fact.ID != event {
+				t.Fatalf("projection failure lost receipt: %v rows=%d fact=%q", err, len(history.Receipts), fact.ID)
+			}
+			if fact, err = s.ProjectPackageAcknowledge(ctx, delivery.Token, 101, version.ID, event); err != nil || calls != 2 {
+				t.Fatalf("replay failed to project: %v calls=%d", err, calls)
+			}
+			if _, err = s.ProjectNoteDelete(ctx, designer, latest.NoteID, latest.Revision); err != nil {
+				t.Fatal(err)
+			}
+			if eligible, err := s.ProjectNoteNoticeEligible(ctx, projectPackageReceiptNoticeID(fact), designer.Actor, project.Owner); eligible || err != nil {
+				t.Fatalf("queued historical receipt remained eligible: %v %v", eligible, err)
+			}
+		})
 	}
 }
 

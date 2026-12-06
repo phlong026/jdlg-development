@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 )
@@ -815,7 +816,7 @@ func (s *Service) ProjectPackageAcknowledge(ctx context.Context, token string, a
 		if err != nil {
 			return err
 		}
-		if versionID != "" && (!validID(versionID) || !projectPackageHasVersion(view.Items, versionID)) {
+		if !validID(versionID) || !projectPackageHasVersion(view.Items, versionID) {
 			return fail(404, "固定版本不在本次交付清单")
 		}
 		if old, readErr := decode[ProjectPackageReceipt](r, projectPackageReceiptKind, eventID); readErr == nil {
@@ -823,7 +824,7 @@ func (s *Service) ProjectPackageAcknowledge(ctx context.Context, token string, a
 				return fail(409, "阅读回执标识已用于其他资料")
 			}
 			out = old
-			return s.ensureProjectPackageReceiptNotice(ctx, r, view, out)
+			return nil
 		} else if !errors.Is(readErr, ErrNotFound) {
 			return readErr
 		}
@@ -831,16 +832,45 @@ func (s *Service) ProjectPackageAcknowledge(ctx context.Context, token string, a
 			return readErr
 		} else if found {
 			out = old
-			return s.ensureProjectPackageReceiptNotice(ctx, r, view, out)
+			return nil
+		}
+		if active, err := projectPackageReceiptActive(r, view.Project.ID, versionID); err != nil {
+			return err
+		} else if !active {
+			return fail(410, "当前方案无法发送阅读回执")
 		}
 		now := s.Now().UTC()
 		out = ProjectPackageReceipt{ID: eventID, DeliveryID: view.Delivery.ID, ProjectID: view.Project.ID, VersionID: versionID, ActorID: actor, AcknowledgedAt: now}
-		if err = r.Insert(projectNoteRecord(projectPackageReceiptKind, eventID, view.Project.Owner, now, out, projectNoteActorKey(actor), view.Project.ID, versionID, view.Delivery.ID)); err != nil {
+		return r.Insert(projectNoteRecord(projectPackageReceiptKind, eventID, view.Project.Owner, now, out, projectNoteActorKey(actor), view.Project.ID, versionID, view.Delivery.ID))
+	})
+	if err != nil || !s.Config.Enabled {
+		return out, err
+	}
+	// Projection is retriable with the same receipt after its own commit.
+	if err := s.transaction(ctx, func(r Repository) error {
+		view, _, err := s.projectPackageReadIn(ctx, r, token, actor)
+		if err != nil {
+			return err
+		}
+		if active, err := projectPackageReceiptActive(r, out.ProjectID, out.VersionID); !active {
 			return err
 		}
 		return s.ensureProjectPackageReceiptNotice(ctx, r, view, out)
-	})
-	return out, err
+	}); err != nil {
+		log.Printf("[tracking] warn operation=project_package_receipt_notice event=%s error_type=%T", out.ID, err)
+	}
+	return out, nil
+}
+
+func projectPackageReceiptActive(r Repository, projectID, versionID string) (bool, error) {
+	version, err := projectNoteRequired[ProjectNoteVersion](r, projectNoteVersionKind, versionID, "固定版本不存在")
+	if projectNoteMissing(err) {
+		return false, nil
+	}
+	if err != nil || version.ProjectID != projectID {
+		return false, err
+	}
+	return projectNoteReminderActive(r, version.NoteID)
 }
 
 func projectPackageReceiptByTuple(r Repository, owner, deliveryID, projectID, versionID string, actor int64) (ProjectPackageReceipt, bool, error) {
