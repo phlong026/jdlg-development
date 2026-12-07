@@ -22,6 +22,14 @@ let businessLoginPending = 0, silentLogin = null, identityWaitDeadline = 0;
 let consentPage = null, consentRequest = null, consentChoice = null, consentRevision = 0, entryInvalidation = 0, identityRequest = null;
 const safely = (fn, fallback) => { try { return fn(); } catch (_) { return fallback; } };
 const sessionToken = () => safely(() => String(wx.getStorageSync('token') || ''), '');
+// 开发者工具与体验版（envVersion 非 release）不向线上发事件流水：开发/验收的模拟器会长期挂着
+// 页面每 5 秒一批，曾把线上事件表灌到上百万行并污染真实客户统计。取不到环境时按正式版放行。
+function nonReleaseEnv() {
+  return safely(() => {
+    const info = wx.getAccountInfoSync && wx.getAccountInfoSync();
+    return String(info && info.miniProgram && info.miniProgram.envVersion || 'release');
+  }, 'release') !== 'release';
+}
 function id() { return 'e_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2); }
 function mono() { const performance = wx.getPerformance && wx.getPerformance(); return performance && typeof performance.now === 'function' ? performance.now() : null; }
 function anonymousInstance() {
@@ -62,7 +70,9 @@ function getSDK() {
       return api.request('/entry', 'POST', { ...body, client_instance: instance, anonymous_id: instance,
         ...(identity ? { wechat_identity: identity } : {}) }, undefined, true);
     },
-    send: (body, credential) => api.request('/events/batch','POST',body,credential,true)
+    send: (body, credential) => nonReleaseEnv()
+      ? Promise.resolve({ results: body.events.map(event => ({ event_id: event.event_id, status: 'accepted' })) })
+      : api.request('/events/batch','POST',body,credential,true)
   });
   return sdk;
 }
@@ -901,7 +911,8 @@ async function sendRequiredView(page,state){
   const event={schema_version:1,sdk_version:'1.0.0',event_id:identifier,event_type:'page_view',occurred_at:state.occurredAt,
    session_id:entry.session_id,page_view_id:identifier,route_key:state.binding.route_key,share_id:entry.share_id||undefined,
    content_id:state.binding.content_id,content_version:state.binding.content_version,app_state:'foreground',page_state:'visible'};
-  const result=await api.request('/events/batch','POST',{batch_id:identifier,events:[event]},entry.entry_token,true);
+  const result=nonReleaseEnv() ? {results:[{event_id:identifier,status:'accepted'}]}
+   : await api.request('/events/batch','POST',{batch_id:identifier,events:[event]},entry.entry_token,true);
   if(!requiredViewCurrent(page,state))return false;
   const status=result?.results?.find(row=>row.event_id===identifier)?.status;
   if(status==='accepted'||status==='duplicate'){state.complete=true;state.attempts=0;clearRequiredViewPending(identifier);return true;}
