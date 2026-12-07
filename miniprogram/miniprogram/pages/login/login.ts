@@ -359,7 +359,6 @@ Page({
       });
       context.token = token;
       context.userID = Number(loginResult.id || 0);
-      reservation.release();
 
       // 新用户弹出身份选择
       if (this.shouldChooseIdentity(loginResult)) {
@@ -699,6 +698,7 @@ Page({
       });
       context.token = token;
       context.userID = Number(loginResult.id || 0);
+      reservation.release();
 
       if (this.shouldChooseIdentity(loginResult)) {
         this.setData({ loading: false, identityPopupVisible: true, pendingLoginResult: loginResult });

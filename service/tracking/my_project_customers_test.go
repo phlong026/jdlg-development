@@ -12,7 +12,7 @@ func TestMyVisitorsUnifiesOnlyOwnProjectCustomerFactsWithoutPrivateBody(t *testi
 	s, scope, other := projectNoteFixture(t)
 	ctx := context.Background()
 	project, _, _, share := seedProjectNote(t, s, scope, 101)
-	view, err := s.ProjectNoteViewShare(ctx, share.Token, 101, "view-customer-001", true)
+	view, err := s.ProjectNoteViewShare(ctx, share.Token, 101, share.VersionID, "view-customer-001", true)
 	if err != nil {
 		t.Fatal(err)
 	}
