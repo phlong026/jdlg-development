@@ -26,6 +26,10 @@ const (
 	myVisitorSharePage = 50
 	// shareTokenLifetime is how long a shared card keeps attributing visits.
 	shareTokenLifetime = 30 * 24 * time.Hour
+	// sessionTail is how long a session may keep reporting after entry (the
+	// entry expiry in service.go). A share created just before its own expiry
+	// can therefore date visits up to one lifetime plus this tail.
+	sessionTail = 72 * time.Hour
 )
 
 // MyVisitEntry is one counted page view of one visitor: 时间、来源、时长与
@@ -85,6 +89,9 @@ type MyContentStat struct {
 type MyVisitorDetail struct {
 	ProjectActivities          []MyProjectCustomerActivity `json:"project_activities"`
 	ProjectActivitiesTruncated bool                        `json:"project_activities_truncated,omitempty"`
+	// EventsTruncated mirrors List.EventsTruncated: the event scan behind this
+	// detail hit its cap and kept only the newest visits.
+	EventsTruncated bool `json:"events_truncated,omitempty"`
 	Visitor
 	CanConvertLead bool           `json:"can_convert_lead"`
 	Intent         Intent         `json:"intent"`
@@ -172,19 +179,48 @@ func borrowedOwners(scope Scope, owner string) []string {
 
 // mySharedIDs returns the shares the actor really sent. A preheated token
 // without a forwarding gesture brings no visits and stays out. A share stops
-// attributing when its token expires, so the lookback is one token lifetime.
+// attributing when its token expires, but its session may keep reporting for
+// sessionTail after entry, so the lookback is one lifetime plus that tail.
 func mySharedIDs(r Repository, scope Scope, actor int64, f Filter) ([]string, error) {
-	created := Filter{Start: f.Start.Add(-shareTokenLifetime), End: f.AsOf.Add(time.Nanosecond), AsOf: f.AsOf, Owner: f.Owner}
-	facts, err := clientShares(r, scope, created)
+	created := Filter{Start: f.Start.Add(-shareTokenLifetime - sessionTail), End: f.AsOf.Add(time.Nanosecond), AsOf: f.AsOf, Owner: f.Owner}
+	key := actorVisitorKey(actor)
+	// 只读本人作为分享人的行：分享行走 tracking_visitor_time 索引，意图事件同理。
+	// 整窗读所有人的意图再在内存里挑，会把读预算花在别人的记录上。
+	shares, err := scopedRecords(r, "share", RecordQuery{
+		Owners: permittedOwners(scope, f.Owner), VisitorKeys: []string{key}, ExactVisitors: true,
+		AtFrom: created.Start, AtBefore: created.End, AtThrough: f.AsOf, Descending: true,
+	})
 	if err != nil {
 		return nil, err
 	}
-	key := actorVisitorKey(actor)
-	out := []string{}
-	for _, fact := range facts {
-		if fact.sharer == key {
-			out = append(out, fact.id)
+	intents, err := scopedRecords(r, "event", RecordQuery{
+		Owners: permittedOwners(scope, f.Owner), VisitorKeys: []string{key}, ExactVisitors: true, Types: []string{"share_intent"},
+		AtFrom: created.Start, AtBefore: created.End, AtThrough: f.AsOf, Descending: true,
+	})
+	if err != nil {
+		return nil, err
+	}
+	// 预热令牌要有本人转发意图背书；未预热的分享（控制台复制等）本身就是发送。
+	backed := map[string]bool{}
+	for _, row := range intents {
+		var ev Event
+		if json.Unmarshal(row.Payload, &ev) != nil || ev.Share == "" {
+			return nil, ErrUnavailable
 		}
+		backed[ev.Share] = true
+	}
+	out := []string{}
+	for _, row := range shares {
+		var sh Share
+		// 与 decodeActorShare 的校验一致：不要求会话——控制台复制的分享没有
+		// 会话也是真实发送；行上的 visitor_key 由查询保证等于本人。
+		if json.Unmarshal(row.Payload, &sh) != nil || sh.Sharer != key || sh.Owner != row.Owner || sh.ID != row.Share {
+			continue
+		}
+		if sh.Prepared && !backed[sh.ID] {
+			continue
+		}
+		out = appendUnique(out, sh.ID)
 	}
 	return out, nil
 }
@@ -897,10 +933,11 @@ func (s *Service) MyVisitors(ctx context.Context, scope Scope, actor int64, f Fi
 	}
 	// 一次扫描同时服务展示窗口与意向窗口：素材钻取时意向事实也只取该素材。
 	ruleFilter := Filter{Start: f.AsOf.AddDate(0, 0, -rule.WindowDays), End: f.AsOf.Add(time.Nanosecond), AsOf: f.AsOf, Owner: f.Owner, Route: f.Route, Content: f.Content, ContentVersion: f.ContentVersion}
-	events, shares, _, err := s.myWorkbenchEventScan(ctx, scope, actor, coveringFilter(f, ruleFilter))
+	events, shares, truncated, err := s.myWorkbenchEventScan(ctx, scope, actor, coveringFilter(f, ruleFilter))
 	if err != nil {
 		return out, err
 	}
+	out.EventsTruncated = truncated
 	dispAgg := foldMyVisitorAggregates(events, shares, f)
 	ruleAgg := foldMyVisitorAggregates(events, shares, ruleFilter)
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
@@ -1026,10 +1063,11 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 	}
 	// 一次扫描同时服务展示窗口与意向窗口：素材钻取时意向事实也只取该素材。
 	ruleFilter := Filter{Start: f.AsOf.AddDate(0, 0, -rule.WindowDays), End: f.AsOf.Add(time.Nanosecond), AsOf: f.AsOf, Owner: f.Owner, Route: f.Route, Content: f.Content, ContentVersion: f.ContentVersion}
-	events, shares, _, err := s.myWorkbenchEventScan(ctx, scope, actor, coveringFilter(f, ruleFilter))
+	events, shares, truncated, err := s.myWorkbenchEventScan(ctx, scope, actor, coveringFilter(f, ruleFilter))
 	if err != nil {
 		return out, err
 	}
+	out.EventsTruncated = truncated
 	dispAgg := foldMyVisitorAggregates(events, shares, f)
 	ruleAgg := foldMyVisitorAggregates(events, shares, ruleFilter)
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
@@ -1148,10 +1186,11 @@ func (s *Service) MyContentStats(ctx context.Context, scope Scope, actor int64, 
 	}
 	out.Snapshot = Snapshot{f.AsOf, MetricVersion}
 	// 事件扫描跨事务分页（自带预算），不进入主只读事务——内存实现的互斥锁不可重入。
-	events, shares, _, err := s.myWorkbenchEventScan(ctx, scope, actor, f)
+	events, shares, truncated, err := s.myWorkbenchEventScan(ctx, scope, actor, f)
 	if err != nil {
 		return out, err
 	}
+	out.EventsTruncated = truncated
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
 		byID := sharesByID(shares)
 		type contentAcc struct {

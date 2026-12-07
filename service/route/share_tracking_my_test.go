@@ -393,10 +393,21 @@ func TestMyCustomerReadsWithNullableLegacyMaterial(t *testing.T) {
 			}
 		})
 	}
-	// 每次读取只发一次批量解析，不能退化成逐个解析：分享记录页解析当页 20 个素材，
-	// 客户查看与素材热度只解析被访问过的 3 个。
-	if connector.queries != 6 || connector.largestBatch != 20 {
-		t.Fatalf("legacy material queries = %d largest batch = %d, want 6 batched queries with the share page's 20 as the largest", connector.queries, connector.largestBatch)
+	// 每次读取只发一次批量解析，不能退化成逐个解析：客户查看与素材热度把本人
+	// 真正发出去的分享全部带回（含还没被看过的版本，供版本选择），57 个素材一次批量解析。
+	if connector.queries != 6 || connector.largestBatch != 57 {
+		t.Fatalf("legacy material queries = %d largest batch = %d, want 6 batched queries with the actor's 57 really-sent shares as the largest", connector.queries, connector.largestBatch)
+	}
+}
+
+// share_cursor 已停用，trackingFilter 不再解析它；entry 分页游标必须照读。
+func TestTrackingFilterReadsEntryCursorAndIgnoresShareCursor(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/?cursor=entry-page&share_cursor=stale&q=%E5%BA%AD%E9%99%A2", nil)
+	f, err := trackingFilter(c)
+	if err != nil || f.Cursor != "entry-page" || f.Search != "庭院" {
+		t.Fatalf("filter = %+v err = %v", f, err)
 	}
 }
 

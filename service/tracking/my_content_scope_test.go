@@ -3,9 +3,11 @@ package tracking
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -124,8 +126,149 @@ func TestMyVisitFeedNeverReadsContentOwnersOutsideThePermittedOwners(t *testing.
 	}
 }
 
+// shared_by_me 的 false 必须真的下发：omitempty 会把 false 吞掉，旧小程序没有
+// 该键会把同事的链接当成我的分享。走一遍 JSON 序列化，别只断言结构体字段。
+func TestMyVisitFeedSerializesSharedByMeFalse(t *testing.T) {
+	s, _, scope, now := myVisitorsFixture(t)
+	out, err := s.MyVisitFeed(context.Background(), scope, 11, Filter{AsOf: now, Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := map[string]string{}
+	for _, item := range myVisitFeedItems(t, out) {
+		blob, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]any
+		if json.Unmarshal(blob, &fields) != nil {
+			t.Fatal("feed item must serialize to JSON")
+		}
+		if item.View != "" {
+			if _, ok := fields["shared_by_me"]; !ok {
+				t.Fatalf("%s omits shared_by_me; a false must reach the client: %s", item.View, blob)
+			}
+		}
+		if item.Source.Kind == "share" {
+			wire[item.View] = fmt.Sprint(fields["shared_by_me"])
+		}
+	}
+	if wire["view-3"] != "false" || wire["view-1"] != "true" {
+		t.Fatalf("share-entered visits on the wire = %v, want view-3 false (colleague) and view-1 true (mine)", wire)
+	}
+}
+
+// 截断标记必须透传到按客户汇总、访客详情与素材热度：扫描范围扩大后这三个端点
+// 也可能到顶，静默缺数比报错更难发现。
+func TestTruncationFlagSurfacesOnEveryWorkbenchEndpoint(t *testing.T) {
+	s, _, scope, now := myVisitorsFixture(t)
+	s.Config.VisitFeedEventCap = 3
+	visitors, err := s.MyVisitors(context.Background(), scope, 11, Filter{AsOf: now, Limit: 20})
+	if err != nil || !visitors.EventsTruncated {
+		t.Fatalf("customer list truncated flag = %v err = %v", visitors.EventsTruncated, err)
+	}
+	// 到顶保留的是最近的访问：详情取仍在新窗口里的 u:99。
+	detail, err := s.MyVisitorEntries(context.Background(), scope, 11, Filter{Visitor: "u:99", AsOf: now, Limit: 20})
+	if err != nil || !detail.EventsTruncated {
+		t.Fatalf("visitor detail truncated flag = %v err = %v", detail.EventsTruncated, err)
+	}
+	stats, err := s.MyContentStats(context.Background(), scope, 11, Filter{AsOf: now, Limit: 20})
+	if err != nil || !stats.EventsTruncated {
+		t.Fatalf("content stats truncated flag = %v err = %v", stats.EventsTruncated, err)
+	}
+	s.Config.VisitFeedEventCap = 0
+	if visitors, err = s.MyVisitors(context.Background(), scope, 11, Filter{AsOf: now, Limit: 20}); err != nil || visitors.EventsTruncated {
+		t.Fatalf("an uncapped window must not be flagged: %v %v", visitors.EventsTruncated, err)
+	}
+}
+
+// 分享过期后会话还能再报最长 72 小时：窗口起点之前创建的分享也要能带到窗口
+// 内的访问（分享刚过期前入场，事件延续到窗口内）。访问放在仅转发过的归属上，
+// 分享一路是唯一通路，内容一路救不了它。
+func TestMyVisitFeedKeepsVisitsFromSharesCreatedBeforeTheLookback(t *testing.T) {
+	s, rows, scope, now := myVisitorsFixture(t)
+	// 扫描窗被 30 天意向规则放大到 now-30d：旧回溯起点 = now-60d。分享创建于
+	// now-62d（旧回溯读不到），过期于 now-32d，客户在过期前入场、会话尾内
+	// （now-29d+2h）产生访问——只有补上 72 小时会话尾才读得到它。
+	created := now.AddDate(0, 0, -62)
+	share := Share{ID: "share-old", Route: publishedReaderRoute, Content: "p-9", Version: 1, Owner: "partner", Sharer: "u:11", Session: "old-session", Channel: "app_message", Origin: "miniprogram", Expires: created.AddDate(0, 0, 30)}
+	row := record("share", "token-share-old", "partner", created, share)
+	row.Visitor, row.Session, row.Share = share.Sharer, share.Session, share.ID
+	if err := rows.Put(row); err != nil {
+		t.Fatal(err)
+	}
+	intent := Event{ID: "intent-old", Type: "share_intent", Session: "old-session", Route: publishedReaderRoute, Share: "share-old", SourceChannel: "app_message", Occurred: created.Add(time.Hour), Received: created.Add(time.Hour)}
+	row = record("event", intent.ID, "partner", intent.Occurred, intent)
+	row.Visitor, row.Session, row.Share = "u:11", intent.Session, "share-old"
+	if err := rows.Put(row); err != nil {
+		t.Fatal(err)
+	}
+	visitPV(rows, "view-old", "partner", "u:60", "old-session", "p-9", "share-old", now.AddDate(0, 0, -29).Add(2*time.Hour), 0)
+	scope.Owners = []string{"company", "partner"}
+	scope.ContentOwners = []string{"company"}
+
+	out, err := s.MyVisitFeed(context.Background(), scope, 11, Filter{AsOf: now, Start: now.AddDate(0, 0, -30), Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range myVisitFeedItems(t, out) {
+		if item.View == "view-old" {
+			if !item.SharedByMe {
+				t.Fatalf("a visit from my share created before the lookback must count as mine: %+v", item)
+			}
+			return
+		}
+	}
+	t.Fatalf("visit behind an expired-but-entered share missing: %+v", out.Items)
+}
+
+// 分享人条件必须下推到 SQL：按分享取数只读本人作为分享人的行，不整窗读
+// 别人的意图再在内存里挑。
+func TestMySharedIDsPushesSharerFilterDownToSQL(t *testing.T) {
+	s, rows, scope, now := myVisitorsFixture(t)
+	scope.ContentOwners = []string{"company"}
+	seedShareMetric(rows, "mine", "company", "u:11", "designer-session", "c-7", 1, now.Add(-3*time.Hour))
+	seedShareMetric(rows, "colleague", "company", "u:22", "colleague-session", "c-8", 1, now.Add(-3*time.Hour))
+	seedShareIntent(rows, "company", "u:22", "colleague-session", "sid-colleague", "app_message", now.Add(-179*time.Minute))
+	probe := &myShareQueryStore{reviewStore: rows}
+	s.Store = probe
+
+	var shared []string
+	f := Filter{AsOf: now, Start: now.Add(-time.Hour)}
+	if err := s.readTransaction(context.Background(), func(r Repository) error {
+		var err error
+		shared, err = mySharedIDs(r, scope, 11, f)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(shared)
+	if strings.Join(shared, ",") != "share-1,share-2,sid-mine" {
+		t.Fatalf("my shares = %v, want the fixture's own shares plus sid-mine; the colleague's intent-backed share must stay out", shared)
+	}
+	intents, shareRows := 0, 0
+	for _, query := range probe.queries {
+		exact := len(query.q.VisitorKeys) == 1 && query.q.VisitorKeys[0] == "u:11" && query.q.ExactVisitors
+		if query.kind == "event" && len(query.q.Types) == 1 && query.q.Types[0] == "share_intent" {
+			intents++
+			if !exact {
+				t.Fatalf("intent read must be limited to the actor: %+v", query.q)
+			}
+		}
+		if query.kind == "share" && len(query.q.Shares) == 0 {
+			shareRows++
+			if !exact {
+				t.Fatalf("share read must be limited to the actor: %+v", query.q)
+			}
+		}
+	}
+	if intents == 0 || shareRows == 0 {
+		t.Fatalf("expected one intent and one share read, got intents=%d shares=%d (assertions would pass vacuously)", intents, shareRows)
+	}
+}
+
 // 按分享取数只查「仅被我转发过的归属」：我自己的内容已由内容这一路全量读到，
-// 再按分享重读一遍只是重复。
+// 再按分享重读一遍只是重复。断言前先确认分享一路确实发出过查询（阳性对照）。
 func TestMyVisitFeedShareProngOnlyReadsBorrowedOwners(t *testing.T) {
 	s, rows, scope, now := myVisitorsFixture(t)
 	scope.Owners = []string{"company", "partner"}
@@ -149,15 +292,20 @@ func TestMyVisitFeedShareProngOnlyReadsBorrowedOwners(t *testing.T) {
 	if sent.View != "view-sent" || !sent.SharedByMe {
 		t.Fatalf("visit via my own share of my content = %+v", sent)
 	}
+	shareProngs := 0
 	for _, query := range probe.queries {
 		if query.kind != "event" || len(query.q.Shares) == 0 {
 			continue
 		}
+		shareProngs++
 		for _, owner := range query.q.Owners {
 			if owner == "company" {
 				t.Fatalf("share scan re-reads my own content owner: %+v", query.q.Owners)
 			}
 		}
+	}
+	if shareProngs == 0 {
+		t.Fatal("the share prong never queried; the assertions above would pass vacuously")
 	}
 }
 

@@ -15,8 +15,10 @@ type MyVisitFeedItem struct {
 	Source  VisitSource `json:"source"`
 	// SharedByMe tells a share-entered visit through whose link it arrived:
 	// the actor's own (true) or a colleague's (false). It says nothing about
-	// visits that arrived without a share.
-	SharedByMe        bool   `json:"shared_by_me,omitempty"`
+	// visits that arrived without a share. No omitempty: a false that never
+	// reaches the client would read as an unknown sharer, and an old client
+	// without the key defaults to the actor's own share.
+	SharedByMe        bool   `json:"shared_by_me"`
 	ContentPageViews  int    `json:"content_page_views"`
 	ProgressAvailable bool   `json:"progress_available"`
 	Kind              string `json:"kind,omitempty"`
