@@ -69,12 +69,16 @@ func (s Scope) Allows(owner string) bool {
 
 type Config struct {
 	Enabled, ContentEnabled, VideoEnabled, IntentEnabled bool
-	ProjectNoteLiveSharing                               *bool
-	Tenant, DefaultOwner, ConsentVersion, PrivacyNotice  string
-	Routes                                               map[string]Route
-	RawDays                                              int
-	RetentionDays                                        int
-	MediaHosts                                           []string
+	// VisitFeedEventCap caps how many share events one 客户查看 read may scan
+	// (newest first). 0 keeps the built-in default. Reserved for tuning huge
+	// accounts; see TRACKING_VISIT_FEED_EVENT_CAP in LoadConfig.
+	VisitFeedEventCap                                   int
+	ProjectNoteLiveSharing                              *bool
+	Tenant, DefaultOwner, ConsentVersion, PrivacyNotice string
+	Routes                                              map[string]Route
+	RawDays                                             int
+	RetentionDays                                       int
+	MediaHosts                                          []string
 }
 type Route struct {
 	Title, Type string
@@ -362,6 +366,7 @@ type List struct {
 	UnassignedOnly             bool           `json:"unassigned_only,omitempty"`
 	TagID                      string         `json:"tag_id,omitempty"`
 	ProjectActivitiesTruncated bool           `json:"project_activities_truncated,omitempty"`
+	EventsTruncated            bool           `json:"events_truncated,omitempty"`
 	ShareWindow                *MyShareWindow `json:"share_window,omitempty"`
 	FirstCursor                string         `json:"first_cursor,omitempty"`
 	ProfileRevision            string         `json:"profile_revision,omitempty"`
