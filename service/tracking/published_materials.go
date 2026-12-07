@@ -4,9 +4,29 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"sort"
+	"strconv"
+	"strings"
 	"time"
 )
+
+// The list cursor records where the last returned content sits in the query's
+// (occurred_at, record_id) order. It is opaque to clients.
+const materialsCursorPrefix = "pm1:"
+
+func materialsCursor(row Record) string {
+	return materialsCursorPrefix + strconv.FormatInt(row.At.UnixNano(), 36) + ":" + row.ID
+}
+func parseMaterialsCursor(cursor string) (time.Time, string, bool) {
+	if !strings.HasPrefix(cursor, materialsCursorPrefix) {
+		return time.Time{}, "", false
+	}
+	stamp, id, ok := strings.Cut(strings.TrimPrefix(cursor, materialsCursorPrefix), ":")
+	nanos, err := strconv.ParseInt(stamp, 36, 64)
+	if !ok || err != nil || !validID(id) {
+		return time.Time{}, "", false
+	}
+	return time.Unix(0, nanos).UTC(), id, true
+}
 
 const publishedReaderRoute = "pages/contentreader/contentreader"
 
@@ -27,20 +47,28 @@ type PublishedMaterials struct {
 }
 
 func (s *Service) publishedMaterial(ctx context.Context, r Repository, scope Scope, id string, version int) (PublishedMaterial, error) {
-	var out PublishedMaterial
 	master, err := decode[Content](r, "content", id)
-	if err != nil || !scope.Allows(master.Owner) || master.ReadOnly || master.Status == "revoked" || master.Version < 1 {
-		return out, fail(404, "素材不可访问")
+	if err != nil {
+		return PublishedMaterial{}, fail(404, "素材不可访问")
+	}
+	return s.publishedMaterialOf(ctx, r, scope, master, version)
+}
+
+// publishedMaterialOf checks a material whose master record the caller has
+// already read; the list uses it so each candidate costs two reads, not six.
+func (s *Service) publishedMaterialOf(ctx context.Context, r Repository, scope Scope, master Content, version int) (PublishedMaterial, error) {
+	if !scope.Allows(master.Owner) || master.ReadOnly || master.Status == "revoked" || master.Version < 1 {
+		return PublishedMaterial{}, fail(404, "素材不可访问")
 	}
 	if version == 0 {
 		version = master.Version
 	}
-	if err = s.available(ctx, r, publishedReaderRoute, id, version); err != nil {
-		return out, err
+	snapshot, err := s.availablePublishedVersion(r, master, version)
+	if err != nil {
+		return PublishedMaterial{}, err
 	}
-	snapshot, err := decode[Content](r, "version", contentKey(id, version))
-	if err != nil || !scope.Allows(snapshot.Owner) || snapshot.Owner != master.Owner {
-		return out, fail(404, "素材不可访问")
+	if !scope.Allows(snapshot.Owner) || snapshot.Owner != master.Owner {
+		return PublishedMaterial{}, fail(404, "素材不可访问")
 	}
 	return PublishedMaterial{ID: snapshot.ID, Version: snapshot.Version, Title: snapshot.Title, Status: "published", Cover: snapshot.Cover, PublishedAt: snapshot.PublishedAt, Route: publishedReaderRoute}, nil
 }
@@ -61,8 +89,12 @@ func (s *Service) PublishedMaterials(ctx context.Context, scope Scope, cursor st
 	if err := s.publishedMaterialAccess(scope); err != nil {
 		return out, err
 	}
-	if cursor != "" && !validID(cursor) {
-		return out, fail(400, "分页标识无效")
+	afterAt, afterID := time.Time{}, ""
+	if cursor != "" {
+		var ok bool
+		if afterAt, afterID, ok = parseMaterialsCursor(cursor); !ok {
+			return out, fail(400, "分页标识无效")
+		}
 	}
 	if limit <= 0 {
 		limit = 20
@@ -71,40 +103,36 @@ func (s *Service) PublishedMaterials(ctx context.Context, scope Scope, cursor st
 		limit = 50
 	}
 	err := s.readQueryTransaction(ctx, func(r Repository) error {
-		rows, err := scopedRecords(r, "content", RecordQuery{Owners: scope.Owners})
-		if err != nil {
-			return err
-		}
-		items := []PublishedMaterial{}
-		for _, row := range rows {
-			var c Content
-			if json.Unmarshal(row.Payload, &c) != nil {
-				return ErrUnavailable
-			}
-			if c.ReadOnly || c.Version < 1 || c.Status == "revoked" {
-				continue
-			}
-			item, err := s.publishedMaterial(ctx, r, scope, c.ID, 0)
-			if err != nil {
-				var unavailable *Error
-				if errors.As(err, &unavailable) && unavailable.Status == 404 {
-					continue
-				}
+		// Reading every content of the owner made one page cost a number of reads
+		// proportional to the catalog (422 once an account neared the query
+		// budget). The query now drops what can never be a material and returns
+		// only as many candidates as this page still needs; candidates that fail
+		// the full check are skipped and the scan resumes after them.
+		for len(out.Items) < limit {
+			rows, err := scopedRecords(r, "content", RecordQuery{Owners: scope.Owners, PublishedMaterialCandidates: true, AfterAt: afterAt, AfterID: afterID, Limit: limit - len(out.Items)})
+			if err != nil || len(rows) == 0 {
 				return err
 			}
-			items = append(items, item)
-		}
-		// Stable ID ordering makes a small cursor sufficient without exposing owners.
-		sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
-		for _, item := range items {
-			if item.ID <= cursor {
-				continue
+			for _, row := range rows {
+				afterAt, afterID = row.At, row.ID
+				var master Content
+				if json.Unmarshal(row.Payload, &master) != nil {
+					return ErrUnavailable
+				}
+				item, err := s.publishedMaterialOf(ctx, r, scope, master, 0)
+				if err != nil {
+					var unavailable *Error
+					if errors.As(err, &unavailable) && unavailable.Status == 404 {
+						continue
+					}
+					return err
+				}
+				out.Items = append(out.Items, item)
+				if len(out.Items) == limit {
+					out.Cursor = materialsCursor(row)
+					return nil
+				}
 			}
-			if len(out.Items) == limit {
-				out.Cursor = out.Items[len(out.Items)-1].ID
-				break
-			}
-			out.Items = append(out.Items, item)
 		}
 		return nil
 	})

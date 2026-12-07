@@ -130,32 +130,41 @@ func (s *Service) availableSnapshot(ctx context.Context, r Repository, route, co
 
 // Callers that need the validated snapshot can reuse these reads within their transaction.
 func (s *Service) availablePublishedContent(r Repository, id string, version int) (Content, Content, error) {
-	var empty Content
-	if !s.Config.ContentEnabled {
-		return empty, empty, fail(404, "内容不可访问")
+	master, err := decode[Content](r, "content", id)
+	if err != nil || master.Status == "revoked" {
+		return Content{}, Content{}, fail(404, "内容不可访问")
 	}
+	snapshot, err := s.availablePublishedVersion(r, master, version)
+	return master, snapshot, err
+}
+
+// availablePublishedVersion is the half of availablePublishedContent that
+// reuses a master record the caller has already read, so a list that checks
+// many contents does not read each master twice.
+func (s *Service) availablePublishedVersion(r Repository, master Content, version int) (Content, error) {
+	empty := Content{}
+	if !s.Config.ContentEnabled {
+		return empty, fail(404, "内容不可访问")
+	}
+	id := master.ID
 	if _, err := r.Get("content_revoked", id); err == nil {
-		return empty, empty, fail(404, "内容不可访问")
+		return empty, fail(404, "内容不可访问")
 	} else if !errors.Is(err, ErrNotFound) {
-		return empty, empty, err
+		return empty, err
 	}
 	snapshot, err := decode[Content](r, "version", contentKey(id, version))
 	if err != nil || snapshot.Status != "published" {
-		return empty, empty, fail(404, "内容不可访问")
-	}
-	master, err := decode[Content](r, "content", id)
-	if err != nil || master.Status == "revoked" {
-		return empty, empty, fail(404, "内容不可访问")
+		return empty, fail(404, "内容不可访问")
 	}
 	requiresLogin, err := contentRequiresLoginIn(r, master)
 	if err != nil {
-		return empty, empty, err
+		return empty, err
 	}
 	if requiresLogin {
 		snapshot.ContentOrigin = ContentOriginWorkbench
 		snapshot.RequiresLogin = true
 	}
-	return master, snapshot, nil
+	return snapshot, nil
 }
 func audit(r Repository, owner, action string, actor int64, target string, now time.Time, detail any) error {
 	return r.Insert(record("audit", opaque(), owner, now, map[string]any{"action": action, "actor": actor, "target": target, "detail": detail, "at": now}))

@@ -95,8 +95,16 @@ func TestPublishedMaterialsDenyMissingGrantAndBoundPagination(t *testing.T) {
 		t.Fatal(first, err)
 	}
 	second, err := s.PublishedMaterials(ctx, scope, first.Cursor, 2)
-	if err != nil || len(second.Items) != 1 || second.Cursor != "" || second.Items[0].ID <= first.Cursor {
+	if err != nil || len(second.Items) != 1 || second.Cursor != "" {
 		t.Fatal(second, err)
+	}
+	// 游标对客户端不透明：只要求翻页不重复、不遗漏，且不再是某条素材的编号。
+	if second.Items[0].ID == first.Items[0].ID || second.Items[0].ID == first.Items[1].ID {
+		t.Fatal("page repeated an item", first.Items, second.Items)
+	}
+	var rejected *Error
+	if _, err := s.PublishedMaterials(ctx, scope, "legacy-cursor-000000000000000000000000", 2); !errors.As(err, &rejected) || rejected.Status != 400 {
+		t.Fatalf("unknown cursor accepted: %v", err)
 	}
 	s.Config.ContentEnabled = false
 	if _, err := s.PublishedMaterials(ctx, scope, "", 20); err == nil {
@@ -186,5 +194,106 @@ func TestPublishedOperatorShareRecipientAndCrossOwnerPrevious(t *testing.T) {
 	stats, err := s.Visitors(ctx, scope, Filter{})
 	if err != nil || stats.Identified != 1 || stats.Items.([]Visitor)[0].Views != 1 {
 		t.Fatal(stats, err)
+	}
+}
+
+type countingReadsStore struct {
+	Store
+	gets map[string]int
+}
+
+func (c *countingReadsStore) Transaction(ctx context.Context, tenant string, fn func(Repository) error) error {
+	return c.Store.Transaction(ctx, tenant, func(r Repository) error {
+		return fn(&countingPointReads{Repository: r, gets: c.gets})
+	})
+}
+
+// 生产上数据量大的账号请求一页素材，要把账号下的全部内容读出来（约 2.9 万行），撞上
+// 3 万行的查询预算后返回 422。一页的读取量只应与页大小有关。
+func TestPublishedMaterialsPageReadsDoNotGrowWithCatalog(t *testing.T) {
+	s, scope := fixture(t)
+	gets := map[string]int{}
+	s.Store = &countingReadsStore{Store: s.Store, gets: gets}
+	ctx := context.Background()
+	published := map[string]bool{}
+	for i := 0; i < 40; i++ {
+		published[publishMaterial(t, s, scope, "已发布素材").ID] = true
+	}
+	if _, err := s.SaveContent(ctx, scope, "", Draft{Title: "未发布", Body: "草稿正文", Rights: "own", Owner: scope.Owners[0]}); err != nil {
+		t.Fatal(err)
+	}
+	for kind := range gets {
+		delete(gets, kind)
+	}
+	page, err := s.PublishedMaterials(ctx, scope, "", 5)
+	if err != nil || len(page.Items) != 5 || page.Cursor == "" {
+		t.Fatal(page, err)
+	}
+	if gets["content"] != 0 || gets["version"] > 2*5 || gets["content_revoked"] > 5 {
+		t.Fatalf("一页素材的读取量随账号内容量增长：gets=%v", gets)
+	}
+	seen := map[string]bool{}
+	for pages := 1; ; pages++ {
+		for _, item := range page.Items {
+			if seen[item.ID] || !published[item.ID] {
+				t.Fatalf("翻页出现重复或未发布的素材 %s", item.ID)
+			}
+			seen[item.ID] = true
+		}
+		if page.Cursor == "" {
+			break
+		}
+		if pages > 20 {
+			t.Fatal("pagination does not terminate")
+		}
+		if page, err = s.PublishedMaterials(ctx, scope, page.Cursor, 5); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(seen) != len(published) {
+		t.Fatalf("翻页走完后的素材数不对：%d / %d", len(seen), len(published))
+	}
+}
+
+// 候选查询只排除肯定不能成为素材的内容（只读、没有版本、已撤销），其余仍由逐条校验把关。
+func TestPublishedMaterialCandidatesExcludeWhatTheListWouldSkip(t *testing.T) {
+	s, scope := fixture(t)
+	ctx := context.Background()
+	live := publishMaterial(t, s, scope, "已发布素材")
+	owner := scope.Owners[0]
+	put := func(id string, content Content) {
+		content.ID, content.Owner = id, owner
+		if err := s.transaction(ctx, func(r Repository) error { return r.Put(record("content", id, owner, s.Now(), content)) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("readonly0000000000000000000001", Content{Version: 2, Status: "published", ReadOnly: true})
+	put("revoked00000000000000000000001", Content{Version: 1, Status: "revoked"})
+	put("unversioned000000000000000000001", Content{Version: 0, Status: "published"})
+	query := RecordQuery{Owners: scope.Owners, PublishedMaterialCandidates: true}
+	included := map[string]bool{}
+	if err := s.readQueryTransaction(ctx, func(r Repository) error {
+		rows, err := scopedRecords(r, "content", query)
+		for _, row := range rows {
+			included[row.ID] = true
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !included[live.ID] || included["readonly0000000000000000000001"] || included["revoked00000000000000000000001"] || included["unversioned000000000000000000001"] {
+		t.Fatalf("candidate predicate disagrees with the list: %v", included)
+	}
+	sql, args := buildScopedQuery("tenant-a", "content", query, maxQueryRecords+1)
+	for _, predicate := range []string{"$.read_only", "$.version", "$.status"} {
+		if !strings.Contains(sql, predicate) {
+			t.Fatalf("SQL path lacks the %s predicate: %s", predicate, sql)
+		}
+	}
+	if _, plainArgs := buildScopedQuery("tenant-a", "content", RecordQuery{Owners: scope.Owners}, maxQueryRecords+1); len(args) != len(plainArgs) {
+		t.Fatalf("candidate predicates must not bind extra values: %v", args)
+	}
+	if other, _ := buildScopedQuery("tenant-a", "version", query, maxQueryRecords+1); !strings.Contains(other, "1=0") {
+		t.Fatalf("candidate predicate must select nothing for other kinds: %s", other)
 	}
 }

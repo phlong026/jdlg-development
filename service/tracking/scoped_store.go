@@ -45,6 +45,12 @@ type RecordQuery struct {
 	SearchPublishedTitle bool
 	// ProjectNoteActiveMembers excludes revoked memberships before paging.
 	ProjectNoteActiveMembers bool
+	// PublishedMaterialCandidates keeps only content rows that can still be a
+	// published material (not read-only, version >= 1, not revoked), so the
+	// material picker pages through candidates with Limit and a cursor instead
+	// of reading every content of the owner. Everything else is still checked
+	// per candidate by the service.
+	PublishedMaterialCandidates bool
 	// Private project search/status predicates apply before keyset pagination.
 	ProjectSearch, ProjectStatus string
 	// Types narrows kind="event" scans to payloads whose event_type is listed.
@@ -409,6 +415,18 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 			return false, ErrUnavailable
 		}
 		if !member.Active {
+			return false, nil
+		}
+	}
+	if q.PublishedMaterialCandidates {
+		if row.Kind != "content" {
+			return false, nil
+		}
+		var content Content
+		if json.Unmarshal(row.Payload, &content) != nil {
+			return false, ErrUnavailable
+		}
+		if content.ReadOnly || content.Version < 1 || content.Status == "revoked" {
 			return false, nil
 		}
 	}

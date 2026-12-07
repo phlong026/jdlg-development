@@ -298,6 +298,16 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 			where = append(where, "JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.active'))='true'")
 		}
 	}
+	if q.PublishedMaterialCandidates {
+		if kind != "content" {
+			where = append(where, "1=0")
+		} else {
+			where = append(where,
+				"COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.read_only')),'false')<>'true'",
+				"CAST(JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.version')) AS SIGNED)>=1",
+				"COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.payload,'$.status')),'')<>'revoked'")
+		}
+	}
 	if q.ProjectSearch != "" || q.ProjectStatus != "" {
 		if kind != projectNoteProjectKind {
 			where = append(where, "1=0")
