@@ -237,3 +237,29 @@ test('media picker retains the requested owner on the next page', async () => {
   assert.equal(queries.length, 2);
   assert.ok(queries.every(query => query.owner === 'owner-company'));
 });
+
+test('warm authorized reference reuses the exact version and signed source only', async () => {
+  let count = 0, held;
+  const target = { content_id: 'fixed', content_version: 1, type: 'graphic', cover: { kind: 'image', media_id: 'img', url: '/cover?sig=a' } };
+  const row = { reference_id: 'r', available: true, target };
+  const { page, storage } = pageHarness({
+    listNativeReferences: async () => ({ items: [JSON.parse(JSON.stringify(row))] }),
+    listNativeReferenceCandidates: async () => ({ items: [] }),
+    downloadWorkbenchCover: () => ++count === 1 ? Promise.resolve('wxfile://a') : new Promise(resolve => { held = resolve; }),
+  });
+  page.onLoad({}); page.onShow(); await tick();
+  page.onHide(); page.onShow(); await tick();
+  assert.equal(page.data.references[0].preview_path, 'wxfile://a');
+  assert.equal(count, 1, '同一授权范围内的静默重读复用已下载的固定版本封面');
+  target.cover.url = '/cover?sig=b'; await page.load();
+  assert.equal(page.data.references[0].preview_path, '', '封面来源变化后不复用旧图');
+  held('wxfile://b'); await tick();
+  assert.equal(page.data.references[0].preview_path, 'wxfile://b');
+  target.content_version = 2; await page.load();
+  assert.equal(page.data.references[0].preview_path, '', '固定版本变化后不复用旧图');
+  row.available = false; await page.load();
+  held('wxfile://late'); await tick();
+  assert.equal(page.data.references[0].preview_path, '', '已失效的引用不再接收迟到的封面');
+  storage.token = ''; page.onShow();
+  assert.equal(page.data.references.length, 0);
+});

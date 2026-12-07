@@ -13,7 +13,7 @@ const fileType = (asset) => {
 };
 Page({
     data: {
-        loading: true, loadingPage: false, originalAction: '', customerAction: '', loginRequired: false, accessDenied: false,
+        loading: true, loadingPage: false, originalAction: '', customerAction: '', savingPage: 0, loginRequired: false, accessDenied: false,
         title: '文档预览', ownerID: '', status: '', revision: 0, version: 0, totalPages: 0, pages: [], hasMore: false, error: '', pageError: '', originalError: '',
     },
     onLoad(options) {
@@ -55,7 +55,7 @@ Page({
     },
     clearProtected() {
         this._loadingPreview = false;
-        this.setData({ loading: true, loadingPage: false, originalAction: '', customerAction: '', loginRequired: false, accessDenied: false, title: '文档预览', ownerID: '', status: '', revision: 0, version: 0, totalPages: 0, pages: [], hasMore: false, error: '', pageError: '', originalError: '' });
+        this.setData({ loading: true, loadingPage: false, originalAction: '', customerAction: '', savingPage: 0, loginRequired: false, accessDenied: false, title: '文档预览', ownerID: '', status: '', revision: 0, version: 0, totalPages: 0, pages: [], hasMore: false, error: '', pageError: '', originalError: '' });
     },
     accessFailure(error) {
         return [401, 403, 404].includes(Number(previewError(error).statusCode || 0));
@@ -278,6 +278,42 @@ Page({
                 else
                     this.setData({ originalAction: '', originalError: previewError(error).message || '原文件加载失败' });
             }
+        }
+    },
+    async savePageForMoments(event) {
+        const page = Number(event.currentTarget.dataset.page);
+        const epoch = this._epoch;
+        if (!this.current(epoch) || this.data.originalAction || this.data.customerAction || this.data.savingPage
+            || !this.data.pages.some(item => item.page === page && item.local_path && !item.error))
+            return;
+        this.setData({ savingPage: page });
+        try {
+            const confirmed = await new Promise((resolve, reject) => wx.showModal({
+                title: '保存第 ' + page + ' 页图片',
+                content: '图片会存入手机相册。请在微信朋友圈手动选择这张图片发布。',
+                confirmText: '保存', success: result => resolve(result.confirm), fail: reject,
+            }));
+            if (!confirmed || !this.current(epoch))
+                return;
+            // 把私有页面带出小程序前按当前授权重新取图；权限失效会立刻清空受保护内容。
+            const filePath = await api.downloadDocumentPreviewPage(this._contentID, page);
+            if (!this.current(epoch))
+                return;
+            await new Promise((resolve, reject) => wx.saveImageToPhotosAlbum({ filePath, success: () => resolve(), fail: reject }));
+            if (this.current(epoch))
+                wx.showToast({ title: '已保存到相册', icon: 'success' });
+        }
+        catch (error) {
+            if (!this.current(epoch) || previewError(error).errMsg?.includes('cancel'))
+                return;
+            if (this.accessFailure(error))
+                this.clearAfterAccessFailure(error, '文档已失效或无权查看');
+            else
+                wx.showToast({ title: previewError(error).message || '保存失败，请检查相册权限', icon: 'none' });
+        }
+        finally {
+            if (this.current(epoch))
+                this.setData({ savingPage: 0 });
         }
     },
     onProfileAccessGranted() { return this.onShow(); },

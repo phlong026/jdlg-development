@@ -297,3 +297,65 @@ test('private document preview hides sharing and still checks access to old prev
   assert.deepEqual(recipient.downloads, []);
   assert.equal(recipient.page.onShareAppMessage, undefined);
 });
+
+test('saving a page for Moments rechecks access, then stores the current image', async () => {
+  const saved = [], modals = [], toasts = [];
+  const h = pageHarness({}, {
+    showModal(options) { modals.push(options); options.success({ confirm: true }); },
+    saveImageToPhotosAlbum(options) { saved.push(options.filePath); options.success(); },
+    showToast(options) { toasts.push(options); },
+  });
+  h.page.onLoad({ id: 'document-one' });
+  await h.page.onShow();
+  await h.page.savePageForMoments({ currentTarget: { dataset: { page: 1 } } });
+  assert.match(modals[0].content, /朋友圈/);
+  assert.deepEqual(h.downloads, [1, 1], '带出小程序前按当前授权重新下载这一页');
+  assert.deepEqual(saved, ['/tmp/page-1.jpg']);
+  assert.ok(toasts.some(toast => toast.title === '已保存到相册'));
+  assert.equal(h.page.data.savingPage, 0);
+});
+
+test('declining the confirm or a denied album save leaves the page state clean', async () => {
+  const deny = Object.assign(new Error('拒绝'), { errMsg: 'saveImageToPhotosAlbum:fail auth deny' });
+  const declined = pageHarness({}, {
+    showModal(options) { options.success({ confirm: false }); },
+    saveImageToPhotosAlbum(options) { options.success(); },
+    showToast() {},
+  });
+  declined.page.onLoad({ id: 'document-one' });
+  await declined.page.onShow();
+  await declined.page.savePageForMoments({ currentTarget: { dataset: { page: 1 } } });
+  assert.deepEqual(declined.downloads, [1], '取消确认后不额外取图');
+  assert.equal(declined.page.data.savingPage, 0);
+
+  const deniedSave = pageHarness({}, {
+    showModal(options) { options.success({ confirm: true }); },
+    saveImageToPhotosAlbum(options) { options.fail(deny); },
+    showToast() {},
+  });
+  deniedSave.page.onLoad({ id: 'document-one' });
+  await deniedSave.page.onShow();
+  await deniedSave.page.savePageForMoments({ currentTarget: { dataset: { page: 1 } } });
+  assert.equal(deniedSave.page.data.savingPage, 0);
+  assert.equal(deniedSave.page.data.accessDenied, false, '相册权限失败不等于文档访问失效');
+  assert.equal(deniedSave.page.data.pages.length, 1);
+});
+
+test('permission loss during the save recheck clears the protected preview', async () => {
+  const denied = Object.assign(new Error('没有权限'), { statusCode: 403 });
+  let reads = 0;
+  const h = pageHarness({ downloadDocumentPreviewPage: async (_id, page) => {
+    if (++reads > 1) throw denied;
+    return '/tmp/page-' + page + '.jpg';
+  } }, {
+    showModal(options) { options.success({ confirm: true }); },
+    saveImageToPhotosAlbum(options) { options.success(); },
+    showToast() {},
+  });
+  h.page.onLoad({ id: 'document-one' });
+  await h.page.onShow();
+  await h.page.savePageForMoments({ currentTarget: { dataset: { page: 1 } } });
+  assert.equal(h.page.data.pages.length, 0);
+  assert.equal(h.page.data.accessDenied, true);
+  assert.equal(h.page.data.savingPage, 0);
+});
