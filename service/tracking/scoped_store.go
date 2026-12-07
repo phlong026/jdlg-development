@@ -63,6 +63,10 @@ type RecordQuery struct {
 	// ExactVisitors disables identity-link expansion. It is used when a server
 	// selected principal (for example Share.Sharer) must match exactly.
 	ExactVisitors bool
+	// ExcludeVisitorKeys drops rows whose original visitor key is listed. The
+	// workbench uses it to skip the designer's own visits inside SQL: those rows
+	// are the larger half of one designer's events and never become cards.
+	ExcludeVisitorKeys []string
 	// ExcludeHiddenShares affects only the sharer's management list.
 	ExcludeHiddenShares bool
 	// ExcludePreparedShares keeps only share rows that are not preheated tokens.
@@ -507,7 +511,7 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 	// Select their established JSON fields, never silently skip dependencies.
 	switch row.Kind {
 	case "entry", "session":
-		if q.VisitorKeys != nil || q.Sessions != nil {
+		if q.VisitorKeys != nil || q.Sessions != nil || q.ExcludeVisitorKeys != nil {
 			var en Entry
 			if json.Unmarshal(row.Payload, &en) != nil {
 				return false, ErrUnavailable
@@ -516,7 +520,7 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 		}
 	case "identity":
 		session = row.ID
-		if q.VisitorKeys != nil {
+		if q.VisitorKeys != nil || q.ExcludeVisitorKeys != nil {
 			var link map[string]string
 			if json.Unmarshal(row.Payload, &link) != nil {
 				return false, ErrUnavailable
@@ -524,7 +528,7 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 			original = link["visitor_key"]
 		}
 	case "share":
-		if q.VisitorKeys != nil || q.Shares != nil || q.Sessions != nil || q.ExcludeHiddenShares || q.ExcludePreparedShares {
+		if q.VisitorKeys != nil || q.Shares != nil || q.Sessions != nil || q.ExcludeHiddenShares || q.ExcludePreparedShares || q.ExcludeVisitorKeys != nil {
 			var sh Share
 			if json.Unmarshal(row.Payload, &sh) != nil {
 				return false, ErrUnavailable
@@ -555,6 +559,10 @@ func matchesRecordQuery(r Repository, row Record, q RecordQuery) (bool, error) {
 				return false, ErrUnavailable
 			}
 		}
+	}
+	// 与 SQL 的 NOT IN 一致：只看原始访客键，不展开身份链接。
+	if len(q.ExcludeVisitorKeys) > 0 && includes(q.ExcludeVisitorKeys, original) {
+		return false, nil
 	}
 	if !includes(q.Sessions, session) || !includes(q.Shares, share) {
 		return false, nil

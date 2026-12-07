@@ -106,6 +106,10 @@ func (c *legacyTxConn) QueryContext(ctx context.Context, q string, args []driver
 		c.state.badSource = true
 		return nil, errors.New("source escaped tracking transaction")
 	}
+	// 客户查看的范围查询多带一列 borrowed；素材运营者判定仍读单列。两种形状各自成行。
+	if strings.HasPrefix(q, "SELECT t.owner_id, 0 AS borrowed FROM tracking_access") {
+		return &legacyTestRows{columns: []string{"owner_id", "borrowed"}, values: []driver.Value{"owner-a", false}}, nil
+	}
 	if strings.HasPrefix(q, "SELECT t.owner_id FROM tracking_access") {
 		return &legacyTestRows{columns: []string{"owner_id"}, values: []driver.Value{"owner-a"}}, nil
 	}

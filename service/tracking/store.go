@@ -397,6 +397,13 @@ func buildScopedQuery(tenant, kind string, q RecordQuery, limit int) (string, []
 			where = append(where, clause+")")
 		}
 	}
+	if len(q.ExcludeVisitorKeys) > 0 {
+		// Exact scalar match: a designer's own visits are written under their own key.
+		where = append(where, recordVisitorColumn(kind)+" NOT IN ("+strings.TrimSuffix(strings.Repeat("?,", len(q.ExcludeVisitorKeys)), ",")+")")
+		for _, key := range q.ExcludeVisitorKeys {
+			args = append(args, key)
+		}
+	}
 	if q.hasAfterCursor() {
 		// MySQL's default utf8mb4 collation is case-insensitive, while Go compares
 		// record IDs bytewise. Keep SQL cursor comparison and ordering bytewise too,

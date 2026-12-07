@@ -10,16 +10,20 @@ import (
 // visible to the current designer. Heartbeats never create another card.
 type MyVisitFeedItem struct {
 	MyVisitEntry
-	Visitor           Visitor     `json:"visitor"`
-	Type              string      `json:"type,omitempty"`
-	Source            VisitSource `json:"source"`
-	ContentPageViews  int         `json:"content_page_views"`
-	ProgressAvailable bool        `json:"progress_available"`
-	Kind              string      `json:"kind,omitempty"`
-	ProjectID         string      `json:"project_id,omitempty"`
-	ProjectName       string      `json:"project_name,omitempty"`
-	VersionID         string      `json:"version_id,omitempty"`
-	Revision          int         `json:"revision,omitempty"`
+	Visitor Visitor     `json:"visitor"`
+	Type    string      `json:"type,omitempty"`
+	Source  VisitSource `json:"source"`
+	// SharedByMe tells a share-entered visit through whose link it arrived:
+	// the actor's own (true) or a colleague's (false). It says nothing about
+	// visits that arrived without a share.
+	SharedByMe        bool   `json:"shared_by_me,omitempty"`
+	ContentPageViews  int    `json:"content_page_views"`
+	ProgressAvailable bool   `json:"progress_available"`
+	Kind              string `json:"kind,omitempty"`
+	ProjectID         string `json:"project_id,omitempty"`
+	ProjectName       string `json:"project_name,omitempty"`
+	VersionID         string `json:"version_id,omitempty"`
+	Revision          int    `json:"revision,omitempty"`
 }
 
 func myVisitFeedContentKey(entry *MyVisitEntry, shares map[string]Share) string {
@@ -31,6 +35,17 @@ func myVisitFeedContentKey(entry *MyVisitEntry, shares map[string]Share) string 
 
 func myVisitFeedSourceMatches(source VisitSource, channel string) bool {
 	return visitSourceMatches(source, channel)
+}
+
+// coveringFilter spans two time windows so one scan can serve both.
+func coveringFilter(a, b Filter) Filter {
+	if b.Start.Before(a.Start) {
+		a.Start = b.Start
+	}
+	if b.End.After(a.End) {
+		a.End = b.End
+	}
+	return a
 }
 
 // myVisitMaterialRows also loads templates opened after a visitor followed a share.
@@ -65,9 +80,9 @@ func myVisitMaterialRows(shares []Share, events []myShareScanEvent, f Filter) []
 	return rows
 }
 
-// MyVisitFeed returns the "客户查看" stream. It deliberately starts from
-// myVisitorAggregates so actor/sharer isolation, identity resolution, deletion
-// tombstones and the bounded share window stay identical to MyVisitors.
+// MyVisitFeed returns the "客户查看" stream. It deliberately starts from the
+// same scan as MyVisitors so the content boundary, identity resolution and
+// deletion tombstones stay identical to the customer list.
 func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f Filter) (List, error) {
 	out := List{Items: []MyVisitFeedItem{}}
 	if err := s.authorizeMyShares(scope, actor); err != nil {
@@ -95,25 +110,17 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 	}); e != nil {
 		return out, e
 	}
-	ruleFilter := Filter{Start: f.AsOf.AddDate(0, 0, -rule.WindowDays), End: f.AsOf.Add(1), AsOf: f.AsOf, Owner: f.Owner, ShareCursor: f.ShareCursor}
-	scanFilter := f
-	if ruleFilter.Start.Before(scanFilter.Start) {
-		scanFilter.Start = ruleFilter.Start
-	}
-	if ruleFilter.End.After(scanFilter.End) {
-		scanFilter.End = ruleFilter.End
-	}
-	events, shares, window, feedTruncated, err := s.myShareEventScan(ctx, scope, actor, scanFilter)
+	ruleFilter := Filter{Start: f.AsOf.AddDate(0, 0, -rule.WindowDays), End: f.AsOf.Add(1), AsOf: f.AsOf, Owner: f.Owner}
+	events, shares, feedTruncated, err := s.myWorkbenchEventScan(ctx, scope, actor, coveringFilter(f, ruleFilter))
 	if err != nil {
 		return out, err
 	}
 	out.EventsTruncated = feedTruncated
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
-		display := foldMyVisitorAggregates(events, shares, window, f)
-		rules := foldMyVisitorAggregates(events, shares, window, ruleFilter)
-		out.ShareWindow = window
+		display := foldMyVisitorAggregates(events, shares, f)
+		rules := foldMyVisitorAggregates(events, shares, ruleFilter)
 		projectActivities := map[string][]MyProjectCustomerActivity{}
-		if f.ShareCursor == "" && f.Route == "" && f.Content == "" && f.ContentVersion == 0 && (f.Channel == "" || f.Channel == "all") {
+		if f.Route == "" && f.Content == "" && f.ContentVersion == 0 && (f.Channel == "" || f.Channel == "all") {
 			var projectTruncated bool
 			projectActivities, projectTruncated, err = s.myProjectCustomerActivitiesForKinds(ctx, r, scope, actor, f, []string{projectNoteViewKind}, false)
 			if err != nil {
@@ -191,6 +198,13 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 					continue
 				}
 				item := MyVisitFeedItem{MyVisitEntry: entry, Visitor: visitor, Source: source}
+				// 经分享进来的访问要分清是我的链接还是同事的链接；直接访问不带分享。
+				// 入场分享的记录读不到时两边都不是，如实说明。
+				if sharer := entrySources[entry.ShareID].share.Sharer; source.Kind == "share" && sharer != "" {
+					item.SharedByMe = sharer == actorVisitorKey(actor)
+				} else if source.Kind == "share" {
+					item.Source.Reason = "share_unresolved"
+				}
 				item.ProgressAvailable = raw.coverageAvailable
 				if raw.coverageAvailable {
 					item.Progress = raw.coverageProgress

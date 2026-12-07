@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,10 +21,6 @@ import (
 
 type myScopeDriver struct{}
 type myScopeConn struct{}
-type myScopeRows struct {
-	owners []string
-	index  int
-}
 
 func (myScopeDriver) Open(string) (driver.Conn, error)  { return myScopeConn{}, nil }
 func (myScopeConn) Prepare(string) (driver.Stmt, error) { return nil, driver.ErrSkip }
@@ -48,19 +43,9 @@ func (myScopeConn) QueryContext(_ context.Context, query string, args []driver.N
 		return nil, errors.New("manage grant widened visitor access")
 	}
 	if args[0].Value.(int64) == 11 {
-		return &myScopeRows{owners: []string{"company"}}, nil
+		return &myScopeOwnerRows{values: []myScopeOwner{{"company", false}}}, nil
 	}
-	return &myScopeRows{}, nil
-}
-func (r *myScopeRows) Columns() []string { return []string{"owner_id"} }
-func (r *myScopeRows) Close() error      { return nil }
-func (r *myScopeRows) Next(dest []driver.Value) error {
-	if r.index >= len(r.owners) {
-		return io.EOF
-	}
-	dest[0] = r.owners[r.index]
-	r.index++
-	return nil
+	return &myScopeOwnerRows{}, nil
 }
 
 func init() { sql.Register("tracking-my-scope", myScopeDriver{}) }
@@ -372,8 +357,9 @@ func TestMyCustomerReadsWithNullableLegacyMaterial(t *testing.T) {
 			filter := tracking.Filter{AsOf: now, Start: now.AddDate(0, 0, -days), Limit: 20}
 			ctx := context.Background()
 			visitors, err := service.MyVisitors(ctx, scope, scope.Actor, filter)
-			if err != nil || len(visitors.Items.([]tracking.MyVisitor)) != 2 {
-				t.Fatalf("customer summary: err=%v", err)
+			// u:77（我的分享）、u:88（匿名历史并入）、u:99（同事分享了我的内容）；other-company 不在范围内。
+			if err != nil || len(visitors.Items.([]tracking.MyVisitor)) != 3 {
+				t.Fatalf("customer summary: err=%v items=%+v", err, visitors.Items)
 			}
 			shareFilter := filter
 			shareFilter.CreatedWindow = true
@@ -386,8 +372,8 @@ func TestMyCustomerReadsWithNullableLegacyMaterial(t *testing.T) {
 				t.Errorf("visit feed: %v", err)
 			} else {
 				items := feed.Items.([]tracking.MyVisitFeedItem)
-				if len(items) != 2 || items[1].Title != "冻结标题9001" || items[1].Visitor.Key != "u:88" {
-					t.Errorf("historical or out-of-scope visit: %+v", items)
+				if len(items) != 3 || items[0].Title != "冻结标题1" || items[1].Title != "冻结标题9001" || items[1].Visitor.Key != "u:88" || items[2].Title != "冻结标题9018" || items[2].SharedByMe {
+					t.Errorf("visit list must hold my content's three visits and nothing from another owner: %+v", items)
 				}
 			}
 			stats, err := service.MyContentStats(ctx, scope, scope.Actor, filter)
@@ -401,14 +387,16 @@ func TestMyCustomerReadsWithNullableLegacyMaterial(t *testing.T) {
 						found = true
 					}
 				}
-				if len(items) != 2 || !found {
-					t.Errorf("historical or out-of-scope material: %+v", items)
+				if len(items) != 3 || !found {
+					t.Errorf("materials of another owner or missing visit: %+v", items)
 				}
 			}
 		})
 	}
-	if connector.largestBatch != 56 {
-		t.Fatalf("largest material batch = %d, want 56 authorized materials", connector.largestBatch)
+	// 每次读取只发一次批量解析，不能退化成逐个解析：分享记录页解析当页 20 个素材，
+	// 客户查看与素材热度只解析被访问过的 3 个。
+	if connector.queries != 6 || connector.largestBatch != 20 {
+		t.Fatalf("legacy material queries = %d largest batch = %d, want 6 batched queries with the share page's 20 as the largest", connector.queries, connector.largestBatch)
 	}
 }
 

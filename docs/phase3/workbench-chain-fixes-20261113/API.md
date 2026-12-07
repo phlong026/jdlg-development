@@ -2,6 +2,8 @@
 
 本页描述修复分支代码，不表示服务器已发布。响应保持`{code,msg,data}`，小程序身份和签名沿用既有请求层；所有本人范围由服务端核验。
 
+> 2026-12-08 更新：`share_window` / `share_cursor` 分段已停用。客户查看改为按内容归属取数，不再按「最新 400 条分享」分段（带上 `share_cursor` 不产生效果，响应不再带 `share_window`）。现行契约见 [share-tracking/my-visits.md](../../share-tracking/my-visits.md)，下文关于分享窗口的描述仅作历史记录。
+
 ## 项目与客户关联
 
 `GET /api/v1/miniprogram/tracking/my-visitors/project-customers`：获取本人客户候选，支持`q/visitor/limit/cursor/as_of/share_cursor`。`visitor`为精确的`u:<账号ID>`，仅当前有权关系可返回。普通页返回items、next_cursor、as_of、share_window；items包括customer_ref、nickname、conversion_status、customer_handoff、project_activity_count。

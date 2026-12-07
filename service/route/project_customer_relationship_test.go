@@ -34,8 +34,8 @@ func (customerLinkConn) QueryContext(_ context.Context, query string, args []dri
 	if strings.Contains(query, "SELECT u.id,COALESCE(b.accepted") {
 		return &customerChoiceRows{values: []driver.Value{int64(101), true, int64(1), model.BusinessContactConsentPurpose, model.BusinessContactConsentVersion, true, "contacted", "sales", nil}}, nil
 	}
-	if strings.Contains(query, "SELECT t.owner_id") {
-		return &customerLinkRows{value: "company"}, nil
+	if strings.Contains(query, "SELECT t.owner_id, 0 AS borrowed") {
+		return &myScopeOwnerRows{values: []myScopeOwner{{"company", false}}}, nil
 	}
 	if strings.Contains(query, "SELECT 1 FROM users") {
 		return &customerLinkRows{value: int64(1)}, nil

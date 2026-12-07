@@ -193,5 +193,5 @@ func myProjectCustomerChoices(ctx context.Context, svc *tracking.Service, m *mod
 		}
 		items = append(items, myProjectCustomerChoice{CustomerRef: visitor.Key, Nickname: name, ConversionStatus: status, Handoff: state, ProjectActivityCount: visitor.ProjectActivityCount})
 	}
-	return map[string]any{"items": items, "next_cursor": list.Cursor, "cursor": list.Cursor, "as_of": list.AsOf, "share_window": list.ShareWindow}, nil
+	return map[string]any{"items": items, "next_cursor": list.Cursor, "cursor": list.Cursor, "as_of": list.AsOf}, nil
 }

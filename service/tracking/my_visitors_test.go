@@ -2,15 +2,13 @@ package tracking
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
 )
 
-// 我客户视图的验收测试（批次1）：按人聚合、本人链路隔离、逐次明细、素材热度。
+// 我客户视图的验收测试：按人聚合、内容范围、逐次明细、素材热度。
 func myVisitorsFixture(t *testing.T) (*Service, reviewStore, Scope, time.Time) {
 	t.Helper()
 	s, rows, scope, now := reviewFixture()
@@ -24,9 +22,9 @@ func myVisitorsFixture(t *testing.T) (*Service, reviewStore, Scope, time.Time) {
 	visitPV(rows, "view-1b", "company", "u:77", "session-1", "c-1", "share-1", now.Add(-49*time.Minute), 2000)
 	// u:88 看了 share-2 一次
 	visitPV(rows, "view-2", "company", "u:88", "session-2", "c-2", "share-2", now.Add(-40*time.Minute), 8000)
-	// u:11 自己的浏览必须被排除（self 视角双重排除：sharer 与 visitor 同人）
+	// u:11 自己的浏览必须被排除
 	seedMyShareView(rows, "view-self", "company", "u:11", "session-self", "share-1", now.Add(-30*time.Minute), 1000)
-	// u:22 的分享及其访客不属于本人链路
+	// 同事 u:22 分享了我的内容：u:99 的访问属于我的内容，计入
 	seedMyShare(rows, "share-3", "company", "u:22", now.Add(-4*time.Hour))
 	seedMyShareView(rows, "view-3", "company", "u:99", "session-3", "share-3", now.Add(-35*time.Minute), 3000)
 	// share_intent（客户转发意图）挂在 c-1 上
@@ -62,15 +60,15 @@ func findMyVisitor(items []MyVisitor, key string) (MyVisitor, bool) {
 	return MyVisitor{}, false
 }
 
-func TestMyVisitorsAggregatePerVisitorWithinOwnShares(t *testing.T) {
+func TestMyVisitorsAggregatePerVisitorWithinOwnContent(t *testing.T) {
 	s, _, scope, now := myVisitorsFixture(t)
 	out, err := s.MyVisitors(context.Background(), scope, 11, Filter{AsOf: now, Limit: 20})
 	if err != nil {
 		t.Fatal(err)
 	}
 	items := myVisitorItems(t, out)
-	if len(items) != 2 {
-		t.Fatalf("visitors = %d, want 2 (u:77 与匿名 u:88；u:11 自看与 u:22 链路必须排除): %+v", len(items), items)
+	if len(items) != 3 {
+		t.Fatalf("visitors = %d, want 3 (u:77、u:88、同事分享带来的 u:99；u:11 自看必须排除): %+v", len(items), items)
 	}
 	chen, ok := findMyVisitor(items, "u:77")
 	if !ok {
@@ -95,9 +93,13 @@ func TestMyVisitorsAggregatePerVisitorWithinOwnShares(t *testing.T) {
 	if anon.Intent.Level == "" {
 		t.Fatal("intent level must never be empty")
 	}
+	colleague, ok := findMyVisitor(items, "u:99")
+	if !ok || colleague.Views != 1 || colleague.Visible != 3000 {
+		t.Fatalf("customer of a colleague's share = %+v (found=%v), want 1 view of 3000ms", colleague, ok)
+	}
 	for _, item := range items {
-		if item.Visitor.Key == "u:99" {
-			t.Fatal("另一销售的访客 u:99 泄漏进本人客户榜")
+		if item.Visitor.Key == "u:11" {
+			t.Fatal("设计师自看泄漏进自己的客户榜")
 		}
 	}
 }
@@ -116,7 +118,7 @@ func TestMyVisitorsIntentFilterAndSort(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := myVisitorItems(t, out)
-	if len(items) != 2 || items[0].Visitor.Key != "u:77" {
+	if len(items) != 3 || items[0].Visitor.Key != "u:77" {
 		t.Fatalf("按浏览次数排序首位应为 u:77: %+v", items)
 	}
 }
@@ -277,32 +279,6 @@ func TestMySharesSearchCollectsMatchesBeforePagination(t *testing.T) {
 	}
 }
 
-func TestMyVisitorsShareWindowIsExplicitAndCanResumeOlderShares(t *testing.T) {
-	s, rows, scope, now := myVisitorsFixture(t)
-	for i := 0; i < 401; i++ {
-		seedMyShare(rows, fmt.Sprintf("recent-%04d", i), "company", "u:11", now.Add(-time.Duration(i+1)*time.Second))
-	}
-	first, err := s.MyVisitors(context.Background(), scope, 11, Filter{AsOf: now, Limit: 20})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.ShareWindow == nil || !first.ShareWindow.Truncated || first.ShareWindow.NextCursor == "" {
-		t.Fatalf("missing explicit bounded window: %+v", first)
-	}
-	if len(myVisitorItems(t, first)) != 0 {
-		t.Fatal("first share window must not include older share visitors")
-	}
-	second, err := s.MyVisitors(context.Background(), scope, 11, Filter{AsOf: now, Limit: 20, ShareCursor: first.ShareWindow.NextCursor})
-	if err != nil || len(myVisitorItems(t, second)) != 2 {
-		t.Fatalf("older share visits cannot be resumed: %+v %v", second, err)
-	}
-	other := scope
-	other.Actor = 22
-	if _, err = s.MyVisitors(context.Background(), other, 22, Filter{AsOf: now, ShareCursor: first.ShareWindow.NextCursor}); err == nil {
-		t.Fatal("window cursor must be bound to the actor")
-	}
-}
-
 func TestMyVisitorsExactCustomerFilterPrecedesPagination(t *testing.T) {
 	s, _, scope, now := myVisitorsFixture(t)
 	list, err := s.MyVisitors(context.Background(), scope, 11, Filter{AsOf: now, Visitor: "u:88", Sort: "page_views", Limit: 1})
@@ -355,83 +331,6 @@ func TestMyVisitorsMaterialCursorCannotCrossFilter(t *testing.T) {
 	_, err = s.MyVisitors(context.Background(), scope, 11, Filter{AsOf: now, Route: publishedReaderRoute, Content: "c-2", ContentVersion: 1, Limit: 1, Cursor: first.Cursor})
 	if err == nil {
 		t.Fatal("material cursor reused across content filter")
-	}
-}
-
-func TestMyVisitorsOlderShareWindowKeepsMaterialScopeAndGlobalIntentWindow(t *testing.T) {
-	s, rows, scope, now := myVisitorsFixture(t)
-	for i := 0; i < 401; i++ {
-		seedMyShare(rows, fmt.Sprintf("new-material-%04d", i), "company", "u:11", now.Add(-time.Duration(i+1)*time.Second))
-	}
-	first, err := s.MyVisitors(context.Background(), scope, 11, Filter{AsOf: now, Route: publishedReaderRoute, Content: "c-1", ContentVersion: 1, Limit: 20})
-	if err != nil || first.ShareWindow == nil || first.ShareWindow.NextCursor == "" {
-		t.Fatalf("first material share window = %+v err=%v", first, err)
-	}
-	second, err := s.MyVisitors(context.Background(), scope, 11, Filter{AsOf: now, Route: publishedReaderRoute, Content: "c-1", ContentVersion: 1, ShareCursor: first.ShareWindow.NextCursor, Limit: 20})
-	if err != nil {
-		t.Fatalf("material cursor could not resume older shares: %v", err)
-	}
-	items := myVisitorItems(t, second)
-	if len(items) != 1 || items[0].Key != "u:77" || items[0].Intent.Level == "" {
-		t.Fatalf("older scoped visitors = %+v", items)
-	}
-	if _, err = s.MyVisitors(context.Background(), scope, 11, Filter{AsOf: now, Route: publishedReaderRoute, Content: "c-2", ContentVersion: 1, ShareCursor: first.ShareWindow.NextCursor, Limit: 20}); err == nil {
-		t.Fatal("share-window cursor reused across material scope")
-	}
-}
-
-func TestMyVisitorsRebindsAuthorizedParentWindowToMaterial(t *testing.T) {
-	s, rows, scope, now := myVisitorsFixture(t)
-	for i := 0; i < 401; i++ {
-		seedMyShare(rows, fmt.Sprintf("parent-window-%04d", i), "company", "u:11", now.Add(-time.Duration(i+1)*time.Second))
-	}
-	parent, err := s.MyContentStats(context.Background(), scope, 11, Filter{AsOf: now, Limit: 20})
-	if err != nil || parent.ShareWindow == nil || parent.ShareWindow.NextCursor == "" {
-		t.Fatalf("parent window = %+v err=%v", parent, err)
-	}
-	material, err := s.MyVisitors(context.Background(), scope, 11, Filter{AsOf: parent.AsOf, Route: publishedReaderRoute, Content: "c-1", ContentVersion: 1, ShareCursor: parent.ShareWindow.NextCursor, Limit: 20})
-	if err != nil || material.ShareWindow == nil || material.ShareWindow.CurrentCursor == "" {
-		t.Fatalf("parent cursor was not rebound: %+v err=%v", material, err)
-	}
-	detail, err := s.MyVisitorEntries(context.Background(), scope, 11, Filter{AsOf: material.AsOf, Visitor: "u:77", Route: publishedReaderRoute, Content: "c-1", ContentVersion: 1, ShareCursor: material.ShareWindow.CurrentCursor, Limit: 20})
-	if err != nil || len(detail.Items) != 2 {
-		t.Fatalf("rebound material detail = %+v err=%v", detail, err)
-	}
-	if _, err = s.MyVisitors(context.Background(), scope, 11, Filter{AsOf: material.AsOf, Route: publishedReaderRoute, Content: "c-2", ContentVersion: 1, ShareCursor: material.ShareWindow.CurrentCursor, Limit: 20}); err == nil {
-		t.Fatal("material-bound cursor crossed to another material")
-	}
-	other := scope
-	other.Actor = 22
-	if _, err = s.MyVisitors(context.Background(), other, 22, Filter{AsOf: material.AsOf, Route: publishedReaderRoute, Content: "c-1", ContentVersion: 1, ShareCursor: material.ShareWindow.CurrentCursor, Limit: 20}); err == nil {
-		t.Fatal("material-bound cursor crossed actor scope")
-	}
-	differentScope := scope
-	differentScope.Manage = !scope.Manage
-	if _, err = s.MyVisitors(context.Background(), differentScope, 11, Filter{AsOf: material.AsOf, Route: publishedReaderRoute, Content: "c-1", ContentVersion: 1, ShareCursor: material.ShareWindow.CurrentCursor, Limit: 20}); err == nil {
-		t.Fatal("material-bound cursor crossed permission scope")
-	}
-	if _, err = s.MyVisitors(context.Background(), scope, 11, Filter{AsOf: material.AsOf.Add(-time.Second), Route: publishedReaderRoute, Content: "c-1", ContentVersion: 1, ShareCursor: material.ShareWindow.CurrentCursor, Limit: 20}); err == nil {
-		t.Fatal("material-bound cursor crossed snapshot")
-	}
-	if _, err = s.MyVisitors(context.Background(), scope, 11, Filter{AsOf: material.AsOf, Owner: "different-owner", Route: publishedReaderRoute, Content: "c-1", ContentVersion: 1, ShareCursor: material.ShareWindow.CurrentCursor, Limit: 20}); err == nil {
-		t.Fatal("material-bound cursor crossed owner filter")
-	}
-}
-
-func TestMyShareWindowCursorBindsCreatedWindow(t *testing.T) {
-	s, _, scope, now := myVisitorsFixture(t)
-	base := Filter{AsOf: now, Start: now.Add(-7 * 24 * time.Hour), End: now, CreatedWindow: true}
-	cursor := base64.RawURLEncoding.EncodeToString(marshal(myShareWindowCursor{At: now.Add(-time.Hour), ID: "share-window", Signature: myShareWindowSignature(scope, 11, base)}))
-	accepted := base
-	accepted.ShareCursor = cursor
-	if _, err := s.MyVisitors(context.Background(), scope, 11, accepted); err != nil {
-		t.Fatalf("same share creation window cursor rejected: %v", err)
-	}
-	changed := base
-	changed.Start = now.Add(-30 * 24 * time.Hour)
-	changed.ShareCursor = cursor
-	if _, err := s.MyVisitors(context.Background(), scope, 11, changed); err == nil {
-		t.Fatal("share-window cursor crossed share creation window")
 	}
 }
 

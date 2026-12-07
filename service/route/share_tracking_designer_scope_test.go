@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/gin-gonic/gin"
+	"io"
 	"reflect"
 	"service/model"
 	"service/tracking"
@@ -85,29 +86,62 @@ func (c designerScopeConn) QueryContext(_ context.Context, query string, args []
 	if account.userType != "miniprogram" || account.status != "active" {
 		return rows, nil
 	}
+	if viewOnly {
+		// Mirrors the UNION: explicit view grants first, then the personal owner
+		// and the actor's share owners unless explicitly denied.
+		scoped := &myScopeOwnerRows{}
+		for _, grant := range account.grants {
+			if tenant == "tenant-a" && grant.enabled && grant.view {
+				scoped.values = append(scoped.values, myScopeOwner{grant.owner, false})
+			}
+		}
+		for _, owner := range append([]string{fmt.Sprintf("designer-%d", actor)}, c.state.shares[actor]...) {
+			if !designerScopeDenied(account.grants, owner, true) {
+				scoped.values = append(scoped.values, myScopeOwner{owner, true})
+			}
+		}
+		return scoped, nil
+	}
 	for _, grant := range account.grants {
-		if tenant == "tenant-a" && grant.enabled && (viewOnly && grant.view || !viewOnly && grant.manage) {
+		if tenant == "tenant-a" && grant.enabled && grant.manage {
 			rows.values = append(rows.values, grant.owner)
 		}
 	}
-	owners := []string{fmt.Sprintf("designer-%d", actor)}
-	if viewOnly {
-		owners = append(owners, c.state.shares[actor]...)
-	}
-	for _, owner := range owners {
-		denied := false
-		{
-			for _, grant := range account.grants {
-				if grant.owner == owner && (!grant.enabled || viewOnly && !grant.view || !viewOnly && !grant.manage) {
-					denied = true
-				}
-			}
-		}
-		if !denied {
-			rows.values = append(rows.values, owner)
-		}
+	if !designerScopeDenied(account.grants, fmt.Sprintf("designer-%d", actor), false) {
+		rows.values = append(rows.values, fmt.Sprintf("designer-%d", actor))
 	}
 	return rows, nil
+}
+
+func designerScopeDenied(grants []designerScopeGrant, owner string, viewOnly bool) bool {
+	for _, grant := range grants {
+		if grant.owner == owner && (!grant.enabled || viewOnly && !grant.view || !viewOnly && !grant.manage) {
+			return true
+		}
+	}
+	return false
+}
+
+// myScopeOwnerRows answers the designer scope query: owner_id plus a borrowed
+// flag telling an owner found through the actor's share records from a grant.
+type myScopeOwner struct {
+	owner    string
+	borrowed bool
+}
+type myScopeOwnerRows struct {
+	values []myScopeOwner
+	index  int
+}
+
+func (r *myScopeOwnerRows) Columns() []string { return []string{"owner_id", "borrowed"} }
+func (r *myScopeOwnerRows) Close() error      { return nil }
+func (r *myScopeOwnerRows) Next(dest []driver.Value) error {
+	if r.index >= len(r.values) {
+		return io.EOF
+	}
+	dest[0], dest[1] = r.values[r.index].owner, r.values[r.index].borrowed
+	r.index++
+	return nil
 }
 func designerScopeDB(t *testing.T, accounts map[int64]designerScopeAccount) (*sql.DB, *designerScopeConnector) {
 	t.Helper()
@@ -279,5 +313,30 @@ func TestWorkbenchIsolationAndLicenseRevocationPreservesDeliveredProject(t *test
 	state.accounts[41] = account
 	if _, err = svc.ProjectNoteReadShare(ctx, share.Token, 101); err == nil {
 		t.Fatal("existing author account ban check was bypassed")
+	}
+}
+
+func TestWorkbenchOwnSharesBoundaryKeepsContentOwnersSeparate(t *testing.T) {
+	cases := []struct {
+		name    string
+		grants  []designerScopeGrant
+		content []string
+	}{
+		// 分享过机构内容只放开「经我分享」的那部分，机构内容不算我的内容。
+		{"licensed only own share owners", nil, []string{"designer-41"}},
+		// 显式查看授权放开整个归属的客户访问，与管理端同一含义。
+		{"licensed explicit owner", []designerScopeGrant{{"company", true, false, true}}, []string{"company", "designer-41"}},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			db, state := designerScopeDB(t, map[int64]designerScopeAccount{41: {userType: "miniprogram", status: "active", licensed: true, grants: tt.grants}})
+			state.shares = map[int64][]string{41: {"company"}}
+			scope, err := loadMiniTrackingMyScope(context.Background(), db, "tenant-a", 41)
+			sort.Strings(scope.Owners)
+			sort.Strings(scope.ContentOwners)
+			if err != nil || !reflect.DeepEqual(scope.Owners, []string{"company", "designer-41"}) || !reflect.DeepEqual(scope.ContentOwners, tt.content) {
+				t.Fatalf("owners=%v content=%v err=%v, want content owners %v", scope.Owners, scope.ContentOwners, err, tt.content)
+			}
+		})
 	}
 }

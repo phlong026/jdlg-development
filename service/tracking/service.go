@@ -561,7 +561,7 @@ func (s *Service) createShare(ctx context.Context, in ShareInput, token string, 
 			return nil
 		}
 		tok := opaque()
-		sh := Share{Channel: in.Channel, Prepared: in.Prepared, ID: opaque(), Route: in.Route, Content: in.Content, Version: in.Version, Owner: owner, Sharer: visitor, Session: session, Parent: parent, Origin: origin, Expires: now.Add(30 * 24 * time.Hour)}
+		sh := Share{Channel: in.Channel, Prepared: in.Prepared, ID: opaque(), Route: in.Route, Content: in.Content, Version: in.Version, Owner: owner, Sharer: visitor, Session: session, Parent: parent, Origin: origin, Expires: now.Add(shareTokenLifetime)}
 		rec := record("share", hash(tok), owner, now, sh)
 		rec.Share, rec.Visitor, rec.Session = sh.ID, sh.Sharer, sh.Session
 		if e := r.Insert(rec); e != nil {

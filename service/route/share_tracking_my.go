@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"sort"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -15,8 +16,9 @@ import (
 var errMySharesViewDenied = &tracking.Error{Status: 403, Message: "无本人分享记录查看权限"}
 
 // loadMiniTrackingMyScope turns current mini-account grants into the owner
-// boundary for self-only share feedback. An institution license opens the workbench;
-// explicit view denials and the exact sharer boundary still constrain customer data.
+// boundary for the designer's customer views. An institution license opens the
+// workbench; explicit view denials and the sharer boundary still constrain
+// customer data.
 func loadMiniTrackingMyScope(ctx context.Context, db *sql.DB, tenant string, actor int64) (tracking.Scope, error) {
 	scope := tracking.Scope{Tenant: tenant, Actor: actor, Owners: []string{}}
 	if actor <= 0 {
@@ -28,13 +30,16 @@ func loadMiniTrackingMyScope(ctx context.Context, db *sql.DB, tenant string, act
 	if err := requireMiniWorkbenchAuthorization(ctx, db, actor); err != nil {
 		return scope, err
 	}
-	// The owner belongs to the material, not necessarily its sharer. Discover
-	// only this actor's share owners; the service still enforces exact Sharer.
+	// The owner belongs to the material, not necessarily its sharer. Owners also
+	// lists materials this actor only distributed, which stay limited to visits
+	// through the actor's own shares. ContentOwners is narrower: the actor's own
+	// owner plus explicit view grants, whose customer visits may be read however
+	// they arrived. borrowed marks an owner found through the share records.
 	sharer := "u:" + strconv.FormatInt(actor, 10)
-	rows, err := tracking.SourceReadDB(ctx, db).QueryContext(ctx, `SELECT t.owner_id FROM tracking_access t JOIN users u ON u.id=t.user_id
+	rows, err := tracking.SourceReadDB(ctx, db).QueryContext(ctx, `SELECT t.owner_id, 0 AS borrowed FROM tracking_access t JOIN users u ON u.id=t.user_id
         WHERE t.user_id=? AND t.tenant_id=? AND t.enabled=TRUE AND t.can_view=TRUE AND u.user_type='miniprogram' AND COALESCE(u.status,'active')='active' AND COALESCE(u.merge_status,'normal')<>'merged_source'
         UNION
-        SELECT candidate.owner_id FROM users u CROSS JOIN (
+        SELECT candidate.owner_id, 1 AS borrowed FROM users u CROSS JOIN (
             SELECT CONCAT('designer-', ?) AS owner_id
             UNION
             SELECT r.owner_id FROM tracking_records r WHERE r.tenant_id=? AND r.kind='share'
@@ -48,15 +53,23 @@ func loadMiniTrackingMyScope(ctx context.Context, db *sql.DB, tenant string, act
 		return scope, tracking.ErrUnavailable
 	}
 	defer rows.Close()
-	seen := make(map[string]bool)
+	own := "designer-" + strconv.FormatInt(actor, 10)
+	seen, content := make(map[string]bool), make(map[string]bool)
 	for rows.Next() {
 		var owner string
-		if rows.Scan(&owner) != nil {
+		var borrowed bool
+		if rows.Scan(&owner, &borrowed) != nil {
 			return scope, tracking.ErrUnavailable
 		}
-		if owner != "" && !seen[owner] {
+		if owner == "" {
+			continue
+		}
+		if !seen[owner] {
 			seen[owner] = true
 			scope.Owners = append(scope.Owners, owner)
+		}
+		if !borrowed || owner == own {
+			content[owner] = true
 		}
 	}
 	if rows.Err() != nil {
@@ -65,6 +78,12 @@ func loadMiniTrackingMyScope(ctx context.Context, db *sql.DB, tenant string, act
 	if len(scope.Owners) == 0 {
 		return scope, errMySharesViewDenied
 	}
+	// Always concrete: an empty list must not fall back to Owners in the service.
+	scope.ContentOwners = []string{}
+	for owner := range content {
+		scope.ContentOwners = append(scope.ContentOwners, owner)
+	}
+	sort.Strings(scope.ContentOwners)
 	scope.View = true
 	return scope, nil
 }
