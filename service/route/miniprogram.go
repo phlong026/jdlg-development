@@ -297,6 +297,11 @@ func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.Auth
 		}
 		matched, err := component.VerifyCode(phone, code, rdb)
 		if err != nil {
+			// 尝试次数用完属于用户侧要重新获取验证码，按 400 返回原文案，不算服务故障。
+			if errors.Is(err, component.ErrVerificationCodeExpired) {
+				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
+				return
+			}
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "验证码服务暂不可用"})
 			return
 		}
@@ -1512,6 +1517,10 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 		}
 		matched, err := component.VerifyCode(phone, code, rdb)
 		if err != nil {
+			if errors.Is(err, component.ErrVerificationCodeExpired) {
+				c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": err.Error()})
+				return
+			}
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "验证码服务暂不可用"})
 			return
 		}

@@ -3,6 +3,7 @@ package component
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"math/big"
 	"strconv"
@@ -55,6 +56,10 @@ type ErrSMSRateLimited struct {
 func (e *ErrSMSRateLimited) Error() string {
 	return e.Message
 }
+
+// ErrVerificationCodeExpired 表示验证码因尝试次数用完而失效，属于用户侧需要重新获取，
+// 路由层应返回 HTTP 400，不能当成服务故障。
+var ErrVerificationCodeExpired = errors.New("验证码已失效，请重新获取")
 
 // SendVerificationCode generates a 6-digit verification code, stores it in Redis,
 // and sends it to the given phone number via Tencent Cloud SMS.
@@ -185,7 +190,7 @@ func VerifyCode(phone, code string, rdb *redis.Client) (bool, error) {
 	case 1:
 		return true, nil
 	case -1:
-		return false, fmt.Errorf("验证码已失效，请重新获取")
+		return false, ErrVerificationCodeExpired
 	default:
 		return false, nil
 	}

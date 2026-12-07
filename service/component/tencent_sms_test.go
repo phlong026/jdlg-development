@@ -95,6 +95,30 @@ func TestVerifyCodeConsumesOneCodeExactlyOnceUnderConcurrency(t *testing.T) {
 	}
 }
 
+func TestVerifyCodeReportsTooManyAttemptsAsClientError(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr(), MaxRetries: -1})
+	t.Cleanup(func() { _ = rdb.Close() })
+	phone := "13800000003"
+	code := "111222"
+	if err := rdb.Set(context.Background(), smsCodePrefix+phone, code, 0).Err(); err != nil {
+		t.Fatal(err)
+	}
+	// 前几次输错只是普通的验证码错误。
+	for attempt := 1; attempt < smsFailMaxAttempts; attempt++ {
+		if matched, err := VerifyCode(phone, "000000", rdb); err != nil || matched {
+			t.Fatalf("attempt %d: matched=%v err=%v, want plain mismatch", attempt, matched, err)
+		}
+	}
+	// 达到上限那一次是用户侧需要重新获取验证码，不是服务故障。
+	if matched, err := VerifyCode(phone, "000000", rdb); matched || !errors.Is(err, ErrVerificationCodeExpired) {
+		t.Fatalf("matched=%v err=%v, want ErrVerificationCodeExpired", matched, err)
+	}
+	if err := rdb.Get(context.Background(), smsCodePrefix+phone).Err(); err != redis.Nil {
+		t.Fatalf("locked code is still present: %v", err)
+	}
+}
+
 func TestVerifyCodeConsumesExactlyOnceOnRedis(t *testing.T) {
 	addr := os.Getenv("PHONE_VERIFICATION_REDIS_ADDR")
 	if addr == "" {
