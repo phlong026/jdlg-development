@@ -253,6 +253,20 @@ func projectNoteAccount(c *gin.Context, raw string) (int64, bool) {
 	return account, true
 }
 
+// 具名查看按「展示时的账号」登记：客户端随展示快照上报的账号必须与当前
+// 登录账号一致，防止渲染期间切号后把旧账号的查看记到新账号头上。
+func projectViewActorMatches(c *gin.Context, displayedActor, authenticatedActor int64) bool {
+	if displayedActor <= 0 {
+		trackingResponse(c, nil, &tracking.Error{Status: http.StatusBadRequest, Message: "展示时的账号标识无效"})
+		return false
+	}
+	if displayedActor != authenticatedActor {
+		trackingResponse(c, nil, &tracking.Error{Status: http.StatusConflict, Message: "展示时的账号与当前账号不一致"})
+		return false
+	}
+	return true
+}
+
 func projectNoteInteractionIdentity(c *gin.Context, actorID *int64, operationID *string) (*tracking.ProjectNoteInteractionIdentity, bool) {
 	if actorID == nil && operationID == nil {
 		return nil, true
@@ -544,11 +558,17 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 		var input struct {
 			EventID          string `json:"event_id"`
 			ProfileConfirmed bool   `json:"profile_confirmed"`
+			VersionID        string `json:"version_id"`
+			ActorID          int64  `json:"actor_id"`
 		}
 		if !projectNoteBind(c, &input) {
 			return
 		}
-		out, err := svc.ProjectNoteViewShare(c.Request.Context(), c.Param("token"), deps.actor(c), input.EventID, input.ProfileConfirmed)
+		actor := deps.actor(c)
+		if !projectViewActorMatches(c, input.ActorID, actor) {
+			return
+		}
+		out, err := svc.ProjectNoteViewShare(c.Request.Context(), c.Param("token"), actor, input.VersionID, input.EventID, input.ProfileConfirmed)
 		trackingResponse(c, out, err)
 	})
 	root.POST("/shared/:token/feedback", func(c *gin.Context) {

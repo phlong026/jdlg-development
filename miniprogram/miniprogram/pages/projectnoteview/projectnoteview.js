@@ -208,7 +208,7 @@ Page({
     if (!shareID || !versionID) return null;
     const signature = [this._shareToken, this._accountToken, userID, shareID, versionID].join('\n');
     if (!this._namedViewAttempt || this._namedViewAttempt.signature !== signature) {
-      this._namedViewAttempt = { signature, eventID: viewEventID() };
+      this._namedViewAttempt = { signature, eventID: viewEventID(), versionID, userID };
     }
     return this._namedViewAttempt;
   },
@@ -217,7 +217,7 @@ Page({
     if (!attempt) return;
     return sendRenderedShareView(attempt,
       () => this.namedViewAttempt(this.data.view, epoch) === attempt,
-      id => api.viewSharedProjectNote(this._shareToken, id));
+      id => api.viewSharedProjectNote(this._shareToken, id, attempt.versionID, attempt.userID));
   },
   // 操作权限与阅读权限不同；素材缺失或无权确认时，先重验方案再决定是否清空。
   async readerFailure(error, fallback) {

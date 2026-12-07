@@ -29,10 +29,17 @@ type ProjectNoteViewFact struct {
 // ProjectNoteViewShare records only a viewer whose current account profile was
 // confirmed by the private-route profile gate. It emits no receipt; the share's
 // sender is notified exactly as an explicit open would.
-func (s *Service) ProjectNoteViewShare(ctx context.Context, token string, actor int64, eventID string, profileConfirmed bool) (ProjectNoteViewFact, error) {
+// versionID names the frozen version the reader actually saw. A reader can
+// finish rendering while a live link advances, so the displayed snapshot is
+// kept when it belongs to the same note within the link's revision range;
+// fixed shares only accept their pinned version.
+func (s *Service) ProjectNoteViewShare(ctx context.Context, token string, actor int64, versionID, eventID string, profileConfirmed bool) (ProjectNoteViewFact, error) {
 	var out ProjectNoteViewFact
 	if !validID(eventID) {
 		return out, fail(400, "查看事件标识无效")
+	}
+	if !validID(versionID) {
+		return out, fail(400, "展示版本标识无效")
 	}
 	if !profileConfirmed {
 		return out, fail(400, "请先确认头像和昵称")
@@ -42,9 +49,28 @@ func (s *Service) ProjectNoteViewShare(ctx context.Context, token string, actor 
 		if err != nil {
 			return err
 		}
+		version := view.Version
+		if versionID != version.ID {
+			if !view.Share.Live {
+				return fail(409, "展示版本不属于当前分享")
+			}
+			// 阅读器可能在链接前进后仍在渲染旧版本：保留读者实际看到的快照，
+			// 但必须同属这条链接钉住的笔记，且修订号不越出链接的推进范围。
+			var first, displayed ProjectNoteVersion
+			if err = projectNoteRequiredVersion(r, view.Project, stored.VersionID, &first); err != nil {
+				return err
+			}
+			if err = projectNoteRequiredVersion(r, view.Project, versionID, &displayed); err != nil {
+				return err
+			}
+			if displayed.NoteID != version.NoteID || displayed.Revision < first.Revision || displayed.Revision > version.Revision {
+				return fail(409, "展示版本不属于当前分享")
+			}
+			version = displayed
+		}
 		out, err = s.saveProjectView(ctx, r, view.Project, ProjectNoteViewFact{
 			ID: eventID, ShareID: view.Share.ID, ActorID: actor, SharerID: stored.SharerID, Notify: actor != stored.SharerID,
-			NoteID: view.Version.NoteID, VersionID: view.Version.ID, Title: view.Version.Title, Revision: view.Version.Revision,
+			NoteID: version.NoteID, VersionID: version.ID, Title: version.Title, Revision: version.Revision,
 		})
 		return err
 	})
@@ -120,6 +146,15 @@ func (s *Service) saveProjectView(ctx context.Context, r Repository, project Pro
 		return old, nil
 	} else if !errors.Is(err, ErrNotFound) {
 		return empty, err
+	}
+	// Retiring a draft leaves its fixed snapshot readable and reportable.
+	// Its retired management target should no longer produce a reminder.
+	if view.Notify {
+		active, err := projectNoteReminderActive(r, view.NoteID)
+		if err != nil {
+			return empty, err
+		}
+		view.Notify = active
 	}
 	view.ProjectID, view.ViewedAt, view.Recorded = project.ID, s.Now().UTC(), true
 	row := projectNoteRecord(projectNoteViewKind, view.ID, project.Owner, view.ViewedAt, view, visitor, "", view.VersionID, view.ShareID)

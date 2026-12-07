@@ -835,6 +835,15 @@ func (s *Service) ProjectPackageAcknowledge(ctx context.Context, token string, a
 		}
 		now := s.Now().UTC()
 		out = ProjectPackageReceipt{ID: eventID, DeliveryID: view.Delivery.ID, ProjectID: view.Project.ID, VersionID: versionID, ActorID: actor, AcknowledgedAt: now}
+		// 版本的原笔记退场后，历史快照仍可读，但不再接受新的主动回执；
+		// 已提交的历史回执与提醒不受影响。
+		if versionID != "" {
+			if active, err := projectPackageReceiptActive(r, view.Project.ID, versionID); err != nil {
+				return err
+			} else if !active {
+				return fail(410, "当前方案无法发送阅读回执")
+			}
+		}
 		if err = r.Insert(projectNoteRecord(projectPackageReceiptKind, eventID, view.Project.Owner, now, out, projectNoteActorKey(actor), view.Project.ID, versionID, view.Delivery.ID)); err != nil {
 			return err
 		}
@@ -934,4 +943,19 @@ func (s *Service) ProjectPackageGetHistory(ctx context.Context, scope Scope, pro
 		return nil
 	})
 	return out, err
+}
+
+// projectPackageReceiptActive reports whether one fixed package version can
+// still carry new receipts and reminders. The version's note may have been
+// retired after delivery; the historical snapshot stays readable, but its
+// management target is gone, so nothing new may be raised against it.
+func projectPackageReceiptActive(r Repository, projectID, versionID string) (bool, error) {
+	version, err := projectNoteRequired[ProjectNoteVersion](r, projectNoteVersionKind, versionID, "固定版本不存在")
+	if projectNoteMissing(err) {
+		return false, nil
+	}
+	if err != nil || version.ProjectID != projectID {
+		return false, err
+	}
+	return projectNoteReminderActive(r, version.NoteID)
 }

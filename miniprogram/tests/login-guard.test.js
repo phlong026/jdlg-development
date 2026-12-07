@@ -39,7 +39,7 @@ function load(extension, { token = '', loginOk = true, profile = complete, statu
   const code = extension === 'ts' ? ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText : source;
   vm.runInNewContext(code, { exports: {}, require: name => name.endsWith('wechat-login-agreement')
     ? vm.runInNewContext(fs.readFileSync(path.join(root, 'miniprogram/utils/wechat-login-agreement.js'), 'utf8') + '\nexports;', { exports: {}, wx, Promise })
-    : name.endsWith('profile-validation') ? require(path.join(root, 'miniprogram/components/nickname-guard/profile-validation.js')) : name.endsWith('profile-access') ? { isPublicBrowseRoute: route => String(route || '').startsWith('pages/index/') } : name.endsWith('deviceFingerprint')
+    : name.endsWith('tracking/index') ? { beginBusinessWechatLogin: () => ({ release() {} }) } : name.endsWith('profile-validation') ? require(path.join(root, 'miniprogram/components/nickname-guard/profile-validation.js')) : name.endsWith('profile-access') ? { isPublicBrowseRoute: route => String(route || '').startsWith('pages/index/') } : name.endsWith('deviceFingerprint')
     ? { generateDeviceFingerprint: async () => 'dev', getCachedDeviceFingerprint: () => 'dev', cacheDeviceFingerprint() {} }
     : { generateRequestParams: () => ({}), paramsToHeaders: () => ({}) }, Component: d => { definition = d; }, wx, getCurrentPages: wx.getCurrentPages, console: { error() {} } });
   const instance = { ...definition.methods, data: { ...definition.data }, setData(v) { Object.assign(this.data, v); }, selectComponent: () => nicknameGuard, triggerEvent(name, detail) { events.push({ name, detail }); } };
