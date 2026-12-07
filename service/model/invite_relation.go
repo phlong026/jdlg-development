@@ -55,6 +55,10 @@ func (m *InviteRelationModel) Create(inviterUserID, inviteeUserID int64) error {
 
 var ErrReciprocalInvitation = errors.New("accounts already share a registration invitation")
 
+// ErrInviteAccountMissing says the account behind an invite code is gone. The
+// code is unusable; the newcomer is not.
+var ErrInviteAccountMissing = errors.New("invitation account no longer exists")
+
 // BindWithRewards creates the relationship and both wallet entries as one
 // transaction. An existing relationship is an idempotent replay and is never
 // paid again, including relationships created by older releases.
@@ -86,6 +90,9 @@ func (m *InviteRelationModel) BindWithRewards(inviterUserID, inviteeUserID, rewa
 	for _, userID := range []int64{firstUserID, secondUserID} {
 		var lockedID int64
 		if err = tx.QueryRow("SELECT id FROM users WHERE id=? FOR UPDATE", userID).Scan(&lockedID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) && userID == inviterUserID {
+				return false, ErrInviteAccountMissing
+			}
 			return false, err
 		}
 	}

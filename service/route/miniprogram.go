@@ -86,10 +86,14 @@ func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.Auth
 
 		// 邀请关系、双方余额和明细必须一起成功；失败时让登录重试。
 		if req.InviteCode != "" {
-			if _, err := bindInviteCodeWithReward(req.InviteCode, result.User.ID, userInviteCodeModel, inviteRelationModel); err != nil && !errors.Is(err, model.ErrReciprocalInvitation) {
-				log.Printf("[Invite] settle WeChat registration reward: %v", err)
-				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "邀请奖励发放失败，请重试登录"})
-				return
+			_, err := bindInviteCodeWithReward(req.InviteCode, result.User.ID, userInviteCodeModel, inviteRelationModel)
+			if err != nil && !errors.Is(err, model.ErrReciprocalInvitation) {
+				log.Printf("[Invite] WeChat registration reward not settled: invitee=%d code=%q err=%v", result.User.ID, req.InviteCode, err)
+				// 邀请码背后的账号已不存在：邀请码作废，但新用户照常登录。
+				if !errors.Is(err, model.ErrInviteAccountMissing) {
+					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "邀请奖励发放失败，请重试登录"})
+					return
+				}
 			}
 		}
 
@@ -320,10 +324,14 @@ func RegisterMiniprogramRoutes(r *gin.RouterGroup, authProcessor *processor.Auth
 		}
 
 		if req.InviteCode != "" {
-			if _, err := bindInviteCodeWithReward(req.InviteCode, result.User.ID, userInviteCodeModel, inviteRelationModel); err != nil && !errors.Is(err, model.ErrReciprocalInvitation) {
-				log.Printf("[Invite] settle phone registration reward: %v", err)
-				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "邀请奖励暂未到账，请重新获取短信验证码后登录"})
-				return
+			_, err := bindInviteCodeWithReward(req.InviteCode, result.User.ID, userInviteCodeModel, inviteRelationModel)
+			if err != nil && !errors.Is(err, model.ErrReciprocalInvitation) {
+				log.Printf("[Invite] phone registration reward not settled: invitee=%d code=%q err=%v", result.User.ID, req.InviteCode, err)
+				// 邀请码背后的账号已不存在：邀请码作废，但新用户照常登录。
+				if !errors.Is(err, model.ErrInviteAccountMissing) {
+					c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "邀请奖励暂未到账，请重新获取短信验证码后登录"})
+					return
+				}
 			}
 		}
 		codeSession := result.CodeSession
@@ -3111,8 +3119,13 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "双方已有邀请关系"})
 			return
 		}
+		if errors.Is(err, model.ErrInviteAccountMissing) {
+			log.Printf("[Invite] invite code has no account: inviter=%d invitee=%d", inviterID, inviteeID)
+			c.JSON(http.StatusBadRequest, gin.H{"code": 400, "msg": "邀请码无效"})
+			return
+		}
 		if err != nil {
-			log.Printf("[Invite] settle registration reward: %v", err)
+			log.Printf("[Invite] registration reward not settled: inviter=%d invitee=%d err=%v", inviterID, inviteeID, err)
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "绑定失败，请稍后重试"})
 			return
 		}
@@ -4073,7 +4086,7 @@ func RegisterCheckinRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSessi
 
 		record, created, err := checkinModel.CheckinWithReward(userID)
 		if err != nil {
-			log.Printf("[Checkin] settle daily reward: %v", err)
+			log.Printf("[Checkin] daily reward not settled: userID=%d err=%v", userID, err)
 			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "签到失败，请稍后重试"})
 			return
 		}

@@ -344,3 +344,19 @@ func TestCheckinWithRewardLetsDifferentUsersCheckInAtOnce(t *testing.T) {
 		}
 	}
 }
+
+// An invite code can outlive the account that created it. The newcomer must
+// still get in: the code is unusable, not the login.
+func TestBindWithRewardsReportsAMissingInviter(t *testing.T) {
+	db := rewardTestDB(t)
+	seedRewardUsers(t, db, 102)
+
+	created, err := NewInviteRelationModel(db).BindWithRewards(101, 102, 50)
+	if created || !errors.Is(err, ErrInviteAccountMissing) {
+		t.Fatalf("missing inviter: created=%v err=%v", created, err)
+	}
+	balances, relations, records := rewardSnapshot(t, db, 102)
+	if balances[0] != 0 || relations != 0 || records != 0 {
+		t.Fatalf("unusable code paid something: balances=%v relations=%d records=%d", balances, relations, records)
+	}
+}
