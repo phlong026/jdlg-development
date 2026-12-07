@@ -198,3 +198,40 @@ func TestSharedMediaPolicyUsesOnlyActivePublicationsByTheMediaOwner(t *testing.T
 		t.Fatalf("draft, document and other-owner references bypassed the workbench gate: required=%v err=%v", required, err)
 	}
 }
+
+type legacyLookupCountingRepo struct {
+	Repository
+	lookups, lists int
+}
+
+func (r *legacyLookupCountingRepo) LegacyWorkbenchContent(id, owner string) (bool, error) {
+	r.lookups++
+	return id == "legacy-content-one", nil
+}
+func (r *legacyLookupCountingRepo) List(kind string) ([]Record, error) {
+	r.lists++
+	return nil, nil
+}
+
+// 读事务里的仓储都套着一层带查询预算的包装。早期内容的「是否需要登录」判断必须穿过包装
+// 用到按索引查的那个实现；断言落在包装上时永远不成立，每次都退回去读整张审计表——
+// 线上审计表约 2.8 万行，素材列表第一页就撞上 3 万行的预算返回 422。
+func TestContentRequiresLoginReachesTheIndexedLegacyLookupThroughTheBoundedWrapper(t *testing.T) {
+	root := &legacyLookupCountingRepo{Repository: &memoryRepo{data: map[string]Record{}}}
+	legacy := Content{ID: "legacy-content-one", Owner: "owner-a"}
+	for name, repo := range map[string]Repository{"unwrapped": root, "bounded": boundedQueryRepository(root), "read query": func() Repository {
+		var wrapped Repository
+		boundedTransaction(func(_ context.Context, fn func(Repository) error) error {
+			return fn(root)
+		}, context.Background(), func(r Repository) error { wrapped = r; return nil })
+		return wrapped
+	}()} {
+		required, err := contentRequiresLoginIn(repo, legacy)
+		if err != nil || !required {
+			t.Fatalf("%s: required=%v err=%v", name, required, err)
+		}
+	}
+	if root.lookups != 3 || root.lists != 0 {
+		t.Fatalf("indexed lookups=%d audit lists=%d", root.lookups, root.lists)
+	}
+}

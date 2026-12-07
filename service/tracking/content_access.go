@@ -35,7 +35,10 @@ func contentRequiresLoginIn(r Repository, content Content) (bool, error) {
 	if content.ContentOrigin != "" {
 		return false, nil
 	}
-	if indexed, ok := r.(legacyWorkbenchContentReader); ok {
+	// Look for the indexed lookup under the bounded wrapper: read transactions
+	// hand out a wrapped repository, and asserting on the wrapper always falls
+	// through to reading every audit row.
+	if indexed, ok := repositoryRoot(r).(legacyWorkbenchContentReader); ok {
 		return indexed.LegacyWorkbenchContent(content.ID, content.Owner)
 	}
 	rows, err := r.List("audit")
@@ -95,7 +98,7 @@ func (s *Service) PublicMediaRequiresLogin(ctx context.Context, id string) (bool
 		if err != nil {
 			return fail(404, "媒体不可访问")
 		}
-		if indexed, ok := r.(publicMediaLoginReader); ok {
+		if indexed, ok := repositoryRoot(r).(publicMediaLoginReader); ok {
 			required, err = indexed.PublicMediaRequiresLogin(id, media.Owner)
 			return err
 		}

@@ -13,7 +13,7 @@ type publicMediaReferenceReader interface {
 }
 
 func publicMediaReferenced(r Repository, id, owner string) (bool, error) {
-	if indexed, ok := r.(publicMediaReferenceReader); ok {
+	if indexed, ok := repositoryRoot(r).(publicMediaReferenceReader); ok {
 		return indexed.PublicMediaReferenced(id, owner)
 	}
 	// Small in-memory repositories only. Production SQL uses the bounded scalar
