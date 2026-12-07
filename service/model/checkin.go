@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"math"
@@ -75,7 +76,11 @@ func (m *CheckinModel) CheckinWithReward(userID int64) (*CheckinRecord, bool, er
 	if userID <= 0 {
 		return nil, false, errors.New("invalid checkin user")
 	}
-	tx, err := m.DB.Begin()
+	// READ COMMITTED on purpose: under the default REPEATABLE READ a locking read
+	// of a day that has no record yet takes a gap lock, so two users checking in
+	// for the first time at once each wait for the other's insert. The user row
+	// below is the serialization point these writes need.
+	tx, err := m.DB.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, false, err
 	}

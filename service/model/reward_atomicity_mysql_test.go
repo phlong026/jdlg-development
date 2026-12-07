@@ -287,3 +287,60 @@ func TestCheckinReturnsTheStoredBusinessDateAndTime(t *testing.T) {
 		t.Fatalf("first response and stored checkin must use the same business time: first=%+v replay=%+v", first, replay)
 	}
 }
+
+// Two newcomers registering at once fall in the same index gap of the
+// relationship table. A locking read of a row that does not exist yet must not
+// deadlock them: under the default REPEATABLE READ both took the same gap lock
+// and one registration was rolled back.
+func TestBindWithRewardsLetsDifferentNewcomersRegisterAtOnce(t *testing.T) {
+	db := rewardTestDB(t)
+	model := NewInviteRelationModel(db)
+	for round := int64(1); round <= 30; round++ {
+		inviterA, newcomerQ, inviterB, newcomerS := round*10+1, round*10+2, round*10+3, round*10+4
+		seedRewardUsers(t, db, inviterA, newcomerQ, inviterB, newcomerS)
+		release := make(chan struct{})
+		errs := make(chan error, 2)
+		for _, pair := range [][2]int64{{inviterA, newcomerQ}, {inviterB, newcomerS}} {
+			go func(inviter, invitee int64) {
+				<-release
+				_, err := model.BindWithRewards(inviter, invitee, 50)
+				errs <- err
+			}(pair[0], pair[1])
+		}
+		close(release)
+		for i := 0; i < 2; i++ {
+			if err := <-errs; err != nil {
+				t.Fatalf("round %d: a simultaneous registration failed: %v", round, err)
+			}
+		}
+	}
+	balances, relations, records := rewardSnapshot(t, db, 301, 302, 303, 304)
+	if fmt.Sprint(balances) != "[50 50 50 50]" || relations != 60 || records != 120 {
+		t.Fatalf("simultaneous registrations paid wrong: balances=%v relations=%d records=%d", balances, relations, records)
+	}
+}
+
+// The same holds for two users checking in for the first time at once.
+func TestCheckinWithRewardLetsDifferentUsersCheckInAtOnce(t *testing.T) {
+	db := rewardTestDB(t)
+	model := NewCheckinModel(db)
+	for round := int64(1); round <= 30; round++ {
+		first, second := round*10+1, round*10+2
+		seedRewardUsers(t, db, first, second)
+		release := make(chan struct{})
+		errs := make(chan error, 2)
+		for _, userID := range []int64{first, second} {
+			go func(id int64) {
+				<-release
+				_, _, err := model.CheckinWithReward(id)
+				errs <- err
+			}(userID)
+		}
+		close(release)
+		for i := 0; i < 2; i++ {
+			if err := <-errs; err != nil {
+				t.Fatalf("round %d: a simultaneous first check-in failed: %v", round, err)
+			}
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"math"
@@ -67,7 +68,11 @@ func (m *InviteRelationModel) BindWithRewards(inviterUserID, inviteeUserID, rewa
 	if reward <= 0 {
 		return false, errors.New("invite reward must be positive")
 	}
-	tx, err := m.DB.Begin()
+	// READ COMMITTED on purpose: under the default REPEATABLE READ a locking read
+	// of a relationship that does not exist yet takes a gap lock, so two
+	// newcomers registering at once each wait for the other's insert. The two
+	// user rows below are the serialization point these writes need.
+	tx, err := m.DB.BeginTx(context.Background(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return false, err
 	}
