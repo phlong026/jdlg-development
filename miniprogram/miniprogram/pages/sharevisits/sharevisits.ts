@@ -45,13 +45,17 @@ function displayChannel(value) {
   if (value === 'timeline') return '朋友圈';
   return '分享方式未记录';
 }
-function visitSourceText(source, shareID) {
+function visitSourceText(source, shareID, sharedByMe) {
   if (!source || source.kind === 'unknown') return '来源未确认';
   if (source.kind === 'direct') return '直接访问';
   if (['code_link', 'link', 'qrcode', 'qr_code'].includes(source.kind)) return '链接或扫码';
   if (source.kind !== 'share') return '来源未确认';
   const channel = { app_message: '微信分享', timeline: '朋友圈' }[source.channel];
-  // /my-visits 仅回传当前设计师分享范围内的访问，按人汇总和项目动态不使用此判断。
+  // 入场分享的记录已经读不到：分不清链接是我的还是同事的，如实说未确认。
+  if (source.reason === 'share_unresolved') return channel ? channel + ' · 分享人未确认' : '分享人未确认';
+  // 工作台按内容统计：我的内容经同事的分享进来也算，分享人不是本人时如实标出。
+  if (sharedByMe === false) return channel ? '同事分享 · ' + channel : '同事分享';
+  // /my-visits 回传我的内容的访问与我的分享带来的访问，按人汇总和项目动态不使用此判断。
   if (typeof shareID === 'string' && shareID.trim()) return channel ? '来自我的分享 · ' + channel : '来自我的分享';
   return channel ? channel + ' · 分享人未确认' : '来源未确认';
 }
@@ -530,7 +534,7 @@ Page({
           is_private_project_view: privateProjectView,
           project_context_text: privateProjectView ? (item.project_name ? item.project_name + ' · 专属项目' : '专属项目') : '',
           private_view_text: privateProjectView ? (item.version_id ? '查看方案' + (Number(item.revision || 0) > 0 ? ' · V' + Number(item.revision) : '') : '查看资料目录') : '',
-          source_text: privateProjectView ? '' : visitSourceText(item.source, item.share_id), duration_short_text: privateProjectView ? '' : (watch > 0 ? '观看' : '停留') + formatDuration(watch > 0 ? watch : visible), views_short_text: privateProjectView ? '' : '累计' + Number(item.content_page_views || 1) + '次', duration_text: privateProjectView ? '' : watch > 0 ? '本次观看' + formatDuration(watch) : '本次停留' + formatDuration(visible),
+          source_text: privateProjectView ? '' : visitSourceText(item.source, item.share_id, item.shared_by_me), duration_short_text: privateProjectView ? '' : (watch > 0 ? '观看' : '停留') + formatDuration(watch > 0 ? watch : visible), views_short_text: privateProjectView ? '' : '累计' + Number(item.content_page_views || 1) + '次', duration_text: privateProjectView ? '' : watch > 0 ? '本次观看' + formatDuration(watch) : '本次停留' + formatDuration(visible),
           progress_text: progressAvailable ? '进度' + Math.min(100, Math.max(0, Number(item.progress_pct || 0))) + '%' : '', views_text: '累计浏览' + Number(item.content_page_views || 1) + '次',
           coverAsset: item.cover || null, cover: '', cover_error: false, content_type: item.type || '', media_kind: media.kind, media_icon: media.icon,
           content_id: item.content_id || '', content_version: Number(item.content_version || 0), route_key: item.route_key || '',

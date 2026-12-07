@@ -429,3 +429,24 @@ test('WXML保留三个业务视角并以逐次卡为主视图',()=>{
  assert.match(wxml,/class="customer-filters"[\s\S]*customerViewMode === 'visits'[\s\S]*sourceOptions[\s\S]*sortOptions/);
  assert.match(wxml,/wx:for="{{rangeOptions}}"/);assert.match(source(),/['"]自定义['"]/);assert.match(source(),/按客户汇总/);
 });
+
+test('经同事分享进来的访问标为同事分享，不会写成来自我的分享', async () => {
+ const base={...feed[0]};
+ const items=[
+  {...base,view_id:'mine',share_id:'share-mine',source:{kind:'share',channel:'app_message'},shared_by_me:true},
+  {...base,view_id:'colleague',share_id:'share-colleague',source:{kind:'share',channel:'app_message'},shared_by_me:false},
+  {...base,view_id:'direct',share_id:'',source:{kind:'direct'},shared_by_me:false},
+  // 旧后端不带 shared_by_me：经分享进来的访问仍按我的分享显示。
+  {...base,view_id:'legacy',share_id:'share-legacy',source:{kind:'share',channel:'app_message'}},
+  // 入场分享的记录已读不到：分不清是我的链接还是同事的链接，不能猜。
+  {...base,view_id:'orphan',share_id:'share-gone',source:{kind:'share',reason:'share_unresolved'}},
+ ];
+ const {page}=runtime(items);page._token='login-token';await page.loadCustomerVisits(true);
+ const labels=Object.fromEntries(Array.from(page.data.customerVisits,row=>[row.visit_key,row.source_text]));
+ assert.equal(page.data.customerVisits.length,5);
+ assert.match(labels.mine,/来自我的分享/);
+ assert.equal(labels.colleague,'同事分享 · 微信分享');
+ assert.equal(labels.direct,'直接访问');
+ assert.match(labels.legacy,/来自我的分享/);
+ assert.equal(labels.orphan,'分享人未确认');
+});
