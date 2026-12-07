@@ -142,7 +142,7 @@ func registerTrackingMyRoutes(pub *gin.RouterGroup, svc *tracking.Service, users
 				trackingResponse(c, nil, err)
 				return
 			}
-			presented, err := presentMyCustomerHandoff(c.Request.Context(), model.NewCustomerServiceModel(users.DB), current, out)
+			presented, err := presentMyCustomerHandoff(c.Request.Context(), model.NewCustomerServiceModel(users.DB), current, out, out.ShareGraphReachable)
 			trackingResponse(c, presented, err)
 		})
 		stats := pub.Group("/my-content-stats", TokenAuthRequired(codes), MiniprogramBannedBlock(users), miniTrackingMyScopeMiddleware(users.DB, svc.Config.Tenant))

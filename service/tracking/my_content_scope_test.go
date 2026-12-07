@@ -267,6 +267,72 @@ func TestMySharedIDsPushesSharerFilterDownToSQL(t *testing.T) {
 	}
 }
 
+// share_id 列为空的历史行（回填上线前的旧数据）不能丢：decodeActorShare 容忍
+// 空列，分享集合也要同样容忍。
+func TestMySharedIDsKeepsLegacyRowsWithEmptyShareColumn(t *testing.T) {
+	s, rows, scope, now := myVisitorsFixture(t)
+	scope.ContentOwners = []string{"company"}
+	share := Share{ID: "share-legacy", Route: publishedReaderRoute, Content: "c-9", Version: 1, Owner: "company", Sharer: "u:11", Session: "legacy-session", Channel: "", Origin: "console", Expires: now.Add(time.Hour)}
+	row := record("share", "token-legacy", "company", now.Add(-2*time.Hour), share)
+	// 回填前的旧行：share_id 列为空，真实 ID 只在 payload 里。
+	row.Visitor, row.Session = share.Sharer, share.Session
+	if err := rows.Put(row); err != nil {
+		t.Fatal(err)
+	}
+	var shared []string
+	if err := s.readTransaction(context.Background(), func(r Repository) error {
+		var err error
+		shared, err = mySharedIDs(r, scope, 11, Filter{AsOf: now, Start: now.Add(-time.Hour)})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(shared)
+	if !includes(shared, "share-legacy") {
+		t.Fatalf("my shares = %v, want the legacy row with an empty share_id column kept", shared)
+	}
+}
+
+// 预热令牌占本人分享行的约八成：按分享取数不得把回溯窗内的整窗令牌读进内存，
+// 否则重度用户选长窗口时四个端点一起撞读预算（422）。先读意图，再用背书名单
+// 精确补读令牌，未预热的分享单独一读。
+func TestMySharedIDsDoesNotReadWholeWindowOfPreheatTokens(t *testing.T) {
+	s, rows, scope, now := myVisitorsFixture(t)
+	scope.ContentOwners = []string{"company"}
+	for i := 0; i < 35000; i++ {
+		id := fmt.Sprintf("preheat-%06d", i)
+		share := Share{ID: id, Route: publishedReaderRoute, Content: "c-x", Version: 1, Owner: "company", Sharer: "u:11", Session: "preheat-session", Channel: "app_message", Prepared: true, Origin: "miniprogram", Expires: now.Add(time.Hour)}
+		row := record("share", "tokhash-"+id, "company", now.Add(-time.Duration(i+1)*time.Second), share)
+		row.Visitor, row.Session, row.Share = share.Sharer, share.Session, id
+		if err := rows.Put(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	share := Share{ID: "share-real", Route: publishedReaderRoute, Content: "c-9", Version: 1, Owner: "company", Sharer: "u:11", Session: "real-session", Channel: "app_message", Origin: "console", Expires: now.Add(time.Hour)}
+	row := record("share", "tokhash-share-real", "company", now.Add(-2*time.Hour), share)
+	row.Visitor, row.Session, row.Share = share.Sharer, share.Session, "share-real"
+	if err := rows.Put(row); err != nil {
+		t.Fatal(err)
+	}
+	seedShareMetric(rows, "backed", "company", "u:11", "backed-session", "c-8", 1, now.Add(-3*time.Hour))
+	seedShareIntent(rows, "company", "u:11", "backed-session", "sid-backed", "app_message", now.Add(-179*time.Minute))
+
+	var shared []string
+	if err := s.readQueryTransaction(context.Background(), func(r Repository) error {
+		var err error
+		shared, err = mySharedIDs(r, scope, 11, Filter{AsOf: now, Start: now.Add(-time.Hour)})
+		return err
+	}); err != nil {
+		t.Fatalf("the preheat window must not exhaust the read budget: %v", err)
+	}
+	sort.Strings(shared)
+	// share-1/share-2 是夹具里本人的非预热分享；3.5 万条预热令牌全部不读，
+	// 只有意图背书的 sid-backed 与控制台复制的 share-real 进结果。
+	if strings.Join(shared, ",") != "share-1,share-2,share-real,sid-backed" {
+		t.Fatalf("my shares = %v, want real shares only and none of the 35000 preheat tokens", shared)
+	}
+}
+
 // 按分享取数只查「仅被我转发过的归属」：我自己的内容已由内容这一路全量读到，
 // 再按分享重读一遍只是重复。断言前先确认分享一路确实发出过查询（阳性对照）。
 func TestMyVisitFeedShareProngOnlyReadsBorrowedOwners(t *testing.T) {
@@ -679,5 +745,48 @@ func TestCollectionEventKeyResolvesDirectDirectoryVisit(t *testing.T) {
 	// 合集里的作品页只带作品自身：没有入场分享就认不出属于哪个合集，不能猜。
 	if key, ok := myCollectionEventKey(Event{Route: publishedReaderRoute, Content: "child", Version: 1}, map[string]Share{}); ok {
 		t.Fatalf("collection child guessed without an entry share: %q", key)
+	}
+}
+
+// 写口径与展示口径分离的可见性标记：仅经内容可见（同事的分享、直接打开）
+// 的客户 ShareGraphReachable=false，经本人分享来的为 true；本人项目客户也算可达。
+func TestMyVisitorDetailMarksShareGraphReachability(t *testing.T) {
+	s, rows, scope, now := myVisitorsFixture(t)
+	scope.Owners = []string{"company", "partner"}
+	scope.ContentOwners = []string{"company"}
+	s.IsContentOperator = func(_ context.Context, id int64, _ string) (bool, error) { return id == 11, nil }
+	seedMyShare(rows, "share-mine-partner", "partner", "u:11", now.Add(-3*time.Hour))
+	visitPV(rows, "view-partner", "partner", "u:70", "session-70", "p-2", "share-mine-partner", now.Add(-15*time.Minute), 0)
+	// 本人项目的客户：只有项目动态（note_view），没有经分享的访问。
+	if err := rows.Put(record("note_project", "proj-x", "company", now.Add(-4*time.Hour), ProjectNoteProject{ID: "proj-x", Name: "张宅方案", Owner: "company", DesignerID: 11, Status: "active"})); err != nil {
+		t.Fatal(err)
+	}
+	nv := record("note_view", "nv-1", "company", now.Add(-11*time.Minute), map[string]any{"project_id": "proj-x", "actor_id": 101, "title": "方案说明"})
+	nv.Visitor = "u:101"
+	if err := rows.Put(nv); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		visitor string
+		want    bool
+	}{
+		{"u:77", true},  // 经我的分享
+		{"u:99", false}, // 仅经同事的分享
+		{"u:70", true},  // 经我的分享（借用归属）
+		{"u:66", false}, // 仅直接打开我的内容
+		{"u:101", true}, // 本人项目的客户（只有项目动态，没有分享访问）
+	} {
+		visit := tc.visitor
+		if visit == "u:66" {
+			visitPV(rows, "view-direct-"+visit, "company", visit, "session-direct-"+visit, "c-1", "", now.Add(-12*time.Minute), 0)
+		}
+		detail, err := s.MyVisitorEntries(context.Background(), scope, 11, Filter{Visitor: visit, AsOf: now, Limit: 20})
+		if err != nil {
+			t.Fatalf("%s: %v", visit, err)
+		}
+		if detail.ShareGraphReachable != tc.want {
+			t.Fatalf("%s shareGraphReachable = %v, want %v", visit, detail.ShareGraphReachable, tc.want)
+		}
 	}
 }

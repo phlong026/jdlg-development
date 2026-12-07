@@ -46,7 +46,7 @@
 - `progress_available`：是否存在可解释的视频覆盖数据；为 false 时客户端不显示视频进度。
 - `content_page_views`：当前筛选时间及来源范围内，该访客查看同一素材版本的有效次数。
 - `source.kind/channel` 区分入场来源和微信渠道。`shared_by_me` 恒下发，只在 `kind=share` 时有意义：`true` 是本人的分享，`false` 是同事的分享（小程序标作“同事分享”）；直接访问和链接扫码固定为 `false`，以 `kind` 区分。入场分享的记录已经读不到时 `source.reason` 为 `share_unresolved`（小程序标作“分享人未确认”，不猜是谁的链接）。按客户汇总中单独纳入的项目客户没有来源。匿名访客标识、已登录但未设置昵称，以及业务联系授权分开显示。
-- 访客详情沿用 `my-visitors/entries` 的 `customer_handoff.contact_ready` 提示账号手机号的当前联系资格。客户在当前待跟进线索选择仅在线时，该字段为假。缺少字段时显示未核实。是否可转线索继续以 `can_convert_lead` 和服务端复核为准。
+- 访客详情沿用 `my-visitors/entries` 的 `customer_handoff.contact_ready` 提示账号手机号的当前联系资格。客户在当前待跟进线索选择仅在线时，该字段为假。缺少字段时显示未核实。是否可转线索继续以 `can_convert_lead` 和服务端复核为准。转线索目前仅限经本人分享带来的客户与本人项目的客户；仅经内容可见（同事的分享、直接打开）的客户 `can_convert_lead=false` 且 `conversion_reason` 说明原因，不会让用户点了才失败。
 - 公开作品和合集在后台为好友和朋友圈分别签发分享卡片。微信入口在相应卡片有效时开放，分享失败可留在原页重试。发起分享与客户实际打开分别记录。复制合集链接使用追踪凭证。既有普通链接仍可打开，阅读不会产生追踪访问。
 - 结果不再按“最新 400 条分享”分段：访问按所选时间范围取数，从未真正发出去的预热分享记录不影响可见范围。单次扫描的事件数有上限（环境变量 `TRACKING_VISIT_FEED_EVENT_CAP`，默认 60000），超出时保留最近的访问；`/my-visits`、`/my-visitors`、`/my-visitors/entries` 与 `/my-content-stats` 都返回 `events_truncated=true`（小程序暂无对应提示，遇到时可缩短查询日期）。
 - 「可关联客户」候选（`/my-visitors/project-customers`）与转线索保持「经本人分享」口径：展示按内容更宽，但列出即可关联、可转化，不因展示口径放宽写权限。

@@ -92,6 +92,10 @@ type MyVisitorDetail struct {
 	// EventsTruncated mirrors List.EventsTruncated: the event scan behind this
 	// detail hit its cap and kept only the newest visits.
 	EventsTruncated bool `json:"events_truncated,omitempty"`
+	// ShareGraphReachable reports whether this customer is visible on the share
+	// graph (the lead-conversion boundary), not just by content. It stays off
+	// the wire; the route folds it into can_convert_lead.
+	ShareGraphReachable bool `json:"-"`
 	Visitor
 	CanConvertLead bool           `json:"can_convert_lead"`
 	Intent         Intent         `json:"intent"`
@@ -184,43 +188,65 @@ func borrowedOwners(scope Scope, owner string) []string {
 func mySharedIDs(r Repository, scope Scope, actor int64, f Filter) ([]string, error) {
 	created := Filter{Start: f.Start.Add(-shareTokenLifetime - sessionTail), End: f.AsOf.Add(time.Nanosecond), AsOf: f.AsOf, Owner: f.Owner}
 	key := actorVisitorKey(actor)
+	owners := permittedOwners(scope, f.Owner)
 	// 只读本人作为分享人的行：分享行走 tracking_visitor_time 索引，意图事件同理。
-	// 整窗读所有人的意图再在内存里挑，会把读预算花在别人的记录上。
-	shares, err := scopedRecords(r, "share", RecordQuery{
-		Owners: permittedOwners(scope, f.Owner), VisitorKeys: []string{key}, ExactVisitors: true,
-		AtFrom: created.Start, AtBefore: created.End, AtThrough: f.AsOf, Descending: true,
-	})
-	if err != nil {
-		return nil, err
-	}
+	// 先读意图：预热令牌占本人分享行的约八成，用背书名单精确补读令牌，不把整窗
+	// 令牌读进内存（重度用户的长窗口会把读预算撞满，四个端点一起 422）。
 	intents, err := scopedRecords(r, "event", RecordQuery{
-		Owners: permittedOwners(scope, f.Owner), VisitorKeys: []string{key}, ExactVisitors: true, Types: []string{"share_intent"},
+		Owners: owners, VisitorKeys: []string{key}, ExactVisitors: true, Types: []string{"share_intent"},
 		AtFrom: created.Start, AtBefore: created.End, AtThrough: f.AsOf, Descending: true,
 	})
 	if err != nil {
 		return nil, err
 	}
-	// 预热令牌要有本人转发意图背书；未预热的分享（控制台复制等）本身就是发送。
-	backed := map[string]bool{}
+	backed := []string{}
 	for _, row := range intents {
 		var ev Event
 		if json.Unmarshal(row.Payload, &ev) != nil || ev.Share == "" {
 			return nil, ErrUnavailable
 		}
-		backed[ev.Share] = true
+		backed = appendUnique(backed, ev.Share)
+	}
+	validate := func(row Record) (string, bool, error) {
+		var sh Share
+		// 与 decodeActorShare 的校验一致：容忍 share_id 列为空的回填前旧行；
+		// 不要求会话——控制台复制的分享没有会话也是真实发送。
+		if json.Unmarshal(row.Payload, &sh) != nil || sh.Sharer != key || sh.Owner != row.Owner || row.Share != "" && sh.ID != row.Share {
+			return "", false, nil
+		}
+		return sh.ID, true, nil
 	}
 	out := []string{}
-	for _, row := range shares {
-		var sh Share
-		// 与 decodeActorShare 的校验一致：不要求会话——控制台复制的分享没有
-		// 会话也是真实发送；行上的 visitor_key 由查询保证等于本人。
-		if json.Unmarshal(row.Payload, &sh) != nil || sh.Sharer != key || sh.Owner != row.Owner || sh.ID != row.Share {
-			continue
+	if len(backed) > 0 {
+		tokens, err := scopedRecords(r, "share", RecordQuery{
+			Owners: owners, VisitorKeys: []string{key}, ExactVisitors: true, Shares: backed,
+			AtFrom: created.Start, AtBefore: created.End, AtThrough: f.AsOf,
+		})
+		if err != nil {
+			return nil, err
 		}
-		if sh.Prepared && !backed[sh.ID] {
-			continue
+		for _, row := range tokens {
+			if id, ok, err := validate(row); err != nil {
+				return nil, err
+			} else if ok {
+				out = appendUnique(out, id)
+			}
 		}
-		out = appendUnique(out, sh.ID)
+	}
+	// 未预热的分享（控制台复制等）本身就是发送，单独一读。
+	plain, err := scopedRecords(r, "share", RecordQuery{
+		Owners: owners, VisitorKeys: []string{key}, ExactVisitors: true, ExcludePreparedShares: true,
+		AtFrom: created.Start, AtBefore: created.End, AtThrough: f.AsOf,
+	})
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range plain {
+		if id, ok, err := validate(row); err != nil {
+			return nil, err
+		} else if ok {
+			out = appendUnique(out, id)
+		}
 	}
 	return out, nil
 }
@@ -1070,6 +1096,23 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 	out.EventsTruncated = truncated
 	dispAgg := foldMyVisitorAggregates(events, shares, f)
 	ruleAgg := foldMyVisitorAggregates(events, shares, ruleFilter)
+	// 写口径（转线索）与展示口径分离：记录该客户是否经本人的分享链路可见。
+	// shares 里既有本人的分享也有同事的入场分享，按 Sharer 区分。
+	mine := map[string]bool{}
+	for _, sh := range shares {
+		if sh.Sharer == actorVisitorKey(actor) {
+			mine[sh.ID] = true
+		}
+	}
+	shareGraph := false
+	if a, ok := dispAgg.visitors[f.Visitor]; ok {
+		for _, entry := range a.entries {
+			if mine[entry.ShareID] {
+				shareGraph = true
+				break
+			}
+		}
+	}
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
 		projectActivities, projectTruncated, err := s.myProjectCustomerActivities(ctx, r, scope, actor, f)
 		if err != nil {
@@ -1080,6 +1123,7 @@ func (s *Service) MyVisitorEntries(ctx context.Context, scope Scope, actor int64
 		}
 		out.ProjectActivities = projectActivities[f.Visitor]
 		out.ProjectActivitiesTruncated = projectTruncated
+		out.ShareGraphReachable = shareGraph || len(projectActivities[f.Visitor]) > 0
 		a, ok := dispAgg.visitors[f.Visitor]
 		if !ok {
 			return fail(404, "访客记录不可访问")

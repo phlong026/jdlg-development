@@ -22,11 +22,18 @@ type myCustomerHandoffReader interface {
 	MyCustomerHandoff(context.Context, int64, int64) (model.MyCustomerHandoff, error)
 }
 
-func presentMyCustomerHandoff(ctx context.Context, m myCustomerHandoffReader, scope tracking.Scope, detail tracking.MyVisitorDetail) (myCustomerDetailResponse, error) {
+func presentMyCustomerHandoff(ctx context.Context, m myCustomerHandoffReader, scope tracking.Scope, detail tracking.MyVisitorDetail, shareGraphReachable bool) (myCustomerDetailResponse, error) {
 	out := myCustomerDetailResponse{MyVisitorDetail: detail}
 	account, ok := trackingVisitorAccount(detail.Key)
 	if !ok {
 		out.ConversionReason = "请引导客户登录并在个人设置完成留资与业务联系授权"
+		return out, nil
+	}
+	// 展示口径比写口径宽：仅经内容可见（同事的分享、直接打开）的客户还没进
+	// 本人的分享链路，转线索按核验口径会失败，这里如实关掉并说明，而不是让
+	// 用户点了才报错。
+	if !shareGraphReachable {
+		out.ConversionReason = "该客户还没有经你的分享访问过，暂不能转为线索"
 		return out, nil
 	}
 	state, err := m.MyCustomerHandoff(ctx, scope.Actor, account)

@@ -209,18 +209,24 @@ func TestMyCustomerDetailChecksRealContactReadinessAndKeepsConvertedStatus(t *te
 	detail := tracking.MyVisitorDetail{Visitor: tracking.Visitor{Key: "u:101", State: "identified", IdentityType: "乡墅业主"}}
 	scope := tracking.Scope{Actor: 7}
 	for _, tc := range []struct {
-		state model.MyCustomerHandoff
-		can   bool
+		state     model.MyCustomerHandoff
+		can       bool
+		reachable bool
 	}{
-		{model.MyCustomerHandoff{}, false},
-		{model.MyCustomerHandoff{ContactReady: true}, true},
-		{model.MyCustomerHandoff{Converted: true, Status: "contacted", Assigned: true}, false},
+		{model.MyCustomerHandoff{}, false, true},
+		{model.MyCustomerHandoff{ContactReady: true}, true, true},
+		{model.MyCustomerHandoff{Converted: true, Status: "contacted", Assigned: true}, false, true},
+		// 仅经内容可见（同事的分享、直接打开）的客户：资料再齐全也不能转。
+		{model.MyCustomerHandoff{ContactReady: true}, false, false},
 	} {
-		out, err := presentMyCustomerHandoff(context.Background(), customerHandoffFixture{tc.state}, scope, detail)
+		out, err := presentMyCustomerHandoff(context.Background(), customerHandoffFixture{tc.state}, scope, detail, tc.reachable)
 		if err != nil || out.CanConvertLead != tc.can || out.Handoff.Converted != tc.state.Converted {
 			t.Fatalf("contact gating failed: %+v %v", out, err)
 		}
-		if !tc.state.ContactReady && !tc.state.Converted && out.ConversionReason == "" {
+		if !tc.reachable && out.ConversionReason == "" {
+			t.Fatal("content-only visibility must explain why conversion is unavailable")
+		}
+		if !tc.can && tc.reachable && !tc.state.Converted && out.ConversionReason == "" {
 			t.Fatal("missing lawful contact guidance")
 		}
 	}
@@ -284,7 +290,7 @@ func TestMyCustomerHandoffUsesCurrentIdentityRoutingWithoutDroppingConsent(t *te
 		{"unknown", true, false},
 	} {
 		detail := tracking.MyVisitorDetail{Visitor: tracking.Visitor{Key: "u:101", State: "identified", IdentityType: tc.identity}}
-		out, err := presentMyCustomerHandoff(context.Background(), customerHandoffFixture{model.MyCustomerHandoff{ContactReady: tc.ready}}, tracking.Scope{Actor: 7}, detail)
+		out, err := presentMyCustomerHandoff(context.Background(), customerHandoffFixture{model.MyCustomerHandoff{ContactReady: tc.ready}}, tracking.Scope{Actor: 7}, detail, true)
 		if err != nil || out.CanConvertLead != tc.can {
 			t.Fatalf("identity=%q ready=%v out=%+v err=%v", tc.identity, tc.ready, out, err)
 		}
