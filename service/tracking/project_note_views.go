@@ -151,7 +151,8 @@ func (s *Service) saveProjectView(ctx context.Context, r Repository, project Pro
 	}
 	// Retiring a draft leaves its fixed snapshot readable and reportable.
 	// Its retired management target should no longer produce a reminder.
-	if view.Notify {
+	// A package directory has no note to check; it never notifies anyway.
+	if view.Notify && view.NoteID != "" {
 		active, err := projectNoteReminderActive(r, view.NoteID)
 		if err != nil {
 			return empty, err

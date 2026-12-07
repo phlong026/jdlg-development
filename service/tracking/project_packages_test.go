@@ -433,6 +433,52 @@ func TestProjectPackageNamedViewsKeepDirectoryAndVersionSemanticsSeparate(t *tes
 	}
 }
 
+// 资料包目录查看没有笔记可查活跃状态：不能拿空的笔记标识去读删除记录。
+// 有的存储实现会拒绝空标识，那会让所有非分享者的目录查看都失败。
+func TestProjectPackageDirectoryViewDoesNotLookUpAnEmptyNote(t *testing.T) {
+	ctx := context.Background()
+	s, designer, project, v1, _ := projectPackageFixture(t)
+	draft, err := s.ProjectPackageSaveDraft(ctx, designer, ProjectPackageDraftInput{ProjectID: project.ID, VersionIDs: []string{v1.ID}, RecipientIDs: []int64{101}, IdempotencyKey: "package-empty-note-draft"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.ProjectPackagePreview(ctx, designer, draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivery, err := s.ProjectPackagePublish(ctx, designer, ProjectPackagePublishInput{PackageID: draft.ID, ExpectedRevision: draft.Revision, PreviewSignature: preview.Signature, ExpiresAt: s.Now().Add(time.Hour), IdempotencyKey: "package-empty-note-publish"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Store = emptyNoteLookupStore{Store: s.Store}
+	directory, err := s.ProjectPackageViewDirectory(ctx, delivery.Token, 101, "package-empty-note-directory", true)
+	if err != nil || !directory.Recorded {
+		t.Fatalf("directory view = %#v err=%v", directory, err)
+	}
+	// 版本查看仍然要查它的笔记是否已经退场。
+	version, err := s.ProjectPackageViewVersion(ctx, delivery.Token, 101, v1.ID, "package-empty-note-version", true)
+	if err != nil || !version.Recorded {
+		t.Fatalf("version view = %#v err=%v", version, err)
+	}
+}
+
+type emptyNoteLookupStore struct{ Store }
+
+func (s emptyNoteLookupStore) Transaction(ctx context.Context, tenant string, fn func(Repository) error) error {
+	return s.Store.Transaction(ctx, tenant, func(repo Repository) error {
+		return fn(&emptyNoteLookupRepo{Repository: repo})
+	})
+}
+
+type emptyNoteLookupRepo struct{ Repository }
+
+func (r *emptyNoteLookupRepo) Get(kind, id string) (Record, error) {
+	if id == "" {
+		return Record{}, errors.New("record lookup with an empty id")
+	}
+	return r.Repository.Get(kind, id)
+}
+
 func TestProjectPackageVersionViewNotifiesSenderAndNotDirectory(t *testing.T) {
 	ctx := context.Background()
 	s, designer, project, v1, _ := projectPackageFixture(t)
