@@ -218,6 +218,40 @@ test('imported gallery and video editors keep separate copy and tags when saved 
   }
 });
 
+test('imported gallery and video editors save an empty tag list after the last chip is removed', async t => {
+  // 保存时的标签以标签控件为准：全部删掉后不能退回去拆原始标签文本，否则删掉的标签又回来、带空格的还被拆开。
+  for (const kind of ['gallery', 'video']) {
+    await t.test(kind, async () => {
+      const assetKind = kind === 'gallery' ? 'image' : 'video';
+      const media = [{ media_id: 'imported-media', kind: assetKind }];
+      let content = {
+        content_id: 'imported-draft', revision: 1, version: 0, status: 'draft', rights: 'authorized',
+        owner_id: 'owner-a', title: '样本标题', body_format: 'article_v2', tags: ['乡居', '庭院 设计', '建筑'], presentation: kind, media,
+        body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '正文' }, { kind: assetKind, media_id: 'imported-media' }] }),
+      };
+      const api = {
+        workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a'] }),
+        getContent: async () => content,
+        listWorkbenchMedia: async () => ({ items: media }),
+        saveContent: async (input, id) => {
+          content = { ...content, ...JSON.parse(JSON.stringify(input)), revision: 2 };
+          return content;
+        },
+      };
+      const { page } = loadEditor(api);
+      page.onLoad({ id: 'imported-draft' });
+      await page.load();
+      assert.equal(page.data.presentation, kind);
+      assert.equal(page.data.galleryTags.length, 3);
+      while (page.data.galleryTags.length) page.removeGalleryTag({ currentTarget: { dataset: { index: 0 } } });
+      await page.saveDraft();
+      assert.equal(content.revision, 2, 'save reached the server');
+      assert.deepEqual(content.tags, []);
+      page.onUnload();
+    });
+  }
+});
+
 test('video settings append a tag without splitting or replacing existing tags after save and reopen', { skip: !fs.existsSync(wxmlCompiler) }, async () => {
   const file = './pages/contentedit/contentedit.wxml';
   const compiled = spawnSync(wxmlCompiler, [file, './components/content-presentation/content-presentation.wxml'], {

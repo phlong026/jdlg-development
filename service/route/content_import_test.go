@@ -3,6 +3,7 @@ package route
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -383,6 +384,38 @@ func TestRecentImportTitlesReadSavedResultAndLegacyDraft(t *testing.T) {
 			if item.ResultTitle != want[i] {
 				t.Errorf("row %d title = %q, want %q", i, item.ResultTitle, want[i])
 			}
+		}
+	}
+}
+
+type importTitleReadFailure struct {
+	tracking.Store
+	fail bool
+}
+
+func (s *importTitleReadFailure) ReadTransaction(ctx context.Context, tenant string, fn func(tracking.Repository) error) error {
+	if s.fail {
+		return errors.New("result titles unavailable")
+	}
+	reader, ok := s.Store.(tracking.ReadStore)
+	if !ok {
+		return errors.New("fixture store cannot read")
+	}
+	return reader.ReadTransaction(ctx, tenant, fn)
+}
+
+// 标题只是导入历史的附加信息：读不到时列表与详情照常返回（不带标题）。
+// 否则一次读库故障会让整页导入历史打不开，轮询中的任务也永远停在导入中。
+func TestImportRoutesKeepServingWhenResultTitlesCannotBeRead(t *testing.T) {
+	store := &importRouteStore{}
+	r, _, svc := importRoutesFixture(t, store)
+	store.job = contentimport.Job{ID: "job-0001", Owner: "owner-a", Platform: contentimport.Douyin, Status: contentimport.Ready, ContentID: "content-0001"}
+	store.listed = []contentimport.Job{store.job}
+	svc.Store = &importTitleReadFailure{Store: svc.Store, fail: true}
+	for _, entry := range []string{"/imports", "/imports/job-0001"} {
+		w := callImport(r, http.MethodGet, entry, "")
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "job-0001") || strings.Contains(w.Body.String(), "result_title") {
+			t.Fatalf("%s while titles are unreadable = %d %s", entry, w.Code, w.Body.String())
 		}
 	}
 }
