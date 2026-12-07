@@ -140,8 +140,10 @@ const formatDateTime = (value?: string | null) => {
 
 const refundableSettlementVersions = new Set([1, 2]);
 
+// 与后端的 orderNeedsFundReview 保持一致：只有版本 4（历史充值结算证据不完整）才需要人工资金核对。
+// 待支付的充值单是版本 5，超时 / 取消后是版本 6，未归档的老单是 0——它们没有结算过，不能标红。
 const needsFundReview = (order: Pick<OrderListItem, 'type' | 'settlement_version'>) => (
-    order.type === 'recharge' && !refundableSettlementVersions.has(Number(order.settlement_version || 0))
+    order.type === 'recharge' && Number(order.settlement_version || 0) === 4
 );
 
 const canRefundVirtualPayOrder = (order: Pick<OrderListItem, 'pay_channel' | 'pay_mode' | 'type' | 'status' | 'settlement_version'>) => (
@@ -149,7 +151,7 @@ const canRefundVirtualPayOrder = (order: Pick<OrderListItem, 'pay_channel' | 'pa
     && order.pay_mode === 'short_series_coin'
     && order.type === 'recharge'
     && order.status === 'success'
-    && !needsFundReview(order)
+    && refundableSettlementVersions.has(Number(order.settlement_version || 0))
 );
 
 const emptySummary: OrderSummary = {

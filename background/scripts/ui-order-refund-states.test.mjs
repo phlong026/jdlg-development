@@ -479,6 +479,31 @@ test('only audited settlement versions one and two expose the refund action', as
   }
 });
 
+test('only manual-review settlement version four is flagged for fund review and hides the advance action', async () => {
+  const original = { version: orders[0].settlement_version, status: orders[0].status };
+  const fundReviewBadges = page => nodes(row(page, 101), node => textOf(node) === '待资金核对').length;
+  const advanceButtons = page => nodes(row(page, 101), node => node.type === 'button' && /立即推进/.test(textOf(node))).length;
+  try {
+    // Unpaid (5), timed-out (6) and unclassified legacy (0) orders never settled
+    // anything. Flagging them buries the version 4 orders that need a person.
+    for (const [version, status, flagged] of [[0, 'success', false], [3, 'failed', false], [4, 'success', true], [5, 'pending', false], [5, 'failed', false], [6, 'failed', false]]) {
+      orders[0].settlement_version = version;
+      orders[0].status = status;
+      const page = await boot();
+      assert.equal(fundReviewBadges(page), flagged ? 1 : 0, `settlement version ${version}, ${status}`);
+    }
+    for (const [version, advancable] of [[4, false], [5, true]]) {
+      orders[0].settlement_version = version;
+      orders[0].status = 'pending';
+      const page = await boot();
+      assert.equal(advanceButtons(page), advancable ? 1 : 0, `settlement version ${version} stuck order`);
+    }
+  } finally {
+    orders[0].settlement_version = original.version;
+    orders[0].status = original.status;
+  }
+});
+
 function drawer(page) { return byClass(page.tree, 'order-drawer')[0]; }
 function viewDetail(page, id, entry) {
   if (entry === 'URL') page.setSearchParams(`orderId=${id}`);
