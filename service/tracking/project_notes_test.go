@@ -1137,7 +1137,8 @@ func TestProjectNoteViewRecordsIdentifiedViewerWithoutCreatingReceipt(t *testing
 
 // 原笔记删除后固定快照仍可读、仍可登记具名查看，但收件对象已随笔记退场，
 // 不得再宣称或排队一条无法送达的提醒。
-func TestArchivedProjectNoteViewKeepsFactWithoutQueuingUndeliverableNotice(t *testing.T) {	ctx := context.Background()
+func TestArchivedProjectNoteViewKeepsFactWithoutQueuingUndeliverableNotice(t *testing.T) {
+	ctx := context.Background()
 	s, designer, _ := projectNoteFixture(t)
 	_, note, version, share := seedProjectNote(t, s, designer, 101)
 	s.NoticeRules.BrowseEnabled = true
