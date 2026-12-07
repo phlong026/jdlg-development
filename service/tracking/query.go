@@ -136,16 +136,29 @@ func (s *Service) Normalize(f Filter) (Filter, error) {
 func resolvedVisitor(r Repository, row Record) string {
 	return resolvedVisitorAt(r, row, time.Time{})
 }
-func resolvedVisitorAt(r Repository, row Record, asOf time.Time) string {
-	rec, e := r.Get("identity", row.Session)
+
+// identityLinkAt reads a session's identity merge; resolvedVisitorFromLink is the
+// lookup-free half. They are split so callers that resolve many records of one
+// session can read the link once (see RebuildSessionSummaries).
+func identityLinkAt(r Repository, session string, asOf time.Time) map[string]string {
+	rec, e := r.Get("identity", session)
 	if e != nil || (!asOf.IsZero() && rec.At.After(asOf)) {
-		return row.Visitor
+		return nil
 	}
 	var link map[string]string
-	if json.Unmarshal(rec.Payload, &link) == nil && link["original_visitor_key"] == row.Visitor && strings.HasPrefix(link["visitor_key"], "u:") {
+	if json.Unmarshal(rec.Payload, &link) != nil {
+		return nil
+	}
+	return link
+}
+func resolvedVisitorFromLink(link map[string]string, row Record) string {
+	if link["original_visitor_key"] == row.Visitor && strings.HasPrefix(link["visitor_key"], "u:") {
 		return link["visitor_key"]
 	}
 	return row.Visitor
+}
+func resolvedVisitorAt(r Repository, row Record, asOf time.Time) string {
+	return resolvedVisitorFromLink(identityLinkAt(r, row.Session, asOf), row)
 }
 func (s *Service) authorizeView(scope Scope) error {
 	if e := s.authorized(scope); e != nil {

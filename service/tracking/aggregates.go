@@ -54,6 +54,19 @@ func sessionRecords(r Repository, kind, session string) ([]Record, error) {
 	}
 	return scopedRecords(r, kind, RecordQuery{Sessions: []string{session}})
 }
+
+// memoPrevious resolves a view's predecessor once per distinct predecessor.
+func memoPrevious(r Repository, session string) func(string) string {
+	cache := map[string]string{}
+	return func(previous string) string {
+		if resolved, ok := cache[previous]; ok {
+			return resolved
+		}
+		resolved := resolvedPrevious(r, session, previous)
+		cache[previous] = resolved
+		return resolved
+	}
+}
 func tombstoned(r Repository, kind, id string) (bool, error) {
 	_, e := r.Get(kind, id)
 	if errors.Is(e, ErrNotFound) {
@@ -103,11 +116,30 @@ func (s *Service) RebuildSessionSummaries(r Repository, session string, now time
 		event Event
 		row   Record
 	}
+	// The rebuild runs inside the acceptance transaction and holds the tenant
+	// write lock, and it repeats after every batch. Every event of this session
+	// shares one identity link, and a session has few visitors: read them once
+	// instead of per event, or each batch costs a number of point reads that
+	// grows with the session's event count.
+	link := identityLinkAt(r, session, time.Time{})
+	resolved := func(row Record) string { return resolvedVisitorFromLink(link, row) }
+	deletedVisitors := map[string]bool{}
+	deleted := func(visitor string) (bool, error) {
+		if dead, ok := deletedVisitors[visitor]; ok {
+			return dead, nil
+		}
+		dead, e := tombstoned(r, "deletion", visitor)
+		if e != nil {
+			return false, e
+		}
+		deletedVisitors[visitor] = dead
+		return dead, nil
+	}
+	previousOf := memoPrevious(r, session)
 	events := []accepted{}
 	watermark := now
 	for _, row := range rows {
-		visitor := resolvedVisitor(r, row)
-		dead, e := tombstoned(r, "deletion", visitor)
+		dead, e := deleted(resolved(row))
 		if e != nil {
 			return e
 		}
@@ -157,7 +189,7 @@ func (s *Service) RebuildSessionSummaries(r Repository, session string, now time
 				title = c.Title
 			}
 		}
-		x := &DailySummary{Metric: MetricVersion, Day: day.Format("2006-01-02"), Timezone: "Asia/Shanghai", View: PageView{Attribution: p.event.Attribution, ID: p.event.View, Route: p.event.Route, Title: title, Content: p.event.Content, Version: p.event.Version, Previous: resolvedPrevious(r, session, p.event.Previous), Share: p.event.Share, Started: p.event.Occurred, Flags: []string{"incomplete"}}, Visitor: resolvedVisitor(r, p.row), OriginalVisitor: p.row.Visitor, Owner: p.row.Owner, Session: session, Last: at, BuiltAt: watermark, Ranges: [][2]int64{}}
+		x := &DailySummary{Metric: MetricVersion, Day: day.Format("2006-01-02"), Timezone: "Asia/Shanghai", View: PageView{Attribution: p.event.Attribution, ID: p.event.View, Route: p.event.Route, Title: title, Content: p.event.Content, Version: p.event.Version, Previous: previousOf(p.event.Previous), Share: p.event.Share, Started: p.event.Occurred, Flags: []string{"incomplete"}}, Visitor: resolved(p.row), OriginalVisitor: p.row.Visitor, Owner: p.row.Owner, Session: session, Last: at, BuiltAt: watermark, Ranges: [][2]int64{}}
 		summaries[key] = x
 		return x
 	}
@@ -169,7 +201,7 @@ func (s *Service) RebuildSessionSummaries(r Repository, session string, now time
 	for _, a := range events {
 		ev := a.event
 		p, ok := views[ev.View]
-		if !ok || p.row.Owner != a.row.Owner || resolvedVisitor(r, p.row) != resolvedVisitor(r, a.row) || ev.Occurred.Before(p.event.Occurred) {
+		if !ok || p.row.Owner != a.row.Owner || resolved(p.row) != resolved(a.row) || ev.Occurred.Before(p.event.Occurred) {
 			continue
 		}
 		if ev.Type == "page_end" {

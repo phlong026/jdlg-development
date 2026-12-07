@@ -372,3 +372,44 @@ func TestDailySummaryLegacyPurgeDoesNotExtendRetention(t *testing.T) {
 		t.Fatal("legacy rebuild prolonged retention")
 	}
 }
+
+type countingPointReads struct {
+	Repository
+	gets map[string]int
+}
+
+func (r *countingPointReads) Get(kind, id string) (Record, error) {
+	r.gets[kind]++
+	return r.Repository.Get(kind, id)
+}
+
+// 每批事件上报后都会重建整个会话的汇总，且重建跑在写事务里、持有租户写锁。
+// 逐条事件各查一次身份合并与删除标记时，每批的数据库点查次数随会话事件数线性增长
+// （生产上一个常开会话到过每批 6 秒多）。这里锁住：点查次数只与访客数有关，与事件数无关。
+func TestRebuildSessionSummariesPointReadsStayFlatForLongSessions(t *testing.T) {
+	s, _ := fixture(t)
+	counts := func(events int) map[string]int {
+		r := &countingPointReads{Repository: &memoryRepo{data: map[string]Record{}}, gets: map[string]int{}}
+		at := time.Date(2026, 10, 10, 15, 59, 55, 0, time.UTC)
+		// 同一会话里有两位访客：a:alice 已合并到登录身份 u:42，a:bob 未合并。
+		for _, visitor := range []string{"a:alice", "a:bob"} {
+			aggregateSeed(t, r, "owner-a", visitor, "session-a", "view-"+visitor, "pv-"+visitor, "page_view", at, 0)
+		}
+		r.Put(record("identity", "session-a", "owner-a", at, map[string]string{"original_visitor_key": "a:alice", "visitor_key": "u:42"}))
+		for i := 0; i < events; i++ {
+			visitor := []string{"a:alice", "a:bob"}[i%2]
+			aggregateSeed(t, r, "owner-a", visitor, "session-a", "view-"+visitor, fmt.Sprintf("seg-%d", i), "visible_segment", at.Add(time.Duration(i+1)*time.Second), 1000)
+		}
+		r.gets = map[string]int{}
+		if e := s.RebuildSessionSummaries(r, "session-a", s.Now()); e != nil {
+			t.Fatal(e)
+		}
+		return r.gets
+	}
+	small, large := counts(20), counts(800)
+	for _, kind := range []string{"identity", "deletion", "view_binding"} {
+		if large[kind] != small[kind] || large[kind] > 2 {
+			t.Fatalf("%s 点查次数随会话长度增长：20 条事件=%d，800 条事件=%d", kind, small[kind], large[kind])
+		}
+	}
+}
