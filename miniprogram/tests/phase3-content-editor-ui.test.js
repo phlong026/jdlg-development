@@ -167,6 +167,118 @@ test('tapping an undownloaded body image opens the page gallery at that image wi
   assert.equal(viewer.images[1].status, 'ready');
 });
 
+test('imported gallery and video editors keep separate copy and tags when saved and reopened', async t => {
+  for (const kind of ['gallery', 'video']) {
+    await t.test(kind, async () => {
+      const title = kind === 'gallery' ? '图文样本标题' : '视频样本标题';
+      const description = '请选择 #A1 户型，色号 #FFAA00 作为参考。 C# 与 #未标注 保持原样。';
+      const tags = ['乡居', '庭院 设计', '建筑'];
+      const assetKind = kind === 'gallery' ? 'image' : 'video';
+      const media = [{ media_id: 'imported-media', kind: assetKind }];
+      let content = {
+        content_id: 'imported-draft', revision: 1, version: 0, status: 'draft', rights: 'authorized',
+        owner_id: 'owner-a', title, body_format: 'article_v2', tags, presentation: kind, media,
+        body: JSON.stringify({ schema: 1, blocks: [
+          { kind: 'paragraph', text: description }, { kind: assetKind, media_id: 'imported-media' },
+        ] }),
+      };
+      const api = {
+        workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a'] }),
+        getContent: async () => content,
+        listWorkbenchMedia: async () => ({ items: media }),
+        saveContent: async (input, id) => {
+          assert.equal(id, 'imported-draft');
+          content = { ...content, ...JSON.parse(JSON.stringify(input)), revision: 2 };
+          return content;
+        },
+      };
+      const reopen = async expectedBody => {
+        const { page } = loadEditor(api);
+        page.onLoad({ id: 'imported-draft' });
+        await page.load();
+        assert.equal(page.data.error, '');
+        assert.equal(page.data.presentation, kind);
+        assert.equal(page.data.title, title);
+        assert.equal(page.data.postText, expectedBody);
+        assert.deepEqual(Array.from(page.data.galleryTags), tags);
+        assert.equal(page.data.tagsText, tags.join(' '));
+        return page;
+      };
+      const page = await reopen(description);
+      const editedDescription = description + ' 编辑保存附注。';
+      page.editPostText({ detail: { value: editedDescription } });
+      await page.saveDraft();
+      assert.equal(content.revision, 2);
+      assert.equal(content.title, title);
+      assert.equal(JSON.parse(content.body).blocks.find(block => block.kind === 'paragraph').text, editedDescription);
+      assert.deepEqual(content.tags, tags);
+      page.onUnload();
+      await reopen(editedDescription);
+    });
+  }
+});
+
+test('video settings append a tag without splitting or replacing existing tags after save and reopen', { skip: !fs.existsSync(wxmlCompiler) }, async () => {
+  const file = './pages/contentedit/contentedit.wxml';
+  const compiled = spawnSync(wxmlCompiler, [file, './components/content-presentation/content-presentation.wxml'], {
+    cwd: path.dirname(root), encoding: 'utf8', timeout: 10000, maxBuffer: 4 * 1024 * 1024,
+  });
+  assert.equal(compiled.status, 0, compiled.stderr);
+  const context = { window: {}, console };
+  vm.runInNewContext(compiled.stdout, context);
+  const nodes = node => node && typeof node === 'object' ? [node, ...(node.children || []).flatMap(nodes)] : [];
+  const initialTags = ['庭院 设计', '一', '二', '三', '四', '五', '六', '七', '八'];
+  const media = [{ media_id: 'imported-media', kind: 'video' }];
+  let content = {
+    content_id: 'imported-draft', revision: 1, version: 0, status: 'draft', rights: 'authorized',
+    owner_id: 'owner-a', title: '视频样本标题', body_format: 'article_v2', tags: initialTags, presentation: 'video', media,
+    body: JSON.stringify({ schema: 1, blocks: [{ kind: 'video', media_id: 'imported-media' }] }),
+  };
+  const api = {
+    workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['owner-a'] }),
+    getContent: async () => content,
+    listWorkbenchMedia: async () => ({ items: media }),
+    saveContent: async (input, id) => {
+      assert.equal(id, 'imported-draft');
+      content = { ...content, ...JSON.parse(JSON.stringify(input)), revision: 2 };
+      return content;
+    },
+  };
+  const reopen = async () => {
+    const { page } = loadEditor(api);
+    page.onLoad({ id: 'imported-draft' });
+    await page.load();
+    page.toggleSettings();
+    return page;
+  };
+  const settings = page => {
+    const tree = context.$gwx(file)({ ...page.data, __profileAccessMounted: true });
+    return nodes(nodes(tree).find(node => node.attr?.class === 'settings-card'));
+  };
+  const page = await reopen();
+  const sharedInput = settings(page).find(node => node.attr?.bindinput === 'setTags');
+  if (sharedInput) {
+    page[sharedInput.attr.bindinput]({ detail: { value: sharedInput.attr.value + ' 新话题' } });
+  } else {
+    const open = settings(page).find(node => node.attr?.bindtap === 'openGalleryTagInput');
+    assert.ok(open, 'video settings exposes the tag add control');
+    page[open.attr.bindtap]();
+    const input = settings(page).find(node => node.attr?.bindconfirm === 'addGalleryTag');
+    assert.ok(input, 'video settings renders the single-tag input');
+    const event = { detail: { value: '新话题' } };
+    page[input.attr.bindinput](event);
+    page[input.attr.bindconfirm](event);
+  }
+  await page.saveDraft();
+  const expected = [...initialTags, '新话题'];
+  assert.equal(content.revision, 2);
+  assert.deepEqual(content.tags, expected);
+  page.onUnload();
+  const next = await reopen();
+  assert.deepEqual(Array.from(next.data.galleryTags), expected);
+  assert.equal(settings(next).some(node => node.attr?.bindtap === 'openGalleryTagInput'), false, 'full list protects retained tags');
+});
+
 test('editor exposes separate draft, preview, publish and published-reader actions', async () => {
   let saves = 0;
   let previews = 0;
@@ -1219,6 +1331,206 @@ test('retry waits for an available download slot when both slots are occupied', 
   pending.get('image-c')('/tmp/c.jpg');
   await thirdDownload;
   assert.equal(page.data.galleryImagePreview.images[0].path, '/tmp/a.jpg');
+});
+
+async function openImportedGallery(count = 3, apiOverrides = {}, noteID = 'fixture-note') {
+  const ids = Array.isArray(count) ? count : ['fixture-image-1', 'fixture-image-2', 'fixture-image-3'].slice(0, count);
+  const media = Array.from(new Set(ids)).reverse().map(media_id => ({ media_id, kind: 'image', width: 300, height: 400 }));
+  let stored = {
+    content_id: noteID, owner_id: 'fixture-owner', revision: 1, version: 0, status: 'draft',
+    title: '编号图片测试', body_format: 'article_v2', rights: 'authorized', source_url: 'https://example.invalid/fixture-note', media,
+    cover: media.find(asset => asset.media_id === ids[0]),
+    body: JSON.stringify({ schema: 1, presentation: 'gallery', blocks: ids.map(media_id => ({ kind: 'image', media_id })) }),
+  };
+  const runtime = loadEditor({
+    workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['fixture-owner'] }),
+    getContent: async id => { assert.equal(id, noteID); return stored; },
+    listWorkbenchMedia: async () => ({ items: media }),
+    downloadWorkbenchCover: async id => `/tmp/thumb-${id}.png`,
+    downloadWorkbenchMedia: async id => `/tmp/${id}.png`,
+    saveContent: async draft => {
+      stored = { ...stored, ...draft, revision: stored.revision + 1 };
+      return stored;
+    },
+    previewContent: async () => ({ preview_token: 'fixture-preview', content: stored }),
+    ...apiOverrides,
+  });
+  runtime.page.onLoad({ id: noteID });
+  await runtime.page.load();
+  await new Promise(resolve => setImmediate(resolve));
+  return { ...runtime, ids, stored: () => stored };
+}
+
+const galleryTap = (mediaId, occurrence = {}) => ({ currentTarget: { dataset: { mediaId, ...occurrence } } });
+const galleryChange = current => ({ detail: { current, source: 'touch' } });
+
+test('imported gallery preview keeps every photo swipeable when only thumbnails are loaded', async () => {
+  const { page, ids } = await openImportedGallery();
+  assert.deepEqual(Array.from(page.data.imageBlocks, image => image.media_id), ids);
+  assert.ok(page.data.imageBlocks.every(image => image.asset.thumbnail_path && !image.asset.local_path));
+
+  await page.openGalleryImage(galleryTap(ids[0]));
+  assert.equal(page.data.galleryImagePreview.images.length, 3, 'tapping the first thumbnail must allow swiping to all three imported images');
+  assert.deepEqual(Array.from(page.data.galleryImagePreview.images, image => image.mediaID), ids);
+  assert.equal(page.data.galleryImagePreview.index, 0);
+  assert.equal(page.data.galleryImagePreview.images[0].path, '/tmp/fixture-image-1.png');
+  page.closeGalleryImagePreview();
+
+  await page.openGalleryImage(galleryTap(ids[1]));
+  assert.equal(page.data.galleryImagePreview.index, 1);
+  await page.onGalleryPreviewChange(galleryChange(2));
+  assert.equal(page.data.galleryImagePreview.images[2].path, '/tmp/fixture-image-3.png');
+  await page.onGalleryPreviewChange(galleryChange(0));
+  assert.equal(page.data.galleryImagePreview.index, 0, 'last to first');
+  await page.onGalleryPreviewChange(galleryChange(2));
+  assert.equal(page.data.galleryImagePreview.index, 2, 'first to last');
+  assert.equal(page.data.preview, null, 'editor thumbnails do not save or open the publishing preview');
+});
+
+test('imported gallery opens repeated photos from the tapped position in editor and inline preview', async () => {
+  const ids = ['fixture-image-1', 'fixture-image-2', 'fixture-image-1'];
+  const { page } = await openImportedGallery(ids);
+  assert.deepEqual(Array.from(page.data.imageBlocks, image => image.media_id), ids);
+  await page.openGalleryImage(galleryTap(ids[2], { index: 2 }));
+  assert.equal(page.data.galleryImagePreview.index, 2, 'the third thumbnail must start on the second occurrence of the source');
+  assert.equal(new Set(page.data.galleryImagePreview.images.map(image => image.key)).size, 3, 'fullscreen carousel is keyed by position, not source id');
+  assert.deepEqual(Array.from(page.data.galleryImagePreview.images, image => image.mediaID), ids);
+  page.handleBack();
+
+  await page.saveAndPreview();
+  page.onContentGalleryChange(galleryChange(2));
+  const inline = page.data.presentationView;
+  assert.equal(new Set(inline.media.map(image => image.errorKey)).size, 3, 'each reference carries its own event identity');
+  await page.openImage(galleryTap(ids[2], { errorKey: inline.media[2].errorKey }));
+  assert.equal(page.data.galleryImagePreview.index, 2);
+  page.handleBack();
+  assert.equal(page.data.presentationView.galleryIndex, 2);
+
+  const template = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
+  assert.match(template, /wx:for="\{\{imageBlocks\}\}" wx:key="blockIndex"/);
+  assert.match(template, /class="gallery-image-button"[^>]*data-index="\{\{index\}\}"[^>]*bindtap="openGalleryImage"/);
+  assert.match(template, /wx:for="\{\{galleryImagePreview.images\}\}" wx:key="key"/);
+});
+
+test('a recovered original forwards to the inline preview at the same position', async () => {
+  let secondAttempts = 0;
+  const { page, ids } = await openImportedGallery(3, {
+    downloadWorkbenchMedia: async id => {
+      if (id === 'fixture-image-2' && ++secondAttempts < 3) {
+        throw Object.assign(new Error('fixture timeout or expired original'), { statusCode: secondAttempts === 1 ? 504 : 410 });
+      }
+      if (id === 'fixture-image-3') throw new Error('fixture unrelated timeout');
+      return `/tmp/fresh-${id}.png`;
+    },
+  });
+  await page.saveAndPreview();
+  const second = () => page.data.presentationView.media[1];
+  const third = () => page.data.presentationView.media[2];
+  assert.equal(second().url, '');
+  assert.ok(page.data.presentationMediaErrors[second().errorKey]);
+  await page.openImage(galleryTap(ids[0]));
+  await page.onGalleryPreviewChange(galleryChange(1));
+  assert.equal(page.data.galleryImagePreview.images[1].status, 'error');
+  await page.retryGalleryPreviewImage();
+  assert.equal(page.data.galleryImagePreview.images[1].path, '/tmp/fresh-fixture-image-2.png');
+  page.handleBack();
+  assert.equal(page.data.presentationView.galleryIndex, 1);
+  assert.equal(second().url, '/tmp/fresh-fixture-image-2.png');
+  assert.equal(page.data.presentationMediaErrors[second().errorKey], undefined);
+  assert.ok(page.data.presentationMediaErrors[third().errorKey]);
+  assert.equal(page.data.previewBlocks[1].asset.local_path, second().url);
+});
+
+test('late originals stay ignored after switching notes and reopening a failed preview', async () => {
+  for (const expired of [false, true]) {
+    let finish;
+    let attempts = 0;
+    const { page, ids } = await openImportedGallery(3, {
+      downloadWorkbenchMedia: async id => {
+        if (id !== 'fixture-image-2') return `/tmp/${id}.png`;
+        if (++attempts === 2) return new Promise((resolve, reject) => {
+          finish = () => expired ? reject(Object.assign(new Error('fixture stale response'), { statusCode: 403 })) : resolve('/tmp/previous-note.png');
+        });
+        throw new Error('fixture initial timeout');
+      },
+    });
+    await page.saveAndPreview();
+    const stale = page.openImage(galleryTap(ids[1]));
+    page.onHide();
+    const other = (await openImportedGallery(3, {
+      downloadWorkbenchMedia: async id => `/tmp/other-note-${id}.png`,
+    }, 'fixture-other-note')).page;
+    await other.saveAndPreview();
+    await other.openImage(galleryTap(ids[1]));
+    assert.equal(other.data.galleryImagePreview.images[1].path, '/tmp/other-note-fixture-image-2.png');
+    other.handleBack();
+    await page.checkWorkbenchAuthorization(page._epoch);
+    await page.openImage(galleryTap(ids[1]));
+    assert.equal(page.data.galleryImagePreview.images[1].status, 'error');
+    finish();
+    await stale;
+    page.handleBack();
+    assert.equal(other.data.presentationView.media[1].url, '/tmp/other-note-fixture-image-2.png');
+    assert.equal(page.data.presentationView.media[1].url, '');
+    assert.equal(page.data.presentationView.galleryIndex, 1);
+    assert.equal(page.data.authorization.allowed, true);
+    assert.ok(page.data.presentationMediaErrors[page.data.presentationView.media[1].errorKey]);
+  }
+});
+
+test('returning from fullscreen keeps the inline slide and wraps only with several photos', async () => {
+  const { page, ids, stored } = await openImportedGallery();
+  await page.saveAndPreview();
+  const preview = () => page.data.presentationView;
+  assert.deepEqual(Array.from(preview().media, image => image.media_id), ids);
+  assert.equal(preview().galleryIndex, 0);
+  page.onContentGalleryChange(galleryChange(2));
+  assert.equal(preview().galleryIndex, 2);
+  page.onContentGalleryChange(galleryChange(0));
+  assert.equal(preview().galleryIndex, 0);
+  page.onContentGalleryChange(galleryChange(1));
+
+  await page.openImage(galleryTap(ids[1]));
+  assert.equal(page.data.galleryImagePreview?.index, 1, 'fullscreen starts at the visible inline slide');
+  assert.deepEqual(Array.from(page.data.galleryImagePreview.images, image => image.mediaID), ids);
+  await page.onGalleryPreviewChange(galleryChange(2));
+  page.handleBack();
+  assert.equal(page.data.galleryImagePreview, null);
+  assert.equal(preview().galleryIndex, 2, 'closing fullscreen keeps the last viewed photo in the note');
+
+  const wxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
+  const swipers = wxml.match(/<swiper\s+(?:[^>"]|"[^"]*")*>/g);
+  const checkCircular = (handler, condition) => {
+    const swiper = swipers.find(tag => tag.includes(`bindchange="${handler}"`));
+    assert.ok(swiper?.includes(`circular="{{${condition}}}"`), `${handler} wraps only when more than one slide exists`);
+  };
+  assert.match(wxml, /class="preview studio-preview"[^\n]+galleryCircular: true/);
+  checkCircular('onContentGalleryChange', 'galleryCircular && view.media.length > 1');
+  checkCircular('onGalleryPreviewChange', 'galleryImagePreview.images.length > 1');
+  const saved = stored();
+  assert.deepEqual(JSON.parse(saved.body).blocks.filter(block => block.kind === 'image').map(block => block.media_id), ids);
+  const reopened = loadEditor({
+    workbenchContext: async () => ({ enabled: true, can_manage: true, owners: [saved.owner_id] }),
+    getContent: async () => saved,
+    listWorkbenchMedia: async () => ({ items: saved.media }),
+    downloadWorkbenchCover: async id => `/tmp/thumb-${id}.png`,
+  }).page;
+  reopened.onLoad({ id: saved.content_id });
+  await reopened.load();
+  assert.deepEqual(Array.from(reopened.data.imageBlocks, image => image.media_id), ids);
+});
+
+test('a single-photo imported note still previews exactly one photo', async () => {
+  const { page, ids } = await openImportedGallery(1);
+  await page.saveAndPreview();
+  assert.equal(page.data.presentationView.media.length, 1);
+  await page.openImage(galleryTap(ids[0]));
+  const gallery = page.data.galleryImagePreview;
+  assert.equal(gallery?.images.length, 1);
+  assert.equal(gallery.index, 0);
+  assert.equal(gallery.images[0].path, '/tmp/fixture-image-1.png');
+  page.onGalleryPreviewChange(galleryChange(1));
+  assert.equal(page.data.galleryImagePreview.index, 0);
 });
 
 test('a pending original download cannot update a different account or a closed viewer', async () => {

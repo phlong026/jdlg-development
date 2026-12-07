@@ -44,10 +44,10 @@
       <scroll-view wx:if="{{imageBlocks.length || !serverReadOnly}}" scroll-x enhanced show-scrollbar="{{false}}" scroll-left="{{galleryScrollLeft}}"
        bindscroll="galleryDragScroll" bindtouchmove="moveGalleryDrag" bindtouchend="finishGalleryDrag" bindtouchcancel="cancelGalleryDrag" class="gallery-thumbs">
        <view class="{{galleryUploadSlots.length ? 'gallery-thumb-row gallery-upload-grid' : 'gallery-thumb-row'}}">
-        <view wx:for="{{imageBlocks}}" wx:key="media_id"
+        <view wx:for="{{imageBlocks}}" wx:key="blockIndex"
          class="gallery-thumb {{cover_media_id === item.media_id ? 'is-cover' : ''}} {{index === galleryDragFrom ? 'gallery-dragging' : galleryDragFrom >= 0 ? 'gallery-reordering' : ''}}"
          style="{{galleryDragFrom >= 0 ? 'transform: translateX(' + (index === galleryDragFrom ? galleryDragOffset : galleryShifts[index] || 0) + 'px);' : ''}}">
-         <button class="gallery-image-button" data-media-id="{{item.media_id}}" bindtouchstart="startGalleryTouch"
+         <button class="gallery-image-button" data-media-id="{{item.media_id}}" data-index="{{index}}" bindtouchstart="startGalleryTouch"
           bindtap="openGalleryImage" bindlongpress="beginGalleryDrag" aria-label="查看第{{index + 1}}张图片">
           <image wx:if="{{item.asset && (item.asset.thumbnail_path || item.asset.local_path)}}" src="{{item.asset.thumbnail_path || item.asset.local_path}}" mode="aspectFill" />
           <view wx:else class="gallery-thumb-placeholder"><mini-icon name="image" size="34rpx" color="#918477" /></view>
@@ -94,16 +94,7 @@
       </block>
       <view wx:if="{{mediaUploadMessage}}" class="gallery-upload-status" role="status">{{mediaUploadMessage}}</view>
       <view class="editor-copy-group gallery-copy-group"><view class="editor-title-row"><input class="title-input" value="{{title}}" maxlength="80" data-field="title" bindinput="setField" placeholder="添加标题" aria-label="图文标题" bindkeyboardheightchange="onEditorKeyboardHeight" /><button wx:if="{{!layoutReadOnly && !serverReadOnly}}" class="text-action ai-action" bindtap="openAIWriting" data-target="title" disabled="{{busy || aiInlineStreaming}}">AI写标题</button></view><template is="editor-ai-suggestion" data="{{field: 'title', aiWritingTarget, aiInlineError, aiInlineNotice, aiSuggestion}}" /><view class="intro-field"><textarea class="compact-intro gallery-body-input" value="{{postText}}" bindinput="editPostText" cursor-spacing="24" disable-default-padding maxlength="-1" placeholder="写点介绍（选填）" aria-label="图文正文" bindkeyboardheightchange="onEditorKeyboardHeight" /></view><button class="text-action ai-action" bindtap="openAIWriting" data-target="body" disabled="{{busy || aiInlineStreaming}}" loading="{{aiInlineStreaming && aiWritingTarget === 'body'}}"><mini-icon name="edit" size="28rpx" color="#806345" /><text>{{aiInlineStreaming && aiWritingTarget === 'body' ? '生成中' : 'AI写正文'}}</text></button><template is="editor-ai-suggestion" data="{{field: 'body', aiWritingTarget, aiInlineError, aiInlineNotice, aiSuggestion}}" /><view wx:if="{{!aiWritingTarget && (aiInlineError || aiInlineCanRestore || (aiInlineNotice && aiInlineNotice !== 'AI 正在生成介绍…'))}}" class="inline-ai-feedback" role="status"><text wx:if="{{aiInlineError}}" class="inline-ai-error">{{aiInlineError}}</text><text wx:elif="{{aiInlineNotice && aiInlineNotice !== 'AI 正在生成介绍…' && !(aiInlineNotice === '已生成' && aiInlineCanRestore)}}">{{aiInlineNotice}}</text><button wx:if="{{aiInlineCanRestore}}" class="text-action" bindtap="restoreInlineAIOriginal">恢复原介绍</button></view></view>
-      <view class="field gallery-tags-field">
-       <view wx:for="{{galleryTags}}" wx:key="*this" class="gallery-tag">
-        <text># {{item}}</text><button wx:if="{{!serverReadOnly}}" class="gallery-tag-remove" data-index="{{index}}" bindtap="removeGalleryTag" aria-label="删除标签{{item}}">×</button>
-       </view>
-       <view wx:if="{{galleryTagInputOpen && !serverReadOnly}}" class="gallery-tag-editor">
-        <input value="{{galleryTagDraft}}" focus="{{true}}" bindinput="editGalleryTag" bindconfirm="addGalleryTag" maxlength="64" confirm-type="done" placeholder="输入一个标签" aria-label="标签名称" bindkeyboardheightchange="onEditorKeyboardHeight" />
-        <button class="gallery-tag-confirm" bindtap="addGalleryTag">完成</button>
-       </view>
-       <button wx:elif="{{!serverReadOnly && (!galleryTags || galleryTags.length < 10)}}" class="gallery-tag-add" bindtap="openGalleryTagInput" aria-label="添加标签">＋ 添加标签</button>
-      </view>
+      <template is="editor-note-tags" data="{{galleryTags, galleryTagInputOpen, galleryTagDraft, serverReadOnly}}" />
       <view wx:if="{{id}}" class="gallery-note-actions">
        <button wx:if="{{status === 'published' && version > 0}}" class="text-action" bindtap="openPublished" disabled="{{busy || aiInlineStreaming}}">分享已发布笔记</button>
        <template is="editor-management-actions" data="{{id, version, status, pinned, serverReadOnly, busy, aiInlineStreaming, aiInlineConflict}}" />
@@ -175,7 +166,8 @@
         <label class="field"><text class="field-label">来源说明</text><input value="{{source_note}}" data-field="source_note" bindinput="setField" bindkeyboardheightchange="onEditorKeyboardHeight" /></label>
         <label class="field"><text class="field-label">原文链接</text><input value="{{source_url}}" data-field="source_url" bindinput="setField" bindkeyboardheightchange="onEditorKeyboardHeight" /></label>
        </block>
-       <label class="field"><text class="field-label">标签</text><input value="{{tagsText}}" bindinput="setTags" maxlength="200" placeholder="空格分隔，最多10个" bindkeyboardheightchange="onEditorKeyboardHeight" /></label>
+       <block wx:if="{{presentation === 'video'}}"><text class="field-label">标签</text><template is="editor-note-tags" data="{{galleryTags, galleryTagInputOpen, galleryTagDraft, serverReadOnly}}" /></block>
+       <label wx:else class="field"><text class="field-label">标签</text><input value="{{tagsText}}" bindinput="setTags" maxlength="200" placeholder="空格分隔，最多10个" bindkeyboardheightchange="onEditorKeyboardHeight" /></label>
       </block>
      </view>
      <block wx:if="{{presentation === 'video' && videoOptionsPanel}}">
@@ -206,7 +198,7 @@
      </block>
      <block wx:if="{{mediaExpanded}}"><view class="section-heading"><text class="section-title">素材管理</text><button class="plain-action" bindtap="chooseDocument">上传文档</button></view><text class="muted">可选择 PDF、无宏 DOCX 或 PPTX，单份不超过 20MB。旧版 DOC、PPT 请先另存为新版格式。</text><view wx:for="{{media}}" wx:key="media_id" class="panel media-row"><image wx:if="{{item.kind === 'image' && item.local_path}}" src="{{item.local_path}}" mode="aspectFit" /><video wx:elif="{{item.kind === 'video' && item.local_path}}" src="{{item.local_path}}" controls /><view class="media-info"><text>{{item.title || (item.kind === 'image' ? '图片' : '视频')}}</text></view><view class="actions"><button wx:if="{{!item.local_path}}" data-index="{{index}}" bindtap="previewMedia">预览</button><button data-index="{{index}}" bindtap="addMediaBlock">加入正文</button><button wx:if="{{item.kind === 'image'}}" data-index="{{index}}" bindtap="setCover">设为封面</button></view></view><view wx:for="{{documentCandidates}}" wx:key="media_id" class="panel media-info"><text>{{item.title || '待归档文档'}}</text><button class="text-action" data-index="{{index}}" bindtap="archiveDocument">保存文档</button></view></block>
     </block>
-    <view wx:if="{{preview}}" class="preview studio-preview"><template is="content-presentation" data="{{view: presentationView, tracking: false, mediaErrors: presentationMediaErrors, videoStarted: videoStarted}}"/></view>
+    <view wx:if="{{preview}}" class="preview studio-preview"><template is="content-presentation" data="{{view: presentationView, tracking: false, mediaErrors: presentationMediaErrors, videoStarted: videoStarted, galleryCircular: true}}"/></view>
     <view wx:if="{{keyboardHeight === 0}}" class="editor-actions {{presentation === 'gallery' && !preview ? 'gallery-footer' : ''}}"><block wx:if="{{preview}}"><button class="secondary" bindtap="returnToEdit" disabled="{{busy || aiInlineStreaming}}">返回编辑</button><button class="primary publish-button" bindtap="publish" loading="{{busy}}" disabled="{{busy || aiInlineStreaming || aiInlineConflict || (presentation === 'video' && videoCoverAutoLoading)}}">发布</button></block><block wx:else><button wx:if="{{presentation === 'gallery'}}" class="gallery-preview-button" bindtap="saveAndPreview" disabled="{{busy || aiInlineStreaming || aiInlineConflict}}">预览笔记</button><button class="secondary" bindtap="saveDraft" loading="{{busy}}" disabled="{{busy || aiInlineStreaming || aiInlineConflict || (presentation === 'video' && videoCoverAutoLoading)}}">保存草稿</button><button class="primary publish-button" bindtap="publish" loading="{{busy}}" disabled="{{busy || aiInlineStreaming || aiInlineConflict || (presentation === 'video' && videoCoverAutoLoading)}}">发布</button></block></view>
    </block>
   </block>
@@ -220,8 +212,8 @@
    <navigation-bar title="{{(galleryImagePreview.index + 1) + ' / ' + galleryImagePreview.images.length}}"
     back="{{true}}" custom-back="{{true}}" bind:back="closeGalleryImagePreview" color="#fff" background="#000" />
   </view>
-  <swiper current="{{galleryImagePreview.index}}" bindchange="onGalleryPreviewChange">
-   <swiper-item wx:for="{{galleryImagePreview.images}}" wx:key="mediaID">
+  <swiper current="{{galleryImagePreview.index}}" bindchange="onGalleryPreviewChange" circular="{{galleryImagePreview.images.length > 1}}">
+   <swiper-item wx:for="{{galleryImagePreview.images}}" wx:key="key">
     <image wx:if="{{item.status === 'ready' && index >= galleryImagePreview.index - 1 && index <= galleryImagePreview.index + 1}}"
      src="{{item.path}}" mode="aspectFit" data-index="{{index}}" data-path="{{item.path}}" binderror="galleryPreviewImageError"
      aria-label="第{{index + 1}}张图片" />
@@ -306,12 +298,25 @@
  </view>
 </template>
 
+<template name="editor-note-tags">
+ <view class="field gallery-tags-field">
+  <view wx:for="{{galleryTags}}" wx:key="*this" class="gallery-tag">
+   <text># {{item}}</text><button wx:if="{{!serverReadOnly}}" class="gallery-tag-remove" data-index="{{index}}" bindtap="removeGalleryTag" aria-label="删除标签{{item}}">×</button>
+  </view>
+  <view wx:if="{{galleryTagInputOpen && !serverReadOnly}}" class="gallery-tag-editor">
+   <input value="{{galleryTagDraft}}" focus="{{true}}" bindinput="editGalleryTag" bindconfirm="addGalleryTag" maxlength="64" confirm-type="done" placeholder="输入一个标签" aria-label="标签名称" bindkeyboardheightchange="onEditorKeyboardHeight" />
+   <button class="gallery-tag-confirm" bindtap="addGalleryTag">完成</button>
+  </view>
+  <button wx:elif="{{!serverReadOnly && (!galleryTags || galleryTags.length < 10)}}" class="gallery-tag-add" bindtap="openGalleryTagInput" aria-label="添加标签">＋ 添加标签</button>
+ </view>
+</template>
+
 <!-- content-presentation:generated:start -->
 <template name="content-presentation">
  <view class="content-presentation content-presentation-{{view.kind}}">
   <block wx:if="{{view.kind === 'gallery'}}">
    <view class="presentation-media presentation-gallery" style="height:{{view.galleryHeight}}px">
-    <swiper current="{{view.galleryIndex}}" style="height:{{view.galleryHeight}}px" data-tracking="{{tracking}}" bindchange="onContentGalleryChange">
+    <swiper current="{{view.galleryIndex}}" style="height:{{view.galleryHeight}}px" data-tracking="{{tracking}}" bindchange="onContentGalleryChange" circular="{{galleryCircular && view.media.length > 1}}">
      <swiper-item wx:for="{{view.media}}" wx:key="key">
       <view class="presentation-gallery-slide">
        <image wx:if="{{!readerGallery || item.reader_url}}" class="presentation-gallery-image" src="{{readerGallery ? item.reader_url : item.url}}" mode="aspectFill" lazy-load="{{true}}" aria-label="{{item.caption || view.title}}" data-media-id="{{item.media_id}}" data-gallery-index="{{index}}" data-gallery-source="{{readerGallery ? 'preview' : 'original'}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindtap="openImage" bindload="onContentVideoMetadata" binderror="mediaError" />

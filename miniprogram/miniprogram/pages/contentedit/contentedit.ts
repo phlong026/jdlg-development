@@ -197,6 +197,8 @@ function presentationSourceMedia(view) {
   const items = (view && view.media || []).concat(view && view.blocks || []).filter(item => item && ['image', 'video'].includes(item.kind));
   return mergeAssets(items.map(item => ({
     ...item,
+    // The gallery rebuild assigns error keys to each reference, not each source.
+    ...(view.kind === 'gallery' ? { errorKey: undefined } : {}),
     width: Number(item.intrinsicWidth) || Number(item.width) || 0,
     height: Number(item.intrinsicHeight) || Number(item.height) || 0,
   })));
@@ -261,7 +263,7 @@ Page({
       this._previewLayoutMedia = null;
       this.resetVideoCoverFrames(true);
       this.cancelGalleryDrag();
-      this.closeGalleryImagePreview();
+      this.closeGalleryImagePreview(false);
       this.closeEditorVideo();
       this._galleryBatch = null;
       this.setData({ galleryScrollLeft: 0, galleryUploadSlots: [], galleryTags: [], galleryTagDraft: '', galleryTagInputOpen: false, tagsText: '' });
@@ -285,8 +287,8 @@ Page({
       void this.checkWorkbenchAuthorization(epoch).then(allowed => { if (allowed && this.current(epoch)) return this.resumeMediaPreviews(epoch); });
     }
   },
-  onHide() { this.setData({ authorizationLoading: true, keyboardHeight: 0 }); this._authorizationRequest = (this._authorizationRequest || 0) + 1; this.cancelGalleryDrag(); this.closeGalleryImagePreview(); this.closeEditorVideo(); this.invalidateInlineSocialAI({ restore: true, clearOriginal: !!this._inlineAIActive, notice: '' }); this.pauseLayoutVideos(); },
-  onUnload() { this._unloaded = true; this.resetVideoCoverFrames(true); this.cancelGalleryDrag(); this.closeGalleryImagePreview(); this.closeEditorVideo(); this.invalidateInlineSocialAI({ write: false, clearOriginal: true }); this._contentPublishActive = null; this._epoch = (this._epoch || 0) + 1; this.pauseLayoutVideos(); },
+  onHide() { this.setData({ authorizationLoading: true, keyboardHeight: 0 }); this._authorizationRequest = (this._authorizationRequest || 0) + 1; this.cancelGalleryDrag(); this.closeGalleryImagePreview(false); this.closeEditorVideo(); this.invalidateInlineSocialAI({ restore: true, clearOriginal: !!this._inlineAIActive, notice: '' }); this.pauseLayoutVideos(); },
+  onUnload() { this._unloaded = true; this.resetVideoCoverFrames(true); this.cancelGalleryDrag(); this.closeGalleryImagePreview(false); this.closeEditorVideo(); this.invalidateInlineSocialAI({ write: false, clearOriginal: true }); this._contentPublishActive = null; this._epoch = (this._epoch || 0) + 1; this.pauseLayoutVideos(); },
   current(epoch) { return epoch === this._epoch && this._token === String(wx.getStorageSync('token') || ''); },
   goLogin() { wx.navigateTo({ url: '/pages/login/login' }); },
   retry() { const epoch = this._epoch = (this._epoch || 0) + 1; return this._loaded ? this.checkWorkbenchAuthorization(epoch) : this.load(epoch); },
@@ -456,15 +458,19 @@ Page({
   openGalleryImage(event) {
     if (this._galleryLongPressed) { this._galleryLongPressed = false; return; }
     if (this.data.preview || this.data.presentation !== 'gallery') return;
-    const mediaID = String(event.currentTarget.dataset.mediaId || '');
-    const index = this.data.imageBlocks.findIndex(block => block.media_id === mediaID);
-    if (index < 0) return;
-    return this.openGalleryPreview(this.data.imageBlocks.map(block => ({ mediaID: block.media_id, path: block.asset?.local_path || '' })), index);
+    const dataset = event.currentTarget.dataset;
+    const mediaID = String(dataset.mediaId || '');
+    const index = Number(dataset.index);
+    const images = this.data.imageBlocks;
+    // 同一素材可能被正文引用多次（A/B/A），缩略图透传的位置优先于按素材反查。
+    const selected = Number.isInteger(index) && images[index] && images[index].media_id === mediaID ? index : images.findIndex(block => block.media_id === mediaID);
+    if (selected < 0) return;
+    return this.openGalleryPreview(images.map(block => ({ mediaID: block.media_id, path: block.asset?.local_path || '' })), selected);
   },
   galleryPreviewSlots(images) {
-    return images.map(image => {
+    return images.map((image, key) => {
       const path = String(image && image.path || '');
-      return { mediaID: String(image && image.mediaID || ''), path, status: path ? 'ready' : 'idle' };
+      return { key, mediaID: String(image && image.mediaID || ''), path, status: path ? 'ready' : 'idle' };
     });
   },
   openGalleryPreview(images, index) {
@@ -473,13 +479,13 @@ Page({
       || !this.sameSaveAccount(token) || this.data.galleryImagePreview) return false;
     const slots = this.galleryPreviewSlots(images);
     if (!slots.length || !Number.isInteger(index) || index < 0 || index >= slots.length) return false;
-    this._galleryImageSession = { token, epoch: this._epoch, id: this.data.id, owner: this.data.owner_id, pending: 0 };
+    this._galleryImageSession = { token, epoch: this._epoch, id: this.data.id, owner: this.data.owner_id, preview: this.data.preview, pending: 0 };
     this.setData({ galleryImagePreview: { index, images: slots }, keyboardHeight: 0 });
     return this.loadGalleryPreviewImage(index);
   },
   galleryImagePreviewCurrent(session) {
     return this._galleryImageSession === session && this.current(session.epoch) && this.sameSaveAccount(session.token)
-      && session.id === this.data.id && session.owner === this.data.owner_id
+      && session.id === this.data.id && session.owner === this.data.owner_id && session.preview === this.data.preview
       && !this.data.denied && !this.data.loginRequired && this.data.context?.can_manage !== false && !!this.data.galleryImagePreview;
   },
   onGalleryPreviewChange(event) {
@@ -492,7 +498,7 @@ Page({
   updateGalleryPreviewImage(index, path, status) {
     const preview = this.data.galleryImagePreview;
     const images = preview.images.slice();
-    images[index] = { ...images[index], path, status };
+    images[index] = { ...images[index], path, status, recovered: status === 'ready' };
     this.setData({ galleryImagePreview: { ...preview, images } });
   },
   async loadGalleryPreviewImage(index) {
@@ -506,7 +512,8 @@ Page({
       const path = await api.downloadWorkbenchMedia(photo.mediaID);
       if (!this.galleryImagePreviewCurrent(session)) return;
       this.updateGalleryPreviewImage(index, path, path ? 'ready' : 'error');
-      if (path) {
+      // 页内预览打开的全屏不直接改写编辑素材表；恢复交给 restoreInlineGallery。
+      if (path && !session.preview) {
         const media = this.data.media.map(asset => asset.media_id === photo.mediaID
           ? { ...asset, local_path: path, preview_error: '' } : asset);
         this.setData({ media, ...blockViews(this.data.blocks, media) });
@@ -514,7 +521,7 @@ Page({
     } catch (error) {
       if (this.galleryImagePreviewCurrent(session)) {
         if ([401, 403].includes(Number(error?.statusCode))) {
-          this.closeGalleryImagePreview();
+          this.closeGalleryImagePreview(false);
           this.handleAuthorizationFailure(error);
           wx.showToast({ title: error.message || '图片不可访问', icon: 'none' });
         } else {
@@ -546,9 +553,32 @@ Page({
     this.updateGalleryPreviewImage(preview.index, '', 'idle');
     return this.loadGalleryPreviewImage(preview.index);
   },
-  closeGalleryImagePreview() {
+  closeGalleryImagePreview(restoreInline = true) {
+    const session = this._galleryImageSession;
+    const preview = this.data.galleryImagePreview;
+    const restore = restoreInline && session?.preview && this.galleryImagePreviewCurrent(session);
     this._galleryImageSession = null;
-    if (this.data.galleryImagePreview && !this._unloaded) this.setData({ galleryImagePreview: null });
+    if (!preview || this._unloaded) return;
+    this.setData({ galleryImagePreview: null });
+    if (restore) this.restoreInlineGallery(preview);
+  },
+  restoreInlineGallery(preview) {
+    const recovered = new Map(preview.images.filter(image => image.recovered).map(image => [image.mediaID, image.path]));
+    if (!recovered.size) return this.onContentGalleryChange({ detail: { current: preview.index } });
+
+    const withRecoveredPath = asset => {
+      const path = recovered.get(asset.media_id);
+      return path ? { ...asset, local_path: path, url: path, preview_error: '' } : asset;
+    };
+    const previewBlocks = this.data.previewBlocks.map(block => recovered.has(block.media_id)
+      ? { ...block, asset: withRecoveredPath(block.asset || { media_id: block.media_id, kind: block.kind }) } : block);
+    const previewCover = this.data.previewCover && withRecoveredPath(this.data.previewCover);
+    const view = this.data.presentationView;
+    const presentationMediaErrors = { ...this.data.presentationMediaErrors };
+    for (const image of view.media) {
+      if (recovered.has(image.media_id)) delete presentationMediaErrors[image.errorKey];
+    }
+    this.rebuildPreviewPresentation(presentationSourceMedia(view).map(withRecoveredPath), preview.index, { previewBlocks, previewCover, presentationMediaErrors });
   },
   // 图片条拖动排序的通用部分在 utils/gallery-strip.js，这里只接上本页的数据和校验。
   galleryStripItems() { return this.data.imageBlocks; },
@@ -2042,7 +2072,7 @@ Page({
     const body = preserveLayoutBody(this.data.layoutBody, articleBody(blocks, this.data.presentation, supported, videoFields, incompleteVideo));
     // Match the existing server document limit without truncating text in the input.
     if (Array.from(body).length > 100000) { this.setData({ error: '正文超过可保存长度，请分成多篇内容后保存。当前文字已保留。' }); return null; }
-    const tags = this.data.presentation === 'gallery' && this.data.galleryTags.length ? this.data.galleryTags.slice() : String(this.data.tagsText || '').split(/[\s,，]+/).map(t => t.trim()).filter(Boolean).slice(0, 10);
+    const tags = this.data.presentation !== 'article' && this.data.galleryTags.length ? this.data.galleryTags.slice() : String(this.data.tagsText || '').split(/[\s,，]+/).map(t => t.trim()).filter(Boolean).slice(0, 10);
     return { blocks, draft: { title, body, body_format: 'article_v2', source_url: String(this.data.source_url || '').trim(), source_note: String(this.data.source_note || '').trim(), rights: this.data.rights, owner_id: this.data.owner_id, cover_media_id: this.data.cover_media_id, media_ids: this.data.layoutReadOnly ? this.data.layoutMediaIDs : mediaIDs(blocks), tags, pinned: this.data.pinned, expected_revision: this.data.revision } };
   },
   sameSaveAccount(token) {
@@ -2273,6 +2303,12 @@ Page({
     const dataset = event && event.currentTarget && event.currentTarget.dataset || {};
     const mediaID = String(event && event.detail && event.detail.mediaId || dataset.mediaId || '');
     const view = this.data.presentationView || {};
+    if (this.data.preview && view.kind === 'gallery') {
+      // 页内预览沿用各图片引用的事件标识定位；A/B/A 重复引用从点击的位置打开。
+      const occurrence = view.media.findIndex(item => item.media_id === mediaID && item.errorKey === dataset.errorKey);
+      const index = occurrence >= 0 ? occurrence : view.media.findIndex(item => item.media_id === mediaID);
+      return this.openGalleryPreview(view.media.map(item => ({ mediaID: item.media_id, path: item.url })), index);
+    }
     const images = [];
     const seen = new Set();
     const collectImage = item => {
@@ -2312,14 +2348,14 @@ Page({
     }
     if (mediaID) return this.retryPreviewMedia({ currentTarget: { dataset: { mediaId: mediaID } } });
   },
-  rebuildPreviewPresentation(sourceMedia, galleryIndex) {
+  rebuildPreviewPresentation(sourceMedia, galleryIndex, updates = {}) {
     if (!this.data.preview || !this.data.presentationView) return;
     const windowInfo = wx.getWindowInfo ? wx.getWindowInfo() : { windowWidth: this.editorWidth() + 64 };
     const previewContent = this.data.preview.content || {};
     const presentationContent = this.data.presentationView.poster ? { ...previewContent, cover: { ...(previewContent.cover || {}), url: this.data.presentationView.poster } } : previewContent;
     const media = this.data.previewLayoutReadOnly ? mergeAssets(articlePreviewMedia(this._previewLayoutMedia || []), sourceMedia) : sourceMedia;
     const presentationView = contentPresentation().buildContentPresentation(presentationContent, media, windowInfo, { prefix: 'contentedit-preview', galleryIndex, descriptionExpanded: !!this.data.presentationView.descriptionExpanded });
-    this.setData({ presentationView, presentationMediaErrors: presentationErrors(presentationView, media) });
+    this.setData({ ...updates, presentationView, presentationMediaErrors: { ...updates.presentationMediaErrors, ...presentationErrors(presentationView, media) } });
   },
   onContentGalleryChange(event) {
     if (!this.data.presentationView) return;

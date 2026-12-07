@@ -30,7 +30,7 @@ type importCapabilities struct {
 	Platforms []importPlatformCapability `json:"platforms"`
 }
 
-func registerContentImportHandlers(g *gin.RouterGroup, store contentimport.JobStore, capabilities func(context.Context) importCapabilities) {
+func registerContentImportHandlers(g *gin.RouterGroup, store contentimport.JobStore, svc *tracking.Service, capabilities func(context.Context) importCapabilities) {
 	g.GET("/capabilities", func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")
 		trackingResponse(c, capabilities(c.Request.Context()), nil)
@@ -50,10 +50,42 @@ func registerContentImportHandlers(g *gin.RouterGroup, store contentimport.JobSt
 		c.Next()
 	})
 	scope := func(c *gin.Context) tracking.Scope { return c.MustGet("workbench.scope").(tracking.Scope) }
+	addResultTitles := func(c *gin.Context, items []contentimport.Job) error {
+		refs := make([]tracking.ImportedDraftRef, 0, len(items))
+		for _, item := range items {
+			if item.Status == contentimport.Ready && item.ContentID != "" {
+				refs = append(refs, tracking.ImportedDraftRef{ImportID: item.ID, ContentID: item.ContentID, Owner: item.Owner})
+			}
+		}
+		if len(refs) == 0 {
+			return nil
+		}
+		titles, err := svc.ImportedDraftTitles(c.Request.Context(), scope(c), refs)
+		if err != nil {
+			log.Printf("[content-import] error operation=read_result_titles error_type=%T", err)
+			return err
+		}
+		for i := range items {
+			title, exists := titles[items[i].ID]
+			items[i].ResultTitle = title
+			items[i].TitleMissing = exists && title == ""
+		}
+		return nil
+	}
+	respondJob := func(c *gin.Context, job contentimport.Job, err error) {
+		items := []contentimport.Job{job}
+		if err == nil {
+			err = addResultTitles(c, items)
+		}
+		importResponse(c, items[0], err)
+	}
 	limiter := newTrackingPeerLimiter(10000, 20, time.Now)
 	jobs.GET("", func(c *gin.Context) {
 		s := scope(c)
 		out, err := store.List(c.Request.Context(), s.Actor, s.Owners, 20)
+		if err == nil {
+			err = addResultTitles(c, out)
+		}
 		importResponse(c, gin.H{"items": out}, err)
 	})
 	jobs.POST("", func(c *gin.Context) {
@@ -91,7 +123,7 @@ func registerContentImportHandlers(g *gin.RouterGroup, store contentimport.JobSt
 			return
 		}
 		out, err := store.Submit(c.Request.Context(), contentimport.Request{Tenant: s.Tenant, Actor: s.Actor, Owner: in.Owner, URL: link.URL, Platform: link.Platform, Rights: in.Rights, Key: in.Key})
-		importResponse(c, out, err)
+		respondJob(c, out, err)
 	})
 	ownJob := func(c *gin.Context) (contentimport.Job, error) {
 		s := scope(c)
@@ -101,7 +133,7 @@ func registerContentImportHandlers(g *gin.RouterGroup, store contentimport.JobSt
 		}
 		return out, err
 	}
-	jobs.GET("/:id", func(c *gin.Context) { out, err := ownJob(c); importResponse(c, out, err) })
+	jobs.GET("/:id", func(c *gin.Context) { out, err := ownJob(c); respondJob(c, out, err) })
 	jobs.DELETE("/:id", func(c *gin.Context) {
 		s := scope(c)
 		err := store.DeleteHistory(c.Request.Context(), s.Actor, s.Owners, c.Param("id"))
@@ -260,7 +292,7 @@ func registerContentImports(parent context.Context, v1 *gin.RouterGroup, svc *tr
 		c.Set("workbench.scope", scope)
 		c.Next()
 	})
-	registerContentImportHandlers(g, store, capabilities)
+	registerContentImportHandlers(g, store, svc, capabilities)
 	current := func(ctx context.Context, job contentimport.Job) (tracking.Scope, error) {
 		scope, err := loadMiniTrackingMaterialScope(ctx, users.DB, svc.Config.Tenant, job.Actor)
 		if err == nil && (job.Tenant != scope.Tenant || !scope.Allows(job.Owner) || !capabilities(ctx).Enabled) {
