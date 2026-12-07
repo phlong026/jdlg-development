@@ -285,6 +285,10 @@ func resolveMergedUserIDOn(ctx context.Context, tx *sql.Tx, userID int64) (int64
 		var userType, mergeStatus string
 		var mergedTo sql.NullInt64
 		if err := tx.QueryRowContext(ctx, "SELECT user_type,COALESCE(merge_status,'normal'),merged_to_user_id FROM users WHERE id=? FOR UPDATE", currentUserID).Scan(&userType, &mergeStatus, &mergedTo); err != nil {
+			// 链上的目标账号已经不存在：属于合并状态异常，按既有的「状态异常」处理，不当成数据库故障。
+			if errors.Is(err, sql.ErrNoRows) && currentUserID != userID {
+				return 0, ErrMergedIdentityInvalid
+			}
 			return 0, err
 		}
 		if userType != "miniprogram" {

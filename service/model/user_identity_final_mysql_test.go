@@ -188,6 +188,20 @@ func TestMergedPhoneLoginRejectsCycleAndExcessiveDepth(t *testing.T) {
 			t.Fatalf("err=%v", err)
 		}
 	})
+
+	t.Run("missing target", func(t *testing.T) {
+		db := phoneIdentityTestDB(t)
+		// 合并链指向一个已经不存在的账号：属于合并状态异常，不能当成数据库故障报 500。
+		if _, err := db.Exec("INSERT INTO users(id,username,password,merge_status,merged_to_user_id) VALUES (61,'u61','','merged_source',999)"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec("INSERT INTO user_identities(user_id,identity_type,identity_key,verified_at) VALUES (61,'phone','13800000123',NOW())"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewUserIdentityModel(db).ConfirmPhoneLogin(context.Background(), 61, "13800000123", ""); !errors.Is(err, ErrMergedIdentityInvalid) {
+			t.Fatalf("err=%v, want ErrMergedIdentityInvalid", err)
+		}
+	})
 }
 
 func TestExplicitBindWinsAgainstConcurrentMergedSourceOTP(t *testing.T) {

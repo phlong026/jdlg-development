@@ -1531,7 +1531,14 @@ func RegisterUserDataRoutes(r *gin.RouterGroup, codeSessionModel *model.CodeSess
 				})
 				return
 			}
-			c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "手机号绑定服务暂不可用"})
+			switch {
+			case errors.Is(err, model.ErrPhoneIdentityChanged):
+				c.JSON(http.StatusConflict, gin.H{"code": 40903, "msg": "手机号绑定已发生变化，请重新获取验证码后再试"})
+			case errors.Is(err, model.ErrMergedIdentityCycle), errors.Is(err, model.ErrMergedIdentityDepth), errors.Is(err, model.ErrMergedIdentityInvalid):
+				c.JSON(http.StatusConflict, gin.H{"code": 40904, "msg": "账号合并状态异常，请联系客服处理"})
+			default:
+				c.JSON(http.StatusInternalServerError, gin.H{"code": 500, "msg": "手机号绑定服务暂不可用"})
+			}
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"code": 0, "msg": "绑定成功"})
