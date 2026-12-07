@@ -85,23 +85,30 @@ func (s *Service) MyVisitFeed(ctx context.Context, scope Scope, actor int64, f F
 	}
 	out.Snapshot = Snapshot{AsOf: f.AsOf, Metric: MetricVersion}
 	effective := ownerScope(scope, f.Owner)
+	// 规则先行（有界单读），扫描窗口由它放大；事件扫描跨事务分页（自带预算），
+	// 不进入下面的主只读事务——内存实现的互斥锁不可重入。
+	var rule RuleConfig
+	if e := s.readTransaction(ctx, func(r Repository) error {
+		var e error
+		rule, _, e = activeRule(r, effective, f.AsOf)
+		return e
+	}); e != nil {
+		return out, e
+	}
+	ruleFilter := Filter{Start: f.AsOf.AddDate(0, 0, -rule.WindowDays), End: f.AsOf.Add(1), AsOf: f.AsOf, Owner: f.Owner, ShareCursor: f.ShareCursor}
+	scanFilter := f
+	if ruleFilter.Start.Before(scanFilter.Start) {
+		scanFilter.Start = ruleFilter.Start
+	}
+	if ruleFilter.End.After(scanFilter.End) {
+		scanFilter.End = ruleFilter.End
+	}
+	events, shares, window, feedTruncated, err := s.myShareEventScan(ctx, scope, actor, scanFilter)
+	if err != nil {
+		return out, err
+	}
+	out.EventsTruncated = feedTruncated
 	err = s.readQueryTransaction(ctx, func(r Repository) error {
-		rule, _, ruleErr := activeRule(r, effective, f.AsOf)
-		if ruleErr != nil {
-			return ruleErr
-		}
-		ruleFilter := Filter{Start: f.AsOf.AddDate(0, 0, -rule.WindowDays), End: f.AsOf.Add(1), AsOf: f.AsOf, Owner: f.Owner, ShareCursor: f.ShareCursor}
-		scanFilter := f
-		if ruleFilter.Start.Before(scanFilter.Start) {
-			scanFilter.Start = ruleFilter.Start
-		}
-		if ruleFilter.End.After(scanFilter.End) {
-			scanFilter.End = ruleFilter.End
-		}
-		events, shares, window, err := s.myShareEventScan(ctx, r, scope, actor, scanFilter)
-		if err != nil {
-			return err
-		}
 		display := foldMyVisitorAggregates(events, shares, window, f)
 		rules := foldMyVisitorAggregates(events, shares, window, ruleFilter)
 		out.ShareWindow = window
