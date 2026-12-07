@@ -199,7 +199,7 @@ function consentChoiceState() {
   const choice=currentConsentChoice();
   return {resolved:!!choice,accepted:!!(choice&&choice.accepted===true)};
 }
-let configSequence=0, appliedConfigSequence=0;
+let configSequence=0, appliedConfigSequence=0, configApplied=false;
 function refreshConfig() {
   // 请求序号：迟到的旧响应不得覆盖较新的配置，否则旧 enabled=true 会把已停用重新打开。
   const sequence=(configSequence+=1);
@@ -210,6 +210,7 @@ function refreshConfig() {
     if (value?.enabled !== true || value?.wechat_identity !== true ||
         (config.wechat_identity === true && (config.consent_version !== value.consent_version || config.privacy_notice !== value.privacy_notice))) invalidateWechatIdentity();
     config = value || {enabled:false}; if(config.enabled!==true)entryInvalidation++;
+    configApplied = true;
     const s=getSDK(); if (s) s.configure(config.enabled===true, enabledConsent(), {awaitConsent:true});
     // D6：上次关闭写失败的重放必须先于默认开启，否则会先被默认开启覆盖。
     if (config.enabled === true) replayPendingClose();
@@ -221,6 +222,9 @@ function refreshConfig() {
     if(sequence<appliedConfigSequence)return config;
     appliedConfigSequence=sequence;
     invalidateWechatIdentity();
+    // 回前台重拉失败（切回小程序的瞬间网络常未就绪）时沿用上一次已生效的配置：
+    // 挂起采集会一直停到下次切回前台，这段时间的浏览全部丢失。只有从没拿到过配置才按关闭处理。
+    if (configApplied) return config;
     config={enabled:false,configError:true}; if (sdk) sdk.suspend(); return config;
   });
 }

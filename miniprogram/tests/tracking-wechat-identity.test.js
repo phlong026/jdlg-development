@@ -46,7 +46,7 @@ function runtime({storage={},configuration,identity,token='',scene=1001,fakeTime
     page.onLoad({});page.onShow();page.onReady();
     return page;
   }
-  return{adapter,storage,logins,identities,entries,timers,modals,wx,open};
+  return{adapter,storage,logins,identities,entries,timers,modals,wx,open,app:appDefinition};
 }
 
 test('a signed-out visitor with analytics on exchanges one wx.login code and keys every entry by the handle',async()=>{
@@ -351,4 +351,24 @@ test('business wx.login waits for an already-issued silent exchange and discards
   assert.equal(t.storage[IDENTITY], undefined);
   t.logins[1].success({ code: 'business-code' }); await settle();
   assert.equal(t.identities.length, 1, 'only the original silent code was sent to identity');
+});
+
+test('a config refresh that fails when the app returns to the foreground keeps collection running', async () => {
+  // 切回小程序的瞬间网络常常还没就绪：这时重拉配置失败不能把采集挂起，
+  // 否则要到下一次切回前台才恢复，这段时间的客户浏览全部丢失。身份句柄仍然作废。
+  let online = true;
+  const full = { enabled: true, consent_version: 'notice-v1', privacy_notice: notice, wechat_identity: true };
+  const t = runtime({ configuration: () => { if (!online) throw new Error('network not ready'); return full; } });
+  await settle(); t.logins[0].success({ code: 'wx-code-1' }); await settle();
+  assert.equal(t.storage[IDENTITY].identity, HANDLE);
+  const sdk = t.adapter.getSDK();
+  const suspends = [];
+  const suspend = sdk.suspend.bind(sdk);
+  sdk.suspend = () => { suspends.push(1); return suspend(); };
+  online = false;
+  t.app.onHide(); t.app.onShow({}); await settle();
+  assert.deepEqual(suspends, [], 'a failed refresh on resume must not suspend collection');
+  assert.equal(t.adapter.config().enabled, true);
+  assert.equal(t.adapter.config().configError, undefined);
+  assert.equal(t.storage[IDENTITY], undefined, 'the silent identity handle is still dropped');
 });
