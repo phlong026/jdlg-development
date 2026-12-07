@@ -2321,6 +2321,12 @@ Page({
     this.setData({ tagManagerOpen: true });
   },
   closeTagManager() { this.setData({ tagManagerOpen: false }); },
+  organizationRejected(event) {
+    // 标签管理面板里的接口被登录或授权拒绝：收起面板，交回同一门控（清掉已缓存内容）。
+    const detail = (event && event.detail) || {};
+    this.closeTagManager();
+    this.authorizationFailure({ statusCode: Number(detail.statusCode) || 403, message: String(detail.message || '') });
+  },
   completeTagManager() { this.setData({ tagManagerOpen: false, notice: '标签已更新' }); },
   goContentWorkbench() {
     if (this.drag || this.dragWrite) return;

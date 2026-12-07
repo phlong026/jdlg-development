@@ -2481,3 +2481,18 @@ test('collection foreground scope loss discards old owner cards even when the re
   assert.equal(page.data.ownerChoices[page.data.ownerIndex].owner_id, 'owner-new');
   assert.match(page.data.error, /目录暂时无法加载/);
 });
+
+for (const statusCode of [401, 403]) {
+  test('a rejected tag manager at ' + statusCode + ' hands the denial back to the collections gate', () => {
+    const { page } = pageRuntime({});
+    page.setData({ authorization: { allowed: true }, authorizationLoading: false, tagManagerOpen: true,
+      collections: [{ collection_id: 'root-1', title: '案例', owner_id: 'owner-a', items: [] }] });
+    assert.equal(page.organizationRejected({ detail: { statusCode, message: '机构授权已到期' } }), undefined);
+    assert.equal(page.data.tagManagerOpen, false, '面板收起');
+    // 本页门控按 denied/loginRequired 走（与页面上其它请求点一致），authorization 不清空。
+    assert.equal(page.data.denied, statusCode === 403);
+    assert.equal(page.data.loginRequired, statusCode === 401);
+    assert.equal(page.data.collections.length, 0, '已缓存合集清掉');
+  });
+}
+

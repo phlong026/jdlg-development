@@ -2271,7 +2271,13 @@ for (const statusCode of [401, 403]) {
     assert.equal(page.data.denied, statusCode === 403);
     assert.equal(page.data.loginRequired, statusCode === 401);
     assert.equal(page._galleryBatch, null, '在途批次作废');
+    assert.equal(page.data.galleryUploadSlots.length, 0, '占位槽一并清掉，重试/移除与保存不会被残留槽位挡住');
+    assert.match(page.data.notice, /未完成的图片已放弃/);
     assert.equal(page.data.busy, false);
+    // 重新核对通过后，这份草稿仍然能提交（槽位不会把它锁死）。
+    page.setData({ authorization: { allowed: true, status: 'active' }, authorizationLoading: false, denied: false, loginRequired: false,
+      rights: 'own', blocks: [{ kind: 'image', media_id: 'image-a', caption: '' }], media: [{ kind: 'image', media_id: 'image-a', local_path: '/tmp/a.jpg' }] });
+    assert.ok(page.draftInput(), '重新授权后草稿仍可提交');
   });
 
   test('a live ' + statusCode + ' on video preview, cover frames and thumbnails returns to the gate', async () => {

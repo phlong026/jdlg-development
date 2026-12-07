@@ -298,6 +298,9 @@ Page({
     this._resourceAuthorizationDenied = this._loaded === true && !!this.data.owner_id;
     this._contentSaveActive = null; this._contentPublishActive = null; this._mediaUploadActive = null;
     // 在途的图集上传批次同时作废：批次循环的存活判据是 galleryBatchCurrent，置空后立刻停下，不再逐张重试。
+    // 已选中但还没并进草稿的图片连同占位槽一起放弃：槽位留着会让重试/移除入口因为批次为空而静默失效，
+    // 保存入口也会被它挡住（与正常收尾时 `_galleryBatch = null` 与清槽位同时做的写法一致）。
+    const abandonedSlots = !!(this._galleryBatch && this._galleryBatch.rows && this._galleryBatch.rows.length);
     this._galleryBatch = null;
     this.invalidateInlineSocialAI({ restore: true, clearOriginal: true, notice: '' });
     this.pauseLayoutVideos();
@@ -305,7 +308,8 @@ Page({
     // stop all pending operations until current entitlement and scope are checked.
     this.setData({ authorization: null, authorizationLoading: false, authorizationMessage: error.message || '工作台授权已失效，请联系管理员。',
       denied: status === 403, loginRequired: status === 401, busy: false, loading: false, preview: null,
-      previewBlocks: [], previewCover: null, previewLayoutBlocks: [], presentationView: null, moreExpanded: false, mediaExpanded: false, mediaUploadMessage: '' });
+      previewBlocks: [], previewCover: null, previewLayoutBlocks: [], presentationView: null, moreExpanded: false, mediaExpanded: false, mediaUploadMessage: '',
+      ...(abandonedSlots ? { galleryUploadSlots: [], notice: '未完成的图片已放弃，请重新选择。' } : {}) });
     return true;
   },
   async checkWorkbenchAuthorization(epoch) {

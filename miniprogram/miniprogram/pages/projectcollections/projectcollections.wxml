@@ -280,7 +280,7 @@
       </scroll-view>
     </view>
   </view>
-  <note-organization visible="{{tagManagerOpen}}" mode="tags-manage" items="{{[]}}" bind:close="closeTagManager" bind:complete="completeTagManager" />
+  <note-organization visible="{{tagManagerOpen}}" mode="tags-manage" items="{{[]}}" bind:close="closeTagManager" bind:complete="completeTagManager" bind:rejected="organizationRejected" />
 </view>
 </block>
 <login-guard id="profileAccessGuard" bind:authenticated="onProfileAccessGranted" bind:gated="onProfileAccessBlocked" />
