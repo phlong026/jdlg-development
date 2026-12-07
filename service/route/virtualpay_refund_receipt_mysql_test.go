@@ -20,6 +20,17 @@ import (
 
 func refundReceiptFixture(t *testing.T) (*model.UserOrderModel, *model.UserMembershipModel, string) {
 	t.Helper()
+	return refundOrderFixture(t, true)
+}
+
+// settledRefundFixture is a paid order that was never refunded locally.
+func settledRefundFixture(t *testing.T) (*model.UserOrderModel, *model.UserMembershipModel, string) {
+	t.Helper()
+	return refundOrderFixture(t, false)
+}
+
+func refundOrderFixture(t *testing.T, refundedLocally bool) (*model.UserOrderModel, *model.UserMembershipModel, string) {
+	t.Helper()
 	db := testmysql.Open(t, "JDLG_PAYMENT_TEST_MYSQL_DSN")
 	orders := model.NewUserOrderModel(db)
 	if err := orders.InitTable(); err != nil {
@@ -40,13 +51,15 @@ func refundReceiptFixture(t *testing.T) (*model.UserOrderModel, *model.UserMembe
 	if err := orders.UpdateStatus(orderNo, "success"); err != nil {
 		t.Fatal(err)
 	}
-	order, err := orders.GetByOrderNo(orderNo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	claimed, err := orders.ClaimVirtualPayRefunding(order.ID, "RF"+orderNo)
-	if err != nil || !claimed {
-		t.Fatalf("claim refund: claimed=%v err=%v", claimed, err)
+	if refundedLocally {
+		order, err := orders.GetByOrderNo(orderNo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		claimed, err := orders.ClaimVirtualPayRefunding(order.ID, "RF"+orderNo)
+		if err != nil || !claimed {
+			t.Fatalf("claim refund: claimed=%v err=%v", claimed, err)
+		}
 	}
 	if _, err := db.Exec(`INSERT INTO user_memberships
 		(user_id, source_order_no, status, started_at, granted_at, expired_at)
@@ -378,4 +391,48 @@ func TestLaterSuccessfulRefundReceiptReplacesPendingEvidenceAndReplays(t *testin
 	if !processed {
 		t.Fatal("successful replay did not mark receipt processed")
 	}
+}
+
+// A refund started outside this system (merchant platform, App Store) carries
+// no local attempt. Its success receipt still means the payer has the money
+// back, so a settled order must not stay settled.
+func TestRefundReceiptClosesAnOrderRefundedOutsideTheSystem(t *testing.T) {
+	receiptFor := func(orderNo string, refundFee int64) *xpayInnerFields {
+		retCode := 0
+		return &xpayInnerFields{
+			Event: "xpay_refund_notify", OutTradeNo: orderNo, OpenID: "openid-41", RetCode: &retCode,
+			MchRefundID: "EXT" + orderNo, WxRefundID: "wx-refund-1", RefundFee: &refundFee,
+		}
+	}
+
+	t.Run("whole-order success closes the order and reclaims membership", func(t *testing.T) {
+		orders, memberships, orderNo := settledRefundFixture(t)
+		deps := VirtualPayDeps{UserOrderModel: orders, UserMembershipModel: memberships}
+		if err := dispatchXPayEvent(context.Background(), receiptFor(orderNo, 100), &config.Config{}, deps); err != nil {
+			t.Fatalf("external refund receipt: %v", err)
+		}
+		assertRefundState(t, orders, memberships, orderNo, "refunded", "revoked")
+		if err := dispatchXPayEvent(context.Background(), receiptFor(orderNo, 100), &config.Config{}, deps); err != nil {
+			t.Fatalf("repeated receipt: %v", err)
+		}
+		assertRefundState(t, orders, memberships, orderNo, "refunded", "revoked")
+	})
+
+	t.Run("an amount other than the whole order stays for review", func(t *testing.T) {
+		orders, memberships, orderNo := settledRefundFixture(t)
+		if err := dispatchXPayEvent(context.Background(), receiptFor(orderNo, 60), &config.Config{}, VirtualPayDeps{UserOrderModel: orders, UserMembershipModel: memberships}); err != nil {
+			t.Fatalf("partial receipt must be ACK-able: %v", err)
+		}
+		assertRefundState(t, orders, memberships, orderNo, "success", "active")
+	})
+
+	t.Run("a receipt from another payer stays for review", func(t *testing.T) {
+		orders, memberships, orderNo := settledRefundFixture(t)
+		receipt := receiptFor(orderNo, 100)
+		receipt.OpenID = "openid-other"
+		if err := dispatchXPayEvent(context.Background(), receipt, &config.Config{}, VirtualPayDeps{UserOrderModel: orders, UserMembershipModel: memberships}); err != nil {
+			t.Fatalf("foreign receipt must be ACK-able: %v", err)
+		}
+		assertRefundState(t, orders, memberships, orderNo, "success", "active")
+	})
 }

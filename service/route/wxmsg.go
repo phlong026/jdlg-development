@@ -444,6 +444,9 @@ func settleVerifiedRefundReceipt(ctx context.Context, deps VirtualPayDeps, recei
 	if err != nil {
 		return fmt.Errorf("read local refund identity: %w", err)
 	}
+	if identity.Status == "success" && identity.MchRefundID == "" {
+		return settleExternalRefundReceipt(ctx, deps, order, receipt, identity)
+	}
 	if identity.Status != "refunding" && identity.Status != "refunded" {
 		log.Printf("[WXMsg][资金] 退款成功回执与本地状态冲突，保留人工核对: orderNo=%s status=%s", receipt.OutTradeNo, identity.Status)
 		return nil
@@ -486,6 +489,67 @@ func settleVerifiedRefundReceipt(ctx context.Context, deps VirtualPayDeps, recei
 	}
 	receipt.RefundProcessed = true
 	return nil
+}
+
+// A refund started outside this system (merchant platform, App Store) has no
+// local attempt to settle. The payer already has the money back, so a settled
+// order is closed the way the previous handler closed it. The stones it
+// credited are left alone and raised with operations.
+func settleExternalRefundReceipt(ctx context.Context, deps VirtualPayDeps, order *model.UserOrder, receipt *xpayInnerFields, identity *model.VirtualPayRefundIdentity) error {
+	receiptFen := int64(0)
+	if receipt.RefundFee != nil {
+		receiptFen = *receipt.RefundFee
+	}
+	// Only a whole-order refund from the order's payer closes the order:
+	// anything else needs a person.
+	payer := ""
+	if meta, err := deps.UserOrderModel.GetVirtualPayOrderMeta(receipt.OutTradeNo); err == nil {
+		payer = meta.OpenID
+	}
+	if receiptFen <= 0 || (identity.AmountFen > 0 && receiptFen != identity.AmountFen) ||
+		(payer != "" && receipt.OpenID != "" && payer != receipt.OpenID) {
+		log.Printf("[WXMsg][资金] 微信侧发起的退款与订单不符，保留人工核对: orderNo=%s receiptFen=%d orderFen=%d",
+			receipt.OutTradeNo, receiptFen, identity.AmountFen)
+		return nil
+	}
+	if deps.XPayMessageLogModel != nil && len(receipt.Raw) > 0 {
+		if err := deps.XPayMessageLogModel.PinVerifiedRefundReceipt(receipt.OutTradeNo, receipt.OpenID, string(receipt.Raw)); err != nil {
+			return err
+		}
+	}
+	settled, err := deps.UserOrderModel.CompleteExternalVirtualPayRefund(ctx, order.ID, receipt.MchRefundID, receipt.WxRefundID)
+	if err != nil {
+		return fmt.Errorf("close externally refunded order: %w", err)
+	}
+	if !settled {
+		// A local refund took over meanwhile: let WeChat deliver the receipt again.
+		return fmt.Errorf("order %s is no longer settled, receipt kept retryable", receipt.OutTradeNo)
+	}
+	log.Printf("[WXMsg][资金] 微信侧发起的退款已收尾，灵石未回收: orderNo=%s userID=%d stones=%d refundFen=%d",
+		receipt.OutTradeNo, order.UserID, order.Amount, receiptFen)
+	createExternalRefundTicket(deps, order, receiptFen)
+	receipt.RefundProcessed = true
+	return nil
+}
+
+// createExternalRefundTicket 微信侧退款后灵石仍在用户账上的核对工单（每单一张未关闭）。
+func createExternalRefundTicket(deps VirtualPayDeps, order *model.UserOrder, refundFen int64) {
+	if deps.SupportTicketModel == nil || deps.SupportTicketModel.DB == nil {
+		return
+	}
+	if existingID, err := deps.SupportTicketModel.GetLatestOpenTicketIDBySource("external_refund", order.OrderNo); err == nil {
+		log.Printf("[WXMsg][资金] 订单已有未关闭的微信侧退款工单 #%d: orderNo=%s", existingID, order.OrderNo)
+		return
+	}
+	if _, err := deps.SupportTicketModel.Create(&model.SupportTicketCreateInput{
+		UserID: order.UserID, Type: "external_refund", SourceType: "external_refund", SourceID: order.OrderNo,
+		Title:    "微信侧已退款，灵石未回收：" + order.OrderNo,
+		Content:  fmt.Sprintf("这笔充值已在微信侧整单退款 %d 分，订单已置为已退款，该订单附赠的会员（如有）已回收。入账的 %d 灵石没有自动扣回，请核对用户余额后决定是否扣回。", refundFen, order.Amount),
+		Priority: "high", CreatedBy: "system:external_refund",
+		SourcePayload: map[string]interface{}{"order_no": order.OrderNo, "user_id": order.UserID, "stones": order.Amount, "refund_fee_fen": refundFen},
+	}); err != nil {
+		log.Printf("[WXMsg][资金] 微信侧退款工单创建失败，需人工关注: orderNo=%s err=%v", order.OrderNo, err)
+	}
 }
 
 // The coin notification attests the purchased quantity. Its price fields do

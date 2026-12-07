@@ -707,6 +707,46 @@ func (m *UserOrderModel) CompleteVirtualPayRefund(ctx context.Context, orderID i
 	return tx.Commit()
 }
 
+// CompleteExternalVirtualPayRefund closes an order whose refund was started
+// outside this system (merchant platform, App Store), so it has no local
+// attempt. The payer already has the money back: reclaim what the order
+// granted and publish the refunded state under the same order lock a local
+// completion takes. It reports false when a local refund owns the order or it
+// was already closed.
+func (m *UserOrderModel) CompleteExternalVirtualPayRefund(ctx context.Context, orderID int64, refundID, providerID string) (bool, error) {
+	tx, err := m.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	order, err := lockVirtualPayRefundOrder(ctx, tx, orderID)
+	if err != nil {
+		return false, err
+	}
+	if order.Status != "success" || order.RefundID != "" || order.ProviderRefundID != "" {
+		return false, nil
+	}
+	if err = reclaimVirtualPayRefundMembership(ctx, tx, order.UserID, order.OrderNo); err != nil {
+		return false, err
+	}
+	result, err := tx.ExecContext(ctx, `
+		UPDATE user_orders SET status='refunded',
+		    xpay_refund_id=CASE WHEN ?<>'' THEN ? ELSE xpay_refund_id END,
+		    xpay_refund_wx_id=CASE WHEN ?<>'' THEN ? ELSE xpay_refund_wx_id END
+		WHERE id=? AND status='success' AND COALESCE(xpay_refund_id,'')='' AND COALESCE(xpay_refund_wx_id,'')=''`,
+		refundID, refundID, providerID, providerID, orderID)
+	if err != nil {
+		return false, err
+	}
+	if rows, rowsErr := result.RowsAffected(); rowsErr != nil || rows != 1 {
+		return false, ErrVirtualPayRefundConflict
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func reclaimVirtualPayRefundMembership(ctx context.Context, tx *sql.Tx, userID int64, orderNo string) error {
 	var membershipID int64
 	var sourceOrderNo, status string
