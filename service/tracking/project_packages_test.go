@@ -680,3 +680,39 @@ func TestProjectPackageDraftNotesCannotCrossProjects(t *testing.T) {
 	}
 	packageStatus(t, err, 400)
 }
+
+// 资料包某版本的原笔记退场后，该版本的固定快照仍可读，但不再接受新的
+// 主动阅读回执；已提交的历史回执与提醒不受影响。
+func TestProjectPackageArchivedVersionRejectsNewReceipt(t *testing.T) {
+	ctx := context.Background()
+	s, designer, project, v1, latest := projectPackageFixture(t)
+	draft, err := s.ProjectPackageSaveDraft(ctx, designer, ProjectPackageDraftInput{ProjectID: project.ID, VersionIDs: []string{v1.ID}, RecipientIDs: []int64{101}, IdempotencyKey: "archived-package-receipt-draft"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.ProjectPackagePreview(ctx, designer, draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivery, err := s.ProjectPackagePublish(ctx, designer, ProjectPackagePublishInput{PackageID: draft.ID, ExpectedRevision: draft.Revision, PreviewSignature: preview.Signature, ExpiresAt: s.Now().Add(time.Hour), IdempotencyKey: "archived-package-receipt-publish"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.NoticeRules.BrowseEnabled = true
+	s.OnNoticeEvent = func(context.Context, NoticeEvent) error { return nil }
+	if _, err = s.ProjectNoteDelete(ctx, designer, latest.NoteID, latest.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectPackageReadVersion(ctx, delivery.Token, 101, v1.ID); err != nil {
+		t.Fatalf("archived snapshot unreadable: %v", err)
+	}
+	if _, err = s.ProjectPackageAcknowledge(ctx, delivery.Token, 101, v1.ID, "archived-package-receipt-blocked"); trackingStatus(err) != 410 {
+		t.Fatalf("archived version accepted new receipt: %v", err)
+	}
+	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
+	for _, kind := range []string{projectPackageReceiptKind, "notice_event"} {
+		if _, ok := rows[kind+":archived-package-receipt-blocked"]; ok {
+			t.Fatalf("archived version wrote %s", kind)
+		}
+	}
+}
