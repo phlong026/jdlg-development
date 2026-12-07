@@ -433,6 +433,52 @@ func TestProjectPackageNamedViewsKeepDirectoryAndVersionSemanticsSeparate(t *tes
 	}
 }
 
+// 资料包目录查看没有笔记可查活跃状态：不能拿空的笔记标识去读删除记录。
+// 有的存储实现会拒绝空标识，那会让所有非分享者的目录查看都失败。
+func TestProjectPackageDirectoryViewDoesNotLookUpAnEmptyNote(t *testing.T) {
+	ctx := context.Background()
+	s, designer, project, v1, _ := projectPackageFixture(t)
+	draft, err := s.ProjectPackageSaveDraft(ctx, designer, ProjectPackageDraftInput{ProjectID: project.ID, VersionIDs: []string{v1.ID}, RecipientIDs: []int64{101}, IdempotencyKey: "package-empty-note-draft"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.ProjectPackagePreview(ctx, designer, draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivery, err := s.ProjectPackagePublish(ctx, designer, ProjectPackagePublishInput{PackageID: draft.ID, ExpectedRevision: draft.Revision, PreviewSignature: preview.Signature, ExpiresAt: s.Now().Add(time.Hour), IdempotencyKey: "package-empty-note-publish"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Store = emptyNoteLookupStore{Store: s.Store}
+	directory, err := s.ProjectPackageViewDirectory(ctx, delivery.Token, 101, "package-empty-note-directory", true)
+	if err != nil || !directory.Recorded {
+		t.Fatalf("directory view = %#v err=%v", directory, err)
+	}
+	// 版本查看仍然要查它的笔记是否已经退场。
+	version, err := s.ProjectPackageViewVersion(ctx, delivery.Token, 101, v1.ID, "package-empty-note-version", true)
+	if err != nil || !version.Recorded {
+		t.Fatalf("version view = %#v err=%v", version, err)
+	}
+}
+
+type emptyNoteLookupStore struct{ Store }
+
+func (s emptyNoteLookupStore) Transaction(ctx context.Context, tenant string, fn func(Repository) error) error {
+	return s.Store.Transaction(ctx, tenant, func(repo Repository) error {
+		return fn(&emptyNoteLookupRepo{Repository: repo})
+	})
+}
+
+type emptyNoteLookupRepo struct{ Repository }
+
+func (r *emptyNoteLookupRepo) Get(kind, id string) (Record, error) {
+	if id == "" {
+		return Record{}, errors.New("record lookup with an empty id")
+	}
+	return r.Repository.Get(kind, id)
+}
+
 func TestProjectPackageVersionViewNotifiesSenderAndNotDirectory(t *testing.T) {
 	ctx := context.Background()
 	s, designer, project, v1, _ := projectPackageFixture(t)
@@ -494,6 +540,45 @@ func TestProjectPackageVersionViewNoticeRollsBackWithItsProjection(t *testing.T)
 	}
 	if _, ok := rows["notice_event:package-view-rollback"]; ok {
 		t.Fatal("package notice committed without projection")
+	}
+}
+
+// 资料包固定快照在其原笔记退场后仍可读、仍可登记具名查看，但在途提醒
+// 不得投递，新查看也不得再宣称提醒。
+func TestProjectPackageArchivedSnapshotStopsQueuedReminderAndStillRecordsView(t *testing.T) {
+	ctx := context.Background()
+	s, designer, project, v1, latest := projectPackageFixture(t)
+	draft, err := s.ProjectPackageSaveDraft(ctx, designer, ProjectPackageDraftInput{ProjectID: project.ID, VersionIDs: []string{v1.ID}, RecipientIDs: []int64{101}, IdempotencyKey: "archived-package-draft"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.ProjectPackagePreview(ctx, designer, draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivery, err := s.ProjectPackagePublish(ctx, designer, ProjectPackagePublishInput{PackageID: draft.ID, ExpectedRevision: draft.Revision, PreviewSignature: preview.Signature, ExpiresAt: s.Now().Add(time.Hour), IdempotencyKey: "archived-package-delivery"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.NoticeRules.BrowseEnabled = true
+	s.OnNoticeEvent = func(context.Context, NoticeEvent) error { return nil }
+	before, err := s.ProjectPackageViewVersion(ctx, delivery.Token, 101, v1.ID, "package-view-before-retirement", true)
+	if err != nil || !before.Notify {
+		t.Fatalf("initial view: %+v %v", before, err)
+	}
+	if _, err = s.ProjectNoteDelete(ctx, designer, latest.NoteID, latest.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.ProjectNoteNoticeEligible(ctx, before.ID, designer.Actor, project.Owner); err != nil || ok {
+		t.Fatalf("retired queued reminder eligible=%v err=%v", ok, err)
+	}
+	view, err := s.ProjectPackageReadVersion(ctx, delivery.Token, 101, v1.ID)
+	if err != nil || view.Version.ID != v1.ID {
+		t.Fatalf("historical package snapshot unreadable: %v", err)
+	}
+	after, err := s.ProjectPackageViewVersion(ctx, delivery.Token, 101, v1.ID, "package-view-after-retirement", true)
+	if err != nil || !after.Recorded || after.Notify {
+		t.Fatalf("archived view: %+v %v", after, err)
 	}
 }
 
@@ -640,4 +725,40 @@ func TestProjectPackageDraftNotesCannotCrossProjects(t *testing.T) {
 		t.Fatal("cross-project note entered package")
 	}
 	packageStatus(t, err, 400)
+}
+
+// 资料包某版本的原笔记退场后，该版本的固定快照仍可读，但不再接受新的
+// 主动阅读回执；已提交的历史回执与提醒不受影响。
+func TestProjectPackageArchivedVersionRejectsNewReceipt(t *testing.T) {
+	ctx := context.Background()
+	s, designer, project, v1, latest := projectPackageFixture(t)
+	draft, err := s.ProjectPackageSaveDraft(ctx, designer, ProjectPackageDraftInput{ProjectID: project.ID, VersionIDs: []string{v1.ID}, RecipientIDs: []int64{101}, IdempotencyKey: "archived-package-receipt-draft"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.ProjectPackagePreview(ctx, designer, draft.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delivery, err := s.ProjectPackagePublish(ctx, designer, ProjectPackagePublishInput{PackageID: draft.ID, ExpectedRevision: draft.Revision, PreviewSignature: preview.Signature, ExpiresAt: s.Now().Add(time.Hour), IdempotencyKey: "archived-package-receipt-publish"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.NoticeRules.BrowseEnabled = true
+	s.OnNoticeEvent = func(context.Context, NoticeEvent) error { return nil }
+	if _, err = s.ProjectNoteDelete(ctx, designer, latest.NoteID, latest.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.ProjectPackageReadVersion(ctx, delivery.Token, 101, v1.ID); err != nil {
+		t.Fatalf("archived snapshot unreadable: %v", err)
+	}
+	if _, err = s.ProjectPackageAcknowledge(ctx, delivery.Token, 101, v1.ID, "archived-package-receipt-blocked"); trackingStatus(err) != 410 {
+		t.Fatalf("archived version accepted new receipt: %v", err)
+	}
+	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
+	for _, kind := range []string{projectPackageReceiptKind, "notice_event"} {
+		if _, ok := rows[kind+":archived-package-receipt-blocked"]; ok {
+			t.Fatalf("archived version wrote %s", kind)
+		}
+	}
 }

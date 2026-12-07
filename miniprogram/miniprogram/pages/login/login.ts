@@ -8,6 +8,7 @@ import { generateRequestParams, paramsToHeaders } from '../../utils/parameter';
 import { resolveAssetPath } from '../../utils/asset';
 import { confirmWechatLoginAgreement } from '../../utils/wechat-login-agreement';
 import { hasCompleteProfile } from '../../components/nickname-guard/profile-validation';
+const { beginBusinessWechatLogin } = require('../../utils/tracking/index');
 
 // API基础地址
 const API_BASE_URL = 'https://api.jiadilingguang.com'; // 根据实际情况修改
@@ -611,6 +612,12 @@ Page({
     const context = this.captureLoginContext();
     if (!this.isLoginContextCurrent(context)) return;
     this.setData({ loading: true });
+    // 业务登录从 code 换取到 token 落盘全程持有保护，静默换码在此期间一律让路。
+    const reservation = beginBusinessWechatLogin();
+    (this as any)._cancelWechatLogin = () => {
+      (this as any)._cancelWechatLogin = null;
+      reservation.release();
+    };
 
     try {
       if (!this.data.agreedPrivacy) {
@@ -626,7 +633,10 @@ Page({
         deviceID = 'temp_' + Date.now();
       }
 
-      // 2. 获取微信登录code
+      // 2. 已在途的静默换码先结束，再取业务登录 code：两次 wx.login 并发会刷新登录态，
+      //    可能让用户随后依赖 session_key 的动作（如手机号解密）失败。
+      await reservation.ready;
+      if (!this.isLoginContextCurrent(context)) return;
       const loginRes = await new Promise<WechatMiniprogram.LoginSuccessCallbackResult>((resolve, reject) => {
         wx.login({
           success: resolve,
@@ -688,6 +698,7 @@ Page({
       });
       context.token = token;
       context.userID = Number(loginResult.id || 0);
+      reservation.release();
 
       if (this.shouldChooseIdentity(loginResult)) {
         this.setData({ loading: false, identityPopupVisible: true, pendingLoginResult: loginResult });
@@ -709,6 +720,7 @@ Page({
       });
       this.setData({ loading: false });
     } finally {
+      reservation.release();
       if (this.isLoginContextCurrent(context)) this.setData({ loading: false });
     }
   },
@@ -804,6 +816,7 @@ Page({
 
   onUnload() {
     (this as any)._authPageUnloaded = true;
+    (this as any)._cancelWechatLogin?.();
     (this as any)._authPageEpoch = ((this as any)._authPageEpoch || 0) + 1;
     (this as any)._profileCheckRevision = ((this as any)._profileCheckRevision || 0) + 1;
     if ((this as any)._smsTimer) {

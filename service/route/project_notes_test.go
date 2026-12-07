@@ -750,7 +750,7 @@ func TestProjectNoteRoutesSeparateManagerAndInvitedAccount(t *testing.T) {
 	if opened.Code != http.StatusOK || !openedFact.Notify || openedFact.ActualSharerID != 7 {
 		t.Fatal(opened.Code, opened.Body.String())
 	}
-	viewed := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/views", map[string]any{"event_id": "view-route-event-1", "profile_confirmed": true})
+	viewed := projectNoteRequest(t, router, http.MethodPost, "/api/v1/miniprogram/project-notes/shared/"+share.Token+"/views", map[string]any{"event_id": "view-route-event-1", "profile_confirmed": true, "actor_id": 101, "version_id": version.ID})
 	viewedFact := projectNoteData[tracking.ProjectNoteViewFact](t, viewed)
 	if viewed.Code != http.StatusOK || !viewedFact.Recorded || viewedFact.ActorID != 101 || viewedFact.VersionID != version.ID {
 		t.Fatal(viewed.Code, viewed.Body.String())

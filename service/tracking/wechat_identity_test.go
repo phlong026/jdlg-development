@@ -347,6 +347,48 @@ func TestClaimWechatIdentityIsInertWhileDisabled(t *testing.T) {
 	}
 }
 
+func TestClaimWechatIdentityDoesNotWriteWithGlobalTrackingDisabled(t *testing.T) {
+	ctx := context.Background()
+	s := wechatIdentityFixture(t)
+	identity, _ := issueWechatIdentity(t, s, "code-customer", "client-0000001")
+	entry, err := s.Enter(ctx, principalEntry(identity, "client-0000001", "anonymous-0001"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accept(t, s, entry, principalView(s, entry, "wechat-tracking-off-view", s.Now()))
+	rows := s.Store.(*memoryStore).data[s.Config.Tenant]
+	before := len(rows)
+	s.Config.Enabled = false
+	mustClaim(t, s, "openid-of-code-customer", 42)
+	rows = s.Store.(*memoryStore).data[s.Config.Tenant]
+	if _, found := rows["identity:"+entry.Session]; found || len(rows) != before {
+		t.Fatal("business login wrote a tracking link or projection while tracking was off")
+	}
+}
+
+func TestIssueWechatIdentityStopsWhenTrackingTurnedOffMidExchange(t *testing.T) {
+	ctx := context.Background()
+	s := wechatIdentityFixture(t)
+	s.Code2Session = func(_ context.Context, code string) (string, error) {
+		// 采集开关在换码进行中被关闭：签发前必须复核，不能带出身份句柄。
+		s.Config.Enabled = false
+		return "openid-of-code-customer", nil
+	}
+	_, err := s.IssueWechatIdentity(ctx, WechatIdentityInput{Code: "code-customer", Client: "client-0000001", Consent: "v1"})
+	if !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("mid-exchange shutdown still issued a handle: err=%v", err)
+	}
+	s.Config.Enabled = true
+	s.Code2Session = func(_ context.Context, code string) (string, error) {
+		s.Config.ConsentVersion = "v2" // 同意条款在换码进行中被轮换
+		return "openid-of-code-customer", nil
+	}
+	_, err = s.IssueWechatIdentity(ctx, WechatIdentityInput{Code: "code-customer", Client: "client-0000001", Consent: "v1"})
+	if trackingStatus(err) != 400 {
+		t.Fatalf("mid-exchange consent rotation still issued a handle: err=%v", err)
+	}
+}
+
 func TestClaimWechatIdentityBoundsTheFoldToRecentSessions(t *testing.T) {
 	ctx := context.Background()
 	s := wechatIdentityFixture(t)
