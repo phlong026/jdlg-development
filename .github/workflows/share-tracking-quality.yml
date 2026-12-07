@@ -8,6 +8,7 @@ name: Share tracking quality
       - '.github/workflows/share-tracking-quality.yml'
       - 'service/**'
       - 'miniprogram/**'
+      - 'third_party/eventsource-parser/**'
       - 'docs/share-tracking/**'
   workflow_dispatch:
 
@@ -19,6 +20,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  workbench-authorization-mysql:
+    name: Workbench authorization MySQL concurrency checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mysql:8.4.7
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+    defaults:
+      run:
+        working-directory: service
+        shell: bash
+    steps:
+      - name: Check out the tested revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up the validated Go version
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.27.2'
+          cache: false
+      - name: Verify seats, revocation, account boundaries and concurrent renewals
+        env:
+          # Dedicated ephemeral database only. The test creates/drops schemas
+          # with this prefix and never reads the application's MYSQL_DSN.
+          WORKBENCH_AUTH_MYSQL_TEST_DSN: 'root@tcp(127.0.0.1:3306)/jdlg_workbench_test?parseTime=true'
+        run: go test -race -count=1 -v ./model -run 'TestWorkbenchAuthorization'
+
   tracking-backend:
     name: Tracking backend tests and race checks
     runs-on: ubuntu-24.04
@@ -86,8 +124,17 @@ jobs:
       - name: Check all mini-program TypeScript types
         run: npm run typecheck
 
+      - name: Run project notes and delivery regression tests
+        run: node --test tests/private-project-*.test.js tests/project-*.test.js tests/note-*.test.js
+
       - name: Run focused tracking regression tests
         run: npm run test:tracking
+
+      - name: Verify Agent streaming, private pages and retry contracts
+        run: npm run test:agent
+
+      - name: Run project collection editor regressions
+        run: node --test tests/project-collections-api.test.js tests/project-collections-pages.test.js
 
       - name: Check the authentication signer runtime
         run: npm run check:auth-signer

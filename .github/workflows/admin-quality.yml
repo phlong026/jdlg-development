@@ -91,7 +91,7 @@ jobs:
 
       # These tests use the production template model/handler with a fake SQL
       # driver and httptest. They do not need production credentials or services.
-      - name: Run isolated template contract regression tests
+      - name: Run template contract regression tests
         run: bash service/scripts/test-template-update.sh
 
       - name: Check tracked files remain unchanged
