@@ -64,6 +64,15 @@ test('chat record entries pass the selected media kind and extension allowlist',
   assert.equal(actions.length, 0, '四项上传入口已在外层完成选择，不应出现二级动作面板');
 });
 
+test('the album chooser can be limited to one media kind for a note layout', async () => {
+  const seen = [];
+  const { native, picker } = loadPicker({
+    chooseMedia: options => { seen.push(options.mediaType); options.success({ tempFiles: [{ tempFilePath: '/tmp/photo.jpg', fileType: 'image', size: 10 }] }); },
+  });
+  await picker.pickProjectNoteUpload(native, 0, () => true, () => {}, () => {}, ['image']);
+  assert.deepEqual(JSON.parse(JSON.stringify(seen)), [['image']]);
+});
+
 test('native chat file callback keeps type file and the safe basename', async () => {
   const uploaded = [];
   const { native, picker } = loadPicker({
@@ -290,6 +299,8 @@ function pageHarness(apiOverrides = {}, wxOverrides = {}) {
       if (id === '../../utils/project-note-media') return require(path.join(root, 'utils/project-note-media.js'));
       if (id === '../../utils/project-note-actions') return require(path.join(root, 'utils/project-note-actions.js'));
       if (id === '../../utils/project-note-upload-picker') return require(path.join(root, 'utils/project-note-upload-picker.js'));
+      if (id === '../../utils/project-note-layout') return require(path.join(root, 'utils/project-note-layout.js'));
+      if (id === '../../utils/gallery-strip') return require(path.join(root, 'utils/gallery-strip.js'));
       if (id === '../../utils/shareImage') return require(path.join(root, 'utils/shareImage.js'));
       if (id === '../../utils/ai-stream') return { startAIStream: () => ({ abort() {} }) };
       if (id === '../../utils/writing-policy') return require(path.join(root, 'utils/writing-policy.js'));

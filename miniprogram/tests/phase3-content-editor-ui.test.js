@@ -46,16 +46,19 @@ function loadEditor(apiOverrides = {}, wxOverrides = {}, timerOverrides = {}) {
     pageScrollTo: options => scrolls.push(options),
     ...wxOverrides,
   };
+  // 图片条混入模块要和页面共用同一套定时器，用例替换定时器时两边才一致。
+  const timers = { setInterval, clearInterval, ...timerOverrides };
   vm.runInNewContext(
     fs.readFileSync(path.join(root, 'contentedit/contentedit.js'), 'utf8'),
     {
-      Page: page => { definition = page; }, wx, Promise, JSON, Set, Map, setInterval, clearInterval, ...timerOverrides,
+      Page: page => { definition = page; }, wx, Promise, JSON, Set, Map, ...timers,
       require: id => {
         if (id.includes('phase3-api')) return api;
         if (id.includes('ai-stream')) return { startAIStream: options => { aiStreamOptions = options; return { abort() {} }; } };
         if (id.includes('writing-policy')) return require(path.join(__dirname, '../miniprogram/utils/writing-policy.js'));
         if (id.includes('content-presentation')) return require(path.join(__dirname, '../miniprogram/utils/content-presentation.js'));
         if (id.includes('article-editor')) return require(path.join(__dirname, '../miniprogram/utils/article-editor.js'));
+        if (id.includes('gallery-strip')) return require('./load-page-mixin')(path.join(__dirname, '../miniprogram/utils/gallery-strip.js'), { wx, ...timers });
         return { preserveLayoutBody: (_layout, fallback) => fallback, renderArticleDocument: () => [] };
       },
     },
@@ -1077,7 +1080,9 @@ function galleryFixture(page, paths = ['/tmp/a.jpg', '/tmp/b.jpg']) {
     kind: 'image', media_id: 'image-' + 'abcdef'[index], caption: ['北立面', '南立面'][index] || '',
   }));
   const media = images.map((image, index) => ({ ...image, local_path: paths[index], thumbnail_path: `/tmp/${image.media_id}-thumb.jpg` }));
+  // 拖动排序只在授权通过后才开始（与 PR #64 的门控一致），夹具里按已授权的会话准备。
   page.setData({
+    authorization: { allowed: true }, authorizationLoading: false,
     id: 'draft-one', title: '原草稿', owner_id: 'owner-a', presentation: 'gallery', cover_media_id: 'image-a',
     blocks: [...images, { kind: 'paragraph', text: '正文' }], media,
     imageBlocks: images.map((image, blockIndex) => ({ ...image, blockIndex, asset: media[blockIndex] })),
@@ -1245,6 +1250,65 @@ test('thumbnail menu edits the intended caption, changes cover and confirms befo
   assert.equal(page.data.media.length, 2);
   assert.equal(page.data.galleryImagePreview, null);
   assert.equal(imagePreviews.length, 0);
+});
+
+// 图片条拖动排序的回归用例：锁定现有行为，抽成公共模块前后都要通过。
+const stripQuery = (frame, row, thumbs) => () => {
+  const chain = () => { const self = {}; self.fields = () => self; self.boundingClientRect = () => self; return self; };
+  return { select: chain, selectAll: chain, exec: callback => callback([frame, row, thumbs]) };
+};
+const STRIP = stripQuery(
+  { left: 10, right: 365, top: 100, bottom: 180, width: 355, scrollLeft: 0 }, { width: 200 },
+  [{ left: 10, width: 79 }, { left: 94, width: 79 }],
+);
+const stripTouch = clientX => ({ identifier: 7, clientX, clientY: 130 });
+const dragEvent = (mediaId, clientX) => ({ currentTarget: { dataset: { mediaId } }, touches: [stripTouch(clientX)], changedTouches: [stripTouch(clientX)] });
+const blockMediaIDs = page => Array.from(page.data.blocks, block => block.media_id);
+
+test('long-press drag reorders thumbnails and marks the draft dirty only when the drop index changes', () => {
+  const { page } = loadEditor({}, { createSelectorQuery: STRIP });
+  galleryFixture(page);
+  page.startGalleryTouch();
+  page.beginGalleryDrag(dragEvent('image-a', 30));
+  assert.equal(page.data.galleryDragFrom, 0);
+  page.moveGalleryDrag({ touches: [stripTouch(114)] });
+  page.finishGalleryDrag(dragEvent('image-a', 114));
+  assert.deepEqual(blockMediaIDs(page), ['image-b', 'image-a', undefined]);
+  assert.equal(page.data.imageBlocks[0].media_id, 'image-b');
+  assert.equal(page.data.galleryDragFrom, -1);
+  assert.deepEqual(Array.from(page.data.galleryShifts), []);
+  assert.equal(page.data.notice, '有未保存修改');
+
+  page.setData({ notice: '' });
+  page.startGalleryTouch();
+  page.beginGalleryDrag(dragEvent('image-a', 114));
+  page.finishGalleryDrag(dragEvent('image-a', 114));
+  assert.deepEqual(blockMediaIDs(page), ['image-b', 'image-a', undefined], '原地松手不换位');
+  assert.equal(page.data.notice, '');
+});
+
+test('dragging does not start while the editor is busy or with a single image', () => {
+  const { page } = loadEditor({}, { createSelectorQuery: STRIP });
+  galleryFixture(page);
+  page.setData({ busy: true });
+  page.startGalleryTouch();
+  page.beginGalleryDrag(dragEvent('image-a', 30));
+  assert.equal(page._galleryDrag, undefined);
+  assert.equal(page.data.galleryDragFrom, -1);
+  page.setData({ busy: false, imageBlocks: page.data.imageBlocks.slice(0, 1) });
+  page.beginGalleryDrag(dragEvent('image-a', 30));
+  assert.equal(page.data.galleryDragFrom, -1);
+});
+
+test('a drag that outlives its account is dropped without touching the draft', () => {
+  const { page, token } = loadEditor({}, { createSelectorQuery: STRIP });
+  galleryFixture(page);
+  page.startGalleryTouch();
+  page.beginGalleryDrag(dragEvent('image-a', 30));
+  token('other-account');
+  page.finishGalleryDrag(dragEvent('image-a', 114));
+  assert.deepEqual(blockMediaIDs(page), ['image-a', 'image-b', undefined]);
+  assert.equal(page.data.galleryDragFrom, -1);
 });
 
 test('late photo actions cannot mutate another account, draft or unloaded page', () => {
@@ -1781,7 +1845,7 @@ test('dragging a gallery image preserves its caption and cover without opening p
   const { page, token } = loadEditor({}, { createSelectorQuery: () => query });
   const blocks = [...images, { kind: 'paragraph', text: '正文' }];
   const media = images.map(image => ({ ...image, local_path: '/tmp/' + image.media_id + '.jpg' }));
-  page.setData({ presentation: 'gallery', blocks, media, cover_media_id: 'image-5', imageBlocks: images.map((item, index) => ({ ...item, blockIndex: index, asset: media[index] })) });
+  page.setData({ presentation: 'gallery', authorization: { allowed: true }, authorizationLoading: false, blocks, media, cover_media_id: 'image-5', imageBlocks: images.map((item, index) => ({ ...item, blockIndex: index, asset: media[index] })) });
   const start = () => page.beginGalleryDrag({ currentTarget: { dataset: { mediaId: 'image-5' } }, touches: [{ identifier: 1, clientX: 485, clientY: 130 }] });
   const move = () => page.moveGalleryDrag({ touches: [{ identifier: 1, clientX: 133, clientY: 130 }] });
   const finish = () => page.finishGalleryDrag({ changedTouches: [{ identifier: 1, clientX: 133, clientY: 130 }] });
@@ -1831,7 +1895,7 @@ test('holding a gallery image at the edge scrolls without more touch events', ()
     setInterval: callback => { tick = callback; return 1; },
     clearInterval: () => { tick = null; },
   });
-  page.setData({ presentation: 'gallery', blocks: images, imageBlocks: images });
+  page.setData({ presentation: 'gallery', authorization: { allowed: true }, authorizationLoading: false, blocks: images, imageBlocks: images });
   page.beginGalleryDrag({ currentTarget: { dataset: { mediaId: 'image-2' } }, touches: [{ identifier: 1, clientX: 220, clientY: 135 }] });
   assert.equal(node.scrollEnabled, false, 'the scroll-view cannot take over the active drag');
   assert.equal(typeof tick, 'function');

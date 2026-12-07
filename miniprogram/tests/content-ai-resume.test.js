@@ -47,6 +47,7 @@ function loadPage(name, shared) {
       if (id.includes('writing-policy')) return require(path.join(__dirname, '../miniprogram/utils/writing-policy.js'));
       if (id.includes('article-document')) return { preserveLayoutBody: (_layout, fallback) => fallback, renderArticleDocument: () => [] };
       if (id.includes('article-editor')) return require(path.join(__dirname, '../miniprogram/utils/article-editor.js'));
+      if (id.includes('gallery-strip')) return require('./load-page-mixin')(path.join(__dirname, '../miniprogram/utils/gallery-strip.js'), { wx });
       throw new Error(`unexpected require ${id}`);
     },
   });

@@ -850,6 +850,133 @@ func TestProjectNoteConfirmerChangeKeepsReadAndFeedback(t *testing.T) {
 	}
 }
 
+type projectNoteCommentAuthorEnvelope struct {
+	Data struct {
+		Author struct {
+			Nickname string `json:"nickname"`
+			Avatar   string `json:"avatar"`
+		} `json:"author"`
+		Feedbacks []struct {
+			Text   string `json:"text"`
+			Author struct {
+				Nickname string `json:"nickname"`
+				Avatar   string `json:"avatar"`
+			} `json:"author"`
+		} `json:"feedbacks"`
+	} `json:"data"`
+}
+
+func TestProjectNoteSharedViewAndFeedbackCarryCommentAuthors(t *testing.T) {
+	router, svc, _, actor := newProjectNoteHandlerFixture(t)
+	_, _, version, share := createProjectNoteShare(t, svc, router)
+	root := "/api/v1/miniprogram/project-notes/shared/" + share.Token
+	*actor = 101
+	named := projectNoteRequest(t, router, http.MethodPost, root+"/feedback", map[string]any{
+		"text": "门厅再优化一下", "idempotency_key": "author-feedback-101", "version_id": version.ID,
+	})
+	var namedOut projectNoteCommentAuthorEnvelope
+	if named.Code != http.StatusOK || json.Unmarshal(named.Body.Bytes(), &namedOut) != nil || namedOut.Data.Author.Nickname != "张女士" || namedOut.Data.Author.Avatar != "https://public.example/member.png" {
+		t.Fatalf("named comment author = %d %s", named.Code, named.Body.String())
+	}
+	*actor = 102
+	plain := projectNoteRequest(t, router, http.MethodPost, root+"/feedback", map[string]any{
+		"text": "整体很喜欢", "idempotency_key": "author-feedback-102", "version_id": version.ID,
+	})
+	var plainOut projectNoteCommentAuthorEnvelope
+	if plain.Code != http.StatusOK || json.Unmarshal(plain.Body.Bytes(), &plainOut) != nil || plainOut.Data.Author.Nickname != "微信用户" || plainOut.Data.Author.Avatar != "" {
+		t.Fatalf("profile-less comment author = %d %s", plain.Code, plain.Body.String())
+	}
+	view := projectNoteRequest(t, router, http.MethodGet, root, nil)
+	var viewOut projectNoteCommentAuthorEnvelope
+	if view.Code != http.StatusOK || json.Unmarshal(view.Body.Bytes(), &viewOut) != nil || len(viewOut.Data.Feedbacks) != 2 {
+		t.Fatalf("shared view = %d %s", view.Code, view.Body.String())
+	}
+	// 夹具里的时钟不走，两条评论时间相同，先后取决于随机的记录编号，所以按内容找而不是按下标。
+	authors := map[string][2]string{}
+	for _, feedback := range viewOut.Data.Feedbacks {
+		authors[feedback.Text] = [2]string{feedback.Author.Nickname, feedback.Author.Avatar}
+	}
+	if authors["门厅再优化一下"] != [2]string{"张女士", "https://public.example/member.png"} || authors["整体很喜欢"] != [2]string{"微信用户", ""} {
+		t.Fatalf("comment authors in view = %s", view.Body.String())
+	}
+	// 作者只在出口补，不写进存储的反馈记录。
+	err := svc.Store.Transaction(context.Background(), svc.Config.Tenant, func(repo tracking.Repository) error {
+		rows, err := repo.List("note_feedback")
+		for _, row := range rows {
+			if strings.Contains(string(row.Payload), "author") {
+				t.Fatalf("author leaked into stored feedback: %s", row.Payload)
+			}
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestProjectNoteSharedViewKeepsCommentsWhenProfilesFail(t *testing.T) {
+	router, svc, _, actor := newProjectNoteHandlerFixtureWithProfiles(t, func(_ context.Context, ids []int64) (map[int64]model.UserProfilePresentation, error) {
+		for _, id := range ids {
+			if id == 101 {
+				return nil, errors.New("profile store unavailable")
+			}
+		}
+		return map[int64]model.UserProfilePresentation{7: {UserID: 7, Nickname: "李设计师"}}, nil
+	})
+	_, _, version, share := createProjectNoteShare(t, svc, router)
+	root := "/api/v1/miniprogram/project-notes/shared/" + share.Token
+	*actor = 101
+	if rec := projectNoteRequest(t, router, http.MethodPost, root+"/feedback", map[string]any{
+		"text": "资料读不到也要能发评论", "idempotency_key": "author-feedback-degraded", "version_id": version.ID,
+	}); rec.Code != http.StatusOK {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	view := projectNoteRequest(t, router, http.MethodGet, root, nil)
+	var viewOut projectNoteCommentAuthorEnvelope
+	if view.Code != http.StatusOK || json.Unmarshal(view.Body.Bytes(), &viewOut) != nil || len(viewOut.Data.Feedbacks) != 1 || viewOut.Data.Feedbacks[0].Author.Nickname != "微信用户" {
+		t.Fatalf("degraded shared view = %d %s", view.Code, view.Body.String())
+	}
+}
+
+func TestProjectNoteSharedLikeRouteKeepsViewInSync(t *testing.T) {
+	router, svc, _, actor := newProjectNoteHandlerFixture(t)
+	_, _, version, share := createProjectNoteShare(t, svc, router)
+	likePath := "/api/v1/miniprogram/project-notes/shared/" + share.Token + "/like"
+	*actor = 101
+	liked := projectNoteRequest(t, router, http.MethodPost, likePath, map[string]any{
+		"active": true, "idempotency_key": "route-like-first", "version_id": version.ID,
+	})
+	if liked.Code != http.StatusOK || !strings.Contains(liked.Body.String(), `"active":true`) || !strings.Contains(liked.Body.String(), `"count":1`) {
+		t.Fatalf("like = %d %s", liked.Code, liked.Body.String())
+	}
+	viewRec := projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/shared/"+share.Token, nil)
+	view := projectNoteData[tracking.ProjectNoteShareView](t, viewRec)
+	if viewRec.Code != http.StatusOK || view.LikeCount != 1 || !view.Liked {
+		t.Fatalf("view after like = %d %s", viewRec.Code, viewRec.Body.String())
+	}
+	*actor = 102
+	viewRec = projectNoteRequest(t, router, http.MethodGet, "/api/v1/miniprogram/project-notes/shared/"+share.Token, nil)
+	if view = projectNoteData[tracking.ProjectNoteShareView](t, viewRec); viewRec.Code != http.StatusOK || view.LikeCount != 1 || view.Liked {
+		t.Fatalf("another account inherited the liker state: %d %s", viewRec.Code, viewRec.Body.String())
+	}
+	*actor = 101
+	unliked := projectNoteRequest(t, router, http.MethodPost, likePath, map[string]any{
+		"active": false, "idempotency_key": "route-like-remove", "version_id": version.ID,
+	})
+	if unliked.Code != http.StatusOK || !strings.Contains(unliked.Body.String(), `"active":false`) || !strings.Contains(unliked.Body.String(), `"count":0`) {
+		t.Fatalf("unlike = %d %s", unliked.Code, unliked.Body.String())
+	}
+	if malformed := projectNoteRequest(t, router, http.MethodPost, likePath, map[string]any{"active": true}); malformed.Code != http.StatusBadRequest {
+		t.Fatalf("like without idempotency key = %d, want 400: %s", malformed.Code, malformed.Body.String())
+	}
+	*actor = 0
+	if anonymous := projectNoteRequest(t, router, http.MethodPost, likePath, map[string]any{
+		"active": true, "idempotency_key": "route-like-anonymous", "version_id": version.ID,
+	}); anonymous.Code != http.StatusUnauthorized {
+		t.Fatalf("anonymous like = %d, want 401: %s", anonymous.Code, anonymous.Body.String())
+	}
+}
+
 func TestProjectNoteDetailAddsPresentationOnlyForAuthorizedProjectRecords(t *testing.T) {
 	router, svc, scope, _ := newProjectNoteHandlerFixture(t)
 	project, _, version, share := createProjectNoteShare(t, svc, router)

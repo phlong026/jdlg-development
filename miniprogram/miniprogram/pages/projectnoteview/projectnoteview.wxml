@@ -18,13 +18,18 @@
     <text wx:if="{{view.share.is_live}}" class="fixed-version-note">已同步最新版本，仅显示当前内容</text>
     <text wx:else class="fixed-version-note">再次编辑不会改变已发送内容</text>
     <view wx:if="{{!memberMode && !canReturnToEditor}}" class="card"><text class="section-title">{{view.share.is_live ? '下载当前最新版本' : '下载当前固定版本'}}</text><text class="muted">Word 保留文字与图片顺序。</text><button class="secondary" bindtap="exportSharedProjectNoteWord" disabled="{{busy}}" loading="{{busy}}">导出 Word</button><block wx:for="{{media}}" wx:key="media_id"><button wx:if="{{item.kind === 'image'}}" class="secondary" data-id="{{item.media_id}}" bindtap="saveOriginalImage" disabled="{{busy}}">保存原图{{index + 1}}</button></block></view>
-    <view wx:if="{{!memberMode && !canReturnToEditor}}" class="card feedback-card"><text class="section-title">反馈给设计师</text><text wx:if="{{view.activity_truncated}}" class="muted">仅显示最近 50 条记录。</text><view wx:for="{{feedbackRows}}" wx:key="feedback_id" class="feedback"><text wx:if="{{item.satisfaction_label}}" class="rating-label">{{item.satisfaction_label}}</text><text class="feedback-text">{{item.text}}</text><text class="muted">{{item.resolved ? '已处理' : '待设计师处理'}}</text><text wx:if="{{item.resolution_reply}}" class="resolution">设计师处理说明：{{item.resolution_reply}}</text></view><text class="muted feedback-help">提交的评价和意见将以当前账号发送给项目设计师，并保留在此方案版本下。</text>
-      <radio-group class="satisfaction-options" bindchange="setSatisfaction">
-        <label><radio value="very_satisfied" checked="{{satisfaction === 'very_satisfied'}}" color="#a7793d" />非常满意</label>
-        <label><radio value="needs_adjustment" checked="{{satisfaction === 'needs_adjustment'}}" color="#a7793d" />基本满意，需要调整</label>
-        <label><radio value="unsatisfied" checked="{{satisfaction === 'unsatisfied'}}" color="#a7793d" />不太满意</label>
-      </radio-group>
-      <textarea value="{{feedbackText}}" bindinput="setFeedbackText" maxlength="500" cursor-spacing="120" placeholder="说明希望修改的位置或内容" /><button class="primary" bindtap="submitFeedback" loading="{{busy}}" disabled="{{busy || !feedbackText}}">提交反馈</button></view>
+    <view wx:if="{{!memberMode && !canReturnToEditor}}" class="card comments-card"><text class="section-title">评论 {{feedbackRows.length}}</text><text wx:if="{{view.activity_truncated}}" class="muted">仅显示最近 50 条评论。</text>
+      <view wx:for="{{feedbackRows}}" wx:key="feedback_id" class="comment">
+        <image wx:if="{{item.author_avatar}}" class="comment-avatar" src="{{item.author_avatar}}" mode="aspectFill" />
+        <view wx:else class="comment-avatar">{{item.author_initial}}</view>
+        <view class="comment-main">
+          <view class="comment-head"><text class="comment-author">{{item.author_name}}</text><text class="comment-time">{{item.comment_time}}</text><text wx:if="{{item.satisfaction_label}}" class="comment-rating">{{item.satisfaction_label}}</text></view>
+          <text class="comment-text">{{item.text}}</text>
+          <view wx:if="{{item.resolution_reply}}" class="reply"><text class="reply-label">设计师回复：</text><text>{{item.resolution_reply}}</text></view>
+        </view>
+      </view>
+      <text wx:if="{{!feedbackRows.length}}" class="muted comment-empty">还没有评论，说说你的想法吧。</text>
+      <text class="muted comment-help">评论会以当前账号发送给设计师，并保留在此方案版本下。</text></view>
     <view wx:if="{{!memberMode && !canReturnToEditor}}" class="card">
       <text class="section-title">此版本完整协作记录</text>
       <picker range="{{activityTypes}}" range-key="label" value="{{activityIndex}}" bindchange="setActivityType"><view class="picker">{{activityTypes[activityIndex].label}}</view></picker>
@@ -37,7 +42,9 @@
     <view wx:if="{{notice}}" class="notice">{{notice}}<button wx:if="{{mediaFailuresCount}}" class="text-button" bindtap="retryMediaDownloads">重试失败素材</button></view>
     <text wx:if="{{!canReturnToEditor}}" class="footer">{{memberMode ? "仅显示当前已向你共享的方案；反馈和确认请使用设计师分享的方案链接。" : "收到链接的用户登录后即可查看。"}}</text>
   </block>
-  <view wx:if="{{shareReady}}" class="share-dock {{canReturnToEditor ? 'share-dock-split' : ''}}"><button wx:if="{{canReturnToEditor}}" class="secondary" bindtap="returnToEditor">返回编辑</button><button class="primary" open-type="share">发给客户</button></view>
+  <view wx:if="{{shareReady && canReturnToEditor}}" class="share-dock share-dock-split"><button class="secondary" bindtap="returnToEditor">返回编辑</button><button class="primary" open-type="share">发给客户</button></view>
+  <view wx:elif="{{shareReady && view && !memberMode && !canReturnToEditor}}" class="comment-dock"><view class="comment-entry" bindtap="openCommentComposer"><view class="comment-entry-pen"></view><text class="comment-entry-text">{{feedbackText || '说点什么…'}}</text></view><view class="like-button {{view.liked ? 'is-liked' : ''}}" bindtap="toggleLike"><text class="like-heart">{{view.liked ? '♥' : '♡'}}</text><text>赞 {{view.like_count}}</text></view></view>
+  <block wx:if="{{commentComposerOpen}}"><view class="composer-mask" bindtap="closeCommentComposer"></view><view class="composer" style="transform:translateY(-{{composerKeyboardHeight}}px);padding-bottom:{{composerKeyboardHeight ? '16rpx' : 'calc(20rpx + env(safe-area-inset-bottom))'}}"><view class="composer-handle"></view><view class="composer-head"><text class="composer-title">写评论</text><text class="composer-close" bindtap="closeCommentComposer">关闭</text></view><view class="composer-field"><textarea class="composer-input" value="{{feedbackText}}" bindinput="setFeedbackText" bindfocus="composerKeyboardChange" bindkeyboardheightchange="composerKeyboardChange" bindblur="composerKeyboardClose" maxlength="500" fixed="{{true}}" adjust-position="{{false}}" show-confirm-bar="{{false}}" placeholder="说说你的想法" placeholder-class="composer-placeholder" /><text class="composer-count">{{feedbackText.length}} / 500</text></view><view class="composer-question"><text>这个方案您满意吗？</text><text class="composer-optional">（选填）</text></view><view class="composer-pills"><view wx:for="{{satisfactionOptions}}" wx:key="value" class="composer-pill {{satisfaction === item.value ? 'is-active' : ''}}" data-value="{{item.value}}" bindtap="pickSatisfaction">{{item.label}}</view></view><button class="primary composer-send" bindtap="submitFeedback" loading="{{busy}}" disabled="{{busy || !feedbackText}}">发送评论</button></view></block>
 </view>
 </block>
 <view wx:if="{{privateNoteAccessError && !__profileAccessMounted}}" class="state"><text>{{privateNoteAccessError}}</text><button class="secondary" bindtap="retryPrivateNoteAccess">重试</button></view>

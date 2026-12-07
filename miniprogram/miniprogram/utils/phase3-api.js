@@ -174,6 +174,7 @@ function openSharedProjectNote(token, eventID, versionID, identity) { return req
 function viewSharedProjectNote(token, eventID) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/views'), 'POST', { event_id: eventID, profile_confirmed: true }); }
 function addSharedProjectNoteFeedback(token, text, key, satisfaction, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/feedback'), 'POST', { text, idempotency_key: key, satisfaction: satisfaction || '', version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
 function confirmSharedProjectNote(token, key, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/confirm'), 'POST', { idempotency_key: key, version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
+function setSharedProjectNoteLike(token, active, key, versionID, identity) { return request(projectNotePath('/shared/' + encodeURIComponent(token) + '/like'), 'POST', { active: !!active, idempotency_key: key, version_id: versionID, actor_id: identity && identity.actor_id, operation_id: identity && identity.operation_id }); }
 
 // 下载失败时带上原因：调用方据此区分「超时」（多半是弱网）和其它失败，提示文案不变。
 function downloadFailure(message, error) {
@@ -379,7 +380,7 @@ module.exports = {
   listProjectNoteMembers, listProjectNoteVersionShares, revokeProjectNoteMember,
   setProjectNoteConfirmer, copyProjectNote, deleteProjectNoteProject, deleteProjectNote, createProjectNote, saveProjectNote, freezeProjectNoteVersion, createProjectNoteShare,
   revokeProjectNoteShare, resolveProjectNoteFeedback, getSharedProjectNote, openSharedProjectNote, viewSharedProjectNote,
-  addSharedProjectNoteFeedback, confirmSharedProjectNote, downloadSharedProjectNoteMedia, getSharedProjectNoteMediaPlayback,
+  addSharedProjectNoteFeedback, confirmSharedProjectNote, setSharedProjectNoteLike, downloadSharedProjectNoteMedia, getSharedProjectNoteMediaPlayback,
   uploadProjectNoteMedia,
   getProjectNoteVersion, downloadProjectNoteMedia, downloadProjectNoteWord, downloadSharedProjectNoteWord,
   listNativeReferenceCandidates, listNativeReferences, saveNativeReference, deleteNativeReference, getNativeReferenceTarget,

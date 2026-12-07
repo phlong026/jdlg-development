@@ -4,6 +4,7 @@ const { preserveLayoutBody, renderArticleDocument } = require('../../utils/artic
 const { textBlock, headingBlock, quoteBlock, listBlock, mediaIDs, articleBody, articleDocument } = require('../../utils/article-editor');
 const { startAIStream } = require('../../utils/ai-stream');
 const { noteWritingPrompt, socialIntroPrompt, fieldWritingPrompt } = require('../../utils/writing-policy');
+const galleryStrip = require('../../utils/gallery-strip');
 const AI_WRITING_FIELDS = {
   title: { label: '标题', maxLength: 80 },
   shareCopy: { label: '好友转发文案', maxLength: 2000 },
@@ -215,11 +216,12 @@ function videoCoverTimeLabel(time) {
 
 Page({
   data: {
+    ...galleryStrip.data,
     authorization: null, authorizationLoading: true, authorizationMessage: '',
     id: '', loading: true, busy: false, mediaUploadMessage: '', error: '', denied: false, disabled: false, loginRequired: false, context: null,
     title: '', owner_id: '', ownerDisplayName: '', ownerIndex: 0, rights: 'own', source_note: '', source_url: '', cover_media_id: '', revision: 0, version: 0, status: 'draft', body_format: 'article_v2',
     presentation: 'article', postText: '', videoLayout: 'channels', shareCopy: '', momentsCopy: '', videoOptionsPanel: '', videoUploadProgress: 0, videoUploadMessage: '', fieldErrors: {}, activeBlockIndex: -1, presentationView: null, presentationMediaErrors: {}, videoStarted: {},
-    galleryDragFrom: -1, galleryDragOffset: 0, galleryShifts: [], galleryScrollLeft: 0, galleryImagePreview: null, editorVideoPreview: null, editorVideoLoading: false,
+    galleryImagePreview: null, editorVideoPreview: null, editorVideoLoading: false,
     galleryUploadSlots: [], galleryTags: [], galleryTagInputOpen: false, galleryTagDraft: '',
     videoCoverPicker: null, pendingVideoCover: null, videoCoverPath: '', videoCoverAutoLoading: false,
     blocks: [textBlock('')], renderedBlocks: [], imageBlocks: [], galleryCaptionID: '', videoBlocks: [], media: [], preview: null, previewBlocks: [], previewCover: null, previewLayoutBlocks: [], previewLayoutReadOnly: false,
@@ -230,6 +232,7 @@ Page({
     aiInlineStreaming: false, aiInlineError: '', aiInlineNotice: '', aiInlineCanRestore: false, aiInlineConflict: false, aiSuggestion: null, aiWritingTarget: '',
     keyboardHeight: 0,
   },
+  ...galleryStrip.methods,
   onLoad(options) {
     this._unloaded = false;
     this._resourceAuthorizationDenied = false;
@@ -443,7 +446,6 @@ Page({
     if (height !== this.data.keyboardHeight) this.setData({ keyboardHeight: height });
   },
   selectBlock(event) { this.setData({ activeBlockIndex: Number(event.currentTarget.dataset.index) }); },
-  startGalleryTouch() { this._galleryLongPressed = false; },
   openGalleryImage(event) {
     if (this._galleryLongPressed) { this._galleryLongPressed = false; return; }
     if (this.data.preview || this.data.presentation !== 'gallery') return;
@@ -541,113 +543,18 @@ Page({
     this._galleryImageSession = null;
     if (this.data.galleryImagePreview && !this._unloaded) this.setData({ galleryImagePreview: null });
   },
-  beginGalleryDrag(event) {
-    const mediaID = String(event.currentTarget.dataset.mediaId || '');
-    const images = this.data.imageBlocks;
-    const from = images.findIndex(image => image.media_id === mediaID);
-    const touch = (event.changedTouches || [])[0] || (event.touches || [])[0];
-    if (!touch || !Number.isFinite(touch.clientX) || !Number.isFinite(touch.clientY) || this.data.presentation !== 'gallery') return;
-    this._galleryLongPressed = true;
-    if (this.data.busy || this.data.aiInlineStreaming || this.data.aiInlineConflict || this.data.serverReadOnly
-      || this.data.galleryUploadSlots.length || images.length < 2 || from < 0 || !wx.createSelectorQuery) return;
-    this.cancelGalleryDrag();
-    const drag = { token: this._token, touchID: touch.identifier, startX: touch.clientX, point: touch,
-      signature: this.draftSignature(), from, to: from, timer: null };
-    this._galleryDrag = drag;
-    const query = wx.createSelectorQuery();
-    query.select('.gallery-thumbs').fields({ rect: true, size: true, scrollOffset: true, node: true });
-    query.select('.gallery-thumb-row').boundingClientRect();
-    query.selectAll('.gallery-thumb').boundingClientRect();
-    query.exec(([frame, row, thumbs]) => {
-      if (this._galleryDrag !== drag) return;
-      if (!frame || !row || !thumbs || thumbs.length !== images.length
-        || !this.sameSaveAccount(drag.token) || drag.signature !== this.draftSignature()) { this.cancelGalleryDrag(); return; }
-      drag.frame = frame;
-      drag.startScrollLeft = drag.scrollLeft = Number(frame.scrollLeft) || 0;
-      drag.maxScroll = Math.max(0, row.width - frame.width);
-      drag.centers = thumbs.map(thumb => thumb.left + thumb.width / 2);
-      if (typeof frame.node?.scrollTo === 'function') {
-        // During a reorder, only edge scrolling should move the strip.
-        drag.scrollView = frame.node;
-        drag.scrollView.scrollEnabled = false;
-      }
-      this.setData({ galleryDragFrom: from, galleryScrollLeft: drag.scrollLeft });
-      this.updateGalleryDrop(drag);
-      if (drag.maxScroll) drag.timer = setInterval(() => this.scrollGalleryAtEdge(drag), 50);
-    });
+  // 图片条拖动排序的通用部分在 utils/gallery-strip.js，这里只接上本页的数据和校验。
+  galleryStripItems() { return this.data.imageBlocks; },
+  galleryStripCanDrag() {
+    return this.data.presentation === 'gallery' && !(this.data.busy || this.data.aiInlineStreaming || this.data.aiInlineConflict || this.data.serverReadOnly
+      || this.data.authorizationLoading || !this.data.authorization?.allowed || this.data.galleryUploadSlots.length);
   },
-  moveGalleryDrag(event) {
-    const drag = this._galleryDrag;
-    if (!drag) return;
-    const touch = (event.touches || []).find(touch => touch.identifier === drag.touchID);
-    if (!touch || !Number.isFinite(touch.clientX) || !Number.isFinite(touch.clientY)) return;
-    drag.point = touch;
-    this.updateGalleryDrop(drag);
-  },
-  scrollGalleryAtEdge(drag) {
-    if (this._galleryDrag !== drag || drag.to < 0) return;
-    const { clientX } = drag.point;
-    const { width, left, right } = drag.frame;
-    const edge = Math.min(36, width / 4);
-    const step = clientX < left + edge ? -20 : clientX > right - edge ? 20 : 0;
-    if (!step) return;
-    // 已请求位置用于连续滚动，滚动事件回传的实际位置用于拖动预览。
-    const previous = drag.requestedLeft ?? drag.scrollLeft;
-    const requestedLeft = Math.max(0, Math.min(drag.maxScroll, previous + step));
-    if (requestedLeft === previous) return;
-    drag.requestedLeft = requestedLeft;
-    if (drag.scrollView) drag.scrollView.scrollTo({ left: requestedLeft, animated: false });
-    else this.setData({ galleryScrollLeft: requestedLeft });
-  },
-  galleryDragScroll(event) {
-    const drag = this._galleryDrag;
-    if (!drag || !drag.frame) return;
-    drag.scrollLeft = Math.max(0, Math.min(drag.maxScroll, Number(event.detail.scrollLeft) || 0));
-    this.updateGalleryDrop(drag);
-  },
-  updateGalleryDrop(drag) {
-    if (!drag.frame || !drag.point) return;
-    const { clientX, clientY } = drag.point;
-    const frame = drag.frame;
-    const offset = clientX - drag.startX + drag.scrollLeft - drag.startScrollLeft;
-    let to = -1;
-    if (clientX >= frame.left - 24 && clientX <= frame.right + 24 && clientY >= frame.top - 24 && clientY <= frame.bottom + 24) {
-      const center = drag.centers[drag.from] + offset;
-      to = drag.centers.reduce((best, slot, index) => Math.abs(slot - center) < Math.abs(drag.centers[best] - center) ? index : best, drag.from);
-    }
-    if (drag.to === to && this.data.galleryDragOffset === offset) return;
-    const visual = { galleryDragOffset: offset };
-    if (drag.to !== to) {
-      // Keep the long-pressed node mounted until touchend. Only shift tiles to show the pending order.
-      visual.galleryShifts = drag.centers.map((slot, index) => {
-        if (to < 0 || index === drag.from) return 0;
-        if (index > drag.from && index <= to) return drag.centers[index - 1] - slot;
-        if (index < drag.from && index >= to) return drag.centers[index + 1] - slot;
-        return 0;
-      });
-    }
-    drag.to = to;
-    this.setData(visual);
-  },
-  cancelGalleryDrag() {
-    const drag = this._galleryDrag;
-    if (!drag) return;
-    this._galleryDrag = null;
-    if (drag.timer !== null) clearInterval(drag.timer);
-    if (drag.scrollView) drag.scrollView.scrollEnabled = true;
-    if (!this._unloaded) this.setData({ galleryDragFrom: -1, galleryDragOffset: 0, galleryShifts: [] });
-  },
-  finishGalleryDrag(event) {
-    const drag = this._galleryDrag;
-    if (!drag) return;
-    const touch = (event.changedTouches || []).find(touch => touch.identifier === drag.touchID);
-    if (!touch) return;
-    this.moveGalleryDrag({ touches: [touch] });
-    this.cancelGalleryDrag();
-    if (!drag.frame || this.data.busy || this.data.aiInlineStreaming || !this.sameSaveAccount(drag.token)
-      || drag.signature !== this.draftSignature() || drag.to < 0 || drag.from === drag.to) return;
-    const index = this.data.imageBlocks[drag.from].blockIndex;
-    this.moveBlock({ currentTarget: { dataset: { index, step: drag.to - drag.from } } });
+  galleryStripDropAllowed() { return !this.data.busy && !this.data.aiInlineStreaming; },
+  galleryStripSignature() { return this.draftSignature(); },
+  galleryStripAccountCurrent(token) { return this.sameSaveAccount(token); },
+  galleryStripReorder(from, to) {
+    const index = this.data.imageBlocks[from].blockIndex;
+    this.moveBlock({ currentTarget: { dataset: { index, step: to - from } } });
     this.setData({ notice: '有未保存修改' });
   },
   openGalleryImageActions(event) {

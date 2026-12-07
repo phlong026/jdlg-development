@@ -508,10 +508,15 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 
 	root.GET("/shared/:token", func(c *gin.Context) {
 		out, err := svc.ProjectNoteReadShare(c.Request.Context(), c.Param("token"), deps.actor(c))
-		if err == nil {
-			out = projectNotePrivateMediaURLs(out, c.Param("token"))
+		if err != nil {
+			trackingResponse(c, nil, err)
+			return
 		}
-		trackingResponse(c, out, err)
+		out = projectNotePrivateMediaURLs(out, c.Param("token"))
+		trackingResponse(c, projectNoteShareViewPresentation{
+			ProjectNoteShareView: out,
+			Feedbacks:            presentProjectNoteFeedbacks(c.Request.Context(), out.Feedbacks, deps.profiles),
+		}, nil)
 	})
 	root.POST("/shared/:token/open", func(c *gin.Context) {
 		var input struct {
@@ -563,7 +568,12 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 			return
 		}
 		out, err := svc.ProjectNoteAddFeedbackWithSatisfactionVersionAndIdentity(c.Request.Context(), c.Param("token"), deps.actor(c), input.Text, input.Satisfaction, input.IdempotencyKey, input.VersionID, identity)
-		trackingResponse(c, out, err)
+		if err != nil {
+			trackingResponse(c, out, err)
+			return
+		}
+		// 刚发出的评论会直接进阅读页的评论列表，所以这里也带上作者。
+		trackingResponse(c, presentProjectNoteFeedbacks(c.Request.Context(), []tracking.ProjectNoteFeedback{out}, deps.profiles)[0], nil)
 	})
 	root.POST("/shared/:token/confirm", func(c *gin.Context) {
 		var input struct {
@@ -580,6 +590,24 @@ func registerProjectNoteHandlers(root, manage *gin.RouterGroup, svc *tracking.Se
 			return
 		}
 		out, err := svc.ProjectNoteConfirmShareWithVersionAndIdentity(c.Request.Context(), c.Param("token"), deps.actor(c), input.IdempotencyKey, input.VersionID, identity)
+		trackingResponse(c, out, err)
+	})
+	root.POST("/shared/:token/like", func(c *gin.Context) {
+		var input struct {
+			Active         bool    `json:"active"`
+			IdempotencyKey string  `json:"idempotency_key"`
+			VersionID      *string `json:"version_id"`
+			ActorID        *int64  `json:"actor_id"`
+			OperationID    *string `json:"operation_id"`
+		}
+		if !projectNoteBind(c, &input) {
+			return
+		}
+		identity, ok := projectNoteInteractionIdentity(c, input.ActorID, input.OperationID)
+		if !ok {
+			return
+		}
+		out, err := svc.ProjectNoteSetShareLikeWithIdentity(c.Request.Context(), c.Param("token"), deps.actor(c), input.Active, input.IdempotencyKey, input.VersionID, identity)
 		trackingResponse(c, out, err)
 	})
 	root.Match([]string{http.MethodGet, http.MethodHead}, "/shared/:token/media/:id", func(c *gin.Context) {

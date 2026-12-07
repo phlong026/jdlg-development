@@ -48,7 +48,15 @@ function fitNoteBlocks(blocks, media, windowInfo) {
     const asset = assets.get(block.media_id);
     return block.kind === 'video' && asset ? Object.assign({}, block, { frameWidth: asset.frameWidth, frameHeight: asset.frameHeight, frameFit: asset.frameFit }) : block;
   });
-  return groupNoteImages(fitted, media, windowInfo);
+  return groupNoteImages(withVideoPoster(fitted, media), media, windowInfo);
+}
+
+// 正文里只有 1 个视频、素材里又有封面图（带 cover 标记）时，用封面作视频的画面。视频笔记的封面不在正文里，只能这样带进来。
+function withVideoPoster(blocks, media) {
+  const cover = (media || []).find(asset => asset && asset.note_role === 'cover' && asset.kind === 'image');
+  if (!cover || blocks.filter(block => block.kind === 'video').length !== 1) return blocks;
+  const poster = cover.local_path || cover.url || cover.thumb_path || '';
+  return blocks.map(block => block.kind === 'video' ? Object.assign({}, block, { poster }) : block);
 }
 
 function noteVideoMetadata(media, event, windowInfo) {

@@ -8,6 +8,7 @@ const typescript = require('./report-runtime')('typescript');
 
 const root = path.join(__dirname, '../miniprogram');
 const articleEditor = require(path.join(root, 'utils/article-editor.js'));
+const noteLayout = require(path.join(root, 'utils/project-note-layout.js'));
 const utf8ByteLength = value => Buffer.byteLength(String(value), 'utf8');
 
 function loadAPI(wxOverrides = {}, extension = 'js') {
@@ -55,6 +56,9 @@ function pageHarness(name, api, wxOverrides = {}, extension = 'js') {
     if (id === '../../utils/project-note-media') return require(path.join(root, 'utils/project-note-media.js'));
     if (id === '../../utils/project-note-actions') return require(path.join(root, 'utils/project-note-actions.js'));
     if (id === '../../utils/project-note-upload-picker') return require(path.join(root, 'utils/project-note-upload-picker.js'));
+    if (id === '../../utils/project-note-layout') return require(path.join(root, 'utils/project-note-layout.js'));
+    // 图片条混入依赖全局 wx 和定时器，要和页面在同一个沙箱环境里加载。
+    if (id === '../../utils/gallery-strip') return require('./load-page-mixin')(path.join(root, 'utils/gallery-strip.js'), { wx, setInterval, clearInterval });
     if (id === '../../utils/shareImage') return require(path.join(root, 'utils/shareImage.js'));
     if (id === '../../utils/ai-stream') return wxOverrides.aiStream || { startAIStream: () => ({ abort() {} }) };
     if (id === '../../utils/writing-policy') return require(path.join(root, 'utils/writing-policy.js'));
@@ -64,11 +68,14 @@ function pageHarness(name, api, wxOverrides = {}, extension = 'js') {
       return {};
     }
     throw new Error(`unexpected require ${id}`);
-  }, console, Promise, JSON, Error, Object, String, Number, Date, Map, Set, encodeURIComponent, decodeURIComponent, setTimeout, clearTimeout };
+  }, console, Promise, JSON, Error, Object, String, Number, Date, Map, Set, encodeURIComponent, decodeURIComponent, setTimeout, clearTimeout, setInterval, clearInterval };
   vm.runInNewContext(source, context);
   const page = Object.assign({ data: JSON.parse(JSON.stringify(definition.data)), setData(values, done) { Object.assign(this.data, values); if (done) done(); } }, definition);
   return page;
 }
+
+// 新建笔记先开类型面板，这里替用例选「图文笔记」进入编辑器。
+const startGalleryNote = page => page.createNoteWithKind({ currentTarget: { dataset: { kind: 'gallery' } } });
 
 function memberManagementPage(api = {}, wxOverrides = {}) {
   const page = pageHarness('projectnotes', Object.assign({
@@ -570,7 +577,7 @@ async function savingNotePage(api, wxOverrides = {}, savedNote) {
   const page = pageHarness('projectnotes', api, wxOverrides);
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page._loaded = true;
   page.applyProjectDetail({ project: { project_id: 'save-project', name: '项目', revision: 1 }, notes: savedNote ? [savedNote] : [], versions: [] }, '', null, null, savedNote ? 'editor' : 'detail');
-  if (!savedNote) await page.startNewNote();
+  if (!savedNote) await startGalleryNote(page);
   page.setNoteTitle({ detail: { value: '提交标题' } });
   page.setNoteBody({ detail: { value: '提交正文' } });
   return page;
@@ -752,10 +759,13 @@ test('M01 lost update response reconciles the committed revision without overwri
   assert.equal(page.hasUnsavedChanges(), true);
 });
 
+// 纯文字笔记现在打开就是图文布局。块编辑（原编辑器）的回执对账，用一篇没有呈现方式的排版笔记来验证，它仍落在原编辑器。
+const legacyArticle = (revision, extra = {}) => ({ project_id: 'save-project', note_id: 'saved-note', revision, title: '旧标题', body: JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '旧正文' }] }), body_format: 'article_v2', media_ids: [], ...extra });
+
 test('M01 normalized structured receipt rebuilds the saved editor baseline', async () => {
   const localBody = JSON.stringify({ blocks: [{ kind: 'paragraph', text: '提交正文' }, { kind: 'image', media_id: 'cover-one', caption: '' }] });
   const savedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }, { kind: 'image', media_id: 'cover-one', caption: '' }] });
-  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const initial = legacyArticle(3);
   const saved = { ...initial, revision: 4, title: '提交标题', body: savedBody, body_format: 'article_v2', cover_media_id: 'cover-one', media_ids: ['cover-one', 'document-one'] };
   const page = await savingNotePage({
     saveProjectNote: async (_id, draft) => {
@@ -790,7 +800,7 @@ test('M01 normalized structured receipt rebuilds the saved editor baseline', asy
 
 test('M01 save-wait structured edits keep the normalized receipt as the discard baseline', async () => {
   const savedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }] });
-  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const initial = legacyArticle(3);
   const saved = { ...initial, revision: 4, title: '提交标题', body: savedBody, body_format: 'article_v2', media_ids: [] };
   const page = await savingNotePage({
     saveProjectNote: async () => new Promise((_, reject) => setTimeout(() => reject(new Error('响应丢失')), 0)),
@@ -817,7 +827,7 @@ test('M01 save-wait structured edits keep the normalized receipt as the discard 
 
 test('M01 a lost PATCH retries once through 409 and adopts the committed canonical receipt', async () => {
   const savedBody = JSON.stringify({ schema: 1, blocks: [{ kind: 'paragraph', text: '提交正文' }] });
-  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 3, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const initial = legacyArticle(3);
   const saved = { ...initial, revision: 4, title: '提交标题', body: savedBody, body_format: 'article_v2', media_ids: [] };
   let saves = 0, reads = 0;
   const page = await savingNotePage({
@@ -922,7 +932,7 @@ test('M01 lost PATCH waits for a real read, then adopts a Go default receipt aft
     { kind: 'paragraph', text: '提交正文', style: {} },
     { kind: 'image', media_id: 'image-one', caption: '' },
   ] });
-  const initial = { project_id: 'save-project', note_id: 'saved-note', revision: 2, title: '旧标题', body: '旧正文', body_format: 'plain', media_ids: [] };
+  const initial = legacyArticle(2);
   const saved = { ...initial, revision: 3, title: '提交标题', body: receivedBody, body_format: 'article_v2', media_ids: ['image-one'] };
   let saves = 0, reads = 0;
   const page = await savingNotePage({
@@ -1123,6 +1133,8 @@ test('M01 send stops when retrying an uncertain create discovers a remote edit',
     getProjectNote: async () => ({ ...saved, revision: 2, body: '远端的新正文' }),
     freezeProjectNoteVersion: async () => { freezes++; return {}; },
   });
+  // 图文笔记至少有一张图才进入发送。
+  page.setData({ noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }] });
   await page.createProjectNote(); await page.prepareProjectNoteSend();
   assert.equal(page.data.note.note_id, 'saved-note');
   assert.equal(freezes, 0);
@@ -1291,7 +1303,7 @@ for (const extension of ['js', 'ts']) {
     assert.equal(page.data.view.feedbacks[0].feedback_id, 'feedback-retry');
     assert.equal(page.data.busy, false);
     assert.equal(page._busyOwner, null);
-    assert.match(page.data.notice, /反馈已提交/);
+    assert.match(page.data.notice, /评论已发送/);
   });
 }
 
@@ -1748,7 +1760,7 @@ test('project workspace uses in-page navigation and keeps native back for the pr
   page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅' }, notes: [], versions: [], feedbacks: [] });
   assert.equal(page.data.pageView, 'detail');
 
-  await page.startNewNote();
+  await startGalleryNote(page);
   assert.equal(page.data.pageView, 'editor');
   await page.handleBack();
   assert.equal(page.data.pageView, 'detail');
@@ -1757,6 +1769,672 @@ test('project workspace uses in-page navigation and keeps native back for the pr
   assert.equal(page.data.selectedProject, null);
   await page.handleBack();
   assert.equal(nativeBacks, 1);
+});
+
+test('new notes pick a type first: the sheet stays on the project detail until a type is chosen', async () => {
+  let modals = 0;
+  const page = pageHarness('projectnotes', {}, { showModal: () => { modals += 1; } });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅' }, notes: [], versions: [], feedbacks: [] });
+  await page.startNewNote();
+  assert.equal(page.data.noteCreateSheetOpen, true);
+  assert.equal(page.data.pageView, 'detail', '打开面板时还在项目详情');
+  assert.equal(modals, 0, '只打开面板，不问是否放弃修改');
+  page.closeCreateNoteSheet();
+  assert.equal(page.data.noteCreateSheetOpen, false);
+  assert.equal(page.data.pageView, 'detail', '取消后留在项目详情');
+  await page.startNewNote();
+  await page.createNoteWithKind({ currentTarget: { dataset: { kind: 'gallery' } } });
+  assert.equal(page.data.noteCreateSheetOpen, false);
+  assert.equal(page.data.pageView, 'editor');
+  assert.equal(page.data.noteLayout, 'gallery');
+  assert.equal(page.data.navigationTitle, '图文笔记');
+  page.onHide();
+  await page.startNewNote();
+  page.onHide();
+  assert.equal(page.data.noteCreateSheetOpen, false, '切后台时收起面板');
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  assert.match(template, /wx:if="\{\{noteCreateSheetOpen\}\}"/);
+  assert.match(template, /data-kind="gallery" bindtap="createNoteWithKind"/);
+  assert.match(template, /bindtap="closeCreateNoteSheet"/);
+});
+
+// 图文笔记编辑器：图片条、文件区、标题说明。上传按先后返回 upload-1、upload-2……
+function galleryNotePage(api = {}, wxOverrides = {}) {
+  let uploads = 0;
+  const page = pageHarness('projectnotes', {
+    uploadProjectNoteMedia: async (_project, _path, name) => /\.pdf$/i.test(String(name || ''))
+      ? { media_id: 'upload-' + ++uploads, kind: 'document', title: name, mime: 'application/pdf' }
+      : { media_id: 'upload-' + ++uploads, kind: 'image' },
+    ...api,
+  }, wxOverrides);
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, notes: [], versions: [] });
+  return startGalleryNote(page).then(() => page);
+}
+const galleryTouch = (clientX, clientY = 130) => ({ identifier: 7, clientX, clientY });
+const plain = value => JSON.parse(JSON.stringify(value));
+const uploadedImages = count => Array.from({ length: count }, (_, index) => ({ tempFilePath: `/tmp/${index + 1}.jpg`, fileType: 'image' }));
+const uploadedFile = { path: '/tmp/清单.pdf', name: '清单.pdf', size: 1024 };
+
+test('gallery notes list uploaded images in the strip and keep files out of it', async () => {
+  const page = await galleryNotePage();
+  await page.uploadNoteMedia([...uploadedImages(2), uploadedFile]);
+  assert.deepEqual(plain(noteLayout.galleryImages(page.data.noteMedia).map(item => item.media_id)), ['upload-1', 'upload-2']);
+  assert.deepEqual(plain(noteLayout.layoutFiles(page.data.noteMedia).map(item => item.media_id)), ['upload-3']);
+  assert.deepEqual(plain(page.data.noteBlocks), [], '新布局不走块编辑');
+  assert.equal(page.data.noteStructuredEdited, false);
+  assert.equal(page.data.noteBody, '', '上传不改说明文字');
+});
+
+test('dragging a thumbnail reorders the strip and the saved media order follows', async () => {
+  const page = await galleryNotePage({}, { createSelectorQuery: () => {
+    const chain = () => { const self = {}; self.fields = () => self; self.boundingClientRect = () => self; return self; };
+    return { select: chain, selectAll: chain, exec: callback => callback([
+      { left: 10, right: 365, top: 100, bottom: 180, width: 355, scrollLeft: 0 }, { width: 300 },
+      [{ left: 10, width: 79 }, { left: 94, width: 79 }, { left: 178, width: 79 }],
+    ]) };
+  } });
+  await page.uploadNoteMedia([...uploadedImages(3), uploadedFile]);
+  page.startGalleryTouch();
+  page.beginGalleryDrag({ currentTarget: { dataset: { mediaId: 'upload-1' } }, touches: [galleryTouch(30)], changedTouches: [galleryTouch(30)] });
+  page.moveGalleryDrag({ touches: [galleryTouch(198)] });
+  page.finishGalleryDrag({ changedTouches: [galleryTouch(198)] });
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['upload-2', 'upload-3', 'upload-1', 'upload-4'], '图片之间换位，文件留在原位');
+  const draft = page.noteDraft();
+  assert.deepEqual(Array.from(draft.media_ids), ['upload-2', 'upload-3', 'upload-1', 'upload-4']);
+  assert.equal(draft.cover_media_id, 'upload-2', '封面是第一张图');
+  assert.equal(page.data.noteDirty, true);
+});
+
+test('an image caption goes into the saved image block and removing an image follows the strip', async () => {
+  let sheet;
+  const page = await galleryNotePage({}, { showActionSheet: options => { sheet = options; } });
+  await page.uploadNoteMedia(uploadedImages(2));
+  page.openNoteImageActions({ currentTarget: { dataset: { mediaId: 'upload-2' } } });
+  assert.deepEqual(plain(sheet.itemList), ['写图片说明', '删除这张图']);
+  sheet.success({ tapIndex: 0 });
+  assert.equal(page.data.noteImageCaptionID, 'upload-2');
+  page.setNoteImageCaption({ currentTarget: { dataset: { id: 'upload-2' } }, detail: { value: '南立面' } });
+  page.closeNoteImageCaption();
+  assert.equal(page.data.noteImageCaptionID, '');
+  page.setNoteTitle({ detail: { value: '标题' } });
+  page.setNoteBody({ detail: { value: '说明' } });
+  assert.equal(JSON.parse(page.noteDraft().body).blocks[1].caption, '南立面');
+
+  page.openNoteImageActions({ currentTarget: { dataset: { mediaId: 'upload-2' } } });
+  sheet.success({ tapIndex: 1 });
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['upload-1'], '删除的是点「⋯」的那一张');
+
+  page.openNoteImageActions({ currentTarget: { dataset: { mediaId: 'upload-1' } } });
+  sheet.success({ tapIndex: 0 });
+  assert.equal(page.data.noteImageCaptionID, 'upload-1', '正在写说明的图片');
+  page.openNoteImageActions({ currentTarget: { dataset: { mediaId: 'upload-1' } } });
+  sheet.success({ tapIndex: 1 });
+  assert.equal(page.data.noteImageCaptionID, '', '这张图被删后收起输入行');
+  assert.equal(page.data.noteDirty, true);
+});
+
+test('a gallery note saves as the content editor document: images first with captions, description last', async () => {
+  const page = await galleryNotePage();
+  await page.uploadNoteMedia([...uploadedImages(2), uploadedFile]);
+  page.setNoteTitle({ detail: { value: '一层平面方案说明' } });
+  page.setNoteBody({ detail: { value: ' 一层说明 ' } });
+  page.setNoteImageCaption({ currentTarget: { dataset: { id: 'upload-2' } }, detail: { value: '南立面' } });
+  const draft = page.noteDraft();
+  assert.equal(draft.title, '一层平面方案说明');
+  assert.equal(draft.body_format, 'article_v2');
+  assert.deepEqual(JSON.parse(draft.body), { schema: 1, presentation: 'gallery', blocks: [
+    { kind: 'image', media_id: 'upload-1', caption: '' },
+    { kind: 'image', media_id: 'upload-2', caption: '南立面' },
+    { kind: 'paragraph', text: '一层说明' },
+  ] }, '文件不进正文，说明去掉首尾空白');
+  assert.equal(draft.cover_media_id, 'upload-1');
+  assert.deepEqual(Array.from(draft.media_ids), ['upload-1', 'upload-2', 'upload-3']);
+});
+
+test('saving a gallery note keeps the description as editable text instead of the JSON body', async () => {
+  let payload;
+  const page = await galleryNotePage({
+    createProjectNote: async (_project, input) => { payload = input; return { ...input, project_id: 'project-one', note_id: 'saved-note', revision: 1 }; },
+    getProjectNote: async () => ({ ...payload, project_id: 'project-one', note_id: 'saved-note', revision: 1 }),
+  });
+  await page.uploadNoteMedia(uploadedImages(2));
+  page.setNoteTitle({ detail: { value: '标题' } });
+  page.setNoteBody({ detail: { value: '一层说明' } });
+  await page.createProjectNote();
+  assert.equal(payload.body_format, 'article_v2');
+  assert.equal(page.data.note.note_id, 'saved-note');
+  assert.equal(page.data.noteLayout, 'gallery');
+  assert.equal(page.data.navigationTitle, '图文笔记');
+  assert.equal(page.data.noteBody, '一层说明');
+  assert.equal(page.data.noteStructuredEdited, false);
+  assert.deepEqual(plain(page.data.noteBlocks), []);
+  assert.equal(page.data.noteDirty, false);
+  assert.equal(page.data.noteSendBlocked, '');
+});
+
+test('a gallery note saves as plain text until it has a picture, and reopens in the gallery layout', async () => {
+  let payload;
+  const page = await galleryNotePage({
+    createProjectNote: async (_project, input) => { payload = input; return { ...input, project_id: 'project-one', note_id: 'saved-note', revision: 1 }; },
+    getProjectNote: async () => ({ ...payload, project_id: 'project-one', note_id: 'saved-note', revision: 1 }),
+  });
+  await page.uploadNoteMedia([uploadedFile]);
+  page.setNoteTitle({ detail: { value: '标题' } });
+  page.setNoteBody({ detail: { value: '一层说明' } });
+  await page.createProjectNote();
+  // 服务端不接受没有图片的「图文」排版正文，所以这时存纯文字。
+  assert.equal(payload.body_format, 'plain');
+  assert.equal(payload.body, '一层说明');
+  assert.equal(payload.cover_media_id, '');
+  assert.deepEqual(Array.from(payload.media_ids), ['upload-1'], '文件照常是附件');
+  assert.equal(page.data.note.note_id, 'saved-note');
+  assert.equal(page.data.noteLayout, 'gallery', '保存后仍在图文布局里');
+  assert.equal(page.data.noteBody, '一层说明');
+  assert.equal(page.data.noteDirty, false);
+  assert.equal(page.data.noteSendBlocked, '至少加 1 张图才能发送');
+
+  // 重新打开这篇纯文字笔记：仍是图文布局；加了第一张图再保存就转成排版正文。
+  const reopened = pageHarness('projectnotes', {});
+  reopened._visible = true; reopened._token = 'session-token'; reopened._epoch = 1;
+  reopened.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, versions: [], notes: [
+    { note_id: 'saved-note', title: '标题', body: '一层说明', body_format: 'plain', revision: 1, media_ids: ['file-1'], media: [{ media_id: 'file-1', kind: 'document', title: '清单.pdf' }] },
+  ] }, '', null, null, 'editor');
+  assert.equal(reopened.data.noteLayout, 'gallery');
+  assert.equal(reopened.data.noteBody, '一层说明');
+  assert.equal(reopened.data.noteSendBlocked, '至少加 1 张图才能发送', '一打开就说明还缺什么，不用点发送才知道');
+  // 加了第一张图再保存，就转成排版正文。
+  reopened.setData({ noteMedia: [...reopened.data.noteMedia, { media_id: 'pic-1', kind: 'image' }] });
+  const saved = reopened.noteDraft();
+  assert.equal(saved.body_format, 'article_v2');
+  assert.deepEqual(JSON.parse(saved.body).blocks.map(block => block.kind), ['image', 'paragraph']);
+  assert.equal(reopened.noteLayoutPatch(reopened.data.noteMedia).noteSendBlocked, '', '有标题、说明和一张图就能发送');
+});
+
+test('a video note without its video saves as an unfinished draft and reopens in the video layout', async () => {
+  let payload;
+  const page = await videoNotePage({
+    createProjectNote: async (_project, input) => { payload = input; return { ...input, project_id: 'project-one', note_id: 'saved-note', revision: 1 }; },
+    getProjectNote: async () => ({ ...payload, project_id: 'project-one', note_id: 'saved-note', revision: 1 }),
+  });
+  page.setNoteTitle({ detail: { value: '二层空间漫游' } });
+  page.setNoteBody({ detail: { value: '跟随镜头从二层过道进入主卧' } });
+  await page.createProjectNote();
+  // 没有视频时服务端只接受「未完成草稿」这一种视频正文。
+  assert.equal(payload.body_format, 'article_v2');
+  assert.deepEqual(JSON.parse(payload.body), { schema: 1, presentation: 'video', blocks: [{ kind: 'paragraph', text: '跟随镜头从二层过道进入主卧' }], draft_only: true });
+  assert.equal(page.data.noteLayout, 'video', '保存后仍在视频布局里');
+  assert.equal(page.data.noteSendBlocked, '加 1 个视频才能发送');
+
+  const reopened = pageHarness('projectnotes', {});
+  reopened._visible = true; reopened._token = 'session-token'; reopened._epoch = 1;
+  reopened.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, versions: [], notes: [
+    { note_id: 'saved-note', title: '二层空间漫游', body: payload.body, body_format: 'article_v2', revision: 1, media_ids: [] },
+  ] }, '', null, null, 'editor');
+  assert.equal(reopened.data.noteLayout, 'video', '重新打开还是视频布局，可以接着补视频');
+  assert.equal(reopened.data.navigationTitle, '视频笔记');
+  assert.equal(reopened.data.noteBody, '跟随镜头从二层过道进入主卧');
+  assert.equal(reopened.data.noteSendBlocked, '加 1 个视频才能发送');
+});
+
+test('a plain note with pictures opens in the gallery layout with its text as the description', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, versions: [], notes: [
+    { note_id: 'plain-note', title: '旧笔记', body: '旧说明', body_format: 'plain', revision: 1, cover_media_id: 'old-image', media_ids: ['old-image'], media: [{ media_id: 'old-image', kind: 'image', local_path: '/tmp/old.jpg' }] },
+  ] }, '', null, null, 'editor');
+  assert.equal(page.data.noteLayout, 'gallery');
+  assert.equal(page.data.navigationTitle, '图文笔记');
+  assert.equal(page.data.noteBody, '旧说明');
+  assert.equal(page.data.bodyReadOnly, false);
+  assert.equal(page.hasUnsavedChanges(), false, '只打开不产生修改');
+  const draft = page.noteDraft();
+  assert.equal(draft.body_format, 'article_v2');
+  assert.deepEqual(JSON.parse(draft.body).blocks, [{ kind: 'image', media_id: 'old-image', caption: '' }, { kind: 'paragraph', text: '旧说明' }]);
+});
+
+test('a note saved in the new format reopens with its captions and paragraph text restored', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  const body = JSON.stringify({ schema: 1, presentation: 'gallery', blocks: [
+    { kind: 'image', media_id: 'b', caption: '南立面' }, { kind: 'image', media_id: 'a', caption: '' }, { kind: 'paragraph', text: '说明' },
+  ] });
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, versions: [], notes: [
+    { note_id: 'saved-note', title: '图文', body, body_format: 'article_v2', revision: 1, cover_media_id: 'b', media_ids: ['b', 'a', 'd'], media: [{ media_id: 'a', kind: 'image' }, { media_id: 'b', kind: 'image' }, { media_id: 'd', kind: 'document', title: '清单.pdf' }] },
+  ] }, '', null, null, 'editor');
+  assert.equal(page.data.noteLayout, 'gallery');
+  assert.equal(page.data.noteBody, '说明');
+  assert.deepEqual(plain(page.data.noteMedia.map(item => [item.media_id, item.caption || ''])), [['b', '南立面'], ['a', ''], ['d', '']]);
+  assert.deepEqual(JSON.parse(page.noteDraft().body), JSON.parse(body), '不改动的保存请求与已存正文一致');
+  assert.equal(page.hasUnsavedChanges(), false);
+});
+
+test('notes laid out as an article stay on the original editor', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  const body = JSON.stringify({ schema: 1, presentation: 'article', blocks: [{ kind: 'heading', level: 2, text: '小标题' }, { kind: 'paragraph', text: '正文' }] });
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, versions: [], notes: [
+    { note_id: 'article-note', title: '文章', body, body_format: 'article_v2', revision: 1, media_ids: [] },
+  ] }, '', null, null, 'editor');
+  assert.equal(page.data.noteLayout, 'legacy');
+  assert.equal(page.data.navigationTitle, '项目笔记');
+  assert.equal(page.data.noteBody, body);
+  assert.equal(page.data.bodyReadOnly, false);
+  assert.equal(page.data.noteBlocks[0].kind, 'heading');
+});
+
+test('gallery notes say what is missing before they can be sent and never prepare a send meanwhile', async () => {
+  let sends = 0;
+  const page = await galleryNotePage({ createProjectNote: async () => { sends += 1; }, freezeProjectNoteVersion: async () => { sends += 1; } });
+  assert.equal(page.data.noteSendBlocked, '写个标题才能发送');
+  page.setNoteTitle({ detail: { value: '标题' } });
+  assert.equal(page.data.noteSendBlocked, '写点说明才能发送');
+  page.setNoteBody({ detail: { value: '说明' } });
+  assert.equal(page.data.noteSendBlocked, '至少加 1 张图才能发送');
+  await page.uploadNoteMedia([uploadedFile]);
+  assert.equal(page.data.noteSendBlocked, '至少加 1 张图才能发送', '文件不算图');
+  await page.prepareProjectNoteSend();
+  assert.equal(sends, 0);
+  await page.uploadNoteMedia(uploadedImages(1));
+  assert.equal(page.data.noteSendBlocked, '');
+  page.removeNoteMedia({ currentTarget: { dataset: { id: 'upload-2' } } });
+  assert.equal(page.data.noteSendBlocked, '至少加 1 张图才能发送', '删掉唯一的图后重新拦截');
+});
+
+test('gallery notes refuse videos before any upload request', async () => {
+  const uploads = [];
+  const page = await galleryNotePage({ uploadProjectNoteMedia: async (...args) => { uploads.push(args); return { media_id: 'v', kind: 'video' }; } });
+  await page.uploadNoteMedia([{ tempFilePath: '/tmp/a.mp4', fileType: 'video' }]);
+  assert.deepEqual(uploads, []);
+  assert.match(page.data.error, /图文笔记只收图片/);
+  assert.deepEqual(plain(page.data.noteMedia), []);
+});
+
+test('the strip add button offers only image sources and limits the album to pictures', async () => {
+  const choices = [], albumTypes = [];
+  const page = await galleryNotePage({}, {
+    showActionSheet: options => { choices.push(options.itemList); options.success({ tapIndex: 0 }); },
+    chooseMedia: options => { albumTypes.push(options.mediaType); options.success({ tempFiles: [{ tempFilePath: '/tmp/picked.jpg', fileType: 'image', size: 10 }] }); },
+  });
+  page.chooseNoteImages();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(plain(choices), [['拍摄或相册', '微信聊天图片']]);
+  assert.deepEqual(plain(albumTypes), [['image']]);
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['upload-1']);
+});
+
+test('AI help stays available for notes saved in the new format', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  const body = JSON.stringify({ schema: 1, presentation: 'gallery', blocks: [{ kind: 'image', media_id: 'm' }, { kind: 'paragraph', text: '说明' }] });
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, versions: [], notes: [
+    { note_id: 'n', title: '图文', body, body_format: 'article_v2', cover_media_id: 'm', media_ids: ['m'], media: [{ media_id: 'm', kind: 'image' }], revision: 1 },
+  ] }, '', null, null, 'editor');
+  page.openNoteAIWriting();
+  assert.equal(page.data.aiPanelOpen, true);
+  assert.equal(page.noteAIPanelValid(), true);
+});
+
+test('AI help in the gallery layout writes the description, and discarding edits brings the missing-piece hint back', async () => {
+  const page = await galleryNotePage({}, { aiStream: { startAIStream: () => ({ abort() {} }) } });
+  page.setNoteTitle({ detail: { value: '标题' } });
+  page.rememberLoadedForms();
+  assert.equal(page.data.noteSendBlocked, '写点说明才能发送');
+  page.setNoteBody({ detail: { value: '手写说明' } });
+  assert.equal(page.data.noteSendBlocked, '至少加 1 张图才能发送');
+  page.restoreLoadedForms();
+  assert.equal(page.data.noteBody, '');
+  assert.equal(page.data.noteSendBlocked, '写点说明才能发送', '放弃修改后缺项提示跟着回来');
+
+  page.openNoteAIWriting();
+  page.setData({ aiPanelText: 'AI 写的说明' });
+  await page.insertNoteAI();
+  assert.equal(page.data.noteBody, 'AI 写的说明');
+  assert.equal(page.data.noteSendBlocked, '至少加 1 张图才能发送', '有了说明之后只剩缺图');
+  assert.deepEqual(plain(page.data.noteBlocks), [], 'AI 结果只进说明，不进块编辑');
+  // 还没有图片：保存时是纯文字，说明原样进去。
+  assert.equal(page.noteDraft().body_format, 'plain');
+  assert.equal(page.noteDraft().body, 'AI 写的说明');
+});
+
+test('the reader page shows a gallery note as a swipeable gallery with captions, then the description and the files', async () => {
+  const body = JSON.stringify({ schema: 1, presentation: 'gallery', blocks: [
+    { kind: 'image', media_id: 'b', caption: '南立面' }, { kind: 'image', media_id: 'a', caption: '' }, { kind: 'paragraph', text: '一层说明' },
+  ] });
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => ({
+      project: { project_id: 'project-one', name: '张宅', confirmer_id: 101 }, share: { share_id: 'share-one' }, can_confirm: false,
+      version: { version_id: 'version-one', title: '图文方案', body_format: 'article_v2', body, cover: { media_id: 'b', kind: 'image' },
+        media: [{ media_id: 'b', kind: 'image' }, { media_id: 'a', kind: 'image' }, { media_id: 'd', kind: 'document', title: '清单.pdf' }] },
+    }),
+    downloadSharedProjectNoteMedia: async (_token, mediaID) => '/tmp/' + mediaID + '.jpg',
+    openSharedProjectNote: async () => ({}),
+  });
+  page.onLoad({ pns: 'opaque-private-token' });
+  await page.loadShared();
+  const blocks = page.data.articleBlocks;
+  assert.equal(blocks[0].kind, 'gallery');
+  assert.deepEqual(plain(blocks[0].items.map(item => [item.media_id, item.caption])), [['b', '南立面'], ['a', '']], '图片说明跟着图进图集');
+  assert.equal(blocks[0].hasCaptions, true);
+  assert.equal(blocks[0].items[0].local_path, '/tmp/b.jpg');
+  assert.equal(blocks[1].kind, 'paragraph');
+  assert.equal(blocks[1].text, '一层说明');
+  assert.deepEqual(plain(page.data.attachments.map(item => item.media_id)), ['d'], '文件是附件，不进图集');
+});
+
+// 视频笔记编辑器。上传按先后返回 video-N、cover-N，按文件是不是 MP4 区分视频和图片。
+function videoNotePage(api = {}, wxOverrides = {}) {
+  let videos = 0, covers = 0;
+  const page = pageHarness('projectnotes', {
+    uploadProjectNoteMedia: async (_project, path) => (/\.mp4$/i.test(String(path || ''))
+      ? { media_id: 'video-' + ++videos, kind: 'video' }
+      : { media_id: 'cover-' + ++covers, kind: 'image' }),
+    ...api,
+  }, wxOverrides);
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, notes: [], versions: [] });
+  return page.createNoteWithKind({ currentTarget: { dataset: { kind: 'video' } } }).then(() => page);
+}
+const videoFile = name => ({ tempFilePath: '/tmp/' + name + '.mp4', fileType: 'video' });
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+test('a new video note opens the video layout and the type sheet offers it', async () => {
+  const page = await videoNotePage();
+  assert.equal(page.data.noteLayout, 'video');
+  assert.equal(page.data.navigationTitle, '视频笔记');
+  assert.equal(page.data.noteSendBlocked, '写个标题才能发送');
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  assert.match(template, /data-kind="video" bindtap="createNoteWithKind"/);
+  assert.match(template, /bindtap="chooseNoteVideo"/);
+  assert.match(template, /catchtap="chooseNoteVideoCover"/, '封面按钮不把点击传给视频卡');
+});
+
+test('the video card holds one video, and a second video asks before replacing it', async () => {
+  let modal, uploads = 0;
+  const page = await videoNotePage({ uploadProjectNoteMedia: async () => { uploads++; return { media_id: 'video-' + uploads, kind: 'video' }; } }, { showModal: options => { modal = options; } });
+  await page.uploadNoteMedia([videoFile('a')]);
+  assert.equal(noteLayout.layoutVideo(page.data.noteMedia).media_id, 'video-1');
+  assert.equal(page.data.noteSendBlocked, '写个标题才能发送');
+  page.setNoteTitle({ detail: { value: '二层空间漫游' } });
+  assert.equal(page.data.noteSendBlocked, '写点说明才能发送');
+  page.setNoteBody({ detail: { value: '跟随镜头从二层过道进入主卧' } });
+  assert.equal(page.data.noteSendBlocked, '', '有视频、有标题、有说明才能发送');
+  const pending = page.uploadNoteMedia([videoFile('b')]);
+  await settle();
+  assert.equal(modal.title, '替换当前视频？');
+  assert.equal(uploads, 1, '确认之前不上传');
+  modal.success({ confirm: false });
+  await pending;
+  assert.equal(noteLayout.layoutVideo(page.data.noteMedia).media_id, 'video-1', '取消替换保留原视频');
+  assert.equal(page.data.busy, false);
+  const replacing = page.uploadNoteMedia([videoFile('c')]);
+  await settle();
+  modal.success({ confirm: true });
+  await replacing;
+  assert.equal(noteLayout.layoutVideo(page.data.noteMedia).media_id, 'video-2');
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['video-2'], '被替换的视频不留在素材里');
+});
+
+test('replacing a video keeps the old video and its cover when the new upload fails', async () => {
+  let modal, uploads = 0;
+  const page = await videoNotePage({
+    uploadProjectNoteMedia: async (_project, path) => {
+      if (/broken/.test(String(path))) throw Object.assign(new Error('网络中断'), { networkError: true });
+      uploads += 1;
+      return /\.mp4$/i.test(String(path)) ? { media_id: 'video-' + uploads, kind: 'video' } : { media_id: 'cover-' + uploads, kind: 'image' };
+    },
+  }, {
+    showModal: options => { modal = options; },
+    chooseMedia: options => options.success({ tempFiles: [{ tempFilePath: '/tmp/cover.jpg', fileType: 'image', size: 10 }] }),
+  });
+  await page.uploadNoteMedia([videoFile('a')]);
+  page.chooseNoteVideoCover();
+  await settle();
+  const replacing = page.uploadNoteMedia([{ tempFilePath: '/tmp/broken.mp4', fileType: 'video', size: 10 }]);
+  await settle();
+  modal.success({ confirm: true });
+  await replacing;
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['video-1', 'cover-2'], '新视频没传上来时，原视频和封面都还在');
+  assert.equal(page.data.busy, false);
+  assert.match(page.data.mediaFailureSummary, /broken/);
+  const retry = page.uploadNoteMedia([videoFile('c')]);
+  await settle();
+  modal.success({ confirm: true });
+  await retry;
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['video-3'], '新视频传成功后才换掉旧视频和封面');
+});
+
+test('a video replacement confirmed after the account changed is not uploaded', async () => {
+  let modal, token = 'session-token', uploads = 0;
+  const page = await videoNotePage({ uploadProjectNoteMedia: async () => { uploads += 1; return { media_id: 'video-' + uploads, kind: 'video' }; } }, {
+    showModal: options => { modal = options; },
+    getStorageSync: key => key === 'token' ? token : key === 'userInfo' ? { id: 101 } : '',
+  });
+  await page.uploadNoteMedia([videoFile('a')]);
+  const replacing = page.uploadNoteMedia([videoFile('b')]);
+  await settle();
+  token = 'another-account';
+  modal.success({ confirm: true });
+  await replacing;
+  assert.equal(uploads, 1, '换了账号就不再上传');
+  assert.equal(page.data.busy, false);
+});
+
+test('replacing the video is not counted against the media limit', async () => {
+  const files = Array.from({ length: 49 }, (_, index) => ({ media_id: 'file-' + index, kind: 'document' }));
+  const page = await videoNotePage({}, { showModal: options => options.success({ confirm: true }) });
+  page.setData({ noteMedia: [{ media_id: 'old-video', kind: 'video' }, ...files] });
+  await page.uploadNoteMedia([videoFile('b')]);
+  assert.equal(noteLayout.layoutVideo(page.data.noteMedia).media_id, 'video-1');
+  assert.equal(page.data.noteMedia.length, 50, '换掉旧视频后仍是 50 项，没有超限');
+  assert.equal(page.data.error, '');
+});
+
+test('the cover picker takes one picture and refuses an oversized one before uploading', async () => {
+  const picks = [], uploads = [];
+  const page = await videoNotePage({ uploadProjectNoteMedia: async (...args) => { uploads.push(args); return { media_id: 'cover-1', kind: 'image' }; } }, {
+    chooseMedia: options => { picks.push(options); options.success({ tempFiles: [{ tempFilePath: '/tmp/big.jpg', fileType: 'image', size: 21 * 1024 * 1024 }] }); },
+  });
+  page.chooseNoteVideoCover();
+  await settle();
+  assert.deepEqual(uploads, [], '超过 20MB 的封面不发上传请求');
+  assert.match(page.data.error, /图片不能超过 20(\.0)? MB/);
+  assert.equal(picks[0].count, 1, '封面只选一张');
+  assert.equal(page.data.busy, false);
+});
+
+test('the video cannot be removed while its cover is uploading', async () => {
+  let finish;
+  const page = await videoNotePage({ uploadProjectNoteMedia: (_project, path) => (/\.mp4$/.test(path) ? Promise.resolve({ media_id: 'video-1', kind: 'video' }) : new Promise(resolve => { finish = resolve; })) }, {
+    chooseMedia: options => options.success({ tempFiles: [{ tempFilePath: '/tmp/cover.jpg', fileType: 'image', size: 10 }] }),
+  });
+  await page.uploadNoteMedia([videoFile('a')]);
+  page.chooseNoteVideoCover();
+  await settle();
+  assert.equal(page.data.busy, true);
+  page.removeNoteVideo();
+  assert.equal(noteLayout.layoutVideo(page.data.noteMedia).media_id, 'video-1', '封面上传途中不移除视频，避免留下有封面没视频的状态');
+  finish({ media_id: 'cover-1', kind: 'image' });
+  await settle();
+  page.removeNoteVideo();
+  assert.deepEqual(plain(page.data.noteMedia), []);
+});
+
+test('a video uploaded in the background does not add a second video to the note', async () => {
+  const page = await videoNotePage();
+  await page.uploadNoteMedia([videoFile('a')]);
+  page._noteMediaPending = { [page.mediaFailureOwnerKey()]: [{ media_id: 'video-9', kind: 'video' }, { media_id: 'video-8', kind: 'video' }] };
+  page.acceptPendingMedia();
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['video-1'], '视频笔记只放 1 个视频');
+});
+
+test('a video cover becomes the note cover, stays out of the content, and leaves together with the video', async () => {
+  const page = await videoNotePage({}, {
+    chooseMedia: options => options.success({ tempFiles: [{ tempFilePath: '/tmp/cover.jpg', fileType: 'image', size: 10 }] }),
+  });
+  await page.uploadNoteMedia([videoFile('a')]);
+  page.chooseNoteVideoCover();
+  await settle();
+  assert.deepEqual(plain(page.data.noteMedia.map(item => [item.media_id, item.note_role || ''])), [['video-1', ''], ['cover-1', 'cover']]);
+  page.setNoteTitle({ detail: { value: '标题' } });
+  page.setNoteBody({ detail: { value: '说明' } });
+  const draft = page.noteDraft();
+  assert.equal(draft.cover_media_id, 'cover-1');
+  assert.deepEqual(Array.from(draft.media_ids), ['video-1', 'cover-1'], '封面排在最后');
+  assert.deepEqual(JSON.parse(draft.body), { schema: 1, presentation: 'video', blocks: [{ kind: 'video', media_id: 'video-1', caption: '' }, { kind: 'paragraph', text: '说明' }] }, '封面不进正文');
+  assert.equal(page.data.noteDirty, true);
+
+  page.chooseNoteVideoCover();
+  await settle();
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['video-1', 'cover-2'], '换封面只保留一张');
+  page.removeNoteVideo();
+  assert.deepEqual(plain(page.data.noteMedia), []);
+  assert.equal(page.data.noteSendBlocked, '加 1 个视频才能发送');
+});
+
+test('a failed cover upload reports the reason and releases the editor', async () => {
+  const page = await videoNotePage({ uploadProjectNoteMedia: async () => { throw Object.assign(new Error('素材过大'), { statusCode: 413 }); } }, {
+    chooseMedia: options => options.success({ tempFiles: [{ tempFilePath: '/tmp/cover.jpg', fileType: 'image', size: 10 }] }),
+  });
+  page.chooseNoteVideoCover();
+  await settle();
+  assert.equal(page.data.busy, false);
+  assert.match(page.data.error, /封面上传失败：素材过大/);
+  assert.deepEqual(plain(page.data.noteMedia), []);
+});
+
+test('a cover upload that finishes after an account change is dropped', async () => {
+  let token = 'session-token', finish;
+  const page = await videoNotePage({ uploadProjectNoteMedia: () => new Promise(resolve => { finish = resolve; }) }, {
+    getStorageSync: key => key === 'token' ? token : key === 'userInfo' ? { id: 101 } : '',
+    chooseMedia: options => options.success({ tempFiles: [{ tempFilePath: '/tmp/cover.jpg', fileType: 'image', size: 10 }] }),
+  });
+  page.chooseNoteVideoCover();
+  await settle();
+  assert.equal(page.data.busy, true);
+  token = 'another-account';
+  finish({ media_id: 'cover-1', kind: 'image' });
+  await settle();
+  assert.deepEqual(plain(page.data.noteMedia), [], '换账号后迟到的封面不写进笔记');
+  assert.equal(page.data.busy, false);
+});
+
+test('video notes refuse pictures and files, and the add buttons limit what can be picked', async () => {
+  const uploads = [], albumTypes = [], choices = [];
+  const page = await videoNotePage({ uploadProjectNoteMedia: async (...args) => { uploads.push(args); return { media_id: 'x', kind: 'video' }; } }, {
+    showActionSheet: options => { choices.push(options.itemList); options.success({ tapIndex: 0 }); },
+    chooseMedia: options => { albumTypes.push(options.mediaType); options.success({ tempFiles: [{ tempFilePath: '/tmp/picked.mp4', fileType: 'video', size: 10 }] }); },
+  });
+  await page.uploadNoteMedia([{ tempFilePath: '/tmp/a.jpg', fileType: 'image' }]);
+  assert.match(page.data.error, /视频笔记只放视频/);
+  await page.uploadNoteMedia([{ path: '/tmp/清单.pdf', name: '清单.pdf', size: 10 }]);
+  assert.match(page.data.error, /视频笔记只放视频/);
+  assert.deepEqual(uploads, []);
+  page.chooseNoteVideo();
+  await settle();
+  assert.deepEqual(plain(choices), [['拍摄或相册', '微信聊天视频（MP4）']]);
+  assert.deepEqual(plain(albumTypes), [['video']]);
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['x']);
+});
+
+test('a plain note holding exactly one video opens in the video layout', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, versions: [], notes: [
+    { note_id: 'n', title: '漫游', body: '说明', body_format: 'plain', revision: 1, media: [{ media_id: 'v', kind: 'video' }] },
+  ] }, '', null, null, 'editor');
+  assert.equal(page.data.noteLayout, 'video');
+  assert.equal(page.data.navigationTitle, '视频笔记');
+  assert.equal(page.data.noteBody, '说明');
+  assert.deepEqual(JSON.parse(page.noteDraft().body).blocks, [{ kind: 'video', media_id: 'v', caption: '' }, { kind: 'paragraph', text: '说明' }]);
+});
+
+test('a saved video note gets its cover back as the cover, outside the content', () => {
+  const page = pageHarness('projectnotes', {});
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  const body = JSON.stringify({ schema: 1, presentation: 'video', blocks: [{ kind: 'video', media_id: 'v', caption: '' }, { kind: 'paragraph', text: '说明' }] });
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, versions: [], notes: [
+    { note_id: 'n', title: '漫游', body, body_format: 'article_v2', revision: 1, cover_media_id: 'c', media_ids: ['v', 'c'], media: [{ media_id: 'c', kind: 'image' }, { media_id: 'v', kind: 'video' }] },
+  ] }, '', null, null, 'editor');
+  assert.equal(page.data.noteLayout, 'video');
+  assert.deepEqual(plain(page.data.noteMedia.map(item => [item.media_id, item.note_role || ''])), [['v', ''], ['c', 'cover']], '内容里的在前，封面在后');
+  assert.equal(page.noteDraft().cover_media_id, 'c');
+  assert.deepEqual(JSON.parse(page.noteDraft().body), JSON.parse(body), '不改动的保存请求与已存正文一致');
+  assert.equal(page.hasUnsavedChanges(), false);
+});
+
+test('the reader page shows a video note with its cover as the video picture', async () => {
+  const body = JSON.stringify({ schema: 1, presentation: 'video', blocks: [{ kind: 'video', media_id: 'v', caption: '' }, { kind: 'paragraph', text: '漫游说明' }] });
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => ({
+      project: { project_id: 'project-one', name: '张宅', confirmer_id: 101 }, share: { share_id: 'share-one' }, can_confirm: false,
+      version: { version_id: 'version-one', title: '视频方案', body_format: 'article_v2', body, cover: { media_id: 'c', kind: 'image' }, media: [{ media_id: 'v', kind: 'video' }] },
+    }),
+    getSharedProjectNoteMediaPlayback: async () => ({ url: 'https://cdn.example.com/v.mp4', expires_at: '' }),
+    downloadSharedProjectNoteMedia: async (_token, mediaID) => '/tmp/' + mediaID + '.jpg',
+    openSharedProjectNote: async () => ({}),
+  });
+  page.onLoad({ pns: 'opaque-private-token' });
+  await page.loadShared();
+  assert.equal(page.data.articleBlocks[0].kind, 'video');
+  assert.equal(page.data.articleBlocks[0].local_path, 'https://cdn.example.com/v.mp4');
+  assert.equal(page.data.articleBlocks[0].poster, '/tmp/c.jpg');
+  assert.equal(page.data.articleBlocks[1].text, '漫游说明');
+});
+
+test('the gallery editor template keeps the add button outside the scrolling strip and hides the old header', () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  const start = template.indexOf('<block wx:if="{{editorMode === \'edit\' && noteLayout !== \'legacy\'}}">');
+  const gallery = template.slice(start, template.indexOf('<block wx:elif="{{editorMode === \'edit\'}}">', start));
+  assert.ok(start > 0 && gallery.length > 0, '编辑区按布局分支');
+  const strip = gallery.slice(gallery.indexOf('class="gallery-strip"'), gallery.indexOf('</scroll-view>'));
+  assert.match(strip, /class="gallery-thumbs"[\s\S]*bindscroll="galleryDragScroll"[\s\S]*bindtouchmove="moveGalleryDrag"[\s\S]*bindtouchend="finishGalleryDrag"[\s\S]*bindtouchcancel="cancelGalleryDrag"/);
+  assert.match(strip, /wx:for="\{\{layout\.images\(noteMedia\)\}\}"/);
+  assert.doesNotMatch(strip, /gallery-add-tile/, '「+」不在滚动区里');
+  assert.match(gallery.slice(gallery.indexOf('</scroll-view>')), /class="gallery-add-tile" bindtap="chooseNoteImages"/);
+  assert.match(gallery, /class="gallery-caption-editor"[\s\S]*bindinput="setNoteImageCaption"[\s\S]*bindtap="closeNoteImageCaption"/);
+  assert.match(gallery, /bindtap="chooseNoteDocument"/);
+  assert.match(gallery, /bindtap="openNoteAIWriting"/);
+  const dock = template.slice(template.indexOf('class="editor-dock layout-dock"'));
+  assert.match(dock, />更多</);
+  assert.match(dock, /'预览笔记' : '编辑'/, '预览和返回编辑是同一个按钮');
+  assert.match(dock, />保存笔记</);
+  assert.match(dock, />发给客户</);
+  assert.match(dock, /bindtap="prepareProjectNoteSend"[\s\S]*\{\{noteSendBlocked\}\}/);
+  assert.match(template, /wx:if="\{\{noteLayout === 'legacy'\}\}" class="editor-context"/);
+  assert.match(template, /pageView !== 'editor' \|\| noteLayout === 'legacy'/, '新布局不显示授权有效期行');
+  // 视频布局：没有图片条和文件区，视频卡带封面按钮和「+」。
+  assert.match(gallery, /wx:if="\{\{noteLayout === 'video'\}\}"[\s\S]*class="video-card"[\s\S]*bindtap="openNoteVideo"[\s\S]*catchtap="chooseNoteVideoCover"[\s\S]*bindtap="chooseNoteVideo"/);
+  assert.match(gallery, /wx:if="\{\{noteLayout === 'gallery'\}\}" class="layout-files"/, '文件区只在图文布局里');
+});
+
+test('the template helper that filters media agrees with the layout module', () => {
+  const module = { exports: {} };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxs'), 'utf8'), { module });
+  const media = [{ media_id: 'a', kind: 'image' }, { media_id: 'd', kind: 'document' }, { media_id: 'c', kind: 'image', note_role: 'cover', local_path: '/tmp/c.jpg' }, { media_id: 'v', kind: 'video', thumb_path: '/tmp/v.jpg' }, null];
+  assert.deepEqual(Array.from(module.exports.images(media), item => item.media_id), noteLayout.galleryImages(media).map(item => item.media_id));
+  assert.deepEqual(Array.from(module.exports.files(media), item => item.media_id), noteLayout.layoutFiles(media).map(item => item.media_id));
+  assert.equal(module.exports.videoId(media), (noteLayout.layoutVideo(media) || {}).media_id || '');
+  assert.equal(module.exports.videoPoster(media), '/tmp/c.jpg', '封面图优先于缩略图');
+  assert.equal(module.exports.videoPoster([{ media_id: 'v', kind: 'video', thumb_path: '/tmp/v.jpg' }]), '/tmp/v.jpg');
+  assert.equal(module.exports.videoPoster([]), '');
+  assert.equal(module.exports.videoId([]), '');
+});
+
+test('creating a project opens the type sheet on the new project instead of the editor', async () => {
+  const created = { project_id: 'new-project', name: '林宅改造', owner_id: 'designer-one', revision: 1, customer_ref: '' };
+  const page = pageHarness('projectnotes', {
+    createProjectNoteProject: async () => created,
+    getProjectNoteProject: async () => ({ project: created, notes: [], versions: [] }),
+  });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.setData({ loading: false, pageView: 'create', projectName: '林宅改造', ownerID: 'designer-one', owners: ['designer-one'] });
+  await page.createProjectNoteProject();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(page.data.pageView, 'detail');
+  assert.equal(page.data.selectedProject.project_id, 'new-project');
+  assert.equal(page.data.noteCreateSheetOpen, true, '「创建并写笔记」在新项目详情里先选笔记类型');
 });
 
 test('member view opened from a project package returns directly to that package', async () => {
@@ -1845,7 +2523,7 @@ test('project back cannot reopen protected detail after an account change during
   const page = pageHarness('projectnotes', {}, { getStorageSync: () => token, showModal: options => { modal = options; } });
   page._visible = true; page._token = token; page._epoch = 1;
   page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅' }, notes: [], versions: [] });
-  await page.startNewNote();
+  await startGalleryNote(page);
   page.setNoteBody({ detail: { value: '修改中的内容' } });
   const pending = page.handleBack();
   token = 'different-account'; page.clearProtected();
@@ -1859,7 +2537,7 @@ test('project back waits for a pending save instead of leaving an active editor'
   const page = pageHarness('projectnotes', {});
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅' }, notes: [], versions: [] });
-  await page.startNewNote(); page.data.busy = true;
+  await startGalleryNote(page); page.data.busy = true;
   await page.handleBack();
   assert.equal(page.data.pageView, 'editor');
 });
@@ -1999,7 +2677,7 @@ test('a new note form stays separate from existing drafts after a refresh', asyn
   const page = pageHarness('projectnotes', { getProjectNoteProject: async () => detail });
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   page.applyProjectDetail(detail);
-  await page.startNewNote();
+  await startGalleryNote(page);
   await page.refreshProject();
   assert.equal(page.data.note, null);
   assert.equal(page.data.noteTitle, '');
@@ -2017,7 +2695,7 @@ test('a new note clears the loaded share until the project detail refreshes', as
   const page = pageHarness('projectnotes', {});
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   page.applyProjectDetail(detail);
-  await page.startNewNote();
+  await startGalleryNote(page);
   assert.equal(page.data.activeShare, null);
   assert.equal(page.data.frozenVersion, null);
 });
@@ -2035,7 +2713,8 @@ test('cancelling a new note keeps the loaded version and share context on projec
   page.applyProjectDetail(detail);
   const versionCount = page.data.versionChoices.length;
   const shareID = page.data.activeShare.share_id;
-  await page.startNewNote();
+  // 新建笔记先选类型，选定后才进编辑器；这里直接走选定「图文」之后的那一步。
+  await startGalleryNote(page);
   assert.equal(page.data.activeShare, null, '新建笔记的编辑器不带上一条笔记的分享');
   await page.handleBack();
   assert.equal(page.data.pageView, 'detail');
@@ -2060,7 +2739,7 @@ test('a saved new note does not bring the previous note share back to project de
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   page.applyProjectDetail(detail);
-  await page.startNewNote();
+  await startGalleryNote(page);
   page.setNoteTitle({ detail: { value: '新方案' } });
   page.setNoteBody({ detail: { value: '新正文' } });
   await page.createProjectNote();
@@ -2094,10 +2773,10 @@ test('changing satisfaction creates a different feedback retry while preserving 
   const page = pageHarness('projectnoteview', { mutationKey: () => 'key-' + ++key, addSharedProjectNoteFeedback: async (...args) => { calls.push(args); throw new Error('网络中断'); } });
   page.onLoad({ pns: 'opaque-private-token' }); page._accountToken = 'session-token'; page._epoch = 1;
   page.setData({ view: { share: { share_id: 's' }, version: { version_id: 'v' } }, feedbackText: '请调整厨房' });
-  page.setSatisfaction({ detail: { value: 'needs_adjustment' } });
+  page.pickSatisfaction({ currentTarget: { dataset: { value: 'needs_adjustment' } } });
   await page.submitFeedback(); await page.submitFeedback();
   assert.equal(calls[0][3], 'needs_adjustment'); assert.equal(calls[0][2], calls[1][2]);
-  page.setSatisfaction({ detail: { value: 'unsatisfied' } });
+  page.pickSatisfaction({ currentTarget: { dataset: { value: 'unsatisfied' } } });
   await page.submitFeedback();
   assert.equal(calls[2][3], 'unsatisfied'); assert.notEqual(calls[0][2], calls[2][2]);
 });
@@ -2162,6 +2841,244 @@ test('project metadata PATCH and feedback satisfaction use the signed private co
   assert.equal(calls[0].options.data.expected_revision, 2);
   assert.equal(calls[1].options.data.satisfaction, 'needs_adjustment');
   assert.equal(calls[1].options.data.version_id, 'displayed-version');
+});
+
+test('shared project note like sends the toggle for the displayed version in both api artifacts', async () => {
+  for (const extension of ['ts', 'js']) {
+    const { api, calls } = loadAPI({}, extension);
+    await api.setSharedProjectNoteLike('opaque-token', true, 'like-key', 'displayed-version', { actor_id: 7, operation_id: 'attempt-one' });
+    await api.setSharedProjectNoteLike('opaque-token', false, 'unlike-key', 'displayed-version');
+    assert.equal(calls[0].options.method, 'POST', extension);
+    assert.equal(calls[0].options.header.signedPath, '/api/v1/miniprogram/project-notes/shared/opaque-token/like', extension);
+    assert.deepEqual(plain(calls[0].options.data), { active: true, idempotency_key: 'like-key', version_id: 'displayed-version', actor_id: 7, operation_id: 'attempt-one' }, extension);
+    assert.deepEqual(plain(calls[1].options.data), { active: false, idempotency_key: 'unlike-key', version_id: 'displayed-version' }, extension);
+  }
+});
+
+// ---------- 客户阅读页的评论区和赞 ----------
+const sharedNoteView = (extra = {}) => Object.assign({ project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: true }, version: { version_id: 'version-one', revision: 1, title: '一层平面方案说明', body_format: 'plain', body: '正文', media: [] }, feedbacks: [], resolutions: [], like_count: 0, liked: false }, extra);
+const sharedNoteReader = (api = {}, wxOverrides = {}, extension = 'js', options = { pns: 'live-share-token' }) => {
+  const page = pageHarness('projectnoteview', Object.assign({ mutationKey: () => 'mutation-key' }, api), wxOverrides, extension);
+  page.onLoad(options);
+  return page;
+};
+const localMinute = value => { const at = new Date(value), pad = number => String(number).padStart(2, '0'); return `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`; };
+
+test('comment rows carry the author, the time, the satisfaction and the designer reply', async () => {
+  for (const extension of ['js', 'ts']) {
+    const page = sharedNoteReader({ getSharedProjectNote: async () => sharedNoteView({
+      // 服务端按时间倒序给评论。
+      feedbacks: [
+        { feedback_id: 'f3', text: '楼梯扶手想换成木色的', created_at: '2026-12-06T12:52:00Z', actor_id: 101 },
+        { feedback_id: 'f2', text: '整体很喜欢', satisfaction: 'very_satisfied', created_at: '2026-12-06T12:45:00Z', actor_id: 102, author: { nickname: ' 王先生 ' } },
+        { feedback_id: 'f1', text: '二层希望加一个衣帽间', satisfaction: 'needs_adjustment', created_at: '2026-12-06T12:41:00Z', actor_id: 102, author: { nickname: '王先生', avatar: 'https://public.example/wang.png' } },
+      ],
+      resolutions: [{ resolution_id: 'r1', feedback_id: 'f1', reply: '已按衣帽间调整，见第 4 张图。' }],
+    }) }, {}, extension);
+    await page.onShow();
+    const rows = plain(page.data.feedbackRows);
+    assert.deepEqual(rows.map(row => [row.author_name, row.author_avatar, row.author_initial]), [['王先生', 'https://public.example/wang.png', '王'], ['王先生', '', '王'], ['微信用户', '', '微']], extension);
+    // 评论区照效果图按时间正序：早的在上。
+    assert.deepEqual(rows.map(row => row.feedback_id), ['f1', 'f2', 'f3'], extension);
+    assert.deepEqual(rows.map(row => row.comment_time), ['2026-12-06T12:41:00Z', '2026-12-06T12:45:00Z', '2026-12-06T12:52:00Z'].map(localMinute), extension);
+    assert.deepEqual(rows.map(row => [row.satisfaction_label, row.resolution_reply]), [['基本满意，需要调整', '已按衣帽间调整，见第 4 张图。'], ['非常满意', ''], ['', '']], extension);
+  }
+});
+
+test('the comment composer opens from the bottom bar and sends a comment without a satisfaction', async () => {
+  for (const extension of ['js', 'ts']) {
+    const calls = [];
+    const page = sharedNoteReader({
+      getSharedProjectNote: async () => sharedNoteView(),
+      addSharedProjectNoteFeedback: async (...args) => { calls.push(args); return { feedback_id: 'comment-new', version_id: args[4], text: args[1], author: { nickname: '张女士' } }; },
+    }, {}, extension);
+    await page.onShow();
+    assert.equal(page.data.commentComposerOpen, false, extension);
+    page.openCommentComposer();
+    assert.equal(page.data.commentComposerOpen, true, extension);
+    page.setFeedbackText({ detail: { value: '主卧往北缩一点，留出衣帽间的位置可以吗？' } });
+    page.setData({ composerKeyboardHeight: 300 });
+    await page.submitFeedback();
+    assert.equal(calls.length, 1, extension);
+    assert.equal(calls[0][0], 'live-share-token', extension);
+    assert.equal(calls[0][3], '', extension);
+    assert.equal(calls[0][4], 'version-one', extension);
+    assert.equal(plain(calls[0][5]).actor_id, 101, extension);
+    assert.equal(typeof calls[0][5].operation_id, 'string', extension);
+    assert.equal(page.data.commentComposerOpen, false, extension);
+    assert.equal(page.data.composerKeyboardHeight, 0, extension);
+    assert.equal(page.data.feedbackText, '', extension);
+    assert.match(page.data.notice, /评论已发送/, extension);
+    assert.equal(page.data.view.feedbacks.length, 1, extension);
+    assert.equal(page.data.feedbackRows[0].author_name, '张女士', extension);
+    page.openCommentComposer();
+    page.closeCommentComposer();
+    assert.equal(page.data.commentComposerOpen, false, extension);
+  }
+});
+
+test('satisfaction pills are optional and tapping the chosen one again clears it', () => {
+  const page = sharedNoteReader();
+  page.pickSatisfaction({ currentTarget: { dataset: { value: 'needs_adjustment' } } });
+  assert.equal(page.data.satisfaction, 'needs_adjustment');
+  page.pickSatisfaction({ currentTarget: { dataset: { value: 'made-up' } } });
+  assert.equal(page.data.satisfaction, 'needs_adjustment');
+  page.pickSatisfaction({ currentTarget: { dataset: { value: 'needs_adjustment' } } });
+  assert.equal(page.data.satisfaction, '');
+  assert.deepEqual(plain(page.data.satisfactionOptions).map(option => option.label), ['非常满意', '需要调整', '不太满意']);
+});
+
+test('the like button follows the state returned by the server', async () => {
+  for (const extension of ['js', 'ts']) {
+    const calls = [];
+    let count = 2, sequence = 0;
+    const page = sharedNoteReader({ getSharedProjectNote: async () => sharedNoteView({ like_count: 2 }), mutationKey: scope => scope + '-' + ++sequence, setSharedProjectNoteLike: async (...args) => { calls.push(args); count += args[1] ? 1 : -1; return { active: args[1], count }; } }, {}, extension);
+    await page.onShow();
+    await page.toggleLike();
+    assert.equal(page.data.view.liked, true, extension);
+    assert.equal(page.data.view.like_count, 3, extension);
+    assert.equal(page.data.likeBusy, false, extension);
+    await page.toggleLike();
+    assert.equal(page.data.view.liked, false, extension);
+    assert.equal(page.data.view.like_count, 2, extension);
+    assert.deepEqual(calls.map(call => [call[0], call[1], call[3]]), [['live-share-token', true, 'version-one'], ['live-share-token', false, 'version-one']], extension);
+    assert.equal(plain(calls[0][4]).actor_id, 101, extension);
+    assert.deepEqual(calls.map(call => call[2]), ['project-note-like-1', 'project-note-like-2'], extension);
+  }
+});
+
+test('a failed like keeps the shown state and only shows a light toast', async () => {
+  const toasts = [];
+  const page = sharedNoteReader({ getSharedProjectNote: async () => sharedNoteView({ like_count: 2 }), setSharedProjectNoteLike: async () => { throw Object.assign(new Error('网络中断'), { statusCode: 503 }); } }, { showToast: options => toasts.push(options.title) });
+  await page.onShow();
+  await page.toggleLike();
+  assert.equal(page.data.view.liked, false);
+  assert.equal(page.data.view.like_count, 2);
+  assert.equal(page.data.likeBusy, false);
+  assert.equal(page.data.notice, '');
+  assert.deepEqual(toasts, ['网络异常，请重试']);
+});
+
+test('a like rejected by a newer version reloads the shown state instead of toasting', async () => {
+  const toasts = [];
+  let server = { like_count: 2, liked: false };
+  const page = sharedNoteReader({
+    getSharedProjectNote: async () => sharedNoteView(server),
+    setSharedProjectNoteLike: async () => { server = { like_count: 5, liked: true }; throw Object.assign(new Error('方案版本已更新，请重新打开后再点赞'), { statusCode: 409 }); },
+  }, { showToast: options => toasts.push(options.title) });
+  await page.onShow();
+  await page.toggleLike();
+  assert.equal(page.data.view.liked, true);
+  assert.equal(page.data.view.like_count, 5);
+  assert.equal(page.data.likeBusy, false);
+  assert.deepEqual(toasts, []);
+});
+
+test('a like that finishes after returning to the foreground still lands', async () => {
+  let finish, server = { like_count: 2, liked: false };
+  const page = sharedNoteReader({ getSharedProjectNote: async () => sharedNoteView(server), setSharedProjectNoteLike: () => new Promise(resolve => { finish = resolve; }) });
+  await page.onShow();
+  const pending = page.toggleLike();
+  assert.equal(page.data.likeBusy, true);
+  page.onHide();
+  assert.equal(page.data.likeBusy, false);
+  server = { like_count: 3, liked: true };
+  await page.onShow();
+  finish({ active: true, count: 3 });
+  await pending;
+  assert.equal(page.data.view.liked, true);
+  assert.equal(page.data.view.like_count, 3);
+  assert.equal(page.data.likeBusy, false);
+});
+
+test('project members and the sender preview get no comment bar', async () => {
+  const calls = [];
+  for (const options of [{ project_id: 'project-one', version_id: 'version-one' }, { pns: 'own-share-token' }]) {
+    // 成员视图没有分享链接，也不显示评论栏；发送预览里当前账号就是分享人。
+    const page = sharedNoteReader({ setSharedProjectNoteLike: async (...args) => { calls.push(args); return { active: true, count: 1 }; } }, { getStorageSync: key => key === 'token' ? 'session-token' : key === 'userInfo' ? { id: 7 } : '' }, 'js', options);
+    page._accountToken = 'session-token'; page._accessVerified = true;
+    page.setData({ view: sharedNoteView({ like_count: 4 }), memberMode: 'project_id' in options, canReturnToEditor: 'pns' in options, shareReady: 'pns' in options });
+    page.openCommentComposer();
+    await page.toggleLike();
+    assert.equal(page.data.commentComposerOpen, false);
+    assert.equal(page.data.view.like_count, 4);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('comments render oldest first and a sent comment lands last', async () => {
+  for (const extension of ['js', 'ts']) {
+    const server = [
+      { feedback_id: 'f3', text: '楼梯扶手想换成木色的', created_at: '2026-12-06T12:52:00Z' },
+      { feedback_id: 'f2', text: '整体很喜欢', created_at: '2026-12-06T12:45:00Z' },
+      { feedback_id: 'f1', text: '二层希望加一个衣帽间', created_at: '2026-12-06T12:41:00Z' },
+    ];
+    const page = sharedNoteReader({
+      getSharedProjectNote: async () => sharedNoteView({ feedbacks: server }),
+      addSharedProjectNoteFeedback: async (...args) => ({ feedback_id: 'f4', version_id: args[4], text: args[1], created_at: '2026-12-06T13:02:00Z' }),
+    }, {}, extension);
+    await page.onShow();
+    assert.deepEqual(Array.from(page.data.feedbackRows, row => row.text), ['二层希望加一个衣帽间', '整体很喜欢', '楼梯扶手想换成木色的'], extension);
+    page.openCommentComposer();
+    page.setFeedbackText({ detail: { value: '新发的评论' } });
+    await page.submitFeedback();
+    assert.deepEqual(Array.from(page.data.feedbackRows, row => row.text), ['二层希望加一个衣帽间', '整体很喜欢', '楼梯扶手想换成木色的', '新发的评论'], extension);
+  }
+});
+
+test('a reader whose share could not be revalidated gets no comment bar actions', async () => {
+  const calls = [];
+  let reads = 0;
+  const page = sharedNoteReader({
+    getSharedProjectNote: async () => { reads++; if (reads > 1) throw Object.assign(new Error('网关暂不可用'), { statusCode: 503 }); return sharedNoteView(); },
+    setSharedProjectNoteLike: async (...args) => { calls.push(args); return { active: true, count: 1 }; },
+  });
+  await page.onShow();
+  assert.equal(page.data.shareReady, true);
+  await page.revalidateShared();
+  // 网络类失败：正文留着，但分享是否仍有效已不可信。
+  assert.ok(page.data.view);
+  assert.equal(page.data.shareReady, false);
+  page.openCommentComposer();
+  await page.toggleLike();
+  assert.equal(page.data.commentComposerOpen, false);
+  assert.equal(calls.length, 0);
+});
+
+test('a like that hits a newer version keeps the unsent comment draft', async () => {
+  let server = sharedNoteView({ like_count: 2 });
+  const page = sharedNoteReader({
+    getSharedProjectNote: async () => server,
+    setSharedProjectNoteLike: async () => {
+      server = sharedNoteView({ version: { version_id: 'version-two', revision: 2, title: '二版', body_format: 'plain', body: '新正文', media: [] }, like_count: 0 });
+      throw Object.assign(new Error('方案版本已更新，请重新打开后再点赞'), { statusCode: 409 });
+    },
+  });
+  await page.onShow();
+  page.setFeedbackText({ detail: { value: '还没发出的评论' } });
+  page.pickSatisfaction({ currentTarget: { dataset: { value: 'needs_adjustment' } } });
+  await page.toggleLike();
+  assert.equal(page.data.view.version.version_id, 'version-two');
+  assert.equal(page.data.feedbackText, '还没发出的评论');
+  assert.equal(page.data.satisfaction, 'needs_adjustment');
+});
+
+test('the reading page shows comments, the comment bar and the composer only for link recipients', () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectnoteview/projectnoteview.wxml'), 'utf8');
+  assert.match(template, /class="section-title">评论 \{\{feedbackRows.length\}\}<\/text>/);
+  assert.doesNotMatch(template, /反馈给设计师|radio-group|setSatisfaction|提交反馈/);
+  const commentsPosition = template.indexOf('评论 {{feedbackRows.length}}');
+  assert.match(template.slice(template.lastIndexOf('<view', commentsPosition), commentsPosition), /wx:if="\{\{!memberMode && !canReturnToEditor\}\}" class="card comments-card"/);
+  assert.match(template, /wx:elif="\{\{shareReady && view && !memberMode && !canReturnToEditor\}\}" class="comment-dock"/);
+  const dock = template.slice(template.indexOf('class="comment-dock"'), template.indexOf('composer-mask'));
+  assert.match(dock, /bindtap="openCommentComposer"/);
+  assert.match(dock, /bindtap="toggleLike"/);
+  assert.match(dock, /赞 \{\{view\.like_count\}\}/);
+  assert.match(template, /<textarea[^>]*bindinput="setFeedbackText"[^>]*maxlength="500"/);
+  assert.match(template, /data-value="\{\{item\.value\}\}" bindtap="pickSatisfaction">\{\{item\.label\}\}/);
+  assert.match(template, /bindtap="submitFeedback"[^>]*disabled="\{\{busy \|\| !feedbackText\}\}">发送评论/);
+  assert.match(template, /bindtap="closeCommentComposer">关闭/);
+  assert.match(template, /wx:if="\{\{shareReady && canReturnToEditor\}\}" class="share-dock share-dock-split"><button class="secondary" bindtap="returnToEditor">返回编辑<\/button><button class="primary" open-type="share">发给客户<\/button>/);
 });
 
 test('copy selects the new draft while delete clears only the selected draft after confirmation', async () => {
@@ -2264,7 +3181,7 @@ test('project workspace scrolls new in-page views to top and keeps only text cop
   });
   page._visible = true; page._token = 'session-token'; page._epoch = 1;
   page.setData({ selectedProject: { project_id: 'p' }, note: { note_id: 'n', revision: 1 }, pageView: 'detail' });
-  await page.startNewNote();
+  await startGalleryNote(page);
   assert.equal(scrolls.at(-1).scrollTop, 0);
   assert.equal(scrolls.at(-1).duration, 0);
   page.setData({ note: { note_id: 'n', revision: 1 }, noteBody: '正文', historyMode: false });
@@ -2446,14 +3363,14 @@ test('same-account feedback 409 keeps input typed while waiting and waits for re
   page.setData({ view, feedbackText: '第一版意见', satisfaction: 'needs_adjustment' });
   const pending = page.submitFeedback();
   page.setFeedbackText({ detail: { value: '等待时修改的意见' } });
-  page.setSatisfaction({ detail: { value: 'unsatisfied' } });
+  page.pickSatisfaction({ currentTarget: { dataset: { value: 'unsatisfied' } } });
   finishFeedback({ feedback_id: 'late-feedback', version_id: 'version-one' }); await pending;
   assert.equal(page.data.feedbackText, '等待时修改的意见');
   assert.equal(page.data.satisfaction, 'unsatisfied');
   assert.equal(page.data.busy, false);
   // 等待期间已经送达的那条反馈要进列表并提示，客户才知道它发出去了；正在输入的新内容留着由客户决定是否再提交。
   assert.deepEqual(Array.from(page.data.view.feedbacks, item => item.feedback_id), ['late-feedback']);
-  assert.match(page.data.notice, /反馈已提交/);
+  assert.match(page.data.notice, /评论已发送/);
   assert.equal(page._feedbackAttempt, null);
 });
 
@@ -2491,7 +3408,7 @@ test('a live reload for the same share keeps the feedback being typed', async ()
   await page.loadShared();
   assert.equal(page.data.view.version.version_id, 'version-one');
   page.setFeedbackText({ detail: { value: '厨房想再调整' } });
-  page.setSatisfaction({ detail: { value: 'needs_adjustment' } });
+  page.pickSatisfaction({ currentTarget: { dataset: { value: 'needs_adjustment' } } });
   // 切出页面期间设计师发了新版本：回来时重验发现版本变了，整页重载。
   page.onHide();
   await page.onShow();
@@ -2959,7 +3876,7 @@ test('new list items accept their first input and new drafts do not reuse an old
   page.setNoteListItem({ currentTarget: { dataset: { index: 0, itemIndex: 0 } }, detail: { value: '管线编号' } });
   assert.equal(page.data.noteBlocks[0].items[0], '管线编号');
 
-  return page.startNewNote().then(() => {
+  return startGalleryNote(page).then(() => {
     assert.equal(page.data.activeShare, null);
     assert.equal(page.data.frozenVersion, null);
     assert.equal(page._sendAttempt, null);
@@ -3202,13 +4119,15 @@ test('project documents pass local checks and preserve explicit titles', async (
 
 test('send creates a share in the editor without opening the send preview page', async () => {
   let navigated = 0;
-  const saved = { project_id: 'project-one', note_id: 'note-one', revision: 1, title: '提交标题', body: '提交正文', body_format: 'plain', media_ids: [] };
+  let saved;
   const page = await savingNotePage({
-    createProjectNote: async () => saved,
+    createProjectNote: async (_id, input) => (saved = { ...input, project_id: 'project-one', note_id: 'note-one', revision: 1 }),
     getProjectNote: async () => saved,
-    freezeProjectNoteVersion: async () => ({ version_id: 'version-one', note_id: saved.note_id, revision: 1, title: saved.title, body: saved.body, body_format: 'plain', media: [], project_snapshot: { name: '项目', location: '', building_area: 0, floors: 0, style: '' } }),
+    // 固定版本回显已保存的笔记和它的素材，页面才认为版本与当前草稿相符。
+    freezeProjectNoteVersion: async () => ({ version_id: 'version-one', note_id: saved.note_id, revision: 1, title: saved.title, body: saved.body, body_format: saved.body_format, cover: { media_id: saved.cover_media_id }, media: saved.media_ids.map(id => ({ media_id: id, kind: 'image' })), project_snapshot: { name: '项目', location: '', building_area: 0, floors: 0, style: '' } }),
     createProjectNoteShare: async () => ({ share_id: 'share-one', share_token: 'share-token', version_id: 'version-one' }),
   }, { navigateTo: () => { navigated++; } });
+  page.setData({ noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/image-one.png' }] });
   const share = await page.prepareProjectNoteSend();
   assert.equal(share.share_token, 'share-token');
   assert.equal(page.data.activeShare.share_id, 'share-one');
@@ -3534,7 +4453,7 @@ test('private reader template uses native branches for view, rich text, truncati
   assert.match(document, /format === 'rich_text'/);
   assert.match(document, /nodes="\{\{body\}\}"/);
   assert.match(document, />\{\{body\}\}<\/text>/);
-  assert.match(template, /wx:if="\{\{view\.activity_truncated\}\}"[^>]*>[^<]*最近 50 条记录/);
+  assert.match(template, /wx:if="\{\{view\.activity_truncated\}\}"[^>]*>[^<]*最近 50 条评论/);
   assert.match(template, /wx:if="\{\{!memberMode && !canReturnToEditor && \(canConfirm \|\| confirmed\)\}\}"\s+class="card confirm"/);
   assert.match(template, /disabled="\{\{busy \|\| confirmed\}\}"/);
 });
@@ -3700,7 +4619,7 @@ test('old feedback 409 revalidation cannot overwrite a newer same-account attemp
   assert.equal(page.data.view.feedbacks[0].feedback_id, 'feedback-new');
   assert.equal(page.data.feedbackText, '');
   assert.equal(page.data.busy, false);
-  assert.match(page.data.notice, /反馈已提交/);
+  assert.match(page.data.notice, /评论已发送/);
 });
 
 test('cross-account feedback 409 discards revalidation without writing old input', async () => {
@@ -3883,7 +4802,7 @@ test('late video refresh cannot erase a feedback that succeeds while its ticket 
   assert.equal(page.data.view.feedbacks[0].feedback_id, 'feedback-live');
   assert.equal(page.data.feedbackRows[0].feedback_id, 'feedback-live');
   assert.equal(page.data.busy, false);
-  assert.match(page.data.notice, /反馈已提交/);
+  assert.match(page.data.notice, /评论已发送/);
 
   finishVideo({ url: '/tmp/new-ticket', expires_at: '2026-12-06T08:00:00Z' });
   await pendingRefresh;
@@ -3892,7 +4811,7 @@ test('late video refresh cannot erase a feedback that succeeds while its ticket 
   assert.equal(page.data.feedbackRows[0].feedback_id, 'feedback-live');
   assert.equal(page.data.media[0].local_path, '/tmp/new-ticket');
   assert.equal(page.data.busy, false);
-  assert.match(page.data.notice, /反馈已提交/);
+  assert.match(page.data.notice, /评论已发送/);
 });
 
 for (const extension of ['js', 'ts']) {
@@ -3931,7 +4850,7 @@ for (const extension of ['js', 'ts']) {
       assert.equal(kind === 'feedback' ? page.data.view.feedbacks[0].feedback_id : page.data.view.confirmation.confirmation_id, kind === 'feedback' ? 'feedback-live' : 'confirmation-live');
       assert.equal(kind === 'feedback' ? page.data.view.confirmation : page.data.view.feedbacks.length, kind === 'feedback' ? undefined : 0);
       assert.equal(page.data.confirmed, kind === 'confirmation');
-      assert.match(page.data.notice, kind === 'feedback' ? /反馈已提交/ : /已确认当前固定版本/);
+      assert.match(page.data.notice, kind === 'feedback' ? /评论已发送/ : /已确认当前固定版本/);
     };
     await scenario('feedback');
     await scenario('confirmation');
@@ -4019,7 +4938,7 @@ for (const extension of ['js', 'ts']) {
         : { confirmation_id: 'confirmation-old', version_id: 'version-one', identity: oldInteraction.identity });
       await oldOperation;
       assert.equal(page.data.busy, true);
-      assert.doesNotMatch(page.data.notice, oldKind === 'feedback' ? /反馈已提交/ : /已确认当前固定版本/);
+      assert.doesNotMatch(page.data.notice, oldKind === 'feedback' ? /评论已发送/ : /已确认当前固定版本/);
       newInteraction.resolve(oldKind === 'feedback'
         ? { confirmation_id: 'confirmation-new', version_id: 'version-one', identity: newInteraction.identity }
         : { feedback_id: 'feedback-new', version_id: 'version-one', text: newInteraction.text, identity: newInteraction.identity });
@@ -4029,7 +4948,7 @@ for (const extension of ['js', 'ts']) {
         ? page.data.view.confirmation.confirmation_id
         : page.data.view.feedbacks[0].feedback_id,
       oldKind === 'feedback' ? 'confirmation-new' : 'feedback-new');
-      assert.match(page.data.notice, oldKind === 'feedback' ? /已确认当前固定版本/ : /反馈已提交/);
+      assert.match(page.data.notice, oldKind === 'feedback' ? /已确认当前固定版本/ : /评论已发送/);
     };
     await scenario('feedback');
     await scenario('confirmation');
@@ -4071,7 +4990,7 @@ for (const extension of ['js', 'ts']) {
       assert.equal(page.data.confirmed, true);
       assert.equal(page.data.media[0].local_path, '/tmp/new-ticket');
       assert.equal(page.data.busy, false);
-      assert.match(page.data.notice, firstKind === 'feedback' ? /已确认当前固定版本/ : /反馈已提交/);
+      assert.match(page.data.notice, firstKind === 'feedback' ? /已确认当前固定版本/ : /评论已发送/);
     };
     await scenario('feedback');
     await scenario('confirmation');
@@ -4527,7 +5446,7 @@ test('private reader joins designer resolution replies onto feedback without ren
 
   const template = fs.readFileSync(path.join(root, 'pages/projectnoteview/projectnoteview.wxml'), 'utf8');
   assert.match(template, /wx:for="\{\{feedbackRows\}\}"/);
-  assert.match(template, /设计师处理说明：\{\{item\.resolution_reply\}\}/);
+  assert.match(template, /设计师回复：<\/text><text>\{\{item\.resolution_reply\}\}/);
   assert.doesNotMatch(template, /\{\{item\.(?:feedback_id|resolution_id)\}\}/);
 });
 
@@ -4585,7 +5504,7 @@ test('every draft-replacing action asks before discarding unsaved note input', a
     page => page.selectProject({ currentTarget: { dataset: { id: 'project-two' } } }),
     page => page.selectNote({ detail: { value: 1 } }),
     page => page.selectVersion({ currentTarget: { dataset: { id: 'version-one' } } }),
-    page => page.startNewNote(),
+    page => startGalleryNote(page),
     page => { page.setData({ historyType: 'versions', historyItems: [{ version_id: 'version-one' }] }); return page.openHistoryItem({ currentTarget: { dataset: { index: 0 } } }); },
     page => page.returnToDraft(),
     page => page.copyProjectNote(),
@@ -4885,7 +5804,7 @@ for (const unsavedNote of [false, true]) {
     assert.equal(page.data.projectEdit.name, '新项目名称');
     assert.equal(modalCount, 0);
     if (unsavedNote) assert.equal(page.data.noteBody, '尚未保存的正文');
-    await page.startNewNote();
+    await startGalleryNote(page);
     assert.equal(modalCount, unsavedNote ? 1 : 0);
     if (unsavedNote) {
       assert.equal(page.data.note.note_id, 'note-one');
@@ -5166,10 +6085,10 @@ test('a draft instance id stays stable across AI re-entry and rotates on new, sw
   const secondInstance = page._draftInstance.id;
   assert.notEqual(secondInstance, firstInstance, '切换到另一篇草稿必须换实例');
 
-  await page.startNewNote();
+  await startGalleryNote(page);
   const thirdInstance = page._draftInstance.id;
   assert.notEqual(thirdInstance, secondInstance, '新建草稿必须换实例');
-  await page.startNewNote();
+  await startGalleryNote(page);
   const beforeSaveInstance = page._draftInstance.id;
   assert.notEqual(beforeSaveInstance, thirdInstance, '同项目连续新建两个空 ID 草稿实例不同');
 
@@ -5346,7 +6265,7 @@ test('unretried upload failures survive saving the same note and stay out of a n
 
   // 新建草稿：不得继承上一条草稿的失败队列
   page._selectedNoteID = ''; page._newNote = false; page._draftInstance = null;
-  await page.startNewNote();
+  await startGalleryNote(page);
   assert.notEqual(page._draftInstance.id, draftInstance);
   assert.equal(page.data.mediaUploadFailures.length, 0, '新草稿不得出现旧草稿的失败队列');
 });
@@ -6814,8 +7733,13 @@ test('project note template keeps project creation minimal and editor actions to
   const editorView = template.slice(template.indexOf("<block wx:elif=\"{{pageView === 'editor'"), template.indexOf("<block wx:elif=\"{{pageView === 'version'"));
   assert.match(createView, /项目名称/);
   assert.doesNotMatch(createView, /选择本人客户|搜索客户昵称|项目地点|建筑面积/);
-  assert.equal((editorView.match(/>保存笔记</g) || []).length, 2, '新建和已保存状态各保留一个保存动作');
-  assert.equal((editorView.match(/>发给客户</g) || []).length, 1);
+  // 原编辑器和图文/视频布局各有一套底部栏，每套里新建和已保存状态各只有一个保存动作。
+  const legacyDock = editorView.slice(editorView.indexOf('class="editor-dock">'), editorView.indexOf('class="editor-dock layout-dock"'));
+  assert.equal((legacyDock.match(/>保存笔记</g) || []).length, 2, '原编辑器新建和已保存状态各保留一个保存动作');
+  assert.equal((legacyDock.match(/>发给客户</g) || []).length, 1);
+  const layoutDock = editorView.slice(editorView.indexOf('class="editor-dock layout-dock"'));
+  assert.equal((layoutDock.match(/>保存笔记</g) || []).length, 2, '图文/视频布局新建和已保存状态各保留一个保存动作');
+  assert.equal((layoutDock.match(/>发给客户</g) || []).length, 1);
   assert.doesNotMatch(editorView, /生成方案版本|历史版本|下一步/);
 });
 
@@ -7289,7 +8213,7 @@ test('private preview uses the approved send-preview shell without changing coll
   assert.match(template, /再次编辑不会改变已发送内容/);
   assert.match(template, /bindtap="returnToEditor"/);
   assert.match(template, /open-type="share"[^>]*>发给客户</);
-  assert.match(template, /class="card feedback-card"/);
+  assert.match(template, /class="card comments-card"/);
   assert.match(template, /class="card confirm"/);
 });
 
@@ -7307,14 +8231,14 @@ test('private preview shows return-to-edit only to the real sharer', async () =>
 test('sender preview hides recipient collaboration panels while recipients keep them', () => {
   const template = fs.readFileSync(path.join(root, 'pages/projectnoteview/projectnoteview.wxml'), 'utf8');
   assert.match(template, /title="\{\{canReturnToEditor \? '发送预览' : '方案详情'\}\}"/);
-  for (const label of ['下载当前固定版本', '反馈给设计师', '此版本完整协作记录', '方案版本确认']) {
+  for (const label of ['下载当前固定版本', '评论 {{feedbackRows.length}}', '此版本完整协作记录', '方案版本确认']) {
     const position = template.indexOf(label);
     assert.notEqual(position, -1, `missing recipient panel: ${label}`);
     const openingView = template.lastIndexOf('<view', position);
     assert.match(template.slice(openingView, position), /wx:if="\{\{!memberMode && !canReturnToEditor/);
   }
   assert.match(template, /<text wx:if="\{\{!canReturnToEditor\}\}" class="footer">/);
-  assert.match(template, /wx:if="\{\{canReturnToEditor\}\}" class="secondary" bindtap="returnToEditor">返回编辑/);
+  assert.match(template, /wx:if="\{\{shareReady && canReturnToEditor\}\}" class="share-dock share-dock-split"><button class="secondary" bindtap="returnToEditor">返回编辑/);
   assert.match(template, /open-type="share">发给客户/);
 });
 
@@ -8348,7 +9272,9 @@ test('a failed photo restores its position after the note is saved and reopened'
   requests[2].complete('image-a');
   await retry;
   assert.deepEqual(Array.from(page.noteDraft().media_ids), ['image-a', 'image-b']);
-  assert.equal(page.noteDraft().cover_media_id, 'image-b', '保留已保存的封面');
+  // 只有图片的纯文字笔记重新打开后是图文布局：封面跟着第一张图走（见 utils/project-note-layout.js），补回的那张排在了最前。
+  assert.equal(page.data.noteLayout, 'gallery');
+  assert.equal(page.noteDraft().cover_media_id, 'image-a');
   assert.equal(page.data.mediaUploadFailures.length, 0);
 });
 
