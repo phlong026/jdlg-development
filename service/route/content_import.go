@@ -3,6 +3,7 @@ package route
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -62,8 +63,15 @@ func registerContentImportHandlers(g *gin.RouterGroup, store contentimport.JobSt
 		}
 		titles, err := svc.ImportedDraftTitles(c.Request.Context(), scope(c), refs)
 		if err != nil {
-			log.Printf("[content-import] error operation=read_result_titles error_type=%T", err)
-			return err
+			// 标题只是列表的附加信息：读不到就按不带标题返回。让整个接口报错的话，
+			// 一次读库故障会让导入历史整页打不开，轮询中的任务也永远停在导入中。
+			var known *tracking.Error
+			status, reason := 0, fmt.Sprintf("%T", err)
+			if errors.As(err, &known) {
+				status, reason = known.Status, known.Message
+			}
+			log.Printf("[content-import] error operation=read_result_titles actor=%d refs=%d status=%d reason=%q error=%v", scope(c).Actor, len(refs), status, reason, err)
+			return nil
 		}
 		for i := range items {
 			title, exists := titles[items[i].ID]
