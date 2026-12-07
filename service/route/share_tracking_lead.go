@@ -187,8 +187,9 @@ func registerTrackingLeadRoutes(group *gin.RouterGroup, svc *tracking.Service, l
 }
 
 // registerTrackingMyLeadRoute exposes conversion only after MyVisitorEntries
-// proves the visitor belongs to the authenticated actor's own share graph.
-// It intentionally does not reuse the management visitor query.
+// proves the visitor belongs to the authenticated actor's own share graph
+// (sharerOnlyScope). It intentionally does not reuse the management visitor
+// query, and the content-scope display does not widen conversion.
 func registerTrackingMyLeadRoute(pub *gin.RouterGroup, svc *tracking.Service, leads *model.CustomerServiceModel, users *model.UserModel, codes *model.CodeSessionRedisModel) {
 	if os.Getenv("TRACKING_MY_CUSTOMER_VIEW_ENABLED") != "true" {
 		return
@@ -207,7 +208,9 @@ func registerTrackingMyLeadRoute(pub *gin.RouterGroup, svc *tracking.Service, le
 			return
 		}
 		current := c.MustGet("tracking.my.scope").(tracking.Scope)
-		detail, err := svc.MyVisitorEntries(c.Request.Context(), current, current.Actor, tracking.Filter{Visitor: strings.TrimSpace(in.Visitor), Limit: 100})
+		// 转线索是写动作，授权保持「经本人分享」口径（与关系核验一致）；
+		// 展示口径按内容更宽，但展示不扩权。
+		detail, err := svc.MyVisitorEntries(c.Request.Context(), sharerOnlyScope(current), current.Actor, tracking.Filter{Visitor: strings.TrimSpace(in.Visitor), Limit: 100})
 		if err != nil {
 			trackingResponse(c, nil, err)
 			return

@@ -118,6 +118,15 @@ func projectCustomerRelationshipQuery(scope tracking.Scope, ref string, customer
 
 func projectCustomerActorKey(actor int64) string { return "u:" + strconv.FormatInt(actor, 10) }
 
+// sharerOnlyScope narrows a display scope to the share graph, the same boundary
+// the relationship verifier enforces: writes stay on visits the actor's own
+// shares brought, even though the display scope reads by content.
+func sharerOnlyScope(scope tracking.Scope) tracking.Scope {
+	linkable := scope
+	linkable.ContentOwners = []string{}
+	return linkable
+}
+
 type myProjectCustomerChoice struct {
 	CustomerRef          string                  `json:"customer_ref"`
 	Nickname             string                  `json:"nickname"`
@@ -158,7 +167,9 @@ func myProjectCustomerChoices(ctx context.Context, svc *tracking.Service, m *mod
 		}
 		return map[string]any{"items": []myProjectCustomerChoice{{CustomerRef: f.Visitor, Nickname: name, ConversionStatus: status, Handoff: state}}, "next_cursor": "", "cursor": "", "as_of": svc.Now()}, nil
 	}
-	list, err := svc.MyVisitors(ctx, scope, scope.Actor, f)
+	// 候选必须与关系核验同口径：核验只认经本人分享或本人项目的客户。展示口径
+	// （按内容）比核验宽，选择器若照单全收，用户选中就会撞 403。
+	list, err := svc.MyVisitors(ctx, sharerOnlyScope(scope), scope.Actor, f)
 	if err != nil {
 		return nil, err
 	}

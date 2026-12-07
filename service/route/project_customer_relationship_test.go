@@ -4,12 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"service/model"
 	"service/tracking"
 	"strings"
 	"testing"
+	"time"
 )
 
 type customerLinkDriver struct{}
@@ -26,6 +29,15 @@ func (customerLinkConn) Begin() (driver.Tx, error)           { return nil, drive
 func (customerLinkConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
 	if strings.Contains(query, "workbench_organization_members") {
 		return workbenchAuthorizationFixtureRows("miniprogram", "active", true), nil
+	}
+	if strings.Contains(query, "FROM users u LEFT JOIN business_contact_consents") {
+		ids := []int64{}
+		for _, arg := range args[1:] {
+			if id, ok := arg.Value.(int64); ok {
+				ids = append(ids, id)
+			}
+		}
+		return &pickerHandoffRows{ids: ids}, nil
 	}
 
 	if strings.Contains(query, "SELECT p.user_id") {
@@ -99,6 +111,79 @@ func TestProjectCustomerRelationshipParametersNeverInterpolateCallerValues(t *te
 	query, args := projectCustomerRelationshipQuery(scope, "u:101", 101)
 	if strings.Contains(query, scope.Tenant) || strings.Contains(query, scope.Owners[0]) || len(args) == 0 || strings.Count(query, "?") != len(args) {
 		t.Fatal("relationship query interpolates data")
+	}
+}
+
+type pickerHandoffRows struct {
+	ids  []int64
+	done int
+}
+
+func (r *pickerHandoffRows) Columns() []string {
+	return []string{"id", "accepted", "revision", "purpose", "version", "phone", "status", "assigned", "next"}
+}
+func (*pickerHandoffRows) Close() error { return nil }
+func (r *pickerHandoffRows) Next(out []driver.Value) error {
+	if r.done >= len(r.ids) {
+		return io.EOF
+	}
+	out[0], out[1], out[2], out[3], out[4], out[5], out[6], out[7], out[8] =
+		r.ids[r.done], false, int64(0), "", "", false, "", "", nil
+	r.done++
+	return nil
+}
+
+// 「可关联客户」候选必须与关系核验同口径：核验只认经本人分享或本人项目的客户。
+// 按内容展示（MyVisitors）比核验宽，选择器若照单全收，用户选中就 403。
+func TestProjectCustomerPickerListsOnlyLinkableCustomers(t *testing.T) {
+	now := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	store := &myRouteStore{rows: map[string]tracking.Record{}}
+	seed := func(row tracking.Record, payload any) {
+		t.Helper()
+		var err error
+		row.Payload, err = json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store.rows[row.Kind+":"+row.ID] = row
+	}
+	seedVisit := func(id int, sharer, visitor string) {
+		shareID := fmt.Sprintf("share-%d", id)
+		seed(tracking.Record{Kind: "share", ID: "token-" + shareID, Owner: "company", Visitor: sharer, Share: shareID, At: now.Add(-time.Duration(id) * time.Hour)},
+			tracking.Share{ID: shareID, Owner: "company", Sharer: sharer, Route: "pages/inspirationdetail/inspirationdetail", Content: fmt.Sprintf("legacy-%d", id), Version: 7, Channel: "app_message", Expires: now.Add(time.Hour)})
+		seed(tracking.Record{Kind: "event", ID: fmt.Sprintf("view-%d", id), Owner: "company", Session: fmt.Sprintf("session-%d", id), Visitor: visitor, Share: shareID, At: now.Add(-time.Minute)},
+			tracking.Event{ID: fmt.Sprintf("view-%d", id), Type: "page_view", Route: "pages/inspirationdetail/inspirationdetail", Version: 7, View: fmt.Sprintf("view-%d", id), Session: fmt.Sprintf("session-%d", id), Share: shareID, Occurred: now.Add(-time.Minute), Received: now.Add(-time.Minute)})
+	}
+	seedVisit(1, "u:11", "u:77") // 我的分享带来的客户
+	seedVisit(2, "u:22", "u:99") // 同事的分享带来的客户：看得见，但核验不认
+
+	db, _ := sql.Open("my-customer-project-link-test", "")
+	defer db.Close()
+	service := tracking.New(store, tracking.Config{Tenant: "tenant"})
+	service.Now = func() time.Time { return now }
+	scope := tracking.Scope{Tenant: "tenant", Actor: 11, Owners: []string{"company"}, View: true, ContentOwners: []string{"company"}}
+	page, err := myProjectCustomerChoices(context.Background(), service, model.NewCustomerServiceModel(db), scope, tracking.Filter{AsOf: now, Limit: 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := map[string]bool{}
+	for _, item := range page["items"].([]myProjectCustomerChoice) {
+		refs[item.CustomerRef] = true
+	}
+	if !refs["u:77"] || refs["u:99"] || len(refs) != 1 {
+		t.Fatalf("linkable candidates = %v, want only u:77; a customer listed here must pass the relationship check", refs)
+	}
+}
+
+// 写动作（关联项目、转线索）只认经本人分享的客户；展示按内容更宽，但展示不扩权。
+func TestSharerOnlyScopeKeepsWritesOnTheShareGraph(t *testing.T) {
+	scope := tracking.Scope{Tenant: "tenant", Actor: 11, Owners: []string{"company", "partner"}, View: true, ContentOwners: []string{"company"}}
+	linkable := sharerOnlyScope(scope)
+	if linkable.ContentOwners == nil || len(linkable.ContentOwners) != 0 || strings.Join(linkable.Owners, ",") != "company,partner" || linkable.Actor != 11 || !linkable.View {
+		t.Fatalf("sharerOnlyScope = %+v, want ContentOwners empty, Owners/View untouched", linkable)
+	}
+	if mutated := sharerOnlyScope(scope); len(mutated.Owners) != 2 {
+		t.Fatal("sharerOnlyScope must not mutate its argument")
 	}
 }
 
