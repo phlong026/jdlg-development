@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +56,8 @@ func TestDouyidouResolveHandlesProviderFieldVariants(t *testing.T) {
             "data": {
                 "note_id": "0123456789ABCDEF01234567",
                 "text": "这是一条小红书视频文案",
+                "description": {"text":"其他平台的扩展字段"},
+                "tags": [{"name":"其他平台标签"}],
                 "author": {"name": "作者"},
                 "cover": "https://img.example/cover.jpg",
                 "video": [{"play_url": "https://video.example/item.mp4"}],
@@ -77,7 +80,7 @@ func TestDouyidouResolveHandlesProviderFieldVariants(t *testing.T) {
 	if source.Platform != Xiaohongshu || source.ID != "0123456789abcdef01234567" {
 		t.Fatalf("source identity = %#v", source)
 	}
-	if source.Title != "这是一条小红书视频文案" || source.Author != "作者" {
+	if source.Title != "这是一条小红书视频文案" || source.Text != "这是一条小红书视频文案" || len(source.Tags) != 0 || source.Author != "作者" {
 		t.Fatalf("source metadata = %#v", source)
 	}
 	if len(source.Media) != 1 || source.Media[0].URL != "https://video.example/item.mp4" || source.Media[0].DurationMS != 12001 {
@@ -85,6 +88,53 @@ func TestDouyidouResolveHandlesProviderFieldVariants(t *testing.T) {
 	}
 	if !source.WatermarkExtraction {
 		t.Fatal("provider extraction intent was not recorded")
+	}
+}
+
+func TestDouyidouDouyinLegacyTextPreservesUnmarkedHashWords(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return response(http.StatusOK, `{"code":0,"data":{"aweme_id":"1234567890123456789","title":"测试标题","description":{},"text":"用 C# 做了  测试。\n第二段 #庭院#乡居 ＃建筑# #庭院","tags":null,"video":["https://video.example/item.mp4"]}}`), nil
+	})}
+	resolver := NewDouyidouResolver(DouyidouConfig{AppID: "test-fixture", AppSecret: "test-fixture", HTTPClient: client})
+	source, err := resolver.Resolve(context.Background(), "https://www.douyin.com/video/1234567890123456789")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source.Title != "测试标题" || source.Text != "用 C# 做了  测试。\n第二段 #庭院#乡居 ＃建筑# #庭院" || len(source.Tags) != 0 {
+		t.Fatalf("source title=%q text=%q tags=%v", source.Title, source.Text, source.Tags)
+	}
+}
+
+func TestDouyinTopicsPreserveProseAndUnstoredTopics(t *testing.T) {
+	tooLong := "#" + strings.Repeat("长", 33)
+	text := "编号 #1、 #1 和 C#，以及 #、 #庭院 " + tooLong + " #乡居 #最后一个"
+	payload := douyidouPayload{Tags: []byte(`["第一","第二","第三","第四","第五","第六","第七","第八","第九","庭院","乡居"]`)}
+	body, tags := douyinDescription(payload, text)
+	wantBody := "编号 #1、 #1 和 C#，以及 #、 " + tooLong + " #乡居 #最后一个"
+	wantTags := []string{"第一", "第二", "第三", "第四", "第五", "第六", "第七", "第八", "第九", "庭院"}
+	if body != wantBody || !slices.Equal(tags, wantTags) {
+		t.Fatalf("body = %q, tags = %v", body, tags)
+	}
+}
+
+func TestDouyinPreservesJoinedTopicsUnlessAllAreStored(t *testing.T) {
+	text := "正文 #庭院#乡居 #非话题 #已存#未标注 #庭院"
+	payload := douyidouPayload{Tags: []byte(`["第一","第二","第三","第四","第五","第六","第七","第八","已存","庭院","乡居"]`)}
+	body, tags := douyinDescription(payload, text)
+	if body != "正文 #庭院#乡居 #非话题 #已存#未标注" || len(tags) != 10 {
+		t.Fatalf("body = %q, tags = %v", body, tags)
+	}
+}
+
+func TestDouyinDoesNotInferTagsFromUnverifiedStructuredFields(t *testing.T) {
+	const description = "保留正文原文 #1 C# #未验证对象 #未验证附加字段 #未验证列表"
+	payload, err := decodeDouyidou([]byte(`{"code":0,"data":{"title":"样本标题","description":"` + description + `","tags":["已知字符串",{"name":"未验证对象"}],"text_extra":[{"hashtag_name":"未验证附加字段"}],"hashtag_list":[{"name":"未验证列表"}]}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, tags := douyinDescription(payload, payload.Text)
+	if body != description || !slices.Equal(tags, []string{"已知字符串"}) {
+		t.Fatalf("body = %q, tags = %v", body, tags)
 	}
 }
 

@@ -143,13 +143,18 @@ func (s *Service) SaveContent(ctx context.Context, scope Scope, id string, in Dr
 // validateDraft applies the checks every writer of content shares and returns
 // the draft with its body normalised.
 func (s *Service) validateDraft(scope Scope, in Draft) (Draft, error) {
+	return s.validateDraftFields(scope, in, false)
+}
+
+func (s *Service) validateDraftFields(scope Scope, in Draft, allowUntitledImport bool) (Draft, error) {
 	if e := s.authorized(scope); e != nil {
 		return in, e
 	}
 	if !scope.Manage {
 		return in, fail(403, "无素材管理权限")
 	}
-	if (!trim(in.Title, 80) && !(incompleteVideoDraft(in.Body, in.BodyFormat) && strings.TrimSpace(in.Title) == "")) || !trim(in.Body, 100000) || len(in.SourceNote) > 2000 || (in.SourceURL != "" && !safeURL(in.SourceURL)) || (in.Rights != "own" && in.Rights != "authorized") || !scope.Allows(in.Owner) || len(in.MediaIDs) > 50 {
+	untitled := strings.TrimSpace(in.Title) == "" && (allowUntitledImport || incompleteVideoDraft(in.Body, in.BodyFormat))
+	if (!trim(in.Title, 80) && !untitled) || !trim(in.Body, 100000) || len(in.SourceNote) > 2000 || (in.SourceURL != "" && !safeURL(in.SourceURL)) || (in.Rights != "own" && in.Rights != "authorized") || !scope.Allows(in.Owner) || len(in.MediaIDs) > 50 {
 		return in, fail(400, "标题正文权属或归属无效")
 	}
 	// B11: 标签最多 10 个，每个 ≤ 32 字符，去重去空白。
@@ -374,6 +379,9 @@ func (s *Service) Preview(ctx context.Context, scope Scope, id string, revision 
 		if incompleteVideoDraft(c.Body, c.BodyFormat) {
 			return c, fail(400, "请补齐视频标题和主视频后再预览发布")
 		}
+		if strings.TrimSpace(c.Title) == "" {
+			return c, fail(400, "请补齐标题后再预览发布")
+		}
 		if c.Type == "document" && c.DocumentOriginalID() == "" {
 			return c, fail(400, "文档资料格式无效")
 		}
@@ -450,6 +458,9 @@ func (s *Service) Publish(ctx context.Context, scope Scope, id string, revision 
 		}
 		if incompleteVideoDraft(c.Body, c.BodyFormat) {
 			return fail(400, "请补齐视频标题和主视频后再预览发布")
+		}
+		if strings.TrimSpace(c.Title) == "" {
+			return fail(400, "请补齐标题后再预览发布")
 		}
 		if c.Type == "document" && c.DocumentOriginalID() == "" {
 			return fail(400, "文档资料格式无效")
