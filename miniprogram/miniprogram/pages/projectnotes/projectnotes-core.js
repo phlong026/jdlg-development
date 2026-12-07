@@ -3429,7 +3429,7 @@ Page({
       attempt.share = share;
       if (!share || !share.share_token) throw new Error('分享已创建，但本机没有入口凭证。请从版本管理中确认后再恢复发送。');
       rememberShareToken(share); this._issuedShare = share; this._shareAttempt = null; this._sendAttempt = null;
-      this.setData({ busy: false, frozenVersion: version, activeShare: share, noteSendReady: true, notice: '客户入口已准备，可直接发送；内容不会随后续编辑变化。' });
+      this.setData({ busy: false, frozenVersion: version, activeShare: share, noteSendReady: true, notice: '客户入口已准备，可直接发送；之后更新并再次发送，客户打开始终是最新一版。' });
       return share;
     } catch (error) {
       if (this.sendOperationCurrent(launch, false)) this.setData({ busy: false, error: error.message || '发送准备失败，可从当前步骤继续。' });
@@ -3464,7 +3464,8 @@ Page({
     if (!this._shareAttempt || this._shareAttempt.versionID !== version.version_id) this._shareAttempt = { versionID: version.version_id, expiresAt: new Date(Date.now() + 7 * 86400000).toISOString(), key: api.mutationKey('project-note-share') };
     const attempt = this._shareAttempt, epoch = this._epoch; this.setData({ busy: true, error: '', notice: '' });
     try {
-      const share = await api.createProjectNoteShare(version.version_id, attempt.expiresAt, attempt.key, 'live');
+      // 在某个版本上创建分享，链接就固定在这个版本；跟随最新版本的入口由编辑页的「准备发送」生成。
+      const share = await api.createProjectNoteShare(version.version_id, attempt.expiresAt, attempt.key, 'fixed');
       if (!this.current(epoch)) return;
       if (!share.share_token) { this.setData({ activeShare: share, busy: false, error: '分享已存在，但首次返回的入口凭证未保存。请撤回该分享后重新生成。' }); return; }
       this._issuedShare = share; this._shareAttempt = null; rememberShareToken(share);
@@ -3534,7 +3535,7 @@ Page({
       && this.data.selectedProject && this.data.selectedProject.project_id === project.project_id
       && this.data.selectedShareVersion && this.data.selectedShareVersion.version_id === version.version_id;
     const confirmed = await new Promise(resolve => wx.showModal({ title: '撤销此分享链接？',
-      content: '撤销后，所有持有该链接的人都无法再通过它查看此固定版本。其他分享链接不受影响。',
+      content: '撤销后，所有持有该链接的人都无法再通过它查看方案。其他分享链接不受影响。',
       confirmText: '撤销链接', confirmColor: '#a33b31', success: result => resolve(result.confirm === true), fail: () => resolve(false) }));
     if (!confirmed || !current() || this.data.busy || !this.data.versionShareRows.some(item => item.share_id === shareID && item.status === 'active')) return;
     this._versionSharesRequest = (this._versionSharesRequest || 0) + 1;

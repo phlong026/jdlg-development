@@ -125,7 +125,8 @@ function deleteProjectNoteProject(projectID, revision) { return request(projectN
 function deleteProjectNote(noteID, revision) { return request(projectNotePath('/notes/' + encodeURIComponent(noteID)), 'DELETE', { expected_revision: Number(revision) }); }
 function saveProjectNote(noteID, draft) { return request(projectNotePath('/notes/' + encodeURIComponent(noteID)), 'PATCH', draft); }
 function freezeProjectNoteVersion(noteID, revision) { return request(projectNotePath('/notes/' + encodeURIComponent(noteID) + '/versions'), 'POST', { expected_revision: Number(revision) }); }
-function createProjectNoteShare(versionID, expiresAt, key, mode) { return request(projectNotePath('/versions/' + encodeURIComponent(versionID) + '/shares'), 'POST', { expires_at: expiresAt, idempotency_key: key, mode: mode || 'live' }); }
+// mode 省略或 'live'：实时链接，客户打开始终是这篇笔记最新发出的版本；'fixed'：固定在所选版本，服务端用「不带 mode」表示。
+function createProjectNoteShare(versionID, expiresAt, key, mode) { return request(projectNotePath('/versions/' + encodeURIComponent(versionID) + '/shares'), 'POST', Object.assign({ expires_at: expiresAt, idempotency_key: key }, mode === 'fixed' ? {} : { mode: mode || 'live' })); }
 function revokeProjectNoteShare(shareID) { return request(projectNotePath('/shares/' + encodeURIComponent(shareID) + '/revoke'), 'POST', {}); }
 function resolveProjectNoteFeedback(feedbackID, reply, key) { return request(projectNotePath('/feedback/' + encodeURIComponent(feedbackID) + '/resolve'), 'POST', { reply, idempotency_key: key }); }
 function getSharedProjectNote(token) { return request(projectNotePath('/shared/' + encodeURIComponent(token))); }

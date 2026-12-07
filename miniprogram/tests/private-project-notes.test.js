@@ -2423,10 +2423,24 @@ test('share retry keeps one idempotency key and expiry, and an empty replay toke
   await page.createProjectNoteShare();
   await page.createProjectNoteShare();
   assert.deepEqual(attempts[0], attempts[1]);
-  assert.equal(attempts[0].mode, 'live');
+  assert.equal(attempts[0].mode, 'fixed', '版本页创建的是固定在所选版本的链接');
   assert.equal(page.data.activeShare.share_token, undefined);
   assert.match(page.data.error, /凭证|撤回/);
   assert.doesNotMatch(page.data.notice, /入口已生成/);
+});
+
+test('a fixed share is requested without a mode so the link stays on the chosen version', async () => {
+  const { api, calls } = loadAPI();
+  await api.createProjectNoteShare('version-one', '2026-12-14T00:00:00.000Z', 'key-fixed-one', 'fixed');
+  await api.createProjectNoteShare('version-one', '2026-12-14T00:00:00.000Z', 'key-live-one', 'live');
+  await api.createProjectNoteShare('version-one', '2026-12-14T00:00:00.000Z', 'key-default-one');
+  assert.deepEqual(calls.map(call => call.options.data.mode), [undefined, 'live', 'live'], '服务端不带 mode 即固定在所选版本，其余仍是实时');
+});
+
+test('the version page says its share link is pinned and points live links to the editor', () => {
+  const template = fs.readFileSync(path.join(root, 'pages/projectnotes/projectnotes.wxml'), 'utf8');
+  assert.match(template, /这里生成的链接固定在此版本/);
+  assert.match(template, /请到笔记里用「准备发送」/);
 });
 
 test('structured note title edit preserves complete body and private media ids', () => {
@@ -7132,13 +7146,14 @@ test('send to customer saves, freezes and creates one private preview without cl
   const page = pageHarness('projectnotes', {
     createProjectNote: async (_projectID, draft) => { calls.push('save'); return { project_id: 'p', note_id: 'n', revision: 1, ...draft }; },
     freezeProjectNoteVersion: async (_noteID, revision) => { calls.push('freeze:' + revision); return { project_id: 'p', note_id: 'n', version_id: 'v1', revision: 1, title: '首版', body: '方案正文', body_format: 'plain', media: [], project_snapshot: { name: '', location: '', building_area: 0, floors: 0, style: '' } }; },
-    createProjectNoteShare: async (_versionID, _expires, key) => { calls.push('share:' + key); return { share_id: 's1', version_id: 'v1', share_token: 'private-token' }; },
+    createProjectNoteShare: async (_versionID, _expires, key, mode) => { calls.push('share:' + key + ':' + mode); return { share_id: 's1', version_id: 'v1', share_token: 'private-token', is_live: true }; },
     mutationKey: () => 'send-key',
   }, { navigateTo: options => navigations.push(options.url) });
   page._visible = true; page._token = 'session-token'; page._epoch = 1; page._newNote = true; page.ensureDraftInstance(true);
   page.setData({ pageView: 'editor', selectedProject: { project_id: 'p' }, noteTitle: '首版', noteBody: '方案正文', noteMedia: [] });
   await page.prepareProjectNoteSend();
-  assert.deepEqual(calls, ['save', 'freeze:1', 'share:send-key']);
+  assert.deepEqual(calls, ['save', 'freeze:1', 'share:send-key:live'], '编辑页发送出去的仍是实时链接');
+  assert.doesNotMatch(page.data.notice, /不会随后续编辑变化/, '实时链接会跟进后续发送的版本，提示不能说反');
   assert.deepEqual(navigations, []);
   assert.equal(page.data.activeShare.share_id, 's1');
   assert.doesNotMatch(page.data.notice, /已收到|已送达/);
