@@ -162,7 +162,8 @@ func TestLiveImageSmoke(t *testing.T) {
 		t.Fatalf("read stored original: %v", err)
 	}
 	for _, file := range []liveImageFile{preview, raw} {
-		if hasReference && file.Width*source.Height != file.Height*source.Width {
+		// A reference too large to keep its exact ratio is followed approximately.
+		if hasReference && ratioDeviation(file.Width, file.Height, source.Width, source.Height) > 0.005 {
 			t.Fatalf("stored dimensions %dx%d differ from reference ratio %d:%d", file.Width, file.Height, source.Width, source.Height)
 		}
 		if !hasReference && (file.Width != 2048 || file.Height != 2048) {
