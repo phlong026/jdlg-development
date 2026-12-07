@@ -2301,7 +2301,9 @@ Page({
     const last = this._noteImageSaveRest;
     const unsaved = new Set(last ? last.rest : []), known = new Set(last ? last.all : []);
     for (const item of images) if (!known.has(mediaID(item))) unsaved.add(mediaID(item));
-    const targets = images.filter(item => unsaved.has(mediaID(item)));
+    let targets = images.filter(item => unsaved.has(mediaID(item)));
+    // 记着的那些已经不在笔记里：退回按全部保存，不能静默不动。
+    if (!targets.length && images.length) targets = images;
     if (!targets.length) return;
     const project = this.data.selectedProject, epoch = this._epoch, total = targets.length;
     const rest = this._noteImageSaveRest = { all: images.map(mediaID), rest: new Set(targets.map(mediaID)) };
@@ -2320,6 +2322,8 @@ Page({
         if (!this.current(epoch)) return;
         await new Promise((resolve, reject) => wx.saveImageToPhotosAlbum({ filePath, success: resolve, fail: reject }));
         rest.rest.delete(id);
+        // 最后一张写完相册时页面已经切走：清单清空，下次点击按用户的操作重新保存全部。
+        if (!rest.rest.size) this._noteImageSaveRest = null;
         if (!this.current(epoch)) return;
       } catch (error) {
         if (!this.current(epoch)) return;

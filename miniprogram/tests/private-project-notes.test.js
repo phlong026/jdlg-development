@@ -7979,11 +7979,37 @@ test('a retry whose images are no longer in the note saves every current image',
     downloadProjectNoteMedia: async (_project, id) => { downloads.push(id); return '/tmp/original-' + id + '.png'; },
   }, { saveImageToPhotosAlbum(options) { options.success(); } });
   page._token = 'session-token'; page._epoch = 1; page._visible = true;
-  page._noteImageSaveFailures = ['image-from-another-note'];
+  // 上次失败的那张已经被移出笔记，剩下的是上次存过的。
+  page._noteImageSaveRest = { all: ['image-one', 'failed-one'], rest: new Set(['failed-one']) };
   page.setData({ selectedProject: { project_id: 'project-one' }, pageView: 'editor',
     noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/thumb-one.png', preview_variant: 'thumb' }] });
   await page.saveProjectNoteImages();
-  assert.deepEqual(downloads, ['image-one']);
+  assert.deepEqual(downloads, ['image-one'], '没有可补的图片时退回按全部保存，而不是静默不动');
+  assert.equal(page.data.notice, '图片已保存到相册。');
+});
+
+test('saving images again after the last write finished while off-page saves every image', async () => {
+  const saved = []; let finishAlbum;
+  const page = pageHarness('projectnotes', {
+    downloadProjectNoteMedia: async () => '/tmp/original-one.png',
+    getProjectNoteProject: async () => ({ project: { project_id: 'project-one' }, notes: [], versions: [] }),
+  }, { saveImageToPhotosAlbum(options) { finishAlbum = () => { saved.push(options.filePath); options.success(); }; } });
+  page._token = 'session-token'; page._epoch = 1; page._visible = true; page._loaded = true;
+  page.setData({ selectedProject: { project_id: 'project-one' }, pageView: 'editor', note: { note_id: 'note-one', revision: 1 }, noteBody: '正文',
+    noteMedia: [{ media_id: 'image-one', kind: 'image', local_path: '/tmp/thumb-one.png', preview_variant: 'thumb' }] });
+  let saving = page.saveProjectNoteImages();
+  await new Promise(resolve => setImmediate(resolve));
+  page.onHide();
+  finishAlbum();
+  await saving;
+  assert.deepEqual(saved, ['/tmp/original-one.png'], '相册写入在页面隐藏后才返回，这一张已经存进去');
+  await page.onShow();
+  saving = page.saveProjectNoteImages();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(typeof finishAlbum, 'function', '最后一张已在别处写完相册，再次点击按用户的操作重新保存');
+  finishAlbum();
+  await saving;
+  assert.deepEqual(saved, ['/tmp/original-one.png', '/tmp/original-one.png']);
   assert.equal(page.data.notice, '图片已保存到相册。');
 });
 
