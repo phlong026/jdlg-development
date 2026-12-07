@@ -4324,6 +4324,29 @@ test('a full reload started by another asset keeps the attachment that was inter
   assert.deepEqual(pendings.filter(item => item.id === 'doc-one').length, 2, '整页重载没有冲掉这次点击，重载完成后接着下载新版本里的附件');
 });
 
+test('offline assets are retried when the page comes back after the network returned', async () => {
+  let network = 'none', downloads = 0;
+  const listeners = [];
+  const page = pageHarness('projectnoteview', {
+    getSharedProjectNote: async () => page.data.view,
+    downloadSharedProjectNoteMedia: async () => { downloads++; if (network === 'none') throw new Error('私有附件加载失败'); return '/tmp/media-one.jpg'; },
+  }, { getNetworkType: options => options.success({ networkType: network }), onNetworkStatusChange: listener => listeners.push(listener), offNetworkStatusChange() {} });
+  page.onLoad({ pns: 'share-token-one' });
+  page._visible = true; page._epoch = 1; page._accountToken = 'session-token'; page._accessVerified = true;
+  page.setData({ view: { project: { project_id: 'project-one' }, share: { share_id: 'share-one', is_live: false }, version: { version_id: 'version-one', revision: 1, title: '方案', body_format: 'plain', body: '正文', media: [{ media_id: 'media-one', kind: 'image' }] }, feedbacks: [] },
+    media: [{ media_id: 'media-one', kind: 'image', local_path: '', preview_pending: true }] });
+  await page.queueReaderMedia(['media-one']).catch(() => {});
+  assert.equal(page.data.media[0].preview_error, '无网络，恢复后自动重试');
+  // 客户切到系统设置里打开网络：恢复事件到达时页面在后台。
+  network = 'wifi';
+  listeners[0]({ isConnected: true, networkType: 'wifi' });
+  page.onHide();
+  await page.onShow();
+  for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(page.data.media[0].local_path, '/tmp/media-one.jpg', '回到前台后自动补上，并提示加载成功');
+  assert.equal(page.data.notice, '素材已重新加载。');
+});
+
 test('account switch blocks late media validation and stale-pointer reload', async () => {
   let token = 'account-a';
   const reads = [];

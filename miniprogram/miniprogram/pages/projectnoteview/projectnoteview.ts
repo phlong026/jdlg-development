@@ -16,6 +16,7 @@ const SHARE_ERROR = {
   network: '加载失败，请重试。',
 };
 const MEDIA_WORKERS = 4;
+const OFFLINE_MEDIA_ERROR = '无网络，恢复后自动重试';
 const MEDIA_VIEWPORT_MARGIN = 120;
 const mediaFailureCount = media => (media || []).filter(item => item && !item.preview_pending && (item.preview_error || !item.local_path)).length;
 const shareErrorOf = error => {
@@ -410,7 +411,7 @@ Page({
         if (error && error.timedOut) this._readerTimedOut = true;
         offline = await networkOffline();
         if (!current()) return;
-        item = { ...job.asset, local_path: '', preview_pending: false, preview_error: offline ? '无网络，恢复后自动重试' : '素材加载失败' };
+        item = { ...job.asset, local_path: '', preview_pending: false, preview_error: offline ? OFFLINE_MEDIA_ERROR : '素材加载失败' };
       }
       if (!current()) return;
       const patch = this.readerMediaPatch(this.data.view, this.data.media.map(asset => asset.media_id === id ? item : asset));
@@ -533,6 +534,12 @@ Page({
         if (this.current(epoch) && !this._memberProjectID && wx.showShareMenu) wx.showShareMenu({ menus: ['shareAppMessage'] });
         void this.reportNamedView(epoch, view);
         this.resumeAttachment();
+        // 断网期间失败的素材，网络是在页面切到后台时恢复的（例如去系统设置开网络）：回到前台重验通过后补一次。
+        if ((this.data.media || []).some(item => item.preview_error === OFFLINE_MEDIA_ERROR)) {
+          void networkOffline().then(stillOffline => {
+            if (!stillOffline && this.current(epoch) && this._accessVerified !== false) void this.retryMediaDownloads();
+          });
+        }
         resolve(this.measureReaderMedia(epoch, true));
       }));
     } catch (error) {
