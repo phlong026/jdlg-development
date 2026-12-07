@@ -9612,3 +9612,45 @@ test('fixed-version history keeps pagination and record identities within the sa
   assert.equal(page.data.pageView, 'version');
   assert.equal(page.data.versionView.version_id, 'v1');
 });
+
+test('the video add button picks one video and extra picks never reach the upload', async () => {
+  const uploads = [], picks = [], toasts = [];
+  const page = await videoNotePage({
+    uploadProjectNoteMedia: async (_project, path) => { uploads.push(path); return { media_id: 'video-' + uploads.length, kind: 'video' }; },
+  }, {
+    chooseMedia: options => { picks.push(options); options.success({ tempFiles: [
+      { tempFilePath: '/tmp/first.mp4', fileType: 'video', size: 10 },
+      { tempFilePath: '/tmp/second.mp4', fileType: 'video', size: 10 },
+    ] }); },
+    showModal: options => options.success({ confirm: true }),
+    showToast: options => toasts.push(options.title),
+  });
+  page.chooseNoteVideo();
+  await settle();
+  assert.deepEqual(plain(picks.map(options => options.count)), [1], '相册一次只能选一个视频');
+  // 选择器不听 count 时（桩一次返回两个），兜底裁剪只上传第一个并提示。
+  assert.deepEqual(plain(uploads), ['/tmp/first.mp4']);
+  assert.deepEqual(plain(toasts), ['视频笔记只放 1 个视频']);
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['video-1']);
+  // 已经有视频时再带来两个：确认替换后同样只上传第一个。
+  await page.uploadNoteVideo([videoFile('extra-a'), videoFile('extra-b')]);
+  assert.deepEqual(plain(uploads), ['/tmp/first.mp4', '/tmp/extra-a.mp4']);
+  assert.deepEqual(plain(page.data.noteMedia.map(item => item.media_id)), ['video-2']);
+});
+
+test('a tap right after a gallery long press does not open the image viewer', async () => {
+  const previews = [];
+  const page = pageHarness('projectnotes', {}, { previewImage: options => previews.push(options) });
+  page._visible = true; page._token = 'session-token'; page._epoch = 1;
+  page.applyProjectDetail({ project: { project_id: 'project-one', name: '张宅', revision: 1 }, versions: [], notes: [
+    { note_id: 'n', title: '漫游', body: '说明', body_format: 'plain', revision: 1, media: [{ media_id: 'img', kind: 'image', local_path: '/tmp/img.jpg' }] },
+  ] }, '', null, null, 'editor');
+  assert.equal(page.data.noteLayout, 'gallery');
+  // 长按拖动留下的标记：随后那次点击不当成看大图；再点一次才打开。
+  page._galleryLongPressed = true;
+  await page.openImage({ currentTarget: { dataset: { id: 'img' } } });
+  assert.deepEqual(previews, []);
+  await page.openImage({ currentTarget: { dataset: { id: 'img' } } });
+  assert.equal(previews.length, 1);
+  assert.equal(previews[0].current, '/tmp/img.jpg');
+});

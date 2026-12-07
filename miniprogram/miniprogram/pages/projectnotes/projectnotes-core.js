@@ -813,7 +813,7 @@ Page({
   // 图片条右端的「+」：相册或微信聊天记录，只收图片。
   chooseNoteImages() { return this.pickNoteUploads(['拍摄或相册', '微信聊天图片'], [0, 2], ['image']); },
   // 视频卡的「+」：相册或微信聊天记录，只收视频。
-  chooseNoteVideo() { return this.pickNoteUploads(['拍摄或相册', '微信聊天视频（MP4）'], [0, 3], ['video']); },
+  chooseNoteVideo() { return this.pickNoteUploads(['拍摄或相册', '微信聊天视频（MP4）'], [0, 3], ['video'], null, 1); },
   // 「封面」：从相册选一张图做视频的画面。只有一个来源，不再弹菜单。
   chooseNoteVideoCover() { return this.pickNoteUploads(null, [0], ['image'], this.uploadNoteVideoCover, 1); },
   // 视频笔记只放 1 个视频：已经有视频时，再选视频先问是否替换。
@@ -825,6 +825,11 @@ Page({
     const rejection = noteLayoutRejection('video', files) || noteMediaPrecheck(kept, files);
     // 类型或大小不合规：给出原因，不动现有视频。
     if (rejection) return this.rejectNoteUpload(rejection);
+    // 视频笔记只放 1 个视频：聊天来源没有按 count 限制时可能带来多个，只取第一个，其余不发请求。
+    if (files.length > 1) {
+      files = files.slice(0, 1);
+      wx.showToast({ title: '视频笔记只放 1 个视频', icon: 'none' });
+    }
     if (!existing) return this.uploadNoteMediaBatch(files, retryPaths);
     const replacedID = mediaID(existing);
     const picker = { token: this._token, projectID: this.data.selectedProject && this.data.selectedProject.project_id, instanceID: this.currentDraftInstanceID(), generation: this._protectedGeneration || 0 };
@@ -1867,6 +1872,8 @@ Page({
     this.setData({ noteMedia: (this.data.noteMedia || []).map(entry => mediaID(entry) === launch.mediaID && entry.local_path === launch.src ? Object.assign({}, entry, { local_path: '', preview_error: '视频加载失败', preview_loading: false }) : entry) });
   },
   async openImage(event) {
+    // 长按拖动后的那一下点击不当成看大图（与内容编辑页的 openGalleryImage 一致）。
+    if (this._galleryLongPressed) { this._galleryLongPressed = false; return; }
     const context = event.currentTarget.dataset.context;
     if (context && (!this.fixedVersionMediaCurrent(this._versionMediaContext) || context !== this.data.versionMediaContext)) return;
     const id = String(event.currentTarget.dataset.id || '');

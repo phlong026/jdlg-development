@@ -85,7 +85,7 @@ function pickProjectNoteUpload(native, source, current, onFiles, onFinish, media
   }
   try {
     native.chooseMessageFile({
-      count: 9,
+      count: count || 9,
       type: chatTypes[source],
       extension: chatExtensions[chatTypes[source]],
       success: result => { if (current()) { onFiles(projectFiles(result, source)); onFinish(); } },
