@@ -1333,6 +1333,206 @@ test('retry waits for an available download slot when both slots are occupied', 
   assert.equal(page.data.galleryImagePreview.images[0].path, '/tmp/a.jpg');
 });
 
+async function openImportedGallery(count = 3, apiOverrides = {}, noteID = 'fixture-note') {
+  const ids = Array.isArray(count) ? count : ['fixture-image-1', 'fixture-image-2', 'fixture-image-3'].slice(0, count);
+  const media = Array.from(new Set(ids)).reverse().map(media_id => ({ media_id, kind: 'image', width: 300, height: 400 }));
+  let stored = {
+    content_id: noteID, owner_id: 'fixture-owner', revision: 1, version: 0, status: 'draft',
+    title: '编号图片测试', body_format: 'article_v2', rights: 'authorized', source_url: 'https://example.invalid/fixture-note', media,
+    cover: media.find(asset => asset.media_id === ids[0]),
+    body: JSON.stringify({ schema: 1, presentation: 'gallery', blocks: ids.map(media_id => ({ kind: 'image', media_id })) }),
+  };
+  const runtime = loadEditor({
+    workbenchContext: async () => ({ enabled: true, can_manage: true, owners: ['fixture-owner'] }),
+    getContent: async id => { assert.equal(id, noteID); return stored; },
+    listWorkbenchMedia: async () => ({ items: media }),
+    downloadWorkbenchCover: async id => `/tmp/thumb-${id}.png`,
+    downloadWorkbenchMedia: async id => `/tmp/${id}.png`,
+    saveContent: async draft => {
+      stored = { ...stored, ...draft, revision: stored.revision + 1 };
+      return stored;
+    },
+    previewContent: async () => ({ preview_token: 'fixture-preview', content: stored }),
+    ...apiOverrides,
+  });
+  runtime.page.onLoad({ id: noteID });
+  await runtime.page.load();
+  await new Promise(resolve => setImmediate(resolve));
+  return { ...runtime, ids, stored: () => stored };
+}
+
+const galleryTap = (mediaId, occurrence = {}) => ({ currentTarget: { dataset: { mediaId, ...occurrence } } });
+const galleryChange = current => ({ detail: { current, source: 'touch' } });
+
+test('imported gallery preview keeps every photo swipeable when only thumbnails are loaded', async () => {
+  const { page, ids } = await openImportedGallery();
+  assert.deepEqual(Array.from(page.data.imageBlocks, image => image.media_id), ids);
+  assert.ok(page.data.imageBlocks.every(image => image.asset.thumbnail_path && !image.asset.local_path));
+
+  await page.openGalleryImage(galleryTap(ids[0]));
+  assert.equal(page.data.galleryImagePreview.images.length, 3, 'tapping the first thumbnail must allow swiping to all three imported images');
+  assert.deepEqual(Array.from(page.data.galleryImagePreview.images, image => image.mediaID), ids);
+  assert.equal(page.data.galleryImagePreview.index, 0);
+  assert.equal(page.data.galleryImagePreview.images[0].path, '/tmp/fixture-image-1.png');
+  page.closeGalleryImagePreview();
+
+  await page.openGalleryImage(galleryTap(ids[1]));
+  assert.equal(page.data.galleryImagePreview.index, 1);
+  await page.onGalleryPreviewChange(galleryChange(2));
+  assert.equal(page.data.galleryImagePreview.images[2].path, '/tmp/fixture-image-3.png');
+  await page.onGalleryPreviewChange(galleryChange(0));
+  assert.equal(page.data.galleryImagePreview.index, 0, 'last to first');
+  await page.onGalleryPreviewChange(galleryChange(2));
+  assert.equal(page.data.galleryImagePreview.index, 2, 'first to last');
+  assert.equal(page.data.preview, null, 'editor thumbnails do not save or open the publishing preview');
+});
+
+test('imported gallery opens repeated photos from the tapped position in editor and inline preview', async () => {
+  const ids = ['fixture-image-1', 'fixture-image-2', 'fixture-image-1'];
+  const { page } = await openImportedGallery(ids);
+  assert.deepEqual(Array.from(page.data.imageBlocks, image => image.media_id), ids);
+  await page.openGalleryImage(galleryTap(ids[2], { index: 2 }));
+  assert.equal(page.data.galleryImagePreview.index, 2, 'the third thumbnail must start on the second occurrence of the source');
+  assert.equal(new Set(page.data.galleryImagePreview.images.map(image => image.key)).size, 3, 'fullscreen carousel is keyed by position, not source id');
+  assert.deepEqual(Array.from(page.data.galleryImagePreview.images, image => image.mediaID), ids);
+  page.handleBack();
+
+  await page.saveAndPreview();
+  page.onContentGalleryChange(galleryChange(2));
+  const inline = page.data.presentationView;
+  assert.equal(new Set(inline.media.map(image => image.errorKey)).size, 3, 'each reference carries its own event identity');
+  await page.openImage(galleryTap(ids[2], { errorKey: inline.media[2].errorKey }));
+  assert.equal(page.data.galleryImagePreview.index, 2);
+  page.handleBack();
+  assert.equal(page.data.presentationView.galleryIndex, 2);
+
+  const template = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
+  assert.match(template, /wx:for="\{\{imageBlocks\}\}" wx:key="blockIndex"/);
+  assert.match(template, /class="gallery-image-button"[^>]*data-index="\{\{index\}\}"[^>]*bindtap="openGalleryImage"/);
+  assert.match(template, /wx:for="\{\{galleryImagePreview.images\}\}" wx:key="key"/);
+});
+
+test('a recovered original forwards to the inline preview at the same position', async () => {
+  let secondAttempts = 0;
+  const { page, ids } = await openImportedGallery(3, {
+    downloadWorkbenchMedia: async id => {
+      if (id === 'fixture-image-2' && ++secondAttempts < 3) {
+        throw Object.assign(new Error('fixture timeout or expired original'), { statusCode: secondAttempts === 1 ? 504 : 410 });
+      }
+      if (id === 'fixture-image-3') throw new Error('fixture unrelated timeout');
+      return `/tmp/fresh-${id}.png`;
+    },
+  });
+  await page.saveAndPreview();
+  const second = () => page.data.presentationView.media[1];
+  const third = () => page.data.presentationView.media[2];
+  assert.equal(second().url, '');
+  assert.ok(page.data.presentationMediaErrors[second().errorKey]);
+  await page.openImage(galleryTap(ids[0]));
+  await page.onGalleryPreviewChange(galleryChange(1));
+  assert.equal(page.data.galleryImagePreview.images[1].status, 'error');
+  await page.retryGalleryPreviewImage();
+  assert.equal(page.data.galleryImagePreview.images[1].path, '/tmp/fresh-fixture-image-2.png');
+  page.handleBack();
+  assert.equal(page.data.presentationView.galleryIndex, 1);
+  assert.equal(second().url, '/tmp/fresh-fixture-image-2.png');
+  assert.equal(page.data.presentationMediaErrors[second().errorKey], undefined);
+  assert.ok(page.data.presentationMediaErrors[third().errorKey]);
+  assert.equal(page.data.previewBlocks[1].asset.local_path, second().url);
+});
+
+test('late originals stay ignored after switching notes and reopening a failed preview', async () => {
+  for (const expired of [false, true]) {
+    let finish;
+    let attempts = 0;
+    const { page, ids } = await openImportedGallery(3, {
+      downloadWorkbenchMedia: async id => {
+        if (id !== 'fixture-image-2') return `/tmp/${id}.png`;
+        if (++attempts === 2) return new Promise((resolve, reject) => {
+          finish = () => expired ? reject(Object.assign(new Error('fixture stale response'), { statusCode: 403 })) : resolve('/tmp/previous-note.png');
+        });
+        throw new Error('fixture initial timeout');
+      },
+    });
+    await page.saveAndPreview();
+    const stale = page.openImage(galleryTap(ids[1]));
+    page.onHide();
+    const other = (await openImportedGallery(3, {
+      downloadWorkbenchMedia: async id => `/tmp/other-note-${id}.png`,
+    }, 'fixture-other-note')).page;
+    await other.saveAndPreview();
+    await other.openImage(galleryTap(ids[1]));
+    assert.equal(other.data.galleryImagePreview.images[1].path, '/tmp/other-note-fixture-image-2.png');
+    other.handleBack();
+    await page.checkWorkbenchAuthorization(page._epoch);
+    await page.openImage(galleryTap(ids[1]));
+    assert.equal(page.data.galleryImagePreview.images[1].status, 'error');
+    finish();
+    await stale;
+    page.handleBack();
+    assert.equal(other.data.presentationView.media[1].url, '/tmp/other-note-fixture-image-2.png');
+    assert.equal(page.data.presentationView.media[1].url, '');
+    assert.equal(page.data.presentationView.galleryIndex, 1);
+    assert.equal(page.data.authorization.allowed, true);
+    assert.ok(page.data.presentationMediaErrors[page.data.presentationView.media[1].errorKey]);
+  }
+});
+
+test('returning from fullscreen keeps the inline slide and wraps only with several photos', async () => {
+  const { page, ids, stored } = await openImportedGallery();
+  await page.saveAndPreview();
+  const preview = () => page.data.presentationView;
+  assert.deepEqual(Array.from(preview().media, image => image.media_id), ids);
+  assert.equal(preview().galleryIndex, 0);
+  page.onContentGalleryChange(galleryChange(2));
+  assert.equal(preview().galleryIndex, 2);
+  page.onContentGalleryChange(galleryChange(0));
+  assert.equal(preview().galleryIndex, 0);
+  page.onContentGalleryChange(galleryChange(1));
+
+  await page.openImage(galleryTap(ids[1]));
+  assert.equal(page.data.galleryImagePreview?.index, 1, 'fullscreen starts at the visible inline slide');
+  assert.deepEqual(Array.from(page.data.galleryImagePreview.images, image => image.mediaID), ids);
+  await page.onGalleryPreviewChange(galleryChange(2));
+  page.handleBack();
+  assert.equal(page.data.galleryImagePreview, null);
+  assert.equal(preview().galleryIndex, 2, 'closing fullscreen keeps the last viewed photo in the note');
+
+  const wxml = fs.readFileSync(path.join(root, 'contentedit/contentedit.wxml'), 'utf8');
+  const swipers = wxml.match(/<swiper\s+(?:[^>"]|"[^"]*")*>/g);
+  const checkCircular = (handler, condition) => {
+    const swiper = swipers.find(tag => tag.includes(`bindchange="${handler}"`));
+    assert.ok(swiper?.includes(`circular="{{${condition}}}"`), `${handler} wraps only when more than one slide exists`);
+  };
+  assert.match(wxml, /class="preview studio-preview"[^\n]+galleryCircular: true/);
+  checkCircular('onContentGalleryChange', 'galleryCircular && view.media.length > 1');
+  checkCircular('onGalleryPreviewChange', 'galleryImagePreview.images.length > 1');
+  const saved = stored();
+  assert.deepEqual(JSON.parse(saved.body).blocks.filter(block => block.kind === 'image').map(block => block.media_id), ids);
+  const reopened = loadEditor({
+    workbenchContext: async () => ({ enabled: true, can_manage: true, owners: [saved.owner_id] }),
+    getContent: async () => saved,
+    listWorkbenchMedia: async () => ({ items: saved.media }),
+    downloadWorkbenchCover: async id => `/tmp/thumb-${id}.png`,
+  }).page;
+  reopened.onLoad({ id: saved.content_id });
+  await reopened.load();
+  assert.deepEqual(Array.from(reopened.data.imageBlocks, image => image.media_id), ids);
+});
+
+test('a single-photo imported note still previews exactly one photo', async () => {
+  const { page, ids } = await openImportedGallery(1);
+  await page.saveAndPreview();
+  assert.equal(page.data.presentationView.media.length, 1);
+  await page.openImage(galleryTap(ids[0]));
+  const gallery = page.data.galleryImagePreview;
+  assert.equal(gallery?.images.length, 1);
+  assert.equal(gallery.index, 0);
+  assert.equal(gallery.images[0].path, '/tmp/fixture-image-1.png');
+  page.onGalleryPreviewChange(galleryChange(1));
+  assert.equal(page.data.galleryImagePreview.index, 0);
+});
+
 test('a pending original download cannot update a different account or a closed viewer', async () => {
   for (const interrupt of ['account', 'close']) {
     let finishDownload;

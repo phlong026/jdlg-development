@@ -44,10 +44,10 @@
       <scroll-view wx:if="{{imageBlocks.length || !serverReadOnly}}" scroll-x enhanced show-scrollbar="{{false}}" scroll-left="{{galleryScrollLeft}}"
        bindscroll="galleryDragScroll" bindtouchmove="moveGalleryDrag" bindtouchend="finishGalleryDrag" bindtouchcancel="cancelGalleryDrag" class="gallery-thumbs">
        <view class="{{galleryUploadSlots.length ? 'gallery-thumb-row gallery-upload-grid' : 'gallery-thumb-row'}}">
-        <view wx:for="{{imageBlocks}}" wx:key="media_id"
+        <view wx:for="{{imageBlocks}}" wx:key="blockIndex"
          class="gallery-thumb {{cover_media_id === item.media_id ? 'is-cover' : ''}} {{index === galleryDragFrom ? 'gallery-dragging' : galleryDragFrom >= 0 ? 'gallery-reordering' : ''}}"
          style="{{galleryDragFrom >= 0 ? 'transform: translateX(' + (index === galleryDragFrom ? galleryDragOffset : galleryShifts[index] || 0) + 'px);' : ''}}">
-         <button class="gallery-image-button" data-media-id="{{item.media_id}}" bindtouchstart="startGalleryTouch"
+         <button class="gallery-image-button" data-media-id="{{item.media_id}}" data-index="{{index}}" bindtouchstart="startGalleryTouch"
           bindtap="openGalleryImage" bindlongpress="beginGalleryDrag" aria-label="查看第{{index + 1}}张图片">
           <image wx:if="{{item.asset && (item.asset.thumbnail_path || item.asset.local_path)}}" src="{{item.asset.thumbnail_path || item.asset.local_path}}" mode="aspectFill" />
           <view wx:else class="gallery-thumb-placeholder"><mini-icon name="image" size="34rpx" color="#918477" /></view>
@@ -198,7 +198,7 @@
      </block>
      <block wx:if="{{mediaExpanded}}"><view class="section-heading"><text class="section-title">素材管理</text><button class="plain-action" bindtap="chooseDocument">上传文档</button></view><text class="muted">可选择 PDF、无宏 DOCX 或 PPTX，单份不超过 20MB。旧版 DOC、PPT 请先另存为新版格式。</text><view wx:for="{{media}}" wx:key="media_id" class="panel media-row"><image wx:if="{{item.kind === 'image' && item.local_path}}" src="{{item.local_path}}" mode="aspectFit" /><video wx:elif="{{item.kind === 'video' && item.local_path}}" src="{{item.local_path}}" controls /><view class="media-info"><text>{{item.title || (item.kind === 'image' ? '图片' : '视频')}}</text></view><view class="actions"><button wx:if="{{!item.local_path}}" data-index="{{index}}" bindtap="previewMedia">预览</button><button data-index="{{index}}" bindtap="addMediaBlock">加入正文</button><button wx:if="{{item.kind === 'image'}}" data-index="{{index}}" bindtap="setCover">设为封面</button></view></view><view wx:for="{{documentCandidates}}" wx:key="media_id" class="panel media-info"><text>{{item.title || '待归档文档'}}</text><button class="text-action" data-index="{{index}}" bindtap="archiveDocument">保存文档</button></view></block>
     </block>
-    <view wx:if="{{preview}}" class="preview studio-preview"><template is="content-presentation" data="{{view: presentationView, tracking: false, mediaErrors: presentationMediaErrors, videoStarted: videoStarted}}"/></view>
+    <view wx:if="{{preview}}" class="preview studio-preview"><template is="content-presentation" data="{{view: presentationView, tracking: false, mediaErrors: presentationMediaErrors, videoStarted: videoStarted, galleryCircular: true}}"/></view>
     <view wx:if="{{keyboardHeight === 0}}" class="editor-actions {{presentation === 'gallery' && !preview ? 'gallery-footer' : ''}}"><block wx:if="{{preview}}"><button class="secondary" bindtap="returnToEdit" disabled="{{busy || aiInlineStreaming}}">返回编辑</button><button class="primary publish-button" bindtap="publish" loading="{{busy}}" disabled="{{busy || aiInlineStreaming || aiInlineConflict || (presentation === 'video' && videoCoverAutoLoading)}}">发布</button></block><block wx:else><button wx:if="{{presentation === 'gallery'}}" class="gallery-preview-button" bindtap="saveAndPreview" disabled="{{busy || aiInlineStreaming || aiInlineConflict}}">预览笔记</button><button class="secondary" bindtap="saveDraft" loading="{{busy}}" disabled="{{busy || aiInlineStreaming || aiInlineConflict || (presentation === 'video' && videoCoverAutoLoading)}}">保存草稿</button><button class="primary publish-button" bindtap="publish" loading="{{busy}}" disabled="{{busy || aiInlineStreaming || aiInlineConflict || (presentation === 'video' && videoCoverAutoLoading)}}">发布</button></block></view>
    </block>
   </block>
@@ -212,8 +212,8 @@
    <navigation-bar title="{{(galleryImagePreview.index + 1) + ' / ' + galleryImagePreview.images.length}}"
     back="{{true}}" custom-back="{{true}}" bind:back="closeGalleryImagePreview" color="#fff" background="#000" />
   </view>
-  <swiper current="{{galleryImagePreview.index}}" bindchange="onGalleryPreviewChange">
-   <swiper-item wx:for="{{galleryImagePreview.images}}" wx:key="mediaID">
+  <swiper current="{{galleryImagePreview.index}}" bindchange="onGalleryPreviewChange" circular="{{galleryImagePreview.images.length > 1}}">
+   <swiper-item wx:for="{{galleryImagePreview.images}}" wx:key="key">
     <image wx:if="{{item.status === 'ready' && index >= galleryImagePreview.index - 1 && index <= galleryImagePreview.index + 1}}"
      src="{{item.path}}" mode="aspectFit" data-index="{{index}}" data-path="{{item.path}}" binderror="galleryPreviewImageError"
      aria-label="第{{index + 1}}张图片" />
@@ -316,7 +316,7 @@
  <view class="content-presentation content-presentation-{{view.kind}}">
   <block wx:if="{{view.kind === 'gallery'}}">
    <view class="presentation-media presentation-gallery" style="height:{{view.galleryHeight}}px">
-    <swiper current="{{view.galleryIndex}}" style="height:{{view.galleryHeight}}px" data-tracking="{{tracking}}" bindchange="onContentGalleryChange">
+    <swiper current="{{view.galleryIndex}}" style="height:{{view.galleryHeight}}px" data-tracking="{{tracking}}" bindchange="onContentGalleryChange" circular="{{galleryCircular && view.media.length > 1}}">
      <swiper-item wx:for="{{view.media}}" wx:key="key">
       <view class="presentation-gallery-slide">
        <image wx:if="{{!readerGallery || item.reader_url}}" class="presentation-gallery-image" src="{{readerGallery ? item.reader_url : item.url}}" mode="aspectFill" lazy-load="{{true}}" aria-label="{{item.caption || view.title}}" data-media-id="{{item.media_id}}" data-gallery-index="{{index}}" data-gallery-source="{{readerGallery ? 'preview' : 'original'}}" data-error-key="{{item.errorKey}}" data-tracking="{{tracking}}" bindtap="openImage" bindload="onContentVideoMetadata" binderror="mediaError" />
