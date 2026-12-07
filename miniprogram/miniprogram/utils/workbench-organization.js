@@ -119,6 +119,12 @@ module.exports = {
       this.setData({ organizationMode: 'membership', organizationItems: [{ ...model.noteReference(item), owner_id: item.owner_id }], organizationScopeOwner: item.owner_id, organizationVisible: true });
     },
     closeNoteOrganization() { this.setData({ organizationVisible: false, organizationItems: [] }); },
+    organizationRejected(event) {
+      // 整理面板里的接口被登录或授权拒绝：收起面板，交回授权门控清掉已缓存内容。
+      const detail = (event && event.detail) || {};
+      this.closeNoteOrganization();
+      this.handleAuthorizationFailure({ statusCode: Number(detail.statusCode) || 403, message: String(detail.message || '') });
+    },
     async organizationComplete() {
       if (!this.current(this._epoch)) return;
       const epoch = this._epoch;

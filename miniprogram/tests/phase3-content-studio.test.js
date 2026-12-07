@@ -1121,3 +1121,21 @@ test('live content delete revocation clears the catalog and closes all creator m
   assert.equal(page.data.createMenuOpen, false);
   assert.equal(page.data.moreFiltersOpen, false);
 });
+
+for (const statusCode of [401, 403]) {
+  test('a rejected organization panel at ' + statusCode + ' hands the denial back to the workbench gate', () => {
+    const { page } = runtime();
+    page._visible = true; page._token = 'account-a'; page._epoch = 1;
+    page.setData({ authorization: { allowed: true, status: 'active' }, authorizationLoading: false,
+      organizationVisible: true, organizationItems: [{ content_id: 'article-a', owner_id: 'owner-a' }],
+      items: [{ content_id: 'article-a', title: '庭院图文' }] });
+    const handled = page.organizationRejected({ detail: { statusCode, message: '机构授权已到期' } });
+    assert.equal(page.data.organizationVisible, false, '面板收起');
+    assert.equal(page.data.organizationItems.length, 0);
+    assert.equal(page.data.authorization, null);
+    assert.equal(page.data.denied, statusCode === 403);
+    assert.equal(page.data.loginRequired, statusCode === 401);
+    assert.equal(page.data.items.length, 0, '已缓存内容被清掉');
+    assert.equal(handled, undefined);
+  });
+}

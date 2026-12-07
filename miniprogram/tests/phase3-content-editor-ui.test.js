@@ -2256,6 +2256,53 @@ for (const statusCode of [401, 403]) {
   });
 }
 
+for (const statusCode of [401, 403]) {
+  test('a live ' + statusCode + ' while uploading gallery photos returns to the gate and abandons the batch', async () => {
+    const attempts = [];
+    const { page } = loadEditor({
+      uploadWorkbenchMedia: async path => { attempts.push(path); throw Object.assign(new Error('机构授权已到期'), { statusCode }); },
+    });
+    page._loaded = true;
+    page.setData({ authorization: { allowed: true, status: 'active' }, authorizationLoading: false,
+      presentation: 'gallery', title: '庭院', owner_id: 'owner-a', blocks: [] });
+    await page.uploadMediaBatch(['/temp/photo-0.jpg', '/temp/photo-1.jpg'].map(tempFilePath => ({ tempFilePath, size: 2048 })), 'image');
+    assert.equal(attempts.length, 1, '被拒后不再继续后面的图片');
+    assert.equal(page.data.authorization, null);
+    assert.equal(page.data.denied, statusCode === 403);
+    assert.equal(page.data.loginRequired, statusCode === 401);
+    assert.equal(page._galleryBatch, null, '在途批次作废');
+    assert.equal(page.data.busy, false);
+  });
+
+  test('a live ' + statusCode + ' on video preview, cover frames and thumbnails returns to the gate', async () => {
+    const denied = () => Object.assign(new Error('机构授权已到期'), { statusCode });
+    const { page, toasts } = loadEditor({ workbenchVideoPlayback: async () => { throw denied(); } });
+    page._loaded = true;
+    page.setData({ authorization: { allowed: true, status: 'active' }, authorizationLoading: false, id: 'content-one', owner_id: 'owner-a',
+      presentation: 'video', context: { video_cover_frames: true }, media: [{ kind: 'video', media_id: 'video-a', local_path: '' }], blocks: [{ kind: 'video', media_id: 'video-a' }] });
+    await page.openEditorVideo({ currentTarget: { dataset: { mediaId: 'video-a' } } });
+    assert.equal(page.data.authorization, null);
+    assert.equal(page.data.denied, statusCode === 403);
+    assert.equal(page.data.editorVideoPreview, null);
+    assert.deepEqual(toasts, [], '被拒时不弹「视频暂不可播放」');
+
+    const { page: coverPage } = loadEditor({ videoCoverFrames: async () => { throw denied(); } });
+    coverPage._loaded = true;
+    coverPage.setData({ authorization: { allowed: true, status: 'active' }, authorizationLoading: false, id: 'content-one', owner_id: 'owner-a', rights: 'own',
+      presentation: 'video', context: { video_cover_frames: true }, media: [{ kind: 'video', media_id: 'video-a', local_path: '/tmp/video-a.mp4' }], blocks: [{ kind: 'video', media_id: 'video-a' }] });
+    await coverPage.loadVideoCoverCandidates(true);
+    assert.equal(coverPage.data.authorization, null);
+    assert.equal(coverPage.data.denied, statusCode === 403);
+
+    const { page: thumbnailPage } = loadEditor({ downloadWorkbenchCover: async () => { throw denied(); } });
+    thumbnailPage._loaded = true;
+    thumbnailPage.setData({ authorization: { allowed: true, status: 'active' }, authorizationLoading: false });
+    await thumbnailPage.loadGalleryThumbnailPaths([{ kind: 'image', media_id: 'image-a' }], new Set(['image-a']));
+    assert.equal(thumbnailPage.data.authorization, null);
+    assert.equal(thumbnailPage.data.denied, statusCode === 403);
+  });
+}
+
 test('renewing a denied editor rechecks current owner scope and resumes the unsaved draft', async () => {
   let reads = 0;
   const { page } = loadEditor({

@@ -296,6 +296,8 @@ Page({
     this._authorizationRequest = (this._authorizationRequest || 0) + 1;
     this._resourceAuthorizationDenied = this._loaded === true && !!this.data.owner_id;
     this._contentSaveActive = null; this._contentPublishActive = null; this._mediaUploadActive = null;
+    // 在途的图集上传批次同时作废：批次循环的存活判据是 galleryBatchCurrent，置空后立刻停下，不再逐张重试。
+    this._galleryBatch = null;
     this.invalidateInlineSocialAI({ restore: true, clearOriginal: true, notice: '' });
     this.pauseLayoutVideos();
     // Keep the unsaved draft in memory, but remove preview/download controls and
@@ -716,6 +718,8 @@ Page({
         if (this.data.videoCoverPicker) this.showVideoCoverSamples(source);
         else if (preselect && !recommended) this.setData({ notice: '未生成候选封面，可点「封面」手动选帧' });
       } catch (error) {
+        // 授权或登录被拒：交回门控，不再当成「候选封面生成失败」。
+        if (this.handleAuthorizationFailure(error)) return;
         if (!current()) return;
         source.state = 'failed';
         const message = error.message || '候选封面生成失败，请重试';
@@ -791,6 +795,8 @@ Page({
       const result = await this.readVideoCoverFrames(source, time, current);
       if (result && current()) this.useVideoCoverPreview(this.data.videoCoverPicker, result.frames[0]);
     } catch (error) {
+      // 授权或登录被拒：交回门控；其余失败在选帧面板里提示。
+      if (this.handleAuthorizationFailure(error)) return;
       if (current()) this.setData({ videoCoverPicker: { ...this.data.videoCoverPicker, seeking: false, error: error.message || '画面加载失败，请重试' } });
     }
   },
@@ -1328,7 +1334,11 @@ Page({
     return Promise.all(items.map(async asset => {
       if (asset.kind !== 'image' || !previews.has(asset.media_id)) return { ...asset, thumbnail_path: '' };
       try { return { ...asset, thumbnail_path: await api.downloadWorkbenchCover(asset.media_id) }; }
-      catch (_) { return { ...asset, thumbnail_path: '', preview_error: '缩略图暂不可用' }; }
+      catch (error) {
+        // 授权或登录被拒：交回门控（门控会清掉缓存内容），不再降级成「缩略图暂不可用」。
+        if (this.handleAuthorizationFailure(error)) return { ...asset, thumbnail_path: '', preview_error: '' };
+        return { ...asset, thumbnail_path: '', preview_error: '缩略图暂不可用' };
+      }
     }));
   },
   async hydrateGalleryThumbnails(epoch, items, previews) {
@@ -1397,7 +1407,10 @@ Page({
     if (!source) {
       this.setData({ editorVideoLoading: true });
       try { source = (await api.workbenchVideoPlayback(asset.media_id)).url; }
-      catch (_) { if (current()) wx.showToast({ title: '视频暂不可播放，请重试', icon: 'none' }); }
+      catch (error) {
+        // 授权或登录被拒：交回门控；其余失败沿用原来的提示。
+        if (!this.handleAuthorizationFailure(error) && current()) wx.showToast({ title: '视频暂不可播放，请重试', icon: 'none' });
+      }
       if (!current()) return;
       this.setData({ editorVideoLoading: false });
       if (!source || !this.data.media.some(item => item.media_id === asset.media_id)) return;
@@ -1878,6 +1891,8 @@ Page({
         uploading.state = 'done';
         uploading.progress = 100;
       } catch (error) {
+        // 授权或登录被拒：门控接管（在途批次已在 handleAuthorizationFailure 里作废），不再按张重试。
+        if (this.handleAuthorizationFailure(error)) return;
         uploading.state = 'failed';
         uploading.error = galleryUploadError(error);
       }

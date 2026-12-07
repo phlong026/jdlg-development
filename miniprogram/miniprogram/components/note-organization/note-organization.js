@@ -51,6 +51,8 @@ Component({
     fail(error) {
       const denied = error.statusCode === 401 || error.statusCode === 403;
       this.setData({ loading: false, busy: false, error: error.message || '操作失败，请重试', ...(denied ? { collections: [], rows: [], tags: [], assignments: [], selectedIDs: [], recentRows: [], selectedCount: 0 } : {}) });
+      // 登录或授权被拒：组件自己清掉列表，同时交回宿主，让它回到授权门控并收起面板。
+      if (denied) this.triggerEvent('rejected', { statusCode: Number(error.statusCode), message: String(error.message || '') });
     },
     renderRows() {
       const selected = new Set(this.data.selectedIDs), mode = this.properties.mode;

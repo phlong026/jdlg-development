@@ -120,3 +120,11 @@ test('only removal can target an existing copy in another authorized owner, with
     changes: [{ collection_id: copy.collection_id, expected_revision: copy.revision, operation: 'remove' }],
   }]);
 });
+
+test('a rejected organization request hands the denial back to the host', async () => {
+  const { instance, events } = runtime({ listAllCollections: async () => { throw Object.assign(new Error('机构授权已到期'), { statusCode: 403 }); } });
+  await instance.open();
+  assert.equal(instance.data.collections.length, 0);
+  assert.equal(instance.data.error, '机构授权已到期');
+  assert.deepEqual(JSON.parse(JSON.stringify(events)), [{ name: 'rejected', detail: { statusCode: 403, message: '机构授权已到期' } }]);
+});
