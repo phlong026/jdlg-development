@@ -1,9 +1,23 @@
 package model
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
+)
+
+var (
+	ErrPhoneIdentityConflict             = errors.New("phone identity belongs to another user")
+	ErrPhoneIdentityChanged              = errors.New("phone identity changed during login")
+	ErrPhoneIdentityVerificationRequired = errors.New("phone identity requires explicit verification")
+	ErrMergedIdentityCycle               = errors.New("merged identity cycle detected")
+	ErrMergedIdentityDepth               = errors.New("merged identity chain exceeds limit")
+	ErrMergedIdentityInvalid             = errors.New("merged identity target is invalid")
 )
 
 type UserIdentity struct {
@@ -45,7 +59,7 @@ CREATE TABLE IF NOT EXISTS user_identities (
 func (m *UserIdentityModel) GetUserIDByPhone(phone string) (int64, error) {
 	var userID int64
 	err := m.DB.QueryRow(
-		"SELECT user_id FROM user_identities WHERE identity_type = 'phone' AND identity_key = ?",
+		"SELECT user_id FROM user_identities WHERE identity_type = 'phone' AND identity_key = ? AND verified_at IS NOT NULL",
 		phone,
 	).Scan(&userID)
 	if err != nil {
@@ -55,33 +69,379 @@ func (m *UserIdentityModel) GetUserIDByPhone(phone string) (int64, error) {
 }
 
 func (m *UserIdentityModel) BindPhone(userID int64, phone string) error {
+	ctx := context.Background()
 	tx, err := m.DB.Begin()
 	if err != nil {
 		return fmt.Errorf("开启事务失败: %w", err)
 	}
 	defer tx.Rollback()
 
-	// 1. 删除该用户之前绑定的其他手机号（确保一用户一手机号）
-	_, err = tx.Exec(
-		"DELETE FROM user_identities WHERE user_id = ? AND identity_type = 'phone' AND identity_key != ?",
-		userID, phone,
-	)
+	effectiveUserID, err := resolveMergedUserIDOn(ctx, tx, userID)
+	if err != nil {
+		return fmt.Errorf("解析账号失败: %w", err)
+	}
+
+	var existingIdentityID, existingUserID int64
+	err = tx.QueryRowContext(ctx,
+		"SELECT id, user_id FROM user_identities WHERE identity_type = 'phone' AND identity_key = ? FOR UPDATE",
+		phone,
+	).Scan(&existingIdentityID, &existingUserID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("检查手机号归属失败: %w", err)
+	}
+	if err == nil {
+		existingEffectiveUserID, resolveErr := resolveMergedUserIDOn(ctx, tx, existingUserID)
+		if resolveErr != nil {
+			return fmt.Errorf("解析手机号归属失败: %w", resolveErr)
+		}
+		if existingEffectiveUserID != effectiveUserID {
+			return ErrPhoneIdentityConflict
+		}
+	}
+	accountUserIDs, err := mergedAccountUserIDsOn(ctx, tx, effectiveUserID)
+	if err != nil {
+		return fmt.Errorf("读取合并账号范围失败: %w", err)
+	}
+
+	profilePhone, err := lockPhoneProfileOn(ctx, tx, effectiveUserID, "")
+	if err != nil {
+		return fmt.Errorf("读取手机号资料失败: %w", err)
+	}
+	if profilePhone != phone {
+		if err := withdrawBusinessContactConsentOnPhoneChange(tx, effectiveUserID); err != nil {
+			return fmt.Errorf("撤回旧手机号联系授权失败: %w", err)
+		}
+	}
+
+	// Explicit binding is the only operation allowed to replace an effective
+	// account's verified phone. Retire verified credentials on every merged
+	// source as well, otherwise an old source OTP could reopen the account.
+	deleteQuery := "DELETE FROM user_identities WHERE identity_type='phone' AND verified_at IS NOT NULL AND user_id IN (" + sqlPlaceholders(len(accountUserIDs)) + ")"
+	deleteArgs := int64SQLArgs(accountUserIDs)
+	if existingIdentityID > 0 {
+		deleteQuery += " AND id<>?"
+		deleteArgs = append(deleteArgs, existingIdentityID)
+	}
+	_, err = tx.ExecContext(ctx, deleteQuery, deleteArgs...)
 	if err != nil {
 		return fmt.Errorf("清理旧手机号绑定失败: %w", err)
 	}
 
-	// 2. 插入或更新绑定（ON DUPLICATE KEY UPDATE 确保幂等）
-	_, err = tx.Exec(
-		`INSERT INTO user_identities (user_id, identity_type, identity_key, verified_at)
-		 VALUES (?, 'phone', ?, NOW())
-		 ON DUPLICATE KEY UPDATE user_id = VALUES(user_id), verified_at = NOW()`,
-		userID, phone,
-	)
+	if existingIdentityID > 0 {
+		_, err = tx.Exec(
+			"UPDATE user_identities SET user_id = ?, verified_at = NOW() WHERE id = ?",
+			effectiveUserID, existingIdentityID,
+		)
+	} else {
+		_, err = tx.Exec(
+			"INSERT INTO user_identities (user_id, identity_type, identity_key, verified_at) VALUES (?, 'phone', ?, NOW())",
+			effectiveUserID, phone,
+		)
+	}
 	if err != nil {
 		return fmt.Errorf("绑定手机号失败: %w", err)
 	}
 
-	return tx.Commit()
+	if _, err = tx.Exec(
+		"UPDATE user_profiles SET phone = ?, updated_at = NOW() WHERE user_id = ?",
+		phone, effectiveUserID,
+	); err != nil {
+		return fmt.Errorf("同步用户资料手机号失败: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交手机号绑定失败: %w", err)
+	}
+	return nil
+}
+
+func (m *UserIdentityModel) RegisterPhoneUser(ctx context.Context, phone, deviceID, identityType string) (*User, bool, error) {
+	tx, err := m.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+
+	var existingUserID int64
+	err = tx.QueryRowContext(ctx, "SELECT user_id FROM user_identities WHERE identity_type='phone' AND identity_key=?", phone).Scan(&existingUserID)
+	if err == nil {
+		// A concurrent verified signup may have committed after the caller's lookup.
+		// Only the verified identity is authoritative; legacy username/profile matches are never claimed.
+		effectiveUserID, err := confirmPhoneIdentityOn(ctx, tx, existingUserID, phone, deviceID)
+		if err != nil {
+			return nil, false, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, false, err
+		}
+		user, err := NewUserModel(m.DB).GetByID(effectiveUserID)
+		return user, false, err
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, false, err
+	}
+	// Lock the missing key range before creating the account. If another
+	// transaction inserted the identity after the non-locking lookup, fail
+	// explicitly and let the caller retry rather than creating a second user.
+	err = tx.QueryRowContext(ctx, "SELECT user_id FROM user_identities WHERE identity_type='phone' AND identity_key=? FOR UPDATE", phone).Scan(&existingUserID)
+	if err == nil {
+		return nil, false, ErrPhoneIdentityChanged
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return nil, false, err
+	}
+	if identityType != "" && !IsAllowedUserIdentityType(identityType) {
+		return nil, false, errors.New("unsupported identity type")
+	}
+
+	username := "phone_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	result, err := tx.ExecContext(ctx, "INSERT INTO users(username,password,openid,unionid,user_type,can_withdraw,created_at,updated_at) VALUES (?,'',NULL,NULL,'miniprogram',0,NOW(),NOW())", username)
+	if err != nil {
+		return nil, false, err
+	}
+	userID, err := result.LastInsertId()
+	if err != nil {
+		return nil, false, err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO user_profiles(user_id,device_id,device_bind_time,phone,identity_type) VALUES (?,?,IF(?='',NULL,NOW()),?,?)", userID, deviceID, deviceID, phone, identityType); err != nil {
+		return nil, false, err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO user_identities(user_id,identity_type,identity_key,verified_at) VALUES (?,'phone',?,NOW())", userID, phone); err != nil {
+		return nil, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, false, err
+	}
+	user, err := NewUserModel(m.DB).GetByID(userID)
+	return user, true, err
+}
+
+func (m *UserIdentityModel) ConfirmPhoneLogin(ctx context.Context, expectedOwnerID int64, phone, deviceID string) (*User, error) {
+	tx, err := m.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	effectiveUserID, err := confirmPhoneIdentityOn(ctx, tx, expectedOwnerID, phone, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return NewUserModel(m.DB).GetByID(effectiveUserID)
+}
+
+func resolveMergedUserIDOn(ctx context.Context, tx *sql.Tx, userID int64) (int64, error) {
+	currentUserID := userID
+	seen := make(map[int64]struct{}, 5)
+	for i := 0; i < 5; i++ {
+		if _, exists := seen[currentUserID]; exists {
+			return 0, ErrMergedIdentityCycle
+		}
+		seen[currentUserID] = struct{}{}
+		var userType, mergeStatus string
+		var mergedTo sql.NullInt64
+		if err := tx.QueryRowContext(ctx, "SELECT user_type,COALESCE(merge_status,'normal'),merged_to_user_id FROM users WHERE id=? FOR UPDATE", currentUserID).Scan(&userType, &mergeStatus, &mergedTo); err != nil {
+			return 0, err
+		}
+		if userType != "miniprogram" {
+			return 0, ErrMergedIdentityInvalid
+		}
+		if mergeStatus != "merged_source" {
+			return currentUserID, nil
+		}
+		if !mergedTo.Valid || mergedTo.Int64 <= 0 {
+			return 0, ErrMergedIdentityInvalid
+		}
+		if _, exists := seen[mergedTo.Int64]; exists {
+			return 0, ErrMergedIdentityCycle
+		}
+		currentUserID = mergedTo.Int64
+	}
+	return 0, ErrMergedIdentityDepth
+}
+
+func mergedAccountUserIDsOn(ctx context.Context, tx *sql.Tx, effectiveUserID int64) ([]int64, error) {
+	accountUserIDs := []int64{effectiveUserID}
+	frontier := []int64{effectiveUserID}
+	seen := map[int64]struct{}{effectiveUserID: {}}
+	for depth := 1; depth < 5; depth++ {
+		children, err := mergedChildrenOn(ctx, tx, frontier)
+		if err != nil {
+			return nil, err
+		}
+		if len(children) == 0 {
+			return accountUserIDs, nil
+		}
+		frontier = frontier[:0]
+		for _, childID := range children {
+			if _, exists := seen[childID]; exists {
+				return nil, ErrMergedIdentityCycle
+			}
+			seen[childID] = struct{}{}
+			accountUserIDs = append(accountUserIDs, childID)
+			frontier = append(frontier, childID)
+		}
+	}
+	children, err := mergedChildrenOn(ctx, tx, frontier)
+	if err != nil {
+		return nil, err
+	}
+	if len(children) > 0 {
+		return nil, ErrMergedIdentityDepth
+	}
+	return accountUserIDs, nil
+}
+
+func mergedChildrenOn(ctx context.Context, tx *sql.Tx, parentIDs []int64) ([]int64, error) {
+	if len(parentIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, `
+		SELECT id,user_type
+		FROM users
+		WHERE merge_status='merged_source' AND merged_to_user_id IN (`+sqlPlaceholders(len(parentIDs))+`)
+	`, int64SQLArgs(parentIDs)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var children []int64
+	for rows.Next() {
+		var childID int64
+		var userType string
+		if err := rows.Scan(&childID, &userType); err != nil {
+			return nil, err
+		}
+		if userType != "miniprogram" {
+			return nil, ErrMergedIdentityInvalid
+		}
+		children = append(children, childID)
+	}
+	return children, rows.Err()
+}
+
+func sqlPlaceholders(count int) string {
+	return strings.TrimSuffix(strings.Repeat("?,", count), ",")
+}
+
+func int64SQLArgs(values []int64) []interface{} {
+	args := make([]interface{}, len(values))
+	for i, value := range values {
+		args[i] = value
+	}
+	return args
+}
+
+func confirmPhoneIdentityOn(ctx context.Context, tx *sql.Tx, expectedOwnerID int64, phone, deviceID string) (int64, error) {
+	// Lock the merge chain first. Every login converging on the same effective
+	// account then serializes on that account row before touching phone rows.
+	effectiveUserID, err := resolveMergedUserIDOn(ctx, tx, expectedOwnerID)
+	if err != nil {
+		return 0, err
+	}
+
+	var identityID, currentOwnerID int64
+	var verifiedAt sql.NullTime
+	if err := tx.QueryRowContext(ctx, `
+		SELECT id,user_id,verified_at
+		FROM user_identities
+		WHERE identity_type='phone' AND identity_key=?
+		FOR UPDATE
+	`, phone).Scan(&identityID, &currentOwnerID, &verifiedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, ErrPhoneIdentityChanged
+		}
+		return 0, err
+	}
+	if currentOwnerID != expectedOwnerID {
+		return 0, ErrPhoneIdentityChanged
+	}
+	if !verifiedAt.Valid {
+		return 0, ErrPhoneIdentityVerificationRequired
+	}
+
+	if currentOwnerID != effectiveUserID {
+		// A source credential may recover an account only while the effective
+		// account has no verified phone of its own. Replacing that phone requires
+		// an authenticated explicit BindPhone operation.
+		rows, err := tx.QueryContext(ctx, `
+			SELECT id FROM user_identities
+			WHERE identity_type='phone' AND user_id=? AND verified_at IS NOT NULL
+			FOR UPDATE
+		`, effectiveUserID)
+		if err != nil {
+			return 0, err
+		}
+		hasEffectivePhone := false
+		for rows.Next() {
+			var lockedID int64
+			if err := rows.Scan(&lockedID); err != nil {
+				_ = rows.Close()
+				return 0, err
+			}
+			hasEffectivePhone = true
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return 0, err
+		}
+		if err := rows.Close(); err != nil {
+			return 0, err
+		}
+		if hasEffectivePhone {
+			return 0, ErrPhoneIdentityConflict
+		}
+		result, err := tx.ExecContext(ctx, "UPDATE user_identities SET user_id=?,updated_at=NOW() WHERE id=? AND user_id=?", effectiveUserID, identityID, currentOwnerID)
+		if err != nil {
+			return 0, err
+		}
+		if affected, err := result.RowsAffected(); err != nil || affected != 1 {
+			if err != nil {
+				return 0, err
+			}
+			return 0, ErrPhoneIdentityChanged
+		}
+	}
+
+	profilePhone, err := lockPhoneProfileOn(ctx, tx, effectiveUserID, deviceID)
+	if err != nil {
+		return 0, err
+	}
+	if profilePhone != phone {
+		if err := withdrawBusinessContactConsentOnPhoneChange(tx, effectiveUserID); err != nil {
+			return 0, err
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE user_profiles SET phone=?,updated_at=NOW() WHERE user_id=?", phone, effectiveUserID); err != nil {
+			return 0, err
+		}
+	}
+	return effectiveUserID, nil
+}
+
+func lockPhoneProfileOn(ctx context.Context, tx *sql.Tx, userID int64, deviceID string) (string, error) {
+	var phone string
+	err := tx.QueryRowContext(ctx, "SELECT COALESCE(phone,'') FROM user_profiles WHERE user_id=? FOR UPDATE", userID).Scan(&phone)
+	if err == nil {
+		return phone, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO user_profiles(user_id,device_id,device_bind_time,phone) VALUES (?,?,IF(?='',NULL,NOW()),'')", userID, deviceID, deviceID); err != nil {
+		return "", err
+	}
+	return "", nil
+}
+
+func withdrawBusinessContactConsentOnPhoneChange(tx *sql.Tx, userID int64) error {
+	state, err := lockBusinessContactConsent(tx, userID)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("UPDATE business_contact_consents SET accepted=0,revision=?,purpose=?,consent_version=?,updated_at=NOW() WHERE user_id=?", state.Revision+1, BusinessContactConsentPurpose, BusinessContactConsentVersion, userID)
+	return err
 }
 
 func (m *UserIdentityModel) GetUserPhones(userID int64) ([]string, error) {

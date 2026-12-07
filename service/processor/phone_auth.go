@@ -12,17 +12,13 @@ import (
 
 // PhoneAuthStrategy 手机号验证码登录策略
 type PhoneAuthStrategy struct {
-	userModel         *model.UserModel
-	userProfileModel  *model.UserProfileModel
 	codeSessionModel  *model.CodeSessionRedisModel
 	userIdentityModel *model.UserIdentityModel
 }
 
 // NewPhoneAuthStrategy 创建手机号登录策略
-func NewPhoneAuthStrategy(userModel *model.UserModel, userProfileModel *model.UserProfileModel, codeSessionModel *model.CodeSessionRedisModel, userIdentityModel *model.UserIdentityModel) *PhoneAuthStrategy {
+func NewPhoneAuthStrategy(_ *model.UserModel, _ *model.UserProfileModel, codeSessionModel *model.CodeSessionRedisModel, userIdentityModel *model.UserIdentityModel) *PhoneAuthStrategy {
 	return &PhoneAuthStrategy{
-		userModel:         userModel,
-		userProfileModel:  userProfileModel,
 		codeSessionModel:  codeSessionModel,
 		userIdentityModel: userIdentityModel,
 	}
@@ -47,6 +43,9 @@ var phoneRegexp = regexp.MustCompile(`^1\d{10}$`)
 
 // Login 手机号验证码登录
 func (s *PhoneAuthStrategy) Login(ctx context.Context, req interface{}) (*AuthResult, error) {
+	if s == nil || s.userIdentityModel == nil {
+		return nil, errors.New("手机号身份服务不可用")
+	}
 	loginReq, ok := req.(*PhoneLoginRequest)
 	if !ok {
 		return nil, fmt.Errorf("invalid request type")
@@ -63,54 +62,22 @@ func (s *PhoneAuthStrategy) Login(ctx context.Context, req interface{}) (*AuthRe
 		return nil, fmt.Errorf("查询用户失败: %w", err)
 	}
 
-	isNewUser := false
 	var user *model.User
+	isNewUser := false
 	if errors.Is(err, sql.ErrNoRows) {
-		// 新用户注册
-		user, err = s.userModel.CreateByPhone(phone)
+		user, isNewUser, err = s.userIdentityModel.RegisterPhoneUser(ctx, phone, loginReq.DeviceID, loginReq.IdentityType)
 		if err != nil {
-			return nil, fmt.Errorf("创建用户失败: %w", err)
+			return nil, fmt.Errorf("注册手机号账号失败: %w", err)
 		}
-
-		// 创建 profile
-		if s.userProfileModel != nil {
-			if _, profileErr := s.userProfileModel.GetOrCreate(user.ID, loginReq.DeviceID); profileErr != nil {
-				return nil, fmt.Errorf("创建用户资料失败: %w", profileErr)
-			}
-			// 设置身份类型
-			if loginReq.IdentityType != "" {
-				if identityErr := s.userProfileModel.UpdateIdentityType(user.ID, loginReq.IdentityType); identityErr != nil {
-					return nil, fmt.Errorf("设置身份类型失败: %w", identityErr)
-				}
-			}
-			// 更新手机号到 profile
-			if phoneErr := s.userProfileModel.UpdatePhone(user.ID, phone); phoneErr != nil {
-				return nil, fmt.Errorf("更新手机号失败: %w", phoneErr)
-			}
-		}
-
-		// 绑定手机号到 user_identities
-		if s.userIdentityModel != nil {
-			if bindErr := s.userIdentityModel.BindPhone(user.ID, phone); bindErr != nil {
-				return nil, fmt.Errorf("绑定手机号失败: %w", bindErr)
-			}
-		}
-
-		isNewUser = true
 	} else {
-		// 已有用户，直接登录
-		user, err = s.userModel.GetByID(userID)
+		user, err = s.userIdentityModel.ConfirmPhoneLogin(ctx, userID, phone, loginReq.DeviceID)
 		if err != nil {
-			return nil, fmt.Errorf("获取用户失败: %w", err)
+			return nil, fmt.Errorf("确认手机号账号失败: %w", err)
 		}
 	}
 
-	// 解析合并后的有效用户
-	if user != nil {
-		user, err = s.userModel.GetEffectiveUserByID(user.ID)
-		if err != nil {
-			return nil, fmt.Errorf("解析有效用户失败: %w", err)
-		}
+	if user == nil {
+		return nil, errors.New("手机号账号不可用")
 	}
 
 	// 创建 session
@@ -123,6 +90,9 @@ func (s *PhoneAuthStrategy) Login(ctx context.Context, req interface{}) (*AuthRe
 		SessionID: sessionID,
 		UserID:    user.ID,
 		IsBanned:  false,
+	}
+	if s.codeSessionModel == nil {
+		return nil, errors.New("会话服务不可用")
 	}
 	if err := s.codeSessionModel.Create(codeSession); err != nil {
 		return nil, fmt.Errorf("创建会话失败: %w", err)
