@@ -273,6 +273,30 @@ test('publish saves the latest draft, requests a current preview token, then pub
   assert.equal(navigations.length, 0, '阅读页跳转由现有延迟逻辑触发');
 });
 
+test('publishing a video without a cover is blocked until one is chosen and saved', async () => {
+  const calls = [];
+  const { page } = loadEditor({
+    saveContent: async () => { calls.push('save'); return { content_id: 'content-one', revision: 2, version: 0, status: 'draft' }; },
+    previewContent: async () => { calls.push('preview'); return { preview_token: 'preview-one', content: { title: '邀请函', body_format: 'article_v2', body: '{"schema":1,"blocks":[{"kind":"paragraph","text":"正文"}]}' } }; },
+    publishContent: async (id, revision, token) => { calls.push('publish'); return { content: { content_id: id, revision: 3, version: 1, status: 'published' } }; },
+  });
+  page.setData({ presentation: 'video', context: { presentation_formats: ['video'], video_editor_fields: true }, owner_id: 'owner-a', rights: 'own', title: '邀请函', blocks: [{ kind: 'video', media_id: 'video-one', caption: '' }] });
+
+  await page.publish();
+  assert.deepEqual(calls, [], '无封面不得保存或发布');
+  assert.match(page.data.error, /封面/, '必须提示先选封面');
+
+  page.setData({ pendingVideoCover: { path: 'wxfile://frame.jpg' } });
+  await page.publish();
+  assert.deepEqual(calls, [], '封面选了但未保存同样不能发布');
+  assert.match(page.data.error, /保存/);
+
+  page.setData({ pendingVideoCover: null, cover_media_id: 'cover-one' });
+  await page.publish();
+  assert.deepEqual(calls, ['save', 'preview', 'publish'], '补上封面后发布正常走通');
+  assert.equal(page.data.status, 'published');
+});
+
 test('publish stops after save when the user changes the draft during the request', async () => {
   let finishSave;
   let previews = 0;

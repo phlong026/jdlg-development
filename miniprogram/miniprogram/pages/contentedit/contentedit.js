@@ -2211,6 +2211,12 @@ Page({
   },
   async publish() {
     if (this.data.busy || this.data.aiInlineStreaming || this.blockInlineAIConflict()) return;
+    // 视频缺封面时合集瀑布流、分享卡片和素材列表都会退化成灰块占位（机型取不到首帧时上传链路是静默的），发布前必须补上。
+    if (this.data.presentation === 'video' && !this.data.cover_media_id) {
+      const message = this.data.pendingVideoCover ? '封面已选择，请保存后发布' : '发布前请先为视频选择封面';
+      this.setData({ error: message, fieldErrors: { ...this.data.fieldErrors, video: message } });
+      return;
+    }
     const checkpoint = this._directPublishCheckpoint;
     const reusableCheckpoint = checkpoint && checkpoint.token === this._token && checkpoint.id === this.data.id && checkpoint.revision === this.data.revision && checkpoint.signature === this.draftSignature();
     const input = this.data.preview || reusableCheckpoint ? null : this.draftInput();
