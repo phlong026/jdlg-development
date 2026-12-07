@@ -13,6 +13,12 @@ function previewMediaID(list, item) {
   const cover = list === 'references' ? (item.available ? item.target?.cover : null) : item.cover;
   return cover?.kind === 'image' ? cover.media_id : '';
 }
+// 封面只在同一作品、同一固定版本、同一签名来源之间复用；版本推进或封面更换后重新下载。
+const rowCoverKey = (list, row) => {
+  if (list === 'media' || !previewMediaID(list, row)) return '';
+  const source = list === 'references' ? row.target : row;
+  return JSON.stringify([previewKey(list, row), Number(source?.content_version || 0), source?.cover?.kind, source?.cover?.media_id, source?.cover?.url]);
+};
 const searchQuery = (search, extra = {}) => ({ limit: 20, ...extra, ...(search ? { q: search } : {}) });
 const mediaRow = item => {
   const mime = String(item.mime || item.mime_type || '');
@@ -73,7 +79,7 @@ Page({
       const [refs, candidates] = await Promise.all([this.data.pickerMode ? Promise.resolve({ items: [] }) : api.listNativeReferences({ limit: 20 }), api.listNativeReferenceCandidates(query)]);
       if (this.current(epoch)) {
         this._loaded = true;
-        const rows = { references: (refs.items || []).map(referenceRow), candidates: (candidates.items || []).map(candidateRow) };
+        const rows = { references: this.rowsWithReusedCovers('references', refs.items || [], referenceRow), candidates: this.rowsWithReusedCovers('candidates', candidates.items || [], candidateRow) };
         this.setData({ ...rows, referenceCursor: refs.next_cursor || '', candidateCursor: candidates.next_cursor || '', loading: false });
         void this.loadPreviews(epoch, rows);
       }
@@ -119,22 +125,32 @@ Page({
   },
   onSearchInput(event) { this.setData({ search: String(event.detail.value || '').slice(0, 100) }); },
   submitSearch() { return this.load(); },
+  rowsWithReusedCovers(list, items, decorate) {
+    // 静默重读时沿用页面实例里已下载的同版本封面，避免每次回到本页都重新下载并闪烁。
+    const previous = new Map(this.data[list].filter(row => row.preview_path).map(row => [rowCoverKey(list, row), row.preview_path]));
+    return items.map(item => {
+      const row = decorate(item), key = rowCoverKey(list, row);
+      if (key && previous.has(key)) row.preview_path = previous.get(key);
+      return row;
+    });
+  },
   async loadPreviews(epoch, lists) {
     if (!api.downloadWorkbenchCover) return;
-    const queue = Object.entries(lists).flatMap(([list, rows]) => rows.map(row => ({
-      list, key: previewKey(list, row), mediaID: previewMediaID(list, row),
+    const queue = Object.entries(lists).flatMap(([list, rows]) => rows.filter(row => !row.preview_path).map(row => ({
+      list, key: previewKey(list, row), source: rowCoverKey(list, row), mediaID: previewMediaID(list, row),
     }))).filter(item => item.mediaID);
+    const matches = (row, list, item) => previewKey(list, row) === item.key && previewMediaID(list, row) === item.mediaID && rowCoverKey(list, row) === item.source;
     const consume = async () => {
       while (queue.length && this.current(epoch)) {
-        const { list, key, mediaID } = queue.shift();
+        const item = queue.shift();
+        const { list, mediaID } = item;
         let path = '';
         try { path = await api.downloadWorkbenchCover(mediaID); }
         catch (error) { if (this.current(epoch) && this.authorizationFailure(error)) return; /* Keep the preview label if this thumbnail is unavailable. */ }
         if (!this.current(epoch) || !path) continue;
         const rows = this.data[list];
-        if (rows.some(row => previewKey(list, row) === key && previewMediaID(list, row) === mediaID)) {
-          this.setData({ [list]: rows.map(row => previewKey(list, row) === key && previewMediaID(list, row) === mediaID
-            ? { ...row, preview_path: path } : row) });
+        if (rows.some(row => matches(row, list, item))) {
+          this.setData({ [list]: rows.map(row => matches(row, list, item) ? { ...row, preview_path: path } : row) });
         }
       }
     };
